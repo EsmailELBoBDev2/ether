@@ -34,7 +34,7 @@ func rankedCandidates(hubs []core.Hub, err error) ([]experience.RankedCandidate,
 	}
 	out := make([]experience.RankedCandidate, len(hubs))
 	for i, h := range hubs {
-		out[i] = experience.RankedCandidate{ID: h.ID, CollectionEdited: h.CollectionEdited, PreviewOnFocus: h.PreviewOnFocus, RankedTop10: h.RankedTop10, Purpose: experience.CandidatePurpose(h), Title: h.Title, Type: h.Type, Style: h.Style, Promoted: h.Promoted, Items: h.Items, Backfill: h.Backfill, Collections: h.Collections, More: h.More, Key: h.Key, ItemCount: h.ItemCount, ItemBadges: h.ItemBadges}
+		out[i] = experience.RankedCandidate{ID: h.ID, CollectionEdited: h.CollectionEdited, PreviewOnFocus: h.PreviewOnFocus, RankedTop10: h.RankedTop10, Purpose: experience.CandidatePurpose(h), Title: h.Title, TitleMessage: h.TitleMessage, Type: h.Type, Style: h.Style, Promoted: h.Promoted, Items: h.Items, Backfill: h.Backfill, Collections: h.Collections, More: h.More, Key: h.Key, ItemCount: h.ItemCount, ItemBadges: h.ItemBadges}
 	}
 	return out, nil
 }
@@ -321,7 +321,12 @@ func (a *App) experienceAdditionalRows(ctx context.Context, req frontend.RowRequ
 	}
 	if a.watchlist != nil {
 		composer.Watchlist = hubDiscoverySource{func(ctx context.Context, viewer *core.User, limit int) ([]core.Hub, error) {
-			return a.watchlist.Hubs(ctx, viewer, limit, req.Device.Language)
+			lang := req.Device.Language
+			if protocol := core.LiveApp(ctx); protocol == "jellyfin" || protocol == "emby" {
+				// Saved personal folder identities are shared by all of the viewer's devices.
+				lang = "en"
+			}
+			return a.watchlist.Hubs(ctx, viewer, limit, lang)
 		}}
 	}
 	if a.discoveryPersonal != nil {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -96,6 +97,7 @@ func (s *Server) homeProgressSpecs(ctx context.Context, pr *Request, selected ma
 		}
 	}
 	spec.Items = episodes
+	spec.TitleMessage = rowtext.Label("On Deck")
 	spec.ID, spec.Context, spec.Title, spec.Style, spec.key = "home.ondeck", "hub.home.ondeck", "On Deck", "shelf", "/hubs/home/onDeck"
 	spec.included, spec.noPromoted, spec.plain = false, false, false
 	return []hubSpec{cw, spec}

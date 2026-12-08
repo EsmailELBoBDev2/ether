@@ -10,12 +10,14 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
 // Request is the parsed Plex request context: every X-Plex-* header (or its
 // query-string equivalent), paging, the output format and the remote address.
 type Request struct {
+	RowLocale       string
 	Token           string
 	ClientID        string // X-Plex-Client-Identifier
 	Product         string // X-Plex-Product
@@ -174,6 +176,7 @@ func parseRequest(r *http.Request, trusted []netip.Prefix, home []string) *Reque
 		Model:           plexParam(r, "X-Plex-Model"),
 		Vendor:          plexParam(r, "X-Plex-Device-Vendor"),
 		Language:        requestLanguage(r),
+		RowLocale:       rowtext.Locale(plexParam(r, "X-Plex-Language"), plexParam(r, "X-Plex-Accept-Language"), r.Header.Get("Accept-Language")),
 
 		Features:     plexParam(r, "X-Plex-Features"),
 		ProfileExtra: plexParam(r, "X-Plex-Client-Profile-Extra"),

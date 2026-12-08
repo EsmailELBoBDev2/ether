@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // candItem is one title in a candidate row with its context-free score.
@@ -23,13 +24,14 @@ type candItem struct {
 // candRow is a row a generator proposes. Assembly decides whether it is
 // shown, where, and with which of its items.
 type candRow struct {
-	kind    string
-	id      string // hub id stem without the section prefix: "top10", "because.123"
-	title   string
-	reason  string
-	context string // Plex hub context stem
-	source  string
-	items   []candItem
+	titleMessage *rowtext.Message
+	kind         string
+	id           string // hub id stem without the section prefix: "top10", "because.123"
+	title        string
+	reason       string
+	context      string // Plex hub context stem
+	source       string
+	items        []candItem
 	// minItems is the fewest items worth showing the row with (default 4).
 	minItems int
 	// maxItems caps the row regardless of the client's count (Top 10).

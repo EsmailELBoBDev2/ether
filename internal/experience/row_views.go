@@ -16,6 +16,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
@@ -61,6 +62,7 @@ var ErrRowViewStale = frontend.ErrRowViewStale
 // RowViewSnapshot is produced by the trusted row ranker after policy and
 // layout. Entries are identities only; ResolveEntry must rehydrate them.
 type RowViewSnapshot struct {
+	Locale    string `json:"locale,omitempty"`
 	Row       frontend.Row
 	Situation core.HomeSituation
 	Placement frontend.Placement
@@ -301,6 +303,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 	type candidate struct{ scope, payload string }
 	candidates := make([]candidate, 0, len(valid))
 	for _, snap := range valid {
+		snap.Locale = rowtext.Locale(req.Device.Language)
 		snap.Row.Entries, snap.Row.Items = nil, nil
 		snap.Row.Handle, snap.Row.ImpressionID = "", ""
 		payload, err := json.Marshal(snap)
@@ -647,6 +650,9 @@ func (s *RowViewService) ResolveRowView(ctx context.Context, req frontend.RowVie
 	var snap RowViewSnapshot
 	if err = json.Unmarshal([]byte(payload), &snap); err != nil {
 		return page, err
+	}
+	if rowtext.Locale(snap.Locale) != rowtext.Locale(req.Device.Language) {
+		return page, ErrRowViewStale
 	}
 	if s.o.ScopePlacement != nil {
 		ctx = s.o.ScopePlacement(ctx, u, snap.Placement, snap.ViewID)

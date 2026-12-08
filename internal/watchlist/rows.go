@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 func (s *Service) Hubs(ctx context.Context, u *core.User, limit int, language string) ([]core.Hub, error) {
@@ -57,13 +58,22 @@ func (s *Service) ScopedHubs(ctx context.Context, u *core.User, limit int, langu
 	var out []core.Hub
 	for _, row := range rows {
 		name := strings.TrimSpace(row.Name)
+		var nameMessage *rowtext.Message
 		if name == "" {
+			nameMessage = rowtext.Label("Watchlist")
 			name = labels.name
 		}
 		id := watchlistRowID(row)
-		unified := core.Hub{ID: id, Title: name, Context: "hub.home.watchlist", Promoted: true, ItemBadges: map[core.RatingKey]string{}}
+		unified := core.Hub{ID: id, Title: name, TitleMessage: nameMessage, Context: "hub.home.watchlist", Promoted: true, ItemBadges: map[core.RatingKey]string{}}
 		waiting := core.Hub{ID: id + ".coming", Title: labels.split(name, labels.waiting), Context: unified.Context, Promoted: true}
 		ready := core.Hub{ID: id + ".available", Title: labels.split(name, labels.ready), Context: "hub.home.watchlist.available", Promoted: true}
+		arg := "name"
+		if nameMessage != nil {
+			name = "Watchlist"
+			arg = "row"
+		}
+		waiting.TitleMessage = rowtext.Template("{"+arg+"}: Waiting for a stream", arg, name)
+		ready.TitleMessage = rowtext.Template("{"+arg+"}: Now available", arg, name)
 		split := splitByAvailability(row)
 		for _, item := range items {
 			hub := &unified

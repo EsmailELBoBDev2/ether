@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // TV Shows → Recommended: series-centric lenses. A series is a commitment,
@@ -407,6 +408,7 @@ func (b *builder) genNetwork() []*candRow {
 		}
 		r := newRow(KindNetwork, "network."+genreSlug(s), "More from "+s,
 			fmt.Sprintf("You've watched %d %s series; more from them you haven't started.", shows[s], s), items)
+		r.titleMessage = rowtext.Template("More from {name}", "name", s)
 		r.minItems = 4
 		r.scale = 0.85 + 0.15*clamp(weight[s]/3, 0, 1)
 		if len(items) < 4 {

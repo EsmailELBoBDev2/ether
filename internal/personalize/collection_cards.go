@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 type collectionCardSource interface {
@@ -64,11 +65,11 @@ func (e *Engine) CollectionCardHubs(ctx context.Context, user *core.User, hc cor
 				continue
 			}
 		}
-		name := strings.TrimSpace(row.rule.Name)
-		if name == "" {
-			name = e.sourceTitle(SourceCollectionCards)
+		hub := core.Hub{ID: "home." + row.rule.RowID, Title: strings.TrimSpace(row.rule.Name), Type: "collection", Style: "shelf", Promoted: true}
+		if hub.Title == "" {
+			hub.Title = e.sourceTitle(SourceCollectionCards)
+			hub.TitleMessage = rowtext.Label(hub.Title)
 		}
-		hub := core.Hub{ID: "home." + row.rule.RowID, Title: name, Type: "collection", Style: "shelf", Promoted: true}
 		seen := map[core.RatingKey]bool{}
 		for _, key := range row.keys {
 			c := headers[key]

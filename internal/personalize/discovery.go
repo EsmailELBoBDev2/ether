@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -164,7 +165,7 @@ func reviewTitle(year int) string {
 // after that many completed keys even if it holds fewer than limit titles
 // (a listing's card reads only the latest few).
 func (d *Discovery) yearInReview(ctx context.Context, u *core.User, year, limit int, recommendation bool, want core.MediaType, maxKeys int) (core.Hub, error) {
-	hub := core.Hub{ID: fmt.Sprintf("discovery.review.%d", year), Title: reviewTitle(year), Context: "hub.home.yearinreview", Promoted: true}
+	hub := core.Hub{ID: fmt.Sprintf("discovery.review.%d", year), Title: reviewTitle(year), TitleMessage: rowtext.Template("Your {year} in Review", "year", fmt.Sprint(year)), Context: "hub.home.yearinreview", Promoted: true}
 	if u == nil || d.state == nil {
 		return hub, nil
 	}
@@ -357,7 +358,7 @@ type visibilityRowSource interface {
 }
 
 func (d *Discovery) Rediscover(ctx context.Context, u *core.User, limit int) (core.Hub, error) {
-	hub := core.Hub{ID: "discovery.rediscover", Title: "Rediscover", Context: "hub.home.rediscover", Promoted: true}
+	hub := core.Hub{ID: "discovery.rediscover", Title: "Rediscover", TitleMessage: rowtext.Label("Rediscover"), Context: "hub.home.rediscover", Promoted: true}
 	if u == nil || d.state == nil {
 		return hub, nil
 	}

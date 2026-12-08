@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 func hasOfferedSort(sorts []object, id string) bool {
@@ -934,7 +935,11 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, r)
 			return
 		}
-		srcRows := result.Rows
+		srcRows := slices.Clone(result.Rows)
+		locale := rowtext.Locale(requestDevice(r).Language)
+		for n := range srcRows {
+			srcRows[n].Title = srcRows[n].TitleMessage.Render(locale, srcRows[n].Title)
+		}
 		assignRowKeys(srcRows)
 		start := min(c.Offset, len(srcRows))
 		end := min(start+pageLimit, len(srcRows))

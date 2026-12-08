@@ -2,9 +2,11 @@ package plex
 
 import (
 	"context"
-	"github.com/braedonsaunders/ether/internal/frontend"
 	"net/url"
 	"strconv"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // recentlyWatchedHub shares the listing parser and indexed query with See All,
@@ -35,5 +37,5 @@ func (s *Server) recentlyWatchedHub(ctx context.Context, pr *Request, sec Sectio
 	}
 	id := strconv.Itoa(sec.ID)
 	secCopy := sec
-	return hubSpec{Hub: frontend.Hub{ID: prefix + ".recentlyviewed." + id, Context: "hub." + prefix + ".recentlyviewed", Title: title, Type: kind, Style: "shelf", Items: items, More: more || total > len(items)}, key: "/library/sections/" + id + "/all?" + q.Encode(), noPromoted: true, renderSec: &secCopy}, nil
+	return hubSpec{Hub: frontend.Hub{ID: prefix + ".recentlyviewed." + id, Context: "hub." + prefix + ".recentlyviewed", Title: title, TitleMessage: rowtext.Label(title), Type: kind, Style: "shelf", Items: items, More: more || total > len(items)}, key: "/library/sections/" + id + "/all?" + q.Encode(), noPromoted: true, renderSec: &secCopy}, nil
 }

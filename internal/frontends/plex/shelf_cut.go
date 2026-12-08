@@ -85,6 +85,9 @@ func (s *Server) shelfScopeHash(pr *Request, rev frontend.HomeRevision) string {
 	data, _ := json.Marshal([]any{json.RawMessage(user), pr.User != nil && pr.User.Delegated, policy,
 		pr.Language, pr.Product, pr.Version, pr.Platform, pr.PlatformVersion,
 		pr.Device, pr.Model, pr.ProfileExtra, pr.ClientCapabilities, pr.Remote})
+	if pr.RowLocale != "" && pr.RowLocale != "en" {
+		data = append(data, pr.RowLocale...)
+	}
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 

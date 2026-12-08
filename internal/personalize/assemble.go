@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // assembly turns a precomputed userModel into the rows one request
@@ -1295,10 +1296,12 @@ func (a *assembly) homeRow(r *rankedRow, items []candItem, more bool) core.HomeR
 	c := r.c
 	prefix := sectionPrefix(a.section)
 	title := c.title
+	titleMessage := c.titleMessage
 	if st := c.sectionTitles[a.section]; st != "" && a.section != "" {
 		title = st
+		titleMessage = rowtext.Label(st)
 	}
-	h := core.Hub{ID: r.hubID, Title: title, Context: "hub." + prefix + "." + c.context, Style: "shelf", Promoted: true, More: more, Key: c.collKey}
+	h := core.Hub{ID: r.hubID, Title: title, TitleMessage: titleMessage, Context: "hub." + prefix + "." + c.context, Style: "shelf", Promoted: true, More: more, Key: c.collKey}
 	if c.hub != nil {
 		if c.hub.Context != "" {
 			h.Context = c.hub.Context

@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // RowSource supplies neutral candidate rows for one viewer and device.
@@ -216,7 +217,7 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 			row := original[indices[next]]
 			next++
 			if placement.Title != "" {
-				row.Title = placement.Title
+				row.Title, row.TitleMessage = placement.Title, placement.TitleMessage
 			}
 			// Preserve only entries already authorized in the source row. Layout
 			// may remove watched titles or trim a ranked selection.
@@ -246,7 +247,13 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 		}
 	}
 
+	locale := rowtext.Locale(req.Device.Language)
 	for index := range out {
+		// MediaBrowser uses the source title to classify recommendation sections
+		// and persists folder identities independently of the requesting device.
+		if protocol != "jellyfin" && protocol != "emby" && protocol != "silo" {
+			out[index].Title = out[index].TitleMessage.Render(locale, out[index].Title)
+		}
 		out[index].Layout.PreviewOnFocus = out[index].PreviewOnFocus
 	}
 

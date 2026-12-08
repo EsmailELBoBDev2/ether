@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // HomeSituation carries local time for row ranking and client context for impressions.
@@ -22,6 +24,7 @@ type HomeSituation struct {
 // NeutralHomeRow carries a stable producer identity and semantic row type.
 // Kind is the owner-layout identity (for example a collection rule), not a wire context.
 type NeutralHomeRow struct {
+	TitleMessage     *rowtext.Message `json:"-"`
 	CollectionEdited bool
 	ItemLimit        int // Visible title count when Items includes dedupe alternatives.
 	ID, Title, Kind  string

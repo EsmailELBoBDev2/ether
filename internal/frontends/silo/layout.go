@@ -96,7 +96,7 @@ type projectedSection struct {
 	more       bool
 }
 
-func projectSections(rows []frontend.Row, library bool) []projectedSection {
+func projectSections(rows []frontend.Row, library bool, locale string) []projectedSection {
 	out := make([]projectedSection, 0, len(rows))
 	used := make(map[string]bool, len(rows))
 	for _, row := range rows {
@@ -130,7 +130,7 @@ func projectSections(rows []frontend.Row, library bool) []projectedSection {
 		}
 		out = append(out, projectedSection{
 			row: row, count: count, collection: collection,
-			metadata: map[string]any{"id": id, "title": row.Title, "section_type": kind, "customized": false,
+			metadata: map[string]any{"id": id, "title": row.TitleMessage.Render(locale, row.Title), "section_type": kind, "customized": false,
 				"featured": featured, "is_custom": kind == "custom", "item_limit": count},
 		})
 	}

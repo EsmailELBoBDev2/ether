@@ -658,7 +658,7 @@ func cacheWithRevision(w http.ResponseWriter, r *http.Request, v any, revision s
 		fail(w, err, r)
 		return
 	}
-	tag := `"` + hash(revision+string(b)+r.Header.Get("Authorization")+r.Header.Get("X-Vela-Device-Id")+r.URL.RequestURI()) + `"`
+	tag := `"` + hash(revision+string(b)+r.Header.Get("X-Vela-Language")+"\x00"+r.Header.Get("Accept-Language")+"\x00"+r.Header.Get("Authorization")+r.Header.Get("X-Vela-Device-Id")+r.URL.RequestURI()) + `"`
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
 	w.Header().Set("ETag", tag)

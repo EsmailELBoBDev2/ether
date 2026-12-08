@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 func (i *instance) profileSectionRoutes() error {
@@ -85,7 +86,7 @@ func (i *instance) profileSections(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	projected := projectSections(rows, wire != "")
+	projected := projectSections(rows, wire != "", rowtext.Locale(device(r).Language))
 	bindings := service.ViewerRowBindings(r.Context(), page, v.ID, rows)
 	byID := make(map[string]frontend.RowOverride, len(bindings))
 	sectionIDs := map[string]string{}

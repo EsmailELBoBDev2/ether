@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 const (
@@ -54,7 +55,7 @@ func (i *instance) nowAvailableTitles(r *http.Request, v *frontend.Viewer) ([]fr
 	for _, row := range onlyNowAvailable(rows) {
 		titles := rowTitles(row)
 		if len(titles) > 0 {
-			return titles, row.Title
+			return titles, row.TitleMessage.Render(rowtext.Locale(device(r).Language), row.Title)
 		}
 	}
 	return nil, ""
@@ -262,6 +263,7 @@ func (i *instance) discover(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]any, 0, len(rows))
 	var impressions []frontend.NeutralImpression
+	locale := rowtext.Locale(device(r).Language)
 	for _, row := range rows {
 		if !discoverRow(row) {
 			continue
@@ -275,7 +277,7 @@ func (i *instance) discover(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		impressions = append(impressions, deliveredSection(row, "", len(items), len(cards)))
-		items = append(items, map[string]any{"type": discoverType(row), "title": row.Title, "items": cards})
+		items = append(items, map[string]any{"type": discoverType(row), "title": row.TitleMessage.Render(locale, row.Title), "items": cards})
 	}
 	reply(w, 200, map[string]any{"items": items})
 	i.recordDeliveredRows(v, impressions)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // Protocol identifies a surface independently of client product or platform.
@@ -346,7 +347,8 @@ type RowPaint struct {
 }
 
 type Row struct {
-	LayoutItemLimit  int // Entries can include alternatives until layout completes.
+	TitleMessage     *rowtext.Message `json:"-"`
+	LayoutItemLimit  int              // Entries can include alternatives until layout completes.
 	CollectionEdited bool
 	RankedTop10      bool
 	PreviewOnFocus   bool

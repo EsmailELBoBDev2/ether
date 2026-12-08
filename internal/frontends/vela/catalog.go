@@ -1165,6 +1165,7 @@ func (i *instance) buildBootstrap(r *http.Request, v *frontend.Viewer, t string,
 	return out, nil
 }
 func (i *instance) rows(w http.ResponseWriter, r *http.Request) {
+	varyLanguage(w)
 	r = r.WithContext(i.host.Experience.NoProviderWait(r.Context()))
 	v, t, e := i.viewer(r)
 	if e != nil {

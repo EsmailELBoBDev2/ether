@@ -633,6 +633,7 @@ func applyRule(row *core.HomeRow, p *rule) {
 		if name := fillLibraryName(p.Name, p.libraryName); name != "" {
 			row.Title = name
 			row.Hub.Title = name
+			row.Hub.TitleMessage = nil
 		}
 	}
 }
@@ -956,7 +957,7 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 			kind = hubKind(id)
 		}
 		items := candidate.Items
-		h := core.Hub{ID: id, CollectionEdited: candidate.CollectionEdited, Title: candidate.Title, Type: candidate.Type, Items: items, ItemCount: candidate.ItemCount, PreviewOnFocus: candidate.PreviewOnFocus, RankedTop10: candidate.RankedTop10}
+		h := core.Hub{ID: id, CollectionEdited: candidate.CollectionEdited, Title: candidate.Title, TitleMessage: candidate.TitleMessage, Type: candidate.Type, Items: items, ItemCount: candidate.ItemCount, PreviewOnFocus: candidate.PreviewOnFocus, RankedTop10: candidate.RankedTop10}
 		if candidate.ItemLimit > 0 && len(items) > candidate.ItemLimit {
 			h.Items, h.Backfill = items[:candidate.ItemLimit], items[candidate.ItemLimit:]
 			h.ItemCount = candidate.ItemLimit
@@ -1007,7 +1008,7 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 		candidate.Always = row.Mode == core.PlacementPinned
 		candidate.Style = row.Look.Style
 		candidate.HideWatched = row.Look.HideWatched
-		candidate.Title = row.Title
+		candidate.Title, candidate.TitleMessage = row.Title, row.Hub.TitleMessage
 		own := candidate.Present
 		candidate.Present = presentationFor(row, libs, situation.LibraryID, tab)
 		// The row's own default look (a plugin shelf's declared layout)
@@ -1287,6 +1288,9 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 				items = items[:limitN]
 			}
 			hr := a.homeRow(&rankedRow{c: c, items: items, hubID: id}, items, more)
+			if rule := pl.match(hr); rule != nil {
+				applyRule(&hr, rule)
+			}
 			return hr.Hub, len(hr.Items) > 0
 		}
 	}

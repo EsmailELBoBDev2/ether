@@ -109,6 +109,7 @@ func newHomeCache() *homeCache {
 func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string, build homeBuildFunc) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
+	w.Header().Add("Vary", "X-Plex-Language, X-Plex-Accept-Language, Accept-Language")
 	head := r.Method == http.MethodHead
 	uncached := func() {
 		if head {
@@ -311,6 +312,9 @@ func (s *Server) homeKey(route string, r *http.Request, pr *Request) string {
 		pr.Language, pr.ProfileExtra, pr.ClientCapabilities, string(capsJSON)} {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
+	}
+	if pr.RowLocale != "" && pr.RowLocale != "en" {
+		h.Write([]byte(pr.RowLocale))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

@@ -1,6 +1,7 @@
 package mediabrowser
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -52,12 +53,6 @@ func (i *instance) identityContext(r *http.Request) context.Context {
 type verifiedDeviceKey struct{}
 
 func device(r *http.Request) frontend.Device {
-	if stored, ok := r.Context().Value(verifiedDeviceKey{}).(frontend.Device); ok {
-		if stored.Language == "" {
-			stored.Language = r.Header.Get("Accept-Language")
-		}
-		return stored
-	}
 	p, _ := authhdr.MediaBrowser(r.Header.Get("Authorization"))
 	if len(p) == 0 {
 		p, _ = authhdr.MediaBrowser(r.Header.Get("X-Emby-Authorization"))
@@ -78,6 +73,11 @@ func device(r *http.Request) frontend.Device {
 		}
 		return ""
 	}
+	culture := cmp.Or(get("Culture", "X-Emby-Language"), r.Header.Get("X-MediaBrowser-Language"), r.Header.Get("Accept-Language"))
+	if stored, ok := r.Context().Value(verifiedDeviceKey{}).(frontend.Device); ok {
+		stored.Language = cmp.Or(culture, stored.Language)
+		return stored
+	}
 	client := get("Client", "X-Emby-Client")
 	return frontend.Device{
 		ID:         get("DeviceId", "X-Emby-Device-Id"),
@@ -86,7 +86,7 @@ func device(r *http.Request) frontend.Device {
 		Version:    get("Version", "X-Emby-Client-Version"),
 		DeviceName: get("Device", "X-Emby-Device-Name"),
 		Platform:   platformFromRequest(client, r.UserAgent()),
-		Language:   r.Header.Get("Accept-Language"),
+		Language:   culture,
 	}
 }
 

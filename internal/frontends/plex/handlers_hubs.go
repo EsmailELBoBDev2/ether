@@ -18,12 +18,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/go-chi/chi/v5"
-	"golang.org/x/text/unicode/norm"
-
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/go-chi/chi/v5"
+	"golang.org/x/text/unicode/norm"
 )
 
 // hubCtx says where a hub list came from, so each hub's "key" can fetch
@@ -180,6 +180,7 @@ type hubRender struct {
 
 func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, vis frontend.Visibility) hubRender {
 	h := hs.Hub
+	h.Title = h.TitleMessage.Render(pr.RowLocale, h.Title)
 	if len(h.Collections) > 0 {
 		return hubRender{paint: func(ctx context.Context) model.Hub { return s.renderCollectionCardHub(ctx, pr, h) }}
 	}
@@ -206,6 +207,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			if measured, err := s.recentlyWatchedHub(ctx, pr, sec, count); err == nil {
 				hs = measured
 				h = hs.Hub
+				h.Title = h.TitleMessage.Render(pr.RowLocale, h.Title)
 			}
 		}
 	}
@@ -617,7 +619,7 @@ func (s *Server) continueHub(ctx context.Context, pr *Request, v cwVariant, sec 
 	if count > 0 && len(items) > count {
 		items = items[:count]
 	}
-	hs := hubSpec{Hub: frontend.Hub{Title: "Continue Watching", Style: "hero", Promoted: true}, state: state}
+	hs := hubSpec{Hub: frontend.Hub{Title: "Continue Watching", TitleMessage: rowtext.Label("Continue Watching"), Style: "hero", Promoted: true}, state: state}
 	switch v {
 	case cwHome:
 		hs.ID, hs.Context, hs.key, hs.plain = "home.continue", "hub.home.continue", "/hubs/home/continueWatching", true
@@ -676,7 +678,7 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 	}
 	id := strconv.Itoa(sec.ID)
 	secCopy := sec
-	hs := hubSpec{Hub: frontend.Hub{Title: "Recently Added in " + sec.Title, Type: sec.Type, Style: "shelf", Promoted: true, Items: items}, renderSec: &secCopy}
+	hs := hubSpec{Hub: frontend.Hub{Title: "Recently Added in " + sec.Title, TitleMessage: rowtext.Template("Recently Added in {library}", "library", sec.Title), Type: sec.Type, Style: "shelf", Promoted: true, Items: items}, renderSec: &secCopy}
 	if sec.Type == frontend.TypeShow {
 		hs.ID, hs.Context, hs.Type = "tv.recentlyadded."+id, "hub.tv.recentlyadded", ""
 		hs.key = "/hubs/home/recentlyAdded?type=2&sectionID=" + id
@@ -1032,7 +1034,7 @@ func (s *Server) playlistsHubProjection(ctx context.Context, pr *Request, count 
 	}
 	h := model.Hub{
 		Key:           "/playlists/all?type=15&sort=lastViewedAt:desc&playlistType=video,audio",
-		Title:         "Recent Playlists",
+		Title:         rowtext.Label("Recent Playlists").Render(pr.RowLocale, "Recent Playlists"),
 		Type:          "playlist",
 		HubIdentifier: "home.playlists",
 		Context:       "hub.home.playlists",
@@ -1084,7 +1086,7 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 		}
 		if len(allowed) == 0 {
 			if len(parseSectionList(raw)) > 0 {
-				mc.Hub = []model.Hub{s.renderHub(ctx, pr, hubSpec{Hub: frontend.Hub{ID: "continueWatching", Title: "Continue Watching"}}, hubCtx{})}
+				mc.Hub = []model.Hub{s.renderHub(ctx, pr, hubSpec{Hub: frontend.Hub{ID: "continueWatching", Title: "Continue Watching", TitleMessage: rowtext.Label("Continue Watching")}}, hubCtx{})}
 				mc.Size = 1
 				s.write(w, r, mc)
 			} else {
@@ -1551,7 +1553,7 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 			items := pluginShelfTitles(row)
 			visible := items[:min(count, len(items))]
 			if len(s.openableTitlesWith(ctx, vis, pr.User, visible, shelfContainsAll(ctx, visible))) > 0 {
-				h := frontend.Hub{ID: id, Title: row.Title, Type: sec.Type, Items: items, Promoted: true}
+				h := frontend.Hub{ID: id, Title: row.Title, TitleMessage: row.TitleMessage, Type: sec.Type, Items: items, Promoted: true}
 				return hubSpec{Hub: h, uncacheablePluginShelf: stale || row.ScanTruncated, renderSec: &sec}, true, nil
 			}
 		}

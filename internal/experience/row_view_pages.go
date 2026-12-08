@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
@@ -81,7 +82,7 @@ func (s *RowViewService) resolveRowViews(ctx context.Context, reqs []frontend.Ro
 			if e = rows.Scan(&id, &rec.expires, &payload); e != nil {
 				return nil, e
 			}
-			if rec.expires <= s.o.Now().UnixMilli() || json.Unmarshal([]byte(payload), &rec.snapshot) != nil {
+			if rec.expires <= s.o.Now().UnixMilli() || json.Unmarshal([]byte(payload), &rec.snapshot) != nil || rowtext.Locale(rec.snapshot.Locale) != rowtext.Locale(first.Device.Language) {
 				return nil, ErrRowViewStale
 			}
 			out[id] = rec

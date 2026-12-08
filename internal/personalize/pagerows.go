@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // Rows built for a page: a page row whose source the engine's own rows
@@ -203,6 +204,23 @@ func pageCandRow(r *rule, base *pageRowBase, items []candItem, library, id, sour
 	info := infoFor(base.kind)
 	c := &candRow{kind: base.kind, id: id, title: title, reason: base.reason, context: info.context, source: base.source,
 		items: items, minItems: 1, scale: 1, keepOrder: base.keepOrder}
+	if r.Name == "" && base.source != core.RowSourceOwner && base.kind != SourceShelf {
+		label := sourceTitle
+		if base.kind == KindTrending && r.row != nil {
+			label = "Trending This Week"
+			if r.row.Source.Param("window", "week") == "day" {
+				label = "Trending Today"
+			}
+		}
+		c.titleMessage = rowtext.Label(label)
+		if library != "" {
+			c.titleMessage = rowtext.Template("{row} {library}", "row", label, "library", library)
+		} else if base.kind == KindTopRated && r.row != nil {
+			if genre := r.row.Source.Param("genre", ""); genre != "" {
+				c.titleMessage = rowtext.Template("Top Rated {genre}", "genre", genre)
+			}
+		}
+	}
 	if base.hub != nil {
 		c.collKey = base.hub.Key
 		if r.Status == "always" && strings.HasPrefix(base.kind, KindCollectionPrefix) {

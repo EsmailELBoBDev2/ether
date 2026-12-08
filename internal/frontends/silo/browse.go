@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 func notFound(w http.ResponseWriter) {
@@ -429,7 +430,7 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 		sectionReadError(w, err)
 		return
 	}
-	projected := projectSections(rows, native != "")
+	projected := projectSections(rows, native != "", rowtext.Locale(device(r).Language))
 	if rowID != "" {
 		projected = selectSection(projected, rowID)
 		if len(projected) == 0 {

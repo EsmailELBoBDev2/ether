@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"html"
 	"net/http"
 	"net/url"
@@ -843,7 +844,7 @@ func (s *Server) liveTVHubProjection(r *http.Request) (*model.Hub, frontend.Row)
 		items = items[:24]
 	}
 	md := s.liveDiscoveryToMetadata(r, items, channels)
-	h := &model.Hub{Key: liveProviderPath + "/watchnow/all", Title: "On Now", Type: "mixed", HubIdentifier: liveHomeHubID, Context: "hub.livetv.onnow", Size: len(md), Style: "shelf", Promoted: model.Ptr(true), Metadata: md}
+	h := &model.Hub{Key: liveProviderPath + "/watchnow/all", Title: rowtext.Label("On Now").Render(FromContext(r.Context()).RowLocale, "On Now"), Type: "mixed", HubIdentifier: liveHomeHubID, Context: "hub.livetv.onnow", Size: len(md), Style: "shelf", Promoted: model.Ptr(true), Metadata: md}
 	row := frontend.Row{ID: liveHomeHubID, Title: "On Now", Purpose: frontend.RowLive, Style: "shelf", Promoted: true}
 	for _, item := range items {
 		c := channels[item.ChannelID]

@@ -85,7 +85,7 @@ func LayoutRows(ctx context.Context, source core.NeutralHomeLayoutSource, _ []Li
 		indices[row.ID] = i
 		// Present carries the row's own defaults (a plugin shelf's declared
 		// layout) into the arrangement.
-		n := core.NeutralHomeRow{ID: row.ID, CollectionEdited: row.CollectionEdited, Title: row.Title, Kind: row.Kind, Purpose: row.Purpose, ItemCount: len(row.Entries), ItemLimit: row.LayoutItemLimit, Always: row.Layout.Always, PreviewOnFocus: row.PreviewOnFocus, RankedTop10: row.RankedTop10, Present: row.Layout.Present}
+		n := core.NeutralHomeRow{ID: row.ID, CollectionEdited: row.CollectionEdited, Title: row.Title, TitleMessage: row.TitleMessage, Kind: row.Kind, Purpose: row.Purpose, ItemCount: len(row.Entries), ItemLimit: row.LayoutItemLimit, Always: row.Layout.Always, PreviewOnFocus: row.PreviewOnFocus, RankedTop10: row.RankedTop10, Present: row.Layout.Present}
 		for _, entry := range row.Entries {
 			if entry.Title != nil {
 				n.Items = append(n.Items, *entry.Title)
@@ -142,7 +142,7 @@ func LayoutRows(ctx context.Context, source core.NeutralHomeLayoutSource, _ []Li
 			row.Items = arranged.Items
 		}
 		rank := len(out)
-		row.Title = arranged.Title
+		row.Title, row.TitleMessage = arranged.Title, arranged.TitleMessage
 		row.Rank = rank
 		row.Layout.Order = rank
 		row.Layout.Style = row.Style

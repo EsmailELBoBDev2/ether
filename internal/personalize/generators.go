@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/state"
 )
 
@@ -69,7 +70,7 @@ var generators = []generator{
 
 func newRow(kind, id, title, reason string, items []candItem) *candRow {
 	info := infoFor(kind)
-	return &candRow{kind: kind, id: id, title: title, reason: reason, context: info.context, source: info.source,
+	return &candRow{kind: kind, id: id, title: title, titleMessage: rowtext.Label(title), reason: reason, context: info.context, source: info.source,
 		items: items, minItems: 4, scale: 1}
 }
 
@@ -444,6 +445,10 @@ func (b *builder) genTop10() []*candRow {
 		}
 	}
 	r := newRow(KindTop10, "top10", "Top 10 for You", "The ten titles your taste model, what fans of your favourites love and your recent viewing momentum rate highest right now.", capItems(kept, 40))
+	r.titleMessage = rowtext.Template("Top 10 on {server} Today", "server", b.e.serverName())
+	if b.e.serverName() == "This Server" {
+		r.titleMessage = rowtext.Label("Top 10 Today")
+	}
 	r.maxItems, r.minItems = 10, 5
 	return []*candRow{r}
 }
@@ -569,6 +574,7 @@ func (b *builder) genBecause() []*candRow {
 		r := withTyped(newRow(KindBecause, fmt.Sprintf("because.%d", int64(s.Key)), "Because You Watched "+seed.Title,
 			fmt.Sprintf("You %s %s%s; these are the closest matches you haven't seen.", verb, seed.Title, agoPhrase(s.At, b.now)),
 			capItems(items, 40)), items)
+		r.titleMessage = rowtext.Template("Because You Watched {title}", "title", seed.Title)
 		r.scale = 1 - 0.07*float64(i)
 		rows = append(rows, r)
 	}
@@ -619,24 +625,25 @@ func (b *builder) genPerson() []*candRow {
 		if len(items) == 0 {
 			continue
 		}
-		title := "More with " + name
+		caption := "More with {name}"
 		switch info.role {
 		case "director":
-			title = "More from " + name
+			caption = "More from {name}"
 		case "writer":
-			title = "More Written by " + name
+			caption = "More Written by {name}"
 		case "creator":
-			title = "Created by " + name
+			caption = "Created by {name}"
 		case "cinematographer":
-			title = "Shot by " + name
+			caption = "Shot by {name}"
 		case "composer":
-			title = "Scored by " + name
+			caption = "Scored by {name}"
 		}
 		reason := fmt.Sprintf("%s is one of your most-watched %ss", name, roleNoun(info.role))
 		if credits > 1 {
 			reason = fmt.Sprintf("You've finished %d titles with %s", credits, name)
 		}
-		r := withTyped(newRow(KindPerson, fmt.Sprintf("person.%d", kv.k), title, reason, capItems(items, 40)), items)
+		r := withTyped(newRow(KindPerson, fmt.Sprintf("person.%d", kv.k), strings.ReplaceAll(caption, "{name}", name), reason, capItems(items, 40)), items)
+		r.titleMessage = rowtext.Template(caption, "name", name)
 		r.scale = 0.8 + 0.2*kv.w
 		rows = append(rows, r)
 	}
@@ -769,6 +776,7 @@ func (b *builder) genBridge() []*candRow {
 		title := fmt.Sprintf("Where %s Meets %s", p.a.Title.Title, p.c.Title.Title)
 		reason := fmt.Sprintf("Titles that connect what you loved about %s and %s.", p.a.Title.Title, p.c.Title.Title)
 		r := withTyped(newRow(KindBridge, id, title, reason, capItems(items, 40)), items)
+		r.titleMessage = rowtext.Template("Where {a} Meets {b}", "a", p.a.Title.Title, "b", p.c.Title.Title)
 		r.minItems = 5
 		r.scale = 0.92 - 0.06*float64(idx)
 		if len(items) < 5 {
@@ -915,6 +923,7 @@ func (b *builder) genNewThisWeek() []*candRow {
 	}
 	r := newRow(KindNewThisWeek, "newthisweek", title,
 		fmt.Sprintf("Released %s in %s, the genres you watch most.", window, strings.Join(genres, ", ")), capItems(items, 40))
+	r.titleMessage = rowtext.Template("New This Week in {genre}", "genre", genres[0])
 	return []*candRow{r}
 }
 
@@ -1123,12 +1132,13 @@ func (b *builder) genFranchise() []*candRow {
 				items[i].reason = "Still to watch in " + name
 			}
 		}
-		title := "Finish " + name
+		caption := "Finish {name}"
 		if !strings.HasSuffix(strings.ToLower(name), "collection") {
-			title = "Finish the " + name + " Films"
+			caption = "Finish the {name} Films"
 		}
-		r := newRow(KindFranchise, fmt.Sprintf("franchise.%d", cid), title,
+		r := newRow(KindFranchise, fmt.Sprintf("franchise.%d", cid), strings.ReplaceAll(caption, "{name}", name),
 			fmt.Sprintf("You've seen %d of %d %s films.", watched, released, name), items)
+		r.titleMessage = rowtext.Template(caption, "name", name)
 		r.keepOrder, r.minItems, r.collKey = true, 1, core.CollectionKey(cid)
 		r.scale = 0.7 + 0.3*float64(watched)/float64(released)
 		rows = append(rows, r)
@@ -1199,7 +1209,9 @@ func (b *builder) genLLM() []*candRow {
 		if !strings.HasPrefix(id, "llm.") {
 			id = "llm." + id
 		}
-		rows = append(rows, newRow(KindLLM, id, h.Title, "A themed row your LLM suggested from your recent favourites.", items))
+		row := newRow(KindLLM, id, h.Title, "A themed row your LLM suggested from your recent favourites.", items)
+		row.titleMessage = nil
+		rows = append(rows, row)
 	}
 	return rows
 }
@@ -1304,6 +1316,10 @@ func (b *builder) genPopularServer() []*candRow {
 	name := b.e.serverName()
 	r := newRow(KindPopularServer, "popular.server", "Popular on "+name,
 		"What other viewers on this server watched most in the last 30 days.", items)
+	r.titleMessage = rowtext.Template("Popular on {server}", "server", name)
+	if name == "This Server" {
+		r.titleMessage = rowtext.Label("Popular on This Server")
+	}
 	return []*candRow{r}
 }
 
@@ -1482,6 +1498,10 @@ func (b *builder) genTop10Today() []*candRow {
 	items := b.rank(eligible, score)
 	r := newRow(KindTop10Today, "top10.today", "Top 10 on "+b.e.serverName()+" Today",
 		"Today's most watched and talked-about titles with a trustworthy rating: trending now, catalogue popularity and what viewers here are watching.", items)
+	r.titleMessage = rowtext.Template("Top 10 on {server} Today", "server", b.e.serverName())
+	if b.e.serverName() == "This Server" {
+		r.titleMessage = rowtext.Label("Top 10 Today")
+	}
 	r.maxItems, r.minItems = 10, 5
 	r.keepOrder = true
 	return []*candRow{r}
@@ -1546,6 +1566,7 @@ func (b *builder) genShowcase() []*candRow {
 			}
 			r := withTyped(newRow(KindShowcase, "showcase."+genreSlug(g), "Acclaimed "+name,
 				fmt.Sprintf("A taste of the best %s, to learn what you like.", strings.ToLower(name)), capItems(items, 40)), items)
+			r.titleMessage = rowtext.Template("Acclaimed {genre}", "genre", g)
 			r.coldOnly, r.group, r.minItems = true, fmt.Sprint(ci), 6
 			rows = append(rows, r)
 		}

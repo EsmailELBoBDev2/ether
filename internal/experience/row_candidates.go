@@ -6,10 +6,12 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // RankedCandidate carries protocol-neutral selection and presentation data.
 type RankedCandidate struct {
+	TitleMessage   *rowtext.Message `json:"-"`
 	RankedTop10    bool
 	ID             string
 	Purpose        core.RowPurpose
@@ -70,7 +72,7 @@ func (c CandidateComposer) Rows(ctx context.Context, req frontend.RowRequest, si
 			if err != nil {
 				return nil, err
 			}
-			return []RankedCandidate{{ID: "home.continue", Purpose: frontend.RowContinue, Title: "Continue Watching", Style: "hero", Promoted: true, Items: resume}}, nil
+			return []RankedCandidate{{ID: "home.continue", Purpose: frontend.RowContinue, Title: "Continue Watching", TitleMessage: rowtext.Label("Continue Watching"), Style: "hero", Promoted: true, Items: resume}}, nil
 		}
 		hubs, err := c.Ranker.Home(ctx, req.Viewer, sit, req.Limit, allow)
 		if err != nil {
@@ -99,7 +101,7 @@ func (c CandidateComposer) Rows(ctx context.Context, req frontend.RowRequest, si
 			}
 		}
 		if !inserted {
-			hubs = append([]RankedCandidate{{ID: "home.continue", Purpose: core.RowPurpose("continue"), Title: "Continue Watching", Style: "hero", Promoted: true, Items: resume}}, hubs...)
+			hubs = append([]RankedCandidate{{ID: "home.continue", Purpose: core.RowPurpose("continue"), Title: "Continue Watching", TitleMessage: rowtext.Label("Continue Watching"), Style: "hero", Promoted: true, Items: resume}}, hubs...)
 		}
 		return hubs, nil
 	case frontend.PlacementLibrary:

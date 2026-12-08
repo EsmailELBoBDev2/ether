@@ -28,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/jellyfinweb"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 const (
@@ -295,6 +296,7 @@ func personalConfigKey(cfg personalHomeConfig) string {
 }
 
 type storedPersonalShelf struct {
+	TitleMessage   *rowtext.Message    `json:"titleMessage,omitempty"`
 	Purpose        frontend.RowPurpose `json:"purpose,omitempty"`
 	RankedTop10    bool                `json:"rankedTop10,omitempty"`
 	PreviewOnFocus bool                `json:"previewOnFocus,omitempty"`
@@ -308,7 +310,7 @@ type storedPersonalShelf struct {
 func encodeShelves(in []personalShelf) ([]byte, error) {
 	out := make([]storedPersonalShelf, len(in))
 	for i, shelf := range in {
-		out[i] = storedPersonalShelf{Purpose: shelf.row.Purpose, PreviewOnFocus: shelf.row.PreviewOnFocus, RankedTop10: shelf.row.RankedTop10, Number: shelf.number, WireID: shelf.wireID, Name: shelf.name, Kind: shelf.kind, Count: shelf.count}
+		out[i] = storedPersonalShelf{TitleMessage: shelf.row.TitleMessage, Purpose: shelf.row.Purpose, PreviewOnFocus: shelf.row.PreviewOnFocus, RankedTop10: shelf.row.RankedTop10, Number: shelf.number, WireID: shelf.wireID, Name: shelf.name, Kind: shelf.kind, Count: shelf.count}
 	}
 	return json.Marshal(out)
 }
@@ -323,7 +325,7 @@ func decodeShelves(body []byte) ([]personalShelf, error) {
 		if shelf.WireID == "" || shelf.Name == "" {
 			continue
 		}
-		out = append(out, personalShelf{number: shelf.Number, wireID: shelf.WireID, name: shelf.Name, kind: shelf.Kind, count: shelf.Count, placement: frontend.PlacementHome, row: frontend.Row{Purpose: shelf.Purpose, PreviewOnFocus: shelf.PreviewOnFocus, RankedTop10: shelf.RankedTop10}})
+		out = append(out, personalShelf{number: shelf.Number, wireID: shelf.WireID, name: shelf.Name, kind: shelf.Kind, count: shelf.Count, placement: frontend.PlacementHome, row: frontend.Row{TitleMessage: shelf.TitleMessage, Purpose: shelf.Purpose, PreviewOnFocus: shelf.PreviewOnFocus, RankedTop10: shelf.RankedTop10}})
 	}
 	return out, nil
 }
@@ -744,9 +746,10 @@ func (i *instance) rememberLoaded(key string, gen int64, cfg personalHomeConfig,
 }
 
 func (i *instance) personalFolder(r *http.Request, v *frontend.Viewer, shelf personalShelf) map[string]any {
+	name := shelf.row.TitleMessage.Render(rowtext.Locale(device(r).Language), shelf.name)
 	item := map[string]any{
-		"Id": shelf.wireID, "Name": shelf.name, "Type": "CollectionFolder", "CollectionType": i.collectionTypeDTO(shelf.kind),
-		"IsFolder": true, "ServerId": i.info.ID, "SortName": shelf.name, "DisplayPreferencesId": shelf.wireID,
+		"Id": shelf.wireID, "Name": name, "Type": "CollectionFolder", "CollectionType": i.collectionTypeDTO(shelf.kind),
+		"IsFolder": true, "ServerId": i.info.ID, "SortName": name, "DisplayPreferencesId": shelf.wireID,
 		"CanDelete": false, "CanDownload": false, "ProviderIds": map[string]string{}, "ChildCount": personalChildCount(shelf),
 	}
 	if i.protocol == "emby" {
@@ -1606,6 +1609,9 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 			items = append(items, item)
 		}
 		kind, baseline := recommendationWire(shelf.row)
+		if baseline == strings.TrimSpace(shelf.row.Title) {
+			baseline = shelf.row.TitleMessage.Render(rowtext.Locale(device(r).Language), baseline)
+		}
 		categories = append(categories, map[string]any{
 			"BaselineItemName": baseline, "CategoryId": shelf.wireID, "Items": items, "RecommendationType": kind,
 		})

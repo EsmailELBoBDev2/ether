@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/state"
@@ -2441,6 +2442,10 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			Entries:       entries,
 			Items:         copied,
 			ScanTruncated: page.ScanTruncated,
+		}
+		switch kind {
+		case "recentlyReleased", "recentlyAdded", "playlists", "topRated":
+			row.TitleMessage = rowtext.Label(title)
 		}
 		// A shelf's declared look is its default; a page's look wins.
 		row.Layout.Present.Layout = layout

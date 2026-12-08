@@ -12,7 +12,7 @@ import (
 func CandidateRows(candidates []RankedCandidate) []frontend.Row {
 	out := make([]frontend.Row, 0, len(candidates))
 	for _, c := range candidates {
-		row := frontend.Row{ID: c.ID, CollectionEdited: c.CollectionEdited, Title: c.Title, PreviewOnFocus: c.PreviewOnFocus, RankedTop10: c.RankedTop10, Purpose: c.Purpose, Style: c.Style, Promoted: c.Promoted, More: c.More, Collection: c.Key}
+		row := frontend.Row{ID: c.ID, CollectionEdited: c.CollectionEdited, Title: c.Title, TitleMessage: c.TitleMessage, PreviewOnFocus: c.PreviewOnFocus, RankedTop10: c.RankedTop10, Purpose: c.Purpose, Style: c.Style, Promoted: c.Promoted, More: c.More, Collection: c.Key}
 		items := c.Items
 		if len(c.Backfill) > 0 {
 			row.LayoutItemLimit = len(items)

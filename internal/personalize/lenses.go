@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // Lens rows: the Movies and TV Shows pages' own rows (kinds.go). Each is
@@ -294,6 +296,7 @@ func (b *builder) clustersOfType(typ core.MediaType) []*candRow {
 		r := newRow(KindTasteCluster, id, name,
 			fmt.Sprintf("You keep coming back to %s: %d %s you enjoyed. More in that vein you haven't seen.", strings.ToLower(name), cl.support, noun),
 			items)
+		r.titleMessage = rowtext.Template("{genre} · {theme}", "genre", cl.genre, "theme", cl.other)
 		r.minItems, r.scale = 5, 0.85+0.15*clamp(cl.score, 0, 1)
 		if len(items) < 5 {
 			if thinFallback == nil {
@@ -493,6 +496,7 @@ func (b *builder) genEra() []*candRow {
 		}
 		r := newRow(KindEra, fmt.Sprintf("era.%d", d), "Best of the "+decadeName(d)+" for You",
 			fmt.Sprintf("You've enjoyed %d films from the %ds; these are that decade's best you haven't seen.", count[d], d), items)
+		r.titleMessage = rowtext.Template("Best of the {decade} for You", "decade", strconv.Itoa(d))
 		r.minItems = 5
 		r.scale = 0.85 + 0.15*b.taste.Decade[d]
 		if len(items) < 5 {
@@ -590,6 +594,9 @@ func (b *builder) genWorld() []*candRow {
 			return
 		}
 		r := newRow(KindWorld, id, title, reason, items)
+		if len(filterLangs) == 1 {
+			r.titleMessage = rowtext.Template("{language} Cinema for You", "language", filterLangs[0])
+		}
 		if len(items) < 4 {
 			if thinFallback == nil {
 				thinFallback = r
@@ -803,6 +810,7 @@ func (b *builder) genTopGenre() []*candRow {
 			noun := genreNoun(g, typ)
 			r := newRow(KindTopGenre, "toprated.genre."+typeTag(typ)+genreSlug(g), "Top-Rated "+noun,
 				fmt.Sprintf("The best-rated %s you haven't watched in this genre.", strings.ToLower(noun)), items)
+			r.titleMessage = rowtext.Template("Top Rated {genre}", "genre", g)
 			r.minItems = 5
 			if len(items) < 5 {
 				if thinFallback == nil {
@@ -875,6 +883,7 @@ func (b *builder) genStudio() []*candRow {
 		}
 		r := newRow(KindStudio, "studio."+genreSlug(s), "More from "+s,
 			fmt.Sprintf("You've enjoyed %d %s films; more from them you haven't seen.", films[s], s), items)
+		r.titleMessage = rowtext.Template("More from {name}", "name", s)
 		r.minItems = 4
 		r.scale = 0.85 + 0.15*clamp(weight[s]/3, 0, 1)
 		if len(items) < 4 {

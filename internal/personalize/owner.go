@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // Owner-facing API (internal/admin: viewers, Home Designer, insights).
@@ -594,7 +595,7 @@ func legacyRow(hubID, title, kind, reason string, items []candItem) core.HomeRow
 		}
 	}
 	return core.HomeRow{HubID: hubID, Title: title, Kind: kind, Reason: reason, Source: core.RowSourcePlex,
-		Items: titles, ItemReasons: reasons, Hub: core.Hub{ID: hubID, Title: title, Items: titles}}
+		Items: titles, ItemReasons: reasons, Hub: core.Hub{ID: hubID, Title: title, TitleMessage: rowtext.Label(title), Items: titles}}
 }
 
 func insertBeforeHidden(rows []core.HomeRow, row core.HomeRow) []core.HomeRow {

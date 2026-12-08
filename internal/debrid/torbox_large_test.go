@@ -179,6 +179,9 @@ func TestTorBoxPreCachedZippedArchiveFailsOverAndSummarizes(t *testing.T) {
 			fmt.Fprint(w, `{"success":true,"data":{"torrent_id":91}}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/torrents/mylist":
 			fmt.Fprintf(w, `{"success":true,"data":{"id":91,"hash":"%s","download_present":true,"download_finished":true,"files":[{"id":0,"name":"No-Intro.zip","size":4000000000,"mimetype":"application/zip","zipped":true}]}}`, testHash)
+		case r.Method == http.MethodGet && r.URL.Path == "/torrents/requestdl":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"success":false,"error":"ITEM_NOT_FOUND"}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/torrents/controltorrent":
 			deleted++
 			fmt.Fprint(w, `{"success":true,"data":null}`)

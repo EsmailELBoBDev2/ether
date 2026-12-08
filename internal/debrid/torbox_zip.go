@@ -102,10 +102,10 @@ func (p *torBox) acquireFromZip(
 	cleanup func() bool,
 ) (*Acquired, error) {
 	zipErr := func(detail string, cause error) error {
+		cleanup()
 		if errors.Is(cause, ErrTransport) || errors.Is(cause, ErrRateLimited) || errors.Is(cause, ErrTransient) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled) {
 			return cause
 		}
-		cleanup()
 		if cause != nil {
 			return fmt.Errorf("torbox: torrent cached as zipped archive (%s): %s (%v): %w", torrentFileSummary(outerFiles), detail, cause, errProviderZipped)
 		}

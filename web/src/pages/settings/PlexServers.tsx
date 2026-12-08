@@ -110,6 +110,8 @@ function errorText(e: unknown): string {
       return t("Reading from Plex is turned off for this person.");
     case "sending_off":
       return t("Sending to Plex is turned off for this person.");
+    case "address_needs_token":
+      return t("Enter the Plex token again when you change the server address.");
     case "address":
       return t("Enter the server address, like http://192.168.1.10:32400");
     case "limit":
@@ -603,7 +605,9 @@ export function PlexServersManager({
             htmlFor="pms-token"
             hint={
               server.id
-                ? t("Leave blank to keep the saved token. Ether never shows it again.")
+                ? t(
+                    "Leave blank to keep the saved token at the same address. Enter it again if you change the address.",
+                  )
                 : t(
                     "In Plex Web, open any title's ⋯ menu, choose Get Info, then View XML. The token is the X-Plex-Token at the end of the address. Ether stores it encrypted and never shows it again.",
                   )

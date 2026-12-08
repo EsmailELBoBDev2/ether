@@ -32,6 +32,8 @@ func TestRoleAllows(t *testing.T) {
 		{mod, "GET", "/api/unknown-area", false},
 		{mod, "POST", "/api/viewers/preview", false},
 		{co, "PUT", "/api/config/server", false},
+		{co, "PUT", "/api/plex-servers/{id}", false},
+		{co, "GET", "/api/admin/prerolls/{id}/preview", false},
 		{co, "GET", "/api/unknown-area", false},
 		{co, "DELETE", "/api/auth/lockouts", false},
 		{co, "GET", "/api/me/identities", false},

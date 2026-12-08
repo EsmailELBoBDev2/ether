@@ -1291,9 +1291,10 @@ func defaultDataDir(goos string, getenv func(string) string, home func() (string
 		// when computed (in tests) on a non-Windows host.
 		return strings.TrimRight(base, `\/`) + `\Ether`
 	case "darwin":
-		if h, err := home(); err == nil {
+		if h, err := home(); err == nil && filepath.IsAbs(h) {
 			return filepath.Join(h, "Library", "Application Support", "Ether")
 		}
+		return "/Library/Application Support/Ether"
 	case "linux":
 		if euid() == 0 {
 			return "/var/lib/ether"
@@ -1302,8 +1303,10 @@ func defaultDataDir(goos string, getenv func(string) string, home func() (string
 			return filepath.Join(v, "ether")
 		}
 	}
-	h, _ := home()
-	return filepath.Join(h, ".local", "share", "ether")
+	if h, err := home(); err == nil && filepath.IsAbs(h) {
+		return filepath.Join(h, ".local", "share", "ether")
+	}
+	return "/var/lib/ether"
 }
 
 // Store loads, saves and broadcasts the config.

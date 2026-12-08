@@ -684,6 +684,9 @@ func TestPMSServerValidation(t *testing.T) {
 	if _, err := h.svc.Update(h.ctx, srv.ID, "Renamed", srv.URL, ""); err != nil {
 		t.Fatalf("update keeping token: %v", err)
 	}
+	if _, err := h.svc.Update(h.ctx, srv.ID, "Moved", "https://plex.example.test", ""); !errors.Is(err, ErrPMSAddressNeedsToken) {
+		t.Fatalf("update address without token: %v", err)
+	}
 	accts, err := h.svc.Accounts(h.ctx, srv.ID)
 	if err != nil || len(accts) != 2 { // the unnamed id 0 row is not a person
 		t.Fatalf("accounts = %+v, %v", accts, err)

@@ -32,7 +32,7 @@ var sensitive = map[string]bool{
 	"xetherrecoverytoken": true, "recoverytoken": true, "recoverycode": true,
 	"xetherstreamtoken": true, "streamtoken": true, "xetherreadtoken": true, "readtoken": true,
 	"xetherresolvetoken": true, "resolvetoken": true, "xetherviewertoken": true, "viewertoken": true,
-	"plugintoken": true, "sharetoken": true, "downloadtoken": true,
+	"xetherdeliverytoken": true, "plugintoken": true, "sharetoken": true, "downloadtoken": true,
 	"credential": true, "xetherplugincredential": true, "xetherbackuppassword": true, "xetherpick": true, "xembytoken": true, "xembyauthorization": true, "xmediabrowsertoken": true, "xroomtoken": true, "jointoken": true, "roomaccesstoken": true, "opentoken": true, "ticket": true, "code": true, "devicecode": true, "pincode": true, "codeverifier": true, "invite": true, "secrets": true, "tag": true, "imagetags": true, "backdropimagetags": true,
 	"username": true, "password": true, "passwd": true, "pwd": true, "pw": true, "newpw": true, "currentpw": true, "currentpassword": true, "pass": true, "passkey": true, "authkey": true, "torrentpass": true,
 	"secret": true, "clientsecret": true, "apikey": true, "xapikey": true, "apitoken": true,
@@ -86,7 +86,7 @@ var (
 	// the line, token headers and Authorization (in its canonical spelling,
 	// so prose such as "authorization: failed" is left alone) one value.
 	cookie      = regexp.MustCompile(`(?i)\b(cookie|set-cookie)(\s*:\s*\[?|:\[)([^\]\r\n]+)`)
-	tokenHeader = regexp.MustCompile(`(?i)\b(x-plex-token|x-ether-admin-token|x-ether-recovery-token|x-ether-stream-token|x-ether-read-token|x-ether-resolve-token|x-ether-viewer-token|x-ether-plugin-credential|x-ether-backup-password|x-ether-pick|x-emby-token|x-mediabrowser-token|x-room-token|x-api-key)(\s*:\s*\[?|:\[)([^\s\],;"]+)`)
+	tokenHeader = regexp.MustCompile(`(?i)\b(x-plex-token|x-ether-admin-token|x-ether-recovery-token|x-ether-stream-token|x-ether-read-token|x-ether-resolve-token|x-ether-viewer-token|x-ether-delivery-token|x-ether-plugin-credential|x-ether-backup-password|x-ether-pick|x-emby-token|x-mediabrowser-token|x-room-token|x-api-key)(\s*:\s*\[?|:\[)([^\s\],;"]+)`)
 	authHeader  = regexp.MustCompile(`\b(Authorization|Proxy-Authorization)(: ?\[?|:\[)((?:[A-Za-z]+ )?[^\s\],;"]+)`)
 	// scheme://user:password@host
 	userinfo = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]*):([^@/\s]+)@`)
@@ -97,7 +97,7 @@ var (
 	// Path capabilities and WebSocket subprotocol credentials have no key=value name.
 	pathCapability   = regexp.MustCompile(`(?i)(/(?:stremio/image|m3u/image|xtream/image|api/v2/images|sessions/lazy|ether/api/addon-relay|auth/keys|vela/v0/launch|vela/v0/pad)/|/(?:sessions/media|src)/[^/\s?#"']+/)([^/\s?#"']+)`)
 	appPath          = regexp.MustCompile(`(?i)(/(?:stremio|m3u)/)([^/\s?#"']+)`)
-	opaqueCredential = regexp.MustCompile(`\b(?:eg1_|er1_|ek1_|ether-credential\.|silo\.ticket\.)[A-Za-z0-9_-]+`)
+	opaqueCredential = regexp.MustCompile(`\b(?:eg1_|er1_|ek1_|flwh_|ether-credential\.|silo\.ticket\.)[A-Za-z0-9_-]+`)
 	// JSON Web Tokens by shape (header.payload.signature, base64url), so a
 	// signed stream URL or a token under any name is masked.
 	jwt = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]+`)
@@ -327,9 +327,6 @@ func Attr(a slog.Attr) slog.Attr {
 		}
 		return slog.Attr{Key: a.Key, Value: slog.GroupValue(clean...)}
 	}
-	if Sensitive(a.Key) && credentialValue(v) {
-		return slog.String(a.Key, Mask)
-	}
 	switch v.Kind() {
 	case slog.KindString:
 		if s := String(v.String()); s != v.String() {
@@ -341,6 +338,9 @@ func Attr(a slog.Attr) slog.Attr {
 		case error:
 			text = x.Error()
 		case *url.URL:
+			if x == nil {
+				return slog.Any(a.Key, nil)
+			}
 			text = x.String()
 		case url.URL:
 			text = x.String()

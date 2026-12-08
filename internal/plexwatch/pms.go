@@ -279,6 +279,8 @@ var (
 	ErrPMSLimit = errors.New("plexwatch: limit reached")
 	// ErrPMSNeedsToken means sending to Plex for this account needs its own token.
 	ErrPMSNeedsToken = errors.New("plexwatch: sending to Plex for this person needs their token for this server")
+	// ErrPMSAddressNeedsToken means a move requires the owner to enter a token.
+	ErrPMSAddressNeedsToken = errors.New("plexwatch: re-enter the Plex token when changing the server address")
 	// ErrPMSInvalid means the request is malformed.
 	ErrPMSInvalid = errors.New("plexwatch: invalid server settings")
 )
@@ -381,8 +383,8 @@ func (s *Servers) Add(ctx context.Context, name, baseURL, token string) (PMSServ
 }
 
 // Update renames a server, moves it to a new address or replaces its token.
-// An empty token keeps the stored one. The address must still answer as the
-// same server, so cursors and matches stay valid.
+// An empty token keeps the stored one only at the same address. The address
+// must still answer as the same server, so cursors and matches stay valid.
 func (s *Servers) Update(ctx context.Context, id int64, name, baseURL, token string) (PMSServer, error) {
 	row, err := s.loadServer(ctx, id)
 	if err != nil {
@@ -401,6 +403,9 @@ func (s *Servers) Update(ctx context.Context, id int64, name, baseURL, token str
 	}
 	sealed := ""
 	if token == "" {
+		if u.String() != row.baseURL {
+			return PMSServer{}, ErrPMSAddressNeedsToken
+		}
 		if token, err = s.open(row.token, row.machineID); err != nil {
 			return PMSServer{}, err
 		}

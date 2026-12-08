@@ -200,12 +200,8 @@ func (s *Store) SaveRole(ctx context.Context, r Role) (Role, error) {
 		if n >= MaxRoles {
 			return r, ErrInvalid
 		}
-		res, err := s.db.ExecContext(ctx, `INSERT INTO admin_roles(name, color, full_access, permissions, created_at) VALUES(?, ?, ?, ?, ?)`,
-			r.Name, r.Color, co, string(perms), s.now().Unix())
-		if err != nil {
-			return r, err
-		}
-		if r.ID, err = res.LastInsertId(); err != nil {
+		if err := s.db.QueryRowContext(ctx, `INSERT INTO admin_roles(name, color, full_access, permissions, created_at) VALUES(?, ?, ?, ?, ?) RETURNING id`,
+			r.Name, r.Color, co, string(perms), s.now().Unix()).Scan(&r.ID); err != nil {
 			return r, err
 		}
 		return s.Role(ctx, r.ID)

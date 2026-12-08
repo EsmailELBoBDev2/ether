@@ -2,6 +2,9 @@ package identity
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -31,6 +34,8 @@ CREATE INDEX identity_quickconnect_expiry ON identity_quickconnect(expires);
 `)
 	store.Register("identity_quickconnect", 2, `ALTER TABLE identity_quickconnect ADD COLUMN device_name TEXT NOT NULL DEFAULT ''; ALTER TABLE identity_quickconnect ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("identity_quickconnect", 3, `ALTER TABLE identity_quickconnect ADD COLUMN replay_token TEXT NOT NULL DEFAULT ''; ALTER TABLE identity_quickconnect ADD COLUMN replay_until INTEGER NOT NULL DEFAULT 0;`)
+	// Retire plaintext receipts from older versions. Their grants stay valid.
+	store.Register("identity_quickconnect", 4, `UPDATE identity_quickconnect SET replay_token='', replay_until=0 WHERE replay_token<>'';`)
 }
 
 // quickReplayWindow is how long a cancelled client may repeat the same secret
@@ -325,10 +330,28 @@ func (q *QuickConnect) PollSurfaceDevice(ctx context.Context, surface, secret st
 	return q.poll(ctx, surface, secret, &device)
 }
 
+// The device retains the polling secret. The database stores only its hash,
+// which cannot open a replay receipt.
+func quickReplayCipher(secret string) (cipher.AEAD, error) {
+	key, err := hkdf.Key(sha256.New, []byte(secret), nil, "ether quick connect replay", 32)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
 func (q *QuickConnect) poll(ctx context.Context, requestedSurface, secret string, replayDevice *core.Device) (string, error) {
 	hash, ok := secretHash(secret)
 	if !ok {
 		return "", core.ErrUnauthorized
+	}
+	receiptCipher, err := quickReplayCipher(secret)
+	if err != nil {
+		return "", err
 	}
 	tx, err := q.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -341,13 +364,14 @@ func (q *QuickConnect) poll(ctx context.Context, requestedSurface, secret string
 		return "", err
 	}
 	token := grantPrefix + base64.RawURLEncoding.EncodeToString(raw[:])
+	receipt := base64.RawURLEncoding.EncodeToString(receiptCipher.Seal(nil, nil, []byte(token), nil))
 	replayUntil := now + quickReplayWindow.Milliseconds()
 	var viewer int64
 	var surface, device, client, product, version string
-	err = tx.QueryRowContext(ctx, `UPDATE identity_quickconnect SET consumed=1, replay_token=?, replay_until=? WHERE secret_hash=? AND (?='' OR surface=?) AND surface<>'`+SurfaceOwnerAPI+`' AND viewer_id IS NOT NULL AND consumed=0 AND expires>? AND EXISTS (SELECT 1 FROM auth_users WHERE id=identity_quickconnect.viewer_id AND active=1 AND origin<>'dlna_guest') RETURNING viewer_id,surface,device_id,client,product,version`, token, replayUntil, hash, requestedSurface, requestedSurface, now).Scan(&viewer, &surface, &device, &client, &product, &version)
+	err = tx.QueryRowContext(ctx, `UPDATE identity_quickconnect SET consumed=1, replay_token=?, replay_until=? WHERE secret_hash=? AND (?='' OR surface=?) AND surface<>'`+SurfaceOwnerAPI+`' AND viewer_id IS NOT NULL AND consumed=0 AND expires>? AND EXISTS (SELECT 1 FROM auth_users WHERE id=identity_quickconnect.viewer_id AND active=1 AND origin<>'dlna_guest') RETURNING viewer_id,surface,device_id,client,product,version`, receipt, replayUntil, hash, requestedSurface, requestedSurface, now).Scan(&viewer, &surface, &device, &client, &product, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		if replayDevice != nil {
-			replayed, e := q.replay(ctx, tx, requestedSurface, hash, *replayDevice, now)
+			replayed, e := q.replay(ctx, tx, requestedSurface, hash, *replayDevice, now, receiptCipher)
 			if e == nil {
 				if err = tx.Commit(); err != nil {
 					return "", err
@@ -382,10 +406,10 @@ func (q *QuickConnect) poll(ctx context.Context, requestedSurface, secret string
 	return token, nil
 }
 
-func (q *QuickConnect) replay(ctx context.Context, tx *sql.Tx, requestedSurface, hash string, device core.Device, now int64) (string, error) {
-	var token, storedDevice, storedClient, surface string
+func (q *QuickConnect) replay(ctx context.Context, tx *sql.Tx, requestedSurface, hash string, device core.Device, now int64, receiptCipher cipher.AEAD) (string, error) {
+	var receipt, storedDevice, storedClient, surface string
 	var viewer int64
-	err := tx.QueryRowContext(ctx, `SELECT replay_token,device_id,client,viewer_id,surface FROM identity_quickconnect WHERE secret_hash=? AND (?='' OR surface=?) AND surface<>'`+SurfaceOwnerAPI+`' AND consumed=1 AND replay_until>? AND replay_token<>''`, hash, requestedSurface, requestedSurface, now).Scan(&token, &storedDevice, &storedClient, &viewer, &surface)
+	err := tx.QueryRowContext(ctx, `SELECT replay_token,device_id,client,viewer_id,surface FROM identity_quickconnect WHERE secret_hash=? AND (?='' OR surface=?) AND surface<>'`+SurfaceOwnerAPI+`' AND consumed=1 AND replay_until>? AND replay_token<>''`, hash, requestedSurface, requestedSurface, now).Scan(&receipt, &storedDevice, &storedClient, &viewer, &surface)
 	if err != nil {
 		return "", err
 	}
@@ -396,6 +420,15 @@ func (q *QuickConnect) replay(ctx context.Context, tx *sql.Tx, requestedSurface,
 	if !rotatingAndroidTV && (device.ID != storedDevice || device.Client != storedClient) {
 		return "", core.ErrUnauthorized
 	}
+	ciphertext, err := base64.RawURLEncoding.DecodeString(receipt)
+	if err != nil {
+		return "", core.ErrUnauthorized
+	}
+	plain, err := receiptCipher.Open(nil, nil, ciphertext, nil)
+	if err != nil {
+		return "", core.ErrUnauthorized
+	}
+	token := string(plain)
 	grantHashValue, ok := grantHash(token)
 	if !ok {
 		return "", core.ErrUnauthorized

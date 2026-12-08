@@ -39,7 +39,7 @@ var Catalog = []Group{
 		Segments: []string{"livetv", "guide", "channels", "programme"},
 		Routes:   []string{"/livetv"}},
 	{Key: "apps", Permissions: []string{"apps.view", "apps.manage"},
-		Segments: []string{"frontends", "apps", "vela", "plex-servers", "media-servers", "plex", "services", "remote-access", "playback"},
+		Segments: []string{"frontends", "apps", "vela", "media-servers", "plex", "services", "remote-access", "playback"},
 		Routes:   []string{"/apps", "/services", "/playback"}},
 	{Key: "plugins", Permissions: []string{"plugins.view", "plugins.manage"},
 		Segments: []string{"plugins", "plugins-setup", "plugin-tests", "extend", "flows", "agent", "mcp", "llm", "proposals", "actions"},
@@ -63,7 +63,7 @@ const (
 
 // These areas can expose credentials or change how the server authenticates,
 // executes code, or stores data.
-var ownerAreas = strings.Fields("auth me setup identities password owner config test outbound maintenance updates backups restore cluster migration adoption plugins-setup plugin-tests flows agent mcp llm proposals actions arr-integrations debrid mdblist simkl support traces notifications web-player auth-lockouts owner-api console-credentials addon-relay invite access indexer-sites sources credentials plex-auth owner-tokens")
+var ownerAreas = strings.Fields("auth me setup identities password owner config test outbound maintenance updates backups restore cluster migration adoption plugins-setup plugin-tests flows agent mcp llm proposals actions arr-integrations debrid mdblist simkl support traces notifications web-player auth-lockouts owner-api console-credentials addon-relay invite access indexer-sites sources credentials plex-auth owner-tokens plex-servers")
 
 var readPosts = map[string]bool{
 	"/api/collections/list":                          true,
@@ -128,6 +128,10 @@ func Permission(method, pattern string) string {
 		return OwnerOnly
 	}
 	switch area {
+	case "admin":
+		if tail == "prerolls" || strings.HasPrefix(tail, "prerolls/") {
+			return OwnerOnly
+		}
 	case "extend":
 		if read && (tail == "registry" || tail == "registry/{path...}") {
 			return ConsoleRead

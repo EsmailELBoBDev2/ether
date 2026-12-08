@@ -257,7 +257,11 @@ func indexerIdentity(ix config.Indexer, flareSolverr string) string {
 }
 
 func debridIdentity(p config.DebridProvider) string {
-	return strings.ToLower(strings.TrimSpace(p.Kind))
+	kind := strings.ToLower(strings.TrimSpace(p.Kind))
+	if kind == config.DebridDebridge {
+		return kind + "\x00" + normURL(p.WithEffectiveBaseURL().BaseURL)
+	}
+	return kind
 }
 
 // llmIdentity is the provider and the endpoint requests actually go to

@@ -132,8 +132,6 @@ var specialNonPublic = []netip.Prefix{
 	netip.MustParsePrefix("100::/64"),
 }
 
-var cloudMetadataIP = netip.MustParseAddr("169.254.169.254")
-
 // IsPublicIP reports whether ip is a routable public unicast address.
 // Loopback, RFC 1918 / RFC 4193 private, link-local (including
 // 169.254.0.0/16 cloud metadata), CGNAT, special-purpose, multicast and
@@ -145,7 +143,7 @@ func IsPublicIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() ||
-		cgnat.Contains(ip) {
+		cgnat.Contains(ip) || isCloudServiceIP(ip) {
 		return false
 	}
 	for _, p := range specialNonPublic {
@@ -259,24 +257,25 @@ func hasMediaURLPolicy(ctx context.Context) bool {
 	return enabled
 }
 
-var mediaCloudServiceAddresses = []netip.Prefix{
+var cloudServiceAddresses = []netip.Prefix{
 	netip.MustParsePrefix("fd00:ec2::/64"),
 	netip.MustParsePrefix("fd20:ce::254/128"),
 	netip.MustParsePrefix("100.100.100.200/32"),
 	netip.MustParsePrefix("168.63.129.16/32"),
 }
 
-func allowedMediaURLIP(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !IsPublicIP(ip) && !IsPrivateLANIP(ip) {
-		return false
-	}
-	for _, reserved := range mediaCloudServiceAddresses {
+func isCloudServiceIP(ip netip.Addr) bool {
+	for _, reserved := range cloudServiceAddresses {
 		if reserved.Contains(ip) {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+func allowedMediaURLIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return (IsPublicIP(ip) || IsPrivateLANIP(ip)) && !isCloudServiceIP(ip)
 }
 
 func allowedTrustedIP(ip netip.Addr, host string, allowLoopback bool) bool {
@@ -290,7 +289,7 @@ func allowedTrustedIP(ip netip.Addr, host string, allowLoopback bool) bool {
 	if ip.IsLoopback() && !allowLoopback {
 		return false
 	}
-	if ip == cloudMetadataIP && canonicalHost(host) != cloudMetadataIP.String() {
+	if (ip.IsLinkLocalUnicast() || isCloudServiceIP(ip)) && canonicalHost(host) != ip.String() {
 		return false
 	}
 	return true

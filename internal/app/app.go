@@ -1116,7 +1116,6 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { a.runClusterSync(ctx) })
 	background.start(func() { a.runBudgets(ctx) })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "Library catalogue sync", a.runCatalogueSync) })
-	background.start(func() { a.runLibrarySchedules(ctx) })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "prowlarr indexer sync", a.runProwlarrSync) })
 	background.start(func() { a.runEgress(ctx) })
 	background.start(func() { a.runSystemEvents(ctx) })
@@ -1270,6 +1269,9 @@ func (a *App) housekeeping(ctx context.Context) {
 			_ = a.users.FlushSeen(context.Background())
 			return
 		case <-receiptTimer.C:
+			if a.pluginsRT != nil && a.pluginsRT.librarySchedules != nil {
+				a.pluginsRT.librarySchedules.check()
+			}
 			err := receiptSweep.pass(ctx, a.cluster.IsLeader(), time.Now, func(ctx context.Context, now time.Time, shard int64) error {
 				_, err := experience.PruneReceiptShard(ctx, a.db, now, shard)
 				return err

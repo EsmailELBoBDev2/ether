@@ -69,9 +69,10 @@ func (s *Schedule) Allows(now time.Time) bool {
 	if s.IsZero() {
 		return true
 	}
-	if len(s.Months) > 0 && !slices.Contains(s.Months, int(now.Month())) {
-		return false
-	}
+	return s.allowsWeekTime(now) && s.allowsDate(now)
+}
+
+func (s *Schedule) allowsWeekTime(now time.Time) bool {
 	// Late (10 PM–5 AM) belongs to the evening it started on, so a Friday
 	// late row still shows at 1 AM Saturday.
 	day := now
@@ -104,6 +105,13 @@ func (s *Schedule) Allows(now time.Time) bool {
 				return false
 			}
 		}
+	}
+	return true
+}
+
+func (s *Schedule) allowsDate(now time.Time) bool {
+	if len(s.Months) > 0 && !slices.Contains(s.Months, int(now.Month())) {
+		return false
 	}
 	if len(s.Dates) > 0 {
 		ok := false

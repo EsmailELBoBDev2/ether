@@ -49,6 +49,7 @@ const (
 
 // KindCatalogDeps configures a KindCatalog adapter.
 type KindCatalogDeps struct {
+	ScheduleNow     func() time.Time
 	TitleInLibrary  func(context.Context, core.Library, core.RatingKey) (bool, error)
 	TitlesInLibrary func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
 
@@ -90,6 +91,7 @@ type liveSearchMemo struct {
 // experience.PluginLibraries so client surfaces read exclusively from the
 // local store on browse, detail, children and facet paths.
 type KindCatalog struct {
+	scheduleNow     func() time.Time
 	hostKindsMu     sync.RWMutex
 	hostKinds       map[string]*HostKind
 	titleInLibrary  func(context.Context, core.Library, core.RatingKey) (bool, error)
@@ -143,6 +145,7 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 		timeout = defaultLiveSearchTimeout
 	}
 	c := &KindCatalog{
+		scheduleNow:       deps.ScheduleNow,
 		syncCtx:           syncCtx,
 		titleInLibrary:    deps.TitleInLibrary,
 		titlesInLibrary:   deps.TitlesInLibrary,
@@ -475,6 +478,13 @@ func (c *KindCatalog) Library(ctx context.Context, id core.LibraryID) (core.Libr
 	return c.libs.Get(ctx, id)
 }
 
+func (c *KindCatalog) scheduleTime() time.Time {
+	if c.scheduleNow != nil {
+		return c.scheduleNow()
+	}
+	return time.Now()
+}
+
 // IsPluginLibraryActive reports whether lib's owning plugin is installed,
 // enabled, has catalog_provider active (not disabled via RolesOff), declares a
 // library for KindKey whose schedule (library.when) is open now, and has no
@@ -509,36 +519,12 @@ func (c *KindCatalog) IsPluginLibraryActive(ctx context.Context, lib core.Librar
 		}
 		for _, k := range e.Contributes.MediaKinds {
 			if k.Key == lib.KindKey {
-				return k.HasLibrary() && k.Library.OpenAt(time.Now()), nil
+				return k.HasLibrary() && k.Library.OpenAt(c.scheduleTime()), nil
 			}
 		}
 		return false, nil
 	})
 	return active
-}
-
-// LibrarySchedule returns the schedule (library.when) the plugin declares for
-// lib's kind, or nil when the library is not scheduled or not a plugin
-// library. The app watches these to refresh apps when a library opens or
-// closes.
-func (c *KindCatalog) LibrarySchedule(ctx context.Context, lib core.Library) *core.Schedule {
-	if c == nil || c.mgr == nil || lib.Source != core.LibraryPlugin || lib.PluginID == "" || lib.KindKey == "" {
-		return nil
-	}
-	r, err := c.mgr.Get(ctx, lib.PluginID)
-	if err != nil {
-		return nil
-	}
-	e := r.Manifest.EffectiveEther()
-	if e == nil {
-		return nil
-	}
-	for _, k := range e.Contributes.MediaKinds {
-		if k.Key == lib.KindKey && !k.Library.When.IsZero() {
-			return k.Library.When
-		}
-	}
-	return nil
 }
 
 // RootMediaType implements experience.PluginLibraries.

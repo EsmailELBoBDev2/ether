@@ -102,6 +102,9 @@ type Backends struct {
 
 // Deps are the plugin host's explicit dependencies.
 type Deps struct {
+	// OnRecordsChanged runs after local and remote plugin changes are applied.
+	OnRecordsChanged func()
+
 	ScheduleManifestRefreshExternally bool
 	OperatorPolicy                    operatorpolicy.Policy
 	FFmpeg, FFprobe                   string
@@ -399,6 +402,9 @@ func (m *Manager) isLeader() bool {
 }
 
 func (m *Manager) broadcast(ctx context.Context) {
+	if m.deps.OnRecordsChanged != nil {
+		m.deps.OnRecordsChanged()
+	}
 	if m.deps.Bus != nil {
 		_ = m.deps.Bus.Publish(ctx, "invalidate:plugins", []byte(m.busOrigin))
 	}
@@ -413,6 +419,9 @@ func (m *Manager) SubscribeInvalidations() func() {
 	return m.deps.Bus.Subscribe("invalidate:plugins", func(origin []byte) {
 		if m.busOrigin != "" && string(origin) == m.busOrigin {
 			return
+		}
+		if m.deps.OnRecordsChanged != nil {
+			defer m.deps.OnRecordsChanged()
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

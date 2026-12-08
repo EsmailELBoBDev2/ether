@@ -48,20 +48,21 @@ import (
 
 // pluginRuntime is the plugin host and its adapters.
 type pluginRuntime struct {
-	mgr            *plugins.Manager
-	cat            *catalogue.Service
-	studio         *studio.Studio
-	tunnel         *remote.TunnelServer
-	pairing        *remote.Pairing
-	pluginHost     http.Handler
-	subtitleProbe  *adapters.SubtitleProbe
-	catalogImports *adapters.CatalogImporter
-	pluginitems    *pluginitems.Service
-	blobcache      *blobcache.Cache
-	launchResume   *clientlaunch.ResumeStore
-	kindCatalog    *adapters.KindCatalog
-	kindResolver   *adapters.KindResolver
-	screens        *screens.Service
+	librarySchedules *librarySchedules
+	mgr              *plugins.Manager
+	cat              *catalogue.Service
+	studio           *studio.Studio
+	tunnel           *remote.TunnelServer
+	pairing          *remote.Pairing
+	pluginHost       http.Handler
+	subtitleProbe    *adapters.SubtitleProbe
+	catalogImports   *adapters.CatalogImporter
+	pluginitems      *pluginitems.Service
+	blobcache        *blobcache.Cache
+	launchResume     *clientlaunch.ResumeStore
+	kindCatalog      *adapters.KindCatalog
+	kindResolver     *adapters.KindResolver
+	screens          *screens.Service
 	// adapterCtrl keeps plugin-provided frontend adapters registered with
 	// the frontend registry; adapterTickets mints the scoped stream tickets
 	// adapter responses embed.
@@ -95,7 +96,17 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	if a.transcoder != nil {
 		ffmpeg, ffprobe = a.transcoder.FFmpegPath(), a.transcoder.FFprobePath()
 	}
+	now := a.fixtureClock()
+	hostZone := newHostZoneChecker()
+	if now == nil {
+		now = time.Now
+	} else {
+		hostZone = nil
+	}
+	schedules := &librarySchedules{now: now, hostZone: hostZone, libs: a.libraries, log: a.log}
+	a.closers = append(a.closers, schedules.close)
 	mgr, err := plugins.New(plugins.Deps{
+		OnRecordsChanged:                  schedules.refresh,
 		ScheduleManifestRefreshExternally: true,
 		OperatorPolicy:                    a.cfg.OperatorPolicy(),
 		FFmpeg:                            ffmpeg,
@@ -491,6 +502,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	blobs := a.mediaFiles
 
 	kindCatalog := adapters.AttachKindCatalog(runCtx, adapters.KindCatalogDeps{
+		ScheduleNow: schedules.localNow,
 		TitleInLibrary: func(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
 			return a.catalog.TitleInFilter(ctx, libraryTitleAccessFilter(lib, key), key)
 		},
@@ -666,7 +678,11 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	if a.resolver != nil {
 		a.resolver.SetRankingHooks(adapters.Ranking{Manager: mgr, Registry: a.extendRT.registry})
 	}
+	schedules.mu.Lock()
+	schedules.list = mgr.List
+	schedules.mu.Unlock()
 	unsubscribe := mgr.SubscribeInvalidations()
+	schedules.refresh()
 
 	var studioSvc *studio.Studio
 	if cfg.OperatorPolicy().Allows(operatorpolicy.PluginCode) {
@@ -787,21 +803,22 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		pluginWorkers.Wait()
 	})
 	return &pluginRuntime{
-		subtitleProbe:  subtitleProbe,
-		catalogImports: catalogImports,
-		mgr:            mgr,
-		cat:            cat,
-		studio:         studioSvc,
-		tunnel:         tunnel,
-		pairing:        pairing,
-		pluginHost:     host,
-		pluginitems:    itemsSvc,
-		blobcache:      blobs,
-		launchResume:   clientlaunch.NewResumeStore(filepath.Join(a.opts.DataDir, "client-resume"), blobs),
-		kindCatalog:    kindCatalog,
-		kindResolver:   kindResolver,
-		screens:        screensSvc,
-		adapterTickets: adapterTickets,
+		librarySchedules: schedules,
+		subtitleProbe:    subtitleProbe,
+		catalogImports:   catalogImports,
+		mgr:              mgr,
+		cat:              cat,
+		studio:           studioSvc,
+		tunnel:           tunnel,
+		pairing:          pairing,
+		pluginHost:       host,
+		pluginitems:      itemsSvc,
+		blobcache:        blobs,
+		launchResume:     clientlaunch.NewResumeStore(filepath.Join(a.opts.DataDir, "client-resume"), blobs),
+		kindCatalog:      kindCatalog,
+		kindResolver:     kindResolver,
+		screens:          screensSvc,
+		adapterTickets:   adapterTickets,
 	}, nil
 }
 

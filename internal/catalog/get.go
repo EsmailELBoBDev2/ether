@@ -658,6 +658,27 @@ func (c *Catalog) getEpisode(ctx context.Context, key core.RatingKey) (*core.Tit
 	if err != nil {
 		return nil, core.ErrNotFound
 	}
+	return c.loadEpisodeExternalIDs(ctx, key, st), nil
+}
+
+// MaterializeEpisodeSeason uses the same cached season fill as getEpisode.
+func (c *Catalog) MaterializeEpisodeSeason(ctx context.Context, key core.RatingKey) {
+	if key.Kind() == core.KindSeason && c.TMDBConfigured() {
+		_, _ = c.fetchSeason(ctx, key.TMDB(), key.Season())
+	}
+}
+
+// MaterializeEpisodeIDs fills external IDs on an episode already mirrored by
+// its season. It is useful when a provider identifies the episode without TMDB.
+func (c *Catalog) MaterializeEpisodeIDs(ctx context.Context, key core.RatingKey) {
+	if key.Kind() == core.KindEpisode {
+		if st, err := c.loadByKey(ctx, key); err == nil {
+			c.loadEpisodeExternalIDs(ctx, key, st)
+		}
+	}
+}
+
+func (c *Catalog) loadEpisodeExternalIDs(ctx context.Context, key core.RatingKey, st *storedTitle) *core.Title {
 	// Best-effort episode external ids (its own IMDb id is useful to indexers).
 	// A season refresh that just failed will fail these too; do not fan that
 	// wait out across every episode in a list.
@@ -687,11 +708,11 @@ func (c *Catalog) getEpisode(ctx context.Context, key core.RatingKey) (*core.Tit
 		}
 		if c.hydrate(ctx, refreshKey, hydrateWait, fetch) == nil {
 			if st2, err := c.loadByKey(ctx, key); err == nil {
-				return &st2.t, nil
+				return &st2.t
 			}
 		}
 	}
-	return &st.t, nil
+	return &st.t
 }
 
 // seasonsOfShow lists a show's seasons that have aired: their own air date

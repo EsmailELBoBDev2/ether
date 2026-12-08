@@ -23,23 +23,28 @@ func (c *Client) resolveProgress(ctx context.Context, media string, item progres
 	if label == "" {
 		label = fmt.Sprintf("#%d", ids.Trakt)
 	}
+	t, err := c.progressTitle(ctx, ids, typ)
+	return t, label, err
+}
+
+func (c *Client) progressTitle(ctx context.Context, ids traktIDs, typ core.MediaType) (*core.Title, error) {
 	key, err := c.matchProgressIDs(ctx, ids, typ)
 	if err != nil || key == 0 {
-		return nil, label, err
+		return nil, err
 	}
 	t, err := c.progressCatalog.StoredTitle(ctx, key)
 	if errors.Is(err, core.ErrNotFound) {
-		return nil, label, nil
+		return nil, nil
 	}
 	if err != nil || t == nil {
-		return nil, label, err
+		return nil, err
 	}
 	if t.Type != typ || ids.TMDB > 0 && t.IDs.TMDB > 0 && ids.TMDB != t.IDs.TMDB ||
 		ids.TVDB > 0 && t.IDs.TVDB > 0 && ids.TVDB != t.IDs.TVDB ||
 		ids.IMDB != "" && t.IDs.IMDB != "" && ids.IMDB != t.IDs.IMDB {
-		return nil, label, nil
+		return nil, nil
 	}
-	return t, label, nil
+	return t, nil
 }
 
 // Use the intersection of available provider matches. Conflicting provider

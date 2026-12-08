@@ -60,6 +60,7 @@ type progressImport struct {
 	lease   int64
 	retry   int64
 	playing map[core.RatingKey]time.Time
+	seasons map[core.RatingKey]bool
 }
 
 func (c *Client) checkProgress(ctx context.Context, userID int64, manual bool) (err error) {
@@ -96,15 +97,28 @@ func (c *Client) checkProgress(ctx context.Context, userID int64, manual bool) (
 		{media: "episodes", playback: true, activity: activities.Episodes.Paused},
 	}
 	var sectionErr error
+	var retrySections []progressSection
 	for _, section := range sections {
 		n, err := imp.readSection(ctx, section, now, manual)
 		imported += n
-		if err != nil {
+		if err == nil {
+			retrySections = append(retrySections, section)
+		} else {
 			sectionErr = errors.Join(sectionErr, fmt.Errorf("%s: %w", section.path(), err))
 			if ctx.Err() != nil || imp.retry != 0 || errors.Is(err, errProgressLinkChanged) ||
 				errors.Is(err, ErrNotConnected) || errors.Is(err, ErrRevoked) || errors.Is(err, ErrNotConfigured) {
 				break
 			}
+		}
+	}
+	// Apply retries after fetching so a complete snapshot discards deleted
+	// history and stopped playback before either can be imported.
+	imp.seasons = make(map[core.RatingKey]bool)
+	for _, section := range retrySections {
+		n, err := imp.retryUnmatched(ctx, section, now)
+		imported += n
+		if err != nil {
+			return errors.Join(sectionErr, fmt.Errorf("%s unmatched: %w", section.path(), err))
 		}
 	}
 	return sectionErr
@@ -174,11 +188,12 @@ type progressItem struct {
 }
 
 type remoteItem struct {
-	key      core.RatingKey
-	title    string
-	at       int64
-	progress float64
-	observed int64
+	key       core.RatingKey
+	title     string
+	at        int64
+	progress  float64
+	observed  int64
+	matchData string
 }
 
 func (imp *progressImport) liveClock(ctx context.Context, key core.RatingKey) time.Time {
@@ -203,13 +218,25 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 	}
 	prior.auditPending = pending != 0
 	lastAudit := time.Unix(0, max(prior.observed, prior.auditAttempted))
-	audit := !manual && prior.observed != 0 && (section.playback || prior.auditPending) &&
-		!observed.Before(lastAudit.Add(progressAuditInterval))
+	forceHistory := manual && !section.playback
+	var audit bool
+	if !manual && prior.observed != 0 && !observed.Before(lastAudit.Add(progressAuditInterval)) {
+		audit = section.playback || prior.auditPending
+		if !audit {
+			// The existing partial index makes this a single seek. This also
+			// picks up legacy rows whose provider IDs need a complete read.
+			err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM trakt_progress_item
+				WHERE user_id=? AND section=? AND rating_key=0)`, imp.userID, path).Scan(&audit)
+			if err != nil {
+				return 0, err
+			}
+		}
+	}
 	activity := prior.activity
 	if !section.activity.IsZero() {
 		activity = max(activity, section.activity.UnixNano())
 	}
-	if !audit && activity == prior.activity {
+	if !forceHistory && !audit && activity == prior.activity {
 		return 0, nil
 	}
 	if audit {
@@ -219,7 +246,7 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 			return 0, err
 		}
 	}
-	snapshot, err := imp.fetchSection(ctx, section, prior, audit)
+	snapshot, err := imp.fetchSection(ctx, section, prior, audit || forceHistory)
 	if err != nil {
 		return 0, err
 	}
@@ -263,6 +290,13 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 				}
 			}
 		}
+		if cur.key == 0 {
+			data, err := json.Marshal(item)
+			if err != nil {
+				return imported, err
+			}
+			cur.matchData = string(data)
+		}
 		changed[id] = cur
 	}
 
@@ -297,10 +331,10 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 		}
 	}
 	for id, item := range changed {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO trakt_progress_item(user_id,section,trakt_id,rating_key,title,event_at,progress,observed)
-			VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user_id,section,trakt_id) DO UPDATE SET rating_key=excluded.rating_key,
-			title=excluded.title,event_at=excluded.event_at,progress=excluded.progress,observed=excluded.observed`,
-			imp.userID, path, id, item.key, item.title, item.at, item.progress, item.observed); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO trakt_progress_item(user_id,section,trakt_id,rating_key,title,event_at,progress,observed,match_data)
+			VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,section,trakt_id) DO UPDATE SET rating_key=excluded.rating_key,
+			title=excluded.title,event_at=excluded.event_at,progress=excluded.progress,observed=excluded.observed,match_data=excluded.match_data`,
+			imp.userID, path, id, item.key, item.title, item.at, item.progress, item.observed, item.matchData); err != nil {
 			return imported, err
 		}
 	}
@@ -361,13 +395,13 @@ func historyDigest(items []progressItem, media string) string {
 // head alone can hide compensating edits. A matching window proves only that
 // window, so active viewers also reconcile the unverified tail periodically.
 // Only a complete snapshot is allowed to remove missing items.
-func (imp *progressImport) fetchSection(ctx context.Context, section progressSection, prior historyCursor, audit bool) (progressSnapshot, error) {
+func (imp *progressImport) fetchSection(ctx context.Context, section progressSection, prior historyCursor, forceFull bool) (progressSnapshot, error) {
 	snapshot := progressSnapshot{items: make(map[int64]progressItem)}
 	seen := make(map[int64]struct{})
 	var window []progressItem
 	var overlap []progressItem
 	overlapSize := min(historyOverlap, prior.total)
-	tryAppend := !section.playback && !audit && prior.overlapDigest != "" && overlapSize > 0
+	tryAppend := !section.playback && !forceFull && prior.overlapDigest != "" && overlapSize > 0
 	maxPages := historySnapshotPages
 	if section.playback {
 		maxPages = playbackSnapshotPages

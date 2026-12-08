@@ -184,7 +184,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 // ResolveReadyChannel opens exactly the locally verified candidate selected by
 // the channel race, after checking for a preferred local file on Auto.
 func (s *Service) ResolveReadyChannel(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
-	if req.Title != nil && core.IsAutoVersionSelector(req.Prefer) && s.PinnedReleaseID(req) == "" {
+	if pin, _ := s.pinForResolve(req); req.Title != nil && core.IsAutoVersionSelector(req.Prefer) && pin == nil {
 		search := s.searchRequest(ctx, req.Title)
 		if s.mayHaveLocalFileFor(ctx, search) {
 			profile := SelectProfileForTitle(s.qualityCfg(), req.Client, req.User, req.Title, s.membershipFor(ctx, req.Title))

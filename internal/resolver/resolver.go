@@ -1360,9 +1360,18 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		ctx = context.WithValue(ctx, skipPreferenceKey{}, id)
 		return nil, nil, false
 	}
-	// The owner's pin leads Auto. Saved viewer choices remain fallbacks.
+	// The owner's pin leads Auto, including preferred pins before local files.
+	// Saved viewer choices remain fallbacks.
 	if pin != nil && !pin.Fallback {
 		return resolveOwnerPin()
+	}
+	if pin != nil {
+		if res, err, done := preferOwnerPin(); done {
+			return res, err
+		}
+	}
+	if failedPreference != "" {
+		exclude[failedPreference] = true
 	}
 	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
 	mayHaveLocal := s.mayHaveLocalFileFor(ctx, sreq)
@@ -1396,14 +1405,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			}
 			localFiles = slices.DeleteFunc(localFiles, func(rel core.Release) bool { return exclude[rel.ID] })
 		}
-	}
-	if pin != nil {
-		if res, err, done := preferOwnerPin(); done {
-			return res, err
-		}
-	}
-	if failedPreference != "" {
-		exclude[failedPreference] = true
 	}
 	// Arr can import an Ether download after the grab-time catalogue match
 	// missed. The mapped, authenticated stream file ties that grab to this

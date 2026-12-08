@@ -61,11 +61,16 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 	if !m.ownerPinAllowsRequest(req, "") {
 		return true
 	}
+	if id != "" {
+		if eligible {
+			return id == releaseID
+		}
+		if id == releaseID {
+			return false
+		}
+	}
 	if !core.DiscNavigation(ctx) && m.mayHaveLocalFile(ctx, req) {
 		return false
-	}
-	if id != "" {
-		return eligible == (id == releaseID)
 	}
 	if grabs, ok := m.deps.Resolver.(interface {
 		MappedArrGrab(context.Context, core.ResolveRequest) string

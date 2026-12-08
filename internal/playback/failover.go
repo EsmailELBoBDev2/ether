@@ -256,7 +256,8 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 	}
 	if auto && res != nil && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
-		s.caps.BroadcastBitrateKbps == 0 && (m.ownerPinAllows(s, "") && m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user}) || !s.caps.Download && !m.ownerChoiceCovers(s, res.Release.ID)) {
+		s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) &&
+		(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user})) {
 		if checker, ok := m.deps.Resolver.(interface {
 			RecheckPreparedAuto(context.Context, core.ResolveRequest, *core.Resolution) (*core.Resolution, error)
 		}); ok && !s.isKind() {

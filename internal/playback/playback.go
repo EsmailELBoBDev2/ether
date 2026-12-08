@@ -1082,6 +1082,9 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			!m.ownerPinAllows(s, "") {
 			return true
 		}
+		if g := s.current(); g != nil && m.ownerChoiceCovers(s, g.releaseID()) {
+			return true
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.checkedLocalFiles && s.viewerState != "stopped" && s.stopAt.IsZero() && !s.stoppedBySurface

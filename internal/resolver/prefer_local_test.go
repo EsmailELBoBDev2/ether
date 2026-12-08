@@ -332,3 +332,81 @@ func TestLocalFirstHungSourceFailsFastAndFallsBack(t *testing.T) {
 		})
 	})
 }
+
+func TestLocalFirstRespectsPreferredOwnerPinAndSpecialModes(t *testing.T) {
+	ctx := t.Context()
+	local := withParsed(rel("local", "The.Signal.1999.720p.WEB-DL.AAC2.0.H264-GRP.mkv", 2000))
+	local.Protocol, local.GUID = "direct", "plugin:folders:file:/media/signal.mkv"
+	remote := withParsed(rel("remote", "The.Signal.1999.1080p.WEB-DL.AAC2.0.H264-GRP", 6000))
+
+	t.Run("preferred owner pin beats local file on Auto", func(t *testing.T) {
+		idx := &presenceLocalIndexer{
+			fakeIndexer: fakeIndexer{releases: []core.Release{remote}},
+			mayHave:     true,
+			folders:     []core.Release{local},
+		}
+		s := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+		defer s.Close()
+
+		if _, err := s.PinWithFallback(ctx, matrixTitle().Key, "", remote, "", true); err != nil {
+			t.Fatal(err)
+		}
+		play := core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
+		got, err := s.Resolve(play, core.ResolveRequest{Title: matrixTitle(), Client: webCaps()})
+		if err != nil || got == nil || got.Release.ID != remote.ID {
+			t.Fatalf("preferred owner pin lost to local file: got=%+v err=%v", got, err)
+		}
+		if idx.folderCalls.Load() != 0 || idx.arrCalls.Load() != 0 {
+			t.Fatalf("preferred owner pin still queried local sources: arr=%d folders=%d",
+				idx.arrCalls.Load(), idx.folderCalls.Load())
+		}
+	})
+
+	t.Run("failed preferred owner pin falls back to local file", func(t *testing.T) {
+		idx := &presenceLocalIndexer{
+			fakeIndexer: fakeIndexer{releases: []core.Release{remote}},
+			mayHave:     true,
+			folders:     []core.Release{local},
+		}
+		health := fakeHealth{unhealthy: map[string]bool{remote.ID: true}}
+		s := New(idx, health, nil, testCfg(), Options{})
+		defer s.Close()
+
+		if _, err := s.PinWithFallback(ctx, matrixTitle().Key, "", remote, "", true); err != nil {
+			t.Fatal(err)
+		}
+		play := core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
+		got, err := s.Resolve(play, core.ResolveRequest{Title: matrixTitle(), Client: webCaps()})
+		if err != nil || got == nil || got.Release.ID != local.ID || got.PreferenceFailed != remote.ID {
+			t.Fatalf("failed preferred pin fallback = %+v err=%v, want local with PreferenceFailed=%s", got, err, remote.ID)
+		}
+	})
+
+	t.Run("disc navigation and background checks skip local admission", func(t *testing.T) {
+		idx := &presenceLocalIndexer{
+			fakeIndexer: fakeIndexer{releases: []core.Release{remote}},
+			mayHave:     true,
+			folders:     []core.Release{local},
+		}
+		s := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+		defer s.Close()
+
+		discCtx := core.WithDiscNavigation(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
+		got, err := s.Resolve(discCtx, core.ResolveRequest{Title: matrixTitle(), Client: webCaps()})
+		if err != nil || got == nil || got.Release.ID != remote.ID {
+			t.Fatalf("disc navigation = %+v err=%v, want remote", got, err)
+		}
+		if idx.folderCalls.Load() != 0 {
+			t.Fatalf("disc navigation ran local-first lookup: folders=%d", idx.folderCalls.Load())
+		}
+
+		bgCtx := core.WithBackgroundBudget(ctx, func(context.Context, string, string, int64) error { return nil })
+		got, err = s.Resolve(bgCtx, core.ResolveRequest{Title: matrixTitle(), Client: webCaps()})
+		if err != nil || got == nil || got.Release.ID != remote.ID {
+			t.Fatalf("background check = %+v err=%v, want remote", got, err)
+		}
+		if idx.folderCalls.Load() != 0 {
+			t.Fatalf("background check ran local-first lookup: folders=%d", idx.folderCalls.Load())
+		}
+	})
+}

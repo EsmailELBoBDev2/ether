@@ -69,7 +69,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	}
 	return s.resolvePass(ctx, req, profile, q, dec, &usenetRouting{
 		fallback:         true,
-		preferLocal:      true,
+		preferLocal:      route.preferLocal,
 		failedPreference: route.failedPreference,
 		pinStatus:        route.pinStatus,
 		first:            route.first,

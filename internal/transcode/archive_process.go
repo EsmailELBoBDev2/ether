@@ -45,7 +45,8 @@ func (m *Manager) startArchiveRun(ctx context.Context, spec runSpec, dir string,
 	producerArgs := append(buildCodecArgs(spec),
 		"-bsf:v", "h264_mp4toannexb", "-streamid", fmt.Sprintf("0:%d", archiveVideoPID),
 		"-muxdelay", "0", "-f", "mpegts", "pipe:1")
-	producer, err := m.runner.Start(Command{Path: m.ffmpeg, Args: producerArgs, Dir: dir, Stdout: filter,
+	producer, err := startHardwareCommand(ctx, m.runner, Command{Path: m.ffmpeg, Args: producerArgs, Dir: dir, Stdout: filter,
+		hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device,
 		Stderr: &lineWriter{fn: stderr.fn}, Background: true})
 	if err != nil {
 		relay.close()

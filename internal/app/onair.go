@@ -71,6 +71,7 @@ func (a *App) buildOnAir() error {
 		o.FFmpeg = a.transcoder.FFmpegPath
 		o.Probe = a.transcoder.Probe
 		o.EncoderOptions = a.transcoder.OnAirEncoderOptions
+		o.ReserveEncoder = a.transcoder.ReserveOnAirEncoder
 		o.WorkingSize = func() (int, int) { return 1280, 720 }
 	}
 	o.Downloader = extras.NewDownloader(extras.DownloaderOptions{

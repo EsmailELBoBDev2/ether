@@ -546,12 +546,14 @@ func (e *continuousEncoder) startOrdinaryChild(startSeq, startTick, tsOffsetTick
 	}
 	enc, hardware := videoEncoder(e.req.Decision.VideoCodec, accel, e.m.feat)
 	args := e.m.continuousEncodeArgsAt(e.req, sockets, e.store.url(), startSeq, tsOffsetTick, accel)
-	p, err := e.m.startContinuous(e.ctx, args, e.dir, false, sockets, e.stream, nil, e.speedObserver)
+	w, h := outputSize(e.req.Source.Width, e.req.Source.Height, e.req.Decision.MaxHeight)
+	cmd := Command{Args: args, Dir: e.dir, Stdout: e.stream, hardwareLoad: hardwareLoad{width: w, height: h}, hardwareDevice: accel.Device}
+	p, err := e.m.startContinuousCommand(e.ctx, cmd, false, sockets, nil, e.speedObserver)
 	if err != nil {
 		for _, s := range sockets {
 			s.close()
 		}
-		if hardware && !e.forceCPU && e.ctx.Err() == nil {
+		if hardware && !e.forceCPU && e.ctx.Err() == nil && (!errors.Is(err, errHardwareCapacity) || e.m.hasHardwareFallbackCPU()) {
 			e.forceCPU = true
 			if e.m != nil && e.m.log != nil {
 				e.m.log.Warn("continuous hardware encoder failed to start; falling back to software",
@@ -666,7 +668,8 @@ func (e *continuousEncoder) startRTXChild(startSeq, startTick, tsOffsetTick int6
 	}
 	rtxCtx, rtxCancel := context.WithTimeout(e.ctx, maxProcessLifetime)
 	rtxProc, err := startFn(Command{
-		Path:   rtxPath,
+		Path:            rtxPath,
+		hardwareBackend: AccelNVENC, hardwareLoad: hardwareLoad{width: e.req.Decision.Enhancement.Width, height: e.req.Decision.Enhancement.Height},
 		Args:   rtxArgs,
 		Dir:    e.dir,
 		Stdout: wPipe,

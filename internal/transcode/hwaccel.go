@@ -325,7 +325,7 @@ func (d hwDetector) testRun(ctx context.Context, args []string) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var stderr bytes.Buffer
-	err := d.runner.Run(ctx, Command{Path: d.ffmpeg, Args: args, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background})
+	err := d.runner.Run(ctx, Command{Path: d.ffmpeg, Args: args, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background, hardwareProbe: true})
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 300 {

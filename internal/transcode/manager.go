@@ -364,13 +364,17 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	m := &Manager{
 		log:          logger.With("component", "transcode"),
 		opts:         o,
-		runner:       o.runner,
 		cfg:          cfg,
 		sessions:     map[string]*Session{},
 		httpSessions: map[string]*httpSession{},
 		stop:         make(chan struct{}),
 		reaperDone:   make(chan struct{}),
 	}
+	gate := &hardwareCapacity{}
+	if _, real := o.runner.(ExecRunner); real {
+		gate = &hostHardwareCapacity
+	}
+	m.runner = hardwareRunner{Runner: o.runner, gate: gate, log: m.log}
 	m.throttleSeconds.Store(int64(cfg.ThrottleSeconds))
 	m.pauseRetention.Store(int64(o.pauseRetention))
 	f := defaultFinder()

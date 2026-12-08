@@ -42,6 +42,7 @@ func (w *runWatchdog) check(s *Session, r *run) {
 		r.progressMu.Lock()
 		frames := r.progress.Frame
 		r.progressMu.Unlock()
+		coolDownHardwareProcess(r.proc)
 		if frames == 0 && decodeFlowing && s.fallbackDecodeLocked(r, stalledDecodeFallback, err.Error()) {
 			stop = r.proc
 			return
@@ -79,6 +80,7 @@ func (w *runWatchdog) check(s *Session, r *run) {
 	}
 	err := fmt.Errorf("transcode: encoder made no progress for %s", timeout)
 	if decodeFlowing && s.fallbackDecodeLocked(r, stalledDecodeFallback, err.Error()) {
+		coolDownHardwareProcess(r.proc)
 		stop = r.proc
 		return
 	}
@@ -87,6 +89,7 @@ func (w *runWatchdog) check(s *Session, r *run) {
 	}
 	r.stalled = true
 	s.log.Warn("stalled encoder; restarting", "run", r.seq, "segment", r.next(), "timeout", timeout)
+	coolDownHardwareProcess(r.proc)
 	r.proc = failedProc{Process: r.proc, err: err}
 	stop = r.proc
 }

@@ -237,7 +237,7 @@ func (c *qsvToneMapCache) probe(k qsvToneMapKey) (qsvToneMapMethod, string) {
 			Path:       c.ffmpeg,
 			Args:       append([]string{"-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-abort_on", "empty_output", "-threads", "1", "-filter_threads", "1"}, args...),
 			Stderr:     &stderr,
-			Background: true,
+			Background: true, hardwareProbe: true,
 		})
 		detail := strings.TrimSpace(stderr.String())
 		if len(detail) > 400 {
@@ -349,7 +349,7 @@ func (c *qsvToneMapCache) verifySDROutput(ctx context.Context, outPath string) (
 		Path:       c.ffprobe,
 		Args:       []string{"-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,pix_fmt,bits_per_raw_sample,color_range,color_space,color_transfer,color_primaries", "-of", "json", outPath},
 		Stdout:     &stdout,
-		Background: true,
+		Background: true, hardwareProbe: true,
 	})
 	if err != nil {
 		return "output verification ffprobe failed", false

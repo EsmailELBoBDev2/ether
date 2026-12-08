@@ -419,8 +419,8 @@ func (s *httpSession) runProgressiveMuxAttempt(p *progressiveMux, spec runSpec) 
 	defer work[1].finish()
 	ctx, cancel := context.WithCancel(p.ctx)
 	defer cancel()
-	proc, err := s.m.runner.Start(Command{
-		Path: s.m.ffmpeg, Args: buildArgs(spec), Stdout: progressiveMuxWriter{p, ctx}, Background: true,
+	proc, err := startHardwareCommand(ctx, s.m.runner, Command{
+		Path: s.m.ffmpeg, Args: buildArgs(spec), hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, Stdout: progressiveMuxWriter{p, ctx}, Background: true,
 	})
 	if err != nil {
 		work[2].finish()
@@ -448,6 +448,7 @@ func (s *httpSession) runProgressiveMuxAttempt(p *progressiveMux, spec runSpec) 
 			empty := p.written == 0
 			p.mu.Unlock()
 			if empty {
+				coolDownHardwareProcess(proc)
 				cancel()
 				proc.Stop()
 				return errors.New("transcode: HTTP startup stalled")

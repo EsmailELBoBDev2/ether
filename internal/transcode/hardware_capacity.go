@@ -1,0 +1,380 @@
+package transcode
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	hardwareQueueWait = 2 * time.Second
+	hardwareCooldown  = 15 * time.Second
+	// Units are half a 1080p 8-bit encode. A UHD 8-bit encode occupies
+	// the integrated budget and Main10 uses twice the units per pixel.
+	integratedEncodeBudget = 8
+	discreteEncodeBudget   = 16
+)
+
+// Keep the existing playback capacity classification across protocol adapters.
+var errHardwareCapacity = fmt.Errorf("graphics processor busy: %w", ErrTooManyTranscodes)
+
+type hardwareLoad struct {
+	width, height int
+	tenBit        bool
+	// Speed is an isolated, measured real-time multiple for this route. It
+	// can tighten the ceiling but cannot prove higher concurrent throughput.
+	speed float64
+}
+
+func (s runSpec) hardwareLoad() hardwareLoad {
+	v := s.Info.Video()
+	if v == nil {
+		return hardwareLoad{}
+	}
+	pic := planPicture(s, v, s.Decision.VideoCodec)
+	w, h := pic.w, pic.h
+	if s.Target != nil {
+		w, h = s.Target.width, s.Target.height
+	}
+	load := hardwareLoad{width: w, height: h, tenBit: pic.tenBit}
+	if tone := s.vaapiToneDecision; tone != nil {
+		if tone.Route == "gpu" {
+			load.speed = tone.GPU
+		} else if tone.Route == "cpu" {
+			load.speed = tone.CPU
+		}
+	}
+	return load
+}
+
+func (l hardwareLoad) weight(budget int) int {
+	if l.width <= 0 || l.height <= 0 {
+		return budget
+	}
+	pixels := float64(l.width) * float64(l.height)
+	units := 2 * pixels / (1920 * 1080)
+	if l.tenBit {
+		units *= 2
+	}
+	if l.speed > 0 {
+		units = max(units, float64(budget)/max(1, math.Floor(l.speed)))
+	}
+	return int(min(float64(budget), max(1, math.Ceil(units))))
+}
+
+// hardwareCommand recognizes the final encoder arguments, including probes.
+// Pure copies and decode-only workers have no video encoder to charge.
+func hardwareCommand(c Command) (device string, budget, weight int) {
+	var backend, renderNode, adapter string
+	streams := 0
+	if c.hardwareBackend != "" {
+		backend, streams = c.hardwareBackend, 1
+	}
+	for i := 0; i+1 < len(c.Args); i++ {
+		value := c.Args[i+1]
+		switch arg := c.Args[i]; {
+		case arg == "-c:v" || strings.HasPrefix(arg, "-c:v:"):
+			for _, name := range []string{AccelVAAPI, AccelQSV, AccelAMF, AccelNVENC, AccelVideoToolbox} {
+				if strings.HasSuffix(value, "_"+name) {
+					backend = name
+					streams++
+					break
+				}
+			}
+		case arg == "-vaapi_device" || arg == "-qsv_device":
+			if filepath.IsAbs(value) {
+				renderNode = value
+			}
+		case arg == "-init_hw_device":
+			if _, path, ok := strings.Cut(value, ":"); ok && filepath.IsAbs(path) {
+				renderNode, _, _ = strings.Cut(path, ",")
+			}
+		case arg == "-gpu":
+			adapter = value
+		}
+	}
+	switch backend {
+	case AccelVAAPI, AccelQSV, AccelAMF:
+		budget = integratedEncodeBudget
+		if renderNode == "" && (backend == AccelVAAPI || backend == AccelQSV && c.hardwareDevice != "") {
+			renderNode = c.hardwareDevice
+			if renderNode == "" {
+				renderNode = DefaultVAAPIDevice
+			}
+		}
+		device = backend + ":default"
+	case AccelNVENC:
+		budget = discreteEncodeBudget
+		if adapter == "" || adapter == "any" || adapter == "-1" {
+			adapter = "0"
+		}
+		device = backend + ":" + adapter
+	case AccelVideoToolbox:
+		budget, device = discreteEncodeBudget, backend+":default"
+	default:
+		return "", 0, 0
+	}
+	if renderNode != "" {
+		device = filepath.Clean(renderNode)
+		if path, err := filepath.EvalSymlinks(device); err == nil {
+			device = path
+		}
+		// cardN and renderDN aliases can name the same physical device.
+		if path, err := filepath.EvalSymlinks(filepath.Join("/sys/class/drm", filepath.Base(device), "device")); err == nil {
+			device = path
+		}
+	}
+	return device, budget, streams * c.hardwareLoad.weight(budget)
+}
+
+type hardwareDeviceState struct {
+	used  int
+	until time.Time
+}
+
+type hardwareCapacity struct {
+	mu      sync.Mutex
+	devices map[string]*hardwareDeviceState
+	changed chan struct{}
+}
+
+var hostHardwareCapacity hardwareCapacity
+
+type hardwareReservation struct {
+	gate   *hardwareCapacity
+	state  *hardwareDeviceState
+	device string
+	weight int
+	log    *slog.Logger
+}
+
+func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Logger) (*hardwareReservation, error) {
+	device, budget, weight := hardwareCommand(c)
+	if budget == 0 {
+		return nil, nil
+	}
+	queueLimit := hardwareQueueWait
+	if c.hardwareProbe {
+		// A busy device must not be mistaken for a missing encoder when
+		// another Manager initializes or checks a supported profile.
+		queueLimit = 20 * time.Second
+	}
+	wait, cancel := context.WithTimeout(ctx, queueLimit)
+	defer cancel()
+	queued := false
+	for {
+		g.mu.Lock()
+		if err := wait.Err(); err != nil {
+			g.mu.Unlock()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			log.Info("Graphics processor stayed busy", "device", device, "requested", weight, "limit", budget)
+			return nil, errHardwareCapacity
+		}
+		if g.devices == nil {
+			g.devices = make(map[string]*hardwareDeviceState)
+		}
+		state := g.devices[device]
+		if state == nil {
+			state = &hardwareDeviceState{}
+			g.devices[device] = state
+		}
+		cooling := time.Until(state.until)
+		used := state.used
+		if cooling <= 0 && used+weight <= budget {
+			state.used += weight
+			g.mu.Unlock()
+			return &hardwareReservation{g, state, device, weight, log}, nil
+		}
+		if g.changed == nil {
+			g.changed = make(chan struct{})
+		}
+		changed := g.changed
+		g.mu.Unlock()
+		if !queued {
+			log.Info("Waiting for the graphics processor", "device", device, "requested", weight, "running", used, "limit", budget, "coolingDown", cooling > 0)
+			queued = true
+		}
+		if weight > budget || cooling >= queueLimit {
+			return nil, errHardwareCapacity
+		}
+		waitForHardware(wait, changed, cooling)
+	}
+}
+
+func waitForHardware(ctx context.Context, changed <-chan struct{}, cooling time.Duration) {
+	var ready <-chan time.Time
+	if cooling > 0 {
+		timer := time.NewTimer(cooling)
+		defer timer.Stop()
+		ready = timer.C
+	}
+	select {
+	case <-ctx.Done():
+	case <-changed:
+	case <-ready:
+	}
+}
+
+func (r *hardwareReservation) coolDown() {
+	r.gate.mu.Lock()
+	r.state.until = time.Now().Add(hardwareCooldown)
+	r.gate.mu.Unlock()
+	r.log.Warn("Graphics processor paused after a conversion failed", "device", r.device, "retryAfter", hardwareCooldown)
+}
+
+func (r *hardwareReservation) release() {
+	if r == nil {
+		return
+	}
+	g := r.gate
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r.state.used -= r.weight
+	if g.changed != nil {
+		close(g.changed)
+		g.changed = nil
+	}
+}
+
+type hardwareRunner struct {
+	Runner
+	gate *hardwareCapacity
+	log  *slog.Logger
+}
+
+func (r hardwareRunner) Start(c Command) (Process, error) {
+	return r.start(context.Background(), c)
+}
+
+func (r hardwareRunner) start(ctx context.Context, c Command) (Process, error) {
+	return r.startUsing(ctx, c, r.Runner.Start)
+}
+
+func (r hardwareRunner) StartRTX(c Command) (Process, error) {
+	start := r.Runner.Start
+	if owner, ok := r.Runner.(RTXRunner); ok {
+		start = owner.StartRTX
+	}
+	return r.startUsing(context.Background(), c, start)
+}
+
+func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Command) (Process, error)) (Process, error) {
+	res, err := r.gate.acquire(ctx, c, r.log)
+	if err != nil {
+		return nil, err
+	}
+	p, err := start(c)
+	if res == nil {
+		return p, err
+	}
+	if err != nil || p == nil {
+		res.coolDown()
+	}
+	if p == nil {
+		res.release()
+		return nil, err
+	}
+	wrapped := &hardwareProcess{Process: p, reservation: res, done: make(chan struct{})}
+	go func() {
+		<-p.Done()
+		if !wrapped.stopping.Load() && p.Err() != nil && (c.hardwareRejectedParameters == nil || !c.hardwareRejectedParameters()) {
+			res.coolDown()
+		}
+		res.release()
+		close(wrapped.done)
+	}()
+	return wrapped, err
+}
+
+func (r hardwareRunner) Run(ctx context.Context, c Command) error {
+	res, err := r.gate.acquire(ctx, c, r.log)
+	if err != nil {
+		return err
+	}
+	defer res.release()
+	err = r.Runner.Run(ctx, c)
+	if res != nil && err != nil && (errors.Is(context.Cause(ctx), errDownloadStalled) || ctx.Err() == context.DeadlineExceeded || (!c.hardwareProbe && ctx.Err() == nil)) {
+		res.coolDown()
+	}
+	return err
+}
+
+type hardwareProcess struct {
+	Process
+	reservation *hardwareReservation
+	done        chan struct{}
+	stopping    atomic.Bool
+}
+
+func (p *hardwareProcess) Done() <-chan struct{} { return p.done }
+
+func (p *hardwareProcess) Stop() {
+	select {
+	case <-p.Process.Done():
+	default:
+		p.stopping.Store(true)
+		p.Process.Stop()
+	}
+	<-p.done
+}
+
+func (p *hardwareProcess) PID() int {
+	if x, ok := p.Process.(interface{ PID() int }); ok {
+		return x.PID()
+	}
+	return 0
+}
+
+func (p *hardwareProcess) CPUTime() (time.Duration, time.Duration) {
+	if x, ok := p.Process.(interface {
+		CPUTime() (time.Duration, time.Duration)
+	}); ok {
+		return x.CPUTime()
+	}
+	return 0, 0
+}
+
+// Mark a watchdog stop before stopping so another session cannot immediately
+// start work on the affected device.
+func coolDownHardwareProcess(p Process) {
+	if p, ok := p.(interface{ hardwareTimedOut() }); ok {
+		p.hardwareTimedOut()
+	}
+}
+
+func startHardwareCommand(ctx context.Context, r Runner, c Command) (Process, error) {
+	if guarded, ok := r.(hardwareRunner); ok {
+		return guarded.start(ctx, c)
+	}
+	return r.Start(c)
+}
+
+func (p *hardwareProcess) hardwareTimedOut() { p.reservation.coolDown() }
+
+func (m *Manager) hasHardwareFallbackCPU() bool {
+	return m.opts.cpuLoad != nil && m.opts.cpuLoad() < vaapiHighCPU
+}
+
+// The existing bounded QSV rate-control and software-decode retries handle
+// unsupported parameters, before a hardware encoder has produced frames.
+func safeHardwareParameterRetry(s runSpec, stderr string) bool {
+	lower := strings.ToLower(stderr)
+	if strings.Contains(lower, "-110") || strings.Contains(lower, "timed out") {
+		return false
+	}
+	if decodeInitFailure(stderr, s) {
+		return true
+	}
+	return s.Accel.Name == AccelQSV && (strings.Contains(lower, "invalid video parameters") ||
+		strings.Contains(lower, "unsupported rate control") || strings.Contains(lower, "ratecontrol mode is unsupported") ||
+		strings.Contains(lower, "ratecontrol mode is not supported"))
+}

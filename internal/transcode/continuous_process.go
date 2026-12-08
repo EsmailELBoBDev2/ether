@@ -78,6 +78,10 @@ type continuousProcess struct {
 }
 
 func (m *Manager) startContinuous(ctx context.Context, args []string, dir string, drain bool, sockets []*rawSocket, stdout io.Writer, release func(), observers ...func(string)) (*continuousProcess, error) {
+	return m.startContinuousCommand(ctx, Command{Args: args, Dir: dir, Stdout: stdout}, drain, sockets, release, observers...)
+}
+
+func (m *Manager) startContinuousCommand(ctx context.Context, cmd Command, drain bool, sockets []*rawSocket, release func(), observers ...func(string)) (*continuousProcess, error) {
 	ctx, cancel := context.WithTimeout(ctx, maxProcessLifetime)
 	m.mu.Lock()
 	if m.closed {
@@ -90,20 +94,22 @@ func (m *Manager) startContinuous(ctx context.Context, args []string, dir string
 	m.mu.Unlock()
 	stderr := newTailBuffer(24)
 	input := ""
-	for i, arg := range args {
-		if arg == "-i" && i+1 < len(args) {
-			input = args[i+1]
+	for i, arg := range cmd.Args {
+		if arg == "-i" && i+1 < len(cmd.Args) {
+			input = cmd.Args[i+1]
 			break
 		}
 	}
-	p, e := m.runner.Start(Command{Path: m.ffmpeg, Args: args, Dir: dir, Stdout: stdout, Stderr: &lineWriter{fn: func(line string) {
+	cmd.Path = m.ffmpeg
+	cmd.Stderr = &lineWriter{fn: func(line string) {
 		for _, observe := range observers {
 			observe(line)
 		}
 		if !strings.Contains(line, "Parsed_showinfo") && !strings.Contains(line, "Parsed_ashowinfo") {
 			stderr.add((redactingRunner{input: input}).redact(line))
 		}
-	}}})
+	}}
+	p, e := startHardwareCommand(ctx, m.runner, cmd)
 	if e != nil {
 		cancel()
 		m.continuousWG.Done()
@@ -114,6 +120,9 @@ func (m *Manager) startContinuous(ctx context.Context, args []string, dir string
 		defer m.continuousWG.Done()
 		select {
 		case <-ctx.Done():
+			if ctx.Err() == context.DeadlineExceeded {
+				coolDownHardwareProcess(p)
+			}
 		case <-m.stop:
 		case <-p.Done():
 			if drain {

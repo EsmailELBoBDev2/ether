@@ -60,8 +60,8 @@ func (d *DownloadRemuxer) runDownloadWatched(ctx context.Context, cmd Command) e
 	if timeout <= 0 {
 		return d.m.runner.Run(ctx, cmd)
 	}
-	attempt, cancel := context.WithCancel(ctx)
-	defer cancel()
+	attempt, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	watch := newDownloadProgressWatch(cmd.Stdout)
 	cmd.Stdout = watch
 	done := make(chan error, 1)
@@ -80,7 +80,7 @@ func (d *DownloadRemuxer) runDownloadWatched(ctx context.Context, cmd Command) e
 		case err := <-done:
 			return err
 		case <-ctx.Done():
-			cancel()
+			cancel(ctx.Err())
 			<-done
 			return ctx.Err()
 		case now := <-ticker.C:
@@ -90,7 +90,7 @@ func (d *DownloadRemuxer) runDownloadWatched(ctx context.Context, cmd Command) e
 					return err
 				default:
 				}
-				cancel()
+				cancel(errDownloadStalled)
 				if err := <-done; err == nil {
 					return nil
 				}

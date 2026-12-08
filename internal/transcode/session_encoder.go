@@ -461,10 +461,13 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	if !s.adaptiveHLS && !s.pauseReleased {
 		s.encoder.decisionEncoding(s.decision.EncodesVideo(s.info))
 	}
-	// Keep a delivered rendition alive while a replacement starts at the exact
-	// requested segment. A second switch retires the preceding overlap first.
+	// Software renditions can briefly overlap while the replacement publishes.
+	// Hardware handoffs drain first, even when there is spare device capacity.
 	s.stopHandoffLocked()
-	overlap := !s.serialRungs && s.cur != nil && !s.cur.finished && !s.cur.stopped && s.cur.track != s.wantTrack && len(s.rungs) > 1 && !s.liveInput && !s.cur.rtx
+	next := s.runPlanLocked(seg).decision
+	mayUseHardware := !s.forceCPU && (runSpec{Decision: next, Info: s.info, Accel: s.m.hw, Features: s.m.feat}).usesHW()
+	overlap := !s.serialRungs && !mayUseHardware && s.cur != nil && !s.cur.hw && !s.cur.rtx &&
+		!s.cur.finished && !s.cur.stopped && s.cur.track != s.wantTrack && len(s.rungs) > 1 && !s.liveInput
 	if overlap {
 		s.handoff = s.cur
 		s.handoffAt = time.Now()
@@ -1005,8 +1008,19 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		cancel()
 	} else if err == nil && proc == nil {
 		args, r.previewTap = s.m.appendPreviewTap(spec, args, sequence)
-		proc, err = s.m.runner.Start(Command{Path: s.m.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
-			Stderr: spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
+		launchCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			select {
+			case <-stopping:
+				cancel()
+			case <-launchCtx.Done():
+			}
+		}()
+		proc, err = startHardwareCommand(launchCtx, s.m.runner, Command{Path: s.m.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
+			hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device,
+			hardwareRejectedParameters: func() bool { return safeHardwareParameterRetry(spec, r.stderr.String()) },
+			Stderr:                     spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
 	}
 	if hasHardwareDecode(args) {
 		r.decodeCorruption = corruption

@@ -694,8 +694,10 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// Progressive encodes run at normal priority; the output pipe
 		// naturally backpressures them when the client has enough media.
+		cmd.hardwareLoad, cmd.hardwareDevice = spec.hardwareLoad(), spec.Accel.Device
+		cmd.hardwareRejectedParameters = func() bool { return safeHardwareParameterRetry(spec, stderr.String()) }
 		cmd.Background = !s.req.LiveInput && !s.req.Decision.EncodesVideo(s.req.Info)
-		proc, err := s.m.runner.Start(cmd)
+		proc, err := startHardwareCommand(r.Context(), s.m.runner, cmd)
 		if finishTone != nil {
 			finishTone(proc)
 		}
@@ -738,6 +740,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if timeout > 0 {
 			timer = time.AfterFunc(timeout, func() {
 				if !started.Load() {
+					coolDownHardwareProcess(proc)
 					_ = pr.CloseWithError(errors.New("transcode: HTTP startup stalled"))
 					proc.Stop()
 				}

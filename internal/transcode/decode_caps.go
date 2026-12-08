@@ -422,7 +422,7 @@ func (c *decodeProbeCache) probe(k decodeKey) (bool, string) {
 	detail := ""
 	run := func(args []string) bool {
 		var stderr bytes.Buffer
-		err := c.runner.Run(ctx, Command{Path: c.ffmpeg, Args: append([]string{"-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-abort_on", "empty_output", "-threads", "1", "-filter_threads", "1"}, args...), Stderr: &stderr, Background: true})
+		err := c.runner.Run(ctx, Command{Path: c.ffmpeg, Args: append([]string{"-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-abort_on", "empty_output", "-threads", "1", "-filter_threads", "1"}, args...), Stderr: &stderr, Background: true, hardwareProbe: true})
 		detail = strings.TrimSpace(stderr.String())
 		if len(detail) > 500 {
 			detail = textclip.Bytes(detail, 500)

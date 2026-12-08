@@ -181,7 +181,7 @@ func (i *instance) syncSeek(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		PositionTicks int64
 	}
-	if decode(r, &body) != nil || body.PositionTicks < 0 {
+	if decode(r, &body) != nil || !validPositionTicks(body.PositionTicks) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
@@ -231,7 +231,7 @@ func (i *instance) syncReport(w http.ResponseWriter, r *http.Request, kind strin
 		PlaylistItemId string
 		When           time.Time
 	}
-	if r.ContentLength != 0 && decode(r, &body) != nil {
+	if (r.ContentLength != 0 && decode(r, &body) != nil) || !validPositionTicks(body.PositionTicks) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
@@ -283,7 +283,7 @@ func (i *instance) syncQueue(w http.ResponseWriter, r *http.Request) {
 		PlayingItemPosition int
 		StartPositionTicks  int64
 	}
-	if decode(r, &body) != nil || len(body.PlayingQueue) == 0 {
+	if decode(r, &body) != nil || len(body.PlayingQueue) == 0 || !validPositionTicks(body.StartPositionTicks) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}

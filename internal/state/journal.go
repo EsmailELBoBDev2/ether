@@ -662,7 +662,7 @@ func (s *State) applyRemotePlayback(ctx context.Context, userID int64, key core.
 	}
 	dur := cur.ws.Duration
 	complete := offset > 0 && dur > 0 && float64(offset) >= WatchedThreshold*float64(dur)
-	if (s.ResumeAfter() == 0 && offset <= time.Minute) || s.notStarted(offset, dur) {
+	if !core.ResumeEligible(offset, dur, s.ResumeAfter(), true) || s.notStarted(offset, dur) {
 		offset = 0
 	}
 	if complete {

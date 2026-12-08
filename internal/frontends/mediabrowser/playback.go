@@ -1566,10 +1566,14 @@ func timelineTicks(value json.Number) (int64, error) {
 		return 0, nil
 	}
 	ticks, err := value.Int64()
-	if err != nil || ticks < 0 || ticks > (1<<63-1)/100 {
+	if err != nil || !validPositionTicks(ticks) {
 		return 0, frontend.ErrNotAvailable
 	}
 	return ticks, nil
+}
+
+func validPositionTicks(ticks int64) bool {
+	return ticks >= 0 && ticks <= (1<<63-1)/100
 }
 
 // timelineItem prefers the item id. A file-shaped MediaSourceId is the same

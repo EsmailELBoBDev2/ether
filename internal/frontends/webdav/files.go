@@ -22,10 +22,10 @@ import (
 var errNotFound = errors.New("webdav: path not found")
 
 type resource struct {
-	name  string
-	dir   bool
-	title frontend.Title
-	kind  string
+	name string
+	dir  bool
+	key  frontend.RatingKey
+	kind string
 }
 
 func (i *instance) library(r *http.Request, v *frontend.Viewer, d frontend.Device, typ string) ([]frontend.Title, error) {
@@ -59,7 +59,7 @@ func (i *instance) library(r *http.Request, v *frontend.Viewer, d frontend.Devic
 	return out, nil
 }
 
-func (i *instance) children(r *http.Request, viewer *frontend.Viewer, device frontend.Device, node resource) ([]resource, error) {
+func (i *instance) listChildren(r *http.Request, viewer *frontend.Viewer, device frontend.Device, node resource) ([]resource, error) {
 	switch node.kind {
 	case "root":
 		return []resource{{name: "Movies", dir: true, kind: "movies"}, {name: "TV", dir: true, kind: "tv"}, {name: "Collections", dir: true, kind: "collections"}}, nil
@@ -81,15 +81,15 @@ func (i *instance) children(r *http.Request, viewer *frontend.Viewer, device fro
 			if typ == "show" {
 				name, kind = libpath.Safe(title.Title), "show"
 			}
-			out = append(out, resource{name: name, dir: true, title: title, kind: kind})
+			out = append(out, resource{name: name, dir: true, key: title.Key, kind: kind})
 		}
 		return unique(out), nil
 	case "movie":
-		return []resource{{name: node.name + ".mkv", title: node.title, kind: "file"}}, nil
+		return []resource{{name: node.name + ".mkv", key: node.key, kind: "file"}}, nil
 	case "show", "season", "collection":
 		var titles []frontend.Title
 		for offset := 0; offset < 100000; {
-			page, err := i.host.Experience.Children(r.Context(), viewer, device, node.title.Key, frontend.ItemQuery{Offset: offset, Limit: 500})
+			page, err := i.host.Experience.Children(r.Context(), viewer, device, node.key, frontend.ItemQuery{Offset: offset, Limit: 500})
 			if err != nil {
 				return nil, err
 			}
@@ -108,13 +108,13 @@ func (i *instance) children(r *http.Request, viewer *frontend.Viewer, device fro
 		var out []resource
 		for _, title := range titles {
 			if node.kind == "show" && string(title.Type) == "season" {
-				out = append(out, resource{name: fmt.Sprintf("Season %02d", title.Season), dir: true, title: title, kind: "season"})
+				out = append(out, resource{name: fmt.Sprintf("Season %02d", title.Season), dir: true, key: title.Key, kind: "season"})
 			} else if node.kind == "season" && string(title.Type) == "episode" {
-				out = append(out, resource{name: path.Base(libpath.Episode(title)), title: title, kind: "file"})
+				out = append(out, resource{name: path.Base(libpath.Episode(title)), key: title.Key, kind: "file"})
 			} else if node.kind == "collection" && string(title.Type) == "movie" {
-				out = append(out, resource{name: libpath.MovieName(title) + ".mkv", title: title, kind: "file"})
+				out = append(out, resource{name: libpath.MovieName(title) + ".mkv", key: title.Key, kind: "file"})
 			} else if node.kind == "collection" && string(title.Type) == "show" {
-				out = append(out, resource{name: libpath.Safe(title.Title), dir: true, title: title, kind: "show"})
+				out = append(out, resource{name: libpath.Safe(title.Title), dir: true, key: title.Key, kind: "show"})
 			}
 		}
 		return unique(out), nil
@@ -126,7 +126,7 @@ func (i *instance) children(r *http.Request, viewer *frontend.Viewer, device fro
 				return nil, err
 			}
 			for _, collection := range page.Items {
-				out = append(out, resource{name: libpath.Safe(collection.Title), dir: true, title: frontend.Title{Key: collection.Key}, kind: "collection"})
+				out = append(out, resource{name: libpath.Safe(collection.Title), dir: true, key: collection.Key, kind: "collection"})
 			}
 			offset += len(page.Items)
 			if offset >= page.Total {
@@ -150,20 +150,20 @@ func unique(nodes []resource) []resource {
 		if node.kind == "file" {
 			name = strings.TrimSuffix(name, ".mkv")
 		}
-		items = append(items, libpath.NamedKey{Name: name, Key: node.title.Key})
+		items = append(items, libpath.NamedKey{Name: name, Key: node.key})
 	}
 	names := libpath.Disambiguate(items)
 	seen := make(map[frontend.RatingKey]bool, len(nodes))
 	out := nodes[:0]
 	for _, node := range nodes {
-		if seen[node.title.Key] {
+		if seen[node.key] {
 			continue
 		}
-		name := names[node.title.Key]
+		name := names[node.key]
 		if name == "" {
 			continue
 		}
-		seen[node.title.Key] = true
+		seen[node.key] = true
 		node.name = name
 		if node.kind == "file" {
 			node.name += ".mkv"
@@ -191,20 +191,15 @@ func (i *instance) resolve(r *http.Request, viewer *frontend.Viewer, device fron
 		if part == "" || part == "." || part == ".." || !node.dir {
 			return resource{}, errNotFound
 		}
-		children, err := i.children(r, viewer, device, node)
+		index, err := i.directory(r, viewer, device, node)
 		if err != nil {
 			return resource{}, err
 		}
-		found := false
-		for _, child := range children {
-			if child.name == part {
-				node, found = child, true
-				break
-			}
-		}
+		child, found := index.byName[part]
 		if !found {
 			return resource{}, errNotFound
 		}
+		node = child
 	}
 	return node, nil
 }
@@ -299,20 +294,20 @@ func (i *instance) handleFile(w http.ResponseWriter, r *http.Request, viewer *fr
 		var size *int64
 		var tag string
 		if !node.dir {
-			size, tag = i.fileMetadata(r, viewer, device, node.title.Key, credential)
+			size, tag = i.fileMetadata(r, viewer, device, node.key, credential)
 		}
 		result := davMulti{XMLNS: "DAV:", Responses: []davResponse{davItem(prefix, node, size, tag)}}
 		if depth == "1" && node.dir {
-			children, err := i.children(r, viewer, device, node)
+			index, err := i.directory(r, viewer, device, node)
 			if err != nil {
 				http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			for _, child := range children {
+			for _, child := range index.entries {
 				var size *int64
 				var tag string
 				if !child.dir {
-					size, tag = i.fileMetadata(r, viewer, device, child.title.Key, credential)
+					size, tag = i.fileMetadata(r, viewer, device, child.key, credential)
 				}
 				result.Responses = append(result.Responses, davItem(strings.TrimRight(prefix, "/")+"/"+child.name, child, size, tag))
 			}
@@ -330,7 +325,7 @@ func (i *instance) handleFile(w http.ResponseWriter, r *http.Request, viewer *fr
 	if r.Method == http.MethodHead {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Accept-Ranges", "bytes")
-		size, tag := i.fileMetadata(r, viewer, device, node.title.Key, credential)
+		size, tag := i.fileMetadata(r, viewer, device, node.key, credential)
 		if size != nil {
 			w.Header().Set("Content-Length", fmt.Sprint(*size))
 		}
@@ -357,7 +352,7 @@ func (i *instance) handleFile(w http.ResponseWriter, r *http.Request, viewer *fr
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	lazy.ServeAuthenticated(w, r.WithContext(ctx), credential, frontend.PlanRequest{Viewer: viewer, Device: device, Protocol: "webdav", Item: node.title.Key, Caps: profile.Client, Intent: frontend.PlayIntent{Options: frontend.DecideOptions{DirectPlay: true}}})
+	lazy.ServeAuthenticated(w, r.WithContext(ctx), credential, frontend.PlanRequest{Viewer: viewer, Device: device, Protocol: "webdav", Item: node.key, Caps: profile.Client, Intent: frontend.PlayIntent{Options: frontend.DecideOptions{DirectPlay: true}}})
 }
 
 var proxyWarnings struct {

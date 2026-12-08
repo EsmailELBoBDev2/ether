@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	timeline "github.com/braedonsaunders/ether/internal/frontend/kit/plextimeline"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -89,6 +90,24 @@ func TestPlexTimelinePlayLatches(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPlexTimelineResumesAtTheConfiguredFloor(t *testing.T) {
+	timeline.SetResumeAfter(20)
+	t.Cleanup(func() { timeline.SetResumeAfter(0) })
+	f := newFixture()
+	defer f.srv.Close()
+	f.srv.setState(state.New(store.OpenTest(t), state.Options{ResumeAfterSeconds: 20}))
+	rec := f.get(t, fmt.Sprintf("/:/timeline?ratingKey=%s&state=playing&time=20000&duration=1000000", fightClub.Key), "Accept", "application/json")
+	var body struct {
+		MediaContainer struct {
+			PlaybackState string `json:"playbackState"`
+			ViewOffset    int    `json:"viewOffset"`
+		}
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK || body.MediaContainer.PlaybackState != "progress" || body.MediaContainer.ViewOffset != 20000 {
+		t.Fatalf("timeline at the configured floor: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

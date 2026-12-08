@@ -83,14 +83,14 @@ func (i *instance) browse(r *http.Request, viewer *frontend.Viewer, device front
 		if id != "0" && !strings.HasPrefix(id, "view:") {
 			return nil, 0, errors.New("unsupported search container")
 		}
-		if strings.HasPrefix(id, "view:") {
+		if viewID, scoped := strings.CutPrefix(id, "view:"); scoped {
 			views, e := i.host.Experience.Views(r.Context(), viewer)
 			if e != nil {
 				return nil, 0, e
 			}
 			found := false
 			for _, view := range views {
-				if "view:"+view.ID == id {
+				if view.ID == viewID {
 					query.Types = []frontend.MediaType{view.Type}
 					found = true
 					break
@@ -99,13 +99,9 @@ func (i *instance) browse(r *http.Request, viewer *frontend.Viewer, device front
 			if !found {
 				return nil, 0, errors.New("unknown view")
 			}
-		}
-		if strings.HasPrefix(id, "view:") {
-			if text == "" {
-				page, err = i.host.Experience.LibraryItems(r.Context(), viewer, device, strings.TrimPrefix(id, "view:"), query)
-			} else {
-				page, err = i.searchView(r, viewer, device, strings.TrimPrefix(id, "view:"), text, query)
-			}
+			query.Filter.Query = text
+			query.IndexedOnly = true
+			page, err = i.host.Experience.LibraryItems(r.Context(), viewer, device, viewID, query)
 		} else {
 			var result frontend.SearchPage
 			result, err = i.host.Experience.Search(r.Context(), viewer, device, text, query)
@@ -128,38 +124,6 @@ func (i *instance) browse(r *http.Request, viewer *frontend.Viewer, device front
 		out = append(out, objectFor(title, id))
 	}
 	return out, page.Total, nil
-}
-
-// searchView keeps a scoped search inside the selected library. The host
-// returns only titles visible to this viewer; count matches before paging.
-func (i *instance) searchView(r *http.Request, viewer *frontend.Viewer, device frontend.Device, view, text string, requested frontend.ItemQuery) (frontend.Page, error) {
-	result := frontend.Page{}
-	needle := strings.ToLower(text)
-	for offset := 0; offset < 100000; {
-		query := requested
-		query.Offset, query.Limit = offset, 500
-		page, err := i.host.Experience.LibraryItems(r.Context(), viewer, device, view, query)
-		if err != nil {
-			return frontend.Page{}, err
-		}
-		for _, title := range page.Items {
-			if !strings.Contains(strings.ToLower(title.Title), needle) {
-				continue
-			}
-			if result.Total >= requested.Offset && len(result.Items) < requested.Limit {
-				result.Items = append(result.Items, title)
-			}
-			result.Total++
-		}
-		offset += len(page.Items)
-		if offset >= page.Total {
-			return result, nil
-		}
-		if len(page.Items) == 0 {
-			return frontend.Page{}, errors.New("incomplete library listing")
-		}
-	}
-	return frontend.Page{}, errors.New("library exceeds search bound")
 }
 
 func objectKey(value string) (frontend.RatingKey, error) {

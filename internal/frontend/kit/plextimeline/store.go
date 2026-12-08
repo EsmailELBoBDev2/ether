@@ -2,12 +2,14 @@
 package timeline
 
 import (
+	"container/list"
 	"context"
-
-	"github.com/braedonsaunders/ether/internal/frontend"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // resumeAfterSeconds is the owner's "keep a resume point from" setting. A Plex
@@ -21,13 +23,6 @@ func SetResumeAfter(seconds int) {
 		seconds = 0
 	}
 	resumeAfterSeconds.Store(int64(seconds))
-}
-
-func resumeFloor() time.Duration {
-	if n := resumeAfterSeconds.Load(); n > 0 {
-		return time.Duration(n) * time.Second
-	}
-	return time.Minute
 }
 
 // Writer binds a frontend-owned session cache to shared persistence.
@@ -63,16 +58,75 @@ type timelinePlay struct {
 	at                           time.Time
 }
 type Store struct {
-	sync.Mutex
-	plays map[playID]timelinePlay
+	mu     sync.Mutex
+	plays  map[playID]timelinePlay
+	queues map[timelineOrder]*list.List
+}
+
+type timelineOrder struct {
+	play   playID
+	item   frontend.RatingKey
+	byItem bool
+}
+
+// enter joins the FIFO for one playback track or one viewer/item. Each
+// operation signals its successor on completion. The mutex protects the
+// queue and latch maps only.
+func (s *Store) enter(ctx context.Context, id timelineOrder) (func(), error) {
+	ready := make(chan struct{})
+	s.mu.Lock()
+	if s.queues == nil {
+		s.queues = make(map[timelineOrder]*list.List)
+	}
+	q := s.queues[id]
+	if q == nil {
+		q = list.New()
+		s.queues[id] = q
+	}
+	entry := q.PushBack(ready)
+	if q.Front() == entry {
+		close(ready)
+	}
+	s.mu.Unlock()
+
+	finish := func() {
+		s.mu.Lock()
+		first := q.Front() == entry
+		q.Remove(entry)
+		if q.Len() == 0 {
+			delete(s.queues, id)
+		} else if first {
+			close(q.Front().Value.(chan struct{}))
+		}
+		s.mu.Unlock()
+	}
+	select {
+	case <-ready:
+		return finish, nil
+	case <-ctx.Done():
+		finish()
+		return nil, ctx.Err()
+	}
 }
 
 // TimelineStore applies the session-local crossing and resume rules measured on PMS.
 // The media and playlist tracks are independent. The cache has a fixed bound;
 // its cost depends on active clients, never the catalogue's size.
 func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.RatingKey, offset, duration time.Duration, status, queue string, offline *int) (frontend.TimelinePersistenceResult, error) {
-	s.Store.Lock()
-	defer s.Store.Unlock()
+	origin := frontend.WatchOriginFrom(ctx)
+	id := playID{user, origin.ClientID, origin.SessionID, key.Kind() == frontend.KindPlaylist}
+	if offline == nil {
+		release, err := s.Store.enter(ctx, timelineOrder{play: id})
+		if err != nil {
+			return frontend.TimelinePersistenceResult{}, err
+		}
+		defer release()
+	}
+	release, err := s.Store.enter(ctx, timelineOrder{play: playID{user: user}, item: key, byItem: true})
+	if err != nil {
+		return frontend.TimelinePersistenceResult{}, err
+	}
+	defer release()
 	cur, err := s.Get(ctx, user, key)
 	if err != nil {
 		return frontend.TimelinePersistenceResult{}, err
@@ -100,8 +154,7 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 		}
 		return out, err
 	}
-	origin := frontend.WatchOriginFrom(ctx)
-	id := playID{user, origin.ClientID, origin.SessionID, key.Kind() == frontend.KindPlaylist}
+	s.Store.mu.Lock()
 	if s.Store.plays == nil {
 		s.Store.plays = make(map[playID]timelinePlay)
 	}
@@ -113,13 +166,14 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 	now := s.Now()
 	play.at = now
 	mode := ""
+	eligible := core.ResumeEligible(offset, duration, time.Duration(resumeAfterSeconds.Load())*time.Second, true)
 	if duration > 0 {
 		threshold := time.Duration(duration.Milliseconds()*9/10) * time.Millisecond
 		nearEnd := offset >= threshold
 		if !nearEnd {
 			play.complete = false
 			play.closed = false
-			if offset > time.Minute {
+			if eligible {
 				play.progressed = true
 			}
 		}
@@ -140,10 +194,10 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 		case play.progressed:
 			out.PlaybackState = "progress"
 		}
-		if mode == "" && !nearEnd && offset > resumeFloor() && offset != cur.ViewOffset {
+		if mode == "" && !nearEnd && eligible && offset != cur.ViewOffset {
 			mode = "resume"
 			out.ViewOffset = offset
-		} else if mode == "" && !nearEnd && offset <= resumeFloor() && play.progressed && status != "stopped" && cur.ViewOffset != 0 {
+		} else if mode == "" && !nearEnd && !eligible && play.progressed && status != "stopped" && cur.ViewOffset != 0 {
 			mode = "clear"
 			out.ViewOffset = 0
 		}
@@ -153,7 +207,7 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 		if play.complete {
 			play.closed = true
 		}
-		play.progressed = offset > time.Minute && (play.progressed || play.complete)
+		play.progressed = eligible && (play.progressed || play.complete)
 	}
 	// Refused requests never reach this function. Missing duration is a no-op.
 	s.Store.plays[id] = play
@@ -167,6 +221,7 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 		}
 		delete(s.Store.plays, oldest)
 	}
+	s.Store.mu.Unlock()
 	if mode != "" {
 		err = s.apply(ctx, user, key, offset, duration, mode, status)
 		out.Changed = err == nil

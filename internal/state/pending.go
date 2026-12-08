@@ -260,7 +260,7 @@ func overlayPending(ws core.WatchStatus, w pendingWrite, counted bool, watchAt t
 			return ws
 		}
 		if w.progress.state == "progress" {
-			if (resumeAfter > 0 && w.progress.offset < resumeAfter) || (resumeAfter == 0 && w.progress.offset <= time.Minute) {
+			if !core.ResumeEligible(w.progress.offset, 0, resumeAfter, true) {
 				return ws
 			}
 			if w.progress.skipResume {

@@ -472,6 +472,9 @@ func (e *Engine) Transport(ctx context.Context, actor frontend.PartyActor, roomI
 }
 
 func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg frontend.PartyReport) error {
+	if msg.Kind == "buffering" && msg.Position < 0 {
+		return frontend.ErrPartyForbidden
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r, m := e.roomOfLocked(actor)
@@ -573,7 +576,7 @@ func (e *Engine) Queue(ctx context.Context, actor frontend.PartyActor, op fronte
 	e.mu.Unlock()
 	switch op.Kind {
 	case "replace":
-		if len(op.Items) == 0 {
+		if len(op.Items) == 0 || op.Position < 0 {
 			return frontend.ErrPartyForbidden
 		}
 		if _, err := e.Select(ctx, actor, id, "", frontend.PartyPick{Item: op.Items[0]}); err != nil {

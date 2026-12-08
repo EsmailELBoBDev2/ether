@@ -24,7 +24,7 @@ export const SERVER: FieldGroup[] = localized(() => [
         step: 1,
         unit: "s",
         help: t(
-          "How many seconds into a title a viewer must be before Ether keeps a resume point, in every app. 0 keeps the default: 5% of the title.",
+          "How many seconds you need to watch before Ether saves your place. With 0, Plex saves your place after one minute and other apps after 5% of the title.",
         ),
       },
       {

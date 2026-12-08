@@ -1633,6 +1633,15 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		i.page(w, r, v, frontend.Page{Items: []frontend.Title{}}, q.Offset)
 		return
 	}
+	// The experience layer reserves zero for internal unbounded reads.
+	// A count request needs only the total from a bounded first page.
+	countOnly := q.Limit == 0
+	offset := q.Offset
+	if countOnly {
+		q.Limit = 1
+		q.Offset = 0
+		q.IndexedOnly = true
+	}
 	if artistKey, ok := artistParentKey(r); ok && (len(parent) == 0 || parent[0] == "" || func() bool { _, e := ids.ParseGUID(ids.View, parent[0]); return e == nil }()) {
 		if i.libraryAllowsParent(r, v, artistKey) {
 			artistQuery := q
@@ -1702,6 +1711,10 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.Error(w, "Unavailable", 503)
+		return
+	}
+	if countOnly {
+		i.replyItems(w, r, i.queryResult([]any{}, page.Total, offset))
 		return
 	}
 	i.page(w, r, v, page, q.Offset)

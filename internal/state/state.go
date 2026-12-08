@@ -91,7 +91,7 @@ CREATE UNIQUE INDEX state_history_imported ON state_history(user_id, rating_key,
 // which an item counts as watched / meaningfully started.
 const (
 	WatchedThreshold = core.WatchedThreshold
-	StartedThreshold = 0.05
+	StartedThreshold = core.StartedThreshold
 )
 
 // ReachedWatchedThreshold reports whether a playhead completed the item.
@@ -115,10 +115,7 @@ func NotStarted(offset, dur, resumeAfter time.Duration) bool {
 // notStartedWith reports whether offset is too early in a title of length dur
 // to keep as a resume point. When resumeAfter > 0, it replaces StartedThreshold.
 func notStartedWith(offset, dur, resumeAfter time.Duration) bool {
-	if resumeAfter > 0 {
-		return offset < resumeAfter
-	}
-	return dur > 0 && float64(offset) < StartedThreshold*float64(dur)
+	return !core.ResumeEligible(offset, dur, resumeAfter, false)
 }
 
 // EventKind identifies a state change subscribers may react to.
@@ -958,7 +955,7 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 		before := cur.ws.ViewOffset
 		if state == "progress" {
 			resumeAfter := s.ResumeAfter()
-			if (resumeAfter > 0 && offset < resumeAfter) || (resumeAfter == 0 && offset <= time.Minute) {
+			if !core.ResumeEligible(offset, 0, resumeAfter, true) {
 				return false, false, nil
 			}
 			if skipResume {
@@ -1192,7 +1189,7 @@ func resumableStatus(ws core.WatchStatus, resumeAfter time.Duration) bool {
 	if resumeAfter > 0 {
 		return ws.ViewOffset >= resumeAfter
 	}
-	return ws.ViewOffset > time.Minute || (ws.Duration > 0 && ws.ViewOffset*20 >= ws.Duration)
+	return core.ResumeEligible(ws.ViewOffset, ws.Duration, 0, true) || (ws.Duration > 0 && core.ResumeEligible(ws.ViewOffset, ws.Duration, 0, false))
 }
 
 // InProgress returns items with a resume point, most recently viewed first.

@@ -224,8 +224,8 @@ type Server struct {
 	BindAddress              string `json:"bindAddress"`
 	FriendlyName             string `json:"friendlyName"`
 	// ResumeAfterSeconds is how far into a title a viewer must be before
-	// their position is kept as a resume point. 0 keeps the default, 5% of
-	// the title.
+	// their position is kept as a resume point. 0 keeps the app defaults,
+	// one minute for Plex and 5% of the title for shared progress.
 	ResumeAfterSeconds int `json:"resumeAfterSeconds,omitempty"`
 	// PausedStreamMinutes is how long a paused stream is kept before Ether
 	// closes it (2–1440 minutes; effective minimum is about 2 minutes).

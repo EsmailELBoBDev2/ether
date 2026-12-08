@@ -459,10 +459,10 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			return a.perf.observeLineupBuild(ctx, build)
 		}, PageFreshness: func() frontend.PageFreshness {
 			f := a.browseFreshness()
-			if (id == "xtream" || id == "jellyfin" || id == "emby") && a.availability != nil {
+			if (id == "xtream" || id == "jellyfin" || id == "emby" || id == "webdav") && a.availability != nil {
 				f.Availability = a.availability.VisibilityGeneration()
 			}
-			if id == "xtream" && a.episodeorder != nil {
+			if (id == "xtream" || id == "webdav") && a.episodeorder != nil {
 				f.EpisodeOrder = a.episodeorder.Generation()
 			}
 			if imageRevision != nil {

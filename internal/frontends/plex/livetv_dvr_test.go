@@ -133,6 +133,10 @@ func TestLiveDVRSubscriptionWire(t *testing.T) {
 	if strings.Contains(providers(), `"flavor":"record"`) {
 		t.Fatal("recording provider feature exposed without permission")
 	}
+	if deniedList := f.request(t, http.MethodGet, path, headers); deniedList.Code != http.StatusOK ||
+		strings.Contains(deniedList.Body.String(), dvrSubscriptionKey("rule")) {
+		t.Fatalf("shared rolling-subscription endpoint exposed a recording: %d %s", deniedList.Code, deniedList.Body)
+	}
 	for _, route := range []struct{ method, target string }{
 		{http.MethodGet, template}, {http.MethodGet, path + "/scheduled"},
 		{http.MethodPost, path}, {http.MethodGet, rulePath}, {http.MethodPut, rulePath},

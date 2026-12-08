@@ -439,6 +439,9 @@ func (s *Server) dvrList(w http.ResponseWriter, r *http.Request) []dvrSubscripti
 		return nil
 	}
 	u := FromContext(r.Context()).User
+	if err := rec.LiveRecordAccess(r.Context(), u); err != nil {
+		return nil
+	}
 	jobs, rules, err := s.dvrEntries(r, rec, u)
 	if err != nil {
 		return nil

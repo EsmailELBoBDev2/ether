@@ -243,27 +243,33 @@ func (p *allDebrid) Find(ctx context.Context, hash string) (string, error) {
 	if lowPriority(ctx) {
 		return p.list.known(p.opts.Now(), hash), nil
 	}
-	return p.list.find(ctx, p.opts.Now(), hash, func(ctx context.Context) (map[string]string, error) {
-		data, err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/v4.1/magnet/status"})
-		if err != nil {
-			return nil, err
+	return p.list.find(ctx, p.opts.Now(), hash, p.loadList)
+}
+
+func (p *allDebrid) findBackground(ctx context.Context, hash string) string {
+	return p.list.background(ctx, p.opts.Now(), hash, p.loadList)
+}
+
+func (p *allDebrid) loadList(ctx context.Context) (map[string]string, error) {
+	data, err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/v4.1/magnet/status"})
+	if err != nil {
+		return nil, err
+	}
+	magnets, err := adMagnetList(data)
+	if err != nil {
+		return nil, err
+	}
+	m := make(map[string]string)
+	for _, mg := range magnets {
+		if mg.ID == "" || mg.StatusCode == nil || *mg.StatusCode > adStatusReady {
+			continue
 		}
-		magnets, err := adMagnetList(data)
-		if err != nil {
-			return nil, err
+		hash := strings.ToLower(mg.Hash)
+		if m[hash] == "" || *mg.StatusCode == adStatusReady {
+			m[hash] = mg.ID.String()
 		}
-		m := make(map[string]string)
-		for _, mg := range magnets {
-			if mg.ID == "" || mg.StatusCode == nil || *mg.StatusCode > adStatusReady {
-				continue
-			}
-			hash := strings.ToLower(mg.Hash)
-			if m[hash] == "" || *mg.StatusCode == adStatusReady {
-				m[hash] = mg.ID.String()
-			}
-		}
-		return m, nil
-	})
+	}
+	return m, nil
 }
 
 // findHeld looks the hash up on the account in any state, bypassing the

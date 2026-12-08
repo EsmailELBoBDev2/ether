@@ -332,8 +332,14 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 	for polls := 0; polls < p.opts.ReadyPolls; polls++ {
 		if t == nil || polls > 0 {
 			var err error
-			if t, err = p.torrent(ctx, id); err != nil && (!added || !errors.Is(err, ErrGone)) {
-				return nil, err
+			if t, err = p.torrent(ctx, id); err != nil {
+				if errors.Is(err, ErrGone) {
+					p.list.forget(id)
+					p.forgetKnown(id)
+				}
+				if !added || !errors.Is(err, ErrGone) {
+					return nil, err
+				}
 			}
 		}
 		// A torrent just added may not be listed yet, and its metadata may

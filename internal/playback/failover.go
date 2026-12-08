@@ -1600,11 +1600,11 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	case perr != nil && ctx.Err() != nil:
 		m.dropGeneration(g)
 		return nil, ctx.Err()
-	case prober == "native" && permanentSourceFailure(perr):
+	case errors.Is(perr, core.ErrSourceUnavailable) || (prober == "native" && permanentSourceFailure(perr)):
 		// The native probe read the source directly, so the loopback
 		// server never saw the failure.
 		m.dropGeneration(g)
-		if !pinned {
+		if !pinned && permanentSourceFailure(perr) {
 			m.markBad(res.Release.ID, "invalid source while probing")
 		}
 		return nil, perr
@@ -1898,13 +1898,23 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		}
 		return info
 	}
-	if g.res != nil && g.res.Release.IsAddonHTTPStream() {
-		// The source is already open. Read its track table before optional
-		// Matroska statistics near the tail or a process-based probe.
+	addon := g.res != nil && g.res.Release.IsAddonHTTPStream()
+	debridMKV := false
+	if g.res != nil && g.res.Release.Protocol == core.ProtocolTorrent && debrid.IsPayload(g.res.NZB) &&
+		m.deps.NativeTrailer != nil && !core.IsBackgroundAnalysis(ctx) {
+		name := strings.ToLower(src.Name())
+		debridMKV = strings.HasSuffix(name, ".mkv") || strings.HasSuffix(name, ".webm")
+	}
+	if addon || debridMKV {
+		// Publish duration and tracks before optional trailer statistics. The
+		// adopted generation still loads its seek index and trailer facts.
+		started := time.Now()
 		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		info, err := transcode.ProbeHeader(core.WithReadOrigin(probeCtx, "playback.probe", "container headers"), src, src.Size(), transcode.DefaultHeaderProbeBudget)
 		cancel()
-		if err == nil || permanentSourceFailure(err) {
+		m.log.DebugContext(ctx, "playback header probe", "release", g.releaseID(), "took", time.Since(started), "ok", err == nil)
+		if (err == nil && (addon || info != nil && info.Duration > 0)) ||
+			permanentSourceFailure(err) || errors.Is(err, core.ErrSourceUnavailable) {
 			return applyAuthoredDuration(info), "native", err
 		}
 	}
@@ -1917,7 +1927,7 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 			}
 			return applyAuthoredDuration(info), "native", nil
 		}
-		if ctx.Err() != nil || permanentSourceFailure(err) {
+		if ctx.Err() != nil || permanentSourceFailure(err) || errors.Is(err, core.ErrSourceUnavailable) {
 			return nil, "native", err
 		}
 		m.log.Debug("native probe deferred to ffprobe", "release", g.releaseID(), "took", time.Since(started), "err", err)

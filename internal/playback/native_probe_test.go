@@ -81,6 +81,20 @@ func TestNativeProbeMissingArticleTriesNextRelease(t *testing.T) {
 	}
 }
 
+func TestNativeProbeUnavailableTriesNextRelease(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("offline", 10000, time.Minute), mkv("good", 10000, time.Minute)}, []string{"offline", "good"}, withNativeProbe(
+		func(_ context.Context, src core.MediaSource) (*core.MediaInfo, error) {
+			if src.ReleaseID() == "offline" {
+				return nil, fmt.Errorf("read header: %w", core.ErrSourceUnavailable)
+			}
+			return nativeInfo(src), nil
+		}, nil))
+	ps := h.prepare(owner, movieKey, "offline")
+	if ps.Resolution.Release.ID != "good" || h.tr.probes != 0 || h.resolver.bad["offline"] != "" {
+		t.Fatalf("played %s, fallback probes %d, bans %v", ps.Resolution.Release.ID, h.tr.probes, h.resolver.bad)
+	}
+}
+
 func TestNativeTrailerFillsOnlyUnknownFacts(t *testing.T) {
 	filled := make(chan struct{})
 	h := newHarness(t, []*fakeRelease{mkv("rel", 10000, time.Minute)}, []string{"rel"}, withNativeProbe(

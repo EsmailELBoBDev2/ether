@@ -7,12 +7,15 @@ import (
 	"strings"
 )
 
-// Positive hints are validated by the normal per-id readiness request.
-// Separate from the short-lived account snapshot; normal per-id reads validate hints.
+// The normal per-ID readiness request validates both local hints and fresh inventory.
 func (p *torBox) findKnown(hash string) string {
 	p.knownMu.Lock()
-	defer p.knownMu.Unlock()
-	return p.known[strings.ToLower(hash)]
+	id := p.known[strings.ToLower(hash)]
+	p.knownMu.Unlock()
+	if id != "" {
+		return id
+	}
+	return p.list.known(p.opts.Now(), hash)
 }
 
 func (p *torBox) rememberKnown(hash, id string) {
@@ -29,6 +32,17 @@ func (p *torBox) rememberKnown(hash, id string) {
 		}
 	}
 	p.known[hash] = id
+}
+
+func (p *torBox) forgetKnown(id string) {
+	p.list.forget(id)
+	p.knownMu.Lock()
+	defer p.knownMu.Unlock()
+	for hash, known := range p.known {
+		if known == id {
+			delete(p.known, hash)
+		}
+	}
 }
 
 // findDuplicate is the recovery path for a documented DUPLICATE_ITEM.

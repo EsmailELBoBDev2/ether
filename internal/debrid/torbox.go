@@ -319,16 +319,14 @@ func (p *torBox) loadList(ctx context.Context) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var items []tbTorrent
-	if t := bytes.TrimSpace(data); len(t) > 0 && t[0] == '[' {
-		if err := json.Unmarshal(t, &items); err != nil {
-			return nil, errors.New("torbox: unexpected torrent list")
-		}
+	items, err := decodeTorBoxTorrents(data)
+	if err != nil {
+		return nil, err
 	}
-	m := map[string]string{}
+	m := make(map[string]string)
 	for _, it := range items {
-		if it.DownloadPresent {
-			m[strings.ToLower(it.Hash)] = it.ID.String()
+		if id := tbID(it.ID); id != "" && it.Hash != "" && (it.DownloadPresent || it.DownloadFinished) {
+			m[strings.ToLower(it.Hash)] = id
 		}
 	}
 	return m, nil
@@ -544,6 +542,9 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 	var err error
 	for polls := 0; polls < p.opts.ReadyPolls; polls++ {
 		if t, err = p.torrent(ctx, id); err != nil {
+			if errors.Is(err, ErrGone) {
+				p.forgetKnown(id)
+			}
 			if !added || !errors.Is(err, ErrGone) {
 				return nil, err
 			}
@@ -609,16 +610,9 @@ func (p *torBox) Remove(ctx context.Context, torrentID string) error {
 	if torrentID == "" {
 		return nil
 	}
-	p.list.forget(torrentID)
+	p.forgetKnown(torrentID)
 	p.recent.forget(torrentID)
 	p.forgetZipCD(torrentID)
-	p.knownMu.Lock()
-	for hash, id := range p.known {
-		if id == torrentID {
-			delete(p.known, hash)
-		}
-	}
-	p.knownMu.Unlock()
 	n, err := strconv.ParseInt(torrentID, 10, 64)
 	var idv any = torrentID
 	if err == nil {

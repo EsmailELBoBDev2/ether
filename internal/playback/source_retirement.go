@@ -123,7 +123,7 @@ func (m *Manager) openSource(ctx context.Context, s *sourceLifetime, res *core.R
 	start := time.Now()
 	var admission, ownership, backend time.Duration
 	defer func() {
-		m.log.DebugContext(ctx, "playback source open timings", "session", s.id, "release", res.Release.ID,
+		m.log.DebugContext(ctx, "playback source open timings", "lifetime", s.id, "release", res.Release.ID,
 			"admission", admission, "ownership", ownership, "backend", backend, "took", time.Since(start))
 	}()
 	if m.deps.CheckResolution != nil {

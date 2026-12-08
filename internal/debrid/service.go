@@ -1467,6 +1467,12 @@ func (c *cacheCheckErrors) err() error {
 // download queued by QueueDownload (cached-only off) is the exception it
 // follows, by torrent id, until it plays: core.ErrDownloadQueued meanwhile.
 func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error) {
+	start := time.Now()
+	var lookup, queued, accounts, save time.Duration
+	defer func() {
+		s.log.DebugContext(ctx, "debrid payload timings", "release", rel.ID, "lookup", lookup,
+			"queued", queued, "accounts", accounts, "save", save, "took", time.Since(start))
+	}()
 	entries := s.active()
 	if len(entries) == 0 {
 		return nil, ErrNoProvider
@@ -1476,8 +1482,11 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		return nil, fmt.Errorf("debrid: torrent %q has no info hash: %w", rel.Name, core.ErrReleaseRejected)
 	}
 	key := payloadKey(rel)
-	if p, ok := s.reusablePayload(ctx, rel); ok {
-		return p.Encode(), nil
+	phase := time.Now()
+	reused, ok := s.reusablePayload(ctx, rel)
+	lookup = time.Since(phase)
+	if ok {
+		return reused.Encode(), nil
 	}
 	magnet := rel.MagnetURL
 	if rel.Private || magnet == "" {
@@ -1488,12 +1497,17 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		s.recordTorrentFiles(ctx, rel, files)
 		return chooseReleaseFile(files, rel)
 	}
-	if b, err, ok := s.followQueued(ctx, rel, entries, base, choose); ok {
-		return b, err
+	phase = time.Now()
+	queuedPayload, queuedErr, foundQueued := s.followQueued(ctx, rel, entries, base, choose)
+	queued = time.Since(phase)
+	if foundQueued {
+		return queuedPayload, queuedErr
 	}
 	var checks cacheCheckErrors
 	addDeferred := false
+	phase = time.Now()
 	ordered, held := s.markedFirst(ctx, entries, rel)
+	accounts = time.Since(phase)
 	for _, e := range ordered {
 		if !canCheckAccount(ctx, e, held) {
 			continue
@@ -1517,7 +1531,9 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 				e.api.api.FirstPlayCalls += play.calls.Load()
 				e.api.mu.Unlock()
 			}
+			phase = time.Now()
 			s.savePayload(ctx, p)
+			save = time.Since(phase)
 			s.log.Info("debrid release ready", "release", rel.Name, "provider", displayName(e.config()), "file", p.Name())
 			s.emitDebridCached(e, rel, hash, p.Size, s.now().Sub(started))
 			return p.Encode(), nil

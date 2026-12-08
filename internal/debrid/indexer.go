@@ -205,6 +205,7 @@ func (x *Indexer) SearchWithOptions(ctx context.Context, req core.SearchRequest,
 		}
 	}
 	ctx, gather, owner := core.WithSearchGather(ctx)
+	x.warmAccountLists(ctx, req)
 	res, err := csi.SearchWithOptions(ctx, req, opts)
 	if err != nil {
 		return res, err
@@ -273,12 +274,29 @@ func (x *Indexer) filterFinishedSearch(ctx context.Context, res core.IndexerSear
 	return res
 }
 
+// Start shared, bounded account reads only as a viewer searches. Matching
+// inventory remains advisory and is validated at acquisition.
+func (x *Indexer) warmAccountLists(ctx context.Context, req core.SearchRequest) {
+	if req.UsenetOnly || x.svc == nil || ctx.Err() != nil || core.IsUnattendedSearch(ctx) {
+		return
+	}
+	switch core.IndexerPurpose(ctx) {
+	case core.IndexerPurposeDetail, core.IndexerPurposePlayback:
+		for _, e := range x.svc.active() {
+			if finder, ok := e.p.(backgroundTorrentFinder); ok && e.blocked(x.svc.now()) == nil {
+				finder.findBackground(ctx, "")
+			}
+		}
+	}
+}
+
 // SearchWith exposes arrivals from both sources while cache discovery continues.
 // The resolver targets and validates speculative torrents before selecting one.
 func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
 	started := time.Now()
 	ctx, gather, owner := core.WithSearchGather(ctx)
 	purpose, cacheOnly := core.IndexerPurpose(ctx), core.IndexerSearchCacheOnly(ctx, req.Fresh)
+	x.warmAccountLists(ctx, req)
 	var early *earlyChecks
 	if !req.UsenetOnly {
 		early = x.earlyCacheChecks(ctx, arrived)

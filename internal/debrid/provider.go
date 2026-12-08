@@ -520,10 +520,10 @@ func logProviderHTTPError(ctx context.Context, key string, status int, body []by
 func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth func(*http.Request)) (status int, _ []byte, callErr error) {
 	if d, ok := ctx.Value(diagnosticKey{}).(providerDiagnostic); ok && d.log.Enabled(ctx, slog.LevelDebug) {
 		start := time.Now()
-		// Provider paths identify calls without exposing query strings, URLs or credentials.
+		// Log only the endpoint class, which excludes provider URL and credentials.
 		defer func() {
 			d.log.DebugContext(ctx, "debrid API call", "provider", d.provider, "release", d.release,
-				"method", r.method, "path", r.path, "targeted", r.query.Has("id") || r.query.Has("ids"), "status", status,
+				"step", endpointClass(r), "status", status,
 				"took", time.Since(start), "ok", callErr == nil)
 		}()
 	}
@@ -689,10 +689,11 @@ func sleep(ctx context.Context, d time.Duration) error {
 // listCache remembers a provider's torrent list (hash -> id) briefly so
 // reuse lookups cost at most one list call per minute.
 type listCache struct {
-	mu     sync.Mutex
-	at     time.Time
-	byHash map[string]string
-	flight *listFlight
+	mu             sync.Mutex
+	at             time.Time
+	nextBackground time.Time
+	byHash         map[string]string
+	flight         *listFlight
 }
 
 const listTTL = time.Minute
@@ -734,6 +735,12 @@ func (c *listCache) shared(ctx context.Context, now time.Time, load func(context
 		if err == nil {
 			c.byHash, c.at = m, now
 		}
+		var limited *rateLimitError
+		if errors.As(err, &limited) {
+			if next := now.Add(limited.retryAfter); next.After(c.nextBackground) {
+				c.nextBackground = next
+			}
+		}
 		f.items, f.err = m, err
 		c.flight = nil
 		close(f.done)
@@ -749,7 +756,10 @@ func (c *listCache) background(ctx context.Context, now time.Time, hash string, 
 	if c.byHash != nil && now.Sub(c.at) <= listTTL {
 		return c.byHash[strings.ToLower(hash)]
 	}
-	c.shared(ctx, now, load)
+	if c.flight == nil && !now.Before(c.nextBackground) {
+		c.nextBackground = now.Add(listTTL)
+		c.shared(ctx, now, load)
+	}
 	return ""
 }
 

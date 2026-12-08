@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 )
 
 var directByteRange = regexp.MustCompile(`^bytes=([0-9]+-[0-9]*|-[1-9][0-9]*)$`)
@@ -116,10 +118,18 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 		s.decision.Kind != core.DecisionDirectPlay || s.decision.Reason == "original_runtime" {
 		return false
 	}
-	if requestHeaderCredential(r) || requestConditionalHeader(r) || requestQueryCredential(r.URL) {
+	if requestHeaderCredential(r) {
+		core.NoteMediaRelay(b.deps.Playback, s.playID, "this request uses account headers")
+		return false
+	}
+	if requestConditionalHeader(r) {
 		return false
 	}
 	if ranges := r.Header.Values("Range"); len(ranges) > 0 && (len(ranges) != 1 || !directByteRange.MatchString(ranges[0])) {
+		return false
+	}
+	if caps.NeedsSameOriginMedia(s.caps, r.Header.Get("Sec-Fetch-Mode")) {
+		core.NoteMediaRelay(b.deps.Playback, s.playID, "this app requires media from Ether")
 		return false
 	}
 	deliverer, ok := b.deps.Playback.(core.MediaRedirector)
@@ -127,7 +137,8 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 		return false
 	}
 	if !isDirectHop {
-		if requestCarriesGrantPath(r, s) {
+		prefix := directHopPrefix(r, s)
+		if prefix != "" {
 			if _, ok := deliverer.MediaRedirect(r.Context(), s.playID, s.caps.Remote, true, r.Header.Get("Range")); !ok {
 				return false
 			}
@@ -135,16 +146,14 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 			if hopToken == "" {
 				return false
 			}
-			// Relative Location preserves any protocol (/jellyfin, /emby) or
-			// reverse-proxy mount prefix while dropping both s.grant and any
-			// incoming query string before the second hop leaves for the source.
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Referrer-Policy", "no-referrer")
-			w.Header().Set("Location", "../direct/"+hopToken+"/file")
+			w.Header().Set("Location", prefix+hopToken+"/file")
 			w.WriteHeader(http.StatusTemporaryRedirect)
 			return true
 		}
-		if requestCarriesGrant(r, s) {
+		wire, err := url.ParseRequestURI(wireURI(r))
+		if s.public.Protocol != "vela" || err != nil || requestQueryCredential(wire) || requestCarriesGrant(r, s) {
 			return false
 		}
 	} else if requestCarriesGrant(r, s) {
@@ -158,6 +167,32 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, r, link.URL, http.StatusTemporaryRedirect)
 	return true
+}
+
+// A relative hop preserves the mount and drops the credential-bearing path
+// and query before the player goes off-origin. Only known wire routes can mint
+// these hops; internal rewrites must never be used as the base URL.
+func directHopPrefix(r *http.Request, s *brokerSession) string {
+	if requestCarriesGrantPath(r, s) {
+		return "../direct/"
+	}
+	if s.public.Protocol != "jellyfin" && s.public.Protocol != "emby" {
+		return ""
+	}
+	wire, ok := wirePath(r)
+	if !ok || wire != path.Clean(wire) {
+		return ""
+	}
+	parts := strings.Split(strings.ToLower(wire), "/")
+	n := len(parts)
+	target := "sessions/media/" + s.public.ID + "/direct/"
+	if n >= 4 && parts[n-3] == "videos" && (parts[n-1] == "stream" || strings.HasPrefix(parts[n-1], "stream.")) {
+		return "../../" + target
+	}
+	if n >= 5 && parts[n-4] == "sessions" && parts[n-3] == "lazy" && parts[n-1] == "file" {
+		return "../../../" + target
+	}
+	return ""
 }
 
 func requestHeaderCredential(r *http.Request) bool {

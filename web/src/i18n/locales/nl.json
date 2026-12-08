@@ -1472,6 +1472,7 @@
   "m_03ef82216aa93c": "{count} toepassen",
   "m_03f174df92cf82": "Gebeurd om",
   "m_03f458b2952bbc": "Bronnen voor een titel",
+  "m_03f462182966b5": "Deze instelling geldt voor alle afspeelapps. Auto stuurt geschikte directe weergaven rechtstreeks naar de bron wanneer dit upload bespaart of het afspelen sneller laat starten. De bandbreedtestatistieken van Ether bevatten geen rechtstreeks geleverde bytes.",
   "m_03f5241a12e09a": "Pin verwijderd",
   "m_03f533b55acac7": "Productiebedrijf",
   "m_03f590210a5882": "Triggers starten een Flow — er kan niets naar een trigger leiden.",
@@ -6555,7 +6556,6 @@
     "one": "{count} indexerzoekopdracht",
     "other": "{count} indexerzoekopdrachten"
   },
-  "m_119ad5a08fd15b": "Auto stuurt geschikte directe weergaven rechtstreeks naar de bron wanneer dit upload bespaart of het afspelen sneller laat starten. De bandbreedtestatistieken van Ether bevatten geen rechtstreeks geleverde bytes.",
   "m_119af205587009": "Technisch",
   "m_119b832aaa34b9": "Client-app",
   "m_119cbed8861c8b": "Max. breedte",

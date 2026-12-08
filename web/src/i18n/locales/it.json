@@ -1501,6 +1501,7 @@
   "m_03ef82216aa93c": "Applica {count}",
   "m_03f174df92cf82": "Avvenuto il",
   "m_03f458b2952bbc": "Sorgenti di un titolo",
+  "m_03f462182966b5": "Questa impostazione si applica a tutte le app di riproduzione. Auto invia le riproduzioni dirette idonee direttamente alla sorgente quando risparmia banda in upload o velocizza l’avvio della riproduzione. Le statistiche di banda di Ether escludono i byte consegnati direttamente.",
   "m_03f5241a12e09a": "Release rimossa dai fissati",
   "m_03f533b55acac7": "Casa di produzione",
   "m_03f590210a5882": "I trigger avviano un flow: nulla vi si collega in ingresso.",
@@ -6708,7 +6709,6 @@
     "many": "{count} di ricerche negli indexer",
     "other": "{count} ricerche negli indexer"
   },
-  "m_119ad5a08fd15b": "Auto invia le riproduzioni dirette idonee direttamente alla sorgente quando risparmia banda in upload o velocizza l’avvio della riproduzione. Le statistiche di banda di Ether escludono i byte consegnati direttamente.",
   "m_119af205587009": "Tecniche",
   "m_119b832aaa34b9": "App client",
   "m_119cbed8861c8b": "Larghezza max.",

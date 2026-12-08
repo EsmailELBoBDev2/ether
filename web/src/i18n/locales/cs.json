@@ -1530,6 +1530,7 @@
   "m_03ef82216aa93c": "Použít {count}",
   "m_03f174df92cf82": "Nastala v",
   "m_03f458b2952bbc": "Zdroje pro titul",
+  "m_03f462182966b5": "Toto nastavení platí pro všechny aplikace pro přehrávání. Auto posílá vhodné přímé přehrávání přímo na zdroj, když šetří odesílání nebo pomáhá rychlejšímu spuštění přehrávání. Statistiky přenosu Etheru nezahrnují data přenesená přímo.",
   "m_03f5241a12e09a": "Připnutí odebráno",
   "m_03f533b55acac7": "Produkční společnost",
   "m_03f590210a5882": "Spouštěče flow zahajují — nic do nich nevede.",
@@ -6863,7 +6864,6 @@
     "many": "{count} hledání v indexerech",
     "other": "{count} hledání v indexerech"
   },
-  "m_119ad5a08fd15b": "Auto posílá vhodné přímé přehrávání přímo na zdroj, když šetří odesílání nebo pomáhá rychlejšímu spuštění přehrávání. Statistiky přenosu Etheru nezahrnují data přenesená přímo.",
   "m_119af205587009": "Technické",
   "m_119b832aaa34b9": "Klientská aplikace",
   "m_119cbed8861c8b": "Max. šířka",

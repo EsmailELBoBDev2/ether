@@ -1472,6 +1472,7 @@
   "m_03ef82216aa93c": "{count} übernehmen",
   "m_03f174df92cf82": "Aufgetreten um",
   "m_03f458b2952bbc": "Quellen für einen Titel",
+  "m_03f462182966b5": "Diese Einstellung gilt für alle Wiedergabe-Apps. Auto leitet geeignete direkte Wiedergaben direkt an die Quelle weiter, wenn dies Upload spart oder die Wiedergabe schneller startet. Die Bandbreitenstatistik von Ether enthält keine direkt übertragenen Daten.",
   "m_03f5241a12e09a": "Anheftung entfernt",
   "m_03f533b55acac7": "Produktionsfirma",
   "m_03f590210a5882": "Auslöser starten einen Flow — nichts führt in einen hinein.",
@@ -6555,7 +6556,6 @@
     "one": "{count} Indexer-Suche",
     "other": "{count} Indexer-Suchen"
   },
-  "m_119ad5a08fd15b": "Auto leitet geeignete direkte Wiedergaben direkt an die Quelle weiter, wenn dies Upload spart oder die Wiedergabe schneller startet. Die Bandbreitenstatistik von Ether enthält keine direkt übertragenen Daten.",
   "m_119af205587009": "Technisch",
   "m_119b832aaa34b9": "Client-App",
   "m_119cbed8861c8b": "Max. Breite",

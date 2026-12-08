@@ -1472,6 +1472,7 @@
   "m_03ef82216aa93c": "Anvend {count}",
   "m_03f174df92cf82": "Skete kl.",
   "m_03f458b2952bbc": "Kilder til en titel",
+  "m_03f462182966b5": "Denne indstilling gælder for alle afspilningsapps. Auto sender kvalificerede direkte afspilninger direkte til kilden, når det sparer upload eller får afspilningen til at starte hurtigere. Ethers båndbreddestatistik omfatter ikke data leveret direkte.",
   "m_03f5241a12e09a": "Fastgørelse fjernet",
   "m_03f533b55acac7": "Produktionsselskab",
   "m_03f590210a5882": "Triggere starter et flow — intet forbinder ind i et.",
@@ -6555,7 +6556,6 @@
     "one": "{count} indexer-søgning",
     "other": "{count} indexer-søgninger"
   },
-  "m_119ad5a08fd15b": "Auto sender kvalificerede direkte afspilninger direkte til kilden, når det sparer upload eller får afspilningen til at starte hurtigere. Ethers båndbreddestatistik omfatter ikke data leveret direkte.",
   "m_119af205587009": "Teknisk",
   "m_119b832aaa34b9": "Klientapp",
   "m_119cbed8861c8b": "Maks. bredde",

@@ -213,6 +213,11 @@ type RangeRepresentation = core.RangeRepresentation
 // a session's file may be fetched from, and the link it names. A playback without
 // the capability (a remote cluster, a fixture) simply relays.
 type DirectSourceLink = core.DirectSourceLink
+
+func NoteMediaRelay(playback Playback, sessionID, reason string) {
+	core.NoteMediaRelay(playback, sessionID, reason)
+}
+
 type MediaRedirector = core.MediaRedirector
 
 var WithRangeResponse = core.WithRangeResponse

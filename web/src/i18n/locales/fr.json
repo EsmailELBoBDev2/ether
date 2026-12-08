@@ -1501,6 +1501,7 @@
   "m_03ef82216aa93c": "Appliquer {count}",
   "m_03f174df92cf82": "Survenu à",
   "m_03f458b2952bbc": "Sources d’un titre",
+  "m_03f462182966b5": "Ce réglage s’applique à toutes les applications de lecture. Auto envoie les lectures directes éligibles directement vers la source lorsque cela économise la bande passante montante ou accélère le démarrage. Les statistiques de bande passante d’Ether excluent les octets livrés directement.",
   "m_03f5241a12e09a": "Épingle retirée",
   "m_03f533b55acac7": "Société de production",
   "m_03f590210a5882": "Les déclencheurs démarrent un Flow — rien ne s'y connecte en entrée.",
@@ -6708,7 +6709,6 @@
     "many": "{count} de recherches d’indexeurs",
     "other": "{count} recherches d’indexeurs"
   },
-  "m_119ad5a08fd15b": "Auto envoie les lectures directes éligibles directement vers la source lorsque cela économise la bande passante montante ou accélère le démarrage. Les statistiques de bande passante d’Ether excluent les octets livrés directement.",
   "m_119af205587009": "Technique",
   "m_119b832aaa34b9": "Application cliente",
   "m_119cbed8861c8b": "Largeur max.",

@@ -274,3 +274,54 @@ func TestDirectDeliveryHopExpiryRelayFallbackAndGrantRefusal(t *testing.T) {
 		t.Fatalf("query-credential alias status=%d body=%q, want 200 relay", recCred.Code, recCred.Body.String())
 	}
 }
+
+func TestMediaBrowserOriginalAliasUsesCredentialFreeHop(t *testing.T) {
+	for _, tc := range []struct {
+		protocol frontend.Protocol
+		path     string
+	}{
+		{"jellyfin", "/proxy/jellyfin/Videos/item/stream?Static=true&api_key=secret"},
+		{"emby", "/proxy/emby/Videos/item/stream.mkv?static=true&api_key=secret"},
+		{"emby", "/proxy/emby/sessions/lazy/lazy-secret/file"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+			pb := &redirectProbePlayback{
+				fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}},
+				link:         core.DirectSourceLink{URL: "https://cdn.example/movie.mkv", Edge: "cdn.example"},
+				allow:        true,
+			}
+			b, id, grant := newDirectDeliveryBroker(t, &now, tc.protocol, pb)
+			request := func(mode string) (*httptest.ResponseRecorder, *http.Request) {
+				r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+				r.URL.Path = "/sessions/media/" + id + "/" + grant + "/file"
+				r.Header.Set("Range", "bytes=100-")
+				r.Header.Set("Sec-Fetch-Mode", mode)
+				out := httptest.NewRecorder()
+				b.ServeMediaFor(tc.protocol, out, r)
+				return out, r
+			}
+			browser, _ := request("cors")
+			if browser.Code != http.StatusOK || pb.previewCalls != 0 {
+				t.Fatalf("CORS read: status=%d preview calls=%d", browser.Code, pb.previewCalls)
+			}
+			first, r := request("")
+			wire, _ := url.Parse(r.RequestURI)
+			hop, err := wire.Parse(first.Header().Get("Location"))
+			mount := "/proxy/" + string(tc.protocol)
+			if first.Code != http.StatusTemporaryRedirect || err != nil ||
+				!strings.HasPrefix(hop.Path, mount+"/sessions/media/"+id+"/direct/") ||
+				hop.RawQuery != "" || strings.Contains(hop.Path, grant) || strings.Contains(hop.Path, "secret") {
+				t.Fatalf("status=%d hop=%v err=%v", first.Code, hop, err)
+			}
+			next := httptest.NewRequest(http.MethodGet, hop.Path, nil)
+			next.URL.Path = strings.TrimPrefix(hop.Path, mount)
+			next.Header.Set("Range", r.Header.Get("Range"))
+			out := httptest.NewRecorder()
+			b.ServeMediaFor(tc.protocol, out, next)
+			if out.Code != http.StatusTemporaryRedirect || out.Header().Get("Location") != pb.link.URL || pb.lastRange != "bytes=100-" {
+				t.Fatalf("status=%d destination=%q range=%q", out.Code, out.Header().Get("Location"), pb.lastRange)
+			}
+		})
+	}
+}

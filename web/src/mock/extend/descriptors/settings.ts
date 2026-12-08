@@ -394,7 +394,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
               {
                 help: {
                   source:
-                    "Auto sends eligible direct plays straight to the source when it saves upload or helps playback start sooner. Ether’s bandwidth stats exclude bytes delivered directly.",
+                    "This setting applies to all playback apps. In Auto, an app can play straight from the source to save upload bandwidth or start sooner. Ether does not count this traffic in its bandwidth stats.",
                 },
                 key: "mediaDelivery",
                 kind: "select",

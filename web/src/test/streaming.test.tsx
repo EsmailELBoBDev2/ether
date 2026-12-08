@@ -1233,6 +1233,7 @@ describe("Playback", () => {
   it("edits Media delivery on Streams & transcoding with one save bar and omits it from Plex Remote", async () => {
     const { fake, unmount } = renderApp("/playback/transcoding");
     expect(await screen.findByRole("heading", { name: "Media delivery" }, WAIT)).toBeVisible();
+    expect(screen.getByText(/^This setting applies to all playback apps[.]/)).toBeVisible();
     const delivery = await screen.findByRole("button", { name: "Delivery" }, WAIT);
     expect(delivery).toHaveTextContent("Auto");
     fireEvent.click(delivery);

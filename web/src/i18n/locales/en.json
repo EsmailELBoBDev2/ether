@@ -1472,6 +1472,7 @@
   "m_03ef82216aa93c": "Apply {count}",
   "m_03f174df92cf82": "Occurred at",
   "m_03f458b2952bbc": "Sources for a title",
+  "m_03f462182966b5": "This setting applies to all playback apps. In Auto, an app can play straight from the source to save upload bandwidth or start sooner. Ether does not count this traffic in its bandwidth stats.",
   "m_03f5241a12e09a": "Pin removed",
   "m_03f533b55acac7": "Production company",
   "m_03f590210a5882": "Triggers start a flow — nothing connects into one.",
@@ -6562,7 +6563,6 @@
     "one": "{count} indexer search",
     "other": "{count} indexer searches"
   },
-  "m_119ad5a08fd15b": "Auto sends eligible direct plays straight to the source when it saves upload or helps playback start sooner. Ether’s bandwidth stats exclude bytes delivered directly.",
   "m_119af205587009": "Technical",
   "m_119b832aaa34b9": "Client app",
   "m_119cbed8861c8b": "Max width",

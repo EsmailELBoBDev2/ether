@@ -1472,6 +1472,7 @@
   "m_03ef82216aa93c": "{count} öğeyi uygula",
   "m_03f174df92cf82": "Gerçekleşme zamanı",
   "m_03f458b2952bbc": "Bir yapımın kaynakları",
+  "m_03f462182966b5": "Bu ayar tüm oynatma uygulamaları için geçerlidir. Otomatik, yükleme bant genişliğinden tasarruf sağladığında veya oynatmanın daha hızlı başlamasına yardımcı olduğunda uygun doğrudan oynatmaları doğrudan kaynağa yönlendirir. Ether’in bant genişliği istatistikleri doğrudan iletilen baytları içermez.",
   "m_03f5241a12e09a": "Sabitleme kaldırıldı",
   "m_03f533b55acac7": "Yapım şirketi",
   "m_03f590210a5882": "Tetikleyiciler bir Flow'u başlatır — hiçbir şey tetikleyiciye bağlanmaz.",
@@ -6546,7 +6547,6 @@
     "one": "{count} dizinleyici araması",
     "other": "{count} dizinleyici araması"
   },
-  "m_119ad5a08fd15b": "Otomatik, yükleme bant genişliğinden tasarruf sağladığında veya oynatmanın daha hızlı başlamasına yardımcı olduğunda uygun doğrudan oynatmaları doğrudan kaynağa yönlendirir. Ether’in bant genişliği istatistikleri doğrudan iletilen baytları içermez.",
   "m_119af205587009": "Teknik",
   "m_119b832aaa34b9": "İstemci uygulaması",
   "m_119cbed8861c8b": "En fazla genişlik",

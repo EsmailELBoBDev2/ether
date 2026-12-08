@@ -512,6 +512,14 @@ type MediaRedirector interface {
 	RedirectFailed(sessionID string) bool
 }
 
+// NoteMediaRelay records an endpoint or client constraint without making a
+// redirect attempt. Remote runtimes may omit this optional diagnostic.
+func NoteMediaRelay(playback Playback, sessionID, reason string) {
+	if recorder, ok := playback.(interface{ NoteMediaRelay(string, string) }); ok {
+		recorder.NoteMediaRelay(sessionID, reason)
+	}
+}
+
 // SurfaceScopedPlayback separates client identifiers by their authenticated
 // protocol surface, even when different clients supply identical IDs.
 type SurfaceScopedPlayback interface {

@@ -1472,6 +1472,7 @@
   "m_03ef82216aa93c": "Tillämpa {count}",
   "m_03f174df92cf82": "Inträffade kl.",
   "m_03f458b2952bbc": "Källor för en titel",
+  "m_03f462182966b5": "Den här inställningen gäller alla uppspelningsappar. Auto skickar lämpliga direktuppspelningar direkt till källan när det sparar uppladdning eller hjälper uppspelningen att starta snabbare. Ethers bandbreddsstatistik omfattar inte byte som levereras direkt.",
   "m_03f5241a12e09a": "Fästningen togs bort",
   "m_03f533b55acac7": "Produktionsbolag",
   "m_03f590210a5882": "Utlösare startar ett Flow — ingenting kopplas in i en utlösare.",
@@ -6555,7 +6556,6 @@
     "one": "{count} indexerarsökning",
     "other": "{count} indexerarsökningar"
   },
-  "m_119ad5a08fd15b": "Auto skickar lämpliga direktuppspelningar direkt till källan när det sparar uppladdning eller hjälper uppspelningen att starta snabbare. Ethers bandbreddsstatistik omfattar inte byte som levereras direkt.",
   "m_119af205587009": "Tekniskt",
   "m_119b832aaa34b9": "Klientapp",
   "m_119cbed8861c8b": "Maxbredd",

@@ -1530,6 +1530,7 @@
   "m_03ef82216aa93c": "Zastosuj ({count})",
   "m_03f174df92cf82": "Wystąpiło o",
   "m_03f458b2952bbc": "Źródła dla tytułu",
+  "m_03f462182966b5": "To ustawienie dotyczy wszystkich aplikacji do odtwarzania. Auto kieruje kwalifikujące się odtwarzania bezpośrednie prosto do źródła, gdy oszczędza to wysyłanie lub przyspiesza start odtwarzania. Statystyki przepustowości Ether nie obejmują bajtów dostarczonych bezpośrednio.",
   "m_03f5241a12e09a": "Przypięcie usunięte",
   "m_03f533b55acac7": "Firma produkcyjna",
   "m_03f590210a5882": "Wyzwalacze rozpoczynają Flow — nic nie łączy się do nich z zewnątrz.",
@@ -6863,7 +6864,6 @@
     "many": "{count} wyszukiwań w indekserach",
     "other": "{count} wyszukiwania w indekserach"
   },
-  "m_119ad5a08fd15b": "Auto kieruje kwalifikujące się odtwarzania bezpośrednie prosto do źródła, gdy oszczędza to wysyłanie lub przyspiesza start odtwarzania. Statystyki przepustowości Ether nie obejmują bajtów dostarczonych bezpośrednio.",
   "m_119af205587009": "Techniczne",
   "m_119b832aaa34b9": "Aplikacja kliencka",
   "m_119cbed8861c8b": "Maks. szerokość",

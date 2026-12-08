@@ -1472,6 +1472,7 @@
   "m_03ef82216aa93c": "Ota käyttöön: {count}",
   "m_03f174df92cf82": "Tapahtui",
   "m_03f458b2952bbc": "Nimikkeen lähteet",
+  "m_03f462182966b5": "Tämä asetus koskee kaikkia toistosovelluksia. Auto ohjaa soveltuvat suoratoistot suoraan lähteeseen, kun se säästää lähetyskaistaa tai nopeuttaa toiston alkamista. Etherin kaistanleveystilastot eivät sisällä suoraan toimitettuja tavuja.",
   "m_03f5241a12e09a": "Kiinnitys poistettu",
   "m_03f533b55acac7": "Tuotantoyhtiö",
   "m_03f590210a5882": "Käynnistimet aloittavat Flow'n — niihin ei yhdistetä mitään.",
@@ -6555,7 +6556,6 @@
     "one": "{count} indeksoijahaku",
     "other": "{count} indeksoijahakua"
   },
-  "m_119ad5a08fd15b": "Auto ohjaa soveltuvat suoratoistot suoraan lähteeseen, kun se säästää lähetyskaistaa tai nopeuttaa toiston alkamista. Etherin kaistanleveystilastot eivät sisällä suoraan toimitettuja tavuja.",
   "m_119af205587009": "Tekniset tiedot",
   "m_119b832aaa34b9": "Asiakassovellus",
   "m_119cbed8861c8b": "Enimmäisleveys",

@@ -28,6 +28,7 @@ import (
 // the request; false means the caller serves the bytes.
 func (s *Server) partDirectDelivery(w http.ResponseWriter, r *http.Request, sessionID string) bool {
 	if !s.cfg().Server.DirectMediaEnabled() {
+		frontend.NoteMediaRelay(s.playback(), sessionID, "all apps are set to relay")
 		return false
 	}
 	pr := FromContext(r.Context())
@@ -36,7 +37,11 @@ func (s *Server) partDirectDelivery(w http.ResponseWriter, r *http.Request, sess
 	}
 	// Before any hop that leaves for another host: a header credential may
 	// travel with the client, and the provider's edge is not Ether's host.
-	if requestHeaderCredential(r) || !providerRangeRequest(r) {
+	if requestHeaderCredential(r) {
+		frontend.NoteMediaRelay(s.playback(), sessionID, "this request uses account headers")
+		return false
+	}
+	if !providerRangeRequest(r) {
 		return false
 	}
 	if pr.deliveryGrantHop {

@@ -36,7 +36,11 @@ type redirectHost struct {
 func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview bool, byteRange string) (core.DirectSourceLink, bool) {
 	cfg := m.config()
 	s := m.lookup(id)
-	if s == nil || !cfg.Server.DirectMediaEnabled() {
+	if s == nil {
+		return core.DirectSourceLink{}, false
+	}
+	if !cfg.Server.DirectMediaEnabled() {
+		m.NoteMediaRelay(id, "all apps are set to relay")
 		return core.DirectSourceLink{}, false
 	}
 	// A retry relays immediately, even if the offered URL has since expired.
@@ -49,10 +53,12 @@ func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview 
 	}
 	src, ok := g.src.(core.DirectURLSource)
 	if !ok {
+		m.NoteMediaRelay(id, "no direct link for this file")
 		return core.DirectSourceLink{}, false
 	}
 	link, ok := src.DirectURL()
 	if !ok || link.URL == "" {
+		m.NoteMediaRelay(id, "no direct link for this file")
 		return core.DirectSourceLink{}, false
 	}
 
@@ -160,6 +166,15 @@ func (m *Manager) validatePublicURL(ctx context.Context, rawURL string) error {
 	return safefetch.ValidatePublicURL(ctx, rawURL)
 }
 
+// NoteMediaRelay publishes a relay reason for original-file delivery.
+func (m *Manager) NoteMediaRelay(id, reason string) {
+	if s := m.lookup(id); s != nil {
+		if _, ok := s.directDeliveryGeneration(); ok {
+			m.noteMediaDelivery(s, "Relay: "+reason)
+		}
+	}
+}
+
 func (m *Manager) noteMediaDelivery(s *session, reason string) bool {
 	s.mu.Lock()
 	changed := s.mediaDeliveryReason != reason
@@ -231,7 +246,7 @@ func (m *Manager) failRedirect(s *session, reported bool, byteRange string) bool
 		m.updateRedirectHost(attempt.host, redirectHost{failedUntil: now.Add(15 * time.Minute)}, now)
 	}
 	if directPlay {
-		m.noteMediaDelivery(s, "Relay after direct URL retry")
+		m.noteMediaDelivery(s, "Relay: retry after direct URL delivery")
 	}
 	return true
 }

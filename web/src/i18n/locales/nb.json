@@ -1472,6 +1472,7 @@
   "m_03ef82216aa93c": "Bruk {count}",
   "m_03f174df92cf82": "Skjedde kl.",
   "m_03f458b2952bbc": "Kilder for en tittel",
+  "m_03f462182966b5": "Denne innstillingen gjelder for alle avspillingsapper. Auto sender kvalifiserte direkteavspillinger rett til kilden når det sparer opplasting eller får avspillingen til å starte raskere. Ethers båndbreddestatistikk utelater byte som leveres direkte.",
   "m_03f5241a12e09a": "Festing fjernet",
   "m_03f533b55acac7": "Produksjonsselskap",
   "m_03f590210a5882": "Utløsere starter en flow — ingenting kobles inn i en.",
@@ -6555,7 +6556,6 @@
     "one": "{count} indekserersøk",
     "other": "{count} indekserersøk"
   },
-  "m_119ad5a08fd15b": "Auto sender kvalifiserte direkteavspillinger rett til kilden når det sparer opplasting eller får avspillingen til å starte raskere. Ethers båndbreddestatistikk utelater byte som leveres direkte.",
   "m_119af205587009": "Teknisk",
   "m_119b832aaa34b9": "Klientapp",
   "m_119cbed8861c8b": "Maks. bredde",

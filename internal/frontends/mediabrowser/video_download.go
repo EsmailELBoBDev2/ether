@@ -216,6 +216,10 @@ func (i *instance) serveVideoDownload(w http.ResponseWriter, r *http.Request, ct
 	mediasafety.SetHeaders(w)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": videoDownloadFilename(title, source)}))
+	// An attachment needs Ether's filename on the final HTTP response.
+	// The provider owns that header after a redirect. Keep the download on
+	// Ether so it also retains the admitted download's byte-range behavior.
+	frontend.NoteMediaRelay(runtime.Playback(), source.ID, "downloads need Ether to name the saved file")
 	served = true
 	unlock()
 	runtime.ServePartSource(w, r, source.ID)

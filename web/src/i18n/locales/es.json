@@ -1501,6 +1501,7 @@
   "m_03ef82216aa93c": "Aplicar {count}",
   "m_03f174df92cf82": "Ocurrió el",
   "m_03f458b2952bbc": "Fuentes de un título",
+  "m_03f462182966b5": "Este ajuste se aplica a todas las aplicaciones de reproducción. Auto envía las reproducciones directas aptas directamente a la fuente cuando ahorra subida o ayuda a que la reproducción comience antes. Las estadísticas de ancho de banda de Ether excluyen los bytes entregados directamente.",
   "m_03f5241a12e09a": "Fijado quitado",
   "m_03f533b55acac7": "Productora",
   "m_03f590210a5882": "Los disparadores inician un Flow: nada se conecta a uno.",
@@ -6708,7 +6709,6 @@
     "many": "{count} de búsquedas en indexers",
     "other": "{count} búsquedas en indexers"
   },
-  "m_119ad5a08fd15b": "Auto envía las reproducciones directas aptas directamente a la fuente cuando ahorra subida o ayuda a que la reproducción comience antes. Las estadísticas de ancho de banda de Ether excluyen los bytes entregados directamente.",
   "m_119af205587009": "Técnico",
   "m_119b832aaa34b9": "App cliente",
   "m_119cbed8861c8b": "Ancho máx.",

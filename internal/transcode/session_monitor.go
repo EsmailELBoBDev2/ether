@@ -136,7 +136,10 @@ func (s *Session) watch(r *run) {
 	// interval.
 	slow := s.m.opts.pollInterval
 	fast := min(slow, openingPollInterval)
-	boostEnd := r.started.Add(openingPollWindow)
+	// Anchor the window to watch start rather than r.started: pre-start work
+	// (archive range open, remote keyframe probe, process start) happens before
+	// ffmpeg runs and must not consume the watcher's opening poll budget.
+	boostEnd := time.Now().Add(openingPollWindow)
 	s.mu.Lock()
 	interval := s.openingPollLocked(r, boostEnd, fast, slow)
 	s.mu.Unlock()

@@ -226,7 +226,7 @@ func (a *App) saveArrCatalogueBatch(ctx context.Context, id, key string, pass *a
 		return false, err
 	}
 	if len(members) > 0 || len(mappings) > 0 || len(incompleteMappings) > 0 || complete {
-		a.catalog.CatalogueSourcesChanged()
+		a.catalog.QueueLibraryMembershipRefresh(key)
 	}
 	return true, nil
 }

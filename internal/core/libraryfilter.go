@@ -5,6 +5,9 @@ import (
 	"sync"
 )
 
+// RuleFieldLibrary compares a title with the membership of a library by ID.
+const RuleFieldLibrary = "library"
+
 // LibraryExclusion is one ordered visibility rule. Slice order is evaluation
 // order: the first match wins. Action is "show" or "hide"; an empty Action is
 // "hide", so a saved exclusion group stays a hide rule. Conditions inside a

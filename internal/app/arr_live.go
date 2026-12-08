@@ -314,7 +314,7 @@ func (a *App) refreshArrItem(ctx context.Context, row config.ArrIntegration, id 
 	if pass := a.arrSweeps[row.ID]; pass != nil && reflect.DeepEqual(pass.connection, row) {
 		pass.liveItems[id] = titleKey
 	}
-	a.catalog.CatalogueSourcesChanged()
+	a.catalog.QueueLibraryMembershipRefresh(key)
 	if a.resolver != nil {
 		a.resolver.InvalidateDetailVariants()
 	}

@@ -107,19 +107,13 @@ func (c *Catalog) arrStoredChildCondition(alias string, f core.Filter, kind core
 // Arr library, even when the caller only has a title key. Browse and search
 // still evaluate their own library scope before returning results.
 func (c *Catalog) ArrLibraryDownloaded(ctx context.Context, key core.RatingKey) bool {
-	d := store.DialectOf(c.db)
-	source := "json_extract(l.sources,'$[0]')"
-	length := "json_array_length(l.sources)"
-	if d == store.Postgres {
-		source = "(l.sources::jsonb->>0)"
-		length = "jsonb_array_length(l.sources::jsonb)"
-	}
+	source, library := c.arrLibrarySQL()
 	downloaded := "(EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=" + source +
 		" AND d.key=t.key AND d.kind=t.type) OR (t.type='season' AND " + arrChildDownloaded("t", source, core.TypeSeason) +
 		") OR (t.type='episode' AND " + arrChildDownloaded("t", source, core.TypeEpisode) + "))"
 	var one int
 	return c.db.QueryRowContext(ctx, "SELECT 1 FROM catalog_titles t WHERE t.key=? AND t.adult=0 AND EXISTS "+
-		"(SELECT 1 FROM libraries l WHERE l.deleted=0 AND l.source='catalogue' AND "+length+"=1 AND "+source+" LIKE 'arr:%' AND "+downloaded+")", key).Scan(&one) == nil
+		"(SELECT 1 FROM libraries l WHERE "+library+" AND "+downloaded+")", key).Scan(&one) == nil
 }
 
 // ArrChildren lists the mirrored children reported downloaded by the supplied

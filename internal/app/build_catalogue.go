@@ -84,6 +84,10 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("catalog: %w", err)
 	}
 
+	if err := a.catalog.RefreshLibraryMembership(ctx, ""); err != nil {
+		return fmt.Errorf("load library membership: %w", err)
+	}
+
 	var stopJobs context.CancelFunc
 	a.catalogJobs, stopJobs = context.WithCancel(context.WithoutCancel(ctx))
 	a.closers = append(a.closers, func() {

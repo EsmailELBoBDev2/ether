@@ -29,6 +29,8 @@ import {
   type FieldMeta,
 } from "../../lib/rules";
 
+type LibraryChoice = { value: string; label: string };
+
 const FIELD_OPTIONS = localized(() =>
   FIELDS.map((f) => ({
     value: f.field,
@@ -55,9 +57,11 @@ export function RuleRow({
   openValue,
   facetLibraryId,
   facetFields,
+  libraryChoices,
 }: {
   facetLibraryId?: number;
   facetFields?: Record<string, string>;
+  libraryChoices?: LibraryChoice[];
   allowedFields?: RuleField[];
   /** Visibility rules add operators (is not set) and facet-backed studio/keyword. */
   metaFor?: (field: RuleField) => FieldMeta | undefined;
@@ -142,6 +146,7 @@ export function RuleRow({
             <ValueEditor
               facetLibraryId={facetLibraryId}
               facetFields={facetFields}
+              libraryChoices={libraryChoices}
               rule={rule}
               meta={meta}
               onChange={onChange}
@@ -172,6 +177,7 @@ export function RuleRow({
             <ValueEditor
               facetLibraryId={facetLibraryId}
               facetFields={facetFields}
+              libraryChoices={libraryChoices}
               rule={rule}
               meta={meta}
               onChange={onChange}
@@ -328,6 +334,7 @@ function LookupRule({
 function ValueEditor({
   facetLibraryId,
   facetFields,
+  libraryChoices,
   rule,
   meta,
   onChange,
@@ -339,6 +346,7 @@ function ValueEditor({
 }: {
   facetLibraryId?: number;
   facetFields?: Record<string, string>;
+  libraryChoices?: LibraryChoice[];
   rule: Rule;
   meta: FieldMeta;
   onChange: (r: Rule) => void;
@@ -355,6 +363,23 @@ function ValueEditor({
     ((meta.kind === "facet" || meta.kind === "lookup") && Array.isArray(rule.value));
   const facetType = mediaType === "show" ? "show" : mediaType === "movie" ? "movie" : "";
   switch (meta.kind) {
+    case "library":
+      return (
+        <SearchSelect
+          value={String(rule.value ?? "")}
+          options={libraryChoices ?? []}
+          onChange={(v) =>
+            onChange({
+              ...rule,
+              value: v ? Number(v) : null,
+              label: libraryChoices?.find((choice) => choice.value === v)?.label,
+            })
+          }
+          ariaLabel={t("{label} value", { label })}
+          searchable
+          {...searchSelectLabels()}
+        />
+      );
     case "title":
       return (
         <TitleListPicker

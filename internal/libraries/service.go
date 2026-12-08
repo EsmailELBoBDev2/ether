@@ -250,6 +250,9 @@ func (s *Service) Create(ctx context.Context, name string, mediaType core.MediaT
 	if err != nil {
 		return core.Library{}, err
 	}
+	if err := validateLibraryReferences(rules, id); err != nil {
+		return core.Library{}, err
+	}
 	key, err := freeKey(ctx, tx, slug)
 	if err != nil {
 		return core.Library{}, err
@@ -513,6 +516,36 @@ func (s *Service) SetQualityProfile(ctx context.Context, id core.LibraryID, name
 	return s.setColumn(ctx, id, "quality_profile", strings.TrimSpace(name))
 }
 
+// validateLibraryReferences checks the saved rule, including conditions in groups.
+func validateLibraryReferences(rules []core.LibraryExclusion, id core.LibraryID) error {
+	var check func([]core.CollectionRule) error
+	check = func(conditions []core.CollectionRule) error {
+		for _, condition := range conditions {
+			switch condition.Field {
+			case core.RuleFieldLibrary:
+				var target core.LibraryID
+				if json.Unmarshal(condition.Value, &target) == nil && target == id {
+					return fmt.Errorf("%w: %w", ErrInvalid, ErrSelfLibraryRule)
+				}
+			case "group":
+				var children []core.CollectionRule
+				if json.Unmarshal(condition.Value, &children) == nil {
+					if err := check(children); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	}
+	for _, rule := range rules {
+		if err := check(rule.Rules); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SetRules validates and stores TMDB visibility rules and default visibility
 // on a built-in or filter library. Rules on a single-type library are pinned
 // to that library's media type.
@@ -552,6 +585,9 @@ func (s *Service) SetRules(ctx context.Context, id core.LibraryID, rules []core.
 	}
 	if _, err := compile(normalized, visibilityDefault); err != nil {
 		return fmt.Errorf("%w: %s", ErrInvalid, err.Error())
+	}
+	if err := validateLibraryReferences(normalized, id); err != nil {
+		return err
 	}
 	vis := ""
 	if visibilityDefault == "hide" {

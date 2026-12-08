@@ -102,7 +102,8 @@ const RULE_FIELDS = [
   "inProgress",
   "addedAt",
 ] as const;
-export type RuleField = (typeof RULE_FIELDS)[number] | `browse:${string}` | "group" | "viewer";
+export type RuleField =
+  (typeof RULE_FIELDS)[number] | `browse:${string}` | "group" | "viewer" | "library";
 
 const RULE_OPS = [
   "is",

@@ -24,7 +24,7 @@ import { textOf } from "./extend";
  * Title-backed rules carry `labels`: display names parallel to `value`.
  */
 
-type ValueKind = "facet" | "lookup" | "title" | "number" | "date" | "bool";
+type ValueKind = "facet" | "lookup" | "title" | "number" | "date" | "bool" | "library";
 
 export interface FieldMeta {
   field: RuleField;
@@ -48,6 +48,16 @@ export interface FieldMeta {
 const SET_OPS: RuleOp[] = ["in", "notIn"];
 const NUM_OPS: RuleOp[] = ["gte", "lte", "between", "is"];
 const DATE_OPS: RuleOp[] = ["within", "gte", "lte", "between"];
+
+const libraryField = (): FieldMeta => ({
+  field: "library",
+  label: t("In library"),
+  group: t("Content"),
+  kind: "library",
+  ops: ["is", "isNot"],
+  defaultOp: "is",
+  hint: "",
+});
 
 export const FIELDS = localized<FieldMeta[]>(() => [
   {
@@ -295,7 +305,9 @@ export const FIELD_BY_NAME: Record<RuleField, FieldMeta> = localized(
 );
 
 export function fieldMeta(field: string): FieldMeta | undefined {
-  return (FIELD_BY_NAME as Record<string, FieldMeta | undefined>)[field];
+  return field === "library"
+    ? libraryField()
+    : (FIELD_BY_NAME as Record<string, FieldMeta | undefined>)[field];
 }
 
 const OP_LABELS = localized<Record<RuleOp, string>>(() => ({
@@ -400,6 +412,8 @@ export function valueFor(meta: FieldMeta, op: RuleOp, prev?: unknown): unknown {
       ? []
       : [prev];
   switch (meta.kind) {
+    case "library":
+      return typeof prev === "number" ? prev : null;
     case "bool":
       return typeof prev === "boolean" ? prev : true;
     case "title":
@@ -478,6 +492,8 @@ const isNonEmptyScalar = (x: unknown): boolean =>
 
 /** Incomplete rules (no values picked yet) are left out of previews. */
 export function isRuleComplete(rule: Rule): boolean {
+  if (rule.field === "library")
+    return typeof rule.value === "number" && Number.isSafeInteger(rule.value) && rule.value > 0;
   if (rule.field === "group")
     return (
       Array.isArray(rule.value) &&

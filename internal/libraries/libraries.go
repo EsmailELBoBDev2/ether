@@ -187,6 +187,8 @@ var (
 	// ErrInvalid is a rejected declaration: empty name, an unslugifiable
 	// name, or a plugin library without both ids.
 	ErrInvalid = errors.New("libraries: invalid library")
+	// ErrSelfLibraryRule identifies a rule that references the library it edits.
+	ErrSelfLibraryRule = errors.New("a library cannot use itself in a rule")
 )
 
 // PluginLibraryDecl is what a plugin kind asks for at install (§2.5):

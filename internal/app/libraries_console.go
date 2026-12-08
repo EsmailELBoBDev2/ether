@@ -91,6 +91,13 @@ func libError(w http.ResponseWriter, status int, msg string) {
 	libJSON(w, status, map[string]string{"error": msg})
 }
 
+func writeSelfLibraryRuleError(w http.ResponseWriter) {
+	libJSON(w, http.StatusBadRequest, map[string]string{
+		"code":  "self_library_rule",
+		"error": "A library cannot use itself in a rule.",
+	})
+}
+
 func libErrStatus(err error) int {
 	switch {
 	case errors.Is(err, core.ErrNotFound):
@@ -724,6 +731,10 @@ func (c *librariesConsole) handler() http.Handler {
 			lib, err = c.app.libraries.Create(r.Context(), body.Name, body.MediaType, body.Rules, body.VisibilityDefault, present, options...)
 		}
 		if err != nil {
+			if errors.Is(err, libraries.ErrSelfLibraryRule) {
+				writeSelfLibraryRuleError(w)
+				return
+			}
 			libError(w, libErrStatus(err), "Could not create the library")
 			return
 		}
@@ -747,6 +758,9 @@ func (c *librariesConsole) handler() http.Handler {
 			c.app.wakeCatalogueSync()
 		}
 		c.app.publishLibrarySections()
+		if lib.ArrBacked() {
+			c.app.catalog.QueueLibraryMembershipRefresh(lib.Sources[0])
+		}
 		libJSON(w, http.StatusCreated, c.decorate(r.Context(), lib))
 	})
 	mux.HandleFunc("POST /{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -911,7 +925,11 @@ func (c *librariesConsole) handler() http.Handler {
 				visDefault = *body.VisibilityDefault
 			}
 			if err := svc.SetRules(ctx, lib.ID, rules, visDefault); err != nil {
-				libError(w, libErrStatus(err), "Could not save visibility rules")
+				if errors.Is(err, libraries.ErrSelfLibraryRule) {
+					writeSelfLibraryRuleError(w)
+				} else {
+					libError(w, libErrStatus(err), "Could not save visibility rules")
+				}
 				return
 			}
 			if lib.ID == core.LibraryMovies || lib.ID == core.LibraryShows {
@@ -959,6 +977,9 @@ func (c *librariesConsole) handler() http.Handler {
 		if err := c.app.libraries.Delete(r.Context(), lib.ID); err != nil {
 			libError(w, libErrStatus(err), "Could not delete the library")
 			return
+		}
+		if lib.ArrBacked() {
+			c.app.catalog.QueueLibraryMembershipRefresh(lib.Sources[0])
 		}
 		c.app.cleanupLibraryQualityRules(lib.ID)
 		if lib.Source == core.LibraryPlugin && c.app.pluginsRT != nil && c.app.pluginsRT.pluginitems != nil {

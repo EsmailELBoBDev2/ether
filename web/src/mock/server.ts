@@ -8729,7 +8729,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         ...(key === "clientIdentity" ? { defaultUserAgent: DEFAULT_USER_AGENT } : {}),
       });
     }
-    if (seg[0] === "config" && seg[1] && method === "PUT") {
+    if (seg[0] === "config" && seg[1] && (method === "PUT" || method === "PATCH")) {
       const key =
         seg[1] === "opensubtitles"
           ? "openSubtitles"

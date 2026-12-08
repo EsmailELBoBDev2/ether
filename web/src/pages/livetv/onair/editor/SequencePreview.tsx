@@ -3,40 +3,42 @@ import { Play, Pause, RotateCcw, Volume2, VolumeX, X } from "lucide-react";
 import { Button } from "@braedonsaunders/appkit-ui";
 import { t } from "../../../../i18n";
 import { useLocale } from "../../../../i18n/react";
-import { onair, type Bindings, type Reel } from "../model";
+import { onair, type Reel } from "../model";
 import { studio, type Style } from "../studio-model";
 import { StyleThumbnail } from "./RemixPanel";
+import { ErrorPanel } from "../../../../components/feedback";
+import { useAsync } from "../../../../lib/hooks";
+import { usePreviewBindings } from "../usePreviewBindings";
 import { useMediaURL } from "../useMediaURL";
 import { usePreviewAudio } from "./preview-audio";
 export function SequencePreview({
   style,
   channelId,
   at,
+  viewer,
   onClose,
 }: {
   style: Style;
   channelId: string;
   at: string;
+  viewer: string;
   onClose(): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const open = true;
   const [playing, setPlaying] = useState(true),
     [muted, setMuted] = useState(false),
-    [time, setTime] = useState(0),
-    [bindings, setBindings] = useState<Bindings>({}),
-    [reels, setReels] = useState<Reel[]>([]);
+    [time, setTime] = useState(0);
+  const preview = usePreviewBindings(channelId, at, viewer);
+  const { bindings } = preview;
+  const reels = useAsync(onair.reels, []);
   useEffect(() => {
     if (open) dialog.current?.showModal();
   }, [open]);
-  useEffect(() => {
-    void onair.bindings({ channel: channelId, at }).then(setBindings);
-    void onair.reels().then(setReels);
-  }, [channelId, at]);
   const { locale } = useLocale();
   const chapters = useMemo(() => {
     const scene = (role: string) => style.scenes.find((x) => x.role === role && x.enabled);
-    const reel = reels.find((x) => x.channelIds.includes(channelId));
+    const reel = reels.data?.find((x) => x.channelIds.includes(channelId));
     const clip = reel?.clips.find((c) => c.status === "ready");
     return [
       { label: t("Ident"), scene: scene("ident") },
@@ -55,7 +57,7 @@ export function SequencePreview({
             ? Math.max(1, (c.reel?.durationMs ?? 8000) / 1000)
             : 6,
       }));
-  }, [style, reels, channelId, locale]);
+  }, [style, reels.data, channelId, locale]);
   const total = chapters.reduce((n, c) => n + c.duration, 0);
   let start = 0,
     index = 0;
@@ -134,14 +136,6 @@ export function SequencePreview({
     else v.pause();
   }, [open, playing, local, videoSource]);
 
-  const slots = {
-    "channel.name": bindings.channel?.name ?? "",
-    "next.title": bindings.next?.title ?? "",
-    "next.time": bindings.next?.time ?? "",
-    "next.poster": bindings.next?.backdrop ?? "",
-    "next.backdrop": bindings.next?.backdrop ?? "",
-    "now.title": bindings.now?.title ?? "",
-  };
   return (
     <>
       {open ? (
@@ -163,6 +157,8 @@ export function SequencePreview({
             }
           }}
         >
+          <ErrorPanel error={preview.error} onRetry={() => void preview.reload()} />
+          <ErrorPanel error={reels.error} onRetry={() => void reels.reload()} />
           <div className="flex items-center justify-between gap-4 border-b border-white/10 bg-neutral-950 px-4 py-4 sm:px-8">
             <div>
               <p className="text-xs uppercase tracking-widest text-white/50">
@@ -200,7 +196,7 @@ export function SequencePreview({
                     <StyleThumbnail
                       style={style}
                       scene={chapter.scene}
-                      slots={slots}
+                      bindings={bindings}
                       time={local}
                     />
                   </div>

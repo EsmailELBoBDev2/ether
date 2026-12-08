@@ -265,11 +265,20 @@ export default function Cache() {
   const patch = (v: Partial<Policy>) => setDraft((d) => (d ? { ...d, ...v } : d));
 
   async function save() {
-    if (!draft) return;
+    const saved = config.data?.cache;
+    if (!draft || !saved) return;
     setSaving(true);
     setError(null);
     try {
-      await api.putSection("cache", { ...draft, memoryBytes: undefined });
+      const changes = Object.fromEntries(
+        (Object.keys(draft) as (keyof Policy)[])
+          .filter(
+            (key) =>
+              key !== "memoryBytes" && JSON.stringify(draft[key]) !== JSON.stringify(saved[key]),
+          )
+          .map((key) => [key, draft[key]]),
+      );
+      await apiFetch("/config/cache", { method: "PATCH", body: JSON.stringify(changes) });
       await config.reload();
       await live.reload();
       setEditor(null);

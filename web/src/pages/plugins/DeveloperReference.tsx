@@ -1,3 +1,5 @@
+import { copyText } from "../../components/CopyButton";
+import { useAsync } from "../../lib/hooks";
 import {
   useEffect,
   useMemo,
@@ -99,14 +101,7 @@ function Copy({ value }: { value: string }) {
       size="sm"
       variant="outline"
       onClick={() => {
-        if (!navigator.clipboard) {
-          setState("error");
-          return;
-        }
-        void navigator.clipboard.writeText(value).then(
-          () => setState("done"),
-          () => setState("error"),
-        );
+        void copyText(value).then((ok) => setState(ok ? "done" : "error"));
       }}
     >
       {state === "done" ? t("Copied") : state === "error" ? t("Copy failed") : t("Copy")}
@@ -115,30 +110,33 @@ function Copy({ value }: { value: string }) {
 }
 function AssistantCopy() {
   const [state, setState] = useState<"idle" | "done" | "error">("idle");
+  const reference = useAsync(async (signal) => {
+    const response = await fetch("/ether/plugins/reference/llms-full.txt", { signal });
+    if (!response.ok || !response.headers.get("content-type")?.includes("text/plain")) {
+      throw new Error("Reference unavailable");
+    }
+    return response.text();
+  }, []);
   return (
     <Button
       size="sm"
       variant="outline"
+      disabled={reference.loading}
       onClick={() => {
-        void (async () => {
-          try {
-            const response = await fetch("/ether/plugins/reference/llms-full.txt");
-            if (!response.ok || !response.headers.get("content-type")?.includes("text/plain")) {
-              throw new Error("Reference unavailable");
-            }
-            await navigator.clipboard.writeText(await response.text());
-            setState("done");
-          } catch {
-            setState("error");
-          }
-        })();
+        if (reference.data === undefined) {
+          void reference.reload();
+          return;
+        }
+        void copyText(reference.data).then((ok) => setState(ok ? "done" : "error"));
       }}
     >
-      {state === "done"
-        ? t("Copied")
-        : state === "error"
-          ? t("Copy failed")
-          : t("Copy for your AI assistant")}
+      {reference.error
+        ? t("Retry")
+        : state === "done"
+          ? t("Copied")
+          : state === "error"
+            ? t("Copy failed")
+            : t("Copy for your AI assistant")}
     </Button>
   );
 }

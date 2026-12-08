@@ -37,15 +37,15 @@ describe("Cache management", () => {
     expect(screen.queryByLabelText("Media disk budget")).not.toBeInTheDocument();
     await chooseProfile(/Encore/);
     expect(screen.getByLabelText("Media disk budget")).toHaveValue(250);
-    expect(calls(fake, "PUT", "/config/cache")).toHaveLength(0);
+    expect(calls(fake, "PATCH", "/config/cache")).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
-    expect(calls(fake, "PUT", "/config/cache")).toHaveLength(0);
+    expect(calls(fake, "PATCH", "/config/cache")).toHaveLength(0);
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Save policy" })).not.toBeInTheDocument(),
     );
     await chooseProfile(/Encore/);
     fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
-    await waitFor(() => expect(calls(fake, "PUT", "/config/cache")).toHaveLength(1));
+    await waitFor(() => expect(calls(fake, "PATCH", "/config/cache")).toHaveLength(1));
     expect(fake.state.config.cache.budgetBytes).toBe(250 * 1024 ** 3);
     expect(fake.state.config.cache.mode).toBe("adaptive");
   });
@@ -60,7 +60,7 @@ describe("Cache management", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Encore/ }, WAIT));
     fireEvent.click(screen.getByRole("button", { name: "Review profile" }));
     expect(screen.getByLabelText("Media disk budget")).toHaveValue(250);
-    expect(calls(fake, "PUT", "/config/cache")).toHaveLength(0);
+    expect(calls(fake, "PATCH", "/config/cache")).toHaveLength(0);
   });
   it("shares NAS policy in a cluster and preserves the node mount path", async () => {
     const { fake } = renderApp("/cache", { cluster: true });
@@ -165,11 +165,12 @@ describe("Cache management", () => {
     fireEvent.change(screen.getByLabelText("Household influence"), { target: { value: "80" } });
     fireEvent.change(screen.getByLabelText("Episode window per show"), { target: { value: "6" } });
     await pickToolbarOption("Learn from", "All active shared viewers");
-    const savesBefore = calls(fake, "PUT", "/config/cache").length;
+    const savesBefore = calls(fake, "PATCH", "/config/cache").length;
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() =>
-      expect(calls(fake, "PUT", "/config/cache").length).toBeGreaterThan(savesBefore),
+      expect(calls(fake, "PATCH", "/config/cache").length).toBeGreaterThan(savesBefore),
     );
+    expect(calls(fake, "PATCH", "/config/cache").at(-1)?.body).not.toHaveProperty("budgetBytes");
     expect(fake.state.config.cache.preloadEpisodesAhead).toBe(6);
     expect(fake.state.config.cache.preloadContent).toBe("tv");
     expect(fake.state.config.cache.preloadHouseholdWeight).toBe(80);

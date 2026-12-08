@@ -168,12 +168,15 @@ export const onair = {
   duplicateLook: (id: string) => write<Look>(`/onair/looks/${enc(id)}/duplicate`, "POST"),
   detachLook: (id: string) => write<Look>(`/onair/looks/${enc(id)}/detach`, "POST"),
 
-  bindings: (q: { channel?: string; at?: string; viewer?: string; moment?: string }) =>
+  bindings: (
+    q: { channel?: string; at?: string; viewer?: string; moment?: string },
+    signal?: AbortSignal,
+  ) =>
     apiFetch<Bindings>(
       `/onair/bindings?${new URLSearchParams(Object.entries(q).filter((x): x is [string, string] => !!x[1]))}`,
-      { method: "POST" },
+      { method: "POST", signal },
     ),
-  reels: () => apiFetch<Reel[]>("/onair/reels"),
+  reels: (signal?: AbortSignal) => apiFetch<Reel[]>("/onair/reels", { signal }),
   reel: (id: string) => apiFetch<Reel>(`/onair/reels/${enc(id)}`),
   saveReel: (reel: Reel) =>
     write<Reel>(`/onair/reels${reel.id ? `/${enc(reel.id)}` : ""}`, reel.id ? "PUT" : "POST", reel),

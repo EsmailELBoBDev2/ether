@@ -625,7 +625,7 @@ export function ChannelStudio({
               hint={
                 c.stability
                   ? STABILITY.find((s) => s.value === c.stability)?.body()
-                  : t("Follows the stream stability chosen for every channel under Sources.")
+                  : t("Uses the default in Live TV settings.")
               }
             >
               <Select

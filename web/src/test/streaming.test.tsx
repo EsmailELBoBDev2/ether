@@ -9,6 +9,7 @@ import {
   resolutionCeilings,
   TraceDetail,
 } from "../pages/releases/History";
+import { renderAppWith } from "./routes";
 import { calls, renderApp } from "./harness";
 
 // Load lazy routes before DOM assertions start their timeout.
@@ -1129,6 +1130,20 @@ describe("Playback", () => {
     expect(java).toBeDisabled();
   });
 
+  it("keeps the global disc menu switch usable when Java status fails", async () => {
+    let javaUnavailable = true;
+    renderAppWith("/playback/transcoding", (method, path) => {
+      if (javaUnavailable && method === "GET" && path === "/playback/disc-menus/java") {
+        return Response.json({ error: { message: "Java status unavailable" } }, { status: 503 });
+      }
+    });
+    expect(await screen.findByText("Java status unavailable", {}, WAIT)).toBeVisible();
+    expect(screen.getByRole("switch", { name: "Disc menus" })).toBeEnabled();
+    javaUnavailable = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("switch", { name: "Blu-ray Java menus" }, WAIT)).toBeEnabled();
+  });
+
   it("shows Java menus disabled beneath a globally disabled switch", async () => {
     renderApp("/playback/transcoding", { discMenus: "off" });
     expect(await screen.findByRole("switch", { name: "Disc menus" }, WAIT)).not.toBeChecked();
@@ -1144,7 +1159,7 @@ describe("Playback", () => {
     expect(global).not.toBeChecked();
     expect(global).toBeDisabled();
     expect(screen.getByText("Disabled by operator policy")).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "Blu-ray Java menus" })).toBeDisabled();
+    expect(await screen.findByRole("switch", { name: "Blu-ray Java menus" }, WAIT)).toBeDisabled();
   });
 
   it.each([
@@ -1209,7 +1224,7 @@ describe("Playback", () => {
       target: { value: "14" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
-    await waitFor(() => expect(calls(fake, "PUT", "/config/cache")).toHaveLength(1));
+    await waitFor(() => expect(calls(fake, "PATCH", "/config/cache")).toHaveLength(1));
   });
 
   it("keeps stream limits on Streams & transcoding behind More options", async () => {

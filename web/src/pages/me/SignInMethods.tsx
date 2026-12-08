@@ -1,3 +1,4 @@
+import { pollPlexLink } from "./plex-link";
 import { t } from "../../i18n";
 import { formatDateTime } from "../../lib/format";
 import { useCallback, useEffect, useRef, useState, type ReactNode, type FormEvent } from "react";
@@ -173,9 +174,7 @@ export default function SignInMethods({
       while (!cancelled.current && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
         if (cancelled.current) return;
-        const result = await call<{ done: boolean }>(
-          `/link/plex/${encodeURIComponent(pin.handle)}`,
-        );
+        const result = await pollPlexLink(call, pin.handle);
         if (result.done) {
           await load();
           setMessage(t("Plex account linked."));

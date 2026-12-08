@@ -118,7 +118,6 @@ type LiveTVTab = "channels" | "guide" | "looks" | "library" | "recordings";
 
 export default function LiveTV() {
   const { tab } = useParams();
-  const { looks, reels, reload: reloadLooks } = useLooks();
   const navigate = useNavigate();
   const [params, setParams] = useCurrentParams();
   const selection = selectionFrom(params);
@@ -142,6 +141,11 @@ export default function LiveTV() {
             ? "guide"
             : "channels";
 
+  const {
+    looks,
+    reels,
+    reload: reloadLooks,
+  } = useLooks(activeTab === "looks" || params.has("look"), activeTab === "looks");
   const [mappingJumpNonce, setMappingJumpNonce] = useState(0);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [addingDecades, setAddingDecades] = useState(false);

@@ -6,6 +6,8 @@ import { useUnsavedGuard } from "../../components/SaveBar";
 import { t, tn } from "../../i18n";
 import { api } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
+import { StabilityPanel } from "./stability";
+import type { Stability } from "./model";
 import { Field } from "./DVRRuleDrawer";
 import type { EtherConfig } from "../../lib/types";
 
@@ -38,6 +40,9 @@ export function LiveTVSettings({
   const config = useAsync(() => api.getSection<LiveTVConfig>("livetv"), []);
   const saved = config.data?.value?.timeshiftMinutes ?? DEFAULT_MINUTES;
   const savedOffer = config.data?.value?.offerToApps ?? true;
+  const savedStability = config.data?.value?.stability || "balanced";
+  const [draftStability, setDraftStability] = useState<Stability | null>(null);
+  const stability = draftStability ?? savedStability;
   const [draftOffer, setDraftOffer] = useState<boolean | null>(null);
   const offerToApps = draftOffer ?? savedOffer;
   const [draft, setDraft] = useState<number | null>(null);
@@ -46,7 +51,8 @@ export function LiveTVSettings({
   const [draftDVR, setDraftDVR] = useState<Partial<DVRConfig>>({});
   const dvr = { ...savedDVR, ...draftDVR };
   const dvrDirty = JSON.stringify(dvr) !== JSON.stringify(savedDVR);
-  const dirty = minutes !== saved || offerToApps !== savedOffer || dvrDirty;
+  const dirty =
+    minutes !== saved || offerToApps !== savedOffer || stability !== savedStability || dvrDirty;
   const form = useId();
   function updateDVR(partial: Partial<DVRConfig>) {
     setDraftDVR((prev) => ({ ...prev, ...partial }));
@@ -77,6 +83,7 @@ export function LiveTVSettings({
       const patch: LiveTVConfig = {};
       if (minutes !== saved) patch.timeshiftMinutes = minutes;
       if (offerToApps !== savedOffer) patch.offerToApps = offerToApps;
+      if (stability !== savedStability) patch.stability = stability;
       if (dvrDirty) {
         patch.dvr = {
           ...dvr,
@@ -88,6 +95,7 @@ export function LiveTVSettings({
       config.setData({ ...response, value: response.value as LiveTVConfig });
       setDraft(null);
       setDraftOffer(null);
+      setDraftStability(null);
       setDraftDVR({});
       if (dvrDirty) onSaved?.();
       toast.success(t("Settings saved"));
@@ -166,6 +174,7 @@ export function LiveTVSettings({
               )}
             </p>
           </div>
+          <StabilityPanel value={stability} onChange={setDraftStability} disabled={saving} />
           <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
             <h2 className="text-sm font-semibold">{t("Recordings")}</h2>
             <Field label={t("Recordings folder")}>

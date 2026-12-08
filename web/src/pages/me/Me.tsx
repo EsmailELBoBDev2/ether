@@ -1,3 +1,4 @@
+import { pollPlexLink } from "./plex-link";
 import { t } from "../../i18n";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Alert, AlertDescription, Button, Card, Input, Label } from "@braedonsaunders/appkit-ui";
@@ -676,11 +677,7 @@ function FirstPassword({
       while (!cancelled.current && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
         if (cancelled.current) return;
-        const result = await request<{ done: boolean }>(
-          `/link/plex/${encodeURIComponent(pin.handle)}`,
-          token,
-          {},
-        );
+        const result = await pollPlexLink((path, body) => request(path, token, body), pin.handle);
         if (result.done) {
           onDone(t("All set. Next time, choose Sign in with Plex."));
           return;

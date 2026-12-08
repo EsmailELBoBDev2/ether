@@ -16,7 +16,9 @@ import { t } from "../../../i18n";
 import { api, apiBlob } from "../../../lib/api";
 import type { EtherUser } from "../../../lib/types";
 import { tv, type ChannelSummary } from "../model";
-import { onair, type Bindings } from "./model";
+import { onair } from "./model";
+import { usePreviewBindings } from "./usePreviewBindings";
+import { ErrorPanel } from "../../../components/feedback";
 import { studio, type Style, type StyleScene } from "./studio-model";
 import { LookStage, styleBindings } from "./Stage";
 import { LayersPanel } from "./LayersPanel";
@@ -66,7 +68,6 @@ type LookState = {
   viewers: EtherUser[];
   viewer: string;
   at: string;
-  bound: Bindings;
   pen: boolean;
   safe: boolean;
   zoom: number;
@@ -120,7 +121,6 @@ export function LookDrawer({
     viewers: [],
     viewer: "",
     at: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16),
-    bound: {},
     pen: false,
     safe: false,
     zoom: 1,
@@ -148,7 +148,6 @@ export function LookDrawer({
     viewers,
     viewer,
     at,
-    bound,
     pen,
     safe,
     zoom,
@@ -187,8 +186,6 @@ export function LookDrawer({
   const setViewer = (value: SetStateAction<LookState["viewer"]>) =>
     dispatch({ type: "viewer", value });
   const setAt = (value: SetStateAction<LookState["at"]>) => dispatch({ type: "at", value });
-  const setBound = (value: SetStateAction<LookState["bound"]>) =>
-    dispatch({ type: "bound", value });
   const setPen = (value: SetStateAction<LookState["pen"]>) => dispatch({ type: "pen", value });
   const setSafe = (value: SetStateAction<LookState["safe"]>) => dispatch({ type: "safe", value });
   const setZoom = (value: SetStateAction<LookState["zoom"]>) => dispatch({ type: "zoom", value });
@@ -247,6 +244,8 @@ export function LookDrawer({
   useEffect(() => {
     clock.seek(scene?.document.poster ?? 0);
   }, [scene?.id]);
+  const preview = usePreviewBindings(channel, at, viewer, scene?.role ?? "ident");
+  const bound = preview.bindings;
   const bindings = useMemo(() => styleBindings(draft, bound), [draft, bound]);
   const audioScene = useMemo(
     () =>
@@ -289,17 +288,6 @@ export function LookDrawer({
       setViewer(String(rows.find((u) => u.isOwner)?.id ?? rows[0]?.id ?? ""));
     });
   }, []);
-  useEffect(() => {
-    if (channel && Number.isFinite(Date.parse(at)))
-      void onair
-        .bindings({
-          channel,
-          at: new Date(at).toISOString(),
-          viewer,
-          moment: scene?.role ?? "ident",
-        })
-        .then(setBound);
-  }, [channel, at, viewer, scene?.role]);
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const editing = (e.target as HTMLElement).closest(
@@ -565,6 +553,7 @@ export function LookDrawer({
           active={tab === "create"}
         />
       </div>
+      <ErrorPanel error={preview.error} onRetry={() => void preview.reload()} />
       {tab === "screens" ? (
         <div className="min-h-0 flex-1 overflow-y-auto bg-surface p-4 sm:p-8">
           <div className="mx-auto max-w-4xl space-y-8">
@@ -941,7 +930,8 @@ export function LookDrawer({
         <SequencePreview
           style={draft}
           channelId={channel}
-          at={new Date(at).toISOString()}
+          at={at}
+          viewer={viewer}
           onClose={() => setSequence(false)}
         />
       )}

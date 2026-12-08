@@ -108,10 +108,29 @@ function failure(status: number, text: string): ApiError {
   );
 }
 
+function uploadResult(status: number, text: string): Preroll {
+  if (status < 200 || status >= 300) throw failure(status, text);
+  try {
+    return JSON.parse(text) as Preroll;
+  } catch {
+    throw new ApiError(
+      status,
+      "invalid_response",
+      t("The request could not be completed. Try again."),
+    );
+  }
+}
+
 /** XHR, because fetch() can't report upload progress. */
 const xhrUpload: UploadTransport = (url, form, onProgress, signal) =>
   new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
     const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    xhr.onloadend = () => signal?.removeEventListener("abort", abort);
     xhr.open("POST", url);
     xhr.setRequestHeader("X-Ether-Request", "1");
     sessionXhrSetup(xhr, url);
@@ -121,11 +140,19 @@ const xhrUpload: UploadTransport = (url, form, onProgress, signal) =>
     xhr.onerror = () => reject(new ApiError(0, "network", t("The upload was interrupted.")));
     xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
     xhr.onload = () => {
-      if (xhr.status < 200 || xhr.status >= 300) reject(failure(xhr.status, xhr.responseText));
-      else resolve(JSON.parse(xhr.responseText) as Preroll);
+      try {
+        resolve(uploadResult(xhr.status, xhr.responseText));
+      } catch (error) {
+        reject(error);
+      }
     };
-    signal?.addEventListener("abort", () => xhr.abort());
-    xhr.send(form);
+    signal?.addEventListener("abort", abort);
+    try {
+      xhr.send(form);
+    } catch (error) {
+      signal?.removeEventListener("abort", abort);
+      reject(error);
+    }
   });
 
 /** fetch() transport for the in-browser mock and tests, which stub fetch. */
@@ -136,10 +163,9 @@ export const fetchUpload: UploadTransport = async (url, form, onProgress, signal
     headers: { "X-Ether-Request": "1" },
     signal,
   });
-  const text = await res.text();
-  if (!res.ok) throw failure(res.status, text);
+  const result = uploadResult(res.status, await res.text());
   onProgress(100);
-  return JSON.parse(text) as Preroll;
+  return result;
 };
 
 let transport: UploadTransport = xhrUpload;

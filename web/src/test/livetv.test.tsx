@@ -194,7 +194,7 @@ const iptv = (id: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("Live TV studio", () => {
-  it("shows archive badges and saves zero rewind minutes from Live TV Settings", async () => {
+  it("shows archive badges and saves rewind and stability from Live TV Settings", async () => {
     const { fake } = renderAppWith("/livetv", () => undefined);
     const archived = await screen.findByRole("button", { name: "100 News 24" }, WAIT);
     expect(archived).toHaveAccessibleDescription("Catch-up: 7 days");
@@ -207,14 +207,17 @@ describe("Live TV studio", () => {
     });
     fireEvent.change(slider, { target: { value: "0" } });
     expect(slider).toHaveAccessibleName("Rewind live TV up to 0 minutes");
+    await userEvent.click(within(drawer).getByRole("radio", { name: /Rock solid/ }));
     await userEvent.click(within(drawer).getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(fakeCalls(fake, "PUT", "/config/livetv").at(-1)?.body).toEqual({
         timeshiftMinutes: 0,
+        stability: "rocksolid",
       });
       expect(fake.state.config.liveTV).toMatchObject({
         timeshiftMinutes: 0,
+        stability: "rocksolid",
         latencyProfile: "auto",
       });
     });

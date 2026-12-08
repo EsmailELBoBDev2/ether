@@ -320,6 +320,24 @@
           "fields": [
             {
               "help": {
+                "source": "For Plex apps that load Home one library at a time, rows follow your Home page order and a row that mixes libraries stays one row."
+              },
+              "key": "homeOneBlock",
+              "kind": "bool",
+              "label": {
+                "source": "Keep the Home page order across libraries"
+              }
+            }
+          ],
+          "id": "home",
+          "title": {
+            "source": "Home"
+          }
+        },
+        {
+          "fields": [
+            {
+              "help": {
                 "source": "Off reports the version Ether is verified against. Plex enables features by server version."
               },
               "key": "trackLatestVersion",

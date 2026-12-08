@@ -145,7 +145,7 @@ func (a *App) inspectArrLocalFile(ctx context.Context, row config.ArrIntegration
 	checkCtx, cancel := context.WithTimeout(ctx, arrLocalFileTimeout)
 	defer cancel()
 	open := a.arrFileChecks.openFunc()
-	readSTRM := a.arrDownloads != nil
+	readSTRM := a.arrDownloads != nil && !arrBackgroundFileCheck(ctx)
 	ch := make(chan arrLocalFileStat, 1)
 	go func() {
 		f, err := open(row, raw)
@@ -183,6 +183,10 @@ func (a *App) inspectArrLocalFile(ctx context.Context, row config.ArrIntegration
 	}
 }
 
+func arrBackgroundFileCheck(ctx context.Context) bool {
+	return core.IsBackgroundCheck(ctx) || core.SpeculativeIndexerWork(ctx)
+}
+
 func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []core.Release {
 	if req.ArrTitleKey == 0 || req.ReleaseAliasesOnly || core.IsBackgroundCheck(ctx) || core.SpeculativeIndexerWork(ctx) {
 		return nil
@@ -202,11 +206,11 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 		}
 		season, episode := arrPlaybackCoordinates(item, req)
 		raw := arrPlaybackPath(item, season, episode)
-		if raw == "" {
+		if raw == "" || (arrBackgroundFileCheck(ctx) && arrStreamLink(raw)) {
 			continue
 		}
 		st := a.inspectArrLocalFile(ctx, row, raw)
-		if !st.ok {
+		if !st.ok || (arrBackgroundFileCheck(ctx) && st.strm) {
 			continue
 		}
 		name, size := filepath.Base(st.fileName), st.size

@@ -235,18 +235,20 @@ func httpMuxArgs(s runSpec) []string {
 // when the spec says so.
 func buildArgs(s runSpec) []string {
 	args := buildCodecArgs(s)
-	if s.Protocol == core.ProtocolHTTP {
-		return append(args, httpMuxArgs(s)...)
-	}
-	if s.Protocol == core.ProtocolDASH {
-		return appendSoftSubtitleOutput(append(args, dashMuxArgs(s)...), s)
-	}
+	// buildCodecArgs strips the input metadata. Restore the language of
+	// the mapped audio before choosing the output muxer.
 	if audio := findStream(s.Info, s.Decision.AudioStream, "audio"); audio != nil && audio.Language != "" {
 		tag, _ := language.Parse(audio.Language)
 		base, _ := tag.Base()
 		if code := base.ISO3(); code != "und" {
 			args = append(args, "-metadata:s:a:0", "language="+code)
 		}
+	}
+	if s.Protocol == core.ProtocolHTTP {
+		return append(args, httpMuxArgs(s)...)
+	}
+	if s.Protocol == core.ProtocolDASH {
+		return appendSoftSubtitleOutput(append(args, dashMuxArgs(s)...), s)
 	}
 	if s.Decision.Container == ContainerMPEGTS {
 		var segmentOptions []string

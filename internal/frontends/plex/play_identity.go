@@ -424,9 +424,9 @@ func (e *playIdentity) mediaLocked(id int64) *issuedMedia {
 
 // A real audio ID must keep its language when the source changes. A
 // missing language leaves the old ID usable as intent for a later restart.
-func audioAliasCompatible(old issuedStream, next model.Stream, estimated bool) bool {
+func audioAliasCompatible(old issuedStream, language string, estimated bool) bool {
 	return old.typ != 2 || old.estimated || (!estimated &&
-		(old.lang == next.LanguageCode || sameLanguage(old.lang, next.LanguageCode)))
+		(old.lang == language || sameLanguage(old.lang, language)))
 }
 
 // issueStreams rewrites out's ids so every id this client was issued for
@@ -443,6 +443,13 @@ func (p *playIdentities) issueStreams(k playIdentityKey, mediaID int64, out []mo
 		return
 	}
 	im := e.mediaLocked(mediaID)
+	// Match on the language in the source, without display defaults.
+	language := func(i int) string {
+		if pos := src[i]; pos >= 0 && pos < len(info.Streams) && info.Streams[pos].ImplicitLanguage != "" {
+			return languageCode3(info.Streams[pos].Language)
+		}
+		return out[i].LanguageCode
+	}
 	issued := make(map[int64]int, len(im.streams))
 	for i, is := range im.streams {
 		issued[is.id] = i
@@ -465,7 +472,7 @@ func (p *playIdentities) issueStreams(k playIdentityKey, mediaID int64, out []mo
 		if !ok || a == 0 || used[a] {
 			continue
 		}
-		if j, ok := issued[a]; ok && !audioAliasCompatible(im.streams[j], out[i], info.Estimated) {
+		if j, ok := issued[a]; ok && !audioAliasCompatible(im.streams[j], language(i), info.Estimated) {
 			continue
 		}
 		if j, owned := owner[a]; owned && j != i {
@@ -495,12 +502,13 @@ func (p *playIdentities) issueStreams(k playIdentityKey, mediaID int64, out []mo
 			continue
 		}
 		for i := range out {
+			lang := language(i)
 			if final[i] != 0 || natural[i] == 0 || out[i].StreamType != is.typ || isExternalStream(out[i]) ||
-				!audioAliasCompatible(is, out[i], info.Estimated) {
+				!audioAliasCompatible(is, lang, info.Estimated) {
 				continue
 			}
 			score := 1
-			if is.lang != "" && out[i].LanguageCode == is.lang {
+			if is.lang != "" && lang == is.lang {
 				score += 8
 			}
 			if is.codec != "" && out[i].Codec == is.codec {
@@ -541,7 +549,7 @@ func (p *playIdentities) issueStreams(k playIdentityKey, mediaID int64, out []mo
 			delete(im.remap, final[i])
 		}
 		out[i].ID = final[i]
-		rec := issuedStream{id: final[i], typ: out[i].StreamType, lang: out[i].LanguageCode, codec: out[i].Codec,
+		rec := issuedStream{id: final[i], typ: out[i].StreamType, lang: language(i), codec: out[i].Codec,
 			channels: out[i].Channels, selected: streamSelected(out[i]), external: isExternalStream(out[i]),
 			estimated: info.Estimated}
 		if j, ok := issued[final[i]]; ok {

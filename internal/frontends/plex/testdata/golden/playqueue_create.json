@@ -86,7 +86,7 @@
                     "extendedDisplayTitle": "1080p (H.264)"
                   },
                   {
-                    "id": 1178485371,
+                    "id": 1377242270,
                     "streamType": 2,
                     "canNormalizeLoudness": false,
                     "selected": true,
@@ -104,7 +104,7 @@
                     "extendedDisplayTitle": "English (EAC3 5.1)"
                   },
                   {
-                    "id": 524715698,
+                    "id": 1507323989,
                     "streamType": 2,
                     "canNormalizeLoudness": false,
                     "codec": "aac",
@@ -240,7 +240,7 @@
                     "extendedDisplayTitle": "1080p (H.264)"
                   },
                   {
-                    "id": 1942083294,
+                    "id": 1167841243,
                     "streamType": 2,
                     "canNormalizeLoudness": false,
                     "selected": true,
@@ -258,7 +258,7 @@
                     "extendedDisplayTitle": "English (EAC3 5.1)"
                   },
                   {
-                    "id": 1769368341,
+                    "id": 1922294034,
                     "streamType": 2,
                     "canNormalizeLoudness": false,
                     "codec": "aac",

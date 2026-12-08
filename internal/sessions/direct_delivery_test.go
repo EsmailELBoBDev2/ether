@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 )
 
 func TestRequestQueryCredential(t *testing.T) {
@@ -32,8 +33,8 @@ func TestRequestQueryCredential(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %q: %v", raw, err)
 		}
-		if !requestQueryCredential(u) {
-			t.Errorf("requestQueryCredential(%q) = false, want true", raw)
+		if !caps.RequestQueryCredential(u) {
+			t.Errorf("caps.RequestQueryCredential(%q) = false, want true", raw)
 		}
 	}
 
@@ -46,8 +47,8 @@ func TestRequestQueryCredential(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %q: %v", raw, err)
 		}
-		if requestQueryCredential(u) {
-			t.Errorf("requestQueryCredential(%q) = true, want false", raw)
+		if caps.RequestQueryCredential(u) {
+			t.Errorf("caps.RequestQueryCredential(%q) = true, want false", raw)
 		}
 	}
 }

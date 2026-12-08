@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 )
 
 // deliveryGrantParam carries the minted delivery grant. Like the read
@@ -131,7 +132,7 @@ func (s *Server) authenticateDeliveryGrant(r *http.Request, pr *Request) bool {
 	// account credential is mixed: the account authorises the read, and the URL
 	// the player is about to name to the provider would carry that credential
 	// again — which is the disclosure this hop exists to prevent.
-	if pr.Token != "" || requestHeaderCredential(r) {
+	if pr.Token != "" || clientcaps.RequestHeaderCredential(r) {
 		return false
 	}
 	userID, ok := s.deliveryGrants.take(token, r.URL.RequestURI())
@@ -152,15 +153,6 @@ func (s *Server) authenticateDeliveryGrant(r *http.Request, pr *Request) bool {
 	pr.Capability = true
 	pr.deliveryGrantHop = true
 	return true
-}
-
-// requestHeaderCredential reports whether the request carries a Plex (or bearer)
-// credential in a header rather than on its URL. Only the client knows whether it
-// forwards such headers across origins, and the provider's edge is somebody
-// else's host, so a read with a header credential keeps relaying — and no
-// external redirect may answer it.
-func requestHeaderCredential(r *http.Request) bool {
-	return len(r.Header.Values("X-Plex-Token")) != 0 || len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0
 }
 
 // requestQueryCredential reports whether the URL carries the viewer's Plex

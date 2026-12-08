@@ -410,3 +410,23 @@ func TestPartDeliveryPreservesPlexRangeSemantics(t *testing.T) {
 		})
 	}
 }
+
+func TestPartDeliveryRelaysSameOriginBrowserRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		query  string
+		header []string
+	}{
+		{"cors fetch mode", "?X-Plex-Token=" + ownerToken, []string{"Sec-Fetch-Mode", "cors", "Range", "bytes=0-9"}},
+		{"plex web query product", "?X-Plex-Token=" + ownerToken + "&X-Plex-Product=Plex+Web", []string{"Range", "bytes=0-9"}},
+		{"plex web header product", "?X-Plex-Token=" + ownerToken, []string{"X-Plex-Product", "Plex Web", "Range", "bytes=0-9"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _, _ := deliveryFixture(t, config.DeliveryRedirect)
+			rec := nativeGet(t, f, deliveryPartPath+tc.query, tc.header...)
+			if rec.Code != http.StatusPartialContent || rec.Header().Get("Location") != "" {
+				t.Fatalf("got status %d and Location %q, want 206 relay", rec.Code, rec.Header().Get("Location"))
+			}
+		})
+	}
+}

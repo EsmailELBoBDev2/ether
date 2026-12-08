@@ -18,9 +18,10 @@ package plex
 import (
 	"net/http"
 	"net/url"
-	"regexp"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 )
 
 // partDirectDelivery answers r with a redirect when direct delivery is configured
@@ -35,13 +36,12 @@ func (s *Server) partDirectDelivery(w http.ResponseWriter, r *http.Request, sess
 	if pr == nil {
 		return false // handlePart has already answered without a request context
 	}
-	// Before any hop that leaves for another host: a header credential may
-	// travel with the client, and the provider's edge is not Ether's host.
-	if requestHeaderCredential(r) {
-		frontend.NoteMediaRelay(s.playback(), sessionID, "this request uses account headers")
-		return false
-	}
-	if !providerRangeRequest(r) {
+	// Shared request-level delivery checks: header credentials, conditional or
+	// nonstandard ranges, and browser/CORS clients stay on Ether's relay.
+	if ok, reason := clientcaps.DirectRequestRelayReason(r, core.ClientCaps{Product: pr.Product, Platform: pr.Platform}, true); !ok {
+		if reason != "" {
+			frontend.NoteMediaRelay(s.playback(), sessionID, reason)
+		}
 		return false
 	}
 	if pr.deliveryGrantHop {
@@ -102,19 +102,4 @@ func (s *Server) directDelivery(r *http.Request, remote bool, sessionID string, 
 		return frontend.DirectSourceLink{}, false
 	}
 	return link, true
-}
-
-// Plex ignores conditional validators and has its own response for multi-range
-// and nonstandard Range requests. A CDN can instead send a complete movie,
-// a multipart body, or an error. Keep those requests on Plex's range handler.
-var providerByteRange = regexp.MustCompile(`^bytes=([0-9]+-[0-9]*|-[1-9][0-9]*)$`)
-
-func providerRangeRequest(r *http.Request) bool {
-	for _, field := range []string{"If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
-		if len(r.Header.Values(field)) > 0 {
-			return false
-		}
-	}
-	ranges := r.Header.Values("Range")
-	return len(ranges) == 0 || (len(ranges) == 1 && providerByteRange.MatchString(ranges[0]))
 }

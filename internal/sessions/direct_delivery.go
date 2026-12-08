@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -14,8 +13,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 )
-
-var directByteRange = regexp.MustCompile(`^bytes=([0-9]+-[0-9]*|-[1-9][0-9]*)$`)
 
 const (
 	// directDeliveryHopTTL bounds how long an unanswered credential-free first
@@ -118,18 +115,10 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 		s.decision.Kind != core.DecisionDirectPlay || s.decision.Reason == "original_runtime" {
 		return false
 	}
-	if requestHeaderCredential(r) {
-		core.NoteMediaRelay(b.deps.Playback, s.playID, "this request uses account headers")
-		return false
-	}
-	if requestConditionalHeader(r) {
-		return false
-	}
-	if ranges := r.Header.Values("Range"); len(ranges) > 0 && (len(ranges) != 1 || !directByteRange.MatchString(ranges[0])) {
-		return false
-	}
-	if s.public.Protocol != "vela" && caps.NeedsSameOriginMedia(s.caps, r.Header.Get("Sec-Fetch-Mode")) {
-		core.NoteMediaRelay(b.deps.Playback, s.playID, "this app requires media from Ether")
+	if ok, reason := caps.DirectRequestRelayReason(r, s.caps, s.public.Protocol != "vela"); !ok {
+		if reason != "" {
+			core.NoteMediaRelay(b.deps.Playback, s.playID, reason)
+		}
 		return false
 	}
 	deliverer, ok := b.deps.Playback.(core.MediaRedirector)
@@ -153,7 +142,7 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 			return true
 		}
 		wire, err := url.ParseRequestURI(wireURI(r))
-		if s.public.Protocol != "vela" || err != nil || requestQueryCredential(wire) || requestCarriesGrant(r, s) {
+		if s.public.Protocol != "vela" || err != nil || caps.RequestQueryCredential(wire) || requestCarriesGrant(r, s) {
 			return false
 		}
 	} else if requestCarriesGrant(r, s) {
@@ -193,46 +182,6 @@ func directHopPrefix(r *http.Request, s *brokerSession) string {
 		return "../../../" + target
 	}
 	return ""
-}
-
-func requestHeaderCredential(r *http.Request) bool {
-	for _, header := range []string{"Authorization", "Cookie", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "X-Plex-Token"} {
-		if len(r.Header.Values(header)) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func requestConditionalHeader(r *http.Request) bool {
-	for _, header := range []string{"If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
-		if len(r.Header.Values(header)) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// requestQueryCredential reports whether the request URL carries a viewer
-// credential in its query string. Native players frequently ignore
-// Referrer-Policy on redirects, so a direct 307 would expose a standing
-// Jellyfin/Emby/Plex token to the third-party host in the Referer header.
-func requestQueryCredential(u *url.URL) bool {
-	if u == nil || u.RawQuery == "" {
-		return false
-	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return true
-	}
-	for key := range q {
-		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "api_key", "apikey", "x-emby-token", "x-mediabrowser-token", "x-emby-authorization",
-			"x-plex-token", "authorization", "token", "access_token", "x-ether-delivery-token":
-			return true
-		}
-	}
-	return false
 }
 
 func wireURI(r *http.Request) string {

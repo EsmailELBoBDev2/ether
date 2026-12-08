@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/streamgrant"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -990,7 +991,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	}
 	isDirectHop := len(parts) == 4 && parts[1] == "direct" && parts[2] != "" && parts[3] == "file"
 	if isDirectHop {
-		if r.Method != http.MethodGet || requestHeaderCredential(r) || requestQueryCredential(r.URL) {
+		if r.Method != http.MethodGet || caps.RequestHeaderCredential(r) || caps.RequestQueryCredential(r.URL) {
 			http.NotFound(w, r)
 			return
 		}

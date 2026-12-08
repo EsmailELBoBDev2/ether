@@ -236,7 +236,11 @@ func writeStreamEvent(w http.ResponseWriter, ev StreamEvent) {
 func (h *Handler) dashboardBody(r *http.Request) map[string]any {
 	providers := h.statusProviders()
 	names := make([]string, 0, len(providers))
+	access, _ := RequestAccess(r.Context())
 	for n := range providers {
+		if access.Admins && !administratorStatus(access.AdminsRole, n) {
+			continue
+		}
 		names = append(names, n)
 	}
 	sort.Strings(names)
@@ -256,6 +260,9 @@ func (h *Handler) dashboardBody(r *http.Request) map[string]any {
 			}
 		}
 		names = kept
+	}
+	if access.Admins {
+		return map[string]any{"sections": sections, "names": names, "setupComplete": complete, "version": h.version, "plexEnabled": plexEnabled, "serverName": cfg.Server.FriendlyName}
 	}
 	return map[string]any{
 		"sections": sections, "names": names,

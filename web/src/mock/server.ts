@@ -1,3 +1,4 @@
+import { ADMIN_ROUTES, type AdminsMember, type AdminsRole } from "../lib/admins";
 import { t } from "../i18n";
 import collectionSourceDescriptors from "./extend/descriptors/collections.json";
 import type { TraktProgress, TraktStatus } from "../pages/viewers/sections/ViewerTrakt";
@@ -1053,6 +1054,26 @@ export function createFakeServer(opts: FakeOptions = {}) {
     title: (key) => byKey.get(key),
     viewerName: (id) => VIEWERS.find((v) => v.id === id)?.title ?? `Viewer ${id}`,
   });
+  const administratorRoles: AdminsRole[] = [
+    {
+      id: 1,
+      name: "Activity viewer",
+      color: "#5865f2",
+      permissions: ["activity.view", "logs.view"],
+      members: 1,
+    },
+    {
+      id: 2,
+      name: "Library manager",
+      color: "#0d9488",
+      permissions: ["library.manage", "library.view"],
+      members: 0,
+    },
+    { id: 3, name: "Server manager", fullAccess: true, permissions: [], members: 0 },
+  ];
+  const administratorMembers: AdminsMember[] = [
+    { userId: 2, roleId: 1, name: "Sam Rivera", addedAt: "2026-12-07T10:00:00Z" },
+  ];
   const state = {
     boot: {
       ok: true,
@@ -5221,6 +5242,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
     }
 
     // Static routes
+    const administratorMember = ("/" + seg.join("/")).match(/^\/admins\/members\/(\d+)$/);
+    if (administratorMember && (method === "PUT" || method === "DELETE")) {
+      const userId = Number(administratorMember[1]);
+      const index = administratorMembers.findIndex((entry) => entry.userId === userId);
+      if (index >= 0) administratorMembers.splice(index, 1);
+      if (method === "PUT") {
+        const viewer = [...VIEWERS, ...state.addedViewers].find((entry) => entry.id === userId);
+        administratorMembers.push({
+          userId,
+          roleId: (body as { roleId: number }).roleId,
+          name: viewer?.title || viewer?.username || String(userId),
+          addedAt: new Date().toISOString(),
+        });
+      }
+      return json({ ok: true });
+    }
     switch (route) {
       case "GET /availability/titles":
         return json([
@@ -6962,6 +6999,72 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "DELETE /logs":
         state.logs = [];
         return json({ ok: true });
+      case "GET /admins":
+        return json({
+          roles: administratorRoles.map((role) => ({
+            ...role,
+            members: administratorMembers.filter((member) => member.roleId === role.id).length,
+          })),
+          members: administratorMembers,
+          viewers: VIEWERS.filter((viewer) => !viewer.isOwner).map((viewer) => ({
+            id: viewer.id,
+            name: viewer.title || viewer.username,
+          })),
+          catalog: ADMIN_ROUTES,
+          self: { owner: true },
+        });
+      case "POST /admins/roles": {
+        const role = {
+          ...(body as AdminsRole),
+          id: Math.max(0, ...administratorRoles.map((entry) => entry.id)) + 1,
+          members: 0,
+        };
+        administratorRoles.push(role);
+        return json(role);
+      }
+      case "GET /audit-log": {
+        const all = [
+          {
+            id: 3,
+            at: new Date(Date.now() - 60_000).toISOString(),
+            category: "console",
+            action: "PUT config",
+            label: "Config",
+            actor: "owner",
+            target: "server",
+            status: 200,
+          },
+          {
+            id: 2,
+            at: new Date(Date.now() - 600_000).toISOString(),
+            category: "plugin",
+            action: "plugin.package.installed",
+            label: "Plugin installed",
+            target: "Seasonal Themes",
+            details: { pluginId: "community.october.halloween", version: "2.0.2" },
+          },
+          {
+            id: 1,
+            at: new Date(Date.now() - 3_600_000).toISOString(),
+            category: "auth",
+            action: "auth.login.failed",
+            label: "Sign-in failed",
+            actor: "Sam",
+          },
+        ];
+        const needle = (q.get("q") ?? "").toLowerCase();
+        const cat = q.get("category") ?? "";
+        const counts = new Map<string, number>();
+        for (const e of all) counts.set(e.category, (counts.get(e.category) ?? 0) + 1);
+        return json({
+          entries: all.filter(
+            (e) =>
+              (!cat || e.category === cat) &&
+              (!needle || JSON.stringify(e).toLowerCase().includes(needle)),
+          ),
+          categories: [...counts].map(([category, count]) => ({ category, count })),
+        });
+      }
       case "GET /logs/download":
         return new Response(
           "# Ether mock logs\n" +

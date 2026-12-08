@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/admins"
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -33,6 +34,7 @@ import (
 )
 
 func (a *App) buildAdmin() http.Handler {
+	a.adminRolesOnce.Do(func() { a.adminRoles = admins.NewStore(a.db) })
 	local, _ := identity.NewLocal(a.db)
 	grants, _ := identity.NewGrants(a.db, a.users, 30*24*time.Hour, nil, a.cfg)
 	limiter, _ := identity.NewLoginLimiter(a.db, 15*time.Minute, 30, 8, nil)
@@ -48,6 +50,8 @@ func (a *App) buildAdmin() http.Handler {
 	deps := admin.Deps{
 		SQLiteHealth:     a.sqliteHealth,
 		EventBus:         a.eventBus,
+		AuditLog:         a.auditLog(),
+		Admins:           a.adminRoles,
 		Flows:            a.flowsAdminDeps(),
 		FavoritesMirror:  a.favorites,
 		NotInterested:    notInterestedPortal{a},

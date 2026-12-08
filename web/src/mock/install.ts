@@ -498,6 +498,18 @@ export function installMockBackend(): void {
       return response;
     };
   }
+  if (params.has("limitedAdmin")) {
+    fake.state.boot.admins = {
+      id: 2,
+      name: "Sam Rivera",
+      role: {
+        id: 1,
+        name: "Activity viewer",
+        permissions: ["activity.view", "logs.view"],
+        members: 1,
+      },
+    };
+  }
   const real = window.fetch.bind(window);
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(

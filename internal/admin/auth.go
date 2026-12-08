@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/admins"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
@@ -159,6 +160,17 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			h.serveOwnerAPI(w, withAccess(r, Access{Owner: true, OwnerID: id, SetupComplete: setupComplete}), next)
 			return
 		}
+		if member, ok := h.adminsAccess(r, tokenFromRequest(r)); ok {
+			if !h.admitAdministrator(r, member.role) {
+				writeError(w, http.StatusForbidden, "admins_forbidden", "Your administrator role doesn't allow this.")
+				return
+			}
+			h.serveOwnerAPI(w, withAccess(r, Access{
+				AdministratorID: member.id, SetupComplete: true,
+				Admins: true, AdminsName: member.name, AdminsRole: member.role,
+			}), next)
+			return
+		}
 		if !h.setupClosed(r) {
 			trusted := h.proxyPrefixes()
 			if h.setupAccess(r, false) {
@@ -180,9 +192,15 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 // Access is how requireAuth admitted a request: with a validated owner
 // token, or (Owner false) through tokenless local-network setup access.
 type Access struct {
-	Owner         bool
-	OwnerID       int64
-	SetupComplete bool
+	// Owner marks the server owner.
+	Owner   bool
+	OwnerID int64
+	// Admins marks an administrator; AdminsRole is what they may do.
+	AdministratorID int64
+	Admins          bool
+	AdminsName      string
+	AdminsRole      admins.Role
+	SetupComplete   bool
 	// SetupPlayback is narrower than setup-page access; it excludes DNS suffixes.
 	SetupPlayback bool
 }
@@ -231,7 +249,13 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	token := tokenFromRequest(r)
 	authRequired := h.setupClosed(r)
 	setupAccess := h.setupAccess(r, authRequired)
-	authed := h.isOwner(r, token) || setupAccess
+	member, isAdmins := h.adminsAccess(r, token)
+	ownerOrSetup := h.isOwner(r, token) || setupAccess
+	authed := ownerOrSetup || isAdmins
+	var adminsInfo any
+	if isAdmins {
+		adminsInfo = map[string]any{"id": member.id, "name": member.name, "role": member.role}
+	}
 	local, plex := h.portalSignInMethods(cfg.Plex.Claimed)
 	signInMethods := []string{}
 	if local {
@@ -242,7 +266,7 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	var debridDefaultURLs map[string]config.DebridDefaultURL
 	var sourcesFile config.SourceFileLocks
-	if authed {
+	if ownerOrSetup {
 		debridDefaultURLs = config.EnvDebridDefaultURLs()
 		sourcesFile = cfg.SourceFileLocks()
 	}
@@ -276,6 +300,7 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"setupPresets":        h.deps.Config.OperatorPolicy().SetupPresets(),
 		"debridKinds":         h.deps.Config.OperatorPolicy().DebridKinds(),
 		"debridDefaultUrls":   debridDefaultURLs,
+		"admins":              adminsInfo,
 	})
 }
 

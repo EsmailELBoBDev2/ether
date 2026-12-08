@@ -1,3 +1,4 @@
+import type { AdminsRole, AdminsState } from "./admins";
 import type {
   ActivityDay,
   AddonCatalogImportList,
@@ -68,6 +69,7 @@ import type {
   LLMModel,
   LLMProvider,
   LogEntry,
+  AuditLogPage,
   QualityAnswer,
   QualityDevices,
   QualityQuestion,
@@ -601,6 +603,19 @@ export const api = {
   logs: (params: { limit?: number; level?: string; q?: string }) =>
     apiFetch<{ entries: LogEntry[]; total: number }>(`/logs${qs(params)}`),
   clearLogs: () => apiFetch<{ ok: boolean }>("/logs", { method: "DELETE" }),
+  admins: () => apiFetch<AdminsState>("/admins"),
+  saveAdminsRole: (role: Partial<AdminsRole>) =>
+    role.id
+      ? put<AdminsRole>(`/admins/roles/${role.id}`, role)
+      : post<AdminsRole>("/admins/roles", role),
+  deleteAdminsRole: (id: number) =>
+    apiFetch<{ ok: boolean }>(`/admins/roles/${id}`, { method: "DELETE" }),
+  setAdminsMember: (userId: number, roleId: number) =>
+    put<{ ok: boolean }>(`/admins/members/${userId}`, { roleId }),
+  removeAdminsMember: (userId: number) =>
+    apiFetch<{ ok: boolean }>(`/admins/members/${userId}`, { method: "DELETE" }),
+  auditlog: (params: { q?: string; category?: string; before?: number; limit?: number }) =>
+    apiFetch<AuditLogPage>(`/audit-log${qs(params)}`),
   supportDevices: () => apiFetch<{ devices: SupportDevice[] }>("/support/devices"),
   supportStart: (body: SupportStart) => post<SupportCapture>("/support/captures", body),
   supportGet: (id: string) =>

@@ -32,7 +32,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/admins"
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/auditlog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debuggate"
@@ -197,6 +199,11 @@ type Deps struct {
 	Logger *slog.Logger
 	// EventBus receives structured auth events (sign-in success/failure).
 	EventBus *events.Bus
+	// AuditLog stores console changes and notable events for the audit log at
+	// /ether/api/audit-log. Nil turns the audit log off.
+	AuditLog *auditlog.Store
+	// Admins holds the console's administrator roles. Nil keeps the console owner-only.
+	Admins *admins.Store
 	// Logs is the in-memory log ring served at /ether/api/logs. A fresh
 	// 2000-entry buffer is created when nil (retrieve it via
 	// Handler.Logs()); pass a shared one to tail server logs.
@@ -517,6 +524,13 @@ type requestLogKey struct{}
 // route patterns and response metadata reach the debug record.
 func (h *Handler) serveOwnerAPI(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
 	path := r.URL.Path
+	if h.deps.AuditLog != nil && auditlogMethod(r.Method) && strings.HasPrefix(path, "/api/") &&
+		r.Context().Value(auditlogKey{}) == nil {
+		recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		h.serveOwnerAPI(recorder, r.WithContext(context.WithValue(r.Context(), auditlogKey{}, true)), next)
+		h.recordConsoleChange(r, recorder.Status())
+		return
+	}
 	if !debuggate.Enabled(r.Context(), h.log) || !strings.HasPrefix(path, "/api/") ||
 		path == "/api/logs" || strings.HasPrefix(path, "/api/logs/") ||
 		r.Context().Value(requestLogKey{}) != nil {
@@ -703,6 +717,13 @@ func (h *Handler) routes() *route.Mux {
 	api("PATCH /api/users/{id}", h.handleUpdateUser)
 
 	api("GET /api/logs", h.handleLogs)
+	api("GET /api/audit-log", h.handleAuditLog)
+	api("GET /api/admins", h.handleAdmins)
+	api("POST /api/admins/roles", h.handleAdminsRoleSave)
+	api("PUT /api/admins/roles/{id}", h.handleAdminsRoleSave)
+	api("DELETE /api/admins/roles/{id}", h.handleAdminsRoleDelete)
+	api("PUT /api/admins/members/{id}", h.handleAdminsMemberSet)
+	api("DELETE /api/admins/members/{id}", h.handleAdminsMemberRemove)
 	api("GET /api/logs/stream", h.handleLogsStream)
 	api("GET /api/logs/download", h.handleLogsDownload)
 	api("DELETE /api/logs", h.handleClearLogs)
@@ -717,7 +738,8 @@ func (h *Handler) routes() *route.Mux {
 
 	for path, handler := range h.deps.Extensions {
 		prefix := "/api/" + path
-		serve := h.requireAuth(route.StripPrefix(prefix, route.OpaqueChi(handler)).ServeHTTP)
+		mounted := route.StripPrefix(prefix, route.OpaqueChi(handler))
+		serve := h.requireAuth(mounted.ServeHTTP)
 		mux.Handle(prefix+"/", serve)
 		if path == "arr-integrations" {
 			mux.Handle("POST "+prefix+"/title", requireCSRF(func(w http.ResponseWriter, r *http.Request) {
@@ -737,7 +759,7 @@ func (h *Handler) routes() *route.Mux {
 			u := *r.URL
 			u.Path = prefix + "/"
 			next.URL = &u
-			serve(w, next)
+			mounted.ServeHTTP(w, next)
 		}))
 	}
 	for path, handler := range h.deps.PublicExtensions {

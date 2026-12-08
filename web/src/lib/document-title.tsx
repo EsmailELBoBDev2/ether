@@ -128,6 +128,8 @@ function resolveBuiltinSubparts(
       return label ? [label] : [];
     }
     case "viewers": {
+      if (tab === "admins")
+        return [t("Administrators"), section === "roles" ? t("Roles") : t("Members")];
       if (tab === "watchlists") return [t("Watchlists")];
       if (tab === "security") return [t("Security")];
       if (!tab || !/^[1-9]\d*$/.test(tab)) return [];
@@ -338,6 +340,7 @@ function resolveBuiltinSubparts(
       if (tab === "updates") return [t("Updates")];
       if (tab === "health") return [t("Health")];
       if (tab === "logs") return [t("Logs")];
+      if (tab === "audit-log") return [t("Audit log")];
       const parts = [t("Backups & import")];
       if (section === "import") parts.push(t("Import & export"));
       else if (section === "backups") parts.push(t("Backups"));

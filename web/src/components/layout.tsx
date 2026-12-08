@@ -211,14 +211,20 @@ function keepScroll(root: RefObject<HTMLElement | null>, change: () => void) {
   });
 }
 
-export function SubtabNav(props: ComponentProps<typeof AppKitSubtabNav>) {
+export function SubtabNav({
+  actions,
+  className,
+  ...props
+}: ComponentProps<typeof AppKitSubtabNav> & { actions?: ReactNode }) {
   const root = useRef<HTMLDivElement>(null);
   return (
-    <div ref={root} className="mb-6">
+    <div ref={root} className={cn("mb-6", actions && "flex items-center justify-between gap-3")}>
       <AppKitSubtabNav
         {...props}
+        className={cn(actions && "min-w-0", className)}
         onSelect={(key) => keepScroll(root, () => props.onSelect?.(key))}
       />
+      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
     </div>
   );
 }

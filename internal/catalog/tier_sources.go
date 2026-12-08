@@ -199,6 +199,10 @@ var tierUntouchedTables = []string{
 	// Flows automations and the event outbox hold rules and run history,
 	// not catalogue references that should keep a title.
 	"flows_", "events_outbox",
+	// The audit log records what happened; it never keeps a title.
+	"audit_log",
+	// Admins roles name people and permissions, never titles.
+	"admin_roles", "admin_members",
 	// A viewer's remembered version choice is re-made if the title returns.
 	"resolver_viewer_choices",
 	// Preferred pins upkeep results are keyed by torrent hash, not title,

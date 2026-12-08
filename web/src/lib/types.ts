@@ -1,6 +1,7 @@
 /** Mirrors of the Go config/API types (internal/config, internal/admin). */
 
 import type { ViewerLifecycle } from "./contract";
+import type { AdminsSession } from "./admins";
 
 export interface UsenetProvider {
   id: string;
@@ -966,6 +967,8 @@ export interface SetupStatus {
   cacheVolume?: string;
 }
 export interface Bootstrap {
+  /** Set when a administrator (not the owner) is signed in. */
+  admins?: AdminsSession | null;
   capabilities?: Record<string, boolean>;
   locked?: string[];
   environmentLocks?: Record<string, string>;
@@ -1022,6 +1025,23 @@ export interface LogEntry {
   level: string;
   message: string;
   attrs?: Record<string, string>;
+}
+export interface AuditLogEntry {
+  id: number;
+  at: string;
+  category: string;
+  action: string;
+  label: string;
+  actor?: string;
+  actorId?: number;
+  target?: string;
+  status?: number;
+  details?: unknown;
+}
+export interface AuditLogPage {
+  entries: AuditLogEntry[];
+  next?: number;
+  categories: { category: string; count: number }[];
 }
 export interface DiskInfo {
   path: string;

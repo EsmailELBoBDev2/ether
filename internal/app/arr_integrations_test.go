@@ -53,25 +53,22 @@ func TestArrLibrarySync(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &App{cfg: cfg, db: db, catalog: cat, collections: cols, libraries: libs}
-	var expire context.CancelFunc
-	var interrupt bool
+	var interrupt atomic.Bool
 	a.wireCatalogueSourcesWithArr(arrCatalogueOptions{
 		deadline: func(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
-			expire = nil
-			if interrupt {
-				ctx, expire = context.WithCancel(ctx)
-				return cancelledArrDeadline{Context: ctx}, expire
+			if interrupt.Load() {
+				work, cancel := context.WithCancel(ctx)
+				return cancelledArrDeadline{Context: work, cancel: cancel}, cancel
 			}
 			return context.WithTimeout(ctx, budget)
 		},
 		resolve: func(ctx context.Context, row config.ArrIntegration, items []collections.ArrItem) (collections.CatalogueSync, error) {
-			if interrupt && row.Kind == "radarr" {
-				interrupt = false
+			if deadline, ok := ctx.(cancelledArrDeadline); ok && row.Kind == "radarr" && interrupt.CompareAndSwap(true, false) {
 				result, err := cols.ResolveArrCatalogueBatch(ctx, row, items[:1])
 				if err != nil {
 					return result, err
 				}
-				expire()
+				deadline.cancel()
 				return result, ctx.Err()
 			}
 			return cols.ResolveArrCatalogueBatch(ctx, row, items)
@@ -201,7 +198,7 @@ func TestArrLibrarySync(t *testing.T) {
 	default:
 		t.Fatal("manual sync did not wake the scheduler")
 	}
-	interrupt = true
+	interrupt.Store(true)
 	a.refreshDueCatalogueSources(ctx)
 	checkMembers(radarr, core.MovieKey(101), core.MovieKey(102))
 	var mappingCount int
@@ -237,7 +234,10 @@ func TestArrLibrarySync(t *testing.T) {
 }
 
 // cancelledArrDeadline lets the fixture expire a deadline after one match.
-type cancelledArrDeadline struct{ context.Context }
+type cancelledArrDeadline struct {
+	context.Context
+	cancel context.CancelFunc
+}
 
 func (c cancelledArrDeadline) Err() error {
 	if c.Context.Err() != nil {

@@ -32,7 +32,7 @@ import type { EtherConfig } from "../../lib/types";
 import { LibraryCaches } from "../libraries/LibraryCache";
 import { formatDuration, parseDuration, type DurationUnit } from "../settings/duration";
 import { useDiscoverySettings } from "../viewers/sections/WatchlistDefaults";
-import { CacheArtwork } from "./CacheArtwork";
+import { CacheArtwork, useArtworkStorage } from "./CacheArtwork";
 import { CacheLibrary } from "./CacheLibrary";
 import { CacheExplorer } from "./CacheExplorer";
 import { CacheOverview } from "./CacheOverview";
@@ -228,6 +228,7 @@ export default function Cache() {
   const config = useAsync(() => api.getConfig(), []);
   const tab = useRouteTab(tabs);
   const explorer = tab === "explorer";
+  const artwork = useArtworkStorage(tab === "artwork");
   const live = useAsync(
     (signal) => apiFetch<CacheSnapshot>(explorer ? "/cache/?files=1" : "/cache/", { signal }),
     [explorer],
@@ -460,17 +461,34 @@ export default function Cache() {
             })}
           </div>
         )}
-        <div className="shrink-0 border-b border-border bg-surface px-4 sm:px-6">
-          <OverflowTabs
-            ariaLabel={t("Cache sections")}
-            active={tab}
-            onSelect={(key) => navigate(`/cache/${key}`)}
-            tabs={tabs.map((tabDef) =>
-              tabDef.key === "explorer" && snap?.releases.length
-                ? { ...tabDef, count: snap.releases.length }
-                : tabDef,
-            )}
-          />
+        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 sm:px-6">
+          <div className="min-w-0 flex-1">
+            <OverflowTabs
+              ariaLabel={t("Cache sections")}
+              active={tab}
+              onSelect={(key) => navigate(`/cache/${key}`)}
+              tabs={tabs.map((tabDef) =>
+                tabDef.key === "explorer" && snap?.releases.length
+                  ? { ...tabDef, count: snap.releases.length }
+                  : tabDef,
+              )}
+            />
+          </div>
+          {tab === "artwork" && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-auto min-h-8 max-w-[50%] shrink-0 whitespace-normal py-1 text-center leading-tight"
+              disabled={artwork.busy || !artwork.storage.data?.workingBytes}
+              onClick={() => {
+                if (window.confirm(t("Clear working artwork? Kept images will stay."))) {
+                  void artwork.change("/cache/artwork/clear-working", { method: "POST" });
+                }
+              }}
+            >
+              {t("Clear working artwork")}
+            </Button>
+          )}
         </div>
         <main
           aria-label={
@@ -553,7 +571,7 @@ export default function Cache() {
               <CacheLibrary />
             </div>
           ) : tab === "artwork" ? (
-            <CacheArtwork />
+            <CacheArtwork artwork={artwork} />
           ) : tab === "libraries" ? (
             <div className="mx-auto w-full max-w-[1600px] p-4 sm:p-5">
               <LibraryCaches />

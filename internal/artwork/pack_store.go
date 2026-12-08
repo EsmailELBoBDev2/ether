@@ -74,6 +74,8 @@ type packStore struct {
 	wake          chan struct{}
 	touches       chan string
 	initialized   chan struct{}
+	syncPack      func(*os.File) error
+	queue         packQueue
 }
 
 func (v *packStore) run(ctx context.Context, legacy string) {
@@ -92,6 +94,7 @@ func (v *packStore) run(ctx context.Context, legacy string) {
 		clear(v.files)
 	}()
 	if err := v.recover(ctx); err != nil {
+		v.queue.stop()
 		close(v.initialized)
 		v.log.Warn("artwork vault recovery failed", "error", err)
 		return
@@ -99,6 +102,12 @@ func (v *packStore) run(ctx context.Context, legacy string) {
 	v.updateBudget(ctx)
 	v.ready.Store(true)
 	close(v.initialized)
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		v.runWriter(ctx)
+	}()
+	defer func() { <-writerDone }()
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -224,78 +233,133 @@ func (v *packStore) newPack() (*os.File, string, error) {
 }
 
 func (v *packStore) put(ctx context.Context, key string, raw []byte, ct string, kept bool, used time.Time, onlyMissing bool) error {
-	if len(raw) == 0 || !v.ready.Load() {
-		return nil
-	}
-	body := artworkPayload(raw)
-	if ct == "" {
-		ct = sniff(body)
-	}
-	cfg, _, _ := image.DecodeConfig(bytes.NewReader(body))
-	sum := sha256.Sum256(body)
-	digest := hex.EncodeToString(sum[:])
+	w := &packWrite{key: key, raw: raw, ct: ct, used: used}
+	w.kept.Store(kept)
+	return v.putBatch(ctx, []*packWrite{w}, onlyMissing)
+}
+
+type indexedArtwork struct {
+	write                     *packWrite
+	pack, digest, contentType string
+	offset                    int64
+	width, height             int
+}
+
+func (v *packStore) putBatch(ctx context.Context, writes []*packWrite, onlyMissing bool) error {
 	v.writeMu.Lock()
 	defer v.writeMu.Unlock()
 	if !v.ready.Load() {
 		return nil
 	}
-	var oldKept int
-	err := v.db.QueryRowContext(ctx, `SELECT kept FROM artwork_entries WHERE node=? AND key=?`, v.node, key).Scan(&oldKept)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+	var bytesNeeded int64
+	for _, w := range writes {
+		if !w.discarded.Load() {
+			bytesNeeded += int64(len(w.raw))
+		}
 	}
-	if onlyMissing && err == nil {
+	if bytesNeeded == 0 {
 		return nil
 	}
 	if v.diskUsage != nil {
 		total, free, err := v.diskUsage()
-		if err == nil && free-int64(len(raw)) < segcache.MinFreeBytes(total) {
+		if err == nil && free-bytesNeeded < segcache.MinFreeBytes(total) {
 			return errArtworkDiskReserve
 		}
 	}
-	if v.active == nil || v.end+int64(len(raw)) > artworkPackSize || v.activeEntries >= 1024 {
-		if v.active != nil {
-			_ = v.active.Close()
+	packs := make(map[string]int64)
+	index := make([]indexedArtwork, 0, len(writes))
+	for _, w := range writes {
+		if len(w.raw) == 0 || w.discarded.Load() {
+			continue
 		}
-		v.active, v.activeName, err = v.newPack()
-		v.end, v.activeEntries = 0, 0
-		if err != nil {
+		if onlyMissing {
+			var existing int
+			err := v.db.QueryRowContext(ctx, `SELECT 1 FROM artwork_entries WHERE node=? AND key=?`, v.node, w.key).Scan(&existing)
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		if v.active == nil || v.end+int64(len(w.raw)) > artworkPackSize || v.activeEntries >= 1024 {
+			if v.active != nil {
+				if _, changed := packs[v.activeName]; changed {
+					if err := v.syncActivePack(); err != nil {
+						return err
+					}
+				}
+				_ = v.active.Close()
+			}
+			var err error
+			v.active, v.activeName, err = v.newPack()
+			v.end, v.activeEntries = 0, 0
+			if err != nil {
+				return err
+			}
+		}
+		start := v.end
+		if _, err := v.active.WriteAt(w.raw, start); err != nil {
 			return err
 		}
+		// Advance before publishing. An ambiguous Commit error cannot lead
+		// to a later append overwriting bytes the database already indexed.
+		v.end += int64(len(w.raw))
+		v.activeEntries++
+		packs[v.activeName] = v.end
+
+		body := artworkPayload(w.raw)
+		ct := w.ct
+		if ct == "" {
+			ct = sniff(body)
+		}
+		cfg, _, _ := image.DecodeConfig(bytes.NewReader(body))
+		sum := sha256.Sum256(body)
+		index = append(index, indexedArtwork{w, v.activeName, hex.EncodeToString(sum[:]), ct, start, cfg.Width, cfg.Height})
 	}
-	start := v.end
-	end := start + int64(len(raw))
-	if _, err := v.active.WriteAt(raw, start); err != nil {
+	if len(index) == 0 {
+		return nil
+	}
+	// All offsets become visible together, after syncing each affected pack.
+	if err := v.syncActivePack(); err != nil {
 		return err
 	}
-	// Publish offsets only after the bytes are durable. Recovery can discard
-	// any append left beyond the last committed high-water mark.
-	if err := v.active.Sync(); err != nil {
-		return err
+	return v.publishBatch(ctx, packs, index)
+}
+
+func (v *packStore) syncActivePack() error {
+	if v.syncPack != nil {
+		return v.syncPack(v.active)
 	}
+	return v.active.Sync()
+}
+
+func (v *packStore) publishBatch(ctx context.Context, packs map[string]int64, index []indexedArtwork) error {
 	tx, err := v.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO artwork_packs(node,pack,bytes) VALUES(?,?,?)
-ON CONFLICT(node,pack) DO UPDATE SET bytes=excluded.bytes`, v.node, v.activeName, end); err != nil {
-		return err
+	for pack, end := range packs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO artwork_packs(node,pack,bytes) VALUES(?,?,?)
+ON CONFLICT(node,pack) DO UPDATE SET bytes=excluded.bytes`, v.node, pack, end); err != nil {
+			return err
+		}
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO artwork_entries(node,key,pack,off,bytes,content_type,width,height,digest,kept,used)
+	for _, e := range index {
+		w := e.write
+		w.indexedKept = w.kept.Load()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO artwork_entries(node,key,pack,off,bytes,content_type,width,height,digest,kept,used)
 VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(node,key) DO UPDATE SET pack=excluded.pack,off=excluded.off,bytes=excluded.bytes,
 content_type=excluded.content_type,width=excluded.width,height=excluded.height,digest=excluded.digest,used=excluded.used,
 blurhash=CASE WHEN artwork_entries.digest=excluded.digest THEN artwork_entries.blurhash END,
 thumbhash=CASE WHEN artwork_entries.digest=excluded.digest THEN artwork_entries.thumbhash END,
 palette=CASE WHEN artwork_entries.digest=excluded.digest THEN artwork_entries.palette END,
 kept=CASE WHEN artwork_entries.kept=1 THEN 1 ELSE excluded.kept END`,
-		v.node, key, v.activeName, start, len(raw), ct, cfg.Width, cfg.Height, digest, max(oldKept, boolInt(kept)), used.UnixMilli()); err != nil {
-		return err
+			v.node, w.key, e.pack, e.offset, len(w.raw), e.contentType, e.width, e.height, e.digest, boolInt(w.indexedKept), w.used.UnixMilli()); err != nil {
+			return err
+		}
 	}
-	// Leave the write cursor beyond these bytes even if Commit returns an
-	// ambiguous error. Reusing the offset could overwrite a committed entry.
-	v.end = end
-	v.activeEntries++
 	return tx.Commit()
 }
 
@@ -324,6 +388,9 @@ func artworkPayload(raw []byte) []byte {
 }
 
 func (v *packStore) read(ctx context.Context, key string) ([]byte, string, time.Time, bool) {
+	if w := v.queue.lookup(key); w != nil {
+		return w.raw, w.ct, w.used, true
+	}
 	select {
 	case <-v.initialized:
 	case <-ctx.Done():
@@ -344,6 +411,9 @@ func (v *packStore) read(ctx context.Context, key string) ([]byte, string, time.
 		if err := v.readAt(pack, data, off); err == nil {
 			return data, ct, time.UnixMilli(used), true
 		}
+	}
+	if w := v.queue.lookup(key); w != nil {
+		return w.raw, w.ct, w.used, true
 	}
 	return nil, "", time.Time{}, false
 }

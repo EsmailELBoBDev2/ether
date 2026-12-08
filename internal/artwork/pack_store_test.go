@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -201,4 +202,63 @@ func BenchmarkCachedArtwork(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestArtworkRequestsServeWhilePackSyncIsBlocked(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var syncs atomic.Int64
+	open := func() { close(release) }
+	var releaseOnce sync.Once
+	db := artworkTestDB(t)
+	opts := ImagesOptions{
+		Database: db, PackDir: t.TempDir(), Node: "test", MemoryBytes: 1,
+		syncPack: func(file *os.File) error {
+			if syncs.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return file.Sync()
+		},
+	}
+	im := NewImages(opts)
+	t.Cleanup(im.Close)
+	t.Cleanup(func() { releaseOnce.Do(open) })
+
+	var loads atomic.Int64
+	load := func(ctx context.Context, key string) {
+		t.Helper()
+		data, ct, err := im.GetLoaded(ctx, key, func(context.Context) ([]byte, string, error) {
+			loads.Add(1)
+			return []byte(key), "image/test", nil
+		})
+		if string(data) != key || ct != "image/test" || err != nil {
+			t.Errorf("read %q = %q, %q, %v", key, data, ct, err)
+		}
+	}
+	load(t.Context(), "first")
+	<-entered
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			key := strconv.Itoa(i) + "-cold"
+			load(t.Context(), key)
+			load(t.Context(), key)
+		})
+	}
+	wg.Wait()
+	load(t.Context(), "first")
+	if got := loads.Load(); got != 17 {
+		t.Fatalf("loader ran %d times, want 17", got)
+	}
+	stats, err := im.ArtworkStorage(t.Context())
+	if err != nil || stats.Images != 0 {
+		t.Fatalf("published offsets while Sync was blocked: %+v, %v", stats, err)
+	}
+	releaseOnce.Do(open)
+	im.Close()
+	stats, err = im.ArtworkStorage(t.Context())
+	if err != nil || stats.Images != 17 || syncs.Load() != 2 {
+		t.Fatalf("close did not drain one batch: %+v, syncs %d, %v", stats, syncs.Load(), err)
+	}
 }

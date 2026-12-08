@@ -125,7 +125,10 @@ func (im *Images) recordVaultUse(ctx context.Context, key string) {
 	}
 	hash := artworkKey(key)
 	if kept, _ := ctx.Value(keptArtworkKey{}).(bool); kept {
-		_, err := im.vault.db.ExecContext(ctx, `UPDATE artwork_entries SET kept=1 WHERE node=? AND key=? AND kept=0`, im.vault.node, hash)
+		if im.vault.queue.promote(hash) {
+			return
+		}
+		err := im.vault.promote(ctx, hash)
 		if err != nil {
 			im.log.Debug("could not keep artwork", "error", err)
 		}
@@ -178,6 +181,7 @@ func (im *Images) ClearWorkingArtwork(ctx context.Context) error {
 	}
 	v := im.vault
 	v.writeMu.Lock()
+	v.queue.discard(func(w *packWrite) bool { return !w.kept.Load() })
 	if v.active != nil {
 		_ = v.active.Close()
 		v.active, v.activeName, v.end, v.activeEntries = nil, "", 0, 0
@@ -196,15 +200,22 @@ func (im *Images) ClearWorkingArtwork(ctx context.Context) error {
 
 func (im *Images) writeVaultEntry(ctx context.Context, key string, raw []byte, ct string) {
 	kept, _ := ctx.Value(keptArtworkKey{}).(bool)
-	if err := im.vault.put(ctx, artworkKey(key), raw, ct, kept, im.now(), false); err != nil && ctx.Err() == nil {
-		im.log.Warn("could not store artwork", "error", err)
+	w := &packWrite{key: artworkKey(key), raw: raw, ct: ct, used: im.now()}
+	w.kept.Store(kept)
+	if !im.vault.queue.enqueue(w) && ctx.Err() == nil {
+		im.log.Debug("artwork write queue full or closed")
 	}
 }
 
 func (im *Images) removeVaultEntry(path string) {
 	ctx, cancel := context.WithTimeout(im.bgCtx, 5*time.Second)
 	defer cancel()
-	if _, err := im.vault.db.ExecContext(ctx, `DELETE FROM artwork_entries WHERE node=? AND key=?`, im.vault.node, filepath.Base(path)); err != nil && ctx.Err() == nil {
+	v := im.vault
+	hash := filepath.Base(path)
+	v.writeMu.Lock()
+	defer v.writeMu.Unlock()
+	v.queue.discard(func(w *packWrite) bool { return w.key == hash })
+	if _, err := v.db.ExecContext(ctx, `DELETE FROM artwork_entries WHERE node=? AND key=?`, v.node, hash); err != nil && ctx.Err() == nil {
 		im.log.Warn("could not remove invalid artwork", "error", err)
 	}
 }

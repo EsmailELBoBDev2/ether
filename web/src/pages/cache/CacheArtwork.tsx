@@ -28,27 +28,36 @@ export type ArtworkStorage = {
   locked: boolean;
 };
 
-export function CacheArtwork() {
-  const storage = useAsync((signal) => apiFetch<ArtworkStorage>("/cache/artwork", { signal }), []);
-  const [draft, setDraft] = useState<number | null>(null);
+export function useArtworkStorage(active: boolean) {
+  const storage = useAsync(
+    (signal) =>
+      active ? apiFetch<ArtworkStorage>("/cache/artwork", { signal }) : Promise.resolve(null),
+    [active],
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const data = storage.data;
-
   async function change(path: string, init: RequestInit) {
     setBusy(true);
     setError(null);
     try {
       await apiFetch(path, init);
       await storage.reload();
-      setDraft(null);
+      return true;
     } catch (err) {
       setError(err);
+      return false;
     } finally {
       setBusy(false);
     }
   }
 
+  return { storage, change, busy, error };
+}
+
+export function CacheArtwork({ artwork }: { artwork: ReturnType<typeof useArtworkStorage> }) {
+  const { storage, change, busy, error } = artwork;
+  const [draft, setDraft] = useState<number | null>(null);
+  const data = storage.data;
   if (!data) {
     return storage.error ? (
       <ErrorPanel error={storage.error} onRetry={() => void storage.reload()} />
@@ -64,28 +73,12 @@ export function CacheArtwork() {
     [t("Kept artwork"), formatBytes(data.keptBytes)],
     [t("Working artwork"), formatBytes(data.workingBytes)],
     [t("Images"), formatNumber(data.images)],
-    [t("Pack files"), formatNumber(data.packs)],
   ];
 
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-5 p-4 sm:p-5">
       {error ? <ErrorPanel error={error} /> : null}
-      <SettingsSection
-        title={t("Storage used")}
-        footer={
-          <Button
-            variant="secondary"
-            disabled={busy || data.workingBytes === 0}
-            onClick={() => {
-              if (window.confirm(t("Clear working artwork? Kept images will stay."))) {
-                void change("/cache/artwork/clear-working", { method: "POST" });
-              }
-            }}
-          >
-            {t("Clear working artwork")}
-          </Button>
-        }
-      >
+      <SettingsSection title={t("Storage used")}>
         {counts.map(([label, value]) => (
           <CompactRow key={label} title={label} control={<span>{value}</span>} />
         ))}
@@ -96,12 +89,16 @@ export function CacheArtwork() {
           draft !== null && draft !== data.fixedBytes ? (
             <Button
               disabled={busy}
-              onClick={() =>
-                void change("/cache/artwork", {
-                  method: "PUT",
-                  body: JSON.stringify({ fixedBytes: budget }),
-                })
-              }
+              onClick={async () => {
+                if (
+                  await change("/cache/artwork", {
+                    method: "PUT",
+                    body: JSON.stringify({ fixedBytes: budget }),
+                  })
+                ) {
+                  setDraft(null);
+                }
+              }}
             >
               {t("Save budget")}
             </Button>

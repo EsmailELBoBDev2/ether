@@ -128,6 +128,7 @@ type ImagesOptions struct {
 	// for a failed unlink.
 	removeHook func(path string) error
 	chunkHook  func()
+	syncPack   func(*os.File) error
 }
 
 // Images is a caching TMDB and third-party image store. Concurrent requests
@@ -262,7 +263,8 @@ func NewImages(o ImagesOptions) *Images {
 	im.revalCond = sync.NewCond(&im.mu)
 	if o.Database != nil && o.PackDir != "" {
 		v := &packStore{db: o.Database, dir: o.PackDir, node: o.Node, log: o.Logger, diskUsage: o.DiskUsage,
-			files: make(map[string]*os.File), wake: make(chan struct{}, 1), touches: make(chan string, 2048), initialized: make(chan struct{})}
+			files: make(map[string]*os.File), wake: make(chan struct{}, 1), touches: make(chan string, 2048), initialized: make(chan struct{}), syncPack: o.syncPack,
+			queue: packQueue{wake: make(chan struct{}, 1), pending: make(map[string]*packWrite)}}
 		if o.LockedBudget != nil {
 			v.locked = true
 			v.fixed.Store(*o.LockedBudget)
@@ -300,8 +302,8 @@ func (im *Images) Wait() {
 	im.mu.Unlock()
 }
 
-// Close cancels background revalidations, admitted fetches and the disk
-// trimmer, and waits for them to exit.
+// Close cancels background reads and maintenance, flushes queued pack
+// writes, and waits for all admitted background work to exit.
 func (im *Images) Close() {
 	if im == nil {
 		return
@@ -309,6 +311,9 @@ func (im *Images) Close() {
 	im.mu.Lock()
 	im.closed = true
 	im.mu.Unlock()
+	if im.vault != nil {
+		im.vault.queue.stop()
+	}
 	im.bgCancel()
 	im.Wait()
 	im.bg.Wait()

@@ -551,8 +551,22 @@ func buildCodecArgs(s runSpec) []string {
 		// scanning for a subtitle packet at every seek.
 		args = append(args, fmt.Sprintf("-canvas_size:%d", sub.Index), fmt.Sprintf("%dx%d", sub.Width, sub.Height))
 	}
+	var liveCopyKbps int
+	if s.LiveInput && s.Info.Container == "mpegts" && d.VideoCopy && v != nil {
+		liveCopyKbps = max(s.Info.BitrateKbps, v.BitrateKbps)
+		if v.Width >= 3840 || v.Height >= 2160 {
+			liveCopyKbps = max(liveCopyKbps, 40_000)
+		}
+	}
 	if s.BigProbe || (bitmap && (sub.Width <= 0 || sub.Height <= 0)) {
 		args = append(args, "-probesize", "50000000", "-analyzeduration", "10000000")
+	} else if liveCopyKbps >= 20_000 {
+		// A large video keyframe can exhaust the short probe before FFmpeg
+		// sees enough AAC data to write the output header. Allow two seconds
+		// at the input bitrate, capped at 50 MB. Live probes may omit bitrate,
+		// so UHD uses a budget for at least 40 Mbps.
+		probeBytes := min(liveCopyKbps, 200_000) * 250 // 2 s × 1000 / 8
+		args = append(args, "-probesize", strconv.Itoa(probeBytes), "-analyzeduration", "2000000")
 	} else if s.LiveKeyframeOpening && s.Info.Container == "mpegts" {
 		// Match the successful live probe's initial budget. Further runs
 		// restore normal analysis if this demuxer needs a longer sample.

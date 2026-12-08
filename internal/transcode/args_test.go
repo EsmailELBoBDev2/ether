@@ -189,6 +189,37 @@ func TestBuildArgsRemuxHEVCfMP4(t *testing.T) {
 	mustNotContain(t, args, "-ss ")
 }
 
+func TestLiveTSCopyInputProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		width, height, kbps int
+		opening, bigProbe   bool
+		bytes, duration     string
+	}{
+		{"1080p opening", 1920, 1080, 8000, true, false, "524288", "500000"},
+		{"1080p high bitrate", 1920, 1080, 25000, true, false, "6250000", "2000000"},
+		{"UHD unknown bitrate", 3840, 2160, 0, true, false, "10000000", "2000000"},
+		{"UHD ordinary relay", 3840, 2160, 60000, false, false, "15000000", "2000000"},
+		{"UHD large bitrate", 3840, 2160, 300000, true, false, "50000000", "2000000"},
+		{"UHD retry", 3840, 2160, 0, false, true, "50000000", "10000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := core.MediaInfo{Container: "mpegts", BitrateKbps: tc.kbps, Streams: []core.StreamInfo{
+				{Type: "video", Codec: "hevc", Width: tc.width, Height: tc.height},
+				{Type: "audio", Index: 1, Codec: "aac", Channels: 2, SampleRate: 48000},
+			}}
+			s := baseSpec(info, core.Decision{Kind: core.DecisionRemux, VideoCopy: true, AudioCopy: true, AudioStream: 1, Container: ContainerFMP4})
+			s.Start, s.StartSeg = 0, 0
+			s.LiveInput, s.LiveKeyframeOpening, s.BigProbe = true, tc.opening, tc.bigProbe
+			args := buildArgs(s)
+			inputArgs := args[:inputIndex(args)]
+			if size, duration := argValue(inputArgs, "-probesize"), argValue(inputArgs, "-analyzeduration"); size != tc.bytes || duration != tc.duration {
+				t.Errorf("probe = %s bytes, %s µs, want %s bytes, %s µs", size, duration, tc.bytes, tc.duration)
+			}
+		})
+	}
+}
+
 func TestBuildArgsRemuxDolbyVisionKeepsConfig(t *testing.T) {
 	info := mustParse(t, "mkv_dv_p8.json")
 	d := Decide(info, iOS, allow(), Policy{})

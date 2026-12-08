@@ -510,6 +510,9 @@ func (e *Engine) OfferOnce(ctx context.Context, key core.PageKey, offerID string
 func (e *Engine) NormalizePage(ctx context.Context, p core.RowPage) (core.RowPage, error) {
 	p = clonePage(p)
 	for i := range p.Rows {
+		if p.Rows[i].Source.Kind == core.RowSourceSeasonal && p.Rows[i].Source.Seasonal == nil {
+			p.Rows[i].Source.Seasonal = core.DefaultSeasonal(e.catalogRegion())
+		}
 		if p.Rows[i].ID == "" {
 			p.Rows[i].ID = NewRowID()
 		}

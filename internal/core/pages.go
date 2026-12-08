@@ -132,6 +132,7 @@ type RowSource struct {
 	CollectionID string            `json:"collectionId,omitempty"`
 	Kind         string            `json:"kind"`
 	Params       map[string]string `json:"params,omitempty"`
+	Seasonal     *SeasonalConfig   `json:"seasonal,omitempty"`
 }
 
 // RowSourceCollection uses a saved collection as its source.
@@ -311,7 +312,19 @@ func (p *RowPage) ValidateStructure() error {
 		return err
 	}
 	seen := map[string]bool{}
+	seasonal := false
 	for i, r := range p.Rows {
+		if r.Source.Kind == RowSourceSeasonal {
+			if p.Key != PageHome || seasonal || r.PickedHub != "" || r.Source.CollectionID != "" {
+				return fmt.Errorf("rows[%d]: add one Seasonal row on Home", i)
+			}
+			seasonal = true
+			if err := r.Source.Seasonal.Validate(); err != nil {
+				return fmt.Errorf("rows[%d].source.seasonal: %w", i, err)
+			}
+		} else if r.Source.Seasonal != nil {
+			return fmt.Errorf("rows[%d]: holiday choices belong to a Seasonal row", i)
+		}
 		if !ValidRowID(r.ID) || seen[r.ID] {
 			return fmt.Errorf("rows[%d]: id %q is missing, malformed or repeated", i, r.ID)
 		}

@@ -47,6 +47,10 @@ import {
   fillLibrary,
   hasCollectionCardSelection,
   hideWatchedLabel,
+  defaultSeasonal,
+  MAX_SEASONAL_OFFSET,
+  SEASONAL,
+  type SeasonalHoliday,
   holidayGroupLabel,
   holidays,
   monthNames,
@@ -103,6 +107,8 @@ export interface DrawerContext {
   libraries: PageLibrary[];
   sources: PageSource[] | null;
   collections?: SourcesDoc["collections"];
+  seasonalOptions?: SourcesDoc["seasonalOptions"];
+  seasonalRowId?: string;
   collectionSpecs?: ReadonlyMap<string | undefined, CollectionSpec>;
   rowPreviews?: PreviewRow[];
   previewPositions?: ReadonlyMap<string, number>;
@@ -1460,6 +1466,129 @@ function LookSection({
 
 const DAYPARTS: Daypart[] = ["morning", "afternoon", "evening", "late"];
 
+function SeasonalHolidays({
+  row,
+  ctx,
+  disabled,
+  onChange,
+}: {
+  row: PageRow;
+  ctx: DrawerContext;
+  disabled: boolean;
+  onChange: (row: PageRow) => void;
+}) {
+  const options = ctx.seasonalOptions ?? [];
+  const configured = row.source.seasonal ?? defaultSeasonal(options);
+  const collections = ctx.sources?.find((source) => source.kind === SEASONAL)?.refs ?? [];
+  const all = holidays();
+  const groups = [...new Set(all.map((h) => h.group))];
+
+  const update = (next: SeasonalHoliday) => {
+    const holidays = configured.holidays.some((h) => h.id === next.id)
+      ? configured.holidays.map((h) => (h.id === next.id ? next : h))
+      : [...configured.holidays, next];
+    onChange({ ...row, source: { ...row.source, seasonal: { holidays } } });
+  };
+
+  return (
+    <div className="space-y-3">
+      {groups.map((group) => (
+        <details
+          key={group}
+          open={
+            group === "seasons" ||
+            configured.holidays.some(
+              (h) => h.enabled && all.some((info) => info.id === h.id && info.group === group),
+            )
+          }
+        >
+          <summary className="cursor-pointer py-1 text-sm font-medium">
+            {holidayGroupLabel(group)}
+          </summary>
+          <div className="divide-y divide-line">
+            {all
+              .filter((h) => h.group === group)
+              .map((holiday) => {
+                const choice: SeasonalHoliday = configured.holidays.find(
+                  (h) => h.id === holiday.id,
+                ) ?? { id: holiday.id, enabled: false };
+                const builtIn = options.some(
+                  (option) => option.id === holiday.id && option.hasDefault,
+                );
+                const exists = collections.some((c) => c.value === choice.collectionId);
+                const hasSource = choice.collectionId ? exists : builtIn;
+                return (
+                  <div key={holiday.id} className="space-y-2 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={choice.enabled && hasSource}
+                          disabled={disabled || !hasSource}
+                          onChange={(e) => update({ ...choice, enabled: e.currentTarget.checked })}
+                        />
+                        {holiday.label}
+                      </label>
+                      <select
+                        aria-label={`${holiday.label} · ${t("Collection")}`}
+                        className="h-8 max-w-56 rounded-md border border-line bg-surface px-2 text-sm"
+                        value={exists ? choice.collectionId : ""}
+                        disabled={disabled}
+                        onChange={(e) => {
+                          const collectionId = e.currentTarget.value || undefined;
+                          update({
+                            ...choice,
+                            collectionId,
+                            enabled: choice.enabled && Boolean(collectionId || builtIn),
+                          });
+                        }}
+                      >
+                        <option value="">
+                          {builtIn ? t("Default collection") : t("Choose a collection")}
+                        </option>
+                        {collections.map((c) => (
+                          <option key={c.value} value={c.value}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {choice.enabled && hasSource ? (
+                      <div className="flex flex-wrap gap-x-4 gap-y-2 ps-5 text-xs text-fg-muted">
+                        <label className="flex items-center gap-2">
+                          {t("Days before")}
+                          <NumberField
+                            label={`${holiday.label} · ${t("Days before")}`}
+                            min={0}
+                            max={MAX_SEASONAL_OFFSET}
+                            value={choice.daysBefore ?? 0}
+                            disabled={disabled}
+                            onChange={(daysBefore) => update({ ...choice, daysBefore })}
+                          />
+                        </label>
+                        <label className="flex items-center gap-2">
+                          {t("Days after")}
+                          <NumberField
+                            label={`${holiday.label} · ${t("Days after")}`}
+                            min={0}
+                            max={MAX_SEASONAL_OFFSET}
+                            value={choice.daysAfter ?? 0}
+                            disabled={disabled}
+                            onChange={(daysAfter) => update({ ...choice, daysAfter })}
+                          />
+                        </label>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+          </div>
+        </details>
+      ))}
+    </div>
+  );
+}
+
 function ScheduleEditor({
   when,
   onChange,
@@ -2492,7 +2621,11 @@ export function RowDrawer({
       <div ref={bodyStart} hidden />
       {picking ? (
         <SourcePicker
-          sources={ctx.sources}
+          sources={
+            ctx.seasonalRowId && ctx.seasonalRowId !== row?.id
+              ? (ctx.sources?.filter((s) => s.kind !== SEASONAL) ?? null)
+              : ctx.sources
+          }
           collections={ctx.collections}
           specs={ctx.collectionSpecs}
           position={state.at}
@@ -2653,7 +2786,7 @@ export function RowDrawer({
                       ) : null}
                     </span>
                   }
-                  hint={source?.description}
+                  hint={source?.kind === SEASONAL ? undefined : source?.description}
                 >
                   <span className="flex items-center gap-2">
                     {source ? <KindChip collection={source.kind === "collection"} /> : null}
@@ -2669,6 +2802,14 @@ export function RowDrawer({
                     )}
                   </span>
                 </Line>
+                {source?.kind === SEASONAL ? (
+                  <SeasonalHolidays
+                    row={row}
+                    ctx={ctx}
+                    disabled={Boolean(viewerOnly)}
+                    onChange={onChange}
+                  />
+                ) : null}
                 {editCollection ? (
                   <div className="space-y-2 text-xs text-fg-muted">
                     <div className="space-y-1">
@@ -2794,24 +2935,28 @@ export function RowDrawer({
                     </div>
                   </details>
                 ) : null}
-                <Line
-                  label={t("Name for this row")}
-                  hint={
-                    row.scope.perLibrary
-                      ? t("{library} becomes each library's name.")
-                      : t("Leave it empty to use the source's name.")
-                  }
-                >
-                  <Input
-                    aria-label={t("Name for this row")}
-                    className="h-8 w-56"
-                    maxLength={80}
-                    disabled={viewerOnly}
-                    placeholder={row.scope.perLibrary ? `${sourceTitle} {library}` : sourceTitle}
-                    value={row.name ?? ""}
-                    onChange={(e) => onChange({ ...row, name: e.currentTarget.value || undefined })}
-                  />
-                </Line>
+                {source?.kind !== SEASONAL ? (
+                  <Line
+                    label={t("Name for this row")}
+                    hint={
+                      row.scope.perLibrary
+                        ? t("{library} becomes each library's name.")
+                        : t("Leave it empty to use the source's name.")
+                    }
+                  >
+                    <Input
+                      aria-label={t("Name for this row")}
+                      className="h-8 w-56"
+                      maxLength={80}
+                      disabled={viewerOnly}
+                      placeholder={row.scope.perLibrary ? `${sourceTitle} {library}` : sourceTitle}
+                      value={row.name ?? ""}
+                      onChange={(e) =>
+                        onChange({ ...row, name: e.currentTarget.value || undefined })
+                      }
+                    />
+                  </Line>
+                ) : null}
               </Section>
               {ctx.library === null &&
               source &&

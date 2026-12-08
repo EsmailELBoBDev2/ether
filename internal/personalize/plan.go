@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 )
 
 // A pagePlan is one Recommendations page (core.RowPage) resolved for one
@@ -51,8 +52,9 @@ type rule struct {
 	libraryName string
 	// Derived rows are built for the page (parameters or libraries the
 	// engine's own row doesn't have); bound by row id only.
-	Derived bool
-	row     *core.Row
+	Derived            bool
+	row                *core.Row
+	seasonalCollection string
 }
 
 type pagePlan struct {
@@ -61,13 +63,14 @@ type pagePlan struct {
 	saved  bool
 	viewer int64
 
-	rules   []*rule
-	byRow   map[string]*rule // "<rowID>" and "<rowID>@<lib>"
-	byHub   map[string]core.RowPlacement
-	picked  map[string]*rule
-	bySrc   map[string]*rule // plain binding: sourceKey → rule
-	listed  map[string]bool  // source kinds listed for this viewer
-	derived []*rule          // rules built as page rows
+	rules        []*rule
+	byRow        map[string]*rule // "<rowID>" and "<rowID>@<lib>"
+	byHub        map[string]core.RowPlacement
+	picked       map[string]*rule
+	bySrc        map[string]*rule // plain binding: sourceKey → rule
+	listed       map[string]bool  // source kinds listed for this viewer
+	derived      []*rule          // rules built as page rows
+	seasonalOnly string           // collection loaded exclusively for the Seasonal slot
 	// libraries are the page library's (or Home's) libraries, by id.
 	libraries map[core.LibraryID]core.PageLibrary
 }
@@ -134,7 +137,7 @@ func planRowKind(src core.RowSource) string {
 // row already serves (so the row binds to it instead of being built).
 func plainParams(src core.RowSource) bool {
 	// The country source always uses the country selected in its collection.
-	if src.Kind == KindCountry {
+	if src.Kind == KindCountry || src.Kind == core.RowSourceSeasonal {
 		return false
 	}
 	for k, v := range src.Params {
@@ -204,6 +207,9 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		r := &rule{Row: row.ID, RowID: row.ID, Source: row.Source.Kind, Mode: place.Mode, Slot: place.Position,
 			MinSlot: place.NotAbove, MaxSlot: place.NotBelow, MaxDaysPerWeek: place.DaysPerWeek, When: place.When,
 			Look: look, Layer: layer, Order: i, Name: row.Name, row: &p.Rows[i], audience: place.Audience}
+		if r.Source == core.RowSourceSeasonal {
+			r.Name = "" // the active collection names the slot
+		}
 		switch place.Mode {
 		case core.PlacementPinned:
 			r.Status = "always"
@@ -442,6 +448,8 @@ func (r *rule) hiddenReason(user int64, hc core.HubContext) (code, why string) {
 		return "hidden", "Hidden on this page"
 	case !r.When.Allows(hc.Now):
 		return "outside_schedule", "Outside its schedule (" + ScheduleSummary(r.When) + ")"
+	case r.Source == core.RowSourceSeasonal && r.row.Source.Seasonal.Active(hc.Now).ID == "":
+		return "outside_schedule", extend.T("No holiday is active").Source
 	case !weekEligible(user, r.Row, hc, r.MaxDaysPerWeek):
 		return "weekly_cap", fmt.Sprintf("Shown %d days a week; not today", r.MaxDaysPerWeek)
 	}

@@ -11,6 +11,8 @@ export type RowStyle = "" | "standard" | "hero" | "wide" | "tiles" | "tracks";
 export type RowCard = "" | "poster" | "landscape" | "square" | "round";
 export type Daypart = "morning" | "afternoon" | "evening" | "late";
 
+export const SEASONAL = "seasonal";
+export const MAX_SEASONAL_OFFSET = 365;
 export const FEATURED_BANNER = "featured-banner";
 export const PAGE_HOME: PageKey = "home";
 /** At most this many rows come from one "one row per library" row. */
@@ -23,7 +25,27 @@ export interface PageTuning {
 }
 export type TuningDial = keyof PageTuning;
 
+export interface SeasonalHoliday {
+  id: string;
+  enabled: boolean;
+  daysBefore?: number;
+  daysAfter?: number;
+  collectionId?: string;
+}
+export interface SeasonalOption {
+  id: string;
+  hasDefault: boolean;
+  enabledByDefault: boolean;
+}
+
+export function defaultSeasonal(options: SeasonalOption[] = []) {
+  return {
+    holidays: options.map((h) => ({ id: h.id, enabled: h.enabledByDefault })),
+  };
+}
+
 export interface RowSource {
+  seasonal?: { holidays: SeasonalHoliday[] };
   collectionId?: string;
   kind: string;
   params?: Record<string, string>;
@@ -202,6 +224,7 @@ export interface PageSource extends RowSourceInfo {
   refs?: ParamOption[];
 }
 export interface SourcesDoc {
+  seasonalOptions?: SeasonalOption[];
   sources: PageSource[];
   libraries: PageLibrary[];
   collections?: {

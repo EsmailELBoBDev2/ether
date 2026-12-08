@@ -450,5 +450,5 @@ export function previewHiddenReason(row: PreviewRow): string | undefined {
         return t("These shows already appear in Continue Watching");
       }
   }
-  return row.hiddenReason;
+  return row.hiddenReason ? t(row.hiddenReason) : undefined;
 }

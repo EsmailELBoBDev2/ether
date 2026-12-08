@@ -144,7 +144,7 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 			continue
 		}
 		forced := queued[row.id]
-		if !forced && !s.due(row) {
+		if !forced && (row.seasonal() || !s.due(row)) {
 			continue
 		}
 		addonID := pluginAddonID(row.spec)

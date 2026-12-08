@@ -125,7 +125,8 @@ type PageSources struct {
 	Sources   []PageSource  `json:"sources"`
 	Libraries []PageLibrary `json:"libraries"`
 	// Collections are the owner's collections for the collection source.
-	Collections []CollectionRef `json:"collections,omitempty"`
+	Collections     []CollectionRef  `json:"collections,omitempty"`
+	SeasonalOptions []SeasonalOption `json:"seasonalOptions,omitempty"`
 }
 
 // CollectionRef names a collection for the source picker.

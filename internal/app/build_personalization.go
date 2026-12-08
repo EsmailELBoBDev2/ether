@@ -164,6 +164,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	}
 	a.built = make(chan struct{})
 	personalizeOptions := personalize.Options{
+		CatalogRegion:                 func() string { return a.cfg.Read().Catalog.Region },
 		ScheduleMaintenanceExternally: true,
 		Ready:                         a.built,
 		PersonalWatchlist: func(ctx context.Context, u *core.User) ([]core.Title, error) {

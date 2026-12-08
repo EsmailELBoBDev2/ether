@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1049,12 +1050,42 @@ func (e *Engine) cachedOwnerCollection(user *core.User, hc core.HubContext, pl *
 func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubContext, section core.MediaType, pl *pagePlan, wait bool, model *userModel) ([]*candRow, int64) {
 	ctx = core.WithCatalogViewer(ctx, user)
 	placed := pl.placedCollections(user.ID, nil)
+	for _, r := range pl.derived {
+		if r.Source == core.RowSourceSeasonal && (!pl.onlyFixed() || r.Status == "always") {
+			r.seasonalCollection = r.seasonalCollectionAt(user.ID, hc)
+			if id := r.seasonalCollection; id != "" && !slices.Contains(placed, id) {
+				pl.seasonalOnly = id
+				placed = append(placed, id)
+			}
+		}
+	}
 	if e.opts.Collections == nil || len(placed) == 0 {
 		return nil, 0
 	}
 	prefix, scope := e.ownerScopeKey(user, pl)
-	key := prefix + hc.Now.Format("2006-01-02") + scope
+	day := hc.Now.Format("2006-01-02")
+	leadRead, _ := ctx.Value(homeLeadReadKey{}).(bool)
+	cachedOnly := false
 	e.mu.Lock()
+	if pl.seasonalOnly != "" {
+		seasonalScope := scope + "|seasonal:" + pl.seasonalOnly
+		ent := e.owner[prefix+day+seasonalScope]
+		switch {
+		case !leadRead:
+			scope = seasonalScope
+		case ent != nil && !ent.at.IsZero():
+			scope, cachedOnly = seasonalScope, true
+		default:
+			// A library's dedupe pass can reuse a Home result, but cannot
+			// start fetching a holiday collection on Home's behalf.
+			placed = placed[:len(placed)-1]
+			if len(placed) == 0 {
+				e.mu.Unlock()
+				return nil, 0
+			}
+		}
+	}
+	key := prefix + day + scope
 	ent := e.owner[key]
 	now := e.now()
 	if ent == nil {
@@ -1062,7 +1093,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		e.owner[key] = ent
 	}
 	fresh := !ent.at.IsZero() && now.Sub(ent.at) < ownerRowsTTL
-	if !e.closed && !fresh && !ent.loading {
+	if !e.closed && !cachedOnly && !fresh && !ent.loading {
 		ent.loading = true
 		ent.done = make(chan struct{})
 		u, loading := *user, ent
@@ -1126,7 +1157,7 @@ func (e *Engine) fetchOwnerRows(key string, user *core.User, hc core.HubContext,
 	var rows []core.CollectionRow
 	failed := false
 	for _, id := range placed {
-		row, err := e.opts.Collections.LayoutRow(ctx, user, hc, id)
+		row, err := e.layoutCollectionRow(ctx, user, hc, id)
 		if err != nil {
 			if !errors.Is(err, core.ErrNotFound) {
 				failed = true

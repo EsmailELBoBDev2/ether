@@ -86,7 +86,16 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 			out = append(out, e.homeRecentlyAdded(ctx, pl, r, user, library, plugin)...)
 			continue
 		}
-		base := e.pageRowBase(ctx, row, m, owner)
+		fill := row
+		if row.Source.Kind == core.RowSourceSeasonal {
+			if r.seasonalCollection == "" {
+				continue
+			}
+			resolved := *row
+			resolved.Source = core.RowSource{Kind: SourceCollection, Params: map[string]string{"collection": r.seasonalCollection}}
+			fill = &resolved
+		}
+		base := e.pageRowBase(ctx, fill, m, owner)
 		if base == nil || len(base.items) == 0 && len(base.typed) == 0 {
 			continue
 		}
@@ -221,9 +230,12 @@ func pageCandRow(r *rule, base *pageRowBase, items []candItem, library, id, sour
 			}
 		}
 	}
+	if r.Source == core.RowSourceSeasonal && strings.HasPrefix(r.seasonalCollection, seasonalTemplateRef) {
+		c.titleMessage = rowtext.Label(title)
+	}
 	if base.hub != nil {
 		c.collKey = base.hub.Key
-		if r.Status == "always" && strings.HasPrefix(base.kind, KindCollectionPrefix) {
+		if r.Status == "always" && r.Source != core.RowSourceSeasonal && strings.HasPrefix(base.kind, KindCollectionPrefix) {
 			c.minItems = collectionMinItems
 		}
 	}

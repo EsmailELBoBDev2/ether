@@ -67,6 +67,8 @@ import { useAsync } from "../../lib/hooks";
 import {
   PAGE_HOME,
   FEATURED_BANNER,
+  SEASONAL,
+  defaultSeasonal,
   audienceNeedsViewer,
   variantFor,
   clearOverride,
@@ -1292,6 +1294,10 @@ function PageEditor({
       perLibrary:
         collectionCards || source.kind === "picked-by-ether" ? undefined : keep?.scope.perLibrary,
     });
+    if (source.kind === SEASONAL) {
+      row.source.seasonal = keep?.source.seasonal ?? defaultSeasonal(sources.data?.seasonalOptions);
+      row.scope.perLibrary = undefined;
+    }
     const existing =
       !keep && source.kind !== "picked-by-ether"
         ? draft.rows.find(
@@ -3104,6 +3110,8 @@ function PageEditor({
           libraries,
           sources: pageSources ?? null,
           collections: sources.data?.collections,
+          seasonalOptions: sources.data?.seasonalOptions,
+          seasonalRowId: draft?.rows.find((row) => row.source.kind === SEASONAL)?.id,
           collectionSpecs: collectionById,
           rowPreviews: preview?.rows?.filter((row) => row.rowId === drawerRow?.id),
           previewPositions,

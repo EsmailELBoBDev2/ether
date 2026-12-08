@@ -3,7 +3,13 @@
 // Viewer-specific arrangement, one-row-per-library fan-out (≤6),
 // audience, schedules, viewer variants and a kid viewer with an age
 // limit, so every designer screen renders without a server.
-import { normalizePins, pinRowsInListOrder } from "../lib/pages";
+import {
+  defaultSeasonal,
+  holidays,
+  normalizePins,
+  pinRowsInListOrder,
+  SEASONAL,
+} from "../lib/pages";
 import { t } from "../i18n";
 import type { CollectionSpec, TitleCard } from "../lib/contract";
 import type {
@@ -82,6 +88,15 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
   ];
   const episodes = ["Episode", "New episodes", "Follow"];
   return [
+    {
+      kind: SEASONAL,
+      title: t("Seasonal"),
+      description: t("Movies and shows for the current holiday."),
+      group: "collections",
+      homeOnly: true,
+      personal: false,
+      look: {},
+    },
     {
       kind: "picked-by-ether",
       title: "Picked by Ether",
@@ -526,6 +541,85 @@ function capsOf(l: PageLibrary): string[] {
   return l.mediaType === "show" ? [...base, "episodes"] : [...base, "movies"];
 }
 
+function seasonalNames(): Record<string, string> {
+  return {
+    christmas: t("Christmas Movies"),
+    "new-year": t("New Year's Eve"),
+    halloween: t("Halloween"),
+    valentines: t("Valentine's Day"),
+    easter: t("Easter"),
+    "thanksgiving-us": t("Thanksgiving"),
+    "thanksgiving-ca": t("Thanksgiving"),
+  };
+}
+
+function seasonalOptions() {
+  const names = seasonalNames();
+  return holidays().map(({ id }) => ({
+    id,
+    hasDefault: id in names,
+    enabledByDefault: id in names && id !== "thanksgiving-ca",
+  }));
+}
+
+function mockHolidayWindow(id: string, year: number): [Date, Date] | undefined {
+  switch (id) {
+    case "christmas":
+      return [new Date(year, 11, 1), new Date(year, 11, 26)];
+    case "new-year":
+      return [new Date(year, 11, 26), new Date(year + 1, 0, 1)];
+    case "halloween":
+      return [new Date(year, 9, 1), new Date(year, 9, 31)];
+    case "valentines":
+      return [new Date(year, 1, 7), new Date(year, 1, 14)];
+    case "thanksgiving-us": {
+      const day = 22 + ((4 - new Date(year, 10, 22).getDay() + 7) % 7);
+      return [new Date(year, 10, day - 7), new Date(year, 10, day + 3)];
+    }
+    case "thanksgiving-ca": {
+      const day = 8 + ((1 - new Date(year, 9, 8).getDay() + 7) % 7);
+      return [new Date(year, 9, day - 6), new Date(year, 9, day)];
+    }
+    case "easter": {
+      // Fixtures for the mock calendar around the seed date.
+      const easter: Record<number, [number, number]> = {
+        2025: [3, 20],
+        2026: [3, 5],
+        2027: [2, 28],
+        2028: [3, 16],
+      };
+      const date = easter[year];
+      if (date) return [new Date(year, date[0], date[1] - 7), new Date(year, date[0], date[1] + 1)];
+      return undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function mockSeasonal(source: PageRow["source"], at: Date) {
+  const config: NonNullable<PageRow["source"]["seasonal"]> =
+    source.seasonal ?? defaultSeasonal(seasonalOptions());
+  const day = new Date(at.getFullYear(), at.getMonth(), at.getDate());
+  let latest = -Infinity;
+  let selected: (typeof config.holidays)[number] | undefined;
+  for (const holiday of config.holidays) {
+    if (!holiday.enabled) continue;
+    for (let year = at.getFullYear() - 2; year <= at.getFullYear() + 1; year++) {
+      const window = mockHolidayWindow(holiday.id, year);
+      if (!window) continue;
+      const [from, to] = window;
+      from.setDate(from.getDate() - (holiday.daysBefore ?? 0));
+      to.setDate(to.getDate() + (holiday.daysAfter ?? 0));
+      if (from <= day && day <= to && from.getTime() > latest) {
+        selected = holiday;
+        latest = from.getTime();
+      }
+    }
+  }
+  return selected;
+}
+
 function scheduleAllows(s: Schedule | null | undefined, at: Date): boolean {
   if (!s) return true;
   const day = at.getDay();
@@ -773,7 +867,7 @@ export function createPagesMock(deps: Deps) {
       const available =
         !missingMetadata && (s.homeOnly ? !lib : (s.needs ?? []).length === 0 || fits.length > 0);
       const refs =
-        s.kind === "collection"
+        s.kind === "collection" || s.kind === SEASONAL
           ? deps.collections().map((c, i) => ({ value: String(c.id ?? i + 1), label: c.name }))
           : s.kind === "collection-cards"
             ? deps
@@ -810,6 +904,7 @@ export function createPagesMock(deps: Deps) {
     });
     return {
       sources,
+      seasonalOptions: key === "home" ? seasonalOptions() : undefined,
       libraries: pageLibs.map((l) => ({ ...l, caps: capsOf(l) })),
       collections: deps.collections().map((c, i) => ({
         id: String(c.id ?? i + 1),
@@ -1028,6 +1123,17 @@ export function createPagesMock(deps: Deps) {
         ghost(`Nothing within ${names.get(viewer)}'s ${KID_LIMIT} limit`);
         continue;
       }
+      const seasonal = r.source.kind === SEASONAL ? mockSeasonal(r.source, at) : undefined;
+      const seasonalCollection = seasonal?.collectionId
+        ? deps.collections().findIndex((c, i) => String(c.id ?? i + 1) === seasonal.collectionId)
+        : -1;
+      const seasonalTitle = seasonal?.collectionId
+        ? deps.collections()[seasonalCollection]?.name
+        : seasonalNames()[seasonal?.id ?? ""];
+      if (r.source.kind === SEASONAL && !seasonalTitle) {
+        ghost(t("No holiday is active"));
+        continue;
+      }
       if (!scheduleAllows(pl.when, at)) {
         const when = pl.when ? nextAllowed(pl.when, at) : undefined;
         ghost(
@@ -1092,7 +1198,7 @@ export function createPagesMock(deps: Deps) {
             numbered: r.look.numbered ?? info?.look.numbered ?? undefined,
             surface: surface ? { plugin: "Sports", surface: "sports.tonight" } : undefined,
           },
-          title: titleFor(r, libName, key),
+          title: seasonalTitle ?? titleFor(r, libName, key),
           kind: r.source.kind,
           items: surface
             ? []
@@ -1108,13 +1214,15 @@ export function createPagesMock(deps: Deps) {
                 )
               : r.source.kind === "collection-cards"
                 ? collectionCards(r, perRow)
-                : items(
-                    `${r.id}${r.source.kind}${JSON.stringify(r.source.params)}${l?.id ?? ""}`,
-                    l ?? pageLib,
-                    kid,
-                    r.source.kind === "up-next" ? Math.min(3, perRow) : perRow,
-                    r.source,
-                  ),
+                : seasonalCollection >= 0
+                  ? deps.collectionMembers(seasonalCollection).slice(0, perRow).map(deps.card)
+                  : items(
+                      `${r.id}${r.source.kind}${JSON.stringify(r.source.params)}${l?.id ?? ""}`,
+                      l ?? pageLib,
+                      kid,
+                      r.source.kind === "up-next" ? Math.min(3, perRow) : perRow,
+                      r.source,
+                    ),
         };
       });
       if (page.listOrder) {

@@ -72,6 +72,7 @@ type FavoriteSignal struct {
 }
 
 type Options struct {
+	CatalogRegion       func() string
 	PersonalCollections func(context.Context, *core.User, core.RatingKey) ([]core.Title, error)
 	PersonalWatchlist   func(context.Context, *core.User) ([]core.Title, error)
 	// Favorites is optional; nil or empty leaves existing ranking unchanged.
@@ -1218,9 +1219,20 @@ func (e *Engine) allowedFor(u *core.User) func(core.MediaType) bool {
 	return func(t core.MediaType) bool { return ok[t] }
 }
 
-// LayoutVersion counts saved Home layout changes on this node (cluster
-// layout events included). Cached Home screens are stamped with it.
-func (e *Engine) LayoutVersion() uint64 { return e.layoutVersion() }
+// LayoutVersion stamps cached client screens. A saved Seasonal row also
+// makes the local calendar day part of the stamp, so a cache hit cannot
+// serve yesterday's holiday across midnight.
+func (e *Engine) LayoutVersion() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rev := e.layoutVer
+	for _, row := range e.pages[core.PageHome].Rows {
+		if row.Source.Kind == core.RowSourceSeasonal {
+			return rev ^ uint64(dayOf(e.now(), e.loc))<<32
+		}
+	}
+	return rev
+}
 
 // layoutVersion counts saved layout changes; it keys the row memo.
 func (e *Engine) layoutVersion() uint64 {

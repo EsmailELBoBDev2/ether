@@ -97,6 +97,10 @@ func (a *assembly) run() []core.HomeRow {
 	a.held = map[*candRow][]core.RatingKey{}
 	for _, c := range cands {
 		hubID := a.hubID(c)
+		if a.plan != nil && a.plan.seasonalOnly != "" &&
+			c.kind == KindCollectionPrefix+a.plan.seasonalOnly && !core.ValidRowID(c.id) {
+			continue // the collection is an input to the Seasonal slot only
+		}
 		identity := core.HomeRow{HubID: hubID, Kind: c.kind}
 		slot := a.plan != nil && a.plan.page.ListOrder && a.plan.match(identity) == nil
 		if slot && !a.plan.canFillSuggestion(identity, a.user.ID, a.hc) {

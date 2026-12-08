@@ -74,9 +74,15 @@ func (e *Engine) PageSources(ctx context.Context, key core.PageKey) (core.PageSo
 		used[r.Source.Kind]++
 	}
 	out := core.PageSources{Sources: []core.PageSource{}, Libraries: libs}
-	var cardRefs []core.ParamOption
+	if key == core.PageHome {
+		out.SeasonalOptions = core.SeasonalOptions(e.catalogRegion())
+	}
+	var cardRefs, seasonalRefs []core.ParamOption
 	etherNames := map[string]string{}
 	for _, sp := range e.collectionSpecs(ctx) {
+		if key == core.PageHome {
+			seasonalRefs = append(seasonalRefs, core.ParamOption{Value: sp.ID, Label: sp.Name})
+		}
 		if sp.OwnerUserID == 0 && sp.BrowseInApps && sp.RatingKey != "" {
 			cardRefs = append(cardRefs, core.ParamOption{Value: sp.RatingKey, Label: sp.Name})
 		}
@@ -159,6 +165,9 @@ func (e *Engine) PageSources(ctx context.Context, key core.PageKey) (core.PageSo
 				ps.CollectionNames[id] = name
 			}
 		}
+		if s.Kind == core.RowSourceSeasonal {
+			ps.Refs = seasonalRefs
+		}
 		if s.Kind == SourceCollectionCards {
 			ps.Refs = cardRefs
 		}
@@ -190,6 +199,11 @@ func hasCaps(have, need []string) bool {
 // Collection Studio). pageName names a page for the owner.
 func (e *Engine) CollectionUsage(ctx context.Context, collectionID string, pageName func(core.PageKey) string) []core.PageUsage {
 	usesCollection := func(src core.RowSource) bool {
+		if src.Seasonal != nil && slices.ContainsFunc(src.Seasonal.Holidays, func(h core.SeasonalHoliday) bool {
+			return h.CollectionID == collectionID
+		}) {
+			return true
+		}
 		return src.ReferencesCollection(func(id string) bool { return id == collectionID }) ||
 			editableEtherSource(src.Kind) && etherCollectionForSource(src) == collectionID
 	}

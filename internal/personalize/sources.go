@@ -151,6 +151,9 @@ func builtinSources() []core.RowSourceInfo {
 		{Kind: KindLibraryPlaylists, Title: "Playlists", Description: "The library's playlists.", Keywords: []string{"queues", "saved lists"},
 			Group: groupKeep, Needs: []string{core.CapRole(core.RolePlaylist)}, Split: true,
 			Look: core.RowLook{Card: "square"}},
+		{Kind: core.RowSourceSeasonal, Title: extend.T("Seasonal").Source,
+			Description: extend.T("Movies and shows for the current holiday.").Source,
+			Keywords:    []string{"holiday", "season"}, Group: groupYourCollections, HomeOnly: true},
 	}
 	for i := range extra {
 		if slices.ContainsFunc(extra[i].Params, func(p core.RowParam) bool { return p.Facet == "genre" }) {

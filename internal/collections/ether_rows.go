@@ -79,6 +79,11 @@ func (s *Service) RegisterEtherRow(info core.RowSourceInfo, load func(context.Co
 	return s.RegisterSourceKind(etherRowKind{info: info, load: load})
 }
 
+func etherRowStableID(id string) int64 {
+	hash := sha256.Sum256([]byte(id))
+	return int64(binary.BigEndian.Uint64(hash[:8])&((1<<48)-1)) + etherRowIDBase
+}
+
 // EnsureEtherRow saves the original template alongside the editable record.
 // Both inserts are idempotent across restarts and safe to retry after a
 // page save fails. IDs are disjoint from ordinary and shipped collections.
@@ -92,8 +97,7 @@ func (s *Service) EnsureEtherRow(ctx context.Context, id, title string, src core
 	if err != nil {
 		return err
 	}
-	hash := sha256.Sum256([]byte(id))
-	key := int64(binary.BigEndian.Uint64(hash[:8])&((1<<48)-1)) + etherRowIDBase
+	key := etherRowStableID(id)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

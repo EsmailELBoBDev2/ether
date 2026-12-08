@@ -4,6 +4,12 @@ import "github.com/braedonsaunders/ether/internal/extend"
 
 // Declare the row copy in the shared console catalogue.
 var messages = [...]extend.Text{
+	extend.T("Christmas Movies"),
+	extend.T("New Year's Eve"),
+	extend.T("Halloween"),
+	extend.T("Valentine's Day"),
+	extend.T("Easter"),
+	extend.T("Thanksgiving"),
 	extend.T("Airing"),
 	extend.T("Made in a Country"),
 	extend.T("Cinema in a Language"),

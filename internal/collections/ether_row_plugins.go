@@ -40,6 +40,9 @@ func etherRowPlugin(src core.CollectionSource) (id string, fromPlugin bool) {
 }
 
 func (s *Service) etherStudioView(row *specRow, plugins map[string]EtherRowPlugin) (core.CollectionSpec, bool) {
+	if row.seasonal() {
+		return core.CollectionSpec{}, false
+	}
 	v := row.view()
 	src, dynamic := etherSource(v)
 	if !dynamic {

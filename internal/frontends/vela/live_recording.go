@@ -71,13 +71,13 @@ func liveRecordingFail(w http.ResponseWriter, r *http.Request, err error) {
 		problemMessage(w, http.StatusConflict, "conflict", "recording_elsewhere", err.Error())
 	case errors.Is(err, frontend.ErrNotFound):
 		problem(w, http.StatusNotFound, "not-found", "not_found")
-	case errors.Is(err, frontend.ErrUnauthorized):
-		fail(w, err, r)
-	default:
+	case errors.Is(err, frontend.ErrLiveRecordingInvalid):
 		// Scheduling refusals ("the programme has ended", "a film has no
 		// series to record") are the request's fault, and their text is
 		// already written for people.
 		problemMessage(w, http.StatusBadRequest, "request", "recording_refused", err.Error())
+	default:
+		fail(w, err, r)
 	}
 }
 

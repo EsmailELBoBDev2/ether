@@ -611,6 +611,9 @@ func (s *Server) liveProgrammeMetadata(c frontend.LiveTVChannel, p frontend.Live
 	if p.Item.ReleasedMS > 0 {
 		md.OriginallyAvailableAt = time.UnixMilli(p.Item.ReleasedMS).UTC().Format("2006-01-02")
 	}
+	if s != nil && (strings.HasPrefix(p.Item.GUID, "plex://") || strings.HasPrefix(p.Item.ShowGUID, "plex://")) {
+		s.liveGUIDHints.note(p)
+	}
 	if strings.HasPrefix(p.Item.GUID, "plex://") {
 		md.GUID = p.Item.GUID
 		if mediaType == "episode" {

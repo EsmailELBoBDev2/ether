@@ -159,6 +159,7 @@ type Server struct {
 	liveLogoKeyOnce  sync.Once
 	liveLogoKey      []byte
 	publishedLogos   publishedLiveLogoIndex
+	liveGUIDHints    liveGUIDHintCache
 	guidResolving    map[string]*guidResolution
 	home             *homeCache
 

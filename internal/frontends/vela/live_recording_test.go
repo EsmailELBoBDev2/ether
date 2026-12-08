@@ -3,14 +3,18 @@ package vela
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type liveRecorderFake struct {
@@ -38,8 +42,13 @@ func (f *liveRecorderFake) RecordLiveProgramme(_ context.Context, _ *frontend.Vi
 	if f.access != nil {
 		return frontend.LiveRecording{}, f.access
 	}
-	if id == "gone" {
+	switch id {
+	case "gone":
 		return frontend.LiveRecording{}, core.ErrNotFound
+	case "ended":
+		return frontend.LiveRecording{}, frontend.ErrLiveRecordingInvalid
+	case "boom":
+		return frontend.LiveRecording{}, errors.New("database locked")
 	}
 	rec := frontend.LiveRecording{ID: "job-1", ProgrammeID: id, ChannelID: "news", Title: "News at ten",
 		Start: time.Date(2026, 12, 8, 22, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 8, 23, 0, 0, 0, time.UTC), Status: "scheduled"}
@@ -47,11 +56,17 @@ func (f *liveRecorderFake) RecordLiveProgramme(_ context.Context, _ *frontend.Vi
 	return rec, nil
 }
 func (f *liveRecorderFake) RecordLiveSeries(_ context.Context, _ *frontend.Viewer, id string) (frontend.LiveRecordingRule, error) {
+	if f.access != nil {
+		return frontend.LiveRecordingRule{}, f.access
+	}
 	rule := frontend.LiveRecordingRule{ID: "rule-1", Title: "News at ten", ProgrammeID: id}
 	f.rules = append(f.rules, rule)
 	return rule, nil
 }
 func (f *liveRecorderFake) CancelLiveRecording(_ context.Context, _ *frontend.Viewer, id string) error {
+	if f.access != nil {
+		return f.access
+	}
 	if id == "elsewhere" {
 		return frontend.ErrLiveRecordingElsewhere
 	}
@@ -59,6 +74,9 @@ func (f *liveRecorderFake) CancelLiveRecording(_ context.Context, _ *frontend.Vi
 	return nil
 }
 func (f *liveRecorderFake) DeleteLiveRecordingRule(_ context.Context, _ *frontend.Viewer, id string) error {
+	if f.access != nil {
+		return f.access
+	}
 	if id != "rule-1" {
 		return core.ErrNotFound
 	}
@@ -118,6 +136,12 @@ func TestLiveRecordingRoutes(t *testing.T) {
 	if w := call(i.recordLive, http.MethodPost, "/vela/v0/live/recordings", "", map[string]any{"idempotencyKey": "c", "programmeId": "gone"}); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown programme: %d", w.Code)
 	}
+	if w := call(i.recordLive, http.MethodPost, "/vela/v0/live/recordings", "", map[string]any{"idempotencyKey": "c2", "programmeId": "ended"}); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid programme: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(i.recordLive, http.MethodPost, "/vela/v0/live/recordings", "", map[string]any{"idempotencyKey": "c3", "programmeId": "boom"}); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("internal error should not map to 400: %d %s", w.Code, w.Body.String())
+	}
 	if w := call(i.recordLive, http.MethodPost, "/vela/v0/live/recordings", "", map[string]any{"idempotencyKey": "d"}); w.Code != http.StatusBadRequest {
 		t.Fatalf("missing programme: %d", w.Code)
 	}
@@ -162,5 +186,70 @@ func TestLiveRecordingRoutes(t *testing.T) {
 	fake.access = frontend.ErrLiveRecordingOff
 	if feature, _ = i.liveRecordingFeature(httptest.NewRequest(http.MethodGet, "/", nil), &frontend.Viewer{ID: 1}, true); feature["reason"] != "dvr_off" {
 		t.Fatalf("feature with no recorder = %v", feature)
+	}
+}
+
+func TestLiveRecordingReplayRefusedAfterRevocation(t *testing.T) {
+	db := store.OpenTest(t)
+	cfg := config.Config{Frontends: map[string]config.Frontend{}}
+	fake := &liveRecorderFake{}
+	id := scopedTestIdentity{Identity: frontendtest.Identity{
+		ResolveDeviceFunc: func(_ context.Context, cred string, _ frontend.Device) (*frontend.Viewer, time.Time, error) {
+			if cred == "tok-viewer" {
+				return &frontend.Viewer{ID: 2, Username: "alice"}, time.Now().Add(time.Hour), nil
+			}
+			return nil, time.Time{}, frontend.ErrUnauthorized
+		},
+	}}
+	fe := Frontend{DB: db, ReplayKey: make([]byte, 32)}
+	mounted, err := fe.Mount(t.Context(), frontend.Host{
+		Identity:   id,
+		Experience: frontendtest.Experience{},
+		Sessions:   frontendtest.Sessions{},
+		LiveTV:     fake,
+		HostConfig: func() config.Config { return cfg },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mounted.Close(context.Background()) })
+	h := mounted.Handler()
+
+	send := func(method, target, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer tok-viewer")
+		req.Header.Set("X-Vela-Device-Id", "dev-alice")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	// Execute all three recording mutations while permission is granted.
+	const (
+		postBody = `{"idempotencyKey":"rec-1","programmeId":"news-1"}`
+		delJob   = `{"idempotencyKey":"cancel-1"}`
+		delRule  = `{"idempotencyKey":"del-rule-1"}`
+	)
+	if w := send(http.MethodPost, "/vela/v0/live/recordings", postBody); w.Code != http.StatusOK {
+		t.Fatalf("initial record: %d %s", w.Code, w.Body.String())
+	}
+	if w := send(http.MethodDelete, "/vela/v0/live/recordings/job-1", delJob); w.Code != http.StatusOK {
+		t.Fatalf("initial cancel: %d %s", w.Code, w.Body.String())
+	}
+	if w := send(http.MethodDelete, "/vela/v0/live/recording-rules/rule-1", delRule); w.Code != http.StatusOK {
+		t.Fatalf("initial delete rule: %d %s", w.Code, w.Body.String())
+	}
+
+	// Revoke Can record: replaying the exact same idempotency keys must be refused with 403.
+	fake.access = frontend.ErrLiveRecordingNotAllowed
+	for _, tc := range []struct{ method, target, body string }{
+		{http.MethodPost, "/vela/v0/live/recordings", postBody},
+		{http.MethodDelete, "/vela/v0/live/recordings/job-1", delJob},
+		{http.MethodDelete, "/vela/v0/live/recording-rules/rule-1", delRule},
+	} {
+		if w := send(tc.method, tc.target, tc.body); w.Code != http.StatusForbidden {
+			t.Errorf("replay %s %s after revocation = %d %s, want 403", tc.method, tc.target, w.Code, w.Body.String())
+		}
 	}
 }

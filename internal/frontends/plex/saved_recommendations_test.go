@@ -146,6 +146,10 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 		{"Android", []string{"X-Plex-Product", "Plex for Android (Mobile)", "X-Plex-Platform", "Android"}},
 		{"Android TV", []string{"X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android", "X-Plex-Device", "SHIELD Android TV"}},
 		{"Google TV", []string{"X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android", "X-Plex-Device", "Google TV"}},
+		{"Fire TV", []string{"X-Plex-Product", "Plex for Android", "X-Plex-Platform", "Android", "X-Plex-Model", "AFTKRT"}},
+		{"Fire TV app", []string{"X-Plex-Product", "Plex for Fire TV", "X-Plex-Platform", "Android"}},
+		{"Plex iOS", []string{"X-Plex-Product", "Plex", "X-Plex-Platform", "iOS"}},
+		{"Plex Android", []string{"X-Plex-Product", "Plex", "X-Plex-Platform", "Android"}},
 		{"Roku", []string{"X-Plex-Product", "Plex for Roku", "X-Plex-Platform", "Roku"}},
 		{"Samsung", []string{"X-Plex-Product", "Plex for Samsung", "X-Plex-Platform", "Tizen"}},
 		{"LG", []string{"X-Plex-Product", "Plex for LG", "X-Plex-Platform", "webOS"}},
@@ -182,7 +186,7 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 			checkStyles(readHubs(home, client.headers...)[1:])
 
 			switch client.name {
-			case "iOS", "Apple TV", "Android TV", "Google TV":
+			case "iOS", "Apple TV", "Android", "Android TV", "Google TV", "Fire TV", "Fire TV app", "Plex iOS", "Plex Android":
 				// The TV clients request one directory at a time. Reverse the
 				// pins to prove the chosen source does not dictate row order.
 				const opts = "&pinnedContentDirectoryID=2,1&includeMeta=1&excludeFields=summary&count=12&includeExternalMetadata=1&includeRecentChannels=1&excludeContinueWatching=1"

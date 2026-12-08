@@ -612,9 +612,19 @@ func inLibraryBlock(mh model.Hub, sec Section) bool {
 // directories one at a time. Other clients may use a single-directory
 // promoted request to display that library's own rows.
 func pinnedHomeClient(pr *Request) bool {
-	switch strings.ToLower(pr.Product) {
-	case "plex for apple tv", "plex for android (tv)", "plex for ios":
+	if pr == nil {
+		return false
+	}
+	if plexIOSClient(pr) || plexAndroidClient(pr) {
 		return true
+	}
+	product := strings.ToLower(strings.TrimSpace(pr.Product))
+	platform := strings.ToLower(strings.TrimSpace(pr.Platform))
+	switch product {
+	case "plex for apple tv", "plex for fire tv":
+		return true
+	case "plex":
+		return platform == "android" || platform == "tvos"
 	}
 	return false
 }

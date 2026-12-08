@@ -33,8 +33,9 @@ title and ordered contents. The test is unit-level and performs no network I/O.
   parity contract covers the rows in Ether's server response.
 - **A Plex account's pinned-library selection and order.** Plex clients send
   `contentDirectoryID` and `pinnedContentDirectoryID`. Combined Home requests
-  use the saved order across all requested libraries. Apple TV, iOS and
-  Android TV requests for one directory in a shared pin list get the ordered
+  use the saved order across all requested libraries. Apple TV, iOS,
+  Android, Android TV, and Fire TV requests for one directory in a shared pin
+  list get the ordered
   Home rows from the first accessible pinned library, with empty results
   for the other directories in that list. Library Recommended remains a
   separate page. When a client requests Continue Watching separately, it

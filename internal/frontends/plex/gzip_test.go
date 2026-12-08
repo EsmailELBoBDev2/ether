@@ -121,8 +121,9 @@ func TestPooledGzipResetsAfterFailedWrite(t *testing.T) {
 }
 
 // selfErrWriter fails every write with itself as the error, so a writer
-// that keeps its error keeps the destination.
-type selfErrWriter struct{ pad [256]byte }
+// that keeps its error keeps the destination. The padding keeps it off
+// the zero-size and tiny-allocator paths so weak.Make observes collection.
+type selfErrWriter struct{ _ [256]byte }
 
 func (w *selfErrWriter) Write([]byte) (int, error) { return 0, w }
 func (w *selfErrWriter) Error() string             { return "destination failed" }
@@ -131,12 +132,13 @@ func (w *selfErrWriter) Error() string             { return "destination failed"
 // not kept alive by the pool.
 func TestWriteGzipDoesNotKeepFailedDestination(t *testing.T) {
 	body := gzipTestBodies(t)[2]
-	dst := &selfErrWriter{}
-	if err := writeGzip(dst, body); err == nil {
-		t.Fatal("a failed destination reported no error")
-	}
-	gone := weak.Make(dst)
-	dst = nil
+	gone := func() weak.Pointer[selfErrWriter] {
+		dst := &selfErrWriter{}
+		if err := writeGzip(dst, body); err == nil {
+			t.Fatal("a failed destination reported no error")
+		}
+		return weak.Make(dst)
+	}()
 	runtime.GC() // a pooled writer would survive this one in the pool's victim cache
 	if gone.Value() != nil {
 		t.Fatal("the failed destination is still reachable after a GC")

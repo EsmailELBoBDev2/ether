@@ -102,7 +102,7 @@ func TestSeasonSplitAddsOnlyMissingLanguage(t *testing.T) {
 				found = append(found, splitRelease(name))
 			}
 			ctx := withSeasonSplit(context.Background(), tc.audio, show)
-			svc.cachedSplitMetadata(ctx, splitRequest(14))
+			svc.cachedSplitMetadata(ctx, splitRequest(14), true)
 			svc.bgWG.Wait()
 			var got []string
 			for _, rel := range svc.addSeasonSplit(ctx, splitRequest(14), found) {
@@ -141,7 +141,7 @@ func TestSeasonSplitRespectsExplicitNumbering(t *testing.T) {
 		ctx := withSeasonSplit(context.Background(), []string{"de"}, nil)
 		req := splitRequest(13)
 		rel := targetSeasonSplit(splitRelease(again1), req)
-		svc.cachedSplitMetadata(ctx, req)
+		svc.cachedSplitMetadata(ctx, req, true)
 		svc.bgWG.Wait()
 		mapped := svc.explicitNumberedRequest(ctx, req)
 		if got := svc.addSeasonSplit(ctx, mapped, nil); len(got) != 0 || !mapped.DisableSeasonSplits {
@@ -226,7 +226,7 @@ func (x *splitIndexer) Search(_ context.Context, req core.SearchRequest) ([]core
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.queries = append(x.queries, req)
-	if req.Season == 2 && req.Episode == 0 {
+	if req.Season == 2 {
 		return x.answer(req, x.season), nil
 	}
 	return x.answer(req, x.episode), nil
@@ -265,7 +265,7 @@ func TestResolveSplitSeason(t *testing.T) {
 		{"found by season search", "de", japanese, []string{cont13, cont14}, nil, 13, 2, cont13},
 		{"found by rescue, proven by season search", "de", japanese, []string{cont14}, []string{cont13, unproven}, 13, 2, cont13},
 		{"count restarts", "de", japanese, []string{again1}, nil, 13, 2, again1},
-		{"original language needs nothing more", "ja", japanese, []string{cont13, cont14}, nil, 13, 1, japanese},
+		{"alternate labels searched with original language available", "ja", japanese, []string{cont13, cont14}, nil, 13, 3, japanese},
 		{"same name is another episode", "de", japanese25, []string{cont13, cont14}, []string{cont13}, 25, 2, japanese25},
 		{"nothing to prove it", "de", japanese, []string{cont13}, nil, 13, 2, japanese},
 	} {
@@ -276,10 +276,8 @@ func TestResolveSplitSeason(t *testing.T) {
 			}})
 			defer svc.Close()
 			request := core.ResolveRequest{Title: title(tc.episode), Client: webCaps(), User: &core.User{ID: 1, AudioLanguages: []string{tc.audio, "en"}}}
-			if tc.audio != "ja" {
-				svc.cachedSplitMetadata(context.Background(), splitRequest(tc.episode))
-				svc.bgWG.Wait()
-			}
+			svc.cachedSplitMetadata(context.Background(), splitRequest(tc.episode), true)
+			svc.bgWG.Wait()
 			for range 2 {
 				res, err := svc.Resolve(context.Background(), request)
 				if err != nil || res.Release.Name != tc.want {
@@ -307,5 +305,54 @@ func TestResolveSplitSeason(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResolveTVDBSplitSeason(t *testing.T) {
+	const hdtv = "Night.Harbor.2024.S01E21.Answer.1080p.HDTV.H264-GRP"
+	const remux = "Night.Harbor.2024.S02E09.Answer.1080p.BluRay.REMUX.AVC-FraMeSToR"
+	const wrong = "Night.Harbor.2024.S02E09.Another.Episode.2160p.BluRay.REMUX.HEVC-GRP"
+	for _, explicit := range []bool{false, true} {
+		indexer := &splitIndexer{episode: []string{hdtv}, season: []string{remux, wrong}}
+		cfg := testCfg()
+		for i := range cfg.Quality.Profiles {
+			cfg.Quality.Profiles[i].CustomFormatScores[core.SourceFormat(core.SourceRemux)] = 5000
+		}
+		svc := New(indexer, fakeHealth{}, nil, cfg, Options{
+			EpisodeNumbering: func(context.Context, core.SearchRequest, bool) (core.ReleaseNumbering, error) {
+				return core.ReleaseNumbering{CanonicalOnly: explicit}, nil
+			},
+			LocalSeasonSplit: func(context.Context, core.SearchRequest) (core.SeasonSplit, error) {
+				return core.SeasonSplit{Season: 2, Offset: 12, Length: 13, RequireTitle: true}, nil
+			},
+		})
+		t.Cleanup(func() { _ = svc.Close() })
+		title := &core.Title{Key: core.EpisodeKey(4242, 1, 21), Type: core.TypeEpisode, Title: "Answer", ShowTitle: "Night Harbor",
+			ShowKey: core.ShowKey(4242), ShowIDs: core.IDs{TMDB: 4242}, ShowYear: 2024, Season: 1, Episode: 21,
+			EpisodeOrder: core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderAired}}
+		ctx := withSeasonSplit(context.Background(), nil, title)
+		req := searchRequestFor(title)
+		found, _, err := svc.searchWithNumbering(ctx, &req, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if explicit {
+			if len(found) != 1 || indexer.searched() != 1 {
+				t.Fatalf("explicit numbering: found %v with %d queries", found, indexer.searched())
+			}
+			continue
+		}
+		if len(found) != 2 || found[1].Name != remux || !seasonSplitTarget(found[1], req) ||
+			!svc.RememberedReleaseAllowed(ctx, title, found[1]) {
+			t.Fatalf("automatic numbering: found %v", found)
+		}
+		if indexer.searched() != 3 || indexer.queries[1].ManualQuery != "Night Harbor S02E09" ||
+			indexer.queries[2].ManualQuery != "Night Harbor S02E21" {
+			t.Fatalf("queries: %v", indexer.queries)
+		}
+		res, err := svc.Resolve(ctx, core.ResolveRequest{Title: title, Client: webCaps()})
+		if err != nil || res.Release.Name != remux {
+			t.Fatalf("resolve: %+v %v, want %s", res, err, remux)
+		}
 	}
 }

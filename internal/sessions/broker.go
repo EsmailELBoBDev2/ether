@@ -218,6 +218,7 @@ type brokerSession struct {
 	decision              core.Decision
 	allowTranscoding      *bool
 	format                frontend.StreamFormat
+	streamReplacing       chan struct{}
 	httpExt               string
 	streamPosition        time.Duration
 	adaptiveHLS           bool

@@ -372,6 +372,14 @@ func TestBrokerSegmentedMedia(t *testing.T) {
 	if got := fetch(baseHLS + "00000.ts"); got != "segment-0" {
 		t.Fatalf("segment %q", got)
 	}
+	// The public grant survives while there is no encoder in the registry.
+	tc.Stop(s.ID)
+	staleSegment := baseHLS + "g-" + strings.Repeat("1", 32) + "-00000.ts"
+	retry := httptest.NewRecorder()
+	broker.ServeMedia(retry, httptest.NewRequest(http.MethodGet, staleSegment, nil))
+	if retry.Code != http.StatusServiceUnavailable || retry.Header().Get("Retry-After") == "" {
+		t.Fatalf("missing HLS producer: %d %v", retry.Code, retry.Header())
+	}
 	dash, err := broker.StartStream(ctx, access, s.ID, frontend.StreamRequest{Format: frontend.StreamDASH})
 	if err != nil {
 		t.Fatal(err)

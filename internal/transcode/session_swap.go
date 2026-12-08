@@ -269,7 +269,11 @@ func (s *Session) CapAdaptiveBitrate(input string, kbps int) (core.Decision, err
 }
 
 func (s *Session) capAdaptiveBitrateLocked(input string, kbps int) (core.Decision, error) {
-	if !s.adaptiveHLS || s.closed || s.liveInput || s.input != input || kbps <= 0 {
+	// Vela can request adaptive HLS and receive a fixed local copy instead.
+	// Its media playlist has no alternate rendition to switch to after an
+	// input failover. Applying the adaptive cap here would withdraw the
+	// active copy rung while the client still holds that playlist.
+	if !s.adaptiveHLS || s.adaptiveUnavailable == "local_video_copy" || s.closed || s.liveInput || s.input != input || kbps <= 0 {
 		return core.Decision{}, core.ErrNotAvailable
 	}
 	previousCap, previousExclude := s.adaptiveMaxKbps, s.adaptiveExcludeCopy

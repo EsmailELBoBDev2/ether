@@ -516,6 +516,12 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if len(request.TextSubtitleStreams) > 0 {
 		request.TextSubtitleSource = sourceRevision(ps)
 	}
+	// The encoder registry has a gap between stopping an HLS producer and
+	// installing its replacement. Requests from the outgoing playlist can
+	// arrive during this gap, even though the public media grant stays valid.
+	if req.Format == frontend.StreamHLS && s.acceptsHLSMedia() {
+		defer b.markStreamReplacing(id)()
+	}
 	if err := b.stopBeforeStream(ctx, id, req); err != nil {
 		return "", err
 	}
@@ -801,6 +807,47 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 		return dec, false
 	}
 	return dec, profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls")
+}
+
+func (s *brokerSession) acceptsHLSMedia() bool {
+	return s.format == frontend.StreamHLS || (s.public.Protocol == "vela" && s.format == frontend.StreamDirect)
+}
+
+func (b *Broker) markStreamReplacing(id string) func() {
+	done := make(chan struct{})
+	b.mu.Lock()
+	s := b.sessions[id]
+	if s != nil {
+		s.streamReplacing = done
+	}
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		close(done)
+		if s != nil {
+			s.streamReplacing = nil
+		}
+	}
+}
+
+func (b *Broker) waitForStreamReplacement(ctx context.Context, id string) {
+	b.mu.Lock()
+	var done <-chan struct{}
+	if s := b.sessions[id]; s != nil {
+		done = s.streamReplacing
+	}
+	b.mu.Unlock()
+	if done == nil {
+		return
+	}
+	timer := time.NewTimer(250 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }
 
 // ServeMedia validates a session-scoped capability on every request.
@@ -1183,11 +1230,22 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		http.NotFound(w, r)
 		return
 	}
+	scopedHLS := s.acceptsHLSMedia() && len(tail) <= 2 && transcode.IsScopedSegmentName(tail[len(tail)-1])
 	hs, ok := b.transcodeSession(s.public.ID)
+	if scopedHLS && (!ok || hs == nil) {
+		b.waitForStreamReplacement(r.Context(), s.public.ID)
+		hs, ok = b.transcodeSession(s.public.ID)
+	}
 	if r.Context().Err() != nil {
 		return
 	}
 	if !ok || hs == nil {
+		if scopedHLS {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		b.logMasterFailure(r, s.public.ID, "encoder session unavailable")
 		http.NotFound(w, r)
 		return
@@ -1209,7 +1267,20 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 			return
 		}
 	}
-	if s.format == frontend.StreamHLS || (s.public.Protocol == "vela" && s.format == frontend.StreamDirect) {
+	if s.acceptsHLSMedia() {
+		if scopedHLS {
+			if scoped, ok := hs.(interface {
+				CheckHLSMediaGeneration(http.ResponseWriter, *http.Request, string) bool
+			}); ok {
+				master := "master.m3u8"
+				if len(tail) == 2 {
+					master = "../" + master
+				}
+				if !scoped.CheckHLSMediaGeneration(w, r, master) {
+					return
+				}
+			}
+		}
 		if len(tail) == 1 && tail[0] == "master.m3u8" {
 			b.serveMaster(w, r, s, hs)
 			return

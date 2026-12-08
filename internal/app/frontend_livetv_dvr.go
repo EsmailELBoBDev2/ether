@@ -20,6 +20,8 @@ func (s surfaceLiveTV) recorder(ctx context.Context, v *core.Viewer) (*core.User
 	if err != nil {
 		return nil, err
 	}
+	copy := *u
+	u = &copy
 	u.Delegated = u.Delegated || v.Delegated
 	if err := liveRecordError(s.app.livetv.DVRRecordAccess(ctx, u)); err != nil {
 		return nil, err

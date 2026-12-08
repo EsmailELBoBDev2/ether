@@ -30,6 +30,9 @@ CREATE INDEX livetv_dvr_recordings_rule ON livetv_dvr_recordings(rule_id, create
 CREATE TABLE livetv_dvr_leases(job_id TEXT PRIMARY KEY, holder TEXT NOT NULL, until_ms BIGINT NOT NULL);`)
 	// Recordings are listed newest first a page at a time.
 	store.Register(component, 2, `CREATE INDEX livetv_dvr_recordings_created ON livetv_dvr_recordings(created_ms, id);`)
+	// Serialize recording requests from the same viewer across nodes.
+	store.Register(component, 5, `CREATE TABLE livetv_dvr_requests(user_id BIGINT PRIMARY KEY);`)
+	store.RegisterViewerTable(component, "livetv_dvr_requests", "user_id", store.ViewerMergeDrop)
 	// DVR IDs are unique across viewers. Keep both viewers' rows and update
 	// the owner in the stored payload as well as the indexed column.
 	for _, table := range []string{"livetv_dvr_jobs", "livetv_dvr_recordings", "livetv_dvr_rules"} {
@@ -121,14 +124,7 @@ func (s *Store) SaveRule(ctx context.Context, r *Rule) error {
 	now := s.now().UTC()
 	r.Updated = now
 	if r.ID == "" {
-		r.ID = newID()
-		r.Created = now
-		data, err := json.Marshal(r)
-		if err != nil {
-			return err
-		}
-		_, err = s.db.ExecContext(ctx, `INSERT INTO livetv_dvr_rules(id,user_id,enabled,priority,data,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?)`, r.ID, r.UserID, boolInt(r.Enabled), r.Priority, string(data), now.UnixMilli(), now.UnixMilli())
-		return err
+		return insertRule(ctx, s.db, r, now)
 	}
 	old, err := s.Rule(ctx, r.ID)
 	if err != nil {
@@ -144,6 +140,53 @@ func (s *Store) SaveRule(ctx context.Context, r *Rule) error {
 	}
 	_, err = s.db.ExecContext(ctx, `UPDATE livetv_dvr_rules SET enabled=?,priority=?,data=?,updated_ms=? WHERE id=?`, boolInt(r.Enabled), r.Priority, string(data), now.UnixMilli(), r.ID)
 	return err
+}
+
+func insertRule(ctx context.Context, db execer, r *Rule, now time.Time) error {
+	r.ID, r.Created, r.Updated = newID(), now, now
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO livetv_dvr_rules(id,user_id,enabled,priority,data,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?)`, r.ID, r.UserID, boolInt(r.Enabled), r.Priority, string(data), now.UnixMilli(), now.UnixMilli())
+	return err
+}
+
+func (s *Store) lockViewerRequests(ctx context.Context, userID int64) (*sql.Tx, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_dvr_requests(user_id) VALUES(?) ON CONFLICT(user_id) DO UPDATE SET user_id=excluded.user_id`, userID); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+// FindOrCreateRule returns an equivalent existing rule or inserts it atomically.
+func (s *Store) FindOrCreateRule(ctx context.Context, r Rule, matches func(Rule) bool) (Rule, bool, error) {
+	if err := r.Normalize(); err != nil {
+		return Rule{}, false, err
+	}
+	tx, err := s.lockViewerRequests(ctx, r.UserID)
+	if err != nil {
+		return Rule{}, false, err
+	}
+	defer tx.Rollback()
+	rules, err := queryRules(ctx, tx, r.UserID)
+	if err != nil {
+		return Rule{}, false, err
+	}
+	for _, candidate := range rules {
+		if matches(candidate) {
+			return candidate, false, nil
+		}
+	}
+	if err := insertRule(ctx, tx, &r, s.now().UTC()); err != nil {
+		return Rule{}, false, err
+	}
+	return r, true, tx.Commit()
 }
 
 func (s *Store) Rule(ctx context.Context, id string) (Rule, error) {
@@ -165,6 +208,12 @@ func (s *Store) Rule(ctx context.Context, id string) (Rule, error) {
 // Rules lists one user's rules, or everyone's for userID 0, highest
 // priority first.
 func (s *Store) Rules(ctx context.Context, userID int64) ([]Rule, error) {
+	return queryRules(ctx, s.db, userID)
+}
+
+func queryRules(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, userID int64) ([]Rule, error) {
 	q := `SELECT data FROM livetv_dvr_rules`
 	var args []any
 	if userID != 0 {
@@ -172,7 +221,7 @@ func (s *Store) Rules(ctx context.Context, userID int64) ([]Rule, error) {
 		args = append(args, userID)
 	}
 	q += ` ORDER BY priority DESC, created_ms, id`
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -376,20 +425,27 @@ func (s *Store) ScheduleOnce(ctx context.Context, userID int64, p Programme, pre
 	if !p.End.After(s.now()) {
 		return Job{}, fmt.Errorf("the programme has ended")
 	}
-	var activeID string
-	err = s.db.QueryRowContext(ctx, `SELECT id FROM livetv_dvr_jobs WHERE user_id=? AND channel_id=? AND start_ms=?
-AND status IN ('scheduled','conflict','recording') LIMIT 1`, userID, p.ChannelID, p.Start.UnixMilli()).Scan(&activeID)
+	tx, err := s.lockViewerRequests(ctx, userID)
+	if err != nil {
+		return Job{}, err
+	}
+	defer tx.Rollback()
+	var data string
+	err = tx.QueryRowContext(ctx, `SELECT data FROM livetv_dvr_jobs WHERE user_id=? AND channel_id=? AND start_ms=?
+AND status IN ('scheduled','conflict','recording') LIMIT 1`, userID, p.ChannelID, p.Start.UnixMilli()).Scan(&data)
 	if err == nil {
-		return s.Job(ctx, activeID)
+		var existing Job
+		err := json.Unmarshal([]byte(data), &existing)
+		return existing, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Job{}, err
 	}
 	j := Job{UserID: userID, Programme: p, MatchKey: EpisodeKey(p), PrePad: prePad, PostPad: postPad, Priority: priority}
-	if err := s.InsertJob(ctx, &j); err != nil {
+	if err := insertJob(ctx, tx, s.now(), &j, false); err != nil {
 		return Job{}, err
 	}
-	return j, nil
+	return j, tx.Commit()
 }
 
 // CancelJob stops a job from running. A one-off is cancelled; a rule's

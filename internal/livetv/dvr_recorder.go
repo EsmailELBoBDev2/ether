@@ -109,6 +109,10 @@ func (r *dvrRecorder) run(parent context.Context) {
 		}
 		return
 	}
+	if err := s.DVRRecordAccess(ctx, user); err != nil {
+		r.fail(bg, "the viewer can no longer record Live TV")
+		return
+	}
 	if reason := r.d.preflight(ctx, r.job); reason != "" {
 		if parent.Err() != nil && !r.stopRequested() {
 			return

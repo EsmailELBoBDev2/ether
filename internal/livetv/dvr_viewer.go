@@ -106,36 +106,26 @@ func (s *Service) DVRRecordSeries(ctx context.Context, u *core.User, programmeID
 		return dvr.Rule{}, fmt.Errorf("a film has no series to record")
 	}
 	d := s.recorder
-	rules, err := d.store.Rules(ctx, u.ID)
-	if err != nil {
-		return dvr.Rule{}, err
-	}
 	title := p.Show()
-	for _, r := range rules {
-		if r.Kind != dvr.RuleSeries || !r.Enabled || r.ChannelID != "" || r.Weekdays != 0 || r.SlotMinute >= 0 || r.NewOnly {
-			continue
-		}
-		if p.ShowGUID != "" && r.ShowGUID != "" {
-			if p.ShowGUID == r.ShowGUID {
-				return r, nil
-			}
-			continue
-		}
-		if dvr.NormTitle(r.Title) == dvr.NormTitle(title) {
-			return r, nil
-		}
-	}
 	set := d.settings()
 	rule := dvr.Rule{
 		UserID: u.ID, Kind: dvr.RuleSeries, Title: title, ShowGUID: p.ShowGUID,
 		SlotMinute: -1, Enabled: true, PrePad: set.PrePad, PostPad: set.PostPad,
 		ProgrammeID: p.ID, Image: p.Thumb,
 	}
-	if err := d.store.SaveRule(ctx, &rule); err != nil {
-		return dvr.Rule{}, err
+	saved, created, err := d.store.FindOrCreateRule(ctx, rule, func(r dvr.Rule) bool {
+		if r.Kind != dvr.RuleSeries || !r.Enabled || r.ChannelID != "" || r.Weekdays != 0 || r.SlotMinute >= 0 || r.NewOnly {
+			return false
+		}
+		if p.ShowGUID != "" && r.ShowGUID != "" {
+			return p.ShowGUID == r.ShowGUID
+		}
+		return dvr.NormTitle(r.Title) == dvr.NormTitle(title)
+	})
+	if created && err == nil {
+		d.Replan()
 	}
-	d.Replan()
-	return rule, nil
+	return saved, err
 }
 
 // DVRCancelJob cancels one of u's airings, or stops it and keeps what was

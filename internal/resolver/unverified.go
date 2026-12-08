@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/sockerr"
 )
@@ -19,7 +20,7 @@ import (
 // timed out: nothing contradicted it, but nothing confirmed it either.
 const unverifiedReason = "played unverified after health checks timed out"
 
-// minForegroundHealthCheck is the minimum Usenet health-check window granted
+// minForegroundHealthCheck is the minimum source health-check window granted
 // to a candidate on an interactive play even when indexer discovery already
 // consumed playStartDeadline.
 const minForegroundHealthCheck = 1500 * time.Millisecond
@@ -40,6 +41,7 @@ type unverifiedPool struct {
 }
 
 type unverifiedPoolKey struct{}
+type manualHealthFallbackKey struct{}
 
 func withUnverifiedPool(ctx context.Context) (context.Context, *unverifiedPool) {
 	previous, final := core.ValidationPass(ctx)
@@ -80,7 +82,7 @@ func supersedesTimeout(c CandidateTrace) bool {
 	return c.Attempted && c.Rejected && !errors.Is(c.err, errHealthBudget) && !(c.HealthChecked && checkTimedOut(c.err))
 }
 
-// withForegroundHealthDeadline caps an interactive Usenet health check to
+// withForegroundHealthDeadline caps an interactive source health check to
 // the play-start target (with a minForegroundHealthCheck floor so a healthy
 // candidate still gets a fair chance to verify after slow discovery).
 // Never extends an earlier parent deadline.
@@ -127,7 +129,7 @@ func pastPlayDeadlineWithUnverified(ctx context.Context) bool {
 // It is a no-op outside a Resolve call and for every other outcome.
 func noteValidation(ctx context.Context, rel core.Release, v validation) {
 	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
-	if p == nil || !inconclusiveCheck(v) {
+	if p == nil || !inconclusiveCheck(ctx, v) {
 		return
 	}
 	p.mu.Lock()
@@ -162,12 +164,14 @@ func noteDroppedValidation(ctx context.Context, cands []candidate, v validation)
 	}
 }
 
-// inconclusiveCheck reports a check that fetched the NZB and then ran out
-// of time (see checkTimedOut). Every other failure is either decisive
-// (missing or corrupt articles, an archive or PAR2 rejection, a debrid
-// miss, an unhealthy sample) or means no provider could be reached.
-func inconclusiveCheck(v validation) bool {
-	return len(v.nzb) > 0 && v.healthChecked && checkTimedOut(v.err)
+// inconclusiveCheck requires a fetched payload and an interrupted health check.
+// For a manual debrid pick, a canceled probe also leaves the payload usable.
+func inconclusiveCheck(ctx context.Context, v validation) bool {
+	if len(v.nzb) == 0 || !v.healthChecked {
+		return false
+	}
+	explicitPick := ctx.Value(manualHealthFallbackKey{}) != nil
+	return checkInterrupted(v.err, explicitPick && debrid.IsPayload(v.nzb))
 }
 
 // checkTimedOut reports a timeout-class check failure: the check's or the
@@ -178,7 +182,11 @@ func inconclusiveCheck(v validation) bool {
 // breaker backoff or locked out (core.ErrSourceUnavailable), and failed
 // dials, refused connections or DNS errors.
 func checkTimedOut(err error) bool {
-	if err == nil || permanentFailure(err) || errors.Is(err, core.ErrSourceUnavailable) || sockerr.IsConnRefused(err) {
+	return checkInterrupted(err, false)
+}
+
+func checkInterrupted(err error, allowCancel bool) bool {
+	if err == nil || permanentFailure(err) || errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrSourceUnavailable) || sockerr.IsConnRefused(err) {
 		return false
 	}
 	var dns *net.DNSError
@@ -189,7 +197,8 @@ func checkTimedOut(err error) bool {
 	if errors.As(err, &op) && op.Op == "dial" {
 		return false
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) ||
+		(allowCancel && errors.Is(err, context.Canceled)) {
 		return true
 	}
 	var ne net.Error
@@ -209,9 +218,13 @@ func (s *Service) lastResort(ctx context.Context, p *unverifiedPool, key core.Ra
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	explicitPick := ctx.Value(manualHealthFallbackKey{}) != nil
 	nzbFor := func(c candidate) []byte {
 		if nzb := p.nzbs[c.rel.ID]; len(nzb) > 0 {
 			return nzb
+		}
+		if explicitPick {
+			return nil // a manual pick requires evidence from this attempt
 		}
 		ct := tr.Candidates[c.trace]
 		if !ct.Rejected || (ct.HealthChecked && checkTimedOut(ct.err)) {

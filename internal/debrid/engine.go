@@ -715,13 +715,14 @@ func (m fetchMode) String() string {
 }
 
 type blockFlight struct {
-	done    chan struct{}
-	data    []byte
-	err     error
-	mode    fetchMode
-	first   int64        // run start; urgent readers steal later blocks of a prefetch run
-	demand  *atomic.Bool // shared by the run: a viewer joined its queued range
-	capWait *capWaitRecord
+	done     chan struct{}
+	received atomic.Bool // head block was fully read, even if cache publication is pending
+	data     []byte
+	err      error
+	mode     fetchMode
+	first    int64        // run start; urgent readers steal later blocks of a prefetch run
+	demand   *atomic.Bool // shared by the run: a viewer joined its queued range
+	capWait  *capWaitRecord
 }
 
 type remoteFile struct {
@@ -1468,7 +1469,18 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		select {
 		case <-fl.done:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			if mode != fetchDurable {
+				return nil, ctx.Err()
+			}
+			select {
+			case <-fl.done:
+				// Honor a result that settled as the deadline expired.
+			default:
+				if fl.received.Load() {
+					return fl.data, nil
+				}
+				return nil, ctx.Err()
+			}
 		}
 		if fl.err == nil {
 			if read, _ := ctx.Value(capResponseKey{}).(*capResponseRead); read != nil {
@@ -1565,19 +1577,16 @@ func (f *remoteFile) promoteDemand(fl *blockFlight) {
 	}
 }
 
-func (f *remoteFile) finish(idx int64, fl *blockFlight, data []byte, err error, mode fetchMode) {
+func (f *remoteFile) finish(idx int64, fl *blockFlight, mode fetchMode) {
 	f.bmu.Lock()
-	if err == nil && mode != fetchPrefetch {
-		f.memPutLocked(idx, data)
+	if mode != fetchPrefetch {
+		f.memPutLocked(idx, fl.data)
 	}
 	if f.flights[idx] == fl {
 		delete(f.flights, idx)
 	}
 	f.bmu.Unlock()
-	if err == nil {
-		f.kickDiscovery() // a delivered block is the only metronome a degraded route has
-	}
-	fl.data, fl.err = data, err
+	f.kickDiscovery() // a delivered block is the only metronome a degraded route has
 	close(fl.done)
 }
 
@@ -1868,6 +1877,10 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			fail(err)
 			break
 		}
+		fls[i].data = buf
+		if idx == 0 {
+			fls[i].received.Store(true)
+		}
 		if i == 0 && stopCallerWatch != nil {
 			stopCallerWatch()
 		}
@@ -1888,9 +1901,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			// Publish only once on disk: prefetched blocks skip memory, and
 			// a checked head block must outlive the check's handle.
 			f.diskPut(idx, buf)
-			f.finish(idx, fls[i], buf, nil, mode)
+			f.finish(idx, fls[i], mode)
 		} else {
-			f.finish(idx, fls[i], buf, nil, mode)
+			f.finish(idx, fls[i], mode)
 			f.diskPut(idx, buf)
 		}
 		// A published block belongs to the cache and its readers now; do

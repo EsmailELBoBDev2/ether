@@ -97,14 +97,12 @@ func (s *Service) resolvePreferred(ctx context.Context, req core.ResolveRequest,
 		ctx, _ = core.WithAudioSearch(ctx, nil)
 	}
 	if strictPin {
-		// The owner has already selected this source. Keep an NZB whose
-		// sampling merely timed out, without relaxing confirmed failures or
-		// the health behaviour of explicit viewer choices and automatic picks.
-		// A preferred pin does not need this: normal ranking can play instead.
 		ctx, inconclusive = withUnverifiedPool(ctx)
+	} else if ctx.Value(manualHealthFallbackKey{}) != nil {
+		inconclusive, _ = ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
 	}
 	winner, nzb, err := s.validateCandidates(ctx, candidates[index:index+1], trace, race)
-	if strictPin && winner < 0 {
+	if inconclusive != nil && winner < 0 {
 		if res := s.lastResort(ctx, inconclusive, req.Title.Key, candidates[index:index+1], trace); res != nil {
 			note(PinHealthy, unverifiedReason, "used unverified")
 			out.resolution = res

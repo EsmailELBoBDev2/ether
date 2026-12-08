@@ -266,7 +266,7 @@ func TestCandidateCheckWaitPreservesFetchedNZBOnTimeout(t *testing.T) {
 	if string(got.nzb) != string(nzbBytes) || !got.healthChecked {
 		t.Fatalf("wait discarded fetched NZB/healthChecked: len(nzb)=%d healthChecked=%v", len(got.nzb), got.healthChecked)
 	}
-	if !inconclusiveCheck(got) {
+	if !inconclusiveCheck(context.Background(), got) {
 		t.Fatal("preserved timeout validation must satisfy inconclusiveCheck for unverified last-resort playback")
 	}
 

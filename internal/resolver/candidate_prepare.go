@@ -218,7 +218,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			if workCtx.Err() != nil {
 				break
 			}
-			if pastPlayDeadline(workCtx) && (inconclusiveCheck(v) || hasUnverified(workCtx)) {
+			if pastPlayDeadline(workCtx) && (inconclusiveCheck(workCtx, v) || hasUnverified(workCtx)) {
 				break
 			}
 			if fb.rel.OpensOnDemand() && !core.OnDemandAllowedAt(workCtx, fb.rel, i) {
@@ -255,7 +255,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			if workCtx.Value(speculativeHealthKey{}) == nil && (fv.err == nil || permanentFailure(fv.err) || (!fv.healthChecked && permanentGrabFailure(fv.err))) {
 				s.recordFailedValidation(workCtx, fbRel, fv)
 			}
-			if pastPlayDeadline(workCtx) && (inconclusiveCheck(fv) || hasUnverified(workCtx)) {
+			if pastPlayDeadline(workCtx) && (inconclusiveCheck(workCtx, fv) || hasUnverified(workCtx)) {
 				break
 			}
 		}

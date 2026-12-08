@@ -1477,6 +1477,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	showVC := s.viewerShowChoiceForResolve(req)
 
 	ctx, inconclusive := withUnverifiedPool(ctx)
+	if preferredOnly && !core.IsAutoVersionSelector(requestedPreference) && !core.AutomaticVersion(ctx) && !core.SpeculativeIndexerWork(ctx) {
+		ctx = context.WithValue(ctx, manualHealthFallbackKey{}, true)
+	}
 	defer func() {
 		if errors.Is(resolveErr, errHealthBudget) && ctx.Err() == nil {
 			resolveErr = inconclusive.continuation(resolveErr, &trace)

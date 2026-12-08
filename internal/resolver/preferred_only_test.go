@@ -5,8 +5,10 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 )
 
 type wrongContentIndexer struct{ fakeIndexer }
@@ -53,5 +55,50 @@ func TestPreferredOnlyDoesNotValidateAutomaticFallback(t *testing.T) {
 	got, err = svc.Resolve(context.Background(), req)
 	if err != nil || got == nil || got.Release.ID == "sd720" {
 		t.Fatalf("normal fallback contract lost %+v %v", got, err)
+	}
+}
+
+type exactDebridIndexer struct{ fakeIndexer }
+
+func (*exactDebridIndexer) FetchNZB(_ context.Context, rel core.Release) ([]byte, error) {
+	return (&debrid.Payload{ReleaseID: rel.ID, InfoHash: rel.InfoHash, Path: rel.Name + ".mkv", Size: rel.Size}).Encode(), nil
+}
+
+func TestPreferredOnlyDebridHealth(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		check windowHealth
+		play  bool
+	}{
+		{"timeout", func(ctx context.Context, _ string) (bool, error) {
+			<-ctx.Done()
+			return false, ctx.Err()
+		}, true},
+		{"canceled probe", func(context.Context, string) (bool, error) {
+			return false, context.Canceled
+		}, true},
+		{"confirmed unhealthy", func(context.Context, string) (bool, error) {
+			return false, nil
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release := torrent(continuationReleases(1)[0])
+				idx := &exactDebridIndexer{fakeIndexer: fakeIndexer{releases: []core.Release{release}}}
+				s := New(idx, tc.check, nil, testCfg(), Options{})
+				defer s.Close()
+				ctx := core.WithExplicitPlay(t.Context())
+				req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), Prefer: release.ID, PreferredOnly: true}
+				res, err := s.Resolve(ctx, req)
+				if tc.play {
+					if err != nil || res == nil || !debrid.IsPayload(res.NZB) {
+						t.Fatalf("expected the acquired payload to play, got %+v, %v", res, err)
+					}
+					assertUnverifiedPlay(t, s, res, release.ID)
+				} else if !errors.Is(err, core.ErrNotAvailable) || res != nil {
+					t.Fatalf("expected ErrNotAvailable, got %+v, %v", res, err)
+				}
+			})
+		})
 	}
 }

@@ -1212,8 +1212,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		slotErr       error
 		rescuePrimary []candidate
 	)
-	unverified := func() *core.Resolution {
-		all := concat(slotPrimary, rescuePrimary, sameHeight, stepDown)
+	unverified := func(all []candidate) *core.Resolution {
 		res := s.lastResort(ctx, p.inconclusive, t.Key, all, p.trace)
 		if res == nil {
 			return nil
@@ -1236,7 +1235,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	if _, final := core.ValidationPass(ctx); final && !p.req.PreferredOnly {
 		defer func() {
 			if errors.Is(resolveErr, errHealthBudget) {
-				if res := unverified(); res != nil {
+				if res := unverified(concat(slotPrimary, rescuePrimary, sameHeight, stepDown)); res != nil {
 					resolved, resolveErr = res, nil
 				}
 			}
@@ -1307,6 +1306,11 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 					fulfill(slotPick.ID, true)
 					return s.acceptResolution(ctx, t.Key, slotPrimary, 0, nzb, p.trace), nil
 				}
+				if ctx.Value(manualHealthFallbackKey{}) != nil {
+					if res := unverified(slotPrimary[:1]); res != nil {
+						return res, nil
+					}
+				}
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
@@ -1335,6 +1339,11 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	}
 
 	if p.req.PreferredOnly {
+		if ctx.Value(manualHealthFallbackKey{}) != nil {
+			if res := unverified(slotPrimary); res != nil {
+				return res, nil
+			}
+		}
 		if slotErr != nil {
 			p.trace.Err = slotErr.Error()
 			return nil, slotErr
@@ -1448,10 +1457,10 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		}
 	}
 
-	if res := unverified(); res != nil {
+	all := concat(slotPrimary, rescuePrimary, sameHeight, stepDown)
+	if res := unverified(all); res != nil {
 		return res, nil
 	}
-	all := concat(slotPrimary, rescuePrimary, sameHeight, stepDown)
 	if optimisticErr != nil {
 		return nil, optimisticErr
 	}

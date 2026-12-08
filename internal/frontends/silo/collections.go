@@ -62,10 +62,13 @@ func (i *instance) collectionCapabilities(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func collectionUnavailable(w http.ResponseWriter, err error) {
+func (i *instance) collectionUnavailable(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, frontend.ErrNotFound) {
 		notFound(w)
 		return
+	}
+	if i.host.Log != nil {
+		i.host.Log.WarnContext(r.Context(), "silo collection data unavailable", "path", r.URL.Path, "err", err)
 	}
 	problem(w, 503, "https://siloserver.org/docs/api/v2/problems/dependency_unavailable", "Dependency unavailable", "Collection data is unavailable.")
 }
@@ -82,7 +85,7 @@ func (i *instance) collectionReader(w http.ResponseWriter, r *http.Request) (*fr
 	}
 	reader, ok := i.host.Experience.(frontend.CollectionReads)
 	if !ok {
-		collectionUnavailable(w, frontend.ErrNotAvailable)
+		i.collectionUnavailable(w, r, frontend.ErrNotAvailable)
 		return nil, "", nil
 	}
 	return v, token, reader
@@ -167,7 +170,7 @@ func (i *instance) personalCollections(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		collectionUnavailable(w, err)
+		i.collectionUnavailable(w, r, err)
 		return
 	}
 	art := i.collectionArtwork(r, v, token, cols)
@@ -192,7 +195,7 @@ func (i *instance) personalCollection(w http.ResponseWriter, r *http.Request) {
 	}
 	col, err := reader.CollectionRead(r.Context(), v, k, true)
 	if err != nil {
-		collectionUnavailable(w, err)
+		i.collectionUnavailable(w, r, err)
 		return
 	}
 	// The editor representation has no signed artwork so the ETag is stable.
@@ -284,7 +287,7 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	view, err := i.collectionLibrary(r, v, id)
 	if err != nil {
-		collectionUnavailable(w, err)
+		i.collectionUnavailable(w, r, err)
 		return
 	}
 	limit, cursor, ok := collectionListWindow(w, r, v)
@@ -293,7 +296,7 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 	}
 	curated, cards, _, more, err := i.libraryCollectionCards(r, v, token, id, view, limit, cursor)
 	if err != nil {
-		collectionUnavailable(w, err)
+		i.collectionUnavailable(w, r, err)
 		return
 	}
 	groups, ungrouped := collectionTabGroups(curated, cards)
@@ -310,7 +313,7 @@ func (i *instance) libraryUserCollections(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if _, err := i.collectionLibrary(r, v, r.PathValue("id")); err != nil {
-		collectionUnavailable(w, err)
+		i.collectionUnavailable(w, r, err)
 		return
 	}
 	// Ether's personal collections stay on the profile. The store has no
@@ -334,7 +337,7 @@ func (i *instance) serverCollections(w http.ResponseWriter, r *http.Request) {
 	}
 	views, err := i.host.Experience.Views(r.Context(), v)
 	if err != nil {
-		collectionUnavailable(w, err)
+		i.collectionUnavailable(w, r, err)
 		return
 	}
 	out := []map[string]any{}
@@ -344,7 +347,7 @@ func (i *instance) serverCollections(w http.ResponseWriter, r *http.Request) {
 		}
 		id, err := i.wireID(r.Context(), "library", view.ID)
 		if err != nil {
-			collectionUnavailable(w, err)
+			i.collectionUnavailable(w, r, err)
 			return
 		}
 		if library != "" && id != library {
@@ -352,7 +355,7 @@ func (i *instance) serverCollections(w http.ResponseWriter, r *http.Request) {
 		}
 		_, cards, total, more, err := i.libraryCollectionCards(r, v, token, id, view, limit, cursor)
 		if err != nil {
-			collectionUnavailable(w, err)
+			i.collectionUnavailable(w, r, err)
 			return
 		}
 		pageCursor := cursor
@@ -457,7 +460,7 @@ func (i *instance) collectionItems(w http.ResponseWriter, r *http.Request) {
 	if library != "" {
 		view, err := i.collectionLibrary(r, v, library)
 		if err != nil {
-			collectionUnavailable(w, err)
+			i.collectionUnavailable(w, r, err)
 			return
 		}
 		if view.PluginID != "" || (view.Type != frontend.TypeMovie && view.Type != frontend.TypeShow) {
@@ -491,7 +494,7 @@ func (i *instance) collectionItems(w http.ResponseWriter, r *http.Request) {
 		size := min(100, remaining)
 		page, err := reader.CollectionReadItems(r.Context(), v, key, personal, cursor.After, cursor.Offset, size)
 		if err != nil {
-			collectionUnavailable(w, err)
+			i.collectionUnavailable(w, r, err)
 			return
 		}
 		if cursor.Offset > 0 && cursor.Revision != page.Revision {
@@ -505,12 +508,12 @@ func (i *instance) collectionItems(w http.ResponseWriter, r *http.Request) {
 				ScheduledVisibility(context.Context, *frontend.Viewer, string, []frontend.Title) (map[frontend.RatingKey]bool, error)
 			})
 			if !ok {
-				collectionUnavailable(w, frontend.ErrNotAvailable)
+				i.collectionUnavailable(w, r, frontend.ErrNotAvailable)
 				return
 			}
 			visible, err := visibility.ScheduledVisibility(r.Context(), v, viewID, window)
 			if err != nil {
-				collectionUnavailable(w, err)
+				i.collectionUnavailable(w, r, err)
 				return
 			}
 			for _, title := range window {
@@ -545,7 +548,7 @@ func (i *instance) collectionItems(w http.ResponseWriter, r *http.Request) {
 		}
 		state, err := i.host.Experience.UserData(r.Context(), v, keys)
 		if err != nil {
-			collectionUnavailable(w, err)
+			i.collectionUnavailable(w, r, err)
 			return
 		}
 		editions, _ := i.pageEditions(r, v, keys)

@@ -501,7 +501,14 @@ func (s *Service) viewCollectionsPageFirst(ctx context.Context, v *core.User, ty
 
 func (s *Service) visitVisibleOwned(ctx context.Context, v *core.User, typ core.MediaType, stored *core.Library, q frontend.CollectionQuery, seen map[core.RatingKey]bool, ownedVisible *[]core.Collection) (bool, error) {
 	if q.IndexedOnly && q.ServerOnly {
-		return s.visitPublishedCollections(ctx, v, typ, stored, q, ownedVisible)
+		// The shared-card reader is optional. Keep the same cursor and use
+		// the bounded owned visitor if the fast path cannot answer.
+		start := len(*ownedVisible)
+		includeFranchises, err := s.visitPublishedCollections(ctx, v, typ, stored, q, ownedVisible)
+		if !errors.Is(err, core.ErrNotAvailable) {
+			return includeFranchises, err
+		}
+		*ownedVisible = (*ownedVisible)[:start]
 	}
 	counter, err := s.ownedMemberBatchCounter(ctx, v, stored, typ)
 	if err != nil {
@@ -558,7 +565,7 @@ func (s *Service) visitPublishedCollections(ctx context.Context, v *core.User, t
 		return false, core.ErrNotAvailable
 	}
 	var counter ownedCountBatch
-	if stored != nil && stored.ID != core.LibraryMovies && stored.ID != core.LibraryShows {
+	if stored != nil && filterHasLibraryScope(s.libraryBrowseFilter(ctx, v, *stored, core.Filter{})) {
 		var err error
 		counter, err = s.ownedMemberBatchCounter(ctx, v, stored, typ)
 		if err != nil {
@@ -616,7 +623,10 @@ func (s *Service) visibleOwnedBatch(ctx context.Context, v *core.User, typ core.
 	if counter != nil {
 		var err error
 		counts, err = counter(eligible)
-		if err != nil {
+		if q.ServerOnly && errors.Is(err, core.ErrNotAvailable) {
+			counter = nil
+			counts = nil
+		} else if err != nil {
 			return nil, err
 		}
 	}
@@ -626,6 +636,10 @@ func (s *Service) visibleOwnedBatch(ctx context.Context, v *core.User, typ core.
 	scoped := stored != nil && filterHasLibraryScope(s.libraryBrowseFilter(ctx, v, *stored, core.Filter{}))
 	for _, c := range eligible {
 		if scoped && counter != nil && ownedCountID(c) != 0 {
+			continue
+		}
+		if scoped && q.ServerOnly && s.d.LibraryMembers != nil {
+			needScopedItems = append(needScopedItems, c)
 			continue
 		}
 		if q.IndexedOnly && scoped {
@@ -679,12 +693,15 @@ func (s *Service) visibleOwnedBatch(ctx context.Context, v *core.User, typ core.
 	}
 	var allowedInLib map[core.RatingKey]bool
 	scopedToLib := false
-	if stored != nil && stored.ID != core.LibraryMovies && stored.ID != core.LibraryShows && len(allKeys) > 0 && s.d.LibraryMembers != nil {
+	if stored != nil && (scoped || !core.IsBuiltinLibrary(stored.ID)) && len(allKeys) > 0 && s.d.LibraryMembers != nil {
 		var ok bool
 		var err error
 		allowedInLib, _, ok, err = s.d.LibraryMembers(ctx, stored.ID, allKeys)
 		if err != nil {
 			return nil, err
+		}
+		if scoped && q.ServerOnly && !ok {
+			return nil, core.ErrNotAvailable
 		}
 		scopedToLib = ok
 	}
@@ -1145,10 +1162,15 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 		}
 		if existsOnly {
 			_, total, err := indexed.FranchiseFilteredPage(ctx, base, 0, 1, 0, 0, false)
-			return nil, total, true, err
+			if !errors.Is(err, core.ErrNotAvailable) {
+				return nil, total, true, err
+			}
+		} else {
+			items, total, err := indexed.FranchiseFilteredPage(ctx, base, offset, limit, startCount, startID, !noTotal)
+			if !errors.Is(err, core.ErrNotAvailable) {
+				return items, total, true, err
+			}
 		}
-		items, total, err := indexed.FranchiseFilteredPage(ctx, base, offset, limit, startCount, startID, !noTotal)
-		return items, total, true, err
 	}
 
 	// Fast path 3: keyset cursor walk over catalog_franchises with one

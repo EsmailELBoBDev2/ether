@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -214,6 +215,43 @@ func (h *consoleAPI) profiles(w http.ResponseWriter, r *http.Request) {
 		"special": []string{ProfileNone, ProfileDownload}})
 }
 
+// browserRelease is rel as the owner's browser may see it. NZB links carry
+// the indexer's API key, magnet links can carry tracker passkeys, and an
+// addon's stream URL and headers can carry the addon's (or its debrid
+// account's) credentials; the console never needs any of them (pins and
+// health checks look releases up by ID in the server's own results), so
+// all are dropped. GUIDs may themselves be download links.
+func browserRelease(rel core.Release) core.Release {
+	rel.NZBURL, rel.MagnetURL, rel.GUID = "", "", ""
+	rel.StreamURL, rel.StreamHeaders = "", nil
+	if origin, err := url.Parse(rel.StreamOrigin); err == nil && origin.Host != "" {
+		rel.StreamOrigin = (&url.URL{Scheme: origin.Scheme, Host: origin.Host}).String()
+	} else {
+		rel.StreamOrigin = ""
+	}
+	rel.AddonSubtitles = nil
+	if rel.Protocol == core.ProtocolUnstated {
+		rel.Protocol = ""
+	}
+	return rel
+}
+
+// browserPin is p with its release made safe for the browser.
+func browserPin(p Pin) Pin {
+	p.Release = browserRelease(p.Release)
+	return p
+}
+
+// redactSearchResults sanitizes the response rows owned by the handler.
+func redactSearchResults(releases []ConsoleRelease, pin *Pin) {
+	for i := range releases {
+		releases[i].Release = browserRelease(releases[i].Release)
+	}
+	if pin != nil {
+		*pin = browserPin(*pin)
+	}
+}
+
 func (h *consoleAPI) search(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	key, ok := parseKey(w, q.Get("key"), true)
@@ -232,6 +270,7 @@ func (h *consoleAPI) search(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	redactSearchResults(res.Releases, res.Pin)
 	consoleJSON(w, http.StatusOK, res)
 }
 
@@ -346,6 +385,10 @@ func (h *consoleAPI) season(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	for i := range res.Episodes {
+		ep := &res.Episodes[i]
+		redactSearchResults(ep.Releases, ep.Pin)
+	}
 	consoleJSON(w, http.StatusOK, res)
 }
 
@@ -452,6 +495,9 @@ func (h *consoleAPI) forget(w http.ResponseWriter, r *http.Request) {
 
 func (h *consoleAPI) listPins(w http.ResponseWriter, r *http.Request) {
 	pins, _ := h.s.pinViews(r.Context())
+	for i := range pins {
+		pins[i].Pin = browserPin(pins[i].Pin)
+	}
 	consoleJSON(w, http.StatusOK, map[string]any{"pins": pins})
 }
 

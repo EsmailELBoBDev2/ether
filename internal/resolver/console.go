@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -285,33 +284,6 @@ type SearchOptions struct {
 	Fresh bool
 }
 
-// browserRelease is rel as the owner's browser may see it. NZB links carry
-// the indexer's API key, magnet links can carry tracker passkeys, and an
-// addon's stream URL and headers can carry the addon's (or its debrid
-// account's) credentials; the console never needs any of them (pins and
-// health checks look releases up by ID in the server's own results), so
-// all are dropped. GUIDs may themselves be download links.
-func browserRelease(rel core.Release) core.Release {
-	rel.NZBURL, rel.MagnetURL, rel.GUID = "", "", ""
-	rel.StreamURL, rel.StreamHeaders = "", nil
-	if origin, err := url.Parse(rel.StreamOrigin); err == nil && origin.Host != "" {
-		rel.StreamOrigin = (&url.URL{Scheme: origin.Scheme, Host: origin.Host}).String()
-	} else {
-		rel.StreamOrigin = ""
-	}
-	rel.AddonSubtitles = nil
-	if rel.Protocol == core.ProtocolUnstated {
-		rel.Protocol = ""
-	}
-	return rel
-}
-
-// browserPin is p with its release made safe for the browser.
-func browserPin(p Pin) Pin {
-	p.Release = browserRelease(p.Release)
-	return p
-}
-
 // ConsoleRelease is one search result as Resolve would judge it.
 type ConsoleRelease struct {
 	Preferences        *releasepolicy.Result `json:"preferences,omitempty"`
@@ -391,8 +363,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	s.rememberReleases(t, results)
 	pinID := ""
 	if p, ok := s.PinFor(t.Key); ok {
-		bp := browserPin(p)
-		out.Pin = &bp
+		out.Pin = &p
 	}
 	pin, note := s.pinForResolve(req)
 	out.PinNote = note
@@ -425,7 +396,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	// rankCandidates writes one trace row per result, in result order.
 	for i, ct := range trace.Candidates {
 		rel := results[i]
-		cr := ConsoleRelease{Preferences: ct.Preferences, Release: browserRelease(rel), Score: ct.Score, CustomFormats: ct.CustomFormats,
+		cr := ConsoleRelease{Preferences: ct.Preferences, Release: rel, Score: ct.Score, CustomFormats: ct.CustomFormats,
 			Compatibility: ct.CompatibilityReason, Rejected: ct.Rejected, Reason: ct.Reason,
 			MinimumFormatScore: ct.MinimumFormatScore, Rank: rank[rel.ID], Winner: rel.ID == out.Winner && !ct.Rejected, Pinned: ct.Pinned, Route: ct.Route}
 		// Rejected releases are scored too, so the owner can compare.
@@ -759,8 +730,7 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 			epOut.Aired = ep.Released.Format("2006-01-02")
 		}
 		if p, ok := s.PinFor(ep.Key); ok {
-			bp := browserPin(p)
-			epOut.Pin = &bp
+			epOut.Pin = &p
 		}
 		pinID := ""
 		if pin, _ := s.pinForResolve(req); pin != nil {
@@ -790,7 +760,7 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 			}
 			cr := ConsoleRelease{
 				Preferences:        ct.Preferences,
-				Release:            browserRelease(rel),
+				Release:            rel,
 				Score:              ct.Score,
 				CustomFormats:      ct.CustomFormats,
 				Compatibility:      ct.CompatibilityReason,

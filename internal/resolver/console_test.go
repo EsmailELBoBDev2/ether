@@ -3,10 +3,11 @@ package resolver
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -705,15 +706,17 @@ func TestConsoleSearchRedactsPinnedCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Pin == nil || result.Pin.Release.ID != release.ID {
-		t.Fatal("search did not return the pin")
+	if result.Pin == nil || result.Pin.Release.GUID != release.GUID {
+		t.Fatal("internal search did not preserve the pinned GUID")
 	}
-	wire, err := json.Marshal(result)
-	if err != nil {
-		t.Fatal(err)
+	handler := s.ConsoleHandler(ConsoleDeps{Catalog: fakeCatalog{titles: map[core.RatingKey]*core.Title{title.Key: title}}})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/search?key="+title.Key.String(), nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"pin":`) {
+		t.Fatalf("search status=%d, response=%s", response.Code, response.Body.String())
 	}
 	for _, key := range []string{"private-indexer-key", "private-tracker-key", "private-stream-key", "private-bearer-token", "private-origin-key"} {
-		if strings.Contains(string(wire), key) {
+		if strings.Contains(response.Body.String(), key) {
 			t.Errorf("search JSON contains %s", key)
 		}
 	}

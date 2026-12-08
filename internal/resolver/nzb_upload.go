@@ -153,7 +153,7 @@ func (s *Service) AddNZB(ctx context.Context, t *core.Title, filename, customNam
 	return AddedNZB{
 		VaultKey:  string(storedKey),
 		Duplicate: duplicate,
-		Release:   browserRelease(rel),
+		Release:   rel,
 	}, nil
 }
 
@@ -318,5 +318,6 @@ func (h *consoleAPI) addNZB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.invalidate(key)
+	added.Release = browserRelease(added.Release)
 	consoleJSON(w, http.StatusOK, added)
 }

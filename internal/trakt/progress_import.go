@@ -223,10 +223,11 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 	if !manual && prior.observed != 0 && !observed.Before(lastAudit.Add(progressAuditInterval)) {
 		audit = section.playback || prior.auditPending
 		if !audit {
-			// The existing partial index makes this a single seek. This also
-			// picks up legacy rows whose provider IDs need a complete read.
+			// Rows stored before match data existed need one complete read to
+			// recover their provider IDs. After that the retry queue handles
+			// them, so history that can never match does not force hourly reads.
 			err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM trakt_progress_item
-				WHERE user_id=? AND section=? AND rating_key=0)`, imp.userID, path).Scan(&audit)
+				WHERE user_id=? AND section=? AND rating_key=0 AND match_data='')`, imp.userID, path).Scan(&audit)
 			if err != nil {
 				return 0, err
 			}

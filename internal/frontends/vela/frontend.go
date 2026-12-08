@@ -801,6 +801,14 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		i.mux.ServeHTTP(w, r)
 		return
 	}
+	// Recording mutations can be replayed from storage without dispatching
+	// to their handlers. Check current access before touching those receipts.
+	switch r.Pattern {
+	case "POST /vela/v0/live/recordings", "DELETE /vela/v0/live/recordings/{id}", "DELETE /vela/v0/live/recording-rules/{id}":
+		if _, _, ok := i.liveRecordingViewer(w, r); !ok {
+			return
+		}
+	}
 	// A bounded read, followed by per-key serialization, makes refresh rotation
 	// and playback admission safe to retry. No worker or allocation exists at idle.
 	optionalMultiviewIdem := (r.Method == http.MethodPost && r.URL.Path == "/vela/v0/multiview") ||

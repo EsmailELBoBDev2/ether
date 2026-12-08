@@ -154,7 +154,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	out := make([]model.Media, 0, len(versions))
 	usedLabels := make(map[string]bool, len(versions))
 	caps := s.clientCapsForKey(pr, t.Key)
-	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Platform, "tvOS")
+	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
 	stored := selection{}
 	if streams {
 		stored = s.selections.get(pr.User.ID, int64(t.Key))

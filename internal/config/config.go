@@ -270,6 +270,11 @@ type Plex struct {
 	// the version Ether's responses were verified against. Plex apps enable
 	// features by server version, so tracking can reach endpoints Ether lacks.
 	TrackLatestVersion bool `json:"trackLatestVersion,omitempty"`
+	// HomeOneBlock answers a designed Home in the first pinned library for
+	// Plex apps that load Home one pinned library at a time, so the page's
+	// order holds across libraries and a combined row stays one row. Off
+	// keeps each library's rows in its own block.
+	HomeOneBlock bool `json:"homeOneBlock,omitempty"`
 	// Token is the owner's plex.tv token from sign-in; the server token.
 	Token                  string `json:"token"`
 	ClientIdentifier       string `json:"clientIdentifier"` // X-Plex-Client-Identifier Ether uses towards plex.tv

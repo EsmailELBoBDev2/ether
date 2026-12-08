@@ -124,17 +124,18 @@ func Shift(cues []Cue, offset time.Duration, rate float64) ([]Cue, error) {
 	for _, c := range cues {
 		c.Start = time.Duration(math.Round(float64(c.Start)*rate)) + offset
 		c.End = time.Duration(math.Round(float64(c.End)*rate)) + offset
-		if c.End <= 0 {
-			continue
-		}
-		if c.Start < 0 {
-			c.Start = 0
-		}
-		if c.End > c.Start {
+		if start, keep := clipCueStart(c.Start, c.End); keep {
+			c.Start = start
 			out = append(out, c)
 		}
 	}
 	return out, nil
+}
+
+// clipCueStart clips a cue to the playable timeline and rejects empty cues.
+func clipCueStart(start, end time.Duration) (time.Duration, bool) {
+	start = max(start, 0)
+	return start, end > start
 }
 
 // SyncHandler serves GET / of cached sidecars and POST /{id} as a

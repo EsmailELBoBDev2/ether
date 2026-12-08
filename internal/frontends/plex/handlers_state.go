@@ -96,8 +96,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var queueItem int64
 	if !offline {
-		key = s.queues.TimelineQueue(pr.User.ID, pr.ClientID, key, q.Get("playQueueItemID"), q.Has("playQueueItemID"))
+		key, queueItem = s.queues.TimelineQueue(pr.User.ID, pr.ClientID, key, q.Get("playQueueItemID"), q.Has("playQueueItemID"))
 	}
 	// Pre-rolls and trailers are synthetic extras, not catalog titles.
 	// Acknowledge their timelines without writing feature watch progress.
@@ -275,7 +276,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		// report is the evidence of where this viewer actually got to.
 		offset = min(offset, s.lastKnownOffset(ctx, user.ID, tid, key))
 	}
-	ctx, watchResult, watchErr := s.timelineWatch(ctx, pr, key, offset, duration, state, r)
+	ctx, watchResult, watchErr := s.timelineWatch(ctx, pr, key, offset, duration, state, queueItem, r)
 	if watchErr != nil {
 		s.writeErr(w, r, watchErr)
 		return

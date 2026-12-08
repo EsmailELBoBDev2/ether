@@ -630,8 +630,7 @@ func (s *Servers) finishHeld(ctx context.Context, serverID, lease int64, interva
 }
 
 func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
-	s.heldMu.Lock()
-	defer s.heldMu.Unlock()
+	rev := s.heldRev.Add(1)
 	rows, err := s.db.QueryContext(ctx, `SELECT h.rating_key,h.show_key,h.season,h.episode
 		FROM plexwatch_pms_held h
 		JOIN plexwatch_pms p ON p.id=h.server_id
@@ -702,7 +701,11 @@ func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
 		}
 		shows[showKey] = hs
 	}
-	rev := s.heldRev.Add(1)
+	s.heldMu.Lock()
+	defer s.heldMu.Unlock()
+	if current := s.held.Load(); current != nil && current.Rev >= rev {
+		return nil
+	}
 	if len(movies) == 0 && len(episodes) == 0 && len(shows) == 0 {
 		s.held.Store(&HeldSnapshot{Rev: rev})
 		return nil

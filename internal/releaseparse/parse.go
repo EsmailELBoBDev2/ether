@@ -26,7 +26,7 @@ var (
 	reSeasonWord           = regexp.MustCompile(`(?i)\b(?:Seasons?|Saison|Stagione|Temporada)\s*(\d{1,4})(?:\s*(?:-|to)\s*(?:Seasons?|S)?\s*(\d{1,4}))?\b`)
 	reOrdinalSeasonWord    = regexp.MustCompile(`(?i)\b([1-9]\d?)(?:st|nd|rd|th)\s+Season(?:\s*(?:-|to)\s*([1-9]\d?)(?:st|nd|rd|th)\s+Season)?\b`)
 	rePrecedingOrdinal     = regexp.MustCompile(`(?i)\b([1-9]\d?)(?:st|nd|rd|th)\s+Season[\s-]*$`)
-	reXEpisode             = regexp.MustCompile(`(?i)\b(\d{1,2})x(\d{1,3})(?:\s*-\s*(?:\d{1,2}x)?(\d{1,3}))?(?:\s+(?:из|of)\s+(\d{1,3}))?\b`)
+	reXEpisode             = regexp.MustCompile(`(?i)\b(\d{1,2})x(\d{1,3})(?:\s*-\s*(?:(\d{1,2})x)?(\d{1,3}))?(?:\s+(?:из|of)\s+(\d{1,3}))?\b`)
 	reBareEpisode          = regexp.MustCompile(`(?i)\b(?:Episodes?\s*(\d{1,4})|Ep\s*(\d{1,4})|E(\d{2,4}))(?:\s*(?:-|~|to)\s*(?:Episodes?\s*|Ep\s*|E)?(\d{1,4}))?\b`)
 	reKoreanSeason         = regexp.MustCompile(`(?:^|\s)시즌\s*(\d{1,2})(?:$|\s|-)`)
 	reKoreanEpisode        = regexp.MustCompile(`(?:^|\s)(\d{1,4})\s*[회화](?:$|\s|-)`)
@@ -996,14 +996,20 @@ func parseXEpisode(spaced string) (season int, episodes []int, fullPack bool, at
 	if s < 1 || s > 50 || first < 1 {
 		return 0, nil, false, -1, false
 	}
-	last := first
 	if m[3] != "" {
-		if n, err := strconv.Atoi(m[3]); err == nil && n >= first && n-first <= 200 {
+		endSeason, _ := strconv.Atoi(m[3])
+		if endSeason != s {
+			return s, []int{first}, false, loc[0], true
+		}
+	}
+	last := first
+	if m[4] != "" {
+		if n, err := strconv.Atoi(m[4]); err == nil && n >= first && n-first <= 200 {
 			last = n
 		}
 	}
-	if m[4] != "" {
-		if total, err := strconv.Atoi(m[4]); err == nil && last > total {
+	if m[5] != "" {
+		if total, err := strconv.Atoi(m[5]); err == nil && last > total {
 			return 0, nil, false, -1, false
 		}
 	}
@@ -1013,7 +1019,7 @@ func parseXEpisode(spaced string) (season int, episodes []int, fullPack bool, at
 	}
 	// Multi-file tracker packs ("[02x01-12 из 16]", "1x01-12") need file
 	// selection; plain two-part single files ("1x01-02") stay non-packs.
-	isPack := last > first && (m[4] != "" || last-first >= 2)
+	isPack := last > first && (m[5] != "" || last-first >= 2)
 	return s, eps, isPack, loc[0], true
 }
 

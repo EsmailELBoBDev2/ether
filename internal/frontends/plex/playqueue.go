@@ -545,6 +545,7 @@ func (s *Server) handlePlayQueueMutate(op string) http.HandlerFunc {
 				p.BaseOffset = 0
 				p.TailCount = 0
 				p.Original, p.Shuffled = nil, false
+				p.ReanchorAdded()
 				p.Version++
 			case "remove":
 				idx := frontend.QueueItemIndex(p.Items, itemID)
@@ -554,6 +555,9 @@ func (s *Server) handlePlayQueueMutate(op string) http.HandlerFunc {
 				}
 				removedSelected = idx == p.Selected
 				p.Items = append(p.Items[:idx], p.Items[idx+1:]...)
+				if original := frontend.QueueItemIndex(p.Original, itemID); original >= 0 {
+					p.Original = append(p.Original[:original], p.Original[original+1:]...)
+				}
 				if idx < p.Selected {
 					p.Selected--
 				}
@@ -647,7 +651,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 			if n == 0 {
 				lo, hi = center, center
 			} else {
-				lo, hi = max(0, center-n), min(len(pq.Items), center+n+1)
+				lo, hi = center-min(center, n), center+1+min(len(pq.Items)-center-1, n)
 			}
 		}
 		before, _ := queueFlag(q, "includeBefore")

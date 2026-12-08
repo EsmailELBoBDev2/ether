@@ -1,6 +1,7 @@
 package tmdb
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -206,10 +208,25 @@ func (c *Client) getJSON(ctx context.Context, path string, q url.Values, out any
 		return c.getFreshJSON(ctx, path, q, out)
 	}
 
-	body, err := c.get(ctx, path, q)
+	// Flights return bytes, so validation uses a fresh value rather than
+	// mutating the caller's output before the result is known.
+	var validate func([]byte) error
+	if typ := reflect.TypeOf(out); typ != nil {
+		validate = func(body []byte) error {
+			if typ.Kind() == reflect.Pointer {
+				return decodeJSON(path, body, reflect.New(typ.Elem()).Interface())
+			}
+			return decodeJSON(path, body, out)
+		}
+	}
+	body, err := c.get(ctx, path, q, validate)
 	if err != nil {
 		return err
 	}
+	return decodeJSON(path, body, out)
+}
+
+func decodeJSON(path string, body []byte, out any) error {
 	if out == nil {
 		return nil
 	}
@@ -219,33 +236,41 @@ func (c *Client) getJSON(ctx context.Context, path string, q url.Values, out any
 	return nil
 }
 
-func (c *Client) get(ctx context.Context, path string, q url.Values) ([]byte, error) {
+func (c *Client) get(ctx context.Context, path string, q url.Values, validate func([]byte) error) ([]byte, error) {
 	cfg := c.settings()
 	if cfg.key == "" {
 		return nil, ErrNoKey
 	}
 	full, sanitized := c.buildURLs(path, q, cfg)
 	cacheKey := strconv.FormatUint(cfg.generation, 10) + ":" + sanitized
-	// Cache hit (fresh).
-	c.mu.Lock()
-	if e, ok := c.cache.get(cacheKey); ok && time.Now().Before(e.expires) {
-		body := append([]byte(nil), e.body...)
+	valid := func(body []byte) bool { return validate == nil || validate(body) == nil }
+	readCache := func() (cacheEntry, bool, uint64) {
+		c.mu.Lock()
+		entry, found := c.cache.get(cacheKey)
+		epoch := c.cacheEpoch
 		c.mu.Unlock()
-		c.logCache(ctx, "tmdb: cache hit", path, false)
-		return body, nil
+		if !found || valid(entry.body) {
+			return entry, found, epoch
+		}
+		c.mu.Lock()
+		if current, ok := c.cache.get(cacheKey); ok && bytes.Equal(entry.body, current.body) {
+			c.cache.lru.Remove(cacheKey)
+		}
+		c.mu.Unlock()
+		return cacheEntry{}, false, epoch
 	}
-	c.mu.Unlock()
+	if entry, ok, _ := readCache(); ok && time.Now().Before(entry.expires) {
+		c.logCache(ctx, "tmdb: cache hit", path, false)
+		return entry.body, nil
+	}
 	digest := cacheDigest(sanitized)
 	// The request runs on the leading caller's context; if that caller gives
 	// up, a waiter retries with its own.
 	body, err := c.flights.Do(ctx, cacheKey, func(ctx context.Context) ([]byte, error) {
 		now := time.Now()
-		c.mu.Lock()
-		e, cached := c.cache.get(cacheKey)
-		epoch := c.cacheEpoch
+		e, cached, epoch := readCache()
 		if cached && now.Before(e.expires) {
 			// Filled by a request that finished as this one started.
-			c.mu.Unlock()
 			c.logCache(ctx, "tmdb: cache hit", path, false)
 			return e.body, nil
 		}
@@ -257,11 +282,12 @@ func (c *Client) get(ctx context.Context, path string, q url.Values) ([]byte, er
 		if cached {
 			etag, staleBody = e.etag, e.body
 		}
-		c.mu.Unlock()
 
 		if !cached && c.disk != nil {
 			if de, ok := c.disk.get(digest); ok {
-				if now.Before(de.expires) {
+				if !valid(de.body) {
+					c.disk.remove(digest, de.body)
+				} else if now.Before(de.expires) {
 					c.mu.Lock()
 					if c.generation == cfg.generation && c.cacheEpoch == epoch {
 						c.cache.put(cacheKey, de, now)
@@ -269,8 +295,7 @@ func (c *Client) get(ctx context.Context, path string, q url.Values) ([]byte, er
 					c.mu.Unlock()
 					c.logCache(ctx, "tmdb: disk cache hit", path, false)
 					return de.body, nil
-				}
-				if de.etag != "" && now.Sub(de.expires) <= staleRetention {
+				} else if de.etag != "" && now.Sub(de.expires) <= staleRetention {
 					etag, staleBody = de.etag, de.body
 				}
 			}
@@ -284,6 +309,11 @@ func (c *Client) get(ctx context.Context, path string, q url.Values) ([]byte, er
 		now = time.Now()
 		if notModified {
 			body = staleBody
+		}
+		if validate != nil {
+			if err := validate(body); err != nil {
+				return nil, err
+			}
 		}
 		entry := cacheEntry{
 			body:    append([]byte(nil), body...),
@@ -535,8 +565,8 @@ func (c *Client) getFreshJSON(ctx context.Context, path string, q url.Values, ou
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("tmdb: decode %s: %w", path, err)
+	if err := decodeJSON(path, body, out); err != nil {
+		return err
 	}
 	now := time.Now()
 	entry := cacheEntry{

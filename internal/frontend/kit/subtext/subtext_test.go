@@ -145,3 +145,10 @@ func TestRenderVTTBoundedCountsEscapingAndFraming(t *testing.T) {
 		t.Fatalf("over limit: got %q, ok %v", got, ok)
 	}
 }
+
+func TestWebVTTIgnoresTimedComments(t *testing.T) {
+	cues, err := ParseCues("WEBVTT\n\nNOTE comment\n00:00.000 --> 00:01.000\nHidden\n\ncue-id\n00:01.000 --> 00:02.000\nVisible\n")
+	if err != nil || len(cues) != 1 || cues[0].Text != "Visible" {
+		t.Fatalf("unexpected cues: %+v, %v", cues, err)
+	}
+}

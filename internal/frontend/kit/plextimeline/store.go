@@ -158,11 +158,12 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 	if s.Store.plays == nil {
 		s.Store.plays = make(map[playID]timelinePlay)
 	}
-	play := s.Store.plays[id]
-	previous := play.position
+	prior, hadPrior := s.Store.plays[id]
+	play := prior
 	if play.key != key || play.queue != queue {
 		play = timelinePlay{key: key, queue: queue}
 	}
+	previous := play.position
 	now := s.Now()
 	play.at = now
 	mode := ""
@@ -225,6 +226,20 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 	if mode != "" {
 		err = s.apply(ctx, user, key, offset, duration, mode, status)
 		out.Changed = err == nil
+		if err != nil && mode == "complete" {
+			// Keep the last below-threshold position so the next heartbeat
+			// crosses again and retries the completion.
+			s.Store.mu.Lock()
+			if p, ok := s.Store.plays[id]; ok && p.at.Equal(now) {
+				if hadPrior {
+					s.Store.plays[id] = prior
+				} else {
+					delete(s.Store.plays, id)
+				}
+			}
+			s.Store.mu.Unlock()
+			return frontend.TimelinePersistenceResult{PlaybackState: "ignore", ViewOffset: cur.ViewOffset, ViewCount: cur.ViewCount}, err
+		}
 	}
 	return out, err
 }

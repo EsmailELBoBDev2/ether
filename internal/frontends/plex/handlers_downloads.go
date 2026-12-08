@@ -388,11 +388,9 @@ func (s *Server) handleDownloadQueueAdd(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		for _, t := range titles {
-			s.downloadMu.Lock()
 			it := s.downloads.Add(q, pr.User, t, caps, burn, func() (bool, string) {
 				return s.admitDownload(context.WithoutCancel(ctx), pr.User, t.Key, s.estimateDownloadBytes(ctx, &t, caps))
 			})
-			s.downloadMu.Unlock()
 			added = append(added, addedQueueItemModel{ID: it.ID, Key: keyPath(t.Key)})
 		}
 	}
@@ -557,9 +555,11 @@ func (s *Server) handleDownloadQueueItemDelete(w http.ResponseWriter, r *http.Re
 		return
 	}
 	defer s.scheduleDownloads()
+	q.Admission.Lock()
+	defer q.Admission.Unlock()
 	s.downloadMu.Lock()
-	defer s.downloadMu.Unlock()
 	removed := s.downloads.Remove(q, ids)
+	s.downloadMu.Unlock()
 	for _, it := range removed {
 		s.cancelDownloadItem(it)
 	}
@@ -578,39 +578,24 @@ func (s *Server) handleDownloadQueueItemRestart(w http.ResponseWriter, r *http.R
 	}
 	ids := parseItemIDs(r)
 	defer s.scheduleDownloads()
+	q.Admission.Lock()
+	defer q.Admission.Unlock()
 	s.downloadMu.Lock()
-	defer s.downloadMu.Unlock()
-	s.downloads.Restart(q, ids, s.sessionRuntime().Downloads().ReleaseDownload)
-	// A restart must not be a way around the daily cap: an item that was
-	// refused for it is refused again unless today's tally has room.
-	if pr := FromContext(r.Context()); pr != nil && pr.User != nil {
-		var restarted []*downloadItem
-		s.downloads.Lock()
-		for _, it := range q.Items {
-			for _, id := range ids {
-				if it.ID == id {
-					restarted = append(restarted, it)
-					break
-				}
-			}
+	items, paths := s.downloads.BeginRestart(q, ids)
+	s.downloadMu.Unlock()
+	for _, path := range paths {
+		s.sessionRuntime().Downloads().ReleaseDownload(path)
+	}
+	// A restart must reserve quota again before a worker can pick it up.
+	ctx := context.WithoutCancel(r.Context())
+	for _, it := range items {
+		s.releaseDownloadLimit(ctx, it)
+		var est int64
+		if t, err := s.catalog().Get(ctx, it.Key); err == nil && t != nil {
+			est = s.estimateDownloadBytes(ctx, t, it.Caps)
 		}
-		s.downloads.Unlock()
-		for _, it := range restarted {
-			// Release any uncompleted reservation from the previous attempt
-			// before re-checking against current usage and policy.
-			s.releaseDownloadLimit(r.Context(), it)
-			var est int64
-			if t, err := s.catalog().Get(r.Context(), it.Key); err == nil && t != nil {
-				est = s.estimateDownloadBytes(r.Context(), t, it.Caps)
-			}
-			reserved, msg := s.admitDownload(context.WithoutCancel(r.Context()), it.User, it.Key, est)
-			s.downloads.Lock()
-			it.LimitReserved = reserved
-			s.downloads.Unlock()
-			if msg != "" {
-				s.downloads.Fail(context.WithoutCancel(r.Context()), it, msg)
-			}
-		}
+		reserved, msg := s.admitDownload(ctx, it.User, it.Key, est)
+		s.downloads.FinishRestart(it, reserved, msg)
 	}
 	w.WriteHeader(http.StatusOK)
 }

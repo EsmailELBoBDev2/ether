@@ -48,6 +48,7 @@ func TestNormalizeCorpus(t *testing.T) {
 		"eng": "en", "EN-us": "en", "en-GB": "en", "pt_BR": "pt-br",
 		"pob": "pt-br", "por": "pt", "por-PT": "pt-pt", "pt-PT": "pt-pt",
 		"zh-TW": "zh-tw", "chi": "zh", "zho-tw": "zh-tw", "fre": "fr",
+		"som":        "so",
 		"zh-Hant-TW": "zh-tw", "zh-Hans": "zh-cn", "zh-Hant": "zh-tw",
 		"zh-Hans-CN": "zh-cn", "zh-Hant-CN": "zh-cn", "zh-Hans-HK": "zh-hk",
 		"pt-Latn-BR": "pt-br", "es-419": "es", "spa": "es", "und": "",

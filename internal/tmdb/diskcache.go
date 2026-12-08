@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/atomicfile"
@@ -25,6 +26,7 @@ const (
 )
 
 type diskCache struct {
+	writeMu  sync.Mutex
 	dir      string
 	slots    int
 	maxEntry int
@@ -90,6 +92,14 @@ func (d *diskCache) get(digest [sha256.Size]byte) (cacheEntry, bool) {
 	}, true
 }
 
+func (d *diskCache) remove(digest [sha256.Size]byte, body []byte) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	if entry, ok := d.get(digest); ok && bytes.Equal(entry.body, body) {
+		_ = os.Remove(d.path(digest))
+	}
+}
+
 func (d *diskCache) put(digest [sha256.Size]byte, e cacheEntry) {
 	if d == nil || len(e.body) == 0 {
 		return
@@ -119,6 +129,8 @@ func (d *diskCache) put(digest [sha256.Size]byte, e cacheEntry) {
 	if buf.Len() > d.maxEntry {
 		return
 	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
 	p := d.path(digest)
 	if os.MkdirAll(filepath.Dir(p), 0o700) == nil {
 		_ = atomicfile.Write(p, buf.Bytes(), 0o600)

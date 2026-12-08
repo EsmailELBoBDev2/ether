@@ -640,6 +640,23 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 	if dec.Container == "" {
 		dec.Container = "mpegts"
 	}
+	unlockOwner, unlockEncoder := func() {}, func() {}
+	if !dash && p.protocol != frontend.ProtocolHTTP {
+		var locked bool
+		unlockOwner, locked = s.lockPlaybackRequest(w, r)
+		if !locked {
+			return
+		}
+		defer unlockOwner()
+		var err error
+		unlockEncoder, err = s.lockEncoder(ctx, p.sessionID)
+		if err != nil {
+			s.writeStartErr(w, r, pr, err)
+			return
+		}
+		defer unlockEncoder()
+	}
+	entry, _ := s.transcodes.get(p.sessionID)
 	if existing, ok := s.transcoder().Session(p.sessionID); ok && existing != nil {
 		if sess.started && sess.offset == p.offset {
 			if dash {
@@ -653,7 +670,10 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 					return
 				}
 			} else {
-				s.writeMasterPlaylist(w, r, p.sessionID, existing, sess.info, dec)
+				body := s.masterPlaylist(r, entry, existing, sess.info, dec)
+				unlockEncoder()
+				unlockOwner()
+				writeMasterPlaylist(w, r, body)
 				return
 			}
 		}
@@ -688,7 +708,7 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 		s.extraPlay.put(sess)
 	}
 	s.prerollStarted(ctx, pr, e)
-	if entry, ok := s.transcodes.get(p.sessionID); ok {
+	if entry != nil {
 		s.bindTranscodeStarted(entry, dec, p.offset)
 	}
 	if dash {
@@ -711,7 +731,10 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 		stream.ServeHTTP(w, r)
 		return
 	}
-	s.writeMasterPlaylist(w, r, p.sessionID, hs, sess.info, dec)
+	body := s.masterPlaylist(r, entry, hs, sess.info, dec)
+	unlockEncoder()
+	unlockOwner()
+	writeMasterPlaylist(w, r, body)
 }
 
 // handleExtraPart serves complete cached extras with byte-range support,

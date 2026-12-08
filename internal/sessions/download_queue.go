@@ -29,11 +29,12 @@ type DownloadQueueStore struct {
 	NextRun   int64
 	Wake      chan struct{}
 	// Workers retain their slot through cancellation until remux cleanup is done.
-	workers map[*DownloadItem]struct{}
+	workers    map[*DownloadItem]struct{}
+	restarting map[*DownloadItem]struct{}
 }
 
 func NewDownloadQueueStore() *DownloadQueueStore {
-	return &DownloadQueueStore{Wake: make(chan struct{}, 1), Queues: map[int64]*DownloadQueue{}, ByClient: map[string]int64{}, workers: make(map[*DownloadItem]struct{})}
+	return &DownloadQueueStore{Wake: make(chan struct{}, 1), Queues: map[int64]*DownloadQueue{}, ByClient: map[string]int64{}, workers: make(map[*DownloadItem]struct{}), restarting: make(map[*DownloadItem]struct{})}
 }
 
 func (st *DownloadQueueStore) QueueFor(UserID int64, ClientID string, create bool) *DownloadQueue {
@@ -65,14 +66,16 @@ func (st *DownloadQueueStore) QueueByID(ID, UserID int64, ClientID string) *Down
 }
 
 // Add checks for duplicates and admits a new item before publishing it to
-// the queue. admit runs under the store lock and must not call back into it.
+// the queue. The queue admission lock keeps duplicates from reserving quota twice.
 func (st *DownloadQueueStore) Add(q *DownloadQueue, u *core.User, t core.Title, caps core.ClientCaps, burn bool, admit func() (reserved bool, refusal string)) *DownloadItem {
+	q.Admission.Lock()
+	defer q.Admission.Unlock()
 	st.Mu.Lock()
-	defer st.Mu.Unlock()
 	for _, it := range q.Items {
 		if it.Key == t.Key && it.Caps.MaxHeight == caps.MaxHeight &&
 			it.Caps.MaxBitrateKbps == caps.MaxBitrateKbps && it.Burn == burn &&
 			it.Status != downloadError && it.Status != downloadExpired {
+			st.Mu.Unlock()
 			return it
 		}
 	}
@@ -82,11 +85,14 @@ func (st *DownloadQueueStore) Add(q *DownloadQueue, u *core.User, t core.Title, 
 		Caps: caps, User: u, Status: downloadDeciding, Bandwidth: caps.MaxBitrateKbps,
 		Burn: burn,
 	}
+	st.Mu.Unlock()
 	it.LimitReserved, it.Error = admit()
 	if it.Error != "" {
 		it.Status = downloadError
 	}
+	st.Mu.Lock()
 	q.Items = append(q.Items, it)
+	st.Mu.Unlock()
 	return it
 }
 
@@ -107,7 +113,8 @@ func (st *DownloadQueueStore) StartReady(ctx context.Context, perUser int, allow
 	for _, q := range st.Queues {
 		for _, it := range q.Items {
 			_, running := st.workers[it]
-			if running || it.Started || !allowed(it.User) || (it.Status != downloadDeciding && it.Status != downloadWaiting) {
+			_, restarting := st.restarting[it]
+			if running || restarting || it.Started || !allowed(it.User) || (it.Status != downloadDeciding && it.Status != downloadWaiting) {
 				continue
 			}
 			if active[it.User.ID] >= perUser {
@@ -205,7 +212,9 @@ func (st *DownloadQueueStore) Remove(q *DownloadQueue, ids []int64) []*DownloadI
 	return removed
 }
 
-func (st *DownloadQueueStore) Restart(q *DownloadQueue, ids []int64, release func(string)) {
+// BeginRestart cancels current runs and keeps the items out of scheduling until
+// the caller finishes checking quota. The caller holds q.Admission.
+func (st *DownloadQueueStore) BeginRestart(q *DownloadQueue, ids []int64) (items []*DownloadItem, paths []string) {
 	st.Mu.Lock()
 	defer st.Mu.Unlock()
 	for _, id := range ids {
@@ -213,17 +222,33 @@ func (st *DownloadQueueStore) Restart(q *DownloadQueue, ids []int64, release fun
 		if it == nil {
 			continue
 		}
+		if _, pending := st.restarting[it]; pending {
+			continue
+		}
+		st.restarting[it] = struct{}{}
+		items = append(items, it)
 		if it.Cancel != nil {
 			it.Cancel()
 			it.Cancel = nil
 		}
 		if it.Path != "" {
-			release(it.Path)
+			paths = append(paths, it.Path)
 		}
 		it.Path, it.Size, it.ReadyAt = "", 0, time.Time{}
 		it.Error, it.Progress, it.Started = "", 0, false
 		it.Status = downloadDeciding
 	}
+	return items, paths
+}
+
+func (st *DownloadQueueStore) FinishRestart(it *DownloadItem, reserved bool, refusal string) {
+	st.Mu.Lock()
+	defer st.Mu.Unlock()
+	it.LimitReserved, it.Error = reserved, refusal
+	if refusal != "" {
+		it.Status = downloadError
+	}
+	delete(st.restarting, it)
 }
 
 func (st *DownloadQueueStore) CancelItem(it *DownloadItem) string {

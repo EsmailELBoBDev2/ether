@@ -471,7 +471,9 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 	if sourcesFailed == 0 || (len(out) > 0 && sourcesFailed < sourcesTried) {
 		saveNow = s.now()
 		ttl := s.ttl
-		if len(out) == 0 && s.emptyTTL > 0 && s.emptyTTL < ttl {
+		if sourcesFailed > 0 {
+			ttl = min(ttl, 5*time.Minute)
+		} else if len(out) == 0 && s.emptyTTL > 0 && s.emptyTTL < ttl {
 			ttl = s.emptyTTL
 		}
 		saveUntil = saveNow.Add(ttl)

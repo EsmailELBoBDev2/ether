@@ -142,6 +142,7 @@ func ParseCues(text string) ([]Cue, error) {
 	// A separator line holding only spaces/tabs still ends a cue; without
 	// this the next cue's number and timing would be read as body text.
 	text = blankLineRe.ReplaceAllString(text, "")
+	text = strings.TrimPrefix(text, "\ufeff")
 	isVTT := strings.HasPrefix(strings.TrimSpace(text), "WEBVTT")
 	blocks := strings.Split(text, "\n\n")
 	var cues []Cue
@@ -149,15 +150,25 @@ func ParseCues(text string) ([]Cue, error) {
 		lines := strings.Split(strings.Trim(blk, "\n"), "\n")
 		timeIdx := -1
 		var start, end time.Duration
-		for i, ln := range lines {
-			if isVTT {
-				if m := vttTimeRe.FindStringSubmatch(ln); m != nil {
+		if isVTT {
+			head, _, _ := strings.Cut(strings.ReplaceAll(lines[0], "\t", " "), " ")
+			switch head {
+			case "WEBVTT", "NOTE", "STYLE", "REGION":
+				continue
+			}
+			if m := vttTimeRe.FindStringSubmatch(lines[0]); m != nil {
+				start, end, timeIdx = ts(m[1], m[2], m[3], m[4]), ts(m[5], m[6], m[7], m[8]), 0
+			} else if len(lines) > 1 && !strings.Contains(lines[0], "-->") {
+				if m := vttTimeRe.FindStringSubmatch(lines[1]); m != nil {
+					start, end, timeIdx = ts(m[1], m[2], m[3], m[4]), ts(m[5], m[6], m[7], m[8]), 1
+				}
+			}
+		} else {
+			for i, ln := range lines {
+				if m := srtTimeRe.FindStringSubmatch(ln); m != nil {
 					start, end, timeIdx = ts(m[1], m[2], m[3], m[4]), ts(m[5], m[6], m[7], m[8]), i
 					break
 				}
-			} else if m := srtTimeRe.FindStringSubmatch(ln); m != nil {
-				start, end, timeIdx = ts(m[1], m[2], m[3], m[4]), ts(m[5], m[6], m[7], m[8]), i
-				break
 			}
 		}
 		if timeIdx < 0 || timeIdx+1 >= len(lines) {

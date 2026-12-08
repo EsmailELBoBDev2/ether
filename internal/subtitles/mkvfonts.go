@@ -341,16 +341,14 @@ func ShiftASS(raw []byte, offset time.Duration) []byte {
 				s := assTime(parts[startIdx])
 				e := assTime(parts[endIdx])
 				if s >= 0 && e > s {
-					s += offset
 					e += offset
-					if e > 0 {
-						if s < 0 {
-							s = 0
-						}
-						parts[startIdx] = assTS(s)
-						parts[endIdx] = assTS(e)
-						line = "Dialogue: " + strings.Join(parts, ",")
+					start, keep := clipCueStart(s+offset, e)
+					if !keep {
+						continue
 					}
+					parts[startIdx] = assTS(start)
+					parts[endIdx] = assTS(e)
+					line = "Dialogue: " + strings.Join(parts, ",")
 				}
 			}
 		}

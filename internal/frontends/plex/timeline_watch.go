@@ -11,7 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
-func (s *Server) timelineWatch(ctx context.Context, pr *Request, key frontend.RatingKey, offset, duration time.Duration, status string, r *http.Request) (context.Context, *frontend.TimelinePersistenceResult, error) {
+func (s *Server) timelineWatch(ctx context.Context, pr *Request, key frontend.RatingKey, offset, duration time.Duration, status string, queueItem int64, r *http.Request) (context.Context, *frontend.TimelinePersistenceResult, error) {
 	if suppressTimelineWatch(ctx) {
 		return frontend.WithTimelineStored(ctx), nil, nil
 	}
@@ -32,7 +32,7 @@ func (s *Server) timelineWatch(ctx context.Context, pr *Request, key frontend.Ra
 	if d := s.discovery(); d != nil && d.Personal != nil {
 		restoreContinue = d.Personal.RestoreContinue
 	}
-	return frontend.StoreTimeline(ctx, writer, s.now, restoreContinue, pr.User.ID, key, offset, duration, status, r.URL.Query().Get("playQueueItemID"), offline)
+	return frontend.StoreTimeline(ctx, writer, s.now, restoreContinue, pr.User.ID, key, offset, duration, status, strconv.FormatInt(queueItem, 10), offline)
 }
 func timelineWatchAttrs(mc *model.MediaContainer, result *frontend.TimelinePersistenceResult) {
 	if result == nil {

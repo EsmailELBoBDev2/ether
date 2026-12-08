@@ -2542,9 +2542,10 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 			dec = liveSessionDecision(existing, dec)
 			s.rebindSessionTranscode(entry)
 			s.notePlexEncoder(p.sessionID, frontend.StreamHLS, dec, p.offset)
+			body := s.masterPlaylist(r, entry, existing, ps.Info, dec)
 			unlockEncoder()
 			unlockOwner()
-			s.writeMasterPlaylist(w, r, p.sessionID, existing, ps.Info, dec)
+			writeMasterPlaylist(w, r, body)
 			return
 		}
 		if err := s.retirePlexHLSForRestart(ctx, p.sessionID, existing); err != nil {
@@ -2599,9 +2600,10 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	dec = liveSessionDecision(hs, dec)
 	s.bindTranscodeStarted(entry, dec, p.offset)
 	s.notePlexEncoder(p.sessionID, frontend.StreamHLS, dec, p.offset)
+	body := s.masterPlaylist(r, entry, hs, ps.Info, dec)
 	unlockEncoder()
 	unlockOwner()
-	s.writeMasterPlaylist(w, r, p.sessionID, hs, ps.Info, dec)
+	writeMasterPlaylist(w, r, body)
 }
 
 func isRokuClient(platform, product string) bool {
@@ -2655,15 +2657,19 @@ func singleRungHLSClient(r *http.Request, entry *transcodeEntry, dec frontend.De
 	return false
 }
 
-func (s *Server) writeMasterPlaylist(w http.ResponseWriter, r *http.Request, sessionID string, hs frontend.HLSSession, info frontend.MediaInfo, dec frontend.Decision) {
-	if err := s.saveDistributedBinding(r.Context(), sessionID); err != nil {
-		http.Error(w, "playback unavailable", 503)
-		return
+func (s *Server) masterPlaylist(r *http.Request, entry *transcodeEntry, hs frontend.HLSSession, info frontend.MediaInfo, dec frontend.Decision) string {
+	if entry == nil {
+		return ""
+	}
+	sessionID := entry.id
+	current, ok := s.transcodes.table.Get(sessionID)
+	if !ok || current.StreamToken != entry.streamToken || current.PlayID != entry.playID ||
+		s.saveDistributedBinding(r.Context(), entry) != nil {
+		return ""
 	}
 	if t, ok := hs.(frontend.HLSPlaylistToucher); ok {
 		t.TouchPlaylist()
 	}
-	entry, _ := s.transcodes.get(sessionID)
 	subtitleTags, subtitleGroup := s.textRenditionTags(r, sessionID, hs, entry, info, dec)
 	// The master lists only rungs the client can switch between. The media
 	// routes still serve every session rung and start its encoder on demand.
@@ -2701,16 +2707,7 @@ func (s *Server) writeMasterPlaylist(w http.ResponseWriter, r *http.Request, ses
 				uri := s.mediaURL("session/"+sessionID+"/"+rg.ID+"/index.m3u8", sessionID, entry.streamToken)
 				b.WriteString(line + subtitleGroup + "\n" + uri + "\n")
 			}
-			body := b.String()
-			h := w.Header()
-			h.Set("Content-Type", "application/vnd.apple.mpegurl")
-			h.Set("Cache-Control", "no-cache")
-			h.Set("Content-Length", strconv.Itoa(len(body)))
-			w.WriteHeader(http.StatusOK)
-			if r.Method != http.MethodHead {
-				_, _ = io.WriteString(w, body)
-			}
-			return
+			return b.String()
 		}
 	}
 	bw := info.BitrateKbps
@@ -2746,7 +2743,14 @@ func (s *Server) writeMasterPlaylist(w http.ResponseWriter, r *http.Request, ses
 	// subtitle track (listed, never drawn). The reason is in
 	// transcode.HLSVariantAttributes.
 	line += frontend.HLSVariantAttributes(info, dec)
-	body := "#EXTM3U\n" + subtitleTags + line + subtitleGroup + "\n" + s.mediaURL("session/"+sessionID+"/base/index.m3u8", sessionID, entry.streamToken) + "\n"
+	return "#EXTM3U\n" + subtitleTags + line + subtitleGroup + "\n" + s.mediaURL("session/"+sessionID+"/base/index.m3u8", sessionID, entry.streamToken) + "\n"
+}
+
+func writeMasterPlaylist(w http.ResponseWriter, r *http.Request, body string) {
+	if body == "" {
+		writeHTTPError(w, http.StatusServiceUnavailable)
+		return
+	}
 	h := w.Header()
 	h.Set("Content-Type", "application/vnd.apple.mpegurl")
 	h.Set("Cache-Control", "no-cache")

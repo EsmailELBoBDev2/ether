@@ -3,12 +3,14 @@ package plex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	timeline "github.com/braedonsaunders/ether/internal/frontend/kit/plextimeline"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -58,7 +60,7 @@ func TestPlexTimelinePlayLatches(t *testing.T) {
 		struct {
 			name  string
 			steps []beat
-		}{"crossing reads session previous item", []beat{{a, 3000, "playing", "ignore", 0, 0}, {b, 920000, "playing", "complete", 0, 1}, {a, 930000, "stopped", "ignore", 0, 0}}},
+		}{"crossing uses only the current item", []beat{{a, 3000, "playing", "ignore", 0, 0}, {b, 920000, "playing", "ignore", 0, 0}, {b, 4000, "playing", "ignore", 0, 0}, {b, 930000, "playing", "complete", 0, 1}}},
 	)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,6 +110,41 @@ func TestPlexTimelineResumesAtTheConfiguredFloor(t *testing.T) {
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK || body.MediaContainer.PlaybackState != "progress" || body.MediaContainer.ViewOffset != 20000 {
 		t.Fatalf("timeline at the configured floor: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+type failingCompletionState struct {
+	*state.State
+}
+
+func (s *failingCompletionState) ApplyWatchMutation(ctx context.Context, user int64, key core.RatingKey, m frontend.WatchMutation) error {
+	if m.Kind == "complete" && m.Offset == 920*time.Second {
+		return errors.New("completion write failed")
+	}
+	return s.State.ApplyWatchMutation(ctx, user, key, m)
+}
+
+func TestPlexTimelineRetriesCompletionWrite(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	watch := &failingCompletionState{state.New(store.OpenTest(t), state.Options{})}
+	f.srv.setState(watch)
+	path := "/:/timeline?ratingKey=" + fightClub.Key.String() + "&state=playing&duration=1000000&time="
+	for _, step := range []struct {
+		position string
+		status   int
+	}{
+		{"3000", http.StatusOK},
+		{"920000", http.StatusInternalServerError},
+		{"960000", http.StatusOK},
+	} {
+		if rec := f.get(t, path+step.position); rec.Code != step.status {
+			t.Fatalf("position %s: status %d, want %d", step.position, rec.Code, step.status)
+		}
+	}
+	got, err := watch.Get(context.Background(), ownerUser.ID, fightClub.Key)
+	if err != nil || got.ViewCount != 1 {
+		t.Fatalf("completion retry: %+v, %v", got, err)
 	}
 }
 
@@ -175,12 +212,18 @@ func TestPlexTimelineQueueResolutionAndPlaylistTrack(t *testing.T) {
 	beat(fightClub.Key, 920000, fmt.Sprintf("&playQueueItemID=%d", q.Items[1].ID))
 	a, _ := watch.Get(context.Background(), ownerUser.ID, fightClub.Key)
 	b, _ := watch.Get(context.Background(), ownerUser.ID, alien.Key)
-	if a.ViewCount != 0 || b.ViewCount != 1 {
+	if a.ViewCount != 0 || b.ViewCount != 0 {
 		t.Fatalf("queue resolution: A=%+v B=%+v", a, b)
 	}
 	selected, _ := f.srv.queues.Get(q.ID, ownerUser.ID)
 	if selected.Selected != 1 || selected.Version != q.Version {
 		t.Fatalf("selection/version: %+v", selected)
+	}
+	beat(alien.Key, 3000, "")
+	beat(alien.Key, 920000, fmt.Sprintf("&playQueueItemID=%d", q.Items[1].ID))
+	b, _ = watch.Get(context.Background(), ownerUser.ID, alien.Key)
+	if b.ViewCount != 1 {
+		t.Fatalf("same queue item reported with and without selector: %+v", b)
 	}
 	beat(fightClub.Key, 70000, "")
 	selected, _ = f.srv.queues.Get(q.ID, ownerUser.ID)

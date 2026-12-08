@@ -36,7 +36,8 @@ func TestDownloadQueueRestartIgnoresCancelledRun(t *testing.T) {
 	st.FinishRun(it)
 
 	restarted := start()
-	st.Restart(q, []int64{it.ID}, func(string) {})
+	st.BeginRestart(q, []int64{it.ID})
+	st.FinishRestart(it, true, "")
 	assertBusy()
 	if restarted.Context.Err() == nil {
 		t.Fatal("restart did not cancel the worker")

@@ -546,10 +546,12 @@ func DecodeQueue(id, userID, rev, updated int64, data string) (*PlayQueue, error
 	if err := json.Unmarshal([]byte(data), &sq); err != nil {
 		return nil, err
 	}
-	return &PlayQueue{ID: id, UserID: userID, ClientID: sq.ClientID, Items: fromStored(sq.Items),
+	q := &PlayQueue{ID: id, UserID: userID, ClientID: sq.ClientID, Items: fromStored(sq.Items),
 		Original: fromStored(sq.Original), Selected: sq.Selected, BaseOffset: sq.BaseOffset, TailCount: sq.TailCount, Shuffled: sq.Shuffled, SourceURI: sq.SourceURI,
 		PlaylistID: sq.PlaylistID, PlaylistTitle: sq.PlaylistTitle, Version: sq.Version, LastAdded: sq.LastAdded, LiveSession: sq.LiveSession,
-		UpdatedAt: time.UnixMilli(updated), Rev: rev}, nil
+		UpdatedAt: time.UnixMilli(updated), Rev: rev}
+	q.repairAddedAnchor()
+	return q, nil
 }
 
 func ShuffleQueue(p *PlayQueue) {
@@ -656,10 +658,12 @@ type DownloadItem struct {
 }
 
 type DownloadQueue struct {
-	ID       int64
-	UserID   int64
-	ClientID string
-	Items    []*DownloadItem
+	// Admission serializes queue edits while quota is checked outside the store lock.
+	Admission sync.Mutex
+	ID        int64
+	UserID    int64
+	ClientID  string
+	Items     []*DownloadItem
 }
 
 type DownloadStart struct {
@@ -805,13 +809,20 @@ func (q *PlayQueue) Snapshot() PlayQueue {
 	return cp
 }
 
-// writePlayQueue renders a queue window around the selected item.
+// ReanchorAdded refreshes the explicit append anchor after reordering.
 func (q *PlayQueue) ReanchorAdded() {
 	if q.LastAdded == 0 {
 		return
 	}
 	for i := max(0, q.Selected+1); i < len(q.Items) && q.Items[i].Added; i++ {
 		q.LastAdded = q.Items[i].ID
+	}
+	q.repairAddedAnchor()
+}
+
+func (q *PlayQueue) repairAddedAnchor() {
+	if q.LastAdded != 0 && QueueItemIndex(q.Items, q.LastAdded) < 0 {
+		q.LastAdded = 0
 	}
 }
 
@@ -1062,7 +1073,7 @@ type PlayQueues interface {
 	Persistent() bool
 	Len() int
 	FollowingPlayable(userID int64, key core.RatingKey, playable func(core.RatingKey) bool) core.RatingKey
-	TimelineQueue(user int64, client string, key core.RatingKey, raw string, present bool) core.RatingKey
+	TimelineQueue(user int64, client string, key core.RatingKey, raw string, present bool) (core.RatingKey, int64)
 	ActiveQueueRole(userID int64, clientID string, key core.RatingKey, maxAge time.Duration) (role int, previous core.RatingKey, itemID int64)
 }
 
@@ -1082,7 +1093,8 @@ type DownloadQueueStore interface {
 	Expire(now time.Time, expiry time.Duration) []string
 	StopForRestart()
 	Remove(q *DownloadQueue, ids []int64) []*DownloadItem
-	Restart(q *DownloadQueue, ids []int64, release func(string))
+	BeginRestart(q *DownloadQueue, ids []int64) (items []*DownloadItem, paths []string)
+	FinishRestart(it *DownloadItem, reserved bool, refusal string)
 	CancelItem(it *DownloadItem) string
 	Fail(ctx context.Context, it *DownloadItem, message string)
 	Lock()

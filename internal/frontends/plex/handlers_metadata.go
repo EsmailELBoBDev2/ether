@@ -1606,35 +1606,50 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
 	mc := libraryContainer()
-	if s.collections() != nil {
-		pager, hasPager := s.collections().(frontend.CollectionPager)
-		remaining := defaultUnpagedLimit
-		if pr.HasPage {
-			remaining = pr.Size
-		}
+	limit := defaultUnpagedLimit
+	if pr.HasPage {
+		limit = pr.Size
+	}
+	var page []frontend.Collection
+	total := 0
+	appendVisible := func(batch []frontend.Collection) {
+		visible := s.scopedCollectionCounts(ctx, pr.User, batch)
+		start := min(max(pr.Start-total, 0), len(visible))
+		end := start + min(limit-len(page), len(visible)-start)
+		page = append(page, visible[start:end]...)
+		total += len(visible)
+	}
+	if source := s.collections(); source != nil {
+		pager, hasPager := source.(frontend.CollectionPager)
 		for _, sec := range s.userSections(pr.User) {
-			if sec.PluginID != "" || remaining <= 0 {
+			if sec.PluginID != "" {
 				continue
 			}
-			var cs []frontend.Collection
-			var err error
-			if hasPager {
-				cs, _, err = pager.ListPage(ctx, pr.User, sec.Type, 0, remaining)
-			} else {
-				cs, err = s.collections().List(ctx, pr.User, sec.Type)
+			if !hasPager {
+				cs, err := source.List(ctx, pr.User, sec.Type)
+				if err != nil {
+					s.writeErr(w, r, err)
+					return
+				}
+				appendVisible(cs)
+				continue
 			}
-			if err != nil {
-				s.writeErr(w, r, err)
-				return
+			for offset := 0; ; {
+				cs, sectionTotal, err := pager.ListPage(ctx, pr.User, sec.Type, offset, defaultUnpagedLimit)
+				if err != nil {
+					s.writeErr(w, r, err)
+					return
+				}
+				appendVisible(cs)
+				offset += len(cs)
+				if len(cs) == 0 || offset >= sectionTotal {
+					break
+				}
 			}
-			cs = s.scopedCollectionCounts(ctx, pr.User, cs)
-			if len(cs) > remaining {
-				cs = cs[:remaining]
-			}
-			mc.Metadata = append(mc.Metadata, s.collectionRows(ctx, cs, nil)...)
-			remaining -= len(cs)
 		}
 	}
+	mc.Metadata = s.collectionRows(ctx, page, nil)
+	mc.SetPage(pr.Start, total)
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)
 }

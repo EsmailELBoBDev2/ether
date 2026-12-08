@@ -754,6 +754,9 @@ func (cr *chunkRun) retryParseErr(now time.Time, window time.Duration) bool {
 // parse: maxChunkParseRetries polls at the regular interval, from the first
 // error to the last.
 func (s *Session) chunkParseRetryWindow() time.Duration {
+	if s.m == nil {
+		return 0
+	}
 	return time.Duration(maxChunkParseRetries-1) * s.m.opts.pollInterval
 }
 

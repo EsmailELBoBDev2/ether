@@ -656,11 +656,14 @@ func (s *resumeStore) livePoint(userID int64, key core.RatingKey) *ResumePoint {
 
 func (s *resumeStore) forgetFresh(user int64, key core.RatingKey) {
 	s.freshMu.Lock()
-	k := resumeKey{user, key}
+	s.forgetFreshLocked(resumeKey{user, key})
+	s.freshMu.Unlock()
+}
+
+func (s *resumeStore) forgetFreshLocked(k resumeKey) {
 	s.bumpLiveGenLocked(k)
 	delete(s.fresh, k)
 	delete(s.live, k)
-	s.freshMu.Unlock()
 }
 
 func (s *resumeStore) forgetFreshKey(key core.RatingKey) {
@@ -981,14 +984,22 @@ func (s *resumeStore) delete(ctx context.Context, userID int64, key core.RatingK
 		return err
 	}
 	s.gcNZB(ctx, hash)
-	s.forgetFresh(userID, key)
 	return nil
 }
 
 // deleteRows deletes a viewer's resume row for a title and, with caches, the
 // keyframe indexes and probes of every release of it.
 func (s *resumeStore) deleteRows(ctx context.Context, userID int64, key core.RatingKey, caches bool) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM playback_resume WHERE user_id=? AND rating_key=?`, userID, int64(key)); err != nil {
+	// A concurrent sweep can see the SQL row disappear as soon as the
+	// delete commits. Keep live readers and publishers out until the
+	// corresponding in-memory choice and generation are invalidated.
+	s.freshMu.Lock()
+	_, err := s.db.ExecContext(ctx, `DELETE FROM playback_resume WHERE user_id=? AND rating_key=?`, userID, int64(key))
+	if err == nil {
+		s.forgetFreshLocked(resumeKey{userID, key})
+	}
+	s.freshMu.Unlock()
+	if err != nil {
 		return err
 	}
 	if !caches {
@@ -997,7 +1008,7 @@ func (s *resumeStore) deleteRows(ctx context.Context, userID int64, key core.Rat
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM playback_index WHERE user_id=? AND rating_key=?`, userID, int64(key)); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM playback_probe WHERE user_id=? AND rating_key=?`, userID, int64(key))
+	_, err = s.db.ExecContext(ctx, `DELETE FROM playback_probe WHERE user_id=? AND rating_key=?`, userID, int64(key))
 	return err
 }
 
@@ -1045,7 +1056,6 @@ func (s *resumeStore) invalidateTitle(ctx context.Context, key core.RatingKey, s
 		if err := s.deleteRows(ctx, rec.userID, rec.key, !sessions[resumeKey{rec.userID, rec.key}]); err != nil {
 			return err
 		}
-		s.forgetFresh(rec.userID, rec.key)
 		if rec.nzbHash != "" {
 			hashes[rec.nzbHash] = true
 		}

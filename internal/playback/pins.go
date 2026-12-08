@@ -150,6 +150,11 @@ func (m *Manager) ReconcilePins(ctx context.Context) error {
 		return nil
 	}
 	m.waitResumeSaves()
+	m.pinReconcileMu.Lock()
+	defer m.pinReconcileMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.resume.payload.scheduleRecovery()
 	recs, err := m.resume.all(ctx)
 	if err != nil {

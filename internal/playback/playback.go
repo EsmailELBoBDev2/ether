@@ -355,11 +355,12 @@ type Manager struct {
 	namesake            map[core.RatingKey]bool            // cached namesake lookups (namesake.go)
 	probedRuntimes      map[core.RatingKey]time.Duration   // consensus probed runtimes overriding stale metadata (namesake.go)
 
-	pinMu        sync.Mutex
-	livePins     map[string]int
-	progressPins map[string]bool
-	pinsSwept    bool
-	pinKick      chan struct{}
+	pinReconcileMu sync.Mutex // serializes reconciliation through resume and payload cleanup
+	pinMu          sync.Mutex
+	livePins       map[string]int
+	progressPins   map[string]bool
+	pinsSwept      bool
+	pinKick        chan struct{}
 
 	// sharedMu guards one backend open per release payload. Distinct
 	// sessions keep their own ids and stop independently.

@@ -19,7 +19,7 @@ type matched struct {
 	RetryAt  int64
 }
 
-func (s *Service) scan(ctx context.Context, v Server, token string, previous map[string]matched) (map[string]matched, error) {
+func (s *Service) scan(ctx context.Context, v Server, access serverAccess, previous map[string]matched) (map[string]matched, error) {
 	items := make(map[string]remoteItem, len(previous))
 	kinds := []string{""}
 	if v.Protocol == "silo" {
@@ -28,7 +28,7 @@ func (s *Service) scan(ctx context.Context, v Server, token string, previous map
 	for _, kind := range kinds {
 		seen := map[string]bool{}
 		for offset, cursor := 0, ""; ; {
-			p, err := s.page(ctx, v.Protocol, v.URL, token, kind, offset, cursor, pageSize)
+			p, err := s.page(ctx, v.Protocol, v.URL, access, kind, offset, cursor, pageSize)
 			if err != nil {
 				return nil, err
 			}
@@ -60,7 +60,7 @@ func (s *Service) scan(ctx context.Context, v Server, token string, previous map
 			continue
 		}
 		old := previous[id]
-		m, err := s.matchItem(ctx, v, token, item, 0, old, now, nil)
+		m, err := s.matchItem(ctx, v, access, item, 0, old, now, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -86,7 +86,7 @@ func (s *Service) scan(ctx context.Context, v Server, token string, previous map
 			}
 			layouts[show] = layout
 		}
-		m, err := s.matchItem(ctx, v, token, item, show, old, now, layout)
+		m, err := s.matchItem(ctx, v, access, item, show, old, now, layout)
 		if err != nil {
 			return nil, err
 		}
@@ -95,7 +95,7 @@ func (s *Service) scan(ctx context.Context, v Server, token string, previous map
 	return next, nil
 }
 
-func (s *Service) matchItem(ctx context.Context, v Server, token string, item remoteItem, show core.RatingKey, old matched, now time.Time, layout map[[2]int]core.RatingKey) (matched, error) {
+func (s *Service) matchItem(ctx context.Context, v Server, access serverAccess, item remoteItem, show core.RatingKey, old matched, now time.Time, layout map[[2]int]core.RatingKey) (matched, error) {
 	if err := ctx.Err(); err != nil {
 		return matched{}, err
 	}
@@ -110,7 +110,7 @@ func (s *Service) matchItem(ctx context.Context, v Server, token string, item re
 		m.Detail, m.DetailAt = old.Detail, old.DetailAt
 		if old.Input != item || m.DetailAt <= now.Unix() {
 			var detail siloItem
-			err := s.read(ctx, v.Protocol, v.URL, token, "/api/v2/catalog/items/"+url.PathEscape(item.ID), nil, &detail)
+			err := s.read(ctx, v.Protocol, v.URL, access, "/api/v2/catalog/items/"+url.PathEscape(item.ID), nil, &detail)
 			if err != nil && !errors.Is(err, errMissingEndpoint) {
 				return matched{}, err
 			}

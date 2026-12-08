@@ -135,45 +135,60 @@ func TestMediaBrowserSync(t *testing.T) {
 }
 
 func TestSiloSync(t *testing.T) {
-	s := testService(t, func(r *http.Request) (int, string) {
-		if r.URL.Path == "/api/v2/auth/login" {
-			if r.Header.Get("X-Silo-Device-Id") == "" {
-				return 400, ""
+	for _, tc := range []struct {
+		name, username, token, profiles, profileID string
+	}{
+		{"primary", "owner", "password", `{"items":[{"id":"child"},{"id":"owner","is_primary":true}]}`, "owner"},
+		{"default", "", "temporary", `{"items":[{"id":"owner","is_primary":true},{"id":42,"is_default":true}]}`, "42"},
+		{"first", "", "temporary", `{"items":[{"id":"first"},{"id":"second"}]}`, "first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testService(t, func(r *http.Request) (int, string) {
+				if r.URL.Path == "/api/v2/auth/login" {
+					if r.Header.Get("X-Silo-Device-Id") == "" {
+						return 400, ""
+					}
+					return 200, `{"access_token":"temporary"}`
+				}
+				if r.Header.Get("Authorization") != "Bearer temporary" {
+					return 401, ""
+				}
+				if strings.HasPrefix(r.URL.Path, "/api/v2/catalog") && r.Header.Get("X-Profile-Id") != tc.profileID {
+					return 422, `{"detail":"The X-Profile-Id header is required."}`
+				}
+				switch r.URL.Path {
+				case "/api/v2/profiles":
+					return 200, tc.profiles
+				case "/api/v2/auth/logout":
+					return 204, ""
+				case "/api/v2/catalog/items/series":
+					return 200, `{"content_id":"series","tvdb_id":"20"}`
+				case "/api/v2/catalog":
+					switch r.URL.Query().Get("type") {
+					case "movie":
+						return 200, `{"items":[{"content_id":"movie","type":"movie","tmdb_id":10}]}`
+					case "series":
+						return 200, `{"items":[{"content_id":"series","type":"series","tmdb_id":null}]}`
+					case "episode":
+						return 200, `{"items":[{"content_id":"episode","type":"episode","series_id":"series","season_number":1,"episode_number":1}]}`
+					}
+				}
+				return 404, ""
+			})
+			ctx := t.Context()
+			v, err := s.Save(ctx, 0, Settings{Protocol: "silo", URL: "https://test.invalid", Username: tc.username, Token: tc.token})
+			if err != nil {
+				t.Fatal(err)
 			}
-			return 200, `{"access_token":"temporary"}`
-		}
-		if r.Header.Get("Authorization") != "Bearer temporary" {
-			return 401, ""
-		}
-		switch r.URL.Path {
-		case "/api/v2/auth/logout":
-			return 204, ""
-		case "/api/v2/catalog/items/series":
-			return 200, `{"content_id":"series","tvdb_id":"20"}`
-		case "/api/v2/catalog":
-			switch r.URL.Query().Get("type") {
-			case "movie":
-				return 200, `{"items":[{"content_id":"movie","type":"movie","tmdb_id":10}]}`
-			case "series":
-				return 200, `{"items":[{"content_id":"series","type":"series","tmdb_id":null}]}`
-			case "episode":
-				return 200, `{"items":[{"content_id":"episode","type":"episode","series_id":"series","season_number":1,"episode_number":1}]}`
+			if _, err = s.SetStepAside(ctx, v.ID, true); err != nil {
+				t.Fatal(err)
 			}
-		}
-		return 404, ""
-	})
-	ctx := t.Context()
-	v, err := s.Save(ctx, 0, Settings{Protocol: "silo", URL: "https://test.invalid", Username: "owner", Token: "password"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.SetStepAside(ctx, v.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.sync(ctx, v.ID); err != nil {
-		t.Fatal(err)
-	}
-	if held := s.Held("silo"); len(held.Movies) != 1 || len(held.Episodes) != 1 {
-		t.Fatalf("unexpected held snapshot: %+v", held)
+			if err = s.sync(ctx, v.ID); err != nil {
+				t.Fatal(err)
+			}
+			if held := s.Held("silo"); len(held.Movies) != 1 || len(held.Episodes) != 1 {
+				t.Fatalf("unexpected held snapshot: %+v", held)
+			}
+		})
 	}
 }

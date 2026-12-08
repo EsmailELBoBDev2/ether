@@ -142,3 +142,32 @@ it("manages each server type in its own list and saves Step Aside", async () => 
   const drawer = await screen.findByRole("dialog", { name: "Add server" });
   expect(within(drawer).getByLabelText("Username")).toBeVisible();
 });
+
+it("shows why Silo refused to save a server", async () => {
+  renderApp("/services/plexservers?type=silo", {}, (fake) => {
+    const original = fake.fetch;
+    fake.fetch = async (input, init) => {
+      if (String(input).endsWith("/media-servers") && init?.method === "POST") {
+        return Response.json(
+          { error: { code: "rejected", message: "Pick a different profile." } },
+          { status: 502 },
+        );
+      }
+      return original(input, init);
+    };
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Add server" }));
+  const drawer = await screen.findByRole("dialog", { name: "Add server" });
+  fireEvent.change(within(drawer).getByLabelText("Address"), {
+    target: { value: "https://silo.example" },
+  });
+  fireEvent.change(within(drawer).getByLabelText("Access token"), {
+    target: { value: "example-token" },
+  });
+  fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+  expect(
+    await within(drawer).findByText(
+      "The server answered but refused the request. Pick a different profile.",
+    ),
+  ).toBeVisible();
+});

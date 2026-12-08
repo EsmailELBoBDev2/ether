@@ -14,7 +14,7 @@ import { Field, SecretInput } from "../../components/fields";
 import { TitleSearch } from "../../components/pickers";
 import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
-import { apiFetch } from "../../lib/api";
+import { ApiError, apiFetch } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 
@@ -124,20 +124,27 @@ export function MediaServers({
       setDraft(null);
       toast.success(t("Server saved"));
     } catch (e) {
-      const code = (e as { code?: string }).code;
-      setError(
-        new Error(
-          code === "token"
-            ? t("The server refused this key.")
-            : code === "invalid"
-              ? t(
-                  "Check the address and key. You can only add an address once for each server type.",
-                )
-              : t(
-                  "Ether can't reach this server. Check that it's running and the address is right.",
-                ),
-        ),
+      let message = t(
+        "Ether can't reach this server. Check that it's running and the address is right.",
       );
+      if (e instanceof ApiError) {
+        switch (e.code) {
+          case "token":
+            message = t("The server refused this key.");
+            break;
+          case "invalid":
+            message = t(
+              "Check the address and key. You can only add an address once for each server type.",
+            );
+            break;
+          case "rejected":
+            message = e.message
+              ? t("The server answered but refused the request. {detail}", { detail: e.message })
+              : t("The server answered but refused the request.");
+            break;
+        }
+      }
+      setError(new Error(message));
     } finally {
       setBusy(false);
     }

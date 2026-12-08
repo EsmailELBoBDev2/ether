@@ -44,6 +44,7 @@ func mediaServerID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 }
 
 func writeMediaServer(w http.ResponseWriter, value any, err error) {
+	var rejection *mediaservers.Rejection
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, value)
@@ -53,6 +54,8 @@ func writeMediaServer(w http.ResponseWriter, value any, err error) {
 		writeError(w, http.StatusBadRequest, "invalid", "invalid server settings")
 	case errors.Is(err, mediaservers.ErrCredential):
 		writeError(w, http.StatusBadRequest, "token", "server refused the credential")
+	case errors.As(err, &rejection):
+		writeError(w, http.StatusBadGateway, "rejected", rejection.Detail)
 	default:
 		writeError(w, http.StatusBadGateway, "unreachable", "could not complete the media server request")
 	}

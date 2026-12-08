@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -70,39 +72,70 @@ type itemPage struct {
 	cursor string
 }
 
-func (s *Service) read(ctx context.Context, protocol core.Protocol, base, token, path string, params url.Values, dst any) error {
+func (s *Service) read(ctx context.Context, protocol core.Protocol, base string, access serverAccess, path string, params url.Values, dst any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 	if err != nil {
 		return ErrConnection
 	}
 	req.URL.RawQuery = params.Encode()
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", "application/json, application/problem+json")
 	if protocol == "silo" {
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Authorization", "Bearer "+access.token)
+		if access.profileID != "" {
+			req.Header.Set("X-Profile-Id", access.profileID)
+		}
 	} else {
-		req.Header.Set("X-Emby-Token", token)
+		req.Header.Set("X-Emby-Token", access.token)
 	}
 	res, err := s.client.Do(req)
 	if err != nil {
 		return ErrConnection
 	}
 	defer res.Body.Close()
-	switch res.StatusCode {
-	case http.StatusOK:
-		if err := json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(dst); err != nil {
-			return ErrConnection
-		}
-		return nil
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return ErrCredential
-	case http.StatusNotFound:
-		return errMissingEndpoint
-	default:
+	if err := checkResponse(res); err != nil {
+		return err
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(dst); err != nil {
 		return ErrConnection
 	}
+	return nil
 }
 
-func (s *Service) page(ctx context.Context, protocol core.Protocol, base, token, kind string, offset int, cursor string, limit int) (itemPage, error) {
+// Rejection describes an HTTP response from the remote media server.
+type Rejection struct {
+	Status int
+	Detail string
+}
+
+func (e *Rejection) Error() string {
+	return fmt.Sprintf("media server rejected the request (HTTP %d)", e.Status)
+}
+
+func (e *Rejection) Is(target error) bool {
+	return target == errMissingEndpoint && e.Status == http.StatusNotFound
+}
+
+func checkResponse(res *http.Response) error {
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return ErrCredential
+	}
+	mediaType, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if res.StatusCode == http.StatusOK && mediaType != "application/problem+json" {
+		return nil
+	}
+	rejection := &Rejection{Status: res.StatusCode}
+	if mediaType == "application/problem+json" {
+		var problem struct {
+			Detail string `json:"detail"`
+		}
+		if json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&problem) == nil {
+			rejection.Detail = strings.TrimSpace(problem.Detail)
+		}
+	}
+	return rejection
+}
+
+func (s *Service) page(ctx context.Context, protocol core.Protocol, base string, access serverAccess, kind string, offset int, cursor string, limit int) (itemPage, error) {
 	if protocol == "silo" {
 		var response struct {
 			Items []siloItem `json:"items"`
@@ -115,7 +148,7 @@ func (s *Service) page(ctx context.Context, protocol core.Protocol, base, token,
 		if cursor != "" {
 			q.Set("cursor", cursor)
 		}
-		if err := s.read(ctx, protocol, base, token, "/api/v2/catalog", q, &response); err != nil {
+		if err := s.read(ctx, protocol, base, access, "/api/v2/catalog", q, &response); err != nil {
 			return itemPage{}, err
 		}
 		if response.Items == nil || (response.Page.More && (response.Page.Next == "" || len(response.Items) == 0)) {
@@ -140,9 +173,9 @@ func (s *Service) page(ctx context.Context, protocol core.Protocol, base, token,
 		Items            []browserItem
 		TotalRecordCount *int
 	}
-	err := s.read(ctx, protocol, base, token, "/Items", q, &response)
+	err := s.read(ctx, protocol, base, access, "/Items", q, &response)
 	if errors.Is(err, errMissingEndpoint) && protocol == "emby" && !strings.HasSuffix(strings.ToLower(base), "/emby") {
-		err = s.read(ctx, protocol, base, token, "/emby/Items", q, &response)
+		err = s.read(ctx, protocol, base, access, "/emby/Items", q, &response)
 	}
 	if err != nil {
 		return itemPage{}, err
@@ -180,45 +213,100 @@ type credential struct {
 	Token    string
 }
 
-func (s *Service) withCredential(ctx context.Context, protocol core.Protocol, base, stored string, fn func(string) error) error {
+type serverAccess struct {
+	token     string
+	profileID string
+}
+
+func (s *Service) withCredential(ctx context.Context, protocol core.Protocol, base, stored string, fn func(serverAccess) error) error {
 	var c credential
 	if err := json.Unmarshal([]byte(stored), &c); err != nil {
 		return ErrCredential
 	}
-	if c.Username == "" {
-		return fn(c.Token)
+	access := serverAccess{token: c.Token}
+	if protocol != "silo" {
+		return fn(access)
 	}
-
-	payload, err := json.Marshal(map[string]string{"username": c.Username, "password": c.Token})
+	if c.Username != "" {
+		token, err := s.siloLogin(ctx, base, c)
+		if err != nil {
+			return err
+		}
+		access.token = token
+		defer s.siloLogout(ctx, base, token)
+	}
+	profileID, err := s.siloProfile(ctx, base, access)
 	if err != nil {
 		return err
 	}
+	access.profileID = profileID
+	return fn(access)
+}
+
+func (s *Service) siloProfile(ctx context.Context, base string, access serverAccess) (string, error) {
+	var profiles struct {
+		Items []struct {
+			ID      json.RawMessage `json:"id"`
+			Default bool            `json:"is_default"`
+			Primary bool            `json:"is_primary"`
+			Owner   bool            `json:"is_owner"`
+		} `json:"items"`
+	}
+	if err := s.read(ctx, "silo", base, access, "/api/v2/profiles", nil, &profiles); err != nil {
+		return "", err
+	}
+	var first, primary string
+	for _, profile := range profiles.Items {
+		id := siloNumericID(profile.ID)
+		if id == "" {
+			continue
+		}
+		if profile.Default {
+			return id, nil
+		}
+		if primary == "" && (profile.Primary || profile.Owner) {
+			primary = id
+		}
+		if first == "" {
+			first = id
+		}
+	}
+	if primary != "" {
+		return primary, nil
+	}
+	if first != "" {
+		return first, nil
+	}
+	return "", &Rejection{Status: http.StatusOK}
+}
+
+func (s *Service) siloLogin(ctx context.Context, base string, c credential) (string, error) {
+	payload, err := json.Marshal(map[string]string{"username": c.Username, "password": c.Token})
+	if err != nil {
+		return "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v2/auth/login", bytes.NewReader(payload))
 	if err != nil {
-		return ErrConnection
+		return "", ErrConnection
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Silo-Client", "Ether")
 	req.Header.Set("X-Silo-Device-Id", "ether-media-server-sync")
 	res, err := s.client.Do(req)
 	if err != nil {
-		return ErrConnection
+		return "", ErrConnection
 	}
 	defer res.Body.Close()
-	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-		return ErrCredential
-	}
-	if res.StatusCode != http.StatusOK {
-		return ErrConnection
+	if err := checkResponse(res); err != nil {
+		return "", err
 	}
 	var grant struct {
 		Token string `json:"access_token"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&grant); err != nil || grant.Token == "" {
-		return ErrCredential
+		return "", ErrCredential
 	}
-	defer s.siloLogout(ctx, base, grant.Token)
-	return fn(grant.Token)
+	return grant.Token, nil
 }
 
 func (s *Service) siloLogout(ctx context.Context, base, token string) {

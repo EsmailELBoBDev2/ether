@@ -196,8 +196,8 @@ func (s *Service) Save(ctx context.Context, id int64, in Settings) (Server, erro
 				return Server{}, err
 			}
 		}
-		if err := s.withCredential(ctx, in.Protocol, in.URL, string(raw), func(token string) error {
-			_, err := s.page(ctx, in.Protocol, in.URL, token, "movie", 0, "", 1)
+		if err := s.withCredential(ctx, in.Protocol, in.URL, string(raw), func(access serverAccess) error {
+			_, err := s.page(ctx, in.Protocol, in.URL, access, "movie", 0, "", 1)
 			return err
 		}); err != nil {
 			return Server{}, err
@@ -434,7 +434,7 @@ func (s *Service) sync(ctx context.Context, id int64) error {
 	var next map[string]matched
 	if err == nil {
 		run, cancel := context.WithTimeout(ctx, 30*time.Minute)
-		err = s.withCredential(run, v.Protocol, v.URL, token, func(access string) error {
+		err = s.withCredential(run, v.Protocol, v.URL, token, func(access serverAccess) error {
 			var scanErr error
 			next, scanErr = s.scan(run, v, access, previous)
 			return scanErr

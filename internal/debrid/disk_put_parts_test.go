@@ -72,9 +72,9 @@ func TestDiskPutUsesPutParts(t *testing.T) {
 		}
 		defer src.Close()
 		got := readAll(t, src)
-		// A reader can get a block before the engine stores it: wait for
-		// the stores before the engine closes.
-		waitFor(t, "every block stored", func() bool { return cache.puts.Load() >= blocks })
+		// Foreground reads can return before their cache writes finish.
+		runs, _ := src.(*httpSource).raCtx.Value(seekRunsKey{}).(*seekRuns)
+		runs.wait()
 		return got
 	}
 	if got := read(); !bytes.Equal(got, h.media.data) {
@@ -303,8 +303,13 @@ func TestDiskPutPartsErrorLeavesBlockUnstored(t *testing.T) {
 	if got := readAll(t, src); !bytes.Equal(got, h.media.data) {
 		t.Fatal("read differs from the media")
 	}
-	waitFor(t, "every block offered to the cache", func() bool { return cache.parts.Load() >= blocks })
-	f := src.(*httpSource).f
+	s := src.(*httpSource)
+	runs, _ := s.raCtx.Value(seekRunsKey{}).(*seekRuns)
+	runs.wait()
+	if got := cache.parts.Load(); got != blocks {
+		t.Fatalf("PutParts attempted %d writes, want %d", got, blocks)
+	}
+	f := s.f
 	f.bmu.Lock()
 	stored := len(f.stored)
 	f.bmu.Unlock()

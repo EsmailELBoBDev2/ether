@@ -1773,6 +1773,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if !req.LazyStart && (len(rungs) <= 1 || len(warmAt) > 0) {
 		err = s.startRunForLocked(startSeg, false, "session start")
 	}
+	encodesVideo := s.decision.EncodesVideo(s.info)
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -1785,11 +1786,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		life.mu.Unlock()
 		return nil, errors.New("transcode: manager closed or start canceled")
 	}
-	if prev := m.sessions[id]; prev != nil && prev.decision.EncodesVideo(prev.info) {
+	if prev := m.sessions[id]; prev != nil && prev.countedAsTranscode {
 		m.activeTranscodes.Add(-1)
 	}
+	s.countedAsTranscode = encodesVideo
 	m.sessions[id] = s
-	if s.decision.EncodesVideo(s.info) {
+	if s.countedAsTranscode {
 		m.activeTranscodes.Add(1)
 	}
 	m.mu.Unlock()
@@ -1857,7 +1859,7 @@ func (m *Manager) forget(s *Session) {
 	m.mu.Lock()
 	if m.sessions[s.id] == s {
 		delete(m.sessions, s.id)
-		if s.decision.EncodesVideo(s.info) {
+		if s.countedAsTranscode {
 			m.activeTranscodes.Add(-1)
 		}
 	}

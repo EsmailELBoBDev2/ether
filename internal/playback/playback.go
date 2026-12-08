@@ -32,6 +32,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/telemetry"
@@ -221,6 +222,9 @@ type Options struct {
 	// ValidatePublicURL verifies a direct-delivery redirect destination resolves
 	// only to public addresses (defaults to safefetch.ValidatePublicURL).
 	ValidatePublicURL func(context.Context, string) error
+	// DeliveryOutboundPolicy supplies the live routing policy for redirect
+	// decisions (defaults to egress.Current).
+	DeliveryOutboundPolicy func() egress.Policy
 	// Now is the clock (tests).
 	Now func() time.Time
 }

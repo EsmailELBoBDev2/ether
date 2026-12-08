@@ -921,80 +921,78 @@ func deref(p *string) string {
 	return *p
 }
 
-// The ledger's evidence must name the account whose link the request
-// actually fetched: while an adopt loop flips the file between accounts on
-// two different edges, every recorded (provider, host) pair has to belong
-// to that provider's edge — never a URL from one snapshot credited to the
-// other's account.
+// A request already sent to one account's edge must still credit that account
+// after the file adopts another account's link.
 func TestRecentEdgesAttributeToTheRequestSnapshot(t *testing.T) {
 	h := newHarness(t, 4<<20, "torbox", "realdebrid")
-	torHostEdge := newMediaServer(t, 4<<20) // serves torbox-0's links
-	rdEdge := newMediaServer(t, 4<<20)      // serves realdebrid-1's links
+	torEdge := newMediaServer(t, 4<<20)
+	rdEdge := newMediaServer(t, 4<<20)
 	h.cacheEverywhere(testHash)
 	cfg := h.svc.Config()
 	cfg.ReadAheadChunks = -1
 	h.svc.UpdateConfig(cfg)
-	raw, err := h.svc.Acquire(context.Background(), torrentRelease("flip"))
+	raw, err := h.svc.Acquire(t.Context(), torrentRelease("flip"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, err := DecodePayload(raw)
+	rd, err := DecodePayload(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rd := base
 	rd.Provider = "realdebrid-1"
-	rd.URL = rdEdge.issue("flip-open")
+	rd.URL = rdEdge.issue("flip-rd")
+	tor := rd
+	tor.Provider = "torbox-0"
+	tor.URL = torEdge.issue("flip-tor")
+	tor.Expires = rd.Expires.Add(time.Hour)
+
 	const flipBlock = 4 << 10
-	e := NewEngine(h.svc, EngineOptions{BlockSize: flipBlock, HedgeDelay: -1, Logger: h.svc.log})
+	torHost, rdHost := urlHost(torEdge.URL), urlHost(rdEdge.URL)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var held atomic.Bool
+	e := NewEngine(h.svc, EngineOptions{
+		BlockSize: flipBlock, HedgeDelay: -1, Logger: h.svc.log,
+		WrapMediaTransport: func(next http.RoundTripper) http.RoundTripper {
+			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host == rdHost && held.CompareAndSwap(false, true) {
+					close(entered)
+					select {
+					case <-release:
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					}
+				}
+				return next.RoundTrip(req)
+			})
+		},
+	})
 	defer e.Close()
-	source, err := e.Open(context.Background(), "flip", rd.Encode())
+	source, err := e.Open(t.Context(), "flip", rd.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer source.Close()
-	f := source.(*httpSource).f
-
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for tick := 1; ; tick++ {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			q := base
-			q.Expires = time.Now().Add(time.Hour + time.Duration(tick)*time.Minute)
-			if tick%2 == 0 {
-				q.Provider, q.URL = "torbox-0", torHostEdge.issue(fmt.Sprintf("flip%d", tick))
-			} else {
-				q.Provider, q.URL = "realdebrid-1", rdEdge.issue(fmt.Sprintf("flip%d", tick))
-			}
-			f.adopt(q)
-		}
-	}()
-	buf := make([]byte, flipBlock)
-	for i := 0; i < 512; i++ {
-		if i%32 == 16 {
-			// The goroutine races adoptions against reads; this inline flip makes
-			// sure both accounts serve some blocks even when the scheduler never
-			// runs that goroutine mid-loop (slow CI runners).
-			q := base
-			q.Expires = time.Now().Add(2 * time.Hour)
-			q.Provider, q.URL = "torbox-0", torHostEdge.issue(fmt.Sprintf("inline%d", i))
-			f.adopt(q)
-		}
-		if _, err := source.(readAtContexter).ReadAtContext(context.Background(), buf, int64(i)*flipBlock); err != nil {
-			close(stop)
-			t.Fatalf("flipped read %d: %v", i, err)
-		}
+	media := source.(*httpSource)
+	read := func(offset int64) error {
+		_, err := media.ReadMetadataAtContext(t.Context(), make([]byte, flipBlock), offset)
+		return err
 	}
-	close(stop)
-	<-done
+	done := make(chan error, 1)
+	go func() { done <- read(0) }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("Real-Debrid read ended before reaching its edge: %v", err)
+	}
+	media.f.adopt(tor)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("Real-Debrid read: %v", err)
+	}
+	if err := read(flipBlock); err != nil {
+		t.Fatalf("TorBox read: %v", err)
+	}
 
-	torHost, rdHost := urlHost(torHostEdge.URL), urlHost(rdEdge.URL)
 	e.recent.mu.Lock()
 	defer e.recent.mu.Unlock()
 	if len(e.recent.at["torbox-0"]) == 0 || len(e.recent.at["realdebrid-1"]) == 0 {

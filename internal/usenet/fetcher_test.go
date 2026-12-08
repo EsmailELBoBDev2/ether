@@ -1317,26 +1317,55 @@ func TestWarmWithShrunkSemaphoreDoesNotDeadlock(t *testing.T) {
 }
 
 func TestStatStreamLiveUsesFourWayFanout(t *testing.T) {
-	// With 22 articles and 15ms latency per STAT reply, a 1-connection serial
-	// pipeline takes ~330ms, while 4-way fan-out finishes in ~90-120ms.
-	s := nntptest.Start(t, nntptest.Options{Latency: 15 * time.Millisecond})
+	const fanout = 4
+	s := nntptest.Start(t, nntptest.Options{})
 	ids := make([]string, 22)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("live-%02d@x", i)
 		addSeg(t, s, ids[i], []byte("x"))
 	}
-	f := newFetcher(t, []config.UsenetProvider{s.Provider("p", 4)}, Options{MinIdle: -1})
-	if err := f.Warm(context.Background(), 4); err != nil {
-		t.Fatal(err)
+	// Four STAT workers leave one connection free for BODY.
+	f := newFetcher(t, []config.UsenetProvider{s.Provider("p", fanout+1)}, Options{MinIdle: -1})
+	ready, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	var arrived atomic.Int32
+	s.SetFault(func(cmd, _ string) nntptest.Fault {
+		if cmd == "STAT" {
+			if arrived.Add(1) == fanout {
+				close(ready)
+			}
+			<-release
+		}
+		return nntptest.Fault{}
+	})
+	type result struct {
+		found map[string]bool
+		err   error
 	}
-	start := time.Now()
-	got, err := f.StatMany(context.Background(), ids)
-	elapsed := time.Since(start)
-	if err != nil || len(got) != len(ids) {
-		t.Fatalf("StatMany = (%d, %v), want %d", len(got), err, len(ids))
+	done := make(chan result, 1)
+	go func() {
+		found, err := f.StatMany(t.Context(), ids)
+		done <- result{found, err}
+	}()
+	select {
+	case <-ready:
+	case got := <-done:
+		t.Fatalf("StatMany returned before %d STATs were in flight: %v", fanout, got.err)
 	}
-	if elapsed > 240*time.Millisecond {
-		t.Fatalf("live 22-article StatMany took %s (expected 4-way fan-out < 240ms)", elapsed)
+	if got := f.pools[0].sem.stats().InUse; got != fanout {
+		t.Fatalf("STAT connections in use = %d, want %d", got, fanout)
+	}
+	unblock()
+	got := <-done
+	if got.err != nil || len(got.found) != len(ids) {
+		t.Fatalf("StatMany = (%d, %v), want %d", len(got.found), got.err, len(ids))
+	}
+	for _, id := range ids {
+		if !got.found[id] {
+			t.Errorf("STAT missed %s", id)
+		}
 	}
 }
 

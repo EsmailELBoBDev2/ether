@@ -71,12 +71,24 @@ func deliveryTestValidator(allowedHosts ...string) func(context.Context, string)
 
 // deliveryHarness wires the playback fakes so that every source they open can
 // be redirected to, which is the precondition the gate is asked about.
-func deliveryHarness(t *testing.T, rels []*fakeRelease, ids []string) *harness {
+func deliveryHarness(t *testing.T, rels []*fakeRelease, ids []string, extra ...harnessOpt) *harness {
 	t.Helper()
-	return newHarness(t, rels, ids, func(h *harness, opts *Options) {
+	setup := func(h *harness, opts *Options) {
 		h.testEngine = &deliveryEngine{fakeEngine: h.engine}
 		opts.ValidatePublicURL = deliveryTestValidator("nexus-001.example", "media.example")
-	})
+		// Pin the fixture's route so neither a policy change elsewhere nor the
+		// machine's HTTPS_PROXY changes a direct-delivery test.
+		opts.DeliveryOutboundPolicy = deliveryTestPolicy(config.OutboundDirect)
+	}
+	return newHarness(t, rels, ids, append([]harnessOpt{setup}, extra...)...)
+}
+
+func deliveryTestPolicy(proxy string) func() egress.Policy {
+	policy := egress.PolicyFrom(config.Outbound{Rules: []config.OutboundRule{
+		{Host: "nexus-001.example", Proxy: proxy},
+		{Host: "media.example", Proxy: proxy},
+	}})
+	return func() egress.Policy { return policy }
 }
 
 // tsRelease is a fake MPEG-TS file: the fake probe reports container "mpegts"
@@ -97,6 +109,7 @@ func relayKeepsServing(sess *session) bool {
 // media touch. A session on its adopted generation whose source has a live
 // provider link is exactly the session that may be redirected.
 func TestDirectDeliveryAnswersAdoptedGeneration(t *testing.T) {
+	t.Parallel()
 	h := deliveryHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second), mkv("B", 100_000, 100*time.Second)}, []string{"A", "B"})
 	ps := h.prepare(owner, movieKey, "c1")
 
@@ -141,6 +154,7 @@ func TestDirectDeliveryAnswersAdoptedGeneration(t *testing.T) {
 
 // B: a read that names no live session has nothing to redirect.
 func TestDirectDeliveryUnknownSession(t *testing.T) {
+	t.Parallel()
 	h := deliveryHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"})
 	ps := h.prepare(owner, movieKey, "c1")
 
@@ -154,6 +168,7 @@ func TestDirectDeliveryUnknownSession(t *testing.T) {
 // C: a source with no provider URL of its own — Usenet, an addon that needs
 // its own request headers — has nothing to redirect to, yet relays fine.
 func TestDirectDeliveryNeedsDirectURLSource(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second), mkv("B", 100_000, 100*time.Second)}, []string{"A", "B"})
 	ps := h.prepare(owner, movieKey, "c1")
 
@@ -176,6 +191,7 @@ func TestDirectDeliveryNeedsDirectURLSource(t *testing.T) {
 // refuse the swap even though the relay accepts it, and even though the new
 // file has a perfectly good provider link.
 func TestDirectDeliveryRefusedAfterTSSwap(t *testing.T) {
+	t.Parallel()
 	const size = 100_000
 	a := tsRelease("A", size, 100*time.Second)
 	b := tsRelease("B", size, 100*time.Second) // a same-size repost: spliceable
@@ -233,6 +249,7 @@ func TestDirectDeliveryRefusedAfterTSSwap(t *testing.T) {
 // behind the client's byte coordinates has changed — and the original .mkv
 // generation must have answered, so the container is not the cause.
 func TestDirectDeliveryRefusedAfterMatroskaFailover(t *testing.T) {
+	t.Parallel()
 	const size = 100_000
 	h := deliveryHarness(t, []*fakeRelease{mkv("A", size, 100*time.Second), mkv("B", size, 100*time.Second)}, []string{"A", "B"})
 	ps := h.prepare(owner, movieKey, "c1")
@@ -333,6 +350,7 @@ func TestMediaRedirectFailClosedOnAddonSecretsError(t *testing.T) {
 			link:       &core.DirectSourceLink{URL: "https://media.example/public/movie.mkv", Provider: "Stremio", Edge: "media.example", Addon: true},
 		}
 		opts.ValidatePublicURL = deliveryTestValidator("media.example")
+		opts.DeliveryOutboundPolicy = deliveryTestPolicy(config.OutboundDirect)
 	})
 	h.m.deps.AddonSecrets = func(context.Context) ([]string, []string, error) {
 		return nil, nil, errors.New("db unavailable")
@@ -354,6 +372,7 @@ func TestMediaRedirectBlocksPrivateProviderDestination(t *testing.T) {
 				link:       &core.DirectSourceLink{URL: target, Provider: "TorBox", Edge: "127.0.0.1"},
 			}
 			opts.ValidatePublicURL = deliveryTestValidator("nexus-001.example")
+			opts.DeliveryOutboundPolicy = deliveryTestPolicy(config.OutboundDirect)
 		})
 		ps := h.prepare(owner, movieKey, "c1")
 		if link, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); ok || link.URL != "" {
@@ -376,15 +395,9 @@ func TestMediaRedirectEnforcesLimitsAndProxyInRedirectMode(t *testing.T) {
 	})
 
 	t.Run("outbound proxy relays in redirect mode", func(t *testing.T) {
-		prev := egress.Current()
-		t.Cleanup(func() { egress.Set(prev) })
-		egress.Set(egress.PolicyFrom(config.Outbound{
-			Enabled: true,
-			URL:     "http://proxy.internal:8080",
-			Debrid:  true,
-		}))
-
-		h := deliveryHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"})
+		h := deliveryHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"}, func(_ *harness, opts *Options) {
+			opts.DeliveryOutboundPolicy = deliveryTestPolicy("http://proxy.internal:8080")
+		})
 		cfg := h.m.config()
 		cfg.Server.MediaDelivery = config.DeliveryRedirect
 		h.m.SetConfig(cfg)

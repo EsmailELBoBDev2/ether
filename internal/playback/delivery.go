@@ -199,7 +199,11 @@ func (m *Manager) deliveryRelayReason(s *session, g *generation, link core.Direc
 	if err != nil {
 		return "invalid source address"
 	}
-	address, _, err := egress.Current().Connection(capability, dest, false)
+	policy := m.opts.DeliveryOutboundPolicy
+	if policy == nil {
+		policy = egress.Current
+	}
+	address, _, err := policy().Connection(capability, dest, false)
 	if err != nil || address != "" {
 		return "source uses Ether outbound routing"
 	}

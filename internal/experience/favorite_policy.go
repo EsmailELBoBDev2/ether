@@ -149,7 +149,7 @@ func FavoriteAllowed(ctx context.Context, viewer *core.User, subject FavoriteSub
 // error is returned and the decision is false, so the caller fails closed. A missing title
 // or a hidden or missing parent is a deny without an error.
 func FavoriteTitlesCached(ctx context.Context, viewer *core.User, keys []core.RatingKey, visibility Visibility, cached func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)) (bool, error) {
-	allowed, err := FavoriteAllowedTitleKeys(ctx, viewer, keys, visibility, cached)
+	allowed, err := favoriteAllowedTitleKeys(ctx, viewer, keys, visibility, cached, true)
 	if err != nil || viewer == nil || cached == nil {
 		return false, err
 	}
@@ -164,6 +164,10 @@ func FavoriteTitlesCached(ctx context.Context, viewer *core.User, keys []core.Ra
 // FavoriteAllowedTitleKeys checks access to each title using batched local
 // title and parent reads.
 func FavoriteAllowedTitleKeys(ctx context.Context, viewer *core.User, keys []core.RatingKey, visibility Visibility, cached func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)) (map[core.RatingKey]bool, error) {
+	return favoriteAllowedTitleKeys(ctx, viewer, keys, visibility, cached, false)
+}
+
+func favoriteAllowedTitleKeys(ctx context.Context, viewer *core.User, keys []core.RatingKey, visibility Visibility, cached func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error), requireAll bool) (map[core.RatingKey]bool, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if viewer == nil || cached == nil {
 		return nil, nil
@@ -175,6 +179,9 @@ func FavoriteAllowedTitleKeys(ctx context.Context, viewer *core.User, keys []cor
 	var parents []core.RatingKey
 	for _, key := range keys {
 		title, ok := titles[key]
+		if !ok && requireAll {
+			return nil, nil
+		}
 		if ok && title.ShowKey != 0 {
 			parents = append(parents, title.ShowKey)
 		}

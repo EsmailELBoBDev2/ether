@@ -41,6 +41,8 @@ func TestFrontendImports(t *testing.T) {
 			prefix + "contentrating": true,
 			// Shared credential sanitizer: stdlib only, no domain services.
 			prefix + "logredact": true,
+			// UTF-8-safe text clipping: stdlib only, no services.
+			prefix + "textclip": true,
 			// Plex wire XML/JSON DTOs and encoders owned by the Plex frontend subpackage.
 			prefix + "frontends/plex/model": true,
 			// Downloaded third-party client builds (the official Jellyfin Web

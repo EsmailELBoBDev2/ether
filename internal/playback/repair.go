@@ -39,7 +39,14 @@ func (m *Manager) PlaybackProgress(userID int64, clientID string, key core.Ratin
 		}
 	}
 	m.mu.Unlock()
-	m.applyPlaybackProgress(sessions, viewingSession(sessions), position, state)
+	watching := viewingSession(sessions)
+	if state == "stopped" {
+		m.applyPlaybackProgress(sessions, watching, position, state)
+	} else if watching != nil {
+		// An item report has no source identity. Give it to the current
+		// delivery only, so an older release or a plan cannot inherit its lease.
+		m.applyPlaybackProgress([]*session{watching}, watching, position, state)
+	}
 }
 
 // PlaybackSessionProgress applies a broker report only to its bound source.

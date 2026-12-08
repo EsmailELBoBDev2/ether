@@ -11,6 +11,92 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+func TestExactAdmissionReusesPreparedRelease(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("A", 100_000, time.Minute)}, []string{"A"})
+	caps := defaultCaps("xbox")
+	caps.Protocol = "plex"
+	ctx := t.Context()
+	prep, err := h.m.PrepareWithin(ctx, 0, owner, movieKey, caps, "A", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		opened, err := h.m.PrepareExactVariant(ctx, owner, movieKey, caps, "A")
+		if err != nil || opened.ID != prep.ID {
+			t.Fatalf("exact admission did not promote the prepared source: %+v, %v", opened, err)
+		}
+		again, err := h.m.PrepareWithin(ctx, 0, owner, movieKey, caps, "A", true)
+		if err != nil || again.ID != prep.ID {
+			t.Fatalf("repeated start did not reuse the source: %+v, %v", again, err)
+		}
+	}
+	if got := len(h.m.Sessions()); got != 1 {
+		t.Fatalf("playback sessions = %d, want 1", got)
+	}
+}
+
+func TestReaderlessEncodedSourceExpiresDespiteProgress(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("A", 100_000_000, 5*time.Minute)}, []string{"A"})
+	cfg := h.m.config()
+	cfg.Server.MaxStreams = 1
+	h.m.SetConfig(cfg)
+	ps := h.prepare(owner, movieKey, "xbox")
+	h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionRemux})
+	h.m.PlaybackSessionProgress(ps.ID, time.Second, "playing")
+	h.clock.Advance(core.AbandonedSessionTimeout + time.Second)
+	h.m.PlaybackSessionProgress(ps.ID, time.Minute, "playing")
+	if h.m.SessionVisible(ps.ID) || h.m.SessionActive(ps.ID) {
+		t.Fatal("readerless source still occupies a dashboard row or admission slot")
+	}
+	s := h.m.lookup(ps.ID)
+	s.reserve.mu.Lock()
+	reserved := s.reserve.generation != nil
+	s.reserve.mu.Unlock()
+	if reserved {
+		t.Fatal("readerless source retained a read-ahead reservation")
+	}
+	if _, err := h.m.Prepare(t.Context(), owner, movieKey, defaultCaps("other-device")); err != nil {
+		t.Fatalf("ghost blocked admission: %v", err)
+	}
+	h.m.expire()
+	if _, ok := h.m.Session(ps.ID); ok {
+		t.Fatal("janitor retained a readerless source")
+	}
+}
+
+func TestItemProgressFollowsCurrentRelease(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("A", 100_000, time.Minute), mkv("B", 200_000, time.Minute)}, []string{"A", "B"})
+	caps := defaultCaps("xbox")
+	caps.Protocol = "plex"
+	old, err := h.m.PrepareSurface(t.Context(), owner, movieKey, caps, "A", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The former source has delivered media, but its encoder now uses B.
+	h.m.MarkSurfaceOpened(old.ID)
+	h.m.SetDecision(old.ID, core.Decision{Kind: core.DecisionRemux})
+	h.m.BeginMediaRead(old.ID)()
+	h.clock.Advance(time.Second)
+	current, err := h.m.PrepareSurface(t.Context(), owner, movieKey, caps, "B", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.m.MarkSurfaceOpened(current.ID)
+	h.clock.Advance(h.m.opts.IdleTimeout + time.Second)
+	h.m.BeginMediaRead(current.ID)()
+	h.m.PlaybackProgress(owner.ID, caps.ClientID, movieKey, time.Minute, "playing")
+	if previous, _ := h.m.Session(old.ID); previous.ViewerState == "playing" || core.SessionVisible(previous) {
+		t.Fatalf("old release inherited item progress: state=%q liveness=%q", previous.ViewerState, previous.Liveness)
+	}
+	if active, _ := h.m.Session(current.ID); active.ViewerState != "playing" || !core.SessionActiveStream(active) {
+		t.Fatalf("current release lost progress: state=%q liveness=%q", active.ViewerState, active.Liveness)
+	}
+	h.m.expire()
+	if _, ok := h.m.Session(old.ID); ok {
+		t.Fatal("old release survived idle expiry")
+	}
+}
+
 type trackedMediaHLS struct {
 	*fakeHLS
 	mu        sync.Mutex

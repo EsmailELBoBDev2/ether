@@ -53,7 +53,7 @@ func (m *Manager) sessionFitsSelection(s *session, caps core.ClientCaps, prefer 
 	if (exact || !isAutoVersionSelector(prefer)) && g.releaseID() != prefer {
 		// Reuse a session opened for the same configured slot, including a
 		// lower tier when that slot's preferred height was unavailable.
-		if exact || (!g.res.MatchesVersion(prefer) && !(core.IsExplicitVersionSlotSelector(prefer) && s.prefer == prefer)) {
+		if !g.res.MatchesVersion(prefer) && (exact || !core.IsExplicitVersionSlotSelector(prefer) || s.prefer != prefer) {
 			return false
 		}
 	}

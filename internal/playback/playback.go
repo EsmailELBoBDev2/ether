@@ -1090,6 +1090,9 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		defer s.mu.Unlock()
 		return s.checkedLocalFiles && s.viewerState != "stopped" && s.stopAt.IsZero() && !s.stoppedBySurface
 	}
+	matchesOffer := func(s *session) bool {
+		return offerID == "" || (s.offer.Release.ID == offerID && s.offer.AudioLanguage == offer.AudioLanguage)
+	}
 	for {
 		id.replacement = false
 		m.mu.Lock()
@@ -1099,10 +1102,11 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		}
 		var promotedReplaced []string
 		if !deferSupersession && picked != "" {
-			variantID := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: id.surface, variant: picked, exact: exact, automaticVersion: id.automaticVersion}
-			if prep := m.byIdent[variantID]; prep != nil {
+			variantID := id
+			variantID.variant, variantID.exact = picked, exact
+			if prep := m.byIdent[variantID]; prep != nil && matchesOffer(prep) {
 				stale := !exact && m.preferenceStaleLocked(key, picked, m.now())
-				if m.sessionFitsSelection(prep, caps, "", exact) && (m.sessionFitsSelection(prep, caps, picked, exact) || (stale && prep.prefer == picked)) {
+				if fits(prep, picked) || (stale && prep.prefer == picked && fits(prep, "")) {
 					promotedReplaced = m.promotePreparedLocked(id, variantID, prep, caps.Protocol != "plex")
 				}
 			}
@@ -1153,16 +1157,16 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				s = candidate
 			}
 		}
-		if s == nil && deferSupersession && !isAutoVersionSelector(prefer) && !exact {
-			autoID := id
-			autoID.variant = ""
-			if def := m.byIdent[autoID]; m.sessionFitsSelection(def, caps, prefer, false) {
+		if s == nil && deferSupersession && id.variant != "" {
+			// Admission may already have promoted this exact selection.
+			admittedID := id
+			admittedID.variant, admittedID.exact = "", false
+			if def := m.byIdent[admittedID]; fits(def, prefer) && matchesOffer(def) {
 				s = def
 			}
 		}
 		if s != nil {
-			if fits(s, prefer) &&
-				(offerID == "" || (s.offer.Release.ID == offerID && s.offer.AudioLanguage == offer.AudioLanguage)) {
+			if fits(s, prefer) && matchesOffer(s) {
 				s.setNoVideoTranscode(caps.NoVideoTranscode)
 				now := m.now()
 				if !m.sessionCountsForLimit(s, now) {
@@ -1261,6 +1265,16 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		alt.deferSupersession = true
 		alt.id = m.prepareIdentity(user.ID, key, caps, prefer, exact, true)
 		alt.id.discNavigation = id.discNavigation
+		alt.id.automaticVersion = id.automaticVersion
+		if f = m.flights[alt]; f != nil {
+			fk = alt
+		}
+	}
+	if f == nil && deferSupersession && reuseID == "" && !id.replacement {
+		// An immediate admission may already be opening this same selection.
+		alt := fk
+		alt.deferSupersession = false
+		alt.id.variant, alt.id.exact = "", false
 		if f = m.flights[alt]; f != nil {
 			fk = alt
 		}
@@ -1795,21 +1809,33 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 	}
 	encodedOutput := s.encodedOutput
 	s.mu.Unlock()
+	hasEncoder := false
 	if m.deps.HLSLookup != nil {
 		if hls, ok := m.deps.HLSLookup(s.id); ok && hls != nil {
+			hasEncoder = true
 			in.IsHLS = true
-			if _, progressive := hls.(core.HTTPSession); progressive && encodedOutput {
-				return sourceLiveness(s, core.EvaluateSessionLiveness(in, now), now)
+			if _, progressive := hls.(core.HTTPSession); !progressive || !encodedOutput {
+				var la time.Time
+				if tracker, ok := hls.(core.MediaAccessTracker); ok {
+					la = tracker.LastMediaAccess()
+				} else {
+					la = hls.LastAccess()
+				}
+				if la.After(in.LastMediaAt) {
+					in.LastMediaAt = la
+				}
 			}
-			var la time.Time
-			if tracker, ok := hls.(core.MediaAccessTracker); ok {
-				la = tracker.LastMediaAccess()
-			} else {
-				la = hls.LastAccess()
-			}
-			if la.After(in.LastMediaAt) {
-				in.LastMediaAt = la
-			}
+		}
+	}
+	// Progress can arrive before the first segment, or after the encoder
+	// has moved to another source. Age those sessions using the media
+	// evidence and the existing startup and idle deadlines.
+	noMedia := in.ActiveReads == 0 && in.MediaBytes == 0 && in.LastMediaAt.IsZero()
+	if (in.IsHLS || encodedOutput) && (!hasEncoder || noMedia) && in.ViewerState != "paused" {
+		in.LastProgressAt = time.Time{}
+		in.HasPosition = false
+		if in.ViewerState == "playing" {
+			in.ViewerState = ""
 		}
 	}
 	return sourceLiveness(s, core.EvaluateSessionLiveness(in, now), now)
@@ -1822,10 +1848,9 @@ func (m *Manager) sessionCountsForLimit(s *session, now time.Time) bool {
 }
 
 func sourceLiveness(s *session, l core.SessionLiveness, now time.Time) core.SessionLiveness {
-	if g := s.current(); g != nil && l.State == core.SessionLivenessIdle &&
+	if g := s.current(); g != nil && !l.Expired && l.State == core.SessionLivenessIdle &&
 		g.usenetReadUntil.Load() > now.UnixNano() {
 		l.State = core.SessionLivenessStarting
-		l.Expired = false
 	}
 	id := s.ident
 	// A warm range source can serve its next range without a new Prepare.
@@ -2077,6 +2102,7 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 	if prepared {
 		s.addonPlay.Cancel()
 		s.stoppedBySurface = true
+		s.reserve.stop()
 	} else {
 		s.stoppedBySurface = false
 		s.openedAt = now
@@ -2274,6 +2300,7 @@ func (m *Manager) detachSessionLocked(s *session) *generation {
 
 func (m *Manager) finishSessionStop(s *session, g *generation) {
 	id := s.id
+	s.reserve.stop()
 	// Announce detach before source/transcoder cleanup so open consoles and
 	// cluster peers drop the ended stream immediately even if Close blocks.
 	m.reg.poke()

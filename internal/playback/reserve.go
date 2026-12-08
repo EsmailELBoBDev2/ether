@@ -82,6 +82,10 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		}
 		return
 	}
+	if !m.sessionCountsForLimit(s, m.now()) {
+		s.reserve.stop()
+		return
+	}
 	version := m.reserveConfigVersion.Load()
 	config := m.config()
 	cfg := config.Cache
@@ -165,7 +169,7 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		return
 	}
 	m.mu.Lock()
-	if m.closed || m.reserveActive >= 2 {
+	if m.closed || m.sessions[s.id] != s || m.reserveActive >= 2 {
 		m.mu.Unlock()
 		cancel()
 		g.release()

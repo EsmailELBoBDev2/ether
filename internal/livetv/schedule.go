@@ -298,13 +298,18 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 		}
 		var item Item
 		var ok bool
+		var ready time.Time
 		if random {
-			item, ok = takeRandom(units, pos, c.Seed, salt, step, cursor, recent, gap, last)
+			item, ready, ok = takeRandom(units, pos, c.Seed, salt, step, cursor, recent, gap, last)
 		} else {
 			item, seqAt, ok = takeSequence(seq, seqAt, cursor, recent, gap)
+			if !ok {
+				for _, candidate := range seq {
+					ready = nextRepeat(ready, recent[candidate.Key].Add(gap), cursor)
+				}
+			}
 		}
 		if !ok {
-			ready := earliestReady(playedPool(random, units, seq), recent, gap, cursor)
 			if !ready.After(cursor) || !ready.Before(end) {
 				fillGap(out, c, seg.filler, cursor, end, from, until)
 				return
@@ -370,13 +375,6 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 	}
 }
 
-func playedPool(random bool, units [][]Item, seq []Item) [][]Item {
-	if random {
-		return units
-	}
-	return [][]Item{seq}
-}
-
 func takeSequence(seq []Item, at int, cursor time.Time, recent map[core.RatingKey]time.Time, gap time.Duration) (Item, int, bool) {
 	if len(seq) == 0 {
 		return Item{}, at, false
@@ -394,33 +392,31 @@ func takeSequence(seq []Item, at int, cursor time.Time, recent map[core.RatingKe
 	return Item{}, at, false
 }
 
-func takeRandom(units [][]Item, pos []int, seed, salt, step int64, cursor time.Time, recent map[core.RatingKey]time.Time, gap time.Duration, last core.RatingKey) (Item, bool) {
+func takeRandom(units [][]Item, pos []int, seed, salt, step int64, cursor time.Time, recent map[core.RatingKey]time.Time, gap time.Duration, last core.RatingKey) (Item, time.Time, bool) {
 	open := openUnits(units, pos)
 	if len(open) == 0 {
-		for i := range pos {
-			pos[i] = 0
-		}
+		clear(pos)
 		open = openUnits(units, pos)
 	}
 	if len(open) == 0 {
-		return Item{}, false
+		return Item{}, time.Time{}, false
 	}
 	start := int(stepHash(seed, salt, step) % uint64(len(open)))
-	for k := 0; k < len(open); k++ {
+	if u := open[start]; len(open) > 1 && units[u][pos[u]].Key == last {
+		start++ // Prefer a different item, but still consider every unit.
+	}
+	var ready time.Time
+	for k := range open {
 		u := open[(start+k)%len(open)]
 		it := units[u][pos[u]]
-		if len(open) > 1 && it.Key == last && k == 0 {
+		if next := recent[it.Key].Add(gap); gap > 0 && next.After(cursor) {
+			ready = nextRepeat(ready, next, cursor)
 			continue
 		}
-		if gap > 0 {
-			if played, ok := recent[it.Key]; ok && cursor.Sub(played) < gap {
-				continue
-			}
-		}
 		pos[u]++
-		return it, true
+		return it, time.Time{}, true
 	}
-	return Item{}, false
+	return Item{}, ready, false
 }
 
 func openUnits(units [][]Item, pos []int) []int {
@@ -433,19 +429,9 @@ func openUnits(units [][]Item, pos []int) []int {
 	return open
 }
 
-func earliestReady(units [][]Item, recent map[core.RatingKey]time.Time, gap time.Duration, cursor time.Time) time.Time {
-	var ready time.Time
-	for _, u := range units {
-		for _, it := range u {
-			at, ok := recent[it.Key]
-			if !ok {
-				return cursor
-			}
-			next := at.Add(gap)
-			if next.After(cursor) && (ready.IsZero() || next.Before(ready)) {
-				ready = next
-			}
-		}
+func nextRepeat(ready, next, cursor time.Time) time.Time {
+	if next.After(cursor) && (ready.IsZero() || next.Before(ready)) {
+		return next
 	}
 	return ready
 }
@@ -711,19 +697,19 @@ func alignDuration(align string) time.Duration {
 }
 
 func snapForward(t time.Time, step time.Duration, loc *time.Location) time.Time {
-	lt := t.In(loc)
-	base := time.Date(lt.Year(), lt.Month(), lt.Day(), lt.Hour(), 0, 0, 0, loc)
-	if step == 30*time.Minute && lt.Minute() >= 30 {
-		base = base.Add(30 * time.Minute)
+	for {
+		local := t.In(loc)
+		sinceHour := time.Duration(local.Minute())*time.Minute +
+			time.Duration(local.Second())*time.Second + time.Duration(local.Nanosecond())
+		next := t.Add((step - sinceHour%step) % step)
+		_, zoneEnd := local.ZoneBounds()
+		if !zoneEnd.After(t) || next.Before(zoneEnd) {
+			return next
+		}
+		// The offset changes before the calculated boundary. Recompute
+		// from the transition instant, which may itself be on the grid.
+		t = zoneEnd
 	}
-	if !base.Before(t) && lt.Second() == 0 && lt.Nanosecond() == 0 && lt.Minute()%int(step/time.Minute) == 0 {
-		return t
-	}
-	next := base
-	if !next.After(t) {
-		next = next.Add(step)
-	}
-	return next
 }
 
 func orText(a, b string) string {

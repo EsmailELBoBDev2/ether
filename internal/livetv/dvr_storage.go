@@ -13,7 +13,8 @@ import (
 )
 
 const (
-	dvrStorageEvery = 5 * time.Minute
+	dvrStorageEvery  = 5 * time.Minute
+	dvrEvictionLimit = 256
 	// dvrDiskFloor stops a recording before the disk is completely full.
 	dvrDiskFloor = int64(512) << 20
 	// dvrBytesPerSecond estimates a recording's size before it starts
@@ -75,23 +76,26 @@ func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, er
 		return dvrSpace{}, err
 	}
 	sp := d.diskSpace(set, totals.Bytes)
-	for batch := 0; batch < 4 && sp.short(need); batch++ {
-		recs, err := d.store.EvictionBatch(ctx, d.evictionCursor)
+	// Restart at the oldest candidates each pass. Protection, rules and
+	// recording status can change between passes, including on other nodes.
+	var cursor dvr.Recording
+	removed := 0
+	for removed < dvrEvictionLimit && sp.short(need) {
+		recs, err := d.store.EvictionBatch(ctx, cursor)
 		if err != nil {
 			return sp, err
 		}
 		if len(recs) == 0 {
-			d.evictionCursor = dvr.Recording{}
 			break
 		}
-		d.evictionCursor = recs[len(recs)-1]
+		cursor = recs[len(recs)-1]
 		_, evictable := dvr.Retention(recs, nil, d.watched, d.s.o.Now())
 		for _, rec := range evictable {
-			if !sp.short(need) {
-				d.evictionCursor = dvr.Recording{}
+			if removed == dvrEvictionLimit || !sp.short(need) {
 				break
 			}
 			if d.removeRecording(ctx, set.Dir, rec, "space was needed", false) == nil {
+				removed++
 				sp = d.diskSpace(set, sp.Used-rec.SizeBytes)
 			}
 		}
@@ -139,13 +143,18 @@ func (d *dvrRuntime) removeRecording(ctx context.Context, dir string, r dvr.Reco
 // preflight makes room for a job about to start. It returns a reason when
 // the job cannot record at all.
 func (d *dvrRuntime) preflight(ctx context.Context, j dvr.Job) string {
-	start, end := j.Window()
-	if now := d.s.o.Now(); start.Before(now) {
-		start = now
-	}
-	need := int64(end.Sub(start)/time.Second) * dvrBytesPerSecond
 	d.storageMu.Lock()
 	defer d.storageMu.Unlock()
+	start, end := j.Window()
+	now := d.s.o.Now()
+	if !now.Before(end) {
+		return "the recording time has passed"
+	}
+	if start.Before(now) {
+		start = now
+	}
+	reservation := max(0, int64(end.Sub(start)/time.Second)) * dvrBytesPerSecond
+	need := reservation
 	for _, existing := range d.reserved {
 		need += existing
 	}
@@ -159,7 +168,10 @@ func (d *dvrRuntime) preflight(ctx context.Context, j dvr.Job) string {
 	case !sp.FreeKnown || sp.freeShort(need):
 		return "the disk is full"
 	}
-	d.reserved[j.ID] = int64(end.Sub(start)/time.Second) * dvrBytesPerSecond
+	if !d.s.o.Now().Before(end) {
+		return "the recording time has passed"
+	}
+	d.reserved[j.ID] = reservation
 	return ""
 }
 

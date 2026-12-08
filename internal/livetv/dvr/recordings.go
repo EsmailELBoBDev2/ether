@@ -29,7 +29,7 @@ type Recording struct {
 	DurationMS int64     `json:"durationMs"`
 	Protect    bool      `json:"protect,omitempty"`
 	Programme  Programme `json:"programme"`
-	// Gaps counts the times the stream dropped and was tuned again.
+	// Gaps counts interruptions during capture.
 	Gaps    int       `json:"gaps,omitempty"`
 	Created time.Time `json:"created"`
 	Updated time.Time `json:"updated"`

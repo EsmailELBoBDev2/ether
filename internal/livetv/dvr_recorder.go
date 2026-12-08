@@ -82,6 +82,7 @@ func (r *dvrRecorder) stopRequested() bool {
 type dvrProgress struct {
 	bytes     int64
 	duration  time.Duration
+	target    time.Duration
 	gaps      int
 	firstData time.Time
 	lastErr   string
@@ -231,8 +232,8 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 	return rec, f, nil
 }
 
-// pull copies segments until the window ends or the job is stopped. Only
-// a write error is returned; stream trouble is retried and counted.
+// pull copies segments until the window ends or the job is stopped.
+// It retries stream failures and returns on write failure or lease loss.
 func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec *dvr.Recording, prog *dvrProgress, log interface {
 	Warn(string, ...any)
 }) error {
@@ -296,9 +297,6 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			sessionID, variant, last, lastNew, failures = info.ID, "", -1, now, 0
 			id := info.ID
 			r.session.Store(&id)
-			if prog.bytes > 0 {
-				prog.gaps++
-			}
 		}
 		pl, err := r.playlist(ctx, user, sessionID, &variant)
 		if err != nil {
@@ -306,6 +304,9 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			if failures >= 3 || now.Sub(lastNew) > dvrStall {
 				if ctx.Err() == nil {
 					prog.lastErr = "the stream stopped: " + err.Error()
+					if prog.duration > 0 {
+						prog.gaps++
+					}
 				}
 				closeSession()
 			}
@@ -342,6 +343,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			}
 			prog.bytes += int64(len(data))
 			prog.duration += seg.duration
+			prog.target = max(prog.target, pl.target, seg.duration)
 			last, lastNew, failures = seg.n, s.o.Now(), 0
 		}
 		if err := w.Flush(); err != nil {
@@ -349,6 +351,9 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 		}
 		if s.o.Now().Sub(lastNew) > dvrStall {
 			prog.lastErr = "the stream stalled"
+			if prog.duration > 0 {
+				prog.gaps++
+			}
 			closeSession()
 			continue
 		}
@@ -428,6 +433,11 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 		status, reason = dvr.JobPartial, "stopped early"
 	case !prog.firstData.IsZero() && prog.firstData.After(r.job.Programme.Start.Add(dvrLateBy)):
 		status, reason = dvr.JobPartial, "started late"
+	case prog.duration == 0 || prog.duration+prog.target < r.job.Programme.End.Sub(r.job.Programme.Start):
+		status, reason = dvr.JobPartial, "some of the programme was missed"
+		if prog.lastErr != "" {
+			reason = prog.lastErr
+		}
 	}
 	rec.Status, rec.SizeBytes, rec.DurationMS, rec.Gaps = status, prog.bytes, prog.duration.Milliseconds(), prog.gaps
 	if err := r.d.store.SaveRecording(ctx, &rec); err != nil {

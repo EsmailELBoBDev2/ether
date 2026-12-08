@@ -45,10 +45,9 @@ type dvrRuntime struct {
 	mu     sync.Mutex
 	active map[string]*dvrRecorder
 
-	storageMu      sync.Mutex
-	reserved       map[string]int64
-	evictionCursor dvr.Recording
-	watchedCursor  map[string]dvr.Recording
+	storageMu     sync.Mutex
+	reserved      map[string]int64
+	watchedCursor map[string]dvr.Recording
 
 	// tune opens the live session a job records; tests replace it.
 	tune func(context.Context, *core.User, string, core.ClientCaps, string) (SessionInfo, error)
@@ -216,7 +215,7 @@ func (d *dvrRuntime) startDue(ctx context.Context) {
 		}
 		if fresh.Status.Pending() && fresh.RuleID != "" {
 			rule, err := d.store.Rule(ctx, fresh.RuleID)
-			if err != nil || !rule.Enabled {
+			if err != nil || !rule.Enabled || !rule.Eligible(fresh.Programme, d.planner.Location) {
 				_ = d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
 				continue
 			}

@@ -145,7 +145,7 @@ func (s *Service) dvrRoutes(r chi.Router) {
 			ownerResult(w, nil, err)
 			return
 		}
-		var rule dvr.Rule
+		rule := dvr.Rule{SlotMinute: -1}
 		if err := decodeOwnerJSON(r, &rule); err != nil {
 			ownerResult(w, nil, err)
 			return
@@ -176,8 +176,8 @@ func (s *Service) dvrRoutes(r chi.Router) {
 		ownerResult(w, page, err)
 	}))
 	r.Delete("/dvr/recordings/{id}", on(func(w http.ResponseWriter, r *http.Request) {
-		d.storageMu.Lock()
-		defer d.storageMu.Unlock()
+		// The store transaction coordinates with protection and other
+		// deletions, including those on other nodes.
 		rec, err := d.store.Recording(r.Context(), chi.URLParam(r, "id"))
 		if err == nil && rec.Status == dvr.JobRecording {
 			err = fmt.Errorf("stop the recording before deleting it")
@@ -198,8 +198,6 @@ func (s *Service) dvrRoutes(r chi.Router) {
 			ownerResult(w, nil, err)
 			return
 		}
-		d.storageMu.Lock()
-		defer d.storageMu.Unlock()
 		rec, err := d.store.Recording(r.Context(), chi.URLParam(r, "id"))
 		if err == nil && req.Protect != nil {
 			rec, err = d.store.ProtectRecording(r.Context(), rec.ID, *req.Protect)

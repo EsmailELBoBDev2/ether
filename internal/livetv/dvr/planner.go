@@ -95,30 +95,23 @@ func (p *Planner) runUser(ctx context.Context, now time.Time, userID int64, rule
 	if err != nil {
 		return Plan{}, err
 	}
-	plan := Expand(now, p.Location, rules, guide, jobs, nil)
-	recordAgain := make(map[string]bool, len(rules))
-	for _, rule := range rules {
-		recordAgain[rule.ID] = rule.RecordAgain
-	}
 	recorded := make(map[string]bool)
-	inserts := plan.Insert[:0]
-	for _, job := range plan.Insert {
-		if !recordAgain[job.RuleID] && !isAiringKey(job.MatchKey) {
-			found, checked := recorded[job.MatchKey]
-			if !checked {
-				found, err = p.Store.HasRecording(ctx, userID, job.MatchKey)
-				if err != nil {
-					return Plan{}, err
-				}
-				recorded[job.MatchKey] = found
-			}
-			if found {
-				continue
-			}
+	var lookupErr error
+	plan := expand(now, p.Location, rules, guide, jobs, func(key string) bool {
+		if found, checked := recorded[key]; checked {
+			return found
 		}
-		inserts = append(inserts, job)
+		if lookupErr != nil {
+			return false
+		}
+		found, err := p.Store.HasRecording(ctx, userID, key)
+		lookupErr = err
+		recorded[key] = found
+		return found
+	})
+	if lookupErr != nil {
+		return Plan{}, lookupErr
 	}
-	plan.Insert = inserts
 	if plan.Empty() {
 		return plan, nil
 	}

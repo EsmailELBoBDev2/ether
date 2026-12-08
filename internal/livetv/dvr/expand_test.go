@@ -132,6 +132,10 @@ func TestExpandRetriesFailedEpisodeAtLaterAiring(t *testing.T) {
 	if len(plan.Insert) != 1 || !plan.Insert[0].Programme.Start.Equal(again.Start) {
 		t.Fatalf("plan = %+v", plan)
 	}
+	jobs[0].Status = JobPartial
+	if plan = Expand(t0, time.UTC, []Rule{rule}, []Programme{first, again}, jobs, nil); len(plan.Insert) != 1 || !plan.Insert[0].Programme.Start.Equal(again.Start) {
+		t.Fatalf("partial recording blocked its repeat: %+v", plan)
+	}
 	jobs[0].Status = JobCompleted
 	if plan = Expand(t0, time.UTC, []Rule{rule}, []Programme{first, again}, jobs, nil); !plan.Empty() {
 		t.Fatalf("completed episode scheduled again: %+v", plan)

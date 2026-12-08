@@ -378,9 +378,34 @@ func mergeXMLGuide(dst *XMLGuide, src XMLGuide) {
 }
 
 func xmlTime(s string) (time.Time, error) {
-	for _, layout := range []string{"20060102150405 -0700", "200601021504 -0700", "20060102150405-0700", "200601021504-0700", "20060102150405", "200601021504"} {
-		if t, e := time.Parse(layout, strings.TrimSpace(s)); e == nil {
-			return t.UTC(), nil
+	value := strings.TrimSpace(s)
+	n := 0
+	for n < len(value) && value[n] >= '0' && value[n] <= '9' {
+		n++
+	}
+	layout := "20060102150405"
+	if n >= 4 && n <= len(layout) && n%2 == 0 {
+		dateEnd := n
+		if n == len(layout) && n+1 < len(value) && (value[n] == '.' || value[n] == ',') {
+			dateEnd++
+			for dateEnd < len(value) && value[dateEnd] >= '0' && value[dateEnd] <= '9' {
+				dateEnd++
+			}
+		}
+		date, zone := value[:dateEnd], strings.TrimSpace(value[dateEnd:])
+		switch zone {
+		case "", "Z", "UTC", "GMT":
+			zone = "+0000"
+		case "BST": // XMLTV defines BST as British Summer Time.
+			zone = "+0100"
+		}
+		for _, offset := range []string{"-07", "-0700", "-07:00", "-070000", "-07:00:00"} {
+			if len(zone) != len(offset) {
+				continue
+			}
+			if t, err := time.Parse(layout[:n]+offset, date+zone); err == nil {
+				return t.UTC(), nil
+			}
 		}
 	}
 	return time.Time{}, fmt.Errorf("invalid XMLTV timestamp %q", s)
@@ -427,6 +452,7 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 	d := xml.NewDecoder(limited)
 	root := false
 	dropped := false
+	boundaryStarts := map[string]time.Time{}
 	// allow starts as the caller's set. Resolve replaces it with a copy plus
 	// its candidates; the caller's map is never mutated.
 	allow := f.IDs
@@ -530,11 +556,35 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 				sawProgramme = true
 				resolve()
 			}
-			channel := strings.TrimSpace(xmlAttr(el, "channel"))
-			if channel == "" || !allows(channel) {
-				if channel != "" && !allows(channel) {
-					dropped = true
+			channel := xmlAttr(el, "channel")
+			keep := strings.TrimSpace(channel) != "" && allows(channel)
+			var start, end time.Time
+			if keep {
+				var err error
+				start, err = xmlTime(xmlAttr(el, "start"))
+				keep = err == nil
+				if stop := strings.TrimSpace(xmlAttr(el, "stop")); keep && stop != "" {
+					end, err = xmlTime(stop)
+					keep = err == nil && end.After(start)
 				}
+			}
+			if keep && f.timed() {
+				from := f.from(channel)
+				if !start.Before(f.Until) {
+					// A later listing can supply a missing stop without
+					// retaining its title, description or artwork.
+					if first := boundaryStarts[channel]; first.IsZero() || start.Before(first) {
+						boundaryStarts[channel] = start
+					}
+					keep = false
+				} else if !end.IsZero() && !end.After(from) {
+					keep = false
+				} else if end.IsZero() && start.Before(from.Add(-24*time.Hour)) {
+					keep = false
+				}
+			}
+			if !keep {
+				dropped = true
 				if err := d.Skip(); err != nil {
 					if lim := limitCause(err); lim != nil {
 						return g, dropped, lim
@@ -543,52 +593,12 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 				}
 				continue
 			}
-			if f.timed() {
-				start, err := xmlTime(xmlAttr(el, "start"))
-				if err != nil {
-					return g, dropped, err
-				}
-				stop := strings.TrimSpace(xmlAttr(el, "stop"))
-				var end time.Time
-				if stop != "" {
-					if end, err = xmlTime(stop); err != nil {
-						return g, dropped, err
-					}
-				}
-				from := f.from(channel)
-				if !start.Before(f.Until) || (!end.IsZero() && !end.After(from)) || (end.IsZero() && start.Before(from.Add(-24*time.Hour))) {
-					dropped = true
-					if err := d.Skip(); err != nil {
-						if lim := limitCause(err); lim != nil {
-							return g, dropped, lim
-						}
-						return g, dropped, err
-					}
-					continue
-				}
-			}
 			var p xmlProgramme
 			if err := d.DecodeElement(&p, &el); err != nil {
 				if lim := limitCause(err); lim != nil {
 					return g, dropped, lim
 				}
 				return g, dropped, err
-			}
-			if strings.TrimSpace(p.Channel) == "" {
-				continue
-			}
-			start, err := xmlTime(p.Start)
-			if err != nil {
-				return g, dropped, err
-			}
-			var end time.Time
-			if strings.TrimSpace(p.Stop) != "" {
-				if end, err = xmlTime(p.Stop); err != nil {
-					return g, dropped, err
-				}
-				if !end.After(start) {
-					continue
-				}
 			}
 			item := Item{Thumb: resolveFeedArtwork(f.artworkBase, strings.TrimSpace(p.Icon.Src))}
 			date := strings.TrimSpace(p.Date)
@@ -637,7 +647,7 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 	}
 	// A guide with no programmes still prunes its channels at EOF.
 	resolve()
-	g.Programmes = inferMissingStops(g.Programmes)
+	g.Programmes = inferMissingStops(g.Programmes, boundaryStarts)
 	if f.timed() {
 		kept := g.Programmes[:0]
 		for _, p := range g.Programmes {
@@ -796,7 +806,7 @@ func dedupeProgrammes(ps []Programme) []Programme {
 // inferMissingStops ends each programme without a stop time at the start
 // of the next later programme on its channel; one with no successor has no
 // knowable end and is dropped.
-func inferMissingStops(ps []Programme) []Programme {
+func inferMissingStops(ps []Programme, boundaryStarts map[string]time.Time) []Programme {
 	open := false
 	for _, p := range ps {
 		if p.End.IsZero() {
@@ -810,6 +820,11 @@ func inferMissingStops(ps []Programme) []Programme {
 	starts := map[string][]time.Time{}
 	for _, p := range ps {
 		starts[p.ChannelID] = append(starts[p.ChannelID], p.Start)
+	}
+	for channel, start := range boundaryStarts {
+		if ts := starts[channel]; len(ts) > 0 {
+			starts[channel] = append(ts, start)
+		}
 	}
 	for _, ts := range starts {
 		sort.Slice(ts, func(i, j int) bool { return ts[i].Before(ts[j]) })

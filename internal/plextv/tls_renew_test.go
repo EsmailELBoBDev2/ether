@@ -35,6 +35,7 @@ func TestSharedTLSConfigEndsSessionsOnNewCertificate(t *testing.T) {
 		return b.Leaf
 	}
 	old := install()
+	oldPEM := last.CertPEM
 	cfg := m.TLSConfig()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -58,7 +59,7 @@ func TestSharedTLSConfigEndsSessionsOnNewCertificate(t *testing.T) {
 			}()
 		}
 	}()
-	dial := func(cache tls.ClientSessionCache) (*x509.Certificate, bool) {
+	dialState := func(cache tls.ClientSessionCache) tls.ConnectionState {
 		t.Helper()
 		c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{ServerName: "localhost", RootCAs: roots, ClientSessionCache: cache, MinVersion: tls.VersionTLS13})
 		if err != nil {
@@ -69,7 +70,11 @@ func TestSharedTLSConfigEndsSessionsOnNewCertificate(t *testing.T) {
 		if _, err := io.ReadFull(c, make([]byte, 1)); err != nil {
 			t.Fatal(err)
 		}
-		st := c.ConnectionState()
+		return c.ConnectionState()
+	}
+	dial := func(cache tls.ClientSessionCache) (*x509.Certificate, bool) {
+		t.Helper()
+		st := dialState(cache)
 		return st.PeerCertificates[0], st.DidResume
 	}
 
@@ -100,6 +105,17 @@ func TestSharedTLSConfigEndsSessionsOnNewCertificate(t *testing.T) {
 	}
 	if _, resumed := dial(returning); !resumed {
 		t.Fatal("a returning client did not resume its new session")
+	}
+
+	// Updating the rest of the chain without reissuing the leaf must also
+	// make a returning client receive the new chain in a full handshake.
+	chainUpdate := *last
+	chainUpdate.CertPEM = append(append([]byte(nil), last.CertPEM...), oldPEM...)
+	if err := m.Install(&chainUpdate); err != nil {
+		t.Fatal(err)
+	}
+	if state := dialState(returning); state.DidResume || len(state.PeerCertificates) != 2 || !state.PeerCertificates[1].Equal(old) {
+		t.Fatalf("returning client after the chain update: resumed=%v, chain length=%d", state.DidResume, len(state.PeerCertificates))
 	}
 }
 

@@ -1,6 +1,7 @@
 package plextv
 
 import (
+	"bytes"
 	"context"
 
 	"crypto/tls"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -109,7 +111,7 @@ type CertManager struct {
 	info CertInfo
 
 	// tlsCfg is the shared server config (see TLSConfig), under mu; nil
-	// until asked for, and again after a different certificate is
+	// until asked for, and again after a different certificate chain is
 	// installed.
 	tlsCfg *tls.Config
 
@@ -318,9 +320,9 @@ func (m *CertManager) install(pair *tls.Certificate, leaf *x509.Certificate, cer
 	info.LastAttempt, info.LastError, info.RetryAfter = m.info.LastAttempt, m.info.LastError, m.info.RetryAfter
 	info.ReissueRequired = m.info.ReissueRequired
 	info.rateLimitFailures = m.info.rateLimitFailures
-	if info.Fingerprint != m.info.Fingerprint {
+	if m.cert == nil || !slices.EqualFunc(pair.Certificate, m.cert.Certificate, bytes.Equal) {
 		// A new config has new session ticket keys. Connections that
-		// select their config after a certificate change reject tickets
+		// select their config after a chain change reject tickets
 		// from the previous config. Handshakes already using the old
 		// config can finish with it.
 		m.tlsCfg = nil
@@ -373,12 +375,13 @@ func (m *CertManager) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, er
 }
 
 // TLSConfig returns the server TLS config, backed by GetCertificate. It is
-// shared until a different certificate is installed: crypto/tls keeps the
+// shared until a different certificate chain is installed: crypto/tls keeps the
 // session ticket keys in the config, so a config per connection would make
 // every returning client repeat the full handshake. After a certificate
 // change it is a new config: connections that select their config after the
 // change reject tickets from the previous config; handshakes already using
-// the old config can finish with it. Callers must not modify it.
+// the old config can finish with it. Callers must fetch it for each connection
+// and must not modify it.
 func (m *CertManager) TLSConfig() *tls.Config {
 	m.mu.RLock()
 	cfg := m.tlsCfg

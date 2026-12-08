@@ -369,6 +369,7 @@
     {"model": "AFTSS", "name": "Fire TV Stick Lite"},
     {"model": "AFTMM", "name": "Fire TV Stick 4K"},
     {"model": "AFTKM", "name": "Fire TV Stick 4K (2nd gen)"},
+    {"model": "AFTMA08C15", "name": "Fire TV Stick 4K Plus"},
     {"model": "AFTKA", "name": "Fire TV Stick 4K Max"},
     {"model": "AFTKRT", "name": "Fire TV Stick 4K Max (2nd gen)"},
     {"model": "AFTA", "name": "Fire TV Cube (1st gen)"},
@@ -1210,16 +1211,32 @@
       "notes": "Hardware AV1 on AFTKRT. https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-streaming-media-player?v=ftvstick4kmax_gen2_16",
       "patchAddVideo": ["av1"],
       "match": {
-        "any": [
-          {"field": "model", "op": "equals", "value": "AFTKRT"},
-          {"field": "device", "op": "equals", "value": "AFTKRT"}
+        "all": [
+          {
+            "any": [
+              {"field": "product", "op": "contains", "value": "android"},
+              {"field": "product", "op": "contains", "value": "fire tv"},
+              {
+                "all": [
+                  {"field": "platform", "op": "equals", "value": "android"},
+                  {"field": "product", "op": "notContains", "value": "web"}
+                ]
+              }
+            ]
+          },
+          {
+            "any": [
+              {"field": "model", "op": "equals", "value": "AFTKRT"},
+              {"field": "device", "op": "equals", "value": "AFTKRT"}
+            ]
+          }
         ]
       }
     },
     {
       "id": "fire-tv-4k",
       "role": "patch",
-      "notes": "4K HDR10 Fire TVs reached through a plain Android identity (Plezy sends Platform Android and the bare model). https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-cube?v=ftvcubegen2 (AFTR), ?v=ftvcubegen1 (AFTA), the same page's default 3rd gen tab (AFTGAZL), and device-specifications-fire-tv-streaming-media-player?v=ftvstick4k (AFTMM), ?v=ftvgen3 (AFTN)",
+      "notes": "4K HDR10 Fire TVs reached through a plain Android identity (Plezy sends Platform Android and the bare model). https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-cube?v=ftvcubegen2 (AFTR), ?v=ftvcubegen1 (AFTA), the same page's default 3rd gen tab (AFTGAZL), and device-specifications-fire-tv-streaming-media-player?v=ftvstick4k (AFTMM), ?v=ftvstick4k_gen2_8 (AFTKM), Fire TV Stick 4K Plus (AFTMA08C15), ?v=ftvgen3 (AFTN)",
       "patchHeight": 2160,
       "patchHdr10": true,
       "match": {
@@ -1245,6 +1262,10 @@
               {"field": "model", "op": "equals", "value": "AFTGAZL"},
               {"field": "device", "op": "equals", "value": "AFTMM"},
               {"field": "model", "op": "equals", "value": "AFTMM"},
+              {"field": "device", "op": "equals", "value": "AFTKM"},
+              {"field": "model", "op": "equals", "value": "AFTKM"},
+              {"field": "device", "op": "equals", "value": "AFTMA08C15"},
+              {"field": "model", "op": "equals", "value": "AFTMA08C15"},
               {"field": "device", "op": "equals", "value": "AFTN"},
               {"field": "model", "op": "equals", "value": "AFTN"}
             ]
@@ -1255,7 +1276,7 @@
     {
       "id": "fire-tv-no-av1",
       "role": "patch",
-      "notes": "These Fire TVs list H.264, HEVC and VP9 but no AV1 decoder, so a Fire TV app on the Android TV preset must not be offered AV1. Same Amazon spec pages as fire-tv-4k.",
+      "notes": "These Fire TVs have no hardware AV1 decoder, so a Fire TV app on the Android TV preset must not be offered AV1 (intersection-only: never grants codecs or changes resolution/HDR). Covers 4K non-AV1 models (AFTR, AFTA, AFTMM, AFTN) and older/HD models (AFTB, AFTS, AFTM, AFTT, AFTSSS, AFTSS).",
       "video": ["h264", "hevc", "vp9"],
       "match": {
         "any": [
@@ -1266,21 +1287,53 @@
           {"field": "device", "op": "equals", "value": "AFTMM"},
           {"field": "model", "op": "equals", "value": "AFTMM"},
           {"field": "device", "op": "equals", "value": "AFTN"},
-          {"field": "model", "op": "equals", "value": "AFTN"}
+          {"field": "model", "op": "equals", "value": "AFTN"},
+          {"field": "device", "op": "equals", "value": "AFTB"},
+          {"field": "model", "op": "equals", "value": "AFTB"},
+          {"field": "device", "op": "equals", "value": "AFTS"},
+          {"field": "model", "op": "equals", "value": "AFTS"},
+          {"field": "device", "op": "equals", "value": "AFTM"},
+          {"field": "model", "op": "equals", "value": "AFTM"},
+          {"field": "device", "op": "equals", "value": "AFTT"},
+          {"field": "model", "op": "equals", "value": "AFTT"},
+          {"field": "device", "op": "equals", "value": "AFTSSS"},
+          {"field": "model", "op": "equals", "value": "AFTSSS"},
+          {"field": "device", "op": "equals", "value": "AFTSS"},
+          {"field": "model", "op": "equals", "value": "AFTSS"}
         ]
       }
     },
     {
       "id": "fire-tv-av1",
       "role": "patch",
-      "notes": "Hardware AV1 on Fire TV Stick 4K Max (1st gen) and Fire TV Cube (3rd gen). https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-streaming-media-player?v=ftvstick4kmax and https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-cube (3rd gen tab)",
+      "notes": "Hardware AV1 on Fire TV Stick 4K Max (1st gen, AFTKA), Fire TV Stick 4K (2nd gen, AFTKM), Fire TV Stick 4K Plus (AFTMA08C15), and Fire TV Cube (3rd gen, AFTGAZL). https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-streaming-media-player?v=ftvstick4kmax and ?v=ftvstick4k_gen2_8 and https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-cube (3rd gen tab)",
       "patchAddVideo": ["av1"],
       "match": {
-        "any": [
-          {"field": "model", "op": "equals", "value": "AFTKA"},
-          {"field": "device", "op": "equals", "value": "AFTKA"},
-          {"field": "model", "op": "equals", "value": "AFTGAZL"},
-          {"field": "device", "op": "equals", "value": "AFTGAZL"}
+        "all": [
+          {
+            "any": [
+              {"field": "product", "op": "contains", "value": "android"},
+              {"field": "product", "op": "contains", "value": "fire tv"},
+              {
+                "all": [
+                  {"field": "platform", "op": "equals", "value": "android"},
+                  {"field": "product", "op": "notContains", "value": "web"}
+                ]
+              }
+            ]
+          },
+          {
+            "any": [
+              {"field": "model", "op": "equals", "value": "AFTKA"},
+              {"field": "device", "op": "equals", "value": "AFTKA"},
+              {"field": "model", "op": "equals", "value": "AFTKM"},
+              {"field": "device", "op": "equals", "value": "AFTKM"},
+              {"field": "model", "op": "equals", "value": "AFTMA08C15"},
+              {"field": "device", "op": "equals", "value": "AFTMA08C15"},
+              {"field": "model", "op": "equals", "value": "AFTGAZL"},
+              {"field": "device", "op": "equals", "value": "AFTGAZL"}
+            ]
+          }
         ]
       }
     },

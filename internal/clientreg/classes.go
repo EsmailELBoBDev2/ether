@@ -32,6 +32,10 @@ func Classes() []ClassInfo {
 	}
 }
 
+func isFireTVIdentity(id Identity) bool {
+	return core.IsFireTV(id.Product, id.Device) || core.IsFireTV("", id.Model)
+}
+
 // Class is the device class of a client: the registry's class record (apps
 // that span device kinds, or report no platform), else the playback
 // record's class, else one read from the platform, else the policy
@@ -41,6 +45,12 @@ func Class(id Identity) string {
 		return c
 	}
 	if c := first("playback", id).Class; c != "" {
+		// Fire TV apps that report plain Android (such as Plezy or Plex for
+		// Android with an AFT* model code) match the generic Android playback
+		// record, but the hardware is a TV box rather than a phone or tablet.
+		if c == ClassMobile && isFireTVIdentity(id) {
+			return ClassTV
+		}
 		return c
 	}
 	switch strings.ToLower(strings.TrimSpace(id.Platform)) {
@@ -52,7 +62,7 @@ func Class(id Identity) string {
 	case "macos", "windows", "linux", "desktop":
 		return ClassComputer
 	}
-	if core.IsFireTV(id.Product, id.Device) {
+	if isFireTVIdentity(id) {
 		return ClassTV
 	}
 	return first("policy", id).Class
@@ -127,7 +137,7 @@ func DeviceAliases(name string) []string {
 // record and class, or "" when none fits. Fire TV is recognised by its
 // model codes, which no catalogue identity carries.
 func DeviceType(id Identity) string {
-	if core.IsFireTV(id.Product, id.Device) {
+	if isFireTVIdentity(id) {
 		return "Fire TV"
 	}
 	policy, class := first("policy", id).ID, Class(id)

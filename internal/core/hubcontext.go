@@ -144,10 +144,10 @@ func (hc HubContext) Bucket() string {
 
 // IsFireTV reports an Amazon Fire TV. The Plex app there calls itself
 // "Plex for Android (TV)"; the device header carries the model number
-// ("AFTKRT", "AFTMM"), or a name that says Fire TV.
+// ("AFTKRT", "AFTMM", "AFTMA08C15"), or a name that says Fire TV.
 func IsFireTV(product, device string) bool {
 	d := strings.ToLower(strings.TrimSpace(device))
-	if strings.HasPrefix(d, "aft") && len(d) <= 8 {
+	if strings.HasPrefix(d, "aft") && (len(d) <= 8 || d == "aftma08c15") {
 		return true
 	}
 	all := strings.ToLower(product + " " + device)

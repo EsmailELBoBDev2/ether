@@ -120,6 +120,8 @@ func TestPlaybackMatchesHistoricalProducts(t *testing.T) {
 		{"Plex for Android", "Android", "AFTSS", "AFTSS", true, false, false, 1080, true},
 		{"Plezy", "Android", "AFTR", "", true, true, false, 2160, true},
 		{"Plezy", "Android", "AFTGAZL", "", true, true, false, 2160, true},
+		{"Plezy", "Android", "AFTKM", "", true, true, false, 2160, true},
+		{"Plezy", "Android", "AFTMA08C15", "", true, true, false, 2160, true},
 		{"Plex for Android (TV)", "Android", "AFTR", "AFTR", true, true, false, 2160, true},
 		{"Plex for Roku", "Roku", "Roku Ultra", "", true, true, false, 2160, true},
 		{"Infuse", "tvOS", "Apple TV", "", true, true, true, 2160, true},
@@ -150,22 +152,36 @@ func TestPlaybackMatchesHistoricalProducts(t *testing.T) {
 // Fire TV without an AV1 decoder must not be offered AV1 by any app.
 func TestFireTVModelsDecideAV1(t *testing.T) {
 	cases := []struct {
-		product, device string
-		av1             bool
+		product, platform, device string
+		av1                       bool
 	}{
-		{"Plezy", "AFTR", false},
-		{"Plex for Android (TV)", "AFTR", false},
-		{"Plezy", "AFTMM", false},
-		{"Plezy", "AFTGAZL", true},
-		{"Plex for Android", "AFTKA", true},
-		{"Plex for Android", "AFTKRT", true},
-		{"Plex for Android (TV)", "SHIELD Android TV", false},
-		{"Plex for Android (TV)", "Google TV", true},
+		{"Plezy", "Android", "AFTR", false},
+		{"Plex for Android (TV)", "Android", "AFTR", false},
+		{"Plex for Android (TV)", "Android", "AFTA", false},
+		{"Plex for Android (TV)", "Android", "AFTN", false},
+		{"Plex for Android (TV)", "Android", "AFTSS", false},
+		{"Plex for Android (TV)", "Android", "AFTSSS", false},
+		{"Plex for Android (TV)", "Android", "AFTS", false},
+		{"Plezy", "Android", "AFTMM", false},
+		{"Plezy", "Android", "AFTGAZL", true},
+		{"Plezy", "Android", "AFTKM", true},
+		{"Plezy", "Android", "AFTMA08C15", true},
+		{"Plex for Android", "Android", "AFTKA", true},
+		{"Plex for Android", "Android", "AFTKRT", true},
+		{"Plex for Android", "Android", "AFTKM", true},
+		{"Plex for Android", "Android", "AFTMA08C15", true},
+		{"Plex for Fire TV", "Generic", "AFTKRT", true},
+		{"Plex Web", "Android", "AFTGAZL", false},
+		{"Plex Web", "Safari", "AFTKRT", false},
+		{"Plex Web", "", "AFTKM", false},
+		{"Plex for Android (TV)", "Android", "SHIELD Android TV", false},
+		{"Plex for Android (TV)", "Android", "Chromecast with Google TV (4K)", false},
+		{"Plex for Android (TV)", "Android", "Google TV", true},
 	}
 	for _, tc := range cases {
-		got := Playback(Identity{Product: tc.product, Platform: "Android", Device: tc.device}, nil)
+		got := Playback(Identity{Product: tc.product, Platform: tc.platform, Device: tc.device}, nil)
 		if slices.Contains(got.Video, "av1") != tc.av1 {
-			t.Errorf("%s on %s: video %v, want av1=%v", tc.product, tc.device, got.Video, tc.av1)
+			t.Errorf("%s (%s) on %s: video %v, want av1=%v", tc.product, tc.platform, tc.device, got.Video, tc.av1)
 		}
 	}
 }

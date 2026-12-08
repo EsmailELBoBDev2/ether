@@ -39,7 +39,7 @@ var Catalog = []Group{
 		Segments: []string{"livetv", "guide", "channels", "programme"},
 		Routes:   []string{"/livetv"}},
 	{Key: "apps", Permissions: []string{"apps.view", "apps.manage"},
-		Segments: []string{"frontends", "apps", "vela", "plex-servers", "plex", "services", "remote-access", "playback"},
+		Segments: []string{"frontends", "apps", "vela", "plex-servers", "media-servers", "plex", "services", "remote-access", "playback"},
 		Routes:   []string{"/apps", "/services", "/playback"}},
 	{Key: "plugins", Permissions: []string{"plugins.view", "plugins.manage"},
 		Segments: []string{"plugins", "plugins-setup", "plugin-tests", "extend", "flows", "agent", "mcp", "llm", "proposals", "actions"},

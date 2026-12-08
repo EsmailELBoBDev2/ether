@@ -191,6 +191,10 @@ var tierUntouchedTables = []string{
 	"vault_",
 	// Artwork data and its retention markers do not pin catalogue metadata.
 	"artwork_budget", "artwork_entries", "artwork_home_titles", "artwork_packs",
+	// Connected media servers: settings, a revision counter, and the hide set
+	// rebuilt from each server's snapshot on sync. A hidden key only filters
+	// a title that is present, so none of them pins one.
+	"media_servers", "media_server_hidden", "media_server_index",
 	// Durable trailer/extras lists are a rebuildable cache: a removed title's
 	// list is looked up again on its next open, so it never pins a title.
 	"extras_",

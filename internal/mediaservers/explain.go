@@ -43,12 +43,15 @@ func (s *Service) Explain(ctx context.Context, id int64, key core.RatingKey) (Ex
 		return Explanation{}, err
 	}
 	aired := schedules[key].Aired
-	counts := aired.Counts(held.ShowCopies[key][id])
+	copies := held.ShowCopies[key]
+	for _, copy := range copies {
+		if counts := aired.Counts(copy); counts.Complete() {
+			return Explanation{Cause: "held", Aired: counts.Aired, Held: counts.Held}, nil
+		}
+	}
+	counts := aired.Counts(copies[id])
 	out.Aired, out.Held = counts.Aired, counts.Held
-	complete := counts.Complete()
 	switch {
-	case complete:
-		out.Cause = "held"
 	case out.Held > 0:
 		out.Cause = "missing_episodes"
 	case out.Aired == 0 && out.Cause == "not_held":

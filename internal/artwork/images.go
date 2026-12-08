@@ -606,8 +606,23 @@ func (im *Images) getImmutableURL(ctx context.Context, key string, client *http.
 	if im.cachedArtworkOnly(ctx) {
 		return nil, "", ErrNotFound
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 
-	img, err := im.inflight.DoDetachedLimit(ctx, key, maxImmutablePending, func(ctx context.Context) (*memImage, error) {
+	// Detach the shared fetch from request-scoped context values (such as
+	// TrackCachePolicy's noted digests) so a slow upstream fetch cannot pin
+	// evicted artwork buffers after the leader request ends.
+	fetchCtx := WithRemoteSource(context.Background(), remoteSource(ctx))
+	if kept, _ := ctx.Value(keptArtworkKey{}).(bool); kept {
+		fetchCtx = WithKeptArtwork(fetchCtx)
+	}
+	waitCtx, cancelWait := context.WithCancel(fetchCtx)
+	defer cancelWait()
+	stopWatch := context.AfterFunc(ctx, cancelWait)
+	defer stopWatch()
+
+	img, err := im.inflight.DoDetachedLimit(waitCtx, key, maxImmutablePending, func(ctx context.Context) (*memImage, error) {
 		im.mu.Lock()
 		if im.closed {
 			im.mu.Unlock()
@@ -672,6 +687,9 @@ func (im *Images) getImmutableURL(ctx context.Context, key string, client *http.
 		return nil, "", ErrBusy
 	}
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, context.Canceled) {
+			return nil, "", ctxErr
+		}
 		return nil, "", err
 	}
 	im.noteDigest(ctx, img)

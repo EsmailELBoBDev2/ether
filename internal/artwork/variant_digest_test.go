@@ -3,10 +3,16 @@ package artwork
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"image/color"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 )
@@ -59,6 +65,7 @@ func TestVariantKeyFromNotedDigest(t *testing.T) {
 func TestVaultVariantKeptFromNotedDigest(t *testing.T) {
 	db := artworkTestDB(t)
 	im := NewImages(ImagesOptions{Database: db, Node: "test", PackDir: t.TempDir()})
+	defer im.Close()
 	<-im.vault.initialized
 	sources := map[string]bool{"src/kept": true, "src/working": false}
 	for key, kept := range sources {
@@ -168,5 +175,81 @@ func TestReplacedEntryGetsItsOwnDigest(t *testing.T) {
 	}
 	if kitimages.SumFor(ctx, cur) != sha256.Sum256(cur) || kitimages.ETagFor(ctx, old, ct) != oldTag || string(old) != "old artwork" {
 		t.Fatal("a held slice's digest changed with the replacement")
+	}
+}
+
+// A slow detached immutable fetch must not pin evicted artwork buffers from
+// the leader request's noted digests after the leader request ends.
+func TestDetachedImmutableFetchDoesNotPinEvictedDigest(t *testing.T) {
+	firstBody := testPNG(t, color.RGBA{R: 12, G: 34, B: 56, A: 255})
+	secondBody := testPNG(t, color.RGBA{R: 99, G: 88, B: 77, A: 255})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unlock := func() { releaseOnce.Do(func() { close(release) }) }
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/t/p/w500/first.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(firstBody)
+		case "/t/p/w500/second.png":
+			close(entered)
+			<-release
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(secondBody)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	im := NewImages(ImagesOptions{
+		Dir:        t.TempDir(),
+		HTTPClient: srv.Client(),
+		ImageURL:   func(p, size string) string { return srv.URL + "/t/p/" + size + p },
+	})
+	defer im.Close()
+	defer unlock()
+
+	var weakByte weak.Pointer[byte]
+	func() {
+		reqCtx, cancel := context.WithCancel(kitimages.TrackCachePolicy(context.Background()))
+		defer cancel()
+
+		got, _, err := im.Get(reqCtx, "/first.png", 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kitimages.DigestOf(reqCtx, got) == nil {
+			t.Fatal("first image was not noted on the request context")
+		}
+		weakByte = weak.Make(&got[0])
+
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := im.Get(reqCtx, "/second.png", 500)
+			done <- err
+		}()
+		<-entered
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("second Get err = %v, want context.Canceled", err)
+		}
+	}()
+
+	im.InvalidateTMDB([]string{"/first.png"})
+
+	collected := false
+	for range 10 {
+		runtime.GC()
+		if weakByte.Value() == nil {
+			collected = true
+			break
+		}
+	}
+	unlock()
+	if !collected {
+		t.Fatal("evicted artwork buffer stayed pinned while a detached fetch was still in flight")
 	}
 }

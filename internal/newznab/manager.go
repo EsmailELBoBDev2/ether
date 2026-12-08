@@ -476,15 +476,19 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 					}
 				}
 			}
-			if fallbacks, ok := ctx.Value(consoleFallbackKey{}).(consoleFallbacks); ok {
+			fallbacks, _ := ctx.Value(searchFallbackKey{}).(searchFallbacks)
+			if fallbacks.appliesTo(cl) {
 				// A request with a private fallback cutoff must not lead or
 				// join a full source search. Exact wire queries still coalesce.
 				res, err = cl.SearchWith(ctx, req, slotArrived)
-				if err == nil {
-					fallbacks.answered(res)
+				if errors.Is(err, context.Canceled) && ctx.Err() == nil && fallbacks.stop.Err() != nil {
+					core.SearchGatherFrom(ctx).MarkIncomplete()
 				}
 			} else {
 				res, err = m.searchClientCoalescedWith(ctx, cl, req, slotArrived)
+			}
+			if fallbacks.stop != nil && err == nil {
+				fallbacks.answered(res)
 			}
 			dur := time.Since(started)
 			slots[i].duration = dur

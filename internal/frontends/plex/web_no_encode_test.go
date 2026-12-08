@@ -96,8 +96,13 @@ func TestPlexWebAutoWithVideoEncodeDisabled(t *testing.T) {
 				t.Fatalf("video-copy decision did not start: %d %s", start.Code, start.Body.String())
 			}
 			versions := f.get(t, path+"?includeMarkers=1&includeChapters=1&includeStreams=1", headers...)
-			if versions.Code != http.StatusOK || !strings.Contains(versions.Body.String(), `videoResolution="1080"`) || !strings.Contains(versions.Body.String(), `videoResolution="4k"`) {
+			body := versions.Body.String()
+			uhd := mediaBlock(body, "4K")
+			if versions.Code != http.StatusOK || !strings.Contains(body, `videoResolution="1080"`) || uhd == "" {
 				t.Fatalf("Play Version should show both 1080p and 4K: %d %s", versions.Code, versions.Body.String())
+			}
+			if !strings.Contains(uhd, "<Part ") || strings.Contains(uhd, "videoResolution=") || strings.Contains(uhd, "bitrate=") {
+				t.Fatalf("empty 4K slot should keep its Part without claiming file facts: %s", uhd)
 			}
 		})
 	}

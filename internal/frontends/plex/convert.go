@@ -2439,7 +2439,7 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		if err != nil || len(eps) == 0 {
 			continue
 		}
-		eps = s.visibleTitles(pr.User, eps)
+		eps = s.visibleTitles(ctx, pr.User, eps)
 		if title.Type == frontend.TypeShow {
 			// A show's totals are its regular episodes, as the catalogue
 			// counts them on every list: Specials neither add to the badge

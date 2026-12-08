@@ -191,7 +191,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	s.writeBody(w, r, http.StatusOK, body, gz, b.mc.Offset, b.mc.TotalSize)
-	impressions := s.impressionHubs(pr, b.mc.Hub, b.served)
+	impressions := s.impressionHubs(ctx, pr, b.mc.Hub, b.served)
 	s.recordCompactImpressions(pr, s.hubContext(pr, b.section), impressions)
 	warm, _ := firstBrowseWarmKey(b.mc.Hub)
 	s.warmKey(ctx, pr, warm)
@@ -270,7 +270,7 @@ func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBu
 	}
 	pr := FromContext(r.Context())
 	s.write(w, r, b.mc)
-	s.recordImpressions(pr, s.hubContext(pr, b.section), b.mc.Hub, b.served)
+	s.recordImpressions(r.Context(), pr, s.hubContext(pr, b.section), b.mc.Hub, b.served)
 	s.warmBrowseLink(r.Context(), pr, b.mc.Hub)
 }
 
@@ -501,7 +501,7 @@ func (s *Server) refreshHome(key string) {
 	if err != nil {
 		return
 	}
-	impressions := s.impressionHubs(pr, b.mc.Hub, b.served)
+	impressions := s.impressionHubs(ctx, pr, b.mc.Hub, b.served)
 	warm, _ := firstBrowseWarmKey(b.mc.Hub)
 	c.mu.Lock()
 	usedAt := time.Now()
@@ -533,7 +533,7 @@ type homeImpression struct {
 }
 
 // impressionHubs is what recordImpressions reports for the written rows.
-func (s *Server) impressionHubs(pr *Request, written []model.Hub, served map[string]frontend.Hub) []homeImpression {
+func (s *Server) impressionHubs(ctx context.Context, pr *Request, written []model.Hub, served map[string]frontend.Hub) []homeImpression {
 	if _, ok := s.recommender().(frontend.ImpressionSink); !ok || pr.User == nil {
 		return nil
 	}
@@ -543,7 +543,7 @@ func (s *Server) impressionHubs(pr *Request, written []model.Hub, served map[str
 		if !ok {
 			continue
 		}
-		items := s.filterAllowed(pr.User, h.Items)
+		items := s.filterAllowed(ctx, pr.User, h.Items)
 		keys := make([]frontend.RatingKey, len(items))
 		for i := range items {
 			keys[i] = items[i].Key

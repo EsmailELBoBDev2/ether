@@ -195,6 +195,8 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	secs := s.sectionsForTitles(ctx, attributed)
+	ctx = s.withRatingBatch(ctx, pr.User, attributed)
+	vis := s.visibilityCtx(ctx)
 	visible := map[frontend.RatingKey]bool{}
 	for _, h := range hist {
 		if q.Has("accountID") && h.UserID != accountUser {
@@ -224,7 +226,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		v, seen := visible[t.Key]
 		if !seen {
-			v = s.visibleTitle(ctx, pr.User, t)
+			v = s.visibleTitleWith(ctx, vis, pr.User, t)
 			visible[t.Key] = v
 		}
 		if !v {

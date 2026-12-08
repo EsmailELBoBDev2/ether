@@ -346,7 +346,7 @@ func (s *Server) storedPlaylistTitles(ctx context.Context, pr *Request, keys []f
 			titles = append(titles, row)
 		}
 	}
-	return s.visibleTitlesWith(vis, pr.User, titles), nil
+	return s.visibleTitlesWithCtx(ctx, vis, pr.User, titles), nil
 }
 
 // playlistItemRows lists a playlist's items and renders only the page the
@@ -372,7 +372,7 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 			return playlistRows{}, err
 		}
 	} else {
-		titles = s.visibleTitlesWith(s.visibilityCtx(ctx), pr.User, s.getTitles(ctx, pl.Items))
+		titles = s.visibleTitlesWithCtx(ctx, s.visibilityCtx(ctx), pr.User, s.getTitles(ctx, pl.Items))
 	}
 	types := map[frontend.MediaType]bool{}
 	for _, t := range titles {

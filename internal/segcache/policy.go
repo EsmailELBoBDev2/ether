@@ -113,10 +113,13 @@ func (c *Cache) RecordProvenance(p core.CacheProvenance) {
 		return
 	}
 	r := c.releaseLocked(p.ReleaseID)
+	r.users++
+	defer c.releaseUse(r)
 	now := c.now()
 	c.mu.Unlock()
 	r.metaMu.Lock()
 	defer r.metaMu.Unlock()
+	c.loadExperience(r)
 	c.mu.Lock()
 	e := &r.experience
 	if e.CachedAt.IsZero() {

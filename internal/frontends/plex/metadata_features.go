@@ -275,7 +275,7 @@ func (s *Server) episodeOrderList(ctx context.Context, pr *Request, ts []fronten
 			}
 			defer func() { <-sem }()
 			if kids, e := s.metadataChildren(ctx, pr, k); e == nil {
-				n := len(s.visibleTitles(pr.User, kids))
+				n := len(s.visibleTitles(ctx, pr.User, kids))
 				mu.Lock()
 				v.children[k] = n
 				mu.Unlock()
@@ -310,7 +310,7 @@ func (s *Server) applyEpisodeOrder(ctx context.Context, pr *Request, t *frontend
 			return
 		}
 		if kids, e := s.metadataChildren(ctx, pr, t.Key); e == nil {
-			m.ChildCount = model.Ptr(len(s.visibleTitles(pr.User, kids)))
+			m.ChildCount = model.Ptr(len(s.visibleTitles(ctx, pr.User, kids)))
 		}
 		return
 	}

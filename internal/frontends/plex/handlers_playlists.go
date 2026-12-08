@@ -84,7 +84,7 @@ func (s *Server) expandKey(ctx context.Context, pr *Request, k frontend.RatingKe
 		if err != nil {
 			return nil, err
 		}
-		if t == nil || !s.canSeePluginTitle(pr.User, t) {
+		if t == nil || !s.canSeePluginTitle(ctx, pr.User, t) {
 			return nil, frontend.ErrNotFound
 		}
 		if s.plexTypeFor(t) == "playlist" {
@@ -114,13 +114,13 @@ func (s *Server) expandKey(ctx context.Context, pr *Request, k frontend.RatingKe
 			if excludeVideo && title.MediaClass == frontend.MediaClassVideo {
 				continue
 			}
-			if s.canSeePluginTitle(pr.User, &title) && s.pluginAwarePlayable(ctx, pr.User, &title) {
+			if s.canSeePluginTitle(ctx, pr.User, &title) && s.pluginAwarePlayable(ctx, pr.User, &title) {
 				out = append(out, title.Key)
 			}
 		}
 		return capKeys(out), nil
 	}
-	selection := s.exp().NewPlaylistSelection(frontend.PlaylistSelectionOptions{Playlists: s.playlists(), Collections: s.collections(), Visibility: s.visibility(), Children: func(ctx context.Context, key frontend.RatingKey) ([]frontend.Title, error) {
+	selection := s.exp().NewPlaylistSelection(frontend.PlaylistSelectionOptions{Playlists: s.playlists(), Collections: s.collections(), Visibility: s.visibilityCtx(ctx), Children: func(ctx context.Context, key frontend.RatingKey) ([]frontend.Title, error) {
 		return s.metadataChildren(ctx, pr, key)
 	}, Grandchildren: func(ctx context.Context, key frontend.RatingKey) ([]frontend.Title, error) {
 		return s.metadataGrandchildren(ctx, pr, key)
@@ -431,7 +431,7 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 					if err == nil {
 						out = append(out, sub...)
 					}
-				} else if s.canSeePluginTitle(pr.User, &t) && s.pluginAwarePlayable(noExpandCtx, pr.User, &t) {
+				} else if s.canSeePluginTitle(ctx, pr.User, &t) && s.pluginAwarePlayable(noExpandCtx, pr.User, &t) {
 					out = append(out, t.Key)
 				}
 				if len(out) >= maxExpand {

@@ -198,7 +198,7 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 		return pluginSectionPaint{err: err}
 	}
 	secCopy := sec
-	vis := s.sectionVisibility(sec)
+	vis := s.sectionVisibility(ctx, sec)
 	plan := pluginSectionPaint{scanTruncated: result.ScanTruncated, served: map[string]frontend.Hub{}}
 	for _, row := range result.Rows {
 		rawItems := pluginShelfTitles(row)
@@ -312,7 +312,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		candidateCount = max(visibleCount, frontend.MaxPageRows)
 		hc.visible = candidateCount
 	}
-	vis := s.sectionVisibility(sec)
+	vis := s.sectionVisibility(ctx, sec)
 	served := map[string]frontend.Hub{}
 	var layoutHubs []frontend.Hub
 	var layoutNeutral []frontend.NeutralHomeRow
@@ -749,7 +749,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		if isPluginKindSection(sec) {
 			progressStart := len(pages)
 			for _, spec := range progress {
-				pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, s.visibility()))
+				pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, s.visibilityCtx(ctx)))
 			}
 			plan := s.preparePluginSectionHubs(ctx, pr, sec, count)
 			pluginScanTruncated = pluginScanTruncated || plan.scanTruncated
@@ -773,7 +773,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 						plan.served = map[string]frontend.Hub{}
 					}
 					plan.served[hub.ID] = hub
-					plan.pages = append(plan.pages, s.prepareHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{visible: count, section: sec.ID, renderSec: &secCopy}, s.sectionVisibility(sec)))
+					plan.pages = append(plan.pages, s.prepareHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{visible: count, section: sec.ID, renderSec: &secCopy}, s.sectionVisibility(ctx, sec)))
 					plan.layout = append(plan.layout, frontend.NeutralHomeRow{})
 				}
 			}
@@ -835,7 +835,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		secCopy := sec
 		secCtx := s.withSectionVisibilityScope(ctx, sec, pr.User)
 		renderHC := hubCtx{visible: candidateCount, renderSec: &secCopy}
-		vis := s.sectionVisibility(sec)
+		vis := s.sectionVisibility(ctx, sec)
 		secProv := false
 		var specs []hubSpec
 
@@ -900,7 +900,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			loader.LoadRowFacts(ctx, candidates)
 		}
 		for _, spec := range progress {
-			pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, s.visibility()))
+			pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, s.visibilityCtx(ctx)))
 		}
 		for _, spec := range specs {
 			pages = append(pages, s.prepareHub(secCtx, pr, spec, renderHC, vis))

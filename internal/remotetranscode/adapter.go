@@ -370,6 +370,13 @@ func (s *Session) observe(r *http.Response) error {
 	if !validRungs(st.Rungs) {
 		return ErrUncertain
 	}
+	// Verified retirement frees the adapter slot before publishing done.
+	// Take the adapter lock first, as Adapter.Session does.
+	retired := st.State == "retired" && s.adapter != nil
+	if retired {
+		s.adapter.mu.Lock()
+		defer s.adapter.mu.Unlock()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.independent = st.IndependentSegments
@@ -402,6 +409,9 @@ func (s *Session) observe(r *http.Response) error {
 	if st.State == "retired" || st.State == "unverified" {
 		if st.State == "unverified" {
 			s.terminal = core.ErrEncoderInputUnverified
+		}
+		if retired && s.adapter.sessions[s.id] == s {
+			delete(s.adapter.sessions, s.id)
 		}
 		close(s.done)
 	}

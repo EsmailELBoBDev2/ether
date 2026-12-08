@@ -31,7 +31,7 @@ func (s *Server) sharedDiscovery(ctx context.Context, pr *Request, hc frontend.H
 		var discovery []frontend.Hub
 		// The caller attributes candidates to each authorized library block.
 		// Filtering here by the default section would lose custom-library titles.
-		vis := s.visibility()
+		vis := s.visibilityCtx(ctx)
 		vis.SectionFor = nil
 		for _, spec := range s.discoveryHubsFor(ctx, pr, discoveryCount, false, vis) {
 			discovery = append(discovery, spec.Hub)

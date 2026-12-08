@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/httpjson"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/viewspec"
 )
 
@@ -120,7 +121,10 @@ type Summary struct {
 	Host  string      `json:"host,omitempty"`
 }
 
-func (m *Manager) summary(r Record, h Health) Summary {
+func (m *Manager) summary(ctx context.Context, r Record, h Health) Summary {
+	if !reqmemo.Active(ctx) {
+		ctx = reqmemo.With(ctx)
+	}
 	s := Summary{ID: r.ID, Name: r.Name, Version: r.Version, Kind: r.Kind, Enabled: r.Enabled,
 		Verified: r.Verified, Shadow: r.Shadow, AutoUpdate: r.AutoUpdate, UpdateVersion: r.UpdateVersion,
 		PrevVersion: r.PrevVersion, Health: h.Status, HealthReason: h.Reason, HealthSidecar: h.Sidecar, SourceKind: r.SourceKind,
@@ -143,7 +147,7 @@ func (m *Manager) summary(r Record, h Health) Summary {
 		s.Summary = r.Manifest.Ether.Summary
 		if key, ok := strings.CutPrefix(s.Summary, "$t:"); ok {
 			s.Summary = key
-			if v, ok := m.ResolveText(context.Background(), r.ID, key, "en"); ok && strings.TrimSpace(v) != "" {
+			if v, ok := m.ResolveText(ctx, r.ID, key, "en"); ok && strings.TrimSpace(v) != "" {
 				s.Summary = v
 			}
 		}
@@ -151,11 +155,11 @@ func (m *Manager) summary(r Record, h Health) Summary {
 			s.Capabilities = append(s.Capabilities, string(c))
 		}
 	}
-	s.Icon = m.resolveIconURL(context.Background(), r)
+	s.Icon = m.resolveIconURL(ctx, r)
 	// Plugin copy is often a "$t:" key; owners see the plugin's own text.
 	if key, ok := strings.CutPrefix(s.Summary, "$t:"); ok {
 		s.Summary = r.Manifest.Description
-		if text, found := m.ResolveText(context.Background(), r.ID, key, "en"); found {
+		if text, found := m.ResolveText(ctx, r.ID, key, "en"); found {
 			s.Summary = text
 		}
 	}
@@ -448,7 +452,7 @@ func (m *Manager) handleList(w http.ResponseWriter, r *http.Request) {
 	out := make([]Summary, 0, len(recs))
 	for _, rec := range recs {
 		h, _ := m.store.health(r.Context(), rec.ID)
-		out = append(out, m.summary(rec, m.liveHealth(rec, h)))
+		out = append(out, m.summary(r.Context(), rec, m.liveHealth(rec, h)))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"plugins": out})
 }
@@ -463,7 +467,7 @@ func (m *Manager) handleGet(w http.ResponseWriter, r *http.Request) {
 	h, _ := m.store.health(r.Context(), id)
 	h = m.liveHealth(rec, h)
 	g, _ := m.store.grants(r.Context(), id)
-	d := Detail{Summary: m.summary(rec, h), Manifest: m.localizedKindLibraries(r.Context(), id, rec.Manifest), RuntimeLimits: m.grantedRuntimeLimits(rec.Manifest), HealthDetail: h}
+	d := Detail{Summary: m.summary(r.Context(), rec, h), Manifest: m.localizedKindLibraries(r.Context(), id, rec.Manifest), RuntimeLimits: m.grantedRuntimeLimits(rec.Manifest), HealthDetail: h}
 	m.mu.Lock()
 	endpoint := m.connectionEndpoint
 	m.mu.Unlock()
@@ -631,7 +635,7 @@ func (m *Manager) handleInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h, _ := m.store.health(r.Context(), rec.ID)
-	writeJSON(w, http.StatusCreated, m.summary(rec, h))
+	writeJSON(w, http.StatusCreated, m.summary(r.Context(), rec, h))
 }
 
 func (m *Manager) handleGetAutoUpdate(w http.ResponseWriter, r *http.Request) {
@@ -782,7 +786,7 @@ func (m *Manager) handleAddonInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h, _ := m.store.health(r.Context(), rec.ID)
-	writeJSON(w, http.StatusOK, m.summary(rec, h))
+	writeJSON(w, http.StatusOK, m.summary(r.Context(), rec, h))
 }
 
 // failAddon reports an add-on link that could not be read in the owner's
@@ -1142,7 +1146,7 @@ func (m *Manager) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h, _ := m.store.health(r.Context(), rec.ID)
-	writeJSON(w, http.StatusOK, m.summary(rec, h))
+	writeJSON(w, http.StatusOK, m.summary(r.Context(), rec, h))
 }
 
 func (m *Manager) handleRollback(w http.ResponseWriter, r *http.Request) {
@@ -1152,7 +1156,7 @@ func (m *Manager) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h, _ := m.store.health(r.Context(), rec.ID)
-	writeJSON(w, http.StatusOK, m.summary(rec, h))
+	writeJSON(w, http.StatusOK, m.summary(r.Context(), rec, h))
 }
 
 func (m *Manager) handleRemove(w http.ResponseWriter, r *http.Request) {

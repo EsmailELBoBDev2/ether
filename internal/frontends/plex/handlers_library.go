@@ -1263,8 +1263,10 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 		if len(page.Items) == 0 {
 			break
 		}
+		pageCtx := s.withRatingBatch(ctx, pr.User, page.Items)
+		vis := s.visibilityCtx(ctx)
 		for _, t := range page.Items {
-			if needsPostPolicy && !s.visibleTitle(ctx, pr.User, &t) {
+			if !s.visibleTitleWith(pageCtx, vis, pr.User, &t) {
 				hidden++
 				continue
 			}
@@ -1615,7 +1617,7 @@ func (s *Server) sectionSearch(w http.ResponseWriter, r *http.Request, sec Secti
 			ctx = frontend.WithLibraryVisibilityScope(ctx, scope)
 			fetch = min(max(limit*4, 50), 200)
 		}
-		search := s.searchExperience()
+		search := s.searchExperience(ctx)
 		res, err := search.Keyword(ctx, pr.User, query, []frontend.MediaType{t}, fetch)
 		if err != nil {
 			mc.Title2 = "Search for '" + query + "'"
@@ -1637,8 +1639,8 @@ func (s *Server) sectionSearch(w http.ResponseWriter, r *http.Request, sec Secti
 }
 
 // filterAllowed drops titles in sections the user cannot see.
-func (s *Server) filterAllowed(u *frontend.User, ts []frontend.Title) []frontend.Title {
-	return s.visibleTitles(u, ts)
+func (s *Server) filterAllowed(ctx context.Context, u *frontend.User, ts []frontend.Title) []frontend.Title {
+	return s.visibleTitles(ctx, u, ts)
 }
 
 func (s *Server) sectionFacet(w http.ResponseWriter, r *http.Request, sec Section, sub string) {
@@ -2022,7 +2024,7 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 	// render applies, so the total and the page are what rendering the
 	// whole row and slicing it produced.
 	items = s.onDeckWindowed(items, state)
-	items = s.takeVisible(pr.User, items, len(items))
+	items = s.takeVisible(ctx, pr.User, items, len(items))
 	items = s.openableTitles(withStoredPolicy(ctx), pr.User, items, shelfContainsAll(ctx, items))
 	items = items[:min(len(items), plexOnDeckLimit)]
 	total := len(items)
@@ -2048,7 +2050,7 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 // episodes in full (tag ids, Guid, Rating, streams), with the section key on
 // the home route and the section UUID on the other routes.
 func (s *Server) onDeckItems(ctx context.Context, pr *Request, items []frontend.Title, state map[frontend.RatingKey]frontend.WatchStatus, home bool) []model.Metadata {
-	items = s.takeVisible(pr.User, items, len(items))
+	items = s.takeVisible(ctx, pr.User, items, len(items))
 	md := s.renderTitles(ctx, pr, items, renderOpts{detail: true, media: true, detailEpisodes: true, state: state})
 	for i := range md {
 		md[i].Guid = nil
@@ -2059,7 +2061,7 @@ func (s *Server) onDeckItems(ctx context.Context, pr *Request, items []frontend.
 		md[i].AllowSync = model.Ptr(s.downloadsAllowed(pr.User) && isPlayable(frontend.MediaType(md[i].Type)))
 		if !home {
 			md[i].LibrarySectionKey = ""
-			if sec, ok := s.sectionByID(md[i].LibrarySectionID); ok {
+			if sec, ok := s.sectionByIDCtx(ctx, md[i].LibrarySectionID); ok {
 				md[i].LibrarySectionUUID = sec.UUID
 			}
 		}
@@ -2074,7 +2076,7 @@ func (s *Server) sectionRecentlyViewed(w http.ResponseWriter, r *http.Request, s
 	mc := s.sectionContainer(sec)
 	mc.Title2 = "Recently Viewed"
 	if s.state() != nil && pr.User != nil {
-		recent := s.exp().NewRecent(frontend.RecentOptions{Visibility: s.sectionVisibility(sec), Unrestricted: func(u *frontend.User) bool { return !s.viewerRestricted(u) }})
+		recent := s.exp().NewRecent(frontend.RecentOptions{Visibility: s.sectionVisibility(ctx, sec), Unrestricted: func(u *frontend.User) bool { return !s.viewerRestricted(u) }})
 		history := s.state().History
 		if settings, ok := s.state().(frontend.RecentlyViewedSettingsState); ok {
 			history = settings.RecentlyViewedSettings

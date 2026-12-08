@@ -24,8 +24,8 @@ func (s *Server) saferFetchCount(u *frontend.User, want int) int {
 	return n
 }
 
-func (s *Server) takeVisible(u *frontend.User, ts []frontend.Title, want int) []frontend.Title {
-	out := s.visibleTitles(u, ts)
+func (s *Server) takeVisible(ctx context.Context, u *frontend.User, ts []frontend.Title, want int) []frontend.Title {
+	out := s.visibleTitles(ctx, u, ts)
 	if want > 0 && len(out) > want {
 		return out[:want]
 	}
@@ -39,15 +39,12 @@ func (s *Server) catalogBrowse(ctx context.Context, q frontend.BrowseQuery) (fro
 	return s.catalog().Browse(ctx, q)
 }
 
-func (s *Server) visibleTitles(u *frontend.User, ts []frontend.Title) []frontend.Title {
-	return s.visibleTitlesWith(s.visibility(), u, ts)
-}
-
-func (s *Server) visibleTitlesWith(vis frontend.Visibility, u *frontend.User, ts []frontend.Title) []frontend.Title {
-	return s.visibleTitlesWithCtx(context.Background(), vis, u, ts)
+func (s *Server) visibleTitles(ctx context.Context, u *frontend.User, ts []frontend.Title) []frontend.Title {
+	return s.visibleTitlesWithCtx(ctx, s.visibilityCtx(ctx), u, ts)
 }
 
 func (s *Server) visibleTitlesWithCtx(ctx context.Context, vis frontend.Visibility, u *frontend.User, ts []frontend.Title) []frontend.Title {
+	ctx = s.withRatingBatch(ctx, u, ts)
 	hasPlugin := false
 	for i := range ts {
 		if ts[i].Key.IsPluginKey() {
@@ -70,7 +67,7 @@ func (s *Server) visibleTitlesWithCtx(ctx context.Context, vis frontend.Visibili
 		out := make([]frontend.Title, 0, len(ts))
 		for i := range ts {
 			if ts[i].Key.IsPluginKey() {
-				if s.canSeePluginTitle(u, &ts[i]) {
+				if s.canSeePluginTitle(ctx, u, &ts[i]) {
 					out = append(out, ts[i])
 				}
 			} else if catOK[ts[i].Key] {
@@ -80,30 +77,17 @@ func (s *Server) visibleTitlesWithCtx(ctx context.Context, vis frontend.Visibili
 		return out
 	}
 	out := vis.TitlesAllowedContext(ctx, u, ts)
-	metaSrc := s.libraryMetadata()
-	if !s.needPlexRatingFilter(u) || metaSrc == nil {
-		return out
-	}
-	keys := make([]frontend.RatingKey, 0, len(out))
-	for i := range out {
-		keys = append(keys, out[i].Key)
-	}
-	rows := metaSrc.CachedMany(context.Background(), keys)
-	var guids map[frontend.RatingKey]string
-	if guidSrc := s.libraryGUIDs(); guidSrc != nil {
-		guids = guidSrc.CachedMany(context.Background(), keys)
-	}
 	kept := out[:0]
 	for i := range out {
-		if s.plexMetaRatingAllowedCached(u, &out[i], rows, guids) {
+		if s.plexMetaRatingAllowed(ctx, u, &out[i]) {
 			kept = append(kept, out[i])
 		}
 	}
 	return kept
 }
 
-func (s *Server) titleAllowed(u *frontend.User, t *frontend.Title) bool {
-	return frontend.TitleAllowed(s.policy(), u, t) && s.plexMetaRatingAllowed(u, t)
+func (s *Server) titleAllowed(ctx context.Context, u *frontend.User, t *frontend.Title) bool {
+	return frontend.TitleAllowedContext(ctx, s.policy(), u, t) && s.plexMetaRatingAllowed(ctx, u, t)
 }
 
 func titleInSectionType(titleType, sectionType frontend.MediaType) bool {
@@ -180,9 +164,9 @@ func (s *Server) visibilityCtx(ctx context.Context) frontend.Visibility {
 // authorization: titles of any other media type are rejected, and library
 // access is checked against sec.ID rather than the canonical section for that
 // media type.
-func (s *Server) sectionVisibility(sec Section) frontend.Visibility {
+func (s *Server) sectionVisibility(ctx context.Context, sec Section) frontend.Visibility {
 	if sec.ID == 0 {
-		return s.visibility()
+		return s.visibilityCtx(ctx)
 	}
 	return s.visibilityWithSectionFor(func(t frontend.MediaType) (int, bool) {
 		if titleInSectionType(t, sec.Type) {
@@ -195,10 +179,11 @@ func (s *Server) sectionVisibility(sec Section) frontend.Visibility {
 // openableTitles is the common row/detail admission decision. A pinned shelf
 // retains its availability cut, but never bypasses current authorization.
 func (s *Server) openableTitles(ctx context.Context, u *frontend.User, ts []frontend.Title, pinned bool) []frontend.Title {
-	return s.openableTitlesWith(ctx, s.visibility(), u, ts, pinned)
+	return s.openableTitlesWith(ctx, s.visibilityCtx(ctx), u, ts, pinned)
 }
 
 func (s *Server) openableTitlesWith(ctx context.Context, vis frontend.Visibility, u *frontend.User, ts []frontend.Title, pinned bool) []frontend.Title {
+	ctx = s.withRatingBatch(ctx, u, ts)
 	// Plugin items are authorized by the Experience when projected; the
 	// catalogue openability and built-in visibility checks do not know them,
 	// so keep them without those filters (spec §6.4).
@@ -214,7 +199,7 @@ func (s *Server) openableTitlesWith(ctx context.Context, vis frontend.Visibility
 	if len(kind) > 0 && len(catalog) == 0 {
 		out := kind[:0]
 		for i := range kind {
-			if s.canSeePluginTitle(u, &kind[i]) {
+			if s.canSeePluginTitle(ctx, u, &kind[i]) {
 				out = append(out, kind[i])
 			}
 		}
@@ -247,7 +232,7 @@ func (s *Server) openableTitlesWith(ctx context.Context, vis frontend.Visibility
 	out := make([]frontend.Title, 0, len(orig))
 	for i := range orig {
 		if orig[i].Key.IsPluginKey() {
-			if s.canSeePluginTitle(u, &orig[i]) {
+			if s.canSeePluginTitle(ctx, u, &orig[i]) {
 				out = append(out, orig[i])
 			}
 		} else if catOK[orig[i].Key] {
@@ -271,9 +256,9 @@ func (s *Server) visibleTitleWith(ctx context.Context, vis frontend.Visibility, 
 		return false
 	}
 	if _, pinned := shelfMember(ctx, t.Key); pinned {
-		return frontend.TitleAllowedContext(ctx, s.policy(), u, t) && s.plexMetaRatingAllowed(u, t)
+		return frontend.TitleAllowedContext(ctx, s.policy(), u, t) && s.plexMetaRatingAllowed(ctx, u, t)
 	}
-	return vis.Visible(ctx, u, t) && s.plexMetaRatingAllowed(u, t)
+	return vis.Visible(ctx, u, t) && s.plexMetaRatingAllowed(ctx, u, t)
 }
 
 func (s *Server) futurePlaybackTitle(t *frontend.Title) bool {
@@ -296,7 +281,7 @@ func (s *Server) playableTitle(ctx context.Context, u *frontend.User, t *fronten
 	if t != nil && (t.MediaClass == frontend.MediaClassBook || t.MBItemType == "Book") {
 		return false
 	}
-	return s.visibilityCtx(ctx).Playable(ctx, u, t) && s.plexMetaRatingAllowed(u, t)
+	return s.visibilityCtx(ctx).Playable(ctx, u, t) && s.plexMetaRatingAllowed(ctx, u, t)
 }
 
 // pluginAwarePlayable is playableTitle for plugin items. A plugin item's
@@ -310,7 +295,7 @@ func (s *Server) pluginAwarePlayable(ctx context.Context, u *frontend.User, t *f
 		return false
 	}
 	if t != nil && t.Key.IsPluginKey() {
-		return s.plexMetaRatingAllowed(u, t)
+		return s.plexMetaRatingAllowed(ctx, u, t)
 	}
 	return s.playableTitle(ctx, u, t)
 }
@@ -323,7 +308,7 @@ func (s *Server) availableForViewer(ctx context.Context, u *frontend.User, ts []
 		}
 	}
 	if !hasPlugin {
-		return s.visibility().Available(ctx, u, ts)
+		return s.visibilityCtx(ctx).Available(ctx, u, ts)
 	}
 	catalog := make([]frontend.Title, 0, len(ts))
 	for i := range ts {
@@ -331,7 +316,7 @@ func (s *Server) availableForViewer(ctx context.Context, u *frontend.User, ts []
 			catalog = append(catalog, ts[i])
 		}
 	}
-	avail := s.visibility().Available(ctx, u, catalog)
+	avail := s.visibilityCtx(ctx).Available(ctx, u, catalog)
 	catOK := make(map[frontend.RatingKey]bool, len(avail))
 	for i := range avail {
 		catOK[avail[i].Key] = true
@@ -375,7 +360,7 @@ func (s *Server) withSeriesRows(ctx context.Context, u *frontend.User, ts []fron
 		return ctx
 	}
 	if rows, ok := s.catalog().(frontend.VisibilityRowsCatalog); ok {
-		parents, err := rows.CachedVisibilityRows(ctx, shows, s.visibility().TitleFacts(u))
+		parents, err := rows.CachedVisibilityRows(ctx, shows, s.visibilityCtx(ctx).TitleFacts(u))
 		if err == nil {
 			merged := make(map[frontend.RatingKey]frontend.Title, len(have)+len(parents))
 			for k, t := range have {

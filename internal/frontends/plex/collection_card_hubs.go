@@ -17,7 +17,7 @@ type collectionCardHubSource interface {
 
 func (s *Server) renderCollectionCardHub(ctx context.Context, pr *Request, hub frontend.Hub) model.Hub {
 	out := model.Hub{Title: hub.Title, Type: "collection", HubIdentifier: hub.ID, Style: "shelf", Promoted: model.Ptr(true)}
-	vis := s.visibility()
+	vis := s.visibilityCtx(ctx)
 	for _, collection := range hub.Collections {
 		if vis.CollectionAllowed(pr.User, &collection) {
 			dir := s.collectionDirectory(ctx, &collection)

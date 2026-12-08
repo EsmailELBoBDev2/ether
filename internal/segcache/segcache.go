@@ -161,8 +161,7 @@ type Cache struct {
 var _ core.SegmentCache = (*Cache)(nil)
 
 // release is the index record of one release directory. id and dir are
-// immutable; the rest is guarded by Cache.mu. Records are never deleted while
-// the cache is open (an emptied release keeps its directory and metadata).
+// immutable; the rest is guarded by Cache.mu except as noted.
 type release struct {
 	id               string
 	dir              string
@@ -171,8 +170,10 @@ type release struct {
 	bytes            int64
 	lastUsed         int64
 	deleting         map[int]int // count of in-flight unlinks per key; never rediscover before unlink completes
-	unlinkGeneration uint64      // detects unlinks during an unlocked startup stat
-	metaOK           bool        // directory and release.json exist on disk
+	unlinkGeneration uint64      // detects unlinks during an unlocked stat
+	users            int         // callers holding the record across unlocked I/O
+	historyLoaded    bool
+	metaOK           bool // directory and release.json exist on disk
 	// metaMu serializes writing release.json: concurrent Puts for a new
 	// release would otherwise race their atomic renames onto the same
 	// file, which Windows refuses ("Access is denied").
@@ -515,6 +516,8 @@ func (c *Cache) PutParts(releaseID string, segment int, head, data []byte) error
 			releaseID, segment, size, b, ErrTooLarge)
 	}
 	r := c.releaseLocked(releaseID)
+	r.users++
+	defer c.releaseUse(r)
 	metaOK := r.metaOK
 	c.mu.Unlock()
 
@@ -620,6 +623,7 @@ func (c *Cache) Unpin(releaseID string, reason string) error {
 	delete(set, reason)
 	if len(set) == 0 {
 		delete(c.pins, releaseID)
+		c.reapReleaseLocked(c.rels[releaseID])
 		c.parkDirty = true
 	}
 	c.mu.Unlock()
@@ -927,9 +931,63 @@ func (c *Cache) releaseLocked(releaseID string) *release {
 	return r
 }
 
+// Reaping forgets the memory index only. Disk provenance remains available
+// when the release returns, including records written before any segment.
+func (c *Cache) reapReleaseLocked(r *release) {
+	if r != nil && r.users == 0 && len(r.segs) == 0 && len(r.deleting) == 0 && !c.pinnedLocked(r.id) {
+		delete(c.rels, r.id)
+	}
+}
+
+func (c *Cache) releaseUse(r *release) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.releaseUseLocked(r)
+}
+
+func (c *Cache) releaseUseLocked(r *release) {
+	r.users--
+	c.reapReleaseLocked(r)
+}
+
+func readExperience(dir string) experience {
+	var history experience
+	if b, err := os.ReadFile(filepath.Join(dir, "experience.json")); err == nil {
+		_ = json.Unmarshal(b, &history)
+	}
+	return history
+}
+
+// loadExperience serializes with writers through metaMu. A previous
+// incarnation may still have a provenance write queued when it is reaped.
+func (c *Cache) loadExperience(r *release) {
+	c.mu.Lock()
+	loaded := r.historyLoaded
+	c.mu.Unlock()
+	if loaded {
+		return
+	}
+	c.flushExperience()
+	history := readExperience(r.dir)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.setExperienceLocked(r, history)
+}
+
+func (c *Cache) setExperienceLocked(r *release, history experience) {
+	if !r.historyLoaded {
+		if ts := r.experience.CachedAt; !ts.IsZero() && (history.CachedAt.IsZero() || ts.Before(history.CachedAt)) {
+			history.CachedAt = ts
+		}
+		r.experience = history
+		r.historyLoaded = true
+	}
+}
+
 func (c *Cache) ensureReleaseDir(r *release, force bool) error {
 	r.metaMu.Lock()
 	defer r.metaMu.Unlock()
+	c.loadExperience(r)
 	if !force {
 		c.mu.Lock()
 		done := r.metaOK
@@ -1006,6 +1064,7 @@ func (c *Cache) finishDeletingLocked(r *release, seg int) {
 	} else {
 		r.deleting[seg] = n - 1
 	}
+	c.reapReleaseLocked(r)
 }
 
 func (c *Cache) queueUnlinkLocked(e *entry) {
@@ -1612,36 +1671,32 @@ func (c *Cache) discoverLocked(ctx context.Context, id string, seg int) *release
 	if c.passThrough || c.closed || ctx.Err() != nil || validKey(id, seg) != nil {
 		return nil
 	}
-	r := c.rels[id]
-	if r != nil && (r.segs[seg] != nil || r.deleting[seg] > 0) {
+	r := c.releaseLocked(id)
+	if r.segs[seg] != nil || r.deleting[seg] > 0 {
 		return r
 	}
-	loadHistory := r == nil
-	var generation uint64
-	if r != nil {
-		generation = r.unlinkGeneration
-	}
+	r.users++
+	defer c.releaseUseLocked(r)
+	loadHistory := !r.historyLoaded
+	generation := r.unlinkGeneration
 	c.mu.Unlock()
 	dir := filepath.Join(c.dataDir, releaseDirRel(id))
 	path := filepath.Join(dir, segName(seg))
 	info, corrupt := inspectSegment(ctx, id, dir, path)
 	var history experience
 	if info != nil && loadHistory && ctx.Err() == nil {
-		if b, err := os.ReadFile(filepath.Join(dir, "experience.json")); err == nil {
-			_ = json.Unmarshal(b, &history)
-		}
+		c.flushExperience()
+		history = readExperience(dir)
 	}
 	c.mu.Lock()
 	if c.closed || ctx.Err() != nil {
 		return nil
 	}
-	r = c.rels[id]
-	if r != nil && (r.segs[seg] != nil || r.deleting[seg] > 0 || r.unlinkGeneration != generation) {
+	if r.segs[seg] != nil || r.deleting[seg] > 0 || r.unlinkGeneration != generation {
 		return r
 	}
 	if corrupt {
 		// Fence a concurrent discovery or startup stat across the unlink.
-		r = c.releaseLocked(id)
 		if r.deleting == nil {
 			r.deleting = make(map[int]int)
 		}
@@ -1655,9 +1710,8 @@ func (c *Cache) discoverLocked(ctx context.Context, id string, seg int) *release
 	if info == nil {
 		return r
 	}
-	if r == nil {
-		r = c.releaseLocked(id)
-		r.experience = history
+	if loadHistory {
+		c.setExperienceLocked(r, history)
 	}
 	r.metaOK = true
 	c.insertLocked(r, seg, info.Size()-headerSize, info.ModTime().UnixNano())
@@ -1784,40 +1838,40 @@ func (c *Cache) indexDisk(ctx context.Context) error {
 func (c *Cache) accountSegment(ctx context.Context, id string, seg int, path string, history experience) {
 	for ctx.Err() == nil {
 		c.mu.Lock()
-		r := c.rels[id]
-		if c.closed || (r != nil && (r.segs[seg] != nil || r.deleting[seg] > 0)) {
+		if c.closed {
 			c.mu.Unlock()
 			return
 		}
-		var generation uint64
-		if r != nil {
-			generation = r.unlinkGeneration
+		r := c.releaseLocked(id)
+		if r.segs[seg] != nil || r.deleting[seg] > 0 {
+			c.mu.Unlock()
+			return
 		}
+		r.users++
+		generation := r.unlinkGeneration
 		c.mu.Unlock()
 
 		// Keep disk IO outside both the cache and stripe locks. A writer
 		// publishing this key wins, and a completed unlink invalidates the stat.
 		info, err := os.Lstat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() < headerSize {
+			c.releaseUse(r)
 			return
 		}
 		st := c.stripe(id, seg)
 		st.RLock()
 		c.mu.Lock()
-		r = c.rels[id]
 		retry := false
 		switch {
 		case c.closed:
-		case r == nil:
-			r = c.releaseLocked(id)
-			r.experience = history
-			c.insertAccountedLocked(r, seg, info)
 		case r.segs[seg] != nil || r.deleting[seg] > 0:
 		case r.unlinkGeneration != generation:
 			retry = true
 		default:
+			c.setExperienceLocked(r, history)
 			c.insertAccountedLocked(r, seg, info)
 		}
+		c.releaseUseLocked(r)
 		c.mu.Unlock()
 		st.RUnlock()
 		if !retry {

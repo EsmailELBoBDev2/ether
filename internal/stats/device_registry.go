@@ -57,7 +57,7 @@ func (r *deviceRegistry) load() ([]Device, error) {
 	if err := r.seedHistory(); err != nil {
 		return nil, err
 	}
-	rows, err := r.db.Query(`SELECT id,client_identifier,name,platform,created_at FROM stats_device_registry ORDER BY id`)
+	rows, err := r.db.Query(`SELECT id,client_identifier,name,platform,created_at FROM stats_device_registry ORDER BY id LIMIT ?`, maxDevices)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +195,13 @@ func (r *deviceRegistry) apply(batch []deviceRequest) {
 				var id int64
 				err = tx.QueryRowContext(ctx, `UPDATE stats_device_registry_counter SET next_id=next_id+1 WHERE id=1 RETURNING next_id-1`).Scan(&id)
 				if err == nil {
-					err = tx.QueryRowContext(ctx, `INSERT INTO stats_device_registry(id,client_identifier,name,platform,created_at) VALUES(?,?,?,?,?) ON CONFLICT(client_identifier) DO UPDATE SET name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE stats_device_registry.name END,platform=CASE WHEN excluded.platform<>'' THEN excluded.platform ELSE stats_device_registry.platform END RETURNING id,client_identifier,name,platform,created_at`, id, d.ClientIdentifier, d.Name, d.Platform, d.CreatedAt).Scan(&d.ID, &d.ClientIdentifier, &d.Name, &d.Platform, &d.CreatedAt)
+					err = tx.QueryRowContext(ctx, `INSERT INTO stats_device_registry(id,client_identifier,name,platform,created_at) SELECT ?,?,?,?,?
+WHERE EXISTS (SELECT 1 FROM stats_device_registry WHERE client_identifier=?)
+   OR (SELECT COUNT(*) FROM stats_device_registry) < ?
+ON CONFLICT(client_identifier) DO UPDATE SET name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE stats_device_registry.name END,platform=CASE WHEN excluded.platform<>'' THEN excluded.platform ELSE stats_device_registry.platform END RETURNING id,client_identifier,name,platform,created_at`, id, d.ClientIdentifier, d.Name, d.Platform, d.CreatedAt, d.ClientIdentifier, maxDevices).Scan(&d.ID, &d.ClientIdentifier, &d.Name, &d.Platform, &d.CreatedAt)
+					if errors.Is(err, sql.ErrNoRows) {
+						d, err = Device{ID: 1}, nil
+					}
 				}
 			} else {
 				_, err = tx.ExecContext(ctx, `UPDATE stats_device_registry SET name=?,platform=?,created_at=CASE WHEN created_at=0 THEN ? ELSE created_at END WHERE id=?`, d.Name, d.Platform, d.CreatedAt, d.ID)

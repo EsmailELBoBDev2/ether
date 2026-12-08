@@ -1151,7 +1151,7 @@ func (s *Server) reportPlaybackFailure(ctx context.Context, pr *Request, p *play
 }
 
 func (s *Server) playbackContentRefusal(ctx context.Context, pr *Request, title *frontend.Title) error {
-	if title != nil && (!s.plexMetaRatingAllowed(pr.User, title) || frontend.PlaybackRatingBlocked(ctx, pr.User, title, func(ctx context.Context, key frontend.RatingKey) (*frontend.Title, error) {
+	if title != nil && (!s.plexMetaRatingAllowed(ctx, pr.User, title) || frontend.PlaybackRatingBlocked(ctx, pr.User, title, func(ctx context.Context, key frontend.RatingKey) (*frontend.Title, error) {
 		return s.metadataTitle(ctx, pr, key)
 	})) {
 		return frontend.ErrContentRating
@@ -3930,7 +3930,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok || ps == nil {
 		t, err := s.metadataTitle(ctx, pr, key)
-		if err == nil && !t.Key.IsPluginKey() && !s.titleVisible(pr.User, t) {
+		if err == nil && !t.Key.IsPluginKey() && !s.titleVisible(ctx, pr.User, t) {
 			err = frontend.ErrNotFound
 		}
 		if err != nil {
@@ -4114,7 +4114,7 @@ func (s *Server) handlePartSelect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	title, err := s.metadataTitle(r.Context(), pr, key)
-	if err != nil || title == nil || (key.IsPluginKey() && !s.canSeePluginTitle(pr.User, title)) || (!key.IsPluginKey() && !s.titleVisible(pr.User, title)) {
+	if err != nil || title == nil || (key.IsPluginKey() && !s.canSeePluginTitle(r.Context(), pr.User, title)) || (!key.IsPluginKey() && !s.titleVisible(r.Context(), pr.User, title)) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}

@@ -15,17 +15,17 @@ import (
 // canSeePluginTitle reports whether u may see a projected plugin item in Plex.
 // A plugin item belongs to its own plugin library rather than a built-in TMDB
 // section, so section access is checked against t.LibraryID when present.
-func (s *Server) canSeePluginTitle(u *frontend.User, t *frontend.Title) bool {
+func (s *Server) canSeePluginTitle(ctx context.Context, u *frontend.User, t *frontend.Title) bool {
 	if t == nil || !t.Key.IsPluginKey() {
 		return false
 	}
 	if t.LibraryID != 0 {
-		sec, ok := s.sectionForLibrary(t.LibraryID)
-		if !ok || !s.canSeeSection(u, sec.ID) {
+		sec, ok := s.sectionForLibraryCtx(ctx, t.LibraryID)
+		if !ok || !s.canSeeSectionCtx(ctx, u, sec.ID) {
 			return false
 		}
 	}
-	return s.titleAllowed(u, t)
+	return s.titleAllowed(ctx, u, t)
 }
 
 func (s *Server) pluginKindSections(u *frontend.User, sectionID int) []Section {
@@ -79,7 +79,7 @@ func (s *Server) searchPluginTitles(ctx context.Context, pr *Request, query stri
 			continue
 		}
 		for _, t := range page.Items {
-			if !t.Key.IsPluginKey() || !s.canSeePluginTitle(pr.User, &t) {
+			if !t.Key.IsPluginKey() || !s.canSeePluginTitle(ctx, pr.User, &t) {
 				continue
 			}
 			if t.SearchScore <= 0 {
@@ -255,12 +255,12 @@ func (s *Server) searchPluginPeople(ctx context.Context, pr *Request, query stri
 			}
 			for i := range page.Items {
 				t := page.Items[i]
-				if !t.Key.IsPluginKey() || !s.canSeePluginTitle(pr.User, &t) || seenTitles[t.Key] {
+				if !t.Key.IsPluginKey() || !s.canSeePluginTitle(ctx, pr.User, &t) || seenTitles[t.Key] {
 					continue
 				}
 				targetSec := sec
 				if t.LibraryID != 0 {
-					if ownerSec, ok := s.sectionForLibrary(t.LibraryID); ok {
+					if ownerSec, ok := s.sectionForLibraryCtx(ctx, t.LibraryID); ok {
 						targetSec = ownerSec
 					}
 				}
@@ -515,7 +515,7 @@ func (s *Server) pluginPersonTitles(ctx context.Context, pr *Request, id int64, 
 			continue
 		}
 		for _, t := range page.Items {
-			if t.Key.IsPluginKey() && s.canSeePluginTitle(pr.User, &t) && !seen[t.Key] {
+			if t.Key.IsPluginKey() && s.canSeePluginTitle(ctx, pr.User, &t) && !seen[t.Key] {
 				seen[t.Key] = true
 				out = append(out, t)
 			}

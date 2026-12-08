@@ -135,7 +135,7 @@ func (s *Server) pluginPlaylistTitle(ctx context.Context, pr *Request, key front
 	if err != nil {
 		return nil, err
 	}
-	if t == nil || s.plexTypeFor(t) != "playlist" || !s.canSeePluginTitle(pr.User, t) {
+	if t == nil || s.plexTypeFor(t) != "playlist" || !s.canSeePluginTitle(ctx, pr.User, t) {
 		return nil, frontend.ErrNotFound
 	}
 	return t, nil

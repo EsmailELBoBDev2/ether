@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -77,6 +76,9 @@ func (p DownloadQueuePersistence) Save() error {
 	st.Mu.Lock()
 	snap := savedDownloads{NextQueue: st.NextQueue, NextItem: st.NextItem, NextRun: st.NextRun}
 	for _, q := range st.Queues {
+		if len(q.Items) == 0 {
+			continue
+		}
 		sq := savedDownloadQueue{ID: q.ID, UserID: q.UserID, ClientID: q.ClientID}
 		for _, it := range q.Items {
 			sq.Items = append(sq.Items, savedDownload{ID: it.ID, Key: it.Key, Title: it.Title, Caps: it.Caps, Status: it.Status, Error: it.Error, Path: it.Path, Video: it.VideoCodec, Audio: it.AudioCodec, Size: it.Size, Ready: it.ReadyAt, Duration: it.Duration, Bandwidth: it.Bandwidth, Burn: it.Burn})
@@ -118,7 +120,7 @@ func (p DownloadQueuePersistence) Load(ctx context.Context) {
 	st.NextQueue, st.NextItem, st.NextRun = snap.NextQueue, snap.NextItem, snap.NextRun
 	for _, sq := range snap.Queues {
 		u := byID[sq.UserID]
-		if u == nil {
+		if u == nil || len(sq.Items) == 0 {
 			continue
 		}
 		q := &DownloadQueue{ID: sq.ID, UserID: sq.UserID, ClientID: sq.ClientID}
@@ -142,7 +144,7 @@ func (p DownloadQueuePersistence) Load(ctx context.Context) {
 			q.Items = append(q.Items, it)
 		}
 		st.Queues[q.ID] = q
-		st.ByClient[strconv.FormatInt(q.UserID, 10)+"\x00"+q.ClientID] = q.ID
+		st.ByClient[downloadClientKey(q.UserID, q.ClientID)] = q.ID
 	}
 }
 func (p DownloadQueuePersistence) Run(ctx context.Context) {

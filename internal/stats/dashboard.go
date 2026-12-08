@@ -184,6 +184,8 @@ func (d *Dashboard) ObserveDevice(clientID, name, platform string) {
 	}
 }
 
+const maxDevices = 512
+
 func (d *Dashboard) seeDevice(clientID, name, platform string) (Device, bool) {
 	d.devMu.Lock()
 	if dev, ok := d.byClient[clientID]; ok {
@@ -201,6 +203,11 @@ func (d *Dashboard) seeDevice(clientID, name, platform string) (Device, bool) {
 		}
 		return snapshot, false
 	}
+	if len(d.byID) >= maxDevices {
+		anon := *d.byID[1]
+		d.devMu.Unlock()
+		return anon, false
+	}
 	if d.registry != nil {
 		d.devMu.Unlock()
 		dev, err := d.registry.allocate(Device{ClientIdentifier: clientID, Name: name, Platform: platform, CreatedAt: d.now().Unix()})
@@ -208,15 +215,15 @@ func (d *Dashboard) seeDevice(clientID, name, platform string) (Device, bool) {
 			return Device{ClientIdentifier: clientID, Name: name, Platform: platform}, false
 		}
 		d.devMu.Lock()
+		defer d.devMu.Unlock()
+		if dev.ID == 1 || len(d.byID) >= maxDevices {
+			return *d.byID[1], false
+		}
 		d.byClient[clientID] = &dev
 		d.byID[dev.ID] = &dev
-		d.devMu.Unlock()
 		return dev, true
 	}
 	defer d.devMu.Unlock()
-	if len(d.byID) >= 512 {
-		return *d.byID[1], false
-	}
 	dev := &Device{ID: d.nextDev, ClientIdentifier: clientID, Name: name, Platform: platform, CreatedAt: d.now().Unix()}
 	d.nextDev++
 	d.byClient[clientID] = dev

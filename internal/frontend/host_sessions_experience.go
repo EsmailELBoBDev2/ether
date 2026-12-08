@@ -1720,6 +1720,7 @@ type Continue interface {
 
 // ContinueOptions configures a Continue selector.
 type ContinueOptions struct {
+	PreloadRatings     func(context.Context, *core.User, []core.Title) context.Context
 	ShowOnDeck         func(context.Context, core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus)
 	PrepareShowOnDeck  func(context.Context, []core.RatingKey)
 	PrefetchTitles     func(context.Context, []core.RatingKey)
@@ -1775,12 +1776,13 @@ type ScopedCollection interface {
 
 // ScopedCollectionOptions configures a ScopedCollection.
 type ScopedCollectionOptions struct {
-	Collections  core.Collections
-	Visibility   Visibility
-	Now          func() time.Time
-	Unrestricted func(*core.User) bool
-	TitleAllowed func(*core.User, *core.Title) bool
-	Openable     func(context.Context, *core.User, []core.Title) []core.Title
+	Collections    core.Collections
+	Visibility     Visibility
+	Now            func() time.Time
+	Unrestricted   func(*core.User) bool
+	TitleAllowed   func(context.Context, *core.User, *core.Title) bool
+	PreloadRatings func(context.Context, *core.User, []core.Title) context.Context
+	Openable       func(context.Context, *core.User, []core.Title) []core.Title
 }
 
 // PlaylistSelection reads and expands playlists.

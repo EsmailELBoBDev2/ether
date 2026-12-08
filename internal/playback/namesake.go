@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -22,8 +23,7 @@ const (
 
 // NamesakeCatalog, implemented by the catalogue, reports whether another
 // catalogue title namesakes key. The answer is an on-demand indexed lookup;
-// playback caches it per title for the life of the manager so a title's
-// reselection does not repeat it.
+// playback caches it briefly so a title's reselection does not repeat it.
 type NamesakeCatalog interface {
 	Namesakes(ctx context.Context, key core.RatingKey) (bool, error)
 }
@@ -35,6 +35,16 @@ type RuntimeUpdater interface {
 }
 
 const maxProbedRuntimes = 4096
+
+const (
+	maxNamesakes = 4096
+	namesakeTTL  = 5 * time.Minute
+)
+
+type namesakeAnswer struct {
+	match bool
+	at    time.Time
+}
 
 func (m *Manager) probedRuntimeLookup(key core.RatingKey) (time.Duration, bool) {
 	m.mu.Lock()
@@ -107,8 +117,15 @@ func (m *Manager) namesakeRequest(ctx context.Context, t *core.Title) bool {
 func (m *Manager) namesakeLookup(key core.RatingKey) (bool, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ans, ok := m.namesake[key]
-	return ans, ok
+	if m.namesake == nil {
+		return false, false
+	}
+	ans, ok := m.namesake.Get(key)
+	if ok && m.now().Sub(ans.at) >= namesakeTTL {
+		m.namesake.Remove(key)
+		return false, false
+	}
+	return ans.match, ok
 }
 
 // rememberNamesake caches a namesake answer for key.
@@ -116,9 +133,9 @@ func (m *Manager) rememberNamesake(key core.RatingKey, ans bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.namesake == nil {
-		m.namesake = map[core.RatingKey]bool{}
+		m.namesake = lru.New(lru.Options[core.RatingKey, namesakeAnswer]{MaxEntries: maxNamesakes})
 	}
-	m.namesake[key] = ans
+	m.namesake.Add(key, namesakeAnswer{match: ans, at: m.now()})
 }
 
 // namesakeTitleConflict reports whether r's reported identifiers name a

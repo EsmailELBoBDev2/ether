@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/lru"
 )
 
 const (
@@ -20,6 +21,8 @@ const (
 	downloadDone       = "done" // queue-level only
 )
 
+const maxEmptyDownloadQueues = 512
+
 type DownloadQueueStore struct {
 	Mu        sync.Mutex
 	Queues    map[int64]*DownloadQueue
@@ -31,17 +34,33 @@ type DownloadQueueStore struct {
 	// Workers retain their slot through cancellation until remux cleanup is done.
 	workers    map[*DownloadItem]struct{}
 	restarting map[*DownloadItem]struct{}
+	empty      *lru.Cache[int64, *DownloadQueue]
 }
 
 func NewDownloadQueueStore() *DownloadQueueStore {
-	return &DownloadQueueStore{Wake: make(chan struct{}, 1), Queues: map[int64]*DownloadQueue{}, ByClient: map[string]int64{}, workers: make(map[*DownloadItem]struct{}), restarting: make(map[*DownloadItem]struct{})}
+	st := &DownloadQueueStore{Wake: make(chan struct{}, 1), Queues: map[int64]*DownloadQueue{}, ByClient: map[string]int64{}, workers: make(map[*DownloadItem]struct{}), restarting: make(map[*DownloadItem]struct{})}
+	st.empty = lru.New(lru.Options[int64, *DownloadQueue]{
+		MaxEntries: maxEmptyDownloadQueues,
+		OnEvict:    func(_ int64, q *DownloadQueue) { st.deleteQueueLocked(q) },
+	})
+	return st
+}
+
+func downloadClientKey(userID int64, clientID string) string {
+	return strconv.FormatInt(userID, 10) + "\x00" + clientID
+}
+
+func (st *DownloadQueueStore) deleteQueueLocked(q *DownloadQueue) {
+	delete(st.Queues, q.ID)
+	delete(st.ByClient, downloadClientKey(q.UserID, q.ClientID))
 }
 
 func (st *DownloadQueueStore) QueueFor(UserID int64, ClientID string, create bool) *DownloadQueue {
 	st.Mu.Lock()
 	defer st.Mu.Unlock()
-	k := strconv.FormatInt(UserID, 10) + "\x00" + ClientID
+	k := downloadClientKey(UserID, ClientID)
 	if ID, ok := st.ByClient[k]; ok {
+		st.empty.Get(ID)
 		return st.Queues[ID]
 	}
 	if !create {
@@ -51,6 +70,7 @@ func (st *DownloadQueueStore) QueueFor(UserID int64, ClientID string, create boo
 	q := &DownloadQueue{ID: st.NextQueue, UserID: UserID, ClientID: ClientID}
 	st.Queues[q.ID] = q
 	st.ByClient[k] = q.ID
+	st.empty.Add(q.ID, q)
 	return q
 }
 
@@ -62,6 +82,7 @@ func (st *DownloadQueueStore) QueueByID(ID, UserID int64, ClientID string) *Down
 	if q == nil || q.UserID != UserID || q.ClientID != ClientID {
 		return nil
 	}
+	st.empty.Get(ID)
 	return q
 }
 
@@ -71,6 +92,12 @@ func (st *DownloadQueueStore) Add(q *DownloadQueue, u *core.User, t core.Title, 
 	q.Admission.Lock()
 	defer q.Admission.Unlock()
 	st.Mu.Lock()
+	if st.Queues[q.ID] != q {
+		st.Mu.Unlock()
+		return nil
+	}
+	// Keep this queue indexed while quota admission runs without st.Mu.
+	st.empty.Remove(q.ID)
 	for _, it := range q.Items {
 		if it.Key == t.Key && it.Caps.MaxHeight == caps.MaxHeight &&
 			it.Caps.MaxBitrateKbps == caps.MaxBitrateKbps && it.Burn == burn &&
@@ -208,7 +235,13 @@ func (st *DownloadQueueStore) Remove(q *DownloadQueue, ids []int64) []*DownloadI
 			keep = append(keep, it)
 		}
 	}
+	clear(q.Items[len(keep):])
 	q.Items = keep
+	if len(removed) > 0 && len(keep) == 0 {
+		// Clients may poll or refill the same queue after deleting its last
+		// item. Keep that ID in the bounded idle pool.
+		st.empty.Add(q.ID, q)
+	}
 	return removed
 }
 

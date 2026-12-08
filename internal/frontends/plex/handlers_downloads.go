@@ -333,13 +333,13 @@ func (s *Server) expandDownloadKey(ctx context.Context, u *frontend.User, k fron
 		if err != nil {
 			return nil, err
 		}
-		return s.visibleTitles(u, kids), nil
+		return s.visibleTitles(ctx, u, kids), nil
 	case frontend.TypeShow:
 		eps, err := s.catalog().Grandchildren(ctx, k)
 		if err != nil {
 			return nil, err
 		}
-		return s.visibleTitles(u, eps), nil
+		return s.visibleTitles(ctx, u, eps), nil
 	}
 	return nil, frontend.ErrNotFound
 }
@@ -391,6 +391,10 @@ func (s *Server) handleDownloadQueueAdd(w http.ResponseWriter, r *http.Request) 
 			it := s.downloads.Add(q, pr.User, t, caps, burn, func() (bool, string) {
 				return s.admitDownload(context.WithoutCancel(ctx), pr.User, t.Key, s.estimateDownloadBytes(ctx, &t, caps))
 			})
+			if it == nil {
+				writeHTTPError(w, http.StatusNotFound)
+				return
+			}
 			added = append(added, addedQueueItemModel{ID: it.ID, Key: keyPath(t.Key)})
 		}
 	}

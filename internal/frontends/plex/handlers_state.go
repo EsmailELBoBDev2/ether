@@ -141,9 +141,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ctx = frontend.WithHistoryTitle(ctx, title)
-		visible := s.titleVisible(pr.User, title)
+		visible := s.titleVisible(ctx, pr.User, title)
 		if key.IsPluginKey() {
-			visible = s.canSeePluginTitle(pr.User, title)
+			visible = s.canSeePluginTitle(ctx, pr.User, title)
 		}
 		if !visible {
 			writeHTTPError(w, http.StatusNotFound)
@@ -478,7 +478,7 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 	default:
 		if key.IsPluginKey() {
 			title, e := s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, key)
-			known = e == nil && title != nil && s.canSeePluginTitle(pr.User, title)
+			known = e == nil && title != nil && s.canSeePluginTitle(ctx, pr.User, title)
 		} else if s.catalog() != nil {
 			var title *frontend.Title
 			var e error
@@ -487,7 +487,7 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			} else {
 				title, e = s.catalog().Get(ctx, key)
 			}
-			known = e == nil && title != nil && s.titleVisible(pr.User, title)
+			known = e == nil && title != nil && s.titleVisible(ctx, pr.User, title)
 		}
 	}
 	if !known {

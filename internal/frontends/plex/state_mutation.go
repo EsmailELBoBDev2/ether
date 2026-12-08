@@ -52,7 +52,7 @@ func (s *Server) mutationKey(w http.ResponseWriter, r *http.Request, integer boo
 		}
 	} else if key.IsPluginKey() {
 		title, err := s.metadataTitle(frontend.WithNoContainerExpand(r.Context()), pr, key)
-		if err != nil || title == nil || !s.canSeePluginTitle(pr.User, title) {
+		if err != nil || title == nil || !s.canSeePluginTitle(r.Context(), pr.User, title) {
 			writeHTTPError(w, 404)
 			return 0, false
 		}
@@ -62,7 +62,7 @@ func (s *Server) mutationKey(w http.ResponseWriter, r *http.Request, integer boo
 			return 0, false
 		}
 		title, err := s.catalog().Get(r.Context(), key)
-		if err != nil || title == nil || !s.titleVisible(pr.User, title) {
+		if err != nil || title == nil || !s.titleVisible(r.Context(), pr.User, title) {
 			writeHTTPError(w, 404)
 			return 0, false
 		}

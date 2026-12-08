@@ -901,7 +901,7 @@ func (s *Server) cinemaTrailerKeys(ctx context.Context, pr *Request, feature fro
 	if err != nil {
 		return nil
 	}
-	candidates = s.visibleTitles(pr.User, candidates)
+	candidates = s.visibleTitles(ctx, pr.User, candidates)
 	state := s.stateFor(ctx, pr, candidates)
 	lang := s.viewerLanguage(pr)
 	var out []frontend.RatingKey

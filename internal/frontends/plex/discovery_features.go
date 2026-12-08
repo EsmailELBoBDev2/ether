@@ -85,7 +85,7 @@ func discoveryArtworkURL(key frontend.RatingKey, kind, version, lang string) str
 type DiscoveryFeatures = frontend.DiscoveryFeatures
 
 func (s *Server) discoveryHubs(ctx context.Context, pr *Request, limit int) []hubSpec {
-	return s.discoveryHubsFor(ctx, pr, limit, false, s.visibility())
+	return s.discoveryHubsFor(ctx, pr, limit, false, s.visibilityCtx(ctx))
 }
 
 func (s *Server) discoveryHubsFor(ctx context.Context, pr *Request, limit int, section bool, vis frontend.Visibility) []hubSpec {
@@ -151,7 +151,7 @@ func (s *Server) discoveryRemoveContinue(ctx context.Context, pr *Request, key f
 
 func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, show *frontend.Title, m *model.Metadata, allowTranslation bool) {
 	d := s.discovery()
-	if d == nil || t == nil || pr.User == nil || !s.titleAllowed(pr.User, t) {
+	if d == nil || t == nil || pr.User == nil || !s.titleAllowed(ctx, pr.User, t) {
 		return
 	}
 	selected := d.SelectArtwork(ctx, pr.User, t, pr.Language)
@@ -202,7 +202,7 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 				showKey = showKey.Parent()
 			}
 		}
-		if showKey.Kind() == frontend.KindShow && (show == nil || s.titleAllowed(pr.User, show)) {
+		if showKey.Kind() == frontend.KindShow && (show == nil || s.titleAllowed(ctx, pr.User, show)) {
 			target := show
 			if target == nil {
 				target = &frontend.Title{Key: showKey, Type: frontend.TypeShow}

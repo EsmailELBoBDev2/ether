@@ -252,7 +252,7 @@ func (s *Server) handleLibraryPersonMedia(w http.ResponseWriter, r *http.Request
 	all = deduped
 	// The same visibility renderTitles applies, done before paging so
 	// size and totalSize count only rows this viewer may see.
-	all = s.visibleTitles(pr.User, all)
+	all = s.visibleTitles(ctx, pr.User, all)
 	all = s.availableForViewer(ctx, pr.User, all)
 	slices.SortStableFunc(all, func(a, b frontend.Title) int {
 		if c := strings.Compare(titleSortKey(a), titleSortKey(b)); c != 0 {

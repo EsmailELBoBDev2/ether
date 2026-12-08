@@ -434,20 +434,20 @@ func (s *Server) tracePlaybackEnabled() bool {
 }
 
 func (s *Server) getSections() []Section {
-	return s.getSectionsCtx(context.Background())
+	return s.getSectionsCtx(s.ctx)
 }
 
 func (s *Server) getSectionsCtx(ctx context.Context) []Section {
 	if s == nil {
 		return nil
 	}
-	if reqmemo.Active(ctx) {
+	if ctx != nil && reqmemo.Active(ctx) {
 		secs, _ := reqmemo.Do(ctx, "plex:sections", func() ([]Section, error) {
 			return s.loadSections(ctx), nil
 		})
 		return secs
 	}
-	return s.loadSections(s.ctx)
+	return s.loadSections(ctx)
 }
 
 func (s *Server) loadSections(ctx context.Context) []Section {
@@ -1110,7 +1110,11 @@ func (s *Server) withLibraryTitles(secs []Section) []Section {
 
 // sectionByID returns the section with the given id.
 func (s *Server) sectionByID(id int) (Section, bool) {
-	for _, sec := range s.withLibraryTitles(s.getSections()) {
+	return s.sectionByIDCtx(s.ctx, id)
+}
+
+func (s *Server) sectionByIDCtx(ctx context.Context, id int) (Section, bool) {
+	for _, sec := range s.withLibraryTitles(s.getSectionsCtx(ctx)) {
 		if sec.ID == id {
 			return sec, true
 		}
@@ -1160,7 +1164,11 @@ func (s *Server) untitledSectionForCtx(ctx context.Context, t frontend.MediaType
 
 // userSections lists the sections a user may see.
 func (s *Server) userSections(u *frontend.User) []Section {
-	secs := s.withLibraryTitles(s.getSections())
+	return s.userSectionsCtx(s.ctx, u)
+}
+
+func (s *Server) userSectionsCtx(ctx context.Context, u *frontend.User) []Section {
+	secs := s.withLibraryTitles(s.getSectionsCtx(ctx))
 	if u == nil || len(u.AllowedLibraries) == 0 || u.IsOwner {
 		return secs
 	}
@@ -1174,7 +1182,11 @@ func (s *Server) userSections(u *frontend.User) []Section {
 }
 
 func (s *Server) canSeeSection(u *frontend.User, id int) bool {
-	for _, sec := range s.getSections() {
+	return s.canSeeSectionCtx(s.ctx, u, id)
+}
+
+func (s *Server) canSeeSectionCtx(ctx context.Context, u *frontend.User, id int) bool {
+	for _, sec := range s.getSectionsCtx(ctx) {
 		if sec.ID == id {
 			return u == nil || len(u.AllowedLibraries) == 0 || u.IsOwner || frontend.SectionAllowed(u, sec.ID)
 		}

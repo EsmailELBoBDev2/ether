@@ -315,7 +315,7 @@ func (s *Server) queueStartPlayable(ctx context.Context, pr *Request, key fronte
 	if err != nil || t == nil || !s.pluginAwarePlayable(ctx, pr.User, t) {
 		return false
 	}
-	return len(s.visibleTitles(pr.User, []frontend.Title{*t})) > 0
+	return len(s.visibleTitles(ctx, pr.User, []frontend.Title{*t})) > 0
 }
 
 func (s *Server) queueUnreleasedError(ctx context.Context, pr *Request, uri string) error {
@@ -393,7 +393,7 @@ func (s *Server) expandQueueURI(ctx context.Context, pr *Request, uri string, co
 				}
 				candidates = append(candidates, candidate)
 			}
-			candidates = s.availableForViewer(ctx, pr.User, s.visibleTitles(pr.User, candidates))
+			candidates = s.availableForViewer(ctx, pr.User, s.visibleTitles(ctx, pr.User, candidates))
 			return append([]frontend.RatingKey{ep}, titleKeys(candidates)...), nil
 		}
 	}
@@ -675,7 +675,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	if pq.Selected >= 0 && pq.Selected < len(pq.Items) && !pq.SuppressMetadata {
 		keys = append(keys, pq.Items[pq.Selected].Key)
 	}
-	titles := s.visibleTitlesWith(s.visibilityCtx(ctx), pr.User, s.getTitles(withStoredPolicy(ctx), dedupeKeys(keys)))
+	titles := s.visibleTitlesWithCtx(ctx, s.visibilityCtx(ctx), pr.User, s.getTitles(withStoredPolicy(ctx), dedupeKeys(keys)))
 	ctx = s.withSeriesRows(ctx, pr.User, titles)
 	byKey := make(map[frontend.RatingKey]*frontend.Title, len(titles))
 	for i := range titles {

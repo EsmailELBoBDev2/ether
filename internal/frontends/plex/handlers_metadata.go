@@ -57,8 +57,8 @@ func (s *Server) itemContainer(t frontend.MediaType) *model.MediaContainer {
 }
 
 // titleVisible reports whether the user may see the title's section.
-func (s *Server) titleVisible(u *frontend.User, t *frontend.Title) bool {
-	return s.visibility().TitleAllowed(u, t) && s.plexMetaRatingAllowed(u, t)
+func (s *Server) titleVisible(ctx context.Context, u *frontend.User, t *frontend.Title) bool {
+	return s.visibilityCtx(ctx).TitleAllowedContext(ctx, u, t) && s.plexMetaRatingAllowed(ctx, u, t)
 }
 
 // metadataKeys parses a detail key. Numeric rating keys stay as they are.
@@ -474,6 +474,7 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 	}
 
 	if len(checkSeries) > 0 {
+		ctx = s.withRatingBatch(ctx, pr.User, checkSeries)
 		ctx = s.withSeriesRows(ctx, pr.User, checkSeries)
 	}
 
@@ -793,8 +794,10 @@ func (s *Server) showOnDeck(ctx context.Context, pr *Request, show frontend.Rati
 	}
 	if len(eps) == 0 && frontend.ColdDetail(ctx, show) {
 		seasons, _ := s.metadataChildren(ctx, pr, show)
+		seasonCtx := s.withRatingBatch(ctx, pr.User, seasons)
+		vis := s.visibilityCtx(ctx)
 		for _, season := range seasons {
-			if season.Season > 0 && season.ChildCount > 0 && s.visibleTitle(ctx, pr.User, &season) {
+			if season.Season > 0 && season.ChildCount > 0 && s.visibleTitleWith(seasonCtx, vis, pr.User, &season) {
 				eps, _ = s.metadataChildren(frontend.WithColdDetail(ctx, season.Key), pr, season.Key)
 				break
 			}
@@ -1010,7 +1013,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	default:
 		mc.ViewMode = viewModeList
 	}
-	kids = s.visibleTitles(pr.User, kids)
+	kids = s.visibleTitles(ctx, pr.User, kids)
 	if parent.Type == frontend.TypeShow && r.URL.Query().Has("unwatched") {
 		if r.URL.Query().Get("unwatched") != "1" {
 			kids = nil
@@ -1193,7 +1196,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	mc.Mixed = model.Ptr(true)
 	// Filter before paging, as handleChildren does, so the window and
 	// totalSize count only episodes the viewer may see.
-	eps = s.visibleTitles(pr.User, eps)
+	eps = s.visibleTitles(ctx, pr.User, eps)
 	if r.URL.Query().Has("unwatched") {
 		n, err := strconv.ParseInt(r.URL.Query().Get("unwatched"), 10, 32)
 		if err != nil || n < 0 || n > 1 || strings.HasPrefix(r.URL.Query().Get("unwatched"), "-") {
@@ -1346,7 +1349,7 @@ func (s *Server) handleSimilar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mc := libraryContainer()
-	mc.Metadata = s.renderTitles(ctx, pr, s.filterAllowed(pr.User, items), renderOpts{media: true})
+	mc.Metadata = s.renderTitles(ctx, pr, s.filterAllowed(ctx, pr.User, items), renderOpts{media: true})
 	lo, hi := pr.window(len(mc.Metadata))
 	mc.SetPage(lo, len(mc.Metadata))
 	mc.Metadata = mc.Metadata[lo:hi]
@@ -1387,11 +1390,11 @@ func (s *Server) handleItemOnDeck(w http.ResponseWriter, r *http.Request) {
 // Collections
 
 func (s *Server) collection(ctx context.Context, u *frontend.User, k frontend.RatingKey) (*frontend.Collection, error) {
-	return s.collectionSelection().Get(ctx, u, k, collectionDevice(ctx), true)
+	return s.collectionSelection(ctx).Get(ctx, u, k, collectionDevice(ctx), true)
 }
 
 func (s *Server) collectionRaw(ctx context.Context, u *frontend.User, k frontend.RatingKey) (*frontend.Collection, error) {
-	return s.collectionSelection().Get(ctx, u, k, "", false)
+	return s.collectionSelection(ctx).Get(ctx, u, k, "", false)
 }
 
 func collectionDevice(ctx context.Context) string {
@@ -1399,13 +1402,14 @@ func collectionDevice(ctx context.Context) string {
 	return frontend.ClassifyDevice(pr.Product, pr.Platform, pr.Device)
 }
 
-func (s *Server) collectionSelection() frontend.ScopedCollection {
+func (s *Server) collectionSelection(ctx context.Context) frontend.ScopedCollection {
 	return s.exp().NewScopedCollection(frontend.ScopedCollectionOptions{
-		Collections:  s.collections(),
-		Visibility:   s.visibility(),
-		Now:          s.now,
-		Unrestricted: func(viewer *frontend.User) bool { return !s.viewerRestricted(viewer) },
-		TitleAllowed: s.titleAllowed,
+		Collections:    s.collections(),
+		Visibility:     s.visibilityCtx(ctx),
+		Now:            s.now,
+		Unrestricted:   func(viewer *frontend.User) bool { return !s.viewerRestricted(viewer) },
+		TitleAllowed:   s.titleAllowed,
+		PreloadRatings: s.withRatingBatch,
 		Openable: func(ctx context.Context, viewer *frontend.User, items []frontend.Title) []frontend.Title {
 			return s.openableTitles(withStoredPolicy(ctx), viewer, items, false)
 		},
@@ -1421,11 +1425,11 @@ func (s *Server) lookupPlaceholder(ctx context.Context, pr *Request, key fronten
 		}
 		requested = &collection
 	}
-	return s.collectionSelection().Placeholder(ctx, pr.User, key, requested, frontend.ClassifyDevice(pr.Product, pr.Platform, pr.Device))
+	return s.collectionSelection(ctx).Placeholder(ctx, pr.User, key, requested, frontend.ClassifyDevice(pr.Product, pr.Platform, pr.Device))
 }
 
 func (s *Server) scopedCollectionCounts(ctx context.Context, u *frontend.User, cs []frontend.Collection) []frontend.Collection {
-	return s.collectionSelection().Counts(ctx, u, cs, collectionDevice(ctx))
+	return s.collectionSelection(ctx).Counts(ctx, u, cs, collectionDevice(ctx))
 }
 
 func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.Context) model.Metadata {
@@ -1704,7 +1708,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 	if !c.Upcoming {
 		sqlAvail, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
 		if sqlAvail != nil && sqlAvail.BrowseAvailabilityInSQL() && !s.viewerRestricted(pr.User) && shelfToken(r.URL.RawQuery) == "" && !s.plexMetaOn() {
-			page, err := s.collectionSelection().Page(ctx, pr.User, c, k, collectionDevice(ctx), offset, size)
+			page, err := s.collectionSelection(ctx).Page(ctx, pr.User, c, k, collectionDevice(ctx), offset, size)
 			if err != nil {
 				s.writeErr(w, r, err)
 				return
@@ -1722,7 +1726,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 			s.write(w, r, mc)
 			return
 		}
-		all, err := s.collectionSelection().Page(ctx, pr.User, c, k, collectionDevice(ctx), 0, 5000)
+		all, err := s.collectionSelection(ctx).Page(ctx, pr.User, c, k, collectionDevice(ctx), 0, 5000)
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
@@ -1748,7 +1752,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 		s.write(w, r, mc)
 		return
 	}
-	page, err := s.collectionSelection().Page(ctx, pr.User, c, k, collectionDevice(ctx), offset, size)
+	page, err := s.collectionSelection(ctx).Page(ctx, pr.User, c, k, collectionDevice(ctx), offset, size)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -1858,7 +1862,7 @@ func (s *Server) collectionSnapshot(ctx context.Context, pr *Request, c *fronten
 				}
 			}
 			if !handled {
-				page, err := s.collectionSelection().Page(ctx, pr.User, c, k, collectionDevice(ctx), 0, int(^uint(0)>>1))
+				page, err := s.collectionSelection(ctx).Page(ctx, pr.User, c, k, collectionDevice(ctx), 0, int(^uint(0)>>1))
 				if err != nil {
 					return nil, nil, err
 				}

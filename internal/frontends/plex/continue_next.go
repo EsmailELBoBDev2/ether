@@ -62,7 +62,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 				return nil, frontend.ErrNotFound
 			}
 			return s.catalog().NextEpisode(ctx, k)
-		}, Visible: s.visibleTitle,
+		}, Visible: s.visibleTitle, PreloadRatings: s.withRatingBatch,
 		SameDayUnavailable: func(ctx context.Context, t *frontend.Title) bool { return s.sameDayUnavailable(ctx, pr, t) },
 		GetTitles:          s.getTitles, SectionAllowed: func(u *frontend.Viewer, t frontend.MediaType) bool {
 			sec, ok := s.sectionFor(t)
@@ -70,7 +70,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 		},
 		OnError: func(err error) { s.log.Warn("load in-progress", "err", err) }}
 	if scope.ID != 0 {
-		vis := s.sectionVisibility(scope)
+		vis := s.sectionVisibility(s.ctx, scope)
 		opts.Visible = func(ctx context.Context, u *frontend.User, t *frontend.Title) bool {
 			return s.visibleTitleWith(ctx, vis, u, t)
 		}

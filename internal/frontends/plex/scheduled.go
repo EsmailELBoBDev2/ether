@@ -25,9 +25,11 @@ func (s *Server) scheduledEpisodes(ctx context.Context, pr *Request, season fron
 	if err != nil {
 		return nil
 	}
+	ctx = s.withRatingBatch(ctx, pr.User, episodes)
+	vis := s.visibilityCtx(ctx)
 	out := make([]frontend.Title, 0, len(episodes))
 	for _, ep := range episodes {
-		if ep.Type == frontend.TypeEpisode && titleParent(&ep) == season && ep.Released.After(s.now()) && s.playableTitle(ctx, pr.User, &ep) {
+		if ep.Type == frontend.TypeEpisode && titleParent(&ep) == season && ep.Released.After(s.now()) && vis.Playable(ctx, pr.User, &ep) && s.plexMetaRatingAllowed(ctx, pr.User, &ep) {
 			out = append(out, ep)
 		}
 	}

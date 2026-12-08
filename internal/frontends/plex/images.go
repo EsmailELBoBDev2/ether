@@ -211,7 +211,7 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 	if key.IsPluginKey() {
 		pr := FromContext(r.Context())
 		title, err := s.kindItem(r.Context(), pr, key)
-		if err != nil || !s.canSeePluginTitle(pr.User, title) {
+		if err != nil || !s.canSeePluginTitle(r.Context(), pr.User, title) {
 			writeHTTPError(w, http.StatusNotFound)
 			return
 		}
@@ -462,7 +462,7 @@ func (s *Server) servePersonImage(w http.ResponseWriter, r *http.Request, key fr
 		return
 	}
 	if key.IsPluginKey() {
-		if !s.canSeePluginTitle(FromContext(r.Context()).User, t) {
+		if !s.canSeePluginTitle(r.Context(), FromContext(r.Context()).User, t) {
 			writeHTTPError(w, http.StatusNotFound)
 			return
 		}

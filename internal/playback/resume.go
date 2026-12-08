@@ -991,14 +991,12 @@ func (s *resumeStore) delete(ctx context.Context, userID int64, key core.RatingK
 // keyframe indexes and probes of every release of it.
 func (s *resumeStore) deleteRows(ctx context.Context, userID int64, key core.RatingKey, caches bool) error {
 	// A concurrent sweep can see the SQL row disappear as soon as the
-	// delete commits. Keep live readers and publishers out until the
-	// corresponding in-memory choice and generation are invalidated.
-	s.freshMu.Lock()
+	// delete commits, so drop the live choice before the delete as well as
+	// after it. Never hold freshMu across SQL: live readers sit on client
+	// request paths.
+	s.forgetFresh(userID, key)
 	_, err := s.db.ExecContext(ctx, `DELETE FROM playback_resume WHERE user_id=? AND rating_key=?`, userID, int64(key))
-	if err == nil {
-		s.forgetFreshLocked(resumeKey{userID, key})
-	}
-	s.freshMu.Unlock()
+	s.forgetFresh(userID, key)
 	if err != nil {
 		return err
 	}

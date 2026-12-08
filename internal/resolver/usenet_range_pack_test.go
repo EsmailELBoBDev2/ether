@@ -39,3 +39,15 @@ func TestWithTargetRangePackScopeUnchangedElsewhere(t *testing.T) {
 		t.Fatalf("single-episode Usenet release was targeted: id %q target %+v", got.ID, got.Target)
 	}
 }
+
+func TestPinPlaybackTargetTargetsUntargetedUsenetRangePack(t *testing.T) {
+	name := "Hunter.x.Hunter.2011.S01E59-E70.1080p.BluRay.Opus.2.0.x264-CUMiSYUM"
+	pin := core.Release{ID: "pin-pack", Name: name, Protocol: core.ProtocolUsenet, Info: releaseparse.Parse(name)}
+	got := pinPlaybackTarget(pin, rangeSearch(60))
+	if got.ID != "pin-pack" {
+		t.Fatalf("pin ID changed: got %q, want %q", got.ID, "pin-pack")
+	}
+	if got.Target == nil || got.Target.Season != 1 || got.Target.Episode != 60 || got.Target.PackID != "pin-pack" {
+		t.Fatalf("pin target = %+v", got.Target)
+	}
+}

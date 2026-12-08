@@ -473,7 +473,7 @@ func candidateMayMatchEpisode(r core.Release, ep core.Title) bool {
 
 func ensureEpisodeTarget(accepted, raw core.Release, ep core.Title) core.Release {
 	baseID := cmp.Or(raw.ID, accepted.ID, strings.ToLower(accepted.InfoHash), accepted.Name)
-	if accepted.Info.FullSeason {
+	if accepted.Info.FullSeason || accepted.UsenetEpisodePack() {
 		if accepted.Target == nil {
 			target := core.ReleaseTarget{
 				Season:       ep.Season,

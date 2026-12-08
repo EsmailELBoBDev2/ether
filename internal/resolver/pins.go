@@ -578,7 +578,7 @@ func pinCandidateTrace(rel core.Release) CandidateTrace {
 func pinPlaybackTarget(rel core.Release, req core.SearchRequest) core.Release {
 	// Use episode numbers to select a file in a pack. An explicit file
 	// keeps its original selection. Single releases need no title match.
-	if rel.Info.FullSeason && rel.Target == nil {
+	if (rel.Info.FullSeason || rel.UsenetEpisodePack()) && rel.Target == nil {
 		id := rel.ID
 		rel = withTarget(rel, req)
 		rel.ID = id

@@ -472,3 +472,139 @@ func TestPackEpisodeNZBSeasonPackMissingEpisode(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotAvailable", err)
 	}
 }
+
+func TestPackEpisodeNZBAllowNonVideoNotBypassed(t *testing.T) {
+	data := packNZB(
+		`&quot;01 - Track One.flac&quot; yEnc (1/1)`,
+		`&quot;02 - Track Two.flac&quot; yEnc (1/1)`,
+	)
+	// A non-video release whose title happens to parse multiple episodes must
+	// still run exactFileNZB/nonVideoNZB and carry MetaNonVideo.
+	rel := core.Release{
+		ID:       "rel-flac",
+		Protocol: core.ProtocolUsenet,
+		Info:     core.ReleaseInfo{Episodes: []int{1, 2}},
+		Target: &core.ReleaseTarget{
+			AllowNonVideo: true,
+			ExactFile:     "02 - Track Two.flac",
+			MIME:          "audio/flac",
+		},
+	}
+	out, err := PackEpisodeNZB(data, rel)
+	if err != nil {
+		t.Fatalf("PackEpisodeNZB: %v", err)
+	}
+	doc, err := nzb.Parse(out)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(doc.Files) != 1 || doc.Files[0].Name != "02 - Track Two.flac" {
+		t.Fatalf("files = %+v", doc.Files)
+	}
+	if h, ok := doc.NonVideoHint(); !ok || !h.ExplicitFile || h.ExactFile != "02 - Track Two.flac" {
+		t.Fatalf("NonVideoHint = %+v %v", h, ok)
+	}
+
+	// Same via FetchNZB on Indexer.
+	ix := &Indexer{inner: stubRawNZBIndexer{data: data}}
+	fetched, err := ix.FetchNZB(context.Background(), rel)
+	if err != nil {
+		t.Fatalf("FetchNZB: %v", err)
+	}
+	fdoc, err := nzb.Parse(fetched)
+	if err != nil {
+		t.Fatalf("Parse fetched: %v", err)
+	}
+	if len(fdoc.Files) != 1 || fdoc.Files[0].Name != "02 - Track Two.flac" {
+		t.Fatalf("fetched files = %+v", fdoc.Files)
+	}
+	if _, ok := fdoc.NonVideoHint(); !ok {
+		t.Fatal("fetched NZB missing MetaNonVideo")
+	}
+}
+
+func TestPackEpisodeNZBRejectsMultiObfuscatedAndEmptyRangePack(t *testing.T) {
+	rel := core.Release{
+		Info:   core.ReleaseInfo{Episodes: []int{1, 2}},
+		Target: &core.ReleaseTarget{Season: 1, Episode: 2},
+	}
+	multiObf := packNZB(
+		`&quot;q01X9k3Pq9LmZr7Tb2Wc8Hn4Jd&quot; yEnc (1/1)`,
+		`&quot;q02X9k3Pq9LmZr7Tb2Wc8Hn4Jd&quot; yEnc (1/1)`,
+	)
+	if _, err := PackEpisodeNZB(multiObf, rel); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("multi-obfuscated range pack err = %v, want ErrNotAvailable", err)
+	}
+	empty := packNZB(`&quot;Show.S01E01-E02.par2&quot; yEnc (1/1)`)
+	if _, err := PackEpisodeNZB(empty, rel); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("par2-only range pack err = %v, want ErrNotAvailable", err)
+	}
+}
+
+func TestPackEpisodeNZBRejectsSingleMismatchedEpisodeFile(t *testing.T) {
+	data := packNZB(`&quot;Show.S01E01.1080p.mkv&quot; yEnc (1/1)`)
+	rel := core.Release{
+		Info:   core.ReleaseInfo{Episodes: []int{1, 2}},
+		Target: &core.ReleaseTarget{Season: 1, Episode: 2},
+	}
+	if _, err := PackEpisodeNZB(data, rel); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("single mismatched file err = %v, want ErrNotAvailable", err)
+	}
+}
+
+func TestPackEpisodeNZBSingleArchiveSetGetsSingleOKHint(t *testing.T) {
+	data := packNZB(
+		`&quot;Show.S01E59-E70.part01.rar&quot; yEnc (1/1)`,
+		`&quot;Show.S01E59-E70.part02.rar&quot; yEnc (1/1)`,
+	)
+	rel := core.Release{
+		Info:   core.ReleaseInfo{Episodes: []int{59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70}},
+		Target: &core.ReleaseTarget{Season: 1, Episode: 60},
+	}
+	out, err := PackEpisodeNZB(data, rel)
+	if err != nil {
+		t.Fatalf("PackEpisodeNZB: %v", err)
+	}
+	doc, err := nzb.Parse(out)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(doc.Files) != 2 {
+		t.Fatalf("want 2 archive volumes, got %d", len(doc.Files))
+	}
+	h, ok := doc.EpisodeHint()
+	if !ok || h.Season != 1 || h.Episode != 60 || !h.SingleOK {
+		t.Fatalf("EpisodeHint = %+v %v, want S1E60 SingleOK=true", h, ok)
+	}
+
+	// A single archive set naming only E01 must be rejected for E02.
+	wrong := packNZB(`&quot;Show.S01E01.part01.rar&quot; yEnc (1/1)`)
+	if _, err := PackEpisodeNZB(wrong, core.Release{
+		Info:   core.ReleaseInfo{Episodes: []int{1, 2}},
+		Target: &core.ReleaseTarget{Season: 1, Episode: 2},
+	}); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("wrong single archive err = %v, want ErrNotAvailable", err)
+	}
+}
+
+func TestEpisodeNZBMultiEpisodeArchiveSubsetGetsSingleOKHint(t *testing.T) {
+	data := packNZB(
+		`&quot;Show.S01E59-E64.part01.rar&quot; yEnc (1/1)`,
+		`&quot;Show.S01E65-E70.part01.rar&quot; yEnc (1/1)`,
+	)
+	out, err := EpisodeNZB(data, &core.ReleaseTarget{Season: 1, Episode: 60})
+	if err != nil {
+		t.Fatalf("EpisodeNZB: %v", err)
+	}
+	doc, err := nzb.Parse(out)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(doc.Files) != 1 || doc.Files[0].Name != "Show.S01E59-E64.part01.rar" {
+		t.Fatalf("files = %+v", doc.Files)
+	}
+	h, ok := doc.EpisodeHint()
+	if !ok || h.Season != 1 || h.Episode != 60 || !h.SingleOK {
+		t.Fatalf("EpisodeHint = %+v %v, want S1E60 SingleOK=true", h, ok)
+	}
+}

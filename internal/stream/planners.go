@@ -1030,7 +1030,8 @@ func (b *builder) holdsOnlyOtherEpisode(ctx context.Context, vols []*postedFile)
 		}
 	}
 	if first == nil || !first.SplitAfter || !first.Stored || first.Encrypted ||
-		!nzb.IsVideoExt(path.Ext(first.Name)) || memberMatchesHint(h, first.Name) {
+		!nzb.IsVideoExt(path.Ext(first.Name)) || memberMatchesHint(h, first.Name) ||
+		(h.SingleOK && memberUnnamedEpisode(h, first.Name)) {
 		return false, nil
 	}
 	tail := 0
@@ -1566,6 +1567,9 @@ func (b *builder) chooseMember(members []archive.Member) *archive.Member {
 			matching = append(matching, m)
 		}
 	}
+	if len(matching) == 0 && h.SingleOK {
+		return singleUnnamedMember(h, members)
+	}
 	return chooseMember(matching)
 }
 
@@ -1612,6 +1616,64 @@ func isUnnamedMovieStream(name string) bool {
 		return true
 	}
 	return strings.HasPrefix(stem, "vts_")
+}
+
+// memberUnnamedEpisode reports whether an archive member's name carries no
+// episode identity (e.g. an obfuscated filename inside a combined-episode
+// release), as opposed to naming some other episode.
+func memberUnnamedEpisode(h nzb.EpisodeHint, name string) bool {
+	base := path.Base(strings.ReplaceAll(name, `\`, "/"))
+	if nzb.IsObfuscated(base) {
+		return true
+	}
+	info := releaseparse.Parse(base)
+	if len(info.Episodes) > 0 || len(info.AbsoluteEpisodes) > 0 || info.AirDate != "" {
+		return false
+	}
+	if _, ok := releaseparse.ClassicPackEpisode(name, h.Season); ok {
+		return false
+	}
+	for _, a := range h.Aliases {
+		if _, ok := releaseparse.ClassicPackEpisode(name, a[0]); ok {
+			return false
+		}
+	}
+	return true
+}
+
+// singleUnnamedMember returns the sole playable member of an archive when it
+// carries no episode identity (for example, an obfuscated filename inside a
+// combined-episode release such as S01E01E02). An archive holding multiple
+// playable members, or a single member that names some other episode, returns
+// nil.
+func singleUnnamedMember(h nzb.EpisodeHint, members []archive.Member) *archive.Member {
+	chosen := chooseMember(members)
+	if chosen == nil || !memberUnnamedEpisode(h, chosen.Name) {
+		return nil
+	}
+	chosenInfo := nzb.Classify(chosen.Name)
+	playable := 0
+	for i := range members {
+		m := &members[i]
+		if m.Dir {
+			continue
+		}
+		info := nzb.Classify(m.Name)
+		switch {
+		case info.Kind == nzb.KindVideo && !info.Sample && !info.Extra:
+			playable++
+		case info.Kind == nzb.KindISO:
+			playable++
+		case chosenInfo.Kind == nzb.KindUnknown && info.Kind == nzb.KindUnknown && !info.Sample && !info.Extra:
+			if chosen.Size <= 0 || m.Size <= 0 || m.Size*10 >= chosen.Size {
+				playable++
+			}
+		}
+	}
+	if playable != 1 {
+		return nil
+	}
+	return chosen
 }
 
 // memberMatchesHint reports whether an archive member's name is the episode h.

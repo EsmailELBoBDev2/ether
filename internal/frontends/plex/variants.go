@@ -300,7 +300,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		}
 		// The admitted version stays selected while its probe is pending,
 		// so the selection does not move from Auto to it once probed.
-		if played || i == admittedIdx {
+		if (live && played) || i == admittedIdx {
 			m.Selected = model.Ptr(true)
 			m.Part[0].Selected = model.Ptr(true)
 		}
@@ -319,11 +319,8 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	// decision (hasMDE=1) is the one Media the client already chose, marked
 	// selected="1". Search and library rows show the first Media, which is
 	// Auto, so a 720p profile reads as 720p there. Plex Web then walks the
-	// Play Version list itself and requests that part. With several versions
-	// and nothing resumed, mark Auto so a client that honors selected starts
-	// there. Clients that ignore it and take the tallest Media stay inside
-	// the profile because taller versions are not listed unless the owner
-	// opts in.
+	// Play Version list itself and requests that part. With no admission
+	// to preserve, mark Auto as the default for clients that honor selected.
 	if !anyMediaSelected(out) && len(out) > 0 {
 		out[0].Selected = model.Ptr(true)
 		if len(out[0].Part) > 0 {

@@ -333,7 +333,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	for i, slot := range slots {
 		height := slot.placeholderHeight(profile)
 		label := slotLabel(slot)
-		r := core.Release{ID: slot.id(), Name: label, Info: core.ReleaseInfo{Height: height, VideoCodec: "h264", AudioCodec: "aac", Source: core.SourceWEBDL}}
+		r := core.Release{ID: slot.id(), Name: label, Info: core.ReleaseInfo{Height: height}}
 		var info core.MediaInfo
 		placeholder := true
 		if i < len(picks) && picks[i].ID != "" {
@@ -359,16 +359,21 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 				kind = "auto"
 			}
 			label = releaseparse.WithStereoLabel(variantLabel(r, kind), releaseparse.StereoLayout(r, "", info))
-		} else {
-			// A cold configured slot has neither a picked release nor a probe;
-			// keep one placeholder audio stream without claiming a language it
-			// does not know (#624).
+		} else if i == 0 {
+			// Cold Auto still needs the bootstrap tracks clients use before
+			// admission. They do not name any known audio language (#624).
+			r.Info.VideoCodec, r.Info.AudioCodec, r.Info.Source = "h264", "aac", core.SourceWEBDL
 			info = estimateVariantInfo(req.Title, r, wanted)
 			for j := range info.Streams {
 				if info.Streams[j].Type == "audio" {
 					info.Streams[j].Language = ""
 				}
 			}
+		} else {
+			// The slot's label describes a search target. Publishing its
+			// target as file facts lets clients pick a fictitious source
+			// over Auto. Keep the selector so an explicit pick can search.
+			info = core.MediaInfo{Estimated: true, Duration: req.Title.Runtime}
 		}
 		v := core.ReleaseVariant{ID: slot.id(), Label: label, Auto: i == 0, Edition: r.Info.Edition, Release: r, Info: info}
 		if labels {

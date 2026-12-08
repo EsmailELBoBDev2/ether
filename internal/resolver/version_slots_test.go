@@ -230,6 +230,13 @@ func TestColdVersionSlotsPlaceholderHasNoPresumedAudioLanguage(t *testing.T) {
 		if !slot.Info.Estimated {
 			t.Fatalf("slot %d not estimated: %+v", i, slot.Info)
 		}
+		if !slot.Auto {
+			if !core.IsExplicitVersionSlotSelector(slot.ID) || slot.Release.ID != slot.ID ||
+				slot.Info.BitrateKbps != 0 || slot.Info.Container != "" || len(slot.Info.Streams) != 0 {
+				t.Fatalf("slot %d should keep its selector without claiming file facts: %+v", i, slot)
+			}
+			continue
+		}
 		var audio *core.StreamInfo
 		for j := range slot.Info.Streams {
 			if slot.Info.Streams[j].Type == "audio" {

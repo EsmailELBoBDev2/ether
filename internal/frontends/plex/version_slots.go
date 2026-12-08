@@ -146,11 +146,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			infoTarget = int64(t.Key)
 		}
 		if selected == 0 {
-			if infoTarget != 0 && !(len(versions) > 0 && versions[0].Remembered) {
-				selected = infoTarget
-			} else {
-				selected = int64(t.Key)
-			}
+			// A probe from a stopped explicit version can still describe
+			// that row. The default action should go through Auto.
+			selected = int64(t.Key)
 		}
 	}
 	out := make([]model.Media, 0, len(versions))

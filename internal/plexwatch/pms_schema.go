@@ -117,4 +117,10 @@ CREATE TABLE plexwatch_pms_held_item (
 	store.Register("plexwatch_pms", 5, `
 ALTER TABLE plexwatch_pms ADD COLUMN shares_uplink INTEGER NOT NULL DEFAULT 0;
 `)
+
+	store.Register("plexwatch_pms", 6, `
+ALTER TABLE plexwatch_pms ADD COLUMN held_capped INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE plexwatch_pms_sent ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX plexwatch_pms_sent_retry ON plexwatch_pms_sent(server_id,user_id,retry_at,rating_key) WHERE retry_at>0;
+`)
 }

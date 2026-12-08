@@ -246,10 +246,12 @@ type Server struct {
 	liveDiscovery liveDiscoveryCache
 	liveGuideDay  liveGuideDayCache
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	once   sync.Once
+	ctx                     context.Context
+	cancel                  context.CancelFunc
+	wg                      sync.WaitGroup
+	subtitleAdmissionMu     sync.Mutex
+	subtitleAdmissionClosed bool
+	once                    sync.Once
 }
 
 // NewServer builds the PMS API handler.
@@ -877,6 +879,9 @@ func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
 // Close stops background goroutines and disconnects notification clients.
 func (s *Server) Close() error {
 	s.once.Do(func() {
+		s.subtitleAdmissionMu.Lock()
+		s.subtitleAdmissionClosed = true
+		s.subtitleAdmissionMu.Unlock()
 		s.pluginShelfReadsMu.Lock()
 		s.pluginShelvesClosed = true
 		s.pluginShelfReadsMu.Unlock()

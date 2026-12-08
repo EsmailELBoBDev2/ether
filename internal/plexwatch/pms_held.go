@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Step aside reads whole Plex Media Server libraries: owners hold tens of
@@ -108,7 +109,7 @@ func (s *Servers) SetStepAside(ctx context.Context, id int64, stepAside bool) (P
 			return PMSServer{}, err
 		}
 		defer tx.Rollback()
-		if _, err := tx.ExecContext(ctx, `UPDATE plexwatch_pms SET step_aside=0,held_next_run=0,held_lease=0,held_failures=0 WHERE id=?`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE plexwatch_pms SET step_aside=0,held_next_run=0,held_lease=0,held_failures=0,held_capped=0,held_synced_at=0 WHERE id=?`, id); err != nil {
 			return PMSServer{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM plexwatch_pms_held WHERE server_id=?`, id); err != nil {
@@ -275,22 +276,31 @@ func (s *Servers) runHeldPass(ctx context.Context, serverID int64) (bool, error)
 					held[key] = pmsHeldRow{ratingKey: key, showKey: key}
 					matchedShows[key] = struct{}{}
 				case core.KindEpisode:
-					showKey := core.ShowKey(key.TMDB())
+					showKey, parent, season, episode, err := store.ChildCoordinates(ctx, s.db, key)
+					if err != nil {
+						return err
+					}
+					if showKey == 0 {
+						continue
+					}
 					held[key] = pmsHeldRow{
 						ratingKey: key,
 						showKey:   showKey,
-						season:    key.Season(),
-						episode:   key.Episode(),
+						season:    season,
+						episode:   episode,
 					}
 					if _, ok := held[showKey]; !ok && len(held) < pmsHeldCap {
 						held[showKey] = pmsHeldRow{ratingKey: showKey, showKey: showKey}
 					}
 					// A combined file (S05E22-23, S04E08E09) is one PMS item
 					// for several episodes: hold every episode it spans.
-					for _, ep := range spannedEpisodes(md, key.Season(), key.Episode()) {
-						extra := core.EpisodeKey(key.TMDB(), key.Season(), ep)
-						if _, ok := held[extra]; !ok && len(held) < pmsHeldCap {
-							held[extra] = pmsHeldRow{ratingKey: extra, showKey: showKey, season: key.Season(), episode: ep}
+					for _, ep := range spannedEpisodes(md, season, episode) {
+						extra, err := episodeAt(ctx, s.db, showKey, parent, season, ep, key.Allocated())
+						if err != nil {
+							return err
+						}
+						if _, ok := held[extra]; extra != 0 && !ok && len(held) < pmsHeldCap {
+							held[extra] = pmsHeldRow{ratingKey: extra, showKey: showKey, season: season, episode: ep}
 						}
 					}
 					matchedShows[showKey] = struct{}{}
@@ -384,7 +394,7 @@ func (s *Servers) runHeldPass(ctx context.Context, serverID int64) (bool, error)
 	if err := s.reloadHeldSnapshot(ctx); err != nil {
 		return false, err
 	}
-	return false, nil
+	return len(held) >= pmsHeldCap, nil
 }
 
 func (s *Servers) loadHeldItems(ctx context.Context, serverID int64) (map[int64]pmsCachedItem, error) {
@@ -609,9 +619,10 @@ func (s *Servers) finishHeld(ctx context.Context, serverID, lease int64, interva
 		syncedAt = now.Unix()
 	}
 	if _, e := s.db.ExecContext(ctx, `UPDATE plexwatch_pms SET held_lease=0,held_failures=?,held_next_allowed=?,held_next_run=?,
+		held_capped=CASE WHEN ?>0 THEN ? ELSE held_capped END,
 		held_synced_at=CASE WHEN ?>0 THEN ? ELSE held_synced_at END
 		WHERE id=? AND held_lease=?`,
-		failures, nextAllowed, next, syncedAt, syncedAt, serverID, lease); e != nil {
+		failures, nextAllowed, next, syncedAt, store.BoolInt(capped), syncedAt, syncedAt, serverID, lease); e != nil {
 		return e
 	}
 	if isStatus && st.Status == http.StatusTooManyRequests {
@@ -631,8 +642,9 @@ func (s *Servers) finishHeld(ctx context.Context, serverID, lease int64, interva
 
 func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
 	rev := s.heldRev.Add(1)
-	rows, err := s.db.QueryContext(ctx, `SELECT h.rating_key,h.show_key,h.season,h.episode
+	rows, err := s.db.QueryContext(ctx, `SELECT h.rating_key,COALESCE(a.show_key,h.show_key),COALESCE(a.season,h.season),COALESCE(a.episode,h.episode)
 		FROM plexwatch_pms_held h
+		LEFT JOIN catalog_allocated_child a ON a.key=h.rating_key
 		JOIN plexwatch_pms p ON p.id=h.server_id
 		WHERE p.step_aside<>0
 		LIMIT ?`, pmsMaxServers*pmsHeldCap)
@@ -657,12 +669,18 @@ func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
 		case core.KindMovie:
 			movies[key] = struct{}{}
 		case core.KindShow:
+			if key == core.ShowKey(0) {
+				continue
+			}
 			hs := shows[key]
 			hs.Matched = true
 			shows[key] = hs
 		case core.KindEpisode:
 			showKey := core.RatingKey(sk)
-			if showKey == 0 {
+			if key.Allocated() && showKey == core.ShowKey(0) {
+				continue
+			}
+			if showKey == 0 && !key.Allocated() {
 				showKey = core.ShowKey(key.TMDB())
 			}
 			if _, dup := episodes[key]; !dup {

@@ -37,12 +37,7 @@ const (
 	pmsNoMatchRetry = 24 * time.Hour
 )
 
-var (
-	pmsMovieMin   = int64(core.MovieKey(0))
-	pmsMovieMax   = int64(core.ShowKey(0))
-	pmsEpisodeMin = int64(core.EpisodeKey(0, 0, 0))
-	pmsEpisodeMax = int64(core.CollectionKey(0))
-)
+var pmsWatchKind = store.RatingKeyKindSQL("rating_key") + " IN (1,4)"
 
 // viewerWatchCounts counts one viewer's own watched and in-progress movie and
 // episode rows on the primary key of state_watch, never touching the catalogue.
@@ -52,8 +47,7 @@ func (s *Servers) viewerWatchCounts(ctx context.Context, userID int64) (watched,
 		COALESCE(SUM(CASE WHEN view_count=0 AND view_offset_ns>0 THEN 1 ELSE 0 END), 0)
 		FROM state_watch
 		WHERE user_id=? AND (view_count>0 OR view_offset_ns>0)
-		  AND ((rating_key>? AND rating_key<?) OR (rating_key>? AND rating_key<?))`,
-		userID, pmsMovieMin, pmsMovieMax, pmsEpisodeMin, pmsEpisodeMax).Scan(&watched, &inProgress)
+		  AND `+pmsWatchKind, userID).Scan(&watched, &inProgress)
 	return watched, inProgress, err
 }
 
@@ -474,7 +468,7 @@ func (s *Servers) saveSent(ctx context.Context, p *pmsPair, key core.RatingKey, 
 	_, err := s.db.ExecContext(ctx, `INSERT INTO plexwatch_pms_sent(server_id,user_id,rating_key,pms_key,remote_watched,local_watched,local_at,offset_ms,sent_at)
 		VALUES(?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(server_id,user_id,rating_key) DO UPDATE SET pms_key=excluded.pms_key,remote_watched=excluded.remote_watched,
-		  local_watched=excluded.local_watched,local_at=excluded.local_at,offset_ms=excluded.offset_ms,sent_at=excluded.sent_at`,
+		  local_watched=excluded.local_watched,local_at=excluded.local_at,offset_ms=excluded.offset_ms,sent_at=excluded.sent_at,retry_at=0`,
 		p.serverID, p.userID, int64(key), r.pmsKey, store.BoolInt(r.remoteWatched), store.BoolInt(r.localWatched), r.localAt, r.offsetMS, r.sentAt)
 	return err
 }
@@ -541,11 +535,15 @@ type pmsLocalRow struct {
 // push sends Ether changes after the cursor. Only rows whose updated_at
 // moved are read (state_watch_updated index), never the viewer's library.
 func (s *Servers) push(ctx context.Context, p *pmsPair) (int, error) {
+	writes, err := s.retryRetiredMatches(ctx, p)
+	if err != nil || writes >= pmsOutWrites {
+		return writes, err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT rating_key,view_count,view_offset_ns,watch_at,last_viewed_at,updated_at FROM state_watch
 		WHERE user_id=? AND updated_at>=? AND (updated_at>? OR rating_key>?) ORDER BY updated_at,rating_key LIMIT ?`,
 		p.userID, p.outCursor, p.outCursor, p.outKey, pmsOutRows)
 	if err != nil {
-		return 0, err
+		return writes, err
 	}
 	var batch []pmsLocalRow
 	for rows.Next() {
@@ -553,16 +551,15 @@ func (s *Servers) push(ctx context.Context, p *pmsPair) (int, error) {
 		var key, offset int64
 		if err := rows.Scan(&key, &r.count, &offset, &r.watchAt, &r.viewed, &r.updatedAt); err != nil {
 			rows.Close()
-			return 0, err
+			return writes, err
 		}
 		r.key, r.offset = core.RatingKey(key), time.Duration(offset)
 		batch = append(batch, r)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return writes, err
 	}
-	writes := 0
 	var cause error
 	for _, r := range batch {
 		if r.key.Kind() == core.KindMovie || r.key.Kind() == core.KindEpisode {
@@ -609,9 +606,8 @@ func (s *Servers) pushBackfill(ctx context.Context, p *pmsPair, budget int) erro
 	for page := 0; page < pmsHistoryPages && budget > 0; page++ {
 		rows, err := s.db.QueryContext(ctx, `SELECT rating_key,view_count,view_offset_ns,watch_at,last_viewed_at,updated_at FROM state_watch
 			WHERE user_id=? AND rating_key>? AND (view_count>0 OR view_offset_ns>0)
-			  AND ((rating_key>? AND rating_key<?) OR (rating_key>? AND rating_key<?))
-			ORDER BY rating_key LIMIT ?`,
-			p.userID, p.outBackfillKey, pmsMovieMin, pmsMovieMax, pmsEpisodeMin, pmsEpisodeMax, pmsOutRows)
+			  AND `+pmsWatchKind+` ORDER BY rating_key LIMIT ?`,
+			p.userID, p.outBackfillKey, pmsOutRows)
 		if err != nil {
 			return err
 		}
@@ -696,26 +692,29 @@ func (s *Servers) pushRowMode(ctx context.Context, p *pmsPair, r pmsLocalRow, ba
 		if remote != nil {
 			return true, nil
 		}
-		if rec.pmsKey == 0 {
-			k, ok, err := s.pmsKeyFor(ctx, p, r.key)
-			if err != nil || !ok {
+		for range 2 {
+			if rec.pmsKey == 0 {
+				k, ok, err := s.pmsKeyFor(ctx, p, r.key)
+				if err != nil || !ok {
+					return false, err
+				}
+				rec.pmsKey = k
+			}
+			md, err := p.client.metadata(ctx, p.writeToken, rec.pmsKey)
+			err = p.writeErr(err)
+			if !isNotFound(err) {
+				if err != nil {
+					return false, err
+				}
+				remote = &md
+				return true, nil
+			}
+			if err := s.retireMatch(ctx, p, r.key, rec.pmsKey, true); err != nil {
 				return false, err
 			}
-			rec.pmsKey = k
-		}
-		md, err := p.client.metadata(ctx, p.writeToken, rec.pmsKey)
-		err = p.writeErr(err)
-		if isNotFound(err) {
-			// The PMS item is gone (deleted or re-added): forget the match.
-			_, _ = s.db.ExecContext(ctx, `DELETE FROM plexwatch_pms_item WHERE server_id=? AND pms_key=?`, p.serverID, rec.pmsKey)
 			rec.pmsKey = 0
-			return false, s.noteUnmatched(ctx, p, "out", r.key.String(), s.localTitle(ctx, r.key), "not_on_server")
 		}
-		if err != nil {
-			return false, err
-		}
-		remote = &md
-		return true, nil
+		return false, s.noteUnmatched(ctx, p, "out", r.key.String(), s.localTitle(ctx, r.key), "not_on_server")
 	}
 	writes := 0
 	switch {
@@ -829,13 +828,80 @@ func (s *Servers) writeRefused(ctx context.Context, p *pmsPair, key core.RatingK
 	if !errors.As(err, &st) || (st.Status != http.StatusNotFound && st.Status != http.StatusBadRequest) {
 		return err
 	}
-	if _, e := s.db.ExecContext(ctx, `DELETE FROM plexwatch_pms_item WHERE server_id=? AND pms_key=?`, p.serverID, pmsKey); e != nil {
-		return e
-	}
-	if _, e := s.db.ExecContext(ctx, `UPDATE plexwatch_pms_sent SET pms_key=0 WHERE server_id=? AND user_id=? AND rating_key=?`, p.serverID, p.userID, int64(key)); e != nil {
-		return e
+	retry := st.Status == http.StatusNotFound
+	if err := s.retireMatch(ctx, p, key, pmsKey, retry); err != nil || retry {
+		return err
 	}
 	return s.noteUnmatched(ctx, p, "out", key.String(), s.localTitle(ctx, key), "not_on_server")
+}
+
+// Retire the match and any stale unmatched backoff together. A bounded retry
+// can then use the latest local state even after the outbound cursor advances.
+func (s *Servers) retireMatch(ctx context.Context, p *pmsPair, key core.RatingKey, pmsKey int64, retry bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plexwatch_pms_item WHERE server_id=? AND pms_key=?`, p.serverID, pmsKey); err != nil {
+		return err
+	}
+	retryAt := int64(0)
+	if retry {
+		retryAt = s.now().Unix()
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plexwatch_pms_unmatched WHERE server_id=? AND user_id=? AND dir='out' AND ref=?`,
+			p.serverID, p.userID, key.String()); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plexwatch_pms_sent(server_id,user_id,rating_key,retry_at)
+		VALUES(?,?,?,?) ON CONFLICT(server_id,user_id,rating_key) DO UPDATE SET pms_key=0,retry_at=excluded.retry_at`,
+		p.serverID, p.userID, key, retryAt); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Servers) retryRetiredMatches(ctx context.Context, p *pmsPair) (int, error) {
+	now := s.now()
+	rows, err := s.db.QueryContext(ctx, `SELECT w.rating_key,w.view_count,w.view_offset_ns,w.watch_at,w.last_viewed_at
+		FROM plexwatch_pms_sent sent JOIN state_watch w ON w.user_id=sent.user_id AND w.rating_key=sent.rating_key
+		WHERE sent.server_id=? AND sent.user_id=? AND sent.retry_at>0 AND sent.retry_at<=?
+		ORDER BY sent.retry_at,sent.rating_key LIMIT ?`, p.serverID, p.userID, now.Unix(), pmsOutWrites)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var batch []pmsLocalRow
+	for rows.Next() {
+		var r pmsLocalRow
+		var offset int64
+		if err := rows.Scan(&r.key, &r.count, &offset, &r.watchAt, &r.viewed); err != nil {
+			return 0, err
+		}
+		r.offset = time.Duration(offset)
+		batch = append(batch, r)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	rows.Close()
+	writes := 0
+	for _, r := range batch {
+		n, err := s.pushRowMode(ctx, p, r, true)
+		if err != nil {
+			return writes, err
+		}
+		writes += n
+		// Successful reconciliation clears the retry in saveSent. Delay
+		// unresolved matches to give Plex time to finish rescanning.
+		if _, err := s.db.ExecContext(ctx, `UPDATE plexwatch_pms_sent SET retry_at=?
+			WHERE server_id=? AND user_id=? AND rating_key=? AND retry_at>0`,
+			now.Add(pmsNoMatchRetry).Unix(), p.serverID, p.userID, r.key); err != nil {
+			return writes, err
+		}
+	}
+	return writes, nil
 }
 
 func absDuration(d time.Duration) time.Duration {
@@ -860,8 +926,13 @@ func (s *Servers) noteUnmatched(ctx context.Context, p *pmsPair, dir, ref, title
 			s.now().Unix(), reason, p.serverID, p.userID, dir, ref)
 		return err
 	}
-	if len(title) > 300 {
-		title = title[:300]
+	runes := 0
+	for i := range title {
+		if runes == 300 {
+			title = title[:i]
+			break
+		}
+		runes++
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO plexwatch_pms_unmatched(server_id,user_id,dir,ref,title,reason,seen_at) VALUES(?,?,?,?,?,?,?)
 		ON CONFLICT(server_id,user_id,dir,ref) DO UPDATE SET title=excluded.title,reason=excluded.reason,seen_at=excluded.seen_at`,
@@ -1211,7 +1282,7 @@ func (s *Servers) pmsKeyFor(ctx context.Context, p *pmsPair, key core.RatingKey)
 
 // tmdbAgrees rejects a movie whose own TMDB identifier names another title.
 func tmdbAgrees(md pmsMetadata, key core.RatingKey) bool {
-	if key.Kind() != core.KindMovie {
+	if key.Kind() != core.KindMovie || key.Allocated() {
 		return true
 	}
 	for _, id := range pmsIDs(md) {

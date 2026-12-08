@@ -20,21 +20,22 @@ import (
 // resources list's accessToken) as X-Plex-Token when they talk to the
 // server, so the server can recognise friends without asking plex.tv.
 type Friend struct {
-	PlexID     int64    `json:"plexId"`
-	UUID       string   `json:"uuid,omitempty"`
-	Username   string   `json:"username"`
-	Title      string   `json:"title"`
-	Email      string   `json:"email,omitempty"`
-	Thumb      string   `json:"thumb,omitempty"`
-	Token      string   `json:"-"`
-	Owned      bool     `json:"owned"` // the owner's own access token
-	Home       bool     `json:"home"`
-	Restricted bool     `json:"restricted"` // managed user
-	Pending    bool     `json:"pending"`    // invite not accepted yet
-	AllLibs    bool     `json:"allLibraries"`
-	Sections   []string `json:"sections,omitempty"` // shared section keys
-	Track      TrackDefaults
-	Share      ShareDefaults
+	PlexID            int64    `json:"plexId"`
+	UUID              string   `json:"uuid,omitempty"`
+	Username          string   `json:"username"`
+	Title             string   `json:"title"`
+	Email             string   `json:"email,omitempty"`
+	Thumb             string   `json:"thumb,omitempty"`
+	Token             string   `json:"-"`
+	Owned             bool     `json:"owned"` // the owner's own access token
+	Home              bool     `json:"home"`
+	Restricted        bool     `json:"restricted"` // managed user
+	Pending           bool     `json:"pending"`    // invite not accepted yet
+	AllLibs           bool     `json:"allLibraries"`
+	Sections          []string `json:"sections,omitempty"` // shared section keys
+	Track             TrackDefaults
+	Share             ShareDefaults
+	libraryScopeKnown bool
 }
 
 // DisplayName prefers title over username.
@@ -71,17 +72,18 @@ func (c *Client) AccessTokens(ctx context.Context, serverToken string) ([]Friend
 			continue
 		}
 		f := Friend{
-			Token:      n.attr("token", "accessToken", "authToken"),
-			PlexID:     n.intAttr("id", "userID", "user_id", "userId", "invitedId"),
-			UUID:       n.attr("uuid"),
-			Username:   n.attr("username"),
-			Title:      n.attr("title"),
-			Email:      n.attr("email"),
-			Thumb:      n.attr("thumb"),
-			Owned:      n.boolAttr("owned"),
-			Home:       n.boolAttr("home"),
-			Restricted: n.boolAttr("restricted"),
-			AllLibs:    n.boolAttr("allLibraries", "all_libraries"),
+			Token:             n.attr("token", "accessToken", "authToken"),
+			PlexID:            n.intAttr("id", "userID", "user_id", "userId", "invitedId"),
+			UUID:              n.attr("uuid"),
+			Username:          n.attr("username"),
+			Title:             n.attr("title"),
+			Email:             n.attr("email"),
+			Thumb:             n.attr("thumb"),
+			Owned:             n.boolAttr("owned"),
+			Home:              n.boolAttr("home"),
+			Restricted:        n.boolAttr("restricted"),
+			AllLibs:           n.boolAttr("allLibraries", "all_libraries"),
+			libraryScopeKnown: n.attr("allLibraries", "all_libraries") != "",
 		}
 		// Observed v2 responses carry a friend's identity on an <invited>
 		// child (<token type="server"><invited id=… username=…/>), not on
@@ -1316,22 +1318,50 @@ func (c *Client) Friends(ctx context.Context, serverToken string) ([]Friend, err
 		// The current v2 response can contain server/device tokens without a
 		// Plex account id. Supplement those rows from the legacy share listing,
 		// which still carries userID/accessToken, without discarding v2 tokens.
-		needsProfiles := true
-		for _, f := range friends {
-			if f.PlexID != 0 {
-				needsProfiles = false
-				break
-			}
+		unresolved, hasProfiles := false, false
+		byToken := make(map[string]int, len(friends))
+		for i, f := range friends {
+			byToken[f.Token] = i
+			hasProfiles = hasProfiles || f.PlexID != 0
+			unresolved = unresolved || (!f.Owned && f.PlexID == 0)
 		}
-		if needsProfiles {
-			if legacy, lerr := c.SharedServers(ctx, serverToken); lerr == nil {
-				seen := map[string]bool{}
-				for _, f := range friends {
-					seen[f.Token] = true
-				}
-				for _, f := range legacy {
-					if !seen[f.Token] {
+		if unresolved || !hasProfiles {
+			legacy, err := c.SharedServers(ctx, serverToken)
+			if err != nil {
+				// Do not apply an incomplete membership snapshot. SyncFriends
+				// removes previously authorized viewers missing from its input.
+				return nil, err
+			}
+			for _, f := range legacy {
+				i, ok := byToken[f.Token]
+				if !ok {
+					if !hasProfiles {
+						byToken[f.Token] = len(friends)
 						friends = append(friends, f)
+					}
+					continue
+				}
+				current := &friends[i]
+				if !current.Owned && current.PlexID == 0 && f.PlexID > 0 {
+					current.PlexID = f.PlexID
+					fill := func(dst *string, src string) {
+						if *dst == "" {
+							*dst = src
+						}
+					}
+					fill(&current.UUID, f.UUID)
+					fill(&current.Username, f.Username)
+					fill(&current.Title, f.Title)
+					fill(&current.Email, f.Email)
+					fill(&current.Thumb, f.Thumb)
+					if !current.AllLibs && len(current.Sections) == 0 {
+						current.Sections = f.Sections
+						if !current.libraryScopeKnown && !f.Pending {
+							current.AllLibs = f.AllLibs
+						}
+					}
+					if !current.Share.HasSettings {
+						current.Share = f.Share
 					}
 				}
 			}

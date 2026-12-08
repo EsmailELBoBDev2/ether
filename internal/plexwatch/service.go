@@ -130,6 +130,12 @@ ALTER TABLE plexwatch_account ADD COLUMN consent_checked INTEGER NOT NULL DEFAUL
 ALTER TABLE plexwatch_account ADD COLUMN active_after INTEGER NOT NULL DEFAULT -1;
 ALTER TABLE plexwatch_remote ADD COLUMN view_offset INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE plexwatch_remote ADD COLUMN view_state TEXT NOT NULL DEFAULT '';`)
+	store.Register("plexwatch", 8, `
+ALTER TABLE plexwatch_remote ADD COLUMN rating_observed_at INTEGER NOT NULL DEFAULT 0;
+UPDATE plexwatch_remote SET rating_observed_at=observed_at;
+-- Old echo markers could be either a rating or playback acknowledgement.
+-- Keep the observed values, but do not suppress a change based on that marker.
+UPDATE plexwatch_remote SET ours=0 WHERE ours<>0;`)
 	// Applies after state_plexwatch; standalone state need not import account sync.
 	store.Register("watchsend", 1, `CREATE TABLE plexwatch_attempt (
   attempt_id TEXT PRIMARY KEY,
@@ -190,7 +196,8 @@ type GUIDMap interface {
 // which bounds the background import to titles Ether already matched.
 type AccountGUIDs interface {
 	GUIDMap
-	VerifiedRange(ctx context.Context, after, below core.RatingKey, limit int) ([]plexguid.Verified, error)
+	VerifiedRange(ctx context.Context, after, below core.RatingKey, limit int) ([]plexguid.Verified, core.RatingKey, error)
+	VerifiedEpisodes(ctx context.Context, show, after core.RatingKey, limit int) ([]plexguid.Verified, core.RatingKey, error)
 }
 
 // Options configure a Service. BaseURL is the test origin for every Plex

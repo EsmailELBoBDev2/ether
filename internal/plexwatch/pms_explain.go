@@ -89,8 +89,7 @@ type explainServer struct {
 }
 
 func (s *Servers) stepAsideServers(ctx context.Context) ([]explainServer, error) {
-	nowNS := s.now().UnixNano()
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,held_synced_at,held_next_run,held_next_allowed,held_failures,problem
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,held_synced_at,held_capped,held_failures,problem
 		FROM plexwatch_pms WHERE step_aside<>0 ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -99,13 +98,13 @@ func (s *Servers) stepAsideServers(ctx context.Context) ([]explainServer, error)
 	var out []explainServer
 	for rows.Next() {
 		var e explainServer
-		var syncedAt, nextRun, nextAllowed int64
-		var failures int
+		var syncedAt int64
+		var failures, capped int
 		var problem string
-		if err := rows.Scan(&e.id, &e.name, &syncedAt, &nextRun, &nextAllowed, &failures, &problem); err != nil {
+		if err := rows.Scan(&e.id, &e.name, &syncedAt, &capped, &failures, &problem); err != nil {
 			return nil, err
 		}
-		e.state = stepAsideStateFrom(syncedAt, nextRun, nextAllowed, failures, problem, nowNS)
+		e.state = stepAsideStateFrom(syncedAt, capped != 0, failures, problem)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -174,19 +173,11 @@ func (s *Servers) explainShow(ctx context.Context, out StepAsideExplanation, key
 	}
 	out.HeldEpisodes = len(heldRows)
 
-	// Ether's aired, regular (season > 0) episode list for this show.
-	var aired []core.RatingKey
-	if ac, ok := s.catalog.(airedShowCatalog); ok {
-		m, err := ac.AiredShowEpisodes(ctx, []core.RatingKey{key})
-		if err != nil {
-			return out, err
-		}
-		for _, ep := range m[key] {
-			if ep.Season() > 0 && ep.Episode() > 0 {
-				aired = append(aired, ep)
-			}
-		}
+	airedByShow, err := s.regularAiredEpisodes(ctx, []core.RatingKey{key})
+	if err != nil {
+		return out, err
 	}
+	aired := airedByShow[key]
 	out.AiredRegular = len(aired)
 
 	if out.HeldEpisodes == 0 {
@@ -215,20 +206,25 @@ func (s *Servers) explainShow(ctx context.Context, out StepAsideExplanation, key
 	for _, ep := range heldRows {
 		held[ep] = struct{}{}
 	}
-	sort.Slice(aired, func(i, j int) bool { return aired[i] < aired[j] })
-	var missing []string
+	sort.Slice(aired, func(i, j int) bool {
+		if aired[i].season != aired[j].season {
+			return aired[i].season < aired[j].season
+		}
+		return aired[i].episode < aired[j].episode
+	})
+	out.HeldEpisodes = 0
 	for _, ep := range aired {
-		if _, ok := held[ep]; ok {
+		if _, ok := held[ep.key]; ok {
+			out.HeldEpisodes++
 			continue
 		}
-		if len(missing) >= stepAsideExplainMissingCap {
+		if len(out.Missing) >= stepAsideExplainMissingCap {
 			out.MissingMore++
 			continue
 		}
-		missing = append(missing, fmt.Sprintf("S%02dE%02d", ep.Season(), ep.Episode()))
+		out.Missing = append(out.Missing, fmt.Sprintf("S%02dE%02d", ep.season, ep.episode))
 	}
-	out.Missing = missing
-	if len(missing) == 0 && out.MissingMore == 0 {
+	if len(out.Missing) == 0 && out.MissingMore == 0 {
 		out.Hidden = true
 		out.Cause = StepAsideCauseHeld
 		return out, nil
@@ -259,9 +255,9 @@ func (s *Servers) movieHolders(ctx context.Context, key core.RatingKey) (map[int
 
 // showHolders returns the ids of step-aside servers holding any episode of key.
 func (s *Servers) showHolders(ctx context.Context, key core.RatingKey) (map[int64]struct{}, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT h.server_id FROM plexwatch_pms_held h
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT h.server_id FROM `+heldWithAncestry+`
 		JOIN plexwatch_pms p ON p.id=h.server_id
-		WHERE p.step_aside<>0 AND h.show_key=? AND h.rating_key/?=4`, int64(key), pmsKeyKindBase)
+		WHERE p.step_aside<>0 AND `+heldShowKey+`=? AND `+heldKeyKind+`=4`, int64(key))
 	if err != nil {
 		return nil, err
 	}
@@ -280,9 +276,9 @@ func (s *Servers) showHolders(ctx context.Context, key core.RatingKey) (map[int6
 // heldEpisodeRows returns the held episode keys for a show across step-aside
 // servers.
 func (s *Servers) heldEpisodeRows(ctx context.Context, showKey core.RatingKey) ([]core.RatingKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT h.rating_key FROM plexwatch_pms_held h
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT h.rating_key FROM `+heldWithAncestry+`
 		JOIN plexwatch_pms p ON p.id=h.server_id
-		WHERE p.step_aside<>0 AND h.show_key=? AND h.rating_key/?=4`, int64(showKey), pmsKeyKindBase)
+		WHERE p.step_aside<>0 AND `+heldShowKey+`=? AND `+heldKeyKind+`=4`, int64(showKey))
 	if err != nil {
 		return nil, err
 	}

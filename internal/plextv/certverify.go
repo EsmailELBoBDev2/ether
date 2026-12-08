@@ -56,6 +56,7 @@ func (t certTrust) pending() bool {
 func (m *CertManager) VerifyTrust(ctx context.Context, identityHash, serverName string, dialAddrs ...string) (bool, string) {
 	m.mu.RLock()
 	pair := m.cert
+	generation := m.info.chainGeneration
 	roots := m.trustRoots
 	dial := m.trustDial
 	now := time.Now()
@@ -108,6 +109,9 @@ func (m *CertManager) VerifyTrust(ctx context.Context, identityHash, serverName 
 	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if generation != m.info.chainGeneration {
+		return m.trust.verified, m.trust.reason
+	}
 	prev := m.trust
 	next := certTrust{fingerprint: fp, verified: ok, reason: reason}
 	if reason == CertReasonHandshake {

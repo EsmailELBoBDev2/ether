@@ -164,7 +164,12 @@ func TestBreakerOn429(t *testing.T) {
 func TestBreakerSuccessKeepsRetryAfter(t *testing.T) {
 	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
 	b := breaker{cooldown: time.Minute, threshold: 5, now: func() time.Time { return now }}
-	b.Failure(2 * time.Minute)
+	b.Failure(0, true)
+	if !b.Open() {
+		t.Fatal("headerless 429 did not open breaker")
+	}
+	b.Failure(2*time.Minute, true)
+	b.Failure(0, true)
 	if !b.Open() {
 		t.Fatal("expected open after 429")
 	}
@@ -172,7 +177,11 @@ func TestBreakerSuccessKeepsRetryAfter(t *testing.T) {
 	if !b.Open() {
 		t.Fatal("success cleared Retry-After")
 	}
-	now = now.Add(2 * time.Minute)
+	now = now.Add(time.Minute)
+	if !b.Open() {
+		t.Fatal("shorter 429 reduced cooldown")
+	}
+	now = now.Add(time.Minute)
 	if b.Open() {
 		t.Fatal("still open after Retry-After")
 	}

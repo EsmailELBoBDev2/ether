@@ -591,10 +591,15 @@ func (s *Server) handleSubtitlePick(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	if s.Closed() {
+	s.subtitleAdmissionMu.Lock()
+	if s.subtitleAdmissionClosed || s.Closed() {
+		s.subtitleAdmissionMu.Unlock()
 		writeHTTPError(w, http.StatusServiceUnavailable)
 		return
 	}
+	s.wg.Add(1)
+	s.subtitleAdmissionMu.Unlock()
+	defer s.wg.Done()
 	if err := s.recordManualSubtitle(r.Context(), pr.User.ID, t.Key, true); err != nil {
 		writeHTTPError(w, http.StatusServiceUnavailable)
 		return

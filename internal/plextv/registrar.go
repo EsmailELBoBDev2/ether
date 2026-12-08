@@ -169,10 +169,11 @@ type Registrar struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	addrMu       sync.Mutex
-	addrRefresh  time.Time // last completed refresh
-	addrRunning  bool
-	addrRevision uint64
+	addrMu            sync.Mutex // serialises address refreshes
+	addrRefresh       time.Time  // last completed refresh
+	addrRunning       bool
+	addrRevision      uint64
+	lastWANConfigured bool
 
 	mu                   sync.Mutex
 	st                   Status
@@ -188,6 +189,7 @@ type Registrar struct {
 	mappingOn            bool
 	trustAt              time.Time
 	trustFP              string
+	trustGeneration      uint64
 	asyncID              string // outstanding connectivity request
 	libraries            []LibrarySection
 
@@ -195,7 +197,9 @@ type Registrar struct {
 
 	// claimedToken is the server token while claimed; a switch to
 	// unclaimed releases it (releaseClaim).
-	claimedToken string
+	claimedToken         string
+	publishTokenRejected bool
+	friendTokenRejected  bool
 	// Account credential retained only until the first post-claim sync (at most
 	// one minute of eligibility), so a 1080 can compare both resource views.
 	diagnosticOwnerToken string
@@ -856,17 +860,19 @@ func (r *Registrar) refreshAddresses(ctx context.Context, cfg config.Config) {
 	// route: collect no LAN/pod addresses and probe no WAN address.
 	envPublic := config.EnvPublicURLSet()
 	var lan []string
+	lanFailed := false
 	if !envPublic {
 		if ips, err := r.o.LAN(); err == nil {
 			for _, ip := range ips {
 				lan = append(lan, ip.String())
 			}
 		} else {
+			lanFailed = true
 			r.log.Warn("lan address enumeration failed", "err", err)
 		}
 	}
 	wan, wanErr := "", ""
-	if plexAppsEnabled(cfg) && cfg.Plex.EffectiveRemoteAccess() {
+	if !envPublic && plexAppsEnabled(cfg) && cfg.Plex.EffectiveRemoteAccess() {
 		switch {
 		case strings.TrimSpace(cfg.Plex.PublicHost) != "":
 			wan = strings.TrimSpace(cfg.Plex.PublicHost)
@@ -888,6 +894,13 @@ func (r *Registrar) refreshAddresses(ctx context.Context, cfg config.Config) {
 	}
 	r.addrRefresh = r.o.Now()
 	r.mu.Lock()
+	if lanFailed {
+		lan = r.lastLAN
+	}
+	if wanErr != "" && !r.lastWANConfigured {
+		wan = r.lastWAN
+	}
+	r.lastWANConfigured = strings.TrimSpace(cfg.Plex.PublicHost) != ""
 	addrChanged := !slices.Equal(lan, r.lastLAN) || wan != r.lastWAN || wanErr != r.st.PublicIPErr
 	if !slices.Equal(lan, r.lastLAN) || wan != r.lastWAN {
 		r.st.RemoteClientLastSeen = time.Time{}
@@ -1177,7 +1190,10 @@ func (r *Registrar) PublishNow(ctx context.Context) error {
 	r.st.LastPublish = now
 	if err != nil {
 		r.st.LastPublishError = err.Error()
-		r.st.TokenRejected = errors.Is(err, core.ErrUnauthorized)
+		if errors.Is(err, core.ErrUnauthorized) {
+			r.publishTokenRejected = true
+			r.st.TokenRejected = true
+		}
 		r.mu.Unlock()
 		r.log.Warn("publish connections failed", "err", err)
 		r.notifyChange()
@@ -1185,7 +1201,8 @@ func (r *Registrar) PublishNow(ctx context.Context) error {
 	}
 	r.st.PublishedURIs = uris
 	r.st.LastPublishError = ""
-	r.st.TokenRejected = false
+	r.publishTokenRejected = false
+	r.st.TokenRejected = r.friendTokenRejected
 	r.pubFail = 0
 	if r.pubGeneration == generation {
 		r.forcePub = false
@@ -1290,14 +1307,22 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 			}
 		}
 	}
+	authenticated := err == nil
 	fromUsers := false
-	if err == nil && r.o.Users != nil {
+	if authenticated && r.o.Users != nil {
 		fromUsers = true
 		err = r.o.Users.SyncFriends(ctx, friends)
 	}
 	defer r.notifyChange()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.o.Config.Read().Plex.Token != cfg.Plex.Token {
+		return errors.New("plextv: claim changed during friend sync")
+	}
+	if authenticated {
+		r.friendTokenRejected = false
+		r.st.TokenRejected = r.publishTokenRejected
+	}
 	r.st.LastFriendSync = r.o.Now()
 	r.st.ServerTokenRequired = serverTokenRequired(err)
 	if err != nil {
@@ -1314,6 +1339,7 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 			r.friendFail = 0
 			r.friendContention = 0
 			r.st.FriendSyncError = err.Error()
+			r.friendTokenRejected = true
 			r.st.TokenRejected = true
 			r.next[taskFriends] = r.o.Now().Add(rejectedRetry)
 		case fromUsers && store.IsWriteContention(err):
@@ -1453,14 +1479,14 @@ func (r *Registrar) RenewCertificate(ctx context.Context, force bool) error {
 		r.st.CertError = err.Error()
 	}
 	r.mu.Unlock()
-	if info.Present && (info.Fingerprint != before.Fingerprint || cfg.Plex.CertFile != info.CertFile || cfg.Plex.CertHash != info.Hash) {
+	hash := info.Hash
+	if info.SelfSigned {
+		hash = ""
+	}
+	if info.Present && (info.Fingerprint != before.Fingerprint || cfg.Plex.CertFile != info.CertFile || cfg.Plex.KeyFile != info.KeyFile || cfg.Plex.CertHash != hash) {
 		uerr := r.o.Config.Update(func(c *config.Config) error {
 			c.Plex.CertFile, c.Plex.KeyFile = info.CertFile, info.KeyFile
-			if !info.SelfSigned {
-				c.Plex.CertHash = info.Hash
-			} else {
-				c.Plex.CertHash = ""
-			}
+			c.Plex.CertHash = hash
 			return nil
 		})
 		if uerr != nil {
@@ -1523,6 +1549,7 @@ func (r *Registrar) refreshCertTrust(ctx context.Context) {
 	r.mu.Lock()
 	r.trustAt = r.o.Now()
 	r.trustFP = info.Fingerprint
+	r.trustGeneration = info.chainGeneration
 	r.mu.Unlock()
 }
 
@@ -1534,7 +1561,7 @@ func (r *Registrar) certTrustFresh(info CertInfo) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if info.Fingerprint == "" || info.Fingerprint != r.trustFP || r.trustAt.IsZero() {
+	if info.Fingerprint == "" || info.Fingerprint != r.trustFP || info.chainGeneration != r.trustGeneration || r.trustAt.IsZero() {
 		return false
 	}
 	wait := r.o.CertInterval
@@ -1707,7 +1734,7 @@ func (r *Registrar) completeClaim(ctx context.Context, explicit bool, userToken 
 	r.exchangedToken = res.ServerToken
 	if r.o.Users != nil {
 		if err := r.o.Users.SetOwner(ctx, res.Owner, res.ServerToken); err != nil {
-			return nil, fmt.Errorf("plextv: set owner: %w", err)
+			r.log.Warn("Plex claim saved, owner attachment will retry", "err", err)
 		}
 	}
 	r.mu.Lock()
@@ -1718,6 +1745,7 @@ func (r *Registrar) completeClaim(ctx context.Context, explicit bool, userToken 
 		r.diagnosticOwnerUntil = r.o.Now().Add(time.Minute)
 	}
 	r.st.ServerTokenRequired = false
+	r.publishTokenRejected, r.friendTokenRejected = false, false
 	r.st.TokenRejected = false
 	r.st.PlexPass = res.Owner.Subscription.Active
 	r.st.OwnerFeatures = ownerFeatures(nil, res.Owner.Subscription.Features)
@@ -1873,6 +1901,7 @@ func (r *Registrar) releaseClaim(ctx context.Context, token string) {
 	r.st.FriendSyncError = ""
 	r.st.ServerTokenRequired = false
 	r.diagnosticOwnerToken = ""
+	r.publishTokenRejected, r.friendTokenRejected = false, false
 	r.st.TokenRejected = false
 	r.mu.Unlock()
 	r.refreshConfigStatus(r.o.Config.Read())
@@ -1889,6 +1918,14 @@ func (r *Registrar) RefreshOwner(ctx context.Context) error {
 	acct, err := r.client.User(ctx, cfg.Plex.Token)
 	if err != nil {
 		return err
+	}
+	if r.o.Users != nil {
+		if r.o.Config.Read().Plex.Token != cfg.Plex.Token {
+			return errors.New("plextv: owner changed during refresh")
+		}
+		if err := r.o.Users.SetOwner(ctx, *acct, cfg.Plex.Token); err != nil {
+			return err
+		}
 	}
 	features, err := r.client.Features(ctx, cfg.Plex.Token)
 	if err != nil {
@@ -1917,9 +1954,6 @@ func (r *Registrar) RefreshOwner(ctx context.Context) error {
 	r.next[taskOwner] = r.o.Now().Add(r.o.OwnerInterval)
 	r.mu.Unlock()
 	r.notifyChange()
-	if r.o.Users != nil {
-		return r.o.Users.SetOwner(ctx, *acct, cfg.Plex.Token)
-	}
 	return nil
 }
 

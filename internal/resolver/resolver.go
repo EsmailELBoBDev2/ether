@@ -272,10 +272,11 @@ type TraceLimits struct {
 }
 
 type searchCacheEntry struct {
-	forgotten  bool
-	incomplete bool
-	refreshed  time.Time
-	results    []core.Release
+	forgotten       bool
+	incomplete      bool
+	incompleteScope string
+	refreshed       time.Time
+	results         []core.Release
 	// private holds the private copies the search saw
 	// (core.PrivateHashes), some of which a de-duplication may have
 	// dropped from results.
@@ -1514,7 +1515,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	early := newSearchPreparation(ctx, s, req, sreq, profile, pinID, waitForLocal)
 	early.shareSearch = !retry && !forgotten && !hasExclude && !req.PreferredOnly &&
-		playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !core.DiscNavigation(ctx)
+		playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !core.DiscNavigation(ctx) &&
+		!core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && !core.PlaybackAudioSearch(ctx).Exhausted()
 	defer early.close()
 	ctx = context.WithValue(ctx, searchPreparationKey{}, early)
 	var discovered []core.Release
@@ -1674,12 +1676,15 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			cached = true
 		}
 	}
+	cachedIncomplete := false
 	if !cached {
 		searchCtx := ctx
 		if !req.PreferredOnly && !hasExclude && core.PlaybackVersionOffer(ctx, req.Prefer).ID == "" {
 			searchCtx = withSeasonSplit(ctx, wantedAudio(profile, req.User, s.catalogLanguage()), t)
 		}
+		searchCtx, hitCoverage := core.WithSearchCoverage(searchCtx)
 		results, cached, searchErr = s.searchWithNumbering(searchCtx, &sreq, forceFresh)
+		cachedIncomplete = cached && hitCoverage.Incomplete()
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		s.log.Info("playback trace: resolver.searchCached",
@@ -1760,6 +1765,26 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if err != nil {
 		trace.Err = err.Error()
 		return nil, err
+	}
+	if len(cands) == 0 && cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(ctx) {
+		// The incomplete cached snapshot had no qualifying candidate for this
+		// request (e.g. profile, language, or failover exclusions). Re-search
+		// live before failing or running rescue.
+		freshResults, _, freshErr := s.searchWithNumbering(ctx, &sreq, true)
+		if freshErr == nil && len(freshResults) > 0 {
+			s.rememberReleases(t, freshResults)
+			results = append(freshResults, novelReleases(freshResults, results)...)
+			core.NotePrivate(ctx, freshResults)
+			cands, clientRejected, err = s.rankCandidates(ctx, req, sreq, profile, results, &trace, pinID)
+			if err != nil {
+				trace.Err = err.Error()
+				return nil, err
+			}
+		}
+		cachedIncomplete = false
+	}
+	if cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(ctx) {
+		s.refillSearchCache(t, false, true)
 	}
 	// Allow a failed early slate to follow the search past the startup
 	// target, with one shared wait budget under the caller's play deadline.
@@ -2682,8 +2707,28 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		}
 		return cached
 	}
+	usableCache := func(entry searchCacheEntry, ok bool) bool {
+		if !ok {
+			return false
+		}
+		if !entry.incomplete || core.CachedIndexerSearch(ctx) {
+			return true
+		}
+		if entry.incompleteScope != "" && (early == nil || entry.incompleteScope != early.shareKey) {
+			return false
+		}
+		if s.activeLiveSearch(key) != nil {
+			return false
+		}
+		if early != nil && playbackSearch(ctx) {
+			if !core.IsAutoVersionSelector(early.req.Prefer) || early.req.PreferredOnly || core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() {
+				return false
+			}
+		}
+		return true
+	}
 	entry, cacheHit := readCache()
-	if cacheHit && len(entry.results) > 0 {
+	if usableCache(entry, cacheHit) && len(entry.results) > 0 {
 		return fromCache(entry), true, nil
 	}
 	if early != nil &&
@@ -2737,7 +2782,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 			}
 		}
 	}
-	if cacheHit {
+	if usableCache(entry, cacheHit) {
 		return fromCache(entry), true, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -2759,9 +2804,13 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	searchCtx, coverage := core.WithSearchCoverage(ctx)
 	if ls == nil {
 		share := early != nil && early.shareSearch && !early.disabled && core.SeasonLookupFrom(ctx) == nil
+		shareKey := ""
+		if early != nil {
+			shareKey = early.shareKey
+		}
 		for {
 			var joined bool
-			ls, joined = s.startLiveSearch(req, share)
+			ls, joined = s.startLiveSearch(req, share, shareKey)
 			if !joined {
 				break
 			}
@@ -2797,6 +2846,9 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		if streaming, ok := s.indexer.(core.StreamingIndexer); ok {
 			liveOwnedByBg = !early.disabled
 			results, partial, err = early.searchLive(searchCtx, streaming, req, ls)
+		} else if early.shareSearch && !early.disabled {
+			liveOwnedByBg = true
+			results, err = early.searchShared(searchCtx, s.indexer, req, ls)
 		} else {
 			results, err = s.indexer.Search(searchCtx, req)
 		}
@@ -2944,6 +2996,14 @@ func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWri
 		ttl = min(ttl, freshReleaseCooloff)
 	}
 	entry.results = slices.Clone(entry.results)
+	if entry.incomplete && old.incomplete && len(old.results) > 0 && now.Before(old.expires) &&
+		old.serves(entry.req) && entry.serves(old.req) &&
+		(old.incompleteScope == entry.incompleteScope || entry.incompleteScope == "") {
+		if extra := novelReleases(entry.results, old.results); len(extra) > 0 {
+			entry.results = append(entry.results, extra...)
+		}
+		entry.private = unionHashes(entry.private, old.private)
+	}
 	entry.expires, entry.refreshed = now.Add(ttl), now
 	s.searchCache[key] = entry
 	s.mu.Unlock()

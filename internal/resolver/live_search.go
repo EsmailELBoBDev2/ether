@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -19,17 +20,24 @@ type liveSearchContextKey struct{}
 // is still finishing) and concurrent plays to see releases as soon as their
 // indexer answers or debrid confirms cache status.
 type liveSearch struct {
-	mu        sync.Mutex
-	key       string
-	write     *searchWrite
-	req       core.SearchRequest
-	all       []core.Release
-	byID      map[string]int
-	rev       uint64
-	done      bool
-	changed   chan struct{}
-	sharePlay bool
-	answer    *searchCacheEntry
+	mu          sync.Mutex
+	key         string
+	write       *searchWrite
+	req         core.SearchRequest
+	all         []core.Release
+	byID        map[string]int
+	rev         uint64
+	done        bool
+	changed     chan struct{}
+	sharePlay   bool
+	shareKey    string
+	started     time.Time
+	followers   int
+	leaderLeft  bool
+	keepRunning bool
+	canceled    bool
+	cancel      context.CancelFunc
+	answer      *searchCacheEntry
 }
 
 func mergeLiveRelease(existing, incoming core.Release) core.Release {
@@ -102,6 +110,74 @@ func (ls *liveSearch) retarget(req core.SearchRequest) {
 	ls.mu.Unlock()
 }
 
+func (ls *liveSearch) startedAt() time.Time {
+	ls.mu.Lock()
+	started := ls.started
+	ls.mu.Unlock()
+	return started
+}
+
+func (ls *liveSearch) setCancel(cancel context.CancelFunc) {
+	ls.mu.Lock()
+	if !ls.done && !ls.canceled {
+		ls.cancel = cancel
+	}
+	ls.mu.Unlock()
+}
+
+func (ls *liveSearch) markKeepRunning() {
+	ls.mu.Lock()
+	ls.keepRunning = true
+	ls.mu.Unlock()
+}
+
+func (ls *liveSearch) isCanceled() bool {
+	ls.mu.Lock()
+	canceled := ls.canceled
+	ls.mu.Unlock()
+	return canceled
+}
+
+// detachLeader records that the leader stopped waiting. When no follower is
+// still waiting and no caller has handed off early, it cancels the underlying
+// search and returns true so the leader can join its worker synchronously.
+func (ls *liveSearch) detachLeader() bool {
+	ls.mu.Lock()
+	ls.leaderLeft = true
+	shouldCancel := ls.followers == 0 && !ls.keepRunning && !ls.done
+	var cancel context.CancelFunc
+	if shouldCancel {
+		ls.canceled = true
+		cancel = ls.cancel
+		ls.cancel = nil
+	}
+	ls.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return shouldCancel
+}
+
+// leaveFollower decrements the active follower count and cancels the search
+// if the leader already left and no early handoff asked it to keep running.
+func (ls *liveSearch) leaveFollower() {
+	ls.mu.Lock()
+	if ls.followers > 0 {
+		ls.followers--
+	}
+	shouldCancel := ls.leaderLeft && ls.followers == 0 && !ls.keepRunning && !ls.done
+	var cancel context.CancelFunc
+	if shouldCancel {
+		ls.canceled = true
+		cancel = ls.cancel
+		ls.cancel = nil
+	}
+	ls.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func (ls *liveSearch) snapshot() (results []core.Release, rev uint64, done bool, changed <-chan struct{}) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
@@ -112,12 +188,14 @@ func (ls *liveSearch) snapshot() (results []core.Release, rev uint64, done bool,
 }
 
 func (s *Service) beginLiveSearch(req core.SearchRequest) *liveSearch {
-	ls, _ := s.startLiveSearch(req, false)
+	ls, _ := s.startLiveSearch(req, false, "")
 	return ls
 }
 
 // startLiveSearch atomically joins or registers a search for ordinary Play.
-func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool) (*liveSearch, bool) {
+// Only callers with a matching shareKey join an in-flight Play search so a
+// leader's private profile fallback cutoff never truncates a stricter viewer.
+func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareKey string) (*liveSearch, bool) {
 	key := searchCacheKey(req)
 	ls := &liveSearch{
 		key:       key,
@@ -125,6 +203,8 @@ func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool) (*live
 		byID:      make(map[string]int),
 		changed:   make(chan struct{}),
 		sharePlay: sharePlay,
+		shareKey:  shareKey,
+		started:   s.now(),
 	}
 	s.mu.Lock()
 	s.liveMu.Lock()
@@ -132,7 +212,8 @@ func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool) (*live
 		prev.mu.Lock()
 		compatible := (searchCacheEntry{req: prev.req}).serves(req)
 		done := prev.done
-		if sharePlay && prev.sharePlay && compatible && !done {
+		if sharePlay && prev.sharePlay && prev.shareKey == shareKey && compatible && !done && !prev.canceled {
+			prev.followers++
 			prev.mu.Unlock()
 			s.liveMu.Unlock()
 			s.mu.Unlock()
@@ -178,6 +259,7 @@ func (s *Service) finishLiveSearch(ls *liveSearch, final []core.Release) {
 		ls.mergeLocked(final)
 	}
 	ls.done = true
+	ls.cancel = nil
 	ls.rev++
 	close(ls.changed)
 	ls.mu.Unlock()
@@ -295,10 +377,13 @@ func (s *Service) WatchVersionSlots(
 	}
 
 	ls := s.activeLiveSearch(key)
+	emittedIncomplete := false
 	for ls == nil && waitForSearch != nil {
-		if entry, ok := s.searchEntry(key); ok && entry.incomplete {
-			emitSlots(slices.Clone(entry.results), false)
-			return nil
+		if !emittedIncomplete {
+			if entry, ok := s.searchEntry(key); ok && entry.incomplete {
+				emitSlots(slices.Clone(entry.results), false)
+				emittedIncomplete = true
+			}
 		}
 		var w chan struct{}
 		ls, w = s.registerLiveWaiter(key)
@@ -306,9 +391,8 @@ func (s *Service) WatchVersionSlots(
 			break
 		}
 		// Recheck after registering to close the cache publication race.
-		if results, ok := s.peekSearchCache(key); ok {
+		if emitComplete() {
 			s.removeLiveWaiter(key, w)
-			emitSlots(results, true)
 			return nil
 		}
 		select {
@@ -328,8 +412,10 @@ func (s *Service) WatchVersionSlots(
 	}
 
 	if ls == nil {
-		if results, ok := s.peekSearchCache(key); ok {
-			emitSlots(results, true)
+		if entry, ok := s.searchEntry(key); ok {
+			if !emittedIncomplete || !entry.incomplete {
+				emitSlots(slices.Clone(entry.results), !entry.incomplete)
+			}
 			return nil
 		}
 		emitSlots(nil, false)
@@ -341,8 +427,8 @@ func (s *Service) WatchVersionSlots(
 	for {
 		snap, rev, done, ch := ls.snapshot()
 		if done {
-			if cached, ok := s.peekSearchCache(key); ok {
-				emitSlots(cached, true)
+			if entry, ok := s.searchEntry(key); ok {
+				emitSlots(slices.Clone(entry.results), !entry.incomplete)
 				return nil
 			}
 			if !emitted || rev != lastRev {

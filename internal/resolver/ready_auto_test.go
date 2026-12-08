@@ -2,11 +2,14 @@ package resolver
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -22,6 +25,17 @@ func (i *gatedReadyIndexer) SearchWith(ctx context.Context, _ core.SearchRequest
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+type readyCountingHealth struct {
+	calls atomic.Int32
+	ok    bool
+	err   error
+}
+
+func (h *readyCountingHealth) Check(context.Context, []byte) (bool, error) {
+	h.calls.Add(1)
+	return h.ok, h.err
 }
 
 func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
@@ -144,6 +158,244 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPreparedAutoMobileQualificationGuards(t *testing.T) {
+	title := &core.Title{Key: core.MovieKey(438631), IDs: core.IDs{TMDB: 438631}, Type: core.TypeMovie, Title: "Dune", Year: 2021, Language: "en", Released: time.Date(2021, 9, 15, 0, 0, 0, 0, time.UTC)}
+	dv := withParsed(rel("stored", "Dune.2021.2160p.UHD.BluRay.x265-STORED", 40000))
+	hdVault := vault.Entry{
+		Key:    "bt:ade449279c83427964987c34c28ee1256adf2e3c",
+		Kind:   vault.KindTorrent,
+		Name:   "Dune.2021.1080p.BluRay.x264-VAULT",
+		Size:   12000 << 20,
+		Health: vault.HealthOK,
+	}
+	hdVaultRel := vault.ReleaseFor(hdVault)
+	liveRel := withParsed(rel("live", "Dune.2021.1080p.BluRay.x264-LIVE", 10000))
+
+	mobileCaps := func() core.ClientCaps {
+		caps := appleTVCaps()
+		caps.Protocol = "vela"
+		caps.Platform, caps.Device = "iOS", "iPhone"
+		return caps
+	}
+	probed := func(r core.Release) (core.MediaInfo, bool) {
+		video := core.StreamInfo{Type: "video", Codec: "h264", Width: 1920, Height: 1080}
+		if r.ID == dv.ID {
+			video = core.StreamInfo{Type: "video", Codec: "hevc", Width: 3840, Height: 2160}
+		}
+		return core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{
+			video, {Type: "audio", Codec: "aac", Language: "en"},
+		}}, true
+	}
+
+	t.Run("policy ceiling rejects prepared and does not start uncached vault on mobile cold cache", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			finish := make(chan struct{})
+			cfg := testCfg()
+			cfg.Quality.Default = "hd-cap"
+			cfg.Quality.Profiles = []core.QualityProfile{{Name: "hd-cap", MaxHeight: 1080}}
+			ix := &gatedReadyIndexer{finish: finish, fakeIndexer: fakeIndexer{releases: []core.Release{liveRel}}}
+			s := New(ix, fakeHealth{}, nil, cfg, Options{
+				Vault:       &replayVault{entries: []vault.Entry{hdVault}},
+				ProbedMedia: probed,
+			})
+			defer s.Close()
+
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			var got *core.Resolution
+			var err error
+			go func() {
+				got, err = s.RecheckPreparedAuto(ctx, core.ResolveRequest{Title: title, Client: mobileCaps()},
+					&core.Resolution{Release: dv, NZB: []byte("stored-payload"), HealthVerified: true})
+			}()
+			synctest.Wait()
+			if got != nil || err != nil {
+				t.Fatalf("mobile cold cache started disqualified prepared or uncached vault release: %+v, %v", got, err)
+			}
+			close(finish)
+			synctest.Wait()
+			if err != nil || got == nil || (got.Release.ID != liveRel.ID && got.Release.ID != hdVaultRel.ID) {
+				t.Fatalf("after live discovery got %+v, %v", got, err)
+			}
+		})
+	})
+
+	t.Run("recently failed prepared release is not reused", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			finish := make(chan struct{})
+			ix := &gatedReadyIndexer{finish: finish, fakeIndexer: fakeIndexer{releases: []core.Release{liveRel}}}
+			s := New(ix, fakeHealth{}, nil, testCfg(), Options{ProbedMedia: probed})
+			defer s.Close()
+
+			s.noteFailedHealth(dv.ID)
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			var got *core.Resolution
+			var err error
+			go func() {
+				got, err = s.RecheckPreparedAuto(ctx, core.ResolveRequest{Title: title, Client: mobileCaps()},
+					&core.Resolution{Release: dv, NZB: []byte("stored-payload"), HealthVerified: true})
+			}()
+			synctest.Wait()
+			if got != nil || err != nil {
+				t.Fatalf("reused recently failed prepared release before live search: %+v, %v", got, err)
+			}
+			close(finish)
+			synctest.Wait()
+			if err != nil || got == nil || got.Release.ID != liveRel.ID {
+				t.Fatalf("after live search got %+v, %v; want %q", got, err, liveRel.ID)
+			}
+		})
+	})
+
+	t.Run("dead vault prepared release is rejected", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			finish := make(chan struct{})
+			deadVault := hdVault
+			deadVault.Health = vault.HealthDead
+			ix := &gatedReadyIndexer{finish: finish, fakeIndexer: fakeIndexer{releases: []core.Release{liveRel}}}
+			s := New(ix, fakeHealth{}, nil, testCfg(), Options{
+				Vault:       &replayVault{entries: []vault.Entry{deadVault}},
+				ProbedMedia: probed,
+			})
+			defer s.Close()
+
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			var got *core.Resolution
+			var err error
+			go func() {
+				got, err = s.RecheckPreparedAuto(ctx, core.ResolveRequest{Title: title, Client: mobileCaps()},
+					&core.Resolution{Release: hdVaultRel, NZB: []byte("stored-payload"), HealthVerified: true})
+			}()
+			synctest.Wait()
+			if got != nil || err != nil {
+				t.Fatalf("started dead vault prepared release before live search: %+v, %v", got, err)
+			}
+			close(finish)
+			synctest.Wait()
+			if err != nil || got == nil || got.Release.ID != liveRel.ID {
+				t.Fatalf("after live search got %+v, %v; want %q", got, err, liveRel.ID)
+			}
+		})
+	})
+
+	t.Run("debrid payload validates expiry and provider allowlist", func(t *testing.T) {
+		clock := &fakeClock{t: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)}
+		debridRel := withParsed(core.Release{
+			ID: "debrid-hd", Protocol: core.ProtocolTorrent,
+			Name: "Dune.2021.1080p.BluRay.x264-DEBRID", Size: 12000 << 20,
+			InfoHash:     "0123456789abcdef0123456789abcdef01234567",
+			DebridCached: []string{config.DebridRealDebrid},
+		})
+		mkPayload := func(exp time.Time) []byte {
+			return (debrid.Payload{
+				Provider: "rd-1",
+				Kind:     config.DebridRealDebrid,
+				InfoHash: debridRel.InfoHash,
+				Path:     "Dune.2021.mkv",
+				Size:     debridRel.Size,
+				URL:      "https://cdn.example.invalid/dune.mkv",
+				Expires:  exp,
+			}).Encode()
+		}
+
+		// Fresh link starts immediately with zero health-check network calls.
+		synctest.Test(t, func(t *testing.T) {
+			finish := make(chan struct{})
+			defer close(finish)
+			hc := &readyCountingHealth{ok: true}
+			ix := &gatedReadyIndexer{finish: finish, fakeIndexer: fakeIndexer{releases: []core.Release{liveRel}}}
+			s := New(ix, hc, nil, testCfg(), Options{Now: clock.now, ProbedMedia: probed})
+			defer s.Close()
+
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			res, err := s.RecheckPreparedAuto(ctx, core.ResolveRequest{Title: title, Client: mobileCaps()},
+				&core.Resolution{Release: debridRel, NZB: mkPayload(clock.now().Add(time.Hour)), HealthVerified: true})
+			if err != nil || res == nil || res.Release.ID != debridRel.ID {
+				t.Fatalf("fresh debrid prepared release got %+v, %v; want %q", res, err, debridRel.ID)
+			}
+			if got := hc.calls.Load(); got != 0 {
+				t.Fatalf("fresh debrid link invoked health checker %d times, want 0", got)
+			}
+		})
+
+		// Expired link must check health and reject when unhealthy.
+		synctest.Test(t, func(t *testing.T) {
+			finish := make(chan struct{})
+			hc := &readyCountingHealth{ok: false, err: core.ErrSourceUnavailable}
+			ix := &gatedReadyIndexer{finish: finish, fakeIndexer: fakeIndexer{releases: []core.Release{liveRel}}}
+			s := New(ix, hc, nil, testCfg(), Options{Now: clock.now, ProbedMedia: probed})
+			defer s.Close()
+
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			var got *core.Resolution
+			var err error
+			go func() {
+				got, err = s.RecheckPreparedAuto(ctx, core.ResolveRequest{Title: title, Client: mobileCaps()},
+					&core.Resolution{Release: debridRel, NZB: mkPayload(clock.now().Add(-time.Minute)), HealthVerified: true})
+			}()
+			synctest.Wait()
+			if got != nil || err != nil {
+				t.Fatalf("expired unhealthy debrid release fast-started: %+v, %v", got, err)
+			}
+			if hc.calls.Load() == 0 {
+				t.Fatal("expired debrid link did not run health verification")
+			}
+			close(finish)
+			synctest.Wait()
+		})
+
+		// Disabled debrid kind is rejected even when unexpired.
+		config.SetDebridKindAllowedFunc(func(kind string) bool { return kind != config.DebridRealDebrid })
+		t.Cleanup(func() { config.SetDebridKindAllowedFunc(nil) })
+		synctest.Test(t, func(t *testing.T) {
+			finish := make(chan struct{})
+			hc := &readyCountingHealth{ok: true}
+			ix := &gatedReadyIndexer{finish: finish, fakeIndexer: fakeIndexer{releases: []core.Release{liveRel}}}
+			s := New(ix, hc, nil, testCfg(), Options{Now: clock.now, ProbedMedia: probed})
+			defer s.Close()
+
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			var got *core.Resolution
+			var err error
+			go func() {
+				got, err = s.RecheckPreparedAuto(ctx, core.ResolveRequest{Title: title, Client: mobileCaps()},
+					&core.Resolution{Release: debridRel, NZB: mkPayload(clock.now().Add(time.Hour)), HealthVerified: true})
+			}()
+			synctest.Wait()
+			if got != nil || err != nil {
+				t.Fatalf("disabled debrid provider fast-started: %+v, %v", got, err)
+			}
+			close(finish)
+			synctest.Wait()
+		})
+	})
+
+	t.Run("empty prepared payload does not bypass mobile cold cache", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			finish := make(chan struct{})
+			ix := &gatedReadyIndexer{finish: finish, fakeIndexer: fakeIndexer{releases: []core.Release{liveRel}}}
+			s := New(ix, fakeHealth{}, nil, testCfg(), Options{
+				Vault:       &replayVault{entries: []vault.Entry{hdVault}},
+				ProbedMedia: probed,
+			})
+			defer s.Close()
+
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			var got *core.Resolution
+			var err error
+			go func() {
+				got, err = s.RecheckPreparedAuto(ctx, core.ResolveRequest{Title: title, Client: mobileCaps()},
+					&core.Resolution{Release: dv, NZB: nil, HealthVerified: true})
+			}()
+			synctest.Wait()
+			if got != nil || err != nil {
+				t.Fatalf("empty prepared payload bypassed mobile cold cache: %+v, %v", got, err)
+			}
+			close(finish)
+			synctest.Wait()
+		})
+	})
 }
 
 func TestPreferredPinBeatsPreparedAutoAndCachedDiscovery(t *testing.T) {

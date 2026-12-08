@@ -107,10 +107,10 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		if (len(versions) == 0 || versions[0].Release.ID == versions[0].ID) && req.Title != nil && core.ColdDetail(ctx, req.Title.Key) {
 			// The already-cached search can supply tracks before a background
 			// version snapshot exists. Plugin ranking remains off the read path.
-			if results, ok := s.peekSearchCache(searchCacheKey(s.titleSearchRequest(req.Title))); ok && len(results) > 0 {
+			if entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title))); ok && len(entry.results) > 0 {
 				dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
 				if !usesPluginRanking(dec.profile) {
-					if cached, err := s.versionSlotsWithResults(ctx, req, limit, true, results, true); err == nil && len(cached) > 0 {
+					if cached, err := s.versionSlotsWithResults(ctx, req, limit, true, slices.Clone(entry.results), !entry.incomplete); err == nil && len(cached) > 0 {
 						versions = cached
 					}
 				}
@@ -226,7 +226,10 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		entry, ok := s.searchEntry(key)
 		if ok {
 			results = slices.Clone(entry.results)
-			searchWarm = true
+			searchWarm = !entry.incomplete
+			if entry.incomplete {
+				partialLive = true
+			}
 		}
 		if (!ok || entry.incomplete) && allowLive {
 			if live := s.peekLiveSearch(key); len(live) > 0 {

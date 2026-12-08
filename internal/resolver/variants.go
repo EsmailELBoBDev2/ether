@@ -330,7 +330,10 @@ func (s *Service) searchEntry(key string) (searchCacheEntry, bool) {
 	s.mu.RLock()
 	e, ok := s.searchCache[key]
 	s.mu.RUnlock()
-	return e, ok && !e.forgotten && s.now().Before(e.expires)
+	if !ok || e.forgotten || !s.now().Before(e.expires) {
+		return searchCacheEntry{}, false
+	}
+	return e, true
 }
 
 // peekSearchCacheFor is peekSearchCache for an entry that answers req.
@@ -344,7 +347,10 @@ func (s *Service) peekSearchCacheFor(req core.SearchRequest) ([]core.Release, bo
 
 func (s *Service) searchEntryFor(req core.SearchRequest) (searchCacheEntry, bool) {
 	e, ok := s.searchEntry(searchCacheKey(req))
-	return e, ok && e.serves(req)
+	if !ok || !e.serves(req) {
+		return searchCacheEntry{}, false
+	}
+	return e, true
 }
 
 // qualityTier buckets a release for deduplication: height plus HDR kind.

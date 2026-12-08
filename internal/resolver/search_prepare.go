@@ -2,6 +2,9 @@ package resolver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
 
 type searchPreparationKey struct{}
@@ -32,6 +36,7 @@ type searchPreparation struct {
 	preferredID     string
 	disabled        bool
 	shareSearch     bool
+	shareKey        string
 	deferValidation bool
 	checks          candidateChecks
 	byID            map[string]*candidateCheck
@@ -72,6 +77,7 @@ func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveReque
 	p := &searchPreparation{ctx: ctx, svc: s, req: req, search: search, profile: profile,
 		preferredID:     preferredID,
 		disabled:        core.CachedIndexerSearch(ctx) || pin != "" || req.PreferredOnly || (unboundSlot && !progressiveSlot) || usesPluginRanking(profile) || waitForLocal,
+		shareKey:        s.playShareKey(ctx, req, profile),
 		deferValidation: s.resolverCfg().OptimisticStart,
 		byID:            map[string]*candidateCheck{},
 		byIdentity:      map[string]*candidateCheck{},
@@ -92,6 +98,90 @@ func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveReque
 		}
 	}
 	return p
+}
+
+// playShareKey fingerprints the viewer policy, language, capability ceiling,
+// transcode setting, and source routing that govern playback candidate
+// eligibility (including UntilPlaybackMatch fallback cutoffs). Per-device
+// identifiers are cleared so equivalent viewers still share one live search.
+func (s *Service) playShareKey(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile) string {
+	caps := req.Client
+	caps.ClientID = ""
+	caps.ClientIP = ""
+	caps.DeviceName = ""
+	caps.Model = ""
+	caps.Version = ""
+	caps.MultiviewGroup = ""
+	caps.MultiviewTile = 0
+	videoOff, _ := s.transcodeSettingsFor(req.Client)
+	lang := s.catalogLanguage()
+	var routeOnly, routeFallback, routePreferLocal bool
+	if route, _ := ctx.Value(usenetRoutingKey{}).(*usenetRouting); route != nil {
+		routeOnly = route.only
+		routeFallback = route.fallback
+		routePreferLocal = route.preferLocal
+	}
+	var userAudio, userSubs []string
+	if req.User != nil {
+		userAudio = req.User.AudioLanguages
+		userSubs = req.User.SubtitleLanguages
+	}
+	payload := struct {
+		Profile               core.QualityProfile `json:"p"`
+		Caps                  core.ClientCaps     `json:"c"`
+		QualityRuleMaxHeight  int                 `json:"qmh,omitempty"`
+		QualityRuleMaxBitrate int                 `json:"qmb,omitempty"`
+		UploadBudgetCap       int                 `json:"ubc,omitempty"`
+		BroadcastBitrate      int                 `json:"bb,omitempty"`
+		DeviceMaxHeight       int                 `json:"dmh,omitempty"`
+		DeviceMaxHeightKnown  bool                `json:"dmhk,omitempty"`
+		DVProfilesForced      bool                `json:"dvf,omitempty"`
+		ForcedOverrideApplied bool                `json:"foa,omitempty"`
+		MobileAuto            bool                `json:"ma,omitempty"`
+		VideoOff              bool                `json:"vo,omitempty"`
+		ClientDeliveryBudget  int                 `json:"cdb,omitempty"`
+		PreferVideoCodec      string              `json:"pvc,omitempty"`
+		RecoveryMaxHeight     int                 `json:"rmh,omitempty"`
+		PresentedAudio        []string            `json:"pa,omitempty"`
+		WantedAudio           []string            `json:"wa,omitempty"`
+		AcceptedAudio         []string            `json:"aa,omitempty"`
+		WantedSubtitles       []string            `json:"ws,omitempty"`
+		UserAudio             []string            `json:"ua,omitempty"`
+		UserSubtitles         []string            `json:"us,omitempty"`
+		PrefersOriginalAudio  bool                `json:"poa,omitempty"`
+		RouteOnly             bool                `json:"ro,omitempty"`
+		RouteFallback         bool                `json:"rf,omitempty"`
+		RoutePreferLocal      bool                `json:"rpl,omitempty"`
+	}{
+		Profile:               profile,
+		Caps:                  caps,
+		QualityRuleMaxHeight:  req.Client.QualityRuleMaxHeight,
+		QualityRuleMaxBitrate: req.Client.QualityRuleMaxBitrateKbps,
+		UploadBudgetCap:       req.Client.UploadBudgetCapKbps,
+		BroadcastBitrate:      req.Client.BroadcastBitrateKbps,
+		DeviceMaxHeight:       req.Client.DeviceMaxHeight,
+		DeviceMaxHeightKnown:  req.Client.DeviceMaxHeightCaptured,
+		DVProfilesForced:      req.Client.DVProfilesForced,
+		ForcedOverrideApplied: req.Client.ForcedOverrideApplied,
+		MobileAuto:            mobileAuto(req.Client),
+		VideoOff:              videoOff,
+		ClientDeliveryBudget:  req.ClientDeliveryBudgetKbps,
+		PreferVideoCodec:      req.PreferVideoCodec,
+		RecoveryMaxHeight:     req.RecoveryMaxHeight,
+		PresentedAudio:        req.PresentedAudioLanguages,
+		WantedAudio:           wantedAudio(profile, req.User, lang),
+		AcceptedAudio:         acceptedAudio(profile, req.User, lang, req.Title),
+		WantedSubtitles:       wantedSubtitles(req.User, lang),
+		UserAudio:             userAudio,
+		UserSubtitles:         userSubs,
+		PrefersOriginalAudio:  releasepolicy.PrefersOriginalAudio(profile, req.User),
+		RouteOnly:             routeOnly,
+		RouteFallback:         routeFallback,
+		RoutePreferLocal:      routePreferLocal,
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
 }
 
 func discoveryIdentity(rel core.Release) string {
@@ -407,14 +497,19 @@ func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.Audi
 	return protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel)
 }
 
-func (p *searchPreparation) searchPlaybackSources(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
+func (p *searchPreparation) searchPlaybackSources(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, bool, error) {
 	if !playbackSearch(p.ctx) || !core.IsAutoVersionSelector(p.req.Prefer) {
-		return indexer.SearchWith(ctx, req, arrived)
+		r, err := indexer.SearchWith(ctx, req, arrived)
+		return r, false, err
 	}
 	audio := core.PlaybackAudioSearch(p.ctx)
+	rankCtx := core.WithLocalResponse(ctx)
+	if route, _ := p.ctx.Value(usenetRoutingKey{}).(*usenetRouting); route != nil {
+		rankCtx = context.WithValue(rankCtx, usenetRoutingKey{}, route)
+	}
 	usable := func(rows []core.Release) bool {
 		rows = p.svc.normalizeSearchResults(req, rows)
-		ranked, _, err := p.svc.rankCandidatesLocal(core.WithLocalResponse(p.ctx), p.req, req, p.profile, rows, nil, "", false)
+		ranked, _, err := p.svc.rankCandidatesLocal(rankCtx, p.req, req, p.profile, rows, nil, "", false)
 		return err == nil && slices.ContainsFunc(ranked, func(c candidate) bool {
 			return p.foregroundLeadEligible(c, audio) && !p.svc.isBadRelease(c.rel)
 		})
@@ -425,9 +520,10 @@ func (p *searchPreparation) searchPlaybackSources(ctx context.Context, indexer c
 	// A completed source's candidate can still be removed by the debrid
 	// wrapper. If none survived, give the alternates their full turn.
 	if found() && ctx.Err() == nil && !usable(results) {
-		return indexer.SearchWith(ctx, req, arrived)
+		r, err := indexer.SearchWith(ctx, req, arrived)
+		return r, false, err
 	}
-	return results, err
+	return results, found(), err
 }
 
 func (p *searchPreparation) searchLive(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, bool, error) {
@@ -441,7 +537,8 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	}
 	// Detach from Play cancel so a first healthy hit can start while the
 	// remaining indexers finish into the search cache (better versions and
-	// failover). Close still cancels and joins via bgCtx/bgWG.
+	// failover), and so a cancelled leader never aborts a joined follower.
+	// Close still cancels and joins via bgCtx/bgWG.
 	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
 	searchCtx, cancel := context.WithCancel(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx))
 	coverage := core.SearchCoverageFrom(ctx)
@@ -463,21 +560,27 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	}
 	p.svc.bgWG.Add(1)
 	p.svc.bgMu.Unlock()
+	ls.setCancel(cancel)
 	go func() {
 		defer p.svc.bgWG.Done()
 		defer cancel()
 		defer p.svc.finishLiveSearch(ls, nil)
-		r, e := p.searchPlaybackSources(searchCtx, indexer, req, onArrived)
+		r, cutoff, e := p.searchPlaybackSources(searchCtx, indexer, req, onArrived)
 		r = filterOutPlaceholders(r)
 		var norm []core.Release
-		if e == nil {
+		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
 			norm = p.svc.normalizeSearchResults(req, r)
 		}
 		publishMu.Lock()
-		if e == nil {
+		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
+			incomplete := coverage.Incomplete()
+			scope := ""
+			if incomplete && cutoff {
+				scope = p.shareKey
+			}
 			p.svc.publishSearchAnswer(ctx, ls, searchCacheEntry{
 				req: req, results: norm, private: core.PrivateHashesFrom(searchCtx).Hashes(),
-				incomplete: coverage.Incomplete() || searchCtx.Err() != nil,
+				incomplete: incomplete, incompleteScope: scope,
 			})
 		}
 		finished = true
@@ -506,10 +609,12 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 			}
 			if len(ready) > 0 {
 				if ctx.Err() != nil {
-					cancel()
-					<-done
+					if ls.detachLeader() {
+						<-done
+					}
 					return nil, false, ctx.Err()
 				}
+				ls.markKeepRunning()
 				p.svc.log.Info(why, "candidates", len(ready), "elapsed", time.Since(p.first))
 				publishMu.Lock()
 				if !finished && (core.SeasonLookupFrom(ctx) == nil || req.Type != core.TypeEpisode || req.Episode <= 0) {
@@ -527,21 +632,78 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 				return ready, true, nil
 			}
 		case <-ctx.Done():
-			cancel()
-			<-done
+			if ls.detachLeader() {
+				<-done
+			}
 			return nil, false, ctx.Err()
 		}
 	}
 }
 
+// searchShared runs a non-streaming shared Play search on bgCtx so a cancelled
+// leader detaches without aborting followers that joined the same liveSearch.
+func (p *searchPreparation) searchShared(ctx context.Context, indexer core.Indexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, error) {
+	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
+	searchCtx, cancel := context.WithCancel(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx))
+	coverage := core.SearchCoverageFrom(ctx)
+	type answer struct {
+		releases []core.Release
+		err      error
+	}
+	done := make(chan answer, 1)
+	p.svc.bgMu.Lock()
+	if p.svc.bgClosed {
+		p.svc.bgMu.Unlock()
+		cancel()
+		p.svc.finishLiveSearch(ls, nil)
+		return nil, context.Canceled
+	}
+	p.svc.bgWG.Add(1)
+	p.svc.bgMu.Unlock()
+	ls.setCancel(cancel)
+	go func() {
+		defer p.svc.bgWG.Done()
+		defer cancel()
+		defer p.svc.finishLiveSearch(ls, nil)
+		r, e := indexer.Search(searchCtx, req)
+		r = filterOutPlaceholders(r)
+		var norm []core.Release
+		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
+			norm = p.svc.normalizeSearchResults(req, r)
+			p.svc.publishSearchAnswer(ctx, ls, searchCacheEntry{
+				req: req, results: norm, private: core.PrivateHashesFrom(searchCtx).Hashes(),
+				incomplete: coverage.Incomplete(),
+			})
+		}
+		p.svc.finishLiveSearch(ls, norm)
+		done <- answer{r, e}
+	}()
+	select {
+	case a := <-done:
+		return a.releases, a.err
+	case <-ctx.Done():
+		if ls.detachLeader() {
+			<-done
+		}
+		return nil, ctx.Err()
+	}
+}
+
 // waitForPlaySearch prepares a follower's own candidates from the leader's
-// batches. The follower's deadline and cancellation do not stop discovery.
+// batches. The follower's deadline and cancellation do not stop discovery
+// while other callers remain active.
 func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearch) (*searchCacheEntry, error) {
-	deadline := time.NewTimer(playStartDeadline)
+	defer ls.leaveFollower()
+	remaining := playStartDeadline
+	if started := ls.startedAt(); !started.IsZero() && p.svc != nil {
+		remaining = max(0, playStartDeadline-p.svc.now().Sub(started))
+	}
+	deadline := time.NewTimer(remaining)
 	defer deadline.Stop()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	var seen uint64
+	overdue := remaining == 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -559,10 +721,7 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 				out.results = slices.Clone(out.results)
 				return &out, nil
 			}
-			if len(results) == 0 {
-				return nil, nil
-			}
-			return p.followPlaySearch(ls, results), nil
+			return nil, nil
 		}
 		if len(results) > 0 {
 			p.arrived(results)
@@ -571,19 +730,27 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 		if ready := p.readyResults(); len(ready) > 0 {
 			return p.followPlaySearch(ls, ready), nil
 		}
+		if overdue {
+			if snap, _, _, _ := ls.snapshot(); len(snap) > 0 {
+				return p.followPlaySearch(ls, snap), nil
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-changed:
 		case <-ticker.C:
 		case <-deadline.C:
-			results, _, _, _ := ls.snapshot()
-			return p.followPlaySearch(ls, results), nil
+			overdue = true
+			if snap, _, _, _ := ls.snapshot(); len(snap) > 0 {
+				return p.followPlaySearch(ls, snap), nil
+			}
 		}
 	}
 }
 
 func (p *searchPreparation) followPlaySearch(ls *liveSearch, results []core.Release) *searchCacheEntry {
+	ls.markKeepRunning()
 	p.live = ls
 	p.partial.Store(true)
 	return &searchCacheEntry{results: results, incomplete: true}

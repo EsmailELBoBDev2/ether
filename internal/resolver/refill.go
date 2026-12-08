@@ -124,6 +124,7 @@ func (s *Service) refillSearchCache(title *core.Title, unattended, readyPlay boo
 			s.finishLiveSearch(ls, nil)
 			cancel()
 			s.bgMu.Lock()
+			defer s.bgMu.Unlock()
 			if s.refills[key].done != done {
 				close(done)
 				return
@@ -143,7 +144,6 @@ func (s *Service) refillSearchCache(title *core.Title, unattended, readyPlay boo
 			s.refillRetryAfter[key] = mark
 			delete(s.refills, key)
 			close(done)
-			s.bgMu.Unlock()
 		}()
 		// Search as Play does (cour mapping, owner-chosen episode group), so
 		// the answer is the one Play reads under the same key. The lookups

@@ -1,12 +1,15 @@
 package resolver
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -27,9 +30,10 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	}
 	cached, hasSearch := s.searchEntryFor(search)
 	mobile := mobileAuto(req.Client)
+	hasPrepared := prepared != nil && len(prepared.NZB) > 0
 	// A prepared release already has a payload. It can start while mobile
 	// quality ranking refreshes, provided it still passes admission.
-	if mobile && !hasSearch && prepared == nil {
+	if mobile && !hasSearch && !hasPrepared {
 		return nil
 	}
 	if !hasSearch {
@@ -96,8 +100,14 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
 	var ready []int
 	for i, c := range ranked {
+		isPrepared := hasPrepared && prepared.Release.ID == c.rel.ID
+		// On mobile with a cold search cache, only the remembered prepared
+		// release may fast-start; other vault/feed entries wait for discovery.
+		if mobile && !hasSearch && !isPrepared {
+			continue
+		}
 		if mobile && (c.keys.position != ranked[0].keys.position || c.keys.height != ranked[0].keys.height) &&
-			!((!hasSearch || cached.incomplete) && prepared != nil && c.rel.ID == prepared.Release.ID) {
+			!((!hasSearch || cached.incomplete) && isPrepared) {
 			continue
 		}
 		if attempt.Err() != nil {
@@ -107,10 +117,12 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			!c.langOK || c.policy.Fallback > 0 || c.rel.OpensOnDemand() {
 			continue
 		}
+		if s.recentlyFailedRelease(c.rel) || s.isBadRelease(c.rel) || s.rejectedFor(req.Title.Key, c.rel) {
+			continue
+		}
 		if core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
 			continue
 		}
-		isPrepared := prepared != nil && prepared.Release.ID == c.rel.ID && len(prepared.NZB) > 0
 		if !isPrepared && prepared != nil && (c.rel.Info.Edition != baseline.rel.Info.Edition ||
 			c.trackPreference < baseline.trackPreference) {
 			continue
@@ -143,16 +155,19 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			continue
 		}
 		ready = append(ready, i)
-		if isPrepared || len(ready) >= 4 {
+		if len(ready) >= 4 {
 			break
 		}
 	}
 	for _, i := range ready {
 		var payload []byte
-		if c := ranked[i]; prepared != nil && c.rel.ID == prepared.Release.ID && len(prepared.NZB) > 0 {
+		if c := ranked[i]; hasPrepared && c.rel.ID == prepared.Release.ID {
+			if !s.preparedReadyValid(attempt, req.Title.Key, c.rel, prepared.NZB) {
+				continue
+			}
 			ct := &local.Candidates[c.trace]
 			ct.HealthChecked, ct.Healthy = prepared.HealthVerified, prepared.HealthVerified
-			payload = prepared.NZB
+			payload = bytes.Clone(prepared.NZB)
 		} else {
 			winner, data, err := s.validateCandidates(attempt, ranked[i:i+1], &local, 1)
 			if err != nil || winner != 0 || attempt.Err() != nil {
@@ -167,4 +182,50 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		return res
 	}
 	return nil
+}
+
+// preparedReadyValid verifies that a remembered prepared release and payload
+// have not been invalidated, removed, or left with an expired unverified link.
+func (s *Service) preparedReadyValid(ctx context.Context, titleKey core.RatingKey, rel core.Release, payload []byte) bool {
+	if len(payload) == 0 || s.isBadRelease(rel) || s.recentlyFailedRelease(rel) || s.rejectedFor(titleKey, rel) {
+		return false
+	}
+	if known, key, ok := s.LookupReleaseMeta(rel.ID); ok &&
+		(key != titleKey || known.IndexerID != rel.IndexerID ||
+			known.NZBURL != rel.NZBURL || known.NZBRef != rel.NZBRef ||
+			known.SourceHash != "" && rel.SourceHash != "" && known.SourceHash != rel.SourceHash) {
+		return false
+	}
+	if vkey := vault.KeyOf(rel); vkey != "" && s.vault != nil {
+		entry, err := s.vault.Entry(ctx, vkey)
+		if err != nil || entry.Health == vault.HealthDead {
+			return false
+		}
+	}
+	if debrid.IsPayload(payload) {
+		p, err := debrid.DecodePayload(payload)
+		if err != nil {
+			return false
+		}
+		if !p.IsDirect() && !p.IsPluginProvider() && !config.DebridKindAllowed(p.Kind) {
+			return false
+		}
+		var expired bool
+		if p.IsDirect() {
+			expired = (p.URL == "" && p.Link == "") || (!p.Expires.IsZero() && !s.now().Before(p.Expires))
+		} else {
+			expired = p.URL == "" || (!p.Expires.IsZero() && !s.now().Before(p.Expires))
+		}
+		if expired {
+			if s.health == nil {
+				return false
+			}
+			ok, err := core.CheckReleaseHealth(ctx, s.health, rel.ID, payload)
+			if err != nil || !ok {
+				return false
+			}
+		}
+		return true
+	}
+	return s.checkReleaseChoice(ctx, rel, payload) == nil
 }

@@ -18,9 +18,9 @@ func TestMemoryLimit(t *testing.T) {
 	}{
 		{"env wins over everything", "2GiB", 4 * gib, 8 * gib, 0, LimitSourceEnv},
 		{"env off still wins", "off", 0, 8 * gib, 0, LimitSourceEnv},
-		{"container limit 90 percent", "", 4 * gib, 8 * gib, int64(4*gib - 4*gib/10), LimitSourceCgroupV2},
-		{"container limit beats ram share", "", 2 * gib, 128 * gib, int64(2*gib - 2*gib/10), LimitSourceCgroupV2},
-		{"small container has no 1GiB floor", "", 512 << 20, 8 * gib, int64(512<<20 - (512<<20)/10), LimitSourceCgroupV2},
+		{"6GiB container reserves 25 percent", "", 6 * gib, 8 * gib, 9 * gib / 2, LimitSourceCgroupV2},
+		{"3GiB container reserves 1GiB", "", 3 * gib, 128 * gib, 2 * gib, LimitSourceCgroupV2},
+		{"small container reserves at most half", "", 512 << 20, 8 * gib, 256 << 20, LimitSourceCgroupV2},
 		{"unlimited sentinel ignored", "", 9223372036854771712, 8 * gib, 4 * gib, LimitSourceRAM},
 		{"8GiB ram half", "", 0, 8 * gib, 4 * gib, LimitSourceRAM},
 		{"128GiB ram half", "", 0, 128 * gib, 64 * gib, LimitSourceRAM},
@@ -37,6 +37,16 @@ func TestMemoryLimit(t *testing.T) {
 				t.Fatalf("MemoryLimit(%q,%d,%d) = %d,%q want %d,%q", tc.env, tc.cgroup, tc.ram, limit, source, tc.wantLimit, tc.wantSource)
 			}
 		})
+	}
+}
+
+func TestMemoryCeiling(t *testing.T) {
+	const gib = 1 << 30
+	if got := memoryCeiling(6*gib, 8*gib); got != 9*gib/2 {
+		t.Errorf("container guard ceiling = %d, want %d", got, 9*gib/2)
+	}
+	if got := memoryCeiling(0, 8*gib); got != 7*gib {
+		t.Errorf("bare-metal guard ceiling = %d, want %d", got, 7*gib)
 	}
 }
 

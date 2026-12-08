@@ -20,11 +20,7 @@ const (
 )
 
 const (
-	// containerShareDen: the limit is 9/10 of a container limit,
-	// leaving headroom for stacks, the SQLite page cache and other
-	// off-heap memory the Go soft limit does not count, so the cgroup
-	// OOM killer stays out of reach.
-	containerShareDen = 10
+	containerMinReserve = 1 << 30
 	// ramFloor keeps a tiny machine from GC-thrashing: the soft limit
 	// only paces collection, so a floor above half of a very small
 	// RAM is safe and avoids pathological collection when the live
@@ -55,8 +51,7 @@ func memoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64, cgroupSo
 		if cgroupSource == "" {
 			cgroupSource = LimitSourceCgroupV2
 		}
-		// 90% without overflow for limits near the sentinel.
-		return int64(cgroupLimit - cgroupLimit/containerShareDen), cgroupSource
+		return containerMemoryLimit(cgroupLimit), cgroupSource
 	}
 	if physicalRAM > 0 {
 		// Half of RAM, but never so much that the OS is starved, and
@@ -74,6 +69,14 @@ func memoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64, cgroupSo
 		return int64(limit), LimitSourceRAM
 	}
 	return 0, LimitSourceNone
+}
+
+// Reserve 25% or 1 GiB, whichever is larger, for ffmpeg children, kernel
+// memory and page cache. On small containers reserve at most half to leave
+// room for Go's live heap.
+func containerMemoryLimit(cgroupLimit uint64) int64 {
+	reserve := min(max(cgroupLimit/4, containerMinReserve), cgroupLimit/2)
+	return int64(cgroupLimit - reserve)
 }
 
 // ParseCgroupV2 reads a memory.max value: "max" or a byte count.
@@ -149,13 +152,18 @@ func ParseMemTotal(meminfo string) uint64 {
 var applyMemoryLimitOnce sync.Once
 
 // ApplyMemoryLimit installs the soft limit once per process and logs the
-// choice. It never overrides an explicit GOMEMLIMIT.
+// choice. Explicit GOMEMLIMIT or GOGC settings take precedence.
 func ApplyMemoryLimit(log *slog.Logger) {
 	applyMemoryLimitOnce.Do(func() {
 		if log == nil {
 			log = slog.Default()
 		}
 		env := os.Getenv("GOMEMLIMIT")
+		if gc := os.Getenv("GOGC"); strings.TrimSpace(env) == "" && strings.TrimSpace(gc) != "" {
+			// A soft memory limit can force collection even with GOGC=off.
+			log.Info("memory limit: GOGC from the environment is in effect; leaving the Go memory limit unchanged", "gogc", gc)
+			return
+		}
 		cgroup, cgroupSource := CgroupLimit("")
 		ram := PhysicalMemory()
 		limit, source := memoryLimit(env, cgroup, ram, cgroupSource)

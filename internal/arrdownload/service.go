@@ -156,16 +156,25 @@ func safeName(name string) string {
 	if name == "" || name == "/" {
 		return "release"
 	}
-	return truncateName(name, "", 240)
+	name = truncateName(name, "", 240)
+	if name == "" {
+		return "release"
+	}
+	return name
 }
 
 func truncateName(stem, suffix string, limit int) string {
 	if len(stem)+len(suffix) > limit {
 		end := limit - len(suffix)
-		for !utf8.RuneStart(stem[end]) {
-			end--
+		if end <= 0 {
+			return suffix
 		}
-		stem = stem[:end]
+		if end < len(stem) {
+			for end > 0 && !utf8.RuneStart(stem[end]) {
+				end--
+			}
+			stem = strings.TrimRight(stem[:end], ". ")
+		}
 	}
 	return stem + suffix
 }

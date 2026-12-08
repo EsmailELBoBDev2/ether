@@ -1393,8 +1393,15 @@ func (s *SQLStore) ExpireWaiters(ctx context.Context, now time.Time, limit int) 
 				return nil, err
 			}
 		}
-		if _, err := wakeWaitingRunInTx(ctx, tx, s.dialect, w.RunID, timeoutWaitResult, now); err != nil {
+		repair := w.Status != "waiting"
+		woken, err := wakeWaitingRunInTx(ctx, tx, s.dialect, w.RunID, func(raw json.RawMessage) (json.RawMessage, error) {
+			return timeoutWaitResultForNode(raw, w.NodeID, repair)
+		}, now)
+		if err != nil {
 			return nil, err
+		}
+		if w.Status != "waiting" && !woken {
+			continue
 		}
 		seenRunNode[key] = true
 		w.Status = "timed_out"
@@ -1499,6 +1506,9 @@ func wakeWaitingRunInTx(ctx context.Context, tx *sql.Tx, dialect store.Dialect, 
 	updatedCtx := json.RawMessage(ctxJSON)
 	if mutate != nil {
 		updatedCtx, err = mutate(updatedCtx)
+		if errors.Is(err, errSkipWake) {
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}

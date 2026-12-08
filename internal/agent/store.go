@@ -230,13 +230,13 @@ func (s *Store) Messages(ctx context.Context, threadID, before string, limit int
 	return out, hasOlder, nil
 }
 
-// AllMessages returns the latest 200 messages of a thread, oldest first.
 func (s *Store) messageParts(ctx context.Context, threadID, id string) (json.RawMessage, error) {
 	var raw string
 	err := s.db.QueryRowContext(ctx, `SELECT parts FROM agent_messages WHERE thread_id=? AND id=?`, threadID, id).Scan(&raw)
 	return json.RawMessage(raw), err
 }
 
+// AllMessages returns the latest 200 messages of a thread, oldest first.
 func (s *Store) AllMessages(ctx context.Context, threadID string) ([]Message, error) {
 	msgs, _, err := s.Messages(ctx, threadID, "", 200)
 	return msgs, err

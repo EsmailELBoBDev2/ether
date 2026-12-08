@@ -643,6 +643,7 @@ func newHarness(t testing.TB, mutate func(*Options)) *harness {
 	clk := newClock(testNow)
 	h := &harness{t: t, db: db, clock: clk, cat: newFakeCatalog(testNow), users: &fakeUsers{}}
 	h.st = state.New(db, state.Options{Now: clk.Now, Logger: quietLogger()})
+	t.Cleanup(func() { _ = h.st.Close(context.Background()) })
 	opts := Options{
 		DB: db, Catalog: h.cat, State: h.st, Events: h.st, Users: h.users,
 		Logger: quietLogger(), Now: clk.Now, Location: time.UTC,

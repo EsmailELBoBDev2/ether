@@ -75,6 +75,11 @@ func (e *Engine) eventLoop(ctx context.Context) {
 
 // syncEvents returns once every event queued so far has been handled.
 func (e *Engine) syncEvents(ctx context.Context) {
+	if flusher, ok := e.opts.Events.(interface{ Flush(context.Context) error }); ok {
+		if err := flusher.Flush(ctx); err != nil {
+			return
+		}
+	}
 	done := make(chan struct{})
 	select {
 	case e.evSync <- done:

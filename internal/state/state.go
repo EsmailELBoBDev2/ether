@@ -212,6 +212,7 @@ type State struct {
 
 	mu          sync.RWMutex
 	subs        map[int]*subscription
+	draining    map[*subscription]struct{}
 	closed      bool
 	next        int
 	skipResume  func(context.Context, core.RatingKey) bool
@@ -281,7 +282,7 @@ func New(db *sql.DB, opts Options) *State {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry}
+	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, draining: map[*subscription]struct{}{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry}
 	s.SetResumeAfter(opts.ResumeAfterSeconds)
 	if opts.PendingSQLite {
 		s.pending = newPendingWrites(s)
@@ -301,32 +302,71 @@ func New(db *sql.DB, opts Options) *State {
 // Close writes progress still held from a database outage (bounded by
 // ctx) and drains queued subscriber notifications.
 func (s *State) Close(ctx context.Context) error {
-	defer func() {
-		s.mu.Lock()
-		subs := s.subs
-		s.subs = nil
-		s.closed = true
-		for _, sub := range subs {
-			close(sub.queue)
-		}
-		s.mu.Unlock()
-		for _, sub := range subs {
-			select {
-			case <-sub.done:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	var closeErr error
 	if s.pending != nil {
 		if err := s.pending.close(ctx); err != nil {
-			return err
+			closeErr = err
 		}
 	}
-	if s.progress == nil {
+	if s.progress != nil {
+		if err := s.progress.Close(ctx); err != nil && closeErr == nil {
+			closeErr = err
+		}
+	}
+	if err := s.closeSubscribers(ctx); err != nil && closeErr == nil {
+		closeErr = err
+	}
+	return closeErr
+}
+
+// Flush waits until every event already emitted to active subscribers has been
+// delivered, or ctx expires. Subscriptions remain active.
+func (s *State) Flush(ctx context.Context) error {
+	if s == nil {
 		return nil
 	}
-	return s.progress.Close(ctx)
+	s.mu.Lock()
+	barriers := make([]chan struct{}, 0, len(s.subs))
+	for _, sub := range s.subs {
+		if b := sub.enqueueBarrier(); b != nil {
+			barriers = append(barriers, b)
+		}
+	}
+	s.mu.Unlock()
+	for _, b := range barriers {
+		select {
+		case <-b:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (s *State) closeSubscribers(ctx context.Context) error {
+	s.mu.Lock()
+	s.closed = true
+	subs := make([]*subscription, 0, len(s.subs)+len(s.draining))
+	for _, sub := range s.subs {
+		sub.closeQueue()
+		subs = append(subs, sub)
+	}
+	s.subs = nil
+	for sub := range s.draining {
+		subs = append(subs, sub)
+	}
+	s.mu.Unlock()
+	for _, sub := range subs {
+		select {
+		case <-sub.done:
+		case <-ctx.Done():
+			for _, rem := range subs {
+				rem.abort()
+			}
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // OutboxStatus reports timeline writes held through a database outage;
@@ -419,14 +459,192 @@ func mergeProgress(old, w progressWrite) progressWrite {
 	return w
 }
 
+const (
+	// subscriberProgressLimit caps noisy mid-playback progress heartbeats per
+	// subscriber so timeline floods never crowd out stops or completions.
+	subscriberProgressLimit = 128
+	// subscriberQueueSoftLimit caps non-durable progress updates (including
+	// pauses) before evicting or shedding disposable progress.
+	subscriberQueueSoftLimit = 256
+	// subscriberDurableLimit bounds durable/lifecycle events queued per
+	// subscriber (large enough for bulk history imports, bounded against leaks).
+	subscriberDurableLimit = 65536
+)
+
+type subItem struct {
+	ev      Event
+	barrier chan struct{}
+}
+
 type subscription struct {
-	queue   chan Event
-	done    chan struct{}
-	dropped uint64 // guarded by State.mu
+	mu         sync.Mutex
+	cond       *sync.Cond
+	queue      []subItem
+	head       int
+	disposable int
+	closed     bool
+	aborted    bool
+	done       chan struct{}
+	dropped    uint64
+}
+
+func newSubscription() *subscription {
+	sub := &subscription{done: make(chan struct{})}
+	sub.cond = sync.NewCond(&sub.mu)
+	return sub
+}
+
+// isDisposableProgress reports whether ev is a mid-playback progress heartbeat
+// that may be shed under subscriber backpressure without losing completions,
+// stops, account syncs, imports, or durable state mutations.
+func isDisposableProgress(ev Event) bool {
+	return ev.Kind == EventProgress && !ev.Completed && !ev.Account && !ev.Imported && ev.State != "stopped"
+}
+
+func (sub *subscription) evictOldestDisposableLocked(onlyNoisy bool) bool {
+	if sub.disposable == 0 {
+		return false
+	}
+	idx := -1
+	for i := sub.head; i < len(sub.queue); i++ {
+		item := sub.queue[i]
+		if item.barrier != nil || !isDisposableProgress(item.ev) {
+			continue
+		}
+		if item.ev.State != "paused" {
+			idx = i
+			break
+		}
+		if !onlyNoisy && idx < 0 {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	copy(sub.queue[idx:], sub.queue[idx+1:])
+	sub.queue[len(sub.queue)-1] = subItem{}
+	sub.queue = sub.queue[:len(sub.queue)-1]
+	sub.disposable--
+	sub.dropped++
+	return true
+}
+
+func (sub *subscription) enqueue(ev Event) (dropped uint64, evictedOrRejected bool) {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	if sub.closed || sub.aborted {
+		return 0, false
+	}
+	qlen := len(sub.queue) - sub.head
+	if isDisposableProgress(ev) {
+		if ev.State != "paused" {
+			if qlen >= subscriberProgressLimit {
+				sub.dropped++
+				return sub.dropped, true
+			}
+		} else if qlen >= subscriberQueueSoftLimit {
+			if !sub.evictOldestDisposableLocked(true) {
+				sub.dropped++
+				return sub.dropped, true
+			}
+			evictedOrRejected = true
+			dropped = sub.dropped
+		}
+		sub.queue = append(sub.queue, subItem{ev: ev})
+		sub.disposable++
+		sub.cond.Signal()
+		return dropped, evictedOrRejected
+	}
+	// Durable and lifecycle-critical events (completions, stops, scrobbles,
+	// ratings, account/imported events) evict disposable progress first and
+	// expand up to subscriberDurableLimit for bulk imports.
+	if qlen >= subscriberQueueSoftLimit {
+		if sub.evictOldestDisposableLocked(false) {
+			evictedOrRejected = true
+			dropped = sub.dropped
+			qlen = len(sub.queue) - sub.head
+		}
+	}
+	if qlen >= subscriberDurableLimit {
+		sub.dropped++
+		return sub.dropped, true
+	}
+	sub.queue = append(sub.queue, subItem{ev: ev})
+	sub.cond.Signal()
+	return dropped, evictedOrRejected
+}
+
+func (sub *subscription) enqueueBarrier() chan struct{} {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	if sub.closed || sub.aborted {
+		return nil
+	}
+	b := make(chan struct{})
+	sub.queue = append(sub.queue, subItem{barrier: b})
+	sub.cond.Signal()
+	return b
+}
+
+func (sub *subscription) closeQueue() {
+	sub.mu.Lock()
+	sub.closed = true
+	sub.cond.Broadcast()
+	sub.mu.Unlock()
+}
+
+func (sub *subscription) abort() {
+	sub.mu.Lock()
+	sub.aborted = true
+	sub.cond.Broadcast()
+	sub.mu.Unlock()
+}
+
+func (sub *subscription) next() (subItem, bool) {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	for sub.head == len(sub.queue) && !sub.closed && !sub.aborted {
+		sub.cond.Wait()
+	}
+	if sub.aborted {
+		for i := sub.head; i < len(sub.queue); i++ {
+			if sub.queue[i].barrier != nil {
+				close(sub.queue[i].barrier)
+			}
+		}
+		sub.queue = nil
+		sub.head = 0
+		sub.disposable = 0
+		return subItem{}, false
+	}
+	if sub.head == len(sub.queue) && sub.closed {
+		sub.queue = nil
+		sub.head = 0
+		sub.disposable = 0
+		return subItem{}, false
+	}
+	item := sub.queue[sub.head]
+	sub.queue[sub.head] = subItem{}
+	sub.head++
+	if item.barrier == nil && isDisposableProgress(item.ev) {
+		sub.disposable--
+	}
+	if sub.head == len(sub.queue) {
+		sub.queue = nil
+		sub.head = 0
+	} else if sub.head >= 64 && sub.head*2 >= len(sub.queue) {
+		remaining := copy(sub.queue, sub.queue[sub.head:])
+		clear(sub.queue[remaining:])
+		sub.queue = sub.queue[:remaining]
+		sub.head = 0
+	}
+	return item, true
 }
 
 // Subscribe delivers committed state events asynchronously, in enqueue order
-// for each subscriber. A full queue drops new events and logs the overload.
+// for each subscriber. Under backpressure, disposable mid-playback progress
+// updates are shed before durable and lifecycle events.
 func (s *State) Subscribe(fn func(Event)) func() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -435,26 +653,40 @@ func (s *State) Subscribe(fn func(Event)) func() {
 	}
 	id := s.next
 	s.next++
-	sub := &subscription{queue: make(chan Event, 256), done: make(chan struct{})}
+	sub := newSubscription()
 	s.subs[id] = sub
 	go func() {
-		defer close(sub.done)
-		for ev := range sub.queue {
+		defer func() {
+			close(sub.done)
+			s.mu.Lock()
+			delete(s.draining, sub)
+			s.mu.Unlock()
+		}()
+		for {
+			item, ok := sub.next()
+			if !ok {
+				return
+			}
+			if item.barrier != nil {
+				close(item.barrier)
+				continue
+			}
 			func() {
 				defer func() {
 					if r := recover(); r != nil {
-						s.log.Warn("state subscriber panicked", "recover", r, "kind", ev.Kind)
+						s.log.Warn("state subscriber panicked", "recover", r, "kind", item.ev.Kind)
 					}
 				}()
-				fn(ev)
+				fn(item.ev)
 			}()
 		}
 	}()
 	return func() {
 		s.mu.Lock()
-		if s.subs[id] != nil {
+		if cur, ok := s.subs[id]; ok && cur == sub {
 			delete(s.subs, id)
-			close(sub.queue)
+			s.draining[sub] = struct{}{}
+			sub.closeQueue()
 		}
 		s.mu.Unlock()
 	}
@@ -464,17 +696,8 @@ func (s *State) emit(ev Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, sub := range s.subs {
-		// Reserve room for stops and durable changes when progress is noisy.
-		if ev.Kind != EventProgress || ev.State != "playing" || len(sub.queue) < cap(sub.queue)/2 {
-			select {
-			case sub.queue <- ev:
-				continue
-			default:
-			}
-		}
-		sub.dropped++
-		if sub.dropped == 1 || sub.dropped%1024 == 0 {
-			s.log.Warn("state subscriber queue under pressure", "subscriber", id, "dropped", sub.dropped, "kind", ev.Kind)
+		if dropped, pressured := sub.enqueue(ev); pressured && (dropped == 1 || dropped%1024 == 0) {
+			s.log.Warn("state subscriber queue under pressure", "subscriber", id, "dropped", dropped, "kind", ev.Kind)
 		}
 	}
 }

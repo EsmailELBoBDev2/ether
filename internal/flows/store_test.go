@@ -514,3 +514,158 @@ func TestSQLStoreWaitersWindowDedupeAndRetentionPruning(t *testing.T) {
 		t.Fatalf("expected active run %s to survive pruning: %v", run.ID, err)
 	}
 }
+
+
+func TestExpireWaitersStrandedRecoveryAndConcurrentCancel(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC))
+	st := openTestSQLStore(t, clk)
+	ctx := context.Background()
+
+	f, err := st.SaveFlow(ctx, Flow{
+		Name:    "Waiter Recovery",
+		Enabled: true,
+		Graph: Graph{
+			Nodes: []Node{
+				{ID: "t1", Kind: NodeTriggerEvent, Config: json.RawMessage(`{"eventTypes":["a.b"]}`)},
+				{ID: "w1", Kind: NodeLogicWaitEvent, Config: json.RawMessage(`{"eventTypes":["a.c"],"timeout":"5m"}`)},
+			},
+			Edges: []Edge{{ID: "e1", Source: "t1", Target: "w1"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveFlow: %v", err)
+	}
+
+	// 1. Stranded waiting run from an older version (waiter already timed_out,
+	// run still waiting on w1 with wake_at_ms=0).
+	strandedCtx, err := encodeRunState(runState{WaitKind: "wait_event", WaitingNode: "w1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stranded := Run{
+		ID: "run_stranded", FlowID: f.ID, FlowVersion: 1, TriggerKind: NodeTriggerEvent,
+		Status: RunWaiting, Context: strandedCtx, StartedAt: clk.Now(), UpdatedAt: clk.Now(),
+	}
+	if err := st.CreateRun(ctx, stranded); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateWaiter(ctx, Waiter{
+		ID: "wait_stranded", RunID: stranded.ID, FlowID: f.ID, NodeID: "w1",
+		EventType: "a.c", TimeoutAt: clk.Now().Add(-time.Minute), Status: "timed_out",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Waiting run on a different node (w2) with an older timed_out waiter on w1
+	// must NOT be woken by the stale w1 waiter.
+	otherCtx, err := encodeRunState(runState{WaitKind: "wait_event", WaitingNode: "w2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := Run{
+		ID: "run_other_node", FlowID: f.ID, FlowVersion: 1, TriggerKind: NodeTriggerEvent,
+		Status: RunWaiting, Context: otherCtx, StartedAt: clk.Now(), UpdatedAt: clk.Now(),
+	}
+	if err := st.CreateRun(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateWaiter(ctx, Waiter{
+		ID: "wait_old_node", RunID: other.ID, FlowID: f.ID, NodeID: "w1",
+		EventType: "a.c", TimeoutAt: clk.Now().Add(-time.Minute), Status: "timed_out",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Cancelled run with a due waiting waiter must NOT be woken back to pending.
+	cancelled := Run{
+		ID: "run_cancelled", FlowID: f.ID, FlowVersion: 1, TriggerKind: NodeTriggerEvent,
+		Status: RunCancelled, StartedAt: clk.Now(), UpdatedAt: clk.Now(), FinishedAt: clk.Now(),
+	}
+	if err := st.CreateRun(ctx, cancelled); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateWaiter(ctx, Waiter{
+		ID: "wait_cancelled", RunID: cancelled.ID, FlowID: f.ID, NodeID: "w1",
+		EventType: "a.c", TimeoutAt: clk.Now().Add(-time.Minute), Status: "waiting",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	expired, err := st.ExpireWaiters(ctx, clk.Now(), 10)
+	if err != nil {
+		t.Fatalf("ExpireWaiters: %v", err)
+	}
+	if len(expired) != 2 { // wait_cancelled (was waiting) + wait_stranded (repaired); NOT wait_old_node
+		t.Fatalf("expired = %+v, want 2 rows (wait_cancelled, wait_stranded)", expired)
+	}
+	rStranded, err := st.GetRun(ctx, stranded.ID)
+	if err != nil || rStranded.Status != RunPending {
+		t.Fatalf("stranded run not recovered to pending: %+v %v", rStranded, err)
+	}
+	rs, err := decodeRunState(rStranded.Context)
+	if err != nil || rs.WaitResult == nil || rs.WaitResult.Matched {
+		t.Fatalf("stranded run missing timeout WaitResult: %+v %v", rs, err)
+	}
+	rOther, err := st.GetRun(ctx, other.ID)
+	if err != nil || rOther.Status != RunWaiting {
+		t.Fatalf("run waiting on w2 was wrongly woken by stale w1 waiter: %+v %v", rOther, err)
+	}
+	rCancelled, err := st.GetRun(ctx, cancelled.ID)
+	if err != nil || rCancelled.Status != RunCancelled {
+		t.Fatalf("cancelled run was resurrected by waiter expiry: %+v %v", rCancelled, err)
+	}
+	// Second ExpireWaiters pass returns nothing (no infinite repair loop).
+	again, err := st.ExpireWaiters(ctx, clk.Now(), 10)
+	if err != nil || len(again) != 0 {
+		t.Fatalf("second ExpireWaiters = %+v, err=%v, want empty", again, err)
+	}
+}
+
+func TestCompleteStepAndAdvanceRunFencedAgainstCancelAndLeaseLoss(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC))
+	st := openTestSQLStore(t, clk)
+	ctx := context.Background()
+
+	f, err := st.SaveFlow(ctx, Flow{
+		Name:    "Fence Test",
+		Enabled: true,
+		Graph: Graph{
+			Nodes: []Node{{ID: "t1", Kind: NodeTriggerManual}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := Run{
+		ID: "run_fence", FlowID: f.ID, FlowVersion: 1, TriggerKind: NodeTriggerManual,
+		Status: RunPending, StartedAt: clk.Now(), UpdatedAt: clk.Now(),
+	}
+	if err := st.CreateRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	claimedRuns, err := st.ClaimDueRuns(ctx, "node-a", clk.Now(), 30*time.Second, 1)
+	if err != nil || len(claimedRuns) != 1 {
+		t.Fatalf("ClaimDueRuns: runs=%+v err=%v", claimedRuns, err)
+	}
+	claimed := claimedRuns[0]
+
+	// Cancel the run while node-a is executing.
+	if err := st.CancelRun(ctx, claimed.ID, clk.Now().Add(time.Second)); err != nil {
+		t.Fatalf("CancelRun: %v", err)
+	}
+	claimed.Status = RunCompleted
+	claimed.FinishedAt = clk.Now().Add(2 * time.Second)
+	step := &RunStep{RunID: claimed.ID, Seq: 1, NodeID: "t1", NodeKind: NodeTriggerManual, Status: StepCompleted}
+	err = st.CompleteStepAndAdvanceRun(ctx, step, claimed, nil, "node-a")
+	if !errors.Is(err, ErrRunNotActive) {
+		t.Fatalf("CompleteStepAndAdvanceRun after cancel = %v, want ErrRunNotActive", err)
+	}
+	got, err := st.GetRun(ctx, claimed.ID)
+	if err != nil || got.Status != RunCancelled {
+		t.Fatalf("run status = %+v, want cancelled", got)
+	}
+	steps, err := st.ListRunSteps(ctx, claimed.ID)
+	if err != nil || len(steps) != 0 {
+		t.Fatalf("fenced commit wrote steps: %+v %v", steps, err)
+	}
+}

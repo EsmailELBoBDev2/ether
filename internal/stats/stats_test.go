@@ -2,6 +2,7 @@ package stats
 
 import (
 	"context"
+	"fmt"
 	"database/sql"
 	"net/http/httptest"
 	"strings"
@@ -290,5 +291,69 @@ func TestObserveStateUsesLivePlayIndex(t *testing.T) {
 		if strings.Count(plan, "stats_plays_live") < 2 {
 			t.Fatalf("ObserveState query did not use stats_plays_live for both subqueries:\n%s", plan)
 		}
+	}
+}
+
+
+func TestSummarySQLActivityAggregationAndLongRange(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Base time: 2026-10-19 (Monday) 02:00 UTC -> with tzMinutes=-300 (-5h), local is Sunday 21:00 (2026-10-18).
+	base := time.Date(2026, 10, 19, 2, 0, 0, 0, time.UTC)
+	now := base.Add(4 * time.Hour)
+	svc := New(db, Options{Now: func() time.Time { return now }})
+
+	insertPlay := func(id string, started, ended int64, watchedMS, bytes int64, decision string, audioCopy any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO stats_plays(id,user_id,username,rating_key,title,platform,device,channel_id,started,ended,updated,watched_ms,bytes,decision,audio_copy,completed) VALUES(?,1,'u',?, 't', 'web', 'browser', '', ?, ?, ?, ?, ?, ?, ?, 0)`,
+			id, int64(core.MovieKey(1)), started, ended, ended, watchedMS, bytes, decision, audioCopy,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Overlapping & abutting streams to test exact concurrency peak:
+	// s1: [0, 600], s2: [300, 900], s3: [600, 1200] (abutting s1 at 600 -> peak must be 2, not 3),
+	// s4: [400, 0] (still active -> ends at min(now, until) -> overlaps s1 & s2 at 400..600 -> peak is 3).
+	t0 := base.Unix()
+	insertPlay("s1", t0, t0+600, 600_000, 1000, "directplay", nil)
+	insertPlay("s2", t0+300, t0+900, 600_000, 2000, "copy", 1)
+	insertPlay("s3", t0+600, t0+1200, 600_000, 3000, "copy", 0)
+	insertPlay("s4", t0+400, 0, 600_000, 4000, "transcode", 0)
+
+	// Verify exact heatmap, daily delivery, and peak streams with -5h shift.
+	sum, err := svc.Summary(ctx, base.Add(-time.Hour), base.Add(2*time.Hour), 0, -300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.PeakStreams != 3 {
+		t.Fatalf("PeakStreams = %d, want 3", sum.PeakStreams)
+	}
+	if len(sum.Heatmap) != 1 || sum.Heatmap[0].Weekday != int(time.Sunday) || sum.Heatmap[0].Hour != 21 || sum.Heatmap[0].Plays != 4 || sum.Heatmap[0].WatchedMS != 2_400_000 {
+		t.Fatalf("Heatmap = %+v", sum.Heatmap)
+	}
+	if len(sum.DailyDelivery) != 1 || sum.DailyDelivery[0].Label != "2026-10-18" || sum.DailyDelivery[0].Direct != 2 || sum.DailyDelivery[0].Transcode != 2 || sum.DailyDelivery[0].Bytes != 10_000 {
+		t.Fatalf("DailyDelivery = %+v", sum.DailyDelivery)
+	}
+
+	// Insert 380 distinct days of history and verify Daily & DailyKinds are not truncated at 366.
+	start := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	for d := 0; d < 380; d++ {
+		ts := start.AddDate(0, 0, d).Unix()
+		insertPlay(fmt.Sprintf("day-%d", d), ts, ts+60, 60_000, 100, "directplay", nil)
+	}
+	longSum, err := svc.Summary(ctx, start.Add(-time.Hour), start.AddDate(0, 0, 381), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(longSum.Daily) != 380 || len(longSum.DailyKinds) != 380 || len(longSum.DailyDelivery) != 380 {
+		t.Fatalf("long range counts: daily=%d dailyKinds=%d dailyDelivery=%d, want 380 each",
+			len(longSum.Daily), len(longSum.DailyKinds), len(longSum.DailyDelivery))
 	}
 }

@@ -115,6 +115,7 @@ export async function decideAgentApproval(
   context?: { route: string; record?: { type: string; id: string } },
 ): Promise<{
   status: string;
+  continued?: boolean;
   failureReason?: string;
   result?: { channel?: import("../../pages/livetv/model").Channel };
 }> {

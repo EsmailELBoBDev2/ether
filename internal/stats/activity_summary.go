@@ -67,7 +67,11 @@ func (s *Service) activitySummary(ctx context.Context, out *Summary, where strin
 
 	// Group edges at the same second so a stream ending at a new
 	// stream's start never adds to the concurrency peak.
-	now, until := s.opts.Now().Unix(), out.Until.Unix()
+	nowTime := time.Now()
+	if s.opts.Now != nil {
+		nowTime = s.opts.Now()
+	}
+	now, until := nowTime.Unix(), out.Until.Unix()
 	period := fmt.Sprintf(`SELECT started,CASE WHEN ended=0 THEN %d WHEN ended>%d THEN %d ELSE ended END AS finish`,
 		min(now, until), until, until) + where
 	return s.db.QueryRowContext(ctx, `WITH period AS (`+period+`),

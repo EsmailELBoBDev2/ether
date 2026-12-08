@@ -149,6 +149,7 @@ export function ChannelDescribeDialog({
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [proposal, setProposal] = useState<Channel>(channel);
   const [hasOlder, setHasOlder] = useState(false);
+  const [running, setRunning] = useState(false);
   const [style, setStyle] = useState<Look>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -177,14 +178,31 @@ export function ChannelDescribeDialog({
     };
   }, []);
   const sync = useCallback(async () => {
-    if (!thread.current) return;
+    if (!thread.current) return false;
     const page = await fetchAgentMessages(thread.current);
+    const stillRunning = Boolean(page.running);
     if (alive.current) {
+      setRunning(stillRunning);
       setMessages(page.messages);
       setHasOlder(page.hasOlder);
       setTranscriptRevision((revision) => revision + 1);
     }
+    return stillRunning;
   }, []);
+  useEffect(() => {
+    if (!running || !thread.current) return;
+    let active = true;
+    let timer: number;
+    const poll = async () => {
+      const stillRunning = await sync().catch(() => undefined);
+      if (active && stillRunning !== false) timer = window.setTimeout(poll, 1500);
+    };
+    timer = window.setTimeout(poll, 1500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [running, sync]);
   // AppKit adopts host messages in an effect. Wait for that render before
   // revealing the approval card, which arrives after the live stream ends.
   // History pagination deliberately does not increment this revision.

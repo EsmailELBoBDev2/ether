@@ -401,6 +401,7 @@ function LiveWorkspace({
   const [error, setError] = useState("");
   const [epoch, setEpoch] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [running, setRunning] = useState(false);
   const chosen = useRef<string | undefined>(initialProject);
   const stamps = useRef<Record<string, string>>({});
   const dirtyRef = useRef(false);
@@ -420,24 +421,48 @@ function LiveWorkspace({
     }
     setEpoch((e) => e + 1);
   }, []);
-  const refresh = useCallback(async () => {
-    if (thread.current) {
-      const r = await fetchAgentMessages(thread.current);
-      setMessages(r.messages);
-    }
-    const r = await apiFetch<{ projects: StudioProjectSummary[] }>("/plugins/studio/projects");
-    // Follow the draft the agent just created or changed; otherwise keep the
-    // owner's pick. First load opens the most recently edited draft.
-    const latest = [...r.projects].sort(
-      (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
-    );
-    const changed = latest.find((p) => stamps.current[p.id] !== p.updatedAt);
-    const first = Object.keys(stamps.current).length === 0;
-    stamps.current = Object.fromEntries(r.projects.map((p) => [p.id, p.updatedAt]));
-    const follow = !dirtyRef.current && (first ? (initialProject ?? latest[0]?.id) : changed?.id);
-    const id = chosen.current || follow || latest[0]?.id;
-    if (id) await loadProject(id);
-  }, [loadProject]);
+  const refresh = useCallback(
+    async (opts?: { polling?: boolean }) => {
+      let stillRunning = false;
+      if (thread.current) {
+        const r = await fetchAgentMessages(thread.current);
+        setMessages(r.messages);
+        stillRunning = Boolean(r.running);
+      }
+      setRunning(stillRunning);
+      const r = await apiFetch<{ projects: StudioProjectSummary[] }>("/plugins/studio/projects");
+      // Follow the draft the agent just created or changed; otherwise keep the
+      // owner's pick. First load opens the most recently edited draft.
+      const latest = [...r.projects].sort(
+        (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+      );
+      const prevStamps = stamps.current;
+      const changed = latest.find((p) => prevStamps[p.id] !== p.updatedAt);
+      const first = Object.keys(prevStamps).length === 0;
+      stamps.current = Object.fromEntries(r.projects.map((p) => [p.id, p.updatedAt]));
+      const follow = !dirtyRef.current && (first ? (initialProject ?? latest[0]?.id) : changed?.id);
+      const id = chosen.current || follow || latest[0]?.id;
+      const unchangedWhilePolling =
+        opts?.polling && stillRunning && !first && !changed && id === chosen.current;
+      if (id && !unchangedWhilePolling) await loadProject(id);
+      return stillRunning;
+    },
+    [loadProject],
+  );
+  useEffect(() => {
+    if (!running || !thread.current) return;
+    let active = true;
+    let timer: number;
+    const poll = async () => {
+      const stillRunning = await refresh({ polling: true }).catch(() => undefined);
+      if (active && stillRunning !== false) timer = window.setTimeout(poll, 1500);
+    };
+    timer = window.setTimeout(poll, 1500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [running, refresh]);
   useEffect(() => {
     void fetchAgentStatus()
       .then((s) => {

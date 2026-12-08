@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -250,5 +251,26 @@ func TestVideoFilesKeepLongNamesAndSeasonFolders(t *testing.T) {
 	}
 	if files[0].Name == files[1].Name || !strings.HasSuffix(files[2].Name, ".mkv") || len(streamFilename(files[2].Name)) > 255 {
 		t.Fatalf("unusable published names: %+v", files)
+	}
+}
+
+
+func TestTruncateAndSafeNameBounds(t *testing.T) {
+	// Multi-byte UTF-8 boundary and trailing dots/spaces after cut.
+	stem := strings.Repeat("é", 120) + ".... " + strings.Repeat("a", 40)
+	got := truncateName(stem, ".mkv", 240)
+	if len(got) > 240 || !utf8.ValidString(got) || !strings.HasSuffix(got, ".mkv") {
+		t.Fatalf("invalid truncated name: len=%d valid=%v got=%q", len(got), utf8.ValidString(got), got)
+	}
+	if strings.HasSuffix(strings.TrimSuffix(got, ".mkv"), ".") || strings.HasSuffix(strings.TrimSuffix(got, ".mkv"), " ") {
+		t.Fatalf("truncated stem kept trailing dot/space: %q", got)
+	}
+	// Limit smaller than suffix must never panic.
+	if got := truncateName("movie", ".mkv", 2); got != ".mkv" {
+		t.Fatalf("small limit = %q, want .mkv", got)
+	}
+	// All dots before truncation cut falls back cleanly.
+	if got := safeName("a" + strings.Repeat(".", 250) + "b"); got != "a" {
+		t.Fatalf("safeName with dot run = %q, want a", got)
 	}
 }

@@ -916,11 +916,22 @@ func (e *Engine) expireDueWaiters(ctx context.Context) {
 	e.kickWork()
 }
 
-func timeoutWaitResult(raw json.RawMessage) (json.RawMessage, error) {
+var errSkipWake = errors.New("flows: skip wake")
+
+func timeoutWaitResultForNode(raw json.RawMessage, nodeID string, repair bool) (json.RawMessage, error) {
 	st, err := decodeRunState(raw)
 	if err != nil {
 		// Let execution record the corrupt context as a failed run.
 		return raw, nil
+	}
+	if repair {
+		if st.WaitKind != "wait_event" || (nodeID != "" && st.WaitingNode != nodeID) {
+			return nil, errSkipWake
+		}
+	} else {
+		if (st.WaitKind != "" && st.WaitKind != "wait_event") || (st.WaitingNode != "" && nodeID != "" && st.WaitingNode != nodeID) {
+			return nil, errSkipWake
+		}
 	}
 	st.WaitResult = &waitResumeResult{Matched: false}
 	return encodeRunState(st)

@@ -34,7 +34,7 @@ var prismCandidateMigrations = map[string]int{
 	"plexwatch":                  7,
 	"state_plexwatch":            6,
 	"watchsend":                  2,
-	"plexmeta":                   2,
+	"plexmeta":                   3,
 }
 
 func assertPrismCandidateBoundary(t *testing.T) {

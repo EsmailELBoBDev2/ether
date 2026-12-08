@@ -36,6 +36,10 @@ func TestFrontendWatchSubscriptionFollowsMount(t *testing.T) {
 		if err := watch.Scrobble(state.WithOrigin(ctx, state.Origin{Surface: surface, SuppressMetadataRefresh: surface == "plex"}), ownerUser.ID, core.MovieKey(5)); err != nil {
 			t.Fatal(err)
 		}
+		// Subscribers run on their own queues; wait for this event to land.
+		if err := watch.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
 		select {
 		case <-sub.ch:
 			if !want {

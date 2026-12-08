@@ -1240,6 +1240,7 @@
   "m_03479e5fc5b88c": "Scostamento uscita home video (giorni)",
   "m_0347c876472229": "Mostra i sottotitoli ogni volta che è disponibile una traccia nella tua lingua.",
   "m_0347c9a3c79c2c": "Si applica al prossimo avvio di un canale.",
+  "m_0347ea10372c49": "Cerca integrazioni",
   "m_0349534866c71e": {
     "one": "{count} titolo · mostrati i primi {shown}",
     "many": "{count} titoli · mostrati i primi {shown}",
@@ -6970,6 +6971,7 @@
   "m_125aa7bfd04df8": "Impossibile collegare l'account Plex.",
   "m_125c1ce8c96dea": "Il suo video non è ancora pronto.",
   "m_125c4ecdbf4fe4": "Impostazioni del canale",
+  "m_125e5896dbdcb7": "Nessuna integrazione corrisponde alla ricerca.",
   "m_125e6366716732": "≤ {n} Mbps",
   "m_125f3cf03bd8fe": "Scoperta sconosciuta",
   "m_125f5e8911f4aa": "Altre opzioni: Definizioni dei formati personalizzati",

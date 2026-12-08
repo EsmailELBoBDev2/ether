@@ -10,6 +10,7 @@ import { apiFetch, errorMessage } from "../../lib/api";
 import { formatNumber, relativeTime } from "../../lib/format";
 import { SourceIcon } from "../libraries/CatalogueSources";
 import type { CatalogueSource, ContentIntegration } from "../libraries/api";
+import { toFieldDef, type RawField } from "../plugins/types";
 import { SchemaGroups, type FieldDef } from "./SchemaForm";
 
 export type ContentService = CatalogueSource & { service: ContentIntegration };
@@ -42,14 +43,22 @@ function ServiceFields({
   values: Record<string, unknown>;
   onChange: (values: Record<string, unknown>) => void;
 }) {
-  const fields = (source.service.fields ?? []).map(
-    (field) =>
-      ({
-        ...field,
-        kind: field.kind === "switch" ? "bool" : field.kind,
-        environmentLock: source.service.locks?.[String(field.key)],
-      }) as FieldDef,
-  );
+  // Plugins describe these fields in their settings schema (title,
+  // description, enum), the same shape the Plugins page reads.
+  const fields = (source.service.fields ?? []).flatMap((field) => {
+    const def = toFieldDef(
+      {
+        ...(field as RawField),
+        kind: field.kind === "switch" ? "bool" : (field.kind as string | undefined),
+      },
+      {},
+      null,
+      values[String(field.key)],
+    );
+    return def
+      ? [{ ...def, environmentLock: source.service.locks?.[String(field.key)] } as FieldDef]
+      : [];
+  });
   if (!fields.length) return null;
   return (
     <SchemaGroups

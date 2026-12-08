@@ -9,7 +9,15 @@ import { ArrIntegrations, useArrIntegrations } from "./ArrIntegrations";
 import { SubtitleCheck } from "./SubtitleCheck";
 import { IntegrationSetupFooter } from "../../components/IntegrationSetupFooter";
 import { Badge, Button, SettingsSection, Spinner, Switch, toast } from "@braedonsaunders/appkit-ui";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { IntegrationTab } from "../../components/IntegrationTab";
@@ -17,6 +25,7 @@ import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, MutationError } from "../../components/feedback";
 import { TestButton, type TestState } from "../../components/fields";
 import { IntegrationGroup } from "../../components/IntegrationGroup";
+import { IntegrationFilter } from "../../components/integrationFilter";
 import { IntegrationAppCard } from "../../components/IntegrationAppCard";
 import { secretConfigured } from "../../components/IntegrationAccount";
 import { IntegrationMark } from "../../components/integration-brands";
@@ -144,13 +153,14 @@ export function integrationTabs(
     introdb: "TheIntroDB",
     remuxdb: "RemuxDB",
   };
-  return [
-    ...TAB_ORDER.filter((key) => key === "overview" || enabled[key]).map((key) => ({
+  const rest = [
+    ...TAB_ORDER.filter((key) => key !== "overview" && enabled[key]).map((key) => ({
       key,
       label: labels[key],
     })),
     ...plugins,
-  ];
+  ].sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+  return [{ key: "overview", label: labels.overview }, ...rest];
 }
 
 interface Service {
@@ -548,8 +558,11 @@ function switchStatus(enabled: boolean, ready: boolean, missing: string) {
 export function ConnectedServices({
   tab,
   onEnabled,
+  query = "",
 }: {
   tab: string;
+  /** Live filter for the Overview cards. */
+  query?: string;
   /** Enabled flags only. The page derives translated labels while rendering. */
   onEnabled: (tabs: ReturnType<typeof integrationTabs>) => void;
 }) {
@@ -1248,7 +1261,7 @@ export function ConnectedServices({
         {(ownerPosters) => (
           <PosterAccounts locked={locked} tab={tab} onEnabled={setPosterFlags}>
             {(posterCards, posterSavedNote) => (
-              <div hidden={tab !== "overview"}>
+              <OverviewFilter hidden={tab !== "overview"} query={query}>
                 <ServiceOverview
                   catalogue={catalogue}
                   cataloguePlugins={cataloguePlugins}
@@ -1277,7 +1290,7 @@ export function ConnectedServices({
                     openSectionSetup(service, model.current.draft?.[service.configKey] ?? {})
                   }
                 />
-              </div>
+              </OverviewFilter>
             )}
           </PosterAccounts>
         )}
@@ -1586,6 +1599,39 @@ function serviceConfigured(service: Service, saved: Obj) {
     default:
       return false;
   }
+}
+
+function OverviewFilter({
+  hidden,
+  query,
+  children,
+}: {
+  hidden: boolean;
+  query: string;
+  children: ReactNode;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const [empty, setEmpty] = useState(false);
+  // Cards that do not match render nothing, so the DOM is the truth here.
+  useLayoutEffect(() => {
+    const next = !!query.trim() && !root.current?.querySelector("li:not(:empty)");
+    if (next !== empty) setEmpty(next);
+  });
+  return (
+    <div
+      ref={root}
+      hidden={hidden}
+      // Groups hidden by the filter must not leave their spacing behind.
+      className={query.trim() ? "flex flex-col gap-6 [&>section]:pt-0" : undefined}
+    >
+      <IntegrationFilter.Provider value={{ query: query.trim() }}>
+        {children}
+      </IntegrationFilter.Provider>
+      {empty ? (
+        <p className="text-sm text-fg-muted">{t("No integration matches your search.")}</p>
+      ) : null}
+    </div>
+  );
 }
 
 function ServiceOverview({

@@ -1215,6 +1215,7 @@
   "m_03479e5fc5b88c": "Home-release offset (days)",
   "m_0347c876472229": "Shows subtitles whenever a track in your language is available.",
   "m_0347c9a3c79c2c": "Applies the next time a channel starts.",
+  "m_0347ea10372c49": "Search integrations",
   "m_0349534866c71e": {
     "one": "{count} title · showing the first {shown}",
     "other": "{count} titles · showing the first {shown}"
@@ -6820,6 +6821,7 @@
   "m_125aa7bfd04df8": "The Plex account could not be linked.",
   "m_125c1ce8c96dea": "Its video isn't ready yet.",
   "m_125c4ecdbf4fe4": "Channel settings",
+  "m_125e5896dbdcb7": "No integration matches your search.",
   "m_125e6366716732": "≤ {n} Mbps",
   "m_125f3cf03bd8fe": "Unknown discovery",
   "m_125f5e8911f4aa": "More options: Custom format definitions",

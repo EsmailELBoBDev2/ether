@@ -1,5 +1,6 @@
 import { SubtabNav } from "../../components/layout";
-import { Button, SettingsSection, buttonVariants, toast } from "@braedonsaunders/appkit-ui";
+import { Button, Input, SettingsSection, buttonVariants, toast } from "@braedonsaunders/appkit-ui";
+import { Search } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
@@ -117,10 +118,35 @@ function RunSetupWizard() {
 
 export function ServicesPage() {
   const [tabs, setTabs] = useState(() => integrationTabs({}));
+  const [query, setQuery] = useState("");
   const tab = useRouteTab(tabs);
   return (
-    <DomainPage title={t("Integrations")} base="/services" tabs={tabs} active={tab}>
-      <ConnectedServices tab={tab} onEnabled={setTabs} />
+    <DomainPage
+      title={t("Integrations")}
+      base="/services"
+      tabs={tabs}
+      active={tab}
+      tabActions={
+        tab === "overview" ? (
+          <div className="relative w-[min(15rem,calc(100vw-2rem))]">
+            <Search
+              size={13}
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
+              aria-hidden
+            />
+            <Input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+              placeholder={t("Search integrations")}
+              aria-label={t("Search integrations")}
+              className="h-8 pl-7 text-sm"
+            />
+          </div>
+        ) : undefined
+      }
+    >
+      <ConnectedServices tab={tab} onEnabled={setTabs} query={query} />
     </DomainPage>
   );
 }

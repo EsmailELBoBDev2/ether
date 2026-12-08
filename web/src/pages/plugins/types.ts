@@ -901,7 +901,7 @@ interface RawFieldOption {
   description?: string;
 }
 
-interface RawField {
+export interface RawField {
   key?: string;
   name?: string;
   id?: string;
@@ -958,7 +958,7 @@ export function selectFieldsNeedingOptions(schema: Record<string, unknown>): str
   return [...new Set(out)];
 }
 
-function toFieldDef(
+export function toFieldDef(
   raw: RawField,
   dynamicOptions: Record<string, RawFieldOption[]>,
   viewers: Viewer[] | null,

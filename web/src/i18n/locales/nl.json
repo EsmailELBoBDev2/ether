@@ -1215,6 +1215,7 @@
   "m_03479e5fc5b88c": "Verschuiving thuisrelease (dagen)",
   "m_0347c876472229": "Toont ondertitels zodra er een spoor in je taal beschikbaar is.",
   "m_0347c9a3c79c2c": "Geldt vanaf de volgende keer dat een zender start.",
+  "m_0347ea10372c49": "Integraties zoeken",
   "m_0349534866c71e": {
     "one": "{count} titel · de eerste {shown} getoond",
     "other": "{count} titels · de eerste {shown} getoond"
@@ -6813,6 +6814,7 @@
   "m_125aa7bfd04df8": "Het Plex-account kon niet worden gekoppeld.",
   "m_125c1ce8c96dea": "De video is nog niet klaar.",
   "m_125c4ecdbf4fe4": "Kanaalinstellingen",
+  "m_125e5896dbdcb7": "Geen integratie komt overeen met je zoekopdracht.",
   "m_125e6366716732": "≤ {n} Mbps",
   "m_125f3cf03bd8fe": "Onbekende vondst",
   "m_125f5e8911f4aa": "Meer opties: Definities van eigen formaten",

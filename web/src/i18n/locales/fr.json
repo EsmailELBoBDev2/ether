@@ -1240,6 +1240,7 @@
   "m_03479e5fc5b88c": "Décalage de sortie vidéo (jours)",
   "m_0347c876472229": "Affiche des sous-titres dès qu’une piste dans votre langue est disponible.",
   "m_0347c9a3c79c2c": "S'applique au prochain démarrage d'une chaîne.",
+  "m_0347ea10372c49": "Rechercher des intégrations",
   "m_0349534866c71e": {
     "one": "{count} titre · les {shown} premiers affichés",
     "many": "{count} titres · les {shown} premiers affichés",
@@ -6970,6 +6971,7 @@
   "m_125aa7bfd04df8": "Le compte Plex n'a pas pu être lié.",
   "m_125c1ce8c96dea": "Sa vidéo n’est pas encore prête.",
   "m_125c4ecdbf4fe4": "Paramètres de la chaîne",
+  "m_125e5896dbdcb7": "Aucune intégration ne correspond à votre recherche.",
   "m_125e6366716732": "≤ {n} Mbit/s",
   "m_125f3cf03bd8fe": "Découverte inconnue",
   "m_125f5e8911f4aa": "Plus d’options : Définitions de formats personnalisés",

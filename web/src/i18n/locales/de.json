@@ -1215,6 +1215,7 @@
   "m_03479e5fc5b88c": "Heimkino-Versatz (Tage)",
   "m_0347c876472229": "Zeigt Untertitel, sobald eine Spur in Ihrer Sprache verfügbar ist.",
   "m_0347c9a3c79c2c": "Gilt ab dem nächsten Senderstart.",
+  "m_0347ea10372c49": "Integrationen durchsuchen",
   "m_0349534866c71e": {
     "one": "{count} Titel · die ersten {shown} werden gezeigt",
     "other": "{count} Titel · die ersten {shown} werden gezeigt"
@@ -6813,6 +6814,7 @@
   "m_125aa7bfd04df8": "Das Plex-Konto konnte nicht verknüpft werden.",
   "m_125c1ce8c96dea": "Sein Video ist noch nicht bereit.",
   "m_125c4ecdbf4fe4": "Kanaleinstellungen",
+  "m_125e5896dbdcb7": "Keine Integration passt zu deiner Suche.",
   "m_125e6366716732": "≤ {n} Mbit/s",
   "m_125f3cf03bd8fe": "Unbekannte Quelle",
   "m_125f5e8911f4aa": "Weitere Optionen: Definitionen eigener Formate",

@@ -1240,6 +1240,7 @@
   "m_03479e5fc5b88c": "Desfase de estreno doméstico (días)",
   "m_0347c876472229": "Muestra subtítulos siempre que haya una pista disponible en tu idioma.",
   "m_0347c9a3c79c2c": "Se aplica la próxima vez que empiece un canal.",
+  "m_0347ea10372c49": "Buscar integraciones",
   "m_0349534866c71e": {
     "one": "{count} título · se muestran los primeros {shown}",
     "many": "{count} títulos · se muestran los primeros {shown}",
@@ -6970,6 +6971,7 @@
   "m_125aa7bfd04df8": "No se pudo vincular la cuenta Plex.",
   "m_125c1ce8c96dea": "Su vídeo aún no está listo.",
   "m_125c4ecdbf4fe4": "Ajustes del canal",
+  "m_125e5896dbdcb7": "Ninguna integración coincide con tu búsqueda.",
   "m_125e6366716732": "≤ {n} Mbps",
   "m_125f3cf03bd8fe": "Descubrimiento desconocido",
   "m_125f5e8911f4aa": "Más opciones: Definiciones de formatos personalizados",

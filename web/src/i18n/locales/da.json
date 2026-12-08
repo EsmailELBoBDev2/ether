@@ -1215,6 +1215,7 @@
   "m_03479e5fc5b88c": "Forskydning af hjemmeudgivelse (dage)",
   "m_0347c876472229": "Viser undertekster, når et spor på dit sprog er tilgængeligt.",
   "m_0347c9a3c79c2c": "Gælder næste gang en kanal starter.",
+  "m_0347ea10372c49": "Søg i integrationer",
   "m_0349534866c71e": {
     "one": "{count} titel · viser de første {shown}",
     "other": "{count} titler · viser de første {shown}"
@@ -6813,6 +6814,7 @@
   "m_125aa7bfd04df8": "Plex-kontoen kunne ikke linkes.",
   "m_125c1ce8c96dea": "Dens video er ikke klar endnu.",
   "m_125c4ecdbf4fe4": "Kanalindstillinger",
+  "m_125e5896dbdcb7": "Ingen integration matcher din søgning.",
   "m_125e6366716732": "≤ {n} Mbps",
   "m_125f3cf03bd8fe": "Ukendt fund",
   "m_125f5e8911f4aa": "Flere valg: Definitioner af brugerdefinerede formater",

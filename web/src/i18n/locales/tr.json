@@ -1215,6 +1215,7 @@
   "m_03479e5fc5b88c": "Ev sürümü kaydırması (gün)",
   "m_0347c876472229": "Dilinizde bir altyazı parçası bulunduğunda altyazıları gösterir.",
   "m_0347c9a3c79c2c": "Bir kanal bir sonraki başladığında geçerli olur.",
+  "m_0347ea10372c49": "Entegrasyonlarda ara",
   "m_0349534866c71e": {
     "one": "{count} başlık · ilk {shown} tanesi gösteriliyor",
     "other": "{count} başlık · ilk {shown} tanesi gösteriliyor"
@@ -6804,6 +6805,7 @@
   "m_125aa7bfd04df8": "Plex hesabı bağlanamadı.",
   "m_125c1ce8c96dea": "Videosu henüz hazır değil.",
   "m_125c4ecdbf4fe4": "Kanal ayarları",
+  "m_125e5896dbdcb7": "Aramanızla eşleşen entegrasyon yok.",
   "m_125e6366716732": "≤ {n} Mbps",
   "m_125f3cf03bd8fe": "Bilinmeyen keşif",
   "m_125f5e8911f4aa": "Diğer seçenekler: Özel biçim tanımları",

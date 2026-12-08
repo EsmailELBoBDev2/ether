@@ -3585,6 +3585,49 @@ export function createFakeServer(opts: FakeOptions = {}) {
             enabled: true,
             libraries: [],
           },
+          {
+            id: "plugin:demo:qobuz",
+            name: "Qobuz",
+            owner: "Music",
+            group: "plugin",
+            pluginId: "demo",
+            mediaTypes: ["music"],
+            health: "ok",
+            enabled: true,
+            libraries: [],
+            service: {
+              key: "qobuz",
+              role: "enrichment",
+              description: "Play music with your Qobuz subscription.",
+              configured: true,
+              requiredFields: [],
+              // Plugin settings schema shape: title and description, not label and help.
+              fields: [
+                {
+                  key: "qobuzToken",
+                  type: "string",
+                  kind: "secret",
+                  title: "Qobuz sign-in token",
+                  description: "Use this if you sign in with Google.",
+                },
+                { key: "qobuzEmail", type: "string", kind: "secret", title: "Qobuz email" },
+                { key: "qobuzPassword", type: "string", kind: "secret", title: "Qobuz password" },
+                {
+                  key: "qobuzQuality",
+                  type: "string",
+                  kind: "select",
+                  title: "Qobuz sound quality",
+                  enum: ["best", "cd", "mp3"],
+                  options: [
+                    { value: "best", label: "Best available (up to 24-bit hi-res)" },
+                    { value: "cd", label: "CD quality (16-bit FLAC)" },
+                    { value: "mp3", label: "MP3 320 kbps" },
+                  ],
+                },
+              ],
+              values: { qobuzToken: "", qobuzEmail: "", qobuzPassword: "", qobuzQuality: "best" },
+            },
+          },
           ...(url.searchParams.get("picker") === "true"
             ? [
                 {

@@ -1265,6 +1265,7 @@
   "m_03479e5fc5b88c": "Posun domácího vydání (dny)",
   "m_0347c876472229": "Zobrazí titulky vždy, když je k dispozici stopa ve vašem jazyce.",
   "m_0347c9a3c79c2c": "Projeví se při příštím spuštění kanálu.",
+  "m_0347ea10372c49": "Hledat integrace",
   "m_0349534866c71e": {
     "one": "{count} titul · zobrazeno prvních {shown}",
     "few": "{count} tituly · zobrazeno prvních {shown}",
@@ -7129,6 +7130,7 @@
   "m_125aa7bfd04df8": "Účet Plex se nepodařilo propojit.",
   "m_125c1ce8c96dea": "Jeho video ještě není připravené.",
   "m_125c4ecdbf4fe4": "Nastavení kanálu",
+  "m_125e5896dbdcb7": "Žádná integrace neodpovídá hledání.",
   "m_125e6366716732": "≤ {n} Mbps",
   "m_125f3cf03bd8fe": "Neznámý způsob nalezení",
   "m_125f5e8911f4aa": "Další možnosti: Definice vlastních formátů",

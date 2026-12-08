@@ -1240,6 +1240,7 @@
   "m_03479e5fc5b88c": "Deslocamento do lançamento doméstico (dias)",
   "m_0347c876472229": "Mostra legendas sempre que houver uma faixa disponível no seu idioma.",
   "m_0347c9a3c79c2c": "Vale a partir da próxima vez que um canal começar.",
+  "m_0347ea10372c49": "Pesquisar integrações",
   "m_0349534866c71e": {
     "one": "{count} título · mostrando os primeiros {shown}",
     "many": "{count} títulos · mostrando os primeiros {shown}",
@@ -6970,6 +6971,7 @@
   "m_125aa7bfd04df8": "A conta Plex não pôde ser vinculada.",
   "m_125c1ce8c96dea": "O vídeo dele ainda não está pronto.",
   "m_125c4ecdbf4fe4": "Configurações do canal",
+  "m_125e5896dbdcb7": "Nenhuma integração corresponde à sua pesquisa.",
   "m_125e6366716732": "≤ {n} Mbps",
   "m_125f3cf03bd8fe": "Descoberta desconhecida",
   "m_125f5e8911f4aa": "Mais opções: definições de formatos personalizados",

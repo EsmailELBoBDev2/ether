@@ -1215,6 +1215,7 @@
   "m_03479e5fc5b88c": "Kotijulkaisun viive tai aikaistus (päivää)",
   "m_0347c876472229": "Näyttää tekstitykset aina, kun kielelläsi on raita saatavilla.",
   "m_0347c9a3c79c2c": "Tulee voimaan, kun kanava seuraavan kerran käynnistyy.",
+  "m_0347ea10372c49": "Hae integraatioita",
   "m_0349534866c71e": {
     "one": "{count} nimike · näytetään {shown} ensimmäistä",
     "other": "{count} nimikettä · näytetään {shown} ensimmäistä"
@@ -6813,6 +6814,7 @@
   "m_125aa7bfd04df8": "Plex-tiliä ei voitu yhdistää.",
   "m_125c1ce8c96dea": "Sen video ei ole vielä valmis.",
   "m_125c4ecdbf4fe4": "Kanavan asetukset",
+  "m_125e5896dbdcb7": "Yksikään integraatio ei vastaa hakuasi.",
   "m_125e6366716732": "≤ {n} Mbps",
   "m_125f3cf03bd8fe": "Tuntematon löytötapa",
   "m_125f5e8911f4aa": "Lisäasetukset: Omien formaattien määritykset",

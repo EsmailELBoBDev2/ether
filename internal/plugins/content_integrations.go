@@ -262,6 +262,10 @@ func (m *Manager) contentIntegrationStatus(ctx context.Context, rec Record, row 
 		}
 		status.Values[key] = value
 	})
+	// Schema properties are a JSON object, so keep the manifest's field order.
+	slices.SortStableFunc(status.Fields, func(a, b map[string]any) int {
+		return slices.Index(fields, a["key"].(string)) - slices.Index(fields, b["key"].(string))
+	})
 	for _, key := range d.RequiredFields {
 		value := status.Values[key]
 		status.Configured = status.Configured && value != nil && value != ""

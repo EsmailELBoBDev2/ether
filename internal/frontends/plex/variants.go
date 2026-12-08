@@ -423,7 +423,7 @@ func partIDFromPath(p string) (int64, bool) {
 // issued to this client. Unknown/stale positions use Auto; a stable Part id
 // identifies its explicit release even when the positional list is gone.
 func (s *Server) resolveVariantSelection(ctx context.Context, pr *Request, p *playRequest) string {
-	if p.partReleaseID != "" {
+	if p.requestedPart != 0 || p.partReleaseID != "" {
 		return p.partReleaseID
 	}
 	if p.mediaIndex <= 0 || pr.User == nil {
@@ -644,7 +644,10 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 				configured = true
 				pr.configuredSlots = true
 				ik := s.playIdentityFor(pr, p.key)
-				if _, issued := s.playIDs.releases(ik, s.now()); !issued || p.key.IsPluginKey() {
+				_, issued := s.playIDs.releases(ik, s.now())
+				// Plugin sources can publish a cold menu at play intent.
+				// Catalogue positions need a list the client already saw.
+				if p.key.IsPluginKey() || (!issued && (p.requestedPart != 0 || p.mediaIndex == 0)) {
 					s.playIDs.issueConfiguredSlots(ik, plan, s.now())
 				}
 			}
@@ -666,7 +669,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 		}
 		s.playIDs.installVersionFlow(ik, snap.variants, snap.until, s.now())
 	}
-	if p.mediaIndex > 0 {
+	if p.requestedPart == 0 && p.mediaIndex > 0 {
 		if releases, issued := s.playIDs.releases(s.playIdentityFor(pr, p.key), s.now()); !issued || p.mediaIndex >= len(releases) {
 			return nil, errDecisionMediaIndex
 		}

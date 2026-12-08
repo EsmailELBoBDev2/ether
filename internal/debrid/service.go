@@ -2294,11 +2294,12 @@ var errBackgroundUndecided = fmt.Errorf("%w: %w", ErrUnsupported, core.ErrForegr
 // removed again (RemoveUncached): only QueueDownload leaves one downloading.
 func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose func([]File) (File, error), download, skipReadd bool) (Payload, error) {
 	wallStarted := time.Now()
-	var queueDuration, findDuration, readyDuration, linkDuration time.Duration
+	var queueDuration, findDuration, claimDuration, readyDuration, selectDuration, linkDuration, recordDuration time.Duration
 	defer func() {
-		s.log.Info("debrid acquisition timings", "provider", e.config().ID,
-			"queue", queueDuration, "find", findDuration, "ready", readyDuration,
-			"link", linkDuration, "took", time.Since(wallStarted))
+		s.log.DebugContext(ctx, "debrid acquisition timings", "provider", e.config().ID, "release", base.ReleaseID,
+			"queue", queueDuration, "lookup", findDuration, "claim", claimDuration,
+			"acquire", readyDuration, "select", selectDuration, "link", linkDuration,
+			"record", recordDuration, "took", time.Since(wallStarted))
 	}()
 	if err := s.checkMediaPaused(e.config().ID, ""); err != nil {
 		return Payload{}, err
@@ -2419,7 +2420,12 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		cacheOnlyBackground = true
 	}
-	req := AcquireRequest{InfoHash: hash, Magnet: base.Magnet, TorrentID: torrentID, Choose: choose, CachedOnly: !download || core.IsBackgroundCheck(ctx),
+	timedChoose := func(files []File) (File, error) {
+		start := time.Now()
+		defer func() { selectDuration += time.Since(start) }()
+		return choose(files)
+	}
+	req := AcquireRequest{InfoHash: hash, Magnet: base.Magnet, TorrentID: torrentID, Choose: timedChoose, CachedOnly: !download || core.IsBackgroundCheck(ctx),
 		RemoveUncached: cfg.RemoveUncached, Private: base.Private, AllowCompressedZip: base.Target != nil && base.Target.AllowNonVideo, MayRemove: s.mayRemove(e.config().ID)}
 	if base.Private {
 		var perr error
@@ -2436,7 +2442,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		torrentID = req.TorrentID
 	}
 	findDuration = time.Since(findStarted)
-	readyStarted := time.Now()
+	claimStarted := time.Now()
 	// The owner's Real-Debrid name list stops only the add request itself
 	// (the provider checks it right before sending one): a torrent already
 	// on the account, found by any route, is still used.
@@ -2459,6 +2465,8 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		torrentID = id
 		req.TorrentID = id
 	}
+	claimDuration = time.Since(claimStarted)
+	readyStarted := time.Now()
 	acquire := func() (*Acquired, error) {
 		if req.Private && !req.privateChecked {
 			var perr error
@@ -2581,6 +2589,8 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		return Payload{}, err
 	}
+	recordStarted := time.Now()
+	defer func() { recordDuration = time.Since(recordStarted) }()
 	linked := s.now().Sub(linkStart)
 	s.noteLatency(e.config().ID, func(l *Latency) {
 		first := l.Samples == 0

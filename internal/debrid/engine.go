@@ -513,7 +513,7 @@ func (e *Engine) Check(ctx context.Context, payload []byte) (bool, error) {
 // CheckRelease is Check with the release ID, passed through to the inner
 // checker for Usenet payloads so its reads are cached under that ID.
 // Implements core.ReleaseHealthChecker.
-func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []byte) (bool, error) {
+func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []byte) (ok bool, resultErr error) {
 	if !IsPayload(payload) {
 		if e.inHC == nil {
 			return true, nil
@@ -529,7 +529,14 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 	}
 	// Health checks have no release id; the payload carries it so the head
 	// block lands where Open will look for it.
+	start := time.Now()
+	var open time.Duration
+	defer func() {
+		e.log.DebugContext(ctx, "debrid health check", "release", healthKey(p),
+			"open", open, "head", time.Since(start)-open, "ok", ok && resultErr == nil)
+	}()
 	f, err := e.acquireFile(ctx, healthKey(p), payload)
+	open = time.Since(start)
 	if err != nil {
 		return false, err
 	}

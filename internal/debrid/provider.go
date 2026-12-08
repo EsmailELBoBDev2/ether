@@ -517,7 +517,16 @@ func logProviderHTTPError(ctx context.Context, key string, status int, body []by
 // call performs an API request and returns the status and body. Errors
 // never include the request URL: several providers take the key as a
 // query parameter.
-func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth func(*http.Request)) (int, []byte, error) {
+func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth func(*http.Request)) (status int, _ []byte, callErr error) {
+	if d, ok := ctx.Value(diagnosticKey{}).(providerDiagnostic); ok && d.log.Enabled(ctx, slog.LevelDebug) {
+		start := time.Now()
+		// Provider paths identify calls without exposing query strings, URLs or credentials.
+		defer func() {
+			d.log.DebugContext(ctx, "debrid API call", "provider", d.provider, "release", d.release,
+				"method", r.method, "path", r.path, "targeted", r.query.Has("id") || r.query.Has("ids"), "status", status,
+				"took", time.Since(start), "ok", callErr == nil)
+		}()
+	}
 	if err := core.SpendBackground(ctx, "debrid", base, 1); err != nil {
 		return 0, nil, err
 	}

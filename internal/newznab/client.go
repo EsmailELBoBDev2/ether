@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -247,6 +248,12 @@ type nzbFlight struct {
 	cached     bool
 	keep       bool // a plugin caller needs the grab persisted even if it leaves
 	background bool // started by a background check (smaller grab share)
+	// sent is set once the fetch has a connection to the indexer, that is,
+	// past the pacer and host gates where a background fetch can queue.
+	sent atomic.Bool
+	// superseded marks a background fetch a foreground caller replaced
+	// while it still queued; guarded by nzbFlightMu.
+	superseded bool
 	waiters    int
 	readers    int
 	cancel     context.CancelFunc // stops the fetch once no caller waits
@@ -2749,6 +2756,9 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 			return nil, leader, ctx.Err()
 		}
 		body := c.takeNZB(f)
+		if c.supersededNZB(f) {
+			continue // a foreground caller took this fetch over
+		}
 		// A foreground caller can retry after a background grab loses
 		// admission or runs out of its reduced grab share.
 		if !leader && f.background {
@@ -2767,6 +2777,15 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 		}
 		return body, leader && !f.cached, nil
 	}
+}
+
+// supersededNZB reports whether f failed after a foreground caller
+// replaced it before it was sent. Its error then comes from the cancel,
+// not the indexer, so its callers fetch again.
+func (c *Client) supersededNZB(f *nzbFlight) bool {
+	c.nzbFlightMu.Lock()
+	defer c.nzbFlightMu.Unlock()
+	return f.superseded && f.err != nil
 }
 
 // takeNZB gives one caller of f, after f.done, its own copy of the
@@ -2813,10 +2832,21 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 	c.nzbFlightMu.Lock()
 	defer c.nzbFlightMu.Unlock()
 	if f, ok := c.nzbFlights[id]; ok {
-		f.keep = f.keep || isPluginNZB(ctx)
-		f.waiters++
-		f.readers++
-		return f, false
+		if !f.background || backgroundSearch(ctx) || f.sent.Load() {
+			f.keep = f.keep || isPluginNZB(ctx)
+			f.waiters++
+			f.readers++
+			return f, false
+		}
+		// A foreground caller (Play) must not wait behind a background
+		// fetch still queued at background priority: the queue can outlast
+		// the caller's deadline while nothing is logged. Nothing has been
+		// sent yet, so cancel it and fetch at foreground priority; the
+		// background callers rejoin the new fetch.
+		f.superseded = true
+		f.cancel()
+		delete(c.nzbFlights, id)
+		c.logger().Info("indexer NZB fetch moved to foreground", "release", logredact.Fingerprint(r.ID))
 	}
 	if c.nzbFlights == nil {
 		c.nzbFlights = map[string]*nzbFlight{}
@@ -2873,7 +2903,8 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 		if f.err = c.nzbRefusal(fctx, r); f.err != nil {
 			return
 		}
-		f.body, reserved, f.err = c.fetchNZB(fctx, r)
+		sentCtx := httptrace.WithClientTrace(fctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { f.sent.Store(true) }})
+		f.body, reserved, f.err = c.fetchNZB(sentCtx, r)
 		c.emitGrab(fctx, started, reserved, f.err, true)
 		now := c.now()
 		refusal := ClassifyGrabRefusal(f.err, now)

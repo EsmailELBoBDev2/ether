@@ -164,7 +164,7 @@ func (m *Manager) serveIndexedLoopback(w http.ResponseWriter, r *http.Request, g
 			return nil
 		}
 		offset := cluster + start - int64(len(header))
-		n, readErr, writeErr := m.copyFrom(context.WithValue(r.Context(), encoderRangeKey{}, true), w, g, offset, length, func(n int) { g.sess.bytes.Add(int64(n)) }, false)
+		n, readErr, writeErr := m.copyFrom(context.WithValue(withViewPolicy(r.Context(), r), encoderRangeKey{}, true), w, g, offset, length, func(n int) { g.sess.bytes.Add(int64(n)) }, false)
 		if writeErr != nil {
 			return writeErr
 		}

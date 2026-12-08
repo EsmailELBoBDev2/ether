@@ -362,7 +362,7 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 				w = meter
 			}
 		}
-		err := m.streamClientRange(r.Context(), w, s, start, length, pinned, freshCoordinates, grant)
+		err := m.streamClientRange(withViewPolicy(r.Context(), r), w, s, start, length, pinned, freshCoordinates, grant)
 		if errors.Is(err, core.ErrOriginalLost) && onOriginalLost != nil {
 			onOriginalLost()
 		}
@@ -749,6 +749,17 @@ const firstReadAlign = 512 << 10
 
 type encoderRangeKey struct{}
 
+// copyOnlyViewsKey disables ReadViewsAtContext on responses (HTTP/2) whose
+// writer retains slice references in pooled frame metadata after Write returns.
+type copyOnlyViewsKey struct{}
+
+func withViewPolicy(ctx context.Context, r *http.Request) context.Context {
+	if r != nil && r.ProtoMajor >= 2 {
+		return context.WithValue(ctx, copyOnlyViewsKey{}, true)
+	}
+	return ctx
+}
+
 // errUnconfirmed prevents continuing a response whose unchecked bytes failed confirmation.
 var errUnconfirmed = errors.New("playback: bytes already sent were not confirmed")
 
@@ -849,6 +860,7 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		}
 	}
 	encoderRange, _ := ctx.Value(encoderRangeKey{}).(bool)
+	copyOnlyViews, _ := ctx.Value(copyOnlyViewsKey{}).(bool)
 	meter := !background && !core.IsPlaybackProbe(ctx)
 	ctx = core.WithReadOrigin(ctx, "playback.loopback", "client Range")
 	ctx, cancel := context.WithCancel(ctx)
@@ -942,7 +954,7 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 						readCtx, cancelRead = context.WithTimeout(ctx, budget)
 					}
 				}
-				if vr, ok := g.src.(core.ViewReaderAt); ok {
+				if vr, ok := g.src.(core.ViewReaderAt); ok && !copyOnlyViews {
 					n, views, err = vr.ReadViewsAtContext(readCtx, (*bp)[:want], pos)
 				} else {
 					n, err = cr.ReadAtContext(readCtx, (*bp)[:want], pos)
@@ -1096,7 +1108,7 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 		etag:        `"` + g.releaseID() + "-" + g.token[:8] + `"`,
 		contentType: contentTypeForInfo(g.infoSnapshot(), g.src.Name(), sourceMIME(g.src)),
 	}
-	readCtx := context.WithValue(r.Context(), encoderRangeKey{}, true)
+	readCtx := context.WithValue(withViewPolicy(r.Context(), r), encoderRangeKey{}, true)
 	if r.URL.Query().Get("probe") == "1" {
 		readCtx = core.WithPlaybackProbe(readCtx)
 	}

@@ -1790,23 +1790,26 @@ func (i *instance) events(w http.ResponseWriter, r *http.Request) {
 	last, _ := strconv.ParseUint(cursor, 10, 64)
 	ticker := time.NewTicker(i.heartbeatInterval())
 	defer ticker.Stop()
+	identity, ok := i.host.Identity.(frontend.GrantScopes)
+	if !ok {
+		return
+	}
+	device := requestDevice(r)
 	keepAlive := true // connect, then on every heartbeat tick
 	for {
-		identity, ok := i.host.Identity.(frontend.GrantScopes)
-		if !ok {
-			return
-		}
-		viewer, err := identity.GrantScopeCurrent(ctx, s.scope, requestDevice(r))
-		if err != nil {
-			return
-		}
-		s.mu.Lock()
-		ended, source := !s.ended.IsZero(), s.source
-		s.mu.Unlock()
-		if keepAlive && !ended {
+		if keepAlive {
+			viewer, err := identity.GrantScopeCurrent(ctx, s.scope, device)
+			if err != nil {
+				return
+			}
+			s.mu.Lock()
+			ended, source := !s.ended.IsZero(), s.source
+			s.mu.Unlock()
 			// Backends without activity-only renewal retain their existing SSE behavior.
-			if err := i.playbackKeepAlive(ctx, i.access(r, viewer), id, s); err != nil && !errors.Is(err, frontend.ErrNotAvailable) {
-				if errors.Is(err, frontend.ErrNotFound) {
+			if !ended {
+				err = i.playbackKeepAlive(ctx, i.access(r, viewer), id, s)
+				switch {
+				case errors.Is(err, frontend.ErrNotFound):
 					s.mu.Lock()
 					if s.ended.IsZero() && !s.commandActive && s.source == source {
 						s.ended = time.Now()
@@ -1819,7 +1822,7 @@ func (i *instance) events(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 					s.mu.Unlock()
-				} else {
+				case err != nil && !errors.Is(err, frontend.ErrNotAvailable):
 					return
 				}
 			}
@@ -1851,7 +1854,7 @@ func (i *instance) events(w http.ResponseWriter, r *http.Request) {
 			chunks = append(chunks, fmt.Sprintf("id: %s\nevent: %s\ndata: %s\n\n", e["cursor"], e["type"], b))
 		}
 		signal := s.signal
-		ended = !s.ended.IsZero()
+		ended := !s.ended.IsZero()
 		s.mu.Unlock()
 		if len(chunks) > 0 {
 			_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))

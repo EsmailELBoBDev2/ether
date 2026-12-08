@@ -363,8 +363,15 @@ func (p *perfObserver) writeTrace(rec PerfTraceRecord) {
 
 // budget logs a request over budget, at most once a minute per route shape.
 func (p *perfObserver) budget(surface string, r *http.Request, contentType string, elapsed time.Duration, stats *store.QueryStats) {
-	slowDB := stats.DBTime() > perfSlowDBTime || stats.Queries() > perfChattyQueries
-	slowWall := elapsed > perfSlowRequest && !streamingResponse(contentType, r)
+	streaming := streamingResponse(contentType, r)
+	dbBudgetWindows := 1.0
+	if streaming {
+		// Streams perform periodic work for as long as the client stays connected.
+		dbBudgetWindows = max(1, float64(elapsed)/float64(perfSlowRequest))
+	}
+	slowDB := float64(stats.DBTime()) > dbBudgetWindows*float64(perfSlowDBTime) ||
+		float64(stats.Queries()) > dbBudgetWindows*perfChattyQueries
+	slowWall := elapsed > perfSlowRequest && !streaming
 	if !slowDB && !slowWall {
 		return
 	}

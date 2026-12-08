@@ -50,14 +50,22 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 		return p.window(now, add, background), nil
 	}
 
+	spacing := p.addSpacing
 	var next time.Time
-	err := p.updateRDAdds(ctx, func(_ context.Context, _ *sql.Tx, state *rdAddState) (bool, error) {
+	// The caller holds mu for admission bookkeeping. Only the in-memory
+	// fallback needs it while reserving an add; the DB transaction serializes
+	// persisted reservations. The caller rechecks local admission afterward.
+	if p.hasRDAddDB() {
+		p.mu.Unlock()
+		defer p.mu.Lock()
+	}
+	err := p.updateRDAdds(ctx, spacing, func(_ context.Context, _ *sql.Tx, state *rdAddState) (bool, error) {
 		// Recheck the clock after acquiring the shared lock.
 		now := time.Now()
 		if now.Before(state.Until) {
 			return false, errRDAddPaused
 		}
-		next = state.reserve(now, p.addSpacing, background)
+		next = state.reserve(now, spacing, background)
 		return next.IsZero(), nil
 	})
 	return next, err
@@ -72,10 +80,14 @@ func (s *rdAddState) reserve(now time.Time, spacing time.Duration, background bo
 	return reserveMinuteWindow(&s.Admissions, now, 12, background)
 }
 
-// updateRDAdds runs under p.mu. The database is authoritative when present.
+func (p *accountPacer) hasRDAddDB() bool {
+	return p.answers != nil && p.answers.db != nil
+}
+
+// The database is authoritative when present. Otherwise the caller holds mu.
 // A failed reservation never issues a POST against an unknown account state.
-func (p *accountPacer) updateRDAdds(ctx context.Context, update func(context.Context, *sql.Tx, *rdAddState) (bool, error)) error {
-	if p.answers == nil || p.answers.db == nil {
+func (p *accountPacer) updateRDAdds(ctx context.Context, spacing time.Duration, update func(context.Context, *sql.Tx, *rdAddState) (bool, error)) error {
+	if !p.hasRDAddDB() {
 		_, err := update(ctx, nil, &p.rdAdds)
 		return err
 	}
@@ -105,7 +117,7 @@ func (p *accountPacer) updateRDAdds(ctx context.Context, update func(context.Con
 	}
 	expiry := state.Until
 	if n := len(state.Admissions); n != 0 {
-		if next := state.Admissions[n-1].Add(max(time.Minute, p.addSpacing)); next.After(expiry) {
+		if next := state.Admissions[n-1].Add(max(time.Minute, spacing)); next.After(expiry) {
 			expiry = next
 		}
 	}
@@ -130,8 +142,13 @@ func (p *accountPacer) noteRDAddSuccess(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.updateRDAdds(ctx, func(_ context.Context, _ *sql.Tx, state *rdAddState) (bool, error) {
+	spacing := p.addSpacing
+	if p.hasRDAddDB() {
+		p.mu.Unlock()
+	} else {
+		defer p.mu.Unlock()
+	}
+	return p.updateRDAdds(ctx, spacing, func(_ context.Context, _ *sql.Tx, state *rdAddState) (bool, error) {
 		if state.LastDecline.IsZero() {
 			return false, nil
 		}
@@ -154,10 +171,15 @@ func (p *accountPacer) noteRDAddDecline(ctx context.Context, now time.Time, hash
 	defer cancel()
 	key := answerKey{hash: strings.ToLower(hash)}
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	spacing, steps := p.addSpacing, p.addHoldSteps
+	if p.hasRDAddDB() {
+		p.mu.Unlock()
+	} else {
+		defer p.mu.Unlock()
+	}
 	var held bool
 	var until time.Time
-	err := p.updateRDAdds(ctx, func(ctx context.Context, tx *sql.Tx, state *rdAddState) (bool, error) {
+	err := p.updateRDAdds(ctx, spacing, func(ctx context.Context, tx *sql.Tx, state *rdAddState) (bool, error) {
 		if i := slices.IndexFunc(state.Declines, func(d rdAddDecline) bool { return d.Hash == normalized }); i >= 0 {
 			if now.Sub(state.Declines[i].At) <= rdAddDeclineRecentWindow {
 				held = true
@@ -184,7 +206,6 @@ func (p *accountPacer) noteRDAddDecline(ctx context.Context, now time.Time, hash
 
 		held = true
 		state.LastDecline = now
-		steps := p.addHoldSteps
 		if len(steps) == 0 {
 			steps = defaultRDAddHoldSteps[:]
 		}

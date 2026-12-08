@@ -647,6 +647,19 @@ func (b *builder) planFor(ctx context.Context, c candidate) (*plan, error) {
 	return nil, ErrNoPlayableFile
 }
 
+func (r *release) fileInfo(pf *postedFile) (string, nzb.FileInfo, bool) {
+	r.infoMu.RLock()
+	defer r.infoMu.RUnlock()
+	return pf.Name(), pf.file.Info, pf.file.Obfuscated
+}
+
+func (r *release) identifyFile(pf *postedFile, name string, info nzb.FileInfo, obfuscated bool) {
+	r.setFileInfo(func() {
+		pf.file.Name, pf.file.Info, pf.file.Obfuscated = name, info, obfuscated
+		pf.setName(name)
+	})
+}
+
 // setFileInfo applies a change to nzb file identification under infoMu.
 func (r *release) setFileInfo(fn func()) {
 	r.infoMu.Lock()

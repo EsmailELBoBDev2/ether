@@ -53,7 +53,8 @@ type pmStatus struct {
 	Message string `json:"message"`
 }
 
-func (p *premiumize) do(ctx context.Context, r apiRequest, out any) error {
+func (p *premiumize) do(ctx context.Context, r apiRequest, out any) (retErr error) {
+	defer scrubProviderError(&retErr, p.key)
 	r.pace = p.api
 	if r.method == http.MethodGet {
 		if r.query == nil {
@@ -103,14 +104,12 @@ func (p *premiumize) CheckCached(ctx context.Context, hashes []string) (map[stri
 	for start := 0; start < len(hashes); start += 50 {
 		batch := hashes[start:min(start+50, len(hashes))]
 		var resp struct {
-			Response []bool `json:"response"`
+			Response []*bool `json:"response"`
 		}
 		if err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/cache/check", query: url.Values{"items[]": batch}}, &resp); err != nil {
 			return nil, err
 		}
-		for i, h := range batch {
-			out[strings.ToLower(h)] = i < len(resp.Response) && resp.Response[i]
-		}
+		recordPositionalCache(out, batch[:min(len(batch), len(resp.Response))], func(i int) *bool { return resp.Response[i] })
 	}
 	return out, nil
 }
@@ -155,7 +154,11 @@ func (p *premiumize) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 	if err != nil {
 		return nil, err
 	}
-	if !cached[strings.ToLower(req.InfoHash)] {
+	hit, known := cached[strings.ToLower(req.InfoHash)]
+	if !known && req.CachedOnly {
+		return nil, ErrTransient
+	}
+	if !hit {
 		if !req.CachedOnly {
 			// Queue a cloud download for later; playback never waits for it.
 			if err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/transfer/create", form: url.Values{"src": {req.Magnet}}}, nil); err != nil {

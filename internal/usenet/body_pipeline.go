@@ -691,7 +691,14 @@ func (p *pool) requeueBodies(replay []*bodyFlight, prio core.Priority) {
 		return
 	}
 	var queues [numPriorities][]*bodyFlight
+	var abandoned []*bodyFlight
 	for _, f := range replay {
+		f.started = false
+		if f.waiters == 0 || f.ctx.Err() != nil {
+			f.cancel()
+			abandoned = append(abandoned, f)
+			continue
+		}
 		priority := prio
 		if f.liveWaiters > 0 {
 			priority = core.PriorityLive
@@ -706,4 +713,7 @@ func (p *pool) requeueBodies(replay []*bodyFlight, prio core.Priority) {
 	p.startBodyWorkersLocked()
 	p.mu.Unlock()
 	p.bodyMu.Unlock()
+	for _, f := range abandoned {
+		p.completeBody(f, nil, f.ctx.Err())
+	}
 }

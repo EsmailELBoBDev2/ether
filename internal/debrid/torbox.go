@@ -209,7 +209,8 @@ func matchesQueuedHash(candidate string, hashes ...string) bool {
 	return false
 }
 
-func (p *torBox) do(ctx context.Context, r apiRequest) (json.RawMessage, error) {
+func (p *torBox) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retErr error) {
+	defer scrubProviderError(&retErr, p.key)
 	r.pace = p.api
 	status, body, err := call(ctx, p.opts.HTTPClient, p.opts.BaseURL, r, func(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+p.key)
@@ -226,7 +227,10 @@ func (p *torBox) do(ctx context.Context, r apiRequest) (json.RawMessage, error) 
 		return env.Data, nil
 	}
 	if derr != nil {
-		return nil, derr
+		if status < 200 || status >= 300 {
+			return nil, statusError("torbox", status, "")
+		}
+		return nil, fmt.Errorf("%w: %w", ErrTransport, derr)
 	}
 	logProviderResponse(ctx, p.key, status, env.Error, env.Detail)
 	return nil, p.classify(status, env)
@@ -278,15 +282,22 @@ func (p *torBox) CheckCached(ctx context.Context, hashes []string) (map[string]b
 			return nil, err
 		}
 		var found map[string]json.RawMessage
-		if t := bytes.TrimSpace(data); len(t) > 0 && t[0] == '{' {
-			_ = json.Unmarshal(t, &found)
+		if err := json.Unmarshal(data, &found); err != nil || found == nil {
+			return nil, fmt.Errorf("torbox: unexpected cache response: %w", ErrTransport)
+		}
+		values := make(map[string]json.RawMessage, len(found))
+		for h, value := range found {
+			values[strings.ToLower(h)] = value
 		}
 		for _, h := range batch {
-			_, ok := found[strings.ToLower(h)]
-			if !ok {
-				_, ok = found[strings.ToUpper(h)]
+			h = strings.ToLower(h)
+			value := bytes.TrimSpace(values[h])
+			switch {
+			case len(value) == 0, bytes.Equal(value, []byte("false")):
+				out[h] = false
+			case value[0] == '{', bytes.Equal(value, []byte("true")):
+				out[h] = true
 			}
-			out[strings.ToLower(h)] = ok
 		}
 	}
 	return out, nil
@@ -296,7 +307,7 @@ func (p *torBox) Find(ctx context.Context, hash string) (string, error) {
 	if id := p.findKnown(hash); id != "" {
 		return id, nil
 	}
-	return p.list.findShared(ctx, p.opts.Now(), hash, p.loadList)
+	return p.list.find(ctx, p.opts.Now(), hash, p.loadList)
 }
 
 func (p *torBox) findBackground(ctx context.Context, hash string) string {
@@ -528,16 +539,7 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 			}
 		}
 	}
-	cleanup := func() bool {
-		if added && req.RemoveUncached {
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer cancel()
-			if req.mayRemove(rctx, id) {
-				return p.Remove(rctx, id) == nil
-			}
-		}
-		return false
-	}
+	cleanup := func() bool { return req.cleanupAdded(ctx, added, id, p.Remove) }
 	var t *tbTorrent
 	var err error
 	for polls := 0; polls < p.opts.ReadyPolls; polls++ {

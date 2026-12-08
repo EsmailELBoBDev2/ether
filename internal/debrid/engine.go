@@ -595,7 +595,9 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 	if p.Target != nil && p.Path != "" && (!fileIdentityMatches(File{Path: p.Path}, p.Target) || !chosenFileMatchesTarget(p.Path, p.Target)) {
 		return nil, fmt.Errorf("debrid: payload file %q does not match target episode: %w", p.Path, core.ErrReleaseRejected)
 	}
-	e.svc.reusePlayTrial(ctx, p)
+	if !e.svc.reusePlayTrial(ctx, p, false) {
+		return nil, ErrGone
+	}
 	if releaseID == "" {
 		releaseID = healthKey(p)
 	}
@@ -2371,10 +2373,10 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			return nil, tm, servedBy{}, fmt.Errorf("debrid: %s is shorter than expected: %w", f.name(), core.ErrArticleCorrupt)
 		case resp.StatusCode == http.StatusNoContent && allDebridMedia():
 			resp.Body.Close()
-			after, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), 0)
+			after, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), analysisPauseLimit)
 			return nil, tm, servedBy{}, f.pauseMedia(payload.Provider, u, resp.StatusCode, after)
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-			ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), 0)
+			ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), analysisPauseLimit)
 			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
 			if resp.StatusCode == http.StatusTooManyRequests || ra > 0 {
 				// Error bodies can stall too. Headers establish the pause;

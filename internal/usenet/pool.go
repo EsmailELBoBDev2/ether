@@ -1425,27 +1425,34 @@ func (p *pool) warm(ctx context.Context, n int) error {
 	// each provider's warming pass so they share the same bounded idle set.
 	p.warmMu.Lock()
 	defer p.warmMu.Unlock()
-	// Every warming goroutine holds its slot until all have one, so never
-	// ask for more than the semaphore has (it runs below target while the
-	// server limits us): the extra requests would wait for slots their
-	// siblings hold, until ctx ends.
+	// Reserve the first slot normally and take only immediately available
+	// siblings. A capacity refusal during checkout must never wait while a
+	// sibling is holding the remaining slot.
 	n = min(n, 4, p.target(), p.sem.stats().Size)
 	if n <= 0 {
 		return nil
+	}
+	prio := commandPriority(ctx)
+	if err := p.sem.Acquire(ctx, prio); err != nil {
+		return err
+	}
+	slots := 1
+	for slots < n && p.sem.TryAcquire(prio) {
+		slots++
 	}
 	type acquired struct {
 		c   *Conn
 		err error
 	}
-	ready := make(chan acquired, n)
-	release := make(chan struct{})
-	var wg sync.WaitGroup
-	prio := commandPriority(ctx)
-	for i := 0; i < n; i++ {
-		wg.Add(1)
+	ready := make(chan acquired, slots)
+	for i := 0; i < slots; i++ {
 		go func() {
-			defer wg.Done()
-			c, err := p.get(ctx, prio)
+			c, _, err := p.checkout(ctx)
+			if err != nil {
+				p.sem.Release(prio)
+				ready <- acquired{err: err}
+				return
+			}
 			if c != nil && c.recoveryProbe != 0 {
 				// put would release the recovery probe on a socket that has
 				// not run a command yet; hold it until one succeeds.
@@ -1464,22 +1471,28 @@ func (p *pool) warm(ctx context.Context, n int) error {
 				p.brk.connectOK(c.recoveryProbe)
 				c.recoveryProbe = 0
 			}
-			ready <- acquired{c: c, err: err}
-			if c != nil {
-				<-release
-				p.put(c, prio)
-			}
+			ready <- acquired{c: c}
 		}()
 	}
-	var first error
-	for i := 0; i < n; i++ {
+	var first, limit error
+	var warmed []*Conn
+	for i := 0; i < slots; i++ {
 		got := <-ready
-		if got.err != nil && first == nil {
+		switch {
+		case got.c != nil:
+			warmed = append(warmed, got.c)
+		case errors.Is(got.err, errAtLimit):
+			limit = got.err
+		case first == nil:
 			first = got.err
 		}
 	}
-	close(release)
-	wg.Wait()
+	for _, c := range warmed {
+		p.put(c, prio)
+	}
+	if first == nil && len(warmed) == 0 {
+		return limit
+	}
 	return first
 }
 

@@ -214,3 +214,13 @@ func TestCDNRateLimitSkipsProviderForReplacement(t *testing.T) {
 		})
 	}
 }
+
+func TestMediaPauseCapsRetryAfter(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	e := &Engine{now: func() time.Time { return now }}
+	err := e.pauseMedia("fixture", "", http.StatusTooManyRequests, 36*time.Hour)
+	var paused *mediaPauseError
+	if !errors.As(err, &paused) || !paused.until.Equal(now.Add(mediaPauseLimit)) {
+		t.Fatalf("unexpected media pause: %v", err)
+	}
+}

@@ -72,7 +72,8 @@ type rdInfo struct {
 	Links  []string `json:"links"`
 }
 
-func (p *realDebrid) do(ctx context.Context, r apiRequest, out any) error {
+func (p *realDebrid) do(ctx context.Context, r apiRequest, out any) (retErr error) {
+	defer scrubProviderError(&retErr, p.key)
 	_, err := pacedCall(ctx, p.pace, r, r.path == "/torrents/addMagnet", func(ctx context.Context, r apiRequest) (struct{}, error) {
 		return struct{}{}, p.request(ctx, r, out)
 	})
@@ -734,9 +735,7 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 	}()
 	removed := false
 	cleanup := func() bool {
-		if added && req.RemoveUncached && ctx.Err() == nil && req.mayRemove(ctx, id) {
-			removed = p.Remove(ctx, id) == nil
-		}
+		removed = req.cleanupAdded(ctx, added, id, p.Remove)
 		return removed
 	}
 	defer func() {

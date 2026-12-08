@@ -154,11 +154,6 @@ func (b *builder) guardArchiveRename(ctx context.Context, snap archiveRenameSnap
 		}
 	}
 
-	type restoreName struct {
-		pf   *postedFile
-		name string
-	}
-	var toRestore []restoreName
 	reverted := map[*postedFile]bool{}
 
 	b.rel.infoMu.Lock()
@@ -177,7 +172,7 @@ func (b *builder) guardArchiveRename(ctx context.Context, snap archiveRenameSnap
 		f.Name, f.Info, f.Obfuscated = o.name, o.info, o.obfuscated
 		if pf := byFile[f]; pf != nil {
 			reverted[pf] = true
-			toRestore = append(toRestore, restoreName{pf: pf, name: o.name})
+			pf.setName(o.name)
 		}
 	}
 	nameChanged := func(f *nzb.File) bool {
@@ -354,8 +349,5 @@ func (b *builder) guardArchiveRename(ctx context.Context, snap archiveRenameSnap
 	}
 	b.rel.infoMu.Unlock()
 
-	for _, r := range toRestore {
-		r.pf.setName(r.name)
-	}
 	return reverted
 }

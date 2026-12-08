@@ -206,8 +206,7 @@ func (b *builder) nameFromPar2(pf *postedFile, f *par2.File) bool {
 	if pf.Name() != name {
 		b.e.par2Named.Add(1)
 	}
-	b.rel.setFileInfo(func() { pf.file.Name, pf.file.Info, pf.file.Obfuscated = name, info, nzb.IsObfuscated(name) })
-	pf.setName(name)
+	b.rel.identifyFile(pf, name, info, nzb.IsObfuscated(name))
 	if !pf.SizeKnown() && f.Length > 0 {
 		pf.setAssumed(f.Length)
 	}

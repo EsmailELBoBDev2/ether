@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 	"github.com/braedonsaunders/ether/internal/safefetch"
@@ -115,7 +116,9 @@ type Service struct {
 	knownMu sync.Mutex
 	known   map[string]knownState // providerID|hash
 
-	playTrials sync.Map // leaseKey -> *playTrial
+	playTrialsMu  sync.Mutex
+	playTrials    map[leaseKey]*playTrial
+	removedTrials *lru.Cache[leaseKey, struct{}]
 
 	payloadMetaMu sync.RWMutex
 	payloadMeta   map[string]CachedFileMeta // payloadKey or bt:<hash> -> already-fetched file metadata
@@ -1423,10 +1426,40 @@ ON CONFLICT (release_key) DO UPDATE SET payload = excluded.payload, updated_at =
 // ---------------------------------------------------------------------------
 // Acquire and refresh.
 
+// cacheCheckErrors keeps a provider's refusal from masking an incomplete
+// check. Refusals retain their cache-miss classification if all checks answered.
+type cacheCheckErrors struct {
+	unanswered []error
+	refused    []error
+}
+
+func (c *cacheCheckErrors) add(err error) {
+	if errors.Is(err, core.ErrNotCached) && !errors.Is(err, core.ErrDownloadLimit) {
+		if refusal(err) || errors.Is(err, errSelectionMismatch) {
+			c.refused = append(c.refused, err)
+		}
+		return
+	}
+	c.unanswered = append(c.unanswered, err)
+}
+
+func (c *cacheCheckErrors) err() error {
+	unknown, refused := errors.Join(c.unanswered...), errors.Join(c.refused...)
+	switch {
+	case unknown == nil:
+		return refused
+	case refused == nil:
+		return unknown
+	default:
+		return fmt.Errorf("%w (%v)", unknown, refused)
+	}
+}
+
 // Acquire makes a torrent release available on the first provider (by
 // priority) that has it cached, and returns its payload. A payload stored
 // for the same release within PayloadTTL is reused without API calls. The
-// error wraps core.ErrNotCached when every provider answered "not cached",
+// error wraps core.ErrNotCached only when every applicable provider gave a
+// cache miss or refused the release,
 // errNoVideo (core.ErrReleaseRejected) when the torrent has no playable
 // file, and is a plain (transient) error otherwise.
 //
@@ -1458,9 +1491,8 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	if b, err, ok := s.followQueued(ctx, rel, entries, base, choose); ok {
 		return b, err
 	}
-	var errs []error
+	var checks cacheCheckErrors
 	addDeferred := false
-	notCached := 0
 	ordered, held := s.markedFirst(ctx, entries, rel)
 	for _, e := range ordered {
 		if !canCheckAccount(ctx, e, held) {
@@ -1468,11 +1500,10 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		}
 		base.TorrentID = held[e]
 		if err := e.blocked(s.now()); err != nil {
-			errs = append(errs, err)
+			checks.add(err)
 			continue
 		}
 		if _, paced := e.p.(pacedProvider); !paced && base.TorrentID == "" && s.knownUncachedForRelease(ctx, e, rel) {
-			notCached++
 			continue
 		}
 		started := s.now()
@@ -1500,57 +1531,33 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		switch {
 		case errors.Is(err, core.ErrDebridAddPaced):
 			addDeferred = true
+		case errors.Is(err, errAddNameSkipped):
+			checks.add(err) // acquireOn already named the account
 		case errors.Is(err, core.ErrDownloadLimit):
-			// The account adds nothing for now: say so, it is why this
-			// release cannot be checked or played.
-			notCached++
 			s.emitQuotaExhausted(e.config(), "active_downloads", 1, 1)
-			errs = append(errs, fmt.Errorf("%s: %w", displayName(e.config()), err))
-		case errors.Is(err, ErrTooLarge), errors.Is(err, errProviderZipped):
-			// Provider-level rejection (plan size limit or server-side zip):
-			// try remaining providers, and keep the reason if none can serve it.
-			notCached++
-			errs = append(errs, fmt.Errorf("%s: %w", displayName(e.config()), err))
-		case errors.Is(err, ErrBlocked):
-			notCached++
-			errs = append(errs, err)
-		case errors.Is(err, core.ErrNotCached):
-			notCached++
+			checks.add(fmt.Errorf("%s: %w", displayName(e.config()), err))
 		case errors.Is(err, core.ErrWrongContent), errors.Is(err, core.ErrReleaseRejected):
 			s.emitDebridFailed(e, rel, hash, err)
 			return nil, err // release-level outcome; another account cannot fix it
 		default:
-			errs = append(errs, fmt.Errorf("%s: %w", displayName(e.config()), err))
+			checks.add(fmt.Errorf("%s: %w", displayName(e.config()), err))
 		}
 	}
-	if len(errs) == 0 {
-		if notCached == 0 && addDeferred {
-			return nil, core.ErrDebridAddPaced
-		}
+	if addDeferred && len(checks.unanswered) == 0 {
+		checks.add(core.ErrDebridAddPaced)
+	}
+	joined := checks.err()
+	if joined == nil {
 		if rel.Private {
 			return nil, core.ErrPrivateUncached
 		}
 		return nil, fmt.Errorf("%q: %w", rel.Name, core.ErrNotCached)
 	}
-	for _, err := range errs {
+	for _, err := range checks.unanswered {
 		if errors.Is(err, core.ErrDebridThrottled) {
 			return nil, err
 		}
 	}
-	if notCached > 0 {
-		for _, err := range errs {
-			if errors.Is(err, core.ErrDownloadLimit) {
-				finalErr := fmt.Errorf("%q: %w (%v)", rel.Name, core.ErrDownloadLimit, errors.Join(errs...))
-				s.emitDebridFailed(nil, rel, hash, finalErr)
-				return nil, finalErr
-			}
-		}
-		if rel.Private {
-			return nil, core.ErrPrivateUncached
-		}
-		return nil, fmt.Errorf("%q: %w (%w)", rel.Name, core.ErrNotCached, errors.Join(errs...))
-	}
-	joined := errors.Join(errs...)
 	s.emitDebridFailed(nil, rel, hash, joined)
 	return nil, joined
 }
@@ -1625,7 +1632,7 @@ func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]cor
 	s.CheckCached(ctx, []string{hash})
 
 	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, Private: rel.Private, Release: rel.Name, Target: &core.ReleaseTarget{AllowNonVideo: true}}
-	var errs []error
+	var checks cacheCheckErrors
 	rel.InfoHash = hash
 	ordered, held := s.markedFirst(ctx, entries, rel)
 	for _, e := range ordered {
@@ -1633,7 +1640,8 @@ func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]cor
 			continue
 		}
 		base.TorrentID = held[e]
-		if e.blocked(s.now()) != nil {
+		if err := e.blocked(s.now()); err != nil {
+			checks.add(err)
 			continue
 		}
 		if base.TorrentID == "" && s.knownUncachedForRelease(ctx, e, rel) {
@@ -1645,9 +1653,7 @@ func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]cor
 				return nil, ctx.Err()
 			}
 			if err != nil {
-				if !errors.Is(err, core.ErrNotCached) {
-					errs = append(errs, err)
-				}
+				checks.add(err)
 				continue
 			}
 			if len(files) > 0 {
@@ -1687,12 +1693,12 @@ func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]cor
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if err != nil && (!errors.Is(err, core.ErrNotCached) || errors.Is(err, ErrTooLarge) || errors.Is(err, errProviderZipped)) {
-			errs = append(errs, err)
+		if err != nil {
+			checks.add(err)
 		}
 	}
-	if len(errs) > 0 {
-		return nil, fmt.Errorf("%q: %w (%v)", rel.Name, core.ErrNotCached, errors.Join(errs...))
+	if err := checks.err(); err != nil {
+		return nil, fmt.Errorf("%q: %w", rel.Name, err)
 	}
 	return nil, fmt.Errorf("%q: %w", rel.Name, core.ErrNotCached)
 }
@@ -2089,7 +2095,7 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 		return nil, ctx.Err(), true
 	case errors.Is(err, core.ErrWrongContent), errors.Is(err, core.ErrReleaseRejected):
 		return nil, err, true
-	case errors.Is(err, core.ErrNotCached) && !refusal(err) && !errors.Is(err, core.ErrDownloadLimit):
+	case pendingTorrent(err) != "" || q.torrent == "" && q.queuedID == "" && errors.Is(err, core.ErrNotCached) && !refusal(err) && !errors.Is(err, core.ErrDownloadLimit):
 		if tid := pendingTorrent(err); tid != "" && q.torrent == "" {
 			q.torrent = tid
 			q.queuedID = ""
@@ -2139,7 +2145,10 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	s.queuedMu.Lock()
 	if q, ok := s.queued[key]; ok && now.Sub(q.at) < queuedTTL {
 		s.queuedMu.Unlock()
-		if q.hash == hash && q.provider != "" {
+		if q.provider == "" {
+			return nil, &core.PreparingError{RetryAfter: time.Second, Err: core.ErrDownloadWaiting}
+		}
+		if q.hash == hash {
 			return s.Acquire(ctx, rel) // follow it
 		}
 		return nil, queuedDownloadError(q.release, q.providerName, q.activeDownloads)
@@ -2222,7 +2231,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 		qp, isQueued := pendingQueue(err)
 		tid := pendingTorrent(err)
 		confirmed := tid != "" || isQueued || errors.As(err, &untracked)
-		if (confirmed || (e.config().Kind != "realdebrid" && e.config().Kind != "premiumize")) && errors.Is(err, core.ErrNotCached) && !refusal(err) && !errors.Is(err, core.ErrDownloadLimit) {
+		if confirmed && errors.Is(err, core.ErrNotCached) && !refusal(err) && !errors.Is(err, core.ErrDownloadLimit) {
 			qd := queuedDownload{
 				hash:         hash,
 				provider:     e.config().ID,
@@ -2551,7 +2560,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	p.Provider, p.Kind = e.config().ID, e.config().Kind
 	p.TorrentID, p.FileID, p.Path, p.Size, p.Link, p.Zip = acq.TorrentID, acq.File.ID, acq.File.Path, acq.File.Size, acq.File.Link, acq.File.Zip
 	tracked := acq.Added && !download && !lowPriority(ctx) && s.trackPlayTrial(ctx, e, p)
-	s.reusePlayTrial(ctx, p)
+	if !s.reusePlayTrial(ctx, p, acq.Added) {
+		return Payload{}, ErrGone
+	}
 	linkStart := s.now()
 	linkWallStarted := time.Now()
 	var dl DirectLink
@@ -2609,7 +2620,7 @@ func (s *Service) checkMediaPaused(provider, rawURL string) error {
 }
 
 func (s *Service) pauseDirectMedia(raw string, resp *http.Response) error {
-	after, hasDelay := retryafter.Parse(resp.Header.Get("Retry-After"), s.now(), 0)
+	after, hasDelay := retryafter.Parse(resp.Header.Get("Retry-After"), s.now(), mediaPauseLimit)
 	if resp.StatusCode != http.StatusTooManyRequests && !(resp.StatusCode >= 500 && hasDelay && after > 0) {
 		return nil
 	}

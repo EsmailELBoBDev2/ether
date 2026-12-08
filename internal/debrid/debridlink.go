@@ -99,7 +99,8 @@ type dlTorrent struct {
 	Files           []dlFile `json:"files"`
 }
 
-func (p *debridLink) do(ctx context.Context, r apiRequest) (json.RawMessage, error) {
+func (p *debridLink) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retErr error) {
+	defer scrubProviderError(&retErr, p.key)
 	return pacedCall(ctx, p.pace, r, r.path == "/seedbox/add", func(ctx context.Context, r apiRequest) (json.RawMessage, error) {
 		return p.request(ctx, r)
 	})
@@ -214,7 +215,7 @@ func (p *debridLink) Find(ctx context.Context, hash string) (string, error) {
 	if id := p.findKnown(hash); id != "" {
 		return id, nil
 	}
-	return p.list.findShared(ctx, p.opts.Now(), hash, p.loadList)
+	return p.list.find(ctx, p.opts.Now(), hash, p.loadList)
 }
 
 func (p *debridLink) findBackground(ctx context.Context, hash string) string {
@@ -325,16 +326,7 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 			}
 		}
 	}
-	cleanup := func() bool {
-		if added && req.RemoveUncached {
-			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			if req.mayRemove(rctx, id) {
-				return p.Remove(rctx, id) == nil
-			}
-		}
-		return false
-	}
+	cleanup := func() bool { return req.cleanupAdded(ctx, added, id, p.Remove) }
 	var chosen File
 	ready := false
 	for polls := 0; polls < p.opts.ReadyPolls; polls++ {

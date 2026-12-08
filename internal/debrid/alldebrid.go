@@ -74,7 +74,8 @@ type adMagnet struct {
 	} `json:"error"`
 }
 
-func (p *allDebrid) do(ctx context.Context, r apiRequest) (json.RawMessage, error) {
+func (p *allDebrid) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retErr error) {
+	defer scrubProviderError(&retErr, p.key)
 	return pacedCall(ctx, p.pace, r, r.path == "/v4/magnet/upload", func(ctx context.Context, r apiRequest) (json.RawMessage, error) {
 		return p.request(ctx, r)
 	})
@@ -96,7 +97,7 @@ func (p *allDebrid) request(ctx context.Context, r apiRequest) (json.RawMessage,
 	}
 	var env adEnvelope
 	derr := decodeJSON("alldebrid", body, &env)
-	if derr == nil && env.Status == "success" {
+	if status >= 200 && status < 300 && derr == nil && env.Status == "success" {
 		if r.path == "/v4/magnet/upload" {
 			if ms := adMagnets(env.Data); len(ms) > 0 && ms[0].Error != nil {
 				e := ms[0].Error
@@ -409,16 +410,7 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 			added = !slices.Contains(failed, id)
 		}
 	}
-	cleanup := func() bool {
-		if added && req.RemoveUncached {
-			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			if req.mayRemove(rctx, id) {
-				return p.Remove(rctx, id) == nil
-			}
-		}
-		return false
-	}
+	cleanup := func() bool { return req.cleanupAdded(ctx, added, id, p.Remove) }
 	for polls := 0; !ready && polls < p.opts.ReadyPolls; polls++ {
 		st, err := p.status(ctx, id)
 		if err != nil {

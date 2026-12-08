@@ -134,7 +134,7 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 					errors.As(fl.err, &decision) {
 					break
 				}
-				timer := time.NewTimer(preparingPollDelay(fl.err))
+				timer := time.NewTimer(min(preparingPollDelay(fl.err), time.Until(deadline)))
 				select {
 				case <-rctx.Done():
 					timer.Stop()

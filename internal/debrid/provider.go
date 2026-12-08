@@ -224,6 +224,25 @@ func (r AcquireRequest) mayRemove(ctx context.Context, torrentID string) bool {
 	return r.MayRemove == nil || r.MayRemove(ctx, torrentID)
 }
 
+// cleanupAdded removes only items owned by this acquire, after checking active use.
+func (r AcquireRequest) cleanupAdded(ctx context.Context, added bool, id string, remove func(context.Context, string) error) bool {
+	if !added || !r.RemoveUncached {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return r.mayRemove(ctx, id) && remove(ctx, id) == nil
+}
+
+// recordPositionalCache leaves unanswered hashes unknown.
+func recordPositionalCache(out map[string]bool, hashes []string, verdict func(int) *bool) {
+	for i, hash := range hashes {
+		if value := verdict(i); value != nil {
+			out[strings.ToLower(hash)] = *value
+		}
+	}
+}
+
 // Acquired is a torrent made available by a provider.
 type Acquired struct {
 	TorrentID string
@@ -418,6 +437,22 @@ func cleanDiagnostic(s, key string) string {
 		s = s[:512]
 	}
 	return s
+}
+
+type scrubbedProviderError struct {
+	message string
+	cause   error
+}
+
+func (e scrubbedProviderError) Error() string { return e.message }
+func (e scrubbedProviderError) Unwrap() error { return e.cause }
+
+func scrubProviderError(err *error, key string) {
+	if *err != nil {
+		if message := cleanDiagnostic((*err).Error(), key); message != (*err).Error() {
+			*err = scrubbedProviderError{message: message, cause: *err}
+		}
+	}
 }
 
 // logProviderResponse records a failed provider response only when a playback
@@ -647,7 +682,7 @@ type listCache struct {
 	mu     sync.Mutex
 	at     time.Time
 	byHash map[string]string
-	flight *listFlight // used only by TorBox and Debrid-Link
+	flight *listFlight
 }
 
 const listTTL = time.Minute
@@ -664,48 +699,11 @@ func (c *listCache) known(now time.Time, hash string) string {
 	return c.byHash[strings.ToLower(hash)]
 }
 
-func (c *listCache) find(ctx context.Context, now time.Time, hash string, load func(context.Context) (map[string]string, error)) (string, error) {
-	hash = strings.ToLower(hash)
-	c.mu.Lock()
-	if c.byHash != nil && now.Sub(c.at) <= listTTL {
-		id := c.byHash[hash]
-		c.mu.Unlock()
-		return id, nil
-	}
-	if f := c.flight; f != nil {
-		c.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-f.done:
-			if f.err != nil {
-				return "", f.err
-			}
-			c.mu.Lock()
-			id := c.byHash[hash]
-			c.mu.Unlock()
-			return id, nil
-		}
-	}
-	f := &listFlight{done: make(chan struct{})}
-	c.flight = f
-	c.mu.Unlock()
-	items, err := load(ctx)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err == nil {
-		c.byHash, c.at = items, now
-	}
-	f.err = err
-	c.flight = nil
-	close(f.done)
-	return items[hash], err
-}
-
 // listFlight publishes one shared refresh without holding mu during I/O.
 type listFlight struct {
-	done chan struct{}
-	err  error
+	done  chan struct{}
+	err   error
+	items map[string]string
 }
 
 // shared starts a bounded refresh or joins the one already running. Detached
@@ -726,7 +724,7 @@ func (c *listCache) shared(ctx context.Context, now time.Time, load func(context
 		if err == nil {
 			c.byHash, c.at = m, now
 		}
-		f.err = err
+		f.items, f.err = m, err
 		c.flight = nil
 		close(f.done)
 	}()
@@ -766,7 +764,7 @@ func (c *listCache) reuse(ctx context.Context, now time.Time, hash string) (stri
 	return "", nil
 }
 
-func (c *listCache) findShared(ctx context.Context, now time.Time, hash string, load func(context.Context) (map[string]string, error)) (string, error) {
+func (c *listCache) find(ctx context.Context, now time.Time, hash string, load func(context.Context) (map[string]string, error)) (string, error) {
 	c.mu.Lock()
 	if c.byHash != nil && now.Sub(c.at) <= listTTL {
 		id := c.byHash[strings.ToLower(hash)]
@@ -783,7 +781,9 @@ func (c *listCache) findShared(ctx context.Context, now time.Time, hash string, 
 	if f.err != nil {
 		return "", f.err
 	}
-	return c.reuse(ctx, now, hash)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return f.items[strings.ToLower(hash)], nil
 }
 
 // remember records an id the provider just returned.

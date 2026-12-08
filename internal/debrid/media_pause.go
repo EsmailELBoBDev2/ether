@@ -65,10 +65,17 @@ func (e *Engine) checkMediaPause(provider, raw string) error {
 	return nil
 }
 
-func (e *Engine) pauseMedia(provider, raw string, status int, after time.Duration) error {
+const mediaPauseLimit = 5 * time.Minute
+
+func mediaPauseDelay(after time.Duration) time.Duration {
 	if after <= 0 {
-		after = 2 * time.Second
+		return 2 * time.Second
 	}
+	return min(after, mediaPauseLimit)
+}
+
+func (e *Engine) pauseMedia(provider, raw string, status int, after time.Duration) error {
+	after = mediaPauseDelay(after)
 	now := e.now()
 	p := mediaPause{until: now.Add(after), status: status}
 	if key := mediaPauseKey(provider, raw); key != "" {
@@ -120,9 +127,7 @@ func (f *remoteFile) checkMediaPause(provider, raw string) error {
 }
 
 func (f *remoteFile) pauseMedia(provider, raw string, status int, after time.Duration) error {
-	if after <= 0 {
-		after = 2 * time.Second
-	}
+	after = mediaPauseDelay(after)
 	key := mediaPauseKey(provider, raw)
 	pause := mediaPause{until: f.e.now().Add(after), status: status}
 	f.mu.Lock()

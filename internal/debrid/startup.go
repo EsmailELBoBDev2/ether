@@ -40,7 +40,9 @@ func (s *Service) reusablePayload(ctx context.Context, rel core.Release) (Payloa
 	if p.isCompressedZip() && (rel.Target == nil || !rel.Target.AllowNonVideo) {
 		return Payload{}, false
 	}
-	s.reusePlayTrial(ctx, p)
+	if !s.reusePlayTrial(ctx, p, false) {
+		return Payload{}, false
+	}
 	p.Target = rel.Target
 	return p, true
 }
@@ -67,8 +69,8 @@ func (x *Indexer) fetchTorrent(ctx context.Context, rel core.Release) ([]byte, e
 	data, err := x.flights.Do(ctx, key, func(ctx context.Context) ([]byte, error) {
 		return x.fetchTorrentOnce(ctx, rel)
 	})
-	if p, err := DecodePayload(data); err == nil {
-		x.svc.reusePlayTrial(ctx, p)
+	if p, decodeErr := DecodePayload(data); decodeErr == nil && !x.svc.reusePlayTrial(ctx, p, false) {
+		return nil, ErrGone
 	}
 	return append([]byte(nil), data...), err
 }

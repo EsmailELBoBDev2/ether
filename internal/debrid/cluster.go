@@ -316,7 +316,8 @@ func (s *Service) onBackoff(msg []byte) {
 	}
 	if ev.State == "rate_limited" {
 		if p, ok := e.p.(pacedProvider); ok {
-			p.accountPace().applyPause(time.UnixMilli(ev.Until))
+			now := s.now()
+			p.accountPace().applyPause(now.Add(min(maxBackoff, time.UnixMilli(ev.Until).Sub(now))))
 		}
 	} else {
 		e.applyRemote(s.now(), ev)

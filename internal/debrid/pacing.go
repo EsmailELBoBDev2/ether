@@ -105,11 +105,20 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 		if waiting > 0 || p.foreground > 0 || p.background > 0 || now.Before(p.until) {
 			return 0, nil, core.ErrBudgetExhausted
 		}
+		p.background++
 		next, err := p.reserveSlot(ctx, now, add, true)
+		p.background--
 		if err != nil {
 			return 0, nil, err
 		}
-		if !next.IsZero() {
+		if err := ctx.Err(); err != nil {
+			return 0, nil, err
+		}
+		waiting = p.waiting
+		if !add {
+			waiting -= p.spacingWaiters
+		}
+		if !next.IsZero() || waiting > 0 || p.foreground > 0 || time.Now().Before(p.until) {
 			return 0, nil, core.ErrBudgetExhausted
 		}
 		p.background++
@@ -139,6 +148,12 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 			next, err = p.reserveSlot(ctx, now, add, false)
 			if err != nil {
 				return 0, nil, err
+			}
+			if err := ctx.Err(); err != nil {
+				return 0, nil, err
+			}
+			if time.Now().Before(p.until) {
+				continue
 			}
 			if next.IsZero() {
 				p.foreground++
@@ -212,7 +227,7 @@ func (p *accountPacer) configureRDAdds(spacing time.Duration, holdSteps []time.D
 	defer p.mu.Unlock()
 	p.addSpacing = max(time.Duration(0), spacing)
 	if holdSteps != nil {
-		p.addHoldSteps = append(p.addHoldSteps[:0], holdSteps...)
+		p.addHoldSteps = append([]time.Duration(nil), holdSteps...)
 	}
 }
 

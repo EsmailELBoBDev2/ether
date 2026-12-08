@@ -1185,8 +1185,9 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			conds = append(conds, "t.content_rating_rank>0 AND t.content_rating_rank<=?")
 			args = append(args, int(level))
 			if f.SaferPlexRating && c.saferRating != nil {
-				conds = append(conds, c.saferRating.HideExceeding("t.key"))
-				args = append(args, int(level))
+				overlaySQL, overlayArgs := c.saferRating.HideExceeding("t.key", int(level))
+				conds = append(conds, overlaySQL)
+				args = append(args, overlayArgs...)
 			}
 		} else {
 			conds = append(conds, "0=1")

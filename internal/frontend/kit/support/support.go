@@ -145,17 +145,9 @@ func summarize(raw []byte, truncated bool, encoding string) *diagnostics.Respons
 	if truncated {
 		return &diagnostics.ResponseSummary{Truncated: true}
 	}
-	if strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
-		gz, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return &diagnostics.ResponseSummary{Truncated: true}
-		}
-		defer gz.Close()
-		decoded, err := io.ReadAll(io.LimitReader(gz, (1<<20)+1))
-		if err != nil || len(decoded) > 1<<20 {
-			return &diagnostics.ResponseSummary{Truncated: true}
-		}
-		raw = decoded
+	raw, ok := DecodeResponseBody(raw, encoding)
+	if !ok {
+		return &diagnostics.ResponseSummary{Truncated: true}
 	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(raw, &doc) != nil {
@@ -302,4 +294,19 @@ func summarize(raw []byte, truncated bool, encoding string) *diagnostics.Respons
 		}
 	}
 	return out
+}
+
+// DecodeResponseBody decodes a captured response, bounding decompressed gzip
+// payloads so diagnostic capture cannot expand them beyond one MiB.
+func DecodeResponseBody(raw []byte, encoding string) ([]byte, bool) {
+	if !strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
+		return raw, true
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, false
+	}
+	defer gz.Close()
+	decoded, err := io.ReadAll(io.LimitReader(gz, (1<<20)+1))
+	return decoded, err == nil && len(decoded) <= 1<<20
 }

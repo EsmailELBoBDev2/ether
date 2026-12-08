@@ -8,7 +8,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"sync"
 	"time"
 
@@ -391,7 +390,7 @@ func (s *Service) BeginPIN(ctx context.Context, userID, plexID int64) (Status, e
 	if err != nil {
 		return Status{}, err
 	}
-	sealed, err := config.SealWith(s.sealer, pin.Code, "plexwatch", "pin", strconv.FormatInt(userID, 10))
+	sealed, err := config.SealWith(s.sealer, pin.Code, plexWatchPINContext(userID)...)
 	if err != nil {
 		return Status{}, err
 	}
@@ -437,7 +436,7 @@ func (s *Service) FinishPIN(ctx context.Context, userID, plexID int64) (Status, 
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM plexwatch_pin WHERE user_id=?`, userID)
 		return Status{}, ErrAccountMismatch
 	}
-	sealed, err := config.SealWith(s.sealer, token, "plexwatch", "token", strconv.FormatInt(userID, 10), tokenSealLabel)
+	sealed, err := config.SealWith(s.sealer, token, plexWatchTokenContext(userID)...)
 	if err != nil {
 		return Status{}, err
 	}
@@ -668,7 +667,7 @@ func (s *Service) loadAccount(ctx context.Context, userID int64) (accountRow, bo
 	row.userID = userID
 	row.revoked = revoked != 0
 	if sealed != "" {
-		plain, _, err := config.OpenWith(s.sealer, sealed, "plexwatch", "token", strconv.FormatInt(userID, 10), tokenSealLabel)
+		plain, _, err := config.OpenWith(s.sealer, sealed, plexWatchTokenContext(userID)...)
 		if err != nil {
 			return accountRow{}, false, err
 		}
@@ -693,7 +692,7 @@ func (s *Service) loadPIN(ctx context.Context, userID int64) (pinRow, bool, erro
 	if err != nil {
 		return pinRow{}, false, err
 	}
-	code, _, err := config.OpenWith(s.sealer, sealed, "plexwatch", "pin", strconv.FormatInt(userID, 10))
+	code, _, err := config.OpenWith(s.sealer, sealed, plexWatchPINContext(userID)...)
 	if err != nil {
 		return pinRow{}, false, err
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -107,39 +108,43 @@ func (s *Service) RevokeViewerSessions(ctx context.Context, viewerID int64) (int
 // every registered per-viewer purge (store.PurgeViewer), then the
 // auth_users row itself, whose ON DELETE CASCADE children are a backstop.
 func (s *Service) RemoveViewer(ctx context.Context, viewerID int64) error {
+	return s.RemoveViewerWithRules(ctx, viewerID, nil)
+}
+
+// RemoveViewerWithRules updates viewer-specific quality rules with the viewer change.
+func (s *Service) RemoveViewerWithRules(ctx context.Context, viewerID int64, cfg *config.Store) error {
 	s.membershipMu.Lock()
 	defer s.membershipMu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	r, err := loadRow(ctx, tx, viewerID)
-	if err != nil {
-		return err
-	}
-	if err := checkLifecycleAllowed(r); err != nil {
-		return err
-	}
-	if err := store.PurgeViewer(ctx, tx, viewerID); err != nil {
-		return err
-	}
-	if err := deleteViewerRow(ctx, tx, viewerID); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+	var name string
+	committed, err := s.changeViewer(ctx, cfg, viewerID, 0, func(tx *sql.Tx) error {
+		r, err := loadRow(ctx, tx, viewerID)
+		if err != nil {
+			return err
+		}
+		if err := checkLifecycleAllowed(r); err != nil {
+			return err
+		}
+		name = r.Username
+		if name == "" {
+			name = r.Title
+		}
+		if err := store.PurgeViewer(ctx, tx, viewerID); err != nil {
+			return err
+		}
+		if err := deleteViewerRow(ctx, tx, viewerID); err != nil {
+			return err
+		}
+		return nil
+	})
+	if !committed {
 		return err
 	}
 	s.forgetViewer(viewerID)
-	if err := s.reload(ctx); err != nil {
-		return err
+	if reloadErr := s.reload(ctx); reloadErr != nil {
+		return errors.Join(err, reloadErr)
 	}
 	s.gen.Add(1)
 	s.notify("")
-	name := r.Username
-	if name == "" {
-		name = r.Title
-	}
 	s.emitViewerEvent(ViewerEvent{
 		Kind:     "deactivated",
 		ViewerID: viewerID,
@@ -147,7 +152,7 @@ func (s *Service) RemoveViewer(ctx context.Context, viewerID int64) error {
 		Reason:   "removed_by_owner",
 		Actor:    "owner",
 	})
-	return nil
+	return err
 }
 
 // MergeViewers moves everything from the source viewer into the target
@@ -155,47 +160,50 @@ func (s *Service) RemoveViewer(ctx context.Context, viewerID int64) error {
 // union), then removes the source, in one transaction. Neither side may
 // be the owner or a Plex viewer.
 func (s *Service) MergeViewers(ctx context.Context, fromID, intoID int64) error {
+	return s.MergeViewersWithRules(ctx, fromID, intoID, nil)
+}
+
+// MergeViewersWithRules updates viewer-specific quality rules with the viewer change.
+func (s *Service) MergeViewersWithRules(ctx context.Context, fromID, intoID int64, cfg *config.Store) error {
 	if fromID == intoID {
 		return ErrMergeSameViewer
 	}
 	s.membershipMu.Lock()
 	defer s.membershipMu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	from, err := loadRow(ctx, tx, fromID)
-	if err != nil {
-		return err
-	}
-	if err := checkLifecycleAllowed(from); err != nil {
-		return err
-	}
-	into, err := loadRow(ctx, tx, intoID)
-	if err != nil {
-		return err
-	}
-	if err := checkLifecycleAllowed(into); err != nil {
-		return err
-	}
-	if err := store.MergeViewer(ctx, tx, fromID, intoID); err != nil {
-		return err
-	}
-	// Anything a merge chose not to move is the source's to lose: purge
-	// the remainder so removing the source leaves nothing behind.
-	if err := store.PurgeViewer(ctx, tx, fromID); err != nil {
-		return err
-	}
-	if err := deleteViewerRow(ctx, tx, fromID); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+	committed, err := s.changeViewer(ctx, cfg, fromID, intoID, func(tx *sql.Tx) error {
+		from, err := loadRow(ctx, tx, fromID)
+		if err != nil {
+			return err
+		}
+		if err := checkLifecycleAllowed(from); err != nil {
+			return err
+		}
+		into, err := loadRow(ctx, tx, intoID)
+		if err != nil {
+			return err
+		}
+		if err := checkLifecycleAllowed(into); err != nil {
+			return err
+		}
+		if err := store.MergeViewerWithSealer(ctx, tx, fromID, intoID, s.o.Sealer); err != nil {
+			return err
+		}
+		// Anything a merge chose not to move is the source's to lose: purge
+		// the remainder so removing the source leaves nothing behind.
+		if err := store.PurgeViewer(ctx, tx, fromID); err != nil {
+			return err
+		}
+		if err := deleteViewerRow(ctx, tx, fromID); err != nil {
+			return err
+		}
+		return nil
+	})
+	if !committed {
 		return err
 	}
 	s.forgetViewer(fromID)
-	if err := s.reload(ctx); err != nil {
-		return err
+	if reloadErr := s.reload(ctx); reloadErr != nil {
+		return errors.Join(err, reloadErr)
 	}
 	s.gen.Add(1)
 	s.notify("")
@@ -206,7 +214,30 @@ func (s *Service) MergeViewers(ctx context.Context, fromID, intoID int64) error 
 		IntoViewerID: intoID,
 		Actor:        "owner",
 	})
-	return nil
+	return err
+}
+
+func (s *Service) changeViewer(ctx context.Context, cfg *config.Store, fromID, intoID int64, mutate func(*sql.Tx) error) (bool, error) {
+	if cfg != nil {
+		return cfg.UpdateInTransaction(ctx, s.db, func(c *config.Config) error {
+			if intoID == 0 {
+				config.RemoveViewerFromRules(&c.Quality, fromID)
+			} else {
+				config.ReplaceViewerInRules(&c.Quality, fromID, intoID)
+			}
+			return nil
+		}, mutate)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := mutate(tx); err != nil {
+		return false, err
+	}
+	err = tx.Commit()
+	return err == nil, err
 }
 
 func deleteViewerRow(ctx context.Context, tx *sql.Tx, viewerID int64) error {

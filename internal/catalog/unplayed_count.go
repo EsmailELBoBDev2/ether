@@ -81,8 +81,9 @@ func (c *Catalog) CountUnplayedAired(ctx context.Context, userID int64, keys []c
 			ratingSQL = ` AND t.content_rating_rank>0 AND t.content_rating_rank<=? AND t.enforcement_rating<>'XXX'`
 			args = append(args, rank)
 			if core.PlexSaferRating(ctx) && c.saferRating != nil {
-				ratingSQL += ` AND ` + c.saferRating.HideExceeding("t.key")
-				args = append(args, rank)
+				overlaySQL, overlayArgs := c.saferRating.HideExceeding("t.key", rank)
+				ratingSQL += ` AND ` + overlaySQL
+				args = append(args, overlayArgs...)
 			}
 		}
 		rows, err := c.db.QueryContext(ctx, scope+`SELECT e.show_key,e.season_key,COUNT(*)

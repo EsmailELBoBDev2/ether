@@ -445,6 +445,13 @@ const staleCreditsRule = `EXISTS (SELECT 1 FROM plexguid_identity i WHERE i.rati
 // identityCurrent is true when the mapping row carries a current rule-2 proof.
 const identityCurrent = `EXISTS (SELECT 1 FROM plexguid_identity i WHERE i.rating_key=m.rating_key AND i.guid=m.guid AND i.credits_rule=2)`
 
+// VerifiedMappingSQL matches the same current proof required by Cached. Its
+// only parameter is the cache freshness cutoff in Unix seconds.
+func VerifiedMappingSQL(keyColumn, guidColumn string) (string, int64) {
+	return `EXISTS (SELECT 1 FROM plexguid_mappings m WHERE m.rating_key=` + keyColumn + ` AND m.guid=` + guidColumn +
+		` AND m.checked_at>? AND ` + identityVerified + ` AND ` + identityCurrent + `)`, time.Now().Add(-cacheTTL).Unix()
+}
+
 // unprovenMapping reports whether k currently has a stored guid not proved
 // under the current rule: a legacy row (no identity record) or one whose
 // identity predates the credit check. One indexed primary-key read.

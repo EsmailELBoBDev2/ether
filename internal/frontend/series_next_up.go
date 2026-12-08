@@ -22,33 +22,31 @@ func SeriesNextUpQuery() ItemQuery {
 // episode after the last completed one is returned, or S1E1 when none are watched.
 // Episodes of any other series are ignored.
 func SeriesNextUp(eps []Title, st map[RatingKey]WatchStatus, series RatingKey, resumable bool, unavailable func(*Title) bool) *Title {
-	if unavailable == nil {
-		unavailable = func(*Title) bool { return false }
-	}
-	if st == nil {
-		st = map[RatingKey]WatchStatus{}
-	}
-	eps = regularSeriesEpisodes(eps, series)
-	lastWatched := -1
+	return SelectNextEpisode(regularSeriesEpisodes(eps, series), st, resumable, unavailable)
+}
+
+// SelectNextEpisode selects from episodes in the viewer's order. It resumes
+// the most recently viewed unfinished episode, or starts after the most
+// recently completed one.
+func SelectNextEpisode(eps []Title, st map[RatingKey]WatchStatus, resumable bool, unavailable func(*Title) bool) *Title {
+	lastWatched, resume := -1, -1
 	for i, e := range eps {
 		ws := st[e.Key]
-		if resumable && ws.ViewOffset > 0 && ws.ViewCount == 0 {
-			return &eps[i]
+		if ws.ContinueFinished() {
+			if lastWatched < 0 || !ws.LastViewedAt.Before(st[eps[lastWatched].Key].LastViewedAt) {
+				lastWatched = i
+			}
+		} else if resumable && ws.ViewOffset > 0 && (resume < 0 || ws.LastViewedAt.After(st[eps[resume].Key].LastViewedAt)) {
+			resume = i
 		}
-		if ws.ViewCount > 0 {
-			lastWatched = i
-		}
+	}
+	if resume >= 0 {
+		return &eps[resume]
 	}
 	for i := lastWatched + 1; i < len(eps); i++ {
-		if eps[i].Season > 0 && st[eps[i].Key].ViewCount == 0 && !unavailable(&eps[i]) {
-			return &eps[i]
-		}
-	}
-	if lastWatched < 0 {
-		for i := range eps {
-			if eps[i].Season > 0 && !unavailable(&eps[i]) {
-				return &eps[i]
-			}
+		ep := &eps[i]
+		if ep.Season > 0 && ep.Episode > 0 && !st[ep.Key].ContinueFinished() && (unavailable == nil || !unavailable(ep)) {
+			return ep
 		}
 	}
 	return nil

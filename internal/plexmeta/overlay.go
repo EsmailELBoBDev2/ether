@@ -111,9 +111,8 @@ func ApplyDisplay(t *core.Title, o Overlay) {
 // and TMDB has none, so convert can emit a thumb URL and images can fall back.
 const RemoteArt = "plex"
 
-// SaferRating is the more mature of two stored ratings. An unrated side is
-// ignored so a missing Plex label does not hide a rated TMDB title; if both
-// are unrated the TMDB value is kept.
+// SaferRating keeps the stricter rating. Missing labels provide no evidence;
+// explicit unknown ratings and uncertified adult titles fail closed.
 func SaferRating(tmdb, plex string) string {
 	tmdb, plex = strings.TrimSpace(tmdb), strings.TrimSpace(plex)
 	if plex == "" {
@@ -122,10 +121,23 @@ func SaferRating(tmdb, plex string) string {
 	if tmdb == "" {
 		return plex
 	}
-	if contentrating.EnforceLevelOf(plex) > contentrating.EnforceLevelOf(tmdb) {
+	if tmdb == contentrating.UncertifiedAdult || plex == contentrating.UncertifiedAdult {
+		return contentrating.UncertifiedAdult
+	}
+	if overlayRatingRank(plex) > overlayRatingRank(tmdb) {
 		return plex
 	}
 	return tmdb
+}
+
+const unknownOverlayRank = int(contentrating.Adult) + 1
+
+func overlayRatingRank(rating string) int {
+	level := contentrating.EnforceLevelOf(rating)
+	if level == contentrating.Unrated && strings.TrimSpace(rating) != "" {
+		return unknownOverlayRank
+	}
+	return int(level)
 }
 
 func enrichPeople(existing []core.Person, plex []Person) []core.Person {

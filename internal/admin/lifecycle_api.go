@@ -17,8 +17,8 @@ type ViewerLifecycle interface {
 	PauseViewer(ctx context.Context, viewerID int64) error
 	ResumeViewer(ctx context.Context, viewerID int64) error
 	RevokeViewerSessions(ctx context.Context, viewerID int64) (int, error)
-	RemoveViewer(ctx context.Context, viewerID int64) error
-	MergeViewers(ctx context.Context, fromID, intoID int64) error
+	RemoveViewerWithRules(ctx context.Context, viewerID int64, cfg *config.Store) error
+	MergeViewersWithRules(ctx context.Context, fromID, intoID int64, cfg *config.Store) error
 }
 
 // viewerLifecycle is the lifecycle object every user and viewer row
@@ -246,15 +246,9 @@ func (h *Handler) handleRemoveViewer(w http.ResponseWriter, r *http.Request) {
 	if !ok || refuseLifecycle(w, u, func(lc viewerLifecycle) bool { return lc.CanRemove }) {
 		return
 	}
-	if err := h.deps.Lifecycle.RemoveViewer(r.Context(), id); err != nil {
+	if err := h.deps.Lifecycle.RemoveViewerWithRules(r.Context(), id, h.deps.Config); err != nil {
 		writeLifecycleError(w, err)
 		return
-	}
-	if h.deps.Config != nil {
-		_ = h.deps.Config.Update(func(c *config.Config) error {
-			config.RemoveViewerFromRules(&c.Quality, id)
-			return nil
-		})
 	}
 	if h.deps.ViewerCatalogRules != nil {
 		if err := h.deps.ViewerCatalogRules.RefreshViewerRules(r.Context()); err != nil {
@@ -292,15 +286,9 @@ func (h *Handler) handleMergeViewer(w http.ResponseWriter, r *http.Request) {
 	if !ok || refuseLifecycle(w, target, func(lc viewerLifecycle) bool { return lc.CanMerge }) {
 		return
 	}
-	if err := h.deps.Lifecycle.MergeViewers(r.Context(), id, body.Into); err != nil {
+	if err := h.deps.Lifecycle.MergeViewersWithRules(r.Context(), id, body.Into, h.deps.Config); err != nil {
 		writeLifecycleError(w, err)
 		return
-	}
-	if h.deps.Config != nil {
-		_ = h.deps.Config.Update(func(c *config.Config) error {
-			config.ReplaceViewerInRules(&c.Quality, id, body.Into)
-			return nil
-		})
 	}
 	if h.deps.ViewerCatalogRules != nil {
 		if err := h.deps.ViewerCatalogRules.RefreshViewerRules(r.Context()); err != nil {

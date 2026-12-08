@@ -96,13 +96,13 @@ const (
 
 // ReachedWatchedThreshold reports whether a playhead completed the item.
 func ReachedWatchedThreshold(offset, duration time.Duration) bool {
-	return duration > 0 && float64(offset) >= WatchedThreshold*float64(duration)
+	return core.ReachedWatchedThreshold(offset, duration)
 }
 
 // ContinueFinished also catches imported or legacy resume positions that
 // reached the watched threshold without clearing their saved offset.
 func ContinueFinished(ws core.WatchStatus) bool {
-	return IsWatched(ws) || ReachedWatchedThreshold(ws.ViewOffset, ws.Duration)
+	return ws.ContinueFinished()
 }
 
 // NotStarted reports whether a play position is too early to keep as a resume

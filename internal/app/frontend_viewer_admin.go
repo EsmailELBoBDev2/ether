@@ -235,7 +235,7 @@ func (v *surfaceViewerAdmin) RemoveViewer(ctx context.Context, id int64) error {
 	if _, err := v.GetViewer(ctx, id); err != nil {
 		return err
 	}
-	if err := v.app.users.RemoveViewer(ctx, id); err != nil {
+	if err := v.app.users.RemoveViewerWithRules(ctx, id, v.app.cfg); err != nil {
 		return mapViewerAdminError(err)
 	}
 	if v.app.catalog != nil {

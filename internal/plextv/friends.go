@@ -189,39 +189,6 @@ func (c *Client) SharedServers(ctx context.Context, ownerToken string) ([]Friend
 	return out, nil
 }
 
-type rawShare struct {
-	id       int64
-	username string
-	email    string
-	userID   int64
-}
-
-func (c *Client) listRawShares(ctx context.Context, ownerToken string) ([]rawShare, error) {
-	resp, err := c.do(ctx, request{
-		method: http.MethodGet,
-		path:   "/api/servers/" + url.PathEscape(c.id.ClientIdentifier) + "/shared_servers",
-		token:  ownerToken,
-		accept: "application/xml",
-	})
-	if err != nil {
-		return nil, err
-	}
-	root, err := parseXMLNode(resp.body)
-	if err != nil {
-		return nil, fmt.Errorf("plextv: decode shared servers: %w", err)
-	}
-	var out []rawShare
-	for _, n := range root.findAll("SharedServer") {
-		out = append(out, rawShare{
-			id:       n.intAttr("id"),
-			username: n.attr("username"),
-			email:    n.attr("email"),
-			userID:   n.intAttr("userID", "user_id"),
-		})
-	}
-	return out, nil
-}
-
 // ServerSectionIDs queries plex.tv for this server's registered library section IDs.
 func (c *Client) ServerSectionIDs(ctx context.Context, ownerToken string) ([]int64, error) {
 	if c.id.ClientIdentifier == "" {
@@ -1054,14 +1021,16 @@ func (c *Client) ShareServer(ctx context.Context, ownerToken, usernameOrEmail st
 	if findErr != nil {
 		return findErr
 	}
-	if existing != nil && existing.ID > 0 {
+	if existing != nil {
+		if existing.ID <= 0 {
+			return fmt.Errorf("Plex could not identify the existing share: %w", postV2Err)
+		}
 		targetAll := existing.AllLibraries
 		targetSections := existing.LibrarySectionIDs
 		if len(sectionIDs) > 0 {
 			targetAll = false
 			targetSections = sectionIDs
-		} else if !targetAll && len(targetSections) == 0 {
-			targetAll = true
+
 		}
 		if targetSections == nil {
 			targetSections = []int64{}
@@ -1073,36 +1042,19 @@ func (c *Client) ShareServer(ctx context.Context, ownerToken, usernameOrEmail st
 		}
 		if len(existing.Settings) > 0 {
 			updatePayload["settings"] = existing.Settings
-		} else {
-			updatePayload["settings"] = map[string]any{
-				"allowSync":         true,
-				"allowCameraUpload": false,
-				"allowChannels":     false,
-				"filterMovies":      "",
-				"filterTelevision":  "",
-				"filterMusic":       "",
-			}
 		}
 		updateBody, err := json.Marshal(updatePayload)
-		if err == nil {
-			_, postUpdateErr := c.do(ctx, request{
-				method:      http.MethodPost,
-				path:        "/api/v2/shared_servers/" + strconv.FormatInt(existing.ID, 10),
-				token:       ownerToken,
-				body:        updateBody,
-				contentType: "application/json",
-				accept:      "application/json",
-			})
-			if postUpdateErr == nil {
-				return nil
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if errors.Is(postUpdateErr, ErrRateLimited) {
-				return postUpdateErr
-			}
+		if err != nil {
+			return err
 		}
+		_, err = c.do(ctx, request{
+			method: http.MethodPost, path: "/api/v2/shared_servers/" + strconv.FormatInt(existing.ID, 10),
+			token: ownerToken, body: updateBody, contentType: "application/json", accept: "application/json",
+		})
+		if err != nil {
+			return fmt.Errorf("Plex could not update the existing share while keeping its restrictions: %w", err)
+		}
+		return nil
 	} else if userID > 0 {
 		var ae *APIError
 		isAPI := errors.As(postV2Err, &ae)
@@ -1141,9 +1093,13 @@ func (c *Client) ShareServer(ctx context.Context, ownerToken, usernameOrEmail st
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if errors.Is(secErr, ErrRateLimited) {
+		if secErr != nil {
 			return secErr
 		}
+	}
+
+	if len(v1SectionIDs) == 0 {
+		return errors.New("Plex returned no libraries to share.")
 	}
 
 	v1Target := usernameOrEmail
@@ -1179,64 +1135,8 @@ func (c *Client) ShareServer(ctx context.Context, ownerToken, usernameOrEmail st
 		contentType: "application/json",
 		accept:      "application/json, application/xml",
 	})
-	if postV1Err == nil {
-		return nil
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if errors.Is(postV1Err, ErrRateLimited) {
-		return postV1Err
-	}
-
-	// v1 PUT fallback
-	shares, listErr := c.listRawShares(ctx, ownerToken)
-	if listErr != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if errors.Is(listErr, ErrRateLimited) {
-			return listErr
-		}
-		return postV2Err
-	}
-	var v1ShareID int64
-	for _, s := range shares {
-		if userID > 0 {
-			if s.userID > 0 {
-				if s.userID == userID {
-					v1ShareID = s.id
-					break
-				}
-				continue
-			}
-			if IsEmailAddress(usernameOrEmail) && strings.EqualFold(s.email, usernameOrEmail) {
-				v1ShareID = s.id
-				break
-			}
-			continue
-		}
-		if usernameOrEmail != "" && (strings.EqualFold(s.username, usernameOrEmail) || strings.EqualFold(s.email, usernameOrEmail)) {
-			v1ShareID = s.id
-			break
-		}
-	}
-	if v1ShareID == 0 {
-		return postV2Err
-	}
-
-	_, putV1Err := c.do(ctx, request{
-		method:      http.MethodPut,
-		path:        "/api/servers/" + url.PathEscape(c.id.ClientIdentifier) + "/shared_servers/" + strconv.FormatInt(v1ShareID, 10),
-		token:       ownerToken,
-		body:        bodyV1,
-		contentType: "application/json",
-		accept:      "application/json, application/xml",
-	})
-	if putV1Err != nil {
-		return fmt.Errorf("plextv: update share %d: %w", v1ShareID, putV1Err)
-	}
-	return nil
+	// The legacy API only provides enough information to create a new share.
+	return postV1Err
 }
 
 // SharedUser is an entry of the owner's friends/home list (v2 server users).

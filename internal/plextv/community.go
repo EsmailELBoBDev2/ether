@@ -207,6 +207,8 @@ func (c *CommunityClient) query(ctx context.Context, token, query string, variab
 	if client == nil {
 		client = egress.Client(egress.CapPlexTV, 30*time.Second)
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	} else {
+		client = plexTokenRedirectClient(client)
 	}
 
 	maxRetries := c.maxRetries()

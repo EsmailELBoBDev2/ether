@@ -10,15 +10,20 @@ import (
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/store"
+	"strconv"
 )
 
 func init() {
 	store.Register("plexmeta", 1, `CREATE TABLE plexmeta_titles(rating_key INTEGER PRIMARY KEY,guid TEXT NOT NULL,payload TEXT NOT NULL,fetched_at INTEGER NOT NULL);`)
 	store.Register("plexmeta", 2, `ALTER TABLE plexmeta_titles ADD COLUMN rating_level INTEGER NOT NULL DEFAULT 0;`)
+	backfill := func(d store.Dialect) string {
+		return `UPDATE plexmeta_titles SET rating_level=` + strconv.Itoa(unknownOverlayRank) + ` WHERE rating_level=0 AND TRIM(` + store.JSONText(d, "payload", "contentRating") + `) <> '';`
+	}
+	store.Register("plexmeta", 3, backfill(store.SQLite))
+	store.RegisterDialect("plexmeta", 3, store.Postgres, backfill(store.Postgres))
 	store.RegisterAfter("plexmeta_retention", "plexmeta")
 	store.Register("plexmeta_retention", 1, `CREATE INDEX plexmeta_titles_fetched ON plexmeta_titles(fetched_at) WHERE fetched_at>0;`)
 }
@@ -278,7 +283,7 @@ func (s *Service) store(ctx context.Context, k core.RatingKey, guid string, o Ov
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO plexmeta_titles(rating_key,guid,payload,fetched_at,rating_level) VALUES(?,?,?,?,?) ON CONFLICT(rating_key) DO UPDATE SET guid=excluded.guid,payload=excluded.payload,fetched_at=excluded.fetched_at,rating_level=excluded.rating_level`, int64(k), guid, string(raw), now.Unix(), int(contentrating.EnforceLevelOf(o.ContentRating)))
+	_, err = s.db.ExecContext(ctx, `INSERT INTO plexmeta_titles(rating_key,guid,payload,fetched_at,rating_level) VALUES(?,?,?,?,?) ON CONFLICT(rating_key) DO UPDATE SET guid=excluded.guid,payload=excluded.payload,fetched_at=excluded.fetched_at,rating_level=excluded.rating_level`, int64(k), guid, string(raw), now.Unix(), overlayRatingRank(o.ContentRating))
 	return err
 }
 

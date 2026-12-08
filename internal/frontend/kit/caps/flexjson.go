@@ -3,6 +3,7 @@ package caps
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"strconv"
 	"strings"
 )
@@ -122,6 +123,12 @@ func (f *FlexBool) UnmarshalJSON(data []byte) error {
 			*f = FlexBool(n != 0)
 		}
 	}
+	return nil
+}
+
+func (f *FlexBool) UnmarshalXMLAttr(attr xml.Attr) error {
+	b, _ := strconv.ParseBool(strings.TrimSpace(attr.Value))
+	*f = FlexBool(b)
 	return nil
 }
 

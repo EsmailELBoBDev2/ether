@@ -762,7 +762,7 @@ func applyDeviceTargetLimits(rule devicePlaybackRule, target *deviceMediaRule, i
 				if old := p.caps.VideoLevels["h264"]; old == 0 || n < old {
 					p.caps.VideoLevels["h264"] = n
 				}
-				if h := h264LevelMaxHeight(n); h > 0 {
+				if h := clientcaps.DecoderLevelHeight("h264", n); h > 0 {
 					targetCodecs := splitList(target.video)
 					if l.codec == "*" || (len(targetCodecs) == 1 && targetCodecs[0] == "h264") {
 						height = h
@@ -837,16 +837,7 @@ func applyExtraTranscodeTargetLimits(extra, protocol string, target *deviceMedia
 			if v := info.Video(); v != nil && v.Width > 0 {
 				height = v.Height * n / v.Width
 			} else {
-				switch {
-				case n <= 1280:
-					height = 720
-				case n <= 1920:
-					height = 1080
-				case n <= 3840:
-					height = 2160
-				default:
-					height = n * 9 / 16
-				}
+				height = widthBoundHeight(n)
 			}
 		case "video.level":
 			if sn == "*" || profileContains(sn, "h264") {
@@ -856,7 +847,7 @@ func applyExtraTranscodeTargetLimits(extra, protocol string, target *deviceMedia
 				if old := p.caps.VideoLevels["h264"]; old == 0 || n < old {
 					p.caps.VideoLevels["h264"] = n
 				}
-				if h := h264LevelMaxHeight(n); h > 0 {
+				if h := clientcaps.DecoderLevelHeight("h264", n); h > 0 {
 					targetCodecs := splitList(targetVideo)
 					if sn == "*" || (len(targetCodecs) == 1 && targetCodecs[0] == "h264") {
 						height = h

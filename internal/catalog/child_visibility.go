@@ -50,8 +50,9 @@ func (c *Catalog) childVisibilityCondsOn(p *core.Filter, e childCols) ([]string,
 			conds = append(conds, rank+">0 AND "+rank+"<=?")
 			args = append(args, int(level))
 			if p.SaferPlexRating && c.saferRating != nil {
-				conds = append(conds, c.saferRating.HideExceeding(e.key))
-				args = append(args, int(level))
+				overlaySQL, overlayArgs := c.saferRating.HideExceeding(e.key, int(level))
+				conds = append(conds, overlaySQL)
+				args = append(args, overlayArgs...)
 			}
 		}
 	}

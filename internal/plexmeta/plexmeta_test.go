@@ -232,6 +232,13 @@ func TestApplyDisplayKeepsTMDBPeopleAndGenres(t *testing.T) {
 }
 
 func TestSaferRating(t *testing.T) {
+	for _, rating := range []string{"XXX", "unrecognized", "NC-17"} {
+		for _, got := range []string{SaferRating("PG", rating), SaferRating(rating, "PG")} {
+			if got != rating || !contentrating.EnforceExceeds(got, "PG") {
+				t.Fatalf("SaferRating downgraded %q to %q", rating, got)
+			}
+		}
+	}
 	if got := SaferRating("PG", "R"); got != "R" {
 		t.Fatal(got)
 	}

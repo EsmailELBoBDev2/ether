@@ -315,6 +315,7 @@ func (v PlexTVValidator) HasServer(ctx context.Context, token string) (bool, err
 
 // Options configures the Service.
 type Options struct {
+	Sealer config.FieldSealer
 	// Validator checks unknown tokens; nil means only server and synced
 	// tokens are accepted.
 	Validator Validator
@@ -1375,7 +1376,7 @@ func (s *Service) setOwnerTx(ctx context.Context, a plextv.Account, serverToken 
 		}
 	}
 	if holder != 0 {
-		if err := store.MergeViewer(ctx, tx, holder, localOwner); err != nil {
+		if err := store.MergeViewerWithSealer(ctx, tx, holder, localOwner, s.o.Sealer); err != nil {
 			return fmt.Errorf("auth: merge Plex viewer into owner: %w", err)
 		}
 		if err := store.PurgeViewer(ctx, tx, holder); err != nil {

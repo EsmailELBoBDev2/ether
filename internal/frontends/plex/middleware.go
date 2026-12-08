@@ -143,7 +143,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 			if status == 0 {
 				status = http.StatusOK
 			}
-			s.log.Info("hls request", "method", r.Method, "path", r.URL.Path, "query", redactTraceQuery(r.URL.Query()),
+			s.log.Info("hls request", "method", r.Method, "path", r.URL.Path, "query", frontend.SafeDiagnosticQuery(r.URL.Query()),
 				"range", r.Header.Get("Range"), "status", status, "bytes", sr.Bytes, "duration", time.Since(start))
 		}
 		s.log.Debug("request", "method", r.Method, "path", r.URL.Path, "status", sr.Status,
@@ -161,22 +161,6 @@ func traceTranscodePath(path string) bool {
 		strings.HasPrefix(path, "/music/:/transcode/") ||
 		strings.HasPrefix(path, "/audio/:/transcode/") ||
 		strings.Contains(path, "/:/transcode/universal/session/")
-}
-
-// redactTraceQuery keeps the request query except credential parameters.
-func redactTraceQuery(q url.Values) string {
-	if len(q) == 0 {
-		return ""
-	}
-	cloned := url.Values{}
-	for k, vs := range q {
-		if traceSecretQuery(k) {
-			cloned[k] = []string{"redacted"}
-			continue
-		}
-		cloned[k] = vs
-	}
-	return cloned.Encode()
 }
 
 func traceSecretQuery(k string) bool {

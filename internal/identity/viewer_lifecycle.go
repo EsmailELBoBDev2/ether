@@ -18,7 +18,13 @@ func init() {
 		return err
 	})
 	store.RegisterViewerMerge("identity", []string{"identity_grants"}, func(ctx context.Context, tx *sql.Tx, fromID, intoID int64) error {
-		_, err := tx.ExecContext(ctx, `UPDATE identity_grants SET viewer_id=? WHERE viewer_id=? AND surface<>'owner-api'`, intoID, fromID)
+		if err := store.MoveViewerSealedRows(ctx, tx,
+			`SELECT xtream_username,xtream_password FROM identity_grants WHERE viewer_id=? AND xtream_password<>'' AND surface<>'owner-api'`,
+			`UPDATE identity_grants SET viewer_id=?,xtream_password=? WHERE viewer_id=? AND xtream_username=? AND xtream_password=? AND surface<>'owner-api'`,
+			fromID, intoID, xtreamPasswordContext); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE identity_grants SET viewer_id=? WHERE viewer_id=? AND surface<>'owner-api' AND xtream_password=''`, intoID, fromID)
 		return err
 	})
 	store.RegisterViewerTable("identity", "identity_refresh_families", "viewer_id", store.ViewerMergeUnion)

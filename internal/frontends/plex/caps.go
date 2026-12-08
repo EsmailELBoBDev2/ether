@@ -878,24 +878,6 @@ func streamingMusicTarget(extra, protocol string) (containers, codecs []string) 
 	return containers, codecs
 }
 
-// h264LevelMaxHeight maps an H.264 level*10 upper bound (e.g. 40, 41, 42) to
-// the tallest standard frame height that level's macroblock ceiling supports.
-// Levels >= 5.0 support 4K and return 0 (unbounded).
-func h264LevelMaxHeight(level int) int {
-	switch {
-	case level <= 0:
-		return 0
-	case level <= 30:
-		return 480
-	case level <= 32:
-		return 720
-	case level <= 42:
-		return 1080
-	default:
-		return 0
-	}
-}
-
 func androidDecoderLevel(codec string, n int) int {
 	if normalizeCodec(codec) == "hevc" {
 		switch n {
@@ -930,7 +912,7 @@ func applyLimitation(c *frontend.ClientCaps, a map[string]string) string {
 				c.VideoLevels[sn] = n
 			}
 			if sn == "h264" {
-				if h := h264LevelMaxHeight(n); h > 0 {
+				if h := clientcaps.DecoderLevelHeight("h264", n); h > 0 {
 					if c.VideoMaxHeights == nil {
 						c.VideoMaxHeights = map[string]int{}
 					}

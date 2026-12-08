@@ -220,12 +220,8 @@ func (p *ViewerPush) Drain(ctx context.Context) error {
 		if !allowed {
 			continue
 		}
-		plain, _, err := config.OpenWith(p.Notifications.opts.Sealer, item.sealed, viewerPushContext(item.id, item.hash)...)
-		if err != nil {
-			return err
-		}
-		var subscription PushSubscription
-		if json.Unmarshal([]byte(plain), &subscription) != nil || validateViewerPush(&subscription) != nil || pushHash(subscription.Endpoint) != item.hash {
+		subscription, ok := p.openSubscription(item.id, item.hash, item.sealed)
+		if !ok {
 			continue
 		}
 		res, err := p.Preferences.DB.ExecContext(ctx, `INSERT INTO viewer_push_claims(viewer_id,episode_key,endpoint_hash,claimed_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, item.id, item.key, item.hash, now.Unix())
@@ -289,6 +285,19 @@ func (p *ViewerPush) Drain(ctx context.Context) error {
 	}
 	_, err = p.Preferences.DB.ExecContext(ctx, `DELETE FROM viewer_push_claims WHERE claimed_at<?`, cutoff)
 	return err
+}
+
+func (p *ViewerPush) openSubscription(viewerID int64, hash, sealed string) (PushSubscription, bool) {
+	plain, _, err := config.OpenWith(p.Notifications.opts.Sealer, sealed, viewerPushContext(viewerID, hash)...)
+	if err != nil {
+		p.Notifications.opts.Logger.Debug("Unreadable browser push subscription", "viewer_id", viewerID)
+		return PushSubscription{}, false
+	}
+	var subscription PushSubscription
+	if json.Unmarshal([]byte(plain), &subscription) != nil || validateViewerPush(&subscription) != nil || pushHash(subscription.Endpoint) != hash {
+		return PushSubscription{}, false
+	}
+	return subscription, true
 }
 
 func (p *ViewerPush) send(ctx context.Context, subscription PushSubscription, event Event) error {

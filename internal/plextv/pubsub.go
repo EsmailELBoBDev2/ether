@@ -234,7 +234,7 @@ func (p *Presence) stream(ctx context.Context, host string, owner int64, machine
 	defer watchdog.Stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.o.StreamURL(host, owner, machine, token), nil)
 	if err != nil {
-		return err
+		return redactToken(err, token)
 	}
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("User-Agent", "PlexMediaServer-EventSourceClient/"+p.o.Client.id.Version)
@@ -298,7 +298,7 @@ func redactToken(err error, token string) error {
 	if token == "" {
 		return err
 	}
-	return errors.New(strings.ReplaceAll(err.Error(), token, "REDACTED"))
+	return errors.New(strings.NewReplacer(url.QueryEscape(token), "REDACTED", token, "REDACTED").Replace(err.Error()))
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {

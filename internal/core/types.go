@@ -269,6 +269,16 @@ type ShowTrajectory struct {
 // WatchedThreshold is the fraction of a video or audio item that counts as finished.
 const WatchedThreshold = 0.90
 
+// ReachedWatchedThreshold reports whether a playhead completed the item.
+func ReachedWatchedThreshold(offset, duration time.Duration) bool {
+	return duration > 0 && float64(offset) >= WatchedThreshold*float64(duration)
+}
+
+// ContinueFinished also covers imported resume positions beyond the watched threshold.
+func (ws WatchStatus) ContinueFinished() bool {
+	return ws.ViewCount > 0 || ReachedWatchedThreshold(ws.ViewOffset, ws.Duration)
+}
+
 // EpisodeShowKey identifies the series of an episode, including episodes
 // with allocated keys whose ancestry is stored on the title.
 func (t Title) EpisodeShowKey() RatingKey {

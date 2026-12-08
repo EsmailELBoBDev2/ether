@@ -1,12 +1,11 @@
 package plex
 
 import (
-	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"encoding/xml"
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"io"
+	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/support"
 	"strconv"
 	"strings"
 )
@@ -36,16 +35,16 @@ type journalItem struct {
 	Title string `json:"title" xml:"title,attr"`
 }
 type journalHub struct {
-	Identifier string        `json:"hubIdentifier" xml:"hubIdentifier,attr"`
-	Title      string        `json:"title" xml:"title,attr"`
-	Style      string        `json:"style" xml:"style,attr"`
-	Type       string        `json:"type" xml:"type,attr"`
-	Size       int           `json:"size" xml:"size,attr"`
-	More       flexibleBool  `json:"more" xml:"more,attr"`
-	Metadata   []journalItem `json:"Metadata" xml:"Metadata"`
-	Directory  []journalItem `json:"Directory" xml:"Directory"`
-	Videos     []journalItem `json:"-" xml:"Video"`
-	Tracks     []journalItem `json:"-" xml:"Track"`
+	Identifier string              `json:"hubIdentifier" xml:"hubIdentifier,attr"`
+	Title      string              `json:"title" xml:"title,attr"`
+	Style      string              `json:"style" xml:"style,attr"`
+	Type       string              `json:"type" xml:"type,attr"`
+	Size       int                 `json:"size" xml:"size,attr"`
+	More       clientcaps.FlexBool `json:"more" xml:"more,attr"`
+	Metadata   []journalItem       `json:"Metadata" xml:"Metadata"`
+	Directory  []journalItem       `json:"Directory" xml:"Directory"`
+	Videos     []journalItem       `json:"-" xml:"Video"`
+	Tracks     []journalItem       `json:"-" xml:"Track"`
 }
 type journalContainer struct {
 	Size                int           `json:"size" xml:"size,attr"`
@@ -58,16 +57,7 @@ type journalContainer struct {
 	GeneralDecisionCode *int          `json:"generalDecisionCode" xml:"generalDecisionCode,attr"`
 	GeneralDecisionText string        `json:"generalDecisionText" xml:"generalDecisionText,attr"`
 }
-type flexibleBool bool
 
-func (b *flexibleBool) UnmarshalJSON(p []byte) error {
-	*b = string(p) == "true" || string(p) == "1"
-	return nil
-}
-func (b *flexibleBool) UnmarshalXMLAttr(a xml.Attr) error {
-	*b = a.Value == "1" || a.Value == "true"
-	return nil
-}
 func journalTitles(a, b []journalItem) []string {
 	out := make([]string, 0, len(a)+len(b))
 	for _, x := range append(a, b...) {
@@ -81,17 +71,9 @@ func summarizePlexResponse(raw []byte, truncated bool, encoding string) *fronten
 	if truncated {
 		return &frontend.DiagnosticResponseSummary{Truncated: true}
 	}
-	if strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
-		gz, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return &frontend.DiagnosticResponseSummary{Truncated: true}
-		}
-		defer gz.Close()
-		decoded, err := io.ReadAll(io.LimitReader(gz, (1<<20)+1))
-		if err != nil || len(decoded) > 1<<20 {
-			return &frontend.DiagnosticResponseSummary{Truncated: true}
-		}
-		raw = decoded
+	raw, ok := support.DecodeResponseBody(raw, encoding)
+	if !ok {
+		return &frontend.DiagnosticResponseSummary{Truncated: true}
 	}
 	if out := summarizeDASHResponse(raw); out != nil {
 		return out

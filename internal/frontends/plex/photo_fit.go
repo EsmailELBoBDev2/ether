@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 )
 
@@ -42,7 +43,7 @@ func (s *Server) transformPhoto(r *http.Request, data []byte, contentType string
 	}
 	format := androidPhotoOutputFormat(r)
 	cache, _ := s.svc().images.(kitimages.VariantCache)
-	if buckets, ok := cache.(interface{ Bucket(int) int }); ok && !cover && !upscale {
+	if buckets, ok := cache.(frontend.ArtworkSizeBuckets); ok && !cover && !upscale {
 		width, height = buckets.Bucket(width), buckets.Bucket(height)
 	}
 	out, ct, err := kitimages.RasterVariant(r.Context(), cache, data, contentType, kitimages.RasterTransform{

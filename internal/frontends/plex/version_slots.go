@@ -198,9 +198,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// The pinned menu keeps the same sources. A single-item request
 		// can still refresh Auto's facts from a probe for that source.
 		if v.Auto && v.Info.Estimated && pin.frozen && streams && !batchDetail && pr.versionItemKey == t.Key {
-			if cache, ok := s.playback().(interface {
-				WithCachedVariantInfo(context.Context, *frontend.User, *frontend.Title, []frontend.ReleaseVariant) []frontend.ReleaseVariant
-			}); ok {
+			if cache, ok := s.playback().(frontend.CachedVariantPlayback); ok {
 				cached := cache.WithCachedVariantInfo(ctx, pr.User, t, []frontend.ReleaseVariant{v})
 				if len(cached) == 1 && !cached[0].Info.Estimated && cached[0].Info.HasPlayableMedia() {
 					v.Info = cached[0].Info

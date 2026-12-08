@@ -95,6 +95,12 @@ type ExactVariantPlayback interface {
 	PrepareExactVariant(ctx context.Context, user *User, key RatingKey, caps ClientCaps, releaseID string) (*PlaySession, error)
 }
 
+// CachedVariantPlayback fills offered versions with facts from an earlier
+// probe of the same source, without probing.
+type CachedVariantPlayback interface {
+	WithCachedVariantInfo(ctx context.Context, user *User, title *Title, variants []ReleaseVariant) []ReleaseVariant
+}
+
 // DecisionTrace is the privacy-safe shape of the latest resolution for a
 // title: ceilings, who chose, and a bounded candidate list. It has no
 // username, address, or stream URL. Release names are the file names the

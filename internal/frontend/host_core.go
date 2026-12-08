@@ -13,6 +13,7 @@ import (
 // Host service ports.
 type Auth = core.Auth
 type ExactVariantPlayback = core.ExactVariantPlayback
+type CachedVariantPlayback = core.CachedVariantPlayback
 type Catalog = core.Catalog
 type Collections = core.Collections
 type OwnedCollectionLister = core.OwnedCollectionLister

@@ -47,6 +47,12 @@ type ArtworkImageCache interface {
 	IsNotFound(err error) bool
 }
 
+// ArtworkSizeBuckets rounds a requested image size to the sizes the image
+// store keeps, so nearby requests share one stored variant.
+type ArtworkSizeBuckets interface {
+	Bucket(int) int
+}
+
 // ArtworkImmutableURLCache recognizes immutable source URLs in the image store.
 type ArtworkImmutableURLCache interface {
 	IsImmutableURL(string) bool

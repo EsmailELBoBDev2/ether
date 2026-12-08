@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -105,22 +107,37 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 			Rules: []core.CollectionRule{{Field: "keyword", Op: "in", Value: json.RawMessage(`["anime"]`)}},
 		},
 	}
+	var arrID core.LibraryID
 	if membership {
-		const source = "arr:test-sonarr"
-		lib, err := a.libraries.Create(ctx, "Sonarr", core.TypeShow, nil, "show", core.Presentations{},
-			libraries.WithCatalogueSources([]string{source}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i, key := range []core.RatingKey{narutoKey, aotKey} {
-			if _, err := a.db.ExecContext(ctx, "INSERT INTO arr_titles(source_id,arr_id,key,arr_url,data) VALUES(?,?,?,?,?)",
-				source, i+1, key, "", `{"statistics":{"episodeFileCount":1}}`); err != nil {
+		sources := []string{"arr:test-sonarr", "arr:other-sonarr"}
+		var lib core.Library
+		for _, source := range sources {
+			created, err := a.libraries.Create(ctx, source, core.TypeShow, nil, "show", core.Presentations{
+				Plex:         &core.PlexPresentation{Base: "show"},
+				MediaBrowser: &core.MediaBrowserPresentation{CollectionType: "tvshows"},
+				Vela:         &core.VelaPresentation{Type: "shows"},
+				Silo:         &core.SiloPresentation{Type: "tvshows"},
+			}, libraries.WithCatalogueSources([]string{source}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lib.ID == 0 {
+				lib = created
+			}
+			for i, key := range []core.RatingKey{narutoKey, aotKey} {
+				if _, err := a.db.ExecContext(ctx, "INSERT INTO arr_titles(source_id,arr_id,key,arr_url,data) VALUES(?,?,?,?,?)",
+					source, i+1, key, "", `{"statistics":{"episodeFileCount":1}}`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := a.db.ExecContext(ctx, "INSERT INTO libraries_catalogue_members(source_id,key) VALUES(?,?)", source, key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := a.catalog.RefreshLibraryMembership(ctx, source); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := a.catalog.RefreshLibraryMembership(ctx, source); err != nil {
-			t.Fatal(err)
-		}
+		arrID = lib.ID
 		value, err := json.Marshal(lib.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -137,6 +154,65 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 			}
 		}
 		showRules[1].Rules[0] = core.CollectionRule{Field: core.RuleFieldLibrary, Op: "is", Value: value}
+		for _, scope := range []string{core.VisibilityEverywhere, "", core.VisibilityLibrary, core.VisibilityDiscovery} {
+			rule := showRules[1]
+			rule.Scope = scope
+			rules := []core.LibraryExclusion{rule}
+			arr := core.Filter{Type: core.TypeShow, CatalogueSources: sources[:1]}
+			otherArr := core.Filter{Type: core.TypeShow, CatalogueSources: sources[1:]}
+			homes := []string{"catalogue library", "canonical"}
+			if scope == core.VisibilityLibrary {
+				homes[1] = "built-in library"
+			}
+			for _, home := range homes {
+				t.Run(home+"/"+scope, func(t *testing.T) {
+					tv := core.Filter{Type: core.TypeShow}
+					canonical := home == "canonical"
+					if canonical {
+						if err := a.catalog.SetLibraryPolicies(catalog.LibraryPolicies{ShowRules: rules}); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						tv.ExtraRules = rules
+						if home == "built-in library" {
+							tv.ExtraRules = core.BuiltinLibraryExtraRules(rules)
+						}
+					}
+					for _, f := range []core.Filter{tv, arr, otherArr} {
+						for _, query := range []string{"", "Naruto"} {
+							f.Query = query
+							page, err := a.catalog.Browse(ctx, core.BrowseQuery{Filter: f, Limit: 10})
+							if err != nil || slices.ContainsFunc(page.Items, func(title core.Title) bool { return title.Key == narutoKey }) != (len(f.CatalogueSources) > 0) {
+								t.Errorf("browse sources %v query %q: %+v, %v", f.CatalogueSources, query, page, err)
+							}
+						}
+					}
+					preview, err := a.catalog.PreviewVisibilityScoped(ctx, rules, "show", &arr)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if p := preview.(catalog.VisibilityPreview); p.Hidden != 0 || p.Visible != 2 || p.Rules[0].Shows != 0 {
+						t.Errorf("Arr preview has hidden titles: %+v", p)
+					}
+
+					title, err := a.catalog.Get(ctx, narutoKey)
+					if err != nil || title == nil || !a.catalog.VisibleForViewer(owner, title) {
+						t.Errorf("direct lookup: %v, %v", title, err)
+					}
+					if title != nil && a.catalog.DiscoveryVisibleForViewer(owner, title) == canonical {
+						t.Error("unexpected Home visibility")
+					}
+					hits, err := a.catalog.Search(core.WithExplicitSearch(core.WithLocalResponse(ctx)), "Naruto", nil, 10)
+					searchable := !canonical || scope == core.VisibilityDiscovery
+					if err != nil || slices.ContainsFunc(hits, func(title core.Title) bool { return title.Key == narutoKey }) != searchable {
+						t.Errorf("global search: %+v, %v", hits, err)
+					}
+					if err := a.catalog.SetLibraryPolicies(catalog.LibraryPolicies{}); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+		}
 	}
 	if err := a.libraries.SetRules(ctx, core.LibraryShows, showRules, "show"); err != nil {
 		t.Fatal(err)
@@ -450,4 +526,54 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 	if !strings.Contains(body, `"Naruto"`) {
 		t.Fatalf("Silo Anime library missing Naruto: %s", body)
 	}
+	if !membership {
+		return
+	}
+	showRules[1].Scope = core.VisibilityEverywhere
+	if err := a.catalog.SetLibraryPolicies(catalog.LibraryPolicies{ShowRules: showRules}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exp.Item(ctx, frontend.ItemRequest{Viewer: owner, Key: narutoKey}); err != nil {
+		t.Errorf("direct Item(Naruto) failed with an everywhere rule: %v", err)
+	}
+	if page, err := exp.LibraryItems(ctx, owner, core.Device{}, strconv.Itoa(int(arrID)), frontend.ItemQuery{}); err != nil ||
+		!slices.ContainsFunc(page.Items, func(t core.Title) bool { return t.Key == narutoKey }) {
+		t.Errorf("unpaged Arr browse hid Naruto: %+v, %v", page, err)
+	}
+
+	arrGUID, _ := ids.GUID(ids.View, int64(arrID))
+	embyTok := tok("emby")
+	embyH := map[string]string{"X-Emby-Token": embyTok}
+	var siloArrID string
+	for _, lib := range siloLibs.Items {
+		if lib.Name == "arr:test-sonarr" {
+			siloArrID = lib.ID
+		}
+	}
+	if siloArrID == "" {
+		t.Fatal("Silo Arr library was not published")
+	}
+
+	for _, tc := range []struct {
+		method, path, body string
+		headers            map[string]string
+	}{
+		{"GET", fmt.Sprintf("/library/sections/%d/all", arrID), "", plexH},
+		{"GET", fmt.Sprintf("/library/sections/%d/recentlyAdded", arrID), "", plexH},
+		{"GET", fmt.Sprintf("/library/sections/%d/search?query=Naruto", arrID), "", plexH},
+		{"GET", fmt.Sprintf("/hubs/search?query=Naruto&sectionId=%d", arrID), "", plexH},
+		{"GET", "/jellyfin/Items?ParentId=" + arrGUID, "", jfH},
+		{"GET", "/jellyfin/Items?ParentId=" + arrGUID + "&SearchTerm=Naruto", "", jfH},
+		{"GET", "/emby/Items?ParentId=" + arrGUID, "", embyH},
+		{"GET", "/emby/Items?ParentId=" + arrGUID + "&SearchTerm=Naruto", "", embyH},
+		{"GET", fmt.Sprintf("/vela/v0/libraries/%d/items", arrID), "", velaH},
+		{"POST", "/vela/v0/search", fmt.Sprintf(`{"idempotencyKey":"idem-arr-naruto","query":"Naruto","mode":"fast","library":"%d","limit":10}`, arrID), velaH},
+		{"GET", "/silo/api/v2/catalog?library_id=" + siloArrID, "", siloH},
+		{"GET", "/silo/api/v2/catalog?library_id=" + siloArrID + "&q=Naruto", "", siloH},
+	} {
+		if body := do(tc.method, tc.path, tc.body, tc.headers); !strings.Contains(body, `"Naruto"`) {
+			t.Errorf("%s %s hid Naruto: %s", tc.method, tc.path, body)
+		}
+	}
+
 }

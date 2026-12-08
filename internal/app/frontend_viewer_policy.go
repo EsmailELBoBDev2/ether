@@ -36,6 +36,14 @@ func (s surfaceViewerPolicy) DiscoveryAllowed(u *core.User, t *core.Title) bool 
 	return s.app.safety.DiscoveryAllowed(u, t)
 }
 
+func (s surfaceViewerPolicy) DiscoveryAllowedInLibrary(f core.Filter, u *core.User, t *core.Title) bool {
+	if s.app == nil || s.app.safety == nil || s.app.catalog == nil ||
+		len(f.CatalogueSources) != 1 || !core.IsArrCatalogueSource(f.CatalogueSources[0]) {
+		return s.DiscoveryAllowed(u, t)
+	}
+	return s.app.catalog.DiscoveryVisibleForLibrary(f, u, t) && s.app.safety.PolicyAllowed(u, t)
+}
+
 func (s surfaceViewerPolicy) TitleFacts(u *core.User) core.TitleFacts {
 	if s.app == nil || s.app.safety == nil {
 		return 0

@@ -162,6 +162,11 @@ func NewHubContext(now time.Time, product, platform, device string) HubContext {
 // SectionView restricts a Home hub to one library section's media type.
 func SectionView(h Hub, t MediaType) (Hub, bool) { return core.SectionView(h, t) }
 
+// WithLibraryVisibilityScope carries a section filter through visibility checks.
+func WithLibraryVisibilityScope(ctx context.Context, f Filter) context.Context {
+	return core.WithLibraryVisibilityScope(ctx, f)
+}
+
 // WithBrowseScope identifies a tokenless client's browse scope.
 func WithBrowseScope(ctx context.Context, scope string) context.Context {
 	return core.WithBrowseScope(ctx, scope)

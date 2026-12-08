@@ -107,13 +107,29 @@ func (c *Catalog) arrStoredChildCondition(alias string, f core.Filter, kind core
 // Arr library, even when the caller only has a title key. Browse and search
 // still evaluate their own library scope before returning results.
 func (c *Catalog) ArrLibraryDownloaded(ctx context.Context, key core.RatingKey) bool {
+	return c.arrLibraryDownloaded(ctx, key, "", nil)
+}
+
+func (c *Catalog) arrLibraryDownloadedForViewer(ctx context.Context, key core.RatingKey, viewer *core.User) bool {
+	library := " AND l.hidden=0 AND (l.media_type='' OR l.media_type=CASE WHEN t.type IN ('season','episode') THEN 'show' ELSE t.type END)"
+	var args []any
+	if viewer != nil && !viewer.IsOwner && len(viewer.AllowedLibraries) > 0 {
+		library += " AND l.id IN (" + placeholders(len(viewer.AllowedLibraries)) + ")"
+		for _, id := range viewer.AllowedLibraries {
+			args = append(args, id)
+		}
+	}
+	return c.arrLibraryDownloaded(ctx, key, library, args)
+}
+
+func (c *Catalog) arrLibraryDownloaded(ctx context.Context, key core.RatingKey, libraryScope string, args []any) bool {
 	source, library := c.arrLibrarySQL()
 	downloaded := "(EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=" + source +
 		" AND d.key=t.key AND d.kind=t.type) OR (t.type='season' AND " + arrChildDownloaded("t", source, core.TypeSeason) +
 		") OR (t.type='episode' AND " + arrChildDownloaded("t", source, core.TypeEpisode) + "))"
 	var one int
 	return c.db.QueryRowContext(ctx, "SELECT 1 FROM catalog_titles t WHERE t.key=? AND t.adult=0 AND EXISTS "+
-		"(SELECT 1 FROM libraries l WHERE "+library+" AND "+downloaded+")", key).Scan(&one) == nil
+		"(SELECT 1 FROM libraries l WHERE "+library+libraryScope+" AND "+downloaded+")", append([]any{key}, args...)...).Scan(&one) == nil
 }
 
 // ArrChildren lists the mirrored children reported downloaded by the supplied

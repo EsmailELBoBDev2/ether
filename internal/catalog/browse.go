@@ -855,7 +855,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 	}
 	if f.RuleVisibility != "" {
 		if f.ApplyCanonicalInPreview {
-			if policy := c.viewerFilter(f.CatalogViewerID, false); policy != nil {
+			if policy := libraryBrowsePolicy(f, c.viewerFilter(f.CatalogViewerID, false)); policy != nil {
 				clause, a := c.policySQLShown(f, policy)
 				conds = append(conds, clause)
 				args = append(args, a...)
@@ -866,7 +866,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			if err != nil {
 				return "", nil, err
 			}
-			clause, values := policy.SQLHidden()
+			clause, values := libraryBrowsePolicy(f, policy).SQLHidden()
 			if f.RuleVisibility == "shown" {
 				clause = "NOT (" + clause + ")"
 			}
@@ -883,6 +883,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		if err != nil {
 			return "", nil, err
 		}
+		extra = libraryBrowsePolicy(f, extra)
 		if !extra.Passive() {
 			clause, values := extra.SQLShown()
 			conds = append(conds, "("+clause+")")
@@ -894,6 +895,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		if err != nil {
 			return "", nil, err
 		}
+		tabPolicy = libraryBrowsePolicy(f, tabPolicy)
 		if !tabPolicy.Passive() {
 			clause, values := tabPolicy.SQLShown()
 			conds = append(conds, "("+clause+")")
@@ -1394,7 +1396,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 }
 
 func (c *Catalog) browseViewerRules(f core.Filter) ([]string, []any) {
-	policy := c.viewerFilter(f.CatalogViewerID, false)
+	policy := libraryBrowsePolicy(f, c.viewerFilter(f.CatalogViewerID, false))
 	if policy == nil {
 		return nil, nil
 	}

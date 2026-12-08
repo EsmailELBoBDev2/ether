@@ -369,7 +369,8 @@ func (s *Service) visible(ctx context.Context, v *core.User, title *core.Title) 
 	if title == nil || s.d.Visibility.SectionFor == nil {
 		return false
 	}
-	if memo := frontend.RequestMemoFrom(ctx); memo != nil {
+	_, scoped := core.LibraryVisibilityScope(ctx)
+	if memo := frontend.RequestMemoFrom(ctx); memo != nil && !scoped {
 		memo.Mu.Lock()
 		if seen, ok := memo.Visible[title.Key]; ok {
 			memo.Mu.Unlock()
@@ -378,7 +379,7 @@ func (s *Service) visible(ctx context.Context, v *core.User, title *core.Title) 
 		memo.Mu.Unlock()
 	}
 	seen := s.sectionOrFilterAllowed(ctx, v, title, s.d.Visibility.SectionFor) && withoutSectionCheck(s.d.Visibility).Visible(ctx, v, title)
-	if memo := frontend.RequestMemoFrom(ctx); memo != nil {
+	if memo := frontend.RequestMemoFrom(ctx); memo != nil && !scoped {
 		memo.Mu.Lock()
 		if memo.Visible == nil {
 			memo.Visible = map[core.RatingKey]bool{}
@@ -840,6 +841,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		// in-process walk; an indexed page already returned above.
 		return s.collectionLibraryScan(ctx, v, library, q, stored.CollectionID)
 	}
+	if stored != nil && stored.ArrBacked() {
+		ctx = core.WithLibraryVisibilityScope(ctx, q.Filter)
+	}
 	if expand && wantShowEpisodes && s.d.Grandchildren == nil {
 		return core.Page{}, errors.New("experience: recursive library unavailable")
 	}
@@ -1288,6 +1292,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		copy.ItemIDs = nil
 		return frontend.ItemDetail{Playlist: &copy}, nil
 	}
+	ctx = core.WithDirectLookup(ctx)
 	title, err := s.item(ctx, v, req.Key)
 	if err != nil {
 		if ep := s.scheduledTitle(ctx, v, req.Key); ep != nil {

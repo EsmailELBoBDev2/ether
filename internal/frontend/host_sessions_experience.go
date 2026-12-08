@@ -175,18 +175,32 @@ func (v Visibility) RowTitle(ctx context.Context, viewer *core.User, title *core
 // Available filters discovery evidence, retaining a viewer's open sources.
 // Callers must separately enforce title policy.
 func (v Visibility) Available(ctx context.Context, viewer *core.User, titles []core.Title) []core.Title {
-	if policy, ok := v.Policy.(interface {
-		DiscoveryAllowed(*core.User, *core.Title) bool
-	}); ok && !core.DiscoveryRulesWaived(ctx) {
-		out := make([]core.Title, 0, len(titles))
-		for _, title := range titles {
-			if policy.DiscoveryAllowed(viewer, &title) {
-				out = append(out, title)
+	if !core.DiscoveryRulesWaived(ctx) {
+		var allowed func(*core.User, *core.Title) bool
+		if policy, ok := v.Policy.(interface {
+			DiscoveryAllowed(*core.User, *core.Title) bool
+		}); ok {
+			allowed = policy.DiscoveryAllowed
+		}
+		if scope, scoped := core.LibraryVisibilityScope(ctx); scoped {
+			if policy, ok := v.Policy.(interface {
+				DiscoveryAllowedInLibrary(core.Filter, *core.User, *core.Title) bool
+			}); ok {
+				allowed = func(viewer *core.User, title *core.Title) bool {
+					return policy.DiscoveryAllowedInLibrary(scope, viewer, title)
+				}
 			}
 		}
-		titles = out
+		if allowed != nil {
+			out := make([]core.Title, 0, len(titles))
+			for _, title := range titles {
+				if allowed(viewer, &title) {
+					out = append(out, title)
+				}
+			}
+			titles = out
+		}
 	}
-
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if v.FilterAvailable == nil {
 		return titles

@@ -1429,7 +1429,11 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 		s.sectionSearch(w, r, sec, t, query, mc)
 		return
 	}
-	br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
+	var scoped bool
+	br.q.Filter, scoped = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
+	if scoped {
+		ctx = frontend.WithLibraryVisibilityScope(ctx, br.q.Filter)
+	}
 	items, total, offset, err := s.browse(ctx, pr, br)
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -1577,8 +1581,9 @@ func (s *Server) sectionSearch(w http.ResponseWriter, r *http.Request, sec Secti
 			limit = min(n, 200)
 		}
 		fetch := limit
-		scoped := s.sectionHasLibraryScope(ctx, sec, pr.User)
+		scope, scoped := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: t})
 		if scoped {
+			ctx = frontend.WithLibraryVisibilityScope(ctx, scope)
 			fetch = min(max(limit*4, 50), 200)
 		}
 		search := s.searchExperience()

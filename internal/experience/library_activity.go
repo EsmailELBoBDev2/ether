@@ -352,6 +352,7 @@ func (s *Service) latestItemsWithAdded(ctx context.Context, items []core.Title) 
 func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter core.Filter, limit int, skipSectionCheck, useAiredEpisodes bool) ([]frontend.LatestItem, error) {
 	vis := s.d.Visibility
 	if skipSectionCheck {
+		ctx = core.WithLibraryVisibilityScope(ctx, filter)
 		vis = withoutSectionCheck(vis)
 	}
 	playedOnly, filterPlayed := frontend.LatestPlayedFilter(ctx)

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/store"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -548,6 +549,34 @@ func (f *Filter) ForSearch() *Filter {
 		}
 	}
 	return out
+}
+
+// ForArrLibrary omits hide rules that compare library membership. The
+// caller has already limited the rows to the Arr library's own downloads.
+// If any rules were removed, indices maps the retained rules to their
+// original positions for per-rule preview counts.
+func (f *Filter) ForArrLibrary() (policy *Filter, indices []int) {
+	if f == nil || !slices.ContainsFunc(f.rules, libraryMembershipHide) {
+		return f, nil
+	}
+	out := *f
+	out.rules = make([]rule, 0, len(f.rules))
+	indices = make([]int, 0, len(f.rules))
+	for i, r := range f.rules {
+		if !libraryMembershipHide(r) {
+			out.rules = append(out.rules, r)
+			indices = append(indices, i)
+		}
+	}
+	return &out, indices
+}
+
+func libraryMembershipHide(r rule) bool {
+	return r.action == "hide" && slices.ContainsFunc(r.rules, usesLibraryMembership)
+}
+
+func usesLibraryMembership(c condition) bool {
+	return c.libraryID != 0 || slices.ContainsFunc(c.children, usesLibraryMembership)
 }
 
 // Facts reports the facts outside a title's row that the rules read

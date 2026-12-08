@@ -299,6 +299,9 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	if !isVideoSection(sec) {
 		return homeBuild{mc: mc, section: sec.ID}
 	}
+	if scope, ok := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: sec.Type}); ok {
+		ctx = frontend.WithLibraryVisibilityScope(ctx, scope)
+	}
 	secCopy := sec
 	hc := hubCtx{section: sec.ID, visible: visibleCount, renderSec: &secCopy}
 	pc := s.hubContext(pr, sec.ID)

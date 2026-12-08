@@ -1992,7 +1992,14 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	// An explicit search: rules the owner limited to browsing do not apply to
 	// reasoned title hits. Section directory pills link to /library/sections/{id}/all
 	// (Browse), so they only count titles Browse itself will return (#653).
-	catVis, _ := s.catalog().(frontend.SearchVisibilityCatalog)
+	searchVisible := func(*frontend.Title) bool { return true }
+	if catVis, ok := s.catalog().(interface {
+		SearchVisibleInScope(context.Context, *frontend.Title) bool
+	}); ok {
+		searchVisible = func(t *frontend.Title) bool { return catVis.SearchVisibleInScope(ctx, t) }
+	} else if catVis, ok := s.catalog().(frontend.SearchVisibilityCatalog); ok {
+		searchVisible = catVis.SearchVisible
+	}
 	browseVis, _ := s.catalog().(discoveryVisibilityCatalog)
 	// The batched path judges rows; it resolves their shows from rows too.
 	vis := s.visibility()
@@ -2140,7 +2147,7 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 			if t.Key.IsPluginKey() || !allowedSet[t.Type] {
 				continue
 			}
-			if catVis != nil && !catVis.SearchVisible(&t) {
+			if !searchVisible(&t) {
 				continue
 			}
 			if t.Adult || !t.IsReleased(now) {
@@ -2466,9 +2473,12 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 	scoped := false
 	fetch := s.saferFetchCount(pr.User, limit)
 	if sectionID > 0 {
-		if sec, ok := s.sectionByID(sectionID); ok && s.sectionHasLibraryScope(ctx, sec, pr.User) {
-			scopedSec, scoped = sec, true
-			fetch = min(max(fetch*4, 50), 200)
+		if sec, ok := s.sectionByID(sectionID); ok {
+			if scope, ok := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: sec.Type}); ok {
+				ctx = frontend.WithLibraryVisibilityScope(ctx, scope)
+				scopedSec, scoped = sec, true
+				fetch = min(max(fetch*4, 50), 200)
+			}
 		}
 	}
 	result, err := s.searchExperience().Resolve(ctx, pr.User, query, s.searchTypes(pr.User, sectionID), fetch, false)
@@ -2593,9 +2603,12 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	scopedSection := false
 	fetch := max(limit*2, s.saferFetchCount(pr.User, limit))
 	if sectionID > 0 {
-		if sec, ok := s.sectionByID(sectionID); ok && s.sectionHasLibraryScope(ctx, sec, pr.User) {
-			scopedSec, scopedSection = sec, true
-			fetch = min(max(fetch*2, 50), 200)
+		if sec, ok := s.sectionByID(sectionID); ok {
+			if scope, ok := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: sec.Type}); ok {
+				ctx = frontend.WithLibraryVisibilityScope(ctx, scope)
+				scopedSec, scopedSection = sec, true
+				fetch = min(max(fetch*2, 50), 200)
+			}
 		}
 	}
 	ctx = frontend.WithSearchPeopleLimit(ctx, max(64, limit*4))

@@ -691,13 +691,17 @@ func (i *instance) issueVersionHandles(ctx context.Context, scope frontend.Versi
 }
 
 func versionPreparing(w http.ResponseWriter, err error, locale string) {
-	_, msg, secs := frontend.PlaybackPending(err, locale)
+	code, msg, secs := frontend.PlaybackPending(err, locale)
+	attempts := 3
+	if code == "preparation_pending" {
+		attempts = preparationRetryAttempts
+	}
 	frontend.SetPlaybackRetry(w, "version_preparing", secs)
 	send(w, 503, object{"error": object{
 		"class":   "source",
 		"code":    "version_preparing",
 		"message": msg,
-		"retry":   object{"allowed": true, "afterSeconds": secs, "maxAttempts": 3},
+		"retry":   object{"allowed": true, "afterSeconds": secs, "maxAttempts": attempts},
 	}})
 }
 

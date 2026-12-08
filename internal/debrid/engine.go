@@ -1387,7 +1387,11 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 	if idx < 0 || idx >= f.nblocks {
 		return nil, io.EOF
 	}
-	for attempt := 0; attempt < 3; attempt++ {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(readAtDefaultBudget)
+	}
+	for attempt := 0; attempt < 3; {
 		f.bmu.Lock()
 		if d := f.memGetLocked(idx); d != nil {
 			f.bmu.Unlock()
@@ -1458,8 +1462,24 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			return fl.data, nil
 		}
 		if !errors.Is(fl.err, errRunCancelled) {
-			return nil, fl.err
+			var pause *mediaPauseError
+			if mode != fetchUrgent || !callerUrgent(ctx) || !errors.As(fl.err, &pause) {
+				return nil, fl.err
+			}
+			// A demand reader can join a speculative flight that fails on a
+			// pause. Wait after the flight retires so it releases its slots
+			// and each reader can use its own deadline. Longer pauses still
+			// reach source failover promptly.
+			wait := max(0, pause.until.Sub(f.e.now()))
+			if wait > maxDemandMediaPause || wait >= time.Until(deadline) {
+				return nil, fl.err
+			}
+			if err := sleep(ctx, wait); err != nil {
+				return nil, err
+			}
+			continue
 		}
+		attempt++
 		if runCtx != nil && runCtx.Err() != nil {
 			return nil, runCtx.Err()
 		}
@@ -2283,7 +2303,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 							f.e.svc.analysisTotals.errors.Add(1)
 						}
 					}
-					if attempt == 0 && urgent && ra > 0 && ra <= 3*time.Second {
+					if attempt == 0 && urgent && ra > 0 && ra <= maxDemandMediaPause {
 						f.pauseMedia(payload.Provider, u, resp.StatusCode, ra)
 						jitter := time.Duration(uint64(start)%250) * time.Millisecond
 						if err := sleep(ctx, ra+jitter); err != nil {

@@ -148,8 +148,8 @@ func TestWebDAVReadAnswersPreparingWhileFlightRuns(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status=%d body=%q, want 503", w.Code, w.Body.String())
 	}
-	if got := w.Header().Get("Retry-After"); got != "2" {
-		t.Fatalf("Retry-After=%q, want 2", got)
+	if got := w.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("Retry-After=%q, want 1", got)
 	}
 	if got := w.Header().Get("X-Ether-Media-Error"); got != "preparation_pending" {
 		t.Fatalf("X-Ether-Media-Error=%q, want preparation_pending", got)

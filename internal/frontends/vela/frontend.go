@@ -423,6 +423,9 @@ func (i *instance) failFor(w http.ResponseWriter, v *frontend.Viewer, err error,
 	failWithPolicy(w, policy, v, err, requests...)
 }
 
+// Keep the same retry window with the shorter preparation retry hint.
+const preparationRetryAttempts = 6
+
 func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, err error, requests ...*http.Request) {
 	if len(requests) > 0 && requests[0] != nil && frontend.SearchWasSuperseded(requests[0].Context()) {
 		// The device's next keystroke replaced this search: an empty,
@@ -461,7 +464,7 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 	if code, msg, seconds := frontend.PlaybackPending(pending, acceptLanguage); seconds > 0 {
 		class, attempts := "source", 3
 		if code == "preparation_pending" {
-			class = "capacity"
+			class, attempts = "capacity", preparationRetryAttempts
 		} else {
 			// A source search or a download service's queue is a wait, not
 			// a failure: poll at most every 30 s for up to about 20 minutes.

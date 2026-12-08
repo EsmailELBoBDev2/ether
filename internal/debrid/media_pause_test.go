@@ -1,6 +1,7 @@
 package debrid
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -12,6 +13,36 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
+
+func TestDemandReadSurvivesAllDebridReadAheadPause(t *testing.T) {
+	r := newEngineRigWithProvider(t, testBlock, -1, "alldebrid")
+	src, err := r.eng.Open(t.Context(), r.rel.ID, r.pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+
+	f := src.(*httpSource).f
+	p, _ := f.payload()
+	token := strings.SplitN(strings.TrimPrefix(p.URL, r.media.URL+"/m/"), "?", 2)[0]
+	r.media.mu.Lock()
+	r.media.status[token] = http.StatusNoContent
+	r.media.mu.Unlock()
+	flight, _ := f.startRun(t.Context(), 0, 1, fetchReadAhead, false)
+	<-flight.done
+	if !errors.Is(flight.err, ErrRateLimited) {
+		t.Fatalf("read-ahead error = %v, want rate limit", flight.err)
+	}
+	r.media.mu.Lock()
+	delete(r.media.status, token)
+	r.media.mu.Unlock()
+
+	got := make([]byte, 256)
+	n, err := src.ReadAt(got, 0)
+	if err != nil || n != len(got) || !bytes.Equal(got, r.media.data[:len(got)]) {
+		t.Fatalf("demand read after read-ahead pause: n=%d err=%v", n, err)
+	}
+}
 
 func TestCDNRateLimitFailsFastAndSharesRetryAfterAcrossFiles(t *testing.T) {
 	r := newEngineRig(t, 1<<20, -1)

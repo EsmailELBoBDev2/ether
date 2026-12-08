@@ -11,38 +11,40 @@ import (
 	"golang.org/x/text/language"
 )
 
-var playbackPendingText = [...]struct{ finding, queued string }{
-	{"Finding a source…", "Waiting for the download service…"},
-	{"Quelle wird gesucht…", "Warten auf den Download-Dienst…"},
-	{"Buscando una fuente…", "Esperando al servicio de descargas…"},
-	{"Recherche d’une source…", "En attente du service de téléchargement…"},
-	{"Ricerca di una fonte…", "In attesa del servizio di download…"},
-	{"ソースを検索中…", "ダウンロードサービスの応答を待っています…"},
-	{"소스를 찾는 중…", "다운로드 서비스를 기다리는 중…"},
-	{"Een bron zoeken…", "Wachten op de downloadservice…"},
-	{"Leter etter en kilde…", "Venter på nedlastingstjenesten…"},
-	{"Wyszukiwanie źródła…", "Oczekiwanie na usługę pobierania…"},
-	{"Buscando uma fonte…", "Aguardando o serviço de download…"},
-	{"Поиск источника…", "Ожидание службы загрузки…"},
-	{"Letar efter en källa…", "Väntar på nedladdningstjänsten…"},
-	{"Kaynak aranıyor…", "İndirme hizmeti bekleniyor…"},
-	{"Пошук джерела…", "Очікування служби завантаження…"},
-	{"正在查找来源…", "正在等待下载服务…"},
-	{"正在尋找來源…", "正在等待下載服務…"},
-	{"Søger efter en kilde…", "Venter på downloadtjenesten…"},
-	{"Etsitään lähdettä…", "Odotetaan latauspalvelua…"},
-	{"Hledá se zdroj…", "Čeká se na službu stahování…"},
+var playbackPendingText = [...]struct{ finding, queued, gettingReady string }{
+	{"Finding a source…", "Waiting for the download service…", "Getting playback ready…"},
+	{"Quelle wird gesucht…", "Warten auf den Download-Dienst…", "Wiedergabe wird vorbereitet…"},
+	{"Buscando una fuente…", "Esperando al servicio de descargas…", "Preparando la reproducción…"},
+	{"Recherche d’une source…", "En attente du service de téléchargement…", "Préparation de la lecture…"},
+	{"Ricerca di una fonte…", "In attesa del servizio di download…", "Preparazione della riproduzione…"},
+	{"ソースを検索中…", "ダウンロードサービスの応答を待っています…", "再生を準備中…"},
+	{"소스를 찾는 중…", "다운로드 서비스를 기다리는 중…", "재생을 준비하는 중…"},
+	{"Een bron zoeken…", "Wachten op de downloadservice…", "Afspelen wordt voorbereid…"},
+	{"Leter etter en kilde…", "Venter på nedlastingstjenesten…", "Gjør klart for avspilling…"},
+	{"Wyszukiwanie źródła…", "Oczekiwanie na usługę pobierania…", "Przygotowywanie odtwarzania…"},
+	{"Buscando uma fonte…", "Aguardando o serviço de download…", "Preparando a reprodução…"},
+	{"Поиск источника…", "Ожидание службы загрузки…", "Подготовка к воспроизведению…"},
+	{"Letar efter en källa…", "Väntar på nedladdningstjänsten…", "Förbereder uppspelning…"},
+	{"Kaynak aranıyor…", "İndirme hizmeti bekleniyor…", "Oynatma hazırlanıyor…"},
+	{"Пошук джерела…", "Очікування служби завантаження…", "Підготовка до відтворення…"},
+	{"正在查找来源…", "正在等待下载服务…", "正在准备播放…"},
+	{"正在尋找來源…", "正在等待下載服務…", "正在準備播放…"},
+	{"Søger efter en kilde…", "Venter på downloadtjenesten…", "Gør klar til afspilning…"},
+	{"Etsitään lähdettä…", "Odotetaan latauspalvelua…", "Valmistellaan toistoa…"},
+	{"Hledá se zdroj…", "Čeká se na službu stahování…", "Připravuje se přehrávání…"},
 }
 
 // PlaybackPending describes a retryable media open while a source is being
-// found or a provider is downloading it. An unavailable source has no retry hint here.
+// found, downloaded or prepared for playback.
 func PlaybackPending(err error, languages ...string) (code, message string, seconds int) {
 	queued := errors.Is(err, core.ErrDownloadQueued)
+	gettingReady := errors.Is(err, core.ErrPrepareSlow)
 	switch {
 	case queued, errors.Is(err, core.ErrPreparing):
 		code, seconds = "preparing", core.PreparingRetrySeconds(err, 5)
-	case errors.Is(err, core.ErrPrepareSlow):
-		code, seconds = "preparation_pending", 2
+	case gettingReady:
+		// HTTP Retry-After carries whole seconds.
+		code, seconds = "preparation_pending", 1
 	case errors.Is(err, core.ErrEncoderPending):
 		return "encoder_pending", "Waiting for the previous stream to stop…", 1
 	default:
@@ -61,6 +63,9 @@ func PlaybackPending(err error, languages ...string) (code, message string, seco
 			return code, strings.TrimSuffix(msg.queued, "…") + " (" + detail + ")…", seconds
 		}
 		return code, msg.queued, seconds
+	}
+	if gettingReady {
+		return code, msg.gettingReady, seconds
 	}
 	return code, msg.finding, seconds
 }

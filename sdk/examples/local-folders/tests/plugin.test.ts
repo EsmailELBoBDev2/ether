@@ -170,3 +170,47 @@ test("matches page bounds long lists and can reach the last folder", async () =>
   assert.equal(Object.keys(longPaths.data).length, 1);
   assert.ok(Buffer.byteLength(JSON.stringify(longPaths)) < 512 * 1024);
 });
+
+test("manual matching completes partial NFO coverage for the same title before another scan", async () => {
+  const root = "/media";
+  const folder = "Unmatched";
+  const first = "Unmatched/unknown.mp4";
+  const second = "Unmatched/other.mp4";
+  const host = createMockHostClient({
+    folderRoots: [root],
+    folders: new Map(Object.entries({
+      ...folders,
+      "/media/Unmatched": [
+        ...folders["/media/Unmatched"],
+        { name: "other.mp4", path: second, dir: false },
+        { name: "unknown.nfo", path: "Unmatched/unknown.nfo", dir: false },
+      ],
+    })),
+  });
+  host.folders.matchNFO = () => ({ tmdbId: 30, type: "movie" });
+  const p = createPlugin(host);
+  const coverage = async () => (await p.dispatch({
+    method: "POST",
+    path: "/ether/source/file-coverage",
+    body: { root, paths: [first, second] },
+  })).body;
+  const streamFiles = async () => {
+    const { body } = await p.dispatch({ path: "/stream/movie/tmdb%3A30.json" });
+    return (body as any).streams.map((stream: any) => stream.ether.file).sort();
+  };
+
+  assert.equal((await p.dispatch({ method: "POST", path: "/ether/job/scan" })).status, 200);
+  assert.deepEqual(await coverage(), { covered: [first] });
+  assert.deepEqual(await streamFiles(), [root + "/" + first]);
+  assert.equal((await p.dispatch({
+    method: "POST",
+    path: "/ether/action/match",
+    body: { root, folder, tmdbId: 30, mediaType: "movie" },
+  })).status, 200);
+
+  host.folders.roots = host.folders.list = () => {
+    throw new Error("Folder enumeration is restricted to non-client routes");
+  };
+  assert.deepEqual(await coverage(), { covered: [first, second] });
+  assert.deepEqual(await streamFiles(), [root + "/" + second, root + "/" + first]);
+});

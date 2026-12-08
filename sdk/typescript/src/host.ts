@@ -466,6 +466,12 @@ export interface FolderHash {
 export interface FolderHashOptions {
   algorithms?: ("crc32" | "md5" | "sha1" | "oshash" | "phash")[];
 }
+export interface LocalNFOMatch {
+  tmdbId: number;
+  type: "movie" | "show";
+  season?: number;
+  episode?: number;
+}
 export interface FolderListOptions { cursor?: string; limit?: number }
 export interface FolderPage { entries: FolderEntry[]; nextCursor: string; truncated: boolean }
 export interface FolderFrameOptions { atSec: number; width: number; libraryKey?: string }
@@ -579,6 +585,8 @@ export interface EtherHost {
     /** Absolute owner-picked roots on a hosted non-client route. Empty without a live grant. */
     roots(): MaybePromise<string[]>;
     list(root: string, path?: string, options?: FolderListOptions): MaybePromise<FolderPage>;
+    /** Resolve a sidecar in a granted folder during a background scan. */
+    matchNFO?(root: string, path: string, kind: "movie" | "show" | "episode" | "file", showId?: number): MaybePromise<LocalNFOMatch | null>;
     frame(root: string, path: string, options: FolderFrameOptions): MaybePromise<FolderFrame>;
     stat(root: string, path: string): MaybePromise<FolderEntry>;
     hash(root: string, path: string, options?: FolderHashOptions): MaybePromise<FolderHash>;
@@ -715,6 +723,7 @@ interface GlobalEtherBindings {
     folders: {
       roots: () => string[];
       list: (root: string, path?: string, options?: FolderListOptions) => FolderPage;
+      matchNFO?: (root: string, path: string, kind: "movie" | "show" | "episode" | "file", showId?: number) => LocalNFOMatch | null;
       frame: (root: string, path: string, options: FolderFrameOptions) => FolderFrame;
       stat: (root: string, path: string) => FolderEntry;
       hash: (root: string, path: string, options?: FolderHashOptions) => FolderHash;
@@ -1001,6 +1010,10 @@ export function createHostedClient(): EtherHost {
       list(root: string, path = "", options: FolderListOptions = {}): FolderPage {
         if (g.ether?.folders) return g.ether.folders.list(root, path, options);
         return callHost<FolderPage>("folders.list", [root, path, options]);
+      },
+      matchNFO(root: string, path: string, kind: "movie" | "show" | "episode" | "file", showId?: number): LocalNFOMatch | null {
+        if (g.ether?.folders) return g.ether.folders.matchNFO?.(root, path, kind, showId) ?? null;
+        return callHost<LocalNFOMatch | null>("folders.matchNFO", [root, path, kind, showId ?? 0]);
       },
       frame(root: string, path: string, options: FolderFrameOptions): FolderFrame {
         if (g.ether?.folders) return g.ether.folders.frame(root, path, options);

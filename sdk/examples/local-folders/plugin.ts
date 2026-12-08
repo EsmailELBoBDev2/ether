@@ -6,14 +6,16 @@ import {
   type FolderPage,
   type CatalogTitleSummary,
   type EtherHost,
+  type LocalNFOMatch,
 } from "../../typescript/src/index.ts";
 import manifest from "./manifest.json" with { type: "json" };
 import en from "./i18n/en.json" with { type: "json" };
 import fr from "./i18n/fr.json" with { type: "json" };
 
 type Match = { tmdbId: number; type: string };
-type Item = { root: string; path: string; season?: number; episode?: number };
+type Item = { root: string; path: string; season?: number; episode?: number; manual?: boolean };
 type Unmatched = { root: string; name: string };
+type SidecarCoverage = { nfo: [string, LocalNFOMatch][]; partial?: boolean };
 const manualPrefix = (type: string, id: number | string) => `manual:${type}:${id}:`;
 const headOf = (path: string) => path.split("/", 1)[0];
 const matchKey = (root: string, name: string) =>
@@ -83,7 +85,73 @@ function byTag(
   }
   return undefined;
 }
-function folderVideos(ctx: PluginContext, root: string, path = "", top = "") {
+const folderOf = (path: string) =>
+  path.slice(0, Math.max(0, path.lastIndexOf("/")));
+const sidecarPath = (dir: string, name: string) =>
+  dir ? dir + "/" + name : name;
+const sidecarName = (name: string) =>
+  /^(movie|tvshow)\.nfo$/i.test(name)
+    ? name.toLowerCase()
+    : name.replace(/\.nfo$/i, ".nfo");
+
+function sidecarMatcher(
+  ctx: PluginContext,
+  root: string,
+  sidecars: Map<string, string>,
+) {
+  const resolved = new Map<string, LocalNFOMatch | null>();
+  const find = (
+    path: string,
+    kind: "movie" | "show" | "episode" | "file",
+    showId?: number,
+  ) => {
+    const actual = sidecars.get(path);
+    if (!actual) return null;
+    const key = JSON.stringify([actual, kind, showId]);
+    if (!resolved.has(key)) {
+      let match: LocalNFOMatch | null = null;
+      try {
+        match = read<LocalNFOMatch | null>(
+          ctx.ether.folders.matchNFO?.(root, actual, kind, showId) ?? null,
+        );
+      } catch {
+        // Missing or unreadable sidecars leave filename matching available.
+      }
+      resolved.set(key, match);
+    }
+    return resolved.get(key) ?? null;
+  };
+  return (path: string, item: Item): LocalNFOMatch | null => {
+    const dir = folderOf(path);
+    let showPath = sidecarPath(dir, "tvshow.nfo");
+    for (let parent = dir; !sidecars.has(showPath) && parent;) {
+      parent = folderOf(parent);
+      showPath = sidecarPath(parent, "tvshow.nfo");
+    }
+    const show = find(showPath, "show");
+    const stem = path.replace(video, ".nfo");
+    const movie = sidecarPath(dir, "movie.nfo");
+    if (show || item.episode !== undefined) {
+      return (
+        find(stem, "episode", show?.tmdbId) ??
+        (item.episode === undefined ? null : show)
+      );
+    }
+    if (stem === movie || !sidecars.has(stem)) return find(movie, "movie");
+    return find(stem, "file");
+  };
+}
+
+const scanPath = (root: string, path: string) =>
+  /^(?:[a-z]:|\\)/i.test(root) ? path.replaceAll("\\", "/") : path;
+
+function folderVideos(
+  ctx: PluginContext,
+  root: string,
+  path = "",
+  top = "",
+  sidecars?: Map<string, string>,
+) {
   const grouped: Record<string, Item[]> = Object.create(null);
   const pending: { path: string; top: string; depth: number; cursor?: string }[] = [
     { path, top, depth: top ? 1 : 0 },
@@ -101,7 +169,10 @@ function folderVideos(ctx: PluginContext, root: string, path = "", top = "") {
           top: cur.top || e.name,
           depth: cur.depth + 1,
         });
-      else if (!e.dir && video.test(e.name)) {
+      else if (sidecars && !e.dir && /\.nfo$/i.test(e.name)) {
+        const path = scanPath(root, e.path);
+        sidecars.set(sidecarPath(folderOf(path), sidecarName(e.name)), e.path);
+      } else if (!e.dir && video.test(e.name)) {
         read(ctx.ether.folders.stat(root, e.path));
         const top = cur.top || e.name;
         (grouped[top] ||= []).push(videoItem(root, e.path));
@@ -129,20 +200,76 @@ function scanRoot(
   root: string,
   byId: Record<string, Item[]>,
   unmatched: Unmatched[],
-  matched: Set<string>,
+  matched: Map<string, string>,
+  background: boolean,
 ) {
-  const grouped = folderVideos(ctx, root);
-  for (const top of Object.keys(grouped)) {
-    const manual = manualMatch(ctx, root, top);
+  const sidecars = new Map<string, string>();
+  const grouped = folderVideos(ctx, root, "", "", background ? sidecars : undefined);
+  const matchSidecar = sidecarMatcher(ctx, root, sidecars);
+  for (const [top, items] of Object.entries(grouped)) {
+    const headKey = matchedKey(root, top);
+    let manual = manualMatch(ctx, root, top);
+    const saved =
+      !background && !manual
+        ? (parse(
+            read<string | null>(ctx.ether.kv.get(headKey)),
+            null,
+          ) as SidecarCoverage | null)
+        : null;
+    const previousNFO = new Map(saved?.nfo);
+    const pending: Item[] = [];
+    const nfo = new Map<string, LocalNFOMatch>();
+    if (!manual) {
+      for (const item of items) {
+        const match = background
+          ? matchSidecar(scanPath(root, item.path), item)
+          : previousNFO.get(item.path);
+        if (match) nfo.set(item.path, match);
+        else pending.push(item);
+      }
+      // The owner can save a match while the background lookups are running.
+      if (background && nfo.size) manual = manualMatch(ctx, root, top);
+    }
+    const add = (match: Match, item: Item) => {
+      (byId[`index:${match.type}:${match.tmdbId}`] ||= []).push(item);
+    };
+    if (manual) {
+      for (const item of items) add(manual, { ...item, manual: true });
+      matched.set(headKey, "1");
+      continue;
+    }
+    for (const item of items) {
+      const match = nfo.get(item.path);
+      if (!match) continue;
+      add(
+        {
+          tmdbId: match.tmdbId,
+          type: match.type === "movie" ? "movie" : "series",
+        },
+        {
+          ...item,
+          season: match.season ?? item.season,
+          episode: match.episode ?? item.episode,
+        },
+      );
+    }
+    const saveCoverage = (partial = false) => {
+      if (nfo.size)
+        matched.set(headKey, JSON.stringify({ nfo: [...nfo], partial }));
+      else if (!partial) matched.set(headKey, "1");
+    };
+    if (!pending.length) {
+      saveCoverage();
+      continue;
+    }
     const isSeries = grouped[top].some((i) => i.episode !== undefined);
     const guess = identity(top);
-    const tagged = manual ? undefined : byTag(ctx, guess.ids, isSeries);
-    const found =
-      manual || tagged
-        ? []
-        : read<{ titles: CatalogTitleSummary[] }>(
-            ctx.ether.catalog.search(guess.title, 20, 0),
-          ).titles || [];
+    const tagged = byTag(ctx, guess.ids, isSeries);
+    const found = tagged
+      ? []
+      : read<{ titles: CatalogTitleSummary[] }>(
+          ctx.ether.catalog.search(guess.title, 20, 0),
+        ).titles || [];
     const wanted = normTitle(guess.title);
     const candidates = found
       .filter(
@@ -154,14 +281,14 @@ function scanRoot(
       )
       .map((t) => ({ tmdbId: t.tmdbId!, type: isSeries ? "series" : "movie" }));
     const match =
-      manual || tagged || (candidates.length === 1 ? candidates[0] : undefined);
+      tagged || (candidates.length === 1 ? candidates[0] : undefined);
     if (!match) {
       unmatched.push({ root, name: top });
+      saveCoverage(true);
       continue;
     }
-    matched.add(matchedKey(root, top));
-    const key = `index:${match.type}:${match.tmdbId}`;
-    (byId[key] ||= []).push(...grouped[top]);
+    saveCoverage();
+    for (const item of pending) add(match, item);
   }
 }
 
@@ -176,14 +303,22 @@ function folderRoots(ctx: PluginContext): string[] {
   }
 }
 
-function scan(ctx: PluginContext, roots = folderRoots(ctx)) {
+function scan(
+  ctx: PluginContext,
+  roots = folderRoots(ctx),
+  background = false,
+) {
   const byId: Record<string, Item[]> = {};
   const unmatched: Unmatched[] = [];
-  const matched = new Set<string>();
-  for (const root of roots) scanRoot(ctx, root, byId, unmatched, matched);
-  const previous = new Set(read<string[]>(ctx.ether.kv.list("matched-file-head:")));
-  for (const key of matched) {
-    if (!previous.delete(key)) ctx.ether.kv.put(key, "1");
+  const matched = new Map<string, string>();
+  for (const root of roots)
+    scanRoot(ctx, root, byId, unmatched, matched, background);
+  const previous = new Set(
+    read<string[]>(ctx.ether.kv.list("matched-file-head:")),
+  );
+  for (const [key, value] of matched) {
+    if (!previous.delete(key) || ctx.ether.kv.get(key) !== value)
+      ctx.ether.kv.put(key, value);
   }
   for (const key of previous) ctx.ether.kv.delete(key);
 
@@ -208,27 +343,32 @@ function indexedVideos(ctx: PluginContext, type: string, id: string): Item[] {
   );
   const prefix = manualPrefix(type, id);
   const pointers = read<string[]>(ctx.ether.kv.list(prefix)) || [];
+  const manualPointers = new Set(pointers);
+  const pendingManual = new Set(manualPointers);
   const folders = new Map<string, Match | null>();
   const matches = (match: Match) => match.type === type && String(match.tmdbId) === id;
-  const items = indexed.filter(({ root, path }) => {
-    const name = headOf(path);
+  const items = indexed.filter(({ root, path, manual }) => {
+    const name = headOf(scanPath(root, path));
     const key = matchKey(root, name);
     if (!folders.has(key)) folders.set(key, manualMatch(ctx, root, name));
     const match = folders.get(key);
-    return !match || matches(match);
+    if (!match) return true;
+    if (!matches(match)) return false;
+    // A partial automatic index for the same title can predate the manual match.
+    // Use the pointer until a scan indexes the whole folder under that match.
+    const pointer = prefix + JSON.stringify([root, name]);
+    if (manual) pendingManual.delete(pointer);
+    return manual || !manualPointers.has(pointer);
   });
-  if (!pointers.length) return items;
-  const roots = folderRoots(ctx);
-  for (const pointer of pointers) {
+  for (const pointer of pendingManual) {
     const [root, name] = parse(pointer.slice(prefix.length), []);
-    const key = matchKey(root, name);
-    // The scan already has the files when this folder appears in its index.
-    // Otherwise the pointer bridges the gap until the next scan.
-    if (folders.has(key) || !roots.includes(root)) continue;
+    if (!root || !name) continue;
     const match = manualMatch(ctx, root, name);
     if (!match || !matches(match)) continue;
     try {
-      items.push(...videosAt(ctx, root, name));
+      read(ctx.ether.folders.stat(root, name));
+      const saved = parse(read<string | null>(ctx.ether.kv.get(pointer)), null);
+      if (Array.isArray(saved)) items.push(...saved);
     } catch {
       // The folder may have moved or become unavailable since it was matched.
     }
@@ -243,21 +383,27 @@ export function createPlugin(host?: EtherHost) {
     strings: { en, fr },
     routes: {
       job(_req, ctx) {
-        scan(ctx);
+        scan(ctx, folderRoots(ctx), true);
         return { ok: true };
       },
       fileCoverage({ root, paths }, ctx) {
-        const matched = new Map<string, boolean>();
+        const matched = new Map<string, boolean | Set<string>>();
         const covered = paths.filter((path) => {
           const head = headOf(path);
           let found = matched.get(head);
           if (found === undefined) {
-            found =
-              read<string | null>(ctx.ether.kv.get(matchedKey(root, head))) !== null ||
-              manualMatch(ctx, root, head) !== null;
+            if (manualMatch(ctx, root, head)) {
+              found = true;
+            } else {
+              const value = read<string | null>(ctx.ether.kv.get(matchedKey(root, head)));
+              const coverage = parse(value, null) as SidecarCoverage | null;
+              found = coverage?.partial
+                ? new Set(coverage.nfo.map(([file]) => scanPath(root, file)))
+                : value !== null;
+            }
             matched.set(head, found);
           }
-          return found;
+          return typeof found === "boolean" ? found : found.has(path);
         });
         return { covered };
       },
@@ -454,15 +600,20 @@ export function createPlugin(host?: EtherHost) {
         );
         if (current || !unmatched.some(({ root: r, name }) => r === root && name === folder))
           throw new PluginHttpError(409, "invalid_settings", ctx.t("folderChanged"));
+        let videos: Item[];
         try {
-          if (!videosAt(ctx, root, folder).length) throw new Error();
+          videos = videosAt(ctx, root, folder);
+          if (!videos.length) throw new Error();
         } catch {
           throw new PluginHttpError(409, "invalid_settings", ctx.t("folderUnavailable"));
         }
 
         // Publish the title lookup first. A pointer is only used once the
         // authoritative folder match is committed. Scans never write either key.
-        ctx.ether.kv.put(manualPrefix(type, tmdbId) + JSON.stringify([root, folder]), "1");
+        ctx.ether.kv.put(
+          manualPrefix(type, tmdbId) + JSON.stringify([root, folder]),
+          JSON.stringify(videos),
+        );
         ctx.ether.kv.put(matchKey(root, folder), JSON.stringify({ tmdbId, type }));
         return { toast: ctx.t("saved"), refresh: true };
       },

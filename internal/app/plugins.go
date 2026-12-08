@@ -241,6 +241,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 				}
 				return json.Marshal(map[string]any{"titles": out})
 			},
+			LocalNFOMatch: a.localNFOMatch,
 			CatalogGet: func(ctx context.Context, id string) (json.RawMessage, error) {
 				title, err := a.pluginCatalogTitle(ctx, id)
 				if err != nil {

@@ -727,6 +727,15 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 		}
 		v, err := b.h.FoldersList(ctx, str(0), str(1), opts)
 		return result(v, err)
+	case "folders.matchNFO":
+		matcher, ok := b.h.(interface {
+			MatchFolderNFO(context.Context, string, string, string, int64) (*LocalNFOMatch, error)
+		})
+		if !ok {
+			return result(nil, nil)
+		}
+		v, err := matcher.MatchFolderNFO(ctx, str(0), str(1), str(2), num(3))
+		return result(v, err)
 	case "folders.hashStart":
 		var opts FolderHashOptions
 		if len(args) > 2 && json.Unmarshal(args[2], &opts) != nil {

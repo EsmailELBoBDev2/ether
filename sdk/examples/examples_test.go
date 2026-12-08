@@ -61,6 +61,13 @@ func (h *fixtureHost) FoldersList(_ context.Context, root, path string, options 
 	}
 	return plugins.FolderPage{Entries: append([]plugins.FolderEntry{}, h.folders[root]...)}, nil
 }
+func (h *fixtureHost) MatchFolderNFO(_ context.Context, root, path, kind string, _ int64) (*plugins.LocalNFOMatch, error) {
+	if root == "/media" && path == "Unmatched/movie.nfo" && kind == "movie" {
+		return &plugins.LocalNFOMatch{TMDBID: 30, Type: "movie"}, nil
+	}
+	return nil, nil
+}
+
 func (h *fixtureHost) FoldersStat(_ context.Context, root, path string) (plugins.FolderEntry, error) {
 	return plugins.FolderEntry{Path: path}, nil
 }
@@ -144,6 +151,14 @@ func TestExamplesPackAndRunHosted(t *testing.T) {
 				r = call("GET", "/stream/series/tmdb%3A20%3A1%3A2.json", "")
 				if !strings.Contains(string(r.Body), "/shows/Example Show/Season 1/Example.Show.S01E02.1080p.mkv") {
 					t.Fatalf("episode stream: %s", r.Body)
+				}
+				h.folders["/media/Unmatched"] = append(h.folders["/media/Unmatched"], plugins.FolderEntry{
+					Name: "movie.nfo", Path: "Unmatched/movie.nfo",
+				})
+				call("POST", "/ether/job/scan", `{}`)
+				r = call("GET", "/stream/movie/tmdb%3A30.json", "")
+				if !strings.Contains(string(r.Body), "/media/Unmatched/unknown.mp4") {
+					t.Fatalf("sidecar-matched stream: %s", r.Body)
 				}
 			} else {
 				r := call("GET", "/ether/channels.json", "")

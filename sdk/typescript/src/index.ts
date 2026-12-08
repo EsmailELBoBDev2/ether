@@ -68,6 +68,7 @@ export {
   type EtherHost,
   type FolderEntry,
   type FolderListOptions,
+  type LocalNFOMatch,
   type FolderPage,
   type FolderHashOptions,
   type FolderFrameOptions,

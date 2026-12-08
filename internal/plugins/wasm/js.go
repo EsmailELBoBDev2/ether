@@ -315,6 +315,7 @@ globalThis.ether = (() => {
     frontend: { streamURL: (itemRef, opts) => call("frontend.streamURL", opts == null ? [itemRef] : [itemRef, opts]) },
     folders: { roots: () => call("folders.roots", []),
                list: (root, path, options) => call("folders.list", [root, path ?? "", options ?? {}]),
+               matchNFO: (root, path, kind, showId) => call("folders.matchNFO", [root, path, kind, showId ?? 0]),
                hashStart: (root, path, options) => call("folders.hashStart", [root, path, options ?? {}]),
                hashPoll: (id) => call("folders.hashPoll", [id]),
                hashCancel: (id) => call("folders.hashCancel", [id]),

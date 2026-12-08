@@ -799,15 +799,8 @@ func IsImageSubtitle(codec string) bool {
 	return false
 }
 
-// IsTextSubtitle reports whether a subtitle codec can be converted to
-// WebVTT.
-func IsTextSubtitle(codec string) bool {
-	switch codec {
-	case "subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text", "microdvd", "subviewer", "jacosub", "sami", "realtext", "stl", "ttml":
-		return true
-	}
-	return false
-}
+// IsTextSubtitle reports whether a subtitle codec can be converted to WebVTT.
+func IsTextSubtitle(codec string) bool { return core.IsTextSubtitle(codec) }
 
 // maxMediaSeconds bounds a probed duration: anything longer is a corrupt
 // header, and as a Duration it would overflow (or, saturated, plan billions

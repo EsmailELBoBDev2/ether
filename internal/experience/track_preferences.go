@@ -92,7 +92,7 @@ func TextForImageSubtitle(info core.MediaInfo, pos int) int {
 	}
 	best := -1
 	for i, st := range info.Streams {
-		if st.Type != "subtitle" || !transcode.IsTextSubtitle(st.Codec) || st.Forced != img.Forced ||
+		if st.Type != "subtitle" || !transcode.IsTextSubtitle(st.Codec) || trackprefs.Forced(st) != trackprefs.Forced(img) ||
 			trackprefs.SDH(st) != trackprefs.SDH(img) || langtag.Normalize(st.Language) != langtag.Normalize(img.Language) {
 			continue
 		}

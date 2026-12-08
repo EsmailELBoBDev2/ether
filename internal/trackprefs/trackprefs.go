@@ -325,7 +325,7 @@ func (s *Service) Remember(ctx context.Context, user int64, key core.RatingKey, 
 			return errors.New("stream type does not match")
 		}
 		c.Language = rememberedTrackLanguage(*track)
-		c.Forced = forced(*track)
+		c.Forced = Forced(*track)
 		c.SDH = sdh(*track)
 	}
 	b, _ := json.Marshal(c)
@@ -444,7 +444,8 @@ func (s *Service) choice(ctx context.Context, user int64, key core.RatingKey, ki
 // title, as pick ranks it).
 func SDH(t core.StreamInfo) bool { return sdh(t) }
 
-func forced(t core.StreamInfo) bool {
+// Forced reports whether a track is marked forced or labeled as signs or songs.
+func Forced(t core.StreamInfo) bool {
 	return t.Forced || (t.Type == "subtitle" && langtag.ForcedSubtitleTitle(t.Title))
 }
 
@@ -479,16 +480,29 @@ func rankStreamLanguage(t core.StreamInfo, want []string) int {
 // default flag, remembered choice), so a main audio track always wins.
 const nonMainAudioPenalty = 1_000_000
 
+func matchesChoice(t core.StreamInfo, memory *Choice) bool {
+	return memory != nil && rememberedTrackLanguage(t) == langtag.Normalize(memory.Language) &&
+		Forced(t) == memory.Forced && sdh(t) == memory.SDH
+}
+
 func pick(streams []core.StreamInfo, kind string, want []string, style string, forcedOnly bool, memory *Choice, original string) int {
 	best, score := -1, math.MinInt
 	for i, t := range streams {
-		if t.Type != kind || (forcedOnly && !forced(t)) {
+		if t.Type != kind || (forcedOnly && !Forced(t)) {
 			continue
 		}
-		matched := rankStreamLanguage(t, want)
+		matched := 0
+		// zxx identifies no dialogue language, even if requested by code.
+		if kind == "subtitle" && langtag.Normalize(t.Language) == "zxx" {
+			if !Forced(t) {
+				continue
+			}
+		} else {
+			matched = rankStreamLanguage(t, want)
+		}
 		// A release's default flag cannot make an unrelated language a
 		// viewer preference. Audio may fall back; unwanted subtitles stay off.
-		remembered := memory != nil && rememberedTrackLanguage(t) == langtag.Normalize(memory.Language) && forced(t) == memory.Forced && sdh(t) == memory.SDH
+		remembered := matchesChoice(t, memory)
 		if kind == "subtitle" && matched == 0 && !remembered {
 			continue
 		}
@@ -522,7 +536,7 @@ func pick(streams []core.StreamInfo, kind string, want []string, style string, f
 			if (style == "sdh") == sdh(t) {
 				n += 10
 			}
-			if (style == "forced") == forced(t) {
+			if (style == "forced") == Forced(t) {
 				n += 10
 			}
 		}
@@ -534,6 +548,63 @@ func pick(streams []core.StreamInfo, kind string, want []string, style string, f
 		}
 	}
 	return best
+}
+
+// signsFallback picks a partial subtitle with no single language tag. A
+// preferred-language full track in the same release is evidence for the signs
+// language. When several signs tracks share that evidence, prefer text, then
+// a track in the same format as its full counterpart.
+func signsFallback(streams []core.StreamInfo, want []string) int {
+	fullByCodec := map[string]bool{}
+	for _, t := range streams {
+		if t.Type == "subtitle" && !Forced(t) && !nonSpecificSubtitleLanguage(t.Language) && rankStreamLanguage(t, want) > 0 {
+			fullByCodec[t.Codec] = true
+		}
+	}
+	best, score := -1, -1
+	for i, t := range streams {
+		if t.Type != "subtitle" || !Forced(t) || !nonSpecificSubtitleLanguage(t.Language) {
+			continue
+		}
+		n := 0
+		if core.IsTextSubtitle(t.Codec) {
+			n += 4
+		}
+		if fullByCodec[t.Codec] {
+			n += 2
+		}
+		if t.Default {
+			n++
+		}
+		if n > score {
+			best, score = i, n
+		}
+	}
+	return best
+}
+
+// Probes store undetermined tags as empty, including in existing media data.
+func nonSpecificSubtitleLanguage(code string) bool {
+	tag, _ := langtag.ParseBCP47(code)
+	return code == "" || tag.Primary == "und" || tag.Primary == "mul" || tag.Primary == "zxx"
+}
+
+func pickSubtitle(streams []core.StreamInfo, want []string, style string, forcedOnly bool, memory *Choice) int {
+	chosen := pick(streams, "subtitle", want, style, forcedOnly, memory, "")
+	if (!forcedOnly && style != "forced") || (chosen >= 0 && matchesChoice(streams[chosen], memory)) {
+		return chosen
+	}
+	fallback := signsFallback(streams, want)
+	if fallback < 0 {
+		return chosen
+	}
+	// A language match outranks an inferred signs language. In forced
+	// style, try the language-matched partial tracks before the full track
+	// that the normal language ranking may have picked.
+	if forced := pick(streams, "subtitle", want, style, true, nil, ""); forced >= 0 {
+		return forced
+	}
+	return fallback
 }
 
 // DefaultAudio selects an audio stream position from the supplied language
@@ -621,7 +692,7 @@ func (s *Service) selectRules(ctx context.Context, user int64, key core.RatingKe
 	if forcedFallback {
 		style = "forced"
 	}
-	out.Subtitle = pick(info.Streams, "subtitle", subtitleOrder(r, server, original), style, !hasB && r.SubtitleMode == "forced-only" || forcedFallback, bm, original)
+	out.Subtitle = pickSubtitle(info.Streams, subtitleOrder(r, server, original), style, (r.SubtitleMode == "forced-only" && !hasB) || forcedFallback, bm)
 	return out, nil
 }
 

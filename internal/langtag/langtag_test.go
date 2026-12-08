@@ -186,3 +186,16 @@ func TestTrackRoleAndMultiAudioInference(t *testing.T) {
 		t.Errorf("InferMultiAudioLanguages = %v, want [\"\", \"fr\", \"\"]", inferred)
 	}
 }
+
+func TestForcedSubtitleTitleDistinguishesSignsFromDialogue(t *testing.T) {
+	for title, want := range map[string]bool{
+		"Femme (Signs Songs) (Modified)": true,
+		"Official Signs Songs":           true,
+		"Official Full":                  false,
+		"Full Dialogue, Signs & Songs":   false,
+	} {
+		if got := ForcedSubtitleTitle(title); got != want {
+			t.Errorf("ForcedSubtitleTitle(%q) = %t, want %t", title, got, want)
+		}
+	}
+}

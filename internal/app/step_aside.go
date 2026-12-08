@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
@@ -14,52 +13,13 @@ func (a *App) newStepAsideFor(protocol core.Protocol) *experience.StepAside {
 	if a == nil || (protocol != "plex" && !mediaservers.Supported(protocol)) {
 		return nil
 	}
-	var mu sync.Mutex
-	var cachedRev uint64
-	var cachedHeld experience.StepAsideHeld
-
-	sa := experience.NewStepAside(experience.StepAsideOptions{
-		StartRefresh: a.background.start,
+	return experience.NewStepAside(experience.StepAsideOptions{
+		IndexedShows: func() (map[core.RatingKey]struct{}, uint64) { return a.mediaServers.IndexedShows(protocol) },
 		Held: func() experience.StepAsideHeld {
-			if protocol != "plex" {
-				return a.mediaServers.Held(protocol)
+			if protocol == "plex" {
+				return a.plexStepAsideHeld()
 			}
-			if a.plexServers == nil {
-				return experience.StepAsideHeld{}
-			}
-			snap := a.plexServers.Held()
-			if snap.Empty() {
-				return experience.StepAsideHeld{}
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if cachedRev == snap.Rev {
-				return cachedHeld
-			}
-			shows := make([]core.RatingKey, 0, len(snap.Shows))
-			for k := range snap.Shows {
-				shows = append(shows, k)
-			}
-			cachedRev = snap.Rev
-			cachedHeld = experience.StepAsideHeld{
-				Rev:      snap.Rev,
-				Movies:   snap.Movies,
-				Episodes: snap.Episodes,
-				Shows:    shows,
-			}
-			return cachedHeld
-		},
-		AiredEpisodes: func(ctx context.Context, shows []core.RatingKey) (map[core.RatingKey][]core.RatingKey, error) {
-			if a.catalog == nil {
-				return nil, nil
-			}
-			return a.catalog.AiredShowEpisodes(ctx, shows)
-		},
-		WriteGeneration: func() uint64 {
-			if a.catalog == nil {
-				return 0
-			}
-			return a.catalog.WriteGeneration()
+			return a.mediaServers.Held(protocol)
 		},
 		State: a.state,
 		Sessions: func() []*core.PlaySession {
@@ -69,8 +29,15 @@ func (a *App) newStepAsideFor(protocol core.Protocol) *experience.StepAside {
 			return a.playback.Sessions()
 		},
 	})
-	sa.Prime()
-	return sa
+}
+
+func (a *App) plexStepAsideHeld() core.StepAsideHeld {
+	snap := a.plexServers.Held()
+	if snap.Empty() {
+		return core.StepAsideHeld{}
+	}
+	return core.StepAsideHeld{Rev: snap.Rev, Movies: snap.Movies, Episodes: snap.Episodes, Shows: snap.ShowKeys,
+		ShowCopies: snap.ShowCopies, EpisodeShows: snap.EpisodeShows}
 }
 
 // mediaServerFilter uses indexed membership with only the viewer's in-progress

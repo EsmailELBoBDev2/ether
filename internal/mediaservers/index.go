@@ -2,6 +2,7 @@ package mediaservers
 
 import (
 	"context"
+	"database/sql"
 	"maps"
 	"strings"
 	"time"
@@ -10,37 +11,85 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// IndexRevision keys cached SQL counts by the last completed index write.
-func (s *Service) IndexRevision() uint64 {
-	if s == nil {
-		return 0
+type indexedShows struct {
+	revision  uint64
+	protocols map[core.Protocol]map[core.RatingKey]struct{}
+}
+
+// IndexedShows serves the same committed show decisions as SQL browse.
+func (s *Service) IndexedShows(protocol core.Protocol) (map[core.RatingKey]struct{}, uint64) {
+	if s != nil {
+		if index := s.tvIndex.Load(); index != nil {
+			return index.protocols[protocol], index.revision
+		}
 	}
-	return s.indexRevision.Load()
+	return nil, 0
+}
+
+func (s *Service) IndexRevision() uint64 {
+	_, rev := s.IndexedShows("")
+	return rev
+}
+
+func (s *Service) reloadIndex(ctx context.Context) error {
+	var revision uint64
+	if err := s.db.QueryRowContext(ctx, "SELECT revision FROM media_server_index WHERE id=1").Scan(&revision); err != nil {
+		return err
+	}
+	if revision == s.IndexRevision() {
+		return nil
+	}
+	// Read the snapshot and its revision in one statement so a concurrent
+	// publication cannot label one set with another set's revision.
+	rows, err := s.db.QueryContext(ctx, `SELECT i.revision,h.protocol,h.key FROM media_server_index i
+ LEFT JOIN media_server_hidden h ON h.key>? AND h.key<? WHERE i.id=1`, core.ShowKey(0), core.SeasonKey(0, 0))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	index := indexedShows{protocols: make(map[core.Protocol]map[core.RatingKey]struct{})}
+	for rows.Next() {
+		var protocol sql.NullString
+		var key sql.NullInt64
+		if err := rows.Scan(&index.revision, &protocol, &key); err != nil {
+			return err
+		}
+		if key.Valid {
+			p := core.Protocol(protocol.String)
+			if index.protocols[p] == nil {
+				index.protocols[p] = make(map[core.RatingKey]struct{})
+			}
+			index.protocols[p][core.RatingKey(key.Int64)] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	s.tvIndex.Store(&index)
+	return nil
 }
 
 // RunIndex keeps a SQL lookup table for paginated libraries. Readers can probe
 // one candidate at a time without binding or building a library-sized list.
-func (s *Service) RunIndex(ctx context.Context) {
+func (s *Service) RunIndex(ctx context.Context, plex func() core.StepAsideHeld) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	var last map[core.Protocol]map[core.RatingKey]struct{}
-	var lastHeld *map[core.Protocol]core.StepAsideHeld
-	var lastCatalog uint64
-	var lastWindow int64
-	var lastBuild time.Time
+	tv := make(map[core.Protocol]*core.StepAsideTVIndex)
 	for {
-		held, gen, window := s.held.Load(), s.cat.WriteGeneration(), time.Now().Unix()/600
-		if last == nil || held != lastHeld || (held != nil && (window != lastWindow || (gen != lastCatalog && time.Since(lastBuild) >= time.Minute))) {
-			next, err := s.indexKeys(ctx, held)
-			if err == nil && !sameIndex(last, next) {
-				err = s.updateIndex(ctx, last, next)
-			}
-			if err == nil {
-				last, lastHeld, lastCatalog, lastWindow = next, held, gen, window
-				lastBuild = time.Now()
-			} else if ctx.Err() == nil {
-				s.log.Warn("update media server index", "error", err)
-			}
+		held := make(map[core.Protocol]core.StepAsideHeld)
+		if other := s.held.Load(); other != nil {
+			maps.Copy(held, *other)
+		}
+		held["plex"] = plex()
+		next, err := s.compileIndex(ctx, held, tv)
+		if err == nil && !sameIndex(last, next) {
+			err = s.updateIndex(ctx, last, next)
+		}
+		if err == nil {
+			last = next
+		} else if ctx.Err() == nil {
+			s.log.Warn("update media server index", "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -62,22 +111,25 @@ func sameIndex(a, b map[core.Protocol]map[core.RatingKey]struct{}) bool {
 	return true
 }
 
-func (s *Service) indexKeys(ctx context.Context, held *map[core.Protocol]core.StepAsideHeld) (map[core.Protocol]map[core.RatingKey]struct{}, error) {
+func (s *Service) compileIndex(ctx context.Context, held map[core.Protocol]core.StepAsideHeld, tv map[core.Protocol]*core.StepAsideTVIndex) (map[core.Protocol]map[core.RatingKey]struct{}, error) {
 	out := make(map[core.Protocol]map[core.RatingKey]struct{})
-	if held == nil {
-		return out, nil
+	for protocol := range tv {
+		if _, ok := held[protocol]; !ok {
+			delete(tv, protocol)
+		}
 	}
-	for protocol, h := range *held {
-		aired, err := s.cat.AiredShowEpisodes(ctx, h.Shows)
+	for protocol, h := range held {
+		idx := tv[protocol]
+		if idx == nil {
+			idx = &core.StepAsideTVIndex{}
+			tv[protocol] = idx
+		}
+		shows, err := idx.Refresh(ctx, s.cat, h, time.Now().Unix())
 		if err != nil {
 			return nil, err
 		}
-		shows, seasons := core.StepAsideCompleteness(h.Episodes, aired, true)
-		keys := make(map[core.RatingKey]struct{}, len(shows)+len(seasons)+len(h.Movies)+len(h.Episodes))
-		for _, group := range []map[core.RatingKey]struct{}{shows, seasons, h.Movies, h.Episodes} {
-			maps.Copy(keys, group)
-		}
-		out[protocol] = keys
+		maps.Copy(shows, h.Movies)
+		out[protocol] = shows
 	}
 	return out, nil
 }
@@ -130,7 +182,9 @@ func (s *Service) updateIndex(ctx context.Context, previous, next map[core.Proto
 		return err
 	}
 	s.mu.Lock()
-	s.indexRevision.Store(revision)
+	if err := s.reloadIndex(ctx); err != nil && ctx.Err() == nil {
+		s.log.Warn("read step-aside index", "error", err)
+	}
 	s.mu.Unlock()
 	return nil
 }

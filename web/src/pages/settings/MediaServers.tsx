@@ -50,7 +50,7 @@ function explanationText(answer: Explanation, app: string) {
     case "held":
       return t("Hidden from {app} apps. Viewers can finish titles they started on Ether.", { app });
     case "missing_episodes":
-      return t("Still showing. Your servers have {held} of {aired} aired episodes.", {
+      return t("Still showing. This server has {held} of {aired} aired episodes.", {
         held: answer.held,
         aired: answer.aired,
       });
@@ -226,7 +226,7 @@ export function MediaServers({
               <span className="space-y-0.5">
                 <span className="block">
                   {t(
-                    "Hide movies, complete shows, and episodes this server already has from {app} apps.",
+                    "Hide movies this server already has from {app} apps. A show stays in Ether until this server has every aired episode.",
                     { app },
                   )}
                 </span>

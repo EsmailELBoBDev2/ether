@@ -1061,7 +1061,9 @@ func (a *App) Run(ctx context.Context) error {
 	if a.mediaServers != nil {
 		background.start(func() { a.mediaServers.Poll(ctx) })
 		background.start(func() { a.cluster.RunAsLeader(ctx, "media server sync", a.mediaServers.Run) })
-		background.start(func() { a.cluster.RunAsLeader(ctx, "media server index", a.mediaServers.RunIndex) })
+		background.start(func() {
+			a.cluster.RunAsLeader(ctx, "media server index", func(ctx context.Context) { a.mediaServers.RunIndex(ctx, a.plexStepAsideHeld) })
+		})
 	}
 	if a.plexServers != nil {
 		background.start(func() { a.cluster.RunAsLeader(ctx, "plex media server sync", a.plexServers.Run) })

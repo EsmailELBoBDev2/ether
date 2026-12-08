@@ -23,13 +23,9 @@ func newLibraryPageExclusionsFor(a *App, stepAside *experience.StepAside, protoc
 				}
 			}
 		}
-		if stepAside != nil && protocol != "plex" {
+		if stepAside != nil && a != nil {
 			filterCtx := core.WithCatalogViewer(ctx, viewer)
 			out.Availability = a.mediaServerFilter(filterCtx, out.Availability, stepAside, protocol)
-		} else if stepAside != nil {
-			if keys, active := stepAside.ExcludedKeys(ctx, viewer, typ); active {
-				out.Keys = append(out.Keys, keys...)
-			}
 		}
 		if a != nil && a.state != nil && viewer != nil {
 			if hidden, err := a.state.HiddenRecordingCopies(ctx, viewer.ID); err == nil {

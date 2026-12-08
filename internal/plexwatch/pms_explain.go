@@ -158,29 +158,12 @@ func (s *Servers) explainShow(ctx context.Context, out StepAsideExplanation, key
 	out.Kind = "show"
 	out.Title = s.titleOf(ctx, key)
 
-	heldRows, err := s.heldEpisodeRows(ctx, key)
-	if err != nil {
-		return out, err
+	snapshot := s.Held()
+	var copies map[int64]core.StepAsideShowCopy
+	if snapshot != nil {
+		copies = snapshot.ShowCopies[key]
 	}
-	holders, err := s.showHolders(ctx, key)
-	if err != nil {
-		return out, err
-	}
-	for _, e := range servers {
-		if _, ok := holders[e.id]; ok {
-			out.Servers = append(out.Servers, e.name)
-		}
-	}
-	out.HeldEpisodes = len(heldRows)
-
-	airedByShow, err := s.regularAiredEpisodes(ctx, []core.RatingKey{key})
-	if err != nil {
-		return out, err
-	}
-	aired := airedByShow[key]
-	out.AiredRegular = len(aired)
-
-	if out.HeldEpisodes == 0 {
+	if len(copies) == 0 {
 		// No step-aside server holds any episode of this show.
 		switch out.ScanState {
 		case StepAsideStateFailed:
@@ -195,16 +178,37 @@ func (s *Servers) explainShow(ctx context.Context, out StepAsideExplanation, key
 		return out, nil
 	}
 
-	if out.AiredRegular == 0 {
-		// The server has episodes but Ether has no local aired episode list to
-		// judge completeness against, so the show stays visible.
+	episodes, err := s.stepAsideAiredForExplanation(ctx, key)
+	if err != nil {
+		return out, err
+	}
+	var best core.StepAsideCounts
+	var held core.StepAsideShowCopy
+	for _, server := range servers {
+		copy, ok := copies[server.id]
+		if !ok {
+			continue
+		}
+		counts := episodes.Counts(copy)
+		if len(out.Servers) == 0 || counts.Complete() || (best.Aired == 0 && counts.Aired > 0) || counts.Held*best.Aired > best.Held*counts.Aired {
+			best, held = counts, copy
+			out.Servers = []string{server.name}
+		}
+		if best.Complete() {
+			break
+		}
+	}
+	out.AiredRegular, out.HeldEpisodes = best.Aired, best.Held
+	if best.Aired == 0 {
 		out.Cause = StepAsideCauseNoEpisodeList
 		return out, nil
 	}
 
-	held := make(map[core.RatingKey]struct{}, len(heldRows))
-	for _, ep := range heldRows {
-		held[ep] = struct{}{}
+	aired := make([]airedEpisode, 0, best.Aired)
+	for key, coord := range episodes {
+		if coord.Season != 0 || held.Specials {
+			aired = append(aired, airedEpisode{key: key, season: coord.Season, episode: coord.Episode})
+		}
 	}
 	sort.Slice(aired, func(i, j int) bool {
 		if aired[i].season != aired[j].season {
@@ -212,10 +216,8 @@ func (s *Servers) explainShow(ctx context.Context, out StepAsideExplanation, key
 		}
 		return aired[i].episode < aired[j].episode
 	})
-	out.HeldEpisodes = 0
 	for _, ep := range aired {
-		if _, ok := held[ep.key]; ok {
-			out.HeldEpisodes++
+		if _, ok := held.Episodes[ep.key]; ok {
 			continue
 		}
 		if len(out.Missing) >= stepAsideExplainMissingCap {
@@ -253,45 +255,17 @@ func (s *Servers) movieHolders(ctx context.Context, key core.RatingKey) (map[int
 	return out, rows.Err()
 }
 
-// showHolders returns the ids of step-aside servers holding any episode of key.
-func (s *Servers) showHolders(ctx context.Context, key core.RatingKey) (map[int64]struct{}, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT h.server_id FROM `+heldWithAncestry+`
-		JOIN plexwatch_pms p ON p.id=h.server_id
-		WHERE p.step_aside<>0 AND `+heldShowKey+`=? AND `+heldKeyKind+`=4`, int64(key))
-	if err != nil {
-		return nil, err
+func (s *Servers) stepAsideAiredForExplanation(ctx context.Context, show core.RatingKey) (core.StepAsideAired, error) {
+	if cat, ok := s.catalog.(core.StepAsideCatalogue); ok {
+		schedules, err := cat.StepAsideAiredEpisodes(ctx, []core.RatingKey{show})
+		return schedules[show].Aired, err
 	}
-	defer rows.Close()
-	out := map[int64]struct{}{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out[id] = struct{}{}
+	episodes, err := s.regularAiredEpisodes(ctx, []core.RatingKey{show})
+	out := make(core.StepAsideAired, len(episodes[show]))
+	for _, ep := range episodes[show] {
+		out[ep.key] = core.EpisodeCoordinate{Season: ep.season, Episode: ep.episode}
 	}
-	return out, rows.Err()
-}
-
-// heldEpisodeRows returns the held episode keys for a show across step-aside
-// servers.
-func (s *Servers) heldEpisodeRows(ctx context.Context, showKey core.RatingKey) ([]core.RatingKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT h.rating_key FROM `+heldWithAncestry+`
-		JOIN plexwatch_pms p ON p.id=h.server_id
-		WHERE p.step_aside<>0 AND `+heldShowKey+`=? AND `+heldKeyKind+`=4`, int64(showKey))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []core.RatingKey{}
-	for rows.Next() {
-		var rk int64
-		if err := rows.Scan(&rk); err != nil {
-			return nil, err
-		}
-		out = append(out, core.RatingKey(rk))
-	}
-	return out, rows.Err()
+	return out, err
 }
 
 // titleOf reads a key's display title from the catalogue, best-effort.

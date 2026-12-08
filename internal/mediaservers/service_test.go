@@ -29,9 +29,11 @@ func (fakeCatalog) KeysByProviderID(_ context.Context, provider, id string, _ []
 func (fakeCatalog) EpisodeKeys(_ context.Context, show core.RatingKey) (map[[2]int]core.RatingKey, error) {
 	return map[[2]int]core.RatingKey{{1, 1}: core.EpisodeKey(show.TMDB(), 1, 1)}, nil
 }
-func (fakeCatalog) WriteGeneration() uint64 { return 1 }
-func (fakeCatalog) AiredShowEpisodes(context.Context, []core.RatingKey) (map[core.RatingKey][]core.RatingKey, error) {
-	return map[core.RatingKey][]core.RatingKey{core.ShowKey(20): {core.EpisodeKey(20, 1, 1), core.EpisodeKey(20, 1, 2)}}, nil
+func (fakeCatalog) StepAsideEpisodeVersions(context.Context, []core.RatingKey) (map[core.RatingKey]uint64, error) {
+	return nil, nil
+}
+func (fakeCatalog) StepAsideAiredEpisodes(context.Context, []core.RatingKey) (map[core.RatingKey]core.StepAsideSchedule, error) {
+	return map[core.RatingKey]core.StepAsideSchedule{core.ShowKey(20): {Aired: core.StepAsideAired{core.EpisodeKey(20, 1, 1): {Season: 1, Episode: 1}, core.EpisodeKey(20, 1, 2): {Season: 1, Episode: 2}}}}, nil
 }
 
 type fakeTransport func(*http.Request) (int, string)
@@ -101,8 +103,8 @@ func TestMediaBrowserSync(t *testing.T) {
 			if len(h.Movies) != 1 || len(h.Episodes) != 1 || len(s.Held("silo").Movies) != 0 {
 				t.Fatalf("unexpected held snapshot: %+v", h)
 			}
-			index, err := s.indexKeys(ctx, s.held.Load())
-			if err != nil || len(index[protocol]) != 2 {
+			index, err := s.compileIndex(ctx, *s.held.Load(), make(map[core.Protocol]*core.StepAsideTVIndex))
+			if err != nil || len(index[protocol]) != 1 {
 				t.Fatalf("partial show must remain visible: %v, %v", index, err)
 			}
 			if err := s.updateIndex(ctx, nil, index); err != nil {
@@ -119,7 +121,7 @@ func TestMediaBrowserSync(t *testing.T) {
 			if len(s.Held(protocol).Movies) != 0 || len(s.Held(protocol).Episodes) != 0 {
 				t.Fatal("removed server items still held")
 			}
-			next, err := s.indexKeys(ctx, s.held.Load())
+			next, err := s.compileIndex(ctx, *s.held.Load(), make(map[core.Protocol]*core.StepAsideTVIndex))
 			if err != nil {
 				t.Fatal(err)
 			}

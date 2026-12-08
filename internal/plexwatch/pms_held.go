@@ -40,10 +40,13 @@ type HeldShow struct {
 // Media Servers with "Step aside for titles on this server" enabled. Request
 // paths consult this snapshot in O(1) without touching the database or PMS.
 type HeldSnapshot struct {
-	Rev      uint64
-	Movies   map[core.RatingKey]struct{}
-	Episodes map[core.RatingKey]struct{}
-	Shows    map[core.RatingKey]HeldShow
+	Rev          uint64
+	Movies       map[core.RatingKey]struct{}
+	Episodes     map[core.RatingKey]struct{}
+	Shows        map[core.RatingKey]HeldShow
+	EpisodeShows map[core.RatingKey]core.RatingKey
+	ShowCopies   map[core.RatingKey]map[int64]core.StepAsideShowCopy
+	ShowKeys     []core.RatingKey
 }
 
 // Empty reports whether no step-aside server currently holds any matched title.
@@ -642,7 +645,7 @@ func (s *Servers) finishHeld(ctx context.Context, serverID, lease int64, interva
 
 func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
 	rev := s.heldRev.Add(1)
-	rows, err := s.db.QueryContext(ctx, `SELECT h.rating_key,COALESCE(a.show_key,h.show_key),COALESCE(a.season,h.season),COALESCE(a.episode,h.episode)
+	rows, err := s.db.QueryContext(ctx, `SELECT h.server_id,h.rating_key,COALESCE(a.show_key,h.show_key),COALESCE(a.season,h.season),COALESCE(a.episode,h.episode)
 		FROM plexwatch_pms_held h
 		LEFT JOIN catalog_allocated_child a ON a.key=h.rating_key
 		JOIN plexwatch_pms p ON p.id=h.server_id
@@ -656,12 +659,14 @@ func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
 	movies := map[core.RatingKey]struct{}{}
 	episodes := map[core.RatingKey]struct{}{}
 	shows := map[core.RatingKey]HeldShow{}
+	episodeShows := map[core.RatingKey]core.RatingKey{}
+	copies := map[core.RatingKey]map[int64]core.StepAsideShowCopy{}
 	seasonEps := map[core.RatingKey]map[int]map[int]struct{}{}
 
 	for rows.Next() {
-		var rk, sk int64
+		var server, rk, sk int64
 		var season, episode int
-		if err := rows.Scan(&rk, &sk, &season, &episode); err != nil {
+		if err := rows.Scan(&server, &rk, &sk, &season, &episode); err != nil {
 			return err
 		}
 		key := core.RatingKey(rk)
@@ -677,12 +682,14 @@ func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
 			shows[key] = hs
 		case core.KindEpisode:
 			showKey := core.RatingKey(sk)
-			if key.Allocated() && showKey == core.ShowKey(0) {
+			if key.Allocated() && (showKey == 0 || showKey == core.ShowKey(0)) {
 				continue
 			}
 			if showKey == 0 && !key.Allocated() {
 				showKey = core.ShowKey(key.TMDB())
 			}
+			episodeShows[key] = showKey
+			core.AddStepAsideEpisode(copies, server, showKey, key, season == 0)
 			if _, dup := episodes[key]; !dup {
 				episodes[key] = struct{}{}
 				hs := shows[showKey]
@@ -728,11 +735,18 @@ func (s *Servers) reloadHeldSnapshot(ctx context.Context) error {
 		s.held.Store(&HeldSnapshot{Rev: rev})
 		return nil
 	}
+	showKeys := make([]core.RatingKey, 0, len(copies))
+	for show := range copies {
+		showKeys = append(showKeys, show)
+	}
 	s.held.Store(&HeldSnapshot{
-		Rev:      rev,
-		Movies:   movies,
-		Episodes: episodes,
-		Shows:    shows,
+		ShowKeys:     showKeys,
+		Rev:          rev,
+		Movies:       movies,
+		Episodes:     episodes,
+		Shows:        shows,
+		EpisodeShows: episodeShows,
+		ShowCopies:   copies,
 	})
 	return nil
 }

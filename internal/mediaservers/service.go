@@ -43,6 +43,7 @@ CREATE TABLE media_servers (
 CREATE TABLE media_server_hidden(protocol TEXT NOT NULL, key INTEGER NOT NULL, PRIMARY KEY(protocol,key));
 CREATE TABLE media_server_index (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
 INSERT INTO media_server_index(id,revision) VALUES(1,0);`)
+	store.Register("media_servers", 2, `DELETE FROM media_server_hidden; UPDATE media_server_index SET revision=0; CREATE INDEX media_server_hidden_key ON media_server_hidden(key);`)
 }
 
 var (
@@ -74,8 +75,7 @@ type Settings struct {
 type Catalog interface {
 	KeysByProviderID(context.Context, string, string, []core.MediaType) ([]core.RatingKey, error)
 	EpisodeKeys(context.Context, core.RatingKey) (map[[2]int]core.RatingKey, error)
-	AiredShowEpisodes(context.Context, []core.RatingKey) (map[core.RatingKey][]core.RatingKey, error)
-	WriteGeneration() uint64
+	core.StepAsideCatalogue
 }
 
 type snapshot struct {
@@ -85,17 +85,17 @@ type snapshot struct {
 }
 
 type Service struct {
-	db            *sql.DB
-	sealer        config.FieldSealer
-	cat           Catalog
-	client        *http.Client
-	log           *slog.Logger
-	wake          chan struct{}
-	indexRevision atomic.Uint64
-	held          atomic.Pointer[map[core.Protocol]core.StepAsideHeld]
-	mu            sync.Mutex
-	snapshots     map[int64]snapshot
-	revision      uint64
+	db        *sql.DB
+	sealer    config.FieldSealer
+	cat       Catalog
+	client    *http.Client
+	log       *slog.Logger
+	wake      chan struct{}
+	tvIndex   atomic.Pointer[indexedShows]
+	held      atomic.Pointer[map[core.Protocol]core.StepAsideHeld]
+	mu        sync.Mutex
+	snapshots map[int64]snapshot
+	revision  uint64
 }
 
 func New(db *sql.DB, sealer config.FieldSealer, cat Catalog, log *slog.Logger) *Service {
@@ -287,11 +287,9 @@ func (s *Service) Poll(ctx context.Context) {
 func (s *Service) Reload(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var revision uint64
-	if err := s.db.QueryRowContext(ctx, "SELECT revision FROM media_server_index WHERE id=1").Scan(&revision); err != nil {
+	if err := s.reloadIndex(ctx); err != nil {
 		return err
 	}
-	s.indexRevision.Store(revision)
 	rows, err := s.db.QueryContext(ctx, "SELECT id,protocol,snapshot_rev FROM media_servers WHERE step_aside=1 AND snapshot_rev>0")
 	if err != nil {
 		return err
@@ -338,10 +336,10 @@ func (s *Service) Reload(ctx context.Context) error {
 	s.revision++
 	views := make(map[core.Protocol]core.StepAsideHeld)
 	shows := make(map[core.Protocol]map[core.RatingKey]struct{})
-	for _, v := range next {
+	for id, v := range next {
 		h, ok := views[v.protocol]
 		if !ok {
-			h = core.StepAsideHeld{Rev: s.revision, Movies: map[core.RatingKey]struct{}{}, Episodes: map[core.RatingKey]struct{}{}, EpisodeShows: map[core.RatingKey]core.RatingKey{}}
+			h = core.StepAsideHeld{Rev: s.revision, Movies: map[core.RatingKey]struct{}{}, Episodes: map[core.RatingKey]struct{}{}, EpisodeShows: map[core.RatingKey]core.RatingKey{}, ShowCopies: map[core.RatingKey]map[int64]core.StepAsideShowCopy{}}
 			views[v.protocol] = h
 			shows[v.protocol] = map[core.RatingKey]struct{}{}
 		}
@@ -358,6 +356,11 @@ func (s *Service) Reload(ctx context.Context) error {
 					}
 					if parent != 0 {
 						h.EpisodeShows[key] = parent
+						special := m.Input.Season == 0
+						if !key.Allocated() {
+							special = key.Season() == 0
+						}
+						core.AddStepAsideEpisode(h.ShowCopies, id, parent, key, special)
 						shows[v.protocol][parent] = struct{}{}
 					}
 				}

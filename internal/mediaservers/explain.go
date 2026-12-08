@@ -38,18 +38,14 @@ func (s *Service) Explain(ctx context.Context, id int64, key core.RatingKey) (Ex
 		}
 		return out, nil
 	}
-	episodes, err := s.cat.AiredShowEpisodes(ctx, []core.RatingKey{key})
+	schedules, err := s.cat.StepAsideAiredEpisodes(ctx, []core.RatingKey{key})
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return Explanation{}, err
 	}
-	out.Aired = len(episodes[key])
-	for _, episode := range episodes[key] {
-		if _, ok := held.Episodes[episode]; ok {
-			out.Held++
-		}
-	}
-	full, _ := core.StepAsideCompleteness(held.Episodes, episodes, true)
-	_, complete := full[key]
+	aired := schedules[key].Aired
+	counts := aired.Counts(held.ShowCopies[key][id])
+	out.Aired, out.Held = counts.Aired, counts.Held
+	complete := counts.Complete()
 	switch {
 	case complete:
 		out.Cause = "held"

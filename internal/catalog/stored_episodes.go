@@ -206,7 +206,7 @@ func (c *Catalog) childFilterConds(alias string, f core.Filter, childExclude []c
 		}
 		conds = append(conds, c.orPlaybackPin(alias, clause))
 	}
-	if cond, a := c.stepAsideCondition(alias+".key", f); cond != "" {
+	if cond, a := c.stepAsideCondition(alias+".show_key", f); cond != "" {
 		conds = append(conds, cond)
 		args = append(args, a...)
 	}

@@ -417,10 +417,11 @@ func (s *Service) paceSessionInput(ctx context.Context, ss *session) (time.Durat
 	mediaHeaders := g.mediaHeaders.Clone()
 	g.mu.Unlock()
 	source, limit := s.tapSource(g)
+	tapLimit := limit
 	if g.releaseSlot != nil {
-		limit = 0
+		tapLimit = 0
 	}
-	joined, err := r.taps.canJoinOrOpen(g.rootTapKey(raw, headers, mediaHeaders), source, limit)
+	joined, err := r.taps.canJoinOrOpen(g.rootTapKey(raw, headers, mediaHeaders), source, tapLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -428,7 +429,15 @@ func (s *Service) paceSessionInput(ctx context.Context, ss *session) (time.Durat
 		g.paced.Store(true)
 		return 0, nil
 	}
-	return s.paceGrant(ctx, g)
+	wait, err := s.paceGrant(ctx, g)
+	now := time.Now()
+	if err == nil && !g.finite && r.taps.providerReleaseAt(source, limit, now).After(now) {
+		// Like the tune gap, an existing cooldown belongs to provider
+		// admission. Keep it outside the candidate's probe window.
+		err = r.taps.waitForProviderRelease(ctx, source, limit)
+		wait += time.Since(now)
+	}
+	return wait, err
 }
 
 // paceGrant books and waits the provider's tune gap at most once for g.
@@ -1401,10 +1410,16 @@ func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g
 		return nil, errRelayUnsupported
 	}
 	s.applyStreamURLPolicy(&client, g.policy)
+	var account string
+	var limit int
+	if !segment && !g.finite {
+		account, limit = s.tapSource(g)
+	}
+	cached, _ := ctx.Value(tapRedirectAttemptKey{}).(bool)
 	// A provider that sells connections counts every attempt; it gets one,
-	// not a burst of retries.
+	// apart from paced retries for a connection-limit refusal.
 	attempts := 3
-	if cached, _ := ctx.Value(tapRedirectAttemptKey{}).(bool); cached || g.admitting.Load() && !segment {
+	if cached || g.admitting.Load() && !segment {
 		attempts = 1
 	} else if segment {
 		attempts = 2
@@ -1420,7 +1435,16 @@ func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g
 		return relayIOTimeout
 	}
 	var last error
-	for attempt := 0; attempt < attempts; attempt++ {
+	var limitRetries int
+	for attempt := 1; ; {
+		if account != "" {
+			if err := s.inputRelay.taps.waitForProviderRelease(ctx, account, limit); err != nil {
+				if limitRetries > 0 && ctx.Err() == nil {
+					return nil, last
+				}
+				return nil, err
+			}
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 		if err != nil {
 			return nil, errRelayUnsupported
@@ -1480,16 +1504,25 @@ func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g
 			last = Diagnose("upstream_headers", err)
 		} else {
 			last = providerResponseError(res.StatusCode)
-		}
-		if attempt < attempts-1 {
-			select {
-			case <-ctx.Done():
-				return nil, core.ErrNotAvailable
-			case <-time.After(time.Duration(attempt+1) * 100 * time.Millisecond):
+			if res.StatusCode == 509 && account != "" {
+				s.inputRelay.taps.noteProviderRelease(account, true, time.Now())
+				if cached || limitRetries >= 2 {
+					return nil, last
+				}
+				limitRetries++
+				continue
 			}
 		}
+		if attempt >= attempts {
+			return nil, last
+		}
+		select {
+		case <-ctx.Done():
+			return nil, core.ErrNotAvailable
+		case <-time.After(time.Duration(attempt) * 100 * time.Millisecond):
+		}
+		attempt++
 	}
-	return nil, last
 }
 
 // sniffHead returns the start of a body after any BOM and whitespace, reading

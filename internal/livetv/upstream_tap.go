@@ -179,8 +179,89 @@ type tapRegistry struct {
 
 // sourcePace spaces a source's new provider streams.
 type sourcePace struct {
-	next  time.Time   // earliest start of the next stream
-	opens []time.Time // starts in the last hour
+	next      time.Time   // earliest start of the next stream
+	opens     []time.Time // starts in the last hour
+	closedAt  time.Time   // last streaming response closed
+	refusedAt time.Time   // last connection-limit response
+}
+
+const providerReleaseGrace = 2 * time.Second
+const providerLimitMemory = time.Hour
+
+// A provider may still count a stream after the HTTP body has closed.
+// Track this per account, including separate logins on a pooled source.
+func (r *tapRegistry) noteProviderRelease(account string, refused bool, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.sourcePaceLocked(account)
+	if refused {
+		p.refusedAt = maxTime(p.refusedAt, now)
+	} else {
+		p.closedAt = maxTime(p.closedAt, now)
+	}
+}
+
+func (r *tapRegistry) providerReleaseAt(account string, limit int, now time.Time) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.pace[account]
+	if p == nil {
+		return time.Time{}
+	}
+	last := p.refusedAt
+	if limit == 1 || limit == 0 && last.Add(providerLimitMemory).After(now) {
+		last = maxTime(last, p.closedAt)
+	}
+	if last.IsZero() {
+		return time.Time{}
+	}
+	return last.Add(providerReleaseGrace)
+}
+
+func (r *tapRegistry) waitForProviderRelease(ctx context.Context, account string, limit int) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		at := r.providerReleaseAt(account, limit, time.Now())
+		wait := time.Until(at)
+		if wait <= 0 {
+			return nil
+		}
+		if deadline, ok := ctx.Deadline(); ok && !at.Before(deadline) {
+			return context.DeadlineExceeded
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (t *upstreamTap) trackMediaClose(closeBody closeFunc) closeFunc {
+	if t.source == "" || t.reg == nil {
+		return closeBody
+	}
+	return func() error {
+		err := closeBody()
+		t.reg.noteProviderRelease(t.source, false, time.Now())
+		return err
+	}
+}
+
+func (r *tapRegistry) sourcePaceLocked(source string) *sourcePace {
+	if r.pace == nil {
+		r.pace = map[string]*sourcePace{}
+	}
+	p := r.pace[source]
+	if p == nil {
+		p = &sourcePace{}
+		r.pace[source] = p
+	}
+	return p
 }
 
 // reserveOpen books the source's next stream start and returns how long the
@@ -191,14 +272,7 @@ func (r *tapRegistry) reserveOpen(source string, gap time.Duration, perHour int,
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.pace == nil {
-		r.pace = map[string]*sourcePace{}
-	}
-	p := r.pace[source]
-	if p == nil {
-		p = &sourcePace{}
-		r.pace[source] = p
-	}
+	p := r.sourcePaceLocked(source)
 	kept := p.opens[:0]
 	for _, at := range p.opens {
 		if now.Sub(at) < time.Hour {
@@ -1541,6 +1615,10 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	// its initial DATA frame) decide whether this is a transport stream the
 	// reserve can index and splice; anything else is relayed as before.
 	ts := !g.finite && tsPrefixWithType(body, ctype)
+	if !g.finite {
+		closer = t.trackMediaClose(closer)
+		openingBody = closer
+	}
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -2303,6 +2381,7 @@ func (s *Service) runTapRace(candCtx context.Context, candCancel context.CancelF
 		finishLose(providerResponseError(res.StatusCode))
 		return
 	}
+	closer = t.trackMediaClose(closer)
 	var silent atomic.Bool
 	timer := time.AfterFunc(time.Until(deadline), func() { silent.Store(true); candCancel() })
 	body := bufio.NewReaderSize(res.Body, 32<<10)
@@ -2484,6 +2563,7 @@ func (s *Service) reopenTap(ctx context.Context, t *upstreamTap, g *inputGrant, 
 		closer.Close()
 		return nil, providerResponseError(res.StatusCode)
 	}
+	closer = t.trackMediaClose(closer)
 	// The first packets must arrive within the same budget. A provider-wide
 	// stall answers and then sends nothing; holding this connection open
 	// until the budget ends resumes the moment the provider does, with

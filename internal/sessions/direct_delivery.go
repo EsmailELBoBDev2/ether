@@ -128,7 +128,7 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 	if ranges := r.Header.Values("Range"); len(ranges) > 0 && (len(ranges) != 1 || !directByteRange.MatchString(ranges[0])) {
 		return false
 	}
-	if caps.NeedsSameOriginMedia(s.caps, r.Header.Get("Sec-Fetch-Mode")) {
+	if s.public.Protocol != "vela" && caps.NeedsSameOriginMedia(s.caps, r.Header.Get("Sec-Fetch-Mode")) {
 		core.NoteMediaRelay(b.deps.Playback, s.playID, "this app requires media from Ether")
 		return false
 	}

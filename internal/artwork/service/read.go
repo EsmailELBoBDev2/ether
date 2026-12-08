@@ -18,6 +18,10 @@ import (
 // Read re-enumerates under current policy and descriptors before touching bytes.
 func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img frontend.Image, transform frontend.ArtworkTransform) ([]byte, string, error) {
 	ctx = kitimages.TrackCachePolicy(ctx)
+	ctx = artwork.WithArtworkRole(ctx, img.Kind)
+	if a.Keep != nil && req.Viewer != nil && req.Item != 0 && a.Keep(ctx, req.Item) {
+		ctx = artwork.WithKeptArtwork(ctx)
+	}
 	if a.LandscapeThumb {
 		req.Device.Language = ""
 	}
@@ -388,6 +392,10 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 	}
 }
 func (a Source) transform(ctx context.Context, reference string, data []byte, contentType string, transform frontend.ArtworkTransform) ([]byte, string, error) {
+	if a.Images != nil && a.Images.store != nil && !strings.HasPrefix(reference, frontend.ViewerAvatarPrefix) && !transform.Cover && !transform.Upscale {
+		transform.Width = a.Images.store.BucketForRole(ctx, transform.Width)
+		transform.Height = a.Images.store.BucketForRole(ctx, transform.Height)
+	}
 	if strings.HasPrefix(contentType, "image/svg+xml") {
 		if transform.Format == "" && !transform.Blur {
 			return data, contentType, nil

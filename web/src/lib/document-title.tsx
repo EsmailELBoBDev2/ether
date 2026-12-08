@@ -231,6 +231,7 @@ function resolveBuiltinSubparts(
         explorer: () => t("Explorer"),
         library: () => t("Library"),
         preloading: () => t("Preloading"),
+        artwork: () => t("Artwork"),
         libraries: () => t("Libraries"),
       });
       return label ? [label] : [];

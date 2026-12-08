@@ -878,7 +878,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if a.cfg != nil {
 		detail.enabled = func() bool { return a.cfg.Read().Personalize.MicroReasons }
 	}
-	scoped := &surfaceExperience{background: &a.background, Service: service, receipts: receipts, protocol: protocol, artwork: artworkSource, pluginLibs: deps.PluginLibraries, active: a.users.ActiveUser, rowViews: rowViews, rowCandidates: rows, revealDetail: func(viewer *core.Viewer, device core.Device, key core.RatingKey) {
+	scoped := &surfaceExperience{rememberHomeArtwork: a.rememberHomeArtwork, background: &a.background, Service: service, receipts: receipts, protocol: protocol, artwork: artworkSource, pluginLibs: deps.PluginLibraries, active: a.users.ActiveUser, rowViews: rowViews, rowCandidates: rows, revealDetail: func(viewer *core.Viewer, device core.Device, key core.RatingKey) {
 		if a.playback == nil || viewer == nil {
 			return
 		}
@@ -990,7 +990,8 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 }
 
 type surfaceExperience struct {
-	background *appWork
+	rememberHomeArtwork func(context.Context, []frontend.Row)
+	background          *appWork
 	*experience.Service
 	preloadArtworkTitles  func(context.Context, []core.RatingKey)
 	prepareExportChildren func(context.Context, *core.Viewer, []core.Title) (context.Context, error)
@@ -1641,11 +1642,19 @@ type rowCacheSlot struct {
 const homeRowCacheTTL = 15 * time.Second
 
 func (s *surfaceExperience) SnapshotRows(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
-	return s.cachedRows(ctx, req, false)
+	rows, err := s.cachedRows(ctx, req, false)
+	if err == nil && req.Placement == frontend.PlacementHome && s.rememberHomeArtwork != nil {
+		s.rememberHomeArtwork(ctx, rows)
+	}
+	return rows, err
 }
 
 func (s *surfaceExperience) Rows(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
-	return s.cachedRows(ctx, req, true)
+	rows, err := s.cachedRows(ctx, req, true)
+	if err == nil && req.Placement == frontend.PlacementHome && s.rememberHomeArtwork != nil {
+		s.rememberHomeArtwork(ctx, rows)
+	}
+	return rows, err
 }
 
 func (s *surfaceExperience) cachedRows(ctx context.Context, req frontend.RowRequest, issue bool) ([]frontend.Row, error) {

@@ -189,6 +189,8 @@ var tierUntouchedTables = []string{
 	// The NZB vault keeps release payloads and aliases; a removed title's
 	// releases are re-found by search, so the vault never pins a title.
 	"vault_",
+	// Artwork data and its retention markers do not pin catalogue metadata.
+	"artwork_budget", "artwork_entries", "artwork_home_titles", "artwork_packs",
 	// Durable trailer/extras lists are a rebuildable cache: a removed title's
 	// list is looked up again on its next open, so it never pins a title.
 	"extras_",

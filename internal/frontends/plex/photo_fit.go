@@ -42,6 +42,9 @@ func (s *Server) transformPhoto(r *http.Request, data []byte, contentType string
 	}
 	format := androidPhotoOutputFormat(r)
 	cache, _ := s.svc().images.(kitimages.VariantCache)
+	if buckets, ok := cache.(interface{ Bucket(int) int }); ok && !cover && !upscale {
+		width, height = buckets.Bucket(width), buckets.Bucket(height)
+	}
 	out, ct, err := kitimages.RasterVariant(r.Context(), cache, data, contentType, kitimages.RasterTransform{
 		Width: width, Height: height, Format: format, Fit: true, Cover: cover, Upscale: upscale, Quality: quality,
 	})

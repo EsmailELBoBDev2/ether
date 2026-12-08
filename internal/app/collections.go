@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/datafs"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/llm"
@@ -24,8 +27,19 @@ var testImagesHTTP *http.Client
 // config edits.
 func (a *App) collectionOptions(cfg config.Config) []collections.Option {
 	dataDir := a.opts.DataDir
+	var lockedBudget *int64
+	if raw, present := os.LookupEnv("ETHER_ARTWORK_BUDGET_BYTES"); present {
+		if value, err := strconv.ParseInt(raw, 10, 64); err == nil && value >= 0 && value <= 1<<50 {
+			lockedBudget = &value
+		} else {
+			a.log.Warn("invalid ETHER_ARTWORK_BUDGET_BYTES", "expected", "0 to 1125899906842624")
+		}
+	}
 	a.images = artwork.NewImages(artwork.ImagesOptions{
-		Dir:        filepath.Join(dataDir, "cache", "images"),
+		Database: a.db, PackDir: filepath.Join(dataDir, "artwork", "vault"),
+		LegacyDir: filepath.Join(dataDir, "cache", "images"),
+		Node:      a.cacheNodeID(), LockedBudget: lockedBudget,
+		DiskUsage:  func() (int64, int64, error) { return datafs.Usage(dataDir) },
 		HTTPClient: testImagesHTTP,
 		ImageURL:   a.tmdb.ImageURLFunc(),
 		Logger:     a.log.With("component", "images"),

@@ -24,6 +24,7 @@ import (
 
 // Source has no protocol server or protocol wire model dependencies.
 type Source struct {
+	Keep                 func(context.Context, core.RatingKey) bool
 	OwnerEnabled         func() bool
 	PosterGen            func() uint64
 	OwnerDir             string

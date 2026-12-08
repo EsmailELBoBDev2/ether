@@ -20,7 +20,11 @@ func (a *App) newRowViews(protocol core.Protocol, rows *experience.RowsService, 
 	}
 	d := experience.RuntimeRowViews{DB: a.db, PendingWatch: a.state.PendingWatchRevision, Protocol: protocol, Receipts: receipts, Visibility: visibility, Libraries: libraries, LiveLibraries: liveFn, Active: a.users.PolicyUser, CachedGet: a.catalog.CachedGet, CachedGetMany: a.catalog.CachedGetMany, Playlists: a.playlists, Situation: situationFor,
 		Snapshot: func(ctx context.Context, request frontend.RowRequest, situation core.HomeSituation) ([]frontend.Row, error) {
-			return snapshotRowCandidates(ctx, rows, request, situation, protocol)
+			result, err := snapshotRowCandidates(ctx, rows, request, situation, protocol)
+			if err == nil && request.Placement == frontend.PlacementHome {
+				a.rememberHomeArtwork(ctx, result)
+			}
+			return result, err
 		}}
 	if a.collections != nil {
 		d.Collections = a.collections

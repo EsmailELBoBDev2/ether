@@ -1846,6 +1846,7 @@ function collectionPageSources(libraries: ReturnType<typeof useCollectionLibrari
           min: 1,
           max: 10,
         },
+        { key: "votes", label: t("Minimum votes"), type: "count", min: 1, max: 2147483647 },
       ],
     },
     {
@@ -1996,7 +1997,14 @@ function CollectionOpening({
                         options={sources.map((s) => ({ value: s.kind, label: s.title }))}
                         disabled={disabled}
                         onChange={(kind) => {
-                          if (kind !== entry.source.kind) replace({ ...entry, source: { kind } });
+                          if (kind !== entry.source.kind)
+                            replace({
+                              ...entry,
+                              source: {
+                                kind,
+                                params: kind === "collection-rated" ? { votes: "100" } : undefined,
+                              },
+                            });
                         }}
                       />
                       <div className="flex items-center gap-1">

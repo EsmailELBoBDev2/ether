@@ -167,6 +167,7 @@ describe("Collection Studio editor", () => {
     expect(screen.getByRole("menuitem", { name: "Popularity" })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rating" }));
     const value = await screen.findByLabelText("Rule 1 value");
+    expect(screen.getByLabelText("Rule 2 value")).toHaveValue(100);
     await waitFor(
       () =>
         expect(
@@ -212,7 +213,10 @@ describe("Collection Studio editor", () => {
       .body as CollectionSpec;
     expect(created.name).toBe("Late-night thrillers");
     expect(created.browseInApps).toBe(true);
-    expect(created.rules).toEqual([{ field: "rating", op: "gte", value: 7 }]);
+    expect(created.rules).toEqual([
+      { field: "rating", op: "gte", value: 7 },
+      { field: "votes", op: "gte", value: 100 },
+    ]);
     // The editor now shows the saved collection.
     await waitFor(
       () => expect(calls(fake, "GET", "/collections/c").length).toBeGreaterThan(0),

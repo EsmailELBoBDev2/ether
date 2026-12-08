@@ -16,6 +16,32 @@ func cr(field, op string, v any) core.CollectionRule {
 	return core.CollectionRule{Field: field, Op: op, Value: b}
 }
 
+func TestDraftRatingVotes(t *testing.T) {
+	rating := cr("rating", "gte", 8)
+	genre := cr("genre", "is", "Comedy")
+	explicit := cr("votes", "gte", 500)
+	if got := withDraftRatingVotes([]core.CollectionRule{rating, explicit}, MatchAll); !reflect.DeepEqual(got, []core.CollectionRule{rating, explicit}) {
+		t.Fatalf("changed the supplied votes: %v", got)
+	}
+	rules, err := compileRules(withDraftRatingVotes([]core.CollectionRule{rating, genre}, MatchAny))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		title entry
+		want  bool
+	}{
+		{entry{rating: 10, votes: 1}, false},
+		{entry{rating: 8, votes: 100}, true},
+		{entry{rating: 10, votes: 99}, false},
+		{entry{rating: 4, votes: 1, genresLC: []string{"comedy"}}, true},
+	} {
+		if got := matchesRules(&cand{e: &tc.title}, rules, MatchAny, &evalCtx{}); got != tc.want {
+			t.Errorf("rating %v, votes %d, genres %v: match = %v; want %v", tc.title.rating, tc.title.votes, tc.title.genresLC, got, tc.want)
+		}
+	}
+}
+
 func TestMissingNumericMetadataNeverMatches(t *testing.T) {
 	for _, field := range []string{"rating", "votes", "popularity", "runtime"} {
 		for _, rule := range []core.CollectionRule{

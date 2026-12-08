@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,8 +38,9 @@ type rule struct {
 	from, to   dateValue
 	within     time.Duration
 	boolVal    bool
-	region     string // watchProvider rules
-	ratingRank int    // contentRating gte/lte
+	region     string  // watchProvider rules
+	ratingRank int     // contentRating gte/lte
+	children   []*rule // rating and vote conditions that must all match
 }
 
 // dateValue is an absolute date or an offset from "now".
@@ -133,6 +135,23 @@ func compileRules(rs []core.CollectionRule) ([]*rule, error) {
 }
 
 func compileRule(cr core.CollectionRule) (*rule, error) {
+	if cr.Field == "group" {
+		var children []core.CollectionRule
+		if cr.Op != "is" || json.Unmarshal(cr.Value, &children) != nil || len(children) == 0 || len(children) > 50 {
+			return nil, fmt.Errorf("expected a group of 1 to 50 rating or vote conditions")
+		}
+		for _, child := range children {
+			if child.Field != "rating" && child.Field != "votes" {
+				return nil, fmt.Errorf("only rating and vote conditions can be grouped")
+			}
+		}
+		compiled, err := compileRules(children)
+		if err != nil {
+			return nil, err
+		}
+		return &rule{field: "group", children: compiled}, nil
+	}
+
 	class, ok := ruleFields[cr.Field]
 	if !ok {
 		return nil, fmt.Errorf("unknown field %q", cr.Field)
@@ -506,6 +525,9 @@ type evalCtx struct {
 // keywords were never fetched, say) fails positive conditions and passes
 // negative ones.
 func (r *rule) match(e *entry, ec *evalCtx) bool {
+	if r.field == "group" {
+		return !slices.ContainsFunc(r.children, func(child *rule) bool { return !child.match(e, ec) })
+	}
 	switch r.class {
 	case classTags:
 		return r.matchTags(e)

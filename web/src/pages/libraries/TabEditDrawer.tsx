@@ -24,7 +24,7 @@ import type { Rule, RuleField } from "../../lib/contract";
 import { formatNumber } from "../../lib/format";
 import { useAsync, useDebouncedValue } from "../../lib/hooks";
 import { libraryRowsHref } from "../../lib/recommendations";
-import { fieldMeta, isRuleComplete, type FieldMeta } from "../../lib/rules";
+import { fieldMeta, isRuleComplete, putRule, type FieldMeta } from "../../lib/rules";
 import { titlePosterURL } from "../../lib/titles";
 import { RuleRow } from "../collections/RuleRow";
 import {
@@ -851,7 +851,7 @@ function TabEditDrawerInner({
     }
     return {
       allowedFields: RULE_FIELDS.filter(
-        (f) => f === "year" || f === "rating" || Boolean(mapped[f]),
+        (f) => f === "year" || f === "rating" || f === "votes" || Boolean(mapped[f]),
       ),
       pluginFields: mapped,
     };
@@ -1289,7 +1289,7 @@ function TabEditDrawerInner({
                   renderCondition(
                     rule,
                     i,
-                    (next) => setRules(rules.map((r, idx) => (idx === i ? next : r))),
+                    (next) => setRules(putRule(rules, i, next, matchMode)),
                     () => {
                       setFreshRuleIndex(null);
                       setRules(rules.filter((_, idx) => idx !== i));
@@ -1322,10 +1322,14 @@ function TabEditDrawerInner({
                   onChange={(e) => {
                     if (!e.target.value) return;
                     setFreshRuleIndex(null);
-                    setRules([
-                      ...rules,
-                      newBrowseCondition(e.target.value, isPlugin ? library.kind : undefined),
-                    ]);
+                    setRules(
+                      putRule(
+                        rules,
+                        rules.length,
+                        newBrowseCondition(e.target.value, isPlugin ? library.kind : undefined),
+                        matchMode,
+                      ),
+                    );
                   }}
                 >
                   <option value="">{t("More conditions…")}</option>

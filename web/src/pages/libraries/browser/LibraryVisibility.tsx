@@ -33,7 +33,13 @@ import { apiFetch } from "../../../lib/api";
 import { formatNumber } from "../../../lib/format";
 import type { Rule, RuleField } from "../../../lib/contract";
 import { useAsync, useDebouncedValue } from "../../../lib/hooks";
-import { describeRule, fieldMeta, isRuleComplete, type FieldMeta } from "../../../lib/rules";
+import {
+  describeRule,
+  fieldMeta,
+  isRuleComplete,
+  putRule,
+  type FieldMeta,
+} from "../../../lib/rules";
 import { titlePosterURL } from "../../../lib/titles";
 import { RuleRow } from "../../collections/RuleRow";
 
@@ -276,6 +282,7 @@ export function RulesPanel({
         (f) =>
           f === "year" ||
           f === "rating" ||
+          f === "votes" ||
           (pluginFields[f] && !hiddenPluginFields.has(pluginFields[f])),
       )
     : ([...FIELDS, "library"] satisfies RuleField[]);
@@ -853,7 +860,7 @@ export function RulesPanel({
                 renderCondition(
                   rule,
                   j,
-                  (v) => update(open, { rules: editing.rules.map((r, k) => (k === j ? v : r)) }),
+                  (v) => update(open, { rules: putRule(editing.rules, j, v, editing.match) }),
                   () => update(open, { rules: editing.rules.filter((_, k) => k !== j) }),
                 ),
               )}
@@ -863,10 +870,12 @@ export function RulesPanel({
                 onChange={(e) => {
                   if (e.target.value)
                     update(open, {
-                      rules: [
-                        ...editing.rules,
+                      rules: putRule(
+                        editing.rules,
+                        editing.rules.length,
                         newBrowseCondition(e.target.value, pluginLibrary?.kind),
-                      ],
+                        editing.match,
+                      ),
                     });
                 }}
               >

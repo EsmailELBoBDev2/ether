@@ -8,7 +8,7 @@ import type {
   RuleOp,
   Source,
 } from "./contract";
-import { localized, t, tn } from "../i18n";
+import { getLocale, localized, t, tn } from "../i18n";
 import { canonicalRating, NOT_RATED, ratingLevelLabel } from "./contentRatings";
 import type { Descriptor, ExtendText } from "./extend";
 import { textOf } from "./extend";
@@ -472,6 +472,38 @@ export function newRule(field: RuleField): Rule {
   return { field, op: meta.defaultOp, value: valueFor(meta, meta.defaultOp) };
 }
 
+/** Insert or replace a condition as an editor action. Existing rating edits
+ * and votes removal take the ordinary update path. */
+export function putRule(rules: Rule[], index: number, next: Rule, match: string): Rule[] {
+  const updated = rules.slice();
+  const isRating = (rule?: Rule) =>
+    rule &&
+    [
+      "rating",
+      "browse:rating",
+      "browse:minRating",
+      "browse:maxRating",
+      "browse:excludeRatings",
+    ].includes(rule.field);
+  const isVotes = (rule: Rule) =>
+    ["votes", "browse:votes", "browse:minVotes", "browse:maxVotes"].includes(rule.field);
+  const addVotes =
+    isRating(next) &&
+    !isRating(rules[index]) &&
+    !rules.some((rule, i) => i !== index && isVotes(rule));
+  const votes: Rule = { field: "votes", op: "gte", value: 100 };
+  updated.splice(
+    index,
+    1,
+    ...(addVotes
+      ? match === "all"
+        ? [next, votes]
+        : [{ field: "group", op: "is", value: [next, votes] } satisfies Rule]
+      : [next]),
+  );
+  return updated;
+}
+
 export function withOp(rule: Rule, op: RuleOp): Rule {
   const meta = fieldMeta(rule.field);
   if (!meta) return { ...rule, op };
@@ -580,6 +612,10 @@ export function excludesUnrated(spec: CollectionSpec): boolean {
 /** One-line human description, e.g. "Genre is any of Horror, Thriller". */
 export function describeRule(rule: Rule, allValues = false): string {
   const meta = fieldMeta(rule.field);
+  if (rule.field === "group" && Array.isArray(rule.value)) {
+    const children = rule.value.map((child: Rule) => describeRule(child, allValues));
+    return `(${new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(children)})`;
+  }
   const label = meta?.label ?? rule.field;
   const v = rule.value;
   if (meta?.kind === "bool")

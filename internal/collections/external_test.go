@@ -522,14 +522,17 @@ func TestGenerateDraftsResolvesAndValidates(t *testing.T) {
 	if sp.Name != "80s Sci-Fi Critics Loved" || sp.MediaType != "movie" || sp.Sort != "rating" || sp.Limit != 50 || !sp.SortDesc {
 		t.Fatalf("spec: %+v", sp)
 	}
-	if len(sp.Rules) != 5 {
-		t.Fatalf("the invalid rule should be dropped, kept %d: %+v", len(sp.Rules), sp.Rules)
+	if len(sp.Rules) != 6 {
+		t.Fatalf("expected the invalid rule to be replaced by a votes condition: %+v", sp.Rules)
+	}
+	if votes := sp.Rules[4]; votes.Field != "votes" || votes.Op != "gte" || string(votes.Value) != "100" {
+		t.Fatalf("expected at least 100 votes alongside the rating: %+v", votes)
 	}
 	if sp.Rules[1].Op != "is" || sp.Rules[2].Op != "lte" {
 		t.Fatalf("ops not normalised: %+v", sp.Rules)
 	}
-	if !strings.Contains(string(sp.Rules[4].Value), `"id":1002`) {
-		t.Fatalf("keyword not resolved to a TMDB id: %s", sp.Rules[4].Value)
+	if !strings.Contains(string(sp.Rules[5].Value), `"id":1002`) {
+		t.Fatalf("keyword not resolved to a TMDB id: %s", sp.Rules[5].Value)
 	}
 	if len(sp.Sources) != 2 || sp.Sources[1].ID != 1002 {
 		t.Fatalf("sources: %+v", sp.Sources)

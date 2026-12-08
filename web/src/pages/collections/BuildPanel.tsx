@@ -29,6 +29,7 @@ import {
   paramOptions,
   SORTS,
   newRule,
+  putRule,
   newSourceFromDescriptor,
   sourceDescriptor,
   type CollectionSourceMeta,
@@ -241,9 +242,60 @@ export function BuildPanel({
       )}
     </>
   );
+  const ruleMatch = (key: "rules" | "exclude") => (key === "rules" ? spec.match : "any");
+  const renderRule = (
+    key: "rules" | "exclude",
+    rule: Rule,
+    index: number,
+    onChange: (next: Rule) => void,
+    onRemove: () => void,
+    inGroup = false,
+  ): React.ReactNode => {
+    if (rule.field === "group" && Array.isArray(rule.value)) {
+      const children = rule.value as Rule[];
+      return (
+        <fieldset className="space-y-2 rounded-lg border border-border p-3">
+          <legend className="px-1 text-sm text-fg-muted">{t("All")}</legend>
+          {children.map((child, i) => (
+            <div key={i}>
+              {renderRule(
+                key,
+                child,
+                i,
+                (next) => onChange({ ...rule, value: putRule(children, i, next, "all") }),
+                () => {
+                  const remaining = children.filter((_, j) => j !== i);
+                  if (remaining.length) onChange({ ...rule, value: remaining });
+                  else onRemove();
+                },
+                true,
+              )}
+            </div>
+          ))}
+        </fieldset>
+      );
+    }
+    return (
+      <>
+        <RuleRow
+          index={index}
+          kind={key === "rules" ? "include" : "exclude"}
+          rule={rule}
+          mediaType={spec.mediaType}
+          region={region}
+          kidContext={kidContext}
+          personRoles={personRoles}
+          allowedFields={inGroup ? ["rating", "votes"] : undefined}
+          onChange={onChange}
+          onRemove={onRemove}
+        />
+        {ruleHelp(rule.field)}
+      </>
+    );
+  };
   const addRule = (key: "rules" | "exclude", field: RuleField) => {
     setRuleMenu(null);
-    setRules(key, [...spec[key], newRule(field)]);
+    setRules(key, putRule(spec[key], spec[key].length, newRule(field), ruleMatch(key)));
   };
   const toggleRuleMenu = (key: "rules" | "exclude", button: HTMLButtonElement) => {
     if (ruleMenu !== key) button.closest("section")?.scrollIntoView?.({ block: "start" });
@@ -395,30 +447,19 @@ export function BuildPanel({
           />
         ) : (
           <div className="space-y-2">
-            {spec.rules.map((r, i) => (
+            {spec.rules.map((rule, i) => (
               <div key={i}>
-                <RuleRow
-                  index={i}
-                  kind="include"
-                  rule={r}
-                  mediaType={spec.mediaType}
-                  region={region}
-                  kidContext={kidContext}
-                  personRoles={personRoles}
-                  onChange={(next) =>
-                    setRules(
-                      "rules",
-                      spec.rules.map((x, j) => (j === i ? next : x)),
-                    )
-                  }
-                  onRemove={() =>
+                {renderRule(
+                  "rules",
+                  rule,
+                  i,
+                  (next) => setRules("rules", putRule(spec.rules, i, next, ruleMatch("rules"))),
+                  () =>
                     setRules(
                       "rules",
                       spec.rules.filter((_, j) => j !== i),
-                    )
-                  }
-                />
-                {ruleHelp(r.field)}
+                    ),
+                )}
               </div>
             ))}
           </div>
@@ -464,30 +505,20 @@ export function BuildPanel({
           <EmptyHint text={t("Nothing excluded.")} />
         ) : (
           <div className="space-y-2">
-            {spec.exclude.map((r, i) => (
+            {spec.exclude.map((rule, i) => (
               <div key={i}>
-                <RuleRow
-                  index={i}
-                  kind="exclude"
-                  rule={r}
-                  mediaType={spec.mediaType}
-                  region={region}
-                  kidContext={kidContext}
-                  personRoles={personRoles}
-                  onChange={(next) =>
-                    setRules(
-                      "exclude",
-                      spec.exclude.map((x, j) => (j === i ? next : x)),
-                    )
-                  }
-                  onRemove={() =>
+                {renderRule(
+                  "exclude",
+                  rule,
+                  i,
+                  (next) =>
+                    setRules("exclude", putRule(spec.exclude, i, next, ruleMatch("exclude"))),
+                  () =>
                     setRules(
                       "exclude",
                       spec.exclude.filter((_, j) => j !== i),
-                    )
-                  }
-                />
-                {ruleHelp(r.field)}
+                    ),
+                )}
               </div>
             ))}
           </div>

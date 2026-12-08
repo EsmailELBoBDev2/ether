@@ -34,7 +34,8 @@ func collectionPageSources() []core.RowSourceInfo {
 		}},
 		{Kind: collectionPopular, Title: "Popular", Group: "top", Params: []core.RowParam{media}},
 		{Kind: collectionRated, Title: "Top rated", Group: "top", Params: []core.RowParam{
-			{Key: "rating", Label: "Minimum rating out of 10", Type: core.ParamCount, Default: "7", Min: 1, Max: 10}, media,
+			{Key: "rating", Label: "Minimum rating out of 10", Type: core.ParamCount, Default: "7", Min: 1, Max: 10},
+			{Key: "votes", Label: "Minimum votes", Type: core.ParamCount, Min: 1, Max: 2147483647}, media,
 		}},
 		{Kind: collectionGenre, Title: "Genre", Group: "browse", Params: []core.RowParam{
 			{Key: "genre", Label: "Genre", Type: core.ParamText, Required: true, Max: 80}, media,
@@ -216,6 +217,7 @@ func collectionRowItems(source core.RowSource, now time.Time, members []core.Tit
 	days, _ := strconv.Atoi(source.Param("days", "30"))
 	cutoff := now.AddDate(0, 0, -days)
 	rating, _ := strconv.Atoi(source.Param("rating", "7"))
+	votes, _ := strconv.Atoi(source.Param("votes", "0"))
 	useAdded := source.Param("date", "release") == "added"
 	genre := strings.TrimSpace(source.Param("genre", ""))
 	recentDate := func(t *core.Title) time.Time {
@@ -237,7 +239,7 @@ func collectionRowItems(source core.RowSource, now time.Time, members []core.Tit
 				continue
 			}
 		case collectionRated:
-			if t.Rating < float64(rating) {
+			if t.Rating < float64(rating) || t.VoteCount < votes {
 				continue
 			}
 		case collectionGenre:

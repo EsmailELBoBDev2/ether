@@ -378,7 +378,13 @@ function planDescribe(prompts: string[], mediaType: string): DescribeStep[] {
   });
   const steps: DescribeStep[] = [];
   if (spec.sort === "rating" && prompts.length === 1) {
-    const loose = { ...spec, rules: spec.rules.filter((r) => r.field !== "votes") };
+    const hasRating = spec.rules.some((rule) => rule.field === "rating");
+    const loose = {
+      ...spec,
+      rules: hasRating
+        ? spec.rules.map((rule) => (rule.field === "votes" ? { ...rule, value: 100 } : rule))
+        : spec.rules.filter((rule) => rule.field !== "votes"),
+    };
     steps.push({
       text: "I'll start from your whole catalogue and keep only what matches. ",
       draft: draft(loose),

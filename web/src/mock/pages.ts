@@ -1424,7 +1424,11 @@ export function createPagesMock(deps: Deps) {
               case "collection-rated":
                 title = "Top rated";
                 titles = titles
-                  .filter((item) => (item.rating ?? 0) >= Number(rating))
+                  .filter(
+                    (item) =>
+                      (item.rating ?? 0) >= Number(rating) &&
+                      item.votes >= Number(source.params?.votes ?? 0),
+                  )
                   .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
                 break;
               case "collection-genre":

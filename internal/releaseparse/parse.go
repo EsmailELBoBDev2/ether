@@ -35,6 +35,7 @@ var (
 	// Anime absolute numbering and "Season N - EE" / "Nth Season - EE"
 	// (parseAbsoluteEpisode, parseSeasonDashEpisode).
 	reAbsoluteBracket     = regexp.MustCompile(`(?i)(?:^|\s)-\s+(\d{1,4})(?:\s*v\d{1,2})?(?:\s*[\[(]|\s*$|\s+(?:END|FINAL)\b)`)
+	reAbsoluteTitled      = regexp.MustCompile(`(?i)\s-\s+(\d{1,4})(?:\s*v\d{1,2})?\s+-\s+\p{L}`)
 	reAbsoluteTag         = regexp.MustCompile(`(?i)\s-\s(\d{1,4})(?:\s*v\d{1,2})?`)
 	reDashNumber          = regexp.MustCompile(`\s-\s(\d{1,4})(?:\s*v\d{1,2})?\b`)
 	reSeasonShortDashEp   = regexp.MustCompile(`(?i)\bS(\d{1,4})\s+-\s+(\d{1,4})(?:v\d{1,4})?\b`)
@@ -138,7 +139,7 @@ func Parse(name string) core.ReleaseInfo {
 	upper := " " + strings.ToUpper(spaced) + " "
 
 	// Season / episode.
-	absolute, absoluteAt := parseAbsoluteEpisode(normStem, spaced)
+	absolute, absoluteAt := parseAbsoluteEpisode(normStem, spaced, group != "" && strings.HasPrefix(raw, "["))
 	var markerAt int
 	if absolute > 0 {
 		// Explicit anime numbering must not be reinterpreted as packed chapters.
@@ -1125,11 +1126,16 @@ func parseSeasonDashEpisode(spaced string) (season, episode, at int, ok bool) {
 // "Show - 12 END". stem keeps the name's brackets, which mark the number's
 // end; at is the dash's offset in spaced. Batch ranges ("01-12") and
 // years ("Godzilla - 1954 (1080p)") are not episodes.
-func parseAbsoluteEpisode(stem, spaced string) (episode, at int) {
+func parseAbsoluteEpisode(stem, spaced string, leadingGroup bool) (episode, at int) {
 	if reSeasonCourDashEp.MatchString(spaced) {
 		return 0, -1
 	}
 	m := reAbsoluteBracket.FindStringSubmatch(stem)
+	// A leading release group and a second spaced dash identify the titled
+	// anime form: "[Group] Show - 090 - Episode Title".
+	if m == nil && leadingGroup {
+		m = reAbsoluteTitled.FindStringSubmatch(stem)
+	}
 	if m == nil {
 		if m = reAbsoluteTag.FindStringSubmatch(spaced); m == nil || !releaseTagFollows(spaced[strings.Index(spaced, m[0])+len(m[0]):]) {
 			return 0, -1

@@ -166,6 +166,8 @@ type Title struct {
 	// AbsoluteEpisode counts an episode from the series start across its
 	// regular seasons; 0 when an earlier season's size is unknown (additive).
 	AbsoluteEpisode int `json:"absoluteEpisode,omitempty"`
+	// ShowEpisodeCount is the catalogue total used for absolute search padding.
+	ShowEpisodeCount int `json:"-"`
 
 	Title         string `json:"title"`
 	OriginalTitle string `json:"originalTitle,omitempty"`

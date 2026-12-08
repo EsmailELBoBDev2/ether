@@ -296,6 +296,9 @@ func (e searchCacheEntry) serves(req core.SearchRequest) bool {
 	if c := courEnrichment(req); c != "" && c != courEnrichment(e.req) {
 		return false
 	}
+	if abs := releaseparse.AnimeSearchEpisodeToken(req); abs != "" && abs != releaseparse.AnimeSearchEpisodeToken(e.req) {
+		return false
+	}
 	return true
 }
 
@@ -882,7 +885,7 @@ func searchRequestFor(t *core.Title) core.SearchRequest {
 			showKey = t.Key.Parent().Parent()
 		}
 		req := core.SearchRequest{Type: core.TypeEpisode, ArrTitleKey: showKey, ArrEpisodeTVDB: t.IDs.TVDB, IDs: t.ShowIDs, EpisodeSource: t.EpisodeOrder.Source, Title: title, OriginalTitle: t.ShowOriginalTitle, EnglishTitle: t.ShowEnglishTitle, Year: t.ShowYear, Season: t.Season, Episode: t.Episode, EpisodeTitle: t.Title,
-			AbsoluteEpisode: t.AbsoluteEpisode, Anime: t.IsAnime(), AlternativeTitles: t.ShowAlternativeTitles, Released: cmp.Or(t.EpisodeAirDate, t.Released)}
+			AbsoluteEpisode: t.AbsoluteEpisode, ShowEpisodeCount: t.ShowEpisodeCount, Anime: t.IsAnime(), AlternativeTitles: t.ShowAlternativeTitles, Released: cmp.Or(t.EpisodeAirDate, t.Released)}
 		// Some MY5 releases of Surgeons omit "or Death" from the series title (#961).
 		if req.Season > 0 && req.Episode > 0 && (req.IDs.TVDB == 437453 || (req.IDs.TVDB == 0 && req.IDs.TMDB == 231082)) {
 			req.AlternativeTitles = append([]string{"Surgeons A Matter of Life"}, req.AlternativeTitles...)

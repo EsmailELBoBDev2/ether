@@ -13,7 +13,7 @@ func TestHydrateAbsoluteEpisodes(t *testing.T) {
 	ctx := context.Background()
 	c := newChunkTestCatalog(t)
 	aired := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
-	show := core.Title{Key: core.ShowKey(100), Type: core.TypeShow, Title: "Anime", Released: aired}
+	show := core.Title{Key: core.ShowKey(100), Type: core.TypeShow, Title: "Anime", LeafCount: 177, Released: aired}
 	gapped := core.Title{Key: core.ShowKey(200), Type: core.TypeShow, Title: "Gapped", Released: aired}
 	season := func(sh core.Title, n, count int) core.Title {
 		return core.Title{Key: core.SeasonKey(sh.Key.TMDB(), n), Type: core.TypeSeason, ShowKey: sh.Key, Season: n, ChildCount: count, Title: "Season", Released: aired}
@@ -35,6 +35,13 @@ func TestHydrateAbsoluteEpisodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, want := range []int{7, 61 + 77 + 5, 0, 0, 3, 61 + 77 + 5} {
+		wantCount := 0
+		if items[i].ShowKey == show.Key {
+			wantCount = show.LeafCount
+		}
+		if got := items[i].ShowEpisodeCount; got != wantCount {
+			t.Errorf("item %d: show episode count %d, want %d", i, got, wantCount)
+		}
 		if got := items[i].AbsoluteEpisode; got != want {
 			t.Errorf("item %d S%dE%d: absolute %d, want %d", i, items[i].Season, items[i].Episode, got, want)
 		}

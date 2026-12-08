@@ -403,7 +403,7 @@ type seriesIdentity struct {
 	certifications                          map[string]string
 	imdb, original, english                 string
 	tvdb                                    int64
-	year                                    int
+	year, episodeCount                      int
 	keywords                                []string
 	altTitles                               []string
 	seasonCounts                            map[int]int
@@ -709,6 +709,9 @@ func (c *Catalog) hydrateShows(ctx context.Context, items []core.Title) error {
 				items[i].EnforcementRating = enf
 			}
 		}
+		if items[i].Type == core.TypeEpisode && show.episodeCount > 0 {
+			items[i].ShowEpisodeCount = show.episodeCount
+		}
 		if items[i].ShowYear == 0 {
 			items[i].ShowYear = show.year
 		}
@@ -828,7 +831,7 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 	}
 	q := `WITH wanted(key) AS (` + showKeys + `)
 SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COALESCE(t.original_title,''),
-	COALESCE(t.title,''),COALESCE(t.content_rating,''),COALESCE(t.english_title,''),COALESCE(t.enforcement_rating,''),COALESCE(t.certifications,''),
+	COALESCE(t.title,''),COALESCE(t.content_rating,''),COALESCE(t.english_title,''),COALESCE(t.enforcement_rating,''),COALESCE(t.certifications,''),COALESCE(t.leaf_count,0),
 	` + snapshot("keyword", "catalog_keywords WHERE key=wanted.key") + ", " +
 		snapshot("title", "catalog_alt_titles WHERE key=wanted.key") + ", " + seasonCounts +
 		" FROM wanted LEFT JOIN catalog_titles t ON t.key=wanted.key"
@@ -843,7 +846,7 @@ SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COAL
 		var certs string
 		var keywords, alternatives, seasons []byte
 		if err = rows.Scan(&key, &row.imdb, &row.tvdb, &row.year, &row.original, &row.title, &row.contentRating,
-			&row.english, &row.enforcementRating, &certs, &keywords, &alternatives, &seasons); err != nil {
+			&row.english, &row.enforcementRating, &certs, &row.episodeCount, &keywords, &alternatives, &seasons); err != nil {
 			return err
 		}
 		row.certifications = decodeCertifications(certs)

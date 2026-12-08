@@ -314,7 +314,7 @@ func (r *Runner) fallbackAttempts(req core.SearchRequest, movieCats, tvCats []in
 		out = append(out, kq)
 	}
 	// Anime releases are numbered from the series start ("Show - 1071").
-	if abs := releaseparse.AnimeSearchEpisode(req); abs > 0 && isTV {
+	if token := releaseparse.AnimeSearchEpisodeToken(req); token != "" && isTV {
 		allTitles := []string{}
 		if primary := sanitizeTitle(req.Title); primary != "" {
 			allTitles = append(allTitles, primary)
@@ -323,7 +323,7 @@ func (r *Runner) fallbackAttempts(req core.SearchRequest, movieCats, tvCats []in
 			aq := base
 			aq.season, aq.ep = 0, 0
 			aq.q = t
-			aq.keywords = fmt.Sprintf("%s %02d", t, abs)
+			aq.keywords = t + " " + token
 			out = append(out, aq)
 		}
 	}

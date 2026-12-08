@@ -738,6 +738,8 @@ type SearchRequest struct {
 	// start (0 = unknown), and Anime marks a series whose releases are
 	// commonly numbered that way (additive).
 	AbsoluteEpisode int
+	// ShowEpisodeCount is the series total, or zero when unknown.
+	ShowEpisodeCount int `json:",omitempty"`
 	// Cour and CourEpisode are the 1-based cour (part) number within Season
 	// and the 1-based episode number within that cour for multi-cour anime
 	// seasons (0 when unmapped or Cour 1).

@@ -20,6 +20,8 @@ func TestAnimeAbsoluteEpisodes(t *testing.T) {
 		{"[Group] Show - 24 END (1080p)", "Show", []int{24}, nil},
 		{"Show - 1100 1080p WEB", "Show", []int{1100}, nil},
 		{"[Group] Show - 7", "Show", []int{7}, nil},
+		{"[Anime Time] Naruto Shippuden - 090 - A Shinobi's Determination", "Naruto Shippuden", []int{90}, nil},
+		{"[Anime Time] Naruto Shippuden - 90 - A Shinobi's Determination", "Naruto Shippuden", []int{90}, nil},
 	} {
 		info := Parse(tc.name)
 		if info.Title != tc.title || !reflect.DeepEqual(info.AbsoluteEpisodes, tc.absolute) || !reflect.DeepEqual(info.Episodes, tc.episodes) {

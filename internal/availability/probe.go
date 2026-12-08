@@ -173,6 +173,9 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			}
 			t.ShowOriginalTitle = show.OriginalTitle
 			t.ShowYear = show.Year
+			if t.ShowEpisodeCount == 0 {
+				t.ShowEpisodeCount = show.LeafCount
+			}
 			if t.Language == "" {
 				t.Language = show.Language
 			}
@@ -199,6 +202,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 		req.Episode = t.Episode
 		req.EpisodeTitle = t.Title
 		req.AbsoluteEpisode = t.AbsoluteEpisode
+		req.ShowEpisodeCount = t.ShowEpisodeCount
 	}
 
 	sources := s.d.Feeds.FeedSources()

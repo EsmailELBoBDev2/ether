@@ -419,7 +419,7 @@ func episodeToTitle(show core.Title, seasonName string, e tmdb.Episode) core.Tit
 	t := core.Title{
 		Key: core.EpisodeKey(show.IDs.TMDB, e.SeasonNumber, e.EpisodeNumber), Type: core.TypeEpisode,
 		IDs: core.IDs{TMDB: e.ID}, ShowKey: show.Key, ShowIDs: show.IDs, ShowTitle: show.Title, ShowOriginalTitle: show.OriginalTitle, ShowEnglishTitle: show.EnglishTitle, ShowYear: show.Year,
-		SeasonTitle: seasonName, Season: e.SeasonNumber, Episode: e.EpisodeNumber,
+		ShowEpisodeCount: show.LeafCount, SeasonTitle: seasonName, Season: e.SeasonNumber, Episode: e.EpisodeNumber,
 		Title: title, SortTitle: sortTitle(title), Summary: e.Overview, Released: rel,
 		StillPath: e.StillPath, PosterPath: e.StillPath, BackdropPath: show.BackdropPath,
 		Rating: e.VoteAverage, VoteCount: e.VoteCount,

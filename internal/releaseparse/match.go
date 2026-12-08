@@ -1,8 +1,9 @@
 package releaseparse
 
 import (
+	"fmt"
 	"slices"
-
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -904,6 +905,17 @@ func AnimeSearchEpisode(req core.SearchRequest) int {
 		return req.Episode
 	}
 	return 0
+}
+
+// AnimeSearchEpisodeToken formats the absolute number as release groups do,
+// using at least two digits and keeping that width when the total is unknown.
+func AnimeSearchEpisodeToken(req core.SearchRequest) string {
+	absolute := AnimeSearchEpisode(req)
+	if absolute == 0 {
+		return ""
+	}
+	width := max(2, len(strconv.Itoa(max(0, req.ShowEpisodeCount))))
+	return fmt.Sprintf("%0*d", width, absolute)
 }
 
 // SeriesRegionConflicts reports whether a release's trailing regional tag

@@ -138,7 +138,7 @@ func TestNyaasiDefinition(t *testing.T) {
 	}})
 	var b budget
 	rels, err := r.Search(context.Background(), core.SearchRequest{
-		Type: core.TypeEpisode, Title: "Sousou no Frieren", Anime: true, Season: 2, Episode: 3, AbsoluteEpisode: 3,
+		Type: core.TypeEpisode, Title: "Sousou no Frieren", Anime: true, Season: 2, Episode: 3, AbsoluteEpisode: 3, ShowEpisodeCount: 28,
 	}, []int{5070}, []int{5070}, b.reserve)
 	if err != nil {
 		t.Fatal(err)

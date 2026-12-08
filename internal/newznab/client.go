@@ -1142,6 +1142,9 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	// every other request stay as they were.
 	if req.Anime {
 		fmt.Fprintf(h, "|anime:%d", req.AbsoluteEpisode)
+		if token := releaseparse.AnimeSearchEpisodeToken(req); token != "" && token != fmt.Sprintf("%02d", releaseparse.AnimeSearchEpisode(req)) {
+			fmt.Fprintf(h, "|absolute-token:%s", token)
+		}
 		if req.Cour > 0 && req.CourEpisode > 0 {
 			fmt.Fprintf(h, "|cour:%d:%d", req.Cour, req.CourEpisode)
 		}
@@ -1466,11 +1469,11 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		// Anime releases are numbered from the series start ("Show - 1071")
 		// and indexers rarely map them to seasons: search the absolute
 		// number too. Identity checks still require the title and number.
-		if abs := releaseparse.AnimeSearchEpisode(req); abs > 0 {
+		if token := releaseparse.AnimeSearchEpisodeToken(req); token != "" {
 			for _, title := range titles {
 				v := base()
 				v.Set("t", "search")
-				v.Set("q", fmt.Sprintf("%s %02d", title, abs))
+				v.Set("q", title+" "+token)
 				attempts = append(attempts, v)
 			}
 		}

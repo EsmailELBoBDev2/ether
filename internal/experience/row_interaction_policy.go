@@ -229,6 +229,17 @@ func (p RowInteractionPolicy) allowedImpression(ctx context.Context, u *core.Use
 		return false
 	}
 	for _, entry := range imp.Entries {
+		if entry.Kind == string(frontend.RowEntryTitle) && entry.Watchlist {
+			key, err := core.ParseRatingKey(entry.ID)
+			if err != nil {
+				return false
+			}
+			title, err := p.Get(core.WithCatalogViewer(ctx, u), key)
+			if err != nil || title == nil || title.Key != key || !p.Visibility.RowTitle(ctx, u, title, entry.Watchlist) {
+				return false
+			}
+			continue
+		}
 		if entry.Kind == string(frontend.RowEntryCollection) {
 			if checker, ok := p.Collections.(collectionCardHeaders); ok {
 				key, err := core.ParseRatingKey(entry.ID)

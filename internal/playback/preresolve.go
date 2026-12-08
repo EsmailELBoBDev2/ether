@@ -924,7 +924,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					res, err = m.nextWarmResolution(ctx, session, &tried, audioRejected, alternates)
 				}
 				if err != nil || res == nil {
-					lastErr = err
+					// Keep lastErr paired with lastRel so replacement can reject
+					// the failed source when no cached alternate is available.
 					break
 				}
 				if id := res.PreferenceFailed; id != "" && !slices.Contains(tried, id) {

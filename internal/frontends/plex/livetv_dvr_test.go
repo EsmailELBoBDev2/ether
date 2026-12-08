@@ -95,6 +95,10 @@ func TestLiveDVRSubscriptionWire(t *testing.T) {
 	if resp.Code != http.StatusOK {
 		t.Fatalf("template: %d %s", resp.Code, resp.Body)
 	}
+	fr := f.request(t, http.MethodGet, template, map[string]string{"Accept": "application/json", "X-Plex-Language": "fr"})
+	if fr.Code != http.StatusOK || !strings.Contains(fr.Body.String(), "Cet épisode") {
+		t.Fatalf("French template: %d %s", fr.Code, fr.Body)
+	}
 	templates := decodeJSON(t, resp)["SubscriptionTemplate"].([]any)
 	subscriptions := templates[0].(map[string]any)["MediaSubscription"].([]any)
 	if len(subscriptions) != 2 {

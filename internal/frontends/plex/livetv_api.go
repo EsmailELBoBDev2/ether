@@ -298,7 +298,7 @@ func (s *Server) handleLiveDVRs(w http.ResponseWriter, r *http.Request) {
 	var settings []model.Setting
 	if rec, ok := s.svc().liveTV.(frontend.LiveDVR); ok {
 		if opts, err := rec.LiveDVRDefaults(r.Context(), FromContext(r.Context()).User, nil); err == nil {
-			settings = dvrPaddingSettings(opts)
+			settings = dvrPaddingSettings(recordingLabels(r), opts)
 			w.Header().Set("Cache-Control", "private, no-store")
 		}
 	}

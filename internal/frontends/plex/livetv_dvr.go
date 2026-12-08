@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -173,15 +174,15 @@ func dvrMinutes(d *time.Duration) string {
 	return strconv.Itoa(int(d.Minutes()))
 }
 
-func dvrPaddingSettings(opts frontend.LiveRecordingOptions) []model.Setting {
+func dvrPaddingSettings(labels dvrLabels, opts frontend.LiveRecordingOptions) []model.Setting {
 	return []model.Setting{
-		dvrSetting("startOffsetMinutes", "Minutes before start", "int", dvrMinutes(opts.PrePad), "0", "", true, false),
-		dvrSetting("endOffsetMinutes", "Minutes after end", "int", dvrMinutes(opts.PostPad), "0", "", true, false),
+		dvrSetting("startOffsetMinutes", labels.before, "int", dvrMinutes(opts.PrePad), "0", "", true, false),
+		dvrSetting("endOffsetMinutes", labels.after, "int", dvrMinutes(opts.PostPad), "0", "", true, false),
 	}
 }
 
-func dvrSettings(opts frontend.LiveRecordingOptions, kind int, md *model.Metadata) []model.Setting {
-	rows := dvrPaddingSettings(opts)
+func dvrSettings(labels dvrLabels, opts frontend.LiveRecordingOptions, kind int, md *model.Metadata) []model.Setting {
+	rows := dvrPaddingSettings(labels, opts)
 	rows = append(rows, dvrSetting("oneShot", "", "bool", strconv.FormatBool(kind == dvrOnce), "false", "", false, true),
 		dvrSetting("recordPartials", "", "bool", "true", "true", "", false, true),
 		dvrSetting("minVideoQuality", "", "int", "0", "0", "", false, true),
@@ -193,7 +194,7 @@ func dvrSettings(opts frontend.LiveRecordingOptions, kind int, md *model.Metadat
 		return rows
 	}
 	newOnly, keep, channel, slot := "false", "0", "-1", "-1"
-	channels, times := "-1:Any", "-1:Any"
+	channels, times := "-1:"+labels.any, "-1:"+labels.any
 	if opts.NewOnly != nil {
 		newOnly = strconv.FormatBool(*opts.NewOnly)
 	}
@@ -222,11 +223,14 @@ func dvrSettings(opts frontend.LiveRecordingOptions, kind int, md *model.Metadat
 			}
 		}
 	}
+	keepChoices := fmt.Sprintf("0:%s|5:%s|3:%s|1:%s|-3:%s|-7:%s|-30:%s", labels.allEpisodes,
+		fmt.Sprintf(labels.latest, 5), fmt.Sprintf(labels.latest, 3), labels.latestOne,
+		fmt.Sprintf(labels.pastDays, 3), fmt.Sprintf(labels.pastDays, 7), fmt.Sprintf(labels.pastDays, 30))
 	return append(rows,
-		dvrSetting("onlyNewAirings", "New episodes only", "bool", newOnly, "false", "", false, false),
-		dvrSetting("lineupChannel", "Channel", "text", channel, "-1", channels, true, false),
-		dvrSetting("startTimeslot", "Airing time", "int", slot, "-1", times, true, false),
-		dvrSetting("autoDeletionItemPolicyUnwatchedLibrary", "Keep", "int", keep, "0", "0:All episodes|5:5 latest episodes|3:3 latest episodes|1:Latest episode|-3:Past 3 days|-7:Past 7 days|-30:Past 30 days", true, false),
+		dvrSetting("onlyNewAirings", labels.newOnly, "bool", newOnly, "false", "", false, false),
+		dvrSetting("lineupChannel", labels.channel, "text", channel, "-1", channels, true, false),
+		dvrSetting("startTimeslot", labels.airingTime, "int", slot, "-1", times, true, false),
+		dvrSetting("autoDeletionItemPolicyUnwatchedLibrary", labels.keep, "int", keep, "0", keepChoices, true, false),
 	)
 }
 
@@ -308,6 +312,7 @@ func (s *Server) handleDVRTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	md := s.liveProgrammeMetadata(c, p, !p.Start.After(s.now()), s.liveGuideLogo(r, c))
+	labels := recordingLabels(r)
 	makeTemplate := func(kind int, title string, selected bool) dvrSubscription {
 		params := url.Values{
 			"hints[guid]": {md.GUID}, "hints[ratingKey]": {p.ID}, "hints[title]": {md.Title},
@@ -324,16 +329,16 @@ func (s *Server) handleDVRTemplate(w http.ResponseWriter, r *http.Request) {
 		params.Set("params[libraryType]", libraryType)
 		return dvrSubscription{Type: kind, Title: title, dvrSubscriptionFields: dvrSubscriptionFields{
 			SectionID: int(section), Parameters: params.Encode(), Selected: &selected,
-			AiringsType: "All Airings", Video: &md, Setting: dvrSettings(opts, kind, &md),
+			AiringsType: labels.allAirings, Video: &md, Setting: dvrSettings(labels, opts, kind, &md),
 		}}
 	}
-	title := "This Episode"
+	title := labels.episode
 	if movie {
-		title = "This Movie"
+		title = labels.movie
 	}
 	rows := []dvrSubscription{makeTemplate(dvrOnce, title, true)}
 	if !movie {
-		rows = append(rows, makeTemplate(dvrSeries, "All Episodes", false))
+		rows = append(rows, makeTemplate(dvrSeries, labels.allEpisodes, false))
 	}
 	s.write(w, r, &dvrResponse{Size: 1, Templates: []dvrTemplate{{Subscriptions: rows}}})
 }
@@ -394,23 +399,23 @@ func (s *Server) handleDVRCreate(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusConflict)
 		return
 	}
-	sub := s.dvrSubscriptionFor(job, rule, int(section))
+	sub := s.dvrSubscriptionFor(recordingLabels(r), job, rule, int(section))
 	s.write(w, r, &dvrResponse{Size: 1, Subscriptions: []dvrSubscription{sub}})
 }
 
-func (s *Server) dvrSubscriptionFor(job frontend.LiveRecording, rule frontend.LiveRecordingRule, section int) dvrSubscription {
+func (s *Server) dvrSubscriptionFor(labels dvrLabels, job frontend.LiveRecording, rule frontend.LiveRecordingRule, section int) dvrSubscription {
 	if rule.ID != "" {
 		md := &model.Metadata{RatingKey: rule.ProgrammeID, Title: rule.Title, GUID: rule.ShowGUID, Type: "show"}
 		if rule.ProgrammeID != "" {
 			md.Key = liveProviderPath + "/metadata/" + url.PathEscape(rule.ProgrammeID)
 		}
 		return dvrSubscription{Key: dvrSubscriptionKey(rule.ID), Type: dvrSeries, Title: rule.Title, dvrSubscriptionFields: dvrSubscriptionFields{
-			SectionID: section, Video: md, Setting: dvrSettings(rule.Options, dvrSeries, md),
+			SectionID: section, Video: md, Setting: dvrSettings(labels, rule.Options, dvrSeries, md),
 		}}
 	}
 	md := s.dvrJobMetadata(job)
 	return dvrSubscription{Key: dvrSubscriptionKey(job.ID), Type: dvrOnce, Title: job.Title, dvrSubscriptionFields: dvrSubscriptionFields{
-		SectionID: section, Video: &md, Setting: dvrSettings(job.Options, dvrOnce, &md),
+		SectionID: section, Video: &md, Setting: dvrSettings(labels, job.Options, dvrOnce, &md),
 	}}
 }
 
@@ -449,9 +454,10 @@ func (s *Server) dvrList(w http.ResponseWriter, r *http.Request) []dvrSubscripti
 	w.Header().Set("Cache-Control", "private, no-store")
 	tv := s.dvrLibraryID(r, rec, u, false)
 	movie := s.dvrLibraryID(r, rec, u, true)
+	labels := recordingLabels(r)
 	rows := make([]dvrSubscription, 0, len(rules)+len(jobs))
 	for _, rule := range rules {
-		rows = append(rows, s.dvrSubscriptionFor(frontend.LiveRecording{}, rule, tv))
+		rows = append(rows, s.dvrSubscriptionFor(labels, frontend.LiveRecording{}, rule, tv))
 	}
 	for _, job := range jobs {
 		if job.RuleID == "" {
@@ -459,7 +465,7 @@ func (s *Server) dvrList(w http.ResponseWriter, r *http.Request) []dvrSubscripti
 			if job.Programme.Item.MediaType == "movie" {
 				section = movie
 			}
-			rows = append(rows, s.dvrSubscriptionFor(job, frontend.LiveRecordingRule{}, section))
+			rows = append(rows, s.dvrSubscriptionFor(labels, job, frontend.LiveRecordingRule{}, section))
 		}
 	}
 	return rows
@@ -518,7 +524,7 @@ func (s *Server) handleDVRSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		section := s.dvrLibraryID(r, rec, u, job.Programme.Item.MediaType == "movie")
-		sub := s.dvrSubscriptionFor(job, rule, section)
+		sub := s.dvrSubscriptionFor(recordingLabels(r), job, rule, section)
 		s.write(w, r, &dvrResponse{Size: 1, Subscriptions: []dvrSubscription{sub}})
 		return
 	}
@@ -620,6 +626,6 @@ func (s *Server) handleDVRPrefs(w http.ResponseWriter, r *http.Request) {
 		s.writeDVRError(w, r, err)
 		return
 	}
-	settings := dvrPaddingSettings(opts)
+	settings := dvrPaddingSettings(recordingLabels(r), opts)
 	s.write(w, r, &dvrResponse{Size: len(settings), Setting: settings})
 }

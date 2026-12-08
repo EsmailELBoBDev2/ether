@@ -1545,7 +1545,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		if key, ok := playPickKey(req); ok {
 			pick = s.peekWarmPick(key)
 		}
-		if res := s.reuseVerifiedPlay(ctx, req, sreq, profile, prepared, pick, &trace); res != nil {
+		if res := s.reuseVerifiedPlay(ctx, req, sreq, profile, prepared, pick, library, discovered, &trace); res != nil {
 			optimisticPick = pick.optimistic
 			if req.Prefer != "" {
 				selector, slotRelease = req.Prefer, res.Release.ID

@@ -1217,6 +1217,7 @@ export interface CandidateTrace {
   route?: string;
 }
 export interface ResolverTrace {
+  playbackReason?: string;
   pluginKind?: boolean;
   downgrade?: string;
   discovery?: { path: string; count: number; rescue?: boolean }[];

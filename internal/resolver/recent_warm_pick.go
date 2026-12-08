@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -121,7 +122,7 @@ func (s *Service) reuseWarmPick(ctx context.Context, key warmPickKey, ranked []c
 		if s.checkReleaseChoice(ctx, c.rel, pick.nzb) != nil {
 			continue
 		}
-		if !pick.verified || (i != 0 && !equivalentHedge(lead, c, margin)) {
+		if !pick.verified || (i != 0 && (!equivalentHedge(lead, c, margin) || !s.canReuseAutoWinner(key.title, ranked, i, tr))) {
 			pool.warm = pick
 			return nil
 		}
@@ -135,7 +136,7 @@ func (s *Service) reuseWarmPick(ctx context.Context, key warmPickKey, ranked []c
 // reuseVerifiedPlay admits the preceding Play's exact NZB after its optimistic
 // check has populated the verification cache. Re-rank with the current request
 // so changed policy, client limits, and playback exclusions still apply.
-func (s *Service) reuseVerifiedPlay(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, prepared *core.Resolution, pick recentWarmPick, trace *Trace) *core.Resolution {
+func (s *Service) reuseVerifiedPlay(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, prepared *core.Resolution, pick recentWarmPick, library, feed []core.Release, trace *Trace) *core.Resolution {
 	// A single verified release cannot establish the best mobile quality.
 	if mobileAuto(req.Client) {
 		return nil
@@ -161,14 +162,30 @@ func (s *Service) reuseVerifiedPlay(ctx context.Context, req core.ResolveRequest
 			rel.SourceHash != "" && pick.release.SourceHash != "" && rel.SourceHash != pick.release.SourceHash) {
 		return nil
 	}
+	cached, ok := s.searchEntryFor(search)
+	if !ok {
+		return nil
+	}
+	pool := slices.Concat(cached.results, library, feed)
+	if prepared != nil {
+		pool = withRelease(pool, prepared.Release)
+		pool = append(pool, prepared.Alternates...)
+	}
+	pool = withRelease(pool, pick.release)
 	local := *trace
 	local.Candidates = nil
-	core.NotePrivate(ctx, []core.Release{pick.release})
-	ranked, _, err := s.rankCandidatesLocal(core.WithLocalResponse(ctx), req, search, profile, []core.Release{pick.release}, &local, "", false)
+	core.NotePrivate(ctx, pool)
+	ranked, _, err := s.rankCandidatesLocal(core.WithLocalResponse(ctx), req, search, profile, pool, &local, "", false)
 	if err != nil || len(ranked) == 0 {
 		return nil
 	}
-	c := ranked[0]
+	favorRequestedSource(ranked, req.Client)
+	prioritizeOwnerTracks(ranked)
+	i := slices.IndexFunc(ranked, func(c candidate) bool { return pick.matches(c.rel) })
+	if i < 0 || !s.canReuseAutoWinner(req.Title.Key, ranked, i, &local) {
+		return nil
+	}
+	c := ranked[i]
 	if core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
 		return nil
 	}
@@ -181,5 +198,5 @@ func (s *Service) reuseVerifiedPlay(ctx context.Context, req core.ResolveRequest
 	ct.Reason = "reused verified play selection"
 	*trace = local
 	trace.Discovery = append(trace.Discovery, DiscoveryTrace{Path: "verified-play", Count: 1})
-	return s.acceptResolution(ctx, req.Title.Key, ranked, 0, bytes.Clone(pick.nzb), trace)
+	return s.acceptResolution(ctx, req.Title.Key, ranked, i, bytes.Clone(pick.nzb), trace)
 }

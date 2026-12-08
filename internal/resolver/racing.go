@@ -139,6 +139,10 @@ func (s *Service) resolution(key core.RatingKey, cands []candidate, winner int, 
 	})
 	ct := tr.Candidates[cands[winner].trace]
 	res.HealthVerified = ct.HealthChecked && ct.Healthy && !tr.Unverified
+	if tr.preferredRelease != cands[winner].rel.ID && winner > 0 && !ct.Pinned {
+		tr.PlaybackReason = rankedFallbackReason(cands[:winner], tr)
+		res.SelectionDetail = tr.PlaybackReason
+	}
 	if cands[winner].fallback || cands[winner].belowScore {
 		res.QualityFallback = qualityFallbackReason(cands[winner].rel, tr)
 		tr.Downgrade = res.QualityFallback
@@ -304,12 +308,18 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			// add-on-ordered sources validate strictly in add-on order.
 			count = 1
 		} else {
-			// A race stays inside one policy tier and priority band. A healthy
-			// fallback must not be selected while a primary in this window is
-			// still valid. It never includes an on-demand link or an add-on-ordered
-			// release.
+			// Keep a wave inside one policy tier and source band. It can
+			// sample several resolutions, but only quality peers can race
+			// each other to playback.
+			lead := cands[base]
 			same := 1
-			for same < count && !cands[base+same].rel.OpensOnDemand() && cands[base+same].keys.addonOrder == 0 && cands[base+same].keys.sourceBand == cands[base].keys.sourceBand && samePreferenceTier(cands[base], cands[base+same]) && releasepolicy.Equivalent(cands[base].policy, cands[base+same].policy) && pluginKeysEqual(cands[base], cands[base+same]) {
+			for same < count {
+				peer := cands[base+same]
+				if peer.rel.OpensOnDemand() || peer.keys.addonOrder > 0 ||
+					peer.keys.sourceBand != lead.keys.sourceBand || !samePreferenceTier(lead, peer) ||
+					!releasepolicy.Equivalent(lead.policy, peer.policy) || !pluginKeysEqual(lead, peer) {
+					break
+				}
 				same++
 			}
 			count = same
@@ -317,13 +327,25 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 		workCtx, cancel := context.WithCancel(ctx)
 		results := make(chan validation, count)
 		var wg sync.WaitGroup
+		var tierStarts [4]int
 		for j := 0; j < count; j++ {
 			i := base + j
+			if j > 0 {
+				tierStarts[j] = tierStarts[j-1]
+				if !sameTier(cands[base+tierStarts[j]], cands[i]) {
+					tierStarts[j] = j
+				}
+			}
 			s.launchValidation(&wg, workCtx, cands[i], i, base+count >= limit, results)
 		}
 		winner := -1
 		var nzb []byte
+		var settled [4]bool
+		settledPrefix := 0
 		for j := 0; j < count; j++ {
+			if winner >= 0 && settledPrefix >= tierStarts[winner-base] {
+				break
+			}
 			v := <-results
 			if v.budgetExhausted {
 				budgetHit = true
@@ -353,6 +375,10 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 				budgetHit = true
 				continue
 			}
+			settled[v.index-base] = true
+			for settledPrefix < count && settled[settledPrefix] {
+				settledPrefix++
+			}
 			ct := &tr.Candidates[cands[v.index].trace]
 			ct.Attempted = true
 			ct.FetchDuration = v.fetchDuration
@@ -378,9 +404,11 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 					s.noteStartup(cands[v.index].rel, max(v.fetchDuration+v.healthDuration, time.Microsecond))
 				}
 				s.recordReputation(ctx, cands[v.index].rel.Indexer, true)
-				winner = v.index
-				nzb = v.nzb
-				break
+				if winner < 0 || tierStarts[v.index-base] < tierStarts[winner-base] {
+					winner = v.index
+					nzb = v.nzb
+				}
+				continue
 			}
 			ct.Rejected = true
 			ct.err = v.err
@@ -400,7 +428,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 		}
 		cancel()
 		wg.Wait()
-		if winner >= 0 {
+		if winner >= 0 && settledPrefix >= tierStarts[winner-base] {
 			return winner, nzb, nil
 		}
 		base += count

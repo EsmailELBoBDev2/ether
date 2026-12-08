@@ -387,3 +387,14 @@ func (s *Service) logResolveEnd(ctx context.Context, tr *Trace, resolved *core.R
 	}
 	log.Debug("resolver: resolve end", attrs...)
 }
+
+// rankedFallbackReason uses the order actually offered to validation. Scores
+// displayed in the console do not include every profile or device preference.
+func rankedFallbackReason(higher []candidate, tr *Trace) string {
+	for _, c := range higher {
+		if ct := tr.Candidates[c.trace]; !ct.Rejected {
+			return "Higher-ranked releases did not become ready in time."
+		}
+	}
+	return "Higher-ranked releases did not pass their playback checks."
+}

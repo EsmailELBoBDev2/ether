@@ -106,10 +106,6 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		if mobile && !hasSearch && !isPrepared {
 			continue
 		}
-		if mobile && (c.keys.position != ranked[0].keys.position || c.keys.height != ranked[0].keys.height) &&
-			!((!hasSearch || cached.incomplete) && isPrepared) {
-			continue
-		}
 		if attempt.Err() != nil {
 			return nil
 		}
@@ -160,6 +156,12 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		}
 	}
 	for _, i := range ready {
+		if attempt.Err() != nil {
+			return nil
+		}
+		if !s.canReuseAutoWinner(req.Title.Key, ranked, i, &local) {
+			continue
+		}
 		var payload []byte
 		if c := ranked[i]; hasPrepared && c.rel.ID == prepared.Release.ID {
 			if !s.preparedReadyValid(attempt, req.Title.Key, c.rel, prepared.NZB) {
@@ -228,4 +230,23 @@ func (s *Service) preparedReadyValid(ctx context.Context, titleKey core.RatingKe
 		return true
 	}
 	return s.checkReleaseChoice(ctx, rel, payload) == nil
+}
+
+// canReuseAutoWinner checks every candidate the ready release would bypass.
+// A health verdict can independently rule out a candidate, but lack of a
+// cached payload or probe is no evidence that it would fail playback.
+func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, index int, trace *Trace) bool {
+	pick := ranked[index]
+	for _, lead := range ranked[:index] {
+		ct := trace.Candidates[lead.trace]
+		failed := ct.Rejected && (ct.err == nil || permanentFailure(ct.err) ||
+			!ct.HealthChecked && permanentGrabFailure(ct.err))
+		if failed || s.recentlyFailedRelease(lead.rel) || s.isBadRelease(lead.rel) || s.rejectedFor(key, lead.rel) {
+			continue
+		}
+		if !sameQuality(lead, pick) || pick.rel.Score < lead.rel.Score {
+			return false
+		}
+	}
+	return true
 }

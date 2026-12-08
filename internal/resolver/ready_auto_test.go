@@ -423,3 +423,27 @@ func TestPreferredPinBeatsPreparedAutoAndCachedDiscovery(t *testing.T) {
 		})
 	}
 }
+
+func TestPreparedAutoChecksHigherRankedCachedTier(t *testing.T) {
+	title := matrixTitle()
+	releases := movieReleases()
+	prepared := withParsed(releases[1])
+	s := New(&fakeIndexer{releases: releases}, fakeHealth{}, nil, testCfg(), Options{
+		ProbedMedia: func(r core.Release) (core.MediaInfo, bool) {
+			if r.ID != prepared.ID {
+				return core.MediaInfo{}, false
+			}
+			return core.MediaInfo{Streams: []core.StreamInfo{
+				{Type: "video", Codec: "h264", Width: 1920, Height: 1080},
+			}}, true
+		},
+	})
+	defer s.Close()
+	ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+	s.rememberSearchResults(searchRequestFor(title), releases)
+	res, err := s.RecheckPreparedAuto(ctx, core.ResolveRequest{Title: title, Client: appleTVCaps()},
+		&core.Resolution{Title: title.Key, Release: prepared, NZB: []byte("prepared"), HealthVerified: true})
+	if err != nil || res == nil || res.Release.ID != "uhd" || !res.HealthVerified {
+		t.Fatalf("Auto did not check and pick UHD: %+v, %v", res, err)
+	}
+}

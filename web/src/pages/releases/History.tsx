@@ -75,6 +75,7 @@ function normalizeTrace(raw: Record<string, unknown>, i: number): ResolverTrace 
   const nestedLimits = isPlainObject(nested.limits) ? nested.limits : {};
   return {
     pluginKind: raw.pluginKind === true,
+    playbackReason: typeof raw.playbackReason === "string" ? raw.playbackReason : undefined,
     titleKey: String(raw.titleKey ?? i),
     titleName: String(raw.titleName ?? t("Trace {n}", { n: i + 1 })),
     profile: String(raw.profile ?? ""),
@@ -509,6 +510,13 @@ export function TraceDetail({
   played?: boolean;
   playbackReason?: string;
 }) {
+  const reason = playbackReason || trace.playbackReason;
+  const reasonText =
+    reason === "Higher-ranked releases did not pass their playback checks."
+      ? t("Higher-ranked releases did not pass their playback checks.")
+      : reason === "Higher-ranked releases did not become ready in time."
+        ? t("Higher-ranked releases did not become ready in time.")
+        : reason;
   const ceilings = resolutionCeilings(trace);
   const rawError = trace.err || error;
   const summaryError = decisionErrorSummary(rawError);
@@ -538,7 +546,7 @@ export function TraceDetail({
           </code>
         </details>
       ) : null}
-      {playbackReason ? <p className="text-sm text-fg-muted">{playbackReason}</p> : null}
+      {reasonText ? <p className="text-sm text-fg-muted">{reasonText}</p> : null}
       {ceilings ? <p className="text-sm text-fg-muted">{ceilings}</p> : null}
       {trace.downgrade ? (
         <p className="text-sm text-fg-muted">{qualityFallback(trace.downgrade)}</p>

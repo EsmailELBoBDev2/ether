@@ -763,21 +763,27 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
       if (i === 1) block(rels[1]!.id, "health: missing articles", false);
       if (i === 2) block(rels[2]!.id, "Wrong audio language", true);
       const winner = i === 0 ? rels[2]! : rels[1]!;
+      const qualityFallback = i === 4;
+      const profile = qualityFallback ? "4K" : "1080p";
       const trace: ResolverTrace = {
         titleKey: m.key,
         titleName: p.name,
-        profile: "1080p",
+        profile,
         at: new Date(Date.now() - (i * 47 + 11) * 60000).toISOString(),
         searchDuration: 1.8e9,
         routing: i === 1 ? "Usenet first" : undefined,
         winner: i === 3 ? undefined : winner.id,
         err: i === 3 ? "no healthy candidates" : undefined,
         failover: i === 4,
+        playbackReason: qualityFallback
+          ? "Higher-ranked releases did not pass their playback checks."
+          : undefined,
         pinned: i === 0 ? rels[2]!.id : undefined,
         pinStatus: i === 0 ? "used" : undefined,
         chooser: i === 3 ? undefined : "auto",
         candidates: rels.map((r) => {
-          const j = judge(r, "1080p");
+          const j = judge(r, profile);
+          const failed = qualityFallback && r.id === rels[0]!.id;
           const won = i !== 3 && r.id === winner.id;
           return {
             releaseId: r.id,
@@ -785,9 +791,9 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
             indexer: r.indexer,
             score: j.score,
             size: r.size,
-            rejected: i === 3 ? true : !won && Boolean(j.reason),
-            reason: i === 3 && !j.reason ? "health: unhealthy" : j.reason,
-            healthChecked: won || (i === 3 && !j.reason),
+            rejected: failed || i === 3 || (!won && Boolean(j.reason)),
+            reason: failed || (i === 3 && !j.reason) ? "health: unhealthy" : j.reason,
+            healthChecked: won || failed || (i === 3 && !j.reason),
             healthy: won,
             fetchDuration: won ? 3.1e8 : 0,
             healthDuration: won ? 6.4e8 : 0,

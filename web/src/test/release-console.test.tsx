@@ -402,6 +402,16 @@ describe("Release history", () => {
     ).toBeInTheDocument();
   });
 
+  it("explains why Auto used a lower-ranked release in the decision drawer", async () => {
+    const { fake } = renderApp("/releases/history");
+    const movie = fake.catalog.filter((title) => title.type === "movie")[4]!;
+    fireEvent.click(await screen.findByText(`${movie.title} (${movie.year})`, {}, WAIT));
+    const drawer = await screen.findByRole("dialog");
+    expect(
+      await within(drawer).findByText("Higher-ranked releases did not pass their playback checks."),
+    ).toBeInTheDocument();
+  });
+
   it("does not keep a /releases/search page", async () => {
     const { fake } = renderApp("/releases/search?key=1000000000000550&title=Fight%20Club%20(1999)");
     expect(await screen.findByRole("tab", { name: "Profiles" }, WAIT)).toBeInTheDocument();

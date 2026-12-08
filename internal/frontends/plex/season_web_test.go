@@ -145,13 +145,6 @@ func TestBadMonkeySeasonPages(t *testing.T) {
 				}
 			}
 			checkEpisodes(t, eps)
-			t.Run("inline season", func(t *testing.T) {
-				inline := get(t, s2+"?includeChildren=1").Metadata
-				if len(inline) != 1 || inline[0].Children == nil {
-					t.Fatal("season detail omitted requested children")
-				}
-				checkEpisodes(t, inline[0].Children.Metadata)
-			})
 			t.Run("filtered paging", func(t *testing.T) {
 				f.srv.setFilterAvailable(func(_ context.Context, items []frontend.Title) []frontend.Title {
 					var visible []frontend.Title

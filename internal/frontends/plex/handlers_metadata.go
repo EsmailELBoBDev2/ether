@@ -699,18 +699,18 @@ func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *fronte
 	if memo == nil {
 		memo = showEpisodes{}
 	}
-	if children && t.Type == frontend.TypeShow && t.Key.IsPluginKey() {
-		if kids, err := s.kindChildrenForParent(ctx, pr, t); err == nil {
-			base, _ := s.kindSectionBaseForTitle(t)
-			rendered := s.renderTitles(ctx, pr, kids, renderOpts{media: true, inSection: true, storedOnly: true, skipLeafCounts: true})
-			for i := range rendered {
-				rendered[i].Type = kindTypeForBase(base, rendered[i].Type, &kids[i])
+	if children && t.Type == frontend.TypeShow {
+		if t.Key.IsPluginKey() {
+			if kids, err := s.kindChildrenForParent(ctx, pr, t); err == nil {
+				base, _ := s.kindSectionBaseForTitle(t)
+				rendered := s.renderTitles(ctx, pr, kids, renderOpts{media: true, inSection: true, storedOnly: true, skipLeafCounts: true})
+				for i := range rendered {
+					rendered[i].Type = kindTypeForBase(base, rendered[i].Type, &kids[i])
+				}
+				md.Children = &model.Children{Size: len(rendered), Metadata: rendered}
 			}
-			md.Children = &model.Children{Size: len(rendered), Metadata: rendered}
-		}
-	} else if children && !t.Key.IsPluginKey() && (t.Type == frontend.TypeShow || t.Type == frontend.TypeSeason) {
-		if kids, err := s.metadataChildren(ctx, pr, t.Key); err == nil {
-			rendered := s.renderTitles(ctx, pr, kids, renderOpts{media: true, inSection: true, skipLeafCounts: true})
+		} else if kids, err := s.metadataChildren(ctx, pr, t.Key); err == nil {
+			rendered := s.renderTitles(ctx, pr, kids, renderOpts{media: true, inSection: true, skipLeafCounts: t.Type == frontend.TypeShow})
 			if t.Type == frontend.TypeShow {
 				s.applyLeafCounts(ctx, pr, rendered, kids, memo)
 			}

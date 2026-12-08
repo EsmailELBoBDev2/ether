@@ -456,8 +456,8 @@ type LibrarySchedule struct {
 // LibraryScheduleDate is an inclusive range: "YYYY-MM-DD" once, or "MM-DD"
 // every year when Yearly is set.
 type LibraryScheduleDate struct {
-	From   string `json:"from"`
-	To     string `json:"to"`
+	From   string `json:"from,omitempty"`
+	To     string `json:"to,omitempty"`
 	Yearly bool   `json:"yearly,omitempty"`
 }
 

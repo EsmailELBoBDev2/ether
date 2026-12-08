@@ -1059,7 +1059,7 @@ art, including a landscape fallback when there is no poster.
 - `library.card`: `"poster"` (2:3, default), `"landscape"` (16:9; Ether serves the item's `thumb`, else `backdrop`, as `artwork[]` kind `"thumb"`, falling back to `poster`), or `"square"` (1:1).
 - `library.dateDisplay`: `"year"` (default) or `"date"`. When set to `"date"`, Vela receives `"dateDisplay": "date"` on the library (and on projected items alongside canonical `"airDate": "YYYY-MM-DD"`), and both Vela and the owner console display full `YYYY-MM-DD` dates from `item.released` instead of year-only labels. Useful for dated broadcasts, tournament VODs, or daily recordings.
 - `library.experience`: how apps present the whole library, as an experience id. Ether's ids are `"watch"` (films and TV: the app's ordinary library pages and tabs), `"listen"` (a listening app — in Vela a library sidebar, a persistent now-playing bar, a queue and full-screen Now Playing, in place of the tab strip), `"read"` (books and comics), `"gallery"` (photos and home videos) and `"live"` (a guide, multiview, sports). The set is open: any id matching `^[a-z][a-z0-9-]{0,31}$` is accepted, and an app that does not know an id presents the library as `watch`. It defaults by the kind's media class: `listen` for `music`, `audiobook` and `podcast`; `read` for `book`; `gallery` for `photo`; `watch` for everything else — so a music kind opts out with `"watch"` and a sports kind opts into `"live"`. Vela receives it as `experience` at the top level of every `/vela/v0/libraries` entry (always sent), and `features.libraryExperiences.experiences` lists Ether's ids. It is library-level only and unrelated to a tab's `layout` (`grid`/`list`/`timeline`). In the listen experience Vela builds its pages from the same data as any library: the library's rows (a `continue` row reads "Continue listening"), item roles, `media.credits` (author, narrator, host), episode dates and durations, played state and resume, and chapters.
-- `library.when`: an optional schedule for the whole library, in server local time, with the same fields as a Home row's schedule: `days` (0 = Sunday … 6), `dayparts`, `fromHour`/`toHour`, `months` (1–12), `dates` (inclusive `{from, to}` ranges, `"YYYY-MM-DD"` once or `"MM-DD"` with `yearly: true`) and `holidays` (ids such as `"christmas"`, `"halloween"`, `"ramadan"`). Every set field must match; within `dates` or `holidays` any one is enough. Outside the schedule the library is treated like one whose plugin is turned off: no app lists it (Plex, Jellyfin, Emby, Vela, Silo and adapters), its items do not appear in search or Home, and `/resolve` is not called. The console still lists it and pull sync keeps its items up to date, so it is full the moment it opens. Ether checks the schedules every minute and refreshes apps' cached library lists when one opens or closes. For example, an April Fools' Day library declares `"when": {"dates": [{"from": "04-01", "to": "04-01", "yearly": true}]}`.
+- `library.when`: an optional schedule for the whole library, in server local time, with the same fields as a Home row's schedule: `days` (0 = Sunday … 6), `dayparts`, `fromHour`/`toHour`, `months` (1–12), `dates` (inclusive `{from, to}` ranges, `"YYYY-MM-DD"` once or `"MM-DD"` with `yearly: true`) and `holidays` (ids such as `"christmas"`, `"halloween"`, `"ramadan"`). Every set field must match; within `dates` or `holidays` any one is enough. Outside the schedule the library is treated like one whose plugin is turned off: no app lists it (Plex, Jellyfin, Emby, Vela, Silo and adapters), its items do not appear in search or Home, and `/resolve` is not called. The console still lists it and pull sync keeps its items up to date, so it is full the moment it opens. Ether refreshes apps' cached library lists when a scheduled library opens or closes. For example, an April Fools' Day library declares `"when": {"dates": [{"from": "04-01", "to": "04-01", "yearly": true}]}`.
 - `library.tabs`: up to 50 entries of `{key, label, kind, level?, facet?, order?, card?, layout?, search?, searchPlaceholder?, sort?, direction?, filters?}` where `kind` is `"recommended"`, `"library"`, `"collections"`, `"people"`, `"view"`, or `"live"`. Keys match `^[a-z][a-z0-9-]{0,31}$` and are unique within the library; labels support `$t:` keys and follow copy rules (≤40 characters). Omitting `tabs` defaults to `Recommended` (`recommended`) and `Library` (`library`). `library`, `view`, `collections`, and `people` tabs may set optional `level` (naming a declared `levels[].key`) to scope browsing, facets, facet collections, and people lists to a non-root hierarchy level (for example an `Albums` or `Tracks` tab on an `artist -> album -> track` kind). Vela exposes `level` on each tab and accepts `?level=<key>` on `/items` and `/facets/{field}` (or inherits the tab's `level` from `?tab=<key>`); Plex `?type=8/9/10` and Jellyfin `IncludeItemTypes=MusicArtist/MusicAlbum/Audio` resolve to matching declared levels on the indexed SQL path.
   - **`"collections"` tabs**: may set `facet` (one of `browse.facets`), `order` (`"count"` default, or `"name"` for case-insensitive alphabetical ordering), `search` (`true` by default; set `false` to hide in-tab search), `searchPlaceholder` (optional localizable `$t:` or literal copy, ≤60 characters, when `search` is enabled), `sort` (one of `browse.sorts` or `"lastViewed"`), and `direction` (`"asc"` or `"desc"`, defaulting to `released` `desc` when `released` is declared). `GET /vela/v0/libraries/{id}/collections?tab=<tabKey>&query=<text>` pages those facet buckets (optionally filtered by case- and diacritic-insensitive word prefix on `query`, 1–100 characters after trimming) with the newest item's artwork, and opening one navigates to `/vela/v0/libraries/{id}/items?facet.<field>=<valueId>&sort=&direction=` (or `?collectionId=facet:<field>:<valueId>`).
   - **`"people"` tabs**: require `facet` referencing a declared `browse.facets` entry whose field has `type: "people"`, and accept `order` (`"name"` case-insensitive alphabetical by default, or `"count"`), `search` (`true` by default), and `searchPlaceholder` (optional localizable `$t:` or literal copy, ≤60 characters, when `search` is enabled). `sort` and `direction` are not used on `"people"` tabs. `GET /vela/v0/libraries/{id}/collections?tab=<tabKey>&query=<text>` pages the distinct root-level people in that field (with the same `query` word-prefix filter when `search` is enabled) as `{"id":"person:<personId>","kind":"person","person":{"id":"<personId>","name":"…","photo":…},"itemCount":N,"receiptToken":""}`, with portraits resolved in one batch per page; `<personId>` opens `GET /vela/v0/people/{id}` and `/vela/v0/people/{id}/titles`.
@@ -41430,10 +41430,10 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.mediaKinds[].library.when.dates[].yearly` | `boolean` | false | {} |
 | `ether.contributes.mediaKinds[].library.when.dayparts` | `array` | false | {} |
 | `ether.contributes.mediaKinds[].library.when.days` | `array` | false | {} |
-| `ether.contributes.mediaKinds[].library.when.fromHour` | `integer` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.fromHour` | `integer` | false | {"maximum":24,"minimum":0} |
 | `ether.contributes.mediaKinds[].library.when.holidays` | `array` | false | {} |
 | `ether.contributes.mediaKinds[].library.when.months` | `array` | false | {} |
-| `ether.contributes.mediaKinds[].library.when.toHour` | `integer` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.toHour` | `integer` | false | {"maximum":24,"minimum":0} |
 | `ether.contributes.mediaKinds[].lyrics` | `boolean` | false | {} |
 | `ether.contributes.mediaKinds[].match` | `object` | false | {} |
 | `ether.contributes.mediaKinds[].match.thresholdDefault` | `number` | false | {} |
@@ -42136,73 +42136,6 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
               ],
               "type": "object"
             },
-            "integrations": {
-              "items": {
-                "properties": {
-                  "defaultEnabled": {
-                    "type": "boolean"
-                  },
-                  "description": {
-                    "maxLength": 160,
-                    "type": "string"
-                  },
-                  "key": {
-                    "pattern": "^[a-z][a-z0-9-]{0,31}$",
-                    "type": "string"
-                  },
-                  "label": {
-                    "maxLength": 40,
-                    "type": "string"
-                  },
-                  "local": {
-                    "type": "boolean"
-                  },
-                  "logo": {
-                    "type": "string"
-                  },
-                  "mediaKinds": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "requiredFields": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "maxItems": 24,
-                    "type": "array"
-                  },
-                  "role": {
-                    "enum": [
-                      "catalog",
-                      "enrichment"
-                    ]
-                  },
-                  "settings": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "maxItems": 24,
-                    "type": "array"
-                  },
-                  "testRoute": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "key",
-                  "role",
-                  "label",
-                  "description",
-                  "mediaKinds"
-                ],
-                "type": "object"
-              },
-              "maxItems": 32,
-              "type": "array"
-            },
             "listSources": {
               "items": {
                 "properties": {
@@ -42281,9 +42214,35 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
               ],
               "type": "object"
             },
+            "integrations": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "required": ["key", "role", "label", "description", "mediaKinds"],
+                "properties": {
+                  "key": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"},
+                  "role": {"enum": ["catalog", "enrichment"]},
+                  "label": {"type": "string", "maxLength": 40},
+                  "description": {"type": "string", "maxLength": 160},
+                  "logo": {"type": "string"},
+                  "mediaKinds": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                  "requiredFields": {"type": "array", "maxItems": 24, "items": {"type": "string"}},
+                  "settings": {"type": "array", "maxItems": 24, "items": {"type": "string"}},
+                  "testRoute": {"type": "string"},
+                  "defaultEnabled": {"type": "boolean"},
+                  "local": {"type": "boolean"}
+                }
+              }
+            },
             "mediaKinds": {
               "items": {
                 "properties": {
+                  "searchCategories": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {"type": "integer", "minimum": 1000, "maximum": 8999}
+                  },
                   "art": {
                     "items": {
                       "properties": {
@@ -43183,17 +43142,27 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                           },
                           "dayparts": {
                             "items": {
+                              "enum": [
+                                "morning",
+                                "afternoon",
+                                "evening",
+                                "late"
+                              ],
                               "type": "string"
                             },
                             "type": "array"
                           },
                           "days": {
                             "items": {
+                              "maximum": 6,
+                              "minimum": 0,
                               "type": "integer"
                             },
                             "type": "array"
                           },
                           "fromHour": {
+                            "maximum": 24,
+                            "minimum": 0,
                             "type": "integer"
                           },
                           "holidays": {
@@ -43204,11 +43173,15 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                           },
                           "months": {
                             "items": {
+                              "maximum": 12,
+                              "minimum": 1,
                               "type": "integer"
                             },
                             "type": "array"
                           },
                           "toHour": {
+                            "maximum": 24,
+                            "minimum": 0,
                             "type": "integer"
                           }
                         },
@@ -43328,15 +43301,6 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                       }
                     },
                     "type": "object"
-                  },
-                  "searchCategories": {
-                    "items": {
-                      "maximum": 8999,
-                      "minimum": 1000,
-                      "type": "integer"
-                    },
-                    "maxItems": 16,
-                    "type": "array"
                   },
                   "sync": {
                     "properties": {
@@ -44055,32 +44019,17 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
           ]
         },
         "search": {
-          "additionalProperties": false,
           "description": "Global search participation. The default is enabled.",
-          "oneOf": [
-            {
-              "required": [
-                "global"
-              ]
-            },
-            {
-              "required": [
-                "globalSetting"
-              ]
-            }
-          ],
+          "type": "object",
+          "additionalProperties": false,
           "properties": {
-            "global": {
-              "description": "Include the plugin catalogue in global search.",
-              "type": "boolean"
-            },
-            "globalSetting": {
-              "description": "Key of a plugin boolean setting that controls global search participation.",
-              "minLength": 1,
-              "type": "string"
-            }
+            "global": {"type": "boolean", "description": "Include the plugin catalogue in global search."},
+            "globalSetting": {"type": "string", "minLength": 1, "description": "Key of a plugin boolean setting that controls global search participation."}
           },
-          "type": "object"
+          "oneOf": [
+            {"required": ["global"]},
+            {"required": ["globalSetting"]}
+          ]
         },
         "settings": {
           "description": "Settings schema, {} or {\"$ref\":\"file\"}."
@@ -70927,8 +70876,8 @@ type LibrarySchedule struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
-| `from` | `string` | emitted (validation may require a value) |  |
-| `to` | `string` | emitted (validation may require a value) |  |
+| `from` | `string` | may be omitted (see validation for conditions) |  |
+| `to` | `string` | may be omitted (see validation for conditions) |  |
 | `yearly` | `bool` | may be omitted (see validation for conditions) |  |
 
 
@@ -70938,8 +70887,8 @@ type LibrarySchedule struct {
 // LibraryScheduleDate is an inclusive range: "YYYY-MM-DD" once, or "MM-DD"
 // every year when Yearly is set.
 type LibraryScheduleDate struct {
-	From   string `json:"from"`
-	To     string `json:"to"`
+	From   string `json:"from,omitempty"`
+	To     string `json:"to,omitempty"`
 	Yearly bool   `json:"yearly,omitempty"`
 }
 ``````
@@ -85156,14 +85105,14 @@ export interface LibrarySchedule {
   /** 0 = Sunday … 6 = Saturday. */
   days?: number[];
   dayparts?: Array<"morning" | "afternoon" | "evening" | "late">;
-  /** Inclusive start hour (0–23). */
+  /** Inclusive start hour (0–24). */
   fromHour?: number;
-  /** Exclusive end hour (0–23); wraps past midnight when below fromHour. */
+  /** Exclusive end hour (0–24); wraps past midnight when below fromHour. */
   toHour?: number;
   /** 1 = January … 12. */
   months?: number[];
   /** Inclusive ranges: "YYYY-MM-DD" once, or "MM-DD" every year with yearly. */
-  dates?: Array<{ from: string; to: string; yearly?: boolean }>;
+  dates?: Array<{ from?: string; to?: string; yearly?: boolean }>;
   /** Holiday ids such as "christmas", "halloween" or "ramadan". */
   holidays?: string[];
 }

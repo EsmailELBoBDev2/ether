@@ -544,73 +544,6 @@
               ],
               "type": "object"
             },
-            "integrations": {
-              "items": {
-                "properties": {
-                  "defaultEnabled": {
-                    "type": "boolean"
-                  },
-                  "description": {
-                    "maxLength": 160,
-                    "type": "string"
-                  },
-                  "key": {
-                    "pattern": "^[a-z][a-z0-9-]{0,31}$",
-                    "type": "string"
-                  },
-                  "label": {
-                    "maxLength": 40,
-                    "type": "string"
-                  },
-                  "local": {
-                    "type": "boolean"
-                  },
-                  "logo": {
-                    "type": "string"
-                  },
-                  "mediaKinds": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "requiredFields": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "maxItems": 24,
-                    "type": "array"
-                  },
-                  "role": {
-                    "enum": [
-                      "catalog",
-                      "enrichment"
-                    ]
-                  },
-                  "settings": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "maxItems": 24,
-                    "type": "array"
-                  },
-                  "testRoute": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "key",
-                  "role",
-                  "label",
-                  "description",
-                  "mediaKinds"
-                ],
-                "type": "object"
-              },
-              "maxItems": 32,
-              "type": "array"
-            },
             "listSources": {
               "items": {
                 "properties": {
@@ -689,9 +622,35 @@
               ],
               "type": "object"
             },
+            "integrations": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "required": ["key", "role", "label", "description", "mediaKinds"],
+                "properties": {
+                  "key": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"},
+                  "role": {"enum": ["catalog", "enrichment"]},
+                  "label": {"type": "string", "maxLength": 40},
+                  "description": {"type": "string", "maxLength": 160},
+                  "logo": {"type": "string"},
+                  "mediaKinds": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                  "requiredFields": {"type": "array", "maxItems": 24, "items": {"type": "string"}},
+                  "settings": {"type": "array", "maxItems": 24, "items": {"type": "string"}},
+                  "testRoute": {"type": "string"},
+                  "defaultEnabled": {"type": "boolean"},
+                  "local": {"type": "boolean"}
+                }
+              }
+            },
             "mediaKinds": {
               "items": {
                 "properties": {
+                  "searchCategories": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {"type": "integer", "minimum": 1000, "maximum": 8999}
+                  },
                   "art": {
                     "items": {
                       "properties": {
@@ -1591,17 +1550,27 @@
                           },
                           "dayparts": {
                             "items": {
+                              "enum": [
+                                "morning",
+                                "afternoon",
+                                "evening",
+                                "late"
+                              ],
                               "type": "string"
                             },
                             "type": "array"
                           },
                           "days": {
                             "items": {
+                              "maximum": 6,
+                              "minimum": 0,
                               "type": "integer"
                             },
                             "type": "array"
                           },
                           "fromHour": {
+                            "maximum": 24,
+                            "minimum": 0,
                             "type": "integer"
                           },
                           "holidays": {
@@ -1612,11 +1581,15 @@
                           },
                           "months": {
                             "items": {
+                              "maximum": 12,
+                              "minimum": 1,
                               "type": "integer"
                             },
                             "type": "array"
                           },
                           "toHour": {
+                            "maximum": 24,
+                            "minimum": 0,
                             "type": "integer"
                           }
                         },
@@ -1736,15 +1709,6 @@
                       }
                     },
                     "type": "object"
-                  },
-                  "searchCategories": {
-                    "items": {
-                      "maximum": 8999,
-                      "minimum": 1000,
-                      "type": "integer"
-                    },
-                    "maxItems": 16,
-                    "type": "array"
                   },
                   "sync": {
                     "properties": {
@@ -2463,32 +2427,17 @@
           ]
         },
         "search": {
-          "additionalProperties": false,
           "description": "Global search participation. The default is enabled.",
-          "oneOf": [
-            {
-              "required": [
-                "global"
-              ]
-            },
-            {
-              "required": [
-                "globalSetting"
-              ]
-            }
-          ],
+          "type": "object",
+          "additionalProperties": false,
           "properties": {
-            "global": {
-              "description": "Include the plugin catalogue in global search.",
-              "type": "boolean"
-            },
-            "globalSetting": {
-              "description": "Key of a plugin boolean setting that controls global search participation.",
-              "minLength": 1,
-              "type": "string"
-            }
+            "global": {"type": "boolean", "description": "Include the plugin catalogue in global search."},
+            "globalSetting": {"type": "string", "minLength": 1, "description": "Key of a plugin boolean setting that controls global search participation."}
           },
-          "type": "object"
+          "oneOf": [
+            {"required": ["global"]},
+            {"required": ["globalSetting"]}
+          ]
         },
         "settings": {
           "description": "Settings schema, {} or {\"$ref\":\"file\"}."

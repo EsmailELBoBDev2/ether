@@ -502,29 +502,30 @@ func (c *KindCatalog) IsPluginLibraryActive(ctx context.Context, lib core.Librar
 	// missing/disabled providers too: a missing plugin must not cost one SQL
 	// lookup per candidate. The read-request memo expires after two seconds;
 	// background and write contexts still recheck the current record each time.
-	active, _ := reqmemo.Do(ctx, fmt.Sprintf("plugin-library-active:%p:%v:%s:%s", c, lib.ID, lib.PluginID, lib.KindKey), func() (bool, error) {
+	library, _ := reqmemo.Do(ctx, fmt.Sprintf("plugin-library-active:%p:%v:%s:%s", c, lib.ID, lib.PluginID, lib.KindKey), func() (*plugins.KindLibraryDecl, error) {
 		r, err := c.mgr.Get(ctx, lib.PluginID)
 		if errors.Is(err, plugins.ErrNotFound) {
-			return false, nil
+			return nil, nil
 		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		if !c.recordAllowsCatalogSync(ctx, r) {
-			return false, nil
+			return nil, nil
 		}
 		e := r.Manifest.EffectiveEther()
-		if e == nil {
-			return false, nil
-		}
-		for _, k := range e.Contributes.MediaKinds {
-			if k.Key == lib.KindKey {
-				return k.HasLibrary() && k.Library.OpenAt(c.scheduleTime()), nil
+		if e != nil {
+			for _, k := range e.Contributes.MediaKinds {
+				if k.Key == lib.KindKey && k.HasLibrary() {
+					return &k.Library, nil
+				}
 			}
 		}
-		return false, nil
+		return nil, nil
 	})
-	return active
+	// The manifest is stable for this request. Time can cross a boundary
+	// while the request is still using the memo.
+	return library != nil && (library.When.IsZero() || library.OpenAt(c.scheduleTime()))
 }
 
 // RootMediaType implements experience.PluginLibraries.

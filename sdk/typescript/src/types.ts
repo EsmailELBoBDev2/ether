@@ -897,14 +897,14 @@ export interface LibrarySchedule {
   /** 0 = Sunday … 6 = Saturday. */
   days?: number[];
   dayparts?: Array<"morning" | "afternoon" | "evening" | "late">;
-  /** Inclusive start hour (0–23). */
+  /** Inclusive start hour (0–24). */
   fromHour?: number;
-  /** Exclusive end hour (0–23); wraps past midnight when below fromHour. */
+  /** Exclusive end hour (0–24); wraps past midnight when below fromHour. */
   toHour?: number;
   /** 1 = January … 12. */
   months?: number[];
   /** Inclusive ranges: "YYYY-MM-DD" once, or "MM-DD" every year with yearly. */
-  dates?: Array<{ from: string; to: string; yearly?: boolean }>;
+  dates?: Array<{ from?: string; to?: string; yearly?: boolean }>;
   /** Holiday ids such as "christmas", "halloween" or "ramadan". */
   holidays?: string[];
 }

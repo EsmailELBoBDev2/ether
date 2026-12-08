@@ -265,6 +265,12 @@ export const PLEX: FieldGroup[] = localized(() => [
           "For Plex apps that load Home one library at a time, rows follow your Home page order and a row that mixes libraries stays one row.",
         ),
       },
+      {
+        key: "hideEpisodeCounts",
+        label: t("Hide episode counts on show posters"),
+        kind: "bool",
+        help: t("Plex apps stop showing the episode count badge on show and season posters."),
+      },
     ],
   },
   {

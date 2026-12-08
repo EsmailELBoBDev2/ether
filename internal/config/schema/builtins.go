@@ -50,6 +50,7 @@ func Builtins() []Builtin {
 			}},
 			{ID: "home", Title: extend.T("Home"), Fields: []Field{
 				{Key: "homeOneBlock", Label: extend.T("Keep the Home page order across libraries"), Kind: KindBool, Help: extend.T("For Plex apps that load Home one library at a time, rows follow your Home page order and a row that mixes libraries stays one row.")},
+				{Key: "hideEpisodeCounts", Label: extend.T("Hide episode counts on show posters"), Kind: KindBool, Help: extend.T("Plex apps stop showing the episode count badge on show and season posters.")},
 			}},
 			{ID: "compatibility", Title: extend.T("Compatibility"), Fields: []Field{
 				{Key: "trackLatestVersion", Label: extend.T("Report the latest public PMS version"), Kind: KindBool, Help: extend.T("Off reports the version Ether is verified against. Plex enables features by server version.")},

@@ -327,6 +327,16 @@
               "label": {
                 "source": "Keep the Home page order across libraries"
               }
+            },
+            {
+              "help": {
+                "source": "Plex apps stop showing the episode count badge on show and season posters."
+              },
+              "key": "hideEpisodeCounts",
+              "kind": "bool",
+              "label": {
+                "source": "Hide episode counts on show posters"
+              }
             }
           ],
           "id": "home",

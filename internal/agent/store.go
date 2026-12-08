@@ -230,7 +230,13 @@ func (s *Store) Messages(ctx context.Context, threadID, before string, limit int
 	return out, hasOlder, nil
 }
 
-// AllMessages returns every message of a thread (loop history; capped by caller).
+// AllMessages returns the latest 200 messages of a thread, oldest first.
+func (s *Store) messageParts(ctx context.Context, threadID, id string) (json.RawMessage, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT parts FROM agent_messages WHERE thread_id=? AND id=?`, threadID, id).Scan(&raw)
+	return json.RawMessage(raw), err
+}
+
 func (s *Store) AllMessages(ctx context.Context, threadID string) ([]Message, error) {
 	msgs, _, err := s.Messages(ctx, threadID, "", 200)
 	return msgs, err
@@ -294,6 +300,10 @@ func (s *Store) claimSecret(ctx context.Context, id string) (bool, error) {
 }
 
 func (s *Store) CreateSecret(ctx context.Context, r SecretReq) (SecretReq, error) {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM agent_secret_requests WHERE created_at<?`,
+		time.Now().Add(-secretRetention).UnixMilli()); err != nil {
+		return r, err
+	}
 	r.ID = newID("sec_")
 	r.Status = "pending"
 	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_secret_requests(id,thread_id,message_id,provider_label,credential_label,purpose,help_url,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
@@ -309,6 +319,11 @@ func (s *Store) GetSecret(ctx context.Context, id string) (SecretReq, bool, erro
 		return r, false, nil
 	}
 	return r, err == nil, err
+}
+
+func (s *Store) linkSecretMessage(ctx context.Context, id, messageID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE agent_secret_requests SET message_id=? WHERE id=?`, messageID, id)
+	return err
 }
 
 func (s *Store) UpdateSecretStatus(ctx context.Context, id, status string) error {

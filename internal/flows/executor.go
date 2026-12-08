@@ -196,11 +196,11 @@ func cloneShallowMap(m map[string]any) map[string]any {
 }
 
 type checkpointStore interface {
-	CompleteStepAndAdvanceRun(ctx context.Context, step *RunStep, run Run, waiters []Waiter) error
+	CompleteStepAndAdvanceRun(ctx context.Context, step *RunStep, run Run, waiters []Waiter, owner string) error
 }
 
 type leaseRenewStore interface {
-	RenewRunLease(ctx context.Context, runID, owner string, until time.Time) (bool, error)
+	renewClaim(ctx context.Context, runID, owner string, attempt int, until time.Time) (bool, error)
 }
 
 // executeRun drives a single Run through the flow DAG until it completes,
@@ -248,7 +248,7 @@ func (e *Engine) executeRun(
 			return nil
 		}
 		if cs, ok := e.store.(checkpointStore); ok {
-			if err := cs.CompleteStepAndAdvanceRun(ctx, step, *r, waiters); err != nil {
+			if err := cs.CompleteStepAndAdvanceRun(ctx, step, *r, waiters, e.nodeID); err != nil {
 				return err
 			}
 		} else {
@@ -918,12 +918,10 @@ func (e *Engine) executeRun(
 
 			// Checkpoint StepRunning BEFORE invoking the action so an ambiguous crash
 			// is detected on recovery and never blindly double-executes non-idempotent actions.
-			if persist && step.ID == 0 {
-				stepID, recErr := e.store.RecordStep(ctx, step)
-				if recErr != nil {
-					return run, memSteps, recErr
+			if persist {
+				if err := checkpoint(&step, &run, nil); err != nil {
+					return run, memSteps, err
 				}
-				step.ID = stepID
 			}
 
 			actTimeout := defaultActionTimeout
@@ -938,7 +936,7 @@ func (e *Engine) executeRun(
 
 			var leaseStop chan struct{}
 			if mode == modeDurable && persist {
-				leaseStop = e.startLeaseRenewer(runCtx, run.ID)
+				leaseStop = e.startLeaseRenewer(runCtx, run, runCancel)
 			}
 
 			var varsMu sync.Mutex
@@ -1104,7 +1102,9 @@ func (e *Engine) failRun(
 
 	if persist {
 		if cs, ok := e.store.(checkpointStore); ok {
-			_ = cs.CompleteStepAndAdvanceRun(ctx, step, run, nil)
+			if err := cs.CompleteStepAndAdvanceRun(ctx, step, run, nil, e.nodeID); err != nil {
+				return run, memSteps, err
+			}
 		} else {
 			if step != nil {
 				if step.ID == 0 {
@@ -1249,7 +1249,7 @@ func invokeActionSafely(ctx context.Context, h ActionHandler, actx ActionContext
 	return h.Execute(ctx, actx, params)
 }
 
-func (e *Engine) startLeaseRenewer(ctx context.Context, runID string) chan struct{} {
+func (e *Engine) startLeaseRenewer(ctx context.Context, run Run, cancel context.CancelFunc) chan struct{} {
 	stop := make(chan struct{})
 	renewer, ok := e.store.(leaseRenewStore)
 	if !ok {
@@ -1266,7 +1266,11 @@ func (e *Engine) startLeaseRenewer(ctx context.Context, runID string) chan struc
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				_, _ = renewer.RenewRunLease(ctx, runID, e.nodeID, e.now().UTC().Add(e.opts.LeaseDuration))
+				ok, err := renewer.renewClaim(ctx, run.ID, run.LeaseOwner, run.Attempt, e.now().UTC().Add(e.opts.LeaseDuration))
+				if err == nil && !ok {
+					cancel()
+					return
+				}
 			}
 		}
 	}()

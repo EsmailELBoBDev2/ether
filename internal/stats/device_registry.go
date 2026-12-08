@@ -113,7 +113,7 @@ func (r *deviceRegistry) allocate(device Device) (Device, error) {
 }
 func (r *deviceRegistry) update(device Device) {
 	r.start()
-	// Caller owns Dashboard.devMu, so apply backpressure only to the bounded queue.
+	// Backpressure is limited to metadata writes for the same stripe.
 	select {
 	case r.requests <- deviceRequest{device: device}:
 	case <-r.stop:

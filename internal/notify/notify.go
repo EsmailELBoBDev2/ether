@@ -219,7 +219,18 @@ func (s *Service) publishEvent(e Event) {
 	}
 	s.subscriberMu.RUnlock()
 	for _, fn := range fns {
-		fn(e)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log := s.opts.Logger
+					if log == nil {
+						log = slog.Default()
+					}
+					log.Warn("notification subscriber panicked", "recover", r, "kind", e.Kind)
+				}
+			}()
+			fn(e)
+		}()
 	}
 }
 
@@ -735,6 +746,7 @@ func (s *Service) Drain(ctx context.Context) error {
 		}
 		candidates := []int64{}
 		pending := []Event{}
+		var malformed []int64
 		for rows.Next() {
 			var id int64
 			var raw string
@@ -746,12 +758,19 @@ func (s *Service) Drain(ctx context.Context) error {
 			if json.Unmarshal([]byte(raw), &e) == nil {
 				candidates = append(candidates, id)
 				pending = append(pending, e)
+			} else {
+				malformed = append(malformed, id)
 			}
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
 			return err
+		}
+		for _, id := range malformed {
+			if _, err := s.db.ExecContext(ctx, `UPDATE notify_queue SET status='failed',error='Invalid notification data' WHERE id=? AND status='pending'`, id); err != nil {
+				return err
+			}
 		}
 		// Claim each row with a conditional update; a row another node
 		// claimed first is skipped, so every event is delivered by one node.

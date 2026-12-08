@@ -413,7 +413,7 @@ func evalMatches(actual, patternVal any, caseSensitive bool) (bool, error) {
 	if len(pat) > MaxRegexLen {
 		return false, fmt.Errorf("flows: regex pattern exceeds %d bytes", MaxRegexLen)
 	}
-	if !caseSensitive && !strings.HasPrefix(pat, "(?") {
+	if !caseSensitive {
 		pat = "(?i)" + pat
 	}
 	re, err := regexp.Compile(pat)

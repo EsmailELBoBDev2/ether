@@ -462,9 +462,9 @@ SELECT ?,?+i,?,'f',? FROM seq`,
 WITH RECURSIVE seq(i) AS (
   SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?
 )
-INSERT INTO availability_title_checks(rating_key,kind,checked_at,next_check,anchor_ts,window_end_ts,priority,state)
-SELECT ?+i,'movie',?,CASE WHEN i<=? THEN 0 ELSE ? END,?+(i%86400),?,CAST(i AS REAL),CASE WHEN i<=? THEN 'found' ELSE 'none' END FROM seq`,
-		totalN, movieKeyBase, nowTS, evidencedN, nextRetryFuture, relBase, windowEnd, evidencedN); err != nil {
+INSERT INTO availability_title_checks(rating_key,kind,checked_at,next_check,anchor_ts,window_end_ts,priority,state,gate_policy)
+SELECT ?+i,'movie',?,CASE WHEN i<=? THEN 0 ELSE ? END,?+(i%86400),?,CAST(i AS REAL),CASE WHEN i<=? THEN 'found' ELSE 'none' END,? FROM seq`,
+		totalN, movieKeyBase, nowTS, evidencedN, nextRetryFuture, relBase, windowEnd, evidencedN, gp); err != nil {
 		tx.Rollback()
 		t.Fatal(err)
 	}

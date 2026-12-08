@@ -98,7 +98,7 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 			x.Progress = float64(covered) / float64(window)
 			if started > 0 && x.Progress > 0.02 {
 				elapsed := s.now().Sub(time.Unix(started, 0))
-				x.ETASeconds = int64(float64(elapsed) * (1 - x.Progress) / x.Progress)
+				x.ETASeconds = int64(max(0, elapsed.Seconds()) * (1 - x.Progress) / x.Progress)
 			}
 		}
 		out.Feeds = append(out.Feeds, x)
@@ -214,7 +214,7 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		// Durable request: the cluster leader sees it on its next scheduler tick.
-		if _, err := s.db.ExecContext(r.Context(), `UPDATE availability_feeds SET checked_at=0, message=?`, "Sync queued"); err != nil {
+		if _, err := s.db.ExecContext(r.Context(), `UPDATE availability_feeds SET checked_at=0, polled_at=0, message=?`, "Sync queued"); err != nil {
 			http.Error(w, "Could not schedule feed sync", 503)
 			return
 		}

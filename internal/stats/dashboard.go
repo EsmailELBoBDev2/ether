@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"hash/maphash"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ type Dashboard struct {
 	loc *time.Location
 
 	devMu              sync.Mutex
+	deviceWrites       [64]sync.Mutex
 	registry           *deviceRegistry
 	nextDev            int64
 	byClient           map[string]*Device
@@ -142,11 +144,17 @@ func NewDashboard(opts DashboardOptions) *Dashboard {
 	return d
 }
 
+var deviceHashSeed = maphash.MakeSeed()
+
 // SeeDevice records or updates a client. An empty client identifier is device 1.
 func (d *Dashboard) SeeDevice(clientID, name, platform string) Device {
-	d.devMu.Lock()
-	dev, created := d.seeLocked(clientID, name, platform)
-	d.devMu.Unlock()
+	// Serialize metadata updates for this client without holding devMu
+	// while a durable ID is allocated or the registry queue is busy.
+	slot := maphash.String(deviceHashSeed, clientID) % uint64(len(d.deviceWrites))
+	write := &d.deviceWrites[slot]
+	write.Lock()
+	dev, created := d.seeDevice(clientID, name, platform)
+	write.Unlock()
 	if created {
 		d.notifyDeviceRegistered(dev)
 	}
@@ -176,7 +184,8 @@ func (d *Dashboard) ObserveDevice(clientID, name, platform string) {
 	}
 }
 
-func (d *Dashboard) seeLocked(clientID, name, platform string) (Device, bool) {
+func (d *Dashboard) seeDevice(clientID, name, platform string) (Device, bool) {
+	d.devMu.Lock()
 	if dev, ok := d.byClient[clientID]; ok {
 		changed := name != "" && name != dev.Name || platform != "" && platform != dev.Platform
 		if name != "" {
@@ -185,20 +194,26 @@ func (d *Dashboard) seeLocked(clientID, name, platform string) (Device, bool) {
 		if platform != "" {
 			dev.Platform = platform
 		}
+		snapshot := *dev
+		d.devMu.Unlock()
 		if changed && d.registry != nil {
-			d.registry.update(*dev)
+			d.registry.update(snapshot)
 		}
-		return *dev, false
+		return snapshot, false
 	}
 	if d.registry != nil {
+		d.devMu.Unlock()
 		dev, err := d.registry.allocate(Device{ClientIdentifier: clientID, Name: name, Platform: platform, CreatedAt: d.now().Unix()})
 		if err != nil {
 			return Device{ClientIdentifier: clientID, Name: name, Platform: platform}, false
 		}
+		d.devMu.Lock()
 		d.byClient[clientID] = &dev
 		d.byID[dev.ID] = &dev
+		d.devMu.Unlock()
 		return dev, true
 	}
+	defer d.devMu.Unlock()
 	if len(d.byID) >= 512 {
 		return *d.byID[1], false
 	}
@@ -241,11 +256,8 @@ func (d *Dashboard) RecordBytes(accountID int64, accountName, clientID, deviceNa
 	if accountName != "" {
 		d.accounts[accountID] = accountName
 	}
-	dev, created := d.seeLocked(clientID, deviceName, platform)
 	d.devMu.Unlock()
-	if created {
-		d.notifyDeviceRegistered(dev)
-	}
+	dev := d.SeeDevice(clientID, deviceName, platform)
 	lanN := 0
 	if lan {
 		lanN = 1
@@ -272,11 +284,8 @@ func (d *Dashboard) RecordPlay(accountID int64, accountName, clientID string, me
 	if accountName != "" {
 		d.accounts[accountID] = accountName
 	}
-	dev, created := d.seeLocked(clientID, "", "")
 	d.devMu.Unlock()
-	if created {
-		d.notifyDeviceRegistered(dev)
-	}
+	dev := d.SeeDevice(clientID, "", "")
 	now := d.now()
 	key := mediaSeriesKey{account: accountID, device: dev.ID, metadataType: metadataType}
 	d.mu.Lock()

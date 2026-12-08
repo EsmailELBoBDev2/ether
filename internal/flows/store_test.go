@@ -292,6 +292,20 @@ func TestSQLStoreRunsClaimingConcurrencyOrderingAndCursorPagination(t *testing.T
 		t.Fatalf("expected ErrRunNotActive cancelling terminal run, got %v", err)
 	}
 
+	stale := claimed[1]
+	stale.Status = RunCompleted
+	if err := st.CompleteStepAndAdvanceRun(ctx, nil, stale, nil, stale.LeaseOwner); !errors.Is(err, ErrRunNotActive) {
+		t.Fatalf("superseded claim wrote a checkpoint: %v", err)
+	}
+	current := reclaimed[0]
+	if err := st.CancelRun(ctx, current.ID, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	current.Status = RunCompleted
+	if err := st.CompleteStepAndAdvanceRun(ctx, nil, current, nil, current.LeaseOwner); !errors.Is(err, ErrRunNotActive) {
+		t.Fatalf("cancelled run accepted a checkpoint: %v", err)
+	}
+
 	// Cursor pagination across all 4 runs (page size 2 -> 2 pages, no duplicates).
 	page1, cur1, err := st.ListRuns(ctx, RunFilter{FlowID: f.ID, Limit: 2})
 	if err != nil || len(page1) != 2 || cur1 == "" {
@@ -408,6 +422,11 @@ func TestSQLStoreWaitersWindowDedupeAndRetentionPruning(t *testing.T) {
 	expired, err := st.ExpireWaiters(ctx, clk.Now().Add(2*time.Minute), 10)
 	if err != nil || len(expired) != 1 {
 		t.Fatalf("expected 1 deduplicated expired waiter for (run,node), got %+v err=%v", expired, err)
+	}
+
+	woken, err := st.GetRun(ctx, run2.ID)
+	if err != nil || woken.Status != RunPending {
+		t.Fatalf("timeout did not wake its run in the expiry transaction: %+v, %v", woken, err)
 	}
 
 	// Sliding window counter with resetAt=3.

@@ -95,7 +95,7 @@ type Engine struct {
 	throttleSampleAt map[string]time.Time   // flowID -> last sampled throttled run record
 
 	cancelMu      sync.Mutex
-	activeCancels map[string]context.CancelFunc
+	activeCancels map[string]*context.CancelFunc
 	cancelledRuns map[string]bool
 	cancelledOrd  []string
 
@@ -180,7 +180,7 @@ func NewEngine(opts EngineOptions) *Engine {
 		flowsByID:        map[string]Flow{},
 		rateWindows:      map[string][]time.Time{},
 		throttleSampleAt: map[string]time.Time{},
-		activeCancels:    map[string]context.CancelFunc{},
+		activeCancels:    map[string]*context.CancelFunc{},
 		cancelledRuns:    map[string]bool{},
 		workCh:           make(chan struct{}, 1),
 		outboxCh:         make(chan struct{}, 1),
@@ -515,7 +515,6 @@ type waiterPatternStore interface {
 
 type waiterWakeStore interface {
 	ResolveWaiterAndWakeRun(ctx context.Context, commit WaiterMatchCommit, now time.Time) (bool, error)
-	WakeRunAfterTimeout(ctx context.Context, runID string, mutate func(raw json.RawMessage) (json.RawMessage, error), now time.Time) (bool, error)
 }
 
 type outcomeStore interface {
@@ -913,48 +912,18 @@ func (e *Engine) expireDueWaiters(ctx context.Context) {
 	if len(expired) == 0 {
 		return
 	}
-	ws, hasWake := e.store.(waiterWakeStore)
-	wokeAny := false
-	for _, w := range expired {
-		mutate := func(raw json.RawMessage) (json.RawMessage, error) {
-			st, err := decodeRunState(raw)
-			if err != nil {
-				return nil, err
-			}
-			st.WaitResult = &waitResumeResult{Matched: false}
-			return encodeRunState(st)
-		}
-		if hasWake {
-			ok, err := ws.WakeRunAfterTimeout(ctx, w.RunID, mutate, now)
-			if err != nil && ctx.Err() == nil {
-				e.logger.Warn("flows: wake run after waiter timeout failed", "runId", w.RunID, "err", err)
-				continue
-			}
-			if ok {
-				wokeAny = true
-			}
-		} else {
-			r, err := e.store.GetRun(ctx, w.RunID)
-			if err != nil || r.Status != RunWaiting {
-				continue
-			}
-			updatedCtx, err := mutate(r.Context)
-			if err != nil {
-				continue
-			}
-			r.Context = updatedCtx
-			r.Status = RunPending
-			r.WakeAt = time.Time{}
-			r.UpdatedAt = now
-			if err := e.store.UpdateRun(ctx, *r); err == nil {
-				wokeAny = true
-			}
-		}
-	}
 	e.broadcastSubscriptions(ctx)
-	if wokeAny {
-		e.kickWork()
+	e.kickWork()
+}
+
+func timeoutWaitResult(raw json.RawMessage) (json.RawMessage, error) {
+	st, err := decodeRunState(raw)
+	if err != nil {
+		// Let execution record the corrupt context as a failed run.
+		return raw, nil
 	}
+	st.WaitResult = &waitResumeResult{Matched: false}
+	return encodeRunState(st)
 }
 
 func (e *Engine) processDueSchedules(ctx context.Context) {
@@ -1466,7 +1435,7 @@ func (e *Engine) CancelRun(ctx context.Context, runID string) error {
 	cancel := e.activeCancels[runID]
 	e.cancelMu.Unlock()
 	if cancel != nil {
-		cancel()
+		(*cancel)()
 	}
 
 	if e.IsLeading() {
@@ -1639,12 +1608,18 @@ func (e *Engine) withRunCancel(parent context.Context, runID string) (context.Co
 		cancel()
 		return rctx, func() {}
 	}
-	e.activeCancels[runID] = cancel
+	previous := e.activeCancels[runID]
+	e.activeCancels[runID] = &cancel
 	e.cancelMu.Unlock()
+	if previous != nil {
+		(*previous)()
+	}
 	return rctx, func() {
 		cancel()
 		e.cancelMu.Lock()
-		delete(e.activeCancels, runID)
+		if e.activeCancels[runID] == &cancel {
+			delete(e.activeCancels, runID)
+		}
 		e.cancelMu.Unlock()
 	}
 }

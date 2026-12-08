@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"net/url"
 	"os"
 	"path"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -66,8 +68,14 @@ type Service struct {
 	DB     *sql.DB
 	Lookup func(string) (config.ArrIntegration, bool)
 	Source Source
-	// Serialize writes to the completed folder with deletions.
-	mu sync.Mutex
+	// Serialize publishing and deleting the same job folder.
+	jobs [64]sync.Mutex
+}
+
+var jobHashSeed = maphash.MakeSeed()
+
+func (s *Service) jobLock(id string) *sync.Mutex {
+	return &s.jobs[maphash.String(jobHashSeed, id)%uint64(len(s.jobs))]
 }
 
 var errReleaseFolderExists = errors.New("Ether could not create the release folder")
@@ -145,29 +153,51 @@ func safeName(name string) string {
 		return r
 	}, name)
 	name = strings.Trim(name, ". ")
-	if name == "" || len(name) > 240 {
+	if name == "" || name == "/" {
 		return "release"
 	}
-	return name
+	return truncateName(name, "", 240)
+}
+
+func truncateName(stem, suffix string, limit int) string {
+	if len(stem)+len(suffix) > limit {
+		end := limit - len(suffix)
+		for !utf8.RuneStart(stem[end]) {
+			end--
+		}
+		stem = stem[:end]
+	}
+	return stem + suffix
 }
 
 func streamFilename(name string) string {
-	return safeName(name) + ".strm"
+	return filepath.FromSlash(name) + ".strm"
 }
 
 func videoFiles(files []File) ([]File, error) {
 	out := make([]File, 0, len(files))
 	seen := map[string]bool{}
 	for _, file := range files {
-		file.Name = safeName(file.Name)
-		if !nzb.IsVideoExt(strings.TrimPrefix(path.Ext(file.Name), ".")) {
+		original := strings.ReplaceAll(file.Name, "\\", "/")
+		ext := path.Ext(original)
+		if !nzb.IsVideoExt(strings.TrimPrefix(ext, ".")) {
 			continue
 		}
-		key := strings.ToLower(file.Name)
-		if seen[key] {
-			return nil, errors.New("The release contains duplicate video filenames")
+		parts := strings.Split(original, "/")
+		dirs := make([]string, 0, len(parts)-1)
+		for _, part := range parts[:len(parts)-1] {
+			if part != "" && part != "." && part != ".." {
+				dirs = append(dirs, safeName(part))
+			}
 		}
-		seen[key] = true
+		dir := path.Join(dirs...)
+		stem := safeName(strings.TrimSuffix(parts[len(parts)-1], ext))
+		name := path.Join(dir, truncateName(stem, ext, 240))
+		for n := 2; seen[strings.ToLower(name)]; n++ {
+			name = path.Join(dir, truncateName(stem, fmt.Sprintf(" (%d)%s", n, ext), 240))
+		}
+		file.Name = name
+		seen[strings.ToLower(name)] = true
 		out = append(out, file)
 	}
 	if len(out) == 0 {
@@ -222,7 +252,7 @@ func (s *Service) Add(ctx context.Context, c Connection, g Grab) (Job, error) {
 	if err == nil {
 		job.Files, err = videoFiles(job.Files)
 		if job.Name == "" && len(job.Files) == 1 {
-			job.Name = strings.TrimSuffix(job.Files[0].Name, path.Ext(job.Files[0].Name))
+			job.Name = strings.TrimSuffix(path.Base(job.Files[0].Name), path.Ext(job.Files[0].Name))
 		}
 	}
 	job.Name = safeName(job.Name)
@@ -255,8 +285,9 @@ func (s *Service) Add(ctx context.Context, c Connection, g Grab) (Job, error) {
 }
 
 func (s *Service) complete(ctx context.Context, row config.ArrIntegration, c Connection, protocol string, job *Job) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	lock := s.jobLock(job.ID)
+	lock.Lock()
+	defer lock.Unlock()
 	if existing, err := s.find(ctx, c.ID, protocol, job.ID, false); err == nil && existing.Failure == "" {
 		*job = existing
 		return nil
@@ -284,6 +315,9 @@ func (s *Service) complete(ctx context.Context, row config.ArrIntegration, c Con
 		index := strconv.Itoa(i)
 		uri := c.EtherURL + Prefix + c.ID + "/stream/" + job.ID + "/" + index + "?token=" + url.QueryEscape(StreamToken(c.Secret, job.ID, index))
 		name := filepath.Join(folder, streamFilename(file.Name))
+		if err := dir.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+			return errors.New("Ether could not create the release folder")
+		}
 		out, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
 		if err != nil {
 			return errors.New("Ether could not create a stream file")
@@ -405,36 +439,45 @@ func (s *Service) List(ctx context.Context, c Connection, protocol string) ([]Jo
 }
 
 func (s *Service) Delete(ctx context.Context, c Connection, protocol string, ids []string, deleteFiles bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	for _, id := range ids {
 		if !validID(id) {
 			return errors.New("Invalid download ID")
 		}
-		var root, completedPath string
-		err := s.DB.QueryRowContext(ctx, `SELECT local_root,path FROM arr_download_jobs WHERE connection_id=? AND protocol=? AND id=?`, c.ID, protocol, id).Scan(&root, &completedPath)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
+		lock := s.jobLock(id)
+		lock.Lock()
+		err := s.deleteJob(ctx, c, protocol, id, deleteFiles)
+		lock.Unlock()
 		if err != nil {
 			return err
 		}
-		if deleteFiles && completedPath != "" {
-			dir, err := os.OpenRoot(root)
-			if err == nil {
-				err = dir.RemoveAll(id)
-				dir.Close()
-			}
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return errors.New("Ether could not remove the completed folder")
-			}
-			completedPath = ""
+	}
+	return nil
+}
+
+func (s *Service) deleteJob(ctx context.Context, c Connection, protocol, id string, deleteFiles bool) error {
+	var root, completedPath string
+	err := s.DB.QueryRowContext(ctx, `SELECT local_root,path FROM arr_download_jobs WHERE connection_id=? AND protocol=? AND id=?`, c.ID, protocol, id).Scan(&root, &completedPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if deleteFiles && completedPath != "" {
+		dir, err := os.OpenRoot(root)
+		if err == nil {
+			err = dir.RemoveAll(id)
+			dir.Close()
 		}
-		// Keep the release descriptor so a stream file already imported by
-		// Radarr/Sonarr still plays after the download entry is removed.
-		if _, err := s.DB.ExecContext(ctx, `UPDATE arr_download_jobs SET removed=1,path=? WHERE connection_id=? AND protocol=? AND id=?`, completedPath, c.ID, protocol, id); err != nil {
-			return err
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errors.New("Ether could not remove the completed folder")
 		}
+		completedPath = ""
+	}
+	// Keep the release descriptor so a stream file already imported by
+	// Radarr/Sonarr still plays after the download entry is removed.
+	if _, err := s.DB.ExecContext(ctx, `UPDATE arr_download_jobs SET removed=1,path=? WHERE connection_id=? AND protocol=? AND id=?`, completedPath, c.ID, protocol, id); err != nil {
+		return err
 	}
 	return nil
 }

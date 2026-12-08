@@ -46,18 +46,24 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return m, errors.New("BD-J manifest contains trailing data")
 	}
-	if strings.TrimSpace(m.Version) == "" || strings.ContainsAny(m.Version, `/\\`) {
-		return m, errors.New("BD-J manifest has invalid version")
+	return m, validateManifest(m)
+}
+
+func validateManifest(m Manifest) error {
+	if m.Version == "" || m.Version == "." || m.Version == ".." || strings.IndexFunc(m.Version, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r))
+	}) >= 0 {
+		return errors.New("BD-J manifest has invalid version")
 	}
 	for platform, a := range m.Artifacts {
 		if platform == "" || a.URL == "" || len(a.SHA256) != 64 || a.Size <= 0 || a.UnpackedSize <= 0 {
-			return m, fmt.Errorf("BD-J manifest has invalid artifact %q", platform)
+			return fmt.Errorf("BD-J manifest has invalid artifact %q", platform)
 		}
 		if _, err := hex.DecodeString(a.SHA256); err != nil {
-			return m, fmt.Errorf("BD-J manifest artifact %q: invalid SHA-256", platform)
+			return fmt.Errorf("BD-J manifest artifact %q: invalid SHA-256", platform)
 		}
 	}
-	return m, nil
+	return nil
 }
 
 func BundledManifest() (Manifest, error) { return ParseManifest(bundledManifest) }
@@ -116,12 +122,14 @@ func NewBundleManager(opts BundleOptions) (*BundleManager, error) {
 		opts.Executable = os.Executable
 	}
 	m := opts.Manifest
-	if m.Version == "" {
+	if m.Version == "" && m.Artifacts == nil {
 		var err error
 		m, err = BundledManifest()
 		if err != nil {
 			return nil, err
 		}
+	} else if err := validateManifest(m); err != nil {
+		return nil, err
 	}
 	b := &BundleManager{opts: opts, manifest: m, active: make(map[*managedEngine]struct{})}
 	b.refreshLocked()

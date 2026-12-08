@@ -29,6 +29,7 @@ interface Thread {
   createdAt: string;
   updatedAt: string;
   messages: MockAgentMessage[];
+  running?: boolean;
 }
 
 interface ApprovalRecord {
@@ -584,7 +585,12 @@ export function createAgentMock(): { handle: ExtendHandler } {
       if (!thread) return err(404, "not_found", "Conversation not found.");
       const before = q.get("before");
       if (before) return json({ threadId: thread.id, messages: [], hasMore: false });
-      return json({ threadId: thread.id, messages: thread.messages, hasMore: false });
+      return json({
+        threadId: thread.id,
+        messages: thread.messages,
+        hasMore: false,
+        running: thread.running,
+      });
     }
 
     if (method === "DELETE" && seg[1] === "threads" && seg[2] && !seg[3]) {
@@ -731,27 +737,32 @@ export function createAgentMock(): { handle: ExtendHandler } {
         if (typeof input.note === "string" && input.note) part.decisionNote = input.note;
       }
       const thread = threads.get(record.threadId);
-      if (thread) {
-        thread.messages.push({
-          id: nextId("msg"),
-          role: "assistant",
-          parts: [
-            {
-              type: "text",
-              text:
-                record.toolName === "channel_draft" || record.toolName === "livetv_channel_apply"
-                  ? decision === "approved"
-                    ? "Channel draft approved."
-                    : "Channel draft declined."
-                  : decision === "approved"
-                    ? "Done. That release is blocklisted, so the next play uses the next best release."
-                    : "Okay, nothing changed. That release stays available.",
-              state: "done",
-            },
-          ],
-          createdAt: now(),
-        });
-        thread.updatedAt = now();
+      const continued = !!thread && record.toolName !== "livetv_channel_apply";
+      if (continued) {
+        thread.running = true;
+        window.setTimeout(() => {
+          thread.messages.push({
+            id: nextId("msg"),
+            role: "assistant",
+            parts: [
+              {
+                type: "text",
+                text:
+                  record.toolName === "channel_draft" || record.toolName === "livetv_channel_apply"
+                    ? decision === "approved"
+                      ? "Channel draft approved."
+                      : "Channel draft declined."
+                    : decision === "approved"
+                      ? "Done. That release is blocklisted, so the next play uses the next best release."
+                      : "Okay, nothing changed. That release stays available.",
+                state: "done",
+              },
+            ],
+            createdAt: now(),
+          });
+          thread.updatedAt = now();
+          thread.running = false;
+        }, 700);
       }
       const proposal = thread?.messages
         .find((m) => m.id === record.messageId)
@@ -779,7 +790,7 @@ export function createAgentMock(): { handle: ExtendHandler } {
             };
           }
         }
-        return json({ status: decision, result });
+        return json({ status: decision, result, continued }, continued ? 202 : 200);
       })();
     }
 

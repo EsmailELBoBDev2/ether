@@ -114,7 +114,7 @@ func webFetch(ctx context.Context, raw string, limit int) (tools.Result, error) 
 	case strings.Contains(ctype, "html"):
 		text = htmlText(body)
 	case strings.HasPrefix(ctype, "text/"), strings.Contains(ctype, "json"), strings.Contains(ctype, "xml"),
-		strings.Contains(ctype, "mpegurl"), ctype == "" || ctype == "application/octet-stream" && isText(body):
+		strings.Contains(ctype, "mpegurl"), (ctype == "" || ctype == "application/octet-stream") && isText(body):
 		text = string(body)
 	default:
 		return tools.Result{}, tools.Userf("That address returned %s, which is not text.", ctype)

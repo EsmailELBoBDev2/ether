@@ -234,6 +234,9 @@ func TestHistoricalImportDoesNotChangeActivePlaybackStats(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
 	now = now.Add(15 * time.Second)
 	svc.ObserveState(state.Event{Kind: state.EventProgress, UserID: 7, Key: key, At: now, State: "playing", Duration: time.Hour})
 	plays, err := svc.History(ctx, now.Add(-time.Hour), now.Add(time.Hour), 7, 10)

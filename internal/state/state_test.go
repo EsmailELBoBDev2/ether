@@ -199,11 +199,12 @@ func TestInProgressOrderingAndAny(t *testing.T) {
 func TestEvents(t *testing.T) {
 	s, _ := newTestState(t)
 	var kinds []EventKind
-	unsub := s.Subscribe(func(ev Event) { kinds = append(kinds, ev.Kind) })
-	s.Subscribe(func(Event) { panic("boom") }) // must be recovered
+	flush, unsub := subscribeTest(t, s, func(ev Event) { kinds = append(kinds, ev.Kind) })
+	defer s.Subscribe(func(Event) { panic("boom") })() // must be recovered
 	key := core.MovieKey(3)
 	_ = s.Progress(ctx, 1, key, 95*time.Minute, 100*time.Minute, "stopped")
 	_ = s.Rate(ctx, 1, key, 7)
+	flush()
 	unsub()
 	_ = s.Scrobble(ctx, 1, key)
 	want := []EventKind{EventProgress, EventCompleted, EventRated}
@@ -294,7 +295,7 @@ func TestConcurrentProgressNoLostUpdates(t *testing.T) {
 	s := New(db, Options{})
 	var completions int
 	var mu sync.Mutex
-	s.Subscribe(func(ev Event) {
+	flush, _ := subscribeTest(t, s, func(ev Event) {
 		if ev.Kind == EventCompleted {
 			mu.Lock()
 			completions++
@@ -313,6 +314,7 @@ func TestConcurrentProgressNoLostUpdates(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+	flush()
 	ws, _ := s.Get(ctx, 1, key)
 	mu.Lock()
 	defer mu.Unlock()
@@ -382,12 +384,14 @@ func TestScrobbleManyRollup(t *testing.T) {
 	s, _ := newTestState(t)
 	eps := []core.RatingKey{core.EpisodeKey(8, 1, 1), core.EpisodeKey(8, 1, 2), core.EpisodeKey(8, 2, 1)}
 	var evs []Event
-	s.Subscribe(func(ev Event) { evs = append(evs, ev) })
+	flush, _ := subscribeTest(t, s, func(ev Event) { evs = append(evs, ev) })
 	_ = s.Progress(ctx, 1, eps[1], 10*time.Minute, 40*time.Minute, "paused")
+	flush()
 	evs = nil
 	if err := s.ScrobbleMany(ctx, 1, eps); err != nil {
 		t.Fatal(err)
 	}
+	flush()
 	if len(evs) != 3 || evs[0].Kind != EventScrobble || evs[2].Key != eps[2] {
 		t.Fatalf("events: %+v", evs)
 	}
@@ -717,4 +721,24 @@ func TestInProgressQueryBudget(t *testing.T) {
 	if stats.Queries() > 5 {
 		t.Fatalf("InProgress used %d queries, want a small fixed budget (<=5)", stats.Queries())
 	}
+}
+
+// subscribeTest observes the real asynchronous delivery path. The sentinel
+// lets these tests read their captures after the earlier events are handled.
+func subscribeTest(t *testing.T, s *State, fn func(Event)) (flush, unsubscribe func()) {
+	t.Helper()
+	const barrier EventKind = "test_barrier"
+	done := make(chan struct{})
+	unsubscribe = s.Subscribe(func(ev Event) {
+		if ev.Kind == barrier {
+			done <- struct{}{}
+			return
+		}
+		fn(ev)
+	})
+	t.Cleanup(unsubscribe)
+	return func() {
+		s.emit(Event{Kind: barrier})
+		<-done
+	}, unsubscribe
 }

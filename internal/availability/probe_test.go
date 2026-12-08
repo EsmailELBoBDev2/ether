@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -75,5 +76,26 @@ func TestProbeRetriesIncompleteFirstLookOnce(t *testing.T) {
 				t.Fatal("asked again after the one retry")
 			}
 		})
+	}
+}
+
+func TestWatchlistProbeAfterGatePolicyChange(t *testing.T) {
+	x, searches, _ := probeFixture(t, 0)
+	x.c.Availability.MovieMode = config.ModePlayable
+	ctx := t.Context()
+	title := x.cat.titles[core.MovieKey(1)]
+	if err := x.s.openGate(ctx, x.s.currentGatePolicy(), title.Key, x.f.sources[0].ID, x.now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	x.f.sources[0].Generation = "replacement"
+	ready, handled, err := x.s.WatchlistEvidence(ctx, &title)
+	if err != nil || ready || !handled {
+		t.Fatalf("watchlist result ready=%v handled=%v err=%v", ready, handled, err)
+	}
+	if err := x.s.probeDue(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if *searches == 0 {
+		t.Fatal("the old gate blocked a fresh probe")
 	}
 }

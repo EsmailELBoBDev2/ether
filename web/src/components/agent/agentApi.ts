@@ -118,7 +118,6 @@ export async function decideAgentApproval(
   failureReason?: string;
   result?: { channel?: import("../../pages/livetv/model").Channel };
 }> {
-  // The server runs the agent's follow-up turn before it replies.
   return apiFetch(`/agent/approvals/${encodeURIComponent(approvalId)}`, {
     method: "POST",
     body: JSON.stringify({ decision, note, context }),

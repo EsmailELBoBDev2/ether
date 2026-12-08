@@ -150,8 +150,9 @@ type Service struct {
 	prevStream StreamSample
 	// vmu serializes play records: viewings maps playback sessions onto
 	// history rows, and a row's writes must land in observation order.
-	vmu      sync.Mutex
-	viewings *viewings
+	vmu        sync.Mutex
+	viewings   *viewings
+	playWrites map[string]chan struct{}
 	// plays holds play records through a database outage (clustered).
 	plays *store.Outbox[string, playRecord]
 	dash  *Dashboard
@@ -297,14 +298,34 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 		release = p.Resolution.Release.Name
 	}
 	s.vmu.Lock()
-	defer s.vmu.Unlock()
 	r, rowID, ok := s.viewings.observe(*p, s.opts.Now().UTC(), ended, problem)
 	if rowID != "" && rowID != p.ID {
 		s.aliasTimelineSession(p.ID, rowID)
 	}
 	if !ok {
+		s.vmu.Unlock()
 		return nil
 	}
+	if s.playWrites == nil {
+		s.playWrites = make(map[string]chan struct{})
+	}
+	previous := s.playWrites[rowID]
+	done := make(chan struct{})
+	s.playWrites[rowID] = done
+	s.vmu.Unlock()
+
+	// Only writes for the same viewing need to wait for one another.
+	if previous != nil {
+		<-previous
+	}
+	defer func() {
+		s.vmu.Lock()
+		if s.playWrites[rowID] == done {
+			delete(s.playWrites, rowID)
+		}
+		close(done)
+		s.vmu.Unlock()
+	}()
 	r.release = release
 	return s.writePlayRecord(ctx, r)
 }
@@ -945,7 +966,11 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 	}{{fmt.Sprintf(`(started+%d)/86400`, shift), &out.Daily, "1", day}, {fmt.Sprintf(`((started+%d)/3600)%%24`, shift), &out.Hourly, "1", hour}, {`CASE WHEN decision='directplay' THEN 'direct-play' WHEN decision='copy' AND (audio_copy=1 OR audio_copy IS NULL) THEN 'direct-stream' WHEN decision='copy' AND audio_copy=0 THEN 'audio-transcode' WHEN decision='transcode' THEN 'transcode' ELSE 'unknown' END`, &out.Decisions, "2 DESC", nil}, {`CASE WHEN origin='' THEN 'Other' ELSE origin END`, &out.Origins, "2 DESC", nil}, {`CASE WHEN uhd<>0 AND hdr<>0 THEN '4K HDR' WHEN uhd<>0 THEN '4K' WHEN hdr<>0 THEN 'HDR' ELSE 'HD/SD' END`, &out.Qualities, "2 DESC", nil}, {`CASE WHEN remote<>0 THEN 'away' ELSE 'home' END`, &out.Places, "2 DESC", nil}, {`CASE WHEN channel_id<>'' THEN 'live' WHEN rating_key/1000000000000000=1 THEN 'movie' WHEN rating_key/1000000000000000=4 THEN 'episode' ELSE 'unknown' END`, &out.Kinds, "2 DESC", nil}, {`platform`, &out.Platforms, "2 DESC", nil}, {`username || ' (' || user_id || ')'`, &out.Users, "2 DESC", nil}}
 	for _, g := range groups {
 		*g.dst = []Bucket{}
-		rows, err := s.db.QueryContext(ctx, `SELECT `+g.expr+`,COUNT(*),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),CAST(COALESCE(SUM(bytes),0) AS BIGINT)`+where+` GROUP BY 1 ORDER BY `+g.order+` LIMIT 366`, args...)
+		limit := " LIMIT 366"
+		if g.dst == &out.Daily {
+			limit = ""
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT `+g.expr+`,COUNT(*),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),CAST(COALESCE(SUM(bytes),0) AS BIGINT)`+where+` GROUP BY 1 ORDER BY `+g.order+limit, args...)
 		if err != nil {
 			return out, err
 		}
@@ -1074,7 +1099,7 @@ func (s *Service) dailyKinds(ctx context.Context, out *Summary, where string, ar
 		`CAST(COALESCE(SUM(CASE WHEN channel_id='' AND rating_key/1000000000000000=1 THEN watched_ms ELSE 0 END),0) AS BIGINT),`+
 		`CAST(COALESCE(SUM(CASE WHEN channel_id='' AND rating_key/1000000000000000=4 THEN watched_ms ELSE 0 END),0) AS BIGINT),`+
 		`CAST(COALESCE(SUM(CASE WHEN channel_id<>'' THEN watched_ms ELSE 0 END),0) AS BIGINT)`, shift)+
-		where+` GROUP BY 1 ORDER BY 1 LIMIT 366`, args...)
+		where+` GROUP BY 1 ORDER BY 1`, args...)
 	if err != nil {
 		return err
 	}

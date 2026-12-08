@@ -31,9 +31,11 @@ func (s *Service) probeDue(ctx context.Context, seedDiscovery bool) error {
 
 	now := s.now()
 	nowTS := now.Unix()
+	input := s.discoverySnapshot()
+	gp := input.gatePolicy
 	rows, err := s.db.QueryContext(ctx, `SELECT rating_key,kind,anchor_ts,window_end_ts,priority,state,next_check FROM availability_title_checks AS checks
- WHERE next_check>0 AND next_check<=? AND state<>'found'
- AND NOT EXISTS (SELECT 1 FROM availability_gate WHERE rating_key=checks.rating_key) ORDER BY priority DESC,next_check ASC LIMIT ?`, nowTS, probeBatch)
+ WHERE gate_policy=? AND next_check>0 AND next_check<=? AND state<>'found'
+ AND NOT EXISTS (SELECT 1 FROM availability_gate WHERE policy=? AND rating_key=checks.rating_key) ORDER BY priority DESC,next_check ASC LIMIT ?`, gp, nowTS, gp, probeBatch)
 	if err != nil {
 		return err
 	}
@@ -63,7 +65,6 @@ func (s *Service) probeDue(ctx context.Context, seedDiscovery bool) error {
 		return err
 	}
 
-	input := s.discoverySnapshot()
 	keys := make([]core.RatingKey, 0, len(due))
 	for _, item := range due {
 		if item.windowEnd == 0 || nowTS < item.windowEnd {
@@ -106,16 +107,16 @@ func (s *Service) probeDue(ctx context.Context, seedDiscovery bool) error {
 			basePrio -= firstLookPriorityBoost
 		}
 		if item.windowEnd > 0 && nowTS >= item.windowEnd {
-			_, _ = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,priority=? WHERE rating_key=?`, basePrio, int64(item.key))
+			_, _ = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,priority=? WHERE rating_key=? AND gate_policy=?`, basePrio, int64(item.key), gp)
 			continue
 		}
 		if open[item.key] {
-			_, _ = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,state='found',reason='',priority=? WHERE rating_key=?`, basePrio, int64(item.key))
+			_, _ = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,state='found',reason='',priority=? WHERE rating_key=? AND gate_policy=?`, basePrio, int64(item.key), gp)
 			continue
 		}
 		t := byKey[item.key]
 		if t == nil || t.Adult {
-			_, _ = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,priority=? WHERE rating_key=?`, basePrio, int64(item.key))
+			_, _ = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,priority=? WHERE rating_key=? AND gate_policy=?`, basePrio, int64(item.key), gp)
 			continue
 		}
 		if nowTS < item.anchor || !t.IsReleased(now) {
@@ -123,7 +124,7 @@ func (s *Service) probeDue(ctx context.Context, seedDiscovery bool) error {
 			if item.windowEnd > 0 && nextAt >= item.windowEnd {
 				nextAt = 0
 			}
-			_, _ = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=? WHERE rating_key=?`, nextAt, int64(item.key))
+			_, _ = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=? WHERE rating_key=? AND gate_policy=?`, nextAt, int64(item.key), gp)
 			continue
 		}
 		retry := item.state == "retry"
@@ -134,16 +135,16 @@ func (s *Service) probeDue(ctx context.Context, seedDiscovery bool) error {
 		// Claim the first look before making any request. An interrupted
 		// first look leaves its one retry queued.
 		res, err := s.db.ExecContext(ctx, `UPDATE availability_title_checks AS checks
- SET checked_at=?,next_check=?,state=? WHERE rating_key=? AND next_check=? AND state=?
- AND NOT EXISTS (SELECT 1 FROM availability_gate WHERE rating_key=checks.rating_key)`,
-			nowTS, next, state, int64(item.key), item.next, item.state)
+ SET checked_at=?,next_check=?,state=? WHERE rating_key=? AND next_check=? AND state=? AND gate_policy=?
+ AND NOT EXISTS (SELECT 1 FROM availability_gate WHERE policy=? AND rating_key=checks.rating_key)`,
+			nowTS, next, state, int64(item.key), item.next, item.state, gp, gp)
 		if err != nil {
 			return err
 		}
 		if claimed, err := res.RowsAffected(); err != nil || claimed == 0 {
 			continue
 		}
-		err = s.probeOneDue(ctx, *t, item.anchor, item.windowEnd, basePrio, retry)
+		err = s.probeOneDue(ctx, *t, item.anchor, item.windowEnd, basePrio, retry, input)
 		if err != nil {
 			if benign(err) {
 				return err
@@ -162,7 +163,7 @@ const (
 )
 
 // probeOneDue asks one eligible source (or the search-only addon fleet) for t.
-func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windowEndTS int64, basePrio float64, retry bool) error {
+func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windowEndTS int64, basePrio float64, retry bool, input discoverySnapshot) error {
 	anime := t.IsAnime()
 	if t.Type == core.TypeEpisode && t.ShowKey != 0 {
 		if show, err := s.d.Catalog.CachedTitle(ctx, t.ShowKey); err == nil && show != nil {
@@ -205,10 +206,9 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 		req.ShowEpisodeCount = t.ShowEpisodeCount
 	}
 
-	sources := s.d.Feeds.FeedSources()
-	_, cfg := s.discoverySnap()
-	ids := cfg.IndexerIDs
-	policy := s.policy()
+	sources := input.feeds
+	ids := input.availability.IndexerIDs
+	policy := input.policy
 	quality := ""
 	asked, denied, failed := 0, 0, 0
 
@@ -292,12 +292,12 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				return e
 			}
 			if accepted.InfoHash != "" && verifiedHashes[accepted.InfoHash] {
-				_ = s.openGate(ctx, s.currentGatePolicy(), t.Key, src.ID, s.now().Unix())
+				_ = s.openGate(ctx, input.gatePolicy, t.Key, src.ID, s.now().Unix())
 			}
-			if s.isGateOpen(ctx, s.currentGatePolicy(), t.Key) {
-				return s.saveTitleCheckDue(ctx, t.Key, "found", "", 0, basePrio)
+			if s.isGateOpen(ctx, input.gatePolicy, t.Key) {
+				return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "found", "", 0, basePrio)
 			}
-			return s.saveTitleCheckDue(ctx, t.Key, "none", "", 0, basePrio)
+			return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "none", "", 0, basePrio)
 		}
 	}
 	if asked == 0 && (denied > 0 || failed > 0) {
@@ -313,15 +313,15 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				nextAt, state = next.Unix(), "retry"
 			}
 		}
-		if err := s.saveTitleCheckDue(ctx, t.Key, state, "Search could not be completed", nextAt, basePrio); err != nil {
+		if err := s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, state, "Search could not be completed", nextAt, basePrio); err != nil {
 			return err
 		}
 		return nil
 	}
 	if quality != "" {
-		return s.saveTitleCheckDue(ctx, t.Key, "quality", quality, 0, basePrio)
+		return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "quality", quality, 0, basePrio)
 	}
-	return s.saveTitleCheckDue(ctx, t.Key, "none", "", 0, basePrio)
+	return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "none", "", 0, basePrio)
 }
 
 func (s *Service) cachedTorrentsWithVerified(ctx context.Context, rs []core.Release) ([]core.Release, map[string]bool) {
@@ -376,7 +376,7 @@ type titleCheck struct {
 func (s *Service) titleCheck(ctx context.Context, key core.RatingKey) (titleCheck, error) {
 	var checked, next int64
 	var c titleCheck
-	err := s.db.QueryRowContext(ctx, `SELECT checked_at,next_check,state,reason FROM availability_title_checks WHERE rating_key=?`, int64(key)).Scan(&checked, &next, &c.state, &c.reason)
+	err := s.db.QueryRowContext(ctx, `SELECT checked_at,next_check,state,reason FROM availability_title_checks WHERE rating_key=? AND gate_policy=?`, int64(key), s.currentGatePolicy()).Scan(&checked, &next, &c.state, &c.reason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return titleCheck{}, nil
 	}
@@ -390,12 +390,11 @@ func (s *Service) titleCheck(ctx context.Context, key core.RatingKey) (titleChec
 	return c, nil
 }
 
-func (s *Service) saveTitleCheckDue(ctx context.Context, key core.RatingKey, state, reason string, nextAt int64, priority float64) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO availability_title_checks(rating_key,checked_at,next_check,state,reason,priority) VALUES(?,?,?,?,?,?)
- ON CONFLICT(rating_key) DO UPDATE SET checked_at=excluded.checked_at,next_check=excluded.next_check,state=excluded.state,reason=excluded.reason,priority=excluded.priority
- WHERE availability_title_checks.state<>'found'
- AND NOT EXISTS (SELECT 1 FROM availability_gate WHERE rating_key=excluded.rating_key)`,
-		int64(key), s.now().Unix(), nextAt, state, reason, priority)
+func (s *Service) saveTitleCheckDue(ctx context.Context, gp string, key core.RatingKey, state, reason string, nextAt int64, priority float64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE availability_title_checks SET checked_at=?,next_check=?,state=?,reason=?,priority=?
+ WHERE rating_key=? AND gate_policy=? AND state<>'found'
+ AND NOT EXISTS (SELECT 1 FROM availability_gate WHERE policy=? AND rating_key=?)`,
+		s.now().Unix(), nextAt, state, reason, priority, int64(key), gp, gp, int64(key))
 	return err
 }
 
@@ -435,7 +434,8 @@ func (s *Service) WatchlistEvidence(ctx context.Context, title *core.Title) (rea
 	if !cfg.Monitor || cfg.ModeFor(kind) != config.ModePlayable || s.d.Search == nil || !s.hasGateTable {
 		return false, false, nil
 	}
-	if s.isGateOpen(ctx, s.currentGatePolicy(), title.Key) {
+	gp := s.currentGatePolicy()
+	if s.isGateOpen(ctx, gp, title.Key) {
 		return true, true, nil
 	}
 	now := s.now()
@@ -443,10 +443,12 @@ func (s *Service) WatchlistEvidence(ctx context.Context, title *core.Title) (rea
 		return false, true, nil
 	}
 	anchor := cmp.Or(title.EpisodeAirDate, title.Released)
-	res, err := s.db.ExecContext(ctx, `INSERT INTO availability_title_checks(rating_key,kind,next_check,anchor_ts,priority)
- SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM availability_gate WHERE rating_key=?)
- ON CONFLICT(rating_key) DO NOTHING`, int64(title.Key), string(title.Type), max(now.Unix(), anchor.Unix()),
-		anchor.Unix(), firstLookPriorityBoost+1000+title.Popularity, int64(title.Key))
+	res, err := s.db.ExecContext(ctx, `INSERT INTO availability_title_checks(rating_key,kind,next_check,anchor_ts,priority,gate_policy)
+ SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM availability_gate WHERE policy=? AND rating_key=?)
+ ON CONFLICT(rating_key) DO UPDATE SET kind=excluded.kind,next_check=excluded.next_check,anchor_ts=excluded.anchor_ts,
+ priority=excluded.priority,gate_policy=excluded.gate_policy,state='',reason='',checked_at=0,window_end_ts=0
+ WHERE availability_title_checks.gate_policy<>excluded.gate_policy`, int64(title.Key), string(title.Type), max(now.Unix(), anchor.Unix()),
+		anchor.Unix(), firstLookPriorityBoost+1000+title.Popularity, gp, gp, int64(title.Key))
 	if err != nil {
 		return false, true, err
 	}

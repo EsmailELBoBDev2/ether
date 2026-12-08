@@ -567,9 +567,7 @@ func (s *Service) executeTool(ctx context.Context, p tools.Principal, threadID, 
 		})
 		status = "secret_request"
 		if serr == nil {
-			s.mu.Lock()
-			s.secrets[req.ID] = sec.Store
-			s.mu.Unlock()
+			s.keepSecret(ctx, req, sec.Store)
 			sp := part{
 				"type": "secret-request", "requestId": req.ID,
 				"providerLabel": sec.ProviderLabel, "credentialLabel": sec.CredentialLabel,
@@ -699,16 +697,17 @@ func (s *Service) applyApproval(ctx context.Context, p tools.Principal, appr *Ap
 		if err != nil {
 			return err
 		}
-		s.mu.Lock()
-		s.secrets[req.ID] = sec.Store
-		s.mu.Unlock()
+		s.keepSecret(ctx, req, sec.Store)
 		parts := []map[string]any{{"type": "secret-request", "requestId": req.ID, "providerLabel": sec.ProviderLabel, "credentialLabel": sec.CredentialLabel, "purpose": sec.Purpose, "status": "pending"}}
 		raw, err := json.Marshal(parts)
 		if err != nil {
 			return err
 		}
-		_, err = s.store.AppendMessage(ctx, appr.ThreadID, "assistant", raw)
-		return err
+		message, err := s.store.AppendMessage(ctx, appr.ThreadID, "assistant", raw)
+		if err != nil {
+			return err
+		}
+		return s.store.linkSecretMessage(ctx, req.ID, message.ID)
 	}
 	if result.Proposal == nil || result.Proposal.Apply == nil {
 		_ = s.store.Audit(ctx, appr.ThreadID, appr.ToolName, principalLabel(p), "error", "proposal could not be rebuilt", time.Since(start))
@@ -728,6 +727,54 @@ func (s *Service) applyApproval(ctx context.Context, p tools.Principal, appr *Ap
 	return err
 }
 
+const secretRetention = 30 * 24 * time.Hour
+
+var (
+	errSecretNotFound = errors.New("secret request not found")
+	errSecretExpired  = errors.New("secret request has expired")
+	errSecretStoring  = errors.New("secret request is already being stored")
+)
+
+type secretLifetime struct {
+	thread string
+	timer  *time.Timer
+}
+
+func (s *Service) keepSecret(ctx context.Context, req SecretReq, fn func(context.Context, string) error) {
+	s.mu.Lock()
+	s.secrets[req.ID] = fn
+	s.secretLifetimes[req.ID] = secretLifetime{thread: req.ThreadID, timer: time.AfterFunc(secretRetention, func() {
+		s.mu.Lock()
+		s.dropSecretLocked(req.ID)
+		s.mu.Unlock()
+	})}
+	s.mu.Unlock()
+	// A thread delete may have committed while the tool was building the card.
+	if _, exists, err := s.store.GetSecret(ctx, req.ID); err == nil && !exists {
+		s.mu.Lock()
+		s.dropSecretLocked(req.ID)
+		s.mu.Unlock()
+	}
+}
+
+func (s *Service) dropSecretLocked(id string) {
+	if lifetime, ok := s.secretLifetimes[id]; ok {
+		lifetime.timer.Stop()
+		delete(s.secretLifetimes, id)
+	}
+	delete(s.secrets, id)
+}
+
+func (s *Service) dropThreadSecrets(thread string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, lifetime := range s.secretLifetimes {
+		if lifetime.thread == thread {
+			s.dropSecretLocked(id)
+		}
+	}
+}
+
 // SubmitSecret stores a submitted credential through the request's Store
 // closure. The value is never logged, stored in a message or returned.
 func (s *Service) SubmitSecret(ctx context.Context, id, value string) error {
@@ -736,26 +783,45 @@ func (s *Service) SubmitSecret(ctx context.Context, id, value string) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("secret request not found")
+		return errSecretNotFound
 	}
-	if req.Status != "pending" {
-		return fmt.Errorf("secret request is already %s", req.Status)
-	}
-	s.mu.Lock()
-	storeFn := s.secrets[id]
-	s.mu.Unlock()
-	if storeFn == nil {
-		// Closure did not survive a restart; expire the durable request.
-		_ = s.store.UpdateSecretStatus(ctx, id, "expired")
-		s.patchPart(ctx, req.ThreadID, req.MessageID, "secret-request", "requestId", id, map[string]any{"status": "expired"})
-		return fmt.Errorf("secret request has expired")
+	switch req.Status {
+	case "stored":
+		return nil
+	case "storing":
+		return errSecretStoring
+	case "pending":
+	default:
+		return errSecretExpired
 	}
 	claimed, err := s.store.claimSecret(ctx, id)
 	if err != nil {
 		return err
 	}
 	if !claimed {
-		return fmt.Errorf("secret request is already being stored")
+		latest, found, err := s.store.GetSecret(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errSecretNotFound
+		}
+		if latest.Status == "expired" {
+			return errSecretExpired
+		}
+		if latest.Status == "stored" {
+			return nil
+		}
+		return errSecretStoring
+	}
+	s.mu.Lock()
+	storeFn := s.secrets[id]
+	s.mu.Unlock()
+	if storeFn == nil {
+		// The closure expired or did not survive a restart.
+		_ = s.store.UpdateSecretStatus(ctx, id, "expired")
+		s.patchPart(ctx, req.ThreadID, req.MessageID, "secret-request", "requestId", id, map[string]any{"status": "expired"})
+		return errSecretExpired
 	}
 	if err := storeFn(ctx, value); err != nil {
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -765,7 +831,7 @@ func (s *Service) SubmitSecret(ctx context.Context, id, value string) error {
 		return fmt.Errorf("could not store the secret")
 	}
 	s.mu.Lock()
-	delete(s.secrets, id)
+	s.dropSecretLocked(id)
 	s.mu.Unlock()
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -778,38 +844,32 @@ func (s *Service) SubmitSecret(ctx context.Context, id, value string) error {
 
 // patchPart updates fields of one stored part identified by type + id key.
 func (s *Service) patchPart(ctx context.Context, threadID, messageID, partType, idKey, id string, fields map[string]any) {
-	msgs, err := s.store.AllMessages(ctx, threadID)
+	raw, err := s.store.messageParts(ctx, threadID, messageID)
 	if err != nil {
 		s.log.Warn("agent card lookup failed", "message", messageID, "type", partType, "err", err)
 		return
 	}
-	for _, m := range msgs {
-		if m.ID != messageID {
-			continue
-		}
-		var parts []map[string]any
-		if err := json.Unmarshal(m.Parts, &parts); err != nil {
-			s.log.Warn("agent card could not be read", "message", messageID, "type", partType, "err", err)
-			return
-		}
-		changed := false
-		for _, pt := range parts {
-			if pt["type"] == partType && pt[idKey] == id {
-				for k, v := range fields {
-					if s, isStr := v.(string); isStr && s == "" {
-						continue
-					}
-					pt[k] = v
-				}
-				changed = true
-			}
-		}
-		if changed {
-			b, _ := json.Marshal(parts)
-			if err := s.store.UpdateParts(ctx, messageID, b); err != nil {
-				s.log.Warn("agent card update failed", "message", messageID, "type", partType, "err", err)
-			}
-		}
+	var parts []map[string]any
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		s.log.Warn("agent card could not be read", "message", messageID, "type", partType, "err", err)
 		return
+	}
+	changed := false
+	for _, pt := range parts {
+		if pt["type"] == partType && pt[idKey] == id {
+			for k, v := range fields {
+				if s, isStr := v.(string); isStr && s == "" {
+					continue
+				}
+				pt[k] = v
+			}
+			changed = true
+		}
+	}
+	if changed {
+		b, _ := json.Marshal(parts)
+		if err := s.store.UpdateParts(ctx, messageID, b); err != nil {
+			s.log.Warn("agent card update failed", "message", messageID, "type", partType, "err", err)
+		}
 	}
 }

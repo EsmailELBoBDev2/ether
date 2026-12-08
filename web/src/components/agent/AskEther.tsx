@@ -54,6 +54,7 @@ export function AskEther() {
   const [threadId, setThreadId] = useState<string | undefined>(undefined);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [hasOlder, setHasOlder] = useState(false);
+  const [running, setRunning] = useState(false);
   const [panelEpoch, setPanelEpoch] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [pairingOpen, setPairingOpen] = useState(false);
@@ -68,6 +69,7 @@ export function AskEther() {
 
   const setCurrentThread = useCallback((id: string | undefined) => {
     threadIdRef.current = id;
+    setRunning(false);
     setThreadId(id);
   }, []);
 
@@ -110,6 +112,8 @@ export function AskEther() {
   const refetchMessages = useCallback(
     async (id: string) => {
       const page = await fetchAgentMessages(id);
+      if (threadIdRef.current !== id) return page;
+      setRunning(page.running);
       setMessages(page.messages);
       setHasOlder(page.hasOlder);
       maybeNavigate(page.messages);
@@ -136,6 +140,21 @@ export function AskEther() {
     const id = threadIdRef.current;
     if (id) void refetchMessages(id).catch(() => undefined);
   }, [open, loadStatus, refetchMessages]);
+
+  useEffect(() => {
+    if (!open || !running || !threadId) return;
+    let active = true;
+    let timer: number;
+    const poll = async () => {
+      const page = await refetchMessages(threadId).catch(() => undefined);
+      if (active && page?.running !== false) timer = window.setTimeout(poll, 1500);
+    };
+    timer = window.setTimeout(poll, 1500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [open, running, threadId, refetchMessages]);
 
   // Move focus to the composer once the drawer and panel have settled.
   useEffect(() => {
@@ -282,6 +301,7 @@ export function AskEther() {
         const page = await fetchAgentMessages(id);
         navigateArmedRef.current = false;
         setCurrentThread(id);
+        setRunning(page.running);
         setMessages(page.messages);
         setHasOlder(page.hasOlder);
         setPanelEpoch((epoch) => epoch + 1);

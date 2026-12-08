@@ -376,7 +376,7 @@ func (s *Service) run(ss *session) {
 			value, _ := ss.snapshot()
 			if e, ok := ss.engine.(Advancer); ok && ss.ctx.Err() == nil && value.State.Mode != Ended {
 				ctx, cancel := context.WithTimeout(ss.ctx, 90*time.Second)
-				state, err := e.Advance(ctx)
+				state, err := runDiscEngine(func() (DiscState, error) { return e.Advance(ctx) })
 				if err != nil {
 					state, err = s.handleBDJTransfer(ctx, ss, err)
 				}
@@ -486,7 +486,7 @@ func (s *Service) startMounted(ctx context.Context, ss *session) (DiscState, err
 		return DiscState{}, ErrUnsupported
 	}
 	ss.engine = engine
-	return engine.Start(ctx, ss.mounted)
+	return runDiscEngine(func() (DiscState, error) { return engine.Start(ctx, ss.mounted) })
 }
 
 func (s *Service) handleBDJTransfer(ctx context.Context, ss *session, cause error) (DiscState, error) {
@@ -516,7 +516,7 @@ func (s *Service) handleBDJTransfer(ctx context.Context, ss *session, cause erro
 				title := transfer.Title
 				ss.mounted.Format = BDJ
 				ss.mounted.Request.StartTitle = &title
-				state, err := engine.Start(ctx, ss.mounted)
+				state, err := runDiscEngine(func() (DiscState, error) { return engine.Start(ctx, ss.mounted) })
 				if err == nil {
 					ss.stateMu.Lock()
 					ss.value.Format = BDJ
@@ -754,7 +754,7 @@ func (s *Service) Input(ctx context.Context, owner Owner, id string, input DiscI
 	if err := op.Err(); err != nil {
 		return DiscSession{}, err
 	}
-	state, err := ss.engine.Input(op, input)
+	state, err := runDiscEngine(func() (DiscState, error) { return ss.engine.Input(op, input) })
 	if err != nil {
 		state, err = s.handleBDJTransfer(op, ss, err)
 		if err != nil {
@@ -877,4 +877,14 @@ func (s *Service) Stream(ctx context.Context, id, sig string) (http.Handler, str
 		return nil, "", ErrNotFound
 	}
 	return h, ss.request.ClientID, nil
+}
+
+// runDiscEngine contains parser panics at the session boundary.
+func runDiscEngine(run func() (DiscState, error)) (state DiscState, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("The disc menu session ended. Reopen the disc menu to continue.")
+		}
+	}()
+	return run()
 }

@@ -227,9 +227,28 @@ func TestArrDownloadGrab(t *testing.T) {
 	if !strings.Contains(string(history), `"status":"Failed"`) || !strings.Contains(string(history), `"status":"Completed"`) {
 		t.Fatal(string(history))
 	}
-	send(req(http.MethodGet, sab+"&mode=history&name=delete&value="+added.IDs[0], nil), http.StatusOK)
+	kept := filepath.Join(row.DownloadClient.CompletedPath, row.ID, added.IDs[0], "Example.2024.1080p", "Example.2024.1080p.mkv.strm")
+	send(req(http.MethodGet, sab+"&mode=history&name=delete&del_files=0&value="+added.IDs[0], nil), http.StatusOK)
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("delete with del_files=0 removed the published file: %v", err)
+	}
+	send(req(http.MethodGet, sab+"&mode=history&name=delete&del_files=1&value="+added.IDs[0], nil), http.StatusOK)
 	history = send(req(http.MethodGet, sab+"&mode=history", nil), http.StatusOK)
 	if strings.Contains(string(history), added.IDs[0]) {
 		t.Fatal(string(history))
+	}
+}
+
+func TestVideoFilesKeepLongNamesAndSeasonFolders(t *testing.T) {
+	files, err := videoFiles([]File{
+		{Name: "Season 01/Episode 01.mkv"},
+		{Name: "Season 02/Episode 01.mkv"},
+		{Name: strings.Repeat("é", 125) + ".mkv"},
+	})
+	if err != nil || len(files) != 3 {
+		t.Fatalf("files=%+v, error=%v", files, err)
+	}
+	if files[0].Name == files[1].Name || !strings.HasSuffix(files[2].Name, ".mkv") || len(streamFilename(files[2].Name)) > 255 {
+		t.Fatalf("unusable published names: %+v", files)
 	}
 }

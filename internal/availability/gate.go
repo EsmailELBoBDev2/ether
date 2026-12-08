@@ -40,6 +40,9 @@ CREATE INDEX availability_title_checks_due ON availability_title_checks(next_che
 `
 
 func init() {
+	store.RegisterAfter("availability_check_policy", "availability_gate")
+	store.Register("availability_check_policy", 1, `ALTER TABLE availability_title_checks ADD COLUMN gate_policy TEXT NOT NULL DEFAULT '';`)
+
 	store.RegisterAfter("availability_gate", "availability", "availability_hidden_intervals", "availability_coverage", "availability_checks_retention")
 	store.Register("availability_gate", 1, gateMigration)
 	store.Register("availability_gate", 3, `
@@ -133,7 +136,7 @@ func (s *Service) openGate(ctx context.Context, policy string, key core.RatingKe
 	}
 	rows, _ := res.RowsAffected()
 	if rows > 0 {
-		_, _ = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,state='found',reason='' WHERE rating_key=? AND (next_check<>0 OR state<>'found')`, int64(key))
+		_, _ = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,state='found',reason='' WHERE gate_policy=? AND rating_key=? AND (next_check<>0 OR state<>'found')`, policy, int64(key))
 		s.gateChanged()
 	}
 	return nil
@@ -782,11 +785,12 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 	if gateAdded > 0 {
 		const checkBatch = 500
 		for chunk := range store.Chunks(toOpen, checkBatch) {
-			args := make([]any, len(chunk))
+			args := make([]any, len(chunk)+1)
+			args[0] = input.gatePolicy
 			for i, op := range chunk {
-				args[i] = int64(op.key)
+				args[i+1] = int64(op.key)
 			}
-			_, _ = tx.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,state='found',reason='' WHERE rating_key IN (`+store.Placeholders(len(chunk))+`) AND (next_check<>0 OR state<>'found')`, args...)
+			_, _ = tx.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,state='found',reason='' WHERE gate_policy=? AND rating_key IN (`+store.Placeholders(len(chunk))+`) AND (next_check<>0 OR state<>'found')`, args...)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -894,7 +898,7 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 	for i, t := range candidates {
 		allKeys[i] = t.Key
 	}
-	open := s.gateKeys(ctx, "", nil, allKeys)
+	open := s.openGateKeys(ctx, gp, allKeys)
 
 	type existingRow struct {
 		checked, next, anchor, windowEnd int64
@@ -904,11 +908,12 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 	existing := map[core.RatingKey]existingRow{}
 	for start := 0; start < len(allKeys); start += 500 {
 		batch := allKeys[start:min(start+500, len(allKeys))]
-		args := make([]any, len(batch))
+		args := make([]any, len(batch)+1)
+		args[0] = gp
 		for i, k := range batch {
-			args[i] = int64(k)
+			args[i+1] = int64(k)
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT rating_key,checked_at,next_check,anchor_ts,window_end_ts,state,priority FROM availability_title_checks WHERE rating_key IN (`+store.Placeholders(len(batch))+`)`, args...)
+		rows, err := s.db.QueryContext(ctx, `SELECT rating_key,checked_at,next_check,anchor_ts,window_end_ts,state,priority FROM availability_title_checks WHERE gate_policy=? AND rating_key IN (`+store.Placeholders(len(batch))+`)`, args...)
 		if err != nil {
 			continue
 		}
@@ -1023,18 +1028,19 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 		for chunk := range store.Chunks(dedup, batch) {
 			var sb strings.Builder
 			sb.Grow(192 + len(chunk)*18)
-			sb.WriteString(`INSERT INTO availability_title_checks(rating_key,kind,checked_at,next_check,anchor_ts,window_end_ts,priority,state) VALUES `)
-			args := make([]any, 0, len(chunk)*8)
+			sb.WriteString(`INSERT INTO availability_title_checks(rating_key,kind,checked_at,next_check,anchor_ts,window_end_ts,priority,state,gate_policy) VALUES `)
+			args := make([]any, 0, len(chunk)*9)
 			for i, u := range chunk {
 				if i > 0 {
 					sb.WriteByte(',')
 				}
-				sb.WriteString("(?,?,?,?,?,?,?,?)")
-				args = append(args, int64(u.key), u.kind, u.checked, u.next, u.anchor, u.windowEnd, u.priority, u.state)
+				sb.WriteString("(?,?,?,?,?,?,?,?,?)")
+				args = append(args, int64(u.key), u.kind, u.checked, u.next, u.anchor, u.windowEnd, u.priority, u.state, gp)
 			}
-			sb.WriteString(` ON CONFLICT(rating_key) DO UPDATE SET kind=excluded.kind,next_check=excluded.next_check,anchor_ts=excluded.anchor_ts,window_end_ts=excluded.window_end_ts,priority=excluded.priority,state=excluded.state
- WHERE availability_title_checks.checked_at=excluded.checked_at
- AND availability_title_checks.state<>'found'`)
+			sb.WriteString(` ON CONFLICT(rating_key) DO UPDATE SET kind=excluded.kind,next_check=excluded.next_check,anchor_ts=excluded.anchor_ts,window_end_ts=excluded.window_end_ts,priority=excluded.priority,state=excluded.state,gate_policy=excluded.gate_policy,
+ checked_at=excluded.checked_at,reason=CASE WHEN availability_title_checks.gate_policy<>excluded.gate_policy THEN '' ELSE availability_title_checks.reason END
+ WHERE availability_title_checks.gate_policy<>excluded.gate_policy OR
+ (availability_title_checks.checked_at=excluded.checked_at AND availability_title_checks.state<>'found')`)
 			if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
 				return err
 			}

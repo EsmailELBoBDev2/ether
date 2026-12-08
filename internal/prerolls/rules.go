@@ -213,8 +213,11 @@ func (s *Service) evaluate(ctx context.Context, req core.PrerollRequest, all []P
 			pc.kind = "episode"
 		}
 	}
-	var window time.Duration
+	var window, bingeGap time.Duration
 	for _, p := range all {
+		if p.Rules.FirstEpisodeOnly {
+			bingeGap = max(bingeGap, time.Duration(p.Rules.BingeGapMinutes)*time.Minute)
+		}
 		if p.Frequency.Mode != FrequencyTitle {
 			window = max(window, p.Frequency.window())
 		}
@@ -233,7 +236,7 @@ func (s *Service) evaluate(ctx context.Context, req core.PrerollRequest, all []P
 			cand.Reasons = append(cand.Reasons, Reason{Code: code, OK: r})
 			ok = ok && r
 		}
-		s.rules(pc, p, window, check)
+		s.rules(pc, p, window, bingeGap, check)
 		cand.Plays = ok
 		if ok {
 			matches = append(matches, len(dec.Candidates))
@@ -278,7 +281,7 @@ func (s *Service) evaluate(ctx context.Context, req core.PrerollRequest, all []P
 }
 
 // rules is the fixed rule order shared by playback and the simulator.
-func (s *Service) rules(pc *playContext, p *Preroll, window time.Duration, check func(string, func() bool)) {
+func (s *Service) rules(pc *playContext, p *Preroll, window, bingeGap time.Duration, check func(string, func() bool)) {
 	req := pc.req
 	r := p.Rules
 	episode := pc.kind == "episode"
@@ -298,7 +301,7 @@ func (s *Service) rules(pc *playContext, p *Preroll, window time.Duration, check
 				return false
 			}
 			gap := time.Duration(r.BingeGapMinutes) * time.Minute
-			last := pc.recentActivity(req.At.Add(-gap))
+			last := pc.recentActivity(req.At.Add(-bingeGap))
 			return last.IsZero() || req.At.Sub(last) >= gap
 		})
 	}

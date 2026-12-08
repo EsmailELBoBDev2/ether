@@ -124,18 +124,25 @@ func (s *Service) handleTurn(w http.ResponseWriter, r *http.Request) {
 	// the turn deadline, and the console rejoins it from the stored
 	// transcript while GET /threads/{id}/messages reports running.
 	out.detach()
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
+	finished := runDetachedTurn(ctx, func(turnCtx context.Context) {
 		defer s.releaseDetached()
-		run(context.WithoutCancel(ctx))
-	}()
+		run(turnCtx)
+	})
 	select {
 	case <-finished:
 		out.done()
 	case <-r.Context().Done():
 	}
 	out.close()
+}
+
+func runDetachedTurn(ctx context.Context, run func(context.Context)) <-chan struct{} {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		run(context.WithoutCancel(ctx))
+	}()
+	return finished
 }
 
 // detachedRoutes are console pages whose turns keep running when the
@@ -186,13 +193,14 @@ func (s *Service) handleMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	running := s.Running(id)
 	msgs, hasOlder, err := s.store.Messages(r.Context(), id, r.URL.Query().Get("before"), limit)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "Could not load messages.")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"threadId": id, "messages": msgs, "hasOlder": hasOlder, "running": s.Running(id),
+		"threadId": id, "messages": msgs, "hasOlder": hasOlder, "running": running,
 	})
 }
 
@@ -206,6 +214,7 @@ func (s *Service) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "Could not delete the conversation.")
 		return
 	}
+	s.dropThreadSecrets(id)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
@@ -240,19 +249,21 @@ func (s *Service) handleApproval(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"approvalId": appr.ID, "status": appr.Status, "decisionNote": appr.DecisionNote, "result": appr.Result,
 	}
-	// The card promises the agent carries on; run that turn before replying
-	// so the console's refetch shows it. A failed apply does not continue.
-	if (appr.Status == "approved" || appr.Status == "rejected") && appr.Input["editorChannel"] == nil {
-		continued, err := s.ContinueAfterApproval(context.WithoutCancel(r.Context()), OwnerPrincipal(), appr, body.Context)
-		if err != nil {
-			s.log.Warn("agent approval follow-up failed", "id", appr.ID, "err", err)
-		}
-		out["continued"] = continued
+	status := http.StatusOK
+	if (appr.Status == "approved" || appr.Status == "rejected") && appr.Input["editorChannel"] == nil && s.claimApprovalFollowup(appr) {
+		status = http.StatusAccepted
+		out["continued"] = true
+		runDetachedTurn(r.Context(), func(ctx context.Context) {
+			defer s.releaseThread(appr.ThreadID)
+			if err := s.runApprovalFollowup(ctx, OwnerPrincipal(), appr, body.Context); err != nil {
+				s.log.Warn("agent approval follow-up failed", "id", appr.ID, "err", err)
+			}
+		})
 	}
 	if appr.FailureReason != "" {
 		out["failureReason"] = appr.FailureReason
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, status, out)
 }
 
 func (s *Service) handleSecret(w http.ResponseWriter, r *http.Request) {
@@ -264,11 +275,15 @@ func (s *Service) handleSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.SubmitSecret(r.Context(), r.PathValue("id"), body.Value); err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, errSecretNotFound) {
 			writeErr(w, http.StatusNotFound, "Secret request not found.")
 			return
 		}
-		if strings.Contains(err.Error(), "expired") || strings.Contains(err.Error(), "already") {
+		if errors.Is(err, errSecretStoring) {
+			writeErr(w, http.StatusConflict, "Could not store the secret.")
+			return
+		}
+		if errors.Is(err, errSecretExpired) {
 			writeJSON(w, http.StatusOK, map[string]any{"status": "expired"})
 			return
 		}

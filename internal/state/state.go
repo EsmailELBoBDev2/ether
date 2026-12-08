@@ -211,7 +211,8 @@ type State struct {
 	wmu chan struct{}
 
 	mu          sync.RWMutex
-	subs        map[int]func(Event)
+	subs        map[int]*subscription
+	closed      bool
 	next        int
 	skipResume  func(context.Context, core.RatingKey) bool
 	ancestry    func(context.Context, []core.RatingKey) (map[core.RatingKey]Ancestry, error)
@@ -280,7 +281,7 @@ func New(db *sql.DB, opts Options) *State {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]func(Event){}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry}
+	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry}
 	s.SetResumeAfter(opts.ResumeAfterSeconds)
 	if opts.PendingSQLite {
 		s.pending = newPendingWrites(s)
@@ -298,8 +299,25 @@ func New(db *sql.DB, opts Options) *State {
 }
 
 // Close writes progress still held from a database outage (bounded by
-// ctx). It is a no-op on a standalone server.
+// ctx) and drains queued subscriber notifications.
 func (s *State) Close(ctx context.Context) error {
+	defer func() {
+		s.mu.Lock()
+		subs := s.subs
+		s.subs = nil
+		s.closed = true
+		for _, sub := range subs {
+			close(sub.queue)
+		}
+		s.mu.Unlock()
+		for _, sub := range subs {
+			select {
+			case <-sub.done:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 	if s.pending != nil {
 		if err := s.pending.close(ctx); err != nil {
 			return err
@@ -401,39 +419,63 @@ func mergeProgress(old, w progressWrite) progressWrite {
 	return w
 }
 
-// Subscribe registers fn for state events (scrobbles, progress, ratings) so
-// Trakt sync, recommendations, prefetch etc. can react. It returns an
-// unsubscribe function. Handlers run synchronously after the change is
-// committed; a panicking handler is recovered and logged.
+type subscription struct {
+	queue   chan Event
+	done    chan struct{}
+	dropped uint64 // guarded by State.mu
+}
+
+// Subscribe delivers committed state events asynchronously, in enqueue order
+// for each subscriber. A full queue drops new events and logs the overload.
 func (s *State) Subscribe(fn func(Event)) func() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return func() {}
+	}
 	id := s.next
 	s.next++
-	s.subs[id] = fn
-	s.mu.Unlock()
+	sub := &subscription{queue: make(chan Event, 256), done: make(chan struct{})}
+	s.subs[id] = sub
+	go func() {
+		defer close(sub.done)
+		for ev := range sub.queue {
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						s.log.Warn("state subscriber panicked", "recover", r, "kind", ev.Kind)
+					}
+				}()
+				fn(ev)
+			}()
+		}
+	}()
 	return func() {
 		s.mu.Lock()
-		delete(s.subs, id)
+		if s.subs[id] != nil {
+			delete(s.subs, id)
+			close(sub.queue)
+		}
 		s.mu.Unlock()
 	}
 }
 
 func (s *State) emit(ev Event) {
-	s.mu.RLock()
-	fns := make([]func(Event), 0, len(s.subs))
-	for _, f := range s.subs {
-		fns = append(fns, f)
-	}
-	s.mu.RUnlock()
-	for _, f := range fns {
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					s.log.Warn("state subscriber panicked", "recover", r, "kind", ev.Kind)
-				}
-			}()
-			f(ev)
-		}()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, sub := range s.subs {
+		// Reserve room for stops and durable changes when progress is noisy.
+		if ev.Kind != EventProgress || ev.State != "playing" || len(sub.queue) < cap(sub.queue)/2 {
+			select {
+			case sub.queue <- ev:
+				continue
+			default:
+			}
+		}
+		sub.dropped++
+		if sub.dropped == 1 || sub.dropped%1024 == 0 {
+			s.log.Warn("state subscriber queue under pressure", "subscriber", id, "dropped", sub.dropped, "kind", ev.Kind)
+		}
 	}
 }
 

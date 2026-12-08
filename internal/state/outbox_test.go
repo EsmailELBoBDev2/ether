@@ -20,7 +20,7 @@ func TestProgressHeldWhileDatabaseDown(t *testing.T) {
 	s := New(db, Options{Now: func() time.Time { return clock }, Availability: avail})
 	defer s.Close(context.Background())
 	var events []Event
-	s.Subscribe(func(ev Event) { events = append(events, ev) })
+	flush, _ := subscribeTest(t, s, func(ev Event) { events = append(events, ev) })
 	key, dur := core.MovieKey(7), 100*time.Minute
 
 	avail.Fail(syscall.ECONNREFUSED)
@@ -52,6 +52,7 @@ func TestProgressHeldWhileDatabaseDown(t *testing.T) {
 	if ws.ViewOffset != 30*time.Minute || !ws.LastViewedAt.Equal(reported) {
 		t.Fatalf("after recovery %+v (want 30m at %v)", ws, reported)
 	}
+	flush()
 	if len(events) == 0 || events[0].Kind != EventProgress || !events[0].At.Equal(reported) {
 		t.Fatalf("events %+v", events)
 	}

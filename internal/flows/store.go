@@ -783,15 +783,19 @@ func (s *SQLStore) ListRuns(ctx context.Context, filter RunFilter) ([]Run, strin
 
 // RenewRunLease extends the lease of a running run owned by owner.
 func (s *SQLStore) RenewRunLease(ctx context.Context, runID, owner string, until time.Time) (bool, error) {
+	return s.renewClaim(ctx, runID, owner, 0, until)
+}
+
+func (s *SQLStore) renewClaim(ctx context.Context, runID, owner string, attempt int, until time.Time) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE flows_runs SET lease_until_ms=?, updated_at_ms=? WHERE id=? AND status='running' AND lease_owner=?`,
-		timeToMS(until), timeToMS(s.now()), runID, owner,
+		`UPDATE flows_runs SET lease_until_ms=?, updated_at_ms=? WHERE id=? AND status='running' AND lease_owner=? AND (?=0 OR attempt=?)`,
+		timeToMS(until), timeToMS(s.now()), runID, owner, attempt, attempt,
 	)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	return n != 0, err
 }
 
 // CancelRun transitions an active run to cancelled and cancels any waiting waiters.
@@ -1147,12 +1151,37 @@ func (s *SQLStore) ListRunSteps(ctx context.Context, runID string) ([]RunStep, e
 
 // CompleteStepAndAdvanceRun updates (or inserts if step.ID == 0) a step row,
 // optionally inserts waiters, and updates the run row in one atomic transaction.
-func (s *SQLStore) CompleteStepAndAdvanceRun(ctx context.Context, step *RunStep, run Run, waiters []Waiter) error {
+func (s *SQLStore) CompleteStepAndAdvanceRun(ctx context.Context, step *RunStep, run Run, waiters []Waiter, owner string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+
+	if run.UpdatedAt.IsZero() {
+		run.UpdatedAt = s.now().UTC()
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE flows_runs
+		 SET status=?, attempt=?, trigger_json=?, context_json=?, error=?, step_count=?,
+		     updated_at_ms=?, finished_at_ms=?, wake_at_ms=?, lease_owner=?, lease_until_ms=CASE WHEN ?='running' THEN lease_until_ms ELSE ? END
+		 WHERE id=? AND status='running' AND lease_owner=? AND attempt=?`,
+		string(run.Status), run.Attempt,
+		defaultJSON(run.Trigger, "{}"), defaultJSON(run.Context, "{}"),
+		run.Error, run.StepCount,
+		timeToMS(run.UpdatedAt), timeToMS(run.FinishedAt), timeToMS(run.WakeAt),
+		run.LeaseOwner, string(run.Status), timeToMS(run.LeaseUntil), run.ID, owner, run.Attempt,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrRunNotActive
+	}
 
 	if step != nil {
 		if step.StartedAt.IsZero() {
@@ -1204,30 +1233,6 @@ func (s *SQLStore) CompleteStepAndAdvanceRun(ctx context.Context, step *RunStep,
 		}
 	}
 
-	if run.UpdatedAt.IsZero() {
-		run.UpdatedAt = s.now().UTC()
-	}
-	res, err := tx.ExecContext(ctx,
-		`UPDATE flows_runs
-		 SET status=?, attempt=?, trigger_json=?, context_json=?, error=?, step_count=?,
-		     updated_at_ms=?, finished_at_ms=?, wake_at_ms=?, lease_owner=?, lease_until_ms=?
-		 WHERE id=?`,
-		string(run.Status), run.Attempt,
-		defaultJSON(run.Trigger, "{}"), defaultJSON(run.Context, "{}"),
-		run.Error, run.StepCount,
-		timeToMS(run.UpdatedAt), timeToMS(run.FinishedAt), timeToMS(run.WakeAt),
-		run.LeaseOwner, timeToMS(run.LeaseUntil), run.ID,
-	)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
 	return tx.Commit()
 }
 
@@ -1311,7 +1316,8 @@ func (s *SQLStore) MatchWaiters(ctx context.Context, eventType, correlationKey s
 
 // ExpireWaiters atomically marks up to limit timed-out waiters as timed_out
 // (cancelling sibling waiters for the same run/node so each wait_event times
-// out once) and returns the expired rows.
+// out once), wakes their runs, and returns the expired rows. It also repairs
+// timed-out waits left behind by earlier versions.
 func (s *SQLStore) ExpireWaiters(ctx context.Context, now time.Time, limit int) ([]Waiter, error) {
 	if now.IsZero() {
 		now = s.now().UTC()
@@ -1330,7 +1336,13 @@ func (s *SQLStore) ExpireWaiters(ctx context.Context, now time.Time, limit int) 
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, run_id, flow_id, node_id, event_type, correlation_key, filter_json, timeout_at_ms, created_at_ms, status
 		 FROM flows_waiters
-		 WHERE status = 'waiting' AND timeout_at_ms <= ?
+		 WHERE (status = 'waiting' AND timeout_at_ms <= ?)
+		    OR id IN (
+		      SELECT (SELECT w.id FROM flows_waiters w WHERE w.run_id=r.id AND w.status='timed_out'
+		              ORDER BY w.timeout_at_ms DESC LIMIT 1)
+		      FROM flows_runs r WHERE r.status='waiting' AND r.wake_at_ms=0
+		        AND NOT EXISTS (SELECT 1 FROM flows_waiters w WHERE w.run_id=r.id AND w.status='waiting')
+		    )
 		 ORDER BY timeout_at_ms ASC, id ASC
 		 LIMIT ?`+store.ForUpdate(s.dialect),
 		nowMS, limit,
@@ -1362,21 +1374,26 @@ func (s *SQLStore) ExpireWaiters(ctx context.Context, now time.Time, limit int) 
 		if seenRunNode[key] {
 			continue
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE flows_waiters SET status='timed_out' WHERE id=? AND status='waiting'`, w.ID)
-		if err != nil {
-			return nil, err
+		if w.Status == "waiting" {
+			res, err := tx.ExecContext(ctx, `UPDATE flows_waiters SET status='timed_out' WHERE id=? AND status='waiting'`, w.ID)
+			if err != nil {
+				return nil, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return nil, err
+			}
+			if n == 0 {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE flows_waiters SET status='cancelled' WHERE run_id=? AND node_id=? AND id<>? AND status='waiting'`,
+				w.RunID, w.NodeID, w.ID,
+			); err != nil {
+				return nil, err
+			}
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return nil, err
-		}
-		if n == 0 {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE flows_waiters SET status='cancelled' WHERE run_id=? AND node_id=? AND id<>? AND status='waiting'`,
-			w.RunID, w.NodeID, w.ID,
-		); err != nil {
+		if _, err := wakeWaitingRunInTx(ctx, tx, s.dialect, w.RunID, timeoutWaitResult, now); err != nil {
 			return nil, err
 		}
 		seenRunNode[key] = true

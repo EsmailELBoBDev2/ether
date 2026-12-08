@@ -239,6 +239,7 @@ type ImageProxy interface {
 
 // TitleCard is the shared title shape of the owner API.
 type TitleCard struct {
+	TMDBID        int64   `json:"tmdbId,omitempty"`
 	ManualType    string  `json:"manualType,omitempty"`
 	Key           string  `json:"key"`
 	Type          string  `json:"type"`
@@ -283,7 +284,7 @@ func pluginImageURL(path string) string {
 // CardFor converts a catalogue title to a TitleCard.
 func CardFor(t core.Title) TitleCard {
 	c := TitleCard{
-		Key: t.Key.String(), Type: string(t.Type), ManualType: t.ManualType, Title: t.Title, Year: t.Year, Summary: t.Summary,
+		Key: t.Key.String(), Type: string(t.Type), TMDBID: t.IDs.TMDB, ManualType: t.ManualType, Title: t.Title, Year: t.Year, Summary: t.Summary,
 		Rating: roundRating(t.Rating), VoteCount: t.VoteCount, Popularity: t.Popularity, ContentRating: t.ContentRating, ContentRatingSource: t.ContentRatingSource, RuntimeMinutes: int(t.Runtime / time.Minute),
 		Genres: t.Genres, ShowTitle: t.ShowTitle, Season: t.Season, Episode: t.Episode,
 	}
@@ -502,7 +503,6 @@ type personCard struct {
 }
 
 type titleDetail struct {
-	TMDBID int64  `json:"tmdbId,omitempty"`
 	IMDBID string `json:"imdbId,omitempty"`
 	TitleCard
 	Cast       []personCard `json:"cast"`
@@ -564,7 +564,7 @@ func (h *Handler) handleCatalogTitle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such title")
 		return
 	}
-	d := titleDetail{TMDBID: t.IDs.TMDB, IMDBID: t.IDs.IMDB, TitleCard: CardFor(*t), Cast: people(t.Cast, 20), Directors: people(t.Directors, 5), Keywords: t.Keywords,
+	d := titleDetail{IMDBID: t.IDs.IMDB, TitleCard: CardFor(*t), Cast: people(t.Cast, 20), Directors: people(t.Directors, 5), Keywords: t.Keywords,
 		Tagline: t.Tagline, Language: t.Language, Status: t.Status, Studios: t.Studios, Countries: t.Countries,
 		ReleaseDate: airDate(t.Released), HomeRelease: airDate(t.HomeReleased), LastAirDate: airDate(t.LastAirDate),
 		Seasons: t.ChildCount, Episodes: t.LeafCount}

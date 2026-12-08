@@ -7,7 +7,7 @@
  */
 import { Badge, Button, Skeleton, SubtabNav } from "@braedonsaunders/appkit-ui";
 import { Tv } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../i18n";
 import { api } from "../lib/api";
 import type { TitleCard } from "../lib/contract";
@@ -90,11 +90,13 @@ function ratingKeyForTmdb(tmdbId: number, mediaType?: string): string {
 
 function tmdbFromRatingKey(key: string): { tmdbId: number; mediaType: string } | null {
   const n = Number(key);
-  if (!Number.isFinite(n) || n < 1_000_000_000_000_000) return null;
+  if (!Number.isSafeInteger(n) || n < 1_000_000_000_000_000) return null;
   const kind = Math.floor(n / 1_000_000_000_000_000);
   if (kind !== 1 && kind !== 2) return null;
+  const tmdbId = n - kind * 1_000_000_000_000_000;
+  if (tmdbId <= 0 || tmdbId >= 900_000_000_000_000) return null;
   return {
-    tmdbId: n - kind * 1_000_000_000_000_000,
+    tmdbId,
     mediaType: kind === 2 ? "show" : "movie",
   };
 }
@@ -380,23 +382,35 @@ function ActionButtonWidget({ props }: { props: Record<string, unknown> }) {
 function TitleMatchWidget({ props }: { props: Record<string, unknown> }) {
   const view = usePluginView();
   const label = str(props.label);
+  const params = isObj(props.params) ? props.params : {};
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
   return (
     <div className="space-y-2">
       {label ? <p className="text-sm font-medium text-fg">{label}</p> : null}
       <TitleSearch
+        disabled={busy}
         type={str(props.mediaType) || undefined}
         placeholder={str(props.placeholder) || undefined}
         onPick={(item) => {
+          if (pending.current) return;
+          pending.current = true;
+          setBusy(true);
           const tmdb = tmdbFromRatingKey(item.key);
-          void view.postAction(str(props.action), {
-            ...(isObj(props.params) ? props.params : {}),
-            titleKey: item.key,
-            ratingKey: item.key,
-            tmdbId: tmdb?.tmdbId,
-            mediaType: tmdb?.mediaType ?? item.type,
-            title: item.title,
-            year: item.year,
-          });
+          void view
+            .postAction(str(props.action), {
+              ...params,
+              titleKey: item.key,
+              ratingKey: item.key,
+              tmdbId: item.tmdbId ?? tmdb?.tmdbId,
+              mediaType: tmdb?.mediaType ?? item.type,
+              title: item.title,
+              year: item.year,
+            })
+            .finally(() => {
+              pending.current = false;
+              setBusy(false);
+            });
         }}
       />
     </div>
@@ -509,7 +523,7 @@ export function EtherWidget({ name, props }: { name: string; props: Record<strin
     case "ether.actionButton":
       return <ActionButtonWidget props={props} />;
     case "ether.titleMatch":
-      return <TitleMatchWidget props={props} />;
+      return <TitleMatchWidget key={JSON.stringify([props.action, props.params])} props={props} />;
     case "ether.healthStrip":
       return <HealthStripWidget props={props} />;
     case "ether.channelRow":

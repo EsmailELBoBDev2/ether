@@ -661,6 +661,7 @@ export function TitleSearch({
   showMediaType,
   placeholder = t("Search the catalogue…"),
   label,
+  disabled,
 }: {
   onPick: (title: TitleCard) => void;
   type?: string;
@@ -673,33 +674,60 @@ export function TitleSearch({
   /** Accessible name for the search box. Defaults to "Search titles". */
   label?: string;
   placeholder?: string;
+  disabled?: boolean;
 }) {
   const resolvedAction: TitleSearchAction = action ?? (excludeKeys ? "add" : "select");
   const [q, setQ] = useState("");
-  const debounced = useDebouncedValue(q, 250);
-  const [items, setItems] = useState<TitleCard[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const needle = q.trim().replace(/\s+/g, " ");
+  const queryKey = JSON.stringify([needle.toLowerCase(), type, !!includeUnbrowsable]);
+  const cache = useRef(new Map<string, { items: TitleCard[]; expires: number }>());
+  const [response, setResponse] = useState<{
+    key: string;
+    items?: TitleCard[];
+    error?: string;
+  }>();
   useEffect(() => {
-    const needle = debounced.trim();
     if (needle.length < 2) {
-      setItems([]);
+      setResponse(undefined);
       return;
     }
+    const cached = cache.current.get(queryKey);
+    if (cached && cached.expires > Date.now()) {
+      setResponse({ key: queryKey, items: cached.items });
+      return;
+    }
+    setResponse(undefined);
     const ctl = new AbortController();
-    setLoading(true);
-    setError(null);
-    api
-      .searchCatalog(needle, type, 12, ctl.signal, includeUnbrowsable)
-      .then(setItems)
-      .catch((e) => {
-        if (!isAbort(e)) setError(errorMessage(e));
-      })
-      .finally(() => {
-        if (!ctl.signal.aborted) setLoading(false);
-      });
-    return () => ctl.abort();
-  }, [debounced, type, includeUnbrowsable]);
+    const timer = setTimeout(() => {
+      api
+        .searchCatalog(needle, type, 12, ctl.signal, includeUnbrowsable)
+        .then((items) => {
+          if (ctl.signal.aborted) return;
+          // An empty first reply can precede detached catalogue results.
+          if (items.length) {
+            cache.current.delete(queryKey);
+            if (cache.current.size >= 24) {
+              const oldest = cache.current.keys().next().value;
+              if (oldest !== undefined) cache.current.delete(oldest);
+            }
+            cache.current.set(queryKey, { items, expires: Date.now() + 60_000 });
+          }
+          setResponse({ key: queryKey, items });
+        })
+        .catch((e) => {
+          if (!ctl.signal.aborted && !isAbort(e))
+            setResponse({ key: queryKey, error: errorMessage(e) });
+        });
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      ctl.abort();
+    };
+  }, [needle, queryKey, type, includeUnbrowsable]);
+  const current = response?.key === queryKey ? response : undefined;
+  const items = current?.items ?? [];
+  const error = current?.error;
+  const loading = needle.length >= 2 && !current;
   const actionHint =
     resolvedAction === "open"
       ? t("Open title details")
@@ -717,6 +745,7 @@ export function TitleSearch({
         <Input
           className="pl-8"
           value={q}
+          disabled={disabled}
           onChange={(e) => setQ(e.currentTarget.value)}
           placeholder={placeholder}
           aria-label={label ?? t("Search titles")}
@@ -724,9 +753,9 @@ export function TitleSearch({
       </div>
       {loading ? <p className="text-xs text-fg-muted">{t("Searching…")}</p> : null}
       {error ? <p className="text-xs text-danger">{error}</p> : null}
-      {!loading && !error && debounced.trim().length >= 2 && items.length === 0 ? (
+      {!loading && !error && needle.length >= 2 && items.length === 0 ? (
         <p className="text-xs text-fg-muted">
-          {t("No titles match “{query}”.", { query: debounced })}
+          {t("No titles match “{query}”.", { query: needle })}
         </p>
       ) : null}
       {!loading && items.length ? (
@@ -737,7 +766,7 @@ export function TitleSearch({
               <li key={item.key}>
                 <button
                   type="button"
-                  disabled={added}
+                  disabled={added || disabled}
                   title={added ? undefined : actionHint}
                   onClick={() => onPick(item)}
                   className="flex w-full items-center gap-2.5 rounded-md p-1.5 text-left text-sm hover:bg-surface-hover disabled:opacity-60"

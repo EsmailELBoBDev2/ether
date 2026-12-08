@@ -1390,7 +1390,7 @@ func (m *Manager) handleAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "Action request is too large.", nil)
 		return
 	}
-	resp, err := m.Call(r.Context(), id, Request{Method: "POST", Path: "/ether/action/" + action, Body: body})
+	resp, err := m.Call(r.Context(), id, Request{Method: "POST", Path: "/ether/action/" + action, Body: body, Locale: r.URL.Query().Get("locale")})
 	if err != nil {
 		m.fail(w, err)
 		return

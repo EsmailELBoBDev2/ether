@@ -239,10 +239,13 @@ export function PluginView({
       actionParams: Record<string, unknown> = {},
     ): Promise<PluginActionResult | null> => {
       try {
-        const result = await apiFetch<PluginActionResult>(pluginActionPath(plugin, action), {
-          method: "POST",
-          body: JSON.stringify({ params: actionParams }),
-        });
+        const result = await apiFetch<PluginActionResult>(
+          `${pluginActionPath(plugin, action)}?locale=${encodeURIComponent(getLocale())}`,
+          {
+            method: "POST",
+            body: JSON.stringify({ params: actionParams }),
+          },
+        );
         applyResult(result);
         return result;
       } catch (e) {

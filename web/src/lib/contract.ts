@@ -11,6 +11,7 @@ export interface TitleCard {
   manualType?: "movie" | "other" | "show" | "episode" | "season";
   key: string;
   type: MediaKind;
+  tmdbId?: number;
   title: string;
   year?: number;
   summary?: string;
@@ -35,7 +36,6 @@ export interface ShowOrderCard extends TitleCard {
 
 export interface TitleDetail extends TitleCard {
   episodeOrder?: EpisodeOrderDetails;
-  tmdbId?: number;
   imdbId?: string;
   cast?: { id: number; name: string; role?: string; image?: string }[];
   directors?: { id: number; name: string; image?: string }[];

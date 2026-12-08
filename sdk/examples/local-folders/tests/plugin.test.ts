@@ -35,11 +35,14 @@ test("scan indexes movies and episodes, manual match survives a new instance, an
   assert.equal((ep.body as any).streams[0].ether.file, "/shows/Example Show/Season 1/Example.Show.S01E02.1080p.mkv");
   const page = await p.dispatch({ path: "/ether/view/matches" });
   assert.equal((page.body as any).data.folder0, "/media/Unmatched");
-  await p.dispatch({
-    method: "POST",
-    path: "/ether/action/match",
-    body: { root: "/media", folder: "Unmatched", tmdbId: 30, mediaType: "movie" },
-  });
+  const match = { root: "/media", folder: "Unmatched", tmdbId: 30, mediaType: "movie" };
+  const search = host.catalog.search;
+  host.catalog.search = () => { throw new Error("Manual matching must not search the catalogue again"); };
+  const save = () => p.dispatch({ method: "POST", path: "/ether/action/match", body: { params: match } });
+  assert.deepEqual((await save()).body, { toast: "Match saved.", refresh: true });
+  assert.equal((await save()).status, 200);
+  assert.deepEqual(((await p.dispatch({ path: "/ether/view/matches" })).body as any).data, {});
+  host.catalog.search = search;
   p = createPlugin(host);
   assert.equal(
     ((await p.dispatch({ path: "/stream/movie/tmdb%3A30.json" })).body as any)
@@ -144,7 +147,7 @@ test("matches page bounds long lists and can reach the last folder", async () =>
   const first = (await p.dispatch({ path })).body as any;
   assert.ok(first.spec.body.length <= 40);
   assert.equal(first.data.folder0, "/media/Folder 1");
-  assert.equal(first.spec.body[1].content, "Showing 1–18 of 41");
+  assert.equal(first.spec.body[1].content, "Showing 1 to 18 of 41");
   assert.ok(Buffer.byteLength(JSON.stringify(first)) < 1 << 20);
   const next = first.spec.body.find((block: any) => block.props?.label === "$t:nextPage");
   const nav = (await p.dispatch({

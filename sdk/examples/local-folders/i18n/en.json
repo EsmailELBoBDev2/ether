@@ -13,5 +13,7 @@
   "scanned": "Scan complete.",
   "notScanned": "Scan the picked folders to find videos.",
   "release": "Local",
-  "invalidMatch": "Invalid match."
+  "folderUnavailable": "This folder is unavailable or has no videos. Check your folder access and scan again.",
+  "titleUnavailable": "Choose a movie or show listed on TMDB.",
+  "folderChanged": "This folder is no longer on the unmatched list. Refresh the page."
 }

@@ -215,7 +215,11 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 			_, _ = reqmemo.Do(ctx, memoKey(key), func() (visibleTitle, error) { return v, nil })
 		}
 	}
-	visibility := experienceVisibility(a.safety, cachedGet, filter, sessions, libraries)
+	policy := surfaceVis.Policy
+	if policy == nil {
+		policy = a.safety
+	}
+	visibility := experienceVisibility(policy, cachedGet, filter, sessions, libraries)
 	getTitles := func(ctx context.Context, keys []core.RatingKey) []core.Title {
 		if len(keys) == 0 {
 			return nil

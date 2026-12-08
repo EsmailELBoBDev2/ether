@@ -342,6 +342,13 @@ func (c *Catalog) strictVisible(f *libraryfilter.Filter, strict bool, t *core.Ti
 }
 
 func (c *Catalog) VisibleForViewer(u *core.User, t *core.Title) bool {
+	return c.VisibleForViewerContext(context.Background(), u, t)
+}
+
+func (c *Catalog) VisibleForViewerContext(ctx context.Context, u *core.User, t *core.Title) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var id int64
 	if u != nil {
 		id = u.ID
@@ -359,7 +366,21 @@ func (c *Catalog) VisibleForViewer(u *core.User, t *core.Title) bool {
 	// Recover titles that can be opened from the viewer's Arr libraries.
 	arrPolicy, _ := policy.ForArrLibrary()
 	return t != nil && arrPolicy != policy && c.strictVisible(arrPolicy, strict, t) &&
-		c.arrLibraryDownloadedForViewer(context.Background(), t.Key, u)
+		c.arrLibraryDownloadedForViewer(ctx, t.Key, u)
+}
+
+// VisibleForLibrary applies the direct-access policy for a title already scoped
+// to library filter f, avoiding per-item Arr membership probes during scoped
+// list, export, and row rendering.
+func (c *Catalog) VisibleForLibrary(f core.Filter, u *core.User, t *core.Title) bool {
+	var id int64
+	if u != nil {
+		id = u.ID
+	}
+	if t != nil && !c.hasCustomViewerRules(id) && c.isTitleOrShowOwnerIncluded(t) {
+		return c.visibleWith(nil, t)
+	}
+	return c.strictVisible(libraryBrowsePolicy(f, c.viewerFilter(id, true)), c.strictViewer(id, userRestricted(u)), t)
 }
 func (c *Catalog) viewerPaging(ctx context.Context, f core.Filter) core.Filter {
 	f.CatalogCandidates = core.CatalogCandidates(ctx)

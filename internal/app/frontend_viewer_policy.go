@@ -29,6 +29,20 @@ func (s surfaceViewerPolicy) Allowed(u *core.User, t *core.Title) bool {
 	return s.app.safety.Allowed(u, t)
 }
 
+func (s surfaceViewerPolicy) AllowedInContext(ctx context.Context, u *core.User, t *core.Title) bool {
+	if s.app == nil || s.app.safety == nil {
+		return t != nil && !t.Adult
+	}
+	if s.app.catalog != nil {
+		if scope, scoped := core.LibraryVisibilityScope(ctx); scoped &&
+			len(scope.CatalogueSources) == 1 && core.IsArrCatalogueSource(scope.CatalogueSources[0]) {
+			return s.app.catalog.VisibleForLibrary(scope, u, t) && s.app.safety.PolicyAllowed(u, t)
+		}
+		return s.app.catalog.VisibleForViewerContext(ctx, u, t) && s.app.safety.PolicyAllowed(u, t)
+	}
+	return s.app.safety.Allowed(u, t)
+}
+
 func (s surfaceViewerPolicy) DiscoveryAllowed(u *core.User, t *core.Title) bool {
 	if s.app == nil || s.app.safety == nil {
 		return t != nil && !t.Adult

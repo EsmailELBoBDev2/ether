@@ -44,6 +44,10 @@ func (s *Server) visibleTitles(u *frontend.User, ts []frontend.Title) []frontend
 }
 
 func (s *Server) visibleTitlesWith(vis frontend.Visibility, u *frontend.User, ts []frontend.Title) []frontend.Title {
+	return s.visibleTitlesWithCtx(context.Background(), vis, u, ts)
+}
+
+func (s *Server) visibleTitlesWithCtx(ctx context.Context, vis frontend.Visibility, u *frontend.User, ts []frontend.Title) []frontend.Title {
 	hasPlugin := false
 	for i := range ts {
 		if ts[i].Key.IsPluginKey() {
@@ -58,7 +62,7 @@ func (s *Server) visibleTitlesWith(vis frontend.Visibility, u *frontend.User, ts
 				catalog = append(catalog, ts[i])
 			}
 		}
-		allowedCat := s.visibleTitlesWith(vis, u, catalog)
+		allowedCat := s.visibleTitlesWithCtx(ctx, vis, u, catalog)
 		catOK := make(map[frontend.RatingKey]bool, len(allowedCat))
 		for i := range allowedCat {
 			catOK[allowedCat[i].Key] = true
@@ -75,7 +79,7 @@ func (s *Server) visibleTitlesWith(vis frontend.Visibility, u *frontend.User, ts
 		}
 		return out
 	}
-	out := vis.TitlesAllowed(u, ts)
+	out := vis.TitlesAllowedContext(ctx, u, ts)
 	metaSrc := s.libraryMetadata()
 	if !s.needPlexRatingFilter(u) || metaSrc == nil {
 		return out
@@ -217,8 +221,8 @@ func (s *Server) openableTitlesWith(ctx context.Context, vis frontend.Visibility
 		return out
 	}
 	ts = catalog
-	// visibleTitlesWith also applies the Plex metadata rating, in one batch.
-	ts = s.visibleTitlesWith(vis, u, ts)
+	// visibleTitlesWithCtx also applies the Plex metadata rating, in one batch.
+	ts = s.visibleTitlesWithCtx(ctx, vis, u, ts)
 	ctx = s.withSeriesRows(ctx, u, ts)
 	if !pinned {
 		ts = vis.Available(ctx, u, ts)
@@ -267,7 +271,7 @@ func (s *Server) visibleTitleWith(ctx context.Context, vis frontend.Visibility, 
 		return false
 	}
 	if _, pinned := shelfMember(ctx, t.Key); pinned {
-		return s.titleAllowed(u, t)
+		return frontend.TitleAllowedContext(ctx, s.policy(), u, t) && s.plexMetaRatingAllowed(u, t)
 	}
 	return vis.Visible(ctx, u, t) && s.plexMetaRatingAllowed(u, t)
 }

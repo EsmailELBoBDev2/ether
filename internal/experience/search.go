@@ -257,7 +257,7 @@ func (s Search) visibleCandidates(ctx context.Context, viewer *core.User, raw []
 	var eligible []core.Title
 	for i := range raw {
 		title := &raw[i]
-		if (len(types) == 0 || types[title.Type]) && s.Visibility.TitleAllowed(viewer, title) {
+		if (len(types) == 0 || types[title.Type]) && s.Visibility.TitleAllowedContext(ctx, viewer, title) {
 			eligible = append(eligible, *title)
 		}
 	}

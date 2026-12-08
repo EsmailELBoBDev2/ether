@@ -327,7 +327,7 @@ func (s *Service) indexedPageHolds(ctx context.Context, v *core.User, items []co
 	}
 	for i := range items {
 		title := items[i]
-		if !have[title.Key] || !vis.TitleAllowed(v, &title) || !vis.Playable(ctx, v, &title) {
+		if !have[title.Key] || !vis.Playable(ctx, v, &title) {
 			return false
 		}
 		ok, err := s.matchesUserQuery(ctx, v, title, q)

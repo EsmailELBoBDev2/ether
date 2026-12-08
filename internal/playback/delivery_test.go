@@ -430,3 +430,24 @@ func TestRedirectFailedDoesNotEmitDirectPlayOnTranscode(t *testing.T) {
 		t.Fatalf("mediaDeliveryReason = %q, want %q (must not emit DecisionDirectPlay on transcode)", reason, "transcoding")
 	}
 }
+
+func TestMediaRedirectRequiresPlainHTTPSDestination(t *testing.T) {
+	for _, target := range []string{
+		"http://nexus-001.example/dld/token123",
+		"https://user:secret@nexus-001.example/dld/token123",
+		"https:///missing-host/file.mkv",
+	} {
+		h := newHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"}, func(h *harness, opts *Options) {
+			h.testEngine = &deliveryEngine{
+				fakeEngine: h.engine,
+				link:       &core.DirectSourceLink{URL: target, Provider: "TorBox", Edge: "nexus-001.example"},
+			}
+			opts.ValidatePublicURL = deliveryTestValidator("nexus-001.example")
+			opts.DeliveryOutboundPolicy = deliveryTestPolicy(config.OutboundDirect)
+		})
+		ps := h.prepare(owner, movieKey, "c1")
+		if link, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); ok || link.URL != "" {
+			t.Fatalf("MediaRedirect(%q) = %+v, %v; want relay", target, link, ok)
+		}
+	}
+}

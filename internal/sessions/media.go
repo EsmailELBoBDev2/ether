@@ -991,7 +991,8 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	}
 	isDirectHop := len(parts) == 4 && parts[1] == "direct" && parts[2] != "" && parts[3] == "file"
 	if isDirectHop {
-		if r.Method != http.MethodGet || caps.RequestHeaderCredential(r) || caps.RequestQueryCredential(r.URL) {
+		if r.Method != http.MethodGet || caps.RequestHeaderCredential(r) ||
+			r.URL.RawQuery != "" || r.URL.ForceQuery || strings.Contains(wireURI(r), "?") {
 			http.NotFound(w, r)
 			return
 		}

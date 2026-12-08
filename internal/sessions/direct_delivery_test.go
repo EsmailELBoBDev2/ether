@@ -206,6 +206,17 @@ func TestDirectDeliveryGrantUsesCredentialFreeFirstHop(t *testing.T) {
 		t.Fatalf("hop 2 with Authorization status = %d, want 404", recMixed.Code)
 	}
 
+	// Hop 2 with any query string (even non-credential or bare '?') must be refused (404).
+	for _, suffix := range []string{"?extra=1", "?", "?api_key=standing-secret"} {
+		withQuery := httptest.NewRequest(http.MethodGet, resolved.Path+suffix, nil)
+		withQuery.URL.Path = hopPath
+		recQuery := httptest.NewRecorder()
+		b.ServeMediaFor("jellyfin", recQuery, withQuery)
+		if recQuery.Code != http.StatusNotFound || recQuery.Header().Get("Location") != "" {
+			t.Fatalf("hop 2 with query %q: status=%d location=%q, want 404", suffix, recQuery.Code, recQuery.Header().Get("Location"))
+		}
+	}
+
 	// Clean Hop 2 consumes the single-use token and redirects to the source.
 	req2 := httptest.NewRequest(http.MethodGet, resolved.Path, nil)
 	req2.URL.Path = hopPath

@@ -88,6 +88,11 @@ func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview 
 			return core.DirectSourceLink{}, false
 		}
 	}
+	dest, err := url.Parse(link.URL)
+	if err != nil || dest.Scheme != "https" || dest.Hostname() == "" || dest.User != nil {
+		m.noteMediaDelivery(s, "Relay: destination is not a plain HTTPS URL")
+		return core.DirectSourceLink{}, false
+	}
 	checkCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	if m.validatePublicURL(checkCtx, link.URL) != nil {

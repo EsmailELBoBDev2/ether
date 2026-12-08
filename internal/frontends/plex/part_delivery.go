@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 )
@@ -38,7 +37,7 @@ func (s *Server) partDirectDelivery(w http.ResponseWriter, r *http.Request, sess
 	}
 	// Shared request-level delivery checks: header credentials, conditional or
 	// nonstandard ranges, and browser/CORS clients stay on Ether's relay.
-	if ok, reason := clientcaps.DirectRequestRelayReason(r, core.ClientCaps{Product: pr.Product, Platform: pr.Platform}, true); !ok {
+	if ok, reason := clientcaps.DirectRequestRelayReason(r, frontend.ClientCaps{Product: pr.Product, Platform: pr.Platform}, true); !ok {
 		if reason != "" {
 			frontend.NoteMediaRelay(s.playback(), sessionID, reason)
 		}

@@ -234,6 +234,9 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 			return core.ReleaseNumbering{}, nil
 		}
 		show := core.ShowKey(req.IDs.TMDB)
+		if req.EpisodeSource == core.MetadataTVDB && req.ArrTitleKey.Kind() == core.KindShow {
+			show = req.ArrTitleKey
+		}
 		pref, err := a.episodeorder.ReleasePreference(ctx, show)
 		if err != nil {
 			return core.ReleaseNumbering{}, err
@@ -242,6 +245,9 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		case "tmdb":
 			return core.ReleaseNumbering{CanonicalOnly: true}, nil
 		case "group":
+			if req.EpisodeSource == core.MetadataTVDB {
+				return core.ReleaseNumbering{Explicit: true}, nil
+			}
 			season, episode, err := a.episodeorder.SearchNumbering(ctx, show, req.Season, req.Episode, cachedOnly)
 			out := core.ReleaseNumbering{Explicit: true}
 			if season > 0 && episode > 0 {
@@ -250,6 +256,9 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 			}
 			return out, err
 		default:
+			if req.EpisodeSource == core.MetadataTVDB {
+				return core.ReleaseNumbering{}, nil
+			}
 			if cachedOnly {
 				return sceneNumbers.LookupCached(req, func() (core.EpisodeLayout, error) { return a.catalog.ReleaseEpisodeLayout(ctx, show) })
 			}
@@ -270,7 +279,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 			return nil, err
 		}
 		return a.episodeorder.SeasonSplits(ctx, show, layout)
-	}, EpisodeIdentity: a.catalog.EpisodeIdentity, SpecialTitles: a.cachedSpecialTitles, Now: parityClock(), SearchObserved: a.observeSearch, Discovered: a.discoveredReleases, Observed: a.observeRelease, Invalidated: a.invalidateRelease, SeriesYearConflict: a.seriesYearConflict, ReleaseTitleIDs: releaseTitleIDs, VerifyTitleIDs: verifyTitleIDs, SeriesNamesake: a.seriesNamesake, AnimeCour: animeCour, AnimeIDs: animeIDs, LibraryProfiles: a.libProfiles, UsenetServing: usenetServing, Logger: log.With("component", "resolver")})
+	}, LocalSeasonSplit: a.catalog.LocalReleaseSeasonSplit, EpisodeIdentity: a.catalog.EpisodeIdentity, SpecialTitles: a.cachedSpecialTitles, Now: parityClock(), SearchObserved: a.observeSearch, Discovered: a.discoveredReleases, Observed: a.observeRelease, Invalidated: a.invalidateRelease, SeriesYearConflict: a.seriesYearConflict, ReleaseTitleIDs: releaseTitleIDs, VerifyTitleIDs: verifyTitleIDs, SeriesNamesake: a.seriesNamesake, AnimeCour: animeCour, AnimeIDs: animeIDs, LibraryProfiles: a.libProfiles, UsenetServing: usenetServing, Logger: log.With("component", "resolver")})
 	a.resolver.SetSourceSignals(a.debrid)
 	a.closers = append(a.closers, func() { a.resolver.Close() })
 

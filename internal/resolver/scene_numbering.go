@@ -22,13 +22,17 @@ func applyReleaseNumbering(req core.SearchRequest, numbering core.ReleaseNumberi
 	return req
 }
 
+func numberedShow(req core.SearchRequest) bool {
+	return req.IDs.TMDB > 0 || (req.EpisodeSource == core.MetadataTVDB && req.ArrTitleKey.Kind() == core.KindShow)
+}
+
 func (s *Service) numberedRequest(ctx context.Context, req core.SearchRequest, cachedOnly bool) core.SearchRequest {
-	if s.episodeNumbering == nil || req.Type != core.TypeEpisode || req.EpisodeSource == core.MetadataTVDB || req.IDs.TMDB <= 0 {
+	if s.episodeNumbering == nil || req.Type != core.TypeEpisode || !numberedShow(req) {
 		return req
 	}
 	numbering, err := s.episodeNumbering(ctx, req, cachedOnly)
 	req.DisableSeasonSplits = req.DisableSeasonSplits || numbering.Explicit || numbering.CanonicalOnly
-	if err == nil {
+	if err == nil && req.EpisodeSource != core.MetadataTVDB {
 		req = applyReleaseNumbering(req, numbering)
 	}
 	return req
@@ -39,13 +43,13 @@ func (s *Service) numberedRequest(ctx context.Context, req core.SearchRequest, c
 // Automatic XEM discovery remains lazy unless canonical season-numbered
 // discovery fails to settle the episode.
 func (s *Service) explicitNumberedRequest(ctx context.Context, req core.SearchRequest) core.SearchRequest {
-	if s.episodeNumbering == nil || req.Type != core.TypeEpisode || req.EpisodeSource == core.MetadataTVDB || req.IDs.TMDB <= 0 || req.ReleaseNumberingKnown ||
+	if s.episodeNumbering == nil || req.Type != core.TypeEpisode || !numberedShow(req) || req.ReleaseNumberingKnown ||
 		core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) {
 		return req
 	}
 	numbering, err := s.episodeNumbering(ctx, req, true)
 	req.DisableSeasonSplits = req.DisableSeasonSplits || numbering.Explicit || numbering.CanonicalOnly
-	if err != nil || !numbering.Explicit {
+	if err != nil || !numbering.Explicit || req.EpisodeSource == core.MetadataTVDB {
 		return req
 	}
 	if len(numbering.Aliases) == 0 {

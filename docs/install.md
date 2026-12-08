@@ -282,6 +282,7 @@ from support bundles.
 | `ETHER_RELEASE_BLOCKLIST_URLS` | Up to eight Usenet release blocklist URLs separated by commas or newlines. Overrides and locks the console's URL field. |
 | `ETHER_RELEASE_HEALTH_HUB_URL` | Base URL for an optional Usenet release health hub. Overrides and locks the URL field. |
 | `ETHER_USENET_SERVE_ARTICLE_PREFIX` | `true` or `false`. Overrides and locks the Usenet page's early article start setting (`usenet.serveArticlePrefix`). |
+| `ETHER_REAL_DEBRID_SKIP_ADD_NAMES` | Comma- or newline-separated release name fragments (up to 32 entries of 64 characters) that skip Real-Debrid adds (`debrid.realDebridSkipAddNames`). Overrides and locks the console field. |
 | `ETHER_RELEASE_HEALTH_DEFAULTS` | Comma-separated release-health switches to enable before the owner sets a preference. Accepts `lookup`, `report`, and `playEvents`. |
 
 ### Default AI provider

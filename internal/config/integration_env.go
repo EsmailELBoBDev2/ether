@@ -18,6 +18,9 @@ const PlexClaimEnv = "ETHER_PLEX_CLAIM"
 // UsenetServeArticlePrefixEnv fixes usenet.serveArticlePrefix (true or false).
 const UsenetServeArticlePrefixEnv = "ETHER_USENET_SERVE_ARTICLE_PREFIX"
 
+// RealDebridSkipAddNamesEnv fixes debrid.realDebridSkipAddNames (comma- or newline-separated entries).
+const RealDebridSkipAddNamesEnv = "ETHER_REAL_DEBRID_SKIP_ADD_NAMES"
+
 var integrationEnvironment = map[string]string{
 	"trakt.clientId":         "ETHER_TRAKT_CLIENT_ID",
 	"trakt.clientSecret":     "ETHER_TRAKT_CLIENT_SECRET",
@@ -130,6 +133,20 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			return nil, fmt.Errorf("%s: expected true or false", UsenetServeArticlePrefixEnv)
 		}
 		if err := add("usenet.serveArticlePrefix", UsenetServeArticlePrefixEnv, on); err != nil {
+			return nil, err
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv(RealDebridSkipAddNamesEnv)); raw != "" {
+		var entries []string
+		for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }) {
+			if entry := strings.TrimSpace(part); entry != "" {
+				entries = append(entries, entry)
+			}
+		}
+		if len(entries) == 0 {
+			return nil, fmt.Errorf("%s: entries must not be empty", RealDebridSkipAddNamesEnv)
+		}
+		if err := add("debrid.realDebridSkipAddNames", RealDebridSkipAddNamesEnv, entries); err != nil {
 			return nil, err
 		}
 	}

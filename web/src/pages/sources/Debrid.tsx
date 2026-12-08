@@ -826,8 +826,8 @@ function DebridSettings({
       readAheadChunks: 0,
       maxConnections: 0,
       realDebridAddSpacingSeconds: 0,
-      realDebridSkipAddNames: [],
       ...rest,
+      realDebridSkipAddNames: rest.realDebridSkipAddNames ?? [],
     };
   }, [debrid]);
   const { draft, setDraft, dirty, reset } = useDraft<Obj>(saved);

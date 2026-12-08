@@ -275,6 +275,10 @@ func compileSettingLock(path string, raw json.RawMessage) (settingLock, error) {
 		if !slices.Contains([]string{"on", "off"}, lock.value.(string)) {
 			return lock, fmt.Errorf("expected on or off")
 		}
+	case "debrid.realDebridSkipAddNames":
+		if problem := (Debrid{RealDebridSkipAddNames: lock.value.([]string)}).RealDebridSkipAddNamesProblem(); problem != "" {
+			return lock, fmt.Errorf("%s", problem)
+		}
 	}
 	// Existing environment overrides resolve at their consumers. Reject
 	// competing sources so every reported lock matches the running value.

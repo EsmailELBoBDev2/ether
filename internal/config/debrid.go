@@ -137,7 +137,7 @@ func (d Debrid) RealDebridSkippedAddName(name string) string {
 		if text == "" {
 			continue
 		}
-		if strings.ContainsFunc(text, unicode.IsUpper) {
+		if strings.ContainsFunc(text, func(r rune) bool { return unicode.IsUpper(r) || unicode.IsTitle(r) }) {
 			if strings.Contains(name, text) {
 				return entry
 			}

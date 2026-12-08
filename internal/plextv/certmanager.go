@@ -320,7 +320,7 @@ func (m *CertManager) install(pair *tls.Certificate, leaf *x509.Certificate, cer
 	info.LastAttempt, info.LastError, info.RetryAfter = m.info.LastAttempt, m.info.LastError, m.info.RetryAfter
 	info.ReissueRequired = m.info.ReissueRequired
 	info.rateLimitFailures = m.info.rateLimitFailures
-	if m.cert == nil || !slices.EqualFunc(pair.Certificate, m.cert.Certificate, bytes.Equal) {
+	if !sameCertChain(pair, m.cert) {
 		// A new config has new session ticket keys. Connections that
 		// select their config after a chain change reject tickets
 		// from the previous config. Handshakes already using the old
@@ -331,6 +331,16 @@ func (m *CertManager) install(pair *tls.Certificate, leaf *x509.Certificate, cer
 	m.info = info
 	m.mu.Unlock()
 	m.notifyChange()
+}
+
+func sameCertChain(a, b *tls.Certificate) bool {
+	return a != nil && b != nil && slices.EqualFunc(a.Certificate, b.Certificate, bytes.Equal)
+}
+
+func (m *CertManager) sameCertChain(pair *tls.Certificate) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return sameCertChain(m.cert, pair)
 }
 
 func (m *CertManager) notifyChange() {

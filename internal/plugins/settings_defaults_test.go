@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 
@@ -200,7 +201,8 @@ func TestRuntimeSettingsCacheAcrossNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := New(Deps{DB: db, Bus: hub.Node("second")})
+	now := time.Unix(100, 0)
+	second, err := New(Deps{DB: db, Bus: hub.Node("second"), Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,4 +243,8 @@ func TestRuntimeSettingsCacheAcrossNodes(t *testing.T) {
 	hub.Node("second")
 	hub.Resync("second")
 	read("saved during disconnect")
+	hub.Kill("second")
+	write("saved without notification")
+	now = now.Add(second.store.settingsCacheTTL)
+	read("saved without notification")
 }

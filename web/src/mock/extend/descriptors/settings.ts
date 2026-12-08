@@ -335,6 +335,25 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
             ],
           },
           {
+            id: "home",
+            title: {
+              source: "Home",
+            },
+            fields: [
+              {
+                key: "homeOneBlock",
+                label: {
+                  source: "Keep the Home page order across libraries",
+                },
+                help: {
+                  source:
+                    "For Plex apps that load Home one library at a time, rows follow your Home page order and a row that mixes libraries stays one row.",
+                },
+                kind: "bool",
+              },
+            ],
+          },
+          {
             id: "compatibility",
             title: {
               source: "Compatibility",

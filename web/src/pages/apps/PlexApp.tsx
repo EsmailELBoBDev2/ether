@@ -55,6 +55,7 @@ const PLEX_TAB_KEYS = [
   "secureConnections",
   "trackLatestVersion",
   "compatibilityVersion",
+  "homeOneBlock",
 ];
 const COMPATIBILITY_KEYS = [
   "plex.trackLatestVersion",
@@ -499,6 +500,7 @@ export function PlexApp({
   const remote = plexGroup("remote");
   const secure = plexGroup("secure");
   const compatibility = plexGroup("compatibility");
+  const home = plexGroup("home");
   const tabs = [
     { key: "account", label: t("Account") },
     { key: "remote", label: t("Remote access") },
@@ -544,6 +546,7 @@ export function PlexApp({
           <PlexLANSignIn lock={boot?.environmentLocks?.["plex.lanViewerId"]} />
           <PlexMetadata claimed={plexAccountClaimed(plex)} />
           <PlexWebhooks plex={plex} onSaved={config.reload} />
+          <OptionGroup group={home} value={draft.plex} errors={activeErrors} onChange={setPlex} />
           <OptionGroup
             group={compatibility}
             value={draft.plex}

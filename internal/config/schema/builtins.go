@@ -48,6 +48,9 @@ func Builtins() []Builtin {
 				{Key: "certFile", Label: extend.T("Certificate file"), Kind: KindText, Help: extend.T("Leave empty to use the plex.direct certificate Ether manages."), Wide: true},
 				{Key: "keyFile", Label: extend.T("Key file"), Kind: KindText, Help: extend.T("The private key that matches the certificate file."), Wide: true},
 			}},
+			{ID: "home", Title: extend.T("Home"), Fields: []Field{
+				{Key: "homeOneBlock", Label: extend.T("Keep the Home page order across libraries"), Kind: KindBool, Help: extend.T("For Plex apps that load Home one library at a time, rows follow your Home page order and a row that mixes libraries stays one row.")},
+			}},
 			{ID: "compatibility", Title: extend.T("Compatibility"), Fields: []Field{
 				{Key: "trackLatestVersion", Label: extend.T("Report the latest public PMS version"), Kind: KindBool, Help: extend.T("Off reports the version Ether is verified against. Plex enables features by server version.")},
 				{Key: "latestCompatibilityVersion", Label: extend.T("Latest public PMS version"), Kind: KindReadonly},

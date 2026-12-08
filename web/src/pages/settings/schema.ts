@@ -254,6 +254,20 @@ export const PLEX: FieldGroup[] = localized(() => [
     ],
   },
   {
+    id: "home",
+    title: t("Home"),
+    fields: [
+      {
+        key: "homeOneBlock",
+        label: t("Keep the Home page order across libraries"),
+        kind: "bool",
+        help: t(
+          "For Plex apps that load Home one library at a time, rows follow your Home page order and a row that mixes libraries stays one row.",
+        ),
+      },
+    ],
+  },
+  {
     id: "compatibility",
     title: t("Compatibility"),
     description: t("Leave this alone unless a Plex app refuses to connect."),

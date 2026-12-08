@@ -270,6 +270,54 @@ func TestQSVSoftwareFilterRouteDownloadsFrames(t *testing.T) {
 		mustContain(t, args, "-hwaccel qsv -hwaccel_output_format qsv", "[0:0]hwdownload,format=nv12,scale=1280:720,format=nv12[vout]", "-c:v h264_qsv")
 		mustNotContain(t, args, "vpp_qsv=", "p010le")
 	})
+	t.Run("unprobed-and-422-stay-on-software-decode", func(t *testing.T) {
+		info := mustParse(t, "mkv_hevc_hdr10.json")
+		opts := allow()
+		opts.MaxHeight = 720
+		d := Decide(info, plexWeb, opts, Policy{})
+		d.Kind, d.VideoCopy, d.VideoCodec, d.MaxHeight, d.ToneMap = core.DecisionTranscode, false, "h264", 720, true
+		hw := core.HWAccel{Name: AccelQSV, Device: "/dev/dri/renderD128", Encoders: []string{"h264_qsv"}}
+		// Cold cache returns false without blocking and keeps software decode.
+		block := make(chan struct{})
+		fr := newFakeRunner()
+		fr.runFunc = func(ctx context.Context, _ Command) error {
+			select {
+			case <-block:
+			case <-ctx.Done():
+			}
+			return ctx.Err()
+		}
+		cache := newDecodeProbeCache(fr, "ffmpeg", "ffprobe", t.TempDir(), map[string]bool{"libx265": true})
+		t.Cleanup(func() {
+			close(block)
+			cache.close()
+		})
+		s := baseSpec(info, d)
+		s.Accel = hw
+		s.Features = qsvHDRTestFeatures(staticQSVToneMapper{})
+		s.Features.decode = cache
+		args := buildArgs(s)
+		mustNotContain(t, args, "-hwaccel", "hwdownload")
+		mustContain(t, args, "-qsv_device /dev/dri/renderD128", "tonemapx=", "-c:v h264_qsv")
+
+		// 4:2:2 is never admitted by decodeSample, even after probing.
+		info422 := mustParse(t, "mkv_hevc_hdr10.json")
+		info422.Video().PixelFormat = "yuv422p10le"
+		s422 := baseSpec(info422, d)
+		s422.Accel = hw
+		s422.Features = qsvHDRTestFeatures(staticQSVToneMapper{})
+		s422.Features.decode = cache
+		args422 := buildArgs(s422)
+		mustNotContain(t, args422, "-hwaccel", "hwdownload")
+
+		// Fallback depth/pixel check when profile is absent.
+		if got := hwDownloadFormat(decodeKey{codec: "hevc", depth: 10}); got != "p010le" {
+			t.Fatalf("hwDownloadFormat(10-bit without profile) = %q, want p010le", got)
+		}
+		if got := hwDownloadFormat(decodeKey{codec: "h264", depth: 8, pixel: "yuv420p"}); got != "nv12" {
+			t.Fatalf("hwDownloadFormat(8-bit) = %q, want nv12", got)
+		}
+	})
 }
 
 func TestQSVCalibrationCPURouteDownloadsFrames(t *testing.T) {

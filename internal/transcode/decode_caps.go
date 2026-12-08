@@ -544,6 +544,9 @@ func hwDownloadFormat(k decodeKey) string {
 	if _, pixel, _ := decodeSample(k); pixel == "yuv420p10le" {
 		return "p010le"
 	}
+	if k.depth > 8 || k.pixel == "yuv420p10le" || k.pixel == "p010le" {
+		return "p010le"
+	}
 	return "nv12"
 }
 

@@ -631,6 +631,8 @@ export interface EtherConfig {
     healthRace?: number;
     sourcePreference?: string;
     sourceAlwaysFirst?: boolean;
+    /** Try reachable files from connected libraries and shared folders first. */
+    preferLocalFiles?: boolean;
     customFormats?: CustomFormatDefinition[] | null;
     /** Let a detail page's file-availability check open on-demand add-on streams. */
     openOnDemandAddonStreams?: boolean;

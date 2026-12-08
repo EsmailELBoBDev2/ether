@@ -3902,6 +3902,7 @@
   "m_0a7b65ea9137d5": "brukt her",
   "m_0a7ef0b493aedf": "Ingen metadatakilde er konfigurert. {link}.",
   "m_0a7f1858f2ec46": "Handlinger",
+  "m_0a7f411aa84f6e": "Spill av lokale filer først",
   "m_0a7fbf3b03875e": "Avspillinger, fullføringer og avbrudd vises her etter hvert som de skjer.",
   "m_0a802446997858": "Ether finner adressen sin når du lagrer.",
   "m_0a803516d3a252": "onsdag",
@@ -5925,6 +5926,7 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Gjenoppretter",
+  "m_1009485dd7d75e": "Når funksjonen er på, prøver Ether først filer fra tilkoblede biblioteker og delte mapper, også under profilens minste oppløsning. Enhetens grenser, reglene for «Spill aldri» og lydkrav gjelder fortsatt.",
   "m_10095f9ae66019": "En omstart tar den nye hurtigbufferlagringen din i bruk.",
   "m_1009be1ae479c6": "Vent {duration}",
   "m_1009e6a09a254b": "Oppdater fra fil…",

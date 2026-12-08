@@ -430,12 +430,15 @@ type candidateCheck struct {
 	cancel           context.CancelFunc
 	result           validation                       // immutable after done closes
 	retrySpeculative func(context.Context) validation // foreground may admit work speculation refused
+	shortLocalProbe  bool
 }
 
 func (c *candidateCheck) wait(ctx context.Context) validation {
 	select {
 	case <-c.done:
-		if c.retrySpeculative != nil && (errors.Is(c.result.err, core.ErrNotCached) || errors.Is(c.result.err, core.ErrBudgetExhausted) || errors.Is(c.result.err, core.ErrForegroundOnly) || (!core.IsSpeculative(ctx) && errors.Is(c.result.err, errHealthBudget))) {
+		localProbeExpired := c.shortLocalProbe && ctx.Err() == nil &&
+			!core.IsBackgroundFileProbe(ctx) && errors.Is(c.result.err, context.DeadlineExceeded)
+		if c.retrySpeculative != nil && (localProbeExpired || errors.Is(c.result.err, core.ErrNotCached) || errors.Is(c.result.err, core.ErrBudgetExhausted) || errors.Is(c.result.err, core.ErrForegroundOnly) || (!core.IsSpeculative(ctx) && errors.Is(c.result.err, errHealthBudget))) {
 			return c.retrySpeculative(ctx)
 		}
 		return c.result
@@ -479,12 +482,17 @@ type candidateChecks struct {
 
 func (c *candidateChecks) start(ctx context.Context, s *Service, rel core.Release) *candidateCheck {
 	budget := candidateBudget
-	if !core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) {
+	if rel.GrantedLocalFile() {
+		budget = core.LocalFileProbeTimeout(ctx)
+	} else if !core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) {
 		budget = finalCandidateBudget
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
 	stop := context.AfterFunc(s.bgCtx, cancel)
-	f := &candidateCheck{started: time.Now(), done: make(chan struct{}), cancel: cancel}
+	f := &candidateCheck{
+		started: time.Now(), done: make(chan struct{}), cancel: cancel,
+		shortLocalProbe: rel.GrantedLocalFile() && core.IsBackgroundFileProbe(ctx),
+	}
 	c.all = append(c.all, f)
 	go func() { defer close(f.done); defer cancel(); defer stop(); f.result = s.validateOne(ctx, rel) }()
 	return f

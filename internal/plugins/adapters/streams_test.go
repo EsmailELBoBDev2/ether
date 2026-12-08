@@ -957,20 +957,21 @@ func TestLocalFileReleasesSkipsDuplicateArrPreservesCacheAndBoundsSlowPlugin(t *
 	if stub.lastReq.Fresh {
 		t.Fatal("LocalFileReleases forced req.Fresh=true and busted the search cache")
 	}
-	if stub.lastOpts.WaitTimeout <= 0 || stub.lastOpts.WaitTimeout > time.Second {
-		t.Fatalf("expected short bounded WaitTimeout, got %v", stub.lastOpts.WaitTimeout)
+	if want := core.LocalFileProbeTimeout(ctx); stub.lastOpts.WaitTimeout != want {
+		t.Fatalf("foreground WaitTimeout = %v, want %v", stub.lastOpts.WaitTimeout, want)
 	}
 
 	stub.hang = true
 	synctest.Test(t, func(t *testing.T) {
+		bg := core.WithIndexerPurpose(t.Context(), core.IndexerPurposeAvailability)
 		start := time.Now()
-		_, complete := sources.LocalFileReleases(t.Context(), req)
+		_, complete := sources.LocalFileReleases(bg, req)
 		elapsed := time.Since(start)
 		if !complete {
 			t.Fatal("timed-out folder lookup must return complete=true so remote search is not stalled")
 		}
-		if elapsed > time.Second {
-			t.Fatalf("hung folder lookup took %v, expected bounded short deadline", elapsed)
+		if want := core.BackgroundFileProbeTimeout; elapsed != want || stub.lastOpts.WaitTimeout != want {
+			t.Fatalf("background lookup elapsed=%v WaitTimeout=%v, want %v", elapsed, stub.lastOpts.WaitTimeout, want)
 		}
 	})
 }

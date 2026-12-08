@@ -230,8 +230,6 @@ func (a *App) arrTitleFileIssue(ctx context.Context, row config.ArrIntegration, 
 	if row.ArrPath == "" {
 		return "mapping"
 	}
-	ctx, cancel := context.WithTimeout(ctx, core.BackgroundFileProbeTimeout)
-	defer cancel()
 	paths := []string{}
 	if item.HasFile {
 		paths = append(paths, arrPlaybackPath(item, 0, 0))
@@ -239,20 +237,27 @@ func (a *App) arrTitleFileIssue(ctx context.Context, row config.ArrIntegration, 
 	for _, file := range item.EpisodePaths {
 		paths = append(paths, file.Path)
 	}
+	unknown := false
 	for _, raw := range paths {
 		if ctx.Err() != nil {
 			return "unknown"
 		}
-		opened, err := a.checkArrFileContext(ctx, row, raw, core.IsBackgroundFileProbe(ctx), nil)
+		var link *url.URL
+		var linkErr error
+		opened, err := a.checkArrFileContext(ctx, row, raw, false, func(opened openedArrFile) error {
+			if opened.strm {
+				link, linkErr = readArrSTRM(opened.file)
+			}
+			return nil
+		})
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, core.ErrForegroundOnly) {
-				return "unknown"
+			if errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, context.DeadlineExceeded) {
+				unknown = true
 			}
 			continue
 		}
-		f := opened.file
-		if opened.strm || arrStreamLink(raw) || arrStreamLink(f.Name()) {
-			link, linkErr := readArrSTRM(f)
+		_ = opened.file.Close()
+		if opened.strm {
 			err = linkErr
 			if err == nil {
 				_, owned, resolveErr := resolveArrSTRM(ctx, a, row.ID, link)
@@ -262,12 +267,14 @@ func (a *App) arrTitleFileIssue(ctx context.Context, row config.ArrIntegration, 
 				}
 			}
 		}
-		_ = f.Close()
+		if ctx.Err() != nil {
+			return "unknown"
+		}
 		if err == nil {
 			return ""
 		}
 	}
-	if len(paths) == 0 {
+	if unknown || ctx.Err() != nil || len(paths) == 0 {
 		return "unknown"
 	}
 	return "unreachable"

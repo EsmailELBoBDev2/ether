@@ -1058,7 +1058,7 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 		key += "/background"
 	}
 	playback := playbackSearch(ctx)
-	if playback && core.IsAutoVersionSelector(req.Prefer) && s.MayHaveLocalFile(ctx, req) {
+	if playback && s.resolverCfg().LocalFilesFirst() && core.IsAutoVersionSelector(req.Prefer) && s.MayHaveLocalFile(ctx, req) {
 		key += "/local-file-admission"
 	}
 	if warmKey, ok := recentWarmKey(req); ok && (playback || core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup) {
@@ -1380,7 +1380,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if needArr && mayHaveLocal {
 		localFiles = s.arrFilesFor(ctx, sreq)
 	}
-	preferLocal := core.IsAutoVersionSelector(req.Prefer)
+	preferLocal := s.resolverCfg().LocalFilesFirst() && core.IsAutoVersionSelector(req.Prefer)
 	waitForLocal := false
 	if preferLocal && mayHaveLocal && playbackSearch(ctx) && !req.PreferredOnly && !core.DiscNavigation(ctx) &&
 		!channelAvailabilityCheck(ctx) && (route == nil || !route.fallback) {
@@ -3164,7 +3164,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		preferred := req.Prefer != "" && rel.ID == req.Prefer
-		preferLocal := rel.GrantedLocalFile()
+		preferLocal := rcfg.LocalFilesFirst() && rel.GrantedLocalFile()
 		probe, probed := s.probedMediaFor(rel)
 		if prepared.releaseID != "" && rel.ID == prepared.releaseID {
 			probe, probed = prepared.info, true
@@ -3777,7 +3777,7 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 	if reason := sourceSuitabilityWithLanguages(rel, t, profile, preferred, probedLangs, viewerLangs); reason != "" {
 		// The catalogue's original language is not evidence of the audio in
 		// an untagged local file. Required audio is still checked at playback.
-		unknownLocalAudio := rel.GrantedLocalFile() &&
+		unknownLocalAudio := rcfg.LocalFilesFirst() && rel.GrantedLocalFile() &&
 			len(rel.Info.Languages) == 0 && len(probedLangs) == 0
 		if !unknownLocalAudio || !strings.HasPrefix(reason, "audio is not in the profile's language (") {
 			return reason
@@ -3795,7 +3795,7 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 	if reason := rejectIdentityMetadata(rel, t, sreq, s.catalogLanguage(), acceptYear, s.metadataTitleMatches(rel, sreq)); reason != "" {
 		return reason
 	}
-	return rejectPolicy(rel, t, profile, caps, preferred || rel.GrantedLocalFile(), preferred && rcfg.OfferHigherVersions)
+	return rejectPolicy(rel, t, profile, caps, preferred || rcfg.LocalFilesFirst() && rel.GrantedLocalFile(), preferred && rcfg.OfferHigherVersions)
 }
 
 // rejectIdentity checks the result's reported identity without client policy.

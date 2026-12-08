@@ -114,7 +114,7 @@ const BackgroundFileProbeTimeout = 500 * time.Millisecond
 
 // IsBackgroundFileProbe reports whether a local file check can be deferred.
 func IsBackgroundFileProbe(ctx context.Context) bool {
-	return IsBackgroundCheck(ctx) || SpeculativeIndexerWork(ctx)
+	return IsBackgroundCheck(ctx) || IsBackgroundAnalysis(ctx) || SpeculativeIndexerWork(ctx)
 }
 
 // LocalFileProbeTimeout lets a sleeping disk wake for playback while

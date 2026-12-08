@@ -74,7 +74,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 	sreq := s.cachedSearchRequest(req.Title)
 	var route *usenetRouting
 	if usenetFirstConfigured(cfg) && (cfg.SourceAlwaysFirst || core.IsAutoVersionSelector(req.Prefer)) {
-		route = &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: core.IsAutoVersionSelector(req.Prefer)}
+		route = &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: cfg.LocalFilesFirst() && core.IsAutoVersionSelector(req.Prefer)}
 		results = expandReleaseFallbacks(results)
 	}
 	exclude := channelExcludeSet(req.Exclude)
@@ -114,7 +114,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 		exclude[pin.Release.ID] = true
 	}
 
-	if !explicitPrefer {
+	if !explicitPrefer && cfg.LocalFilesFirst() {
 		local := slices.DeleteFunc(slices.Clone(results), func(r core.Release) bool {
 			return !r.GrantedLocalFile() || !eligible(r, true)
 		})
@@ -177,7 +177,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 	if _, pending := pick(route, false); pending {
 		return core.Release{}, false
 	}
-	fallback := &usenetRouting{fallback: true, preferLocal: true}
+	fallback := &usenetRouting{fallback: true, preferLocal: cfg.LocalFilesFirst()}
 	return pick(fallback, true)
 }
 
@@ -186,7 +186,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 func (s *Service) ResolveReadyChannel(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
 	if pin, _ := s.pinForResolve(req); req.Title != nil && core.IsAutoVersionSelector(req.Prefer) && pin == nil {
 		search := s.searchRequest(ctx, req.Title)
-		if s.mayHaveLocalFileFor(ctx, search) {
+		if s.resolverCfg().LocalFilesFirst() && s.mayHaveLocalFileFor(ctx, search) {
 			profile := SelectProfileForTitle(s.qualityCfg(), req.Client, req.User, req.Title, s.membershipFor(ctx, req.Title))
 			ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
 			trace := Trace{}

@@ -3903,6 +3903,7 @@
   "m_0a7b65ea9137d5": "used here",
   "m_0a7ef0b493aedf": "No metadata source is configured. {link}.",
   "m_0a7f1858f2ec46": "Actions",
+  "m_0a7f411aa84f6e": "Play local files first",
   "m_0a7fbf3b03875e": "Plays, finishes and abandons appear here as they happen.",
   "m_0a802446997858": "Ether will find its address when you save.",
   "m_0a803516d3a252": "Wednesday",
@@ -5932,6 +5933,7 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Restoring",
+  "m_1009485dd7d75e": "When on, Ether tries files from your connected libraries and shared folders first, even below the profile’s minimum resolution. Device limits, Never play rules and required audio still apply.",
   "m_10095f9ae66019": "Restarting puts your new cache storage to work.",
   "m_1009be1ae479c6": "Wait {duration}",
   "m_1009e6a09a254b": "Update from file…",

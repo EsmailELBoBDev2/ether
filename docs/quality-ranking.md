@@ -175,7 +175,8 @@ Viewer's language 10000, Series year differs −5000).
 
 When you play on Auto, Ether tries reachable files from connected Radarr
 and Sonarr libraries and folders you have shared before releases it would
-stream or download.
+stream or download. You can turn off **Play local files first** in Releases ›
+Profiles to rank local files alongside fetched releases.
 
 - Explicit version choices and owner pins take priority.
 - Local files include files from connected libraries and folders you

@@ -4084,6 +4084,7 @@
   "m_0a7b65ea9137d5": "używana tutaj",
   "m_0a7ef0b493aedf": "Nie skonfigurowano źródła metadanych. {link}.",
   "m_0a7f1858f2ec46": "Akcje",
+  "m_0a7f411aa84f6e": "Najpierw odtwarzaj pliki lokalne",
   "m_0a7fbf3b03875e": "Odtworzenia, ukończenia i porzucenia pojawiają się tutaj na bieżąco.",
   "m_0a802446997858": "Ether wykryje swój adres po zapisaniu.",
   "m_0a803516d3a252": "środa",
@@ -6201,6 +6202,7 @@
     "other": "{count} przełączenia awaryjnego"
   },
   "m_1007ef37fb2888": "Przywracanie",
+  "m_1009485dd7d75e": "Po włączeniu Ether najpierw próbuje odtworzyć pliki z połączonych bibliotek i udostępnionych folderów, nawet poniżej minimalnej rozdzielczości profilu. Nadal obowiązują ograniczenia urządzenia, reguły „Nigdy nie odtwarzaj” i wymagania dotyczące dźwięku.",
   "m_10095f9ae66019": "Ponowne uruchomienie włączy nową pamięć podręczną.",
   "m_1009be1ae479c6": "Czekaj {duration}",
   "m_1009e6a09a254b": "Zaktualizuj z pliku…",

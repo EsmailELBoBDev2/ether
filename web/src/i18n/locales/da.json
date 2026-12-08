@@ -3902,6 +3902,7 @@
   "m_0a7b65ea9137d5": "bruges her",
   "m_0a7ef0b493aedf": "Ingen metadatakilde er konfigureret. {link}.",
   "m_0a7f1858f2ec46": "Handlinger",
+  "m_0a7f411aa84f6e": "Afspil lokale filer først",
   "m_0a7fbf3b03875e": "Afspilninger, færdigsete og opgivne titler vises her, efterhånden som de sker.",
   "m_0a802446997858": "Ether finder sin adresse, når du gemmer.",
   "m_0a803516d3a252": "onsdag",
@@ -5925,6 +5926,7 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Gendanner",
+  "m_1009485dd7d75e": "Når funktionen er slået til, prøver Ether først filer fra dine tilsluttede biblioteker og delte mapper, også under profilens minimumsopløsning. Enhedens grænser, reglerne for »Afspil aldrig« og lydkrav gælder stadig.",
   "m_10095f9ae66019": "En genstart tager dit nye cachelager i brug.",
   "m_1009be1ae479c6": "Vent {duration}",
   "m_1009e6a09a254b": "Opdater fra fil…",

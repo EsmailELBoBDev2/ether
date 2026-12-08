@@ -27,8 +27,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-const localFileOpenTimeout = time.Second
-
 type deferGenerationFillsKey struct{}
 type unreadableInputRecoveryKey struct{}
 
@@ -527,7 +525,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	for attempt := 0; !capFallbackAttempted && (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
 		alternates = s.orderFallbackQuality(alternates)
 		if res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
-			localAlternate := auto && slices.ContainsFunc(alternates, func(r core.Release) bool {
+			localAlternate := auto && m.config().Resolver.LocalFilesFirst() && slices.ContainsFunc(alternates, func(r core.Release) bool {
 				return r.GrantedLocalFile() && !slices.Contains(tried, r.ID)
 			})
 			if !recheckLocalFallback && !localAlternate {
@@ -1416,7 +1414,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	openCtx := ctx
 	if !pinned && !s.exact && res.Release.GrantedLocalFile() && bytes.HasPrefix(res.NZB, []byte("ETHER-LOCAL/1\n")) {
 		var cancel context.CancelFunc
-		openCtx, cancel = context.WithTimeout(ctx, localFileOpenTimeout)
+		openCtx, cancel = context.WithTimeout(ctx, core.LocalFileProbeTimeout(ctx))
 		defer cancel()
 	}
 	src, finish, err := m.openSource(openCtx, s.sources, res)

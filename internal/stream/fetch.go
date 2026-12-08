@@ -1204,6 +1204,9 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 	}
 	// Only this assembly lends views; nothing it calls does.
 	views := fo.views
+	if views != nil && views.spoiled {
+		views = nil
+	}
 	fo.views = nil
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
@@ -1317,6 +1320,10 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 			e.observeRepair(rel, pf, seg)
 		}
 		var c int
+		if views != nil && !lendableSegment(seg) {
+			views.spoil()
+			views = nil
+		}
 		if views != nil {
 			from := cur - seg.begin
 			c = int(min(int64(len(p)-n), int64(len(seg.data))-from))

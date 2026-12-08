@@ -319,3 +319,80 @@ func TestProbeSourceDoesNotLendViews(t *testing.T) {
 		t.Fatalf("probe ReadViewsAtContext = %d, views %v, %v; want the bytes copied into p", n, views != nil, err)
 	}
 }
+
+// Spoiling a sink materializes any views already collected (including zeros)
+// into dst so the read can finish copying without restarting.
+func TestViewSinkSpoilMaterializesPriorViews(t *testing.T) {
+	dst := bytes.Repeat([]byte{0x5a}, 11)
+	v := viewSink{dst: dst}
+	a, b := []byte("aaaa"), []byte("bbbb")
+	v.add(a)
+	v.zeros(3)
+	v.add(b)
+	v.spoil()
+	if !v.spoiled || v.views != nil {
+		t.Fatalf("after spoil: spoiled=%v views=%d", v.spoiled, len(v.views))
+	}
+	if !bytes.Equal(dst, []byte("aaaa\x00\x00\x00bbbb")) {
+		t.Fatalf("materialized dst = %q", dst)
+	}
+}
+
+// A repaired span or an oversized backing array is copied into p instead of
+// being lent as a view, even when earlier segments of the same read already
+// lent into the sink and p starts with stale bytes from a buffer pool.
+func TestViewsCopyRepairedSpansAndOversizedSegments(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(raw []byte) *segData
+	}{
+		{
+			name: "repairedSpan",
+			make: func(raw []byte) *segData {
+				return &segData{
+					data:         bytes.Clone(raw),
+					begin:        100_000,
+					fileSize:     300_000,
+					total:        3,
+					name:         "views.mkv",
+					repairedSpan: true,
+				}
+			},
+		},
+		{
+			name: "oversizedCap",
+			make: func(raw []byte) *segData {
+				buf := make([]byte, len(raw), maxLentSegmentBytes+1)
+				copy(buf, raw)
+				return &segData{
+					data:       buf,
+					begin:      100_000,
+					fileSize:   300_000,
+					total:      3,
+					name:       "views.mkv",
+					rangeExact: true,
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeFetcher()
+			data := mkvBytes(19, 300_000)
+			doc := post(t, f, 100_000, postFile{name: "views.mkv", data: data})
+			e := newTestEngine(t, f, nil, Options{HotBufferBytes: 4 << 20, ReadAheadMin: 1, ReadAheadMax: 1})
+			src := openSource(t, e, "views-cap-"+tc.name, doc).(*source)
+			pf := src.plan.vols[0]
+			// Warm slot 0 so it is lent first, then place the non-lendable segment in slot 1.
+			if _, err := src.ReadAtContext(context.Background(), make([]byte, 16), 0); err != nil {
+				t.Fatal(err)
+			}
+			e.hot.put(segKey{src.rel.digest, pf.cacheSlot(1)}, tc.make(data[100_000:200_000]))
+			// Dirty buffer (as returned by playback's sync.Pool) spanning slots 0, 1 and 2.
+			p := bytes.Repeat([]byte{0x5a}, 200_000)
+			n, views, err := src.ReadViewsAtContext(context.Background(), p, 50_000)
+			if err != nil || n != len(p) || views != nil || !bytes.Equal(p, data[50_000:250_000]) {
+				t.Fatalf("ReadViewsAtContext = n=%d views=%v err=%v matches=%v", n, views != nil, err, bytes.Equal(p, data[50_000:250_000]))
+			}
+		})
+	}
+}

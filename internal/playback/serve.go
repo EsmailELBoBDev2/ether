@@ -720,6 +720,9 @@ func (c chunk) write(w io.Writer) (int, error) {
 	}
 	n := 0
 	for _, v := range c.views {
+		if len(v) == 0 {
+			continue
+		}
 		k, err := w.Write(v)
 		n += k
 		if err != nil {
@@ -981,10 +984,16 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 				// release rejection or a reason to use estimated probe facts.
 				err = fmt.Errorf("%w: %w", core.ErrSourceUnavailable, err)
 			}
+			if views != nil {
+				pool.Put(bp)
+				bp = nil
+			}
 			select {
 			case ch <- chunk{buf: bp, n: n, err: err, views: views}:
 			case <-ctx.Done():
-				pool.Put(bp)
+				if bp != nil {
+					pool.Put(bp)
+				}
 				return
 			}
 			if err != nil {
@@ -1020,15 +1029,21 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 				}
 			}
 			if err != nil {
-				pool.Put(c.buf)
+				if c.buf != nil {
+					pool.Put(c.buf)
+				}
 				cancel()
 				for c := range ch {
-					pool.Put(c.buf)
+					if c.buf != nil {
+						pool.Put(c.buf)
+					}
 				}
 				return written, nil, err
 			}
 		}
-		pool.Put(c.buf)
+		if c.buf != nil {
+			pool.Put(c.buf)
+		}
 		if c.err != nil {
 			return written, c.err, nil
 		}

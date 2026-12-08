@@ -26,7 +26,7 @@ type ClassInfo struct {
 // Classes lists the device classes in display order.
 func Classes() []ClassInfo {
 	return []ClassInfo{
-		{ID: ClassTV, Name: "TVs & streaming boxes", Aliases: []string{"TV", "Streaming box", "Smart TV", "Apple TV", "Android TV", "Google TV", "Shield", "Fire TV", "Roku", "Chromecast", "Console"}},
+		{ID: ClassTV, Name: "TVs & streaming boxes", Aliases: []string{"TV", "Streaming box", "Smart TV", "Apple TV", "Android TV", "Google TV", "Shield", "Fire TV", "Roku", "Chromecast", "Console", "VR headset", "Meta Quest"}},
 		{ID: ClassMobile, Name: "Phones & tablets", Aliases: []string{"Phone", "Tablet", "Mobile", "iPhone", "iPad", "Android phone", "Android tablet", "Findroid", "Swiftfin", "Streamyfin"}},
 		{ID: ClassComputer, Name: "Computers & browsers", Aliases: []string{"Computer", "Browser", "Desktop", "Laptop", "Mac", "Windows", "Linux", "HTPC", "Kodi", "Web"}},
 	}

@@ -484,6 +484,7 @@
     {
       "id": "meta-quest",
       "role": "playback",
+      "class": "tv",
       "video": ["h264", "hevc"],
       "audio": ["aac"],
       "containers": ["mp4", "mkv"],

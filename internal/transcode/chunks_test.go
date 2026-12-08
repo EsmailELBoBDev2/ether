@@ -658,54 +658,61 @@ func TestChunkedMatroskaTailAudioOutlastsVideo(t *testing.T) {
 // remaining segments already consumed from cr.next and cr.sl must still be
 // published so no hole (like 00655.mkv) is left when the run resumes.
 func TestChunkedPauseMidBatchPublishesConsumedSegments(t *testing.T) {
-	fr := newFakeRunner()
-	fr.segDelay = time.Millisecond
-	fr.chunkGOP = 4 * time.Second
-	fr.chunkEnd = 80 * time.Second
-	// Disable background polling so one collectChunks(r, false) sees a
-	// multi-segment batch that crosses the 4-segment aheadLimit.
-	m := newTestManager(t, fr, config.Transcode{}, WithBuffering(4*time.Second, 16*time.Second, 3*time.Minute), withPollInterval(time.Hour))
-	info := mustParse(t, "mp4_h264_aac.json")
-	info.Duration = 80 * time.Second
-	info.Keyframes = everyKeyframe(info.Duration, fr.chunkGOP)
-	d := core.Decision{Kind: core.DecisionRemux, Container: ContainerMatroska, VideoCopy: true, AudioCopy: true, AudioStream: 1}
-	hs, err := m.StartHLS(t.Context(), core.HLSRequest{SessionID: "mkv-pause-batch", InputURL: "http://127.0.0.1:1/source", Info: info, Decision: d})
-	if err != nil {
+	const segDur = 4 * time.Second
+	const total = 20
+	m := newTestManager(t, newFakeRunner(), config.Transcode{}, WithBuffering(segDur, 4*segDur, 3*time.Minute))
+	dir := t.TempDir()
+	chunks := filepath.Join(dir, "chunks")
+	if err := os.Mkdir(chunks, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	s := hs.(*Session)
-	s.mu.Lock()
-	r := s.cur
-	s.mu.Unlock()
-	// Wait until fakeProc has written at least 9 chunks (segments 0..7 closed).
-	waitFor(t, "8 chunks written Before first poll", func() bool {
-		_, err := os.Stat(filepath.Join(r.chunks.dir, "00008.mkv"))
-		return err == nil
-	})
-	s.collectChunks(r, false)
-	s.mu.Lock()
-	paused := r.paused
-	stopped := r.stopped
-	maxDone := r.maxDone
-	pausedDone := r.pausedDone
-	var missing []int
-	for n := 0; n <= maxDone; n++ {
-		if !s.done[0][n] {
-			missing = append(missing, n)
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
-	s.mu.Unlock()
-	if !paused || stopped {
-		t.Fatalf("paused=%v stopped=%v, want paused && !stopped", paused, stopped)
+	p := &blockedProc{done: make(chan struct{})}
+	t.Cleanup(p.Stop)
+	r := &run{
+		proc: p, maxDone: -1, stderr: newTailBuffer(10),
+		spec: runSpec{Dir: dir, Playlist: "run.m3u8", InitName: "header.mkv"},
+		chunks: &chunkRun{
+			dir: chunks, container: ContainerMatroska, initPath: filepath.Join(dir, "header.mkv"),
+			sl: newSlotter(0, segDur, total, 0),
+		},
 	}
-	if maxDone < 7 {
-		t.Fatalf("maxDone = %d, want >= 7 (entire consumed batch published)", maxDone)
+	s := &Session{
+		m: m, dir: dir, container: ContainerMatroska, segDur: segDur, total: total, log: testLogger(t),
+		info:            core.MediaInfo{Duration: total * segDur},
+		sessionEncoding: sessionEncoding{cur: r, endSeg: -1},
+		sessionDelivery: sessionDelivery{done: []map[int]bool{{}}, changed: make(chan struct{})},
 	}
-	if pausedDone != maxDone {
-		t.Fatalf("pausedDone = %d, want maxDone (%d)", pausedDone, maxDone)
+	// The watcher owns the collector's state in a live session. Feed one
+	// complete batch directly so this test is the collector's sole caller.
+	const closed = 8
+	var list strings.Builder
+	list.WriteString("#EXTM3U\n")
+	for n := range closed {
+		name := fmt.Sprintf("%05d.mkv", n)
+		write(filepath.Join(chunks, name), testMKVChunk(time.Duration(n)*segDur, name))
+		fmt.Fprintf(&list, "#EXTINF:4,\n%s\n", name)
 	}
-	if len(missing) > 0 {
-		t.Fatalf("unpublished segments in 0..%d: %v", maxDone, missing)
+	// Opening the next file tells the collector the last listed chunk is closed.
+	write(filepath.Join(chunks, "00008.mkv"), nil)
+	write(filepath.Join(dir, r.spec.Playlist), []byte(list.String()))
+
+	s.collectChunks(r, false)
+	if !r.paused || r.stopped {
+		t.Fatalf("paused=%v stopped=%v, want paused && !stopped", r.paused, r.stopped)
+	}
+	if r.maxDone != closed-1 || r.pausedDone != r.maxDone {
+		t.Fatalf("maxDone=%d pausedDone=%d, want both %d", r.maxDone, r.pausedDone, closed-1)
+	}
+	for n := range closed {
+		if !s.done[0][n] {
+			t.Errorf("segment %d was not published", n)
+		}
 	}
 }
 

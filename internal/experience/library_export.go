@@ -31,6 +31,9 @@ func (s *Service) ExportLibraryPage(ctx context.Context, viewer *core.Viewer, de
 	if scope.none {
 		return frontend.LibraryExportPage{Done: true}, nil
 	}
+	if len(filter.CatalogueSources) == 1 && core.IsArrCatalogueSource(filter.CatalogueSources[0]) {
+		ctx = core.WithLibraryVisibilityScope(ctx, filter)
+	}
 	limit = min(max(limit, 1), 250)
 	// An export row shows list facts (genres, directors, three cast) and
 	// carries what this viewer's policy reads; a title availability judges
@@ -54,7 +57,7 @@ func (s *Service) ExportLibraryPage(ctx context.Context, viewer *core.Viewer, de
 	}
 	candidates := s.d.Visibility.Available(ctx, v, page.Items)
 	for _, t := range candidates {
-		if s.d.Visibility.TitleAllowed(v, &t) && s.d.Visibility.Playable(ctx, v, &t) {
+		if s.d.Visibility.Playable(ctx, v, &t) {
 			result.Items = append(result.Items, t)
 		}
 	}

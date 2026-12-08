@@ -66,7 +66,11 @@ func (s *Service) describeSearch(ctx context.Context, v *core.Viewer, d core.Dev
 		return frontend.SearchPage{}, err
 	}
 	status := &frontend.DescriptiveSearchStatus{State: frontend.DescriptiveSearchState(result.State), RetryAfterSeconds: result.RetryAfterSeconds}
-	allowed, err := s.allowTitles(ctx, viewer, result.Items)
+	allowCtx := ctx
+	if q.SearchView != "" {
+		allowCtx = s.withArrLibraryScope(ctx, viewer, q.SearchView)
+	}
+	allowed, err := s.allowTitles(allowCtx, viewer, result.Items)
 	if err != nil {
 		return frontend.SearchPage{}, err
 	}

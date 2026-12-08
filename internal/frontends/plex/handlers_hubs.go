@@ -194,6 +194,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			renderSec = &sec
 		}
 	}
+	if renderSec != nil {
+		ctx = s.withSectionVisibilityScope(ctx, *renderSec, pr.User)
+	}
 	if strings.HasPrefix(h.ID, "movie.recentlyviewed.") || strings.HasPrefix(h.ID, "tv.recentlyviewed.") {
 		if sec, ok := s.sectionFromHubID(h.ID); ok {
 			count := max(len(h.Items), 1)
@@ -618,6 +621,8 @@ func (s *Server) continueHub(ctx context.Context, pr *Request, v cwVariant, sec 
 		hs.included = true
 	case cwSection:
 		id := strconv.Itoa(sec.ID)
+		secCopy := sec
+		hs.renderSec = &secCopy
 		hs.Style, hs.noPromoted = "shelf", true
 		hs.key = "/hubs/sections/" + id + "/continueWatching/items"
 		if sec.Type == frontend.TypeShow {
@@ -654,6 +659,7 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 			items = items[:count]
 		}
 	} else {
+		ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 		recent := s.exp().NewRecent(frontend.RecentOptions{Visibility: s.sectionVisibility(sec), Unrestricted: func(u *frontend.User) bool { return !s.viewerRestricted(u) }})
 		items, more, err = recent.Added(ctx, pr.User, sec.Type, count, func(ctx context.Context, q frontend.BrowseQuery) (frontend.Page, error) {
 			q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, q.Filter)
@@ -664,7 +670,8 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 		}
 	}
 	id := strconv.Itoa(sec.ID)
-	hs := hubSpec{Hub: frontend.Hub{Title: "Recently Added in " + sec.Title, Type: sec.Type, Style: "shelf", Promoted: true, Items: items}}
+	secCopy := sec
+	hs := hubSpec{Hub: frontend.Hub{Title: "Recently Added in " + sec.Title, Type: sec.Type, Style: "shelf", Promoted: true, Items: items}, renderSec: &secCopy}
 	if sec.Type == frontend.TypeShow {
 		hs.ID, hs.Context, hs.Type = "tv.recentlyadded."+id, "hub.tv.recentlyadded", ""
 		hs.key = "/hubs/home/recentlyAdded?type=2&sectionID=" + id
@@ -1092,6 +1099,9 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 		// to count could otherwise leave the combined shelf shorter than a
 		// single-library shelf.
 		fetch := min(200, count*2+24)
+		if sec.ID != 0 {
+			ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
+		}
 		if isKindSection(sec) && isVideoSection(sec) {
 			spec = s.continueHub(ctx, pr, cwGlobal, sec, fetch)
 			spec.renderSec = &sec
@@ -1160,6 +1170,9 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 				sec = candidate
 			}
 		}
+	}
+	if sec.ID != 0 {
+		ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 	}
 	hs := s.continueHub(ctx, pr, v, sec, 200)
 	if r.URL.Query().Get("contentDirectoryID") != "" && v != cwSection {
@@ -1347,11 +1360,13 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		return s.continueHub(ctx, pr, variant, Section{}, count), true, nil
 	case strings.HasPrefix(native, "movie.inprogress.") || strings.HasPrefix(native, "tv.inprogress."):
 		if sec, ok := s.sectionFromHubID(native); ok && s.canSeeSection(pr.User, sec.ID) {
+			ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 			return s.continueHub(ctx, pr, cwSection, sec, count), true, nil
 		}
 		return hubSpec{}, false, nil
 	case strings.HasPrefix(native, "movie.recentlyviewed.") || strings.HasPrefix(native, "tv.recentlyviewed."):
 		if sec, ok := s.sectionFromHubID(native); ok && s.canSeeSection(pr.User, sec.ID) {
+			ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 			if hs, err := s.recentlyWatchedHub(ctx, pr, sec, count); err == nil {
 				return hs, true, nil
 			}
@@ -1359,6 +1374,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		return hubSpec{}, false, nil
 	case strings.HasPrefix(native, "movie.recentlyadded.") || strings.HasPrefix(native, "tv.recentlyadded."):
 		if sec, ok := s.sectionFromHubID(native); ok && s.canSeeSection(pr.User, sec.ID) {
+			ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 			if hs, err := s.recentlyAddedHub(ctx, pr, sec, count); err == nil {
 				return hs, true, nil
 			}
@@ -1993,14 +2009,30 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	// reasoned title hits. Section directory pills link to /library/sections/{id}/all
 	// (Browse), so they only count titles Browse itself will return (#653).
 	searchVisible := func(*frontend.Title) bool { return true }
-	if catVis, ok := s.catalog().(interface {
-		SearchVisibleInScope(context.Context, *frontend.Title) bool
-	}); ok {
+	if catVis, ok := s.catalog().(frontend.ScopedSearchVisibilityCatalog); ok {
 		searchVisible = func(t *frontend.Title) bool { return catVis.SearchVisibleInScope(ctx, t) }
 	} else if catVis, ok := s.catalog().(frontend.SearchVisibilityCatalog); ok {
 		searchVisible = catVis.SearchVisible
 	}
 	browseVis, _ := s.catalog().(discoveryVisibilityCatalog)
+	libBrowseVis, _ := s.catalog().(frontend.LibraryDiscoveryVisibilityCatalog)
+	arrSectionScopes := map[int]frontend.Filter{}
+	arrSectionChecked := map[int]bool{}
+	sectionDiscoveryVisible := func(sec Section, t *frontend.Title) bool {
+		if libBrowseVis != nil {
+			if !arrSectionChecked[sec.ID] {
+				arrSectionChecked[sec.ID] = true
+				if scope, scoped := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: sec.Type}); scoped &&
+					len(scope.CatalogueSources) == 1 && frontend.IsArrCatalogueSource(scope.CatalogueSources[0]) {
+					arrSectionScopes[sec.ID] = scope
+				}
+			}
+			if scope, ok := arrSectionScopes[sec.ID]; ok {
+				return libBrowseVis.DiscoveryVisibleForLibrary(scope, pr.User, t)
+			}
+		}
+		return browseVis == nil || browseVis.DiscoveryVisibleForViewer(pr.User, t)
+	}
 	// The batched path judges rows; it resolves their shows from rows too.
 	vis := s.visibility()
 	now := s.now()
@@ -2157,7 +2189,7 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 				continue
 			}
 			sec, hasSec := titleSecs[t.Key]
-			secBrowsable := hasSec && t.Type == sec.Type && browsable(t.Key) && (browseVis == nil || browseVis.DiscoveryVisibleForViewer(pr.User, &t))
+			secBrowsable := hasSec && t.Type == sec.Type && browsable(t.Key) && sectionDiscoveryVisible(sec, &t)
 			if p, ok := role(&t, "cast"); ok {
 				if secBrowsable {
 					h := actorSecs[sec.ID]

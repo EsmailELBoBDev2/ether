@@ -17,6 +17,7 @@ type RowInteractionPolicy struct {
 	Libraries            []Library
 	LiveLibraries        func() []Library
 	PluginLibraryAllowed func(context.Context, *core.User, core.LibraryID) bool
+	ScopeLibrary         func(context.Context, *core.User, string) context.Context
 	Visibility           Visibility
 	Get                  func(context.Context, core.RatingKey) (*core.Title, error)
 	AllowEntry           func(context.Context, *core.User, string, string) bool
@@ -216,6 +217,9 @@ func (p RowInteractionPolicy) allowedImpression(ctx context.Context, u *core.Use
 		}
 		if !valid && (p.PluginLibraryAllowed == nil || !p.PluginLibraryAllowed(ctx, u, core.LibraryID(id))) {
 			return false
+		}
+		if p.ScopeLibrary != nil {
+			ctx = p.ScopeLibrary(ctx, u, imp.ViewID)
 		}
 	case frontend.PlacementDetail:
 		if imp.Item == 0 {

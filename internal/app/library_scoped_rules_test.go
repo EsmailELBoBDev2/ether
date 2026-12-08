@@ -117,6 +117,8 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 				MediaBrowser: &core.MediaBrowserPresentation{CollectionType: "tvshows"},
 				Vela:         &core.VelaPresentation{Type: "shows"},
 				Silo:         &core.SiloPresentation{Type: "tvshows"},
+				Stremio:      &core.StremioPresentation{Type: "series"},
+				Xtream:       &core.XtreamPresentation{Category: "series"},
 			}, libraries.WithCatalogueSources([]string{source}))
 			if err != nil {
 				t.Fatal(err)
@@ -570,10 +572,122 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 		{"POST", "/vela/v0/search", fmt.Sprintf(`{"idempotencyKey":"idem-arr-naruto","query":"Naruto","mode":"fast","library":"%d","limit":10}`, arrID), velaH},
 		{"GET", "/silo/api/v2/catalog?library_id=" + siloArrID, "", siloH},
 		{"GET", "/silo/api/v2/catalog?library_id=" + siloArrID + "&q=Naruto", "", siloH},
+		{"GET", fmt.Sprintf("/library/sections/%d/genre", arrID), "", plexH},
+		{"GET", fmt.Sprintf("/hubs/items?identifier=tv.recentlyadded.%d", arrID), "", plexH},
+		{"GET", fmt.Sprintf("/stremio/%s/catalog/series/ether-lib-%d.json", stTok, arrID), "", nil},
 	} {
-		if body := do(tc.method, tc.path, tc.body, tc.headers); !strings.Contains(body, `"Naruto"`) {
-			t.Errorf("%s %s hid Naruto: %s", tc.method, tc.path, body)
+		want := `"Naruto"`
+		if strings.HasSuffix(tc.path, "/genre") {
+			want = `"Action"`
+		}
+		if body := do(tc.method, tc.path, tc.body, tc.headers); !strings.Contains(body, want) {
+			t.Errorf("%s %s missing %s: %s", tc.method, tc.path, want, body)
 		}
 	}
 
+	// ExportLibraryPage (M3U/Xtream) keeps downloaded titles in Arr exports while
+	// excluding them from built-in TV Shows.
+	arrExport, err := exporter.ExportLibraryPage(ctx, owner, core.Device{}, strconv.Itoa(int(arrID)), 0, 50)
+	if err != nil || !slices.ContainsFunc(arrExport.Items, func(title core.Title) bool { return title.Key == narutoKey }) {
+		t.Errorf("ExportLibraryPage(Arr) hid Naruto: %+v, %v", arrExport.Items, err)
+	}
+
+	// Downloaded episodes in Arr libraries remain visible in recursive LibraryItems,
+	// ungrouped LatestAddedGrouped, and Plex /allLeaves.
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO arr_downloaded_files(source_id,arr_id,key,season,episode,tvdb) VALUES(?,?,?,?,?,?)`,
+		"arr:test-sonarr", 1, narutoKey, 1, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	arrEps, err := exp.LibraryItems(ctx, owner, core.Device{}, strconv.Itoa(int(arrID)), frontend.ItemQuery{
+		Recursive: true,
+		Types:     []core.MediaType{core.TypeEpisode},
+		Limit:     10,
+	})
+	if err != nil || !slices.ContainsFunc(arrEps.Items, func(title core.Title) bool { return title.Key == narutoEp }) {
+		t.Errorf("recursive Arr LibraryItems(episode) hid Naruto episode: %+v, %v", arrEps.Items, err)
+	}
+	if latest, ok := exp.(interface {
+		LatestAddedGrouped(context.Context, *core.Viewer, core.Device, string, int, bool) ([]frontend.LatestItem, error)
+	}); ok {
+		items, err := latest.LatestAddedGrouped(ctx, owner, core.Device{}, strconv.Itoa(int(arrID)), 10, false)
+		if err != nil || !slices.ContainsFunc(items, func(it frontend.LatestItem) bool { return it.Title.Key == narutoEp }) {
+			t.Errorf("LatestAddedGrouped(Arr, group=false) hid Naruto episode: %+v, %v", items, err)
+		}
+	}
+	if body := do("GET", fmt.Sprintf("/library/sections/%d/allLeaves", arrID), "", plexH); !strings.Contains(body, `"Enter Naruto Uzumaki"`) {
+		t.Errorf("Plex Arr /allLeaves hid Naruto episode: %s", body)
+	}
+
+	// Mixed OR rule (In library Arr OR genre Drama): Arr library strips only the
+	// membership branch so Naruto stays visible while Drama (Attack on Titan) stays hidden.
+	arrVal, err := json.Marshal(arrID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixedOrRules := []core.LibraryExclusion{{
+		Name: "In Arr or Drama", Action: "hide", MediaType: "show", Match: "any", Scope: core.VisibilityEverywhere,
+		Rules: []core.CollectionRule{
+			{Field: core.RuleFieldLibrary, Op: "is", Value: arrVal},
+			{Field: "genre", Op: "in", Value: json.RawMessage(`["Drama"]`)},
+		},
+	}}
+	if err := a.catalog.SetLibraryPolicies(catalog.LibraryPolicies{ShowRules: mixedOrRules}); err != nil {
+		t.Fatal(err)
+	}
+	arrFilter := core.Filter{Type: core.TypeShow, CatalogueSources: []string{"arr:test-sonarr"}}
+	mixedPage, err := a.catalog.Browse(ctx, core.BrowseQuery{Filter: arrFilter, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(mixedPage.Items, func(title core.Title) bool { return title.Key == narutoKey }) {
+		t.Errorf("mixed OR rule hid Naruto in Arr browse: %+v", mixedPage.Items)
+	}
+	if slices.ContainsFunc(mixedPage.Items, func(title core.Title) bool { return title.Key == aotKey }) {
+		t.Errorf("mixed OR rule leaked Drama show AoT in Arr browse: %+v", mixedPage.Items)
+	}
+	mixedPreview, err := a.catalog.PreviewVisibilityScoped(ctx, mixedOrRules, "show", &arrFilter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := mixedPreview.(catalog.VisibilityPreview); p.Visible != 1 || p.Hidden != 1 || len(p.Rules) != 1 || p.Rules[0].Shows != 1 {
+		t.Errorf("mixed OR Arr preview = %+v, want Visible=1 Hidden=1 Rules[0].Shows=1", p)
+	}
+	narutoTitle, err := a.catalog.Get(ctx, narutoKey)
+	if err != nil || narutoTitle == nil {
+		t.Fatalf("Get(Naruto): %v", err)
+	}
+	aotTitle, err := a.catalog.Get(ctx, aotKey)
+	if err != nil || aotTitle == nil {
+		t.Fatalf("Get(AoT): %v", err)
+	}
+	if !a.catalog.VisibleForViewerContext(ctx, owner, narutoTitle) {
+		t.Error("mixed OR rule blocked direct access to Naruto")
+	}
+	if a.catalog.VisibleForViewerContext(ctx, owner, aotTitle) {
+		t.Error("mixed OR rule allowed direct access to Drama show AoT")
+	}
+
+	// Viewer AllowedLibraries, hidden Arr libraries, and cancelled context are enforced.
+	if err := a.catalog.SetLibraryPolicies(catalog.LibraryPolicies{ShowRules: showRules}); err != nil {
+		t.Fatal(err)
+	}
+	limitedUser := &core.User{ID: 99, Username: "restricted", AllowedLibraries: []core.LibraryID{core.LibraryShows}}
+	if a.catalog.VisibleForViewerContext(ctx, limitedUser, narutoTitle) {
+		t.Error("viewer without Arr library access recovered hidden-everywhere Naruto")
+	}
+	arrUser := &core.User{ID: 100, Username: "arr-only", AllowedLibraries: []core.LibraryID{arrID}}
+	if !a.catalog.VisibleForViewerContext(ctx, arrUser, narutoTitle) {
+		t.Error("viewer with Arr library access could not open downloaded Naruto")
+	}
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if a.catalog.VisibleForViewerContext(cancelCtx, owner, narutoTitle) {
+		t.Error("cancelled context did not fail closed on Arr membership probe")
+	}
+	if _, err := a.db.ExecContext(ctx, `UPDATE libraries SET hidden=1 WHERE source='catalogue' AND sources LIKE '%arr:%'`); err != nil {
+		t.Fatal(err)
+	}
+	if a.catalog.VisibleForViewerContext(ctx, owner, narutoTitle) {
+		t.Error("hidden Arr library still exempted hidden-everywhere Naruto")
+	}
 }

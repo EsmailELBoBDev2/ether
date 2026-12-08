@@ -71,6 +71,18 @@ type SearchVisibilityCatalog interface {
 	SearchVisible(*Title) bool
 }
 
+// ScopedSearchVisibilityCatalog reports whether a search hit passes catalogue
+// search visibility rules within ctx's viewer and library scope.
+type ScopedSearchVisibilityCatalog interface {
+	SearchVisibleInScope(context.Context, *Title) bool
+}
+
+// LibraryDiscoveryVisibilityCatalog reports whether a title passes catalogue
+// discovery visibility rules within a library's browse filter.
+type LibraryDiscoveryVisibilityCatalog interface {
+	DiscoveryVisibleForLibrary(Filter, *User, *Title) bool
+}
+
 // SearchListDetailsCatalog enriches search results with list-level details in batch.
 type SearchListDetailsCatalog interface {
 	SearchListDetails(context.Context, []Title) ([]Title, error)

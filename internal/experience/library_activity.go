@@ -219,6 +219,9 @@ func (s *Service) latestFromLibrary(ctx context.Context, v *core.User, lib core.
 	library := &Library{ID: int(lib.ID), Name: lib.Name, Type: mt, Virtual: true}
 	unscoped := isUnscopedBuiltinLibrary(lib, baseFilter)
 	baseFilter.Type = mt
+	if lib.ArrBacked() {
+		ctx = core.WithLibraryVisibilityScope(ctx, baseFilter)
+	}
 	if unscoped {
 		if group && s.d.RecentAir != nil {
 			return s.latestFromRecent(ctx, v, *library, limit)

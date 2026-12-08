@@ -1524,6 +1524,14 @@ func (s *Server) sectionHasLibraryScope(ctx context.Context, sec Section, u *fro
 	return scoped
 }
 
+func (s *Server) withSectionVisibilityScope(ctx context.Context, sec Section, u *frontend.User) context.Context {
+	scope, scoped := s.sectionBrowseScope(ctx, sec, u, frontend.Filter{Type: sec.Type})
+	if scoped && len(scope.CatalogueSources) == 1 && frontend.IsArrCatalogueSource(scope.CatalogueSources[0]) {
+		return frontend.WithLibraryVisibilityScope(ctx, scope)
+	}
+	return ctx
+}
+
 func (s *Server) filterSectionMembers(ctx context.Context, sec Section, items []frontend.Title) []frontend.Title {
 	if scoped, ok := s.scopedSectionMembers(ctx, sec, items); ok {
 		return scoped
@@ -2057,17 +2065,20 @@ func (s *Server) onDeckItems(ctx context.Context, pr *Request, items []frontend.
 func (s *Server) sectionRecentlyViewed(w http.ResponseWriter, r *http.Request, sec Section) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
+	ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 	mc := s.sectionContainer(sec)
 	mc.Title2 = "Recently Viewed"
 	if s.state() != nil && pr.User != nil {
-		recent := s.exp().NewRecent(frontend.RecentOptions{Visibility: s.visibility(), Unrestricted: func(u *frontend.User) bool { return !s.viewerRestricted(u) }})
+		recent := s.exp().NewRecent(frontend.RecentOptions{Visibility: s.sectionVisibility(sec), Unrestricted: func(u *frontend.User) bool { return !s.viewerRestricted(u) }})
 		history := s.state().History
 		if settings, ok := s.state().(frontend.RecentlyViewedSettingsState); ok {
 			history = settings.RecentlyViewedSettings
 		}
 		items, err := recent.Viewed(ctx, pr.User, sec.ID, history, s.getTitles, func(t frontend.MediaType) (int, bool) {
-			section, ok := s.sectionFor(t)
-			return section.ID, ok
+			if titleInSectionType(t, sec.Type) {
+				return sec.ID, true
+			}
+			return 0, false
 		})
 		if err == nil {
 			items = s.filterSectionMembers(ctx, sec, items)

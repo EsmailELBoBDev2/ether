@@ -833,6 +833,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 		}
 		secCopy := sec
+		secCtx := s.withSectionVisibilityScope(ctx, sec, pr.User)
 		renderHC := hubCtx{visible: candidateCount, renderSec: &secCopy}
 		vis := s.sectionVisibility(sec)
 		secProv := false
@@ -841,12 +842,12 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		// Designer Home uses shared recommendation candidates. The library's
 		// native Recently Added shelf belongs to its Recommended tab.
 		if !composed && isVideoSection(sec) {
-			if ra, err := s.recentlyAddedHub(ctx, pr, sec, count); err == nil {
+			if ra, err := s.recentlyAddedHub(secCtx, pr, sec, count); err == nil {
 				specs = append(specs, ra)
 			}
 		}
 		if s.recommender() != nil {
-			sectionHubs, err := s.recommendSectionFor(ctx, pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
+			sectionHubs, err := s.recommendSectionFor(secCtx, pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
 			if err != nil {
 				s.log.Warn("section home hubs", "section", sec.ID, "err", err)
 			}
@@ -902,7 +903,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, s.visibility()))
 		}
 		for _, spec := range specs {
-			pages = append(pages, s.prepareHub(ctx, pr, spec, renderHC, vis))
+			pages = append(pages, s.prepareHub(secCtx, pr, spec, renderHC, vis))
 		}
 		pageEnd := len(pages)
 		return func(rows []model.Hub) ([]model.Hub, map[string]frontend.Hub, bool) {

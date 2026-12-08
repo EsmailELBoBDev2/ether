@@ -92,6 +92,7 @@ type RowViewOptions struct {
 	ResolveEntry     func(context.Context, *core.User, core.Device, core.Protocol, core.NeutralEntryRef) (frontend.RowEntry, error)
 	// ResolveEntries may batch rehydration; every call must perform fresh policy checks.
 	ResolveEntries func(context.Context, *core.User, core.Device, core.Protocol, []core.NeutralEntryRef) ([]frontend.RowEntry, error)
+	ScopePlacement func(context.Context, *core.User, frontend.Placement, string) context.Context
 	Receipts       *Receipts
 }
 
@@ -189,6 +190,9 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		return nil, err
 	}
 	req.Viewer = u
+	if s.o.ScopePlacement != nil {
+		ctx = s.o.ScopePlacement(ctx, u, req.Placement, req.ViewID)
+	}
 	scopeBytes, err := json.Marshal([]any{u.ID, req.Device.ID, req.Device.Language, req.Device.Platform, req.Device.Product, req.Device.DeviceName, req.Protocol, req.Placement, req.ViewID, req.Tab, req.Item})
 	if err != nil {
 		return nil, err
@@ -643,6 +647,9 @@ func (s *RowViewService) ResolveRowView(ctx context.Context, req frontend.RowVie
 	var snap RowViewSnapshot
 	if err = json.Unmarshal([]byte(payload), &snap); err != nil {
 		return page, err
+	}
+	if s.o.ScopePlacement != nil {
+		ctx = s.o.ScopePlacement(ctx, u, snap.Placement, snap.ViewID)
 	}
 	if !s.o.ValidRow(ctx, u, req.Device, req.Protocol, snap) {
 		return page, ErrRowViewStale

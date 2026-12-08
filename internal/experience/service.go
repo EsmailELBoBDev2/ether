@@ -683,6 +683,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			return core.Page{}, core.ErrNotFound
 		}
 		q.Filter = s.libraryBrowseFilter(ctx, v, lib, q.Filter)
+		if lib.ArrBacked() {
+			ctx = core.WithLibraryVisibilityScope(ctx, q.Filter)
+		}
 		library = &Library{ID: int(lib.ID), Name: lib.Name, Type: mt, Virtual: true}
 	} else {
 		libs := s.libraries()
@@ -840,9 +843,6 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		// A sort or request shape SQL cannot page uses the bounded
 		// in-process walk; an indexed page already returned above.
 		return s.collectionLibraryScan(ctx, v, library, q, stored.CollectionID)
-	}
-	if stored != nil && stored.ArrBacked() {
-		ctx = core.WithLibraryVisibilityScope(ctx, q.Filter)
 	}
 	if expand && wantShowEpisodes && s.d.Grandchildren == nil {
 		return core.Page{}, errors.New("experience: recursive library unavailable")
@@ -1084,6 +1084,21 @@ func plainRecursiveFilter(f core.Filter, libraryType core.MediaType) bool {
 	return plainItemFilter(f)
 }
 
+func (s *Service) withArrLibraryScope(ctx context.Context, viewer *core.User, viewID string) context.Context {
+	if viewID == "" || s.d.PluginLibraries == nil {
+		return ctx
+	}
+	id, err := strconv.Atoi(viewID)
+	if err != nil || (viewer != nil && !SectionAllowed(viewer, id)) {
+		return ctx
+	}
+	lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryID(id))
+	if err != nil || lib.Hidden || !lib.ArrBacked() {
+		return ctx
+	}
+	return core.WithLibraryVisibilityScope(ctx, s.libraryBrowseFilter(ctx, viewer, lib, core.Filter{}))
+}
+
 func (s *Service) Rows(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
 	tv, err := s.viewer(ctx, req.Viewer)
 	if err != nil {
@@ -1092,6 +1107,9 @@ func (s *Service) Rows(ctx context.Context, req frontend.RowRequest) ([]frontend
 	req.Viewer = tv
 	if req.Placement == frontend.PlacementDetail && req.Item.IsPluginKey() {
 		return s.pluginDetailRows(ctx, tv, req)
+	}
+	if req.Placement == frontend.PlacementLibrary && req.ViewID != "" {
+		ctx = s.withArrLibraryScope(ctx, tv, req.ViewID)
 	}
 	return s.d.Rows.Rows(ctx, req, s.d.Protocol)
 }
@@ -1107,6 +1125,9 @@ func (s *Service) SnapshotRows(ctx context.Context, req frontend.RowRequest) ([]
 	req.Viewer = tv
 	if req.Placement == frontend.PlacementDetail && req.Item.IsPluginKey() {
 		return s.pluginDetailRows(ctx, tv, req)
+	}
+	if req.Placement == frontend.PlacementLibrary && req.ViewID != "" {
+		ctx = s.withArrLibraryScope(ctx, tv, req.ViewID)
 	}
 	return s.d.Rows.SnapshotRows(ctx, req, s.d.Protocol)
 }

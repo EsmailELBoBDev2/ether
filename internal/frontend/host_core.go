@@ -167,6 +167,11 @@ func WithLibraryVisibilityScope(ctx context.Context, f Filter) context.Context {
 	return core.WithLibraryVisibilityScope(ctx, f)
 }
 
+// IsArrCatalogueSource reports whether id names a synced Arr library source.
+func IsArrCatalogueSource(id string) bool {
+	return core.IsArrCatalogueSource(id)
+}
+
 // WithBrowseScope identifies a tokenless client's browse scope.
 func WithBrowseScope(ctx context.Context, scope string) context.Context {
 	return core.WithBrowseScope(ctx, scope)

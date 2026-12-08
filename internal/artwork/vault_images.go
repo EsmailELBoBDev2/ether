@@ -7,13 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 )
+
+const tmdbMasterPrefix = "tmdb-master/"
 
 type artworkRoleKey struct{}
 type keptArtworkKey struct{}
@@ -64,7 +65,7 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 			masterSize = "w1280"
 		}
 	}
-	key := "tmdb-master/" + path
+	key := tmdbMasterPrefix + path
 	data, ct, err := im.getImmutableURL(ctx, key, im.o.HTTPClient, im.o.ImageURL(path, masterSize))
 	if err != nil || im.cachedArtworkOnly(ctx) || size == "original" || len(size) < 2 || size == masterSize {
 		return data, ct, err
@@ -105,13 +106,13 @@ func (im *Images) vaultRead(key string) ([]byte, string, time.Time, bool) {
 	ctx, cancel := context.WithTimeout(im.bgCtx, 5*time.Second)
 	defer cancel()
 	data, ct, used, ok := im.vault.read(ctx, artworkKey(key))
-	if ok || !strings.HasPrefix(key, "tmdb-master/") {
+	if ok || !strings.HasPrefix(key, tmdbMasterPrefix) {
 		return data, ct, used, ok
 	}
 	// Legacy paths were irreversibly hashed with their CDN size. Probe the
 	// imported index largest first when the canonical source is first used.
 	// This reads the vault only, even while the importer is still running.
-	path := strings.TrimPrefix(key, "tmdb-master/")
+	path := strings.TrimPrefix(key, tmdbMasterPrefix)
 	for _, size := range [...]string{"original", "w1280", "w780", "w500", "h632", "w342", "w300", "w185", "w154", "w92"} {
 		hash := artworkKey(size + path)
 		data, ct, used, ok = im.vault.read(ctx, hash)
@@ -216,11 +217,11 @@ func (im *Images) writeVaultEntry(ctx context.Context, key string, raw []byte, c
 	}
 }
 
-func (im *Images) removeVaultEntry(path string) {
+func (im *Images) removeVaultEntry(key string) {
 	ctx, cancel := context.WithTimeout(im.bgCtx, 5*time.Second)
 	defer cancel()
 	v := im.vault
-	hash := filepath.Base(path)
+	hash := artworkKey(key)
 	v.writeMu.Lock()
 	defer v.writeMu.Unlock()
 	v.queue.discard(func(w *packWrite) bool { return w.key == hash })

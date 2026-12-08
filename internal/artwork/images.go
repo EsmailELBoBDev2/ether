@@ -334,10 +334,10 @@ func (im *Images) Get(ctx context.Context, path string, w int) ([]byte, string, 
 	return im.master(ctx, path, size)
 }
 
-// InvalidateTMDB removes cached renditions without fetching replacement bytes.
+// InvalidateTMDB removes cached sources and renditions without fetching replacements.
 func (im *Images) InvalidateTMDB(paths []string) {
 	seen := make(map[string]bool)
-	sizes := []string{"original", "h632"}
+	sizes := []string{tmdbMasterPrefix, "original", "h632"}
 	for _, width := range tmdbWidths {
 		sizes = append(sizes, Size(width))
 	}
@@ -352,7 +352,9 @@ func (im *Images) InvalidateTMDB(paths []string) {
 			im.items.Remove(key)
 			im.negCache.Remove(key)
 			im.mu.Unlock()
-			if im.o.Dir != "" {
+			if im.vault != nil {
+				im.removeVaultEntry(key)
+			} else if im.o.Dir != "" {
 				im.removeDisk(im.diskPath(key))
 			}
 		}

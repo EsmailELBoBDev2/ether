@@ -288,7 +288,7 @@ func (im *Images) loadProviderOriginal(ctx context.Context, key, raw string, ref
 		result := providerMemoryEntry(key, img)
 		if img.NoStore {
 			if im.vault != nil {
-				im.removeVaultEntry(im.diskPath(key))
+				im.removeVaultEntry(key)
 			} else if im.o.Dir != "" {
 				im.removeDisk(im.diskPath(key))
 			}

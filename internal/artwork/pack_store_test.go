@@ -176,6 +176,29 @@ func TestArtworkVaultCoalescesSourcesAndVariantsAcrossRestarts(t *testing.T) {
 	}
 }
 
+func TestInvalidateTMDBRemovesVaultEntriesForPath(t *testing.T) {
+	ctx := CachedArtworkOnly(t.Context())
+	im := NewImages(ImagesOptions{Database: artworkTestDB(t), Node: "test", PackDir: t.TempDir()})
+	defer im.Close()
+	<-im.vault.initialized
+	data := []byte("cached artwork")
+	for _, key := range []string{tmdbMasterPrefix + "/refresh.jpg", "w780/refresh.jpg", tmdbMasterPrefix + "/keep.jpg"} {
+		if err := im.vault.put(ctx, artworkKey(key), data, "image/jpeg", true, time.Now(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := im.Get(ctx, "/refresh.jpg", 780); err != nil {
+		t.Fatal(err)
+	}
+	im.InvalidateTMDB([]string{"/refresh.jpg"})
+	if _, _, err := im.Get(ctx, "/refresh.jpg", 780); err != ErrNotFound {
+		t.Fatalf("invalidated image: got %v, want %v", err, ErrNotFound)
+	}
+	if got, _, err := im.Get(ctx, "/keep.jpg", 780); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("unrelated kept image: got %q, %v", got, err)
+	}
+}
+
 func BenchmarkCachedArtwork(b *testing.B) {
 	data := bytes.Repeat([]byte{0xff, 0xd8, 0xff, 0xe0}, 15<<10)
 	ctx := context.Background()

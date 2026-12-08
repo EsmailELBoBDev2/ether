@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func sqliteIndexFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRef, libraryID core.LibraryID, title, fieldsText, peopleText string) error {
@@ -81,18 +82,20 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 	}
 
 	exactTitle, exactSort, prefixTitle, prefixSort := searchTitleTierArgs(q.Query)
+	titleEq := store.FoldEqSQL(store.SQLite, "i.title", exactTitle)
+	titleLike := store.FoldLikeSQL(store.SQLite, "i.title", prefixTitle)
 	querySQL := `SELECT ` + prefixedItemCols("i.") + `
 FROM plugin_item_fts f
 JOIN plugin_items i ON i.seq = f.rowid
 WHERE ` + where.String() + `
 ORDER BY
 	CASE
-		WHEN LOWER(i.title) = ? OR i.sort_title = ? THEN 0
-		WHEN LOWER(i.title) LIKE ? ESCAPE '\' OR i.sort_title LIKE ? ESCAPE '\' THEN 1
+		WHEN ` + titleEq + ` OR i.sort_title = ? THEN 0
+		WHEN ` + titleLike + ` OR i.sort_title LIKE ? ESCAPE '\' THEN 1
 		ELSE 2
 	END ASC,
 	CASE
-		WHEN LOWER(i.title) = ? OR i.sort_title = ? OR LOWER(i.title) LIKE ? ESCAPE '\' OR i.sort_title LIKE ? ESCAPE '\' THEN i.rating
+		WHEN ` + titleEq + ` OR i.sort_title = ? OR ` + titleLike + ` OR i.sort_title LIKE ? ESCAPE '\' THEN i.rating
 		ELSE 0
 	END DESC,
 	bm25(f.plugin_item_fts, 10.0, 2.0, 1.0) ASC,

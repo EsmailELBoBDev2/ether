@@ -51,9 +51,21 @@ type Filter struct {
 	pluginCatalogueSQL     string
 	pluginCatalogueArgs    []any
 	pluginCataloguePreview bool
+	dialect                store.Dialect
 	rules                  []rule
 	movieFallback          string // show or hide
 	showFallback           string // show or hide
+}
+
+// ForDialect returns a shallow copy of f that emits SQL for d (PostgreSQL uses
+// built-in Unicode LOWER(); SQLite guards non-ASCII needles with unicode_lower).
+func (f *Filter) ForDialect(d store.Dialect) *Filter {
+	if f == nil || f.dialect == d {
+		return f
+	}
+	out := *f
+	out.dialect = d
+	return &out
 }
 
 // CompilePolicy compiles ordered rules. fallback is "show" or "hide" for
@@ -539,6 +551,7 @@ func (f *Filter) ForSearch() *Filter {
 	out := &Filter{
 		movieFallback:          f.movieFallback,
 		showFallback:           f.showFallback,
+		dialect:                f.dialect,
 		rules:                  make([]rule, 0, len(f.rules)),
 		pluginCatalogueSQL:     f.pluginCatalogueSQL,
 		pluginCatalogueArgs:    f.pluginCatalogueArgs,
@@ -1046,7 +1059,7 @@ func (f *Filter) SQLHidden() (string, []any) {
 	var args []any
 	b.WriteString("CASE")
 	for _, g := range f.rules {
-		q, a := g.sql()
+		q, a := g.sql(f.dialect)
 		args = append(args, a...)
 		bit := "0"
 		if g.action == "hide" {
@@ -1090,7 +1103,7 @@ func (f *Filter) SQLShownForType(typ core.MediaType) (string, []any) {
 
 func (f *Filter) specializeForType(typ core.MediaType) *Filter {
 	fb := f.FallbackForType(typ)
-	cp := &Filter{movieFallback: fb, showFallback: fb}
+	cp := &Filter{movieFallback: fb, showFallback: fb, dialect: f.dialect}
 	for _, r := range f.rules {
 		if r.typ == "mixed" || r.typ == string(typ) {
 			r.typ = "mixed"
@@ -1116,18 +1129,18 @@ func (f *Filter) sqlOr() (string, []any) {
 	var groups []string
 	var args []any
 	for _, g := range f.rules {
-		q, a := g.sql()
+		q, a := g.sql(f.dialect)
 		args = append(args, a...)
 		groups = append(groups, "("+q+")")
 	}
 	return strings.Join(groups, " OR "), args
 }
 
-func (g rule) sql() (string, []any) {
+func (g rule) sql(d store.Dialect) (string, []any) {
 	var rules []string
 	var args []any
 	for _, c := range g.rules {
-		q, a := c.sql()
+		q, a := c.sql(d)
 		args = append(args, a...)
 		rules = append(rules, "("+q+")")
 	}
@@ -1146,12 +1159,12 @@ func (g rule) sql() (string, []any) {
 	return q, args
 }
 
-func (c condition) sql() (string, []any) {
+func (c condition) sql(d store.Dialect) (string, []any) {
 	if c.field == "group" {
 		parts := []string{}
 		args := []any{}
 		for _, child := range c.children {
-			q, a := child.sql()
+			q, a := child.sql(d)
 			parts = append(parts, "("+q+")")
 			args = append(args, a...)
 		}
@@ -1273,15 +1286,11 @@ func (c condition) sql() (string, []any) {
 		}
 		return q, args
 	}
-	ph := store.Placeholders(len(c.values))
-	args := make([]any, len(c.values))
-	for i, v := range c.values {
-		args[i] = v
-	}
 	switch c.field {
 	case "country", "genre", "studio", "keyword":
 		if c.allCountries {
-			return "EXISTS (SELECT 1 FROM catalog_countries co WHERE co.key=t.key) AND NOT EXISTS (SELECT 1 FROM catalog_countries co WHERE co.key=t.key AND LOWER(co.country) NOT IN (" + ph + "))", args
+			pred, args := store.FoldInSQL(d, "co.country", c.values)
+			return "EXISTS (SELECT 1 FROM catalog_countries co WHERE co.key=t.key) AND NOT EXISTS (SELECT 1 FROM catalog_countries co WHERE co.key=t.key AND NOT (" + pred + "))", args
 		}
 		table, col := "catalog_countries", "country"
 		switch c.field {
@@ -1292,14 +1301,15 @@ func (c condition) sql() (string, []any) {
 		case "keyword":
 			table, col = "catalog_keywords", "keyword"
 		}
-		match := "EXISTS (SELECT 1 FROM " + table + " lf WHERE lf.key=t.key AND LOWER(lf." + col + ") IN (" + ph + "))"
+		pred, args := store.FoldInSQL(d, "lf."+col, c.values)
+		match := "EXISTS (SELECT 1 FROM " + table + " lf WHERE lf.key=t.key AND " + pred + ")"
 		if c.op == "notIn" || c.op == "isNot" {
 			// Known values only: a title with none of this facet is not hidden.
 			return "EXISTS (SELECT 1 FROM " + table + " lf WHERE lf.key=t.key) AND NOT (" + match + ")", args
 		}
 		return match, args
 	default:
-		q := "LOWER(t.language) IN (" + ph + ")"
+		q, args := store.FoldInSQL(d, "t.language", c.values)
 		if c.op == "notIn" || c.op == "isNot" {
 			q = "NOT (" + q + ")"
 		}
@@ -1366,7 +1376,7 @@ func (f *Filter) CatchCountsSQL() (string, []any) {
 				if j > 0 {
 					b.WriteString(" AND ")
 				}
-				pq, pa := f.rules[j].sql()
+				pq, pa := f.rules[j].sql(f.dialect)
 				b.WriteString("NOT (")
 				b.WriteString(pq)
 				b.WriteString(")")
@@ -1375,7 +1385,7 @@ func (f *Filter) CatchCountsSQL() (string, []any) {
 			if i > 0 {
 				b.WriteString(" AND ")
 			}
-			q, a := f.rules[i].sql()
+			q, a := f.rules[i].sql(f.dialect)
 			b.WriteString(q)
 			b.WriteString(" AND t.type=?)")
 			args = append(args, a...)
@@ -1479,7 +1489,7 @@ func (f *Filter) SQLHiddenKeys(typ core.MediaType) (string, []any, bool) {
 		if typ != "" && g.typ != "mixed" && g.typ != string(typ) {
 			continue
 		}
-		q, a, ok := g.hiddenKeysSQL()
+		q, a, ok := g.hiddenKeysSQL(f.dialect)
 		if !ok {
 			return "", nil, false
 		}
@@ -1495,7 +1505,7 @@ func (f *Filter) SQLHiddenKeys(typ core.MediaType) (string, []any, bool) {
 	return strings.Join(parts, " UNION "), args, true
 }
 
-func (g rule) hiddenKeysSQL() (string, []any, bool) {
+func (g rule) hiddenKeysSQL(d store.Dialect) (string, []any, bool) {
 	if len(g.rules) == 0 {
 		return "", nil, false
 	}
@@ -1503,7 +1513,7 @@ func (g rule) hiddenKeysSQL() (string, []any, bool) {
 		var parts []string
 		var args []any
 		for _, c := range g.rules {
-			q, a, ok := c.indexedKeysSQL()
+			q, a, ok := c.indexedKeysSQL(d)
 			if !ok {
 				return "", nil, false
 			}
@@ -1515,14 +1525,14 @@ func (g rule) hiddenKeysSQL() (string, []any, bool) {
 		return strings.Join(parts, " UNION "), args, true
 	}
 	for _, c := range g.rules {
-		if q, a, ok := c.indexedKeysSQL(); ok {
+		if q, a, ok := c.indexedKeysSQL(d); ok {
 			return q, a, true
 		}
 	}
 	return "", nil, false
 }
 
-func (c condition) indexedKeysSQL() (string, []any, bool) {
+func (c condition) indexedKeysSQL(d store.Dialect) (string, []any, bool) {
 	if c.predicate != nil || c.op == "unknown" || c.op == "known" {
 		return "", nil, false
 	}
@@ -1535,7 +1545,7 @@ func (c condition) indexedKeysSQL() (string, []any, bool) {
 			var parts []string
 			var args []any
 			for _, child := range c.children {
-				q, a, ok := child.indexedKeysSQL()
+				q, a, ok := child.indexedKeysSQL(d)
 				if !ok {
 					return "", nil, false
 				}
@@ -1547,7 +1557,7 @@ func (c condition) indexedKeysSQL() (string, []any, bool) {
 			return strings.Join(parts, " UNION "), args, true
 		}
 		for _, child := range c.children {
-			if q, a, ok := child.indexedKeysSQL(); ok {
+			if q, a, ok := child.indexedKeysSQL(d); ok {
 				return q, a, true
 			}
 		}
@@ -1568,20 +1578,14 @@ func (c condition) indexedKeysSQL() (string, []any, bool) {
 		if (c.op != "in" && c.op != "is") || len(c.values) == 0 {
 			return "", nil, false
 		}
-		args := make([]any, len(c.values))
-		for i, v := range c.values {
-			args[i] = v
-		}
-		return "SELECT key FROM catalog_keywords WHERE LOWER(keyword) IN (" + store.Placeholders(len(c.values)) + ")", args, true
+		pred, args := store.FoldInSQL(d, "keyword", c.values)
+		return "SELECT key FROM catalog_keywords WHERE " + pred, args, true
 	case "country":
 		if (c.op != "in" && c.op != "is") || len(c.values) == 0 {
 			return "", nil, false
 		}
-		args := make([]any, len(c.values))
-		for i, v := range c.values {
-			args[i] = v
-		}
-		return "SELECT key FROM catalog_countries WHERE LOWER(country) IN (" + store.Placeholders(len(c.values)) + ")", args, true
+		pred, args := store.FoldInSQL(d, "country", c.values)
+		return "SELECT key FROM catalog_countries WHERE " + pred, args, true
 	default:
 		return "", nil, false
 	}

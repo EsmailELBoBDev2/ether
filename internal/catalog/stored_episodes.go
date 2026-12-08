@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // pageCursorTTL bounds how long a key-order page end is remembered for the
@@ -288,24 +289,28 @@ func (c *Catalog) childFilterConds(alias string, f core.Filter, childExclude []c
 		conds = append(conds, match)
 		args = append(args, matchArgs...)
 	}
+	d := store.DialectOf(c.db)
 	for _, tf := range f.TitleFilters {
 		val := strings.ToLower(tf.Value)
 		switch tf.Op {
 		case "==":
-			conds = append(conds, "LOWER("+alias+".title)=?")
+			conds = append(conds, store.FoldEqSQL(d, alias+".title", val))
 			args = append(args, val)
 		case "!==":
-			conds = append(conds, "LOWER("+alias+".title)<>?")
+			conds = append(conds, "NOT ("+store.FoldEqSQL(d, alias+".title", val)+")")
 			args = append(args, val)
 		case "!=":
-			conds = append(conds, "LOWER("+alias+".title) NOT LIKE ? ESCAPE '\\'")
-			args = append(args, "%"+escapeLike(val)+"%")
+			pat := "%" + escapeLike(val) + "%"
+			conds = append(conds, "NOT ("+store.FoldLikeSQL(d, alias+".title", pat)+")")
+			args = append(args, pat)
 		case "<=":
-			conds = append(conds, "LOWER("+alias+".title) LIKE ? ESCAPE '\\'")
-			args = append(args, escapeLike(val)+"%")
+			pat := escapeLike(val) + "%"
+			conds = append(conds, store.FoldLikeSQL(d, alias+".title", pat))
+			args = append(args, pat)
 		case ">=":
-			conds = append(conds, "LOWER("+alias+".title) LIKE ? ESCAPE '\\'")
-			args = append(args, "%"+escapeLike(val))
+			pat := "%" + escapeLike(val)
+			conds = append(conds, store.FoldLikeSQL(d, alias+".title", pat))
+			args = append(args, pat)
 		default:
 			match, matchArgs := c.titleMatch(alias+".", tf.Value)
 			conds = append(conds, match)

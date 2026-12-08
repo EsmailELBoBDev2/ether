@@ -251,6 +251,11 @@ func (c *Catalog) startFeatureWorkers(ctx context.Context, workers *sync.WaitGro
 	workers.Go(func() { c.correctMovieYears(ctx) })
 	workers.Go(func() { c.fillLoop(ctx) })
 	workers.Go(func() { c.runTierMigration(ctx) })
+	workers.Go(func() {
+		if err := c.ensureUnicodeFoldIndexes(ctx); err != nil && ctx.Err() == nil {
+			c.log.Warn("catalog: unicode fold indexes", "err", err)
+		}
+	})
 }
 
 // MaintenanceInterval is the configured interval for a full catalogue sweep.
@@ -274,7 +279,7 @@ func (c *Catalog) Maintain(ctx context.Context) error {
 		_, err := c.RebuildRank(ctx)
 		errs = append(errs, err)
 	}
-	return errors.Join(append(errs, c.swapTitleIndexes(ctx))...)
+	return errors.Join(append(errs, c.swapTitleIndexes(ctx), c.ensureUnicodeFoldIndexes(ctx))...)
 }
 
 func (c *Catalog) refreshInterval() time.Duration {

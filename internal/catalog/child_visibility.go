@@ -5,6 +5,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // childVisibilityConds matches the policy applied to a hydrated episode.
@@ -81,6 +82,7 @@ func (c *Catalog) childVisibilityCondsOn(p *core.Filter, e childCols) ([]string,
 		conds = append(conds, "NOT "+sql)
 		args = append(args, vals...)
 	}
+	d := store.DialectOf(c.db)
 	for _, part := range []struct {
 		values []string
 		negate bool
@@ -88,14 +90,16 @@ func (c *Catalog) childVisibilityCondsOn(p *core.Filter, e childCols) ([]string,
 		if len(part.values) == 0 {
 			continue
 		}
-		op := " IN "
+		folded := make([]string, len(part.values))
+		for i, v := range part.values {
+			folded[i] = strings.ToLower(strings.TrimSpace(v))
+		}
+		pred, fArgs := store.FoldInSQL(d, "TRIM("+e.collection+")", folded)
 		if part.negate {
-			op = " NOT IN "
+			pred = "NOT (" + pred + ")"
 		}
-		conds = append(conds, "(TRIM("+e.collection+")='' OR LOWER(TRIM("+e.collection+"))"+op+"("+placeholders(len(part.values))+"))")
-		for _, v := range part.values {
-			args = append(args, strings.ToLower(strings.TrimSpace(v)))
-		}
+		conds = append(conds, "(TRIM("+e.collection+")='' OR "+pred+")")
+		args = append(args, fArgs...)
 	}
 	for _, part := range []struct {
 		table, column string
@@ -104,10 +108,13 @@ func (c *Catalog) childVisibilityCondsOn(p *core.Filter, e childCols) ([]string,
 		if len(part.values) == 0 {
 			continue
 		}
-		conds = append(conds, "NOT EXISTS (SELECT 1 FROM "+part.table+" cv WHERE cv.key="+e.key+" AND LOWER(TRIM(cv."+part.column+")) IN ("+placeholders(len(part.values))+"))")
-		for _, v := range part.values {
-			args = append(args, strings.ToLower(strings.TrimSpace(v)))
+		folded := make([]string, len(part.values))
+		for i, v := range part.values {
+			folded[i] = strings.ToLower(strings.TrimSpace(v))
 		}
+		pred, fArgs := store.FoldInSQL(d, "TRIM(cv."+part.column+")", folded)
+		conds = append(conds, "NOT EXISTS (SELECT 1 FROM "+part.table+" cv WHERE cv.key="+e.key+" AND "+pred+")")
+		args = append(args, fArgs...)
 	}
 	return conds, args
 }

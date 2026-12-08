@@ -375,8 +375,9 @@ func (s *Service) Blocklist(ctx context.Context, f BlockFilter) ([]BlockEntry, i
 		args = append(args, f.Source)
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
+		d := store.DialectOf(s.db)
 		pat := likePattern(q)
-		where = append(where, `(LOWER(name) LIKE ? ESCAPE '\' OR LOWER(title_name) LIKE ? ESCAPE '\' OR LOWER(release_id) LIKE ? ESCAPE '\')`)
+		where = append(where, `(`+store.FoldLikeSQL(d, "name", pat)+` OR `+store.FoldLikeSQL(d, "title_name", pat)+` OR `+store.FoldLikeSQL(d, "release_id", pat)+`)`)
 		args = append(args, pat, pat, pat)
 	}
 	cond := ""

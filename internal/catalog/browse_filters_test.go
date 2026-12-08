@@ -287,7 +287,7 @@ func TestUnicodeBrowseFilters(t *testing.T) {
 	ctx := t.Context()
 	c := newChunkTestCatalog(t)
 	seed := core.Title{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "Éclair", Released: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
-		Genres: []string{"Éclair"}, Keywords: []string{"Éclair"}, Studios: []string{"Éclair Studio"}}
+		CollectionName: "Éclair Saga", Genres: []string{"Éclair"}, Keywords: []string{"Éclair"}, Studios: []string{"Éclair Studio"}}
 	if err := c.UpsertTitle(ctx, seed, true); err != nil {
 		t.Fatal(err)
 	}
@@ -300,12 +300,46 @@ func TestUnicodeBrowseFilters(t *testing.T) {
 		{"exclude keyword", core.Filter{ExcludeKeywords: []string{"éclair"}}, 0},
 		{"include keyword", core.Filter{Keywords: []string{"éclair"}}, 1},
 		{"exact title", core.Filter{TitleFilters: []core.StringFilter{{Op: "==", Value: "éclair"}}}, 1},
+		{"prefix title", core.Filter{TitleFilters: []core.StringFilter{{Op: "<=", Value: "écl"}}}, 1},
 		{"studio substring", core.Filter{StudioFilters: []core.StringFilter{{Op: "=", Value: "éclair"}}}, 1},
+		{"studio exact", core.Filter{StudioFilters: []core.StringFilter{{Op: "==", Value: "éclair studio"}}}, 1},
+		{"include collection", core.Filter{IncludeCollectionNames: []string{"éclair saga"}}, 1},
+		{"exclude collection", core.Filter{ExcludeCollectionNames: []string{"éclair saga"}}, 0},
 	} {
 		tc.filter.Type = core.TypeMovie
 		page, err := c.Browse(ctx, core.BrowseQuery{Filter: tc.filter, Limit: 1})
 		if err != nil || page.Total != tc.total {
 			t.Errorf("%s: total=%d, want %d, err=%v", tc.name, page.Total, tc.total, err)
 		}
+	}
+}
+
+func TestEnsureUnicodeFoldIndexesAcceleratesSQLiteQueries(t *testing.T) {
+	ctx := t.Context()
+	c := newChunkTestCatalog(t)
+	if store.DialectOf(c.db) != store.SQLite {
+		t.Skip("SQLite-only partial unicode_lower indexes")
+	}
+	if err := c.UpsertTitle(ctx, core.Title{
+		Key: core.MovieKey(1), Type: core.TypeMovie, Title: "Éclair", OriginalTitle: "L'Éclair",
+		Released: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+		Genres:   []string{"Comédie"}, Keywords: []string{"Équipe"}, Studios: []string{"Éditions Lumière"},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.EnsureUnicodeFoldIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Idempotent second call.
+	if err := c.EnsureUnicodeFoldIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var plan string
+	pred := store.FoldEqSQL(store.SQLite, "title", "éclair")
+	if err := c.db.QueryRowContext(ctx, `EXPLAIN QUERY PLAN SELECT key FROM catalog_titles WHERE type='movie' AND `+pred, "éclair").Scan(new(int), new(int), new(int), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "catalog_titles_ulower_title") {
+		t.Fatalf("plan = %q, want catalog_titles_ulower_title", plan)
 	}
 }

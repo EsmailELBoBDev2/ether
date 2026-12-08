@@ -169,3 +169,22 @@ func TestStudioPagePicksItsStrategyBySize(t *testing.T) {
 		}
 	}
 }
+
+func TestStudioNamesLikeRestoresTrigramForASCIIAndUsesUnicodeLowerForNonASCII(t *testing.T) {
+	db := store.OpenTest(t)
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("SQLite-specific trigram/unicode_lower plan test")
+	}
+	c, err := New(db, nil, config.Catalog{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asciiSQL, asciiArgs := c.studioNamesLike("%universal%", "universal")
+	if !strings.Contains(asciiSQL, "catalog_studio_names_fts") || strings.Contains(asciiSQL, "unicode_lower") || len(asciiArgs) != 2 {
+		t.Fatalf("ASCII studioNamesLike = (%q, %v), want FTS5 trigram without unicode_lower", asciiSQL, asciiArgs)
+	}
+	uniSQL, uniArgs := c.studioNamesLike("%éclair%", "éclair")
+	if strings.Contains(uniSQL, "catalog_studio_names_fts") || !strings.Contains(uniSQL, "unicode_lower") || len(uniArgs) != 1 {
+		t.Fatalf("Unicode studioNamesLike = (%q, %v), want GLOB+unicode_lower without FTS5 trigram", uniSQL, uniArgs)
+	}
+}

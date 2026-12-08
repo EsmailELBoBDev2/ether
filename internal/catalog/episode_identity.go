@@ -73,20 +73,31 @@ func (c *Catalog) episodeIdentity(ctx context.Context, show core.RatingKey, orde
 			continue
 		}
 		seen[n] = make(map[int64]bool)
+		d := store.DialectOf(c.db)
+		folded := make([]string, len(variants))
+		allASCII := true
+		for i, variant := range variants {
+			folded[i] = strings.ToLower(variant)
+			if !store.IsASCII(folded[i]) {
+				allASCII = false
+			}
+		}
 		for order, column := range []string{"title", "original_title"} {
 			index := "catalog_titles_type_lower_title"
 			if column == "original_title" {
 				index = "catalog_titles_type_lower_original"
 			}
+			hint := ""
+			if allASCII {
+				hint = c.indexedBy(index)
+			}
+			pred, fArgs := store.FoldInSQL(d, "s."+column, folded)
 			lookups = append(lookups, `SELECT * FROM (
 				SELECT `+strconv.Itoa(n)+` AS name_index, `+strconv.Itoa(order)+` AS match_order,
 				       s.key, s.`+column+` AS matched_title, s.year, s.language, s.released_ts
-				FROM catalog_titles s`+c.indexedBy(index)+` WHERE s.type=? AND LOWER(s.`+column+`) IN (`+
-				store.Placeholders(len(variants))+`) AND s.key<>? LIMIT 16) AS matches`)
+				FROM catalog_titles s`+hint+` WHERE s.type=? AND `+pred+` AND s.key<>? LIMIT 16) AS matches`)
 			args = append(args, string(core.TypeShow))
-			for _, variant := range variants {
-				args = append(args, strings.ToLower(variant))
-			}
+			args = append(args, fArgs...)
 			args = append(args, show)
 		}
 		if norm := releaseparse.NormalizeTitle(name); norm != "" {

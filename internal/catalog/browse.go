@@ -866,7 +866,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			if err != nil {
 				return "", nil, err
 			}
-			clause, values := libraryBrowsePolicy(f, policy).SQLHidden()
+			clause, values := libraryBrowsePolicy(f, policy).ForDialect(store.DialectOf(c.db)).SQLHidden()
 			if f.RuleVisibility == "shown" {
 				clause = "NOT (" + clause + ")"
 			}
@@ -885,7 +885,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		}
 		extra = libraryBrowsePolicy(f, extra)
 		if !extra.Passive() {
-			clause, values := extra.SQLShown()
+			clause, values := extra.ForDialect(store.DialectOf(c.db)).SQLShown()
 			conds = append(conds, "("+clause+")")
 			args = append(args, values...)
 		}
@@ -897,7 +897,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		}
 		tabPolicy = libraryBrowsePolicy(f, tabPolicy)
 		if !tabPolicy.Passive() {
-			clause, values := tabPolicy.SQLShown()
+			clause, values := tabPolicy.ForDialect(store.DialectOf(c.db)).SQLShown()
 			conds = append(conds, "("+clause+")")
 			args = append(args, values...)
 		}
@@ -1034,29 +1034,36 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			args = append(args, g)
 		}
 	}
+	d := store.DialectOf(c.db)
 	for _, k := range f.Keywords {
 		k = strings.ToLower(strings.TrimSpace(k))
 		if k == "" {
 			continue
 		}
 		if f.LocalOnly {
-			conds = append(conds, `t.key IN (SELECT key FROM catalog_keywords WHERE LOWER(keyword)=?)`)
+			conds = append(conds, `t.key IN (SELECT key FROM catalog_keywords WHERE `+store.FoldEqSQL(d, "keyword", k)+`)`)
 		} else {
-			conds = append(conds, `EXISTS (SELECT 1 FROM catalog_keywords kw WHERE kw.key=t.key AND LOWER(kw.keyword)=?)`)
+			conds = append(conds, `EXISTS (SELECT 1 FROM catalog_keywords kw WHERE kw.key=t.key AND `+store.FoldEqSQL(d, "kw.keyword", k)+`)`)
 		}
 		args = append(args, k)
 	}
 	if len(f.ExcludeGenres) > 0 {
-		conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_genres g WHERE g.key=t.key AND LOWER(g.genre) IN (`+placeholders(len(f.ExcludeGenres))+`))`)
-		for _, g := range f.ExcludeGenres {
-			args = append(args, strings.ToLower(strings.TrimSpace(g)))
+		folded := make([]string, len(f.ExcludeGenres))
+		for i, g := range f.ExcludeGenres {
+			folded[i] = strings.ToLower(strings.TrimSpace(g))
 		}
+		pred, fArgs := store.FoldInSQL(d, "g.genre", folded)
+		conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_genres g WHERE g.key=t.key AND `+pred+`)`)
+		args = append(args, fArgs...)
 	}
 	if len(f.ExcludeKeywords) > 0 {
-		conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_keywords k WHERE k.key=t.key AND LOWER(k.keyword) IN (`+placeholders(len(f.ExcludeKeywords))+`))`)
-		for _, k := range f.ExcludeKeywords {
-			args = append(args, strings.ToLower(strings.TrimSpace(k)))
+		folded := make([]string, len(f.ExcludeKeywords))
+		for i, k := range f.ExcludeKeywords {
+			folded[i] = strings.ToLower(strings.TrimSpace(k))
 		}
+		pred, fArgs := store.FoldInSQL(d, "k.keyword", folded)
+		conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_keywords k WHERE k.key=t.key AND `+pred+`)`)
+		args = append(args, fArgs...)
 	}
 	if f.YearFrom > 0 && f.YearFrom == f.YearTo {
 		// One year is an equality, so a title-sorted page walks the
@@ -1202,16 +1209,22 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		}
 	}
 	if len(f.IncludeCollectionNames) > 0 {
-		conds = append(conds, "(t.collection_name='' OR LOWER(t.collection_name) IN ("+placeholders(len(f.IncludeCollectionNames))+"))")
-		for _, v := range f.IncludeCollectionNames {
-			args = append(args, strings.ToLower(strings.TrimSpace(v)))
+		folded := make([]string, len(f.IncludeCollectionNames))
+		for i, v := range f.IncludeCollectionNames {
+			folded[i] = strings.ToLower(strings.TrimSpace(v))
 		}
+		pred, fArgs := store.FoldInSQL(d, "t.collection_name", folded)
+		conds = append(conds, "(t.collection_name='' OR "+pred+")")
+		args = append(args, fArgs...)
 	}
 	if len(f.ExcludeCollectionNames) > 0 {
-		conds = append(conds, "(t.collection_name='' OR LOWER(t.collection_name) NOT IN ("+placeholders(len(f.ExcludeCollectionNames))+"))")
-		for _, v := range f.ExcludeCollectionNames {
-			args = append(args, strings.ToLower(strings.TrimSpace(v)))
+		folded := make([]string, len(f.ExcludeCollectionNames))
+		for i, v := range f.ExcludeCollectionNames {
+			folded[i] = strings.ToLower(strings.TrimSpace(v))
 		}
+		pred, fArgs := store.FoldInSQL(d, "t.collection_name", folded)
+		conds = append(conds, "(t.collection_name='' OR NOT ("+pred+"))")
+		args = append(args, fArgs...)
 	}
 	if f.Collection > 0 && len(f.Collections) == 0 {
 		conds = append(conds, "t.collection_id=?")
@@ -1288,19 +1301,20 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		val := strings.ToLower(sf.Value)
 		switch sf.Op {
 		case "==":
-			byStudio(`SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND LOWER(n.studio)=?`, []any{val})
+			byStudio(`SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND `+store.FoldEqSQL(d, "n.studio", val), []any{val})
 		case "!==":
-			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND LOWER(s.studio)=?)`)
+			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND `+store.FoldEqSQL(d, "s.studio", val)+`)`)
 			args = append(args, val)
 		case "!=":
-			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND LOWER(s.studio) LIKE ? ESCAPE '\')`)
-			args = append(args, "%"+escapeLike(val)+"%")
+			pat := "%" + escapeLike(val) + "%"
+			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND `+store.FoldLikeSQL(d, "s.studio", pat)+`)`)
+			args = append(args, pat)
 		case "<=":
-			byStudio(c.studioNamesLike(escapeLike(val) + "%"))
+			byStudio(c.studioNamesLike(escapeLike(val)+"%", val))
 		case ">=":
-			byStudio(c.studioNamesLike("%" + escapeLike(val)))
+			byStudio(c.studioNamesLike("%"+escapeLike(val), val))
 		default: // "="
-			byStudio(c.studioNamesLike("%" + escapeLike(val) + "%"))
+			byStudio(c.studioNamesLike("%"+escapeLike(val)+"%", val))
 		}
 	}
 	if cond, condArgs := sortNameRangeOf(f).sql("t.sort_title"); cond != "" {
@@ -1316,20 +1330,23 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		val := strings.ToLower(tf.Value)
 		switch tf.Op {
 		case "==":
-			conds = append(conds, `LOWER(t.title)=?`)
+			conds = append(conds, store.FoldEqSQL(d, "t.title", val))
 			args = append(args, val)
 		case "!==":
-			conds = append(conds, `LOWER(t.title)<>?`)
+			conds = append(conds, `NOT (`+store.FoldEqSQL(d, "t.title", val)+`)`)
 			args = append(args, val)
 		case "!=":
-			conds = append(conds, `LOWER(t.title) NOT LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+escapeLike(val)+"%")
+			pat := "%" + escapeLike(val) + "%"
+			conds = append(conds, `NOT (`+store.FoldLikeSQL(d, "t.title", pat)+`)`)
+			args = append(args, pat)
 		case "<=":
-			conds = append(conds, `LOWER(t.title) LIKE ? ESCAPE '\'`)
-			args = append(args, escapeLike(val)+"%")
+			pat := escapeLike(val) + "%"
+			conds = append(conds, store.FoldLikeSQL(d, "t.title", pat))
+			args = append(args, pat)
 		case ">=":
-			conds = append(conds, `LOWER(t.title) LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+escapeLike(val))
+			pat := "%" + escapeLike(val)
+			conds = append(conds, store.FoldLikeSQL(d, "t.title", pat))
+			args = append(args, pat)
 		default: // "="
 			match, matchArgs := c.titleMatch("t.", tf.Value)
 			conds = append(conds, match)

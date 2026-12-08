@@ -951,3 +951,25 @@ func TestNameCandidatesOnlyForChannelsWithoutGuide(t *testing.T) {
 		t.Fatalf("present guide id was kept as a name candidate: %+v", got)
 	}
 }
+
+func TestGuideChannelsMatchesUnicodeCaseInsensitively(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	svc, err := New(Options{DB: db})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO livetv_sources(id, data) VALUES ('src1', '{"id":"src1","name":"French","kind":"xmltv"}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO livetv_guide_channels(source_id, guide_id, name, names, logo) VALUES ('src1', 'lequipe.fr', 'L''Équipe TV', 'L''Équipe TV', '')`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.GuideChannels(ctx, "équipe", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].GuideID != "lequipe.fr" {
+		t.Fatalf("GuideChannels(équipe) = %+v, want lequipe.fr", got)
+	}
+}

@@ -497,7 +497,8 @@ func (h liveTVHost) SearchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		}
 		if out.Partial {
 			prefix := plainWords[0]
-			fallback := `SELECT id FROM livetv_channels WHERE lower(coalesce(json_extract(data,'$.name'),''))>=? AND lower(coalesce(json_extract(data,'$.name'),''))<? UNION SELECT id FROM livetv_channels WHERE lower(coalesce(json_extract(data,'$.number'),''))>=? AND lower(coalesce(json_extract(data,'$.number'),''))<? LIMIT 400`
+			fallback := `SELECT id FROM livetv_channels WHERE ` + store.FoldPrefixRangeSQL(store.SQLite, `coalesce(json_extract(data,'$.name'),'')`, prefix, "?", "?") +
+				` UNION SELECT id FROM livetv_channels WHERE ` + store.FoldPrefixRangeSQL(store.SQLite, `coalesce(json_extract(data,'$.number'),'')`, prefix, "?", "?") + ` LIMIT 400`
 			if err := collectChannelIDs(fallback, prefix, prefix+"\uffff", prefix, prefix+"\uffff"); err != nil {
 				return out, err
 			}

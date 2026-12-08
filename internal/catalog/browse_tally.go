@@ -517,6 +517,7 @@ func (c *Catalog) tallyTotal(ctx context.Context, f core.Filter, where string, a
 			if err != nil {
 				return 0, false, err
 			}
+			extra = extra.ForDialect(store.DialectOf(c.db))
 			if keySQL, keyArgs, ok := extra.SQLHiddenKeys(f.Type); ok {
 				baseWhere, baseArgs, err := c.browseWhere(base)
 				if err != nil {

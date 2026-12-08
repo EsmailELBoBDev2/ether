@@ -469,3 +469,33 @@ func TestIntegerRuleBoundsAgreeWithSQL(t *testing.T) {
 		}
 	}
 }
+
+func TestUnicodeRuleMatchingAndPostgresDialect(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx := t.Context()
+	f := mustCompile(t, movieRule("all", textRule("studio", "in", `["Éditions Lumière"]`)))
+
+	pgSQL, pgArgs := f.ForDialect(store.Postgres).SQLHidden()
+	if strings.Contains(pgSQL, "unicode_lower") || strings.Contains(pgSQL, "GLOB") || !strings.Contains(pgSQL, "LOWER(lf.studio) IN (?)") || len(pgArgs) != 2 || pgArgs[1] != "éditions lumière" {
+		t.Fatalf("Postgres SQLHidden = (%q, %v), want plain LOWER()", pgSQL, pgArgs)
+	}
+
+	if _, err := db.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS catalog_studios(key INTEGER NOT NULL, studio TEXT NOT NULL);
+		DELETE FROM catalog_studios;
+		INSERT INTO catalog_studios(key, studio) VALUES (1, 'Éditions Lumière'), (2, 'Plain Studio');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	pred, args := f.ForDialect(store.DialectOf(db)).SQLHidden()
+	var hit1, hit2 bool
+	if err := db.QueryRowContext(ctx, `SELECT (`+pred+`) FROM (SELECT 1 AS key, 'movie' AS type) t`, args...).Scan(&hit1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT (`+pred+`) FROM (SELECT 2 AS key, 'movie' AS type) t`, args...).Scan(&hit2); err != nil {
+		t.Fatal(err)
+	}
+	if !hit1 || hit2 {
+		t.Fatalf("Unicode studio rule: hit1=%v hit2=%v, want true/false", hit1, hit2)
+	}
+}

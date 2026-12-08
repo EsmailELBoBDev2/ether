@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // RuleFields exposes only rule facts backed by indexed storage.
@@ -34,6 +35,7 @@ func (s *Service) policySQLForViewer(ctx context.Context, libraryID core.Library
 	if len(rec.Decl.Levels) > 1 {
 		typ = core.TypeShow
 	}
+	policy = policy.ForDialect(store.DialectOf(s.db))
 	if hidden {
 		q, args := policy.PluginSQLHiddenForViewer(typ, RuleFields(rec.Decl), viewerID)
 		return q, args, nil
@@ -104,7 +106,7 @@ func (s *Service) PreviewVisibility(ctx context.Context, library core.Library, s
 	for i := range counts {
 		counts[i] = map[string]int{"movies": 0, "shows": 0}
 	}
-	if columns, args := policy.PluginCatchCountsSQLForViewer(typ, RuleFields(rec.Decl), core.CatalogViewerID(ctx)); columns != "" {
+	if columns, args := policy.ForDialect(store.DialectOf(s.db)).PluginCatchCountsSQLForViewer(typ, RuleFields(rec.Decl), core.CatalogViewerID(ctx)); columns != "" {
 		args = append(args, int64(lib), level)
 		values := make([]int, len(keptSpecs)*2)
 		dest := make([]any, len(values))

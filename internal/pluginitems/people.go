@@ -177,9 +177,11 @@ LIMIT ?`, args...)
 
 		var where strings.Builder
 		where.WriteString(`i.library_id = ? AND f.field IN (` + strings.Join(placeholders, ",") + `) AND f.v_int <> 0 AND f.v_int > 0 AND f.v_text <> ''`)
+		d := store.DialectOf(s.db)
 		for _, tok := range tokens {
-			where.WriteString(` AND LOWER(f.v_text) LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+escapeLike(tok)+"%")
+			pat := "%" + escapeLike(tok) + "%"
+			where.WriteString(` AND ` + store.FoldLikeSQL(d, "f.v_text", pat))
+			args = append(args, pat)
 		}
 		if err := s.appendVisibility(ctx, &where, &args, libraryID, policy, false); err != nil {
 			return nil, err
@@ -193,7 +195,7 @@ JOIN plugin_items i ON i.item_ref = f.item_ref
 WHERE `+where.String()+`
 GROUP BY f.v_int
 ORDER BY
-	CASE WHEN LOWER(MIN(f.v_text)) = ? THEN 0 ELSE 1 END ASC,
+	CASE WHEN `+store.FoldEqSQL(d, "MIN(f.v_text)", exactNorm)+` THEN 0 ELSE 1 END ASC,
 	cnt DESC,
 	display_name ASC
 LIMIT ?`, qArgs...)

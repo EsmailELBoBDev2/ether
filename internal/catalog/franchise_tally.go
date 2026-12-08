@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -342,7 +343,9 @@ func franchisesCursorDB(ctx context.Context, db *sql.DB, minCount, afterCount, a
 
 // FranchisesSearch returns the next keyset page of franchises whose name
 // contains query (case-insensitively), ordered by member_count DESC,
-// collection_id ASC.
+// collection_id ASC. On SQLite plain ASCII substrings of three or more
+// characters use the trigram FTS index; non-ASCII queries use GLOB-guarded
+// unicode_lower(); on PostgreSQL pg_trgm accelerates LOWER(name) LIKE.
 func (c *Catalog) FranchisesSearch(ctx context.Context, query string, afterCount, afterID, limit int) ([]core.Collection, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -351,11 +354,16 @@ func (c *Catalog) FranchisesSearch(ctx context.Context, query string, afterCount
 	if q == "" {
 		return c.FranchisesCursor(ctx, afterCount, afterID, limit)
 	}
+	d := store.DialectOf(c.db)
 	like := "%" + escapeLike(q) + "%"
 	var conds []string
 	var args []any
 	conds = append(conds, "f.member_count>=2")
-	conds = append(conds, "LOWER(COALESCE(NULLIF(f.name,''), cc.name, '')) LIKE ? ESCAPE '\\'")
+	if d == store.SQLite && store.IsASCII(q) && utf8.RuneCountInString(q) >= 3 && !strings.ContainsAny(q, `%_\`) {
+		conds = append(conds, "f.collection_id IN (SELECT rowid FROM catalog_franchises_fts WHERE name LIKE ?)")
+		args = append(args, "%"+q+"%")
+	}
+	conds = append(conds, store.FoldLikeSQL(d, "COALESCE(NULLIF(f.name,''), cc.name, '')", like))
 	args = append(args, like)
 	if afterID > 0 {
 		conds = append(conds, "f.member_count<=? AND (f.member_count<? OR f.collection_id>?)")
@@ -543,8 +551,9 @@ func (c *Catalog) FranchisesInSmallFilterAfter(ctx context.Context, f core.Filte
 	args := append([]any(nil), baseArgs...)
 	extra := ""
 	if q != "" {
-		extra = ` AND LOWER(COALESCE(NULLIF(f.name,''), cc.name, '')) LIKE ? ESCAPE '\'`
-		args = append(args, "%"+escapeLike(q)+"%")
+		like := "%" + escapeLike(q) + "%"
+		extra = ` AND ` + store.FoldLikeSQL(store.DialectOf(c.db), "COALESCE(NULLIF(f.name,''), cc.name, '')", like)
+		args = append(args, like)
 	}
 	if afterID != 0 {
 		extra += ` AND (f.member_count < ? OR (f.member_count = ? AND f.collection_id > ?))`

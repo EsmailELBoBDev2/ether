@@ -370,6 +370,7 @@ func (c *Catalog) PreviewVisibilityScoped(ctx context.Context, specs []core.Libr
 			keptIndices = keptIndices[:len(indices)]
 		}
 	}
+	f = f.ForDialect(store.DialectOf(c.db))
 	where, args := f.SQLHidden()
 	p := VisibilityPreview{Items: []core.Title{}, Shown: []core.Title{}, Rules: []VisibilityRulePreview{}}
 	scope, scopeArgs := mirrorBrowsableWhere, []any(nil)

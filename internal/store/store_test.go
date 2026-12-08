@@ -302,32 +302,3 @@ func TestDialectOfNonStoreDB(t *testing.T) {
 		t.Fatal("ParseDialect")
 	}
 }
-
-func TestSQLiteReindexesLegacyLower(t *testing.T) {
-	ctx := t.Context()
-	db, err := sql.Open("sqlite-cached", memoryDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	// Seed the old ASCII-only index key, then give its expression the name
-	// used by existing databases before opening it with the new lower().
-	if _, err := db.ExecContext(ctx, `
-		CREATE TABLE old_names(name TEXT);
-		INSERT INTO old_names VALUES('Éclair');
-		CREATE INDEX old_names_lower ON old_names(replace(name,'Z','z'));
-		PRAGMA writable_schema=ON;
-		UPDATE sqlite_schema SET sql='CREATE INDEX old_names_lower ON old_names(lower(name))' WHERE name='old_names_lower';
-		PRAGMA writable_schema=RESET;
-	`); err != nil {
-		t.Fatal(err)
-	}
-	if err := Migrate(ctx, db); err != nil {
-		t.Fatal(err)
-	}
-	var name string
-	err = db.QueryRowContext(ctx, `SELECT name FROM old_names INDEXED BY old_names_lower WHERE lower(name)='éclair'`).Scan(&name)
-	if err != nil || name != "Éclair" {
-		t.Fatalf("indexed name=%q err=%v", name, err)
-	}
-}

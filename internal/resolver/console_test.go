@@ -387,6 +387,16 @@ func TestOwnerBlockUnblockPersisted(t *testing.T) {
 	if len(auto) != 1 || auto[0].ReleaseID != "sd720" || auto[0].TitleKey != matrixTitle().Key {
 		t.Fatalf("auto entries %+v", auto)
 	}
+	if _, err := svc2.Block(ctx, BlockRequest{ReleaseID: "eclair-1", Name: "Éclair.2020.1080p", TitleName: "Éclair", TitleKey: core.MovieKey(99)}, "corrupt"); err != nil {
+		t.Fatal(err)
+	}
+	uni, uniTotal, err := svc2.Blocklist(ctx, BlockFilter{Query: "éclair"})
+	if err != nil || uniTotal != 1 || len(uni) != 1 || uni[0].ReleaseID != "eclair-1" {
+		t.Fatalf("unicode blocklist %+v total=%d err=%v", uni, uniTotal, err)
+	}
+	if _, err := svc2.Unblock(ctx, "eclair-1"); err != nil {
+		t.Fatal(err)
+	}
 	if byTitle, _, _ := svc2.Blocklist(ctx, BlockFilter{TitleKey: core.MovieKey(1)}); len(byTitle) != 0 {
 		t.Fatalf("title filter %+v", byTitle)
 	}

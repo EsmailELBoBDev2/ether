@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -85,10 +86,18 @@ END
 $$;`)
 }
 
-// studioNamesLike searches the vocabulary using the same lower-casing as
-// exact studio matching. SQLite's trigram LIKE can discard Unicode matches.
-func (c *Catalog) studioNamesLike(like string) (string, []any) {
-	return `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND LOWER(n.studio) LIKE ? ESCAPE '\'`, []any{like}
+// studioNamesLike is the stored studio names whose lower-case form matches
+// the LIKE pattern like (already lower-case and escaped): a trigram lookup
+// on SQLite for a plain ASCII substring of three or more characters, else a
+// scan of the vocabulary. Non-ASCII queries skip trigram (which is case-sensitive
+// on non-ASCII in SQLite) and use a GLOB-guarded unicode_lower() match.
+func (c *Catalog) studioNamesLike(like, value string) (string, []any) {
+	d := store.DialectOf(c.db)
+	exact := `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND ` + store.FoldLikeSQL(d, "n.studio", like)
+	if d == store.SQLite && store.IsASCII(value) && utf8.RuneCountInString(value) >= 3 && !strings.ContainsAny(value, `%_\`) && strings.HasPrefix(like, "%") && strings.HasSuffix(like, "%") {
+		return exact + ` AND n.rowid IN (SELECT rowid FROM catalog_studio_names_fts WHERE studio LIKE ?)`, []any{like, "%" + value + "%"}
+	}
+	return exact, []any{like}
 }
 
 // positiveStudioNames returns the studio-name vocabulary subquery and its
@@ -112,15 +121,15 @@ func (c *Catalog) positiveStudioNames(f core.Filter) (string, []any, bool) {
 	val := strings.ToLower(sf.Value)
 	switch sf.Op {
 	case "==":
-		return `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND LOWER(n.studio)=?`, []any{val}, true
+		return `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND ` + store.FoldEqSQL(store.DialectOf(c.db), "n.studio", val), []any{val}, true
 	case "<=":
-		names, args := c.studioNamesLike(escapeLike(val) + "%")
+		names, args := c.studioNamesLike(escapeLike(val)+"%", val)
 		return names, args, true
 	case ">=":
-		names, args := c.studioNamesLike("%" + escapeLike(val))
+		names, args := c.studioNamesLike("%"+escapeLike(val), val)
 		return names, args, true
 	case "=":
-		names, args := c.studioNamesLike("%" + escapeLike(val) + "%")
+		names, args := c.studioNamesLike("%"+escapeLike(val)+"%", val)
 		return names, args, true
 	}
 	return "", nil, false

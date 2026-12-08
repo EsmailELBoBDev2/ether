@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const catalogFacetCountCap = 25001
@@ -497,8 +498,9 @@ func (c *Catalog) libraryFacetOwnerTags(
 		qArgs = append(qArgs, args...)
 		extra := ""
 		if rawQuery != "" {
-			extra = ` AND LOWER(ot.tag) LIKE ? ESCAPE '\'`
-			qArgs = append(qArgs, "%"+escapeLike(strings.ToLower(rawQuery))+"%")
+			pat := "%" + escapeLike(strings.ToLower(rawQuery)) + "%"
+			extra = ` AND ` + store.FoldLikeSQL(store.DialectOf(c.db), "ot.tag", pat)
+			qArgs = append(qArgs, pat)
 		}
 		orderClause := `cnt DESC, LOWER(ot.tag) ASC, ot.tag ASC`
 		if orderByName {
@@ -622,13 +624,19 @@ func (c *Catalog) libraryFacetKeywords(
 		return nil, false, err
 	}
 	lowerQuery := strings.ToLower(strings.TrimSpace(rawQuery))
+	d := store.DialectOf(c.db)
 	if small {
 		qArgs := make([]any, 0, len(args)+4)
 		qArgs = append(qArgs, args...)
 		extra := ""
 		if lowerQuery != "" {
-			extra = ` AND LOWER(kw.keyword) LIKE ? ESCAPE '\'`
-			qArgs = append(qArgs, "%"+escapeLike(lowerQuery)+"%")
+			pat := "%" + escapeLike(lowerQuery) + "%"
+			extra = ` AND ` + store.FoldLikeSQL(d, "kw.keyword", pat)
+			qArgs = append(qArgs, pat)
+		}
+		kwKey := `LOWER(kw.keyword)`
+		if d != store.Postgres {
+			kwKey = `CASE WHEN kw.keyword GLOB '` + store.SQLiteNonASCIIGlob + `' THEN unicode_lower(kw.keyword) ELSE LOWER(kw.keyword) END`
 		}
 		orderClause := `cnt DESC, kid ASC`
 		if orderByName {
@@ -636,11 +644,11 @@ func (c *Catalog) libraryFacetKeywords(
 		}
 		qArgs = append(qArgs, limit+1, offset)
 		rows, qErr := c.db.QueryContext(ctx,
-			`SELECT LOWER(kw.keyword) AS kid, MIN(kw.keyword) AS kname, COUNT(DISTINCT kw.key) AS cnt
+			`SELECT `+kwKey+` AS kid, MIN(kw.keyword) AS kname, COUNT(DISTINCT kw.key) AS cnt
 			 FROM catalog_titles t
 			 JOIN catalog_keywords kw ON kw.key = t.key
 			 WHERE (`+where+`) AND kw.keyword <> ''`+extra+`
-			 GROUP BY LOWER(kw.keyword)
+			 GROUP BY `+kwKey+`
 			 ORDER BY `+orderClause+`
 			 LIMIT ? OFFSET ?`,
 			qArgs...,
@@ -737,7 +745,7 @@ func (c *Catalog) libraryFacetKeywords(
 		branches := make([]string, 0, len(chunk))
 		qArgs := make([]any, 0, len(chunk)*(len(args)+3))
 		for _, kid := range chunk {
-			branches = append(branches, `SELECT ? AS v, (SELECT COUNT(*) FROM (SELECT 1 FROM catalog_keywords kw JOIN catalog_titles t ON t.key = kw.key WHERE LOWER(kw.keyword) = ? AND (`+where+`) LIMIT ?) s) AS cnt`)
+			branches = append(branches, `SELECT ? AS v, (SELECT COUNT(*) FROM (SELECT 1 FROM catalog_keywords kw JOIN catalog_titles t ON t.key = kw.key WHERE `+store.FoldEqSQL(d, "kw.keyword", kid)+` AND (`+where+`) LIMIT ?) s) AS cnt`)
 			qArgs = append(qArgs, kid, kid)
 			qArgs = append(qArgs, args...)
 			qArgs = append(qArgs, kwCountCap)
@@ -1186,12 +1194,13 @@ func (c *Catalog) appendHydrateExtraNewestBranch(
 
 	case "keyword":
 		kid := strings.ToLower(strings.TrimSpace(b.ID))
+		kwEq := store.FoldEqSQL(store.DialectOf(c.db), "kw.keyword", kid)
 		if broadLibrary && b.ItemCount <= 512 {
-			*branches = append(*branches, `SELECT ? AS b, COALESCE((SELECT t.key FROM catalog_keywords kw JOIN catalog_titles t ON t.key = kw.key WHERE LOWER(kw.keyword) = ? AND (`+where+`) ORDER BY t.released_ts DESC, t.key ASC LIMIT 1), 0) AS k`)
+			*branches = append(*branches, `SELECT ? AS b, COALESCE((SELECT t.key FROM catalog_keywords kw JOIN catalog_titles t ON t.key = kw.key WHERE `+kwEq+` AND (`+where+`) ORDER BY t.released_ts DESC, t.key ASC LIMIT 1), 0) AS k`)
 			*qArgs = append(*qArgs, b.ID, kid)
 			*qArgs = append(*qArgs, whereArgs...)
 		} else {
-			*branches = append(*branches, `SELECT ? AS b, COALESCE((SELECT t.key FROM catalog_titles t WHERE (`+where+`) AND EXISTS (SELECT 1 FROM catalog_keywords kw WHERE kw.key = t.key AND LOWER(kw.keyword) = ?) ORDER BY t.released_ts DESC, t.key ASC LIMIT 1), 0) AS k`)
+			*branches = append(*branches, `SELECT ? AS b, COALESCE((SELECT t.key FROM catalog_titles t WHERE (`+where+`) AND EXISTS (SELECT 1 FROM catalog_keywords kw WHERE kw.key = t.key AND `+kwEq+`) ORDER BY t.released_ts DESC, t.key ASC LIMIT 1), 0) AS k`)
 			*qArgs = append(*qArgs, b.ID)
 			*qArgs = append(*qArgs, whereArgs...)
 			*qArgs = append(*qArgs, kid)

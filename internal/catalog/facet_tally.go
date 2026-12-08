@@ -166,6 +166,7 @@ func (c *Catalog) facetFromTallyMatching(ctx context.Context, f core.Filter, fac
 			if err != nil {
 				return nil, false, err
 			}
+			extra = extra.ForDialect(store.DialectOf(c.db))
 			keySQL, keyArgs, ok := extra.SQLHiddenKeys(f.Type)
 			if !ok {
 				return nil, false, nil
@@ -219,26 +220,28 @@ func (c *Catalog) facetFromTallyMatching(ctx context.Context, f core.Filter, fac
 	if facet == "firstCharacter" && store.DialectOf(c.db) == store.Postgres {
 		order = `ORDER BY value COLLATE "C" ASC`
 	}
+	cte := ""
+	tallyMatch, titleMatch := "", ""
+	if valuesSQL != "" {
+		cte = "WITH matched(v) AS (" + valuesSQL + ") "
+		tallyMatch = " AND " + tf.value + " IN (SELECT v FROM matched)"
+		titleMatch = " AND " + tf.titleValue + " IN (SELECT v FROM matched)"
+	}
 	extraArm := ""
 	if extraKeySQL != "" {
 		extraArm = `
- UNION ALL SELECT ` + tf.titleValue + `, -1 FROM catalog_titles t ` + tf.join + ` WHERE t.key IN (` + extraKeySQL + `) AND (` + where + `) AND (` + extraHiddenSQL + `)`
+ UNION ALL SELECT ` + tf.titleValue + `, -1 FROM catalog_titles t ` + tf.join + ` WHERE t.key IN (` + extraKeySQL + `) AND (` + where + `) AND (` + extraHiddenSQL + `)` + titleMatch
 	}
-	q := `SELECT value, CAST(SUM(n) AS BIGINT) FROM (
- SELECT ` + tf.value + ` AS value, n FROM ` + tf.table + ` WHERE ` + dims + `
- UNION ALL SELECT ` + tf.value + `, d FROM ` + tf.table + `_delta WHERE ` + dims + `
- UNION ALL SELECT ` + tf.titleValue + `, (CASE WHEN ` + where + ` THEN 1 ELSE 0 END) - (CASE WHEN ` + member + ` THEN 1 ELSE 0 END) FROM catalog_titles t ` + tf.join + ` WHERE t.key IN (` + unsettled + `)` + extraArm + `
-) s`
-	valueFilter := ""
-	if valuesSQL != "" {
-		valueFilter = " WHERE value IN (" + valuesSQL + ")"
-	}
-	q += valueFilter + ` GROUP BY value HAVING SUM(n)>0 ` + order
-	all := append(append(append(append(append([]any{}, dimArgs...), dimArgs...), args...), memberArgs...), unsettledArgs...)
+	q := cte + `SELECT value, CAST(SUM(n) AS BIGINT) FROM (
+ SELECT ` + tf.value + ` AS value, n FROM ` + tf.table + ` WHERE ` + dims + tallyMatch + `
+ UNION ALL SELECT ` + tf.value + `, d FROM ` + tf.table + `_delta WHERE ` + dims + tallyMatch + `
+ UNION ALL SELECT ` + tf.titleValue + `, (CASE WHEN ` + where + ` THEN 1 ELSE 0 END) - (CASE WHEN ` + member + ` THEN 1 ELSE 0 END) FROM catalog_titles t ` + tf.join + ` WHERE t.key IN (` + unsettled + `)` + titleMatch + extraArm + `
+) s GROUP BY value HAVING SUM(n)>0 ` + order
+	all := append([]any{}, valuesArgs...)
+	all = append(append(append(append(append(all, dimArgs...), dimArgs...), args...), memberArgs...), unsettledArgs...)
 	if extraKeySQL != "" {
 		all = append(append(append(all, extraKeyArgs...), args...), extraHiddenArgs...)
 	}
-	all = append(all, valuesArgs...)
 	rows, err := c.db.QueryContext(ctx, q, all...)
 	if err != nil {
 		return nil, false, err

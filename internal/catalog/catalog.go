@@ -392,11 +392,12 @@ type Catalog struct {
 	rankReady atomic.Bool
 	// titleIndexesSwapped is set once popularity left the title indexes
 	// (titleidx.go).
-	titleIndexesSwapped atomic.Bool
-	onStatusChange      func(progressOnly bool)
-	onSyncEvent         func(SyncEvent)
-	onTitlesAdded       func([]core.Title)
-	onMetadataError     func(MetadataErrorEvent)
+	titleIndexesSwapped     atomic.Bool
+	unicodeFoldIndexesReady atomic.Bool
+	onStatusChange          func(progressOnly bool)
+	onSyncEvent             func(SyncEvent)
+	onTitlesAdded           func([]core.Title)
+	onMetadataError         func(MetadataErrorEvent)
 }
 
 // SyncEvent describes a catalogue sync lifecycle transition.

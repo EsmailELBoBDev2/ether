@@ -16,7 +16,7 @@ type collectionCardHubSource interface {
 }
 
 func (s *Server) renderCollectionCardHub(ctx context.Context, pr *Request, hub frontend.Hub) model.Hub {
-	out := model.Hub{Title: hub.Title, Type: "collection", HubIdentifier: hub.ID, Style: "shelf", Promoted: model.Ptr(true)}
+	out := model.Hub{Title: hub.Title, Type: "collection", HubIdentifier: hub.ID, Context: "hub." + hub.ID, Style: "shelf", Promoted: model.Ptr(true)}
 	vis := s.visibilityCtx(ctx)
 	for _, collection := range hub.Collections {
 		if vis.CollectionAllowed(pr.User, &collection) {

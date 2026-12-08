@@ -62,7 +62,7 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 	if err := engine.Rebuild(ctx, &friendUser); err != nil {
 		t.Fatal(err)
 	}
-	readWith := func(path string, client ...string) []string {
+	readHubs := func(path string, client ...string) []model.Hub {
 		t.Helper()
 		headers := []string{"Accept", "application/json", "X-Plex-Token", friendToken}
 		if len(client) == 0 {
@@ -73,8 +73,12 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); rec.Code != 200 || err != nil {
 			t.Fatalf("%s: status %d, decode %v: %s", path, rec.Code, err, rec.Body.String())
 		}
+		return body.MediaContainer.Hub
+	}
+	readWith := func(path string, client ...string) []string {
+		t.Helper()
 		var titles []string
-		for _, h := range body.MediaContainer.Hub {
+		for _, h := range readHubs(path, client...) {
 			titles = append(titles, h.Title)
 		}
 		return titles
@@ -86,7 +90,7 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 			t.Errorf("%s: rows %q, want %q", path, got, want)
 		}
 	}
-	home := "/hubs/promoted?contentDirectoryID=1,2&pinnedContentDirectoryID=1,2&includeMeta=1&count=12"
+	home := "/hubs/promoted?contentDirectoryID=1,2&pinnedContentDirectoryID=1,2&includeMeta=1&excludeFields=summary&count=12&includeExternalMetadata=1&includeRecentChannels=1"
 	before := read(home)
 	row := func(source, name string, position int, lib core.LibraryID) core.Row {
 		r := core.Row{Source: core.RowSource{Kind: source}, Name: name, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: position}}
@@ -101,7 +105,9 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 	movies := row(personalize.KindTrending, "Trending Today", 2, 1)
 	// This fixture has one playable movie for both resume and trending.
 	movies.Look.KeepWhole = true
+	movies.Look.Style = core.RowStyleHero
 	shows := row(personalize.KindTrending, "Trending Shows Today (English)", 3, 2)
+	shows.Look.Card = "landscape"
 	page, err := engine.SavePage(ctx, core.RowPage{Key: core.PageHome,
 		Rows: []core.Row{row(personalize.KindContinue, "", 1, 0), movies, shows}})
 	if err != nil {
@@ -133,10 +139,13 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 	}{
 		{"Plex Web", []string{"X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome"}},
 		{"desktop", []string{"X-Plex-Product", "Plex Desktop", "X-Plex-Platform", "Windows"}},
+		{"Windows", []string{"X-Plex-Product", "Plex for Windows", "X-Plex-Platform", "Windows"}},
+		{"Mac", []string{"X-Plex-Product", "Plex for Mac", "X-Plex-Platform", "macOS"}},
 		{"iOS", []string{"X-Plex-Product", "Plex for iOS", "X-Plex-Platform", "iOS", "X-Plex-Device", "iPhone"}},
 		{"Apple TV", []string{"X-Plex-Product", "Plex for Apple TV", "X-Plex-Platform", "tvOS"}},
-		{"Android", []string{"X-Plex-Product", "Plex for Android", "X-Plex-Platform", "Android"}},
+		{"Android", []string{"X-Plex-Product", "Plex for Android (Mobile)", "X-Plex-Platform", "Android"}},
 		{"Android TV", []string{"X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android", "X-Plex-Device", "SHIELD Android TV"}},
+		{"Google TV", []string{"X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android", "X-Plex-Device", "Google TV"}},
 		{"Roku", []string{"X-Plex-Product", "Plex for Roku", "X-Plex-Platform", "Roku"}},
 		{"Samsung", []string{"X-Plex-Product", "Plex for Samsung", "X-Plex-Platform", "Tizen"}},
 		{"LG", []string{"X-Plex-Product", "Plex for LG", "X-Plex-Platform", "webOS"}},
@@ -144,7 +153,48 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 	} {
 		t.Run(client.name, func(t *testing.T) {
 			if got := readWith(home, client.headers...); !slices.Equal(got, want) {
-				t.Errorf("rows %q, want console preview order %q", got, want)
+				t.Fatalf("rows %q, want console preview order %q", got, want)
+			}
+			checkStyles := func(hubs []model.Hub) {
+				t.Helper()
+				hero, wide := hubs[0], hubs[1]
+				if hero.Style != "hero" || len(hero.Metadata) == 0 || hero.Metadata[0].Art == "" || hero.Metadata[0].Thumb == "" {
+					t.Errorf("hero row lost its style or artwork: %+v", hero)
+				}
+				if wide.Style != "shelf" || len(wide.Metadata) == 0 || wide.Metadata[0].Art == "" ||
+					wide.Metadata[0].Thumb != wide.Metadata[0].Art || imageURL(wide.Metadata[0], "coverArt") == "" {
+					t.Errorf("landscape row lost its style or artwork: %+v", wide)
+				}
+				hasCoverArtHint := wide.Meta != nil && slices.ContainsFunc(wide.Meta.DisplayImage, func(img model.DisplayImage) bool {
+					return img.Type == "show" && img.ImageType == "coverArt"
+				})
+				switch client.name {
+				case "Plex Web", "desktop", "Windows", "Mac":
+					if hasCoverArtHint {
+						t.Errorf("HTML client received a coverArt hint it cannot render")
+					}
+				case "iOS", "Apple TV", "Android", "Android TV", "Google TV", "Roku":
+					if !hasCoverArtHint {
+						t.Errorf("native client did not receive the landscape display hint")
+					}
+				}
+			}
+			checkStyles(readHubs(home, client.headers...)[1:])
+
+			switch client.name {
+			case "iOS", "Apple TV", "Android TV", "Google TV":
+				// The TV clients request one directory at a time. Reverse the
+				// pins to prove the chosen source does not dictate row order.
+				const opts = "&pinnedContentDirectoryID=2,1&includeMeta=1&excludeFields=summary&count=12&includeExternalMetadata=1&includeRecentChannels=1&excludeContinueWatching=1"
+				first := "/hubs/promoted?contentDirectoryID=2" + opts
+				second := "/hubs/promoted?contentDirectoryID=1" + opts
+				if got := readWith(first, client.headers...); !slices.Equal(got, want[1:]) {
+					t.Fatalf("pinned Home rows %q, want %q", got, want[1:])
+				}
+				if got := readWith(second, client.headers...); len(got) != 0 {
+					t.Fatalf("secondary pinned directory repeated rows: %q", got)
+				}
+				checkStyles(readHubs(first, client.headers...))
 			}
 		})
 	}

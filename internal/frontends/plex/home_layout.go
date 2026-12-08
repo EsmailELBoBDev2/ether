@@ -246,7 +246,12 @@ func presentHub(h model.Hub, row frontend.NeutralHomeRow) model.Hub {
 	h.RankedTop10 = p.Numbered
 	h.Library = int64(p.Library)
 	h.Layout = p.Layout
-	if h.Type == "collection" && (p.Card == "landscape" || p.Layout == frontend.RowStyleWide) {
+	// An inherited landscape card can also appear on a native hero row.
+	// Keep the hero when the owner hasn't picked a different row layout.
+	if p.Card == "landscape" && (h.Layout == frontend.RowStyleStandard || h.Layout == "" && h.Style != "hero") {
+		h.Layout = frontend.RowStyleWide
+	}
+	if h.Type == "collection" && h.Layout == frontend.RowStyleWide {
 		h.Directory = slices.Clone(h.Directory)
 		for n := range h.Directory {
 			if h.Directory[n].Art != "" {
@@ -306,7 +311,9 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 		if h.Layout == frontend.RowStyleHero {
 			if painted, ok := paintHeroItems(h); ok {
 				h = painted
-			} else {
+			} else if len(h.Directory) == 0 || slices.ContainsFunc(h.Directory, func(card model.Directory) bool {
+				return card.Art == "" || card.Thumb == ""
+			}) {
 				h.Style = "shelf"
 			}
 		}
@@ -443,7 +450,7 @@ func heroReadyHomeHubs(rows []model.Hub) []model.Hub {
 	out := make([]model.Hub, 0, len(rows))
 	lead := true
 	for _, h := range rows {
-		if h.Type == "collection" && len(h.Directory) > 0 {
+		if h.Type == "collection" && len(h.Directory) > 0 && h.Layout != frontend.RowStyleHero {
 			h.Style = "shelf"
 		} else if h.Layout != "" {
 			lead = false
@@ -474,12 +481,10 @@ func landscapeMetadata(items []model.Metadata, wide bool) {
 		}
 		if art != "" {
 			m.Thumb = art
-			m.Image = append([]model.Image(nil), m.Image...)
-			for n := range m.Image {
-				if m.Image[n].Type == "coverPoster" {
-					m.Image[n].URL = art
-				}
+			if wide {
+				m.Art = art
 			}
+			m.Image = setCardImage(m.Image, model.Image{Type: "coverPoster", URL: art, Alt: m.Title})
 		}
 		if wide && imageURL(*m, "coverArt") == "" {
 			if url := firstImageURL(art, m.Thumb, imageURL(*m, "coverPoster")); url != "" {

@@ -608,10 +608,20 @@ func inLibraryBlock(mh model.Hub, sec Section) bool {
 	return true
 }
 
-// buildScopedHomeHubs projects Home rows into Plex's pinned directories. A
-// saved Home page places those projections together before a single-directory
-// request selects its own slice. Plex Web also uses the unpinned single-library
-// form of /hubs/promoted for the library's Recommended tab.
+// pinnedHomeClient reports the Plex clients that fetch the pinned Home
+// directories one at a time. Other clients may use a single-directory
+// promoted request to display that library's own rows.
+func pinnedHomeClient(pr *Request) bool {
+	switch strings.ToLower(pr.Product) {
+	case "plex for apple tv", "plex for android (tv)", "plex for ios":
+		return true
+	}
+	return false
+}
+
+// buildScopedHomeHubs projects Home rows into Plex's pinned directories.
+// Plex Web also uses the unpinned single-library form of /hubs/promoted
+// for the library's Recommended tab.
 func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
@@ -630,7 +640,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	if shelves && pinned == "" {
 		pinned = s.defaultPinnedDirectories(pr.User)
 	}
-	pinnedIDs, _ := parseContentDirectories(pinned)
+	pinnedIDs, pinnedPlaylists := parseContentDirectories(pinned)
 	explicitPinnedSecs := s.allowedContentSections(pr.User, pinnedIDs)
 	var selected map[string]bool
 	if ids := q["identifier"]; len(ids) > 0 {
@@ -658,13 +668,30 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 
 	composed := s.designerPageActive()
+	// A client that appends each pinned directory's response cannot display
+	// interleaved rows from separate blocks. Give the first visible library
+	// the complete Home and leave the other pinned Home responses empty.
+	// The pin list still controls which libraries and playlists can appear.
+	directoryIsPinned := wantPlaylists && pinnedPlaylists ||
+		len(allowedSecs) == 1 && slices.Contains(pinnedIDs, allowedSecs[0].ID)
+	combinedPinnedHome := composed && promotedOnly && perDirectory && !shelves &&
+		pinnedHomeClient(pr) && directoryIsPinned && len(explicitPinnedSecs) > 0 &&
+		(len(explicitPinnedSecs) > 1 || pinnedPlaylists)
+	if combinedPinnedHome {
+		if len(allowedSecs) == 0 || allowedSecs[0].ID != explicitPinnedSecs[0].ID {
+			mc := hubContainer()
+			pageScopedHubs(pr, mc)
+			return homeBuild{mc: mc}
+		}
+		allowedSecs, wantPlaylists = explicitPinnedSecs, pinnedPlaylists
+	}
 	suggestionSlots := s.pageUsesSuggestionSlots(ctx, pr, "home")
 	candidateCount := count
 	if suggestionSlots {
 		candidateCount = max(count, frontend.MaxPageRows)
 	}
 	var onlySection int
-	if composed && perDirectory && len(allowedSecs) == 1 && !wantPlaylists {
+	if composed && perDirectory && !combinedPinnedHome && len(allowedSecs) == 1 && !wantPlaylists {
 		onlySection = allowedSecs[0].ID
 		for _, sec := range explicitPinnedSecs {
 			if sec.ID == onlySection {

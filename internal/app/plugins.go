@@ -70,11 +70,11 @@ type pluginRuntime struct {
 }
 
 func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRuntime, error) {
-	publish, err := screens.NewPublishStore(ctx, a.db)
+	publishStore, err := screens.NewPublishStore(ctx, a.db)
 	if err != nil {
 		return nil, fmt.Errorf("load plugin screen settings: %w", err)
 	}
-	a.screenPublish = publish
+	a.screenPublish = publishStore
 	var busyMu sync.Mutex
 	var busyAt time.Time
 	var busyValue bool

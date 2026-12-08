@@ -32,10 +32,11 @@ type LazyGrants interface {
 }
 
 type lazySession struct {
-	id        string
-	expires   int64
-	viewer    int64
-	idleSince time.Time // Raw reads keep a short warm session after their last range.
+	id         string
+	expires    int64
+	viewer     int64
+	idleSince  time.Time // Raw reads keep a short warm session after their last range.
+	redirected bool      // Direct-URL redirect hands bytes off to the source; do not reap after 10s.
 }
 
 type lazyStreams struct {
@@ -1118,7 +1119,7 @@ func (b *Broker) registerLazyTransfer(binding, id string, cancel context.CancelF
 		delete(b.lazyTransfers[id], key)
 		if len(b.lazyTransfers[id]) == 0 {
 			delete(b.lazyTransfers, id)
-			if entry, ok := b.lazySessions[binding]; idleTracked && ok && entry.id == id {
+			if entry, ok := b.lazySessions[binding]; idleTracked && ok && entry.id == id && !entry.redirected {
 				entry.idleSince = b.deps.Now()
 				b.lazySessions[binding] = entry
 			}

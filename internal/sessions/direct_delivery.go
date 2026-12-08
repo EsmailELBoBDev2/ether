@@ -137,6 +137,7 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 			}
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Referrer-Policy", "no-referrer")
+			b.markLazyRedirected(s.public.ID)
 			w.Header().Set("Location", prefix+hopToken+"/file")
 			w.WriteHeader(http.StatusTemporaryRedirect)
 			return true
@@ -152,6 +153,7 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 	if !ok {
 		return false
 	}
+	b.markLazyRedirected(s.public.ID)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, r, link.URL, http.StatusTemporaryRedirect)
@@ -241,4 +243,44 @@ func requestCarriesGrant(r *http.Request, s *brokerSession) bool {
 		return true
 	}
 	return strings.Contains(decoded, s.grant)
+}
+
+func (b *Broker) markLazyRedirected(sessionID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var updated bool
+	for binding, entry := range b.lazySessions {
+		if entry.id != sessionID {
+			continue
+		}
+		if !entry.redirected || !entry.idleSince.IsZero() {
+			entry.redirected = true
+			entry.idleSince = time.Time{}
+			b.lazySessions[binding] = entry
+			updated = true
+		}
+	}
+	if updated {
+		b.startPlanSweeperLocked()
+	}
+}
+
+func (b *Broker) clearLazyRedirected(sessionID string, idleTracked bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var startSweeper bool
+	for binding, entry := range b.lazySessions {
+		if entry.id != sessionID || !entry.redirected {
+			continue
+		}
+		entry.redirected = false
+		if idleTracked && len(b.lazyTransfers[sessionID]) == 0 {
+			entry.idleSince = b.deliveryNow()
+			startSweeper = true
+		}
+		b.lazySessions[binding] = entry
+	}
+	if startSweeper {
+		b.startPlanSweeperLocked()
+	}
 }

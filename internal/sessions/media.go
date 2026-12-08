@@ -1187,6 +1187,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 			r = r.WithContext(core.WithOriginalRange(ctx, request))
 		}
 		b.deps.Playback.ServeRange(w, r, s.playID)
+		b.clearLazyRedirected(s.public.ID, s.public.Protocol == "webdav" || s.public.StaticRead)
 		return
 	}
 	if b.deps.Transcoder == nil {

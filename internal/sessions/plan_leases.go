@@ -149,7 +149,7 @@ func (b *Broker) runPlanSweeper(stop chan struct{}, done chan struct{}, interval
 			idle := len(b.plans) == 0 && b.pendingPlans == 0
 			if idle && !b.closed {
 				for _, entry := range b.lazySessions {
-					if !entry.idleSince.IsZero() {
+					if !entry.idleSince.IsZero() || entry.redirected {
 						idle = false
 						break
 					}

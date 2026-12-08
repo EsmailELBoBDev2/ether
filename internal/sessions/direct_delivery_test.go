@@ -9,9 +9,17 @@ import (
 	"testing"
 	"time"
 
+	"sync/atomic"
+
+	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontends/mediabrowser"
+	"github.com/braedonsaunders/ether/internal/identity"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestRequestQueryCredential(t *testing.T) {
@@ -324,5 +332,163 @@ func TestMediaBrowserOriginalAliasUsesCredentialFreeHop(t *testing.T) {
 				t.Fatalf("status=%d destination=%q range=%q", out.Code, out.Header().Get("Location"), pb.lastRange)
 			}
 		})
+	}
+}
+
+func TestStaticReadRedirectSurvivesRangeIdleTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	db := store.OpenTest(t)
+	users, err := auth.New(ctx, db, auth.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := identity.NewLocal(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewerID, err := local.CreateViewer(ctx, "static-redirect-viewer", "password-1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := users.RefreshViewers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	active := users.ActiveUser
+	grants, err := identity.NewGrants(db, users, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := grants.Issue(ctx, viewerID, nil, "jellyfin", core.Device{ID: "infuse-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := NewEventBus(nil, active)
+	defer events.Close()
+	pb := &redirectProbePlayback{
+		fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4},
+		link:         core.DirectSourceLink{URL: "https://cdn.example/movie.mkv", Edge: "cdn.example"},
+		allow:        true,
+	}
+	lookup := func(_ context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
+		return &core.Title{Key: key, Type: core.TypeMovie}, nil
+	}
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	now := func() time.Time { return time.Unix(0, clock.Load()) }
+	b, err := NewBroker(BrokerDeps{
+		SurfacePolicy: testSessionPolicy,
+		Events:        events,
+		Playback:      pb,
+		Transcoder:    fakeBrokerTranscoder{},
+		Progress:      &fakeProgress{},
+		ActiveViewer:  active,
+		CanPlay:       func(*core.Viewer, bool, time.Time) bool { return true },
+		BitrateLimit:  func(*core.Viewer) int { return 0 },
+		OnTimeline:    func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+		Lookup:        lookup,
+		MediaLookup:   lookup,
+		Now:           now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close(context.Background())
+	lazy, err := NewLazyStreams(db, b, "jellyfin", grants, time.Hour, func(*http.Request) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	surface := mediabrowser.Jellyfin{MachineID: "test"}
+	inst, err := surface.Mount(ctx, frontend.Host{
+		Identity: frontendtest.Identity{ResolveFunc: func(ctx context.Context, tok string) (*core.Viewer, error) {
+			return grants.Resolve(ctx, "jellyfin", tok)
+		}},
+		Sessions:     BindSurface(b, "jellyfin"),
+		LazyStreams:  lazy,
+		Capabilities: frontendtest.Capabilities{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close(ctx)
+
+	sessionCount := func() int {
+		viewer, err := active(ctx, viewerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := b.Sessions(ctx, frontend.SessionAccess{Viewer: viewer, Device: core.Device{ID: "infuse-1"}, Protocol: "jellyfin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+
+	// Step 1: Hop 1 on /Videos/{id}/stream?Static=true&api_key=...
+	streamURL := "/Videos/" + ids.RatingKeyGUID(1) + "/stream?Static=true&DeviceId=infuse-1&api_key=" + token
+	req1 := httptest.NewRequest(http.MethodGet, streamURL, nil).WithContext(ctx)
+	req1.Header.Set("Range", "bytes=0-1023")
+	rec1 := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("hop 1 status = %d, want 307 (body %q)", rec1.Code, rec1.Body.String())
+	}
+	base, _ := url.Parse("https://ether.example" + streamURL)
+	hop2URL, err := base.Parse(rec1.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("parse hop 1 Location: %v", err)
+	}
+
+	// Step 2: Hop 2 redirects to CDN.
+	req2 := httptest.NewRequest(http.MethodGet, hop2URL.Path, nil).WithContext(ctx)
+	req2.Header.Set("Range", "bytes=0-1023")
+	rec2 := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusTemporaryRedirect || rec2.Header().Get("Location") != pb.link.URL {
+		t.Fatalf("hop 2 status=%d location=%q, want 307 %q", rec2.Code, rec2.Header().Get("Location"), pb.link.URL)
+	}
+
+	// Step 3: Advancing past rangeIdleTimeout must NOT reap the redirected session.
+	clock.Add(int64(rangeIdleTimeout + time.Minute))
+	b.expireRangeSessions()
+	if got := sessionCount(); got != 1 {
+		t.Fatalf("redirected StaticRead session count after idle timeout = %d, want 1", got)
+	}
+
+	// Step 4: Once playback expires the abandoned session, expireRangeSessions cleans up.
+	pb.fakePlayback.mu.Lock()
+	clear(pb.fakePlayback.sessions)
+	pb.fakePlayback.mu.Unlock()
+	b.expireRangeSessions()
+	if got := sessionCount(); got != 0 {
+		t.Fatalf("abandoned redirected session count after playback expiry = %d, want 0", got)
+	}
+
+	// Step 5: Falling back to relay on Hop 2 re-enables 10s rangeIdleTimeout.
+	streamURL2 := "/Videos/" + ids.RatingKeyGUID(2) + "/stream?Static=true&DeviceId=infuse-1&api_key=" + token
+	req3 := httptest.NewRequest(http.MethodGet, streamURL2, nil).WithContext(ctx)
+	req3.Header.Set("Range", "bytes=0-1023")
+	rec3 := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("second hop 1 status = %d, want 307", rec3.Code)
+	}
+	base2, _ := url.Parse("https://ether.example" + streamURL2)
+	hop2URL2, err := base2.Parse(rec3.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("parse second hop 1 Location: %v", err)
+	}
+	pb.allow = false
+	req4 := httptest.NewRequest(http.MethodGet, hop2URL2.Path, nil).WithContext(ctx)
+	req4.Header.Set("Range", "bytes=0-1023")
+	rec4 := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusOK || rec4.Body.String() != "relayed-bytes" {
+		t.Fatalf("hop 2 fallback status=%d body=%q, want 200 relayed-bytes", rec4.Code, rec4.Body.String())
+	}
+	clock.Add(int64(rangeIdleTimeout))
+	b.expireRangeSessions()
+	if got := sessionCount(); got != 0 {
+		t.Fatalf("relayed fallback StaticRead session count after rangeIdleTimeout = %d, want 0", got)
 	}
 }

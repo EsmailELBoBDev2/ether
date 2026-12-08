@@ -31,8 +31,10 @@ func (s *Service) availabilityStatus(ctx context.Context, uid int64) (availabili
 	}
 	j.Enabled = cfg.Enabled && s.o.Resolver != nil
 	// The UI needs the persisted schedule even when ResumeSchedule is false.
-	var ms int64
-	_ = s.db.QueryRowContext(ctx, `SELECT CAST(v AS INTEGER) FROM watchlist_meta WHERE k='last_pass'`).Scan(&ms)
+	ms, err := s.lastPassMillis(ctx)
+	if err != nil {
+		return j, err
+	}
 	j.NextCheck = time.UnixMilli(ms).Add(s.o.SyncInterval)
 	if j.NextCheck.Before(s.o.Now()) {
 		j.NextCheck = s.o.Now()

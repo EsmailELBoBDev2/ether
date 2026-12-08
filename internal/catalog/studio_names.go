@@ -3,7 +3,6 @@ package catalog
 import (
 	"context"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -44,8 +43,8 @@ func (c *Catalog) studioFilterTitles(ctx context.Context, f core.Filter) int64 {
 // sort order until it had a page of matches, and its total read them all.
 //
 // catalog_studio_names is the studio vocabulary: one row per stored studio
-// name and how many titles carry it, kept by triggers on catalog_studios
-// (on SQLite with a trigram index, as titles have). A filter first finds the
+// name and how many titles carry it, kept by triggers on catalog_studios.
+// A filter first finds the
 // matching names in the vocabulary, then the titles from catalog_studios'
 // own (studio, key) index, so it reads the matches, not the library.
 func init() {
@@ -86,16 +85,10 @@ END
 $$;`)
 }
 
-// studioNamesLike is the stored studio names whose lower-case form matches
-// the LIKE pattern like (already lower-case and escaped): a trigram lookup
-// on SQLite for a plain substring of three or more characters, else a scan
-// of the vocabulary. The recheck keeps LOWER's ASCII-only folding exact.
-func (c *Catalog) studioNamesLike(like, value string) (string, []any) {
-	exact := `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND LOWER(n.studio) LIKE ? ESCAPE '\'`
-	if store.DialectOf(c.db) == store.SQLite && utf8.RuneCountInString(value) >= 3 && !strings.ContainsAny(value, `%_\`) && strings.HasPrefix(like, "%") && strings.HasSuffix(like, "%") {
-		return exact + ` AND n.rowid IN (SELECT rowid FROM catalog_studio_names_fts WHERE studio LIKE ?)`, []any{like, "%" + value + "%"}
-	}
-	return exact, []any{like}
+// studioNamesLike searches the vocabulary using the same lower-casing as
+// exact studio matching. SQLite's trigram LIKE can discard Unicode matches.
+func (c *Catalog) studioNamesLike(like string) (string, []any) {
+	return `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND LOWER(n.studio) LIKE ? ESCAPE '\'`, []any{like}
 }
 
 // positiveStudioNames returns the studio-name vocabulary subquery and its
@@ -121,13 +114,13 @@ func (c *Catalog) positiveStudioNames(f core.Filter) (string, []any, bool) {
 	case "==":
 		return `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND LOWER(n.studio)=?`, []any{val}, true
 	case "<=":
-		names, args := c.studioNamesLike(escapeLike(val)+"%", val)
+		names, args := c.studioNamesLike(escapeLike(val) + "%")
 		return names, args, true
 	case ">=":
-		names, args := c.studioNamesLike("%"+escapeLike(val), val)
+		names, args := c.studioNamesLike("%" + escapeLike(val))
 		return names, args, true
 	case "=":
-		names, args := c.studioNamesLike("%"+escapeLike(val)+"%", val)
+		names, args := c.studioNamesLike("%" + escapeLike(val) + "%")
 		return names, args, true
 	}
 	return "", nil, false

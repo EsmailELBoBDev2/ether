@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -441,5 +442,30 @@ func TestPluginContentRatingRuleUsesPersistedLevel(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIntegerRuleBoundsAgreeWithSQL(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx := t.Context()
+	title := &core.Title{Type: core.TypeMovie, Year: 2020, Runtime: 5430 * time.Second, VoteCount: 10}
+	for _, rule := range []core.CollectionRule{
+		textRule("year", "gte", `2020.5`),
+		textRule("year", "is", `2020.5`),
+		textRule("year", "lte", `2020.5`),
+		textRule("runtime", "gte", `90.51`),
+		textRule("runtime", "is", `90.5`),
+		textRule("runtime", "between", `[90.51,120]`),
+		textRule("votes", "gte", `10.5`),
+	} {
+		f := mustCompile(t, movieRule("all", rule))
+		predicate, args := f.SQLHidden()
+		var got bool
+		err := db.QueryRowContext(ctx, `SELECT (`+predicate+`) FROM
+			(SELECT 'movie' AS type, CAST(2020 AS BIGINT) AS year,
+			 CAST(5430 AS BIGINT) AS runtime_sec, CAST(10 AS BIGINT) AS vote_count) t`, args...).Scan(&got)
+		if err != nil || got != f.Hidden(title) {
+			t.Errorf("%s %s %s: SQL hidden=%v, Go hidden=%v, err=%v", rule.Field, rule.Op, rule.Value, got, f.Hidden(title), err)
+		}
 	}
 }

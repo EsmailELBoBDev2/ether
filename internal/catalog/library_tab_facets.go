@@ -109,20 +109,21 @@ func (c *Catalog) libraryFacetCollectionsFromTally(
 	where string,
 	args []any,
 ) ([]core.CatalogFacetCollection, bool, bool, error) {
-	if storageFacet == "studio" && rawQuery != "" {
-		// Let studioNamesLike drive a narrow vocabulary query rather than reading studioAll.
-		return nil, false, false, nil
-	}
+	var namesSQL string
+	var namesArgs []any
 	tallyName := storageFacet
 	switch storageFacet {
 	case "country":
 		tallyName = "countryAll"
 	case "studio":
-		if orderByName || offset+limit > 200 {
+		if rawQuery != "" {
+			namesSQL, namesArgs = c.studioNamesLike("%" + escapeLike(strings.ToLower(rawQuery)) + "%")
+			foldedQuery = "" // matched against the studio vocabulary in SQL
+		} else if orderByName || offset+limit > 200 {
 			tallyName = "studioAll"
 		}
 	}
-	vals, ok, err := c.facetFromTally(ctx, f, tallyName, where, args)
+	vals, ok, err := c.facetFromTallyMatching(ctx, f, tallyName, where, args, namesSQL, namesArgs)
 	if err != nil || !ok {
 		return nil, false, false, err
 	}
@@ -212,7 +213,7 @@ func (c *Catalog) libraryFacetCollectionsSQL(
 
 	case "studio":
 		if rawQuery != "" {
-			namesSQL, nameArgs := c.studioNamesLike(likeArg, lowerQuery)
+			namesSQL, nameArgs := c.studioNamesLike(likeArg)
 			qArgs = append(qArgs, nameArgs...)
 			qArgs = append(qArgs, args...)
 			orderClause := `cnt DESC, LOWER(st.studio) ASC, st.studio ASC`

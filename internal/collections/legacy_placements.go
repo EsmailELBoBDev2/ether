@@ -41,10 +41,19 @@ type legacyTargets struct {
 	} `json:"schedule"`
 }
 
-// TakeLegacyPlacements reads every collection's old targets, rewrites the
-// stored spec without them (browseInApps = the old Collections tab switch)
-// and returns them. It is idempotent: a spec already rewritten has none.
-func (s *Service) TakeLegacyPlacements(ctx context.Context) ([]LegacyPlacement, error) {
+// LegacyPlacements reads old targets without changing the collection specs.
+func (s *Service) LegacyPlacements(ctx context.Context) ([]LegacyPlacement, error) {
+	return s.legacyPlacements(ctx, false)
+}
+
+// ClearLegacyPlacements removes targets after the pages have been saved.
+// Each update converts the old Collections tab switch to browseInApps.
+func (s *Service) ClearLegacyPlacements(ctx context.Context) error {
+	_, err := s.legacyPlacements(ctx, true)
+	return err
+}
+
+func (s *Service) legacyPlacements(ctx context.Context, clear bool) ([]LegacyPlacement, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, slug, spec_json FROM collections_specs`)
 	if err != nil {
 		return nil, err
@@ -79,6 +88,19 @@ func (s *Service) TakeLegacyPlacements(ctx context.Context) ([]LegacyPlacement, 
 		}
 		var t legacyTargets
 		_ = json.Unmarshal(rawTargets, &t)
+		if clear {
+			delete(doc, "targets")
+			b, _ := json.Marshal(t.CollectionsTab)
+			doc["browseInApps"] = b
+			js, err := json.Marshal(doc)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := s.db.ExecContext(ctx, `UPDATE collections_specs SET `+specDocumentColumns+` WHERE id=?`, append(specDocumentArgs(string(js)), st.id)...); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		var mediaType string
 		_ = json.Unmarshal(doc["mediaType"], &mediaType)
 		pid := st.slug
@@ -113,18 +135,11 @@ func (s *Service) TakeLegacyPlacements(ctx context.Context) ([]LegacyPlacement, 
 			}
 		}
 		out = append(out, p)
-		delete(doc, "targets")
-		b, _ := json.Marshal(t.CollectionsTab)
-		doc["browseInApps"] = b
-		js, err := json.Marshal(doc)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE collections_specs SET `+specDocumentColumns+` WHERE id=?`, append(specDocumentArgs(string(js)), st.id)...); err != nil {
-			return nil, err
-		}
+
 	}
-	s.forgetRowMemo(ctx)
+	if clear {
+		s.forgetRowMemo(ctx)
+	}
 	return out, nil
 }
 

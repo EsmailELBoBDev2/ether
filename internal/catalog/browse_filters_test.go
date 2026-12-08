@@ -282,3 +282,30 @@ func TestBrowseFilterNegationAndOperators(t *testing.T) {
 		}
 	}
 }
+
+func TestUnicodeBrowseFilters(t *testing.T) {
+	ctx := t.Context()
+	c := newChunkTestCatalog(t)
+	seed := core.Title{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "Éclair", Released: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+		Genres: []string{"Éclair"}, Keywords: []string{"Éclair"}, Studios: []string{"Éclair Studio"}}
+	if err := c.UpsertTitle(ctx, seed, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		filter core.Filter
+		total  int
+	}{
+		{"exclude genre", core.Filter{ExcludeGenres: []string{"éclair"}}, 0},
+		{"exclude keyword", core.Filter{ExcludeKeywords: []string{"éclair"}}, 0},
+		{"include keyword", core.Filter{Keywords: []string{"éclair"}}, 1},
+		{"exact title", core.Filter{TitleFilters: []core.StringFilter{{Op: "==", Value: "éclair"}}}, 1},
+		{"studio substring", core.Filter{StudioFilters: []core.StringFilter{{Op: "=", Value: "éclair"}}}, 1},
+	} {
+		tc.filter.Type = core.TypeMovie
+		page, err := c.Browse(ctx, core.BrowseQuery{Filter: tc.filter, Limit: 1})
+		if err != nil || page.Total != tc.total {
+			t.Errorf("%s: total=%d, want %d, err=%v", tc.name, page.Total, tc.total, err)
+		}
+	}
+}

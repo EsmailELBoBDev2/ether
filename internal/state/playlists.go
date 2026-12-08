@@ -580,15 +580,15 @@ func (v playlistsView) PlaylistArtworkHeads(ctx context.Context, userID int64, k
 	return out, nil
 }
 
-// PlaylistItemKeys reads one ordered window for artwork selection.
+// PlaylistItemKeys reads one ordered window for artwork selection (all remaining keys when limit <= 0).
 func (v playlistsView) PlaylistItemKeys(ctx context.Context, userID int64, key core.RatingKey, offset, limit int) ([]core.RatingKey, error) {
 	id, err := playlistID(key)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := v.s.db.QueryContext(ctx, `SELECT i.rating_key
+	rows, err := v.s.queryWindow(ctx, `SELECT i.rating_key
 		FROM state_playlist_items i JOIN state_playlists p ON p.id=i.playlist_id
-		WHERE i.playlist_id=? AND p.user_id=? ORDER BY i.position LIMIT ? OFFSET ?`, id, userID, limit, offset)
+		WHERE i.playlist_id=? AND p.user_id=? ORDER BY i.position`, []any{id, userID}, offset, limit)
 	if err != nil {
 		return nil, err
 	}

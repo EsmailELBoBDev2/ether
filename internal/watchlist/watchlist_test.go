@@ -434,3 +434,15 @@ func TestContainsViewerAndMutation(t *testing.T) {
 		t.Fatalf("removal %v %v", yes, err)
 	}
 }
+
+func TestAvailabilityStatusUsesPersistedSchedule(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)
+	s := New(db, Options{SyncInterval: time.Hour, Now: func() time.Time { return now }})
+	s.recordPass(ctx)
+	j, err := s.availabilityStatus(ctx, 1)
+	if want := now.Add(time.Hour); err != nil || !j.NextCheck.Equal(want) {
+		t.Fatalf("next check=%v, want %v, err=%v", j.NextCheck, want, err)
+	}
+}

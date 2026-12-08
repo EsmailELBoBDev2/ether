@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -343,8 +342,7 @@ func franchisesCursorDB(ctx context.Context, db *sql.DB, minCount, afterCount, a
 
 // FranchisesSearch returns the next keyset page of franchises whose name
 // contains query (case-insensitively), ordered by member_count DESC,
-// collection_id ASC. On SQLite substrings of three or more characters use the
-// trigram FTS index; on PostgreSQL pg_trgm accelerates LOWER(name) LIKE.
+// collection_id ASC.
 func (c *Catalog) FranchisesSearch(ctx context.Context, query string, afterCount, afterID, limit int) ([]core.Collection, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -357,10 +355,6 @@ func (c *Catalog) FranchisesSearch(ctx context.Context, query string, afterCount
 	var conds []string
 	var args []any
 	conds = append(conds, "f.member_count>=2")
-	if store.DialectOf(c.db) == store.SQLite && utf8.RuneCountInString(q) >= 3 && !strings.ContainsAny(q, `%_\`) {
-		conds = append(conds, "f.collection_id IN (SELECT rowid FROM catalog_franchises_fts WHERE name LIKE ?)")
-		args = append(args, "%"+q+"%")
-	}
 	conds = append(conds, "LOWER(COALESCE(NULLIF(f.name,''), cc.name, '')) LIKE ? ESCAPE '\\'")
 	args = append(args, like)
 	if afterID > 0 {

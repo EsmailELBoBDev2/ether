@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/store"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -943,9 +944,10 @@ func (c condition) matches(t *core.Title) bool {
 	}
 	yes := false
 	for _, v := range values {
+		v = strings.ToLower(v)
 		matched := false
 		for _, w := range c.values {
-			if strings.EqualFold(v, w) {
+			if v == w {
 				matched = true
 				break
 			}
@@ -1000,6 +1002,23 @@ func (c condition) known(t *core.Title) bool {
 		return len(t.Keywords) > 0
 	}
 	return false
+}
+
+// runtimeRuleSeconds locates a minutes bound relative to whole seconds,
+// using the same conversion as time.Duration.Minutes for exact boundaries.
+func runtimeRuleSeconds(minutes float64) float64 {
+	seconds := minutes * 60
+	nearest := math.Round(seconds)
+	n := int64(nearest)
+	converted := float64(n/60) + float64(n%60)/60
+	switch {
+	case minutes < converted:
+		return min(seconds, math.Nextafter(nearest, math.Inf(-1)))
+	case minutes > converted:
+		return max(seconds, math.Nextafter(nearest, math.Inf(1)))
+	default:
+		return nearest
+	}
 }
 
 // SQLHidden returns a parameterized predicate for catalog_titles AS t.
@@ -1218,18 +1237,39 @@ func (c condition) sql() (string, []any) {
 		if c.field != "votes" { // 0 is unknown except for votes (see matches)
 			q = col + ">0 AND " + q
 		}
-		v := c.nums[0]
+		lower := c.nums[0]
 		if c.field == "runtime" {
-			v *= 60
+			lower = runtimeRuleSeconds(lower)
 		}
-		args := []any{v}
+		integer := c.field == "year" || c.field == "runtime" || c.field == "votes"
+		var bound any = lower
+		if integer {
+			// pgx encodes a parameter inferred as an integer by truncating it.
+			// Apply the comparison's rounding explicitly on both backends.
+			switch c.op {
+			case "gte", "between":
+				bound = int64(math.Ceil(lower))
+			case "lte":
+				bound = int64(math.Floor(lower))
+			case "is":
+				if math.Trunc(lower) != lower {
+					return "0=1", nil
+				}
+				bound = int64(lower)
+			}
+		}
+		args := []any{bound}
 		if c.op == "between" {
 			q += " AND " + col + "<=?"
-			v = c.nums[1]
+			upper := c.nums[1]
 			if c.field == "runtime" {
-				v *= 60
+				upper = runtimeRuleSeconds(upper)
 			}
-			args = append(args, v)
+			if integer {
+				args = append(args, int64(math.Floor(upper)))
+			} else {
+				args = append(args, upper)
+			}
 		}
 		return q, args
 	}

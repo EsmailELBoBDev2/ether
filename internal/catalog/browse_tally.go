@@ -445,6 +445,9 @@ func (c *Catalog) tallyShape(f core.Filter) (tallyShape, bool) {
 	rest.FirstCharacter, rest.NameStartsWith, rest.NameStartsWithOrGreater, rest.NameLessThan = "", "", "", ""
 	rest.MaxContentRating, rest.MinContentRating, rest.SaferPlexRating = "", "", false
 	rest.CatalogCandidates, rest.CatalogViewerID, rest.CatalogRuleRevision = false, 0, 0
+	// LocalOnly changes how Browse fetches candidates and plans keyword
+	// probes. It adds no membership predicate to browseWhere.
+	rest.LocalOnly = false
 	rest.DigitalDiscovery, rest.DigitalDateEvidence, rest.HomeReleaseOffsetDays, rest.AvailabilityKeepKeys = false, false, 0, nil
 	clearGateFields(&rest)
 	rest.HiddenMovieSeq, rest.HiddenShowSeq, rest.HiddenEpisodeSeq = 0, 0, 0

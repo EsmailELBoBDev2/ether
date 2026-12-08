@@ -206,3 +206,23 @@ func TestLibraryFacetNewestBatchesRepeatedBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestStudioSearchUsesScopedTally(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	for id, studio := range []string{"Éclair Studio", "Éclair Studio", "Plain"} {
+		if err := c.UpsertTitle(ctx, core.Title{Key: core.MovieKey(int64(id + 1)), Type: core.TypeMovie,
+			Title: studio, Released: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), Studios: []string{studio}}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := core.Filter{Type: core.TypeMovie, LocalOnly: true}
+	where, args, err := c.browseWhere(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, more, used, err := c.libraryFacetCollectionsFromTally(ctx, f, "studio", false, "écl", "ecl", 0, 1, where, args)
+	if err != nil || !used || more || len(items) != 1 || items[0].Name != "Éclair Studio" || items[0].ItemCount != 2 {
+		t.Fatalf("items=%+v more=%v used tally=%v err=%v", items, more, used, err)
+	}
+}

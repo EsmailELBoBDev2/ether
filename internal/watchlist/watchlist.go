@@ -1125,15 +1125,20 @@ func (s *Service) untilDue(ctx context.Context) time.Duration {
 	if !s.o.ResumeSchedule {
 		return 0
 	}
-	var v string
-	if err := s.db.QueryRowContext(ctx, `SELECT v FROM watchlist_meta WHERE k='last_pass'`).Scan(&v); err != nil {
-		return 0
-	}
-	ms, err := strconv.ParseInt(v, 10, 64)
+	ms, err := s.lastPassMillis(ctx)
 	if err != nil || ms <= 0 {
 		return 0
 	}
 	return min(s.o.SyncInterval, max(time.UnixMilli(ms).Add(s.o.SyncInterval).Sub(s.o.Now().Round(0)), 0))
+}
+
+func (s *Service) lastPassMillis(ctx context.Context) (int64, error) {
+	var ms int64
+	err := s.db.QueryRowContext(ctx, `SELECT v FROM watchlist_meta WHERE k='last_pass'`).Scan(&ms)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return ms, err
 }
 
 // recordPass notes a finished (or attempted) pass for ResumeSchedule.

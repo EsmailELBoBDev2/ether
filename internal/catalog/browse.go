@@ -1296,11 +1296,11 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND LOWER(s.studio) LIKE ? ESCAPE '\')`)
 			args = append(args, "%"+escapeLike(val)+"%")
 		case "<=":
-			byStudio(c.studioNamesLike(escapeLike(val)+"%", val))
+			byStudio(c.studioNamesLike(escapeLike(val) + "%"))
 		case ">=":
-			byStudio(c.studioNamesLike("%"+escapeLike(val), val))
+			byStudio(c.studioNamesLike("%" + escapeLike(val)))
 		default: // "="
-			byStudio(c.studioNamesLike("%"+escapeLike(val)+"%", val))
+			byStudio(c.studioNamesLike("%" + escapeLike(val) + "%"))
 		}
 	}
 	if cond, condArgs := sortNameRangeOf(f).sql("t.sort_title"); cond != "" {

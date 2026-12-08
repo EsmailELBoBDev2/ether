@@ -704,9 +704,7 @@ func (p *providerBroadcastPlanner) startDecoder(ctx context.Context, link *stead
 }
 
 func (s *Service) steadyDecodeVideo(link *steadyLink) *core.StreamInfo {
-	link.ss.mu.Lock()
 	info := s.cachedProbe(link.ss)
-	link.ss.mu.Unlock()
 	if info != nil {
 		return info.Video()
 	}

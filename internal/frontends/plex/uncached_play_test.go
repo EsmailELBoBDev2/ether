@@ -188,7 +188,7 @@ func (d *uncachedDebrid) handler() http.Handler {
 		defer d.mu.Unlock()
 		item := func(id, h string) map[string]any {
 			return map[string]any{"id": json.Number(id), "hash": h, "download_present": d.cached[h], "download_finished": d.cached[h],
-				"files": []map[string]any{{"id": 0, "name": "Fjord.Harbor.1999/Fjord.Harbor.1999.1080p.mkv", "size": 4000000000}}}
+				"files": []map[string]any{{"id": 0, "name": "Fjord.Harbor.1999/Fjord.Harbor.1999.1080p.mkv", "size": int64(4000000000)}}}
 		}
 		if id := r.URL.Query().Get("id"); id != "" {
 			h, found := d.torrents[id]

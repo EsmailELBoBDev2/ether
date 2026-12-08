@@ -551,28 +551,106 @@ func (f *Filter) ForSearch() *Filter {
 	return out
 }
 
-// ForArrLibrary omits hide rules that compare library membership. The
+// ForArrLibrary strips library-membership conditions from hide rules. The
 // caller has already limited the rows to the Arr library's own downloads.
-// If any rules were removed, indices maps the retained rules to their
-// original positions for per-rule preview counts.
+// Conjunctions ("all" rules, "is" groups) that depend on library membership
+// are dropped so a combined hide rule never widens to its remaining clauses;
+// disjunctions ("any" rules, "in" groups) drop only the membership branch and
+// keep their other hide clauses. Negated groups ("isNot") containing library
+// membership are dropped rather than inverted.
+// If any rule was removed or rewritten, a new Filter is returned and indices
+// maps each retained rule to its original position for per-rule preview counts.
 func (f *Filter) ForArrLibrary() (policy *Filter, indices []int) {
-	if f == nil || !slices.ContainsFunc(f.rules, libraryMembershipHide) {
-		return f, nil
+	if f == nil {
+		return nil, nil
 	}
-	out := *f
-	out.rules = make([]rule, 0, len(f.rules))
+	changed := false
+	outRules := make([]rule, 0, len(f.rules))
 	indices = make([]int, 0, len(f.rules))
 	for i, r := range f.rules {
-		if !libraryMembershipHide(r) {
-			out.rules = append(out.rules, r)
+		next, keep, ruleChanged := forArrRule(r)
+		if ruleChanged {
+			changed = true
+		}
+		if keep {
+			outRules = append(outRules, next)
 			indices = append(indices, i)
 		}
 	}
+	if !changed {
+		return f, nil
+	}
+	out := *f
+	out.rules = outRules
 	return &out, indices
 }
 
-func libraryMembershipHide(r rule) bool {
-	return r.action == "hide" && slices.ContainsFunc(r.rules, usesLibraryMembership)
+func forArrRule(r rule) (next rule, keep, changed bool) {
+	if r.action != "hide" {
+		return r, true, false
+	}
+	conds := make([]condition, 0, len(r.rules))
+	for _, c := range r.rules {
+		nc, cKeep, cChanged := forArrCondition(c)
+		if cChanged {
+			changed = true
+		}
+		if !cKeep {
+			if r.match == "all" {
+				return rule{}, false, true
+			}
+			continue
+		}
+		conds = append(conds, nc)
+	}
+	if len(conds) == 0 {
+		return rule{}, false, true
+	}
+	if !changed {
+		return r, true, false
+	}
+	r.rules = conds
+	return r, true, true
+}
+
+func forArrCondition(c condition) (next condition, keep, changed bool) {
+	if c.libraryID != 0 {
+		return condition{}, false, true
+	}
+	if c.field != "group" {
+		return c, true, false
+	}
+	if c.op == "isNot" {
+		if usesLibraryMembership(c) {
+			return condition{}, false, true
+		}
+		return c, true, false
+	}
+	children := make([]condition, 0, len(c.children))
+	for _, child := range c.children {
+		nc, cKeep, cChanged := forArrCondition(child)
+		if cChanged {
+			changed = true
+		}
+		if !cKeep {
+			if c.op != "in" {
+				return condition{}, false, true
+			}
+			continue
+		}
+		children = append(children, nc)
+	}
+	if len(children) == 0 {
+		if len(c.children) == 0 {
+			return c, true, false
+		}
+		return condition{}, false, true
+	}
+	if !changed {
+		return c, true, false
+	}
+	c.children = children
+	return c, true, true
 }
 
 func usesLibraryMembership(c condition) bool {

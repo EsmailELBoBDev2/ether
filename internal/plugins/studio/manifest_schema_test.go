@@ -73,6 +73,15 @@ func schemaType(typ reflect.Type) map[string]any {
 			props["card"] = map[string]any{"enum": []string{"poster", "landscape", "square"}}
 			props["dateDisplay"] = map[string]any{"enum": []string{"year", "date"}}
 			props["experience"] = map[string]any{"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}
+		case reflect.TypeFor[core.Schedule]():
+			props["days"] = map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 0, "maximum": 6}}
+			props["months"] = map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1, "maximum": 12}}
+			props["dayparts"] = map[string]any{"type": "array", "items": map[string]any{
+				"enum": []string{core.DaypartMorning, core.DaypartAfternoon, core.DaypartEvening, core.DaypartLate},
+			}}
+			for _, field := range []string{"fromHour", "toHour"} {
+				props[field] = map[string]any{"type": "integer", "minimum": 0, "maximum": 24}
+			}
 		case reflect.TypeFor[plugins.KindBrowseDecl]():
 			props["sorts"] = map[string]any{"type": "array", "items": kindBrowseSortSchema()}
 		case reflect.TypeFor[plugins.KindLibraryTab]():

@@ -5,13 +5,14 @@ import (
 	"errors"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 )
 
-var _ frontend.LiveRecorder = surfaceLiveTV{}
+var _ frontend.LiveDVR = surfaceLiveTV{}
 
 // recorder resolves the signed-in viewer for a recording call. A delegated
 // credential keeps its flag, so it can never record.
@@ -117,9 +118,102 @@ func liveRecording(j dvr.Job) frontend.LiveRecording {
 	return frontend.LiveRecording{
 		ID: j.ID, ProgrammeID: j.Programme.ID, ChannelID: j.Programme.ChannelID, Title: j.Programme.Title,
 		Start: j.Programme.Start, End: j.Programme.End, Status: string(j.Status), RuleID: j.RuleID,
+		Options: frontend.LiveRecordingOptions{PrePad: &j.PrePad, PostPad: &j.PostPad},
+		Programme: frontend.LiveTVProgramme{ID: j.Programme.ID, ChannelID: j.Programme.ChannelID, Start: j.Programme.Start, End: j.Programme.End,
+			Item: frontend.LiveTVItem{Title: j.Programme.Title, Summary: j.Programme.Summary, GUID: j.Programme.GUID,
+				ShowGUID: j.Programme.ShowGUID, ShowTitle: j.Programme.ShowTitle, EpisodeTitle: j.Programme.EpisodeTitle,
+				MediaType: j.Programme.MediaType, Rating: j.Programme.Rating, Season: j.Programme.Season, Episode: j.Programme.Episode}},
 	}
 }
 
 func liveRecordingRule(r dvr.Rule) frontend.LiveRecordingRule {
-	return frontend.LiveRecordingRule{ID: r.ID, Title: r.Title, ChannelID: r.ChannelID, ProgrammeID: r.ProgrammeID}
+	keep := 0
+	if r.Keep.Mode == dvr.KeepLatest {
+		keep = r.Keep.N
+	} else if r.Keep.Mode == dvr.KeepDays {
+		keep = -r.Keep.N
+	}
+	return frontend.LiveRecordingRule{ID: r.ID, Title: r.Title, ChannelID: r.ChannelID, ProgrammeID: r.ProgrammeID, ShowGUID: r.ShowGUID,
+		Options: frontend.LiveRecordingOptions{PrePad: &r.PrePad, PostPad: &r.PostPad, ChannelID: &r.ChannelID, SlotMinute: &r.SlotMinute, NewOnly: &r.NewOnly, KeepLatest: &keep}}
+
+}
+
+func (s surfaceLiveTV) LiveDVRDefaults(ctx context.Context, v *core.Viewer, change *frontend.LiveRecordingOptions) (frontend.LiveRecordingOptions, error) {
+	u, err := s.recorder(ctx, v)
+	if err != nil {
+		return frontend.LiveRecordingOptions{}, err
+	}
+	if change != nil {
+		if !u.IsOwner {
+			return frontend.LiveRecordingOptions{}, frontend.ErrForbidden
+		}
+		if err := s.app.cfg.Update(func(c *config.Config) error {
+			if change.PrePad != nil {
+				c.LiveTV.DVR.PrePadSeconds = int(change.PrePad.Seconds())
+			}
+			if change.PostPad != nil {
+				c.LiveTV.DVR.PostPadSeconds = int(change.PostPad.Seconds())
+			}
+			return nil
+		}); err != nil {
+			return frontend.LiveRecordingOptions{}, err
+		}
+	}
+	pre, post := s.app.livetv.DVRDefaultPadding()
+	return frontend.LiveRecordingOptions{PrePad: &pre, PostPad: &post}, nil
+}
+
+func (s surfaceLiveTV) LiveDVRLibrary(ctx context.Context, v *core.Viewer, movie, ensure bool) (core.LibraryID, error) {
+	if _, err := s.recorder(ctx, v); err != nil {
+		return 0, err
+	}
+	l := s.app.liveDVRLibrary
+	if l == nil {
+		return 0, core.ErrNotAvailable
+	}
+	if ensure {
+		if err := l.registerOnce(ctx); err != nil {
+			return 0, err
+		}
+	}
+	kind := dvrTVKind
+	if movie {
+		kind = dvrMoviesKind
+	}
+	lib, err := l.libs.ByPluginKind(ctx, dvrLibraryPlugin, kind)
+	return lib.ID, err
+}
+
+func (s surfaceLiveTV) CreateLiveSubscription(ctx context.Context, v *core.Viewer, id string, series bool, opts frontend.LiveRecordingOptions) (frontend.LiveRecording, frontend.LiveRecordingRule, bool, error) {
+	u, err := s.recorder(ctx, v)
+	if err != nil {
+		return frontend.LiveRecording{}, frontend.LiveRecordingRule{}, false, err
+	}
+	ctx = s.withApp(ctx)
+	if series {
+		r, created, err := s.app.livetv.DVRCreateSeries(ctx, u, id, opts)
+		return frontend.LiveRecording{}, liveRecordingRule(r), created, liveRecordError(err)
+	}
+	j, created, err := s.app.livetv.DVRCreateOnce(ctx, u, id, opts)
+	return liveRecording(j), frontend.LiveRecordingRule{}, created, liveRecordError(err)
+}
+
+func (s surfaceLiveTV) UpdateLiveSubscription(ctx context.Context, v *core.Viewer, id string, series bool, opts frontend.LiveRecordingOptions) error {
+	u, err := s.recorder(ctx, v)
+	if err != nil {
+		return err
+	}
+	err = s.app.livetv.DVRUpdateSubscription(s.withApp(ctx), u, id, series, opts)
+	if errors.Is(err, dvr.ErrRunning) {
+		return frontend.ErrLiveRecordingBusy
+	}
+	return liveRecordError(err)
+}
+
+func (s surfaceLiveTV) ReplanLiveSubscriptions(ctx context.Context, v *core.Viewer) error {
+	u, err := s.recorder(ctx, v)
+	if err != nil {
+		return err
+	}
+	return liveRecordError(s.app.livetv.DVRReplan(ctx, u))
 }

@@ -335,6 +335,7 @@ type App struct {
 	hostResources     *hoststat.Resources
 	notifications     *notify.Service
 	livetv            *livetv.Service
+	liveDVRLibrary    *dvrLibrary
 	calendar          *calendar.Service
 	trackprefs        *trackprefs.Service
 	markers           *markers.Service

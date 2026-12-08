@@ -415,19 +415,25 @@ func updateJob(ctx context.Context, db execer, now time.Time, j *Job, unleased b
 // ScheduleOnce records one airing for a user. Asking twice for the same
 // airing returns the job already scheduled.
 func (s *Store) ScheduleOnce(ctx context.Context, userID int64, p Programme, prePad, postPad time.Duration, priority int) (Job, error) {
+	j, _, err := s.ScheduleOnceResult(ctx, userID, p, prePad, postPad, priority)
+	return j, err
+}
+
+// ScheduleOnceResult also reports whether a new job was inserted.
+func (s *Store) ScheduleOnceResult(ctx context.Context, userID int64, p Programme, prePad, postPad time.Duration, priority int) (Job, bool, error) {
 	var err error
 	if prePad, err = pad(prePad); err != nil {
-		return Job{}, err
+		return Job{}, false, err
 	}
 	if postPad, err = pad(postPad); err != nil {
-		return Job{}, err
+		return Job{}, false, err
 	}
 	if !p.End.After(s.now()) {
-		return Job{}, fmt.Errorf("the programme has ended")
+		return Job{}, false, fmt.Errorf("the programme has ended")
 	}
 	tx, err := s.lockViewerRequests(ctx, userID)
 	if err != nil {
-		return Job{}, err
+		return Job{}, false, err
 	}
 	defer tx.Rollback()
 	var data string
@@ -436,50 +442,58 @@ AND status IN ('scheduled','conflict','recording') LIMIT 1`, userID, p.ChannelID
 	if err == nil {
 		var existing Job
 		err := json.Unmarshal([]byte(data), &existing)
-		return existing, err
+		return existing, false, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return Job{}, err
+		return Job{}, false, err
 	}
 	j := Job{UserID: userID, Programme: p, MatchKey: EpisodeKey(p), PrePad: prePad, PostPad: postPad, Priority: priority}
 	if err := insertJob(ctx, tx, s.now(), &j, false); err != nil {
-		return Job{}, err
+		return Job{}, false, err
 	}
-	return j, tx.Commit()
+	return j, true, tx.Commit()
 }
 
 // CancelJob stops a job from running. A one-off is cancelled; a rule's
 // airing is skipped so the rule does not schedule it again. A job that is
 // recording returns ErrRunning; finished jobs are left as they are.
 func (s *Store) CancelJob(ctx context.Context, id string) (Job, error) {
-	j, err := s.Job(ctx, id)
-	if err != nil {
-		return Job{}, err
-	}
-	previous := j.Status
-	switch {
-	case j.Status == JobRecording:
-		return j, ErrRunning
-	case !j.Status.Pending():
-		return j, nil
-	case j.RuleID == "":
-		j.Status = JobCancelled
-	default:
-		j.Status = JobSkipped
-	}
-	j.Reason = "cancelled"
-	err = updateJob(ctx, s.db, s.now(), &j, true, previous)
-	if errors.Is(err, core.ErrNotFound) {
-		current, e := s.Job(ctx, id)
-		if e != nil {
-			return Job{}, e
+	for {
+		j, err := s.Job(ctx, id)
+		if err != nil {
+			return Job{}, err
 		}
-		if current.Status.Pending() || current.Status == JobRecording {
+		previous := j.Status
+		switch {
+		case j.Status == JobRecording:
+			return j, ErrRunning
+		case !j.Status.Pending():
+			return j, nil
+		case j.RuleID == "":
+			j.Status = JobCancelled
+		default:
+			j.Status = JobSkipped
+		}
+		j.Reason = "cancelled"
+		err = updateJob(ctx, s.db, s.now(), &j, true, previous)
+		if !errors.Is(err, core.ErrNotFound) {
+			return j, err
+		}
+		var leased int
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id=? AND until_ms>?`, id, s.now().UnixMilli()).Scan(&leased)
+		if err != nil {
+			return Job{}, err
+		}
+		if leased != 0 {
+			current, err := s.Job(ctx, id)
+			if err != nil {
+				return Job{}, err
+			}
 			return current, ErrRunning
 		}
-		return current, nil
+		// The planner may have changed scheduled to conflict. Re-read
+		// the job and try again rather than reporting a remote recording.
 	}
-	return j, err
 }
 
 func boolInt(b bool) int {
@@ -487,4 +501,19 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// SetOneOffPadding edits a job only while the scheduler can still move it.
+func (s *Store) SetOneOffPadding(ctx context.Context, j Job) error {
+	if j.RuleID != "" || !j.Status.Pending() {
+		return ErrRunning
+	}
+	var err error
+	if j.PrePad, err = pad(j.PrePad); err != nil {
+		return err
+	}
+	if j.PostPad, err = pad(j.PostPad); err != nil {
+		return err
+	}
+	return updateJob(ctx, s.db, s.now(), &j, true, j.Status)
 }

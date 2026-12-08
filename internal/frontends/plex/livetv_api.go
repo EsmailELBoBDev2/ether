@@ -60,15 +60,16 @@ type liveDevice struct {
 	ChannelMapping []liveMapping `plex:"ChannelMapping"`
 }
 type liveDVR struct {
-	EPGIdentifier string       `plex:"epgIdentifier"`
-	Key           string       `plex:"key"`
-	Language      string       `plex:"language"`
-	Lineup        string       `plex:"lineup"`
-	LineupTitle   string       `plex:"lineupTitle,omitempty"`
-	Country       string       `plex:"country,omitempty"`
-	UUID          string       `plex:"uuid"`
-	RefreshedAt   int64        `plex:"refreshedAt"`
-	Device        []liveDevice `plex:"Device"`
+	EPGIdentifier string          `plex:"epgIdentifier"`
+	Key           string          `plex:"key"`
+	Language      string          `plex:"language"`
+	Lineup        string          `plex:"lineup"`
+	LineupTitle   string          `plex:"lineupTitle,omitempty"`
+	Country       string          `plex:"country,omitempty"`
+	UUID          string          `plex:"uuid"`
+	RefreshedAt   int64           `plex:"refreshedAt"`
+	Device        []liveDevice    `plex:"Device"`
+	Setting       []model.Setting `plex:"Setting,omitempty"`
 }
 type liveGrabber struct {
 	Title      string `plex:"title"`
@@ -129,6 +130,10 @@ func (s *Server) liveTVProvider(ctx context.Context, u *frontend.User) *model.Me
 		{Type: "livetv", Key: "/livetv/dvrs"},
 		{Type: "promoted", Key: liveProviderPath + "/hubs/discover?promoted=1&includeTypeFirst=1"},
 	}}
+	// PMS advertises this provider feature to enable Record in the guide.
+	if recorder, ok := s.svc().liveTV.(frontend.LiveDVR); ok && recorder.LiveRecordAccess(ctx, u) == nil {
+		provider.Feature = append(provider.Feature, model.Feature{Type: "subscribe", Flavor: "record"})
+	}
 	// Native Android needs the DVR directory shape to expose its pivots.
 	// Other clients retain the single keyed entry, avoiding duplicate Live TV.
 	pr := FromContext(ctx)
@@ -163,6 +168,13 @@ func (s *Server) registerLiveTVRoutes(r chi.Router) {
 	}
 	get := func(path string, h http.HandlerFunc) { r.Get(path, guard(h)); r.Head(path, guard(h)) }
 	get("/media/subscriptions", s.handleLiveSubscriptions)
+	r.Post("/media/subscriptions", guard(s.handleDVRCreate))
+	get("/media/subscriptions/template", s.handleDVRTemplate)
+	get("/media/subscriptions/scheduled", s.handleDVRScheduled)
+	r.Post("/media/subscriptions/process", guard(s.handleDVRProcess))
+	r.Put("/media/subscriptions/{subscription}", guard(s.handleDVRSubscription))
+	get("/livetv/dvrs/{dvr}/prefs", s.handleDVRPrefs)
+	r.Put("/livetv/dvrs/{dvr}/prefs", guard(s.handleDVRPrefs))
 	get("/media/subscriptions/{subscription}", s.handleLiveSubscription)
 	r.Delete("/media/subscriptions/{subscription}", guard(s.handleLiveSubscriptionStop))
 	get("/media/grabbers/operations/{operation}", s.handleLiveOperation)
@@ -283,7 +295,14 @@ func (s *Server) handleLiveDVRs(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.write(w, r, &liveContainer{Size: 1, Identifier: frontend.LiveTVProvider, DVR: []liveDVR{{EPGIdentifier: frontend.LiveTVProvider, Key: "1", Language: "eng", Lineup: "lineup://" + frontend.LiveTVProvider + "/dvr", LineupTitle: "Ether Live TV", Country: "USA", UUID: s.identity().MachineIdentifier + "-livetv", RefreshedAt: s.liveLineupRefreshedAtFor(FromContext(r.Context()).User), Device: devices}}})
+	var settings []model.Setting
+	if rec, ok := s.svc().liveTV.(frontend.LiveDVR); ok {
+		if opts, err := rec.LiveDVRDefaults(r.Context(), FromContext(r.Context()).User, nil); err == nil {
+			settings = dvrPaddingSettings(opts)
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+	}
+	s.write(w, r, &liveContainer{Size: 1, Identifier: frontend.LiveTVProvider, DVR: []liveDVR{{EPGIdentifier: frontend.LiveTVProvider, Key: "1", Language: "eng", Lineup: "lineup://" + frontend.LiveTVProvider + "/dvr", LineupTitle: "Ether Live TV", Country: "USA", UUID: s.identity().MachineIdentifier + "-livetv", RefreshedAt: s.liveLineupRefreshedAtFor(FromContext(r.Context()).User), Device: devices, Setting: settings}}})
 }
 
 func (s *Server) liveLineupRefreshedAtFor(u *frontend.User) int64 {
@@ -1260,11 +1279,12 @@ type liveTimeline struct {
 	Metadata []model.Metadata `plex:"Metadata"`
 }
 type liveSubscription struct {
-	Key       string        `plex:"key"`
-	Type      int           `plex:"type"`
-	Title     string        `plex:"title"`
-	Operation liveOperation `plex:"MediaGrabOperation,object"`
-	Timeline  liveTimeline  `plex:"Timeline,object"`
+	Key       string         `plex:"key"`
+	Type      int            `plex:"type"`
+	Title     string         `plex:"title"`
+	Operation *liveOperation `plex:"MediaGrabOperation,object"`
+	Timeline  *liveTimeline  `plex:"Timeline,object"`
+	dvrSubscriptionFields
 }
 type liveSubscriptionContainer struct {
 	Size         int                `plex:"size"`
@@ -1283,7 +1303,7 @@ func (s *Server) liveSubscriptionFor(r *http.Request, info frontend.LiveTVSessio
 		timeline = s.liveProgrammeMetadata(info.Channel, *info.Programme, true, logo)
 	}
 	op := liveOperation{Key: "/media/grabbers/operations/" + info.ID, ID: info.ID, Subscription: info.ID, Provider: frontend.LiveTVProvider, Status: "inprogress", Rolling: true, Metadata: md}
-	return liveSubscription{Key: info.ID, Type: 12, Title: info.Channel.Name, Operation: op, Timeline: liveTimeline{Metadata: []model.Metadata{timeline}}}
+	return liveSubscription{Key: info.ID, Type: 12, Title: info.Channel.Name, Operation: &op, Timeline: &liveTimeline{Metadata: []model.Metadata{timeline}}}
 }
 
 func (s *Server) writeLiveSubscription(w http.ResponseWriter, r *http.Request, info frontend.LiveTVSessionInfo) {
@@ -1297,10 +1317,14 @@ func (s *Server) writeLiveSubscription(w http.ResponseWriter, r *http.Request, i
 }
 func (s *Server) handleLiveSubscriptions(w http.ResponseWriter, r *http.Request) {
 	infos := s.svc().liveTV.Sessions(r.Context(), FromContext(r.Context()).User)
+	recorded := s.dvrList(w, r)
 	if nativeLiveRequest(r) {
 		out := []nativeLiveSubscription{}
 		for _, info := range infos {
 			out = append(out, s.nativeLiveSubscriptionFor(r, info))
+		}
+		for _, sub := range recorded {
+			out = append(out, nativeLiveSubscription{Key: sub.Key, Type: sub.Type, Title: sub.Title, dvrSubscriptionFields: sub.dvrSubscriptionFields})
 		}
 		s.write(w, r, &nativeLiveContainer{Size: len(out), Subscriptions: out})
 		return
@@ -1309,9 +1333,16 @@ func (s *Server) handleLiveSubscriptions(w http.ResponseWriter, r *http.Request)
 	for _, info := range infos {
 		out = append(out, s.liveSubscriptionFor(r, info))
 	}
+	for _, sub := range recorded {
+		out = append(out, liveSubscription{Key: sub.Key, Type: sub.Type, Title: sub.Title, dvrSubscriptionFields: sub.dvrSubscriptionFields})
+	}
 	s.write(w, r, &liveSubscriptionContainer{Size: len(out), Identifier: frontend.LiveTVProvider, Subscription: out})
 }
 func (s *Server) handleLiveSubscription(w http.ResponseWriter, r *http.Request) {
+	if isDVRSubscriptionKey(chi.URLParam(r, "subscription")) {
+		s.handleDVRSubscription(w, r)
+		return
+	}
 	info, err := s.liveSubscriptionSession(r, chi.URLParam(r, "subscription"))
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -1320,6 +1351,10 @@ func (s *Server) handleLiveSubscription(w http.ResponseWriter, r *http.Request) 
 	s.writeLiveSubscription(w, r, info)
 }
 func (s *Server) handleLiveSubscriptionStop(w http.ResponseWriter, r *http.Request) {
+	if isDVRSubscriptionKey(chi.URLParam(r, "subscription")) {
+		s.handleDVRSubscription(w, r)
+		return
+	}
 	info, err := s.liveSubscriptionSession(r, chi.URLParam(r, "subscription"))
 	if err == nil {
 		err = s.svc().liveTV.Stop(r.Context(), info.ID, FromContext(r.Context()).User)
@@ -1331,6 +1366,10 @@ func (s *Server) handleLiveSubscriptionStop(w http.ResponseWriter, r *http.Reque
 	s.writeEmpty(w, r)
 }
 func (s *Server) handleLiveOperation(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(chi.URLParam(r, "operation"), "dvr-") {
+		s.handleDVROperation(w, r)
+		return
+	}
 	info, err := s.svc().liveTV.Session(r.Context(), chi.URLParam(r, "operation"), FromContext(r.Context()).User)
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -1341,9 +1380,13 @@ func (s *Server) handleLiveOperation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	op := s.liveSubscriptionFor(r, info).Operation
-	s.write(w, r, &liveSubscriptionContainer{Size: 1, Identifier: frontend.LiveTVProvider, Operation: &op})
+	s.write(w, r, &liveSubscriptionContainer{Size: 1, Identifier: frontend.LiveTVProvider, Operation: op})
 }
 func (s *Server) handleLiveOperationStop(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(chi.URLParam(r, "operation"), "dvr-") {
+		s.handleDVROperation(w, r)
+		return
+	}
 	err := s.svc().liveTV.Stop(r.Context(), chi.URLParam(r, "operation"), FromContext(r.Context()).User)
 	if err != nil {
 		s.writeErr(w, r, err)

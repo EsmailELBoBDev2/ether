@@ -107,6 +107,12 @@ func (d *dvrRuntime) settings() DVRSettings {
 	return cfg
 }
 
+// DVRDefaultPadding returns the effective padding used for new recordings.
+func (s *Service) DVRDefaultPadding() (pre, post time.Duration) {
+	cfg := s.recorder.settings()
+	return cfg.PrePad, cfg.PostPad
+}
+
 func dvrSignal(ch chan struct{}) {
 	select {
 	case ch <- struct{}{}:

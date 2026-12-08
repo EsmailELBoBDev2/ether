@@ -143,6 +143,7 @@ func (a *App) buildDVRLibrary(ctx context.Context) {
 			}
 		}
 	}
+	a.liveDVRLibrary = l
 	a.livetv.SetDVRWatched(l.watched(a.state))
 	a.livetv.SetDVRRecordingsChanged(l.changed)
 	l.changed()

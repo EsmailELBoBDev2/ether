@@ -30,7 +30,8 @@ type nativeLiveSubscription struct {
 	Title    string           `plex:"title"`
 	Channel  string           `plex:"channelIdentifier"`
 	Grab     []nativeLiveGrab `plex:"MediaGrabOperation"`
-	Timeline liveTimeline     `plex:"Timeline,object"`
+	Timeline *liveTimeline    `plex:"Timeline,object"`
+	dvrSubscriptionFields
 }
 
 type nativeLiveContainer struct {

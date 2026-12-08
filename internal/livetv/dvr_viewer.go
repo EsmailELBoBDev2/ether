@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 )
 
@@ -95,37 +96,143 @@ func (s *Service) DVRRecordProgramme(ctx context.Context, u *core.User, programm
 // default padding and retention. A matching rule u already has is returned
 // instead of a second one.
 func (s *Service) DVRRecordSeries(ctx context.Context, u *core.User, programmeID string) (dvr.Rule, error) {
+	rule, _, err := s.DVRCreateSeries(ctx, u, programmeID, frontend.LiveRecordingOptions{})
+	return rule, err
+}
+
+func (s *Service) DVRCreateOnce(ctx context.Context, u *core.User, programmeID string, options frontend.LiveRecordingOptions) (dvr.Job, bool, error) {
 	if err := s.DVRRecordAccess(ctx, u); err != nil {
-		return dvr.Rule{}, err
+		return dvr.Job{}, false, err
 	}
 	p, err := s.dvrFindProgramme(ctx, u, programmeID)
 	if err != nil {
-		return dvr.Rule{}, err
-	}
-	if p.IsMovie() {
-		return dvr.Rule{}, fmt.Errorf("a film has no series to record")
+		return dvr.Job{}, false, err
 	}
 	d := s.recorder
-	title := p.Show()
+	set := d.settings()
+	pre, post := recordingPadding(set.PrePad, set.PostPad, options)
+	j, created, err := d.store.ScheduleOnceResult(ctx, u.ID, p, pre, post, 100)
+	if created && err == nil {
+		d.Wake()
+	}
+	return j, created, err
+}
+
+func (s *Service) DVRCreateSeries(ctx context.Context, u *core.User, programmeID string, options frontend.LiveRecordingOptions) (dvr.Rule, bool, error) {
+	if err := s.DVRRecordAccess(ctx, u); err != nil {
+		return dvr.Rule{}, false, err
+	}
+	p, err := s.dvrFindProgramme(ctx, u, programmeID)
+	if err != nil {
+		return dvr.Rule{}, false, err
+	}
+	if p.IsMovie() {
+		return dvr.Rule{}, false, fmt.Errorf("a film has no series to record")
+	}
+	d := s.recorder
 	set := d.settings()
 	rule := dvr.Rule{
-		UserID: u.ID, Kind: dvr.RuleSeries, Title: title, ShowGUID: p.ShowGUID,
+		UserID: u.ID, Kind: dvr.RuleSeries, Title: p.Show(), ShowGUID: p.ShowGUID,
 		SlotMinute: -1, Enabled: true, PrePad: set.PrePad, PostPad: set.PostPad,
 		ProgrammeID: p.ID, Image: p.Thumb,
 	}
+	if err := s.applyRecordingOptions(ctx, u, &rule, options); err != nil {
+		return dvr.Rule{}, false, err
+	}
 	saved, created, err := d.store.FindOrCreateRule(ctx, rule, func(r dvr.Rule) bool {
-		if r.Kind != dvr.RuleSeries || !r.Enabled || r.ChannelID != "" || r.Weekdays != 0 || r.SlotMinute >= 0 || r.NewOnly {
+		if r.Kind != rule.Kind || !r.Enabled || r.ChannelID != rule.ChannelID || r.Weekdays != 0 || r.SlotMinute != rule.SlotMinute || r.NewOnly != rule.NewOnly {
 			return false
 		}
 		if p.ShowGUID != "" && r.ShowGUID != "" {
 			return p.ShowGUID == r.ShowGUID
 		}
-		return dvr.NormTitle(r.Title) == dvr.NormTitle(title)
+		return dvr.NormTitle(r.Title) == dvr.NormTitle(rule.Title)
 	})
 	if created && err == nil {
 		d.Replan()
 	}
-	return saved, err
+	return saved, created, err
+}
+
+func recordingPadding(pre, post time.Duration, opt frontend.LiveRecordingOptions) (time.Duration, time.Duration) {
+	if opt.PrePad != nil {
+		pre = *opt.PrePad
+	}
+	if opt.PostPad != nil {
+		post = *opt.PostPad
+	}
+	return pre, post
+}
+
+func (s *Service) applyRecordingOptions(ctx context.Context, u *core.User, r *dvr.Rule, opt frontend.LiveRecordingOptions) error {
+	r.PrePad, r.PostPad = recordingPadding(r.PrePad, r.PostPad, opt)
+	if opt.ChannelID != nil {
+		if *opt.ChannelID != "" {
+			if _, err := s.AllowedChannel(ctx, u, *opt.ChannelID); err != nil {
+				return err
+			}
+		}
+		r.ChannelID = *opt.ChannelID
+	}
+	if opt.NewOnly != nil {
+		r.NewOnly = *opt.NewOnly
+	}
+	if opt.SlotMinute != nil {
+		r.SlotMinute = *opt.SlotMinute
+	}
+	if opt.KeepLatest != nil {
+		r.Keep = dvr.Keep{Mode: dvr.KeepAll}
+		if *opt.KeepLatest > 0 {
+			r.Keep = dvr.Keep{Mode: dvr.KeepLatest, N: *opt.KeepLatest}
+		} else if *opt.KeepLatest < 0 {
+			r.Keep = dvr.Keep{Mode: dvr.KeepDays, N: -*opt.KeepLatest}
+		}
+	}
+	return nil
+}
+
+func (s *Service) DVRUpdateSubscription(ctx context.Context, u *core.User, id string, series bool, options frontend.LiveRecordingOptions) error {
+	if err := s.DVRRecordAccess(ctx, u); err != nil {
+		return err
+	}
+	d := s.recorder
+	if series {
+		r, err := d.store.Rule(ctx, id)
+		if err != nil {
+			return err
+		}
+		if r.UserID != u.ID || r.Kind != dvr.RuleSeries {
+			return core.ErrNotFound
+		}
+		if err := s.applyRecordingOptions(ctx, u, &r, options); err != nil {
+			return err
+		}
+		if err := d.store.SaveRule(ctx, &r); err != nil {
+			return err
+		}
+	} else {
+		j, err := d.store.Job(ctx, id)
+		if err != nil {
+			return err
+		}
+		if j.UserID != u.ID || j.RuleID != "" {
+			return core.ErrNotFound
+		}
+		j.PrePad, j.PostPad = recordingPadding(j.PrePad, j.PostPad, options)
+		if err := d.store.SetOneOffPadding(ctx, j); err != nil {
+			return err
+		}
+	}
+	d.Replan()
+	return nil
+}
+
+func (s *Service) DVRReplan(ctx context.Context, u *core.User) error {
+	if err := s.DVRRecordAccess(ctx, u); err != nil {
+		return err
+	}
+	s.recorder.Replan()
+	return nil
 }
 
 // DVRCancelJob cancels one of u's airings, or stops it and keeps what was

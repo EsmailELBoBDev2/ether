@@ -96,8 +96,11 @@ func SectionAllowed(viewer *core.User, id int) bool {
 // Visibility applies content, library and inherited show restrictions. The
 // section lookup returns false for media types with no configured library.
 type Visibility struct {
-	Policy          AccessPolicy
-	SectionFor      func(core.MediaType) (int, bool)
+	Policy     AccessPolicy
+	SectionFor func(core.MediaType) (int, bool)
+	// TitleScope, when set, replaces the type-based section check and can
+	// supply the library scope used when evaluating title policy.
+	TitleScope      func(context.Context, *core.User, *core.Title) (context.Context, bool)
 	GetTitle        func(context.Context, core.RatingKey) (*core.Title, error)
 	FilterAvailable func(context.Context, []core.Title) []core.Title
 	// JudgedOnFacts returns, for one request, whether FilterAvailable judges
@@ -138,26 +141,35 @@ func (v Visibility) TitleAllowed(viewer *core.User, title *core.Title) bool {
 }
 
 func (v Visibility) TitleAllowedContext(ctx context.Context, viewer *core.User, title *core.Title) bool {
-	if !TitleAllowedContext(ctx, v.Policy, viewer, title) {
-		return false
+	ctx, ok := v.titleScope(ctx, viewer, title)
+	return ok && TitleAllowedContext(ctx, v.Policy, viewer, title)
+}
+
+func (v Visibility) titleScope(ctx context.Context, viewer *core.User, title *core.Title) (context.Context, bool) {
+	if title == nil {
+		return ctx, false
+	}
+	if v.TitleScope != nil {
+		return v.TitleScope(ctx, viewer, title)
 	}
 	if v.SectionFor == nil {
-		return true
+		return ctx, true
 	}
 	id, ok := v.SectionFor(title.Type)
 	if !ok {
 		switch title.Type {
 		case core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode:
-			return false
+			return ctx, false
 		}
 	}
-	return !ok || SectionAllowed(viewer, id)
+	return ctx, !ok || SectionAllowed(viewer, id)
 }
 
 // Playable checks inherited show policy without requiring discovery evidence.
 func (v Visibility) Playable(ctx context.Context, viewer *core.User, title *core.Title) bool {
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	if !v.TitleAllowedContext(ctx, viewer, title) {
+	ctx, ok := v.titleScope(ctx, viewer, title)
+	if !ok || !TitleAllowedContext(ctx, v.Policy, viewer, title) {
 		return false
 	}
 	if title.ShowKey == 0 {
@@ -173,7 +185,8 @@ func (v Visibility) Playable(ctx context.Context, viewer *core.User, title *core
 // Visible includes availability in addition to the playback policy.
 func (v Visibility) Visible(ctx context.Context, viewer *core.User, title *core.Title) bool {
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	if !v.TitleAllowedContext(ctx, viewer, title) {
+	ctx, ok := v.titleScope(ctx, viewer, title)
+	if !ok || !TitleAllowedContext(ctx, v.Policy, viewer, title) {
 		return false
 	}
 	if len(v.Available(ctx, viewer, []core.Title{*title})) == 0 {

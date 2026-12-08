@@ -76,6 +76,9 @@ func (s *Server) visibleTitlesWithCtx(ctx context.Context, vis frontend.Visibili
 		}
 		return out
 	}
+	if vis.TitleScope != nil && u != nil && !u.IsOwner && len(u.AllowedLibraries) > 0 {
+		s.playbackSections(ctx, u, ts)
+	}
 	out := vis.TitlesAllowedContext(ctx, u, ts)
 	kept := out[:0]
 	for i := range out {
@@ -157,7 +160,26 @@ func (s *Server) visibilityCtx(ctx context.Context) frontend.Visibility {
 		}
 		return movie.ID, movieOK
 	}
-	return s.visibilityWithSectionFor(sectionFor)
+	vis := s.visibilityWithSectionFor(sectionFor)
+	if _, ok := s.exp().(frontend.LibraryScopeReader); ok {
+		vis.TitleScope = func(ctx context.Context, u *frontend.User, t *frontend.Title) (context.Context, bool) {
+			id, ok := sectionFor(t.Type)
+			video := titleInSectionType(t.Type, frontend.TypeMovie) || titleInSectionType(t.Type, frontend.TypeShow)
+			if !video {
+				return ctx, !ok || frontend.SectionAllowed(u, id)
+			}
+			if u == nil || u.IsOwner || len(u.AllowedLibraries) == 0 {
+				return ctx, ok
+			}
+			a, libs := s.playbackSections(ctx, u, []frontend.Title{*t})
+			sec, allowed := a.byLib[libs[t.Key]]
+			if !allowed {
+				return ctx, false
+			}
+			return s.withSectionVisibilityScope(ctx, sec, u), true
+		}
+	}
+	return vis
 }
 
 // sectionVisibility scopes visibility to one section's media type and library
@@ -256,7 +278,7 @@ func (s *Server) visibleTitleWith(ctx context.Context, vis frontend.Visibility, 
 		return false
 	}
 	if _, pinned := shelfMember(ctx, t.Key); pinned {
-		return frontend.TitleAllowedContext(ctx, s.policy(), u, t) && s.plexMetaRatingAllowed(ctx, u, t)
+		return vis.TitleAllowedContext(ctx, u, t) && s.plexMetaRatingAllowed(ctx, u, t)
 	}
 	return vis.Visible(ctx, u, t) && s.plexMetaRatingAllowed(ctx, u, t)
 }

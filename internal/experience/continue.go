@@ -414,7 +414,7 @@ func (c Continue) inProgressBatchMode(ctx context.Context, viewer *core.User, t 
 			}
 		}
 		allowed := unrestricted || c.Visible(ctx, viewer, &ti)
-		if !c.SectionAllowed(viewer, ti.Type) || !allowed {
+		if !allowed || (c.SectionAllowed != nil && !c.SectionAllowed(viewer, ti.Type)) {
 			continue
 		}
 		if ti.Type == core.TypeEpisode {

@@ -459,7 +459,12 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 				br.q.Filter.Query = query
 			}
 		}
-		br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
+		ctx = withPreferredSections(ctx, sec.ID)
+		var scoped bool
+		br.q.Filter, scoped = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
+		if scoped {
+			ctx = frontend.WithLibraryVisibilityScope(ctx, br.q.Filter)
+		}
 		queueRequest := *pr
 		queueRequest.HasPage, queueRequest.Start, queueRequest.Size = true, 0, maxExpand
 		items, _, _, err := s.browse(ctx, &queueRequest, br)

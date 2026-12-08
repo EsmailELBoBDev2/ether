@@ -72,7 +72,7 @@ func (t *StreamTable) Bind(binding StreamBinding) (int64, error) {
 		t.byID = map[int64]adapterStreamRef{}
 	}
 	slot := adapterStreamSlot(binding.Index, binding.Info)
-	if binding.Estimated && (binding.Info.Type == "audio" || (binding.Info.Type == "subtitle" && !binding.Info.External)) {
+	if binding.Estimated && binding.Info.Type == "audio" {
 		// An estimate can have the same descriptor as a real track that
 		// won't be selected. Reserve its ID for per-client remapping once
 		// the real tracks arrive.

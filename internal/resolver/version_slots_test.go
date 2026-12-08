@@ -316,8 +316,8 @@ func TestVersionSlotsExplicitNonAutoPlayStaysInOwnSlot(t *testing.T) {
 		t.Fatalf("cold 4K slot = %q, want rel-4k-b", cold4K)
 	}
 
-	// When remembered choice (≥5% watch) promotes rel-4k-b into Auto, 4K slot
-	// must NOT be refilled with unprobed rel-4k-a (dedupe folds the duplicate).
+	// Remembering the 4K pick leaves Auto within the 1080p profile.
+	// The active 4K slot still represents the release the viewer picked.
 	if err := svc.RecordViewerChoice(ctx, user.ID, req.Title, slot4K, rels[2], nil); err != nil {
 		t.Fatal(err)
 	}
@@ -325,13 +325,14 @@ func TestVersionSlotsExplicitNonAutoPlayStaysInOwnSlot(t *testing.T) {
 	if err != nil || len(remSlots) == 0 {
 		t.Fatalf("remembered VersionSlots = %d, %v", len(remSlots), err)
 	}
-	if !remSlots[0].Remembered || remSlots[0].Release.ID != "rel-4k-b" {
-		t.Fatalf("Auto after remembered choice = %+v, want Remembered rel-4k-b", remSlots[0])
+	if remSlots[0].Remembered || remSlots[0].Release.ID != "rel-1080" {
+		t.Fatalf("Auto after remembered choice = %q (remembered=%v), want rel-1080", remSlots[0].Release.ID, remSlots[0].Remembered)
 	}
-	for _, s := range remSlots[1:] {
-		if s.ID == slot4K || s.Release.ID == "rel-4k-a" {
-			t.Fatalf("remembered 4K slot was refilled instead of folded: %+v", s)
-		}
+	if i := slices.IndexFunc(remSlots, func(v core.ReleaseVariant) bool { return v.ID == slot4K }); i < 0 || remSlots[i].Release.ID != "rel-4k-b" {
+		t.Fatal("4K slot should still represent the selected release")
+	}
+	if res, err := svc.Resolve(ctx, req); err != nil || res == nil || res.Release.ID != "rel-1080" {
+		t.Fatalf("Resolve(Auto) after remembered 4K = %+v, %v; want rel-1080", res, err)
 	}
 }
 
@@ -424,6 +425,36 @@ func TestPickedTierSlotFailsOverWithinTierAndStepsDownNeverUp(t *testing.T) {
 		rel("hd4", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-GOOD2", 7500),
 		rel("sd1", "The.Signal.1999.720p.BluRay.x264-SD1", 4000),
 	}
+
+	t.Run("cold remux pick preserves its source and height on every frontend", func(t *testing.T) {
+		cfg := newCfg()
+		cfg.Quality.Default, cfg.Quality.DefaultAway = "1080p", "1080p"
+		cfg.Resolver.OfferHigherVersions = true
+		cfg.Resolver.AlternativesPerSource = true
+		remux := rel("remux", "The.Signal.1999.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-GRP", 13000)
+		releases := append(slices.Clone(rels[1:]), remux, rel("uhd1", "The.Signal.1999.2160p.WEB-DL.HEVC.DDP5.1-GRP", 20000))
+		svc := New(&fakeIndexer{releases: releases}, fakeHealth{unhealthy: map[string]bool{"remux": true}}, nil, cfg, Options{})
+		defer svc.Close()
+		for _, protocol := range []string{"plex", "jellyfin", "emby", "vela"} {
+			t.Run(protocol, func(t *testing.T) {
+				caps := appleTVCaps()
+				caps.Protocol = core.Protocol(protocol)
+				req := core.ResolveRequest{Title: matrixTitle(), Client: caps}
+				if auto, err := svc.Resolve(ctx, req); err != nil || auto == nil || auto.Release.Info.Height != 1080 {
+					t.Fatalf("Auto = %+v, %v; want 1080p", auto, err)
+				}
+				req.Prefer = versionSlot{Kind: "tier", Height: 2160, Source: "web"}.id()
+				req.PreferredOnly = true
+				if higher, err := svc.Resolve(ctx, req); err != nil || higher == nil || higher.Release.ID != "uhd1" {
+					t.Fatalf("explicit 4K = %+v, %v; want uhd1", higher, err)
+				}
+				req.Prefer = versionSlot{Kind: "tier", Height: 1080, Source: "remux"}.id()
+				if wrong, err := svc.Resolve(ctx, req); wrong != nil || !errors.Is(err, core.ErrNotAvailable) {
+					t.Fatalf("unavailable Remux = %+v, %v; want ErrNotAvailable", wrong, err)
+				}
+			})
+		}
+	})
 
 	t.Run("same-tier failover skips dead copies and keeps slot receipt", func(t *testing.T) {
 		svc := New(&fakeIndexer{releases: rels}, fakeHealth{unhealthy: map[string]bool{"hd1": true, "hd2": true}}, nil, newCfg(), Options{})

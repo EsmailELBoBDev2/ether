@@ -1426,17 +1426,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			vResults := withRelease(nil, titleVC.Release)
 			vReq := req
 			vReq.Prefer, vReq.PreferredOnly = titleVC.Release.ID, true
-			rankProfile := profile
-			if s.resolverCfg().OfferHigherVersions {
-				if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
-					rankProfile = relaxed
-				}
-			}
 			vCtx := ctx
 			if route != nil && !route.only {
 				vCtx = context.WithValue(ctx, usenetRoutingKey{}, (*usenetRouting)(nil))
 			}
-			if cands, _, rankErr := s.rankCandidatesLocal(vCtx, vReq, sreq, rankProfile, vResults, &trace, "", false); rankErr == nil && len(cands) > 0 {
+			if cands, _, rankErr := s.rankCandidatesLocal(vCtx, req, sreq, profile, vResults, &trace, "", false); rankErr == nil && len(cands) > 0 {
 				if out, vErr := s.resolvePreferred(vCtx, vReq, nil, cands, &trace, 1); vErr == nil && out.resolution != nil {
 					if autoVersion(req.Prefer) {
 						selector, slotRelease = req.Prefer, titleVC.Release.ID
@@ -1785,13 +1779,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// healthy release exists, fall back silently.
 	if showVC != nil {
 		showPool := acceptableVariantAudio(clearIdentityVariants(cands))
-		if s.resolverCfg().OfferHigherVersions {
-			if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
-				if ranked, _, e := s.rankCandidatesLocal(ctx, req, sreq, relaxed, results, &trace, "", false); e == nil {
-					showPool = acceptableVariantAudio(clearIdentityVariants(ranked))
-				}
-			}
-		}
 		if matched := s.matchShowChoiceCandidates(showVC, showPool, req.Client.Protocol); len(matched) > 0 {
 			if idx, payload, verr := s.validateCandidates(ctx, matched, &trace, 0); verr == nil && idx >= 0 {
 				trace.Winner = matched[idx].rel.ID
@@ -1866,7 +1853,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			autoReq.Prefer = ""
 			titleVC := s.viewerTitleChoiceForResolve(autoReq, nil)
 			showVC := s.viewerShowChoiceForResolve(autoReq)
-			auto, _ := s.slotAutoWithSource(autoReq, cands, pool, titleVC, showVC)
+			auto, _ := s.slotAutoWithSource(autoReq, cands, titleVC, showVC)
 			picks := s.slotPicks(plan, pool, auto, req, titleVC, false)
 			if selected >= 0 && selected < len(picks) && picks[selected].ID != "" {
 				selector, slotRelease = req.Prefer, picks[selected].ID

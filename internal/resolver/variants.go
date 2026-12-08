@@ -135,8 +135,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	}
 	autoRemembered := false
 	if titleVC != nil || showVC != nil {
-		autoPool := s.autoVersionCandidates(req.Client, pool)
-		if picked, remembered := s.slotAutoWithSource(req, autoStrict, autoPool, titleVC, showVC); remembered && picked.ID != "" {
+		if picked, remembered := s.slotAutoWithSource(req, autoStrict, titleVC, showVC); remembered && picked.ID != "" {
 			autoRel, autoRemembered = picked, true
 		}
 	}

@@ -463,6 +463,9 @@ func (p playRequest) normalizedSettings() playRequest {
 	p.listAllTracks = false
 	p.variantRelease = ""
 	p.mediaID = 0
+	if p.requestedPart != 0 {
+		p.mediaIndex = 0
+	}
 	p.softText = false
 	p.subNamed = false
 	p.coldSubtitleOff = false
@@ -699,24 +702,32 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	if key == 0 {
 		key = keyFromPath(q.Get("ratingKey"))
 	}
-	// A "Play Version" pick may address the chosen Part key directly.
+	// A stable Part or Media ID identifies the choice even when a client
+	// also sends the item's rating key and a position from an older menu.
 	var partReleaseID string
-	for _, v := range []string{q.Get("path"), q.Get("key")} {
-		partID, ok := partIDFromPath(v)
-		if !ok {
-			continue
+	var requestedPart int64
+	var choiceIDs []int64
+	for _, raw := range []string{q.Get("path"), q.Get("key")} {
+		if id, ok := partIDFromPath(raw); ok {
+			choiceIDs = append(choiceIDs, id)
 		}
-		k, rel, found := s.partTitle(partID)
-		if !found && partID >= releaseHandlePartBase && partID < 2*releaseHandlePartBase {
+	}
+	if id, err := strconv.ParseInt(q.Get("mediaID"), 10, 64); err == nil && id > 0 {
+		choiceIDs = append(choiceIDs, id)
+	}
+	for _, id := range choiceIDs {
+		k, rel, found := s.partTitle(id)
+		if !found && id >= releaseHandlePartBase && id < 2*releaseHandlePartBase {
 			return playRequest{}, fmt.Errorf("release handle expired")
 		}
-		if found && (key == 0 || isReleaseChoice(rel)) {
-			if key != 0 && key != k {
-				return playRequest{}, fmt.Errorf("part does not belong to requested item")
-			}
-			key, partReleaseID = k, rel
-			break
+		if !found {
+			continue
 		}
+		if key != 0 && key != k {
+			return playRequest{}, fmt.Errorf("part does not belong to requested item")
+		}
+		key, requestedPart, partReleaseID = k, id, rel
+		break
 	}
 	if key == 0 || !isPlayableKey(key) {
 		return playRequest{}, fmt.Errorf("no playable item in request")
@@ -769,18 +780,12 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			caps.UploadBudgetCapKbps = limit
 		}
 	}
-	p := playRequest{client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID}
+	p := playRequest{client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID, requestedPart: requestedPart}
 	// Plex for Roku sends hasMDE=1 on /decision only. A start that omits the
 	// parameter continues that decision in the same mode; otherwise it no
 	// longer matches the stored decision and re-plans with the legacy profile.
 	if hasEntry && !q.Has("hasMDE") {
 		p.mde = entry.requested.mde
-	}
-	for _, raw := range []string{q.Get("path"), q.Get("key")} {
-		if partID, ok := partIDFromPath(raw); ok {
-			p.requestedPart = partID
-			break
-		}
 	}
 	for _, raw := range []string{q.Get("path"), q.Get("key")} {
 		if u, err := url.Parse(raw); err == nil {
@@ -794,6 +799,13 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	// partIndex is always 0 (one Part per Media) and ignored.
 	if n, err := strconv.Atoi(q.Get("mediaIndex")); err == nil && n > 0 {
 		p.mediaIndex = n
+	}
+	// The native player can omit the Part or Media ID at start. Keep
+	// the stable choice from its own decision when the position agrees.
+	if hasEntry && entry.id == sessionID && p.requestedPart == 0 &&
+		(!q.Has("mediaIndex") || p.mediaIndex == entry.requested.mediaIndex) {
+		p.requestedPart = entry.requested.requestedPart
+		p.partReleaseID = entry.requested.partReleaseID
 	}
 	tt := chi.URLParam(r, "ttype")
 	if p.protocol == "" {
@@ -1668,7 +1680,7 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 		return ctx, nil, nil
 	}
 	pw, canWait := s.playback().(frontend.PlaybackPrepareWithin)
-	if !p.key.IsPluginKey() && (!canWait || p.partReleaseID != "" || p.mediaIndex > 0 || s.catalog() == nil) {
+	if !p.key.IsPluginKey() && (!canWait || p.partReleaseID != "" || (p.requestedPart == 0 && p.mediaIndex > 0) || s.catalog() == nil) {
 		return ctx, nil, nil
 	}
 	t, err := s.metadataTitle(ctx, pr, p.key)

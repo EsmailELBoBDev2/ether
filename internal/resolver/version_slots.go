@@ -301,18 +301,16 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 				discCandidates = rankDiscCandidates(clearCands, pinID)
 				strictCands := pinFirst(s.menuAudioCandidates(clearCands, langVersions, req.Title), pinID)
 				candidates = strictCands
-				matchPool := strictCands
 				if s.resolverCfg().OfferHigherVersions {
 					if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
 						if pool, _, e := s.rankCandidatesLocal(forVersionMenu(ctx), req, sreq, relaxed, results, nil, pinID, false); e == nil {
 							clearPool := clearIdentityVariants(pool)
 							discCandidates = append(discCandidates, rankDiscCandidates(clearPool, pinID)...)
 							candidates = pinFirst(s.menuAudioCandidates(clearPool, langVersions, req.Title), pinID)
-							matchPool = candidates
 						}
 					}
 				}
-				auto, autoRemembered = s.slotAutoWithSource(req, s.autoVersionCandidates(req.Client, strictCands), s.autoVersionCandidates(req.Client, matchPool), titleVC, showVC)
+				auto, autoRemembered = s.slotAutoWithSource(req, s.autoVersionCandidates(req.Client, strictCands), titleVC, showVC)
 				if hasOwnerPin && ownerPin.Fallback && auto.ID != ownerPin.Release.ID {
 					// The preference is not the eligible Auto winner, so it
 					// is labelled like any other release.
@@ -579,7 +577,7 @@ func slotLabel(v versionSlot) string {
 }
 
 // slotAutoWithSource mirrors the preferred pin and viewer choice order in Resolve.
-func (s *Service) slotAutoWithSource(req core.ResolveRequest, strict, pool []candidate, titleVC, showVC *ViewerChoice) (core.Release, bool) {
+func (s *Service) slotAutoWithSource(req core.ResolveRequest, strict []candidate, titleVC, showVC *ViewerChoice) (core.Release, bool) {
 	autoReq := req
 	autoReq.Prefer = ""
 	pin, _ := s.pinForResolve(autoReq)
@@ -587,11 +585,6 @@ func (s *Service) slotAutoWithSource(req core.ResolveRequest, strict, pool []can
 		return pin.Release, false
 	}
 	if titleVC != nil {
-		for _, c := range pool {
-			if c.rel.ID == titleVC.Release.ID {
-				return c.rel, true
-			}
-		}
 		for _, c := range strict {
 			if c.rel.ID == titleVC.Release.ID {
 				return c.rel, true
@@ -599,7 +592,7 @@ func (s *Service) slotAutoWithSource(req core.ResolveRequest, strict, pool []can
 		}
 	}
 	if showVC != nil {
-		if matched := s.matchShowChoiceCandidates(showVC, pool, req.Client.Protocol); len(matched) > 0 {
+		if matched := s.matchShowChoiceCandidates(showVC, strict, req.Client.Protocol); len(matched) > 0 {
 			return matched[0].rel, true
 		}
 	}
@@ -1134,7 +1127,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			}
 		}
 	}
-	auto, _ := s.slotAutoWithSource(autoReq, cands, pool, titleVC, showVC)
+	auto, _ := s.slotAutoWithSource(autoReq, cands, titleVC, showVC)
 	picks := s.slotPicks(p.plan, pool, auto, *p.req, titleVC, false)
 	var slotPick core.Release
 	if p.selected >= 0 && p.selected < len(picks) {
@@ -1159,6 +1152,10 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			probe, _ := s.probedMediaFor(c.rel)
 			return equivalent.Allows(c.rel, probe)
 		}
+	}
+	if shown.ID != "" || p.req.PreferredOnly {
+		// A viewer's pick stays in the chosen tier, even when the menu
+		// showed a configured slot before discovery found its first copy.
 		matcher.sameHeight = func(candidate) bool { return false }
 		matcher.stepDown = matcher.sameHeight
 	}
@@ -1423,7 +1420,8 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	// Auto's tier and no lower tier exists (e.g. a bitrate cap already brought
 	// Auto down to the sole fitting 1080p release), Auto itself is at the same
 	// tier — never higher — and serves as the final fallback.
-	if shown.ID == "" && p.slot.Kind == "alternative" && auto.ID != "" && (matcher.targetH == 0 || auto.Info.Height <= matcher.targetH) && ctx.Err() == nil {
+	if shown.ID == "" && p.slot.Kind == "alternative" && auto.ID != "" &&
+		(matcher.targetH == 0 || auto.Info.Height == matcher.targetH || (!p.req.PreferredOnly && auto.Info.Height < matcher.targetH)) && ctx.Err() == nil {
 		for _, c := range pool {
 			if c.rel.ID == auto.ID {
 				if res, err := tryFallback([]candidate{c}); res != nil || ctx.Err() != nil {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -92,6 +94,37 @@ func TestConfiguredAutoDetailUsesProbedReleaseWhilePickedSlotPlays(t *testing.T)
 			}
 		})
 	}
+
+	t.Run("stable IDs beat stale positions with higher slots", func(t *testing.T) {
+		f, pb, resolver := configuredVariantFixture(t)
+		plan := testVariantLists()[fightClub.Key]
+		plan[1].ID = core.VersionSelectorPrefix + "eyJrIjoidGllciIsImgiOjIxNjAsInMiOiJyZW11eCJ9"
+		plan[2] = mkVariant("rel-1080-remux", "1080p Remux", "", false, 1080, "h264", "eac3", false, 9000)
+		plan[2].ID = core.VersionSelectorPrefix + "eyJrIjoidGllciIsImgiOjEwODAsInMiOiJyZW11eCJ9"
+		f.srv.setVariants(&configuredFakeVariants{fakeVariantResolver: resolver, plan: plan})
+		path := "/library/metadata/" + fightClub.Key.String()
+		headers := []string{"X-Plex-Product", "Plex for Apple TV", "Accept", "application/json"}
+		media := configuredResponseMedia(t, f.get(t, path, headers...), fightClub.Key)
+		if len(media) != 3 {
+			t.Fatalf("expected Auto and two picks, got %+v", media)
+		}
+		base := "/video/:/transcode/universal/decision?path=" + path + "&mediaIndex=1"
+		rec := f.get(t, base+"&session=auto&mediaID="+fmt.Sprint(media[0].ID), headers...)
+		if rec.Code != http.StatusOK || pb.prepared != 1 || len(pb.variantCalls) != 0 {
+			t.Fatalf("Auto opened a pick: HTTP %d, exact opens %v", rec.Code, pb.variantCalls)
+		}
+		rec = f.get(t, base+"&session=remux&key="+url.QueryEscape(media[2].Part[0].Key), headers...)
+		if rec.Code != http.StatusOK || len(pb.variantCalls) != 1 || pb.variantCalls[0] != "rel-1080-remux" {
+			t.Fatalf("1080p pick: HTTP %d, exact opens %v", rec.Code, pb.variantCalls)
+		}
+		start := httptest.NewRequest(http.MethodGet, strings.Replace(base, "/decision?", "/start.m3u8?", 1)+"&session=remux", nil)
+		pr := &Request{User: &ownerUser, ClientID: "client-1"}
+		play, err := f.srv.parsePlayRequest(start.WithContext(withRequest(start.Context(), pr)))
+		if err != nil || play.partReleaseID != plan[2].ID {
+			t.Fatalf("start with the same stale position: selector %q, error %v", play.partReleaseID, err)
+		}
+	})
+
 }
 
 func configuredResponseMedia(t *testing.T, r *httptest.ResponseRecorder, key core.RatingKey) []wireMedia {

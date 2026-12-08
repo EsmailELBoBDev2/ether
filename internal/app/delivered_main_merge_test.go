@@ -33,7 +33,7 @@ func TestDeliveredMainMigrationBoundary(t *testing.T) {
 		"viewer_push":            3,
 		"watchlist_episodes":     1,
 		"notify_once":            1,
-		"plexwatch":              7,
+		"plexwatch":              8,
 		"state_plexwatch":        6,
 		"watchsend":              2,
 	}

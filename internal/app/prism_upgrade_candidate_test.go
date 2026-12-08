@@ -31,7 +31,7 @@ var prismCandidateMigrations = map[string]int{
 	"frontend_tickets":           3,
 	"experience_receipts":        5,
 	"handle_reservations":        2,
-	"plexwatch":                  7,
+	"plexwatch":                  8,
 	"state_plexwatch":            6,
 	"watchsend":                  2,
 	"plexmeta":                   3,

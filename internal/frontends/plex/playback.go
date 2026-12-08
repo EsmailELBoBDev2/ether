@@ -1987,7 +1987,7 @@ func (s *Server) decisionMedia(t *frontend.Title, ps *frontend.PlaySession, dec 
 	part.Selected = model.Ptr(true)
 	part.SetAlphabetical()
 	sel := selection{audio: p.audioSel, audioSet: p.audioSel >= 0, subtitle: p.subSel, subtitleSet: p.subSet}
-	streams, sources := s.issuedStreamsWithSources(t.Key, ik, m.ID, info, sel, u)
+	streams, sources := s.issuedStreamsWithSourcesMode(t.Key, ik, m.ID, info, sel, u, estimatedAudioAnonymous)
 	for i := range streams {
 		streams[i].SetAlphabetical()
 		if streams[i].StreamType == 1 {

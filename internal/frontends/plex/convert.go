@@ -1344,7 +1344,11 @@ func (s *Server) issuedStreams(key frontend.RatingKey, ik playIdentityKey, media
 }
 
 func (s *Server) issuedStreamsWithSources(key frontend.RatingKey, ik playIdentityKey, mediaID int64, info frontend.MediaInfo, sel selection, u *frontend.User, requests ...*Request) ([]model.Stream, []int) {
-	out, src := s.renderStreams(key, mediaID, info, sel, u)
+	return s.issuedStreamsWithSourcesMode(key, ik, mediaID, info, sel, u, estimatedAudioHide, requests...)
+}
+
+func (s *Server) issuedStreamsWithSourcesMode(key frontend.RatingKey, ik playIdentityKey, mediaID int64, info frontend.MediaInfo, sel selection, u *frontend.User, mode estimatedAudioMode, requests ...*Request) ([]model.Stream, []int) {
+	out, src := s.renderStreamsWithMode(key, mediaID, info, sel, u, mode)
 	if ik.valid() && ik.key == key && s.playIDs != nil {
 		s.playIDs.issueStreams(ik, mediaID, out, src, info, s.now())
 	}
@@ -1358,6 +1362,7 @@ type estimatedAudioMode int
 
 const (
 	estimatedAudioHide estimatedAudioMode = iota
+	estimatedAudioAnonymous
 	estimatedAudioAll
 )
 
@@ -1394,10 +1399,25 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 			slotCounts[slot]++
 		}
 	}
-	hideAudio := mode == estimatedAudioHide && frontend.HideEstimatedAudioTracks(info)
+	hideEstimated := frontend.HideEstimatedAudioTracks(info)
+	if mode == estimatedAudioAnonymous && hideEstimated &&
+		(audioSelected < 0 || audioSelected >= len(info.Streams) || info.Streams[audioSelected].Type != "audio") {
+		audioSelected = pickAudio(info, s.audioLanguages(u))
+	}
 	for i, st := range info.Streams {
-		if hideAudio && st.Type == "audio" {
-			continue
+		if hideEstimated && st.Type == "audio" {
+			switch mode {
+			case estimatedAudioHide:
+				continue
+			case estimatedAudioAnonymous:
+				if i != audioSelected {
+					continue
+				}
+				st.Language = ""
+				st.ImplicitLanguage = ""
+				st.Title = ""
+				st.Default = true
+			}
 		}
 		id := s.assignStream(context.Background(), u, frontend.StreamBinding{
 			Key: key, PartID: partID, Index: i, Info: st, Estimated: info.Estimated,

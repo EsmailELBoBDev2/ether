@@ -355,8 +355,11 @@ func TestIssue624StartUpgradesEstimatedDecisionOnceProbed(t *testing.T) {
 	// Decision runs while session info is still estimated (audio stream 1).
 	dec := f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/"+key+
 		"&directPlay=0&directStream=1&protocol=hls&session=s624-late", hdr...)
-	if dec.Code != http.StatusOK || len(audioTags(dec.Body.String())) != 0 {
-		t.Fatalf("estimated decision should omit guessed tracks: %d %s", dec.Code, dec.Body.String())
+	tracks := audioTags(dec.Body.String())
+	if dec.Code != http.StatusOK || len(tracks) != 1 ||
+		streamAttr(tracks[0], "selected") != "1" || streamAttr(tracks[0], "decision") == "" ||
+		streamAttr(tracks[0], "language") != "" || streamAttr(tracks[0], "languageCode") != "" || streamAttr(tracks[0], "languageTag") != "" {
+		t.Fatalf("estimated decision should keep one anonymous delivery audio stream: %d %s", dec.Code, dec.Body.String())
 	}
 	if f.trans.lastOpts.AudioStream != 1 {
 		t.Fatalf("estimated decision audio = %d, want 1", f.trans.lastOpts.AudioStream)
@@ -413,4 +416,46 @@ func selectedMediaAudioTags(body string) []string {
 		return audioTags(firstBlock)
 	}
 	return audioTags(body)
+}
+
+func TestIssue624EstimatedDecisionDirectPlayAndTranscodeKeepAnonymousAudio(t *testing.T) {
+	info := issue624PlaceholderInfo()
+	info.Streams[1].Language = "en"
+	info.Streams = append(info.Streams, core.StreamInfo{Index: 2, Type: "audio", Codec: "aac", Channels: 2, Language: "pt"})
+	f := newFixture()
+	defer f.srv.Close()
+	f.playback.info = info
+	f.playback.resolution = &core.Resolution{
+		Release:        core.Release{ID: "usenet-624-dp", Name: "Movie.2017.1080p.DUAL-DM", Protocol: core.ProtocolUsenet},
+		HealthVerified: true,
+	}
+	f.srv.setTranscoder(&issue459Transcoder{fakeTranscoder: f.trans})
+	key := fightClub.Key.String()
+	hdr := []string{
+		"X-Plex-Product", "Plex for Amazon FireTV",
+		"X-Plex-Platform", "Android",
+		"X-Plex-Device", "AFTKRT",
+		"X-Plex-Client-Identifier", "firetv-624-dp",
+		"X-Plex-Session-Identifier", "play-firetv-624-dp",
+		"X-Plex-Client-Profile-Extra", "add-direct-play-profile(type=videoProfile&container=mkv&videoCodec=h264&audioCodec=aac)",
+	}
+	// Direct play: one anonymous audio track with location="direct", no guessed language.
+	dp := f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/"+key+
+		"&directPlay=1&directStream=1&protocol=hls&session=s624-dp", hdr...)
+	dpTracks := audioTags(dp.Body.String())
+	if dp.Code != http.StatusOK || !strings.Contains(dp.Body.String(), `decision="directplay"`) || len(dpTracks) != 1 ||
+		streamAttr(dpTracks[0], "selected") != "1" || streamAttr(dpTracks[0], "location") != "direct" ||
+		streamAttr(dpTracks[0], "language") != "" || streamAttr(dpTracks[0], "languageCode") != "" || streamAttr(dpTracks[0], "languageTag") != "" {
+		t.Fatalf("estimated direct-play decision = %d %s", dp.Code, dp.Body.String())
+	}
+	// Transcode: one anonymous audio delivery track with segments-av, no guessed language.
+	tc := f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/"+key+
+		"&directPlay=0&directStream=1&protocol=hls&session=s624-tc", hdr...)
+	tcTracks := audioTags(tc.Body.String())
+	if tc.Code != http.StatusOK || !strings.Contains(tc.Body.String(), `decision="transcode"`) || len(tcTracks) != 1 ||
+		streamAttr(tcTracks[0], "selected") != "1" || streamAttr(tcTracks[0], "location") != "segments-av" ||
+		streamAttr(tcTracks[0], "decision") == "" ||
+		streamAttr(tcTracks[0], "language") != "" || streamAttr(tcTracks[0], "languageCode") != "" || streamAttr(tcTracks[0], "languageTag") != "" {
+		t.Fatalf("estimated transcode decision = %d %s", tc.Code, tc.Body.String())
+	}
 }

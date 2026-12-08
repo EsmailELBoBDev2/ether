@@ -191,11 +191,6 @@ func parseM3U(r io.Reader, sourceID string) ([]Channel, m3uStats, error) {
 		}
 		if strings.HasPrefix(line, "#EXTINF:") {
 			pendingHeaders = nil
-			attrs := map[string]string{}
-			for _, m := range m3uAttr.FindAllStringSubmatch(line, -1) {
-				attrs[strings.ToLower(m[1])] = m[2]
-				playlistMediaHeader(&pendingHeaders, m[1], m[2])
-			}
 			// Commas inside quoted attributes are not the display-name separator.
 			quote := false
 			comma := -1
@@ -207,6 +202,15 @@ func parseM3U(r io.Reader, sourceID string) ([]Channel, m3uStats, error) {
 					comma = i
 					break
 				}
+			}
+			attributes := line
+			if comma >= 0 {
+				attributes = line[:comma]
+			}
+			attrs := map[string]string{}
+			for _, m := range m3uAttr.FindAllStringSubmatch(attributes, -1) {
+				attrs[strings.ToLower(m[1])] = m[2]
+				playlistMediaHeader(&pendingHeaders, m[1], m[2])
 			}
 			name := attrs["tvg-name"]
 			if comma >= 0 && strings.TrimSpace(line[comma+1:]) != "" {

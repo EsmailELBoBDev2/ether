@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -81,6 +80,7 @@ func (s *Service) acquireOwnedRelay(ctx context.Context, ss *session, info core.
 			if err != nil {
 				return nil, err
 			}
+			go s.runSharedRelay(p.sess.Load().ctx, key, sh)
 			return s.sharedRelayLease(key, sh), nil
 		}
 		if sh.p != nil && sh.stopping == nil {
@@ -115,8 +115,9 @@ func (s *Service) openSharedRelay(ctx context.Context, viewer *session, info cor
 		inputSource: viewer.inputSource, inputURL: viewer.inputURL, inputHeaders: viewer.inputHeaders,
 		sniffedManifest: viewer.sniffedManifest, steadyRefused: viewer.steadyRefused,
 	}
-	s.transferInput(viewer, input)
+	replaced := s.transferInput(viewer, input)
 	viewer.mu.Unlock()
+	s.inputRelay.releaseGrant(replaced)
 	started := false
 	defer func() {
 		if !started {
@@ -129,34 +130,55 @@ func (s *Service) openSharedRelay(ctx context.Context, viewer *session, info cor
 	if err := p.start(ctx, info, dec, cut, false, true); err != nil {
 		cancel()
 		viewer.mu.Lock()
+		var replaced *inputGrant
 		if !viewer.closed && (viewer.ctx == nil || viewer.ctx.Err() == nil) {
-			s.transferInput(input, viewer)
+			replaced = s.transferInput(input, viewer)
 		}
 		viewer.mu.Unlock()
+		s.inputRelay.releaseGrant(replaced)
 		s.revokeInput(input)
 		return nil, nil, err
 	}
 	s.enableOwnedTimeshift(p.tl, input.info.Channel)
 	go p.tl.run(lifetime)
-	var stopOnce sync.Once
 	stop := func() {
-		stopOnce.Do(func() {
-			cancel()
-			defer s.revokeInput(input)
-			p.close()
-		})
+		cancel()
+		defer s.revokeInput(input)
+		p.close()
 	}
-	go func() {
-		defer stop()
-		defer func() {
-			if recover() != nil {
-				p.tl.fail(core.ErrNotAvailable)
-			}
-		}()
-		p.run(lifetime)
-	}()
 	started = true
 	return p, stop, nil
+}
+
+func (s *Service) runSharedRelay(ctx context.Context, key relayOutputKey, sh *sharedRelay) {
+	defer func() {
+		panicked := recover() != nil
+		state := &s.direct
+		state.mu.Lock()
+		stop := sh.stopping == nil
+		if stop {
+			sh.stopping = make(chan struct{})
+		}
+		state.mu.Unlock()
+		if stop {
+			defer s.stopSharedRelay(key, sh)
+		}
+		if panicked {
+			sh.p.tl.fail(core.ErrNotAvailable)
+		}
+	}()
+	sh.p.run(ctx)
+}
+
+func (s *Service) stopSharedRelay(key relayOutputKey, sh *sharedRelay) {
+	defer func() {
+		state := &s.direct
+		state.mu.Lock()
+		delete(state.relays, key)
+		close(sh.stopping)
+		state.mu.Unlock()
+	}()
+	sh.stop()
 }
 
 func (s *Service) sharedRelayLease(key relayOutputKey, sh *sharedRelay) *ownedLease {
@@ -164,19 +186,13 @@ func (s *Service) sharedRelayLease(key relayOutputKey, sh *sharedRelay) *ownedLe
 		state := &s.direct
 		state.mu.Lock()
 		sh.refs--
-		last := sh.refs == 0
-		if last {
+		stop := sh.refs == 0 && sh.stopping == nil
+		if stop {
 			sh.stopping = make(chan struct{})
 		}
 		state.mu.Unlock()
-		if last {
-			defer func() {
-				state.mu.Lock()
-				delete(state.relays, key)
-				close(sh.stopping)
-				state.mu.Unlock()
-			}()
-			sh.stop()
+		if stop {
+			s.stopSharedRelay(key, sh)
 		}
 	}}
 }

@@ -246,7 +246,7 @@ func continuousTeeArgs(r EncoderRequest, base string, startSeq, tsOffsetTick int
 
 	var args []string
 	if tsOffsetTick > 0 {
-		offsetSec := continuousFrameTime(f, tsOffsetTick).Seconds()
+		offsetSec := f.FrameTime(tsOffsetTick).Seconds()
 		args = append(args, "-output_ts_offset", strconv.FormatFloat(offsetSec, 'f', 6, 64))
 	}
 
@@ -254,7 +254,7 @@ func continuousTeeArgs(r EncoderRequest, base string, startSeq, tsOffsetTick int
 	if startSeq < int64(len(startup)) {
 		initial := duration / 4
 		if r.LiveSource && g >= 8 {
-			initial = continuousFrameTime(f, startup[1]).Seconds()
+			initial = f.FrameTime(startup[1]).Seconds()
 		}
 		hlsOpts += ":hls_init_time=" + strconv.FormatFloat(initial, 'f', 6, 64)
 	}

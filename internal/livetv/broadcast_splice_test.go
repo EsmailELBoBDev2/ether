@@ -33,7 +33,7 @@ func TestLiveChangeStormFailsOver(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	first := &changingLiveDecoder{}
-	d := &providerBroadcastDecoder{Decoder: first, planner: p, sourceID: "primary", life: ctx, frame: time.Second / 30}
+	d := &providerBroadcastDecoder{decoder: first, planner: p, sourceID: "primary", life: ctx, frame: time.Second / 30}
 	defer d.Close()
 	opens := 1
 	d.reopen = func() (transcode.Decoder, error) {
@@ -47,7 +47,7 @@ func TestLiveChangeStormFailsOver(t *testing.T) {
 	if !errors.Is(err, errSteadyChangeStorm) || opens != steadyChangeLimit {
 		t.Fatalf("opens=%d error=%v, want three distinct failed decoders then change storm", opens, err)
 	}
-	if d.Decoder != first || d.aired.Load() != 0 {
+	if d.currentDecoder() != first || d.aired.Load() != 0 {
 		t.Fatal("failed splices replaced the current decoder or reported playback")
 	}
 	at := l.failed("primary", err, false, false, sources, now)
@@ -84,10 +84,10 @@ func TestLiveChangeStormFailsOver(t *testing.T) {
 	// One change with a good successor splices a picture through the same
 	// wrapper, even before the first picture and without a starvation interface.
 	p.ladder = newSteadyLadder()
-	healed := &providerBroadcastDecoder{Decoder: &changingLiveDecoder{}, planner: p, sourceID: "healed", life: ctx, frame: time.Second / 30, ready: func() {}}
+	healed := &providerBroadcastDecoder{decoder: &changingLiveDecoder{}, planner: p, sourceID: "healed", life: ctx, frame: time.Second / 30, ready: func() {}}
 	defer healed.Close()
 	healed.reopen = func() (transcode.Decoder, error) { return &changingLiveDecoder{picture: true}, nil }
-	healed.cur = startPump(ctx, healed.Decoder)
+	healed.cur = startPump(ctx, healed.currentDecoder())
 	oldPump := healed.cur
 	frame, err := healed.Next(ctx)
 	if err != nil || !frame.SourcePTSValid || !healed.passed {

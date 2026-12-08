@@ -739,6 +739,10 @@ func steadyRendition(f transcode.RawFormat, full int, caps core.ClientCaps) (int
 			height = h
 		}
 	}
+	if caps.MaxHeight > 0 && caps.MaxHeight < height {
+		height = max(2, caps.MaxHeight&^1)
+		bitrate = full * height * height / (f.Height * f.Height)
+	}
 	if caps.MaxBitrateKbps > 0 && caps.MaxBitrateKbps < bitrate {
 		bitrate = caps.MaxBitrateKbps
 		for _, h := range []int{720, 576, 480} {

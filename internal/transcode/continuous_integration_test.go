@@ -99,7 +99,7 @@ func TestContinuousPlayout(t *testing.T) {
 	}
 	for i, seg := range segments {
 		start, frames := continuousSegmentFrames(format, 4*time.Second, false, int64(i))
-		if seg.Seq != int64(i) || seg.Duration != continuousFrameTime(format, frames) || !seg.Start.Equal(segments[0].Start.Add(continuousFrameTime(format, start))) {
+		if seg.Seq != int64(i) || seg.Duration != format.FrameTime(frames) || !seg.Start.Equal(segments[0].Start.Add(format.FrameTime(start))) {
 			t.Fatalf("segment clock: %v", segments)
 		}
 	}

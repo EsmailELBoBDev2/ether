@@ -300,6 +300,10 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 	return progress, nil
 }
 
+// Retain a bounded number of origin lookups. The timeline owns the copies
+// referenced by published segments, so dropping these entries is safe.
+const maxIngestResources = 256
+
 func (in *hlsIngest) fetch(ctx context.Context, s playlistSegment, target time.Duration) (*ownedSegment, error) {
 	seg := &ownedSegment{dur: s.dur, origin: in.origin.label()}
 	if seg.dur <= 0 {
@@ -311,7 +315,7 @@ func (in *hlsIngest) fetch(ctx context.Context, s playlistSegment, target time.D
 		// After a discontinuity the map applies anew (RFC 8216 4.3.2.5),
 		// and a local producer serves its restarted run's init under the
 		// same URI: fetch it again rather than reuse the old program's.
-		if !ok || s.disc {
+		if !ok || s.disc || !in.tl.hasResource(res) {
 			data, err := in.origin.get(ctx, s.mapURI, s.mapLen, s.mapOff)
 			if err != nil {
 				return nil, fmt.Errorf("init section: %w", err)
@@ -326,6 +330,9 @@ func (in *hlsIngest) fetch(ctx context.Context, s playlistSegment, target time.D
 			}
 			res = "om-" + stableID(string(data)) + ".mp4"
 			in.tl.addResource(res, data, "video/mp4")
+			if !ok && len(in.maps) >= maxIngestResources {
+				clear(in.maps)
+			}
 			in.maps[mapKey] = res
 		}
 		seg.mapRes = res
@@ -344,6 +351,9 @@ func (in *hlsIngest) fetch(ctx context.Context, s playlistSegment, target time.D
 			}
 			k = keyEntry{res: "ok-" + stableID(s.key.uri, string(data)), data: data}
 			in.tl.addResource(k.res, data, "application/octet-stream")
+			if len(in.keys) >= maxIngestResources {
+				clear(in.keys)
+			}
 			in.keys[s.key.uri] = k
 		}
 		if !in.tl.hasResource(k.res) {

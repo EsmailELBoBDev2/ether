@@ -83,10 +83,10 @@ type starving interface {
 // candidate in when the current one starves.
 func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame, error) {
 	if d.reopen == nil {
-		return d.Decoder.Next(ctx)
+		return d.currentDecoder().Next(ctx)
 	}
 	if d.cur == nil {
-		d.cur = startPump(d.life, d.Decoder)
+		d.cur = startPump(d.life, d.currentDecoder())
 	}
 	tick := time.NewTicker(splicePoll)
 	defer tick.Stop()
@@ -137,7 +137,7 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 		}
 		var starved time.Duration
 		var errored bool
-		if source, ok := d.Decoder.(starving); ok {
+		if source, ok := d.currentDecoder().(starving); ok {
 			starved, errored = source.StarvingErrors()
 		}
 		open, switchAfter := quietOpenAfter, quietSwitchAfter
@@ -152,7 +152,10 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			frame := d.cand.held.frame
 			d.cand.held = nil
 			d.cur.close()
-			d.Decoder, d.cur, d.cand = d.cand.dec, d.cand, nil
+			d.decoderMu.Lock()
+			d.decoder = d.cand.dec
+			d.decoderMu.Unlock()
+			d.cur, d.cand = d.cand, nil
 			d.planner.logger().Info("live input spliced to a new decoder", "input", d.sourceID, "reason", "stream change", "starved", starved, "confirmed", failed)
 			return frame, nil
 		case d.cand != nil && time.Since(d.cand.opened) >= steadyFirstFrameRejoin:
@@ -221,5 +224,5 @@ func (d *providerBroadcastDecoder) Close() error {
 	if d.cur != nil {
 		d.cur.cancel()
 	}
-	return d.Decoder.Close()
+	return d.currentDecoder().Close()
 }

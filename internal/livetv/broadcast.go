@@ -15,6 +15,17 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
+func (b *broadcast) atSegmentBoundary() bool {
+	// The exact rational frame time is a segment multiple every
+	// divisor/gcd frames, even when that frame time has fractional nanos.
+	divisor := int64(b.segment) * int64(b.format.FPSNum)
+	a, c := divisor, int64(time.Second)*int64(b.format.FPSDen)
+	for c != 0 {
+		a, c = c, a%c
+	}
+	return b.tick%(divisor/a) == 0
+}
+
 const broadcastPrewarm = 20 * time.Second
 const programmePrewarm = 3 * time.Minute
 const broadcastStall = 1500 * time.Millisecond
@@ -909,7 +920,7 @@ func (b *broadcast) run() {
 		if b.idle(now) {
 			return
 		}
-		scheduled := b.origin.Add(time.Duration(b.tick) * time.Second * time.Duration(b.format.FPSDen) / time.Duration(b.format.FPSNum))
+		scheduled := b.origin.Add(b.format.FrameTime(b.tick))
 		// A live input's burst spends its provider backlog, the server
 		// reserve: it stops at its target lead, not at a published edge
 		// that trails the encoder. File inputs allow two encoder segments of
@@ -953,7 +964,7 @@ func (b *broadcast) run() {
 			// spending reserve the provider input already holds.
 			b.lead += time.Second * time.Duration(b.format.FPSDen) / time.Duration(b.format.FPSNum) / 20
 		}
-		next := b.origin.Add(time.Duration(b.tick) * time.Second * time.Duration(b.format.FPSDen) / time.Duration(b.format.FPSNum)).Add(-b.lead)
+		next := b.origin.Add(b.format.FrameTime(b.tick)).Add(-b.lead)
 		delay := time.Until(next)
 		if b.bursting {
 			delay = 0
@@ -1224,7 +1235,7 @@ func (b *broadcast) step(now time.Time) bool {
 	// a segment cut. Waiting here used to stop the already-playing playlist.
 	titleOpening := b.intro.element == "tonight" || b.intro.element == "upnext"
 	if titleOpening && !b.airedProgramme && current.programme && !now.Before(b.introUntil) {
-		boundary := (b.tick*int64(b.format.FPSDen)*int64(time.Second))%int64(b.segment*time.Duration(b.format.FPSNum)) == 0
+		boundary := b.atSegmentBoundary()
 		if (!b.intro.fill && !boundary) || b.current == nil || len(b.current.frames) == 0 {
 			// Pace title extensions at the live clock; only speculative ticks
 			// wait, never ticks needed to finish a published segment.
@@ -1284,7 +1295,7 @@ func (b *broadcast) step(now time.Time) bool {
 	mode := "screen"
 	pulledSourceFrame := false
 	momentBoundary := !current.liveMoment || b.current == nil || !b.current.lastFrameAt.IsZero() ||
-		(b.tick*int64(b.format.FPSDen)*int64(time.Second))%int64(b.segment*time.Duration(b.format.FPSNum)) == 0
+		b.atSegmentBoundary()
 	if b.current != nil && momentBoundary && !momentFallback && (!introActive || b.intro.fill) {
 		paceSrc, canPace := b.planner.(reservePaceSource)
 		usePacer := canPace && b.pacer != nil && !b.bursting && !introActive && current.programme && current.mediaKey == 0 && !b.current.lastFrameAt.IsZero()
@@ -1567,7 +1578,7 @@ func (b *broadcast) step(now time.Time) bool {
 		mode = "pod-extension"
 	}
 	if frame.Video == nil && introActive && !b.introFallback && b.introInput != nil {
-		boundary := (b.tick*int64(b.format.FPSDen)*int64(time.Second))%int64(b.segment*time.Duration(b.format.FPSNum)) == 0
+		boundary := b.atSegmentBoundary()
 		if b.introPending.Video != nil {
 			if boundary {
 				frame = b.introPending
@@ -1605,7 +1616,7 @@ func (b *broadcast) step(now time.Time) bool {
 	// without an opening title use their prewarmed signal screen instead.
 	if frame.Video == nil && !introActive && current.programme && (b.momentCardPlan.id != "" || b.coldHoldFrame.Video != nil) && now.Before(b.coldHoldUntil) {
 		if b.momentCard != nil {
-			boundary := (b.tick*int64(b.format.FPSDen)*int64(time.Second))%int64(b.segment*time.Duration(b.format.FPSNum)) == 0
+			boundary := b.atSegmentBoundary()
 			if b.momentCardPending.Video != nil {
 				if boundary {
 					frame = b.momentCardPending

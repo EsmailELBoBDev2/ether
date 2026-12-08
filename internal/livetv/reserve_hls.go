@@ -85,7 +85,7 @@ func parseHLSPDT(raw string) (time.Time, bool) {
 
 func parseHLSMedia(b []byte, base *url.URL) *hlsMedia {
 	m := &hlsMedia{base: base}
-	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	lines := strings.Split(strings.ReplaceAll(string(trimManifestHead(b)), "\r\n", "\n"), "\n")
 	var cur []string
 	inSegs := false
 	var dur time.Duration
@@ -591,7 +591,7 @@ func shiftMediaSequence(body []byte, shift int64) []byte {
 	if shift == 0 || len(body) == 0 {
 		return body
 	}
-	lines := strings.Split(string(body), "\n")
+	lines := strings.Split(string(trimManifestHead(body)), "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "#EXTM3U" {
 		return body
 	}

@@ -153,6 +153,6 @@ func (s *Service) startFromTuneFacts(ctx, probeCtx context.Context, ss *session,
 	ss.owned.close()
 	ss.owned, ss.relayInfo = nil, nil
 	s.revokeInput(ss)
-	s.transferInput(check, ss)
+	s.inputRelay.releaseGrant(s.transferInput(check, ss))
 	return true, s.startIPTVRelay(ctx, ss, captured)
 }

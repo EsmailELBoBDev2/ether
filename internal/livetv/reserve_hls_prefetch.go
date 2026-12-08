@@ -231,23 +231,24 @@ func (h *hlsInput) evictLocked(list string, served int64) {
 // startup timestamp-probe cache, waiting for one still in flight. It reports
 // false when the segment was not prefetched.
 func (s *Service) servePrefetched(w http.ResponseWriter, r *http.Request, g *inputGrant, raw string) bool {
+	if r.Header.Get("Range") != "" {
+		return false
+	}
 	h := g.hlsIfAny()
 	if h == nil {
 		return false
 	}
-	if r.Header.Get("Range") == "" {
-		if cached, ok := h.getStartupCache(raw, true); ok {
-			if !cached.reusable {
-				h.servedSegment(raw)
-			}
-			if mt, params, err := mime.ParseMediaType(cached.ctype); err == nil {
-				w.Header().Set("Content-Type", mime.FormatMediaType(mt, params))
-			}
-			w.Header().Set("Content-Length", strconv.Itoa(len(cached.body)))
-			w.Header().Set("Cache-Control", "no-store")
-			_, _ = w.Write(cached.body)
-			return true
+	if cached, ok := h.getStartupCache(raw, true); ok {
+		if !cached.reusable {
+			h.servedSegment(raw)
 		}
+		if mt, params, err := mime.ParseMediaType(cached.ctype); err == nil {
+			w.Header().Set("Content-Type", mime.FormatMediaType(mt, params))
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(cached.body)))
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(cached.body)
+		return true
 	}
 	f := h.prefetched(raw)
 	if f == nil {

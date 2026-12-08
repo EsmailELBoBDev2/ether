@@ -61,6 +61,7 @@ type session struct {
 	catchUp             *catchUpSession
 	outputProvider      *providerChange // direct DASH or HTTP input
 	broadcastPolicy     broadcastViewerPolicy
+	broadcastPolicyRead uint64
 	broadcast           *broadcastLease
 	ephemeral           bool
 	allowCheck          func(context.Context, *core.User) error
@@ -1163,12 +1164,13 @@ func (s *Service) startIPTVSession(ctx context.Context, ss *session) error {
 	ss.publishOwnedLocked(stage.owned)
 	ss.startDeadline = stage.startDeadline
 	ss.broadcast = stage.broadcast
-	s.transferInput(stage, ss)
+	replaced := s.transferInput(stage, ss)
 	if ss.owned != nil && ss.owned.relay != nil && !ss.owned.relay.shared {
 		ss.owned.relay.bind(ss)
 	}
 	published = true
 	ss.mu.Unlock()
+	s.inputRelay.releaseGrant(replaced)
 	return nil
 }
 

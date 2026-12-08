@@ -724,7 +724,7 @@ func (p *providerBroadcastPlanner) wrap(ctx context.Context, src StreamSource, l
 			provider = g.provider
 		}
 	}
-	return &providerBroadcastDecoder{reopen: reopen, life: life, cancel: cancel, Decoder: d, planner: p, provider: provider, sourceID: src.ID, firstFrame: firstFrame, started: time.Now(), frame: time.Second * time.Duration(p.format.FPSDen) / time.Duration(p.format.FPSNum), ready: func() {}, healthy: func() {
+	return &providerBroadcastDecoder{reopen: reopen, life: life, cancel: cancel, decoder: d, planner: p, provider: provider, sourceID: src.ID, firstFrame: firstFrame, started: time.Now(), frame: time.Second * time.Duration(p.format.FPSDen) / time.Duration(p.format.FPSNum), ready: func() {}, healthy: func() {
 		p.s.recordSourceHealth(c.ID, src, nil, true)
 		p.mu.Lock()
 		p.ladder.delivered(src.ID)
@@ -892,8 +892,9 @@ func (s *Service) trackBroadcastProvider(account, channel, id string) (func(), e
 // it never replays media this source already aired, bounds the wait for the
 // first picture, and reports delivery and stress to the planner.
 type providerBroadcastDecoder struct {
-	provider servingProvider
-	transcode.Decoder
+	provider   servingProvider
+	decoder    transcode.Decoder
+	decoderMu  sync.Mutex // protects the decoder reference across splices
 	planner    *providerBroadcastPlanner
 	sourceID   string
 	once       sync.Once
@@ -916,6 +917,12 @@ type providerBroadcastDecoder struct {
 	nextMu        sync.Mutex // protects splice state during Next and Close
 	lastCandidate time.Time
 	changeAired   int64 // aired ticks at the previous distinct change
+}
+
+func (d *providerBroadcastDecoder) currentDecoder() transcode.Decoder {
+	d.decoderMu.Lock()
+	defer d.decoderMu.Unlock()
+	return d.decoder
 }
 
 func (d *providerBroadcastDecoder) Next(ctx context.Context) (transcode.RawFrame, error) {
@@ -964,7 +971,7 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 			}
 			d.passed = true
 			details := ""
-			if source, ok := d.Decoder.(interface{ Diagnostics() string }); ok {
+			if source, ok := d.currentDecoder().(interface{ Diagnostics() string }); ok {
 				details = source.Diagnostics()
 			}
 			d.planner.logger().Debug("live input first picture", "input", d.sourceID, "waited", time.Since(d.started), "skippedAired", d.skipped, "pts", frame.SourcePTS, "floor", floor, "decoder", details)
@@ -1019,7 +1026,7 @@ func (d *providerBroadcastDecoder) Diagnostics() string {
 	floor := d.planner.lastAired[d.sourceID]
 	d.planner.mu.Unlock()
 	details := ""
-	if source, ok := d.Decoder.(interface{ Diagnostics() string }); ok {
+	if source, ok := d.currentDecoder().(interface{ Diagnostics() string }); ok {
 		details = source.Diagnostics()
 	}
 	return fmt.Sprintf("lastAiredSourcePTS=%s %s", floor, details)

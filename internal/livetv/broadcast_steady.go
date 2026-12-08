@@ -543,13 +543,16 @@ func (s *Service) reserveDirectViewer(u *core.User, caps core.ClientCaps, ss *se
 // probeCacheKey is the live probe cache key of a granted input (upstream URL
 // and headers, never the per-tune relay token).
 func probeCacheKey(ss *session) string {
-	key := ss.inputURL
-	if len(ss.inputHeaders) != 0 {
-		encoded, _ := json.Marshal(ss.inputHeaders)
-		key = stableID(ss.inputURL, string(encoded))
+	ss.mu.Lock()
+	raw, headers, caps := ss.inputURL, ss.inputHeaders, ss.caps
+	ss.mu.Unlock()
+	key := raw
+	if len(headers) != 0 {
+		encoded, _ := json.Marshal(headers)
+		key = stableID(raw, string(encoded))
 	}
-	if ss.caps.MaxHeight > 0 || ss.caps.MaxBitrateKbps > 0 {
-		key = stableID(key, variantClass(core.ClientCaps{MaxHeight: ss.caps.MaxHeight, MaxBitrateKbps: ss.caps.MaxBitrateKbps}))
+	if caps.MaxHeight > 0 || caps.MaxBitrateKbps > 0 {
+		key = stableID(key, variantClass(core.ClientCaps{MaxHeight: caps.MaxHeight, MaxBitrateKbps: caps.MaxBitrateKbps}))
 	}
 	return key
 }

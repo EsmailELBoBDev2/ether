@@ -138,7 +138,8 @@ func parseByteRange(v string, implicitOffset int64) (n, off int64, ok bool) {
 // base keeps URIs verbatim (local relay origins).
 func parseMediaPlaylist(body []byte, base *url.URL) (mediaPlaylist, bool) {
 	var m mediaPlaylist
-	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte("#EXTM3U")) {
+	body = trimManifestHead(body)
+	if !bytes.HasPrefix(body, []byte("#EXTM3U")) {
 		return m, false
 	}
 	var cur playlistSegment
@@ -314,8 +315,12 @@ func (m masterPlaylist) audioGroupURIs(group, videoURI string) []string {
 func variantClass(caps core.ClientCaps) string {
 	h := caps.MaxHeight
 	kbps := caps.MaxBitrateKbps
-	hevc := caps.SupportsVideo("hevc") || len(caps.VideoCodecs) == 0
-	return strconv.Itoa(h) + "/" + strconv.Itoa(kbps) + "/" + strconv.FormatBool(hevc)
+	return strconv.Itoa(h) + "/" + strconv.Itoa(kbps) + "/" +
+		strconv.FormatBool(supportsVariantCodec(caps, "hevc")) + "/" + strconv.FormatBool(supportsVariantCodec(caps, "av1"))
+}
+
+func supportsVariantCodec(caps core.ClientCaps, codec string) bool {
+	return len(caps.VideoCodecs) == 0 || caps.SupportsVideo(codec)
 }
 
 // pickVariant ranks audio-bearing variants first, then quality within the
@@ -327,11 +332,11 @@ func pickVariant(m masterPlaylist, caps core.ClientCaps) (hlsVariant, bool) {
 				c = strings.TrimSpace(c)
 				switch {
 				case strings.HasPrefix(c, "hvc1"), strings.HasPrefix(c, "hev1"):
-					if !caps.SupportsVideo("hevc") {
+					if !supportsVariantCodec(caps, "hevc") {
 						return false
 					}
 				case strings.HasPrefix(c, "av01"):
-					if !caps.SupportsVideo("av1") {
+					if !supportsVariantCodec(caps, "av1") {
 						return false
 					}
 				}

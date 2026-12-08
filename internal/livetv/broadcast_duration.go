@@ -82,7 +82,7 @@ func (b *broadcast) finishedProgramme(plan broadcastPlan, input *broadcastInput,
 		return false
 	}
 	source := input.source
-	position := source.offset + time.Duration(input.decodedFrames)*time.Second*time.Duration(b.format.FPSDen)/time.Duration(b.format.FPSNum)
+	position := source.offset + b.format.FrameTime(input.decodedFrames)
 	atSourceEnd := source.duration > 0 && position >= source.duration-programmeEOFMargin
 	if !atSourceEnd && plan.end.After(now.Add(programmeEOFMargin)) {
 		return false

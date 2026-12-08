@@ -36,8 +36,9 @@ const (
 	tsWrap       = int64(1) << 33
 	tsNoPID      = -1
 	tsMarkEvery  = tsClockHz / 10 // a time mark at most every 100 ms
-	tsSeekLimit  = 24 << 20       // give up waiting for a keyframe after this much
-	tsPCRMaxStep = 2 * tsClockHz  // a larger PCR step is a discontinuity, not playtime
+	tsHeldLimit  = (4 << 20) / tsPacket
+	tsSeekLimit  = 24 << 20      // give up waiting for a keyframe after this much
+	tsPCRMaxStep = 2 * tsClockHz // a larger PCR step is a discontinuity, not playtime
 	// tsSameClock is how close two connections' clocks must be to count as
 	// one provider timeline.
 	tsSameClock = 60 * tsClockHz
@@ -198,6 +199,7 @@ func (s *tsSplicer) feed(p []byte, out []byte, at int64) ([]byte, []tsMark) {
 				marks = append(marks, m)
 			}
 		}
+		clear(s.held)
 		s.held = s.held[:0]
 	}
 	queue := func(pkt []byte, key bool) {
@@ -207,7 +209,8 @@ func (s *tsSplicer) feed(p []byte, out []byte, at int64) ([]byte, []tsMark) {
 			commit()
 		}
 		s.held = append(s.held, tsHeld{pkt: pkt, key: key, video: id == s.videoPID, format: s.format})
-		if s.videoPID == tsNoPID {
+		if s.videoPID == tsNoPID || len(s.held) >= tsHeldLimit {
+			// A broken video PID may never announce another frame.
 			commit()
 		}
 	}

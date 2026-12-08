@@ -55,6 +55,10 @@ func (i *instance) liveRecordingViewer(w http.ResponseWriter, r *http.Request) (
 		i.unavailable(w, r)
 		return nil, nil, false
 	}
+	if err := rec.LiveRecordAccess(r.Context(), v); err != nil {
+		liveRecordingFail(w, r, err)
+		return nil, nil, false
+	}
 	return rec, v, true
 }
 

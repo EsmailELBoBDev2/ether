@@ -383,6 +383,7 @@ func (m *Manager) fail(w http.ResponseWriter, err error) {
 	var pie *PermissionIncreaseError
 	var runtimeError *wasm.Error
 	var input *CollectionInputError
+	var versionErr *EtherVersionError
 	switch {
 	case errors.Is(err, operatorpolicy.ErrDisabled):
 		operatorpolicy.DenyHTTP(w, err.Error())
@@ -407,6 +408,10 @@ func (m *Manager) fail(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
 			"code": "permission_increase", "message": "This update asks for more access. Review it, then confirm.",
 			"fields": fields, "confirmation": pie.confirmation,
+		}})
+	case errors.As(err, &versionErr):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
+			"code": "plugin_needs_newer_ether", "message": versionErr.Error(), "minEther": versionErr.Minimum,
 		}})
 	case errors.Is(err, ErrNoUpdateSource):
 		writeErr(w, http.StatusConflict, "no_update_source", "This plugin was installed from a file and the marketplace doesn't list it, so there's nothing to check for updates. Install a newer package file to update it.", nil)

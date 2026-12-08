@@ -107,6 +107,7 @@ var ReservedCapabilities = map[Capability]bool{
 type Manifest struct {
 	ID            string                `json:"id"`
 	Version       string                `json:"version"`
+	MinEther      string                `json:"minEther,omitempty"`
 	Name          string                `json:"name"`
 	Description   string                `json:"description,omitempty"`
 	Logo          string                `json:"logo,omitempty"`
@@ -1891,6 +1892,7 @@ type ClientCaps struct {
 
 // CatalogueArtifact is a resolved version from the signed plugin catalogue (WS12).
 type CatalogueArtifact struct {
+	MinEther     string
 	ID           string
 	Version      string
 	URL          string

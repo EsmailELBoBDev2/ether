@@ -701,6 +701,22 @@ func TestHexKeysAndSignature(t *testing.T) {
 	}
 }
 
+func TestResolveChecksMinEther(t *testing.T) {
+	const id = "test.future.plugin"
+	s := &Service{idx: Index{Entries: []Entry{{ID: id, Versions: []Version{
+		{Version: "1.0.0", URL: "https://example.invalid/older.etherpkg"},
+		{Version: "2.0.0", MinEther: "99.0.0", URL: "https://example.invalid/newer.etherpkg"},
+	}}}}}
+	artifact, err := s.Resolve(t.Context(), id, "")
+	if err != nil || artifact.Version != "1.0.0" {
+		t.Fatalf("latest compatible artifact = %+v, %v", artifact, err)
+	}
+	var versionErr *plugins.EtherVersionError
+	if _, err := s.Resolve(t.Context(), id, "2.0.0"); !errors.As(err, &versionErr) || versionErr.Minimum != "99.0.0" {
+		t.Fatalf("explicit incompatible version = %v", err)
+	}
+}
+
 func TestLatestIncludesPrereleaseOrdering(t *testing.T) {
 	e := Entry{Versions: []Version{{Version: "1.0.0-beta.2"}, {Version: "1.0.0-beta.10"}, {Version: "1.0.0"}}}
 	v, ok := e.Latest()

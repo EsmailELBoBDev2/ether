@@ -402,9 +402,15 @@ func (s *Service) Resolve(ctx context.Context, idOrURL string, version string) (
 		v, ok := e.FindVersion(version)
 		if !ok {
 			if version == "" {
+				if len(e.Versions) != 0 {
+					return plugins.CatalogueArtifact{}, plugins.CheckMinEther(e.Versions[0].MinEther)
+				}
 				return plugins.CatalogueArtifact{}, fmt.Errorf("catalogue: %s has no published versions", e.ID)
 			}
 			return plugins.CatalogueArtifact{}, fmt.Errorf("catalogue: %s version %s not found", e.ID, version)
+		}
+		if err := plugins.CheckMinEther(v.MinEther); err != nil {
+			return plugins.CatalogueArtifact{}, err
 		}
 		permissions := e.Permissions
 		if v.Permissions != nil {
@@ -417,6 +423,7 @@ func (s *Service) Resolve(ctx context.Context, idOrURL string, version string) (
 		return plugins.CatalogueArtifact{
 			ID:           e.ID,
 			Version:      v.Version,
+			MinEther:     v.MinEther,
 			URL:          v.URL,
 			SHA256:       v.SHA256,
 			Icon:         e.Icon,

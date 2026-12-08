@@ -13,7 +13,30 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/flows"
+	"github.com/braedonsaunders/ether/internal/updater"
 )
+
+// EtherVersionError identifies the minimum host version a plugin needs.
+type EtherVersionError struct {
+	Minimum string
+}
+
+func (e *EtherVersionError) Error() string {
+	return fmt.Sprintf("This plugin needs Ether %s or later. Update Ether and try again.", e.Minimum)
+}
+
+// CheckMinEther checks a requirement from a signed catalogue or a package.
+func CheckMinEther(minimum string) error {
+	minimum = strings.TrimSpace(minimum)
+	if minimum == "" {
+		return nil
+	}
+	order, err := updater.CompareVersions(updater.Version, minimum)
+	if err != nil || order < 0 {
+		return &EtherVersionError{Minimum: minimum}
+	}
+	return nil
+}
 
 // ParseManifest decodes manifest JSON. Unknown fields are ignored (SPEC
 // §5.1.1). Call Validate before trusting the result.

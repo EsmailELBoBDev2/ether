@@ -150,6 +150,9 @@ func (m *Manager) resolveCatalogueSource(ctx context.Context, src Source) (Sourc
 		if err != nil {
 			return src, err
 		}
+		if err := CheckMinEther(art.MinEther); err != nil {
+			return src, err
+		}
 		src.ID = art.ID
 		src.Version = art.Version
 		src.URL = art.URL
@@ -601,11 +604,19 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 		}
 		man.ID, src.URL = id, base
 	}
+	if err := CheckMinEther(man.MinEther); err != nil {
+		return nil, err
+	}
 	if err := man.Validate(); err != nil {
 		return nil, err
 	}
 	if err := m.requireRuntimeAllowed(man); err != nil {
 		return nil, err
+	}
+	if src.Kind != "catalogue" {
+		if err := m.checkCatalogueVersion(ctx, man); err != nil {
+			return nil, err
+		}
 	}
 	if src.reviewed != nil {
 		reviewed := src.reviewed
@@ -741,6 +752,24 @@ func mediaKindsOf(m Manifest) []MediaKindMeta {
 	return m.Ether.Contributes.MediaKinds
 }
 
+// checkCatalogueVersion also checks known versions installed from outside the
+// marketplace. An unlisted version can still carry its own manifest minimum.
+func (m *Manager) checkCatalogueVersion(ctx context.Context, man Manifest) error {
+	cat := m.getCatalogue()
+	if cat == nil {
+		return nil
+	}
+	art, err := cat.Resolve(ctx, man.ID, man.Version)
+	if err == nil {
+		return CheckMinEther(art.MinEther)
+	}
+	var versionErr *EtherVersionError
+	if errors.Is(err, ErrRevoked) || errors.As(err, &versionErr) {
+		return err
+	}
+	return nil
+}
+
 // Install installs (or updates to) a previewed source.
 func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) (Record, error) {
 	if p.source.Kind == "catalogue" {
@@ -754,13 +783,19 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		m.previewMu.Unlock()
 	}
 	man := p.Manifest
+	if err := CheckMinEther(man.MinEther); err != nil {
+		return Record{}, err
+	}
 	if err := m.requireRuntimeAllowed(man); err != nil {
 		return Record{}, err
 	}
-	if cat := m.getCatalogue(); cat != nil {
-		if p.source.Kind == "catalogue" {
+	if p.source.Kind == "catalogue" {
+		if cat := m.getCatalogue(); cat != nil {
 			current, err := cat.Resolve(ctx, man.ID, man.Version)
 			if err != nil {
+				return Record{}, err
+			}
+			if err := CheckMinEther(current.MinEther); err != nil {
 				return Record{}, err
 			}
 			if p.source.reviewed == nil || current.URL != p.source.URL || !strings.EqualFold(current.SHA256, p.source.SHA256) {
@@ -769,11 +804,11 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 			if man.Ether == nil || man.Ether.Kind != current.Kind || len(catalogueReviewDiff(current, man)) != 0 {
 				return Record{}, fmt.Errorf("plugins: catalogue review changed since the package was reviewed")
 			}
-		} else if _, err := cat.Resolve(ctx, man.ID, ""); err != nil && errors.Is(err, ErrRevoked) {
-			return Record{}, err
+		} else {
+			return Record{}, fmt.Errorf("plugins: no signed catalogue is configured")
 		}
-	} else if p.source.Kind == "catalogue" {
-		return Record{}, fmt.Errorf("plugins: no signed catalogue is configured")
+	} else if err := m.checkCatalogueVersion(ctx, man); err != nil {
+		return Record{}, err
 	}
 	cur, curErr := m.store.record(ctx, man.ID)
 	if curErr != nil && !errors.Is(curErr, ErrNotFound) {
@@ -1075,7 +1110,10 @@ func (m *Manager) checkUpdate(ctx context.Context, r Record) (*Preview, bool, er
 			return nil, false, fmt.Errorf("plugins: %s: %w", id, ErrNoUpdateSource)
 		}
 		if _, err := cat.Resolve(ctx, id, ""); err != nil {
-			return nil, false, fmt.Errorf("plugins: %s: %w", id, ErrNoUpdateSource)
+			if errors.Is(err, ErrNotFound) {
+				return nil, false, fmt.Errorf("plugins: %s: %w", id, ErrNoUpdateSource)
+			}
+			return nil, false, err
 		}
 		sourceKind = "catalogue"
 	}
@@ -1185,7 +1223,7 @@ func (m *Manager) applyUpdate(ctx context.Context, id string, opts InstallOption
 		return Record{}, fmt.Errorf("plugins: no update is waiting for %s", id)
 	}
 	opts.AutoUpdate, opts.Shadow = r.AutoUpdate, r.Shadow
-	if r.SourceKind == "catalogue" {
+	if r.SourceKind == "catalogue" || (r.SourceKind != "studio" && r.SourceURL == "") {
 		g, _ := m.store.grants(ctx, id)
 		p, err := m.PreviewInstall(ctx, Source{Kind: "catalogue", ID: id, Version: r.UpdateVersion, LAN: g.LAN})
 		if err != nil {
@@ -1228,6 +1266,12 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 		return Record{}, err
 	}
 	man.ID = r.ID
+	if err := CheckMinEther(man.MinEther); err != nil {
+		return Record{}, err
+	}
+	if err := m.checkCatalogueVersion(ctx, man); err != nil {
+		return Record{}, err
+	}
 	prev := r.PrevVersion
 	r.Version, r.Manifest, r.ManifestRaw, r.Name = prev, man, manRaw, man.Name
 	if man.Ether != nil {

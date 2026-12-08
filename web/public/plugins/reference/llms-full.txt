@@ -7373,6 +7373,7 @@ var ReservedCapabilities = map[Capability]bool{
 |---|---|---|---|
 | `id` | `string` | emitted (validation may require a value) |  |
 | `version` | `string` | emitted (validation may require a value) |  |
+| `minEther` | `string` | may be omitted (see validation for conditions) |  |
 | `name` | `string` | emitted (validation may require a value) |  |
 | `description` | `string` | may be omitted (see validation for conditions) |  |
 | `logo` | `string` | may be omitted (see validation for conditions) |  |
@@ -7397,6 +7398,7 @@ var ReservedCapabilities = map[Capability]bool{
 type Manifest struct {
 	ID            string                `json:"id"`
 	Version       string                `json:"version"`
+	MinEther      string                `json:"minEther,omitempty"`
 	Name          string                `json:"name"`
 	Description   string                `json:"description,omitempty"`
 	Logo          string                `json:"logo,omitempty"`
@@ -10804,6 +10806,7 @@ type ClientCaps struct {
 ``````
 // CatalogueArtifact is a resolved version from the signed plugin catalogue (WS12).
 type CatalogueArtifact struct {
+	MinEther     string
 	ID           string
 	Version      string
 	URL          string
@@ -11302,7 +11305,7 @@ func (m *Manager) syncDescriptors(ctx context.Context, r Record) {
 // pluginTool adapts one contributed tool to the catalogue. Read-only tools
 // execute through /ether/tool/{name}; writes return a Proposal whose
 // Apply runs the call after owner approval (SPEC §5.10). Hosted read-only
-// calls carry a host-enforced write restriction; remote tools always require
+// calls carry host-enforced write and network restrictions; remote tools require
 // approval because a sidecar can write independently of the current call.
 func (m *Manager) pluginTool(r Record, tl ToolMeta) tools.Tool {
 	pluginID, name := r.ID, tl.Name
@@ -12462,6 +12465,7 @@ func (m *Manager) Run(ctx context.Context) {
 	defer func() {
 		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		m.flushFetchTraffic(flushCtx)
 		m.flushAdapterCalls(flushCtx)
 	}()
 	defer m.cancelActionJobs("")
@@ -12482,6 +12486,7 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-inspectorTick.C:
+			m.flushFetchTraffic(ctx)
 			m.flushAdapterCalls(ctx)
 		case <-tick.C:
 			m.runOnce(ctx, lastHealth)
@@ -13660,9 +13665,25 @@ type readOnlyToolContextKey struct{}
 
 ``````
 func (h *host) requireWritableToolContext(ctx context.Context) error {
+	return h.rejectReadOnlyTool(ctx, "write")
+}
+``````
+
+## Source: internal/plugins/host.go#*host.requireToolNetwork
+
+``````
+func (h *host) requireToolNetwork(ctx context.Context) error {
+	return h.rejectReadOnlyTool(ctx, "make outbound requests")
+}
+``````
+
+## Source: internal/plugins/host.go#*host.rejectReadOnlyTool
+
+``````
+func (h *host) rejectReadOnlyTool(ctx context.Context, action string) error {
 	if readOnly, _ := ctx.Value(readOnlyToolContextKey{}).(bool); readOnly {
 		h.noteDenied("read-only tool")
-		return fmt.Errorf("%w: read-only tool cannot write", ErrPermissionDenied)
+		return fmt.Errorf("%w: read-only tool cannot %s", ErrPermissionDenied, action)
 	}
 	return nil
 }
@@ -13743,6 +13764,9 @@ func (h *host) KVGet(ctx context.Context, key string) ([]byte, bool, error) {
 
 ``````
 func (h *host) KVPut(ctx context.Context, key string, value []byte) error {
+	if err := h.requireWritableToolContext(ctx); err != nil {
+		return err
+	}
 	r, _, err := h.record(ctx)
 	if err != nil {
 		return err
@@ -13766,6 +13790,9 @@ func (h *host) KVPut(ctx context.Context, key string, value []byte) error {
 
 ``````
 func (h *host) KVDelete(ctx context.Context, key string) error {
+	if err := h.requireWritableToolContext(ctx); err != nil {
+		return err
+	}
 	if _, _, err := h.record(ctx); err != nil {
 		return err
 	}
@@ -14259,6 +14286,9 @@ func (h *host) openFetch(ctx context.Context, req FetchRequest) (*http.Response,
 
 ``````
 func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts fetchOptions) (*http.Response, error) {
+	if err := h.requireToolNetwork(ctx); err != nil {
+		return nil, err
+	}
 	r, g, err := h.record(ctx)
 	if err != nil {
 		return nil, err
@@ -14438,9 +14468,7 @@ const (
 
 ``````
 func (h *host) HTTPFetch(ctx context.Context, req FetchRequest) (FetchResponse, error) {
-	return h.fetchOne(ctx, req, nil, func(r FetchRequest, respBytes int64) {
-		h.noteFetchTraffic(ctx, r, respBytes)
-	})
+	return h.fetchOne(ctx, req, nil)
 }
 ``````
 
@@ -14913,24 +14941,6 @@ func (h *host) Log(ctx context.Context, level, msg string, attrs map[string]any)
 	}
 	h.m.store.addLog(ctx, h.plugin, line)
 	return nil
-}
-``````
-
-## Source: internal/plugins/host.go#*host.noteFetchTraffic
-
-``````
-func (h *host) noteFetchTraffic(ctx context.Context, req FetchRequest, size int64) {
-	u, err := url.Parse(req.URL)
-	if err != nil {
-		return
-	}
-	h.m.healthMu.Lock()
-	defer h.m.healthMu.Unlock()
-	if hh, err := h.m.store.health(ctx, h.plugin); err == nil {
-		hh.Observed[u.Hostname()]++
-		hh.EgressBytes += size + int64(len(req.Body))
-		_ = h.m.store.putHealth(ctx, h.plugin, hh)
-	}
 }
 ``````
 
@@ -16083,6 +16093,9 @@ func (m *Manager) rateRefund(bucket map[string][]time.Time, key string) {
 // hard-bounded at MaxAISearchTimeout (20 s), cached per normalized query, and
 // rate-limited per viewer separately from the plugin's background budget.
 func (h *host) AIComplete(ctx context.Context, req AICompleteRequest) (AICompleteResponse, error) {
+	if err := h.requireToolNetwork(ctx); err != nil {
+		return AICompleteResponse{}, err
+	}
 	r, g, err := h.record(ctx)
 	if err != nil {
 		return AICompleteResponse{}, err
@@ -17812,7 +17825,7 @@ func (h *host) HTTPFetchToCache(ctx context.Context, req FetchCacheRequest) (Fet
 	reader := &boundedDataReader{ctx: fetchCtx, r: resp.Body, left: maxBytes}
 	input := sizedCacheInput{io.TeeReader(reader, io.MultiWriter(crc, m, s)), resp.ContentLength}
 	ref, err := h.CachePut(fetchCtx, req.LibraryKey, req.Name, input)
-	h.noteFetchTraffic(ctx, req.FetchRequest, reader.size)
+	h.noteFetchTraffic(req.FetchRequest, reader.size)
 	if err != nil {
 		if errors.Is(err, errDataExceedsSizeLimit) && reader.size > cacheQuota {
 			err = fetchSizeLimitError(reader.size, fetchLimit, cacheQuota)
@@ -18094,7 +18107,7 @@ func (h *host) httpFetchToCacheResumable(
 	var totalTransferred int64
 	defer func() {
 		if totalTransferred > 0 {
-			h.noteFetchTraffic(ctx, req.FetchRequest, totalTransferred)
+			h.noteFetchTraffic(req.FetchRequest, totalTransferred)
 		}
 	}()
 
@@ -19622,44 +19635,6 @@ func runFetchMany(
 }
 ``````
 
-## Source: internal/plugins/host_fetch_many.go#fetchTrafficEntry.fields.md
-
-| Field | Go type | Wire presence | Description |
-|---|---|---|---|
-
-
-## Source: internal/plugins/host_fetch_many.go#fetchTrafficEntry
-
-``````
-type fetchTrafficEntry struct {
-	host  string
-	bytes int64
-}
-``````
-
-## Source: internal/plugins/host_fetch_many.go#*host.noteBatchFetchTraffic
-
-``````
-func (h *host) noteBatchFetchTraffic(entries []fetchTrafficEntry) {
-	if len(entries) == 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	h.m.healthMu.Lock()
-	defer h.m.healthMu.Unlock()
-	if hh, err := h.m.store.health(ctx, h.plugin); err == nil {
-		for _, e := range entries {
-			if e.host != "" {
-				hh.Observed[e.host]++
-			}
-			hh.EgressBytes += e.bytes
-		}
-		_ = h.m.store.putHealth(ctx, h.plugin, hh)
-	}
-}
-``````
-
 ## Source: internal/plugins/host_fetch_many.go#clampHostHTTPFetchTimeout
 
 ``````
@@ -19681,7 +19656,6 @@ func (h *host) fetchOne(
 	ctx context.Context,
 	req FetchRequest,
 	budget *fetchByteBudget,
-	onTraffic func(req FetchRequest, respBytes int64),
 ) (FetchResponse, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, clampHostHTTPFetchTimeout(req.TimeoutMS))
 	defer cancel()
@@ -19696,17 +19670,15 @@ func (h *host) fetchOne(
 	defer resp.Body.Close() //nolint:errcheck
 	body, totalRead, err := readFetchBody(resp.Body, MaxFetchBytes, budget)
 	if err != nil {
-		if totalRead > 0 && onTraffic != nil {
-			onTraffic(req, totalRead)
+		if totalRead > 0 {
+			h.noteFetchTraffic(req, totalRead)
 		}
 		if strings.HasPrefix(err.Error(), "plugins:") {
 			return FetchResponse{}, err
 		}
 		return FetchResponse{}, fetchError(hostName, err)
 	}
-	if onTraffic != nil {
-		onTraffic(req, int64(len(body)))
-	}
+	h.noteFetchTraffic(req, int64(len(body)))
 	out := FetchResponse{Status: resp.StatusCode, Headers: map[string]string{}, Body: body}
 	for k := range resp.Header {
 		out.Headers[k] = resp.Header.Get(k)
@@ -19727,28 +19699,9 @@ func (h *host) fetchOne(
 // response or a per-item error. Canceling ctx aborts in-flight requests and
 // returns ctx.Err().
 func (h *host) HTTPFetchMany(ctx context.Context, reqs []FetchRequest, opts FetchManyOptions) ([]FetchManyResult, error) {
-	var trafficMu sync.Mutex
-	var traffic []fetchTrafficEntry
-	recordTraffic := func(req FetchRequest, respBytes int64) {
-		hostName := ""
-		if u, err := url.Parse(req.URL); err == nil && u != nil {
-			hostName = u.Hostname()
-		}
-		trafficMu.Lock()
-		traffic = append(traffic, fetchTrafficEntry{
-			host:  hostName,
-			bytes: respBytes + int64(len(req.Body)),
-		})
-		trafficMu.Unlock()
-	}
-	results, err := runFetchMany(ctx, reqs, opts, func(itemCtx context.Context, req FetchRequest, budget *fetchByteBudget) (FetchResponse, error) {
-		return h.fetchOne(itemCtx, req, budget, recordTraffic)
+	return runFetchMany(ctx, reqs, opts, func(itemCtx context.Context, req FetchRequest, budget *fetchByteBudget) (FetchResponse, error) {
+		return h.fetchOne(itemCtx, req, budget)
 	})
-	trafficMu.Lock()
-	snapshot := traffic
-	trafficMu.Unlock()
-	h.noteBatchFetchTraffic(snapshot)
-	return results, err
 }
 ``````
 
@@ -20862,18 +20815,12 @@ const (
 )
 ``````
 
-## Source: internal/plugins/host_kinds.go#externalIDRe
-
-``````
-var externalIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$`)
-``````
-
 ## Source: internal/plugins/host_kinds.go#ValidExternalID
 
 ``````
 // ValidExternalID reports whether id is a legal plugin external id
 // (spec §2.2: no ':' or '/').
-func ValidExternalID(id string) bool { return externalIDRe.MatchString(id) }
+func ValidExternalID(id string) bool { return core.ValidExternalID(id) }
 ``````
 
 ## Source: internal/plugins/host_kinds.go#MaxKindItemMembers
@@ -21622,6 +21569,14 @@ func (h *host) ResolveSources(ctx context.Context, q core.SourceQuery) ([]core.S
 // ResolveSourcesWithResult runs ResolveSources and preserves per-indexer
 // search status alongside candidates when the backend supports it (#733).
 func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery) (core.SourceResolveResult, error) {
+	switch q.Kind {
+	case "indexers", "debrid", "indexer_search_results":
+		// These queries read local state or results from a search already running.
+	default:
+		if err := h.requireToolNetwork(ctx); err != nil {
+			return core.SourceResolveResult{}, err
+		}
+	}
 	r, g, err := h.record(ctx)
 	if err != nil {
 		return core.SourceResolveResult{}, err
@@ -22762,6 +22717,9 @@ func (m *Manager) mediaProbePerMin() int {
 // grants), is restricted to jobs, actions, sync, and other non-viewer routes,
 // is rate-limited per plugin, and is hard-bounded at MediaProbeTimeout (10 s).
 func (h *host) MediaProbe(ctx context.Context, src core.PlayableSource) (core.MediaProbeResult, error) {
+	if err := h.requireToolNetwork(ctx); err != nil {
+		return core.MediaProbeResult{}, err
+	}
 	r, g, err := h.record(ctx)
 	if err != nil {
 		return core.MediaProbeResult{}, err
@@ -24016,6 +23974,15 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 			return nil, &wasm.Fault{Code: "bad_arguments", Message: "invalid folder list options"}
 		}
 		v, err := b.h.FoldersList(ctx, str(0), str(1), opts)
+		return result(v, err)
+	case "folders.matchNFO":
+		matcher, ok := b.h.(interface {
+			MatchFolderNFO(context.Context, string, string, string, int64) (*LocalNFOMatch, error)
+		})
+		if !ok {
+			return result(nil, nil)
+		}
+		v, err := matcher.MatchFolderNFO(ctx, str(0), str(1), str(2), num(3))
 		return result(v, err)
 	case "folders.hashStart":
 		var opts FolderHashOptions
@@ -28547,6 +28514,46 @@ func (m *Manager) clearBlockedLocalHosts(pluginID string) {
 	m.mu.Lock()
 	delete(m.blockedLocal, pluginID)
 	m.mu.Unlock()
+}
+``````
+
+## Source: internal/plugins/manifest.go#EtherVersionError.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/manifest.go#EtherVersionError
+
+``````
+// EtherVersionError identifies the minimum host version a plugin needs.
+type EtherVersionError struct {
+	Minimum string
+}
+``````
+
+## Source: internal/plugins/manifest.go#*EtherVersionError.Error
+
+``````
+func (e *EtherVersionError) Error() string {
+	return fmt.Sprintf("This plugin needs Ether %s or later. Update Ether and try again.", e.Minimum)
+}
+``````
+
+## Source: internal/plugins/manifest.go#CheckMinEther
+
+``````
+// CheckMinEther checks a requirement from a signed catalogue or a package.
+func CheckMinEther(minimum string) error {
+	minimum = strings.TrimSpace(minimum)
+	if minimum == "" {
+		return nil
+	}
+	order, err := updater.CompareVersions(updater.Version, minimum)
+	if err != nil || order < 0 {
+		return &EtherVersionError{Minimum: minimum}
+	}
+	return nil
 }
 ``````
 
@@ -33750,6 +33757,9 @@ func (h *host) HTTPHash(ctx context.Context, req HashRequest) (HashResult, error
 		}
 		return e.HashResult, nil
 	}
+	if err := h.requireToolNetwork(ctx); err != nil {
+		return HashResult{}, err
+	}
 	m := h.m
 	m.remoteHashMu.Lock()
 	defer m.remoteHashMu.Unlock()
@@ -37819,6 +37829,7 @@ globalThis.ether = (() => {
     frontend: { streamURL: (itemRef, opts) => call("frontend.streamURL", opts == null ? [itemRef] : [itemRef, opts]) },
     folders: { roots: () => call("folders.roots", []),
                list: (root, path, options) => call("folders.list", [root, path ?? "", options ?? {}]),
+               matchNFO: (root, path, kind, showId) => call("folders.matchNFO", [root, path, kind, showId ?? 0]),
                hashStart: (root, path, options) => call("folders.hashStart", [root, path, options ?? {}]),
                hashPoll: (id) => call("folders.hashPoll", [id]),
                hashCancel: (id) => call("folders.hashCancel", [id]),
@@ -39232,7 +39243,7 @@ var DefaultCosts = map[string]int64{
 	"kinds.get": 15, "kinds.state": 15, "kinds.favorite": 20, "kinds.played": 20, "kinds.rate": 20, "kinds.favorites": 20,
 	"kinds.playlists": 20, "kinds.playlist": 20, "kinds.playlistCreate": 50, "kinds.playlistUpdate": 50, "kinds.playlistDelete": 20, "kinds.expand": 50, "kinds.search": 50,
 	"sources.resolve": 100, "cache.put": 50, "cache.open": 20, "cache.delete": 10, "frontend.streamURL": 5,
-	"folders.frame": 20, "folders.hashStart": 20, "folders.hashPoll": 20, "folders.hashCancel": 20, "folders.hash": 20, "folders.roots": 20, "folders.list": 20, "folders.stat": 20, "events.publish": 20, "notify.owner": 20, "settings.get": 5,
+	"folders.matchNFO": 20, "folders.frame": 20, "folders.hashStart": 20, "folders.hashPoll": 20, "folders.hashCancel": 20, "folders.hash": 20, "folders.roots": 20, "folders.list": 20, "folders.stat": 20, "events.publish": 20, "notify.owner": 20, "settings.get": 5,
 	"ai.complete": 200, "media.probe": 100, "screens.invalidate": 10, "screens.putRecords": 20,
 }
 ``````
@@ -52659,7 +52670,7 @@ Only files under the granted roots are indexed. The scanner recognizes MKV, MP4,
 
 ``````
 {
- "id":"tv.ether.examples.local-folders", "version":"1.4.2", "name":"Local folders", "description":"Match local video files to catalogue titles.", "types":["movie","series"], "idPrefixes":["tmdb"], "resources":["stream"],
+ "id":"tv.ether.examples.local-folders", "version":"1.4.3", "name":"Local folders", "description":"Match local video files to catalogue titles.", "types":["movie","series"], "idPrefixes":["tmdb"], "resources":["stream"],
  "ether":{"protocol":1,"kind":"source","capabilities":["stream_source","ui"],"summary":"$t:summary","icon":"assets/icon.svg", "runtime":{"kind":"hosted","entry":"plugin.ts"}, "permissions":{"folders":"read","catalog":"read"},
  "strings":{"en":"i18n/en.json","fr":"i18n/fr.json"},
  "schedule":[{"every":"1h","call":"/ether/job/scan"}],
@@ -52679,14 +52690,16 @@ import {
   type FolderPage,
   type CatalogTitleSummary,
   type EtherHost,
+  type LocalNFOMatch,
 } from "../../typescript/src/index.ts";
 import manifest from "./manifest.json" with { type: "json" };
 import en from "./i18n/en.json" with { type: "json" };
 import fr from "./i18n/fr.json" with { type: "json" };
 
 type Match = { tmdbId: number; type: string };
-type Item = { root: string; path: string; season?: number; episode?: number };
+type Item = { root: string; path: string; season?: number; episode?: number; manual?: boolean };
 type Unmatched = { root: string; name: string };
+type SidecarCoverage = { nfo: [string, LocalNFOMatch][]; partial?: boolean };
 const manualPrefix = (type: string, id: number | string) => `manual:${type}:${id}:`;
 const headOf = (path: string) => path.split("/", 1)[0];
 const matchKey = (root: string, name: string) =>
@@ -52756,7 +52769,73 @@ function byTag(
   }
   return undefined;
 }
-function folderVideos(ctx: PluginContext, root: string, path = "", top = "") {
+const folderOf = (path: string) =>
+  path.slice(0, Math.max(0, path.lastIndexOf("/")));
+const sidecarPath = (dir: string, name: string) =>
+  dir ? dir + "/" + name : name;
+const sidecarName = (name: string) =>
+  /^(movie|tvshow)\.nfo$/i.test(name)
+    ? name.toLowerCase()
+    : name.replace(/\.nfo$/i, ".nfo");
+
+function sidecarMatcher(
+  ctx: PluginContext,
+  root: string,
+  sidecars: Map<string, string>,
+) {
+  const resolved = new Map<string, LocalNFOMatch | null>();
+  const find = (
+    path: string,
+    kind: "movie" | "show" | "episode" | "file",
+    showId?: number,
+  ) => {
+    const actual = sidecars.get(path);
+    if (!actual) return null;
+    const key = JSON.stringify([actual, kind, showId]);
+    if (!resolved.has(key)) {
+      let match: LocalNFOMatch | null = null;
+      try {
+        match = read<LocalNFOMatch | null>(
+          ctx.ether.folders.matchNFO?.(root, actual, kind, showId) ?? null,
+        );
+      } catch {
+        // Missing or unreadable sidecars leave filename matching available.
+      }
+      resolved.set(key, match);
+    }
+    return resolved.get(key) ?? null;
+  };
+  return (path: string, item: Item): LocalNFOMatch | null => {
+    const dir = folderOf(path);
+    let showPath = sidecarPath(dir, "tvshow.nfo");
+    for (let parent = dir; !sidecars.has(showPath) && parent;) {
+      parent = folderOf(parent);
+      showPath = sidecarPath(parent, "tvshow.nfo");
+    }
+    const show = find(showPath, "show");
+    const stem = path.replace(video, ".nfo");
+    const movie = sidecarPath(dir, "movie.nfo");
+    if (show || item.episode !== undefined) {
+      return (
+        find(stem, "episode", show?.tmdbId) ??
+        (item.episode === undefined ? null : show)
+      );
+    }
+    if (stem === movie || !sidecars.has(stem)) return find(movie, "movie");
+    return find(stem, "file");
+  };
+}
+
+const scanPath = (root: string, path: string) =>
+  /^(?:[a-z]:|\\)/i.test(root) ? path.replaceAll("\\", "/") : path;
+
+function folderVideos(
+  ctx: PluginContext,
+  root: string,
+  path = "",
+  top = "",
+  sidecars?: Map<string, string>,
+) {
   const grouped: Record<string, Item[]> = Object.create(null);
   const pending: { path: string; top: string; depth: number; cursor?: string }[] = [
     { path, top, depth: top ? 1 : 0 },
@@ -52774,7 +52853,10 @@ function folderVideos(ctx: PluginContext, root: string, path = "", top = "") {
           top: cur.top || e.name,
           depth: cur.depth + 1,
         });
-      else if (!e.dir && video.test(e.name)) {
+      else if (sidecars && !e.dir && /\.nfo$/i.test(e.name)) {
+        const path = scanPath(root, e.path);
+        sidecars.set(sidecarPath(folderOf(path), sidecarName(e.name)), e.path);
+      } else if (!e.dir && video.test(e.name)) {
         read(ctx.ether.folders.stat(root, e.path));
         const top = cur.top || e.name;
         (grouped[top] ||= []).push(videoItem(root, e.path));
@@ -52802,20 +52884,76 @@ function scanRoot(
   root: string,
   byId: Record<string, Item[]>,
   unmatched: Unmatched[],
-  matched: Set<string>,
+  matched: Map<string, string>,
+  background: boolean,
 ) {
-  const grouped = folderVideos(ctx, root);
-  for (const top of Object.keys(grouped)) {
-    const manual = manualMatch(ctx, root, top);
+  const sidecars = new Map<string, string>();
+  const grouped = folderVideos(ctx, root, "", "", background ? sidecars : undefined);
+  const matchSidecar = sidecarMatcher(ctx, root, sidecars);
+  for (const [top, items] of Object.entries(grouped)) {
+    const headKey = matchedKey(root, top);
+    let manual = manualMatch(ctx, root, top);
+    const saved =
+      !background && !manual
+        ? (parse(
+            read<string | null>(ctx.ether.kv.get(headKey)),
+            null,
+          ) as SidecarCoverage | null)
+        : null;
+    const previousNFO = new Map(saved?.nfo);
+    const pending: Item[] = [];
+    const nfo = new Map<string, LocalNFOMatch>();
+    if (!manual) {
+      for (const item of items) {
+        const match = background
+          ? matchSidecar(scanPath(root, item.path), item)
+          : previousNFO.get(item.path);
+        if (match) nfo.set(item.path, match);
+        else pending.push(item);
+      }
+      // The owner can save a match while the background lookups are running.
+      if (background && nfo.size) manual = manualMatch(ctx, root, top);
+    }
+    const add = (match: Match, item: Item) => {
+      (byId[`index:${match.type}:${match.tmdbId}`] ||= []).push(item);
+    };
+    if (manual) {
+      for (const item of items) add(manual, { ...item, manual: true });
+      matched.set(headKey, "1");
+      continue;
+    }
+    for (const item of items) {
+      const match = nfo.get(item.path);
+      if (!match) continue;
+      add(
+        {
+          tmdbId: match.tmdbId,
+          type: match.type === "movie" ? "movie" : "series",
+        },
+        {
+          ...item,
+          season: match.season ?? item.season,
+          episode: match.episode ?? item.episode,
+        },
+      );
+    }
+    const saveCoverage = (partial = false) => {
+      if (nfo.size)
+        matched.set(headKey, JSON.stringify({ nfo: [...nfo], partial }));
+      else if (!partial) matched.set(headKey, "1");
+    };
+    if (!pending.length) {
+      saveCoverage();
+      continue;
+    }
     const isSeries = grouped[top].some((i) => i.episode !== undefined);
     const guess = identity(top);
-    const tagged = manual ? undefined : byTag(ctx, guess.ids, isSeries);
-    const found =
-      manual || tagged
-        ? []
-        : read<{ titles: CatalogTitleSummary[] }>(
-            ctx.ether.catalog.search(guess.title, 20, 0),
-          ).titles || [];
+    const tagged = byTag(ctx, guess.ids, isSeries);
+    const found = tagged
+      ? []
+      : read<{ titles: CatalogTitleSummary[] }>(
+          ctx.ether.catalog.search(guess.title, 20, 0),
+        ).titles || [];
     const wanted = normTitle(guess.title);
     const candidates = found
       .filter(
@@ -52827,14 +52965,14 @@ function scanRoot(
       )
       .map((t) => ({ tmdbId: t.tmdbId!, type: isSeries ? "series" : "movie" }));
     const match =
-      manual || tagged || (candidates.length === 1 ? candidates[0] : undefined);
+      tagged || (candidates.length === 1 ? candidates[0] : undefined);
     if (!match) {
       unmatched.push({ root, name: top });
+      saveCoverage(true);
       continue;
     }
-    matched.add(matchedKey(root, top));
-    const key = `index:${match.type}:${match.tmdbId}`;
-    (byId[key] ||= []).push(...grouped[top]);
+    saveCoverage();
+    for (const item of pending) add(match, item);
   }
 }
 
@@ -52849,14 +52987,22 @@ function folderRoots(ctx: PluginContext): string[] {
   }
 }
 
-function scan(ctx: PluginContext, roots = folderRoots(ctx)) {
+function scan(
+  ctx: PluginContext,
+  roots = folderRoots(ctx),
+  background = false,
+) {
   const byId: Record<string, Item[]> = {};
   const unmatched: Unmatched[] = [];
-  const matched = new Set<string>();
-  for (const root of roots) scanRoot(ctx, root, byId, unmatched, matched);
-  const previous = new Set(read<string[]>(ctx.ether.kv.list("matched-file-head:")));
-  for (const key of matched) {
-    if (!previous.delete(key)) ctx.ether.kv.put(key, "1");
+  const matched = new Map<string, string>();
+  for (const root of roots)
+    scanRoot(ctx, root, byId, unmatched, matched, background);
+  const previous = new Set(
+    read<string[]>(ctx.ether.kv.list("matched-file-head:")),
+  );
+  for (const [key, value] of matched) {
+    if (!previous.delete(key) || ctx.ether.kv.get(key) !== value)
+      ctx.ether.kv.put(key, value);
   }
   for (const key of previous) ctx.ether.kv.delete(key);
 
@@ -52881,27 +53027,32 @@ function indexedVideos(ctx: PluginContext, type: string, id: string): Item[] {
   );
   const prefix = manualPrefix(type, id);
   const pointers = read<string[]>(ctx.ether.kv.list(prefix)) || [];
+  const manualPointers = new Set(pointers);
+  const pendingManual = new Set(manualPointers);
   const folders = new Map<string, Match | null>();
   const matches = (match: Match) => match.type === type && String(match.tmdbId) === id;
-  const items = indexed.filter(({ root, path }) => {
-    const name = headOf(path);
+  const items = indexed.filter(({ root, path, manual }) => {
+    const name = headOf(scanPath(root, path));
     const key = matchKey(root, name);
     if (!folders.has(key)) folders.set(key, manualMatch(ctx, root, name));
     const match = folders.get(key);
-    return !match || matches(match);
+    if (!match) return true;
+    if (!matches(match)) return false;
+    // A partial automatic index for the same title can predate the manual match.
+    // Use the pointer until a scan indexes the whole folder under that match.
+    const pointer = prefix + JSON.stringify([root, name]);
+    if (manual) pendingManual.delete(pointer);
+    return manual || !manualPointers.has(pointer);
   });
-  if (!pointers.length) return items;
-  const roots = folderRoots(ctx);
-  for (const pointer of pointers) {
+  for (const pointer of pendingManual) {
     const [root, name] = parse(pointer.slice(prefix.length), []);
-    const key = matchKey(root, name);
-    // The scan already has the files when this folder appears in its index.
-    // Otherwise the pointer bridges the gap until the next scan.
-    if (folders.has(key) || !roots.includes(root)) continue;
+    if (!root || !name) continue;
     const match = manualMatch(ctx, root, name);
     if (!match || !matches(match)) continue;
     try {
-      items.push(...videosAt(ctx, root, name));
+      read(ctx.ether.folders.stat(root, name));
+      const saved = parse(read<string | null>(ctx.ether.kv.get(pointer)), null);
+      if (Array.isArray(saved)) items.push(...saved);
     } catch {
       // The folder may have moved or become unavailable since it was matched.
     }
@@ -52916,21 +53067,27 @@ export function createPlugin(host?: EtherHost) {
     strings: { en, fr },
     routes: {
       job(_req, ctx) {
-        scan(ctx);
+        scan(ctx, folderRoots(ctx), true);
         return { ok: true };
       },
       fileCoverage({ root, paths }, ctx) {
-        const matched = new Map<string, boolean>();
+        const matched = new Map<string, boolean | Set<string>>();
         const covered = paths.filter((path) => {
           const head = headOf(path);
           let found = matched.get(head);
           if (found === undefined) {
-            found =
-              read<string | null>(ctx.ether.kv.get(matchedKey(root, head))) !== null ||
-              manualMatch(ctx, root, head) !== null;
+            if (manualMatch(ctx, root, head)) {
+              found = true;
+            } else {
+              const value = read<string | null>(ctx.ether.kv.get(matchedKey(root, head)));
+              const coverage = parse(value, null) as SidecarCoverage | null;
+              found = coverage?.partial
+                ? new Set(coverage.nfo.map(([file]) => scanPath(root, file)))
+                : value !== null;
+            }
             matched.set(head, found);
           }
-          return found;
+          return typeof found === "boolean" ? found : found.has(path);
         });
         return { covered };
       },
@@ -53127,15 +53284,20 @@ export function createPlugin(host?: EtherHost) {
         );
         if (current || !unmatched.some(({ root: r, name }) => r === root && name === folder))
           throw new PluginHttpError(409, "invalid_settings", ctx.t("folderChanged"));
+        let videos: Item[];
         try {
-          if (!videosAt(ctx, root, folder).length) throw new Error();
+          videos = videosAt(ctx, root, folder);
+          if (!videos.length) throw new Error();
         } catch {
           throw new PluginHttpError(409, "invalid_settings", ctx.t("folderUnavailable"));
         }
 
         // Publish the title lookup first. A pointer is only used once the
         // authoritative folder match is committed. Scans never write either key.
-        ctx.ether.kv.put(manualPrefix(type, tmdbId) + JSON.stringify([root, folder]), "1");
+        ctx.ether.kv.put(
+          manualPrefix(type, tmdbId) + JSON.stringify([root, folder]),
+          JSON.stringify(videos),
+        );
         ctx.ether.kv.put(matchKey(root, folder), JSON.stringify({ tmdbId, type }));
         return { toast: ctx.t("saved"), refresh: true };
       },
@@ -79248,6 +79410,12 @@ export interface FolderHash {
 export interface FolderHashOptions {
   algorithms?: ("crc32" | "md5" | "sha1" | "oshash" | "phash")[];
 }
+export interface LocalNFOMatch {
+  tmdbId: number;
+  type: "movie" | "show";
+  season?: number;
+  episode?: number;
+}
 export interface FolderListOptions { cursor?: string; limit?: number }
 export interface FolderPage { entries: FolderEntry[]; nextCursor: string; truncated: boolean }
 export interface FolderFrameOptions { atSec: number; width: number; libraryKey?: string }
@@ -79361,6 +79529,8 @@ export interface EtherHost {
     /** Absolute owner-picked roots on a hosted non-client route. Empty without a live grant. */
     roots(): MaybePromise<string[]>;
     list(root: string, path?: string, options?: FolderListOptions): MaybePromise<FolderPage>;
+    /** Resolve a sidecar in a granted folder during a background scan. */
+    matchNFO?(root: string, path: string, kind: "movie" | "show" | "episode" | "file", showId?: number): MaybePromise<LocalNFOMatch | null>;
     frame(root: string, path: string, options: FolderFrameOptions): MaybePromise<FolderFrame>;
     stat(root: string, path: string): MaybePromise<FolderEntry>;
     hash(root: string, path: string, options?: FolderHashOptions): MaybePromise<FolderHash>;
@@ -79497,6 +79667,7 @@ interface GlobalEtherBindings {
     folders: {
       roots: () => string[];
       list: (root: string, path?: string, options?: FolderListOptions) => FolderPage;
+      matchNFO?: (root: string, path: string, kind: "movie" | "show" | "episode" | "file", showId?: number) => LocalNFOMatch | null;
       frame: (root: string, path: string, options: FolderFrameOptions) => FolderFrame;
       stat: (root: string, path: string) => FolderEntry;
       hash: (root: string, path: string, options?: FolderHashOptions) => FolderHash;
@@ -79783,6 +79954,10 @@ export function createHostedClient(): EtherHost {
       list(root: string, path = "", options: FolderListOptions = {}): FolderPage {
         if (g.ether?.folders) return g.ether.folders.list(root, path, options);
         return callHost<FolderPage>("folders.list", [root, path, options]);
+      },
+      matchNFO(root: string, path: string, kind: "movie" | "show" | "episode" | "file", showId?: number): LocalNFOMatch | null {
+        if (g.ether?.folders) return g.ether.folders.matchNFO?.(root, path, kind, showId) ?? null;
+        return callHost<LocalNFOMatch | null>("folders.matchNFO", [root, path, kind, showId ?? 0]);
       },
       frame(root: string, path: string, options: FolderFrameOptions): FolderFrame {
         if (g.ether?.folders) return g.ether.folders.frame(root, path, options);
@@ -80723,6 +80898,7 @@ export {
   type EtherHost,
   type FolderEntry,
   type FolderListOptions,
+  type LocalNFOMatch,
   type FolderPage,
   type FolderHashOptions,
   type FolderFrameOptions,
@@ -85489,6 +85665,7 @@ export interface EtherManifestBlock {
 export interface Manifest {
   id: string;
   version: string;
+  minEther?: string;
   name: string;
   description?: string;
   logo?: string;

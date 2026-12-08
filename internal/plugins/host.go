@@ -29,9 +29,17 @@ type host struct {
 type readOnlyToolContextKey struct{}
 
 func (h *host) requireWritableToolContext(ctx context.Context) error {
+	return h.rejectReadOnlyTool(ctx, "write")
+}
+
+func (h *host) requireToolNetwork(ctx context.Context) error {
+	return h.rejectReadOnlyTool(ctx, "make outbound requests")
+}
+
+func (h *host) rejectReadOnlyTool(ctx context.Context, action string) error {
 	if readOnly, _ := ctx.Value(readOnlyToolContextKey{}).(bool); readOnly {
 		h.noteDenied("read-only tool")
-		return fmt.Errorf("%w: read-only tool cannot write", ErrPermissionDenied)
+		return fmt.Errorf("%w: read-only tool cannot %s", ErrPermissionDenied, action)
 	}
 	return nil
 }
@@ -88,6 +96,9 @@ func (h *host) KVGet(ctx context.Context, key string) ([]byte, bool, error) {
 }
 
 func (h *host) KVPut(ctx context.Context, key string, value []byte) error {
+	if err := h.requireWritableToolContext(ctx); err != nil {
+		return err
+	}
 	r, _, err := h.record(ctx)
 	if err != nil {
 		return err
@@ -107,6 +118,9 @@ func (h *host) KVPut(ctx context.Context, key string, value []byte) error {
 }
 
 func (h *host) KVDelete(ctx context.Context, key string) error {
+	if err := h.requireWritableToolContext(ctx); err != nil {
+		return err
+	}
 	if _, _, err := h.record(ctx); err != nil {
 		return err
 	}
@@ -482,6 +496,9 @@ func (h *host) openFetch(ctx context.Context, req FetchRequest) (*http.Response,
 }
 
 func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts fetchOptions) (*http.Response, error) {
+	if err := h.requireToolNetwork(ctx); err != nil {
+		return nil, err
+	}
 	r, g, err := h.record(ctx)
 	if err != nil {
 		return nil, err
@@ -653,9 +670,7 @@ const (
 )
 
 func (h *host) HTTPFetch(ctx context.Context, req FetchRequest) (FetchResponse, error) {
-	return h.fetchOne(ctx, req, nil, func(r FetchRequest, respBytes int64) {
-		h.noteFetchTraffic(ctx, r, respBytes)
-	})
+	return h.fetchOne(ctx, req, nil)
 }
 
 func (h *host) catalogCheck(ctx context.Context) (Record, error) {
@@ -1029,18 +1044,4 @@ func (h *host) Log(ctx context.Context, level, msg string, attrs map[string]any)
 	}
 	h.m.store.addLog(ctx, h.plugin, line)
 	return nil
-}
-
-func (h *host) noteFetchTraffic(ctx context.Context, req FetchRequest, size int64) {
-	u, err := url.Parse(req.URL)
-	if err != nil {
-		return
-	}
-	h.m.healthMu.Lock()
-	defer h.m.healthMu.Unlock()
-	if hh, err := h.m.store.health(ctx, h.plugin); err == nil {
-		hh.Observed[u.Hostname()]++
-		hh.EgressBytes += size + int64(len(req.Body))
-		_ = h.m.store.putHealth(ctx, h.plugin, hh)
-	}
 }

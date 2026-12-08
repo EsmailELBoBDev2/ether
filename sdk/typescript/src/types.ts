@@ -1629,6 +1629,7 @@ export interface EtherManifestBlock {
 export interface Manifest {
   id: string;
   version: string;
+  minEther?: string;
   name: string;
   description?: string;
   logo?: string;

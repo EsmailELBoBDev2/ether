@@ -194,11 +194,9 @@ const (
 	HeaderAdapterOrigin = "X-Ether-Origin"
 )
 
-var externalIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$`)
-
 // ValidExternalID reports whether id is a legal plugin external id
 // (spec §2.2: no ':' or '/').
-func ValidExternalID(id string) bool { return externalIDRe.MatchString(id) }
+func ValidExternalID(id string) bool { return core.ValidExternalID(id) }
 
 // CheckKindItem validates one item envelope against its kind
 // declaration: identity, level, the string caps and the hints shape.
@@ -822,6 +820,14 @@ func (h *host) ResolveSources(ctx context.Context, q core.SourceQuery) ([]core.S
 // ResolveSourcesWithResult runs ResolveSources and preserves per-indexer
 // search status alongside candidates when the backend supports it (#733).
 func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery) (core.SourceResolveResult, error) {
+	switch q.Kind {
+	case "indexers", "debrid", "indexer_search_results":
+		// These queries read local state or results from a search already running.
+	default:
+		if err := h.requireToolNetwork(ctx); err != nil {
+			return core.SourceResolveResult{}, err
+		}
+	}
 	r, g, err := h.record(ctx)
 	if err != nil {
 		return core.SourceResolveResult{}, err

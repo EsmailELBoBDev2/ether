@@ -346,7 +346,7 @@ func (h *host) HTTPFetchToCache(ctx context.Context, req FetchCacheRequest) (Fet
 	reader := &boundedDataReader{ctx: fetchCtx, r: resp.Body, left: maxBytes}
 	input := sizedCacheInput{io.TeeReader(reader, io.MultiWriter(crc, m, s)), resp.ContentLength}
 	ref, err := h.CachePut(fetchCtx, req.LibraryKey, req.Name, input)
-	h.noteFetchTraffic(ctx, req.FetchRequest, reader.size)
+	h.noteFetchTraffic(req.FetchRequest, reader.size)
 	if err != nil {
 		if errors.Is(err, errDataExceedsSizeLimit) && reader.size > cacheQuota {
 			err = fetchSizeLimitError(reader.size, fetchLimit, cacheQuota)
@@ -570,7 +570,7 @@ func (h *host) httpFetchToCacheResumable(
 	var totalTransferred int64
 	defer func() {
 		if totalTransferred > 0 {
-			h.noteFetchTraffic(ctx, req.FetchRequest, totalTransferred)
+			h.noteFetchTraffic(req.FetchRequest, totalTransferred)
 		}
 	}()
 

@@ -546,6 +546,7 @@ func (m *Manager) Run(ctx context.Context) {
 	defer func() {
 		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		m.flushFetchTraffic(flushCtx)
 		m.flushAdapterCalls(flushCtx)
 	}()
 	defer m.cancelActionJobs("")
@@ -566,6 +567,7 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-inspectorTick.C:
+			m.flushFetchTraffic(ctx)
 			m.flushAdapterCalls(ctx)
 		case <-tick.C:
 			m.runOnce(ctx, lastHealth)

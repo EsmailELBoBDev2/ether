@@ -109,6 +109,9 @@ func (m *Manager) addonRuntime(ctx context.Context, r Record, recordEpoch uint64
 
 // AddonGet implements ether.addon.get for hosted plugins.
 func (h *host) AddonGet(ctx context.Context, route string) (json.RawMessage, error) {
+	if err := h.requireToolNetwork(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := h.m.AddonFetch(ctx, h.plugin, route)
 	if err != nil {
 		return nil, err

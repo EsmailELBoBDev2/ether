@@ -220,7 +220,10 @@ type Manager struct {
 	sourceCache    map[string]cachedSourceEntry
 	// healthMu serializes health read-modify-writes so concurrent calls
 	// (resolves on the hot path, scheduled jobs) never lose an update.
-	healthMu sync.Mutex
+	healthMu            sync.Mutex
+	fetchTrafficMu      sync.Mutex // protects only the in-memory counters
+	fetchTrafficFlushMu sync.Mutex // serializes batch writes and uninstall
+	fetchTraffic        map[fetchTrafficKey]fetchTrafficDelta
 	// failing caches which plugins last recorded an error, so a successful
 	// call clears it without a health read on every call (nil = not loaded).
 	failing map[string]bool
@@ -1732,7 +1735,16 @@ func (m *Manager) Remove(ctx context.Context, id string, undoFirst bool) error {
 			return ErrUnavailable
 		}
 	}
+	m.fetchTrafficFlushMu.Lock()
+	m.fetchTrafficMu.Lock()
+	for key := range m.fetchTraffic {
+		if key.plugin == id {
+			delete(m.fetchTraffic, key)
+		}
+	}
+	m.fetchTrafficMu.Unlock()
 	err = m.store.purge(ctx, id)
+	m.fetchTrafficFlushMu.Unlock()
 	m.storageMu.Unlock()
 	if err != nil {
 		return err

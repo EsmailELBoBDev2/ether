@@ -222,6 +222,9 @@ func (h *host) HTTPHash(ctx context.Context, req HashRequest) (HashResult, error
 		}
 		return e.HashResult, nil
 	}
+	if err := h.requireToolNetwork(ctx); err != nil {
+		return HashResult{}, err
+	}
 	m := h.m
 	m.remoteHashMu.Lock()
 	defer m.remoteHashMu.Unlock()

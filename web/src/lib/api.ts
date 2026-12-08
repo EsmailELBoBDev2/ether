@@ -306,14 +306,26 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   if (!res.ok) {
     const body = data as {
       code?: string;
-      error?: string | { code?: string; message?: string; fields?: FieldError[]; phase?: string };
+      error?:
+        | string
+        | {
+            code?: string;
+            message?: string;
+            fields?: FieldError[];
+            phase?: string;
+            minEther?: string;
+          };
     } | null;
     const rawErr = body?.error;
     const errObj = typeof rawErr === "object" && rawErr !== null ? rawErr : null;
     const errMsg =
-      typeof rawErr === "string"
-        ? rawErr
-        : (errObj?.message ?? t("Request failed ({status})", { status: res.status }));
+      errObj?.code === "plugin_needs_newer_ether" && typeof errObj.minEther === "string"
+        ? t("This plugin needs Ether {version} or later. Update Ether and try again.", {
+            version: errObj.minEther,
+          })
+        : typeof rawErr === "string"
+          ? rawErr
+          : (errObj?.message ?? t("Request failed ({status})", { status: res.status }));
     const errCode = errObj?.code ?? body?.code ?? "http";
     const fields = errObj?.fields?.map((field) =>
       field.field === "server.trustedProxyCIDRs"

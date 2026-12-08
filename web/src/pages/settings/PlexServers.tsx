@@ -8,7 +8,7 @@ import {
   Switch,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { IntegrationPanel } from "../../components/IntegrationPanel";
@@ -236,10 +236,12 @@ export function PlexServersManager({
   inline = false,
   setup,
   servers,
+  layout,
 }: {
   enabled: boolean;
   inline?: boolean;
   setup?: { cancel: () => void; enable: () => Promise<void> };
+  layout?: (addServer: ReactNode, content: ReactNode) => ReactNode;
   servers: ReturnType<typeof usePlexServers>;
 }) {
   const viewers = useAsync(() => api.viewers(), []);
@@ -619,18 +621,32 @@ export function PlexServersManager({
   );
   if (setup) return serverEditor;
 
+  const addServer = (
+    <Button
+      size="sm"
+      disabled={busy || !servers.data || !!servers.error}
+      onClick={() => {
+        setError(null);
+        setServer({ name: "", url: "", token: "" });
+      }}
+    >
+      {t("Add server")}
+    </Button>
+  );
+  const render = (content: ReactNode) => (layout ? layout(addServer, content) : content);
+
   if (servers.error)
-    return (
+    return render(
       <ErrorPanel
         error={new Error(t("Plex Media Servers could not be loaded"))}
         onRetry={() => void servers.reload()}
-      />
+      />,
     );
   if (!servers.data)
-    return (
+    return render(
       <div className="py-6 text-center">
         <Spinner size={18} label={t("Loading Plex Media Servers")} />
-      </div>
+      </div>,
     );
 
   const list = servers.data;
@@ -638,24 +654,13 @@ export function PlexServersManager({
   const backfillAccountName = backfill
     ? backfill.account.name || t("Plex account {id}", { id: backfill.account.id })
     : "";
-  return (
+  return render(
     <div className="space-y-5">
       <SettingsSection
         description={t(
           "Add a Plex Media Server you run, then choose which of its people match which viewers. Watched and unwatched marks, and resume points sent to Plex, follow each person's direction. Nothing syncs for people you don't match.",
         )}
-        footer={
-          <Button
-            size="sm"
-            disabled={busy}
-            onClick={() => {
-              setError(null);
-              setServer({ name: "", url: "", token: "" });
-            }}
-          >
-            {t("Add server")}
-          </Button>
-        }
+        footer={layout ? undefined : addServer}
       >
         {list.length === 0 ? (
           <p className="px-5 py-4 text-sm text-fg-muted">{t("No Plex Media Servers yet.")}</p>
@@ -1193,7 +1198,7 @@ export function PlexServersManager({
           </div>
         ) : null}
       </Panel>
-    </div>
+    </div>,
   );
 }
 

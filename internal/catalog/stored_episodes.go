@@ -140,6 +140,9 @@ func splitStoredFilter(f core.Filter, childKind core.KeyKind) (show core.Filter,
 		ExcludeGenres:           f.ExcludeGenres,
 		ExcludeKeywords:         f.ExcludeKeywords,
 		Type:                    core.TypeShow,
+		StepAsideProtocol:       f.StepAsideProtocol,
+		StepAsideRevision:       f.StepAsideRevision,
+		StepAsideKeepKeys:       f.StepAsideKeepKeys,
 		Genres:                  f.Genres,
 		Anime:                   f.Anime,
 		Kids:                    f.Kids,
@@ -201,6 +204,10 @@ func (c *Catalog) childFilterConds(alias string, f core.Filter, childExclude []c
 			}
 		}
 		conds = append(conds, c.orPlaybackPin(alias, clause))
+	}
+	if cond, a := c.stepAsideCondition(alias+".key", f); cond != "" {
+		conds = append(conds, cond)
+		args = append(args, a...)
 	}
 	if len(childExclude) > 0 {
 		conds = append(conds, alias+".key NOT IN ("+placeholders(len(childExclude))+")")

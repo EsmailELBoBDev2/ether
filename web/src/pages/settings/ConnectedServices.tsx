@@ -18,7 +18,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { IntegrationTab } from "../../components/IntegrationTab";
 import { Drawer } from "../../components/Drawer";
@@ -51,6 +51,7 @@ import { PosterAccounts } from "./PosterAccounts";
 import { RatingSources, type RatingSettings } from "../metadata/Ratings";
 import { SimklSettings } from "./SimklIntegration";
 import { MDBListSettings } from "./MDBListIntegration";
+import { MediaServers, serverTypes, type ServerType } from "./MediaServers";
 import { PlexServersManager, PlexServersCard, usePlexServers } from "./PlexServers";
 import {
   ContentIntegrationCards,
@@ -144,7 +145,7 @@ export function integrationTabs(
     trakt: "Trakt",
     simkl: "Simkl",
     mdblist: "MDBList",
-    plexservers: t("Plex Media Server Sync"),
+    plexservers: t("Media servers"),
     llm: t("Language model"),
     opensubtitles: "OpenSubtitles",
     subdl: "SubDL",
@@ -154,10 +155,12 @@ export function integrationTabs(
     remuxdb: "RemuxDB",
   };
   const rest = [
-    ...TAB_ORDER.filter((key) => key !== "overview" && enabled[key]).map((key) => ({
-      key,
-      label: labels[key],
-    })),
+    ...TAB_ORDER.filter((key) => key !== "overview" && (key === "plexservers" || enabled[key])).map(
+      (key) => ({
+        key,
+        label: labels[key],
+      }),
+    ),
     ...plugins,
   ].sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
   return [{ key: "overview", label: labels.overview }, ...rest];
@@ -570,6 +573,12 @@ export function ConnectedServices({
   const navigate = useNavigate();
   const ownerPath = useOwnerViewerPath();
   const { tab: requested } = useParams();
+  const [serverSearch, setServerSearch] = useSearchParams();
+  const requestedServer = serverSearch.get("type");
+  const serverType =
+    requestedServer && Object.hasOwn(serverTypes, requestedServer)
+      ? (requestedServer as ServerType)
+      : "plex";
   const config = useAsync(() => api.getConfig(), []);
   const ratings = useAsync(() => apiFetch<RatingSettings>("/discovery/ratings/settings"), []);
   const cfg = config.data;
@@ -1065,6 +1074,24 @@ export function ConnectedServices({
       toast.error(t("Couldn't save the change"), { description: errorMessage(error) });
     });
   };
+  const serverToolbar = (addServer: ReactNode) => (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <nav className="flex flex-wrap gap-2" aria-label={t("Media servers")}>
+        {(["plex", "jellyfin", "emby", "silo"] as const).map((type) => (
+          <Button
+            key={type}
+            size="sm"
+            variant={type === serverType ? "outline" : "ghost"}
+            aria-pressed={type === serverType}
+            onClick={() => setServerSearch(type === "plex" ? {} : { type })}
+          >
+            {type === "plex" ? "Plex" : serverTypes[type]}
+          </Button>
+        ))}
+      </nav>
+      <div className="ms-auto shrink-0">{addServer}</div>
+    </div>
+  );
   const toggleRatings = (next: boolean) => {
     if (next && !secretConfigured(model.current.ratings?.apiKey)) {
       setRatingsSetup(true);
@@ -1400,21 +1427,34 @@ export function ConnectedServices({
           }}
         />
       ) : null}
-      {tab === "plexservers" ? (
-        <IntegrationTab
-          id="plexservers"
-          name={t("Plex Media Server Sync")}
-          enabled={!!enabled.plexservers}
-          onToggle={(next) => void toggleService(plexService, next)}
-          disabled={
-            locked ||
-            !!boot.environmentLocks?.["plexServers.enabled"] ||
-            boot.locked?.includes("plexServers.enabled")
-          }
-        >
-          <PlexServersManager inline enabled={!!enabled.plexservers} servers={plexServers} />
-        </IntegrationTab>
-      ) : null}
+      {tab === "plexservers" &&
+        (serverType === "plex" ? (
+          <PlexServersManager
+            inline
+            enabled={!!enabled.plexservers}
+            servers={plexServers}
+            layout={(addServer, content) => (
+              <div className="space-y-5">
+                {serverToolbar(addServer)}
+                <IntegrationTab
+                  id="plexservers"
+                  name={t("Plex Media Server Sync")}
+                  enabled={!!enabled.plexservers}
+                  onToggle={(next) => void toggleService(plexService, next)}
+                  disabled={
+                    locked ||
+                    !!boot.environmentLocks?.["plexServers.enabled"] ||
+                    boot.locked?.includes("plexServers.enabled")
+                  }
+                >
+                  {content}
+                </IntegrationTab>
+              </div>
+            )}
+          />
+        ) : (
+          <MediaServers key={serverType} protocol={serverType} toolbar={serverToolbar} />
+        ))}
       {tab === "radarr" || tab === "sonarr" ? <ArrIntegrations tab={tab} {...arr} /> : null}
       {activeContent ? (
         <ContentIntegrationPanel

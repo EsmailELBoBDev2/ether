@@ -110,7 +110,7 @@ func newDirectDeliveryBroker(t *testing.T, now *time.Time, protocol frontend.Pro
 	b, err := NewBroker(BrokerDeps{
 		SurfacePolicy: testSessionPolicy,
 		Playback:      pb,
-		ActiveViewer: active,
+		ActiveViewer:  active,
 		Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
 			return &core.Title{Key: key}, nil
 		},

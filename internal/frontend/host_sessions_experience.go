@@ -1979,7 +1979,8 @@ func ResolveSubtitle(want *core.StreamInfo, pos int, info core.MediaInfo) int {
 		return -1
 	}
 	if want.Language == "" && want.ExternalURL == "" {
-		if pos >= 0 && pos < len(info.Streams) && info.Streams[pos].Type == "subtitle" && info.Streams[pos].Index == want.Index {
+		if pos >= 0 && pos < len(info.Streams) && info.Streams[pos].Type == "subtitle" && info.Streams[pos].Index == want.Index &&
+			IsPartialSubtitle(want.Title, want.Forced) == IsPartialSubtitle(info.Streams[pos].Title, info.Streams[pos].Forced) {
 			return pos
 		}
 		return -1
@@ -2004,14 +2005,13 @@ func ResolveSubtitle(want *core.StreamInfo, pos int, info core.MediaInfo) int {
 }
 
 // subtitleIdentityScore ranks how well st is the chosen subtitle. A sidecar
-// URL is the source. Otherwise language is required, and the same codec and
-// the same source kind (embedded or external) outrank a forced-flag or
-// position tie.
+// URL is the source. Otherwise keep the subtitle language and purpose.
+// Codec, source kind and title then distinguish tracks before position does.
 func subtitleIdentityScore(want, st core.StreamInfo) int {
 	if want.ExternalURL != "" && st.External && st.ExternalURL == want.ExternalURL {
 		return 1000
 	}
-	if !sameTrackLanguage(st.Language, want.Language) {
+	if !sameTrackLanguage(st.Language, want.Language) || IsPartialSubtitle(want.Title, want.Forced) != IsPartialSubtitle(st.Title, st.Forced) {
 		return 0
 	}
 	n := 10
@@ -2021,10 +2021,16 @@ func subtitleIdentityScore(want, st core.StreamInfo) int {
 	if st.External == want.External {
 		n += 20
 	}
-	if st.Forced == want.Forced {
+	if want.Title != "" && strings.EqualFold(strings.TrimSpace(st.Title), strings.TrimSpace(want.Title)) {
 		n += 4
 	}
 	return n
+}
+
+// IsPartialSubtitle reports forced or signs-only subtitles, including files
+// that carry the distinction in the title instead of a disposition flag.
+func IsPartialSubtitle(title string, forced bool) bool {
+	return forced || langtag.ForcedSubtitleTitle(title)
 }
 
 func subtitleCodec(c string) string {

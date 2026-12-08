@@ -20,8 +20,8 @@ import (
 //     inference for "und"/"mul"/blank tags and regional/script refinements).
 //   - Breaks audio ties by codec compatibility, channel-count proximity,
 //     channel layout, and default disposition.
-//   - Never invents subtitles the viewer did not pick, and never replaces a
-//     forced subtitle track with a full non-forced track.
+//   - Never invents subtitles the viewer did not pick, and keeps
+//     full dialogue and partial subtitle choices distinct.
 func matchReplacementStream(info core.MediaInfo, prev *core.StreamInfo, typ string) *core.StreamInfo {
 	var first, def, firstMain, defMain *core.StreamInfo
 	for i := range info.Streams {
@@ -76,13 +76,12 @@ func matchReplacementStream(info core.MediaInfo, prev *core.StreamInfo, typ stri
 		}
 
 		if typ == "subtitle" {
-			// Never replace a forced subtitle track with a full dialogue subtitle track.
-			if prev.Forced && !s.Forced {
+			if (prev.Forced || langtag.ForcedSubtitleTitle(prev.Title)) != (s.Forced || langtag.ForcedSubtitleTitle(s.Title)) {
 				continue
 			}
 			score := langRank * 1000
-			if s.Forced == prev.Forced {
-				score += 500
+			if prev.Title != "" && strings.EqualFold(strings.TrimSpace(prev.Title), strings.TrimSpace(s.Title)) {
+				score += 100
 			}
 			if s.Codec == prev.Codec {
 				score += 200

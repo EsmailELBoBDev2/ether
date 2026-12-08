@@ -1233,6 +1233,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	ik := s.playIdentityFor(pr, p.key)
 	s.playIDs.beginAdmission(ik, s.now())
 	var ps *frontend.PlaySession
+	subtitleReason := "viewer preferences"
 	admitted := false
 	defer func() {
 		var playID, release string
@@ -1318,11 +1319,24 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			p.audioSel, p.audioStream = sel.audio, sel.audioStream
 			p.subSel, p.subSet, p.subStream = sel.subtitle, sel.subtitleSet, sel.subtitleStream
 		}
+		switch {
+		case p.subSet && p.subSel < 0:
+			subtitleReason = "subtitles turned off"
+		case p.subSet && p.subNamed && p.manualSubtitle:
+			subtitleReason = "track requested by client"
+		case p.subSet && p.subNamed:
+			subtitleReason = "client repeated the selected track"
+		case p.subSet:
+			subtitleReason = "previously selected track"
+		}
 		s.applyStreamPreferences(ctx, pr, p, t, ps.Info)
 		applySelections(p, ps.Info, s.audioLanguages(pr.User))
 		s.selectLegacyDecoderAudio(pr, p, ps.Info)
 		if !addon && p.subtitles == "none" && !keepsSelectedSubtitle(p, ps.Info) && !androidImageSubtitle(pr, ps.Info, p.opts) {
 			// The client handles the selected track itself.
+			if p.opts.SubtitleStream >= 0 {
+				subtitleReason += ", client requested no server rendering"
+			}
 			p.opts.SubtitleStream = -1
 		}
 		if androidImageSubtitle(pr, ps.Info, p.opts) {
@@ -1354,7 +1368,11 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			}
 		}
 		if !addon {
+			before := p.subSel
 			s.burnOnlyShownSubtitle(pr, p, ps.Info)
+			if before >= 0 && p.subSel < 0 {
+				subtitleReason = "client had not been shown this track selected"
+			}
 		}
 		if ps.Info.Video() == nil {
 			applyMusicDirectPlay(&p.caps, pr.ProfileExtra, ps.Info, p.opts.AudioStream)
@@ -1439,6 +1457,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	if p.subSet && p.subSel >= 0 && p.subSel < len(ps.Info.Streams) && ps.Info.Streams[p.subSel].Type == "subtitle" {
 		subtitle = p.subSel
 	}
+	s.logSubtitlePlan(pr, p, ps, dec, subtitle, subtitleReason)
 	s.observePlaybackDecision(ctx, pr, p, ps)
 	s.playbackOwners.Bind(pr.User.ID, pr.ClientID, p.key, pr.SessionID, ps.ID, true, s.now())
 	requested.sourceRevision = ps.OriginalRevision
@@ -1814,6 +1833,14 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 		}
 	}
 	chosen := s.decisionMedia(t, ps, shown, p, pr.User)
+	for _, track := range chosen.Part[0].Stream {
+		if track.StreamType == 3 && streamSelected(track) {
+			s.log.Debug("Plex subtitle delivery", "key", p.key, "client", pr.ClientID, "session", p.sessionID,
+				"streamID", track.ID, "decision", track.Decision, "location", track.Location,
+				"container", shown.Container, "protocol", p.protocol, "clientRequest", p.subtitles)
+			break
+		}
+	}
 	androidProbedDirect := shown.Kind == frontend.DecisionDirectPlay && plexAndroidClient(pr) &&
 		onDemandSession(ps) && !ps.Info.Estimated && ps.Info.Video() != nil
 	// An Android client starting a different copy may still hold the track

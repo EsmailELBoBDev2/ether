@@ -192,6 +192,14 @@ func (i *instance) typeAheadSearch(w http.ResponseWriter, r *http.Request, v *fr
 	turn = known
 	if iq.SearchSupplements && !turn.exact && !turn.submitted {
 		turn.submitted = true
+		if !slices.Equal(turn.ranked, page.Ranked) {
+			// A submitted TMDB result can change the ranked window. Old
+			// cursors belong to the keystroke window and must not shift.
+			turn.id = rand.Text()
+			turn.ranked = page.Ranked
+			useFirstRead = true
+		}
+		turn.match, turn.exact = searchTypeAheadMatch(page), page.Exact
 		i.startTypeAheadSources(turn, page.Sources)
 	}
 	out := object{"query": b.Query, "generation": b.Generation, "match": turn.match}

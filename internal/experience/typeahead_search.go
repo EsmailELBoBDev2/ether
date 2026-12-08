@@ -21,7 +21,7 @@ func (s *Service) SearchTypeAhead(ctx context.Context, v *core.Viewer, d core.De
 	ctx = core.WithSearchSummaryFacts(core.WithSearchLocalOnly(ctx))
 	ctx = core.WithCatalogViewer(core.WithExplicitSearch(s.NoProviderWait(ctx)), v)
 	var offers *core.SearchOffers
-	if q.SearchSupplements && offset == 0 && !core.IsShortSearch(query) {
+	if q.SearchSupplements && offset == 0 {
 		ctx, offers = core.WithSearchOffers(ctx)
 	}
 	var page frontend.SearchPage
@@ -58,7 +58,7 @@ func (s *Service) SearchTypeAhead(ctx context.Context, v *core.Viewer, d core.De
 	if end < len(result.Ranked) {
 		result.Continuation = frontend.ContinuationMore
 	}
-	if offers == nil || result.Exact {
+	if offers == nil || result.Exact || core.IsShortSearch(query) {
 		return result, nil
 	}
 	for _, offer := range offers.Offers() {

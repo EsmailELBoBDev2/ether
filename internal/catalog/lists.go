@@ -229,15 +229,18 @@ func (c *Catalog) searchWithOpts(ctx context.Context, query string, types []core
 		// the same provider allowance.
 		coldCtx = WithReadWaitBudget(ctx, coldSourceSearchWait)
 	}
-	items, err = c.searchTitlesOpts(ctx, coldCtx, query, types, limit, 0, unfiltered)
+	title, year := searchTitleYear(query)
+	// Preserve literal titles such as Blade Runner 2049. If a year query
+	// misses locally, spend its single TMDB lookup on the title portion.
+	skipTMDB := year != 0 && boundedExplicitTMDB(ctx)
+	items, err = c.searchTitlesOpts(ctx, coldCtx, query, types, limit, 0, unfiltered, skipTMDB)
 	if err != nil || len(items) > 0 {
 		return items, err
 	}
-	title, year := searchTitleYear(query)
 	if year == 0 {
 		return items, nil
 	}
-	return c.searchTitlesOpts(ctx, coldCtx, title, types, limit, year, unfiltered)
+	return c.searchTitlesOpts(ctx, coldCtx, title, types, limit, year, unfiltered, false)
 }
 
 // Only interpret a final, separated year after the literal query found nothing.
@@ -261,7 +264,7 @@ func searchTitleYear(query string) (string, int) {
 	return title, year
 }
 
-func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, types []core.MediaType, limit, year int, unfiltered bool) ([]core.Title, error) {
+func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, types []core.MediaType, limit, year int, unfiltered, skipTMDB bool) ([]core.Title, error) {
 	providerCtx := ctx
 	if core.ColdSearch(ctx) && c.TMDBConfigured() {
 		providerCtx = coldCtx
@@ -288,11 +291,14 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		windowFacts = c.policyFacts(c.visibilityFor(ctx))
 	}
 	sq := parseSearchQuery(query)
+	tmdbLookupStarted := false
 	finish := func(items []core.Title) ([]core.Title, error) {
 		defer core.MeasureSearch(ctx, "catalog_finish")()
 		doneVisibility := core.MeasureSearch(ctx, "catalog_policy")
 		if !unfiltered {
-			c.checkExactSearchMovieHomeRelease(providerCtx, sq, items)
+			if !tmdbLookupStarted {
+				c.checkExactSearchMovieHomeRelease(providerCtx, sq, items)
+			}
 			var remote []core.Title
 			for _, item := range items {
 				if !localKeys[item.Key] {
@@ -466,6 +472,19 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		}
 		return filtered
 	}
+	if core.ExplicitSearch(ctx) {
+		if id := parseSearchTitleID(query); id.valid() {
+			items, err := c.searchByTitleID(ctx, id, wantMovie, wantTV)
+			if err != nil {
+				return nil, err
+			}
+			for i := range items {
+				items[i].SearchScore = 1
+			}
+			add(items)
+			return finish(out)
+		}
+	}
 	// Local first (instant, works offline). Movies and shows come from the
 	// in-memory title index (search_titles.go); seasons and episodes, and
 	// every type until the index's first build, from the literal match.
@@ -602,10 +621,12 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	}
 	// A one- or two-letter prefix answers from the mirror's indexes only:
 	// asking TMDB on every keystroke is work the next one throws away.
-	if (!wantMovie && !wantTV) || core.IsShortSearch(query) || (core.SearchLocalOnly(ctx) && !core.WantsSearchOffers(ctx)) {
+	if (!wantMovie && !wantTV) || ((core.IsShortSearch(query) || core.SearchLocalOnly(ctx)) && !core.WantsSearchOffers(ctx)) {
 		return localAnswer()
 	}
-	tmdbReady := c.TMDBConfigured()
+	tmdbConfigured := c.TMDBConfigured()
+	explicitTMDB := tmdbConfigured && boundedExplicitTMDB(ctx)
+	tmdbReady := tmdbConfigured && !skipTMDB
 	sources := c.sourceSearches(wantMovie, wantTV)
 	if !tmdbReady && len(sources) == 0 {
 		return localAnswer()
@@ -616,56 +637,24 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	for _, source := range sources {
 		searchKey += "|" + string(source.ID())
 	}
-	// TMDB widens the search beyond the mirror. It runs detached and is
-	// waited for briefly: a search never waits long on the provider, and
-	// results that arrive late answer the next one (remoteSearches).
 	fetchTMDB := func(ctx context.Context) ([]core.Title, error) {
-		if !tmdbReady {
-			return nil, nil
+		return c.fetchTitleSearch(ctx, query, wantMovie, wantTV, limit, 3)
+	}
+	var remote []core.Title
+	if explicitTMDB && tmdbReady {
+		wait := time.Duration(0)
+		if !tailAnswered && !slices.ContainsFunc(out, func(t core.Title) bool { return t.SearchScore >= searchConfident }) {
+			wait = explicitTMDBSearchWait
 		}
-		var remote []core.Title
-		if wantMovie && wantTV {
-			for page := 1; page <= 3 && len(remote) < limit*2; page++ {
-				res, err := c.tmdb().SearchMulti(ctx, query, page)
-				if err != nil {
-					if page == 1 {
-						return nil, err
-					}
-					break
-				}
-				for _, r := range res.Results {
-					switch r.MediaType {
-					case "movie":
-						remote = append(remote, c.movieToTitle(ctx, r.AsMovie()))
-					case "tv":
-						remote = append(remote, c.tvToTitle(ctx, r.AsTV()))
-					}
-				}
-				if page >= res.TotalPages {
-					break
-				}
-			}
-		} else if wantMovie {
-			res, err := c.tmdb().SearchMovies(ctx, query, 1)
-			if err != nil {
-				return nil, err
-			}
-			for _, m := range res.Results {
-				remote = append(remote, c.movieToTitle(ctx, m))
-			}
-		} else if wantTV {
-			res, err := c.tmdb().SearchTV(ctx, query, 1)
-			if err != nil {
-				return nil, err
-			}
-			for _, s := range res.Results {
-				remote = append(remote, c.tvToTitle(ctx, s))
-			}
+		if wait > 0 || !core.SearchLocalOnly(ctx) {
+			key := fmt.Sprintf("explicit-title:%s:%s:%q", kinds, language, strings.ToLower(query))
+			remote, tmdbLookupStarted = c.cachedExplicitTMDBSearch(ctx, key, wait, func(work context.Context) ([]core.Title, error) {
+				return c.fetchTitleSearch(work, query, wantMovie, wantTV, limit, 1)
+			})
 		}
-		return remote, nil
 	}
 	if core.SearchLocalOnly(ctx) {
-		if tmdbReady {
+		if tmdbReady && !explicitTMDB {
 			core.CollectSearchOffer(ctx, core.SearchOffer{
 				ID: "metadata:tmdb", Kind: "metadata", Label: "More from TMDB",
 				Find: func(work context.Context) ([]core.Title, error) {
@@ -687,85 +676,100 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				},
 			})
 		}
+	}
+	// Other providers retain their existing search path and cache. Keep
+	// them separate so their response cannot delay the bounded TMDB result.
+	if !core.SearchLocalOnly(ctx) && (tmdbReady && !explicitTMDB || len(sources) > 0) {
+		if explicitTMDB {
+			searchKey += ":sources"
+		}
+		fetch := func(ctx context.Context) (any, error) {
+			var remote []core.Title
+			var err error
+			if tmdbReady && !explicitTMDB {
+				remote, err = fetchTMDB(ctx)
+			}
+			remote = append(remote, c.searchSourceRows(ctx, sources, core.MetadataSearch{Title: query, Year: year, Language: language}, wantMovie, wantTV, min(max(limit, 20), 100))...)
+			if len(remote) == 0 && err != nil {
+				return nil, err
+			}
+			// Search hits are summaries in memory only: a title is stored when
+			// someone opens it (Get), never because it matched a search.
+			c.rememberListSummaries(remote)
+			c.remoteSearches.put(searchKey, remote, c.now())
+			return remote, nil
+		}
+		wait := searchRemoteWait
+		switch {
+		case explicitTMDB:
+			wait = 0
+		case core.ColdSearch(ctx) && len(out) > 0:
+			wait = 0
+		case tailAnswered || slices.ContainsFunc(out, func(t core.Title) bool { return t.SearchScore >= searchConfident }) || (!noReadWait(ctx) && c.hasExactPersonMatch(ctx, sq)):
+			// The mirror holds the title or credited person the viewer typed:
+			// answer now. TMDB still runs, detached, and what it finds answers the
+			// next search (remoteSearches).
+			wait = 0
+		case len(out) >= limit:
+			// The mirror already answers the search; take TMDB's results only if
+			// they are immediate.
+			wait = searchRemoteGrace
+		}
+		if noReadWait(providerCtx) || core.LocalResponse(providerCtx) {
+			wait = 0
+		} else if !tmdbReady && core.ExplicitSearch(ctx) && !explicitTMDB {
+			wait = 0
+			if len(out) == 0 {
+				wait = coldSourceSearchWait
+				providerCtx = coldCtx
+			}
+		}
+		// A detached search that finished answers the next one: its hits are
+		// summaries in memory, never stored, so the mirror cannot.
+		providerHits, ok := c.remoteSearches.get(searchKey, c.now())
+		if !ok {
+			got, err := c.hydrateValue(providerCtx, searchKey, wait, fetch)
+			if err != nil {
+				if len(sources) > 0 && errors.Is(err, errHydrating) && c.refreshing(searchKey) {
+					core.SearchPendingFrom(ctx).Mark()
+				}
+			} else {
+				providerHits, _ = got.([]core.Title)
+			}
+		}
+		remote = append(remote, providerHits...)
+	}
+	if len(remote) == 0 || ctx.Err() != nil {
 		return localAnswer()
 	}
-	fetch := func(ctx context.Context) (any, error) {
-		remote, err := fetchTMDB(ctx)
-		remote = append(remote, c.searchSourceRows(ctx, sources, core.MetadataSearch{Title: query, Year: year, Language: language}, wantMovie, wantTV, min(max(limit, 20), 100))...)
-		if len(remote) == 0 && err != nil {
-			return nil, err
-		}
-		// Search hits are summaries in memory only: a title is stored when
-		// someone opens it (Get), never because it matched a search.
-		c.rememberListSummaries(remote)
-		c.remoteSearches.put(searchKey, remote, c.now())
-		return remote, nil
+
+	// Reload so callers get hydrated/genres-preserved rows, in one
+	// batch rather than a read per result.
+	loaded := c.reloadSummaries
+	if deferredLocal {
+		loaded = c.reloadSearchRows
 	}
-	wait := searchRemoteWait
-	switch {
-	case core.ColdSearch(ctx) && len(out) > 0:
-		wait = 0
-	case tailAnswered || slices.ContainsFunc(out, func(t core.Title) bool { return t.SearchScore >= searchConfident }) || (!noReadWait(ctx) && c.hasExactPersonMatch(ctx, sq)):
-		// The mirror holds the title or credited person the viewer typed:
-		// answer now. TMDB still runs, detached, and what it finds answers the
-		// next search (remoteSearches).
-		wait = 0
-	case len(out) >= limit:
-		// The mirror already answers the search; take TMDB's results only if
-		// they are immediate.
-		wait = searchRemoteGrace
-	}
-	if noReadWait(providerCtx) || core.LocalResponse(providerCtx) {
-		wait = 0
-	} else if !tmdbReady && core.ExplicitSearch(ctx) {
-		wait = 0
-		if len(out) == 0 {
-			wait = coldSourceSearchWait
-			providerCtx = coldCtx
+	for _, t := range loaded(ctx, remote) {
+		if t.SearchScore = scoreSearchText(sq, &t); t.SearchScore == 0 {
+			// TMDB matched a name the catalogue does not hold.
+			t.SearchScore = searchRemoteOnly + popularityPrior(t.Popularity, t.VoteCount)
 		}
-	}
-	// A detached search that finished answers the next one: its hits are
-	// summaries in memory, never stored, so the mirror cannot.
-	remote, ok := c.remoteSearches.get(searchKey, c.now())
-	if !ok {
-		got, err := c.hydrateValue(providerCtx, searchKey, wait, fetch)
-		if err != nil {
-			if len(sources) > 0 && errors.Is(err, errHydrating) && c.refreshing(searchKey) {
-				core.SearchPendingFrom(ctx).Mark()
-			}
-			return localAnswer()
+		if !c.inLibrary(t.Key) {
+			t.SearchScore = outsideScore(t.SearchScore)
 		}
-		remote, _ = got.([]core.Title)
-	}
-	if len(remote) > 0 {
-		// Reload so callers get hydrated/genres-preserved rows, in one
-		// batch rather than a read per result.
-		loaded := c.reloadSummaries
-		if deferredLocal {
-			loaded = c.reloadSearchRows
+		if tailKeys[t.Key] {
+			// TMDB's summary of a tail hit: its display title, date,
+			// poster and votes replace the export's name alone.
+			if i := slices.IndexFunc(out, func(o core.Title) bool { return o.Key == t.Key }); i >= 0 {
+				t.SearchScore = max(t.SearchScore, out[i].SearchScore)
+				out[i] = t
+			}
+			continue
 		}
-		for _, t := range loaded(ctx, remote) {
-			if t.SearchScore = scoreSearchText(sq, &t); t.SearchScore == 0 {
-				// TMDB matched a name the catalogue does not hold.
-				t.SearchScore = searchRemoteOnly + popularityPrior(t.Popularity, t.VoteCount)
-			}
-			if !c.inLibrary(t.Key) {
-				t.SearchScore = outsideScore(t.SearchScore)
-			}
-			if tailKeys[t.Key] {
-				// TMDB's summary of a tail hit: its display title, date,
-				// poster and votes replace the export's name alone.
-				if i := slices.IndexFunc(out, func(o core.Title) bool { return o.Key == t.Key }); i >= 0 {
-					t.SearchScore = max(t.SearchScore, out[i].SearchScore)
-					out[i] = t
-				}
-				continue
-			}
-			wasSeen := seen[t.Key]
-			add([]core.Title{t})
-			if deferredLocal && !wasSeen && seen[t.Key] {
-				remoteKeys[t.Key] = true
-			}
+		wasSeen := seen[t.Key]
+		add([]core.Title{t})
+		if deferredLocal && !wasSeen && seen[t.Key] {
+			remoteKeys[t.Key] = true
 		}
 	}
 	return finish(out)

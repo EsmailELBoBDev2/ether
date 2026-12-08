@@ -10,7 +10,7 @@ import (
 // MayHaveLocalFile reports without running plugin searches or filesystem I/O
 // whether req.Title may have a reachable local or Arr file.
 func (s *Service) MayHaveLocalFile(ctx context.Context, req core.ResolveRequest) bool {
-	if req.Title == nil || s.indexer == nil || !s.resolverCfg().LocalFilesFirst() {
+	if req.Title == nil || s.indexer == nil {
 		return false
 	}
 	return s.mayHaveLocalFileFor(ctx, s.searchRequest(ctx, req.Title))

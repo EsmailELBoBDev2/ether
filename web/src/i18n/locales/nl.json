@@ -3902,7 +3902,6 @@
   "m_0a7b65ea9137d5": "hier gebruikt",
   "m_0a7ef0b493aedf": "Er is geen metadatabron ingesteld. {link}.",
   "m_0a7f1858f2ec46": "Acties",
-  "m_0a7f411aa84f6e": "Lokale bestanden eerst afspelen",
   "m_0a7fbf3b03875e": "Afspeelacties, voltooide en afgebroken titels verschijnen hier zodra ze plaatsvinden.",
   "m_0a802446997858": "Ether vindt zijn adres wanneer je opslaat.",
   "m_0a803516d3a252": "woensdag",
@@ -5926,7 +5925,6 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Herstellen",
-  "m_1009485dd7d75e": "Als dit aanstaat, probeert Ether eerst bestanden uit je gekoppelde bibliotheken en gedeelde mappen, ook onder de minimale resolutie van het profiel. Apparaatlimieten, regels voor ‘Nooit afspelen’ en audiovereisten blijven gelden.",
   "m_10095f9ae66019": "Na een herstart wordt je nieuwe cacheopslag in gebruik genomen.",
   "m_1009be1ae479c6": "Wacht {duration}",
   "m_1009e6a09a254b": "Bijwerken vanaf bestand…",

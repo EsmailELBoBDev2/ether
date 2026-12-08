@@ -9,7 +9,6 @@ import { api } from "../../lib/api";
 import { formatNanos } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
 import { useResolver } from "../releases/resolverDraft";
-import { BoolRow } from "./form";
 
 const SOURCE_PREFERENCE = localized(() => [
   { value: "auto", label: t("Start fastest") },
@@ -116,57 +115,6 @@ export function SourceOrderSection() {
             />
           </div>
         }
-      />
-      <SaveBar
-        dirty={dirty}
-        saving={saving}
-        error={error}
-        onSave={submit}
-        onDiscard={() => {
-          reset();
-          setError(null);
-        }}
-      />
-    </SettingsSection>
-  );
-}
-
-/**
- * Releases › Profiles: play a file a source plugin (such as Local folders)
- * serves from a folder the owner granted before any release Ether would
- * stream or download, whatever their qualities (resolver.preferLocalFiles).
- */
-export function LocalFilesFirstSection() {
-  const { config, resolver } = useResolver();
-  const saved = useMemo(() => (resolver ? (resolver.preferLocalFiles ?? true) : null), [resolver]);
-  const { draft, setDraft, dirty, reset } = useDraft<boolean>(saved);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  if (config.error) return <ErrorPanel error={config.error} onRetry={() => void config.reload()} />;
-  if (draft === null) return null;
-  async function submit() {
-    if (draft === null) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await api.putSection("resolver", { preferLocalFiles: draft });
-      toast.success(t("Setting saved"));
-      await config.reload();
-    } catch (e) {
-      setError(e);
-    } finally {
-      setSaving(false);
-    }
-  }
-  return (
-    <SettingsSection title={t("Local files")}>
-      <BoolRow
-        label={t("Play local files first")}
-        value={draft}
-        help={t(
-          "When on, Ether tries files from your connected libraries and shared folders first, even below the profile’s minimum resolution. Device limits, Never play rules and required audio still apply.",
-        )}
-        onChange={setDraft}
       />
       <SaveBar
         dirty={dirty}

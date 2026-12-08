@@ -62,7 +62,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	// A complete Usenet pass can reuse the usual discovery, early validation
 	// and optimistic play paths. The fallback pass can reuse the same search
 	// cache, but only admits sources the first pass did not consider.
-	route := &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: cfg.LocalFilesFirst() && core.IsAutoVersionSelector(req.Prefer)}
+	route := &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: core.IsAutoVersionSelector(req.Prefer)}
 	res, err := s.resolvePass(ctx, req, profile, q, dec, route)
 	if res != nil || !route.retry(ctx, err) {
 		return res, err

@@ -3992,7 +3992,6 @@
   "m_0a7b65ea9137d5": "usada aquí",
   "m_0a7ef0b493aedf": "No hay ninguna fuente de metadatos configurada. {link}.",
   "m_0a7f1858f2ec46": "Acciones",
-  "m_0a7f411aa84f6e": "Reproducir primero los archivos locales",
   "m_0a7fbf3b03875e": "Las reproducciones, los finales y los abandonos aparecen aquí a medida que ocurren.",
   "m_0a802446997858": "Ether detectará su dirección cuando guardes.",
   "m_0a803516d3a252": "miércoles",
@@ -6063,7 +6062,6 @@
     "other": "{count} conmutaciones por error"
   },
   "m_1007ef37fb2888": "Restaurando",
-  "m_1009485dd7d75e": "Al activarlo, Ether prueba primero los archivos de tus bibliotecas conectadas y carpetas compartidas, aunque estén por debajo de la resolución mínima del perfil. Se siguen aplicando los límites del dispositivo, las reglas de «Nunca reproducir» y los requisitos de audio.",
   "m_10095f9ae66019": "Al reiniciar, se empieza a usar tu nuevo almacenamiento de caché.",
   "m_1009be1ae479c6": "Esperar {duration}",
   "m_1009e6a09a254b": "Actualizar desde archivo…",

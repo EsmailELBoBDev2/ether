@@ -3992,7 +3992,6 @@
   "m_0a7b65ea9137d5": "utilisée ici",
   "m_0a7ef0b493aedf": "Aucune source de métadonnées n’est configurée. {link}.",
   "m_0a7f1858f2ec46": "Actions",
-  "m_0a7f411aa84f6e": "Lire d'abord les fichiers locaux",
   "m_0a7fbf3b03875e": "Les lectures, les visionnages terminés et les abandons apparaissent ici au fur et à mesure.",
   "m_0a802446997858": "Ether trouvera son adresse lors de l’enregistrement.",
   "m_0a803516d3a252": "mercredi",
@@ -6063,7 +6062,6 @@
     "other": "{count} basculements"
   },
   "m_1007ef37fb2888": "Restauration",
-  "m_1009485dd7d75e": "Lorsque cette option est activée, Ether essaie d’abord les fichiers de vos bibliothèques connectées et dossiers partagés, même si leur résolution est inférieure au minimum du profil. Les limites de l’appareil, les règles « Ne jamais lire » et les exigences audio s’appliquent toujours.",
   "m_10095f9ae66019": "Le redémarrage met en service votre nouveau stockage du cache.",
   "m_1009be1ae479c6": "Attendre {duration}",
   "m_1009e6a09a254b": "Mettre à jour depuis un fichier…",

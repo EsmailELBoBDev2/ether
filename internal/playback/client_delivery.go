@@ -83,9 +83,6 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 }
 
 func (m *Manager) mayHaveLocalFile(ctx context.Context, req core.ResolveRequest) bool {
-	if !m.config().Resolver.LocalFilesFirst() {
-		return false
-	}
 	if req.Title == nil {
 		return false
 	}

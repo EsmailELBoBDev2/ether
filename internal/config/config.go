@@ -705,7 +705,6 @@ func (c Catalog) Bars() (minPopularity float64, minVotes int) {
 }
 
 type Resolver struct {
-	PreferLocalFiles *bool `json:"preferLocalFiles,omitempty"`
 	// HardSubtitles is empty (prefer clean), exclude, or allow.
 	HardSubtitles   string `json:"hardSubtitles,omitempty"`
 	HealthRace      int    `json:"healthRace"`      // 0 = ranked checks; >0 = first healthy of bounded concurrent candidates
@@ -770,11 +769,6 @@ type Resolver struct {
 	// refusing. Off by default, which leaves behaviour unchanged; when off,
 	// an undecided check never hides Play.
 	OpenOnDemandAddonStreams bool `json:"openOnDemandAddonStreams,omitempty"`
-}
-
-// LocalFilesFirst defaults to playing local files first and honors an explicit override.
-func (r Resolver) LocalFilesFirst() bool {
-	return r.PreferLocalFiles == nil || *r.PreferLocalFiles
 }
 
 type Quality struct {

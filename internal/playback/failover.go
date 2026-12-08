@@ -525,7 +525,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	for attempt := 0; !capFallbackAttempted && (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
 		alternates = s.orderFallbackQuality(alternates)
 		if res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
-			localAlternate := auto && m.config().Resolver.LocalFilesFirst() && slices.ContainsFunc(alternates, func(r core.Release) bool {
+			localAlternate := auto && slices.ContainsFunc(alternates, func(r core.Release) bool {
 				return r.GrantedLocalFile() && !slices.Contains(tried, r.ID)
 			})
 			if !recheckLocalFallback && !localAlternate {

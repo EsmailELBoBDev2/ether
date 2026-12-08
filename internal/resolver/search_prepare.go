@@ -68,8 +68,14 @@ func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveReque
 	// The progressive search detaches from the caller's admission context.
 	// Keep cache-only preparation on that context so it cannot search live.
 	p := &searchPreparation{ctx: ctx, svc: s, req: req, search: search, profile: profile,
-		preferredID:     preferredID,
-		disabled:        core.CachedIndexerSearch(ctx) || pin != "" || req.PreferredOnly || (unboundSlot && !progressiveSlot) || usesPluginRanking(profile) || waitForLocal,
+		preferredID: preferredID,
+		// A viewer's Play of a picked version keeps the early start: only
+		// the picked release is ranked (arrived), so Play starts once an
+		// indexer has returned it and its check passes, instead of waiting
+		// for the slowest indexer. Other preferred-only lookups still want
+		// the complete search.
+		disabled: core.CachedIndexerSearch(ctx) || pin != "" || (req.PreferredOnly && !playbackSearch(ctx)) ||
+			(unboundSlot && !progressiveSlot) || usesPluginRanking(profile) || waitForLocal,
 		deferValidation: s.resolverCfg().OptimisticStart,
 		byID:            map[string]*candidateCheck{},
 		byIdentity:      map[string]*candidateCheck{},
@@ -527,7 +533,14 @@ func (refill searchRefill) wait(ctx context.Context, req core.SearchRequest, p *
 			} else {
 				ls.mu.Unlock()
 			}
-			if ready := p.readyResults(); len(ready) > 0 {
+			ready := p.readyResults()
+			if len(ready) == 0 {
+				// As in searchLive: past playStartDeadline, Play takes what
+				// the refill has streamed rather than waiting it out and
+				// then searching again.
+				ready = p.overdueResults(ctx)
+			}
+			if len(ready) > 0 {
 				p.live = ls
 				p.partial.Store(true)
 				return ready, false, nil

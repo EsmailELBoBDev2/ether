@@ -103,7 +103,9 @@ func TestPlayableCandidateDoesNotWaitForSlowIndexer(t *testing.T) {
 func TestHealthyPlaybackPreferenceDoesNotWaitForSlowIndexer(t *testing.T) {
 	preferred := rel("preferred", "The.Signal.1999.1080p.BluRay.x264-GROUP", 6000)
 	other := rel("other", "The.Signal.1999.720p.BluRay.x264-OTHER", 4000)
-	for _, scenario := range []string{"release", "shown version"} {
+	// "picked" is a version the viewer chose (PreferredOnly): Play must not
+	// wait for every indexer once the picked release has arrived healthy.
+	for _, scenario := range []string{"release", "shown version", "picked"} {
 		t.Run(scenario, func(t *testing.T) {
 			cfg := testCfg()
 			cfg.Resolver.AlternativesPerResolution = true
@@ -112,10 +114,13 @@ func TestHealthyPlaybackPreferenceDoesNotWaitForSlowIndexer(t *testing.T) {
 			t.Cleanup(func() { _ = s.Close() })
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), Prefer: preferred.ID}
+			req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), Prefer: preferred.ID, PreferredOnly: scenario == "picked"}
 			if scenario == "shown version" {
 				req.Prefer = (versionSlot{Kind: "tier", Height: 1080}).id()
 				ctx = core.WithPlaybackVersionOffer(ctx, req.Prefer, core.VersionOffer{Release: preferred})
+			}
+			if scenario == "picked" {
+				ctx = core.WithExplicitPlay(ctx)
 			}
 			result, err := s.Resolve(ctx, req)
 			if err != nil || !result.MatchesVersion(req.Prefer) || result.Release.ID != preferred.ID {

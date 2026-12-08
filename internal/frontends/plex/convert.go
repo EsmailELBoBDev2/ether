@@ -1354,8 +1354,19 @@ func (s *Server) issuedStreamsWithSources(key frontend.RatingKey, ik playIdentit
 	return out, src
 }
 
+type estimatedAudioMode int
+
+const (
+	estimatedAudioHide estimatedAudioMode = iota
+	estimatedAudioAll
+)
+
 // renderStreams also returns, per rendered stream, its index in info.Streams.
 func (s *Server) renderStreams(key frontend.RatingKey, partID int64, info frontend.MediaInfo, sel selection, u *frontend.User) ([]model.Stream, []int) {
+	return s.renderStreamsWithMode(key, partID, info, sel, u, estimatedAudioHide)
+}
+
+func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, info frontend.MediaInfo, sel selection, u *frontend.User, mode estimatedAudioMode) ([]model.Stream, []int) {
 	if partID == int64(key) {
 		partID = 0
 	}
@@ -1383,7 +1394,7 @@ func (s *Server) renderStreams(key frontend.RatingKey, partID int64, info fronte
 			slotCounts[slot]++
 		}
 	}
-	hideAudio := frontend.HideEstimatedAudioTracks(info)
+	hideAudio := mode == estimatedAudioHide && frontend.HideEstimatedAudioTracks(info)
 	for i, st := range info.Streams {
 		if hideAudio && st.Type == "audio" {
 			continue

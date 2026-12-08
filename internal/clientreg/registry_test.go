@@ -118,6 +118,9 @@ func TestPlaybackMatchesHistoricalProducts(t *testing.T) {
 		{"Plex for Android", "Android", "AFTKA", "AFTKA", true, true, false, 2160, true},
 		{"Plex for Android", "Android", "Living Room", "AFTKRT", true, true, false, 2160, true},
 		{"Plex for Android", "Android", "AFTSS", "AFTSS", true, false, false, 1080, true},
+		{"Plezy", "Android", "AFTR", "", true, true, false, 2160, true},
+		{"Plezy", "Android", "AFTGAZL", "", true, true, false, 2160, true},
+		{"Plex for Android (TV)", "Android", "AFTR", "AFTR", true, true, false, 2160, true},
 		{"Plex for Roku", "Roku", "Roku Ultra", "", true, true, false, 2160, true},
 		{"Infuse", "tvOS", "Apple TV", "", true, true, true, 2160, true},
 		{"Infuse-Direct", "", "AppleTV", "", true, true, true, 2160, true},
@@ -139,6 +142,31 @@ func TestPlaybackMatchesHistoricalProducts(t *testing.T) {
 				t.Fatalf("%+v", got)
 			}
 		})
+	}
+}
+
+// Fire TVs are told apart by model code. Plezy sends Platform Android and the
+// bare code (AFTR), so a Cube must not fall back to the phone preset, and a
+// Fire TV without an AV1 decoder must not be offered AV1 by any app.
+func TestFireTVModelsDecideAV1(t *testing.T) {
+	cases := []struct {
+		product, device string
+		av1             bool
+	}{
+		{"Plezy", "AFTR", false},
+		{"Plex for Android (TV)", "AFTR", false},
+		{"Plezy", "AFTMM", false},
+		{"Plezy", "AFTGAZL", true},
+		{"Plex for Android", "AFTKA", true},
+		{"Plex for Android", "AFTKRT", true},
+		{"Plex for Android (TV)", "SHIELD Android TV", false},
+		{"Plex for Android (TV)", "Google TV", true},
+	}
+	for _, tc := range cases {
+		got := Playback(Identity{Product: tc.product, Platform: "Android", Device: tc.device}, nil)
+		if slices.Contains(got.Video, "av1") != tc.av1 {
+			t.Errorf("%s on %s: video %v, want av1=%v", tc.product, tc.device, got.Video, tc.av1)
+		}
 	}
 }
 

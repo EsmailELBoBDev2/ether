@@ -254,6 +254,15 @@ export const API_CALL_HEADERS = {
   "X-Requested-With": "XMLHttpRequest",
 } as const;
 
+function isProxyRedirect(response: Response): boolean {
+  // A manual redirect hides the destination from JavaScript. Console JSON
+  // endpoints don't redirect to sign-in, so let the browser navigate instead.
+  return (
+    response.type === "opaqueredirect" ||
+    (response.redirected && new URL(response.url).origin !== window.location.origin)
+  );
+}
+
 function authHeaders(init: RequestInit, withSession = true): Headers {
   const headers = new Headers(init.headers);
   const token = getToken();
@@ -275,7 +284,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   try {
     const headers = authHeaders(init);
     if (!headers.has("Accept")) headers.set("Accept", API_CALL_HEADERS.Accept);
-    res = await fetch(API_BASE + path, { ...init, headers });
+    res = await fetch(API_BASE + path, { redirect: "manual", ...init, headers });
   } catch (e) {
     if (isAbort(e)) throw e;
     throw new ApiError(
@@ -284,6 +293,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
       t("Could not reach the Ether server: {error}", { error: (e as Error).message }),
     );
   }
+  if (isProxyRedirect(res)) throw new ApiError(401, "proxy_redirect", res.statusText);
   const text = await res.text();
   let data: unknown = null;
   if (text) {

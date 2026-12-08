@@ -69,9 +69,10 @@ func enabledAdapterMetas(rec plugins.Record) []plugins.FrontendAdapterMeta {
 	return man.Ether.Contributes.FrontendAdapters
 }
 
-func adapterLibraryVisible(ctx context.Context, pluginID string, lib core.Library) bool {
+func (a *App) adapterLibraryVisible(ctx context.Context, pluginID string, lib core.Library) bool {
 	key, ok := plugins.AdapterKeyFromContext(ctx)
-	return !lib.Hidden && (!ok || lib.PresentOverrides.AdapterEnabled(string(frontendadapter.AdapterID(pluginID, key))))
+	return !lib.Hidden && (!ok || lib.PresentOverrides.AdapterEnabled(string(frontendadapter.AdapterID(pluginID, key)))) &&
+		a.pluginsRT.kindCatalog.PluginLibraryScheduleOpen(ctx, lib)
 }
 
 // resolveLibraries maps an adapter's declared media-kind keys to the
@@ -278,7 +279,7 @@ func (a *App) adapterItemAccess(ctx context.Context, pluginID string, viewerID i
 		return "", core.KindItem{}, 0, core.ErrNotFound
 	}
 	lib, err := a.libraries.Get(ctx, libID)
-	if err != nil || !adapterLibraryVisible(ctx, pluginID, lib) || !viewer.AllowsLibrary(lib.ID) {
+	if err != nil || !a.adapterLibraryVisible(ctx, pluginID, lib) || !viewer.AllowsLibrary(lib.ID) {
 		return "", core.KindItem{}, 0, core.ErrNotFound
 	}
 	if partIndex != nil {
@@ -329,7 +330,7 @@ func (a *App) adapterKindLibrary(ctx context.Context, pluginID string, viewerID 
 		}
 		return nil, core.Library{}, false, err
 	}
-	if !adapterLibraryVisible(ctx, pluginID, lib) || !viewer.AllowsLibrary(lib.ID) {
+	if !a.adapterLibraryVisible(ctx, pluginID, lib) || !viewer.AllowsLibrary(lib.ID) {
 		return viewer, lib, false, nil
 	}
 	return viewer, lib, true, nil
@@ -785,7 +786,8 @@ type adapterManager struct {
 
 func (m adapterManager) AdapterLibraryVisible(ctx context.Context, protocol frontend.Protocol, id core.LibraryID) bool {
 	lib, err := m.app.libraries.Get(ctx, id)
-	return err == nil && lib.PresentOverrides.AdapterEnabled(string(protocol))
+	return err == nil && lib.PresentOverrides.AdapterEnabled(string(protocol)) &&
+		m.app.pluginsRT.kindCatalog.PluginLibraryScheduleOpen(ctx, lib)
 }
 
 func (m adapterManager) OpenFrontendBlob(ctx context.Context, pluginID string, viewerID int64, allowed []core.LibraryID, spec plugins.FrontendBlob) (io.ReadCloser, int64, error) {
@@ -860,7 +862,7 @@ func (a *App) adapterLibraryBlobAllowed(ctx context.Context, man *plugins.EtherB
 	for _, kind := range man.Contributes.MediaKinds {
 		if core.PluginLibraryKey(pluginID, kind.Key) == key {
 			lib, err := a.libraries.ByPluginKind(ctx, pluginID, kind.Key)
-			return err == nil && lib.Key == key && !lib.Hidden && viewer.AllowsLibrary(lib.ID) && slices.Contains(allowed, lib.ID)
+			return err == nil && lib.Key == key && a.adapterLibraryVisible(ctx, pluginID, lib) && viewer.AllowsLibrary(lib.ID) && slices.Contains(allowed, lib.ID)
 		}
 	}
 	return false

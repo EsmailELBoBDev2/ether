@@ -485,6 +485,20 @@ func (c *KindCatalog) scheduleTime() time.Time {
 	return time.Now()
 }
 
+// PluginLibraryScheduleOpen applies the manifest's time gate to callers that
+// already check the plugin's other access rules, such as frontend adapters.
+func (c *KindCatalog) PluginLibraryScheduleOpen(ctx context.Context, lib core.Library) bool {
+	if c == nil || c.mgr == nil || lib.Source != core.LibraryPlugin {
+		return true
+	}
+	record, err := c.mgr.Get(ctx, lib.PluginID)
+	if err != nil {
+		return errors.Is(err, plugins.ErrNotFound)
+	}
+	kind, ok := record.Manifest.MediaKindByKey(lib.KindKey)
+	return !ok || kind.Library.When.IsZero() || kind.Library.OpenAt(c.scheduleTime())
+}
+
 // IsPluginLibraryActive reports whether lib's owning plugin is installed,
 // enabled, has catalog_provider active (not disabled via RolesOff), declares a
 // library for KindKey whose schedule (library.when) is open now, and has no

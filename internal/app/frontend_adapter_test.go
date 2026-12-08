@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -404,7 +405,11 @@ func TestAdapterHostedBlobAuthorization(t *testing.T) {
 // viewer library grant, and viewer safety policy as Ether's console and
 // protocol projectors, and that non-adapter calls or oversized batches fail.
 func TestAdapterKindVisibleAndBrowseRules(t *testing.T) {
-	a := setupTestApp(t, true)
+	var hour atomic.Int64
+	hour.Store(12)
+	a := setupTestAppWith(t, true, Options{fixtureNow: func() time.Time {
+		return time.Date(2026, time.December, 8, int(hour.Load()), 0, 0, 0, time.UTC)
+	}})
 	ctx := context.Background()
 	if a.libraries == nil || a.pluginsRT == nil || a.pluginsRT.pluginitems == nil {
 		t.Skip("no libraries or plugin runtime in this build")
@@ -446,7 +451,7 @@ func TestAdapterKindVisibleAndBrowseRules(t *testing.T) {
 	      "mediaKinds": [{
 	        "key": "comic",
 	        "label": "Comics",
-	        "library": { "name": "Comics" },
+	        "library": { "name": "Comics", "when": { "fromHour": 12, "toHour": 13 } },
 	        "levels": [{ "key": "series", "label": "Series", "playable": true }],
 	        "fields": [
 	          { "key": "tags", "type": "strings", "label": "Tags", "indexed": true },
@@ -662,6 +667,17 @@ func TestAdapterKindVisibleAndBrowseRules(t *testing.T) {
 	if err := a.libraries.SetHidden(ctx, lib.ID, false); err != nil {
 		t.Fatal(err)
 	}
+
+	hour.Store(13)
+	code, _ = callIDs(ownerID, "/opds/browse")
+	if code != http.StatusNotFound {
+		t.Fatalf("closed library adapter response: code=%d, want 404", code)
+	}
+	closedPage, err := browseFn(ctx, pluginID, ownerID, "comic", core.KindBrowseRequest{Limit: 10})
+	if err != nil || len(closedPage.Items) != 0 {
+		t.Fatalf("closed library browse: page=%+v err=%v, want empty", closedPage, err)
+	}
+	hour.Store(12)
 
 	// 6) Batch > 500 IDs fails.
 	code, _ = callIDs(ownerID, "/opds/overlimit")

@@ -41,14 +41,14 @@ const (
 type KeepMode string
 
 const (
-	KeepAll          KeepMode = "all"
-	KeepLatest       KeepMode = "latest"
-	KeepDays         KeepMode = "days"
-	KeepUntilWatched KeepMode = "watched"
-	KeepUntilSpace   KeepMode = "space"
-	defaultKeepMode           = KeepUntilSpace
-	maxKeepCount              = 1000
-	maxRuleTextLength         = 300
+	KeepAll           KeepMode = "all"
+	KeepLatest        KeepMode = "latest"
+	KeepDays          KeepMode = "days"
+	KeepUntilWatched  KeepMode = "watched"
+	KeepUntilSpace    KeepMode = "space"
+	defaultKeepMode            = KeepUntilSpace
+	maxKeepCount               = 1000
+	maxRuleTextLength          = 300
 )
 
 type Keep struct {

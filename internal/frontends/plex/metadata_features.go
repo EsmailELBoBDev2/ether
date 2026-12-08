@@ -99,7 +99,7 @@ func (s *Server) metadataGrandchildrenOf(ctx context.Context, pr *Request, paren
 	if !parent.Key.IsPluginKey() {
 		return s.metadataGrandchildren(ctx, pr, parent.Key)
 	}
-	base, _ := s.kindSectionBaseForTitle(parent)
+	base, _ := s.kindSectionBaseForTitle(ctx, parent)
 	excludeVideo := base == plexBaseArtist || (parent.MediaClass != "" && parent.MediaClass != frontend.MediaClassVideo)
 
 	children, err := s.kindChildrenForParent(ctx, pr, parent)

@@ -178,7 +178,7 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 		if section := q.Get("sectionID"); section != "" {
 			entrySecs = s.playlistEntrySections(withPreferredSections(ctx, sectionIDList(section)...), keys, pluginTitles)
 		}
-		tracks := s.playlistTrackTypes(pluginTitles)
+		tracks := s.playlistTrackTypes(ctx, pluginTitles)
 		var states map[frontend.RatingKey]frontend.WatchStatus
 		if len(playlistKeys) > 0 && s.state() != nil {
 			states, _ = s.state().GetMany(ctx, pr.User.ID, playlistKeys)
@@ -376,7 +376,7 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 	}
 	types := map[frontend.MediaType]bool{}
 	for _, t := range titles {
-		typ := frontend.MediaType(s.plexTypeFor(&t))
+		typ := frontend.MediaType(s.plexTypeFor(ctx, &t))
 		types[typ] = true
 		if typ == frontend.TypeEpisode {
 			types[frontend.TypeSeason] = true
@@ -393,7 +393,7 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 		if unknown {
 			continue
 		}
-		typ := frontend.MediaType(s.plexTypeFor(&t))
+		typ := frontend.MediaType(s.plexTypeFor(ctx, &t))
 		if typ == frontend.TypeEpisode && (want == frontend.TypeShow || want == frontend.TypeSeason) {
 			key := t.ShowKey
 			if want == frontend.TypeSeason {

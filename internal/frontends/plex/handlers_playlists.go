@@ -87,11 +87,11 @@ func (s *Server) expandKey(ctx context.Context, pr *Request, k frontend.RatingKe
 		if t == nil || !s.canSeePluginTitle(ctx, pr.User, t) {
 			return nil, frontend.ErrNotFound
 		}
-		if s.plexTypeFor(t) == "playlist" {
+		if s.plexTypeFor(ctx, t) == "playlist" {
 			tracks, err := s.pluginPlaylistTracks(ctx, pr, k)
 			return titleKeys(tracks), err
 		}
-		base, _ := s.kindSectionBaseForTitle(t)
+		base, _ := s.kindSectionBaseForTitle(ctx, t)
 		excludeVideo := base == plexBaseArtist || (t.MediaClass != "" && t.MediaClass != frontend.MediaClassVideo)
 		var titles []frontend.Title
 		switch t.Type {
@@ -816,7 +816,7 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 		if q.Get("includeMeta") == "1" {
 			types := map[frontend.MediaType]bool{}
 			for _, t := range titles {
-				typ := frontend.MediaType(s.plexTypeFor(&t))
+				typ := frontend.MediaType(s.plexTypeFor(ctx, &t))
 				types[typ] = true
 				if typ == frontend.TypeEpisode {
 					types[frontend.TypeShow] = true

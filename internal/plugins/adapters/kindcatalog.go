@@ -1189,13 +1189,23 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 		}
 		byLib[ki.LibraryID] = append(byLib[ki.LibraryID], ki.Item)
 	}
+	storedPartsByParent := make(map[core.ItemRef][]pluginitems.StoredPart)
 	if len(missing) > 0 {
-		if parts, perr := c.items.GetPartsByKeys(ctx, missing); perr == nil && len(parts) > 0 {
-			for k, part := range parts {
-				if parentItem, libID, gerr := c.items.GetByRef(ctx, part.ItemRef); gerr == nil {
-					if view, verr := c.projectPartView(ctx, part, parentItem, libID); verr == nil {
-						out[k] = view
+		if parts, err := c.items.GetPartsByKeys(ctx, missing); err == nil && len(parts) > 0 {
+			refs := make([]core.ItemRef, 0, len(parts))
+			for _, part := range parts {
+				refs = append(refs, part.ItemRef)
+				storedPartsByParent[part.ItemRef] = append(storedPartsByParent[part.ItemRef], part)
+			}
+			if loaded, err := c.items.GetByRefs(ctx, refs); err == nil {
+				for _, parent := range loaded {
+					if seenKey[parent.Item.Key] {
+						continue
 					}
+					if _, exists := byLib[parent.LibraryID]; !exists {
+						libOrder = append(libOrder, parent.LibraryID)
+					}
+					byLib[parent.LibraryID] = append(byLib[parent.LibraryID], parent.Item)
 				}
 			}
 		}
@@ -1247,6 +1257,15 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 			view, parts := c.buildPluginItemView(rec, lib, it, titles[i])
 			if pivCache != nil && it.Key != 0 {
 				pivCache.items[it.Key] = view
+			}
+			if storedParts := storedPartsByParent[it.Ref]; len(storedParts) > 0 {
+				c.items.PinItemAsync(it.Ref)
+				for _, part := range storedParts {
+					partView := view
+					partView.Title = projectPartTitle(rec, lib, view.Title, part)
+					partView.Chapters = nil
+					out[part.Key] = partView
+				}
 			}
 			if wantDirect[it.Key] {
 				out[it.Key] = view

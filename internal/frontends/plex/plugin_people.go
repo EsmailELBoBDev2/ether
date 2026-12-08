@@ -342,7 +342,7 @@ func (s *Server) searchPluginPeople(ctx context.Context, pr *Request, query stri
 
 	seenByType := map[frontend.MediaType]map[frontend.RatingKey]bool{}
 	addReasoned := func(rt reasonedTitle) {
-		typ := frontend.MediaType(s.plexTypeFor(&rt.title))
+		typ := frontend.MediaType(s.plexTypeFor(ctx, &rt.title))
 		if typ == "" {
 			typ = rt.title.Type
 		}

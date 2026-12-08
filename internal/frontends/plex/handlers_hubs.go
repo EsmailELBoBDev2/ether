@@ -2690,7 +2690,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	byType := map[frontend.MediaType][]frontend.Title{}
 	for _, t := range res {
-		typ := frontend.MediaType(s.plexTypeFor(&t))
+		typ := frontend.MediaType(s.plexTypeFor(ctx, &t))
 		if typ == "" {
 			typ = t.Type
 		}
@@ -3114,7 +3114,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		} else {
 			filtered := res[:0:0]
 			for _, t := range res {
-				if sf.allow[t.Type] || sf.allow[frontend.MediaType(s.plexTypeFor(&t))] {
+				if sf.allow[t.Type] || sf.allow[frontend.MediaType(s.plexTypeFor(ctx, &t))] {
 					filtered = append(filtered, t)
 				}
 			}

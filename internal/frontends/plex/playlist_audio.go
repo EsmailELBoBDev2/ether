@@ -27,13 +27,13 @@ func (s *Server) playlistPluginTitles(ctx context.Context, keys []frontend.Ratin
 }
 
 func (s *Server) playlistTrackKeys(ctx context.Context, keys []frontend.RatingKey) map[frontend.RatingKey]bool {
-	return s.playlistTrackTypes(s.playlistPluginTitles(ctx, keys))
+	return s.playlistTrackTypes(ctx, s.playlistPluginTitles(ctx, keys))
 }
 
-func (s *Server) playlistTrackTypes(titles map[frontend.RatingKey]frontend.Title) map[frontend.RatingKey]bool {
+func (s *Server) playlistTrackTypes(ctx context.Context, titles map[frontend.RatingKey]frontend.Title) map[frontend.RatingKey]bool {
 	tracks := make(map[frontend.RatingKey]bool, len(titles))
 	for key, title := range titles {
-		tracks[key] = s.plexTypeFor(&title) == plexBaseTrack
+		tracks[key] = s.plexTypeFor(ctx, &title) == plexBaseTrack
 	}
 	return tracks
 }
@@ -135,7 +135,7 @@ func (s *Server) pluginPlaylistTitle(ctx context.Context, pr *Request, key front
 	if err != nil {
 		return nil, err
 	}
-	if t == nil || s.plexTypeFor(t) != "playlist" || !s.canSeePluginTitle(ctx, pr.User, t) {
+	if t == nil || s.plexTypeFor(ctx, t) != "playlist" || !s.canSeePluginTitle(ctx, pr.User, t) {
 		return nil, frontend.ErrNotFound
 	}
 	return t, nil

@@ -702,7 +702,7 @@ func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *fronte
 	if children && t.Type == frontend.TypeShow {
 		if t.Key.IsPluginKey() {
 			if kids, err := s.kindChildrenForParent(ctx, pr, t); err == nil {
-				base, _ := s.kindSectionBaseForTitle(t)
+				base, _ := s.kindSectionBaseForTitle(ctx, t)
 				rendered := s.renderTitles(ctx, pr, kids, renderOpts{media: true, inSection: true, storedOnly: true, skipLeafCounts: true})
 				for i := range rendered {
 					rendered[i].Type = kindTypeForBase(base, rendered[i].Type, &kids[i])
@@ -959,7 +959,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	if s.plexTypeFor(parent) == "playlist" {
+	if s.plexTypeFor(ctx, parent) == "playlist" {
 		s.writePluginPlaylistItems(w, r, parent)
 		return
 	}
@@ -1205,7 +1205,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	mc.Title2 = "All Episodes"
 	mc.ViewGroup = "episode"
 	if k.IsPluginKey() {
-		if base, ok := s.kindSectionBaseForTitle(parent); ok {
+		if base, ok := s.kindSectionBaseForTitle(ctx, parent); ok {
 			switch base {
 			case plexBaseArtist:
 				mc.Title2 = "All Tracks"

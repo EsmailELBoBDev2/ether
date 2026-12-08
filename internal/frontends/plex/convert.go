@@ -328,7 +328,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		RatingKey:     t.Key.String(),
 		Key:           metadataKey(t.Key, t.Type),
 		GUID:          guidFor(t),
-		Type:          s.plexTypeFor(t),
+		Type:          s.plexTypeFor(ctx, t),
 		Title:         t.Title,
 		Summary:       t.Summary,
 		Tagline:       t.Tagline,

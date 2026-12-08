@@ -473,7 +473,7 @@ func (s *Server) kindItem(ctx context.Context, pr *Request, k frontend.RatingKey
 		return nil, err
 	}
 	if detail.Title.LibraryID != 0 {
-		sec, ok := s.sectionForLibrary(detail.Title.LibraryID)
+		sec, ok := s.sectionForLibraryCtx(ctx, detail.Title.LibraryID)
 		if !ok || !s.canSeeSection(viewer, sec.ID) {
 			return nil, frontend.ErrNotFound
 		}
@@ -506,7 +506,7 @@ func (s *Server) kindChildrenForParent(ctx context.Context, pr *Request, parent 
 	if err != nil {
 		return nil, err
 	}
-	base, _ := s.kindSectionBaseForTitle(parent)
+	base, _ := s.kindSectionBaseForTitle(ctx, parent)
 	return filterKindChildren(parent, base, page.Items), nil
 }
 
@@ -547,14 +547,14 @@ func filterKindChildren(parent *frontend.Title, base string, kids []frontend.Tit
 // plexTypeFor is the Plex wire type of a title: the protocol-native base for a
 // plugin item in a music/photo section, the projected type otherwise. It is
 // the single mapping used by detail, children and listings.
-func (s *Server) plexTypeFor(t *frontend.Title) string {
+func (s *Server) plexTypeFor(ctx context.Context, t *frontend.Title) string {
 	if t == nil {
 		return ""
 	}
 	if !t.Key.IsPluginKey() {
 		return string(t.Type)
 	}
-	if base, ok := s.kindSectionBaseForTitle(t); ok {
+	if base, ok := s.kindSectionBaseForTitle(ctx, t); ok {
 		return kindTypeForBase(base, string(t.Type), t)
 	}
 	return string(t.Type)
@@ -564,12 +564,12 @@ func (s *Server) plexTypeFor(t *frontend.Title) string {
 // library a projected plugin title belongs to, from its LibraryID. The second
 // value is false when the title is not a plugin item or its library is not
 // Plex-published.
-func (s *Server) kindSectionBaseForTitle(t *frontend.Title) (string, bool) {
+func (s *Server) kindSectionBaseForTitle(ctx context.Context, t *frontend.Title) (string, bool) {
 	if t == nil || !t.Key.IsPluginKey() {
 		return "", false
 	}
 	if t.LibraryID != 0 {
-		if sec, ok := s.sectionForLibrary(t.LibraryID); ok {
+		if sec, ok := s.sectionForLibraryCtx(ctx, t.LibraryID); ok {
 			if _, isKind := plexBaseForView(frontend.View{Native: string(sec.Type)}); isKind {
 				return string(sec.Type), true
 			}
@@ -647,7 +647,7 @@ func (s *Server) writeKindChildren(w http.ResponseWriter, r *http.Request, pr *R
 	mc.Nocache = model.Ptr(true)
 	mc.Thumb = s.thumbURL(parent)
 	mc.Art = s.artURL(parent)
-	base, _ := s.kindSectionBaseForTitle(parent)
+	base, _ := s.kindSectionBaseForTitle(ctx, parent)
 	kids = filterKindChildren(parent, base, kids)
 	mc.ViewGroup = kindViewGroupForBase(base, parent.Type)
 	mc.ViewMode = viewModeList
@@ -675,7 +675,7 @@ func (s *Server) pluginVideoExtras(ctx context.Context, pr *Request, parent *fro
 	if parent == nil || !parent.Key.IsPluginKey() {
 		return nil
 	}
-	base, ok := s.kindSectionBaseForTitle(parent)
+	base, ok := s.kindSectionBaseForTitle(ctx, parent)
 	if !ok || base != plexBaseArtist || parent.Type != frontend.TypeShow {
 		return nil
 	}

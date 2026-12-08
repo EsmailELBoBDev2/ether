@@ -2010,8 +2010,9 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 			_, _ = s.d.Children(ctx, v, key)
 		}
 		items, err = s.d.ArrChildren(ctx, *parent, q.Recursive, arrSources)
-	} else if page, handled, err := s.pagedSeason(ctx, v, key, q); handled || err != nil {
-		return page, err
+	} else if page, handled, pageErr := s.pagedSeason(ctx, v, key, q); handled || pageErr != nil {
+		// pageErr, not err: the branches below assign the outer err.
+		return page, pageErr
 	} else if q.Recursive && key.Kind() == core.KindShow {
 		if page, ok, err := s.favoriteEpisodePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
 			return core.Page{}, err

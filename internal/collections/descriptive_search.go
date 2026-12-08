@@ -158,6 +158,10 @@ func (s *Service) DescribeSearch(ctx context.Context, user *core.User, query str
 		}
 	}
 	if job == nil {
+		if err := ctx.Err(); err != nil {
+			s.describeMu.Unlock()
+			return core.DescriptiveResult{}, err
+		}
 		if s.describeActive >= 2 {
 			s.describeMu.Unlock()
 			return core.DescriptiveResult{State: "busy", RetryAfterSeconds: 2}, nil

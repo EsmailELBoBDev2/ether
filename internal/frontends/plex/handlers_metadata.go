@@ -1327,7 +1327,7 @@ func (s *Server) renderSingle(w http.ResponseWriter, r *http.Request, k frontend
 }
 
 func (s *Server) handleSimilar(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx := s.exp().NoProviderWait(r.Context())
 	pr := FromContext(ctx)
 	k, err := keyParam(r)
 	if err != nil || !s.relatedSourceVisible(ctx, pr, k) {
@@ -1794,7 +1794,12 @@ func (s *Server) collectionMemberPage(w http.ResponseWriter, r *http.Request, c 
 	if strings.HasPrefix(r.URL.Path, "/library/metadata/") {
 		mc.SetSyncProjection(true)
 	}
-	mc.Metadata = s.renderTitles(withShelfMembers(ctx, selected[offset:end]), pr, selected[offset:end], renderOpts{media: true, availabilityInSQL: true})
+	page, err := s.collectionSelectionDetails(ctx, k, selected[offset:end])
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	mc.Metadata = s.renderTitles(withShelfMembers(ctx, page), pr, page, renderOpts{media: true, availabilityInSQL: true})
 	mc.Size = len(mc.Metadata)
 	mc.SetPage(offset, total)
 	if c.RankedTop10 {
@@ -1829,11 +1834,22 @@ func (s *Server) collectionSnapshot(ctx context.Context, pr *Request, c *fronten
 				}
 			}
 		} else {
-			page, err := s.collectionSelection().Page(ctx, pr.User, c, k, collectionDevice(ctx), 0, int(^uint(0)>>1))
-			if err != nil {
-				return nil, nil, err
+			var handled bool
+			if source, ok := s.collections().(collectionSelectionSource); ok {
+				var err error
+				members, handled, err = source.CollectionSelectionRows(ctx, pr.User, k)
+				if err != nil {
+					return nil, nil, err
+				}
 			}
-			members = s.openableTitles(withStoredPolicy(ctx), pr.User, page.Items, false)
+			if !handled {
+				page, err := s.collectionSelection().Page(ctx, pr.User, c, k, collectionDevice(ctx), 0, int(^uint(0)>>1))
+				if err != nil {
+					return nil, nil, err
+				}
+				members = page.Items
+			}
+			members = s.openableTitles(withStoredPolicy(ctx), pr.User, members, false)
 		}
 		identities := make([]model.Metadata, 0, len(members))
 		for _, title := range members {
@@ -1841,6 +1857,18 @@ func (s *Server) collectionSnapshot(ctx context.Context, pr *Request, c *fronten
 		}
 		return members, identities, nil
 	})
+}
+
+type collectionSelectionSource interface {
+	CollectionSelectionRows(context.Context, *frontend.User, frontend.RatingKey) ([]frontend.Title, bool, error)
+	CollectionSelectionDetails(context.Context, frontend.RatingKey, []frontend.Title) ([]frontend.Title, error)
+}
+
+func (s *Server) collectionSelectionDetails(ctx context.Context, key frontend.RatingKey, items []frontend.Title) ([]frontend.Title, error) {
+	if source, ok := s.collections().(collectionSelectionSource); ok && len(items) > 0 {
+		return source.CollectionSelectionDetails(ctx, key, items)
+	}
+	return items, nil
 }
 
 func (s *Server) collectionItemsContainer(c *frontend.Collection, k frontend.RatingKey) *model.MediaContainer {

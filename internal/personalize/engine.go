@@ -492,7 +492,7 @@ func (e *Engine) SectionHubs(ctx context.Context, user *core.User, t core.MediaT
 // when the viewer's model is warm.
 func (e *Engine) Related(ctx context.Context, user *core.User, key core.RatingKey, limit int) ([]core.Hub, error) {
 	ctx = core.WithCatalogViewer(ctx, user)
-	excluded, _, err := e.exclusions(ctx, user)
+	excluded, signature, err := e.exclusions(ctx, user)
 	if err != nil {
 		return nil, err
 	}
@@ -527,7 +527,7 @@ func (e *Engine) Related(ctx context.Context, user *core.User, key core.RatingKe
 			hubs[i].Items = items
 		}
 	}
-	hubs = e.enrichRelated(ctx, user, key, fetch, hubs, excluded)
+	hubs = e.enrichRelated(ctx, user, key, fetch, hubs, excluded, signature)
 	if len(excluded) == 0 {
 		return hubs, nil
 	}
@@ -552,7 +552,7 @@ func (e *Engine) Related(ctx context.Context, user *core.User, key core.RatingKe
 
 // enrichRelated appends personalized detail shelves from the viewer's warm
 // model without blocking on a rebuild.
-func (e *Engine) enrichRelated(ctx context.Context, user *core.User, key core.RatingKey, limit int, base []core.Hub, excluded excludedTitles) []core.Hub {
+func (e *Engine) enrichRelated(ctx context.Context, user *core.User, key core.RatingKey, limit int, base []core.Hub, excluded excludedTitles, signature string) []core.Hub {
 	ctx = core.WithCatalogViewer(ctx, user)
 	if user == nil || user.ID == 0 {
 		return base
@@ -563,18 +563,14 @@ func (e *Engine) enrichRelated(ctx context.Context, user *core.User, key core.Ra
 	e.mu.Lock()
 	m := e.models[user.ID]
 	e.mu.Unlock()
-	if m != nil && e.opts.NotInterestedSnapshot != nil {
-		signals, revision, err := e.opts.NotInterestedSnapshot(ctx, user)
-		_, signature := snapshotSet(signals, revision)
-		if err != nil || m.preferenceSignature != signature {
-			return base
-		}
+	if m != nil && e.opts.NotInterestedSnapshot != nil && m.preferenceSignature != signature {
+		return base
 	}
 	if m == nil || m.generic || m.taste == nil || m.taste.Confidence < minPersonalConfidence {
 		return base
 	}
 	tk := tasteKey(key)
-	src, err := e.catalog.Get(ctx, tk)
+	src, err := recommend.RelatedTitle(ctx, e.catalog, tk)
 	if err != nil || src == nil {
 		return base
 	}
@@ -1237,22 +1233,23 @@ func (e *Engine) layoutVersion() uint64 {
 
 // ScoreTitles implements core.PersonalScorer: taste fit blended with
 // quality, roughly -0.7..1 (higher = better fit for this viewer).
-func (e *Engine) ScoreTitles(ctx context.Context, user *core.User, titles []core.Title) (map[core.RatingKey]float64, error) {
-	ctx = core.WithCatalogViewer(ctx, user)
-	var ts *Taste
-	if user != nil {
-		e.mu.Lock()
-		if m := e.models[user.ID]; m != nil {
-			ts = m.taste
-		}
-		e.mu.Unlock()
-		if ts == nil {
-			var err error
-			if ts, _, err = e.buildTaste(ctx, *user); err != nil {
-				return nil, err
-			}
+func (e *Engine) ScoreTitles(_ context.Context, user *core.User, titles []core.Title) (map[core.RatingKey]float64, error) {
+	if user == nil || user.ID <= 0 {
+		return nil, nil
+	}
+	e.mu.Lock()
+	e.users[user.ID] = *user
+	m, pending := e.models[user.ID], e.flights[user.ID]
+	e.mu.Unlock()
+	if m == nil || e.now().Sub(m.builtAt) >= e.opts.ModelTTL {
+		if pending == nil {
+			e.request(user.ID)
 		}
 	}
+	if m == nil || m.taste == nil {
+		return nil, nil
+	}
+	ts := m.taste
 	out := make(map[core.RatingKey]float64, len(titles))
 	for i := range titles {
 		fit, _ := ts.Fit(&titles[i])

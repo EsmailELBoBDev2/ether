@@ -1281,27 +1281,88 @@ func (s *Service) Items(ctx context.Context, user *core.User, key core.RatingKey
 		}
 		keys = sectionKeys(keys, section)
 		upcoming := row.spec.ReleaseMode == "upcoming" || row.spec.ReleaseMode == "mixed"
-		keys, err = s.mirror.ValidKeys(ctx, keys, upcoming)
-		if err != nil {
-			return core.Page{}, err
-		}
 		total := len(keys)
 		if offset >= total {
 			return core.Page{Items: []core.Title{}, Total: total}, nil
 		}
-		var items []core.Title
-		pageKeys := keys[offset:pageEnd(offset, limit, total)]
+		load := s.mirror.Titles
 		if upcoming {
-			items, err = s.mirror.TitlesIncludingFuture(ctx, pageKeys)
-		} else {
-			items, err = s.mirror.Titles(ctx, pageKeys)
+			load = s.mirror.TitlesIncludingFuture
 		}
+		pageKeys := keys[offset:pageEnd(offset, limit, total)]
+		items, err := load(ctx, pageKeys)
 		if err != nil {
 			return core.Page{}, err
+		}
+		if len(items) < len(pageKeys) {
+			// The mirror changed after the serving snapshot. Reconcile the
+			// offset space before refilling so later pages don't repeat cards.
+			keys, err = s.mirror.ValidKeys(ctx, keys, upcoming)
+			if err != nil {
+				return core.Page{}, err
+			}
+			total = len(keys)
+			start := min(offset, total)
+			items, err = load(ctx, keys[start:pageEnd(start, limit, total)])
+			if err != nil {
+				return core.Page{}, err
+			}
 		}
 		return core.Page{Items: items, Total: total}, nil
 	}
 	return core.Page{}, core.ErrNotFound
+}
+
+// CollectionSelectionRows supplies lightweight admission facts for a retained
+// collection grid. The frontend can freeze discovery and count the admitted
+// members without loading credits or aired counts for every series.
+func (s *Service) CollectionSelectionRows(ctx context.Context, user *core.User, key core.RatingKey) ([]core.Title, bool, error) {
+	row, err := s.selectionRow(ctx, key)
+	if err != nil || row == nil {
+		return nil, row != nil, err
+	}
+	if !visible(row, user) {
+		return nil, true, core.ErrNotFound
+	}
+	keys, err := s.serve(ctx, row, user, true)
+	if err != nil {
+		return nil, true, err
+	}
+	_, section := key.CollectionSection()
+	items, err := s.mirror.ServeTitles(ctx, sectionKeys(keys, section), false)
+	return items, true, err
+}
+
+func (s *Service) selectionRow(ctx context.Context, key core.RatingKey) (*specRow, error) {
+	if key.Kind() != core.KindSmart || key.IsEphemeral() {
+		return nil, nil
+	}
+	base, section := key.CollectionSection()
+	row, err := s.rowByKey(ctx, base)
+	if err != nil {
+		return nil, err
+	}
+	if section != "" && row.spec.MediaType != MediaMixed {
+		return nil, core.ErrNotFound
+	}
+	if _, dynamic := etherSource(row.spec); dynamic || includesFuture(row.spec) {
+		return nil, nil
+	}
+	return row, nil
+}
+
+// CollectionSelectionDetails adds full presentation facts for a selected
+// window while keeping the retained order and its discovery decisions.
+func (s *Service) CollectionSelectionDetails(ctx context.Context, key core.RatingKey, page []core.Title) ([]core.Title, error) {
+	row, err := s.selectionRow(ctx, key)
+	if err != nil || row == nil || len(page) == 0 {
+		return page, err
+	}
+	keys := make([]core.RatingKey, len(page))
+	for i := range page {
+		keys[i] = page[i].Key
+	}
+	return s.mirror.Titles(ctx, keys)
 }
 
 // CheckMembers verifies that key is visible to user and that every key in want

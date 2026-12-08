@@ -2213,8 +2213,8 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 const searchWindowMin = 100
 
 func (s *Service) Search(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery) (frontend.SearchPage, error) {
-	// The client search endpoint returns local matches and any completed
-	// supplements. Its plugin and description branches share that budget.
+	// Title and plugin lookups use the local response budget. Descriptive
+	// queries have their own bounded wait.
 	ctx = core.WithLocalResponse(ctx)
 	page, _, err := s.search(ctx, viewer, device, query, q, false)
 	return page, err
@@ -2405,9 +2405,25 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 		}
 	}
 	items = mergeKeywordSearch(query, items, pluginHits)
-	items = mergeAIAndKeyword(s.GlobalSearchTitles(ctx, aiItems), items)
+	aiItems = s.GlobalSearchTitles(ctx, aiItems)
+	items = mergeAIAndKeyword(aiItems, items)
 	if err = s.sortTitles(ctx, items, q); err != nil {
 		return frontend.SearchPage{}, false, err
+	}
+	if q.Sort != "" && len(aiItems) > 0 {
+		// Keep titles in the requested order within each source, with AI
+		// matches leading even when the client supplies a sort.
+		aiKeys := make(map[core.RatingKey]bool, len(aiItems))
+		for _, title := range aiItems {
+			aiKeys[title.Key] = true
+		}
+		aiItems = aiItems[:0]
+		for _, title := range items {
+			if aiKeys[title.Key] {
+				aiItems = append(aiItems, title)
+			}
+		}
+		items = mergeAIAndKeyword(aiItems, items)
 	}
 	start := min(offset, len(items))
 	stop := min(end, len(items))
@@ -3158,7 +3174,7 @@ func (s *Service) sortTitles(ctx context.Context, items []core.Title, q frontend
 
 // Similar applies policy before pagination and marks truncated candidate sets unknown.
 func (s *Service) Similar(ctx context.Context, viewer *core.Viewer, device core.Device, key core.RatingKey, q frontend.ItemQuery) (frontend.SearchPage, error) {
-	ctx = core.WithCatalogViewer(ctx, viewer)
+	ctx = core.WithCatalogViewer(s.NoProviderWait(ctx), viewer)
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
 		return frontend.SearchPage{}, err

@@ -1088,10 +1088,64 @@ func (c *Catalog) Similar(ctx context.Context, key core.RatingKey, limit int) ([
 	if limit <= 0 {
 		limit = 20
 	}
-	items, err := reqmemo.Do(ctx, fmt.Sprintf("catalog:similar:%p:%d:%d", c, key, limit), func() ([]core.Title, error) {
-		return c.similar(ctx, key, limit)
-	})
+	items, err := c.similarCached(ctx, key, limit, 0)
 	return copySummaryTitles(items), err
+}
+
+// BuildSimilar lets background recommendation builders warm and use the same
+// candidate pool that feeds client requests.
+func (c *Catalog) BuildSimilar(ctx context.Context, key core.RatingKey, limit int) ([]core.Title, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	return c.similarCached(ctx, key, limit, hydrateBudget)
+}
+
+func (c *Catalog) similarCached(ctx context.Context, key core.RatingKey, limit int, wait time.Duration) ([]core.Title, error) {
+	switch key.Kind() {
+	case core.KindSeason, core.KindEpisode:
+		key = core.ShowKey(key.TMDB())
+	case core.KindMovie, core.KindShow:
+	default:
+		return nil, fmt.Errorf("%w: key %s", core.ErrNotFound, key)
+	}
+	if !c.TMDBConfigured() {
+		return []core.Title{}, nil
+	}
+	cacheKey := "similar:" + key.String()
+	c.listMu.Lock()
+	cached, ok := c.similarCache[key]
+	c.listMu.Unlock()
+	if (!ok || !c.now().Before(cached.expires)) && !c.refreshMissed(cacheKey) {
+		items, err := c.hydrateValue(ctx, cacheKey, wait, func(bg context.Context) (any, error) {
+			items, err := c.fetchSimilar(core.WithoutCatalogViewer(bg), key)
+			if err != nil {
+				return nil, err
+			}
+			c.listMu.Lock()
+			if c.similarCache == nil || len(c.similarCache) >= listMirrorMax {
+				c.similarCache = make(map[core.RatingKey]listEntry)
+			}
+			c.similarCache[key] = listEntry{items: items, expires: c.now().Add(c.listTTL)}
+			c.listMu.Unlock()
+			return items, nil
+		})
+		if err == nil {
+			cached.items, _ = items.([]core.Title)
+		} else if wait > 0 && !ok {
+			return nil, err
+		}
+	}
+	if !ok && wait == 0 {
+		// Detail hydration already stores the provider's recommendations.
+		// Use them while the combined recommendation and similar list warms.
+		items, _, err := c.CrowdRecommendations(ctx, key, 1, false)
+		if err != nil {
+			return nil, err
+		}
+		cached.items = items
+	}
+	return limitTitles(c.releasedTitles(ctx, cached.items), limit), nil
 }
 
 func copySummaryTitles(items []core.Title) []core.Title {
@@ -1116,15 +1170,10 @@ func copySummaryTitles(items []core.Title) []core.Title {
 	return out
 }
 
-func (c *Catalog) similar(ctx context.Context, key core.RatingKey, limit int) ([]core.Title, error) {
-	// Resolve seasons/episodes to their show.
-	kind := key.Kind()
+func (c *Catalog) fetchSimilar(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
 	id := key.TMDB()
 	var out []core.Title
 	seen := map[core.RatingKey]bool{key: true}
-	if kind == core.KindSeason || kind == core.KindEpisode {
-		seen[core.ShowKey(id)] = true
-	}
 	add := func(ts []core.Title) {
 		for _, t := range ts {
 			if !seen[t.Key] {
@@ -1133,11 +1182,7 @@ func (c *Catalog) similar(ctx context.Context, key core.RatingKey, limit int) ([
 			}
 		}
 	}
-	if !c.TMDBConfigured() {
-		// Offline: same genres via browse is the recommender's job; return nothing.
-		return []core.Title{}, nil
-	}
-	switch kind {
+	switch key.Kind() {
 	case core.KindMovie:
 		if res, err := c.tmdb().MovieRecommendations(ctx, id, 1); err == nil {
 			for _, m := range res.Results {
@@ -1156,7 +1201,7 @@ func (c *Catalog) similar(ctx context.Context, key core.RatingKey, limit int) ([
 				add([]core.Title{c.movieToTitle(ctx, m)})
 			}
 		}
-	case core.KindShow, core.KindSeason, core.KindEpisode:
+	case core.KindShow:
 		if res, err := c.tmdb().TVRecommendations(ctx, id, 1); err == nil {
 			for _, s := range res.Results {
 				add([]core.Title{c.tvToTitle(ctx, s)})
@@ -1177,12 +1222,10 @@ func (c *Catalog) similar(ctx context.Context, key core.RatingKey, limit int) ([
 	default:
 		return nil, fmt.Errorf("%w: key %s", core.ErrNotFound, key)
 	}
-	out = limitTitles(c.releasedTitles(ctx, out), limit)
-	if err := c.mirrorListSummaries(ctx, fmt.Sprintf("similar:%d:%d", key, limit), out, false); err != nil {
+	if err := c.mirrorListSummaries(ctx, "similar:"+key.String(), out, false); err != nil {
 		return nil, err
 	}
-	reloaded := c.reloadSummaries(ctx, out)
-	return c.releasedTitles(ctx, reloaded), nil
+	return c.reloadSummaries(ctx, out), nil
 }
 
 // Collection returns a TMDB franchise and its parts sorted by release date.
@@ -1226,7 +1269,16 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 		return name, c.releasedTitles(ctx, items), nil
 	}
 	if c.TMDBConfigured() {
-		return c.fetchCollection(ctx, tmdbCollection)
+		if !core.LocalResponse(ctx) {
+			return c.fetchCollection(ctx, tmdbCollection)
+		}
+		refreshKey := fmt.Sprintf("collection-refresh:%d", tmdbCollection)
+		if !c.refreshMissed(refreshKey) {
+			_ = c.hydrate(ctx, refreshKey, 0, func(bg context.Context) error {
+				_, _, err := c.fetchCollection(bg, tmdbCollection)
+				return err
+			})
+		}
 	}
 	return "", nil, core.ErrNotFound
 }

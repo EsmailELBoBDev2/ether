@@ -161,6 +161,11 @@ func (b *builder) memoized(key string, fetch func() ([]core.Title, error)) []cor
 
 func (b *builder) similar(k core.RatingKey, n int) []core.Title {
 	return b.memoized(fmt.Sprintf("similar:%d:%d", k, n), func() ([]core.Title, error) {
+		if source, ok := b.e.catalog.(interface {
+			BuildSimilar(context.Context, core.RatingKey, int) ([]core.Title, error)
+		}); ok {
+			return source.BuildSimilar(b.ctx, k, n)
+		}
 		return b.e.catalog.Similar(b.ctx, k, n)
 	})
 }

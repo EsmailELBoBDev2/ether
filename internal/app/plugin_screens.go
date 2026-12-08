@@ -28,7 +28,6 @@ import (
 // document registry to plugin lifecycle and policy, and serves frontends.
 
 func (a *App) buildDocRegistry(mgr *plugins.Manager) *screens.DocRegistry {
-	a.screenPublish = screens.NewPublishStore(a.db)
 	reg := screens.NewDocRegistry(screens.DocRegistryOptions{
 		NavigationLibrary: a.screenNavigationLibrary,
 		IsPublished: func(ctx context.Context, pluginID, kind, id, frontendID string, def bool) bool {

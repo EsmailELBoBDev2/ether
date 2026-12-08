@@ -292,17 +292,22 @@ func (s *Service) servedMembersBatch(ctx context.Context, rows []*specRow, user 
 		}
 	}
 	var statuses map[core.RatingKey]core.WatchStatus
+	var statusErr error
 	if len(statusKeys) > 0 {
-		var err error
-		statuses, err = state.GetMany(ctx, user.ID, statusKeys)
-		if err != nil {
-			statuses = nil
-			s.log.Debug("collections: watch state", "err", err)
+		statuses, statusErr = state.GetMany(ctx, user.ID, statusKeys)
+		if statusErr != nil {
+			s.log.Debug("collections: watch state", "err", statusErr)
 		}
 	}
 	for i, row := range rows {
 		if dynamic[i] || len(members[i].keys) == 0 {
 			continue
+		}
+		if statusErr != nil {
+			pr := members[i].personalRules()
+			if len(pr.include)+len(pr.exclude) > 0 {
+				continue
+			}
 		}
 		keys := s.serveMembersWithStatuses(ctx, row, user, members[i], snapshots[groups[i]], statuses, true)
 		served[i] = keys

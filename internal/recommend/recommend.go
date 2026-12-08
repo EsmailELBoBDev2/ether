@@ -238,14 +238,25 @@ func (r *Recommender) unwatchedOnly(ctx context.Context, user *core.User, items 
 	return out
 }
 
+// RelatedTitle reads the stored detail facts used by related and post-play rows.
+func RelatedTitle(ctx context.Context, catalog core.Catalog, key core.RatingKey) (*core.Title, error) {
+	if cached, ok := catalog.(interface {
+		CachedGet(context.Context, core.RatingKey) (*core.Title, error)
+	}); ok {
+		return cached.CachedGet(ctx, key)
+	}
+	return catalog.Get(ctx, key)
+}
+
 func (r *Recommender) Related(ctx context.Context, user *core.User, key core.RatingKey, limit int) ([]core.Hub, error) {
+	ctx = core.WithLocalResponse(ctx)
 	if r.catalog == nil {
 		return nil, fmt.Errorf("recommend: no catalog configured")
 	}
 	if limit <= 0 {
 		limit = 20
 	}
-	title, err := r.catalog.Get(ctx, key)
+	title, err := RelatedTitle(ctx, r.catalog, key)
 	if err != nil {
 		return nil, err
 	}

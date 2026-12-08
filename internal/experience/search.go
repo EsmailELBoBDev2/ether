@@ -16,8 +16,7 @@ import (
 const (
 	// DescriptiveSearchWaitBound caps how long a live search request waits for
 	// AI descriptive results before returning partial AI or keyword results.
-	// Production models answer a new query in about 12-15 s; 10 s missed them.
-	DescriptiveSearchWaitBound = 20 * time.Second
+	DescriptiveSearchWaitBound = 10 * time.Second
 	// DescriptiveSearchSettleDelay holds an uncached descriptive query briefly
 	// so search-as-you-type prefixes are superseded before starting an AI job.
 	DescriptiveSearchSettleDelay = 200 * time.Millisecond
@@ -395,7 +394,7 @@ func HasPersonOrTitleMatch(keyword []core.Title) bool {
 // results: any query of two or more words without a strong title or full-name
 // person match is descriptive when AI descriptive search is configured.
 func IsDescriptiveQuery(query string, keyword []core.Title, aiAvailable bool) bool {
-	if !aiAvailable || core.IsShortSearch(query) || HasPersonOrTitleMatch(keyword) {
+	if !aiAvailable || core.IsShortSearch(query) || HasPersonOrTitleMatch(keyword) || namesTitle(query, keyword) {
 		return false
 	}
 	return len(strings.Fields(query)) >= 2
@@ -528,6 +527,9 @@ func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query
 	if !ok || !ds.DescriptiveSearchAvailable() {
 		return nil, nil, false, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, false, err
+	}
 	ctrl, _ := s.Vibe.Source.(core.DescriptiveSearchController)
 	client := core.SearchClientFrom(ctx)
 	slotCtx, prevQuery, superseded, release := s.flightGate().enter(viewer, client, query)
@@ -536,8 +538,7 @@ func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query
 		ctrl.CancelDescribeSearch(viewer, prevQuery)
 	}
 
-	localResponse := core.LocalResponse(ctx)
-	if !localResponse && (ctrl == nil || !ctrl.DescribeCached(viewer, query)) {
+	if ctrl == nil || !ctrl.DescribeCached(viewer, query) {
 		settle := s.SettleDelay
 		if settle == 0 {
 			settle = DescriptiveSearchSettleDelay
@@ -563,29 +564,24 @@ func (s Search) resolveDescriptive(ctx context.Context, viewer *core.User, query
 	}
 
 	baseCtx := core.WithCatalogViewer(fullSearch(ctx), viewer)
-	var result core.DescriptiveResult
-	if localResponse {
+	bound := s.WaitBound
+	if bound <= 0 {
+		bound = DescriptiveSearchWaitBound
+	}
+	waitCtx, cancelWait := context.WithTimeout(baseCtx, bound)
+	stop := context.AfterFunc(slotCtx, cancelWait)
+	result, _ := ds.DescribeSearch(waitCtx, viewer, query, true)
+	stop()
+	waitExpired := waitCtx.Err() != nil
+	cancelWait()
+	if waitExpired && slotCtx.Err() == nil && ctx.Err() == nil {
+		// Read any partial answer. The job can finish in the background.
 		result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
-	} else {
-		bound := s.WaitBound
-		if bound <= 0 {
-			bound = DescriptiveSearchWaitBound
-		}
-		waitCtx, cancelWait := context.WithTimeout(baseCtx, bound)
-		stop := context.AfterFunc(slotCtx, cancelWait)
-		result, _ = ds.DescribeSearch(waitCtx, viewer, query, true)
-		stop()
-		waitExpired := waitCtx.Err() != nil
-		cancelWait()
-		if waitExpired && slotCtx.Err() == nil && ctx.Err() == nil {
-			// Read any partial answer. The job can finish in the background.
-			result, _ = ds.DescribeSearch(baseCtx, viewer, query, false)
-		}
+	}
+	if ctrl != nil && (slotCtx.Err() != nil || core.SearchWasSuperseded(ctx)) {
+		ctrl.CancelDescribeSearch(viewer, query)
 	}
 	if slotCtx.Err() != nil {
-		if ctrl != nil {
-			ctrl.CancelDescribeSearch(viewer, query)
-		}
 		return nil, nil, false, nil
 	}
 	if err := ctx.Err(); err != nil {

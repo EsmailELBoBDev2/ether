@@ -332,6 +332,11 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		start, end := pr.window(total)
 		page = page[start:end]
 	}
+	if frozen && canonicalTotal != nil && h.Key.Kind() == frontend.KindSmart && !h.Key.IsEphemeral() {
+		if details, err := s.collectionSelectionDetails(ctx, h.Key, page); err == nil {
+			page = details
+		}
+	}
 	return hubRender{titles: page, total: total, paint: func(ctx context.Context) model.Hub {
 		if frozen || isWatchlist {
 			ctx = withShelfMembers(ctx, page)

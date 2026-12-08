@@ -383,6 +383,14 @@ func (s *Server) serveShelfGeneration(w http.ResponseWriter, r *http.Request) bo
 	if !ok {
 		return false
 	}
+	if raw, ok := strings.CutPrefix(g.path, "/library/collections/"); ok {
+		if key, err := frontend.ParseRatingKey(strings.TrimSuffix(raw, "/children")); err == nil {
+			titles, err = s.collectionSelectionDetails(r.Context(), key, titles)
+			if err != nil {
+				return false
+			}
+		}
+	}
 	if detailSubset {
 		members := map[frontend.RatingKey]frontend.Title{}
 		for _, t := range titles {

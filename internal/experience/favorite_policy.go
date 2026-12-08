@@ -149,27 +149,39 @@ func FavoriteAllowed(ctx context.Context, viewer *core.User, subject FavoriteSub
 // error is returned and the decision is false, so the caller fails closed. A missing title
 // or a hidden or missing parent is a deny without an error.
 func FavoriteTitlesCached(ctx context.Context, viewer *core.User, keys []core.RatingKey, visibility Visibility, cached func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)) (bool, error) {
+	allowed, err := FavoriteAllowedTitleKeys(ctx, viewer, keys, visibility, cached)
+	if err != nil || viewer == nil || cached == nil {
+		return false, err
+	}
+	for _, key := range keys {
+		if !allowed[key] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// FavoriteAllowedTitleKeys checks access to each title using batched local
+// title and parent reads.
+func FavoriteAllowedTitleKeys(ctx context.Context, viewer *core.User, keys []core.RatingKey, visibility Visibility, cached func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)) (map[core.RatingKey]bool, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if viewer == nil || cached == nil {
-		return false, nil
+		return nil, nil
 	}
 	titles, err := cached(ctx, keys)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	var parents []core.RatingKey
 	for _, key := range keys {
 		title, ok := titles[key]
-		if !ok {
-			return false, nil
-		}
-		if title.ShowKey != 0 {
+		if ok && title.ShowKey != 0 {
 			parents = append(parents, title.ShowKey)
 		}
 	}
 	shows, err := cached(ctx, parents)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	visibility.GetTitle = func(_ context.Context, key core.RatingKey) (*core.Title, error) {
 		show, ok := shows[key]
@@ -178,11 +190,11 @@ func FavoriteTitlesCached(ctx context.Context, viewer *core.User, keys []core.Ra
 		}
 		return &show, nil
 	}
+	allowed := make(map[core.RatingKey]bool, len(titles))
 	for _, key := range keys {
-		title := titles[key]
-		if !visibility.Visible(ctx, viewer, &title) {
-			return false, nil
+		if title, ok := titles[key]; ok && visibility.Visible(ctx, viewer, &title) {
+			allowed[key] = true
 		}
 	}
-	return true, nil
+	return allowed, nil
 }

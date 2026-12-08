@@ -529,6 +529,11 @@ func TestScoreTitles(t *testing.T) {
 	sciFiFan(h, 1)
 	u := core.User{ID: 1}
 	titles := []core.Title{h.cat.titles[movieKey(0, 12)], h.cat.titles[movieKey(4, 12)]}
+	cold, err := h.e.ScoreTitles(t.Context(), &u, titles)
+	if err != nil || len(cold) != 0 {
+		t.Fatalf("cold scores = %v, error = %v", cold, err)
+	}
+	h.rebuild(u)
 	scores, err := h.e.ScoreTitles(context.Background(), &u, titles)
 	if err != nil {
 		t.Fatal(err)

@@ -24,7 +24,7 @@ func (v *vibeCalls) VibeCollection(ctx context.Context, _ *core.User, _ string) 
 }
 
 func (v *vibeCalls) DescriptiveSearchAvailable() bool { return true }
-func (v *vibeCalls) DescribeSearch(ctx context.Context, _ *core.User, _ string, wait bool) (core.DescriptiveResult, error) {
+func (v *vibeCalls) DescribeSearch(_ context.Context, _ *core.User, _ string, wait bool) (core.DescriptiveResult, error) {
 	v.describe++
 	v.waited = wait
 	if v.result != nil {
@@ -72,18 +72,18 @@ func TestSearchDescriptiveAIFirstAndTitleFastPath(t *testing.T) {
 		t.Fatalf("title match %+v describe=%d vibe=%d err=%v", page, calls.describe, calls.n, err)
 	}
 
-	// The first descriptive request reads local titles while the model works.
+	// A pending answer falls back to local titles after asking for a completed description.
 	catHits = []core.Title{weakHit}
 	calls.result = &core.DescriptiveResult{State: "pending"}
 	page, err = s.Search(ctx, v, core.Device{ID: "jf-1"}, "cozy rain", frontend.ItemQuery{})
-	if err != nil || calls.describe != 1 || calls.waited || len(page.Page.Items) != 1 || page.Page.Items[0].Key != weakHit.Key {
+	if err != nil || calls.describe != 1 || !calls.waited || len(page.Page.Items) != 1 || page.Page.Items[0].Key != weakHit.Key {
 		t.Fatalf("jellyfin pending description %+v describe=%d waited=%t err=%v", page, calls.describe, calls.waited, err)
 	}
 
 	// Repeating the search reads the completed description ahead of the local titles.
 	calls.result = nil
 	page, err = s.Search(ctx, v, core.Device{ID: "jf-1"}, "cozy rain", frontend.ItemQuery{})
-	if err != nil || calls.describe != 2 || calls.waited || calls.n != 1 || len(page.Page.Items) != 2 || page.Page.Items[0].Title != "Member" || page.Page.Items[1].Key != weakHit.Key {
+	if err != nil || calls.describe != 2 || !calls.waited || calls.n != 1 || len(page.Page.Items) != 2 || page.Page.Items[0].Title != "Member" || page.Page.Items[1].Key != weakHit.Key {
 		t.Fatalf("jellyfin AI-first %+v describe=%d vibe=%d err=%v", page, calls.describe, calls.n, err)
 	}
 
@@ -107,15 +107,16 @@ func TestSearchDescriptiveAIFirstAndTitleFastPath(t *testing.T) {
 	}
 }
 
-func TestLocalResponseDoesNotWaitForDescriptionModel(t *testing.T) {
+func TestLocalResponseHonorsDescriptionWait(t *testing.T) {
 	viewer := &core.User{ID: 1}
 	provider := &vibeCalls{result: &core.DescriptiveResult{State: "pending"}}
 	s := Search{
-		Vibe:    VibeSearch{Source: provider},
-		Catalog: func(context.Context, string, []core.MediaType, int) ([]core.Title, error) { return nil, nil },
+		SettleDelay: -1,
+		Vibe:        VibeSearch{Source: provider},
+		Catalog:     func(context.Context, string, []core.MediaType, int) ([]core.Title, error) { return nil, nil },
 	}
 	result, err := s.Resolve(core.WithLocalResponse(t.Context()), viewer, "cozy rainy day comedy", []core.MediaType{core.TypeMovie}, 10, false)
-	if err != nil || len(result.Items) != 0 || provider.describe != 1 || provider.waited {
+	if err != nil || len(result.Items) != 0 || provider.describe != 1 || !provider.waited {
 		t.Fatalf("local descriptive search = %+v, %v; provider calls %d, waited %t", result, err, provider.describe, provider.waited)
 	}
 }

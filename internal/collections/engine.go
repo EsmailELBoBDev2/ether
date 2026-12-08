@@ -1295,6 +1295,7 @@ func (s *Service) filterForUserWithStatuses(ctx context.Context, keys []core.Rat
 			statuses = m
 		} else {
 			s.log.Debug("collections: watch state", "err", err)
+			return nil
 		}
 	}
 	if statuses == nil {

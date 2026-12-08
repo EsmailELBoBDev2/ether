@@ -528,6 +528,7 @@ func (e *Engine) refreshActive(ctx context.Context) {
 	seen, err := e.store.lastSeen(ctx)
 	if err != nil {
 		e.log.Debug("personalize: last seen failed", "err", err)
+		return
 	}
 	var users []core.User
 	if e.opts.Users != nil {
@@ -549,11 +550,7 @@ func (e *Engine) refreshActive(ctx context.Context) {
 		if m := e.models[id]; m != nil && now.Sub(m.builtAt) < e.opts.ModelTTL {
 			continue
 		}
-		if last.IsZero() && e.models[id] == nil && len(seen) > 0 {
-			// Never seen on Home: build on first visit instead.
-			continue
-		}
-		if !last.IsZero() && now.Sub(last) > 30*24*time.Hour {
+		if last.IsZero() || now.Sub(last) > 30*24*time.Hour {
 			continue
 		}
 		due = append(due, cand{id, last})

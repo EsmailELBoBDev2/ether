@@ -308,6 +308,7 @@ type Catalog struct {
 	trendFlights flight.Group[string, trendSnapshot]
 	listMu       sync.Mutex
 	listCache    map[string]listEntry
+	similarCache map[core.RatingKey]listEntry
 
 	syncing      atomic.Bool
 	backgroundMu sync.Mutex
@@ -548,6 +549,7 @@ func (c *Catalog) SetLibraryPolicies(p LibraryPolicies) error {
 	}
 	c.listMu.Lock()
 	c.listCache = map[string]listEntry{}
+	c.similarCache = nil
 	c.listMu.Unlock()
 	return nil
 }
@@ -677,6 +679,7 @@ func (c *Catalog) UpdateConfig(cfg config.Catalog) {
 	c.cfgMu.Unlock()
 	c.listMu.Lock()
 	c.listCache = map[string]listEntry{}
+	c.similarCache = nil
 	c.listMu.Unlock()
 }
 

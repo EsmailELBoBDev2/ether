@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/recommend"
 )
 
 // Personalized post-play "hook queue" (roadmap item #30). Instead of
@@ -84,8 +85,8 @@ func (e *Engine) PostPlay(ctx context.Context, user *core.User, justWatched core
 }
 
 func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched, tk core.RatingKey, hc core.HubContext, limit int, excluded excludedTitles) ([]core.PostPlayPick, error) {
-	ctx = core.WithCatalogViewer(ctx, user)
-	src, err := e.catalog.Get(ctx, tk)
+	ctx = core.WithCatalogViewer(core.WithLocalResponse(ctx), user)
+	src, err := recommend.RelatedTitle(ctx, e.catalog, tk)
 	if err != nil {
 		return nil, fmt.Errorf("postplay: just-watched title: %w", err)
 	}

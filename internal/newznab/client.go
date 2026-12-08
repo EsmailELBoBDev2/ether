@@ -1048,7 +1048,9 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 		return nil, fmt.Errorf("newznab: parse caps: %w", err)
 	}
 	if api, _ := reportedLimits(body); api > 0 && !c.Config().UnlimitedDailyLimit {
-		c.hosts.pacer(c.paceKey(u)).noteDailyLimit(api)
+		if key := c.requestPaceKey(hctx); key != "" {
+			c.hosts.pacer(key).noteDailyLimit(api)
+		}
 	}
 	caps.NewznabPath = usedNewznab
 	return caps, nil

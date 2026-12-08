@@ -165,8 +165,12 @@ func (m *Manager) reloadLocked(cfgs []config.Indexer) {
 	})
 	m.clients = next
 	keep := make(map[string]struct{}, len(next))
+	keepPace := make(map[string]struct{}, len(next))
 	for _, cl := range next {
 		keep[cl.indexerID()] = struct{}{}
+		if pk := cl.paceKey(cl.Config().URL); pk != "" {
+			keepPace[pk] = struct{}{}
+		}
 	}
 	m.searchTimingMu.Lock()
 	for id := range m.timingHistory {
@@ -175,6 +179,9 @@ func (m *Manager) reloadLocked(cfgs []config.Indexer) {
 		}
 	}
 	m.searchTimingMu.Unlock()
+	if m.hosts != nil {
+		m.hosts.prunePacers(keepPace)
+	}
 }
 
 // ApplyConfig reloads indexers and the search-cache TTL from a full

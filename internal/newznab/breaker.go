@@ -312,7 +312,8 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 	if err := c.searchPaused(ctx); err != nil {
 		return nil, err
 	}
-	if err := c.waitForPacer(ctx, c.paceKey(hostURL)); err != nil {
+	pKey := c.paceKey(hostURL)
+	if err := c.waitForPacer(ctx, pKey); err != nil {
 		return nil, err
 	}
 	br := c.searchBreaker(ctx)
@@ -327,7 +328,7 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 		}
 	}()
 	hostStarted := time.Now()
-	hctx, releaseHost, err := c.acquireHostPaced(ctx, hostURL, true)
+	hctx, releaseHost, err := c.acquireHostPaced(ctx, hostURL, pKey, true)
 	noteLocalWait(ctx, time.Since(hostStarted))
 	if err != nil {
 		settled = true

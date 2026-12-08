@@ -74,6 +74,7 @@ type pacer struct {
 	timer   *time.Timer
 	timerID uint64
 
+	createdAt       time.Time
 	last, learnedAt time.Time
 	spacing         time.Duration
 	interval        time.Duration
@@ -84,6 +85,46 @@ type pacer struct {
 }
 
 const paceQuietPeriod = 30 * time.Minute
+
+func (p *pacer) hasWaitersLocked() bool {
+	for _, q := range p.queue {
+		if len(q) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *pacer) hasWaiters() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.hasWaitersLocked()
+}
+
+// unpaced reports whether p has no queued waiters and no active learned,
+// header, daily or quota pacing state, returning its last activity time for
+// idle eviction.
+func (p *pacer) unpaced(now time.Time) (time.Time, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.hasWaitersLocked() {
+		return time.Time{}, false
+	}
+	if p.shortInterval(now) > 0 {
+		return time.Time{}, false
+	}
+	if p.daily.interval > 0 {
+		return time.Time{}, false
+	}
+	if p.quota.interval > 0 && now.Before(p.quota.until) {
+		return time.Time{}, false
+	}
+	ref := p.last
+	if ref.IsZero() {
+		ref = p.createdAt
+	}
+	return ref, true
+}
 
 func (p *pacer) shortInterval(now time.Time) time.Duration {
 	// Probe gently after each quiet period, eventually returning to unpaced.

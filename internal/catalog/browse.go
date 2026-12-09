@@ -1013,11 +1013,11 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		conds = append(conds, cond)
 		args = append(args, a...)
 	}
-	switch f.Type {
-	case core.TypeMovie, core.TypeShow:
+	switch {
+	case f.Type == core.TypeMovie || f.Type == core.TypeShow || (membershipOnly && owned && child):
 		conds = append(conds, "t.type=?")
 		args = append(args, string(f.Type))
-	case "":
+	case f.Type == "":
 		conds = append(conds, "t.type IN ('movie','show')")
 	default:
 		return "", nil, fmt.Errorf("catalog: browse: unsupported type %q", f.Type)

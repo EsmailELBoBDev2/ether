@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"path"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -143,16 +142,34 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 	return out, nil
 }
 
-// filesNeedingIdentify lists unmatched video/disc files in a directory, for
-// the wave-2 wiring to hand to the Identifier.
-func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string) ([]File, error) {
-	files, err := s.ListFilesInDir(ctx, rootID, dir)
+// Only carry the facts identification and runtime review need across the
+// matching window. In particular, don't load the existing match payload.
+type identifyFile struct {
+	id, size, mtime    int64
+	relPath, probe     string
+	kind               Kind
+	manual, unreadable bool
+}
+
+func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string) ([]identifyFile, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,probe,manual,unreadable
+		FROM local_files WHERE root_id=? AND dir=? AND match_state='unmatched' AND missing_since=0 ORDER BY relpath`, rootID, dir)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(files, func(f File) bool {
-		return f.MatchState != StateUnmatched || !f.MissingSince.IsZero()
-	}), nil
+	defer func() { _ = rows.Close() }()
+	var files []identifyFile
+	for rows.Next() {
+		var f identifyFile
+		var probe sql.NullString
+		var manual, unreadable int
+		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &probe, &manual, &unreadable); err != nil {
+			return nil, err
+		}
+		f.probe, f.manual, f.unreadable = probe.String, manual != 0, unreadable != 0
+		files = append(files, f)
+	}
+	return files, rows.Err()
 }
 
 // clearMatchTx resets a file to unmatched, dropping candidates and personal
@@ -638,10 +655,19 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 	if err != nil {
 		return err
 	}
-	f, ok, err := s.getFileByPathTx(ctx, tx, root.ID, rel)
-	if err != nil || !ok {
-		return err // proposal for an unknown file: nothing to store yet
+	f := File{RelPath: rel}
+	var mtime int64
+	var manual int
+	err = tx.QueryRowContext(ctx, `SELECT id,mtime,manual,match_state,match_source,title_key
+		FROM local_files WHERE root_id=? AND relpath=?`, root.ID, rel).
+		Scan(&f.ID, &mtime, &manual, &f.MatchState, &f.MatchSource, &f.TitleKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // proposal for an unknown file: nothing to store yet
 	}
+	if err != nil {
+		return err
+	}
+	f.Manual = manual != 0
 	now := s.now().Unix()
 
 	// Sidecars and parts are facts about the file, kept even for manuals.
@@ -705,7 +731,7 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 			p.Source, p.Confidence, now, f.ID); err != nil {
 			return err
 		}
-		if err := s.upsertPersonalTx(ctx, tx, root.LibraryID, f.ID, timeNano(f.ModTime), chain, title); err != nil {
+		if err := s.upsertPersonalTx(ctx, tx, root.LibraryID, f.ID, mtime, chain, title); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, f.ID); err != nil {

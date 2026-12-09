@@ -503,11 +503,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 		return out, nil
 	}
 
-	changed := make([]string, 0, len(rs.changedDirs))
-	for d := range rs.changedDirs {
-		changed = append(changed, d)
-	}
-	if ierr := r.identifyChanged(ctx, root, changed); ierr != nil && ctx.Err() == nil {
+	if ierr := r.identifyChanged(ctx, root, rs.changedDirs); ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
@@ -596,22 +592,24 @@ const materializeWindow = 8192
 // stays with its videos), and NFO entries from an ancestor directory
 // are carried into the next window as context, so results match one
 // whole-tree call without holding the whole tree in memory.
-func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []string) error {
+func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map[string]bool) error {
 	if len(changedDirs) == 0 {
 		return nil
 	}
-	expanded := map[string]bool{}
-	for _, d := range changedDirs {
-		for cur, depth := d, 0; ; depth++ {
-			expanded[cur] = true
-			if cur == "" || depth >= 2 {
-				break
-			}
-			cur = dirOf(cur)
+	dirs := make([]string, 0, len(changedDirs))
+	for d := range changedDirs {
+		dirs = append(dirs, d)
+	}
+	// Iterate only the original paths so newly added ancestors don't
+	// themselves expand the two-level matching window.
+	for _, d := range dirs {
+		for depth := 0; d != "" && depth < 2; depth++ {
+			d = dirOf(d)
+			changedDirs[d] = true
 		}
 	}
-	dirs := make([]string, 0, len(expanded))
-	for d := range expanded {
+	dirs = dirs[:0]
+	for d := range changedDirs {
 		dirs = append(dirs, d)
 	}
 	sort.Strings(dirs)
@@ -621,7 +619,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 	materializer := &materializeAcc{seen: map[MatchedTitle]bool{}}
 
 	var batch []identify.Entry
-	files := map[string]File{}
+	files := map[string]identifyFile{}
 	lastDir := ""
 	flush := func(nextDir string) error {
 		if len(batch) == 0 {
@@ -656,9 +654,9 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 			return err
 		}
 		for _, f := range need {
-			batch = append(batch, identify.Entry{RelPath: f.RelPath, Size: f.Size, Kind: identify.Kind(f.Kind), ModTime: f.ModTime})
-			if f.Kind == KindVideo {
-				files[f.RelPath] = f
+			batch = append(batch, identify.Entry{RelPath: f.relPath, Size: f.size, Kind: identify.Kind(f.kind), ModTime: nanoOrZero(f.mtime)})
+			if f.kind == KindVideo {
+				files[f.relPath] = f
 			}
 		}
 		lastDir = dir
@@ -673,7 +671,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 // proposals. The Arr map is cut down to this window's files first:
 // Identify copies and normalises it per call, and a whole-root map
 // would make every window pay for every Arr file.
-func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Options, searches *boundedSearchCache, entries []identify.Entry, files map[string]File, materializer *materializeAcc) error {
+func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Options, searches *boundedSearchCache, entries []identify.Entry, files map[string]identifyFile, materializer *materializeAcc) error {
 	hasItem := false
 	for _, e := range entries {
 		if e.Kind == identify.KindVideo || e.Kind == identify.KindDisc || e.Kind == identify.KindStrm {
@@ -704,7 +702,7 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 	for i, p := range props {
 		local[i] = identifyProposalToLocal(p)
 		if f, ok := files[p.RelPath]; ok {
-			r.reviewShortMatch(ctx, root, f, &local[i])
+			r.reviewShortMatch(ctx, root, File{ID: f.id, Probe: f.probe, Manual: f.manual, Unreadable: f.unreadable}, &local[i])
 		}
 	}
 	for lo := 0; lo < len(local); lo += identifyBatch {
@@ -727,6 +725,15 @@ func (r *Runner) reviewShortMatch(ctx context.Context, root Root, f File, p *Pro
 	}
 	probe, ok := ParseProbe(f.Probe)
 	if !ok && r.opts.ProbeFile != nil {
+		// Identification carries only review facts. Resolve the complete
+		// file for the probe target and callback when a new probe is needed.
+		if f.RootID == 0 {
+			full, err := r.svc.GetFile(ctx, f.ID)
+			if err != nil {
+				return
+			}
+			f = full
+		}
 		stored, err := r.probeOne(ctx, root, f)
 		if err == nil && stored {
 			probe, ok, _ = r.svc.FileProbe(ctx, f.ID)

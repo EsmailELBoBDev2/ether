@@ -257,8 +257,7 @@ def play(ether, lab, client, device, ip, package, kind, title, button):
                              or session.get("origin") == "Local files")
                 if (not session.get("preparedOnly") and not session.get("independentRead")
                         and (session.get("viewerState") == "playing"
-                             or (session.get("experience") or {}).get("pictured")
-                             or (session.get("liveness") == "playing" and session.get("BytesServed", 0) > 0))
+                             or (session.get("experience") or {}).get("pictured"))
                         and time.monotonic() <= deadline):
                     if from_file != (kind == "local"):
                         error = f"Ether began {kind} playback from {session.get('origin') or 'an unidentified source'}"

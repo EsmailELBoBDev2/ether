@@ -127,6 +127,35 @@ func TestAudioProbedAcceptablePreferOriginal(t *testing.T) {
 	}
 }
 
+func TestAudioLanguageEvidenceCreditsUntaggedOriginalLanguage(t *testing.T) {
+	untaggedRemux := core.Release{
+		ID:   "cinephiles",
+		Name: "The.End.of.Oak.Street.2026.2160p.UHD.BluRay.REMUX.DV.HDR10Plus.HEVC.TrueHD.7.1.Atmos-CiNEPHiLES",
+	}
+	taggedWeb := core.Release{
+		ID:   "ubweb",
+		Name: "[Tao Chu Jue Ming Jie].The.End.of.Oak.Street.2026.2160p.HMAX.WEB-DL.DDP5.1.Atmos.DV.H.265.ENG-UBWEB",
+	}
+	if got := audioLanguageEvidenceFor(untaggedRemux, core.MediaInfo{}, []string{"en"}, "en"); got != core.AudioNamed {
+		t.Fatalf("untagged English-original evidence = %v, want AudioNamed (%v)", got, core.AudioNamed)
+	}
+	if got := audioLanguageEvidenceFor(untaggedRemux, core.MediaInfo{}, []string{"en"}, "ja"); got != core.AudioUnknown {
+		t.Fatalf("untagged Japanese-original evidence for English = %v, want AudioUnknown", got)
+	}
+	dubIndexer := untaggedRemux
+	dubIndexer.SourceLanguage = "de"
+	if got := audioLanguageEvidenceFor(dubIndexer, core.MediaInfo{}, []string{"en"}, "en"); got != core.AudioUnknown {
+		t.Fatalf("German-indexer untagged release evidence for English = %v, want AudioUnknown", got)
+	}
+
+	m := &Manager{ctx: context.Background()}
+	_, search := core.WithAudioSearch(context.Background(), nil)
+	alts := m.audioSearchAlternates(search, []string{"en"}, "", "en", []core.Release{untaggedRemux, taggedWeb})
+	if len(alts) != 2 || alts[0].ID != "cinephiles" || alts[1].ID != "ubweb" {
+		t.Fatalf("audioSearchAlternates reordered untagged original-language remux behind tagged WEB-DL: %+v", alts)
+	}
+}
+
 // Regression for #674: once a release is rejected for probed audio during a
 // start, content-equivalent reposts (same release name or payload hash under
 // distinct release IDs) must not be reopened/reprobed in a loop within the

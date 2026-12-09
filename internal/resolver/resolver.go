@@ -3248,6 +3248,16 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	langActive := viewerLanguageActiveFor(wanted, profile, t)
 	prefLang := profilePreferredLanguage(profile)
+	anyProbedAudio := slices.ContainsFunc(results, func(r core.Release) bool {
+		if env.skipPreference != "" && r.ID == env.skipPreference {
+			return false
+		}
+		p, ok := s.probedMediaFor(r)
+		if prepared.releaseID != "" && r.ID == prepared.releaseID {
+			p, ok = prepared.info, true
+		}
+		return ok && slices.ContainsFunc(p.Streams, func(stream core.StreamInfo) bool { return stream.Type == "audio" })
+	})
 	var movieLangs []string
 	var movieOrig string
 	if sreq.Type == core.TypeMovie {
@@ -3426,24 +3436,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			langRank = langMatch.Rank + 1
 		}
 		hasSubs := releaseHasWantedSubtitles(rel, probe, probed, env.wantedSubs)
-		trackPreference := 0
-		if preferOriginal {
-			trackPreference = originalAudioPreference(langRel, t, original)
-		} else if langActive && !inferAddonOrder && len(wanted) > 0 &&
-			(prefLang != "" || probed && titleOriginalLanguage(t) != "") {
-			// Compatibility can break ties between releases carrying the same
-			// preferred audio. A codec or an unspecified MULTI tag is not
-			// evidence that the release carries that language.
-			matchesPreferred := langMatch.Matched && langMatch.Rank == 0 && langMatch.Language != releaseparse.LanguageMulti
-			if probed && slices.ContainsFunc(probe.Streams, func(stream core.StreamInfo) bool { return stream.Type == "audio" }) {
-				matchesPreferred = slices.ContainsFunc(probedLangs, func(lang string) bool {
-					return releaseparse.LanguageMatch(lang, wanted[0]) != releaseparse.LanguageNoMatch
-				})
-			}
-			if matchesPreferred {
-				trackPreference = 1
-			}
-		}
+		trackPreference := candidateTrackPreference(langRel, probe, probed, probedLangs, anyProbedAudio, t, original, wanted, prefLang, preferOriginal, langActive, inferAddonOrder, langMatch)
 		preferredSubtitles := langOK && preferSubs && hasSubs
 		// Within a quality group, prefer wanted subtitles even if the audio
 		// needs conversion. Leave video transcodes to the profile's scores.

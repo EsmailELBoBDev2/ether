@@ -128,6 +128,10 @@ func probedRequiredAudioLanguage(profile core.QualityProfile, title *core.Title,
 }
 
 func audioLanguageEvidence(rel core.Release, info core.MediaInfo, wanted []string) core.AudioEvidence {
+	return audioLanguageEvidenceFor(rel, info, wanted, "")
+}
+
+func audioLanguageEvidenceFor(rel core.Release, info core.MediaInfo, wanted []string, original string) core.AudioEvidence {
 	matches := func(tag string) bool {
 		return slices.ContainsFunc(wanted, func(want string) bool {
 			return releaseparse.LanguageMatch(tag, want) != releaseparse.LanguageNoMatch
@@ -146,11 +150,18 @@ func audioLanguageEvidence(rel core.Release, info core.MediaInfo, wanted []strin
 	if slices.Contains(langs, releaseparse.LanguageDual) || slices.Contains(langs, releaseparse.LanguageMulti) {
 		return core.AudioMultilingual
 	}
+	if len(langs) == 0 && original != "" && matches(original) {
+		src := releaseparse.LanguageName(rel.SourceLanguage)
+		if src == "" || src == releaseparse.LanguageMulti || src == releaseparse.LanguageDual ||
+			releaseparse.LanguageMatch(src, original) != releaseparse.LanguageNoMatch {
+			return core.AudioNamed
+		}
+	}
 	return core.AudioUnknown
 }
 
 // audioSearchAlternates preserves resolver rank within each language tier.
-func (m *Manager) audioSearchAlternates(search *core.AudioSearch, wanted []string, missing string, alternates []core.Release) []core.Release {
+func (m *Manager) audioSearchAlternates(search *core.AudioSearch, wanted []string, missing, original string, alternates []core.Release) []core.Release {
 	wanted = append(slices.Clone(wanted), missing)
 	var tiers [core.AudioConfirmed + 1][]core.Release
 	for _, rel := range alternates {
@@ -158,7 +169,7 @@ func (m *Manager) audioSearchAlternates(search *core.AudioSearch, wanted []strin
 			continue
 		}
 		info, _ := m.CachedReleaseProbe(rel)
-		tier := audioLanguageEvidence(rel, info, wanted)
+		tier := audioLanguageEvidenceFor(rel, info, wanted, original)
 		tiers[tier] = append(tiers[tier], rel)
 	}
 	return slices.Concat(tiers[core.AudioConfirmed], tiers[core.AudioNamed], tiers[core.AudioMultilingual], tiers[core.AudioUnknown])

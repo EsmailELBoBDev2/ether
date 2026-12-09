@@ -669,6 +669,15 @@ func TestLocalFoldersClientsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Test library membership independently of Home overlap. Earlier playback
+	// requests can legitimately put these same titles on the viewer's Home.
+	pageKey := core.LibraryPage(localLib.ID, a.libraryRowsTab(ctx, localLib.ID))
+	page, _ := a.personalize.Page(ctx, pageKey)
+	skipHome := false
+	page.SkipHome = &skipHome
+	if _, err := a.personalize.SavePage(ctx, page); err != nil {
+		t.Fatal(err)
+	}
 	localRoot, err := svc.CreateRoot(ctx, localLib.ID, localRootDir)
 	if err != nil {
 		t.Fatal(err)

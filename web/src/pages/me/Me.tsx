@@ -7,6 +7,7 @@ import { PasswordInput, Segmented } from "../../components/fields";
 import { EtherLogo } from "../../components/brand";
 import type { Bootstrap } from "../../lib/types";
 import { useVelaSkinTheme } from "../../lib/vela-skin-theme";
+import { SkinPortalArt } from "../../components/SkinPortalArt";
 import { ConnectApps } from "./ConnectApps";
 import { PortalTrakt } from "./PortalTrakt";
 import { SeasonalThemes } from "./SeasonalThemes";
@@ -137,8 +138,9 @@ export default function Me() {
   const cancelled = useRef(false);
   const codeRef = useRef<HTMLInputElement>(null);
   const submitted = useRef("");
-  // The portal wears the viewer's Vela skin, so the two look the same.
-  useVelaSkinTheme(viewer?.id);
+  // The portal wears the viewer's Vela skin, so the two look the same: its colours, and the
+  // portal art an installed skin brings.
+  const skinArtBase = useVelaSkinTheme(viewer?.id);
 
   useEffect(() => {
     cancelled.current = false;
@@ -348,8 +350,9 @@ export default function Me() {
 
   return (
     <main className="grid min-h-screen place-items-center bg-bg-subtle p-4">
+      <SkinPortalArt base={skinArtBase} />
       {signedIn ? <SeasonLayer portalToken={token} /> : null}
-      <div className="w-full max-w-2xl space-y-6">
+      <div className="relative z-10 w-full max-w-2xl space-y-6">
         <Card className="mx-auto w-full max-w-md space-y-6 p-7 shadow-lg">
           <EtherLogo className="mx-auto w-40" />
           <div className="space-y-1 text-center">

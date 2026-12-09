@@ -7,7 +7,7 @@
 // "vela.pref.skin.<origin>.<viewer guid>"), else Vela's last pick in this
 // browser, else the server's default skin. Without Vela on the server and
 // without a stored pick, the portal keeps the console's own theme.
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 // Vela's built-in skin documents and their swatches (internal/frontends/vela
 // skins.go builtinSkinDocuments). Used when the release catalog is not
@@ -58,9 +58,22 @@ export function storedVelaSkin(origin: string, viewerId?: number): string {
 type Appearance = {
   defaultSkinId?: string;
   force?: boolean;
-  documents?: Array<{ id?: string; swatches?: unknown }>;
+  documents?: Array<{ id?: string; swatches?: unknown; url?: unknown }>;
   packs?: Array<{ id?: string; swatches?: unknown }>;
 };
+
+const SKIN_DOCUMENT_URL =
+  /^\/vela\/v0\/appearance\/skins\/[a-z][a-z0-9-]{0,31}\/[0-9A-Za-z.+-]{1,64}\.json$/;
+
+/** Where an installed skin's assets are served (".../skins/<id>/<version>/"), or "" for a built-in or unknown skin. */
+export function skinAssetBase(id: string, appearance: Appearance | null): string {
+  for (const entry of appearance?.documents ?? []) {
+    if (entry?.id === id && typeof entry.url === "string" && SKIN_DOCUMENT_URL.test(entry.url)) {
+      return entry.url.slice(0, -".json".length) + "/";
+    }
+  }
+  return "";
+}
 
 /** Picks the skin: a forced one, else the viewer's, else the server default. */
 export function chooseSkin(appearance: Appearance | null, stored: string): string {
@@ -178,8 +191,10 @@ async function getJSON<T>(url: string): Promise<T | null> {
   }
 }
 
-/** Wears the viewer's Vela skin on the page while mounted; puts the console theme back after. */
-export function useVelaSkinTheme(viewerId?: number): void {
+/** Wears the viewer's Vela skin on the page while mounted; puts the console theme back after.
+ *  Returns where that skin's assets are served when it is a skin installed on this server, for its portal art. */
+export function useVelaSkinTheme(viewerId?: number): string {
+  const [assetBase, setAssetBase] = useState("");
   useEffect(() => {
     if (typeof window === "undefined") return;
     const root = document.documentElement;
@@ -202,6 +217,7 @@ export function useVelaSkinTheme(viewerId?: number): void {
     const apply = () => {
       const id = chooseSkin(appearance, storedVelaSkin(window.location.origin, viewerId));
       const swatches = id ? skinSwatches(id, appearance, catalog) : null;
+      setAssetBase(id ? skinAssetBase(id, appearance) : "");
       clear();
       if (!swatches) return;
       const { tokens, dark } = skinTokens(swatches);
@@ -237,4 +253,5 @@ export function useVelaSkinTheme(viewerId?: number): void {
       clear();
     };
   }, [viewerId]);
+  return assetBase;
 }

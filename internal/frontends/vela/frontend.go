@@ -887,6 +887,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	public = public || negotiate
 	scope := ""
 	var replayDevice device
+	var declaredDevice device
 	if !public {
 		_, token, err := i.viewer(r)
 		if err == nil {
@@ -897,10 +898,11 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		if len(envelope.Device) > 0 && json.Unmarshal(envelope.Device, &replayDevice) != nil {
+		if len(envelope.Device) > 0 && json.Unmarshal(envelope.Device, &declaredDevice) != nil {
 			problem(w, 400, "request", "idempotency_key_required")
 			return
 		}
+		replayDevice = declaredDevice
 		if replayDevice.ID == "" {
 			replayDevice = envelope.Client.Device
 		}
@@ -917,13 +919,13 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	durable := !public
-	if authPath == "refresh" {
+	if authPath == "refresh" && declaredDevice.ID != "" {
 		// A refresh credential can authenticate the device after its access
 		// token expires. Verify it before making any durable replay claim.
 		if verifier, ok := i.host.Identity.(interface {
 			VerifyRefreshDevice(context.Context, string, frontend.Device) (bool, error)
 		}); ok {
-			verified, err := verifier.VerifyRefreshDevice(ctx, envelope.RefreshToken, replayDevice.neutral())
+			verified, err := verifier.VerifyRefreshDevice(ctx, envelope.RefreshToken, declaredDevice.neutral())
 			if err != nil {
 				fail(w, err, r)
 				return
@@ -958,7 +960,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		i.writeMutationReplay(w, r, replayDevice, savedResponse{Status: old.status, Header: old.header, Body: old.body})
 		return
 	}
-	if len(entries) >= 10000 || (!durable && len(entries) >= publicReplayLimit) {
+	if (durable && len(entries) >= 10000) || (!durable && !i.makePublicReplayRoom()) {
 		i.replayMu.Unlock()
 		problem(w, 503, "capacity", "idempotency_capacity")
 		return
@@ -976,8 +978,6 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 	}
 	r = r.WithContext(ctx)
-	pctx, pcancel := persistContext(r)
-	defer pcancel()
 	out := httptest.NewRecorder()
 	claimed := false
 	defer func() {
@@ -1004,7 +1004,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	if !durable {
 		i.mux.ServeHTTP(out, r)
 	} else {
-		i.serveDurableMutation(out, r, replayDevice, pctx, key, digest, &claimed)
+		i.serveDurableMutation(out, r, replayDevice, key, digest, &claimed)
 	}
 
 	entry.status = out.Code
@@ -1027,8 +1027,10 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (i *instance) serveDurableMutation(out *httptest.ResponseRecorder, r *http.Request, replayDevice device, pctx context.Context, key, digest string, claimed *bool) {
+func (i *instance) serveDurableMutation(out *httptest.ResponseRecorder, r *http.Request, replayDevice device, key, digest string, claimed *bool) {
+	pctx, pcancel := persistContext(r)
 	persisted, conflict, claimErr := i.claim(pctx, key, digest)
+	pcancel()
 	if claimErr != nil {
 		if errors.Is(claimErr, errPending) {
 			pendingProblem(out, claimErr)
@@ -1058,7 +1060,6 @@ func (i *instance) serveDurableMutation(out *httptest.ResponseRecorder, r *http.
 			slog.Warn("vela replay not recorded", "route", r.Pattern, "status", out.Code, "err", err)
 		}
 	}
-
 }
 
 // authMutationBound caps an auth mutation that runs on after its caller

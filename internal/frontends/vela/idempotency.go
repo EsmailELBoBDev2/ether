@@ -49,6 +49,26 @@ func (i *instance) prunePublicReplays(now time.Time) {
 	}
 }
 
+// Evict the oldest completed receipt under pressure. In-flight keys stay
+// reserved so concurrent retries cannot run the same auth mutation twice.
+func (i *instance) makePublicReplayRoom() bool {
+	if len(i.publicReplays) < publicReplayLimit {
+		return true
+	}
+	var oldestKey string
+	var oldestExpiry time.Time
+	for key, entry := range i.publicReplays {
+		if !entry.expires.IsZero() && (oldestExpiry.IsZero() || entry.expires.Before(oldestExpiry)) {
+			oldestKey, oldestExpiry = key, entry.expires
+		}
+	}
+	if oldestExpiry.IsZero() {
+		return false
+	}
+	delete(i.publicReplays, oldestKey)
+	return true
+}
+
 func cachePublicReplay(out *httptest.ResponseRecorder) bool {
 	if out.Code < 200 || out.Code >= 300 {
 		return false
@@ -90,8 +110,7 @@ func (i *instance) writeMutationReplay(w http.ResponseWriter, r *http.Request, d
 //   - auth mutations (sign-in, refresh, pairing) finish even if the caller
 //     disconnects, so a retried refresh with the same key gets the same
 //     rotated tokens while that access grant and family remain live;
-//   - an outcome that did not commit (cancelled, 5xx on auth, any refusal
-//     with Retry-After) frees the key for the retry;
+//   - an outcome that did not commit (cancelled, 5xx on auth, or a refusal) frees the key for the retry;
 //   - while another attempt still holds the key the answer is 409
 //     mutation_outcome_unknown with retry.allowed and Retry-After, at most
 //     replayLease.

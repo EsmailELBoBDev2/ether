@@ -23,7 +23,6 @@ import {
   ChevronRight,
   Eye,
   X,
-  GripVertical,
   Library,
   Plus,
   RotateCcw,
@@ -39,7 +38,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -57,6 +55,12 @@ import {
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { useViewers, viewerName } from "../../components/pickers";
+import {
+  DragHandle,
+  SortableList,
+  arrayMove,
+  type DragHandleProps,
+} from "../../components/Sortable";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { Workspace } from "../../components/workspace";
 import { t, tn } from "../../i18n";
@@ -149,41 +153,21 @@ function InsertGap({
   at,
   onAdd,
   active,
-  onDrop,
-  dropBeforeKey,
-  dropTarget,
+  className,
 }: {
   at: number;
   onAdd: (at: number) => void;
   active?: boolean;
-  onDrop?: () => void;
-  /** Stable identity of the row after this gap. An empty key means the end. */
-  dropBeforeKey?: string;
-  dropTarget?: boolean;
+  className?: string;
 }) {
-  const [over, setOver] = useState(false);
   const line = cn(
     "h-px flex-1 transition-colors",
-    active || over || dropTarget
+    active
       ? "h-0.5 bg-primary"
       : "bg-border-subtle group-hover/gap:bg-primary/50 group-focus-within/gap:bg-primary/50",
   );
   return (
-    <div
-      className="group/gap mt-2 flex h-7 items-center gap-2 px-2"
-      data-drop-before={dropBeforeKey}
-      onDragOver={(e) => {
-        if (!onDrop) return;
-        e.preventDefault();
-        setOver(true);
-      }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setOver(false);
-        onDrop?.();
-      }}
-    >
+    <div className={cn("group/gap mt-2 flex h-7 items-center gap-2 px-2", className)}>
       <div className={line} />
       <button
         type="button"
@@ -277,11 +261,7 @@ function PageRowView({
   canReorder,
   canMoveUp,
   canMoveDown,
-  onDragStart,
-  onDragEnd,
-  onDropBefore,
-  onHandleDrag,
-  dropTarget,
+  handle,
   movePositions,
   onMoveTo,
 }: {
@@ -309,16 +289,11 @@ function PageRowView({
   canReorder: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
-  onDragStart: () => void;
-  onDragEnd: () => void;
-  onDropBefore: () => void;
-  onHandleDrag: (event: ReactPointerEvent<HTMLSpanElement>) => void;
-  dropTarget: boolean;
+  handle?: DragHandleProps;
   movePositions: { key: string; title: string }[];
   onMoveTo: (index: number) => void;
 }) {
   const { row } = item;
-  const [over, setOver] = useState(false);
   const [target, setTarget] = useState<number | null>(null);
   const actions = useRef<HTMLDivElement>(null);
   const slot = pageRow?.source.kind === "picked-by-ether";
@@ -378,7 +353,6 @@ function PageRowView({
       id={row.rowId ? `home-row-${row.rowId}` : undefined}
       tabIndex={row.rowId ? -1 : undefined}
       aria-label={position ? t("#{n}: {title}", { n: position, title }) : title}
-      draggable={draggable}
       onClick={(event) => {
         if (
           pageRow &&
@@ -386,47 +360,18 @@ function PageRowView({
         )
           onEdit();
       }}
-      data-drop-before={canReorder ? dragRowKey(row) : undefined}
-      onDragStart={(event) => {
-        if (!draggable) return;
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", dragRowKey(row));
-        onDragStart();
-      }}
-      onDragEnd={onDragEnd}
-      onDragOver={(event) => {
-        if (!canReorder) return;
-        event.preventDefault();
-        setOver(true);
-      }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(event) => {
-        if (!canReorder) return;
-        event.preventDefault();
-        setOver(false);
-        onDropBefore();
-      }}
       className={cn(
         "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 py-3 focus:ring-2 focus:ring-primary sm:px-4",
         selected && "ring-2 ring-primary",
         fresh && "border-dashed border-primary/70",
-        canReorder && (over || dropTarget) && "ring-2 ring-primary",
+        handle?.isDragging && "shadow-lg ring-2 ring-primary/50",
         unavailable && "bg-surface/40 opacity-70",
         slot && "border-primary/60",
       )}
     >
       <div className="flex flex-wrap items-center gap-2">
-        {draggable ? (
-          <span
-            className="cursor-grab touch-none select-none p-1 text-fg-subtle active:cursor-grabbing"
-            onClick={(event) => event.stopPropagation()}
-            onPointerDown={onHandleDrag}
-            title={t("Drag to reorder")}
-            aria-label={t("Drag to reorder")}
-            role="group"
-          >
-            <GripVertical size={16} />
-          </span>
+        {draggable && handle ? (
+          <DragHandle handle={handle} label={t("Drag to reorder")} className="-ml-1 size-7" />
         ) : null}
         {!emptySlot ? (
           <button
@@ -884,8 +829,8 @@ function PageEditor({
   // ---- the live preview -------------------------------------------------------
   const atIso = at?.toISOString() ?? null;
   const previewScope = useMemo(
-    () => ({ previewAs, atIso, editingFor }),
-    [previewAs, atIso, editingFor],
+    () => ({ pageKey, previewAs, atIso, editingFor }),
+    [pageKey, previewAs, atIso, editingFor],
   );
   const [previewResult, setPreviewResult] = useState<{
     scope: typeof previewScope;
@@ -905,7 +850,6 @@ function PageEditor({
         refresh: previewRefresh,
       })
     : null;
-  const contextKey = JSON.stringify([pageKey, editingFor, previewAs, atIso]);
   const dedupeContext = JSON.stringify([pageKey, previewAs, atIso]);
   // Keep the last result during draft edits, but discard it on every viewer or time switch.
   if (previewResult && previewResult.scope !== previewScope) setPreviewResult(null);
@@ -1450,47 +1394,38 @@ function PageEditor({
           : setOverride(p, scope, rowId, { placement: undefined });
       });
   };
-  const dragging = useRef<string | null>(null);
-  const [pointerOver, setPointerOver] = useState<string | null>(null);
-  useEffect(() => {
-    dragging.current = null;
-    setPointerOver(null);
-  }, [contextKey]);
-  const dropBefore = (targetKey: string, ontoRow = false) => {
-    const hub = dragging.current;
-    dragging.current = null;
-    const dragged = display.find((d) => dragRowKey(d.row) === hub);
-    if (!canReorder || !dragged) return;
-    const target = display.find((d) => dragRowKey(d.row) === targetKey);
-    if ((targetKey && !target) || targetKey === hub) return;
-    {
-      if (target && target.row.rowId === dragged.row.rowId) {
-        const base = rowOf(dragged.row.rowId);
-        const from = dragged.row.library;
-        const to = target.row.library;
-        if (!base || !from || !to || from === to) return;
-        const supported = sourceByKind.get(base.source.kind)?.libraries;
-        const previous = base.scope.libraries?.length
-          ? base.scope.libraries
-          : (supported ??
-            display.filter((d) => d.row.rowId === base.id).flatMap((d) => d.row.library ?? []));
-        const order = previous.filter((id) => id !== from);
-        const at = order.indexOf(to);
-        order.splice(at < 0 ? order.length : at, 0, from);
-        if (equalValue(order, previous)) return;
-        withReorderScope(() =>
-          update((p) => replaceRow(p, { ...base, scope: { ...base.scope, libraries: order } })),
-        );
-        return;
-      }
-      if (dragged.row.rowId) {
-        let index = target?.index ?? display.length;
-        if (ontoRow && target && dragged.index < index) {
-          while (index < display.length && display[index]?.row.rowId === target.row.rowId) index++;
-        }
-        reorder(dragged, rowIdAtOrAfter(index, dragged.row.rowId));
-      }
+  const moveListRow = (from: number, to: number) => {
+    const dragged = display[from];
+    const target = display[to];
+    if (!canReorder || !dragged || !target || from === to) return;
+    if (target.row.rowId && target.row.rowId === dragged.row.rowId) {
+      const base = rowOf(dragged.row.rowId);
+      const fromLib = dragged.row.library;
+      const toLib = target.row.library;
+      if (!base || !fromLib || !toLib || fromLib === toLib) return;
+      const supported = sourceByKind.get(base.source.kind)?.libraries;
+      const previous = base.scope.libraries?.length
+        ? base.scope.libraries
+        : (supported ??
+          display.filter((d) => d.row.rowId === base.id).flatMap((d) => d.row.library ?? []));
+      const fromAt = previous.indexOf(fromLib);
+      const toAt = previous.indexOf(toLib);
+      if (fromAt < 0 || toAt < 0) return;
+      const order = arrayMove(previous, fromAt, toAt);
+      if (equalValue(order, previous)) return;
+      withReorderScope(() =>
+        update((p) => replaceRow(p, { ...base, scope: { ...base.scope, libraries: order } })),
+      );
+      return;
     }
+    if (!dragged.row.rowId) return;
+    let at = to;
+    if (to > from) {
+      while (at < display.length && display[at]?.row.rowId === target.row.rowId) at++;
+    } else if (target.row.rowId) {
+      while (at > 0 && display[at - 1]?.row.rowId === target.row.rowId) at--;
+    }
+    reorder(dragged, rowIdAtOrAfter(at, dragged.row.rowId));
   };
 
   function reorder(item: DisplayRow, beforeId: string | null) {
@@ -1518,51 +1453,6 @@ function PageEditor({
       });
     });
   }
-
-  // A grip drag follows the pointer on mouse, touch and pen. Resolve the
-  // element under the pointer again at release, against the current draft.
-  const dropLatest = useRef(dropBefore);
-  useLayoutEffect(() => {
-    dropLatest.current = dropBefore;
-  });
-  const handleDrag = (e: ReactPointerEvent<HTMLSpanElement>, key: string) => {
-    if (!canReorder || !e.isPrimary || e.button !== 0) return;
-    e.preventDefault();
-    const grip = e.currentTarget;
-    const { pointerId, clientX, clientY } = e;
-    grip.setPointerCapture(pointerId);
-    const scroller =
-      grip.closest<HTMLElement>("[data-workspace-scroll]") ?? document.scrollingElement;
-    let moved = false;
-    const targetAt = (ev: PointerEvent) =>
-      document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-drop-before]");
-    const move = (ev: PointerEvent) => {
-      if (ev.pointerId !== pointerId) return;
-      if (!moved && Math.hypot(ev.clientX - clientX, ev.clientY - clientY) < 4) return;
-      moved = true;
-      setPointerOver(targetAt(ev)?.getAttribute("data-drop-before") ?? key);
-      if (!scroller) return;
-      const r = scroller.getBoundingClientRect();
-      if (ev.clientY < r.top + 100) scroller.scrollBy(0, -18);
-      else if (ev.clientY > Math.min(r.bottom, window.innerHeight) - 80) scroller.scrollBy(0, 18);
-    };
-    const end = (ev: PointerEvent) => {
-      if (ev.pointerId !== pointerId) return;
-      grip.removeEventListener("pointermove", move);
-      grip.removeEventListener("pointerup", end);
-      grip.removeEventListener("lostpointercapture", end);
-      setPointerOver(null);
-      if (!moved || ev.type !== "pointerup") return;
-      const target = targetAt(ev);
-      const before = target?.getAttribute("data-drop-before");
-      if (before == null) return;
-      dragging.current = key;
-      dropLatest.current(before, target?.tagName === "SECTION");
-    };
-    grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", end);
-    grip.addEventListener("lostpointercapture", end);
-  };
 
   const [previewOpen, setPreviewOpen] = useState(false);
 
@@ -2615,7 +2505,12 @@ function PageEditor({
     title: rowTitle(row, rowOf(row.rowId)),
   }));
 
-  const renderRow = (item: DisplayRow, index: number, unavailable = false) => {
+  const renderRow = (
+    item: DisplayRow,
+    index: number,
+    unavailable = false,
+    handle?: DragHandleProps,
+  ) => {
     const row = item.row;
     const stored = previewPage?.rows.find((entry) => entry.id === row.rowId);
     const placement =
@@ -2635,15 +2530,7 @@ function PageEditor({
           : isResolvedPick(row)
             ? pickedHideLabel(row, shownName)
             : t("Hide for {viewer}", { viewer: shownName });
-    const moveTo = (target: number) => {
-      const targetRow = listRows[target]?.row.rowId;
-      if (targetRow === row.rowId) return;
-      let at = target;
-      if (target > index) {
-        while (at < listRows.length && listRows[at]?.row.rowId === targetRow) at++;
-      }
-      reorder(item, rowIdAtOrAfter(at, row.rowId));
-    };
+    const moveTo = (target: number) => moveListRow(index, target);
     return (
       <div>
         {dirty && backfilled?.row.hubId === row.hubId ? (
@@ -2713,11 +2600,7 @@ function PageEditor({
           canMoveUp={index > 0}
           canMoveDown={index < listRows.length - 1}
           onMove={(direction) => moveTo(index + direction)}
-          onDragStart={() => (dragging.current = dragRowKey(row))}
-          onDragEnd={() => (dragging.current = null)}
-          onDropBefore={() => dropBefore(dragRowKey(row), true)}
-          onHandleDrag={(event) => handleDrag(event, dragRowKey(row))}
-          dropTarget={pointerOver === dragRowKey(row)}
+          handle={handle}
         />
         {dirty &&
           relocated.get(row.hubId)?.map((message) => (
@@ -2773,41 +2656,40 @@ function PageEditor({
       ) : (
         <div className="space-y-2">
           {listRows.length > 0 ? (
-            <InsertGap
-              at={1}
-              onAdd={(position) => openAdd(position, 0)}
-              active={drawer?.kind === "add" && drawer.beforeIndex === 0}
-              onDrop={canReorder ? () => dropBefore(dragRowKey(listRows[0]!.row)) : undefined}
-              dropBeforeKey={canReorder ? dragRowKey(listRows[0]!.row) : undefined}
-              dropTarget={pointerOver === dragRowKey(listRows[0]!.row)}
-            />
-          ) : null}
-          {listRows.map((item, index) => {
-            const next = listRows[index + 1];
-            const beforeKey = next ? dragRowKey(next.row) : "";
-            return (
-              <div key={dragRowKey(item.row)}>
-                {renderRow(item, index, !isOnPreviewPage(item.row))}
-                {item.row.kind !== FEATURED_BANNER ? (
-                  <InsertGap
-                    at={item.position! + 1}
-                    onAdd={(position) => openAdd(position, item.index + 1)}
-                    active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
-                    onDrop={canReorder ? () => dropBefore(beforeKey) : undefined}
-                    dropBeforeKey={canReorder ? beforeKey : undefined}
-                    dropTarget={canReorder && pointerOver === beforeKey}
-                  />
-                ) : null}
-              </div>
-            );
-          })}
-          {!listRows.length ? (
+            <>
+              <InsertGap
+                at={1}
+                onAdd={(position) => openAdd(position, 0)}
+                active={drawer?.kind === "add" && drawer.beforeIndex === 0}
+              />
+              <SortableList
+                items={listRows}
+                getId={(item) => dragRowKey(item.row)}
+                canDrag={(item) => canReorder && Boolean(rowOf(item.row.rowId))}
+                onReorder={(_next, { from, to }) => moveListRow(from, to)}
+                className="space-y-2"
+                renderItem={(item, handle, index) => (
+                  <>
+                    {renderRow(item, index, !isOnPreviewPage(item.row), handle)}
+                    {item.row.kind !== FEATURED_BANNER ? (
+                      <InsertGap
+                        at={item.position! + 1}
+                        onAdd={(position) => openAdd(position, item.index + 1)}
+                        active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
+                        className={handle.isDragging ? "invisible" : undefined}
+                      />
+                    ) : null}
+                  </>
+                )}
+              />
+            </>
+          ) : (
             <EmptyState
               icon={<Sparkles />}
               title={t("No rows to show right now")}
               description={t("Choose Add a row to put one on this page.")}
             />
-          ) : null}
+          )}
         </div>
       )}
     </div>

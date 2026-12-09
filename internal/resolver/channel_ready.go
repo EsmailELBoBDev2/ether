@@ -188,7 +188,7 @@ func (s *Service) ResolveReadyChannel(ctx context.Context, req core.ResolveReque
 			profile := SelectProfileForTitle(s.qualityCfg(), req.Client, req.User, req.Title, s.membershipFor(ctx, req.Title))
 			ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
 			trace := Trace{}
-			if res, _, _ := s.resolveLocalFileFirst(ctx, req, search, profile, s.arrFilesFor(ctx, search), &trace); res != nil {
+			if res, _, _ := s.resolveLocalFileFirst(ctx, req, search, profile, s.localFilesFor(ctx, search), &trace); res != nil {
 				return res, nil
 			}
 		}

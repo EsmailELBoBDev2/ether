@@ -207,7 +207,6 @@ type App struct {
 	arrDownloads   *arrdownload.Service
 	arrSweeps      map[string]*arrCataloguePass // guarded by arrMu
 	arrEvents      chan queuedArrEvent
-	arrFileChecks  arrFileChecks
 	catalogueWake  chan struct{}
 	prowlarrMu     sync.Mutex
 	apiKeysMu      sync.Mutex

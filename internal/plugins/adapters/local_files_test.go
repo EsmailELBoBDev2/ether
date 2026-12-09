@@ -128,7 +128,7 @@ func TestNativeLocalFilePlaybackPath(t *testing.T) {
 }
 
 // Untrusted inner indexers/addons must never be able to smuggle local-file:
-// or arr-file: GUIDs into search results or invoke localPrepare/arrPrepare.
+// or retired arr-file: GUIDs into search results or invoke localPrepare.
 func TestForgedLocalFileGUIDRejected(t *testing.T) {
 	forgedLocal := core.Release{
 		ID: "forged-1", GUID: "local-file:1", Name: "secret.mkv",
@@ -205,6 +205,6 @@ func TestForgedLocalFileGUIDRejected(t *testing.T) {
 		t.Fatal("localPrepare was invoked for forged non-granted release")
 	}
 	if inner.fetchCalled {
-		t.Fatal("inner.FetchNZB was invoked for reserved local/arr GUID")
+		t.Fatal("inner.FetchNZB was invoked for reserved local GUID")
 	}
 }

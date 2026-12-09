@@ -302,7 +302,139 @@ func (a *App) discoverArrLocalRoots(ctx context.Context, row config.ArrIntegrati
 			}
 		}
 	}
+	if moved, merr := a.migrateArrFileReleases(ctx); merr != nil {
+		if a.log != nil {
+			a.log.Warn("could not move saved Arr file choices yet", "err", merr)
+		}
+	} else if moved > 0 && a.resolver != nil {
+		a.resolver.ReloadStoredChoices(ctx)
+	}
 	return disc, nil
+}
+
+// migrateArrFileReleases moves stored release references from the
+// retired arr-file: releases onto the matching local-file: release
+// (0.4). It covers owner pins (resolver_pins), remembered viewer
+// choices (resolver_viewer_choices) and resume rows
+// (playback_resume). Watch state and history are keyed by title,
+// not by release, so they need no move. A row whose file has not
+// been scanned yet is left untouched and retried on the next Arr
+// sync; nothing is deleted on uncertainty. It returns how many
+// rows were rewritten.
+func (a *App) migrateArrFileReleases(ctx context.Context) (int, error) {
+	svc := a.localMediaService()
+	if svc == nil || a.db == nil {
+		return 0, nil
+	}
+	moved := 0
+	for _, table := range []string{"resolver_pins", "resolver_viewer_choices", "playback_resume"} {
+		n, err := a.migrateArrFileTable(ctx, svc, table)
+		if err != nil {
+			if strings.Contains(err.Error(), "no such table") || strings.Contains(err.Error(), "does not exist") {
+				continue
+			}
+			return moved, err
+		}
+		moved += n
+	}
+	return moved, nil
+}
+
+func (a *App) migrateArrFileTable(ctx context.Context, svc *localmedia.Service, table string) (int, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT rating_key, release_id, release_json FROM `+table+` WHERE release_json LIKE '%arr-file:%'`)
+	if err != nil {
+		return 0, err
+	}
+	type pending struct {
+		key       core.RatingKey
+		releaseID string
+		rel       core.Release
+	}
+	var todo []pending
+	for rows.Next() {
+		var keyInt int64
+		var id, data string
+		if err := rows.Scan(&keyInt, &id, &data); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		var rel core.Release
+		if json.Unmarshal([]byte(data), &rel) != nil || !strings.HasPrefix(rel.GUID, "arr-file:") {
+			continue
+		}
+		todo = append(todo, pending{key: core.RatingKey(keyInt), releaseID: id, rel: rel})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	moved := 0
+	for _, p := range todo {
+		replacement, ok := a.localReplacementForArrRelease(ctx, svc, p.key, p.rel)
+		if !ok {
+			continue
+		}
+		data, err := json.Marshal(replacement)
+		if err != nil {
+			return moved, err
+		}
+		res, err := a.db.ExecContext(ctx, `UPDATE `+table+` SET release_id=?, release_json=? WHERE rating_key=? AND release_id=?`,
+			replacement.ID, string(data), int64(p.key), p.releaseID)
+		if err != nil {
+			return moved, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			moved++
+		}
+	}
+	return moved, nil
+}
+
+// localReplacementForArrRelease finds the local-file release for
+// the same title and file: same file name wins, then same size,
+// then a single candidate. Anything ambiguous is left alone.
+func (a *App) localReplacementForArrRelease(ctx context.Context, svc *localmedia.Service, key core.RatingKey, old core.Release) (core.Release, bool) {
+	tmdb := key.TMDB()
+	if tmdb == 0 {
+		return core.Release{}, false
+	}
+	var id localmedia.TitleIdentity
+	season, episode := -1, 0
+	switch key.Kind() {
+	case core.KindMovie:
+		id = localmedia.IdentityFromIDs(core.IDs{TMDB: tmdb}, "movie")
+	case core.KindEpisode:
+		id = localmedia.IdentityFromIDs(core.IDs{TMDB: tmdb}, "episode")
+		season, episode = key.Season(), key.Episode()
+	default:
+		return core.Release{}, false
+	}
+	candidates, err := svc.LocalReleases(ctx, id, season, episode)
+	if err != nil || len(candidates) == 0 {
+		return core.Release{}, false
+	}
+	for _, c := range candidates {
+		if c.Name == old.Name {
+			return c, true
+		}
+	}
+	if old.Size > 0 {
+		var bySize []core.Release
+		for _, c := range candidates {
+			if c.Size == old.Size {
+				bySize = append(bySize, c)
+			}
+		}
+		if len(bySize) == 1 {
+			return bySize[0], true
+		}
+	}
+	if len(candidates) == 1 {
+		return candidates[0], true
+	}
+	return core.Release{}, false
 }
 
 func (a *App) storeArrLocalRoots(ctx context.Context, disc ArrRootDiscovery) error {
@@ -445,6 +577,44 @@ func (a *App) ensureArrLocalRoot(ctx context.Context, svc *localmedia.Service, r
 		runner.Kick(fmt.Sprint(root.ID))
 	}
 	return nil
+}
+
+// localTitleFileIssue reports, for the Arr title facts, whether a
+// title the Arr has on disk is playable as a native local file:
+// "" when a matched local file is on an online root, "mapping"
+// when Ether cannot see one of the connection's folders, and
+// "unknown" while no local file has been matched yet (the first
+// scan may still be running, so it never claims "unreachable").
+func (a *App) localTitleFileIssue(ctx context.Context, row config.ArrIntegration, title *core.Title) string {
+	svc := a.localMediaService()
+	if svc == nil || title == nil {
+		return "unknown"
+	}
+	id := localmedia.IdentityFromIDs(title.IDs, string(title.Type))
+	if title.Type == core.TypeMovie {
+		if svc.HasLocalFile(ctx, id, -1, 0) {
+			return ""
+		}
+	} else if title.Type == core.TypeShow {
+		if svc.HasLocalFile(ctx, id, 1, 1) || a.hasAnyLocalEpisode(ctx, id) {
+			return ""
+		}
+	}
+	if a.arrFolderError(ctx, row) != "" {
+		return "mapping"
+	}
+	return "unknown"
+}
+
+// hasAnyLocalEpisode reports whether any episode file is matched to
+// a show identity, without naming a season or episode.
+func (a *App) hasAnyLocalEpisode(ctx context.Context, id localmedia.TitleIdentity) bool {
+	if a.db == nil || id.TMDB == 0 {
+		return false
+	}
+	var one int
+	err := a.db.QueryRowContext(ctx, `SELECT 1 FROM local_files WHERE match_state='matched' AND match_kind='episode' AND tmdb=? AND missing_since=0 LIMIT 1`, id.TMDB).Scan(&one)
+	return err == nil && one == 1
 }
 
 // arrEventDirs translates the Arr paths a webhook named into

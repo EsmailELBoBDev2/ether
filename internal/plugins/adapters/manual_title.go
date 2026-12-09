@@ -50,11 +50,9 @@ func (s *StreamSources) SetManualSource(fn func(context.Context, core.RatingKey)
 }
 
 func (s *StreamSources) attachedReleases(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
-	arr := s.ArrFileReleases(ctx, req)
 	local := s.NativeLocalFileReleases(ctx, req)
 	manual, err := s.manualReleases(ctx, req)
-	out := append(arr, local...)
-	return append(out, manual...), err
+	return append(local, manual...), err
 }
 
 // NativeLocalFileReleases lists native local-file releases (0.4) without
@@ -67,7 +65,7 @@ func (s *StreamSources) NativeLocalFileReleases(ctx context.Context, req core.Se
 }
 
 // SetLocalFiles wires the native local-files lookup, prepare and open
-// hooks, parallel to SetArrFiles.
+// hooks.
 func (s *StreamSources) SetLocalFiles(search func(context.Context, core.SearchRequest) []core.Release,
 	prepare func(context.Context, core.Release) ([]byte, error), open func(context.Context, string) (*os.File, error)) {
 	s.localFiles, s.localPrepare, s.localOpen = search, prepare, open
@@ -99,31 +97,6 @@ func (s *StreamSources) openLocalFile(ctx context.Context, ref string) (*os.File
 		return nil, core.ErrNotAvailable
 	}
 	return s.localOpen(ctx, ref)
-}
-
-func (s *StreamSources) ArrFileReleases(ctx context.Context, req core.SearchRequest) []core.Release {
-	if s.arrFiles == nil {
-		return nil
-	}
-	return s.arrFiles(ctx, req)
-}
-
-func (s *StreamSources) SetArrFiles(search func(context.Context, core.SearchRequest) []core.Release,
-	prepare func(context.Context, core.Release) ([]byte, error), open func(context.Context, string) (*os.File, error)) {
-	s.arrFiles, s.arrPrepare, s.arrOpen = search, prepare, open
-}
-
-// SetArrFilePresence wires a lightweight snapshot check so callers can tell
-// without filesystem I/O whether a title has a mapped Arr file.
-func (s *StreamSources) SetArrFilePresence(fn func(context.Context, core.SearchRequest) bool) {
-	s.arrHasFile = fn
-}
-
-func (s *StreamSources) openArrFile(ctx context.Context, ref string) (*os.File, error) {
-	if s.arrOpen == nil {
-		return nil, core.ErrNotAvailable
-	}
-	return s.arrOpen(ctx, ref)
 }
 
 func (s *StreamSources) manualReleases(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {

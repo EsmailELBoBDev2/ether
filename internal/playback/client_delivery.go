@@ -72,13 +72,6 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 	if !core.DiscNavigation(ctx) && m.mayHaveLocalFile(ctx, req) {
 		return false
 	}
-	if grabs, ok := m.deps.Resolver.(interface {
-		MappedArrGrab(context.Context, core.ResolveRequest) string
-	}); ok {
-		if id := grabs.MappedArrGrab(ctx, req); id != "" {
-			return id == releaseID
-		}
-	}
 	return true
 }
 

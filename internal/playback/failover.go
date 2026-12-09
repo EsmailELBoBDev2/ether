@@ -833,7 +833,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 						}
 					}
 				} else if !checkedAudioPool && supportsAudioVerdicts && len(tried) == 0 &&
-					res.Release.ArrGrabID == "" && s.offlineOriginal == nil && !s.isKind() && s.caps.BroadcastReadyRelease == "" {
+					s.offlineOriginal == nil && !s.isKind() && s.caps.BroadcastReadyRelease == "" {
 					// Ask for the whole pool before excluding the prepared release.
 					// Exclusion retries skip feed and vault discovery.
 					if fallbackGen != nil {
@@ -1399,12 +1399,14 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	if !pinned && m.titleReleaseRejected(ctx, s.ident.key, res.Release) {
 		return nil, core.ErrReleaseRejected
 	}
-	// A cached Arr payload may contain the previous URL of a replaced STRM
-	// file. Reopen the mapped file when starting a playback generation.
-	if strings.HasPrefix(res.Release.GUID, "arr-file:") && m.deps.FetchNZB != nil {
+	// A cached local payload may contain the previous URL of a replaced
+	// .strm file. Re-read the file when starting a playback generation.
+	// A plain local-file payload names the file itself and cannot go stale.
+	if strings.HasPrefix(res.Release.GUID, "local-file:") && m.deps.FetchNZB != nil &&
+		!bytes.HasPrefix(res.NZB, []byte("ETHER-LOCAL/1\n")) {
 		payload, err := m.deps.FetchNZB(ctx, res.Release)
 		if err != nil {
-			return nil, fmt.Errorf("refresh mapped Arr file %s: %w", res.Release.Name, err)
+			return nil, fmt.Errorf("refresh local file %s: %w", res.Release.Name, err)
 		}
 		if !bytes.Equal(payload, res.NZB) {
 			fresh := *res

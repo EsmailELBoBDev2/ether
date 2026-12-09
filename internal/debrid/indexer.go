@@ -74,9 +74,9 @@ type sourceInventory interface {
 // MissingSources reports core.ErrNoSources when no indexer is enabled, and
 // core.ErrNoTorrentSources when debrid is the only way to play (no Usenet
 // provider) but no enabled indexer returns torrents.
-func (x *Indexer) ArrFileReleases(ctx context.Context, req core.SearchRequest) []core.Release {
-	if inner, ok := x.inner.(core.ArrFileIndexer); ok {
-		return inner.ArrFileReleases(ctx, req)
+func (x *Indexer) NativeLocalFileReleases(ctx context.Context, req core.SearchRequest) []core.Release {
+	if inner, ok := x.inner.(core.NativeLocalFileIndexer); ok {
+		return inner.NativeLocalFileReleases(ctx, req)
 	}
 	return nil
 }
@@ -143,8 +143,8 @@ func (x *Indexer) MayHaveLocalFile(ctx context.Context, req core.SearchRequest) 
 		return p.MayHaveLocalFile(ctx, req)
 	}
 	_, hasFolders := x.inner.(core.LocalFileIndexer)
-	_, hasArr := x.inner.(core.ArrFileIndexer)
-	return hasFolders || hasArr
+	_, hasNative := x.inner.(core.NativeLocalFileIndexer)
+	return hasFolders || hasNative
 }
 
 func (x *Indexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {

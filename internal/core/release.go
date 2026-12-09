@@ -83,9 +83,6 @@ type ReleaseInfo struct {
 
 // Release is an indexer search result for a title.
 type Release struct {
-	// ArrGrabID identifies an authenticated Ether download behind a mapped Arr file.
-	ArrGrabID string `json:"-"`
-
 	// ScopedQueueKey and ScopedQueueLimit are assigned by the ticket host.
 	ScopedQueueKey   string      `json:"-"`
 	ScopedQueueLimit int64       `json:"-"`
@@ -200,14 +197,14 @@ type Release struct {
 	IndexerSubtitles []string `json:"indexerSubtitles,omitempty"`
 }
 
-// GrantedLocalFile identifies direct media from an Arr path mapping, a
-// native local file (internal/localmedia, GUID "local-file:<id>"), or a
-// plugin's folder grant. Arr .strm links have no local media size.
+// GrantedLocalFile identifies direct media from a native local file
+// (internal/localmedia, GUID "local-file:<id>") or a plugin's folder
+// grant. Native .strm links have no local media size.
 func (r Release) GrantedLocalFile() bool {
 	if r.Protocol != "direct" {
 		return false
 	}
-	if strings.HasPrefix(r.GUID, "arr-file:") || strings.HasPrefix(r.GUID, "local-file:") {
+	if strings.HasPrefix(r.GUID, "local-file:") {
 		return r.Size > 0
 	}
 	rest, ok := strings.CutPrefix(r.GUID, "plugin:")

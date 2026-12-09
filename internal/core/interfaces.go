@@ -780,11 +780,6 @@ type Indexer interface {
 	FetchNZB(ctx context.Context, r Release) ([]byte, error)
 }
 
-// ArrFileIndexer lists matching configured Arr files without querying remote indexers.
-type ArrFileIndexer interface {
-	ArrFileReleases(context.Context, SearchRequest) []Release
-}
-
 // NativeLocalFileIndexer lists matching native local files (internal/localmedia)
 // without querying remote indexers. Releases carry GUID "local-file:<id>".
 type NativeLocalFileIndexer interface {

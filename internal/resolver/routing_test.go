@@ -439,7 +439,7 @@ func TestUsenetFirstPreservesCooloffPinsChoicesAndLocal(t *testing.T) {
 		releases := routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT")
 		local := rel("local-file", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-LOCAL", 8000)
 		local.Protocol = "direct"
-		local.GUID = "arr-file:1"
+		local.GUID = "local-file:1"
 		local.NZBURL = ""
 		releases = append(releases, local)
 		s, _ := newService(releases, fakeHealth{})

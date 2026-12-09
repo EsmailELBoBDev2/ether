@@ -9,7 +9,7 @@ import (
 )
 
 // MayHaveLocalFile reports without running plugin searches or filesystem I/O
-// whether req.Title may have a reachable local or Arr file.
+// whether req.Title may have a reachable local file.
 func (s *Service) MayHaveLocalFile(ctx context.Context, req core.ResolveRequest) bool {
 	if req.Title == nil || s.indexer == nil {
 		return false
@@ -28,9 +28,8 @@ func (s *Service) mayHaveLocalFileFor(ctx context.Context, search core.SearchReq
 		return presence.MayHaveLocalFile(ctx, search)
 	}
 	_, hasFolders := s.indexer.(core.LocalFileIndexer)
-	_, hasArrFiles := s.indexer.(core.ArrFileIndexer)
 	_, hasNativeFiles := s.indexer.(core.NativeLocalFileIndexer)
-	return hasFolders || hasArrFiles || hasNativeFiles
+	return hasFolders || hasNativeFiles
 }
 
 // resolveLocalFileFirst checks local sources before Auto can reuse a fetched
@@ -45,7 +44,7 @@ func (s *Service) resolveLocalFileFirst(ctx context.Context, req core.ResolveReq
 	for _, r := range expandReleaseFallbacks(cached) {
 		if r.GrantedLocalFile() {
 			if strings.HasPrefix(r.GUID, "local-file:") {
-				continue // native local files come fresh from arrFilesFor (viewer-scoped)
+				continue // native local files come fresh from localFilesFor (viewer-scoped)
 			}
 			files = withRelease(files, r)
 		}

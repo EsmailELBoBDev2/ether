@@ -20,8 +20,6 @@ var (
 func (a *App) initStreamSources(inner core.Indexer) *adapters.StreamSources {
 	ss := adapters.NewStreamSources(inner)
 	ss.SetManualSource(a.catalog.ManualSource)
-	ss.SetArrFiles(a.arrLocalReleases, a.prepareArrFile, a.openArrFile)
-	ss.SetArrFilePresence(a.hasArrFile)
 	if svc := a.localMediaService(); svc != nil {
 		ss.SetLocalFiles(svc.ReleasesForSearch, a.prepareLocalFile, svc.OpenGUID)
 		ss.SetLocalFilePresence(svc.HasLocalFileForSearch)

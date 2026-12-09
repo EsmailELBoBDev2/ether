@@ -42,9 +42,7 @@ const (
 // re-verified on every CheckRelease and Open call so revoking a folder grant
 // takes effect immediately.
 type LocalPayload struct {
-	ArrRef string `json:"arrRef,omitempty"`
-	// LocalRef is a native local-file GUID ("local-file:<id>"), opened
-	// through the same direct-file path as ArrRef (0.4).
+	// LocalRef is a native local-file GUID ("local-file:<id>").
 	LocalRef  string `json:"localRef,omitempty"`
 	PluginID  string `json:"pluginId"`
 	ReleaseID string `json:"releaseId"`
@@ -75,7 +73,7 @@ func DecodeLocalPayload(b []byte) (LocalPayload, error) {
 	if err := json.Unmarshal(b[len(localPayloadMagic):], &p); err != nil {
 		return LocalPayload{}, fmt.Errorf("plugins: corrupt local payload: %w", err)
 	}
-	if p.ArrRef == "" && p.LocalRef == "" && (p.PluginID == "" || p.FilePath == "") {
+	if p.LocalRef == "" && (p.PluginID == "" || p.FilePath == "") {
 		return LocalPayload{}, errors.New("plugins: incomplete local payload")
 	}
 	return p, nil
@@ -133,11 +131,7 @@ type StreamSources struct {
 	specials   stremio.SpecialEpisodes
 	nzb        *http.Client
 	identity   func() config.ClientIdentity
-	arrFiles   func(context.Context, core.SearchRequest) []core.Release
-	arrHasFile func(context.Context, core.SearchRequest) bool
-	arrOpen    func(context.Context, string) (*os.File, error)
-	arrPrepare func(context.Context, core.Release) ([]byte, error)
-	// Native local files (0.4), parallel to the Arr hooks above.
+	// Native local files (0.4).
 	localFiles   func(context.Context, core.SearchRequest) []core.Release
 	localHasFile func(context.Context, core.SearchRequest) bool
 	localOpen    func(context.Context, string) (*os.File, error)
@@ -324,13 +318,6 @@ func (s *StreamSources) MayHaveLocalFile(ctx context.Context, req core.SearchReq
 	if req.AttachedKey != 0 {
 		return true
 	}
-	if s.arrHasFile != nil {
-		if s.arrHasFile(ctx, req) {
-			return true
-		}
-	} else if s.arrFiles != nil && req.ArrTitleKey != 0 {
-		return true
-	}
 	if s.localHasFile != nil {
 		if s.localHasFile(ctx, req) {
 			return true
@@ -346,6 +333,8 @@ func (s *StreamSources) MayHaveLocalFile(ctx context.Context, req core.SearchReq
 }
 
 func isReservedLocalGUID(guid string) bool {
+	// "arr-file:" is retired (0.4): no code mints it, and an
+	// untrusted source must never smuggle one in.
 	return strings.HasPrefix(guid, "local-file:") || strings.HasPrefix(guid, "arr-file:")
 }
 
@@ -360,8 +349,7 @@ func dropReservedLocalGUIDs(rels []core.Release) []core.Release {
 
 // LocalFileReleases checks attached manual files and granted folder sources
 // independently of the wider indexer search, using the local file probe budget.
-// Arr and native local files are checked separately via ArrFileReleases and
-// NativeLocalFileReleases.
+// Native local files are checked separately via NativeLocalFileReleases.
 func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRequest) ([]core.Release, bool) {
 	manual, manualErr := s.manualReleases(ctx, req)
 	notLocal := func(r core.Release) bool { return !r.GrantedLocalFile() }
@@ -525,13 +513,7 @@ func (s *StreamSources) SearchRescueWith(ctx context.Context, req core.SearchReq
 // the stream); everything else is the inner indexer's.
 func (s *StreamSources) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
 	if strings.HasPrefix(r.GUID, "arr-file:") {
-		// Arr .strm links carry no media size, so GrantedLocalFile is false
-		// for them; reserved GUIDs are already stripped from untrusted
-		// indexers and prepareArrFile re-resolves the path from Arr's store.
-		if s.arrPrepare == nil {
-			return nil, fmt.Errorf("release %q: %w", r.Name, core.ErrNotAvailable)
-		}
-		return s.arrPrepare(ctx, r)
+		return nil, fmt.Errorf("release %q: %w", r.Name, core.ErrNotAvailable)
 	}
 	if strings.HasPrefix(r.GUID, "local-file:") {
 		if !r.GrantedLocalFile() || s.localPrepare == nil {
@@ -1215,14 +1197,6 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 		if e.sources == nil {
 			return false, plugins.ErrUnavailable
 		}
-		if lp.ArrRef != "" {
-			f, err := e.sources.openArrFile(ctx, lp.ArrRef)
-			if err != nil {
-				return false, err
-			}
-			_ = f.Close()
-			return true, nil
-		}
 		if lp.LocalRef != "" {
 			if src, ok, err := e.sources.openLocalSource(ctx, lp.LocalRef, releaseID); ok {
 				if err != nil {
@@ -1269,13 +1243,8 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 				return src, err
 			}
 		}
-		if lp.ArrRef != "" || lp.LocalRef != "" {
-			open := e.sources.openArrFile
-			ref := lp.ArrRef
-			if lp.LocalRef != "" {
-				open, ref = e.sources.openLocalFile, lp.LocalRef
-			}
-			f, err := open(ctx, ref)
+		if lp.LocalRef != "" {
+			f, err := e.sources.openLocalFile(ctx, lp.LocalRef)
 			if err != nil {
 				return nil, err
 			}

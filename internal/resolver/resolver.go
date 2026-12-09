@@ -1401,7 +1401,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	needArr := !req.PreferredOnly || req.Prefer == "" || strings.HasPrefix(req.Prefer, "arr:") || strings.HasPrefix(req.Prefer, "local:")
 	var localFiles []core.Release
 	if needArr && mayHaveLocal {
-		localFiles = s.arrFilesFor(ctx, sreq)
+		localFiles = s.localFilesFor(ctx, sreq)
 	}
 	preferLocal := core.IsAutoVersionSelector(req.Prefer)
 	waitForLocal := false
@@ -1427,38 +1427,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 				}
 			}
 			localFiles = slices.DeleteFunc(localFiles, func(rel core.Release) bool { return exclude[rel.ID] })
-		}
-	}
-	// Arr can import an Ether download after the grab-time catalogue match
-	// missed. The mapped, authenticated stream file ties that grab to this
-	// title even when the release name alone could not.
-	if pin == nil && playbackSearch(ctx) && !req.PreferredOnly && core.IsAutoVersionSelector(req.Prefer) &&
-		!req.Client.Download && !core.DiscNavigation(ctx) {
-		localFiles = slices.DeleteFunc(localFiles, func(rel core.Release) bool {
-			return rel.ArrGrabID != "" && (exclude[rel.ArrGrabID] || excludedByRelease(req.ExcludeReleases, rel))
-		})
-		for _, rel := range localFiles {
-			if !s.usableArrGrab(t.Key, rel) || exclude[rel.ID] || !route.allowsExplicit(rel) {
-				continue
-			}
-			pick := req
-			pick.Prefer, pick.PreferredOnly = rel.ID, true
-			ct := pinCandidateTrace(rel)
-			ct.Pinned = false
-			trace.Candidates = append(trace.Candidates, ct)
-			cands := []candidate{{rel: rel, trace: len(trace.Candidates) - 1, langOK: true}}
-			if out, err := s.resolvePreferred(ctx, pick, nil, cands, &trace, 1); err == nil && out.resolution != nil {
-				if autoVersion(req.Prefer) {
-					selector, slotRelease = req.Prefer, rel.ID
-				}
-				return out.resolution, nil
-			} else if ctx.Err() != nil || errors.Is(err, core.ErrPreparing) {
-				return nil, err
-			}
-			core.NoteSearchIncomplete(ctx)
-			exclude[rel.ID] = true
-			req.Exclude = append(slices.Clone(req.Exclude), rel.ID)
-			trace.Err = ""
 		}
 	}
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)

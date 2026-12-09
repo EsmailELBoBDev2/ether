@@ -199,11 +199,14 @@ type Client struct {
 	apiLimit        apiLimitState
 
 	queryFlights searchFlights
-	cacheMu      sync.RWMutex
-	memCache     map[string]memCacheEntry
-	torrents     torrentDescriptorCache
-	br           breaker
-	backgroundBR breaker
+	// backendFlights share a built-in site's, add-on's or Stremio source's
+	// title searches the way queryFlights share Newznab wire queries.
+	backendFlights searchFlights
+	cacheMu        sync.RWMutex
+	memCache       map[string]memCacheEntry
+	torrents       torrentDescriptorCache
+	br             breaker
+	backgroundBR   breaker
 	// newznabPath is set once /api answered 404 and {base}/api/newznab
 	// worked: some indexers serve Newznab there, which Radarr and
 	// Sonarr reach through their API Path field.
@@ -267,6 +270,9 @@ func New(cfg config.Indexer, db *sql.DB, opts Options) *Client {
 	c := &Client{cfg: cfg, db: db, prowlarrURL: strings.TrimSpace(opts.ProwlarrURL), reqTimeout: opts.RequestTimeout, customHTTP: opts.HTTPClient != nil, onEvent: opts.onEvent, events: opts.Events, vault: opts.Vault, legacyDir: opts.LegacyNZBDir, publicIndexer: opts.PublicIndexer, backends: opts.Backend}
 	c.backgroundBR.threshold = backgroundBreakerThreshold
 	c.queryFlights.followAdmitted = true
+	c.queryFlights.log = c.flightLog("query")
+	c.backendFlights.followAdmitted = true
+	c.backendFlights.log = c.flightLog("source")
 	hc := opts.HTTPClient
 	if hc == nil {
 		hc = egress.Client(egress.CapIndexers, c.requestTimeout())
@@ -1703,6 +1709,15 @@ func recordHTTPStatus(ctx context.Context, status int) {
 	}
 }
 
+// flightLog records, per indexer, how a viewer's Play query was answered:
+// "joined in-flight request", "reused fresh result" or "own request".
+func (c *Client) flightLog(kind string) func(string, ...any) {
+	return func(msg string, attrs ...any) {
+		// A fingerprint tells sources apart without naming them.
+		c.logger().Info("indexer "+kind+" "+msg, append([]any{"indexer", logredact.Fingerprint(c.indexerID())}, attrs...)...)
+	}
+}
+
 func (c *Client) logger() *slog.Logger {
 	if c != nil && c.log != nil {
 		return c.log
@@ -2056,7 +2071,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	}
 	if c.Config().UsesBackend() {
 		started := debuggate.Start(ctx, c.logger())
-		results, incomplete, err := c.backendSearch(ctx, req)
+		results, incomplete, err := c.sharedBackendSearch(ctx, req, key, seasonRow)
 		if !started.IsZero() {
 			c.logger().Debug("newznab backend search", append([]any{"purpose", usagePurpose(ctx), "results", len(results), "incomplete", incomplete, "duration_ms", time.Since(started).Milliseconds(), "outcome", logredact.ErrorKind(err)}, safeRequestLogAttrs(req)...)...)
 		}
@@ -3218,6 +3233,49 @@ func (c *Client) backendSearch(ctx context.Context, req core.SearchRequest) ([]c
 	return rels, incomplete, err
 }
 
+// sharedBackendSearch is backendSearch through backendFlights, so a
+// viewer's Play can share a background search of the same source for the
+// same request (searchFlights.run). A backend whose answer depends on the
+// search's purpose, a season lookup's search and a category listing are
+// never shared.
+func (c *Client) sharedBackendSearch(ctx context.Context, req core.SearchRequest, key string, seasonRow bool) ([]core.Release, bool, error) {
+	if seasonRow || core.SeasonLookupFrom(ctx) != nil || req.Category != "" || c.backendDependsOnPurpose(ctx) {
+		return c.backendSearch(ctx, req)
+	}
+	flight := "source:" + key
+	if req.Fresh {
+		flight += "|fresh"
+	}
+	ctx, coverage := core.WithSearchCoverage(ctx)
+	rels, err := c.backendFlights.run(ctx, flight, nil, func(ctx context.Context) ([]core.Release, error) {
+		rels, _, err := c.backendSearch(ctx, req)
+		return rels, err
+	})
+	if cfg := c.Config(); err == nil && (cfg.IsAddon() || cfg.IsStremio()) {
+		// Stream references carry the request that found them.
+		rels = slices.Clone(rels)
+		setAddonStreamRefs(rels, req)
+	}
+	return rels, coverage.Incomplete(), err
+}
+
+// PurposeAwareBackend is a Backend whose search answer can depend on why
+// Ether searched (core.IndexerPurpose), such as a hosted source plugin
+// that is told the purpose. Play never takes its answer from a search made
+// for another purpose.
+type PurposeAwareBackend interface {
+	SearchDependsOnPurpose(ctx context.Context) bool
+}
+
+func (c *Client) backendDependsOnPurpose(ctx context.Context) bool {
+	b, err := c.backend()
+	if err != nil {
+		return true
+	}
+	aware, ok := b.(PurposeAwareBackend)
+	return ok && aware.SearchDependsOnPurpose(ctx)
+}
+
 func setAddonStreamRefs(rels []core.Release, req core.SearchRequest) {
 	for i := range rels {
 		r := &rels[i]
@@ -3265,6 +3323,7 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 		}
 		if rkind == "hit" {
 			hits++
+			noteSearchAdmitted(rctx)
 		}
 		return nil
 	}

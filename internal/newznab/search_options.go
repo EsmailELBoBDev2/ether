@@ -50,11 +50,17 @@ type indexerTimingHistory struct {
 type searchFlights struct {
 	mu     sync.Mutex
 	active map[string]*searchFlight
-	// followAdmitted lets Play follow a background request for the same
-	// exact query once the indexer admitted it (its hit is reserved and the
-	// request is on the wire). Set for one client's wire queries only: a
-	// background title search asks fewer queries than Play does.
+	// followAdmitted lets Play share a background request for the same
+	// exact query (run): one the indexer admitted (its hit is reserved and
+	// the request is on the wire), or one that just completed whole. Set
+	// for one client's own requests only: a background title search across
+	// the fleet asks fewer queries than Play does.
 	followAdmitted bool
+	// recent holds whole answers of background requests completed within
+	// recentAnswerWindow, by flight key.
+	recent map[string]recentAnswer
+	// log records how a Play query was answered, when set.
+	log func(msg string, attrs ...any)
 }
 
 type searchAdmittedKey struct{}
@@ -705,10 +711,13 @@ func (m *Manager) searchClientCoalescedWith(ctx context.Context, cl *Client, req
 // about only by the search that made the request. The private copies the
 // leader's request saw are noted for the follower too.
 //
-// With followAdmitted, Play also follows a background request for the same
-// query that the indexer already admitted, which saves the rest of its wait
-// and a second hit. It takes that answer only when it is whole; otherwise
-// Play sends its own request.
+// With followAdmitted (one client's own requests), a viewer's Play also
+// shares background work, in this order: a background request for the
+// same query that completed within recentAnswerWindow is reused at once; a
+// background request the indexer already admitted is followed. Either is
+// taken only when its answer was whole and came from a request, never from
+// a cache; otherwise Play sends its own request, so Play never starts later
+// than it would alone. OwnSourceRequests turns both off.
 func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core.Release), run func(context.Context) ([]core.Release, error)) ([]core.Release, error) {
 	fg := key + "|fg"
 	key = fg
@@ -716,6 +725,9 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 	if background {
 		key += "|bg"
 	}
+	play := g.followAdmitted && !background &&
+		(core.IndexerPurpose(ctx) == core.IndexerPurposePlayback || core.ExplicitPlay(ctx))
+	share := play && !core.OwnSourceRequests(ctx)
 	followedBG := false
 	for ctx.Err() == nil {
 		g.mu.Lock()
@@ -723,11 +735,24 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 		if f == nil {
 			f = g.active[key]
 		}
-		if f == nil && g.followAdmitted && !background && !followedBG {
-			if bg := g.active[fg+"|bg"]; bg != nil && bg.admitted.Load() {
+		if f == nil && share {
+			if recent, ok := g.recentLocked(fg + "|bg"); ok {
+				g.mu.Unlock()
+				core.NotePrivateHashes(ctx, recent.private)
+				core.NoteSourceReused(ctx)
+				g.note("reused fresh result", "age_ms", time.Since(recent.at).Milliseconds())
+				out := slices.Clone(recent.results)
+				if arrived != nil && len(out) > 0 {
+					arrived(out)
+				}
+				return out, nil
+			}
+			if bg := g.active[fg+"|bg"]; bg != nil && !followedBG && bg.admitted.Load() {
 				g.mu.Unlock()
 				followedBG = true
+				waited := time.Now()
 				if out, ok := bg.follow(ctx, arrived); ok {
+					g.note("joined in-flight request", "waited_ms", time.Since(waited).Milliseconds())
 					return out, nil
 				}
 				continue
@@ -735,6 +760,7 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 		}
 		if f != nil {
 			g.mu.Unlock()
+			waited := time.Now()
 			select {
 			case <-f.done:
 				if errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded) {
@@ -750,6 +776,10 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 				if f.err == nil && arrived != nil && len(out) > 0 {
 					arrived(out)
 				}
+				if play && f.err == nil {
+					core.NoteSourceJoined(ctx)
+					g.note("joined in-flight request", "waited_ms", time.Since(waited).Milliseconds())
+				}
 				return out, f.err
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -761,6 +791,7 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 		}
 		g.active[key] = f
 		g.mu.Unlock()
+		started := time.Now()
 		return func() (res []core.Release, err error) {
 			rctx, coverage := core.WithSearchCoverage(ctx)
 			if g.followAdmitted {
@@ -779,8 +810,15 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 				if f.partial = partial.Load(); f.partial {
 					core.NoteSourcePartial(ctx)
 				}
+				if play && f.admitted.Load() {
+					core.NoteSourceOwn(ctx)
+					g.note("own request", "duration_ms", time.Since(started).Milliseconds(), "success", err == nil)
+				}
 				g.mu.Lock()
 				delete(g.active, key)
+				if background && g.followAdmitted && f.whole() {
+					g.rememberLocked(key, f)
+				}
 				close(f.done)
 				g.mu.Unlock()
 			}()
@@ -788,6 +826,61 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 		}()
 	}
 	return nil, ctx.Err()
+}
+
+// recentAnswerWindow is how long a background request's whole answer can
+// stand in for Play's own request for the same query: about the life of a
+// detail page's search, so Play gets what that search just fetched.
+const recentAnswerWindow = 60 * time.Second
+
+// maxRecentAnswers bounds the remembered answers per client.
+const maxRecentAnswers = 256
+
+type recentAnswer struct {
+	results []core.Release
+	private []string
+	at      time.Time
+}
+
+// whole reports that a completed flight made a request and got its whole
+// answer: no error, nothing missing or partial. Set fields are read after
+// done closes, or by the flight itself before it does.
+func (f *searchFlight) whole() bool {
+	return f.admitted.Load() && f.err == nil && !f.incomplete && f.gapUntil.IsZero() && !f.partial
+}
+
+func (g *searchFlights) rememberLocked(key string, f *searchFlight) {
+	now := time.Now()
+	for k, r := range g.recent {
+		if now.Sub(r.at) >= recentAnswerWindow {
+			delete(g.recent, k)
+		}
+	}
+	if len(g.recent) >= maxRecentAnswers {
+		return
+	}
+	if g.recent == nil {
+		g.recent = map[string]recentAnswer{}
+	}
+	g.recent[key] = recentAnswer{results: f.results, private: f.private, at: now}
+}
+
+func (g *searchFlights) recentLocked(key string) (recentAnswer, bool) {
+	r, ok := g.recent[key]
+	if !ok {
+		return recentAnswer{}, false
+	}
+	if time.Since(r.at) >= recentAnswerWindow {
+		delete(g.recent, key)
+		return recentAnswer{}, false
+	}
+	return r, true
+}
+
+func (g *searchFlights) note(msg string, attrs ...any) {
+	if g.log != nil {
+		g.log(msg, attrs...)
+	}
 }
 
 // follow waits for an admitted background request on Play's behalf. ok is
@@ -799,11 +892,11 @@ func (f *searchFlight) follow(ctx context.Context, arrived func([]core.Release))
 	case <-ctx.Done():
 		return nil, false
 	}
-	if f.err != nil || f.incomplete || !f.gapUntil.IsZero() || f.partial {
+	if !f.whole() {
 		return nil, false
 	}
 	core.NotePrivateHashes(ctx, f.private)
-	core.NoteIndexerJoin(ctx)
+	core.NoteSourceJoined(ctx)
 	out := slices.Clone(f.results)
 	if arrived != nil && len(out) > 0 {
 		arrived(out)

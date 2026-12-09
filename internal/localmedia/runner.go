@@ -55,6 +55,9 @@ type RunnerOptions struct {
 	// can show them. It runs inside the scan job, never on a client
 	// path, and its failures must not fail the scan.
 	Materialize func(ctx context.Context, titles []MatchedTitle)
+	// ExpectedRuntime returns a catalogue runtime for the proposed movie or
+	// combined episode set. Zero leaves the match unchanged.
+	ExpectedRuntime func(context.Context, Proposal) time.Duration
 	// Gate pauses scanning while a device is busy (playback).
 	Gate scan.Gate
 	// ProbeFile does the one cheap import read of a file (ffprobe)
@@ -612,12 +615,13 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 	materializer := &materializeAcc{seen: map[MatchedTitle]bool{}}
 
 	var batch []identify.Entry
+	files := map[string]File{}
 	lastDir := ""
 	flush := func(nextDir string) error {
 		if len(batch) == 0 {
 			return nil
 		}
-		if err := r.identifyBatch(ctx, root, base, searches, batch, materializer); err != nil {
+		if err := r.identifyBatch(ctx, root, base, searches, batch, files, materializer); err != nil {
 			return err
 		}
 		// Carry ancestor NFO entries into the next window: a
@@ -632,6 +636,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 			}
 		}
 		batch = carry
+		clear(files)
 		return materializer.flush(ctx, r, false)
 	}
 	for _, dir := range dirs {
@@ -640,12 +645,15 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 				return err
 			}
 		}
-		need, err := r.svc.FilesNeedingIdentify(ctx, root.ID, dir)
+		need, err := r.svc.filesNeedingIdentify(ctx, root.ID, dir)
 		if err != nil {
 			return err
 		}
-		for _, e := range need {
-			batch = append(batch, localEntryToIdentify(e))
+		for _, f := range need {
+			batch = append(batch, identify.Entry{RelPath: f.RelPath, Size: f.Size, Kind: identify.Kind(f.Kind), ModTime: f.ModTime})
+			if f.Kind == KindVideo {
+				files[f.RelPath] = f
+			}
 		}
 		lastDir = dir
 	}
@@ -659,7 +667,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 // proposals. The Arr map is cut down to this window's files first:
 // Identify copies and normalises it per call, and a whole-root map
 // would make every window pay for every Arr file.
-func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Options, searches *boundedSearchCache, entries []identify.Entry, materializer *materializeAcc) error {
+func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Options, searches *boundedSearchCache, entries []identify.Entry, files map[string]File, materializer *materializeAcc) error {
 	hasItem := false
 	for _, e := range entries {
 		if e.Kind == identify.KindVideo || e.Kind == identify.KindDisc || e.Kind == identify.KindStrm {
@@ -689,6 +697,9 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 	local := make([]Proposal, len(props))
 	for i, p := range props {
 		local[i] = identifyProposalToLocal(p)
+		if f, ok := files[p.RelPath]; ok {
+			r.reviewShortMatch(ctx, root, f, &local[i])
+		}
 	}
 	for lo := 0; lo < len(local); lo += identifyBatch {
 		hi := min(lo+identifyBatch, len(local))
@@ -698,6 +709,35 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 	}
 	materializer.add(local)
 	return nil
+}
+
+// reviewShortMatch runs before publishing an automatic match. Disc features
+// and stacked files need a whole-feature duration rather than a part's probe.
+func (r *Runner) reviewShortMatch(ctx context.Context, root Root, f File, p *Proposal) {
+	if r.opts.ExpectedRuntime == nil || f.Manual || f.Unreadable || p.NeedsLook || p.Source == "arr" ||
+		len(p.Candidates) == 0 || p.Confidence < MatchThreshold || len(p.Parts) > 1 ||
+		(p.Kind != "movie" && p.Kind != "episode") {
+		return
+	}
+	probe, ok := ParseProbe(f.Probe)
+	if !ok && r.opts.ProbeFile != nil {
+		stored, err := r.probeOne(ctx, root, f)
+		if err == nil && stored {
+			probe, ok, _ = r.svc.FileProbe(ctx, f.ID)
+		}
+	}
+	actual := probe.Info.Duration
+	if !ok || probe.Info.Estimated || probe.Info.DurationEstimated || actual <= 0 {
+		return
+	}
+	expected := r.opts.ExpectedRuntime(ctx, *p)
+	// Allow alternate cuts and runtime rounding. Only strong evidence of
+	// a partial file goes to review, where the owner can confirm the match.
+	if actual < expected/4 && expected-actual >= 2*time.Minute {
+		p.NeedsLook = true
+		r.log.Info("local file is much shorter than the matched title", "file_id", f.ID,
+			"file_duration", actual, "title_duration", expected)
+	}
 }
 
 // boundedSearchCache shares one search de-duplication across identify

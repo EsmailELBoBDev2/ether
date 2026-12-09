@@ -27,6 +27,7 @@ import (
 // track per representation (video, audio); ffmpeg's dash muxer writes short
 // chunks that the session regroups into numbered segments by timestamp.
 type Session struct {
+	hw                 *hardwareState
 	countedAsTranscode bool // registration snapshot, guarded by Manager.mu
 	replayKey          [32]byte
 	replayProbe        replayOpeningProbe
@@ -191,6 +192,16 @@ type sessionInput struct {
 
 // videoTranscodingOff reports whether video re-encoding is forbidden for this
 // session by the operator policy, or by the user and server playback settings.
+func (s *Session) hardware() *hardwareState {
+	if s != nil && s.hw != nil {
+		return s.hw
+	}
+	if s != nil && s.m != nil {
+		return s.m.hardware()
+	}
+	return emptyHardwareState
+}
+
 func (s *Session) videoTranscodingOff() bool {
 	if s == nil {
 		return false
@@ -198,7 +209,7 @@ func (s *Session) videoTranscodingOff() bool {
 	if s.liveInput {
 		return s.m != nil && s.m.videoEncodeBlocked()
 	}
-	return s.noVideoTranscode || (s.m != nil && s.m.VideoTranscodingOff())
+	return s.noVideoTranscode || (s.m != nil && s.m.videoTranscodingOffFor(s.hardware()))
 }
 
 // sessionEncoding owns one aspect of the session. Fields are guarded by Session.mu.

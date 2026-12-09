@@ -33,7 +33,7 @@ func (s *LiveDecodeState) FallbackReason() string {
 
 func (m *Manager) liveDecodeFallback(r DecoderRequest, reason string) {
 	if r.LiveDecode.fallback.CompareAndSwap(nil, &reason) && m.log != nil {
-		m.log.Warn("Live TV switched video input to the CPU", "session", r.SessionID, "hardware", m.hw.Name, "reason", reason)
+		m.log.Warn("Live TV switched video input to the CPU", "session", r.SessionID, "hardware", m.hardware().hw.Name, "reason", reason)
 	}
 }
 
@@ -167,20 +167,24 @@ func liveFieldFilter(feat features, candidates ...string) string {
 }
 
 func (m *Manager) liveDecodeRoute(v *core.StreamInfo) (route, fallback string) {
-	switch m.hw.Name {
+	return m.liveDecodeRouteFor(m.hardware(), v)
+}
+
+func (m *Manager) liveDecodeRouteFor(st *hardwareState, v *core.StreamInfo) (route, fallback string) {
+	switch st.hw.Name {
 	case AccelNVENC:
 		route = "cuda"
 	case AccelAMF:
 		route = "d3d11va"
 	default:
-		route = m.hw.Name
+		route = st.hw.Name
 	}
-	if cache, ok := m.feat.decode.(*decodeProbeCache); ok && v != nil {
+	if cache, ok := st.feat.decode.(*decodeProbeCache); ok && v != nil {
 		// Reuse the backend/device/codec/profile test without adding another
 		// provider reader or delaying the tune. The first real decode and
 		// graph configure also verify streams the sample cannot represent.
-		ok, reason := cache.request(sourceDecodeKey(m.hw, v), nil, 0)
-		if passed := cache.route(m.hw, v); ok && passed != "" {
+		ok, reason := cache.request(sourceDecodeKey(st.hw, v), nil, 0)
+		if passed := cache.route(st.hw, v); ok && passed != "" {
 			route = passed
 		} else if strings.HasPrefix(reason, decodeFailurePrefix) {
 			return "", "This video could not be decoded by the graphics hardware"
@@ -190,7 +194,8 @@ func (m *Manager) liveDecodeRoute(v *core.StreamInfo) (route, fallback string) {
 }
 
 func (m *Manager) startLiveDecoder(ctx context.Context, r DecoderRequest, u *url.URL) (Decoder, error) {
-	if m.hw.Name == "" || m.hw.Name == AccelNone {
+	st := m.hardware()
+	if st.hw.Name == "" || st.hw.Name == AccelNone {
 		return m.startRawDecoder(ctx, r, u, liveDecodeGraph{})
 	}
 	if r.LiveDecode == nil {
@@ -199,8 +204,8 @@ func (m *Manager) startLiveDecoder(ctx context.Context, r DecoderRequest, u *url
 	if r.LiveDecode.FallbackReason() != "" {
 		return m.startRawDecoder(ctx, r, u, liveDecodeGraph{})
 	}
-	route, reason := m.liveDecodeRoute(r.InputVideo)
-	graph := liveHardwareGraph(m.hw, m.feat, r, route)
+	route, reason := m.liveDecodeRouteFor(st, r.InputVideo)
+	graph := liveHardwareGraph(st.hw, st.feat, r, route)
 	if len(graph.input) == 0 {
 		if reason == "" {
 			reason = "This FFmpeg build does not support the graphics hardware for live video input"

@@ -11,7 +11,17 @@ const (
 	qsvLA  = "la_icq"
 	qsvICQ = "icq"
 	qsvVBR = "vbr"
+
+	qsvSessionUnsupportedReason = "Quick Sync is not supported on this Intel graphics generation in this build. Switch Hardware acceleration to VA-API."
 )
+
+func isQSVSessionUnsupported(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "mfx") && strings.Contains(s, "unsupported")
+}
 
 func qsvModes(s runSpec, enc string) []string {
 	if s.Rate.Quality {
@@ -77,6 +87,11 @@ func qsvDeinterlaceProbeArgs(device, enc string) []string {
 }
 
 func (d hwDetector) detectQSV(ctx context.Context, device string, f features) core.HWAccel {
+	hw, _ := d.detectQSVDevice(ctx, device, f)
+	return hw
+}
+
+func (d hwDetector) detectQSVDevice(ctx context.Context, device string, f features) (core.HWAccel, error) {
 	hw := core.HWAccel{Name: AccelQSV, Device: device,
 		QSVQualityModes: map[string][]string{}, QSVBitrateModes: map[string][]string{}}
 	for _, enc := range []string{"h264_qsv", "hevc_qsv", "av1_qsv"} {
@@ -88,6 +103,9 @@ func (d hwDetector) detectQSV(ctx context.Context, device string, f features) co
 				hw.QSVQualityModes[enc] = append(hw.QSVQualityModes[enc], mode)
 			} else {
 				d.log.Debug("QSV rate control probe failed", "device", device, "encoder", enc, "mode", mode, "err", err)
+				if isQSVSessionUnsupported(err) {
+					return hw, err
+				}
 			}
 		}
 		modes := hw.QSVQualityModes[enc]
@@ -114,7 +132,7 @@ func (d hwDetector) detectQSV(ctx context.Context, device string, f features) co
 	if len(hw.Encoders) > 0 && f.overlayEOF["overlay_qsv"] && d.testRun(ctx, qsvOverlayProbeArgs(device)) == nil {
 		hw.BitmapOverlay = "overlay_qsv"
 	}
-	return hw
+	return hw, nil
 }
 
 func qsvParameterError(stderr string) bool {

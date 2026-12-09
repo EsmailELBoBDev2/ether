@@ -15,7 +15,7 @@ import (
 // This optional capability leaves ordinary file probing unchanged.
 func (m *Manager) ProbeLive(ctx context.Context, inputURL string) (*core.MediaInfo, error) {
 	// Live URLs (Xtream, tokenized M3U) carry account credentials.
-	info, err := probeMode(ctx, redactingRunner{Runner: m.runner, input: inputURL}, m.ffprobe, inputURL, true)
+	info, err := probeMode(ctx, redactingRunner{Runner: m.runner, input: inputURL}, m.hardware().ffprobe, inputURL, true)
 	if err != nil && ctx.Err() == nil {
 		err = fmt.Errorf("live probe: %s", strings.ReplaceAll(err.Error(), inputURL, "[source]"))
 	}

@@ -33,7 +33,8 @@ func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
 	if videoOffForRequest(cfg, req) && req.Decision.EncodesVideo(req.Info) {
 		return false
 	}
-	f := m.feat
+	st := m.hardware()
+	f := st.feat
 	if len(f.muxers) == 0 || len(f.demuxers) == 0 || len(f.decoders) == 0 || len(f.bsfs) == 0 || !f.inputProtocols["http"] || !f.inputProtocols["https"] || !f.inputProtocols["tcp"] || !f.inputProtocols["tls"] {
 		return false
 	}
@@ -94,7 +95,7 @@ func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
 	decisions := []core.Decision{d}
 	if proto != core.ProtocolHTTP {
 		adapt := adaptiveFromConfig(cfg)
-		adapt.LadderSDRHEVC = m.useSDRHEVCLadder(req, proto, d)
+		adapt.LadderSDRHEVC = m.useSDRHEVCLadderFor(st, req, proto, d)
 		rungs := buildRungs(req.Info, d, adapt)
 		if proto == core.ProtocolHLS && d.Container == ContainerMatroska && len(rungs) > 1 {
 			rungs = rungs[:1]
@@ -131,7 +132,7 @@ func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
 			if codec != "h264" && codec != "hevc" {
 				return false
 			}
-			enc, _ := videoEncoder(codec, m.hw, f)
+			enc, _ := videoEncoder(codec, st.hw, f)
 			// The archived ramp splice proof covers the software H264 clock.
 			// Hardware and HEVC retain their existing steady private contract.
 			if req.Ramp.Segments > 0 && enc != "libx264" {
@@ -144,7 +145,7 @@ func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
 		if a := findStream(req.Info, decision.AudioStream, "audio"); a != nil && !decision.AudioCopy && (!distributedDecoder(f, a.Codec) || !f.hasFilter("aresample")) {
 			return false
 		}
-		spec := runSpec{Info: req.Info, Decision: decision, Protocol: proto, Start: req.StartOffset, SegDur: req.SegmentDuration, Accel: m.hw, Features: f, Dir: "distributed-plan", Playlist: "index.m3u8", InitName: "init.mp4"}
+		spec := runSpec{Info: req.Info, Decision: decision, Protocol: proto, Start: req.StartOffset, SegDur: req.SegmentDuration, Accel: st.hw, Features: f, Dir: "distributed-plan", Playlist: "index.m3u8", InitName: "init.mp4"}
 		if v := req.Info.Video(); v != nil && !decision.VideoCopy {
 			if planVideo(spec, v).err != nil {
 				return false
@@ -204,8 +205,9 @@ func (m *Manager) DistributedHardwareEncoder(req core.HLSRequest) string {
 	if m == nil || req.Decision.VideoCopy || req.Info.Video() == nil || !m.SupportsDistributedRequest(req) {
 		return ""
 	}
-	encoder, hardware := videoEncoder(req.Decision.VideoCodec, m.hw, m.feat)
-	if !hardware || !m.feat.hasEncoder(encoder) {
+	st := m.hardware()
+	encoder, hardware := videoEncoder(req.Decision.VideoCodec, st.hw, st.feat)
+	if !hardware || !st.feat.hasEncoder(encoder) {
 		return ""
 	}
 	return encoder

@@ -17,7 +17,11 @@ import (
 // Only a sample proven to cover the known title is a full-file index.
 // A partial sample must not be used as a full-title peak bound.
 func (m *Manager) sampleCopyIndex(ctx context.Context, req core.HLSRequest, at time.Duration, life *encoderLifetime) copyPacketSample {
-	if m.ffprobe == "" || req.Info.Video() == nil {
+	return m.sampleCopyIndexFor(ctx, m.hardware().ffprobe, req, at, life)
+}
+
+func (m *Manager) sampleCopyIndexFor(ctx context.Context, ffprobe string, req core.HLSRequest, at time.Duration, life *encoderLifetime) copyPacketSample {
+	if ffprobe == "" || req.Info.Video() == nil {
 		return copyPacketSample{}
 	}
 	headers, err := encoderScopeHeaders(req.InputLease, req.InputURL)
@@ -37,7 +41,7 @@ func (m *Manager) sampleCopyIndex(ctx context.Context, req core.HLSRequest, at t
 	args = appendInputHeaders(args, spec.commandHeaders())
 	args = append(args, "-select_streams", strconv.Itoa(req.Info.Video().Index), "-read_intervals", "+"+secs(at)+"%+#"+strconv.Itoa(budget), "-show_entries", "packet=pts_time,duration_time,size,pos,flags:format=start_time", "-of", "json=compact=1", "-i", spec.Input)
 	var out cappedProbeBuffer
-	if m.runEncoderPreflight(ctx, life, Command{Path: m.ffprobe, Args: args, Stdout: &out}) != nil || ctx.Err() != nil {
+	if m.runEncoderPreflight(ctx, life, Command{Path: ffprobe, Args: args, Stdout: &out}) != nil || ctx.Err() != nil {
 		return copyPacketSample{}
 	}
 	data := out.buf.Bytes()

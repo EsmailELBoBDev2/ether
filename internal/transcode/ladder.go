@@ -235,13 +235,17 @@ func buildRungs(info core.MediaInfo, primary core.Decision, adapt adaptiveSettin
 }
 
 func (m *Manager) useSDRHEVCLadder(req core.HLSRequest, proto string, d core.Decision) bool {
+	return m.useSDRHEVCLadderFor(m.hardware(), req, proto, d)
+}
+
+func (m *Manager) useSDRHEVCLadderFor(st *hardwareState, req core.HLSRequest, proto string, d core.Decision) bool {
 	// A copied HEVC base does not establish that this worker can encode
 	// HEVC or that the client accepts HEVC in the transcode target.
-	if proto != core.ProtocolHLS || d.VideoCopy || d.ToneMap || d.VideoCodec != "hevc" ||
+	if st == nil || proto != core.ProtocolHLS || d.VideoCopy || d.ToneMap || d.VideoCodec != "hevc" ||
 		!slices.Contains(req.LadderVideoCodecs, "hevc") {
 		return false
 	}
-	_, hardware := (runSpec{Info: req.Info, Decision: d, Accel: m.hw, Features: m.feat}).videoEncoder()
+	_, hardware := (runSpec{Info: req.Info, Decision: d, Accel: st.hw, Features: st.feat}).videoEncoder()
 	return hardware
 }
 

@@ -259,6 +259,12 @@ func (a *App) buildAdmin() http.Handler {
 				hw["vendor"] = vendor
 			}
 			cap := a.transcoder.Capability()
+			if cap.Reason != "" {
+				hw["reason"] = cap.Reason
+			}
+			if cap.Testing {
+				hw["testing"] = true
+			}
 			if cap.Notice != "" {
 				hw["notice"] = cap.Notice
 				hw["noticeInformational"] = cap.NoticeInformational

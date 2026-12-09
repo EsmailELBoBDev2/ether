@@ -51,19 +51,21 @@ func TestUnprovenVAAPI4KToneMapStartsAt720p(t *testing.T) {
 		{name: "progressive", protocol: core.ProtocolHTTP, want: 720},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := &Manager{
+			m := &Manager{}
+			st := &hardwareState{
 				hw: core.HWAccel{Name: AccelVAAPI, Device: "/dev/dri/renderD128", Encoders: []string{"h264_vaapi"}},
 				feat: features{
 					encoders: map[string]bool{"h264_vaapi": true},
 					filters:  map[string]bool{"tonemapx": true, "scale_vaapi": true},
 				},
 			}
-			m.vaapiSpeed = newVAAPISpeedCache(m)
-			t.Cleanup(m.vaapiSpeed.close)
+			st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
+			m.state.Store(st)
+			t.Cleanup(st.vaapiSpeed.close)
 			if tc.result != nil {
 				done := make(chan struct{})
 				close(done)
-				m.vaapiSpeed.runs[key] = &vaapiSpeedEntry{done: done, result: *tc.result}
+				st.vaapiSpeed.runs[key] = &vaapiSpeedEntry{done: done, result: *tc.result}
 			}
 			request := opts
 			if tc.protocol != "" {
@@ -87,15 +89,16 @@ func TestUnprovenVAAPI4KToneMapStartsAt720p(t *testing.T) {
 func TestVAAPICalibrationLogsFailureOncePerKey(t *testing.T) {
 	var logs bytes.Buffer
 	calls := 0
-	m := &Manager{
+	m := (&Manager{
 		tempDir: t.TempDir(),
-		feat:    features{vaapiToneMap: func(vaapiToneKey) vaapiToneMethod { return "" }},
 		log:     slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		runner: sourceProbeTestRunner{run: func(context.Context, Command) error {
 			calls++
 			return errors.New("sample encoder failed")
 		}},
-	}
+	}).setTestState(hardwareState{
+		feat: features{vaapiToneMap: func(vaapiToneKey) vaapiToneMethod { return "" }},
+	})
 	cache := newVAAPISpeedCache(m)
 	t.Cleanup(cache.close)
 	key := vaapiSpeedKey{
@@ -123,10 +126,9 @@ func TestVAAPICalibrationYieldsToPlaybackEncode(t *testing.T) {
 	canceled := make(chan struct{}, 2)
 	canDrain := make(chan struct{})
 	allowDrain := sync.OnceFunc(func() { close(canDrain) })
-	m := &Manager{
+	m := (&Manager{
 		tempDir: t.TempDir(),
 		log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-		feat:    features{vaapiToneMap: func(vaapiToneKey) vaapiToneMethod { return "" }},
 		runner: sourceProbeTestRunner{run: func(ctx context.Context, _ Command) error {
 			started <- struct{}{}
 			<-ctx.Done()
@@ -134,7 +136,9 @@ func TestVAAPICalibrationYieldsToPlaybackEncode(t *testing.T) {
 			<-canDrain
 			return ctx.Err()
 		}},
-	}
+	}).setTestState(hardwareState{
+		feat: features{vaapiToneMap: func(vaapiToneKey) vaapiToneMethod { return "" }},
+	})
 	cache := newVAAPISpeedCache(m)
 	t.Cleanup(cache.close)
 	defer allowDrain()
@@ -210,15 +214,17 @@ func TestVAAPICalibrationYieldsToPlaybackEncode(t *testing.T) {
 }
 
 func TestFixedVAAPIToneMapHonorsAutoCapacity(t *testing.T) {
-	m := &Manager{
+	m := &Manager{}
+	st := &hardwareState{
 		hw: core.HWAccel{Name: AccelVAAPI, Device: "/dev/dri/renderD128", Encoders: []string{"hevc_vaapi"}},
 		feat: features{
 			encoders: map[string]bool{"hevc_vaapi": true},
 			filters:  map[string]bool{"tonemapx": true, "scale_vaapi": true},
 		},
 	}
-	m.vaapiSpeed = newVAAPISpeedCache(m)
-	t.Cleanup(m.vaapiSpeed.close)
+	st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
+	m.state.Store(st)
+	t.Cleanup(st.vaapiSpeed.close)
 	info := core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{
 		{Type: "video", Codec: "hevc", Width: 3840, Height: 2160, ColorTransfer: "smpte2084"},
 	}}

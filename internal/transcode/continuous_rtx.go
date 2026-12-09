@@ -540,14 +540,15 @@ func (e *continuousEncoder) startOrdinaryChild(startSeq, startTick, tsOffsetTick
 		}
 		sockets = append(sockets, s)
 	}
-	accel := e.m.hw
+	hw := e.hardware()
+	accel := hw.hw
 	if e.forceCPU {
 		accel = core.HWAccel{Name: AccelNone}
 	}
-	enc, hardware := videoEncoder(e.req.Decision.VideoCodec, accel, e.m.feat)
-	args := e.m.continuousEncodeArgsAt(e.req, sockets, e.store.url(), startSeq, tsOffsetTick, accel)
+	enc, hardware := videoEncoder(e.req.Decision.VideoCodec, accel, hw.feat)
+	args := e.m.continuousEncodeArgsAtFor(hw, e.req, sockets, e.store.url(), startSeq, tsOffsetTick, accel)
 	w, h := outputSize(e.req.Source.Width, e.req.Source.Height, e.req.Decision.MaxHeight)
-	cmd := Command{Args: args, Dir: e.dir, Stdout: e.stream, hardwareLoad: hardwareLoad{width: w, height: h}, hardwareDevice: accel.Device}
+	cmd := Command{Path: hw.ffmpeg, Args: args, Dir: e.dir, Stdout: e.stream, hardwareLoad: hardwareLoad{width: w, height: h}, hardwareDevice: accel.Device}
 	p, err := e.m.startContinuousCommand(e.ctx, cmd, false, sockets, nil, e.speedObserver)
 	if err != nil {
 		for _, s := range sockets {
@@ -741,7 +742,7 @@ func (e *continuousEncoder) startRTXChild(startSeq, startTick, tsOffsetTick int6
 	}
 
 	muxArgs := e.m.continuousRTXMuxArgs(e.req, plan, h264Sock, audioSock, e.store.url(), startSeq, tsOffsetTick)
-	muxProc, muxErr := e.m.startContinuous(e.ctx, muxArgs, e.dir, false, []*rawSocket{h264Sock, audioSock}, e.stream, nil, e.speedObserver)
+	muxProc, muxErr := e.m.startContinuousCommand(e.ctx, Command{Path: e.hardware().ffmpeg, Args: muxArgs, Dir: e.dir, Stdout: e.stream}, false, []*rawSocket{h264Sock, audioSock}, nil, e.speedObserver)
 	if muxErr != nil {
 		rtxCancel()
 		for _, s := range sockets {

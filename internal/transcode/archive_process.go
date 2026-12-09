@@ -12,6 +12,10 @@ import (
 // from the filtered bitstream. Filtering on the HLS output leaves the input
 // recovery-point key flags intact, allowing cuts on non-IDR pictures.
 func (m *Manager) startArchiveRun(ctx context.Context, spec runSpec, dir string, stdout, stderr *lineWriter) (Process, []string, error) {
+	return m.startArchiveRunFor(ctx, m.hardware().ffmpeg, spec, dir, stdout, stderr)
+}
+
+func (m *Manager) startArchiveRunFor(ctx context.Context, ffmpeg string, spec runSpec, dir string, stdout, stderr *lineWriter) (Process, []string, error) {
 	relay, err := newRawSocket()
 	if err != nil {
 		return nil, nil, err
@@ -24,7 +28,7 @@ func (m *Manager) startArchiveRun(ctx context.Context, spec runSpec, dir string,
 		"-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
 		"-hls_segment_options", fmt.Sprintf("pes_payload_size=0:mpegts_start_pid=%d", archiveVideoPID)}
 	args = append(args, hlsMuxArgs(spec)...)
-	muxer, err := m.runner.Start(Command{Path: m.ffmpeg, Args: args, Dir: dir, Stdout: stdout, Stderr: stderr, Background: true})
+	muxer, err := m.runner.Start(Command{Path: ffmpeg, Args: args, Dir: dir, Stdout: stdout, Stderr: stderr, Background: true})
 	if err != nil {
 		relay.close()
 		if muxer != nil {
@@ -45,7 +49,7 @@ func (m *Manager) startArchiveRun(ctx context.Context, spec runSpec, dir string,
 	producerArgs := append(buildCodecArgs(spec),
 		"-bsf:v", "h264_mp4toannexb", "-streamid", fmt.Sprintf("0:%d", archiveVideoPID),
 		"-muxdelay", "0", "-f", "mpegts", "pipe:1")
-	producer, err := startHardwareCommand(ctx, m.runner, Command{Path: m.ffmpeg, Args: producerArgs, Dir: dir, Stdout: filter,
+	producer, err := startHardwareCommand(ctx, m.runner, Command{Path: ffmpeg, Args: producerArgs, Dir: dir, Stdout: filter,
 		hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device,
 		Stderr: &lineWriter{fn: stderr.fn}, Background: true})
 	if err != nil {

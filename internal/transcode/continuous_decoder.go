@@ -331,7 +331,7 @@ func (m *Manager) continuousDecoderArgs(r DecoderRequest, u *url.URL, hardware l
 	// memory for the compositor; unsupported source codecs retain software decode.
 	if r.Live {
 		args = append(args, hardware.input...)
-	} else if m.hw.Name == AccelVideoToolbox {
+	} else if m.hardware().hw.Name == AccelVideoToolbox {
 		args = append(args, "-hwaccel", "videotoolbox")
 	}
 	if r.Live {

@@ -181,6 +181,7 @@ type stagedStart struct {
 	rel       *release
 	name      string
 	rest      []healthProbe
+	postedAt  time.Time // newest NZB post date, for retention routing
 	staged    *core.StagedHealth
 	fo        fetchOpts
 	trace     HealthTrace // the first stage's trace
@@ -212,7 +213,7 @@ func (e *Engine) startStagedHealth(parent context.Context, st stagedStart) bool 
 		defer stop()
 		defer cancel()
 		started := time.Now()
-		out := e.checkProbes(ctx, st.rest, func(ref slotRef) bool { return e.repairHealthSample(ctx, st.rel, ref, st.fo) })
+		out := e.checkProbes(ctx, st.postedAt, st.rest, func(ref slotRef) bool { return e.repairHealthSample(ctx, st.rel, ref, st.fo) })
 		elapsed := time.Since(started)
 		var err error
 		switch {

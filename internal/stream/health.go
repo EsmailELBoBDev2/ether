@@ -131,7 +131,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 			probes, res.rest = splitHealthProbes(probes, files, spreadLen, staged.Quick)
 			res.staged = true
 		}
-		res.out = e.checkProbes(ctx, probes, func(ref slotRef) bool { return e.repairHealthSample(ctx, rel, ref, fo) })
+		res.out = e.checkProbes(ctx, newestPost(files), probes, func(ref slotRef) bool { return e.repairHealthSample(ctx, rel, ref, fo) })
 		res.duration = time.Since(started)
 		return res
 	}
@@ -273,7 +273,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	// sample is checked in the background.
 	trace.Background = true
 	if !e.startStagedHealth(ctx, stagedStart{
-		releaseID: releaseID, rel: rel, name: p.name, rest: res.rest, staged: staged, fo: fo,
+		releaseID: releaseID, rel: rel, name: p.name, rest: res.rest, postedAt: newestPost(res.files), staged: staged, fo: fo,
 		trace: trace, verdict: time.Since(started),
 	}) {
 		trace.Background = false
@@ -574,7 +574,7 @@ func (e *Engine) selectHealthSamples(files []*postedFile, maxSamples int) (refs 
 
 func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, maxSamples int, repairs ...func(slotRef) bool) (out sampleOutcome) {
 	probes, _ := e.healthProbes(files, maxSamples)
-	return e.checkProbes(parent, probes, repairs...)
+	return e.checkProbes(parent, newestPost(files), probes, repairs...)
 }
 
 // healthProbe is one sampled article and how the health check verifies it.
@@ -607,7 +607,7 @@ func (e *Engine) healthProbes(files []*postedFile, maxSamples int) (probes []hea
 // checkProbes checks one health sample: BODY probes run concurrently with
 // pipelined STATs of the rest, and the first article confirmed missing on
 // every provider tier ends the check immediately.
-func (e *Engine) checkProbes(parent context.Context, plan []healthProbe, repairs ...func(slotRef) bool) (out sampleOutcome) {
+func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []healthProbe, repairs ...func(slotRef) bool) (out sampleOutcome) {
 	out.total = len(plan)
 	if len(plan) == 0 {
 		return out
@@ -617,7 +617,7 @@ func (e *Engine) checkProbes(parent context.Context, plan []healthProbe, repairs
 	// the post first. Read after every worker has returned.
 	statTrace := new(core.StatTrace)
 	defer func() { out.stat = statTrace.Stats() }()
-	ctx, cancel := context.WithCancel(core.WithPostedAt(core.WithStatTrace(parent, statTrace), newestPost(files)))
+	ctx, cancel := context.WithCancel(core.WithPostedAt(core.WithStatTrace(parent, statTrace), postedAt))
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer cancel()

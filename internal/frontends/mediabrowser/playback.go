@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -1442,14 +1443,6 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 		body.PlaySessionId = body.LiveStreamId
 	}
 	if timelineThemeItem(body) {
-		if _, err := timelineTicks(body.PositionTicks); err != nil {
-			http.Error(w, "Bad Request", 400)
-			return
-		}
-		if _, err := timelineTicks(body.RunTimeTicks); err != nil {
-			http.Error(w, "Bad Request", 400)
-			return
-		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -1460,17 +1453,30 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 	if i.catchUpTimeline(w, r, v, body, stopped) {
 		return
 	}
-	ticks, err := timelineTicks(body.PositionTicks)
-	if err != nil {
-		http.Error(w, "Bad Request", 400)
-		return
+	// One out-of-range tick field must not drop the whole report (#1315).
+	// Clients send -1 for "position unknown" while live, paused or before a
+	// seek. An unknown runtime is treated like an omitted one. An unknown
+	// position keeps the stored resume point (0 would reset it), so only a
+	// stop is still applied.
+	ticks, posErr := timelineTicks(body.PositionTicks)
+	runtime, runErr := timelineTicks(body.RunTimeTicks)
+	if posErr != nil || runErr != nil {
+		i.debugTimelineTicks(r, body)
 	}
-	runtime, err := timelineTicks(body.RunTimeTicks)
-	if err != nil {
-		http.Error(w, "Bad Request", 400)
-		return
+	if runErr != nil {
+		runtime = 0
 	}
 	access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: i.protocol}
+	if posErr != nil {
+		if stopped && body.PlaySessionId != "" {
+			if err := i.host.Sessions.Stop(r.Context(), access, body.PlaySessionId); err != nil && !errors.Is(err, frontend.ErrNotFound) {
+				http.Error(w, "Unavailable", 503)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if item, ok := timelineItem(body); ok || !stopped {
 		i.noteAnonymousTimeline(r, v, access.Device, item, stopped)
 	}
@@ -1586,6 +1592,15 @@ func timelineTicks(value json.Number) (int64, error) {
 		return 0, frontend.ErrNotAvailable
 	}
 	return ticks, nil
+}
+
+// debugTimelineTicks names the tick values a progress report carried when
+// one was out of range, so triage needs no packet capture.
+func (i *instance) debugTimelineTicks(r *http.Request, body timelineRequest) {
+	if i.host.Log == nil || !i.host.Log.Enabled(r.Context(), slog.LevelDebug) {
+		return
+	}
+	i.host.Log.DebugContext(r.Context(), "progress report tick value out of range", "frontend", i.protocol, "position_ticks", string(body.PositionTicks), "runtime_ticks", string(body.RunTimeTicks), "play_session", body.PlaySessionId != "")
 }
 
 func validPositionTicks(ticks int64) bool {

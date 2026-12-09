@@ -301,7 +301,7 @@ func TestAdmissionFailuresAppearInActivityWithoutAPlaybackSession(t *testing.T) 
 	for _, row := range rows {
 		timeline, err := svc.PlayTimeline(ctx, row.ID)
 		if err != nil || !timeline.Failed || len(timeline.Entries) != 2 || timeline.Entries[1].OffsetMS != 800 ||
-			timeline.Error != "the media source is temporarily unavailable" || row.Key != title.Key || row.Bytes != 0 {
+			timeline.Error != "the media source is temporarily unavailable" || row.Key != int64(title.Key) || row.Bytes != 0 {
 			t.Fatalf("row=%+v, timeline=%+v, err=%v", row, timeline, err)
 		}
 	}

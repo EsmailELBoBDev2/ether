@@ -5031,6 +5031,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const exp = (liveSession.experience ?? {}) as Record<string, unknown>;
         const res = (liveSession.Resolution ?? {}) as Record<string, unknown>;
         const rel = (res.release ?? {}) as Record<string, unknown>;
+        const source = liveSession.playbackSource as Record<string, unknown> | undefined;
         const durationMs = Math.round(Number(info.duration || 0) / 1e6);
         const watchedMs = Math.max(0, (nowSec - started) * 1000);
         const bytes = Number(liveSession.BytesServed || 0);
@@ -5052,8 +5053,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
           completed: false,
           failovers: Number(liveSession.Failovers || 0),
           switches: Number(liveSession.Failovers || 0),
-          origin: String(liveSession.origin || ""),
-          release: String(rel.name || ""),
+          origin: String((source ? source.sourceOrigin : liveSession.origin) ?? ""),
+          release: String((source ? source.releaseName : rel.name) ?? ""),
           ip: String(liveSession.ip || ""),
           remote: Boolean(client.remote),
           measured: Boolean(exp.requested),

@@ -52,9 +52,13 @@ func personalEntryInsert(seed string) string {
 const personalEntriesTable = "local_personal_entries"
 const personalCountsTable = "local_personal_counts"
 
-func personalIndexBackfill() string {
+func personalEntriesBackfill() string {
 	return personalEntryInsert(`SELECT library_id, parent_path, 0, id, 1, name, CAST(0 AS BIGINT) FROM local_personal_folders`) +
-		personalEntryInsert(`SELECT library_id, parent_path, 1, file_id, 1, title, mtime FROM local_personal`) + `
+		personalEntryInsert(`SELECT library_id, parent_path, 1, file_id, 1, title, mtime FROM local_personal`)
+}
+
+func personalIndexBackfill() string {
+	return personalEntriesBackfill() + `
 	INSERT INTO local_personal_counts
 	SELECT library_id, scope, kind, direct, COUNT(*) FROM local_personal_entries
 	GROUP BY library_id, scope, kind, direct;
@@ -63,11 +67,18 @@ func personalIndexBackfill() string {
 
 func restorePersonalIndex(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 	return func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM local_personal_counts; DELETE FROM local_personal_entries;`+personalIndexBackfill())
-		if err != nil {
+		switch version := store.RestoreSourceVersion(ctx, "localmedia"); {
+		case version < 5:
+			// Derived tables are empty. The restore transaction has
+			// resumed their triggers, which fill counts and ranks.
+			_, err := tx.ExecContext(ctx, personalEntriesBackfill())
 			return err
+		case version < 6:
+			return rebuildPersonalRankData(ctx, tx, store.RestoreDialect(ctx))
+		default:
+			// The newer dump already includes both index generations.
+			return nil
 		}
-		return restorePersonalRank(ctx, tx)
 	}, nil
 }
 

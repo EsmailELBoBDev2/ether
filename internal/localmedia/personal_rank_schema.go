@@ -208,7 +208,3 @@ func migratePersonalRank(ctx context.Context, tx *sql.Tx, dialect store.Dialect)
 	}
 	return rebuildPersonalRankData(ctx, tx, dialect)
 }
-
-func restorePersonalRank(ctx context.Context, tx *sql.Tx) error {
-	return RebuildPersonalRanks(ctx, tx, store.RestoreDialect(ctx))
-}

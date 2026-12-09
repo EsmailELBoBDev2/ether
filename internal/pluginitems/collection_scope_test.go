@@ -2,6 +2,7 @@ package pluginitems
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -52,13 +53,15 @@ func TestIndexedCollectionPagesAndPlaylistGrants(t *testing.T) {
 	ctx := t.Context()
 	s, db := openTestService(t, Options{})
 	const plugin, disc, child = "community.books", "album", "chapter"
-	if _, err := s.UpsertKind(ctx, plugin, 10, sampleBookDecl(), false); err != nil {
+	decl := sampleBookDecl()
+	decl.Browse.Sorts = append(decl.Browse.Sorts, "field:pages")
+	if _, err := s.UpsertKind(ctx, plugin, 10, decl, false); err != nil {
 		t.Fatal(err)
 	}
 	items := []core.KindItem{
-		{ID: disc, Level: "series", Title: "The Dune Series"},
+		{ID: disc, Level: "series", Title: "The Dune Series", Fields: map[string]json.RawMessage{"pages": rawJSON(t, 3)}},
 		{ID: child, ParentID: disc, Level: "book", Title: "Dune Chapter"},
-		{ID: "elsewhere", Level: "series", Title: "Dune Elsewhere"},
+		{ID: "elsewhere", Level: "series", Title: "Dune Elsewhere", Fields: map[string]json.RawMessage{"pages": rawJSON(t, 11)}},
 	}
 	if _, err := s.UpsertItems(ctx, plugin, "book", items); err != nil {
 		t.Fatal(err)
@@ -117,7 +120,15 @@ func TestIndexedCollectionPagesAndPlaylistGrants(t *testing.T) {
 		t.Fatalf("next playlist page = %+v, %v, %v, %v", members, positions, more, err)
 	}
 
+	field := q
+	field.Cursor, field.Sort = "", "field:pages:asc"
+	fieldPage, err := s.Browse(ctx, field)
+	if err != nil || len(fieldPage.Items) != 1 || fieldPage.Items[0].ID != disc {
+		t.Fatalf("field page = %+v, %v", fieldPage, err)
+	}
+
 	items[0].Title = "Aardvark"
+	items[0].Fields["pages"] = rawJSON(t, 20)
 	if _, err := s.UpsertItems(ctx, plugin, "book", items[:1]); err != nil {
 		t.Fatal(err)
 	}
@@ -126,4 +137,9 @@ func TestIndexedCollectionPagesAndPlaylistGrants(t *testing.T) {
 	if err != nil || renamed.Total != 2 || len(renamed.Items) != 1 || renamed.Items[0].ID != disc {
 		t.Fatalf("renamed first page = %+v, %v", renamed, err)
 	}
+	fieldPage, err = s.Browse(ctx, field)
+	if err != nil || len(fieldPage.Items) != 1 || fieldPage.Items[0].ID != "elsewhere" {
+		t.Fatalf("updated field page = %+v, %v", fieldPage, err)
+	}
+
 }

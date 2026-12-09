@@ -115,6 +115,9 @@ CREATE TRIGGER plugin_collection_item_sync AFTER INSERT OR UPDATE OF `+collectio
 // atomically with its source membership. Only shared, ordinary item refs are
 // supplied. Part keys have their own storage and never grant the parent item.
 func (s *Service) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id int64, refs []core.ItemRef) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_fields WHERE collection_id=?`, id); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_items WHERE collection_id=?`, id); err != nil {
 		return err
 	}
@@ -132,6 +135,9 @@ func (s *Service) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id i
 		}
 	}
 	if len(refs) > 0 {
+		if _, err := tx.ExecContext(ctx, collectionFieldRebuild+" AND r.collection_id=?", id); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, collectionTallyRebuildSQL+` WHERE collection_id=? AND live=1`+collectionTallyGroupSQL, id); err != nil {
 			return err
 		}

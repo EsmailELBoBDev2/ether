@@ -44,7 +44,9 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 	// cursor even when hundreds of thousands of rows share its value.
 	order := " ORDER BY " + value + " " + dir + ", f.item_ref " + dir + " LIMIT ?"
 	fieldWhere := "f.field = ? AND f.v_text = ''"
-	if !isPG && field.column == "v_int" {
+	if plan.collectionID > 0 {
+		fieldWhere = "f.field = ?"
+	} else if !isPG && field.column == "v_int" {
 		// Spell out the partial-index predicate for SQLite's implication rules.
 		fieldWhere += " AND (f.v_text = '' OR f.v_int <> 0)"
 	}
@@ -56,6 +58,27 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 			val = cur.FloatVal
 		}
 		fieldArgs = append(fieldArgs, val, cur.ItemRef)
+	}
+
+	if plan.collectionID > 0 {
+		from := "plugin_collection_fields f"
+		if !isPG {
+			index := "plugin_collection_field_int"
+			if field.column == "v_real" {
+				index = "plugin_collection_field_real"
+			}
+			from += " INDEXED BY " + index
+		}
+		if isPG {
+			from += " CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=f.item_ref LIMIT 1) i"
+		} else {
+			from += " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=f.item_ref"
+		}
+		query := "SELECT " + cols + ", " + value + " FROM " + from + " WHERE f.collection_id=? AND f.library_id=? AND " +
+			fieldWhere + " AND " + plan.baseWhere + order
+		args := append([]any{plan.collectionID, int64(plan.libraryID)}, fieldArgs...)
+		args = append(args, plan.baseArgs...)
+		return query, append(args, limit)
 	}
 
 	if useDriver || parentRef != "" {
@@ -158,7 +181,7 @@ func (s *Service) browseIndexedField(ctx context.Context, q BrowseQuery, plan br
 	}
 	if len(items) <= limit && includeMissing {
 		missingPlan := plan
-		if !useDriver {
+		if !useDriver && plan.collectionID == 0 {
 			missingPlan.baseWhere, missingPlan.baseArgs = plan.fullWhereAndArgs()
 			missingPlan.driver = nil
 		}

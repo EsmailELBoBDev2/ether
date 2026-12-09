@@ -18,7 +18,7 @@ const personalRankWatchSchema = `
 CREATE TABLE local_personal_rank_watch (
 	library_id BIGINT NOT NULL, scope TEXT NOT NULL, kind INTEGER NOT NULL,
 	coverage INTEGER NOT NULL, ordering INTEGER NOT NULL,
-	prefix TEXT NOT NULL, user_id BIGINT NOT NULL, total BIGINT NOT NULL,
+	prefix TEXT COLLATE %s NOT NULL, user_id BIGINT NOT NULL, total BIGINT NOT NULL,
 	PRIMARY KEY (library_id,scope,kind,coverage,ordering,prefix,user_id)
 );
 CREATE INDEX local_personal_rank_watch_empty ON local_personal_rank_watch

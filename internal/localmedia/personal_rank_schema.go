@@ -24,7 +24,7 @@ func personalRankMigration(dialect store.Dialect) string {
 	if dialect == store.Postgres {
 		collation = `"C"`
 	}
-	schema := personalRankWatchSchema + fmt.Sprintf(`
+	schema := fmt.Sprintf(personalRankWatchSchema, collation) + fmt.Sprintf(`
 	CREATE TABLE local_personal_rank_rows (
 		library_id BIGINT NOT NULL, scope TEXT NOT NULL, kind INTEGER NOT NULL,
 		coverage INTEGER NOT NULL, ordering INTEGER NOT NULL,

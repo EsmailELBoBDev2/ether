@@ -248,6 +248,9 @@ func (a *App) buildAdmin() http.Handler {
 		SystemLoad:   func(context.Context) any { return a.load.Snapshot() },
 		RetestHardware: func() {
 			a.transcoder.RetestHardware()
+			if a.deployment != nil && a.deployment.encoder != nil {
+				a.deployment.encoder.RetestHardware()
+			}
 		},
 		HWAccelStatus: func(context.Context) any {
 			if a.transcoder == nil {

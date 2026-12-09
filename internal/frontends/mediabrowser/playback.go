@@ -1428,10 +1428,6 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 		http.Error(w, "Unauthorized", 401)
 		return
 	}
-	if i.host.Sessions == nil {
-		http.Error(w, "Unavailable", 503)
-		return
-	}
 	var body timelineRequest
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := decode(r, &body); err != nil && !errors.Is(err, io.EOF) {
@@ -1444,6 +1440,22 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 	}
 	if body.PlaySessionId == "" && body.LiveStreamId != "" {
 		body.PlaySessionId = body.LiveStreamId
+	}
+	if timelineThemeItem(body) {
+		if _, err := timelineTicks(body.PositionTicks); err != nil {
+			http.Error(w, "Bad Request", 400)
+			return
+		}
+		if _, err := timelineTicks(body.RunTimeTicks); err != nil {
+			http.Error(w, "Bad Request", 400)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if i.host.Sessions == nil {
+		http.Error(w, "Unavailable", 503)
+		return
 	}
 	if i.catchUpTimeline(w, r, v, body, stopped) {
 		return
@@ -1544,6 +1556,10 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 		i.creditPlay(r, v, body.ItemId)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func timelineThemeItem(body timelineRequest) bool {
+	return themeParentID(body.ItemId) != "" || themeParentID(body.MediaSourceId) != ""
 }
 
 func timelineLiveItem(body timelineRequest) bool {
@@ -1671,13 +1687,17 @@ func directFilePath(path string) bool {
 
 // streamAlias translates client-generated URLs into broker-owned, scoped URLs.
 func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
-	if themeParentID(r.PathValue("id")) != "" {
+	if parentID := themeParentID(r.PathValue("id")); parentID != "" {
 		name := strings.ToLower(r.PathValue("name"))
-		if name != "stream" && name != "stream.m4a" && name != "stream.mp3" {
+		if name != "stream" && name != "stream.m4a" && name != "stream.mp3" && name != "universal" {
 			http.NotFound(w, r)
 			return
 		}
-		r.SetPathValue("id", themeParentID(r.PathValue("id")))
+		mediasafety.SetHeaders(w)
+		if i.protocol == "emby" && queryBool(r, "Static", false) && (name == "stream" || strings.HasPrefix(name, "stream.")) {
+			w = &embyStaticResponse{ResponseWriter: w}
+		}
+		r.SetPathValue("id", parentID)
 		i.themeStream(w, r)
 		return
 	}

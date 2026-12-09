@@ -699,6 +699,9 @@ func (i *instance) browseRoutes() error {
 				return
 			}
 		}
+		if i.writeThemeDetail(w, r, v, wireID) {
+			return
+		}
 		if i.writeExtraDetail(w, r, v, key) {
 			return
 		}
@@ -1511,6 +1514,9 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		// Swiftfin › Media › Live TV › Channels asks /Items for LiveTvChannel.
 		// The catalogue library is the wrong index and was counting every season.
 		i.writeLiveChannelItems(w, r, v)
+		return
+	}
+	if i.writeThemeItemsByID(w, r, v) {
 		return
 	}
 	if unscopedLibraryRequest(r) && i.writeLiveItemsByID(w, r, v) {

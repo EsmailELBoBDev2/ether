@@ -298,7 +298,7 @@ class PlaybackClock:
 
 def play(ether, lab, client, device, ip, package, kind, title, button):
     protocol = "plex" if package == PLEX else "jellyfin"
-    baseline = {session["ID"] for session in ether.sessions()}
+    baseline = {session["ID"] for session in ether.sessions() if not session.get("preparedOnly")}
     ids = set()
     clock = PlaybackClock(protocol)
     result = "failed"
@@ -468,6 +468,40 @@ def plex_select(lab, device, tree, label, marker):
     raise Unavailable(f"Could not focus Plex menu item: {label}")
 
 
+PLEX_CARD = re.compile(r"id=row-scroller-(\d+)-\d+-focusable ")
+
+
+def plex_cards(tree):
+    cards = []
+    focused_row = None
+    for line, labels, point in nodes(tree):
+        card = PLEX_CARD.search(line)
+        if card and labels:
+            focused = ",focused" in line
+            if focused:
+                focused_row = card[1]
+            cards.append((card[1], labels[0], point, focused))
+    return [(label, point, focused) for row, label, point, focused in cards
+            if row == (focused_row or "0")]
+
+
+def plex_cold(lab, device, tree, recent, local_titles):
+    for _ in range(6):
+        for _ in range(3):
+            for label, _, _ in plex_cards(tree):
+                year = re.search(r" \(((?:19|20)\d{2})\)$", label)
+                if (year and int(year[1]) < datetime.now().year
+                        and normalization(label) not in recent
+                        and normalization(label) not in local_titles):
+                    return label, tree
+            lab.press(device, "right*5")
+            tree = lab.tree(device)
+        lab.press(device, "down")
+        tree = lab.tree(device)
+    raise Unavailable("No cold catalogue movie was visible in Plex Movies recommendations")
+
+
+
 def plex_prepare(lab, device, server, kind, recent, local_movies):
     tree = open_app(lab, device, PLEX, reset=True)
     library, name = ("1", "Movies") if kind == "catalogue" else (local_movies[0], "Local Test")
@@ -479,30 +513,12 @@ def plex_prepare(lab, device, server, kind, recent, local_movies):
         title = "Opening presents"
         item = require(locate(tree, label=title, marker="row-scroller-"), "Local Test sample missing in Plex")
     else:
-        title = None
-        for _ in range(4):
-            candidates = [
-                (labels[0], point) for line, labels, point in nodes(tree)
-                if "row-scroller-0-" in line and "-focusable " in line and labels
-                and re.search(r" \((?:19|20)\d{2}\)$", labels[0])
-                and int(labels[0][-5:-1]) < datetime.now().year
-                and normalization(labels[0]) not in recent
-                and normalization(labels[0]) not in local_movies[1]
-            ]
-            if candidates:
-                title, item = candidates[0]
-                break
-            lab.press(device, "right", "right", "right", "right", "right", "right")
-            tree = lab.tree(device)
-        if title is None:
-            raise Unavailable("No cold catalogue movie was visible in Plex Movies")
+        title, tree = plex_cold(lab, device, tree, recent, local_movies[1])
     if kind == "catalogue":
         for _ in range(10):
-            cards = [(labels[0], ",focused" in line)
-                     for line, labels, _ in nodes(tree)
-                     if "row-scroller-0-" in line and "-focusable " in line and labels]
-            selected = next((i for i, (_, focused) in enumerate(cards) if focused), None)
-            wanted = next((i for i, (name, _) in enumerate(cards) if name == title), None)
+            cards = plex_cards(tree)
+            selected = next((i for i, (_, _, focused) in enumerate(cards) if focused), None)
+            wanted = next((i for i, (name, _, _) in enumerate(cards) if name == title), None)
             if selected is None or wanted is None:
                 raise Unavailable(f"Plex could not focus {title} in the lab movie row")
             if selected == wanted:

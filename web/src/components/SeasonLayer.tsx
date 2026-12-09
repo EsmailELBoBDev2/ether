@@ -16,19 +16,21 @@ export interface Season {
 const REFRESH_MS = 30 * 60 * 1000;
 /** Window event a viewer's theme choice fires; detail is the new Season or null. */
 export const SEASON_CHANGED = "ether:season-changed";
+/** Window event fired when plugin changes may have updated the active season. */
+export const SEASON_REFRESH = "ether:season-refresh";
 const GREETED_KEY = "ether.season.greeted";
 
 /**
  * Ether owns the layer; the plugin's CSS only styles `.ether-season::before`
  * and `::after`. The layer is never clickable, sits below the page header
  * (`--season-top`), hides while a video plays and stands still for viewers
- * who ask for reduced motion.
+ * who ask for reduced motion. Placed after plugin CSS so overrides always win.
  */
-const BASE_CSS = `.ether-season{position:fixed;inset:0;pointer-events:none!important;z-index:40;overflow:hidden;contain:strict}
+const BASE_CSS = `.ether-season{position:fixed!important;inset:0!important;pointer-events:none!important;z-index:40!important;overflow:hidden!important;contain:strict!important}
 .ether-season::before,.ether-season::after{pointer-events:none!important}
-.ether-season[data-playing]{display:none}
+.ether-season[data-playing]{display:none!important}
 @media (prefers-reduced-motion:reduce){.ether-season::before,.ether-season::after{animation:none!important}}
-@media print{.ether-season{display:none}}`;
+@media print{.ether-season{display:none!important}}`;
 
 async function fetchSeason(portalToken: string | undefined): Promise<Season | null> {
   if (portalToken === undefined) {
@@ -77,11 +79,13 @@ export function SeasonLayer({ portalToken }: { portalToken?: string }) {
     document.addEventListener("visibilitychange", onVisible);
     const onChanged = (e: Event) => setSeason((e as CustomEvent<Season | null>).detail ?? null);
     window.addEventListener(SEASON_CHANGED, onChanged);
+    if (portalToken === undefined) window.addEventListener(SEASON_REFRESH, load);
     return () => {
       alive = false;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener(SEASON_CHANGED, onChanged);
+      if (portalToken === undefined) window.removeEventListener(SEASON_REFRESH, load);
     };
   }, [portalToken]);
 
@@ -119,7 +123,7 @@ export function SeasonLayer({ portalToken }: { portalToken?: string }) {
   if (!season?.css) return null;
   return (
     <>
-      <style data-ether-season={season.id}>{`${BASE_CSS}\n${season.css}`}</style>
+      <style data-ether-season={season.id}>{`${season.css}\n${BASE_CSS}`}</style>
       <div
         className="ether-season"
         aria-hidden="true"

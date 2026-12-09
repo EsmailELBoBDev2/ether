@@ -1503,6 +1503,7 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 	if err := m.store.putSettings(ctx, id, row); err != nil {
 		return nil, err
 	}
+	m.forgetSeasons(id)
 	for k := range row.Secrets {
 		_ = m.store.deleteDerivedSecret(ctx, id, k)
 	}
@@ -1543,6 +1544,10 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 	if len(resolved) == 0 && r.Manifest.HasCapability(CapDebridProvider) {
 		m.syncDescriptors(ctx, r)
 	}
+	if len(resolved) == 0 && r.Manifest.Ether != nil && r.Manifest.Ether.Contributes.Seasons != nil {
+		m.forgetSeasons(id)
+		m.broadcast(ctx)
+	}
 	return resolved, nil
 }
 
@@ -1563,7 +1568,9 @@ func validateSettingsValues(schema json.RawMessage, values map[string]any) error
 					}
 				}
 				if v, ok := values[name]; ok && v != nil {
-					if msg := settingValueProblem(kind, v); msg != "" {
+					if kind == "rows" {
+						f = append(f, validateRowsSetting("/"+name, t["columns"], v)...)
+					} else if msg := settingValueProblem(kind, v); msg != "" {
 						f = append(f, FieldError{"/" + name, msg})
 					}
 				}
@@ -1615,6 +1622,29 @@ func settingValueProblem(kind string, v any) string {
 		if !ok || (s != "" && !validHexColor(s)) {
 			return "must be a colour like #e3424f"
 		}
+	case "bool":
+		if _, ok := v.(bool); !ok {
+			return "must be true or false"
+		}
+	case "number":
+		switch v.(type) {
+		case float64, int, int64, json.Number:
+		default:
+			return "must be a number"
+		}
+	case "url":
+		s, ok := v.(string)
+		if !ok || (s != "" && !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://")) {
+			return "must be an http or https URL"
+		}
+	case "text", "language":
+		s, ok := v.(string)
+		if !ok {
+			return "must be text"
+		}
+		if len(s) > maxTextareaBytes {
+			return "is longer than 64 KB"
+		}
 	case "rows":
 		rows, ok := v.([]any)
 		if !ok {
@@ -1630,6 +1660,45 @@ func settingValueProblem(kind string, v any) string {
 		}
 	}
 	return ""
+}
+
+func validateRowsSetting(ptr string, rawCols, v any) []FieldError {
+	if msg := settingValueProblem("rows", v); msg != "" {
+		return []FieldError{{ptr, msg}}
+	}
+	rows, _ := v.([]any)
+	cols, _ := rawCols.([]any)
+	if len(cols) == 0 {
+		return nil
+	}
+	var errs []FieldError
+	for i, rawRow := range rows {
+		row, _ := rawRow.(map[string]any)
+		for _, rawCol := range cols {
+			col, ok := rawCol.(map[string]any)
+			if !ok {
+				continue
+			}
+			colName, hasName := firstString(col, "key", "name", "id", "field")
+			colKind, _ := col["kind"].(string)
+			if !hasName || colKind == "" {
+				continue
+			}
+			colPtr := fmt.Sprintf("%s/%d/%s", ptr, i, colName)
+			val, exists := row[colName]
+			if req, _ := col["required"].(bool); req && (!exists || val == nil || val == "") {
+				errs = append(errs, FieldError{colPtr, "is required"})
+				continue
+			}
+			if !exists || val == nil {
+				continue
+			}
+			if msg := settingValueProblem(colKind, val); msg != "" {
+				errs = append(errs, FieldError{colPtr, msg})
+			}
+		}
+	}
+	return errs
 }
 
 func validHexColor(s string) bool {

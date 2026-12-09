@@ -10,6 +10,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins"
 )
 
+// hasSeasons reports whether any enabled plugin contributes seasonal occasions.
+func (a *App) hasSeasons(ctx context.Context) bool {
+	return a.pluginsRT != nil && a.pluginsRT.mgr != nil && a.pluginsRT.mgr.HasSeasonPlugins(ctx)
+}
+
 // seasonFor returns the seasonal occasion a surface shows for a viewer
 // (0 for server-wide surfaces), or nil.
 func (a *App) seasonFor(ctx context.Context, viewerID int64, surface string) any {

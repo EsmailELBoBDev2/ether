@@ -117,7 +117,7 @@ func (m *Manager) SetSeasonPrefs(ctx context.Context, viewerID int64, prefs Seas
 // portal or the console.
 func (m *Manager) SeasonChoices(ctx context.Context, viewerID int64) []SeasonChoice {
 	out := []SeasonChoice{}
-	if m == nil {
+	if m == nil || !m.HasSeasonPlugins(ctx) {
 		return out
 	}
 	now := time.Now()

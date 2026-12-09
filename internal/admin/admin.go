@@ -186,6 +186,9 @@ type Deps struct {
 	AuthenticatePlex func(context.Context, string) (*core.User, error)
 	LinkPlex         func(context.Context, int64, string) error
 
+	// HasSeasons reports whether any enabled plugin contributes seasonal
+	// occasions. Optional; when false or nil, UI surfaces make no season requests.
+	HasSeasons func(ctx context.Context) bool
 	// Season returns the seasonal occasion a surface shows for a viewer
 	// (plugins.ActiveSeason), or nil. Optional.
 	Season func(ctx context.Context, viewerID int64, surface string) any

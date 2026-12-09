@@ -911,7 +911,7 @@ function Gate({ onReady }: { onReady: (animation?: boolean, version?: string) =>
   return (
     <AppProvider boot={boot} reloadBoot={loadBoot}>
       <Shell />
-      {boot.authenticated || !boot.authRequired ? <SeasonLayer /> : null}
+      {(boot.authenticated || !boot.authRequired) && boot.hasSeasons ? <SeasonLayer /> : null}
       {boot.setupComplete && boot.authenticated && boot.version && boot.version !== "dev" ? (
         <AutomaticWhatsNew key={boot.version} version={boot.version} />
       ) : null}

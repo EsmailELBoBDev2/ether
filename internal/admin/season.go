@@ -9,20 +9,28 @@ type SeasonPrefs struct {
 	Off    []string `json:"off"`
 }
 
-// handleSeason is GET /api/season: the occasion the console shows the owner.
+// handleSeason is GET /api/season: the occasion the console shows the signed-in
+// owner (or server-wide occasions only for delegated administrators).
 func (h *Handler) handleSeason(w http.ResponseWriter, r *http.Request) {
 	var season any
 	if h.deps.Season != nil {
-		var owner int64
-		if users, err := h.deps.Users.Users(r.Context()); err == nil {
-			for _, u := range users {
-				if u.IsOwner {
-					owner = u.ID
-					break
+		var viewerID int64
+		access, _ := RequestAccess(r.Context())
+		if !access.Admins {
+			if access.Owner && access.OwnerID > 0 {
+				viewerID = access.OwnerID
+			} else if h.deps.Users != nil {
+				if users, err := h.deps.Users.Users(r.Context()); err == nil {
+					for _, u := range users {
+						if u.IsOwner {
+							viewerID = u.ID
+							break
+						}
+					}
 				}
 			}
 		}
-		season = h.deps.Season(r.Context(), owner, "console")
+		season = h.deps.Season(r.Context(), viewerID, "console")
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"season": season})
@@ -48,6 +56,10 @@ func (h *Handler) handleMeSeason(w http.ResponseWriter, r *http.Request) {
 // seasonal theme choice on /ether/me. PUT answers with the occasion the
 // portal shows now, so the page can redraw at once.
 func (h *Handler) handleMeSeasonPrefs(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPut && !csrfOK(r) {
+		writeError(w, http.StatusForbidden, "csrf", "request rejected")
+		return
+	}
 	u, err := h.portalViewer(r)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "sign in required")

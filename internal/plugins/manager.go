@@ -440,16 +440,19 @@ func (m *Manager) SubscribeInvalidations() func() {
 	unsubscribeSettings := m.deps.Bus.Subscribe(pluginSettingsInvalidation, func(origin []byte) {
 		if string(origin) != m.busOrigin {
 			m.store.invalidateSettings()
+			m.forgetAllSeasons()
 		}
 	})
 	unsubscribeResync := m.deps.Bus.Subscribe(clusterbus.TopicResync, func([]byte) {
 		m.store.invalidateSettings()
+		m.forgetAllSeasons()
 	})
 	unsubscribePlugins := m.deps.Bus.Subscribe("invalidate:plugins", func(origin []byte) {
 		if m.busOrigin != "" && string(origin) == m.busOrigin {
 			return
 		}
 		m.store.invalidateSettings()
+		m.forgetAllSeasons()
 		if m.deps.OnRecordsChanged != nil {
 			defer m.deps.OnRecordsChanged()
 		}
@@ -590,7 +593,7 @@ func (m *Manager) SetGrants(ctx context.Context, id string, g Grants) error {
 	m.pruneBlockedOperatorHosts(id, g.OperatorHosts)
 	m.syncPosterBadgeSets(ctx, r)
 	m.syncLiveFeeds(ctx, r)
-	m.forgetSeasons(id)
+	m.syncSeasons(ctx, r)
 	m.syncFlowsPlugin(ctx, r)
 	m.clearAISearchCache(id)
 	m.closeRuntime(id)
@@ -1725,7 +1728,7 @@ func (m *Manager) SetShadow(ctx context.Context, id string, shadow bool) error {
 	m.mu.Unlock()
 	m.syncPosterBadgeSets(ctx, r)
 	m.syncLiveFeeds(ctx, r)
-	m.forgetSeasons(id)
+	m.syncSeasons(ctx, r)
 	m.broadcast(ctx)
 	return nil
 }

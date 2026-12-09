@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SeasonLayer } from "../components/SeasonLayer";
 import { SchemaField, type FieldDef } from "../pages/settings/SchemaForm";
 import { schemaToFieldGroups } from "../pages/plugins/types";
+import { calls, renderApp } from "./harness";
 
 const WAIT = { timeout: 4000 };
 
@@ -42,6 +43,9 @@ describe("SeasonLayer", () => {
     expect(style).toContain("pointer-events:none");
     expect(style).toContain("prefers-reduced-motion");
     expect(style).toContain(".ether-season::before{content:'';}");
+    expect(style.indexOf(".ether-season::before{content:'';}")).toBeLessThan(
+      style.indexOf("pointer-events:none!important"),
+    );
   });
 
   it("draws nothing without a season or without a token", async () => {
@@ -57,6 +61,14 @@ describe("SeasonLayer", () => {
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("makes no season requests and adds no DOM on the console when no seasons plugin is installed", async () => {
+    const { fake, container } = renderApp("/");
+    await screen.findByRole("button", { name: "Server health: All healthy" }, WAIT);
+    expect(calls(fake, "GET", "/season")).toHaveLength(0);
+    expect(container.querySelector(".ether-season")).toBeNull();
+    expect(document.querySelector("style[data-ether-season]")).toBeNull();
   });
 
   it("hides while a video plays", async () => {

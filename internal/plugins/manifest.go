@@ -528,7 +528,14 @@ func lintSettingsNode(node any, path string, add func(string, string)) {
 					add(path+".columns", "a rows field needs at least one column")
 				}
 				for i, c := range cols {
-					col, _ := c.(map[string]any)
+					col, ok := c.(map[string]any)
+					if !ok {
+						add(fmt.Sprintf("%s.columns[%d]", path, i), "must be a field object")
+						continue
+					}
+					if _, hasKey := firstString(col, "key", "name", "id", "field"); !hasKey {
+						add(fmt.Sprintf("%s.columns[%d].key", path, i), "is required")
+					}
 					ck, _ := col["kind"].(string)
 					if !rowColumnKinds[ck] {
 						add(fmt.Sprintf("%s.columns[%d].kind", path, i), "a rows column cannot use the "+strconv.Quote(ck)+" kind")
@@ -946,8 +953,13 @@ func validateContributes(m Manifest, add func(string, string)) {
 		}
 		label(base+".label", rc.Label, 40)
 	}
-	if c.Seasons != nil && (!strings.HasPrefix(c.Seasons.Route, "/") || len(c.Seasons.Route) > 200 || strings.ContainsAny(c.Seasons.Route, "?# ")) {
-		add("ether.contributes.seasons.route", "must be a plugin path starting with /")
+	if c.Seasons != nil {
+		if !m.HasCapability(CapUI) {
+			add("ether.capabilities", "ui is required for seasons")
+		}
+		if !strings.HasPrefix(c.Seasons.Route, "/") || len(c.Seasons.Route) > 200 || strings.ContainsAny(c.Seasons.Route, "?# ") {
+			add("ether.contributes.seasons.route", "must be a plugin path starting with /")
+		}
 	}
 	if m.HasCapability(CapPosterBadges) && len(c.PosterBadges) == 0 {
 		add("ether.contributes.posterBadges", "is required for poster_badges")

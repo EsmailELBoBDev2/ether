@@ -380,6 +380,10 @@ export function hasFieldError(
   if (f.kind === "group") {
     return f.fields.some((child) => hasFieldError(child, errors, path));
   }
+  if (f.kind === "rows") {
+    const ptrPrefix = "/" + path.split(".").map(pointerKey).join("/") + "/";
+    return Object.keys(errors).some((k) => k.startsWith(`${path}.`) || k.startsWith(ptrPrefix));
+  }
   return false;
 }
 
@@ -533,7 +537,15 @@ function SchemaFieldBody({
           className={rowClassName}
           title={<label htmlFor={id}>{def.label}</label>}
           description={description}
-          control={<ColorControl id={id} label={def.label} value={value} onChange={onChange} />}
+          control={
+            <ColorControl
+              id={id}
+              label={def.label}
+              value={value}
+              onChange={onChange}
+              disabled={isDisabled}
+            />
+          }
         />
       );
     case "rows":
@@ -1869,11 +1881,13 @@ function ColorControl({
   label,
   value,
   onChange,
+  disabled,
 }: {
   id: string;
   label: string;
   value: unknown;
   onChange: (v: unknown) => void;
+  disabled?: boolean;
 }) {
   const text = typeof value === "string" ? value : "";
   const [draft, setDraft] = useState(text);
@@ -1883,7 +1897,8 @@ function ColorControl({
       <input
         type="color"
         aria-label={label}
-        className="h-8 w-10 cursor-pointer rounded border border-border bg-transparent p-0.5"
+        disabled={disabled}
+        className="h-8 w-10 cursor-pointer rounded border border-border bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-50"
         value={HEX_COLOR.test(text) ? text : "#000000"}
         onChange={(e) => onChange(e.currentTarget.value)}
       />
@@ -1891,6 +1906,7 @@ function ColorControl({
         id={id}
         className="w-28 font-mono"
         aria-label={t("{label} hex code", { label })}
+        disabled={disabled}
         placeholder="#e3424f"
         value={draft}
         onChange={(e) => {
@@ -1941,7 +1957,7 @@ function RowsControl({
   const titleOf = (row: Obj, i: number) =>
     nameOf(row) || t("{label} {number}", { label: def.label, number: i + 1 });
   const hasError = (i: number) =>
-    Object.keys(errors ?? {}).some((k) => k.startsWith(`${path}.${i}.`));
+    def.columns.some((col) => Boolean(errorForPath(errors, `${path}.${i}.${col.key}`)));
   return (
     <div className="space-y-2">
       {rows.map((row, i) => {

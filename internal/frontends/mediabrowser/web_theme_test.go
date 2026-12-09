@@ -115,10 +115,12 @@ func TestJellyfinSeasonCSSMapsTheLayerOntoBody(t *testing.T) {
 	if got := jellyfinSeasonCSS("  "); got != "" {
 		t.Fatalf("empty season CSS = %q", got)
 	}
-	css := jellyfinSeasonCSS(".ether-season::before{color:red}\n.ether-season-x{}\n.ether-season")
+	css := jellyfinSeasonCSS(".ether-season::before{color:red}\n.ether-season::after{opacity:.5}\n.ether-season-x{}\n.ether-season{display:none}")
 	for _, want := range []string{
 		"body::before{color:red}",
+		"body::after{opacity:.5}",
 		".ether-season-x{}",
+		".ether-season{display:none}",
 		"body:has(.videoPlayerContainer)::before",
 		"pointer-events:none!important",
 		"prefers-reduced-motion",
@@ -127,7 +129,10 @@ func TestJellyfinSeasonCSSMapsTheLayerOntoBody(t *testing.T) {
 			t.Fatalf("missing %q in\n%s", want, css)
 		}
 	}
-	if strings.Contains(css, ".ether-season::") || strings.HasSuffix(strings.TrimSpace(css), ".ether-season") {
-		t.Fatalf("layer selector left unmapped:\n%s", css)
+	if strings.Contains(css, ".ether-season::") || strings.Contains(css, "body{display:none}") {
+		t.Fatalf("unexpected selector mapping:\n%s", css)
+	}
+	if strings.Index(css, "body::before{color:red}") > strings.Index(css, "pointer-events:none!important") {
+		t.Fatalf("safety overrides must come after plugin CSS:\n%s", css)
 	}
 }

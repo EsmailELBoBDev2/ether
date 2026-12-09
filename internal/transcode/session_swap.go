@@ -705,12 +705,30 @@ func (s *Session) CheckSwap(info core.MediaInfo) error {
 	return s.contract.check(info, s.m.feat)
 }
 
+// CanSwapToVideoCopy reports whether any replacement input could switch the
+// currently delivered HLS stream to a video copy without re-opening playback.
+func (s *Session) CanSwapToVideoCopy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.canSwapToVideoCopyLocked()
+}
+
+func (s *Session) canSwapToVideoCopyLocked() bool {
+	if s.closed || s.copyFallback || s.wantTrack != 0 {
+		return false
+	}
+	if s.contract != nil {
+		return s.contract.copied
+	}
+	return s.decision.VideoCopy
+}
+
 // SwapWouldCopyVideo is a preference only; CheckSwap remains the admission
 // check. It evaluates the probed stream against the delivered contract.
 func (s *Session) SwapWouldCopyVideo(info core.MediaInfo) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if info.Estimated || info.Video() == nil || s.closed {
+	if info.Estimated || info.Video() == nil || !s.canSwapToVideoCopyLocked() {
 		return false
 	}
 	d := adaptToContract(s.audioMatchBaseDecision(), s.info, info, s.container, s.contract)

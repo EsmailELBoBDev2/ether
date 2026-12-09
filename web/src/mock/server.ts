@@ -97,6 +97,7 @@ import { createCalendarMock } from "./calendar";
 import { createFlowsMock } from "./flows";
 import { createLiveTVMock } from "./livetv";
 import { createExtendMock } from "./extend";
+import { createLocalFoldersMock } from "./localFolders";
 import { TEMPLATE_BUNDLES, TEMPLATES } from "./templates";
 import { NOT_RATED, RATING_LEVELS, canonicalRating } from "../lib/contentRatings";
 
@@ -3068,11 +3069,55 @@ export function createFakeServer(opts: FakeOptions = {}) {
     },
     sync: { pluginId: "ether.music", kindKey: "recording", generation: 1, items: 18 },
   });
+  mockLibs.push({
+    id: 12,
+    key: "lf-12",
+    name: "Local Media",
+    source: "local-folders",
+    mediaType: "",
+    sources: [],
+    present: {
+      vela: { type: "movies" },
+      plex: { base: "movie" },
+      mediaBrowser: { collectionType: "movies" },
+    },
+    sort: 12,
+    hidden: false,
+    createdAt: "2026-10-01T00:00:00Z",
+    updatedAt: "2026-12-09T02:45:00Z",
+    itemCount: 1570,
+  });
+  const localFolders = createLocalFoldersMock({
+    createLibraryRecord: (name: string) => {
+      const id = Math.max(0, ...mockLibs.map((l) => Number(l.id))) + 1;
+      const lib: Record<string, unknown> = {
+        id,
+        key: `lf-${id}`,
+        name,
+        source: "local-folders",
+        mediaType: "",
+        sources: [],
+        present: {},
+        sort: id,
+        hidden: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      mockLibs.push(lib);
+      return hydrateLib(lib);
+    },
+  });
   function matchesCollectionScope(title: FakeTitle, scope: string): boolean {
     if (scope === "all" || scope === "mixed" || scope === title.type) return true;
     if (!scope.startsWith("library:")) return false;
     const library = mockLibs.find((lib) => `library:${lib.id}` === scope);
-    if (!library || library.source === "plugin" || library.mediaType !== title.type) return false;
+    if (
+      !library ||
+      library.source === "plugin" ||
+      library.source === "local-folders" ||
+      library.mediaType !== title.type
+    )
+      return false;
     return !hiddenByRules(
       title,
       (library.rules ?? []) as VisibilityGroup[],
@@ -3086,7 +3131,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     card,
     libraries: () =>
       mockLibs
-        .filter((l) => !l.hidden)
+        .filter((l) => !l.hidden && l.source !== "local-folders")
         .map((l) => {
           const kind = l.kind as { media?: string } | undefined;
           const media = kind?.media;
@@ -3349,7 +3394,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ]
         : [];
     }
-    if (!lib.sources)
+    if (lib.source === "local-folders") {
+      lib.sources = Array.isArray(lib.sources) ? lib.sources : [];
+    } else if (!lib.sources)
       lib.sources = [
         lib.source === "plugin"
           ? `plugin:${lib.pluginId}:${lib.kindKey}`
@@ -3366,7 +3413,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
     }
     const rules = (lib.rules ?? []) as VisibilityGroup[];
     const fallback = String(lib.visibilityDefault ?? "show");
-    if (lib.source !== "plugin" && (rules.length || fallback === "hide")) {
+    if (lib.source === "local-folders") {
+      lib.noVisibleTitles = false;
+    } else if (lib.source !== "plugin" && (rules.length || fallback === "hide")) {
       lib.noVisibleTitles = !catalog.some(
         (title) =>
           (!lib.mediaType || title.type === lib.mediaType) &&
@@ -4258,6 +4307,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
       });
     }
 
+    if (seg[0] === "local-folders") {
+      const lfRes = localFolders.handle(
+        method,
+        seg,
+        url,
+        (body && typeof body === "object" ? body : {}) as Record<string, unknown>,
+      );
+      if (lfRes) return lfRes;
+    }
     const route = `${method} /${seg.join("/")}`;
     if (
       (seg[0] === "libraries" && seg[1] !== "preview") ||
@@ -8034,7 +8092,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
     if (seg[0] === "catalog" && seg[1] === "title" && seg[2]) {
       const t = byKey.get(decodeURIComponent(seg[2]));
       const titleRequest = method === "POST" && seg.length === 3;
-      const followed = !t && titleRequest ? calendar.title(decodeURIComponent(seg[2])) : null;
+      const decodedKey = decodeURIComponent(seg[2]);
+      const followed =
+        !t && titleRequest ? (calendar.title(decodedKey) ?? localFolders.title(decodedKey)) : null;
       if (followed) return json(followed);
       if (!t) return err(404, "not_found", "no such title");
       const children = manualSeasons.get(t.key);

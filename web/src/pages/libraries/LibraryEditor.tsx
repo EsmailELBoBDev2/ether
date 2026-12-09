@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
+  Folder,
   Layers,
   Link2,
   ListFilter,
@@ -27,11 +28,18 @@ import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
 import { AddStremioCatalogue, SourceIcon, sourceOwner } from "./CatalogueSources";
 import { useStreamEvent } from "../../lib/stream";
 import { LibraryMetadataSource } from "./LibraryMetadataSource";
+import { LocalFoldersDrawer } from "./LocalFoldersDrawer";
 import { TitlesComeFrom } from "./TitlesComeFrom";
 import { libraryListSourceID, LibraryListSourceFields } from "./LibraryListSource";
 import { isSourceComplete, newSourceFromDescriptor } from "../../lib/rules";
 import type { Source } from "../../lib/contract";
 import { textOf } from "../../lib/extend";
+
+const LEGACY_LOCAL_FOLDER_PLUGINS = new Set([
+  "community.local.folders",
+  "tv.ether.examples.local-folders",
+  "community.studio.localfiles",
+]);
 
 function LibrarySourceRow({
   icon,
@@ -119,8 +127,8 @@ function pickerDescription(source: CatalogueSource) {
 
 /**
  * Create a library from the Libraries page: first choose where titles come
- * from (TMDB catalogue or an installed content-kind plugin), then either
- * add visible rules or walk the plugin's setup wizard.
+ * from (TMDB catalogue, local folders, or an installed content-kind plugin),
+ * then either add visible rules, pick folders, or walk the plugin's setup wizard.
  */
 export function NewLibraryDrawer({
   onClose,
@@ -131,7 +139,9 @@ export function NewLibraryDrawer({
   onCreated: (lib: Library) => void;
   onPluginOpened: (libId?: number) => void;
 }) {
-  const [step, setStep] = useState<"source" | "narrow" | "tmdb" | "all" | "collection">("source");
+  const [step, setStep] = useState<
+    "source" | "narrow" | "tmdb" | "all" | "collection" | "local-folders"
+  >("source");
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
   const [listSource, setListSource] = useState<CatalogueSource | null>(null);
@@ -149,7 +159,9 @@ export function NewLibraryDrawer({
     void registry.reload();
   });
   const query = search.trim().toLocaleLowerCase();
-  const sources = registry.data ?? [];
+  const sources = (registry.data ?? []).filter(
+    (s) => !(s.pluginId && LEGACY_LOCAL_FOLDER_PLUGINS.has(s.pluginId)),
+  );
   if (pluginChoice) {
     const save = async () => {
       setBusy(true);
@@ -191,6 +203,14 @@ export function NewLibraryDrawer({
       <AddStremioCatalogue
         onClose={() => setAdding(false)}
         onAdded={() => void registry.reload()}
+      />
+    );
+  if (step === "local-folders")
+    return (
+      <LocalFoldersDrawer
+        onBack={() => setStep("source")}
+        onClose={onClose}
+        onCreated={onCreated}
       />
     );
   if (listSource)
@@ -263,6 +283,12 @@ export function NewLibraryDrawer({
   };
   const card =
     "flex w-full items-center gap-3 rounded-xl border border-border p-4 text-left hover:bg-surface-hover";
+  const localFoldersTitle = t("Local folders");
+  const localFoldersDesc = t("Movies, TV shows, and home videos from folders on your drives");
+  const showLocalFolders = `${localFoldersTitle} ${localFoldersDesc}`
+    .toLocaleLowerCase()
+    .includes(query);
+
   return (
     <Drawer
       open
@@ -347,6 +373,7 @@ export function NewLibraryDrawer({
                   .toLocaleLowerCase()
                   .includes(query),
             );
+            const includeLocalRow = groups.includes("builtin") && showLocalFolders;
             const connectHint = t("Connect in Integrations");
             const missing = groups.includes("arr")
               ? [
@@ -360,10 +387,20 @@ export function NewLibraryDrawer({
                     ),
                 )
               : [];
-            if (!rows.length && !missing.length) return null;
+            if (!rows.length && !missing.length && !includeLocalRow) return null;
             return (
               <section key={label} aria-label={label} className="space-y-2">
                 <h3 className="text-sm font-medium text-fg-muted">{label}</h3>
+                {includeLocalRow ? (
+                  <LibrarySourceRow
+                    icon={<Folder size={18} />}
+                    title={localFoldersTitle}
+                    description={localFoldersDesc}
+                    singleLine
+                    disabled={busy}
+                    onClick={() => setStep("local-folders")}
+                  />
+                ) : null}
                 {rows.map((source) => {
                   const row = {
                     icon: <SourceIcon source={source} />,

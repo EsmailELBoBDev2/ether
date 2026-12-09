@@ -23,6 +23,8 @@ import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
 import { LibraryEditor } from "./LibraryEditor";
 import { LibrarySettings } from "./LibrarySettings";
 import { LibraryTabsSection } from "./LibraryTabsSection";
+import { LocalFoldersTab, LocalHomeVideosTab, LocalNeedsLookTab } from "./LocalFoldersLibrary";
+import { localFoldersApi } from "./localFoldersApi";
 import { PluginBrowse } from "./PluginBrowse";
 import {
   DeleteGuardChoice,
@@ -138,26 +140,37 @@ function LibraryRulesTab({
   );
 }
 
-/** One library: Browse · Rules · Tabs · Settings. */
+/** One library: Browse · Rules · Tabs · Settings (or Folders · Needs a look · Home videos · Settings for local-folders). */
 export function LibraryPage() {
   const { id: rawId, tab: rawTab } = useParams();
   const navigate = useNavigate();
   const { health, refreshDashboard } = useApp();
   const [params, setParams] = useSearchParams();
   const [savingAsLibrary, setSavingAsLibrary] = useState(false);
+  const [addingLocalFolder, setAddingLocalFolder] = useState(false);
   const [syncBusy, setSyncBusy] = useState<"keep" | "force" | "sync" | "full" | null>(null);
   const id = Number(rawId);
   const { locale } = useLocale();
   const library = useAsync((signal) => librariesApi.get(id, signal, locale), [id, locale]);
   const lib = library.data?.id === id ? library.data : null;
+  const isLocalFolders = lib?.source === "local-folders";
+  const localRoots = useAsync(
+    (signal) =>
+      isLocalFolders && lib ? localFoldersApi.listRoots(lib.id, signal) : Promise.resolve([]),
+    [isLocalFolders, lib?.id],
+  );
   const activeTabLabel =
-    rawTab === "rules"
-      ? t("Rules")
-      : rawTab === "tabs" && !lib?.presentations.adapterOnly
-        ? t("Tabs")
-        : rawTab === "settings"
-          ? t("Settings")
-          : null;
+    rawTab === "needs-look"
+      ? t("Needs a look")
+      : rawTab === "personal"
+        ? t("Home videos")
+        : rawTab === "rules"
+          ? t("Rules")
+          : rawTab === "tabs" && !lib?.presentations.adapterOnly
+            ? t("Tabs")
+            : rawTab === "settings"
+              ? t("Settings")
+              : null;
   usePageTitle(lib ? [t("Libraries"), lib.name, activeTabLabel] : null);
   const catalogHealth = health.find((h) => h.id === "catalog");
   const pluginRunning = Boolean(lib?.source === "plugin" && lib.sync?.running);
@@ -207,13 +220,29 @@ export function LibraryPage() {
       </Workspace>
     );
 
-  const tabs = [
-    { key: "browse", label: t("Browse") },
-    { key: "rules", label: t("Rules") },
-    ...(!lib.presentations.adapterOnly ? [{ key: "tabs", label: t("Tabs") }] : []),
-    { key: "settings", label: t("Settings") },
-  ];
-  const tab = tabs.some((x) => x.key === rawTab) ? rawTab! : "browse";
+  const roots = localRoots.data ?? [];
+  const needsLookTotal = roots.reduce((sum, r) => sum + (r.needsLookCount || 0), 0);
+  const anyRootOffline = roots.some((r) => !r.online);
+
+  const tabs = isLocalFolders
+    ? [
+        { key: "folders", label: t("Folders") },
+        {
+          key: "needs-look",
+          label: t("Needs a look"),
+          count: needsLookTotal > 0 ? needsLookTotal : undefined,
+        },
+        { key: "personal", label: t("Home videos") },
+        { key: "settings", label: t("Settings") },
+      ]
+    : [
+        { key: "browse", label: t("Browse") },
+        { key: "rules", label: t("Rules") },
+        ...(!lib.presentations.adapterOnly ? [{ key: "tabs", label: t("Tabs") }] : []),
+        { key: "settings", label: t("Settings") },
+      ];
+  const defaultTab = isLocalFolders ? "folders" : "browse";
+  const tab = tabs.some((x) => x.key === rawTab) ? rawTab! : defaultTab;
   const catalogType = lib.mediaType || "";
   const syncGuard =
     lib.source === "plugin" && !lib.sync?.running ? resolveDeleteGuard(lib.sync) : null;
@@ -230,7 +259,21 @@ export function LibraryPage() {
         titleIcon={lib.logo ? <LibrarySourceIcon library={lib} size={24} /> : undefined}
         actions={
           <>
-            {lib.source === "builtin" && catalogHealth ? (
+            {isLocalFolders ? (
+              <>
+                {roots.length > 0 ? (
+                  <LevelBadge
+                    level={anyRootOffline ? "warn" : "ok"}
+                    label={anyRootOffline ? t("Folder offline") : t("Online")}
+                  />
+                ) : null}
+                {tab === "folders" ? (
+                  <Button size="sm" onClick={() => setAddingLocalFolder(true)}>
+                    <Plus size={14} /> {t("Add folder")}
+                  </Button>
+                ) : null}
+              </>
+            ) : lib.source === "builtin" && catalogHealth ? (
               <LevelBadge
                 level={catalogHealth.level}
                 label={catalogHealth.level === "ok" ? t("Healthy") : catalogHealth.summary}
@@ -245,7 +288,7 @@ export function LibraryPage() {
             ) : lib.sync?.lastError ? (
               <LevelBadge level="error" label={t("Sync failed")} />
             ) : null}
-            {tab === "browse" && lib.source !== "plugin" ? (
+            {tab === "browse" && !isLocalFolders && lib.source !== "plugin" ? (
               <Button size="sm" variant="outline" onClick={() => setSavingAsLibrary(true)}>
                 <Plus size={14} /> {t("Save view as library")}
               </Button>
@@ -253,18 +296,53 @@ export function LibraryPage() {
           </>
         }
       >
-        <div className={tab === "settings" || tab === "tabs" ? "[&>div]:!mb-0" : undefined}>
+        <div
+          className={
+            tab === "settings" || tab === "tabs" || isLocalFolders ? "[&>div]:!mb-0" : undefined
+          }
+        >
           <SubtabNav
             ariaLabel={t("Library sections")}
             className="library-section-tabs"
             active={tab}
             onSelect={(key) =>
-              navigate(key === "browse" ? `/libraries/${id}` : `/libraries/${id}/${key}`)
+              navigate(key === defaultTab ? `/libraries/${id}` : `/libraries/${id}/${key}`)
             }
             tabs={tabs}
           />
         </div>
-        {tab === "browse" ? (
+        {isLocalFolders ? (
+          tab === "folders" ? (
+            <LocalFoldersTab
+              libraryId={lib.id}
+              roots={roots}
+              loading={localRoots.loading}
+              error={localRoots.error}
+              addingFolder={addingLocalFolder}
+              onCloseAddFolder={() => setAddingLocalFolder(false)}
+              onOpenAddFolder={() => setAddingLocalFolder(true)}
+              onReload={async () => {
+                await Promise.all([localRoots.reload(), library.reload()]);
+              }}
+            />
+          ) : tab === "needs-look" ? (
+            <LocalNeedsLookTab
+              libraryId={lib.id}
+              roots={roots}
+              onResolved={async () => {
+                await Promise.all([localRoots.reload(), library.reload()]);
+              }}
+            />
+          ) : tab === "personal" ? (
+            <LocalHomeVideosTab libraryId={lib.id} />
+          ) : (
+            <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
+              <div className="space-y-5 px-3 py-4">
+                <LibrarySettings library={lib} onSaved={() => void library.reload()} />
+              </div>
+            </div>
+          )
+        ) : tab === "browse" ? (
           lib.source === "plugin" ? (
             <PluginBrowse
               key={lib.id}

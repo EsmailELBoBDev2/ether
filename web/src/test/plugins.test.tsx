@@ -383,11 +383,11 @@ describe("Server › Plugins (WS10a)", () => {
     renderPlugins("/plugins/marketplace");
 
     expect(await screen.findByText("SubDL Subtitles")).toBeTruthy();
-    expect(screen.getByText("Local folders")).toBeTruthy();
+    expect(screen.getByText("Home Assistant")).toBeTruthy();
     expect(screen.getByText("Pluto TV")).toBeTruthy();
 
     // Every catalogue entry has a Reviewed badge, and Pluto TV shows Installed + Update available.
-    expect(screen.getAllByText("Reviewed").length).toBeGreaterThanOrEqual(4);
+    expect(screen.getAllByText("Reviewed").length).toBeGreaterThanOrEqual(3);
     expect(screen.getByText("Update available")).toBeTruthy();
 
     // Submit link and Refresh action live in the section header.
@@ -418,7 +418,7 @@ describe("Server › Plugins (WS10a)", () => {
     const searchInput = screen.getByLabelText("Search catalogue");
     fireEvent.change(searchInput, { target: { value: "SubDL" } });
     expect(screen.getByText("SubDL Subtitles")).toBeTruthy();
-    expect(screen.queryByText("Local folders")).toBeNull();
+    expect(screen.queryByText("Home Assistant")).toBeNull();
 
     // Open SubDL Subtitles card drawer and install via {kind:"catalogue", id}
     fireEvent.click(screen.getByText("SubDL Subtitles"));
@@ -605,8 +605,8 @@ describe("Server › Plugins (WS10a)", () => {
     cleanup();
     customIntercept = null;
     renderPlugins("/plugins/marketplace");
-    expect(await screen.findByText("Local folders")).toBeTruthy();
-    expect(screen.queryByText("LF")).toBeNull();
+    expect(await screen.findByText("Home Assistant")).toBeTruthy();
+    expect(screen.queryByText("HA")).toBeNull();
   });
 
   it("preserves passing setup step details per step in SetupWizard", async () => {

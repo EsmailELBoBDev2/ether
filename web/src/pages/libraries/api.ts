@@ -356,7 +356,7 @@ export interface Library {
   key: string;
   name: string;
   sources?: string[];
-  source: "builtin" | "plugin" | "catalogue" | "collection";
+  source: "builtin" | "plugin" | "catalogue" | "collection" | "local-folders";
   mediaType?: string;
   metadataSource?: string;
   pluginId?: string;

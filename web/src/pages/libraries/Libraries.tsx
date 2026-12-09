@@ -56,6 +56,7 @@ export default function Libraries() {
 
 function sourceBadge(lib: Library): string {
   if (lib.source === "builtin") return lib.mediaType === "show" ? t("TV shows") : t("Movies");
+  if (lib.source === "local-folders") return t("Local folders");
   if (lib.source === "catalogue") return t("Catalogue sources");
   if (lib.source === "collection") return t("Collection");
   return lib.pluginName || lib.pluginId || t("Plugin");
@@ -167,9 +168,14 @@ function LibrariesList() {
   const confirmDelete = async (lib: Library) => {
     const ok = await confirmDialog({
       title: t("Delete {name}?", { name: lib.name }),
-      message: t("Delete the library “{name}”? Media and watch history are kept.", {
-        name: lib.name,
-      }),
+      message:
+        lib.source === "local-folders"
+          ? t("Delete the library “{name}”? Your files on disk and watch history are kept.", {
+              name: lib.name,
+            })
+          : t("Delete the library “{name}”? Media and watch history are kept.", {
+              name: lib.name,
+            }),
       confirmLabel: t("Delete"),
       tone: "danger",
     });
@@ -207,19 +213,24 @@ function LibrariesList() {
             const sources =
               lib.source === "collection"
                 ? t("Collection")
-                : registry.data
-                    ?.filter(
-                      (source) =>
-                        lib.sources?.includes(source.id) ||
-                        source.libraries.some((item) => item.id === lib.id),
-                    )
-                    .map(sourceLabel)
-                    .join(", ");
+                : lib.source === "local-folders"
+                  ? t("Local folders")
+                  : registry.data
+                      ?.filter(
+                        (source) =>
+                          lib.sources?.includes(source.id) ||
+                          source.libraries.some((item) => item.id === lib.id),
+                      )
+                      .map(sourceLabel)
+                      .join(", ");
             const syncBad = lib.sync?.lastError;
             const syncGuard = lib.sync?.running ? null : resolveDeleteGuard(lib.sync);
             const pluginDisabled = isDisabledPluginError(syncBad);
             const removable =
-              lib.source === "catalogue" || lib.source === "collection" || lib.source === "plugin";
+              lib.source === "catalogue" ||
+              lib.source === "collection" ||
+              lib.source === "plugin" ||
+              lib.source === "local-folders";
             const menuItems: ContextMenuEntry[] = [
               {
                 key: "rename",

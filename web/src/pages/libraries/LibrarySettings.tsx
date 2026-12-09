@@ -146,6 +146,7 @@ function previewPresent(resolved: ResolvedPresentations, switches: AppSwitchPatc
 }
 
 function libraryKindValue(lib: Library): string {
+  if (lib.source === "local-folders") return t("Local folders");
   if (lib.source === "plugin") {
     const kind = lib.kind?.label?.trim() || lib.kindKey || lib.name;
     const plugin = lib.pluginName?.trim() || lib.pluginId?.trim() || "";
@@ -717,40 +718,42 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
     <>
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="min-w-0 space-y-5">
-          <TitlesComeFrom
-            library={library}
-            sources={draft.sources}
-            onChange={(sources) => setDraft({ ...draft, sources })}
-          >
-            {library.source === "collection" ? (
-              <SettingsRow
-                title={t("Collection")}
-                description={
-                  collectionSources.data?.find((c) => c.id === draft.collectionId)?.name ??
-                  t("Collection")
-                }
-                control={
-                  <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
-                    {t("Change")}
-                  </Button>
-                }
-              />
-            ) : null}
-            {library.source !== "plugin" ? (
-              <SettingsRow
-                title={t("Details from")}
-                description={t("Sets the source for artwork, credits and episode lists.")}
-                control={
-                  <LibraryMetadataSource
-                    mediaType={library.mediaType}
-                    value={draft.metadataSource}
-                    onChange={(metadataSource) => setDraft({ ...draft, metadataSource })}
-                    disabled={saving}
-                  />
-                }
-              />
-            ) : null}
-          </TitlesComeFrom>
+          {library.source !== "local-folders" ? (
+            <TitlesComeFrom
+              library={library}
+              sources={draft.sources}
+              onChange={(sources) => setDraft({ ...draft, sources })}
+            >
+              {library.source === "collection" ? (
+                <SettingsRow
+                  title={t("Collection")}
+                  description={
+                    collectionSources.data?.find((c) => c.id === draft.collectionId)?.name ??
+                    t("Collection")
+                  }
+                  control={
+                    <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+                      {t("Change")}
+                    </Button>
+                  }
+                />
+              ) : null}
+              {library.source !== "plugin" ? (
+                <SettingsRow
+                  title={t("Details from")}
+                  description={t("Sets the source for artwork, credits and episode lists.")}
+                  control={
+                    <LibraryMetadataSource
+                      mediaType={library.mediaType}
+                      value={draft.metadataSource}
+                      onChange={(metadataSource) => setDraft({ ...draft, metadataSource })}
+                      disabled={saving}
+                    />
+                  }
+                />
+              ) : null}
+            </TitlesComeFrom>
+          ) : null}
           <SettingsSection title={t("Basics")}>
             <SettingsRow
               title={t("Name")}
@@ -815,7 +818,9 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
               onChange={(presentApps) => setDraft({ ...draft, presentApps })}
             />
           )}
-          {!resolvedPresentations.adapterOnly && library.hasVideo ? (
+          {!resolvedPresentations.adapterOnly &&
+          library.hasVideo &&
+          library.source !== "local-folders" ? (
             <LibraryReleasesSection library={library} />
           ) : null}
           {library.source === "plugin" && library.kind?.sync?.mode !== "push" ? (
@@ -839,7 +844,8 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
           {library.source === "builtin" ||
           library.source === "catalogue" ||
           library.source === "collection" ||
-          library.source === "plugin" ? (
+          library.source === "plugin" ||
+          library.source === "local-folders" ? (
             <SettingsSection title={t("Remove")}>
               <SettingsRow
                 title={t("Delete this library")}
@@ -909,7 +915,10 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
             </div>
           ) : null}
           <p className="mt-4 text-sm text-fg-muted">
-            {t("Titles from: {sources}", { sources: sourceNames.join(", ") })}
+            {t("Titles from: {sources}", {
+              sources:
+                library.source === "local-folders" ? t("Local folders") : sourceNames.join(", "),
+            })}
           </p>
           <p className="mt-3 text-sm text-fg-muted">
             {draft.hidden

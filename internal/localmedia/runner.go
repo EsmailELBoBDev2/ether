@@ -400,6 +400,20 @@ func (r *Runner) AddRoot(ref RootRef) {
 	}
 }
 
+// KickDir rescans one directory of a root in the background: the
+// Arr webhook entry point, where an import names the folder that
+// changed and nothing else may be walked.
+func (r *Runner) KickDir(rootID, dirRel string) {
+	ctx := r.baseCtx
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		if _, err := r.Rescan(ctx, rootID, dirRel); err != nil && ctx.Err() == nil {
+			r.log.Warn("local folders targeted rescan failed", "root", rootID, "dir", dirRel, "err", err)
+		}
+	}()
+}
+
 // Kick scans a root in the background, outside any request path. It is
 // the "a root was added" and Rescan-button entry point.
 func (r *Runner) Kick(rootID string) {

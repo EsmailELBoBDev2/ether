@@ -247,7 +247,7 @@ var tierUntouchedTables = []string{
 	"collections_addon_imports",
 	// Arr download jobs store release files. Connections, categories and
 	// webhook registrations store integration state.
-	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_webhooks",
+	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_webhooks", "arr_local_roots",
 	// Expiring audio fallback verdicts are rebuilt on playback.
 	"playback_audio_fallback",
 	// A derived index of the title references in collections_specs, which

@@ -144,9 +144,10 @@ func (a *App) materializeLocalTitles(ctx context.Context, titles []localmedia.Ma
 // localArrForRoot returns Arr-asserted identities for the files an
 // Arr manages under one local root, keyed by path relative to the
 // root. It reads the stored Arr snapshots (no Arr round trips) and
-// translates paths with the connection's existing Arr→Ether mapping;
-// full auto-discovery arrives in wave 3. With no Arr configured, or
-// no mapping, every file takes Ether's own matching path.
+// translates paths with the connection's mappings: the owner's
+// manual mapping first, then the ones discovery worked out from
+// real files (arr_local_roots). With no Arr configured, or no
+// mapping, every file takes Ether's own matching path.
 func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[string]identify.ArrInfo, error) {
 	if a.cfg == nil || a.db == nil || strings.TrimSpace(root.Path) == "" {
 		return nil, nil
@@ -154,7 +155,11 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 	rootPath := filepath.Clean(root.Path)
 	out := map[string]identify.ArrInfo{}
 	for _, row := range a.cfg.Read().ArrIntegrations {
-		if row.Disabled || row.ArrPath == "" || row.EtherPath == "" {
+		if row.Disabled {
+			continue
+		}
+		mappings := a.arrPathMappings(ctx, row)
+		if len(mappings) == 0 {
 			continue
 		}
 		source := core.CatalogueSourceStorageKey(core.ArrCatalogueSourcePrefix + row.ID)
@@ -195,16 +200,19 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 				if raw == "" {
 					return
 				}
-				rel, ok := relativeArrPath(row.ArrPath, slashArrPath(raw))
-				if !ok {
+				for _, m := range mappings {
+					rel, ok := relativeArrPath(m.ArrRoot, slashArrPath(raw))
+					if !ok {
+						continue
+					}
+					etherAbs := filepath.Join(m.EtherRoot, filepath.FromSlash(rel))
+					rootRel, err := filepath.Rel(rootPath, etherAbs)
+					if err != nil || !filepath.IsLocal(rootRel) {
+						continue
+					}
+					out[filepath.ToSlash(rootRel)] = info
 					return
 				}
-				etherAbs := filepath.Join(row.EtherPath, filepath.FromSlash(rel))
-				rootRel, err := filepath.Rel(rootPath, etherAbs)
-				if err != nil || !filepath.IsLocal(rootRel) {
-					return
-				}
-				out[filepath.ToSlash(rootRel)] = info
 			}
 			if row.Kind == "sonarr" {
 				byPath := map[string]*identify.ArrInfo{}

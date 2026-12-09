@@ -423,8 +423,10 @@ func (i *instance) failFor(w http.ResponseWriter, v *frontend.Viewer, err error,
 	failWithPolicy(w, policy, v, err, requests...)
 }
 
-// Keep the same retry window with the shorter preparation retry hint.
-const preparationRetryAttempts = 6
+// A play that is still preparing can need half a minute when several
+// releases are probed and passed over (for example for audio language),
+// so poll every second for up to 45 s rather than giving up after 6.
+const preparationRetryAttempts = 45
 
 func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, err error, requests ...*http.Request) {
 	if len(requests) > 0 && requests[0] != nil && frontend.SearchWasSuperseded(requests[0].Context()) {
@@ -462,14 +464,15 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		pending = frontend.ErrPrepareSlow
 	}
 	if code, msg, seconds := frontend.PlaybackPending(pending, acceptLanguage); seconds > 0 {
-		class, attempts := "capacity", preparationRetryAttempts
+		// Preparation still running is a source wait, not a full server.
+		attempts := preparationRetryAttempts
 		if code != "preparation_pending" {
 			// A source search or a download service's queue is a wait, not
 			// a failure: poll at most every 30 s for up to about 20 minutes.
-			class, seconds, attempts = "source", min(seconds, 30), 40
+			seconds, attempts = min(seconds, 30), 40
 		}
 		frontend.SetPlaybackRetry(w, code, seconds)
-		send(w, http.StatusServiceUnavailable, object{"error": object{"class": class, "code": code, "message": msg, "retry": object{"allowed": true, "afterSeconds": seconds, "maxAttempts": attempts}}})
+		send(w, http.StatusServiceUnavailable, object{"error": object{"class": "source", "code": code, "message": msg, "retry": object{"allowed": true, "afterSeconds": seconds, "maxAttempts": attempts}}})
 		return
 	}
 	var capErr *frontend.ProviderConnectionCapError

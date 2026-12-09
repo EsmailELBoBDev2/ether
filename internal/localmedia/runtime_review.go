@@ -101,5 +101,5 @@ func (s *Service) storeRuntimeReview(ctx context.Context, root Root, f File, nee
 		return err
 	}
 	s.notifyMembershipChanged(root.LibraryID)
-	return s.refreshCounts(ctx, root.ID)
+	return nil
 }

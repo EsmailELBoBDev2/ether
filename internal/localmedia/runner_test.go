@@ -225,7 +225,19 @@ func TestRunnerEndToEnd(t *testing.T) {
 		t.Fatalf("episode releases: %d, %v", len(rels), err)
 	}
 
-	// A rescan of an unchanged tree does no matching and no searches.
+	// Simulate a saved match from before duration checks. A full scan
+	// reviews the existing identity without looking up a new match.
+	if err := svc.ApplyProposals(ctx, root.ID, []localmedia.Proposal{{
+		RelPath: short.RelPath, Kind: "movie", Source: "parse+search", Confidence: 1,
+		Candidates: []localmedia.Candidate{{TMDB: 603, Kind: "movie"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if restored := find("Short copy", ".mkv"); restored.MatchState != localmedia.StateMatched {
+		t.Fatalf("saved match: %+v", restored)
+	}
+
+	// A rescan of an unchanged tree does no filename matching or searches.
 	searches := fake.searches()
 	now = now.Add(time.Hour)
 	sum, err = runner.ScanRoot(ctx, rootID)
@@ -234,6 +246,13 @@ func TestRunnerEndToEnd(t *testing.T) {
 	}
 	if sum.Changes != 0 || fake.searches() != searches {
 		t.Fatalf("unchanged rescan: changes=%d searches %d -> %d", sum.Changes, searches, fake.searches())
+	}
+
+	if reviewed := find("Short copy", ".mkv"); reviewed.MatchState != localmedia.StateNeedsLook {
+		t.Fatalf("saved short match after review: %+v", reviewed)
+	}
+	if rels, err := svc.LocalReleases(ctx, movieID, -1, 0); err != nil || len(rels) != 2 {
+		t.Fatalf("movie releases after review: %d, %v", len(rels), err)
 	}
 
 	// Delete the episode: one scan strikes it, the next confirms.

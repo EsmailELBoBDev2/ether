@@ -247,10 +247,12 @@ func TestOwnedRelayLongGOPCopyTarget(t *testing.T) {
 			if tc.wantLongCuts == 0 && !p.ingest.gapNext {
 				t.Fatal("rejected long cuts did not mark a discontinuity for the next cut")
 			}
-			clock = clock.Add(10 * time.Second)
-			p.tl.mu.Lock()
-			p.tl.tickLocked(clock)
-			p.tl.mu.Unlock()
+			for until := clock.Add(10 * time.Second); clock.Before(until); {
+				clock = clock.Add(ownedTick)
+				p.tl.mu.Lock()
+				p.tl.tickLocked(clock)
+				p.tl.mu.Unlock()
+			}
 
 			nextTarget, segs := parseOwned(t, []byte(renderOwnedPlaylist(p.tl)))
 			if nextTarget != target {

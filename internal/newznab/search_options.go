@@ -56,9 +56,11 @@ type searchFlight struct {
 	results []core.Release
 	err     error
 	// incomplete records that the leader's request missed part of its
-	// answer (core.NoteSearchIncomplete), and private the private copies it
-	// saw (core.PrivateHashes); both set before done closes.
+	// answer (core.NoteSearchIncomplete), gapUntil that it missed only
+	// gaps (core.NoteSearchGap) and until when, and private the private
+	// copies it saw (core.PrivateHashes); all set before done closes.
 	incomplete bool
+	gapUntil   time.Time
 	private    []string
 	// partial records that the leader's source reported its answer partial
 	// (core.NoteSourcePartial); set before done closes.
@@ -702,9 +704,7 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 				if errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded) {
 					continue
 				}
-				if f.incomplete {
-					core.NoteSearchIncomplete(ctx)
-				}
+				f.noteCoverage(ctx)
 				if f.partial {
 					core.NoteSourcePartial(ctx)
 				}
@@ -730,10 +730,13 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 			rctx, private := core.WithPrivateHashes(rctx)
 			rctx, partial := core.WithSourcePartial(rctx)
 			defer func() {
-				f.results, f.err, f.incomplete, f.private = slices.Clone(res), err, coverage.Incomplete(), private.Hashes()
-				if f.incomplete {
-					core.NoteSearchIncomplete(ctx)
+				f.results, f.err, f.private = slices.Clone(res), err, private.Hashes()
+				if until, gapOnly := coverage.GapOnly(); gapOnly {
+					f.gapUntil = until
+				} else {
+					f.incomplete = coverage.Incomplete()
 				}
+				f.noteCoverage(ctx)
 				if f.partial = partial.Load(); f.partial {
 					core.NoteSourcePartial(ctx)
 				}
@@ -746,6 +749,15 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 		}()
 	}
 	return nil, ctx.Err()
+}
+
+// noteCoverage notes on ctx what the flight's request missed.
+func (f *searchFlight) noteCoverage(ctx context.Context) {
+	if f.incomplete {
+		core.NoteSearchIncomplete(ctx)
+	} else if !f.gapUntil.IsZero() {
+		core.NoteSearchGap(ctx, f.gapUntil)
+	}
 }
 
 func snapshotSearchSlots(slots []searchSlot, searchStart time.Time, unfinishedStatus string) ([]core.Release, []core.IndexerSearchStatus, []core.IndexerRef, error) {
@@ -836,7 +848,7 @@ func (m *Manager) recordSlotsAfterWait(ctx context.Context, req core.SearchReque
 		}
 		e := ""
 		if s.err != nil {
-			core.NoteSearchIncomplete(ctx)
+			noteSearchMiss(ctx, s.err)
 			e = s.err.Error()
 		}
 		timings = append(timings, SearchTiming{Indexer: s.name, Duration: s.duration, Err: e})

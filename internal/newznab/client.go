@@ -2037,14 +2037,14 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	// A search that reads a season lookup's answer leaves these checks to
 	// the lookup's one real request.
 	seasonRow := c.readsSeason(ctx, req)
-	if !seasonRow && c.searchExhausted(ctx) {
-		if debuggate.Enabled(ctx, c.logger()) {
-			c.logger().Debug("newznab search skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "budget_exhausted"}, safeRequestLogAttrs(req)...)...)
-		}
-		c.emit(Event{Kind: "search", Purpose: usagePurpose(ctx), BudgetExhausted: true})
-		return nil, fmt.Errorf("indexer %q: %w: %w", c.Name(), errLocalBudget, core.ErrBudgetExhausted)
-	}
 	if !seasonRow {
+		if until, exhausted := c.searchExhausted(ctx); exhausted {
+			if debuggate.Enabled(ctx, c.logger()) {
+				c.logger().Debug("newznab search skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "budget_exhausted"}, safeRequestLogAttrs(req)...)...)
+			}
+			c.emit(Event{Kind: "search", Purpose: usagePurpose(ctx), BudgetExhausted: true})
+			return nil, &searchGapError{until: until, err: fmt.Errorf("indexer %q: %w: %w", c.Name(), errLocalBudget, core.ErrBudgetExhausted)}
+		}
 		if err := c.searchPaused(ctx); err != nil {
 			if debuggate.Enabled(ctx, c.logger()) {
 				c.logger().Debug("newznab search skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "rate_limit_or_paused"}, safeRequestLogAttrs(req)...)...)
@@ -2544,14 +2544,14 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	pack := req
 	pack.Episode = 0
 	seasonRow := c.readsSeason(ctx, pack)
-	if !seasonRow && c.searchExhausted(ctx) {
-		if debuggate.Enabled(ctx, c.logger()) {
-			c.logger().Debug("newznab rescue skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "budget_exhausted"}, safeRequestLogAttrs(req)...)...)
-		}
-		c.emit(Event{Kind: "search", Purpose: usagePurpose(ctx), BudgetExhausted: true})
-		return nil, fmt.Errorf("indexer %q: %w: %w", c.Name(), errLocalBudget, core.ErrBudgetExhausted)
-	}
 	if !seasonRow {
+		if until, exhausted := c.searchExhausted(ctx); exhausted {
+			if debuggate.Enabled(ctx, c.logger()) {
+				c.logger().Debug("newznab rescue skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "budget_exhausted"}, safeRequestLogAttrs(req)...)...)
+			}
+			c.emit(Event{Kind: "search", Purpose: usagePurpose(ctx), BudgetExhausted: true})
+			return nil, &searchGapError{until: until, err: fmt.Errorf("indexer %q: %w: %w", c.Name(), errLocalBudget, core.ErrBudgetExhausted)}
+		}
 		if err := c.searchPaused(ctx); err != nil {
 			if debuggate.Enabled(ctx, c.logger()) {
 				c.logger().Debug("newznab rescue skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "rate_limit_or_paused"}, safeRequestLogAttrs(req)...)...)
@@ -3288,7 +3288,7 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 	if seasonRow {
 		results, err = run(context.WithValue(runCtx, seasonGuardKey{}, func(ctx context.Context, do func(context.Context) (int, error)) error {
 			// The checks Search skipped for this search, in its order.
-			if c.searchExhausted(ctx) {
+			if _, exhausted := c.searchExhausted(ctx); exhausted {
 				c.emit(Event{Kind: "search", Purpose: usagePurpose(ctx), BudgetExhausted: true})
 				return fmt.Errorf("indexer %q: %w: %w", c.Name(), errLocalBudget, core.ErrBudgetExhausted)
 			}

@@ -285,6 +285,10 @@ type searchCacheEntry struct {
 	// req is the request the results answer, with the enrichment its
 	// writer applied.
 	req core.SearchRequest
+	// gapUntil is set on an answer that lacks only indexers Ether refused
+	// without a request (core.NoteSearchGap): the earliest time one of
+	// them can be asked again, when the entry expires.
+	gapUntil time.Time
 }
 
 // serves reports whether e answers req. Each part of the enrichment a
@@ -1688,7 +1692,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if !cached {
 		searchCtx, hitCoverage := core.WithSearchCoverage(searchCtx)
 		results, cached, searchErr = s.searchWithNumbering(searchCtx, &sreq, forceFresh)
-		cachedIncomplete = cached && hitCoverage.Incomplete()
+		_, gapOnly := hitCoverage.GapOnly()
+		cachedIncomplete = cached && hitCoverage.Incomplete() && !gapOnly
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		s.log.Info("playback trace: resolver.searchCached",
@@ -2704,6 +2709,8 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		if entry.incomplete {
 			core.NoteSearchIncomplete(ctx)
 			gather.MarkIncomplete()
+		} else if !entry.gapUntil.IsZero() {
+			core.NoteSearchGap(ctx, entry.gapUntil)
 		}
 		if ls != nil {
 			s.finishLiveSearch(ls, cached)
@@ -2827,6 +2834,8 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 				if answer.incomplete {
 					core.NoteSearchIncomplete(ctx)
 					gather.MarkIncomplete()
+				} else if !answer.gapUntil.IsZero() {
+					core.NoteSearchGap(ctx, answer.gapUntil)
 				}
 				return answer.results, false, nil
 			}
@@ -2893,9 +2902,10 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		gather.MarkIncomplete()
 	}
 	if !liveOwnedByBg {
+		incomplete, gapUntil := s.searchCoverage(coverage, results)
 		s.publishSearchAnswer(searchCtx, ls, searchCacheEntry{
 			req: req, results: results, private: private.Hashes(),
-			incomplete: partial || coverage.Incomplete() || ctx.Err() != nil,
+			incomplete: partial || incomplete || ctx.Err() != nil, gapUntil: gapUntil,
 		})
 		s.finishLiveSearch(ls, results)
 	}
@@ -2962,6 +2972,18 @@ func (s *Service) storeSearchCache(req core.SearchRequest, results []core.Releas
 
 const incompleteSearchTTL = 30 * time.Second
 
+// searchCoverage reports whether a fleet answer is incomplete. One that
+// lacks only indexers Ether refused without a request (core.NoteSearchGap)
+// is not: gapUntil is when the first of them can be asked again, and the
+// answer is cached like a complete one until then. One that found nothing
+// stays incomplete, since a refused indexer may hold the title.
+func (s *Service) searchCoverage(coverage *core.SearchCoverage, results []core.Release) (incomplete bool, gapUntil time.Time) {
+	if until, gapOnly := coverage.GapOnly(); gapOnly && len(results) > 0 && until.After(s.now()) {
+		return false, until
+	}
+	return coverage.Incomplete(), time.Time{}
+}
+
 // publishSearchAnswer records the shared fleet answer before waking followers.
 func (s *Service) publishSearchAnswer(ctx context.Context, ls *liveSearch, entry searchCacheEntry) {
 	// A drawer's episode search can include rows derived from a season
@@ -2997,6 +3019,9 @@ func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWri
 		ttl = min(ttl, incompleteSearchTTL)
 	} else if len(entry.results) == 0 {
 		ttl = min(ttl, freshReleaseCooloff)
+	}
+	if !entry.incomplete && !entry.gapUntil.IsZero() {
+		ttl = min(ttl, entry.gapUntil.Sub(now))
 	}
 	entry.results = slices.Clone(entry.results)
 	if entry.incomplete && old.incomplete && len(old.results) > 0 && now.Before(old.expires) &&

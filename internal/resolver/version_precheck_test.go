@@ -221,3 +221,67 @@ func TestVersionPrechecksBoundedAndGated(t *testing.T) {
 		t.Fatal("pre-checked without a health checker")
 	}
 }
+
+// Jellyfin and Emby open a picked version as the exact release its menu
+// showed (the handle names it). Reading that handle checks that release, and
+// the exact Play reuses the check. An unknown release is not checked, and
+// Auto or an automatically chosen version never takes the check.
+func TestPickedReleasePlayReusesPrecheck(t *testing.T) {
+	f := newPrecheckFixture(t, nil)
+	ctx := context.Background()
+	id := f.slot.Release.ID
+	if n := f.svc.PrecheckVersions(ctx, f.req, "missing-release", core.Release{}, 1); n != 0 {
+		t.Fatalf("an unknown release was pre-checked %d times", n)
+	}
+	if !strings.Contains(f.log.String(), "reason=unknown_release") {
+		t.Fatalf("an unknown release was skipped silently:\n%s", f.log.String())
+	}
+	if n := f.svc.PrecheckVersions(ctx, f.req, id, core.Release{}, 1); n != 1 {
+		t.Fatalf("pre-checks started = %d", n)
+	}
+	f.waitChecked(t, id)
+	if got := f.health.count(id); got != 1 {
+		t.Fatalf("pre-check health checks = %d", got)
+	}
+	pick := f.req
+	pick.Prefer, pick.PreferredOnly = id, true
+	res, err := f.svc.Resolve(core.WithExactReleaseChoice(ctx, f.slot.Release), pick)
+	if err != nil || res == nil || res.Release.ID != id {
+		t.Fatalf("picked play = %+v, %v; want %s", res, err, id)
+	}
+	if got := f.health.count(id); got != 1 {
+		t.Fatalf("Play checked the pre-checked release again: %d checks", got)
+	}
+	if f.entry(t, id) != nil {
+		t.Fatal("pre-check was not taken by the Play")
+	}
+	if !strings.Contains(f.log.String(), "picked version warm reused") {
+		t.Fatalf("reuse not logged:\n%s", f.log.String())
+	}
+	for _, line := range strings.Split(f.log.String(), "\n") {
+		if strings.Contains(line, "picked version warm") && (strings.Contains(line, "Signal") || strings.Contains(line, id) || strings.Contains(line, "missing-release")) {
+			t.Fatalf("log names the title or release: %s", line)
+		}
+	}
+
+	// A version chosen automatically (a remembered release, not this pick)
+	// leaves the pre-check alone and checks for itself.
+	g := newPrecheckFixture(t, nil)
+	gid := g.slot.Release.ID
+	if n := g.svc.PrecheckVersions(ctx, g.req, gid, core.Release{}, 1); n != 1 {
+		t.Fatalf("pre-checks started = %d", n)
+	}
+	g.waitChecked(t, gid)
+	auto, err := g.svc.Resolve(ctx, g.req)
+	if err != nil || auto == nil || auto.Release.ID != g.auto || g.entry(t, gid) == nil {
+		t.Fatalf("Auto played %+v, %v (want %s) or took the pick's pre-check", auto, err, g.auto)
+	}
+	automatic := g.req
+	automatic.Prefer, automatic.PreferredOnly = gid, true
+	if _, err := g.svc.Resolve(core.WithAutomaticVersion(ctx), automatic); err != nil {
+		t.Fatal(err)
+	}
+	if g.entry(t, gid) == nil {
+		t.Fatal("an automatic version took the pick's pre-check")
+	}
+}

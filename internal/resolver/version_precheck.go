@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,13 +57,15 @@ type versionPrecheckState struct {
 
 // PrecheckVersions starts the candidate check for the releases filling req's
 // non-Auto version slots, so a later Play of one of them does not wait for
-// it. selector limits the work to one slot (a slot selector or the concrete
-// release it was shown with); offer, when set, is the release the viewer's
-// menu showed for that pick, which Play validates first. Only Usenet releases
-// whose health is not already known are checked, at most limit of them
-// (capped at maxVersionPrechecks). It never starts an indexer search: it
-// waits for the search the detail page started, then uses its final answer.
-// It returns the number of checks started and does not wait for them.
+// it. selector limits the work to one pick: a slot selector, or a concrete
+// release (a Jellyfin or Emby version handle names the release its Play
+// opens, and that release alone is checked, never the slot's current
+// filling). offer, when set, is the release the viewer's menu showed for that
+// pick. Only Usenet releases whose health is not already known are checked,
+// at most limit of them (capped at maxVersionPrechecks). It never starts an
+// indexer search: it waits for the search the detail page started, then uses
+// its final answer. It returns the number of checks started and does not
+// wait for them. A pick it does not check is logged with the reason.
 func (s *Service) PrecheckVersions(ctx context.Context, req core.ResolveRequest, selector string, offer core.Release, limit int) int {
 	if s == nil || s.health == nil || req.Title == nil || req.Title.Key.IsPluginKey() || ctx.Err() != nil {
 		return 0
@@ -79,10 +82,34 @@ func (s *Service) PrecheckVersions(ctx context.Context, req core.ResolveRequest,
 		return 0
 	}
 	limit = min(max(limit, 1), maxVersionPrechecks)
+	title := req.Title.Key
 	var targets []core.Release
-	if s.precheckable(ctx, offer) {
-		targets = append(targets, offer)
-	} else if offer.ID == "" || core.IsExplicitVersionSlotSelector(offer.ID) {
+	consider := func(rel core.Release) {
+		if reason := s.precheckSkip(ctx, rel); reason != "" {
+			s.logger().Info("picked version warm skipped", "title_key", title, "release_ref", logredact.Fingerprint(rel.ID), "reason", reason)
+			return
+		}
+		targets = append(targets, rel)
+	}
+	switch {
+	case selector != "" && !core.IsExplicitVersionSlotSelector(selector):
+		// The handle names its release: the menu's record of it, or the
+		// resolver's own record of that release for this title.
+		rel := offer
+		if rel.ID != selector {
+			rel = core.Release{}
+			if found, key, ok := s.LookupReleaseMeta(selector); ok && key == title {
+				rel = found
+			}
+		}
+		if rel.ID == "" {
+			s.logger().Info("picked version warm skipped", "title_key", title, "release_ref", logredact.Fingerprint(selector), "reason", "unknown_release")
+			break
+		}
+		consider(rel)
+	case offer.ID != "" && !core.IsExplicitVersionSlotSelector(offer.ID):
+		consider(offer)
+	default:
 		var final []core.ReleaseVariant
 		started := make(chan struct{})
 		timer := time.AfterFunc(versionPrecheckSearchStart, func() { close(started) })
@@ -93,6 +120,7 @@ func (s *Service) PrecheckVersions(ctx context.Context, req core.ResolveRequest,
 		if err != nil || ctx.Err() != nil {
 			return 0
 		}
+		filled := 0
 		for _, v := range final {
 			if len(targets) >= limit {
 				break
@@ -103,9 +131,14 @@ func (s *Service) PrecheckVersions(ctx context.Context, req core.ResolveRequest,
 			if selector != "" && v.ID != selector && v.Release.ID != selector {
 				continue
 			}
-			if s.precheckable(ctx, v.Release) {
-				targets = append(targets, v.Release)
+			if v.Release.ID == "" || strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
+				continue // a slot no release fills yet
 			}
+			filled++
+			consider(v.Release)
+		}
+		if filled == 0 {
+			s.logger().Info("picked version warm skipped", "title_key", title, "reason", "no_filled_slot", "slots", len(final))
 		}
 	}
 	n := 0
@@ -120,14 +153,27 @@ func (s *Service) PrecheckVersions(ctx context.Context, req core.ResolveRequest,
 // precheckable reports whether rel is a concrete Usenet release whose Play
 // would run a health check that is not already answered.
 func (s *Service) precheckable(ctx context.Context, rel core.Release) bool {
-	if rel.ID == "" || strings.HasPrefix(rel.ID, core.VersionSelectorPrefix) || protocolOf(rel) != core.ProtocolUsenet || rel.OpensOnDemand() {
-		return false
+	return s.precheckSkip(ctx, rel) == ""
+}
+
+// precheckSkip names why rel is not pre-checked, or "" when it is.
+func (s *Service) precheckSkip(ctx context.Context, rel core.Release) string {
+	switch {
+	case rel.ID == "" || strings.HasPrefix(rel.ID, core.VersionSelectorPrefix):
+		return "no_release"
+	case protocolOf(rel) != core.ProtocolUsenet:
+		return "not_usenet"
+	case rel.OpensOnDemand():
+		return "on_demand"
+	case s.isBadRelease(rel):
+		return "bad_release"
+	case s.recentlyFailedRelease(rel):
+		return "recently_failed"
+	case s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(rel)):
+		// A verified release is answered by the verified cache at Play.
+		return "verified"
 	}
-	if s.isBadRelease(rel) || s.recentlyFailedRelease(rel) {
-		return false
-	}
-	// A verified release is answered by the verified cache at Play.
-	return !s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(rel))
+	return ""
 }
 
 func (s *Service) startVersionPrecheck(title *core.Title, rel core.Release) bool {
@@ -245,11 +291,27 @@ func sameReleaseSource(a, b core.Release) bool {
 // pre-check when nothing else is checking it yet. The candidate, its order
 // and every later check are unchanged.
 func (s *Service) adoptVersionPrecheck(ctx context.Context, title core.RatingKey, cands []candidate, checks *candidateChecks) {
-	if len(cands) == 0 || cands[0].prepared != nil {
+	if len(cands) > 0 {
+		s.adoptVersionPrecheckAt(ctx, title, cands, 0, checks)
+	}
+}
+
+// adoptPickedReleasePrecheck is adoptVersionPrecheck for the viewer's own
+// pick of a listed release: Jellyfin and Emby open a picked version as the
+// exact release its menu showed, so that release is the preferred
+// candidate, not a slot's lead. Only that candidate may reuse the check.
+func (s *Service) adoptPickedReleasePrecheck(ctx context.Context, title core.RatingKey, cands []candidate, release string, checks *candidateChecks) {
+	if i := slices.IndexFunc(cands, func(c candidate) bool { return c.rel.ID == release }); i >= 0 {
+		s.adoptVersionPrecheckAt(ctx, title, cands, i, checks)
+	}
+}
+
+func (s *Service) adoptVersionPrecheckAt(ctx context.Context, title core.RatingKey, cands []candidate, i int, checks *candidateChecks) {
+	if cands[i].prepared != nil {
 		return
 	}
-	if warm := s.takeVersionPrecheck(title, cands[0].rel); warm != nil {
-		cands[0].prepared = checks.adopt(ctx, s, cands[0].rel, warm)
+	if warm := s.takeVersionPrecheck(title, cands[i].rel); warm != nil {
+		cands[i].prepared = checks.adopt(ctx, s, cands[i].rel, warm)
 	}
 }
 

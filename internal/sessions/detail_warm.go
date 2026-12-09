@@ -212,7 +212,7 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 	}
 	caps := b.playCaps(v, req.Protocol, req.Device, declared)
 	if exact {
-		return b.precheckVersion(ctx, pre, v, req, caps)
+		return b.precheckVersion(ctx, pre, v, title, req, caps)
 	}
 	return warm.Prewarm(context.WithoutCancel(ctx), v, req.Item, caps, core.PrewarmOptions{
 		Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true,
@@ -221,18 +221,32 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 
 // precheckVersion runs a picked version's source check ahead of its Play.
 // The handle must still name req.Item (and req.ResolvedRelease, when the
-// caller resolved it) on this surface; the release checked is the one the
-// viewer's menu showed for it, or the one that fills its slot.
-func (b *Broker) precheckVersion(ctx context.Context, pre core.VersionPrechecker, v *core.Viewer, req frontend.PlanRequest, caps core.ClientCaps) bool {
+// caller resolved it) on this surface. The release checked is the one Plan
+// opens for that handle: the release the viewer's menu showed for it, or
+// for a slot shown before any release filled it, the slot's current local
+// pick, recovered exactly as Plan recovers it.
+func (b *Broker) precheckVersion(ctx context.Context, pre core.VersionPrechecker, v *core.Viewer, title *core.Title, req frontend.PlanRequest, caps core.ClientCaps) bool {
 	h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
 	scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
 	item, release, err := h.lookupRow(frontend.WithQuietIdentity(ctx), scope, req.Version)
 	if err != nil || item != req.Item || release == "" || (req.ResolvedRelease != "" && release != req.ResolvedRelease) || core.IsAutoVersionSelector(release) {
 		return false
 	}
-	offer := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, normalizeVersionHandle(req.Version)).Release
-	if offer.ID != "" && !core.IsExplicitVersionSlotSelector(release) && offer.ID != release {
-		offer = core.Release{} // a concrete handle names its own release
+	shown := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, normalizeVersionHandle(req.Version))
+	if core.IsExplicitVersionSlotSelector(release) && shown.Release.ID == "" && b.deps.ProjectVersionSlots != nil {
+		local := core.WithLocalResponse(core.WithColdDetail(ctx, title.Key))
+		slots, _ := b.deps.ProjectVersionSlots(local, core.ResolveRequest{Title: title, Client: caps, User: v}, core.MaxVariants, true)
+		for _, slot := range slots {
+			if slot.ID == release {
+				shown = slot
+				break
+			}
+		}
+	}
+	offer := shown.Release
+	if offer.ID != "" && (core.IsExplicitVersionSlotSelector(offer.ID) || core.IsAutoVersionSelector(offer.ID) ||
+		(!core.IsExplicitVersionSlotSelector(release) && offer.ID != release)) {
+		offer = core.Release{} // a placeholder, or another release than the handle names
 	}
 	return pre.PrecheckVersion(context.WithoutCancel(ctx), v, req.Item, caps, release, offer)
 }

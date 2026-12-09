@@ -14,6 +14,7 @@ type precheckRecordingPlayback struct {
 	*fakePlayback
 	warmed    int
 	prechecks []string
+	offers    []string
 }
 
 func (p *precheckRecordingPlayback) Prewarm(context.Context, *core.User, core.RatingKey, core.ClientCaps, core.PrewarmOptions) bool {
@@ -21,8 +22,9 @@ func (p *precheckRecordingPlayback) Prewarm(context.Context, *core.User, core.Ra
 	return true
 }
 
-func (p *precheckRecordingPlayback) PrecheckVersion(_ context.Context, _ *core.User, _ core.RatingKey, _ core.ClientCaps, selector string, _ core.Release) bool {
+func (p *precheckRecordingPlayback) PrecheckVersion(_ context.Context, _ *core.User, _ core.RatingKey, _ core.ClientCaps, selector string, offer core.Release) bool {
 	p.prechecks = append(p.prechecks, selector)
+	p.offers = append(p.offers, offer.ID)
 	return true
 }
 
@@ -46,6 +48,13 @@ func TestWarmDetailVersionHandlePrechecksOnlyThatVersion(t *testing.T) {
 		CanPlay: func(*core.Viewer, bool, time.Time) bool { return true }, BitrateLimit: func(*core.Viewer) int { return 0 },
 		OnTimeline: func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {}, Lookup: lookup, MediaLookup: lookup,
 		Variants: func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error) {
+			return variants, nil
+		},
+		ProjectVersionSlots: func(ctx context.Context, req core.ResolveRequest, _ int, labels bool) ([]core.ReleaseVariant, error) {
+			// Plan's recovery: a local, labelled projection for this viewer.
+			if !labels || !core.LocalResponse(ctx) || req.User == nil || req.Title == nil {
+				return nil, nil
+			}
 			return variants, nil
 		},
 	})
@@ -73,8 +82,10 @@ func TestWarmDetailVersionHandlePrechecksOnlyThatVersion(t *testing.T) {
 
 	picked := base
 	picked.Version, picked.ResolvedRelease, picked.Intent.ExactVersion = handle, slot, true
-	if !b.WarmDetail(ctx, picked) || len(pb.prechecks) != 1 || pb.prechecks[0] != slot || pb.warmed != 0 {
-		t.Fatalf("picked version: prechecks=%v warmed=%d", pb.prechecks, pb.warmed)
+	// The menu showed the slot before a release filled it: the check is of
+	// the slot's current local pick, the release Plan opens for it.
+	if !b.WarmDetail(ctx, picked) || len(pb.prechecks) != 1 || pb.prechecks[0] != slot || pb.offers[0] != "rel-slot" || pb.warmed != 0 {
+		t.Fatalf("picked version: prechecks=%v offers=%v warmed=%d", pb.prechecks, pb.offers, pb.warmed)
 	}
 
 	for name, req := range map[string]frontend.PlanRequest{
@@ -94,6 +105,23 @@ func TestWarmDetailVersionHandlePrechecksOnlyThatVersion(t *testing.T) {
 	if len(pb.prechecks) != 1 || pb.warmed != 0 {
 		t.Fatalf("refused requests did work: prechecks=%v warmed=%d", pb.prechecks, pb.warmed)
 	}
+
+	// A handle naming a concrete release checks that release: with the
+	// menu's record of it when there is one, and never another release.
+	concrete, err := vh.Issue(ctx, scope, item, "rel-slot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact := picked
+	exact.Version, exact.ResolvedRelease = concrete, "rel-slot"
+	if !b.WarmDetail(ctx, exact) || pb.prechecks[1] != "rel-slot" || pb.offers[1] != "" {
+		t.Fatalf("concrete handle: prechecks=%v offers=%v", pb.prechecks, pb.offers)
+	}
+	vh.(frontend.VersionOfferRecorder).RememberVersionOffer(scope, concrete, core.ReleaseVariant{ID: slot, Release: core.Release{ID: "rel-slot", Protocol: core.ProtocolUsenet}})
+	if !b.WarmDetail(ctx, exact) || pb.prechecks[2] != "rel-slot" || pb.offers[2] != "rel-slot" {
+		t.Fatalf("shown concrete handle: prechecks=%v offers=%v", pb.prechecks, pb.offers)
+	}
+	pb.prechecks, pb.offers = pb.prechecks[:1], pb.offers[:1]
 
 	if !b.WarmDetail(ctx, base) || pb.warmed != 1 || len(pb.prechecks) != 1 {
 		t.Fatalf("plain detail: prechecks=%v warmed=%d", pb.prechecks, pb.warmed)

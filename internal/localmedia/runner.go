@@ -474,6 +474,15 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 	lock.Lock()
 	defer lock.Unlock()
 
+	var retryStored bool
+	if mode == modeFull {
+		// On an empty root every discovered file reaches matching through
+		// the change set. Only existing roots need the stored-file pass.
+		if err := r.svc.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_files WHERE root_id=?)`,
+			root.ID).Scan(&retryStored); err != nil {
+			return ScanSummary{}, err
+		}
+	}
 	if err := r.svc.MarkScanStarted(ctx, root.ID); err != nil {
 		return ScanSummary{}, err
 	}
@@ -513,7 +522,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 	changedDirs := rs.changedDirs
 	rs.changedDirs = nil
 	r.mu.Unlock()
-	if ierr := r.identifyChanged(ctx, root, changedDirs, mode == modeFull); ierr != nil && ctx.Err() == nil {
+	if ierr := r.identifyChanged(ctx, root, changedDirs, retryStored); ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
@@ -601,8 +610,8 @@ const materializeWindow = 8192
 // stays with its videos), and NFO entries from an ancestor directory
 // are carried into the next window as context, so results match one
 // whole-tree call without holding the whole tree in memory.
-func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map[string]bool, full bool) error {
-	if len(changedDirs) == 0 && !full {
+func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map[string]bool, retryStored bool) error {
+	if len(changedDirs) == 0 && !retryStored {
 		return nil
 	}
 	base := r.identifyOptions(ctx, root)
@@ -610,7 +619,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 		_, ok := base.Arr[rel]
 		return ok
 	}
-	if full {
+	if retryStored {
 		if err := r.svc.dirsNeedingIdentify(ctx, root.ID, hasArr, changedDirs); err != nil {
 			return err
 		}
@@ -633,24 +642,21 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 	for d := range changedDirs {
 		parents = append(parents, d)
 	}
-	for _, d := range parents {
-		dirs, err := r.svc.ScanStateDirs(ctx, root.ID, d)
-		if err != nil {
-			return err
-		}
-		for _, child := range dirs {
-			if !identify.IsSubtitleFolder(path.Base(child)) {
-				continue
-			}
-			changedDirs[child] = true
-			nested, err := r.svc.ScanStateDirs(ctx, root.ID, child)
-			if err != nil {
-				return err
-			}
-			for _, dir := range nested {
-				changedDirs[dir] = true
-			}
-		}
+	subs, err := r.svc.scanStateChildren(ctx, root.ID, parents, func(rel string) bool {
+		return identify.IsSubtitleFolder(path.Base(rel))
+	})
+	if err != nil {
+		return err
+	}
+	nested, err := r.svc.scanStateChildren(ctx, root.ID, subs, nil)
+	if err != nil {
+		return err
+	}
+	for _, dir := range subs {
+		changedDirs[dir] = true
+	}
+	for _, dir := range nested {
+		changedDirs[dir] = true
 	}
 	dirs = parents[:0]
 	for d := range changedDirs {

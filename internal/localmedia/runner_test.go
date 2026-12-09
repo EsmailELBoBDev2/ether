@@ -77,6 +77,7 @@ func TestRunnerEndToEnd(t *testing.T) {
 	writeFile(t, dir, "The Matrix (1999)/The Matrix (1999).mkv", video)
 	writeFile(t, dir, "The Matrix (1999)/The Matrix (1999).en.srt", "1\n00:00:00,000 --> 00:00:01,000\nhi\n")
 	writeFile(t, dir, "The Matrix (1999)/Trailers/teaser.mkv", video)
+	writeFile(t, dir, "Short copy/The Matrix (1999).mkv", video)
 	episodePath := writeFile(t, dir, "Breaking Bad/Season 01/Breaking Bad - S01E01 - Pilot.mkv", video)
 	writeFile(t, dir, "Family/beach day.mp4", video)
 	writeFile(t, dir, "Odd/odd.mkv", video)
@@ -103,6 +104,16 @@ func TestRunnerEndToEnd(t *testing.T) {
 		Searcher:       fake,
 		EpisodeChecker: fake.EpisodeExists,
 		SettleAge:      time.Millisecond,
+		ExpectedRuntime: func(context.Context, localmedia.Proposal) time.Duration {
+			return 90 * time.Minute
+		},
+		ProbeFile: func(_ context.Context, path string) (localmedia.Probe, error) {
+			duration := 90 * time.Minute
+			if strings.Contains(path, "Short copy") || filepath.Base(path) == "arr.mkv" {
+				duration = 30 * time.Second
+			}
+			return localmedia.NewProbe(core.MediaInfo{Duration: duration}), nil
+		},
 		ArrForRoot: func(context.Context, localmedia.Root) (map[string]identify.ArrInfo, error) {
 			return map[string]identify.ArrInfo{
 				"arr.mkv": {IDs: identify.IDs{TMDB: 603}, Kind: "movie"},
@@ -174,7 +185,9 @@ func TestRunnerEndToEnd(t *testing.T) {
 	if err != nil || len(personal) != 1 || personal[0].RelPath != "Family/beach day.mp4" {
 		t.Fatalf("personal: %+v, %v", personal, err)
 	}
-	if items, err := svc.NeedsLook(ctx, 7, 10); err != nil || len(items) != 0 {
+	short := find("Short copy", ".mkv")
+	if items, err := svc.NeedsLook(ctx, 7, 10); err != nil || len(items) != 1 || items[0].FileID != short.ID ||
+		len(items[0].Candidates) == 0 || items[0].Candidates[0].TMDB != 603 {
 		t.Fatalf("needs look: %+v, %v", items, err)
 	}
 
@@ -276,7 +289,6 @@ func TestRunnerEndToEnd(t *testing.T) {
 		t.Fatalf("back online, releases: %d", len(rels))
 	}
 }
-
 
 func TestImportedMatchesUTF8FolderAndEpisodeSeasonMaterialization(t *testing.T) {
 	ctx := context.Background()

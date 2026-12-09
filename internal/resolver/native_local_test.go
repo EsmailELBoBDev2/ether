@@ -135,6 +135,9 @@ func TestNativeLocalSmallFullLengthWinsAuto(t *testing.T) {
 	if res.Release.ID != local.ID {
 		t.Fatalf("Auto picked %q, want %q", res.Release.ID, local.ID)
 	}
+	if res.SelectionDetail != localFilePreferred {
+		t.Fatalf("selection reason = %q, want %q", res.SelectionDetail, localFilePreferred)
+	}
 }
 
 type detachedLeakStreamingIndexer struct {

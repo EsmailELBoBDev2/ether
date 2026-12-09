@@ -167,6 +167,50 @@ func TestColdSameQualityVersionStartsBeforeSlowIndexer(t *testing.T) {
 	}
 }
 
+// A freshly found same-quality version is not known to be cached. Its health
+// check runs while the slow indexer is still searching, and Play starts once
+// it passes instead of waiting for the whole search.
+func TestFreshSameQualityVersionStartsBeforeSlowIndexer(t *testing.T) {
+	auto := rel("auto", "The.Signal.1999.2160p.BluRay.x265-FIRST", 20000)
+	alternative := rel("alternative", "The.Signal.1999.2160p.BluRay.x265-SECOND", 19000)
+	cfg := testCfg()
+	cfg.Quality.Default = "4K"
+	cfg.Resolver.SameQualityAlternatives = 1
+	idx := &slowTailIndexer{fakeIndexer: fakeIndexer{releases: []core.Release{auto, alternative}}}
+	s := New(idx, fakeHealth{}, nil, cfg, Options{})
+	t.Cleanup(func() { _ = s.Close() })
+
+	ctx, cancel := context.WithTimeout(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), 2*time.Second)
+	defer cancel()
+	req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps(), Prefer: (versionSlot{Kind: "alternative"}).id(), PreferredOnly: true}
+	ctx = core.WithExplicitPlay(ctx)
+	result, err := s.Resolve(ctx, req)
+	if err != nil || !result.MatchesVersion(req.Prefer) || result.Release.Info.Height != 2160 {
+		t.Fatalf("fresh same-quality version selection: %+v %v", result, err)
+	}
+	if trace := s.Traces()[0]; len(trace.Discovery) != 1 || trace.Discovery[0].Path != "live-early" {
+		t.Fatalf("picked version waited for the slow indexer: %+v", trace.Discovery)
+	}
+	if idx.joined.Load() {
+		t.Fatal("early start canceled the remaining indexer search")
+	}
+}
+
+// An unhealthy fresh offer keeps the complete search.
+func TestUnhealthyFreshSlotOfferWaitsForSearch(t *testing.T) {
+	cfg := testCfg()
+	s := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
+	t.Cleanup(func() { _ = s.Close() })
+	p := &searchPreparation{ctx: t.Context(), svc: s, byID: map[string]*candidateCheck{}, byIdentity: map[string]*candidateCheck{}, identities: map[string]bool{}, releases: map[string]core.Release{}}
+	p.slotCheck = &candidateCheck{done: closedDone, result: validation{healthy: false}}
+	p.slotResults = []core.Release{rel("x", "The.Signal.1999.2160p.BluRay.x265-X", 1)}
+	if got := p.slotCheckedLocked(); got != nil || !p.slotGaveUp {
+		t.Fatalf("failed slot check handed off %v (gave up %v)", got, p.slotGaveUp)
+	}
+	p.slotOffer = func([]core.Release) (core.Release, bool) { t.Fatal("checked again after giving up"); return core.Release{}, false }
+	p.startSlotCheckLocked(p.all)
+}
+
 func (p *pipelinedIndexer) SearchWith(ctx context.Context, _ core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
 	arrived(p.first)
 	select {

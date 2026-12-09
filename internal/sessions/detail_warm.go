@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"reflect"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -17,8 +18,9 @@ const playCapsTTL = 7 * 24 * time.Hour
 const maxRememberedPlayCaps = 4096
 
 type rememberedPlayCaps struct {
-	caps core.ClientCaps
-	at   time.Time
+	caps   core.ClientCaps
+	at     time.Time
+	stored time.Time // when this declaration was last written to the database
 }
 
 var _ frontend.DetailWarmer = (*Broker)(nil)
@@ -85,28 +87,30 @@ func capsWiden(next, prev core.ClientCaps) bool {
 // rememberPlayCaps keeps the latest declared caps (before owner limits) of
 // one viewer's device on one surface. When the declaration widened since the
 // detail page warmed key, that warm entry is dropped before Prepare.
-func (b *Broker) rememberPlayCaps(viewer *core.Viewer, protocol frontend.Protocol, device core.Device, key core.RatingKey, caps core.ClientCaps) {
+func (b *Broker) rememberPlayCaps(ctx context.Context, viewer *core.Viewer, protocol frontend.Protocol, device core.Device, key core.RatingKey, caps core.ClientCaps) {
 	if viewer == nil || device.ID == "" || len(device.ID) > 1024 {
 		return
 	}
-	if prev, ok := b.rememberedPlayCaps(viewer.ID, protocol, device.ID); ok && capsWiden(caps, prev) {
+	if prev, ok := b.rememberedPlayCaps(ctx, viewer.ID, protocol, device.ID); ok && capsWiden(caps, prev) {
 		if d, ok := b.deps.Playback.(warmDiscarder); ok {
 			d.DiscardWarm(viewer, b.playCaps(viewer, protocol, device, prev), key)
 		}
 	}
-	b.storePlayCaps(viewer.ID, protocol, device.ID, caps)
+	b.storePlayCaps(ctx, viewer.ID, protocol, device.ID, caps)
 }
 
-func (b *Broker) storePlayCaps(viewer int64, protocol frontend.Protocol, device string, caps core.ClientCaps) {
+// storePlayCaps remembers a declaration and writes it to the database when
+// it changed or its stored time is older than playCapsRewrite.
+func (b *Broker) storePlayCaps(ctx context.Context, viewer int64, protocol frontend.Protocol, device string, caps core.ClientCaps) {
 	caps = copyRequest(frontend.PlanRequest{Caps: caps}).Caps
 	now := b.deps.Now()
 	key := deviceKey{viewer: viewer, protocol: protocol, device: device}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.playCapsByDevice == nil {
 		b.playCapsByDevice = make(map[deviceKey]rememberedPlayCaps)
 	}
-	if _, ok := b.playCapsByDevice[key]; !ok && len(b.playCapsByDevice) >= maxRememberedPlayCaps {
+	prev, had := b.playCapsByDevice[key]
+	if !had && len(b.playCapsByDevice) >= maxRememberedPlayCaps {
 		var oldest deviceKey
 		var at time.Time
 		for k, e := range b.playCapsByDevice {
@@ -116,18 +120,45 @@ func (b *Broker) storePlayCaps(viewer int64, protocol frontend.Protocol, device 
 		}
 		delete(b.playCapsByDevice, oldest)
 	}
-	b.playCapsByDevice[key] = rememberedPlayCaps{caps: caps, at: now}
+	stored := prev.stored
+	write := !had || stored.IsZero() || now.Sub(stored) >= playCapsRewrite || !reflect.DeepEqual(prev.caps, caps)
+	if write {
+		stored = now
+	}
+	b.playCapsByDevice[key] = rememberedPlayCaps{caps: caps, at: now, stored: stored}
+	b.mu.Unlock()
+	if write {
+		b.persistPlayCaps(ctx, key, caps, now)
+	}
 }
 
-func (b *Broker) rememberedPlayCaps(viewer int64, protocol frontend.Protocol, device string) (core.ClientCaps, bool) {
+// rememberedPlayCaps returns a device's declaration from memory, or from the
+// database after a restart, within playCapsTTL of when it was declared.
+func (b *Broker) rememberedPlayCaps(ctx context.Context, viewer int64, protocol frontend.Protocol, device string) (core.ClientCaps, bool) {
 	key := deviceKey{viewer: viewer, protocol: protocol, device: device}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	e, ok := b.playCapsByDevice[key]
-	if !ok || b.deps.Now().Sub(e.at) > playCapsTTL {
+	b.mu.Unlock()
+	if ok && b.deps.Now().Sub(e.at) <= playCapsTTL {
+		return copyRequest(frontend.PlanRequest{Caps: e.caps}).Caps, true
+	}
+	caps, at, ok := b.loadPlayCaps(ctx, key)
+	if !ok {
 		return core.ClientCaps{}, false
 	}
-	return copyRequest(frontend.PlanRequest{Caps: e.caps}).Caps, true
+	b.mu.Lock()
+	if b.playCapsByDevice == nil {
+		b.playCapsByDevice = make(map[deviceKey]rememberedPlayCaps)
+	}
+	if cur, ok := b.playCapsByDevice[key]; !ok || cur.at.Before(at) {
+		if !ok && len(b.playCapsByDevice) >= maxRememberedPlayCaps {
+			b.mu.Unlock()
+			return copyRequest(frontend.PlanRequest{Caps: caps}).Caps, true
+		}
+		b.playCapsByDevice[key] = rememberedPlayCaps{caps: copyRequest(frontend.PlanRequest{Caps: caps}).Caps, at: at, stored: at}
+	}
+	b.mu.Unlock()
+	return caps, true
 }
 
 // WarmDetail implements frontend.DetailWarmer. Jellyfin can warm from
@@ -155,7 +186,7 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 	if err != nil {
 		return false
 	}
-	declared, ok := b.rememberedPlayCaps(v.ID, req.Protocol, req.Device.ID)
+	declared, ok := b.rememberedPlayCaps(ctx, v.ID, req.Protocol, req.Device.ID)
 	if req.Intent.DeclaredCaps || (!ok && req.Protocol == "jellyfin" && req.Intent.ReadTracks) {
 		declared, ok = req.Caps, true
 	}
@@ -177,7 +208,7 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 		return false
 	}
 	if req.Intent.DeclaredCaps {
-		b.rememberPlayCaps(v, req.Protocol, req.Device, req.Item, declared)
+		b.rememberPlayCaps(ctx, v, req.Protocol, req.Device, req.Item, declared)
 	}
 	caps := b.playCaps(v, req.Protocol, req.Device, declared)
 	if exact {

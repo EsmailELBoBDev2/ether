@@ -676,7 +676,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	viewerCopy := *v
 	req.Viewer = &viewerCopy
 	if req.Intent.DeclaredCaps && req.Item != 0 {
-		b.rememberPlayCaps(v, req.Protocol, req.Device, req.Item, req.Caps)
+		b.rememberPlayCaps(ctx, v, req.Protocol, req.Device, req.Item, req.Caps)
 	}
 	// clientCap tracks Vela's own streaming cap (client.maxBitrate, together
 	// with maxWidth/maxHeight) alongside every owner cap so only the client's

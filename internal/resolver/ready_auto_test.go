@@ -529,9 +529,11 @@ func TestPreparedAutoUsenetReusesPayloadWithoutRefetchOrForegroundHealth(t *test
 			}
 			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
 			ctx = core.WithSourceDecision(ctx, core.SourceDecision{
-				Options:       core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: 1, SubtitleStream: -1},
-				Decide:        decide,
-				Compatibility: func(info core.MediaInfo, res *core.Resolution, _ core.ClientCaps) core.Decision { return decide(info, res) },
+				Options: core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: 1, SubtitleStream: -1},
+				Decide:  decide,
+				Compatibility: func(info core.MediaInfo, res *core.Resolution, _ core.ClientCaps) core.Decision {
+					return decide(info, res)
+				},
 			})
 
 			// Exclude deadLead (mirroring Prewarm's FailedReleases) and pass an
@@ -836,9 +838,11 @@ func TestPreparedAutoReuseLatencyHarness(t *testing.T) {
 		}
 		ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
 		ctx = core.WithSourceDecision(ctx, core.SourceDecision{
-			Options:       core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: 1, SubtitleStream: -1},
-			Decide:        decide,
-			Compatibility: func(info core.MediaInfo, res *core.Resolution, _ core.ClientCaps) core.Decision { return decide(info, res) },
+			Options: core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: 1, SubtitleStream: -1},
+			Decide:  decide,
+			Compatibility: func(info core.MediaInfo, res *core.Resolution, _ core.ClientCaps) core.Decision {
+				return decide(info, res)
+			},
 		})
 		req := core.ResolveRequest{Title: title, Client: caps, Exclude: []string{lead.ID}}
 

@@ -10,6 +10,9 @@ import (
 
 func supportsMetadataType(source core.MetadataSource, media core.MediaType) bool {
 	caps := source.Capabilities()
+	if media == "" {
+		return caps.Movies && caps.Shows
+	}
 	return (media == core.TypeMovie && caps.Movies) || (media == core.TypeShow && caps.Shows)
 }
 

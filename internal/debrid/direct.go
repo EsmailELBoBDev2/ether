@@ -333,7 +333,15 @@ func (s *Service) refreshAddonStream(ctx context.Context, p Payload, force bool)
 	// Older payloads may only know the stable add-on redirect endpoint.
 	rel := core.Release{Name: p.Release, StreamURL: p.Link, StreamOrigin: p.Origin,
 		PlainAddonStream: p.PlainAddonStream, StreamHeaders: p.Headers, StreamOnDemand: p.OnDemand, PluginStream: p.PluginStream, Size: p.Size}
-	if p.AddonStream != nil && p.AddonStream.IndexerID != "" && s.opts.RefreshAddonStream != nil {
+	canReselect := p.AddonStream != nil && p.AddonStream.IndexerID != "" && s.opts.RefreshAddonStream != nil
+	if force && p.redirectedFromAddon() {
+		// The redirect target expired, so ask the saved link for a new target.
+		out, err := s.probeAddonStream(ctx, p, rel)
+		if err == nil || !canReselect || ctx.Err() != nil || errors.Is(err, core.ErrPreparing) {
+			return out, err
+		}
+	}
+	if canReselect {
 		var err error
 		rel, err = s.opts.RefreshAddonStream(ctx, *p.AddonStream)
 		if err != nil {
@@ -342,6 +350,10 @@ func (s *Service) refreshAddonStream(ctx context.Context, p Payload, force bool)
 	} else if !force && p.Link == p.URL {
 		return p, core.ErrSourceUnavailable
 	}
+	return s.probeAddonStream(ctx, p, rel)
+}
+
+func (s *Service) probeAddonStream(ctx context.Context, p Payload, rel core.Release) (Payload, error) {
 	rel.ID, rel.Protocol, rel.Target = p.ReleaseID, core.ProtocolHTTP, p.Target
 	if s.Config().CachedOnly && rel.AddonMarkedUncached() {
 		return p, core.ErrNotCached

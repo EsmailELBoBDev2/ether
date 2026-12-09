@@ -986,7 +986,7 @@ func (f *remoteFile) renewExpiredLink(ctx context.Context, p Payload) (Payload, 
 	var out Payload
 	var err error
 	if p.IsDirect() && (p.OnDemand || p.AddonStream != nil && p.AddonStream.IndexerID != "" || p.redirectedFromAddon()) {
-		out, err = svc.refreshAddonStream(refreshCtx, p, false)
+		out, err = svc.refreshAddonStream(refreshCtx, p, p.redirectedFromAddon() && !f.hasMedia.Load())
 	} else {
 		out, err = svc.Refresh(refreshCtx, p, true)
 	}

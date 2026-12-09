@@ -377,6 +377,10 @@ func TestEngineRenewsSavedAddonTargetOnResume(t *testing.T) {
 	play := core.WithOnDemandPlay(context.Background(), &core.OnDemandPlay{})
 	rel := r.release("rotate")
 	rel.StreamOnDemand = true
+	rel.AddonStream = &core.AddonStreamRef{IndexerID: "addon"}
+	r.svc.opts.RefreshAddonStream = func(context.Context, core.AddonStreamRef) (core.Release, error) {
+		return core.Release{}, errors.New("the saved add-on link should resolve without a new search")
+	}
 	raw, err := r.svc.DirectPayload(context.Background(), rel)
 	if err != nil {
 		t.Fatal(err)

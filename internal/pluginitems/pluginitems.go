@@ -593,6 +593,7 @@ type Service struct {
 	stats                *statsRefresher
 	playlistReverseReady atomic.Bool
 	playlistIndexDone    chan struct{}
+	playlistOrderDone    chan struct{}
 }
 
 // New opens the pluginitems Service over a migrated database.
@@ -668,6 +669,8 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 		s.playlistIndexDone = make(chan struct{})
 		go s.runPlaylistIndexWorker()
 	}
+	s.playlistOrderDone = make(chan struct{})
+	go s.backfillPlaylistOrder()
 	return s, nil
 }
 

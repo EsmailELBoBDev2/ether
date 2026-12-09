@@ -78,14 +78,15 @@ func TestLegacyBooksSectionKeepsItsKind(t *testing.T) {
 			t.Fatalf("legacy Books key resolved as %v, %v (Books slot %d)", base, kind, core.LegacyPluginSectionSlot(books))
 		}
 	}
+	// The retained kind IDs describe deleted kinds as well as current ones.
 	delete(sections, 30)
-	sections[31] = books
 	if _, kind := service().collectionSection(ctx, key); kind != "unavailable" {
-		t.Fatalf("legacy Books key followed a different library assignment: %v", kind)
+		t.Fatalf("removed library still resolved: %v", kind)
 	}
+
 }
 
-func TestLegacyPluginSectionReplaysDisplacedKind(t *testing.T) {
+func TestLegacyPluginSectionRejectsCollisionAfterRemoval(t *testing.T) {
 	ctx := t.Context()
 	db, err := store.OpenMemory(ctx)
 	if err != nil {
@@ -99,11 +100,32 @@ func TestLegacyPluginSectionReplaysDisplacedKind(t *testing.T) {
 		t.Fatal("fixture must collide")
 	}
 	sections := map[int]core.MediaType{31: second, 30: first}
-	s := &Service{db: db, librarySections: func(context.Context) map[int]core.MediaType { return sections }}
-	for i, kind := range []core.MediaType{first, second} {
-		key := core.SmartKey(703_000_000_000_000 + ((slot+int64(i))%core.LegacyPluginSectionSlots)*10_000_000 + 42)
-		if base, got := s.collectionSection(ctx, key); base != core.SmartKey(42) || got != kind {
-			t.Fatalf("key %v resolves to %v, %v, want %v", key, base, got, kind)
+	history := map[int]core.MediaType{30: first, 31: second}
+	c := legacyCollisionCatalog{history: history}
+	s := &Service{db: db, plugins: c, librarySections: func(context.Context) map[int]core.MediaType { return sections }}
+	for _, test := range []struct {
+		name string
+		slot int64
+	}{
+		{"occupied", slot}, {"displaced", (slot + 1) % core.LegacyPluginSectionSlots},
+	} {
+		key := core.SmartKey(703_000_000_000_000 + test.slot*10_000_000 + 42)
+		if base, kind := s.collectionSection(ctx, key); base != core.SmartKey(42) || kind != "unavailable" {
+			t.Fatalf("%s key resolved as %v, %q", test.name, base, kind)
 		}
 	}
+	delete(sections, 30)
+	key := core.SmartKey(703_000_000_000_000 + slot*10_000_000 + 42)
+	if _, kind := s.collectionSection(ctx, key); kind != "unavailable" {
+		t.Fatalf("removed owner rebound to %q", kind)
+	}
+}
+
+type legacyCollisionCatalog struct {
+	PluginCatalog
+	history map[int]core.MediaType
+}
+
+func (c legacyCollisionCatalog) LegacyKindSections(context.Context) (map[int]core.MediaType, error) {
+	return c.history, nil
 }

@@ -1816,29 +1816,21 @@ func (c *KindCatalog) GrantedPlaylistChildren(ctx context.Context, parent core.R
 		}
 		grants = append(grants, pluginitems.PlaylistGrant{CollectionID: collection.CollectionID, Policy: scope})
 	}
-	after := -1
-	if cursor != "" {
-		after, err = strconv.Atoi(cursor)
-		if err != nil {
-			return experience.PluginBrowsePage{}, true, err
-		}
-	}
 	query := pluginitems.BrowseQuery{LibraryID: libID, AnyLevel: true, Policy: policy, ViewerID: core.CatalogViewerID(ctx),
-		MaxContentRating: q.Filter.MaxContentRating}
-	members, positions, next, err := c.items.GrantedPlaylistPage(ctx, query, item.Ref, grants, after, limit, q.ChildScanLimit)
+		MaxContentRating: q.Filter.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.Filter.ExcludeKeys, ExcludeFacets: mapExcludeGenresToFacets(rec.Decl, q.Filter.ExcludeGenres)}
+	if q.Sort != "" {
+		query.Sort = mapBrowseSort(q.Sort, q.Desc)
+	}
+	page, err := c.items.GrantedPlaylistOrderedPage(ctx, query, item.Ref, grants, cursor, limit)
 	if err != nil {
 		return experience.PluginBrowsePage{}, true, err
 	}
-	titles := c.projectItems(ctx, rec, lib, members)
-	for idx := range titles {
-		titles[idx].ItemIndex = positions[idx] + 1
-		titles[idx].Disc = 0
+	titles := c.projectItems(ctx, rec, lib, page.Items)
+	for n := range titles {
+		titles[n].ItemIndex = page.Positions[n] + 1
+		titles[n].Disc = 0
 	}
-	page := experience.PluginBrowsePage{Items: titles}
-	if next >= 0 {
-		page.NextCursor = strconv.Itoa(next)
-	}
-	return page, true, nil
+	return experience.PluginBrowsePage{Items: titles, NextCursor: page.NextCursor}, true, nil
 }
 
 func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, q frontend.ItemQuery, cursor string, limit int) (experience.PluginBrowsePage, error) {

@@ -48,15 +48,20 @@ func init() {
 		data, err := json.Marshal(out)
 		return string(data), err
 	})
-	store.Register("pluginitems", 40, collectionTermDDL)
-	store.RegisterDialect("pluginitems", 40, store.Postgres,
-		strings.NewReplacer("term TEXT", `term TEXT COLLATE "C"`, "sort_title TEXT", `sort_title TEXT COLLATE "C"`,
-			"item_ref TEXT", `item_ref TEXT COLLATE "C"`).Replace(collectionTermDDL)+pgCollectionTermsFunctions)
+	pgDDL := strings.NewReplacer("term TEXT", `term TEXT COLLATE "C"`, "sort_title TEXT", `sort_title TEXT COLLATE "C"`,
+		"item_ref TEXT", `item_ref TEXT COLLATE "C"`).Replace(collectionTermDDL) + pgCollectionTermsFunctions
+	store.Register("pluginitems", 40, `SELECT 1;`)
 	store.RegisterSQLiteApply("pluginitems", 40, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, collectionTermDDL); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, sqliteCollectionTermsInsert(`r.live=1`))
 		return err
 	})
 	store.RegisterPostgresApply("pluginitems", 40, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, pgDDL); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, pgCollectionTermsInsert(`r.live=1`))
 		return err
 	})

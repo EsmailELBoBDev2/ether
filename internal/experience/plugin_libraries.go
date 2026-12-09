@@ -1669,151 +1669,76 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		}
 		query := q
 		query.Filter.MaxContentRating = tightenRating(q.Filter.MaxContentRating, v.MaxContentRating)
-		// The SQL position window is a hard candidate budget, including
-		// rows rejected by grants or a rating cap. Any custom client sort
-		// operates only on this bounded window.
-		const grantedChildBudget = 500
-		bounded := q.ChildScanLimit > 0 || q.Sort != "" || query.Filter.MaxContentRating != ""
-		if bounded {
-			query.ChildScanLimit = grantedChildBudget
-			if q.ChildScanLimit > 0 {
-				query.ChildScanLimit = min(q.ChildScanLimit, grantedChildBudget)
-			}
-		}
 		viewerCtx := core.WithCatalogViewer(core.WithDiscoverabilityRules(ctx), v)
 		viewerCtx = context.WithValue(viewerCtx, pluginPlaylistPageKey{}, true)
-		fetch := func(cursor string, limit int) (PluginBrowsePage, bool, error) {
-			return reader.GrantedPlaylistChildren(viewerCtx, parent, grants, query, cursor, limit)
+		batchSize := min(max(limit, 1), 200)
+		if q.ChildScanLimit > 0 {
+			batchSize = min(q.ChildScanLimit, 200)
 		}
-		listOrder := q.Sort == "" && q.Limit > 0 && q.AdjacentTo == 0 && q.StartAt == 0
-		batchSize := 200
-		if listOrder {
-			batchSize = min(limit, 200)
+		fetch := func(cursor string, lim int) (PluginBrowsePage, bool, error) {
+			return reader.GrantedPlaylistChildren(viewerCtx, parent, grants, query, cursor, lim)
 		}
-		initialLimit := batchSize
-		if bounded {
-			initialLimit = query.ChildScanLimit
-		}
-		first, handled, err := fetch("", initialLimit)
+		first, handled, err := fetch("", batchSize)
 		if err != nil {
 			return core.Page{}, err
 		}
 		if handled {
-			if bounded {
-				read := func(prefix string, checkpoint func(int, string)) (core.Page, error) {
-					page := first
-					at := 0
-					if prefix != "" {
-						cursor := ""
-						if offset > 0 {
-							if candidate, position, ok := s.pluginCursors.floor(prefix, offset); ok {
-								cursor, at = candidate, position
-							}
-						}
-						var err error
-						page, _, err = fetch(cursor, initialLimit)
-						if err != nil {
-							return core.Page{}, err
-						}
-					}
-					// A subtree probe must return a complete result or decline.
-					if q.ChildScanLimit > 0 && page.NextCursor != "" {
-						return core.Page{ScanTruncated: true}, nil
-					}
-					items, err := s.filterPluginTitles(ctx, v, allowedChildren(page.Items), q)
-					if err != nil {
-						return core.Page{}, err
-					}
-					if q.Sort != "" {
-						if err := s.sortTitles(ctx, items, q); err != nil {
-							return core.Page{}, err
-						}
-					}
-					local := q
-					local.Offset = max(0, offset-at)
-					out, err := slicePluginTitles(items, local)
-					if err != nil {
-						return core.Page{}, err
-					}
-					out.Total = at + len(items)
-					out.TotalExact = page.NextCursor == ""
-					out.ScanTruncated = page.NextCursor != ""
-					if prefix != "" && len(out.Items) > 0 {
-						last := out.Items[len(out.Items)-1]
-						checkpoint(offset+len(out.Items), strconv.Itoa(last.ItemIndex-1))
-					}
-					return out, nil
-				}
-				if q.ChildScanLimit == 0 && listOrder && s.pluginPolicyPassive(v) {
-					return s.readCommittedPluginPage(viewerCtx, fmt.Sprintf("granted-list:%d:%d", parent, v.ID), nil, query, read, grants...)
-				}
-				return read("", func(int, string) {})
-			}
 			read := func(prefix string, checkpoint func(int, string)) (core.Page, error) {
 				page := first
+				matched, scanned := 0, 0
+				out := []core.Title{}
+				needAll := q.Limit <= 0 || q.AdjacentTo != 0 || q.StartAt != 0
 				if prefix != "" {
-					var err error
-					page, _, err = fetch("", batchSize)
-					if err != nil {
+					cursor := ""
+					if offset > 0 {
+						if cached, at, ok := s.pluginCursors.floor(prefix, offset); ok {
+							cursor, matched = cached, at
+						}
+					}
+					step := min(batchSize, max(1, offset-matched+limit))
+					if page, _, err = fetch(cursor, step); err != nil {
 						return core.Page{}, err
 					}
 				}
-				out := []core.Title{}
-				matched := 0
-				if listOrder && prefix != "" && offset > 0 {
-					if cursor, at, ok := s.pluginCursors.floor(prefix, offset); ok {
-						matched = at
-						var err error
-						page, _, err = fetch(cursor, batchSize)
-						if err != nil {
-							return core.Page{}, err
-						}
-					}
-				}
-				for windows := 0; ; windows++ {
+				for {
+					scanned += len(page.Items)
 					batch, err := s.filterPluginTitles(ctx, v, allowedChildren(page.Items), q)
 					if err != nil {
 						return core.Page{}, err
 					}
 					for _, title := range batch {
-						if !listOrder || matched >= offset && len(out) < limit {
+						if needAll || (matched >= offset && len(out) < limit) {
 							out = append(out, title)
 						}
 						matched++
 					}
 					if page.NextCursor == "" {
-						break
-					}
-					if windows == 3 {
-						return core.Page{Items: out, Total: matched, ScanTruncated: true}, nil
+						if needAll {
+							return slicePluginTitles(out, q)
+						}
+						return core.Page{Items: out, Total: matched, TotalExact: true}, nil
 					}
 					checkpoint(matched, page.NextCursor)
-					if listOrder && len(out) == limit {
+					if !needAll && len(out) == limit {
 						return core.Page{Items: out, Total: matched + 1}, nil
 					}
-					// Align the next SQL window with the client page end.
+					if q.ChildScanLimit > 0 && scanned >= q.ChildScanLimit {
+						return core.Page{Items: out, Total: matched, ScanTruncated: true}, nil
+					}
 					step := batchSize
-					if listOrder && matched >= offset {
-						step = min(step, limit-len(out))
-					} else if listOrder {
-						step = min(step, offset-matched+limit)
+					if !needAll {
+						step = min(step, max(1, offset-matched+limit-len(out)))
+					}
+					if q.ChildScanLimit > 0 {
+						step = min(step, q.ChildScanLimit-scanned)
 					}
 					page, _, err = fetch(page.NextCursor, step)
 					if err != nil {
 						return core.Page{}, err
 					}
 				}
-				if listOrder {
-					return core.Page{Items: out, Total: matched, TotalExact: true}, nil
-				}
-				if q.Sort != "" {
-					if err := s.sortTitles(ctx, out, q); err != nil {
-						return core.Page{}, err
-					}
-				}
-				return slicePluginTitles(out, q)
 			}
-			if listOrder && s.pluginPolicyPassive(v) {
+			if q.ChildScanLimit == 0 && q.Limit > 0 && q.AdjacentTo == 0 && q.StartAt == 0 && s.pluginPolicyPassive(v) {
 				return s.readCommittedPluginPage(viewerCtx, fmt.Sprintf("granted-list:%d:%d", parent, v.ID), nil, query, read, grants...)
 			}
 			return read("", func(int, string) {})

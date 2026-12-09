@@ -2,10 +2,12 @@ package pluginitems
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -62,158 +64,226 @@ func (s *Service) ensurePlaylistIndex(ctx context.Context) (bool, error) {
 	return err == nil, err
 }
 
-const PlaylistPageScanBudget = 2048
-
 type PlaylistGrant struct {
 	CollectionID int64
 	Policy       *libraryfilter.Filter
 }
 
-// GrantedPlaylistPage filters playlist edges through the same item and
-// parent membership used for direct access. Sparse grants seek playlist
-// edges by member ref. Dense grants seek the next range in playlist order.
-func (s *Service) GrantedPlaylistPage(ctx context.Context, q BrowseQuery, playlist core.ItemRef, grants []PlaylistGrant, after, limit, scanBudget int) ([]core.KindItem, []int, int, error) {
+type GrantedPlaylistResult struct {
+	Items      []core.KindItem
+	Positions  []int
+	NextCursor string
+}
+
+// GrantedPlaylistOrderedPage seeks the ordered edge index, tests the viewer's
+// grant (including every registered ancestor), then limits eligible edges.
+// The reverse index is used to drive sparse grants without descendants.
+func (s *Service) GrantedPlaylistOrderedPage(ctx context.Context, q BrowseQuery, playlist core.ItemRef, grants []PlaylistGrant, cursor string, limit int) (GrantedPlaylistResult, error) {
 	if len(grants) == 0 {
-		return nil, nil, -1, nil
+		return GrantedPlaylistResult{}, nil
 	}
-	limit = min(max(limit, 1), MaxBrowseLimit)
-	grantIDs := make([]any, 0, len(grants))
-	for _, g := range grants {
-		grantIDs = append(grantIDs, g.CollectionID)
-	}
-	// The last position is an index seek. The collection tallies contain
-	// only one row per level, so choosing a driver never counts playlist edges.
-	var last int
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT position FROM plugin_item_members
-		WHERE item_ref=? ORDER BY position DESC LIMIT 1),-1)`, playlist).Scan(&last); err != nil {
-		return nil, nil, -1, err
-	}
-	if after >= last {
-		return nil, nil, -1, nil
-	}
+	limit = min(max(1, limit), MaxBrowseLimit)
 	isPG := store.DialectOf(s.db) == store.Postgres
-	dense := scanBudget > 0 || (isPG && !s.playlistReverseReady.Load())
-	for _, g := range grants {
-		if dense {
-			break
-		}
-		tally, err := s.collectionBrowseTally(ctx, BrowseQuery{LibraryID: q.LibraryID, CollectionID: g.CollectionID, AnyLevel: true}, "", "")
-		if err != nil {
-			return nil, nil, -1, err
-		}
-		if tally.total > max(128, (last+1)/8) {
-			dense = true
-			break
-		}
+	var ready bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plugin_playlist_order_ready WHERE playlist_ref=?)`, playlist).Scan(&ready); err != nil {
+		return GrantedPlaylistResult{}, err
 	}
-	where, args, _, empty, err := s.buildBrowsePredicates(ctx, q, "", q.Level, "sort_title", "str", false, false, limit, browseTallyInfo{})
-	if err != nil || empty {
-		return nil, nil, -1, err
+	col, kind, desc, _ := parseBrowseSort(q)
+	position := q.Sort == "" || q.Sort == "position"
+	if position {
+		col, kind, desc = "position", "int", false
+	}
+	if kind == "field" || kind == "last_viewed" {
+		col, kind = "sort_title", "str"
+	}
+	dir, op := "ASC", ">"
+	if desc {
+		dir, op = "DESC", "<"
 	}
 
+	where, args, _, empty, err := s.buildBrowsePredicates(ctx, q, "", q.Level, "sort_title", "str", false, false, limit, browseTallyInfo{})
+	if err != nil || empty {
+		return GrantedPlaylistResult{}, err
+	}
 	var policy strings.Builder
-	var policyArgs []any
-	for j, g := range grants {
-		if j > 0 {
+	var policyArgs, ids []any
+	for n, g := range grants {
+		if n > 0 {
 			policy.WriteString(" OR ")
 		}
 		policy.WriteString("(g.collection_id=?")
+		ids = append(ids, g.CollectionID)
 		policyArgs = append(policyArgs, g.CollectionID)
 		if err := s.appendVisibilityForViewer(ctx, &policy, &policyArgs, q.LibraryID, g.Policy, false, q.ViewerID); err != nil {
-			return nil, nil, -1, err
+			return GrantedPlaylistResult{}, err
 		}
 		policy.WriteString(")")
 	}
 
-	columns := "i.item_ref,m.position"
-	grantSet := store.Placeholders(len(grantIDs))
-	var query string
-	var queryArgs []any
-	windowEnd := last
-	if dense {
-		if scanBudget <= 0 {
-			scanBudget = PlaylistPageScanBudget
+	useReverse := position && (!isPG || s.playlistReverseReady.Load())
+	if useReverse {
+		for _, g := range grants {
+			tally, err := s.collectionBrowseTally(ctx, BrowseQuery{LibraryID: q.LibraryID, CollectionID: g.CollectionID, AnyLevel: true}, "", "")
+			if err != nil {
+				return GrantedPlaylistResult{}, err
+			}
+			if tally.total > 128 {
+				useReverse = false
+				break
+			}
 		}
-		windowEnd = after + min(last-after, scanBudget)
-		itemJoin := " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=m.member_ref"
-		if isPG {
-			itemJoin = " CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=m.member_ref LIMIT 1) i"
-		}
-		query = `SELECT ` + columns + ` FROM plugin_item_members m` + itemJoin + `
-			WHERE m.item_ref=? AND m.position>? AND m.position<=? AND ` + where + ` AND EXISTS (
-				WITH RECURSIVE parents(ref,depth) AS (
-					SELECT i.item_ref,0 UNION ALL
-					SELECT p.parent_ref,a.depth+1 FROM parents a
-					JOIN plugin_items p ON p.item_ref=a.ref
-					WHERE p.parent_ref<>'' AND a.depth<5
-				)
-				SELECT 1 FROM parents p JOIN plugin_collection_items g ON g.item_ref=p.ref
-				WHERE g.collection_id IN (` + grantSet + `) AND g.library_id=i.library_id AND g.live=1
-				AND (` + policy.String() + `)
-			) ORDER BY m.position LIMIT ?`
-		queryArgs = append([]any{string(playlist), after, windowEnd}, args...)
-		queryArgs = append(queryArgs, grantIDs...)
-	} else {
-		edgeJoin := " CROSS JOIN plugin_item_members m INDEXED BY plugin_item_members_by_member ON m.item_ref=? AND m.member_ref=g.item_ref AND m.position>?"
-		itemJoin := " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=m.member_ref"
-		childJoin := " CROSS JOIN plugin_items p INDEXED BY plugin_items_browse ON p.parent_ref=g.item_ref AND p.library_id=?"
-		if isPG {
-			edgeJoin = " CROSS JOIN LATERAL (SELECT position,member_ref FROM plugin_item_members WHERE item_ref=? AND member_ref=g.item_ref AND position>? ORDER BY position LIMIT " + strconv.Itoa(limit+1) + ") m"
-			itemJoin = " CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=m.member_ref LIMIT 1) i"
-			childJoin = " CROSS JOIN LATERAL (SELECT item_ref FROM plugin_items WHERE parent_ref=g.item_ref AND library_id=? LIMIT " + strconv.Itoa(PlaylistPageScanBudget) + ") p"
-		}
-		query = `WITH RECURSIVE grants(collection_id,item_ref,depth) AS (
-			SELECT collection_id,item_ref,0 FROM plugin_collection_items WHERE collection_id IN (` + grantSet + `) AND library_id=? AND live=1
-			UNION
-			SELECT g.collection_id,p.item_ref,g.depth+1 FROM grants g` + childJoin + ` WHERE g.depth<5
-		), bounded_grants AS MATERIALIZED (SELECT * FROM grants LIMIT ` + strconv.Itoa(PlaylistPageScanBudget) + `), matched AS (
-			SELECT DISTINCT ` + columns + ` FROM bounded_grants g` + edgeJoin + itemJoin + `
-			WHERE ` + where + ` AND (` + policy.String() + `)
-		) SELECT item_ref,position FROM matched ORDER BY position LIMIT ?`
-		queryArgs = append(grantIDs, int64(q.LibraryID), int64(q.LibraryID), string(playlist), after)
-		queryArgs = append(queryArgs, args...)
 	}
-	queryArgs = append(queryArgs, policyArgs...)
-	queryArgs = append(queryArgs, limit+1)
-	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
+	var from, sortExpr, scope string
+	var scopeArgs []any
+	mJoin := " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=m.member_ref"
+	if isPG {
+		mJoin = " CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=m.member_ref LIMIT 1) i"
+	}
+	if useReverse {
+		// Probe at most the known small collection for a granted container.
+		// Container grants use the position index and an ancestor lookup,
+		// irrespective of how many descendants the grant covers.
+		var hasChildren bool
+		assess := append(append([]any(nil), ids...), int64(q.LibraryID))
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plugin_collection_items g
+			WHERE g.collection_id IN (`+store.Placeholders(len(ids))+`) AND g.library_id=? AND g.live=1 AND g.part_key=0
+			AND EXISTS(SELECT 1 FROM plugin_items p WHERE p.library_id=g.library_id AND p.parent_ref=g.source_ref LIMIT 1))`, assess...).Scan(&hasChildren)
+		if err != nil {
+			return GrantedPlaylistResult{}, err
+		}
+		useReverse = !hasChildren
+	}
+	if useReverse {
+		edges := " CROSS JOIN plugin_item_members m INDEXED BY plugin_item_members_by_member ON m.item_ref=? AND m.member_ref=g.source_ref"
+		if isPG {
+			edges = " CROSS JOIN LATERAL (SELECT position,member_ref FROM plugin_item_members WHERE item_ref=? AND member_ref=g.source_ref LIMIT ALL OFFSET 0) m"
+		}
+		from = "plugin_collection_items g" + edges + mJoin
+		sortExpr = "m.position"
+		scope = "g.collection_id IN (" + store.Placeholders(len(ids)) + ") AND g.library_id=? AND g.live=1 AND g.part_key=0 AND (" + policy.String() + ")"
+		scopeArgs = append([]any{string(playlist)}, ids...)
+		scopeArgs = append(scopeArgs, int64(q.LibraryID))
+		scopeArgs = append(scopeArgs, policyArgs...)
+	} else {
+		from = "plugin_item_members m" + mJoin
+		sortExpr = "i." + col
+		if position {
+			sortExpr = "m.position"
+		}
+		playlistColumn := "m.item_ref"
+		if ready {
+			from = "plugin_playlist_order m" + mJoin
+			sortExpr = "m." + col
+			playlistColumn = "m.playlist_ref"
+		}
+		scope = playlistColumn + `=? AND EXISTS (
+			WITH RECURSIVE ancestors(ref,depth) AS (
+				SELECT i.item_ref,0 UNION ALL
+				SELECT p.parent_ref,a.depth+1 FROM ancestors a JOIN plugin_items p ON p.item_ref=a.ref
+				WHERE p.parent_ref<>'' AND a.depth<5
+			)
+			SELECT 1 FROM ancestors a JOIN plugin_collection_items g ON g.item_ref=a.ref
+			WHERE g.collection_id IN (` + store.Placeholders(len(ids)) + `) AND g.library_id=i.library_id AND g.live=1 AND g.part_key=0
+			AND (` + policy.String() + `)
+		)`
+		scopeArgs = append([]any{string(playlist)}, ids...)
+		scopeArgs = append(scopeArgs, policyArgs...)
+		if ready {
+			scope += ` AND m.live=1 AND EXISTS (SELECT 1 FROM plugin_item_members e
+				WHERE e.item_ref=m.playlist_ref AND e.position=m.position AND e.member_ref=m.member_ref)`
+			if q.MaxContentRating != "" {
+				scope += " AND m.rating_level>0 AND m.rating_level<=?"
+				scopeArgs = append(scopeArgs, int(contentrating.EnforceLevelOf(q.MaxContentRating)))
+			}
+		}
+	}
+	queryArgs := append(scopeArgs, args...)
+	if cursor != "" {
+		cur, err := decodeBrowseCursor(cursor)
+		if err != nil {
+			return GrantedPlaylistResult{}, err
+		}
+		pos, err := strconv.Atoi(cur.ItemRef)
+		if err != nil {
+			return GrantedPlaylistResult{}, err
+		}
+		var value any = cur.IntVal
+		if kind == "str" {
+			value = cur.StrVal
+		} else if kind == "float" {
+			value = cur.FloatVal
+		}
+		where += " AND (" + sortExpr + ",m.position) " + op + " (?,?)"
+		queryArgs = append(queryArgs, value, pos)
+	}
+	selectWord := "SELECT "
+	if useReverse {
+		selectWord += "DISTINCT "
+	}
+	statement := selectWord + "i.item_ref,m.position," + sortExpr + " AS order_value FROM " + from + " WHERE " + scope + " AND " + where +
+		" ORDER BY order_value " + dir + ",m.position " + dir + " LIMIT ?"
+	rows, err := s.db.QueryContext(ctx, statement, append(queryArgs, limit+1)...)
 	if err != nil {
-		return nil, nil, -1, err
+		return GrantedPlaylistResult{}, err
 	}
 	var refs []core.ItemRef
-	var positions []int
+	out := GrantedPlaylistResult{}
+	var anchor browseCursor
 	for rows.Next() {
+		if len(refs) == limit {
+			out.NextCursor = encodeBrowseCursor(anchor)
+			break
+		}
 		var ref core.ItemRef
 		var pos int
-		if err := rows.Scan(&ref, &pos); err != nil {
+		var value browseSortValue
+		var dest any = &value.Int
+		if kind == "str" {
+			dest = &value.Str
+		} else if kind == "float" {
+			dest = &value.Float
+		}
+		if err = rows.Scan(&ref, &pos, dest); err != nil {
 			rows.Close()
-			return nil, nil, -1, err
+			return GrantedPlaylistResult{}, err
 		}
 		refs = append(refs, ref)
-		positions = append(positions, pos)
+		out.Positions = append(out.Positions, pos)
+		anchor = newBrowseCursor(col, desc, strconv.Itoa(pos), value)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, nil, -1, err
-	}
-	next := -1
-	if len(refs) > limit {
-		refs, positions = refs[:limit], positions[:limit]
-		next = positions[len(positions)-1]
-	} else if windowEnd < last {
-		next = windowEnd
+		return GrantedPlaylistResult{}, err
 	}
 	byRef, err := s.fetchItemsByRefsWithArt(ctx, refs)
 	if err != nil {
-		return nil, nil, -1, err
+		return GrantedPlaylistResult{}, err
 	}
-	items := make([]core.KindItem, 0, len(refs))
-	keptPositions := positions[:0]
-	for idx, ref := range refs {
+	positions := out.Positions[:0]
+	for n, ref := range refs {
 		if item, ok := byRef[ref]; ok {
-			items = append(items, item)
-			keptPositions = append(keptPositions, positions[idx])
+			out.Items = append(out.Items, item)
+			positions = append(positions, out.Positions[n])
 		}
 	}
-	return items, keptPositions, next, nil
+	out.Positions = positions
+	return out, nil
+}
+
+// GrantedPlaylistPage is the natural-position compatibility entry point.
+func (s *Service) GrantedPlaylistPage(ctx context.Context, q BrowseQuery, playlist core.ItemRef, grants []PlaylistGrant, after, limit, _ int) ([]core.KindItem, []int, int, error) {
+	cursor := ""
+	if after >= 0 {
+		cursor = encodeBrowseCursor(newBrowseCursor("position", false, strconv.Itoa(after), browseSortValue{Int: int64(after)}))
+	}
+	out, err := s.GrantedPlaylistOrderedPage(ctx, q, playlist, grants, cursor, limit)
+	if err != nil {
+		return nil, nil, -1, err
+	}
+	next := -1
+	if out.NextCursor != "" && len(out.Positions) > 0 {
+		next = out.Positions[len(out.Positions)-1]
+	}
+	return out.Items, out.Positions, next, nil
 }

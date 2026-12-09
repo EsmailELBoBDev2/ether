@@ -22,7 +22,7 @@ import (
 //
 //	scan.Scanner --State--> Service.ScanState* reads (per directory)
 //	scan.Scanner --Sink-->  Service.ApplyChanges / UpsertDirs / ApplyRootStatus
-//	Runner, after each scan: FilesNeedingIdentify (changed dirs only)
+//	Runner, after each scan: FilesNeedingIdentify
 //	  -> identify.Identify -> Service.ApplyProposals -> Materialize
 //
 // Scans run when a root is added, on filesystem events (local disks),
@@ -440,7 +440,7 @@ const (
 )
 
 // ScanRoot runs a full (incremental) scan of one root, then matching
-// for whatever changed, then the two-strike confirmation.
+// for changed directories and unresolved files, then confirms removals.
 func (r *Runner) ScanRoot(ctx context.Context, rootID string) (ScanSummary, error) {
 	return r.run(ctx, rootID, "", modeFull)
 }
@@ -503,6 +503,13 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 	changed := make([]string, 0, len(rs.changedDirs))
 	for d := range rs.changedDirs {
 		changed = append(changed, d)
+	}
+	if mode == modeFull {
+		retryDirs, err := r.svc.dirsNeedingIdentify(ctx, root.ID)
+		if err != nil {
+			return out, err
+		}
+		changed = append(changed, retryDirs...)
 	}
 	if ierr := r.identifyChanged(ctx, root, changed); ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
@@ -578,10 +585,9 @@ const identifyWindow = 2000
 // handed over and the set starts again.
 const materializeWindow = 8192
 
-// identifyChanged matches new and changed files in the given
-// directories (plus their two nearest ancestors, where the show and
-// movie facts live: tvshow.nfo, the title folder). Unchanged folders
-// cost nothing: no identify work, no search calls. Directories are
+// identifyChanged matches unresolved files in the given directories
+// and their two nearest ancestors, where title-level NFOs may live.
+// Directories are
 // processed in sorted order in bounded windows (identifyWindow): a
 // window never splits a directory from its descendants (a Subs folder
 // stays with its videos), and NFO entries from an ancestor directory

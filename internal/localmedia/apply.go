@@ -141,8 +141,29 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 	return out, nil
 }
 
-// FilesNeedingIdentify lists unmatched video/disc files in a directory, for
-// the wave-2 wiring to hand to the Identifier.
+// dirsNeedingIdentify finds stored folders with unresolved files, even if
+// the scanner skipped the folder because its contents have not changed.
+func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT dir FROM local_files
+		WHERE root_id=? AND missing_since=0 AND manual=0 AND unreadable=0
+		AND match_state IN ('unmatched','needs_look') AND kind IN (?,?,?)`,
+		rootID, int(KindVideo), int(KindDisc), int(KindStrm))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var dirs []string
+	for rows.Next() {
+		var dir string
+		if err := rows.Scan(&dir); err != nil {
+			return nil, err
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs, rows.Err()
+}
+
+// FilesNeedingIdentify lists unresolved files and their sidecar context.
 func (s *Service) FilesNeedingIdentify(ctx context.Context, rootID int64, dir string) ([]Entry, error) {
 	files, err := s.ListFilesInDir(ctx, rootID, dir)
 	if err != nil {
@@ -150,7 +171,7 @@ func (s *Service) FilesNeedingIdentify(ctx context.Context, rootID int64, dir st
 	}
 	var out []Entry
 	for _, f := range files {
-		if f.MatchState != StateUnmatched || !f.MissingSince.IsZero() {
+		if (f.MatchState != StateUnmatched && f.MatchState != StateNeedsLook) || f.Manual || f.Unreadable || !f.MissingSince.IsZero() {
 			continue
 		}
 		out = append(out, Entry{

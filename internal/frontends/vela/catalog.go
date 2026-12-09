@@ -1346,7 +1346,12 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(r.Context(), k), k)
 	r = r.WithContext(ctx)
-	p, e := i.host.Experience.Children(r.Context(), v, requestDevice(r), k, frontend.ItemQuery{Offset: cur.Offset, Limit: lim + 1, Level: level, Role: role, NoTotal: true})
+	query := frontend.ItemQuery{Offset: cur.Offset, Limit: lim + 1, Level: level, Role: role, NoTotal: true}
+	if k.IsLocalFolderKey() && cur.PersonalAfter != 0 {
+		query.After = cur.PersonalAfter
+		query.Offset = 0
+	}
+	p, e := i.host.Experience.Children(r.Context(), v, requestDevice(r), k, query)
 	if e != nil {
 		fail(w, e, r)
 		return
@@ -1364,6 +1369,9 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 	resp := object{"items": ts, "continuation": "exhausted"}
 	if hasMore {
 		if i.seal != nil {
+			if k.IsLocalFolderKey() {
+				cur.PersonalAfter = items[len(items)-1].Key
+			}
 			next, err := i.nextLiveCursor(cur, cur.Offset+len(items), "children")
 			if err != nil {
 				fail(w, err, r)

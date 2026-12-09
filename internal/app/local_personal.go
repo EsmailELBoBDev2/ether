@@ -116,69 +116,36 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 	if !incFolders && !incVideos {
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
-	sortByMtimeDesc := q.Sort == core.SortAdded && q.Desc
-
-	if q.Recursive {
-		switch {
-		case incFolders && !incVideos:
-			folders, total, err := svc.ListPersonalFolders(vctx, lib.ID, parentPath, true, q.Limit, q.Offset)
-			if err != nil {
-				if errors.Is(err, localmedia.ErrNotFound) {
-					return core.Page{}, core.ErrNotFound
-				}
-				return core.Page{}, err
-			}
-			out := make([]core.Title, len(folders))
-			for i := range folders {
-				out[i] = personalFolderTitle(folders[i])
-			}
-			return core.Page{Items: out, Total: total, TotalExact: true}, nil
-		case !incFolders && incVideos:
-			items, total, err := svc.ListPersonalSubtreeVideos(vctx, lib.ID, parentPath, sortByMtimeDesc, q.Limit, q.Offset)
-			if err != nil {
-				if errors.Is(err, localmedia.ErrNotFound) {
-					return core.Page{}, core.ErrNotFound
-				}
-				return core.Page{}, err
-			}
-			out := make([]core.Title, len(items))
-			for i := range items {
-				out[i] = personalItemTitle(items[i])
-			}
-			return core.Page{Items: out, Total: total, TotalExact: true}, nil
-		default:
-			limit := q.Limit
-			if limit <= 0 {
-				limit = 200
-			}
-			limit = min(limit, 5000)
-			offset := max(q.Offset, 0)
-			folders, fTotal, err := svc.ListPersonalFolders(vctx, lib.ID, parentPath, true, limit, offset)
-			if err != nil {
-				if errors.Is(err, localmedia.ErrNotFound) {
-					return core.Page{}, core.ErrNotFound
-				}
-				return core.Page{}, err
-			}
-			// The video query also returns the total, even when folders fill this page.
-			remaining := limit - len(folders)
-			items, vTotal, err := svc.ListPersonalSubtreeVideos(vctx, lib.ID, parentPath, sortByMtimeDesc, max(remaining, 1), max(offset-fTotal, 0))
-			if err != nil {
-				return core.Page{}, err
-			}
-			total := fTotal + vTotal
-			out := make([]core.Title, 0, len(folders)+min(remaining, len(items)))
-			for _, folder := range folders {
-				out = append(out, personalFolderTitle(folder))
-			}
-			for _, item := range items[:min(remaining, len(items))] {
-				out = append(out, personalItemTitle(item))
-			}
-			return core.Page{Items: out, Total: total, TotalExact: true}, nil
-		}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 200
 	}
-
-	dirPage, err := svc.ListPersonalDirectoryFiltered(vctx, lib.ID, parentPath, incFolders, incVideos, sortByMtimeDesc, q.Limit, q.Offset)
+	limit = min(limit, 5000)
+	read := localmedia.PersonalBrowse{
+		Scope: parentPath, Folders: incFolders, Videos: incVideos, Recursive: q.Recursive,
+		ByDate: q.Sort == core.SortAdded, Desc: q.Desc, Limit: limit, Offset: q.Offset,
+		After: q.After, Watched: q.Watched, ViewerID: active.ID,
+	}
+	if q.Watched != nil {
+		var keys []core.RatingKey
+		for _, key := range l.app.state.PendingKeys(active.ID) {
+			if key.IsLocalPersonalKey() {
+				keys = append(keys, key)
+			}
+		}
+		if len(keys) > 0 {
+			states, err := l.app.state.GetMany(ctx, active.ID, keys)
+			if err != nil {
+				return core.Page{}, err
+			}
+			read.Pending = make(map[core.RatingKey]bool, len(keys))
+			for _, key := range keys {
+				read.Pending[key] = states[key].ViewCount > 0
+			}
+		}
+		read.Limit++
+	}
+	dirPage, err := svc.BrowsePersonal(vctx, lib.ID, read)
 	if err != nil {
 		if errors.Is(err, localmedia.ErrNotFound) {
 			return core.Page{}, core.ErrNotFound
@@ -186,11 +153,17 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 		return core.Page{}, err
 	}
 	out := make([]core.Title, 0, len(dirPage.Folders)+len(dirPage.Items))
-	for i := range dirPage.Folders {
-		out = append(out, personalFolderTitle(dirPage.Folders[i]))
+	for _, folder := range dirPage.Folders {
+		out = append(out, personalFolderTitle(folder))
 	}
-	for i := range dirPage.Items {
-		out = append(out, personalItemTitle(dirPage.Items[i]))
+	for _, item := range dirPage.Items {
+		out = append(out, personalItemTitle(item))
+	}
+	if q.Watched != nil {
+		// Jellyfin and Emby expect a numeric TotalRecordCount. Keep
+		// their next page available until the lookahead finds the end.
+		total := max(q.Offset, 0) + len(out)
+		return core.Page{Items: out[:min(limit, len(out))], Total: total}, nil
 	}
 	return core.Page{Items: out, Total: dirPage.Total, TotalExact: true}, nil
 }

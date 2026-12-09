@@ -26,6 +26,8 @@ func runLocalBench(ctx context.Context, args []string) (int, error) {
 	keep := f.Bool("keep", false, "keep each scale's tree and database")
 	heapProfile := f.Bool("heapprofile", false, "write a heap profile after each first scan (heap-<files>.pprof in -out)")
 	strict := f.Bool("strict", true, "exit 1 when the gate fails")
+	personal := f.Bool("personal-reads", false, "measure flat personal folders and print their read plans")
+	pgURL := f.String("personal-postgres-url", "", "PostgreSQL URL for a disposable, empty benchmark database")
 	_ = f.Parse(args)
 	if *out == "" {
 		return 2, fmt.Errorf("-out is required, for example -out ~/.scratch/tmp/localbench")
@@ -40,6 +42,9 @@ func runLocalBench(ctx context.Context, args []string) (int, error) {
 	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return 2, err
+	}
+	if *personal {
+		return 0, perfharness.RunLocalPersonalReadBench(ctx, *out, *pgURL, counts, os.Stdout)
 	}
 	heapDir := ""
 	if *heapProfile {

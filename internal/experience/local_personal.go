@@ -234,7 +234,7 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 	if s.d.LocalPersonal == nil {
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
-	needsPostFilter := q.Watched != nil || q.Favorite != nil || q.AdjacentTo != 0 || q.StartAt != 0 ||
+	needsPostFilter := (q.Watched != nil && q.Sort != "") || q.Favorite != nil || q.AdjacentTo != 0 || q.StartAt != 0 ||
 		(q.Sort != "" && q.Sort != core.SortTitle && q.Sort != core.SortAdded) ||
 		(q.Sort == core.SortTitle && q.Desc) ||
 		(q.Sort == core.SortAdded && !q.Desc) ||
@@ -255,30 +255,44 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 			return page, nil
 		}
 	}
-	allQ := q
-	allQ.Offset = 0
-	allQ.Limit = 5000
-	page, err := s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, allQ)
-	if err != nil {
-		return core.Page{}, err
-	}
+	batch := q
+	batch.Offset = 0
+	batch.Limit = 200
 	check := q
+	check.Watched = nil // The stored listing applied it before paging.
 	if strings.EqualFold(check.Level, "folder") {
 		// The Folders view lists root folders alongside root personal videos.
 		check.Level = ""
 	}
 	var kept []core.Title
-	for _, item := range page.Items {
-		if !TitleAllowed(s.d.Visibility.Policy, v, &item) {
-			continue
+	// For an order already supplied by the store, stop at the requested
+	// page and one lookahead item even when a secondary filter is present.
+	early := q.Sort == "" && q.AdjacentTo == 0 && q.StartAt == 0 && q.Limit > 0
+	startAt := max(q.Offset, 0)
+	for {
+		page, err := s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, batch)
+		if err != nil {
+			return core.Page{}, err
 		}
-		ok, e := s.matchesUserQuery(ctx, v, item, check)
-		if e != nil {
-			return core.Page{}, e
+		for _, item := range page.Items {
+			if !TitleAllowed(s.d.Visibility.Policy, v, &item) {
+				continue
+			}
+			ok, err := s.matchesUserQuery(ctx, v, item, check)
+			if err != nil {
+				return core.Page{}, err
+			}
+			if ok {
+				kept = append(kept, item)
+				if early && len(kept)-startAt > q.Limit {
+					return core.Page{Items: kept[startAt : len(kept)-1], Total: len(kept)}, nil
+				}
+			}
 		}
-		if ok {
-			kept = append(kept, item)
+		if len(page.Items) < batch.Limit {
+			break
 		}
+		batch.After = page.Items[len(page.Items)-1].Key
 	}
 	if err := s.sortTitles(ctx, kept, q); err != nil {
 		return core.Page{}, err
@@ -332,24 +346,24 @@ func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, d
 	}
 	window := max(q.Offset, 0) + max(q.Limit, 0)
 	if q.Limit <= 0 || q.AdjacentTo != 0 || q.StartAt != 0 {
-		window = 5000
+		window = 0
 	}
 	catQ := q
 	catQ.UnservedTypes = slices.DeleteFunc(slices.Clone(q.UnservedTypes), func(kind string) bool {
 		k := strings.ToLower(kind)
 		return k == "folder" || k == "video"
 	})
-	catQ.Offset = 0
-	catQ.Limit = window
-	catPage, err := s.LibraryItems(withSkipLocalPersonalMerge(ctx), v, device, viewID, catQ)
+	catPage, err := personalMergeWindow(catQ, window, func(sourceQ frontend.ItemQuery) (core.Page, error) {
+		return s.LibraryItems(withSkipLocalPersonalMerge(ctx), v, device, viewID, sourceQ)
+	})
 	if err != nil {
 		return core.Page{}, true, err
 	}
 	persQ := q
 	persQ.Types = nil
-	persQ.Offset = 0
-	persQ.Limit = window
-	persPage, err := s.pageAndFilterPersonal(ctx, v, lib, 0, persQ)
+	persPage, err := personalMergeWindow(persQ, window, func(sourceQ frontend.ItemQuery) (core.Page, error) {
+		return s.pageAndFilterPersonal(ctx, v, lib, 0, sourceQ)
+	})
 	if err != nil {
 		return core.Page{}, true, err
 	}
@@ -378,4 +392,28 @@ func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, d
 		Total:      total,
 		TotalExact: catPage.TotalExact && persPage.TotalExact,
 	}, true, nil
+}
+
+// The merge needs the requested prefix of each ordered source, or the full
+// ordered view for an anchor request. Read the prefix across source pages.
+func personalMergeWindow(q frontend.ItemQuery, window int, read func(frontend.ItemQuery) (core.Page, error)) (core.Page, error) {
+	q.Offset, q.AdjacentTo, q.StartAt = 0, 0, 0
+	var out core.Page
+	for {
+		q.Limit = 200
+		if window > 0 {
+			q.Limit = min(q.Limit, window-len(out.Items))
+		}
+		page, err := read(q)
+		if err != nil {
+			return core.Page{}, err
+		}
+		out.Items = append(out.Items, page.Items...)
+		out.Total, out.TotalExact = page.Total, page.TotalExact
+		if len(page.Items) < q.Limit || (window > 0 && len(out.Items) >= window) ||
+			(page.TotalExact && len(out.Items) >= page.Total) {
+			return out, nil
+		}
+		q.Offset += len(page.Items)
+	}
 }

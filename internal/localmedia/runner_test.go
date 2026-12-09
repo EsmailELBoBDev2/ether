@@ -1,0 +1,278 @@
+package localmedia_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	_ "github.com/braedonsaunders/ether/internal/libraries" // registers libraries_catalogue_members
+	"github.com/braedonsaunders/ether/internal/localmedia"
+	"github.com/braedonsaunders/ether/internal/localmedia/identify"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// fakeTMDB answers searches from a two-title universe and knows which
+// episodes exist, so the run exercises scoring and tie-breaking, not
+// the fake.
+type fakeTMDB struct {
+	mu     sync.Mutex
+	search int
+}
+
+func (f *fakeTMDB) searches() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.search
+}
+
+func (f *fakeTMDB) Search(_ context.Context, query string, _ int, kind string) ([]identify.Candidate, error) {
+	f.mu.Lock()
+	f.search++
+	f.mu.Unlock()
+	q := strings.ToLower(query)
+	var out []identify.Candidate
+	if strings.Contains(q, "matrix") && kind == "movie" {
+		out = append(out, identify.Candidate{IDs: identify.IDs{TMDB: 603, IMDB: "tt0133093"}, Title: "The Matrix", Year: 1999, Kind: "movie"})
+	}
+	if strings.Contains(q, "breaking") && kind == "tv" {
+		out = append(out, identify.Candidate{IDs: identify.IDs{TMDB: 1396}, Title: "Breaking Bad", Year: 2008, Kind: "tv"})
+	}
+	if strings.Contains(q, "inception") && kind == "movie" {
+		out = append(out, identify.Candidate{IDs: identify.IDs{TMDB: 27205}, Title: "Inception", Year: 2010, Kind: "movie"})
+	}
+	return out, nil
+}
+
+func (f *fakeTMDB) EpisodeExists(_ context.Context, ids identify.IDs, season, episode int) (bool, bool) {
+	return ids.TMDB == 1396 && season == 1 && episode == 1, true
+}
+
+func writeFile(t *testing.T, root, rel, body string) string {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRunnerEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	video := strings.Repeat("v", 4096)
+
+	writeFile(t, dir, "The Matrix (1999)/The Matrix (1999).mkv", video)
+	writeFile(t, dir, "The Matrix (1999)/The Matrix (1999).en.srt", "1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+	writeFile(t, dir, "The Matrix (1999)/Trailers/teaser.mkv", video)
+	episodePath := writeFile(t, dir, "Breaking Bad/Season 01/Breaking Bad - S01E01 - Pilot.mkv", video)
+	writeFile(t, dir, "Family/beach day.mp4", video)
+	writeFile(t, dir, "Odd/odd.mkv", video)
+	writeFile(t, dir, "Odd/movie.nfo", `<movie><uniqueid type="tmdb">27205</uniqueid></movie>`)
+	writeFile(t, dir, "arr.mkv", video)
+
+	now := time.Unix(1_700_000_000, 0).UTC()
+	db := store.OpenTest(t)
+	svc, err := localmedia.New(db, localmedia.Options{
+		Now:   func() time.Time { return now },
+		Yield: func(context.Context) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := svc.CreateRoot(ctx, 7, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &fakeTMDB{}
+	var materialized []localmedia.MatchedTitle
+	runner := localmedia.NewRunner(svc, localmedia.RunnerOptions{
+		Searcher:       fake,
+		EpisodeChecker: fake.EpisodeExists,
+		SettleAge:      time.Millisecond,
+		ArrForRoot: func(context.Context, localmedia.Root) (map[string]identify.ArrInfo, error) {
+			return map[string]identify.ArrInfo{
+				"arr.mkv": {IDs: identify.IDs{TMDB: 603}, Kind: "movie"},
+			}, nil
+		},
+		Materialize: func(_ context.Context, titles []localmedia.MatchedTitle) {
+			materialized = append(materialized, titles...)
+		},
+	})
+	rootID := strconv.FormatInt(root.ID, 10)
+	sum, err := runner.ScanRoot(ctx, rootID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.Status.Online || sum.Changes == 0 {
+		t.Fatalf("first scan: %+v", sum)
+	}
+
+	find := func(dirRel, suffix string) localmedia.File {
+		t.Helper()
+		files, err := svc.ListFilesInDir(ctx, root.ID, dirRel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f.RelPath, suffix) {
+				full, err := svc.GetFile(ctx, f.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return full
+			}
+		}
+		t.Fatalf("no file ending %q in %q (have %v)", suffix, dirRel, files)
+		return localmedia.File{}
+	}
+
+	movie := find("The Matrix (1999)", ".mkv")
+	if movie.MatchState != localmedia.StateMatched || movie.TMDB != 603 || movie.TitleKey != core.MovieKey(603) {
+		t.Fatalf("movie: %+v", movie)
+	}
+	sidecars, err := svc.SidecarsOf(ctx, movie.ID)
+	if err != nil || len(sidecars) != 1 || sidecars[0].Language != "en" {
+		t.Fatalf("sidecars: %+v, %v", sidecars, err)
+	}
+
+	episode := find("Breaking Bad/Season 01", ".mkv")
+	if episode.MatchState != localmedia.StateMatched || episode.TMDB != 1396 ||
+		len(episode.Episodes) != 1 || episode.Episodes[0].Season != 1 || episode.Episodes[0].Episode != 1 {
+		t.Fatalf("episode: %+v", episode)
+	}
+
+	extra := find("The Matrix (1999)/Trailers", ".mkv")
+	if extra.MatchKind != "extra" || extra.ExtraOf != "The Matrix (1999)" || extra.MatchState == localmedia.StateNeedsLook {
+		t.Fatalf("extra: %+v", extra)
+	}
+
+	nfo := find("Odd", "odd.mkv")
+	if nfo.MatchState != localmedia.StateMatched || nfo.MatchSource != "nfo" || nfo.TMDB != 27205 {
+		t.Fatalf("nfo movie: %+v", nfo)
+	}
+
+	arr := find("", "arr.mkv")
+	if arr.MatchState != localmedia.StateMatched || arr.MatchSource != "arr" || arr.TMDB != 603 {
+		t.Fatalf("arr file: %+v", arr)
+	}
+
+	personal, err := svc.ListPersonal(ctx, 7, 10, 0)
+	if err != nil || len(personal) != 1 || personal[0].RelPath != "Family/beach day.mp4" {
+		t.Fatalf("personal: %+v, %v", personal, err)
+	}
+	if items, err := svc.NeedsLook(ctx, 7, 10); err != nil || len(items) != 0 {
+		t.Fatalf("needs look: %+v, %v", items, err)
+	}
+
+	// Matched titles were handed to the catalogue materialiser, and
+	// the library's catalogue membership carries their keys.
+	wantMat := map[localmedia.MatchedTitle]bool{
+		{TMDB: 603, Kind: "movie", Season: -1}:   true,
+		{TMDB: 1396, Kind: "episode", Season: 1}: true,
+		{TMDB: 27205, Kind: "movie", Season: -1}:  true,
+	}
+	for _, m := range materialized {
+		delete(wantMat, m)
+	}
+	if len(wantMat) != 0 {
+		t.Fatalf("materialized %v, still missing %v", materialized, wantMat)
+	}
+	var memberCount int
+	src := core.CatalogueSourceStorageKey(core.LocalCatalogueSource(7))
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM libraries_catalogue_members WHERE source_id=? AND key IN (?,?,?)`,
+		src, int64(core.MovieKey(603)), int64(core.ShowKey(1396)), int64(core.MovieKey(27205))).Scan(&memberCount); err != nil {
+		t.Fatal(err)
+	}
+	if memberCount != 3 {
+		t.Fatalf("catalogue members: %d", memberCount)
+	}
+
+	// Playback offers the files.
+	movieID := localmedia.IdentityFromIDs(core.IDs{TMDB: 603}, "movie")
+	if rels, err := svc.LocalReleases(ctx, movieID, -1, 0); err != nil || len(rels) != 2 { // own file + Arr copy
+		t.Fatalf("movie releases: %d, %v", len(rels), err)
+	}
+	showID := localmedia.IdentityFromIDs(core.IDs{TMDB: 1396}, "episode")
+	if rels, err := svc.LocalReleases(ctx, showID, 1, 1); err != nil || len(rels) != 1 {
+		t.Fatalf("episode releases: %d, %v", len(rels), err)
+	}
+
+	// A rescan of an unchanged tree does no matching and no searches.
+	searches := fake.searches()
+	now = now.Add(time.Hour)
+	sum, err = runner.ScanRoot(ctx, rootID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Changes != 0 || fake.searches() != searches {
+		t.Fatalf("unchanged rescan: changes=%d searches %d -> %d", sum.Changes, searches, fake.searches())
+	}
+
+	// Delete the episode: one scan strikes it, the next confirms.
+	if err := os.Remove(episodePath); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	if _, err := runner.ScanRoot(ctx, rootID); err != nil {
+		t.Fatal(err)
+	}
+	struck := find("Breaking Bad/Season 01", ".mkv")
+	if struck.Strikes != 1 || struck.MissingSince.IsZero() {
+		t.Fatalf("after delete scan: %+v", struck)
+	}
+	if rels, _ := svc.LocalReleases(ctx, showID, 1, 1); len(rels) != 0 {
+		t.Fatalf("struck file still offered: %v", rels)
+	}
+	now = now.Add(2 * time.Hour)
+	if _, err := runner.ScanRoot(ctx, rootID); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := svc.ListFilesInDir(ctx, root.ID, "Breaking Bad/Season 01"); err != nil || len(files) != 0 {
+		t.Fatalf("after confirm scan: %v, %v", files, err)
+	}
+
+	// Root offline: nothing is removed, nothing is offered.
+	gone := dir + "-gone"
+	if err := os.Rename(dir, gone); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	sum, err = runner.ScanRoot(ctx, rootID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Status.Online {
+		t.Fatalf("offline scan reported online: %+v", sum)
+	}
+	if files, err := svc.ListFilesInDir(ctx, root.ID, "The Matrix (1999)"); err != nil || len(files) == 0 {
+		t.Fatalf("offline root lost rows: %v, %v", files, err)
+	}
+	if rels, _ := svc.LocalReleases(ctx, movieID, -1, 0); len(rels) != 0 {
+		t.Fatalf("offline root still offers files: %v", rels)
+	}
+	if err := os.Rename(gone, dir); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	if _, err := runner.ScanRoot(ctx, rootID); err != nil {
+		t.Fatal(err)
+	}
+	if rels, _ := svc.LocalReleases(ctx, movieID, -1, 0); len(rels) != 2 {
+		t.Fatalf("back online, releases: %d", len(rels))
+	}
+}

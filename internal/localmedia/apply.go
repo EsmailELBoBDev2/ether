@@ -36,7 +36,7 @@ func scanFile(row interface{ Scan(...any) error }) (File, error) {
 	f.Kind = Kind(kind)
 	f.Probe = probe.String
 	f.TitleKey = core.RatingKey(titleKey)
-	f.ModTime = unixOrZero(mt)
+	f.ModTime = nanoOrZero(mt)
 	f.MissingSince = unixOrZero(missing)
 	f.Manual, f.Unreadable = manual != 0, unreadable != 0
 	return f, nil
@@ -313,7 +313,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE local_files SET relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
 			key_volume=?, key_index=?, kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-			rel, diskRel, dirOf(rel), e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
+			rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
 		return err
 	default: // Added, Modified
 		f, ok, err := s.getFileByPathTx(ctx, tx, root.ID, rel)
@@ -336,7 +336,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, size=?, mtime=?, key_volume=?, key_index=?,
 			kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-			diskRel, e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID); err != nil { //nolint:gosec
+			diskRel, e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID); err != nil { //nolint:gosec
 			return err
 		}
 		if replaced {
@@ -367,7 +367,7 @@ func (s *Service) insertFileTx(ctx context.Context, tx *sql.Tx, rootID int64, re
 	_, err = tx.ExecContext(ctx, `INSERT INTO local_files(id, root_id, relpath, disk_relpath, dir, size, mtime,
 		key_volume, key_index, kind, unreadable, created_at, updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(root_id, relpath) DO NOTHING`,
-		id, rootID, rel, diskRel, dirOf(rel), e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), //nolint:gosec
+		id, rootID, rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), //nolint:gosec
 		int(e.Kind), b2i(e.Unreadable), now, now)
 	return err
 }

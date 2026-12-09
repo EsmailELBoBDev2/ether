@@ -40,7 +40,7 @@ func (s *Service) ScanStateDir(ctx context.Context, rootID int64, rel string) (D
 	if err != nil {
 		return DirFingerprint{}, false, err
 	}
-	return DirFingerprint{RelPath: rel, ModTime: unixOrZero(mt), EntryCount: count}, true, nil
+	return DirFingerprint{RelPath: rel, ModTime: nanoOrZero(mt), EntryCount: count}, true, nil
 }
 
 // ScanStateFiles returns the entries recorded directly inside dirRel,

@@ -46,11 +46,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/langfeat"
 	"github.com/braedonsaunders/ether/internal/libraries"
-	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/liveevents"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/llm"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/loudness"
 	"github.com/braedonsaunders/ether/internal/markers"
@@ -254,6 +254,7 @@ type App struct {
 	tvmaze            tvmazeVerification
 	libraries         *libraries.Service
 	localMedia        *localmedia.Service
+	localFilesRunner  *localmedia.Runner
 	manualFileBrowser manualFileBrowser
 	libProfiles       *libraryProfiles
 	catalog           *catalog.Catalog
@@ -1035,6 +1036,7 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { a.catalog.FinishStartup(ctx) })
 	background.start(func() { a.playback.FinishStartup(ctx) })
 	background.start(func() { a.importLegacyMediaFiles(ctx) })
+	background.start(func() { a.startLocalFiles(ctx) })
 
 	background.start(func() { a.runNodeControl(ctx) })
 	background.start(func() { a.refreshHomeNetworks(ctx) })

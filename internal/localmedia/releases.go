@@ -105,7 +105,7 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 			GUID: guid, Name: name, Indexer: "Local files", Protocol: "direct",
 			Size: size, Info: info, Category: category,
 			TitleIDs: core.IDs{TMDB: id.TMDB, IMDB: id.IMDB, TVDB: id.TVDB}, TitleIDsEchoed: true,
-			PubDate: unixOrZero(mt), Grabs: 1_000_000,
+			PubDate: nanoOrZero(mt), Grabs: 1_000_000,
 		})
 	}
 	return out, rows.Err()
@@ -431,7 +431,7 @@ func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, li
 		}
 		it.LibraryID = core.LibraryID(libID)
 		_ = json.Unmarshal([]byte(chain), &it.FolderChain)
-		it.ModTime = unixOrZero(mt)
+		it.ModTime = nanoOrZero(mt)
 		out = append(out, it)
 	}
 	return out, rows.Err()

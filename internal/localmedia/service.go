@@ -134,6 +134,23 @@ func unixOrZero(v int64) time.Time {
 	return time.Unix(v, 0).UTC()
 }
 
+// File and directory mtimes are stored at nanosecond precision: the
+// scanner compares them for equality against the filesystem, and
+// whole seconds would report every file as changed on every scan.
+func nanoOrZero(v int64) time.Time {
+	if v <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, v).UTC()
+}
+
+func timeNano(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
 // --- Roots ---
 
 // CreateRoot adds a folder to a Local folders library. The path is stored
@@ -349,7 +366,7 @@ func (s *Service) UpsertDirs(ctx context.Context, rootID int64, dirs []DirFinger
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO local_dirs(root_id, relpath, mtime, entry_count)
 				VALUES(?,?,?,?) ON CONFLICT(root_id, relpath) DO UPDATE SET mtime=excluded.mtime, entry_count=excluded.entry_count`,
-				rootID, rel, d.ModTime.Unix(), d.EntryCount); err != nil {
+				rootID, rel, timeNano(d.ModTime), d.EntryCount); err != nil {
 				return err
 			}
 		}
@@ -370,7 +387,7 @@ func (s *Service) ListDirs(ctx context.Context, rootID int64) ([]DirFingerprint,
 		if err := rows.Scan(&d.RelPath, &mt, &d.EntryCount); err != nil {
 			return nil, err
 		}
-		d.ModTime = unixOrZero(mt)
+		d.ModTime = nanoOrZero(mt)
 		out = append(out, d)
 	}
 	return out, rows.Err()

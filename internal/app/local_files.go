@@ -61,9 +61,8 @@ func (c localLibraryCreator) CreateLocalFolders(ctx context.Context, name string
 	return c.libs.CreateLocalFolders(ctx, name, core.Presentations{})
 }
 
-// localFoldersHandler is the owner API extension for Local folders. The
-// scanner and identifier arrive in wave 2; until then preview and rescan
-// say so plainly.
+// localFoldersHandler is the owner API extension for Local folders,
+// wired to the scan and match Runner.
 func (a *App) localFoldersHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		svc := a.localMediaService()
@@ -73,9 +72,14 @@ func (a *App) localFoldersHandler() http.Handler {
 			_, _ = w.Write([]byte(`{"error":"Local folders are not available"}`))
 			return
 		}
-		localmedia.Handler(localmedia.HandlerDeps{
+		deps := localmedia.HandlerDeps{
 			Service:   svc,
 			Libraries: localLibraryCreator{libs: a.libraries},
-		}).ServeHTTP(w, r)
+		}
+		if runner := a.localRunner(); runner != nil {
+			deps.Scanner = runner
+			deps.Identifier = runner
+		}
+		localmedia.Handler(deps).ServeHTTP(w, r)
 	})
 }

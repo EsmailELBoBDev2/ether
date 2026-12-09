@@ -210,39 +210,157 @@ func TestVAAPICalibrationYieldsToPlaybackEncode(t *testing.T) {
 }
 
 func TestFixedVAAPIToneMapHonorsAutoCapacity(t *testing.T) {
-	m := &Manager{
-		hw: core.HWAccel{Name: AccelVAAPI, Device: "/dev/dri/renderD128", Encoders: []string{"hevc_vaapi"}},
-		feat: features{
-			encoders: map[string]bool{"hevc_vaapi": true},
-			filters:  map[string]bool{"tonemapx": true, "scale_vaapi": true},
+	// Scope 4K Dolby Vision profile 8 (HDR10 base layer), matching Dune on Google TV.
+	info := core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{
+		{
+			Type: "video", Codec: "hevc", Width: 3840, Height: 1600,
+			DolbyVision: true, DolbyVisionProfile: 8,
+			ColorTransfer: "smpte2084", ColorPrimaries: "bt2020", ColorSpace: "bt2020nc",
+		},
+	}}
+	caps := core.ClientCaps{
+		VideoCodecs:   []string{"hevc", "h264"},
+		HLSContainers: []string{"fmp4"},
+		ExplicitNoHDR: true,
+	}
+	for _, accel := range []string{AccelVAAPI, AccelQSV} {
+		t.Run(accel, func(t *testing.T) {
+			hevcEnc := "hevc_" + accel
+			h264Enc := "h264_" + accel
+			m := &Manager{
+				hw: core.HWAccel{Name: accel, Device: "/dev/dri/renderD128", Encoders: []string{hevcEnc, h264Enc}},
+				feat: features{
+					encoders: map[string]bool{hevcEnc: true, h264Enc: true},
+					filters:  map[string]bool{"tonemapx": true, "scale_vaapi": true},
+				},
+			}
+			m.vaapiSpeed = newVAAPISpeedCache(m)
+			t.Cleanup(m.vaapiSpeed.close)
+
+			auto := m.Decide(info, caps, core.DecideOptions{AudioStream: -1, SubtitleStream: -1})
+			outW, outH := displayOutputSize(info.Video(), auto.MaxHeight)
+			if !auto.ToneMap || auto.ReasonCode != ReasonEncoderToneMapCapacity || vaapiResolutionClass(outW, outH) != 720 {
+				t.Fatalf("unexpected Auto decision on %s: %+v", accel, auto)
+			}
+			variants, _ := VelaQualityVariants(info, auto, caps, 0, 0, 0, QualitySupport{HEVC: true, ToneMap: true})
+			has4K, has1080p, has720p := false, false, false
+			for _, fixed := range variants {
+				err := m.AdmitDecision(info, fixed.Decision)
+				switch fixed.StepHeight {
+				case 2160:
+					has4K = true
+					if fixed.Rung.ID != "2160p24000k-hevc-sdr" {
+						t.Fatalf("unexpected 4K SDR tone-map rung ID %q", fixed.Rung.ID)
+					}
+					var graph *GraphError
+					if !errors.As(err, &graph) || graph.Code != ReasonEncoderToneMapCapacity {
+						t.Fatalf("%s fixed 4K admission = %v, want tone-map capacity refusal", accel, err)
+					}
+				case 1080:
+					has1080p = true
+					var graph *GraphError
+					if !errors.As(err, &graph) || graph.Code != ReasonEncoderToneMapCapacity {
+						t.Fatalf("%s fixed 1080p admission = %v, want tone-map capacity refusal", accel, err)
+					}
+				case 720:
+					has720p = true
+					if err != nil {
+						t.Fatalf("%s fixed 720p admission = %v", accel, err)
+					}
+				}
+			}
+			if !has4K || !has1080p || !has720p {
+				t.Fatalf("%s missing fixed test variants: 4K=%v 1080p=%v 720p=%v (%+v)", accel, has4K, has1080p, has720p, variants)
+			}
+
+			// Once 1080p calibrates fast enough while 2160p remains unproven/slow,
+			// 1080p fixed options become admissible while 2160p stays withheld.
+			done := make(chan struct{})
+			close(done)
+			m.vaapiSpeed.runs[vaapiSpeedKey{
+				vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: hevcEnc},
+				input:        2160, output: 1080,
+			}] = &vaapiSpeedEntry{done: done, result: vaapiSpeedResult{cpu: 1.8}}
+			m.vaapiSpeed.runs[vaapiSpeedKey{
+				vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: hevcEnc},
+				input:        2160, output: 2160,
+			}] = &vaapiSpeedEntry{done: done, result: vaapiSpeedResult{cpu: 0.72, gpu: 0.85}}
+
+			for _, fixed := range variants {
+				err := m.AdmitDecision(info, fixed.Decision)
+				switch fixed.StepHeight {
+				case 2160:
+					var graph *GraphError
+					if !errors.As(err, &graph) || graph.Code != ReasonEncoderToneMapCapacity {
+						t.Fatalf("%s calibrated slow 4K admission = %v, want tone-map capacity refusal", accel, err)
+					}
+				case 1080, 720:
+					if err != nil {
+						t.Fatalf("%s calibrated %dp admission = %v, want nil", accel, fixed.StepHeight, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSessionCanSwapToVideoCopy(t *testing.T) {
+	sdr := core.MediaInfo{
+		Container: "mkv",
+		Streams: []core.StreamInfo{
+			{Type: "video", Codec: "hevc", Width: 3840, Height: 1600, BitDepth: 10},
 		},
 	}
-	m.vaapiSpeed = newVAAPISpeedCache(m)
-	t.Cleanup(m.vaapiSpeed.close)
-	info := core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{
-		{Type: "video", Codec: "hevc", Width: 3840, Height: 2160, ColorTransfer: "smpte2084"},
-	}}
-	caps := core.ClientCaps{VideoCodecs: []string{"hevc"}, HLSContainers: []string{"fmp4"}}
-	auto := m.Decide(info, caps, core.DecideOptions{AudioStream: -1, SubtitleStream: -1})
-	variants, _ := VelaQualityVariants(info, auto, caps, 0, 0, 0, QualitySupport{HEVC: true, ToneMap: true})
-	has4K, has720p := false, false
-	for _, fixed := range variants {
-		err := m.AdmitDecision(info, fixed.Decision)
-		switch fixed.Rung.Height {
-		case 2160:
-			has4K = true
-			var graph *GraphError
-			if !errors.As(err, &graph) || graph.Code != ReasonEncoderToneMapCapacity {
-				t.Fatalf("fixed 4K admission = %v, want tone-map capacity refusal", err)
-			}
-		case 720:
-			has720p = true
-			if err != nil {
-				t.Fatalf("fixed 720p admission = %v", err)
-			}
-		}
+
+	// Fixed encoded fMP4 HLS session (no Matroska copy contract, VideoCopy == false)
+	// cannot transition to a video copy via SwapInput.
+	fixedEncoded := &Session{
+		container: ContainerFMP4,
+		info:      sdr,
+		decision:  core.Decision{Kind: core.DecisionTranscode, VideoCopy: false, VideoCodec: "hevc", MaxHeight: 1600},
 	}
-	if !has4K || !has720p || auto.MaxHeight != 720 {
-		t.Fatalf("missing fixed test variants or unexpected Auto output: %+v, %+v", variants, auto)
+	if fixedEncoded.CanSwapToVideoCopy() || fixedEncoded.SwapWouldCopyVideo(sdr) {
+		t.Fatal("encoded fMP4 session reported it could swap to video copy")
+	}
+
+	// An adaptive session currently producing a non-primary encoded rung (wantTrack != 0)
+	// stays on that encoded rung across SwapInput and cannot swap to a video copy.
+	copyContract, ok := contractOf(sdr, core.Decision{Kind: core.DecisionRemux, VideoCopy: true})
+	if !ok {
+		t.Fatal("expected copy contract")
+	}
+	fixedRung := &Session{
+		container: ContainerMatroska,
+		info:      sdr,
+		decision:  core.Decision{Kind: core.DecisionRemux, VideoCopy: true},
+		contract:  copyContract,
+		wantTrack: 1,
+	}
+	if fixedRung.CanSwapToVideoCopy() || fixedRung.SwapWouldCopyVideo(sdr) {
+		t.Fatal("non-zero wantTrack reported it could swap to video copy")
+	}
+
+	// Once copyFallback is latched, the session always encodes.
+	fallbackSess := &Session{
+		container:    ContainerMatroska,
+		info:         sdr,
+		decision:     core.Decision{Kind: core.DecisionRemux, VideoCopy: true},
+		contract:     copyContract,
+		copyFallback: true,
+	}
+	if fallbackSess.CanSwapToVideoCopy() || fallbackSess.SwapWouldCopyVideo(sdr) {
+		t.Fatal("copyFallback session reported it could swap to video copy")
+	}
+
+	// A Matroska session with a copied contract on track 0 currently encoding
+	// an incompatible fallback source can still swap back to a matching video copy.
+	recoverable := &Session{
+		container: ContainerMatroska,
+		info:      sdr,
+		decision:  core.Decision{Kind: core.DecisionTranscode, VideoCopy: false, VideoCodec: "hevc"},
+		contract:  copyContract,
+	}
+	if !recoverable.CanSwapToVideoCopy() || !recoverable.SwapWouldCopyVideo(sdr) {
+		t.Fatal("Matroska session with copied contract could not recover to matching SDR copy")
 	}
 }

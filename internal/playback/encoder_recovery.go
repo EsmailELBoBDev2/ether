@@ -15,6 +15,17 @@ const (
 
 type encoderStatusSource interface{ EncoderStatus() *core.EncoderStatus }
 
+func canSwapToVideoCopy(hls core.HLSSession) bool {
+	if hls == nil {
+		return false
+	}
+	if c, ok := hls.(interface{ CanSwapToVideoCopy() bool }); ok {
+		return c.CanSwapToVideoCopy()
+	}
+	_, ok := hls.(interface{ SwapWouldCopyVideo(core.MediaInfo) bool })
+	return ok
+}
+
 // checkEncoderSpeed uses fresh authenticated viewer telemetry, published
 // contiguous output and two distinct ffmpeg progress reports. Low speed
 // suppresses provider blame even before recovery is necessary.
@@ -64,6 +75,7 @@ func (m *Manager) checkEncoderSpeed(s *session, g *generation, hls core.HLSSessi
 	if slow {
 		runway = time.Duration(float64(lead) / (1 - status.Speed))
 	}
+	copyRecoverable := canSwapToVideoCopy(hls)
 	s.speedMu.Lock()
 	if s.encoderRunAt != status.StartedAt {
 		s.encoderRunAt, s.encoderSampleAt = status.StartedAt, time.Time{}
@@ -83,7 +95,7 @@ func (m *Manager) checkEncoderSpeed(s *session, g *generation, hls core.HLSSessi
 	}
 	exhausted := s.encoderMisses >= maxEncoderRecoveryAttempts
 	inFlight := g.backgroundFailover.Load()
-	trigger := slow && !exhausted && !inFlight && s.encoderSlowChecks >= 2 && runway <= 30*time.Second && !now.Before(s.encoderRetryAt)
+	trigger := slow && copyRecoverable && !exhausted && !inFlight && s.encoderSlowChecks >= 2 && runway <= 30*time.Second && !now.Before(s.encoderRetryAt)
 	if trigger {
 		s.encoderSlowChecks = 0
 		s.encoderRetryAt = now.Add(encoderRecoveryBaseDelay << s.encoderMisses)
@@ -142,7 +154,7 @@ func (m *Manager) backgroundEncoderFailover(s *session, g *generation, at time.D
 				return false
 			}
 			hls, ok := m.deps.HLSLookup(s.id)
-			if !ok || hls == nil {
+			if !ok || hls == nil || !canSwapToVideoCopy(hls) {
 				return false
 			}
 			source, ok := hls.(encoderStatusSource)

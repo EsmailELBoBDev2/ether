@@ -196,7 +196,11 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		if swap {
 			stage = "failover"
 		}
-		m.log.Warn("alternate candidate failed", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
+		if isNeedsEncodingRejection(r.err) {
+			m.log.Debug("alternate candidate requires video encoding", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
+		} else {
+			m.log.Warn("alternate candidate failed", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
+		}
 		for running < width && budget.available() && s.canRaceFallback(cands, next, running) && (held == nil || (s.compareFallbackQuality(held.res.Release, cands[next]) == 0 && m.attemptAllowed(next))) {
 			launch()
 		}
@@ -210,7 +214,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 
 // drainRace waits for the remaining racers, releases any that opened and
 // records the ones that failed so later failovers skip them. Racers that
-// were only cancelled are left untried.
+// were only cancelled or rejected solely for needing video encoding are left untried.
 func (m *Manager) drainRace(s *session, results chan raceResult, n int) {
 	m.mu.Lock()
 	track := !m.closed
@@ -227,7 +231,7 @@ func (m *Manager) drainRace(s *session, results chan raceResult, n int) {
 			switch {
 			case r.err == nil && r.g != nil:
 				m.dropGeneration(r.g)
-			case r.err != nil && !errors.Is(r.err, context.Canceled) && !errors.Is(r.err, errStandbyNeedsEncoding):
+			case r.err != nil && !errors.Is(r.err, context.Canceled) && !isNeedsEncodingRejection(r.err):
 				s.mu.Lock()
 				if !slices.Contains(s.tried, r.alt.ID) {
 					s.tried = append(s.tried, r.alt.ID)

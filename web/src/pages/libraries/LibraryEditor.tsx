@@ -18,7 +18,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Segmented } from "../../components/fields";
-import { t, tn } from "../../i18n";
+import { getLocale, t, tn } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
 import {
@@ -144,7 +144,7 @@ export function NewLibraryDrawer({
   onPluginOpened: (libId?: number) => void;
 }) {
   const [step, setStep] = useState<
-    "source" | "narrow" | "tmdb" | "all" | "collection" | "local-folders"
+    "source" | "narrow" | "tmdb" | "all" | "collection" | "local-folders" | "anime"
   >("source");
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
@@ -240,6 +240,42 @@ export function NewLibraryDrawer({
         initialName={selected.group === "arr" ? sourceName(selected) : undefined}
         mediaType={selected.mediaTypes[0] ?? registeredKinds?.[0]?.key}
         onBack={() => setStep(selected.group === "arr" ? "source" : "narrow")}
+        onClose={onClose}
+        onCreated={onCreated}
+      />
+    );
+  if (step === "anime")
+    return (
+      <LibraryEditor
+        kinds={registeredKinds?.filter((kind) => kind.key === "movie" || kind.key === "show")}
+        mediaType="show"
+        initialName={t("Anime")}
+        initialRules={[
+          {
+            name: t("Anime keyword"),
+            action: "show",
+            mediaType: "show",
+            match: "all",
+            rules: [{ field: "keyword", op: "in", value: ["anime"] }],
+          },
+          {
+            name: t("Japanese animation"),
+            action: "show",
+            mediaType: "show",
+            match: "all",
+            rules: [
+              {
+                field: "language",
+                op: "in",
+                value: ["ja"],
+                label: new Intl.DisplayNames([getLocale()], { type: "language" }).of("ja"),
+              },
+              { field: "genre", op: "in", value: ["Animation"] },
+            ],
+          },
+        ]}
+        initialFallback="hide"
+        onBack={() => setStep("source")}
         onClose={onClose}
         onCreated={onCreated}
       />
@@ -381,6 +417,10 @@ export function NewLibraryDrawer({
                   .includes(query),
             );
             const includeLocalRow = groups.includes("builtin") && showLocalFolders;
+            const includeAnime =
+              groups.includes("builtin") &&
+              sources.some((source) => source.id === "tmdb-tv" && source.enabled !== false) &&
+              t("Anime").toLocaleLowerCase().includes(query);
             const connectHint = t("Connect in Integrations");
             const missing = groups.includes("arr")
               ? [
@@ -394,10 +434,20 @@ export function NewLibraryDrawer({
                     ),
                 )
               : [];
-            if (!rows.length && !missing.length && !includeLocalRow) return null;
+            if (!rows.length && !missing.length && !includeLocalRow && !includeAnime) return null;
             return (
               <section key={label} aria-label={label} className="space-y-2">
                 <h3 className="text-sm font-medium text-fg-muted">{label}</h3>
+                {includeAnime ? (
+                  <LibrarySourceRow
+                    icon={<Tv size={18} />}
+                    title={t("Anime")}
+                    description={t("Start with rules for anime movies or TV shows")}
+                    singleLine
+                    disabled={busy}
+                    onClick={() => setStep("anime")}
+                  />
+                ) : null}
                 {includeLocalRow ? (
                   <LibrarySourceRow
                     icon={<Folder size={18} />}
@@ -464,6 +514,8 @@ export function LibraryEditor({
   listSource,
   kinds,
   initialName,
+  initialRules,
+  initialFallback,
   sourceNames,
   sources,
   mediaType,
@@ -474,6 +526,8 @@ export function LibraryEditor({
   sourceNames?: string[];
   allTitles?: boolean;
   initialName?: string;
+  initialRules?: VisibilityRule[];
+  initialFallback?: string;
   listSource?: CatalogueSource;
   kinds?: LibraryKind[];
   sources?: string[];
@@ -491,8 +545,8 @@ export function LibraryEditor({
   );
   const availableKinds = kinds ?? loadedKinds.data ?? [];
   const initialType = mediaType || availableKinds[0]?.key || "movie";
-  const [rules, setRules] = useState<VisibilityRule[]>([]);
-  const [fallback, setFallback] = useState("show");
+  const [rules, setRules] = useState<VisibilityRule[]>(initialRules ?? []);
+  const [fallback, setFallback] = useState(initialFallback ?? "show");
   const [name, setName] = useState(initialName ?? "");
   const [type, setType] = useState<string>(initialType);
   const [list, setList] = useState<Source | null>(() =>

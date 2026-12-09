@@ -302,6 +302,48 @@ describe("Libraries workspace", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([
+    ["TV shows", "show"],
+    ["Movies", "movie"],
+  ])("creates an editable Anime library for %s", async (label, mediaType) => {
+    const { fake } = renderApp("/libraries");
+    fireEvent.click(await screen.findByRole("button", { name: "New library" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Anime" }));
+    const types = await screen.findByRole("radiogroup", { name: "What goes in it" });
+    fireEvent.click(within(types).getByRole("radio", { name: label }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Library name" }), {
+      target: { value: "My anime" },
+    });
+    const create = screen.getByRole("button", { name: "Create library" });
+    expect(create).toBeEnabled();
+    fireEvent.click(create);
+    await screen.findByRole("heading", { name: "My anime", level: 1 });
+    expect(
+      calls(fake, "POST", "/libraries").find((call) => call.path === "/libraries")?.body,
+    ).toMatchObject({
+      name: "My anime",
+      mediaType,
+      visibilityDefault: "hide",
+      rules: [
+        {
+          action: "show",
+          match: "all",
+          mediaType,
+          rules: [{ field: "keyword", op: "in", value: ["anime"] }],
+        },
+        {
+          action: "show",
+          match: "all",
+          mediaType,
+          rules: [
+            { field: "language", op: "in", value: ["ja"] },
+            { field: "genre", op: "in", value: ["Animation"] },
+          ],
+        },
+      ],
+    });
+  });
+
   it("creates a Trakt library through the shared inline source editor", async () => {
     const { fake } = renderApp("/libraries");
     fireEvent.click(await screen.findByRole("button", { name: "New library" }, { timeout: 15000 }));

@@ -47,7 +47,7 @@ func rowDefinitions(section core.MediaType, groups ...[]*candRow) uint64 {
 }
 
 func presentationKey(k memoKey, generic bool) memoKey {
-	k.model, k.stats, k.intent, k.lead = 0, 0, 0, 0
+	k.model, k.stats, k.intent, k.lead, k.libraryCandidates = 0, 0, 0, 0, 0
 	k.cw = ""
 	k.owner = 0 // owner collections are rebuilt live; their refresh is not a new browsing session
 	// Android and Android TV poll /hubs with a new count and often a new

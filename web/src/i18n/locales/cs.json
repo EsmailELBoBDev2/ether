@@ -4297,6 +4297,7 @@
   "m_0ae17c768025ef": "Vrátit poslední obnovu zpět",
   "m_0ae2183e58a36f": "Otevřete stránku svého účtu a zkopírujte svůj osobní odkaz na doplněk Stremio.",
   "m_0ae29091a00148": "Zatím žádné zdroje kanálů",
+  "m_0ae3205439eb91": "Začněte s pravidly pro anime filmy nebo seriály",
   "m_0ae3b4ff7213f7": "Využití",
   "m_0ae45a18536533": "všechna",
   "m_0ae4c1777ad8b9": "Předehřát začátek ke konci aktuální epizody.",
@@ -6338,6 +6339,7 @@
   "m_1025822df8fb03": "Kapitoly sekvence",
   "m_102613aefd7c9e": "Zrno",
   "m_1026ebb7e632a9": "Nejlepší z roku 2000",
+  "m_10278ee935cb71": "Anime",
   "m_1028b172c4e021": {
     "one": "{count} aktualizována",
     "few": "{count} aktualizovány",
@@ -7653,6 +7655,7 @@
   "m_134d8e5e06d00f": "Libovolný doručovací uzel",
   "m_134f2adcabdf96": "Nedostupné",
   "m_134fafff4446f6": "Aktuální",
+  "m_134fb8c7fe5c6b": "Japonská animace",
   "m_13519325026e0f": "je jedno z",
   "m_13519f69f8bf53": "Aktualizovat {name}?",
   "m_1353c0d308bd84": "Tento server nebo tento divák už je zde nastaven.",

@@ -1437,7 +1437,7 @@ func (b *builder) genAiringToday() []*candRow {
 // limited to titles with a trustworthy rating. It leads a new viewer's
 // Home and is a reliable row for everyone.
 func (b *builder) genTop10Today() []*candRow {
-	if !b.generic {
+	if !b.generic && b.library == 0 {
 		if b.e.hasSharedChart() {
 			return nil // all viewers use the chart in the shared model
 		}
@@ -1471,7 +1471,12 @@ func (b *builder) genTop10Today() []*candRow {
 	src = append(src, b.both(func(t core.MediaType) []core.Title {
 		return b.browse(core.BrowseQuery{Filter: core.Filter{Type: t}, Sort: core.SortPopularity, Desc: true, Limit: 60})
 	})...)
-	here := b.serverPlays(7)
+	var here map[core.RatingKey]int
+	var bz *buzzMap
+	if b.library == 0 {
+		here = b.serverPlays(7)
+		bz = b.buzz()
+	}
 	maxHere := 0
 	for _, n := range here {
 		maxHere = max(maxHere, n)
@@ -1482,7 +1487,6 @@ func (b *builder) genTop10Today() []*candRow {
 			eligible = append(eligible, t)
 		}
 	}
-	bz := b.buzz() // trending lists plus Trakt's public lists when set up
 	score := func(t *core.Title, _, _ int, _ float64, _ string) (float64, string) {
 		h := 0.0
 		if maxHere > 0 {
@@ -1580,6 +1584,9 @@ func (b *builder) genShowcase() []*candRow {
 }
 
 func (b *builder) showcaseWindows() (map[string][]core.Title, bool) {
+	if b.library != 0 {
+		return nil, false // the batched global genre source has no library scope
+	}
 	catalog, ok := b.e.catalog.(interface {
 		PopularGenreCandidates(context.Context, []string, string, int, func(core.Title) bool) (map[string][]core.Title, bool, error)
 	})

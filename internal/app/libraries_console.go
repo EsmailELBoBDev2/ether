@@ -1106,7 +1106,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		refs, err := c.app.collectionPluginRefs(ctx, lib)
 		if err != nil {
-			libError(w, 500, "Could not read this collection")
+			libError(w, 500, "Could not browse this library")
 			return
 		}
 		memberRefs := refs
@@ -1328,7 +1328,7 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 	}
 	memberTypes, err := c.collectionMemberTypes(r.Context(), ids)
 	if err != nil {
-		libError(w, libErrStatus(err), "Could not list collection content kinds")
+		libError(w, libErrStatus(err), "Could not list collections")
 		return
 	}
 	if listed, err := c.app.libraries.List(r.Context()); err == nil {

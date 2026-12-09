@@ -203,7 +203,7 @@ func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCa
 			}
 			d.Reason = "explicit Vela quality " + id
 			d.ReasonCode = ""
-			out = append(out, core.QualityVariant{Decision: d, Rung: core.HLSRung{ID: id, Width: w, Height: h, VideoBitrate: videoKbps * 1000, PeakVideoBitrate: qualityPeakVideoKbps(peak, audio) * 1000, Codec: stepCodec, DynamicRange: dr, AverageBandwidth: d.BitrateKbps * 1000, Bandwidth: peak * 1000}})
+			out = append(out, core.QualityVariant{StepHeight: step.height, Decision: d, Rung: core.HLSRung{ID: id, Width: w, Height: h, VideoBitrate: videoKbps * 1000, PeakVideoBitrate: qualityPeakVideoKbps(peak, audio) * 1000, Codec: stepCodec, DynamicRange: dr, AverageBandwidth: d.BitrateKbps * 1000, Bandwidth: peak * 1000}})
 		}
 	}
 	if !adaptive && sourceRange != rangeSDR && !keepHDR {

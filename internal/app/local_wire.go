@@ -208,12 +208,21 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 						continue
 					}
 					etherAbs := filepath.Join(m.EtherRoot, filepath.FromSlash(rel))
-					rootRel, ok := folderRel(rootPath, etherAbs)
-					if !ok || rootRel == "" {
-						continue
+					rootRel, err := filepath.Rel(rootPath, etherAbs)
+					if err != nil || !filepath.IsLocal(rootRel) {
+						// Preserve mapping through a symlink alias. Paths
+						// already inside the root need no per-file SMB stats.
+						var ok bool
+						rootRel, ok = folderRel(rootPath, etherAbs)
+						if !ok {
+							continue
+						}
 					}
-					out[rootRel] = info
-					return
+					normalized, err := localmedia.NormalizeRelPath(filepath.ToSlash(rootRel))
+					if err == nil {
+						out[normalized] = info
+						return
+					}
 				}
 			}
 			if row.Kind == "sonarr" {

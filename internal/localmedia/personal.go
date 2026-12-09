@@ -273,8 +273,7 @@ func (s *Service) populateFolderCountsAndParent(ctx context.Context, f *Personal
 			return err
 		}
 	}
-	var err error
-	err = s.db.QueryRowContext(ctx, personalChildCountSQL, int64(f.LibraryID), f.Path).Scan(&f.ChildCount)
+	err := s.db.QueryRowContext(ctx, personalChildCountSQL, int64(f.LibraryID), f.Path).Scan(&f.ChildCount)
 
 	return err
 }

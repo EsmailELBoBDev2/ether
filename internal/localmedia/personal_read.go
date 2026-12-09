@@ -134,8 +134,10 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 				}
 			}
 		}
+		startFilteredOffset := offset
 		start := offset
-		if q.Watched != nil && offset > 0 {
+		skipFiltered := q.Watched != nil && q.Folders && q.Videos && kind == 0
+		if skipFiltered {
 			// Filtered folders precede filtered videos. The caller can use
 			// After for a continuation without walking earlier matching rows.
 			start = 0
@@ -145,7 +147,7 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 			continue
 		}
 		take := limit
-		if q.Watched != nil {
+		if skipFiltered {
 			take += offset
 		}
 		// Limit the ordered index walk before fetching description and file rows.
@@ -164,9 +166,9 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 				return page, err
 			}
 			n = len(folders)
-			page.Folders = folders[min(offset, n):]
-			if q.Watched == nil {
-				page.Folders = folders
+			page.Folders = folders
+			if skipFiltered {
+				page.Folders = folders[min(offset, n):]
 			}
 			limit -= len(page.Folders)
 		} else {
@@ -179,16 +181,12 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 				return page, err
 			}
 			n = len(items)
-			page.Items = items[min(offset, n):]
-			if q.Watched == nil {
-				page.Items = items
-			}
+			page.Items = items
 			limit -= len(page.Items)
 		}
-		if q.Watched == nil {
-			offset = 0
-		} else {
-			offset = max(0, offset-n)
+		offset = 0
+		if skipFiltered {
+			offset = max(0, startFilteredOffset-n)
 		}
 	}
 	return page, nil

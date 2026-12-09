@@ -133,8 +133,8 @@ func seedPersonalReadBatch(ctx context.Context, db *sql.DB, series string, rootI
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, series+`INSERT INTO local_files(id,root_id,relpath,dir,kind,mtime,match_state)
-		SELECT i,?,'Archive/'||i||'.mp4','Archive',1,i,'personal' FROM ids`, start, end, rootID); err != nil {
+	if _, err := tx.ExecContext(ctx, series+`INSERT INTO local_files(id,root_id,relpath,dir,kind,mtime,match_state,created_at,updated_at)
+		SELECT i,?,'Archive/'||i||'.mp4','Archive',1,i,'personal',0,0 FROM ids`, start, end, rootID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, series+`INSERT INTO local_personal(file_id,folder_chain,title,library_id,parent_path,mtime)

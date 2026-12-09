@@ -1,0 +1,286 @@
+package resolver
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
+)
+
+// A picked version (a configured slot such as "Same-quality version 1") has
+// no warm-up of its own: the detail page warms Auto's pick. Its Play then
+// spends a Usenet grab and health check on the slot's release before the
+// open. PrecheckVersions runs that same candidate check ahead of Play, and
+// the picked slot's Play reuses it for its leading candidate, exactly as it
+// reuses the check discovery started for a cold slot (startSlotCheckLocked).
+//
+// The pre-check is speculative: it never marks the release verified or
+// records a shared Usenet verdict, so ranking, Auto's pick and every menu
+// stay as they were. Only an explicit non-Auto slot's Play reads it, it is
+// taken once, and an unhealthy or unfinished answer is never trusted: Play
+// then runs its own check.
+const (
+	// maxVersionPrechecks bounds the releases one detail page pre-checks.
+	maxVersionPrechecks = 2
+	// versionPrecheckTTL bounds how long a passed pre-check stands in for
+	// Play's own check. The verified cache trusts a pass for hours.
+	versionPrecheckTTL = 10 * time.Minute
+	// maxVersionPrechecksPerTitle bounds the grabs one title spends ahead
+	// of Play: a detail page's slots plus one more picked version.
+	maxVersionPrechecksPerTitle = maxVersionPrechecks + 1
+	// maxVersionPrecheckEntries bounds the table across titles and viewers.
+	maxVersionPrecheckEntries = 64
+	// versionPrecheckSearchStart is how long a pre-check waits for the
+	// detail page's release search to start before it gives up.
+	versionPrecheckSearchStart = 3 * time.Second
+)
+
+type versionPrecheckKey struct {
+	title   core.RatingKey
+	release string
+}
+
+type versionPrecheck struct {
+	rel   core.Release
+	check *candidateCheck
+	at    time.Time
+}
+
+type versionPrecheckState struct {
+	mu      sync.Mutex
+	entries map[versionPrecheckKey]*versionPrecheck
+}
+
+// PrecheckVersions starts the candidate check for the releases filling req's
+// non-Auto version slots, so a later Play of one of them does not wait for
+// it. selector limits the work to one slot (a slot selector or the concrete
+// release it was shown with); offer, when set, is the release the viewer's
+// menu showed for that pick, which Play validates first. Only Usenet releases
+// whose health is not already known are checked, at most limit of them
+// (capped at maxVersionPrechecks). It never starts an indexer search: it
+// waits for the search the detail page started, then uses its final answer.
+// It returns the number of checks started and does not wait for them.
+func (s *Service) PrecheckVersions(ctx context.Context, req core.ResolveRequest, selector string, offer core.Release, limit int) int {
+	if s == nil || s.health == nil || req.Title == nil || req.Title.Key.IsPluginKey() || ctx.Err() != nil {
+		return 0
+	}
+	if kind := req.Title.Key.Kind(); kind != core.KindMovie && kind != core.KindEpisode {
+		return 0
+	}
+	if selector != "" && core.IsAutoVersionSelector(selector) {
+		return 0
+	}
+	if s.resolverCfg().OptimisticStart || s.usenetBackingOff() {
+		// Optimistic start admits a pick without a prior check; a backing
+		// off Usenet would not be asked by Play either.
+		return 0
+	}
+	limit = min(max(limit, 1), maxVersionPrechecks)
+	var targets []core.Release
+	if s.precheckable(ctx, offer) {
+		targets = append(targets, offer)
+	} else if offer.ID == "" || core.IsExplicitVersionSlotSelector(offer.ID) {
+		var final []core.ReleaseVariant
+		started := make(chan struct{})
+		timer := time.AfterFunc(versionPrecheckSearchStart, func() { close(started) })
+		err := s.WatchVersionSlots(ctx, req, core.MaxVariants, started, func(vs []core.ReleaseVariant) {
+			final = vs
+		})
+		timer.Stop()
+		if err != nil || ctx.Err() != nil {
+			return 0
+		}
+		for _, v := range final {
+			if len(targets) >= limit {
+				break
+			}
+			if v.Auto || core.IsAutoVersionSelector(v.ID) || v.Availability == core.VersionUnavailable {
+				continue
+			}
+			if selector != "" && v.ID != selector && v.Release.ID != selector {
+				continue
+			}
+			if s.precheckable(ctx, v.Release) {
+				targets = append(targets, v.Release)
+			}
+		}
+	}
+	n := 0
+	for _, rel := range targets {
+		if s.startVersionPrecheck(req.Title, rel) {
+			n++
+		}
+	}
+	return n
+}
+
+// precheckable reports whether rel is a concrete Usenet release whose Play
+// would run a health check that is not already answered.
+func (s *Service) precheckable(ctx context.Context, rel core.Release) bool {
+	if rel.ID == "" || strings.HasPrefix(rel.ID, core.VersionSelectorPrefix) || protocolOf(rel) != core.ProtocolUsenet || rel.OpensOnDemand() {
+		return false
+	}
+	if s.isBadRelease(rel) || s.recentlyFailedRelease(rel) {
+		return false
+	}
+	// A verified release is answered by the verified cache at Play.
+	return !s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(rel))
+}
+
+func (s *Service) startVersionPrecheck(title *core.Title, rel core.Release) bool {
+	key := versionPrecheckKey{title: title.Key, release: rel.ID}
+	now := time.Now()
+	st := &s.versionPrechecks
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.entries == nil {
+		st.entries = make(map[versionPrecheckKey]*versionPrecheck)
+	}
+	for k, e := range st.entries {
+		if now.Sub(e.at) >= versionPrecheckTTL {
+			e.check.cancel()
+			delete(st.entries, k)
+		}
+	}
+	if st.entries[key] != nil {
+		return false
+	}
+	perTitle := 0
+	for k := range st.entries {
+		if k.title == title.Key {
+			perTitle++
+		}
+	}
+	if perTitle >= maxVersionPrechecksPerTitle {
+		return false
+	}
+	if len(st.entries) >= maxVersionPrecheckEntries {
+		var oldest versionPrecheckKey
+		var at time.Time
+		for k, e := range st.entries {
+			if at.IsZero() || e.at.Before(at) {
+				oldest, at = k, e.at
+			}
+		}
+		st.entries[oldest].check.cancel()
+		delete(st.entries, oldest)
+	}
+	ctx := core.WithIndexerPurpose(s.bgCtx, core.IndexerPurposeWarmup)
+	ctx = context.WithValue(ctx, observationTitleKey{}, title)
+	ctx = context.WithValue(ctx, speculativeHealthKey{}, true)
+	var owner candidateChecks // the table owns it; cancelled on expiry, eviction or Close
+	check := owner.start(ctx, s, rel)
+	st.entries[key] = &versionPrecheck{rel: rel, check: check, at: now}
+	ref := logredact.Fingerprint(rel.ID)
+	s.logger().Info("picked version warm started", "title_key", title.Key, "release_ref", ref, "warm", "check")
+	go func() {
+		<-check.done
+		s.logger().Info("picked version warm completed", "title_key", title.Key, "release_ref", ref, "warm", "check",
+			"duration_ms", time.Since(now).Milliseconds(), "outcome", precheckOutcome(check.result))
+	}()
+	return true
+}
+
+// precheckOutcome names a check's answer for logs: healthy, unhealthy or the
+// error's kind.
+func precheckOutcome(v validation) string {
+	switch {
+	case v.err != nil:
+		return logredact.ErrorKind(v.err)
+	case v.healthy:
+		return "healthy"
+	default:
+		return "unhealthy"
+	}
+}
+
+// takeVersionPrecheck hands over a pre-check of rel for title when it is
+// still running or has passed. A failed or expired one is dropped: Play
+// checks for itself. Each pre-check is taken once.
+func (s *Service) takeVersionPrecheck(title core.RatingKey, rel core.Release) *candidateCheck {
+	st := &s.versionPrechecks
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	key := versionPrecheckKey{title: title, release: rel.ID}
+	e := st.entries[key]
+	if e == nil {
+		return nil
+	}
+	if time.Since(e.at) >= versionPrecheckTTL || !sameReleaseSource(e.rel, rel) {
+		return nil
+	}
+	ready := false
+	select {
+	case <-e.check.done:
+		if !e.check.result.healthy || e.check.result.err != nil {
+			delete(st.entries, key)
+			s.logger().Info("picked version warm not reused", "title_key", title, "release_ref", logredact.Fingerprint(rel.ID),
+				"age_ms", time.Since(e.at).Milliseconds(), "outcome", precheckOutcome(e.check.result))
+			return nil
+		}
+		ready = true
+	default:
+	}
+	delete(st.entries, key)
+	// saved_ms is the grab and health check Play does not run itself; a
+	// warm still running saves the part already done (age_ms).
+	saved := time.Since(e.at)
+	if ready {
+		saved = e.check.result.fetchDuration + e.check.result.healthDuration
+	}
+	s.logger().Info("picked version warm reused", "title_key", title, "release_ref", logredact.Fingerprint(rel.ID), "warm", "check",
+		"age_ms", time.Since(e.at).Milliseconds(), "finished", ready, "saved_ms", saved.Milliseconds())
+	return e.check
+}
+
+// sameReleaseSource reports whether a and b fetch the same payload.
+func sameReleaseSource(a, b core.Release) bool {
+	return a.ID == b.ID && a.Protocol == b.Protocol && a.NZBURL == b.NZBURL && a.Size == b.Size
+}
+
+// adoptVersionPrecheck lets a picked slot's leading candidate reuse its
+// pre-check when nothing else is checking it yet. The candidate, its order
+// and every later check are unchanged.
+func (s *Service) adoptVersionPrecheck(ctx context.Context, title core.RatingKey, cands []candidate, checks *candidateChecks) {
+	if len(cands) == 0 || cands[0].prepared != nil {
+		return
+	}
+	if warm := s.takeVersionPrecheck(title, cands[0].rel); warm != nil {
+		cands[0].prepared = checks.adopt(ctx, s, cands[0].rel, warm)
+	}
+}
+
+// adopt is start for a release whose check already runs elsewhere: it waits
+// for that check and passes on a healthy answer. Any other answer is not
+// trusted, so the release is checked again under this Play's own rules.
+func (c *candidateChecks) adopt(ctx context.Context, s *Service, rel core.Release, warm *candidateCheck) *candidateCheck {
+	budget := finalCandidateBudget
+	if core.IsSpeculative(ctx) || core.IsBackgroundCheck(ctx) {
+		budget = candidateBudget
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
+	stop := context.AfterFunc(s.bgCtx, cancel)
+	f := &candidateCheck{done: make(chan struct{}), cancel: cancel}
+	c.all = append(c.all, f)
+	go func() {
+		defer close(f.done)
+		defer cancel()
+		defer stop()
+		select {
+		case <-warm.done:
+		case <-ctx.Done():
+			warm.cancel() // taken from the table: nobody else waits for it
+			f.result = validation{rel: rel, err: ctx.Err()}
+			return
+		}
+		if warm.result.healthy && warm.result.err == nil {
+			f.result = warm.result
+			return
+		}
+		f.result = s.validateOne(ctx, rel)
+	}()
+	return f
+}

@@ -184,6 +184,7 @@ func (i *instance) releaseVersionSourceWithHandle(r *http.Request, scope fronten
 	if handle == "" {
 		return nil, false
 	}
+	i.listed.remember(scope, handle, key)
 	if offers, ok := i.host.VersionHandles.(frontend.VersionOfferRecorder); ok {
 		offers.RememberVersionOffer(scope, handle, v)
 	}
@@ -210,11 +211,14 @@ func (i *instance) detailVersionHandle(r *http.Request, scope frontend.VersionSc
 		return ""
 	}
 	ctx := i.identityContext(r)
+	var handle string
 	if preview, ok := i.host.VersionHandles.(frontend.VersionHandlePreview); ok && frontend.QuietIdentity(ctx) {
 		handles, _ := preview.PreviewVersionHandles(ctx, scope, item, []string{release})
-		return handles[release]
+		handle = handles[release]
+	} else {
+		handle, _ = i.host.VersionHandles.Issue(ctx, scope, item, release)
 	}
-	handle, _ := i.host.VersionHandles.Issue(ctx, scope, item, release)
+	i.listed.remember(scope, handle, item)
 	return handle
 }
 
@@ -577,6 +581,10 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		frontend.RefillDetailSearch(i.host.Editions, v.ID, device(r).ID, d.Title)
 	}
 	needDefault := scopeErr != nil || len(d.Versions) == 0
+	// autoListed is set once the Auto slot is listed: it is the item's
+	// default source, so a version whose handle cannot be issued must not
+	// add that same source a second time.
+	autoListed := false
 	usedLabels := map[string]bool{autoVersionName: true}
 	for n, version := range d.Versions {
 		if releaseID != "" && version.ID != releaseID {
@@ -594,6 +602,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 				i.viewerStreamDefaults(r, v, key, d.Title.Language, auto, version.Media)
 			}
 			sources = append(sources, auto)
+			autoListed = true
 			continue
 		}
 		if scopeErr != nil {
@@ -629,7 +638,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		applyLanguageVersionAudioDefault(source, version.Media, version.ID)
 		sources = append(sources, source)
 	}
-	if needDefault && releaseID == "" {
+	if needDefault && releaseID == "" && !autoListed {
 		if defaultSource == nil {
 			defaultSource = i.defaultMediaSource(r, v, token, key)
 		}

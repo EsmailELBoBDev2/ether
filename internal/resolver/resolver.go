@@ -470,6 +470,8 @@ type Service struct {
 
 	usenetVerdicts *UsenetVerdictCache
 
+	versionPrechecks versionPrecheckState // picked-version checks run ahead of Play (version_precheck.go)
+
 	events *events.Bus
 }
 
@@ -2099,6 +2101,17 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		s.preferReadyVelaVideoCopy(ctx, req, cands, &trace)
 	}
 	early.attach(cands)
+	// A viewer's pick of a listed release (Jellyfin and Emby open a picked
+	// version as the exact release the menu showed) reuses a check run
+	// ahead of its Play. Auto, a pin, a remembered choice, an automatic
+	// version and a warm-up never come here: they did not pick this release.
+	var pickedChecks candidateChecks
+	defer pickedChecks.close()
+	if pin == nil && req.Prefer != "" && req.Prefer == requestedPreference && !core.IsAutoVersionSelector(req.Prefer) &&
+		!core.IsExplicitVersionSlotSelector(req.Prefer) && !core.AutomaticVersion(ctx) &&
+		!core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) {
+		s.adoptPickedReleasePrecheck(ctx, t.Key, cands, req.Prefer, &pickedChecks)
+	}
 	// resolvePreferred drops the preferred release from cands in place.
 	var preferredCand *candidate
 	if prefer := cmp.Or(req.Prefer, pinID); prefer != "" {

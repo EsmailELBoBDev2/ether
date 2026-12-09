@@ -382,6 +382,8 @@ type Manager struct {
 	versionProbeSem    chan struct{}
 	versionProbeWG     sync.WaitGroup
 
+	versionPrechecks versionPrecheckRuns // picked-version checks run ahead of Play (version_precheck.go)
+
 	srv     *http.Server
 	baseURL string
 
@@ -1171,6 +1173,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		if s != nil {
 			if fits(s, prefer) && matchesOffer(s) {
 				s.setNoVideoTranscode(caps.NoVideoTranscode)
+				s.notePickedSlot(ctx, prefer)
 				now := m.now()
 				if !m.sessionCountsForLimit(s, now) {
 					cfg := m.config()
@@ -1633,6 +1636,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	s.checkedLocalFiles = !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 	s.prefer = prefer
 	s.offer = core.PlaybackVersionOfferDetails(ctx, prefer)
+	s.notePickedSlot(ctx, prefer)
 	s.exact = exact
 	s.resetSpeed(m.now(), m.opts.SpeedGrace)
 	m.mu.Lock()

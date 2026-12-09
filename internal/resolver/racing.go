@@ -88,6 +88,7 @@ func (s *Service) Close() error {
 	s.bgClosed = true
 	s.bgCancel()
 	s.bgMu.Unlock()
+	s.clearVersionPrechecks()
 	s.bgWG.Wait()
 	s.SetBus(nil)
 	return nil

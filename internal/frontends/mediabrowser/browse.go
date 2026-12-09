@@ -689,6 +689,8 @@ func (i *instance) browseRoutes() error {
 				if scope, e := i.versionScope(r, v); e == nil {
 					if target, e := i.host.VersionHandles.Resolve(i.identityContext(r), scope, wireID); e == nil && target.Item != 0 {
 						key, versionID, releaseID, err = target.Item, wireID, target.Release, nil
+					} else if target, ok := i.resolveListedItem(r, scope, wireID); ok {
+						key, versionID, releaseID, err = target.Item, wireID, target.Release, nil
 					}
 				}
 			}
@@ -716,9 +718,16 @@ func (i *instance) browseRoutes() error {
 			return
 		}
 		rokuChapters := i.protocol == "jellyfin" && isJellyfinRoku(device(r)) && fieldSet(r)["chapters"]
-		if !rokuChapters && d.Collection == nil && d.Playlist == nil && versionID == "" && !mbIsBookItem(d.Title) && (d.Title.Type == "movie" || d.Title.Type == "episode") {
-			i.warmDetail(r, v, key)
-			noteDetailWarm(r, key)
+		if !rokuChapters && d.Collection == nil && d.Playlist == nil && !mbIsBookItem(d.Title) && (d.Title.Type == "movie" || d.Title.Type == "episode") {
+			if versionID == "" {
+				i.warmDetail(r, v, key)
+				noteDetailWarm(r, key)
+			} else {
+				// A picked version's item is read right before its Play:
+				// check its source now, without holding this response.
+				i.startDetailWarm(r, v, detailWarm{item: key, version: versionID, release: releaseID})
+				noteVersionWarm(r, key, versionID, releaseID)
+			}
 		}
 		if d.Collection != nil || d.Playlist != nil {
 			dto, ok := i.containerDTO(d, key)

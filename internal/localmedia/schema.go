@@ -85,6 +85,22 @@ CREATE TABLE local_import_state (
 		}, nil
 	}, personalSearchTable)
 
+	store.Register("localmedia", 9, "SELECT 1;")
+	store.RegisterSQLiteApply("localmedia", 9, func(ctx context.Context, tx *sql.Tx) error {
+		return migrateSecondaryRanks(ctx, tx, store.SQLite)
+	})
+	store.RegisterPostgresApply("localmedia", 9, func(ctx context.Context, tx *sql.Tx) error {
+		return migrateSecondaryRanks(ctx, tx, store.Postgres)
+	})
+	store.RegisterRestore("localmedia_secondary_ranks", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if store.RestoreSourceVersion(ctx, "localmedia") < 9 {
+				return rebuildSecondaryRanks(ctx, tx, store.RestoreDialect(ctx))
+			}
+			return nil
+		}, nil
+	})
+
 }
 
 const schemaV2 = `

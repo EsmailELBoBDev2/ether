@@ -17,6 +17,7 @@ type PersonalBrowse struct {
 	Scope                      string
 	Folders, Videos, Recursive bool
 	ByDate, Desc               bool
+	Secondary                  int
 	Limit, Offset              int
 	After                      core.RatingKey
 	StartAt, AdjacentTo        core.RatingKey
@@ -33,6 +34,9 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 		return page, nil
 	}
 	limit, offset := normalizePersonalPageBounds(q.Limit, q.Offset)
+	if q.Secondary > 0 {
+		return s.browseSecondary(ctx, libraryID, q, limit, offset)
+	}
 	filter := personalSearchPredicate(q)
 	var read store.Querier = s.db
 	var rankTx *sql.Tx

@@ -424,8 +424,8 @@ func (s *Service) OpenSTRMGUID(ctx context.Context, guid string) (*os.File, erro
 
 // SetProbe stores wave 2's probe JSON for a file.
 func (s *Service) SetProbe(ctx context.Context, fileID int64, probe json.RawMessage) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE local_files SET probe=?, updated_at=? WHERE id=?`,
-		string(probe), s.now().Unix(), fileID)
+	_, err := s.db.ExecContext(ctx, `UPDATE local_files SET probe=?, personal_runtime=?, updated_at=? WHERE id=?`,
+		string(probe), int64(probeDuration(string(probe))), s.now().Unix(), fileID)
 	return err
 }
 

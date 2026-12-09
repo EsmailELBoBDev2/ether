@@ -120,26 +120,26 @@ func RebuildPersonalRanks(ctx context.Context, tx *sql.Tx, dialect store.Dialect
 	if err := rebuildPersonalRankData(ctx, tx, dialect); err != nil {
 		return err
 	}
-	return backfillPersonalRankFilters(ctx, tx, dialect)
+	if err := backfillPersonalRankFilters(ctx, tx, dialect); err != nil {
+		return err
+	}
+	return backfillSecondaryRanks(ctx, tx, dialect)
 }
 
 func rebuildPersonalRankData(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
 	if _, err := tx.ExecContext(ctx, personalRankRowInsert(dialect, "SELECT * FROM local_personal_entries", true)); err != nil {
 		return err
 	}
-	if err := rebuildPersonalRankCounts(ctx, tx, false); err != nil {
+	if err := rebuildPersonalRankCounts(ctx, tx, "library_id<>0 AND ordering<3"); err != nil {
 		return err
 	}
 	return rebuildPersonalWatchData(ctx, tx, dialect)
 }
 
-func rebuildPersonalRankCounts(ctx context.Context, tx *sql.Tx, globalOnly bool) error {
+func rebuildPersonalRankCounts(ctx context.Context, tx *sql.Tx, scope string) error {
 	columns := rankGroupColumns + ",sort_key"
 	source := "SELECT " + columns + " FROM local_personal_rank_rows WHERE "
-	scope := "library_id<>0"
-	if globalOnly {
-		scope = "library_id=0"
-	}
+
 	query := source + scope
 	order := " ORDER BY " + columns + " LIMIT 20000"
 	var b rankRebuildTree
@@ -186,11 +186,15 @@ func rebuildPersonalRankCounts(ctx context.Context, tx *sql.Tx, globalOnly bool)
 }
 
 func rebuildPersonalWatchData(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+	return rebuildPersonalWatchOrders(ctx, tx, dialect, " AND r.ordering<3")
+}
+
+func rebuildPersonalWatchOrders(ctx context.Context, tx *sql.Tx, dialect store.Dialect, modeFilter string) error {
 	kind, id := personalRankEntryFromKey("w.rating_key")
 	seed := `SELECT r.library_id,r.scope,r.kind,r.coverage,r.ordering,r.sort_key,w.user_id
 		FROM state_watch w JOIN local_personal_rank_rows r ON r.kind=(` + kind + `)
 			AND r.entry_id=(` + id + `) WHERE w.view_count>0 AND r.ordering<>2`
-	return rebuildPersonalMembership(ctx, tx, dialect, personalRankWatch, seed)
+	return rebuildPersonalMembership(ctx, tx, dialect, personalRankWatch, seed+modeFilter)
 }
 
 func rebuildPersonalMembership(ctx context.Context, tx *sql.Tx, dialect store.Dialect, table, seed string) error {

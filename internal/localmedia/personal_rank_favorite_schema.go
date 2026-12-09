@@ -145,13 +145,17 @@ func backfillPersonalRankFilters(ctx context.Context, tx *sql.Tx, dialect store.
 		FROM local_personal_rank_rows WHERE library_id>0 AND ordering=2`); err != nil {
 		return err
 	}
-	if err := rebuildPersonalRankCounts(ctx, tx, true); err != nil {
+	if err := rebuildPersonalRankCounts(ctx, tx, "library_id=0"); err != nil {
 		return err
 	}
+	return rebuildPersonalFavoriteOrders(ctx, tx, dialect, " AND r.ordering<3")
+}
+
+func rebuildPersonalFavoriteOrders(ctx context.Context, tx *sql.Tx, dialect store.Dialect, modeFilter string) error {
 	key, valid := personalFavoriteSubject(dialect, "f")
 	kind, id := personalRankEntryFromKey(key)
 	seed := fmt.Sprintf(`SELECT r.library_id,r.scope,r.kind,r.coverage,r.ordering,r.sort_key,f.viewer_id
 	FROM favorites_items f JOIN local_personal_rank_rows r ON r.kind=(%s) AND r.entry_id=(%s)
 	WHERE %s AND r.ordering<>2`, kind, id, valid)
-	return rebuildPersonalMembership(ctx, tx, dialect, personalRankFavorite, seed)
+	return rebuildPersonalMembership(ctx, tx, dialect, personalRankFavorite, seed+modeFilter)
 }

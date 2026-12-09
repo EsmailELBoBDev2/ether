@@ -20,6 +20,7 @@ type personalWatchScope struct {
 	group        []any
 	viewer, base int64
 	wanted, desc bool
+	unfiltered   bool
 	favorite     bool
 	dir          string
 	overrides    []personalWatchOverride
@@ -40,6 +41,10 @@ func newPersonalWatchScope(ctx context.Context, tx *sql.Tx, library core.Library
 	scope := personalWatchScope{
 		tx: tx, group: group, dir: dir, desc: dir == " DESC",
 		viewer: q.ViewerID, base: base, favorite: q.Watched == nil,
+	}
+	if q.Watched == nil && q.Favorite == nil {
+		scope.unfiltered = true
+		return scope, nil
 	}
 	if scope.favorite {
 		scope.wanted = *q.Favorite
@@ -84,18 +89,21 @@ func newPersonalWatchScope(ctx context.Context, tx *sql.Tx, library core.Library
 }
 
 func (p personalWatchScope) buckets(ctx context.Context, parent string) ([]personalWatchBucket, error) {
-	args := append([]any{p.viewer}, p.group...)
-	args = append(args, parent)
-	table := personalRankWatch
-	if p.favorite {
-		table = personalRankFavorite
+	var args []any
+	total := "0"
+	if !p.unfiltered {
+		table := personalRankWatch
+		if p.favorite {
+			table = personalRankFavorite
+		}
+		total = `COALESCE((SELECT w.total FROM ` + table + ` w WHERE ` + personalRankGroup("c", "w") +
+			` AND w.prefix=c.prefix AND w.user_id=? LIMIT 1),0)`
+		args = append(args, p.viewer)
 	}
-	// Keep the viewer lookup correlated to one bucket. PostgreSQL can
-	// otherwise hash the viewer's entire scope before joining 17 siblings.
-	rows, err := p.tx.QueryContext(ctx, `SELECT c.prefix,c.total,
-		COALESCE((SELECT w.total FROM `+table+` w
-			WHERE `+personalRankGroup("c", "w")+` AND w.prefix=c.prefix AND w.user_id=? LIMIT 1),0),c.split
-		FROM local_personal_rank_counts c
+	args = append(args, p.group...)
+	args = append(args, parent)
+	// A correlated count probe prevents a hash of the viewer's whole scope.
+	rows, err := p.tx.QueryContext(ctx, `SELECT c.prefix,c.total,`+total+`,c.split FROM local_personal_rank_counts c
 		WHERE `+personalRankWhereQualified("c")+` AND c.parent=? ORDER BY c.prefix`+p.dir, args...)
 
 	if err != nil {
@@ -202,6 +210,11 @@ func (p personalWatchScope) after(ctx context.Context, id int64) (int, error) {
 }
 
 func (p personalWatchScope) pick(prefix string, offset, limit int) (string, []any) {
+	if p.unfiltered {
+		query := "SELECT r.entry_id,r.sort_key AS sort_value FROM local_personal_rank_rows r WHERE " +
+			personalRankWhereQualified("r") + " AND r.sort_key>=? AND r.sort_key<? ORDER BY r.sort_key" + p.dir + " LIMIT ? OFFSET ?"
+		return query, append(p.group, prefix, prefix+"~", limit, offset)
+	}
 	args := append(append([]any{}, p.group...), prefix, prefix+"~", p.viewer, p.base)
 	status := "EXISTS"
 	if !p.wanted {

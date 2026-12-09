@@ -484,7 +484,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		clearProbe := e.Size != f.Size || timeNano(e.ModTime) != timeNano(f.ModTime)
 		if clearProbe {
 			_, err = tx.ExecContext(ctx, `UPDATE local_files SET relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
-				key_volume=?, key_index=?, kind=?, unreadable=?, probe=NULL, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
+				key_volume=?, key_index=?, kind=?, unreadable=?, probe=NULL, personal_runtime=0, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
 				rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
 		} else {
 			_, err = tx.ExecContext(ctx, `UPDATE local_files SET relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
@@ -521,7 +521,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		bytesChanged := replaced || e.Size != f.Size || timeNano(e.ModTime) != timeNano(f.ModTime)
 		if bytesChanged {
 			_, err = tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, size=?, mtime=?, key_volume=?, key_index=?,
-				kind=?, unreadable=?, probe=NULL, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
+				kind=?, unreadable=?, probe=NULL, personal_runtime=0, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
 				diskRel, e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
 		} else {
 			_, err = tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, size=?, mtime=?, key_volume=?, key_index=?,
@@ -535,7 +535,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			// The bytes changed: the stored probe describes other
 			// bytes. The scan job re-probes; an unchanged file
 			// keeps its probe and is never re-probed.
-			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET probe=NULL WHERE id=? AND probe IS NOT NULL`, f.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET probe=NULL, personal_runtime=0 WHERE id=? AND probe IS NOT NULL`, f.ID); err != nil {
 				return err
 			}
 		}

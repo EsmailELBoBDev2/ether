@@ -24,7 +24,8 @@ func personalSearchMigration(dialect store.Dialect) string {
 	CREATE TABLE local_personal_search (
 		key %[1]s PRIMARY KEY, library_id BIGINT NOT NULL, kind INTEGER NOT NULL, entry_id BIGINT NOT NULL,
 		tag TEXT NOT NULL, folded TEXT COLLATE %[2]s NOT NULL, equal_fold TEXT COLLATE %[2]s NOT NULL,
-		reversed TEXT COLLATE %[2]s NOT NULL, short_terms TEXT NOT NULL, document TEXT NOT NULL
+		reversed TEXT COLLATE %[2]s NOT NULL, short_terms TEXT NOT NULL, document TEXT NOT NULL,
+		sort_asc TEXT NOT NULL, sort_desc TEXT NOT NULL, fold_desc TEXT NOT NULL
 	);
 	CREATE INDEX local_personal_search_prefix ON local_personal_search(library_id,kind,folded,key);
 	CREATE INDEX local_personal_search_equal ON local_personal_search(library_id,kind,equal_fold,key);
@@ -106,6 +107,19 @@ func personalShortTerms(s string) string {
 	return b.String()
 }
 
+func personalDescendingHex(value string) string {
+	b := []byte(hex.EncodeToString([]byte(value)))
+	const digits = "fedcba9876543210"
+	for i, c := range b {
+		if c <= '9' {
+			b[i] = digits[c-'0']
+		} else {
+			b[i] = digits[10+c-'a']
+		}
+	}
+	return string(b)
+}
+
 func writePersonalSearch(ctx context.Context, tx *sql.Tx, library int64, kind int, id int64, title string) error {
 	key := id + rankVideoBase
 	if kind == 0 {
@@ -114,14 +128,16 @@ func writePersonalSearch(ctx context.Context, tx *sql.Tx, library int64, kind in
 	tag := personalSearchTag(library, kind)
 	fold := strings.ToLower(title)
 	short := personalShortTerms(fold)
+	sort := core.EffectiveSortTitle(title, fold)
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO local_personal_search(key,library_id,kind,entry_id,tag,folded,equal_fold,reversed,short_terms,document)
-		VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET library_id=excluded.library_id,tag=excluded.tag,
+		INSERT INTO local_personal_search(key,library_id,kind,entry_id,tag,folded,equal_fold,reversed,short_terms,document,sort_asc,sort_desc,fold_desc)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET library_id=excluded.library_id,tag=excluded.tag,
 			folded=excluded.folded,equal_fold=excluded.equal_fold,reversed=excluded.reversed,
-			short_terms=excluded.short_terms,document=excluded.document
+			short_terms=excluded.short_terms,document=excluded.document,sort_asc=excluded.sort_asc,
+			sort_desc=excluded.sort_desc,fold_desc=excluded.fold_desc
 		WHERE local_personal_search.library_id<>excluded.library_id OR local_personal_search.folded<>excluded.folded
-			OR local_personal_search.equal_fold<>excluded.equal_fold`,
-		key, library, kind, id, tag, fold, personalEqualFold(title), personalReverse(fold), short, tag+" "+fold+" "+short)
+			OR local_personal_search.equal_fold<>excluded.equal_fold OR local_personal_search.sort_asc<>excluded.sort_asc`,
+		key, library, kind, id, tag, fold, personalEqualFold(title), personalReverse(fold), short, tag+" "+fold+" "+short, hex.EncodeToString([]byte(sort)), personalDescendingHex(sort), personalDescendingHex(fold))
 	return err
 }
 

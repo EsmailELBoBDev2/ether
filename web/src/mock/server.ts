@@ -2367,14 +2367,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
   function updateStatus() {
     const mode = opts.updateState ?? "available";
     const hasUpdate = mode !== "none";
+    const channel = state.config.updates.channel;
     const updatePhase = !hasUpdate
       ? "idle"
       : updateForced
         ? "applying"
-        : updateRequested
-          ? "waiting-for-idle"
-          : mode === "downloading"
-            ? "downloading"
+        : mode === "downloading" && !updateRequested
+          ? "downloading"
+          : updateRequested || channel === "beta"
+            ? "waiting-for-idle"
             : "waiting-for-window";
     return {
       enabled: true,
@@ -2393,6 +2394,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       capability: "self-apply",
       state: updatePhase,
       autoUpdate: state.config.updates.autoUpdate,
+      channel,
       requested: hasUpdate && updateRequested,
       force: hasUpdate && updateForced,
       lastCheck: new Date(lastUpdateCheck).toISOString(),

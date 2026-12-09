@@ -209,6 +209,13 @@ function UpdatesTab() {
       endpoint="updates"
       groups={groups}
       label={t("Updates")}
+      fieldHelp={(field, _response, draft) =>
+        field.key === "autoUpdate" && draft.channel === "beta"
+          ? t("Beta updates can install at any time, once nobody is watching.")
+          : "help" in field
+            ? field.help
+            : undefined
+      }
       before={() => (
         <UpdatesStatus
           onStatus={setStatus}

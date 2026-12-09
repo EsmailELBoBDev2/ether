@@ -198,6 +198,7 @@ function installPlanText(s: UpdateStatus): string | null {
   if (s.requested) return null; // the toast and state already say it
   if (!s.autoUpdate) return t("Installs when you choose Update now.");
   if (a.critical) return t("Security fix: installs the next time nobody is watching.");
+  if (s.channel === "beta") return null;
   if (a.installAfter)
     return t(
       "New releases reach servers a few at a time. This one installs on its own after {time}, at night once nobody is watching.",
@@ -514,11 +515,13 @@ export function UpdatesStatus({
         <SettingsRow
           title={t("Automatic updates")}
           description={
-            s.autoUpdate
-              ? t("Ether installs updates by itself at night, once nobody is watching.")
-              : t(
-                  "Off. Turn on “Install updates automatically” below to get fixes overnight, while nobody is watching.",
-                )
+            s.channel === "beta"
+              ? undefined
+              : s.autoUpdate
+                ? t("Ether installs updates by itself at night, once nobody is watching.")
+                : t(
+                    "Off. Turn on “Install updates automatically” below to get fixes overnight, while nobody is watching.",
+                  )
           }
           control={
             <LevelBadge

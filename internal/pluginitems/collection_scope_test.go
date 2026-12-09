@@ -195,7 +195,7 @@ func TestCollectionDeepOffsetUsesAnchors(t *testing.T) {
 
 func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	ctx := t.Context()
-	s, db := openTestService(t, Options{})
+	s, db := openTestService(t, Options{IsLeader: func() bool { return false }})
 	const plugin = "community.books"
 	decl := sampleBookDecl()
 	decl.Fields = append(decl.Fields, plugins.KindField{Key: "contentRating", Type: "string", Label: "Rating", Indexed: true})

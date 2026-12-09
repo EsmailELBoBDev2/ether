@@ -32,6 +32,9 @@ func attemptRowID(p *core.PlaySession, at time.Time) string {
 }
 
 func (s *Service) writeAttempt(ctx context.Context, p *core.PlaySession, problem string, refused bool) error {
+	if unreportedInfuseRead(p) {
+		return nil
+	}
 	now := s.opts.Now().UTC()
 	attempt := *p
 	attempt.ID = attemptRowID(p, now)

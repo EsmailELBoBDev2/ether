@@ -1362,7 +1362,13 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	var copySample copyPacketSample
 	sampledCopy := req.AdaptiveEncodeTop && req.AdaptiveHLS && req.AdaptiveUnavailable == "" && d.VideoCopy &&
 		copyStart.closed && len(req.Info.Keyframes) == 0 && !req.ArchiveInput && offset <= 100*time.Millisecond
-	if sampledCopy {
+	if sampledCopy && copySampleCannotFinish(req.Info, offset, m.copySampleBudget()) {
+		// Only a complete sample authorizes a copied variant, and a sample
+		// whose bytes cannot arrive within its bound returns nothing: skip
+		// the wait. Adaptive HLS has neither a TS ramp nor a shortened
+		// opening that could use a partial sample.
+		m.log.Debug("copy packet sample skipped: budget exceeds what its bound can read", "session", req.SessionID)
+	} else if sampledCopy {
 		// A bounded sample can prove a short source without container index
 		// metadata. A partial read must never authorize a copied variant.
 		probeStarted := time.Now()
@@ -1541,6 +1547,14 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		if !sampledCopy {
 			if replayProbe.packetOffset == offset && len(replayProbe.packets.peakPoints) > 0 {
 				sample = replayProbe.packets
+			} else if !(d.Container == ContainerMPEGTS && adapt.FastStart) && !shortenOpening &&
+				copySampleCannotFinish(req.Info, offset, m.copySampleBudget()) {
+				// A high-bitrate source cannot deliver the packet budget
+				// within the sample's bound; the probe would time out with
+				// the same empty sample. Nothing here needs a partial one:
+				// no TS ramp handover and no shortened opening.
+				m.log.Debug("copy packet sample skipped: budget exceeds what its bound can read", "session", req.SessionID)
+				replayProbe.packetOffset, replayProbe.packets = offset, copyPacketSample{}
 			} else {
 				probeStarted := time.Now()
 				sample = m.sampleCopyIndex(ctx, req, offset, life)

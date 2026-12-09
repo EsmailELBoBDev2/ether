@@ -151,6 +151,7 @@ export default function Playback() {
         fieldDisabled={(field, draft) =>
           draft.videoTranscoding === "off" && VIDEO_TRANSCODING_OFF_DISABLED.has(field.key)
         }
+        onSaved={() => void hw.reload()}
         label={t("Streams & transcoding")}
       />
       <ConfigSection

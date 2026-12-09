@@ -134,10 +134,10 @@ func (i *instance) resolveSourceFor(r *http.Request, scope frontend.VersionScope
 	return target, kind, tag, err
 }
 
-// listedParents remembers which title a listed version id was shown for.
-// Jellyfin Web opens a picked version as /Items/{mediaSourceId} before it
-// plays, and a listed id is derived, not stored, so that lookup alone cannot
-// name the title. The entry only says where to check: ResolveListed still
+// listedParents remembers which title a version id was shown for. Jellyfin
+// Web opens a picked version as /Items/{mediaSourceId} before it plays. Ids a
+// list row or a GET item page shows are derived or previewed, not stored (a
+// GET writes nothing), so that lookup alone cannot name the title. The entry only says where to check: ResolveListed still
 // authorizes the id for that title.
 type listedParents struct {
 	mu      sync.Mutex

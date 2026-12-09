@@ -568,7 +568,7 @@ func claimMatchesURL(claims imageClaims, r *http.Request) bool {
 }
 
 func rankedPageImages(images []frontend.Image, rank int, wide bool) []frontend.Image {
-	if rank < 1 || rank > 10 {
+	if rank < 1 || rank > frontend.RankedRowSize {
 		return images
 	}
 	out := make([]frontend.Image, 0, len(images)+1)

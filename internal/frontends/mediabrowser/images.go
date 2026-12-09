@@ -113,14 +113,15 @@ func plainRowArtwork(r *http.Request) bool {
 type rankedRowKey struct{}
 
 func withRankedRow(r *http.Request, enabled bool, titles []frontend.Title, offset int) *http.Request {
-	if !enabled || plainRowArtwork(r) {
+	if !enabled || plainRowArtwork(r) || offset < 0 || offset >= frontend.RankedRowSize || len(titles) > frontend.RankedRowSize-offset {
 		return r
 	}
 	ranks := map[frontend.RatingKey]int{}
 	for n, t := range titles {
-		if offset+n < 10 {
-			ranks[t.Key] = offset + n + 1
+		if t.Key == 0 || ranks[t.Key] != 0 {
+			return r
 		}
+		ranks[t.Key] = offset + n + 1
 	}
 	return r.WithContext(context.WithValue(r.Context(), rankedRowKey{}, ranks))
 }

@@ -924,6 +924,37 @@ export function createFakeServer(opts: FakeOptions = {}) {
     high: popularity[Math.floor(((popularity.length - 1) * 9) / 10)] ?? 0,
   };
   const byKey = new Map(catalog.map((t) => [t.key, t]));
+  const collectionBooks: FakeTitle[] = [
+    {
+      key: "8000000001000001",
+      type: "movie",
+      contentKind: "plugin:demo:book",
+      mediaClass: "book",
+      kindLabel: "Books",
+      itemRef: "pk:demo:book:wind-in-the-willows",
+      title: "The Wind in the Willows",
+      year: 1908,
+      popularity: 0,
+      votes: 0,
+      released: "1908-10-08",
+      addedAt: "2026-01-01",
+      country: "GB",
+      language: "en",
+      people: [],
+      keywords: [],
+      studio: 0,
+      providers: [],
+    },
+  ];
+  const collectionBookByRef = new Map(
+    collectionBooks.flatMap(
+      (book) =>
+        [
+          [book.itemRef!, book],
+          [book.key, book],
+        ] as const,
+    ),
+  );
   const overrides = new Map<string, Partial<Fields>>();
   const sources = new Map<string, Fields>();
   let nextManualKey = 1900000000000000;
@@ -1532,7 +1563,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   function sourceTitles(s: Source): FakeTitle[] {
     switch (s.kind) {
       case "catalog":
-        return catalog;
+        return [...catalog, ...collectionBooks];
       case "ether-row:top-rated":
         return catalog
           .filter((t) => t.rating && t.votes > 0)
@@ -1542,7 +1573,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "ether-row:genre-showcase":
         return catalog.filter((t) => (t.rating ?? 0) >= 7 && t.genres?.includes("Drama"));
       case "titles":
-        return s.keys.map((k) => byKey.get(k)).filter((t): t is FakeTitle => Boolean(t));
+        return s.keys
+          .map((k) => byKey.get(k) ?? collectionBookByRef.get(k))
+          .filter((t): t is FakeTitle => Boolean(t));
       case "tmdbPerson":
         return catalog.filter((t) => t.people.includes(s.id));
       case "tmdbKeyword":
@@ -1567,7 +1600,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   function fieldValues(t: FakeTitle, field: string): (string | number | boolean)[] {
     switch (field) {
       case "title":
-        return [t.key];
+        return t.itemRef ? [t.key, t.itemRef] : [t.key];
       case "genre":
         return t.genres ?? [];
       case "keyword":
@@ -3141,6 +3174,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
     },
   });
   function matchesCollectionScope(title: FakeTitle, scope: string): boolean {
+    if (title.contentKind)
+      return scope === "all" || scope === title.contentKind || scope === "library:3";
     if (scope === "all" || scope === "mixed" || scope === title.type) return true;
     if (!scope.startsWith("library:")) return false;
     const library = mockLibs.find((lib) => `library:${lib.id}` === scope);
@@ -3567,6 +3602,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       const kinds = [
         { key: "movie", label: "Movies" },
         { key: "show", label: "TV shows" },
+        { key: "plugin:demo:book", label: "Books" },
       ];
       // The "From a collection" picker: the owner's collections, never their
       // members, plus the content kinds actually present in each collection.
@@ -3575,14 +3611,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
         collections: state.collections
           .filter((c) => typeof c.id === "string")
           .map((c, i) => {
-            const mediaTypes =
-              c.mediaType === "movie" || c.mediaType === "show"
-                ? [c.mediaType]
-                : (() => {
-                    const present = new Set<string>(evaluate(c).items.map((item) => item.type));
-                    const found = kinds.map((k) => k.key).filter((k) => present.has(k));
-                    return found.length > 0 ? found : kinds.map((k) => k.key);
-                  })();
+            const present = new Set<string>(
+              (evaluate(c, true).buildItems ?? []).map((item) => item.contentKind || item.type),
+            );
+            if (c.mediaType === "movie" || c.mediaType === "show") present.add(c.mediaType);
+            const mediaTypes = kinds.map((k) => k.key).filter((k) => present.has(k));
             return {
               // Seeded collections are addressed by slug (c1, c2, builtin-
               // recent); the owner one the picker offers is a number.
@@ -7930,11 +7963,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const includeOrder = type === "show" && q.get("episodeOrder") === "1";
         const limit = Number(q.get("limit") ?? 24);
         return json({
-          items: catalog
+          items: [...catalog, ...collectionBooks]
             .filter(
               (t) =>
                 t.title.toLowerCase().includes(needle) &&
-                (!type || type === "mixed" || t.type === type),
+                (!type || type === "mixed" || (t.contentKind || t.type) === type),
             )
             .slice(0, includeOrder ? Math.min(15, limit) : limit)
             .map((title) => {
@@ -8290,6 +8323,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
       const t = byKey.get(decodeURIComponent(seg[2]));
       const titleRequest = method === "POST" && seg.length === 3;
       const decodedKey = decodeURIComponent(seg[2]);
+      if (titleRequest && collectionBookByRef.has(decodedKey)) {
+        return json(card(collectionBookByRef.get(decodedKey)!));
+      }
       const followed =
         !t && titleRequest ? (calendar.title(decodedKey) ?? localFolders.title(decodedKey)) : null;
       if (followed) return json(followed);

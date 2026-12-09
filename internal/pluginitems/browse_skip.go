@@ -42,7 +42,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		return "", 0, false, nil
 	}
 	col, kind, desc, defaultDesc := parseBrowseSort(q)
-	if kind == "last_viewed" {
+	if kind == "last_viewed" || q.MemberRefs != nil {
 		return "", 0, false, nil
 	}
 	level := strings.TrimSpace(q.Level)
@@ -69,6 +69,12 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	if (tally.totalExact && tally.total == 0) || tally.knownEmpty {
 		return "", 0, true, nil
 	}
+	if q.CollectionID > 0 && !hasCursor && tally.totalExact {
+		next, skipped, indexed, err := s.skipRankedCollection(ctx, q, col, kind, desc, n, tally.total)
+		if indexed || err != nil {
+			return next, skipped, indexed, err
+		}
+	}
 	if q.ReleaseFrom != nil {
 		tally.totalExact = false
 	}
@@ -88,18 +94,31 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		if err != nil {
 			return "", 0, false, err
 		}
+		if q.CollectionID > 0 {
+			return s.skipCollectionField(ctx, q, plan, field, parsed, desc, n)
+		}
 		return s.skipIndexedField(ctx, q, plan, field, parsed, desc, n)
 	}
 
 	pageWhere, args := plan.fullWhereAndArgs()
+	if q.CollectionID > 0 {
+		pageWhere, args = plan.baseWhere, plan.baseArgs
+	}
 	pageArgs := append([]any(nil), args...)
 	if hasCursor {
-		where, args := browseKeysetWhere(col, kind, desc, parsed)
+		where, args := q.browseKeyset(col, kind, desc, parsed)
 		pageWhere += where
 		pageArgs = append(pageArgs, args...)
 	}
 	querySQL := browseBoundarySQL(col, desc, pageWhere)
-	rows, err := s.db.QueryContext(ctx, querySQL, append(pageArgs, n-1)...)
+	queryArgs := append(append([]any(nil), pageArgs...), n-1)
+	if q.CollectionID > 0 {
+		// A cold numeric offset is relative to the filtered order. Use the
+		// same indexed scope as Browse and read just its two boundary keys.
+		isPG := store.DialectOf(s.db) == store.Postgres
+		querySQL, queryArgs = plan.pageSQLAndArgs(isPG, "r.item_ref,r."+col, pageWhere, pageArgs, browseOrderBy(col, desc), 2, n-1)
+	}
+	rows, err := s.db.QueryContext(ctx, querySQL, queryArgs...)
 	if err != nil {
 		return "", 0, false, err
 	}
@@ -115,7 +134,13 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 			return "", tally.total, true, nil
 		}
 		var total int
-		err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM plugin_items i WHERE "+pageWhere, pageArgs...).Scan(&total)
+		countSQL := "SELECT COUNT(*) FROM plugin_items i WHERE " + pageWhere
+		if q.CollectionID > 0 {
+			// A policy-filtered EOF has no cheap count. The collection
+			// caller treats the returned position as an unknown total.
+			return "", 0, true, nil
+		}
+		err := s.db.QueryRowContext(ctx, countSQL, pageArgs...).Scan(&total)
 		return "", total, err == nil, err
 	}
 	var ref string

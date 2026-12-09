@@ -1890,6 +1890,43 @@ func TestLocalFoldersClientsEndToEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("watched personal video beyond the first 5000", func(t *testing.T) {
+		const files = 5002
+		changes := make([]localmedia.Change, files)
+		proposals := make([]localmedia.Proposal, files)
+		for i := range files {
+			rel := fmt.Sprintf("Archive/clip_%05d.mp4", i)
+			changes[i] = localmedia.Change{Op: localmedia.OpAdded, Entry: localmedia.Entry{
+				RelPath: rel, Size: 1024, ModTime: time.Unix(1700000000, 0), Kind: localmedia.KindVideo,
+			}}
+			proposals[i] = localmedia.Proposal{RelPath: rel, Kind: "personal"}
+		}
+		if err := svc.ApplyChanges(ctx, localRoot.ID, changes); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.ApplyProposals(ctx, localRoot.ID, proposals); err != nil {
+			t.Fatal(err)
+		}
+		archive, err := svc.GetPersonalFolderByPath(ctx, localLib.ID, "Archive")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := svc.ListPersonalDirectory(ctx, localLib.ID, archive.Path, 1, files-1)
+		if err != nil || len(p.Items) != 1 {
+			t.Fatalf("last personal video: %+v, %v", p, err)
+		}
+		if err := a.state.ScrobbleMany(ctx, owner.ID, []core.RatingKey{core.LocalKey(p.Items[0].FileID)}); err != nil {
+			t.Fatal(err)
+		}
+		folderID := ids.RatingKeyGUID(core.LocalFolderKey(archive.ID))
+		for prefix, headers := range map[string]map[string]string{"/jellyfin": jfHeaders, "/emby": emHeaders} {
+			code, _, raw := doReq(http.MethodGet, prefix+"/Users/"+userGUID+"/Items?ParentId="+folderID+"&IncludeItemTypes=Video&IsPlayed=true&Limit=1", "", headers)
+			if code != http.StatusOK || !strings.Contains(string(raw), p.Items[0].Title) {
+				t.Fatalf("%s watched folder: %d %s, want %q", prefix, code, raw, p.Items[0].Title)
+			}
+		}
+	})
+
 	if got := transcoder.probes.Load(); got != 0 {
 		t.Fatalf("request-time transcoder probes = %d, want 0", got)
 	}

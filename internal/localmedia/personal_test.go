@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	_ "github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/localmedia"
+	_ "github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -131,4 +132,22 @@ func TestPersonalDirectoryTreePruningAnd10kPaging(t *testing.T) {
 	if err != nil || len(tailPage.Items) != 25 || tailPage.Items[24].Title != "clip 09999" {
 		t.Fatalf("10k tail page: len=%d err=%v", len(tailPage.Items), err)
 	}
+	// The only watched item is past the old 5,000-candidate window.
+	last := tailPage.Items[24]
+	const viewerID = 42
+	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count) VALUES(?,?,1)`, viewerID, core.LocalKey(last.FileID)); err != nil {
+		t.Fatal(err)
+	}
+	watched := true
+	q := localmedia.PersonalBrowse{Scope: "Archive", Videos: true, Watched: &watched, ViewerID: viewerID, Limit: 50}
+	filtered, err := svc.BrowsePersonal(ctx, libID, q)
+	if err != nil || len(filtered.Items) != 1 || filtered.Items[0].FileID != last.FileID {
+		t.Fatalf("watched page: items=%+v err=%v", filtered.Items, err)
+	}
+	q.After = core.LocalKey(last.FileID)
+	filtered, err = svc.BrowsePersonal(ctx, libID, q)
+	if err != nil || len(filtered.Items) != 0 {
+		t.Fatalf("watched continuation: items=%+v err=%v", filtered.Items, err)
+	}
+
 }

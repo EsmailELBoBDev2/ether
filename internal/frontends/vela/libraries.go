@@ -650,11 +650,14 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snapshot := hashJSON(views)
-	if c.Offset > 10000 || (c.Snapshot != "" && c.Snapshot != snapshot) {
+	if (c.PersonalAfter == 0 && c.Offset > 10000) || (c.Snapshot != "" && c.Snapshot != snapshot) {
 		fail(w, frontend.ErrLiveGuideStale)
 		return
 	}
 	q.Offset = c.Offset
+	if c.PersonalAfter != 0 {
+		q.After, q.Offset = c.PersonalAfter, 0
+	}
 	page, err := i.host.Experience.LibraryItems(r.Context(), v, requestDevice(r), id, q)
 	if err != nil {
 		fail(w, err, r)
@@ -679,6 +682,10 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 	}
 	expanding := page.Expanding
 	if len(page.Items) == q.Limit {
+		lastKey := page.Items[len(page.Items)-1].Key
+		indexedSort := q.Sort == "" || (q.Sort == frontend.SortTitle && !q.Desc) || (q.Sort == frontend.SortAdded && q.Desc)
+		personal := lastKey.IsLocalPersonalKey() && (q.Level == "video" || q.Level == "folder") &&
+			indexedSort && q.Favorite == nil && q.Watched == nil && q.Filter.Query == "" && len(q.Filter.TitleFilters) == 0
 		hasMore := false
 		if page.TotalExact && page.Total >= 0 {
 			hasMore = c.Offset+len(page.Items) < page.Total
@@ -687,6 +694,9 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 			// This preserves neutral paging caches and avoids counts or hydration walks.
 			nextQuery := q
 			nextQuery.Offset += len(page.Items)
+			if personal {
+				nextQuery.After, nextQuery.Offset = lastKey, 0
+			}
 			nextQuery.Limit = 1
 			nextQuery.CheapTotal = false
 			more, e := i.host.Experience.LibraryItems(r.Context(), v, requestDevice(r), id, nextQuery)
@@ -699,6 +709,9 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 			hasMore = len(more.Items) > 0
 		}
 		if hasMore {
+			if personal {
+				c.PersonalAfter = lastKey
+			}
 			next, e := i.nextLiveCursor(c, c.Offset+len(page.Items), snapshot)
 			if e != nil {
 				fail(w, e, r)

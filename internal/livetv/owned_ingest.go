@@ -274,7 +274,8 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			parts = in.split(seg)
 		}
 		if in.copyFits != nil && !in.copyFits(parts) {
-			return progress, &overlongRelayCut{playlist: m, segment: s, data: seg.data}
+			init, _ := in.tl.resource(seg.mapRes)
+			return progress, &overlongRelayCut{playlist: m, segment: s, data: seg.data, init: init.data}
 		}
 		disc := s.disc && in.lastMSN >= 0
 		in.lastMSN, in.lastURI = s.msn, s.uri

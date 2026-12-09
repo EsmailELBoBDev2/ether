@@ -173,6 +173,28 @@ func (o *fileRelayOrigin) get(_ context.Context, uri string, _, _ int64) ([]byte
 
 func (*fileRelayOrigin) label() string { return "FFmpeg copy fixture" }
 
+// fixtureCopySession supplies completed copy cuts through the same interface
+// the live replacement encoder uses for its retained muxer.
+type fixtureCopySession struct {
+	core.HLSSession
+	origin *fileRelayOrigin
+}
+
+func (*fixtureCopySession) Close() error { return nil }
+
+func (f *fixtureCopySession) ServePlaylist(w http.ResponseWriter, _ *http.Request) {
+	_, _ = w.Write(f.origin.playlist)
+}
+
+func (f *fixtureCopySession) ServeSegment(w http.ResponseWriter, r *http.Request, _ int) {
+	data, err := f.origin.get(r.Context(), r.URL.Path, 0, 0)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	_, _ = w.Write(data)
+}
+
 func TestOwnedRelayLongGOPCopyTarget(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -262,6 +284,8 @@ func TestOwnedRelayLongGOPCopyTarget(t *testing.T) {
 				if w.Code != http.StatusOK || len(w.Body.Bytes()) == 0 || !bytes.Equal(w.Body.Bytes(), overlong.data) {
 					t.Fatal("fallback lost the rejected cut's media bytes")
 				}
+				verifyRelayCopyFallback(t, ffmpeg, s, p, ss, g, origin, overlong)
+
 			} else if err != nil || !progress {
 				t.Fatalf("measured cadence must stay in copy mode, progress=%v error=%v", progress, err)
 			}
@@ -290,4 +314,61 @@ func TestOwnedRelayLongGOPCopyTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+func verifyRelayCopyFallback(t *testing.T, ffmpeg string, s *Service, p *relayProducer, ss *session, g *inputGrant, origin *fileRelayOrigin, cut *overlongRelayCut) {
+	t.Helper()
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not available")
+	}
+	tm, err := transcode.New(config.Transcode{FFmpegPath: ffmpeg, FFprobePath: ffprobe, TempDir: t.TempDir()}, p.log, transcode.WithoutHWDetection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tm.Close()
+	s.setTranscoder(tm)
+	srv := httptest.NewServer(http.HandlerFunc(s.serveInputRelay))
+	defer srv.Close()
+	g.token, g.resources = "cut-fixture", map[string]*relayResource{"0": {name: "input.ts"}}
+	s.inputRelay.host = strings.TrimPrefix(srv.URL, "http://")
+	s.inputRelay.bySess = map[*session]*inputGrant{ss: g}
+	s.inputRelay.grants = map[[32]byte]*inputGrant{tokenKey(g.token): g}
+	p.caps = core.ClientCaps{VideoCodecs: []string{"h264"}, HLSContainers: []string{"mpegts"}}
+	origin.playlist = append(append([]byte(nil), origin.playlist...), "#EXT-X-ENDLIST\n"...)
+	// The finite fixture lets the new encoder complete all cuts.
+	cut.playlist.ended = true
+	p.hls, p.cancel = &fixtureCopySession{origin: origin}, func() {}
+	p.ingest.origin = &localRelayOrigin{hls: p.hls, name: "copy-fixture"}
+	defer p.close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if !p.reencodeFromCut(ctx, cut) {
+		t.Fatal("could not start the replacement encoder")
+	}
+	if !p.escalated || p.dec.VideoCopy || p.cut != 2*time.Second {
+		t.Fatal("expected a re-encode forced to the fixed two-second GOP")
+	}
+	for sleepCtx(ctx, 50*time.Millisecond) {
+		body, _, err := p.ingest.origin.media(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, ok := parseMediaPlaylist(body, nil)
+		if !ok || !m.ended {
+			continue
+		}
+		var duration time.Duration
+		for _, seg := range m.segments {
+			if segmentHLSTarget(seg.dur) > 2*time.Second {
+				t.Fatalf("fallback encoded an oversized segment: %v", seg.dur)
+			}
+			duration += seg.dur
+		}
+		if len(m.segments) != 4 || duration != 8*time.Second {
+			t.Fatalf("fallback produced %d cuts totaling %v, want four cuts totaling eight seconds", len(m.segments), duration)
+		}
+		return
+	}
+	t.Fatal("replacement encoder did not finish the fixture")
 }

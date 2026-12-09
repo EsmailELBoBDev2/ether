@@ -580,7 +580,16 @@ func (p *relayProducer) run(ctx context.Context) {
 	warmed := false
 	failures := 0
 	var flowing time.Time // since when provider data has arrived without a pause
+	var overlong *overlongRelayCut
 	for sleepCtx(ctx, 100*time.Millisecond) {
+		if overlong != nil {
+			if p.reencodeFromCut(ctx, overlong) {
+				overlong = nil
+			} else if !sleepCtx(ctx, time.Second) {
+				return
+			}
+			continue
+		}
 		p.mu.Lock()
 		in := p.ingest
 		startedAt := p.startedAt
@@ -596,9 +605,9 @@ func (p *relayProducer) run(ctx context.Context) {
 			p.progress = now
 			p.mu.Unlock()
 		}
-		var overlong *overlongRelayCut
 		if errors.As(err, &overlong) {
-			p.reencodeFromCut(ctx, overlong)
+			// Retain the cut across encoder admission retries, even when
+			// the copy muxer's playlist slides past its original position.
 			continue
 		}
 		if !warmed && p.tl.started() {

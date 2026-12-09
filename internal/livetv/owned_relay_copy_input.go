@@ -18,6 +18,7 @@ type overlongRelayCut struct {
 	playlist mediaPlaylist
 	segment  playlistSegment
 	data     []byte
+	init     []byte
 }
 
 func (*overlongRelayCut) Error() string { return "live copy cut exceeds the playlist target" }
@@ -59,6 +60,11 @@ func (in *relayCopyInput) serve(w http.ResponseWriter, r *http.Request, name str
 		_, _ = w.Write(in.opening.data)
 		return
 	}
+	if name == in.opening.segment.mapURI && len(in.opening.init) > 0 {
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write(in.opening.init)
+		return
+	}
 	in.origin.hls.ServeSegment(w, r, n)
 }
 
@@ -96,35 +102,35 @@ func (in *relayCopyInput) writePlaylist(w http.ResponseWriter, m mediaPlaylist) 
 	_, _ = io.WriteString(w, out.String())
 }
 
-func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayCut) {
+func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayCut) bool {
 	p.launchMu.Lock()
 	defer p.launchMu.Unlock()
 	p.mu.Lock()
 	if p.closed || !p.dec.VideoCopy {
 		p.mu.Unlock()
-		return
+		return false
 	}
 	sourceInfo, sourceDecision := p.info, p.dec
 	source, ok := p.ingest.origin.(*localRelayOrigin)
 	stopCopy := p.cancel
 	p.mu.Unlock()
 	if !ok {
-		return
+		return false
 	}
 	ss := p.sess.Load()
 	grant := p.s.sessionGrant(ss)
 	inputURL, err := p.s.relayInput(ss)
 	base, _, hasRoot := strings.Cut(inputURL, "/0/")
 	if grant == nil || err != nil || !hasRoot {
-		return
+		return false
 	}
 	next, ok := p.reencodeDecision()
 	if !ok {
-		return
+		return false
 	}
 	target := p.tl.targetDuration()
 	if target <= 0 {
-		return
+		return false
 	}
 	p.dropHedge()
 	input := &relayCopyInput{origin: source, opening: cut}
@@ -155,7 +161,7 @@ func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayC
 	if err != nil {
 		grant.copyFallback.CompareAndSwap(input, nil)
 		p.log.Warn("owned relay could not re-encode the overlong cut", Diagnose("relay_escalate", err).LogAttrs()...)
-		return
+		return false
 	}
 	stopBoth := func() {
 		stop()
@@ -164,8 +170,9 @@ func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayC
 		source.hls.Close()
 	}
 	if err := p.adoptRelay(id, hls, stopBoth, sourceInfo, next, target, false, true); err != nil {
-		return
+		return false
 	}
 	p.noteRelayEscalation("keyframe", cut.segment.dur)
 	p.log.Warn("owned relay re-encoding from the overlong cut", "duration", cut.segment.dur, "target", target)
+	return true
 }

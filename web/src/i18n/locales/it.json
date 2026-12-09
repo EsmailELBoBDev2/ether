@@ -6514,6 +6514,7 @@
   "m_11026e00d70d86": "I titoli più apprezzati in ciascuno dei generi preferiti dello spettatore.",
   "m_110270b2de82ad": "Sta ancora imparando: finora solo poche riproduzioni. I consigli si basano sulla popolarità.",
   "m_1102c6d16048cd": "Guida di un canale",
+  "m_1102f0facc5e75": "Le tue etichette sui titoli",
   "m_1102fcdd5abc25": "Il limite è di {limit} in base alla memoria disponibile. Hai richiesto {requested}.",
   "m_1104bc8c077a0b": "Sincronizzato da {addon}",
   "m_1106a3f68a9acf": "Temi come “viaggi nel tempo” o “rapina”",
@@ -7597,6 +7598,7 @@
   "m_13b54a5acef468": "Ricerca di {label}",
   "m_13b74ddb61ff98": "{channel}: {title}, da {start} a {end}",
   "m_13b801904d8adf": "Disattiva",
+  "m_13ba7bb39ca8d9": "Etichetta",
   "m_13bb3428a18d16": {
     "many": "{count} di definizioni installate, {used} usate dai tuoi indexer qui sopra.",
     "one": "{count} definizione installata, {used} usata dai tuoi indexer qui sopra.",

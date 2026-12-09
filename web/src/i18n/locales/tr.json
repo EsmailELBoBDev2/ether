@@ -6359,6 +6359,7 @@
   "m_11026e00d70d86": "İzleyicinin favori türlerinin her birinde en yüksek puanlı yapımlar.",
   "m_110270b2de82ad": "Hâlâ öğreniyor: şimdiye kadar yalnızca birkaç oynatma var. Öneriler popülerliğe dayanıyor.",
   "m_1102c6d16048cd": "Tek bir kanalın rehberi",
+  "m_1102f0facc5e75": "Başlıklara verdiğiniz etiketler",
   "m_1102fcdd5abc25": "Kullanılabilir belleğe göre {limit} ile sınırlandı. İstenen boyut {requested}.",
   "m_1104bc8c077a0b": "{addon} kaynağından eşitlendi",
   "m_1106a3f68a9acf": "“Zamanda yolculuk” veya “soygun” gibi temalar",
@@ -7417,6 +7418,7 @@
   "m_13b54a5acef468": "{label} arama",
   "m_13b74ddb61ff98": "{channel}: {title}, {start} – {end}",
   "m_13b801904d8adf": "Devre dışı bırak",
+  "m_13ba7bb39ca8d9": "Etiket",
   "m_13bb3428a18d16": {
     "one": "{count} tanım yüklü, {used} tanesi yukarıdaki dizinleyicileriniz tarafından kullanılıyor.",
     "other": "{count} tanım yüklü, {used} tanesi yukarıdaki dizinleyicileriniz tarafından kullanılıyor."

@@ -6368,6 +6368,7 @@
   "m_11026e00d70d86": "De högst rankade titlarna i var och en av tittarens favoritgenrer.",
   "m_110270b2de82ad": "Lär sig fortfarande: bara några få uppspelningar hittills. Rekommendationer lutar sig mot popularitet.",
   "m_1102c6d16048cd": "Guide för en kanal",
+  "m_1102f0facc5e75": "Dina egna taggar på titlar",
   "m_1102fcdd5abc25": "Begränsat till {limit} utifrån tillgängligt minne. Du begärde {requested}.",
   "m_1104bc8c077a0b": "Synkad från {addon}",
   "m_1106a3f68a9acf": "Teman som ”tidsresor” eller ”kupp”",
@@ -7426,6 +7427,7 @@
   "m_13b54a5acef468": "Sök i {label}",
   "m_13b74ddb61ff98": "{channel}: {title}, {start} till {end}",
   "m_13b801904d8adf": "Inaktivera",
+  "m_13ba7bb39ca8d9": "Tagg",
   "m_13bb3428a18d16": {
     "one": "{count} definition installerad, {used} används av dina indexerare ovan.",
     "other": "{count} definitioner installerade, {used} används av dina indexerare ovan."

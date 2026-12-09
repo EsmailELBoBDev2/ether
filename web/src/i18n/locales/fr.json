@@ -6514,6 +6514,7 @@
   "m_11026e00d70d86": "Les titres les mieux notés dans chaque genre favori du spectateur.",
   "m_110270b2de82ad": "Apprentissage en cours : seulement quelques lectures pour l’instant. Les recommandations s’appuient sur la popularité.",
   "m_1102c6d16048cd": "Guide d’une chaîne",
+  "m_1102f0facc5e75": "Vos propres étiquettes sur les titres",
   "m_1102fcdd5abc25": "La mémoire disponible limite le cache à {limit}. Vous avez demandé {requested}.",
   "m_1104bc8c077a0b": "Synchronisé depuis {addon}",
   "m_1106a3f68a9acf": "Thèmes comme « voyage dans le temps » ou « braquage »",
@@ -7597,6 +7598,7 @@
   "m_13b54a5acef468": "Recherche de {label}",
   "m_13b74ddb61ff98": "{channel} : {title}, de {start} à {end}",
   "m_13b801904d8adf": "Désactiver",
+  "m_13ba7bb39ca8d9": "Étiquette",
   "m_13bb3428a18d16": {
     "many": "{count} définitions installées, dont {used} utilisées par vos indexeurs ci-dessus.",
     "one": "{count} définition installée, {used} utilisée par vos indexeurs ci-dessus.",

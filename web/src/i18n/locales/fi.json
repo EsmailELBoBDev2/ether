@@ -6368,6 +6368,7 @@
   "m_11026e00d70d86": "Parhaiten arvioidut nimikkeet katsojan kussakin suosikkilajityypissä.",
   "m_110270b2de82ad": "Vielä oppimassa: toistoja on tähän mennessä vain vähän. Suositukset nojaavat suosioon.",
   "m_1102c6d16048cd": "Yhden kanavan opas",
+  "m_1102f0facc5e75": "Omat tunnisteesi nimikkeissä",
   "m_1102fcdd5abc25": "Käytettävissä oleva muisti rajoittaa koon arvoon {limit}. Pyysit {requested}.",
   "m_1104bc8c077a0b": "Synkronoitu lisäosasta {addon}",
   "m_1106a3f68a9acf": "Teemat, kuten ”aikamatkailu” tai ”ryöstö”",
@@ -7426,6 +7427,7 @@
   "m_13b54a5acef468": "Haku: {label}",
   "m_13b74ddb61ff98": "{channel}: {title}, {start}–{end}",
   "m_13b801904d8adf": "Poista käytöstä",
+  "m_13ba7bb39ca8d9": "Tunniste",
   "m_13bb3428a18d16": {
     "one": "{count} määritys asennettu, {used} yllä olevien indeksoijiesi käytössä.",
     "other": "{count} määritystä asennettu, {used} yllä olevien indeksoijiesi käytössä."

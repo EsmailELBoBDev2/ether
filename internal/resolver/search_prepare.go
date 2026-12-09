@@ -699,7 +699,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	// failover), and so a cancelled leader never aborts a joined follower.
 	// Close still cancels and joins via bgCtx/bgWG.
 	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
-	searchCtx, cancel := context.WithCancel(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx))
+	searchCtx, cancel := context.WithCancel(core.CarryOwnSourceRequests(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx), ctx))
 	searchCtx, round := p.watchSources(searchCtx)
 	coverage := core.SearchCoverageFrom(ctx)
 	type answer struct {
@@ -808,7 +808,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 // leader detaches without aborting followers that joined the same liveSearch.
 func (p *searchPreparation) searchShared(ctx context.Context, indexer core.Indexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, error) {
 	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
-	searchCtx, cancel := context.WithCancel(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx))
+	searchCtx, cancel := context.WithCancel(core.CarryOwnSourceRequests(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx), ctx))
 	coverage := core.SearchCoverageFrom(ctx)
 	type answer struct {
 		releases []core.Release
@@ -965,6 +965,57 @@ func (refill searchRefill) wait(ctx context.Context, req core.SearchRequest, p *
 				return ready, false, nil
 			}
 		}
+	}
+}
+
+// feedFrom hands the early checks the rows a running fresh detail search
+// (refill) has found and finds, while Play's own search runs. Play does not
+// wait on it. The returned stop ends the feed and waits for it.
+func (p *searchPreparation) feedFrom(s *Service, refill searchRefill, req core.SearchRequest) (stop func()) {
+	p.mu.Lock()
+	disabled := p.disabled
+	p.mu.Unlock()
+	ls := refill.live
+	if disabled || ls == nil {
+		return func() {}
+	}
+	quit, exited := make(chan struct{}), make(chan struct{})
+	age := int64(0)
+	if started := ls.startedAt(); !started.IsZero() {
+		age = max(0, s.now().Sub(started).Milliseconds())
+	}
+	s.logger().Info("play feeding detail search rows", "detail_age_ms", age)
+	go func() {
+		defer close(exited)
+		var rev uint64
+		for {
+			ls.mu.Lock()
+			serves := (searchCacheEntry{req: ls.req}).serves(req)
+			var batch []core.Release
+			if serves && ls.rev != rev && len(ls.all) > 0 {
+				batch = append([]core.Release(nil), ls.all...)
+			}
+			rev = ls.rev
+			done, changed := ls.done, ls.changed
+			ls.mu.Unlock()
+			if len(batch) > 0 {
+				p.arrived(batch)
+			}
+			if done || !serves {
+				return
+			}
+			select {
+			case <-changed:
+			case <-quit:
+				return
+			case <-p.ctx.Done():
+				return
+			}
+		}
+	}()
+	return func() {
+		close(quit)
+		<-exited
 	}
 }
 

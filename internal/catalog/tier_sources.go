@@ -76,7 +76,7 @@ var tierTouchSources = []touchSource{
 	{table: "state_playlists", column: "smart_uri", form: touchScan},
 	{table: "collections_members", column: "key", tierA: true},
 	{table: "arr_titles", column: "key", tierA: true},
-	{table: "local_files", column: "title_key", tierA: true, where: "match_state='matched' AND title_key<>0"},
+	{table: "local_files", column: "title_key", tierA: true, where: "match_state='matched'"},
 	// Imported folder overrides store a bare TMDB id.
 	{table: "local_imported_matches", column: "tmdb", form: touchIDOrKey},
 	{table: "collections_specs", column: "spec_json", form: touchScan},

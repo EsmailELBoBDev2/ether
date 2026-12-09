@@ -552,13 +552,8 @@ func (s *Service) deleteRowTx(ctx context.Context, id int64, prunePages bool) er
 	if n, _ := res.RowsAffected(); n == 0 {
 		return core.ErrNotFound
 	}
-	if err := clearMembersTx(ctx, tx, id); err != nil {
+	if err := s.clearStoredMembersTx(ctx, tx, id); err != nil {
 		return err
-	}
-	if writer, ok := s.pluginCatalog().(pluginCollectionIndexWriter); ok {
-		if err := writer.ReplaceCollectionItemsTx(ctx, tx, id, nil); err != nil {
-			return err
-		}
 	}
 	if prunePages {
 		if err := pruneCollectionPageRows(ctx, tx, func(src core.RowSource) bool {
@@ -895,4 +890,15 @@ func clearMembersTx(ctx context.Context, tx *sql.Tx, id int64) error {
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=?`, id)
 	return err
+}
+
+// clearStoredMembersTx removes both saved picks and the provider's read index.
+func (s *Service) clearStoredMembersTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	if err := clearMembersTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if writer, ok := s.pluginCatalog().(pluginCollectionIndexWriter); ok {
+		return writer.ReplaceCollectionItemsTx(ctx, tx, id, nil)
+	}
+	return nil
 }

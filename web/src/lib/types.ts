@@ -999,6 +999,8 @@ export interface Bootstrap {
   startupAnimation?: boolean;
   /** False when the Plex app is off. Omitted means Plex is on. */
   plexEnabled?: boolean;
+  /** True when at least one enabled plugin contributes seasonal themes. */
+  hasSeasons?: boolean;
 }
 export interface ProviderSpeedResult {
   status: string;

@@ -926,6 +926,13 @@ export interface RawField {
   enum?: string[];
   fields?: RawField[];
   search?: boolean;
+  lines?: number;
+  code?: boolean;
+  columns?: RawField[];
+  addLabel?: string;
+  /** A bool the person can see but not change; it shows its default. */
+  disabled?: boolean;
+  default?: unknown;
 }
 
 /**
@@ -997,7 +1004,9 @@ export function toFieldDef(
           .filter((x): x is FieldDef => x !== null),
       };
     case "bool":
-      return { key, label, help, kind: "bool" };
+      return raw.disabled === true
+        ? { key, label, help, kind: "bool", disabled: true, disabledValue: raw.default !== false }
+        : { key, label, help, kind: "bool" };
     case "number":
       return {
         key,
@@ -1142,6 +1151,29 @@ export function toFieldDef(
         numeric: raw.numeric,
       };
     }
+    case "textarea":
+      return {
+        key,
+        label,
+        help,
+        kind: "textarea",
+        placeholder: raw.placeholder,
+        lines: raw.lines,
+        code: raw.code,
+      };
+    case "color":
+      return { key, label, help, kind: "color" };
+    case "rows":
+      return {
+        key,
+        label,
+        help,
+        kind: "rows",
+        addLabel: raw.addLabel,
+        columns: (raw.columns ?? [])
+          .map((col) => toFieldDef(col, dynamicOptions, viewers, undefined))
+          .filter((x): x is FieldDef => x !== null),
+      };
     case "url":
       return {
         key,

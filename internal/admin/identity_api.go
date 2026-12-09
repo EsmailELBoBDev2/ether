@@ -236,9 +236,13 @@ func (h *Handler) handleMe(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, 200, map[string]any{
+	body := map[string]any{
 		"id": u.ID, "username": username, "title": u.Title, "needsSignInSetup": needsSetup,
-	})
+	}
+	if h.deps.HasSeasons != nil && h.deps.HasSeasons(r.Context()) {
+		body["hasSeasons"] = true
+	}
+	writeJSON(w, 200, body)
 }
 func (h *Handler) handleApproveQuickConnect(w http.ResponseWriter, r *http.Request) {
 	if !csrfOK(r) {

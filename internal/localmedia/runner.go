@@ -69,6 +69,10 @@ type RunnerOptions struct {
 	// AfterProbe runs in the scan job right after a probe is stored
 	// (sidecar sync, for example). Errors are the caller's to log.
 	AfterProbe func(ctx context.Context, root Root, file File, probe Probe)
+	// OnPlayed runs off the play path when a local file is actually
+	// played (marker warming in the app). Lazy-analysis only: it
+	// must not sweep the library.
+	OnPlayed func(ctx context.Context, file File)
 	Logger     *slog.Logger
 	// PollInterval is the network-root check cadence (default 5m).
 	PollInterval time.Duration
@@ -771,6 +775,31 @@ func (r *Runner) probeChanged(ctx context.Context, root Root) error {
 			return nil // every candidate failed; do not spin
 		}
 	}
+}
+
+// NotifyPlayed is the lazy-analysis trigger for a played local
+// file (spec item 6): it prepares the next episode (probe only)
+// while this one plays and runs the app's OnPlayed hook. It is
+// fire-and-forget off the Runner's own lifetime; nothing runs for
+// a title nobody plays, and nothing sweeps the library.
+func (r *Runner) NotifyPlayed(fileID int64) {
+	ctx := r.baseCtx
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		f, err := r.svc.GetFile(ctx, fileID)
+		if err != nil {
+			return
+		}
+		if r.opts.OnPlayed != nil {
+			r.opts.OnPlayed(ctx, f)
+		}
+		if next, ok, err := r.svc.NextEpisodeFile(ctx, fileID); err == nil && ok {
+			if err := r.EnsureProbed(ctx, next.ID); err != nil && ctx.Err() == nil {
+				r.log.Debug("next episode probe failed", "file", next.RelPath, "err", err)
+			}
+		}
+	}()
 }
 
 // EnsureProbed probes one file now if it has no usable probe. It is

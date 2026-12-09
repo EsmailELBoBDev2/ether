@@ -132,48 +132,36 @@ func (a *App) prepareLocalFile(ctx context.Context, release core.Release) ([]byt
 		return nil, core.ErrSourceUnavailable
 	}
 	_ = src.Close()
-	a.lazyLocalAnalysis(file)
+	if runner := a.localRunner(); runner != nil {
+		runner.NotifyPlayed(file.ID)
+	}
 	return (adapters.LocalPayload{LocalRef: release.GUID, ReleaseID: release.ID}).Encode(), nil
 }
 
-// lazyLocalAnalysis is the only analysis a played local file starts
-// (spec item 6): intro/credits marker warming for its title, and
-// probing the next episode while this one plays. Seek thumbnails
-// and loudness already run off the playback session itself for
-// every source. Nothing here sweeps the library, and nothing runs
-// for a title nobody plays.
-func (a *App) lazyLocalAnalysis(file localmedia.File) {
+// warmLocalMarkers is the Runner's OnPlayed hook: the only
+// analysis a played local file starts beyond the session's own
+// trickplay and loudness (spec item 6). It warms intro and credits
+// markers for the played title from the import probe; the Runner
+// separately probes the next episode. Nothing sweeps the library.
+func (a *App) warmLocalMarkers(ctx context.Context, file localmedia.File) {
 	svc := a.localMediaService()
-	if svc == nil {
+	if svc == nil || a.markers == nil || file.TitleKey == 0 {
 		return
 	}
-	go func() {
-		ctx := context.Background()
-		if a.markers != nil && file.TitleKey != 0 {
-			info, ok, err := svc.MediaInfoOf(ctx, file.ID)
-			if err == nil && ok {
-				key := file.TitleKey
-				if file.MatchKind == "episode" && len(file.Episodes) > 0 {
-					key = core.EpisodeKey(file.TMDB, file.Episodes[0].Season, file.Episodes[0].Episode)
-				}
-				a.markers.Warm(key, info)
-				// Chapter-named markers from the import probe are
-				// available at once, before any lookup lands.
-				if len(info.Chapters) > 0 {
-					if _, err := a.markers.CachedMarkers(ctx, key, info); err != nil && a.log != nil {
-						a.log.DebugContext(ctx, "local file markers unavailable", "err", err)
-					}
-				}
-			}
+	info, ok, err := svc.MediaInfoOf(ctx, file.ID)
+	if err != nil || !ok {
+		return
+	}
+	key := file.TitleKey
+	if file.MatchKind == "episode" && len(file.Episodes) > 0 {
+		key = core.EpisodeKey(file.TMDB, file.Episodes[0].Season, file.Episodes[0].Episode)
+	}
+	a.markers.Warm(key, info)
+	if len(info.Chapters) > 0 {
+		if _, err := a.markers.CachedMarkers(ctx, key, info); err != nil && a.log != nil {
+			a.log.DebugContext(ctx, "local file markers unavailable", "err", err)
 		}
-		if runner := a.localRunner(); runner != nil {
-			if next, ok, err := svc.NextEpisodeFile(ctx, file.ID); err == nil && ok {
-				if err := runner.EnsureProbed(ctx, next.ID); err != nil && a.log != nil {
-					a.log.DebugContext(ctx, "next episode probe failed", "file", next.RelPath, "err", err)
-				}
-			}
-		}
-	}()
+	}
 }
 
 type localLibraryCreator struct{ app *App }

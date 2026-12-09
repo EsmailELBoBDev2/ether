@@ -50,6 +50,7 @@ func (a *App) localRunner() *localmedia.Runner {
 		Materialize:    a.materializeLocalTitles,
 		Gate:           &localPlaybackGate{app: a},
 		ProbeFile:      a.probeLocalFile,
+		OnPlayed:       a.warmLocalMarkers,
 		Logger:         a.log,
 	})
 	a.localFilesRunner = r

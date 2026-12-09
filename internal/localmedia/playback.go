@@ -235,8 +235,8 @@ var textSidecarExts = map[string]string{
 
 // SidecarRefPrefix namespaces native local-file sidecar subtitle
 // ids inside the subtitle service's ExternalURL space:
-// "ether-subtitle:local-<file id>-<sidecar index>".
-const SidecarRefPrefix = "local-"
+// "ether-subtitle:localfile-<file id>-<sidecar index>".
+const SidecarRefPrefix = "localfile-"
 
 // SidecarRef builds the subtitle-service id for one stored sidecar.
 func SidecarRef(fileID int64, index int) string {

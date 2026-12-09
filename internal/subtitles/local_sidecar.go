@@ -9,11 +9,11 @@ import (
 )
 
 // LocalSidecarPrefix namespaces native local-file sidecar ids:
-// "ether-subtitle:local-<file id>-<index>". The bytes stay beside
+// "ether-subtitle:localfile-<file id>-<index>". The bytes stay beside
 // the video on disk; a registered opener reads them on demand and
 // the normal text pipeline converts them, so every frontend serves
 // local sidecars the way it serves provider sidecars.
-const LocalSidecarPrefix = "local-"
+const LocalSidecarPrefix = "localfile-"
 
 // localSidecarOpener reads one local sidecar's raw bytes and its
 // source codec (srt, ass, ...) by opaque ref.

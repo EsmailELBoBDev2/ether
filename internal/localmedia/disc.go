@@ -62,7 +62,7 @@ func blurayFeature(root string) ([]string, bool) {
 	streamDir := filepath.Join(root, "BDMV", "STREAM")
 	entries, err := os.ReadDir(playlistDir)
 	if err != nil {
-		return nil, false
+		return largestStream(streamDir, ".m2ts")
 	}
 	var best *iso.MPLSPlayList
 	for _, e := range entries {

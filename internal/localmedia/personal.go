@@ -247,9 +247,18 @@ func (s *Service) CountPersonalItems(ctx context.Context, libraryID core.Library
 	if s == nil || !libraryAllowed(ctx, libraryID) {
 		return 0, nil
 	}
+	return s.personalCount(ctx, libraryID, "", 1, false)
+}
+
+// A scope has at most two counter rows per kind: direct children and
+// descendants. SUM reads just those counters.
+func (s *Service) personalCount(ctx context.Context, libraryID core.LibraryID, scope string, kind int, direct bool) (int, error) {
+	query := `SELECT COALESCE(SUM(total), 0) FROM local_personal_counts WHERE library_id=? AND scope=? AND kind=?`
+	if direct {
+		query += ` AND direct=1`
+	}
 	var total int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM local_personal WHERE library_id=?`, int64(libraryID)).Scan(&total)
+	err := s.db.QueryRowContext(ctx, query, int64(libraryID), scope, kind).Scan(&total)
 	return total, err
 }
 
@@ -264,20 +273,14 @@ func (s *Service) populateFolderCountsAndParent(ctx context.Context, f *Personal
 			return err
 		}
 	}
-	var subFolders, subItems int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM local_personal_folders WHERE library_id=? AND parent_path=?`,
-		int64(f.LibraryID), f.Path).Scan(&subFolders); err != nil {
-		return err
-	}
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM local_personal WHERE library_id=? AND parent_path=?`,
-		int64(f.LibraryID), f.Path).Scan(&subItems); err != nil {
-		return err
-	}
-	f.ChildCount = subFolders + subItems
-	return nil
+	var err error
+	err = s.db.QueryRowContext(ctx, personalChildCountSQL, int64(f.LibraryID), f.Path).Scan(&f.ChildCount)
+
+	return err
 }
+
+const personalChildCountSQL = `SELECT COALESCE(SUM(total), 0) FROM local_personal_counts
+	WHERE library_id=? AND scope=? AND direct=1`
 
 // GetPersonalFolder returns one personal folder node by ID, enforcing viewer
 // library restrictions.
@@ -390,9 +393,7 @@ func (s *Service) GetPersonalItem(ctx context.Context, fileID int64) (PersonalIt
 
 // ListPersonalDirectory returns one SQL-paged directory level of personal
 // subfolders and video items under parentPath ("" for the library's root level).
-// Both counts and row slices use covering index scans on
-// local_personal_folders_parent and local_personal_parent, so a 10,000-file
-// folder never loads unbounded rows into memory.
+// Totals come from the counters maintained by the scan transaction.
 func (s *Service) ListPersonalDirectory(ctx context.Context, libraryID core.LibraryID, parentPath string, limit, offset int) (PersonalDirectoryPage, error) {
 	return s.ListPersonalDirectoryFiltered(ctx, libraryID, parentPath, true, true, false, limit, offset)
 }
@@ -424,16 +425,12 @@ func (s *Service) ListPersonalDirectoryFiltered(ctx context.Context, libraryID c
 
 	var page PersonalDirectoryPage
 	if includeFolders {
-		if err := s.db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM local_personal_folders WHERE library_id=? AND parent_path=?`,
-			int64(libraryID), normParent).Scan(&page.FolderTotal); err != nil {
+		if page.FolderTotal, err = s.personalCount(ctx, libraryID, normParent, 0, true); err != nil {
 			return PersonalDirectoryPage{}, err
 		}
 	}
 	if includeItems {
-		if err := s.db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM local_personal WHERE library_id=? AND parent_path=?`,
-			int64(libraryID), normParent).Scan(&page.ItemTotal); err != nil {
+		if page.ItemTotal, err = s.personalCount(ctx, libraryID, normParent, 1, true); err != nil {
 			return PersonalDirectoryPage{}, err
 		}
 	}
@@ -446,8 +443,7 @@ func (s *Service) ListPersonalDirectoryFiltered(ctx context.Context, libraryID c
 	if includeFolders && offset < page.FolderTotal {
 		frows, err := s.db.QueryContext(ctx,
 			`SELECT f.id, f.path, f.parent_path, f.name,
-				(SELECT COUNT(*) FROM local_personal_folders c WHERE c.library_id=f.library_id AND c.parent_path=f.path) +
-				(SELECT COUNT(*) FROM local_personal p WHERE p.library_id=f.library_id AND p.parent_path=f.path)
+				(SELECT COALESCE(SUM(total), 0) FROM local_personal_counts c WHERE c.library_id=f.library_id AND c.scope=f.path AND c.direct=1)
 			FROM local_personal_folders f
 			WHERE f.library_id=? AND f.parent_path=?
 			ORDER BY f.name, f.id
@@ -514,39 +510,28 @@ func (s *Service) ListPersonalFolders(ctx context.Context, libraryID core.Librar
 		return page.Folders, page.FolderTotal, err
 	}
 	limit, offset = normalizePersonalPageBounds(limit, offset)
-	where := `f.library_id=?`
-	args := []any{int64(libraryID)}
 	if normParent != "" {
-		var pid int64
-		err := s.db.QueryRowContext(ctx,
-			`SELECT id FROM local_personal_folders WHERE library_id=? AND path=?`,
-			int64(libraryID), normParent).Scan(&pid)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, 0, ErrNotFound
-		}
-		if err != nil {
+		if _, err := s.GetPersonalFolderByPath(ctx, libraryID, normParent); err != nil {
 			return nil, 0, err
 		}
-		where += ` AND f.path>=? AND f.path<?`
-		args = append(args, normParent+"/", normParent+"0")
 	}
-	var total int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM local_personal_folders f WHERE `+where, args...).Scan(&total); err != nil {
+	total, err := s.personalCount(ctx, libraryID, normParent, 0, false)
+	if err != nil {
 		return nil, 0, err
 	}
+	args := []any{int64(libraryID), normParent}
 	if total == 0 || offset >= total {
 		return nil, total, nil
 	}
 	qArgs := append(slices.Clone(args), limit, offset)
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT f.id, f.path, f.parent_path, f.name, COALESCE(pf.id, 0),
-			(SELECT COUNT(*) FROM local_personal_folders c WHERE c.library_id=f.library_id AND c.parent_path=f.path) +
-			(SELECT COUNT(*) FROM local_personal p WHERE p.library_id=f.library_id AND p.parent_path=f.path)
-		FROM local_personal_folders f
+			(SELECT COALESCE(SUM(total), 0) FROM local_personal_counts c WHERE c.library_id=f.library_id AND c.scope=f.path AND c.direct=1)
+		FROM local_personal_entries e
+		JOIN local_personal_folders f ON f.id=e.entry_id
 		LEFT JOIN local_personal_folders pf ON pf.library_id=f.library_id AND pf.path=f.parent_path
-		WHERE `+where+`
-		ORDER BY f.name, f.id
+		WHERE e.library_id=? AND e.scope=? AND e.kind=0
+		ORDER BY e.title, e.entry_id
 		LIMIT ? OFFSET ?`,
 		qArgs...)
 	if err != nil {
@@ -583,41 +568,31 @@ func (s *Service) ListPersonalSubtreeVideos(ctx context.Context, libraryID core.
 		return nil, 0, err
 	}
 	limit, offset = normalizePersonalPageBounds(limit, offset)
-	where := `p.library_id=?`
-	args := []any{int64(libraryID)}
 	if normParent != "" {
-		var pid int64
-		err := s.db.QueryRowContext(ctx,
-			`SELECT id FROM local_personal_folders WHERE library_id=? AND path=?`,
-			int64(libraryID), normParent).Scan(&pid)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, 0, ErrNotFound
-		}
-		if err != nil {
+		if _, err := s.GetPersonalFolderByPath(ctx, libraryID, normParent); err != nil {
 			return nil, 0, err
 		}
-		where += ` AND (p.parent_path=? OR (p.parent_path>=? AND p.parent_path<?))`
-		args = append(args, normParent, normParent+"/", normParent+"0")
 	}
-	var total int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM local_personal p WHERE `+where, args...).Scan(&total); err != nil {
+	total, err := s.personalCount(ctx, libraryID, normParent, 1, false)
+	if err != nil {
 		return nil, 0, err
 	}
+	args := []any{int64(libraryID), normParent}
 	if total == 0 || offset >= total {
 		return nil, total, nil
 	}
-	orderBy := `p.title, p.file_id`
+	orderBy := `e.title, e.entry_id`
 	if sortByMtimeDesc {
-		orderBy = `p.mtime DESC, p.file_id DESC`
+		orderBy = `e.mtime DESC, e.entry_id DESC`
 	}
 	qArgs := append(slices.Clone(args), limit, offset)
 	items, err := s.queryPersonalItems(ctx,
 		`SELECT p.file_id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, p.mtime, f.probe, COALESCE(pf.id, 0)
-		FROM local_personal p
+		FROM local_personal_entries e
+		JOIN local_personal p ON p.file_id=e.entry_id
 		JOIN local_files f ON f.id=p.file_id
 		LEFT JOIN local_personal_folders pf ON pf.library_id=p.library_id AND pf.path=p.parent_path
-		WHERE `+where+`
+		WHERE e.library_id=? AND e.scope=? AND e.kind=1
 		ORDER BY `+orderBy+`
 		LIMIT ? OFFSET ?`,
 		qArgs...)

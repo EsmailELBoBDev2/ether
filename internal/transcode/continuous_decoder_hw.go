@@ -196,13 +196,13 @@ func (m *Manager) liveDecodeRouteFor(st *hardwareState, v *core.StreamInfo) (rou
 func (m *Manager) startLiveDecoder(ctx context.Context, r DecoderRequest, u *url.URL) (Decoder, error) {
 	st := m.hardware()
 	if st.hw.Name == "" || st.hw.Name == AccelNone {
-		return m.startRawDecoder(ctx, r, u, liveDecodeGraph{})
+		return m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
 	}
 	if r.LiveDecode == nil {
 		r.LiveDecode = &LiveDecodeState{}
 	}
 	if r.LiveDecode.FallbackReason() != "" {
-		return m.startRawDecoder(ctx, r, u, liveDecodeGraph{})
+		return m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
 	}
 	route, reason := m.liveDecodeRouteFor(st, r.InputVideo)
 	graph := liveHardwareGraph(st.hw, st.feat, r, route)
@@ -211,17 +211,17 @@ func (m *Manager) startLiveDecoder(ctx context.Context, r DecoderRequest, u *url
 			reason = "This FFmpeg build does not support the graphics hardware for live video input"
 		}
 		m.liveDecodeFallback(r, reason)
-		return m.startRawDecoder(ctx, r, u, liveDecodeGraph{})
+		return m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
 	}
-	d, err := m.startRawDecoder(ctx, r, u, graph)
+	d, err := m.startRawDecoderFor(st, ctx, r, u, graph)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, err
 		}
 		m.liveDecodeFallback(r, "The graphics hardware video reader could not start")
-		return m.startRawDecoder(ctx, r, u, liveDecodeGraph{})
+		return m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
 	}
-	retry := &liveHardwareDecoder{manager: m, life: ctx, request: r, input: u}
+	retry := &liveHardwareDecoder{manager: m, hw: st, life: ctx, request: r, input: u}
 	retry.current.Store(d)
 	return retry, nil
 }
@@ -253,6 +253,7 @@ func liveHardwareFault(line string) string {
 // live-edge reader and source-PTS replay guard.
 type liveHardwareDecoder struct {
 	manager   *Manager
+	hw        *hardwareState
 	life      context.Context
 	request   DecoderRequest
 	input     *url.URL
@@ -304,7 +305,7 @@ func (d *liveHardwareDecoder) startCPUDecoder(old *continuousDecoder) (*continuo
 	if err := old.Close(); err != nil {
 		return nil, err
 	}
-	cpu, err := d.manager.startRawDecoder(d.life, d.request, d.input, liveDecodeGraph{})
+	cpu, err := d.manager.startRawDecoderFor(d.hw, d.life, d.request, d.input, liveDecodeGraph{})
 	if err != nil {
 		return nil, err
 	}

@@ -13,6 +13,10 @@ import (
 // The same fixed dedicated Manager must be used for preflight and actual start;
 // this is not a promise of future capacity or successful device/process execution.
 func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
+	return m.supportsDistributedRequestFor(m.hardware(), req)
+}
+
+func (m *Manager) supportsDistributedRequestFor(st *hardwareState, req core.HLSRequest) bool {
 	if !ValidDistributedRamp(req) || m == nil || req.RecoveryStart != nil || req.Info.Estimated || len(req.Info.Streams) > 64 || len(req.Info.Chapters) > 128 || req.StartOffset < 0 || req.SegmentDuration < 0 || req.SegmentDuration > time.Minute || req.LiveInput || req.ArchiveInput || req.CopyTimestamps || len(req.SlateText) > 0 || len(req.InputHeaders) > 0 || req.InputLease != nil || !ValidateDistributedKeyframes(req.Info) || !distributedRequestSize(req) {
 		return false
 	}
@@ -33,7 +37,9 @@ func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
 	if videoOffForRequest(cfg, req) && req.Decision.EncodesVideo(req.Info) {
 		return false
 	}
-	st := m.hardware()
+	if st == nil {
+		st = m.hardware()
+	}
 	f := st.feat
 	if len(f.muxers) == 0 || len(f.demuxers) == 0 || len(f.decoders) == 0 || len(f.bsfs) == 0 || !f.inputProtocols["http"] || !f.inputProtocols["https"] || !f.inputProtocols["tcp"] || !f.inputProtocols["tls"] {
 		return false
@@ -202,10 +208,13 @@ func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
 // a software fallback never advertises hardware just because a GPU is present.
 // This performs no process, source or reservation work.
 func (m *Manager) DistributedHardwareEncoder(req core.HLSRequest) string {
-	if m == nil || req.Decision.VideoCopy || req.Info.Video() == nil || !m.SupportsDistributedRequest(req) {
+	if m == nil || req.Decision.VideoCopy || req.Info.Video() == nil {
 		return ""
 	}
 	st := m.hardware()
+	if !m.supportsDistributedRequestFor(st, req) {
+		return ""
+	}
 	encoder, hardware := videoEncoder(req.Decision.VideoCodec, st.hw, st.feat)
 	if !hardware || !st.feat.hasEncoder(encoder) {
 		return ""

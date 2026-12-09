@@ -826,10 +826,16 @@ func videoOffForRequest(cfg config.Transcode, req core.HLSRequest) bool {
 
 // Decide implements core.Transcoder.
 func (m *Manager) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
+	return m.decideFor(m.hardware(), info, caps, opts)
+}
+
+func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
+	if st == nil {
+		st = m.hardware()
+	}
 	if m.videoEncodeBlocked() {
 		caps.NoVideoTranscode = true
 	}
-	st := m.hardware()
 	pol := m.policyFor(st)
 	d := Decide(info, caps, opts, pol)
 	capacityLimited := false

@@ -545,7 +545,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	if seg < 0 {
 		seg = 0
 	}
-	accel := s.hardware().hw
+	accel := hw.hw
 	if s.forceCPU {
 		accel = core.HWAccel{Name: AccelNone}
 	}
@@ -599,7 +599,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		InitName:             fmt.Sprintf("init-%d.mp4", s.runSeq),
 		AudioConfigName:      fmt.Sprintf("adts-%d.aac", s.runSeq),
 		Accel:                accel,
-		Features:             s.featuresLocked(),
+		Features:             s.featuresForLocked(hw),
 		BigProbe:             bigProbe,
 		InBandHeaders:        (s.forceCPU || rampClock || s.sourceLimitKbps > 0) && s.container == ContainerFMP4,
 		Protocol:             s.proto,
@@ -954,7 +954,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		// may make a previously valid bounded AAC seek unsuitable.
 		err = graphFailure(spec)
 	}
-	runHW := s.hardware()
+	runHW := hw
 	var finishTone func(Process)
 	if err == nil {
 		finishTone = s.m.admitVAAPIToneFor(runHW, &spec, s.id)
@@ -1235,10 +1235,14 @@ func (s *Session) reapUnpublishedLocked(r *run, proc Process) {
 }
 
 func (s *Session) featuresLocked() features {
-	if s == nil || s.m == nil {
+	return s.featuresForLocked(s.hardware())
+}
+
+func (s *Session) featuresForLocked(st *hardwareState) features {
+	if s == nil || s.m == nil || st == nil {
 		return features{}
 	}
-	f := s.hardware().feat
+	f := st.feat
 	if len(s.deniedFilters) == 0 {
 		return f
 	}

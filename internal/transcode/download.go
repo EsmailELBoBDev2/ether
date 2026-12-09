@@ -454,11 +454,12 @@ func (d *DownloadRemuxer) convertDownload(ctx context.Context, req core.Download
 	} else if opts.SubtitleStream == 0 {
 		opts.SubtitleStream = -1
 	}
+	hw := d.m.hardware()
 	dlCaps := downloadProfile(req.Caps)
-	if d.m.VideoTranscodingOff() {
+	if d.m.videoTranscodingOffFor(hw) {
 		dlCaps.NoVideoTranscode = true
 	}
-	dec := d.m.Decide(req.Info, dlCaps, opts)
+	dec := d.m.decideFor(hw, req.Info, dlCaps, opts)
 	if dlCaps.NoVideoTranscode && dec.EncodesVideo(req.Info) {
 		return "", 0, ErrVideoTranscodingDisabled
 	}
@@ -467,7 +468,6 @@ func (d *DownloadRemuxer) convertDownload(ctx context.Context, req core.Download
 		dec.VideoCopy, dec.AudioCopy = req.Info.Video() != nil, true
 	}
 	dec.Container = ContainerFMP4
-	hw := d.m.hardware()
 	load := (runSpec{Info: req.Info, Decision: dec, Accel: hw.hw, Features: hw.feat}).hardwareLoad()
 	return d.runDownload(ctx, hw, req, progress, estimateConvertBytes(req.Info, dec), "convert", load,
 		func(part string) []string {

@@ -126,6 +126,13 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 	defer close(ew.done)
 	defer ew.cancel()
 	log := w.m.log
+	if w.m.sharedProbeKnown(releaseID, nzb) {
+		// Play will take its facts from the shared probe cache and skip the
+		// native probe; warming its reads would be wasted.
+		ew.skipped = true
+		log.Info("early source warm skipped", "release_ref", ew.ref, "reason", "probe facts already cached")
+		return
+	}
 	ctx = core.WithReadOrigin(core.WithPlaybackProbe(ctx), "playback.early_probe", "container facts before the health verdict")
 	log.Info("early source warm started", "release_ref", ew.ref,
 		"plan_ms", ew.planAfter.Milliseconds(), "after_plan_ms", time.Since(ew.hooked).Milliseconds())
@@ -255,12 +262,24 @@ func (s earlyProbeSource) ReadMetadataAtContext(ctx context.Context, p []byte, o
 
 // noteLiveProbe logs the real probe of a Play: where its facts came from,
 // how long it took and what the early warm-up and shared cache saved.
-func (m *Manager) noteLiveProbe(ctx context.Context, sessionID string, res *core.Resolution, prober string, ok bool, probeStarted time.Time, probeDur time.Duration) {
+func (m *Manager) noteLiveProbe(ctx context.Context, sessionID string, res *core.Resolution, prober string, ok bool, probeStarted time.Time, probeDur time.Duration, sharedLookup time.Duration) {
 	if res == nil {
 		return
 	}
 	attrs := []any{"session", sessionID, "release_ref", logredact.Fingerprint(res.Release.ID),
 		"source", probeSourceName(prober), "ok", ok, "probe_ms", probeDur.Milliseconds()}
+	nativeAvg := time.Duration(m.nativeProbeAvg.Load())
+	switch prober {
+	case "native":
+		if ok {
+			m.noteNativeProbe(probeDur)
+		}
+	case "shared-cache":
+		attrs = append(attrs, "lookup_ms", sharedLookup.Milliseconds())
+		if nativeAvg > 0 {
+			attrs = append(attrs, "native_avg_ms", nativeAvg.Milliseconds(), "saved_ms_est", max(nativeAvg-probeDur, 0).Milliseconds())
+		}
+	}
 	if ew := earlyWarmsFrom(ctx).lookup(res.Release.ID); ew != nil {
 		state := ew.progress()
 		attrs = append(attrs, "early_warm", state)
@@ -304,6 +323,8 @@ func (m *Manager) noteLiveOpen(ctx context.Context, sessionID string, res *core.
 
 func probeSourceName(prober string) string {
 	switch prober {
+	case "shared-cache":
+		return "cross-user cache"
 	case "cache":
 		return "session cache"
 	}

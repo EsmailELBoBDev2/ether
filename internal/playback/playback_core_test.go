@@ -80,7 +80,9 @@ func TestWarmDiscardedWhenTooTallForPlayCaps(t *testing.T) {
 	if _, err := h.m.Prepare(context.Background(), owner, movieKey, playCaps); err != nil {
 		t.Fatal(err)
 	}
-	if resolves, probes := counts(h); resolves != 2 || probes != 2 {
+	// The fresh resolve picks the same file again; its probe facts come from
+	// the content-identity probe cache the warm-up filled, not a new probe.
+	if resolves, probes := counts(h); resolves != 2 || probes != 1 {
 		t.Fatalf("unacceptable warm was reused: resolves=%d probes=%d", resolves, probes)
 	}
 }

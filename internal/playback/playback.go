@@ -372,6 +372,9 @@ type Manager struct {
 	releaseProbes       map[string]core.MediaInfo
 	releaseProbeKeys    map[string]string
 	releaseProbesLoaded bool
+	// nativeProbeAvg is a running average of Play's native probe time
+	// (nanoseconds), used to estimate what a cached probe saved.
+	nativeProbeAvg atomic.Int64
 
 	versionProbeMu     sync.Mutex
 	versionProbeClosed bool

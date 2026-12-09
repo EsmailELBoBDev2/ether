@@ -374,4 +374,45 @@ func TestExpandLocalAllowedLibrariesCatalogueVsPresented(t *testing.T) {
 	if _, err := a.prepareLocalFile(showViewer, moviesRels["movie.mkv"]); !errors.Is(err, core.ErrSourceUnavailable) {
 		t.Fatalf("showViewer prepareLocalFile(movie) = %v, want ErrSourceUnavailable", err)
 	}
+
+	// Hidden unpresented local-folders library must never expand.
+	hiddenLocalLib, err := libSvc.CreateLocalFolders(ctx, "Hidden disk", core.Presentations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := libSvc.SetHidden(ctx, hiddenLocalLib.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	hiddenLocalRels := addRootAndFiles(hiddenLocalLib.ID, []string{"secret.mkv"}, []localmedia.Proposal{
+		{RelPath: "secret.mkv", Kind: "movie", Confidence: 0.95, Source: "nfo", Candidates: []localmedia.Candidate{{TMDB: 605, Kind: "movie"}}},
+	})
+	if _, err := a.prepareLocalFile(movieViewer, hiddenLocalRels["secret.mkv"]); !errors.Is(err, core.ErrSourceUnavailable) {
+		t.Fatalf("movieViewer prepareLocalFile(hidden local lib) = %v, want ErrSourceUnavailable", err)
+	}
+
+	// A viewer with only a collection-backed movie library gets unpresented movie files, not episodes or personal items.
+	colLib, err := libSvc.CreateCollection(ctx, "Kids Movies", 42, core.TypeMovie, core.Presentations{
+		Plex: &core.PlexPresentation{Base: "movie"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	colViewer := core.WithCatalogViewer(ctx, &core.User{ID: 12, AllowedLibraries: []core.LibraryID{colLib.ID}})
+	if payload, err := a.prepareLocalFile(colViewer, moviesRels["movie.mkv"]); err != nil || !adapters.IsLocalPayload(payload) {
+		t.Fatalf("collection movie viewer prepareLocalFile(movie) = %q, %v", string(payload), err)
+	}
+	if _, err := a.prepareLocalFile(colViewer, showsRels["ep.mkv"]); !errors.Is(err, core.ErrSourceUnavailable) {
+		t.Fatalf("collection movie viewer prepareLocalFile(episode) = %v, want ErrSourceUnavailable", err)
+	}
+	if _, err := a.prepareLocalFile(colViewer, moviesRels["personal.mkv"]); !errors.Is(err, core.ErrSourceUnavailable) {
+		t.Fatalf("collection movie viewer prepareLocalFile(personal) = %v, want ErrSourceUnavailable", err)
+	}
+
+	// Hiding the built-in Movies library revokes expansion even if the viewer's allow-list still carries LibraryMovies.
+	if err := libSvc.SetHidden(ctx, core.LibraryMovies, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.prepareLocalFile(movieViewer, moviesRels["movie.mkv"]); !errors.Is(err, core.ErrSourceUnavailable) {
+		t.Fatalf("movieViewer after hiding builtin Movies = %v, want ErrSourceUnavailable", err)
+	}
 }

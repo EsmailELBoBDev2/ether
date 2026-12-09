@@ -69,12 +69,11 @@ func (a *App) expandLocalAllowedLibraries(ctx context.Context, allowed []core.Li
 		return nil
 	}
 	var wantType core.MediaType
-	var builtinID core.LibraryID
 	switch matchKind {
 	case "movie":
-		wantType, builtinID = core.TypeMovie, core.LibraryMovies
+		wantType = core.TypeMovie
 	case "episode":
-		wantType, builtinID = core.TypeShow, core.LibraryShows
+		wantType = core.TypeShow
 	default:
 		return nil
 	}
@@ -82,14 +81,32 @@ func (a *App) expandLocalAllowedLibraries(ctx context.Context, allowed []core.Li
 	if err != nil {
 		return nil
 	}
-	hasCatalogue := slices.Contains(allowed, builtinID)
-	if !hasCatalogue {
-		for _, lib := range libs {
-			if !lib.Hidden && (lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog) &&
-				lib.MediaType == wantType && slices.Contains(allowed, lib.ID) {
-				hasCatalogue = true
-				break
+	hasCatalogue := false
+	for _, lib := range libs {
+		if lib.Hidden || !slices.Contains(allowed, lib.ID) {
+			continue
+		}
+		switch lib.Source {
+		case core.LibraryBuiltin:
+			mt := lib.MediaType
+			if mt == "" {
+				switch lib.ID {
+				case core.LibraryMovies:
+					mt = core.TypeMovie
+				case core.LibraryShows:
+					mt = core.TypeShow
+				}
 			}
+			if mt == wantType {
+				hasCatalogue = true
+			}
+		case core.LibraryCatalog, core.LibraryCollection:
+			if lib.MediaType == wantType {
+				hasCatalogue = true
+			}
+		}
+		if hasCatalogue {
+			break
 		}
 	}
 	if !hasCatalogue {

@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -114,6 +115,7 @@ func TestNativeLocalPreferAndViewerLibraryScope(t *testing.T) {
 
 type detachedLeakStreamingIndexer struct {
 	nativeLocalTestIndexer
+	mu         sync.Mutex
 	fetchCalls []string
 }
 
@@ -133,7 +135,9 @@ func (i *detachedLeakStreamingIndexer) SearchWith(ctx context.Context, req core.
 }
 
 func (i *detachedLeakStreamingIndexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
+	i.mu.Lock()
 	i.fetchCalls = append(i.fetchCalls, r.ID)
+	i.mu.Unlock()
 	if r.GrantedLocalFile() && !i.allowed(ctx) {
 		return nil, core.ErrSourceUnavailable
 	}
@@ -178,8 +182,11 @@ func TestSearchLiveDoesNotLeakViewerScopedNativeLocalFiles(t *testing.T) {
 	if res.Release.ID != remoteRel.ID {
 		t.Fatalf("restricted viewer resolved %q, want %q", res.Release.ID, remoteRel.ID)
 	}
-	if slices.Contains(idx.fetchCalls, localRel.ID) {
-		t.Fatalf("restricted viewer attempted disallowed local release: fetchCalls=%v", idx.fetchCalls)
+	idx.mu.Lock()
+	fetched := slices.Clone(idx.fetchCalls)
+	idx.mu.Unlock()
+	if slices.Contains(fetched, localRel.ID) {
+		t.Fatalf("restricted viewer attempted disallowed local release: fetchCalls=%v", fetched)
 	}
 	if traces := s.Traces(); len(traces) > 0 {
 		for _, c := range traces[0].Candidates {
@@ -208,5 +215,90 @@ func TestSearchLiveDoesNotLeakViewerScopedNativeLocalFiles(t *testing.T) {
 	restrictedVars, err := s.Variants(ctx, core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), User: restricted}, 10)
 	if err != nil || slices.ContainsFunc(restrictedVars, func(v core.ReleaseVariant) bool { return v.Release.ID == localRel.ID }) {
 		t.Fatalf("restricted Variants leaked local file: vars=%+v err=%v", restrictedVars, err)
+	}
+
+	// Explicit version slot selection (PreferredOnly: true) must still resolve allowed native local files.
+	slotAuto := versionSlot{Kind: "auto"}.id()
+	autoSlotOwner, err := s.Resolve(ctx, core.ResolveRequest{
+		Title:         matrixTitle(),
+		Client:        webCaps(),
+		User:          owner,
+		Prefer:        slotAuto,
+		PreferredOnly: true,
+	})
+	if err != nil || autoSlotOwner.Release.ID != localRel.ID {
+		t.Fatalf("owner explicit Auto slot Resolve = %+v, err=%v; want %q", autoSlotOwner, err, localRel.ID)
+	}
+	autoSlotRestricted, err := s.Resolve(ctx, core.ResolveRequest{
+		Title:         matrixTitle(),
+		Client:        webCaps(),
+		User:          restricted,
+		Prefer:        slotAuto,
+		PreferredOnly: true,
+	})
+	if err != nil || autoSlotRestricted.Release.ID != remoteRel.ID {
+		t.Fatalf("restricted explicit Auto slot Resolve = %+v, err=%v; want %q", autoSlotRestricted, err, remoteRel.ID)
+	}
+
+	remote720 := withParsed(rel("remote:720", "The.Signal.1999.720p.WEB-DL.AAC2.0.H264-GRP", 1800))
+	remote720.TitleIDs = matrixTitle().IDs
+	remote720.TitleIDsEchoed = true
+	tierIdx := &detachedLeakStreamingIndexer{
+		nativeLocalTestIndexer: nativeLocalTestIndexer{
+			localLib: 7,
+			localRel: localRel,
+			remote:   remote720,
+		},
+	}
+	slotCfg := testCfg()
+	slotCfg.Resolver.AlternativesPerResolution = true
+	sSlot := New(tierIdx, fakeHealth{}, nil, slotCfg, Options{})
+	t.Cleanup(func() { _ = sSlot.Close() })
+	slot1080 := versionSlot{Kind: "tier", Height: 1080}.id()
+	slotOwnerRes, err := sSlot.Resolve(ctx, core.ResolveRequest{
+		Title:         matrixTitle(),
+		Client:        appleTVCaps(),
+		User:          owner,
+		Prefer:        slot1080,
+		PreferredOnly: true,
+	})
+	if err != nil || slotOwnerRes.Release.ID != localRel.ID {
+		t.Fatalf("owner explicit 1080p slot Resolve = %+v, err=%v; want %q", slotOwnerRes, err, localRel.ID)
+	}
+	if slotRestrictedRes, err := sSlot.Resolve(ctx, core.ResolveRequest{
+		Title:         matrixTitle(),
+		Client:        appleTVCaps(),
+		User:          restricted,
+		Prefer:        slot1080,
+		PreferredOnly: true,
+	}); err == nil {
+		t.Fatalf("restricted explicit 1080p slot Resolve unexpectedly succeeded with %+v", slotRestrictedRes)
+	}
+
+	// ReleaseChoices must show localRel to owner and hide it from restricted viewer.
+	ownerChoices, err := s.ReleaseChoices(ctx, core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), User: owner}, false)
+	if err != nil || !slices.ContainsFunc(ownerChoices, func(v core.ReleaseVariant) bool { return v.Release.ID == localRel.ID }) {
+		t.Fatalf("owner ReleaseChoices missing local file: choices=%+v err=%v", ownerChoices, err)
+	}
+	restrictedChoices, err := s.ReleaseChoices(ctx, core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), User: restricted}, false)
+	if err != nil || slices.ContainsFunc(restrictedChoices, func(v core.ReleaseVariant) bool { return v.Release.ID == localRel.ID }) {
+		t.Fatalf("restricted ReleaseChoices leaked local file: choices=%+v err=%v", restrictedChoices, err)
+	}
+
+	// Owner console SearchReleases must still list native local files.
+	consoleSearch, err := s.SearchReleases(t.Context(), matrixTitle(), SearchOptions{})
+	if err != nil || !slices.ContainsFunc(consoleSearch.Releases, func(r ConsoleRelease) bool { return r.Release.ID == localRel.ID }) {
+		t.Fatalf("SearchReleases missing local file: releases=%+v err=%v", consoleSearch, err)
+	}
+
+	// VersionSlots detail cache must be partitioned by AllowedLibraries for the same user ID.
+	allowedSameUser := &core.User{ID: restricted.ID, AllowedLibraries: []core.LibraryID{1, 7}}
+	slotsAllowed, err := s.VersionSlots(t.Context(), core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), User: allowedSameUser}, 10, true)
+	if err != nil || !slices.ContainsFunc(slotsAllowed, func(v core.ReleaseVariant) bool { return v.Release.ID == localRel.ID }) {
+		t.Fatalf("VersionSlots(allowed) missing local file: slots=%+v err=%v", slotsAllowed, err)
+	}
+	slotsRestricted, err := s.VersionSlots(core.WithLocalResponse(t.Context()), core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), User: restricted}, 10, true)
+	if err != nil || slices.ContainsFunc(slotsRestricted, func(v core.ReleaseVariant) bool { return v.Release.ID == localRel.ID }) {
+		t.Fatalf("VersionSlots(restricted) bled cached local file across AllowedLibraries: slots=%+v err=%v", slotsRestricted, err)
 	}
 }

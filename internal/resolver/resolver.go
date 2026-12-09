@@ -1398,7 +1398,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
 	mayHaveLocal := s.mayHaveLocalFileFor(ctx, sreq)
-	needArr := !req.PreferredOnly || req.Prefer == "" || strings.HasPrefix(req.Prefer, "arr:") || strings.HasPrefix(req.Prefer, "local:")
+	needArr := !req.PreferredOnly || req.Prefer == "" || strings.HasPrefix(req.Prefer, "arr:") || strings.HasPrefix(req.Prefer, "local:") || strings.HasPrefix(req.Prefer, core.VersionSelectorPrefix)
 	var localFiles []core.Release
 	if needArr && mayHaveLocal {
 		localFiles = s.localFilesFor(ctx, sreq)
@@ -2628,7 +2628,7 @@ func (s *Service) searchRescueRows(ctx context.Context, req core.SearchRequest, 
 	if err != nil && len(results) == 0 {
 		return nil
 	}
-	results = slices.Clone(expandReleaseFallbacks(results))
+	results = slices.Clone(expandReleaseFallbacks(s.stripNativeLocalFiles(results)))
 	for i := range results {
 		if results[i].Info.Title == "" && results[i].Info.Height == 0 && results[i].Info.Source == core.SourceUnknown {
 			results[i].Info = releaseparse.Parse(results[i].Name)

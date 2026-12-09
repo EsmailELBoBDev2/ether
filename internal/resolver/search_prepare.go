@@ -508,7 +508,7 @@ func (p *searchPreparation) searchPlaybackSources(ctx context.Context, indexer c
 		rankCtx = context.WithValue(rankCtx, usenetRoutingKey{}, route)
 	}
 	usable := func(rows []core.Release) bool {
-		rows = p.svc.normalizeSearchResults(req, rows)
+		rows = p.svc.normalizeSearchResults(req, p.svc.stripNativeLocalFiles(rows))
 		ranked, _, err := p.svc.rankCandidatesLocal(rankCtx, p.req, req, p.profile, rows, nil, "", false)
 		return err == nil && slices.ContainsFunc(ranked, func(c candidate) bool {
 			return p.foregroundLeadEligible(c, audio) && !p.svc.isBadRelease(c.rel)

@@ -109,11 +109,11 @@ func writeRankRebuild(ctx context.Context, tx *sql.Tx, nodes []rankRebuildSummar
 // load a disposable read fixture.
 func RebuildPersonalRanks(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE local_personal_rank_rows SET ranked=0 WHERE ranked=1;
+		UPDATE local_personal_rank_rows SET ranked=0 WHERE ranked=1 AND kind<=1;
 		DELETE FROM local_personal_rank_watch;
 		DELETE FROM local_personal_rank_favorite;
-		DELETE FROM local_personal_rank_counts;
-		DELETE FROM local_personal_rank_rows;
+		DELETE FROM local_personal_rank_counts WHERE kind<=1;
+		DELETE FROM local_personal_rank_rows WHERE kind<=1;
 	`); err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func rebuildPersonalRankData(ctx context.Context, tx *sql.Tx, dialect store.Dial
 	if _, err := tx.ExecContext(ctx, personalRankRowInsert(dialect, "SELECT * FROM local_personal_entries", true)); err != nil {
 		return err
 	}
-	if err := rebuildPersonalRankCounts(ctx, tx, "library_id<>0 AND ordering<3"); err != nil {
+	if err := rebuildPersonalRankCounts(ctx, tx, "library_id<>0 AND ordering<3 AND kind<=1"); err != nil {
 		return err
 	}
 	return rebuildPersonalWatchData(ctx, tx, dialect)

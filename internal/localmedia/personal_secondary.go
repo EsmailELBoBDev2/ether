@@ -181,6 +181,9 @@ func secondaryAnchor(ctx context.Context, groups []secondaryGroup, n secondaryNo
 		id, ok := key.LocalFileID()
 		if g.kind == 0 {
 			id, ok = key.LocalFolderID()
+		} else if g.kind == mixedMovie || g.kind == mixedShow {
+			id = int64(key)
+			ok = (g.kind == mixedMovie && key.Kind() == core.KindMovie) || (g.kind == mixedShow && key.Kind() == core.KindShow)
 		}
 		if !ok {
 			continue
@@ -258,65 +261,15 @@ func (s *Service) browseSecondary(ctx context.Context, library core.LibraryID, q
 			root.groups = append(root.groups, nodes[0])
 		}
 	}
-	total := root.total()
+	chosen, total, err := secondaryWindow(ctx, groups, root, q, limit, offset)
+	if err != nil {
+		return page, err
+	}
 	page.Total = total
-	anchor := q.After
-	if q.StartAt != 0 {
-		anchor = q.StartAt
-	}
-	if q.AdjacentTo != 0 {
-		anchor = q.AdjacentTo
-	}
-	if anchor != 0 {
-		at, present, err := secondaryAnchor(ctx, groups, root, anchor)
-		if err != nil {
-			return page, err
-		}
-		switch {
-		case q.AdjacentTo != 0:
-			if !present {
-				return page, ErrNotFound
-			}
-			start := max(0, at-1)
-			page.Total = min(at+2, total) - start
-			limit = min(limit, max(0, page.Total-offset))
-			offset += start
-		case q.StartAt != 0:
-			if !present {
-				return page, ErrNotFound
-			}
-			page.Total = total - at
-			offset += at
-		default:
-			offset += at
-			if present {
-				offset++
-			}
-		}
-	}
 	keys := make([][]any, len(groups))
-	for limit > 0 && offset < total {
-		node, within, err := seekSecondary(ctx, groups, root, offset)
-		if err != nil {
-			return page, err
-		}
-		rows, err := secondaryLeaf(ctx, groups, node)
-		if err != nil {
-			return page, err
-		}
-		if within >= len(rows) {
-			return page, errors.New("secondary personal ranks disagree with stored membership")
-		}
-		batch := rows[within:min(len(rows), within+limit)]
-		for _, r := range batch {
-			keys[r.group] = append(keys[r.group], r.key)
-			key := core.LocalKey(r.id)
-			if groups[r.group].kind == 0 {
-				key = core.LocalFolderKey(r.id)
-			}
-			page.Order = append(page.Order, key)
-		}
-		limit, offset = limit-len(batch), offset+len(batch)
+	for _, r := range chosen {
+		keys[r.group] = append(keys[r.group], r.key)
+		page.Order = append(page.Order, ratingFromSecondary(groups[r.group].kind, r.id))
 	}
 	for i, group := range groups {
 		if len(keys[i]) == 0 {
@@ -329,4 +282,122 @@ func (s *Service) browseSecondary(ctx context.Context, library core.LibraryID, q
 		}
 	}
 	return page, nil
+}
+
+func secondaryWindow(ctx context.Context, groups []secondaryGroup, root secondaryNode, q PersonalBrowse, limit, offset int) ([]secondaryRow, int, error) {
+	total := root.total()
+	pageTotal := total
+	anchor := q.After
+	if q.StartAt != 0 {
+		anchor = q.StartAt
+	}
+	if q.AdjacentTo != 0 {
+		anchor = q.AdjacentTo
+	}
+	if anchor != 0 {
+		at, present, err := secondaryAnchor(ctx, groups, root, anchor)
+		if err != nil {
+			return nil, 0, err
+		}
+		switch {
+		case q.AdjacentTo != 0:
+			if !present {
+				return nil, 0, ErrNotFound
+			}
+			start := max(0, at-1)
+			pageTotal = min(at+2, total) - start
+			limit = min(limit, max(0, pageTotal-offset))
+			offset += start
+		case q.StartAt != 0:
+			if !present {
+				return nil, 0, ErrNotFound
+			}
+			pageTotal = total - at
+			offset += at
+		default:
+			offset += at
+			if present {
+				offset++
+			}
+		}
+	}
+	var chosen []secondaryRow
+	for limit > 0 && offset < total {
+		node, within, err := seekSecondary(ctx, groups, root, offset)
+		if err != nil {
+			return nil, 0, err
+		}
+		rows, err := secondaryLeaf(ctx, groups, node)
+		if err != nil {
+			return nil, 0, err
+		}
+		if within >= len(rows) {
+			return nil, 0, errors.New("secondary personal ranks disagree with stored membership")
+		}
+		batch := rows[within:min(len(rows), within+limit)]
+		chosen = append(chosen, batch...)
+		limit, offset = limit-len(batch), offset+len(batch)
+	}
+	return chosen, pageTotal, nil
+}
+
+func ratingFromSecondary(kind int, id int64) core.RatingKey {
+	switch kind {
+	case 0:
+		return core.LocalFolderKey(id)
+	case 1:
+		return core.LocalKey(id)
+	default:
+		return core.RatingKey(id)
+	}
+}
+
+// BrowseMixedTitleKeys seeks the common title ordering across the admitted
+// personal and catalogue kinds. The caller applies the library's policy.
+func (s *Service) BrowseMixedTitleKeys(ctx context.Context, library core.LibraryID, q PersonalBrowse, movies, shows bool) ([]core.RatingKey, int, error) {
+	if s == nil || !libraryAllowed(ctx, library) {
+		return nil, 0, nil
+	}
+	limit, offset := normalizePersonalPageBounds(q.Limit, q.Offset)
+	tx, err := s.personalReadSnapshot(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	q.Secondary = PersonalSecondarySort(core.SortTitle, q.Desc)
+	var groups []secondaryGroup
+	var root secondaryNode
+	for kind, include := range []bool{q.Folders, q.Videos, false, movies, shows} {
+		if !include {
+			continue
+		}
+		scope, err := newPersonalWatchScope(ctx, tx, library, q, kind)
+		if err != nil {
+			return nil, 0, err
+		}
+		if kind >= mixedMovie {
+			name := mixedNameScope
+			if q.Desc {
+				name = mixedNameDescScope
+			}
+			scope.group = []any{int64(library), name, kind, 1, 2}
+		}
+		nodes, err := scope.buckets(ctx, "~")
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(nodes) > 0 && nodes[0].size > 0 {
+			groups = append(groups, secondaryGroup{scope: scope, kind: kind})
+			root.groups = append(root.groups, nodes[0])
+		}
+	}
+	rows, total, err := secondaryWindow(ctx, groups, root, q, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	keys := make([]core.RatingKey, 0, len(rows))
+	for _, r := range rows {
+		keys = append(keys, ratingFromSecondary(groups[r.group].kind, r.id))
+	}
+	return keys, total, nil
 }

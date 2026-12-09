@@ -15,13 +15,16 @@ const personalRankWatch = "local_personal_rank_watch"
 // follow a viewer's rows when they are deleted or moved to another viewer.
 // The purge only clears any zero-total leftovers; a merge needs no work.
 func init() {
-	store.RegisterViewerPurge("localmedia", []string{personalRankWatch}, func(ctx context.Context, tx *sql.Tx, viewerID int64) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+personalRankWatch+` WHERE user_id=?`, viewerID); err != nil {
-			return fmt.Errorf("purge %s: %w", personalRankWatch, err)
+	store.RegisterViewerPurge("localmedia", []string{personalRankWatch, personalRankFavorite}, func(ctx context.Context, tx *sql.Tx, viewerID int64) error {
+		for _, table := range []string{personalRankWatch, personalRankFavorite} {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE user_id=? AND total=0`, viewerID); err != nil {
+				return fmt.Errorf("purge %s: %w", table, err)
+			}
 		}
+
 		return nil
 	})
-	store.RegisterViewerMerge("localmedia", []string{personalRankWatch}, func(context.Context, *sql.Tx, int64, int64) error { return nil })
+	store.RegisterViewerMerge("localmedia", []string{personalRankWatch, personalRankFavorite}, func(context.Context, *sql.Tx, int64, int64) error { return nil })
 }
 
 var (

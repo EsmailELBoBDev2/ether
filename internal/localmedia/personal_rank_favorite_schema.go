@@ -56,11 +56,11 @@ func personalFavoriteRankSchema(dialect store.Dialect) string {
 	schema += personalFavoriteItemTriggers(dialect)
 
 	schema += personalRankTriggerWhen(dialect, personalRankRows, "INSERT", "global_console_add",
-		"NEW.library_id>0 AND NEW.ordering=2 AND NEW.ranked=0", `
+		"NEW.library_id>0 AND NEW.kind=1 AND NEW.scope='' AND NEW.ordering=2 AND NEW.ranked=0", `
 		INSERT INTO local_personal_rank_rows(library_id,scope,kind,coverage,ordering,sort_key,entry_id)
 		VALUES(0,NEW.scope,NEW.kind,NEW.coverage,NEW.ordering,NEW.sort_key,NEW.entry_id);`)
 	schema += personalRankTriggerWhen(dialect, personalRankRows, "DELETE", "global_console_remove",
-		"OLD.library_id>0 AND OLD.ordering=2 AND OLD.ranked=1", `
+		"OLD.library_id>0 AND OLD.kind=1 AND OLD.scope='' AND OLD.ordering=2 AND OLD.ranked=1", `
 		DELETE FROM local_personal_rank_rows WHERE library_id=0 AND scope=OLD.scope
 		AND kind=OLD.kind AND coverage=OLD.coverage AND ordering=OLD.ordering AND sort_key=OLD.sort_key;`)
 	return schema

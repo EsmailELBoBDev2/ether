@@ -120,7 +120,7 @@ func personalDescendingHex(value string) string {
 	return string(b)
 }
 
-func writePersonalSearch(ctx context.Context, tx *sql.Tx, library int64, kind int, id int64, title string) error {
+func personalSearchArgs(library int64, kind int, id int64, title string) []any {
 	key := id + rankVideoBase
 	if kind == 0 {
 		key = id + rankFolderBase
@@ -129,15 +129,23 @@ func writePersonalSearch(ctx context.Context, tx *sql.Tx, library int64, kind in
 	fold := strings.ToLower(title)
 	short := personalShortTerms(fold)
 	sort := core.EffectiveSortTitle(title, fold)
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO local_personal_search(key,library_id,kind,entry_id,tag,folded,equal_fold,reversed,short_terms,document,sort_asc,sort_desc,fold_desc)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET library_id=excluded.library_id,tag=excluded.tag,
-			folded=excluded.folded,equal_fold=excluded.equal_fold,reversed=excluded.reversed,
-			short_terms=excluded.short_terms,document=excluded.document,sort_asc=excluded.sort_asc,
-			sort_desc=excluded.sort_desc,fold_desc=excluded.fold_desc
-		WHERE local_personal_search.library_id<>excluded.library_id OR local_personal_search.folded<>excluded.folded
-			OR local_personal_search.equal_fold<>excluded.equal_fold OR local_personal_search.sort_asc<>excluded.sort_asc`,
-		key, library, kind, id, tag, fold, personalEqualFold(title), personalReverse(fold), short, tag+" "+fold+" "+short, hex.EncodeToString([]byte(sort)), personalDescendingHex(sort), personalDescendingHex(fold))
+	return []any{key, library, kind, id, tag, fold, personalEqualFold(title), personalReverse(fold), short, tag + " " + fold + " " + short,
+		hex.EncodeToString([]byte(sort)), personalDescendingHex(sort), personalDescendingHex(fold)}
+}
+
+const personalSearchInsert = `INSERT INTO local_personal_search
+	(key,library_id,kind,entry_id,tag,folded,equal_fold,reversed,short_terms,document,sort_asc,sort_desc,fold_desc) VALUES`
+const personalSearchValues = "(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+const personalSearchConflict = ` ON CONFLICT(key) DO UPDATE SET library_id=excluded.library_id,tag=excluded.tag,
+	folded=excluded.folded,equal_fold=excluded.equal_fold,reversed=excluded.reversed,
+	short_terms=excluded.short_terms,document=excluded.document,sort_asc=excluded.sort_asc,
+	sort_desc=excluded.sort_desc,fold_desc=excluded.fold_desc
+	WHERE local_personal_search.library_id<>excluded.library_id OR local_personal_search.folded<>excluded.folded
+	OR local_personal_search.equal_fold<>excluded.equal_fold OR local_personal_search.sort_asc<>excluded.sort_asc`
+
+func writePersonalSearch(ctx context.Context, tx *sql.Tx, library int64, kind int, id int64, title string) error {
+	_, err := tx.ExecContext(ctx, personalSearchInsert+personalSearchValues+personalSearchConflict,
+		personalSearchArgs(library, kind, id, title)...)
 	return err
 }
 
@@ -171,11 +179,18 @@ func BackfillPersonalSearch(ctx context.Context, tx *sql.Tx) error {
 			if err != nil {
 				return err
 			}
-			for _, r := range batch {
-				if err := writePersonalSearch(ctx, tx, r.lib, kind, r.id, r.title); err != nil {
+			const chunkSize = 100
+			for start := 0; start < len(batch); start += chunkSize {
+				chunk := batch[start:min(start+chunkSize, len(batch))]
+				args := make([]any, 0, len(chunk)*13)
+				for _, r := range chunk {
+					args = append(args, personalSearchArgs(r.lib, kind, r.id, r.title)...)
+					after = r.id
+				}
+				values := strings.TrimSuffix(strings.Repeat(personalSearchValues+",", len(chunk)), ",")
+				if _, err := tx.ExecContext(ctx, personalSearchInsert+values+personalSearchConflict, args...); err != nil {
 					return err
 				}
-				after = r.id
 			}
 			if len(batch) < 1000 {
 				break

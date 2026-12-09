@@ -141,6 +141,9 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 		read.Query = q.Filter.Query
 		read.TitleFilters = q.Filter.TitleFilters
 	}
+	if q.PersonalRankSort {
+		read.Secondary = localmedia.PersonalSecondarySort(q.Sort, q.Desc)
+	}
 	if q.Watched == nil {
 		read.Favorite = q.Favorite
 	}
@@ -175,6 +178,16 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 	}
 	for _, item := range dirPage.Items {
 		out = append(out, personalItemTitle(item))
+	}
+	if len(dirPage.Order) > 0 {
+		byKey := make(map[core.RatingKey]core.Title, len(out))
+		for _, title := range out {
+			byKey[title.Key] = title
+		}
+		out = out[:0]
+		for _, key := range dirPage.Order {
+			out = append(out, byKey[key])
+		}
 	}
 	return core.Page{Items: out, Total: dirPage.Total, TotalExact: true}, nil
 }

@@ -148,35 +148,32 @@ func (b personalScanRankBatch) writeSearch(ctx context.Context, tx *sql.Tx) erro
 }
 
 func appendPersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
-	sql := fmt.Sprintf(`
-		CREATE UNIQUE INDEX personal_scan_rank_key ON personal_scan_rank_rows(%[1]s,sort_key);
+	if _, err := tx.ExecContext(ctx, `
+		CREATE UNIQUE INDEX personal_scan_rank_key ON personal_scan_rank_rows(library_id,scope,kind,coverage,ordering,sort_key);
 		CREATE TEMP TABLE personal_scan_rank_delta AS
-		WITH RECURSIVE path(%[1]s,sort_key,prefix,parent) AS (
-			SELECT %[1]s,sort_key,'','~' FROM personal_scan_rank_rows
-			UNION ALL
-			SELECT p.library_id,p.scope,p.kind,p.coverage,p.ordering,p.sort_key,
-				substr(p.sort_key,1,length(p.prefix)+1),p.prefix
-			FROM path p CROSS JOIN local_personal_rank_counts c
-			WHERE %[2]s AND c.prefix=p.prefix AND c.split=1
-		)
-		SELECT %[1]s,prefix,parent,COUNT(*) AS total FROM path GROUP BY %[1]s,prefix,parent;
-
+		SELECT library_id,scope,kind,coverage,ordering,prefix,parent,total FROM local_personal_rank_counts WHERE 0;`); err != nil {
+		return err
+	}
+	if err := summarizePersonalScanRanks(ctx, tx); err != nil {
+		return err
+	}
+	sql := fmt.Sprintf(`
 		CREATE TEMP TABLE personal_scan_rank_splits AS
 		SELECT d.* FROM personal_scan_rank_delta d LEFT JOIN local_personal_rank_counts c
-			ON %[3]s AND c.prefix=d.prefix
-		WHERE COALESCE(c.split,0)=0 AND COALESCE(c.total,0)+d.total>%[4]d;
+			ON %[1]s AND c.prefix=d.prefix
+		WHERE COALESCE(c.split,0)=0 AND COALESCE(c.total,0)+d.total>%[2]d;
 
 		INSERT INTO local_personal_rank_rows SELECT * FROM personal_scan_rank_rows;
 
 		INSERT INTO local_personal_rank_counts
 		SELECT d.library_id,d.scope,d.kind,d.coverage,d.ordering,d.prefix,d.parent,d.total,
-			CASE WHEN d.total>%[4]d THEN 1 ELSE 0 END
+			CASE WHEN d.total>%[2]d THEN 1 ELSE 0 END
 		FROM personal_scan_rank_delta d WHERE 1=1
 		ON CONFLICT(library_id,scope,kind,coverage,ordering,prefix) DO UPDATE SET
 			total=local_personal_rank_counts.total+excluded.total,
-			split=CASE WHEN local_personal_rank_counts.total+excluded.total>%[4]d THEN 1
+			split=CASE WHEN local_personal_rank_counts.total+excluded.total>%[2]d THEN 1
 				ELSE local_personal_rank_counts.split END;
-	`, rankGroupColumns, personalRankGroup("p", "c"), personalRankGroup("d", "c"), personalRankSpan)
+	`, personalRankGroup("d", "c"), personalRankSpan)
 	for _, statement := range strings.Split(sql, ";") {
 		if statement = strings.TrimSpace(statement); statement != "" {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
@@ -185,6 +182,102 @@ func appendPersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	return expandPersonalScanLeaves(ctx, tx)
+}
+
+// Partition the sorted additions at existing branch boundaries. A shared
+// prefix is probed and written once even when every file in the batch uses it.
+func summarizePersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
+	type groupKeys struct {
+		group rankRebuildGroup
+		keys  []string
+	}
+	columns := rankGroupColumns + ",sort_key"
+	rows, err := tx.QueryContext(ctx, "SELECT "+columns+" FROM personal_scan_rank_rows ORDER BY "+columns)
+	if err != nil {
+		return err
+	}
+	var groups []groupKeys
+	for rows.Next() {
+		var g rankRebuildGroup
+		var key string
+		if err := rows.Scan(&g.library, &g.scope, &g.kind, &g.mode, &g.ord, &key); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if len(groups) == 0 || groups[len(groups)-1].group != g {
+			groups = append(groups, groupKeys{group: g})
+		}
+		group := &groups[len(groups)-1]
+		group.keys = append(group.keys, key)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	var nodes []rankRebuildSummary
+	for _, group := range groups {
+		if err := personalScanRankDeltas(ctx, tx, group.group, "~", group.keys, &nodes); err != nil {
+			return err
+		}
+	}
+	const batch = 100
+	for start := 0; start < len(nodes); start += batch {
+		chunk := nodes[start:min(start+batch, len(nodes))]
+		args := make([]any, 0, len(chunk)*8)
+		for _, node := range chunk {
+			args = append(args, node.group.args()...)
+			args = append(args, node.prefix, node.parent, node.total)
+		}
+		values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?),", len(chunk)), ",")
+		if _, err := tx.ExecContext(ctx, "INSERT INTO personal_scan_rank_delta VALUES "+values, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func personalScanRankDeltas(ctx context.Context, tx *sql.Tx, group rankRebuildGroup, parent string, keys []string, out *[]rankRebuildSummary) error {
+	rows, err := tx.QueryContext(ctx, `SELECT prefix FROM local_personal_rank_counts WHERE `+personalRankWhere+
+		` AND parent=? AND split=1`, append(group.args(), parent)...)
+	if err != nil {
+		return err
+	}
+	branches := make(map[string]bool)
+	for rows.Next() {
+		var prefix string
+		if err := rows.Scan(&prefix); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		branches[prefix] = true
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	depth := len(parent) + 1
+	if parent == "~" {
+		depth = 0
+	}
+	for lo := 0; lo < len(keys); {
+		prefix := keys[lo][:depth]
+		hi := lo + 1
+		for hi < len(keys) && strings.HasPrefix(keys[hi], prefix) {
+			hi++
+		}
+		*out = append(*out, rankRebuildSummary{
+			group: group, parent: parent, rankRebuildNode: rankRebuildNode{prefix: prefix, total: hi - lo},
+		})
+		if branches[prefix] {
+			if err := personalScanRankDeltas(ctx, tx, group, prefix, keys[lo:hi], out); err != nil {
+				return err
+			}
+		}
+		lo = hi
+	}
+	return nil
 }
 
 // A leaf being split contains at most the preceding leaf span plus this

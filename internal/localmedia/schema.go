@@ -25,7 +25,7 @@ func init() {
 
 const schemaV2 = `
 CREATE INDEX local_files_needs_look_recent ON local_files(updated_at DESC, id) WHERE match_state = 'needs_look';
-CREATE INDEX local_personal_browse ON local_personal(folder_chain, file_id);
+CREATE INDEX local_personal_browse ON local_personal(folder_chain, title, file_id);
 `
 
 const schemaSQLite = `

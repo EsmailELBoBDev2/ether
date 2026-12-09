@@ -557,8 +557,12 @@ func (s *Service) Unmatch(ctx context.Context, fileID int64) error {
 
 // --- Personal items ---
 
-// ListPersonal lists personal items for a library. Wave 1's minimal list API:
-// folder chain is returned whole so wave 2 can render the tree.
+// ListPersonal lists personal items for a library, folder by folder then
+// by title. Wave 1's minimal list API: folder chain is returned whole so
+// wave 2 can render the tree. The order lives on local_personal alone
+// (local_personal_browse), so a page is an index walk of one page's rows
+// at any library size; ordering by the file's relpath instead would sort
+// every personal row to render page one.
 func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, limit, offset int) ([]PersonalItem, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
@@ -575,7 +579,7 @@ func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, li
 		args = append(args, int64(libraryID))
 	}
 	q, args = appendAllowedLibrariesFilter(ctx, q, args)
-	q += ` ORDER BY p.folder_chain, f.relpath LIMIT ? OFFSET ?`
+	q += ` ORDER BY p.folder_chain, p.title, p.file_id LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {

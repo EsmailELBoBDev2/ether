@@ -853,6 +853,18 @@ func runLocalBenchScale(ctx context.Context, opts LocalBenchOptions, files int) 
 		return sr, fmt.Errorf("targeted rescan: new episode not offered (%d releases, %v)", len(rels), err)
 	}
 
+	// Client paths are measured with the planner statistics the store
+	// maintains itself at startup and in daily maintenance
+	// (store.RefreshStatistics): a just-scanned database's tables are
+	// stale in exactly its terms. Without statistics SQLite sorts
+	// whole queues for first pages; with them every path below is an
+	// index walk, which is the production steady state.
+	if analysed, err := store.RefreshStatistics(ctx, db); err != nil {
+		return sr, fmt.Errorf("planner statistics: %w", err)
+	} else if len(analysed) > 0 {
+		opts.progress("%d files: planner statistics refreshed for %d tables", files, len(analysed))
+	}
+
 	sr.DBBytes = fileSize(dbPath) + fileSize(dbPath+"-wal")
 	sr.Clients = measureLocalClients(ctx, svc, opts.Iterations)
 	// Prove the probes are real: every client row must have found work.
@@ -1087,8 +1099,10 @@ func WriteLocalBenchReport(w io.Writer, rep *LocalBenchReport) {
 	fmt.Fprintln(w, "A deterministic synthetic tree (Radarr and Sonarr naming, sparse files),")
 	fmt.Fprintln(w, "scanned and matched by the real engine with a fake searcher. Memory is")
 	fmt.Fprintln(w, "peak Go heap over the pre-scan baseline, sampled during the first scan;")
-	fmt.Fprintln(w, "peak RSS is the process peak after it. Latency on a shared Mac is skewed")
-	fmt.Fprintln(w, "by other load: the gate reads rows, statements and database time.")
+	fmt.Fprintln(w, "peak RSS is the process peak after it. Client paths run after the")
+	fmt.Fprintln(w, "store's own planner-statistics refresh, as at server startup. Latency")
+	fmt.Fprintln(w, "on a shared Mac is skewed by other load: the gate reads rows,")
+	fmt.Fprintln(w, "statements and database time.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "| files | dirs | generate | first scan | rescan | targeted +100 | peak heap over base | peak RSS | database |")
 	fmt.Fprintln(w, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|")

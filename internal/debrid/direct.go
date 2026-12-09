@@ -47,6 +47,15 @@ const (
 // IsDirect reports a direct HTTP stream payload.
 func (p Payload) IsDirect() bool { return p.Kind == KindHTTP }
 
+// redirectedFromAddon reports whether an add-on link can be asked for a new target.
+func (p Payload) redirectedFromAddon() bool {
+	return p.hasAddonLink() && p.Link != p.URL
+}
+
+func (p Payload) hasAddonLink() bool {
+	return p.IsDirect() && !p.MediaLink && p.StreamProvider == "" && p.Link != ""
+}
+
 // directClients are the guarded clients for direct streams: a primary
 // and a hedge pool, like the engine's debrid clients.
 type directClients struct {
@@ -320,19 +329,31 @@ func (s *Service) directPayload(ctx context.Context, rel core.Release, mediaLink
 	return base.Encode(), nil
 }
 
-func (s *Service) refreshAddonStream(ctx context.Context, p Payload) (Payload, error) {
+func (s *Service) refreshAddonStream(ctx context.Context, p Payload, force bool) (Payload, error) {
 	// Older payloads may only know the stable add-on redirect endpoint.
 	rel := core.Release{Name: p.Release, StreamURL: p.Link, StreamOrigin: p.Origin,
 		PlainAddonStream: p.PlainAddonStream, StreamHeaders: p.Headers, StreamOnDemand: p.OnDemand, PluginStream: p.PluginStream, Size: p.Size}
-	if p.AddonStream != nil && p.AddonStream.IndexerID != "" && s.opts.RefreshAddonStream != nil {
+	canReselect := p.AddonStream != nil && p.AddonStream.IndexerID != "" && s.opts.RefreshAddonStream != nil
+	if force && p.redirectedFromAddon() {
+		// The redirect target expired, so ask the saved link for a new target.
+		out, err := s.probeAddonStream(ctx, p, rel)
+		if err == nil || !canReselect || ctx.Err() != nil || errors.Is(err, core.ErrPreparing) {
+			return out, err
+		}
+	}
+	if canReselect {
 		var err error
 		rel, err = s.opts.RefreshAddonStream(ctx, *p.AddonStream)
 		if err != nil {
 			return p, err
 		}
-	} else if p.Link == p.URL {
+	} else if !force && p.Link == p.URL {
 		return p, core.ErrSourceUnavailable
 	}
+	return s.probeAddonStream(ctx, p, rel)
+}
+
+func (s *Service) probeAddonStream(ctx context.Context, p Payload, rel core.Release) (Payload, error) {
 	rel.ID, rel.Protocol, rel.Target = p.ReleaseID, core.ProtocolHTTP, p.Target
 	if s.Config().CachedOnly && rel.AddonMarkedUncached() {
 		return p, core.ErrNotCached

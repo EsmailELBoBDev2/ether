@@ -742,6 +742,7 @@ type remoteFile struct {
 	linkMu         sync.Mutex // serializes refreshes
 	mu             sync.Mutex
 	pl             Payload
+	addonChanged   chan struct{} // closed when the verified add-on target changes
 	gen            int
 	spanHost       string // last edge serving ranges for spanGen
 	spanGen        int
@@ -948,6 +949,9 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 	}
 	moved := out.TorrentID != p.TorrentID || out.Provider != p.Provider
 	f.pl = out
+	if out.URL != p.URL && !out.directUnresolved {
+		f.notifyAddonTargetLocked()
+	}
 	f.routeDegraded = false // a freshly minted link answers for its own route
 	f.gen++
 	g = f.gen
@@ -981,8 +985,8 @@ func (f *remoteFile) renewExpiredLink(ctx context.Context, p Payload) (Payload, 
 	svc := f.e.svc
 	var out Payload
 	var err error
-	if p.IsDirect() && (p.OnDemand || p.AddonStream != nil && p.AddonStream.IndexerID != "") {
-		out, err = svc.refreshAddonStream(refreshCtx, p)
+	if p.IsDirect() && (p.OnDemand || p.AddonStream != nil && p.AddonStream.IndexerID != "" || p.redirectedFromAddon()) {
+		out, err = svc.refreshAddonStream(refreshCtx, p, p.redirectedFromAddon() && !f.hasMedia.Load())
 	} else {
 		out, err = svc.Refresh(refreshCtx, p, true)
 	}
@@ -2316,7 +2320,8 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			continue
 		}
 		switch {
-		case f.hasMedia.Load() && expiredRangeResponse(resp, wireStart, wireSize):
+		case (f.hasMedia.Load() || resp.StatusCode/100 == 4 && payload.redirectedFromAddon()) &&
+			expiredRangeResponse(resp, wireStart, wireSize):
 			resp.Body.Close()
 			f.markLinkExpired(gen)
 			lastErr = core.ErrSourceUnavailable
@@ -2342,6 +2347,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				if final := resp.Request.URL.String(); final != u {
 					// Read the addon's redirect target directly until it fails.
 					f.pl.URL = final
+					f.notifyAddonTargetLocked()
 				}
 				if st, _ := resp.Request.Context().Value(directHopStateKey{}).(*directHopState); st != nil && st.unsafe {
 					f.pl.DirectRedirectUnsafe = true
@@ -2384,6 +2390,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 					failure = core.ErrArticleMissing
 				}
 				return nil, tm, servedBy{}, directMediaError(payload, fmt.Errorf("debrid: link for %s keeps failing (HTTP %d): %w", f.name(), resp.StatusCode, failure))
+			}
+			if payload.IsDirect() && payload.OnDemand && payload.URL == payload.Link {
+				return nil, tm, servedBy{}, core.ErrSourceUnavailable
 			}
 			if _, _, err := f.link(ctx, true, gen); err != nil {
 				return nil, tm, servedBy{}, err
@@ -3244,6 +3253,31 @@ var _ core.PlaybackDurationSetter = (*httpSource)(nil)
 var _ core.PlaybackRateSetter = (*httpSource)(nil)
 
 func (s *httpSource) MediaCapWaitKnown() bool { p, _ := s.f.payload(); return !p.IsDirect() }
+
+// AddonResumePayload returns the current verified target and a notification
+// for the next change. Other sources do not need to rewrite their payload.
+func (s *httpSource) AddonResumePayload() (Payload, <-chan struct{}) {
+	f := s.f
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.pl.hasAddonLink() {
+		return Payload{}, nil
+	}
+	if f.addonChanged == nil {
+		f.addonChanged = make(chan struct{})
+	}
+	if f.pl.directUnresolved || f.expiredGen == f.gen {
+		return Payload{}, f.addonChanged
+	}
+	return f.pl, f.addonChanged
+}
+
+func (f *remoteFile) notifyAddonTargetLocked() {
+	if f.addonChanged != nil {
+		close(f.addonChanged)
+		f.addonChanged = nil
+	}
+}
 
 func (s *httpSource) Size() int64       { return s.f.size }
 func (s *httpSource) Name() string      { p, _ := s.f.payload(); return p.Name() }

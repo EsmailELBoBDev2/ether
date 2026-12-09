@@ -635,7 +635,14 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 		fetchLimit = max(fetchLimit*4, 50)
 	}
 	q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit, NoTotal: true}
-	page, err := e.catalog.Browse(ctx, q)
+	scoped := sectionID > 0 && e.opts.BrowsePageLibrary != nil
+	var page core.Page
+	var err error
+	if scoped {
+		page, err = e.opts.BrowsePageLibrary(ctx, core.LibraryID(sectionID), q)
+	} else {
+		page, err = e.catalog.Browse(ctx, q)
+	}
 	if err != nil {
 		return nil
 	}
@@ -643,7 +650,9 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 	for _, it := range page.Items {
 		out = append(out, candItem{t: it})
 	}
-	out = e.filterLibraryCandItems(ctx, sectionID, out)
+	if !scoped {
+		out = e.filterLibraryCandItems(ctx, sectionID, out)
+	}
 	removedOverlap := false
 	out = slices.DeleteFunc(out, func(item candItem) bool {
 		if allow != nil && !allow(ctx, user, &item.t) {

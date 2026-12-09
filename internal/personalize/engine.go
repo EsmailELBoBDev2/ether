@@ -786,6 +786,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		return p
 	}
 	m, chartVersion := withSharedChart(m, shared)
+	m, libraryCandidates := e.libraryCandidates(ctx, &u, section, hc, m)
 	stats := e.statsFor(ctx)
 	var inprog []core.WatchStatus
 	if section == "" && !m.generic && e.state != nil {
@@ -850,7 +851,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		lead = e.homeLeadFor(ctx, &u, hc, libraryCardWindow, wait, allow)
 	}
 	key := memoKey{user: u.ID, page: pl.key, section: section, homeScoped: hc.HomeScoped, bucket: hc.Bucket(), day: day, hour: hc.Now.Hour(), limit: limit, model: m.version, chart: chartVersion,
-		layout: layoutVer, stats: stats.at.UnixNano(), owner: ownerVer, cw: progressSig(inprog), nextUp: nextUp.String(),
+		libraryCandidates: libraryCandidates, layout: layoutVer, stats: stats.at.UnixNano(), owner: ownerVer, cw: progressSig(inprog), nextUp: nextUp.String(),
 		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner), intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
 	// A section is one library: same-type libraries never share an assembly.
 	if section != "" && hc.SectionID > 0 {
@@ -1060,29 +1061,30 @@ func limitPageCards(rows []core.HomeRow, requested, assembled int) []core.HomeRo
 // new model, layout, statistics snapshot, owner rows or Continue Watching
 // change produces a new key, so entries never need invalidating.
 type memoKey struct {
-	page           core.PageKey
-	user           int64
-	section        core.MediaType
-	homeScoped     bool
-	library        core.LibraryID // the section's library; 0 = Home or unknown
-	libraryRev     int64          // that library's membership/rules revision
-	bucket         string
-	day            int
-	hour           int // layout schedules have hour windows
-	limit          int
-	rowDefinitions uint64 // identity of the library page candidate definitions
-	model          uint64
-	chart          uint64
-	layout         uint64
-	stats          int64
-	owner          int64
-	cw             string
-	nextUp         string
-	limits         string
-	intent         uint64 // live session-intent version (#32); 0 = none
-	tuning         string // the page's resolved dials
-	lead           uint64 // what the Home leads with (library Home-dedupe); 0 = none
-	exclusions     string // current explicit recommendation exclusions
+	page              core.PageKey
+	user              int64
+	section           core.MediaType
+	homeScoped        bool
+	library           core.LibraryID // the section's library; 0 = Home or unknown
+	libraryCandidates uint64
+	libraryRev        int64 // that library's membership/rules revision
+	bucket            string
+	day               int
+	hour              int // layout schedules have hour windows
+	limit             int
+	rowDefinitions    uint64 // identity of the library page candidate definitions
+	model             uint64
+	chart             uint64
+	layout            uint64
+	stats             int64
+	owner             int64
+	cw                string
+	nextUp            string
+	limits            string
+	intent            uint64 // live session-intent version (#32); 0 = none
+	tuning            string // the page's resolved dials
+	lead              uint64 // what the Home leads with (library Home-dedupe); 0 = none
+	exclusions        string // current explicit recommendation exclusions
 }
 
 type memoEntry struct {

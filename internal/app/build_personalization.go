@@ -208,6 +208,9 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			if err != nil {
 				return core.Page{}, err
 			}
+			if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
+				return core.Page{}, nil
+			}
 			q.Filter = libraryScopeFilter(lib, q.Filter)
 			return a.catalog.Browse(ctx, q)
 		},

@@ -106,6 +106,9 @@ type builder struct {
 	touched map[core.RatingKey]bool // taste keys with any history, status or play
 	now     time.Time
 
+	library core.LibraryID // optional scope for request-local catalogue sources
+	media   core.MediaType
+
 	statuses map[core.RatingKey]core.WatchStatus
 	memo     map[string][]core.Title
 	fl       *floors
@@ -165,6 +168,9 @@ func (b *builder) memoized(key string, fetch func() ([]core.Title, error)) []cor
 }
 
 func (b *builder) similar(k core.RatingKey, n int) []core.Title {
+	if b.library != 0 {
+		return nil // related titles from the warm model are retained
+	}
 	return b.memoized(fmt.Sprintf("similar:%d:%d", k, n), func() ([]core.Title, error) {
 		if source, ok := b.e.catalog.(interface {
 			BuildSimilar(context.Context, core.RatingKey, int) ([]core.Title, error)
@@ -176,6 +182,17 @@ func (b *builder) similar(k core.RatingKey, n int) []core.Title {
 }
 
 func (b *builder) list(name string, t core.MediaType, n int) []core.Title {
+	if b.library != 0 {
+		q := core.BrowseQuery{Filter: core.Filter{Type: t}, Sort: core.SortPopularity, Desc: true, Limit: n}
+		switch name {
+		case "top_rated":
+			q.Filter.MinRating = 7
+		case "popular":
+		default:
+			return nil // preserve the genuine upstream charts from the warm model
+		}
+		return b.browse(q)
+	}
 	return b.memoized(fmt.Sprintf("list:%s:%s:%d", name, t, n), func() ([]core.Title, error) {
 		return b.e.catalog.List(b.ctx, name, t, n)
 	})
@@ -188,6 +205,16 @@ func (b *builder) browse(q core.BrowseQuery) []core.Title {
 	// Rows use the items only; counting each filter's matches read the
 	// whole catalogue once per row.
 	q.NoTotal = true
+	if b.library != 0 {
+		if q.Filter.Type != "" && q.Filter.Type != b.media {
+			return nil
+		}
+		q.Filter.Type = b.media
+		return b.memoized(fmt.Sprintf("browse:%+v", q), func() ([]core.Title, error) {
+			page, err := b.e.opts.BrowsePageLibrary(b.ctx, b.library, q)
+			return page.Items, err
+		})
+	}
 	return b.memoized(fmt.Sprintf("browse:%+v", q), func() ([]core.Title, error) {
 		key := b.sharedBrowseKey(q)
 		epoch, ok := b.policyEpoch()

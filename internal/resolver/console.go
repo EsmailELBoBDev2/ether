@@ -341,6 +341,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	sreq := s.searchRequest(ctx, t)
 	req := core.ResolveRequest{Title: t, Client: caps}
 	library, _, _, _ := s.libraryCandidates(ctx, req, sreq, profile, "", nil, true)
+	library = append(library, s.localFilesFor(ctx, sreq)...)
 	start := time.Now()
 	var results []core.Release
 	var cached bool
@@ -437,7 +438,7 @@ func (s *Service) searchConsoleTitle(ctx context.Context, req core.ResolveReques
 	}
 	initialReq := *sreq
 	usable := func(rows []core.Release) bool {
-		rows = s.normalizeSearchResults(initialReq, rows)
+		rows = s.normalizeSearchResults(initialReq, s.stripNativeLocalFiles(rows))
 		ranked, _, err := s.rankCandidatesLocal(core.WithLocalResponse(ctx), req, initialReq, profile, rows, nil, "", false)
 		return err == nil && slices.ContainsFunc(ranked, func(c candidate) bool {
 			return !s.isBadRelease(c.rel)
@@ -708,6 +709,9 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 	for i := range eps {
 		ep := &eps[i]
 		results := append([]core.Release(nil), fetched[i].results...)
+		for _, r := range s.localFilesFor(ctx, sreqs[i]) {
+			results = withRelease(results, r)
+		}
 		for _, raw := range rawPacks {
 			results = withRelease(results, retargetPack(raw, sreqs[i]))
 		}

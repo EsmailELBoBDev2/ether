@@ -635,15 +635,39 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 		fetchLimit = max(fetchLimit*4, 50)
 	}
 	q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit, NoTotal: true}
-	page, err := e.catalog.Browse(ctx, q)
-	if err != nil {
-		return nil
+	pool, scoped := e.scopedLibraryPool(ctx, core.LibraryID(sectionID), t)
+	var titles []core.Title
+	if scoped {
+		if pool == nil {
+			return nil
+		}
+		titles = pool.recent
+	} else {
+		page, err := e.catalog.Browse(ctx, q)
+		if err != nil {
+			return nil
+		}
+		titles = page.Items
 	}
-	out := make([]candItem, 0, len(page.Items))
-	for _, it := range page.Items {
-		out = append(out, candItem{t: it})
+	out := make([]candItem, 0, len(titles))
+	for _, it := range titles {
+		if !scoped || titleAllowedByRating(&it, user.MaxContentRating) && (e.opts.Allowed == nil || e.opts.Allowed(user, &it)) {
+			out = append(out, candItem{t: it})
+		}
 	}
-	out = e.filterLibraryCandItems(ctx, sectionID, out)
+	if scoped {
+		keys := make([]core.RatingKey, 0, len(out))
+		for _, item := range out {
+			keys = append(keys, item.t.Key)
+		}
+		members, _, stillScoped, err := e.opts.LibraryMembers(ctx, core.LibraryID(sectionID), keys)
+		if err != nil || !stillScoped {
+			return nil
+		}
+		out = slices.DeleteFunc(out, func(item candItem) bool { return !members[item.t.Key] })
+	} else {
+		out = e.filterLibraryCandItems(ctx, sectionID, out)
+	}
 	removedOverlap := false
 	out = slices.DeleteFunc(out, func(item candItem) bool {
 		if allow != nil && !allow(ctx, user, &item.t) {

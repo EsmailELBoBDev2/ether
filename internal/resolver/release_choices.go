@@ -33,6 +33,13 @@ func (s *Service) ReleaseChoices(ctx context.Context, req core.ResolveRequest, l
 			results = append(fresh, novelReleases(fresh, results)...)
 		}
 	}
+	viewerCtx := ctx
+	if req.User != nil {
+		viewerCtx = core.WithCatalogViewer(ctx, req.User)
+	}
+	for _, r := range s.localFilesFor(viewerCtx, sreq) {
+		results = withRelease(results, r)
+	}
 	results = s.withVaultVersionSources(ctx, t, results)
 	if pin, ok := s.PinFor(t.Key); ok {
 		results = withRelease(results, pin.Release)

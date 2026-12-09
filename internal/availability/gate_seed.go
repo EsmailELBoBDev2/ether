@@ -159,7 +159,7 @@ func (s *Service) seedGatePolicy(ctx context.Context, input discoverySnapshot) (
 
 func (s *Service) gateSeedKeys(ctx context.Context, input discoverySnapshot, cursor core.RatingKey) ([]core.RatingKey, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT rating_key FROM availability_releases
- WHERE rating_key>? AND last_seen>=? AND state<>'unavailable' AND NOT (state='unknown' AND revision>0)
+ WHERE rating_key>? AND last_seen>=? AND state='verified'
  ORDER BY rating_key LIMIT ?`, int64(cursor), input.retentionCutoff().Unix(), gateSeedBatch)
 	if err != nil {
 		return nil, err
@@ -224,22 +224,20 @@ func (s *Service) provisionalGateKeys(ctx context.Context, titles map[core.Ratin
 	if len(keys) == 0 {
 		return
 	}
-	passed := s.officialDatesPassed(ctx, titles, input.now)
 	for batch := range store.Chunks(keys, 500) {
 		args := []any{input.gatePolicy, input.retentionCutoff().Unix()}
 		for _, key := range batch {
 			args = append(args, int64(key))
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT ap.rating_key,ap.state FROM availability_releases ap
+		rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT ap.rating_key FROM availability_releases ap
  WHERE NOT EXISTS (SELECT 1 FROM availability_gate_policy apc WHERE apc.policy=?)
- AND ap.last_seen>=? AND ap.state IN ('verified','observed') AND ap.rating_key IN (`+store.Placeholders(len(batch))+`)`, args...)
+ AND ap.last_seen>=? AND ap.state='verified' AND ap.rating_key IN (`+store.Placeholders(len(batch))+`)`, args...)
 		if err != nil {
 			return
 		}
 		for rows.Next() {
 			var key core.RatingKey
-			var state string
-			if rows.Scan(&key, &state) == nil && (state == "verified" || passed[key]) {
+			if rows.Scan(&key) == nil {
 				acceptable[key] = true
 			}
 		}

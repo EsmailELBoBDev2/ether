@@ -3573,6 +3573,21 @@ func testCapsInternal(ctx context.Context, cfg config.Indexer, opts Options) (Te
 	return obs.report(fallback), id, nil
 }
 
+// touchVaultForRead records a vault hit without letting live playback wait 10s
+// on SQLite write contention for an optional counter update.
+func touchVaultForRead(ctx context.Context, v vault.Store, key vault.Key) {
+	if v == nil {
+		return
+	}
+	if core.IsPlaybackDelivery(ctx) {
+		tctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		_ = v.Touch(tctx, key, true)
+		return
+	}
+	_ = v.Touch(ctx, key, true)
+}
+
 func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 	if c.vault == nil {
 		return nil, nil
@@ -3585,7 +3600,7 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		if record == nil || len(record.XML) == 0 {
 			return nil, vault.ErrPayloadMissing
 		}
-		_ = c.vault.Touch(ctx, key, true)
+		touchVaultForRead(ctx, c.vault, key)
 		return bytes.Clone(record.XML), nil
 	}
 	lookup := func(source, id string) ([]byte, error) {

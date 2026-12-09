@@ -507,6 +507,7 @@ func (r Release) ProbeContentKeys() []string {
 type Resolution struct {
 	AutoSelectionReason AutoSelectionReason `json:"autoSelectionReason,omitempty"`
 	SelectionDetail     string              `json:"-"`
+	ProfileIdentity     string              `json:"-"`
 	// VersionSelector is the configured slot that this concrete release fulfilled.
 	VersionSelector string `json:"versionSelector,omitempty"`
 	// HealthVerified means the complete volume sample passed, rather than an
@@ -709,6 +710,15 @@ func (p QualityProfile) SizeBoundsFor(t *Title) (minMBPerMin, maxMBPerMin float6
 		return p.SizeBoundsForKey(EpisodeKey(1, 1, 1))
 	}
 	return p.MinSizeMBPerMin, p.MaxSizeMBPerMin
+}
+
+// SelectionIdentity identifies the profile definition before client limits.
+func (p QualityProfile) SelectionIdentity() string {
+	key := p.SelectionKey
+	if key == "" {
+		key = p.ComputeSelectionKey()
+	}
+	return p.Name + "|" + key
 }
 
 // ComputeSelectionKey returns the canonical key of the configured

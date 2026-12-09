@@ -155,7 +155,6 @@ func (s *Service) filterLegacyReleaseEvidence(ctx context.Context, items []core.
 	if input.availability.DigitalDateEvidence || input.availability.ModeFor(hiddenMovies) == config.ModeDigital {
 		s.acceptDigitalReleases(ctx, keys, input.now, input.availability.HomeReleaseOffsetDays, acceptable)
 	}
-	passed := s.officialDatesPassed(ctx, titles, input.now)
 	var pairs []feedPair
 	for start := 0; start < len(keys); start += 500 {
 		batch := keys[start:min(start+500, len(keys))]
@@ -166,29 +165,28 @@ func (s *Service) filterLegacyReleaseEvidence(ctx context.Context, items []core.
 			args = append(args, k)
 		}
 		args = append(args, input.retentionCutoff().Unix())
-		rows, err := s.db.QueryContext(ctx, `SELECT rating_key,source_id,generation,payload,state,revision FROM availability_releases WHERE rating_key IN (`+strings.Join(marks, ",")+`) AND last_seen>=?`, args...)
+		rows, err := s.db.QueryContext(ctx, `SELECT rating_key,source_id,generation,payload FROM availability_releases WHERE rating_key IN (`+strings.Join(marks, ",")+`) AND last_seen>=? AND state='verified'`, args...)
 		if err != nil {
 			continue
 		}
 		for rows.Next() {
 			var key core.RatingKey
-			var src, gen, payload, state string
-			var rev int64
-			if rows.Scan(&key, &src, &gen, &payload, &state, &rev) != nil {
-				continue
-			}
-			if acceptable[key] || state == "unavailable" || (state == "unknown" && rev > 0) {
-				continue
-			}
-			if state != "verified" && !passed[key] {
+			var src, gen, payload string
+			if rows.Scan(&key, &src, &gen, &payload) != nil || acceptable[key] {
 				continue
 			}
 			f, ok := feeds[src]
-			if !ok || f.Generation != gen || !input.usable(f.Protocol) {
+			if src != "probe" && (!ok || f.Generation != gen) {
 				continue
 			}
 			r, err := s.decode(payload)
 			if err != nil {
+				continue
+			}
+			if r.Protocol == "" {
+				r.Protocol = f.Protocol
+			}
+			if !input.usable(r.Protocol) {
 				continue
 			}
 			r.Info = releaseparse.Parse(r.Name)

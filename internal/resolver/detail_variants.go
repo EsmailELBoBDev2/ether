@@ -38,6 +38,7 @@ type detailVariantUserKey struct {
 	ID                int64
 	Username          string
 	IsOwner           bool
+	AllowedLibraries  []core.LibraryID
 	AudioLanguages    []string
 	PreferOriginal    bool
 	SubtitleLanguages []string
@@ -79,10 +80,16 @@ func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots boo
 		Slots:                   slots,
 	}
 	if req.User != nil {
+		var allowed []core.LibraryID
+		if !req.User.IsOwner && len(req.User.AllowedLibraries) > 0 {
+			allowed = slices.Clone(req.User.AllowedLibraries)
+			slices.Sort(allowed)
+		}
 		ck.User = &detailVariantUserKey{
 			ID:                req.User.ID,
 			Username:          req.User.Username,
 			IsOwner:           req.User.IsOwner,
+			AllowedLibraries:  allowed,
 			AudioLanguages:    req.User.AudioLanguages,
 			PreferOriginal:    req.User.PreferOriginal,
 			SubtitleLanguages: req.User.SubtitleLanguages,

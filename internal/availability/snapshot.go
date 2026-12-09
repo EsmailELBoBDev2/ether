@@ -49,10 +49,16 @@ func (s *Service) discoverySnapshot() discoverySnapshot {
 }
 
 func (input discoverySnapshot) usable(protocol string) bool {
-	if protocol == core.ProtocolTorrent {
+	switch protocol {
+	case core.ProtocolTorrent:
 		return input.torrent
+	case core.ProtocolHTTP, "direct":
+		return true
+	case "", "usenet":
+		return input.usenet
+	default:
+		return false
 	}
-	return input.usenet
 }
 
 func (input discoverySnapshot) retentionCutoff() time.Time {

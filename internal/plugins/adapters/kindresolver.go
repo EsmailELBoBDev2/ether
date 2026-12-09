@@ -40,6 +40,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 // maxRecentSourceCandidates bounds category-only recent-release searches
@@ -249,12 +250,27 @@ var (
 )
 
 func defaultKindHTTPClient() *http.Client {
+	client := &http.Client{}
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
 		tr := dt.Clone()
 		tr.ResponseHeaderTimeout = 30 * time.Second
-		return &http.Client{Transport: tr}
+		client.Transport = tr
 	}
-	return &http.Client{}
+	return (&safefetch.Guard{}).Client(client)
+}
+
+func (r *KindResolver) sourceURLAuthorizer(pluginID string) func(context.Context, *url.URL) (context.Context, error) {
+	if r.mgr == nil {
+		return nil
+	}
+	return func(ctx context.Context, u *url.URL) (context.Context, error) {
+		// The destination grant covers the host and port. Leave any URL
+		// credentials on the outgoing request for the upstream source.
+		target := *u
+		target.User = nil
+		ctx, _, err := r.mgr.AuthorizeLiveStreamURL(ctx, pluginID, &target)
+		return ctx, err
+	}
 }
 
 // NewKindResolver constructs a KindResolver.
@@ -3056,6 +3072,7 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 		CandidateOpenTimeout: r.candidateOpenTimeout,
 		Secret:               secretFn,
 		AllowHost:            allowHost,
+		AuthorizeURL:         r.sourceURLAuthorizer(rec.PluginID),
 		CacheWriteLimits:     writeLimits,
 		ItemIndex:            effectiveItemIndex(item.Index, partIdx),
 		Backoff:              r.backoff,

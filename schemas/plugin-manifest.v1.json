@@ -1781,6 +1781,42 @@
               },
               "type": "array"
             },
+            "metadata": {
+              "properties": {
+                "episodeOrders": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "images": {
+                  "type": "boolean"
+                },
+                "lists": {
+                  "type": "boolean"
+                },
+                "people": {
+                  "type": "boolean"
+                },
+                "search": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "boolean"
+                },
+                "types": {
+                  "items": {
+                    "enum": [
+                      "movie",
+                      "show"
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
             "notification": {
               "properties": {
                 "fields": true,

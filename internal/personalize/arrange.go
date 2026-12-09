@@ -1235,6 +1235,7 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 			continue
 		}
 		mod, _ = withSharedChart(mod, shared)
+		mod, _, _ = e.libraryCandidates(ctx, &user, section, hc, mod)
 		a := &assembly{visit: int64(day), plan: pl, model: mod, user: user, hc: hc, section: section, limit: limit,
 			owner:   append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section, scopedLibrary)...),
 			allowed: allowed, excluded: excluded, day: day, intent: intent, tune: &tune,
@@ -1248,32 +1249,18 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 			if rule == nil && !pl.canFillSuggestion(core.HomeRow{HubID: id, Kind: c.kind}, user.ID, hc) || rule != nil && !rule.active(user.ID, hc) {
 				continue
 			}
-			a.hidden = e.hubHiddenTitles(ctx, &user, c)
+			var library core.LibraryID
+			if section != "" {
+				library = core.LibraryID(hc.SectionID)
+			}
+			hidden, err := e.hubHiddenTitles(ctx, &user, c, library)
+			if err != nil {
+				return core.Hub{}, false
+			}
+			a.hidden = hidden
 			items := a.contextItems(c)
 			if len(items) == 0 {
 				continue
-			}
-			if section != "" && hc.SectionID > 0 && e.opts.LibraryMembers != nil {
-				keys := make([]core.RatingKey, len(items))
-				for i, it := range items {
-					keys[i] = it.t.Key
-				}
-				members, _, scoped, err := e.opts.LibraryMembers(ctx, core.LibraryID(hc.SectionID), keys)
-				if err != nil {
-					return core.Hub{}, false
-				}
-				if scoped {
-					filtered := items[:0]
-					for _, it := range items {
-						if members[it.t.Key] {
-							filtered = append(filtered, it)
-						}
-					}
-					items = filtered
-					if len(items) == 0 {
-						continue
-					}
-				}
 			}
 			limitN := a.rowCap(c)
 			if cs, ok := e.opts.Collections.(etherCollections); ok && ctx.Value(rawEtherRowsKey{}) == nil {
@@ -1324,33 +1311,39 @@ func (e *Engine) WatchlistRows(ctx context.Context, viewer *core.User) []core.Ro
 	return rows
 }
 
-// hubHiddenTitles applies availability and the viewer policy to the full
-// fallback row before contextItems ranks and limits it.
-func (e *Engine) hubHiddenTitles(ctx context.Context, viewer *core.User, row *candRow) map[core.RatingKey]bool {
-	if e.opts.FilterAvailable == nil && e.opts.Allowed == nil {
-		return nil
+// hubHiddenTitles applies library membership, availability and viewer policy
+// to the fallback row before contextItems ranks and limits it.
+func (e *Engine) hubHiddenTitles(ctx context.Context, viewer *core.User, row *candRow, library core.LibraryID) (map[core.RatingKey]bool, error) {
+	checkLibrary := library > 0 && e.opts.LibraryMembers != nil
+	if e.opts.FilterAvailable == nil && e.opts.Allowed == nil && !checkLibrary {
+		return nil, nil
 	}
-	var pool []core.Title
-	for _, item := range row.items {
-		pool = append(pool, item.t)
-	}
-	for _, items := range row.typed {
-		for _, item := range items {
-			pool = append(pool, item.t)
-		}
-	}
+	pool := row.candidateTitles(nil)
 	var available map[core.RatingKey]bool
 	if e.opts.FilterAvailable != nil {
 		available = homefilter.Allowed(ctx, pool, e.opts.FilterAvailable)
 	}
+	var members map[core.RatingKey]bool
+	var scoped bool
+	if checkLibrary {
+		keys := make([]core.RatingKey, 0, len(pool))
+		for _, title := range pool {
+			keys = append(keys, title.Key)
+		}
+		var err error
+		members, _, scoped, err = e.opts.LibraryMembers(ctx, library, keys)
+		if err != nil {
+			return nil, err
+		}
+	}
 	hidden := make(map[core.RatingKey]bool)
 	for i := range pool {
 		t := &pool[i]
-		if (e.opts.FilterAvailable != nil && !available[t.Key]) || (e.opts.Allowed != nil && !e.opts.Allowed(viewer, t)) {
+		if scoped && !members[t.Key] || (e.opts.FilterAvailable != nil && !available[t.Key]) || (e.opts.Allowed != nil && !e.opts.Allowed(viewer, t)) {
 			hidden[t.Key] = true
 		}
 	}
-	return hidden
+	return hidden, nil
 }
 
 // tvDiscoveryHubs loads only the rows configured on this exact TV library tab.

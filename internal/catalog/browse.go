@@ -17,6 +17,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// Local-only readers use the stored catalogue without scheduling metadata work.
+func (c *Catalog) kickBrowseMovieYears(ctx context.Context, items []core.Title) {
+	if !core.SearchLocalOnly(ctx) {
+		c.kickMovieYears(items)
+	}
+}
+
 // Browse queries the browsable mirror entirely in SQL, with generation-stamped
 // in-memory count and page caching so repeated library/recommendation reads
 // return without hitting disk.
@@ -95,7 +102,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 			items[i] = cloneTitle(ent.page.Items[i])
 		}
 		c.cacheMu.RUnlock()
-		c.kickMovieYears(items)
+		c.kickBrowseMovieYears(ctx, items)
 		return core.Page{Items: items, Total: ent.page.Total, TotalExact: ent.page.TotalExact}, nil
 	}
 	if ent, ok := c.browseCache[rkey]; rank != nil && pageCacheable && !q.SortLastViewed && ok && ent.gen == gen && ent.minute == minBucket {
@@ -108,7 +115,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		if err := c.finishRankPage(ctx, cand, items, partial); err != nil {
 			return core.Page{}, err
 		}
-		c.kickMovieYears(items)
+		c.kickBrowseMovieYears(ctx, items)
 		return core.Page{Items: items, Total: ent.page.Total, TotalExact: ent.page.TotalExact}, nil
 	}
 	cntEnt, hasCnt := c.countCache[ckey]
@@ -196,7 +203,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		if q.NoTotal && !totalExact {
 			total = offset + len(items)
 		}
-		c.kickMovieYears(items)
+		c.kickBrowseMovieYears(ctx, items)
 		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
 	if q.Filter.CollectionMembers != 0 {
@@ -231,7 +238,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		if q.NoTotal && !totalExact {
 			total = offset + len(items)
 		}
-		c.kickMovieYears(items)
+		c.kickBrowseMovieYears(ctx, items)
 		return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 	}
 	pageWhere, pageArgs := where, args
@@ -394,7 +401,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		c.browseCache[key] = cachedBrowse{page: core.Page{Items: cachedItems, Total: total, TotalExact: totalExact}, gen: gen, minute: minBucket, partial: partial}
 		c.cacheMu.Unlock()
 	}
-	c.kickMovieYears(items)
+	c.kickBrowseMovieYears(ctx, items)
 	return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
 }
 

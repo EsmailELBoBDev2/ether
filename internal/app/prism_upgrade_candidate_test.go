@@ -106,6 +106,7 @@ func assertPrismCandidateArtifacts(t *testing.T, db *sql.DB) {
 		`SELECT feed_hits FROM newznab_budget`,
 		`SELECT endpoint FROM newznab_api_limits`,
 		`SELECT at,kind,background,count FROM newznab_request_usage`,
+		`SELECT user_id,spec_id FROM collections_console_favorites`,
 	} {
 		rows, err := db.Query(query)
 		if err != nil {

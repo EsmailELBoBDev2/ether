@@ -151,8 +151,24 @@ func (c *Catalog) trendingList(ctx context.Context, name string, typ core.MediaT
 			return err
 		})
 	}
-	if s.fetched.IsZero() || c.now().Sub(s.fetched) > trendMaxAge {
+	if err != nil && (s.fetched.IsZero() || c.now().Sub(s.fetched) > trendMaxAge) {
 		return nil, err
+	}
+	return c.trendTitles(ctx, s, limit)
+}
+
+// CachedTrend returns the full stored chart without refreshing it. Callers
+// can apply library membership before taking their own slice of the chart.
+func (c *Catalog) CachedTrend(ctx context.Context, name string, typ core.MediaType) ([]core.Title, error) {
+	if !c.TMDBConfigured() {
+		return nil, nil
+	}
+	return c.trendTitles(ctx, c.loadTrend(ctx, name, typ), trendPoolSize)
+}
+
+func (c *Catalog) trendTitles(ctx context.Context, s trendSnapshot, limit int) ([]core.Title, error) {
+	if s.fetched.IsZero() || c.now().Sub(s.fetched) > trendMaxAge {
+		return nil, nil
 	}
 	// Availability and viewer policy are applied by the ordinary callers, never bypassed.
 	keys := make([]core.RatingKey, 0, len(s.items))

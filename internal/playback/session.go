@@ -856,3 +856,28 @@ func (g *generation) sourceFailure() error {
 	defer g.mu.Unlock()
 	return g.readFailure
 }
+
+// canRestartDirectPlay reports whether a direct-play byte-range client can
+// follow a mid-stream 409 ("source changed; restart playback") into a new
+// remux/HLS decision. Plex's MDE re-runs universal/decision on 409 and starts
+// a zero-encode remux; Jellyfin/Emby and other broker range surfaces hand the
+// player a fixed file URL with no restart protocol.
+func (s *session) canRestartDirectPlay() bool {
+	return (s.caps.Protocol == "" || s.caps.Protocol == "plex") &&
+		(s.ident.surface == "" || s.ident.surface == "plex")
+}
+
+func (s *session) noteDownTried(tried []string) {
+	if s == nil || len(tried) == 0 {
+		return
+	}
+	s.mu.Lock()
+	if !s.closed {
+		for _, id := range tried {
+			if id != "" && !slices.Contains(s.downTried, id) {
+				s.downTried = append(s.downTried, id)
+			}
+		}
+	}
+	s.mu.Unlock()
+}

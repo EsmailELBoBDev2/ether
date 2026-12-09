@@ -354,7 +354,7 @@ func (p *searchPreparation) pumpLocked() {
 		if active >= 4 || len(p.byID) >= limit {
 			break
 		}
-		if c.rel.OpensOnDemand() || (spendsGrab(c.rel) && background && !core.SpeculativeGrabsAllowed(p.ctx)) {
+		if c.rel.OpensOnDemand() || p.svc.recentlyUncachedTorrent(c.rel) || (spendsGrab(c.rel) && background && !core.SpeculativeGrabsAllowed(p.ctx)) {
 			// Each open makes the add-on fetch the release: ranked
 			// validation opens it, alone, if it is reached (ondemand.go).
 			continue
@@ -697,7 +697,7 @@ func (p *searchPreparation) searchPlaybackSources(ctx context.Context, indexer c
 		rankCtx = context.WithValue(rankCtx, usenetRoutingKey{}, route)
 	}
 	usable := func(rows []core.Release) bool {
-		rows = p.svc.normalizeSearchResults(req, rows)
+		rows = p.svc.normalizeSearchResults(req, p.svc.stripNativeLocalFiles(rows))
 		ranked, _, err := p.svc.rankCandidatesLocal(rankCtx, p.req, req, p.profile, rows, nil, "", false)
 		return err == nil && slices.ContainsFunc(ranked, func(c candidate) bool {
 			return p.foregroundLeadEligible(c, audio) && !p.svc.isBadRelease(c.rel)
@@ -717,12 +717,16 @@ func (p *searchPreparation) searchPlaybackSources(ctx context.Context, indexer c
 
 func (p *searchPreparation) searchLive(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, bool, error) {
 	onArrived := func(batch []core.Release) {
+		batch = p.svc.stripNativeLocalFiles(batch)
+		if len(batch) == 0 {
+			return
+		}
 		ls.add(p.svc, batch)
 		p.arrived(batch)
 	}
 	if p.disabled {
 		r, e := indexer.SearchWith(ctx, req, onArrived)
-		return filterOutPlaceholders(r), false, e
+		return p.svc.stripNativeLocalFiles(filterOutPlaceholders(r)), false, e
 	}
 	// Detach from Play cancel so a first healthy hit can start while the
 	// remaining indexers finish into the search cache (better versions and
@@ -756,7 +760,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		defer cancel()
 		defer p.svc.finishLiveSearch(ls, nil)
 		r, cutoff, e := p.searchPlaybackSources(searchCtx, indexer, req, onArrived)
-		r = filterOutPlaceholders(r)
+		r = p.svc.stripNativeLocalFiles(filterOutPlaceholders(r))
 		var norm []core.Release
 		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
 			norm = p.svc.normalizeSearchResults(req, r)
@@ -860,7 +864,7 @@ func (p *searchPreparation) searchShared(ctx context.Context, indexer core.Index
 		defer cancel()
 		defer p.svc.finishLiveSearch(ls, nil)
 		r, e := indexer.Search(searchCtx, req)
-		r = filterOutPlaceholders(r)
+		r = p.svc.stripNativeLocalFiles(filterOutPlaceholders(r))
 		var norm []core.Release
 		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
 			norm = p.svc.normalizeSearchResults(req, r)

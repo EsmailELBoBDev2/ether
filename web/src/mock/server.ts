@@ -839,6 +839,32 @@ export function createFakeServer(opts: FakeOptions = {}) {
         shows: true,
         mediaTypes: ["movie", "show"],
       },
+      ...(() => {
+        const installed = extendMock.metadataSourcePlugins();
+        const extra =
+          previewParams.get("metadataPlugin") === "1" &&
+          !installed.some((entry) => entry.id === "community.anidb")
+            ? [
+                {
+                  id: "community.anidb",
+                  name: "AniDB",
+                  enabled: previewParams.get("metadataPluginDisabled") !== "1",
+                  mediaTypes: ["show", "movie"],
+                  episodeOrders: ["aired", "absolute"],
+                },
+              ]
+            : [];
+        return [...installed, ...extra].map((plugin): MetadataSource => ({
+          id: `plugin:${plugin.id}`,
+          name: plugin.name,
+          configured: plugin.enabled,
+          enabled: plugin.enabled,
+          keySource: "none",
+          movies: plugin.mediaTypes.includes("movie"),
+          shows: plugin.mediaTypes.includes("show"),
+          mediaTypes: plugin.mediaTypes,
+        }));
+      })(),
     ];
   }
 
@@ -3390,14 +3416,28 @@ export function createFakeServer(opts: FakeOptions = {}) {
     const defaultSource =
       orderOptions.find((source) => source.id === library.metadataSource) ?? orderOptions[0];
     if (!defaultSource) return;
-    const libraryDefault = defaultSource.id === "tvdb" ? tvdbAired : tmdbAired;
+    const libraryDefault =
+      defaultSource.id === "tvdb"
+        ? tvdbAired
+        : defaultSource.id === "tmdb"
+          ? tmdbAired
+          : { source: defaultSource.id, kind: "aired" };
     const override = episodeOverrides.get(key);
     const effective = override ?? libraryDefault;
-    const options = orderOptions.flatMap((source): EpisodeOrder[] =>
-      source.id === "tvdb"
-        ? [tvdbAired, { source: "tvdb", kind: "dvd" }, { source: "tvdb", kind: "absolute" }]
-        : [tmdbAired, { source: "tmdb", kind: "group:mock-story", label: "Story arcs" }],
-    );
+    const pluginSources = extendMock.metadataSourcePlugins();
+    const options = orderOptions.flatMap((source): EpisodeOrder[] => {
+      if (source.id === "tvdb") {
+        return [tvdbAired, { source: "tvdb", kind: "dvd" }, { source: "tvdb", kind: "absolute" }];
+      }
+      if (source.id === "tmdb") {
+        return [tmdbAired, { source: "tmdb", kind: "group:mock-story", label: "Story arcs" }];
+      }
+      const pluginId = source.id.startsWith("plugin:") ? source.id.slice("plugin:".length) : "";
+      const kinds = pluginSources.find((entry) => entry.id === pluginId)?.episodeOrders ?? [
+        "aired",
+      ];
+      return kinds.map((kind) => ({ source: source.id, kind }));
+    });
     return {
       effective,
       override,

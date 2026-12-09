@@ -732,9 +732,35 @@ func validateContributes(m Manifest, add func(string, string)) {
 		if c.Metadata == nil || len(c.Metadata.Types) == 0 {
 			add("ether.contributes.metadata.types", "is required for metadata")
 		} else {
+			hasShow := false
 			for _, typ := range c.Metadata.Types {
 				if typ != "movie" && typ != "show" {
 					add("ether.contributes.metadata.types", "must contain movie or show")
+				}
+				if typ == "show" {
+					hasShow = true
+				}
+			}
+			if !c.Metadata.Source {
+				if len(c.Metadata.EpisodeOrders) > 0 || c.Metadata.People || c.Metadata.Images || c.Metadata.Search || c.Metadata.Lists {
+					add("ether.contributes.metadata.source", "must be true when metadata source options are declared")
+				}
+			} else {
+				if e.Stremio {
+					add("ether.contributes.metadata.source", "Stremio add-ons cannot declare a full metadata source")
+				}
+				if len(c.Metadata.EpisodeOrders) > 0 && !hasShow {
+					add("ether.contributes.metadata.episodeOrders", "requires show in metadata.types")
+				}
+				seenOrder := map[string]bool{}
+				for i, ord := range c.Metadata.EpisodeOrders {
+					field := fmt.Sprintf("ether.contributes.metadata.episodeOrders[%d]", i)
+					if ord != "group:*" && !keyRe.MatchString(ord) {
+						add(field, "must be a simple key such as aired, dvd, absolute or group:*")
+					} else if seenOrder[ord] {
+						add(field, "is listed twice")
+					}
+					seenOrder[ord] = true
 				}
 			}
 		}

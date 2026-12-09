@@ -2,6 +2,8 @@ package resolver
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -36,6 +38,50 @@ type readyCountingHealth struct {
 func (h *readyCountingHealth) Check(context.Context, []byte) (bool, error) {
 	h.calls.Add(1)
 	return h.ok, h.err
+}
+
+type preparedReuseIndexer struct {
+	releases   []core.Release
+	searchWait <-chan struct{}
+	searches   atomic.Int32
+	fetches    atomic.Int32
+	byID       map[string]func(core.Release) ([]byte, error)
+	queueCalls atomic.Int32
+	queueErr   error
+}
+
+func (i *preparedReuseIndexer) Name() string { return "test" }
+
+func (i *preparedReuseIndexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
+	return i.SearchWith(ctx, req, nil)
+}
+
+func (i *preparedReuseIndexer) SearchWith(ctx context.Context, _ core.SearchRequest, _ func([]core.Release)) ([]core.Release, error) {
+	i.searches.Add(1)
+	if i.searchWait != nil {
+		select {
+		case <-i.searchWait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return i.releases, nil
+}
+
+func (i *preparedReuseIndexer) FetchNZB(_ context.Context, r core.Release) ([]byte, error) {
+	i.fetches.Add(1)
+	if fn := i.byID[r.ID]; fn != nil {
+		return fn(r)
+	}
+	return []byte("nzb:" + r.ID), nil
+}
+
+func (i *preparedReuseIndexer) QueueDownload(_ context.Context, _ core.Release) ([]byte, error) {
+	i.queueCalls.Add(1)
+	if i.queueErr != nil {
+		return nil, i.queueErr
+	}
+	return nil, fmt.Errorf("queued: %w", core.ErrDownloadQueued)
 }
 
 func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
@@ -434,7 +480,7 @@ func TestPreparedAutoChecksHigherRankedCachedTier(t *testing.T) {
 				return core.MediaInfo{}, false
 			}
 			return core.MediaInfo{Streams: []core.StreamInfo{
-				{Type: "video", Codec: "h264", Width: 1920, Height: 1080},
+				{Type: "video", Codec: "hevc", Width: 3840, Height: 2160},
 			}}, true
 		},
 	})
@@ -445,5 +491,435 @@ func TestPreparedAutoChecksHigherRankedCachedTier(t *testing.T) {
 		&core.Resolution{Title: title.Key, Release: prepared, NZB: []byte("prepared"), HealthVerified: true})
 	if err != nil || res == nil || res.Release.ID != "uhd" || !res.HealthVerified {
 		t.Fatalf("Auto did not check and pick UHD: %+v, %v", res, err)
+	}
+}
+
+func TestPreparedAutoUsenetReusesPayloadWithoutRefetchOrForegroundHealth(t *testing.T) {
+	title := matrixTitle()
+	deadLead := withParsed(rel("dead-lead", "The.Signal.1999.2160p.UHD.BluRay.x265-LEAD", 25000))
+	prepared := withParsed(rel("dognzb-steps", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-DOGNZB", 12000))
+
+	t.Run("Plex stream-scoped decision and excludes reuse prepared payload immediately", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			finish := make(chan struct{})
+			defer close(finish)
+			hc := &readyCountingHealth{ok: true}
+			ix := &preparedReuseIndexer{
+				releases:   []core.Release{deadLead, prepared},
+				searchWait: finish,
+			}
+			s := New(ix, hc, nil, testCfg(), Options{
+				ProbedMedia: func(r core.Release) (core.MediaInfo, bool) {
+					if r.ID != prepared.ID {
+						return core.MediaInfo{}, false
+					}
+					return core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{
+						{Index: 0, Type: "video", Codec: "h264", Width: 1920, Height: 1080},
+						{Index: 1, Type: "audio", Codec: "eac3", Language: "en"},
+					}}, true
+				},
+			})
+			defer s.Close()
+			s.rememberSearchResults(searchRequestFor(title), []core.Release{deadLead, prepared})
+
+			caps := appleTVCaps()
+			caps.Protocol = "plex"
+			decide := func(core.MediaInfo, *core.Resolution) core.Decision {
+				return core.Decision{Kind: core.DecisionDirectPlay, VideoCopy: true, AudioCopy: true}
+			}
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			ctx = core.WithSourceDecision(ctx, core.SourceDecision{
+				Options: core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: 1, SubtitleStream: -1},
+				Decide:  decide,
+				Compatibility: func(info core.MediaInfo, res *core.Resolution, _ core.ClientCaps) core.Decision {
+					return decide(info, res)
+				},
+			})
+
+			// Exclude deadLead (mirroring Prewarm's FailedReleases) and pass an
+			// opening-proven optimistic Usenet resolution (HealthVerified: false).
+			res, err := s.RecheckPreparedAuto(ctx, core.ResolveRequest{
+				Title:   title,
+				Client:  caps,
+				Exclude: []string{deadLead.ID},
+			}, &core.Resolution{
+				Title:          title.Key,
+				Release:        prepared,
+				NZB:            []byte("prepared-nzb-xml"),
+				HealthVerified: false,
+			})
+			if err != nil || res == nil || res.Release.ID != prepared.ID || string(res.NZB) != "prepared-nzb-xml" {
+				t.Fatalf("RecheckPreparedAuto got %+v, %v; want reused %q", res, err, prepared.ID)
+			}
+			if got := ix.fetches.Load(); got != 0 {
+				t.Fatalf("prepared Usenet reuse re-fetched NZB %d times, want 0", got)
+			}
+			// Background optimistic check runs asynchronously after reuse returns.
+			synctest.Wait()
+			if got := hc.calls.Load(); got != 1 {
+				t.Fatalf("background post-start health check ran %d times, want 1", got)
+			}
+		})
+	})
+
+	t.Run("fallback through validateOne reuses prepared NZB without refetch or foreground health block", func(t *testing.T) {
+		healthUnblock := make(chan struct{})
+		defer close(healthUnblock)
+		var healthCalls atomic.Int32
+		blockingHealth := preparedHealthFunc(func(ctx context.Context, _ []byte) (bool, error) {
+			healthCalls.Add(1)
+			select {
+			case <-healthUnblock:
+				return true, nil
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		})
+		ix := &preparedReuseIndexer{releases: []core.Release{prepared}}
+		// ProbedMedia absent forces resolveReadyAuto to fall through to
+		// resolvePass -> validateOne while preparedAutoSource is attached.
+		s := New(ix, blockingHealth, nil, testCfg(), Options{})
+		defer s.Close()
+		s.rememberSearchResults(searchRequestFor(title), []core.Release{prepared})
+
+		ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+		res, err := s.RecheckPreparedAuto(ctx, core.ResolveRequest{Title: title, Client: appleTVCaps()},
+			&core.Resolution{Title: title.Key, Release: prepared, NZB: []byte("warm-nzb"), HealthVerified: false})
+		if err != nil || res == nil || res.Release.ID != prepared.ID || string(res.NZB) != "warm-nzb" {
+			t.Fatalf("fallback RecheckPreparedAuto got %+v, %v; want %q", res, err, prepared.ID)
+		}
+		if got := ix.fetches.Load(); got != 0 {
+			t.Fatalf("validateOne re-fetched prepared NZB %d times, want 0", got)
+		}
+	})
+}
+
+type preparedHealthFunc func(context.Context, []byte) (bool, error)
+
+func (f preparedHealthFunc) Check(ctx context.Context, data []byte) (bool, error) {
+	return f(ctx, data)
+}
+
+func TestPreparedAutoSkipsRememberedDebridMissesAndWrongContent(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 9, 10, 14, 0, 0, time.UTC)}
+	title := &core.Title{
+		Key: core.MovieKey(9799), IDs: core.IDs{TMDB: 9799}, Type: core.TypeMovie,
+		Title: "The Fast and the Furious", Year: 2001, Runtime: 106 * time.Minute, Language: "en",
+		Released: time.Date(2001, 6, 22, 0, 0, 0, 0, time.UTC),
+	}
+	const (
+		discHash     = "bd3521f600000000000000000000000000000001"
+		uncachedHash = "e6d8c91200000000000000000000000000000002"
+		preparedHash = "b71b40e200000000000000000000000000000003"
+	)
+	discVault := vault.Entry{
+		Key: "bt:" + discHash, Kind: vault.KindTorrent,
+		Name: "The.Fast.and.the.Furious.2001.2160p.BluRay.HEVC.DTS-X.7.1-TERMiNAL",
+		Size: 68000 << 20, Health: vault.HealthOK, OwnerMatch: true,
+	}
+	preparedVault := vault.Entry{
+		Key: "bt:" + preparedHash, Kind: vault.KindTorrent,
+		Name: "The.Fast.and.the.Furious.2001.2160p.WEB-DL.DDP5.1.H.265-READY",
+		Size: 22000 << 20, Health: vault.HealthOK, OwnerMatch: true,
+	}
+	discRel := vaultSearchRelease(discVault, searchRequestFor(title))
+	preparedRel := vaultSearchRelease(preparedVault, searchRequestFor(title))
+
+	liveDiscDup := withParsed(core.Release{
+		ID: "live-disc-dup", Protocol: core.ProtocolTorrent,
+		Name: discVault.Name, Size: discVault.Size, InfoHash: discHash,
+	})
+	liveUncached := withParsed(core.Release{
+		ID: "live-uncached", Protocol: core.ProtocolTorrent,
+		Name: "The.Fast.and.the.Furious.2001.2160p.UHD.BluRay.REMUX.HEVC.TrueHD.7.1-MISS",
+		Size: 28000 << 20, InfoHash: uncachedHash,
+	})
+	liveUncachedDup := withParsed(core.Release{
+		ID: "live-uncached-dup", Protocol: core.ProtocolTorrent,
+		Name: liveUncached.Name, Size: liveUncached.Size, InfoHash: uncachedHash,
+	})
+	liveReady := withParsed(core.Release{
+		ID: "live-ready", Protocol: core.ProtocolTorrent,
+		Name: preparedVault.Name, Size: preparedVault.Size, InfoHash: preparedHash,
+	})
+	preparedPayload := (debrid.Payload{
+		Provider: "tb-1",
+		Kind:     config.DebridTorBox,
+		InfoHash: preparedHash,
+		Path:     "The.Fast.and.the.Furious.2001.1080p.mkv",
+		Size:     preparedRel.Size,
+		URL:      "https://cdn.example.invalid/ff2001.mkv",
+		Expires:  clock.now().Add(time.Hour),
+	}).Encode()
+
+	synctest.Test(t, func(t *testing.T) {
+		var blockLive atomic.Bool
+		blocked := make(chan struct{})
+
+		var discCalls, uncachedCalls atomic.Int32
+		ix := &preparedReuseIndexer{
+			releases: []core.Release{liveDiscDup, liveUncached, liveUncachedDup, liveReady},
+			byID: map[string]func(core.Release) ([]byte, error){
+				discRel.ID: func(core.Release) ([]byte, error) {
+					discCalls.Add(1)
+					return nil, fmt.Errorf("disc folder: %w", core.ErrWrongContent)
+				},
+				liveDiscDup.ID: func(core.Release) ([]byte, error) {
+					discCalls.Add(1)
+					return nil, fmt.Errorf("disc folder: %w", core.ErrWrongContent)
+				},
+				liveUncached.ID: func(core.Release) ([]byte, error) {
+					uncachedCalls.Add(1)
+					return nil, fmt.Errorf("torbox: not ready: %w", core.ErrNotCached)
+				},
+				liveUncachedDup.ID: func(core.Release) ([]byte, error) {
+					uncachedCalls.Add(1)
+					return nil, fmt.Errorf("torbox: not ready: %w", core.ErrNotCached)
+				},
+				preparedRel.ID: func(core.Release) ([]byte, error) {
+					return preparedPayload, nil
+				},
+				liveReady.ID: func(core.Release) ([]byte, error) {
+					return preparedPayload, nil
+				},
+			},
+		}
+		cfg := testCfg()
+		cfg.Debrid.CachedOnly = true
+		cfg.Resolver.MaxCandidates = 6
+		cfg.Resolver.SearchCacheTTL = config.Duration(10 * time.Minute)
+		s := New(&preparedReuseWaitIndexer{inner: ix, block: &blockLive, wait: blocked}, fakeHealth{}, nil, cfg, Options{
+			Now:   clock.now,
+			Vault: &putNoopVault{replayVault: replayVault{entries: []vault.Entry{discVault, preparedVault}}},
+			ProbedMedia: func(r core.Release) (core.MediaInfo, bool) {
+				if r.ID != preparedRel.ID {
+					return core.MediaInfo{}, false
+				}
+				return core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{
+					{Type: "video", Codec: "h264", Width: 1920, Height: 1080},
+					{Type: "audio", Codec: "dts", Language: "en"},
+				}}, true
+			},
+		})
+		defer s.Close()
+
+		caps := appleTVCaps()
+		caps.Protocol = "vela"
+		playCtx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+
+		// Initial warm resolve learns that the higher-ranked BluRay disc folder
+		// is ErrWrongContent and the 2160p WEB-DL torrent is ErrNotCached.
+		warmRes, err := s.Resolve(playCtx, core.ResolveRequest{Title: title, Client: caps})
+		if err != nil || warmRes == nil || (warmRes.Release.ID != preparedRel.ID && warmRes.Release.ID != liveReady.ID) {
+			t.Fatalf("initial resolve got %+v, %v; want %q", warmRes, err, preparedRel.ID)
+		}
+		initialDisc, initialUncached := discCalls.Load(), uncachedCalls.Load()
+		if initialDisc == 0 || initialUncached == 0 {
+			t.Fatalf("expected initial resolve to observe higher-ranked misses (disc=%d, uncached=%d)", initialDisc, initialUncached)
+		}
+
+		// Expire search cache and block live search so any fallthrough to
+		// live-early search or debrid FetchNZB would hang / increment counters.
+		clock.add(15 * time.Minute)
+		blockLive.Store(true)
+
+		for play := 1; play <= 2; play++ {
+			res, err := s.RecheckPreparedAuto(playCtx, core.ResolveRequest{Title: title, Client: caps},
+				&core.Resolution{Title: title.Key, Release: preparedRel, NZB: preparedPayload, HealthVerified: true})
+			if err != nil || res == nil || res.Release.ID != preparedRel.ID {
+				t.Fatalf("play #%d got %+v, %v; want immediate reuse of %q", play, res, err, preparedRel.ID)
+			}
+			if discCalls.Load() != initialDisc || uncachedCalls.Load() != initialUncached {
+				t.Fatalf("play #%d retried failed higher-ranked torrents (disc=%d->%d, uncached=%d->%d)",
+					play, initialDisc, discCalls.Load(), initialUncached, uncachedCalls.Load())
+			}
+		}
+		close(blocked)
+		synctest.Wait()
+	})
+
+	t.Run("all-uncached slate still queues download when CachedOnly is false", func(t *testing.T) {
+		ix := &preparedReuseIndexer{
+			releases: []core.Release{liveUncached},
+			byID: map[string]func(core.Release) ([]byte, error){
+				liveUncached.ID: func(core.Release) ([]byte, error) {
+					return nil, fmt.Errorf("torbox: not ready: %w", core.ErrNotCached)
+				},
+			},
+		}
+		cfg := testCfg()
+		cfg.Debrid.CachedOnly = false
+		s := New(ix, fakeHealth{}, nil, cfg, Options{Now: clock.now})
+		defer s.Close()
+		s.noteUncachedTorrent(liveUncached)
+
+		playCtx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+		_, err := s.Resolve(playCtx, core.ResolveRequest{Title: title, Client: appleTVCaps()})
+		if !errors.Is(err, core.ErrDownloadQueued) || ix.queueCalls.Load() != 1 {
+			t.Fatalf("Resolve with only recently-uncached candidates got err=%v, queueCalls=%d; want ErrDownloadQueued and 1 queue call",
+				err, ix.queueCalls.Load())
+		}
+	})
+}
+
+type preparedReuseWaitIndexer struct {
+	inner *preparedReuseIndexer
+	block *atomic.Bool
+	wait  <-chan struct{}
+}
+
+func (i *preparedReuseWaitIndexer) Name() string { return "test" }
+
+func (i *preparedReuseWaitIndexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
+	return i.SearchWith(ctx, req, nil)
+}
+
+func (i *preparedReuseWaitIndexer) SearchWith(ctx context.Context, req core.SearchRequest, onBatch func([]core.Release)) ([]core.Release, error) {
+	if i.block.Load() {
+		select {
+		case <-i.wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return i.inner.SearchWith(ctx, req, onBatch)
+}
+
+func (i *preparedReuseWaitIndexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
+	return i.inner.FetchNZB(ctx, r)
+}
+
+type putNoopVault struct {
+	replayVault
+}
+
+func (v *putNoopVault) Put(_ context.Context, _ vault.PutRequest) (vault.Key, error) {
+	return "", nil
+}
+
+func TestPreparedAutoReuseLatencyHarness(t *testing.T) {
+	// Local virtual-clock harness (synctest: 0 ms real wall time) measuring
+	// Cause A (Plex Usenet: 1.3s NZB /api/stream + 1.2s par2/STAT = 2.5s) and
+	// Cause B (Vela TorBox: 504ms live-early + 2x 1.3s trial add/info/delete = 3.1s).
+	synctest.Test(t, func(t *testing.T) {
+		title := matrixTitle()
+		lead := withParsed(rel("lead-uhd", "The.Signal.1999.2160p.UHD.BluRay.x265-LEAD", 25000))
+		prep := withParsed(rel("dognzb-steps", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-DOGNZB", 12000))
+		ix := &preparedReuseIndexer{
+			releases: []core.Release{lead, prep},
+			byID: map[string]func(core.Release) ([]byte, error){
+				prep.ID: func(core.Release) ([]byte, error) {
+					time.Sleep(1300 * time.Millisecond)
+					return []byte("nzb-xml"), nil
+				},
+			},
+		}
+		slowHealth := preparedHealthFunc(func(context.Context, []byte) (bool, error) {
+			time.Sleep(1200 * time.Millisecond)
+			return true, nil
+		})
+		s := New(ix, slowHealth, nil, testCfg(), Options{
+			ProbedMedia: func(r core.Release) (core.MediaInfo, bool) {
+				if r.ID != prep.ID {
+					return core.MediaInfo{}, false
+				}
+				return core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{
+					{Index: 0, Type: "video", Codec: "h264", Width: 1920, Height: 1080},
+					{Index: 1, Type: "audio", Codec: "eac3", Language: "en"},
+				}}, true
+			},
+		})
+		defer s.Close()
+		s.rememberSearchResults(searchRequestFor(title), []core.Release{lead, prep})
+		caps := appleTVCaps()
+		caps.Protocol = "plex"
+		decide := func(core.MediaInfo, *core.Resolution) core.Decision {
+			return core.Decision{Kind: core.DecisionDirectPlay, VideoCopy: true, AudioCopy: true}
+		}
+		ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+		ctx = core.WithSourceDecision(ctx, core.SourceDecision{
+			Options: core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: 1, SubtitleStream: -1},
+			Decide:  decide,
+			Compatibility: func(info core.MediaInfo, res *core.Resolution, _ core.ClientCaps) core.Decision {
+				return decide(info, res)
+			},
+		})
+		req := core.ResolveRequest{Title: title, Client: caps, Exclude: []string{lead.ID}}
+
+		startCold := time.Now()
+		_, err := s.Resolve(ctx, req)
+		coldDur := time.Since(startCold)
+		if err != nil {
+			t.Fatalf("cold Resolve failed: %v", err)
+		}
+
+		startReuse := time.Now()
+		res, err := s.RecheckPreparedAuto(ctx, req, &core.Resolution{
+			Title: title.Key, Release: prep, NZB: []byte("nzb-xml"), HealthVerified: false,
+		})
+		reuseDur := time.Since(startReuse)
+		if err != nil || res == nil || res.Release.ID != prep.ID {
+			t.Fatalf("reuse failed: %+v, %v", res, err)
+		}
+		t.Logf("Cause A harness (Plex Usenet): cold/re-verified=%s -> prepared reuse=%s", coldDur, reuseDur)
+		synctest.Wait()
+	})
+}
+
+func TestPreparedAutoChecksCurrentViewerProfileBeforeReusingPlay(t *testing.T) {
+	title := matrixTitle()
+	web := rel("old-web", "The.Signal.1999.2160p.WEB-DL.HEVC.AAC-WEB", 4000)
+	remux := rel("top-remux", "The.Signal.1999.2160p.BluRay.REMUX.HEVC.AAC-DISC", 12000)
+	web.Protocol, remux.Protocol = core.ProtocolUsenet, core.ProtocolUsenet
+	ix := &fakeIndexer{releases: []core.Release{web}}
+	health := &readyCountingHealth{ok: true}
+	cfg := testCfg()
+	cfg.Resolver.OptimisticStart = false
+	cfg.Quality.Default = "Web"
+	cfg.Quality.Rules = nil
+	cfg.Quality.Profiles = []core.QualityProfile{
+		{Name: "Web", MaxHeight: 2160, QualityOrder: []core.QualityItem{{Qualities: []string{"webdl-2160"}}}},
+		{Name: "Remux", MaxHeight: 2160, QualityOrder: []core.QualityItem{
+			{Qualities: []string{"remux-2160"}}, {Qualities: []string{"webdl-2160"}},
+		}},
+	}
+	s := New(ix, health, nil, cfg, Options{
+		ProbedMedia: func(r core.Release) (core.MediaInfo, bool) {
+			if r.ID != web.ID {
+				return core.MediaInfo{}, false
+			}
+			return core.MediaInfo{Streams: []core.StreamInfo{
+				{Type: "video", Codec: "hevc", Width: 3840, Height: 2160},
+				{Type: "audio", Codec: "aac"},
+			}}, true
+		},
+	})
+	defer s.Close()
+
+	req := core.ResolveRequest{Title: title, User: &core.User{ID: 1}, Client: appleTVCaps()}
+	req.Client.Protocol = "plex"
+	ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+	old, err := s.Resolve(ctx, req)
+	if err != nil || old.Release.ID != web.ID || !old.HealthVerified {
+		t.Fatalf("initial play = %+v, %v; want verified WEB-DL", old, err)
+	}
+	checks := health.calls.Load()
+	reused, err := s.RecheckPreparedAuto(ctx, req, old)
+	if err != nil || reused.Release.ID != web.ID || health.calls.Load() != checks ||
+		s.Traces()[0].PlaybackReason != "Ether reused this release because it passed an earlier playback check." {
+		t.Fatalf("same profile: got %+v, %v; want earlier WEB-DL without another health check", reused, err)
+	}
+
+	cfg.Quality.Rules = []config.QualityRule{{ID: "viewer-remux", Viewers: []int64{req.User.ID}, Profile: "Remux"}}
+	s.UpdateConfig(cfg)
+	ix.mu.Lock()
+	ix.releases = []core.Release{web, remux}
+	ix.mu.Unlock()
+	s.mu.Lock()
+	clear(s.searchCache)
+	s.mu.Unlock()
+	got, err := s.RecheckPreparedAuto(ctx, req, old)
+	if err != nil || got.Release.ID != remux.ID || !got.HealthVerified || health.calls.Load() <= checks {
+		t.Fatalf("new viewer profile: got %+v, %v; want Remux checked and selected first", got, err)
 	}
 }

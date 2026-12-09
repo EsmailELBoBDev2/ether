@@ -815,6 +815,9 @@ func (m *Manager) SetConfig(cfg config.Config) {
 	m.reserveConfigVersion.Add(1)
 	m.cfgMu.Unlock()
 	m.mu.Lock()
+	for _, entry := range m.warm {
+		entry.abort()
+	}
 	m.warm = map[identity]*warmEntry{}
 	var sessions []*session
 	if cfg.Cache.Mode == "off" || cfg.Cache.PlaybackReadAhead() < previousReadAhead || cfg.Debrid.ReadAheadChunks != previousDebridReadAhead || cfg.Debrid.ChunkBytes != previousDebridChunk {

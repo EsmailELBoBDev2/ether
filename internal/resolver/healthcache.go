@@ -5,13 +5,17 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const failedHealthTTL = 2 * time.Minute
+const (
+	failedHealthTTL   = 2 * time.Minute
+	failedUncachedTTL = 30 * time.Minute
+)
 
 // Failed sources are skipped briefly, so retries reach lower-ranked releases
 // instead of probing the same DMCA'd articles again. This is not MarkBad: a new
@@ -44,6 +48,105 @@ func (s *Service) recentlyFailedHealth(releaseID string) bool {
 	at, ok := s.failedHealth[releaseID]
 	s.mu.RUnlock()
 	return ok && s.now().Sub(at) < failedHealthTTL
+}
+
+func uncachedTorrentKeys(rel core.Release) []string {
+	var keys []string
+	if rel.ID != "" {
+		keys = append(keys, rel.ID)
+	}
+	if h := strings.ToLower(strings.TrimSpace(rel.InfoHash)); h != "" {
+		keys = append(keys, "bt:"+h)
+	}
+	return keys
+}
+
+// noteUncachedTorrent remembers a confirmed debrid cache miss briefly so
+// repeated Plays with an already-prepared fallback do not re-run provider
+// trial adds for the same higher-ranked uncached release on every start.
+func (s *Service) noteUncachedTorrent(rel core.Release) {
+	if s == nil || protocolOf(rel) != core.ProtocolTorrent || rel.OpensOnDemand() {
+		return
+	}
+	keys := uncachedTorrentKeys(rel)
+	if len(keys) == 0 {
+		return
+	}
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failedUncached == nil {
+		s.failedUncached = make(map[string]time.Time)
+	}
+	if len(s.failedUncached) >= 10_000 {
+		for k, at := range s.failedUncached {
+			if now.Sub(at) >= failedUncachedTTL {
+				delete(s.failedUncached, k)
+			}
+		}
+		if len(s.failedUncached) >= 10_000 {
+			clear(s.failedUncached)
+		}
+	}
+	for _, k := range keys {
+		s.failedUncached[k] = now
+	}
+}
+
+func (s *Service) recentlyUncachedTorrent(rel core.Release) bool {
+	if s == nil || protocolOf(rel) != core.ProtocolTorrent || rel.OpensOnDemand() {
+		return false
+	}
+	s.cfgMu.RLock()
+	hasLocal := s.localCacheHas
+	s.cfgMu.RUnlock()
+	if hasLocal != nil && rel.ID != "" && hasLocal(rel.ID) {
+		return false
+	}
+	now := s.now()
+	s.mu.RLock()
+	for _, k := range uncachedTorrentKeys(rel) {
+		if at, ok := s.failedUncached[k]; ok && now.Sub(at) < failedUncachedTTL {
+			s.mu.RUnlock()
+			return true
+		}
+	}
+	s.mu.RUnlock()
+	if rel.InfoHash != "" {
+		s.route.mu.Lock()
+		signals, ok := s.route.signals.(interface{ KnownUncached(string) bool })
+		s.route.mu.Unlock()
+		if ok && signals.KnownUncached(rel.InfoHash) {
+			return true
+		}
+	}
+	return false
+}
+
+func titleSourceKeys(titleKey core.RatingKey, rel core.Release) []string {
+	if !titleKey.Valid() {
+		return nil
+	}
+	var keys []string
+	if rel.ID != "" {
+		keys = append(keys, versionSourceKey(titleKey, rel.ID))
+	}
+	if h := strings.ToLower(strings.TrimSpace(rel.InfoHash)); h != "" {
+		keys = appendUniqueKey(keys, versionSourceKey(titleKey, "bt:"+h))
+	}
+	return keys
+}
+
+func (s *Service) recentlyFailedForTitle(titleKey core.RatingKey, rel core.Release) bool {
+	if s == nil || !titleKey.Valid() {
+		return false
+	}
+	for _, k := range titleSourceKeys(titleKey, rel) {
+		if s.recentlyFailedHealth(k) || s.recentlyFailedGrabKey(k) {
+			return true
+		}
+	}
+	return false
 }
 
 func init() {
@@ -100,6 +203,7 @@ func (s *Service) markVerified(ctx context.Context, releaseID string) {
 	s.verified[releaseID] = now
 	delete(s.verifiedMiss, releaseID)
 	delete(s.failedHealth, releaseID)
+	delete(s.failedUncached, releaseID)
 	delete(s.failedGrabs, releaseID)
 	s.mu.Unlock()
 	s.persistBookkeeping(ctx, func(ctx context.Context) {

@@ -101,36 +101,31 @@ function ServerFolderBrowser({
       {error ? <MutationError error={error} /> : null}
 
       {listing ? (
-        <>
-          <div className="break-all rounded-lg border border-border bg-bg-subtle px-3 py-2 text-sm text-fg-muted">
-            {listing.path}
-          </div>
-          {listing.folders.length === 0 ? (
-            <p className="py-4 text-center text-sm text-fg-muted">
-              {t("No subfolders in this folder.")}
-            </p>
-          ) : (
-            <ul
-              aria-label={t("Subfolders")}
-              className="max-h-96 divide-y divide-border overflow-auto rounded-xl border border-border bg-surface"
-            >
-              {listing.folders.map((entry) => (
-                <li key={entry.path}>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-fg hover:bg-surface-hover disabled:opacity-50"
-                    onClick={() => onBrowse(entry.path)}
-                  >
-                    <Folder size={18} className="shrink-0 text-fg-muted" aria-hidden />
-                    <span className="min-w-0 flex-1 break-words">{entry.name}</span>
-                    <ChevronRight size={16} className="shrink-0 text-fg-subtle" aria-hidden />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
+        listing.folders.length === 0 ? (
+          <p className="py-4 text-center text-sm text-fg-muted">
+            {t("No subfolders in this folder.")}
+          </p>
+        ) : (
+          <ul
+            aria-label={t("Subfolders")}
+            className="max-h-96 divide-y divide-border overflow-auto rounded-xl border border-border bg-surface"
+          >
+            {listing.folders.map((entry) => (
+              <li key={entry.path}>
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-fg hover:bg-surface-hover disabled:opacity-50"
+                  onClick={() => onBrowse(entry.path)}
+                >
+                  <Folder size={18} className="shrink-0 text-fg-muted" aria-hidden />
+                  <span className="min-w-0 flex-1 break-words">{entry.name}</span>
+                  <ChevronRight size={16} className="shrink-0 text-fg-subtle" aria-hidden />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )
       ) : null}
     </div>
   );

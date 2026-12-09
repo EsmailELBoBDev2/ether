@@ -31,10 +31,11 @@ describe("Local folders console UI", () => {
     fireEvent.click(within(drawer).getByRole("button", { name: "Browse folders" }));
     const browserDrawer = await screen.findByRole("dialog", { name: "Choose folder" });
     const subfolders = await within(browserDrawer).findByRole("list", { name: "Subfolders" }, wait);
+    const browseInput = within(browserDrawer).getByRole("textbox", { name: "Go to folder path" });
     fireEvent.click(within(subfolders).getByRole("button", { name: "Movies" }));
-    await within(browserDrawer).findByText("/srv/media/Movies", {}, wait);
+    await settleUi(() => expect(browseInput).toHaveValue("/srv/media/Movies"));
     fireEvent.click(within(browserDrawer).getByRole("button", { name: "Up" }));
-    await within(browserDrawer).findByText("/srv/media", {}, wait);
+    await settleUi(() => expect(browseInput).toHaveValue("/srv/media"));
     fireEvent.click(within(browserDrawer).getByRole("button", { name: "Choose this folder" }));
 
     const backInDrawer = await screen.findByRole("dialog", { name: "New library" });

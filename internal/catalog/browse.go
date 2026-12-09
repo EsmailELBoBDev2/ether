@@ -805,10 +805,12 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 	} else if localSource != "" {
 		conds = append(conds, "t.adult=0")
 		if child {
-			if matched, values, ok := c.localStoredChildCondition("t", f, f.Type); ok {
-				conds = append(conds, matched)
-				args = append(args, values...)
+			matched, values, ok := c.localStoredChildCondition("t", f, f.Type)
+			if !ok {
+				matched = "1=0"
 			}
+			conds = append(conds, matched)
+			args = append(args, values...)
 		}
 	} else if !membershipOnly {
 		if tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {

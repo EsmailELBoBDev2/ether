@@ -1206,6 +1206,10 @@ export interface NowPlaying {
   paused?: boolean;
   /** True when a long pause released conversion resources. */
   resourcesReleased?: boolean;
+  /** Active encoder lifecycle phase when transcoding (e.g. "starting", "running", "finished"). */
+  encoderPhase?: string;
+  /** True when the server reports a stalled or recovering transcode. */
+  transcodeStalled?: boolean;
   /** Viewer-experience accounting on the live session, when playback was requested. */
   startMs?: number | null;
   bufferEvents?: number | null;
@@ -1269,6 +1273,25 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
     const liveness = str(pick(s, "liveness", "Liveness"));
     const viewerState = str(pick(s, "viewerState", "ViewerState"));
     const paused = liveness === "paused" || (!liveness && viewerState === "paused");
+    const encoder = isPlainObject(s.encoder) ? s.encoder : null;
+    const encoderPhase = encoder
+      ? str(pick(encoder, "phase", "Phase"))
+          .trim()
+          .toLowerCase()
+      : "";
+    const encoderRecoveryReason = encoder
+      ? str(pick(encoder, "recoveryReason", "RecoveryReason")).trim()
+      : "";
+    const encoderRunwayRaw = encoder ? pick(encoder, "runway", "Runway") : undefined;
+    const encoderRunway =
+      typeof encoderRunwayRaw === "number" && Number.isFinite(encoderRunwayRaw)
+        ? encoderRunwayRaw
+        : undefined;
+    const transcodeStalled = Boolean(
+      encoderRecoveryReason ||
+      (encoderPhase && encoderPhase !== "running" && encoderPhase !== "finished") ||
+      (encoderRunway !== undefined && encoderRunway <= 0 && encoderPhase !== "finished"),
+    );
     return {
       node: str(s.node),
       processor: isPlainObject(s.encoder) ? str(s.encoder.processor) : undefined,
@@ -1330,9 +1353,9 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
       ...(liveness ? { liveness } : {}),
       ...(viewerState ? { viewerState } : {}),
       ...(paused ? { paused } : {}),
-      ...(isPlainObject(s.encoder) && s.encoder.phase === "released"
-        ? { resourcesReleased: true }
-        : {}),
+      ...(encoderPhase === "released" ? { resourcesReleased: true } : {}),
+      ...(encoderPhase ? { encoderPhase } : {}),
+      ...(transcodeStalled ? { transcodeStalled: true } : {}),
       ...(exp ? { startMs, bufferEvents, bufferMs } : {}),
     };
   });

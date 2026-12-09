@@ -2,12 +2,23 @@ import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeSessions, type NowPlaying as Stream } from "../lib/health";
-import { advanceSessionProgress, MAX_LIVE_ADVANCE_MS } from "../lib/sessions";
+import {
+  advanceSessionProgress,
+  canTickSessionProgress,
+  MAX_LIVE_ADVANCE_MS,
+  useLiveSessionProgress,
+} from "../lib/sessions";
 import { NowPlaying } from "../pages/activity/NowPlaying";
 import { renderApp } from "./harness";
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: "visible",
+  });
   localStorage.removeItem("ether.activity.nowView");
 });
 
@@ -103,27 +114,73 @@ describe("advanceSessionProgress", () => {
     expect(Math.round(bounded.progress! * longMovie.durationMs)).toBe(30_000 + MAX_LIVE_ADVANCE_MS);
   });
 
-  it("does not advance paused or live sessions", () => {
-    const paused = sampleVodSession({ liveness: "paused", viewerState: "paused" });
-    expect(
-      advanceSessionProgress(paused, { reportedProgress: 0.5, observedAt: 1_000 }, 6_000),
-    ).toBe(paused);
+  it("does not advance paused, buffering, ended, live, or transcoding-stalled sessions", () => {
+    const frozenCases: Array<[string, Stream]> = [
+      ["paused", sampleVodSession({ liveness: "paused", viewerState: "paused" })],
+      ["buffering", sampleVodSession({ liveness: "playing", viewerState: "buffering" })],
+      ["ended viewerState", sampleVodSession({ liveness: "", viewerState: "ended" })],
+      ["stopped viewerState", sampleVodSession({ liveness: "", viewerState: "stopped" })],
+      ["at duration", sampleVodSession({ viewOffset: 60_000 })],
+      ["live", sampleVodSession({ liveChannel: {} })],
+      [
+        "encoder starting",
+        sampleVodSession({ Decision: "transcode", encoder: { phase: "starting" } }),
+      ],
+      [
+        "encoder recoveryReason",
+        sampleVodSession({
+          Decision: "transcode",
+          encoder: { phase: "running", recoveryReason: "encoder output below real time" },
+        }),
+      ],
+      [
+        "encoder zero runway",
+        sampleVodSession({ Decision: "transcode", encoder: { phase: "running", runway: 0 } }),
+      ],
+      [
+        "encoder released",
+        sampleVodSession({ Decision: "transcode", encoder: { phase: "released" } }),
+      ],
+      [
+        "cluster recovering",
+        {
+          ...sampleVodSession(),
+          cluster: { source: "n1", encoder: "n1", delivery: "n1", recovering: true },
+        },
+      ],
+    ];
 
-    const live = sampleVodSession({ liveChannel: {} });
-    expect(advanceSessionProgress(live, { reportedProgress: 0.5, observedAt: 1_000 }, 6_000)).toBe(
-      live,
-    );
+    for (const [label, session] of frozenCases) {
+      expect(canTickSessionProgress(session), label).toBe(false);
+      expect(
+        advanceSessionProgress(
+          session,
+          { reportedProgress: session.progress ?? 0.5, observedAt: 1_000 },
+          6_000,
+        ),
+        label,
+      ).toBe(session);
+    }
+
+    const healthyTranscode = sampleVodSession({
+      Decision: "transcode",
+      encoder: { phase: "running", processor: "gpu", speed: 2.5 },
+    });
+    expect(canTickSessionProgress(healthyTranscode)).toBe(true);
+    const finishedTranscode = sampleVodSession({
+      Decision: "transcode",
+      encoder: { phase: "finished", processor: "gpu" },
+    });
+    expect(canTickSessionProgress(finishedTranscode)).toBe(true);
   });
 });
 
 describe("Activity live progress clock", () => {
-  it("ticks VOD playback every second, keeps anchor across identical polls, and snaps on seek", () => {
+  it("ticks VOD playback every second, keeps anchor across identical polls, and snaps on seek without new requests", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-08T18:00:00Z"));
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })),
-    );
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
 
     const makeState = (s: Stream) => ({
       data: [s],
@@ -140,11 +197,13 @@ describe("Activity live progress clock", () => {
     );
 
     expect(screen.getByText("0:30 of 1:00")).toBeInTheDocument();
+    const requestsBeforeTick = fetchSpy.mock.calls.length;
 
     act(() => {
       vi.advanceTimersByTime(5_000);
     });
     expect(screen.getByText("0:35 of 1:00")).toBeInTheDocument();
+    expect(fetchSpy.mock.calls.length).toBe(requestsBeforeTick);
 
     // A poll arriving with the same server viewOffset must not jump backwards.
     rerender(
@@ -174,6 +233,18 @@ describe("Activity live progress clock", () => {
       </MemoryRouter>,
     );
     expect(screen.getByText("0:45 of 1:00")).toBeInTheDocument();
+
+    // A backwards seek from the server snaps cleanly backwards.
+    rerender(
+      <MemoryRouter>
+        <NowPlaying
+          state={makeState(sampleVodSession({ viewOffset: 15_000 }))}
+          protocol=""
+          view="cards"
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("0:15 of 1:00")).toBeInTheDocument();
   });
 
   it("keeps paused sessions frozen on /activity", () => {
@@ -205,5 +276,72 @@ describe("Activity live progress clock", () => {
       vi.advanceTimersByTime(5_000);
     });
     expect(screen.getByText("0:30 of 1:00")).toBeInTheDocument();
+  });
+
+  it("uses one shared timer across rows and views, pauses when tab is hidden, and cleans up on unmount", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T18:00:00Z"));
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    const clearIntervalSpy = vi.spyOn(window, "clearInterval");
+
+    const sessions = [
+      sampleVodSession({ ID: "s1", viewOffset: 10_000 }),
+      sampleVodSession({ ID: "s2", viewOffset: 20_000 }),
+    ];
+
+    function Probe({ id }: { id: string }) {
+      const live = useLiveSessionProgress(sessions);
+      return (
+        <div data-testid={id}>
+          {live.map((s) => Math.round((s.progress ?? 0) * s.durationMs)).join(",")}
+        </div>
+      );
+    }
+
+    const first = render(<Probe id="a" />);
+    const second = render(<Probe id="b" />);
+
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(screen.getByTestId("a")).toHaveTextContent("13000,23000");
+    expect(screen.getByTestId("b")).toHaveTextContent("13000,23000");
+
+    // Hiding the tab clears the shared timer so zero work runs while hidden.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    // Still frozen in the DOM while hidden.
+    expect(screen.getByTestId("a")).toHaveTextContent("13000,23000");
+
+    // Becoming visible restarts the shared timer and catches up immediately.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(vi.getTimerCount()).toBe(1);
+    expect(screen.getByTestId("a")).toHaveTextContent("18000,28000");
+
+    // Unmounting one view keeps the shared timer alive; unmounting the last cleans it up.
+    first.unmount();
+    expect(vi.getTimerCount()).toBe(1);
+    second.unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

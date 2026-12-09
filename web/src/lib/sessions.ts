@@ -19,6 +19,60 @@ export const MAX_LIVE_ADVANCE_MS = 30_000;
 export interface ProgressAnchor {
   reportedProgress: number;
   observedAt: number;
+  durationMs?: number;
+}
+
+const liveProgressListeners = new Set<() => void>();
+let liveProgressTimer: number | null = null;
+let liveProgressVisibilityBound = false;
+
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+function stopLiveProgressTimer(): void {
+  if (liveProgressTimer !== null) {
+    window.clearInterval(liveProgressTimer);
+    liveProgressTimer = null;
+  }
+}
+
+function notifyLiveProgressListeners(): void {
+  for (const listener of liveProgressListeners) listener();
+}
+
+function syncLiveProgressClock(notifyOnVisible = false): void {
+  if (liveProgressListeners.size === 0 || isDocumentHidden()) {
+    stopLiveProgressTimer();
+    return;
+  }
+  if (liveProgressTimer === null) {
+    liveProgressTimer = window.setInterval(notifyLiveProgressListeners, LIVE_PROGRESS_TICK_MS);
+  }
+  if (notifyOnVisible) notifyLiveProgressListeners();
+}
+
+function onLiveProgressVisibilityChange(): void {
+  syncLiveProgressClock(true);
+}
+
+function subscribeLiveProgressClock(listener: () => void): () => void {
+  liveProgressListeners.add(listener);
+  if (!liveProgressVisibilityBound && typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onLiveProgressVisibilityChange);
+    liveProgressVisibilityBound = true;
+  }
+  syncLiveProgressClock(false);
+  return () => {
+    liveProgressListeners.delete(listener);
+    if (liveProgressListeners.size === 0) {
+      stopLiveProgressTimer();
+      if (liveProgressVisibilityBound && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onLiveProgressVisibilityChange);
+        liveProgressVisibilityBound = false;
+      }
+    }
+  };
 }
 
 /**
@@ -104,6 +158,32 @@ export function useLiveSessionsRefresh(reload: () => unknown, ms: number = LIVE_
 }
 
 /**
+ * True only when a VOD session is actively advancing and safe to extrapolate
+ * between polls. Stops on live channels, unknown/finished durations, paused,
+ * buffering, stopped/ended, cluster-recovering, and transcoding-stalled states.
+ */
+export function canTickSessionProgress(session: NowPlaying): boolean {
+  if (
+    session.isLive ||
+    session.progress === null ||
+    !Number.isFinite(session.progress) ||
+    session.progress >= 1 ||
+    !(session.durationMs > 0) ||
+    !isPlayingSession(session) ||
+    session.resourcesReleased ||
+    session.transcodeStalled ||
+    session.cluster?.recovering
+  ) {
+    return false;
+  }
+  const viewerState = session.viewerState?.trim().toLowerCase();
+  if (viewerState && viewerState !== "playing") return false;
+  const encoderPhase = session.encoderPhase?.trim().toLowerCase();
+  if (encoderPhase && encoderPhase !== "running" && encoderPhase !== "finished") return false;
+  return true;
+}
+
+/**
  * Advance a playing VOD session's progress from its last server-reported
  * anchor so Activity and Overview clocks tick smoothly every second between
  * `/status/sessions` polls.
@@ -114,13 +194,7 @@ export function advanceSessionProgress(
   nowMs: number,
   maxAdvanceMs: number = MAX_LIVE_ADVANCE_MS,
 ): NowPlaying {
-  if (
-    session.isLive ||
-    session.progress === null ||
-    !(session.durationMs > 0) ||
-    !isPlayingSession(session) ||
-    !anchor
-  ) {
+  if (!canTickSessionProgress(session) || !anchor) {
     return session;
   }
   const deltaMs = Math.max(0, Math.min(maxAdvanceMs, nowMs - anchor.observedAt));
@@ -136,44 +210,47 @@ export function advanceSessionProgress(
 /**
  * Extrapolate live playhead clocks once per second for active VOD streams,
  * anchored to each server-reported position so unchanging polls never jump
- * backwards while seeks or fresh reports snap cleanly.
+ * backwards while seeks or fresh reports snap cleanly. Uses one shared 1s
+ * interval across all mounted views and stops completely while the tab is hidden.
  */
 export function useLiveSessionProgress(sessions: NowPlaying[]): NowPlaying[] {
   const anchorsRef = useRef<Map<string, ProgressAnchor>>(new Map());
-  const [tickNow, setTickNow] = useState(() => Date.now());
+  const [, setTick] = useState(0);
   const currentNow = Date.now();
 
   const nextAnchors = new Map<string, ProgressAnchor>();
   let hasTicking = false;
-  for (const s of sessions) {
-    if (s.isLive || s.progress === null || !(s.durationMs > 0) || !isPlayingSession(s)) {
+  for (let i = 0; i < sessions.length; i++) {
+    const s = sessions[i]!;
+    if (!canTickSessionProgress(s)) {
       continue;
     }
     hasTicking = true;
-    const id = s.id || s.key;
+    const id = s.id || s.key || String(i);
     const prev = anchorsRef.current.get(id);
-    if (prev && prev.reportedProgress === s.progress) {
+    if (
+      prev &&
+      prev.reportedProgress === s.progress &&
+      (prev.durationMs === undefined || prev.durationMs === s.durationMs)
+    ) {
       nextAnchors.set(id, prev);
     } else {
-      nextAnchors.set(id, { reportedProgress: s.progress, observedAt: currentNow });
+      nextAnchors.set(id, {
+        reportedProgress: s.progress!,
+        durationMs: s.durationMs,
+        observedAt: currentNow,
+      });
     }
   }
   anchorsRef.current = nextAnchors;
 
   useEffect(() => {
     if (!hasTicking) return;
-    const tick = () => {
-      if (document.visibilityState !== "hidden") setTickNow(Date.now());
-    };
-    const timer = window.setInterval(tick, LIVE_PROGRESS_TICK_MS);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
+    return subscribeLiveProgressClock(() => setTick((n) => n + 1));
   }, [hasTicking]);
 
   if (!hasTicking) return sessions;
-  const nowMs = Math.max(tickNow, currentNow);
-  return sessions.map((s) => advanceSessionProgress(s, nextAnchors.get(s.id || s.key), nowMs));
+  return sessions.map((s, i) =>
+    advanceSessionProgress(s, nextAnchors.get(s.id || s.key || String(i)), currentNow),
+  );
 }

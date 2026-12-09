@@ -516,7 +516,7 @@ func (v *upgradeValidator) Account(context.Context, string) (*plextv.Account, er
 	return nil, core.ErrUnauthorized
 }
 
-func (v *upgradeValidator) HasServer(context.Context, string) (bool, error) {
+func (v *upgradeValidator) HasServer(context.Context, string, int64, int64) (bool, error) {
 	v.calls++
 	return false, nil
 }

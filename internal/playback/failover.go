@@ -1606,26 +1606,12 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			}
 		}
 	}
-	// Another viewer's play, or a version probe, may already have probed
-	// this exact file: its stored facts replace the native probe, with the
-	// per-viewer sidecars added again below.
-	var sharedLookup time.Duration
-	if info == nil && !s.ident.discNavigation {
-		lookupStarted := time.Now()
-		if shared := m.sharedReleaseProbe(pctx, res, src); shared != nil {
-			facts = shared
-			copy := facts.info
-			info = &copy
-			prober = "shared-cache"
-		}
-		sharedLookup = time.Since(lookupStarted)
-	}
 	if info == nil {
 		info, prober, perr = m.probeMedia(pctx, g, src)
 	}
 	cancel()
 	probeDuration := time.Since(probeStarted)
-	m.noteLiveProbe(ctx, s.id, res, prober, perr == nil && info != nil, probeStarted, probeDuration, sharedLookup)
+	m.noteLiveProbe(ctx, s.id, res, prober, perr == nil && info != nil, probeStarted, probeDuration)
 	var mi core.MediaInfo
 	switch {
 	case g.sourceFailure() != nil || g.articleMissing.Load():

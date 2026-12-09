@@ -452,6 +452,12 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 			return versionSources
 		}
 	}
+	if releaseID == "" && scopeErr == nil && v != nil && len(d.Versions) > 0 && strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix) {
+		// Configured version slots list without the search, but a picked
+		// slot plays from it: start it now, as the Plex detail page does,
+		// without holding the page. Local editions never search.
+		frontend.RefillDetailSearch(i.host.Editions, v.ID, device(r).ID, d.Title)
+	}
 	needDefault := scopeErr != nil || len(d.Versions) == 0
 	usedLabels := map[string]bool{autoVersionName: true}
 	for n, version := range d.Versions {

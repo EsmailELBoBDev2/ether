@@ -807,6 +807,9 @@ export function CollectionLibraryEditor({
             />
           </label>
         ) : null}
+        {selected && !effectiveType ? (
+          <p className="text-sm text-fg-muted">{t("No titles yet")}</p>
+        ) : null}
         {sourceNames?.length ? (
           <p className="text-sm text-fg-muted">
             {t("Titles from: {sources}", { sources: sourceNames.join(", ") })}
@@ -814,19 +817,21 @@ export function CollectionLibraryEditor({
         ) : (
           <>
             {" "}
-            <div className="library-field">
-              <span>{t("What goes in it")}</span>
-              <Segmented
-                ariaLabel={t("What goes in it")}
-                value={effectiveType}
-                onChange={(value) => {
-                  if (sourceType) return;
-                  setType(value);
-                  setMetadataSource("");
-                }}
-                options={kindOptions}
-              />
-            </div>
+            {kindOptions.length > 0 ? (
+              <div className="library-field">
+                <span>{t("What goes in it")}</span>
+                <Segmented
+                  ariaLabel={t("What goes in it")}
+                  value={effectiveType}
+                  onChange={(value) => {
+                    if (sourceType) return;
+                    setType(value);
+                    setMetadataSource("");
+                  }}
+                  options={kindOptions}
+                />
+              </div>
+            ) : null}
           </>
         )}
         <p className="text-sm text-fg-muted">

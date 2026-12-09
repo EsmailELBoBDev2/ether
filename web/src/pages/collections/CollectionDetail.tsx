@@ -147,8 +147,12 @@ export function CollectionDetail({
     : spec.rotate.every === "weekly"
       ? tn(spec.rotate.size, "Rotates {count} title weekly", "Rotates {count} titles weekly")
       : tn(spec.rotate.size, "Rotates {count} title daily", "Rotates {count} titles daily");
-  const kindLabel = useCollectionLibraries().find((library) => library.mediaType === spec.mediaType)?.label;
-  const selectedKinds = spec.contentScope?.some((scope) => scope.startsWith("plugin:") || scope === "all");
+  const kindLabel = useCollectionLibraries().find(
+    (library) => library.mediaType === spec.mediaType,
+  )?.label;
+  const selectedKinds = spec.contentScope?.some(
+    (scope) => scope.startsWith("plugin:") || scope === "all",
+  );
   const catalogSource =
     spec.mediaType === "movie"
       ? t("Movies")
@@ -317,8 +321,10 @@ export function CollectionDetail({
                   {spec.mediaType === "show"
                     ? t("TV shows")
                     : spec.mediaType === "mixed"
-                      ? (selectedKinds ? t("Mixed") : t("Movies & TV shows"))
-                      : (kindLabel || t("Movies"))}
+                      ? selectedKinds
+                        ? t("Mixed content")
+                        : t("Movies & TV shows")
+                      : kindLabel || t("Movies")}
                 </span>
               )}
               {(() => {

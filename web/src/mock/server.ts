@@ -3565,7 +3565,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           .filter((c) => typeof c.id === "string")
           .map((c, i) => {
             const present = new Set<string>(
-              evaluate(c).items.map((item) => item.contentKind || item.type),
+              (evaluate(c, true).buildItems ?? []).map((item) => item.contentKind || item.type),
             );
             const mediaTypes = kinds.map((k) => k.key).filter((k) => present.has(k));
             return {

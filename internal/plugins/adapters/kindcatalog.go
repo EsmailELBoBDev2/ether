@@ -3830,10 +3830,7 @@ func (c *KindCatalog) Presentation(ctx context.Context, lib core.Library) (exper
 		if len(tabs) == 0 {
 			tabs = []frontend.ViewTab{{ID: "library", Label: "Library", Kind: "library"}}
 		}
-		return experience.PluginPresentation{
-			Media: ResolveKindMediaClass(decl, lib.Present), Card: lib.EffectiveCardShape(decl.Library.Card),
-			Experience: decl.Library.Experience, Tabs: tabs, Sorts: sorts, SortLabels: sortLabels,
-		}, true
+
 	}
 
 	fieldsByKey := make(map[string]plugins.KindField, len(decl.Fields))
@@ -3980,6 +3977,9 @@ func (c *KindCatalog) Presentation(ctx context.Context, lib core.Library) (exper
 		}
 	}
 
+	if lib.Source == core.LibraryCollection {
+		facets, hiddenFacets, shelves, tabShelves = nil, nil, nil, nil
+	}
 	return experience.PluginPresentation{
 		Media:        kindMedia,
 		Card:         lib.EffectiveCardShape(decl.Library.EffectiveCard()),

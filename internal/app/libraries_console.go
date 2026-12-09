@@ -865,6 +865,10 @@ func (c *librariesConsole) handler() http.Handler {
 		}
 		sectionsChanged := false
 		if body.CollectionID != nil {
+			if lib.IsPluginBacked() && *body.CollectionID > 0 && !c.validCollectionLibraryKind(ctx, *body.CollectionID, lib.MediaType) {
+				libError(w, http.StatusBadRequest, "Collection does not contain that content kind")
+				return
+			}
 			if err := svc.SetCollection(ctx, lib.ID, *body.CollectionID); err != nil {
 				libError(w, libErrStatus(err), "Could not update collection")
 				return
@@ -1280,9 +1284,11 @@ func (c *librariesConsole) collectionMemberTypes(ctx context.Context, specIDs []
 		}
 	}
 	read(`SELECT DISTINCT m.spec_id,t.type FROM collections_members m JOIN catalog_titles t ON t.key=m.key
+		JOIN collections_specs c ON c.id=m.spec_id AND c.owner_user_id=0 AND c.enabled=1
 		WHERE m.shared=1 AND m.item_ref='' AND m.spec_id IN (`, false)
 	read(`SELECT DISTINCT m.spec_id,i.plugin_id,i.kind_key FROM collections_members m
 		JOIN plugin_items i ON i.item_ref=m.item_ref AND i.plugin_id=m.plugin_id AND i.kind_key=m.kind_key
+		JOIN collections_specs c ON c.id=m.spec_id AND c.owner_user_id=0 AND c.enabled=1
 		WHERE m.shared=1 AND m.item_ref<>'' AND m.spec_id IN (`, true)
 	for _, kinds := range out {
 		slices.Sort(kinds)
@@ -1299,7 +1305,7 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 		libJSON(w, http.StatusOK, map[string]any{"collections": []collectionSourceDTO{}, "kinds": kinds})
 		return
 	}
-	specs, err := c.app.collections.ListSpecs(r.Context())
+	specs, err := c.app.collections.ListSpecsLight(r.Context())
 	if err != nil {
 		libError(w, libErrStatus(err), "Could not list collections")
 		return

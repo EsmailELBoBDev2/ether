@@ -834,10 +834,7 @@ func (a *App) pluginTitlesInLibrary(ctx context.Context, lib core.Library, keys 
 			if verr != nil {
 				return nil, verr
 			}
-			refs = refs[:0]
-			for _, r := range seenRefKeys(homeVis) {
-				refs = append(refs, r)
-			}
+			refs = append(refs[:0], seenRefKeys(homeVis)...)
 			for rk, it := range candidates {
 				if !homeVis[it.Ref] {
 					delete(candidates, rk)

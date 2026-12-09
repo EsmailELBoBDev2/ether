@@ -59,10 +59,14 @@ export function ContentScopePicker({
       onChange={(next) => {
         const contentScope =
           next.length === 0 || next.at(-1) === "all" ? ["all"] : next.filter((v) => v !== "all");
-        const [kind] = contentScope;
+        const types = new Set(
+          libraries
+            .filter((library) => contentScope.includes(library.value))
+            .map((library) => library.mediaType),
+        );
+        const [kind] = types;
         const mediaType =
-          contentScope.length === 1 &&
-          (kind === "movie" || kind === "show" || kind?.startsWith("plugin:"))
+          types.size === 1 && (kind === "movie" || kind === "show" || kind?.startsWith("plugin:"))
             ? (kind as CollectionSpec["mediaType"])
             : "mixed";
         onChange({ contentScope, mediaType });

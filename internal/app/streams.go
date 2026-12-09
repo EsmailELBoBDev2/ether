@@ -52,6 +52,7 @@ func (a *App) subtitlePrefs(ctx context.Context, u *core.User) subtitles.Prefere
 }
 
 func (a *App) enrichSubtitles(ctx context.Context, t *core.Title, u *core.User, res *core.Resolution, src core.MediaSource, info *core.MediaInfo) {
+	a.attachLocalReleaseSidecars(ctx, res, info)
 	a.subtitles.Enrich(ctx, t, a.subtitleUser(ctx, u), res, src, info, a.subtitlePrefs(ctx, u))
 }
 
@@ -82,22 +83,23 @@ func (s subtitleSurface) CachedSidecars(ctx context.Context, t *core.Title, u *c
 	if !has {
 		return out
 	}
-	out = append(out, s.app.subtitles.CachedSidecars(t, s.app.subtitleUser(ctx, u), embedded, s.app.subtitlePrefs(ctx, u))...)
+	out = append(out, s.app.subtitles.CachedSidecars(t, s.app.subtitleUser(ctx, u), slices.Concat(embedded, out), s.app.subtitlePrefs(ctx, u))...)
 	if !s.app.subtitles.Enabled() {
-		out = append(out, s.app.subtitles.ManualSidecars(t, embedded)...)
+		out = append(out, s.app.subtitles.ManualSidecars(t, slices.Concat(embedded, out))...)
 	}
 	return out
 }
 
 func (s subtitleSurface) CachedDownloadSidecars(ctx context.Context, t *core.Title, u *core.User, source *frontend.OfflineDownloadSource) []core.StreamInfo {
 	embedded := source.Media.Streams
-	var tracks []core.StreamInfo
+	tracks := s.app.localSidecars(ctx, t, embedded)
 	if source.ReleaseName != "" {
 		hash, size := s.app.subtitles.CachedVideoHash(t, source.ReleaseName)
 		if size != source.Size {
 			hash = ""
 		}
-		tracks, _ = s.app.subtitles.SidecarsWithHash(ctx, t, s.app.subtitleUser(ctx, u), embedded, source.ReleaseName, hash, s.app.subtitlePrefs(ctx, u))
+		more, _ := s.app.subtitles.SidecarsWithHash(ctx, t, s.app.subtitleUser(ctx, u), slices.Concat(embedded, tracks), source.ReleaseName, hash, s.app.subtitlePrefs(ctx, u))
+		tracks = append(tracks, more...)
 	}
 	return append(tracks, s.app.subtitles.ManualSidecars(t, slices.Concat(embedded, tracks))...)
 }

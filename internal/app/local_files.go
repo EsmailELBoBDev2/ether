@@ -31,6 +31,14 @@ func (a *App) localMediaService() *localmedia.Service {
 	svc, err := localmedia.New(a.db, localmedia.Options{
 		Logger:                 a.log,
 		ExpandAllowedLibraries: a.expandLocalAllowedLibraries,
+		OnMembershipChanged: func(id core.LibraryID) {
+			if a.catalog != nil {
+				a.catalog.QueueLibraryMembershipRefresh(core.LocalCatalogueSource(id))
+			}
+			if a.resolver != nil {
+				a.resolver.InvalidateDetailVariants()
+			}
+		},
 	})
 	if err != nil {
 		if a.log != nil {
@@ -130,36 +138,88 @@ func (a *App) localSidecars(ctx context.Context, t *core.Title, embedded []core.
 	if svc == nil || t == nil {
 		return nil
 	}
-	var id localmedia.TitleIdentity
-	season, episode := -1, 0
-	switch t.Type {
-	case core.TypeMovie:
-		id = localmedia.IdentityFromIDs(t.IDs, "movie")
-	case core.TypeEpisode:
-		ids := t.ShowIDs
-		if ids.TMDB == 0 && ids.IMDB == "" && ids.TVDB == 0 {
-			ids.TMDB = t.ShowKey.TMDB()
+	var (
+		streams []core.StreamInfo
+		err     error
+	)
+	if fileID, ok := t.Key.LocalFileID(); ok && a.spikeLibrary == nil {
+		streams, err = svc.SidecarStreams(ctx, fileID)
+	} else {
+		var id localmedia.TitleIdentity
+		season, episode := -1, 0
+		switch t.Type {
+		case core.TypeMovie:
+			id = localmedia.IdentityFromIDs(t.IDs, "movie")
+		case core.TypeEpisode:
+			ids := t.ShowIDs
+			if ids.TMDB == 0 && ids.IMDB == "" && ids.TVDB == 0 {
+				ids.TMDB = t.ShowKey.TMDB()
+			}
+			id = localmedia.IdentityFromIDs(ids, "episode")
+			season, episode = t.Season, t.Episode
+		default:
+			return nil
 		}
-		id = localmedia.IdentityFromIDs(ids, "episode")
-		season, episode = t.Season, t.Episode
-	default:
-		return nil
+		streams, err = svc.TitleSidecarStreams(ctx, id, season, episode)
 	}
-	streams, err := svc.TitleSidecarStreams(ctx, id, season, episode)
 	if err != nil || len(streams) == 0 {
 		return nil
 	}
+	return filterCoveredLocalSidecars(streams, embedded)
+}
+
+// attachLocalReleaseSidecars attaches sidecar subtitles stored beside an
+// opened local-file release onto a playback generation's MediaInfo.
+func (a *App) attachLocalReleaseSidecars(ctx context.Context, res *core.Resolution, info *core.MediaInfo) {
+	if a == nil || res == nil || info == nil {
+		return
+	}
+	fileID, ok := localmedia.ParseGUID(res.Release.GUID)
+	if !ok {
+		return
+	}
+	svc := a.localMediaService()
+	if svc == nil {
+		return
+	}
+	streams, err := svc.SidecarStreams(ctx, fileID)
+	if err != nil || len(streams) == 0 {
+		return
+	}
+	existingURLs := map[string]bool{}
+	nextIndex := 0
+	for _, st := range info.Streams {
+		nextIndex = max(nextIndex, st.Index+1)
+		if st.External && st.ExternalURL != "" {
+			existingURLs[st.ExternalURL] = true
+		}
+	}
+	for _, st := range filterCoveredLocalSidecars(streams, info.Streams) {
+		if st.ExternalURL != "" && existingURLs[st.ExternalURL] {
+			continue
+		}
+		st.Index = nextIndex
+		nextIndex++
+		info.Streams = append(info.Streams, st)
+	}
+}
+
+func filterCoveredLocalSidecars(streams, embedded []core.StreamInfo) []core.StreamInfo {
 	covered := map[string]bool{}
+	nextIndex := 0
 	for _, st := range embedded {
-		if st.Type == "subtitle" && st.Language != "" {
+		nextIndex = max(nextIndex, st.Index+1)
+		if st.Type == "subtitle" && !st.External && st.Language != "" {
 			covered[strings.ToLower(st.Language)] = true
 		}
 	}
-	out := streams[:0]
+	out := make([]core.StreamInfo, 0, len(streams))
 	for _, st := range streams {
 		if !st.Forced && covered[strings.ToLower(st.Language)] {
 			continue
 		}
+		st.Index = nextIndex
+		nextIndex++
 		out = append(out, st)
 	}
 	return out

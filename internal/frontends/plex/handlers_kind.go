@@ -84,6 +84,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 	isPlugin := sec.PluginID != ""
 	t := sec.Type
 	var pluginRequestedType frontend.MediaType
+	var mixedExplicitType bool
 	if isPlugin {
 		if tp := pluginSectionRequestedType(sec, sub, q.Get("type")); tp != "" {
 			if tp == "collection" {
@@ -107,6 +108,77 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			case string(frontend.TypeEpisode):
 				mc.Title2 = "All Episodes"
 			}
+		}
+	} else if sec.Mixed {
+		if sub == "unwatched" && q.Has("type") {
+			if _, err := strconv.ParseInt(q.Get("type"), 10, 32); err != nil {
+				writeHTTPError(w, http.StatusInternalServerError)
+				return
+			}
+		}
+		if tp := typeFromParam(q.Get("type")); tp != "" {
+			t = tp
+			mixedExplicitType = true
+		} else if sub == "allLeaves" {
+			t = frontend.TypeMovie
+		}
+		if t == "collection" {
+			s.sectionCollections(w, r, sec, "collections")
+			return
+		}
+		switch t {
+		case frontend.TypeMovie:
+			if mixedExplicitType {
+				mc.Title2 = "All Movies"
+			}
+			mc.ViewGroup = string(frontend.TypeMovie)
+		case frontend.TypeShow:
+			mc.Title2 = "All Shows"
+			mc.ViewGroup = string(frontend.TypeShow)
+		case frontend.TypeSeason:
+			mc.Title2 = "All Seasons"
+			mc.ViewGroup = string(frontend.TypeSeason)
+		case frontend.TypeEpisode:
+			mc.Title2 = "All Episodes"
+			mc.ViewGroup = string(frontend.TypeEpisode)
+		default:
+			if sub == "unwatched" && q.Has("type") {
+				mc.Title2 = "Unplayed"
+				mc.ViewGroup = string(frontend.TypeMovie)
+			}
+			mc.SetPage(0, 0)
+			s.write(w, r, mc)
+			return
+		}
+		if !mixedExplicitType {
+			mc.Mixed = model.Ptr(true)
+		}
+		if activity, ok := s.exp().(frontend.LibraryActivity); sub == "recentlyAdded" && !mixedExplicitType && ok {
+			offset, size := pr.pageOf(0)
+			fetchLimit := max(offset+max(size, 1)+1, 50)
+			latest, err := activity.LatestAdded(ctx, pr.User, plexDevice(pr), sec.IDString(), fetchLimit)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			allItems := make([]frontend.Title, 0, len(latest))
+			for _, li := range latest {
+				allItems = append(allItems, li.Title)
+			}
+			total := len(allItems)
+			start := min(max(offset, 0), total)
+			end := total
+			if size == 0 {
+				end = start
+			} else if size > 0 {
+				end = min(start+size, total)
+			}
+			mc.Title2 = "Recently Added"
+			mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, sec.Type, sub, q, allItems[start:end])
+			mc.Size = len(mc.Metadata)
+			mc.SetPage(offset, total)
+			s.write(w, r, mc)
+			return
 		}
 	} else {
 		if sub == "unwatched" && q.Has("type") {
@@ -199,6 +271,16 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			query.Types = []frontend.MediaType{pluginRequestedType}
 		}
 		query = sanitizePluginSectionQuery(sec, q, query)
+	} else if sec.Mixed {
+		if mixedExplicitType {
+			query.Types = []frontend.MediaType{t}
+			if t == frontend.TypeSeason || t == frontend.TypeEpisode {
+				query.Recursive = true
+			}
+		} else if sub == "allLeaves" {
+			query.Recursive = true
+			query.Types = []frontend.MediaType{frontend.TypeMovie, frontend.TypeEpisode}
+		}
 	} else if sec.Type == frontend.TypeShow && (t == frontend.TypeSeason || t == frontend.TypeEpisode) {
 		query.Recursive = true
 		query.Types = []frontend.MediaType{t}
@@ -406,12 +488,15 @@ func (s *Server) renderKindSectionItems(ctx context.Context, pr *Request, sec Se
 	}
 	storedOnly := sub != "search" && sub != "autocomplete" || t == frontend.TypeSeason || t == frontend.TypeEpisode
 	sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
+	vis := s.sectionVisibility(ctx, sec)
 	rendered := s.renderTitles(ctx, pr, items, renderOpts{
 		media:             true,
 		inSection:         true,
 		guids:             q.Get("includeGuids") == "1",
 		storedOnly:        storedOnly,
 		availabilityInSQL: sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL(),
+		vis:               &vis,
+		section:           &sec,
 	})
 	if sub == "unwatched" {
 		for i := range rendered {

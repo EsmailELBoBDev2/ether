@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 )
 
@@ -707,7 +708,7 @@ func (a *App) ensureArrLocalRoot(ctx context.Context, svc *localmedia.Service, r
 		}
 	}
 	if libID == 0 {
-		lib, err := a.libraries.CreateLocalFolders(ctx, name, core.Presentations{})
+		lib, err := a.libraries.CreateLocalFolders(ctx, name, core.Presentations{}, libraries.WithoutClientPresentations())
 		if err != nil {
 			return err
 		}
@@ -879,7 +880,6 @@ func canonicalFolder(p string) string {
 		}
 	}
 }
-
 
 // folderRel returns the slash-separated path of child relative to
 // parent when parent equals ("") or encloses child (resolving symlinks

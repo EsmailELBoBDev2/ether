@@ -92,6 +92,9 @@ type Options struct {
 	// An empty key list asks for scope and revision without checking titles.
 	// A nil callback leaves every section unscoped (type-only).
 	LibraryMembers func(ctx context.Context, id core.LibraryID, keys []core.RatingKey) (members map[core.RatingKey]bool, revision int64, scoped bool, err error)
+	// PersonalRecent returns recent personal local-file titles (with AddedAt
+	// set to file mtime) for a local-folders library's own Recently Added row.
+	PersonalRecent func(ctx context.Context, viewer *core.User, id core.LibraryID, limit int) ([]core.Title, error)
 	// LibraryRowsTab returns the key of a library's first rows tab (a
 	// TabRecommended tab): the page Plex, Jellyfin and Emby show as the
 	// library's Recommended page. "" means "recommended".
@@ -139,7 +142,7 @@ type Options struct {
 	// allowed sections (default 1 = movies, 2 = shows).
 	Sections map[int]core.MediaType
 	// LibrarySections returns dynamic library section ids -> media types
-	// (custom movie/show libraries created at runtime). Optional.
+	// (custom movie/show/mixed libraries created at runtime). Optional.
 	LibrarySections func(context.Context) map[int]core.MediaType
 	// ServerName is the friendly name shown in "Popular on <name>".
 	ServerName func() string
@@ -436,7 +439,7 @@ func (e *Engine) allSections(ctx context.Context) map[int]core.MediaType {
 	}
 	if e.opts.LibrarySections != nil {
 		for id, mt := range e.opts.LibrarySections(ctx) {
-			if id > 0 && (mt == core.TypeMovie || mt == core.TypeShow) {
+			if id > 0 && (mt == core.TypeMovie || mt == core.TypeShow || mt == "") {
 				out[id] = mt
 			}
 		}
@@ -470,7 +473,7 @@ func (e *Engine) sectionMediaType(ctx context.Context, id int) (core.MediaType, 
 		ctx = e.ctx
 	}
 	if e.opts.LibrarySections != nil {
-		if mt, ok := e.opts.LibrarySections(ctx)[id]; ok && (mt == core.TypeMovie || mt == core.TypeShow) {
+		if mt, ok := e.opts.LibrarySections(ctx)[id]; ok && (mt == core.TypeMovie || mt == core.TypeShow || mt == "") {
 			return mt, true
 		}
 	}
@@ -713,7 +716,7 @@ func toHubs(rows []core.HomeRow) []core.Hub {
 // sectionFor is the page section of an engine request: Home for Home and
 // scoped Home requests, else the request's library.
 func (e *Engine) sectionFor(t core.MediaType, hc core.HubContext) string {
-	if t == "" || hc.HomeScoped {
+	if hc.HomeScoped {
 		return surfHome
 	}
 	if hc.SectionID > 0 {
@@ -767,6 +770,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if section != "" && hc.SectionID == 0 {
 		hc.SectionID = e.firstSectionID(ctx, section)
 	}
+	inLibrary := section != "" || hc.SectionID > 0
 	u := core.User{}
 	if user != nil {
 		u = *user
@@ -793,7 +797,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
 	stats := e.statsFor(ctx)
 	var inprog []core.WatchStatus
-	if section == "" && !m.generic && e.state != nil {
+	if !inLibrary && !m.generic && e.state != nil {
 		var err error
 		inprog, err = reqmemo.Do(ctx, fmt.Sprintf("personalize:in-progress:%p:%d", e, u.ID), func() ([]core.WatchStatus, error) {
 			return e.state.InProgress(ctx, u.ID, 50)
@@ -805,7 +809,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	// Continuation depends on the current watch state, even while the taste
 	// model is reused. Include its ordered identities in the assembly memo.
 	var nextUp strings.Builder
-	if section == "" && u.ID > 0 && e.state != nil {
+	if !inLibrary && u.ID > 0 && e.state != nil {
 		model := *m
 		model.rows = make([]*candRow, 0, len(m.rows)+1)
 		for _, row := range m.rows {
@@ -851,20 +855,20 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	// "Skip titles Home already shows"). Scoped Home requests ARE the
 	// viewer's Home, so they never dedupe against Home.
 	var lead *homeLead
-	if section != "" && !hc.HomeScoped && pl.skipHome() {
+	if inLibrary && !hc.HomeScoped && pl.skipHome() {
 		lead = e.homeLeadFor(ctx, &u, hc, libraryCardWindow, wait, allow)
 	}
 	key := memoKey{user: u.ID, page: pl.key, section: section, homeScoped: hc.HomeScoped, bucket: hc.Bucket(), day: day, hour: hc.Now.Hour(), limit: limit, model: m.version, chart: chartVersion,
 		libraryCandidates: libraryCandidates, layout: layoutVer, stats: stats.at.UnixNano(), owner: ownerVer, cw: progressSig(inprog), nextUp: nextUp.String(),
 		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner) + libraryViewer, intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
 	// A section is one library: same-type libraries never share an assembly.
-	if section != "" && hc.SectionID > 0 {
+	if inLibrary && hc.SectionID > 0 {
 		key.library = core.LibraryID(hc.SectionID)
 	}
 	if lead != nil {
 		key.lead = lead.sig
 	}
-	stableCardWindow := section != "" && !hc.HomeScoped || pl.page.ListOrder
+	stableCardWindow := inLibrary && !hc.HomeScoped || pl.page.ListOrder
 	requestedLimit := limit
 	if stableCardWindow {
 		limit = max(limit, libraryCardWindow)
@@ -874,7 +878,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	draftPage, hasDraft := ctx.Value(draftPagesKey{}).(core.RowPage)
 	draft := hasDraft && draftPage.Key == pl.key
 	var policyContinue []candItem
-	if allow != nil && section == "" {
+	if allow != nil && !inLibrary {
 		policyContinue = e.continueFrom(ctx, inprog)
 	}
 	hidden := map[core.RatingKey]bool{}
@@ -882,7 +886,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	// membership is applied to the full candidate pools here, before
 	// assembly ranks and truncates rows, via the same hidden gate as
 	// availability and viewer policy.
-	libraryScoped := section != "" && key.library != 0 && e.opts.LibraryMembers != nil
+	libraryScoped := inLibrary && key.library != 0 && e.opts.LibraryMembers != nil
 	if e.opts.FilterAvailable != nil || allow != nil || libraryScoped {
 		var pool []core.Title
 		seen := map[core.RatingKey]bool{}
@@ -995,7 +999,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		a.limit = libraryCardWindow
 	}
 	a.explore = clamp(a.explore*tune.exploreScale(), 0, 1)
-	if section == "" {
+	if !inLibrary {
 		a.pageLen = legacyHomePicks
 		if allow != nil {
 			a.cw = policyContinue
@@ -1215,7 +1219,12 @@ func (e *Engine) allowedFor(u *core.User) func(core.MediaType) bool {
 	ok := map[core.MediaType]bool{}
 	for _, id := range u.AllowedLibraries {
 		if t, found := secs[int(id)]; found {
-			ok[t] = true
+			if t == "" {
+				ok[core.TypeMovie] = true
+				ok[core.TypeShow] = true
+			} else {
+				ok[t] = true
+			}
 		}
 	}
 	return func(t core.MediaType) bool { return ok[t] }

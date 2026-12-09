@@ -1074,6 +1074,9 @@ func (p *playRequest) sourceSelectionCaps() frontend.ClientCaps {
 }
 
 func isPlayableKey(k frontend.RatingKey) bool {
+	if k.IsLocalFolderKey() {
+		return false
+	}
 	if k.IsPluginKey() {
 		return true
 	}
@@ -1162,7 +1165,7 @@ func (s *Server) playbackContentRefusal(ctx context.Context, pr *Request, title 
 // unreleasedPlayback reuses the same viewer checks as metadata placeholders.
 func (s *Server) unreleasedPlayback(ctx context.Context, pr *Request, key frontend.RatingKey, collection string, title *frontend.Title) (*frontend.Title, error) {
 	if collection == "" && title != nil && s.pluginAwarePlayable(ctx, pr.User, title) &&
-		(title.Key.IsPluginKey() || s.visibilityCtx(ctx).Visible(ctx, pr.User, title)) {
+		(s.isExpKindKey(title.Key) || s.visibilityCtx(ctx).Visible(ctx, pr.User, title)) {
 		if date := s.host.FutureRelease(ctx, *title, s.now()); !date.IsZero() {
 			return title, &frontend.UnreleasedError{Title: title.Title, Date: date}
 		}
@@ -1680,7 +1683,7 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 		return ctx, nil, nil
 	}
 	pw, canWait := s.playback().(frontend.PlaybackPrepareWithin)
-	if !p.key.IsPluginKey() && (!canWait || p.partReleaseID != "" || (p.requestedPart == 0 && p.mediaIndex > 0) || s.catalog() == nil) {
+	if !s.isExpKindKey(p.key) && (!canWait || p.partReleaseID != "" || (p.requestedPart == 0 && p.mediaIndex > 0) || s.catalog() == nil) {
 		return ctx, nil, nil
 	}
 	t, err := s.metadataTitle(ctx, pr, p.key)
@@ -1690,7 +1693,7 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(pr.User, p.caps.Remote, s.now()) {
 		return ctx, nil, nil
 	}
-	if p.key.IsPluginKey() {
+	if s.isExpKindKey(p.key) {
 		preparedCtx, err := s.sessionRuntime().AwaitKindSource(frontend.WithSearchClient(ctx, pr.ClientID), pr.User, p.key)
 		s.reportPlaybackFailure(ctx, pr, &p, t, err)
 		return preparedCtx, t, err
@@ -1795,7 +1798,7 @@ func decisionItem(md *model.Metadata) {
 }
 
 func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend.Title, ps *frontend.PlaySession, dec frontend.Decision, p playRequest) *model.MediaContainer {
-	if !t.Key.IsPluginKey() {
+	if !s.isExpKindKey(t.Key) {
 		// The source is already admitted. Use the same local menu as item
 		// detail instead of verifying unrelated releases while the player waits.
 		ctx = s.exp().NoProviderWait(ctx)
@@ -3807,7 +3810,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	// refused: a normal ranged read keeps its failover, and two devices of one
 	// user without a client id must not share the entry.
 	endedKey := sourceEndedKey{viewer: pr.User.ID, client: pr.ClientID, key: key}
-	trackEnded := download && pr.ClientID != "" && key.IsPluginKey()
+	trackEnded := download && pr.ClientID != "" && s.isExpKindKey(key)
 	if trackEnded {
 		if s.sourceEnded.has(endedKey, s.now()) {
 			if !rangeFromStart(r) {
@@ -3834,7 +3837,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, playbackAdmissionTimeout)
 	defer cancel()
-	if key.IsPluginKey() && !s.plexSources().Part(pr.User.ID, pr.ClientID, key, releaseID).Matches {
+	if s.isExpKindKey(key) && !s.plexSources().Part(pr.User.ID, pr.ClientID, key, releaseID).Matches {
 		prepared, err := s.sessionRuntime().AwaitKindSource(frontend.WithSearchClient(ctx, pr.ClientID), pr.User, key)
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return
@@ -3930,7 +3933,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok || ps == nil {
 		t, err := s.metadataTitle(ctx, pr, key)
-		if err == nil && !t.Key.IsPluginKey() && !s.titleVisible(ctx, pr.User, t) {
+		if err == nil && !s.isExpKindKey(t.Key) && !s.titleVisible(ctx, pr.User, t) {
 			err = frontend.ErrNotFound
 		}
 		if err != nil {
@@ -4005,7 +4008,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		// A plugin kind key opens through the shared KindPlayback pipeline; when
 		// no broker is mounted (standalone runtime, fixture) it is served
 		// directly from the prepared kind session without a broker publish.
-		if !already && (s.broker() != nil || !key.IsPluginKey()) {
+		if !already && (s.broker() != nil || !s.isExpKindKey(key)) {
 			_, err := s.publishBrokerPlayback(ctx, pr, &partPlay, ps)
 			if playbackAdmissionInterrupted(w, r, ctx) {
 				return
@@ -4109,12 +4112,12 @@ func (s *Server) handlePartSelect(w http.ResponseWriter, r *http.Request) {
 	}
 	// Resolve and authorize the part before interpreting either selector.
 	key, _, found := s.partTitle(rawID)
-	if !found || (!key.IsPluginKey() && s.catalog() == nil) {
+	if !found || (!s.isExpKindKey(key) && s.catalog() == nil) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
 	title, err := s.metadataTitle(r.Context(), pr, key)
-	if err != nil || title == nil || (key.IsPluginKey() && !s.canSeePluginTitle(r.Context(), pr.User, title)) || (!key.IsPluginKey() && !s.titleVisible(r.Context(), pr.User, title)) {
+	if err != nil || title == nil || (s.isExpKindKey(key) && !s.canSeePluginTitle(r.Context(), pr.User, title)) || (!s.isExpKindKey(key) && !s.titleVisible(r.Context(), pr.User, title)) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
@@ -4216,7 +4219,7 @@ func (s *Server) handlePartSelect(w http.ResponseWriter, r *http.Request) {
 		}
 		s.playIDs.pickSubtitle(s.playIdentityFor(pr, frontend.RatingKey(id)), picked, s.now())
 	}
-	if !key.IsPluginKey() && (audio != nil || audioDefault || sub != nil || clearSub || subDefault) {
+	if !s.isExpKindKey(key) && (audio != nil || audioDefault || sub != nil || clearSub || subDefault) {
 		// The client restarts playback for the new track; that restart
 		// keeps the release being watched (track_restart.go).
 		s.trackRestarts.pin(s.playIdentityFor(pr, key), s.liveRelease(pr.User.ID, pr.ClientID, key), s.now())

@@ -74,7 +74,7 @@ type activePrepareObserver interface {
 // are already available), and false when the playback backend does not
 // implement PlayMetadataProber so callers can fall back to warmDetail.
 func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.Title, itemID int64) bool {
-	if pr == nil || pr.User == nil || t == nil || !isPlayable(t.Type) || t.Key.IsPluginKey() || s.playback() == nil || libraryToolClient(pr) {
+	if pr == nil || pr.User == nil || t == nil || !isPlayable(t.Type) || s.isExpKindKey(t.Key) || s.playback() == nil || libraryToolClient(pr) {
 		return false
 	}
 	// Roku sends its HLS limits on /decision. Probing a queue item first
@@ -112,7 +112,7 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 // startup receives the probed streams rather than an estimate (#758). It never
 // starts a probe or runs version discovery.
 func (s *Server) joinActivePrepare(ctx context.Context, pr *Request, t *frontend.Title) bool {
-	if pr == nil || pr.User == nil || t == nil || !isPlayable(t.Type) || t.Key.IsPluginKey() || s.playback() == nil || libraryToolClient(pr) {
+	if pr == nil || pr.User == nil || t == nil || !isPlayable(t.Type) || s.isExpKindKey(t.Key) || s.playback() == nil || libraryToolClient(pr) {
 		return false
 	}
 	obs, ok := s.playback().(activePrepareObserver)
@@ -142,7 +142,7 @@ func (s *Server) joinActivePrepare(ctx context.Context, pr *Request, t *frontend
 // Ordinary detail browsing returns false immediately without starting a
 // foreground probe.
 func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t *frontend.Title, q url.Values) bool {
-	if pr == nil || pr.User == nil || t == nil || libraryToolClient(pr) || t.Key.IsPluginKey() {
+	if pr == nil || pr.User == nil || t == nil || libraryToolClient(pr) || s.isExpKindKey(t.Key) {
 		return false
 	}
 	if _, _, exact := s.mediaInfoWithSource(ctx, pr, t); exact {

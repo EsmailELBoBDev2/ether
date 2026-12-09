@@ -56,34 +56,11 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	profile := dec.profile
 	sreq := s.cachedSearchRequest(req.Title)
 	results, ok := s.peekSearchCache(searchCacheKey(sreq))
-	viewerCtx := ctx
-	if req.User != nil {
-		viewerCtx = core.WithCatalogViewer(ctx, req.User)
-	}
-	localFiles := s.localFilesFor(viewerCtx, sreq)
 	titleVC := s.viewerTitleChoiceForResolve(req, nil)
 	showVC := s.viewerShowChoiceForResolve(req)
 	ownerPin, hasOwnerPin := s.PinFor(req.Title.Key)
 	if req.Client.Download {
 		hasOwnerPin = false
-	}
-	if (!ok || len(results) == 0) && len(localFiles) == 0 {
-		playedRel, hasPlayed := s.playedReleaseForSlots(req)
-		if titleVC == nil && !hasPlayed && !hasOwnerPin {
-			return nil, nil
-		}
-		if titleVC != nil {
-			results = withRelease(results, titleVC.Release)
-		}
-		if hasOwnerPin {
-			results = withRelease(results, ownerPin.Release)
-		}
-		if hasPlayed {
-			results = withRelease(results, playedRel)
-		}
-	}
-	for _, r := range localFiles {
-		results = withRelease(results, r)
 	}
 	// An owner pin that applies to this client is kept in the candidate pool,
 	// while an active viewer remembered choice takes precedence in Auto.
@@ -98,6 +75,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	if playedRel, hasPlayed := s.playedReleaseForSlots(req); hasPlayed {
 		results = withRelease(results, playedRel)
 	}
+	results = s.menuLocalFiles(ctx, req, results)
 	// Auto uses the same preferences and hard rules as normal resolution.
 	strict, _, err := s.rankCandidatesLocal(forVersionMenu(ctx), req, sreq, profile, results, nil, pinID, true)
 	if err != nil {

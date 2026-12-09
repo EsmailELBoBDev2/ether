@@ -51,6 +51,7 @@ type Section struct {
 	Language string
 	// LibraryID is the stable integer identity in the libraries store.
 	LibraryID          frontend.LibraryID
+	Mixed              bool
 	GeneratedCatalogue bool
 	// PluginID and KindKey are set for plugin-provided libraries (empty for
 	// built-in and filter libraries).

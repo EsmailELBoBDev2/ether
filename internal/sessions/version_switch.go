@@ -37,10 +37,10 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	if err != nil {
 		return frontend.PlayPlan{}, err
 	}
-	if s.live || s.restored || s.public.Item == 0 || (s.public.Item.IsPluginKey() && b.deps.KindSource == nil) {
+	if s.live || s.restored || s.public.Item == 0 || (b.isKindKey(s.public.Item) && b.deps.KindSource == nil) {
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
-	isPlugin := s.public.Item.IsPluginKey()
+	isPlugin := b.isKindKey(s.public.Item)
 	unlock, err := b.gates.Acquire(ctx, ownerGateKey(s.public.ViewerID, s.clientID))
 	if err != nil {
 		return frontend.PlayPlan{}, err

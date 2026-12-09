@@ -465,6 +465,27 @@ func (q ItemQuery) AllowsPluginTypeName(name string, class core.MediaClass) bool
 
 // MatchesItemTypes evaluates the include and exclude predicates on a title.
 func (q ItemQuery) MatchesItemTypes(t Title) bool {
+	if q.MediaBrowserTypes && t.Key.IsLocalPersonalKey() && t.MBItemType != "" {
+		for _, excluded := range q.ExcludedTypes {
+			if strings.EqualFold(string(excluded), t.MBItemType) {
+				return false
+			}
+		}
+		if len(q.Types) == 0 && len(q.UnservedTypes) == 0 {
+			return true
+		}
+		for _, want := range q.Types {
+			if strings.EqualFold(string(want), t.MBItemType) {
+				return true
+			}
+		}
+		for _, kind := range q.UnservedTypes {
+			if strings.EqualFold(kind, t.MBItemType) {
+				return true
+			}
+		}
+		return false
+	}
 	allows := func(name string) bool {
 		return !t.Key.IsPluginKey() || q.AllowsPluginTypeName(name, t.MediaClass)
 	}

@@ -635,7 +635,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		var info frontend.MediaInfo
 		var selectedChapterMedia frontend.MediaInfo
 		withVariants := o.detail && !o.batchDetail
-		if t.Key.IsPluginKey() && (o.listRender || o.batchDetail || o.detailEpisodes || libraryToolClient(pr)) {
+		if s.isExpKindKey(t.Key) && (o.listRender || o.batchDetail || o.detailEpisodes || libraryToolClient(pr)) {
 			// Plugin /resolve must only run on single-item detail or play
 			// intent, never per row in a list, hub, On Deck, or batch lookup.
 			withVariants = false
@@ -1013,7 +1013,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 	// For a kind item, VersionSlots is the complete version menu. When it
 	// offers no versions (for example, a recording), render the item's own
 	// Media/Part without consulting the legacy release flow.
-	if withVariants && withStreams && !sessionMedia && !(hasSlots && t.Key.IsPluginKey()) {
+	if withVariants && withStreams && !sessionMedia && !(hasSlots && s.isExpKindKey(t.Key)) {
 		probed, probedRelease, playedSelector := frontend.MediaInfo{Estimated: true}, "", ""
 		var playedRec *frontend.Release
 		if ps != nil {
@@ -2126,7 +2126,7 @@ func (s *Server) applyListLeafCountsOpts(ctx context.Context, pr *Request, items
 			continue
 		}
 		if t.Key.Allocated() || !viewerEpisodeOrder(&t) {
-			if !t.Key.IsPluginKey() {
+			if !s.isExpKindKey(t.Key) {
 				projected = append(projected, t)
 			}
 		} else {
@@ -2374,7 +2374,7 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		var all []frontend.Title
 		complete := true
 		for _, title := range ts {
-			if title.Key.IsPluginKey() || (title.Type != frontend.TypeShow && title.Type != frontend.TypeSeason) {
+			if s.isExpKindKey(title.Key) || (title.Type != frontend.TypeShow && title.Type != frontend.TypeSeason) {
 				continue
 			}
 			show := titleShow(&title)
@@ -2410,7 +2410,7 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 	// show's episodes, loaded once, rather than by loading every season.
 	together := map[frontend.RatingKey]int{}
 	for i := range ts {
-		if !ts[i].Key.IsPluginKey() && ts[i].Type == frontend.TypeSeason {
+		if !s.isExpKindKey(ts[i].Key) && ts[i].Type == frontend.TypeSeason {
 			together[titleShow(&ts[i])]++
 		}
 	}
@@ -2421,7 +2421,7 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 			continue
 		}
 		title := ts[sourceIndex]
-		if title.Key.IsPluginKey() {
+		if s.isExpKindKey(title.Key) {
 			continue
 		}
 		var eps []frontend.Title

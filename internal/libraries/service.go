@@ -16,16 +16,16 @@ import (
 )
 
 var allowedSiloTypes = map[string]bool{
-	"movies": true, "tvshows": true, "music": true, "audiobooks": true, "books": true, "photos": true, "homevideos": true,
+	"movies": true, "tvshows": true, "music": true, "audiobooks": true, "books": true, "photos": true, "homevideos": true, "mixed": true,
 	"movie": true, "series": true, "show": true,
-	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true, "MusicArtist": true, "MusicAlbum": true, "Audio": true, "AudioBook": true, "Book": true, "PhotoAlbum": true, "Photo": true,
+	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true, "Folder": true, "MusicArtist": true, "MusicAlbum": true, "Audio": true, "AudioBook": true, "Book": true, "PhotoAlbum": true, "Photo": true,
 }
 
 // allowedMediaBrowserItemTypes is the closed set a presentation's per-level
 // MediaBrowser itemTypes may name; mirrors the manifest rule so a console
 // edit cannot store a type no client knows.
 var allowedMediaBrowserItemTypes = map[string]bool{
-	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true,
+	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true, "Folder": true,
 	"MusicArtist": true, "MusicAlbum": true, "Audio": true, "AudioBook": true,
 	"Book": true, "PhotoAlbum": true, "Photo": true,
 }
@@ -36,9 +36,9 @@ func ValidatePresentations(p core.Presentations) error { return validatePresenta
 func validatePresentations(p core.Presentations) error {
 	if p.Vela != nil {
 		switch p.Vela.Type {
-		case "movies", "shows":
+		case "movies", "shows", "mixed":
 		default:
-			return fmt.Errorf("%w: vela type must be movies or shows", ErrInvalid)
+			return fmt.Errorf("%w: vela type must be movies, shows or mixed", ErrInvalid)
 		}
 	}
 	if p.Plex != nil {
@@ -50,13 +50,13 @@ func validatePresentations(p core.Presentations) error {
 	}
 	if p.MediaBrowser != nil {
 		switch p.MediaBrowser.CollectionType {
-		case "movies", "tvshows", "music", "audiobooks", "books", "photos", "homevideos":
+		case "movies", "tvshows", "music", "audiobooks", "books", "photos", "homevideos", "mixed":
 		default:
-			return fmt.Errorf("%w: mediaBrowser collectionType must be movies, tvshows, music, audiobooks, books, photos or homevideos", ErrInvalid)
+			return fmt.Errorf("%w: mediaBrowser collectionType must be movies, tvshows, music, audiobooks, books, photos, homevideos or mixed", ErrInvalid)
 		}
 		for level, itemType := range p.MediaBrowser.ItemTypes {
 			if !allowedMediaBrowserItemTypes[itemType] {
-				return fmt.Errorf("%w: mediaBrowser itemTypes[%s] must be Movie, Series, Season, Episode, Video, MusicArtist, MusicAlbum, Audio, AudioBook, Book, PhotoAlbum or Photo", ErrInvalid, level)
+				return fmt.Errorf("%w: mediaBrowser itemTypes[%s] must be Movie, Series, Season, Episode, Video, Folder, MusicArtist, MusicAlbum, Audio, AudioBook, Book, PhotoAlbum or Photo", ErrInvalid, level)
 			}
 		}
 	}
@@ -78,6 +78,11 @@ func validatePresentations(p core.Presentations) error {
 		return fmt.Errorf("%w: invalid silo type", ErrInvalid)
 	}
 	return nil
+}
+
+func isEmptyPresentations(p core.Presentations) bool {
+	return !p.AdapterOnly && p.Vela == nil && p.Plex == nil && p.MediaBrowser == nil &&
+		p.Stremio == nil && p.Xtream == nil && p.Silo == nil
 }
 
 // List returns every library in owner order: sort, then id (§1.3).
@@ -329,15 +334,25 @@ func (s *Service) CreateCollection(ctx context.Context, name string, collectionI
 	return lib, nil
 }
 
+// WithoutClientPresentations keeps a local folders library as a source for
+// existing catalogue libraries until the owner chooses to publish it.
+func WithoutClientPresentations() CreateOption {
+	return func(lib *core.Library) { lib.Present = core.Presentations{} }
+}
+
 // CreateLocalFolders saves a native local-files library (0.4). It has no
 // media type: movies, shows and personal video are worked out per file by
 // internal/localmedia. Its catalogue membership source is "local:<id>",
-// maintained by localmedia in libraries_catalogue_members.
+// maintained by localmedia in libraries_catalogue_members. When p is zero,
+// DefaultLocalFoldersPresentations publishes it to Vela, Plex and Jellyfin/Emby.
 func (s *Service) CreateLocalFolders(ctx context.Context, name string, p core.Presentations, options ...CreateOption) (core.Library, error) {
 	name = strings.TrimSpace(name)
 	slug := slugify(name)
 	if name == "" || slug == "" {
 		return core.Library{}, fmt.Errorf("%w: local folders library needs a name with letters or digits", ErrInvalid)
+	}
+	if isEmptyPresentations(p) {
+		p = DefaultLocalFoldersPresentations()
 	}
 	if err := validatePresentations(p); err != nil {
 		return core.Library{}, err
@@ -599,7 +614,7 @@ func (s *Service) SetRules(ctx context.Context, id core.LibraryID, rules []core.
 		return err
 	}
 	pinnedType := ""
-	if lib.Source == core.LibraryPlugin {
+	if lib.Source == core.LibraryPlugin || lib.Source == core.LibraryLocalFolders {
 		pinnedType = "mixed"
 	}
 	switch {

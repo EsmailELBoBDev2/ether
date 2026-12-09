@@ -167,7 +167,7 @@ func (s *Server) choiceTitle(ctx context.Context, pr *Request, key frontend.Rati
 	if !s.canChooseRelease(pr.User) {
 		return nil, frontend.ErrUnauthorized
 	}
-	if key.IsPluginKey() || (key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindEpisode) {
+	if s.isExpKindKey(key) || (key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindEpisode) {
 		return nil, frontend.ErrNotFound
 	}
 	t, err := s.metadataTitle(ctx, pr, key)

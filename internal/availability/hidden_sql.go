@@ -205,7 +205,7 @@ func (s *Service) publishHiddenMeasured(ctx context.Context, kind, policy string
 // gates. Release observation, direct discovery and due checks admit evidence
 // for the titles they use.
 func (s *Service) PagingFilter(ctx context.Context, f core.Filter) (core.Filter, error) {
-	if f.IncludeKeys != nil || (len(f.CatalogueSources) == 1 && core.IsArrCatalogueSource(f.CatalogueSources[0])) {
+	if f.IncludeKeys != nil || (len(f.CatalogueSources) == 1 && (core.IsArrCatalogueSource(f.CatalogueSources[0]) || core.IsLocalCatalogueSource(f.CatalogueSources[0]))) {
 		return f, nil
 	}
 	input := s.snapshotFor(ctx)

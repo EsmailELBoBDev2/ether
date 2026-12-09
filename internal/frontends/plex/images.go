@@ -208,7 +208,7 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 	}
 	catalog := &refreshingArtworkCatalog{Catalog: s.catalog(), key: key, element: element}
 	var pluginTitle *frontend.Title
-	if key.IsPluginKey() {
+	if s.isExpKindKey(key) {
 		pr := FromContext(r.Context())
 		title, err := s.kindItem(r.Context(), pr, key)
 		if err != nil || !s.canSeePluginTitle(r.Context(), pr.User, title) {
@@ -461,7 +461,7 @@ func (s *Server) servePersonImage(w http.ResponseWriter, r *http.Request, key fr
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	if key.IsPluginKey() {
+	if s.isExpKindKey(key) {
 		if !s.canSeePluginTitle(r.Context(), FromContext(r.Context()).User, t) {
 			writeHTTPError(w, http.StatusNotFound)
 			return

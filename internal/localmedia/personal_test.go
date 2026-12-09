@@ -1,0 +1,134 @@
+package localmedia_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	_ "github.com/braedonsaunders/ether/internal/libraries"
+	"github.com/braedonsaunders/ether/internal/localmedia"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+func TestPersonalDirectoryTreePruningAnd10kPaging(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	db := store.OpenTest(t)
+	svc, err := localmedia.New(db, localmedia.Options{
+		Now:   func() time.Time { return now },
+		Yield: func(context.Context) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const libID = core.LibraryID(11)
+	root, err := svc.CreateRoot(ctx, libID, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addPersonal := func(changes []localmedia.Change, props []localmedia.Proposal) {
+		t.Helper()
+		if err := svc.ApplyChanges(ctx, root.ID, changes); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.ApplyProposals(ctx, root.ID, props); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t1 := now.Add(-3 * time.Hour)
+	t2 := now.Add(-2 * time.Hour)
+	t3 := now.Add(-1 * time.Hour)
+	addPersonal([]localmedia.Change{
+		{Op: localmedia.OpAdded, Entry: localmedia.Entry{RelPath: "Family/2019/a.mp4", Size: 100, ModTime: t1, Kind: localmedia.KindVideo, Key: localmedia.FileKey{Volume: 1, Index: 1}}},
+		{Op: localmedia.OpAdded, Entry: localmedia.Entry{RelPath: "Family/2019/b.mp4", Size: 200, ModTime: t3, Kind: localmedia.KindVideo, Key: localmedia.FileKey{Volume: 1, Index: 2}}},
+		{Op: localmedia.OpAdded, Entry: localmedia.Entry{RelPath: "Trips/road.mp4", Size: 300, ModTime: t2, Kind: localmedia.KindVideo, Key: localmedia.FileKey{Volume: 1, Index: 3}}},
+	}, []localmedia.Proposal{
+		{RelPath: "Family/2019/a.mp4", Kind: "personal"},
+		{RelPath: "Family/2019/b.mp4", Kind: "personal"},
+		{RelPath: "Trips/road.mp4", Kind: "personal"},
+	})
+
+	rootPage, err := svc.ListPersonalDirectory(ctx, libID, "", 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rootPage.Total != 2 || rootPage.FolderTotal != 2 || len(rootPage.Folders) != 2 || rootPage.Folders[0].Name != "Family" || rootPage.Folders[1].Name != "Trips" {
+		t.Fatalf("root directory: %+v", rootPage)
+	}
+	family := rootPage.Folders[0]
+	if family.ChildCount != 1 {
+		t.Fatalf("Family childCount = %d, want 1", family.ChildCount)
+	}
+	famPage, err := svc.ListPersonalDirectory(ctx, libID, family.Path, 50, 0)
+	if err != nil || len(famPage.Folders) != 1 || famPage.Folders[0].Name != "2019" || famPage.Folders[0].ParentID != family.ID {
+		t.Fatalf("Family page: %+v, %v", famPage, err)
+	}
+	y2019 := famPage.Folders[0]
+	leafPage, err := svc.ListPersonalDirectory(ctx, libID, y2019.Path, 50, 0)
+	if err != nil || len(leafPage.Items) != 2 || leafPage.Items[0].Title != "a" || leafPage.Items[1].Title != "b" || leafPage.Items[0].ParentFolderID != y2019.ID {
+		t.Fatalf("2019 leaf page: %+v, %v", leafPage, err)
+	}
+
+	recent, err := svc.ListRecentPersonal(ctx, libID, 10)
+	if err != nil || len(recent) != 3 || recent[0].Title != "b" || recent[1].Title != "road" || recent[2].Title != "a" {
+		t.Fatalf("recent mtime order: %+v, %v", recent, err)
+	}
+
+	// Viewer restriction hides folders and items of another library.
+	restricted := core.WithCatalogViewer(ctx, &core.User{ID: 2, AllowedLibraries: []core.LibraryID{99}})
+	if _, err := svc.GetPersonalFolder(restricted, family.ID); !errors.Is(err, localmedia.ErrNotFound) {
+		t.Fatalf("restricted GetPersonalFolder err = %v", err)
+	}
+	if _, _, err := svc.GetPersonalItem(restricted, leafPage.Items[0].FileID); !errors.Is(err, localmedia.ErrNotFound) {
+		t.Fatalf("restricted GetPersonalItem err = %v", err)
+	}
+
+	// Unmatching Trips/road.mp4 prunes the empty Trips folder.
+	tripsPage, err := svc.ListPersonalDirectory(ctx, libID, "Trips", 10, 0)
+	if err != nil || len(tripsPage.Items) != 1 {
+		t.Fatalf("Trips page: %+v, %v", tripsPage, err)
+	}
+	if err := svc.Unmatch(ctx, tripsPage.Items[0].FileID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetPersonalFolderByPath(ctx, libID, "Trips"); !errors.Is(err, localmedia.ErrNotFound) {
+		t.Fatalf("expected Trips folder pruned after last item unmatched, got %v", err)
+	}
+
+	// 10,000-file folder pages cleanly via SQL LIMIT/OFFSET.
+	const totalBulk = 10_000
+	changes := make([]localmedia.Change, totalBulk)
+	props := make([]localmedia.Proposal, totalBulk)
+	for i := range totalBulk {
+		rel := fmt.Sprintf("Archive/clip_%05d.mp4", i)
+		changes[i] = localmedia.Change{
+			Op: localmedia.OpAdded,
+			Entry: localmedia.Entry{
+				RelPath: rel,
+				Size:    1024,
+				ModTime: now.Add(time.Duration(i) * time.Second),
+				Kind:    localmedia.KindVideo,
+			},
+		}
+		props[i] = localmedia.Proposal{RelPath: rel, Kind: "personal"}
+	}
+	addPersonal(changes, props)
+
+	firstPage, err := svc.ListPersonalDirectory(ctx, libID, "Archive", 50, 0)
+	if err != nil || firstPage.Total != totalBulk || len(firstPage.Items) != 50 || firstPage.Items[0].Title != "clip 00000" || firstPage.Items[49].Title != "clip 00049" {
+		t.Fatalf("10k first page: total=%d len=%d err=%v", firstPage.Total, len(firstPage.Items), err)
+	}
+	midPage, err := svc.ListPersonalDirectory(ctx, libID, "Archive", 50, 5000)
+	if err != nil || midPage.Total != totalBulk || len(midPage.Items) != 50 || midPage.Items[0].Title != "clip 05000" {
+		t.Fatalf("10k mid page: total=%d len=%d first=%+v err=%v", midPage.Total, len(midPage.Items), midPage.Items, err)
+	}
+	tailPage, err := svc.ListPersonalDirectory(ctx, libID, "Archive", 50, 9975)
+	if err != nil || len(tailPage.Items) != 25 || tailPage.Items[24].Title != "clip 09999" {
+		t.Fatalf("10k tail page: len=%d err=%v", len(tailPage.Items), err)
+	}
+}

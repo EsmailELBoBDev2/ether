@@ -122,13 +122,15 @@ type arrEvent struct {
 		ID   int    `json:"id"`
 		Path string `json:"path"`
 	} `json:"series"`
-	MovieFile   arrEventFile   `json:"movieFile"`
-	EpisodeFile arrEventFile   `json:"episodeFile"`
-	Renamed     []arrEventFile `json:"renamedEpisodeFiles"`
+	MovieFile     arrEventFile   `json:"movieFile"`
+	EpisodeFile   arrEventFile   `json:"episodeFile"`
+	Renamed       []arrEventFile `json:"renamedEpisodeFiles"`
+	RenamedMovies []arrEventFile `json:"renamedMovieFiles"`
 }
 
 type arrEventFile struct {
 	Path                 string `json:"path"`
+	PreviousPath         string `json:"previousPath"`
 	RelativePath         string `json:"relativePath"`
 	PreviousRelativePath string `json:"previousRelativePath"`
 }
@@ -157,8 +159,15 @@ func (e arrEvent) filePaths() []string {
 	add(join(e.Series.Path, e.EpisodeFile.RelativePath))
 	for _, f := range e.Renamed {
 		add(f.Path)
+		add(f.PreviousPath)
 		add(join(e.Series.Path, f.RelativePath))
 		add(join(e.Series.Path, f.PreviousRelativePath))
+	}
+	for _, f := range e.RenamedMovies {
+		add(f.Path)
+		add(f.PreviousPath)
+		add(join(e.Movie.FolderPath, f.RelativePath))
+		add(join(e.Movie.FolderPath, f.PreviousRelativePath))
 	}
 	if len(out) == 0 {
 		add(e.Movie.FolderPath)

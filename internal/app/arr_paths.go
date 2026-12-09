@@ -14,13 +14,33 @@ import (
 
 func slashArrPath(raw string) string { return strings.ReplaceAll(raw, "\\", "/") }
 
+func normalizeArrPath(raw string) string {
+	return strings.TrimRight(slashArrPath(strings.TrimSpace(raw)), "/")
+}
+
+func arrPathFold(p string) bool {
+	return arrDrivePath(p) || strings.HasPrefix(p, "//") || filepath.Separator == '\\'
+}
+
+func sameArrPath(a, b string) bool {
+	na, nb := normalizeArrPath(a), normalizeArrPath(b)
+	if na == "" || nb == "" {
+		return false
+	}
+	if arrPathFold(na) || arrPathFold(nb) {
+		return strings.EqualFold(na, nb)
+	}
+	return na == nb
+}
+
 func relativeArrPath(root, raw string) (string, bool) {
+	root = normalizeArrPath(root)
 	if root == "" {
 		return "", false
 	}
-	root = strings.TrimRight(slashArrPath(root), "/")
+	raw = slashArrPath(raw)
 	var relative string
-	if arrDrivePath(root) || strings.HasPrefix(root, "//") || filepath.Separator == '\\' {
+	if arrPathFold(root) {
 		segments := strings.Count(root, "/") + 2
 		parts := strings.SplitN(raw, "/", segments)
 		if len(parts) != segments || !strings.EqualFold(strings.Join(parts[:segments-1], "/"), root) {

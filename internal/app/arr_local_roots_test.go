@@ -379,6 +379,528 @@ func TestImportLocalFoldersPlugin(t *testing.T) {
 	}
 }
 
+func TestDiscoverArrMappingsWindowsPathsZeroSizeAndParentRoots(t *testing.T) {
+	row := config.ArrIntegration{ID: "r1", Kind: "radarr", Name: "Radarr", URL: "http://radarr.test", APIKey: "k"}
+	etherMovies := string(filepath.Separator) + filepath.Join("mnt", "media", "movies")
+	etherParent := string(filepath.Separator) + filepath.Join("mnt", "media")
+
+	// Windows backslashes + trailing slashes + duplicate case variants are normalized and discovered.
+	knownWin := []collections.ArrKnownFile{
+		{Path: `Z:\Movies\A\a.mkv`, Size: 100},
+		{Path: `z:\movies\B\b.mkv`, Size: 200},
+	}
+	files := map[string]int64{
+		filepath.Join(etherMovies, "A", "a.mkv"): 100,
+		filepath.Join(etherMovies, "B", "b.mkv"): 200,
+	}
+	disc := DiscoverArrMappings(row, []string{`Z:\Movies\`, `z:\movies`}, knownWin, []string{etherMovies}, fakeStat(files))
+	if len(disc.Mappings) != 1 || disc.Mappings[0].ArrRoot != "Z:/Movies" || disc.Mappings[0].EtherRoot != etherMovies {
+		t.Fatalf("windows arrRoots discovery failed: %+v", disc)
+	}
+
+	// Trailing slash on POSIX arrRoot is normalized and discovered via an existing parent local root.
+	knownParent := []collections.ArrKnownFile{
+		{Path: "/data/media/movies/A/a.mkv", Size: 100},
+		{Path: "/data/media/movies/B/b.mkv", Size: 200},
+	}
+	disc = DiscoverArrMappings(row, []string{"/data/media/movies/"}, knownParent, []string{etherParent}, fakeStat(files))
+	if len(disc.Mappings) != 1 || disc.Mappings[0].ArrRoot != "/data/media/movies" || disc.Mappings[0].EtherRoot != etherMovies {
+		t.Fatalf("parent local root discovery failed: %+v", disc)
+	}
+
+	// Zero-size known files never satisfy discovery even when matching zero-size files exist.
+	zeroKnown := []collections.ArrKnownFile{
+		{Path: "/movies/Zero/z.mkv", Size: 0},
+	}
+	zeroFiles := map[string]int64{
+		filepath.Join(etherMovies, "Zero", "z.mkv"): 0,
+	}
+	disc = DiscoverArrMappings(row, []string{"/movies"}, zeroKnown, []string{etherMovies}, fakeStat(zeroFiles))
+	if len(disc.Mappings) != 0 || len(disc.Unseen) != 1 {
+		t.Fatalf("zero-size files should not verify a mapping: %+v", disc)
+	}
+
+	// Windows and UNC manual mappings are matched case-insensitively.
+	row.ArrPath, row.EtherPath = `z:\media\`, etherParent
+	disc = DiscoverArrMappings(row, []string{`Z:\Media\Movies\`}, nil, nil, fakeStat(nil))
+	if len(disc.Mappings) != 1 || !disc.Mappings[0].Manual || disc.Mappings[0].EtherRoot != filepath.Join(etherParent, "Movies") {
+		t.Fatalf("windows case-insensitive manual mapping failed: %+v", disc)
+	}
+	row.ArrPath, row.EtherPath = `\\NAS\Media`, etherParent
+	disc = DiscoverArrMappings(row, []string{`\\nas\media\movies\`}, nil, nil, fakeStat(nil))
+	if len(disc.Mappings) != 1 || !disc.Mappings[0].Manual || disc.Mappings[0].EtherRoot != etherMovies {
+		t.Fatalf("UNC case-insensitive manual mapping failed: %+v", disc)
+	}
+}
+
+func TestArrRootsNoNestingAndOfflinePreservation(t *testing.T) {
+	ctx := context.Background()
+	a := arrRootsTestApp(t)
+	parent := t.TempDir()
+	moviesDir := filepath.Join(parent, "movies")
+	body := strings.Repeat("v", 4096)
+	writeBackdated(t, moviesDir, "Film (2001)/film.mkv", body)
+
+	svc := a.localMediaService()
+	lib, err := a.libraries.CreateLocalFolders(ctx, "All media", core.Presentations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateRoot(ctx, lib.ID, parent); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v3/rootfolder" {
+			_, _ = fmt.Fprint(w, `[{"id":1,"path":"/data/movies"}]`)
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer server.Close()
+	row := config.ArrIntegration{ID: "radarr-nest", Kind: "radarr", Name: "Radarr", URL: server.URL, APIKey: "k"}
+	if err := row.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	seedArrSnapshot(t, a, row, collections.ArrItem{
+		ID: 5, TMDB: 603, HasFile: true, Path: "/data/movies/Film (2001)",
+		MovieFile: collections.ArrFile{RelativePath: "film.mkv", Size: int64(len(body))},
+	}, core.MovieKey(603))
+
+	// Discovering /data/movies -> parent/movies must reuse the covering parent root, not nest a child root.
+	disc, err := a.discoverArrLocalRoots(ctx, row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(disc.Mappings) != 1 || disc.Mappings[0].EtherRoot != filepath.Clean(moviesDir) {
+		t.Fatalf("expected child mapping %q, got %+v", moviesDir, disc)
+	}
+	roots, err := svc.ListRoots(ctx, 0)
+	if err != nil || len(roots) != 1 || roots[0].Path != filepath.Clean(parent) {
+		t.Fatalf("nested child root created under covering parent: %+v %v", roots, err)
+	}
+
+	// Conversely, if only the child root exists, ensuring an enclosing parent mapping skips creating an overlapping ancestor.
+	a2 := arrRootsTestApp(t)
+	svc2 := a2.localMediaService()
+	lib2, err := a2.libraries.CreateLocalFolders(ctx, "Movies", core.Presentations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc2.CreateRoot(ctx, lib2.ID, moviesDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := a2.ensureArrLocalRoot(ctx, svc2, row, ArrPathMapping{ArrRoot: "/data", EtherRoot: parent}); err != nil {
+		t.Fatal(err)
+	}
+	roots2, err := svc2.ListRoots(ctx, 0)
+	if err != nil || len(roots2) != 1 || roots2[0].Path != filepath.Clean(moviesDir) {
+		t.Fatalf("overlapping ancestor root created above existing child: %+v %v", roots2, err)
+	}
+
+	// Temporarily offline NAS folder during a subsequent discovery preserves the previously discovered arr_local_roots row.
+	if err := os.RemoveAll(moviesDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.discoverArrLocalRoots(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	mappings := a.arrPathMappings(ctx, row)
+	if len(mappings) != 1 || mappings[0].EtherRoot != filepath.Clean(moviesDir) {
+		t.Fatalf("offline folder wiped previously discovered mapping: %+v", mappings)
+	}
+	if errMsg := a.arrFolderError(ctx, row); errMsg != "" {
+		t.Fatalf("unexpected folder error while preserving offline mapping: %q", errMsg)
+	}
+
+	// When the folder IS readable again but contains a wrong-sized file, verification fails and the stale mapping IS cleared.
+	writeBackdated(t, moviesDir, "Film (2001)/film.mkv", "wrong-size")
+	if _, err := a.discoverArrLocalRoots(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if mappings := a.arrPathMappings(ctx, row); len(mappings) != 0 {
+		t.Fatalf("readable mismatched folder should clear stale mapping, got %+v", mappings)
+	}
+	if errMsg := a.arrFolderError(ctx, row); !strings.Contains(errMsg, "/data/movies") {
+		t.Fatalf("expected unseen folder error after mismatch, got %q", errMsg)
+	}
+}
+
+func TestHasAnyLocalEpisodeRespectsOnlineAndReadable(t *testing.T) {
+	ctx := context.Background()
+	a := arrRootsTestApp(t)
+	root := t.TempDir()
+	writeBackdated(t, root, "Show/Season 01/Show - S01E02.mkv", strings.Repeat("v", 2048))
+
+	svc := a.localMediaService()
+	lib, err := a.libraries.CreateLocalFolders(ctx, "Shows", core.Presentations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localRoot, err := svc.CreateRoot(ctx, lib.ID, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ImportMatch(ctx, localmedia.ImportedMatch{RootID: localRoot.ID, Dir: "Show", TMDB: 1396, Kind: "episode"}); err != nil {
+		t.Fatal(err)
+	}
+	runner := localmedia.NewRunner(svc, localmedia.RunnerOptions{SettleAge: time.Millisecond})
+	if _, err := runner.ScanRoot(ctx, strconv.FormatInt(localRoot.ID, 10)); err != nil {
+		t.Fatal(err)
+	}
+
+	row := config.ArrIntegration{ID: "sonarr-1", Kind: "sonarr", Name: "Sonarr", URL: "http://sonarr.test", APIKey: "k"}
+	title := &core.Title{Type: core.TypeShow, IDs: core.IDs{TMDB: 1396}}
+	if issue := a.localTitleFileIssue(ctx, row, title); issue != "" {
+		t.Fatalf("expected online episode to report playable, got %q", issue)
+	}
+	if err := svc.ApplyRootStatus(ctx, localmedia.RootStatus{RootID: strconv.FormatInt(localRoot.ID, 10), Online: false, Reason: "offline"}); err != nil {
+		t.Fatal(err)
+	}
+	if issue := a.localTitleFileIssue(ctx, row, title); issue != "unknown" {
+		t.Fatalf("offline root should not report episode playable, got %q", issue)
+	}
+}
+
+func TestArrSymlinkRootIdentityAndWebhookEvents(t *testing.T) {
+	ctx := context.Background()
+	a := arrRootsTestApp(t)
+	realRoot := t.TempDir()
+	symlinkParent := t.TempDir()
+	symlinkRoot := filepath.Join(symlinkParent, "movies-link")
+	if err := os.Symlink(realRoot, symlinkRoot); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	body := strings.Repeat("v", 2048)
+	writeBackdated(t, realRoot, "Movie (2001)/movie.mkv", body)
+
+	svc := a.localMediaService()
+	lib, err := a.libraries.CreateLocalFolders(ctx, "Movies", core.Presentations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localRoot, err := svc.CreateRoot(ctx, lib.ID, symlinkRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := config.ArrIntegration{
+		ID: "radarr-sym", Kind: "radarr", Name: "Radarr", URL: "http://radarr.test", APIKey: "k",
+		ArrSyncSettings: config.ArrSyncSettings{ArrPath: "/movies", EtherPath: realRoot},
+	}
+	if err := row.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.cfg.Update(func(c *config.Config) error { c.ArrIntegrations = []config.ArrIntegration{row}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	seedArrSnapshot(t, a, row, collections.ArrItem{
+		ID: 10, TMDB: 603, HasFile: true, Path: "/movies/Movie (2001)",
+		MovieFile: collections.ArrFile{RelativePath: "movie.mkv", Size: int64(len(body))},
+	}, core.MovieKey(603))
+
+	// localArrForRoot matches across symlinked root <-> real mapping path.
+	infos, err := a.localArrForRoot(ctx, localRoot)
+	if err != nil || infos["Movie (2001)/movie.mkv"].IDs.TMDB != 603 {
+		t.Fatalf("symlinked root missed arr identity: %+v %v", infos, err)
+	}
+
+	// Scan so Movie (2001) is recorded in local_dirs.
+	runner := localmedia.NewRunner(svc, localmedia.RunnerOptions{
+		ArrForRoot: a.localArrForRoot,
+		SettleAge:  time.Millisecond,
+	})
+	if _, err := runner.ScanRoot(ctx, strconv.FormatInt(localRoot.ID, 10)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Radarr Rename webhook exposes both new path and previousPath from renamedMovieFiles.
+	var renameEv arrEvent
+	renamePayload := `{"eventType":"Rename","movie":{"id":10,"folderPath":"/movies/Movie (2001)"},"renamedMovieFiles":[{"path":"/movies/Movie (2001)/new.mkv","previousPath":"/movies/Old Movie (2001)/old.mkv"}]}`
+	if err := json.Unmarshal([]byte(renamePayload), &renameEv); err != nil {
+		t.Fatal(err)
+	}
+	paths := renameEv.filePaths()
+	hasNew, hasPrev := false, false
+	for _, p := range paths {
+		if p == "/movies/Movie (2001)/new.mkv" {
+			hasNew = true
+		}
+		if p == "/movies/Old Movie (2001)/old.mkv" {
+			hasPrev = true
+		}
+	}
+	if !hasNew || !hasPrev {
+		t.Fatalf("rename webhook missed paths: %+v", paths)
+	}
+
+	// Targeted webhook resolves through the symlinked root.
+	dirs := a.arrEventDirs(ctx, row, []string{"/movies/Movie (2001)/movie.mkv"})
+	want := [2]string{strconv.FormatInt(localRoot.ID, 10), "Movie (2001)"}
+	if len(dirs) != 1 || dirs[0] != want {
+		t.Fatalf("symlinked webhook dirs: %+v want %v", dirs, want)
+	}
+
+	// MovieDelete removes the whole folder; arrEventDirs keeps it targeted at "Movie (2001)" via local_dirs instead of root "".
+	if err := os.RemoveAll(filepath.Join(realRoot, "Movie (2001)")); err != nil {
+		t.Fatal(err)
+	}
+	dirs = a.arrEventDirs(ctx, row, []string{"/movies/Movie (2001)"})
+	if len(dirs) != 1 || dirs[0] != want {
+		t.Fatalf("vanished known dir fell back to root: %+v want %v", dirs, want)
+	}
+}
+
+func TestMigrateArrFileReleasesOnScanFinishedAndEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	a := arrRootsTestApp(t)
+	root := t.TempDir()
+	// Two files for the same movie: an .mkv and a .strm, so single-candidate fallback cannot decide.
+	writeBackdated(t, root, "The Matrix (1999)/The Matrix (1999).mkv", strings.Repeat("v", 4096))
+	writeBackdated(t, root, "The Matrix (1999)/The Matrix (1999) Cloud.strm", "https://cdn.example.invalid/matrix.mkv\n")
+
+	svc := a.localMediaService()
+	lib, err := a.libraries.CreateLocalFolders(ctx, "Movies", core.Presentations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localRoot, err := svc.CreateRoot(ctx, lib.ID, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed pre-0.4 arr-file: rows BEFORE the first scan runs.
+	key := core.MovieKey(603)
+	oldSTRM := core.Release{
+		ID:       "arr:strm-old",
+		GUID:     "arr-file:radarr-1:603:0:0:strmhash",
+		Name:     "The Matrix (1999) Cloud", // pre-0.4 stripped .strm and used Size 0
+		Protocol: "direct",
+		Size:     0,
+	}
+	oldSTRMJSON, err := json.Marshal(oldSTRM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldMKV := core.Release{
+		ID:       "arr:mkv-old",
+		GUID:     "arr-file:radarr-1:603:0:0:mkvhash",
+		Name:     "The Matrix (1999).mkv",
+		Protocol: "direct",
+		Size:     4096,
+	}
+	oldMKVJSON, err := json.Marshal(oldMKV)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO resolver_pins(rating_key, release_id, release_json, pinned_at) VALUES(?,?,?,1)`,
+		int64(key), oldSTRM.ID, string(oldSTRMJSON)); err != nil {
+		t.Fatal(err)
+	}
+	// Two different viewers share the same (rating_key, release_id) in resolver_viewer_choices.
+	for _, uid := range []int64{1, 2} {
+		if _, err := a.db.ExecContext(ctx,
+			`INSERT INTO resolver_viewer_choices(user_id, rating_key, scope, selector, release_id, release_json, chosen_at) VALUES(?,?,'title','',?,?,1)`,
+			uid, int64(key), oldMKV.ID, string(oldMKVJSON)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.db.ExecContext(ctx,
+		`INSERT INTO playback_resume(user_id, rating_key, release_id, release_json, nzb_hash, updated_at) VALUES(1,?,?,?,'h1',1)`,
+		int64(key), oldSTRM.ID, string(oldSTRMJSON)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Scan with OnScanFinished wired: migration runs automatically right after the first scan.
+	runner := localmedia.NewRunner(svc, localmedia.RunnerOptions{
+		Searcher:       arrTestSearcher{},
+		SettleAge:      time.Millisecond,
+		OnScanFinished: a.maybeMigrateArrFileReleases,
+	})
+	if _, err := runner.ScanRoot(ctx, strconv.FormatInt(localRoot.ID, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if !a.arrFileMigrationDone.Load() {
+		t.Fatal("expected arrFileMigrationDone gate to close once zero arr-file rows remain")
+	}
+
+	// Pin migrated specifically to the .strm release (not the .mkv).
+	var pinJSON string
+	if err := a.db.QueryRowContext(ctx, `SELECT release_json FROM resolver_pins WHERE rating_key=?`, int64(key)).Scan(&pinJSON); err != nil {
+		t.Fatal(err)
+	}
+	var gotPin core.Release
+	if err := json.Unmarshal([]byte(pinJSON), &gotPin); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(gotPin.GUID, "local-file:") || gotPin.Name != "The Matrix (1999) Cloud.strm" {
+		t.Fatalf("retired .strm pin migrated to wrong release: %+v", gotPin)
+	}
+
+	// Both viewers in resolver_viewer_choices migrated to the .mkv release.
+	rows, err := a.db.QueryContext(ctx, `SELECT release_json FROM resolver_viewer_choices WHERE rating_key=?`, int64(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	viewerMigrated := 0
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var rel core.Release
+		if err := json.Unmarshal([]byte(raw), &rel); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(rel.GUID, "local-file:") || rel.Name != "The Matrix (1999).mkv" {
+			t.Fatalf("viewer choice migrated to wrong release: %+v", rel)
+		}
+		viewerMigrated++
+	}
+	if viewerMigrated != 2 {
+		t.Fatalf("expected 2 migrated viewer choices, got %d", viewerMigrated)
+	}
+
+	// playback_resume row also migrated to the .strm release.
+	var resumeJSON string
+	if err := a.db.QueryRowContext(ctx, `SELECT release_json FROM playback_resume WHERE user_id=1 AND rating_key=?`, int64(key)).Scan(&resumeJSON); err != nil {
+		t.Fatal(err)
+	}
+	var gotResume core.Release
+	if err := json.Unmarshal([]byte(resumeJSON), &gotResume); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(gotResume.GUID, "local-file:") || gotResume.Name != "The Matrix (1999) Cloud.strm" {
+		t.Fatalf("resume row migrated to wrong release: %+v", gotResume)
+	}
+}
+
+func TestImportLocalFoldersPluginOfflineRevokedAndNested(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Offline folder on boot 1 is retried on boot 2, while an owner-deleted
+	// folder from boot 1 is never recreated.
+	a := arrRootsTestApp(t)
+	onlineDir := t.TempDir()
+	offlineBase := t.TempDir()
+	offlineDir := filepath.Join(offlineBase, "nas-share") // does not exist yet on boot 1
+	writeBackdated(t, onlineDir, "FilmA/a.mkv", strings.Repeat("v", 2048))
+	pluginID := "tv.ether.examples.local-folders"
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO plugins_installed(id,name,version,manifest,enabled,installed_at,updated_at) VALUES(?,?,?,?,1,1,1)`,
+		pluginID, "Local folders", "1.4.3", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	grants, _ := json.Marshal(map[string]any{"folders": []string{onlineDir, offlineDir}})
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO plugins_grants(plugin,grants) VALUES(?,?)`, pluginID, string(grants)); err != nil {
+		t.Fatal(err)
+	}
+	offlineMatchKey := `match:` + mustJSON(t, []string{offlineDir, "FilmB"})
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO plugins_kv(plugin,kkey,value,size) VALUES(?,?,?,?)`,
+		pluginID, offlineMatchKey, []byte(`{"tmdbId":603,"type":"movie"}`), 26); err != nil {
+		t.Fatal(err)
+	}
+
+	// Boot 1: onlineDir imported, plugin disabled, top-level marker NOT set yet.
+	a.importLocalFoldersPlugin(ctx)
+	svc := a.localMediaService()
+	roots, err := svc.ListRoots(ctx, 0)
+	if err != nil || len(roots) != 1 || roots[0].Path != filepath.Clean(onlineDir) {
+		t.Fatalf("boot 1 roots: %+v %v", roots, err)
+	}
+	if done, err := svc.ImportDone(ctx, localFoldersPluginImport); err != nil || done {
+		t.Fatalf("top-level import should remain pending while a folder is offline: done=%v err=%v", done, err)
+	}
+
+	// Owner removes onlineDir before boot 2, and the NAS share mounts.
+	if err := svc.RemoveRoot(ctx, roots[0].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	writeBackdated(t, offlineDir, "FilmB/b.mkv", strings.Repeat("v", 2048))
+
+	// Boot 2: offlineDir imported with its manual match; owner-deleted onlineDir NOT recreated.
+	a.importLocalFoldersPlugin(ctx)
+	roots, err = svc.ListRoots(ctx, 0)
+	if err != nil || len(roots) != 1 || roots[0].Path != filepath.Clean(offlineDir) {
+		t.Fatalf("boot 2 roots: %+v %v", roots, err)
+	}
+	matches, err := svc.ImportedMatches(ctx, roots[0].ID)
+	if err != nil || len(matches) != 1 || matches[0].Dir != "FilmB" || matches[0].TMDB != 603 {
+		t.Fatalf("boot 2 imported matches: %+v %v", matches, err)
+	}
+	if done, err := svc.ImportDone(ctx, localFoldersPluginImport); err != nil || !done {
+		t.Fatalf("top-level import should be marked done after all folders imported: done=%v err=%v", done, err)
+	}
+
+	// 2. Revoked "folders" grant and cleared grants both import nothing even when stale scanned KV exists.
+	for _, tc := range []struct {
+		name   string
+		grants map[string]any
+	}{
+		{"revoked", map[string]any{"folders": []string{onlineDir}, "revoked": []string{"folders"}}},
+		{"cleared", map[string]any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a2 := arrRootsTestApp(t)
+			if _, err := a2.db.ExecContext(ctx, `INSERT INTO plugins_installed(id,name,version,manifest,enabled,installed_at,updated_at) VALUES(?,?,?,?,1,1,1)`,
+				pluginID, "Local folders", "1.4.3", "{}"); err != nil {
+				t.Fatal(err)
+			}
+			gBytes, _ := json.Marshal(tc.grants)
+			if _, err := a2.db.ExecContext(ctx, `INSERT INTO plugins_grants(plugin,grants) VALUES(?,?)`, pluginID, string(gBytes)); err != nil {
+				t.Fatal(err)
+			}
+			scannedBytes, _ := json.Marshal([]string{onlineDir})
+			if _, err := a2.db.ExecContext(ctx, `INSERT INTO plugins_kv(plugin,kkey,value,size) VALUES(?,?,?,?)`,
+				pluginID, "scanned", scannedBytes, len(scannedBytes)); err != nil {
+				t.Fatal(err)
+			}
+			a2.importLocalFoldersPlugin(ctx)
+			roots, err := a2.localMediaService().ListRoots(ctx, 0)
+			if err != nil || len(roots) != 0 {
+				t.Fatalf("%s grant should import zero roots, got %+v %v", tc.name, roots, err)
+			}
+		})
+	}
+
+	// 3. Nested plugin folders (parent + parent/sub) create only one root and prefix child matches.
+	a3 := arrRootsTestApp(t)
+	parent := t.TempDir()
+	sub := filepath.Join(parent, "sub")
+	writeBackdated(t, sub, "FilmC/c.mkv", strings.Repeat("v", 2048))
+	if _, err := a3.db.ExecContext(ctx, `INSERT INTO plugins_installed(id,name,version,manifest,enabled,installed_at,updated_at) VALUES(?,?,?,?,1,1,1)`,
+		pluginID, "Local folders", "1.4.3", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	// List child before parent to verify shortest-path ordering still creates only the parent root.
+	nestedGrants, _ := json.Marshal(map[string]any{"folders": []string{sub, parent}})
+	if _, err := a3.db.ExecContext(ctx, `INSERT INTO plugins_grants(plugin,grants) VALUES(?,?)`, pluginID, string(nestedGrants)); err != nil {
+		t.Fatal(err)
+	}
+	subMatchKey := `match:` + mustJSON(t, []string{sub, "FilmC"})
+	if _, err := a3.db.ExecContext(ctx, `INSERT INTO plugins_kv(plugin,kkey,value,size) VALUES(?,?,?,?)`,
+		pluginID, subMatchKey, []byte(`{"tmdbId":603,"type":"movie"}`), 26); err != nil {
+		t.Fatal(err)
+	}
+	a3.importLocalFoldersPlugin(ctx)
+	svc3 := a3.localMediaService()
+	roots3, err := svc3.ListRoots(ctx, 0)
+	if err != nil || len(roots3) != 1 || roots3[0].Path != filepath.Clean(parent) {
+		t.Fatalf("nested plugin folders created wrong roots: %+v %v", roots3, err)
+	}
+	matches3, err := svc3.ImportedMatches(ctx, roots3[0].ID)
+	if err != nil || len(matches3) != 1 || matches3[0].Dir != "sub/FilmC" || matches3[0].TMDB != 603 {
+		t.Fatalf("nested match not prefixed: %+v %v", matches3, err)
+	}
+	runner3 := localmedia.NewRunner(svc3, localmedia.RunnerOptions{SettleAge: time.Millisecond})
+	if _, err := runner3.ScanRoot(ctx, strconv.FormatInt(roots3[0].ID, 10)); err != nil {
+		t.Fatal(err)
+	}
+	rels, err := svc3.LocalReleases(ctx, localmedia.IdentityFromIDs(core.IDs{TMDB: 603}, "movie"), -1, 0)
+	if err != nil || len(rels) != 1 {
+		t.Fatalf("prefixed nested imported match did not apply on scan: %+v %v", rels, err)
+	}
+}
+
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
 	b, err := json.Marshal(v)

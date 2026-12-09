@@ -50,6 +50,7 @@ func (a *App) localRunner() *localmedia.Runner {
 		Materialize:    a.materializeLocalTitles,
 		Gate:           &localPlaybackGate{app: a},
 		ProbeFile:      a.probeLocalFile,
+		OnScanFinished: a.maybeMigrateArrFileReleases,
 		OnPlayed:       a.warmLocalMarkers,
 		Logger:         a.log,
 	})
@@ -207,11 +208,11 @@ func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[st
 						continue
 					}
 					etherAbs := filepath.Join(m.EtherRoot, filepath.FromSlash(rel))
-					rootRel, err := filepath.Rel(rootPath, etherAbs)
-					if err != nil || !filepath.IsLocal(rootRel) {
+					rootRel, ok := folderRel(rootPath, etherAbs)
+					if !ok || rootRel == "" {
 						continue
 					}
-					out[filepath.ToSlash(rootRel)] = info
+					out[rootRel] = info
 					return
 				}
 			}

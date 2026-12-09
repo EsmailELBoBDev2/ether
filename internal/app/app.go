@@ -252,8 +252,10 @@ type App struct {
 	tmdb              *tmdb.Client
 	tvmaze            tvmazeVerification
 	libraries         *libraries.Service
-	localMedia        *localmedia.Service
-	localFilesRunner  *localmedia.Runner
+	localMedia           *localmedia.Service
+	localFilesRunner     *localmedia.Runner
+	localRootMu          sync.Mutex
+	arrFileMigrationDone atomic.Bool
 	manualFileBrowser manualFileBrowser
 	libProfiles       *libraryProfiles
 	catalog           *catalog.Catalog

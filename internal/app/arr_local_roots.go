@@ -67,12 +67,35 @@ func DiscoverArrMappings(row config.ArrIntegration, arrRoots []string, known []c
 	if stat == nil {
 		stat = osArrStatSize
 	}
-	// Group sampled known files by the Arr root that contains them.
+	// Normalize and deduplicate Arr roots up front so Windows backslashes
+	// and trailing slashes match when grouping samples and mapping.
+	normRoots := make([]string, 0, len(arrRoots))
+	for _, root := range arrRoots {
+		norm := normalizeArrPath(root)
+		if norm == "" {
+			continue
+		}
+		dup := false
+		for _, have := range normRoots {
+			if sameArrPath(have, norm) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			normRoots = append(normRoots, norm)
+		}
+	}
+	// Group sampled known files (with recorded sizes) by the deepest Arr
+	// root that contains them.
 	samples := map[string][]collections.ArrKnownFile{}
 	for _, f := range known {
+		if f.Size <= 0 {
+			continue
+		}
 		raw := slashArrPath(f.Path)
 		best := ""
-		for _, root := range arrRoots {
+		for _, root := range normRoots {
 			if _, ok := relativeArrPath(root, raw); ok && len(root) > len(best) {
 				best = root
 			}
@@ -81,11 +104,7 @@ func DiscoverArrMappings(row config.ArrIntegration, arrRoots []string, known []c
 			samples[best] = append(samples[best], f)
 		}
 	}
-	for _, arrRoot := range arrRoots {
-		arrRoot = strings.TrimRight(slashArrPath(arrRoot), "/")
-		if arrRoot == "" {
-			continue
-		}
+	for _, arrRoot := range normRoots {
 		// The owner's manual mapping wins, checked only for
 		// readability by the caller before it becomes a root.
 		if ether := manualEtherRoot(row, arrRoot); ether != "" {
@@ -94,7 +113,7 @@ func DiscoverArrMappings(row config.ArrIntegration, arrRoots []string, known []c
 		}
 		files := samples[arrRoot]
 		if len(files) == 0 {
-			// Nothing to check against: no evidence, no mapping.
+			// Nothing with a recorded size to check against: no evidence, no mapping.
 			out.Unseen = append(out.Unseen, arrRoot)
 			continue
 		}
@@ -122,27 +141,24 @@ func manualEtherRoot(row config.ArrIntegration, arrRoot string) string {
 	if row.ArrPath == "" || row.EtherPath == "" {
 		return ""
 	}
-	from := strings.TrimRight(slashArrPath(row.ArrPath), "/")
-	root := strings.TrimRight(slashArrPath(arrRoot), "/")
-	switch {
-	case root == from:
+	from := normalizeArrPath(row.ArrPath)
+	root := normalizeArrPath(arrRoot)
+	if sameArrPath(root, from) {
 		return filepath.Clean(row.EtherPath)
-	case strings.HasPrefix(root, from+"/"):
-		rel := strings.TrimPrefix(root, from+"/")
-		if !filepath.IsLocal(filepath.FromSlash(rel)) {
-			return ""
-		}
+	}
+	if rel, ok := relativeArrPath(from, root); ok {
 		return filepath.Join(row.EtherPath, filepath.FromSlash(rel))
 	}
 	return ""
 }
 
 // arrCandidateRoots lists the Ether folders worth trying for one Arr
-// root: the same path, each existing Local folders root, each Local
-// folders root aligned by the longest shared path suffix (the usual
-// container mount difference, /data/media/movies vs
-// /mnt/media/movies), and the Arr root's last segment under each
-// Local folders root's parent.
+// root: the same path, each existing Local folders root, children of
+// existing roots sharing a path anchor or the Arr root's last segment
+// (e.g. local root /mnt/media with Arr root /data/media/movies ->
+// /mnt/media/movies), siblings under a local root's parent, and the
+// local root's parent itself. Every candidate is still verified against
+// real files and sizes by mappingChecksOut.
 func arrCandidateRoots(arrRoot string, localRoots []string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -154,25 +170,40 @@ func arrCandidateRoots(arrRoot string, localRoots []string) []string {
 		}
 	}
 	add(filepath.FromSlash(arrRoot))
-	arrSegs := strings.Split(strings.Trim(arrRoot, "/"), "/")
+	trimmed := strings.Trim(arrRoot, "/")
+	var arrSegs []string
+	if trimmed != "" {
+		arrSegs = strings.Split(trimmed, "/")
+	}
 	for _, local := range localRoots {
 		add(local)
-		localSegs := strings.Split(strings.Trim(filepath.ToSlash(local), "/"), "/")
-		// Longest shared suffix: the Ether root that shares the
-		// tail of the Arr root.
-		shared := 0
-		for shared < len(arrSegs) && shared < len(localSegs) &&
-			arrSegs[len(arrSegs)-1-shared] == localSegs[len(localSegs)-1-shared] {
-			shared++
+		localTrim := strings.Trim(filepath.ToSlash(local), "/")
+		var localSegs []string
+		if localTrim != "" {
+			localSegs = strings.Split(localTrim, "/")
 		}
-		if shared > 0 && shared < len(arrSegs) {
-			// Local root covers the tail; files sit under the
-			// next Arr segment up.
-			add(local)
+		// If the local root ends with an earlier segment of arrRoot
+		// (e.g. /mnt/media vs /data/media/movies), try appending the
+		// remaining tail (/mnt/media/movies).
+		if len(localSegs) > 0 && len(arrSegs) > 1 {
+			localLast := localSegs[len(localSegs)-1]
+			for i := len(arrSegs) - 2; i >= 0; i-- {
+				if strings.EqualFold(arrSegs[i], localLast) {
+					tail := filepath.Join(arrSegs[i+1:]...)
+					add(filepath.Join(local, tail))
+					break
+				}
+			}
 		}
 		if len(arrSegs) > 0 {
-			add(filepath.Join(filepath.Dir(local), arrSegs[len(arrSegs)-1]))
+			last := arrSegs[len(arrSegs)-1]
+			// Child of an existing parent root (/mnt/media -> /mnt/media/movies).
+			add(filepath.Join(local, last))
+			// Sibling under an existing root's parent (/mnt/media/tv -> /mnt/media/movies).
+			add(filepath.Join(filepath.Dir(local), last))
 		}
+		// Parent of an existing narrower root (/mnt/media/movies/4k -> /mnt/media/movies).
+		add(filepath.Dir(local))
 	}
 	return out
 }
@@ -189,10 +220,12 @@ func mappingChecksOut(arrRoot, etherRoot string, files []collections.ArrKnownFil
 			continue
 		}
 		present++
-		if f.Size > 0 && size != f.Size {
-			return false // a real file of the wrong size: wrong folder
+		if f.Size > 0 {
+			if size != f.Size {
+				return false // a real file of the wrong size: wrong folder
+			}
+			verified++
 		}
-		verified++
 	}
 	return verified > 0 && present*2 >= len(files)
 }
@@ -296,20 +329,58 @@ func (a *App) discoverArrLocalRoots(ctx context.Context, row config.ArrIntegrati
 		return disc, err
 	}
 	if svc := a.localMediaService(); svc != nil {
-		for _, m := range disc.Mappings {
+		// Create parent roots before any nested child mappings.
+		ordered := append([]ArrPathMapping(nil), disc.Mappings...)
+		sort.Slice(ordered, func(i, j int) bool {
+			ci, cj := filepath.Clean(ordered[i].EtherRoot), filepath.Clean(ordered[j].EtherRoot)
+			if len(ci) != len(cj) {
+				return len(ci) < len(cj)
+			}
+			return ci < cj
+		})
+		for _, m := range ordered {
 			if err := a.ensureArrLocalRoot(ctx, svc, row, m); err != nil && a.log != nil {
 				a.log.Warn("could not add the Arr folder as a local folder", "connection", row.ID, "folder", m.EtherRoot, "err", err)
 			}
 		}
 	}
-	if moved, merr := a.migrateArrFileReleases(ctx); merr != nil {
+	if moved, remaining, merr := a.migrateArrFileReleasesCount(ctx); merr != nil {
 		if a.log != nil {
 			a.log.Warn("could not move saved Arr file choices yet", "err", merr)
 		}
-	} else if moved > 0 && a.resolver != nil {
-		a.resolver.ReloadStoredChoices(ctx)
+	} else {
+		if remaining == 0 {
+			a.arrFileMigrationDone.Store(true)
+		}
+		if moved > 0 && a.resolver != nil {
+			a.resolver.ReloadStoredChoices(ctx)
+		}
 	}
 	return disc, nil
+}
+
+// maybeMigrateArrFileReleases runs as a Runner OnScanFinished hook so
+// pre-0.4 arr-file: pins, viewer choices, and resume rows migrate as
+// soon as the first local scan populates local_files (rather than
+// waiting for another Arr sync). Once zero arr-file: rows remain, the
+// atomic gate makes subsequent scans a zero-query no-op.
+func (a *App) maybeMigrateArrFileReleases(ctx context.Context, _ localmedia.Root) {
+	if a.arrFileMigrationDone.Load() {
+		return
+	}
+	moved, remaining, err := a.migrateArrFileReleasesCount(ctx)
+	if err != nil {
+		if a.log != nil {
+			a.log.Warn("could not move saved Arr file choices after scan", "err", err)
+		}
+		return
+	}
+	if remaining == 0 {
+		a.arrFileMigrationDone.Store(true)
+	}
+	if moved > 0 && a.resolver != nil {
+		a.resolver.ReloadStoredChoices(ctx)
+	}
 }
 
 // migrateArrFileReleases moves stored release references from the
@@ -318,95 +389,116 @@ func (a *App) discoverArrLocalRoots(ctx context.Context, row config.ArrIntegrati
 // choices (resolver_viewer_choices) and resume rows
 // (playback_resume). Watch state and history are keyed by title,
 // not by release, so they need no move. A row whose file has not
-// been scanned yet is left untouched and retried on the next Arr
-// sync; nothing is deleted on uncertainty. It returns how many
-// rows were rewritten.
+// been scanned yet is left untouched and retried after the next scan;
+// nothing is deleted on uncertainty. It returns how many rows were
+// rewritten.
 func (a *App) migrateArrFileReleases(ctx context.Context) (int, error) {
+	moved, _, err := a.migrateArrFileReleasesCount(ctx)
+	return moved, err
+}
+
+func (a *App) migrateArrFileReleasesCount(ctx context.Context) (int, int, error) {
 	svc := a.localMediaService()
 	if svc == nil || a.db == nil {
-		return 0, nil
+		return 0, 0, nil
 	}
-	moved := 0
+	moved, remaining := 0, 0
 	for _, table := range []string{"resolver_pins", "resolver_viewer_choices", "playback_resume"} {
-		n, err := a.migrateArrFileTable(ctx, svc, table)
+		n, rem, err := a.migrateArrFileTable(ctx, svc, table)
 		if err != nil {
 			if strings.Contains(err.Error(), "no such table") || strings.Contains(err.Error(), "does not exist") {
 				continue
 			}
-			return moved, err
+			return moved, remaining, err
 		}
 		moved += n
+		remaining += rem
 	}
-	return moved, nil
+	return moved, remaining, nil
 }
 
-func (a *App) migrateArrFileTable(ctx context.Context, svc *localmedia.Service, table string) (int, error) {
+func (a *App) migrateArrFileTable(ctx context.Context, svc *localmedia.Service, table string) (int, int, error) {
 	rows, err := a.db.QueryContext(ctx, `SELECT rating_key, release_id, release_json FROM `+table+` WHERE release_json LIKE '%arr-file:%'`)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
+	}
+	type pendingKey struct {
+		key       core.RatingKey
+		releaseID string
 	}
 	type pending struct {
 		key       core.RatingKey
 		releaseID string
 		rel       core.Release
 	}
+	seen := map[pendingKey]bool{}
 	var todo []pending
 	for rows.Next() {
 		var keyInt int64
 		var id, data string
 		if err := rows.Scan(&keyInt, &id, &data); err != nil {
 			_ = rows.Close()
-			return 0, err
+			return 0, 0, err
 		}
 		var rel core.Release
 		if json.Unmarshal([]byte(data), &rel) != nil || !strings.HasPrefix(rel.GUID, "arr-file:") {
 			continue
 		}
-		todo = append(todo, pending{key: core.RatingKey(keyInt), releaseID: id, rel: rel})
+		pk := pendingKey{key: core.RatingKey(keyInt), releaseID: id}
+		if seen[pk] {
+			continue
+		}
+		seen[pk] = true
+		todo = append(todo, pending{key: pk.key, releaseID: id, rel: rel})
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, err
+		return 0, 0, err
 	}
 	_ = rows.Close()
 
-	moved := 0
+	moved, remaining := 0, 0
 	for _, p := range todo {
 		replacement, ok := a.localReplacementForArrRelease(ctx, svc, p.key, p.rel)
 		if !ok {
+			remaining++
 			continue
 		}
 		data, err := json.Marshal(replacement)
 		if err != nil {
-			return moved, err
+			return moved, remaining, err
 		}
 		res, err := a.db.ExecContext(ctx, `UPDATE `+table+` SET release_id=?, release_json=? WHERE rating_key=? AND release_id=?`,
 			replacement.ID, string(data), int64(p.key), p.releaseID)
 		if err != nil {
-			return moved, err
+			return moved, remaining, err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			moved++
+			moved += int(n)
 		}
 	}
-	return moved, nil
+	return moved, remaining, nil
 }
 
 // localReplacementForArrRelease finds the local-file release for
-// the same title and file: same file name wins, then same size,
+// the same title and file: same file name wins (including retired
+// .strm names that dropped the .strm suffix), then same size,
 // then a single candidate. Anything ambiguous is left alone.
 func (a *App) localReplacementForArrRelease(ctx context.Context, svc *localmedia.Service, key core.RatingKey, old core.Release) (core.Release, bool) {
-	tmdb := key.TMDB()
-	if tmdb == 0 {
+	ids := old.TitleIDs
+	if tmdb := key.TMDB(); tmdb > 0 {
+		ids.TMDB = tmdb
+	}
+	if ids.TMDB == 0 && ids.IMDB == "" && ids.TVDB == 0 {
 		return core.Release{}, false
 	}
 	var id localmedia.TitleIdentity
 	season, episode := -1, 0
 	switch key.Kind() {
 	case core.KindMovie:
-		id = localmedia.IdentityFromIDs(core.IDs{TMDB: tmdb}, "movie")
+		id = localmedia.IdentityFromIDs(ids, "movie")
 	case core.KindEpisode:
-		id = localmedia.IdentityFromIDs(core.IDs{TMDB: tmdb}, "episode")
+		id = localmedia.IdentityFromIDs(ids, "episode")
 		season, episode = key.Season(), key.Episode()
 	default:
 		return core.Release{}, false
@@ -418,6 +510,20 @@ func (a *App) localReplacementForArrRelease(ctx context.Context, svc *localmedia
 	for _, c := range candidates {
 		if c.Name == old.Name {
 			return c, true
+		}
+	}
+	// Retired arr-file .strm releases stored the stem without ".strm"
+	// and Size 0, while native local .strm releases keep ".strm".
+	if old.Size == 0 && old.Name != "" {
+		var byStem []core.Release
+		for _, c := range candidates {
+			if strings.HasSuffix(strings.ToLower(c.Name), ".strm") &&
+				strings.TrimSuffix(c.Name, filepath.Ext(c.Name)) == old.Name {
+				byStem = append(byStem, c)
+			}
+		}
+		if len(byStem) == 1 {
+			return byStem[0], true
 		}
 	}
 	if old.Size > 0 {
@@ -443,6 +549,22 @@ func (a *App) storeArrLocalRoots(ctx context.Context, disc ArrRootDiscovery) err
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	// Load existing non-manual mappings so a temporarily offline NAS
+	// folder during an Arr sync does not wipe out a previously verified
+	// mapping. If the previous folder IS readable and failed checks, it
+	// is replaced with unseen (ether_root='').
+	prevDiscovered := map[string]string{}
+	if rows, qerr := tx.QueryContext(ctx, `SELECT arr_root, ether_root FROM arr_local_roots WHERE connection_id=? AND manual=0 AND ether_root<>''`, disc.ConnectionID); qerr == nil {
+		for rows.Next() {
+			var ar, er string
+			if rows.Scan(&ar, &er) == nil {
+				prevDiscovered[ar] = er
+			}
+		}
+		_ = rows.Close()
+	}
+
 	if _, err := tx.ExecContext(ctx, `DELETE FROM arr_local_roots WHERE connection_id=?`, disc.ConnectionID); err != nil {
 		return err
 	}
@@ -458,8 +580,15 @@ func (a *App) storeArrLocalRoots(ctx context.Context, disc ArrRootDiscovery) err
 		}
 	}
 	for _, unseen := range disc.Unseen {
+		preserved := ""
+		for prevArr, prevEther := range prevDiscovered {
+			if sameArrPath(prevArr, unseen) && !readableDir(prevEther) {
+				preserved = prevEther
+				break
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO arr_local_roots(connection_id,arr_root,ether_root,manual,updated_at) VALUES(?,?,?,0,?) ON CONFLICT DO NOTHING`,
-			disc.ConnectionID, unseen, "", now); err != nil {
+			disc.ConnectionID, unseen, preserved, now); err != nil {
 			return err
 		}
 	}
@@ -472,7 +601,7 @@ func (a *App) arrPathMappings(ctx context.Context, row config.ArrIntegration) []
 	var out []ArrPathMapping
 	if row.ArrPath != "" && row.EtherPath != "" {
 		out = append(out, ArrPathMapping{
-			ArrRoot:   strings.TrimRight(slashArrPath(row.ArrPath), "/"),
+			ArrRoot:   normalizeArrPath(row.ArrPath),
 			EtherRoot: filepath.Clean(row.EtherPath), Manual: true,
 		})
 	}
@@ -493,7 +622,7 @@ func (a *App) arrPathMappings(ctx context.Context, row config.ArrIntegration) []
 		m.Manual = manual != 0
 		duplicate := false
 		for _, have := range out {
-			if have.ArrRoot == m.ArrRoot && have.EtherRoot == m.EtherRoot {
+			if sameArrPath(have.ArrRoot, m.ArrRoot) && have.EtherRoot == m.EtherRoot {
 				duplicate = true
 			}
 		}
@@ -531,15 +660,31 @@ func (a *App) arrFolderError(ctx context.Context, row config.ArrIntegration) str
 }
 
 // ensureArrLocalRoot makes one mapped Ether folder a Local folders
-// root: an existing root is used as-is, otherwise the folder joins
-// the "Movies on disk" / "Shows on disk" library for its kind.
+// root: an existing root covering the folder is used as-is, an
+// overlapping ancestor over an existing child root is skipped to avoid
+// double-scanning, and otherwise the folder joins the "Movies on disk"
+// / "Shows on disk" library for its kind.
 func (a *App) ensureArrLocalRoot(ctx context.Context, svc *localmedia.Service, row config.ArrIntegration, m ArrPathMapping) error {
+	if !readableDir(m.EtherRoot) {
+		return nil
+	}
+	a.localRootMu.Lock()
+	defer a.localRootMu.Unlock()
+
 	roots, err := svc.ListRoots(ctx, 0)
 	if err != nil {
 		return err
 	}
 	for _, r := range roots {
-		if sameFolder(r.Path, m.EtherRoot) {
+		if folderCovers(r.Path, m.EtherRoot) {
+			return nil
+		}
+	}
+	for _, r := range roots {
+		if folderCovers(m.EtherRoot, r.Path) {
+			if a.log != nil {
+				a.log.Warn("skipping Arr folder that encloses an existing local root", "connection", row.ID, "folder", m.EtherRoot, "existing", r.Path)
+			}
 			return nil
 		}
 	}
@@ -606,22 +751,27 @@ func (a *App) localTitleFileIssue(ctx context.Context, row config.ArrIntegration
 	return "unknown"
 }
 
-// hasAnyLocalEpisode reports whether any episode file is matched to
-// a show identity, without naming a season or episode.
+// hasAnyLocalEpisode reports whether any readable episode file on an
+// online root is matched to a show identity, without naming a season
+// or episode.
 func (a *App) hasAnyLocalEpisode(ctx context.Context, id localmedia.TitleIdentity) bool {
 	if a.db == nil || id.TMDB == 0 {
 		return false
 	}
 	var one int
-	err := a.db.QueryRowContext(ctx, `SELECT 1 FROM local_files WHERE match_state='matched' AND match_kind='episode' AND tmdb=? AND missing_since=0 LIMIT 1`, id.TMDB).Scan(&one)
+	err := a.db.QueryRowContext(ctx, `SELECT 1 FROM local_files f
+		JOIN local_roots r ON r.id=f.root_id
+		WHERE f.match_state='matched' AND f.match_kind='episode' AND f.tmdb=?
+		AND f.missing_since=0 AND f.unreadable=0 AND r.online<>0
+		LIMIT 1`, id.TMDB).Scan(&one)
 	return err == nil && one == 1
 }
 
 // arrEventDirs translates the Arr paths a webhook named into
 // targeted rescans: (root id, directory relative to the root)
-// pairs, deduplicated. An existing folder rescans itself; anything
-// else rescans its parent folder, so a deleted file or folder is
-// seen by the scan that walks the parent.
+// pairs, deduplicated. An existing folder or a vanished folder already
+// recorded in local_dirs rescans itself (avoiding a full root walk on
+// MovieDelete/SeriesDelete); anything else rescans its parent folder.
 func (a *App) arrEventDirs(ctx context.Context, row config.ArrIntegration, paths []string) [][2]string {
 	svc := a.localMediaService()
 	if svc == nil || len(paths) == 0 {
@@ -644,7 +794,7 @@ func (a *App) arrEventDirs(ctx context.Context, row config.ArrIntegration, paths
 				etherAbs = filepath.Join(m.EtherRoot, filepath.FromSlash(rel))
 				break
 			}
-			if strings.TrimRight(slashArrPath(raw), "/") == m.ArrRoot {
+			if sameArrPath(raw, m.ArrRoot) {
 				etherAbs = m.EtherRoot
 				break
 			}
@@ -654,20 +804,16 @@ func (a *App) arrEventDirs(ctx context.Context, row config.ArrIntegration, paths
 		}
 		dir := etherAbs
 		if fi, err := os.Stat(etherAbs); err != nil || !fi.IsDir() {
-			dir = filepath.Dir(etherAbs)
+			if !a.isKnownLocalDir(ctx, roots, etherAbs) {
+				dir = filepath.Dir(etherAbs)
+			}
 		}
 		for _, root := range roots {
-			rel, err := filepath.Rel(filepath.Clean(root.Path), dir)
-			if err != nil {
+			rel, ok := folderRel(root.Path, dir)
+			if !ok {
 				continue
 			}
-			if rel == "." {
-				rel = ""
-			}
-			if rel != "" && !filepath.IsLocal(rel) {
-				continue
-			}
-			pair := [2]string{fmt.Sprint(root.ID), filepath.ToSlash(rel)}
+			pair := [2]string{fmt.Sprint(root.ID), rel}
 			if !seen[pair] {
 				seen[pair] = true
 				out = append(out, pair)
@@ -676,6 +822,23 @@ func (a *App) arrEventDirs(ctx context.Context, row config.ArrIntegration, paths
 		}
 	}
 	return out
+}
+
+func (a *App) isKnownLocalDir(ctx context.Context, roots []localmedia.Root, abs string) bool {
+	if a.db == nil {
+		return false
+	}
+	for _, root := range roots {
+		rel, ok := folderRel(root.Path, abs)
+		if !ok || rel == "" {
+			continue
+		}
+		var one int
+		if a.db.QueryRowContext(ctx, `SELECT 1 FROM local_dirs WHERE root_id=? AND relpath=?`, root.ID, rel).Scan(&one) == nil && one == 1 {
+			return true
+		}
+	}
+	return false
 }
 
 // rescanArrEventFolders turns one Arr webhook into targeted
@@ -690,12 +853,52 @@ func (a *App) rescanArrEventFolders(ctx context.Context, row config.ArrIntegrati
 	}
 }
 
-func sameFolder(a, b string) bool {
-	clean := func(p string) string {
-		if resolved, err := filepath.EvalSymlinks(p); err == nil {
-			p = resolved
-		}
-		return filepath.Clean(p)
+// canonicalFolder resolves symlinks on p (or on its deepest existing
+// ancestor when p itself has been deleted) and cleans the path.
+func canonicalFolder(p string) string {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
 	}
-	return clean(a) == clean(b)
+	var tail []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
+}
+
+
+// folderRel returns the slash-separated path of child relative to
+// parent when parent equals ("") or encloses child (resolving symlinks
+// on both sides).
+func folderRel(parent, child string) (string, bool) {
+	rel, err := filepath.Rel(canonicalFolder(parent), canonicalFolder(child))
+	if err != nil {
+		return "", false
+	}
+	if rel == "." {
+		return "", true
+	}
+	if !filepath.IsLocal(rel) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+func folderCovers(parent, child string) bool {
+	_, ok := folderRel(parent, child)
+	return ok
 }

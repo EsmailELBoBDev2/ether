@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 )
 
 func TestLibrariesConsoleCRUDAndFilterBrowse(t *testing.T) {
@@ -180,6 +181,63 @@ func TestLibrariesConsoleCollectionSource(t *testing.T) {
 	}
 	if w = call("POST", "/"+id, ""); w.Code != 200 {
 		t.Fatalf("deleted collection decorate %d %s", w.Code, w.Body)
+	}
+}
+
+func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
+	a := setupTestApp(t, true)
+	ctx := t.Context()
+	decl := plugins.MediaKindMeta{
+		Key: "book", Label: "Books", Media: "book",
+		Library: plugins.KindLibraryDecl{Name: "Books"},
+		Levels:  []plugins.KindLevel{{Key: "book", Label: "Book", Playable: true}},
+		Sync:    plugins.KindSyncDecl{Mode: plugins.KindSyncPush},
+	}
+	const plugin = "ether.collection-test"
+	root := t.TempDir()
+	if _, err := a.pluginsRT.kindCatalog.RegisterHostKind(ctx, adapters.HostKind{
+		PluginID: plugin, Kind: decl, Root: func() string { return root },
+		Resolve: func(context.Context, core.KindItem) ([]core.PlayableSource, error) {
+			return nil, core.ErrNotAvailable
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.pluginsRT.pluginitems.UpsertItems(ctx, plugin, decl.Key, []core.KindItem{
+		{ID: "picked", Level: "book", Title: "Listed Book", Playable: true},
+		{ID: "other", Level: "book", Title: "Unlisted Book", Playable: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	kind := core.PluginMediaType(plugin, decl.Key)
+	spec, err := a.collections.CreateSpec(ctx, core.CollectionSpec{
+		Name: "Books to read", MediaType: string(kind),
+		Sources: []core.CollectionSource{{Kind: "titles", Keys: []string{
+			string(core.NewItemRef(plugin, decl.Key, "picked")),
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&librariesConsole{app: a}).handler()
+	call := func(path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		return w
+	}
+	registry := call("/collection-sources", "")
+	if registry.Code != 200 || !strings.Contains(registry.Body.String(), `"mediaTypes":["`+string(kind)+`"]`) {
+		t.Fatalf("collection sources %d %s", registry.Code, registry.Body)
+	}
+	created := call("/", `{"name":"Reading room","collectionId":`+spec.ID+`,"mediaType":"`+string(kind)+`"}`)
+	var lib libraryDTO
+	if created.Code != 201 || json.Unmarshal(created.Body.Bytes(), &lib) != nil || !lib.IsPluginBacked() {
+		t.Fatalf("create %d %s", created.Code, created.Body)
+	}
+	browse := call("/"+strconv.FormatInt(int64(lib.ID), 10)+"/items", "")
+	if browse.Code != 200 || !strings.Contains(browse.Body.String(), "Listed Book") || strings.Contains(browse.Body.String(), "Unlisted Book") {
+		t.Fatalf("collection browse %d %s", browse.Code, browse.Body)
 	}
 }
 

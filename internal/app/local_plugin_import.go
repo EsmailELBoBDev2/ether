@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 )
 
@@ -278,7 +279,7 @@ func (a *App) ensureImportedRoot(ctx context.Context, svc *localmedia.Service, f
 		}
 	}
 	if libID == 0 {
-		lib, err := a.libraries.CreateLocalFolders(ctx, "Local folders", core.Presentations{})
+		lib, err := a.libraries.CreateLocalFolders(ctx, "Local folders", core.Presentations{}, libraries.WithoutClientPresentations())
 		if err != nil {
 			return importedRootTarget{}, false, err
 		}

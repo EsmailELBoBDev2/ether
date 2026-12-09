@@ -334,6 +334,12 @@ func (s *Service) CreateCollection(ctx context.Context, name string, collectionI
 	return lib, nil
 }
 
+// WithoutClientPresentations keeps a local folders library as a source for
+// existing catalogue libraries until the owner chooses to publish it.
+func WithoutClientPresentations() CreateOption {
+	return func(lib *core.Library) { lib.Present = core.Presentations{} }
+}
+
 // CreateLocalFolders saves a native local-files library (0.4). It has no
 // media type: movies, shows and personal video are worked out per file by
 // internal/localmedia. Its catalogue membership source is "local:<id>",

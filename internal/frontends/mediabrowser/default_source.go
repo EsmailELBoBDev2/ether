@@ -1,6 +1,7 @@
 package mediabrowser
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -50,6 +51,28 @@ func (i *instance) defaultMediaSource(r *http.Request, viewer *frontend.Viewer, 
 		}
 	}
 	return source
+}
+
+// warmCachedDetail repeats warmDetail for a detail page served from the
+// browse cache. The handler marked key only when its own conditions held (a
+// movie or episode, no version handle, not a book), and the cache key covers
+// the URL, credentials and device, so the same warm-up runs again.
+func (i *instance) warmCachedDetail(r *http.Request, key frontend.RatingKey) {
+	v, _, err := i.viewer(r)
+	if err != nil || v == nil {
+		return
+	}
+	// The warm-up's own admission outlives the response; only its synchronous
+	// checks are bounded here and tied to the instance lifetime.
+	base := context.WithoutCancel(r.Context())
+	req := r.Clone(base)
+	i.startBackground(func(life context.Context) {
+		ctx, cancel := context.WithTimeout(base, cachedDetailWarmLimit)
+		defer cancel()
+		stop := context.AfterFunc(life, cancel)
+		defer stop()
+		i.warmDetail(req.WithContext(ctx), v, key)
+	})
 }
 
 // warmDetail starts the broker's detail-page warm-up for a playable item.

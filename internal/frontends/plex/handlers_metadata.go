@@ -253,7 +253,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			// A plugin item is authorized by the Experience lookup itself; the
 			// built-in visibility policy maps a projected type onto a built-in
 			// section and would wrongly hide a music/photo item.
-			if err == nil && !k.IsPluginKey() && !s.visibleTitle(ctx, pr.User, t) {
+			if err == nil && !s.isExpKindKey(k) && !s.visibleTitle(ctx, pr.User, t) {
 				err = frontend.ErrNotFound
 			}
 			// Policy/storage reads can fail closed on cancellation. Do not turn
@@ -316,7 +316,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				// so a warm-up that needs a search can join the same work.
 				// Plugin items resolve through their plugin rather than the
 				// built-in catalogue search cache or detail prewarmer.
-				if !playProbed && !t.Key.IsPluginKey() {
+				if !playProbed && !s.isExpKindKey(t.Key) {
 					if variants := s.svc().variants; pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, t.Key) && variants != nil {
 						// Repeated metadata fetches while the same page is being
 						// watched must not retry a failed search on every fetch.
@@ -410,7 +410,7 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 	var preload []frontend.RatingKey
 	seenPreload := make(map[frontend.RatingKey]bool, len(keys)*2)
 	addPreload := func(k frontend.RatingKey) {
-		if k != 0 && !k.IsPluginKey() && !seenPreload[k] {
+		if k != 0 && !s.isExpKindKey(k) && !seenPreload[k] {
 			seenPreload[k] = true
 			preload = append(preload, k)
 		}
@@ -487,10 +487,10 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 			if err != nil || t == nil {
 				continue
 			}
-			if !k.IsPluginKey() {
+			if !s.isExpKindKey(k) {
 				checkSeries = append(checkSeries, *t)
 			}
-			slots = append(slots, batchSlot{isTitle: true, title: t, plugin: k.IsPluginKey()})
+			slots = append(slots, batchSlot{isTitle: true, title: t, plugin: s.isExpKindKey(k)})
 		}
 	}
 
@@ -700,7 +700,7 @@ func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *fronte
 		memo = showEpisodes{}
 	}
 	if children && t.Type == frontend.TypeShow {
-		if t.Key.IsPluginKey() {
+		if s.isExpKindKey(t.Key) {
 			if kids, err := s.kindChildrenForParent(ctx, pr, t); err == nil {
 				base, _ := s.kindSectionBaseForTitle(ctx, t)
 				rendered := s.renderTitles(ctx, pr, kids, renderOpts{media: true, inSection: true, storedOnly: true, skipLeafCounts: true})
@@ -952,7 +952,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx = frontend.WithColdDetail(ctx, k)
 	parent, err := s.metadataTitle(ctx, pr, k)
-	if err == nil && !k.IsPluginKey() && !s.visibleTitle(ctx, pr.User, parent) {
+	if err == nil && !s.isExpKindKey(k) && !s.visibleTitle(ctx, pr.User, parent) {
 		err = frontend.ErrNotFound
 	}
 	if err != nil {
@@ -968,7 +968,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.rememberTitle(parent) // seasons render the show's studio/year/logo
-	if k.IsPluginKey() {
+	if s.isExpKindKey(k) {
 		kids, err := s.kindChildrenForParent(ctx, pr, parent)
 		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 			s.writeErr(w, r, err)
@@ -1178,7 +1178,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		ctx = frontend.WithCompleteEpisodeList(ctx, k)
 	}
 	parent, err := s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, k)
-	if err == nil && !k.IsPluginKey() && !s.visibleTitle(ctx, pr.User, parent) {
+	if err == nil && !s.isExpKindKey(k) && !s.visibleTitle(ctx, pr.User, parent) {
 		err = frontend.ErrNotFound
 	}
 	if err != nil {
@@ -1204,7 +1204,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	mc.Title1 = parent.Title
 	mc.Title2 = "All Episodes"
 	mc.ViewGroup = "episode"
-	if k.IsPluginKey() {
+	if s.isExpKindKey(k) {
 		if base, ok := s.kindSectionBaseForTitle(ctx, parent); ok {
 			switch base {
 			case plexBaseArtist:
@@ -1256,7 +1256,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 			recorded++
 		}
 	}
-	mc.Metadata = s.renderTitles(ctx, pr, eps[lo:hi], renderOpts{media: true, inSection: true, storedOnly: k.IsPluginKey()})
+	mc.Metadata = s.renderTitles(ctx, pr, eps[lo:hi], renderOpts{media: true, inSection: true, storedOnly: s.isExpKindKey(k)})
 	mc.Size = len(mc.Metadata)
 	if pr.HasPage {
 		mc.SetPage(lo, len(eps))
@@ -2005,7 +2005,7 @@ func (s *Server) scheduleSingleDetailWarm(ctx context.Context, pr *Request, t *f
 // Detail-family GETs schedule preparation. Flagged Plex clients retain their
 // bounded cached-source probe exception so their first subtitle picker works.
 func (s *Server) scheduleDetailWarm(ctx context.Context, pr *Request, t *frontend.Title) {
-	if t == nil || pr == nil || pr.User == nil || t.Key.IsPluginKey() || !isPlayable(t.Type) || libraryToolClient(pr) {
+	if t == nil || pr == nil || pr.User == nil || s.isExpKindKey(t.Key) || !isPlayable(t.Type) || libraryToolClient(pr) {
 		return
 	}
 	// Persisted tracks already describe the selected resume source. Version
@@ -2029,7 +2029,7 @@ func webTrackPickerClient(pr *Request) bool {
 }
 
 func (s *Server) revealDetail(pr *Request, t *frontend.Title) {
-	if t == nil || pr == nil || pr.User == nil || t.Key.IsPluginKey() || libraryToolClient(pr) {
+	if t == nil || pr == nil || pr.User == nil || s.isExpKindKey(t.Key) || libraryToolClient(pr) {
 		return
 	}
 	switch t.Type {

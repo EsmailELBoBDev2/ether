@@ -109,7 +109,7 @@ func mbDeclaredNonVideo(t frontend.Title) bool {
 // do not. Undeclared titles keep the projected show/season rule.
 func mbIsFolder(t frontend.Title) bool {
 	switch t.MBItemType {
-	case "Series", "Season", "MusicArtist", "MusicAlbum", "PhotoAlbum":
+	case "Series", "Season", "Folder", "MusicArtist", "MusicAlbum", "PhotoAlbum":
 		return true
 	case "Movie", "Episode", "Video", "Audio", "AudioBook", "Book", "Photo":
 		return false
@@ -130,7 +130,7 @@ func mbMediaType(t frontend.Title) (string, bool) {
 		return "Book", true
 	case "Photo":
 		return "Photo", true
-	case "Series", "Season", "MusicArtist", "MusicAlbum", "PhotoAlbum":
+	case "Series", "Season", "Folder", "MusicArtist", "MusicAlbum", "PhotoAlbum":
 		return "", false
 	}
 	if t.Type == "movie" || t.Type == "episode" {
@@ -218,7 +218,7 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 	if kind == "MusicAlbum" || kind == "Audio" {
 		attachMusicArtistCredits(m, t)
 	}
-	if t.Key.IsPluginKey() && t.ParentKey == 0 && t.LibraryID > 0 {
+	if (t.Key.IsPluginKey() || t.Key.IsLocalPersonalKey()) && t.ParentKey == 0 && t.LibraryID > 0 {
 		if id, err := ids.GUID(ids.View, int64(t.LibraryID)); err == nil {
 			m["ParentId"] = id
 		}
@@ -1783,7 +1783,7 @@ func (i *instance) writeItemsByID(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	page.Items = i.libraryTitleFilter(r, v, facetView(r), page.Items)
 	page.Items = slices.DeleteFunc(page.Items, func(title frontend.Title) bool {
-		return title.Key.IsPluginKey() && !q.MatchesItemTypes(title)
+		return (title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey()) && !q.MatchesItemTypes(title)
 	})
 	page.Total = len(page.Items)
 	i.page(w, r, v, page, 0)
@@ -1888,7 +1888,7 @@ func (i *instance) ancestors(w http.ResponseWriter, r *http.Request) {
 		i.applyListedRatings(item, ratingFacts, t.Key)
 		items = append(items, item)
 	}
-	if key.IsPluginKey() {
+	if key.IsPluginKey() || key.IsLocalPersonalKey() {
 		// Experience exposes the hierarchy root first. A root item has no
 		// title ancestors, so read its own library ID without expanding it.
 		var libraryID frontend.LibraryID

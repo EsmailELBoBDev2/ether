@@ -44,7 +44,7 @@ const (
 // The resolver returns nil (nothing to wait for) when results are cached,
 // a search is cooling off, or both refill slots are busy.
 func (i *instance) refillDetailSearch(r *http.Request, title frontend.Title) {
-	if i.host.Editions == nil || r == nil || title.Key.IsPluginKey() || (title.Type != "movie" && title.Type != "episode") {
+	if i.host.Editions == nil || r == nil || title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey() || (title.Type != "movie" && title.Type != "episode") {
 		return
 	}
 	if !title.Released.IsZero() && title.Released.After(time.Now()) {
@@ -160,7 +160,7 @@ func (i *instance) releaseVariants(r *http.Request, scope frontend.VersionScope,
 	}
 	t := title
 	ctx := i.identityContext(r)
-	if t.Key.IsPluginKey() {
+	if t.Key.IsPluginKey() || t.Key.IsLocalPersonalKey() {
 		ctx = frontend.WithLocalResponse(ctx)
 	}
 	variants, err := i.host.Editions.Variants(ctx, frontend.ResolveRequest{Title: &t, Client: scope.Caps, User: scope.Viewer}, frontend.MaxVariants)

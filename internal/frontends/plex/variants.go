@@ -630,10 +630,10 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 			// (labels=true), never on cold list renders. Tag explicit Play so
 			// playback resolves are never gated by discovery shares or LocalResponse.
 			vctx := ctx
-			if p.key.IsPluginKey() {
+			if s.isExpKindKey(p.key) {
 				vctx = frontend.WithoutLocalResponse(frontend.WithIndexerPurpose(vctx, frontend.IndexerPurposePlayback))
 			}
-			plan, err := source.VersionSlots(vctx, frontend.ResolveRequest{Title: &titles[0], Client: s.clientCapsForKey(pr, p.key), User: pr.User}, frontend.MaxVariants, p.key.IsPluginKey())
+			plan, err := source.VersionSlots(vctx, frontend.ResolveRequest{Title: &titles[0], Client: s.clientCapsForKey(pr, p.key), User: pr.User}, frontend.MaxVariants, s.isExpKindKey(p.key))
 			if err != nil {
 				return nil, err
 			}
@@ -644,14 +644,14 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 				_, issued := s.playIDs.releases(ik, s.now())
 				// Plugin sources can publish a cold menu at play intent.
 				// Catalogue positions need a list the client already saw.
-				if p.key.IsPluginKey() || (!issued && (p.requestedPart != 0 || p.mediaIndex == 0)) {
+				if s.isExpKindKey(p.key) || (!issued && (p.requestedPart != 0 || p.mediaIndex == 0)) {
 					s.playIDs.issueConfiguredSlots(ik, plan, s.now())
 				}
 			}
 		}
 	}
 	// Kind items with a slot provider use their own source when its menu is empty.
-	if s.versionFlows != nil && !configured && !(hasSlots && p.key.IsPluginKey()) {
+	if s.versionFlows != nil && !configured && !(hasSlots && s.isExpKindKey(p.key)) {
 		ik := s.playIdentityFor(pr, p.key)
 		// Freeze the list this client was issued, not an empty one: when
 		// the shared row has expired (90s pre-play TTL) or was never
@@ -718,7 +718,7 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		return s.prepareForRelease(openCtx, pr.User, key, caps, release, true)
 	}
 	retry := func(err error) (*frontend.PlaySession, error) {
-		if !allowSlotDiscovery || key.IsPluginKey() {
+		if !allowSlotDiscovery || s.isExpKindKey(key) {
 			return nil, err
 		}
 		lang := ""
@@ -749,7 +749,7 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		// A cold slot can discover its first copy, but must fulfill the slot.
 		release = selector
 	}
-	if !key.IsPluginKey() {
+	if !s.isExpKindKey(key) {
 		if _, ok := s.playback().(frontend.ExactVariantPlayback); !ok {
 			return nil, frontend.ErrVersionUnavailable
 		}
@@ -812,7 +812,7 @@ type variantWatches struct {
 // a library timeline entry tells the open page to reload, as PMS does on a
 // metadata change, so Play Version is there without leaving the page.
 func (s *Server) watchVariants(pr *Request, t *frontend.Title) {
-	if s.svc().variants == nil || pr == nil || pr.User == nil || t == nil || t.Key.IsPluginKey() {
+	if s.svc().variants == nil || pr == nil || pr.User == nil || t == nil || s.isExpKindKey(t.Key) {
 		return
 	}
 	key := fmt.Sprintf("%d|%s|%d", pr.User.ID, pr.ClientID, t.Key)

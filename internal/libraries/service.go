@@ -600,7 +600,7 @@ func (s *Service) SetRules(ctx context.Context, id core.LibraryID, rules []core.
 		return err
 	}
 	pinnedType := ""
-	if lib.Source == core.LibraryPlugin {
+	if lib.IsPluginBacked() {
 		pinnedType = "mixed"
 	}
 	switch {
@@ -620,7 +620,7 @@ func (s *Service) SetRules(ctx context.Context, id core.LibraryID, rules []core.
 		normalized[i] = cp
 	}
 	compile := s.compileCatalogueRules
-	if lib.Source == core.LibraryPlugin {
+	if lib.IsPluginBacked() {
 		compile = func(specs []core.LibraryExclusion, fallback string) (*libraryfilter.Filter, error) {
 			if s.compilePluginPolicy != nil {
 				return s.compilePluginPolicy(ctx, lib.ID, specs, fallback)

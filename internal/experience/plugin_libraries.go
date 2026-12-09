@@ -1119,9 +1119,16 @@ func (s *Service) pluginCursorScope(ctx context.Context, scope string) string {
 // and restart inside the same request. Bound recovery under sustained writes
 // so a reader never spins while holding the frontend request.
 func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib *core.Library, q frontend.ItemQuery, read func(string, func(int, string)) (core.Page, error)) (core.Page, error) {
+	if lib != nil && lib.Source == core.LibraryCollection {
+		if _, ok := s.d.PluginLibraries.(interface {
+			CollectionBrowseRevision(context.Context, core.Library) (string, error)
+		}); !ok {
+			return read("", func(int, string) {})
+		}
+	}
 	revision := func() (string, error) {
 		rev := s.pluginCursorScope(ctx, scope)
-		if lib == nil || lib.Source != core.LibraryCollection {
+		if rev == "" || lib == nil || lib.Source != core.LibraryCollection {
 			return rev, nil
 		}
 		if source, ok := s.d.PluginLibraries.(interface {
@@ -1158,9 +1165,6 @@ func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib
 		current, err := revision()
 		if err != nil {
 			return core.Page{}, err
-		}
-		if current == "" && lib != nil && lib.Source == core.LibraryCollection {
-			return page, nil
 		}
 		if revisionScope != "" && current == revisionScope {
 			s.pluginCursors.put(prefix, older.offset, older.cursor)
@@ -1343,6 +1347,51 @@ func (s *Service) sortTitlesByLastViewed(ctx context.Context, v *core.User, item
 const pluginSearchWindow = 500
 
 func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery, shelfScanContext func() context.Context) (core.Page, error) {
+	if lib.Source == core.LibraryCollection {
+		if reader, ok := s.d.PluginLibraries.(interface {
+			CollectionPartTitles(context.Context, core.Library) ([]core.Title, error)
+		}); ok && len(q.Filter.TabRules) == 0 && q.Filter.TabFallback == "" {
+			parts, err := reader.CollectionPartTitles(core.WithCatalogViewer(ctx, v), lib)
+			if err != nil {
+				return core.Page{}, err
+			}
+			parts, err = s.filterPluginTitles(ctx, v, parts, q)
+			if err != nil {
+				return core.Page{}, err
+			}
+			if len(parts) > 0 {
+				all := q
+				all.Offset, all.Limit, all.AdjacentTo, all.StartAt = 0, 0, 0, 0
+				page, err := s.readPluginLibraryIndexedItems(ctx, v, lib, all, shelfScanContext)
+				if err != nil {
+					return core.Page{}, err
+				}
+				items := append(page.Items, parts...)
+				order := q
+				switch {
+				case q.Sort.IsLastViewed():
+					s.sortTitlesByLastViewed(ctx, v, items, q.Desc)
+				case strings.HasPrefix(string(q.Sort), "field:"):
+					// Parts have no stored numeric sort field. The indexed
+					// items keep their order and the parts follow them.
+				case q.Sort == "" && q.Filter.Query != "":
+					// Keep the existing ranked search results first.
+				default:
+					if order.Sort == "" {
+						order.Sort = core.SortTitle
+					}
+					if err := s.sortTitles(ctx, items, order); err != nil {
+						return core.Page{}, err
+					}
+				}
+				return slicePluginTitles(items, q)
+			}
+		}
+	}
+	return s.readPluginLibraryIndexedItems(ctx, v, lib, q, shelfScanContext)
+}
+
+func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery, shelfScanContext func() context.Context) (core.Page, error) {
 	if v != nil && core.CatalogViewerID(ctx) == 0 {
 		ctx = core.WithCatalogViewer(ctx, v)
 	}

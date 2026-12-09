@@ -3568,6 +3568,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             const present = new Set<string>(
               (evaluate(c, true).buildItems ?? []).map((item) => item.contentKind || item.type),
             );
+            if (c.mediaType === "movie" || c.mediaType === "show") present.add(c.mediaType);
             const mediaTypes = kinds.map((k) => k.key).filter((k) => present.has(k));
             return {
               // Seeded collections are addressed by slug (c1, c2, builtin-

@@ -249,18 +249,18 @@ type App struct {
 	// (heartbeated; see rolling.go).
 	draining atomic.Bool
 
-	tmdb              *tmdb.Client
-	tvmaze            tvmazeVerification
-	libraries         *libraries.Service
+	tmdb                 *tmdb.Client
+	tvmaze               tvmazeVerification
+	libraries            *libraries.Service
 	localMedia           *localmedia.Service
 	localFilesRunner     *localmedia.Runner
 	localRootMu          sync.Mutex
 	arrFileMigrationDone atomic.Bool
-	manualFileBrowser manualFileBrowser
-	libProfiles       *libraryProfiles
-	catalog           *catalog.Catalog
-	catalogJobs       context.Context
-	metadataSources   *core.MetadataSources
+	manualFileBrowser    manualFileBrowser
+	libProfiles          *libraryProfiles
+	catalog              *catalog.Catalog
+	catalogJobs          context.Context
+	metadataSources      *core.MetadataSources
 
 	catalogStatusSnapshot atomic.Pointer[catalog.Stats]
 	// titleRefresh serves app "Refresh metadata" requests (title_refresh.go).
@@ -685,6 +685,17 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	}, CompilePluginPolicy: func(ctx context.Context, id core.LibraryID, specs []core.LibraryExclusion, fallback string) (*libraryfilter.Filter, error) {
 		if a.pluginsRT == nil || a.pluginsRT.pluginitems == nil {
 			return nil, fmt.Errorf("plugin items unavailable")
+		}
+		lib, err := a.libraries.Get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if lib.Source == core.LibraryCollection && lib.IsPluginBacked() {
+			kind, err := a.pluginsRT.pluginitems.GetKind(ctx, lib.PluginID, lib.KindKey)
+			if err != nil {
+				return nil, err
+			}
+			id = kind.LibraryID
 		}
 		return a.pluginsRT.pluginitems.CompilePolicy(ctx, id, specs, fallback)
 	}}); err != nil {

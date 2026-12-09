@@ -575,7 +575,11 @@ func (c *KindCatalog) CollectionBrowseRevision(ctx context.Context, lib core.Lib
 	if err != nil {
 		return "", err
 	}
-	data, err := json.Marshal(tokens)
+	data, err := json.Marshal(struct {
+		Tokens   []string
+		Rules    []core.LibraryExclusion
+		Fallback string
+	}{Tokens: tokens, Rules: lib.Rules, Fallback: lib.VisibilityDefault})
 	if err != nil {
 		return "", err
 	}
@@ -605,6 +609,39 @@ func (c *KindCatalog) collectionBrowseRefs(ctx context.Context, lib core.Library
 		}
 	}
 	return refs, nil
+}
+
+// CollectionPartTitles projects picked audiobook parts by their own keys.
+// The ordinary item index does not contain synthetic or stored part rows.
+func (c *KindCatalog) CollectionPartTitles(ctx context.Context, lib core.Library) ([]core.Title, error) {
+	tokens, err := c.collectionMemberTokens(ctx, lib)
+	if err != nil {
+		return nil, err
+	}
+	var keys []core.RatingKey
+	for _, token := range tokens {
+		if key, err := core.ParseRatingKey(token); err == nil && key.IsPluginKey() {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	views, err := c.ItemsMany(core.WithNoContainerExpand(ctx), keys)
+	if err != nil {
+		return nil, err
+	}
+	allowed, err := c.MembersOf(ctx, lib, keys)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]core.Title, 0, len(keys))
+	for _, key := range keys {
+		if view, ok := views[key]; ok && allowed[key] {
+			out = append(out, view.Title)
+		}
+	}
+	return out, nil
 }
 
 // RootMediaType implements experience.PluginLibraries.

@@ -72,6 +72,11 @@ func TestRankedImageGrantPolicyAndRestart(t *testing.T) {
 	if err != nil || rank != 10 || !wide {
 		t.Fatal("wide thumb lost source membership", err)
 	}
+	plain := httptest.NewRecorder()
+	fresh().Serve(plain, req.WithContext(frontend.WithPlainRowArtwork(req.Context())), tag)
+	if plain.Code != 200 || !frontend.SameImage(art.image, base) {
+		t.Fatalf("previous rank tag should serve plain art: %d %+v", plain.Code, art.image)
+	}
 	allowed = false
 	out = httptest.NewRecorder()
 	fresh().Serve(out, req, tag)

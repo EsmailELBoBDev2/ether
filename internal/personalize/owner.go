@@ -647,7 +647,15 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 		}
 		titles = pool.recent
 	} else {
-		page, err := e.catalog.Browse(ctx, q)
+		var page core.Page
+		var err error
+		if sectionID > 0 && e.opts.BrowsePageLibrary != nil {
+			// Mixed libraries have no per-media pool. Page their stored
+			// membership directly so older local titles still reach this row.
+			page, err = e.opts.BrowsePageLibrary(ctx, core.LibraryID(sectionID), q)
+		} else {
+			page, err = e.catalog.Browse(ctx, q)
+		}
 		if err != nil {
 			return nil
 		}

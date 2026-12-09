@@ -268,7 +268,7 @@ func seedMixedPersonalReadBench(ctx context.Context, db *sql.DB, dialect store.D
 		series = `WITH ids(i) AS (SELECT generate_series(1,CAST(? AS INTEGER))) `
 	}
 	if _, err := db.ExecContext(ctx, series+`INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title)
-	SELECT ?+i,'movie',i,'clip '||substr('0000000'||(1000*i-1),length('0000000'||(1000*i-1))-6),
+	SELECT CAST(? AS BIGINT)+i,'movie',i,'clip '||substr('0000000'||(1000*i-1),length('0000000'||(1000*i-1))-6),
 	'clip '||substr('0000000000'||(1000*i-1),length('0000000000'||(1000*i-1))-9) FROM ids`, n, int64(core.MovieKey(0))); err != nil {
 		return err
 	}
@@ -324,7 +324,7 @@ func seedPersonalReadBatch(ctx context.Context, db *sql.DB, series string, rootI
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, series+`INSERT INTO local_files(id,root_id,relpath,dir,kind,mtime,match_state,created_at,updated_at,personal_runtime)
-		SELECT i,?,i||'.mp4','',1,i,'personal',0,0,1000000000*(i%300+1) FROM ids`, start, end, rootID); err != nil {
+		SELECT i,?,i||'.mp4','',1,i,'personal',0,0,CAST(1000000000 AS BIGINT)*(i%300+1) FROM ids`, start, end, rootID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, series+`INSERT INTO local_personal(file_id,folder_chain,title,library_id,parent_path,mtime)
@@ -335,10 +335,11 @@ func seedPersonalReadBatch(ctx context.Context, db *sql.DB, series string, rootI
 }
 
 func explainPersonalReadBench(ctx context.Context, db *sql.DB, dialect store.Dialect, n int, out io.Writer) error {
-	probes := []struct {
+	type probe struct {
 		name, query string
 		args        []any
-	}{
+	}
+	probes := []probe{
 		{"direct and recursive totals", `SELECT COALESCE(SUM(total),0) FROM local_personal_counts WHERE library_id=7 AND scope='' AND kind=1`, nil},
 		{"folder children", `SELECT COALESCE(SUM(total),0) FROM local_personal_counts WHERE library_id=7 AND scope='' AND direct=1`, nil},
 		{"folder browse", `SELECT e.entry_id FROM local_personal_entries e WHERE e.library_id=7 AND e.scope='' AND e.kind=0 AND e.direct=1 ORDER BY e.title,e.entry_id LIMIT 50`, nil},
@@ -365,6 +366,36 @@ func explainPersonalReadBench(ctx context.Context, db *sql.DB, dialect store.Dia
 		AND NOT EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=2 AND w.rating_key=r.entry_id+? AND w.view_count>0 LIMIT 1 OFFSET 0)
 		ORDER BY r.sort_key LIMIT 50`, []any{fmt.Sprintf("%x", fmt.Sprintf("clip %07d", n-49)), fmt.Sprintf("%x", fmt.Sprintf("clip %07d", n)) + "~", int64(core.LocalKey(0))}},
 	}
+	last := fmt.Sprintf("%07d", n)
+	token := fmt.Sprintf("lib%016xkind1z%xq", 7, last[len(last)-3:])
+	textSearch := `SELECT d.entry_id FROM local_personal_search_fts CROSS JOIN local_personal_search d
+		WHERE local_personal_search_fts MATCH ? AND d.key=local_personal_search_fts.rowid
+		AND d.library_id=7 AND d.kind=1`
+	if dialect == store.Postgres {
+		textSearch = `SELECT d.entry_id FROM local_personal_search d WHERE d.library_id=7 AND d.kind=1
+			AND to_tsvector('simple',d.document) @@ to_tsquery('simple',?)`
+	}
+	probes = append(probes,
+		probe{"scoped title trigram", textSearch, []any{token}},
+		probe{"title equality", `SELECT entry_id FROM local_personal_search WHERE library_id=7 AND kind=1 AND equal_fold=?`, []any{"CLIP " + last}},
+		probe{"title prefix", `SELECT entry_id FROM local_personal_search WHERE library_id=7 AND kind=1 AND folded>=? AND folded<?`, []any{"clip " + last, "clip " + last + "~"}},
+		probe{"title suffix", `SELECT entry_id FROM local_personal_search WHERE library_id=7 AND kind=1 AND reversed>=? AND reversed<?`, []any{reverseBenchTitle(last), reverseBenchTitle(last) + "~"}},
+		probe{"mixed catalogue title order", `SELECT entry_id FROM local_personal_rank_rows WHERE library_id=7 AND scope='~mixed:title' AND kind=3 AND coverage=1 AND ordering=2 AND sort_key>=?
+			ORDER BY sort_key LIMIT 50`, []any{""}},
+		probe{"global console order", `SELECT entry_id FROM local_personal_rank_rows WHERE library_id=0 AND scope='' AND kind=1 AND coverage=0 AND ordering=2 AND sort_key>=?
+			ORDER BY sort_key LIMIT 50`, []any{""}},
+		probe{"dense negative favorite leaf", `SELECT r.entry_id FROM local_personal_rank_rows r
+			WHERE r.library_id=7 AND r.scope='' AND r.kind=1 AND r.coverage=1 AND r.ordering=0
+			AND r.sort_key>=? AND r.sort_key<? AND NOT EXISTS (SELECT 1 FROM favorites_items f
+			WHERE f.viewer_id=2 AND f.kind='title' AND f.subject_id=CAST(r.entry_id+? AS TEXT) LIMIT 1 OFFSET 0)
+			ORDER BY r.sort_key LIMIT 50`, []any{fmt.Sprintf("%x", fmt.Sprintf("clip %07d", n-49)), fmt.Sprintf("%x", "clip "+last) + "~", int64(core.LocalKey(0))}},
+	)
+	for order := 3; order <= 9; order++ {
+		probes = append(probes, probe{fmt.Sprintf("secondary order %d", order),
+			`SELECT entry_id FROM local_personal_rank_rows WHERE library_id=7 AND scope='' AND kind=1 AND coverage=1 AND ordering=? AND sort_key>=?
+			ORDER BY sort_key LIMIT 50`, []any{order, ""}})
+	}
+
 	prefix := "EXPLAIN QUERY PLAN "
 	if dialect == store.Postgres {
 		prefix = "EXPLAIN (ANALYZE, BUFFERS) "
@@ -397,4 +428,12 @@ func explainPersonalReadBench(ctx context.Context, db *sql.DB, dialect store.Dia
 		fmt.Fprintln(out, "```")
 	}
 	return nil
+}
+
+func reverseBenchTitle(s string) string {
+	b := []byte(s)
+	for i, j := 0, len(b)-1; i < j; i, j = i+1, j-1 {
+		b[i], b[j] = b[j], b[i]
+	}
+	return string(b)
 }

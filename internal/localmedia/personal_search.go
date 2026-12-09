@@ -24,7 +24,7 @@ func personalSearchMigration(dialect store.Dialect) string {
 	CREATE TABLE local_personal_search (
 		key %[1]s PRIMARY KEY, library_id BIGINT NOT NULL, kind INTEGER NOT NULL, entry_id BIGINT NOT NULL,
 		tag TEXT NOT NULL, folded TEXT COLLATE %[2]s NOT NULL, equal_fold TEXT COLLATE %[2]s NOT NULL,
-		reversed TEXT COLLATE %[2]s NOT NULL, short_terms TEXT NOT NULL, document TEXT NOT NULL,
+		reversed TEXT COLLATE %[2]s NOT NULL, document TEXT NOT NULL,
 		sort_asc TEXT NOT NULL, sort_desc TEXT NOT NULL, fold_desc TEXT NOT NULL
 	);
 	CREATE INDEX local_personal_search_prefix ON local_personal_search(library_id,kind,folded,key);
@@ -36,30 +36,22 @@ func personalSearchMigration(dialect store.Dialect) string {
 	schema += personalRankTrigger(dialect, "local_personal_folders", "DELETE", "search_delete",
 		fmt.Sprintf("DELETE FROM local_personal_search WHERE key=OLD.id+%d;", rankFolderBase))
 	if dialect == store.Postgres {
-		return schema + `
-		DO $$ BEGIN
-			CREATE EXTENSION IF NOT EXISTS pg_trgm;
-			CREATE INDEX local_personal_search_trgm ON local_personal_search USING gin(document gin_trgm_ops);
-		EXCEPTION WHEN insufficient_privilege OR undefined_file THEN
-			RAISE NOTICE 'local personal search: pg_trgm unavailable';
-		END $$;`
+		return schema + `CREATE INDEX local_personal_search_trgm ON local_personal_search USING gin(to_tsvector('simple',document));`
 	}
 	return schema + `
-	CREATE VIRTUAL TABLE local_personal_search_fts USING fts5(tag, folded, short_terms,
-		content='local_personal_search',content_rowid='key',tokenize='trigram case_sensitive 1');
+	CREATE VIRTUAL TABLE local_personal_search_fts USING fts5(document,
+		content='local_personal_search',content_rowid='key',tokenize='ascii',detail=none,columnsize=0);
 	CREATE TRIGGER local_personal_search_fts_insert AFTER INSERT ON local_personal_search BEGIN
-		INSERT INTO local_personal_search_fts(rowid,tag,folded,short_terms)
-		VALUES(NEW.key,NEW.tag,NEW.folded,NEW.short_terms);
+		INSERT INTO local_personal_search_fts(rowid,document) VALUES(NEW.key,NEW.document);
 	END;
 	CREATE TRIGGER local_personal_search_fts_delete AFTER DELETE ON local_personal_search BEGIN
-		INSERT INTO local_personal_search_fts(local_personal_search_fts,rowid,tag,folded,short_terms)
-		VALUES('delete',OLD.key,OLD.tag,OLD.folded,OLD.short_terms);
+		INSERT INTO local_personal_search_fts(local_personal_search_fts,rowid,document)
+		VALUES('delete',OLD.key,OLD.document);
 	END;
-	CREATE TRIGGER local_personal_search_fts_update AFTER UPDATE ON local_personal_search BEGIN
-		INSERT INTO local_personal_search_fts(local_personal_search_fts,rowid,tag,folded,short_terms)
-		VALUES('delete',OLD.key,OLD.tag,OLD.folded,OLD.short_terms);
-		INSERT INTO local_personal_search_fts(rowid,tag,folded,short_terms)
-		VALUES(NEW.key,NEW.tag,NEW.folded,NEW.short_terms);
+	CREATE TRIGGER local_personal_search_fts_update AFTER UPDATE OF document ON local_personal_search BEGIN
+		INSERT INTO local_personal_search_fts(local_personal_search_fts,rowid,document)
+		VALUES('delete',OLD.key,OLD.document);
+		INSERT INTO local_personal_search_fts(rowid,document) VALUES(NEW.key,NEW.document);
 	END;`
 }
 
@@ -88,23 +80,22 @@ func personalEqualFold(s string) string {
 
 func personalShortToken(s string) string { return "z" + hex.EncodeToString([]byte(s)) + "q" }
 
-func personalShortTerms(s string) string {
-	var b strings.Builder
-	var prev string
+// A term carries its library and kind, so the inverted index intersects
+// postings for the requested scope before joining back to stored entries.
+func personalSearchTerms(tag, title string, lengths []int) []string {
+	runes := []rune(title)
 	seen := make(map[string]bool)
-	for _, r := range s {
-		ch := string(r)
-		if !seen[ch] {
-			seen[ch] = true
-			b.WriteString(personalShortToken(ch))
+	var terms []string
+	for _, n := range lengths {
+		for i := 0; i+n <= len(runes); i++ {
+			part := string(runes[i : i+n])
+			if !seen[part] {
+				seen[part] = true
+				terms = append(terms, tag+personalShortToken(part))
+			}
 		}
-		if prev != "" && !seen[prev+ch] {
-			seen[prev+ch] = true
-			b.WriteString(personalShortToken(prev + ch))
-		}
-		prev = ch
 	}
-	return b.String()
+	return terms
 }
 
 func personalDescendingHex(value string) string {
@@ -127,18 +118,18 @@ func personalSearchArgs(library int64, kind int, id int64, title string) []any {
 	}
 	tag := personalSearchTag(library, kind)
 	fold := strings.ToLower(title)
-	short := personalShortTerms(fold)
+	document := strings.Join(personalSearchTerms(tag, fold, []int{1, 2, 3}), " ")
 	sort := core.EffectiveSortTitle(title, fold)
-	return []any{key, library, kind, id, tag, fold, personalEqualFold(title), personalReverse(fold), short, tag + " " + fold + " " + short,
+	return []any{key, library, kind, id, tag, fold, personalEqualFold(title), personalReverse(fold), document,
 		hex.EncodeToString([]byte(sort)), personalDescendingHex(sort), personalDescendingHex(fold)}
 }
 
 const personalSearchInsert = `INSERT INTO local_personal_search
-	(key,library_id,kind,entry_id,tag,folded,equal_fold,reversed,short_terms,document,sort_asc,sort_desc,fold_desc) VALUES`
-const personalSearchValues = "(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+	(key,library_id,kind,entry_id,tag,folded,equal_fold,reversed,document,sort_asc,sort_desc,fold_desc) VALUES`
+const personalSearchValues = "(?,?,?,?,?,?,?,?,?,?,?,?)"
 const personalSearchConflict = ` ON CONFLICT(key) DO UPDATE SET library_id=excluded.library_id,tag=excluded.tag,
 	folded=excluded.folded,equal_fold=excluded.equal_fold,reversed=excluded.reversed,
-	short_terms=excluded.short_terms,document=excluded.document,sort_asc=excluded.sort_asc,
+	document=excluded.document,sort_asc=excluded.sort_asc,
 	sort_desc=excluded.sort_desc,fold_desc=excluded.fold_desc
 	WHERE local_personal_search.library_id<>excluded.library_id OR local_personal_search.folded<>excluded.folded
 	OR local_personal_search.equal_fold<>excluded.equal_fold OR local_personal_search.sort_asc<>excluded.sort_asc`
@@ -182,7 +173,7 @@ func BackfillPersonalSearch(ctx context.Context, tx *sql.Tx) error {
 			const chunkSize = 100
 			for start := 0; start < len(batch); start += chunkSize {
 				chunk := batch[start:min(start+chunkSize, len(batch))]
-				args := make([]any, 0, len(chunk)*13)
+				args := make([]any, 0, len(chunk)*12)
 				for _, r := range chunk {
 					args = append(args, personalSearchArgs(r.lib, kind, r.id, r.title)...)
 					after = r.id
@@ -261,20 +252,14 @@ func personalSearchCandidate(dialect store.Dialect, library int64, kind int, f c
 		}
 		return head, args
 	default:
-		indexed, column := needle, "folded"
-		if utf8.RuneCountInString(needle) < 3 {
-			indexed, column = personalShortToken(needle), "short_terms"
-		}
-		tag := personalSearchTag(library, kind)
+		tokens := personalSearchTerms(personalSearchTag(library, kind), needle, []int{min(3, utf8.RuneCountInString(needle))})
 		if dialect == store.SQLite {
-			phrase := "tag: " + tag + " AND " + column + ": \"" + strings.ReplaceAll(indexed, "\"", "\"\"") + "\""
 			head = "SELECT d.entry_id FROM local_personal_search_fts CROSS JOIN local_personal_search d " +
 				"WHERE local_personal_search_fts MATCH ? AND d.key=local_personal_search_fts.rowid AND d.library_id=? AND d.kind=?"
-			args = append([]any{phrase}, args...)
+			args = append([]any{strings.Join(tokens, " AND ")}, args...)
 		} else {
-			head += ` AND d.document LIKE ? ESCAPE '\'`
-			escaped := strings.NewReplacer(`\`, `\\`, "%", "\\%", "_", "\\_").Replace(indexed)
-			args = append(args, tag+"%"+escaped+"%")
+			head += ` AND to_tsvector('simple',d.document) @@ to_tsquery('simple',?)`
+			args = append(args, strings.Join(tokens, " & "))
 		}
 		return head + " AND " + store.Contains(dialect, "d.folded", "?"), append(args, needle)
 	}

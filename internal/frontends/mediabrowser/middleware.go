@@ -152,7 +152,7 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 	sensitive := isSensitiveAuthRoute(rt.Pattern)
 	if !sensitive && i.pages != nil && i.host.PageFreshness != nil {
 		original := next
-		cached := i.pages.wrap(next, i.host.PageFreshness)
+		cached := i.pages.wrap(next, i.host.PageFreshness, i.warmCachedDetail)
 		next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !publicRoutesAllowlist[rt] {
 				if _, _, err := i.viewer(r); err != nil {

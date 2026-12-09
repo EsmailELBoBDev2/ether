@@ -2,6 +2,7 @@ package localmedia_test
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -317,5 +318,67 @@ func TestRunnerProbesInScanJobAndLazilyOnly(t *testing.T) {
 	}
 	if len(probed) != 1 || probed[filepath.Join(dir, filepath.FromSlash(rel))] != 1 {
 		t.Fatalf("re-probed unchanged file: %v", probed)
+	}
+}
+
+
+func TestOpenSTRMAndRemoveRootCleansImportedMatches(t *testing.T) {
+	ctx := context.Background()
+	svc, root, dir := newDiskSvc(t)
+
+	// Matched .strm opens via OpenSTRM / OpenSTRMGUID, never via OpenFile / OpenSource.
+	rel := "Linked/movie.strm"
+	writeRel(t, dir, rel, "https://media.example.test/movie.mkv\n")
+	addFile(t, svc, root.ID, rel, 36, localmedia.KindStrm)
+	matchMovie(t, svc, root.ID, rel, localmedia.Proposal{})
+	sf := fileByRel(t, svc, root.ID, rel)
+	guid := localmedia.GUIDFor(sf.ID)
+
+	if _, err := svc.OpenFile(ctx, sf.ID); err == nil {
+		t.Fatal("OpenFile opened a .strm file")
+	}
+	if _, err := svc.OpenSource(ctx, sf.ID, "rel-strm"); err == nil {
+		t.Fatal("OpenSource opened a .strm file")
+	}
+	f, err := svc.OpenSTRMGUID(ctx, guid)
+	if err != nil {
+		t.Fatalf("OpenSTRMGUID failed: %v", err)
+	}
+	raw, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil || strings.TrimSpace(string(raw)) != "https://media.example.test/movie.mkv" {
+		t.Fatalf("OpenSTRMGUID read = %q, %v", string(raw), err)
+	}
+
+	// Restricted viewer without library 7 cannot open the .strm file.
+	restricted := core.WithCatalogViewer(ctx, &core.User{ID: 9, AllowedLibraries: []core.LibraryID{99}})
+	if _, err := svc.OpenSTRMGUID(restricted, guid); err == nil {
+		t.Fatal("restricted viewer opened .strm outside allowed libraries")
+	}
+
+	// A symlink escaping the root must be rejected by OpenSTRM (os.OpenRoot containment).
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("https://evil.example/secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	escapePath := filepath.Join(dir, "Linked", "escape.strm")
+	if err := os.Symlink(outside, escapePath); err == nil {
+		addFile(t, svc, root.ID, "Linked/escape.strm", 28, localmedia.KindStrm)
+		matchMovie(t, svc, root.ID, "Linked/escape.strm", localmedia.Proposal{})
+		ef := fileByRel(t, svc, root.ID, "Linked/escape.strm")
+		if _, err := svc.OpenSTRM(ctx, ef.ID); err == nil {
+			t.Fatal("OpenSTRM followed a symlink escaping the root")
+		}
+	}
+
+	// RemoveRoot must clean up local_imported_matches rows for the removed root.
+	if err := svc.ImportMatch(ctx, localmedia.ImportedMatch{RootID: root.ID, Dir: "Linked", TMDB: 603, Kind: "movie"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RemoveRoot(ctx, root.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.ImportedMatches(ctx, root.ID); err != nil || len(got) != 0 {
+		t.Fatalf("imported matches leaked after RemoveRoot: %+v %v", got, err)
 	}
 }

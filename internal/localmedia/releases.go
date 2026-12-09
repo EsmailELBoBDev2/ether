@@ -326,13 +326,29 @@ func (s *Service) AbsolutePath(ctx context.Context, fileID int64) (string, Root,
 
 // OpenFile opens a matched or personal local video/disc file by id for
 // playback. Opening goes through os.OpenRoot so symlinks escaping the root
-// cannot be followed.
+// cannot be followed. .strm files are refused here: use OpenSTRM at prepare
+// time so links are never opened as raw media.
 func (s *Service) OpenFile(ctx context.Context, fileID int64) (*os.File, error) {
+	return s.openRootRegularFile(ctx, fileID, func(k Kind) bool {
+		return k == KindVideo || k == KindDisc
+	})
+}
+
+// OpenSTRM opens a matched or personal .strm link file by id for prepare-time
+// URL resolution, enforcing viewer permissions, online root status, and
+// symlink containment via os.OpenRoot.
+func (s *Service) OpenSTRM(ctx context.Context, fileID int64) (*os.File, error) {
+	return s.openRootRegularFile(ctx, fileID, func(k Kind) bool {
+		return k == KindStrm
+	})
+}
+
+func (s *Service) openRootRegularFile(ctx context.Context, fileID int64, allowKind func(Kind) bool) (*os.File, error) {
 	_, root, f, err := s.AbsolutePath(ctx, fileID)
 	if err != nil {
 		return nil, err
 	}
-	if f.Unreadable || (f.Kind != KindVideo && f.Kind != KindDisc) ||
+	if f.Unreadable || !allowKind(f.Kind) ||
 		(f.MatchState != StateMatched && f.MatchState != StatePersonal) {
 		return nil, core.ErrNotAvailable
 	}
@@ -361,13 +377,22 @@ func (s *Service) OpenFile(ctx context.Context, fileID int64) (*os.File, error) 
 	return of, nil
 }
 
-// OpenGUID opens the file named by a "local-file:<id>" GUID.
+// OpenGUID opens the video/disc file named by a "local-file:<id>" GUID.
 func (s *Service) OpenGUID(ctx context.Context, guid string) (*os.File, error) {
 	id, ok := ParseGUID(guid)
 	if !ok {
 		return nil, core.ErrNotAvailable
 	}
 	return s.OpenFile(ctx, id)
+}
+
+// OpenSTRMGUID opens the .strm link file named by a "local-file:<id>" GUID.
+func (s *Service) OpenSTRMGUID(ctx context.Context, guid string) (*os.File, error) {
+	id, ok := ParseGUID(guid)
+	if !ok {
+		return nil, core.ErrNotAvailable
+	}
+	return s.OpenSTRM(ctx, id)
 }
 
 // SetProbe stores wave 2's probe JSON for a file.

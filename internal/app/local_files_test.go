@@ -3,13 +3,24 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/arrdownload"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -74,5 +85,190 @@ func TestPrepareLocalFileRejectsForgedReleaseAndChecksViewer(t *testing.T) {
 	payload, err := a.prepareLocalFile(ctx, valid)
 	if err != nil || !adapters.IsLocalPayload(payload) {
 		t.Fatalf("valid prepareLocalFile = %q, %v", string(payload), err)
+	}
+}
+
+type stubFetchSources struct {
+	fetched core.Release
+	payload []byte
+}
+
+func (s *stubFetchSources) Name() string { return "stub" }
+func (s *stubFetchSources) Search(context.Context, core.SearchRequest) ([]core.Release, error) {
+	return nil, nil
+}
+func (s *stubFetchSources) FetchNZB(_ context.Context, r core.Release) ([]byte, error) {
+	s.fetched = r
+	return s.payload, nil
+}
+
+type stubArrDownloadSource struct {
+	release core.Release
+}
+
+func (s stubArrDownloadSource) Prepare(_ context.Context, _ arrdownload.Grab) (arrdownload.Prepared, error) {
+	return arrdownload.Prepared{ID: "job-1", Name: s.release.Name, Release: s.release}, nil
+}
+func (s stubArrDownloadSource) Resolve(_ context.Context, _ string, p arrdownload.Prepared) ([]arrdownload.File, error) {
+	return []arrdownload.File{{Name: p.Name, Size: p.Release.Size, Release: p.Release}}, nil
+}
+func (s stubArrDownloadSource) Pin(_ context.Context, _ string, _ []arrdownload.File) error {
+	return nil
+}
+func (s stubArrDownloadSource) Open(_ context.Context, _ core.Release) (core.MediaSource, error) {
+	return nil, core.ErrNotAvailable
+}
+
+func TestPrepareLocalFilePlaysSTRMPlainAndArrDownload(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+
+	// Fake CDN for plain HTTP .strm link.
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/x-matroska")
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Range", "bytes 0-0/104857600")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte{0x1a})
+	}))
+	defer cdn.Close()
+
+	const publicIP = "203.0.113.10"
+	guard := &safefetch.Guard{
+		LookupIP: func(_ context.Context, host string) ([]netip.Addr, error) {
+			if host == "cdn.example" {
+				return []netip.Addr{netip.MustParseAddr(publicIP)}, nil
+			}
+			return nil, fmt.Errorf("unexpected host %q", host)
+		},
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, _ := net.SplitHostPort(addr)
+			if host != publicIP {
+				return nil, fmt.Errorf("blocked dial %q", addr)
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, cdn.Listener.Addr().String())
+		},
+	}
+	deb := debrid.NewService(config.Debrid{}, debrid.Options{
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		DirectGuard: guard,
+	})
+	stubSrc := &stubFetchSources{payload: []byte("GRABBED-NZB-BYTES")}
+	completedDir := t.TempDir()
+	arrGrab := core.Release{ID: "grab-exact", GUID: "usenet-99", Name: "Film.2020.2160p.mkv", Protocol: core.ProtocolUsenet, Size: 2048}
+	arrRow := config.ArrIntegration{
+		ID: "radarr-1", Kind: "radarr", Name: "Radarr",
+		URL: "http://radarr.test", APIKey: "k",
+		Mode: "full",
+		DownloadClient: config.ArrDownloadClient{
+			EtherURL:      "http://ether.test:32400",
+			CompletedPath: completedDir,
+		},
+	}
+	arrSvc := &arrdownload.Service{
+		DB:     db,
+		Source: stubArrDownloadSource{release: arrGrab},
+		Lookup: func(id string) (config.ArrIntegration, bool) {
+			return arrRow, id == arrRow.ID
+		},
+	}
+
+	a := &App{
+		db:           db,
+		debrid:       deb,
+		arrDownloads: arrSvc,
+		sources:      debrid.NewIndexer(stubSrc, deb),
+	}
+	svc := a.localMediaService()
+	dir := t.TempDir()
+
+	// 1. Plain HTTP .strm file.
+	plainContent := "http://cdn.example/movie.mkv\n"
+	if err := os.WriteFile(filepath.Join(dir, "Plain.strm"), []byte(plainContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Loopback SSRF .strm file must still be blocked by media URL policy.
+	ssrfContent := "http://127.0.0.1:8080/secret.mkv\n"
+	if err := os.WriteFile(filepath.Join(dir, "Loopback.strm"), []byte(ssrfContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 3. Arr download-client .strm file minted by arrdownload.Service.Add.
+	if _, err := arrSvc.Secret(ctx, arrRow.ID); err != nil {
+		t.Fatalf("arrdownload.Secret failed: %v", err)
+	}
+	conn, ok := arrSvc.Connection(ctx, arrRow.ID)
+	if !ok {
+		t.Fatal("arrdownload.Connection returned false")
+	}
+	job, err := arrSvc.Add(ctx, conn, arrdownload.Grab{Protocol: core.ProtocolUsenet, Category: "movies", Name: arrGrab.Name})
+	if err != nil {
+		t.Fatalf("arrdownload.Add failed: %v", err)
+	}
+	strmPath := filepath.Join(completedDir, arrRow.ID, job.ID, job.Name, arrGrab.Name+".strm")
+	arrContent, err := os.ReadFile(strmPath)
+	if err != nil {
+		t.Fatalf("read minted .strm: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ArrDownload.strm"), arrContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := svc.CreateRoot(ctx, 7, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addAndMatch := func(rel string, size int64, tmdb int64, idx uint64) core.Release {
+		t.Helper()
+		if err := svc.ApplyChanges(ctx, root.ID, []localmedia.Change{{
+			Op: localmedia.OpAdded, Entry: localmedia.Entry{
+				RelPath: rel, Size: size, Kind: localmedia.KindStrm,
+				Key: localmedia.FileKey{Volume: 1, Index: idx},
+			},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.ApplyProposals(ctx, root.ID, []localmedia.Proposal{{
+			RelPath: rel, Kind: "movie", Confidence: 0.95, Source: "nfo",
+			Candidates: []localmedia.Candidate{{TMDB: tmdb, Kind: "movie"}},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		rels, err := svc.LocalReleases(ctx, localmedia.IdentityFromIDs(core.IDs{TMDB: tmdb}, "movie"), -1, 0)
+		if err != nil || len(rels) != 1 {
+			t.Fatalf("LocalReleases(%s) = %+v, %v", rel, rels, err)
+		}
+		return rels[0]
+	}
+
+	plainRel := addAndMatch("Plain.strm", int64(len(plainContent)), 603, 1)
+	if !plainRel.GrantedLocalFile() || plainRel.Size != 0 {
+		t.Fatalf("plain .strm release invalid: %+v", plainRel)
+	}
+	payload, err := a.prepareLocalFile(ctx, plainRel)
+	if err != nil {
+		t.Fatalf("prepareLocalFile(Plain.strm) failed: %v", err)
+	}
+	if !debrid.IsPayload(payload) {
+		t.Fatalf("unexpected plain .strm payload: %q", string(payload))
+	}
+	// Restricted viewer without library 7 cannot prepare the .strm file.
+	restrictedCtx := core.WithCatalogViewer(ctx, &core.User{ID: 5, AllowedLibraries: []core.LibraryID{99}})
+	if _, err := a.prepareLocalFile(restrictedCtx, plainRel); !errors.Is(err, core.ErrSourceUnavailable) {
+		t.Fatalf("restricted viewer prepared .strm: %v", err)
+	}
+
+	ssrfRel := addAndMatch("Loopback.strm", int64(len(ssrfContent)), 604, 2)
+	if _, err := a.prepareLocalFile(ctx, ssrfRel); !errors.Is(err, core.ErrSourceUnavailable) {
+		t.Fatalf("loopback .strm was not blocked: %v", err)
+	}
+
+	arrRel := addAndMatch("ArrDownload.strm", int64(len(arrContent)), 605, 3)
+	gotArr, err := a.prepareLocalFile(ctx, arrRel)
+	if err != nil {
+		t.Fatalf("prepareLocalFile(ArrDownload.strm) failed: %v", err)
+	}
+	if string(gotArr) != "GRABBED-NZB-BYTES" || stubSrc.fetched.ID != arrGrab.ID {
+		t.Fatalf("arr download .strm resolved wrong payload: %q fetched=%+v", string(gotArr), stubSrc.fetched)
 	}
 }

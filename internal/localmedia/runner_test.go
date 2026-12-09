@@ -276,3 +276,69 @@ func TestRunnerEndToEnd(t *testing.T) {
 		t.Fatalf("back online, releases: %d", len(rels))
 	}
 }
+
+
+func TestImportedMatchesUTF8FolderAndEpisodeSeasonMaterialization(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	svc, err := localmedia.New(db, localmedia.Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeFile(t, dir, "Amélie (2001)/film.mkv", "video-bytes")
+	writeFile(t, dir, "Café Show/Season 02/episode.S02E05.mkv", "ep-bytes")
+
+	root, err := svc.CreateRoot(ctx, 7, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ImportMatch(ctx, localmedia.ImportedMatch{
+		RootID: root.ID, Dir: "Amélie (2001)", TMDB: 194, Kind: "movie",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ImportMatch(ctx, localmedia.ImportedMatch{
+		RootID: root.ID, Dir: "Café Show", TMDB: 555, Kind: "episode",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var materialized []localmedia.MatchedTitle
+	var scanFinishedRoots []int64
+	runner := localmedia.NewRunner(svc, localmedia.RunnerOptions{
+		SettleAge: time.Millisecond,
+		Materialize: func(_ context.Context, titles []localmedia.MatchedTitle) {
+			materialized = append(materialized, titles...)
+		},
+		OnScanFinished: func(_ context.Context, r localmedia.Root) {
+			scanFinishedRoots = append(scanFinishedRoots, r.ID)
+		},
+	})
+	if _, err := runner.ScanRoot(ctx, strconv.FormatInt(root.ID, 10)); err != nil {
+		t.Fatal(err)
+	}
+
+	movieRels, err := svc.LocalReleases(ctx, localmedia.IdentityFromIDs(core.IDs{TMDB: 194}, "movie"), -1, 0)
+	if err != nil || len(movieRels) != 1 {
+		t.Fatalf("non-ASCII imported movie match missed: %+v %v", movieRels, err)
+	}
+	epRels, err := svc.LocalReleases(ctx, localmedia.IdentityFromIDs(core.IDs{TMDB: 555}, "episode"), 2, 5)
+	if err != nil || len(epRels) != 1 {
+		t.Fatalf("non-ASCII imported episode match missed: %+v %v", epRels, err)
+	}
+	wantEp := localmedia.MatchedTitle{TMDB: 555, Kind: "episode", Season: 2}
+	foundSeason := false
+	for _, mt := range materialized {
+		if mt == wantEp {
+			foundSeason = true
+		}
+	}
+	if !foundSeason {
+		t.Fatalf("imported episode did not materialize season 2: %+v", materialized)
+	}
+	if len(scanFinishedRoots) != 1 || scanFinishedRoots[0] != root.ID {
+		t.Fatalf("OnScanFinished roots = %v, want [%d]", scanFinishedRoots, root.ID)
+	}
+}

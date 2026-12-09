@@ -342,6 +342,7 @@ func (s *Service) RemoveRoot(ctx context.Context, id int64, confirm bool) error 
 		`DELETE FROM local_personal WHERE file_id IN (SELECT id FROM local_files WHERE root_id=?)`,
 		`DELETE FROM local_files WHERE root_id=?`,
 		`DELETE FROM local_dirs WHERE root_id=?`,
+		`DELETE FROM local_imported_matches WHERE root_id=?`,
 		`DELETE FROM local_roots WHERE id=?`,
 	}
 	for _, q := range stmts {

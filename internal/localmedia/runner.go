@@ -69,6 +69,10 @@ type RunnerOptions struct {
 	// AfterProbe runs in the scan job right after a probe is stored
 	// (sidecar sync, for example). Errors are the caller's to log.
 	AfterProbe func(ctx context.Context, root Root, file File, probe Probe)
+	// OnScanFinished runs in the scan job after an online scan finishes
+	// (for example, completing one-time arr-file release migrations once
+	// the new local files are stored). Never runs on a client path.
+	OnScanFinished func(ctx context.Context, root Root)
 	// OnPlayed runs off the play path when a local file is actually
 	// played (marker warming in the app). Lazy-analysis only: it
 	// must not sweep the library.
@@ -505,21 +509,10 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
 	}
-	if applied, ierr := r.svc.ApplyImportedMatches(ctx, root.ID); ierr != nil && ctx.Err() == nil {
+	if titles, applied, ierr := r.svc.applyImportedMatches(ctx, root.ID); ierr != nil && ctx.Err() == nil {
 		r.log.Warn("local folders imported matches failed", "root", rootID, "err", ierr)
-	} else if applied > 0 && r.opts.Materialize != nil {
-		if imported, merr := r.svc.ImportedMatches(ctx, root.ID); merr == nil {
-			seen := map[MatchedTitle]bool{}
-			var titles []MatchedTitle
-			for _, m := range imported {
-				t := MatchedTitle{TMDB: m.TMDB, Kind: m.Kind, Season: -1}
-				if !seen[t] {
-					seen[t] = true
-					titles = append(titles, t)
-				}
-			}
-			r.opts.Materialize(ctx, titles)
-		}
+	} else if applied > 0 && len(titles) > 0 && r.opts.Materialize != nil {
+		r.opts.Materialize(ctx, titles)
 	}
 	if perr := r.probeChanged(ctx, root); perr != nil && ctx.Err() == nil {
 		// A failed probe (corrupt file, ffprobe missing) leaves
@@ -537,6 +530,9 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 		if err := r.svc.MarkScanFinished(ctx, root.ID); err != nil {
 			return out, err
 		}
+	}
+	if r.opts.OnScanFinished != nil && ctx.Err() == nil {
+		r.opts.OnScanFinished(ctx, root)
 	}
 	r.recheckPending(rootID, sum.Pending)
 	return out, nil

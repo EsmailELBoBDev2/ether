@@ -112,7 +112,7 @@ func (a *App) prepareLocalFile(ctx context.Context, release core.Release) ([]byt
 		return nil, core.ErrSourceUnavailable
 	}
 	if file.Kind == localmedia.KindStrm {
-		f, err := svc.OpenGUID(ctx, release.GUID)
+		f, err := svc.OpenSTRMGUID(ctx, release.GUID)
 		if err != nil {
 			return nil, core.ErrSourceUnavailable
 		}

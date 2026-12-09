@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
@@ -127,9 +128,10 @@ func (ix *index) sidecarsFor(rel string) []Sidecar {
 
 // item is one unit to identify: a single video/disc, or a stacked set.
 type item struct {
-	rel   string // representative (first part)
-	parts []string
-	disc  bool
+	rel     string // representative (first part)
+	parts   []string
+	disc    bool
+	modTime time.Time // representative entry's change time, when known
 }
 
 func idsConflict(a, b IDs) bool {
@@ -159,6 +161,7 @@ func (ix *index) collectItems() []item {
 	type partEntry struct {
 		rel string
 		num int
+		mt  time.Time
 	}
 	type group struct {
 		parts  []partEntry
@@ -167,26 +170,26 @@ func (ix *index) collectItems() []item {
 	}
 	groups := map[string]*group{}
 	var order []string
-	add := func(key, rel string, num int, disc, isPart bool) {
+	add := func(key string, e Entry, num int, disc, isPart bool) {
 		g, ok := groups[key]
 		if !ok {
 			g = &group{disc: disc, isPart: isPart}
 			groups[key] = g
 			order = append(order, key)
 		}
-		g.parts = append(g.parts, partEntry{rel: rel, num: num})
+		g.parts = append(g.parts, partEntry{rel: e.RelPath, num: num, mt: e.ModTime})
 	}
 	for _, e := range ix.entries {
 		switch e.Kind {
 		case KindDisc:
-			add("disc\x00"+e.RelPath, e.RelPath, 0, true, false)
+			add("disc\x00"+e.RelPath, e, 0, true, false)
 		case KindVideo, KindStrm:
 			stem := stemOf(baseOf(e.RelPath))
 			base, num, isPart := splitPart(stem)
 			if isPart && base != "" {
-				add("part\x00"+dirOf(e.RelPath)+"\x00"+strings.ToLower(base), e.RelPath, num, false, true)
+				add("part\x00"+dirOf(e.RelPath)+"\x00"+strings.ToLower(base), e, num, false, true)
 			} else {
-				add("one\x00"+e.RelPath, e.RelPath, 0, false, false)
+				add("one\x00"+e.RelPath, e, 0, false, false)
 			}
 		}
 	}
@@ -221,11 +224,11 @@ func (ix *index) collectItems() []item {
 		if g.isPart && len(g.parts) > 1 {
 			if !canStack(g.parts) {
 				for _, p := range g.parts {
-					items = append(items, item{rel: p.rel, disc: g.disc})
+					items = append(items, item{rel: p.rel, disc: g.disc, modTime: p.mt})
 				}
 				continue
 			}
-			it := item{rel: g.parts[0].rel, disc: g.disc}
+			it := item{rel: g.parts[0].rel, disc: g.disc, modTime: g.parts[0].mt}
 			for _, p := range g.parts {
 				it.parts = append(it.parts, p.rel)
 			}
@@ -234,7 +237,7 @@ func (ix *index) collectItems() []item {
 		}
 		// A "part" group with a single file is just that file (a film
 		// genuinely named "… Part 1" with no Part 2 next to it).
-		items = append(items, item{rel: g.parts[0].rel, disc: g.disc})
+		items = append(items, item{rel: g.parts[0].rel, disc: g.disc, modTime: g.parts[0].mt})
 	}
 	return items
 }
@@ -343,6 +346,9 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 	}
 
 	parsed := parseStem(nameForParse, fc.titleName, fc.titleYear, fc.season)
+	if !it.modTime.IsZero() {
+		parsed.FileYear = it.modTime.Year()
+	}
 	p.Title, p.Year = parsed.Title, parsed.Year
 	p.Season, p.Episodes, p.Absolute, p.AirDate = parsed.Season, parsed.Episodes, parsed.Absolute, parsed.AirDate
 	p.Edition = parsed.Edition

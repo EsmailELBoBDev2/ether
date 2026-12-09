@@ -251,6 +251,19 @@ func (s *Scanner) AddRoot(r Root) {
 // Roots returns the registered roots.
 func (s *Scanner) Roots() []Root { return append([]Root(nil), s.roots...) }
 
+// SetRoot registers a root, replacing any earlier registration with
+// the same ID (the owner pointed the root at a different folder).
+func (s *Scanner) SetRoot(r Root) {
+	r.Path = filepath.Clean(r.Path)
+	for i := range s.roots {
+		if s.roots[i].ID == r.ID {
+			s.roots[i] = r
+			return
+		}
+	}
+	s.roots = append(s.roots, r)
+}
+
 func (s *Scanner) root(id string) (Root, bool) {
 	for _, r := range s.roots {
 		if r.ID == id {

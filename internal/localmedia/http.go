@@ -145,7 +145,33 @@ func (h *handler) createRoot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// A root scans as soon as it is added, outside the request.
+	h.registerAndKick(r, root)
 	writeJSON(w, http.StatusOK, map[string]any{"root": root})
+}
+
+// scanKicker is the background-scan entry point a wired Scanner may
+// offer; without it the handler falls back to a detached ScanRoot.
+type scanKicker interface{ Kick(rootID string) }
+
+func (h *handler) kickScan(r *http.Request, id int64) {
+	if h.deps.Scanner == nil {
+		return
+	}
+	rootID := strconv.FormatInt(id, 10)
+	if k, ok := h.deps.Scanner.(scanKicker); ok {
+		k.Kick(rootID)
+		return
+	}
+	go func() { _, _ = h.deps.Scanner.ScanRoot(context.WithoutCancel(r.Context()), rootID) }()
+}
+
+func (h *handler) registerAndKick(r *http.Request, root Root) {
+	if h.deps.Scanner == nil {
+		return
+	}
+	h.deps.Scanner.AddRoot(RootRef{ID: strconv.FormatInt(root.ID, 10), Path: root.Path})
+	h.kickScan(r, root.ID)
 }
 
 func (h *handler) listRoots(w http.ResponseWriter, r *http.Request) {
@@ -181,6 +207,8 @@ func (h *handler) editRoot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// A moved root scans its new folder straight away.
+	h.registerAndKick(r, root)
 	writeJSON(w, http.StatusOK, map[string]any{"root": root})
 }
 
@@ -212,10 +240,8 @@ func (h *handler) rescanRoot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := func() error { _, err := h.deps.Scanner.ScanRoot(r.Context(), strconv.FormatInt(id, 10)); return err }(); err != nil {
-		writeErr(w, err)
-		return
-	}
+	// The scan runs in the background; the health list shows progress.
+	h.kickScan(r, id)
 	writeJSON(w, http.StatusOK, map[string]any{"scanning": true})
 }
 

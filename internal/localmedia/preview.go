@@ -116,7 +116,7 @@ func Preview(ctx context.Context, idf Identifier, rootPath string, cap int) (Pre
 			switch {
 			case p.Kind == "personal" && !arr:
 				counts.Personal++
-			case len(p.Candidates) == 0 || (!arr && p.Confidence < MatchThreshold):
+			case len(p.Candidates) == 0 || p.NeedsLook || (!arr && p.Confidence < MatchThreshold):
 				counts.NeedsLook++
 			case p.Kind == "movie":
 				counts.Movies++

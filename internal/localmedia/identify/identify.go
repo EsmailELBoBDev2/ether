@@ -15,6 +15,7 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"time"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -54,6 +55,10 @@ type Entry struct {
 	RelPath string
 	Size    int64
 	Kind    Kind
+	// ModTime is the file's stored change time, when known. A file
+	// cannot belong to a title first released after it, so it breaks
+	// same-name ties; zero disables that evidence.
+	ModTime time.Time
 }
 
 // IDs are external database ids. Zero means unknown.
@@ -110,6 +115,12 @@ type Searcher interface {
 	Search(ctx context.Context, query string, year int, kind string) ([]Candidate, error)
 }
 
+// EpisodeChecker reports whether a candidate show really has a season
+// and episode. known is false when the checker cannot tell (no TMDB id,
+// lookup failed); unknown is never counted for or against a candidate.
+// Implementations should cache per show and season.
+type EpisodeChecker func(ctx context.Context, ids IDs, season, episode int) (exists, known bool)
+
 // SearcherFunc adapts a plain function to Searcher.
 type SearcherFunc func(ctx context.Context, query string, year int, kind string) ([]Candidate, error)
 
@@ -127,6 +138,9 @@ type Options struct {
 	// Searcher may be nil; without it parse-only items that look like
 	// movies or episodes come back NeedsLook with no candidates.
 	Searcher Searcher
+	// EpisodeChecker, when set, breaks same-name show ties with
+	// season and episode existence (see score.go). May be nil.
+	EpisodeChecker EpisodeChecker
 	// AbsoluteMapper converts an anime absolute episode number to a
 	// season and episode for the identified show. May be nil, in which
 	// case absolute numbers are reported as-is and never folded into

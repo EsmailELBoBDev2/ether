@@ -218,13 +218,68 @@ func diff(a, b int) int {
 }
 
 type searchKey struct {
-	query string
-	year  int
-	kind  string
+	query    string
+	year     int
+	kind     string
+	season   int
+	episodes string // comma-joined; episode evidence is scored per episode
+	fileYear int
+}
+
+// Evidence adjustments for same-name ties. Existence is worth enough to
+// clear the 0.05 tie gap on its own; a candidate that is known not to
+// have the episode (or that first aired after the file's date) drops
+// well below the bar. Popularity never plays a part.
+const (
+	episodeExistsBoost = 0.08
+	episodeMissingDrop = 0.30
+	filePredatesDrop   = 0.30
+)
+
+// applyEvidence adjusts scores with facts title text cannot give: a
+// file cannot predate its title, and a show either has this season and
+// episode or it does not. Unknown evidence changes nothing.
+func (ix *index) applyEvidence(ctx context.Context, p parsedName, cands []Candidate) {
+	for i := range cands {
+		if p.FileYear > 0 && cands[i].Year > p.FileYear+1 {
+			cands[i].Score -= filePredatesDrop
+		}
+		if !p.IsTV || ix.opts.EpisodeChecker == nil || p.Season < 0 || len(p.Episodes) == 0 {
+			continue
+		}
+		// A multi-episode file needs its first and last episode; the
+		// checker caches per season, so this stays one lookup.
+		eps := []int{p.Episodes[0]}
+		if last := p.Episodes[len(p.Episodes)-1]; last != eps[0] {
+			eps = append(eps, last)
+		}
+		allExist, anyMissing := true, false
+		for _, ep := range eps {
+			exists, known := ix.opts.EpisodeChecker(ctx, cands[i].IDs, p.Season, ep)
+			if !known {
+				allExist = false
+				continue
+			}
+			if !exists {
+				anyMissing, allExist = true, false
+			}
+		}
+		switch {
+		case anyMissing:
+			cands[i].Score -= episodeMissingDrop
+		case allExist:
+			cands[i].Score += episodeExistsBoost
+		}
+	}
+	for i := range cands {
+		cands[i].Score = max(0, min(1, cands[i].Score))
+	}
 }
 
 // search runs the injected Searcher with per-call de-duplication, so
-// 22 episodes of one show cost one search.
+// 22 episodes of one show cost one search. Episode evidence depends on
+// the season and episodes asked for, so those join the cache key; the
+// Searcher's own cache still spares the network.
 func (ix *index) search(ctx context.Context, p parsedName) ([]Candidate, error) {
 	if ix.opts.Searcher == nil || p.Title == "" {
 		return nil, nil
@@ -234,6 +289,16 @@ func (ix *index) search(ctx context.Context, p parsedName) ([]Candidate, error) 
 		kind = "tv"
 	}
 	key := searchKey{query: releaseparse.NormalizeTitle(p.Title), year: p.Year, kind: kind}
+	if p.IsTV {
+		key.season, key.fileYear = p.Season, p.FileYear
+		eps := make([]string, len(p.Episodes))
+		for i, ep := range p.Episodes {
+			eps[i] = strconv.Itoa(ep)
+		}
+		key.episodes = strings.Join(eps, ",")
+	} else {
+		key.fileYear = p.FileYear
+	}
 	if cached, ok := ix.searchCache[key]; ok {
 		return cached, nil
 	}
@@ -246,6 +311,7 @@ func (ix *index) search(ctx context.Context, p parsedName) ([]Candidate, error) 
 		c.Score = scoreCandidate(p, c)
 		scored = append(scored, c)
 	}
+	ix.applyEvidence(ctx, p, scored)
 	sortCandidates(scored)
 	if len(scored) > 3 {
 		scored = scored[:3]

@@ -459,8 +459,19 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 
 	previousKey := f.TitleKey
 	arr := p.Source == "arr"
-	matched := len(p.Candidates) > 0 && p.Kind != "personal" && (arr || p.Confidence >= MatchThreshold)
+	matched := len(p.Candidates) > 0 && p.Kind != "personal" && !p.NeedsLook && (arr || p.Confidence >= MatchThreshold)
 	switch {
+	case p.Kind == "extra" && !arr:
+		// An extra belongs to its title folder; it is never a match
+		// of its own and never a queue item.
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='matched', match_source=?,
+			confidence=?, match_kind='extra', title_key=0, edition=?, extra_type=?, extra_of=?, updated_at=? WHERE id=?`,
+			p.Source, p.Confidence, p.Edition, p.ExtraType, p.ExtraOf, now, f.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, f.ID); err != nil {
+			return err
+		}
 	case p.Kind == "personal" && !arr:
 		chain := p.PersonalPath
 		if len(chain) == 0 {

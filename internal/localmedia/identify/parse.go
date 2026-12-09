@@ -25,6 +25,9 @@ type parsedName struct {
 	// is meant to be a movie rather than a home video.
 	MovieSignals bool
 	AnimeStyle   bool
+	// FileYear is the year of the file's stored change time (0 when
+	// unknown). A candidate first released later cannot be this file.
+	FileYear int
 }
 
 var (

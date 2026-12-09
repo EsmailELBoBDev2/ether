@@ -357,7 +357,9 @@ func TestCollectionSearchPostingsFollowItemUpdates(t *testing.T) {
 	ctx := t.Context()
 	s, db := openTestService(t, Options{IsLeader: func() bool { return false }})
 	const plugin = "community.books"
-	if _, err := s.UpsertKind(ctx, plugin, 10, sampleBookDecl(), false); err != nil {
+	decl := sampleBookDecl()
+	decl.Browse.Sorts = append(decl.Browse.Sorts, "field:pages")
+	if _, err := s.UpsertKind(ctx, plugin, 10, decl, false); err != nil {
 		t.Fatal(err)
 	}
 	edited := core.KindItem{ID: "updated", Title: "Book tailneedle", Level: "series", Year: 2001}
@@ -403,6 +405,16 @@ func TestCollectionSearchPostingsFollowItemUpdates(t *testing.T) {
 	tail, err := s.Browse(ctx, byYear)
 	if err != nil || len(tail.Items) != 1 || tail.Items[0].ID != edited.ID {
 		t.Fatalf("updated rank page = %+v, %v", tail, err)
+	}
+	byPages := BrowseQuery{CollectionID: 41, LibraryID: 10, AnyLevel: true, Sort: "field:pages:desc", Limit: 1}
+	anchor, skipped, usable, err = s.SkipBrowse(ctx, byPages, 1)
+	if err != nil || skipped != 1 || !usable || anchor == "" {
+		t.Fatalf("missing numeric rank = %q %d %t, %v", anchor, skipped, usable, err)
+	}
+	byPages.Cursor = anchor
+	tail, err = s.Browse(ctx, byPages)
+	if err != nil || len(tail.Items) != 1 || tail.Items[0].ID != edited.ID {
+		t.Fatalf("missing numeric rank page = %+v, %v", tail, err)
 	}
 }
 
@@ -470,6 +482,7 @@ func TestPlaylistLateTrackAndLargeAlbumGrant(t *testing.T) {
 		t.Fatalf("large album tail = %+v, %v", got, err)
 	}
 }
+
 func TestPickedChapterRepublishUpdatesBrowseAndSearch(t *testing.T) {
 	ctx := t.Context()
 	s, db := openTestService(t, Options{})
@@ -490,12 +503,19 @@ func TestPickedChapterRepublishUpdatesBrowseAndSearch(t *testing.T) {
 	if !ok {
 		t.Fatal("missing synthetic key")
 	}
+	hinted, err := s.EnsurePartsFromHints(ctx, saved)
+	if err != nil || len(hinted) != 1 {
+		t.Fatalf("stored hint = %+v, %v", hinted, err)
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if err = s.ReplaceCollectionPicksTx(ctx, tx, 8, []core.CollectionItemPick{{Ref: ref, Part: key, Title: "Original Quokka", Index: 1}}); err != nil {
+	if err = s.ReplaceCollectionPicksTx(ctx, tx, 8, []core.CollectionItemPick{
+		{Ref: ref, Part: key, Title: "Original Quokka", Index: 1},
+		{Ref: ref, Part: hinted[0].Key, Title: "Original Quokka", Index: 1},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -508,7 +528,7 @@ func TestPickedChapterRepublishUpdatesBrowseAndSearch(t *testing.T) {
 		}
 		return len(got.Items)
 	}
-	if count("quokka") != 1 {
+	if count("quokka") != 2 {
 		t.Fatal("fixture missing original posting")
 	}
 	item.Hints = json.RawMessage(`{"parts":["Renamed Wallaby"]}`)
@@ -517,7 +537,11 @@ func TestPickedChapterRepublishUpdatesBrowseAndSearch(t *testing.T) {
 	}
 	old, new := count("quokka"), count("wallaby")
 	page, err := s.Browse(ctx, BrowseQuery{LibraryID: 15, CollectionID: 8, AnyLevel: true, Limit: 5})
-	if old != 0 || new != 1 || err != nil || len(page.Items) != 1 || page.Items[0].Title != "Renamed Wallaby" {
+	if old != 0 || new != 2 || err != nil || len(page.Items) != 2 || page.Items[0].Title != "Renamed Wallaby" || page.Items[1].Title != "Renamed Wallaby" {
 		t.Fatalf("old=%d new=%d browse=%+v err=%v", old, new, page.Items, err)
+	}
+	stored, _, _, err := s.GetPartByKey(ctx, hinted[0].Key)
+	if err != nil || stored.Name != "Renamed Wallaby" {
+		t.Fatalf("stored chapter was not renamed: %+v, %v", stored, err)
 	}
 }

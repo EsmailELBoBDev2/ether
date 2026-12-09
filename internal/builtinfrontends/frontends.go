@@ -59,7 +59,8 @@ func (xtreamFrontend) ReservedPaths() []string {
 	}
 	paths := []string{xtream.MountPath}
 	for _, route := range routes {
-		paths = append(paths, frontend.RouteRoot(route.Pattern))
+		prefix, _, _ := strings.Cut(route.Pattern, "/{")
+		paths = append(paths, prefix)
 	}
 	return paths
 }
@@ -84,8 +85,8 @@ var reservedPaths = sync.OnceValue(func() map[string]struct{} {
 	}
 	for _, f := range Frontends(Config{}) {
 		for _, prefix := range f.ReservedPaths() {
-			if prefix != "/" {
-				result[strings.ToLower(prefix)] = struct{}{}
+			if prefix != "" && prefix != "/" {
+				result[prefix] = struct{}{}
 			}
 		}
 	}
@@ -98,11 +99,24 @@ func ValidateAdapterPrefix(prefix string) error {
 	if !strings.HasPrefix(prefix, "/") || path.Clean(prefix) != prefix || prefix == "/" {
 		return errors.New("choose a path below the server address, such as /opds")
 	}
-	prefix = strings.ToLower(prefix)
 	for reserved := range reservedPaths() {
-		if prefix == reserved || strings.HasPrefix(prefix, reserved+"/") || strings.HasPrefix(reserved, prefix+"/") {
+		if prefixesOverlap(prefix, reserved) {
 			return errors.New("choose a path that does not overlap a built-in app path")
 		}
 	}
 	return nil
+}
+
+func prefixesOverlap(left, right string) bool {
+	for {
+		leftSegment, leftRest, _ := strings.Cut(left, "/")
+		rightSegment, rightRest, _ := strings.Cut(right, "/")
+		if !strings.EqualFold(leftSegment, rightSegment) {
+			return false
+		}
+		if leftRest == "" || rightRest == "" {
+			return true
+		}
+		left, right = leftRest, rightRest
+	}
 }

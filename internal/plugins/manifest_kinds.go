@@ -14,10 +14,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
-
-	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 )
 
 var (

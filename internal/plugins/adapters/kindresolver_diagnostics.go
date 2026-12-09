@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/kindstream"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/resolver"
@@ -166,6 +167,9 @@ func kindFailureReason(err error) string {
 		if errors.Is(err, reason) {
 			return reason.Error()
 		}
+	}
+	if strings.Contains(err.Error(), kindstream.NoMatchingDumpMessage) {
+		return kindstream.NoMatchingDumpMessage
 	}
 	if isPermanentReleaseFailure(err) {
 		return core.ErrReleaseRejected.Error()

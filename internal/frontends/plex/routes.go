@@ -76,6 +76,19 @@ func (s *Server) routeExists(r *http.Request) bool {
 	return true
 }
 
+// ReservedPaths derives Plex's root namespaces without starting a server.
+func (Frontend) ReservedPaths() []string {
+	var paths []string
+	err := chi.Walk((&Server{}).routes(), func(_ string, pattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		paths = append(paths, frontend.RouteRoot(pattern))
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	return paths
+}
+
 func (s *Server) routes() chi.Router {
 	return s.routesWithWildcardObserver(nil)
 }

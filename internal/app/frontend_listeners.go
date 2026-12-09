@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/faillog"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontends/builtin"
 	"github.com/braedonsaunders/ether/internal/sockerr"
 )
 
@@ -84,6 +85,11 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 		_ = m.registry.Unmount(context.Background(), id)
 	}
 	for _, spec := range inst.Listeners() {
+		if strings.HasPrefix(string(id), "plugin:") {
+			if err = builtin.ValidateAdapterPrefix(spec.PathPrefix); err != nil {
+				break
+			}
+		}
 		if spec.Shared {
 			if inst.Handler() == nil {
 				err = errors.New("frontend returned nil handler")
@@ -91,7 +97,7 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 			}
 			if id != "plex" {
 				prefix := strings.TrimSuffix(spec.PathPrefix, "/")
-				if prefix == "" || !strings.HasPrefix(prefix, "/") || prefix == "/ether" || strings.HasPrefix(prefix, "/ether/") {
+				if prefix == "" || !strings.HasPrefix(prefix, "/") || prefix == builtin.ConsolePath || strings.HasPrefix(prefix, builtin.ConsolePath+"/") {
 					err = errors.New("invalid shared listener path")
 					break
 				}

@@ -168,8 +168,10 @@ func (i *instance) Handler() http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+func (Frontend) ReservedPaths() []string { return []string{MountPath} }
+
 func (*instance) Listeners() []frontend.ListenerSpec {
-	return []frontend.ListenerSpec{{Shared: true, PathPrefix: MountPath}}
+	return frontend.SharedListenerSpecs(Frontend{}.ReservedPaths())
 }
 func (*instance) Discovery() []frontend.Announcer { return nil }
 func (*instance) Status(context.Context) frontend.Status {

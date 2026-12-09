@@ -58,6 +58,12 @@ func TestSparseLibraryRecommendedPerformance(t *testing.T) {
 		db.Close()
 		t.Fatal(err)
 	}
+	// Give the sampled members enough votes to qualify for Top Rated.
+	if _, err := db.ExecContext(ctx, `UPDATE catalog_titles SET rating=8.8,vote_count=2000
+		WHERE key IN (SELECT key FROM catalog_keywords WHERE keyword='sparse-fixture')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
 	if _, err := perfharness.MintCredentials(ctx, db, 2); err != nil {
 		db.Close()
 		t.Fatal(err)
@@ -108,7 +114,7 @@ func TestSparseLibraryRecommendedPerformance(t *testing.T) {
 	}
 	defer instance.Close(ctx)
 	store.CaptureCallSites(true)
-	store.SetCallSiteDepth(12)
+	store.SetCallSiteDepth(24)
 	defer store.SetCallSiteDepth(1)
 	defer store.CaptureCallSites(false)
 	t.Logf("%d catalogue rows, 1,000 sparse members", scale.Rows())
@@ -155,7 +161,7 @@ func TestSparseLibraryRecommendedPerformance(t *testing.T) {
 		}
 		t.Logf("%s: %s request, %s DB, %d queries, %d rows read, %d pool SQL statements (%d filtered page selectors), %d rows and %d cards returned",
 			phase, elapsed, stats.DBTime(), stats.Queries(), stats.Rows(), poolStatements, poolPages, len(page.Items), cards)
-		if i == 0 && poolPages < 4 || i > 0 && poolStatements != 0 {
+		if i == 0 && poolPages != 4 || i > 0 && poolStatements != 0 {
 			t.Errorf("%s: unexpected catalogue pool work: %d statements, %d page selectors", phase, poolStatements, poolPages)
 		}
 		for _, name := range []string{"Recently Added", "Top Rated"} {

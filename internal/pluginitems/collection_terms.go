@@ -115,7 +115,9 @@ func registerCollectionTermSorts() {
 			}
 		}
 		_, err := tx.ExecContext(ctx, ddl+`
-CREATE TRIGGER IF NOT EXISTS plugin_collection_term_sort_on_insert AFTER INSERT ON plugin_collection_terms BEGIN
+DROP TRIGGER IF EXISTS plugin_collection_term_sort_on_insert;
+CREATE TRIGGER plugin_collection_term_sort_on_insert AFTER INSERT ON plugin_collection_terms
+WHEN NEW.added_at=0 AND NEW.released=0 AND NEW.year=0 AND NEW.rating=0 AND NEW.idx=0 BEGIN
  `+updatePosting+`
 END;
 CREATE TRIGGER IF NOT EXISTS plugin_collection_term_sort_on_update AFTER UPDATE OF `+columns+` ON plugin_collection_items
@@ -148,6 +150,9 @@ FOR EACH ROW WHEN (`+changed+`) EXECUTE FUNCTION plugin_collection_term_sync_sor
 
 const collectionTermsColumns = `INSERT INTO plugin_collection_terms(collection_id,library_id,term,sort_title,item_ref,source_ref)
 	SELECT r.collection_id,r.library_id,t.term,r.sort_title,r.item_ref,r.source_ref `
+
+const sqliteCollectionTermsWithSort = `INSERT INTO plugin_collection_terms(collection_id,library_id,term,sort_title,item_ref,source_ref,added_at,released,year,rating,idx)
+	SELECT r.collection_id,r.library_id,tokens.value,r.sort_title,r.item_ref,r.source_ref,r.added_at,r.released,r.year,r.rating,r.idx `
 
 func sqliteCollectionTermsInsert(where string) string {
 	return strings.Replace(collectionTermsColumns, "t.term", "tokens.value", 1) + `FROM plugin_collection_items r
@@ -223,10 +228,13 @@ func refreshSQLiteCollectionPostings(ctx context.Context, tx *sql.Tx, ref core.I
 	}
 	var err error
 	if hasText {
-		stmt := strings.Replace(collectionTermsColumns, "t.term", "tokens.value", 1) + `FROM plugin_collection_items r INDEXED BY plugin_collection_source_ref
+		const from = `FROM plugin_collection_items r INDEXED BY plugin_collection_source_ref
 		CROSS JOIN json_each(plugin_collection_lexemes(?||' '||r.part_title)) AS tokens
 		WHERE r.source_ref=? AND r.live=1 ON CONFLICT DO NOTHING`
-		_, err = tx.ExecContext(ctx, stmt, text, ref)
+		_, err = tx.ExecContext(ctx, sqliteCollectionTermsWithSort+from, text, ref)
+		if err != nil && strings.Contains(err.Error(), "no column named added_at") {
+			_, err = tx.ExecContext(ctx, strings.Replace(collectionTermsColumns, "t.term", "tokens.value", 1)+from, text, ref)
+		}
 	} else {
 		_, err = tx.ExecContext(ctx, sqliteCollectionTermsInsert(`r.source_ref=? AND r.live=1`), ref)
 	}

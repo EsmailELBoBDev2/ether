@@ -197,12 +197,21 @@ func WithCatalogViewer(ctx context.Context, u *User) context.Context {
 	if u == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, catalogViewerKey{}, catalogViewer{id: u.ID, restricted: u.MaxContentRating != "" || len(u.AllowedLibraries) > 0})
+	var allowed []LibraryID
+	if !u.IsOwner && len(u.AllowedLibraries) > 0 {
+		allowed = append([]LibraryID(nil), u.AllowedLibraries...)
+	}
+	return context.WithValue(ctx, catalogViewerKey{}, catalogViewer{
+		id:               u.ID,
+		restricted:       u.MaxContentRating != "" || len(u.AllowedLibraries) > 0,
+		allowedLibraries: allowed,
+	})
 }
 
 type catalogViewer struct {
-	id         int64
-	restricted bool
+	id               int64
+	restricted       bool
+	allowedLibraries []LibraryID
 }
 
 // WithoutCatalogViewer drops the viewer from ctx, for reads that are the same
@@ -230,6 +239,19 @@ func CatalogViewerRestricted(ctx context.Context) bool {
 	}
 	v, _ := ctx.Value(catalogViewerKey{}).(catalogViewer)
 	return v.restricted
+}
+
+// CatalogViewerAllowedLibraries returns the viewer's library allow-list when
+// set (ok=true). When ok is false the viewer may access every library.
+func CatalogViewerAllowedLibraries(ctx context.Context) ([]LibraryID, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	v, _ := ctx.Value(catalogViewerKey{}).(catalogViewer)
+	if len(v.allowedLibraries) == 0 {
+		return nil, false
+	}
+	return v.allowedLibraries, true
 }
 
 // WithCatalogCandidates gathers shared collection membership before viewer rules.

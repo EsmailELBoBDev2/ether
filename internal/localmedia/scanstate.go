@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // This file is the Service side of the scanner's State contract
@@ -31,16 +33,20 @@ func parseRootID(s string) (int64, error) {
 // ScanStateDir returns the recorded fingerprint for one directory rel path
 // ("" is the root itself).
 func (s *Service) ScanStateDir(ctx context.Context, rootID int64, rel string) (DirFingerprint, bool, error) {
+	normRel, err := normalizeDirPrefix(rel)
+	if err != nil {
+		return DirFingerprint{}, false, err
+	}
 	var mt, count int64
-	err := s.db.QueryRowContext(ctx, `SELECT mtime, entry_count FROM local_dirs WHERE root_id=? AND relpath=?`,
-		rootID, rel).Scan(&mt, &count)
+	err = s.db.QueryRowContext(ctx, `SELECT mtime, entry_count FROM local_dirs WHERE root_id=? AND relpath=?`,
+		rootID, normRel).Scan(&mt, &count)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DirFingerprint{}, false, nil
 	}
 	if err != nil {
 		return DirFingerprint{}, false, err
 	}
-	return DirFingerprint{RelPath: rel, ModTime: nanoOrZero(mt), EntryCount: count}, true, nil
+	return DirFingerprint{RelPath: normRel, ModTime: nanoOrZero(mt), EntryCount: count}, true, nil
 }
 
 // ScanStateFiles returns the entries recorded directly inside dirRel,
@@ -67,15 +73,15 @@ func (s *Service) ScanStateFiles(ctx context.Context, rootID int64, dirRel strin
 }
 
 // ScanStateDirs returns the rel paths of directories recorded directly
-// inside parentRel, from the (root_id, relpath) primary key.
+// inside parentRel, using the (root_id, parent) index.
 func (s *Service) ScanStateDirs(ctx context.Context, rootID int64, parentRel string) ([]string, error) {
-	prefix := ""
-	if parentRel != "" {
-		prefix = parentRel + "/"
+	normParent, err := normalizeDirPrefix(parentRel)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT relpath FROM local_dirs
-		WHERE root_id=? AND relpath LIKE ? ESCAPE '\' ORDER BY relpath`,
-		rootID, escapeLike(prefix)+"%")
+		WHERE root_id=? AND parent=? AND relpath<>'' ORDER BY relpath`,
+		rootID, normParent)
 	if err != nil {
 		return nil, err
 	}
@@ -85,10 +91,6 @@ func (s *Service) ScanStateDirs(ctx context.Context, rootID int64, parentRel str
 		var rel string
 		if err := rows.Scan(&rel); err != nil {
 			return nil, err
-		}
-		rest := strings.TrimPrefix(rel, prefix)
-		if rest == "" || strings.Contains(rest, "/") {
-			continue
 		}
 		out = append(out, rel)
 	}
@@ -119,24 +121,35 @@ func (s *Service) ScanStateRootRecord(ctx context.Context, rootID int64) (RootRe
 // scan (missing_since < last_scan_started) and that have not reappeared —
 // the second half of the two-strike rule. dirPrefix limits confirmation
 // to one directory subtree (a targeted rescan); "" means the whole root.
-// It does nothing while the root is offline. MarkScanFinished calls it
-// for the whole root; wave 2 calls it with a prefix after a targeted
-// rescan of one directory.
+// It does nothing while the root is offline or when the last scan was
+// interrupted by an offline transition. MarkScanFinished calls it for the
+// whole root; wave 2 calls it with a prefix after a targeted rescan of one
+// directory.
 func (s *Service) ConfirmMissing(ctx context.Context, rootID int64, dirPrefix string) (int, error) {
-	root, err := s.GetRoot(ctx, rootID)
+	prefix, err := normalizeDirPrefix(dirPrefix)
 	if err != nil {
 		return 0, err
 	}
-	if !root.Online || root.LastScanStarted.IsZero() {
+	var online, interrupted int
+	var started, libID int64
+	err = s.db.QueryRowContext(ctx, `SELECT online, scan_interrupted, last_scan_started, library_id
+		FROM local_roots WHERE id=?`, rootID).Scan(&online, &interrupted, &started, &libID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	if online == 0 || interrupted != 0 || started <= 0 {
 		return 0, nil
 	}
-	started := root.LastScanStarted.Unix()
+	libraryID := core.LibraryID(libID)
 	q := `SELECT ` + fileCols + ` FROM local_files
 		WHERE root_id=? AND missing_since>0 AND missing_since<?`
 	args := []any{rootID, started}
-	if dirPrefix != "" {
+	if prefix != "" {
 		q += ` AND (dir=? OR dir LIKE ? ESCAPE '\')`
-		args = append(args, dirPrefix, escapeLike(dirPrefix)+"/%")
+		args = append(args, prefix, escapeLike(prefix)+"/%")
 	}
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -160,12 +173,30 @@ func (s *Service) ConfirmMissing(ctx context.Context, rootID int64, dirPrefix st
 		return 0, nil
 	}
 	removed := 0
+	aborted := false
 	err = s.inBatches(ctx, len(struck), func(ctx context.Context, lo, hi int) error {
+		if aborted {
+			return nil
+		}
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
+		var txOnline, txInterrupted int
+		var txStarted int64
+		if err := tx.QueryRowContext(ctx, `SELECT online, scan_interrupted, last_scan_started
+			FROM local_roots WHERE id=?`, rootID).Scan(&txOnline, &txInterrupted, &txStarted); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				aborted = true
+				return nil
+			}
+			return err
+		}
+		if txOnline == 0 || txInterrupted != 0 || txStarted != started {
+			aborted = true
+			return nil
+		}
 		for _, f := range struck[lo:hi] {
 			// Re-check inside the transaction: a file that reappeared
 			// since the read has missing_since=0 again.
@@ -179,7 +210,7 @@ func (s *Service) ConfirmMissing(ctx context.Context, rootID int64, dirPrefix st
 			if missing <= 0 || missing >= started {
 				continue
 			}
-			if err := s.deleteFileTx(ctx, tx, f, root.LibraryID); err != nil {
+			if err := s.deleteFileTx(ctx, tx, f, libraryID); err != nil {
 				return err
 			}
 			removed++
@@ -188,6 +219,9 @@ func (s *Service) ConfirmMissing(ctx context.Context, rootID int64, dirPrefix st
 	})
 	if err != nil {
 		return removed, err
+	}
+	if removed == 0 {
+		return 0, nil
 	}
 	return removed, s.refreshCounts(ctx, rootID)
 }

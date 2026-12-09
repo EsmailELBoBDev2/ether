@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -70,13 +71,81 @@ func New(db *sql.DB, o Options) (*Service, error) {
 // NormalizeRelPath NFC-normalises a slash-separated relative path and
 // rejects anything that escapes the root.
 func NormalizeRelPath(p string) (string, error) {
+	if strings.ContainsRune(p, 0) {
+		return "", fmt.Errorf("%w: bad relative path %q", ErrInvalid, p)
+	}
 	p = norm.NFC.String(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("%w: bad relative path %q", ErrInvalid, p)
+		}
+	}
 	p = strings.TrimPrefix(p, "/")
 	clean := path.Clean(p)
 	if clean == "." || clean == "" || clean == ".." || strings.HasPrefix(clean, "../") {
 		return "", fmt.Errorf("%w: bad relative path %q", ErrInvalid, p)
 	}
 	return clean, nil
+}
+
+// validateDiskRelPath checks an un-normalised on-disk relative path (preserving
+// NFD bytes on macOS) and rejects absolute, traversal, or malformed paths.
+func validateDiskRelPath(raw string) (string, error) {
+	if raw == "" || strings.ContainsRune(raw, 0) || strings.ContainsRune(raw, '\\') || strings.HasPrefix(raw, "/") {
+		return "", fmt.Errorf("%w: bad disk relative path %q", ErrInvalid, raw)
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("%w: bad disk relative path %q", ErrInvalid, raw)
+		}
+	}
+	if !filepath.IsLocal(filepath.FromSlash(raw)) {
+		return "", fmt.Errorf("%w: bad disk relative path %q", ErrInvalid, raw)
+	}
+	return raw, nil
+}
+
+// validateFolderPath checks an owner-entered folder path. It requires an
+// absolute path with no NUL bytes, no Windows device-namespace prefix, and no
+// ".." traversal segments.
+func validateFolderPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", fmt.Errorf("%w: a folder path is required", ErrInvalid)
+	}
+	if strings.ContainsRune(p, 0) || isWindowsDevicePath(p) {
+		return "", fmt.Errorf("%w: invalid folder path", ErrInvalid)
+	}
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return "", fmt.Errorf("%w: folder path cannot contain '..'", ErrInvalid)
+		}
+	}
+	if !filepath.IsAbs(p) {
+		return "", fmt.Errorf("%w: folder path must be absolute", ErrInvalid)
+	}
+	return p, nil
+}
+
+func isWindowsDevicePath(p string) bool {
+	return strings.HasPrefix(p, `\\.\`) ||
+		strings.HasPrefix(p, `\\?\`) ||
+		strings.HasPrefix(p, `//./`) ||
+		strings.HasPrefix(p, `//?/`) ||
+		p == `\\.` || p == `\\?` || p == `//.` || p == `//?`
+}
+
+func normalizeDirPrefix(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" || p == "." || p == "/" || p == `\` {
+		return "", nil
+	}
+	p = strings.ReplaceAll(p, `\`, "/")
+	p = strings.Trim(p, "/")
+	if p == "" || p == "." {
+		return "", nil
+	}
+	return NormalizeRelPath(p)
 }
 
 func dirOf(rel string) string {
@@ -155,10 +224,13 @@ func timeNano(t time.Time) int64 {
 
 // CreateRoot adds a folder to a Local folders library. The path is stored
 // as entered.
-func (s *Service) CreateRoot(ctx context.Context, libraryID core.LibraryID, path string) (Root, error) {
-	path = strings.TrimSpace(path)
-	if libraryID <= 0 || path == "" {
+func (s *Service) CreateRoot(ctx context.Context, libraryID core.LibraryID, rootPath string) (Root, error) {
+	if libraryID <= 0 {
 		return Root{}, fmt.Errorf("%w: a root needs a library and a folder", ErrInvalid)
+	}
+	clean, err := validateFolderPath(rootPath)
+	if err != nil {
+		return Root{}, err
 	}
 	now := s.now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -171,7 +243,7 @@ func (s *Service) CreateRoot(ctx context.Context, libraryID core.LibraryID, path
 		return Root{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO local_roots(id, library_id, path, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?)`, id, int64(libraryID), path, now, now); err != nil {
+		VALUES(?, ?, ?, ?, ?)`, id, int64(libraryID), clean, now, now); err != nil {
 		return Root{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -214,13 +286,21 @@ func (s *Service) ListRoots(ctx context.Context, libraryID core.LibraryID) ([]Ro
 }
 
 // UpdateRootPath changes the folder a root points at. Files keep their
-// rows; the next scan reconciles them.
-func (s *Service) UpdateRootPath(ctx context.Context, id int64, path string) error {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return fmt.Errorf("%w: a root needs a folder", ErrInvalid)
+// rows; the next scan reconciles them. Changing the folder clears the old
+// device identity and marks any prior scan interrupted so the next scan
+// establishes the new mount before confirming removals.
+func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string) error {
+	clean, err := validateFolderPath(rootPath)
+	if err != nil {
+		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE local_roots SET path=?, updated_at=? WHERE id=?`, path, s.now().Unix(), id)
+	res, err := s.db.ExecContext(ctx, `UPDATE local_roots
+		SET path=?,
+			device_id=CASE WHEN path<>? THEN '' ELSE device_id END,
+			dir_times_unreliable=CASE WHEN path<>? THEN 0 ELSE dir_times_unreliable END,
+			scan_interrupted=CASE WHEN path<>? THEN 1 ELSE scan_interrupted END,
+			updated_at=?
+		WHERE id=?`, clean, clean, clean, clean, s.now().Unix(), id)
 	if err != nil {
 		return err
 	}
@@ -261,7 +341,7 @@ func (s *Service) RemoveRoot(ctx context.Context, id int64, confirm bool) error 
 		}
 	}
 	// Drop catalogue membership this root was the last local source for.
-	src := core.LocalCatalogueSource(root.LibraryID)
+	src := core.CatalogueSourceStorageKey(core.LocalCatalogueSource(root.LibraryID))
 	if _, err := tx.ExecContext(ctx, `DELETE FROM libraries_catalogue_members
 		WHERE source_id=? AND key NOT IN (
 			SELECT f.title_key FROM local_files f JOIN local_roots r ON r.id=f.root_id
@@ -273,20 +353,32 @@ func (s *Service) RemoveRoot(ctx context.Context, id int64, confirm bool) error 
 }
 
 // ApplyRootStatus records a scanner status report. Going offline changes
-// nothing but the root's state (spec item 5).
+// nothing but the root's online state (preserving device_id, network, and
+// dir_times_unreliable) and marks any in-flight scan interrupted so a later
+// ConfirmMissing cannot delete files before a fresh online scan completes
+// (spec item 5).
 func (s *Service) ApplyRootStatus(ctx context.Context, st RootStatus) error {
 	id, err := parseRootID(st.RootID)
 	if err != nil {
 		return fmt.Errorf("%w: bad root id %q", ErrInvalid, st.RootID)
 	}
-	reason := st.Reason
-	if st.Online {
-		reason = ""
+	now := s.now().Unix()
+	var res sql.Result
+	if !st.Online {
+		res, err = s.db.ExecContext(ctx, `UPDATE local_roots
+			SET online=0, offline_reason=?, scan_interrupted=1, updated_at=?
+			WHERE id=?`,
+			st.Reason, now, id)
+	} else {
+		res, err = s.db.ExecContext(ctx, `UPDATE local_roots
+			SET online=1, offline_reason='',
+				device_id=CASE WHEN ?<>'' THEN ? ELSE device_id END,
+				network=?,
+				dir_times_unreliable=CASE WHEN ?<>0 THEN 1 ELSE dir_times_unreliable END,
+				updated_at=?
+			WHERE id=?`,
+			st.Device, st.Device, b2i(st.Network), b2i(st.DirTimesUnreliable), now, id)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE local_roots
-		SET online=?, offline_reason=?, device_id=?, network=?, dir_times_unreliable=?, updated_at=?
-		WHERE id=?`,
-		b2i(st.Online), reason, st.Device, b2i(st.Network), b2i(st.DirTimesUnreliable), s.now().Unix(), id)
 	if err != nil {
 		return err
 	}
@@ -296,22 +388,30 @@ func (s *Service) ApplyRootStatus(ctx context.Context, st RootStatus) error {
 	return nil
 }
 
+// MarkScanStarted marks the start of an online scan. It is a no-op while the
+// root is offline, and clears scan_interrupted only when online.
 func (s *Service) MarkScanStarted(ctx context.Context, rootID int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE local_roots SET last_scan_started=?, updated_at=? WHERE id=?`,
-		s.now().Unix(), s.now().Unix(), rootID)
+	now := s.now().Unix()
+	_, err := s.db.ExecContext(ctx, `UPDATE local_roots
+		SET last_scan_started=?, scan_interrupted=0, updated_at=?
+		WHERE id=? AND online<>0`,
+		now, now, rootID)
 	return err
 }
 
 // MarkScanFinished ends a full-root scan: it first confirms removals for
 // files struck before this scan that did not reappear (ConfirmMissing),
-// then stamps the finish and refreshes counts.
+// then stamps the finish (if still online and uninterrupted) and refreshes
+// counts.
 func (s *Service) MarkScanFinished(ctx context.Context, rootID int64) error {
 	if _, err := s.ConfirmMissing(ctx, rootID, ""); err != nil {
 		return err
 	}
 	now := s.now().Unix()
-	_, err := s.db.ExecContext(ctx, `UPDATE local_roots SET last_scan_finished=?, updated_at=? WHERE id=?`, now, now, rootID)
-	if err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE local_roots
+		SET last_scan_finished=?, updated_at=?
+		WHERE id=? AND online<>0 AND scan_interrupted=0`,
+		now, now, rootID); err != nil {
 		return err
 	}
 	return s.refreshCounts(ctx, rootID)
@@ -356,17 +456,17 @@ func (s *Service) UpsertDirs(ctx context.Context, rootID int64, dirs []DirFinger
 		}
 		defer func() { _ = tx.Rollback() }()
 		for _, d := range dirs[lo:hi] {
-			rel := d.RelPath
-			if rel != "" {
-				r, err := NormalizeRelPath(rel)
-				if err != nil {
-					return err
-				}
-				rel = r
+			rel, err := normalizeDirPrefix(d.RelPath)
+			if err != nil {
+				return err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO local_dirs(root_id, relpath, mtime, entry_count)
-				VALUES(?,?,?,?) ON CONFLICT(root_id, relpath) DO UPDATE SET mtime=excluded.mtime, entry_count=excluded.entry_count`,
-				rootID, rel, timeNano(d.ModTime), d.EntryCount); err != nil {
+			parent := ""
+			if rel != "" {
+				parent = dirOf(rel)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO local_dirs(root_id, relpath, parent, mtime, entry_count)
+				VALUES(?,?,?,?,?) ON CONFLICT(root_id, relpath) DO UPDATE SET parent=excluded.parent, mtime=excluded.mtime, entry_count=excluded.entry_count`,
+				rootID, rel, parent, timeNano(d.ModTime), d.EntryCount); err != nil {
 				return err
 			}
 		}

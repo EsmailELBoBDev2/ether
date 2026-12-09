@@ -3,8 +3,9 @@ package localmedia
 import "github.com/braedonsaunders/ether/internal/store"
 
 // Schema (component "localmedia", v1). Hot reads are all indexed:
-//   - files by matched title (title_key / tmdb / imdb / tvdb) for playback,
-//   - files by (root, dir) for the scanner,
+//   - files by matched title (title_key / tmdb / imdb / tvdb / anidb) for playback,
+//   - files by (root, dir) and dirs by (root, parent) for the scanner,
+//   - struck files by (root, missing_since) for ConfirmMissing,
 //   - the needs-look queue (partial index on match_state),
 //   - root health counts live on the root row, kept by the writer.
 //
@@ -27,6 +28,7 @@ CREATE TABLE local_roots (
 	online                INTEGER NOT NULL DEFAULT 1,
 	offline_reason        TEXT    NOT NULL DEFAULT '',
 	dir_times_unreliable  INTEGER NOT NULL DEFAULT 0,
+	scan_interrupted      INTEGER NOT NULL DEFAULT 0,
 	last_scan_started     INTEGER NOT NULL DEFAULT 0,
 	last_scan_finished    INTEGER NOT NULL DEFAULT 0,
 	file_count            INTEGER NOT NULL DEFAULT 0,
@@ -39,10 +41,12 @@ CREATE INDEX local_roots_library ON local_roots(library_id);
 CREATE TABLE local_dirs (
 	root_id     INTEGER NOT NULL,
 	relpath     TEXT    NOT NULL,
+	parent      TEXT    NOT NULL DEFAULT '',
 	mtime       INTEGER NOT NULL DEFAULT 0,
 	entry_count INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (root_id, relpath)
 );
+CREATE INDEX local_dirs_parent ON local_dirs(root_id, parent);
 CREATE TABLE local_files (
 	id            INTEGER PRIMARY KEY,
 	root_id       INTEGER NOT NULL,
@@ -77,14 +81,15 @@ CREATE TABLE local_files (
 	updated_at    INTEGER NOT NULL,
 	UNIQUE (root_id, relpath)
 );
-CREATE INDEX local_files_title_key ON local_files(title_key) WHERE match_state = 'matched';
-CREATE INDEX local_files_tmdb ON local_files(tmdb) WHERE match_state = 'matched';
+CREATE INDEX local_files_title_key ON local_files(title_key) WHERE match_state = 'matched' AND title_key <> 0;
+CREATE INDEX local_files_tmdb ON local_files(tmdb) WHERE match_state = 'matched' AND tmdb <> 0;
 CREATE INDEX local_files_imdb ON local_files(imdb) WHERE match_state = 'matched' AND imdb <> '';
-CREATE INDEX local_files_tvdb ON local_files(tvdb) WHERE match_state = 'matched';
-CREATE INDEX local_files_anidb ON local_files(anidb) WHERE match_state = 'matched';
+CREATE INDEX local_files_tvdb ON local_files(tvdb) WHERE match_state = 'matched' AND tvdb <> 0;
+CREATE INDEX local_files_anidb ON local_files(anidb) WHERE match_state = 'matched' AND anidb <> 0;
 CREATE INDEX local_files_root_dir ON local_files(root_id, dir);
 CREATE INDEX local_files_root_key ON local_files(root_id, key_volume, key_index) WHERE key_volume <> 0 OR key_index <> 0;
 CREATE INDEX local_files_needs_look ON local_files(root_id, relpath) WHERE match_state = 'needs_look';
+CREATE INDEX local_files_missing ON local_files(root_id, missing_since) WHERE missing_since > 0;
 CREATE TABLE local_file_episodes (
 	file_id  INTEGER NOT NULL,
 	season   INTEGER NOT NULL,
@@ -141,6 +146,7 @@ CREATE TABLE local_roots (
 	online                INTEGER NOT NULL DEFAULT 1,
 	offline_reason        TEXT    NOT NULL DEFAULT '',
 	dir_times_unreliable  INTEGER NOT NULL DEFAULT 0,
+	scan_interrupted      INTEGER NOT NULL DEFAULT 0,
 	last_scan_started     BIGINT  NOT NULL DEFAULT 0,
 	last_scan_finished    BIGINT  NOT NULL DEFAULT 0,
 	file_count            BIGINT  NOT NULL DEFAULT 0,
@@ -153,10 +159,12 @@ CREATE INDEX local_roots_library ON local_roots(library_id);
 CREATE TABLE local_dirs (
 	root_id     BIGINT NOT NULL,
 	relpath     TEXT   NOT NULL,
+	parent      TEXT   NOT NULL DEFAULT '',
 	mtime       BIGINT NOT NULL DEFAULT 0,
 	entry_count BIGINT NOT NULL DEFAULT 0,
 	PRIMARY KEY (root_id, relpath)
 );
+CREATE INDEX local_dirs_parent ON local_dirs(root_id, parent);
 CREATE TABLE local_files (
 	id            BIGINT PRIMARY KEY,
 	root_id       BIGINT  NOT NULL,
@@ -191,14 +199,15 @@ CREATE TABLE local_files (
 	updated_at    BIGINT  NOT NULL,
 	UNIQUE (root_id, relpath)
 );
-CREATE INDEX local_files_title_key ON local_files(title_key) WHERE match_state = 'matched';
-CREATE INDEX local_files_tmdb ON local_files(tmdb) WHERE match_state = 'matched';
+CREATE INDEX local_files_title_key ON local_files(title_key) WHERE match_state = 'matched' AND title_key <> 0;
+CREATE INDEX local_files_tmdb ON local_files(tmdb) WHERE match_state = 'matched' AND tmdb <> 0;
 CREATE INDEX local_files_imdb ON local_files(imdb) WHERE match_state = 'matched' AND imdb <> '';
-CREATE INDEX local_files_tvdb ON local_files(tvdb) WHERE match_state = 'matched';
-CREATE INDEX local_files_anidb ON local_files(anidb) WHERE match_state = 'matched';
+CREATE INDEX local_files_tvdb ON local_files(tvdb) WHERE match_state = 'matched' AND tvdb <> 0;
+CREATE INDEX local_files_anidb ON local_files(anidb) WHERE match_state = 'matched' AND anidb <> 0;
 CREATE INDEX local_files_root_dir ON local_files(root_id, dir);
 CREATE INDEX local_files_root_key ON local_files(root_id, key_volume, key_index) WHERE key_volume <> 0 OR key_index <> 0;
 CREATE INDEX local_files_needs_look ON local_files(root_id, relpath) WHERE match_state = 'needs_look';
+CREATE INDEX local_files_missing ON local_files(root_id, missing_since) WHERE missing_since > 0;
 CREATE TABLE local_file_episodes (
 	file_id  BIGINT  NOT NULL,
 	season   INTEGER NOT NULL,

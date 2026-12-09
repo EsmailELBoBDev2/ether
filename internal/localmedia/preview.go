@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -25,12 +26,21 @@ func Preview(ctx context.Context, idf Identifier, rootPath string, cap int) (Pre
 	if idf == nil {
 		return PreviewCounts{}, fmt.Errorf("%w: matching is not available yet", ErrInvalid)
 	}
+	cleanRoot, err := validateFolderPath(rootPath)
+	if err != nil {
+		return PreviewCounts{}, err
+	}
+	rootPath = filepath.Clean(cleanRoot)
+	fi, err := os.Stat(rootPath)
+	if err != nil || !fi.IsDir() {
+		return PreviewCounts{}, fmt.Errorf("%w: folder cannot be read", ErrInvalid)
+	}
 	if cap <= 0 || cap > PreviewSampleCap {
 		cap = PreviewSampleCap
 	}
 	byDir := map[string][]Entry{}
 	var counts PreviewCounts
-	err := filepath.WalkDir(rootPath, func(p string, d fs.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(rootPath, func(p string, d fs.DirEntry, walkErr error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -42,9 +52,18 @@ func Preview(ctx context.Context, idf Identifier, rootPath string, cap int) (Pre
 		}
 		if d.IsDir() {
 			if d.Name() == "BDMV" || d.Name() == "VIDEO_TS" {
-				rel, rerr := filepath.Rel(rootPath, filepath.Dir(p))
-				if rerr == nil {
-					relSlash := filepath.ToSlash(rel)
+				if counts.Sampled >= cap {
+					counts.Capped = true
+					return filepath.SkipAll
+				}
+				discTarget := filepath.Dir(p)
+				var relSlash string
+				if discTarget == rootPath {
+					relSlash = d.Name()
+				} else if rel, rerr := filepath.Rel(rootPath, discTarget); rerr == nil {
+					relSlash, _ = NormalizeRelPath(filepath.ToSlash(rel))
+				}
+				if relSlash != "" {
 					dir := dirOf(relSlash)
 					byDir[dir] = append(byDir[dir], Entry{RelPath: relSlash, Kind: KindDisc})
 					counts.Sampled++
@@ -114,6 +133,8 @@ func Preview(ctx context.Context, idf Identifier, rootPath string, cap int) (Pre
 		for _, p := range props {
 			arr := p.Source == "arr"
 			switch {
+			case arr && (len(p.Candidates) == 0 || p.Kind == "personal"):
+				// Arr proposals never land in Needs a look.
 			case p.Kind == "personal" && !arr:
 				counts.Personal++
 			case len(p.Candidates) == 0 || p.NeedsLook || (!arr && p.Confidence < MatchThreshold):

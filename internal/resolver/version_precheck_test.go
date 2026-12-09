@@ -285,3 +285,58 @@ func TestPickedReleasePlayReusesPrecheck(t *testing.T) {
 		t.Fatal("an automatic version took the pick's pre-check")
 	}
 }
+
+// A picked version is recorded under its slot (playback does this for a slot
+// opened by its selector and for its listed release opened exactly). The
+// menu then keeps the picked release behind that slot and Auto keeps its own
+// choice; the next Play of the same pick opens the same release with no new
+// health check.
+func TestPickedSlotKeepsItsReleaseAcrossPlays(t *testing.T) {
+	f := newPrecheckFixture(t, nil)
+	ctx := context.Background()
+	id := f.slot.Release.ID
+	pick := f.req
+	pick.Prefer, pick.PreferredOnly = id, true
+	pickCtx := core.WithExactReleaseChoice(ctx, f.slot.Release)
+	first, err := f.svc.Resolve(pickCtx, pick)
+	if err != nil || first == nil || first.Release.ID != id {
+		t.Fatalf("first picked play = %+v, %v; want %s", first, err, id)
+	}
+	checks := f.health.count(id)
+
+	after := f.req
+	after.PlayedRelease, after.PlayedSelector = id, f.slot.ID
+	slots, err := f.svc.VersionSlots(ctx, after, core.MaxVariants, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawSlot := false
+	for _, v := range slots {
+		if v.Auto && v.Release.ID != f.auto {
+			t.Fatalf("Auto became %s after a picked play; want %s", v.Release.ID, f.auto)
+		}
+		if v.ID == f.slot.ID {
+			sawSlot = true
+			if v.Release.ID != id {
+				t.Fatalf("%s now shows %s; want the picked %s", v.Label, v.Release.ID, id)
+			}
+		}
+	}
+	if !sawSlot {
+		t.Fatal("the picked slot left the menu")
+	}
+
+	again := after
+	again.Prefer, again.PreferredOnly = id, true
+	second, err := f.svc.Resolve(pickCtx, again)
+	if err != nil || second == nil || second.Release.ID != id {
+		t.Fatalf("second picked play = %+v, %v; want %s", second, err, id)
+	}
+	if got := f.health.count(id); got != checks {
+		t.Fatalf("second picked play checked health again: %d -> %d", checks, got)
+	}
+	auto, err := f.svc.Resolve(ctx, after)
+	if err != nil || auto == nil || auto.Release.ID != f.auto {
+		t.Fatalf("Auto after a picked play = %+v, %v; want %s", auto, err, f.auto)
+	}
+}

@@ -1057,6 +1057,12 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			// The listing names the viewer's choice even if the search now
 			// ranks a different release for the same slot.
 			prepareCtx = b.exactVersionContext(ctx, req.Item, release, versionDeliveryFacts(chosen, offered))
+			// A slot's listed release opens exactly, but it is still that
+			// slot's pick: playback records the slot, so the pick stays
+			// behind its own entry and Auto keeps its own choice.
+			if slot := pickedSlotFor(release, chosen, offered); slot != "" {
+				prepareCtx = core.WithPickedVersionSlot(prepareCtx, release, slot)
+			}
 		}
 		ps, err = b.prepareSurface(prepareCtx, playback, v, req.Item, req.Caps, release, prepareExact)
 		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {

@@ -3,6 +3,7 @@ package pluginitems
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -103,7 +104,7 @@ func (s *Service) skipCollectionBrowse(ctx context.Context, q BrowseQuery, col, 
 			AND EXISTS(SELECT 1 FROM plugin_collection_anchor_state WHERE collection_id=? AND valid=1)
 			ORDER BY ordinal DESC LIMIT 1`, q.CollectionID, int64(q.LibraryID), scope, col+direction, target, q.CollectionID).
 			Scan(&at, &ref, &value.Str, &value.Int, &value.Float)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return "", 0, false, nil
 		}
 		if err != nil {

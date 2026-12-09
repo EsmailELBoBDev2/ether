@@ -1407,7 +1407,7 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 					page.Items = append(page.Items, parts...)
 				}
 				exact = exact && s.pluginPolicyPassiveFor(viewerCtx, v, lib, q, true) && q.Filter.MaxContentRating == "" &&
-					v.MaxContentRating == "" && q.Filter.Query == "" && q.Watched == nil && pluginQuerySQLReady(q) && !page.ScanTruncated
+					(v == nil || v.MaxContentRating == "") && q.Filter.Query == "" && q.Watched == nil && pluginQuerySQLReady(q) && !page.ScanTruncated
 				page.TotalExact = exact
 				if exact {
 					page.Total = ordinary + totalParts
@@ -1530,8 +1530,11 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 				if err != nil {
 					return core.Page{}, err
 				}
+				if len(page.Items) == 0 && lib.Source == core.LibraryCollection && page.NextCursor != "" {
+					return core.Page{Items: []core.Title{}, Total: curOffset, ScanTruncated: true}, nil
+				}
 				if len(page.Items) == 0 || page.NextCursor == "" {
-					return core.Page{Items: []core.Title{}, Total: curOffset + len(page.Items), TotalExact: true}, nil
+					return core.Page{Items: []core.Title{}, Total: curOffset + len(page.Items), TotalExact: page.TotalExact || lib.Source != core.LibraryCollection}, nil
 				}
 				curOffset += len(page.Items)
 				cursor = page.NextCursor
@@ -1559,7 +1562,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			if page.Items == nil {
 				page.Items = []core.Title{}
 			}
-			return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}, nil
+			return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact, ScanTruncated: lib.Source == core.LibraryCollection && len(page.Items) < limit && page.NextCursor != ""}, nil
 		})
 	}
 
@@ -1714,7 +1717,7 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		// The SQL position window is a hard candidate budget, including
 		// rows rejected by grants or a rating cap. Any custom client sort
 		// operates only on this bounded window.
-		const grantedChildBudget = 512
+		const grantedChildBudget = 500
 		bounded := q.ChildScanLimit > 0 || q.Sort != "" || query.Filter.MaxContentRating != ""
 		if bounded {
 			query.ChildScanLimit = grantedChildBudget
@@ -1742,23 +1745,54 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		}
 		if handled {
 			if bounded {
-				// A subtree probe must return a complete result or decline.
-				if q.ChildScanLimit > 0 && first.NextCursor != "" {
-					return core.Page{ScanTruncated: true}, nil
-				}
-				items, err := s.filterPluginTitles(ctx, v, allowedChildren(first.Items), q)
-				if err != nil {
-					return core.Page{}, err
-				}
-				if q.Sort != "" {
-					if err := s.sortTitles(ctx, items, q); err != nil {
+				read := func(prefix string, checkpoint func(int, string)) (core.Page, error) {
+					page := first
+					at := 0
+					if prefix != "" {
+						cursor := ""
+						if offset > 0 {
+							if candidate, position, ok := s.pluginCursors.floor(prefix, offset); ok {
+								cursor, at = candidate, position
+							}
+						}
+						var err error
+						page, _, err = fetch(cursor, initialLimit)
+						if err != nil {
+							return core.Page{}, err
+						}
+					}
+					// A subtree probe must return a complete result or decline.
+					if q.ChildScanLimit > 0 && page.NextCursor != "" {
+						return core.Page{ScanTruncated: true}, nil
+					}
+					items, err := s.filterPluginTitles(ctx, v, allowedChildren(page.Items), q)
+					if err != nil {
 						return core.Page{}, err
 					}
+					if q.Sort != "" {
+						if err := s.sortTitles(ctx, items, q); err != nil {
+							return core.Page{}, err
+						}
+					}
+					local := q
+					local.Offset = max(0, offset-at)
+					out, err := slicePluginTitles(items, local)
+					if err != nil {
+						return core.Page{}, err
+					}
+					out.Total = at + len(items)
+					out.TotalExact = page.NextCursor == ""
+					out.ScanTruncated = page.NextCursor != ""
+					if prefix != "" && len(out.Items) > 0 {
+						last := out.Items[len(out.Items)-1]
+						checkpoint(offset+len(out.Items), strconv.Itoa(last.ItemIndex-1))
+					}
+					return out, nil
 				}
-				page, err := slicePluginTitles(items, q)
-				page.TotalExact = first.NextCursor == ""
-				page.ScanTruncated = first.NextCursor != ""
-				return page, err
+				if q.ChildScanLimit == 0 && listOrder && s.pluginPolicyPassive(v) {
+					return s.readCommittedPluginPage(viewerCtx, fmt.Sprintf("granted-list:%d:%d", parent, v.ID), nil, query, read, grants...)
+				}
+				return read("", func(int, string) {})
 			}
 			read := func(prefix string, checkpoint func(int, string)) (core.Page, error) {
 				page := first

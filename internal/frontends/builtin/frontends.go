@@ -51,20 +51,20 @@ func Frontends(cfg Config) []Frontend {
 
 const ConsolePath = "/ether"
 
-var consoleDiscoveryPaths = [...]string{
-	"/.well-known/oauth-protected-resource",
-	"/.well-known/oauth-protected-resource/ether/mcp",
-	"/.well-known/oauth-authorization-server",
+func ConsoleDiscoveryPaths() []string {
+	return []string{
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/ether/mcp",
+		"/.well-known/oauth-authorization-server",
+	}
 }
-
-func ConsoleDiscoveryPaths() []string { return consoleDiscoveryPaths[:] }
 
 var reservedPaths = sync.OnceValue(func() map[string]struct{} {
 	result := map[string]struct{}{
 		ConsolePath: {},
 		strings.TrimSuffix(arrdownload.Prefix, "/"): {},
 	}
-	for _, discovery := range consoleDiscoveryPaths {
+	for _, discovery := range ConsoleDiscoveryPaths() {
 		result[discovery] = struct{}{}
 	}
 	for _, f := range Frontends(Config{}) {

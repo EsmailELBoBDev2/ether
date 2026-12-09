@@ -52,6 +52,18 @@ func (i *instance) defaultMediaSource(r *http.Request, viewer *frontend.Viewer, 
 	return source
 }
 
+// warmCachedDetail repeats warmDetail for a detail page served from the
+// browse cache. The handler marked key only when its own conditions held (a
+// movie or episode, no version handle, not a book), and the cache key covers
+// the URL, credentials and device, so the same warm-up runs again.
+func (i *instance) warmCachedDetail(r *http.Request, key frontend.RatingKey) {
+	v, _, err := i.viewer(r)
+	if err != nil || v == nil {
+		return
+	}
+	i.warmDetail(r, v, key)
+}
+
 // warmDetail starts the broker's detail-page warm-up for a playable item.
 // The broker prefers this device's most recent playback declaration.
 func (i *instance) warmDetail(r *http.Request, viewer *frontend.Viewer, key frontend.RatingKey) {

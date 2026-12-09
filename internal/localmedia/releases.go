@@ -193,7 +193,11 @@ func (s *Service) AbsolutePath(ctx context.Context, fileID int64) (string, Root,
 	if !root.Online || !f.MissingSince.IsZero() {
 		return "", root, f, ErrRootOffline
 	}
-	full := filepath.Join(root.Path, filepath.FromSlash(f.RelPath))
+	onDisk := f.DiskRelPath
+	if onDisk == "" {
+		onDisk = f.RelPath
+	}
+	full := filepath.Join(root.Path, filepath.FromSlash(onDisk))
 	return full, root, f, nil
 }
 

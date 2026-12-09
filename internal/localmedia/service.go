@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
-	"strconv"
 	"strings"
 	"time"
 
@@ -259,8 +258,8 @@ func (s *Service) RemoveRoot(ctx context.Context, id int64, confirm bool) error 
 // ApplyRootStatus records a scanner status report. Going offline changes
 // nothing but the root's state (spec item 5).
 func (s *Service) ApplyRootStatus(ctx context.Context, st RootStatus) error {
-	id, err := strconv.ParseInt(strings.TrimSpace(st.RootID), 10, 64)
-	if err != nil || id <= 0 {
+	id, err := parseRootID(st.RootID)
+	if err != nil {
 		return fmt.Errorf("%w: bad root id %q", ErrInvalid, st.RootID)
 	}
 	reason := st.Reason
@@ -286,7 +285,13 @@ func (s *Service) MarkScanStarted(ctx context.Context, rootID int64) error {
 	return err
 }
 
+// MarkScanFinished ends a full-root scan: it first confirms removals for
+// files struck before this scan that did not reappear (ConfirmMissing),
+// then stamps the finish and refreshes counts.
 func (s *Service) MarkScanFinished(ctx context.Context, rootID int64) error {
+	if _, err := s.ConfirmMissing(ctx, rootID, ""); err != nil {
+		return err
+	}
 	now := s.now().Unix()
 	_, err := s.db.ExecContext(ctx, `UPDATE local_roots SET last_scan_finished=?, updated_at=? WHERE id=?`, now, now, rootID)
 	if err != nil {

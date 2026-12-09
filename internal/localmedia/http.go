@@ -212,7 +212,7 @@ func (h *handler) rescanRoot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := h.deps.Scanner.RunRoot(r.Context(), strconv.FormatInt(id, 10)); err != nil {
+	if err := func() error { _, err := h.deps.Scanner.ScanRoot(r.Context(), strconv.FormatInt(id, 10)); return err }(); err != nil {
 		writeErr(w, err)
 		return
 	}

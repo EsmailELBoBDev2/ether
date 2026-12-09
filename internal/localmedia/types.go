@@ -53,6 +53,9 @@ type Entry struct {
 	ModTime time.Time
 	Key     FileKey // zero when the filesystem has no stable identity
 	Kind    Kind
+	// DiskRelPath is the on-disk (un-normalised) form of RelPath; it
+	// differs only when a name arrived in NFD form. Use it to open.
+	DiskRelPath string
 	// Unreadable marks an entry the scanner could see but not read.
 	Unreadable bool
 }
@@ -83,6 +86,23 @@ type RootStatus struct {
 	Network bool
 	// DirTimesUnreliable means directory mtimes cannot be trusted here.
 	DirTimesUnreliable bool
+	// Watching: filesystem events drive rescans. Polling: the caller must
+	// drive PollOnce (network share, or the OS watch limit was hit).
+	Watching bool
+	Polling  bool
+}
+
+// RootRef registers a root with the scanner.
+type RootRef struct {
+	ID   string
+	Path string
+}
+
+// ScanSummary is what one scan observed beyond the emitted changes.
+type ScanSummary struct {
+	Status    RootStatus
+	FilesSeen int64
+	Changes   int64
 }
 
 // DirFingerprint is the remembered shape of one directory, so a rescan only
@@ -138,12 +158,23 @@ type Proposal struct {
 	PersonalPath []string // folder chain kept for personal items
 }
 
-// Scanner runs roots. Wave 1's scan package implements it; wave 2 wires it.
+// Scanner runs roots. It mirrors internal/localmedia/scan.Scanner's
+// surface (wave 1 A, built in parallel), so wave 2's wiring is a thin
+// adapter: scan emits through its State/Sink interfaces, which the
+// Service backs via ScanState* reads and ApplyChanges/UpsertDirs/
+// ApplyRootStatus writes.
+//
+// Two-strike contract, as the scanner builds it: Missing is emitted ONCE,
+// by the scan that first sees the file gone. The Service strikes the row
+// and stops returning it from ScanStateFiles. Removal is confirmed by
+// Service.ConfirmMissing after a later online scan completes without the
+// file reappearing. A reappearing file is Added again and matched back to
+// the struck row by path or FileKey, clearing the strike.
 type Scanner interface {
-	RunRoot(ctx context.Context, rootID string) error
-	RescanDir(ctx context.Context, rootID, relDir string) error
-	Status(rootID string) (RootStatus, bool)
-	Statuses() []RootStatus
+	AddRoot(r RootRef)
+	ScanRoot(ctx context.Context, rootID string) (ScanSummary, error)
+	Rescan(ctx context.Context, rootID, dirRel string) (ScanSummary, error)
+	PollOnce(ctx context.Context, rootID string) (ScanSummary, error)
 }
 
 // Identifier proposes matches for the entries of one directory. Arr-managed
@@ -185,6 +216,7 @@ type File struct {
 	ID           int64
 	RootID       int64
 	RelPath      string
+	DiskRelPath  string
 	Dir          string
 	Size         int64
 	ModTime      time.Time

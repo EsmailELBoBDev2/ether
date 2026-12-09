@@ -12,7 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-const fileCols = `id, root_id, relpath, dir, size, mtime, key_volume, key_index, kind,
+const fileCols = `id, root_id, relpath, disk_relpath, dir, size, mtime, key_volume, key_index, kind,
 	probe, match_state, match_source, confidence, match_kind, title_key, tmdb, imdb, tvdb, anidb,
 	season, edition, version_group, extra_type, extra_of, missing_since, strikes, manual, unreadable`
 
@@ -24,7 +24,7 @@ func scanFile(row interface{ Scan(...any) error }) (File, error) {
 	var kv, ki uint64
 	// key_volume/key_index are stored as signed bit patterns of the uint64 key.
 	var kvs, kis int64
-	err := row.Scan(&f.ID, &f.RootID, &f.RelPath, &f.Dir, &f.Size, &mt, &kvs, &kis, &kind,
+	err := row.Scan(&f.ID, &f.RootID, &f.RelPath, &f.DiskRelPath, &f.Dir, &f.Size, &mt, &kvs, &kis, &kind,
 		&probe, &f.MatchState, &f.MatchSource, &f.Confidence, &f.MatchKind, &titleKey, &f.TMDB,
 		&f.IMDB, &f.TVDB, &f.AniDB, &f.Season, &f.Edition, &f.VersionGroup, &f.ExtraType, &f.ExtraOf,
 		&missing, &f.Strikes, &manual, &unreadable)
@@ -202,8 +202,12 @@ func (s *Service) deleteFileTx(ctx context.Context, tx *sql.Tx, f File, libraryI
 //
 // Offline rules (spec item 5):
 //   - an offline root changes nothing but its state: every change is ignored;
-//   - OpMissing adds one strike; the row is removed only on the second
-//     strike, and strikes can only be recorded while the root is online;
+//   - OpMissing adds one strike and sets missing_since. The scanner emits
+//     it once, so the row is NOT removed here; ConfirmMissing removes it
+//     after a later online scan completes without it reappearing;
+//   - struck rows are not returned by ScanStateFiles, and a reappearing
+//     file (Added at the same path, or the same FileKey elsewhere) clears
+//     the strike;
 //   - OpMoved keeps the row (and its manual match) and updates the path.
 //
 // Replacement rule: when a file reappears at the identical relpath with a
@@ -262,9 +266,6 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		if err != nil || !ok {
 			return err
 		}
-		if f.Strikes+1 >= 2 {
-			return s.deleteFileTx(ctx, tx, f, root.LibraryID)
-		}
 		missing := f.MissingSince.Unix()
 		if missing <= 0 {
 			missing = now
@@ -306,9 +307,13 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE local_files SET relpath=?, dir=?, size=?, mtime=?,
+		diskRel := e.DiskRelPath
+		if diskRel == "" {
+			diskRel = rel
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE local_files SET relpath=?, disk_relpath=?, dir=?, size=?, mtime=?,
 			key_volume=?, key_index=?, kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-			rel, dirOf(rel), e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
+			rel, diskRel, dirOf(rel), e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
 		return err
 	default: // Added, Modified
 		f, ok, err := s.getFileByPathTx(ctx, tx, root.ID, rel)
@@ -325,9 +330,13 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			return s.insertFileTx(ctx, tx, root.ID, rel, e)
 		}
 		replaced := !e.Key.IsZero() && !f.Key.IsZero() && e.Key != f.Key
-		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET size=?, mtime=?, key_volume=?, key_index=?,
+		diskRel := e.DiskRelPath
+		if diskRel == "" {
+			diskRel = rel
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, size=?, mtime=?, key_volume=?, key_index=?,
 			kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
-			e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID); err != nil { //nolint:gosec
+			diskRel, e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID); err != nil { //nolint:gosec
 			return err
 		}
 		if replaced {
@@ -351,10 +360,14 @@ func (s *Service) insertFileTx(ctx context.Context, tx *sql.Tx, rootID int64, re
 		return err
 	}
 	now := s.now().Unix()
-	_, err = tx.ExecContext(ctx, `INSERT INTO local_files(id, root_id, relpath, dir, size, mtime,
+	diskRel := e.DiskRelPath
+	if diskRel == "" {
+		diskRel = rel
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO local_files(id, root_id, relpath, disk_relpath, dir, size, mtime,
 		key_volume, key_index, kind, unreadable, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(root_id, relpath) DO NOTHING`,
-		id, rootID, rel, dirOf(rel), e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), //nolint:gosec
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(root_id, relpath) DO NOTHING`,
+		id, rootID, rel, diskRel, dirOf(rel), e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), //nolint:gosec
 		int(e.Kind), b2i(e.Unreadable), now, now)
 	return err
 }

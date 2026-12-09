@@ -137,6 +137,10 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 		ByDate: q.Sort == core.SortAdded, Desc: q.Desc && (q.Sort == core.SortTitle || q.Sort == core.SortAdded), Limit: limit, Offset: q.Offset,
 		After: q.After, StartAt: q.StartAt, AdjacentTo: q.AdjacentTo, Watched: q.Watched, ViewerID: active.ID,
 	}
+	if q.Watched == nil && q.Favorite == nil {
+		read.Query = q.Filter.Query
+		read.TitleFilters = q.Filter.TitleFilters
+	}
 	if q.Watched == nil {
 		read.Favorite = q.Favorite
 	}

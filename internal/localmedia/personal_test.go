@@ -139,6 +139,18 @@ func TestPersonalDirectoryTreePruningAnd10kPaging(t *testing.T) {
 		t.Fatalf("adjacent page: total=%d items=%+v err=%v", adjacent.Total, adjacent.Items, err)
 	}
 
+	for _, f := range []core.StringFilter{
+		{Op: "=", Value: "09999"},
+		{Op: "==", Value: "CLIP 09999"},
+		{Op: "<=", Value: "clip 09999"},
+		{Op: ">=", Value: "9999"},
+	} {
+		p, err := svc.BrowsePersonal(ctx, libID, localmedia.PersonalBrowse{Scope: "Archive", Videos: true, Limit: 1, TitleFilters: []core.StringFilter{f}})
+		if err != nil || len(p.Items) != 1 || p.Items[0].Title != "clip 09999" {
+			t.Fatalf("personal search %+v: %+v, %v", f, p, err)
+		}
+	}
+
 	// The only watched item is past the old 5,000-candidate window.
 	last := tailPage.Items[24]
 	const viewerID = 42

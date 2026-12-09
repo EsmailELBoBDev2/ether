@@ -63,6 +63,28 @@ CREATE TABLE local_import_state (
 	store.RegisterPostgresApply("localmedia", 7, func(ctx context.Context, tx *sql.Tx) error {
 		return migratePersonalRankFilters(ctx, tx, store.Postgres)
 	})
+	store.Register("localmedia", 8, "SELECT 1;")
+	store.RegisterSQLiteApply("localmedia", 8, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, personalSearchMigration(store.SQLite)); err != nil {
+			return err
+		}
+		return BackfillPersonalSearch(ctx, tx)
+	})
+	store.RegisterPostgresApply("localmedia", 8, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, personalSearchMigration(store.Postgres)); err != nil {
+			return err
+		}
+		return BackfillPersonalSearch(ctx, tx)
+	})
+	store.RegisterRestore("localmedia_personal_search", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if store.RestoreSourceVersion(ctx, "localmedia") < 8 {
+				return BackfillPersonalSearch(ctx, tx)
+			}
+			return nil
+		}, nil
+	}, personalSearchTable)
+
 }
 
 const schemaV2 = `

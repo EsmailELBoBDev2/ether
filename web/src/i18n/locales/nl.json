@@ -6356,6 +6356,7 @@
   "m_11026e00d70d86": "De best beoordeelde titels in elk favoriet genre van de kijker.",
   "m_110270b2de82ad": "Nog aan het leren: tot nu toe maar enkele afspeelacties. Aanbevelingen leunen op populariteit.",
   "m_1102c6d16048cd": "Gids van één zender",
+  "m_1102f0facc5e75": "Je eigen tags op titels",
   "m_1102fcdd5abc25": "Beperkt tot {limit} op basis van beschikbaar geheugen. Je vroeg om {requested}.",
   "m_1104bc8c077a0b": "Gesynchroniseerd van {addon}",
   "m_1106a3f68a9acf": "Thema's zoals “tijdreizen” of “overval”",
@@ -7413,6 +7414,7 @@
   "m_13b54a5acef468": "Zoeken in {label}",
   "m_13b74ddb61ff98": "{channel}: {title}, {start} tot {end}",
   "m_13b801904d8adf": "Uitschakelen",
+  "m_13ba7bb39ca8d9": "Tag",
   "m_13bb3428a18d16": {
     "one": "{count} definitie geïnstalleerd, {used} gebruikt door je indexers hierboven.",
     "other": "{count} definities geïnstalleerd, {used} gebruikt door je indexers hierboven."

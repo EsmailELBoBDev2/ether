@@ -6650,6 +6650,7 @@
   "m_11026e00d70d86": "Nejlépe hodnocené tituly v oblíbených žánrech diváka.",
   "m_110270b2de82ad": "Stále se učí: zatím jen pár přehrání. Doporučení se opírají o popularitu.",
   "m_1102c6d16048cd": "Průvodce jednoho kanálu",
+  "m_1102f0facc5e75": "Vaše vlastní štítky u titulů",
   "m_1102fcdd5abc25": "Podle dostupné paměti je limit {limit}. Požadováno bylo {requested}.",
   "m_1104bc8c077a0b": "Synchronizováno z {addon}",
   "m_1106a3f68a9acf": "Témata jako „cestování časem“ nebo „loupež“",
@@ -7757,6 +7758,7 @@
   "m_13b54a5acef468": "{label}: hledání",
   "m_13b74ddb61ff98": "{channel}: {title}, {start} až {end}",
   "m_13b801904d8adf": "Vypnout",
+  "m_13ba7bb39ca8d9": "Štítek",
   "m_13bb3428a18d16": {
     "few": "Nainstalované definice: {count}, z toho používají vaše indexery výše: {used}.",
     "many": "Nainstalované definice: {count}, z toho používají vaše indexery výše: {used}.",

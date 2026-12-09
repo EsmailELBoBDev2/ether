@@ -6356,6 +6356,7 @@
   "m_11026e00d70d86": "De høyest vurderte titlene i hver av seerens favorittsjangre.",
   "m_110270b2de82ad": "Lærer fortsatt: bare noen få avspillinger så langt. Anbefalinger lener seg på popularitet.",
   "m_1102c6d16048cd": "Guide for én kanal",
+  "m_1102f0facc5e75": "Dine egne tagger på titler",
   "m_1102fcdd5abc25": "Begrenset til {limit} ut fra tilgjengelig minne. Du ba om {requested}.",
   "m_1104bc8c077a0b": "Synkronisert fra {addon}",
   "m_1106a3f68a9acf": "Temaer som «tidsreise» eller «ran»",
@@ -7413,6 +7414,7 @@
   "m_13b54a5acef468": "Søk for {label}",
   "m_13b74ddb61ff98": "{channel}: {title}, {start} til {end}",
   "m_13b801904d8adf": "Deaktiver",
+  "m_13ba7bb39ca8d9": "Tagg",
   "m_13bb3428a18d16": {
     "one": "{count} definisjon installert, {used} brukt av indekserere ovenfor.",
     "other": "{count} definisjoner installert, {used} brukt av indekserere ovenfor."

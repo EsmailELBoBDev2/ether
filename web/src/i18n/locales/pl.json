@@ -6650,6 +6650,7 @@
   "m_11026e00d70d86": "Najwyżej oceniane tytuły w każdym ulubionym gatunku widza.",
   "m_110270b2de82ad": "Wciąż się uczy: do tej pory tylko kilka odtworzeń. Rekomendacje opierają się na popularności.",
   "m_1102c6d16048cd": "Przewodnik jednego kanału",
+  "m_1102f0facc5e75": "Twoje własne tagi przy tytułach",
   "m_1102fcdd5abc25": "Dostępna pamięć ogranicza rozmiar do {limit}. Ustawiono {requested}.",
   "m_1104bc8c077a0b": "Zsynchronizowano z {addon}",
   "m_1106a3f68a9acf": "Motywy, np. „podróże w czasie” lub „skok”",
@@ -7757,6 +7758,7 @@
   "m_13b54a5acef468": "Wyszukiwanie: {label}",
   "m_13b74ddb61ff98": "{channel}: {title}, {start} – {end}",
   "m_13b801904d8adf": "Wyłącz",
+  "m_13ba7bb39ca8d9": "Tag",
   "m_13bb3428a18d16": {
     "few": "Zainstalowane definicje: {count}, z czego używane przez indeksatory powyżej: {used}.",
     "many": "Zainstalowane definicje: {count}, z czego używane przez indeksatory powyżej: {used}.",

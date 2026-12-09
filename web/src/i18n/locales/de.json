@@ -6356,6 +6356,7 @@
   "m_11026e00d70d86": "Die bestbewerteten Titel in den Lieblingsgenres des Zuschauers.",
   "m_110270b2de82ad": "Lernt noch: bisher nur wenige Wiedergaben. Empfehlungen stützen sich auf die Beliebtheit.",
   "m_1102c6d16048cd": "Programmführer eines Senders",
+  "m_1102f0facc5e75": "Deine eigenen Tags an Titeln",
   "m_1102fcdd5abc25": "Je nach verfügbarem Arbeitsspeicher auf {limit} begrenzt. Eingestellt sind {requested}.",
   "m_1104bc8c077a0b": "Synchronisiert von {addon}",
   "m_1106a3f68a9acf": "Themen wie „Zeitreise“ oder „Raubüberfall“",
@@ -7413,6 +7414,7 @@
   "m_13b54a5acef468": "Suche für {label}",
   "m_13b74ddb61ff98": "{channel}: {title}, {start} bis {end}",
   "m_13b801904d8adf": "Deaktivieren",
+  "m_13ba7bb39ca8d9": "Tag",
   "m_13bb3428a18d16": {
     "one": "{count} Definition installiert, {used} wird von deinen Indexern oben verwendet.",
     "other": "{count} Definitionen installiert, {used} werden von deinen Indexern oben verwendet."

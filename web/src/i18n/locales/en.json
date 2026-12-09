@@ -6363,6 +6363,7 @@
   "m_11026e00d70d86": "The best-rated titles in each of the viewer’s favourite genres.",
   "m_110270b2de82ad": "Still learning: only a few plays so far. Recommendations lean on popularity.",
   "m_1102c6d16048cd": "Guide for one channel",
+  "m_1102f0facc5e75": "Your own tags on titles",
   "m_1102fcdd5abc25": "Limited to {limit} based on available memory. You asked for {requested}.",
   "m_1104bc8c077a0b": "Synced from {addon}",
   "m_1106a3f68a9acf": "Themes like “time travel” or “heist”",
@@ -7420,6 +7421,7 @@
   "m_13b54a5acef468": "{label} search",
   "m_13b74ddb61ff98": "{channel}: {title}, {start} to {end}",
   "m_13b801904d8adf": "Disable",
+  "m_13ba7bb39ca8d9": "Tag",
   "m_13bb3428a18d16": {
     "one": "{count} definition installed, {used} used by your indexers above.",
     "other": "{count} definitions installed, {used} used by your indexers above."

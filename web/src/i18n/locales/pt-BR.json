@@ -6502,6 +6502,7 @@
   "m_11026e00d70d86": "Os títulos mais bem avaliados em cada gênero favorito do espectador.",
   "m_110270b2de82ad": "Ainda aprendendo: poucas reproduções até agora. As recomendações se baseiam na popularidade.",
   "m_1102c6d16048cd": "Guia de um canal",
+  "m_1102f0facc5e75": "Suas próprias tags nos títulos",
   "m_1102fcdd5abc25": "O limite é de {limit} conforme a memória disponível. Você solicitou {requested}.",
   "m_1104bc8c077a0b": "Sincronizado de {addon}",
   "m_1106a3f68a9acf": "Temas como “viagem no tempo” ou “assalto”",
@@ -7584,6 +7585,7 @@
   "m_13b54a5acef468": "Pesquisa de {label}",
   "m_13b74ddb61ff98": "{channel}: {title}, de {start} a {end}",
   "m_13b801904d8adf": "Desativar",
+  "m_13ba7bb39ca8d9": "Tag",
   "m_13bb3428a18d16": {
     "many": "{count} de definições instaladas, {used} usadas pelos seus indexadores acima.",
     "one": "{count} definição instalada, {used} usada pelos seus indexadores acima.",

@@ -419,6 +419,7 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 	var (
 		qsvUnsupportedErr    error
 		qsvUnsupportedDevice string
+		vaapiProbed          bool
 		failedQSVDevices     []string
 		missingEncoder       string
 		missingDevice        string
@@ -526,6 +527,7 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 				}
 				sawExisting = true
 				probedCandidate = c.name
+				vaapiProbed = true
 				if hw := d.detectVAAPI(ctx, node, c, f); len(hw.Encoders) > 0 {
 					if qsvUnsupportedErr != nil {
 						d.log.Warn(qsvSessionUnsupportedReason, "device", qsvUnsupportedDevice, "err", qsvUnsupportedErr)
@@ -580,6 +582,8 @@ func (d hwDetector) detectWithReason(ctx context.Context, mode, vaapiDevice stri
 	}
 	var reason string
 	switch {
+	case qsvUnsupportedErr != nil && mode == "auto" && vaapiProbed:
+		reason = qsvSessionUnsupportedAutoReason
 	case qsvUnsupportedErr != nil:
 		reason = qsvSessionUnsupportedReason
 	case mode != "auto" && !matchedCandidate:

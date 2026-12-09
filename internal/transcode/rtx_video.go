@@ -54,10 +54,15 @@ func normalizedRTX(c config.RTXVideo) (config.RTXVideo, string) {
 	return c, ""
 }
 
-func (m *Manager) detectRTX(ctx context.Context, goos string) {
-	path, support := probeRTX(ctx, m.runner, goos, m.cfg.RTXVideo.ExecutablePath)
+func (m *Manager) detectRTX(ctx context.Context, goos, configuredPath string) {
+	path, support := probeRTX(ctx, m.runner, goos, configuredPath)
+	if ctx.Err() != nil {
+		return
+	}
+	m.rtx.mu.Lock()
 	m.rtx.path, m.rtx.support = path, support
-	m.rtx.configuredPath = m.cfg.RTXVideo.ExecutablePath
+	m.rtx.configuredPath = configuredPath
+	m.rtx.mu.Unlock()
 }
 
 func probeRTX(ctx context.Context, runner Runner, goos, configured string) (path string, support core.VideoEnhancementSupport) {

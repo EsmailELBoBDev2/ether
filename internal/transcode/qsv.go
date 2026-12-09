@@ -12,7 +12,8 @@ const (
 	qsvICQ = "icq"
 	qsvVBR = "vbr"
 
-	qsvSessionUnsupportedReason = "Quick Sync is not supported on this Intel graphics generation in this build. Switch Hardware acceleration to VA-API."
+	qsvSessionUnsupportedReason     = "Quick Sync is not supported on this Intel graphics generation in this build. Switch Hardware acceleration to VA-API."
+	qsvSessionUnsupportedAutoReason = "Quick Sync is not supported on this Intel graphics generation in this build, and VA-API could not start, so video conversion uses the CPU."
 )
 
 func isQSVSessionUnsupported(err error) bool {
@@ -20,7 +21,7 @@ func isQSVSessionUnsupported(err error) bool {
 		return false
 	}
 	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "mfx") && strings.Contains(s, "unsupported")
+	return strings.Contains(s, "mfx session") && strings.Contains(s, "unsupported")
 }
 
 func qsvModes(s runSpec, enc string) []string {
@@ -103,7 +104,7 @@ func (d hwDetector) detectQSVDevice(ctx context.Context, device string, f featur
 				hw.QSVQualityModes[enc] = append(hw.QSVQualityModes[enc], mode)
 			} else {
 				d.log.Debug("QSV rate control probe failed", "device", device, "encoder", enc, "mode", mode, "err", err)
-				if isQSVSessionUnsupported(err) {
+				if isQSVSessionUnsupported(err) && len(hw.Encoders) == 0 && len(hw.QSVQualityModes[enc]) == 0 {
 					return hw, err
 				}
 			}

@@ -43,15 +43,37 @@ func (m *Manager) hardware() *hardwareState {
 }
 
 func (st *hardwareState) close() {
+	st.closeExcept()
+}
+
+// closeExcept shuts down background caches owned by st unless they are still
+// shared with one of keep (for example, after failedLiveDetectionState carries
+// forward the previous caches onto a new snapshot).
+func (st *hardwareState) closeExcept(keep ...*hardwareState) {
 	if st == nil {
 		return
 	}
+	closeSpeed := st.vaapiSpeed != nil
+	decodeCache, closeDecode := st.feat.decode.(*decodeProbeCache)
+	for _, k := range keep {
+		if k == nil {
+			continue
+		}
+		if closeSpeed && k.vaapiSpeed == st.vaapiSpeed {
+			closeSpeed = false
+		}
+		if closeDecode {
+			if kDecode, ok := k.feat.decode.(*decodeProbeCache); ok && kDecode == decodeCache {
+				closeDecode = false
+			}
+		}
+	}
 	var wg sync.WaitGroup
-	if st.vaapiSpeed != nil {
+	if closeSpeed {
 		wg.Go(st.vaapiSpeed.close)
 	}
-	if cache, ok := st.feat.decode.(*decodeProbeCache); ok {
-		wg.Go(cache.close)
+	if closeDecode {
+		wg.Go(decodeCache.close)
 	}
 	wg.Wait()
 }
@@ -80,14 +102,14 @@ func hwConfigChanged(prev, next config.Transcode) bool {
 // UpdateConfig or RetestHardware. Newer requests cancel any in-flight probe;
 // no locks are held across FFmpeg invocations.
 type hwDetectWorker struct {
-	done        chan struct{}
-	ctx         context.Context
-	cancel      context.CancelFunc
-	wake        chan struct{}
-	attempt     context.CancelFunc
-	epoch       uint64
-	doneEpoch   uint64
-	forceDecode bool
+	done             chan struct{}
+	ctx              context.Context
+	cancel           context.CancelFunc
+	wake             chan struct{}
+	attempt          context.CancelFunc
+	epoch            uint64
+	doneEpoch        uint64
+	forceDecodeEpoch uint64
 }
 
 func (m *Manager) startHWDetectWorker() {
@@ -110,7 +132,7 @@ func (m *Manager) scheduleHWDetectLocked(forceDecode bool) bool {
 	w := m.hwDetect
 	w.epoch++
 	if forceDecode {
-		w.forceDecode = true
+		w.forceDecodeEpoch = w.epoch
 	}
 	m.detecting.Store(true)
 	if w.attempt != nil {
@@ -146,8 +168,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 		}
 		cfg := m.cfg
 		epoch := w.epoch
-		forceDecode := w.forceDecode
-		w.forceDecode = false
+		forceDecode := w.doneEpoch < w.forceDecodeEpoch
 		ctx, cancel := context.WithTimeout(w.ctx, 2*time.Minute)
 		w.attempt = cancel
 		m.mu.Unlock()
@@ -158,14 +179,22 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 		cancel()
 		if err != nil || next == nil || canceled {
 			if next != nil && next != prev {
-				next.close()
+				next.closeExcept(prev)
 			}
+			notify := false
 			m.mu.Lock()
 			if m.closed || epoch == w.epoch {
+				if !m.closed {
+					w.doneEpoch = epoch
+					notify = true
+				}
 				w.attempt = nil
 				m.detecting.Store(false)
 			}
 			m.mu.Unlock()
+			if notify && m.opts.onChange != nil {
+				m.opts.onChange()
+			}
 			continue
 		}
 
@@ -194,7 +223,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 
 		if !published {
 			if next != prev {
-				next.close()
+				next.closeExcept(prev)
 			}
 			continue
 		}
@@ -203,7 +232,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			previews.SetFFmpeg(next.ffmpeg)
 		}
 		for _, old := range toClose {
-			old.close()
+			old.closeExcept(next)
 		}
 		m.primeHardwareDecode(next, prev, cfg, forceDecode)
 		if m.opts.onChange != nil {
@@ -213,7 +242,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 }
 
 func (m *Manager) sessionsIdleLocked() bool {
-	return len(m.sessions) == 0 && len(m.httpSessions) == 0 && m.encodingLocked("") == 0
+	return len(m.sessions) == 0 && len(m.httpSessions) == 0 && len(m.encoders) == 0 && len(m.slotHolders) == 0 && m.encodingLocked("") == 0
 }
 
 func (m *Manager) closeRetiredHardwareIfIdle() {
@@ -222,11 +251,12 @@ func (m *Manager) closeRetiredHardwareIfIdle() {
 		m.mu.Unlock()
 		return
 	}
+	cur := m.hardware()
 	toClose := m.retired
 	m.retired = nil
 	m.mu.Unlock()
 	for _, st := range toClose {
-		st.close()
+		st.closeExcept(cur)
 	}
 }
 
@@ -330,7 +360,9 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	} else {
 		reason = hardwareProbingSkipped
 		if initial {
+			m.rtx.mu.Lock()
 			m.rtx.support = core.VideoEnhancementSupport{SetupState: "off", Backend: rtxBackend, Reason: hardwareProbingSkipped}
+			m.rtx.mu.Unlock()
 		}
 	}
 	if ctx.Err() != nil {
@@ -363,7 +395,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	}
 
 	if m.opts.runtimeDir == "" && !cfg.VideoEncodeBlocked() {
-		m.detectRTX(ctx, f.goos)
+		m.detectRTX(ctx, f.goos, cfg.RTXVideo.ExecutablePath)
 	}
 	if err := os.MkdirAll(m.tempDir, 0o755); err != nil {
 		if initial {

@@ -166,21 +166,11 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PR
 			body = strings.ReplaceAll(body, "CAST('' AS TEXT)", `CAST('' AS TEXT) COLLATE "C"`)
 			body = strings.ReplaceAll(body, "CAST('~' AS TEXT)", `CAST('~' AS TEXT) COLLATE "C"`)
 		}
-		if t.table != "plugin_collection_rank_buckets" {
-			row := "NEW"
-			if t.event == "DELETE" {
-				row = "OLD"
-			}
-			gate := "NOT EXISTS(SELECT 1 FROM plugin_collection_rank_builds WHERE collection_id=" + row + ".collection_id)"
-			if dialect == store.Postgres {
-				body = "IF " + gate + " THEN " + body + " END IF;"
-			} else if t.when == "" {
-				t.when = gate
-			} else {
-				t.when = "(" + t.when + ") AND " + gate
-			}
+		if t.table == "plugin_collection_rank_buckets" {
+			ddl += collectionDerivedTrigger(dialect, t.table, t.event, t.name, t.when, body)
+		} else {
+			ddl += collectionIncrementalTrigger(dialect, t.table, t.event, t.name, t.when, body)
 		}
-		ddl += collectionDerivedTrigger(dialect, t.table, t.event, t.name, t.when, body)
 	}
 	return ddl
 }
@@ -260,50 +250,93 @@ func seedCollectionRanks(ctx context.Context, tx *sql.Tx, dialect store.Dialect)
 	return rebuildCollectionRankBuckets(ctx, tx, dialect, 0)
 }
 
-func collectionRankScopeFor(q BrowseQuery) (string, bool) {
+func collectionRankScopeFor(q BrowseQuery) string {
 	if len(q.Levels) > 1 {
-		return "", false
+		// The all-level rank is usable when these levels cover the complete
+		// collection. Compare bucket totals with the scoped tally below.
+		return ""
 	}
 	if len(q.Levels) == 1 {
-		return "level:" + strings.TrimSpace(q.Levels[0]), true
+		return "level:" + strings.TrimSpace(q.Levels[0])
 	}
 	if level := strings.TrimSpace(q.Level); level != "" {
-		return "level:" + level, true
+		return "level:" + level
 	}
 	if !q.AnyLevel {
-		return "root", true
+		return "root"
 	}
-	return "", true
+	return ""
 }
 
-// collectionRankBoundary uses one read snapshot for subtree counts and the
-// leaf seek. The physical offset never exceeds the leaf span.
-func (s *Service) collectionRankBoundary(ctx context.Context, q BrowseQuery, ordering string, desc bool, offset int) (string, browseSortValue, int, bool, error) {
-	var val browseSortValue
-	scope, ok := collectionRankScopeFor(q)
-	if !ok {
-		return "", val, 0, false, nil
-	}
+func (s *Service) skipRankedCollection(ctx context.Context, q BrowseQuery, col, kind string, desc bool, n, expected int) (string, int, bool, error) {
 	opts := &sql.TxOptions{ReadOnly: true}
 	if store.DialectOf(s.db) == store.Postgres {
 		opts.Isolation = sql.LevelRepeatableRead
 	}
 	tx, err := s.db.BeginTx(ctx, opts)
 	if err != nil {
-		return "", val, 0, false, err
+		return "", 0, false, err
 	}
 	defer tx.Rollback()
-	group := []any{q.CollectionID, int64(q.LibraryID), scope, ordering}
-	var total int
-	if err = tx.QueryRowContext(ctx, `SELECT total FROM plugin_collection_rank_buckets WHERE `+collectionRankGroupWhere+` AND prefix=''`, group...).Scan(&total); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", val, 0, true, nil
+	group := []any{q.CollectionID, int64(q.LibraryID), collectionRankScopeFor(q), col}
+	valued, err := collectionRankTotal(ctx, tx, group)
+	if err != nil {
+		return "", 0, false, err
+	}
+	var missingGroup []any
+	total := valued
+	if kind == "field" {
+		missingGroup = []any{group[0], group[1], group[2], "missing:" + strings.TrimPrefix(col, "field:")}
+		missing, err := collectionRankTotal(ctx, tx, missingGroup)
+		if err != nil {
+			return "", 0, false, err
 		}
-		return "", val, 0, false, err
+		total += missing
 	}
-	if offset >= total {
-		return "", val, total, true, nil
+	// A kind declaration may have changed since its projection was rebuilt.
+	// Likewise, combinations of levels need the complete ordering coverage.
+	if total != expected {
+		return "", 0, false, nil
 	}
+	if n >= total {
+		return "", total, true, nil
+	}
+
+	offset, backward := n-1, desc
+	cursor := browseCursor{Sort: col, Desc: desc}
+	if kind == "field" && n >= valued {
+		cursor.Phase = 1
+		if n == valued {
+			cursor.StartPhase = true
+			return encodeBrowseCursor(cursor), n, true, nil
+		}
+		group, offset, backward = missingGroup, n-valued-1, false
+	}
+	ref, value, err := collectionRankBoundary(ctx, tx, group, backward, offset)
+	if err != nil {
+		return "", 0, false, err
+	}
+	if kind != "field" {
+		cursor = newBrowseCursor(col, desc, ref, value)
+	} else {
+		cursor.ItemRef, cursor.StrVal, cursor.IntVal, cursor.FloatVal = ref, value.Str, value.Int, value.Float
+	}
+	return encodeBrowseCursor(cursor), n, true, nil
+}
+
+func collectionRankTotal(ctx context.Context, tx *sql.Tx, group []any) (int, error) {
+	var total int
+	err := tx.QueryRowContext(ctx, `SELECT total FROM plugin_collection_rank_buckets WHERE `+collectionRankGroupWhere+` AND prefix=''`, group...).Scan(&total)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return total, err
+}
+
+// The count path and leaf seek use the same read snapshot. The only
+// physical OFFSET is the remaining position inside the selected leaf.
+func collectionRankBoundary(ctx context.Context, tx *sql.Tx, group []any, desc bool, offset int) (string, browseSortValue, error) {
+	var val browseSortValue
 	dir, op := "ASC", ">="
 	if desc {
 		dir, op = "DESC", "<"
@@ -312,7 +345,7 @@ func (s *Service) collectionRankBoundary(ctx context.Context, q BrowseQuery, ord
 	for {
 		rows, err := tx.QueryContext(ctx, `SELECT prefix,total,split FROM plugin_collection_rank_buckets WHERE `+collectionRankGroupWhere+` AND parent=? ORDER BY prefix `+dir, append(group, parent)...)
 		if err != nil {
-			return "", val, 0, false, err
+			return "", val, err
 		}
 		var prefix string
 		var found bool
@@ -321,7 +354,7 @@ func (s *Service) collectionRankBoundary(ctx context.Context, q BrowseQuery, ord
 			var size int
 			if err = rows.Scan(&prefix, &size, &split); err != nil {
 				rows.Close()
-				return "", val, 0, false, err
+				return "", val, err
 			}
 			if offset < size {
 				found = true
@@ -332,10 +365,10 @@ func (s *Service) collectionRankBoundary(ctx context.Context, q BrowseQuery, ord
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return "", val, 0, false, err
+			return "", val, err
 		}
 		if !found {
-			return "", val, 0, false, fmt.Errorf("collection rank bucket missing for %s", ordering)
+			return "", val, fmt.Errorf("collection rank bucket missing for %s", group[3])
 		}
 		if split != 0 {
 			parent = prefix
@@ -347,6 +380,6 @@ func (s *Service) collectionRankBoundary(ctx context.Context, q BrowseQuery, ord
 		var ref string
 		err = tx.QueryRowContext(ctx, `SELECT item_ref,v_text,v_int,v_real FROM plugin_collection_rank_rows WHERE `+collectionRankGroupWhere+
 			` AND sort_key`+op+`? ORDER BY sort_key `+dir+` LIMIT 1 OFFSET ?`, append(group, prefix, offset)...).Scan(&ref, &val.Str, &val.Int, &val.Float)
-		return ref, val, total, err == nil, err
+		return ref, val, err
 	}
 }

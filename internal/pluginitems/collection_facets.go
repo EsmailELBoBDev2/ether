@@ -9,11 +9,11 @@ import (
 )
 
 const collectionFacetInsert = `INSERT INTO plugin_collection_facets(collection_id,library_id,field,value,item_ref)
- SELECT r.collection_id,r.library_id,f.field,substr(f.v_text,1,512),r.item_ref
+ SELECT r.collection_id,r.library_id,f.field,substr(f.v_text,1,384),r.item_ref
  FROM plugin_collection_items r JOIN plugin_item_fields f ON f.item_ref=r.source_ref
  WHERE r.live=1 AND f.v_text<>''`
 
-func init() {
+func collectionFacetSchema(dialect store.Dialect) string {
 	const schema = `
 CREATE TABLE IF NOT EXISTS plugin_collection_facets (
  collection_id BIGINT NOT NULL, library_id BIGINT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, item_ref TEXT NOT NULL,
@@ -23,7 +23,8 @@ CREATE INDEX IF NOT EXISTS plugin_collection_facet_member ON plugin_collection_f
 CREATE TABLE IF NOT EXISTS plugin_collection_facet_counts (
  collection_id BIGINT NOT NULL, library_id BIGINT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, total BIGINT NOT NULL,
  PRIMARY KEY(collection_id,library_id,field,value)
-);`
+);
+CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PRIMARY KEY);`
 	const inc = `INSERT INTO plugin_collection_facet_counts VALUES(NEW.collection_id,NEW.library_id,NEW.field,NEW.value,1)
  ON CONFLICT(collection_id,library_id,field,value) DO UPDATE SET total=plugin_collection_facet_counts.total+1;`
 	const matchOld = `collection_id=OLD.collection_id AND library_id=OLD.library_id AND field=OLD.field AND value=OLD.value`
@@ -32,35 +33,42 @@ CREATE TABLE IF NOT EXISTS plugin_collection_facet_counts (
 	const addPick = collectionFacetInsert + ` AND r.collection_id=NEW.collection_id AND r.item_ref=NEW.item_ref ON CONFLICT DO NOTHING;`
 	const removePick = `DELETE FROM plugin_collection_facets WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref;`
 	const addField = `INSERT INTO plugin_collection_facets(collection_id,library_id,field,value,item_ref)
- SELECT r.collection_id,r.library_id,NEW.field,substr(NEW.v_text,1,512),r.item_ref
+ SELECT r.collection_id,r.library_id,NEW.field,substr(NEW.v_text,1,384),r.item_ref
  FROM plugin_collection_items r WHERE r.source_ref=NEW.item_ref AND r.live=1 AND NEW.v_text<>''
  ON CONFLICT DO NOTHING;`
-	const removeField = `DELETE FROM plugin_collection_facets WHERE field=OLD.field AND value=substr(OLD.v_text,1,512)
+	const removeField = `DELETE FROM plugin_collection_facets WHERE field=OLD.field AND value=substr(OLD.v_text,1,384)
  AND (collection_id,item_ref) IN (SELECT r.collection_id,r.item_ref FROM plugin_collection_items r WHERE r.source_ref=OLD.item_ref)
  AND NOT EXISTS(SELECT 1 FROM plugin_item_fields f WHERE f.item_ref=OLD.item_ref AND f.field=OLD.field AND f.v_text<>''
- AND substr(f.v_text,1,512)=substr(OLD.v_text,1,512));`
+ AND substr(f.v_text,1,384)=substr(OLD.v_text,1,384));`
 	const changedPick = `OLD.live<>NEW.live OR OLD.library_id<>NEW.library_id OR OLD.source_ref<>NEW.source_ref`
+	ddl := schema
+	for _, trigger := range []struct{ table, event, name, when, body string }{
+		{"plugin_collection_facets", "INSERT", "count_add", "", inc},
+		{"plugin_collection_facets", "DELETE", "count_remove", "", dec},
+		{"plugin_collection_items", "INSERT", "facet_add", "NEW.live=1", addPick},
+		{"plugin_collection_items", "DELETE", "facet_remove", "", removePick},
+		{"plugin_collection_items", "UPDATE", "facet_change", changedPick, removePick + addPick},
+		{"plugin_item_fields", "INSERT", "collection_facet_add", "NEW.v_text<>''", addField},
+		{"plugin_item_fields", "DELETE", "collection_facet_remove", "OLD.v_text<>''", removeField},
+		{"plugin_item_fields", "UPDATE", "collection_facet_change", "OLD.v_text<>'' OR NEW.v_text<>''", removeField + addField},
+	} {
+		if trigger.table == "plugin_item_fields" {
+			ddl += collectionDerivedTrigger(dialect, trigger.table, trigger.event, trigger.name, trigger.when, trigger.body)
+		} else {
+			ddl += collectionIncrementalTrigger(dialect, trigger.table, trigger.event, trigger.name, trigger.when, trigger.body)
+		}
+	}
+	return ddl
+}
+
+func init() {
 	store.Register("pluginitems", 46, "SELECT 1;")
 	for _, dialect := range []store.Dialect{store.SQLite, store.Postgres} {
 		apply := func(ctx context.Context, tx *sql.Tx) error {
-			ddl := schema
-			for _, trigger := range []struct{ table, event, name, when, body string }{
-				{"plugin_collection_facets", "INSERT", "count_add", "", inc},
-				{"plugin_collection_facets", "DELETE", "count_remove", "", dec},
-				{"plugin_collection_items", "INSERT", "facet_add", "NEW.live=1", addPick},
-				{"plugin_collection_items", "DELETE", "facet_remove", "", removePick},
-				{"plugin_collection_items", "UPDATE", "facet_change", changedPick, removePick + addPick},
-				{"plugin_item_fields", "INSERT", "collection_facet_add", "NEW.v_text<>''", addField},
-				{"plugin_item_fields", "DELETE", "collection_facet_remove", "OLD.v_text<>''", removeField},
-				{"plugin_item_fields", "UPDATE", "collection_facet_change", "OLD.v_text<>'' OR NEW.v_text<>''", removeField + addField},
-			} {
-				ddl += collectionDerivedTrigger(dialect, trigger.table, trigger.event, trigger.name, trigger.when, trigger.body)
-			}
-			if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			if _, err := tx.ExecContext(ctx, collectionFacetSchema(dialect)); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, collectionFacetInsert+" ON CONFLICT DO NOTHING")
-			return err
+			return seedCollectionFacets(ctx, tx)
 		}
 		if dialect == store.SQLite {
 			store.RegisterSQLiteApply("pluginitems", 46, apply)
@@ -72,13 +80,49 @@ CREATE TABLE IF NOT EXISTS plugin_collection_facet_counts (
 	store.RegisterLocalTable("plugin_collection_facet_counts")
 	store.RegisterRestore("plugin_collection_facets", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_facets; DELETE FROM plugin_collection_facet_counts;`); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, collectionFacetInsert+" ON CONFLICT DO NOTHING")
-			return err
+			return seedCollectionFacets(ctx, tx)
 		}, nil
 	})
+}
+
+func seedCollectionFacets(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_rank_builds
+	SELECT collection_id FROM plugin_collection_items UNION SELECT collection_id FROM plugin_collection_facets WHERE TRUE ON CONFLICT DO NOTHING`); err != nil {
+		return err
+	}
+	if err := rebuildCollectionFacets(ctx, tx); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_rank_builds`)
+	return err
+}
+
+func rebuildCollectionFacets(ctx context.Context, tx *sql.Tx) error {
+	const scope = "collection_id IN (SELECT collection_id FROM plugin_collection_rank_builds)"
+	_, err := tx.ExecContext(ctx, `
+ DELETE FROM plugin_collection_facets WHERE `+scope+`;
+ DELETE FROM plugin_collection_facet_counts WHERE `+scope+`;
+ `+collectionFacetInsert+` AND r.`+scope+` ON CONFLICT DO NOTHING;
+ INSERT INTO plugin_collection_facet_counts
+ SELECT collection_id,library_id,field,value,COUNT(*) FROM plugin_collection_facets WHERE `+scope+`
+ GROUP BY collection_id,library_id,field,value;`)
+	return err
+}
+
+func collectionIncrementalTrigger(dialect store.Dialect, table, event, name, when, body string) string {
+	row := "NEW"
+	if event == "DELETE" {
+		row = "OLD"
+	}
+	gate := "NOT EXISTS(SELECT 1 FROM plugin_collection_rank_builds WHERE collection_id=" + row + ".collection_id)"
+	if dialect == store.Postgres {
+		body = "IF " + gate + " THEN " + body + " END IF;"
+	} else if when == "" {
+		when = gate
+	} else {
+		when = "(" + when + ") AND " + gate
+	}
+	return collectionDerivedTrigger(dialect, table, event, name, when, body)
 }
 
 func collectionDerivedTrigger(dialect store.Dialect, table, event, suffix, predicate, body string) string {
@@ -106,7 +150,7 @@ func (s *Service) collectionFacetDriver(ctx context.Context, q BrowseQuery, clau
 		args := []any{q.CollectionID, int64(q.LibraryID), c.key}
 		for _, val := range c.vals {
 			chars := []rune(val)
-			args = append(args, string(chars[:min(len(chars), 512)]))
+			args = append(args, string(chars[:min(len(chars), 384)]))
 		}
 		where := `collection_id=? AND library_id=? AND field=? AND value IN (` + store.Placeholders(len(c.vals)) + ")"
 		var total int

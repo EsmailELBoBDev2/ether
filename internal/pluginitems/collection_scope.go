@@ -204,6 +204,9 @@ func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id i
 			return err
 		}
 	}
+	if err := rebuildCollectionFacets(ctx, tx); err != nil {
+		return err
+	}
 	if err := rebuildCollectionRankBuckets(ctx, tx, store.DialectOf(s.db), id); err != nil {
 		return err
 	}

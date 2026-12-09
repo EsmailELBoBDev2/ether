@@ -301,6 +301,16 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	if err != nil || len(filteredPage.Items) != 5 || filteredPage.Items[0].ID != "row-2540" {
 		t.Fatalf("numeric facet page = %+v, %v", filteredPage, err)
 	}
+	filteredNumeric.Cursor, filteredNumeric.Facets = "", nil
+	filteredNumeric.TabPolicy, err = s.CompilePolicy(ctx, 10, []core.LibraryExclusion{{Action: "show", Match: "all", MediaType: "mixed",
+		Rules: []core.CollectionRule{{Field: "browse:reviewTag", Op: "is", Value: rawJSON(t, "chosen")}}}}, "hide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filteredPage, err = s.Browse(ctx, filteredNumeric)
+	if err != nil || len(filteredPage.Items) != 5 || filteredPage.Items[0].ID != "row-2510" {
+		t.Fatalf("numeric owner filter from the eligible side = %+v, %v", filteredPage, err)
+	}
 	setupViewerStateTables(t, db)
 	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count,last_viewed_at) VALUES(1,?,1,1)`, hits.Items[0].Key); err != nil {
 		t.Fatal(err)
@@ -383,6 +393,16 @@ func TestCollectionSearchPostingsFollowItemUpdates(t *testing.T) {
 	recent, err := s.Search(ctx, SearchQuery{CollectionID: 41, LibraryID: 10, Query: "book", Limit: 1, Sort: "year:desc"})
 	if err != nil || len(recent.Items) != 1 || recent.Items[0].ID != other.ID {
 		t.Fatalf("updated search year order = %+v, %v", recent, err)
+	}
+	byYear := BrowseQuery{CollectionID: 41, LibraryID: 10, AnyLevel: true, Sort: "year:desc", Limit: 1}
+	anchor, skipped, usable, err := s.SkipBrowse(ctx, byYear, 1)
+	if err != nil || skipped != 1 || !usable || anchor == "" {
+		t.Fatalf("updated rank = %q %d %t, %v", anchor, skipped, usable, err)
+	}
+	byYear.Cursor = anchor
+	tail, err := s.Browse(ctx, byYear)
+	if err != nil || len(tail.Items) != 1 || tail.Items[0].ID != edited.ID {
+		t.Fatalf("updated rank page = %+v, %v", tail, err)
 	}
 }
 

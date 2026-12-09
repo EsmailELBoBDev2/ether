@@ -87,10 +87,6 @@ func (s *httpSession) hardware() *hardwareState {
 	return emptyHardwareState
 }
 
-func (m *Manager) startHTTP(ctx context.Context, req core.HLSRequest, life *encoderLifetime) (core.HLSSession, error) {
-	return m.startHTTPWithHW(ctx, req, life, m.hardware())
-}
-
 func (m *Manager) startHTTPWithHW(ctx context.Context, req core.HLSRequest, life *encoderLifetime, hw *hardwareState) (core.HLSSession, error) {
 	id := req.SessionID
 	if id == "" {

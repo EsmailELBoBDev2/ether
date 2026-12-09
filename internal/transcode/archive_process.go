@@ -8,13 +8,6 @@ import (
 	"time"
 )
 
-// Remux before segmenting so FFmpeg's H.264 parser derives fresh key flags
-// from the filtered bitstream. Filtering on the HLS output leaves the input
-// recovery-point key flags intact, allowing cuts on non-IDR pictures.
-func (m *Manager) startArchiveRun(ctx context.Context, spec runSpec, dir string, stdout, stderr *lineWriter) (Process, []string, error) {
-	return m.startArchiveRunFor(ctx, m.hardware().ffmpeg, spec, dir, stdout, stderr)
-}
-
 func (m *Manager) startArchiveRunFor(ctx context.Context, ffmpeg string, spec runSpec, dir string, stdout, stderr *lineWriter) (Process, []string, error) {
 	relay, err := newRawSocket()
 	if err != nil {

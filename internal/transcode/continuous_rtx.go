@@ -226,10 +226,6 @@ func (e *continuousEncoder) rtxMuxArgsFor(st *hardwareState, plan continuousRTXP
 	return e.m.continuousRTXMuxArgsFor(st, e.req, plan, h264Sock, audioSock, base, startSeq, tsOffsetTick)
 }
 
-func (m *Manager) continuousRTXMuxArgs(r EncoderRequest, plan continuousRTXPlan, h264Sock, audioSock *rawSocket, base string, startSeq, tsOffsetTick int64) []string {
-	return m.continuousRTXMuxArgsFor(m.hardware(), r, plan, h264Sock, audioSock, base, startSeq, tsOffsetTick)
-}
-
 func (m *Manager) continuousRTXMuxArgsFor(st *hardwareState, r EncoderRequest, plan continuousRTXPlan, h264Sock, audioSock *rawSocket, base string, startSeq, tsOffsetTick int64) []string {
 	// Open raw PCM first (32-byte probe) so audioSock is accepted immediately
 	// without waiting for NVEncC's first H.264 IDR packet.

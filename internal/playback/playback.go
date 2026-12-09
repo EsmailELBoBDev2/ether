@@ -1255,7 +1255,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				Kind:    "quality",
 				Level:   "info",
 				Message: "Switching playback quality or version",
-				Detail:  timelineStartDetail(caps, prefer),
+				Detail:  timelineStartDetail(ctx, caps, prefer),
 			})
 			m.Stop(old)
 			continue

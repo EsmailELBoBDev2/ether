@@ -671,14 +671,14 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		}
 		publishMu.Lock()
 		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
-			incomplete := coverage.Incomplete()
+			incomplete, gapUntil := p.svc.searchCoverage(coverage, norm)
 			scope := ""
 			if incomplete && cutoff {
 				scope = p.shareKey
 			}
 			p.svc.publishSearchAnswer(ctx, ls, searchCacheEntry{
 				req: req, results: norm, private: core.PrivateHashesFrom(searchCtx).Hashes(),
-				incomplete: incomplete, incompleteScope: scope,
+				incomplete: incomplete, incompleteScope: scope, gapUntil: gapUntil,
 			})
 		}
 		finished = true
@@ -768,9 +768,10 @@ func (p *searchPreparation) searchShared(ctx context.Context, indexer core.Index
 		var norm []core.Release
 		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
 			norm = p.svc.normalizeSearchResults(req, r)
+			incomplete, gapUntil := p.svc.searchCoverage(coverage, norm)
 			p.svc.publishSearchAnswer(ctx, ls, searchCacheEntry{
 				req: req, results: norm, private: core.PrivateHashesFrom(searchCtx).Hashes(),
-				incomplete: coverage.Incomplete(),
+				incomplete: incomplete, gapUntil: gapUntil,
 			})
 		}
 		p.svc.finishLiveSearch(ls, norm)

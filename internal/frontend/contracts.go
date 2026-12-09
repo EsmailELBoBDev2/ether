@@ -1285,6 +1285,9 @@ type PlayIntent struct {
 	// plan. Lazy stream fetches, version switches, failover and every other
 	// plan leave it unset.
 	ViewerPlay bool
+	// PlaybackInfoPlay lets a subsequent file read on this binding count
+	// as a startup attempt for Infuse. It does not change source preparation.
+	PlaybackInfoPlay bool
 	// DeclaredCaps marks Caps built from this request's complete device
 	// declaration (a Jellyfin/Emby PlaybackInfo DeviceProfile, a Silo
 	// capability body). The broker keeps the latest such caps per device so

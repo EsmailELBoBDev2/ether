@@ -1170,6 +1170,14 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	if isDirectHop {
 		tail = parts[3:]
 	}
+	// The scoped grant ties the GET to the viewer, device and item matched by
+	// PlaybackInfo. A stale binding or a header-only request proves no attempt.
+	if r.Method == http.MethodGet && len(tail) == 1 && tail[0] == "file" &&
+		!s.playbackInfoAt.IsZero() && b.deps.Now().Sub(s.playbackInfoAt) <= 2*time.Minute {
+		if observer, ok := b.deps.Playback.(interface{ NotePlaybackInfoRead(string) }); ok {
+			observer.NotePlaybackInfoRead(s.playID)
+		}
+	}
 	if s.originalFailure && len(tail) == 1 && tail[0] == "file" {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Ether-Playback-Error", "version_unavailable")

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	_ "github.com/braedonsaunders/ether/internal/catalog" // summary joins the catalogue
+	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -332,17 +333,11 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 
 // Infuse can read a Jellyfin file before posting /Sessions/Playing. The
 // captured client starts with byte ranges and omits PlaySessionId on those
-// reads, so only a client timeline can confirm the viewing for Activity.
+// reads. Activity requires a client timeline or a file GET on an explicitly
+// requested PlaybackInfo binding.
 func unreportedInfuseRead(p *core.PlaySession) bool {
-	if p.Client.Protocol != "jellyfin" || p.LiveChannel != nil || p.ViewOffset != nil {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(p.Client.Product)) {
-	case "infuse", "infuse-direct", "infuse-library", "infuse-download", "infuse-jellyfin":
-		return true
-	default:
-		return false
-	}
+	return p.Client.Protocol == "jellyfin" && p.LiveChannel == nil && p.ViewOffset == nil &&
+		!p.PlaybackInfoRead && clientreg.InfuseJellyfin(p.Client.Product)
 }
 
 func (s *Service) writePlayRecord(ctx context.Context, r playRecord) error {

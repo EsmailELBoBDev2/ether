@@ -183,14 +183,20 @@ func (g *Grants) ChangeOwnerPassword(ctx context.Context, viewerID int64, curren
 	if err := lockRefreshViewer(ctx, tx, viewerID); err != nil {
 		return err
 	}
-	var live bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_grants
-		WHERE viewer_id=? AND hash=? AND surface IN ('jellyfin','emby') AND revoked=0 AND expires>?)`,
-		viewerID, keep, g.now().UnixMilli()).Scan(&live)
+	// Read queued expiry before the row, as in Resolve, so an activity
+	// update that has yet to reach the database can keep the grant live.
+	queued := max(g.queuedExpiry(keep, "jellyfin"), g.queuedExpiry(keep, "emby"))
+	var expires int64
+	err = tx.QueryRowContext(ctx, `SELECT expires FROM identity_grants
+		WHERE viewer_id=? AND hash=? AND surface IN ('jellyfin','emby') AND revoked=0`,
+		viewerID, keep).Scan(&expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return core.ErrUnauthorized
+	}
 	if err != nil {
 		return err
 	}
-	if !live {
+	if max(expires, queued) <= g.now().UnixMilli() {
 		return core.ErrUnauthorized
 	}
 	if err := replaceOwnerCredential(ctx, tx, old, old.Username, hash); err != nil {

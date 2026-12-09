@@ -981,7 +981,7 @@ func (f *remoteFile) renewExpiredLink(ctx context.Context, p Payload) (Payload, 
 	svc := f.e.svc
 	var out Payload
 	var err error
-	if p.IsDirect() && (p.OnDemand || p.AddonStream != nil && p.AddonStream.IndexerID != "") {
+	if p.IsDirect() && (p.OnDemand || p.AddonStream != nil && p.AddonStream.IndexerID != "" || p.redirectedFromAddon()) {
 		out, err = svc.refreshAddonStream(refreshCtx, p)
 	} else {
 		out, err = svc.Refresh(refreshCtx, p, true)
@@ -2316,7 +2316,8 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			continue
 		}
 		switch {
-		case f.hasMedia.Load() && expiredRangeResponse(resp, wireStart, wireSize):
+		case (f.hasMedia.Load() || resp.StatusCode/100 == 4 && payload.redirectedFromAddon()) &&
+			expiredRangeResponse(resp, wireStart, wireSize):
 			resp.Body.Close()
 			f.markLinkExpired(gen)
 			lastErr = core.ErrSourceUnavailable

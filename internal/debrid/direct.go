@@ -47,6 +47,11 @@ const (
 // IsDirect reports a direct HTTP stream payload.
 func (p Payload) IsDirect() bool { return p.Kind == KindHTTP }
 
+// redirectedFromAddon reports whether an add-on link can be asked for a new target.
+func (p Payload) redirectedFromAddon() bool {
+	return p.IsDirect() && !p.MediaLink && p.StreamProvider == "" && p.Link != "" && p.Link != p.URL
+}
+
 // directClients are the guarded clients for direct streams: a primary
 // and a hedge pool, like the engine's debrid clients.
 type directClients struct {

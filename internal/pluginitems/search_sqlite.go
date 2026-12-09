@@ -4,11 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"fmt"
+	"strings"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 	"modernc.org/sqlite"
-	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -63,17 +64,20 @@ func sqliteInsertFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRe
 	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_item_fts(rowid, item_ref, library_id, title, fields, people) VALUES(?, ?, ?, ?, ?, ?)`,
 		seq, string(ref), int64(libraryID), title, fieldsText, peopleText)
 	if err != nil {
-		return err
+		return fmt.Errorf("write search document: %w", err)
 	}
-	return refreshSQLiteCollectionTerms(ctx, tx, ref)
+	return refreshSQLiteCollectionPostings(ctx, tx, ref, title+" "+fieldsText+" "+peopleText, true)
 }
 
 func sqliteDeleteFTS(ctx context.Context, tx *sql.Tx, seq int64) error {
 	if err := deleteSQLiteCollectionTerms(ctx, tx, seq); err != nil {
-		return err
+		return fmt.Errorf("remove collection postings: %w", err)
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM plugin_item_fts WHERE rowid=?`, seq)
-	return err
+	if err != nil {
+		return fmt.Errorf("remove search document: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []string, limit int) (BrowsePage, error) {

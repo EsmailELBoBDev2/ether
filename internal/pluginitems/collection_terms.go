@@ -150,11 +150,7 @@ const collectionTermsColumns = `INSERT INTO plugin_collection_terms(collection_i
 	SELECT r.collection_id,r.library_id,t.term,r.sort_title,r.item_ref,r.source_ref `
 
 func sqliteCollectionTermsInsert(where string) string {
-	from := `FROM plugin_collection_items r`
-	if strings.Contains(where, "r.source_ref=?") {
-		from += ` INDEXED BY plugin_collection_source_ref`
-	}
-	return strings.Replace(collectionTermsColumns, "t.term", "tokens.value", 1) + from + `
+	return strings.Replace(collectionTermsColumns, "t.term", "tokens.value", 1) + `FROM plugin_collection_items r
 	CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=r.source_ref
 	LEFT JOIN plugin_item_fts f ON f.rowid=i.seq
 	CROSS JOIN json_each(plugin_collection_lexemes(i.title||' '||r.part_title||' '||COALESCE(f.fields,'')||' '||COALESCE(f.people,''))) AS tokens
@@ -214,15 +210,30 @@ func (s *Service) rebuildCollectionTerms(ctx context.Context, tx *sql.Tx, id int
 }
 
 func refreshSQLiteCollectionTerms(ctx context.Context, tx *sql.Tx, ref core.ItemRef) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_terms WHERE source_ref=?`, ref); err != nil {
+	return refreshSQLiteCollectionPostings(ctx, tx, ref, "", false)
+}
+
+func refreshSQLiteCollectionPostings(ctx context.Context, tx *sql.Tx, ref core.ItemRef, text string, hasText bool) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_terms INDEXED BY plugin_collection_terms_source WHERE source_ref=?`, ref); err != nil {
 		// Older search migrations and minimal search fixtures predate postings.
 		if strings.Contains(err.Error(), "no such table: plugin_collection_terms") {
 			return nil
 		}
-		return err
+		return fmt.Errorf("remove collection postings: %w", err)
 	}
-	_, err := tx.ExecContext(ctx, sqliteCollectionTermsInsert(`r.source_ref=? AND r.live=1`), ref)
-	return err
+	var err error
+	if hasText {
+		stmt := strings.Replace(collectionTermsColumns, "t.term", "tokens.value", 1) + `FROM plugin_collection_items r INDEXED BY plugin_collection_source_ref
+		CROSS JOIN json_each(plugin_collection_lexemes(?||' '||r.part_title)) AS tokens
+		WHERE r.source_ref=? AND r.live=1 ON CONFLICT DO NOTHING`
+		_, err = tx.ExecContext(ctx, stmt, text, ref)
+	} else {
+		_, err = tx.ExecContext(ctx, sqliteCollectionTermsInsert(`r.source_ref=? AND r.live=1`), ref)
+	}
+	if err != nil {
+		return fmt.Errorf("write collection postings: %w", err)
+	}
+	return nil
 }
 
 // Collection searches are ordered by posting title and stable member key.
@@ -327,7 +338,7 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 
 // deleteSQLiteCollectionTerms runs before the item row disappears.
 func deleteSQLiteCollectionTerms(ctx context.Context, tx *sql.Tx, seq int64) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_terms WHERE source_ref=(SELECT item_ref FROM plugin_items WHERE seq=?)`, seq)
+	_, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_terms INDEXED BY plugin_collection_terms_source WHERE source_ref=(SELECT item_ref FROM plugin_items WHERE seq=?)`, seq)
 	if err != nil && strings.Contains(err.Error(), "no such table: plugin_collection_terms") {
 		return nil
 	}

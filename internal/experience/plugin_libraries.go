@@ -313,9 +313,10 @@ func (s *Service) publishedLibrary(ctx context.Context, lib core.Library) (core.
 		return s.presentLibrary(lib.Present, mt)
 	case core.LibraryCatalog:
 		return s.presentLibrary(lib.Present, filterMediaType(lib))
-	case core.LibraryCollection:
-		return s.presentLibrary(lib.Present, filterMediaType(lib))
-	case core.LibraryPlugin:
+	case core.LibraryCollection, core.LibraryPlugin:
+		if !lib.IsPluginBacked() {
+			return s.presentLibrary(lib.Present, filterMediaType(lib))
+		}
 		if s.d.PluginLibraries == nil || !s.d.PluginLibraries.IsPluginLibraryActive(ctx, lib) {
 			return "", "", false
 		}
@@ -451,7 +452,7 @@ func (s *Service) storedViews(ctx context.Context, v *core.User) ([]frontend.Vie
 			Subset:             libraryIsRuleSubset(lib),
 			TabsCustomized:     lib.TabsCustomized,
 		}
-		if lib.Source == core.LibraryPlugin {
+		if lib.IsPluginBacked() {
 			if pres, hasPres := s.d.PluginLibraries.(PluginPresentationLibraries); hasPres {
 				if p, ok := pres.Presentation(ctx, lib); ok {
 					view.Media = p.Media
@@ -496,7 +497,7 @@ func (s *Service) storedViews(ctx context.Context, v *core.User) ([]frontend.Vie
 }
 
 func (s *Service) libraryHasRatedItems(ctx context.Context, v *core.User, lib core.Library, mt core.MediaType) (bool, error) {
-	if lib.Source == core.LibraryPlugin {
+	if lib.IsPluginBacked() {
 		if reader, ok := s.d.PluginLibraries.(interface {
 			HasRatedItems(context.Context, core.Library, string) (bool, error)
 		}); ok {
@@ -901,25 +902,48 @@ func (s *Service) pluginItemAllowed(ctx context.Context, v *core.User, piv Plugi
 }
 
 func (s *Service) pluginItemAllowedCached(ctx context.Context, v *core.User, piv PluginItemView, pubCache map[core.LibraryID]bool) bool {
-	if v == nil || piv.Title.Key == 0 || !v.AllowsLibrary(piv.Library.ID) {
-		return false
-	}
-	if pubCache != nil {
-		ok, seen := pubCache[piv.Library.ID]
-		if !seen {
-			_, _, ok = s.publishedLibrary(ctx, piv.Library)
-			pubCache[piv.Library.ID] = ok
-		}
-		if !ok {
-			return false
-		}
-	} else if _, _, ok := s.publishedLibrary(ctx, piv.Library); !ok {
+	if v == nil || piv.Title.Key == 0 {
 		return false
 	}
 	if v.MaxContentRating != "" && contentrating.EnforceExceeds(contentrating.EffectiveEnforcement(piv.Title.EnforcementRating, piv.Title.ContentRating, piv.Title.Adult, piv.Title.Keywords), v.MaxContentRating) {
 		return false
 	}
-	return TitleAllowed(s.d.Visibility.Policy, v, &piv.Title)
+	if !TitleAllowed(s.d.Visibility.Policy, v, &piv.Title) {
+		return false
+	}
+	if v.AllowsLibrary(piv.Library.ID) {
+		ok, seen := pubCache[piv.Library.ID]
+		if !seen {
+			_, _, ok = s.publishedLibrary(ctx, piv.Library)
+			if pubCache != nil {
+				pubCache[piv.Library.ID] = ok
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	// A viewer may be given a curated library without the complete plugin catalogue.
+	if piv.Library.Hidden || !s.d.PluginLibraries.IsPluginLibraryActive(ctx, piv.Library) {
+		return false
+	}
+	libs, err := s.d.PluginLibraries.Libraries(ctx)
+	if err != nil {
+		return false
+	}
+	for _, lib := range libs {
+		if lib.Source != core.LibraryCollection || lib.CollectionID <= 0 ||
+			lib.PluginID != piv.Library.PluginID || lib.KindKey != piv.Library.KindKey || !v.AllowsLibrary(lib.ID) {
+			continue
+		}
+		if _, _, ok := s.publishedLibrary(ctx, lib); !ok {
+			continue
+		}
+		if ok, err := s.d.PluginLibraries.MemberOf(core.WithCatalogViewer(ctx, v), lib, piv.Title.Key); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }
 
 // sanitizePluginLibraryQuery removes sorts and filters a plugin library has
@@ -1284,7 +1308,7 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 		if err != nil {
 			return core.Page{}, err
 		}
-		if ppl, ok := s.d.PluginLibraries.(PluginPeopleLibraries); ok && len(subQ.Filter.Facets) == 0 && len(subQ.Filter.TabRules) == 0 && subQ.Filter.TabFallback == "" {
+		if ppl, ok := s.d.PluginLibraries.(PluginPeopleLibraries); ok && lib.Source != core.LibraryCollection && len(subQ.Filter.Facets) == 0 && len(subQ.Filter.TabRules) == 0 && subQ.Filter.TabFallback == "" {
 			_, peopleTitles, pErr := s.searchPluginPeopleInLibraries(ctx, v, []core.Library{lib}, ppl, query, subQ, 20)
 			if pErr != nil && errors.Is(pErr, context.Canceled) {
 				return core.Page{}, pErr
@@ -1824,7 +1848,7 @@ func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query str
 	subQ.Filter.Query = ""
 	var targets []core.Library
 	for _, lib := range libs {
-		if lib.Source != core.LibraryPlugin || !v.AllowsLibrary(lib.ID) || !s.PluginInGlobalSearch(ctx, lib.PluginID) {
+		if !lib.IsPluginBacked() || !v.AllowsLibrary(lib.ID) || !s.PluginInGlobalSearch(ctx, lib.PluginID) {
 			continue
 		}
 		if _, _, ok := s.publishedLibrary(ctx, lib); !ok {
@@ -1941,7 +1965,7 @@ func (s *Service) publishedLibraryByViewID(ctx context.Context, v *core.User, vi
 
 func (s *Service) pluginLibraryByViewID(ctx context.Context, v *core.User, viewID string) (core.Library, PluginPresentationLibraries, PluginPresentation, error) {
 	lib, _, err := s.publishedLibraryByViewID(ctx, v, viewID)
-	if err != nil || lib.Source != core.LibraryPlugin {
+	if err != nil || !lib.IsPluginBacked() {
 		return core.Library{}, nil, PluginPresentation{}, core.ErrNotFound
 	}
 	pres, ok := s.d.PluginLibraries.(PluginPresentationLibraries)

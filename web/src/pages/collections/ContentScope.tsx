@@ -7,15 +7,22 @@ import { librariesApi } from "../libraries/api";
 export function useCollectionLibraries() {
   const { data } = useAsync((signal) => librariesApi.list(signal), []);
   return (data ?? []).flatMap((library) => {
-    const mediaType = library.pluginId && library.kindKey
-      ? (`plugin:${library.pluginId}:${library.kindKey}` as PluginCollectionKind)
-      : library.mediaType;
-    if (!mediaType || (library.source !== "plugin" && mediaType !== "movie" && mediaType !== "show")) {
+    const mediaType =
+      library.pluginId && library.kindKey
+        ? (`plugin:${library.pluginId}:${library.kindKey}` as PluginCollectionKind)
+        : library.mediaType;
+    if (
+      !mediaType ||
+      (library.source !== "plugin" && mediaType !== "movie" && mediaType !== "show")
+    ) {
       return [];
     }
     return [
       {
-        value: library.source === "builtin" || library.source === "plugin" ? mediaType : `library:${library.id}`,
+        value:
+          library.source === "builtin" || library.source === "plugin"
+            ? mediaType
+            : `library:${library.id}`,
         label: library.name,
         mediaType,
         collectionId: library.collectionId,
@@ -53,9 +60,11 @@ export function ContentScopePicker({
         const contentScope =
           next.length === 0 || next.at(-1) === "all" ? ["all"] : next.filter((v) => v !== "all");
         const [kind] = contentScope;
-        const mediaType = contentScope.length === 1 && (kind === "movie" || kind === "show" || kind.startsWith("plugin:"))
-          ? (kind as CollectionSpec["mediaType"])
-          : "mixed";
+        const mediaType =
+          contentScope.length === 1 &&
+          (kind === "movie" || kind === "show" || kind?.startsWith("plugin:"))
+            ? (kind as CollectionSpec["mediaType"])
+            : "mixed";
         onChange({ contentScope, mediaType });
       }}
     />

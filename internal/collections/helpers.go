@@ -205,6 +205,23 @@ func (s *Service) Lookup(ctx context.Context, kind, q, region string) ([]core.Lo
 	return nil, &ValidationError{Fields: map[string]string{"kind": fmt.Sprintf("unknown lookup kind %q", kind)}}
 }
 
+// ResolvePluginTitle maps a durable console title reference to its current key.
+func (s *Service) ResolvePluginTitle(ctx context.Context, ref core.ItemRef) (core.RatingKey, error) {
+	pc := s.pluginCatalog()
+	if pc == nil {
+		return 0, core.ErrNotFound
+	}
+	keys, err := pc.ResolveTokens(ctx, []string{string(ref)})
+	if err != nil {
+		return 0, err
+	}
+	key := keys[string(ref)]
+	if !key.IsPluginKey() {
+		return 0, core.ErrNotFound
+	}
+	return key, nil
+}
+
 // TitleDetail returns a title with credits and keywords (fetching details
 // from TMDB when the mirror only has a summary). The owner console also
 // inspects titles viewers cannot open yet, such as an upcoming movie on the

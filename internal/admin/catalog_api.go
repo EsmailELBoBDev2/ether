@@ -551,6 +551,16 @@ func people(ps []core.Person, max int) []personCard {
 func (h *Handler) handleCatalogTitle(w http.ResponseWriter, r *http.Request) {
 	key, err := core.ParseRatingKey(r.PathValue("key"))
 	if err != nil {
+		if ref, refErr := core.ParseItemRef(r.PathValue("key")); refErr == nil {
+			if resolver, ok := h.deps.CatalogHelper.(interface {
+				ResolvePluginTitle(context.Context, core.ItemRef) (core.RatingKey, error)
+			}); ok {
+				key, err = resolver.ResolvePluginTitle(r.Context(), ref)
+			}
+		}
+	}
+
+	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "no such title")
 		return
 	}

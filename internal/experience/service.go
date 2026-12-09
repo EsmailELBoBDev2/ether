@@ -660,7 +660,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			return core.Page{}, err
 		}
 		stored = &lib
-		if lib.Source == core.LibraryPlugin {
+		if lib.IsPluginBacked() {
 			if q.IndexedOnly && q.CatalogueOnly {
 				return core.Page{Items: []core.Title{}, TotalExact: true}, nil
 			}
@@ -3208,7 +3208,7 @@ func (s *Service) Similar(ctx context.Context, viewer *core.Viewer, device core.
 		if err != nil {
 			return frontend.SearchPage{}, err
 		}
-		if lib.Source == core.LibraryPlugin {
+		if lib.IsPluginBacked() {
 			return frontend.SearchPage{TotalExact: true, Continuation: frontend.ContinuationExhausted}, nil
 		}
 		f, err := s.indexedLibraryFilter(ctx, v, lib, mt)

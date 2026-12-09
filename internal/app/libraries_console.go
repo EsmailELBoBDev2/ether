@@ -315,6 +315,13 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 	}
 	switch {
 	case lib.Source == core.LibraryCollection && lib.IsPluginBacked():
+		if items := c.app.pluginItemsStore(); items != nil {
+			if rec, err := items.GetKind(ctx, lib.PluginID, lib.KindKey); err == nil {
+				decl := localizedConsoleKind(rec.Decl, nil)
+				decl.Browse.Facets = nil
+				dto.Kind = &decl
+			}
+		}
 		if adapter := c.app.pluginsRT; adapter != nil && adapter.kindCatalog != nil {
 			if count, err := adapter.kindCatalog.Count(ctx, lib); err == nil {
 				dto.setVisibleCount(count, false)
@@ -473,6 +480,9 @@ func libraryTitleAccessFilter(lib core.Library, key core.RatingKey) core.Filter 
 
 // Batch authorization preserves each downloaded child's own membership.
 func (a *App) titlesInLibrary(ctx context.Context, lib core.Library, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+	if lib.IsPluginBacked() {
+		return a.pluginTitlesInLibrary(ctx, lib, keys, true)
+	}
 	if !lib.ArrBacked() {
 		return a.catalog.TitlesInFilter(ctx, libraryAccessFilter(lib), keys)
 	}
@@ -708,7 +718,9 @@ func (c *librariesConsole) handler() http.Handler {
 		}
 		media := core.MediaType(core.NormalizeRuleMediaType(string(body.MediaType)))
 		var source string
-		if body.MetadataSource == nil {
+		if _, _, plugin := core.ParsePluginMediaType(string(media)); body.CollectionID > 0 && plugin {
+			// Plugin items already carry details from their provider.
+		} else if body.MetadataSource == nil {
 			source = string(c.app.defaultMetadataSource(media))
 		} else {
 			source = *body.MetadataSource
@@ -1081,13 +1093,39 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 	}
 	p := r.URL.Query()
 	limit, _ := strconv.Atoi(p.Get("limit"))
-	if lib.Source == core.LibraryPlugin {
+	if lib.IsPluginBacked() {
 		items, _, err := c.services()
 		if err != nil || items == nil {
 			libError(w, http.StatusServiceUnavailable, "Plugin items are unavailable")
 			return
 		}
-		policy, err := items.LibraryPolicy(r.Context(), lib)
+		source := lib
+		collectionID := lib.CollectionID
+		if lib.Source == core.LibraryCollection {
+			if collectionID <= 0 {
+				libJSON(w, http.StatusOK, map[string]any{"items": []kindItemDTO{}, "total": 0})
+				return
+			}
+			rec, err := items.GetKind(r.Context(), lib.PluginID, lib.KindKey)
+			if err != nil {
+				libError(w, http.StatusNotFound, "Library not found")
+				return
+			}
+			source, err = c.app.libraries.Get(r.Context(), rec.LibraryID)
+			if err != nil {
+				libError(w, http.StatusNotFound, "Library not found")
+				return
+			}
+			if parent := core.ItemRef(p.Get("parent")); parent != "" {
+				item, _, err := items.GetByRef(r.Context(), parent)
+				if err != nil || !c.collectionContainsPluginItem(r.Context(), lib, item.Key) {
+					libError(w, http.StatusNotFound, "Item not found")
+					return
+				}
+				collectionID = 0
+			}
+		}
+		policy, err := items.LibraryPolicy(r.Context(), source)
 		if err != nil {
 			libError(w, 400, "Invalid filter")
 			return
@@ -1099,7 +1137,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 				libError(w, 400, "Invalid filter")
 				return
 			}
-			policy, err = items.PreviewPolicy(r.Context(), lib, specs, p.Get("ruleFallback"))
+			policy, err = items.PreviewPolicy(r.Context(), source, specs, p.Get("ruleFallback"))
 			if err != nil {
 				libError(w, 400, "Invalid filter")
 				return
@@ -1107,7 +1145,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 			hidden = mode == "hidden"
 		}
 		catalogueLoading, catalogueFailed := false, false
-		if p.Get("ruleVisibility") == "" && p.Get("cursor") == "" && c.app.pluginsRT != nil && c.app.pluginsRT.mgr != nil && lib.PluginID != "" {
+		if lib.Source == core.LibraryPlugin && p.Get("ruleVisibility") == "" && p.Get("cursor") == "" && c.app.pluginsRT != nil && c.app.pluginsRT.mgr != nil && lib.PluginID != "" {
 			catalogueLoading, catalogueFailed = c.app.pluginsRT.mgr.PrepareLibraryCatalogues(r.Context(), lib)
 		}
 		facets := parseFacets(r)
@@ -1116,7 +1154,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 				policy = policy.ForSearch()
 			}
 			page, err := items.Search(r.Context(), pluginitems.SearchQuery{
-				Policy: policy, Hidden: hidden, LibraryID: lib.ID, Query: q, Level: p.Get("level"), Facets: facets, Limit: limit,
+				Policy: policy, Hidden: hidden, LibraryID: source.ID, CollectionID: lib.CollectionID, Query: q, Level: p.Get("level"), Facets: facets, Limit: limit,
 			})
 			if err != nil {
 				libError(w, http.StatusInternalServerError, "Search failed")
@@ -1130,14 +1168,16 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 		}
 		page, err := items.Browse(r.Context(), pluginitems.BrowseQuery{
 			Policy: policy, Hidden: hidden,
-			LibraryID: lib.ID,
-			ParentRef: core.ItemRef(p.Get("parent")),
-			Level:     p.Get("level"),
-			Sort:      p.Get("sort"),
-			Desc:      p.Get("desc") == "1",
-			Facets:    facets,
-			Cursor:    p.Get("cursor"),
-			Limit:     limit,
+			LibraryID:    source.ID,
+			CollectionID: collectionID,
+			AnyLevel:     collectionID > 0 && p.Get("level") == "",
+			ParentRef:    core.ItemRef(p.Get("parent")),
+			Level:        p.Get("level"),
+			Sort:         p.Get("sort"),
+			Desc:         p.Get("desc") == "1",
+			Facets:       facets,
+			Cursor:       p.Get("cursor"),
+			Limit:        limit,
 		})
 		if err != nil {
 			libError(w, http.StatusBadRequest, "Could not browse this library")
@@ -1147,7 +1187,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 			"items": kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
 			"catalogueLoading": catalogueLoading, "catalogueFailed": catalogueFailed,
 		}
-		if p.Get("ruleVisibility") == "" && p.Get("parent") == "" && len(facets) > 0 && c.app.pluginsRT != nil && c.app.pluginsRT.kindCatalog != nil {
+		if lib.Source == core.LibraryPlugin && p.Get("ruleVisibility") == "" && p.Get("parent") == "" && len(facets) > 0 && c.app.pluginsRT != nil && c.app.pluginsRT.kindCatalog != nil {
 			if c.app.pluginsRT.kindCatalog.MaybeExpand(r.Context(), lib, frontend.ItemQuery{Filter: core.Filter{Facets: facets}}) {
 				out["expanding"] = true
 			}
@@ -1373,8 +1413,16 @@ func (c *librariesConsole) handleFacets(w http.ResponseWriter, r *http.Request) 
 	libJSON(w, http.StatusOK, map[string]any{"field": field, "values": values})
 }
 
+func (c *librariesConsole) collectionContainsPluginItem(ctx context.Context, lib core.Library, key core.RatingKey) bool {
+	if lib.Source != core.LibraryCollection {
+		return false
+	}
+	members, err := c.app.pluginTitlesInLibrary(ctx, lib, []core.RatingKey{key}, true)
+	return err == nil && members[key]
+}
+
 func (c *librariesConsole) itemRef(w http.ResponseWriter, r *http.Request, lib core.Library) (core.ItemRef, *pluginitems.Service, bool) {
-	if lib.Source != core.LibraryPlugin {
+	if !lib.IsPluginBacked() {
 		libError(w, http.StatusNotFound, "Only plugin libraries have plugin items")
 		return "", nil, false
 	}
@@ -1388,10 +1436,10 @@ func (c *librariesConsole) itemRef(w http.ResponseWriter, r *http.Request, lib c
 		libError(w, http.StatusServiceUnavailable, "Plugin items are unavailable")
 		return "", nil, false
 	}
-	if _, libID, err := items.GetByRef(r.Context(), ref); err != nil {
+	if item, libID, err := items.GetByRef(r.Context(), ref); err != nil {
 		libError(w, http.StatusNotFound, "Item not found")
 		return "", nil, false
-	} else if libID != lib.ID {
+	} else if libID != lib.ID && !c.collectionContainsPluginItem(r.Context(), lib, item.Key) {
 		libError(w, http.StatusNotFound, "Item not found")
 		return "", nil, false
 	}
@@ -1419,7 +1467,7 @@ func (c *librariesConsole) handleItem(w http.ResponseWriter, r *http.Request) {
 		"children": kindDTOs(children.Items),
 		"matches":  matches,
 	}
-	if rec, err := items.GetKindByLibrary(ctx, lib.ID); err == nil {
+	if rec, err := items.GetKind(ctx, lib.PluginID, lib.KindKey); err == nil {
 		out["kind"] = rec.Decl
 	}
 	if src, found, err := items.GetResolution(ctx, ref); item.Unavailable == nil && err == nil && found {

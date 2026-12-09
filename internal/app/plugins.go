@@ -514,6 +514,10 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	kindCatalog := adapters.AttachKindCatalog(runCtx, adapters.KindCatalogDeps{
 		ScheduleNow: schedules.localNow,
 		TitleInLibrary: func(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
+			if lib.IsPluginBacked() {
+				members, err := a.pluginTitlesInLibrary(ctx, lib, []core.RatingKey{key}, true)
+				return members[key], err
+			}
 			return a.catalog.TitleInFilter(ctx, libraryTitleAccessFilter(lib, key), key)
 		},
 		TitlesInLibrary: func(ctx context.Context, lib core.Library, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
@@ -968,13 +972,8 @@ func (a *App) pluginPlayableTitle(ctx context.Context, kindCatalog *adapters.Kin
 	if err != nil {
 		return nil, core.ErrNotFound
 	}
-	if piv.Library.Hidden || !u.AllowsLibrary(piv.Library.ID) || !kindCatalog.IsPluginLibraryActive(ctx, piv.Library) {
+	if !a.pluginLibraryGrantsItem(ctx, kindCatalog, u, piv) {
 		return nil, core.ErrNotFound
-	}
-	if app := core.LiveApp(ctx); app != "" {
-		if _, _, ok := presentLibraryForProtocol(piv.Library.Present, core.Protocol(app), kindCatalog.RootMediaType(ctx, piv.Library)); !ok {
-			return nil, core.ErrNotFound
-		}
 	}
 	if u.MaxContentRating != "" && piv.Title.ContentRating != "" && contentrating.Exceeds(piv.Title.ContentRating, u.MaxContentRating) {
 		return nil, core.ErrNotFound
@@ -984,6 +983,39 @@ func (a *App) pluginPlayableTitle(ctx context.Context, kindCatalog *adapters.Kin
 	}
 	t := piv.Title
 	return &t, nil
+}
+
+// pluginLibraryGrantsItem applies app publication and library membership to
+// direct plugin detail, artwork and playback requests.
+func (a *App) pluginLibraryGrantsItem(ctx context.Context, catalog *adapters.KindCatalog, user *core.User, item experience.PluginItemView) bool {
+	home := item.Library
+	if home.Hidden || !catalog.IsPluginLibraryActive(ctx, home) {
+		return false
+	}
+	published := func(lib core.Library) bool {
+		if app := core.LiveApp(ctx); app != "" {
+			_, _, ok := presentLibraryForProtocol(lib.Present, core.Protocol(app), catalog.RootMediaType(ctx, lib))
+			return ok
+		}
+		return true
+	}
+	if user.AllowsLibrary(home.ID) && published(home) {
+		return true
+	}
+	libs, err := catalog.Libraries(ctx)
+	if err != nil {
+		return false
+	}
+	for _, lib := range libs {
+		if lib.Source != core.LibraryCollection || lib.CollectionID <= 0 || lib.Hidden ||
+			lib.PluginID != home.PluginID || lib.KindKey != home.KindKey || !user.AllowsLibrary(lib.ID) || !published(lib) {
+			continue
+		}
+		if ok, err := catalog.MemberOf(core.WithCatalogViewer(ctx, user), lib, item.Title.Key); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }
 
 // isConfiguredIndexerHost reserves plugin egress to configured API hosts.

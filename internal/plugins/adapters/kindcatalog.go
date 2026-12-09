@@ -912,7 +912,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 	var levels []string
 	var anyLevel bool
 	level, levels, anyLevel, matched = browseLevelsForQuery(rec.Decl, lib.Present, q)
-	if lib.Source == core.LibraryCollection && q.Level == "" && len(q.Types) == 0 && len(q.MediaBrowserTypes) == 0 {
+	if lib.Source == core.LibraryCollection && q.Level == "" && len(q.Types) == 0 {
 		level, levels, anyLevel, matched = "", nil, true, true
 	}
 	if !matched {
@@ -3823,7 +3823,13 @@ func (c *KindCatalog) Presentation(ctx context.Context, lib core.Library) (exper
 	}
 
 	if lib.Source == core.LibraryCollection {
-		tabs = slices.DeleteFunc(tabs, func(tab frontend.ViewTab) bool { return tab.Kind != "list" })
+		tabs = slices.DeleteFunc(tabs, func(tab frontend.ViewTab) bool { return tab.Kind != "library" })
+		for i := range tabs {
+			tabs[i].Level = ""
+		}
+		if len(tabs) == 0 {
+			tabs = []frontend.ViewTab{{ID: "library", Label: "Library", Kind: "library"}}
+		}
 		return experience.PluginPresentation{
 			Media: ResolveKindMediaClass(decl, lib.Present), Card: lib.EffectiveCardShape(decl.Library.Card),
 			Experience: decl.Library.Experience, Tabs: tabs, Sorts: sorts, SortLabels: sortLabels,

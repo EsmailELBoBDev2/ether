@@ -167,7 +167,7 @@ function SourceBody({
   onChange: (s: Source) => void;
   region: string;
   label: string;
-  fixedMediaType?: "movie" | "show";
+  fixedMediaType?: string;
 }) {
   const set = (patch: Record<string, unknown>) => onChange({ ...source, ...patch } as Source);
   switch (descriptor?.meta?.editor) {
@@ -175,11 +175,11 @@ function SourceBody({
       return null;
     case "tmdbChart": {
       const all = paramOptions(paramField(descriptor, "list"));
-      const mediaType = fixedMediaType ?? (source.mediaType === "show" ? "show" : "movie");
+      const mediaType = fixedMediaType === "show" || source.mediaType === "show" ? "show" : "movie";
       const lists = all.filter((l) => !l.media || l.media.includes(mediaType));
       return (
         <div className="flex flex-wrap items-center gap-2">
-          {!fixedMediaType ? (
+          {fixedMediaType !== "movie" && fixedMediaType !== "show" ? (
             <Segmented
               ariaLabel={t("{label} media", { label })}
               size="sm"

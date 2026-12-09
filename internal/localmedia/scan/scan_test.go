@@ -373,6 +373,14 @@ func TestNFDNamesAndDisc(t *testing.T) {
 	writeOld(t, filepath.Join(root, nfd), "x")
 	writeOld(t, filepath.Join(root, "Film", "BDMV", "STREAM", "00000.m2ts"), "x")
 	writeOld(t, filepath.Join(root, "Film", "poster.jpg"), "x")
+	// A disc entry takes its folders' newest mtime; age them like the files so the
+	// test does not depend on the real clock.
+	old := testNow.Add(-time.Hour)
+	for _, dir := range []string{"Film/BDMV/STREAM", "Film/BDMV", "Film"} {
+		if err := os.Chtimes(filepath.Join(root, filepath.FromSlash(dir)), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
 	st := newMemState()
 	s := newScanner(st, root)
 	if _, err := s.ScanRoot(context.Background(), "r1"); err != nil {

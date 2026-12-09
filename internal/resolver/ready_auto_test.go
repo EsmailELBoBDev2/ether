@@ -870,7 +870,8 @@ func TestPreparedAutoChecksCurrentViewerProfileBeforeReusingPlay(t *testing.T) {
 	title := matrixTitle()
 	web := rel("old-web", "The.Signal.1999.2160p.WEB-DL.HEVC.AAC-WEB", 4000)
 	remux := rel("top-remux", "The.Signal.1999.2160p.BluRay.REMUX.HEVC.AAC-DISC", 12000)
-	ix := &preparedReuseIndexer{releases: []core.Release{web, remux}}
+	web.Protocol, remux.Protocol = core.ProtocolUsenet, core.ProtocolUsenet
+	ix := &fakeIndexer{releases: []core.Release{web}}
 	health := &readyCountingHealth{ok: true}
 	cfg := testCfg()
 	cfg.Resolver.OptimisticStart = false
@@ -911,6 +912,9 @@ func TestPreparedAutoChecksCurrentViewerProfileBeforeReusingPlay(t *testing.T) {
 
 	cfg.Quality.Rules = []config.QualityRule{{ID: "viewer-remux", Viewers: []int64{req.User.ID}, Profile: "Remux"}}
 	s.UpdateConfig(cfg)
+	ix.mu.Lock()
+	ix.releases = []core.Release{web, remux}
+	ix.mu.Unlock()
 	s.mu.Lock()
 	clear(s.searchCache)
 	s.mu.Unlock()

@@ -258,7 +258,8 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	var preparedResume bool
 	var recheckLocalFallback bool
 	var preparedTried []string
-	if res != nil && !s.exact && (res.ProfileIdentity == "" || res.ProfileIdentity == profileKey(profile)) {
+	profileChanged := res != nil && res.ProfileIdentity != "" && res.ProfileIdentity != profileKey(profile)
+	if res != nil && !s.exact && !profileChanged {
 		preparedTried = slices.Clone(res.FailedReleases)
 		if id := res.PreferenceFailed; id != "" && !slices.Contains(preparedTried, id) {
 			preparedTried = append(preparedTried, id)
@@ -297,13 +298,16 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 						cached = nil
 					}
 				} else {
-					if !slices.ContainsFunc(next.Alternates, func(alt core.Release) bool { return alt.ID == res.Release.ID }) {
+					if !profileChanged && !slices.ContainsFunc(next.Alternates, func(alt core.Release) bool { return alt.ID == res.Release.ID }) {
 						preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
 						recheckLocalFallback = next.Release.GrantedLocalFile()
 					}
 					cached = nil
 				}
 				res, fromResume = next, fromResume && cached != nil
+			} else if profileChanged {
+				// The current profile did not admit the old source.
+				res, cached, fromResume = nil, nil, false
 			} else {
 				copy := *res
 				copy.SelectionDetail = "the new source check could not confirm a replacement, so playback reused the prepared release"

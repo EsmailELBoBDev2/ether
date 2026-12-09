@@ -1526,9 +1526,18 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if prepared != nil {
 		core.NotePrivate(ctx, []core.Release{prepared.Release})
 		core.NotePrivate(ctx, prepared.Alternates)
+		defer func() {
+			if resolved != nil && resolved.HealthVerified && preparedMatchesRelease(prepared, resolved.Release) &&
+				bytes.Equal(resolved.NZB, prepared.NZB) {
+				trace.PlaybackReason = verifiedReuseReason
+				copy := *resolved
+				copy.SelectionDetail = verifiedReuseReason
+				resolved = &copy
+			}
+		}()
 	}
 	hdrAuto := velaHDRSourcePreference(req.Client, profile) && core.IsAutoVersionSelector(req.Prefer)
-	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || preferLocal && (playbackSearch(ctx) || len(localFiles) > 0))
+	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || prepared != nil || preferLocal && (playbackSearch(ctx) || len(localFiles) > 0))
 	library = append(library, localFiles...)
 	if libErr != nil {
 		trace.Err = libErr.Error()

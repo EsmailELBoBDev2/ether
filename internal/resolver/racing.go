@@ -125,6 +125,8 @@ func (s *Service) optimisticCheck(r core.Release, nzb []byte) {
 	}()
 }
 
+const verifiedReuseReason = "Ether reused this release because it passed an earlier playback check."
+
 func (s *Service) resolution(key core.RatingKey, cands []candidate, winner int, nzb []byte, tr *Trace) *core.Resolution {
 	chosen := make([]candidate, 1, 1+s.maxCandidates())
 	chosen[0] = cands[winner]
@@ -143,9 +145,8 @@ func (s *Service) resolution(key core.RatingKey, cands []candidate, winner int, 
 	wct := &tr.Candidates[cands[winner].trace]
 	res.HealthVerified = wct.HealthChecked && wct.Healthy && !tr.Unverified
 	if wct.reusedVerified {
-		const reason = "Ether reused this release because it passed an earlier playback check."
-		tr.PlaybackReason = reason
-		res.SelectionDetail = reason
+		tr.PlaybackReason = verifiedReuseReason
+		res.SelectionDetail = verifiedReuseReason
 	} else if tr.preferredRelease != cands[winner].rel.ID && winner > 0 && !wct.Pinned {
 		tr.PlaybackReason = rankedFallbackReason(cands[:winner], tr)
 		res.SelectionDetail = tr.PlaybackReason

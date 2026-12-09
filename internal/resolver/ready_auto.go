@@ -204,6 +204,8 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			if err != nil || winner != 0 || attempt.Err() != nil {
 				continue
 			}
+			ct := &local.Candidates[ranked[i].trace]
+			ct.reusedVerified = ranked[i].verified && ct.HealthChecked && ct.Healthy
 			payload = data
 		}
 		*trace = local

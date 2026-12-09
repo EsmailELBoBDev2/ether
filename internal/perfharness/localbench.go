@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/metrics"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 	"sync"
@@ -594,7 +596,11 @@ type LocalBenchOptions struct {
 	// Iterations is how many times each client path is measured per
 	// scale (default 30).
 	Iterations int
-	Progress   func(string)
+	// HeapProfileDir, when set, receives a heap profile taken right
+	// after each scale's first scan (heap-<files>.pprof), for
+	// diagnosing what a scan retains.
+	HeapProfileDir string
+	Progress       func(string)
 }
 
 // LocalClientRow is one client path's work at one scale: rows and
@@ -830,6 +836,13 @@ func runLocalBenchScale(ctx context.Context, opts LocalBenchOptions, files int) 
 	}
 	sr.WriteScan = writer.Stop()
 	sr.PeakRSS = peakRSS()
+	if opts.HeapProfileDir != "" {
+		runtime.GC()
+		if pf, perr := os.Create(filepath.Join(opts.HeapProfileDir, fmt.Sprintf("heap-%d.pprof", files))); perr == nil {
+			_ = pprof.WriteHeapProfile(pf)
+			pf.Close()
+		}
+	}
 	if err != nil {
 		return sr, fmt.Errorf("first scan: %w", err)
 	}
@@ -1064,11 +1077,19 @@ func (l *writeLoop) Stop() LocalWriteLatency {
 
 // --- memory ---
 
-// heapInuse is the Go heap's live bytes. HeapAlloc, not HeapInuse:
-// the gate asks whether the scan's retained working set grows with
-// the library, and in-use spans also grow with allocation volume
-// under GC pacing on a long scan.
+// heapInuse is the Go heap's live bytes at the last completed GC
+// (runtime/metrics /gc/heap/live). Not HeapAlloc: that counts
+// not-yet-collected garbage, so on a long scan it grows with
+// allocation rate between GCs and reads as retention. A heap
+// profile after a 200k-file scan showed the retained set flat
+// (releaseparse's bounded memo, the harness's own Arr map, and
+// nothing per file), while HeapAlloc peaked several times higher.
 func heapInuse() int64 {
+	samples := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(samples)
+	if samples[0].Value.Kind() == metrics.KindUint64 {
+		return int64(samples[0].Value.Uint64())
+	}
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	return int64(m.HeapAlloc)
@@ -1119,7 +1140,7 @@ func WriteLocalBenchReport(w io.Writer, rep *LocalBenchReport) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "A deterministic synthetic tree (Radarr and Sonarr naming, sparse files),")
 	fmt.Fprintln(w, "scanned and matched by the real engine with a fake searcher. Memory is")
-	fmt.Fprintln(w, "peak Go heap over the pre-scan baseline, sampled during the first scan;")
+	fmt.Fprintln(w, "peak live Go heap over the pre-scan baseline, sampled during the first scan;")
 	fmt.Fprintln(w, "peak RSS is the process peak after it. Client paths run after the")
 	fmt.Fprintln(w, "store's own planner-statistics refresh, as at server startup. Latency")
 	fmt.Fprintln(w, "on a shared Mac is skewed by other load: the gate reads rows,")

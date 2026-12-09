@@ -24,6 +24,7 @@ func runLocalBench(ctx context.Context, args []string) (int, error) {
 	out := f.String("out", "", "working directory for the trees and databases (report.md and report.json land here)")
 	scales := f.String("scales", "1000,100000,1000000", "comma-separated file counts, ascending")
 	keep := f.Bool("keep", false, "keep each scale's tree and database")
+	heapProfile := f.Bool("heapprofile", false, "write a heap profile after each first scan (heap-<files>.pprof in -out)")
 	strict := f.Bool("strict", true, "exit 1 when the gate fails")
 	_ = f.Parse(args)
 	if *out == "" {
@@ -40,10 +41,15 @@ func runLocalBench(ctx context.Context, args []string) (int, error) {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return 2, err
 	}
+	heapDir := ""
+	if *heapProfile {
+		heapDir = *out
+	}
 	rep, err := perfharness.RunLocalBench(ctx, perfharness.LocalBenchOptions{
-		OutDir: *out,
-		Scales: counts,
-		Keep:   *keep,
+		OutDir:         *out,
+		Scales:         counts,
+		Keep:           *keep,
+		HeapProfileDir: heapDir,
 		Progress: func(line string) {
 			fmt.Fprintln(os.Stderr, "etherperf:", line)
 		},

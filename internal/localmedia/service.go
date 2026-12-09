@@ -433,11 +433,22 @@ func (s *Service) MarkScanFinished(ctx context.Context, rootID int64) error {
 // quadratic (2000 recounts over a growing root). They use
 // refreshCountsMaybe instead.
 func (s *Service) refreshCounts(ctx context.Context, rootID int64) error {
+	// Count as a read, then store with a short update: counting
+	// inside the UPDATE would hold the database writer for the
+	// whole index walk (about 200 ms at a million files), and
+	// playback and watch-state writes would wait behind it. Health
+	// counts a moment stale are fine; scan finish recounts anyway.
+	var files, needsLook, unreadable int64
+	if err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM local_files WHERE root_id=?),
+		(SELECT COUNT(*) FROM local_files WHERE root_id=? AND match_state='needs_look'),
+		(SELECT COUNT(*) FROM local_files WHERE root_id=? AND unreadable<>0)`,
+		rootID, rootID, rootID).Scan(&files, &needsLook, &unreadable); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `UPDATE local_roots SET
-		file_count=(SELECT COUNT(*) FROM local_files WHERE root_id=?),
-		needs_look_count=(SELECT COUNT(*) FROM local_files WHERE root_id=? AND match_state='needs_look'),
-		unreadable_count=(SELECT COUNT(*) FROM local_files WHERE root_id=? AND unreadable<>0),
-		updated_at=? WHERE id=?`, rootID, rootID, rootID, s.now().Unix(), rootID)
+		file_count=?, needs_look_count=?, unreadable_count=?, updated_at=? WHERE id=?`,
+		files, needsLook, unreadable, s.now().Unix(), rootID)
 	if err == nil {
 		s.countMu.Lock()
 		s.appliedSinceCount[rootID] = 0

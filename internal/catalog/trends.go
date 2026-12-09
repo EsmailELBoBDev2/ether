@@ -132,9 +132,21 @@ func (c *Catalog) trendingList(ctx context.Context, name string, typ core.MediaT
 	s := c.loadTrend(ctx, name, typ)
 	var err error
 	if s.fetched.IsZero() || c.now().Sub(s.fetched) > trendMaxAge {
+		if noReadWait(ctx) {
+			refreshKey := "chart:" + name + ":" + string(typ)
+			if !c.refreshMissed(refreshKey) {
+				bgCtx := core.WithoutLocalResponse(WithReadWaitBudget(ctx, hydrateBudget))
+				_ = c.hydrate(bgCtx, refreshKey, 0, func(ctx context.Context) error {
+					_, err := c.refreshTrend(ctx, name, typ)
+					return err
+				})
+			}
+			return nil, nil
+		}
 		s, err = c.refreshTrend(ctx, name, typ)
 	} else if c.trendDue(s) {
-		_ = c.hydrate(ctx, "chart:"+name+":"+string(typ), 0, func(ctx context.Context) error {
+		bgCtx := core.WithoutLocalResponse(WithReadWaitBudget(ctx, hydrateBudget))
+		_ = c.hydrate(bgCtx, "chart:"+name+":"+string(typ), 0, func(ctx context.Context) error {
 			_, err := c.refreshTrend(ctx, name, typ)
 			return err
 		})

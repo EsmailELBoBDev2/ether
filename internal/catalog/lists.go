@@ -932,12 +932,70 @@ func (c *Catalog) List(ctx context.Context, list string, t core.MediaType, limit
 		}
 	}
 	c.listMu.Lock()
-	if e, ok := c.listCache[cacheKey]; ok && c.now().Before(e.expires) {
-		items := append([]core.Title(nil), e.items...)
-		c.listMu.Unlock()
-		return c.releasedTitles(ctx, c.FilterVisibility(ctx, items)), nil
+	var staleItems []core.Title
+	if e, ok := c.listCache[cacheKey]; ok {
+		if c.now().Before(e.expires) {
+			items := append([]core.Title(nil), e.items...)
+			c.listMu.Unlock()
+			return c.releasedTitles(ctx, c.FilterVisibility(ctx, items)), nil
+		}
+		if len(e.items) > 0 {
+			staleItems = append([]core.Title(nil), e.items...)
+		}
 	}
 	c.listMu.Unlock()
+	refreshKey := "list-refresh:" + cacheKey
+	if (core.LocalResponse(ctx) || noReadWait(ctx)) && len(staleItems) > 0 {
+		if !c.refreshMissed(refreshKey) {
+			bgCtx := core.WithoutLocalResponse(WithReadWaitBudget(ctx, hydrateBudget))
+			_ = c.hydrate(bgCtx, refreshKey, 0, func(ctx context.Context) error {
+				_, err := c.refreshCachedList(ctx, cacheKey, tmdbReady, sources, list, t, limit)
+				return err
+			})
+		}
+		return limitTitles(c.releasedTitles(ctx, c.FilterVisibility(ctx, staleItems)), limit), nil
+	}
+	if noReadWait(ctx) && len(staleItems) == 0 {
+		if !c.refreshMissed(refreshKey) {
+			bgCtx := core.WithoutLocalResponse(WithReadWaitBudget(ctx, hydrateBudget))
+			_ = c.hydrate(bgCtx, refreshKey, 0, func(ctx context.Context) error {
+				_, err := c.refreshCachedList(ctx, cacheKey, tmdbReady, sources, list, t, limit)
+				return err
+			})
+		}
+		return nil, nil
+	}
+	out, err := c.refreshCachedList(ctx, cacheKey, tmdbReady, sources, list, t, limit)
+	if (err != nil || len(out) == 0) && len(staleItems) > 0 {
+		retryTTL := min(c.listTTL, 5*time.Minute)
+		c.listMu.Lock()
+		if cur, ok := c.listCache[cacheKey]; !ok || len(cur.items) == 0 {
+			c.listCache[cacheKey] = listEntry{items: append([]core.Title(nil), staleItems...), expires: c.now().Add(retryTTL)}
+		} else {
+			cur.expires = c.now().Add(retryTTL)
+			c.listCache[cacheKey] = cur
+		}
+		c.listMu.Unlock()
+		return limitTitles(c.releasedTitles(ctx, c.FilterVisibility(ctx, staleItems)), limit), nil
+	}
+	return out, err
+}
+
+func (c *Catalog) refreshCachedList(ctx context.Context, cacheKey string, tmdbReady bool, sources []core.MetadataSource, list string, t core.MediaType, limit int) ([]core.Title, error) {
+	storeResult := func(items []core.Title) []core.Title {
+		c.listMu.Lock()
+		prev, hasPrev := c.listCache[cacheKey]
+		if len(items) == 0 && hasPrev && len(prev.items) > 0 {
+			prev.expires = c.now().Add(min(c.listTTL, 5*time.Minute))
+			c.listCache[cacheKey] = prev
+			kept := append([]core.Title(nil), prev.items...)
+			c.listMu.Unlock()
+			return limitTitles(c.releasedTitles(ctx, c.FilterVisibility(ctx, kept)), limit)
+		}
+		c.listCache[cacheKey] = listEntry{items: append([]core.Title(nil), items...), expires: c.now().Add(c.listTTL)}
+		c.listMu.Unlock()
+		return items
+	}
 	if !tmdbReady {
 		items, err := c.sourceListRows(ctx, sources, list, t, limit)
 		if err != nil || len(items) == 0 {
@@ -945,10 +1003,7 @@ func (c *Catalog) List(ctx context.Context, list string, t core.MediaType, limit
 		}
 		items = limitTitles(c.releasedTitles(ctx, c.FilterVisibility(ctx, items)), limit)
 		c.rememberListSummaries(items)
-		c.listMu.Lock()
-		c.listCache[cacheKey] = listEntry{items: append([]core.Title(nil), items...), expires: c.now().Add(c.listTTL)}
-		c.listMu.Unlock()
-		return items, nil
+		return storeResult(items), nil
 	}
 	items, err := c.fetchList(ctx, list, t, limit)
 	if errors.Is(err, tmdb.ErrNoKey) {
@@ -985,10 +1040,7 @@ func (c *Catalog) List(ctx context.Context, list string, t core.MediaType, limit
 		}
 	}
 	out = limitTitles(c.releasedTitles(ctx, out), limit)
-	c.listMu.Lock()
-	c.listCache[cacheKey] = listEntry{items: append([]core.Title(nil), out...), expires: c.now().Add(c.listTTL)}
-	c.listMu.Unlock()
-	return out, nil
+	return storeResult(out), nil
 }
 
 func (c *Catalog) fetchList(ctx context.Context, list string, t core.MediaType, limit int) ([]core.Title, error) {

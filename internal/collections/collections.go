@@ -644,6 +644,9 @@ func (s *Service) buildNow(ctx context.Context, row *specRow) (*memberSet, error
 			prevKeys = loaded
 		}
 	}
+	if len(prevKeys) > 0 && res.incomplete && len(res.keys) == 0 && !freshLists(ctx) && row.spec.ReleaseMode != "upcoming" {
+		return nil, fmt.Errorf("collections: incomplete refresh of %s returned no items", row.publicID())
+	}
 	addedCount, removedCount := diffCollectionKeys(prevKeys, res.keys)
 	sourceKind := ""
 	if len(row.spec.Sources) > 0 {

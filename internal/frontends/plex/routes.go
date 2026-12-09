@@ -255,6 +255,7 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		get("/hubs/home/recentlyAdded", s.handleRecentlyAdded)
 		get("/hubs/items", s.handleHubItems)
 		get("/hubs/items/{identifier}", s.handleHubItems)
+		get("/hubs/items/*", s.handleHubItems)
 		get("/hubs/search", s.handleHubSearch)
 		get("/hubs/search/voice", s.handleHubSearch)
 		get("/hubs/sections/{section}", s.handleSectionHubs)

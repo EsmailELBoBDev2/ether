@@ -162,6 +162,11 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 	}
 	e.mu.Lock()
 	if old := e.models[userID]; old == nil || !old.builtAt.After(m.builtAt) {
+		if old != nil && m.degraded &&
+			old.catalogRulesRevision == m.catalogRulesRevision &&
+			old.preferenceSignature == m.preferenceSignature {
+			m.rows = mergeDegradedModelRows(m.rows, old.rows)
+		}
 		e.version++
 		m.version = e.version
 		e.models[userID] = m
@@ -611,7 +616,7 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 		rows = append(rows, e.runGenerator(g, b)...)
 	}
 	m := &userModel{catalogRulesRevision: ruleRevision, user: user, generic: generic, taste: b.taste, rows: rows, fatigue: fatigue, builtAt: start, preferenceRevision: preferenceRevision, preferenceSignature: preferenceSignature,
-		crowd: b.crowd().features(), buzz: b.buzz().scores()}
+		degraded: b.sourceFailed, crowd: b.crowd().features(), buzz: b.buzz().scores()}
 	m.took = e.now().Sub(start)
 	return m, nil
 }
@@ -975,6 +980,60 @@ type ownerEntry struct {
 	done    chan struct{}
 }
 
+type ownerGoodEntry struct {
+	row core.CollectionRow
+	at  time.Time
+}
+
+func candRowEmpty(r *candRow) bool {
+	if r == nil {
+		return true
+	}
+	if r.hub != nil && len(r.hub.Items) > 0 {
+		return false
+	}
+	if len(r.items) > 0 {
+		return false
+	}
+	for _, list := range r.typed {
+		if len(list) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func mergeDegradedModelRows(dst, prev []*candRow) []*candRow {
+	if len(prev) == 0 {
+		return dst
+	}
+	type rowKey struct{ kind, id string }
+	idx := make(map[rowKey]int, len(dst))
+	out := slices.Clone(dst)
+	for i, r := range out {
+		idx[rowKey{r.kind, r.id}] = i
+	}
+	for _, old := range prev {
+		if candRowEmpty(old) {
+			continue
+		}
+		switch old.kind {
+		case KindContinue, KindUpNext, KindFavorites:
+			continue
+		}
+		k := rowKey{old.kind, old.id}
+		if i, ok := idx[k]; ok {
+			if candRowEmpty(out[i]) {
+				out[i] = old
+			}
+		} else {
+			idx[k] = len(out)
+			out = append(out, old)
+		}
+	}
+	return out
+}
+
 // ownerRowsTTL is how long owner collection rows are reused per context.
 const ownerRowsTTL = 5 * time.Minute
 
@@ -1042,6 +1101,18 @@ func (e *Engine) standInOwnerRowsLocked(prefix, day, prevDay, viewerScope string
 	collect(prefix + day + viewerScope)
 	if len(byID) < len(placed) {
 		collect(prefix + prevDay + viewerScope)
+	}
+	if len(byID) < len(placed) {
+		goodPrefix := prefix + viewerScope
+		for _, id := range placed {
+			if _, ok := byID[id]; ok {
+				continue
+			}
+			if g, ok := e.ownerGood[goodPrefix+id]; ok {
+				byID[id] = g.row
+				atByID[id] = g.at
+			}
+		}
 	}
 	if len(byID) == 0 {
 		return nil, time.Time{}
@@ -1146,11 +1217,12 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		e.owner[key] = ent
 	}
 	fresh := !ent.at.IsZero() && now.Sub(ent.at) < ownerRowsTTL
+	goodPrefix := prefix + viewerScope
 	if !e.closed && !cachedOnly && !fresh && !ent.loading {
 		ent.loading = true
 		ent.done = make(chan struct{})
 		u, loading := *user, ent
-		e.wg.Go(func() { e.fetchOwnerRows(key, &u, hc, loading, placed) })
+		e.wg.Go(func() { e.fetchOwnerRows(key, goodPrefix, &u, hc, loading, placed) })
 	}
 	done, have := ent.done, !ent.at.IsZero()
 	if !have {
@@ -1158,6 +1230,11 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		if prev := e.owner[prefix+prevDay+scope]; prev != nil && !prev.at.IsZero() {
 			ent, have = prev, true
 		}
+	}
+	hasStandIn := false
+	if !have {
+		standIn, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed)
+		hasStandIn = len(standIn) > 0
 	}
 	e.mu.Unlock()
 	if !have && done != nil {
@@ -1167,6 +1244,8 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		}
 		if _, preview := previewKey(ctx); preview {
 			delay = min(delay, 100*time.Millisecond)
+		} else if hasStandIn && !wait {
+			delay = min(delay, 50*time.Millisecond)
 		}
 		t := time.NewTimer(delay)
 		select {
@@ -1178,7 +1257,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	}
 	e.mu.Lock()
 	rows, at := ent.rows, ent.at
-	if len(rows) == 0 {
+	if at.IsZero() {
 		rows, at = e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed)
 	}
 	e.mu.Unlock()
@@ -1201,7 +1280,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	return out, at.UnixNano()
 }
 
-func (e *Engine) fetchOwnerRows(key string, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string) {
+func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string) {
 	defer func() {
 		if v := recover(); v != nil {
 			e.log.Error("personalize: owner rows panicked", "panic", v)
@@ -1217,40 +1296,73 @@ func (e *Engine) fetchOwnerRows(key string, user *core.User, hc core.HubContext,
 	}()
 	ctx, cancel := context.WithTimeout(core.WithCatalogViewer(e.ctx, user), e.opts.SourceTimeout)
 	defer cancel()
-	var rows []core.CollectionRow
-	failed := false
+	type fetchedRow struct {
+		id  string
+		row *core.CollectionRow
+		err error
+	}
+	results := make([]fetchedRow, 0, len(placed))
 	for _, id := range placed {
 		row, err := e.layoutCollectionRow(ctx, user, hc, id)
-		if err != nil {
-			if !errors.Is(err, core.ErrNotFound) {
-				failed = true
-				e.log.Debug("personalize: placed collection unavailable", "id", id, "err", err)
-			}
-			continue
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			e.log.Debug("personalize: placed collection unavailable", "id", id, "err", err)
 		}
-		if row != nil {
-			r := *row
-			if r.CollectionID == "" {
-				r.CollectionID = id
-			}
-			rows = append(rows, r)
-		}
+		results = append(results, fetchedRow{id: id, row: row, err: err})
 	}
 	e.mu.Lock()
 	if e.owner[key] != ent {
 		e.mu.Unlock()
 		return
 	}
-	if !failed || len(rows) > 0 || ent.rows == nil {
-		ent.rows = rows
+	now := e.now()
+	var rows []core.CollectionRow
+	failed := false
+	for _, res := range results {
+		gk := goodPrefix + res.id
+		switch {
+		case res.err == nil && res.row != nil && len(res.row.Hub.Items) > 0:
+			r := *res.row
+			if r.CollectionID == "" {
+				r.CollectionID = res.id
+			}
+			e.ownerGood[gk] = ownerGoodEntry{row: r, at: now}
+			rows = append(rows, r)
+		case errors.Is(res.err, core.ErrNotFound):
+			delete(e.ownerGood, gk)
+		case res.err != nil:
+			failed = true
+			if prev, ok := e.ownerGood[gk]; ok {
+				rows = append(rows, prev.row)
+			}
+		default:
+			if strings.HasPrefix(res.id, "plugin:") {
+				failed = true
+				if prev, ok := e.ownerGood[gk]; ok {
+					rows = append(rows, prev.row)
+				}
+			} else {
+				delete(e.ownerGood, gk)
+			}
+		}
 	}
-	ent.at = e.now()
+	ent.rows = rows
+	if failed {
+		ent.at = now.Add(-ownerRowsTTL + 15*time.Second)
+	} else {
+		ent.at = now
+	}
 	e.ownerVer++
 	if len(e.owner) > 5000 {
 		for k, v := range e.owner {
 			if k != key && !v.loading {
 				delete(e.owner, k)
 			}
+		}
+	}
+	if len(e.ownerGood) > 5000 {
+		clear(e.ownerGood)
+		for _, r := range rows {
+			e.ownerGood[goodPrefix+r.CollectionID] = ownerGoodEntry{row: r, at: now}
 		}
 	}
 	e.mu.Unlock()

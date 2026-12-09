@@ -93,6 +93,7 @@ type userModel struct {
 	version             uint64
 	preferenceRevision  uint64
 	preferenceSignature string
+	degraded            bool
 }
 
 // builder builds one userModel.
@@ -121,7 +122,8 @@ type builder struct {
 	epoch              int64
 	// tally counts the current generator's filtered candidates
 	// (row_filters.go).
-	tally *rowFilterStats
+	tally        *rowFilterStats
+	sourceFailed bool
 }
 
 type fitMemo struct {
@@ -154,6 +156,7 @@ func (b *builder) memoized(key string, fetch func() ([]core.Title, error)) []cor
 	}
 	items, err := fetch()
 	if err != nil {
+		b.sourceFailed = true
 		b.e.log.Debug("personalize: candidate source failed", "source", key, "err", err)
 		items = nil
 	}

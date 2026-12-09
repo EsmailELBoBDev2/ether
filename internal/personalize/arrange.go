@@ -1209,6 +1209,8 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 		section = core.TypeMovie
 	case strings.HasPrefix(id, "tv."):
 		section = core.TypeShow
+	case hc.SectionID > 0:
+		section, _ = e.sectionMediaType(ctx, hc.SectionID)
 	}
 	if section != "" && hc.SectionID == 0 {
 		hc.SectionID = e.firstSectionID(ctx, section)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -674,10 +675,16 @@ func (c *Catalog) UpdateConfig(cfg config.Catalog) {
 	c.configUpdateMu.Lock()
 	defer c.configUpdateMu.Unlock()
 	c.cfgMu.Lock()
+	unchanged := reflect.DeepEqual(c.cfg, cfg)
 	c.cfg = cfg
-	c.cfgVersion = &configVersion{}
-	c.writeGen.Add(1)
+	if !unchanged {
+		c.cfgVersion = &configVersion{}
+		c.writeGen.Add(1)
+	}
 	c.cfgMu.Unlock()
+	if unchanged {
+		return
+	}
 	c.listMu.Lock()
 	c.listCache = map[string]listEntry{}
 	c.similarCache = nil

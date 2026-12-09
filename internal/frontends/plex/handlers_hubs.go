@@ -1243,7 +1243,14 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
 	q := r.URL.Query()
-	id := chi.URLParam(r, "identifier")
+	id := ""
+	if raw, ok := strings.CutPrefix(r.URL.EscapedPath(), "/hubs/items/"); ok {
+		if unescaped, err := url.PathUnescape(raw); err == nil {
+			id = unescaped
+		} else {
+			id = raw
+		}
+	}
 	if id == "" {
 		id = q.Get("identifier")
 		if strings.HasPrefix(r.URL.Path, "/library/metadata/") {
@@ -1488,9 +1495,11 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			}
 		}
 	}
-	// A Home design row is absent from the library's own page. Rebuild its
-	// scoped producer when the emitted snapshot has expired.
-	if _, designID, _ := strings.Cut(native, "."); section != 0 && frontend.ValidRowID(designID) {
+	// A Home row scoped to a library is absent from the library's own page.
+	// Rebuild its scoped producer when the emitted snapshot has expired or needs a wider window.
+	homeScoped := false
+	if _, designID, _ := strings.Cut(native, "."); section != 0 && (native != id || frontend.ValidRowID(designID)) {
+		homeScoped = true
 		if sec, ok := s.sectionByIDCtx(ctx, section); ok {
 			hc := s.hubContext(pr, sec.ID)
 			hc.HomeScoped = true
@@ -1499,8 +1508,10 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 					if !matchHubID(h.ID, candidates) {
 						continue
 					}
-					h.ID, h.Type = id, sec.Type
-					return hubSpec{Hub: h, renderSec: &sec}, true, nil
+					if view, ok := frontend.SectionView(h, sec.Type); ok {
+						view.ID = id
+						return hubSpec{Hub: view, renderSec: &sec}, true, nil
+					}
 				}
 			}
 		}
@@ -1510,21 +1521,36 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		if len(sections) == 1 {
 			secID = sections[0]
 		}
-		for _, candID := range candidates {
-			if h, ok := src.HubItemsFor(ctx, pr.User, s.hubContext(pr, secID), candID, count); ok && s.hubInSections(ctx, h, sections) {
-				if len(sections) == 1 {
-					if sec, ok := s.sectionByIDCtx(ctx, sections[0]); ok {
-						if view, ok := frontend.SectionView(h, sec.Type); ok {
-							h = view
-						} else {
-							continue
+		hcs := []frontend.HubContext{s.hubContext(pr, secID)}
+		if homeScoped {
+			scopedHC := s.hubContext(pr, secID)
+			scopedHC.HomeScoped = true
+			hcs = append(hcs, scopedHC)
+		}
+		for _, hc := range hcs {
+			for _, candID := range candidates {
+				if h, ok := src.HubItemsFor(ctx, pr.User, hc, candID, count); ok && s.hubInSections(ctx, h, sections) {
+					if len(sections) == 1 {
+						if sec, ok := s.sectionByIDCtx(ctx, sections[0]); ok {
+							if view, ok := frontend.SectionView(h, sec.Type); ok {
+								h = view
+							} else {
+								continue
+							}
 						}
 					}
+					h.ID = id
+					return hubSpec{Hub: h}, true, nil
 				}
-				h.ID = id
-				return hubSpec{Hub: h}, true, nil
 			}
 		}
+	}
+	if found && len(remembered.spec.Items) > 0 {
+		hs := remembered.spec
+		if pluginSec != nil {
+			hs.renderSec = pluginSec
+		}
+		return hs, true, nil
 	}
 	return hubSpec{}, false, nil
 }

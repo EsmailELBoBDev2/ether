@@ -279,6 +279,7 @@ type Engine struct {
 	layoutVer     uint64
 	ownerVer      uint64
 	owner         map[string]*ownerEntry
+	ownerGood     map[string]ownerGoodEntry
 
 	memoMu sync.Mutex
 	memo   map[memoKey]*memoEntry
@@ -353,7 +354,7 @@ func New(opts Options) (*Engine, error) {
 		opts: opts, log: opts.Logger, catalog: opts.Catalog, state: opts.State, llm: opts.LLM, trakt: opts.Trakt,
 		store: st, loc: opts.Location, rowKinds: NewRowKindRegistry(),
 		models: map[int64]*userModel{}, users: map[int64]core.User{}, lastCtx: map[int64]core.HubContext{},
-		flights: map[int64]*flight{}, debounce: map[int64]*time.Timer{}, owner: map[string]*ownerEntry{},
+		flights: map[int64]*flight{}, debounce: map[int64]*time.Timer{}, owner: map[string]*ownerEntry{}, ownerGood: map[string]ownerGoodEntry{},
 		hubKinds: map[string]string{}, active: map[playKey]*activePlay{}, memo: map[memoKey]*memoEntry{},
 		queue: make(chan int64, 1024), events: make(chan state.Event, 4096), deliveries: make(chan deliveredPlay, 256), evSync: make(chan chan struct{}),
 	}
@@ -1226,7 +1227,7 @@ func (e *Engine) allowedFor(u *core.User) func(core.MediaType) bool {
 func (e *Engine) LayoutVersion() uint64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	rev := e.layoutVer
+	rev := e.layoutVer + e.ownerVer
 	for _, row := range e.pages[core.PageHome].Rows {
 		if row.Source.Kind == core.RowSourceSeasonal {
 			return rev ^ uint64(dayOf(e.now(), e.loc))<<32

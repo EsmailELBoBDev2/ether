@@ -1445,7 +1445,12 @@ func (b *builder) genTop10Today() []*candRow {
 		// server-wide chart as a fallback so early viewer builds never serve
 		// a Home missing Top 10 Today. withSharedChart replaces this row with
 		// the shared snapshot as soon as genericID finishes.
-		return b.genericChart().genTop10Today()
+		chart := b.genericChart()
+		rows := chart.genTop10Today()
+		if chart.sourceFailed {
+			b.sourceFailed = true
+		}
+		return rows
 	}
 	trendRank := map[core.RatingKey]float64{}
 	var src []core.Title

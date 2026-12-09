@@ -435,8 +435,10 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		}
 	}
 
-	// Apply the row budget after the designer has filled the page.
-	mc.Hub = mc.Hub[:min(visibleCount, len(mc.Hub))]
+	// Apply the row budget to automatic suggestion pages and uncomposed recommenders.
+	if suggestionSlots || !s.designerPageActive() {
+		mc.Hub = mc.Hub[:min(visibleCount, len(mc.Hub))]
+	}
 	for i, row := range mc.Hub {
 		mc.Hub[i] = capHubCards(row, visibleCount)
 	}
@@ -608,6 +610,19 @@ func inLibraryBlock(mh model.Hub, sec Section) bool {
 	return true
 }
 
+// plexWebClient reports Plex Web and the desktop wrappers built on the same
+// web-client bundle (Plex for Windows, Mac, Linux, and Plex Desktop).
+func plexWebClient(pr *Request) bool {
+	if pr == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(pr.Product)) {
+	case "plex web", "plex desktop", "plex for windows", "plex for mac", "plex for linux":
+		return true
+	}
+	return false
+}
+
 // pinnedHomeClient reports the Plex clients that fetch the pinned Home
 // directories one at a time. Other clients may use a single-directory
 // promoted request to display that library's own rows.
@@ -662,7 +677,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 	}
 	if promotedOnly && perDirectory && len(allowedSecs) == 1 && !wantPlaylists &&
-		rawPinned == "" && strings.EqualFold(pr.Product, "Plex Web") {
+		rawPinned == "" && plexWebClient(pr) {
 		b := s.buildSectionHubs(r, allowedSecs[0], false)
 		if selected != nil {
 			rows := b.mc.Hub[:0]

@@ -49,10 +49,11 @@ const (
 	classNumber                       // year, decade, rating, votes, popularity, runtime
 	classDate                         // released, addedAt, latestEpisode, latestSeasonPremiere
 	classBool                         // watched, inProgress (per user)
+	classTitle                        // catalogue RatingKey or plugin ItemRef
 )
 
 var ruleFields = map[string]fieldClass{
-	"genre": classTags, "country": classTags, "language": classTags, "contentRating": classTags,
+	"title": classTitle, "genre": classTags, "country": classTags, "language": classTags, "contentRating": classTags,
 	"keyword": classRefs, "person": classRefs, "studio": classRefs, "network": classRefs,
 	"collection": classRefs, "watchProvider": classRefs,
 	"year": classNumber, "decade": classNumber, "rating": classNumber, "votes": classNumber,
@@ -63,6 +64,7 @@ var ruleFields = map[string]fieldClass{
 
 var classOps = map[fieldClass]map[string]bool{
 	classTags:   {"is": true, "isNot": true, "in": true, "notIn": true},
+	classTitle:  {"is": true, "isNot": true, "in": true, "notIn": true},
 	classRefs:   {"is": true, "isNot": true, "in": true, "notIn": true},
 	classNumber: {"is": true, "isNot": true, "in": true, "notIn": true, "gte": true, "lte": true, "between": true},
 	classDate:   {"gte": true, "lte": true, "between": true, "within": true},

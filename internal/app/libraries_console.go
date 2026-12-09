@@ -1227,7 +1227,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 
 // collectionSourceDTO is one collection the New library picker can bind a
 // library to: its public id, name, declared mediaType, and the registered
-// content kinds actually present in it (or supported by it when empty).
+// content kinds actually present in it.
 type collectionSourceDTO struct {
 	ID         int64            `json:"id"`
 	Name       string           `json:"name"`
@@ -1284,11 +1284,11 @@ func (c *librariesConsole) collectionMemberTypes(ctx context.Context, specIDs []
 		}
 	}
 	read(`SELECT DISTINCT m.spec_id,t.type FROM collections_members m JOIN catalog_titles t ON t.key=m.key
-		JOIN collections_specs c ON c.id=m.spec_id AND c.owner_user_id=0 AND c.enabled=1
+		JOIN collections_specs c ON c.id=m.spec_id AND c.owner_user_id=0
 		WHERE m.shared=1 AND m.item_ref='' AND m.spec_id IN (`, false)
 	read(`SELECT DISTINCT m.spec_id,i.plugin_id,i.kind_key FROM collections_members m
 		JOIN plugin_items i ON i.item_ref=m.item_ref AND i.plugin_id=m.plugin_id AND i.kind_key=m.kind_key
-		JOIN collections_specs c ON c.id=m.spec_id AND c.owner_user_id=0 AND c.enabled=1
+		JOIN collections_specs c ON c.id=m.spec_id AND c.owner_user_id=0
 		WHERE m.shared=1 AND m.item_ref<>'' AND m.spec_id IN (`, true)
 	for _, kinds := range out {
 		slices.Sort(kinds)

@@ -175,7 +175,12 @@ function SourceBody({
       return null;
     case "tmdbChart": {
       const all = paramOptions(paramField(descriptor, "list"));
-      const mediaType = fixedMediaType === "show" || source.mediaType === "show" ? "show" : "movie";
+      const mediaType =
+        fixedMediaType === "movie" || fixedMediaType === "show"
+          ? fixedMediaType
+          : source.mediaType === "show"
+            ? "show"
+            : "movie";
       const lists = all.filter((l) => !l.media || l.media.includes(mediaType));
       return (
         <div className="flex flex-wrap items-center gap-2">

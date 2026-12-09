@@ -1572,7 +1572,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   function fieldValues(t: FakeTitle, field: string): (string | number | boolean)[] {
     switch (field) {
       case "title":
-        return [t.key];
+        return t.itemRef ? [t.key, t.itemRef] : [t.key];
       case "genre":
         return t.genres ?? [];
       case "keyword":

@@ -853,11 +853,13 @@ export function TitleListPicker({
   onChange,
   type,
   ariaLabel,
+  useItemRef,
 }: {
   value: PickedTitle[];
   onChange: (next: { key: string; title: string }[]) => void;
   type?: string;
   ariaLabel: string;
+  useItemRef?: boolean;
 }) {
   const excludeKeys = useMemo(() => new Set(value.map((v) => v.key)), [value]);
   const toNamed = (items: PickedTitle[]) =>
@@ -880,11 +882,14 @@ export function TitleListPicker({
           type={type || undefined}
           excludeKeys={excludeKeys}
           action="add"
+          useItemRef={useItemRef}
+          showMediaType={useItemRef}
           includeUnbrowsable
           label={ariaLabel}
           onPick={(picked) => {
-            if (excludeKeys.has(picked.key) || value.length >= MAX_RULE_TITLES) return;
-            onChange([...toNamed(value), { key: picked.key, title: picked.title }]);
+            const key = (useItemRef && picked.itemRef) || picked.key;
+            if (excludeKeys.has(key) || value.length >= MAX_RULE_TITLES) return;
+            onChange([...toNamed(value), { key, title: picked.title }]);
           }}
         />
       ) : null}

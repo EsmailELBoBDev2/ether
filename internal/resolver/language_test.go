@@ -258,8 +258,8 @@ func TestViewerSubtitlesScoringAndRemoval(t *testing.T) {
 	audioTranscode := rel("audio-transcode-subs", "The.Signal.1999.1080p.WEB-DL.H264.DDP5.1-BBB", 4000)
 	audioTranscode.IndexerSubtitles = []string{"arabic"}
 	audioDirect := rel("audio-direct", "The.Signal.1999.1080p.WEB-DL.H264.AAC-AAA", 4000)
-	// With direct-play weighting off, the existing subtitle preference can
-	// still choose a source whose audio needs conversion.
+	// The separate device ordering is off. The profile's 25-point audio
+	// score difference still outweighs the 15-point subtitle bonus.
 	cfg.Resolver.PreferDirectVersions = "off"
 	s3 := New(&fakeIndexer{releases: []core.Release{audioDirect, audioTranscode}}, nil, nil, cfg, Options{})
 	defer s3.Close()
@@ -267,8 +267,8 @@ func TestViewerSubtitlesScoringAndRemoval(t *testing.T) {
 		Title: matrixTitle(), User: viewer,
 		Client: core.ClientCaps{VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}},
 	})
-	if err != nil || res.Release.ID != audioTranscode.ID {
-		t.Fatalf("same-quality source with subtitles and audio conversion: got (%+v, %v), want %s", res, err, audioTranscode.ID)
+	if err != nil || res.Release.ID != audioDirect.ID {
+		t.Fatalf("same-quality source with the higher profile score: got (%+v, %v), want %s", res, err, audioDirect.ID)
 	}
 }
 

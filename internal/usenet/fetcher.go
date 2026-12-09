@@ -1185,9 +1185,22 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 	if kind == "fetch-body" && !core.IsBackgroundCheck(ctx) {
 		hint = core.ProviderMissHintFrom(ctx)
 	}
-	pools, spill := f.route(ctx, req, known)
+	ordered, balanced := f.orderSnapshot()
+	pools, spill := routePools(ctx, req, known, ordered, balanced)
 	if len(pools) == 0 {
 		return ErrNoProviders
+	}
+	// Retention routing (retention.go): the post's age teaches each
+	// provider's retention, and providers past it were moved back by route.
+	var age time.Duration
+	var lacking, asked []*pool
+	if hint != nil {
+		age = postAge(hint.PostedAt())
+		for _, p := range pools {
+			if p.retention.lacks(age) {
+				lacking = append(lacking, p)
+			}
+		}
 	}
 	evidence := core.ReleaseEvidenceFrom(ctx)
 	directMisses := 0
@@ -1221,6 +1234,9 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 			prevReason = ""
 		}
 		answered++
+		if lacking != nil {
+			asked = append(asked, p)
+		}
 	attempts:
 		for attempt := 0; attempt <= f.o.Retries; attempt++ {
 			err := op(ctx, p)
@@ -1230,6 +1246,10 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 				}
 				if hint != nil {
 					hint.Hit(p.key)
+					p.retention.noteHit(age)
+					if lacking != nil {
+						hint.NoteRetentionRouting(retentionAvoided(ordered, lacking, asked, known, p))
+					}
 				}
 				if p == spill {
 					p.spillovers.Add(1)
@@ -1265,6 +1285,9 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 					hint.Miss(p.key)
 					for _, k := range same {
 						hint.Miss(k)
+					}
+					if age > 0 && hint.WholeFileMiss(p.key) {
+						p.retention.noteWholeMiss(age)
 					}
 				}
 				if debug {

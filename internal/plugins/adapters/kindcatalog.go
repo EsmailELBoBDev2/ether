@@ -962,7 +962,7 @@ func (c *KindCatalog) SearchCollectionPage(ctx context.Context, lib core.Library
 		LibraryID: browse.LibraryID, CollectionID: browse.CollectionID, Policy: browse.Policy.ForSearch(), ScopePolicy: browse.ScopePolicy.ForSearch(),
 		TabPolicy: browse.TabPolicy.ForSearch(), ViewerID: browse.ViewerID, Query: query, Cursor: cursor, NoTotal: true, Level: browse.Level, Levels: browse.Levels,
 		PersonID: browse.PersonID, Facets: browse.Facets, ExcludeFacets: browse.ExcludeFacets, MaxContentRating: browse.MaxContentRating,
-		Watched: browse.Watched, ExcludeKeys: browse.ExcludeKeys, Limit: limit,
+		Watched: browse.Watched, ExcludeKeys: browse.ExcludeKeys, Limit: limit, Sort: browse.Sort,
 	})
 	if err != nil {
 		return experience.PluginBrowsePage{}, err

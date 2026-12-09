@@ -91,7 +91,7 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 			var mergedArgs []any
 			for band := first; band <= last; band++ {
 				arms = append(arms, "SELECT * FROM (SELECT "+collectionProjectedCols(cols)+", "+value+" AS order_value FROM "+from+join+
-					" WHERE "+where+" AND f.rating_level=?"+order+") band")
+					" WHERE "+where+" AND f."+bandColumn+"=?"+order+") band")
 				mergedArgs = append(mergedArgs, args...)
 				mergedArgs = append(mergedArgs, band, limit)
 			}

@@ -181,21 +181,40 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 			WHERE t.collection_id=p.collection_id AND t.library_id=p.library_id AND t.term=? AND t.item_ref=p.item_ref)`)
 		args = append(args, term)
 	}
+	col, kind, desc, _ := parseBrowseSort(BrowseQuery{Sort: q.Sort})
+	if kind == "field" || kind == "last_viewed" {
+		col, kind = "sort_title", "str"
+	}
+	direction, op := "ASC", ">"
+	if desc {
+		direction, op = "DESC", "<"
+	}
+	orderColumn := "r." + col
+	if col == "sort_title" {
+		orderColumn = "p.sort_title"
+	}
 	if q.Cursor != "" {
 		cursor, err := decodeBrowseCursor(q.Cursor)
 		if err != nil {
 			return BrowsePage{}, err
 		}
-		cond.WriteString(" AND (p.sort_title,p.item_ref)>(?,?)")
-		args = append(args, cursor.StrVal, cursor.ItemRef)
+		var value any = cursor.IntVal
+		if kind == "str" {
+			value = cursor.StrVal
+		} else if kind == "float" {
+			value = cursor.FloatVal
+		}
+		cond.WriteString(" AND (" + orderColumn + ",p.item_ref)" + op + "(?,?)")
+		args = append(args, value, cursor.ItemRef)
 	}
+
 	from := `plugin_collection_terms p CROSS JOIN plugin_collection_items r ON r.collection_id=p.collection_id AND r.item_ref=p.item_ref`
 	if isPG {
 		from = `plugin_collection_terms p CROSS JOIN LATERAL (
 			SELECT * FROM plugin_collection_items WHERE collection_id=p.collection_id AND item_ref=p.item_ref LIMIT 1) r`
 	}
 	rows, err := s.queryItems(ctx, `SELECT `+collectionProjectedCols(prefixedItemCols("i."))+` FROM `+collectionEntryJoin(isPG, from)+
-		` WHERE `+cond.String()+` ORDER BY p.sort_title,p.item_ref LIMIT ? OFFSET ?`, append(args, limit+1, max(0, q.Offset)), true)
+		` WHERE `+cond.String()+" ORDER BY "+orderColumn+" "+direction+",p.item_ref "+direction+" LIMIT ? OFFSET ?", append(args, limit+1, max(0, q.Offset)), true)
 	if err != nil {
 		return BrowsePage{}, err
 	}
@@ -203,7 +222,7 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 	if len(rows) > limit {
 		page.Items = rows[:limit]
 		last := page.Items[len(page.Items)-1]
-		page.NextCursor = encodeBrowseCursor(newBrowseCursor("sort_title", false, string(last.Ref), browseSortValue{Str: last.SortTitle}))
+		page.NextCursor = encodeBrowseCursor(newBrowseCursor(col, desc, string(last.Ref), browseSortValue{Str: last.SortTitle, Int: browseIntSortValue(col, last), Float: last.Rating}))
 	}
 	return page, nil
 }

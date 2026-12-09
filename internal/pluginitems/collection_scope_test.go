@@ -274,6 +274,20 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 		t.Fatalf("numeric visibility page = %+v, %v", page, err)
 	}
 
+	edited := batch[len(batch)-1]
+	edited.Title = "Updated book freshneedle"
+	if _, err = s.UpsertItems(ctx, plugin, "book", []core.KindItem{edited}); err != nil {
+		t.Fatal(err)
+	}
+	newHit, err := s.Search(ctx, SearchQuery{CollectionID: 41, LibraryID: 10, Query: "freshneedle", Limit: 1})
+	if err != nil || len(newHit.Items) != 1 || newHit.Items[0].ID != edited.ID {
+		t.Fatalf("updated posting = %+v, %v", newHit, err)
+	}
+	oldHit, err := s.Search(ctx, SearchQuery{CollectionID: 41, LibraryID: 10, Query: "tailneedle", Limit: 1})
+	if err != nil || len(oldHit.Items) != 0 {
+		t.Fatalf("obsolete posting = %+v, %v", oldHit, err)
+	}
+
 }
 
 func TestPlaylistLateTrackAndLargeAlbumGrant(t *testing.T) {

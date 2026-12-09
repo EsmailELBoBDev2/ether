@@ -45,6 +45,7 @@ type SearchQuery struct {
 	Limit            int
 	Cursor           string
 	Offset           int
+	Sort             string
 	MaxContentRating string
 	Watched          *bool
 	ExcludeKeys      []core.RatingKey

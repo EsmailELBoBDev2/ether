@@ -1,0 +1,318 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/safety"
+	"github.com/braedonsaunders/ether/internal/sessions"
+)
+
+// The console's kids account, watch time and player messages, mounted at
+// /ether/api/safety/viewers (the Viewers permission area).
+
+func writeSafetyJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func safetyError(w http.ResponseWriter, status int, msg string) {
+	writeSafetyJSON(w, status, map[string]string{"error": msg})
+}
+
+// viewerSafetyDetail is the Limits page's view of one viewer.
+type viewerSafetyDetail struct {
+	Kids    kidsStatus          `json:"kids"`
+	Watch   *safety.WatchStatus `json:"watch,omitempty"`
+	Changes []string            `json:"changes,omitempty"`
+}
+
+// streamMessageResult says where a console message went.
+type streamMessageResult struct {
+	// Streams counts the streams addressed, Shown those whose app shows a
+	// message (Jellyfin, Emby, Silo, Vela) and Plex those that cannot.
+	Streams int  `json:"streams"`
+	Shown   int  `json:"shown"`
+	Plex    int  `json:"plex"`
+	Stopped int  `json:"stopped"`
+	Found   bool `json:"found"`
+}
+
+func validStreamMessage(text string) (string, bool) {
+	text = strings.TrimSpace(text)
+	return text, text != "" && len(text) <= sessions.MaxSessionMessage && utf8.ValidString(text)
+}
+
+// sendStreamMessage messages (and with stop, stops) one stream from owner
+// Activity. A stop hands the text to Plex as the termination reason.
+func (a *App) sendStreamMessage(ctx context.Context, actorID int64, s *core.PlaySession, text string, stop bool) streamMessageResult {
+	out := streamMessageResult{Streams: 1, Found: true}
+	reached := a.messagePlayback(ctx, s.ID, s.UserID, actorID, text, "message")
+	plex := string(s.Client.Protocol) == "plex"
+	shown := false
+	for _, r := range reached {
+		if string(r.Protocol) == "plex" {
+			plex = true
+		} else {
+			shown = true
+		}
+	}
+	if plex {
+		out.Plex = 1
+	} else if shown {
+		out.Shown = 1
+	}
+	if stop {
+		if err := a.stopOwnerSessionWithReason(ctx, s.ID, text); err == nil {
+			out.Stopped = 1
+		}
+	}
+	return out
+}
+
+// messageStream is the Activity action: one stream by its playback ID.
+func (a *App) messageStream(ctx context.Context, actorID int64, id, text string, stop bool) streamMessageResult {
+	s, ok := (ownerPlayback{Playback: a.playback, app: a}).Session(id)
+	if !ok || s == nil {
+		return streamMessageResult{}
+	}
+	return a.sendStreamMessage(ctx, actorID, s, text, stop)
+}
+
+// messageViewer messages every stream of one viewer.
+func (a *App) messageViewer(ctx context.Context, actorID, viewerID int64, text string, stop bool) streamMessageResult {
+	out := streamMessageResult{Found: true}
+	for _, s := range (ownerPlayback{Playback: a.playback, app: a}).Sessions() {
+		if s == nil || s.UserID != viewerID {
+			continue
+		}
+		r := a.sendStreamMessage(ctx, actorID, s, text, stop)
+		out.Streams += r.Streams
+		out.Shown += r.Shown
+		out.Plex += r.Plex
+		out.Stopped += r.Stopped
+	}
+	return out
+}
+
+// consoleMessageSession is owner Activity's "Send message" on one stream.
+func (a *App) consoleMessageSession(ctx context.Context, id, message string, stop bool) (any, bool, error) {
+	text, valid := validStreamMessage(message)
+	if !valid {
+		return nil, false, errors.New("write a message of 1 to 4096 characters")
+	}
+	result := a.messageStream(ctx, a.consoleActorID(ctx), id, text, stop)
+	return result, result.Found, nil
+}
+
+func (a *App) consoleActorID(ctx context.Context) int64 {
+	if a.users == nil {
+		return 0
+	}
+	if owner, err := a.users.Owner(ctx); err == nil && owner != nil {
+		return owner.ID
+	}
+	return 0
+}
+
+func (a *App) viewerSafetyHandler() http.Handler {
+	m := &route.Mux{}
+	viewerID := func(w http.ResponseWriter, r *http.Request) (int64, bool) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || id <= 0 {
+			safetyError(w, http.StatusBadRequest, "invalid viewer")
+			return 0, false
+		}
+		return id, true
+	}
+	decode := func(w http.ResponseWriter, r *http.Request, v any) bool {
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+		d.DisallowUnknownFields()
+		if err := d.Decode(v); err != nil {
+			safetyError(w, http.StatusBadRequest, "invalid request")
+			return false
+		}
+		return true
+	}
+	detail := func(w http.ResponseWriter, r *http.Request, id int64, changes []string) {
+		u, p, kids, err := a.kidsStatusOf(r.Context(), id)
+		if errors.Is(err, core.ErrNotFound) {
+			safetyError(w, http.StatusNotFound, "no such viewer")
+			return
+		}
+		if err != nil {
+			safetyError(w, http.StatusInternalServerError, "could not read the viewer's limits")
+			return
+		}
+		out := viewerSafetyDetail{Kids: kids, Changes: changes}
+		if !u.IsOwner {
+			if watch, err := a.safety.WatchStatus(r.Context(), id, p, time.Now()); err == nil {
+				out.Watch = &watch
+			}
+		}
+		writeSafetyJSON(w, http.StatusOK, out)
+	}
+	// Which viewers are kids accounts, for the viewer list badges.
+	m.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		users, err := a.users.Users(r.Context())
+		if err != nil {
+			safetyError(w, http.StatusInternalServerError, "could not read viewers")
+			return
+		}
+		adult, err := a.adultLibraries(r.Context())
+		if err != nil {
+			safetyError(w, http.StatusInternalServerError, "could not read libraries")
+			return
+		}
+		kids, err := a.kidsLibraries(r.Context(), false)
+		if err != nil {
+			safetyError(w, http.StatusInternalServerError, "could not read libraries")
+			return
+		}
+		policies := a.safety.All()
+		states := map[string]string{}
+		for i := range users {
+			u := &users[i]
+			if state := evaluateKids(u, policies[u.ID], adult, kids).State; state != kidsStateOff {
+				states[strconv.FormatInt(u.ID, 10)] = state
+			}
+		}
+		writeSafetyJSON(w, http.StatusOK, map[string]any{"viewers": states})
+	})
+	m.HandleFunc("GET /{id}", func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := viewerID(w, r); ok {
+			detail(w, r, id, nil)
+		}
+	})
+	m.HandleFunc("POST /{id}/kids", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := viewerID(w, r)
+		if !ok {
+			return
+		}
+		// enabled:false with undo:true also takes back the switch's other
+		// settings; without undo only the kids tag goes.
+		// age is the age group whose defaults fill in: preschool, family
+		// (the default) or teens. Empty keeps the viewer's current one.
+		var body struct {
+			Enabled bool   `json:"enabled"`
+			Undo    bool   `json:"undo"`
+			Age     string `json:"age"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if body.Age != "" && !slices.Contains(safety.KidsAgeGroups, body.Age) {
+			safetyError(w, http.StatusBadRequest, "unknown age group")
+			return
+		}
+		var changes []string
+		var err error
+		if body.Enabled {
+			changes, err = a.applyKids(r.Context(), id, body.Age)
+		} else {
+			changes, err = a.undoKids(r.Context(), id, body.Undo)
+		}
+		switch {
+		case errors.Is(err, core.ErrNotFound):
+			safetyError(w, http.StatusNotFound, "no such viewer")
+			return
+		case errors.Is(err, errKidsOwner):
+			safetyError(w, http.StatusBadRequest, err.Error())
+			return
+		case err != nil:
+			safetyError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if changes == nil {
+			changes = []string{}
+		}
+		detail(w, r, id, changes)
+	})
+	m.HandleFunc("POST /{id}/bonus", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := viewerID(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Minutes int `json:"minutes"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		u, err := a.users.User(r.Context(), id)
+		if err != nil || u == nil {
+			safetyError(w, http.StatusNotFound, "no such viewer")
+			return
+		}
+		if u.IsOwner {
+			safetyError(w, http.StatusBadRequest, "the owner has no watch time limit")
+			return
+		}
+		watch, err := a.safety.GrantBonus(r.Context(), id, a.safety.Get(id), body.Minutes, time.Now())
+		if err != nil {
+			safetyError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeSafetyJSON(w, http.StatusOK, watch)
+	})
+	m.HandleFunc("POST /{id}/message", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := viewerID(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Message string `json:"message"`
+			Stop    bool   `json:"stop"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		text, valid := validStreamMessage(body.Message)
+		if !valid {
+			safetyError(w, http.StatusBadRequest, "write a message of 1 to 4096 characters")
+			return
+		}
+		writeSafetyJSON(w, http.StatusOK, a.messageViewer(r.Context(), a.consoleActorID(r.Context()), id, text, body.Stop))
+	})
+	// The owner marks a library for adults (true), not for adults (false),
+	// or returns it to detection (null).
+	m.HandleFunc("PUT /libraries/{lib}/adult", func(w http.ResponseWriter, r *http.Request) {
+		lib, err := strconv.ParseInt(r.PathValue("lib"), 10, 64)
+		if err != nil || lib <= 0 {
+			safetyError(w, http.StatusBadRequest, "invalid library")
+			return
+		}
+		var body struct {
+			Adult *bool `json:"adult"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if err := a.markAdultLibrary(r.Context(), core.LibraryID(lib), body.Adult); err != nil {
+			if errors.Is(err, core.ErrNotFound) {
+				safetyError(w, http.StatusNotFound, "no such library")
+				return
+			}
+			safetyError(w, http.StatusInternalServerError, "could not save")
+			return
+		}
+		adult, err := a.adultLibraries(r.Context())
+		if err != nil {
+			safetyError(w, http.StatusInternalServerError, "could not read libraries")
+			return
+		}
+		writeSafetyJSON(w, http.StatusOK, map[string]any{"adultLibraries": adult})
+	})
+	return m
+}

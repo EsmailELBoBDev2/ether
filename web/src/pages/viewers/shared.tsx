@@ -598,7 +598,14 @@ export function StreamRulesFields({
 // ---- Safety policy (/safety/policies/:user) ----------------------------------------
 
 export type SafetyPolicy = {
-  bedtime?: { time: string; wakeTime: string; timezone: string; days?: number[] } | null;
+  bedtime?: {
+    time: string;
+    /** Bedtime on Friday and Saturday nights; absent uses `time`. */
+    weekendTime?: string;
+    wakeTime: string;
+    timezone: string;
+    days?: number[];
+  } | null;
   blockedGenres: string[];
   blockedKeywords: string[];
   /** Show only titles carrying one of these owner tags; empty is off. */
@@ -621,6 +628,25 @@ export type SafetyPolicy = {
   downloadMaxHeight?: number;
   allowedHours: number[];
   timezone: string;
+  /** Daily watch time in minutes, Monday to Friday; 0 or absent is no limit. */
+  dailyMinutesSchoolDay?: number;
+  /** Daily watch time in minutes, Saturday and Sunday. */
+  dailyMinutesWeekend?: number;
+  /** Titles in a row before a 30-minute break; 0 or absent is no limit. */
+  episodesInARow?: number;
+  /** Stop what is playing at bedtime instead of letting it finish. */
+  stopAtBedtime?: boolean;
+  /** Warnings before a limit stops playback; empty uses 10, 5 and 1 minutes. */
+  limitWarnings?: { minutes: number; text?: string }[];
+  limitWarningsOff?: boolean;
+  /** Final message when today's watch time stops playback; empty uses the default. */
+  limitStopMessage?: string;
+  /** Final message when bedtime stops playback; empty uses the default. */
+  bedtimeStopMessage?: string;
+  /** Stop a stream paused this many minutes; 0 or absent is off. */
+  pausedStopMinutes?: number;
+  /** The Kids account switch's age group: preschool, family or teens. */
+  kidsAge?: string;
 };
 
 function emptyPolicy(): SafetyPolicy {

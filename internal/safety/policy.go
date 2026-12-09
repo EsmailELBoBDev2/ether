@@ -69,6 +69,43 @@ type Policy struct {
 	// the plex.tv default (and the server AllowFriends setting) still apply.
 	AllowDownloads     *bool `json:"allowDownloads,omitempty"`
 	AllowReleaseChoice *bool `json:"allowReleaseChoice,omitempty"`
+
+	// Daily watch time in minutes, counted from real playback on the
+	// server clock in the policy time zone (PolicyLocation). School days
+	// are Monday to Friday, the weekend Saturday and Sunday. 0 is no limit.
+	DailyMinutesSchoolDay int `json:"dailyMinutesSchoolDay,omitempty"`
+	DailyMinutesWeekend   int `json:"dailyMinutesWeekend,omitempty"`
+	// EpisodesInARow caps the items (episodes, and a movie as one item)
+	// started in one sitting; a sitting ends after SittingGap without
+	// playback. 0 is off.
+	EpisodesInARow int `json:"episodesInARow,omitempty"`
+	// StopAtBedtime ends what is playing when bedtime (or a closed allowed
+	// hour) starts, instead of letting the current item finish.
+	StopAtBedtime bool `json:"stopAtBedtime,omitempty"`
+	// LimitWarnings are the messages sent to a playing stream before a
+	// limit stops it. Empty uses DefaultLimitWarnings; LimitWarningsOff
+	// sends none.
+	LimitWarnings    []LimitWarning `json:"limitWarnings,omitempty"`
+	LimitWarningsOff bool           `json:"limitWarningsOff,omitempty"`
+	// LimitStopMessage replaces the default text shown when the daily
+	// watch time stops a stream; BedtimeStopMessage when bedtime does. They
+	// take the same placeholders as a warning.
+	LimitStopMessage   string `json:"limitStopMessage,omitempty"`
+	BedtimeStopMessage string `json:"bedtimeStopMessage,omitempty"`
+	// PausedStopMinutes stops a stream left paused this long. 0 is off.
+	PausedStopMinutes int `json:"pausedStopMinutes,omitempty"`
+	// KidsAge is the age group (a KidsPreset band) the Kids account switch
+	// last filled defaults for. It is a setting, not the kids status, which
+	// is always derived.
+	KidsAge string `json:"kidsAge,omitempty"`
+}
+
+// LimitWarning is one warning before a limit stops playback: Minutes before
+// the stop, with Text (empty uses the default text for the limit).
+// Placeholders: {minutes}, {limit} and {time}.
+type LimitWarning struct {
+	Minutes int    `json:"minutes"`
+	Text    string `json:"text,omitempty"`
 }
 
 // OwnerTagSource reads the owner's title tags (catalog_owner_tags). ok is
@@ -204,6 +241,7 @@ func (s *Service) Get(id int64) Policy {
 	p.BlockedKeywords = append([]string(nil), p.BlockedKeywords...)
 	p.AllowedTags = append([]string(nil), p.AllowedTags...)
 	p.ExcludedTags = append([]string(nil), p.ExcludedTags...)
+	p.LimitWarnings = append([]LimitWarning(nil), p.LimitWarnings...)
 	return p
 }
 
@@ -221,6 +259,7 @@ func (s *Service) All() map[int64]Policy {
 		p.BlockedKeywords = append([]string(nil), p.BlockedKeywords...)
 		p.AllowedTags = append([]string(nil), p.AllowedTags...)
 		p.ExcludedTags = append([]string(nil), p.ExcludedTags...)
+		p.LimitWarnings = append([]LimitWarning(nil), p.LimitWarnings...)
 		out[id] = p
 	}
 	return out
@@ -254,6 +293,9 @@ func (p Policy) Validate() error {
 		if _, err := time.LoadLocation(p.Timezone); err != nil {
 			return fmt.Errorf("invalid timezone")
 		}
+	}
+	if err := p.validateTimeLimits(); err != nil {
+		return err
 	}
 	for _, tags := range [][]string{p.AllowedTags, p.ExcludedTags} {
 		if len(tags) > maxPolicyTags {
@@ -312,6 +354,9 @@ func (s *Service) Put(ctx context.Context, id int64, p Policy) error {
 	p.BlockedKeywords = append([]string(nil), p.BlockedKeywords...)
 	p.AllowedTags = normalizePolicyTags(p.AllowedTags)
 	p.ExcludedTags = normalizePolicyTags(p.ExcludedTags)
+	p.LimitWarnings = normalizeLimitWarnings(p.LimitWarnings)
+	p.LimitStopMessage = strings.TrimSpace(p.LimitStopMessage)
+	p.BedtimeStopMessage = strings.TrimSpace(p.BedtimeStopMessage)
 	if id == 0 {
 		return fmt.Errorf("invalid viewer or bitrate")
 	}
@@ -725,7 +770,7 @@ func (s *Service) Restricted(u *core.User) bool {
 	p := s.ForUser(u)
 	share := s.shareFor(u)
 	return p.Bedtime != nil || len(p.AllowedHours) > 0 || u.MaxContentRating != "" || len(u.AllowedLibraries) > 0 || len(p.BlockedGenres) > 0 || len(p.BlockedKeywords) > 0 ||
-		len(p.AllowedTags) > 0 || len(p.ExcludedTags) > 0 ||
+		len(p.AllowedTags) > 0 || len(p.ExcludedTags) > 0 || p.HasWatchLimits() ||
 		share.FilterMovies != "" || share.FilterTelevision != ""
 }
 

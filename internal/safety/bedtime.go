@@ -41,6 +41,15 @@ func validateBedtime(b *core.Bedtime) error {
 	if start == end {
 		return fmt.Errorf("bedtime and wake time must differ")
 	}
+	if b.WeekendTime != "" {
+		weekend, err := bedtimeClock(b.WeekendTime)
+		if err != nil {
+			return err
+		}
+		if weekend == end {
+			return fmt.Errorf("bedtime and wake time must differ")
+		}
+	}
 	if b.Timezone != "" {
 		if _, err := time.LoadLocation(b.Timezone); err != nil {
 			return fmt.Errorf("invalid bedtime timezone")
@@ -72,6 +81,10 @@ func BedtimeStatus(u *core.User, b *core.Bedtime, now time.Time) core.BedtimeSta
 		}
 	}
 	start, _ := bedtimeClock(b.Time)
+	weekend := start
+	if b.WeekendTime != "" {
+		weekend, _ = bedtimeClock(b.WeekendTime)
+	}
 	wake := b.WakeTime
 	if wake == "" {
 		wake = "06:00"
@@ -89,6 +102,10 @@ func BedtimeStatus(u *core.User, b *core.Bedtime, now time.Time) core.BedtimeSta
 		}
 		if !enabled {
 			continue
+		}
+		start := start
+		if core.WeekendNight(date.Weekday()) {
+			start = weekend
 		}
 		from := bedtimeInstant(date, start, loc)
 		wakeDate := date

@@ -1125,6 +1125,8 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { a.runSystemEvents(ctx) })
 	background.start(func() { a.runFlows(ctx) })
 	background.start(func() { a.runLiveEvents(ctx) })
+	// Every node enforces viewers' time limits on its own streams.
+	background.start(func() { a.runViewerLimits(ctx) })
 
 	if next := startupNextStep(cfg, uiURL); next != "" {
 		a.log.Info(next)

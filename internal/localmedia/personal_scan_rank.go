@@ -347,7 +347,7 @@ func appendPersonalScanChildren(out []rankRebuildSummary, group rankRebuildGroup
 }
 
 func updatePersonalScanMembership(ctx context.Context, tx *sql.Tx) error {
-	const upper = rankFolderBase + core.LocalFolderMaxSeq
+	upper := rankFolderBase + core.LocalFolderMaxSeq
 	var watched, favorite bool
 	if err := tx.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM state_watch WHERE rating_key>? AND rating_key<? AND view_count>0),

@@ -2017,12 +2017,20 @@ func (e *ValidationError) Error() string {
 	return fmt.Sprintf("plugins: invalid: %s: %s", e.Fields[0].Field, e.Fields[0].Message)
 }
 
-// MetadataMeta declares a provider of canonical catalogue records. Resolution
-// happens during explicit materialization, never as part of ordinary browsing.
-// Ether-native providers implement POST /ether/metadata/resolve using
-// core.MetadataRequest and a {"title": core.Title} response.
+// MetadataMeta declares a metadata provider. By default (Source == false) it
+// resolves external list items during explicit materialization via
+// POST /ether/metadata/resolve using core.MetadataRequest and {"title": core.Title}.
+// When Source is true, the plugin also registers as a full core.MetadataSource
+// selectable as a library's "Details from" source alongside TMDB and TheTVDB,
+// serving /ether/metadata/{lookup,find,seasons,episodes,episode-orders,images,person,search,lists}.
 type MetadataMeta struct {
-	Types []string `json:"types"`
+	Types         []string `json:"types"`
+	Source        bool     `json:"source,omitempty"`
+	EpisodeOrders []string `json:"episodeOrders,omitempty"`
+	People        bool     `json:"people,omitempty"`
+	Images        bool     `json:"images,omitempty"`
+	Search        bool     `json:"search,omitempty"`
+	Lists         bool     `json:"lists,omitempty"`
 }
 
 // DirectoryMeta declares a protocol-neutral plugin discovery source.

@@ -2,6 +2,10 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { CollectionSpec } from "../lib/contract";
 import { CatalogueResults } from "../pages/libraries/browser/CatalogueResults";
+import {
+  TitleEpisodeOrder,
+  episodeOrderReason,
+} from "../pages/libraries/browser/TitleEpisodeOrder";
 import { calls, renderApp, settleUi } from "./harness";
 import { renderAppWith } from "./routes";
 
@@ -687,5 +691,162 @@ describe("Libraries workspace", () => {
     // The Books plugin library is not video: its settings load, without Releases.
     await screen.findByText("Titles come from", {}, { timeout: 15000 });
     expect(screen.queryByTestId("library-releases")).not.toBeInTheDocument();
+  });
+
+  it("offers installed plugin metadata sources in Details from filtered by library kind and marks disabled ones unavailable", async () => {
+    const installPlugin = async (fake: { fetch: typeof fetch }) => {
+      await fake.fetch("/ether/api/plugins/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: "https://plugins.example.test/anidb/manifest.json",
+          manifest: {
+            id: "community.anidb",
+            name: "AniDB",
+            version: "1.0.0",
+            ether: {
+              protocol: 1,
+              kind: "extension",
+              summary: "Anime metadata source",
+              capabilities: ["metadata"],
+              contributes: {
+                metadata: {
+                  source: true,
+                  types: ["show"],
+                  episodeOrders: ["aired", "absolute"],
+                },
+              },
+            },
+          },
+        }),
+      });
+    };
+
+    // Movie library omits show-only plugin metadata source.
+    const movieView = renderApp("/libraries/1/settings", {}, (fake) => {
+      void installPlugin(fake);
+    });
+    const moviePicker = await screen.findByRole(
+      "button",
+      { name: "Details from" },
+      { timeout: 15000 },
+    );
+    await settleUi(() => expect(moviePicker).not.toBeDisabled());
+    fireEvent.click(moviePicker);
+    expect(await screen.findByRole("option", { name: "TMDB" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "AniDB" })).not.toBeInTheDocument();
+    movieView.unmount();
+
+    // TV show library lists AniDB and saves plugin:community.anidb.
+    const showView = renderApp("/libraries/2/settings", {}, (fake) => {
+      void installPlugin(fake);
+    });
+    const showPicker = await screen.findByRole(
+      "button",
+      { name: "Details from" },
+      { timeout: 15000 },
+    );
+    await settleUi(() => expect(showPicker).not.toBeDisabled());
+    fireEvent.click(showPicker);
+    const anidbOption = await screen.findByRole("option", { name: "AniDB" });
+    fireEvent.click(anidbOption);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await settleUi(() => {
+      const patch = calls(showView.fake, "PATCH", "/libraries/2").at(-1);
+      expect(patch?.body).toMatchObject({ metadataSource: "plugin:community.anidb" });
+    });
+    showView.unmount();
+
+    // When the plugin is disabled, a library still pinned to it shows "{name} (unavailable)".
+    renderApp("/libraries/2/settings", {}, (fake) => {
+      void (async () => {
+        await installPlugin(fake);
+        await fake.fetch("/ether/api/libraries/2", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ metadataSource: "plugin:community.anidb" }),
+        });
+        await fake.fetch("/ether/api/plugins/community.anidb/disable", { method: "POST" });
+      })();
+    });
+    const disabledPicker = await screen.findByRole(
+      "button",
+      { name: "Details from" },
+      { timeout: 15000 },
+    );
+    await settleUi(() => expect(disabledPicker).toHaveTextContent("AniDB (unavailable)"));
+  });
+
+  it("formats plugin metadata source names cleanly in episode order provenance and picker", async () => {
+    const sources = [
+      {
+        id: "plugin:community.anidb",
+        name: "AniDB",
+        configured: true,
+        enabled: true,
+        keySource: "none" as const,
+        movies: false,
+        shows: true,
+        mediaTypes: ["show"],
+      },
+    ];
+    expect(
+      episodeOrderReason(
+        {
+          effective: { source: "plugin:community.anidb", kind: "absolute" },
+          override: { source: "plugin:community.anidb", kind: "absolute" },
+          libraryDefault: { source: "plugin:community.anidb", kind: "aired" },
+          libraryName: "Anime Shows",
+        },
+        sources,
+      ),
+    ).toBe("AniDB · Absolute, set for this show");
+
+    const { fake } = renderApp("/libraries");
+    await fake.fetch("/ether/api/plugins/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: "https://plugins.example.test/anidb/manifest.json",
+        manifest: {
+          id: "community.anidb",
+          name: "AniDB",
+          version: "1.0.0",
+          ether: {
+            protocol: 1,
+            kind: "extension",
+            summary: "Anime metadata source",
+            capabilities: ["metadata"],
+            contributes: {
+              metadata: {
+                source: true,
+                types: ["show"],
+                episodeOrders: ["aired", "absolute"],
+              },
+            },
+          },
+        },
+      }),
+    });
+    render(
+      <TitleEpisodeOrder
+        titleKey="101"
+        open
+        onOpenChange={() => {}}
+        onSaved={async () => {}}
+        details={{
+          effective: { source: "plugin:community.anidb", kind: "aired" },
+          libraryDefault: { source: "plugin:community.anidb", kind: "aired" },
+          libraryName: "Anime Shows",
+          options: [
+            { source: "plugin:community.anidb", kind: "aired" },
+            { source: "plugin:community.anidb", kind: "absolute" },
+          ],
+        }}
+      />,
+    );
+    expect(
+      await screen.findAllByText("AniDB · Aired order, from the Anime Shows library"),
+    ).not.toHaveLength(0);
   });
 });

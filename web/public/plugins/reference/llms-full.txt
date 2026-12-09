@@ -11000,17 +11000,31 @@ func (e *ValidationError) Error() string {
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
 | `types` | `[]string` | emitted (validation may require a value) |  |
+| `source` | `bool` | may be omitted (see validation for conditions) |  |
+| `episodeOrders` | `[]string` | may be omitted (see validation for conditions) |  |
+| `people` | `bool` | may be omitted (see validation for conditions) |  |
+| `images` | `bool` | may be omitted (see validation for conditions) |  |
+| `search` | `bool` | may be omitted (see validation for conditions) |  |
+| `lists` | `bool` | may be omitted (see validation for conditions) |  |
 
 
 ## Source: internal/plugins/contract.go#MetadataMeta
 
 ``````
-// MetadataMeta declares a provider of canonical catalogue records. Resolution
-// happens during explicit materialization, never as part of ordinary browsing.
-// Ether-native providers implement POST /ether/metadata/resolve using
-// core.MetadataRequest and a {"title": core.Title} response.
+// MetadataMeta declares a metadata provider. By default (Source == false) it
+// resolves external list items during explicit materialization via
+// POST /ether/metadata/resolve using core.MetadataRequest and {"title": core.Title}.
+// When Source is true, the plugin also registers as a full core.MetadataSource
+// selectable as a library's "Details from" source alongside TMDB and TheTVDB,
+// serving /ether/metadata/{lookup,find,seasons,episodes,episode-orders,images,person,search,lists}.
 type MetadataMeta struct {
-	Types []string `json:"types"`
+	Types         []string `json:"types"`
+	Source        bool     `json:"source,omitempty"`
+	EpisodeOrders []string `json:"episodeOrders,omitempty"`
+	People        bool     `json:"people,omitempty"`
+	Images        bool     `json:"images,omitempty"`
+	Search        bool     `json:"search,omitempty"`
+	Lists         bool     `json:"lists,omitempty"`
 }
 ``````
 
@@ -25296,7 +25310,8 @@ type routeFixture struct {
 	validate func(resp wasm.Response) string
 	// search runs the fixture as a search-time cache-hint ask with this
 	// deadline (wasm.Request.CacheHintSearch).
-	search time.Duration
+	search        time.Duration
+	allowNotFound bool
 }
 ``````
 
@@ -25320,7 +25335,8 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 		man.HasCapability(plugins.CapNotify) ||
 		man.HasCapability(plugins.CapEvents) ||
 		man.HasCapability(plugins.CapFlowActions) ||
-		man.HasCapability(plugins.CapLiveEvents)
+		man.HasCapability(plugins.CapLiveEvents) ||
+		(man.HasCapability(plugins.CapMetadata) && !man.SpeaksStremio())
 
 	if !plug.HasHandle() {
 		if needsHandle {
@@ -25520,6 +25536,47 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 				}
 				if doc.Subtitles == nil {
 					return "subtitles response must contain a subtitles array"
+				}
+				return ""
+			},
+		})
+	}
+
+	// Metadata source routes.
+	if man.HasCapability(plugins.CapMetadata) && !man.SpeaksStremio() && man.Ether.Contributes.Metadata != nil && man.Ether.Contributes.Metadata.Source {
+		sampleType := "movie"
+		if len(man.Ether.Contributes.Metadata.Types) > 0 {
+			sampleType = man.Ether.Contributes.Metadata.Types[0]
+		}
+		lookupBody, _ := json.Marshal(map[string]any{"id": "ether-check-1", "type": sampleType, "source": "plugin:" + man.ID})
+		fixtures = append(fixtures, routeFixture{
+			method:        "POST",
+			path:          "/ether/metadata/lookup",
+			body:          lookupBody,
+			allowNotFound: true,
+			validate: func(resp wasm.Response) string {
+				var doc map[string]json.RawMessage
+				if err := decodeResponseBody(resp.Body, &doc); err != nil {
+					return "metadata lookup response must be a JSON object: " + err.Error()
+				}
+				if _, ok := doc["title"]; !ok {
+					return "metadata lookup response must include a title field (object or null)"
+				}
+				return ""
+			},
+		})
+		findBody, _ := json.Marshal(map[string]any{"ids": map[string]any{"imdb": "tt0012349"}, "type": sampleType})
+		fixtures = append(fixtures, routeFixture{
+			method:        "POST",
+			path:          "/ether/metadata/find",
+			body:          findBody,
+			allowNotFound: true,
+			validate: func(resp wasm.Response) string {
+				var doc struct {
+					Refs []map[string]any `json:"refs"`
+				}
+				if err := decodeResponseBody(resp.Body, &doc); err != nil {
+					return "metadata find response must be a JSON object with refs[]: " + err.Error()
 				}
 				return ""
 			},
@@ -25891,6 +25948,10 @@ func runRouteFixture(ctx context.Context, rep *Report, plug *wasm.Plugin, fx rou
 			rt.Error = msg
 			rep.Routes = append(rep.Routes, rt)
 			rep.addErr("error_shape", fx.path, msg)
+			return
+		}
+		if fx.allowNotFound && resp.Status == 404 {
+			rep.Routes = append(rep.Routes, rt)
 			return
 		}
 		rt.OK = false
@@ -29381,9 +29442,35 @@ func validateContributes(m Manifest, add func(string, string)) {
 		if c.Metadata == nil || len(c.Metadata.Types) == 0 {
 			add("ether.contributes.metadata.types", "is required for metadata")
 		} else {
+			hasShow := false
 			for _, typ := range c.Metadata.Types {
 				if typ != "movie" && typ != "show" {
 					add("ether.contributes.metadata.types", "must contain movie or show")
+				}
+				if typ == "show" {
+					hasShow = true
+				}
+			}
+			if !c.Metadata.Source {
+				if len(c.Metadata.EpisodeOrders) > 0 || c.Metadata.People || c.Metadata.Images || c.Metadata.Search || c.Metadata.Lists {
+					add("ether.contributes.metadata.source", "must be true when metadata source options are declared")
+				}
+			} else {
+				if e.Stremio {
+					add("ether.contributes.metadata.source", "Stremio add-ons cannot declare a full metadata source")
+				}
+				if len(c.Metadata.EpisodeOrders) > 0 && !hasShow {
+					add("ether.contributes.metadata.episodeOrders", "requires show in metadata.types")
+				}
+				seenOrder := map[string]bool{}
+				for i, ord := range c.Metadata.EpisodeOrders {
+					field := fmt.Sprintf("ether.contributes.metadata.episodeOrders[%d]", i)
+					if ord != "group:*" && !keyRe.MatchString(ord) {
+						add(field, "must be a simple key such as aired, dvd, absolute or group:*")
+					} else if seenOrder[ord] {
+						add(field, "is listed twice")
+					}
+					seenOrder[ord] = true
 				}
 			}
 		}
@@ -41356,6 +41443,14 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.mediaKinds[].sync.mode` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].sync.refresh` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].sync.undo` | `any` | false | {"enum":["snapshots","ids"]} |
+| `ether.contributes.metadata` | `object` | false | {} |
+| `ether.contributes.metadata.episodeOrders` | `array` | false | {} |
+| `ether.contributes.metadata.images` | `boolean` | false | {} |
+| `ether.contributes.metadata.lists` | `boolean` | false | {} |
+| `ether.contributes.metadata.people` | `boolean` | false | {} |
+| `ether.contributes.metadata.search` | `boolean` | false | {} |
+| `ether.contributes.metadata.source` | `boolean` | false | {} |
+| `ether.contributes.metadata.types` | `array` | false | {"minItems":1} |
 | `ether.contributes.notification` | `object` | false | {"required":["sendTest"]} |
 | `ether.contributes.notification.formats` | `array` | false | {} |
 | `ether.contributes.notification.maxLength` | `integer` | false | {"minimum":0} |
@@ -43262,6 +43357,42 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
               },
               "type": "array"
             },
+            "metadata": {
+              "properties": {
+                "episodeOrders": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "images": {
+                  "type": "boolean"
+                },
+                "lists": {
+                  "type": "boolean"
+                },
+                "people": {
+                  "type": "boolean"
+                },
+                "search": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "boolean"
+                },
+                "types": {
+                  "items": {
+                    "enum": [
+                      "movie",
+                      "show"
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
             "notification": {
               "properties": {
                 "fields": true,
@@ -44995,7 +45126,7 @@ be overwritten or deleted by a plugin.
 | stream_source / debrid_provider | Stremio stream; lazy open (`GET /ether/open/{id}`) / debrid routes; opt-in category search (`source.search` → `GET /ether/search`, `GET /ether/files/{id}`) | HTTPFetch, SecretGet |
 | debrid_cache_hints | `POST /ether/debrid/hints` on a viewer's Play: which listed torrents a debrid service holds ([plugin-debrid.md](../docs/plugin-debrid.md)) | HTTPFetch, SecretGet, KV |
 | debrid_cache_hints_search | the same route when a title's search results are gathered (up to 100 public torrents, deadline in `X-Ether-Deadline`); valid on its own, never asked at Play, also beside debrid_cache_hints | HTTPFetch, SecretGet, KV |
-| metadata | `/meta/{type}/{id}.json`, contributes.metadata | HTTPFetch, CatalogGet |
+| metadata | `contributes.metadata`: `POST /ether/metadata/resolve` (or Stremio `/meta/{type}/{id}.json`); opt-in full library "Details from" source (`source: true`) answering `POST /ether/metadata/{lookup,find,search,seasons,episodes,episode-orders,images,person,lists}` | HTTPFetch, SecretGet, KV, CatalogGet |
 | notify / events | notify send/test; event subscribe (`POST /ether/event`) + custom `events.publish` | HTTPFetch, SecretGet, KV, PublishEvent (`ether.events.publish`) |
 | flow_actions | `contributes.flowActions` + `POST /ether/v1/flow-actions/{key}` (with `X-Ether-Idempotency-Key`) | KV (idempotency deduplication), HTTPFetch, PublishEvent |
 | ui / tools | ViewSpec page/action or declared tool | Settings, KV; grant only data the action needs |
@@ -45208,6 +45339,40 @@ With `kind_resolver` and `permissions.sources: "search"` (or `"acquire"`, plus
   allowance (default 20/UTC day, editable under Sources › Indexers › Daily
   budgets); once spent, Ether returns `rate_limited` (HTTP 429) with
   `retryAfterSec`, `retryAt`, and `Retry-After`.
+
+## Metadata sources (`Details from`)
+
+A `metadata` plugin without `source: true` resolves individual foreign items for list/collection hydration via `POST /ether/metadata/resolve` (`{id, type, ids?, title?, year?}` → `{title}`).
+
+To let owners pick your plugin in a catalogue or collection library's **Details from** selector alongside TMDB and TheTVDB, opt in on `ether.contributes.metadata` (native plugins only, not `ether.stremio` add-ons):
+
+```json
+{
+  "metadata": {
+    "types": ["movie", "show"],
+    "source": true,
+    "episodeOrders": ["aired", "dvd", "absolute", "group:*"],
+    "people": true,
+    "images": true,
+    "search": true,
+    "lists": true
+  }
+}
+```
+
+Ether registers enabled source plugins in `core.MetadataSources` as `plugin:<pluginId>` and lists them in `GET /api/metadata/sources` using the plugin's display name and declared `types`. Every route is a `POST` under `/ether/metadata/*` (10 s / 100,000-unit viewer-path budget; `ai.complete` and `media.probe` stay refused on viewer metadata paths):
+
+- `POST /ether/metadata/lookup` (`metadataLookup` / `Routes.MetadataLookup`): `{id, type, source, refresh?}` → `{title}` (`MetadataTitle`, supporting ISO `"YYYY-MM-DD"` dates and `runtimeMinutes`) or HTTP `404`.
+- `POST /ether/metadata/find` (`metadataFind` / `Routes.MetadataFind`): `{ids: {tmdb?, imdb?, tvdb?}, type}` → `{refs: [{id, type, source?}]}` mapping external IDs into your provider IDs.
+- `POST /ether/metadata/search` (`search: true`): `{title, year?, type, language?}` → `{hits: [{ref, ids?, title, year?, released?, summary?, posterPath?}]}`.
+- `POST /ether/metadata/seasons` (`"show"` in `types`): `{ref, order: {source, kind}, refresh?}` → `{seasons: [{ref, season, title?, summary?, posterPath?, airDate?, episodeCount}]}`.
+- `POST /ether/metadata/episodes` (`"show"` in `types`): `{ref, order: {source, kind}, season, refresh?}` → `{episodes: [{ref, ids?, aired?, season, episode, absolute?, airDate?, title?, summary?, stillPath?, runtimeMinutes?}]}`.
+- `POST /ether/metadata/episode-orders` (optional when `"group:*"` is in `episodeOrders`): `{ref}` → `{orders: [{kind: "group:<id>", label}]}`.
+- `POST /ether/metadata/images` (`images: true`): `{id, type?, source}` → `{artwork: {posters?, backdrops?, logos?, stills?}}`.
+- `POST /ether/metadata/person` (`people: true`): `{id, type?, source}` → `{person}` or HTTP `404`.
+- `POST /ether/metadata/lists` (`lists: true`): `{kind: "trending" | "popular" | "new", type, page}` → `{hits}`.
+
+When a plugin metadata source is disabled, rate-limited, or fails, Ether falls back gracefully to cached title details or the next configured compatible metadata source.
 
 ## Poster badges
 
@@ -66537,33 +66702,43 @@ func (c *Context) MediaProbe(src PlayableSource) (MediaProbeResult, error) {
 ``````
 // Routes holds the capability handlers for a Plugin.
 type Routes struct {
-	Catalog          func(ctx *Context, req CatalogRequest) (CatalogResponse, error)
-	Meta             func(ctx *Context, req MetaRequest) (MetaResponse, error)
-	Stream           func(ctx *Context, req StreamRequest) (StreamResponse, error)
-	OpenStream       func(ctx *Context, req OpenStreamRequest) (OpenStreamResponse, error)
-	FileCoverage     func(ctx *Context, req FileCoverageRequest) (FileCoverageResponse, error)
-	SourceSearch     func(ctx *Context, req SourceSearchRequest) (SourceSearchResponse, error)
-	ReleaseFiles     func(ctx *Context, req ReleaseFilesRequest) (ReleaseFilesResponse, error)
-	Subtitles        func(ctx *Context, req SubtitlesRequest) (SubtitlesResponse, error)
-	SubtitleDownload func(ctx *Context, req SubtitleDownloadRequest) (SubtitleDownloadResponse, error)
-	Markers          func(ctx *Context, req MarkersRequest) (MarkersResponse, error)
-	DebridCacheHints func(ctx *Context, req DebridCacheHintsRequest) (DebridCacheHintsResponse, error)
-	Channels         func(ctx *Context) (ChannelsResponse, error)
-	Guide            func(ctx *Context, req GuideRequest) (GuideResponse, error)
-	Configure        func(ctx *Context, settings map[string]any) (ConfigureResponse, error)
-	Test             func(ctx *Context) (TestResponse, error)
-	Options          func(ctx *Context, field string) ([]FieldOption, error)
-	Health           func(ctx *Context) (HealthResponse, error)
-	Notify           func(ctx *Context, req NotifyRequest) (NotifyResponse, error)
-	Event            func(ctx *Context, events []EtherEvent) (EventResponse, error)
-	FlowAction       func(ctx *Context, req FlowActionRequest) (FlowActionResponse, error)
-	View             func(ctx *Context, req ViewRequest) (ViewResponse, error)
-	Action           func(ctx *Context, req ActionRequest) (ActionResponse, error)
-	Tool             func(ctx *Context, req ToolRequest) (ToolResponse, error)
-	Job              func(ctx *Context, req JobRequest) (JobResponse, error)
-	File             func(ctx *Context, req FileRequest) (FileRangeResponse, error)
-	RankKey          func(candidate CandidateFacts, config map[string]any) int64
-	CondMatch        func(candidate CandidateFacts, operator string, value any) bool
+	Catalog               func(ctx *Context, req CatalogRequest) (CatalogResponse, error)
+	Meta                  func(ctx *Context, req MetaRequest) (MetaResponse, error)
+	MetadataResolve       func(ctx *Context, req MetadataResolveRequest) (MetadataResolveResponse, error)
+	MetadataLookup        func(ctx *Context, req MetadataLookupRequest) (MetadataLookupResponse, error)
+	MetadataFind          func(ctx *Context, req MetadataFindRequest) (MetadataFindResponse, error)
+	MetadataSearch        func(ctx *Context, req MetadataSearchRequest) (MetadataSearchResponse, error)
+	MetadataSeasons       func(ctx *Context, req MetadataSeasonsRequest) (MetadataSeasonsResponse, error)
+	MetadataEpisodes      func(ctx *Context, req MetadataEpisodesRequest) (MetadataEpisodesResponse, error)
+	MetadataEpisodeOrders func(ctx *Context, req MetadataEpisodeOrdersRequest) (MetadataEpisodeOrdersResponse, error)
+	MetadataImages        func(ctx *Context, req MetadataImagesRequest) (MetadataImagesResponse, error)
+	MetadataPerson        func(ctx *Context, req MetadataPersonRequest) (MetadataPersonResponse, error)
+	MetadataLists         func(ctx *Context, req MetadataListsRequest) (MetadataListsResponse, error)
+	Stream                func(ctx *Context, req StreamRequest) (StreamResponse, error)
+	OpenStream            func(ctx *Context, req OpenStreamRequest) (OpenStreamResponse, error)
+	FileCoverage          func(ctx *Context, req FileCoverageRequest) (FileCoverageResponse, error)
+	SourceSearch          func(ctx *Context, req SourceSearchRequest) (SourceSearchResponse, error)
+	ReleaseFiles          func(ctx *Context, req ReleaseFilesRequest) (ReleaseFilesResponse, error)
+	Subtitles             func(ctx *Context, req SubtitlesRequest) (SubtitlesResponse, error)
+	SubtitleDownload      func(ctx *Context, req SubtitleDownloadRequest) (SubtitleDownloadResponse, error)
+	Markers               func(ctx *Context, req MarkersRequest) (MarkersResponse, error)
+	DebridCacheHints      func(ctx *Context, req DebridCacheHintsRequest) (DebridCacheHintsResponse, error)
+	Channels              func(ctx *Context) (ChannelsResponse, error)
+	Guide                 func(ctx *Context, req GuideRequest) (GuideResponse, error)
+	Configure             func(ctx *Context, settings map[string]any) (ConfigureResponse, error)
+	Test                  func(ctx *Context) (TestResponse, error)
+	Options               func(ctx *Context, field string) ([]FieldOption, error)
+	Health                func(ctx *Context) (HealthResponse, error)
+	Notify                func(ctx *Context, req NotifyRequest) (NotifyResponse, error)
+	Event                 func(ctx *Context, events []EtherEvent) (EventResponse, error)
+	FlowAction            func(ctx *Context, req FlowActionRequest) (FlowActionResponse, error)
+	View                  func(ctx *Context, req ViewRequest) (ViewResponse, error)
+	Action                func(ctx *Context, req ActionRequest) (ActionResponse, error)
+	Tool                  func(ctx *Context, req ToolRequest) (ToolResponse, error)
+	Job                   func(ctx *Context, req JobRequest) (JobResponse, error)
+	File                  func(ctx *Context, req FileRequest) (FileRangeResponse, error)
+	RankKey               func(candidate CandidateFacts, config map[string]any) int64
+	CondMatch             func(candidate CandidateFacts, operator string, value any) bool
 }
 ``````
 
@@ -67271,6 +67446,12 @@ func (p *Plugin) Dispatch(ctx context.Context, req RawRequest) RawResponse {
 		return okJSON(res, http.StatusOK)
 	}
 
+	if method == http.MethodPost && strings.HasPrefix(path, "/ether/metadata/") {
+		if resp, handled := p.dispatchMetadataRoute(pctx, path, req.Body); handled {
+			return resp
+		}
+	}
+
 	if method == http.MethodPost && path == "/ether/notify" {
 		if p.routes.Notify == nil {
 			return errorJSON(http.StatusNotFound, "not_found", "Notify handler is not registered.")
@@ -67827,6 +68008,71 @@ func (p *Plugin) Serve(ctx context.Context, opts ServeOptions) error {
 	}
 	<-ctx.Done()
 	return h.Close()
+}
+``````
+
+## Source: sdk/go/plugin.go#decodeMetadataJSON
+
+``````
+func decodeMetadataJSON[T any](raw []byte, dst *T) *RawResponse {
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		resp := errorJSON(http.StatusBadRequest, "invalid_json", "Request body must be valid JSON.")
+		return &resp
+	}
+	return nil
+}
+``````
+
+## Source: sdk/go/plugin.go#runMetadataRoute
+
+``````
+func runMetadataRoute[Req any, Resp any](pctx *Context, raw []byte, fn func(*Context, Req) (Resp, error), missingMsg string) RawResponse {
+	if fn == nil {
+		return errorJSON(http.StatusNotFound, "not_found", missingMsg)
+	}
+	var req Req
+	if bad := decodeMetadataJSON(raw, &req); bad != nil {
+		return *bad
+	}
+	res, err := fn(pctx, req)
+	if err != nil {
+		return toRouteErrorResponse(err)
+	}
+	return okJSON(res, http.StatusOK)
+}
+``````
+
+## Source: sdk/go/plugin.go#*Plugin.dispatchMetadataRoute
+
+``````
+func (p *Plugin) dispatchMetadataRoute(pctx *Context, path string, body []byte) (RawResponse, bool) {
+	switch path {
+	case "/ether/metadata/resolve":
+		return runMetadataRoute(pctx, body, p.routes.MetadataResolve, "Metadata resolve handler is not registered."), true
+	case "/ether/metadata/lookup":
+		return runMetadataRoute(pctx, body, p.routes.MetadataLookup, "Metadata lookup handler is not registered."), true
+	case "/ether/metadata/find":
+		return runMetadataRoute(pctx, body, p.routes.MetadataFind, "Metadata find handler is not registered."), true
+	case "/ether/metadata/search":
+		return runMetadataRoute(pctx, body, p.routes.MetadataSearch, "Metadata search handler is not registered."), true
+	case "/ether/metadata/seasons":
+		return runMetadataRoute(pctx, body, p.routes.MetadataSeasons, "Metadata seasons handler is not registered."), true
+	case "/ether/metadata/episodes":
+		return runMetadataRoute(pctx, body, p.routes.MetadataEpisodes, "Metadata episodes handler is not registered."), true
+	case "/ether/metadata/episode-orders":
+		return runMetadataRoute(pctx, body, p.routes.MetadataEpisodeOrders, "Metadata episode orders handler is not registered."), true
+	case "/ether/metadata/images":
+		return runMetadataRoute(pctx, body, p.routes.MetadataImages, "Metadata images handler is not registered."), true
+	case "/ether/metadata/person":
+		return runMetadataRoute(pctx, body, p.routes.MetadataPerson, "Metadata person handler is not registered."), true
+	case "/ether/metadata/lists":
+		return runMetadataRoute(pctx, body, p.routes.MetadataLists, "Metadata lists handler is not registered."), true
+	default:
+		return RawResponse{}, false
+	}
 }
 ``````
 
@@ -69208,6 +69454,7 @@ const (
 	CapMatcher         Capability = "matcher"
 	CapPosterBadges    Capability = "poster_badges"
 	CapLiveEvents      Capability = "live_events"
+	CapMetadata        Capability = "metadata"
 	// CapDebridCacheHints answers POST /ether/debrid/hints.
 	CapDebridCacheHints Capability = "debrid_cache_hints"
 	// CapDebridCacheHintsSearch answers POST /ether/debrid/hints when a
@@ -69680,6 +69927,7 @@ type FieldOption struct {
 | `channels` | `*ChannelsMeta` | may be omitted (see validation for conditions) |  |
 | `subtitles` | `*SubtitlesMeta` | may be omitted (see validation for conditions) |  |
 | `markers` | `*MarkersMeta` | may be omitted (see validation for conditions) |  |
+| `metadata` | `*MetadataMeta` | may be omitted (see validation for conditions) |  |
 | `notification` | `*NotificationMeta` | may be omitted (see validation for conditions) |  |
 | `events` | `*EventsMeta` | may be omitted (see validation for conditions) |  |
 | `flowActions` | `[]FlowActionMeta` | may be omitted (see validation for conditions) |  |
@@ -69710,6 +69958,7 @@ type Contributes struct {
 	Channels         *ChannelsMeta         `json:"channels,omitempty"`
 	Subtitles        *SubtitlesMeta        `json:"subtitles,omitempty"`
 	Markers          *MarkersMeta          `json:"markers,omitempty"`
+	Metadata         *MetadataMeta         `json:"metadata,omitempty"`
 	Notification     *NotificationMeta     `json:"notification,omitempty"`
 	Events           *EventsMeta           `json:"events,omitempty"`
 	FlowActions      []FlowActionMeta      `json:"flowActions,omitempty"`
@@ -72785,6 +73034,738 @@ func NewRouteError(status int, code, message string) *RouteError {
 // server's install date as the installedAt query value (YYYY-MM-DD).
 type SeasonsMeta struct {
 	Route string `json:"route"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataMeta.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `types` | `[]string` | emitted (validation may require a value) |  |
+| `source` | `bool` | may be omitted (see validation for conditions) |  |
+| `episodeOrders` | `[]string` | may be omitted (see validation for conditions) |  |
+| `people` | `bool` | may be omitted (see validation for conditions) |  |
+| `images` | `bool` | may be omitted (see validation for conditions) |  |
+| `search` | `bool` | may be omitted (see validation for conditions) |  |
+| `lists` | `bool` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataMeta
+
+``````
+// MetadataMeta configures the CapMetadata capability in ether.contributes.metadata.
+// Set Source to true to register the plugin as a full library "Details from"
+// metadata source ("plugin:<pluginID>") answering POST /ether/metadata/*.
+type MetadataMeta struct {
+	Types         []string `json:"types"`
+	Source        bool     `json:"source,omitempty"`
+	EpisodeOrders []string `json:"episodeOrders,omitempty"`
+	People        bool     `json:"people,omitempty"`
+	Images        bool     `json:"images,omitempty"`
+	Search        bool     `json:"search,omitempty"`
+	Lists         bool     `json:"lists,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataIDs.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `tmdb` | `int64` | may be omitted (see validation for conditions) |  |
+| `imdb` | `string` | may be omitted (see validation for conditions) |  |
+| `tvdb` | `int64` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataIDs
+
+``````
+// MetadataIDs holds external title identifiers on /ether/metadata/* routes.
+type MetadataIDs struct {
+	TMDB int64  `json:"tmdb,omitempty"`
+	IMDB string `json:"imdb,omitempty"`
+	TVDB int64  `json:"tvdb,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataProviderRef.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `source` | `string` | may be omitted (see validation for conditions) |  |
+| `id` | `string` | emitted (validation may require a value) |  |
+| `type` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataProviderRef
+
+``````
+// MetadataProviderRef identifies an item in one metadata source namespace.
+type MetadataProviderRef struct {
+	Source string `json:"source,omitempty"`
+	ID     string `json:"id"`
+	Type   string `json:"type,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataEpisodeNumber.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `season` | `int` | emitted (validation may require a value) |  |
+| `episode` | `int` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataEpisodeNumber
+
+``````
+// MetadataEpisodeNumber identifies a season/episode coordinate.
+type MetadataEpisodeNumber struct {
+	Season  int `json:"season"`
+	Episode int `json:"episode"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataEpisodeOrder.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `source` | `string` | may be omitted (see validation for conditions) |  |
+| `kind` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataEpisodeOrder
+
+``````
+// MetadataEpisodeOrder identifies an episode ordering on a metadata source.
+type MetadataEpisodeOrder struct {
+	Source string `json:"source,omitempty"`
+	Kind   string `json:"kind"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataEpisodeOrderOption.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `kind` | `string` | emitted (validation may require a value) |  |
+| `label` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataEpisodeOrderOption
+
+``````
+// MetadataEpisodeOrderOption describes one dynamic per-show episode order option.
+type MetadataEpisodeOrderOption struct {
+	Kind  string `json:"kind"`
+	Label string `json:"label,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataPerson.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `id` | `string` | may be omitted (see validation for conditions) |  |
+| `tmdb` | `int64` | may be omitted (see validation for conditions) |  |
+| `imdb` | `string` | may be omitted (see validation for conditions) |  |
+| `name` | `string` | emitted (validation may require a value) |  |
+| `role` | `string` | may be omitted (see validation for conditions) |  |
+| `thumbPath` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataPerson
+
+``````
+// MetadataPerson describes a cast/crew credit or person detail record.
+type MetadataPerson struct {
+	ID        string `json:"id,omitempty"`
+	TMDB      int64  `json:"tmdb,omitempty"`
+	IMDB      string `json:"imdb,omitempty"`
+	Name      string `json:"name"`
+	Role      string `json:"role,omitempty"`
+	ThumbPath string `json:"thumbPath,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataTitle.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `id` | `string` | may be omitted (see validation for conditions) |  |
+| `type` | `string` | emitted (validation may require a value) |  |
+| `ids` | `MetadataIDs` | may be omitted (see validation for conditions) |  |
+| `title` | `string` | emitted (validation may require a value) |  |
+| `originalTitle` | `string` | may be omitted (see validation for conditions) |  |
+| `sortTitle` | `string` | may be omitted (see validation for conditions) |  |
+| `tagline` | `string` | may be omitted (see validation for conditions) |  |
+| `summary` | `string` | may be omitted (see validation for conditions) |  |
+| `year` | `int` | may be omitted (see validation for conditions) |  |
+| `released` | `string` | may be omitted (see validation for conditions) |  |
+| `lastAirDate` | `string` | may be omitted (see validation for conditions) |  |
+| `homeReleased` | `string` | may be omitted (see validation for conditions) |  |
+| `homeReleaseChecked` | `bool` | may be omitted (see validation for conditions) |  |
+| `runtimeMinutes` | `int` | may be omitted (see validation for conditions) |  |
+| `status` | `string` | may be omitted (see validation for conditions) |  |
+| `genres` | `[]string` | may be omitted (see validation for conditions) |  |
+| `keywords` | `[]string` | may be omitted (see validation for conditions) |  |
+| `alternativeTitles` | `[]string` | may be omitted (see validation for conditions) |  |
+| `remoteTrailerName` | `string` | may be omitted (see validation for conditions) |  |
+| `remoteTrailerURL` | `string` | may be omitted (see validation for conditions) |  |
+| `studios` | `[]string` | may be omitted (see validation for conditions) |  |
+| `countries` | `[]string` | may be omitted (see validation for conditions) |  |
+| `language` | `string` | may be omitted (see validation for conditions) |  |
+| `contentRating` | `string` | may be omitted (see validation for conditions) |  |
+| `contentRatingSource` | `string` | may be omitted (see validation for conditions) |  |
+| `contentRatings` | `map[string]string` | may be omitted (see validation for conditions) |  |
+| `adult` | `bool` | may be omitted (see validation for conditions) |  |
+| `rating` | `float64` | may be omitted (see validation for conditions) |  |
+| `voteCount` | `int` | may be omitted (see validation for conditions) |  |
+| `popularity` | `float64` | may be omitted (see validation for conditions) |  |
+| `posterPath` | `string` | may be omitted (see validation for conditions) |  |
+| `backdropPath` | `string` | may be omitted (see validation for conditions) |  |
+| `stillPath` | `string` | may be omitted (see validation for conditions) |  |
+| `logoPath` | `string` | may be omitted (see validation for conditions) |  |
+| `cast` | `[]MetadataPerson` | may be omitted (see validation for conditions) |  |
+| `directors` | `[]MetadataPerson` | may be omitted (see validation for conditions) |  |
+| `writers` | `[]MetadataPerson` | may be omitted (see validation for conditions) |  |
+| `crew` | `[]MetadataPerson` | may be omitted (see validation for conditions) |  |
+| `collectionId` | `int64` | may be omitted (see validation for conditions) |  |
+| `collectionName` | `string` | may be omitted (see validation for conditions) |  |
+| `childCount` | `int` | may be omitted (see validation for conditions) |  |
+| `leafCount` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataTitle
+
+``````
+// MetadataTitle is the title detail payload returned by /ether/metadata/resolve and /ether/metadata/lookup.
+type MetadataTitle struct {
+	ID                  string            `json:"id,omitempty"`
+	Type                string            `json:"type"`
+	IDs                 MetadataIDs       `json:"ids,omitempty"`
+	Title               string            `json:"title"`
+	OriginalTitle       string            `json:"originalTitle,omitempty"`
+	SortTitle           string            `json:"sortTitle,omitempty"`
+	Tagline             string            `json:"tagline,omitempty"`
+	Summary             string            `json:"summary,omitempty"`
+	Year                int               `json:"year,omitempty"`
+	Released            string            `json:"released,omitempty"`
+	LastAirDate         string            `json:"lastAirDate,omitempty"`
+	HomeReleased        string            `json:"homeReleased,omitempty"`
+	HomeReleaseChecked  bool              `json:"homeReleaseChecked,omitempty"`
+	RuntimeMinutes      int               `json:"runtimeMinutes,omitempty"`
+	Status              string            `json:"status,omitempty"`
+	Genres              []string          `json:"genres,omitempty"`
+	Keywords            []string          `json:"keywords,omitempty"`
+	AlternativeTitles   []string          `json:"alternativeTitles,omitempty"`
+	RemoteTrailerName   string            `json:"remoteTrailerName,omitempty"`
+	RemoteTrailerURL    string            `json:"remoteTrailerURL,omitempty"`
+	Studios             []string          `json:"studios,omitempty"`
+	Countries           []string          `json:"countries,omitempty"`
+	Language            string            `json:"language,omitempty"`
+	ContentRating       string            `json:"contentRating,omitempty"`
+	ContentRatingSource string            `json:"contentRatingSource,omitempty"`
+	ContentRatings      map[string]string `json:"contentRatings,omitempty"`
+	Adult               bool              `json:"adult,omitempty"`
+	Rating              float64           `json:"rating,omitempty"`
+	VoteCount           int               `json:"voteCount,omitempty"`
+	Popularity          float64           `json:"popularity,omitempty"`
+	PosterPath          string            `json:"posterPath,omitempty"`
+	BackdropPath        string            `json:"backdropPath,omitempty"`
+	StillPath           string            `json:"stillPath,omitempty"`
+	LogoPath            string            `json:"logoPath,omitempty"`
+	Cast                []MetadataPerson  `json:"cast,omitempty"`
+	Directors           []MetadataPerson  `json:"directors,omitempty"`
+	Writers             []MetadataPerson  `json:"writers,omitempty"`
+	Crew                []MetadataPerson  `json:"crew,omitempty"`
+	CollectionID        int64             `json:"collectionId,omitempty"`
+	CollectionName      string            `json:"collectionName,omitempty"`
+	ChildCount          int               `json:"childCount,omitempty"`
+	LeafCount           int               `json:"leafCount,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataHit.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `ref` | `MetadataProviderRef` | emitted (validation may require a value) |  |
+| `ids` | `MetadataIDs` | may be omitted (see validation for conditions) |  |
+| `title` | `string` | emitted (validation may require a value) |  |
+| `year` | `int` | may be omitted (see validation for conditions) |  |
+| `summary` | `string` | may be omitted (see validation for conditions) |  |
+| `posterPath` | `string` | may be omitted (see validation for conditions) |  |
+| `released` | `string` | may be omitted (see validation for conditions) |  |
+| `adult` | `bool` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataHit
+
+``````
+// MetadataHit is one search or list candidate returned by /ether/metadata/search or /ether/metadata/lists.
+type MetadataHit struct {
+	Ref        MetadataProviderRef `json:"ref"`
+	IDs        MetadataIDs         `json:"ids,omitempty"`
+	Title      string              `json:"title"`
+	Year       int                 `json:"year,omitempty"`
+	Summary    string              `json:"summary,omitempty"`
+	PosterPath string              `json:"posterPath,omitempty"`
+	Released   string              `json:"released,omitempty"`
+	Adult      bool                `json:"adult,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataSeasonSummary.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `ref` | `MetadataProviderRef` | emitted (validation may require a value) |  |
+| `season` | `int` | emitted (validation may require a value) |  |
+| `title` | `string` | may be omitted (see validation for conditions) |  |
+| `summary` | `string` | may be omitted (see validation for conditions) |  |
+| `posterPath` | `string` | may be omitted (see validation for conditions) |  |
+| `airDate` | `string` | may be omitted (see validation for conditions) |  |
+| `episodeCount` | `int` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataSeasonSummary
+
+``````
+// MetadataSeasonSummary summarizes one show season under an episode order.
+type MetadataSeasonSummary struct {
+	Ref          MetadataProviderRef `json:"ref"`
+	Season       int                 `json:"season"`
+	Title        string              `json:"title,omitempty"`
+	Summary      string              `json:"summary,omitempty"`
+	PosterPath   string              `json:"posterPath,omitempty"`
+	AirDate      string              `json:"airDate,omitempty"`
+	EpisodeCount int                 `json:"episodeCount"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataEpisodeDetail.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `aired` | `*MetadataEpisodeNumber` | may be omitted (see validation for conditions) |  |
+| `ref` | `MetadataProviderRef` | emitted (validation may require a value) |  |
+| `ids` | `MetadataIDs` | may be omitted (see validation for conditions) |  |
+| `season` | `int` | emitted (validation may require a value) |  |
+| `episode` | `int` | emitted (validation may require a value) |  |
+| `absolute` | `int` | may be omitted (see validation for conditions) |  |
+| `airDate` | `string` | may be omitted (see validation for conditions) |  |
+| `title` | `string` | may be omitted (see validation for conditions) |  |
+| `summary` | `string` | may be omitted (see validation for conditions) |  |
+| `stillPath` | `string` | may be omitted (see validation for conditions) |  |
+| `runtimeMinutes` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataEpisodeDetail
+
+``````
+// MetadataEpisodeDetail describes one episode under a show season and episode order.
+type MetadataEpisodeDetail struct {
+	Aired          *MetadataEpisodeNumber `json:"aired,omitempty"`
+	Ref            MetadataProviderRef    `json:"ref"`
+	IDs            MetadataIDs            `json:"ids,omitempty"`
+	Season         int                    `json:"season"`
+	Episode        int                    `json:"episode"`
+	Absolute       int                    `json:"absolute,omitempty"`
+	AirDate        string                 `json:"airDate,omitempty"`
+	Title          string                 `json:"title,omitempty"`
+	Summary        string                 `json:"summary,omitempty"`
+	StillPath      string                 `json:"stillPath,omitempty"`
+	RuntimeMinutes int                    `json:"runtimeMinutes,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataArtworkFile.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `filePath` | `string` | may be omitted (see validation for conditions) |  |
+| `width` | `int` | may be omitted (see validation for conditions) |  |
+| `height` | `int` | may be omitted (see validation for conditions) |  |
+| `language` | `string` | may be omitted (see validation for conditions) |  |
+| `voteAverage` | `float64` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataArtworkFile
+
+``````
+// MetadataArtworkFile describes one candidate artwork variant.
+type MetadataArtworkFile struct {
+	FilePath    string  `json:"filePath,omitempty"`
+	Width       int     `json:"width,omitempty"`
+	Height      int     `json:"height,omitempty"`
+	Language    string  `json:"language,omitempty"`
+	VoteAverage float64 `json:"voteAverage,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataArtwork.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `backdrops` | `[]MetadataArtworkFile` | may be omitted (see validation for conditions) |  |
+| `posters` | `[]MetadataArtworkFile` | may be omitted (see validation for conditions) |  |
+| `logos` | `[]MetadataArtworkFile` | may be omitted (see validation for conditions) |  |
+| `stills` | `[]MetadataArtworkFile` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataArtwork
+
+``````
+// MetadataArtwork groups candidate artwork variants by role.
+type MetadataArtwork struct {
+	Backdrops []MetadataArtworkFile `json:"backdrops,omitempty"`
+	Posters   []MetadataArtworkFile `json:"posters,omitempty"`
+	Logos     []MetadataArtworkFile `json:"logos,omitempty"`
+	Stills    []MetadataArtworkFile `json:"stills,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataResolveRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `id` | `string` | emitted (validation may require a value) |  |
+| `type` | `string` | emitted (validation may require a value) |  |
+| `ids` | `MetadataIDs` | may be omitted (see validation for conditions) |  |
+| `title` | `string` | may be omitted (see validation for conditions) |  |
+| `year` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataResolveRequest
+
+``````
+type MetadataResolveRequest struct {
+	ID    string      `json:"id"`
+	Type  string      `json:"type"`
+	IDs   MetadataIDs `json:"ids,omitempty"`
+	Title string      `json:"title,omitempty"`
+	Year  int         `json:"year,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataResolveResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `title` | `*MetadataTitle` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataResolveResponse
+
+``````
+type MetadataResolveResponse struct {
+	Title *MetadataTitle `json:"title"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataLookupRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `id` | `string` | emitted (validation may require a value) |  |
+| `type` | `string` | emitted (validation may require a value) |  |
+| `source` | `string` | may be omitted (see validation for conditions) |  |
+| `refresh` | `bool` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataLookupRequest
+
+``````
+type MetadataLookupRequest struct {
+	ID      string `json:"id"`
+	Type    string `json:"type"`
+	Source  string `json:"source,omitempty"`
+	Refresh bool   `json:"refresh,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataLookupResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `title` | `*MetadataTitle` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataLookupResponse
+
+``````
+type MetadataLookupResponse struct {
+	Title *MetadataTitle `json:"title"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataFindRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `ids` | `MetadataIDs` | emitted (validation may require a value) |  |
+| `type` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataFindRequest
+
+``````
+type MetadataFindRequest struct {
+	IDs  MetadataIDs `json:"ids"`
+	Type string      `json:"type"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataFindResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `refs` | `[]MetadataProviderRef` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataFindResponse
+
+``````
+type MetadataFindResponse struct {
+	Refs []MetadataProviderRef `json:"refs"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataSearchRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `title` | `string` | emitted (validation may require a value) |  |
+| `year` | `int` | may be omitted (see validation for conditions) |  |
+| `type` | `string` | emitted (validation may require a value) |  |
+| `language` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataSearchRequest
+
+``````
+type MetadataSearchRequest struct {
+	Title    string `json:"title"`
+	Year     int    `json:"year,omitempty"`
+	Type     string `json:"type"`
+	Language string `json:"language,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataSearchResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `hits` | `[]MetadataHit` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataSearchResponse
+
+``````
+type MetadataSearchResponse struct {
+	Hits []MetadataHit `json:"hits"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataSeasonsRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `ref` | `MetadataProviderRef` | emitted (validation may require a value) |  |
+| `order` | `MetadataEpisodeOrder` | emitted (validation may require a value) |  |
+| `refresh` | `bool` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataSeasonsRequest
+
+``````
+type MetadataSeasonsRequest struct {
+	Ref     MetadataProviderRef  `json:"ref"`
+	Order   MetadataEpisodeOrder `json:"order"`
+	Refresh bool                 `json:"refresh,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataSeasonsResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `seasons` | `[]MetadataSeasonSummary` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataSeasonsResponse
+
+``````
+type MetadataSeasonsResponse struct {
+	Seasons []MetadataSeasonSummary `json:"seasons"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataEpisodesRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `ref` | `MetadataProviderRef` | emitted (validation may require a value) |  |
+| `order` | `MetadataEpisodeOrder` | emitted (validation may require a value) |  |
+| `season` | `int` | emitted (validation may require a value) |  |
+| `refresh` | `bool` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataEpisodesRequest
+
+``````
+type MetadataEpisodesRequest struct {
+	Ref     MetadataProviderRef  `json:"ref"`
+	Order   MetadataEpisodeOrder `json:"order"`
+	Season  int                  `json:"season"`
+	Refresh bool                 `json:"refresh,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataEpisodesResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `episodes` | `[]MetadataEpisodeDetail` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataEpisodesResponse
+
+``````
+type MetadataEpisodesResponse struct {
+	Episodes []MetadataEpisodeDetail `json:"episodes"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataEpisodeOrdersRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `ref` | `MetadataProviderRef` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataEpisodeOrdersRequest
+
+``````
+type MetadataEpisodeOrdersRequest struct {
+	Ref MetadataProviderRef `json:"ref"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataEpisodeOrdersResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `orders` | `[]MetadataEpisodeOrderOption` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataEpisodeOrdersResponse
+
+``````
+type MetadataEpisodeOrdersResponse struct {
+	Orders []MetadataEpisodeOrderOption `json:"orders"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataImagesRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `id` | `string` | emitted (validation may require a value) |  |
+| `type` | `string` | may be omitted (see validation for conditions) |  |
+| `source` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataImagesRequest
+
+``````
+type MetadataImagesRequest struct {
+	ID     string `json:"id"`
+	Type   string `json:"type,omitempty"`
+	Source string `json:"source,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataImagesResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `artwork` | `MetadataArtwork` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataImagesResponse
+
+``````
+type MetadataImagesResponse struct {
+	Artwork MetadataArtwork `json:"artwork"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataPersonRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `id` | `string` | emitted (validation may require a value) |  |
+| `type` | `string` | may be omitted (see validation for conditions) |  |
+| `source` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#MetadataPersonRequest
+
+``````
+type MetadataPersonRequest struct {
+	ID     string `json:"id"`
+	Type   string `json:"type,omitempty"`
+	Source string `json:"source,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataPersonResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `person` | `*MetadataPerson` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataPersonResponse
+
+``````
+type MetadataPersonResponse struct {
+	Person *MetadataPerson `json:"person"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataListsRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `kind` | `string` | emitted (validation may require a value) |  |
+| `type` | `string` | emitted (validation may require a value) |  |
+| `page` | `int` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataListsRequest
+
+``````
+type MetadataListsRequest struct {
+	Kind string `json:"kind"`
+	Type string `json:"type"`
+	Page int    `json:"page"`
+}
+``````
+
+## Source: sdk/go/types.go#MetadataListsResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `hits` | `[]MetadataHit` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#MetadataListsResponse
+
+``````
+type MetadataListsResponse struct {
+	Hits []MetadataHit `json:"hits"`
 }
 ``````
 
@@ -81536,6 +82517,26 @@ import type {
   MaybePromise,
   MetaRequest,
   MetaResponse,
+  MetadataEpisodeOrdersRequest,
+  MetadataEpisodeOrdersResponse,
+  MetadataEpisodesRequest,
+  MetadataEpisodesResponse,
+  MetadataFindRequest,
+  MetadataFindResponse,
+  MetadataImagesRequest,
+  MetadataImagesResponse,
+  MetadataListsRequest,
+  MetadataListsResponse,
+  MetadataLookupRequest,
+  MetadataLookupResponse,
+  MetadataPersonRequest,
+  MetadataPersonResponse,
+  MetadataResolveRequest,
+  MetadataResolveResponse,
+  MetadataSearchRequest,
+  MetadataSearchResponse,
+  MetadataSeasonsRequest,
+  MetadataSeasonsResponse,
   NotifyRequest,
   NotifyResponse,
   OpenStreamRequest,
@@ -81620,6 +82621,16 @@ export interface PluginContext<S = Record<string, unknown>> {
 export interface PluginRoutes<S = Record<string, unknown>> {
   catalog?: (req: CatalogRequest, ctx: PluginContext<S>) => MaybePromise<CatalogResponse>;
   meta?: (req: MetaRequest, ctx: PluginContext<S>) => MaybePromise<MetaResponse>;
+  metadataResolve?: (req: MetadataResolveRequest, ctx: PluginContext<S>) => MaybePromise<MetadataResolveResponse>;
+  metadataLookup?: (req: MetadataLookupRequest, ctx: PluginContext<S>) => MaybePromise<MetadataLookupResponse>;
+  metadataFind?: (req: MetadataFindRequest, ctx: PluginContext<S>) => MaybePromise<MetadataFindResponse>;
+  metadataSearch?: (req: MetadataSearchRequest, ctx: PluginContext<S>) => MaybePromise<MetadataSearchResponse>;
+  metadataSeasons?: (req: MetadataSeasonsRequest, ctx: PluginContext<S>) => MaybePromise<MetadataSeasonsResponse>;
+  metadataEpisodes?: (req: MetadataEpisodesRequest, ctx: PluginContext<S>) => MaybePromise<MetadataEpisodesResponse>;
+  metadataEpisodeOrders?: (req: MetadataEpisodeOrdersRequest, ctx: PluginContext<S>) => MaybePromise<MetadataEpisodeOrdersResponse>;
+  metadataImages?: (req: MetadataImagesRequest, ctx: PluginContext<S>) => MaybePromise<MetadataImagesResponse>;
+  metadataPerson?: (req: MetadataPersonRequest, ctx: PluginContext<S>) => MaybePromise<MetadataPersonResponse>;
+  metadataLists?: (req: MetadataListsRequest, ctx: PluginContext<S>) => MaybePromise<MetadataListsResponse>;
   stream?: (req: StreamRequest, ctx: PluginContext<S>) => MaybePromise<StreamResponse>;
   openStream?: (req: OpenStreamRequest, ctx: PluginContext<S>) => MaybePromise<OpenStreamResponse>;
   fileCoverage?: (req: FileCoverageRequest, ctx: PluginContext<S>) => MaybePromise<FileCoverageResponse>;
@@ -82116,6 +83127,62 @@ export function plugin<S = Record<string, unknown>>(
           ctx,
         ),
       );
+    }
+
+    if (method === "POST" && path.startsWith("/ether/metadata/")) {
+      const bodyObj = parseJsonBody(req.body);
+      switch (path) {
+        case "/ether/metadata/resolve":
+          if (!routes.metadataResolve) {
+            return errorResponse(404, "not_found", "Metadata resolve handler is not registered.");
+          }
+          return mapResult(routes.metadataResolve(bodyObj as unknown as MetadataResolveRequest, ctx));
+        case "/ether/metadata/lookup":
+          if (!routes.metadataLookup) {
+            return errorResponse(404, "not_found", "Metadata lookup handler is not registered.");
+          }
+          return mapResult(routes.metadataLookup(bodyObj as unknown as MetadataLookupRequest, ctx));
+        case "/ether/metadata/find":
+          if (!routes.metadataFind) {
+            return errorResponse(404, "not_found", "Metadata find handler is not registered.");
+          }
+          return mapResult(routes.metadataFind(bodyObj as unknown as MetadataFindRequest, ctx));
+        case "/ether/metadata/search":
+          if (!routes.metadataSearch) {
+            return errorResponse(404, "not_found", "Metadata search handler is not registered.");
+          }
+          return mapResult(routes.metadataSearch(bodyObj as unknown as MetadataSearchRequest, ctx));
+        case "/ether/metadata/seasons":
+          if (!routes.metadataSeasons) {
+            return errorResponse(404, "not_found", "Metadata seasons handler is not registered.");
+          }
+          return mapResult(routes.metadataSeasons(bodyObj as unknown as MetadataSeasonsRequest, ctx));
+        case "/ether/metadata/episodes":
+          if (!routes.metadataEpisodes) {
+            return errorResponse(404, "not_found", "Metadata episodes handler is not registered.");
+          }
+          return mapResult(routes.metadataEpisodes(bodyObj as unknown as MetadataEpisodesRequest, ctx));
+        case "/ether/metadata/episode-orders":
+          if (!routes.metadataEpisodeOrders) {
+            return errorResponse(404, "not_found", "Metadata episode orders handler is not registered.");
+          }
+          return mapResult(routes.metadataEpisodeOrders(bodyObj as unknown as MetadataEpisodeOrdersRequest, ctx));
+        case "/ether/metadata/images":
+          if (!routes.metadataImages) {
+            return errorResponse(404, "not_found", "Metadata images handler is not registered.");
+          }
+          return mapResult(routes.metadataImages(bodyObj as unknown as MetadataImagesRequest, ctx));
+        case "/ether/metadata/person":
+          if (!routes.metadataPerson) {
+            return errorResponse(404, "not_found", "Metadata person handler is not registered.");
+          }
+          return mapResult(routes.metadataPerson(bodyObj as unknown as MetadataPersonRequest, ctx));
+        case "/ether/metadata/lists":
+          if (!routes.metadataLists) {
+            return errorResponse(404, "not_found", "Metadata lists handler is not registered.");
+          }
+          return mapResult(routes.metadataLists(bodyObj as unknown as MetadataListsRequest, ctx));
+      }
     }
 
     if (method === "POST" && path === "/ether/debrid/hints") {
@@ -83664,7 +84731,8 @@ export type Capability =
   | "frontend_adapter"
   | "matcher"
   | "poster_badges"
-  | "live_events";
+  | "live_events"
+  | "metadata";
 
 export type LegacyEtherEventName =
   | "playback.started"
@@ -83973,6 +85041,18 @@ export interface MarkersMeta {
   kinds: MarkerKind[];
 }
 
+export interface MetadataMeta {
+  types: string[];
+  /** Registers this plugin as a full library "Details from" metadata source (`plugin:<pluginId>`). */
+  source?: boolean;
+  /** Supported show episode orders (e.g. `"aired"`, `"dvd"`, `"absolute"`, `"group:*"`). Requires `"show"` in `types`. */
+  episodeOrders?: string[];
+  people?: boolean;
+  images?: boolean;
+  search?: boolean;
+  lists?: boolean;
+}
+
 export interface NotificationMeta {
   fields?: SettingField[] | SettingsSchema;
   sendTest: true;
@@ -84100,6 +85180,7 @@ export interface Contributes {
   channels?: ChannelsMeta;
   subtitles?: SubtitlesMeta;
   markers?: MarkersMeta;
+  metadata?: MetadataMeta;
   notification?: NotificationMeta;
   events?: EventsMeta;
   flowActions?: FlowActionMeta[];
@@ -85925,6 +87006,247 @@ export class PluginHttpError extends Error {
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+// --- Metadata provider and library "Details from" source payloads ---
+
+export interface MetadataIDs {
+  tmdb?: number;
+  imdb?: string;
+  tvdb?: number;
+}
+
+export interface MetadataProviderRef {
+  source?: string;
+  id: string;
+  type?: string;
+}
+
+export interface MetadataEpisodeNumber {
+  season: number;
+  episode: number;
+}
+
+export interface MetadataEpisodeOrder {
+  source?: string;
+  kind: string;
+}
+
+export interface MetadataEpisodeOrderOption {
+  kind: string;
+  label?: string;
+}
+
+export interface MetadataPerson {
+  id?: string;
+  tmdb?: number;
+  imdb?: string;
+  name: string;
+  role?: string;
+  thumbPath?: string;
+}
+
+export interface MetadataTitle {
+  id?: string;
+  type: string;
+  ids?: MetadataIDs;
+  title: string;
+  originalTitle?: string;
+  sortTitle?: string;
+  tagline?: string;
+  summary?: string;
+  year?: number;
+  /** ISO date (`"YYYY-MM-DD"`) or RFC 3339 timestamp. */
+  released?: string;
+  lastAirDate?: string;
+  homeReleased?: string;
+  homeReleaseChecked?: boolean;
+  runtimeMinutes?: number;
+  status?: string;
+  genres?: string[];
+  keywords?: string[];
+  alternativeTitles?: string[];
+  remoteTrailerName?: string;
+  remoteTrailerURL?: string;
+  studios?: string[];
+  countries?: string[];
+  language?: string;
+  contentRating?: string;
+  contentRatingSource?: string;
+  contentRatings?: Record<string, string>;
+  adult?: boolean;
+  rating?: number;
+  voteCount?: number;
+  popularity?: number;
+  posterPath?: string;
+  backdropPath?: string;
+  stillPath?: string;
+  logoPath?: string;
+  cast?: MetadataPerson[];
+  directors?: MetadataPerson[];
+  writers?: MetadataPerson[];
+  crew?: MetadataPerson[];
+  collectionId?: number;
+  collectionName?: string;
+  childCount?: number;
+  leafCount?: number;
+}
+
+export interface MetadataHit {
+  ref: MetadataProviderRef;
+  ids?: MetadataIDs;
+  title: string;
+  year?: number;
+  summary?: string;
+  posterPath?: string;
+  released?: string;
+  adult?: boolean;
+}
+
+export interface MetadataSeasonSummary {
+  ref?: MetadataProviderRef;
+  season: number;
+  title?: string;
+  summary?: string;
+  posterPath?: string;
+  airDate?: string;
+  episodeCount: number;
+}
+
+export interface MetadataEpisodeDetail {
+  ref: MetadataProviderRef;
+  ids?: MetadataIDs;
+  aired?: MetadataEpisodeNumber;
+  season: number;
+  episode: number;
+  absolute?: number;
+  airDate?: string;
+  title?: string;
+  summary?: string;
+  stillPath?: string;
+  runtimeMinutes?: number;
+}
+
+export interface MetadataArtworkFile {
+  filePath?: string;
+  file_path?: string;
+  width?: number;
+  height?: number;
+  language?: string;
+  iso_639_1?: string;
+  voteAverage?: number;
+  vote_average?: number;
+}
+
+export interface MetadataArtwork {
+  posters?: MetadataArtworkFile[];
+  backdrops?: MetadataArtworkFile[];
+  logos?: MetadataArtworkFile[];
+  stills?: MetadataArtworkFile[];
+}
+
+export interface MetadataResolveRequest {
+  id: string;
+  type: string;
+  ids?: MetadataIDs;
+  title?: string;
+  year?: number;
+}
+
+export interface MetadataResolveResponse {
+  title: MetadataTitle | null;
+}
+
+export interface MetadataLookupRequest {
+  id: string;
+  type: string;
+  source?: string;
+  refresh?: boolean;
+}
+
+export interface MetadataLookupResponse {
+  title: MetadataTitle | null;
+}
+
+export interface MetadataFindRequest {
+  ids: MetadataIDs;
+  type: string;
+}
+
+export interface MetadataFindResponse {
+  refs: MetadataProviderRef[];
+}
+
+export interface MetadataSearchRequest {
+  title: string;
+  year?: number;
+  type: string;
+  language?: string;
+}
+
+export interface MetadataSearchResponse {
+  hits: MetadataHit[];
+}
+
+export interface MetadataSeasonsRequest {
+  ref: MetadataProviderRef;
+  order: MetadataEpisodeOrder;
+  refresh?: boolean;
+}
+
+export interface MetadataSeasonsResponse {
+  seasons: MetadataSeasonSummary[];
+}
+
+export interface MetadataEpisodesRequest {
+  ref: MetadataProviderRef;
+  order: MetadataEpisodeOrder;
+  season: number;
+  refresh?: boolean;
+}
+
+export interface MetadataEpisodesResponse {
+  episodes: MetadataEpisodeDetail[];
+}
+
+export interface MetadataEpisodeOrdersRequest {
+  ref: MetadataProviderRef;
+}
+
+export interface MetadataEpisodeOrdersResponse {
+  orders: MetadataEpisodeOrderOption[];
+}
+
+export interface MetadataImagesRequest {
+  id: string;
+  type?: string;
+  source?: string;
+}
+
+export interface MetadataImagesResponse {
+  artwork: MetadataArtwork;
+}
+
+export interface MetadataPersonRequest {
+  id: string;
+  type?: string;
+  source?: string;
+}
+
+export interface MetadataPersonResponse {
+  person: MetadataPerson | null;
+}
+
+export type MetadataListKind = "trending" | "popular" | "new";
+
+export interface MetadataListsRequest {
+  kind: MetadataListKind;
+  type: string;
+  page: number;
+}
+
+export interface MetadataListsResponse {
+  hits: MetadataHit[];
 }
 
 ``````

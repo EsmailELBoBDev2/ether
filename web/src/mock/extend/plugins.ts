@@ -105,6 +105,14 @@ export interface MockSourcePlugin {
   version: string;
 }
 
+export interface MockMetadataSourcePlugin {
+  id: string;
+  name: string;
+  enabled: boolean;
+  mediaTypes: string[];
+  episodeOrders?: string[];
+}
+
 interface Fixture {
   detail: PluginDetail;
   settings: Record<string, unknown>;
@@ -1258,6 +1266,7 @@ export function createPluginsMock(): {
   descriptors: () => Descriptor[];
   pluginEnabled: (id: string) => boolean | undefined;
   sourcePlugins: () => MockSourcePlugin[];
+  metadataSourcePlugins: () => MockMetadataSourcePlugin[];
   version: () => number;
 } {
   let version = 1;
@@ -2096,6 +2105,37 @@ export function createPluginsMock(): {
             source: ether?.contributes?.source as MockSourcePlugin["source"],
             version: f.detail.version,
           };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
+    metadataSourcePlugins: () =>
+      fixtures
+        .flatMap((f) => {
+          const meta = (
+            f.detail.manifest as {
+              ether?: {
+                contributes?: {
+                  metadata?: {
+                    source?: boolean;
+                    types?: string[];
+                    episodeOrders?: string[];
+                  };
+                };
+              };
+            }
+          ).ether?.contributes?.metadata;
+          if (!meta?.source || !Array.isArray(meta.types) || meta.types.length === 0) {
+            return [];
+          }
+          const role = f.detail.roles?.find((r) => r.role === "metadata");
+          return [
+            {
+              id: f.detail.id,
+              name: f.detail.name,
+              enabled: f.detail.enabled && (role ? role.on : true),
+              mediaTypes: meta.types,
+              episodeOrders: meta.episodeOrders,
+            },
+          ];
         })
         .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
     descriptors: () =>

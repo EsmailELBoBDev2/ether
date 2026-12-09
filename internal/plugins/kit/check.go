@@ -1038,7 +1038,8 @@ type routeFixture struct {
 	validate func(resp wasm.Response) string
 	// search runs the fixture as a search-time cache-hint ask with this
 	// deadline (wasm.Request.CacheHintSearch).
-	search time.Duration
+	search        time.Duration
+	allowNotFound bool
 }
 
 func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *wasm.Plugin, stringsByLocale map[string]map[string]string, host *recordingHost) {
@@ -1058,7 +1059,8 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 		man.HasCapability(plugins.CapNotify) ||
 		man.HasCapability(plugins.CapEvents) ||
 		man.HasCapability(plugins.CapFlowActions) ||
-		man.HasCapability(plugins.CapLiveEvents)
+		man.HasCapability(plugins.CapLiveEvents) ||
+		(man.HasCapability(plugins.CapMetadata) && !man.SpeaksStremio())
 
 	if !plug.HasHandle() {
 		if needsHandle {
@@ -1258,6 +1260,47 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 				}
 				if doc.Subtitles == nil {
 					return "subtitles response must contain a subtitles array"
+				}
+				return ""
+			},
+		})
+	}
+
+	// Metadata source routes.
+	if man.HasCapability(plugins.CapMetadata) && !man.SpeaksStremio() && man.Ether.Contributes.Metadata != nil && man.Ether.Contributes.Metadata.Source {
+		sampleType := "movie"
+		if len(man.Ether.Contributes.Metadata.Types) > 0 {
+			sampleType = man.Ether.Contributes.Metadata.Types[0]
+		}
+		lookupBody, _ := json.Marshal(map[string]any{"id": "ether-check-1", "type": sampleType, "source": "plugin:" + man.ID})
+		fixtures = append(fixtures, routeFixture{
+			method:        "POST",
+			path:          "/ether/metadata/lookup",
+			body:          lookupBody,
+			allowNotFound: true,
+			validate: func(resp wasm.Response) string {
+				var doc map[string]json.RawMessage
+				if err := decodeResponseBody(resp.Body, &doc); err != nil {
+					return "metadata lookup response must be a JSON object: " + err.Error()
+				}
+				if _, ok := doc["title"]; !ok {
+					return "metadata lookup response must include a title field (object or null)"
+				}
+				return ""
+			},
+		})
+		findBody, _ := json.Marshal(map[string]any{"ids": map[string]any{"imdb": "tt0012349"}, "type": sampleType})
+		fixtures = append(fixtures, routeFixture{
+			method:        "POST",
+			path:          "/ether/metadata/find",
+			body:          findBody,
+			allowNotFound: true,
+			validate: func(resp wasm.Response) string {
+				var doc struct {
+					Refs []map[string]any `json:"refs"`
+				}
+				if err := decodeResponseBody(resp.Body, &doc); err != nil {
+					return "metadata find response must be a JSON object with refs[]: " + err.Error()
 				}
 				return ""
 			},
@@ -1621,6 +1664,10 @@ func runRouteFixture(ctx context.Context, rep *Report, plug *wasm.Plugin, fx rou
 			rt.Error = msg
 			rep.Routes = append(rep.Routes, rt)
 			rep.addErr("error_shape", fx.path, msg)
+			return
+		}
+		if fx.allowNotFound && resp.Status == 404 {
+			rep.Routes = append(rep.Routes, rt)
 			return
 		}
 		rt.OK = false

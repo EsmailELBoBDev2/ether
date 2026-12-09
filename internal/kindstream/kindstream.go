@@ -1048,6 +1048,15 @@ func openDirectSource(ctx context.Context, src core.PlayableSource, deps Deps) (
 	if err != nil {
 		return nil, err
 	}
+	if deps.AuthorizeURL != nil {
+		u, err := url.Parse(expandedURL)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := deps.AuthorizeURL(ctx, u); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrHostNotAllowed, err)
+		}
+	}
 	hdrs, err := ExpandHeaders(ctx, src.Headers, deps.Secret)
 	if err != nil {
 		return nil, err

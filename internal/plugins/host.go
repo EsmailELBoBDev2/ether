@@ -344,6 +344,7 @@ func (m *Manager) AuthorizeLivePlaybackURL(ctx context.Context, pluginID string,
 		h.noteDenied("network")
 		return ctx, false, blocked
 	}
+	ctx = safefetch.WithoutMediaURLPolicy(ctx)
 	ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
 	if r.Manifest.IsStremioOnly() {
 		if r.SourceKind != "url" || r.SourceURL == "" {

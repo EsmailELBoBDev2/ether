@@ -129,13 +129,18 @@ export function skinTokens(swatches: string[]): { tokens: Record<string, string>
   const dark = luminance(bg) < luminance(fg);
   const black: RGB = [0, 0, 0];
   const white: RGB = [255, 255, 255];
-  // Text on an accent fill: whichever of the skin's background or white has the higher contrast.
+  // Text on an accent fill: whichever of the skin's background, white or the skin's text colour
+  // has the highest contrast. A light skin with a bright accent (Kids' yellow on cream) needs its
+  // dark text colour, as neither the cream nor white reads on the yellow.
   const contrast = (a: RGB, b: RGB) => {
     const la = luminance(a);
     const lb = luminance(b);
     return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
   };
-  const onAccent = contrast(accent, bg) >= contrast(accent, white) ? bg : white;
+  const onAccent = [white, fg].reduce(
+    (best, c) => (contrast(accent, c) > contrast(accent, best) ? c : best),
+    bg,
+  );
   const status = (c: RGB) => channel(mix(bg, c, 0.16));
   const tokens: Record<string, string> = {
     "--ch-bg": channel(bg),

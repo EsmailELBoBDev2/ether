@@ -73,5 +73,14 @@ describe("vela skin theme for the viewer portal", () => {
     // Text on the pink accent is the skin's dark background, which reads better than white.
     expect(tokens["--ch-primary-fg"]).toBe("27 21 36");
     expect(skinTokens(["#ffffff", "#111111", "#2563eb"]).dark).toBe(false);
+    // A blue accent on a white skin keeps white text.
+    expect(skinTokens(["#ffffff", "#111111", "#2563eb"]).tokens["--ch-primary-fg"]).toBe("255 255 255");
+  });
+
+  it("puts a light skin's dark text on a bright accent neither its background nor white reads on", () => {
+    // Kids: cream page, navy text, sun-yellow accent.
+    const { tokens, dark } = skinTokens(["#FFF8EE", "#1B2550", "#FFC93C"]);
+    expect(dark).toBe(false);
+    expect(tokens["--ch-primary-fg"]).toBe("27 37 80");
   });
 });

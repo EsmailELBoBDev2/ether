@@ -106,7 +106,8 @@ export function useHardwareStatus(enabled = true): AsyncState<Hardware | null> {
     [enabled],
   );
   const fastPoll =
-    Boolean(hw.data?.testing) || Boolean(hw.data?.hardwareVerdicts?.some((v) => v.testing));
+    !hw.error &&
+    (Boolean(hw.data?.testing) || Boolean(hw.data?.hardwareVerdicts?.some((v) => v.testing)));
   useInterval(
     () => {
       if (!hw.loading) void hw.reload();

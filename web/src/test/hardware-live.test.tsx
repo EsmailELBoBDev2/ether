@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { installLiveHardwareMock } from "../mock/hwaccel";
 import { HardwareStatus } from "../pages/playback/Hardware";
@@ -99,5 +99,86 @@ describe("Live hardware acceleration detection (#1313, #1314)", () => {
     expect(await screen.findByText("Intel VA-API", {}, WAIT)).toBeInTheDocument();
     expect(screen.getByText(/Device \/dev\/dri\/renderD128/)).toBeInTheDocument();
     expect(screen.queryByText(/restart/i)).not.toBeInTheDocument();
+  });
+
+  it("backs off from 500ms polling on status error and stops fast polling once testing ends", async () => {
+    vi.useFakeTimers();
+    try {
+      let mode: "testing" | "error" | "done" = "testing";
+      let statusCalls = 0;
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (!url.endsWith("/status/hwaccel")) return Response.json({ ok: true });
+          statusCalls++;
+          if (mode === "error") {
+            return new Response("upstream unavailable", { status: 503 });
+          }
+          if (mode === "testing") {
+            return Response.json({
+              value: {
+                os: "linux",
+                ffmpeg: "8.0.1",
+                testing: true,
+                hwaccel: { name: "none", encoders: ["libx264"] },
+              },
+            });
+          }
+          return Response.json({
+            value: {
+              os: "linux",
+              vendor: "intel",
+              ffmpeg: "8.0.1",
+              hwaccel: {
+                name: "vaapi",
+                device: "/dev/dri/renderD128",
+                encoders: ["h264_vaapi"],
+              },
+            },
+          });
+        }),
+      );
+
+      render(<HardwareStatus />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(statusCalls).toBe(1);
+
+      // While testing is true, polls every 500ms.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(statusCalls).toBe(2);
+
+      // If /status/hwaccel errors while testing was true, stop 500ms polling
+      // so we do not storm the endpoint; fall back to the 5000ms interval.
+      mode = "error";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(statusCalls).toBe(3);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(statusCalls).toBe(3);
+
+      // Once the 5000ms poll succeeds with testing=false, fast polling stays off.
+      mode = "done";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(statusCalls).toBe(4);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(statusCalls).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

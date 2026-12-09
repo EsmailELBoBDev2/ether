@@ -78,7 +78,11 @@ func PlayingReleaseName(session *core.PlaySession) string {
 	release := session.Resolution.Release
 	if session.Source != nil && (release.Info.FullSeason || release.UsenetEpisodePack() ||
 		(release.Target != nil && release.Target.PackID != "")) {
-		if file := session.Source.Name(); strings.TrimSpace(file) != "" {
+		file := session.Source.Name()
+		if source, ok := session.Source.(interface{ PlaybackFilename() string }); ok {
+			file = source.PlaybackFilename()
+		}
+		if strings.TrimSpace(file) != "" {
 			return filterReleaseName(file, release.GrantedLocalFile())
 		}
 	}

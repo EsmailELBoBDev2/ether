@@ -1221,6 +1221,19 @@ function pick(o: Record<string, unknown>, ...keys: string[]): unknown {
   return undefined;
 }
 
+export function playbackOriginLabel(origin: string): string {
+  switch (origin) {
+    case "Local file":
+      return t("Local file");
+    case "Usenet":
+      return t("Usenet");
+    case "Debrid":
+      return t("Debrid");
+    default:
+      return origin;
+  }
+}
+
 /** Sessions come from playback.Sessions() (Go field names, no JSON tags); accept camelCase too. */
 export function normalizeSessions(v: unknown): NowPlaying[] {
   if (!Array.isArray(v)) return [];

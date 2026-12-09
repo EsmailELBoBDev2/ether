@@ -3279,7 +3279,15 @@ func (f *remoteFile) notifyAddonTargetLocked() {
 	}
 }
 
-func (s *httpSource) Size() int64       { return s.f.size }
+func (s *httpSource) Size() int64 { return s.f.size }
+
+// PlaybackFilename retains the original path until the display filter
+// can reject locators before extracting the basename.
+func (s *httpSource) PlaybackFilename() string {
+	p, _ := s.f.payload()
+	return p.Path
+}
+
 func (s *httpSource) Name() string      { p, _ := s.f.payload(); return p.Name() }
 func (s *httpSource) ReleaseID() string { return s.f.id }
 

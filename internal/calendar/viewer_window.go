@@ -141,7 +141,10 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 		if localDate < firstDate || localDate > lastDate {
 			continue
 		}
-		if q.Personal && localDate < today && (reason == "pick" || t.Type != core.TypeMovie) {
+		// A pick is a suggestion, so a past one has nothing to offer. Past
+		// episodes, premieres and movies the viewer follows stay, so the
+		// calendar can be paged backwards.
+		if reason == "pick" && localDate < today {
 			continue
 		}
 		if t.ShowKey != 0 {

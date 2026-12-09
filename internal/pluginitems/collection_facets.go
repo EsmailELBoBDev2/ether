@@ -55,12 +55,12 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PR
 		// posting). The scope lookup is by source and saved member key.
 		remove := func(row string) string {
 			return `DELETE FROM plugin_collection_facets
-			WHERE field IN (` + row + `.field,'@int:'||` + row + `.field,'@float:'||` + row + `.field,'@missing:'||` + row + `.field)
+			WHERE field IN (` + row + `.field,'@int:'||` + row + `.field,'@float:'||` + row + `.field,'@present:'||` + row + `.field,'@missing:'||` + row + `.field)
 			AND (collection_id,item_ref) IN (SELECT collection_id,item_ref FROM plugin_collection_items WHERE source_ref=` + row + `.item_ref);`
 		}
 		add := func(row string) string {
 			return insert + ` AND r.source_ref=` + row + `.item_ref
-			AND f.field IN (` + row + `.field,'@int:'||` + row + `.field,'@float:'||` + row + `.field) ON CONFLICT DO NOTHING;` +
+			AND f.field IN (` + row + `.field,'@int:'||` + row + `.field,'@float:'||` + row + `.field,'@present:'||` + row + `.field) ON CONFLICT DO NOTHING;` +
 				collectionMissingFacetInsert(dialect, " AND r.source_ref="+row+".item_ref", row+".field")
 		}
 		removeField = remove("OLD") + add("OLD")
@@ -106,7 +106,7 @@ func init() {
 	store.Register("pluginitems", 48, "SELECT 1;")
 	for _, dialect := range []store.Dialect{store.SQLite, store.Postgres} {
 		apply := func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, collectionFacetTypedSchema+collectionFacetSchema(dialect, true)); err != nil {
+			if _, err := tx.ExecContext(ctx, collectionFacetTypedDDL(dialect)+collectionFacetSchema(dialect, true)); err != nil {
 				return err
 			}
 			if dialect == store.Postgres {
@@ -163,12 +163,18 @@ func rebuildCollectionFacets(ctx context.Context, tx *sql.Tx, dialect store.Dial
 	return err
 }
 
-const collectionFacetTypedSchema = `
+func collectionFacetTypedDDL(dialect store.Dialect) string {
+	const ddl = `
 CREATE VIEW IF NOT EXISTS plugin_collection_facet_values AS
- SELECT f.item_ref,CASE s.n WHEN 1 THEN '@int:'||f.field WHEN 2 THEN '@float:'||f.field ELSE f.field END AS field,
- CASE s.n WHEN 1 THEN collection_rank_integer(f.v_int) WHEN 2 THEN collection_rank_float(f.v_real) ELSE f.v_text END AS v_text
- FROM plugin_item_fields f CROSS JOIN (SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2) s
- WHERE (s.n=0 AND f.v_text<>'') OR (s.n=1 AND (f.v_text='' OR f.v_int<>0)) OR (s.n=2 AND f.v_text='');`
+ SELECT f.item_ref,CASE s.n WHEN 1 THEN '@int:'||f.field WHEN 2 THEN '@float:'||f.field WHEN 3 THEN '@present:'||f.field ELSE f.field END AS field,
+ CASE s.n WHEN 1 THEN collection_rank_integer(f.v_int) WHEN 2 THEN collection_rank_float(f.v_real) WHEN 3 THEN 'present' ELSE f.v_text END AS v_text
+ FROM plugin_item_fields f CROSS JOIN (SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3) s
+ WHERE (s.n=0 AND f.v_text<>'') OR (s.n=1 AND (f.v_text='' OR f.v_int<>0)) OR (s.n=2 AND f.v_text='') OR s.n=3;`
+	if dialect == store.Postgres {
+		return strings.Replace(ddl, "CREATE VIEW IF NOT EXISTS", "CREATE OR REPLACE VIEW", 1)
+	}
+	return ddl
+}
 
 func collectionMissingFacetInsert(dialect store.Dialect, scope, only string) string {
 	fields := `JOIN json_each(k.decl,'$.fields') md ON TRUE`
@@ -231,6 +237,21 @@ func (s *Service) collectionFacetDriver(ctx context.Context, q BrowseQuery, clau
 	}
 	var best *browseDriver
 	for _, clause := range clauses {
+		if clause.negate {
+			// An updated kind can introduce an indexed field before its
+			// first republish. Its missing-value postings cannot drive a
+			// complement until they cover every live member.
+			var covered int
+			if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(total),0)
+				FROM plugin_collection_facet_counts WHERE collection_id=? AND library_id=?
+				AND ((field=? AND value='present') OR (field=? AND value='missing'))`,
+				q.CollectionID, q.LibraryID, "@present:"+clause.key, "@missing:"+clause.key).Scan(&covered); err != nil {
+				return nil, err
+			}
+			if covered != size {
+				continue
+			}
+		}
 		arms := collectionFacetArms(clause)
 		if len(arms) == 0 {
 			continue
@@ -249,7 +270,7 @@ func (s *Service) collectionFacetDriver(ctx context.Context, q BrowseQuery, clau
 			if total > max(2*pageLimit, size/4) || (best != nil && total >= best.estCount) {
 				break
 			}
-			selects = append(selects, `SELECT item_ref FROM plugin_collection_facets`+where)
+			selects = append(selects, collectionFacetPostingSQL(store.DialectOf(s.db), where))
 			args = append(args, probe...)
 		}
 		if len(selects) != len(arms) || (best != nil && total >= best.estCount) {
@@ -258,6 +279,19 @@ func (s *Service) collectionFacetDriver(ctx context.Context, q BrowseQuery, clau
 		best = &browseDriver{cteSQL: `SELECT DISTINCT item_ref FROM (` + strings.Join(selects, " UNION ALL ") + `) facet_matches`, cteArgs: args, estCount: total}
 	}
 	return best, nil
+}
+
+// Seek postings by exact value on PostgreSQL. A skewed range such as
+// "anything except the common tag" can make its planner estimate half
+// the collection and choose a sequential scan of the postings table.
+func collectionFacetPostingSQL(dialect store.Dialect, where string) string {
+	if dialect != store.Postgres {
+		return `SELECT item_ref FROM plugin_collection_facets` + where
+	}
+	return `SELECT p.item_ref FROM (SELECT collection_id,library_id,field,value
+		FROM plugin_collection_facet_counts` + where + `) v CROSS JOIN LATERAL (
+		SELECT item_ref FROM plugin_collection_facets WHERE collection_id=v.collection_id
+		AND library_id=v.library_id AND field=v.field AND value=v.value OFFSET 0) p`
 }
 
 type collectionFacetArm struct {

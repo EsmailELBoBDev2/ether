@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,7 +88,7 @@ func corruptHardwareDecodeLine(line string) bool {
 	if strings.Contains(l, "could not find ref with poc") ||
 		strings.Contains(l, "error constructing the frame rps") ||
 		strings.Contains(l, "first slice in a frame missing") ||
-		strings.Contains(l, "skipping invalid undecodable nalu") ||
+		undecodableSliceNALU(l) ||
 		strings.Contains(l, "hardware accelerator failed") {
 		return true
 	}
@@ -98,6 +99,17 @@ func corruptHardwareDecodeLine(line string) bool {
 	return decoder && (strings.Contains(l, "failed to") && strings.Contains(l, "surface") ||
 		strings.Contains(l, "failed to issue decode") || strings.Contains(l, "picture decode") ||
 		strings.Contains(l, "failed to upload decode") || strings.Contains(l, "failed to upload slices"))
+}
+
+// HEVC types 32 and up are parameter sets and SEI, not picture data.
+// Software decoders log the same skip for them on live channels.
+func undecodableSliceNALU(l string) bool {
+	_, rest, ok := strings.Cut(l, "skipping invalid undecodable nalu:")
+	if !ok {
+		return false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(rest))
+	return err != nil || n < 32
 }
 
 // The watcher calls this once for the current run or its handoff predecessor.

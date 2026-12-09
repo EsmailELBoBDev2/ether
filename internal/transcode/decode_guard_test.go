@@ -20,6 +20,7 @@ func TestHardwareDecodeCorruption(t *testing.T) {
 		guard := newDecodeCorruption()
 		guard.observe("[dca @ 0x1] Error submitting packet")
 		guard.observe("[hevc_vaapi @ 0x1] Failed to allocate encode surface")
+		guard.observe("[hevc @ 0x1] Skipping invalid undecodable NALU: 39")
 		if got := guard.trigger(); got != "" {
 			t.Fatalf("unrelated stderr triggered fallback: %q", got)
 		}

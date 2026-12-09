@@ -72,6 +72,11 @@ func main() {
 }
 
 func (t train) command(input, name string, args ...string) (string, error) {
+	out, err := t.commandOutput(input, name, args...)
+	return strings.TrimSpace(out), err
+}
+
+func (t train) commandOutput(input, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(t.ctx, name, args...)
 	cmd.Dir = t.dir
 	cmd.Stdin = strings.NewReader(input)
@@ -79,7 +84,7 @@ func (t train) command(input, name string, args ...string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s %s: %w: %s", name, args[0], err, strings.TrimSpace(string(b)))
 	}
-	return strings.TrimSpace(string(b)), nil
+	return string(b), nil
 }
 
 func (t train) git(args ...string) (string, error) { return t.command("", "git", args...) }

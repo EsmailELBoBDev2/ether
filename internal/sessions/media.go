@@ -82,7 +82,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	if !req.PrepareOnly && viewer.ID == s.public.ViewerID {
 		request := frontend.PlanRequest{Viewer: viewer, Item: s.public.Item, Channel: s.public.Channel, Protocol: a.Protocol, Device: a.Device, Caps: s.caps}
-		defer func() { b.reportPlaybackFailure(ctx, "delivery", request, nil, streamErr) }()
+		defer func() { b.reportPlaybackFailure(ctx, "delivery", request, nil, streamErr, time.Time{}) }()
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -1578,19 +1578,20 @@ func (b *Broker) logMasterFailure(r *http.Request, sessionID, reason string) {
 
 // PlayingRelease reports the release the session's playback reads now,
 // after any failover. It reads the live playback session; it never resolves.
-func (b *Broker) PlayingRelease(ctx context.Context, a frontend.SessionAccess, id string) (core.Release, core.MediaInfo, error) {
+func (b *Broker) PlayingRelease(ctx context.Context, a frontend.SessionAccess, id string) (frontend.PlayingReleaseState, error) {
 	s, _, err := b.accessSession(ctx, a, id, false)
 	if err != nil {
-		return core.Release{}, core.MediaInfo{}, err
+		return frontend.PlayingReleaseState{}, err
 	}
 	if s.live || s.playID == "" || b.deps.Playback == nil {
-		return core.Release{}, core.MediaInfo{}, core.ErrNotAvailable
+		return frontend.PlayingReleaseState{}, core.ErrNotAvailable
 	}
 	ps, ok := b.deps.Playback.Session(s.playID)
 	if !ok || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID == "" {
-		return core.Release{}, core.MediaInfo{}, core.ErrNotAvailable
+		return frontend.PlayingReleaseState{}, core.ErrNotAvailable
 	}
-	return ps.Resolution.Release, publicMedia(ps.Info), nil
+	return frontend.PlayingReleaseState{Release: ps.Resolution.Release, Media: publicMedia(ps.Info),
+		ReleaseName: frontend.PlayingReleaseName(ps), SourceOrigin: frontend.PlayingSourceOrigin(ps)}, nil
 }
 
 func (b *Broker) StreamDecision(ctx context.Context, a frontend.SessionAccess, id string) (core.Decision, error) {

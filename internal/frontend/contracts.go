@@ -1470,6 +1470,8 @@ type PlayPlan struct {
 	ReleaseID string
 	// ReleaseName is the viewer-facing display name of the admitted source.
 	ReleaseName string
+	// SourceOrigin is the display name of the service supplying the admitted source.
+	SourceOrigin string
 	// OriginalOverClientCap is the direct-play decision for this source that
 	// only the client's own streaming cap (Vela client.maxBitrate) ruled out;
 	// owner caps still admit it. Frontends offer it as an explicit, unselected
@@ -1823,7 +1825,14 @@ type OriginalPlaybackState struct {
 // any in-session failover. It reads live session state only; it never
 // resolves or searches.
 type PlayingReleaseReader interface {
-	PlayingRelease(context.Context, SessionAccess, string) (core.Release, core.MediaInfo, error)
+	PlayingRelease(context.Context, SessionAccess, string) (PlayingReleaseState, error)
+}
+
+type PlayingReleaseState struct {
+	Release      core.Release
+	Media        core.MediaInfo
+	ReleaseName  string
+	SourceOrigin string
 }
 
 // QualitySessions offers lazy variants of the pinned file using the broker ladder.

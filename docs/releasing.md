@@ -6,8 +6,10 @@ Merge finished changes into `beta`. In `release-notes/unreleased.md`, append one
 plain-words bullet per merged change, ending with `(#123, thanks @contributor)`.
 Include the bullet in the same push as the change when possible. The train
 moves the bullets covered by the release into `release-notes/<tag>.md` and
-leaves any later bullets under the Unreleased heading. If there are no bullets
-for the release, it uses recent merge subjects.
+keeps their section headings. Later bullets stay in Unreleased under their
+section headings. When a hand-written draft already exists for the tag, the
+train appends the covered bullets under a final “Also in this beta” section.
+If there are no bullets for the release, it uses recent merge subjects.
 
 The coordinator schedules this command on mac-studio about every eight hours,
 using the Play gate's JSON file:

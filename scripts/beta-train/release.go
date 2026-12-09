@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -126,6 +127,42 @@ func (t train) fragments(commit string) (string, error) {
 	return strings.TrimSpace(body), nil
 }
 
+// remainingFragments carries the section heading forward when the cut falls
+// between two bullets under the same heading.
+func remainingFragments(covered, current string) string {
+	remaining := strings.TrimSpace(strings.TrimPrefix(current, covered))
+	if remaining == "" || strings.HasPrefix(remaining, "## ") {
+		return remaining
+	}
+	lines := strings.Split(covered, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], "## ") {
+			return lines[i] + "\n\n" + remaining
+		}
+	}
+	return remaining
+}
+
+func draftAppendix(draft, fragments string) string {
+	if fragments == "" {
+		return ""
+	}
+	// Keep fragment groups nested under the final section in the draft.
+	lines := strings.Split(fragments, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "## ") {
+			lines[i] = "#" + line
+		}
+	}
+	separator := "\n\n"
+	if strings.HasSuffix(draft, "\n\n") {
+		separator = ""
+	} else if strings.HasSuffix(draft, "\n") {
+		separator = "\n"
+	}
+	return separator + "## Also in this beta\n\n" + strings.Join(lines, "\n") + "\n"
+}
+
 func (t train) cut(head, base, candidate, name string) error {
 	fragments, err := t.fragments(candidate)
 	if err != nil {
@@ -140,15 +177,15 @@ func (t train) cut(head, base, candidate, name string) error {
 		// the edited text so the train can clear the correct entries.
 		return fmt.Errorf("%s changed after the candidate; wait for CI and Play to cover the edits", fragmentsPath)
 	}
-	remaining := strings.TrimSpace(strings.TrimPrefix(current, fragments))
+	remaining := remainingFragments(fragments, current)
+	reset := fragmentHeader + "\n"
+	if remaining != "" {
+		reset += "\n" + remaining + "\n"
+	}
 	notesPath := "release-notes/" + name + ".md"
-	notes := "# Ether " + name
-	if _, err := t.git("cat-file", "-e", head+":"+notesPath); err == nil {
-		// Keep any hand-written notes prepared for this tag.
-		notes, err = t.git("show", head+":"+notesPath)
-		if err != nil {
-			return err
-		}
+	existing, err := t.git("ls-tree", "--name-only", head, "--", notesPath)
+	if err != nil {
+		return err
 	}
 	if fragments == "" {
 		span := candidate
@@ -169,28 +206,45 @@ func (t train) cut(head, base, candidate, name string) error {
 		fragments = subjects
 		t.explain("No fragments for the candidate. Using recent commit subjects.")
 	}
-	if fragments != "" {
-		notes += "\n\n" + fragments
+	notes := "# Ether " + name + "\n\n" + fragments + "\n"
+	var appendix string
+	if existing != "" {
+		draft, err := t.commandOutput("", "git", "show", head+":"+notesPath)
+		if err != nil {
+			return err
+		}
+		appendix = draftAppendix(draft, fragments)
+		notes = draft + appendix
+		t.explain("Would append to the existing draft %s.", notesPath)
+	} else {
+		t.explain("Would create %s.", notesPath)
 	}
-	t.explain("Would write %s, keep later fragments in %s, and commit on beta.", notesPath, fragmentsPath)
+	t.explain("Would leave uncovered fragments in %s and commit the notes on beta.", fragmentsPath)
 	t.explain("Would atomically push that notes commit and the annotated tag on %s.", candidate)
 	t.explain("Would wait for release.yml to request approval for release-publish, approve it, and verify publication.")
 	if t.dry {
-		fmt.Println(notes)
+		fmt.Printf("\n%s\nRemaining in %s:\n\n%s", notes, fragmentsPath, reset)
 		return nil
 	}
 
 	if _, err := t.git("checkout", "--quiet", "--detach", head); err != nil {
 		return err
 	}
-	reset := fragmentHeader + "\n"
-	if remaining != "" {
-		reset += "\n" + remaining + "\n"
-	}
-	for path, body := range map[string]string{notesPath: notes + "\n", fragmentsPath: reset} {
-		if err := os.WriteFile(filepath.Join(t.dir, path), []byte(body), 0o644); err != nil {
+	path := filepath.Join(t.dir, notesPath)
+	if existing != "" {
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
 			return err
 		}
+		_, writeErr := f.WriteString(appendix)
+		if err := errors.Join(writeErr, f.Close()); err != nil {
+			return err
+		}
+	} else if err := os.WriteFile(path, []byte(notes), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(t.dir, fragmentsPath), []byte(reset), 0o644); err != nil {
+		return err
 	}
 	if _, err := t.git("add", "--", notesPath, fragmentsPath); err != nil {
 		return err
@@ -198,7 +252,7 @@ func (t train) cut(head, base, candidate, name string) error {
 	if _, err := t.git("commit", "-m", notesCommitPrefix+name, "-m", trailer); err != nil {
 		return err
 	}
-	if _, err := t.command(tagMarker+"\n\n"+notes+"\n", "git", "tag", "--annotate", "--cleanup=verbatim",
+	if _, err := t.command(tagMarker+"\n\n"+notes, "git", "tag", "--annotate", "--cleanup=verbatim",
 		"--file=-", name, candidate); err != nil {
 		return err
 	}

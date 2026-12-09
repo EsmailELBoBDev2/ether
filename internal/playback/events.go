@@ -90,7 +90,7 @@ func (m *Manager) ReportPlaybackFailure(ctx context.Context, user *core.User, ke
 			title, _ = lookup.StoredTitle(ctx, key)
 		}
 	}
-	m.deps.Events.PublishPlaybackAttemptFailure(ctx, "admission", user, key, title, caps, err, OwnerError(err))
+	m.deps.Events.PublishPlaybackAttemptFailure(ctx, "admission", user, key, title, caps, err, OwnerError(err), time.Time{})
 }
 
 // NotePlaybackAttempt records a frontend refusal before a source session exists.

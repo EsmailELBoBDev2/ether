@@ -267,8 +267,16 @@ type DecideOptions struct {
 // release. The indices are absolute stream indices, with -1 for no match.
 type AudioFallbackTracks struct{ Audio, Subtitle int }
 
+// PlaybackSourceDisplay carries safe labels when the open source cannot travel
+// with a session snapshot, such as across cluster nodes.
+type PlaybackSourceDisplay struct {
+	ReleaseName  string `json:"releaseName,omitempty"`
+	SourceOrigin string `json:"sourceOrigin,omitempty"`
+}
+
 type PlaySession struct {
-	AudioFallback *AudioFallbackTracks `json:"-"`
+	PlaybackSource *PlaybackSourceDisplay `json:"playbackSource,omitempty"`
+	AudioFallback  *AudioFallbackTracks   `json:"-"`
 
 	// OriginalRevision is the revision a replanned native file URL must name.
 	OriginalRevision string `json:"-"`

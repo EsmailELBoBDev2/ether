@@ -112,7 +112,9 @@ type Deps struct {
 	CandidateOpenTimeout time.Duration
 	Secret               func(ctx context.Context, name string) (string, error)
 	AllowHost            func(host string) bool
-	MaxDownloadBytes     int64
+	// AuthorizeURL checks the exact destination and supplies its request context.
+	AuthorizeURL     func(context.Context, *url.URL) (context.Context, error)
+	MaxDownloadBytes int64
 	// CacheWriteLimits obtains plugin download and member grants only when caching bytes.
 	CacheWriteLimits func() (download, member int64)
 	ItemIndex        int
@@ -802,6 +804,7 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, deps Deps) (B
 		Client:                client,
 		CloseIdleConnections:  closeIdleConnections,
 		AllowHost:             deps.AllowHost,
+		AuthorizeURL:          deps.AuthorizeURL,
 		Backoff:               deps.Backoff,
 	})
 	digests := digestsOf(src)
@@ -922,7 +925,10 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, deps Deps)
 		for k, v := range hdrs {
 			req.Header.Set(k, v)
 		}
-		client := wrapRedirectClient(baseClient, req.URL, req.Header, secretKeys, redirectPatterns, deps.AllowHost)
+		client := wrapRedirectClient(baseClient, req.URL, req.Header, secretKeys, redirectPatterns, deps.AllowHost, deps.AuthorizeURL)
+		if err := authorizeRequest(req, deps.AuthorizeURL); err != nil {
+			return nil, err
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
@@ -1041,6 +1047,15 @@ func openDirectSource(ctx context.Context, src core.PlayableSource, deps Deps) (
 	expandedURL, err := tmpl.Expand(TemplateVars{ItemIndex: deps.ItemIndex}, deps.AllowHost)
 	if err != nil {
 		return nil, err
+	}
+	if deps.AuthorizeURL != nil {
+		u, err := url.Parse(expandedURL)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := deps.AuthorizeURL(ctx, u); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrHostNotAllowed, err)
+		}
 	}
 	hdrs, err := ExpandHeaders(ctx, src.Headers, deps.Secret)
 	if err != nil {

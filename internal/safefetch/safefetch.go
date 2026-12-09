@@ -252,6 +252,12 @@ func WithMediaURLPolicy(ctx context.Context) context.Context {
 	return context.WithValue(ctx, mediaURLPolicyKey{}, true)
 }
 
+// WithoutMediaURLPolicy removes inherited media access so an explicit
+// destination grant controls which hosts may resolve to private addresses.
+func WithoutMediaURLPolicy(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mediaURLPolicyKey{}, false)
+}
+
 func hasMediaURLPolicy(ctx context.Context) bool {
 	enabled, _ := ctx.Value(mediaURLPolicyKey{}).(bool)
 	return enabled

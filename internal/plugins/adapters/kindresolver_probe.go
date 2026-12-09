@@ -411,6 +411,7 @@ func (r *KindResolver) ProbeMedia(ctx context.Context, pluginID string, src core
 		},
 		Secret:           secretFn,
 		AllowHost:        allowHost,
+		AuthorizeURL:     r.sourceURLAuthorizer(pluginID),
 		MaxDownloadBytes: maxDownload,
 		Backoff:          r.backoff,
 	}

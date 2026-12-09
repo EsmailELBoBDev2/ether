@@ -417,7 +417,6 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		(recovery.SeekAt.IsZero() || firstStall.After(recovery.SeekAt))
 	viewerPosition := s.viewerPosition
 	container, name := s.container, s.name
-	noTelemetry := s.caps.NoPlaybackTelemetry
 	s.mu.Unlock()
 	if repeated && (hasHLS || (decision == core.DecisionDirectPlay && s.canRestartDirectPlay())) {
 		stillNeeded := func() bool {
@@ -580,8 +579,6 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	if position, ok := hls.(core.PlaybackPosition); ok {
 		at = position.RequestedPosition()
-	} else if !hasHLS && !noTelemetry && viewerPosition > 0 {
-		at = viewerPosition
 	}
 	s.speedMu.Lock()
 	s.slowChecks = 0

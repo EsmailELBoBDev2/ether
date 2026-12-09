@@ -203,9 +203,12 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	a.closers = append(a.closers, func() { a.media.Close() })
 	a.sources = debrid.NewIndexer(&livetv.VODIndexer{Inner: ss, Service: func() *livetv.Service { return a.livetv }}, a.debrid)
 	a.sources.SetPackNamer(a.engine)
-	a.sources.SetUsenetReady(func() bool {
-		return usenetReady() || a.hasEnabledPluginSources()
-	})
+	// Only a Usenet provider makes a Usenet release playable. A plugin
+	// source only means the setup is not missing sources; counting it as
+	// Usenet readiness kept every Usenet release in Play with no provider,
+	// so each failed before any other source was tried.
+	a.sources.SetUsenetReady(usenetReady)
+	a.sources.SetPluginSources(a.hasEnabledPluginSources)
 	indexer := core.Indexer(parityIndexer(a.sources, dataDir))
 	health := core.HealthChecker(parityHealth(a.media, dataDir))
 	animeCour := resolver.AnimeCour(a.addons)

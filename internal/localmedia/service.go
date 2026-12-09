@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/text/unicode/norm"
@@ -37,6 +38,13 @@ type Service struct {
 	now   func() time.Time
 	yield func(ctx context.Context) error
 	batch int
+
+	// countMu guards appliedSinceCount, the per-root count of bulk
+	// rows applied since the root's health counts were last recounted
+	// (see refreshCountsMaybe). A missing key means "unknown", which
+	// recounts at the next apply.
+	countMu           sync.Mutex
+	appliedSinceCount map[int64]int64
 }
 
 func New(db *sql.DB, o Options) (*Service, error) {
@@ -65,7 +73,8 @@ func New(db *sql.DB, o Options) (*Service, error) {
 	if b <= 0 {
 		b = BatchSize
 	}
-	return &Service{db: db, log: o.Logger.With("component", "localmedia"), now: o.Now, yield: o.Yield, batch: b}, nil
+	return &Service{db: db, log: o.Logger.With("component", "localmedia"), now: o.Now, yield: o.Yield, batch: b,
+		appliedSinceCount: map[int64]int64{}}, nil
 }
 
 // NormalizeRelPath NFC-normalises a slash-separated relative path and
@@ -418,14 +427,46 @@ func (s *Service) MarkScanFinished(ctx context.Context, rootID int64) error {
 }
 
 // refreshCounts recomputes a root's health counts from indexed reads. It
-// runs off the client path only (end of a scan / apply).
+// runs off the client path only (end of a scan, owner actions). Each
+// count walks the root's index entries, so the bulk apply paths must
+// not call it per batch: at a million files that made a first scan
+// quadratic (2000 recounts over a growing root). They use
+// refreshCountsMaybe instead.
 func (s *Service) refreshCounts(ctx context.Context, rootID int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE local_roots SET
 		file_count=(SELECT COUNT(*) FROM local_files WHERE root_id=?),
 		needs_look_count=(SELECT COUNT(*) FROM local_files WHERE root_id=? AND match_state='needs_look'),
 		unreadable_count=(SELECT COUNT(*) FROM local_files WHERE root_id=? AND unreadable<>0),
 		updated_at=? WHERE id=?`, rootID, rootID, rootID, s.now().Unix(), rootID)
+	if err == nil {
+		s.countMu.Lock()
+		s.appliedSinceCount[rootID] = 0
+		s.countMu.Unlock()
+	}
 	return err
+}
+
+// countRefreshEvery bounds how stale a root's health counts may get
+// during a bulk apply: at most this many applied rows between
+// recounts, so a million-file scan recounts about twenty times in
+// all instead of once per 500-row batch.
+const countRefreshEvery = 50_000
+
+// refreshCountsMaybe recounts a root's health counts at most once per
+// countRefreshEvery bulk-applied rows. The first apply after the
+// counts were last known always recounts, so file_count latches
+// above zero as soon as any file is stored: ScanStateRootRecord's
+// offline check ("empty but held files") reads it.
+func (s *Service) refreshCountsMaybe(ctx context.Context, rootID int64, applied int) error {
+	s.countMu.Lock()
+	pending, known := s.appliedSinceCount[rootID]
+	pending += int64(applied)
+	s.appliedSinceCount[rootID] = pending
+	s.countMu.Unlock()
+	if known && pending < countRefreshEvery {
+		return nil
+	}
+	return s.refreshCounts(ctx, rootID)
 }
 
 // Health returns one row per root (spec item 10).

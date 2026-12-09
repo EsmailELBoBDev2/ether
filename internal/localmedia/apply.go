@@ -261,7 +261,7 @@ func (s *Service) ApplyChanges(ctx context.Context, rootID int64, changes []Chan
 	if aborted {
 		return nil
 	}
-	return s.refreshCounts(ctx, rootID)
+	return s.refreshCountsMaybe(ctx, rootID, len(changes))
 }
 
 // extendBatchForMoveChains keeps coupled OpMoved swaps/chains (e.g. a->b, b->a)
@@ -564,7 +564,7 @@ func (s *Service) ApplyProposals(ctx context.Context, rootID int64, props []Prop
 	if err != nil {
 		return err
 	}
-	return s.refreshCounts(ctx, rootID)
+	return s.refreshCountsMaybe(ctx, rootID, len(props))
 }
 
 func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p Proposal) error {

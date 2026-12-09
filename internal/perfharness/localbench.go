@@ -629,7 +629,7 @@ type LocalScaleReport struct {
 	FirstScan  time.Duration     `json:"firstScan"`
 	Rescan     time.Duration     `json:"rescan"`
 	Targeted   time.Duration     `json:"targeted"`           // rescan of one new folder
-	PeakHeap   int64             `json:"peakHeapDuringScan"` // bytes of HeapInuse over the pre-scan baseline
+	PeakHeap   int64             `json:"peakHeapDuringScan"` // peak live heap bytes over the pre-scan baseline
 	PeakRSS    int64             `json:"peakRSS"`            // process peak RSS after the first scan (getrusage)
 	DBBytes    int64             `json:"dbBytes"`            // ether.db + WAL
 	Rows       int64             `json:"fileRows"`
@@ -1047,10 +1047,14 @@ func (l *writeLoop) Stop() LocalWriteLatency {
 
 // --- memory ---
 
+// heapInuse is the Go heap's live bytes. HeapAlloc, not HeapInuse:
+// the gate asks whether the scan's retained working set grows with
+// the library, and in-use spans also grow with allocation volume
+// under GC pacing on a long scan.
 func heapInuse() int64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	return int64(m.HeapInuse)
+	return int64(m.HeapAlloc)
 }
 
 type heapSampler struct {

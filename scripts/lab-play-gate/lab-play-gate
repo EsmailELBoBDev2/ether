@@ -24,7 +24,7 @@ JELLYFIN = "org.jellyfin.androidtv"
 FINDROID = "dev.jdtech.jellyfin"
 TVS = ("googletv-streamer", "firetv-4k")
 JELLYFIN_DEVICES = ("firetv-4k", "googletv-streamer", "tx1-box", "tab-a11", "reno11-phone")
-LOCAL_TITLE = "Sintel"
+LOCAL_TITLE = "Big Buck Bunny"
 COLD_DAYS = 7
 
 
@@ -255,20 +255,20 @@ def play(ether, lab, client, device, ip, package, kind, title, button):
                 release = (session.get("Resolution") or {}).get("release") or {}
                 from_file = (release.get("guid", "").startswith("local-file:")
                              or session.get("origin") == "Local files")
-                if from_file != (kind == "local"):
-                    error = f"Ether opened the wrong source for {kind} playback"
-                    continue
                 if (not session.get("preparedOnly") and not session.get("independentRead")
                         and (session.get("viewerState") == "playing"
                              or (session.get("experience") or {}).get("pictured")
                              or (session.get("liveness") == "playing" and session.get("BytesServed", 0) > 0))
                         and time.monotonic() <= deadline):
+                    if from_file != (kind == "local"):
+                        error = f"Ether began {kind} playback from {session.get('origin') or 'an unidentified source'}"
+                        break
                     result, error = "passed", None
                     print(f"{client}: {title} is playing "
                           f"({session.get('origin', 'unknown source')}, {session.get('Decision', 'unknown delivery')})",
                           file=sys.stderr, flush=True)
                     break
-            if result == "passed":
+            if result == "passed" or error.startswith("Ether began "):
                 break
             time.sleep(min(0.5, max(0, deadline - time.monotonic())))
     except Unavailable as exc:
@@ -418,25 +418,37 @@ def plex_prepare(lab, device, server, kind, recent, local_movies):
             tree = lab.tree(device)
         if title is None:
             raise Unavailable("No cold catalogue movie was visible in Plex Movies")
-    cards = [(labels[0], point, ",focused" in line) for line, labels, point in nodes(tree)
-             if "row-scroller-0-" in line and "-focusable " in line and labels]
-    selected = next((i for i, (_, _, focused) in enumerate(cards) if focused), None)
-    wanted = next((i for i, (name, _, _) in enumerate(cards) if name == title), None)
-    if selected is not None and wanted is not None:
-        if selected != wanted:
-            direction = "right" if wanted > selected else "left"
-            lab.press(device, f"{direction}*{abs(wanted - selected)}")
+    if kind == "catalogue":
+        for _ in range(10):
+            cards = [(labels[0], ",focused" in line)
+                     for line, labels, _ in nodes(tree)
+                     if "row-scroller-0-" in line and "-focusable " in line and labels]
+            selected = next((i for i, (_, focused) in enumerate(cards) if focused), None)
+            wanted = next((i for i, (name, _) in enumerate(cards) if name == title), None)
+            if selected is None or wanted is None:
+                raise Unavailable(f"Plex could not focus {title} in the lab movie row")
+            if selected == wanted:
+                break
+            lab.press(device, "right" if wanted > selected else "left")
+            tree = lab.tree(device)
+        else:
+            raise Unavailable(f"Plex could not focus {title} in the lab movie row")
         lab.press(device, "ok")
     else:
         lab.tap(device, item)
-    time.sleep(1)
-    tree = lab.tree(device)
+    for _ in range(3):
+        tree = lab.tree(device)
+        if locate(tree, marker="id=action-button-watch "):
+            break
+        time.sleep(1)
     detail_server = re.search(r"\bid=screen-libraries-([0-9a-f]{40})-", tree)
     if detail_server and detail_server[1] != server:
         raise Unavailable("Plex opened a title on a different server")
     if not any(normalization(title) == normalization(label)
                for _, labels, _ in nodes(tree) for label in labels):
-        raise Unavailable(f"Plex did not open {title}")
+        visible = [label for line, labels, _ in nodes(tree) for label in labels
+                   if "action-button-" not in line][:5]
+        raise Unavailable(f"Plex did not open {title}. Detail labels: {visible}")
     button = require(locate(tree, marker="id=action-button-watch "), "Plex Watch button unavailable")
     if any("id=action-button-watch " in line and ",focused" in line for line in tree.splitlines()):
         button = "ok"
@@ -487,10 +499,13 @@ def jellyfin_prepare(lab, device, kind, recent, tree):
     if kind == "local":
         title = LOCAL_TITLE
         tree = jellyfin_local(lab, device, tree)
-        item = next((point for name, point in jellyfin_cards(tree) if name == title), None)
-        if item is None:
-            item = locate(tree, label=title)
-        lab.tap(device, require(item, f"{title} is missing from Jellyfin Local Test"))
+        if "Showing All items from 'Local Test'" not in tree:
+            raise Unavailable("Jellyfin did not open Local Test")
+        if locate(tree, label=title, marker="id=title "):
+            lab.press(device, "ok")
+        else:
+            item = next((point for name, point in jellyfin_cards(tree) if name == title), None)
+            lab.tap(device, require(item, f"{title} is missing from Jellyfin Local Test"))
     else:
         # The first row on the signed-in lab account is a movie-only fixture.
         row = tree.partition("GridView desc='Recently added in Lab Repro - Fixed Movie Order'")[2]

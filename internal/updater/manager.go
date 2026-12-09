@@ -796,6 +796,9 @@ func (m *Manager) advance(ctx context.Context, now time.Time) {
 		m.state = StateApplying
 		staged := m.staged
 		m.mu.Unlock()
+		if pl.early && cfg.Channel == ChannelBeta && m.playbackResumed() {
+			return
+		}
 		m.apply(now, upd, staged)
 		return
 	}
@@ -823,6 +826,22 @@ func (m *Manager) planLocked(now time.Time, cfg config.Updates, upd *Update) ins
 // quietForLocked reports whether nothing has played for d.
 func (m *Manager) quietForLocked(now time.Time, d time.Duration) bool {
 	return m.lastActive == 0 && !m.idleSince.IsZero() && now.Sub(m.idleSince) >= d
+}
+
+// playbackResumed samples playback again after a download or lease acquisition
+// could have outlasted the session count observed at the start of this step.
+func (m *Manager) playbackResumed() bool {
+	if m.opts.ActiveSessions == nil {
+		return false
+	}
+	active := m.opts.ActiveSessions()
+	if active == 0 {
+		return false
+	}
+	m.mu.Lock()
+	m.lastActive, m.idleSince, m.state = active, time.Time{}, StateWaitingIdle
+	m.mu.Unlock()
+	return true
 }
 
 // needsRecheckLocked holds an automatic install until the feed has been
@@ -1065,6 +1084,10 @@ func (m *Manager) advanceCoordinated(ctx context.Context, now time.Time, cfg con
 		m.log.Info("updater: holding the cluster update lease; draining this node before installing",
 			"version", upd.Version(), "activeSessions", active, "maxDrain", maxDrain(cfg))
 		c.SetDraining(true)
+	}
+	if early && cfg.Channel == ChannelBeta && m.playbackResumed() {
+		m.stopDrain(ctx)
+		return
 	}
 	if early && active > 0 {
 		// Someone started watching: wait for quiet again.

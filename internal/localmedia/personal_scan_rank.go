@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -74,8 +76,13 @@ func (b personalScanRankBatch) finish(ctx context.Context, tx *sql.Tx) error {
 		keys = append(keys, k.kind, k.id)
 	}
 	values := strings.TrimSuffix(strings.Repeat("(?,?),", len(b)), ",")
-	sql := `CREATE TEMP TABLE personal_scan_rank_ids(kind INTEGER,entry_id INTEGER,PRIMARY KEY(kind,entry_id));
-		CREATE TEMP TABLE personal_scan_rank_rows AS SELECT * FROM local_personal_rank_rows WHERE 0;`
+	sql := `CREATE TEMP TABLE IF NOT EXISTS personal_scan_rank_ids(kind INTEGER,entry_id INTEGER,PRIMARY KEY(kind,entry_id));
+		CREATE TEMP TABLE IF NOT EXISTS personal_scan_rank_rows AS SELECT * FROM local_personal_rank_rows WHERE 0;
+		CREATE UNIQUE INDEX IF NOT EXISTS personal_scan_rank_key
+			ON personal_scan_rank_rows(library_id,scope,kind,coverage,ordering,sort_key);
+		CREATE TEMP TABLE IF NOT EXISTS personal_scan_rank_delta AS
+			SELECT library_id,scope,kind,coverage,ordering,prefix,parent,total FROM local_personal_rank_counts WHERE 0;
+		CREATE TEMP TABLE IF NOT EXISTS personal_scan_rank_splits AS SELECT * FROM personal_scan_rank_delta WHERE 0;`
 	if _, err := tx.ExecContext(ctx, sql); err != nil {
 		return err
 	}
@@ -102,19 +109,14 @@ func (b personalScanRankBatch) finish(ctx context.Context, tx *sql.Tx) error {
 	if err := appendPersonalScanRanks(ctx, tx); err != nil {
 		return err
 	}
-	if err := addPersonalScanMembership(ctx, tx, personalRankWatch, "state_watch w", "w.user_id",
-		"w.rating_key="+personalRankRatingKey("r")+" AND w.view_count>0"); err != nil {
-		return err
-	}
-	if err := addPersonalScanMembership(ctx, tx, personalRankFavorite, "favorites_items w", "w.viewer_id",
-		"w.kind='title' AND w.subject_id=CAST("+personalRankRatingKey("r")+" AS TEXT)"); err != nil {
+	if err := updatePersonalScanMembership(ctx, tx); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `
-		DROP TABLE personal_scan_rank_splits;
-		DROP TABLE personal_scan_rank_delta;
-		DROP TABLE personal_scan_rank_rows;
-		DROP TABLE personal_scan_rank_ids;
+		DELETE FROM personal_scan_rank_splits;
+		DELETE FROM personal_scan_rank_delta;
+		DELETE FROM personal_scan_rank_rows;
+		DELETE FROM personal_scan_rank_ids;
 		DELETE FROM `+personalScanRankGuard)
 	return err
 }
@@ -148,22 +150,17 @@ func (b personalScanRankBatch) writeSearch(ctx context.Context, tx *sql.Tx) erro
 }
 
 func appendPersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, `
-		CREATE UNIQUE INDEX personal_scan_rank_key ON personal_scan_rank_rows(library_id,scope,kind,coverage,ordering,sort_key);
-		CREATE TEMP TABLE personal_scan_rank_delta AS
-		SELECT library_id,scope,kind,coverage,ordering,prefix,parent,total FROM local_personal_rank_counts WHERE 0;`); err != nil {
-		return err
-	}
 	if err := summarizePersonalScanRanks(ctx, tx); err != nil {
 		return err
 	}
 	sql := fmt.Sprintf(`
-		CREATE TEMP TABLE personal_scan_rank_splits AS
+		INSERT INTO personal_scan_rank_splits
 		SELECT d.* FROM personal_scan_rank_delta d LEFT JOIN local_personal_rank_counts c
 			ON %[1]s AND c.prefix=d.prefix
 		WHERE COALESCE(c.split,0)=0 AND COALESCE(c.total,0)+d.total>%[2]d;
 
-		INSERT INTO local_personal_rank_rows SELECT * FROM personal_scan_rank_rows;
+		INSERT INTO local_personal_rank_rows SELECT * FROM personal_scan_rank_rows
+		ORDER BY library_id,scope,kind,coverage,ordering,sort_key;
 
 		INSERT INTO local_personal_rank_counts
 		SELECT d.library_id,d.scope,d.kind,d.coverage,d.ordering,d.prefix,d.parent,d.total,
@@ -187,28 +184,18 @@ func appendPersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
 // Partition the sorted additions at existing branch boundaries. A shared
 // prefix is probed and written once even when every file in the batch uses it.
 func summarizePersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
-	type groupKeys struct {
-		group rankRebuildGroup
-		keys  []string
-	}
-	columns := rankGroupColumns + ",sort_key"
-	rows, err := tx.QueryContext(ctx, "SELECT "+columns+" FROM personal_scan_rank_rows ORDER BY "+columns)
+	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT "+rankGroupColumns+" FROM personal_scan_rank_rows")
 	if err != nil {
 		return err
 	}
-	var groups []groupKeys
+	var groups []rankRebuildGroup
 	for rows.Next() {
 		var g rankRebuildGroup
-		var key string
-		if err := rows.Scan(&g.library, &g.scope, &g.kind, &g.mode, &g.ord, &key); err != nil {
+		if err := rows.Scan(&g.library, &g.scope, &g.kind, &g.mode, &g.ord); err != nil {
 			_ = rows.Close()
 			return err
 		}
-		if len(groups) == 0 || groups[len(groups)-1].group != g {
-			groups = append(groups, groupKeys{group: g})
-		}
-		group := &groups[len(groups)-1]
-		group.keys = append(group.keys, key)
+		groups = append(groups, g)
 	}
 	err = rows.Err()
 	_ = rows.Close()
@@ -216,8 +203,28 @@ func summarizePersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	var nodes []rankRebuildSummary
+	var keys []string
 	for _, group := range groups {
-		if err := personalScanRankDeltas(ctx, tx, group.group, "~", group.keys, &nodes); err != nil {
+		rows, err := tx.QueryContext(ctx, "SELECT sort_key FROM personal_scan_rank_rows WHERE "+personalRankWhere+" ORDER BY sort_key", group.args()...)
+		if err != nil {
+			return err
+		}
+		clear(keys)
+		keys = keys[:0]
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			keys = append(keys, key)
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return err
+		}
+		if err := personalScanRankDeltas(ctx, tx, group, "~", keys, &nodes); err != nil {
 			return err
 		}
 	}
@@ -292,34 +299,23 @@ func expandPersonalScanLeaves(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
-	var tree rankRebuildTree
+	var group rankRebuildGroup
 	var prefix string
+	var keys []string
 	var nodes []rankRebuildSummary
-	finish := func() {
-		if len(tree.stack) == 0 {
-			return
-		}
-		start := len(nodes)
-		nodes = tree.finish(nodes)
-		// The delta already wrote the leaf itself and its new total.
-		copy(nodes[start:], nodes[start+1:])
-		nodes = nodes[:len(nodes)-1]
-		for i := start; i < len(nodes); i++ {
-			nodes[i].prefix = prefix + nodes[i].prefix
-			nodes[i].parent = prefix + nodes[i].parent
-		}
-	}
 	for rows.Next() {
 		var g rankRebuildGroup
 		var leaf, key string
 		if err := rows.Scan(&g.library, &g.scope, &g.kind, &g.mode, &g.ord, &leaf, &key); err != nil {
 			return err
 		}
-		if g != tree.group || leaf != prefix {
-			finish()
-			tree, prefix = rankRebuildTree{group: g}, leaf
+		if g != group || leaf != prefix {
+			nodes = appendPersonalScanChildren(nodes, group, prefix, keys)
+			clear(keys)
+			keys = keys[:0]
+			group, prefix = g, leaf
 		}
-		tree.insert(key[len(leaf):])
+		keys = append(keys, key)
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -327,8 +323,49 @@ func expandPersonalScanLeaves(ctx context.Context, tx *sql.Tx) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	finish()
+	nodes = appendPersonalScanChildren(nodes, group, prefix, keys)
 	return writeRankRebuild(ctx, tx, nodes)
+}
+
+func appendPersonalScanChildren(out []rankRebuildSummary, group rankRebuildGroup, parent string, keys []string) []rankRebuildSummary {
+	if len(keys) <= personalRankSpan {
+		return out
+	}
+	for lo := 0; lo < len(keys); {
+		prefix := keys[lo][:len(parent)+1]
+		hi := lo + 1
+		for hi < len(keys) && strings.HasPrefix(keys[hi], prefix) {
+			hi++
+		}
+		out = append(out, rankRebuildSummary{
+			group: group, parent: parent, rankRebuildNode: rankRebuildNode{prefix: prefix, total: hi - lo},
+		})
+		out = appendPersonalScanChildren(out, group, prefix, keys[lo:hi])
+		lo = hi
+	}
+	return out
+}
+
+func updatePersonalScanMembership(ctx context.Context, tx *sql.Tx) error {
+	const upper = rankFolderBase + core.LocalFolderMaxSeq
+	var watched, favorite bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM state_watch WHERE rating_key>? AND rating_key<? AND view_count>0),
+		EXISTS(SELECT 1 FROM favorites_items WHERE kind='title' AND subject_id>? AND subject_id<?)`,
+		rankVideoBase, upper, strconv.FormatInt(rankVideoBase, 10), strconv.FormatInt(upper, 10)).Scan(&watched, &favorite); err != nil {
+		return err
+	}
+	if watched {
+		if err := addPersonalScanMembership(ctx, tx, personalRankWatch, "state_watch w", "w.user_id",
+			"w.rating_key="+personalRankRatingKey("r")+" AND w.view_count>0"); err != nil {
+			return err
+		}
+	}
+	if favorite {
+		return addPersonalScanMembership(ctx, tx, personalRankFavorite, "favorites_items w", "w.viewer_id",
+			"w.kind='title' AND w.subject_id=CAST("+personalRankRatingKey("r")+" AS TEXT)")
+	}
+	return nil
 }
 
 func addPersonalScanMembership(ctx context.Context, tx *sql.Tx, table, source, user, match string) error {

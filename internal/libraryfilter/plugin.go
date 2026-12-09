@@ -630,6 +630,26 @@ func (f *Filter) PluginScoreFloor() float64 {
 	return floor
 }
 
+// PluginOnlyScoreFloor identifies policies whose complete admission
+// predicate is a lower bound on the catalogue score.
+func (f *Filter) PluginOnlyScoreFloor() (float64, bool) {
+	if f.Passive() {
+		return 0, true
+	}
+	if f.pluginCatalogueSQL != "" || f.movieFallback != "hide" || f.showFallback != "hide" || len(f.rules) != 1 {
+		return 0, false
+	}
+	r := f.rules[0]
+	if r.action != "show" || r.typ != "mixed" || len(r.rules) != 1 {
+		return 0, false
+	}
+	c := r.rules[0]
+	if c.field != "rating" || c.op != "gte" || len(c.nums) != 1 {
+		return 0, false
+	}
+	return c.nums[0], true
+}
+
 // PluginRequiredTextFacets returns necessary indexed equalities from a
 // conjunctive allow rule. The caller still evaluates the complete policy.
 func (f *Filter) PluginRequiredTextFacets() []core.KindBrowseFacetAlt {

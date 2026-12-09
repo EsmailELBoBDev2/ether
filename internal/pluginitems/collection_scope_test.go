@@ -221,6 +221,9 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 		}
 		batch[n] = core.KindItem{ID: id, Title: title, Level: "series", Year: 1000 + n, Rating: score, Fields: map[string]json.RawMessage{
 			"contentRating": rawJSON(t, band), "pages": rawJSON(t, n), "reviewTag": rawJSON(t, tag)}}
+		if tag == "chosen" {
+			batch[n].Fields["author"] = rawJSON(t, []map[string]string{{"name": "Shelf Author"}})
+		}
 		refs[n] = core.NewItemRef(plugin, "book", id)
 	}
 	if _, err := s.UpsertItems(ctx, plugin, "book", batch); err != nil {
@@ -310,6 +313,25 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	filteredPage, err = s.Browse(ctx, filteredNumeric)
 	if err != nil || len(filteredPage.Items) != 5 || filteredPage.Items[0].ID != "row-2510" {
 		t.Fatalf("numeric owner filter from the eligible side = %+v, %v", filteredPage, err)
+	}
+	for _, tc := range []struct {
+		q     BrowseQuery
+		count int
+		first string
+	}{
+		{BrowseQuery{Facets: map[string][]string{"pages": {"1950..2549"}}}, 600, "row-1950"},
+		{BrowseQuery{ExcludeFacets: map[string][]string{"reviewTag": {"other"}}}, 40, "row-2510"},
+		{BrowseQuery{PersonID: core.PluginPersonID("Shelf Author")}, 40, "row-2510"},
+	} {
+		tc.q.CollectionID, tc.q.LibraryID, tc.q.AnyLevel, tc.q.Limit, tc.q.Sort = 41, 10, true, 5, "field:pages:asc"
+		plan, err := s.buildBrowsePlan(ctx, tc.q, "", "", "field:pages", "field", false, false, 5, browseTallyInfo{})
+		if err != nil || plan.collectionDriver == nil || plan.collectionDriver.estCount != tc.count {
+			t.Fatalf("collection facet driver=%+v, %v, want estimate %d", plan.collectionDriver, err, tc.count)
+		}
+		page, err := s.Browse(ctx, tc.q)
+		if err != nil || len(page.Items) != 5 || page.Items[0].ID != tc.first {
+			t.Fatalf("facet-led page=%+v, %v", page, err)
+		}
 	}
 	setupViewerStateTables(t, db)
 	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count,last_viewed_at) VALUES(1,?,1,1)`, hits.Items[0].Key); err != nil {

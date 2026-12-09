@@ -667,7 +667,7 @@ func (s *Service) buildBrowsePlan(
 			collectionClauses = append(collectionClauses, browseFacetClause{kind: clauseText, key: facet.Field, vals: facet.Values})
 		}
 		var err error
-		collectionDriver, err = s.collectionFacetDriver(ctx, q, collectionClauses)
+		collectionDriver, err = s.collectionFacetDriver(ctx, q, collectionClauses, limit)
 		if err != nil {
 			return browseQueryPlan{}, err
 		}

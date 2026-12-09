@@ -94,7 +94,7 @@ func writeCollectionRankBuckets(ctx context.Context, tx *sql.Tx, buckets []colle
 
 // A full membership replacement seeds ordered keys in bulk. Single title and
 // chapter updates use the rank triggers and repair only their bucket paths.
-func rebuildCollectionRankBuckets(ctx context.Context, tx *sql.Tx, dialect store.Dialect, id int64) error {
+func rebuildCollectionRankBuckets(ctx context.Context, tx *sql.Tx, dialect store.Dialect, id int64, admission bool) error {
 	// The caller marks the groups under construction in the same transaction.
 	const scope = `collection_id IN (SELECT collection_id FROM plugin_collection_rank_builds)`
 	for _, table := range []string{"plugin_collection_rank_buckets", "plugin_collection_rank_rows"} {
@@ -103,7 +103,7 @@ func rebuildCollectionRankBuckets(ctx context.Context, tx *sql.Tx, dialect store
 		}
 	}
 	items := `SELECT * FROM plugin_collection_items WHERE ` + scope
-	if _, err := tx.ExecContext(ctx, collectionRankEntries(dialect, items)+collectionRankNumeric(dialect, `SELECT * FROM plugin_collection_fields WHERE `+scope)+collectionRankMissing(dialect, items, "")); err != nil {
+	if _, err := tx.ExecContext(ctx, collectionRankEntries(dialect, items, admission)+collectionRankNumeric(dialect, `SELECT * FROM plugin_collection_fields WHERE `+scope, admission)+collectionRankMissing(dialect, items, "", admission)); err != nil {
 		return err
 	}
 	const keys = collectionRankGroup + ",sort_key"
@@ -156,6 +156,11 @@ func rebuildCollectionRankBuckets(ctx context.Context, tx *sql.Tx, dialect store
 		}
 		if n < batchSize {
 			break
+		}
+	}
+	if admission {
+		if err := rebuildRankAdmission(ctx, tx, dialect); err != nil {
+			return err
 		}
 	}
 	var err error

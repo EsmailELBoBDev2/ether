@@ -69,8 +69,8 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	if (tally.totalExact && tally.total == 0) || tally.knownEmpty {
 		return "", 0, true, nil
 	}
-	if q.CollectionID > 0 && !hasCursor && tally.totalExact {
-		next, skipped, indexed, err := s.skipRankedCollection(ctx, q, col, kind, desc, n, tally.total)
+	if q.CollectionID > 0 {
+		next, skipped, indexed, err := s.skipRankedCollection(ctx, q, col, kind, desc, parsed, n, tally)
 		if indexed || err != nil {
 			return next, skipped, indexed, err
 		}

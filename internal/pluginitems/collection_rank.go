@@ -63,7 +63,7 @@ func init() {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_rank_rows; DELETE FROM plugin_collection_rank_buckets;`); err != nil {
 				return err
 			}
-			return seedCollectionRanks(ctx, tx, store.RestoreDialect(ctx))
+			return seedCollectionRanks(ctx, tx, store.RestoreDialect(ctx), true)
 		}, nil
 	}, "plugin_collection_rank_rows", "plugin_collection_rank_buckets")
 }
@@ -76,7 +76,8 @@ func collectionRankMatch(table, row string) string {
 	return strings.Join(cols, " AND ")
 }
 
-func collectionRankSchema(dialect store.Dialect) string {
+func collectionRankSchema(dialect store.Dialect, projected ...bool) string {
+	admission := len(projected) > 0 && projected[0]
 	collation := "BINARY"
 	var fn string
 	if dialect == store.Postgres {
@@ -139,24 +140,30 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PR
  )
  SELECT NEW.collection_id,NEW.library_id,NEW.scope,NEW.ordering,prefix,parent,total,CASE WHEN total>%[2]d THEN 1 ELSE 0 END FROM children;
  UPDATE plugin_collection_rank_buckets SET split=1 WHERE %[3]s AND prefix=NEW.prefix;`, collectionRankMatch("r", "NEW"), collectionRankBucketSize, collectionRankMatch("plugin_collection_rank_buckets", "NEW"))
+	if admission {
+		add = rankRowAdmission(dialect, "NEW", 1, lock("NEW")) + add
+		remove = rankRowAdmission(dialect, "OLD", -1, lock("OLD")) + remove +
+			" DELETE FROM " + collectionAdmission + " WHERE total=0 AND " + collectionRankMatch(collectionAdmission, "OLD") + ";"
+		split += rankSplitAdmission()
+	}
 	// Remove rows before changing their indexed key; the counting triggers
 	// use the same key for insert, delete, and rebuild.
 	removeItem := `DELETE FROM plugin_collection_rank_rows WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref;`
 	const newItem = `SELECT * FROM plugin_collection_items WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref`
 	const oldFieldItem = `SELECT * FROM plugin_collection_items WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref`
-	addItem := collectionRankEntries(dialect, newItem) + collectionRankMissing(dialect, newItem, "")
-	addNumeric := collectionRankNumeric(dialect, `SELECT * FROM plugin_collection_fields WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref AND field=NEW.field`)
+	addItem := collectionRankEntries(dialect, newItem, admission) + collectionRankMissing(dialect, newItem, "", admission)
+	addNumeric := collectionRankNumeric(dialect, `SELECT * FROM plugin_collection_fields WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref AND field=NEW.field`, admission)
 	removeNumeric := `DELETE FROM plugin_collection_rank_rows WHERE collection_id=OLD.collection_id AND item_ref=OLD.item_ref AND ordering='field:'||OLD.field;`
 	removeMissing := `DELETE FROM plugin_collection_rank_rows WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref AND ordering='missing:'||NEW.field;`
-	addMissing := collectionRankMissing(dialect, oldFieldItem, " AND sort.value='field:'||OLD.field")
-	readdNumeric := collectionRankNumeric(dialect, `SELECT * FROM plugin_collection_fields WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref`)
+	addMissing := collectionRankMissing(dialect, oldFieldItem, " AND sort.value='field:'||OLD.field", admission)
+	readdNumeric := collectionRankNumeric(dialect, `SELECT * FROM plugin_collection_fields WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref`, admission)
 	for _, t := range []struct{ table, event, name, when, body string }{
 		{"plugin_collection_rank_rows", "INSERT", "bucket_add", "", add},
 		{"plugin_collection_rank_rows", "DELETE", "bucket_remove", "", remove},
 		{"plugin_collection_rank_buckets", "UPDATE OF total", "split", fmt.Sprintf("NEW.total>%d AND NEW.split=0", collectionRankBucketSize), split},
 		{"plugin_collection_items", "INSERT", "rank_add", "NEW.live=1", addItem + readdNumeric},
 		{"plugin_collection_items", "DELETE", "rank_remove", "OLD.live=1", removeItem},
-		{"plugin_collection_items", "UPDATE", "rank_change", `OLD.live<>NEW.live OR (NEW.live=1 AND (OLD.library_id<>NEW.library_id OR OLD.level<>NEW.level OR OLD.parent_ref<>NEW.parent_ref OR OLD.sort_title<>NEW.sort_title OR OLD.added_at<>NEW.added_at OR OLD.released<>NEW.released OR OLD.year<>NEW.year OR OLD.rating<>NEW.rating OR OLD.idx<>NEW.idx))`, removeItem + addItem + readdNumeric},
+		{"plugin_collection_items", "UPDATE", "rank_change", `OLD.live<>NEW.live OR (NEW.live=1 AND (OLD.library_id<>NEW.library_id OR OLD.level<>NEW.level OR OLD.parent_ref<>NEW.parent_ref OR OLD.sort_title<>NEW.sort_title OR OLD.added_at<>NEW.added_at OR OLD.released<>NEW.released OR OLD.year<>NEW.year OR OLD.rating<>NEW.rating OR OLD.idx<>NEW.idx` + collectionRankAdmissionChanged(admission) + `))`, removeItem + addItem + readdNumeric},
 		{"plugin_collection_fields", "INSERT", "rank_add", "", removeMissing + addNumeric},
 		{"plugin_collection_fields", "DELETE", "rank_remove", "", removeNumeric + addMissing},
 		{"plugin_collection_fields", "UPDATE", "rank_change", "OLD.field<>NEW.field OR OLD.library_id<>NEW.library_id OR OLD.v_int<>NEW.v_int OR OLD.v_real<>NEW.v_real", removeNumeric + addMissing + removeMissing + addNumeric},
@@ -182,7 +189,21 @@ func collectionRankText(dialect store.Dialect, field string) string {
 	return "lower(hex(" + field + "))"
 }
 
-func collectionRankEntries(dialect store.Dialect, seed string) string {
+const collectionRankRowCols = collectionRankGroup + ",sort_key,item_ref,v_text,v_int,v_real"
+
+func collectionRankAdmissionChanged(admission bool) string {
+	if admission {
+		return " OR OLD.rating_level<>NEW.rating_level"
+	}
+	return ""
+}
+
+func collectionRankEntries(dialect store.Dialect, seed string, admission bool) string {
+	cols, rating, join := collectionRankRowCols, "", ""
+	if admission {
+		cols += "," + rankRating
+		rating, join = collectionRankRatingCols("r"), collectionRankRatingJoin("r")
+	}
 	var statements []string
 	for _, ord := range []string{"sort_title", "added_at", "released", "year", "rating", "idx"} {
 		text, integer, real, key := "''", "0", "0", ""
@@ -199,14 +220,19 @@ func collectionRankEntries(dialect store.Dialect, seed string) string {
 		}
 		statements = append(statements, `SELECT r.collection_id,r.library_id,`+
 			`CASE s.n WHEN 1 THEN 'level:'||r.level WHEN 2 THEN 'root' ELSE '' END,'`+ord+`',`+key+
-			`||'!'||`+collectionRankText(dialect, "r.item_ref")+`,r.item_ref,`+text+","+integer+","+real+
-			` FROM source r CROSS JOIN (SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2) s WHERE r.live=1 AND (s.n<>2 OR r.parent_ref='')`)
+			`||'!'||`+collectionRankText(dialect, "r.item_ref")+`,r.item_ref,`+text+","+integer+","+real+rating+
+			` FROM source r`+join+` CROSS JOIN (SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2) s WHERE r.live=1 AND (s.n<>2 OR r.parent_ref='')`)
 	}
-	return "INSERT INTO plugin_collection_rank_rows WITH source AS (" + seed + "), rank_keys(collection_id,library_id,scope,ordering,sort_key,item_ref,v_text,v_int,v_real) AS (" +
+	return "INSERT INTO plugin_collection_rank_rows(" + cols + ") WITH source AS (" + seed + "), rank_keys(" + cols + ") AS (" +
 		strings.Join(statements, " UNION ALL ") + ") SELECT * FROM rank_keys WHERE length(sort_key)<=2200 ON CONFLICT DO NOTHING;"
 }
 
-func collectionRankNumeric(dialect store.Dialect, seed string) string {
+func collectionRankNumeric(dialect store.Dialect, seed string, admission bool) string {
+	cols, rating, join := collectionRankRowCols, "", ""
+	if admission {
+		cols += "," + rankRating
+		rating, join = collectionRankRatingCols("r"), collectionRankRatingJoin("r")
+	}
 	// Each kind declares a numeric field's type once. Floats and integers
 	// retain their distinct ordering and integer precision.
 	fields := `JOIN json_each(k.decl,'$.fields') d ON json_extract(d.value,'$.key')=f.field
@@ -217,25 +243,30 @@ func collectionRankNumeric(dialect store.Dialect, seed string) string {
  JOIN LATERAL jsonb_array_elements_text(CAST(k.decl AS jsonb)->'browse'->'sorts') ds(value) ON ds.value='field:'||f.field`
 		floatType = `d.value->>'type'='float'`
 	}
-	return `INSERT INTO plugin_collection_rank_rows WITH source AS (` + seed + `)
+	return `INSERT INTO plugin_collection_rank_rows(` + cols + `) WITH source AS (` + seed + `)
  SELECT f.collection_id,f.library_id,CASE s.n WHEN 1 THEN 'level:'||r.level WHEN 2 THEN 'root' ELSE '' END,'field:'||f.field,
  (CASE WHEN ` + floatType + ` THEN collection_rank_float(f.v_real) ELSE collection_rank_integer(f.v_int) END)||'!'||` + collectionRankText(dialect, "f.item_ref") + `,
- f.item_ref,'',f.v_int,f.v_real
- FROM source f JOIN plugin_collection_items r ON r.collection_id=f.collection_id AND r.item_ref=f.item_ref
+ f.item_ref,'',f.v_int,f.v_real` + rating + `
+ FROM source f JOIN plugin_collection_items r ON r.collection_id=f.collection_id AND r.item_ref=f.item_ref` + join + `
  JOIN plugin_kinds k ON k.library_id=f.library_id ` + fields + `
  CROSS JOIN (SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2) s WHERE r.live=1 AND (s.n<>2 OR r.parent_ref='')
  ON CONFLICT DO NOTHING;`
 }
 
-func collectionRankMissing(dialect store.Dialect, seed, predicate string) string {
+func collectionRankMissing(dialect store.Dialect, seed, predicate string, admission bool) string {
+	cols, rating, join := collectionRankRowCols, "", ""
+	if admission {
+		cols += "," + rankRating
+		rating, join = collectionRankRatingCols("r"), collectionRankRatingJoin("r")
+	}
 	sorts := `CROSS JOIN json_each(k.decl,'$.browse.sorts') sort`
 	if dialect == store.Postgres {
 		sorts = `CROSS JOIN LATERAL jsonb_array_elements_text(CAST(k.decl AS jsonb)->'browse'->'sorts') sort(value)`
 	}
-	return `INSERT INTO plugin_collection_rank_rows WITH source AS (` + seed + `)
+	return `INSERT INTO plugin_collection_rank_rows(` + cols + `) WITH source AS (` + seed + `)
  SELECT r.collection_id,r.library_id,CASE s.n WHEN 1 THEN 'level:'||r.level WHEN 2 THEN 'root' ELSE '' END,'missing:'||substr(sort.value,7),
- ` + collectionRankText(dialect, "r.sort_title") + `||'!'||` + collectionRankText(dialect, "r.item_ref") + `,r.item_ref,r.sort_title,0,0
- FROM source r JOIN plugin_kinds k ON k.library_id=r.library_id ` + sorts + `
+ ` + collectionRankText(dialect, "r.sort_title") + `||'!'||` + collectionRankText(dialect, "r.item_ref") + `,r.item_ref,r.sort_title,0,0` + rating + `
+ FROM source r` + join + ` JOIN plugin_kinds k ON k.library_id=r.library_id ` + sorts + `
  CROSS JOIN (SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2) s
  WHERE r.live=1 AND (s.n<>2 OR r.parent_ref='') AND substr(sort.value,1,6)='field:'
  AND length(` + collectionRankText(dialect, "r.sort_title") + `)+length(` + collectionRankText(dialect, "r.item_ref") + `)+1<=2200
@@ -243,11 +274,11 @@ func collectionRankMissing(dialect store.Dialect, seed, predicate string) string
  ON CONFLICT DO NOTHING;`
 }
 
-func seedCollectionRanks(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+func seedCollectionRanks(ctx context.Context, tx *sql.Tx, dialect store.Dialect, projected ...bool) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_rank_builds SELECT DISTINCT collection_id FROM plugin_collection_items WHERE TRUE ON CONFLICT DO NOTHING`); err != nil {
 		return err
 	}
-	return rebuildCollectionRankBuckets(ctx, tx, dialect, 0)
+	return rebuildCollectionRankBuckets(ctx, tx, dialect, 0, len(projected) > 0 && projected[0])
 }
 
 func collectionRankScopeFor(q BrowseQuery) string {
@@ -268,7 +299,21 @@ func collectionRankScopeFor(q BrowseQuery) string {
 	return ""
 }
 
-func (s *Service) skipRankedCollection(ctx context.Context, q BrowseQuery, col, kind string, desc bool, n, expected int) (string, int, bool, error) {
+func (s *Service) skipRankedCollection(ctx context.Context, q BrowseQuery, col, kind string, desc bool, cur browseCursor, n int, tally browseTallyInfo) (string, int, bool, error) {
+	filter, known := rankedCollectionFilter(ctx, q)
+	if !known {
+		return "", 0, false, nil
+	}
+	if !tally.totalExact {
+		// Compare the index against the complete physical scope even when
+		// the request independently applies viewer admission.
+		scope := BrowseQuery{CollectionID: q.CollectionID, LibraryID: q.LibraryID, Level: q.Level, Levels: q.Levels, AnyLevel: q.AnyLevel}
+		var err error
+		tally, err = s.collectionBrowseTally(ctx, scope, "", strings.TrimSpace(q.Level))
+		if err != nil {
+			return "", 0, false, err
+		}
+	}
 	opts := &sql.TxOptions{ReadOnly: true}
 	if store.DialectOf(s.db) == store.Postgres {
 		opts.Isolation = sql.LevelRepeatableRead
@@ -279,40 +324,60 @@ func (s *Service) skipRankedCollection(ctx context.Context, q BrowseQuery, col, 
 	}
 	defer tx.Rollback()
 	group := []any{q.CollectionID, int64(q.LibraryID), collectionRankScopeFor(q), col}
-	valued, err := collectionRankTotal(ctx, tx, group)
-	if err != nil {
-		return "", 0, false, err
-	}
-	var missingGroup []any
-	total := valued
+	groups := [][]any{group}
 	if kind == "field" {
-		missingGroup = []any{group[0], group[1], group[2], "missing:" + strings.TrimPrefix(col, "field:")}
-		missing, err := collectionRankTotal(ctx, tx, missingGroup)
+		groups = append(groups, []any{group[0], group[1], group[2], "missing:" + strings.TrimPrefix(col, "field:")})
+	}
+	physical := 0
+	for _, group := range groups {
+		count, err := collectionRankTotal(ctx, tx, group)
 		if err != nil {
 			return "", 0, false, err
 		}
-		total += missing
+		physical += count
 	}
-	// A kind declaration may have changed since its projection was rebuilt.
-	// Likewise, combinations of levels need the complete ordering coverage.
-	if total != expected {
+	if physical != tally.total {
 		return "", 0, false, nil
 	}
-	if n >= total {
-		return "", total, true, nil
+
+	counts := make([]int, len(groups))
+	var total int
+	for i, group := range groups {
+		counts[i], err = filter.count(ctx, tx, group)
+		if err != nil {
+			return "", 0, false, err
+		}
+		total += counts[i]
+	}
+	var before int
+	if cur.ItemRef != "" || cur.StartPhase {
+		if cur.Sort != col || cur.Desc != desc || cur.Phase < 0 || cur.Phase >= len(groups) {
+			return "", 0, false, nil
+		}
+		if cur.Phase == 1 {
+			before = counts[0]
+		}
+		position, found, err := filter.position(ctx, tx, groups[cur.Phase], desc && cur.Phase == 0, cur, kind)
+		if err != nil || !found {
+			return "", 0, false, err
+		}
+		before += position
+	}
+	if n >= total-before {
+		return "", total - before, true, nil
 	}
 
-	offset, backward := n-1, desc
+	offset, backward := before+n-1, desc
 	cursor := browseCursor{Sort: col, Desc: desc}
-	if kind == "field" && n >= valued {
+	if kind == "field" && before+n >= counts[0] {
 		cursor.Phase = 1
-		if n == valued {
+		if before+n == counts[0] {
 			cursor.StartPhase = true
 			return encodeBrowseCursor(cursor), n, true, nil
 		}
-		group, offset, backward = missingGroup, n-valued-1, false
+		group, offset, backward = groups[1], before+n-counts[0]-1, false
 	}
-	ref, value, err := collectionRankBoundary(ctx, tx, group, backward, offset)
+	ref, value, err := collectionRankBoundary(ctx, tx, group, backward, offset, filter)
 	if err != nil {
 		return "", 0, false, err
 	}
@@ -335,51 +400,39 @@ func collectionRankTotal(ctx context.Context, tx *sql.Tx, group []any) (int, err
 
 // The count path and leaf seek use the same read snapshot. The only
 // physical OFFSET is the remaining position inside the selected leaf.
-func collectionRankBoundary(ctx context.Context, tx *sql.Tx, group []any, desc bool, offset int) (string, browseSortValue, error) {
+func collectionRankBoundary(ctx context.Context, tx *sql.Tx, group []any, desc bool, offset int, filter collectionRankFilter) (string, browseSortValue, error) {
 	var val browseSortValue
-	dir, op := "ASC", ">="
+	dir := "ASC"
 	if desc {
-		dir, op = "DESC", "<"
+		dir = "DESC"
 	}
 	parent := "~"
 	for {
-		rows, err := tx.QueryContext(ctx, `SELECT prefix,total,split FROM plugin_collection_rank_buckets WHERE `+collectionRankGroupWhere+` AND parent=? ORDER BY prefix `+dir, append(group, parent)...)
+		buckets, err := filter.buckets(ctx, tx, group, parent, dir)
 		if err != nil {
 			return "", val, err
 		}
-		var prefix string
-		var found bool
-		var split int
-		for rows.Next() {
-			var size int
-			if err = rows.Scan(&prefix, &size, &split); err != nil {
-				rows.Close()
-				return "", val, err
+		found := false
+		for _, bucket := range buckets {
+			if offset >= bucket.size {
+				offset -= bucket.size
+				continue
 			}
-			if offset < size {
-				found = true
+			found = true
+			if bucket.split != 0 {
+				parent = bucket.prefix
 				break
 			}
-			offset -= size
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return "", val, err
+			var ref string
+			where, extra := filter.rowSQL()
+			args := append(append([]any(nil), group...), bucket.prefix, bucket.prefix+"~")
+			args = append(args, extra...)
+			err = tx.QueryRowContext(ctx, `SELECT item_ref,v_text,v_int,v_real FROM plugin_collection_rank_rows WHERE `+collectionRankGroupWhere+
+				` AND sort_key>=? AND sort_key<?`+where+` ORDER BY sort_key `+dir+` LIMIT 1 OFFSET ?`, append(args, offset)...).Scan(&ref, &val.Str, &val.Int, &val.Float)
+			return ref, val, err
 		}
 		if !found {
 			return "", val, fmt.Errorf("collection rank bucket missing for %s", group[3])
 		}
-		if split != 0 {
-			parent = prefix
-			continue
-		}
-		if desc {
-			prefix += "~"
-		}
-		var ref string
-		err = tx.QueryRowContext(ctx, `SELECT item_ref,v_text,v_int,v_real FROM plugin_collection_rank_rows WHERE `+collectionRankGroupWhere+
-			` AND sort_key`+op+`? ORDER BY sort_key `+dir+` LIMIT 1 OFFSET ?`, append(group, prefix, offset)...).Scan(&ref, &val.Str, &val.Int, &val.Float)
-		return ref, val, err
 	}
 }

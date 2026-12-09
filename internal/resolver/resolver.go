@@ -1511,8 +1511,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	// Preserve a verified play's exact payload as ranking input even when
 	// its profile has changed or another release now ranks ahead of it.
-	if prepared == nil && playPick.optimistic && len(playPick.nzb) > 0 && rememberedVersionEligible(req.Client.Protocol, playPick.release) &&
-		s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(playPick.release)) {
+	if prepared == nil && len(playPick.nzb) > 0 && rememberedVersionEligible(req.Client.Protocol, playPick.release) &&
+		(playPick.verified && playPick.profile != profileIdentity ||
+			playPick.optimistic && s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(playPick.release))) {
 		prepared = &core.Resolution{Title: t.Key, Release: playPick.release, NZB: playPick.nzb,
 			HealthVerified: true, ProfileIdentity: playPick.profile}
 		ctx = context.WithValue(ctx, preparedAutoKey{}, prepared)

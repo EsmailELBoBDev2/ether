@@ -770,6 +770,7 @@
   "m_0215a022388178": "Smart filter",
   "m_021615348c9ddd": "Gör den här servern till den första noden. Ether säkerhetskopierar dina data och flyttar dina inställningar, tittare och historik till PostgreSQL.",
   "m_0216a4d9349a81": "Enhet godkänd",
+  "m_021762a162e479": "Titlar du har tagit bort för hand hålls utanför vid varje ombyggnad.",
   "m_0217c8644a014d": "DVD",
   "m_021838b76c4ffe": "I ordning",
   "m_021911f6223d5e": "Titlar visas här när de läggs till i katalogen.",
@@ -2591,6 +2592,7 @@
     "other": "{count} kanaler · ingen i bruk än"
   },
   "m_06e1071973b63e": "Inga konton matchar detta filter",
+  "m_06e12def19311f": "Borttagna titlar",
   "m_06e1df016b6fba": "Inga indexerare aktiverade",
   "m_06e1f27362a9e8": "Ställer in {channel}…",
   "m_06e29bd901437e": "Exponeringar",

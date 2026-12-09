@@ -781,6 +781,7 @@
   "m_0215a022388178": "Filtro inteligente",
   "m_021615348c9ddd": "Torne este servidor o primeiro nó. O Ether faz backup dos seus dados e move suas configurações, espectadores e histórico para o PostgreSQL.",
   "m_0216a4d9349a81": "Dispositivo aprovado",
+  "m_021762a162e479": "Títulos que você removeu manualmente ficam de fora em toda reconstrução.",
   "m_0217c8644a014d": "DVD",
   "m_021838b76c4ffe": "Em ordem",
   "m_021911f6223d5e": "Os títulos aparecem aqui quando são adicionados ao catálogo.",
@@ -2644,6 +2645,7 @@
     "other": "{count} canais · nenhum em uso ainda"
   },
   "m_06e1071973b63e": "Nenhuma conta corresponde a este filtro",
+  "m_06e12def19311f": "Títulos removidos",
   "m_06e1df016b6fba": "Nenhum indexador ativado",
   "m_06e1f27362a9e8": "Sintonizando {channel}…",
   "m_06e29bd901437e": "Impressões",

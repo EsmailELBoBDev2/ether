@@ -7892,6 +7892,32 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json({ days: activity() });
     }
 
+    if (seg[0] === "collections" && seg[1] && seg[2] === "members" && method === "POST") {
+      const wanted = decodeURIComponent(seg[1]);
+      const current = state.collections.find(
+        (c, i) => c.id === wanted || (/^\d+$/.test(wanted) && 31 + i === Number(wanted)),
+      );
+      if (!current) return err(404, "not_found", "no such collection");
+      const input = body as { add?: string[]; remove?: string[] };
+      const removed = new Set(current.excludeKeys ?? []);
+      for (const key of input.remove ?? []) removed.add(key);
+      for (const key of input.add ?? []) {
+        removed.delete(key);
+        const picked = current.sources.find(
+          (src): src is Extract<Source, { kind: "titles" }> => src.kind === "titles",
+        );
+        if (picked && !picked.keys.includes(key)) picked.keys = [...picked.keys, key];
+        else if (!picked) current.sources.push({ kind: "titles", keys: [key] });
+      }
+      current.excludeKeys = [...removed];
+      return json({
+        collection: current,
+        added: input.add?.length ?? 0,
+        removed: input.remove?.length ?? 0,
+        skipped: 0,
+      });
+    }
+
     if (seg[0] === "collections" && seg[1] === "addon-imports" && seg[2]) {
       const addonId = decodeURIComponent(seg[2]);
       if (seg[3] === "sync" && method === "POST") {

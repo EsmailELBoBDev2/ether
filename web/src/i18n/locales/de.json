@@ -770,6 +770,7 @@
   "m_0215a022388178": "Intelligenter Filter",
   "m_021615348c9ddd": "Mache diesen Server zum ersten Knoten. Ether sichert deine Daten und verschiebt Einstellungen, Zuschauer und Verlauf nach PostgreSQL.",
   "m_0216a4d9349a81": "Gerät freigegeben",
+  "m_021762a162e479": "Von Hand entfernte Titel bleiben bei jedem Neuaufbau draußen.",
   "m_0217c8644a014d": "DVD",
   "m_021838b76c4ffe": "Der Reihe nach",
   "m_021911f6223d5e": "Titel erscheinen hier, sobald sie zum Katalog hinzugefügt wurden.",
@@ -2591,6 +2592,7 @@
     "other": "{count} Kanäle · noch keiner in Verwendung"
   },
   "m_06e1071973b63e": "Keine Konten entsprechen diesem Filter",
+  "m_06e12def19311f": "Entfernte Titel",
   "m_06e1df016b6fba": "Keine Indexer aktiviert",
   "m_06e1f27362a9e8": "{channel} wird eingestellt…",
   "m_06e29bd901437e": "Impressionen",

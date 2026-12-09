@@ -781,6 +781,7 @@
   "m_0215a022388178": "Filtre intelligent",
   "m_021615348c9ddd": "Faites de ce serveur le premier nœud. Ether sauvegarde vos données et transfère vos paramètres, spectateurs et historique vers PostgreSQL.",
   "m_0216a4d9349a81": "Appareil approuvé",
+  "m_021762a162e479": "Les titres retirés à la main restent exclus à chaque reconstruction.",
   "m_0217c8644a014d": "DVD",
   "m_021838b76c4ffe": "Dans l’ordre",
   "m_021911f6223d5e": "Les titres apparaissent ici après leur ajout au catalogue.",
@@ -2644,6 +2645,7 @@
     "other": "{count} chaînes · aucune utilisée pour l’instant"
   },
   "m_06e1071973b63e": "Aucun compte ne correspond à ce filtre",
+  "m_06e12def19311f": "Titres retirés",
   "m_06e1df016b6fba": "Aucun indexeur activé",
   "m_06e1f27362a9e8": "Accès à {channel}…",
   "m_06e29bd901437e": "Impressions",

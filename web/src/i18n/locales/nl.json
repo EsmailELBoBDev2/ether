@@ -770,6 +770,7 @@
   "m_0215a022388178": "Slim filter",
   "m_021615348c9ddd": "Maak van deze server de eerste node. Ether maakt een back-up van je gegevens en verplaatst je instellingen, kijkers en geschiedenis naar PostgreSQL.",
   "m_0216a4d9349a81": "Apparaat goedgekeurd",
+  "m_021762a162e479": "Titels die je met de hand hebt verwijderd, blijven bij elke herbouw weg.",
   "m_0217c8644a014d": "DVD",
   "m_021838b76c4ffe": "Op volgorde",
   "m_021911f6223d5e": "Titels verschijnen hier zodra ze aan de catalogus zijn toegevoegd.",
@@ -2591,6 +2592,7 @@
     "other": "{count} kanalen · nog geen in gebruik"
   },
   "m_06e1071973b63e": "Geen accounts komen overeen met dit filter",
+  "m_06e12def19311f": "Verwijderde titels",
   "m_06e1df016b6fba": "Geen indexers ingeschakeld",
   "m_06e1f27362a9e8": "{channel} afstemmen…",
   "m_06e29bd901437e": "Vertoningen",

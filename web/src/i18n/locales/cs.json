@@ -792,6 +792,7 @@
   "m_0215a022388178": "Chytrý filtr",
   "m_021615348c9ddd": "Udělejte z tohoto serveru první uzel. Ether zálohuje vaše data a přesune nastavení, diváky a historii do PostgreSQL.",
   "m_0216a4d9349a81": "Zařízení schváleno",
+  "m_021762a162e479": "Tituly, které jste ručně odebrali, zůstanou mimo při každém novém sestavení.",
   "m_0217c8644a014d": "DVD",
   "m_021838b76c4ffe": "V pořadí",
   "m_021911f6223d5e": "Tituly se zde zobrazí po přidání do katalogu.",
@@ -2697,6 +2698,7 @@
     "other": "{count} kanálů · zatím se žádný nepoužívá"
   },
   "m_06e1071973b63e": "Tomuto filtru neodpovídají žádné účty",
+  "m_06e12def19311f": "Odebrané tituly",
   "m_06e1df016b6fba": "Žádné indexery nejsou zapnuté",
   "m_06e1f27362a9e8": "Přepínání na {channel}…",
   "m_06e29bd901437e": "Zobrazení",

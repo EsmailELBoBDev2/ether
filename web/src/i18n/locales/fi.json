@@ -770,6 +770,7 @@
   "m_0215a022388178": "Älykäs suodatin",
   "m_021615348c9ddd": "Tee tästä palvelimesta ensimmäinen solmu. Ether varmuuskopioi tietosi ja siirtää asetuksesi, katselijasi ja historiasi PostgreSQL:ään.",
   "m_0216a4d9349a81": "Laite hyväksytty",
+  "m_021762a162e479": "Käsin poistamasi nimikkeet pysyvät poissa jokaisessa uudelleenrakennuksessa.",
   "m_0217c8644a014d": "DVD",
   "m_021838b76c4ffe": "Järjestyksessä",
   "m_021911f6223d5e": "Nimikkeet näkyvät tässä, kun ne on lisätty luetteloon.",
@@ -2591,6 +2592,7 @@
     "other": "{count} kanavaa · ei vielä yhtään käytössä"
   },
   "m_06e1071973b63e": "Yksikään tili ei vastaa tätä suodatinta",
+  "m_06e12def19311f": "Poistetut nimikkeet",
   "m_06e1df016b6fba": "Yhtään indeksoijaa ei ole käytössä",
   "m_06e1f27362a9e8": "Virittäydytään kanavalle {channel}…",
   "m_06e29bd901437e": "Näyttökerrat",

@@ -218,6 +218,7 @@ type brokerSession struct {
 	clientID              string
 	playbackID            string
 	confirmedPlayback     bool // accepted playing timeline for this binding
+	playbackInfoAt        time.Time
 	caps                  core.ClientCaps
 	opts                  core.DecideOptions
 	decision              core.Decision
@@ -654,7 +655,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		defer func() {
 			failureReq := req
 			failureReq.Viewer = v
-			b.reportPlaybackFailure(ctx, "plan", failureReq, failureTitle, planErr)
+			b.reportPlaybackFailure(ctx, "plan", failureReq, failureTitle, planErr, requested)
 		}()
 	}
 
@@ -949,7 +950,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if !core.PrerollPreparation(ctx) {
 		if !b.reservePlan(v.ID) {
 			if play {
-				b.recordPlanLimit(v, title, req.Caps, requested)
+				b.recordPlanLimit(ctx, v, title, req.Caps, requested)
 			}
 			return frontend.PlayPlan{}, core.ErrStreamLimit
 		}
@@ -1321,11 +1322,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	direct, remux, transcoding := b.planAlternatives(ps, req)
 	hls, hlsContainer := b.hlsPlanOutput(ps, req, dec)
 	httpOK, httpContainer := b.httpPlanOutput(ps, req, dec)
-	var relID, releaseName string
+	var relID string
 	var autoReason core.AutoSelectionReason
 	if ps.Resolution != nil {
 		relID = ps.Resolution.Release.ID
-		releaseName = frontend.ReleaseDisplayName(ps.Resolution.Release)
 		if req.Protocol == "vela" && !pinned && (automatic || ps.Resolution.AutoSelectionReason == core.AutoSourceBelow4K) {
 			switch {
 			case rememberedFallback && relID == release:
@@ -1340,7 +1340,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		caps := ps.Client
 		versionCaps = &caps
 	}
-	return frontend.PlayPlan{AutoSelectionReason: autoReason, SourceChosenAt: sourceChosenAt, DecisionAt: decisionAt, ID: id, Media: publicMedia(ps.Info), Decision: dec, SelectedSubtitle: sideSubtitleStream(ps, req, dec), DirectPlay: direct, DirectStream: remux, Transcoding: transcoding, VideoTranscodingOff: req.Channel == "" && b.videoOff(req.Caps), HLS: hls, HLSContainer: hlsContainer, HTTP: httpOK, HTTPContainer: httpContainer, ETag: etag, VersionHandle: versionHandle, VersionCaps: versionCaps, ReleaseID: relID, ReleaseName: releaseName, OriginalOverClientCap: originalChoice}, nil
+	return frontend.PlayPlan{AutoSelectionReason: autoReason, SourceChosenAt: sourceChosenAt, DecisionAt: decisionAt, ID: id, Media: publicMedia(ps.Info), Decision: dec, SelectedSubtitle: sideSubtitleStream(ps, req, dec), DirectPlay: direct, DirectStream: remux, Transcoding: transcoding, VideoTranscodingOff: req.Channel == "" && b.videoOff(req.Caps), HLS: hls, HLSContainer: hlsContainer, HTTP: httpOK, HTTPContainer: httpContainer, ETag: etag, VersionHandle: versionHandle, VersionCaps: versionCaps, ReleaseID: relID, ReleaseName: frontend.PlayingReleaseName(ps), SourceOrigin: frontend.PlayingSourceOrigin(ps), OriginalOverClientCap: originalChoice}, nil
 }
 func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSession frontend.Session, openErr error) {
 	opened := b.deps.Now()
@@ -1372,7 +1372,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		failureTitle = &core.Title{Title: p.source.TitleName}
 	}
 	defer func() {
-		b.reportPlaybackFailure(ctx, "open", p.request, failureTitle, cmp.Or(failureReason, openErr))
+		b.reportPlaybackFailure(ctx, "open", p.request, failureTitle, cmp.Or(failureReason, openErr), opened)
 	}()
 	gateKey := ownerGateKey(v.ID, p.request.Caps.ClientID)
 	if p.live && p.request.Multiview != nil && p.request.Multiview.GroupID != "" {
@@ -1549,6 +1549,9 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	}
 	s := &brokerSession{versionAdmission: p.versionAdmission, autoSubtitleIdentity: new(int), manualSubtitle: p.request.Intent.SubtitleSet || (p.request.Intent.Hints != nil && p.request.Intent.Hints.ManualSubtitle), public: copySession(session), grant: grant, playID: ps.ID, clientID: p.request.Caps.ClientID, playbackID: playbackID, caps: p.request.Caps, opts: p.request.Intent.Options, decision: p.decision, allowTranscoding: p.request.Intent.AllowTranscoding, versionHandle: p.versionHandle, detailSource: normalizeVersionHandle(p.request.DetailSource), exactRelease: p.exactRelease, autoRelease: p.autoRelease, sourcePinned: p.pinned, sourceETag: p.etag, clientCap: p.clientCap, deliverySession: deliverySession}
 	s.discAuthored = p.discAuthored
+	if p.request.Intent.PlaybackInfoPlay {
+		s.playbackInfoAt = session.StartedAt
+	}
 	barrier, barrierErr := b.admitSessionBarrier(ctx, v.ID, string(req.Protocol), p.request.Device.ID, p.request.Item, ps.ID, id)
 	if barrierErr != nil {
 		if errors.Is(barrierErr, errTransferCommitUnknown) {
@@ -1849,10 +1852,12 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 			// Static playback opens a second session and retires the one
 			// PlaybackInfo minted. Infuse keeps reporting that first id.
 			// A bare stop still does not rewind a resume point.
-			if item != 0 && b.policy(a.Protocol).DistributedBindings && (t.Position > 0 || t.Duration > 0) {
-				if err := b.recordItemTimeline(ctx, a, id, item, t); err != nil {
-					return err
+			if item != 0 && b.policy(a.Protocol).DistributedBindings && !mediaBrowserStopWithoutProgress(a.Protocol, t) && (t.Position > 0 || t.Duration > 0) {
+				viewer, err := b.viewer(ctx, a.Viewer)
+				if err != nil || viewer == nil {
+					return core.ErrUnauthorized
 				}
+				return b.recordItemTimeline(ctx, a, viewer, id, item, t)
 			}
 			return nil
 		}
@@ -2005,6 +2010,9 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		}
 		return nil
 	}
+	if mediaBrowserStopWithoutProgress(s.public.Protocol, t) {
+		return b.stopLocked(ctx, s)
+	}
 	if err := b.observeSubtitleSelection(ctx, s, t); err != nil && !errors.Is(err, core.ErrSourceChanged) {
 		rollbackSequence()
 		return err
@@ -2053,7 +2061,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		AcceptProgress(context.Context, int64, core.RatingKey, time.Duration, time.Duration, string) (func(), error)
 	}); ok && s.public.Protocol == "vela" && s.public.Item.Kind() != core.KindExtra {
 		notify, err = progress.AcceptProgress(ctx, s.public.ViewerID, s.public.Item, t.Position, t.Duration, t.State)
-	} else {
+	} else if !mediaBrowserStartAtZero(s.public.Protocol, t) {
 		err = RecordProgress(ctx, b.deps.Progress, s.public.ViewerID, s.public.Item, t.Position, t.Duration, t.State)
 	}
 	if err != nil {
@@ -2115,18 +2123,16 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 
 // recordItemTimeline writes a Jellyfin or Emby watch update without stopping
 // the playback that replaced this session.
-func (b *Broker) recordItemTimeline(ctx context.Context, a frontend.SessionAccess, sessionID string, item core.RatingKey, t frontend.Timeline) error {
-	viewer, err := b.viewer(ctx, a.Viewer)
-	if err != nil || viewer == nil {
-		return core.ErrUnauthorized
-	}
+func (b *Broker) recordItemTimeline(ctx context.Context, a frontend.SessionAccess, viewer *core.Viewer, sessionID string, item core.RatingKey, t frontend.Timeline) error {
 	origin := t.PlaybackID
 	if origin == "" {
 		origin = sessionID
 	}
 	ctx = state.WithOrigin(ctx, state.Origin{Surface: a.Protocol, SessionID: origin, ClientID: a.Device.ID})
-	if err := RecordProgress(ctx, b.deps.Progress, viewer.ID, item, t.Position, t.Duration, t.State); err != nil {
-		return err
+	if !mediaBrowserStartAtZero(a.Protocol, t) {
+		if err := RecordProgress(ctx, b.deps.Progress, viewer.ID, item, t.Position, t.Duration, t.State); err != nil {
+			return err
+		}
 	}
 	if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
 		progress.PlaybackProgress(viewer.ID, clientKey(a.Protocol, a.Device), item, t.Position, t.State)
@@ -2261,15 +2267,10 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 			return err
 		}
 	}
-	ctx = state.WithOrigin(ctx, state.Origin{Surface: a.Protocol, SessionID: t.PlaybackID, ClientID: a.Device.ID})
-	if err := RecordProgress(ctx, b.deps.Progress, viewer.ID, item, t.Position, t.Duration, t.State); err != nil {
-		return err
-	}
-	if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
-		progress.PlaybackProgress(viewer.ID, clientKey(a.Protocol, a.Device), item, t.Position, t.State)
-	}
-	if b.deps.OnTimeline != nil {
-		b.deps.OnTimeline(viewer, item, t.Position, t.Duration, t.State)
+	if !mediaBrowserStopWithoutProgress(a.Protocol, t) {
+		if err := b.recordItemTimeline(ctx, a, viewer, t.PlaybackID, item, t); err != nil {
+			return err
+		}
 	}
 	if t.State == "playing" || t.State == "paused" {
 		if err := b.keepItemSessionsActive(ctx, viewer.ID, a, item, t); err != nil {

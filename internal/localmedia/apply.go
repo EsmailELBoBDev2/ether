@@ -143,24 +143,64 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 	return out, nil
 }
 
+// dirsNeedingIdentify finds files that need another pass even if the scanner
+// skipped their directory because its contents have not changed.
+func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, hasArr func(string) bool, selected map[string]bool) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT dir, relpath, match_state, match_source, title_key FROM local_files
+		WHERE root_id=? AND missing_since=0 AND manual=0 AND unreadable=0
+		AND match_source<>'arr' AND match_state<>'ignored' AND kind IN (?,?,?)`,
+		rootID, int(KindVideo), int(KindDisc), int(KindStrm))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var dir string
+		var rel, source string
+		var state string
+		var key core.RatingKey
+		if err := rows.Scan(&dir, &rel, &state, &source, &key); err != nil {
+			return err
+		}
+		if !selected[dir] && needsIdentify(rel, state, source, key, hasArr) {
+			selected[dir] = true
+		}
+	}
+	return rows.Err()
+}
+
+func needsIdentify(rel, state, source string, key core.RatingKey, hasArr func(string) bool) bool {
+	switch state {
+	case StateUnmatched, StateNeedsLook:
+		return true
+	case StateMatched:
+		return (source == "nfo" && key == 0) ||
+			(source != "arr" && hasArr(rel))
+	case StatePersonal:
+		return hasArr(rel)
+	default:
+		return false
+	}
+}
+
 // Only carry the facts identification and runtime review need across the
 // matching window. In particular, don't load the existing match payload.
 type identifyFile struct {
-	id, size, mtime    int64
-	relPath, probe     string
-	kind               Kind
-	manual, unreadable bool
+	id, size, mtime int64
+	relPath, probe  string
+	kind            Kind
+	partContext     bool
 }
 
-func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string) ([]identifyFile, error) {
+func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string, hasArr func(string) bool) ([]identifyFile, error) {
 	normDir, err := normalizeDirPrefix(dir)
 	if err != nil {
 		return nil, err
 	}
 	// As in ListFilesInDir, sort after the directory seek. An SQL sort
 	// can make SQLite walk the whole root before it has statistics.
-	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,probe,manual,unreadable
-		FROM local_files WHERE root_id=? AND dir=? AND match_state='unmatched' AND missing_since=0`, rootID, normDir)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,probe,match_state,match_source,title_key
+		FROM local_files WHERE root_id=? AND dir=? AND missing_since=0 AND manual=0 AND unreadable=0`, rootID, normDir)
 	if err != nil {
 		return nil, err
 	}
@@ -169,11 +209,18 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 	for rows.Next() {
 		var f identifyFile
 		var probe sql.NullString
-		var manual, unreadable int
-		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &probe, &manual, &unreadable); err != nil {
+		var state string
+		var source string
+		var key core.RatingKey
+		if err := rows.Scan(&f.id, &f.relPath, &f.size, &f.mtime, &f.kind, &probe, &state, &source, &key); err != nil {
 			return nil, err
 		}
-		f.probe, f.manual, f.unreadable = probe.String, manual != 0, unreadable != 0
+		// Secondary parts must be visible to the identifier on retry.
+		f.partContext = state == StateIgnored && (f.kind == KindVideo || f.kind == KindStrm)
+		if !f.partContext && !needsIdentify(f.relPath, state, source, key, hasArr) {
+			continue
+		}
+		f.probe = probe.String
 		files = append(files, f)
 	}
 	slices.SortFunc(files, func(a, b identifyFile) int { return strings.Compare(a.relPath, b.relPath) })

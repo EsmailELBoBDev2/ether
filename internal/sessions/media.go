@@ -82,7 +82,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	if !req.PrepareOnly && viewer.ID == s.public.ViewerID {
 		request := frontend.PlanRequest{Viewer: viewer, Item: s.public.Item, Channel: s.public.Channel, Protocol: a.Protocol, Device: a.Device, Caps: s.caps}
-		defer func() { b.reportPlaybackFailure(ctx, "delivery", request, nil, streamErr) }()
+		defer func() { b.reportPlaybackFailure(ctx, "delivery", request, nil, streamErr, time.Time{}) }()
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -1029,7 +1029,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	}
 	isDirectHop := len(parts) == 4 && parts[1] == "direct" && parts[2] != "" && parts[3] == "file"
 	if isDirectHop {
-		if r.Method != http.MethodGet || caps.RequestHeaderCredential(r) ||
+		if r.Method != http.MethodGet ||
 			r.URL.RawQuery != "" || r.URL.ForceQuery || strings.Contains(wireURI(r), "?") {
 			http.NotFound(w, r)
 			return
@@ -1111,6 +1111,10 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	}
 	var viewer *core.Viewer
 	if isDirectHop {
+		if !caps.DirectRequestHeadersSafe(r, s.public.Protocol) {
+			http.NotFound(w, r)
+			return
+		}
 		hop, hopOK := b.deliveryHops.take(b.deliveryNow(), parts[2], s.public.ID, s.public.Protocol)
 		if !hopOK || hop.viewerID != s.public.ViewerID || hop.playID != s.playID || requestCarriesGrant(r, s) {
 			b.logMasterFailure(r, s.public.ID, "media delivery hop denied")
@@ -1170,11 +1174,25 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	if isDirectHop {
 		tail = parts[3:]
 	}
+	// The scoped grant ties the GET to the viewer, device and item matched by
+	// PlaybackInfo. A stale binding or a header-only request proves no attempt.
+	if r.Method == http.MethodGet && len(tail) == 1 && tail[0] == "file" &&
+		!s.playbackInfoAt.IsZero() && b.deps.Now().Sub(s.playbackInfoAt) <= 2*time.Minute {
+		if observer, ok := b.deps.Playback.(interface{ NotePlaybackInfoRead(string) }); ok {
+			observer.NotePlaybackInfoRead(s.playID)
+		}
+	}
 	if s.originalFailure && len(tail) == 1 && tail[0] == "file" {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Ether-Playback-Error", "version_unavailable")
 		w.WriteHeader(http.StatusConflict)
 		return
+	}
+	if r.Method == http.MethodGet && len(tail) == 1 {
+		switch tail[0] {
+		case "file", "master.m3u8", "index.m3u8", "stream":
+			core.NotePlaybackMediaRequest(r.Context(), b.deps.Playback, s.playID)
+		}
 	}
 	if b.serveAudioRendition(w, r, s, tail) {
 		return
@@ -1566,19 +1584,20 @@ func (b *Broker) logMasterFailure(r *http.Request, sessionID, reason string) {
 
 // PlayingRelease reports the release the session's playback reads now,
 // after any failover. It reads the live playback session; it never resolves.
-func (b *Broker) PlayingRelease(ctx context.Context, a frontend.SessionAccess, id string) (core.Release, core.MediaInfo, error) {
+func (b *Broker) PlayingRelease(ctx context.Context, a frontend.SessionAccess, id string) (frontend.PlayingReleaseState, error) {
 	s, _, err := b.accessSession(ctx, a, id, false)
 	if err != nil {
-		return core.Release{}, core.MediaInfo{}, err
+		return frontend.PlayingReleaseState{}, err
 	}
 	if s.live || s.playID == "" || b.deps.Playback == nil {
-		return core.Release{}, core.MediaInfo{}, core.ErrNotAvailable
+		return frontend.PlayingReleaseState{}, core.ErrNotAvailable
 	}
 	ps, ok := b.deps.Playback.Session(s.playID)
 	if !ok || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID == "" {
-		return core.Release{}, core.MediaInfo{}, core.ErrNotAvailable
+		return frontend.PlayingReleaseState{}, core.ErrNotAvailable
 	}
-	return ps.Resolution.Release, publicMedia(ps.Info), nil
+	return frontend.PlayingReleaseState{Release: ps.Resolution.Release, Media: publicMedia(ps.Info),
+		ReleaseName: frontend.PlayingReleaseName(ps), SourceOrigin: frontend.PlayingSourceOrigin(ps)}, nil
 }
 
 func (b *Broker) StreamDecision(ctx context.Context, a frontend.SessionAccess, id string) (core.Decision, error) {

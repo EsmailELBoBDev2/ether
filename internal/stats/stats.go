@@ -18,6 +18,7 @@ import (
 	"time"
 
 	_ "github.com/braedonsaunders/ether/internal/catalog" // summary joins the catalogue
+	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -281,7 +282,7 @@ func (s *Service) ObservePlayback(ev playback.Event) {
 // only once media was delivered or the attempt failed. On a clustered node
 // a record the database cannot take is held and written when it is back.
 func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, problem string) error {
-	if p == nil || p.ID == "" {
+	if p == nil || p.ID == "" || unreportedInfuseRead(p) {
 		return nil
 	}
 	// Internal virtual-channel programme feeders belong to the channel's live
@@ -293,10 +294,7 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 	if p.Experience != nil && p.Experience.AttemptMS != nil {
 		return s.writeAttempt(ctx, p, problem, false)
 	}
-	release := ""
-	if p.Resolution != nil {
-		release = p.Resolution.Release.Name
-	}
+	release := liveRelease(p)
 	s.vmu.Lock()
 	r, rowID, ok := s.viewings.observe(*p, s.opts.Now().UTC(), ended, problem)
 	if rowID != "" && rowID != p.ID {
@@ -328,6 +326,15 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 	}()
 	r.release = release
 	return s.writePlayRecord(ctx, r)
+}
+
+// Infuse can read a Jellyfin file before posting /Sessions/Playing. The
+// captured client starts with byte ranges and omits PlaySessionId on those
+// reads. Activity requires a client timeline or a file GET on an explicitly
+// requested PlaybackInfo binding.
+func unreportedInfuseRead(p *core.PlaySession) bool {
+	return p.Client.Protocol == "jellyfin" && p.LiveChannel == nil && p.ViewOffset == nil &&
+		!p.PlaybackInfoRead && clientreg.InfuseJellyfin(p.Client.Product)
 }
 
 func (s *Service) writePlayRecord(ctx context.Context, r playRecord) error {
@@ -402,6 +409,9 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 		s.dash.SeeDevice(clientID, device, p.Client.Platform)
 	}
 	q := measure(p, r.release)
+	if p.PlaybackInfoRead && ended && p.BytesServed == 0 && q.pictured == 0 {
+		q.startFailed = 1
+	}
 	if problem == "" {
 		problem = clampTimelineText(q.startFailure)
 	}
@@ -448,7 +458,7 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 		`live_login_number=CASE WHEN excluded.live_source_name='' THEN stats_plays.live_login_number ELSE excluded.live_login_number END,`+
 		`chapter_count=excluded.chapter_count`,
 		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device, string(p.Decision), start.Unix(), now.Unix(), end, p.BytesServed, r.watchedMS, store.BoolInt(r.completed), p.Info.Duration.Milliseconds(), p.Failovers, problem, s.opts.NodeID,
-		1, q.played, q.pictured, q.ttffMS, q.startFailed, q.bufferEvents, q.bufferMS, p.DownFailovers, q.sourceKbps, q.uhd, q.hdr, q.remote, p.Origin, q.release, q.reasonKind, q.reasonDetail, p.QualityFallback, nullIP(p.Client.ClientIP), audioCopy(p), p.Client.Product, deviceMatch, channelID, channelName, channelNumber, liveSourceName, liveLoginLabel, liveLoginNumber, p.ProbedChapterCount(), p.Client.Model, p.SourceIndexer, p.Client.Protocol)
+		1, q.played, q.pictured, q.ttffMS, q.startFailed, q.bufferEvents, q.bufferMS, p.DownFailovers, q.sourceKbps, q.uhd, q.hdr, q.remote, liveOrigin(p), q.release, q.reasonKind, q.reasonDetail, p.QualityFallback, nullIP(p.Client.ClientIP), audioCopy(p), p.Client.Product, deviceMatch, channelID, channelName, channelNumber, liveSourceName, liveLoginLabel, liveLoginNumber, p.ProbedChapterCount(), p.Client.Model, p.SourceIndexer, p.Client.Protocol)
 	if err == nil && r.deliveredVOD && s.opts.DeliveredVOD != nil {
 		s.opts.DeliveredVOD(p.ID, p.UserID, p.Key, p.Client.Protocol, start)
 	}
@@ -685,10 +695,9 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	// A row with no delivered media, no viewing, no completion and no error
-	// is not a play (a source opened and abandoned before anything reached
-	// the viewer); refusals are listed as the attempts they are.
-	where := `((attempt_ms IS NULL AND (bytes>0 OR watched_ms>0 OR completed=1 OR error<>'')) OR (attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')) AND started>=? AND started<?`
+	// Keep delivered plays and confirmed failed starts, including attempts
+	// that ended before any media arrived. List refusals as attempts.
+	where := `((attempt_ms IS NULL AND (bytes>0 OR watched_ms>0 OR completed=1 OR start_failed=1 OR error<>'')) OR (attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')) AND started>=? AND started<?`
 	args := []any{since.Unix(), until.Unix()}
 	if user != 0 {
 		where += ` AND user_id=?`

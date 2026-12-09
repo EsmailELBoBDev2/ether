@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
@@ -265,6 +265,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	r = tracePlaybackInfoBody(r, body)
 	dev := device(r)
 	if values := route.Query(r.URL.Query(), "MaxStreamingBitrate"); len(values) == 1 {
 		n, e := strconv.Atoi(values[0])
@@ -368,6 +369,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// Native clients commonly omit IsPlayback on POST when starting a stream.
 	// GET is informational by default and must not open a release.
 	playback := boolValue(body.IsPlayback, r.Method != http.MethodGet)
+	explicitPlayback := boolValue(body.IsPlayback, false)
 	if values := route.Query(r.URL.Query(), "IsPlayback"); len(values) > 1 {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
@@ -378,6 +380,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
 		}
+		explicitPlayback = playback
 	}
 	if channel != "" && queryBool(r, "AutoOpenLiveStream", boolValue(body.AutoOpenLiveStream, false)) {
 		playback = true
@@ -444,6 +447,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed := queryBool(r, "EnableTranscoding", boolValue(body.EnableTranscoding, true))
 	intent := frontend.PlayIntent{Estimate: !playback, Options: opts, Position: time.Duration(body.StartTimeTicks) * 100 * time.Nanosecond, AllowTranscoding: &allowed, AudioSet: audioSet, SubtitleSet: subtitleSet}
+	product := strings.TrimSpace(dev.Client)
+	intent.PlaybackInfoPlay = playback && explicitPlayback && channel == "" && i.protocol == "jellyfin" &&
+		frontend.InfuseJellyfin(product) && !strings.EqualFold(product, "Infuse-Download")
 	// A posted DeviceProfile is this device's real declaration; detail pages
 	// warm with it later (frontend.DetailWarmer).
 	intent.DeclaredCaps = channel == "" && (len(body.DeviceProfile.DirectPlayProfiles) > 0 || len(body.DeviceProfile.TranscodingProfiles) > 0)
@@ -971,6 +977,7 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	r = tracePlaybackInfoBody(r, body)
 	if values := route.Query(r.URL.Query(), "OpenToken"); len(values) == 1 && values[0] != "" {
 		body.OpenToken = values[0]
 	}
@@ -1530,12 +1537,14 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 		runtime = 0
 	}
 	access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: i.protocol}
-	if posErr != nil {
+	if posErr != nil || (!started && !stopped && body.PositionTicks == "") {
 		if stopped && body.PlaySessionId != "" {
 			if err := i.host.Sessions.Stop(r.Context(), access, body.PlaySessionId); err != nil && !errors.Is(err, frontend.ErrNotFound) {
 				http.Error(w, "Unavailable", 503)
 				return
 			}
+		} else if !stopped && body.PlaySessionId != "" {
+			_ = i.host.Sessions.KeepAlive(r.Context(), access, body.PlaySessionId)
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return

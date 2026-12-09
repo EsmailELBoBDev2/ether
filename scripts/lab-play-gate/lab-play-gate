@@ -26,6 +26,11 @@ TVS = ("googletv-streamer", "firetv-4k")
 JELLYFIN_DEVICES = ("firetv-4k", "googletv-streamer", "tx1-box", "tab-a11", "reno11-phone")
 LOCAL_TITLE = "Big Buck Bunny"
 COLD_DAYS = 7
+PLAY_SECONDS = 60
+INTRO_LIMIT_SECONDS = 360
+INTRO_ROUTE = re.compile(
+    rb"\bfrontend=jellyfin\b.*\bmethod=GET route=/[^ ]*/Intros status=200\b"
+)
 
 
 class Unavailable(Exception):
@@ -229,60 +234,134 @@ def timeline(ether, ids, ip, title, started):
     return "\n".join(lines) or "Ether recorded no matching playback history timeline."
 
 
+class PlaybackClock:
+    """Account for the Jellyfin intro playlist before timing the requested title."""
+
+    def __init__(self, protocol):
+        self.log = None
+        self.intros = False
+        self.feature = None
+        if protocol == "jellyfin":
+            try:
+                self.log = (OUTPUT / "ether.out").open("rb")
+                self.log.seek(0, os.SEEK_END)
+            except OSError:
+                self.close()
+        self.wall = time.time()
+        self.start = time.monotonic()
+
+    def read_intros(self):
+        if self.log is None or self.intros:
+            return
+        # Take only the route marker from new lab log records. Raw requests
+        # and any credentials in them stay out of the report.
+        position = self.log.tell()
+        for line in self.log.readlines():
+            if not line.endswith(b"\n"):
+                self.log.seek(position)
+                break
+            if INTRO_ROUTE.search(line):
+                self.intros = True
+                break
+            position += len(line)
+
+    def request(self, session):
+        if self.feature is not None or session.get("preparedOnly"):
+            return
+        requested = (session.get("experience") or {}).get("requestedAt")
+        if requested:
+            wall = datetime.fromisoformat(requested.replace("Z", "+00:00")).timestamp()
+            self.feature = self.start + max(0, wall - self.wall)
+        else:
+            self.feature = time.monotonic()
+
+    def deadline(self):
+        if not self.intros:
+            return self.start + PLAY_SECONDS
+        if self.feature is not None:
+            return self.feature + PLAY_SECONDS
+        return self.start + INTRO_LIMIT_SECONDS
+
+    def elapsed(self):
+        now = time.monotonic()
+        if not self.intros:
+            return round(now - self.start, 2), None
+        if self.feature is None:
+            return 0, round(now - self.start, 2)
+        return round(max(0, now - self.feature), 2), round(self.feature - self.start, 2)
+
+    def close(self):
+        if self.log:
+            self.log.close()
+            self.log = None
+
+
 def play(ether, lab, client, device, ip, package, kind, title, button):
     protocol = "plex" if package == PLEX else "jellyfin"
-    print(f"{client}: pressing Play on {title} ({kind})", file=sys.stderr, flush=True)
     baseline = {session["ID"] for session in ether.sessions()}
     ids = set()
-    started = time.time()
-    start = time.monotonic()
-    deadline = start + 60
+    clock = PlaybackClock(protocol)
     result = "failed"
     error = "No matching session reached playing within 60 seconds"
     lab.active.add((device, package))
     try:
+        print(f"{client}: pressing Play on {title} ({kind})", file=sys.stderr, flush=True)
         if button == "ok":
             lab.press(device, "ok")
         else:
             lab.tap(device, button)
-        while (remaining := deadline - time.monotonic()) > 0:
+        while True:
+            clock.read_intros()
+            remaining = clock.deadline() - time.monotonic()
+            if remaining <= 0:
+                if clock.intros and clock.feature is None:
+                    error = f"The feature was not requested within {INTRO_LIMIT_SECONDS} seconds of starting cinema intros"
+                break
+            done = False
             for session in ether.sessions(timeout=min(remaining, 5)):
                 if (session["ID"] in baseline or session.get("ip") != ip
                         or session.get("Client", {}).get("protocol") != protocol
+                        or session.get("independentRead")
                         or normalization(session.get("TitleName", "")) != normalization(title)):
                     continue
                 ids.add(session["ID"])
+                clock.request(session)
+                if (session.get("preparedOnly")
+                        or not (session.get("viewerState") == "playing"
+                                or (session.get("experience") or {}).get("pictured"))
+                        or time.monotonic() > clock.deadline()):
+                    continue
                 release = (session.get("Resolution") or {}).get("release") or {}
                 from_file = (release.get("guid", "").startswith("local-file:")
                              or session.get("origin") == "Local files")
-                if (not session.get("preparedOnly") and not session.get("independentRead")
-                        and (session.get("viewerState") == "playing"
-                             or (session.get("experience") or {}).get("pictured"))
-                        and time.monotonic() <= deadline):
-                    if from_file != (kind == "local"):
-                        error = f"Ether began {kind} playback from {session.get('origin') or 'an unidentified source'}"
-                        break
+                if from_file != (kind == "local"):
+                    error = f"Ether began {kind} playback from {session.get('origin') or 'an unidentified source'}"
+                else:
                     result, error = "passed", None
                     print(f"{client}: {title} is playing "
                           f"({session.get('origin', 'unknown source')}, {session.get('Decision', 'unknown delivery')})",
                           file=sys.stderr, flush=True)
-                    break
-            if result == "passed" or error.startswith("Ether began "):
+                done = True
                 break
-            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+            if done:
+                break
+            time.sleep(min(0.5, max(0, clock.deadline() - time.monotonic())))
     except Unavailable as exc:
         error = str(exc)
         result = "unavailable"
     finally:
-        seconds = round(time.monotonic() - start, 2)
+        seconds, intro_seconds = clock.elapsed()
+        clock.close()
         try:
             lab.stop(device, package)
         except Unavailable as exc:
             error = f"{error + '. ' if error else ''}Could not stop playback: {exc}"
             result = "unavailable"
     entry = detail(client, title, kind, seconds, result, error)
+    if intro_seconds is not None:
+        entry["introSeconds"] = intro_seconds
     if result != "passed":
-        entry["timeline"] = timeline(ether, ids, ip, title, started)
+        entry["timeline"] = timeline(ether, ids, ip, title, clock.wall)
     return entry
 
 

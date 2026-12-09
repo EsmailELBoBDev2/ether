@@ -16,8 +16,11 @@ Plex uses the lab's Movies and Local Test libraries on the Google TV Streamer
 or Fire TV. Jellyfin prefers the Fire TV's existing lab account. The gate
 excludes catalogue titles found in the last seven days of playback history and
 prior gate runs. This measures coldness by recent playback. Each play has 60
-seconds from pressing the device's Play button to reaching playing in Ether.
-The local play also checks the session's source.
+seconds to reach playing in Ether. When the lab log records a Jellyfin
+cinema-intro request, the gate leaves the intro sequence alone and starts
+the 60-second clock at the feature request. The report records that lead-in
+as `introSeconds`. A six-minute watchdog bounds an intro sequence that never
+reaches the feature. The local play also checks the session's source.
 
 The report is written atomically to `/srv/ether-lab/play-gate.json`. Each
 completed invocation appends one report to `play-gate.history.jsonl` in the same

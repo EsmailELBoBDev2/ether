@@ -13,7 +13,6 @@ import (
 // without sorting the subtree or walking unrelated folders.
 const personalIndexSchema = `
 CREATE INDEX local_personal_library_chain ON local_personal(library_id, folder_chain, title, file_id);
-CREATE INDEX local_personal_parent_date ON local_personal(library_id, parent_path, mtime, file_id);
 CREATE TABLE local_personal_entries (
 	library_id BIGINT NOT NULL,
 	scope TEXT NOT NULL,

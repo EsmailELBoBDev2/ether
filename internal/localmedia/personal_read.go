@@ -49,6 +49,11 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 			return page, err
 		}
 		page.Total += total
+		if kind == 0 {
+			page.FolderTotal = total
+		} else {
+			page.ItemTotal = total
+		}
 		if kind < afterKind || limit == 0 {
 			continue
 		}

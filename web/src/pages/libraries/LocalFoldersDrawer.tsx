@@ -10,7 +10,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Drawer } from "../../components/Drawer";
 import { MutationError } from "../../components/feedback";
 import { t, tn } from "../../i18n";
@@ -110,26 +110,25 @@ function ServerFolderBrowser({
               {t("No subfolders in this folder.")}
             </p>
           ) : (
-            <div
-              role="list"
+            <ul
               aria-label={t("Subfolders")}
               className="max-h-96 divide-y divide-border overflow-auto rounded-xl border border-border bg-surface"
             >
               {listing.folders.map((entry) => (
-                <button
-                  type="button"
-                  role="listitem"
-                  key={entry.path}
-                  disabled={busy}
-                  className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-fg hover:bg-surface-hover disabled:opacity-50"
-                  onClick={() => onBrowse(entry.path)}
-                >
-                  <Folder size={18} className="shrink-0 text-fg-muted" aria-hidden />
-                  <span className="min-w-0 flex-1 break-words">{entry.name}</span>
-                  <ChevronRight size={16} className="shrink-0 text-fg-subtle" aria-hidden />
-                </button>
+                <li key={entry.path}>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-fg hover:bg-surface-hover disabled:opacity-50"
+                    onClick={() => onBrowse(entry.path)}
+                  >
+                    <Folder size={18} className="shrink-0 text-fg-muted" aria-hidden />
+                    <span className="min-w-0 flex-1 break-words">{entry.name}</span>
+                    <ChevronRight size={16} className="shrink-0 text-fg-subtle" aria-hidden />
+                  </button>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
         </>
       ) : null}
@@ -162,8 +161,10 @@ export function LocalFoldersDrawer({
   const [listing, setListing] = useState<ServerFolderListing | null>(null);
   const [browsePathDraft, setBrowsePathDraft] = useState("");
 
-  // Per-folder preview cache
+  // Per-folder preview cache & in-flight request controllers
   const [previews, setPreviews] = useState<Record<string, FolderPreviewState>>({});
+  const inflightRef = useRef<Map<string, AbortController>>(new Map());
+  const requestedRef = useRef<Set<string>>(new Set());
 
   const loadFolder = async (path: string) => {
     setBrowseBusy(true);
@@ -197,28 +198,46 @@ export function LocalFoldersDrawer({
   };
 
   const removeFolderPath = (target: string) => {
+    const ctl = inflightRef.current.get(target);
+    if (ctl) {
+      ctl.abort();
+      inflightRef.current.delete(target);
+    }
+    requestedRef.current.delete(target);
+    setPreviews((prev) => {
+      if (!(target in prev)) return prev;
+      const next = { ...prev };
+      delete next[target];
+      return next;
+    });
     setFolders((prev) => prev.filter((p) => p !== target));
   };
 
-  // Run preview for any newly added folder
+  // Run preview for any newly added folder without aborting sibling requests
   useEffect(() => {
-    const missing = folders.filter((p) => !previews[p]);
+    const missing = folders.filter((p) => !requestedRef.current.has(p));
     if (missing.length === 0) return;
-    const ctl = new AbortController();
+
     setPreviews((prev) => {
       const next = { ...prev };
       for (const p of missing) next[p] = { status: "loading" };
       return next;
     });
+
     for (const p of missing) {
+      requestedRef.current.add(p);
+      const ctl = new AbortController();
+      inflightRef.current.set(p, ctl);
       localFoldersApi
         .preview(p, ctl.signal)
         .then((counts) => {
           if (ctl.signal.aborted) return;
+          inflightRef.current.delete(p);
           setPreviews((prev) => ({ ...prev, [p]: { status: "ok", counts } }));
         })
         .catch((e) => {
           if (ctl.signal.aborted || isAbort(e)) return;
+          inflightRef.current.delete(p);
           const msg = errorMessage(e);
           const unavailable = msg.toLowerCase().includes("not available yet");
           setPreviews((prev) => ({
@@ -227,8 +246,15 @@ export function LocalFoldersDrawer({
           }));
         });
     }
-    return () => ctl.abort();
-  }, [folders, previews]);
+  }, [folders]);
+
+  useEffect(() => {
+    const inflight = inflightRef.current;
+    return () => {
+      for (const ctl of inflight.values()) ctl.abort();
+      inflight.clear();
+    };
+  }, []);
 
   const previewSummary = useMemo(() => {
     let loading = false;

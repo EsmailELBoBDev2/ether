@@ -78,6 +78,8 @@ func runLocalPersonalScale(ctx context.Context, outDir, pgURL string, n int, out
 		{"root folders", localmedia.PersonalBrowse{Folders: true}},
 		{"folder videos", localmedia.PersonalBrowse{Scope: "Archive", Videos: true}},
 		{"folder title continuation", localmedia.PersonalBrowse{Scope: "Archive", Videos: true, After: core.LocalKey(int64(n) - 50)}},
+		{"deep folder title offset", localmedia.PersonalBrowse{Scope: "Archive", Videos: true, Offset: n - 50}},
+		{"deep recursive date offset", localmedia.PersonalBrowse{Recursive: true, Videos: true, ByDate: true, Desc: true, Offset: n - 50}},
 		{"folder videos newest", localmedia.PersonalBrowse{Scope: "Archive", Videos: true, ByDate: true, Desc: true}},
 		{"recursive videos", localmedia.PersonalBrowse{Recursive: true, Videos: true}},
 		{"recursive videos oldest", localmedia.PersonalBrowse{Recursive: true, Videos: true, ByDate: true}},
@@ -152,6 +154,12 @@ func explainPersonalReadBench(ctx context.Context, db *sql.DB, dialect store.Dia
 		{"direct and recursive totals", `SELECT COALESCE(SUM(total),0) FROM local_personal_counts WHERE library_id=7 AND scope='Archive' AND kind=1`, nil},
 		{"folder children", `SELECT COALESCE(SUM(total),0) FROM local_personal_counts WHERE library_id=7 AND scope='Archive' AND direct=1`, nil},
 		{"folder browse", `SELECT e.entry_id FROM local_personal_entries e WHERE e.library_id=7 AND e.scope='' AND e.kind=0 AND e.direct=1 ORDER BY e.title,e.entry_id LIMIT 50`, nil},
+		{"rank bucket descent", `SELECT prefix,total,split FROM local_personal_rank_counts
+			WHERE library_id=7 AND scope='Archive' AND kind=1 AND coverage=1 AND ordering=0 AND parent=''
+			ORDER BY prefix`, nil},
+		{"deep title leaf seek", `SELECT entry_id FROM local_personal_rank_rows
+			WHERE library_id=7 AND scope='Archive' AND kind=1 AND coverage=1 AND ordering=0 AND sort_key>=?
+			ORDER BY sort_key LIMIT 50 OFFSET 40`, []any{fmt.Sprintf("%x", fmt.Sprintf("clip %07d", n-90))}},
 		{"direct videos by title", `SELECT e.entry_id FROM local_personal_entries e WHERE e.library_id=7 AND e.scope='Archive' AND e.kind=1 AND e.direct=1 AND (e.title,e.entry_id)>(?,?) ORDER BY e.title,e.entry_id LIMIT 50`, []any{fmt.Sprintf("clip %07d", n-50), n - 50}},
 		{"direct videos newest", `SELECT e.entry_id FROM local_personal_entries e WHERE e.library_id=7 AND e.scope='Archive' AND e.kind=1 AND e.direct=1 ORDER BY e.mtime DESC,e.entry_id DESC LIMIT 50`, nil},
 		{"recursive videos by date", `SELECT e.entry_id FROM local_personal_entries e WHERE e.library_id=7 AND e.scope='' AND e.kind=1 ORDER BY e.mtime,e.entry_id LIMIT 50`, nil},

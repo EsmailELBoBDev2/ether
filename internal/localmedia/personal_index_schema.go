@@ -64,7 +64,10 @@ func personalIndexBackfill() string {
 func restorePersonalIndex(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 	return func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `DELETE FROM local_personal_counts; DELETE FROM local_personal_entries;`+personalIndexBackfill())
-		return err
+		if err != nil {
+			return err
+		}
+		return restorePersonalRank(ctx, tx)
 	}, nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // PersonalBrowse describes one folder or subtree listing. After identifies an
@@ -32,6 +33,17 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 	if q.Watched != nil && q.Limit == 5001 {
 		limit = q.Limit // One additional row for the protocol lookahead.
 	}
+	var read store.Querier = s.db
+	var rankTx *sql.Tx
+	if q.Watched == nil && q.After == 0 && offset >= personalRankSpan {
+		var err error
+		rankTx, err = s.personalReadSnapshot(ctx)
+		if err != nil {
+			return page, err
+		}
+		defer func() { _ = rankTx.Rollback() }()
+		read = rankTx
+	}
 	afterKind, afterID := 0, int64(0)
 	if id, ok := q.After.LocalFileID(); ok {
 		afterKind, afterID = 1, id
@@ -44,7 +56,7 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 		if !include {
 			continue
 		}
-		total, err := s.personalCount(ctx, libraryID, q.Scope, kind, !q.Recursive)
+		total, err := personalCount(ctx, read, libraryID, q.Scope, kind, !q.Recursive)
 		if err != nil {
 			return page, err
 		}
@@ -72,7 +84,7 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 		}
 		if kind == afterKind && afterID > 0 {
 			var value any
-			err := s.db.QueryRowContext(ctx, `SELECT e.`+sortColumn+` FROM local_personal_entries e WHERE `+where+` AND e.entry_id=?`,
+			err := read.QueryRowContext(ctx, `SELECT e.`+sortColumn+` FROM local_personal_entries e WHERE `+where+` AND e.entry_id=?`,
 				append(args, afterID)...).Scan(&value)
 			if errors.Is(err, sql.ErrNoRows) {
 				return page, ErrNotFound
@@ -159,10 +171,16 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 		pick := "SELECT e.entry_id,e." + sortColumn + " AS sort_value FROM " + from + " WHERE " + where +
 			" ORDER BY e." + sortColumn + dir + ",e.entry_id" + dir + " LIMIT ? OFFSET ?"
 		args = append(args, take, start)
+		if rankTx != nil && offset >= personalRankSpan {
+			pick, args, err = personalRankPage(ctx, rankTx, libraryID, q, kind, offset, take)
+			if err != nil {
+				return page, err
+			}
+		}
 		order := " ORDER BY page.sort_value" + dir + ",page.entry_id" + dir
 		var n int
 		if kind == 0 {
-			folders, err := s.queryPersonalFolders(ctx, libraryID, prefix+`
+			folders, err := queryPersonalFolders(ctx, read, libraryID, prefix+`
 				SELECT f.id,f.path,f.parent_path,f.name,COALESCE(pf.id,0),
 				(SELECT COALESCE(SUM(total),0) FROM local_personal_counts c WHERE c.library_id=f.library_id AND c.scope=f.path AND c.direct=1)
 				FROM (`+pick+`) page JOIN local_personal_folders f ON f.id=page.entry_id
@@ -177,7 +195,7 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 			}
 			limit -= len(page.Folders)
 		} else {
-			items, err := s.queryPersonalItems(ctx, prefix+`
+			items, err := queryPersonalItems(ctx, read, prefix+`
 				SELECT p.file_id,f.root_id,p.library_id,p.parent_path,f.relpath,p.folder_chain,p.title,f.size,p.mtime,f.probe,COALESCE(pf.id,0)
 				FROM (`+pick+`) page JOIN local_personal p ON p.file_id=page.entry_id
 				JOIN local_files f ON f.id=p.file_id
@@ -201,8 +219,8 @@ func personalPlaceholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
-func (s *Service) queryPersonalFolders(ctx context.Context, libraryID core.LibraryID, query string, args ...any) ([]PersonalFolder, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+func queryPersonalFolders(ctx context.Context, read store.Querier, libraryID core.LibraryID, query string, args ...any) ([]PersonalFolder, error) {
+	rows, err := read.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

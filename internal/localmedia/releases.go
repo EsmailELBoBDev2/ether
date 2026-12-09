@@ -655,5 +655,5 @@ func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, li
 	}
 	q += ` ORDER BY p.folder_chain, p.title, p.file_id LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
-	return s.queryPersonalItems(ctx, q, args...)
+	return queryPersonalItems(ctx, s.db, q, args...)
 }

@@ -41,8 +41,10 @@ CREATE TABLE local_import_state (
 	store.Register("localmedia", 4, schemaV4SQLite)
 	store.RegisterDialect("localmedia", 4, store.Postgres, schemaV4Postgres)
 	store.Register("localmedia", 5, personalIndexMigration(store.SQLite))
-	store.RegisterRestore("localmedia_personal_index", restorePersonalIndex, personalEntriesTable, personalCountsTable)
+	store.RegisterRestore("localmedia_personal_index", restorePersonalIndex, personalEntriesTable, personalCountsTable, personalRankRows, personalRankCounts)
 	store.RegisterDialect("localmedia", 5, store.Postgres, personalIndexMigration(store.Postgres))
+	store.Register("localmedia", 6, personalRankMigration(store.SQLite))
+	store.RegisterDialect("localmedia", 6, store.Postgres, personalRankMigration(store.Postgres))
 }
 
 const schemaV2 = `

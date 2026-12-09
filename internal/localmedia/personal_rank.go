@@ -1,0 +1,81 @@
+package localmedia
+
+import (
+	"context"
+	"database/sql"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+const personalRankWhere = "library_id=? AND scope=? AND kind=? AND coverage=? AND ordering=?"
+
+// personalRankPage locates the bucket containing an offset by subtracting
+// sibling sizes. A bucket has at most 17 siblings (hex digits and separator).
+// Only the remaining offset within a leaf is passed to the ordered index.
+func personalRankPage(ctx context.Context, tx *sql.Tx, lib core.LibraryID, q PersonalBrowse, kind, offset, limit int) (string, []any, error) {
+	coverage, ordering := 0, 0
+	if !q.Recursive {
+		coverage = 1
+	}
+	if q.ByDate && kind == 1 {
+		ordering = 1
+	}
+	dir, op := " ASC", ">="
+	if q.Desc && (!q.ByDate || kind == 1) {
+		dir, op = " DESC", "<"
+	}
+	group := []any{int64(lib), q.Scope, kind, coverage, ordering}
+	parent := "~" // The root bucket has an empty prefix and this sentinel parent.
+	for {
+		prefix, remainder, split, err := personalRankChild(ctx, tx, group, parent, dir, offset)
+		if err != nil {
+			return "", nil, err
+		}
+		offset = remainder
+		if split {
+			parent = prefix
+			continue
+		}
+		if op == "<" {
+			prefix += "~"
+		}
+		where := personalRankWhere + " AND sort_key" + op + "?"
+		args := append(group, prefix, limit, offset)
+		return "SELECT entry_id,sort_key AS sort_value FROM local_personal_rank_rows WHERE " + where +
+			" ORDER BY sort_key" + dir + " LIMIT ? OFFSET ?", args, nil
+	}
+}
+
+func personalRankChild(ctx context.Context, tx *sql.Tx, group []any, parent, dir string, offset int) (string, int, bool, error) {
+	args := append(group, parent)
+	rows, err := tx.QueryContext(ctx, "SELECT prefix,total,split FROM local_personal_rank_counts WHERE "+personalRankWhere+
+		" AND parent=? ORDER BY prefix"+dir, args...)
+	if err != nil {
+		return "", 0, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var prefix string
+		var size, split int
+		if err := rows.Scan(&prefix, &size, &split); err != nil {
+			return "", 0, false, err
+		}
+		if offset < size {
+			return prefix, offset, split != 0, nil
+		}
+		offset -= size
+	}
+	if err := rows.Err(); err != nil {
+		return "", 0, false, err
+	}
+	return "", 0, false, sql.ErrNoRows
+}
+
+func (s *Service) personalReadSnapshot(ctx context.Context) (*sql.Tx, error) {
+	opts := &sql.TxOptions{ReadOnly: true}
+	if store.DialectOf(s.db) == store.Postgres {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	return s.db.BeginTx(ctx, opts)
+}

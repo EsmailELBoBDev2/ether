@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func libraryAllowed(ctx context.Context, libraryID core.LibraryID) bool {
@@ -247,18 +248,18 @@ func (s *Service) CountPersonalItems(ctx context.Context, libraryID core.Library
 	if s == nil || !libraryAllowed(ctx, libraryID) {
 		return 0, nil
 	}
-	return s.personalCount(ctx, libraryID, "", 1, false)
+	return personalCount(ctx, s.db, libraryID, "", 1, false)
 }
 
 // A scope has at most two counter rows per kind: direct children and
 // descendants. SUM reads just those counters.
-func (s *Service) personalCount(ctx context.Context, libraryID core.LibraryID, scope string, kind int, direct bool) (int, error) {
+func personalCount(ctx context.Context, read store.Querier, libraryID core.LibraryID, scope string, kind int, direct bool) (int, error) {
 	query := `SELECT COALESCE(SUM(total), 0) FROM local_personal_counts WHERE library_id=? AND scope=? AND kind=?`
 	if direct {
 		query += ` AND direct=1`
 	}
 	var total int
-	err := s.db.QueryRowContext(ctx, query, int64(libraryID), scope, kind).Scan(&total)
+	err := read.QueryRowContext(ctx, query, int64(libraryID), scope, kind).Scan(&total)
 	return total, err
 }
 
@@ -456,7 +457,7 @@ func (s *Service) ListRecentPersonal(ctx context.Context, libraryID core.Library
 		return nil, nil
 	}
 	limit, _ = normalizePersonalPageBounds(limit, 0)
-	return s.queryPersonalItems(ctx,
+	return queryPersonalItems(ctx, s.db,
 		`SELECT p.file_id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, p.mtime, f.probe, COALESCE(pf.id, 0)
 		FROM local_personal p
 		JOIN local_files f ON f.id=p.file_id
@@ -466,8 +467,8 @@ func (s *Service) ListRecentPersonal(ctx context.Context, libraryID core.Library
 		LIMIT ?`, int64(libraryID), limit)
 }
 
-func (s *Service) queryPersonalItems(ctx context.Context, query string, args ...any) ([]PersonalItem, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+func queryPersonalItems(ctx context.Context, read store.Querier, query string, args ...any) ([]PersonalItem, error) {
+	rows, err := read.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -15,12 +15,13 @@ import (
 // A write that fails after part of the payload reached the file leaves the
 // previous record and its accounting in place, releases the media-pool
 // reservation once and leaves no temporary file behind. The file-size limit
-// is process-wide, so this test must not run in parallel.
+// is process-wide, so this test must not run in parallel. The limit stays well
+// above the size of go test's own log, which is written during the window.
 func TestPutPartsFailedWriteKeepsOldRecord(t *testing.T) {
 	signal.Ignore(syscall.SIGXFSZ)
 	defer signal.Reset(syscall.SIGXFSZ)
-	shared, peer := openSharedT(t, t.TempDir(), 1<<20, "node-a")
-	local := openT(t, t.TempDir(), 1<<20)
+	shared, peer := openSharedT(t, t.TempDir(), 16<<20, "node-a")
+	local := openT(t, t.TempDir(), 16<<20)
 	old := []byte("old record")
 	for _, c := range []*Cache{local, shared} {
 		c.SetFilePool(&fixedFilePool{})
@@ -33,13 +34,13 @@ func TestPutPartsFailedWriteKeepsOldRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	limit := saved
-	limit.Cur = 128
+	limit.Cur = 2 << 20
 	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		t.Skipf("cannot lower the file-size limit: %v", err)
 	}
 	errs := map[string]error{}
 	for name, c := range map[string]*Cache{"local": local, "shared": shared} {
-		errs[name] = c.PutParts("film", 1, []byte("head"), bytes.Repeat([]byte("Z"), 2048))
+		errs[name] = c.PutParts("film", 1, []byte("head"), bytes.Repeat([]byte("Z"), 4<<20))
 	}
 	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &saved); err != nil {
 		t.Fatal(err)

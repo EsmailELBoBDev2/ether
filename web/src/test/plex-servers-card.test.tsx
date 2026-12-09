@@ -159,7 +159,9 @@ it("shows why Silo refused to save a server", async () => {
       return original(input, init);
     };
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Add server" }, WAIT));
+  // Wait for the Silo list to load: an early click lands before the page is ready.
+  expect(await screen.findByRole("heading", { name: /Home server/ }, WAIT)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Add server" }));
   const drawer = await screen.findByRole("dialog", { name: "Add server" }, WAIT);
   fireEvent.change(within(drawer).getByLabelText("Address"), {
     target: { value: "https://silo.example" },

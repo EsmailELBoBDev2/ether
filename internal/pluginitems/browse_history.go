@@ -178,13 +178,22 @@ LIMIT ?`
 			p1Where += ` AND NOT EXISTS (SELECT 1 FROM rolled _r WHERE _r.item_ref = i.item_ref)`
 		}
 		if hasCursor && cur.Phase == 1 && !cur.StartPhase {
-			p1Where += ` AND (i.sort_title >= ? AND (i.sort_title > ? OR i.item_ref > ?))`
-			p1ItemArgs = append(p1ItemArgs, cur.StrVal, cur.StrVal, cur.ItemRef)
+			if q.CollectionID > 0 {
+				p1Where += " AND (r.sort_title, r.item_ref) > (?, ?)"
+				p1ItemArgs = append(p1ItemArgs, cur.StrVal, cur.ItemRef)
+			} else {
+				p1Where += ` AND (i.sort_title >= ? AND (i.sort_title > ? OR i.item_ref > ?))`
+				p1ItemArgs = append(p1ItemArgs, cur.StrVal, cur.StrVal, cur.ItemRef)
+			}
 		}
 
 		var querySQL string
 		var p1Args []any
 		switch {
+		case viewerID > 0 && plan.collectionID > 0:
+			querySQL, p1Args = plan.pageSQLAndArgs(isPG, cols, p1Where, p1ItemArgs, "i.sort_title ASC, i.item_ref ASC", need)
+			querySQL = rolledCTE + querySQL
+			p1Args = append([]any{viewerID, int64(q.LibraryID)}, p1Args...)
 		case viewerID > 0 && plan.driver != nil:
 			p1Args = make([]any, 0, 2+len(plan.driver.cteArgs)+len(p1ItemArgs)+1)
 			p1Args = append(p1Args, viewerID, int64(q.LibraryID))

@@ -555,6 +555,11 @@ func (s *Service) deleteRowTx(ctx context.Context, id int64, prunePages bool) er
 	if err := clearMembersTx(ctx, tx, id); err != nil {
 		return err
 	}
+	if writer, ok := s.pluginCatalog().(pluginCollectionIndexWriter); ok {
+		if err := writer.ReplaceCollectionItemsTx(ctx, tx, id, nil); err != nil {
+			return err
+		}
+	}
 	if prunePages {
 		if err := pruneCollectionPageRows(ctx, tx, func(src core.RowSource) bool {
 			return src.ReferencesCollection(func(ref string) bool {
@@ -625,6 +630,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 		return time.Time{}, nil, err
 	}
 	var itemRefs []string
+	var indexedRefs []core.ItemRef
 	if len(pluginIDs) > 0 {
 		itemRefs = make([]string, len(keys))
 	}
@@ -638,6 +644,8 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 			token := ref
 			if pid.Part {
 				token = k.String()
+			} else if shared == 1 {
+				indexedRefs = append(indexedRefs, pid.ItemRef)
 			}
 			itemRefs[i] = token
 			if _, err := tx.ExecContext(ctx, `INSERT INTO collections_plugin_members
@@ -645,6 +653,11 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 				id, i, shared, pid.PluginID, pid.KindKey, ref, token); err != nil {
 				return time.Time{}, nil, err
 			}
+		}
+	}
+	if writer, ok := s.pluginCatalog().(pluginCollectionIndexWriter); ok {
+		if err := writer.ReplaceCollectionItemsTx(ctx, tx, id, indexedRefs); err != nil {
+			return time.Time{}, nil, err
 		}
 	}
 	var changedAt int64

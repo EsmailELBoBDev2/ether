@@ -29,22 +29,23 @@ type BrowseQuery struct {
 	// BrowsePage.TotalExact) when the exact count is available cheaply from
 	// plugin_item_tally or a single-parent child count, without scanning the
 	// whole library.
-	CheapTotal  bool
-	Policy      *libraryfilter.Filter
-	TabPolicy   *libraryfilter.Filter
-	ViewerID    int64
-	Hidden      bool
-	LibraryID   core.LibraryID
-	MemberRefs  []core.ItemRef // nil reads the library; a non-nil slice supplies the complete scope
-	ScopePolicy *libraryfilter.Filter
-	ParentRef   core.ItemRef
-	Level       string
-	Levels      []string
-	AnyLevel    bool
-	PersonID    int64
-	Sort        string              // title (default), added, released, year, rating, index, lastViewed
-	Desc        bool                // false = default direction for Sort; true = reverse
-	Facets      map[string][]string // field key -> values, any of (OR within key, AND across keys)
+	CheapTotal   bool
+	Policy       *libraryfilter.Filter
+	TabPolicy    *libraryfilter.Filter
+	ViewerID     int64
+	Hidden       bool
+	LibraryID    core.LibraryID
+	CollectionID int64
+	MemberRefs   []core.ItemRef // nil reads the library; a non-nil slice supplies the complete scope
+	ScopePolicy  *libraryfilter.Filter
+	ParentRef    core.ItemRef
+	Level        string
+	Levels       []string
+	AnyLevel     bool
+	PersonID     int64
+	Sort         string              // title (default), added, released, year, rating, index, lastViewed
+	Desc         bool                // false = default direction for Sort; true = reverse
+	Facets       map[string][]string // field key -> values, any of (OR within key, AND across keys)
 	// AllFacets requires every listed value per field; ExcludeFacets
 	// drops items having any listed value; AnyGroups adds one OR-group
 	// per entry (a single {field, values} list or {any: [...]} across
@@ -182,15 +183,27 @@ type browseDriver struct {
 }
 
 type browseQueryPlan struct {
-	driver    *browseDriver
-	matchSort string
-	baseWhere string
-	baseArgs  []any
-	viewerID  int64
-	empty     bool
+	driver       *browseDriver
+	collectionID int64
+	libraryID    core.LibraryID
+	matchSort    string
+	baseWhere    string
+	baseArgs     []any
+	viewerID     int64
+	empty        bool
 }
 
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int) (string, []any) {
+	if p.collectionID > 0 {
+		from := collectionIndexSource(isPG, orderBy)
+		where, args := collectionPredicate(p.collectionID, p.libraryID)
+		// Move the keyset to the same index that supplies the ordering.
+		baseLen := len(p.baseWhere)
+		keyset := pageWhere[baseLen:]
+		order := strings.ReplaceAll(orderBy, "i.", "r.")
+		return "SELECT " + cols + " FROM " + from + " WHERE " + where + " AND " + p.baseWhere + keyset + " ORDER BY " + order + " LIMIT ?",
+			append(append(args, pageArgs...), limitPlusOne)
+	}
 	if p.driver == nil {
 		args := make([]any, 0, len(pageArgs)+1)
 		args = append(args, pageArgs...)
@@ -253,6 +266,10 @@ ORDER BY ` + orderBy
 }
 
 func (p browseQueryPlan) countSQLAndArgs(isPG bool) (string, []any) {
+	if p.collectionID > 0 {
+		where, args := collectionPredicate(p.collectionID, p.libraryID)
+		return "SELECT COUNT(*) FROM " + collectionIndexSource(isPG, "") + " WHERE " + where + " AND " + p.baseWhere, append(args, p.baseArgs...)
+	}
 	if p.driver == nil {
 		return `SELECT COUNT(*) FROM plugin_items i WHERE ` + p.baseWhere, p.baseArgs
 	}
@@ -289,6 +306,10 @@ func (p browseQueryPlan) sqliteItemSource() string {
 }
 
 func (p browseQueryPlan) fullWhereAndArgs() (string, []any) {
+	if p.collectionID > 0 {
+		return p.baseWhere + " AND EXISTS (SELECT 1 FROM plugin_collection_items r WHERE r.collection_id=? AND r.item_ref=i.item_ref AND r.live=1)",
+			append(append([]any(nil), p.baseArgs...), p.collectionID)
+	}
 	if p.driver == nil || p.driver.existsSQL == "" {
 		return p.baseWhere, p.baseArgs
 	}
@@ -410,7 +431,7 @@ func (s *Service) buildBrowsePlan(
 	if seqSQL == "" && !q.Hidden {
 		seqSQL, seqArgs = q.Policy.PluginRatingCandidateSeqs(viewerID)
 	}
-	if seqSQL != "" && q.MemberRefs != nil {
+	if seqSQL != "" && (q.MemberRefs != nil || q.CollectionID > 0) {
 		// The complete policy predicate below evaluates each picked item.
 	} else if seqSQL != "" && q.seek {
 		if driver != nil {
@@ -442,6 +463,12 @@ func (s *Service) buildBrowsePlan(
 		}
 		query, refs := memberRefSource(isPG, q.MemberRefs)
 		driver = &browseDriver{cteSQL: query, cteArgs: []any{refs}, estCount: len(q.MemberRefs), memberRefs: true}
+	}
+
+	if q.CollectionID > 0 && driver != nil {
+		filterWhere.WriteString(driver.existsSQL)
+		filterArgs = append(filterArgs, driver.existsArgs...)
+		driver = nil
 	}
 
 	// Base filter predicate.
@@ -562,6 +589,7 @@ func (s *Service) buildBrowsePlan(
 		}
 	}
 	return browseQueryPlan{
+		collectionID: q.CollectionID, libraryID: q.LibraryID,
 		matchSort: matchSort,
 		driver:    driver,
 		baseWhere: bw.String(),
@@ -664,6 +692,14 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 
 	if hasCursor {
 		where, args := browseKeysetWhere(col, kind, desc, parsedCursor)
+		if q.CollectionID > 0 {
+			if desc {
+				where = strings.ReplaceAll(where, "i.", "r.")
+			} else {
+				where = " AND (r." + col + ", r.item_ref) > (?, ?)"
+				args = []any{args[0], args[2]}
+			}
+		}
 		pageWhere += where
 		pageArgs = append(pageArgs, args...)
 	}
@@ -1061,6 +1097,9 @@ func (s *Service) queryPersonTallyCounts(ctx context.Context, libraryID core.Lib
 }
 
 func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef, level string) (browseTallyInfo, error) {
+	if q.CollectionID > 0 {
+		return s.collectionBrowseTally(ctx, q, parentRef, level)
+	}
 	if q.MemberRefs != nil {
 		return browseTallyInfo{}, nil
 	}
@@ -1381,7 +1420,16 @@ func (s *Service) resolveBrowseTotal(
 	if cacheable {
 		gen = s.writeGen.Load()
 		minute = s.countMinuteBucket()
-		ckey = browseCountCacheKey("browse", countSQL, countArgs)
+		if q.CollectionID > 0 {
+			revision, err := s.CollectionRevision(ctx, q.CollectionID)
+			if err != nil {
+				return 0, false, err
+			}
+			countArgsCopy := append(append([]any(nil), countArgs...), revision)
+			ckey = browseCountCacheKey("collection-browse", countSQL, countArgsCopy)
+		} else {
+			ckey = browseCountCacheKey("browse", countSQL, countArgs)
+		}
 		if cached, ok := s.countCacheGet(ckey, gen, minute); ok {
 			return cached, true, nil
 		}

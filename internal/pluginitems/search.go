@@ -18,19 +18,20 @@ type SearchQuery struct {
 	NoTotal bool
 	// CheapTotal, paired with NoTotal, still populates TotalExact when the
 	// result fits on one page or is already cached for the current generation.
-	CheapTotal  bool
-	Policy      *libraryfilter.Filter
-	TabPolicy   *libraryfilter.Filter
-	ViewerID    int64
-	Hidden      bool
-	LibraryID   core.LibraryID
-	MemberRefs  []core.ItemRef // nil reads the library; a non-nil slice supplies the complete scope
-	ScopePolicy *libraryfilter.Filter
-	Query       string
-	Level       string
-	Levels      []string
-	PersonID    int64
-	Facets      map[string][]string
+	CheapTotal   bool
+	Policy       *libraryfilter.Filter
+	TabPolicy    *libraryfilter.Filter
+	ViewerID     int64
+	Hidden       bool
+	LibraryID    core.LibraryID
+	CollectionID int64
+	MemberRefs   []core.ItemRef // nil reads the library; a non-nil slice supplies the complete scope
+	ScopePolicy  *libraryfilter.Filter
+	Query        string
+	Level        string
+	Levels       []string
+	PersonID     int64
+	Facets       map[string][]string
 	// AllFacets requires every listed value per field; ExcludeFacets
 	// drops items having any listed value; AnyGroups adds one OR-group
 	// per entry (single field or cross-field {any: [...]}); Empty tests

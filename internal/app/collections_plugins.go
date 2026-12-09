@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"strings"
@@ -57,6 +58,13 @@ func (a *App) isPluginLibraryActiveForCollections(ctx context.Context, lib core.
 type appPluginCatalog struct{ app *App }
 
 var _ collections.PluginCatalog = appPluginCatalog{}
+
+func (p appPluginCatalog) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id int64, refs []core.ItemRef) error {
+	if items := p.app.pluginItemsStore(); items != nil {
+		return items.ReplaceCollectionItemsTx(ctx, tx, id, refs)
+	}
+	return nil
+}
 
 func (p appPluginCatalog) ResolveTokens(ctx context.Context, tokens []string) (map[string]core.RatingKey, error) {
 	out := make(map[string]core.RatingKey, len(tokens))
@@ -560,15 +568,11 @@ func (p appPluginCatalog) CandidateTitles(ctx context.Context, scopes []string) 
 		if len(rec.Decl.Levels) > 0 {
 			level = rec.Decl.Levels[0].Key
 		}
-		refs, err := p.app.collectionPluginRefs(lookupCtx, lib)
-		if err != nil {
-			return nil, err
-		}
 		cursor := ""
 		for {
 			page, err := items.Browse(lookupCtx, pluginitems.BrowseQuery{
 				NoTotal: true, Policy: policy, LibraryID: rec.LibraryID, Level: level,
-				MemberRefs: refs, Cursor: cursor, Limit: pageSize,
+				CollectionID: lib.CollectionID, Cursor: cursor, Limit: pageSize,
 			})
 			if err != nil {
 				return nil, err
@@ -699,24 +703,7 @@ func (a *App) collectionPluginTokens(ctx context.Context, lib core.Library) ([]s
 	if a.collections == nil || lib.CollectionID <= 0 {
 		return []string{}, nil
 	}
-	return a.collections.SharedPluginTokens(ctx, lib.CollectionID, lib.PluginID, lib.KindKey)
-}
-
-func (a *App) collectionPluginRefs(ctx context.Context, lib core.Library) ([]core.ItemRef, error) {
-	if lib.Source != core.LibraryCollection {
-		return nil, nil
-	}
-	tokens, err := a.collectionPluginTokens(ctx, lib)
-	if err != nil {
-		return nil, err
-	}
-	refs := make([]core.ItemRef, 0, len(tokens))
-	for _, token := range tokens {
-		if ref := core.ItemRef(token); ref.Valid() {
-			refs = append(refs, ref)
-		}
-	}
-	return refs, nil
+	return a.collections.SharedPluginPartTokens(ctx, lib.CollectionID, lib.PluginID, lib.KindKey)
 }
 
 // pluginTitlesInLibrary reports which plugin RatingKeys belong to lib (applying

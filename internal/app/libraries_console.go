@@ -1103,13 +1103,8 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		source := lib
+		collectionID := lib.CollectionID
 		ctx := r.Context()
-		refs, err := c.app.collectionPluginRefs(ctx, lib)
-		if err != nil {
-			libError(w, 500, "Could not browse this library")
-			return
-		}
-		memberRefs := refs
 		if lib.Source == core.LibraryCollection {
 			if lib.CollectionID <= 0 {
 				libJSON(w, http.StatusOK, map[string]any{"items": []kindItemDTO{}, "total": 0})
@@ -1131,7 +1126,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 					libError(w, http.StatusNotFound, "Item not found")
 					return
 				}
-				memberRefs = nil
+				collectionID = 0
 			}
 		}
 		policy, err := items.LibraryPolicy(r.Context(), source)
@@ -1171,7 +1166,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 				policy = policy.ForSearch()
 			}
 			page, err := items.Search(r.Context(), pluginitems.SearchQuery{
-				Policy: policy, Hidden: hidden, LibraryID: source.ID, MemberRefs: refs, ScopePolicy: scopePolicy, Query: q, Level: p.Get("level"), Facets: facets, Limit: limit,
+				Policy: policy, Hidden: hidden, LibraryID: source.ID, CollectionID: collectionID, ScopePolicy: scopePolicy, Query: q, Level: p.Get("level"), Facets: facets, Limit: limit,
 			})
 			if err != nil {
 				libError(w, http.StatusInternalServerError, "Search failed")
@@ -1185,9 +1180,9 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 		}
 		page, err := items.Browse(r.Context(), pluginitems.BrowseQuery{
 			Policy: policy, Hidden: hidden,
-			LibraryID:  source.ID,
-			MemberRefs: memberRefs, ScopePolicy: scopePolicy,
-			AnyLevel:  memberRefs != nil && p.Get("level") == "",
+			LibraryID:    source.ID,
+			CollectionID: collectionID, ScopePolicy: scopePolicy,
+			AnyLevel:  lib.Source == core.LibraryCollection && p.Get("level") == "",
 			ParentRef: core.ItemRef(p.Get("parent")),
 			Level:     p.Get("level"),
 			Sort:      p.Get("sort"),

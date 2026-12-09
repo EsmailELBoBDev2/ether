@@ -1,0 +1,205 @@
+package pluginitems
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+const collectionIndexDDL = `
+CREATE TABLE plugin_collection_items (
+    collection_id BIGINT NOT NULL,
+    item_ref TEXT NOT NULL,
+    library_id BIGINT NOT NULL,
+    level TEXT NOT NULL,
+    parent_ref TEXT NOT NULL,
+    sort_title TEXT NOT NULL,
+    added_at BIGINT NOT NULL,
+    released BIGINT NOT NULL,
+    year BIGINT NOT NULL,
+    rating DOUBLE PRECISION NOT NULL,
+    idx BIGINT NOT NULL,
+    live INTEGER NOT NULL,
+    PRIMARY KEY (collection_id, item_ref)
+);
+CREATE INDEX plugin_collection_item_ref ON plugin_collection_items(item_ref);
+CREATE TABLE plugin_collection_tallies (
+    collection_id BIGINT NOT NULL,
+    library_id BIGINT NOT NULL,
+    level TEXT NOT NULL,
+    root INTEGER NOT NULL,
+    total BIGINT NOT NULL,
+    PRIMARY KEY (collection_id,library_id,level,root)
+);
+CREATE TABLE plugin_collection_revisions (
+    collection_id BIGINT PRIMARY KEY,
+    revision BIGINT NOT NULL
+);
+`
+
+const collectionTallyAdd = `
+INSERT INTO plugin_collection_tallies(collection_id,library_id,level,root,total)
+SELECT collection_id,library_id,level,CASE WHEN parent_ref='' THEN 1 ELSE 0 END,1
+FROM plugin_collection_items WHERE item_ref=NEW.item_ref AND live=1
+ON CONFLICT(collection_id,library_id,level,root) DO UPDATE SET total=plugin_collection_tallies.total+1;
+`
+const collectionTallySubtract = `
+UPDATE plugin_collection_tallies SET total=total-1
+WHERE (collection_id,library_id,level,root) IN (
+    SELECT collection_id,library_id,level,CASE WHEN parent_ref='' THEN 1 ELSE 0 END
+    FROM plugin_collection_items WHERE item_ref=OLD.item_ref AND live=1
+);
+`
+
+const collectionItemUpdate = `UPDATE plugin_collection_items
+    SET library_id=NEW.library_id, level=NEW.level, parent_ref=NEW.parent_ref,
+        sort_title=NEW.sort_title, added_at=NEW.added_at, released=NEW.released,
+        year=NEW.year, rating=NEW.rating, idx=NEW.idx, live=1
+    WHERE item_ref=NEW.item_ref;`
+
+const collectionItemDelete = `UPDATE plugin_collection_items SET live=0 WHERE item_ref=OLD.item_ref;`
+const collectionItemSortColumns = "library_id, level, parent_ref, sort_title, added_at, released, year, rating, idx"
+
+func init() {
+	ddl := collectionIndexDDL
+	for _, col := range []string{"sort_title", "added_at", "released", "year", "rating", "idx"} {
+		for _, dir := range []string{"asc", "desc"} {
+			ddl += fmt.Sprintf("CREATE INDEX plugin_collection_%s_%s ON plugin_collection_items(collection_id,library_id,%s %s,item_ref) WHERE live=1;\n", col, dir, col, dir)
+		}
+	}
+	ddl += `CREATE INDEX plugin_collection_levels ON plugin_collection_items(collection_id,library_id,level,parent_ref) WHERE live=1;`
+	store.Register("pluginitems", 33, ddl+`
+CREATE TRIGGER plugin_collection_item_insert AFTER INSERT ON plugin_items BEGIN `+collectionItemUpdate+collectionTallyAdd+` END;
+CREATE TRIGGER plugin_collection_item_update AFTER UPDATE OF `+collectionItemSortColumns+` ON plugin_items BEGIN `+collectionTallySubtract+collectionItemUpdate+collectionTallyAdd+` END;
+CREATE TRIGGER plugin_collection_item_delete AFTER DELETE ON plugin_items BEGIN `+collectionTallySubtract+collectionItemDelete+` END;
+`)
+	store.RegisterDialect("pluginitems", 33, store.Postgres, ddl+`
+CREATE FUNCTION plugin_sync_collection_item() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        `+collectionTallySubtract+collectionItemDelete+`
+    ELSE
+        IF TG_OP = 'UPDATE' THEN
+            `+collectionTallySubtract+`
+        END IF;
+        `+collectionItemUpdate+collectionTallyAdd+`
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER plugin_collection_item_sync AFTER INSERT OR UPDATE OF `+collectionItemSortColumns+` OR DELETE ON plugin_items
+    FOR EACH ROW EXECUTE FUNCTION plugin_sync_collection_item();
+`)
+}
+
+// ReplaceCollectionItemsTx publishes a collection's indexed browse scope
+// atomically with its source membership. Only shared, ordinary item refs are
+// supplied. Part keys have their own storage and never grant the parent item.
+func (s *Service) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id int64, refs []core.ItemRef) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_items WHERE collection_id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_tallies WHERE collection_id=?`, id); err != nil {
+		return err
+	}
+	if len(refs) > 0 {
+		var dialect = store.DialectOf(s.db)
+		refSQL, arg := memberRefSource(dialect == store.Postgres, refs)
+		from := collectionItemJoin(dialect == store.Postgres, "("+refSQL+") r")
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_items
+			(collection_id,item_ref,library_id,level,parent_ref,sort_title,added_at,released,year,rating,idx,live)
+			SELECT ?,i.item_ref,i.library_id,i.level,i.parent_ref,i.sort_title,i.added_at,i.released,i.year,i.rating,i.idx,1 FROM `+from, id, arg); err != nil {
+			return err
+		}
+	}
+	if len(refs) > 0 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_tallies(collection_id,library_id,level,root,total)
+			SELECT collection_id,library_id,level,CASE WHEN parent_ref='' THEN 1 ELSE 0 END,COUNT(*)
+			FROM plugin_collection_items WHERE collection_id=? AND live=1 GROUP BY collection_id,library_id,level,CASE WHEN parent_ref='' THEN 1 ELSE 0 END`, id); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_revisions(collection_id,revision) VALUES(?,1)
+		ON CONFLICT(collection_id) DO UPDATE SET revision=plugin_collection_revisions.revision+1`, id)
+	return err
+}
+
+func (s *Service) CollectionRevision(ctx context.Context, id int64) (int64, error) {
+	var revision int64
+	err := s.db.QueryRowContext(ctx, `SELECT revision FROM plugin_collection_revisions WHERE collection_id=?`, id).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return revision, err
+}
+
+func collectionItemJoin(isPG bool, from string) string {
+	if isPG {
+		return from + " CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=r.item_ref LIMIT 1) i"
+	}
+	return from + " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=r.item_ref"
+}
+
+func collectionIndexSource(isPG bool, orderBy string) string {
+	from := "plugin_collection_items r"
+	if !isPG && strings.Contains(orderBy, ",") {
+		fields := strings.Fields(orderBy)
+		column, dir := strings.TrimPrefix(fields[0], "i."), strings.ToLower(strings.TrimSuffix(fields[1], ","))
+		from += " INDEXED BY plugin_collection_" + column + "_" + dir
+	}
+	return collectionItemJoin(isPG, from)
+}
+
+func collectionPredicate(collectionID int64, libraryID core.LibraryID) (string, []any) {
+	return "r.collection_id=? AND r.library_id=? AND r.live=1", []any{collectionID, int64(libraryID)}
+}
+
+// collectionSearchSource keeps the member rows outermost on both dialects.
+func collectionSearchSource(isPG bool, q SearchQuery) (string, string, []any) {
+	where, args := collectionPredicate(q.CollectionID, q.LibraryID)
+	return collectionIndexSource(isPG, ""), where, args
+}
+
+func (s *Service) smallCollectionSearch(ctx context.Context, q SearchQuery) (bool, error) {
+	const threshold = 128
+	if q.CollectionID == 0 {
+		return len(q.MemberRefs) <= threshold, nil
+	}
+	where, args := collectionPredicate(q.CollectionID, q.LibraryID)
+	var n int
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM plugin_collection_items r WHERE "+where+" LIMIT ? ) small",
+		append(args, threshold+1)...).Scan(&n)
+	return n <= threshold, err
+}
+
+func (s *Service) collectionBrowseTally(ctx context.Context, q BrowseQuery, parentRef, level string) (browseTallyInfo, error) {
+	if parentRef != "" || !q.Policy.Passive() || !q.ScopePolicy.Passive() || !q.TabPolicy.Passive() || q.Hidden ||
+		q.PersonID > 0 || q.Watched != nil || q.MaxContentRating != "" || len(q.ExcludeKeys) > 0 || q.ReleaseFrom != nil ||
+		hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) ||
+		hasActiveAnyGroups(q.AnyGroups) || len(q.Empty) > 0 || hasActiveExcludeQuery(q.ExcludeQuery) {
+		return browseTallyInfo{}, nil
+	}
+	query := `SELECT COALESCE(SUM(total),0) FROM plugin_collection_tallies WHERE collection_id=? AND library_id=?`
+	args := []any{q.CollectionID, int64(q.LibraryID)}
+	switch {
+	case len(q.Levels) > 0:
+		query += " AND level IN (" + store.Placeholders(len(q.Levels)) + ")"
+		for _, lv := range q.Levels {
+			args = append(args, strings.TrimSpace(lv))
+		}
+	case level != "":
+		query += " AND level=?"
+		args = append(args, level)
+	case !q.AnyLevel:
+		query += " AND root=1"
+	}
+	var tally browseTallyInfo
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(&tally.total)
+	tally.totalExact = err == nil
+	return tally, err
+}

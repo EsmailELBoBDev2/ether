@@ -116,7 +116,7 @@ func (s *Service) browseIndexedField(ctx context.Context, q BrowseQuery, plan br
 	wantMissing, filterPresence := q.Empty[field.key]
 	includeMissing := !filterPresence || wantMissing
 	includeValued := !filterPresence || !wantMissing
-	if parentRef == "" && !filterPresence && q.MemberRefs == nil {
+	if parentRef == "" && !filterPresence && q.MemberRefs == nil && q.CollectionID == 0 {
 		counts, complete, err := s.browsePresenceCounts(ctx, q, level, []string{field.key})
 		if err != nil {
 			return BrowsePage{}, err
@@ -171,7 +171,11 @@ func (s *Service) browseIndexedField(ctx context.Context, q BrowseQuery, plan br
 			args = append(args, field.key)
 		}
 		if cur.Phase == 1 && !cur.StartPhase {
-			where += " AND (i.sort_title, i.item_ref) > (?, ?)"
+			if q.CollectionID > 0 {
+				where += " AND (r.sort_title, r.item_ref) > (?, ?)"
+			} else {
+				where += " AND (i.sort_title, i.item_ref) > (?, ?)"
+			}
 			args = append(args, cur.StrVal, cur.ItemRef)
 		}
 		query, args := missingPlan.pageSQLAndArgs(isPG, prefixedItemCols("i."), where, args, "i.sort_title ASC, i.item_ref ASC", limit+1-len(items))

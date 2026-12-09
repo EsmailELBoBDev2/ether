@@ -501,7 +501,7 @@ func (s *Service) libraryHasRatedItems(ctx context.Context, v *core.User, lib co
 		if reader, ok := s.d.PluginLibraries.(interface {
 			HasRatedItems(context.Context, core.Library, string) (bool, error)
 		}); ok {
-			return reader.HasRatedItems(ctx, lib, v.MaxContentRating)
+			return reader.HasRatedItems(core.WithCatalogViewer(ctx, v), lib, v.MaxContentRating)
 		}
 		return true, nil
 	}
@@ -1118,7 +1118,7 @@ func (s *Service) pluginCursorScope(ctx context.Context, scope string) string {
 // catalogue revision. When a write crosses the walk, discard the result
 // and restart inside the same request. Bound recovery under sustained writes
 // so a reader never spins while holding the frontend request.
-func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib *core.Library, q frontend.ItemQuery, read func(string, func(int, string)) (core.Page, error)) (core.Page, error) {
+func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib *core.Library, q frontend.ItemQuery, read func(string, func(int, string)) (core.Page, error), extra ...core.Library) (core.Page, error) {
 	if lib != nil && lib.Source == core.LibraryCollection {
 		if _, ok := s.d.PluginLibraries.(interface {
 			CollectionBrowseRevision(context.Context, core.Library) (string, error)
@@ -1128,16 +1128,30 @@ func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib
 	}
 	revision := func() (string, error) {
 		rev := s.pluginCursorScope(ctx, scope)
-		if rev == "" || lib == nil || lib.Source != core.LibraryCollection {
+		if rev == "" {
+			return "", nil
+		}
+		members := extra
+		if lib != nil && lib.Source == core.LibraryCollection {
+			members = append(members, *lib)
+		}
+		if len(members) == 0 {
 			return rev, nil
 		}
-		if source, ok := s.d.PluginLibraries.(interface {
+		source, ok := s.d.PluginLibraries.(interface {
 			CollectionBrowseRevision(context.Context, core.Library) (string, error)
-		}); ok {
-			memberRev, err := source.CollectionBrowseRevision(ctx, *lib)
-			return rev + ":members:" + memberRev, err
+		})
+		if !ok {
+			return "", nil
 		}
-		return "", nil
+		for _, library := range members {
+			memberRev, err := source.CollectionBrowseRevision(ctx, library)
+			if err != nil {
+				return "", err
+			}
+			rev += fmt.Sprintf(":members:%d:%s", library.ID, memberRev)
+		}
+		return rev, nil
 	}
 	for range 3 {
 		revisionScope, err := revision()
@@ -1349,9 +1363,9 @@ const pluginSearchWindow = 500
 func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery, shelfScanContext func() context.Context) (core.Page, error) {
 	if lib.Source == core.LibraryCollection {
 		if reader, ok := s.d.PluginLibraries.(interface {
-			CollectionPartTitles(context.Context, core.Library) ([]core.Title, error)
-		}); ok && len(q.Filter.TabRules) == 0 && q.Filter.TabFallback == "" {
-			parts, err := reader.CollectionPartTitles(core.WithCatalogViewer(ctx, v), lib)
+			CollectionPartTitles(context.Context, core.Library, frontend.ItemQuery) ([]core.Title, error)
+		}); ok {
+			parts, err := reader.CollectionPartTitles(core.WithCatalogViewer(ctx, v), lib, q)
 			if err != nil {
 				return core.Page{}, err
 			}
@@ -1362,6 +1376,9 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 			if len(parts) > 0 {
 				all := q
 				all.Offset, all.Limit, all.AdjacentTo, all.StartAt = 0, 0, 0, 0
+				if q.Limit > 0 && q.AdjacentTo == 0 && q.StartAt == 0 {
+					all.Limit = max(q.Offset, 0) + q.Limit
+				}
 				page, err := s.readPluginLibraryIndexedItems(ctx, v, lib, all, shelfScanContext)
 				if err != nil {
 					return core.Page{}, err
@@ -1384,7 +1401,12 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 						return core.Page{}, err
 					}
 				}
-				return slicePluginTitles(items, q)
+				merged, err := slicePluginTitles(items, q)
+				if err == nil && page.Total > len(page.Items) {
+					merged.Total = page.Total + len(parts)
+					merged.TotalExact = page.TotalExact
+				}
+				return merged, err
 			}
 		}
 	}
@@ -1627,6 +1649,106 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 200
+	}
+
+	if reader, ok := s.d.PluginLibraries.(interface {
+		GrantedPlaylistChildren(context.Context, core.RatingKey, []core.Library, frontend.ItemQuery, string, int) (PluginBrowsePage, bool, error)
+	}); ok && needsCollectionGrant {
+		libs, err := s.d.PluginLibraries.Libraries(ctx)
+		if err != nil {
+			return core.Page{}, err
+		}
+		var grants []core.Library
+		for _, lib := range libs {
+			if lib.Source == core.LibraryCollection && lib.CollectionID > 0 && lib.PluginID == piv.Library.PluginID &&
+				lib.KindKey == piv.Library.KindKey && v.AllowsLibrary(lib.ID) {
+				if _, _, published := s.publishedLibrary(ctx, lib); published {
+					grants = append(grants, lib)
+				}
+			}
+		}
+		query := q
+		query.Filter.MaxContentRating = tightenRating(q.Filter.MaxContentRating, v.MaxContentRating)
+		viewerCtx := core.WithCatalogViewer(core.WithDiscoverabilityRules(ctx), v)
+		fetch := func(cursor string, limit int) (PluginBrowsePage, bool, error) {
+			return reader.GrantedPlaylistChildren(viewerCtx, parent, grants, query, cursor, limit)
+		}
+		listOrder := q.Sort == "" && q.Limit > 0 && q.AdjacentTo == 0 && q.StartAt == 0
+		batchSize := 200
+		if listOrder {
+			batchSize = min(limit, 200)
+		}
+		first, handled, err := fetch("", batchSize)
+		if err != nil {
+			return core.Page{}, err
+		}
+		if handled {
+			read := func(prefix string, checkpoint func(int, string)) (core.Page, error) {
+				page := first
+				if prefix != "" {
+					var err error
+					page, _, err = fetch("", batchSize)
+					if err != nil {
+						return core.Page{}, err
+					}
+				}
+				out := []core.Title{}
+				matched := 0
+				if listOrder && prefix != "" && offset > 0 {
+					if cursor, at, ok := s.pluginCursors.floor(prefix, offset); ok {
+						matched = at
+						var err error
+						page, _, err = fetch(cursor, batchSize)
+						if err != nil {
+							return core.Page{}, err
+						}
+					}
+				}
+				for {
+					batch, err := s.filterPluginTitles(ctx, v, allowedChildren(page.Items), q)
+					if err != nil {
+						return core.Page{}, err
+					}
+					for _, title := range batch {
+						if !listOrder || matched >= offset && len(out) < limit {
+							out = append(out, title)
+						}
+						matched++
+					}
+					if page.NextCursor == "" {
+						break
+					}
+					checkpoint(matched, page.NextCursor)
+					if listOrder && len(out) == limit {
+						return core.Page{Items: out, Total: matched + 1}, nil
+					}
+					// Align the next SQL window with the client page end.
+					step := batchSize
+					if listOrder && matched >= offset {
+						step = min(step, limit-len(out))
+					} else if listOrder {
+						step = min(step, offset-matched+limit)
+					}
+					page, _, err = fetch(page.NextCursor, step)
+					if err != nil {
+						return core.Page{}, err
+					}
+				}
+				if listOrder {
+					return core.Page{Items: out, Total: matched, TotalExact: true}, nil
+				}
+				if q.Sort != "" {
+					if err := s.sortTitles(ctx, out, q); err != nil {
+						return core.Page{}, err
+					}
+				}
+				return slicePluginTitles(out, q)
+			}
+			if listOrder && s.pluginPolicyPassive(v) {
+				return s.readCommittedPluginPage(viewerCtx, fmt.Sprintf("granted-list:%d:%d", parent, v.ID), nil, query, read, grants...)
+			}
+			return read("", func(int, string) {})
+		}
 	}
 
 	// Children carries no ItemQuery to the store, so its SQL page can only

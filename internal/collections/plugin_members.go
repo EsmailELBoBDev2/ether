@@ -26,7 +26,8 @@ CREATE TABLE collections_plugin_members (
 CREATE INDEX collections_plugin_members_scope ON collections_plugin_members(spec_id, plugin_id, kind_key, shared, token, item_ref);
 `
 	store.Register("collections", 24, memberDDL)
-	store.Register("collections", 25, `CREATE TABLE collections_legacy_plugin_sections (
+	store.Register("collections", 25, `CREATE INDEX collections_plugin_members_parts ON collections_plugin_members(spec_id,plugin_id,kind_key,token) WHERE shared=1 AND token<>item_ref;
+CREATE TABLE collections_legacy_plugin_sections (
     slot BIGINT PRIMARY KEY,
     library_id BIGINT NOT NULL,
     media_type TEXT NOT NULL
@@ -44,6 +45,10 @@ type PluginItemIdentity struct {
 	// A part has its own persistent rating key. Its parent ref is used for
 	// policy and ancestry, never to substitute the parent for this member.
 	Part bool
+}
+
+type pluginCollectionIndexWriter interface {
+	ReplaceCollectionItemsTx(context.Context, *sql.Tx, int64, []core.ItemRef) error
 }
 
 // PluginCatalog supplies plugin-backed items to the collection engine for

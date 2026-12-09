@@ -3,11 +3,48 @@ package pluginitems
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+	"modernc.org/sqlite"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("plugin_search_text", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		text, _ := args[0].(string)
+		query, _ := args[1].(string)
+		words := strings.FieldsFunc(foldSearchText(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		tokens := tokenizeSearchQuery(foldSearchText(query))
+		for idx, token := range tokens {
+			found := false
+			prefix := searchTokenPrefix(token, idx, len(tokens))
+			for _, word := range words {
+				if word == token || prefix && strings.HasPrefix(word, token) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return int64(0), nil
+			}
+		}
+		return int64(1), nil
+	})
+}
+
+func foldSearchText(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Mn, r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, norm.NFD.String(text))
+}
 
 func sqliteIndexFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRef, libraryID core.LibraryID, title, fieldsText, peopleText string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_item_fts WHERE rowid = ?`, seq); err != nil {
@@ -37,12 +74,30 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 	matchExpr := buildSQLiteFTSMatch(tokens)
 
 	var where strings.Builder
+	rankSQL := "bm25(f.plugin_item_fts, 10.0, 2.0, 1.0)"
+	small := false
+	if q.CollectionID > 0 || q.MemberRefs != nil {
+		var err error
+		small, err = s.smallCollectionSearch(ctx, q)
+		if err != nil {
+			return BrowsePage{}, err
+		}
+	}
 	args := []any{matchExpr, int64(q.LibraryID)}
 	// The unary + keeps the planner from leading with the library's title
 	// index and running the FTS match once per item, which stale planner
 	// statistics (a library added after the last ANALYZE) make look cheap
 	// (#621). The plan always starts from the FTS matches.
-	where.WriteString(`f.plugin_item_fts MATCH ? AND +i.library_id = ?`)
+	if small {
+		// Read the indexed documents by rowid and match just these texts.
+		// SQLite can consult the global posting list even with rowid=seq
+		// alongside MATCH. This path never consults that posting list.
+		where.WriteString(`plugin_search_text(i.title || ' ' || COALESCE(f.fields,'') || ' ' || COALESCE(f.people,''), ?) = 1 AND +i.library_id = ?`)
+		args[0] = q.Query
+		rankSQL = "0.0"
+	} else {
+		where.WriteString(`f.plugin_item_fts MATCH ? AND +i.library_id = ?`)
+	}
 	if len(q.Levels) > 0 {
 		placeholders := make([]string, len(q.Levels))
 		for idx, lv := range q.Levels {
@@ -93,6 +148,22 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 		matchArg++
 	}
 
+	if q.CollectionID > 0 {
+		var scope string
+		var scopeArgs []any
+		from, scope, scopeArgs = collectionSearchSource(false, q)
+		if small {
+			from += " LEFT JOIN plugin_item_fts f ON f.rowid=i.seq"
+		} else {
+			from += " CROSS JOIN plugin_item_fts f ON f.rowid=i.seq"
+		}
+		where.WriteString(" AND " + scope)
+		args = append(args, scopeArgs...)
+	}
+	if small {
+		rankSQL = "CASE WHEN plugin_search_text(i.title, ?) = 1 THEN 0 ELSE 1 END"
+	}
+
 	exactTitle, exactSort, prefixTitle, prefixSort := searchTitleTierArgs(q.Query)
 	titleEq := store.FoldEqSQL(store.SQLite, "i.title", exactTitle)
 	titleLike := store.FoldLikeSQL(store.SQLite, "i.title", prefixTitle)
@@ -109,14 +180,18 @@ ORDER BY
 		WHEN ` + titleEq + ` OR i.sort_title = ? OR ` + titleLike + ` OR i.sort_title LIKE ? ESCAPE '\' THEN i.rating
 		ELSE 0
 	END DESC,
-	bm25(f.plugin_item_fts, 10.0, 2.0, 1.0) ASC,
+	` + rankSQL + ` ASC,
 	i.rating DESC,
 	i.sort_title ASC,
 	i.item_ref ASC
 LIMIT ?`
-	qArgs := append(append([]any(nil), args...), exactTitle, exactSort, prefixTitle, prefixSort, exactTitle, exactSort, prefixTitle, prefixSort, limit+1)
+	qArgs := append(append([]any(nil), args...), exactTitle, exactSort, prefixTitle, prefixSort, exactTitle, exactSort, prefixTitle, prefixSort)
+	if small {
+		qArgs = append(qArgs, q.Query)
+	}
+	qArgs = append(qArgs, limit+1)
 	var titleMatch string
-	if len(tokens) > 1 {
+	if !small && len(tokens) > 1 {
 		titleMatch = "title : (" + matchExpr + ")"
 	}
 	items, err := s.searchItemWindow(ctx, querySQL, qArgs, matchArg, titleMatch, limit)

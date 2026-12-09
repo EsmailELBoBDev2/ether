@@ -7,11 +7,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// SharedPluginTokens returns the shared picks for one registered kind.
-// Tokens are item references or the stable numeric keys of picked parts.
-func (s *Service) SharedPluginTokens(ctx context.Context, id int64, plugin, kind string) ([]string, error) {
+// SharedPluginPartTokens returns only the separately picked parts of one kind.
+func (s *Service) SharedPluginPartTokens(ctx context.Context, id int64, plugin, kind string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT token FROM collections_plugin_members
-		WHERE spec_id=? AND plugin_id=? AND kind_key=? AND shared=1 ORDER BY token`, id, plugin, kind)
+		WHERE spec_id=? AND plugin_id=? AND kind_key=? AND shared=1 AND token<>item_ref ORDER BY token`, id, plugin, kind)
 	if err != nil {
 		return nil, err
 	}

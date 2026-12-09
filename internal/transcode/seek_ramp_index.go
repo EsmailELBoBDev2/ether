@@ -252,3 +252,67 @@ func copySamplePeakPoints(data []byte, info core.MediaInfo) []core.KeyframePoint
 	}
 	return points
 }
+
+// inputKeyframeWait bounds a join of the playback layer's container index
+// task for this exact input.
+const inputKeyframeWait = time.Second
+
+// copySourceIndexable reports a source whose container index (Matroska
+// Cues) the playback layer reads in the background.
+func copySourceIndexable(info core.MediaInfo) bool {
+	switch strings.ToLower(info.Container) {
+	case "mkv", "matroska", "matroska,webm":
+		return info.Video() != nil && len(info.Keyframes) == 0
+	}
+	return false
+}
+
+// landedInputKeyframes returns the input's container index when it already
+// landed, without waiting for one.
+func landedInputKeyframes(ctx context.Context, input core.IndexedEncoderInput, url string) []core.KeyframePoint {
+	now, cancel := context.WithCancel(ctx)
+	cancel()
+	return input.AwaitInputKeyframes(now, url)
+}
+
+type copyIndexRace struct {
+	points       []core.KeyframePoint // the container index, when it landed
+	beforeSample bool                 // it landed first and canceled the sample
+	wait         time.Duration        // how long the index join ran
+}
+
+// sampleCopyIndexOrAwait runs the bounded packet sample and the bounded
+// container index join together. An index that lands first cancels the
+// sample (a full-title index supersedes it); a sample that finishes first
+// ends the join, so the pair never waits longer than the sample alone.
+func (m *Manager) sampleCopyIndexOrAwait(ctx context.Context, req core.HLSRequest, at time.Duration, life *encoderLifetime, input core.IndexedEncoderInput) (copyPacketSample, copyIndexRace) {
+	sampleCtx, cancelSample := context.WithCancel(ctx)
+	defer cancelSample()
+	indexCtx, cancelIndex := context.WithTimeout(ctx, inputKeyframeWait)
+	defer cancelIndex()
+	type joined struct {
+		points []core.KeyframePoint
+		wait   time.Duration
+	}
+	indexDone := make(chan joined, 1)
+	started := time.Now()
+	go func() {
+		points := input.AwaitInputKeyframes(indexCtx, req.InputURL)
+		indexDone <- joined{points, time.Since(started)}
+	}()
+	sampleDone := make(chan copyPacketSample, 1)
+	go func() { sampleDone <- m.sampleCopyIndex(sampleCtx, req, at, life) }()
+	select {
+	case index := <-indexDone:
+		if len(index.points) > 0 {
+			cancelSample()
+			<-sampleDone
+			return copyPacketSample{}, copyIndexRace{points: index.points, beforeSample: true, wait: index.wait}
+		}
+		return <-sampleDone, copyIndexRace{wait: index.wait}
+	case sample := <-sampleDone:
+		cancelIndex()
+		index := <-indexDone
+		return sample, copyIndexRace{points: index.points, wait: index.wait}
+	}
+}

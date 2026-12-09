@@ -7,10 +7,60 @@ import intel from "../../assets/brands/intel.svg?no-inline";
 import nvidia from "../../assets/brands/nvidia.svg?no-inline";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Section } from "../../components/layout";
-import { t, tn } from "../../i18n";
+import { msg, t, tn } from "../../i18n";
 import { apiFetch } from "../../lib/api";
 import { useAsync, useInterval, type AsyncState } from "../../lib/hooks";
 import { codecLabel, encodeCodecs } from "./hardwareCodecs";
+
+const hardwareReasons = [
+  msg("Hardware acceleration is turned off in settings."),
+  msg(
+    "Quick Sync is not supported on this Intel graphics generation in this build. Switch Hardware acceleration to VA-API.",
+  ),
+  msg(
+    "Quick Sync is not supported on this Intel graphics generation in this build, and VA-API could not start, so video conversion uses the CPU.",
+  ),
+  msg("No graphics device was found under /dev/dri, so video conversion uses the CPU."),
+  msg("No Intel graphics device was found for Quick Sync, so video conversion uses the CPU."),
+  msg("No compatible graphics hardware was detected, so video conversion uses the CPU."),
+];
+
+const hardwareReasonPatterns = [
+  [
+    /^Unknown hardware acceleration setting (.+); video conversion uses the CPU\.$/,
+    msg("Unknown hardware acceleration setting {detail}. Video conversion uses the CPU."),
+  ],
+  [
+    /^(.+) is not included in this FFmpeg build, so video conversion uses the CPU\.$/,
+    msg("This version of FFmpeg does not include {detail}. Video conversion uses the CPU."),
+  ],
+  [
+    /^Graphics device (.+) was not found, so video conversion uses the CPU\.$/,
+    msg("Graphics device {detail} was not found. Video conversion uses the CPU."),
+  ],
+  [
+    /^(.+) could not start on this machine, so video conversion uses the CPU\.$/,
+    msg("{detail} could not start on this machine. Video conversion uses the CPU."),
+  ],
+  [
+    /^(.+) is unavailable on this machine, so video conversion uses the CPU\.$/,
+    msg("{detail} is unavailable on this machine. Video conversion uses the CPU."),
+  ],
+  [
+    /^Configured FFmpeg path could not be used: (.+)$/s,
+    msg("Ether could not use the selected FFmpeg path. {detail}"),
+  ],
+] as const;
+
+function hardwareReasonText(reason: string): string {
+  const exact = hardwareReasons.find((message) => message === reason);
+  if (exact) return t(exact);
+  for (const [pattern, message] of hardwareReasonPatterns) {
+    const detail = reason.match(pattern)?.[1];
+    if (detail) return t(message, { detail });
+  }
+  return reason;
+}
 
 export type Hardware = {
   os?: string;
@@ -288,7 +338,7 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
             <div className="min-w-0">
               <p className="text-base font-semibold text-fg">{copy.title}</p>
               <p className="text-sm text-fg-muted">
-                {none && data.reason ? data.reason : copy.detail}
+                {none && data.reason ? hardwareReasonText(data.reason) : copy.detail}
               </p>
               <p className="mt-1 text-xs text-fg-muted">
                 {[

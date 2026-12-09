@@ -684,6 +684,9 @@ func (v *validator) checkQuality(cfg config.Config) {
 		if p.AudioLanguageMode != "" {
 			v.oneOf(f+".audioLanguageMode", p.AudioLanguageMode, core.AudioLanguageModeRequired, core.AudioLanguageModePreferred)
 		}
+		if p.ThreeDMode != "" {
+			v.oneOf(f+".threeDMode", p.ThreeDMode, core.ThreeDOff, core.ThreeDPrefer, core.ThreeDRequire)
+		}
 		if p.EpisodeMinSizeMBPerMin < 0 || p.EpisodeMaxSizeMBPerMin < 0 ||
 			(p.EpisodeMaxSizeMBPerMin > 0 && p.EpisodeMinSizeMBPerMin > p.EpisodeMaxSizeMBPerMin) {
 			v.add(f+".episodeMinSizeMbPerMin", "must be <= episodeMaxSizeMbPerMin")

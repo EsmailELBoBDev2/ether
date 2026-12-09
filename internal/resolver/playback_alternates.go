@@ -133,7 +133,7 @@ func (s *Service) playbackAlternates(ctx context.Context, req core.ResolveReques
 			}
 			continue
 		}
-		if betterOnly && c.trackPreference <= baseline.trackPreference && c.bandwidth <= baseline.bandwidth {
+		if betterOnly && !(c.preferredStereo && !baseline.preferredStereo) && c.trackPreference <= baseline.trackPreference && c.bandwidth <= baseline.bandwidth {
 			caps := req.Client
 			hd := c.rel.Info.Height >= 720 && c.rel.Info.Height <= 1080 && baseline.rel.Info.Height > 1080
 			compact := hd && caps.MaxBitrateKbps > 0 && caps.MaxBitrateKbps <= 12000 && !caps.DefaultRemoteBitrate

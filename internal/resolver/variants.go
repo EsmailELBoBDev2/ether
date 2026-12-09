@@ -129,10 +129,11 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 		auto := core.ReleaseVariant{ID: placeholder.ID, Label: placeholder.Name, Auto: true, Release: placeholder, Availability: core.VersionUnavailable}
 		return s.appendStereoVersions(ctx, req, []core.ReleaseVariant{auto}, stereo, wanted, ok), nil
 	}
+	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
 	var autoRel core.Release
 	if len(autoStrict) > 0 {
 		autoRel = autoStrict[0].rel
-	} else if len(strict) > 0 && profile.ThreeDMode != core.ThreeDRequire {
+	} else if len(strict) > 0 && effectiveThreeD != core.ThreeDRequire {
 		autoRel = strict[0].rel
 	}
 	autoRemembered := false
@@ -166,7 +167,12 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	if len(autoStrict) > 0 {
 		lead = autoStrict[0]
 	}
-	if profile.ThreeDMode != "" && !slotCandidate(autoStrict, nil, played) {
+	if effectiveThreeD != core.ThreeDOff && !slotCandidate(autoStrict, nil, played) {
+		played = ""
+	}
+	if played != "" && lead.preferredStereo && !slices.ContainsFunc(autoStrict, func(c candidate) bool {
+		return c.rel.ID == played && !weakerPlaybackPreference(c, lead)
+	}) {
 		played = ""
 	}
 	if played != "" && (lead.trackPreference > 0 || lead.subtitlePriority) && !slices.ContainsFunc(pool, func(c candidate) bool {
@@ -184,7 +190,9 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 		}
 		if found {
 			identity := s.localEpisodeIdentity(ctx, req.Title, sreq, results)
-			if s.stereoRelease(r) || identity.reject(r, req.Title, sreq) != "" || (identity.ambiguous(r, req.Title, sreq) && (len(strict) == 0 || !strict[0].identityWeak)) {
+			info, _ := s.probedMediaFor(r)
+			layout := releaseparse.StereoLayout(r, "", info)
+			if (releaseparse.IsStereo(layout) && !releaseparse.AutoStereo(layout, profile.ThreeDMode, req.Client)) || identity.reject(r, req.Title, sreq) != "" || (identity.ambiguous(r, req.Title, sreq) && (len(strict) == 0 || !strict[0].identityWeak)) {
 				played = ""
 			}
 		}

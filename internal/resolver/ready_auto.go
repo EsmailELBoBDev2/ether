@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -98,9 +99,15 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		}
 	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
+	preferStereo := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client) == core.ThreeDPrefer
 	var ready []int
 	for i, c := range ranked {
 		isPrepared := hasPrepared && prepared.Release.ID == c.rel.ID
+		// With a cold search cache under Prefer 3D, a 2D source must wait for
+		// live discovery to check whether a 3D release exists.
+		if !hasSearch && preferStereo && !c.preferredStereo {
+			continue
+		}
 		// On mobile with a cold search cache, only the remembered prepared
 		// release may fast-start; other vault/feed entries wait for discovery.
 		if mobile && !hasSearch && !isPrepared {

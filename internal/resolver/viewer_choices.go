@@ -478,6 +478,10 @@ func (s *Service) viewerShowChoiceForResolve(req core.ResolveRequest) *ViewerCho
 // stale warm/resume entries do not shadow a newer remembered choice.
 func (s *Service) ActiveViewerChoiceRelease(req core.ResolveRequest) string {
 	if vc := s.viewerTitleChoiceForResolve(req, nil); vc != nil {
+		profile := s.ProfileForTitle(context.Background(), req.Client, req.User, req.Title)
+		if releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client) != core.ThreeDOff {
+			return ""
+		}
 		return vc.Release.ID
 	}
 	return ""

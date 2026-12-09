@@ -246,16 +246,17 @@ func rankDevicePlayback(cands []candidate, mode, preferred string, menu bool, tr
 }
 
 func sameDevicePreferenceBand(a, b candidate, only bool) bool {
-	return a.localFirst == b.localFirst && a.identityWeak == b.identityWeak && a.audioUnverified == b.audioUnverified && a.audioEvidence == b.audioEvidence && a.trackPreference == b.trackPreference &&
+	return a.preferredStereo == b.preferredStereo && a.localFirst == b.localFirst && a.identityWeak == b.identityWeak && a.audioUnverified == b.audioUnverified && a.audioEvidence == b.audioEvidence && a.trackPreference == b.trackPreference &&
 		(only || a.policy.Fallback == b.policy.Fallback && a.langOK == b.langOK && a.bandwidth == b.bandwidth)
 }
 
 func (s *Service) autoVersionCandidates(caps core.ClientCaps, profile core.QualityProfile, candidates []candidate) []candidate {
 	videoOff, _ := s.transcodeSettingsFor(caps)
+	effective := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, caps)
 	var eligible []candidate
 	for _, c := range candidates {
 		if preferredStereo(c, profile, caps) ||
-			(!releaseparse.IsStereo(c.rel.Info.Stereo3D) && profile.ThreeDMode != core.ThreeDRequire && (!videoOff || c.videoPenalty == 0)) {
+			(!releaseparse.IsStereo(c.rel.Info.Stereo3D) && effective != core.ThreeDRequire && (!videoOff || c.videoPenalty == 0)) {
 			eligible = append(eligible, c)
 		}
 	}

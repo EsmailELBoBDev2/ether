@@ -1461,11 +1461,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			trace.Err = ""
 		}
 	}
+	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
 	titleVC := s.viewerTitleChoiceForResolve(req, exclude)
-	if titleVC != nil && !route.allowsExplicit(titleVC.Release) {
+	if titleVC != nil && (!route.allowsExplicit(titleVC.Release) || effectiveThreeD == core.ThreeDRequire) {
 		titleVC = nil
 	}
-	if titleVC != nil {
+	if titleVC != nil && effectiveThreeD == core.ThreeDOff {
 		sreq := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
 		if s.rememberedChoiceRejectReason(titleVC.Release, sreq, exclude) == "" {
 			vResults := withRelease(nil, titleVC.Release)
@@ -1488,6 +1489,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 
 	showVC := s.viewerShowChoiceForResolve(req)
+	if effectiveThreeD == core.ThreeDRequire {
+		showVC = nil
+	}
 
 	ctx, inconclusive := withUnverifiedPool(ctx)
 	if preferredOnly && !core.IsAutoVersionSelector(requestedPreference) && !core.AutomaticVersion(ctx) && !core.SpeculativeIndexerWork(ctx) {
@@ -1735,7 +1739,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	offer := core.PlaybackVersionOffer(ctx, req.Prefer)
 	if searchErr != nil {
 		core.NoteSearchIncomplete(ctx) // the search did not finish
-		if prepared == nil && pin == nil && offer.ID == "" && len(discovered) == 0 && len(library) == 0 {
+		if prepared == nil && pin == nil && titleVC == nil && offer.ID == "" && len(discovered) == 0 && len(library) == 0 {
 			trace.Err = searchErr.Error()
 			return nil, searchErr
 		}
@@ -1768,6 +1772,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		for _, alt := range prepared.Alternates {
 			results = withRelease(results, alt)
 		}
+	}
+	if titleVC != nil && s.rememberedChoiceRejectReason(titleVC.Release, sreq, exclude) == "" {
+		results = withRelease(results, titleVC.Release)
 	}
 	if pin != nil {
 		results = withRelease(results, pin.Release)
@@ -1848,10 +1855,31 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 	}
 
+	// A remembered 2D viewer choice from another profile or play yields when a
+	// preferred 3D release is available, and still applies as a 2D fallback.
+	hasPreferredStereo := slices.ContainsFunc(cands, func(c candidate) bool { return c.preferredStereo })
+	if titleVC != nil && !hasPreferredStereo {
+		for i := range cands {
+			if cands[i].rel.ID != titleVC.Release.ID {
+				continue
+			}
+			if idx, payload, verr := s.validateCandidates(ctx, cands[i:i+1], &trace, 0); verr == nil && idx >= 0 {
+				trace.Winner = cands[i].rel.ID
+				s.setAvailability(ctx, int64(t.Key), true, s.searchTTL())
+				if autoVersion(req.Prefer) {
+					selector, slotRelease = req.Prefer, cands[i].rel.ID
+				}
+				choiceReason = "your saved version choice"
+				return s.resolution(t.Key, cands[i:i+1], 0, payload, &trace), nil
+			}
+			break
+		}
+	}
+
 	// Show-level episode preference (e.g. "4K DV" or "1080p Remux") applies in
 	// the Auto slot ahead of owner quality rules. If no matching
 	// healthy release exists, fall back silently.
-	if showVC != nil {
+	if showVC != nil && !hasPreferredStereo {
 		showPool := acceptableVariantAudio(clearIdentityVariants(cands))
 		if matched := s.matchShowChoiceCandidates(showVC, showPool, req.Client.Protocol); len(matched) > 0 {
 			if idx, payload, verr := s.validateCandidates(ctx, matched, &trace, 0); verr == nil && idx >= 0 {
@@ -3168,9 +3196,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	t := req.Title
 	videoOff, remoteCap := s.transcodeSettingsFor(req.Client)
 	menu, _ := ctx.Value(versionMenuKey{}).(bool)
+	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
 	var rankKey [32]byte
 	var reuseRanking bool
-	if profile.ThreeDMode == "" && len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
+	if effectiveThreeD == core.ThreeDOff && len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
 		rankKey, reuseRanking = s.versionRankingKey(req, sreq, profile, pinID)
 	}
 	if menu && reuseRanking && ctx.Value(usenetRoutingKey{}) == nil {
@@ -3347,7 +3376,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		var reason string
 		identityReason := identity.reject(rel, t, candidateReq)
 		identityEv := identity.evidence(rel, t, candidateReq)
-		if profile.ThreeDMode == core.ThreeDRequire && !isStereo && !menu && !explicitVersion {
+		if effectiveThreeD == core.ThreeDRequire && !isStereo && !menu && !explicitVersion {
 			reason = "profile requires 3D"
 		} else if excludedByRelease(env.excludeReleases, rel) || core.PlaybackAudioSearch(ctx).KnownWrong(rel) {
 			reason = "excluded (already tried)"
@@ -3620,7 +3649,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if addonOrdered {
 			cf = 0
 		}
-		cands = append(cands, candidate{audioEvidence: core.PlaybackAudioSearch(ctx).Evidence(rel, probe), media: probe, rangeFit: ct.rangeFit, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{audioEvidence: core.PlaybackAudioSearch(ctx).Evidence(rel, probe), media: probe, rangeFit: ct.rangeFit, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)
@@ -3664,18 +3693,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				trace.Candidates[picked.trace].DevicePreference = "device can play this version without a video encode"
 			}
 		}
-	}
-	if profile.ThreeDMode != "" {
-		sort.SliceStable(ordered, func(i, j int) bool {
-			a, b := ordered[i], ordered[j]
-			if (a.rel.ID == pinID) != (b.rel.ID == pinID) {
-				return a.rel.ID == pinID
-			}
-			if a.identityWeak != b.identityWeak {
-				return !a.identityWeak
-			}
-			return preferredStereo(a, profile, req.Client) && !preferredStereo(b, profile, req.Client)
-		})
 	}
 	capCtx := releasepolicy.Context{OriginalLanguage: titleOriginalLanguage(t)}
 	if hot != nil {

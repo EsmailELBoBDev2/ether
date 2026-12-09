@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
 
@@ -70,7 +71,8 @@ func (s *Service) immediateCachedHedge(lead, backup candidate, margin float64) b
 }
 
 func equivalentHedge(lead, backup candidate, margin float64) bool {
-	return samePreferenceTier(lead, backup) && releasepolicy.Equivalent(lead.policy, backup.policy) && pluginKeysEqual(lead, backup) &&
+	return releaseparse.IsStereo(lead.rel.Info.Stereo3D) == releaseparse.IsStereo(backup.rel.Info.Stereo3D) &&
+		samePreferenceTier(lead, backup) && releasepolicy.Equivalent(lead.policy, backup.policy) && pluginKeysEqual(lead, backup) &&
 		!lead.verified && backup.bandwidth >= lead.bandwidth &&
 		lead.identityWeak == backup.identityWeak && lead.identityConflict == backup.identityConflict &&
 		sameTier(backup, lead) &&

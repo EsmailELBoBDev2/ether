@@ -113,6 +113,11 @@ func compareCandidates(a, b candidate) bool {
 	if a.seasonEvidence != b.seasonEvidence {
 		return a.seasonEvidence
 	}
+	// Stereoscopic 3D leads when the profile and client prefer or require it;
+	// non-preferred stereo still yields to 2D in the same quality tier.
+	if a.preferredStereo != b.preferredStereo {
+		return a.preferredStereo
+	}
 	// Radarr/Sonarr.
 	if x.position != y.position {
 		return x.position > y.position
@@ -406,6 +411,9 @@ func weakerPlaybackPreference(played, lead candidate) bool {
 	if lead.localFirst && !played.localFirst {
 		return true
 	}
+	if lead.preferredStereo && !played.preferredStereo {
+		return true
+	}
 	if played.trackPreference != lead.trackPreference {
 		return played.trackPreference < lead.trackPreference
 	}
@@ -414,6 +422,6 @@ func weakerPlaybackPreference(played, lead candidate) bool {
 }
 
 func sameProfilePreferenceTier(a, b candidate) bool {
-	return a.audioEvidence == b.audioEvidence && a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
+	return a.preferredStereo == b.preferredStereo && a.audioEvidence == b.audioEvidence && a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
 		(!a.belowScore || a.counted == b.counted) && (!a.fallback || a.keys.height == b.keys.height)
 }

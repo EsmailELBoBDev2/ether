@@ -52,6 +52,7 @@ type candidate struct {
 	preDeliveryBandwidth int
 	deliveryDemotion     core.AutoSelectionReason
 	autoReason           core.AutoSelectionReason
+	preferredStereo      bool
 	videoPenalty         int
 	videoProbed          bool
 	audio                audioFit

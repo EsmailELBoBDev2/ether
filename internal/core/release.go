@@ -601,6 +601,7 @@ const (
 )
 
 const (
+	ThreeDOff     = "off"
 	ThreeDPrefer  = "prefer"
 	ThreeDRequire = "require"
 )
@@ -647,7 +648,7 @@ type QualityProfile struct {
 	FallbackBelowMin       bool     `json:"fallbackBelowMin,omitempty"`
 	MinHeight              int      `json:"minHeight"`            // floor, e.g. 720
 	AllowHDR               bool     `json:"allowHdr"`             // only applied when the client also supports it
-	ThreeDMode             string   `json:"threeDMode,omitempty"` // "prefer", "require", or empty for explicit picks only
+	ThreeDMode             string   `json:"threeDMode,omitempty"` // "off", "prefer", "require", or empty (automatic Prefer on Meta Quest, explicit picks elsewhere)
 	AllowDolbyVision       bool     `json:"allowDolbyVision"`
 	MinSizeMBPerMin        float64  `json:"minSizeMbPerMin"` // size sanity, per minute of runtime (movies, and fallback for TV)
 	MaxSizeMBPerMin        float64  `json:"maxSizeMbPerMin"`

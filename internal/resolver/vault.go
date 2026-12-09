@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
@@ -89,7 +90,8 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 		return releases, nil, false, nil
 	} else {
 		best := ranked[0]
-		if best.videoPenalty != 0 || best.audio == audioConverts || !cutoff(best) || fingerprints[vault.KeyOf(best.rel)] != fp {
+		preferStereo := releaseparse.EffectiveThreeDMode(p.ThreeDMode, req.Client) == core.ThreeDPrefer
+		if best.videoPenalty != 0 || best.audio == audioConverts || (preferStereo && !best.preferredStereo) || !cutoff(best) || fingerprints[vault.KeyOf(best.rel)] != fp {
 			return releases, nil, false, nil
 		}
 	}

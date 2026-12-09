@@ -599,14 +599,15 @@ func (s *Service) slotAutoWithSource(req core.ResolveRequest, strict []candidate
 	if pin != nil {
 		return pin.Release, false
 	}
-	if titleVC != nil {
+	hasPreferredStereo := slices.ContainsFunc(strict, func(c candidate) bool { return c.preferredStereo })
+	if titleVC != nil && !hasPreferredStereo {
 		for _, c := range strict {
 			if c.rel.ID == titleVC.Release.ID {
 				return c.rel, true
 			}
 		}
 	}
-	if showVC != nil {
+	if showVC != nil && !hasPreferredStereo {
 		if matched := s.matchShowChoiceCandidates(showVC, strict, req.Client.Protocol); len(matched) > 0 {
 			return matched[0].rel, true
 		}
@@ -1529,13 +1530,14 @@ func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exa
 	// The broker validates the selected source during open. Here an eligible
 	// offer is enough to proceed while slower indexers finish discovery.
 	prep := &searchPreparation{ctx: ctx, svc: s, search: search, seen: make(map[string]bool)}
+	discProfile := s.ProfileForTitle(ctx, req.Client, req.User, req.Title)
 	hasEligible := func(results []core.Release) bool {
 		offers, err := s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
 		if err != nil {
 			return false
 		}
 		return slices.ContainsFunc(offers, func(v core.ReleaseVariant) bool {
-			return v.DiscFormat != "" && (exact == v.Release.ID || exact == "" && !releaseparse.IsStereo(v.Release.Info.Stereo3D))
+			return v.DiscFormat != "" && (exact == v.Release.ID || exact == "" && (!releaseparse.IsStereo(v.Release.Info.Stereo3D) || releaseparse.AutoStereo(v.Release.Info.Stereo3D, discProfile.ThreeDMode, req.Client)))
 		})
 	}
 	prep.offerReady = func(results []core.Release) bool {
@@ -1572,12 +1574,17 @@ func rankDiscCandidates(cands []candidate, pinID string) []candidate {
 	}
 	out := append([]candidate(nil), cands[:start]...)
 	for _, c := range cands[start:] {
-		if !releaseparse.IsStereo(c.rel.Info.Stereo3D) {
+		if c.preferredStereo {
 			out = append(out, c)
 		}
 	}
 	for _, c := range cands[start:] {
-		if releaseparse.IsStereo(c.rel.Info.Stereo3D) {
+		if !c.preferredStereo && !releaseparse.IsStereo(c.rel.Info.Stereo3D) {
+			out = append(out, c)
+		}
+	}
+	for _, c := range cands[start:] {
+		if !c.preferredStereo && releaseparse.IsStereo(c.rel.Info.Stereo3D) {
 			out = append(out, c)
 		}
 	}

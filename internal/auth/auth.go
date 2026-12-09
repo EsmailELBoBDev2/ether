@@ -308,14 +308,14 @@ func (v PlexTVValidator) Account(ctx context.Context, token string) (*plextv.Acc
 // HasServer implements Validator.
 func (v PlexTVValidator) HasServer(ctx context.Context, token string, accountID, ownerID int64) (bool, error) {
 	if accountID <= 0 || ownerID <= 0 || v.MachineID == "" || v.ClaimedOwner == nil || v.ClaimedOwner() != ownerID {
-		return false, nil
+		return false, core.ErrUnauthorized
 	}
 	resources, err := v.Client.Resources(ctx, token)
 	if err != nil {
 		return false, err
 	}
 	if v.ClaimedOwner() != ownerID {
-		return false, nil
+		return false, core.ErrUnauthorized
 	}
 	for _, resource := range resources {
 		if !strings.EqualFold(resource.ClientIdentifier, v.MachineID) || !resource.ProvidesServer() {
@@ -1017,6 +1017,8 @@ func (s *Service) validate(ctx context.Context, token, h string) (*core.User, Ac
 }
 
 func (s *Service) validateOnce(ctx context.Context, token, h string) (validation, error) {
+	// Prefer the owner-side share sync so newly learned friends retain the
+	// library limits and profile supplied by the server's share list.
 	if refresh := s.unknownTokenRefresher(); refresh != nil {
 		_ = refresh(ctx)
 		if u, acc, matched, err := s.acceptDurable(h, s.o.Now()); matched {
@@ -1088,6 +1090,17 @@ func (s *Service) validateOnce(ctx context.Context, token, h string) (validation
 		if s.OwnerPlexID() != owner {
 			return validation{plexID: acct.ID, notShared: true}, core.ErrUnauthorized
 		}
+		// A friend may have been synced while the resource request was in
+		// flight. Use that membership and its restrictions when available.
+		s.mu.RLock()
+		currentID := s.byPlex[acct.ID]
+		current := s.users[currentID]
+		synced := current != nil && current.Active && current.Origin == originFriend
+		s.mu.RUnlock()
+		if synced {
+			localID = currentID
+			break
+		}
 		if err != nil {
 			if errors.Is(err, core.ErrUnauthorized) {
 				s.reject(h)
@@ -1102,7 +1115,7 @@ func (s *Service) validateOnce(ctx context.Context, token, h string) (validation
 		}
 		if !ok {
 			if known {
-				if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET active=0, plex_shared=0 WHERE id=? AND is_owner=0`, localID); err != nil {
+				if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET active=0, plex_shared=0 WHERE id=? AND origin=? AND is_owner=0`, localID, originValidated); err != nil {
 					return validation{}, err
 				}
 				s.gen.Add(1)

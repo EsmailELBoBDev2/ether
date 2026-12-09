@@ -378,8 +378,10 @@ func explainPersonalReadBench(ctx context.Context, db *sql.DB, dialect store.Dia
 		AND d.library_id=7 AND d.kind=1`
 	if dialect == store.Postgres {
 		conjunction = " & "
-		textSearch = `SELECT d.entry_id FROM local_personal_search d WHERE d.library_id=7 AND d.kind=1
-			AND to_tsvector('simple',d.document) @@ to_tsquery('simple',?)`
+		textSearch = `SELECT d.entry_id FROM (
+			SELECT entry_id,library_id,kind,folded FROM local_personal_search
+			WHERE to_tsvector('simple',document) @@ to_tsquery('simple',?) OFFSET 0
+		) d WHERE d.library_id=7 AND d.kind=1`
 	}
 	probes = append(probes,
 		probe{"scoped title trigram", textSearch + " AND " + store.Contains(dialect, "d.folded", "?"), []any{strings.Join(terms, conjunction), needle}},

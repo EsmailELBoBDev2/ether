@@ -258,8 +258,13 @@ func personalSearchCandidate(dialect store.Dialect, library int64, kind int, f c
 				"WHERE local_personal_search_fts MATCH ? AND d.key=local_personal_search_fts.rowid AND d.library_id=? AND d.kind=?"
 			args = append([]any{strings.Join(tokens, " AND ")}, args...)
 		} else {
-			head += ` AND to_tsvector('simple',d.document) @@ to_tsquery('simple',?)`
-			args = append(args, strings.Join(tokens, " & "))
+			// The terms already include the scope. Keep the planner from
+			// driving a scan from a nonselective library/kind B-tree.
+			head = `SELECT d.entry_id FROM (
+				SELECT entry_id,library_id,kind,folded FROM local_personal_search
+				WHERE to_tsvector('simple',document) @@ to_tsquery('simple',?) OFFSET 0
+			) d WHERE d.library_id=? AND d.kind=?`
+			args = append([]any{strings.Join(tokens, " & ")}, args...)
 		}
 		return head + " AND " + store.Contains(dialect, "d.folded", "?"), append(args, needle)
 	}

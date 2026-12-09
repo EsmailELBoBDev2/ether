@@ -714,9 +714,20 @@ func (i *instance) browseRoutes() error {
 			return
 		}
 		rokuChapters := i.protocol == "jellyfin" && isJellyfinRoku(device(r)) && fieldSet(r)["chapters"]
-		if !rokuChapters && d.Collection == nil && d.Playlist == nil && versionID == "" && !mbIsBookItem(d.Title) && (d.Title.Type == "movie" || d.Title.Type == "episode") {
-			i.warmDetail(r, v, key)
-			noteDetailWarm(r, key)
+		if !rokuChapters && d.Collection == nil && d.Playlist == nil && !mbIsBookItem(d.Title) && (d.Title.Type == "movie" || d.Title.Type == "episode") {
+			if versionID == "" {
+				i.warmDetail(r, v, key)
+				noteDetailWarm(r, key)
+			} else {
+				// A picked version's item is read right before its Play:
+				// check its source now, without holding this response.
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cachedDetailWarmLimit)
+				go func(r *http.Request, viewer *frontend.Viewer) {
+					defer cancel()
+					i.warmVersion(r, viewer, key, versionID, releaseID)
+				}(r.Clone(ctx), v)
+				noteVersionWarm(r, key, versionID, releaseID)
+			}
 		}
 		if d.Collection != nil || d.Playlist != nil {
 			dto, ok := i.containerDTO(d, key)

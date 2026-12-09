@@ -30,21 +30,40 @@ type cachedBody struct {
 	at    time.Time
 	until time.Time
 
-	// warm is the item whose play warm-up the handler started for this page;
-	// a cached copy starts it again (zero when the handler did not).
-	warm frontend.RatingKey
+	// warm is the play warm-up the handler started for this page; a cached
+	// copy starts it again (zero Item when the handler did not).
+	warm detailWarm
+}
+
+// detailWarm is the warm-up a detail page started: the item's, or for a
+// version's item read, that version's source check (version is its handle,
+// release what the handle resolved to).
+type detailWarm struct {
+	item    frontend.RatingKey
+	version string
+	release string
 }
 
 type releaseBoundaryKey struct{}
 
-// detailWarmKey carries a *frontend.RatingKey the detail handler sets when it
-// starts an item's play warm-up, so the cached page can repeat it.
+// detailWarmKey carries a *detailWarm the detail handler sets when it starts
+// an item's play warm-up, so the cached page can repeat it.
 type detailWarmKey struct{}
 
 // noteDetailWarm records that the page being rendered warmed key.
 func noteDetailWarm(r *http.Request, key frontend.RatingKey) {
-	if p, ok := r.Context().Value(detailWarmKey{}).(*frontend.RatingKey); ok {
-		*p = key
+	noteWarm(r, detailWarm{item: key})
+}
+
+// noteVersionWarm records that the version item page being rendered started
+// the source check of version (a handle naming release of key).
+func noteVersionWarm(r *http.Request, key frontend.RatingKey, version, release string) {
+	noteWarm(r, detailWarm{item: key, version: version, release: release})
+}
+
+func noteWarm(r *http.Request, w detailWarm) {
+	if p, ok := r.Context().Value(detailWarmKey{}).(*detailWarm); ok {
+		*p = w
 	}
 }
 
@@ -60,7 +79,7 @@ func newBrowseCache() *browseCache {
 // wrap serves cacheable browse pages from memory. warm, when set, restarts
 // the play warm-up the handler began for a cached detail page: apps such as
 // Jellyfin Web fetch that page again right before Play.
-func (c *browseCache) wrap(next http.Handler, fresh func() frontend.PageFreshness, warm func(*http.Request, frontend.RatingKey)) http.Handler {
+func (c *browseCache) wrap(next http.Handler, fresh func() frontend.PageFreshness, warm func(*http.Request, detailWarm)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !cacheableBrowse(r) || fresh == nil {
 			next.ServeHTTP(w, r)
@@ -68,13 +87,13 @@ func (c *browseCache) wrap(next http.Handler, fresh func() frontend.PageFreshnes
 		}
 		key := browseCacheKey(fresh(), r)
 		if body, ok := c.get(key); ok {
-			if body.warm != 0 && warm != nil {
+			if body.warm.item != 0 && warm != nil {
 				// The warm-up's own admission outlives the response; only
 				// its synchronous checks are bounded here.
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cachedDetailWarmLimit)
-				go func(r *http.Request, key frontend.RatingKey) {
+				go func(r *http.Request, w detailWarm) {
 					defer cancel()
-					warm(r, key)
+					warm(r, w)
 				}(r.Clone(ctx), body.warm)
 			}
 			h := w.Header()
@@ -87,7 +106,7 @@ func (c *browseCache) wrap(next http.Handler, fresh func() frontend.PageFreshnes
 		// A stored hash is joined inside the handler. Hashing that has not
 		// finished stays on the background worker; the cache must not wait for it.
 		var until time.Time
-		var warmed frontend.RatingKey
+		var warmed detailWarm
 		ctx := context.WithValue(frontend.WithoutSynchronousArtworkMetadata(r.Context()), releaseBoundaryKey{}, &until)
 		ctx = context.WithValue(ctx, detailWarmKey{}, &warmed)
 		next.ServeHTTP(cap, r.WithContext(ctx))

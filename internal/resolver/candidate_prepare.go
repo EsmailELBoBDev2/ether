@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -427,6 +428,11 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 				if s.releaseHealth != nil && protocolOf(rel) == core.ProtocolUsenet && playbackSearch(ctx) && s.releaseHealth.Observing() {
 					healthCtx, evidence = core.WithReleaseEvidence(healthCtx)
 				}
+				var staged *stagedCheck
+				if s.stagedHealthFor(ctx, rel, pinned) && !s.usenetBackingOff() {
+					staged = s.newStagedCheck(healthCtx, rel, v.nzb, verifyKeys, extraKeys, slices.Concat(healthKeys, searchHealthKeys), evidence)
+					healthCtx = core.WithStagedHealth(healthCtx, staged.request)
+				}
 				if s.usenetBackingOff() && protocolOf(rel) == core.ProtocolUsenet {
 					v.healthy, v.err = core.CheckReleaseHealth(healthCtx, s.health, rel.ID, v.nzb)
 					if v.healthy && v.err == nil && ctx.Value(speculativeHealthKey{}) == nil {
@@ -435,7 +441,9 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 				} else {
 					v.healthy, v.healthCached, v.err = s.checkHealthCachedKeys(healthCtx, rel.ID, verifyKeys, v.nzb)
 				}
-				if evidence != nil && !v.healthCached {
+				// A staged check that passed its first stage reports once its
+				// background stage ends (stagedCheck.done).
+				if evidence != nil && !v.healthCached && !(staged.started() && v.healthy && v.err == nil) {
 					s.releaseHealth.Observe(healthCtx, rel, append(healthKeys, searchHealthKeys...), v.nzb, evidence, v.err, v.healthy, false, true)
 				}
 				cancelHealth()

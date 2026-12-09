@@ -1317,7 +1317,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if cfg.BudgetBytes > 0 {
 			prefetchBytes = min(prefetchBytes, cfg.BudgetBytes/10)
 		}
-		if ctx.Err() != nil || e.openingAborted() {
+		if e.openingAborted() {
 			return
 		}
 		if err := m.deps.Engine.Prefetch(core.WithWarmReadWindow(core.WithReadOrigin(ctx, "playback.prewarm", string(reason)), generation.warmReads), res.Release.ID, res.NZB, warmOffset, prefetchBytes); err != nil {

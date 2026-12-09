@@ -369,6 +369,7 @@ type Service struct {
 	debridCachedOnly     bool
 	directSourceAccounts bool
 	pinUpkeep            bool // config.Availability.PinUpkeep (pin_upkeep.go)
+	stagedHealth         bool // config.Usenet.StagedHealth (staged_health.go)
 	videoTranscodingOff  bool
 	videoUnavailable     func() bool
 	remoteMaxBitrateKbps int
@@ -599,6 +600,7 @@ func (s *Service) UpdateConfig(cfg config.Config) {
 	s.directSourceAccounts = slices.ContainsFunc(cfg.Debrid.Providers, func(p config.DebridProvider) bool { return p.Enabled }) ||
 		slices.ContainsFunc(cfg.Usenet.Providers, func(p config.UsenetProvider) bool { return p.Enabled })
 	s.pinUpkeep = cfg.Availability.PinUpkeep
+	s.stagedHealth = cfg.Usenet.StagedHealth
 	s.videoTranscodingOff = cfg.Transcode.VideoTranscodingOff() || cfg.Transcode.VideoEncodeBlocked()
 	s.remoteMaxBitrateKbps = cfg.Transcode.RemoteMaxBitrateKbps
 	s.scorer, s.scorerErr = NewFormatScorer(cfg.Resolver.CustomFormats)

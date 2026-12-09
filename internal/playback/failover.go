@@ -403,6 +403,13 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 	}()
 	adoptInitial := func(g *generation, extraTried ...string) (*generation, error) {
+		// Every adopted release passes the staged health gate; the open
+		// loop and the alternate race already waited, so this only holds a
+		// fallback that skipped them.
+		if err := m.stagedHealthGate(ctx, s, g); err != nil {
+			m.dropGeneration(g)
+			return nil, err
+		}
 		admitted := false
 		if s.offlineOriginal == nil && len(audioRejected) == 0 {
 			if alt := m.preferVideoCopy(ctx, s, profile, g, tried); alt != nil {
@@ -554,6 +561,16 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			}
 			audioRejected = append(audioRejected, out.audioRejected...)
 			if out.g != nil {
+				if herr := m.stagedHealthGate(openCtx, s, out.g); herr != nil && ctx.Err() == nil {
+					// Damage found by the background health stage: like a
+					// release that failed to open, try the next one.
+					m.dropGeneration(out.g)
+					tried = append(tried, out.g.releaseID())
+					lastErr = herr
+					attempt += out.attempted
+					alternates = out.remaining
+					continue
+				}
 				g, err := adoptInitial(out.g)
 				if !errors.Is(err, core.ErrStreamLimit) || ctx.Err() != nil {
 					return g, err
@@ -766,6 +783,13 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		g, err := m.openGeneration(openCtx, s, res, fallback, cached)
 		if err == nil {
 			res = g.res
+			// A staged health check may still be checking this release in
+			// the background: wait for its verdict unless the session can
+			// switch releases mid-play.
+			if herr := m.stagedHealthGate(openCtx, s, g); herr != nil {
+				m.dropGeneration(g)
+				err = herr
+			}
 		}
 		if err == nil && fallbackLanguage != "" && g.infoSnapshot().Estimated {
 			m.dropGeneration(g)

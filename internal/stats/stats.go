@@ -18,6 +18,7 @@ import (
 	"time"
 
 	_ "github.com/braedonsaunders/ether/internal/catalog" // summary joins the catalogue
+	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -332,17 +333,11 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 
 // Infuse can read a Jellyfin file before posting /Sessions/Playing. The
 // captured client starts with byte ranges and omits PlaySessionId on those
-// reads, so only a client timeline can confirm the viewing for Activity.
+// reads. Activity requires a client timeline or a file GET on an explicitly
+// requested PlaybackInfo binding.
 func unreportedInfuseRead(p *core.PlaySession) bool {
-	if p.Client.Protocol != "jellyfin" || p.LiveChannel != nil || p.ViewOffset != nil {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(p.Client.Product)) {
-	case "infuse", "infuse-direct", "infuse-library", "infuse-download", "infuse-jellyfin":
-		return true
-	default:
-		return false
-	}
+	return p.Client.Protocol == "jellyfin" && p.LiveChannel == nil && p.ViewOffset == nil &&
+		!p.PlaybackInfoRead && clientreg.InfuseJellyfin(p.Client.Product)
 }
 
 func (s *Service) writePlayRecord(ctx context.Context, r playRecord) error {
@@ -417,6 +412,9 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 		s.dash.SeeDevice(clientID, device, p.Client.Platform)
 	}
 	q := measure(p, r.release)
+	if p.PlaybackInfoRead && ended && p.BytesServed == 0 && q.pictured == 0 {
+		q.startFailed = 1
+	}
 	if problem == "" {
 		problem = clampTimelineText(q.startFailure)
 	}
@@ -700,10 +698,9 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	// A row with no delivered media, no viewing, no completion and no error
-	// is not a play (a source opened and abandoned before anything reached
-	// the viewer); refusals are listed as the attempts they are.
-	where := `((attempt_ms IS NULL AND (bytes>0 OR watched_ms>0 OR completed=1 OR error<>'')) OR (attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')) AND started>=? AND started<?`
+	// Keep delivered plays and confirmed failed starts, including attempts
+	// that ended before any media arrived. List refusals as attempts.
+	where := `((attempt_ms IS NULL AND (bytes>0 OR watched_ms>0 OR completed=1 OR start_failed=1 OR error<>'')) OR (attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')) AND started>=? AND started<?`
 	args := []any{since.Unix(), until.Unix()}
 	if user != 0 {
 		where += ` AND user_id=?`

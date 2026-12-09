@@ -1509,11 +1509,20 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	}
 	playAt, attemptAt, canceledAt, preroll := f.playAt, f.attemptAt, f.canceledAt, f.preroll
 	m.mu.Unlock()
-	if s != nil && (preroll || !playAt.IsZero()) {
+	if s != nil && (preroll || !playAt.IsZero() || !attemptAt.IsZero()) {
 		s.mu.Lock()
 		s.preparedForPreroll = preroll
 		if !playAt.IsZero() {
 			s.exp.noteRequest(playAt)
+		}
+		// A bounded surface prepare (Vela) returns ErrPrepareSlow and the
+		// client polls until a retry finds the session. Only the first
+		// poll is the viewer's Play, and it is recorded as the attempt,
+		// not as playAt; without it the start time would count from the
+		// last poll. The earliest request wins. A pre-roll preparation
+		// starts before the trailers, so its attempt is not the start.
+		if !preroll && !attemptAt.IsZero() {
+			s.exp.noteRequest(attemptAt)
 		}
 		s.mu.Unlock()
 	}

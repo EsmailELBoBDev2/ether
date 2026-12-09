@@ -62,7 +62,7 @@ CREATE INDEX local_files_runtime_review ON local_files(root_id, id)
 	WHERE runtime_reviewed=0 AND match_state='matched' AND manual=0 AND match_source<>'arr';
 `
 	store.Register("localmedia", 7, v7)
-	store.RegisterDialect("localmedia", 6, store.Postgres, v6)
+	store.RegisterDialect("localmedia", 7, store.Postgres, v7)
 }
 
 const schemaV2 = `

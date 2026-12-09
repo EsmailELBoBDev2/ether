@@ -37,6 +37,13 @@ const (
 	// versionPrecheckSearchStart is how long a pre-check waits for the
 	// detail page's release search to start before it gives up.
 	versionPrecheckSearchStart = 3 * time.Second
+	// versionPrecheckSearchWait bounds a pre-check's whole wait for the
+	// title's release search, including a search that starts after a
+	// partial answer (the detail page's own refill).
+	versionPrecheckSearchWait = 30 * time.Second
+	// maxVersionPrecheckSearchRounds bounds the searches one pre-check
+	// follows: the first answer, then the next search of the title.
+	maxVersionPrecheckSearchRounds = 3
 )
 
 type versionPrecheckKey struct {
@@ -64,7 +71,7 @@ type versionPrecheckState struct {
 // pick. Only Usenet releases whose health is not already known are checked,
 // at most limit of them (capped at maxVersionPrechecks). It never starts an
 // indexer search: it waits for the search the detail page started, then uses
-// its final answer. It returns the number of checks started and does not
+// its final answer (precheckVersionSlots). It returns the number of checks started and does not
 // wait for them. A pick it does not check is logged with the reason.
 func (s *Service) PrecheckVersions(ctx context.Context, req core.ResolveRequest, selector string, offer core.Release, limit int) int {
 	if s == nil || s.health == nil || req.Title == nil || req.Title.Key.IsPluginKey() || ctx.Err() != nil {
@@ -110,13 +117,7 @@ func (s *Service) PrecheckVersions(ctx context.Context, req core.ResolveRequest,
 	case offer.ID != "" && !core.IsExplicitVersionSlotSelector(offer.ID):
 		consider(offer)
 	default:
-		var final []core.ReleaseVariant
-		started := make(chan struct{})
-		timer := time.AfterFunc(versionPrecheckSearchStart, func() { close(started) })
-		err := s.WatchVersionSlots(ctx, req, core.MaxVariants, started, func(vs []core.ReleaseVariant) {
-			final = vs
-		})
-		timer.Stop()
+		final, err := s.precheckVersionSlots(ctx, req, selector)
 		if err != nil || ctx.Err() != nil {
 			return 0
 		}
@@ -125,14 +126,8 @@ func (s *Service) PrecheckVersions(ctx context.Context, req core.ResolveRequest,
 			if len(targets) >= limit {
 				break
 			}
-			if v.Auto || core.IsAutoVersionSelector(v.ID) || v.Availability == core.VersionUnavailable {
+			if !filledVersionSlot(v, selector) {
 				continue
-			}
-			if selector != "" && v.ID != selector && v.Release.ID != selector {
-				continue
-			}
-			if v.Release.ID == "" || strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
-				continue // a slot no release fills yet
 			}
 			filled++
 			consider(v.Release)
@@ -148,6 +143,73 @@ func (s *Service) PrecheckVersions(ctx context.Context, req core.ResolveRequest,
 		}
 	}
 	return n
+}
+
+// precheckVersionSlots returns req's version slots from the title's release
+// search. It never starts a search. A running search is followed to its end,
+// as before. When the answer it gives is partial and leaves the pick's slot
+// empty (a Play that handed off early and was canceled, or no answer yet),
+// it waits for the title's next search, such as the detail page's own
+// refill, and reads that one: at most maxVersionPrecheckSearchRounds
+// searches within versionPrecheckSearchWait. Callers run it in the
+// background; no page or Play waits on it.
+func (s *Service) precheckVersionSlots(ctx context.Context, req core.ResolveRequest, selector string) ([]core.ReleaseVariant, error) {
+	key := searchCacheKey(s.titleSearchRequest(req.Title))
+	complete := func() bool {
+		entry, ok := s.searchEntry(key)
+		return ok && !entry.incomplete
+	}
+	filled := func(vs []core.ReleaseVariant) int {
+		n := 0
+		for _, v := range vs {
+			if filledVersionSlot(v, selector) {
+				n++
+			}
+		}
+		return n
+	}
+	begin := time.Now()
+	waited := !complete()
+	waitCtx, cancel := context.WithTimeout(ctx, versionPrecheckSearchWait)
+	defer cancel()
+	var final []core.ReleaseVariant
+	rounds := 0
+	for rounds < maxVersionPrecheckSearchRounds {
+		rounds++
+		started := make(chan struct{})
+		timer := time.AfterFunc(versionPrecheckSearchStart, func() { close(started) })
+		err := s.WatchVersionSlots(waitCtx, req, core.MaxVariants, started, func(vs []core.ReleaseVariant) {
+			final = vs
+		})
+		timer.Stop()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil || filled(final) > 0 || complete() {
+			break // err: the wait's bound passed; use what the search gave
+		}
+		if rounds > 1 && s.activeLiveSearch(key) == nil {
+			break // no other search started for the title
+		}
+	}
+	if waited {
+		s.logger().Info("picked version warm waited for search", "title_key", req.Title.Key,
+			"waited_ms", time.Since(begin).Milliseconds(), "searches", rounds, "complete", complete(),
+			"slots", len(final), "filled", filled(final))
+	}
+	return final, nil
+}
+
+// filledVersionSlot reports a non-Auto slot that a release fills and that
+// selector ("" for any) names.
+func filledVersionSlot(v core.ReleaseVariant, selector string) bool {
+	if v.Auto || core.IsAutoVersionSelector(v.ID) || v.Availability == core.VersionUnavailable {
+		return false
+	}
+	if selector != "" && v.ID != selector && v.Release.ID != selector {
+		return false
+	}
+	return v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix)
 }
 
 // precheckable reports whether rel is a concrete Usenet release whose Play

@@ -635,27 +635,25 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 		fetchLimit = max(fetchLimit*4, 50)
 	}
 	q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit, NoTotal: true}
-	scoped := sectionID > 0 && e.opts.BrowsePageLibrary != nil
-	if scoped && e.opts.LibraryMembers != nil {
-		_, _, hasScope, err := e.opts.LibraryMembers(ctx, core.LibraryID(sectionID), nil)
+	pool, scoped := e.scopedLibraryPool(ctx, core.LibraryID(sectionID), t)
+	var titles []core.Title
+	if scoped {
+		if pool == nil {
+			return nil
+		}
+		titles = pool.recent
+	} else {
+		page, err := e.catalog.Browse(ctx, q)
 		if err != nil {
 			return nil
 		}
-		scoped = hasScope
+		titles = page.Items
 	}
-	var page core.Page
-	var err error
-	if scoped {
-		page, err = e.opts.BrowsePageLibrary(core.WithSearchLocalOnly(ctx), core.LibraryID(sectionID), q)
-	} else {
-		page, err = e.catalog.Browse(ctx, q)
-	}
-	if err != nil {
-		return nil
-	}
-	out := make([]candItem, 0, len(page.Items))
-	for _, it := range page.Items {
-		out = append(out, candItem{t: it})
+	out := make([]candItem, 0, len(titles))
+	for _, it := range titles {
+		if !scoped || titleAllowedByRating(&it, user.MaxContentRating) && (e.opts.Allowed == nil || e.opts.Allowed(user, &it)) {
+			out = append(out, candItem{t: it})
+		}
 	}
 	if !scoped {
 		out = e.filterLibraryCandItems(ctx, sectionID, out)

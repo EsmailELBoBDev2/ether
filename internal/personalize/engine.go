@@ -95,7 +95,8 @@ type Options struct {
 	// LibraryRowsTab returns the key of a library's first rows tab (a
 	// TabRecommended tab): the page Plex, Jellyfin and Emby show as the
 	// library's Recommended page. "" means "recommended".
-	LibraryRowsTab func(ctx context.Context, id core.LibraryID) string
+	LibraryRowsTab    func(ctx context.Context, id core.LibraryID) string
+	LibraryGeneration func() uint64
 	// Surfaces lists the plugin Home-row surfaces that can be placed as rows
 	// (published for at least one app); the apps gate each viewer and app.
 	Surfaces func(ctx context.Context) []core.SurfaceInfo
@@ -284,6 +285,8 @@ type Engine struct {
 
 	memoMu sync.Mutex
 	memo   map[memoKey]*memoEntry
+
+	libraryPools libraryPools
 
 	shared sharedBrowses // catalogue browses shared by unrestricted viewers
 
@@ -787,7 +790,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		return p
 	}
 	m, chartVersion := withSharedChart(m, shared)
-	m, libraryCandidates := e.libraryCandidates(ctx, &u, section, hc, m)
+	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
 	stats := e.statsFor(ctx)
 	var inprog []core.WatchStatus
 	if section == "" && !m.generic && e.state != nil {
@@ -853,7 +856,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	}
 	key := memoKey{user: u.ID, page: pl.key, section: section, homeScoped: hc.HomeScoped, bucket: hc.Bucket(), day: day, hour: hc.Now.Hour(), limit: limit, model: m.version, chart: chartVersion,
 		libraryCandidates: libraryCandidates, layout: layoutVer, stats: stats.at.UnixNano(), owner: ownerVer, cw: progressSig(inprog), nextUp: nextUp.String(),
-		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner), intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
+		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner) + libraryViewer, intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
 	// A section is one library: same-type libraries never share an assembly.
 	if section != "" && hc.SectionID > 0 {
 		key.library = core.LibraryID(hc.SectionID)

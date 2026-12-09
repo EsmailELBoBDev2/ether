@@ -2,94 +2,296 @@ package personalize
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"hash/fnv"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
 )
 
-// libraryCandidates adds local, in-library candidates to the warm model's
-// pools. It uses local catalogue pages and stored source pools. All rows
-// still pass the same final membership and viewer-policy gates.
-func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section core.MediaType, hc core.HubContext, model *userModel) (*userModel, uint64) {
-	if section == "" || hc.SectionID <= 0 || hc.HomeScoped || e.opts.BrowsePageLibrary == nil || e.opts.LibraryMembers == nil {
-		return model, 0
+const (
+	libraryPoolEntries     = 24
+	libraryPoolPageSize    = 240
+	libraryPoolBuildBudget = time.Second
+	libraryPoolRetryDelay  = time.Minute
+)
+
+type libraryPoolKey struct {
+	id    core.LibraryID
+	media core.MediaType
+}
+
+type libraryPoolRevision struct {
+	catalogue, libraries uint64
+	library              int64
+	day                  int
+}
+
+type libraryPool struct {
+	revision libraryPoolRevision
+	version  uint64
+	rows     []*candRow
+	recent   []core.Title
+	retryAt  time.Time
+}
+
+type libraryPools struct {
+	mu       sync.Mutex
+	cache    *lru.Cache[libraryPoolKey, *libraryPool]
+	building map[libraryPoolKey]chan struct{}
+	version  uint64
+}
+
+func (e *Engine) libraryPoolRevision(library int64) libraryPoolRevision {
+	rev := libraryPoolRevision{library: library, day: dayOf(e.now(), e.loc)}
+	if cat, ok := e.catalog.(interface{ WriteGeneration() uint64 }); ok {
+		rev.catalogue = cat.WriteGeneration()
 	}
-	id := core.LibraryID(hc.SectionID)
-	_, _, scoped, err := e.opts.LibraryMembers(ctx, id, nil)
+	if e.opts.LibraryGeneration != nil {
+		rev.libraries = e.opts.LibraryGeneration()
+	}
+	return rev
+}
+
+// scopedLibraryPool is shared by every viewer. One request builds a revision;
+// concurrent requests reuse it or fall back to their existing model if their
+// request ends. Limit simultaneous builds across different libraries as well.
+func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media core.MediaType) (*libraryPool, bool) {
+	if id <= 0 || media == "" || e.opts.BrowsePageLibrary == nil || e.opts.LibraryMembers == nil {
+		return nil, false
+	}
+	_, revision, scoped, err := e.opts.LibraryMembers(ctx, id, nil)
 	if err != nil || !scoped {
-		return model, 0
+		return nil, false
 	}
-	rows, _ := reqmemo.Do(ctx, fmt.Sprintf("personalize:library-candidates:%p:%d:%d:%s:%d:%d:%t", e, user.ID, id, section, model.version, hc.Now.Unix()/60, model.generic), func() ([]*candRow, error) {
-		b := &builder{
-			e: e, ctx: core.WithSearchLocalOnly(core.WithLocalResponse(ctx)), user: *user, now: hc.Now,
-			generic: model.generic, taste: model.taste, library: id, media: section,
-			memo: map[string][]core.Title{}, statuses: map[core.RatingKey]core.WatchStatus{},
-			fits: map[core.RatingKey]fitMemo{},
+	key := libraryPoolKey{id: id, media: media}
+	rev := e.libraryPoolRevision(revision)
+	ctx, cancel := context.WithTimeout(ctx, libraryPoolBuildBudget)
+	defer cancel()
+	p := &e.libraryPools
+	for ctx.Err() == nil {
+		p.mu.Lock()
+		if p.cache == nil {
+			p.cache = lru.New(lru.Options[libraryPoolKey, *libraryPool]{MaxEntries: libraryPoolEntries})
+			p.building = make(map[libraryPoolKey]chan struct{})
 		}
-		var rows []*candRow
-		for _, gen := range generators {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+		if pool, ok := p.cache.Get(key); ok && pool.revision == rev && (pool.retryAt.IsZero() || e.now().Before(pool.retryAt)) {
+			p.mu.Unlock()
+			return pool, true
+		}
+		if done := p.building[key]; done != nil {
+			p.mu.Unlock()
+			select {
+			case <-done:
+				// The revision may have changed while we waited. The next
+				// request will build it; avoid rebuilding twice in this one.
+				if rev != e.libraryPoolRevision(revision) {
+					return nil, true
+				}
+			case <-ctx.Done():
+				return nil, true
 			}
-			if !libraryCatalogueGenerator(gen.kind, section) {
+			continue
+		}
+		if len(p.building) >= 2 {
+			p.mu.Unlock()
+			return nil, true
+		}
+		done := make(chan struct{})
+		p.building[key] = done
+		p.mu.Unlock()
+
+		pool := e.buildLibraryPool(ctx, key)
+		p.mu.Lock()
+		delete(p.building, key)
+		close(done)
+		p.version++
+		pool.revision, pool.version = rev, p.version
+		if ctx.Err() == nil && rev == e.libraryPoolRevision(revision) {
+			p.cache.Add(key, pool)
+		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) && rev == e.libraryPoolRevision(revision) {
+			// Share the completed windows during backoff rather than
+			// repeating a timed-out build on every request.
+			pool.retryAt = e.now().Add(libraryPoolRetryDelay)
+			p.cache.Add(key, pool)
+		}
+		p.mu.Unlock()
+		if rev != e.libraryPoolRevision(revision) {
+			return nil, true
+		}
+		return pool, true
+	}
+	return nil, true
+}
+
+type libraryWindows struct {
+	popular, rated, released []core.Title
+	trends                   map[string][]core.Title
+}
+
+func (e *Engine) buildLibraryPool(ctx context.Context, key libraryPoolKey) *libraryPool {
+	ctx = core.WithSearchLocalOnly(core.WithLocalResponse(core.WithoutCatalogViewer(ctx)))
+	now := e.now()
+	pool := &libraryPool{}
+	read := func(sort core.SortOrder, f core.Filter) []core.Title {
+		if ctx.Err() != nil {
+			return nil
+		}
+		f.Type = key.media
+		page, err := e.opts.BrowsePageLibrary(ctx, key.id, core.BrowseQuery{
+			Filter: f, Sort: sort, Desc: true, Limit: libraryPoolPageSize, NoTotal: true,
+		})
+		if err != nil {
+			pool.retryAt = now.Add(libraryPoolRetryDelay)
+			return nil
+		}
+		return page.Items
+	}
+	// Exactly four browse windows at most. Generators below run against
+	// these slices and cannot introduce another query shape.
+	pool.recent = read(core.SortAdded, core.Filter{KnownAddedDate: true})
+	windows := &libraryWindows{
+		popular:  read(core.SortPopularity, core.Filter{}),
+		rated:    read(core.SortPopularity, core.Filter{MinRating: 7}),
+		released: read(core.SortReleased, core.Filter{}),
+		trends:   make(map[string][]core.Title, 2),
+	}
+	b := &builder{
+		e: e, ctx: ctx, now: now, generic: true, library: key.id, media: key.media, libraryWindows: windows,
+		taste: buildTaste(tasteInput{now: now, loc: e.loc}),
+		memo:  map[string][]core.Title{}, fits: map[core.RatingKey]fitMemo{},
+	}
+	// Up to two point reads of stored charts (at most 200 candidates each),
+	// with bounded title hydration and one membership batch per chart.
+	if source, ok := e.catalog.(interface {
+		CachedTrend(context.Context, string, core.MediaType) ([]core.Title, error)
+	}); ok {
+		for _, name := range []string{"trending_week", "trending_day"} {
+			if ctx.Err() != nil {
+				break
+			}
+			titles, err := source.CachedTrend(ctx, name, key.media)
+			if err == nil {
+				windows.trends[name], err = b.scopeStoredTitles(titles)
+			}
+			if err != nil {
+				pool.retryAt = now.Add(libraryPoolRetryDelay)
+			}
+		}
+	}
+	for _, gen := range generators {
+		switch gen.kind {
+		case KindTop10Today, KindPopular, KindTopRated, KindNewReleases, KindHiddenGems,
+			KindShowcase, KindTrending, KindTrendingTaste:
+		case KindAcclaimed:
+			if key.media != core.TypeMovie {
 				continue
 			}
-			rows = append(rows, e.runGenerator(gen, b)...)
-		}
-		return rows, nil
-	})
-	if len(rows) == 0 {
-		return model, 0
-	}
-
-	// Include the live pool in the assembly memo. Keep the model's revision
-	// intact so delivered cards can retain their positions in a visit.
-	h := fnv.New64a()
-	supplements := make(map[string]*candRow, len(rows))
-	for _, row := range rows {
-		supplements[row.id] = row
-		fmt.Fprint(h, row.id, "\x00")
-		for _, items := range [][]candItem{row.items, row.typed[section], row.relaxed, row.relaxedTyped[section]} {
-			for _, item := range items {
-				fmt.Fprintf(h, "%d:%g:%g;", item.t.Key, item.base, item.fit)
+		case KindStartNew, KindBinge, KindLimited, KindAiringTaste:
+			if key.media != core.TypeShow {
+				continue
 			}
-			fmt.Fprint(h, "\x00")
+		default:
+			// Personal generators continue to run in the viewer's warm
+			// model build, with their usual sources and taste evidence.
+			continue
 		}
+		pool.rows = append(pool.rows, e.runGenerator(gen, b)...)
+	}
+	return pool
+}
+
+func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section core.MediaType, hc core.HubContext, model *userModel) (*userModel, uint64, string) {
+	if hc.HomeScoped {
+		return model, 0, ""
+	}
+	pool, _ := e.scopedLibraryPool(ctx, core.LibraryID(hc.SectionID), section)
+	if pool == nil || len(pool.rows) == 0 {
+		return model, 0, ""
+	}
+	supplements, watched := e.libraryViewerRows(ctx, user, model, pool.rows)
+	index := make(map[string]*candRow, len(supplements))
+	for _, row := range supplements {
+		index[row.id] = row
 	}
 	out := *model
 	out.rows = slices.Clone(model.rows)
 	for i, original := range out.rows {
-		if local := supplements[original.id]; local != nil {
+		if local := index[original.id]; local != nil {
 			out.rows[i] = mergeLibraryRow(original, local, section)
-			delete(supplements, original.id)
+			delete(index, original.id)
 		}
 	}
-	for _, row := range rows {
-		if supplements[row.id] != nil {
+	for _, row := range supplements {
+		if index[row.id] != nil {
 			out.rows = append(out.rows, row)
 		}
 	}
-	return &out, h.Sum64()
+	return &out, pool.version, watched
 }
 
-// Only generators whose catalogue inputs can be supplied locally run here.
-// Keep this explicit so adding an upstream or AI generator cannot put it on
-// the client request path.
-func libraryCatalogueGenerator(kind string, section core.MediaType) bool {
-	switch kind {
-	case KindTop10Today, KindTop10, KindPopular, KindTopRated, KindNewReleases, KindHiddenGems,
-		KindNewThisWeek, KindPerson, KindShowcase, KindTrending, KindTrendingTaste, KindBecause:
-		return true
-	case KindEra, KindWorld, KindOccasion, KindAcclaimed, KindTopGenre, KindStudio:
-		return section == core.TypeMovie
-	case KindStartNew, KindBinge, KindLimited, KindAiringTaste, KindNetwork:
-		return section == core.TypeShow
-	default:
-		return false
+// Apply the viewer's history and taste to borrowed candidates before handing
+// them to the usual availability, membership, safety and presentation gates.
+func (e *Engine) libraryViewerRows(ctx context.Context, user *core.User, model *userModel, rows []*candRow) ([]*candRow, string) {
+	var keys []core.RatingKey
+	seen := map[core.RatingKey]bool{}
+	for _, row := range rows {
+		for _, title := range row.candidateTitles(nil) {
+			if !seen[title.Key] {
+				seen[title.Key] = true
+				keys = append(keys, title.Key)
+			}
+		}
 	}
+	var statuses map[core.RatingKey]core.WatchStatus
+	if e.state != nil && user.ID > 0 {
+		var err error
+		statuses, err = e.state.GetMany(ctx, user.ID, keys)
+		if err != nil {
+			return nil, ""
+		}
+	}
+	var blocked []core.RatingKey
+	allowed := make(map[core.RatingKey]bool, len(keys))
+	for _, row := range rows {
+		for _, title := range row.candidateTitles(nil) {
+			if _, checked := allowed[title.Key]; checked {
+				continue
+			}
+			ws := statuses[title.Key]
+			ok := ws.ViewCount == 0 && ws.ViewOffset == 0 && (e.opts.Allowed == nil || e.opts.Allowed(user, &title))
+			allowed[title.Key] = ok
+			if !ok {
+				blocked = append(blocked, title.Key)
+			}
+		}
+	}
+	slices.Sort(blocked)
+	filter := func(items []candItem) []candItem {
+		out := make([]candItem, 0, len(items))
+		for _, item := range items {
+			if !allowed[item.t.Key] {
+				continue
+			}
+			item.fit, _ = model.taste.Fit(&item.t)
+			item.base += 0.2 * item.fit
+			out = append(out, item)
+		}
+		return out
+	}
+	out := make([]*candRow, 0, len(rows))
+	for _, row := range rows {
+		c := *row
+		c.items, c.typed = filter(row.items), nil
+		if row.relaxed != nil {
+			c.relaxed, c.relaxedTyped = filter(row.relaxed), nil
+		}
+		out = append(out, &c)
+	}
+	return out, "|" + fmt.Sprint(blocked)
 }
 
 func mergeLibraryRow(original, local *candRow, section core.MediaType) *candRow {
@@ -105,12 +307,8 @@ func mergeLibraryRow(original, local *candRow, section core.MediaType) *candRow 
 	}
 	merge := func(relaxed bool) []candItem {
 		warm, scoped := items(original, relaxed), items(local, relaxed)
-		// Ordered charts keep their warm order. Other rows are ranked again
-		// by the normal assembly and can prefer the score from the scoped pool.
-		first, second := scoped, warm
-		if original.keepOrder {
-			first, second = warm, scoped
-		}
+		// Preserve the warm model's taste score when both pools have a title.
+		first, second := warm, scoped
 		out := make([]candItem, 0, len(first)+len(second))
 		seen := make(map[core.RatingKey]bool, cap(out))
 		for _, pool := range [][]candItem{first, second} {

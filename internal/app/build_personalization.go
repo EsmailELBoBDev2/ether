@@ -199,10 +199,11 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		CatalogRulesRevision: a.catalog.ViewerRulesRevision,
 		// A custom library's Recommended rows are scoped to that library's
 		// membership — the same filter its All browse runs (#549).
-		LibraryMembers:  a.libraryRecommendationMembers,
-		LibrarySections: librarySections,
-		LibraryRowsTab:  a.libraryRowsTab,
-		PageLibraries:   a.pageLibraries,
+		LibraryMembers:    a.libraryRecommendationMembers,
+		LibraryGeneration: a.libraries.Generation,
+		LibrarySections:   librarySections,
+		LibraryRowsTab:    a.libraryRowsTab,
+		PageLibraries:     a.pageLibraries,
 		BrowsePageLibrary: func(ctx context.Context, id core.LibraryID, q core.BrowseQuery) (core.Page, error) {
 			lib, err := a.libraries.Get(ctx, id)
 			if err != nil {

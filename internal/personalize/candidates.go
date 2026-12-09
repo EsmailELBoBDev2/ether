@@ -128,8 +128,9 @@ type builder struct {
 	touched map[core.RatingKey]bool // taste keys with any history, status or play
 	now     time.Time
 
-	library core.LibraryID // optional scope for request-local catalogue sources
-	media   core.MediaType
+	library        core.LibraryID // optional scope for request-local catalogue sources
+	media          core.MediaType
+	libraryWindows *libraryWindows
 
 	statuses map[core.RatingKey]core.WatchStatus
 	memo     map[string][]core.Title
@@ -190,21 +191,8 @@ func (b *builder) memoized(key string, fetch func() ([]core.Title, error)) []cor
 }
 
 func (b *builder) similar(k core.RatingKey, n int) []core.Title {
-	if b.library != 0 {
-		source, ok := b.e.catalog.(interface {
-			CachedSimilar(context.Context, core.RatingKey) ([]core.Title, error)
-		})
-		if !ok {
-			return nil
-		}
-		items := b.memoized("scoped-similar:"+k.String(), func() ([]core.Title, error) {
-			pool, err := source.CachedSimilar(b.ctx, k)
-			if err != nil {
-				return nil, err
-			}
-			return b.scopeStoredTitles(pool)
-		})
-		return items[:min(len(items), n)]
+	if b.libraryWindows != nil {
+		return nil
 	}
 	return b.memoized(fmt.Sprintf("similar:%d:%d", k, n), func() ([]core.Title, error) {
 		if source, ok := b.e.catalog.(interface {
@@ -217,35 +205,19 @@ func (b *builder) similar(k core.RatingKey, n int) []core.Title {
 }
 
 func (b *builder) list(name string, t core.MediaType, n int) []core.Title {
-	if b.library != 0 {
+	if w := b.libraryWindows; w != nil {
 		if t != b.media {
 			return nil
 		}
-		if name == "trending_day" || name == "trending_week" {
-			source, ok := b.e.catalog.(interface {
-				CachedTrend(context.Context, string, core.MediaType) ([]core.Title, error)
-			})
-			if !ok {
-				return nil
-			}
-			items := b.memoized("scoped-chart:"+name, func() ([]core.Title, error) {
-				pool, err := source.CachedTrend(b.ctx, name, t)
-				if err != nil {
-					return nil, err
-				}
-				return b.scopeStoredTitles(pool)
-			})
-			return items[:min(len(items), n)]
-		}
-		q := core.BrowseQuery{Filter: core.Filter{Type: t}, Sort: core.SortPopularity, Desc: true, Limit: n}
+		pool := w.trends[name]
 		switch name {
 		case "top_rated":
-			q.Filter.MinRating = 7
+			pool = w.rated
 		case "popular":
-		default:
-			return nil // preserve the genuine upstream charts from the warm model
+			pool = w.popular
 		}
-		return b.browse(q)
+		// Existing generators append to the sources they receive.
+		return pool[:min(len(pool), n):min(len(pool), n)]
 	}
 	return b.memoized(fmt.Sprintf("list:%s:%s:%d", name, t, n), func() ([]core.Title, error) {
 		return b.e.catalog.List(b.ctx, name, t, n)
@@ -284,15 +256,28 @@ func (b *builder) browse(q core.BrowseQuery) []core.Title {
 	// Rows use the items only; counting each filter's matches read the
 	// whole catalogue once per row.
 	q.NoTotal = true
-	if b.library != 0 {
+	if w := b.libraryWindows; w != nil {
 		if q.Filter.Type != "" && q.Filter.Type != b.media {
 			return nil
 		}
-		q.Filter.Type = b.media
-		return b.memoized(fmt.Sprintf("browse:%+v", q), func() ([]core.Title, error) {
-			page, err := b.e.opts.BrowsePageLibrary(b.ctx, b.library, q)
-			return page.Items, err
-		})
+		pool := w.popular
+		switch {
+		case q.Sort == core.SortReleased:
+			pool = w.released
+		case q.Filter.MinRating >= 7:
+			pool = w.rated
+		}
+		if len(q.Filter.Genres) != 0 {
+			var inGenre []core.Title
+			for _, title := range pool {
+				if genreMatches(&title, q.Filter.Genres[0]) {
+					inGenre = append(inGenre, title)
+				}
+			}
+			pool = inGenre
+		}
+		n := min(len(pool), q.Limit)
+		return pool[:n:n]
 	}
 	return b.memoized(fmt.Sprintf("browse:%+v", q), func() ([]core.Title, error) {
 		key := b.sharedBrowseKey(q)

@@ -942,7 +942,7 @@ A plugin with `ether.stremio: true` can declare it too (unlike
 `source.search`, which is not a Stremio route). The route names the season's
 first episode. Return the whole season when `season` is present and `episode`
 is absent. Forwarding the path alone to an episode-only add-on returns only
-that episode. A Stremio-style season request gets up to 20 seconds of
+that episode. A Stremio-style season request gets up to 60 seconds of
 execution, plus any hosted pool wait.
 
 An episode row takes the answer's single-episode releases whose names number

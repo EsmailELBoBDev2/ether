@@ -237,12 +237,12 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 // them to the usual availability, membership, safety and presentation gates.
 func (e *Engine) libraryViewerRows(ctx context.Context, user *core.User, model *userModel, rows []*candRow) ([]*candRow, string) {
 	var keys []core.RatingKey
-	seen := map[core.RatingKey]bool{}
+	titles := map[core.RatingKey]core.Title{}
 	for _, row := range rows {
 		for _, title := range row.candidateTitles(nil) {
-			if !seen[title.Key] {
-				seen[title.Key] = true
+			if _, seen := titles[title.Key]; !seen {
 				keys = append(keys, title.Key)
+				titles[title.Key] = title
 			}
 		}
 	}
@@ -255,28 +255,24 @@ func (e *Engine) libraryViewerRows(ctx context.Context, user *core.User, model *
 		}
 	}
 	var blocked []core.RatingKey
-	allowed := make(map[core.RatingKey]bool, len(keys))
-	for _, row := range rows {
-		for _, title := range row.candidateTitles(nil) {
-			if _, checked := allowed[title.Key]; checked {
-				continue
-			}
-			ws := statuses[title.Key]
-			ok := ws.ViewCount == 0 && ws.ViewOffset == 0 && (e.opts.Allowed == nil || e.opts.Allowed(user, &title))
-			allowed[title.Key] = ok
-			if !ok {
-				blocked = append(blocked, title.Key)
-			}
+	fits := make(map[core.RatingKey]float64, len(keys))
+	for _, key := range keys {
+		title, status := titles[key], statuses[key]
+		if status.ViewCount != 0 || status.ViewOffset != 0 || e.opts.Allowed != nil && !e.opts.Allowed(user, &title) {
+			blocked = append(blocked, key)
+			continue
 		}
+		fits[key], _ = model.taste.Fit(&title)
 	}
 	slices.Sort(blocked)
 	filter := func(items []candItem) []candItem {
 		out := make([]candItem, 0, len(items))
 		for _, item := range items {
-			if !allowed[item.t.Key] {
+			fit, allowed := fits[item.t.Key]
+			if !allowed {
 				continue
 			}
-			item.fit, _ = model.taste.Fit(&item.t)
+			item.fit = fit
 			item.base += 0.2 * item.fit
 			out = append(out, item)
 		}

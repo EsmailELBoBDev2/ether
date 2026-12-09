@@ -655,7 +655,17 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 			out = append(out, candItem{t: it})
 		}
 	}
-	if !scoped {
+	if scoped {
+		keys := make([]core.RatingKey, 0, len(out))
+		for _, item := range out {
+			keys = append(keys, item.t.Key)
+		}
+		members, _, stillScoped, err := e.opts.LibraryMembers(ctx, core.LibraryID(sectionID), keys)
+		if err != nil || !stillScoped {
+			return nil
+		}
+		out = slices.DeleteFunc(out, func(item candItem) bool { return !members[item.t.Key] })
+	} else {
 		out = e.filterLibraryCandItems(ctx, sectionID, out)
 	}
 	removedOverlap := false

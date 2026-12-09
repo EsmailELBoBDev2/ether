@@ -158,6 +158,83 @@ func (s *Service) refreshPickedStoredPartsTx(ctx context.Context, tx *sql.Tx, re
 			}
 		}
 	}
+	return s.refreshPickedPartPostings(ctx, tx, ref)
+}
+
+// Republished declarations can change chapter metadata without changing the
+// parent search document. Preserve both kinds of saved chapter key.
+func refreshRepublishedPicks(ctx context.Context, tx *sql.Tx, item core.KindItem) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT r.collection_id,r.part_key,r.part_title,r.live,r.library_id,r.level,r.parent_ref,
+		p.part_index,p.source FROM plugin_collection_items r
+		LEFT JOIN plugin_item_parts p ON p.item_ref=r.source_ref AND p.seq=r.part_key-?
+		WHERE r.source_ref=? AND r.part_key>0`, core.PluginKeyOffset, item.Ref)
+	if err != nil {
+		return false, err
+	}
+	type pick struct {
+		collection, key, library int64
+		title, level, parent     string
+		live                     int
+		index                    sql.NullInt64
+		source                   sql.NullString
+	}
+	var picks []pick
+	for rows.Next() {
+		var p pick
+		if err := rows.Scan(&p.collection, &p.key, &p.title, &p.live, &p.library, &p.level, &p.parent, &p.index, &p.source); err != nil {
+			rows.Close()
+			return false, err
+		}
+		picks = append(picks, p)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || len(picks) == 0 {
+		return false, err
+	}
+	parts := core.ExtractKindItemPartsFromItem(item)
+	changed := false
+	for _, p := range picks {
+		_, index, synthetic := core.RatingKey(p.key).PluginPart()
+		if !synthetic {
+			if !p.index.Valid || p.source.String != "hint" {
+				continue
+			}
+			index = int(p.index.Int64)
+		}
+		title, live := p.title, 0
+		if index < len(parts) {
+			title, live = parts[index].Name, 1
+			if title == "" {
+				title = fmt.Sprintf("Part %d", index+1)
+			}
+		}
+		if !synthetic && live == 1 {
+			if _, err := tx.ExecContext(ctx, `UPDATE plugin_item_parts SET name=? WHERE item_ref=? AND seq=? AND name<>?`,
+				title, item.Ref, p.key-core.PluginKeyOffset, title); err != nil {
+				return false, err
+			}
+		}
+		if p.title == title && p.live == live {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE plugin_collection_items SET part_title=?,sort_title=?,idx=?,live=?
+			WHERE collection_id=? AND item_ref=?`, title, SortTitle(title), index+1, live, p.collection, core.RatingKey(p.key).String()); err != nil {
+			return false, err
+		}
+		if delta := live - p.live; delta != 0 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_tallies(collection_id,library_id,level,root,total) VALUES(?,?,?,?,?)
+				ON CONFLICT(collection_id,library_id,level,root) DO UPDATE SET total=plugin_collection_tallies.total+excluded.total`,
+				p.collection, p.library, p.level, store.BoolInt(p.parent == ""), delta); err != nil {
+				return false, err
+			}
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+func (s *Service) refreshPickedPartPostings(ctx context.Context, tx *sql.Tx, ref core.ItemRef) error {
 	if store.DialectOf(s.db) == store.Postgres {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_terms WHERE source_ref=?`, ref); err != nil {
 			return err

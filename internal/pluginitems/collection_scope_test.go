@@ -416,3 +416,54 @@ func TestPlaylistLateTrackAndLargeAlbumGrant(t *testing.T) {
 		t.Fatalf("large album tail = %+v, %v", got, err)
 	}
 }
+func TestPickedChapterRepublishUpdatesBrowseAndSearch(t *testing.T) {
+	ctx := t.Context()
+	s, db := openTestService(t, Options{})
+	const plugin = "review.synthetic"
+	if _, err := s.UpsertKind(ctx, plugin, 15, sampleBookDecl(), false); err != nil {
+		t.Fatal(err)
+	}
+	item := core.KindItem{ID: "bookish", Title: "Parent", Level: "series", Hints: json.RawMessage(`{"parts":["Original Quokka"]}`)}
+	if _, err := s.UpsertItems(ctx, plugin, "book", []core.KindItem{item}); err != nil {
+		t.Fatal(err)
+	}
+	ref := core.NewItemRef(plugin, "book", item.ID)
+	saved, _, err := s.GetByRef(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, ok := core.PluginPartKey(saved.Key, 0)
+	if !ok {
+		t.Fatal("missing synthetic key")
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = s.ReplaceCollectionPicksTx(ctx, tx, 8, []core.CollectionItemPick{{Ref: ref, Part: key, Title: "Original Quokka", Index: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	count := func(query string) int {
+		got, err := s.Search(ctx, SearchQuery{LibraryID: 15, CollectionID: 8, Query: query, Limit: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(got.Items)
+	}
+	if count("quokka") != 1 {
+		t.Fatal("fixture missing original posting")
+	}
+	item.Hints = json.RawMessage(`{"parts":["Renamed Wallaby"]}`)
+	if _, err := s.UpsertItems(ctx, plugin, "book", []core.KindItem{item}); err != nil {
+		t.Fatal(err)
+	}
+	old, new := count("quokka"), count("wallaby")
+	page, err := s.Browse(ctx, BrowseQuery{LibraryID: 15, CollectionID: 8, AnyLevel: true, Limit: 5})
+	if old != 0 || new != 1 || err != nil || len(page.Items) != 1 || page.Items[0].Title != "Renamed Wallaby" {
+		t.Fatalf("old=%d new=%d browse=%+v err=%v", old, new, page.Items, err)
+	}
+}

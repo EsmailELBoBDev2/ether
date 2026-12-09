@@ -764,6 +764,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
       if (i === 2) block(rels[2]!.id, "Wrong audio language", true);
       const winner = i === 0 ? rels[2]! : rels[1]!;
       const qualityFallback = i === 4;
+      const reused = i === 2;
       const profile = qualityFallback ? "4K" : "1080p";
       const trace: ResolverTrace = {
         titleKey: m.key,
@@ -777,7 +778,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
         failover: i === 4,
         playbackReason: qualityFallback
           ? "Higher-ranked releases did not pass their playback checks."
-          : i === 1
+          : reused
             ? "Ether reused this release because it passed an earlier playback check."
             : undefined,
         pinned: i === 0 ? rels[2]!.id : undefined,
@@ -797,8 +798,8 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
             reason: failed || (i === 3 && !j.reason) ? "health: unhealthy" : j.reason,
             healthChecked: won || failed || (i === 3 && !j.reason),
             healthy: won,
-            fetchDuration: won ? 3.1e8 : 0,
-            healthDuration: won ? 6.4e8 : 0,
+            fetchDuration: won && !reused ? 3.1e8 : 0,
+            healthDuration: won && !reused ? 6.4e8 : 0,
             pinned: i === 0 && r.id === rels[2]!.id,
           };
         }),

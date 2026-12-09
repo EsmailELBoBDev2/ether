@@ -903,6 +903,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       key: "8000000001000001",
       type: "movie",
       contentKind: "plugin:demo:book",
+      mediaClass: "book",
       kindLabel: "Books",
       itemRef: "pk:demo:book:wind-in-the-willows",
       title: "The Wind in the Willows",

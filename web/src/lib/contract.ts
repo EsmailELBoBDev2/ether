@@ -12,6 +12,7 @@ export interface TitleCard {
   key: string;
   type: MediaKind;
   contentKind?: PluginCollectionKind;
+  mediaClass?: string;
   kindLabel?: string;
   itemRef?: string;
   tmdbId?: number;

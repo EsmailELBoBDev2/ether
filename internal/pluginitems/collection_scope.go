@@ -56,6 +56,10 @@ WHERE (collection_id,library_id,level,root) IN (
 );
 `
 
+const collectionTallyRebuildSQL = `INSERT INTO plugin_collection_tallies(collection_id,library_id,level,root,total)
+	SELECT collection_id,library_id,level,CASE WHEN parent_ref='' THEN 1 ELSE 0 END,COUNT(*) FROM plugin_collection_items`
+const collectionTallyGroupSQL = ` GROUP BY collection_id,library_id,level,CASE WHEN parent_ref='' THEN 1 ELSE 0 END`
+
 const collectionItemUpdate = `UPDATE plugin_collection_items
     SET library_id=NEW.library_id, level=NEW.level, parent_ref=NEW.parent_ref,
         sort_title=NEW.sort_title, added_at=NEW.added_at, released=NEW.released,
@@ -95,6 +99,16 @@ $$;
 CREATE TRIGGER plugin_collection_item_sync AFTER INSERT OR UPDATE OF `+collectionItemSortColumns+` OR DELETE ON plugin_items
     FOR EACH ROW EXECUTE FUNCTION plugin_sync_collection_item();
 `)
+	store.RegisterLocalTable("plugin_collection_tallies")
+	store.RegisterRestore("plugin_collection_tallies", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_tallies`); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, collectionTallyRebuildSQL+` WHERE live=1`+collectionTallyGroupSQL)
+			return err
+		}, nil
+	})
 }
 
 // ReplaceCollectionItemsTx publishes a collection's indexed browse scope
@@ -118,9 +132,7 @@ func (s *Service) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id i
 		}
 	}
 	if len(refs) > 0 {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_tallies(collection_id,library_id,level,root,total)
-			SELECT collection_id,library_id,level,CASE WHEN parent_ref='' THEN 1 ELSE 0 END,COUNT(*)
-			FROM plugin_collection_items WHERE collection_id=? AND live=1 GROUP BY collection_id,library_id,level,CASE WHEN parent_ref='' THEN 1 ELSE 0 END`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, collectionTallyRebuildSQL+` WHERE collection_id=? AND live=1`+collectionTallyGroupSQL, id); err != nil {
 			return err
 		}
 	}

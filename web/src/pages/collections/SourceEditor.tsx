@@ -640,7 +640,13 @@ function PickedRow({
     <div className="flex items-center gap-2 rounded-md border border-border-subtle bg-bg-subtle p-1.5">
       <DragHandle handle={handle} label={t("Reorder {name}", { name })} />
       <span className="w-5 text-right text-xs tabular-nums text-fg-subtle">{index + 1}</span>
-      <Artwork src={card?.poster} alt="" title="" className="h-12 w-8 shrink-0 rounded" />
+      <Artwork
+        src={card?.poster}
+        mediaClass={card?.mediaClass}
+        alt=""
+        title=""
+        className="h-12 w-8 shrink-0 rounded"
+      />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm text-fg">{name}</span>
         {card ? (

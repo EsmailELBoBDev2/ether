@@ -777,6 +777,7 @@ export function TitleSearch({
                 >
                   <Artwork
                     src={item.poster}
+                    mediaClass={item.mediaClass}
                     alt=""
                     title=""
                     className="h-12 w-8 shrink-0 rounded"

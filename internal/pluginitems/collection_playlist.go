@@ -30,13 +30,23 @@ func (s *Service) GrantedPlaylistPage(ctx context.Context, q BrowseQuery, playli
 	for _, g := range grants {
 		grantIDs = append(grantIDs, g.CollectionID)
 	}
+	// The last position is an index seek. The collection tallies contain
+	// only one row per level, so choosing a driver never counts playlist edges.
+	var last int
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT position FROM plugin_item_members
+		WHERE item_ref=? ORDER BY position DESC LIMIT 1),-1)`, playlist).Scan(&last); err != nil {
+		return nil, nil, false, err
+	}
+	if after >= last {
+		return nil, nil, false, nil
+	}
 	var dense bool
 	for _, g := range grants {
-		small, err := s.smallCollectionSearch(ctx, SearchQuery{CollectionID: g.CollectionID, LibraryID: q.LibraryID})
+		tally, err := s.collectionBrowseTally(ctx, BrowseQuery{LibraryID: q.LibraryID, CollectionID: g.CollectionID, AnyLevel: true}, "", "")
 		if err != nil {
 			return nil, nil, false, err
 		}
-		if !small {
+		if tally.total > max(128, (last+1)/8) {
 			dense = true
 			break
 		}
@@ -84,15 +94,17 @@ func (s *Service) GrantedPlaylistPage(ctx context.Context, q BrowseQuery, playli
 	} else {
 		edgeSource := "plugin_item_members m"
 		itemSource := "plugin_items i"
+		childSource := "plugin_items p"
 		if !isPG {
 			edgeSource += " INDEXED BY plugin_item_members_by_member"
 			itemSource += " INDEXED BY sqlite_autoindex_plugin_items_1"
+			childSource += " INDEXED BY plugin_items_browse"
 		}
 		query = `WITH RECURSIVE grants(collection_id,item_ref,depth) AS (
 			SELECT collection_id,item_ref,0 FROM plugin_collection_items WHERE collection_id IN (` + grantSet + `) AND library_id=? AND live=1
 			UNION
 			SELECT g.collection_id,p.item_ref,g.depth+1 FROM grants g
-			JOIN plugin_items p ON p.parent_ref=g.item_ref AND p.library_id=? WHERE g.depth<5
+			CROSS JOIN ` + childSource + ` ON p.parent_ref=g.item_ref AND p.library_id=? WHERE g.depth<5
 		), matched AS (
 			SELECT DISTINCT ` + columns + ` FROM grants g
 			CROSS JOIN ` + edgeSource + ` ON m.item_ref=? AND m.member_ref=g.item_ref AND m.position>?

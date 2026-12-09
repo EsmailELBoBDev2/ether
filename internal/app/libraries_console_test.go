@@ -194,6 +194,7 @@ func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
 		Key: "book", Label: "Books", Media: "book",
 		Library: plugins.KindLibraryDecl{Name: "Books"},
 		Levels:  []plugins.KindLevel{{Key: "book", Label: "Book", Playable: true}},
+		Fields:  []plugins.KindField{{Key: "contentRating", Type: "string", Label: "Rating", Indexed: true}},
 		Sync:    plugins.KindSyncDecl{Mode: plugins.KindSyncPush},
 	}
 	const plugin = "ether.collection-test"
@@ -207,7 +208,7 @@ func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := a.pluginsRT.pluginitems.UpsertItems(ctx, plugin, decl.Key, []core.KindItem{
-		{ID: "picked", Level: "book", Title: "Listed Book", Playable: true},
+		{ID: "picked", Level: "book", Title: "Listed Book", Playable: true, Fields: map[string]json.RawMessage{"contentRating": json.RawMessage(`"PG"`)}},
 		{ID: "other", Level: "book", Title: "Unlisted Book", Playable: true},
 	}); err != nil {
 		t.Fatal(err)
@@ -275,6 +276,30 @@ func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
 		(built[0].Key != parts[0].Key && built[1].Key != parts[0].Key) ||
 		(built[0].Key != parts[1].Key && built[1].Key != parts[1].Key) {
 		t.Fatalf("saved parts = %+v, %v", built, err)
+	}
+
+	createdParts := call("/", `{"name":"Parts room","collectionId":`+pickedParts.ID+`,"mediaType":"`+string(kind)+`"}`)
+	var partsDTO libraryDTO
+	if createdParts.Code != 201 || json.Unmarshal(createdParts.Body.Bytes(), &partsDTO) != nil {
+		t.Fatalf("create parts library %d %s", createdParts.Code, createdParts.Body)
+	}
+	partsLib, err := a.libraries.Get(ctx, partsDTO.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, err := kc.Count(ctx, partsLib); err != nil || count != 2 {
+		t.Fatalf("parts-only count = %d, %v", count, err)
+	}
+	if rated, err := kc.HasRatedItems(ctx, partsLib, "PG"); err != nil || !rated {
+		t.Fatalf("parts-only rating presence = %v, %v", rated, err)
+	}
+	partsQuery := frontend.ItemQuery{Filter: core.Filter{TabFallback: "show"}}
+	if visible, err := kc.CollectionPartTitles(ctx, partsLib, partsQuery); err != nil || len(visible) != 2 {
+		t.Fatalf("visible tab parts = %+v, %v", visible, err)
+	}
+	partsQuery.Filter.TabFallback = "hide"
+	if hidden, err := kc.CollectionPartTitles(ctx, partsLib, partsQuery); err != nil || len(hidden) != 0 {
+		t.Fatalf("hidden tab parts = %+v, %v", hidden, err)
 	}
 
 }

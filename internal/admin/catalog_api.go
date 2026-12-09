@@ -244,6 +244,7 @@ type TitleCard struct {
 	Key           string  `json:"key"`
 	Type          string  `json:"type"`
 	ContentKind   string  `json:"contentKind,omitempty"`
+	MediaClass    string  `json:"mediaClass,omitempty"`
 	KindLabel     string  `json:"kindLabel,omitempty"`
 	ItemRef       string  `json:"itemRef,omitempty"`
 	Title         string  `json:"title"`
@@ -287,7 +288,7 @@ func pluginImageURL(path string) string {
 // CardFor converts a catalogue title to a TitleCard.
 func CardFor(t core.Title) TitleCard {
 	c := TitleCard{
-		Key: t.Key.String(), Type: string(t.Type), ContentKind: string(t.ContentKind), KindLabel: t.KindLabel, ItemRef: string(t.ItemRef),
+		Key: t.Key.String(), Type: string(t.Type), ContentKind: string(t.ContentKind), MediaClass: string(t.MediaClass), KindLabel: t.KindLabel, ItemRef: string(t.ItemRef),
 		TMDBID: t.IDs.TMDB, ManualType: t.ManualType, Title: t.Title, Year: t.Year, Summary: t.Summary,
 		Rating: roundRating(t.Rating), VoteCount: t.VoteCount, Popularity: t.Popularity, ContentRating: t.ContentRating, ContentRatingSource: t.ContentRatingSource, RuntimeMinutes: int(t.Runtime / time.Minute),
 		Genres: t.Genres, ShowTitle: t.ShowTitle, Season: t.Season, Episode: t.Episode,

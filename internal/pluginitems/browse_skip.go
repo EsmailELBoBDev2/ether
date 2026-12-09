@@ -42,7 +42,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		return "", 0, false, nil
 	}
 	col, kind, desc, defaultDesc := parseBrowseSort(q)
-	if kind == "last_viewed" || q.MemberRefs != nil || q.CollectionID > 0 {
+	if kind == "last_viewed" || q.MemberRefs != nil || (kind == "field" && q.CollectionID > 0) {
 		return "", 0, false, nil
 	}
 	level := strings.TrimSpace(q.Level)
@@ -92,14 +92,23 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	}
 
 	pageWhere, args := plan.fullWhereAndArgs()
+	if q.CollectionID > 0 {
+		pageWhere, args = plan.baseWhere, plan.baseArgs
+	}
 	pageArgs := append([]any(nil), args...)
 	if hasCursor {
-		where, args := browseKeysetWhere(col, kind, desc, parsed)
+		where, args := q.browseKeyset(col, kind, desc, parsed)
 		pageWhere += where
 		pageArgs = append(pageArgs, args...)
 	}
 	querySQL := browseBoundarySQL(col, desc, pageWhere)
-	rows, err := s.db.QueryContext(ctx, querySQL, append(pageArgs, n-1)...)
+	queryArgs := append(append([]any(nil), pageArgs...), n-1)
+	if q.CollectionID > 0 {
+		querySQL, queryArgs = plan.pageSQLAndArgs(store.DialectOf(s.db) == store.Postgres, "r.item_ref, r."+col, pageWhere, pageArgs, browseOrderBy(col, desc), 2)
+		querySQL += " OFFSET ?"
+		queryArgs = append(queryArgs, n-1)
+	}
+	rows, err := s.db.QueryContext(ctx, querySQL, queryArgs...)
 	if err != nil {
 		return "", 0, false, err
 	}
@@ -115,7 +124,13 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 			return "", tally.total, true, nil
 		}
 		var total int
-		err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM plugin_items i WHERE "+pageWhere, pageArgs...).Scan(&total)
+		countSQL := "SELECT COUNT(*) FROM plugin_items i WHERE " + pageWhere
+		if q.CollectionID > 0 {
+			where, args := collectionPredicate(q.CollectionID, q.LibraryID)
+			countSQL = "SELECT COUNT(*) FROM " + collectionIndexSource(store.DialectOf(s.db) == store.Postgres, "") + " WHERE " + where + " AND " + pageWhere
+			pageArgs = append(args, pageArgs...)
+		}
+		err := s.db.QueryRowContext(ctx, countSQL, pageArgs...).Scan(&total)
 		return "", total, err == nil, err
 	}
 	var ref string

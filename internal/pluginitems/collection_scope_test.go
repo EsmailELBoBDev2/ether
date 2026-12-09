@@ -47,3 +47,83 @@ func TestCollectionScopeUsesSharedDurableItemRefs(t *testing.T) {
 		t.Fatalf("search = %+v, err = %v", search, err)
 	}
 }
+
+func TestIndexedCollectionPagesAndPlaylistGrants(t *testing.T) {
+	ctx := t.Context()
+	s, db := openTestService(t, Options{})
+	const plugin, disc, child = "community.books", "album", "chapter"
+	if _, err := s.UpsertKind(ctx, plugin, 10, sampleBookDecl(), false); err != nil {
+		t.Fatal(err)
+	}
+	items := []core.KindItem{
+		{ID: disc, Level: "series", Title: "The Dune Series"},
+		{ID: child, ParentID: disc, Level: "book", Title: "Dune Chapter"},
+		{ID: "elsewhere", Level: "series", Title: "Dune Elsewhere"},
+	}
+	if _, err := s.UpsertItems(ctx, plugin, "book", items); err != nil {
+		t.Fatal(err)
+	}
+	ref := func(id string) core.ItemRef { return core.NewItemRef(plugin, "book", id) }
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := s.ReplaceCollectionItemsTx(ctx, tx, 7, []core.ItemRef{ref(disc), ref("elsewhere")}); err != nil {
+		t.Fatal(err)
+	}
+	list := ref("playlist")
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_item_members(item_ref,position,member_ref) VALUES(?,?,?),(?,?,?),(?,?,?)`,
+		list, 5, ref(child), list, 5000, ref("elsewhere"), list, 9999, ref("outside")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	q := BrowseQuery{LibraryID: 10, CollectionID: 7, AnyLevel: true, Limit: 1}
+	plan, err := s.buildBrowsePlan(ctx, q, "", "", "sort_title", "str", false, false, 1, browseTallyInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.DialectOf(db) == store.SQLite {
+		sql, args := plan.pageSQLAndArgs(false, "i.item_ref", plan.baseWhere, plan.baseArgs, browseOrderBy("sort_title", false), 2)
+		detail := explainPlanText(t, db, "EXPLAIN QUERY PLAN "+sql, args...)
+		if !strings.Contains(detail, "plugin_collection_sort_title_asc") || strings.Contains(detail, "TEMP B-TREE") {
+			t.Fatalf("collection page must use the member order:\n%s", detail)
+		}
+		t.Logf("member page plan:\n%s", detail)
+	}
+	first, err := s.Browse(ctx, q)
+	if err != nil || first.Total != 2 || len(first.Items) != 1 || first.Items[0].ID != "elsewhere" || first.NextCursor == "" {
+		t.Fatalf("first page = %+v, %v", first, err)
+	}
+	q.Cursor = first.NextCursor
+	next, err := s.Browse(ctx, q)
+	if err != nil || next.Total != 2 || len(next.Items) != 1 || next.Items[0].ID != disc || next.NextCursor != "" {
+		t.Fatalf("next page = %+v, %v", next, err)
+	}
+	search, err := s.Search(ctx, SearchQuery{LibraryID: 10, CollectionID: 7, Query: "Dune"})
+	if err != nil || search.Total != 2 || len(search.Items) != 2 {
+		t.Fatalf("search = %+v, %v", search, err)
+	}
+	grants := []PlaylistGrant{{CollectionID: 7}}
+	members, positions, more, err := s.GrantedPlaylistPage(ctx, BrowseQuery{LibraryID: 10, AnyLevel: true}, list, grants, -1, 1)
+	if err != nil || len(members) != 1 || members[0].ID != child || positions[0] != 5 || !more {
+		t.Fatalf("first playlist page = %+v, %v, %v, %v", members, positions, more, err)
+	}
+	members, positions, more, err = s.GrantedPlaylistPage(ctx, BrowseQuery{LibraryID: 10, AnyLevel: true}, list, grants, positions[0], 1)
+	if err != nil || len(members) != 1 || members[0].ID != "elsewhere" || positions[0] != 5000 || more {
+		t.Fatalf("next playlist page = %+v, %v, %v, %v", members, positions, more, err)
+	}
+
+	items[0].Title = "Aardvark"
+	if _, err := s.UpsertItems(ctx, plugin, "book", items[:1]); err != nil {
+		t.Fatal(err)
+	}
+	q.Cursor = ""
+	renamed, err := s.Browse(ctx, q)
+	if err != nil || renamed.Total != 2 || len(renamed.Items) != 1 || renamed.Items[0].ID != disc {
+		t.Fatalf("renamed first page = %+v, %v", renamed, err)
+	}
+}

@@ -691,15 +691,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	pageArgs := append([]any(nil), plan.baseArgs...)
 
 	if hasCursor {
-		where, args := browseKeysetWhere(col, kind, desc, parsedCursor)
-		if q.CollectionID > 0 {
-			if desc {
-				where = strings.ReplaceAll(where, "i.", "r.")
-			} else {
-				where = " AND (r." + col + ", r.item_ref) > (?, ?)"
-				args = []any{args[0], args[2]}
-			}
-		}
+		where, args := q.browseKeyset(col, kind, desc, parsedCursor)
 		pageWhere += where
 		pageArgs = append(pageArgs, args...)
 	}
@@ -804,6 +796,18 @@ func browseKeysetWhere(col, kind string, desc bool, cur browseCursor) (string, [
 	}
 	return fmt.Sprintf(` AND (i.%s %s= ? AND (i.%s %s ? OR i.item_ref > ?))`, col, op, col, op),
 		[]any{curVal, curVal, cur.ItemRef}
+}
+
+// browseKeyset applies the cursor to the relation that owns the order.
+func (q BrowseQuery) browseKeyset(col, kind string, desc bool, cursor browseCursor) (string, []any) {
+	where, args := browseKeysetWhere(col, kind, desc, cursor)
+	if q.CollectionID <= 0 {
+		return where, args
+	}
+	if desc {
+		return strings.ReplaceAll(where, "i.", "r."), args
+	}
+	return " AND (r." + col + ", r.item_ref) > (?, ?)", []any{args[0], args[2]}
 }
 
 // browseOrderBy is the ORDER BY of a keyset browse over col: the sort column

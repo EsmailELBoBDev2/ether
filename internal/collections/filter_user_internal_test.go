@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // A member missing from the index has no known content rating; a viewer
@@ -55,5 +56,31 @@ func TestCollectionPersonRuleWithIDRejectsNamesake(t *testing.T) {
 	item := entry{cast: []int64{101}, castNamesLC: []string{"same name"}}
 	if item.hasPerson(ref{ID: 102, Name: "Same Name", Role: "cast"}) || !item.hasPerson(ref{ID: 101, Name: "Same Name", Role: "cast"}) {
 		t.Fatal("TMDB person ID must determine a match")
+	}
+}
+
+func TestLegacyBooksSectionKeepsItsKind(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	books := core.PluginMediaType("community.books", "book")
+	music := core.PluginMediaType("community.music", "album")
+	sections := map[int]core.MediaType{30: books, 2067753: music}
+	service := func() *Service {
+		return &Service{db: db, librarySections: func(context.Context) map[int]core.MediaType { return sections }}
+	}
+	key := core.RatingKey(6723677530000042)
+	for range 2 {
+		if base, kind := service().collectionSection(ctx, key); base != core.SmartKey(42) || kind != books {
+			t.Fatalf("legacy Books key resolved as %v, %v (Books slot %d)", base, kind, core.LegacyPluginSectionSlot(books))
+		}
+	}
+	delete(sections, 30)
+	sections[31] = books
+	if _, kind := service().collectionSection(ctx, key); kind != "unavailable" {
+		t.Fatalf("legacy Books key followed a different library assignment: %v", kind)
 	}
 }

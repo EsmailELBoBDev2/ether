@@ -363,6 +363,7 @@ export function card(t: FakeTitle): TitleCard {
     manualType: t.manualType,
     type: t.type,
     contentKind: t.contentKind,
+    mediaClass: t.mediaClass,
     kindLabel: t.kindLabel,
     itemRef: t.itemRef,
     title: t.title,

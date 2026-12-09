@@ -3,7 +3,7 @@
   "recertified_for": [
     "0.3"
   ],
-  "notes": "Native clients are not certified. Tags at or after enforce_from fail until recertified_for lists that minor and every cell is pass, unsupported, or waived.",
+  "notes": "Native clients are not certified. Tags at or after enforce_from fail until recertified_for lists that minor and every cell is pass, unsupported, or waived. A tested row may mix passed and unsupported features.",
   "protocols": [
     {
       "id": "jellyfin",

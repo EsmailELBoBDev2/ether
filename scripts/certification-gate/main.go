@@ -282,10 +282,13 @@ func rowShape(protocol string, client clientRow, features []string) error {
 			return fmt.Errorf("%s %s %s has result %q", protocol, client.Name, feature, value)
 		}
 	}
-	unsupported := counts["unsupported"] > 0
+	unsupported := counts["unsupported"]
 	waived := counts["waived"] > 0
-	if unsupported && (counts["unsupported"] != len(features) || client.Support != "unsupported" || client.Version == "" || client.Version == "Pending") {
-		return fmt.Errorf("%s %s must mark every cell unsupported, with a real version and support unsupported", protocol, client.Name)
+	if unsupported > 0 && (client.Version == "" || client.Version == "Pending") {
+		return fmt.Errorf("%s %s must have a reviewed version for unsupported features", protocol, client.Name)
+	}
+	if unsupported == len(features) && client.Support != "unsupported" {
+		return fmt.Errorf("%s %s must set support unsupported for a fully unsupported row", protocol, client.Name)
 	}
 	if waived && (counts["waived"] != len(features) || client.Support != "waived" || strings.TrimSpace(client.Waiver) == "") {
 		return fmt.Errorf("%s %s waiver requires support waived, a reason, and every cell waived", protocol, client.Name)
@@ -313,8 +316,8 @@ func rowReviewed(protocol string, client clientRow, features []string) error {
 			return fmt.Errorf("%s %s %s is %q; recertify it before this release", protocol, client.Name, feature, value)
 		}
 	}
-	if len(kinds) != 1 {
-		return fmt.Errorf("%s %s mixes pass, unsupported, and waived results", protocol, client.Name)
+	if kinds["waived"] && len(kinds) > 1 {
+		return fmt.Errorf("%s %s mixes waived results with other results", protocol, client.Name)
 	}
 	return nil
 }

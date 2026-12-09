@@ -184,6 +184,7 @@ export type ArtworkMode = "auto" | "collage" | "backdrop" | "tmdb" | "custom";
 export type DeviceClass = "tv" | "mobile" | "web" | "desktop";
 
 export interface CollectionSpec {
+  favorite?: boolean;
   updates?: "viewer" | "live";
   rowPluginId?: string;
   rowPluginName?: string;

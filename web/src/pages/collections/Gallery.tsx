@@ -16,6 +16,7 @@ import {
   Copy,
   ListChecks,
   Folder,
+  Heart,
   Layers,
   LayoutGrid,
   PanelLeft,
@@ -50,6 +51,15 @@ import { AddToPageButton } from "./UsedOn";
 import { DescribeDialog } from "./DescribeDialog";
 import { StremioImportDrawer } from "./StremioImportDrawer";
 import { isBlankCollectionSpec, newCollectionHref } from "./links";
+const byName = (a: CollectionSpec, b: CollectionSpec) => a.name.localeCompare(b.name);
+const byFavorite = (a: CollectionSpec, b: CollectionSpec) =>
+  Number(!!b.favorite) - Number(!!a.favorite) || byName(a, b);
+
+type FavoriteControls = {
+  pending: ReadonlyMap<string, boolean>;
+  toggle: (collection: CollectionSpec) => void;
+};
+
 type Filter = "all" | "shown" | "hidden";
 
 type CardSelection = {
@@ -135,7 +145,33 @@ export default function CollectionsGallery({
     }
     wasActive.current = active;
   }, [active, collections.reload]);
-  const mine = collections.data ?? [];
+  const [pendingFavorites, setPendingFavorites] = useState(new Map<string, boolean>());
+  const favorites: FavoriteControls = {
+    pending: pendingFavorites,
+    toggle: async (c) => {
+      const id = c.id!;
+      if (pendingFavorites.has(id)) return;
+      const favorite = !c.favorite;
+      setPendingFavorites((previous) => new Map(previous).set(id, favorite));
+      try {
+        await api.setCollectionFavorite(id, favorite);
+        collections.setData((list) =>
+          (list ?? []).map((item) => (item.id === id ? { ...item, favorite } : item)),
+        );
+      } catch (e) {
+        toast.error(t("That didn't work"), { description: errorMessage(e) });
+      } finally {
+        setPendingFavorites((previous) => {
+          const next = new Map(previous);
+          next.delete(id);
+          return next;
+        });
+      }
+    },
+  };
+  const mine = (collections.data ?? []).map((c) =>
+    c.id && pendingFavorites.has(c.id) ? { ...c, favorite: pendingFavorites.get(c.id) } : c,
+  );
   const needle = q.trim().toLowerCase();
   const match = (s: { name: string; description?: string; folder?: string }) =>
     !needle || `${s.name} ${s.description ?? ""} ${s.folder ?? ""}`.toLowerCase().includes(needle);
@@ -149,7 +185,6 @@ export default function CollectionsGallery({
     group.push(item);
     byPlugin.set(item.rowPluginId, group);
   }
-  const byName = (a: CollectionSpec, b: CollectionSpec) => a.name.localeCompare(b.name);
   const collectionGroups = [
     {
       key: "shared",
@@ -187,7 +222,7 @@ export default function CollectionsGallery({
           match({ ...draft.value, name: draft.value.name || t("Untitled collection") }),
         );
   const matchedIds = collectionGroups.flatMap((group) =>
-    group.collections.flatMap((c) => (c.id ? [c.id] : [])),
+    group.collections.toSorted(byFavorite).flatMap((c) => (c.id ? [c.id] : [])),
   );
   const selectedItems = items.filter((c) => c.id && checked.has(c.id));
   const deletableItems = selectedItems.filter((c) => !c.builtIn);
@@ -286,7 +321,9 @@ export default function CollectionsGallery({
     try {
       const reset = await api.resetEtherCollection(c.id);
       collections.setData((list) =>
-        (list ?? []).map((item) => (item.id === reset.id ? reset : item)),
+        (list ?? []).map((item) =>
+          item.id === reset.id ? { ...reset, favorite: item.favorite } : item,
+        ),
       );
       toast.success(t("Ether’s default restored"));
     } catch (error) {
@@ -559,7 +596,8 @@ export default function CollectionsGallery({
                           </span>
                         </div>
                         <CollectionList
-                          items={group.collections}
+                          items={group.collections.toSorted(byFavorite)}
+                          favorites={favorites}
                           viewerName={viewerName}
                           selectedId={selected?.id}
                           selection={selection}
@@ -788,6 +826,7 @@ const INACTIVE = "text-fg hover:bg-surface-hover";
 
 function CollectionList({
   items,
+  favorites,
   viewerName,
   selectedId,
   selection,
@@ -798,6 +837,7 @@ function CollectionList({
   onManageAddon,
 }: {
   items: CollectionSpec[];
+  favorites: FavoriteControls;
   viewerName: (id: number) => string;
   selectedId?: string;
   selection?: CardSelection;
@@ -815,6 +855,7 @@ function CollectionList({
           <CollectionRow
             key={c.id}
             collection={c}
+            favorites={favorites}
             owner={c.ownerUserId ? viewerName(c.ownerUserId) : undefined}
             selected={selectedId === c.id}
             selection={selection}
@@ -828,7 +869,7 @@ function CollectionList({
   // Group items by folder in first-appearance order while keeping ungrouped items inline.
   type Group =
     | { kind: "item"; item: CollectionSpec }
-    | { kind: "folder"; name: string; items: CollectionSpec[]; addonId?: string };
+    | { kind: "folder"; name: string; items: CollectionSpec[]; pinned: number; addonId?: string };
   const groups: Group[] = [];
   const folderMap = new Map<string, Extract<Group, { kind: "folder" }>>();
   for (const c of items) {
@@ -837,17 +878,26 @@ function CollectionList({
       groups.push({ kind: "item", item: c });
       continue;
     }
+    if (c.favorite) groups.push({ kind: "item", item: c });
     const key = folder.toLowerCase();
     let group = folderMap.get(key);
     if (!group) {
-      group = { kind: "folder", name: folder, items: [] };
+      group = { kind: "folder", name: folder, items: [], pinned: 0 };
       folderMap.set(key, group);
-      groups.push(group);
     }
-    group.items.push(c);
+    if (c.favorite) {
+      group.pinned++;
+    } else {
+      if (!group.items.length) groups.push(group);
+      group.items.push(c);
+    }
     if (!group.addonId && c.addonSync?.addonId) group.addonId = c.addonSync.addonId;
   }
 
+  // Keep the folder and its import controls available when all its rows are pinned.
+  for (const group of folderMap.values()) {
+    if (!group.items.length) groups.push(group);
+  }
   const rowSelection = selection && {
     ...selection,
     toggle: (id: string, range?: boolean) => {
@@ -870,6 +920,8 @@ function CollectionList({
             <ul key={g.item.id ?? `item-${idx}`} className="space-y-1">
               <CollectionRow
                 collection={g.item}
+                favorites={favorites}
+                owner={g.item.ownerUserId ? viewerName(g.item.ownerUserId) : undefined}
                 selected={selectedId === g.item.id}
                 selection={rowSelection}
                 onSelect={onSelect}
@@ -900,7 +952,7 @@ function CollectionList({
                 <Folder size={13} aria-hidden className="shrink-0 text-fg-muted" />
                 <span className="truncate">{g.name}</span>
                 <span className="shrink-0 tabular-nums text-[11px] font-normal text-fg-subtle">
-                  {g.items.length}
+                  {g.items.length + g.pinned}
                 </span>
                 {removedCount > 0 ? (
                   <Badge variant="warning" className="ml-auto shrink-0 text-[10px]">
@@ -926,6 +978,7 @@ function CollectionList({
                   <CollectionRow
                     key={c.id}
                     collection={c}
+                    favorites={favorites}
                     owner={c.ownerUserId ? viewerName(c.ownerUserId) : undefined}
                     selected={selectedId === c.id}
                     selection={rowSelection}
@@ -943,12 +996,14 @@ function CollectionList({
 
 function CollectionRow({
   collection: c,
+  favorites,
   owner,
   selected,
   selection,
   onSelect,
 }: {
   collection: CollectionSpec;
+  favorites: FavoriteControls;
   owner?: string;
   selected: boolean;
   selection?: CardSelection;
@@ -976,6 +1031,7 @@ function CollectionRow({
           ROW,
           (selection ? selection.checked.has(c.id!) : selected) ? ACTIVE : INACTIVE,
           selection && "ps-10",
+          c.id && "pe-11",
         )}
       >
         <Artwork
@@ -999,6 +1055,21 @@ function CollectionRow({
         </span>
         {removed ? <span className="text-xs text-warning">{t("Removed from add-on")}</span> : null}
       </button>
+      {c.id && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className={cn(
+            "absolute end-2 top-1/2 size-8 -translate-y-1/2",
+            c.favorite && "text-primary",
+          )}
+          aria-label={c.favorite ? t("Remove from favorites") : t("Add to favorites")}
+          aria-disabled={favorites.pending.has(c.id)}
+          onClick={() => favorites.toggle(c)}
+        >
+          <Heart size={16} className={c.favorite ? "fill-current" : undefined} aria-hidden />
+        </Button>
+      )}
     </li>
   );
 }

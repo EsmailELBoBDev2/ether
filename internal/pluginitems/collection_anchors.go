@@ -54,7 +54,7 @@ SELECT ?,library_id,scope,?,ordinal,item_ref,sort_title,iv,fv FROM (
         UNION ALL SELECT *, 'level:' || level AS scope FROM plugin_collection_items WHERE collection_id=? AND live=1
         UNION ALL SELECT *, 'root' AS scope FROM plugin_collection_items WHERE collection_id=? AND live=1 AND parent_ref=''
     ) scopes
-) ranked WHERE ordinal %% ?=0`, iv, fv, sortColumn, direction,direction)
+) ranked WHERE ordinal %% ?=0`, iv, fv, sortColumn, direction, direction)
 				if _, err := tx.ExecContext(ctx, stmt, id, sortColumn+direction, id, id, id, collectionAnchorStride); err != nil {
 					return err
 				}

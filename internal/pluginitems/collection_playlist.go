@@ -139,7 +139,7 @@ func (s *Service) GrantedPlaylistPage(ctx context.Context, q BrowseQuery, playli
 		if isPG {
 			itemJoin = " CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=m.member_ref LIMIT 1) i"
 		}
-		query = `SELECT ` + columns + ` FROM plugin_item_members m`+itemJoin+`
+		query = `SELECT ` + columns + ` FROM plugin_item_members m` + itemJoin + `
 			WHERE m.item_ref=? AND m.position>? AND m.position<=? AND ` + where + ` AND EXISTS (
 				WITH RECURSIVE parents(ref,depth) AS (
 					SELECT i.item_ref,0 UNION ALL
@@ -158,16 +158,16 @@ func (s *Service) GrantedPlaylistPage(ctx context.Context, q BrowseQuery, playli
 		itemJoin := " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=m.member_ref"
 		childJoin := " CROSS JOIN plugin_items p INDEXED BY plugin_items_browse ON p.parent_ref=g.item_ref AND p.library_id=?"
 		if isPG {
-			edgeJoin = " CROSS JOIN LATERAL (SELECT position,member_ref FROM plugin_item_members WHERE item_ref=? AND member_ref=g.item_ref AND position>? ORDER BY position LIMIT "+strconv.Itoa(limit+1)+") m"
+			edgeJoin = " CROSS JOIN LATERAL (SELECT position,member_ref FROM plugin_item_members WHERE item_ref=? AND member_ref=g.item_ref AND position>? ORDER BY position LIMIT " + strconv.Itoa(limit+1) + ") m"
 			itemJoin = " CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=m.member_ref LIMIT 1) i"
-			childJoin = " CROSS JOIN LATERAL (SELECT item_ref FROM plugin_items WHERE parent_ref=g.item_ref AND library_id=? LIMIT "+strconv.Itoa(PlaylistPageScanBudget)+") p"
+			childJoin = " CROSS JOIN LATERAL (SELECT item_ref FROM plugin_items WHERE parent_ref=g.item_ref AND library_id=? LIMIT " + strconv.Itoa(PlaylistPageScanBudget) + ") p"
 		}
 		query = `WITH RECURSIVE grants(collection_id,item_ref,depth) AS (
 			SELECT collection_id,item_ref,0 FROM plugin_collection_items WHERE collection_id IN (` + grantSet + `) AND library_id=? AND live=1
 			UNION
-			SELECT g.collection_id,p.item_ref,g.depth+1 FROM grants g`+childJoin+` WHERE g.depth<5
+			SELECT g.collection_id,p.item_ref,g.depth+1 FROM grants g` + childJoin + ` WHERE g.depth<5
 		), bounded_grants AS MATERIALIZED (SELECT * FROM grants LIMIT ` + strconv.Itoa(PlaylistPageScanBudget) + `), matched AS (
-			SELECT DISTINCT ` + columns + ` FROM bounded_grants g`+edgeJoin+itemJoin+`
+			SELECT DISTINCT ` + columns + ` FROM bounded_grants g` + edgeJoin + itemJoin + `
 			WHERE ` + where + ` AND (` + policy.String() + `)
 		) SELECT item_ref,position FROM matched ORDER BY position LIMIT ?`
 		queryArgs = append(grantIDs, int64(q.LibraryID), int64(q.LibraryID), string(playlist), after)

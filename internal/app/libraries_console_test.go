@@ -297,6 +297,10 @@ func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
 	if visible, err := kc.CollectionPartTitles(ctx, partsLib, partsQuery); err != nil || len(visible) != 2 {
 		t.Fatalf("visible tab parts = %+v, %v", visible, err)
 	}
+	if descending, err := kc.CollectionPartTitles(ctx, partsLib, frontend.ItemQuery{Sort: core.SortTitle, Desc: true, Offset: 1, Limit: 1}); err != nil || len(descending) != 1 || descending[0].Key != parts[0].Key {
+		t.Fatalf("part title seek = %+v, %v", descending, err)
+	}
+
 	partsQuery.Filter.TabFallback = "hide"
 	if hidden, err := kc.CollectionPartTitles(ctx, partsLib, partsQuery); err != nil || len(hidden) != 0 {
 		t.Fatalf("hidden tab parts = %+v, %v", hidden, err)

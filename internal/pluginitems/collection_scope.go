@@ -90,32 +90,40 @@ func init() {
 		}
 	}
 	ddl += `CREATE INDEX IF NOT EXISTS plugin_collection_levels ON plugin_collection_items(collection_id,library_id,level,parent_ref) WHERE live=1;`
-	store.Register("pluginitems", 33, ddl+`
-CREATE TRIGGER IF NOT EXISTS plugin_collection_item_insert AFTER INSERT ON plugin_items BEGIN `+invalidateCollectionAnchorsOnInsert+collectionItemUpdate+collectionTallyAdd+` END;
-CREATE TRIGGER IF NOT EXISTS plugin_collection_item_update AFTER UPDATE OF `+collectionItemSortColumns+` ON plugin_items BEGIN `+invalidateCollectionAnchorsOnUpdate+collectionTallySubtract+collectionItemUpdate+collectionTallyAdd+` END;
-CREATE TRIGGER IF NOT EXISTS plugin_collection_item_delete AFTER DELETE ON plugin_items BEGIN `+invalidateCollectionAnchorsOnDelete+collectionTallySubtract+collectionItemDelete+` END;
-`)
-	pgDDL := strings.NewReplacer("item_ref TEXT", `item_ref TEXT COLLATE "C"`, "sort_title TEXT", `sort_title TEXT COLLATE "C"`).Replace(ddl)
-	store.RegisterDialect("pluginitems", 33, store.Postgres, pgDDL+`
+	const sqliteTriggers = `
+DROP TRIGGER IF EXISTS plugin_collection_item_insert;
+DROP TRIGGER IF EXISTS plugin_collection_item_update;
+DROP TRIGGER IF EXISTS plugin_collection_item_delete;
+CREATE TRIGGER plugin_collection_item_insert AFTER INSERT ON plugin_items BEGIN ` + invalidateCollectionAnchorsOnInsert + collectionItemUpdate + collectionTallyAdd + ` END;
+CREATE TRIGGER plugin_collection_item_update AFTER UPDATE OF ` + collectionItemSortColumns + ` ON plugin_items BEGIN ` + invalidateCollectionAnchorsOnUpdate + collectionTallySubtract + collectionItemUpdate + collectionTallyAdd + ` END;
+CREATE TRIGGER plugin_collection_item_delete AFTER DELETE ON plugin_items BEGIN ` + invalidateCollectionAnchorsOnDelete + collectionTallySubtract + collectionItemDelete + ` END;
+`
+	const pgTriggers = `
 CREATE OR REPLACE FUNCTION plugin_sync_collection_item() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        `+invalidateCollectionAnchorsOnDelete+collectionTallySubtract+collectionItemDelete+`
+        ` + invalidateCollectionAnchorsOnDelete + collectionTallySubtract + collectionItemDelete + `
     ELSE
         IF TG_OP = 'UPDATE' THEN
-            `+invalidateCollectionAnchorsOnUpdate+collectionTallySubtract+`
+            ` + invalidateCollectionAnchorsOnUpdate + collectionTallySubtract + `
         ELSE
-            `+invalidateCollectionAnchorsOnInsert+`
+            ` + invalidateCollectionAnchorsOnInsert + `
         END IF;
-        `+collectionItemUpdate+collectionTallyAdd+`
+        ` + collectionItemUpdate + collectionTallyAdd + `
     END IF;
     RETURN NULL;
 END;
 $$;
 DROP TRIGGER IF EXISTS plugin_collection_item_sync ON plugin_items;
-CREATE TRIGGER plugin_collection_item_sync AFTER INSERT OR UPDATE OF `+collectionItemSortColumns+` OR DELETE ON plugin_items
+CREATE TRIGGER plugin_collection_item_sync AFTER INSERT OR UPDATE OF ` + collectionItemSortColumns + ` OR DELETE ON plugin_items
     FOR EACH ROW EXECUTE FUNCTION plugin_sync_collection_item();
-`)
+`
+	pgDDL := strings.NewReplacer("item_ref TEXT", `item_ref TEXT COLLATE "C"`, "sort_title TEXT", `sort_title TEXT COLLATE "C"`).Replace(ddl)
+	store.Register("pluginitems", 33, ddl+sqliteTriggers)
+	store.RegisterDialect("pluginitems", 33, store.Postgres, pgDDL+pgTriggers)
+	// Refresh trigger bodies on workspaces that already applied revision 33.
+	store.Register("pluginitems", 38, sqliteTriggers)
+	store.RegisterDialect("pluginitems", 38, store.Postgres, pgTriggers)
 	store.RegisterLocalTable("plugin_collection_tallies")
 	store.RegisterRestore("plugin_collection_tallies", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {

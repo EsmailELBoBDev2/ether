@@ -48,7 +48,7 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 	req.Viewer = confirmed
 	if !b.reservePlan(req.Viewer.ID) {
 		req.Caps.Protocol = req.Protocol
-		b.recordPlanLimit(req.Viewer, &core.Title{Key: req.Item}, req.Caps, requested)
+		b.recordPlanLimit(ctx, req.Viewer, &core.Title{Key: req.Item}, req.Caps, requested)
 		return frontend.PlayPlan{}, core.ErrStreamLimit
 	}
 	defer b.releasePlanReservation(req.Viewer.ID)

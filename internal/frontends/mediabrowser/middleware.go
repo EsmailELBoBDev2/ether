@@ -136,6 +136,9 @@ func (i *instance) routeMiddleware(rt route.Route, next http.Handler) http.Handl
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead || rt.Pattern == "/Items/{id}/PlaybackInfo") && !reqmemo.Active(r.Context()) {
 			r = r.WithContext(reqmemo.With(r.Context()))
 		}
+		if trace := playbackRequestTrace(rt, r); trace != "" {
+			r = r.WithContext(frontend.WithPlaybackRequestTrace(r.Context(), trace))
+		}
 		inner.ServeHTTP(w, r)
 	}))
 }

@@ -118,7 +118,17 @@ export default function CollectionsGallery({
   const selectionAnchor = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
-  const collections = useAsync(() => api.collections(), []);
+  const favoriteWrites = useRef(new Map<string, { favorite: boolean }>());
+  const collections = useAsync(async () => {
+    const writesAtStart = new Map(favoriteWrites.current);
+    const list = await api.collections();
+    // A list request that overlapped a save may still contain the old heart.
+    return list.map((c) => {
+      if (!c.id) return c;
+      const write = favoriteWrites.current.get(c.id);
+      return write && write !== writesAtStart.get(c.id) ? { ...c, ...write } : c;
+    });
+  }, []);
   const viewers = useAsync(() => api.viewers(), []);
   const viewerNames = new Map(viewers.data?.map((v) => [v.id, v.title || v.username]));
   const viewerName = (id: number) => viewerNames.get(id) || t("Viewer {id}", { id });
@@ -155,6 +165,7 @@ export default function CollectionsGallery({
       setPendingFavorites((previous) => new Map(previous).set(id, favorite));
       try {
         await api.setCollectionFavorite(id, favorite);
+        favoriteWrites.current.set(id, { favorite });
         collections.setData((list) =>
           (list ?? []).map((item) => (item.id === id ? { ...item, favorite } : item)),
         );
@@ -869,7 +880,14 @@ function CollectionList({
   // Group items by folder in first-appearance order while keeping ungrouped items inline.
   type Group =
     | { kind: "item"; item: CollectionSpec }
-    | { kind: "folder"; name: string; items: CollectionSpec[]; pinned: number; addonId?: string };
+    | {
+        kind: "folder";
+        name: string;
+        items: CollectionSpec[];
+        pinned: number;
+        removed: number;
+        addonId?: string;
+      };
   const groups: Group[] = [];
   const folderMap = new Map<string, Extract<Group, { kind: "folder" }>>();
   for (const c of items) {
@@ -882,9 +900,10 @@ function CollectionList({
     const key = folder.toLowerCase();
     let group = folderMap.get(key);
     if (!group) {
-      group = { kind: "folder", name: folder, items: [], pinned: 0 };
+      group = { kind: "folder", name: folder, items: [], pinned: 0, removed: 0 };
       folderMap.set(key, group);
     }
+    if (c.addonSync?.removed) group.removed++;
     if (c.favorite) {
       group.pinned++;
     } else {
@@ -930,7 +949,6 @@ function CollectionList({
           );
         }
         const collapsed = collapsedFolders.has(g.name);
-        const removedCount = g.items.filter((x) => x.addonSync?.removed).length;
         return (
           <section
             key={`folder-${g.name}`}
@@ -954,9 +972,9 @@ function CollectionList({
                 <span className="shrink-0 tabular-nums text-[11px] font-normal text-fg-subtle">
                   {g.items.length + g.pinned}
                 </span>
-                {removedCount > 0 ? (
+                {g.removed > 0 ? (
                   <Badge variant="warning" className="ml-auto shrink-0 text-[10px]">
-                    {tn(removedCount, "{count} removed", "{count} removed")}
+                    {tn(g.removed, "{count} removed", "{count} removed")}
                   </Badge>
                 ) : null}
               </button>

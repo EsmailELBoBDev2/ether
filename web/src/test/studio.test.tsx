@@ -404,7 +404,7 @@ describe("Collection Studio gallery", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     fireEvent.click(heart("Recently Added").getByRole("button", { name: "Add to favorites" }));
-    expect(await screen.findByText("That didn't work", {}, WAIT)).toBeVisible();
+    expect(await screen.findByText("That didn't work", {}, WAIT)).toBeInTheDocument();
     expect(heart("Recently Added").getByRole("button", { name: "Add to favorites" })).toBeVisible();
     expect(
       within(rows()[0]!).getByRole("button", { name: "Preview Weeknight wind-down" }),

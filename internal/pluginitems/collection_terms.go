@@ -240,10 +240,33 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 	view := BrowseQuery{LibraryID: q.LibraryID, CollectionID: q.CollectionID, AnyLevel: true, Level: q.Level, Levels: q.Levels, ViewerID: q.ViewerID,
 		Policy: q.Policy, ScopePolicy: q.ScopePolicy, TabPolicy: q.TabPolicy, Hidden: q.Hidden, PersonID: q.PersonID,
 		Facets: q.Facets, AllFacets: q.AllFacets, ExcludeFacets: q.ExcludeFacets, AnyGroups: q.AnyGroups, Empty: q.Empty, ExcludeQuery: q.ExcludeQuery,
-		MaxContentRating: q.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.ExcludeKeys}
-	plan, err := s.buildBrowsePlan(ctx, view, "", q.Level, "sort_title", "str", false, false, limit, browseTallyInfo{})
+		MaxContentRating: q.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.ExcludeKeys, Sort: q.Sort, Cursor: q.Cursor, NoTotal: true}
+	col, kind, desc, defaultDesc := parseBrowseSort(view)
+	plan, err := s.buildBrowsePlan(ctx, view, "", q.Level, col, kind, desc, defaultDesc, limit, browseTallyInfo{})
 	if err != nil || plan.empty {
 		return BrowsePage{}, err
+	}
+	if kind == "field" || kind == "last_viewed" {
+		for _, term := range tokens {
+			plan.baseWhere += ` AND EXISTS(SELECT 1 FROM plugin_collection_terms t
+				WHERE t.collection_id=r.collection_id AND t.library_id=r.library_id AND t.term=? AND t.item_ref=r.item_ref)`
+			plan.baseArgs = append(plan.baseArgs, term)
+		}
+		if kind == "last_viewed" {
+			return s.browseLastViewed(ctx, view, plan, true, "", q.Level, browseTallyInfo{}, desc, limit)
+		}
+		field, err := s.resolveIndexedBrowseSort(ctx, view.LibraryID, col)
+		if err != nil {
+			return BrowsePage{}, err
+		}
+		var cursor browseCursor
+		if q.Cursor != "" {
+			cursor, err = decodeBrowseCursor(q.Cursor)
+			if err != nil {
+				return BrowsePage{}, err
+			}
+		}
+		return s.browseIndexedField(ctx, view, plan, browseTallyInfo{}, field, cursor, true, "", q.Level, desc, limit)
 	}
 	var cond strings.Builder
 	cond.WriteString("p.collection_id=? AND p.library_id=? AND p.term=? AND r.live=1 AND ")
@@ -253,10 +276,6 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 		cond.WriteString(` AND EXISTS(SELECT 1 FROM plugin_collection_terms t
 			WHERE t.collection_id=p.collection_id AND t.library_id=p.library_id AND t.term=? AND t.item_ref=p.item_ref)`)
 		args = append(args, term)
-	}
-	col, kind, desc, _ := parseBrowseSort(BrowseQuery{Sort: q.Sort})
-	if kind == "field" || kind == "last_viewed" {
-		col, kind = "sort_title", "str"
 	}
 	direction, op := "ASC", ">"
 	if desc {

@@ -257,6 +257,30 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	if err != nil || len(recent.Items) != 1 || recent.Items[0].ID != "row-2548" {
 		t.Fatalf("search year continuation = %+v, %v", recent, err)
 	}
+	byPages := SearchQuery{CollectionID: 41, LibraryID: 10, Query: "book", Limit: 1, Sort: "field:pages:desc"}
+	longest, err := s.Search(ctx, byPages)
+	if err != nil || longest.NextCursor == "" || len(longest.Items) != 1 || longest.Items[0].ID != "row-2549" {
+		t.Fatalf("search sorted by pages = %+v, %v", longest, err)
+	}
+	byPages.Cursor = longest.NextCursor
+	longest, err = s.Search(ctx, byPages)
+	if err != nil || len(longest.Items) != 1 || longest.Items[0].ID != "row-2548" {
+		t.Fatalf("search pages continuation = %+v, %v", longest, err)
+	}
+	setupViewerStateTables(t, db)
+	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count,last_viewed_at) VALUES(1,?,1,1)`, hits.Items[0].Key); err != nil {
+		t.Fatal(err)
+	}
+	byHistory := SearchQuery{CollectionID: 41, LibraryID: 10, ViewerID: 1, Query: "book", Limit: 1, Sort: "lastViewed:desc"}
+	viewed, err := s.Search(ctx, byHistory)
+	if err != nil || viewed.NextCursor == "" || len(viewed.Items) != 1 || viewed.Items[0].ID != "row-2549" {
+		t.Fatalf("search sorted by viewing date = %+v, %v", viewed, err)
+	}
+	byHistory.Cursor = viewed.NextCursor
+	viewed, err = s.Search(ctx, byHistory)
+	if err != nil || len(viewed.Items) != 1 || viewed.Items[0].ID != "row-0000" {
+		t.Fatalf("search viewing date continuation = %+v, %v", viewed, err)
+	}
 	browse := BrowseQuery{CollectionID: 41, LibraryID: 10, AnyLevel: true, MaxContentRating: "PG", Limit: 20}
 	cursor, skipped, ok, err := s.SkipBrowse(ctx, browse, 300)
 	if err != nil || !ok || skipped != 300 || cursor == "" {

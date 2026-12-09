@@ -14,9 +14,9 @@ Start here: [libraries and the catalogue](#libraries-catalogue-and-home),
 ## Jellyfin and Emby apps
 
 Jellyfin, Emby and Silo support ships in 0.3.0 without per-app certification.
-The 0.3.0 certification waivers cover partial or pending device checks. Swiftfin,
-Infuse and Silo passed Apple TV checks for browsing, direct play, resume and
-sign-in. The reason for each waiver is in
+The 0.4 lab review verified browsing in Jellyfin for Android TV and Roku.
+A dash indicates a pending result. Earlier Apple TV checks covered selected
+Swiftfin, Infuse and Silo features. The reason for each waiver is in
 `docs/certification/matrix.json`. Direct, remux, and transcode are separate
 results. A release tag does not publish until this matrix is reviewed for that
 minor (`scripts/certification-gate`). `unsupported` means the review is finished
@@ -27,19 +27,19 @@ Downloads: not supported.
 <!-- certification-matrix:jellyfin -->
 | Client | Version | Browse | Direct | Remux | Transcode | Resume | Watched | Skip intro | Subtitles | Live TV | Quick Connect |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Jellyfin for Android TV | Not tested | waived | waived | waived | waived | waived | waived | waived | waived | waived | waived |
+| Jellyfin for Android TV | 0.20.1 | pass | — | — | — | — | — | — | — | — | — |
 | Swiftfin | tvOS, Nov 2026 | waived | waived | waived | waived | waived | waived | waived | waived | waived | waived |
 | Findroid | Not tested | waived | waived | waived | waived | waived | waived | waived | waived | waived | waived |
 | Streamyfin | Not tested | waived | waived | waived | waived | waived | waived | waived | waived | waived | waived |
 | Infuse | 8.5.9 | waived | waived | waived | waived | waived | waived | waived | waived | waived | waived |
 | JellyCon | Not tested | waived | waived | waived | waived | waived | waived | waived | waived | waived | waived |
-| Jellyfin for Roku | Not tested | waived | waived | waived | waived | waived | waived | waived | waived | waived | waived |
+| Jellyfin for Roku | 3.2.5 | pass | — | — | — | — | — | — | — | — | — |
 <!-- /certification-matrix:jellyfin -->
 
 <!-- certification-matrix:emby -->
 | Client | Version | Browse | Direct | Remux | Transcode | Resume | Watched | Skip intro | Subtitles | Live TV | Quick Connect |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Emby Web (externally hosted) | Not tested | waived | waived | waived | waived | waived | waived | waived | waived | waived | waived |
+| Emby Web (externally hosted) | Unknown (Chrome 158.0.8127.108) | — | — | — | — | — | — | — | — | — | — |
 | Emby for iOS (web-shell) | Version unknown | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported |
 | Emby for Android phones (web-shell) | Version unknown | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported |
 | Emby for Android TV | Version unknown | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported | unsupported |
@@ -155,7 +155,7 @@ seek; this has not yet been verified on the physical devices.
 | Client | Version | Browse | Direct | Remux | Transcode | Resume | Watched | Subtitles | Device pairing |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Silo for Apple TV, iOS and macOS | tvOS, Nov 2026 | waived | waived | waived | waived | waived | waived | waived | waived |
-| Silo for Android and Android TV | Not tested | waived | waived | waived | waived | waived | waived | waived | waived |
+| Silo for Android and Android TV | 1.2.0 | — | — | — | — | — | — | — | — |
 <!-- /certification-matrix:silo -->
 
 ## Apps and client support

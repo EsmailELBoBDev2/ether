@@ -397,7 +397,7 @@ GET /plugins/studio/
   body "{\"error\":{\"code\":\"not_found\",\"message\":\"route not found\"}}\n"
 GET /plugins/studio/templates
   200 Content-Type="application/json; charset=utf-8" Cache-Control="no-store"
-  body len=32987 sha256=c762354f4fcc9686 "{\"templates\":[{\"id\":\"content_kind\",\"label\":\"A new library\",\"summary\":\"Add a whole library of your own content — books, audio, photos, anything — beside Movi"...
+  body len=27791 sha256=6951eed3c8518810 "{\"templates\":[{\"id\":\"content_kind\",\"label\":\"A new library\",\"summary\":\"Add a whole library of your own content — books, audio, photos, anything — beside Movi"...
 GET /plugins/studio/templates/
   404 Content-Type="application/json; charset=utf-8" Cache-Control="no-store"
   body "{\"error\":{\"code\":\"not_found\",\"message\":\"route not found\"}}\n"
@@ -484,7 +484,7 @@ POST /plugins/studio/import
   body "{\"error\":{\"code\":\"bad_json\",\"message\":\"EOF\"}}\n"
 GET /plugins/api/plugins/studio/templates
   200 Content-Type="application/json; charset=utf-8" Cache-Control="no-store"
-  body len=32987 sha256=c762354f4fcc9686 "{\"templates\":[{\"id\":\"content_kind\",\"label\":\"A new library\",\"summary\":\"Add a whole library of your own content — books, audio, photos, anything — beside Movi"...
+  body len=27791 sha256=6951eed3c8518810 "{\"templates\":[{\"id\":\"content_kind\",\"label\":\"A new library\",\"summary\":\"Add a whole library of your own content — books, audio, photos, anything — beside Movi"...
 GET /plugins/api/pluginsstudio/templates
   404 Content-Type="application/json; charset=utf-8" Cache-Control="no-store"
   body "{\"error\":{\"code\":\"not_found\",\"message\":\"route not found\"}}\n"

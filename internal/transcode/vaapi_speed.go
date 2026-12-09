@@ -531,10 +531,9 @@ func (m *Manager) AdmitReplacementDecision(info core.MediaInfo, d core.Decision,
 	if err := graphFailure(spec); err != nil {
 		return err
 	}
-	// Auto planning starts QSV at a cheaper rung while it calibrates. Explicit
-	// starts can still exercise the QSV encoder and its rate-control retries
-	// until a measurement establishes that the requested rung is too slow.
-	if m.hw.Name == AccelVAAPI && m.vaapiToneMapCap(info, d) > 0 {
+	// Reject explicit tone-map rungs above the proven VAAPI/QSV real-time
+	// capacity ceiling so manual quality menus match Auto admission.
+	if m.vaapiToneMapCap(info, d) > 0 {
 		return &GraphError{Message: slowVAAPIToneMapMessage(), Code: ReasonEncoderToneMapCapacity}
 	}
 	return m.checkVAAPITone(spec, sessionID)

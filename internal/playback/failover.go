@@ -2472,18 +2472,20 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		fo.reason = "upstream rate limit: " + OwnerError(sourceErr)
 	}
 	log := m.log.With("session", s.id, "key", s.ident.key, "at", at)
-	log.Warn("failing over", "release", cur.res.Release.Name, "reason", fo.reason, "down", fo.down)
-	failMsg := "Failing over from " + releaseLabel(cur.res.Release)
-	if fo.down {
-		failMsg = "Adapting down from " + releaseLabel(cur.res.Release)
+	if !fo.encoder {
+		log.Warn("failing over", "release", cur.res.Release.Name, "reason", fo.reason, "down", fo.down)
+		failMsg := "Failing over from " + releaseLabel(cur.res.Release)
+		if fo.down {
+			failMsg = "Adapting down from " + releaseLabel(cur.res.Release)
+		}
+		m.recordTimeline(s, TimelineEvent{
+			Kind:    "failover",
+			Level:   "warn",
+			Failing: true,
+			Message: failMsg,
+			Detail:  fo.reason,
+		})
 	}
-	m.recordTimeline(s, TimelineEvent{
-		Kind:    "failover",
-		Level:   "warn",
-		Failing: true,
-		Message: failMsg,
-		Detail:  fo.reason,
-	})
 	// An unexplained encoder exit can be a truncated file. Only a known
 	// slowdown or provider outage gets the shorter slot cooldown.
 	if !fo.encoder && core.IsExplicitVersionSlotSelector(s.prefer) {
@@ -2552,9 +2554,30 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	alternates = orderAlternates(alternates)
 	if fo.encoder {
 		// The current encoder is still producing output. Limit speculative
-		// recovery to a single batch of already known alternatives.
+		// recovery to a single batch of already known alternatives, skipping
+		// releases whose measured probe already rules out a video copy.
 		alternates = withoutTried(alternates, tried)
+		if m.deps.HLSLookup != nil {
+			if hls, ok := m.deps.HLSLookup(s.id); ok && hls != nil {
+				if !canSwapToVideoCopy(hls) {
+					alternates = nil
+				} else if p, ok := hls.(interface{ SwapWouldCopyVideo(core.MediaInfo) bool }); ok && len(alternates) > 0 {
+					probeCtx := m.withPreloadedReleaseProbes(ctx, alternates)
+					filtered := make([]core.Release, 0, len(alternates))
+					for _, alt := range alternates {
+						if facts, probed := m.cachedReleaseProbe(probeCtx, alt); probed && !facts.Estimated && !p.SwapWouldCopyVideo(facts) {
+							continue
+						}
+						filtered = append(filtered, alt)
+					}
+					alternates = filtered
+				}
+			}
+		}
 		alternates = alternates[:min(len(alternates), failoverRaceWidth)]
+		if len(alternates) > 0 {
+			log.Info("searching alternates for compatible video copy", "release", cur.res.Release.Name, "reason", fo.reason)
+		}
 	}
 	fallback := func(size int64) core.MediaInfo {
 		info := oldInfo
@@ -2668,7 +2691,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if fo.encoder {
 			accept = func(_ context.Context, next *generation) error {
 				if !copyCandidate(next) {
-					return fmt.Errorf("replacement needs video encoding: %w", core.ErrNotAvailable)
+					return errReplacementNeedsEncoding
 				}
 				return nil
 			}
@@ -2765,7 +2788,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 			if err == nil && fo.encoder && !copyCandidate(g) {
 				m.dropGeneration(g)
-				g, err = nil, fmt.Errorf("replacement needs video encoding: %w", core.ErrNotAvailable)
+				g, err = nil, errReplacementNeedsEncoding
 			}
 			if err == nil {
 				err = acceptDown(attemptCtx, g)
@@ -2826,7 +2849,11 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				return nil, ctx.Err()
 			}
 			lastErr = err
-			log.Warn("failover candidate failed", "release", res.Release.Name, "err", err)
+			if isNeedsEncodingRejection(err) {
+				log.Debug("failover candidate requires video encoding", "release", res.Release.Name, "err", err)
+			} else {
+				log.Warn("failover candidate failed", "release", res.Release.Name, "err", err)
+			}
 			tried = append(tried, res.Release.ID)
 			if len(res.Alternates) > 0 {
 				alternates = res.Alternates

@@ -146,6 +146,8 @@ func TestSessionQSVRuntimeRetry(t *testing.T) {
 				m.hw.QSVBitrateModes["h264_qsv"] = []string{qsvLA}
 			}
 			req := transcodeRequest(t, "qsv-retry")
+			// Uncalibrated 4K HDR tone-mapping on QSV admits up to 720p.
+			req.Decision.MaxHeight = 720
 			req.LiveInput = strings.HasPrefix(tc.name, "live")
 			s := startSession(t, m, req)
 			if r := get(t, s, 0); r.Code != 200 {

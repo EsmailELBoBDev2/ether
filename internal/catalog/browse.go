@@ -791,15 +791,25 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 	arrSource := arrLibrarySource(f)
 	localSource := localLibrarySource(f)
 	owned := arrSource != "" || localSource != ""
+	child := f.Type == core.TypeEpisode || f.Type == core.TypeSeason
 	if arrSource != "" {
 		downloaded := c.arrKeysCondition("t.key", c.arrBrowseKeys(f))
-		if f.IncludeKeys != nil {
+		switch {
+		case child:
+			downloaded = c.arrStoredChildCondition("t", f, f.Type)
+		case f.IncludeKeys != nil:
 			downloaded = "EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=? AND d.kind=t.type AND d.key=t.key)"
 		}
 		conds = append(conds, downloaded, "t.adult=0")
 		args = append(args, arrSource)
 	} else if localSource != "" {
 		conds = append(conds, "t.adult=0")
+		if child {
+			if matched, values, ok := c.localStoredChildCondition("t", f, f.Type); ok {
+				conds = append(conds, matched)
+				args = append(args, values...)
+			}
+		}
 	} else if !membershipOnly {
 		if tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {
 			upcoming := "t.type='movie' AND t.release_known=1 AND t.released_ts>? AND ((?<=0 AND ?<=0) OR (?>0 AND t.popularity>=?) OR (?>0 AND t.vote_count>=?))"
@@ -948,7 +958,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		conds = append(conds, "(t.manual_type='' OR t.manual_library=?)")
 		args = append(args, f.ManualLibraryID)
 	}
-	if hasRestrictedCatalogueSources(f.CatalogueSources) && !(owned && (f.Type == core.TypeEpisode || f.Type == core.TypeSeason)) {
+	if hasRestrictedCatalogueSources(f.CatalogueSources) && !(owned && child) {
 		marks := make([]string, len(f.CatalogueSources))
 		for i, id := range f.CatalogueSources {
 			marks[i] = "?"

@@ -172,6 +172,58 @@ func (p Probe) ApplyTo(info *core.ReleaseInfo) {
 	}
 }
 
+// ClientMediaInfo prepares the stored MediaInfo for frontend metadata and
+// edition responses, filling Size/FileSize from the file row when absent and
+// propagating probe-level Atmos/DTS:X flags onto untagged primary audio streams.
+func (p Probe) ClientMediaInfo(fileSize int64) core.MediaInfo {
+	info := p.Info
+	info.Estimated = false
+	if info.Size <= 0 && fileSize > 0 {
+		info.Size = fileSize
+	}
+	if info.FileSize <= 0 && info.Size > 0 {
+		info.FileSize = info.Size
+	}
+	if len(info.Streams) > 0 {
+		streams := make([]core.StreamInfo, len(info.Streams))
+		copy(streams, info.Streams)
+		if p.Atmos || p.DTSX {
+			hasAtmos, hasDTSX := false, false
+			for _, st := range streams {
+				if IsAtmosStream(st) {
+					hasAtmos = true
+				}
+				if IsDTSXStream(st) {
+					hasDTSX = true
+				}
+			}
+			for i := range streams {
+				if streams[i].Type != "audio" {
+					continue
+				}
+				if p.Atmos && !hasAtmos {
+					if streams[i].Profile == "" {
+						streams[i].Profile = "Dolby Atmos"
+					} else {
+						streams[i].Profile += " + Dolby Atmos"
+					}
+					hasAtmos = true
+				}
+				if p.DTSX && !hasDTSX && strings.HasPrefix(strings.ToLower(streams[i].Codec), "dts") {
+					if streams[i].Profile == "" {
+						streams[i].Profile = "DTS:X"
+					} else {
+						streams[i].Profile += " + DTS:X"
+					}
+					hasDTSX = true
+				}
+			}
+		}
+		info.Streams = streams
+	}
+	return info
+}
+
 // FileProbe returns a file's stored probe, ok=false until the scan
 // job has probed it. One indexed row read.
 func (s *Service) FileProbe(ctx context.Context, fileID int64) (Probe, bool, error) {
@@ -186,11 +238,37 @@ func (s *Service) FileProbe(ctx context.Context, fileID int64) (Probe, bool, err
 // MediaInfoOf returns a file's probed MediaInfo for frontend media
 // info, ok=false when the file has not been probed.
 func (s *Service) MediaInfoOf(ctx context.Context, fileID int64) (core.MediaInfo, bool, error) {
-	p, ok, err := s.FileProbe(ctx, fileID)
-	if err != nil || !ok {
+	f, err := s.GetFile(ctx, fileID)
+	if err != nil {
 		return core.MediaInfo{}, false, err
 	}
-	return p.Info, true, nil
+	p, ok := ParseProbe(f.Probe)
+	if !ok {
+		return core.MediaInfo{}, false, nil
+	}
+	return p.ClientMediaInfo(f.Size), true, nil
+}
+
+// ReleaseMediaInfo returns the stored MediaInfo for a native local-file
+// release ("local-file:<id>"), ok=false when rel is not a local file or has no
+// stored probe. One primary-key read, zero ffprobe calls.
+func (s *Service) ReleaseMediaInfo(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
+	if s == nil {
+		return core.MediaInfo{}, false
+	}
+	fileID, ok := ParseGUID(rel.GUID)
+	if !ok {
+		return core.MediaInfo{}, false
+	}
+	info, ok, err := s.MediaInfoOf(ctx, fileID)
+	if err != nil || !ok {
+		return core.MediaInfo{}, false
+	}
+	if rel.Size > info.Size {
+		info.Size = rel.Size
+		info.FileSize = rel.Size
+	}
+	return info, true
 }
 
 // probeKindEligible: video files and .iso images are probed at the

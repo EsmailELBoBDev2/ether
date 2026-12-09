@@ -367,11 +367,12 @@ func (s *Session) fastStartChangesLocked(d core.Decision) bool {
 	if s.m == nil {
 		return true
 	}
-	accel := s.m.hw
+	hw := s.hardware()
+	accel := hw.hw
 	if s.forceCPU {
 		accel = core.HWAccel{Name: AccelNone}
 	}
-	encoder, _ := (runSpec{Info: s.info, Decision: d, Accel: accel, Features: s.featuresLocked()}).videoEncoder()
+	encoder, _ := (runSpec{Info: s.info, Decision: d, Accel: accel, Features: s.featuresForLocked(hw)}).videoEncoder()
 	return fastStartChangesEncoder(encoder)
 }
 

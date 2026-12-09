@@ -12,12 +12,12 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// sampleCopyIndex samples packet headers, never decoded pictures, before the
+// sampleCopyIndexFor samples packet headers, never decoded pictures, before the
 // first playlist is emitted. A single sample serves peak estimates and seeks.
 // Only a sample proven to cover the known title is a full-file index.
 // A partial sample must not be used as a full-title peak bound.
-func (m *Manager) sampleCopyIndex(ctx context.Context, req core.HLSRequest, at time.Duration, life *encoderLifetime) copyPacketSample {
-	if m.ffprobe == "" || req.Info.Video() == nil {
+func (m *Manager) sampleCopyIndexFor(ctx context.Context, ffprobe string, req core.HLSRequest, at time.Duration, life *encoderLifetime) copyPacketSample {
+	if ffprobe == "" || req.Info.Video() == nil {
 		return copyPacketSample{}
 	}
 	headers, err := encoderScopeHeaders(req.InputLease, req.InputURL)
@@ -34,7 +34,7 @@ func (m *Manager) sampleCopyIndex(ctx context.Context, req core.HLSRequest, at t
 	args = appendInputHeaders(args, spec.commandHeaders())
 	args = append(args, "-select_streams", strconv.Itoa(req.Info.Video().Index), "-read_intervals", "+"+secs(at)+"%+#"+strconv.Itoa(budget), "-show_entries", "packet=pts_time,duration_time,size,pos,flags:format=start_time", "-of", "json=compact=1", "-i", spec.Input)
 	var out cappedProbeBuffer
-	if m.runEncoderPreflight(ctx, life, Command{Path: m.ffprobe, Args: args, Stdout: &out}) != nil || ctx.Err() != nil {
+	if m.runEncoderPreflight(ctx, life, Command{Path: ffprobe, Args: args, Stdout: &out}) != nil || ctx.Err() != nil {
 		return copyPacketSample{}
 	}
 	data := out.buf.Bytes()
@@ -285,7 +285,7 @@ type copyIndexRace struct {
 // container index join together. An index that lands first cancels the
 // sample (a full-title index supersedes it); a sample that finishes first
 // ends the join, so the pair never waits longer than the sample alone.
-func (m *Manager) sampleCopyIndexOrAwait(ctx context.Context, req core.HLSRequest, at time.Duration, life *encoderLifetime, input core.IndexedEncoderInput) (copyPacketSample, copyIndexRace) {
+func (m *Manager) sampleCopyIndexOrAwait(ctx context.Context, ffprobe string, req core.HLSRequest, at time.Duration, life *encoderLifetime, input core.IndexedEncoderInput) (copyPacketSample, copyIndexRace) {
 	sampleCtx, cancelSample := context.WithCancel(ctx)
 	defer cancelSample()
 	indexCtx, cancelIndex := context.WithTimeout(ctx, inputKeyframeWait)
@@ -301,7 +301,7 @@ func (m *Manager) sampleCopyIndexOrAwait(ctx context.Context, req core.HLSReques
 		indexDone <- joined{points, time.Since(started)}
 	}()
 	sampleDone := make(chan copyPacketSample, 1)
-	go func() { sampleDone <- m.sampleCopyIndex(sampleCtx, req, at, life) }()
+	go func() { sampleDone <- m.sampleCopyIndexFor(sampleCtx, ffprobe, req, at, life) }()
 	select {
 	case index := <-indexDone:
 		if len(index.points) > 0 {

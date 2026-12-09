@@ -641,7 +641,7 @@ func (i *instance) projectDisc(result object, viewer int64, item frontend.Rating
 // projectDiscVersion consults the same cached offers as /versions. Selection
 // and validation of the actual disc layout happen when the client opens it.
 func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *frontend.Viewer, title frontend.Title) {
-	if !i.discMenusOn() || i.discSources == nil || !i.versionsAvailable() || title.Key.IsPluginKey() ||
+	if !i.discMenusOn() || i.discSources == nil || !i.versionsAvailable() || title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey() ||
 		(title.Type != frontend.TypeMovie && title.Type != frontend.TypeEpisode) {
 		return
 	}

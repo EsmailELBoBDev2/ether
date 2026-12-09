@@ -368,6 +368,19 @@ func DefaultCatalogueTabs() []LibraryTab {
 	}
 }
 
+// DefaultLocalFoldersTabs returns the default tabs when a native local-files
+// library has no owner-configured tabs: Recommendations, Library, Folders, and Collections.
+func DefaultLocalFoldersTabs() []LibraryTab {
+	searchOff := false
+	searchOn := true
+	return []LibraryTab{
+		{Key: "recommended", Label: "Recommendations", Kind: TabRecommended, Search: &searchOff},
+		{Key: "library", Label: "Library", Kind: TabLibrary, Search: &searchOn},
+		{Key: "folders", Label: "Folders", Kind: TabView, Level: "folder", Layout: TabLayoutGrid, Search: &searchOff},
+		{Key: "collections", Label: "Collections", Kind: TabCollections, Search: &searchOn},
+	}
+}
+
 // NormalizeCatalogueTabFacet normalizes a catalogue library facet name to its
 // canonical singular key, returning ("", false) when unrecognized. For
 // collections, an empty facet means owner collections.
@@ -678,7 +691,7 @@ func ValidMediaRole(s string) bool {
 
 // VelaPresentation describes how Vela sees a library.
 type VelaPresentation struct {
-	Type    string `json:"type,omitempty"`    // movies|shows
+	Type    string `json:"type,omitempty"`    // movies|shows|mixed
 	Default *bool  `json:"default,omitempty"` // optional manifest default hint (true when omitted)
 }
 
@@ -690,8 +703,8 @@ type PlexPresentation struct {
 
 // MediaBrowserPresentation describes how Jellyfin and Emby see a library.
 type MediaBrowserPresentation struct {
-	CollectionType string            `json:"collectionType,omitempty"` // movies|tvshows|music|audiobooks|books|photos|homevideos
-	ItemTypes      map[string]string `json:"itemTypes,omitempty"`      // level -> Movie|Series|Season|Episode|Video|MusicArtist|MusicAlbum|Audio|AudioBook|Book|PhotoAlbum|Photo
+	CollectionType string            `json:"collectionType,omitempty"` // movies|tvshows|music|audiobooks|books|photos|homevideos|mixed
+	ItemTypes      map[string]string `json:"itemTypes,omitempty"`      // level -> Movie|Series|Season|Episode|Video|Folder|MusicArtist|MusicAlbum|Audio|AudioBook|Book|PhotoAlbum|Photo
 	Default        *bool             `json:"default,omitempty"`        // optional manifest default hint (true when omitted)
 }
 

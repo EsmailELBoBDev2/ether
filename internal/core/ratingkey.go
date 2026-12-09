@@ -29,8 +29,9 @@ import (
 //	                collections; database ids stay far below both
 //	KindPlaylist    payload = local playlist id
 //	KindExtra       payload = compact extra id from the extras registry
-//	KindLocal       payload = local file id (spike / test library), or
-//	                PluginKeyBase + seq for plugin items (spec §2.2)
+//	KindLocal       payload = local file id (spike / personal local_files.id),
+//	                PluginKeyBase + seq for plugin items (spec §2.2), or
+//	                LocalFolderKeyBase + id for personal folders
 type RatingKey int64
 
 type KeyKind int
@@ -84,9 +85,8 @@ func (k RatingKey) Allocated() bool {
 // condition so compiled key IN (...) predicates stay bounded.
 const MaxTitleRuleKeys = 500
 
-// PluginKeyBase and PluginKeyMaxSeq carve out the KindLocal payload range
-// [PluginKeyBase+1, PluginKeyBase+PluginKeyMaxSeq) for plugin items while
-// keeping every RatingKey below 2^53 (spec §2.2).
+// PluginKeyBase and LocalFolderKeyBase carve out non-overlapping KindLocal
+// payload ranges while keeping every RatingKey below 2^53 (spec §2.2).
 const (
 	PluginKeyBase   int64 = 5_000_000_000_000
 	PluginKeyMaxSeq int64 = 2_000_000_000_000
@@ -100,6 +100,11 @@ const (
 	PluginPartKeyBase int64 = 7_000_000_000_000
 	PluginPartStride  int64 = 10_000
 	PluginPartMaxSeq  int64 = 19_900_000
+
+	// LocalFolderKeyBase carves out personal-folder container RatingKeys above
+	// AllocatedEpisodeBase+AllocatedKeyMaxSeq while remaining strictly < 2^53.
+	LocalFolderKeyBase int64 = PluginPartKeyBase + PluginPartMaxSeq*PluginPartStride + AllocatedKeyMaxSeq
+	LocalFolderMaxSeq  int64 = 4_740_000
 )
 
 // PluginPersonIDBase and PluginPersonIDSpan carve out deterministic positive
@@ -140,6 +145,57 @@ func LocalKey(id int64) RatingKey {
 		panic(fmt.Sprintf("core.LocalKey: payload %d overlaps PluginKeyBase (%d)", id, PluginKeyBase))
 	}
 	return RatingKey(int64(KindLocal)*keyBase + id)
+}
+
+// LocalFolderKey builds a RatingKey for a personal folder node in
+// [1, LocalFolderMaxSeq).
+func LocalFolderKey(id int64) RatingKey {
+	if id < 1 || id >= LocalFolderMaxSeq {
+		panic(fmt.Sprintf("core.LocalFolderKey: id %d out of range [1, %d)", id, LocalFolderMaxSeq))
+	}
+	return RatingKey(int64(KindLocal)*keyBase + LocalFolderKeyBase + id)
+}
+
+// LocalFileID returns the local file id of a non-folder, non-plugin KindLocal
+// RatingKey.
+func (k RatingKey) LocalFileID() (int64, bool) {
+	if k.Kind() != KindLocal {
+		return 0, false
+	}
+	p := k.payload()
+	if p < 1 || p >= PluginKeyBase {
+		return 0, false
+	}
+	return p, true
+}
+
+// LocalFolderID returns the folder id of a personal folder RatingKey.
+func (k RatingKey) LocalFolderID() (int64, bool) {
+	if k.Kind() != KindLocal {
+		return 0, false
+	}
+	p := k.payload()
+	if p <= LocalFolderKeyBase || p >= LocalFolderKeyBase+LocalFolderMaxSeq {
+		return 0, false
+	}
+	return p - LocalFolderKeyBase, true
+}
+
+// IsLocalFileKey reports whether k is a non-folder, non-plugin KindLocal file key.
+func (k RatingKey) IsLocalFileKey() bool {
+	_, ok := k.LocalFileID()
+	return ok
+}
+
+// IsLocalFolderKey reports whether k is a personal folder container RatingKey.
+func (k RatingKey) IsLocalFolderKey() bool {
+	_, ok := k.LocalFolderID()
+	return ok
+}
+
+// IsLocalPersonalKey reports whether k is a personal local file or folder RatingKey.
+func (k RatingKey) IsLocalPersonalKey() bool {
+	return k.IsLocalFileKey() || k.IsLocalFolderKey()
 }
 
 // PluginKey builds a plugin item RatingKey from a stored sequence number in

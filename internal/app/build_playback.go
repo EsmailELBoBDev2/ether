@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -113,7 +114,17 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 			}
 			return meta.Path, meta.Size, true
 		},
-		ExternalMediaInfo: a.newRemuxDB().Lookup,
+		ExternalMediaInfo: func() func(*core.Title, core.Release, string) (core.MediaInfo, bool) {
+			remuxLookup := a.newRemuxDB().Lookup
+			return func(title *core.Title, rel core.Release, filePath string) (core.MediaInfo, bool) {
+				if svc := a.localMediaService(); svc != nil {
+					if info, ok := svc.ReleaseMediaInfo(context.Background(), rel); ok {
+						return info, true
+					}
+				}
+				return remuxLookup(title, rel, filePath)
+			}
+		}(),
 		ContentIDOf: func(releaseID string) string {
 			if a.resolver == nil {
 				return ""
@@ -134,7 +145,14 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 	}
 	a.initMediaEventBridges()
 	if a.resolver != nil {
-		a.resolver.SetProbedMedia(a.playback.CachedReleaseProbe)
+		a.resolver.SetProbedMedia(func(rel core.Release) (core.MediaInfo, bool) {
+			if svc := a.localMediaService(); svc != nil {
+				if info, ok := svc.ReleaseMediaInfo(context.Background(), rel); ok {
+					return info, true
+				}
+			}
+			return a.playback.CachedReleaseProbe(rel)
+		})
 		if video, ok := tc.(interface{ VideoTranscodingOff() bool }); ok {
 			a.resolver.SetVideoUnavailable(video.VideoTranscodingOff)
 		}
@@ -256,7 +274,14 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 	tracePlayback := os.Getenv("ETHER_TRACE_PLAYBACK") == "1"
 	a.tracePlayback = tracePlayback
 	if a.opts.FixtureTranscoder == nil {
-		a.transcoder, err = transcode.New(cfg.Transcode, log, transcode.WithMemoryCache(a.memoryCache), transcode.WithPauseRetention(cfg.Server.PausedStreamRetention()), transcode.WithEvents(a.eventBus), transcode.WithDecodeStore(a.db), transcode.WithCapabilityIdentity(a.clusterNodeID(), a.opts.Version), transcode.WithRuntimeDir(filepath.Join(dataDir, "tools")), transcode.WithTracePlayback(tracePlayback), transcode.WithCPULoad(a.transcodeCPUPercent), transcode.WithOnChange(a.publishDashboard), transcode.WithSubtitleOpener(a.openTranscodeSubtitle), transcode.WithEncoderObserver(func(sessionID string, started bool, excerpt string) {
+		var tcPtr atomic.Pointer[transcode.Manager]
+		var tc *transcode.Manager
+		tc, err = transcode.New(cfg.Transcode, log, transcode.WithMemoryCache(a.memoryCache), transcode.WithPauseRetention(cfg.Server.PausedStreamRetention()), transcode.WithEvents(a.eventBus), transcode.WithDecodeStore(a.db), transcode.WithCapabilityIdentity(a.clusterNodeID(), a.opts.Version), transcode.WithRuntimeDir(filepath.Join(dataDir, "tools")), transcode.WithTracePlayback(tracePlayback), transcode.WithCPULoad(a.transcodeCPUPercent), transcode.WithOnChange(func() {
+			if cur := tcPtr.Load(); cur != nil && a.subtitles != nil {
+				a.subtitles.SetFFmpeg(cur.FFmpegPath())
+			}
+			a.publishDashboard()
+		}), transcode.WithSubtitleOpener(a.openTranscodeSubtitle), transcode.WithEncoderObserver(func(sessionID string, started bool, excerpt string) {
 			if !started && excerpt != "" {
 				a.observePlayTimeline(playback.TimelineEvent{
 					SessionID: a.resolvePlayLogSession(sessionID),
@@ -298,7 +323,9 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 			log.Warn("transcoder unavailable; only direct play will work", "err", err)
 			a.transcoder = nil
 		} else {
-			a.closers = append(a.closers, func() { a.transcoder.Close() })
+			tcPtr.Store(tc)
+			a.transcoder = tc
+			a.closers = append(a.closers, func() { tc.Close() })
 		}
 	}
 
@@ -320,6 +347,9 @@ func (a *App) activeTranscoder() core.Transcoder {
 
 func playbackEngine(a *App) core.Engine {
 	if a.opts.FixtureMedia != nil {
+		if ss := a.streamSources(); ss != nil {
+			return ss.WrapEngine(a.opts.FixtureMedia)
+		}
 		return a.opts.FixtureMedia
 	}
 	return parityEngine(a.media, a.opts.DataDir)
@@ -327,6 +357,9 @@ func playbackEngine(a *App) core.Engine {
 
 func playbackFetchNZB(a *App, dataDir string) func(context.Context, core.Release) ([]byte, error) {
 	if a.opts.FixtureMedia != nil {
+		if ss := a.streamSources(); ss != nil {
+			return ss.FetchNZB
+		}
 		return a.opts.FixtureMedia.FetchNZB
 	}
 	fetch := parityIndexer(a.sources, dataDir).FetchNZB

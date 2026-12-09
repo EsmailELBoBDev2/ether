@@ -86,12 +86,13 @@ type generation struct {
 	retryEpoch         uint64
 	retryPending       bool
 
-	mu          sync.Mutex
-	needIndex   bool
-	needTrailer bool
-	refs        int
-	retired     bool
-	closed      bool
+	mu             sync.Mutex
+	needIndex      bool
+	needTrailer    bool
+	needTrackProbe bool
+	refs           int
+	retired        bool
+	closed         bool
 }
 
 // acquire takes a read reference; false once the generation is retired.
@@ -244,10 +245,11 @@ func (g *generation) releaseID() string {
 
 // session is the internal, mutable form of a core.PlaySession.
 type session struct {
-	threeDMode          string // selected release profile at admission
-	mediaDeliveryReason string
-	redirect            redirectAttempt
-	offer               core.VersionOffer // concrete release originally offered for this session's logical slot
+	profileAudioLanguage string
+	threeDMode           string // selected release profile at admission
+	mediaDeliveryReason  string
+	redirect             redirectAttempt
+	offer                core.VersionOffer // concrete release originally offered for this session's logical slot
 	// pickedSlot (a string) is the explicit version slot the viewer picked
 	// when this session opened that slot's listed release exactly
 	// (core.WithPickedVersionSlot); "" otherwise.

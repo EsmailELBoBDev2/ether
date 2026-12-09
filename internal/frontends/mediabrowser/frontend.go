@@ -19,6 +19,10 @@ import (
 // Jellyfin provides the native Jellyfin API on an independent surface.
 type Jellyfin struct{ MachineID string }
 
+func (Jellyfin) ReservedPaths() []string {
+	return []string{mountPath("jellyfin"), webPath}
+}
+
 func (Jellyfin) Describe() frontend.Descriptor {
 	return frontend.Descriptor{ID: "jellyfin", Name: "Jellyfin", Version: "12.4.0", DefaultPort: 8096, SettingsSchema: frontend.MediaBrowserSchema(true)}
 }
@@ -29,6 +33,10 @@ func (f Jellyfin) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 
 // Emby shares the MediaBrowser engine but has a separate identity and surface.
 type Emby struct{ MachineID string }
+
+func (Emby) ReservedPaths() []string {
+	return []string{mountPath("emby"), webPath}
+}
 
 func (Emby) Describe() frontend.Descriptor {
 	return frontend.Descriptor{ID: "emby", Name: "Emby", Version: "4.10.2.0", DefaultPort: 8097, SettingsSchema: frontend.MediaBrowserSchema(false)}
@@ -300,8 +308,10 @@ func (i *instance) listenerPort() int {
 	}
 	return 8096
 }
+func mountPath(protocol frontend.Protocol) string { return "/" + string(protocol) }
+
 func (i *instance) Listeners() []frontend.ListenerSpec {
-	return []frontend.ListenerSpec{{Address: fmt.Sprintf(":%d", i.listenerPort())}, {Shared: true, PathPrefix: "/" + string(i.protocol)}}
+	return []frontend.ListenerSpec{{Address: fmt.Sprintf(":%d", i.listenerPort())}, {Shared: true, PathPrefix: mountPath(i.protocol)}}
 }
 
 // UDP discovery is multiplexed by the host via DiscoveryResponder.

@@ -526,13 +526,15 @@ func TestSessionMissingToneMapFilterDoesNotRetrySameGraph(t *testing.T) {
 		failures <- err
 	}))
 	// Strip every tone-map alternative so the retry has no second graph.
-	m.feat.filters = map[string]bool{}
-	for name := range testFeatures().filters {
-		m.feat.filters[name] = true
-	}
-	for _, name := range []string{"libplacebo", "tonemap_opencl", "scale_vt", "tonemap_vaapi", "tonemap_cuda", "tonemap_videotoolbox", "colorspace"} {
-		delete(m.feat.filters, name)
-	}
+	m.editTestState(func(st *hardwareState) {
+		st.feat.filters = map[string]bool{}
+		for name := range testFeatures().filters {
+			st.feat.filters[name] = true
+		}
+		for _, name := range []string{"libplacebo", "tonemap_opencl", "scale_vt", "tonemap_vaapi", "tonemap_cuda", "tonemap_videotoolbox", "colorspace"} {
+			delete(st.feat.filters, name)
+		}
+	})
 	s := startSession(t, m, transcodeRequest(t, "hdr-noz"))
 	r := get(t, s, 0)
 	if r.Code != http.StatusBadGateway && r.Code != http.StatusInternalServerError {
@@ -1195,12 +1197,14 @@ func TestSessionHEVCEncoderFallbackWarnsOncePerSession(t *testing.T) {
 	// No HW HEVC and no libx265: HEVC encodes fall back to libx264.
 	// Filters stay probed so the HDR tone map is a real graph; an unread
 	// filter list is not treated as zscale.
-	m.hw = core.HWAccel{Name: AccelNone}
-	m.feat = features{
-		encoders:      map[string]bool{"libx264": true},
-		filters:       map[string]bool{"zscale": true, "tonemap": true, "scale": true},
-		filtersProbed: true,
-	}
+	m.editTestState(func(st *hardwareState) {
+		st.hw = core.HWAccel{Name: AccelNone}
+		st.feat = features{
+			encoders:      map[string]bool{"libx264": true},
+			filters:       map[string]bool{"zscale": true, "tonemap": true, "scale": true},
+			filtersProbed: true,
+		}
+	})
 
 	req := transcodeRequest(t, "hevc-fallback-once")
 	req.Decision.VideoCodec = "hevc"

@@ -287,11 +287,11 @@ func TestExpandLocalAllowedLibrariesCatalogueVsPresented(t *testing.T) {
 		t.Fatal("localMediaService returned nil")
 	}
 
-	moviesLib, err := libSvc.CreateLocalFolders(ctx, "Movies on disk", core.Presentations{})
+	moviesLib, err := libSvc.CreateLocalFolders(ctx, "Movies on disk", core.Presentations{}, libraries.WithoutClientPresentations())
 	if err != nil {
 		t.Fatal(err)
 	}
-	showsLib, err := libSvc.CreateLocalFolders(ctx, "Shows on disk", core.Presentations{})
+	showsLib, err := libSvc.CreateLocalFolders(ctx, "Shows on disk", core.Presentations{}, libraries.WithoutClientPresentations())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestExpandLocalAllowedLibrariesCatalogueVsPresented(t *testing.T) {
 	}
 
 	// Hidden unpresented local-folders library must never expand.
-	hiddenLocalLib, err := libSvc.CreateLocalFolders(ctx, "Hidden disk", core.Presentations{})
+	hiddenLocalLib, err := libSvc.CreateLocalFolders(ctx, "Hidden disk", core.Presentations{}, libraries.WithoutClientPresentations())
 	if err != nil {
 		t.Fatal(err)
 	}

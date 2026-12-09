@@ -12,6 +12,9 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+const transcodeTypes = "video|music|audio|subtitles"
+const transcodeRoot = "/{ttype:" + transcodeTypes + "}"
+
 func memoizePlexReadPattern(pattern string) bool {
 	if strings.HasPrefix(pattern, "/library/parts/") || strings.HasPrefix(pattern, "/library/streams/") {
 		return false
@@ -35,7 +38,7 @@ func validImageElement(element string) bool {
 func validSectionSub(sub string) bool {
 	switch sub {
 	case "all", "allLeaves", "unwatched", "newest", "recentlyAdded", "recentlyViewedShows", "search", "autocomplete",
-		"onDeck", "recentlyViewed", "collections", "collection",
+		"onDeck", "recentlyViewed", "collections", "collection", "folder",
 		"genre", "year", "decade", "contentRating", "country", "studio", "firstCharacter", "categories", "label",
 		"sorts", "filters", "prefs", "refresh", "analyze", "emptyTrash":
 		return true
@@ -322,17 +325,17 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		any("/status/sessions/terminate/player", s.ownerOnly(s.handleTerminate))
 
 		// Playback
-		get("/{ttype:video|music|audio|subtitles}/:/transcode/universal/decision", s.handleDecision)
-		get("/{ttype:video|music|audio|subtitles}/:/transcode/universal/start.m3u8", s.handleStartHLS)
-		get("/{ttype:video|music|audio|subtitles}/:/transcode/universal/start.mpd", s.handleStartDASH)
-		get("/{ttype:video|music|audio|subtitles}/:/transcode/universal/start", s.handleStartHTTP)
-		get("/{ttype:video|music|audio|subtitles}/:/transcode/universal/start.{ext:mkv|mp3|aac|m4a|flac|opus|ogg|wav|mp4}", s.handleStartHTTP)
-		get("/{ttype:video|music|audio|subtitles}/:/transcode/universal/session/{session}/{stream:[0-9]+}/header", s.handleDASHInit)
-		get("/{ttype:video|music|audio|subtitles}/:/transcode/universal/session/{session}/{stream:[0-9]+}/{segment}", s.handleDASHSegment)
-		get("/{ttype:video|music|audio|subtitles}/:/transcode/universal/session/{session}/*", s.handleTranscodeSession)
-		any("/{ttype:video|music|audio|subtitles}/:/transcode/universal/ping", s.handleTranscodePing)
-		any("/{ttype:video|music|audio|subtitles}/:/transcode/universal/stop", s.handleTranscodeStop)
-		get("/{ttype:video|music|audio|subtitles}/:/transcode/universal/subtitles", s.handleTranscodeSubtitles)
+		get(transcodeRoot+"/:/transcode/universal/decision", s.handleDecision)
+		get(transcodeRoot+"/:/transcode/universal/start.m3u8", s.handleStartHLS)
+		get(transcodeRoot+"/:/transcode/universal/start.mpd", s.handleStartDASH)
+		get(transcodeRoot+"/:/transcode/universal/start", s.handleStartHTTP)
+		get(transcodeRoot+"/:/transcode/universal/start.{ext:mkv|mp3|aac|m4a|flac|opus|ogg|wav|mp4}", s.handleStartHTTP)
+		get(transcodeRoot+"/:/transcode/universal/session/{session}/{stream:[0-9]+}/header", s.handleDASHInit)
+		get(transcodeRoot+"/:/transcode/universal/session/{session}/{stream:[0-9]+}/{segment}", s.handleDASHSegment)
+		get(transcodeRoot+"/:/transcode/universal/session/{session}/*", s.handleTranscodeSession)
+		any(transcodeRoot+"/:/transcode/universal/ping", s.handleTranscodePing)
+		any(transcodeRoot+"/:/transcode/universal/stop", s.handleTranscodeStop)
+		get(transcodeRoot+"/:/transcode/universal/subtitles", s.handleTranscodeSubtitles)
 		get("/subtitles/:/transcode/universal/start", s.handleTranscodeSubtitles)
 		get("/transcode/sessions", s.handleTranscodeSessions)
 		get("/transcode/sessions/{session}", s.handleTranscodeSessionStatus)

@@ -658,6 +658,9 @@ func (s *Service) classifyVariantAvailability(ctx context.Context, titleKey core
 	if s.VersionSourceUnavailable(titleKey, rel) {
 		return core.VersionUnavailable, "Release is unavailable"
 	}
+	if rel.GrantedLocalFile() {
+		return core.VersionInstant, ""
+	}
 	confirmFile := releaseparse.TorrentNeedsFileCacheConfirmation(rel)
 	if confirmFile {
 		s.route.mu.Lock()

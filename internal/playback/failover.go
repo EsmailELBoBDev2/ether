@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/iso"
+	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
@@ -1588,7 +1589,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	var perr error
 	var facts *probeCache
 	prober := "cache"
-	if len(cached) > 0 && cached[0] != nil && cached[0].releaseID == res.Release.ID && cached[0].info.Size == src.Size() && !cached[0].info.Estimated &&
+	if len(cached) > 0 && cached[0] != nil && cached[0].releaseID == res.Release.ID && cached[0].info.Size == src.Size() && !cached[0].info.Estimated && !cached[0].info.StreamListIncomplete &&
 		(s.caps.Protocol != "vela" || (cached[0].info.Duration > 0 && cached[0].info.HasPlayableMedia())) &&
 		(cached[0].nzbHash == "" || (len(res.NZB) > 0 && cached[0].nzbHash == nzbHash(res.NZB))) {
 		facts = cached[0]
@@ -1605,7 +1606,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		}
 	}
 	if info == nil {
-		info, prober, perr = m.probeMedia(pctx, g, src)
+		info, prober, perr = m.probeMedia(pctx, g, src, false)
 	}
 	cancel()
 	probeDuration := time.Since(probeStarted)
@@ -1622,7 +1623,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			m.markBad(res.Release.ID, "invalid source while probing")
 		}
 		return nil, failure
-	case perr != nil && ctx.Err() != nil:
+	case ctx.Err() != nil:
 		m.dropGeneration(g)
 		return nil, ctx.Err()
 	case errors.Is(perr, core.ErrSourceUnavailable) || (prober == "native" && permanentSourceFailure(perr)):
@@ -1637,6 +1638,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		m.log.Warn("probe failed; using estimated media info", "session", s.id, "release", res.Release.Name, "err", perr)
 		mi = core.CloneMediaInfo(fallback(src.Size()))
 		mi.Estimated = true
+		mi.StreamListIncomplete = true
 		// An estimated catalogue runtime is not a container duration. A
 		// guessed end can make part of a longer release unseekable.
 		mi.Duration = 0
@@ -1800,6 +1802,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	if mi.Container == "" {
 		mi.Container = containerFromName(src.Name())
 	}
+	mi.PreferredAudioLanguage = s.profileAudioLanguage
 	correctReversedSubtitleDispositions(mi.Streams)
 	// A cached warm probe was already augmented when it was made; running
 	// AugmentMedia again would put its cost back on the Play path. Facts
@@ -1858,6 +1861,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	setPlaybackRate(src, mi, points)
 	g.mu.Lock()
 	g.needIndex = needIndex
+	g.needTrackProbe = s.caps.Protocol == "plex" && mi.StreamListIncomplete && s.offlineOriginal == nil
 	g.needTrailer = prober == "native" || (facts != nil && facts.needsAugment)
 	g.mu.Unlock()
 	if holdRuntimeFallback {
@@ -1883,8 +1887,8 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 		return
 	}
 	g.mu.Lock()
-	needIndex, needTrailer := g.needIndex, g.needTrailer
-	g.needIndex, g.needTrailer = false, false
+	needIndex, needTrailer, needTrackProbe := g.needIndex, g.needTrailer, g.needTrackProbe
+	g.needIndex, g.needTrailer, g.needTrackProbe = false, false, false
 	g.mu.Unlock()
 	if needIndex {
 		// Play never waits for the container index: publish now and fill
@@ -1892,6 +1896,9 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 		m.startIndexFill(ctx, g)
 	} else {
 		g.markIndexReady()
+	}
+	if needTrackProbe {
+		m.startTrackProbe(ctx, g)
 	}
 	if needTrailer {
 		// Persisted facts predate any tail fill; it only fills facts
@@ -1904,7 +1911,7 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 // native prober can vouch for them, and otherwise runs ffprobe through the
 // loopback URL. A native probe costs no process and, for a validated Usenet
 // source, usually no network read: the first article is already cached.
-func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaSource) (*core.MediaInfo, string, error) {
+func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaSource, background bool) (*core.MediaInfo, string, error) {
 	ctx = core.WithPlaybackProbe(ctx)
 	authoredDuration := time.Duration(0)
 	if authored, ok := src.(interface{ AuthoredDuration() time.Duration }); ok {
@@ -1962,7 +1969,11 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		}
 		m.log.Debug("native probe deferred to ffprobe", "release", g.releaseID(), "took", time.Since(started), "err", err)
 	}
-	info, err := m.deps.Transcoder.Probe(ctx, m.urlFor(g)+"?probe=1")
+	input := m.urlFor(g) + "?probe=1"
+	if background {
+		input += "&background=1"
+	}
+	info, err := m.deps.Transcoder.Probe(ctx, input)
 	return applyAuthoredDuration(info), "ffprobe", err
 }
 
@@ -3994,7 +4005,7 @@ func (m *Manager) effectiveResolveUser(ctx context.Context, u core.User) core.Us
 // openInitial tries the next candidate while keeping the first healthy
 // generation as a fallback if no alternate carries the wanted language.
 func (m *Manager) probedAudioAcceptable(s *session, profile core.QualityProfile, info core.MediaInfo) bool {
-	if s.title == nil || info.Estimated {
+	if s.title == nil || info.Estimated || info.StreamListIncomplete {
 		return true
 	}
 	wanted, original := m.wantedAudioLanguages(s, profile)
@@ -4018,7 +4029,7 @@ func (m *Manager) probedAudioAcceptable(s *session, profile core.QualityProfile,
 			return true
 		}
 		for _, w := range wanted {
-			if releaseparse.LanguageMatch(lang, w) != releaseparse.LanguageNoMatch {
+			if langtag.BestStreamMatchRank(w, lang, st.Title) > 0 || releaseparse.LanguageMatch(lang, w) != releaseparse.LanguageNoMatch {
 				return true
 			}
 		}

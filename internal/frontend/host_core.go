@@ -173,6 +173,11 @@ func IsArrCatalogueSource(id string) bool {
 	return core.IsArrCatalogueSource(id)
 }
 
+// IsLocalCatalogueSource reports whether id names a Local folders library source.
+func IsLocalCatalogueSource(id string) bool {
+	return core.IsLocalCatalogueSource(id)
+}
+
 // WithBrowseScope identifies a tokenless client's browse scope.
 func WithBrowseScope(ctx context.Context, scope string) context.Context {
 	return core.WithBrowseScope(ctx, scope)

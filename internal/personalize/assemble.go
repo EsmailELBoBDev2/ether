@@ -27,7 +27,7 @@ type assembly struct {
 	cw          []candItem // live Continue Watching items (Home only)
 	user        core.User  // the requesting viewer
 	hc          core.HubContext
-	section     core.MediaType // "" = Home
+	section     core.MediaType // "" = Home or mixed library (when hc.SectionID > 0)
 	limit       int            // items per row during the draft
 	outputLimit int            // library card window requested by the caller
 	plan        *pagePlan      // the page, resolved for this viewer
@@ -60,6 +60,10 @@ type assembly struct {
 	homeDeduped int
 	rk          *rankPass // learned ranker (ranker.go); nil = hand-tuned only
 	minRow      int       // fewest titles an engine row may show (Options.MinRowItems)
+}
+
+func (a *assembly) inLibrary() bool {
+	return a.section != "" || a.hc.SectionID > 0
 }
 
 // rankedRow is a candidate row during assembly.
@@ -109,11 +113,11 @@ func (a *assembly) run() []core.HomeRow {
 		if c.coldOnly && !newViewer && !a.ownerPlaced(c, hubID) && !a.ownerAlways(c, hubID) {
 			continue
 		}
-		if !a.dedupeExempt(c) && !smallPersonalRow(c.kind) && a.section != "" && a.lead != nil && a.lead.rows[c.id] && infoFor(c.kind).dynamic && !a.ownerPlaced(c, hubID) && !a.ownerAlways(c, hubID) {
+		if !a.dedupeExempt(c) && !smallPersonalRow(c.kind) && a.inLibrary() && a.lead != nil && a.lead.rows[c.id] && infoFor(c.kind).dynamic && !a.ownerPlaced(c, hubID) && !a.ownerAlways(c, hubID) {
 			continue // the Home already shows this very row (same seed)
 		}
 		w, ok := a.admit(c, hubID, newViewer)
-		coldSlot := slot && a.section == "" && newViewer &&
+		coldSlot := slot && !a.inLibrary() && newViewer &&
 			(!isPersonalKind(c.kind) || hasColdStartFill(c.kind))
 		// A new viewer can use catalog rows normally offered on another
 		// tab when the usual Home suggestions run out.
@@ -125,7 +129,7 @@ func (a *assembly) run() []core.HomeRow {
 		}
 		a.weights[c] = w
 		if c.kind == KindContinue {
-			if a.section != "" {
+			if a.inLibrary() {
 				continue
 			}
 			live := *c
@@ -913,7 +917,7 @@ func (a *assembly) survivors(sel []*rankedRow) map[*rankedRow]int {
 		return nil
 	}
 	rows := make([]core.HomeRow, 0, len(sel)+2)
-	if a.section != "" {
+	if a.inLibrary() && !a.hc.HomeScoped {
 		prefix := sectionPrefix(a.section)
 		sid := fmt.Sprint(a.hc.SectionID)
 		rows = append(rows,

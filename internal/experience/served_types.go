@@ -28,6 +28,8 @@ func (s *Service) servedItemKinds(ctx context.Context, v *core.User) map[string]
 			// q.Types names episodes/shows by core.MediaType ("show"), while a
 			// client's IncludeItemTypes names a series ("series").
 			out["show"], out["series"], out["season"], out["episode"] = true, true, true, true
+		case "":
+			out["movie"], out["show"], out["series"], out["season"], out["episode"] = true, true, true, true, true
 		}
 	}
 	if s.d.PluginLibraries == nil {
@@ -58,6 +60,9 @@ func (s *Service) servedItemKinds(ctx context.Context, v *core.User) map[string]
 			continue
 		}
 		builtin(mt)
+		if lib.Source == core.LibraryLocalFolders {
+			out["folder"], out["video"] = true, true
+		}
 		if lib.Present.Plex != nil {
 			switch strings.ToLower(lib.Present.Plex.Base) {
 			case "artist":

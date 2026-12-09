@@ -504,7 +504,7 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 		var keys []frontend.RatingKey
 		for _, h := range hubs {
 			for _, t := range h.Items {
-				if t.Key != 0 && !t.Key.IsPluginKey() {
+				if t.Key != 0 && !s.isExpKindKey(t.Key) {
 					keys = append(keys, t.Key)
 				}
 			}
@@ -648,7 +648,20 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 		more  bool
 		err   error
 	)
-	if isPluginKindSection(sec) && s.exp() != nil {
+	if activity, ok := s.exp().(frontend.LibraryActivity); sec.Mixed && ok {
+		latest, lerr := activity.LatestAdded(ctx, pr.User, plexDevice(pr), sec.IDString(), count+1)
+		if lerr != nil {
+			return hubSpec{}, lerr
+		}
+		items = make([]frontend.Title, 0, len(latest))
+		for _, li := range latest {
+			items = append(items, li.Title)
+		}
+		if len(items) > count {
+			more = true
+			items = items[:count]
+		}
+	} else if isPluginKindSection(sec) && s.exp() != nil {
 		page, lerr := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), frontend.ItemQuery{
 			Filter:  frontend.Filter{KnownAddedDate: true},
 			Sort:    frontend.SortAdded,
@@ -681,6 +694,9 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 	if sec.Type == frontend.TypeShow {
 		hs.ID, hs.Context, hs.Type = "tv.recentlyadded."+id, "hub.tv.recentlyadded", ""
 		hs.key = "/hubs/home/recentlyAdded?type=2&sectionID=" + id
+	} else if sec.Mixed {
+		hs.ID, hs.Context, hs.Type = "movie.recentlyadded."+id, "hub.movie.recentlyadded", ""
+		hs.key = "/library/sections/" + id + "/recentlyAdded"
 	} else {
 		hs.ID, hs.Context = "movie.recentlyadded."+id, "hub.movie.recentlyadded"
 		hs.key = "/library/sections/" + id + "/all?sort=addedAt:desc"
@@ -2055,7 +2071,7 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 			if !arrSectionChecked[sec.ID] {
 				arrSectionChecked[sec.ID] = true
 				if scope, scoped := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: sec.Type}); scoped &&
-					len(scope.CatalogueSources) == 1 && frontend.IsArrCatalogueSource(scope.CatalogueSources[0]) {
+					len(scope.CatalogueSources) == 1 && (frontend.IsArrCatalogueSource(scope.CatalogueSources[0]) || frontend.IsLocalCatalogueSource(scope.CatalogueSources[0])) {
 					arrSectionScopes[sec.ID] = scope
 				}
 			}

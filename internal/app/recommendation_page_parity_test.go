@@ -241,6 +241,11 @@ func TestFirstLibraryVisitMatchesPreviewAcrossModelPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// Publish the seeded rank windows before building the preview model.
+		// Startup may have built its first rank from a partially seeded catalogue.
+		if _, err := a.catalog.RebuildRank(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	seed(1, 5000)
 	if err := a.personalize.Rebuild(ctx, viewer); err != nil {

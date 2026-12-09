@@ -553,7 +553,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		planCtx = frontend.WithPlaybackDelivery(planCtx)
 	}
 	var menu <-chan []frontend.ReleaseVariant
-	if i.host.Editions != nil && !versionRequested && channel == "" && !key.IsPluginKey() && playbackItem.Title != "" {
+	if i.host.Editions != nil && !versionRequested && channel == "" && !key.IsPluginKey() && !key.IsLocalPersonalKey() && playbackItem.Title != "" {
 		result := make(chan []frontend.ReleaseVariant, 1)
 		menu = result
 		go func() { result <- i.releaseVariants(r, scope, playbackItem) }()

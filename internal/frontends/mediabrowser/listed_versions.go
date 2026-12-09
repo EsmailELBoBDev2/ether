@@ -55,7 +55,7 @@ func (i *instance) listScope(r *http.Request, viewer *frontend.Viewer) (frontend
 // MediaSources, or nil when the menu is Auto alone. auto is the row's
 // existing source; it is renamed for the picker only when slots follow it.
 func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer, auto map[string]any, title frontend.Title) []any {
-	if r == nil || viewer == nil || auto == nil || title.Key.IsPluginKey() || (title.Type != "movie" && title.Type != "episode") || mbIsBookItem(title) {
+	if r == nil || viewer == nil || auto == nil || title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey() || (title.Type != "movie" && title.Type != "episode") || mbIsBookItem(title) {
 		return nil
 	}
 	if !title.Released.IsZero() && title.Released.After(time.Now()) {

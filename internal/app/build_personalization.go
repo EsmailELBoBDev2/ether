@@ -156,7 +156,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		}
 		out := make(map[int]core.MediaType, len(listed))
 		for _, l := range listed {
-			if !l.IsPluginBacked() && (l.MediaType == core.TypeMovie || l.MediaType == core.TypeShow) {
+			if !l.IsPluginBacked() && (l.MediaType == core.TypeMovie || l.MediaType == core.TypeShow || l.Source == core.LibraryLocalFolders) {
 				out[int(l.ID)] = l.MediaType
 			}
 		}
@@ -172,7 +172,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		}
 		out := make(map[int]core.MediaType, len(listed))
 		for _, l := range listed {
-			if ck := core.MediaType(l.ContentKind()); ck != "" {
+			if ck := core.MediaType(l.ContentKind()); ck != "" || l.Source == core.LibraryLocalFolders {
 				out[int(l.ID)] = ck
 			}
 		}
@@ -201,10 +201,11 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			page, err := a.collections.Items(ctx, u, key, 0, 500)
 			return page.Items, err
 		},
-		Now:          a.fixtureClock(),
-		RefreshEvery: parityRefreshEvery(),
-		Ranker:       parityRankerOptions(),
-		DB:           a.db, Catalog: a.catalog, State: a.state, Events: a.state, Users: a.users,
+		PersonalRecent: a.personalRecentTitles,
+		Now:            a.fixtureClock(),
+		RefreshEvery:   parityRefreshEvery(),
+		Ranker:         parityRankerOptions(),
+		DB:             a.db, Catalog: a.catalog, State: a.state, Events: a.state, Users: a.users,
 		FilterAvailable: func(ctx context.Context, ts []core.Title) []core.Title {
 			ts = a.catalog.FilterVisibility(ctx, ts)
 			if a.availability == nil {
@@ -244,7 +245,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 				if !u.IsOwner && len(u.AllowedLibraries) != 0 {
 					allowed := false
 					for id, sectionType := range collectionLibrarySections(ctx) {
-						if sectionType == typ && u.AllowsLibrary(core.LibraryID(id)) {
+						if (sectionType == typ || sectionType == "") && u.AllowsLibrary(core.LibraryID(id)) {
 							allowed = true
 							break
 						}

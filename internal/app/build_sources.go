@@ -183,7 +183,11 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		return a.livetv.AcquireProvider(ctx, id)
 	}, DB: a.db, Logger: log.With("component", "debrid"), OnChange: a.publishDashboard, Events: a.eventBus})
 	a.debrid.SetVault(a.vault)
-	ss := a.initStreamSources(a.indexers)
+	innerIndexer := core.Indexer(a.indexers)
+	if a.opts.FixtureMedia != nil {
+		innerIndexer = a.opts.FixtureMedia
+	}
+	ss := a.initStreamSources(innerIndexer)
 	ss.SetAnimeIDs(a.addons.AnimeIDs())
 	ss.SetSpecialEpisodes(specials)
 	usenetReady := func() bool {
@@ -197,7 +201,9 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		}
 		return false
 	}
-	ss.SetUsenetReady(usenetReady)
+	if a.opts.FixtureMedia == nil {
+		ss.SetUsenetReady(usenetReady)
+	}
 	eng := ss.WrapEngine(a.engine)
 	a.media = debrid.NewEngine(a.debrid, debrid.EngineOptions{Inner: eng, Health: eng, Cache: a.cache, MemoryCache: a.memoryCache, Logger: log.With("component", "debrid")})
 	a.closers = append(a.closers, func() { a.media.Close() })
@@ -219,7 +225,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		return a.fetcher == nil || a.fetcher.HasServingProvider()
 	}
 	if a.opts.FixtureMedia != nil {
-		indexer, health = a.opts.FixtureMedia, a.opts.FixtureMedia
+		indexer, health = ss, ss.WrapEngine(a.opts.FixtureMedia)
 		animeCour = nil
 		animeIDs = nil
 		releaseTitleIDs = nil

@@ -77,23 +77,34 @@ func (a *App) metadataLibraries(ctx context.Context, titles []core.Title) (map[c
 		unassigned[title.Type] = append(unassigned[title.Type], title.Key)
 	}
 	for _, lib := range libs {
-		keys := unassigned[lib.MediaType]
-		if lib.Source == core.LibraryPlugin || len(keys) == 0 {
+		if lib.Source == core.LibraryPlugin {
 			continue
 		}
-		members, err := a.catalog.TitlesInFilter(ctx, libraryScopeFilter(lib, core.Filter{}), keys)
-		if err != nil {
-			return nil, err
+		mediaTypes := []core.MediaType{lib.MediaType}
+		if lib.MediaType == "" && lib.Source == core.LibraryLocalFolders {
+			mediaTypes = []core.MediaType{core.TypeMovie, core.TypeShow}
 		}
-		remaining := keys[:0]
-		for _, key := range keys {
-			if members[key] {
-				found[key] = lib
-			} else {
-				remaining = append(remaining, key)
+		for _, mt := range mediaTypes {
+			keys := unassigned[mt]
+			if len(keys) == 0 {
+				continue
 			}
+			f := libraryScopeFilter(lib, core.Filter{})
+			f.Type = mt
+			members, err := a.catalog.TitlesInFilter(ctx, f, keys)
+			if err != nil {
+				return nil, err
+			}
+			remaining := keys[:0]
+			for _, key := range keys {
+				if members[key] {
+					found[key] = lib
+				} else {
+					remaining = append(remaining, key)
+				}
+			}
+			unassigned[mt] = remaining
 		}
-		unassigned[lib.MediaType] = remaining
 	}
 	return found, nil
 }
@@ -105,13 +116,20 @@ func (a *App) metadataSourceForLibrary(lib core.Library) core.MetadataSourceID {
 			return id
 		}
 	}
-	return a.defaultMetadataSource(lib.MediaType)
+	mt := lib.MediaType
+	if mt == "" {
+		mt = core.TypeShow
+	}
+	return a.defaultMetadataSource(mt)
 }
 
 func (a *App) libraryMetadataSource(ctx context.Context, title *core.Title) (core.MetadataSourceID, error) {
 	lib, err := a.metadataLibrary(ctx, title)
 	if err != nil || lib.ID == 0 {
 		return "", err
+	}
+	if lib.MediaType == "" && lib.Source == core.LibraryLocalFolders {
+		lib.MediaType = title.Type
 	}
 	return a.metadataSourceForLibrary(lib), nil
 }

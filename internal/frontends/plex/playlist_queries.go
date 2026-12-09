@@ -324,7 +324,7 @@ type playlistTitleRowsCatalog interface {
 func (s *Server) storedPlaylistTitles(ctx context.Context, pr *Request, keys []frontend.RatingKey, cat playlistTitleRowsCatalog) ([]frontend.Title, error) {
 	var catalogue, plugin []frontend.RatingKey
 	for _, key := range keys {
-		if key.IsPluginKey() {
+		if s.isExpKindKey(key) {
 			plugin = append(plugin, key)
 		} else {
 			catalogue = append(catalogue, key)
@@ -339,7 +339,7 @@ func (s *Server) storedPlaylistTitles(ctx context.Context, pr *Request, keys []f
 	titles := make([]frontend.Title, 0, len(keys))
 	for _, key := range keys {
 		row, ok := rows[key]
-		if key.IsPluginKey() {
+		if s.isExpKindKey(key) {
 			row, ok = pluginRows[key]
 		}
 		if ok {
@@ -403,7 +403,7 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 				continue
 			}
 			seen[key] = true
-			if compact && !key.IsPluginKey() {
+			if compact && !s.isExpKindKey(key) {
 				parentKeys = append(parentKeys, key)
 				selected = append(selected, frontend.Title{Key: key})
 				continue

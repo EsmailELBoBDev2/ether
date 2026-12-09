@@ -229,7 +229,7 @@ func (i *instance) titleArtworkBatch(r *http.Request, v *frontend.Viewer, token 
 	kinds := []string{frontend.ImagePoster, frontend.ImageBackdrop, frontend.ImageStill}
 	hasLandscape := false
 	for _, title := range ts {
-		if title.LandscapeCard && title.Key.IsPluginKey() {
+		if title.LandscapeCard && (title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey()) {
 			hasLandscape = true
 			break
 		}
@@ -660,7 +660,7 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 		return !RowOffered(settings, kind, purpose)
 	}
 	views, hasViews := i.host.Experience.(frontend.RowViews)
-	useRowViews := hasViews && !(placement == frontend.PlacementDetail && item.IsPluginKey())
+	useRowViews := hasViews && !(placement == frontend.PlacementDetail && (item.IsPluginKey() || item.IsLocalPersonalKey()))
 	if id := r.PathValue("id"); id != "" && useRowViews {
 		offset := 0
 		if token := r.URL.Query().Get("cursor"); token != "" {
@@ -1606,7 +1606,7 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 			} else {
 				match = targetView.Type == "" || item.Type == targetView.Type
 			}
-			if libScoped && !libMembers[item.Key] {
+			if libScoped && !item.Key.IsLocalPersonalKey() && !libMembers[item.Key] {
 				match = false
 			}
 			if match && (kindLibrary == 0 || item.LibraryID == kindLibrary) && len(kept) < n {

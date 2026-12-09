@@ -137,7 +137,7 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 	var featureReady func() bool
-	if limit > 0 && i.host.Sessions != nil && i.host.Capabilities != nil && !detail.Title.Key.IsPluginKey() &&
+	if limit > 0 && i.host.Sessions != nil && i.host.Capabilities != nil && !detail.Title.Key.IsPluginKey() && !detail.Title.Key.IsLocalPersonalKey() &&
 		(detail.Title.Type == frontend.TypeMovie && i.host.Cinema != nil ||
 			i.host.Prerolls != nil && (detail.Title.Type == frontend.TypeMovie || detail.Title.Type == frontend.TypeEpisode)) {
 		viewer := detailViewer(r, i)

@@ -1,4 +1,5 @@
 import { installStaleConfig } from "./config-warnings";
+import { installLiveHardwareMock } from "./hwaccel";
 import { routeApiImagesThroughFetch } from "../lib/api";
 import { fetchUpload, setUploadTransport } from "../pages/playback/prerolls-api";
 import { setMockAgentEnabled, setMockAgentPace } from "./extend/agent";
@@ -112,6 +113,7 @@ export function installMockBackend(): void {
       : {}),
     envBuiltInAI: params.get("ai") === "builtin",
   });
+  installLiveHardwareMock(fake, params);
   // `?telemetry=on|locked` previews the saved diagnostics settings.
   const telemetry = params.get("telemetry");
   if (telemetry === "on" || telemetry === "locked") {

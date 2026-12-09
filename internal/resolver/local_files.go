@@ -59,6 +59,53 @@ func (s *Service) mayHaveLocalFileFor(ctx context.Context, search core.SearchReq
 	return hasFolders || hasNativeFiles
 }
 
+// nativeLocalFilesFor reads viewer-scoped native local-file releases from the
+// database without running indexers or filesystem I/O, and records them in the
+// title release lookup table for subsequent explicit play/choice lookups.
+func (s *Service) nativeLocalFilesFor(ctx context.Context, req core.ResolveRequest) []core.Release {
+	if req.Title == nil || s.indexer == nil {
+		return nil
+	}
+	if req.User != nil {
+		ctx = core.WithCatalogViewer(ctx, req.User)
+	}
+	sreq := s.cachedSearchRequest(req.Title)
+	if !s.mayHaveLocalFileFor(ctx, sreq) {
+		return nil
+	}
+	rels := s.localFilesFor(ctx, sreq)
+	if len(rels) == 0 {
+		return nil
+	}
+	s.rememberReleases(req.Title, rels)
+	return rels
+}
+
+// menuLocalFiles replaces remembered or pinned native releases with the
+// currently authorized versions of those same files, plus any new ones.
+func (s *Service) menuLocalFiles(ctx context.Context, req core.ResolveRequest, results []core.Release) []core.Release {
+	results = s.stripNativeLocalFiles(results)
+	for _, r := range s.nativeLocalFilesFor(ctx, req) {
+		results = withRelease(results, r)
+	}
+	return results
+}
+
+func (s *Service) filterCachedLocalVariants(ctx context.Context, req core.ResolveRequest, versions []core.ReleaseVariant) []core.ReleaseVariant {
+	if _, ok := s.indexer.(core.NativeLocalFileIndexer); !ok {
+		return versions
+	}
+	if !slices.ContainsFunc(versions, func(v core.ReleaseVariant) bool { return isNativeLocalFile(v.Release) }) {
+		return versions
+	}
+	allowed := s.nativeLocalFilesFor(ctx, req)
+	return slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
+		return isNativeLocalFile(v.Release) && !slices.ContainsFunc(allowed, func(r core.Release) bool {
+			return r.GUID == v.Release.GUID
+		})
+	})
+}
+
 // resolveLocalFileFirst checks local sources before Auto can reuse a fetched
 // release or return early from discovery. Admission honors the caller deadline and allows
 // foreground playback time to wake a sleeping disk.

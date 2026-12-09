@@ -70,6 +70,10 @@ type BrokerDeps struct {
 	// prepared through KindPlayback so it shares the decision, HLS and
 	// stream-limit machinery with catalogue titles (spec §15.1).
 	KindSource func(context.Context, *core.Viewer, core.RatingKey) (*core.KindInput, error)
+	// IsKindKey reports whether a RatingKey is a non-catalogue kind item
+	// (plugin kind items and personal local-file items). When nil, defaults
+	// to core.RatingKey.IsPluginKey.
+	IsKindKey func(core.RatingKey) bool
 	// KindVersions, when set with KindSource, lists the version menu of a
 	// plugin kind item (Auto slot + one entry per /resolve source) so plugin
 	// keys get the same version surface as catalogue titles.
@@ -398,6 +402,12 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 		}
 	}
 	return b, nil
+}
+func (b *Broker) isKindKey(key core.RatingKey) bool {
+	if b != nil && b.deps.IsKindKey != nil {
+		return b.deps.IsKindKey(key)
+	}
+	return key.IsPluginKey()
 }
 func (b *Broker) viewer(ctx context.Context, v *core.Viewer) (*core.Viewer, error) {
 	if v == nil || v.ID <= 0 {
@@ -742,7 +752,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		return b.planLive(ctx, req, v)
 	}
-	if req.Item.IsPluginKey() && b.deps.KindSource != nil {
+	if b.isKindKey(req.Item) && b.deps.KindSource != nil {
 		// Detail sources and source ETags are catalogue-only; a rejected
 		// release ETag has no plugin analogue. Version selection (the /resolve
 		// per-source menu) is honoured in planKind.
@@ -1438,7 +1448,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		}
 	}()
 
-	if p.request.Item.IsPluginKey() && b.deps.KindSource != nil {
+	if b.isKindKey(p.request.Item) && b.deps.KindSource != nil {
 		if in, kerr := b.deps.KindSource(core.WithLiveApp(ctx, string(p.request.Protocol)), v, p.request.Item); kerr == nil && in != nil {
 			title = in.Title
 		}

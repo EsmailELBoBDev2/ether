@@ -35,14 +35,22 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		return nil
 	}
 	cached, hasSearch := s.searchEntryFor(search)
+	if hasSearch && cached.incomplete {
+		return nil
+	}
 	mobile := mobileAuto(req.Client)
 	// A prepared release already has a payload. It can start while mobile
 	// quality ranking refreshes, provided it still passes admission.
 	if mobile && !hasSearch && !hasPrepared {
 		return nil
 	}
-	if !hasSearch {
-		cached.results = nil
+	if !hasSearch && hasPrepared {
+		s.mu.RLock()
+		last := s.searchCache[searchCacheKey(search)]
+		s.mu.RUnlock()
+		if !last.forgotten && last.serves(search) {
+			cached.results = last.results
+		}
 	}
 	pool := slices.Concat(library, feed, cached.results)
 	if prepared != nil {

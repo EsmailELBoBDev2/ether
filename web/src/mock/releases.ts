@@ -777,7 +777,9 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
         failover: i === 4,
         playbackReason: qualityFallback
           ? "Higher-ranked releases did not pass their playback checks."
-          : undefined,
+          : i === 1
+            ? "Ether reused this release because it passed an earlier playback check."
+            : undefined,
         pinned: i === 0 ? rels[2]!.id : undefined,
         pinStatus: i === 0 ? "used" : undefined,
         chooser: i === 3 ? undefined : "auto",

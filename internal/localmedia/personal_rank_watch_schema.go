@@ -1,6 +1,8 @@
 package localmedia
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -8,6 +10,19 @@ import (
 )
 
 const personalRankWatch = "local_personal_rank_watch"
+
+// The watch ranks are derived from state_watch by triggers, which already
+// follow a viewer's rows when they are deleted or moved to another viewer.
+// The purge only clears any zero-total leftovers; a merge needs no work.
+func init() {
+	store.RegisterViewerPurge("localmedia", []string{personalRankWatch}, func(ctx context.Context, tx *sql.Tx, viewerID int64) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+personalRankWatch+` WHERE user_id=?`, viewerID); err != nil {
+			return fmt.Errorf("purge %s: %w", personalRankWatch, err)
+		}
+		return nil
+	})
+	store.RegisterViewerMerge("localmedia", []string{personalRankWatch}, func(context.Context, *sql.Tx, int64, int64) error { return nil })
+}
 
 var (
 	rankFolderBase = int64(core.LocalFolderKey(1) - 1)

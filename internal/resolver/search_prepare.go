@@ -53,6 +53,14 @@ type searchPreparation struct {
 	hedge           *time.Timer // pumps again when a held-back grab may start
 	offerReady      func([]core.Release) bool
 	offerCount      int
+	// slotOffer names the release a cold version slot would play from the
+	// rows that have arrived, whatever its availability. Its health check
+	// runs while slower indexers finish; slotResults is the snapshot the
+	// check was started from, so Play fills the slot with the same release.
+	slotOffer   func([]core.Release) (core.Release, bool)
+	slotCheck   *candidateCheck
+	slotResults []core.Release
+	slotGaveUp  bool
 }
 
 // earlyCheckLimit caps speculative checks per Play. Four run at once; a
@@ -92,15 +100,32 @@ func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveReque
 		seen:            map[string]bool{}}
 	if progressiveSlot && !p.disabled {
 		minHeight := slot.placeholderHeight(profile)
-		p.offerReady = func(results []core.Release) bool {
+		filled := func(results []core.Release) (core.ReleaseVariant, bool) {
 			// A cold placeholder has no release ID yet. Let the normal
 			// version picker fill that exact slot from the arrived rows,
 			// at the displayed resolution. Admission still checks health.
 			offers, err := s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
-			return err == nil && slices.ContainsFunc(offers, func(v core.ReleaseVariant) bool {
-				return v.ID == req.Prefer && v.Release.Info.Height >= minHeight &&
-					(v.Availability == core.VersionInstant || v.Availability == core.VersionCached)
+			if err != nil {
+				return core.ReleaseVariant{}, false
+			}
+			i := slices.IndexFunc(offers, func(v core.ReleaseVariant) bool {
+				return v.ID == req.Prefer && v.Release.ID != "" && v.Release.Info.Height >= minHeight
 			})
+			if i < 0 {
+				return core.ReleaseVariant{}, false
+			}
+			return offers[i], true
+		}
+		p.offerReady = func(results []core.Release) bool {
+			v, ok := filled(results)
+			return ok && (v.Availability == core.VersionInstant || v.Availability == core.VersionCached)
+		}
+		p.slotOffer = func(results []core.Release) (core.Release, bool) {
+			v, ok := filled(results)
+			if !ok || v.Availability == core.VersionUnavailable {
+				return core.Release{}, false
+			}
+			return v.Release, true
 		}
 	}
 	return p
@@ -410,6 +435,9 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 		return nil
 	}
 	if p.offerReady != nil {
+		if results := p.slotCheckedLocked(); results != nil {
+			return results
+		}
 		if p.offerCount == len(p.all) {
 			return nil
 		}
@@ -418,6 +446,7 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 		if p.offerReady(results) {
 			return results
 		}
+		p.startSlotCheckLocked(results)
 		return nil
 	}
 	if len(p.ranked) > 1 {
@@ -482,6 +511,69 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 	}
 	return nil
 }
+
+// startSlotCheckLocked checks the release a cold version slot would play
+// from the arrived rows when it is not already known to be ready. A fresh
+// Usenet or torrent release is only "may need to fetch" until checked, so
+// without this a picked version waited for the slowest indexer even when a
+// fast one had already returned a healthy copy. The check is the one Auto's
+// candidates get; Play starts once it passes.
+func (p *searchPreparation) startSlotCheckLocked(results []core.Release) {
+	if p.slotOffer == nil || p.slotCheck != nil || p.slotGaveUp || p.closed ||
+		channelAvailabilityCheck(p.ctx) || core.PlaybackAudioSearch(p.ctx) != nil {
+		return
+	}
+	r, ok := p.slotOffer(results)
+	background := core.SpeculativeIndexerWork(p.ctx) || core.IsBackgroundCheck(p.ctx)
+	if !ok || r.OpensOnDemand() || (spendsGrab(r) && background && !core.SpeculativeGrabsAllowed(p.ctx)) {
+		return
+	}
+	if p.deferValidation {
+		// Optimistic start admits without a prior check, as for Auto.
+		p.slotResults = results
+		p.slotCheck = &candidateCheck{done: closedDone, result: validation{rel: r, healthy: true}}
+		return
+	}
+	check := p.byID[r.ID]
+	if check == nil {
+		check = p.byIdentity[discoveryIdentity(r)]
+	}
+	if check == nil {
+		identity := discoveryIdentity(r)
+		p.identities[identity] = true
+		p.releases[r.ID] = r
+		check = p.checks.start(context.WithValue(p.ctx, speculativeHealthKey{}, true), p.svc, r)
+		if !core.IsBackgroundCheck(p.ctx) {
+			check.retrySpeculative = func(ctx context.Context) validation { return p.svc.validateOne(ctx, r) }
+		}
+		p.byID[r.ID] = check
+		p.byIdentity[identity] = check
+	}
+	p.slotCheck, p.slotResults = check, results
+}
+
+// slotCheckedLocked hands Play the rows a passed slot check was started from.
+// A failed check keeps the complete search, which may fill the slot with an
+// equivalent source.
+func (p *searchPreparation) slotCheckedLocked() []core.Release {
+	if p.slotCheck == nil {
+		return nil
+	}
+	select {
+	case <-p.slotCheck.done:
+	default:
+		return nil
+	}
+	check, results := p.slotCheck, p.slotResults
+	p.slotCheck, p.slotResults = nil, nil
+	if check.result.err != nil || !check.result.healthy {
+		p.slotGaveUp = true
+		return nil
+	}
+	return results
+}
+
+var closedDone = func() chan struct{} { c := make(chan struct{}); close(c); return c }()
 
 // Keep the ranking grace for an unconfirmed language or an owner fallback.
 // An unknown torrent still gets time for its provider cache verdict to arrive.

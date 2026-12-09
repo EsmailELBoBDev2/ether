@@ -180,7 +180,7 @@ be overwritten or deleted by a plugin.
 | stream_source / debrid_provider | Stremio stream; lazy open (`GET /ether/open/{id}`) / debrid routes; opt-in category search (`source.search` → `GET /ether/search`, `GET /ether/files/{id}`) | HTTPFetch, SecretGet |
 | debrid_cache_hints | `POST /ether/debrid/hints` on a viewer's Play: which listed torrents a debrid service holds ([plugin-debrid.md](../docs/plugin-debrid.md)) | HTTPFetch, SecretGet, KV |
 | debrid_cache_hints_search | the same route when a title's search results are gathered (up to 100 public torrents, deadline in `X-Ether-Deadline`); valid on its own, never asked at Play, also beside debrid_cache_hints | HTTPFetch, SecretGet, KV |
-| metadata | `/meta/{type}/{id}.json`, contributes.metadata | HTTPFetch, CatalogGet |
+| metadata | `contributes.metadata`: `POST /ether/metadata/resolve` (or Stremio `/meta/{type}/{id}.json`); opt-in full library "Details from" source (`source: true`) answering `POST /ether/metadata/{lookup,find,search,seasons,episodes,episode-orders,images,person,lists}` | HTTPFetch, SecretGet, KV, CatalogGet |
 | notify / events | notify send/test; event subscribe (`POST /ether/event`) + custom `events.publish` | HTTPFetch, SecretGet, KV, PublishEvent (`ether.events.publish`) |
 | flow_actions | `contributes.flowActions` + `POST /ether/v1/flow-actions/{key}` (with `X-Ether-Idempotency-Key`) | KV (idempotency deduplication), HTTPFetch, PublishEvent |
 | ui / tools | ViewSpec page/action or declared tool | Settings, KV; grant only data the action needs |
@@ -393,6 +393,40 @@ With `kind_resolver` and `permissions.sources: "search"` (or `"acquire"`, plus
   allowance (default 20/UTC day, editable under Sources › Indexers › Daily
   budgets); once spent, Ether returns `rate_limited` (HTTP 429) with
   `retryAfterSec`, `retryAt`, and `Retry-After`.
+
+## Metadata sources (`Details from`)
+
+A `metadata` plugin without `source: true` resolves individual foreign items for list/collection hydration via `POST /ether/metadata/resolve` (`{id, type, ids?, title?, year?}` → `{title}`).
+
+To let owners pick your plugin in a catalogue or collection library's **Details from** selector alongside TMDB and TheTVDB, opt in on `ether.contributes.metadata` (native plugins only, not `ether.stremio` add-ons):
+
+```json
+{
+  "metadata": {
+    "types": ["movie", "show"],
+    "source": true,
+    "episodeOrders": ["aired", "dvd", "absolute", "group:*"],
+    "people": true,
+    "images": true,
+    "search": true,
+    "lists": true
+  }
+}
+```
+
+Ether registers enabled source plugins in `core.MetadataSources` as `plugin:<pluginId>` and lists them in `GET /api/metadata/sources` using the plugin's display name and declared `types`. Every route is a `POST` under `/ether/metadata/*` (10 s / 100,000-unit viewer-path budget; `ai.complete` and `media.probe` stay refused on viewer metadata paths):
+
+- `POST /ether/metadata/lookup` (`metadataLookup` / `Routes.MetadataLookup`): `{id, type, source, refresh?}` → `{title}` (`MetadataTitle`, supporting ISO `"YYYY-MM-DD"` dates and `runtimeMinutes`) or HTTP `404`.
+- `POST /ether/metadata/find` (`metadataFind` / `Routes.MetadataFind`): `{ids: {tmdb?, imdb?, tvdb?}, type}` → `{refs: [{id, type, source?}]}` mapping external IDs into your provider IDs.
+- `POST /ether/metadata/search` (`search: true`): `{title, year?, type, language?}` → `{hits: [{ref, ids?, title, year?, released?, summary?, posterPath?}]}`.
+- `POST /ether/metadata/seasons` (`"show"` in `types`): `{ref, order: {source, kind}, refresh?}` → `{seasons: [{ref, season, title?, summary?, posterPath?, airDate?, episodeCount}]}`.
+- `POST /ether/metadata/episodes` (`"show"` in `types`): `{ref, order: {source, kind}, season, refresh?}` → `{episodes: [{ref, ids?, aired?, season, episode, absolute?, airDate?, title?, summary?, stillPath?, runtimeMinutes?}]}`.
+- `POST /ether/metadata/episode-orders` (optional when `"group:*"` is in `episodeOrders`): `{ref}` → `{orders: [{kind: "group:<id>", label}]}`.
+- `POST /ether/metadata/images` (`images: true`): `{id, type?, source}` → `{artwork: {posters?, backdrops?, logos?, stills?}}`.
+- `POST /ether/metadata/person` (`people: true`): `{id, type?, source}` → `{person}` or HTTP `404`.
+- `POST /ether/metadata/lists` (`lists: true`): `{kind: "trending" | "popular" | "new", type, page}` → `{hits}`.
+
+When a plugin metadata source is disabled, rate-limited, or fails, Ether falls back gracefully to cached title details or the next configured compatible metadata source.
 
 ## Poster badges
 

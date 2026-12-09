@@ -31,7 +31,8 @@ export type Capability =
   | "frontend_adapter"
   | "matcher"
   | "poster_badges"
-  | "live_events";
+  | "live_events"
+  | "metadata";
 
 export type LegacyEtherEventName =
   | "playback.started"
@@ -340,6 +341,18 @@ export interface MarkersMeta {
   kinds: MarkerKind[];
 }
 
+export interface MetadataMeta {
+  types: string[];
+  /** Registers this plugin as a full library "Details from" metadata source (`plugin:<pluginId>`). */
+  source?: boolean;
+  /** Supported show episode orders (e.g. `"aired"`, `"dvd"`, `"absolute"`, `"group:*"`). Requires `"show"` in `types`. */
+  episodeOrders?: string[];
+  people?: boolean;
+  images?: boolean;
+  search?: boolean;
+  lists?: boolean;
+}
+
 export interface NotificationMeta {
   fields?: SettingField[] | SettingsSchema;
   sendTest: true;
@@ -467,6 +480,7 @@ export interface Contributes {
   channels?: ChannelsMeta;
   subtitles?: SubtitlesMeta;
   markers?: MarkersMeta;
+  metadata?: MetadataMeta;
   notification?: NotificationMeta;
   events?: EventsMeta;
   flowActions?: FlowActionMeta[];
@@ -2292,4 +2306,245 @@ export class PluginHttpError extends Error {
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+// --- Metadata provider and library "Details from" source payloads ---
+
+export interface MetadataIDs {
+  tmdb?: number;
+  imdb?: string;
+  tvdb?: number;
+}
+
+export interface MetadataProviderRef {
+  source?: string;
+  id: string;
+  type?: string;
+}
+
+export interface MetadataEpisodeNumber {
+  season: number;
+  episode: number;
+}
+
+export interface MetadataEpisodeOrder {
+  source?: string;
+  kind: string;
+}
+
+export interface MetadataEpisodeOrderOption {
+  kind: string;
+  label?: string;
+}
+
+export interface MetadataPerson {
+  id?: string;
+  tmdb?: number;
+  imdb?: string;
+  name: string;
+  role?: string;
+  thumbPath?: string;
+}
+
+export interface MetadataTitle {
+  id?: string;
+  type: string;
+  ids?: MetadataIDs;
+  title: string;
+  originalTitle?: string;
+  sortTitle?: string;
+  tagline?: string;
+  summary?: string;
+  year?: number;
+  /** ISO date (`"YYYY-MM-DD"`) or RFC 3339 timestamp. */
+  released?: string;
+  lastAirDate?: string;
+  homeReleased?: string;
+  homeReleaseChecked?: boolean;
+  runtimeMinutes?: number;
+  status?: string;
+  genres?: string[];
+  keywords?: string[];
+  alternativeTitles?: string[];
+  remoteTrailerName?: string;
+  remoteTrailerURL?: string;
+  studios?: string[];
+  countries?: string[];
+  language?: string;
+  contentRating?: string;
+  contentRatingSource?: string;
+  contentRatings?: Record<string, string>;
+  adult?: boolean;
+  rating?: number;
+  voteCount?: number;
+  popularity?: number;
+  posterPath?: string;
+  backdropPath?: string;
+  stillPath?: string;
+  logoPath?: string;
+  cast?: MetadataPerson[];
+  directors?: MetadataPerson[];
+  writers?: MetadataPerson[];
+  crew?: MetadataPerson[];
+  collectionId?: number;
+  collectionName?: string;
+  childCount?: number;
+  leafCount?: number;
+}
+
+export interface MetadataHit {
+  ref: MetadataProviderRef;
+  ids?: MetadataIDs;
+  title: string;
+  year?: number;
+  summary?: string;
+  posterPath?: string;
+  released?: string;
+  adult?: boolean;
+}
+
+export interface MetadataSeasonSummary {
+  ref?: MetadataProviderRef;
+  season: number;
+  title?: string;
+  summary?: string;
+  posterPath?: string;
+  airDate?: string;
+  episodeCount: number;
+}
+
+export interface MetadataEpisodeDetail {
+  ref: MetadataProviderRef;
+  ids?: MetadataIDs;
+  aired?: MetadataEpisodeNumber;
+  season: number;
+  episode: number;
+  absolute?: number;
+  airDate?: string;
+  title?: string;
+  summary?: string;
+  stillPath?: string;
+  runtimeMinutes?: number;
+}
+
+export interface MetadataArtworkFile {
+  filePath?: string;
+  file_path?: string;
+  width?: number;
+  height?: number;
+  language?: string;
+  iso_639_1?: string;
+  voteAverage?: number;
+  vote_average?: number;
+}
+
+export interface MetadataArtwork {
+  posters?: MetadataArtworkFile[];
+  backdrops?: MetadataArtworkFile[];
+  logos?: MetadataArtworkFile[];
+  stills?: MetadataArtworkFile[];
+}
+
+export interface MetadataResolveRequest {
+  id: string;
+  type: string;
+  ids?: MetadataIDs;
+  title?: string;
+  year?: number;
+}
+
+export interface MetadataResolveResponse {
+  title: MetadataTitle | null;
+}
+
+export interface MetadataLookupRequest {
+  id: string;
+  type: string;
+  source?: string;
+  refresh?: boolean;
+}
+
+export interface MetadataLookupResponse {
+  title: MetadataTitle | null;
+}
+
+export interface MetadataFindRequest {
+  ids: MetadataIDs;
+  type: string;
+}
+
+export interface MetadataFindResponse {
+  refs: MetadataProviderRef[];
+}
+
+export interface MetadataSearchRequest {
+  title: string;
+  year?: number;
+  type: string;
+  language?: string;
+}
+
+export interface MetadataSearchResponse {
+  hits: MetadataHit[];
+}
+
+export interface MetadataSeasonsRequest {
+  ref: MetadataProviderRef;
+  order: MetadataEpisodeOrder;
+  refresh?: boolean;
+}
+
+export interface MetadataSeasonsResponse {
+  seasons: MetadataSeasonSummary[];
+}
+
+export interface MetadataEpisodesRequest {
+  ref: MetadataProviderRef;
+  order: MetadataEpisodeOrder;
+  season: number;
+  refresh?: boolean;
+}
+
+export interface MetadataEpisodesResponse {
+  episodes: MetadataEpisodeDetail[];
+}
+
+export interface MetadataEpisodeOrdersRequest {
+  ref: MetadataProviderRef;
+}
+
+export interface MetadataEpisodeOrdersResponse {
+  orders: MetadataEpisodeOrderOption[];
+}
+
+export interface MetadataImagesRequest {
+  id: string;
+  type?: string;
+  source?: string;
+}
+
+export interface MetadataImagesResponse {
+  artwork: MetadataArtwork;
+}
+
+export interface MetadataPersonRequest {
+  id: string;
+  type?: string;
+  source?: string;
+}
+
+export interface MetadataPersonResponse {
+  person: MetadataPerson | null;
+}
+
+export type MetadataListKind = "trending" | "popular" | "new";
+
+export interface MetadataListsRequest {
+  kind: MetadataListKind;
+  type: string;
+  page: number;
+}
+
+export interface MetadataListsResponse {
+  hits: MetadataHit[];
 }

@@ -174,6 +174,7 @@ const MAINTENANCE_TABS = localized(
 
 function UpdatesTab() {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
+  const [savedRevision, setSavedRevision] = useState(0);
   const [params, setParams] = useSearchParams();
   const openAvailableNotes = params.get("notes") === "available";
   const closeAvailableNotes = useCallback(() => {
@@ -209,6 +210,7 @@ function UpdatesTab() {
       endpoint="updates"
       groups={groups}
       label={t("Updates")}
+      onSaved={() => setSavedRevision((revision) => revision + 1)}
       fieldHelp={(field, _response, draft) =>
         field.key === "autoUpdate" && draft.channel === "beta"
           ? t("Beta updates can install at any time, once nobody is watching.")
@@ -218,6 +220,7 @@ function UpdatesTab() {
       }
       before={() => (
         <UpdatesStatus
+          savedRevision={savedRevision}
           onStatus={setStatus}
           openAvailableNotes={openAvailableNotes}
           onCloseAvailableNotes={closeAvailableNotes}

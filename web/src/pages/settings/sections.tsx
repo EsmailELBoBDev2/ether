@@ -321,16 +321,18 @@ function ManualUpdate({ s }: { s: UpdateStatus }) {
 }
 
 export function UpdatesStatus({
+  savedRevision = 0,
   onStatus,
   openAvailableNotes = false,
   onCloseAvailableNotes,
 }: {
+  savedRevision?: number;
   onStatus?: (status: UpdateStatus | null) => void;
   openAvailableNotes?: boolean;
   onCloseAvailableNotes?: () => void;
 } = {}) {
   const app = useAppOptional();
-  const status = useAsync(() => api.updateStatus(), []);
+  const status = useAsync(() => api.updateStatus(), [savedRevision]);
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<{ version: string; available?: boolean } | null>(null);
   const s = status.data;

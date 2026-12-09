@@ -203,9 +203,8 @@ func contextFor(rel string, disc bool) folderContext {
 		upper := strings.ToUpper(name)
 		if upper != "BDMV" && upper != "VIDEO_TS" && !strings.HasSuffix(strings.ToLower(name), ".iso") {
 			comps = append(comps, name)
-		} else if strings.HasSuffix(strings.ToLower(name), ".iso") {
-			// .iso files are files: relpath's dir is the context.
 		}
+		// .iso files are files: the relpath's dir alone is the context.
 	}
 	fc.dirComps = comps
 	for i, c := range comps {

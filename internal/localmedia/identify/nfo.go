@@ -34,7 +34,6 @@ var (
 	reURLTMDB   = regexp.MustCompile(`(?i)themoviedb\.org/(?:movie|tv)/(\d+)`)
 	reURLIMDB   = regexp.MustCompile(`(?i)imdb\.com/title/(tt\d+)`)
 	reURLTVDB   = regexp.MustCompile(`(?i)thetvdb\.com/(?:\?[^<\s]*?[?&]id=|series/[^<\s/]*[?&]id=|dereferrer/series/)(\d+)`)
-	reURLTVDB2  = regexp.MustCompile(`(?i)thetvdb\.com/series/\d+\b|thetvdb\.com/[^<\s]*\bid=(\d+)`)
 )
 
 func parseNFO(data []byte) nfoData {

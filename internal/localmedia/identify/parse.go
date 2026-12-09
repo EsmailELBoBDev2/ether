@@ -40,7 +40,6 @@ var (
 	reLoneXTitle = regexp.MustCompile(`(?i)^\d{1,3}x\d{1,3}$`)
 	reDate       = regexp.MustCompile(`(?:^|[\s._\-])((?:19|20)\d{2})[-.](0[1-9]|1[0-2])[-.](0[1-9]|[12]\d|3[01])(?:$|[\s._\-])`)
 	reYearPar    = regexp.MustCompile(`\((\d{4})\)`)
-	reYearBare   = regexp.MustCompile(`(?:^|[\s._\-])((?:19|20)\d{2})(?:$|[\s._\-)\]])`)
 	// Fansub / anime absolute: "[Group] Show - 101", "Show - 101 [1080p]".
 	reFansubGroup = regexp.MustCompile(`^\s*\[([^\]]+)\]\s*`)
 	reAbsTail     = regexp.MustCompile(`[\s._]*[-–—][\s._]*(\d{1,4})\s*(?:v\d+)?\s*(?:\[|\(|$)`)
@@ -154,7 +153,6 @@ func titleYearFromName(name string) (title string, year int) {
 // date forms from a spaced stem. It returns the text before the match
 // (the show title candidate) too.
 func parseEpisodeMarker(stem string, folderSeason int) (season int, episodes []int, airDate, before string, ok bool) {
-	season = -1
 	if loc := reSE.FindStringSubmatchIndex(stem); loc != nil {
 		season, _ = strconv.Atoi(stem[loc[2]:loc[3]])
 		first, _ := strconv.Atoi(stem[loc[4]:loc[5]])

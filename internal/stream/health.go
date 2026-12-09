@@ -426,6 +426,18 @@ type sampleOutcome struct {
 	err            error
 }
 
+// newestPost is the latest NZB post date of files (zero when none is
+// known): a sample of several volumes is as young as its newest part.
+func newestPost(files []*postedFile) time.Time {
+	var t time.Time
+	for _, pf := range files {
+		if pf != nil && pf.file != nil && pf.file.Date.After(t) {
+			t = pf.file.Date
+		}
+	}
+	return t
+}
+
 // expectedPart is what the yEnc header of slot's article must say, so far
 // as the index already knows it: the part number and total always, the
 // file size and byte range once learned from a fetched header.
@@ -522,7 +534,8 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 	if len(refs) == 0 {
 		return out
 	}
-	ctx, cancel := context.WithCancel(parent)
+	// Providers whose learned retention covers the post are asked first.
+	ctx, cancel := context.WithCancel(core.WithPostedAt(parent, newestPost(files)))
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer cancel()

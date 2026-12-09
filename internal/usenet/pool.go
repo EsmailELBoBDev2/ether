@@ -106,6 +106,8 @@ type pool struct {
 	statBatches   atomic.Int64
 	statBatchTime atomic.Int64
 	statLimiter   statLimiter
+	// retention is this provider's learned article retention (retention.go).
+	retention     retentionModel
 	bgRedials     atomic.Int64 // connections dialled by the floor janitor
 	redialFails   atomic.Int64 // failed background redials
 	limitRefusals atomic.Int64 // dials refused as over the server's connection limit

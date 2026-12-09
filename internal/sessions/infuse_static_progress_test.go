@@ -112,6 +112,17 @@ func TestInfuseStaticStreamProgressReachesWatchState(t *testing.T) {
 	report("/jellyfin/Sessions/Playing/Progress", 9000000000)
 	const stoppedTicks int64 = 17983060777
 	report("/jellyfin/Sessions/Playing/Stopped", stoppedTicks)
+	// Late or failed stops can carry only the runtime or an unusable position.
+	// Cover both the retired PlaybackInfo ID and the item-only fallback.
+	for _, fields := range []string{
+		`"PlaySessionId":"` + play.PlaySessionId + `","RunTimeTicks":54000000000`,
+		`"Failed":true,"PositionTicks":53000000000,"RunTimeTicks":54000000000`,
+	} {
+		body := `{"ItemId":"` + guid + `",` + fields + `}`
+		if w := call(http.MethodPost, "/jellyfin/Sessions/Playing/Stopped", body, ""); w.Code != http.StatusNoContent {
+			t.Fatalf("stop %d %s", w.Code, w.Body.String())
+		}
+	}
 	var offset int64
 	if err := db.QueryRow(`SELECT view_offset_ns FROM state_watch WHERE user_id=1 AND rating_key=?`, int64(key)).Scan(&offset); err != nil {
 		t.Fatal(err)

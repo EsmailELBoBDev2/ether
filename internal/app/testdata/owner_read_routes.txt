@@ -91,6 +91,7 @@ admin/collections_api.go collectionRoutes GET /api/image/generated | derived
 admin/collections_api.go collectionRoutes POST /api/catalog/retier | action
 admin/collections_api.go collectionRoutes POST /api/catalog/sync | action
 admin/collections_api.go collectionRoutes POST /api/collections/bulk | action
+admin/collections_api.go collectionRoutes PUT /api/collections/{id}/favorite | action
 admin/flows.go flowsRoutes * /api/flows | mount
 admin/flows.go flowsRoutes * /api/flows/ | mount
 admin/flows.go flowsRoutes * /api/flows/hooks/ | protocol

@@ -27,7 +27,7 @@ var Catalog = []Group{
 		Segments: []string{"viewers", "users", "invite", "quickconnect", "safety", "viewer-plex-defaults", "access", "groups", "newsletter"},
 		Routes:   []string{"/viewers"}},
 	{Key: "library", Permissions: []string{"library.view", "library.manage"},
-		Segments: []string{"libraries", "library", "catalog", "metadata", "admin", "collections", "pages", "posters", "poster-folders", "row-sources",
+		Segments: []string{"libraries", "local-folders", "library", "catalog", "metadata", "admin", "collections", "pages", "posters", "poster-folders", "row-sources",
 			"discovery", "recommendations", "calendar", "onair", "markers", "availability", "views", "provider-import", "image",
 			"subtitle-sync", "adoption", "overlays"},
 		Routes: []string{"/libraries", "/collections", "/metadata", "/recommendations", "/calendar"}},

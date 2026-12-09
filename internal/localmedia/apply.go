@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -152,8 +153,14 @@ type identifyFile struct {
 }
 
 func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string) ([]identifyFile, error) {
+	normDir, err := normalizeDirPrefix(dir)
+	if err != nil {
+		return nil, err
+	}
+	// As in ListFilesInDir, sort after the directory seek. An SQL sort
+	// can make SQLite walk the whole root before it has statistics.
 	rows, err := s.db.QueryContext(ctx, `SELECT id,relpath,size,mtime,kind,probe,manual,unreadable
-		FROM local_files WHERE root_id=? AND dir=? AND match_state='unmatched' AND missing_since=0 ORDER BY relpath`, rootID, dir)
+		FROM local_files WHERE root_id=? AND dir=? AND match_state='unmatched' AND missing_since=0`, rootID, normDir)
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +176,7 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 		f.probe, f.manual, f.unreadable = probe.String, manual != 0, unreadable != 0
 		files = append(files, f)
 	}
+	slices.SortFunc(files, func(a, b identifyFile) int { return strings.Compare(a.relPath, b.relPath) })
 	return files, rows.Err()
 }
 

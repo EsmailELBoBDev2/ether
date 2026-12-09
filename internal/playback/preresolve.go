@@ -240,6 +240,12 @@ func (e *warmEntry) abort() {
 	}
 }
 
+func (e *warmEntry) openingAborted() bool {
+	e.cancelMu.Lock()
+	defer e.cancelMu.Unlock()
+	return e.aborted && !e.openingClaimedLocked()
+}
+
 func (e *warmEntry) isAborted() bool {
 	e.cancelMu.Lock()
 	defer e.cancelMu.Unlock()
@@ -879,7 +885,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		e.setCancel(cancel)
 		defer cancel()
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || e.openingAborted() {
 			return
 		}
 		if !playProbe && (opts.PlayIntent || reason == core.PrewarmPostPlay || reason == core.PrewarmNextEpisode) {
@@ -919,6 +925,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		// Warming must not override the source that actually survived the
 		// previous playback with the original, slower top-ranked release.
+		if ctx.Err() != nil || e.openingAborted() {
+			return
+		}
 		profile := e.profileObj
 		res := m.resumeResolution(ctx, u.ID, key, profile, caps, strings.TrimSpace(title.Language))
 		if releasepolicy.UsesOriginalAudio(profile.ReleaseRules) {
@@ -1001,7 +1010,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			return info
 		}
 		for attempt := 0; attempt < maxAttempts; attempt++ {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || e.openingAborted() {
 				return
 			}
 			if res == nil {
@@ -1077,7 +1086,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if pinned {
 				openCtx = core.WithOwnerPinnedRelease(openCtx, res.Release.ID)
 			}
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || e.openingAborted() {
 				return
 			}
 			src, finish, err := m.openSource(openCtx, session.sources, res)
@@ -1308,7 +1317,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if cfg.BudgetBytes > 0 {
 			prefetchBytes = min(prefetchBytes, cfg.BudgetBytes/10)
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || e.openingAborted() {
 			return
 		}
 		if err := m.deps.Engine.Prefetch(core.WithWarmReadWindow(core.WithReadOrigin(ctx, "playback.prewarm", string(reason)), generation.warmReads), res.Release.ID, res.NZB, warmOffset, prefetchBytes); err != nil {

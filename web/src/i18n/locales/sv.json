@@ -3561,8 +3561,8 @@
   "m_0979bcb3e9493a": "Senaste hämtning {time}",
   "m_0979dfed1bb260": "När de tittar",
   "m_097c710bf915cb": {
-    "one": "{count} fil sparad för snabb öppning",
     "many": "{count} filer sparade för snabb öppning",
+    "one": "{count} fil sparad för snabb öppning",
     "other": "{count} filer sparade för snabb öppning"
   },
   "m_097cdc2819e78f": "Nästa körning: {time}",
@@ -3922,8 +3922,8 @@
   "m_0a68c0c4b1285f": "Hitta en tittare…",
   "m_0a6b3703078971": "Inte publicerad på plex.tv ännu",
   "m_0a6bc7c9b727a1": {
-    "one": "{count} objekt",
     "many": "{count} objekt",
+    "one": "{count} objekt",
     "other": "{count} objekt"
   },
   "m_0a6cd6e2be65bc": "En del av den totala budgeten, inte extra lagring.",
@@ -4107,6 +4107,7 @@
   "m_0ae17c768025ef": "Ångra den senaste återställningen",
   "m_0ae2183e58a36f": "Öppna din kontosida och kopiera din personliga Stremio-tilläggslänk.",
   "m_0ae29091a00148": "Inga kanalkällor ännu",
+  "m_0ae3205439eb91": "Börja med regler för animefilmer eller tv-serier",
   "m_0ae3b4ff7213f7": "Användning",
   "m_0ae45a18536533": "alla",
   "m_0ae4c1777ad8b9": "Förvärm början nära slutet av det pågående avsnittet.",
@@ -6056,6 +6057,7 @@
   "m_1025822df8fb03": "Sekvenskapitel",
   "m_102613aefd7c9e": "Korn",
   "m_1026ebb7e632a9": "Det bästa från 2000-talet",
+  "m_10278ee935cb71": "Anime",
   "m_1028b172c4e021": {
     "one": "{count} uppdaterad",
     "other": "{count} uppdaterade"
@@ -7311,6 +7313,7 @@
   "m_134d8e5e06d00f": "Valfri leveransnod",
   "m_134f2adcabdf96": "Otillgänglig",
   "m_134fafff4446f6": "Nuvarande",
+  "m_134fb8c7fe5c6b": "Japansk animation",
   "m_13519325026e0f": "är en av",
   "m_13519f69f8bf53": "Uppdatera {name}?",
   "m_1353c0d308bd84": "Den här servern, eller den här tittaren, är redan konfigurerad här.",
@@ -9671,8 +9674,8 @@
   "m_19773e710c1ca5": "Reguljärt uttryck",
   "m_19781b1ab256cf": "Framsteg",
   "m_197aaa92200393": {
-    "one": "{count} inuti",
     "many": "{count} inuti",
+    "one": "{count} inuti",
     "other": "{count} inuti"
   },
   "m_197bbb46bc00c3": {

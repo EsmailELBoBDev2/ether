@@ -4111,6 +4111,7 @@
   "m_0ae17c768025ef": "Undo the last restore",
   "m_0ae2183e58a36f": "Open your account page and copy your personal Stremio addon link.",
   "m_0ae29091a00148": "No channel sources yet",
+  "m_0ae3205439eb91": "Start with rules for anime movies or TV shows",
   "m_0ae3b4ff7213f7": "Usage",
   "m_0ae45a18536533": "all",
   "m_0ae4c1777ad8b9": "Warm the opening near the end of the current episode.",
@@ -6063,6 +6064,7 @@
   "m_1025822df8fb03": "Sequence chapters",
   "m_102613aefd7c9e": "Grain",
   "m_1026ebb7e632a9": "Best of the 2000s",
+  "m_10278ee935cb71": "Anime",
   "m_1028b172c4e021": {
     "one": "updated {count}",
     "other": "updated {count}"
@@ -7318,6 +7320,7 @@
   "m_134d8e5e06d00f": "Any delivery node",
   "m_134f2adcabdf96": "Unavailable",
   "m_134fafff4446f6": "Current",
+  "m_134fb8c7fe5c6b": "Japanese animation",
   "m_13519325026e0f": "is one of",
   "m_13519f69f8bf53": "Update {name}?",
   "m_1353c0d308bd84": "This server, or this viewer, is already set up here.",

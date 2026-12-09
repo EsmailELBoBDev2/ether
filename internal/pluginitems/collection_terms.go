@@ -82,7 +82,7 @@ func registerCollectionTermSorts() {
 	fields := []string{"added_at", "released", "year", "rating", "idx"}
 	var alterPG, indexes strings.Builder
 	var alterSQLite []string
-	var assigns, guarded []string
+	var assigns, incoming, guarded []string
 	for _, field := range fields {
 		typ := "BIGINT"
 		if field == "rating" {
@@ -92,12 +92,13 @@ func registerCollectionTermSorts() {
 		fmt.Fprintf(&alterPG, "ALTER TABLE plugin_collection_terms ADD COLUMN IF NOT EXISTS %s %s NOT NULL DEFAULT 0;\n", field, typ)
 		fmt.Fprintf(&indexes, "CREATE INDEX IF NOT EXISTS plugin_collection_terms_%[1]s ON plugin_collection_terms(collection_id,library_id,term,%[1]s,item_ref);\n", field)
 		assigns = append(assigns, field+"=r."+field)
+		incoming = append(incoming, field+"=NEW."+field)
 		guarded = append(guarded, "OLD."+field+"<>NEW."+field)
 	}
 	update := `UPDATE plugin_collection_terms SET ` + strings.Join(assigns, ",") + `
 		FROM plugin_collection_items r WHERE r.collection_id=plugin_collection_terms.collection_id AND r.item_ref=plugin_collection_terms.item_ref`
-	updateMember := update + `
-		AND r.collection_id=NEW.collection_id AND r.item_ref=NEW.item_ref AND plugin_collection_terms.source_ref=NEW.source_ref;`
+	updateMember := `UPDATE plugin_collection_terms SET ` + strings.Join(incoming, ",") +
+		` WHERE source_ref=NEW.source_ref AND collection_id=NEW.collection_id AND item_ref=NEW.item_ref;`
 	updatePosting := update + `
 		AND r.collection_id=NEW.collection_id AND r.item_ref=NEW.item_ref AND plugin_collection_terms.library_id=NEW.library_id
 		AND plugin_collection_terms.term=NEW.term AND plugin_collection_terms.sort_title=NEW.sort_title;`
@@ -149,8 +150,12 @@ const collectionTermsColumns = `INSERT INTO plugin_collection_terms(collection_i
 	SELECT r.collection_id,r.library_id,t.term,r.sort_title,r.item_ref,r.source_ref `
 
 func sqliteCollectionTermsInsert(where string) string {
-	return strings.Replace(collectionTermsColumns, "t.term", "tokens.value", 1) + `FROM plugin_collection_items r
-	JOIN plugin_items i ON i.item_ref=r.source_ref
+	from := `FROM plugin_collection_items r`
+	if strings.Contains(where, "r.source_ref=?") {
+		from += ` INDEXED BY plugin_collection_source_ref`
+	}
+	return strings.Replace(collectionTermsColumns, "t.term", "tokens.value", 1) + from + `
+	CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=r.source_ref
 	LEFT JOIN plugin_item_fts f ON f.rowid=i.seq
 	CROSS JOIN json_each(plugin_collection_lexemes(i.title||' '||r.part_title||' '||COALESCE(f.fields,'')||' '||COALESCE(f.people,''))) AS tokens
 	WHERE ` + where + ` ON CONFLICT DO NOTHING`

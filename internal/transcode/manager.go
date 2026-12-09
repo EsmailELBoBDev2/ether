@@ -1517,7 +1517,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		// the coordinator's plan and stays as authored.
 		if fastStart && !d.VideoCopy && len(opening) == 0 && req.Ramp.Version == 0 &&
 			(d.Container == ContainerFMP4 || d.Container == ContainerMPEGTS) {
-			encoders := m.rungEncoders(req.Info, d, rungs)
+			encoders := rungEncoders(hw, req.Info, d, rungs)
 			if cuts := encodedRampOpening(span, segDur, adapt, encoders); cuts != nil {
 				opening, fastStart = cuts, false
 				opened.plan = openingOneClockRamp

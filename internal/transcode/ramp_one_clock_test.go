@@ -121,7 +121,9 @@ func oneClockRequest(t *testing.T, id, container string) core.HLSRequest {
 
 func vaapiTestManager(t *testing.T, fr *fakeRunner) *Manager {
 	m := newTestManager(t, fr, fastStartConfig(), WithoutHWDetection())
-	m.hw = core.HWAccel{Name: AccelVAAPI, Device: DefaultVAAPIDevice, Encoders: []string{"h264_vaapi"}}
+	m.editTestState(func(st *hardwareState) {
+		st.hw = core.HWAccel{Name: AccelVAAPI, Device: DefaultVAAPIDevice, Encoders: []string{"h264_vaapi"}}
+	})
 	return m
 }
 

@@ -160,7 +160,7 @@ func encodedRampOpening(span, steady time.Duration, a adaptiveSettings, encoders
 
 // rungEncoders lists the video encoder every encoding rendition of a new
 // session starts with. A copy rendition encodes nothing and is not listed.
-func (m *Manager) rungEncoders(info core.MediaInfo, primary core.Decision, rungs []rung) []string {
+func rungEncoders(st *hardwareState, info core.MediaInfo, primary core.Decision, rungs []rung) []string {
 	decisions := []core.Decision{primary}
 	for _, r := range rungs {
 		decisions = append(decisions, r.decision)
@@ -170,7 +170,7 @@ func (m *Manager) rungEncoders(info core.MediaInfo, primary core.Decision, rungs
 		if !d.EncodesVideo(info) {
 			continue
 		}
-		encoder, _ := (runSpec{Info: info, Decision: d, Accel: m.hw, Features: m.feat}).videoEncoder()
+		encoder, _ := (runSpec{Info: info, Decision: d, Accel: st.hw, Features: st.feat}).videoEncoder()
 		encoders = append(encoders, encoder)
 	}
 	return encoders

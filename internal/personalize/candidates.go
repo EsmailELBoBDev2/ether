@@ -74,6 +74,28 @@ type candRow struct {
 	filtered *rowFilterStats
 }
 
+// candidateTitles includes language-relaxed alternatives that an explicitly
+// placed row may choose at ranking time.
+func (r *candRow) candidateTitles(pool []core.Title) []core.Title {
+	for _, item := range r.items {
+		pool = append(pool, item.t)
+	}
+	for _, group := range r.typed {
+		for _, item := range group {
+			pool = append(pool, item.t)
+		}
+	}
+	for _, item := range r.relaxed {
+		pool = append(pool, item.t)
+	}
+	for _, group := range r.relaxedTyped {
+		for _, item := range group {
+			pool = append(pool, item.t)
+		}
+	}
+	return pool
+}
+
 // userModel is everything precomputed for one viewer: the taste model and
 // the candidate rows. Assembly for a request context is pure CPU over it.
 type userModel struct {

@@ -884,20 +884,14 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		var pool []core.Title
 		seen := map[core.RatingKey]bool{}
 		for _, row := range append(append([]*candRow{}, m.rows...), owner...) {
-			for _, it := range row.items {
-				pool = append(pool, it.t)
-				hidden[it.t.Key] = e.opts.FilterAvailable != nil
-			}
-			for _, items := range row.typed {
-				for _, it := range items {
-					pool = append(pool, it.t)
-					hidden[it.t.Key] = e.opts.FilterAvailable != nil
-				}
-			}
+			pool = row.candidateTitles(pool)
 		}
 		if e.opts.FilterAvailable != nil {
-			for k := range homefilter.Allowed(ctx, pool, e.opts.FilterAvailable) {
-				delete(hidden, k)
+			available := homefilter.Allowed(ctx, pool, e.opts.FilterAvailable)
+			for _, title := range pool {
+				if !available[title.Key] {
+					hidden[title.Key] = true
+				}
 			}
 		}
 		if allow != nil {

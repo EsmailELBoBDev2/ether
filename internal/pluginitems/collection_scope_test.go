@@ -325,6 +325,16 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	if err != nil || len(viewed.Items) != 1 || viewed.Items[0].ID != "row-0000" {
 		t.Fatalf("search viewing date continuation = %+v, %v", viewed, err)
 	}
+	byHistory.Cursor, byHistory.Offset = "", 2
+	viewed, err = s.Search(ctx, byHistory)
+	if err != nil || len(viewed.Items) != 1 || viewed.Items[0].ID != "row-0001" {
+		t.Fatalf("search viewing date offset across phases = %+v, %v", viewed, err)
+	}
+	byHistory.Query, byHistory.Offset = "tailneedle", 1
+	viewed, err = s.Search(ctx, byHistory)
+	if err != nil || len(viewed.Items) != 0 {
+		t.Fatalf("search viewing date offset after the only match = %+v, %v", viewed, err)
+	}
 	browse := BrowseQuery{CollectionID: 41, LibraryID: 10, AnyLevel: true, MaxContentRating: "PG", Limit: 20}
 	cursor, skipped, ok, err := s.SkipBrowse(ctx, browse, 300)
 	if err != nil || !ok || skipped != 300 || cursor == "" {

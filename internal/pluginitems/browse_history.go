@@ -24,7 +24,12 @@ func (s *Service) browseLastViewed(
 	tally browseTallyInfo,
 	desc bool,
 	limit int,
+	offsets ...int,
 ) (BrowsePage, error) {
+	offset := 0
+	if len(offsets) > 0 {
+		offset = max(0, offsets[0])
+	}
 	viewerID := plan.viewerID
 	var cur browseCursor
 	hasCursor := strings.TrimSpace(q.Cursor) != ""
@@ -128,12 +133,10 @@ rolled AS (
 		if desc {
 			dir = "DESC"
 		}
-		p0Args = append(p0Args, limit+1)
-
-		querySQL := rolledCTE + "SELECT " + cols + ", " + date + " FROM " + from + " WHERE " + p0Where.String() +
-			" ORDER BY " + date + " " + dir + ", " + member + " ASC LIMIT ?"
-
-		rows, err := s.db.QueryContext(ctx, querySQL, p0Args...)
+		source := " FROM " + from + " WHERE " + p0Where.String()
+		querySQL := rolledCTE + "SELECT " + cols + ", " + date + source +
+			" ORDER BY " + date + " " + dir + ", " + member + " ASC LIMIT ? OFFSET ?"
+		rows, err := s.db.QueryContext(ctx, querySQL, append(append([]any(nil), p0Args...), limit+1, offset)...)
 		if err != nil {
 			return BrowsePage{}, err
 		}
@@ -152,6 +155,17 @@ rolled AS (
 		}
 		if err := rows.Err(); err != nil {
 			return BrowsePage{}, err
+		}
+		if offset > 0 {
+			if len(items) > 0 {
+				offset = 0
+			} else {
+				var dated int
+				if err := s.db.QueryRowContext(ctx, rolledCTE+"SELECT COUNT(*)"+source, p0Args...).Scan(&dated); err != nil {
+					return BrowsePage{}, err
+				}
+				offset = max(0, offset-dated)
+			}
 		}
 
 		if len(items) > limit {
@@ -212,7 +226,7 @@ rolled AS (
 		var p1Args []any
 		switch {
 		case viewerID > 0 && plan.collectionID > 0:
-			querySQL, p1Args = plan.pageSQLAndArgs(isPG, cols, p1Where, p1ItemArgs, "i.sort_title ASC, i.item_ref ASC", need)
+			querySQL, p1Args = plan.pageSQLAndArgs(isPG, cols, p1Where, p1ItemArgs, "i.sort_title ASC, i.item_ref ASC", need, offset)
 			querySQL = rolledCTE + querySQL
 			p1Args = append(append([]any(nil), watchArgs...), p1Args...)
 		case viewerID > 0 && plan.driver != nil:
@@ -264,7 +278,7 @@ WHERE ` + p1Where + `
 ORDER BY i.sort_title ASC, i.item_ref ASC
 LIMIT ?`
 		default:
-			querySQL, p1Args = plan.pageSQLAndArgs(isPG, cols, p1Where, p1ItemArgs, "i.sort_title ASC, i.item_ref ASC", need)
+			querySQL, p1Args = plan.pageSQLAndArgs(isPG, cols, p1Where, p1ItemArgs, "i.sort_title ASC, i.item_ref ASC", need, offset)
 		}
 
 		tail, err := s.queryItems(ctx, querySQL, p1Args, false)

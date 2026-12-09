@@ -276,7 +276,7 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 				WHERE t.collection_id=r.collection_id AND t.library_id=r.library_id AND t.term=? AND t.item_ref=r.item_ref)`
 			plan.baseArgs = append(plan.baseArgs, term)
 		}
-		if kind == "field" {
+		{
 			// This limit only measures selectivity; the chosen driver or
 			// ordered fallback always sees every matching posting.
 			budget := 512
@@ -297,7 +297,7 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 			}
 		}
 		if kind == "last_viewed" {
-			return s.browseLastViewed(ctx, view, plan, true, "", q.Level, browseTallyInfo{}, desc, limit)
+			return s.browseLastViewed(ctx, view, plan, true, "", q.Level, browseTallyInfo{}, desc, limit, q.Offset)
 		}
 		field, err := s.resolveIndexedBrowseSort(ctx, view.LibraryID, col)
 		if err != nil {

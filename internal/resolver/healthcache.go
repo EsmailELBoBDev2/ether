@@ -176,6 +176,9 @@ func (s *Service) checkHealthCached(ctx context.Context, releaseID string, nzb [
 }
 
 func (s *Service) checkHealthCachedKeys(ctx context.Context, releaseID string, verifyKeys []string, nzb []byte) (ok, cached bool, err error) {
+	if s.health == nil {
+		return true, true, nil
+	}
 	if len(verifyKeys) == 0 && releaseID != "" {
 		verifyKeys = []string{releaseID}
 	}

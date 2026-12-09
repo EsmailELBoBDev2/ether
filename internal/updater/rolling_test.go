@@ -185,7 +185,7 @@ func TestCoordinatedBetaUpdateWaitsForQuietAndLease(t *testing.T) {
 
 	c.onDrain = nil
 	h.active = 0
-	h.run(DefaultQuietPeriod + DefaultTick)
+	h.run(DefaultQuietPeriod + 2*DefaultTick) // allow the feed freshness recheck
 	if len(h.applied) != 1 || lease.current() != "a" {
 		t.Fatalf("quiet beta node: state %s, lease %q, applied %v", h.state(), lease.current(), h.applied)
 	}

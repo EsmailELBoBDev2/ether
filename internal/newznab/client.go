@@ -266,6 +266,7 @@ var _ core.Indexer = (*Client)(nil)
 func New(cfg config.Indexer, db *sql.DB, opts Options) *Client {
 	c := &Client{cfg: cfg, db: db, prowlarrURL: strings.TrimSpace(opts.ProwlarrURL), reqTimeout: opts.RequestTimeout, customHTTP: opts.HTTPClient != nil, onEvent: opts.onEvent, events: opts.Events, vault: opts.Vault, legacyDir: opts.LegacyNZBDir, publicIndexer: opts.PublicIndexer, backends: opts.Backend}
 	c.backgroundBR.threshold = backgroundBreakerThreshold
+	c.queryFlights.followAdmitted = true
 	hc := opts.HTTPClient
 	if hc == nil {
 		hc = egress.Client(egress.CapIndexers, c.requestTimeout())
@@ -1850,6 +1851,7 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 			return nil, err
 		}
 		reserved = true
+		noteSearchAdmitted(ctx)
 		if emit, ok := ctx.Value(searchArrivalKey{}).(func([]core.Release)); ok {
 			wrappedEmit := emit
 			if config.DefaultCategoryForIdentityMedia(media) != 0 {

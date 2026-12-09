@@ -307,8 +307,32 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	if err != nil || len(page.Items) != 20 || page.Items[0].ID != "row-2200" {
 		t.Fatalf("numeric visibility page = %+v, %v", page, err)
 	}
+}
 
-	edited := batch[len(batch)-1]
+func TestCollectionSearchPostingsFollowItemUpdates(t *testing.T) {
+	ctx := t.Context()
+	s, db := openTestService(t, Options{IsLeader: func() bool { return false }})
+	const plugin = "community.books"
+	if _, err := s.UpsertKind(ctx, plugin, 10, sampleBookDecl(), false); err != nil {
+		t.Fatal(err)
+	}
+	edited := core.KindItem{ID: "updated", Title: "Book tailneedle", Level: "series", Year: 2001}
+	other := core.KindItem{ID: "other", Title: "Other book", Level: "series", Year: 1999}
+	if _, err := s.UpsertItems(ctx, plugin, "book", []core.KindItem{edited, other}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	refs := []core.ItemRef{core.NewItemRef(plugin, "book", edited.ID), core.NewItemRef(plugin, "book", other.ID)}
+	if err := s.ReplaceCollectionItemsTx(ctx, tx, 41, refs); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	edited.Title = "Updated book freshneedle"
 	edited.Year = 700
 	if _, err = s.UpsertItems(ctx, plugin, "book", []core.KindItem{edited}); err != nil {
@@ -322,12 +346,10 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	if err != nil || len(oldHit.Items) != 0 {
 		t.Fatalf("obsolete posting = %+v, %v", oldHit, err)
 	}
-	byYear.Cursor = ""
-	recent, err = s.Search(ctx, byYear)
-	if err != nil || len(recent.Items) != 1 || recent.Items[0].ID != "row-2548" {
+	recent, err := s.Search(ctx, SearchQuery{CollectionID: 41, LibraryID: 10, Query: "book", Limit: 1, Sort: "year:desc"})
+	if err != nil || len(recent.Items) != 1 || recent.Items[0].ID != other.ID {
 		t.Fatalf("updated search year order = %+v, %v", recent, err)
 	}
-
 }
 
 func TestPlaylistLateTrackAndLargeAlbumGrant(t *testing.T) {

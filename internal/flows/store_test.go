@@ -515,7 +515,6 @@ func TestSQLStoreWaitersWindowDedupeAndRetentionPruning(t *testing.T) {
 	}
 }
 
-
 func TestExpireWaitersStrandedRecoveryAndConcurrentCancel(t *testing.T) {
 	clk := newFakeClock(time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC))
 	st := openTestSQLStore(t, clk)

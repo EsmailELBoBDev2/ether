@@ -254,7 +254,6 @@ func TestVideoFilesKeepLongNamesAndSeasonFolders(t *testing.T) {
 	}
 }
 
-
 func TestTruncateAndSafeNameBounds(t *testing.T) {
 	// Multi-byte UTF-8 boundary and trailing dots/spaces after cut.
 	stem := strings.Repeat("é", 120) + ".... " + strings.Repeat("a", 40)

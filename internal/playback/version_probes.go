@@ -152,7 +152,6 @@ func (m *Manager) preloadReleaseProbes() {
 	m.releaseProbeMu.Unlock()
 }
 
-
 // mergeKnownTrailerFacts preserves deferred trailer facts (chapters and
 // per-track bitrates) already stored for the same content key so an async
 // pre-trailer resume save cannot clobber a completed trailer fill.

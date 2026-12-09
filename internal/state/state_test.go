@@ -745,7 +745,6 @@ func subscribeTest(t *testing.T, s *State, fn func(Event)) (flush, unsubscribe f
 	}, unsubscribe
 }
 
-
 func TestSubscriberFloodPreservesOrderAndCriticalEvents(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newTestState(t)

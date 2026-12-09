@@ -2,8 +2,8 @@ package stats
 
 import (
 	"context"
-	"fmt"
 	"database/sql"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -293,7 +293,6 @@ func TestObserveStateUsesLivePlayIndex(t *testing.T) {
 		}
 	}
 }
-
 
 func TestSummarySQLActivityAggregationAndLongRange(t *testing.T) {
 	ctx := context.Background()

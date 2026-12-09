@@ -17,8 +17,10 @@ var _ frontend.LiveDVR = surfaceLiveTV{}
 
 type liveRecordInvalidError string
 
-func (e liveRecordInvalidError) Error() string        { return string(e) }
-func (e liveRecordInvalidError) Is(target error) bool { return target == frontend.ErrLiveRecordingInvalid }
+func (e liveRecordInvalidError) Error() string { return string(e) }
+func (e liveRecordInvalidError) Is(target error) bool {
+	return target == frontend.ErrLiveRecordingInvalid
+}
 
 // recorder resolves the signed-in viewer for a recording call. A delegated
 // credential keeps its flag, so it can never record.

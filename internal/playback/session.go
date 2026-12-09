@@ -251,9 +251,9 @@ type session struct {
 	// pickedSlot (a string) is the explicit version slot the viewer picked
 	// when this session opened that slot's listed release exactly
 	// (core.WithPickedVersionSlot); "" otherwise.
-	pickedSlot atomic.Value
-	versionFallback     releasepolicy.VersionFallback
-	offlineOriginal     func(core.MediaInfo) bool
+	pickedSlot      atomic.Value
+	versionFallback releasepolicy.VersionFallback
+	offlineOriginal func(core.MediaInfo) bool
 	// alias is the identity a promoted preparation also answers for in
 	// byIdent (guarded by Manager.mu); ident itself never changes.
 	alias                 identity

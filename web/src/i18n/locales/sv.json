@@ -3561,8 +3561,8 @@
   "m_0979bcb3e9493a": "Senaste hämtning {time}",
   "m_0979dfed1bb260": "När de tittar",
   "m_097c710bf915cb": {
-    "many": "{count} filer sparade för snabb öppning",
     "one": "{count} fil sparad för snabb öppning",
+    "many": "{count} filer sparade för snabb öppning",
     "other": "{count} filer sparade för snabb öppning"
   },
   "m_097cdc2819e78f": "Nästa körning: {time}",
@@ -3922,8 +3922,8 @@
   "m_0a68c0c4b1285f": "Hitta en tittare…",
   "m_0a6b3703078971": "Inte publicerad på plex.tv ännu",
   "m_0a6bc7c9b727a1": {
-    "many": "{count} objekt",
     "one": "{count} objekt",
+    "many": "{count} objekt",
     "other": "{count} objekt"
   },
   "m_0a6cd6e2be65bc": "En del av den totala budgeten, inte extra lagring.",
@@ -9674,8 +9674,8 @@
   "m_19773e710c1ca5": "Reguljärt uttryck",
   "m_19781b1ab256cf": "Framsteg",
   "m_197aaa92200393": {
-    "many": "{count} inuti",
     "one": "{count} inuti",
+    "many": "{count} inuti",
     "other": "{count} inuti"
   },
   "m_197bbb46bc00c3": {

@@ -636,6 +636,13 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 	}
 	q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit, NoTotal: true}
 	scoped := sectionID > 0 && e.opts.BrowsePageLibrary != nil
+	if scoped && e.opts.LibraryMembers != nil {
+		_, _, hasScope, err := e.opts.LibraryMembers(ctx, core.LibraryID(sectionID), nil)
+		if err != nil {
+			return nil
+		}
+		scoped = hasScope
+	}
 	var page core.Page
 	var err error
 	if scoped {

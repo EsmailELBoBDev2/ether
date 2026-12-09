@@ -18,7 +18,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Segmented } from "../../components/fields";
-import { t, tn } from "../../i18n";
+import { getLocale, t, tn } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
 import {
@@ -264,7 +264,12 @@ export function NewLibraryDrawer({
             mediaType: "show",
             match: "all",
             rules: [
-              { field: "language", op: "in", value: ["ja"] },
+              {
+                field: "language",
+                op: "in",
+                value: ["ja"],
+                label: new Intl.DisplayNames([getLocale()], { type: "language" }).of("ja"),
+              },
               { field: "genre", op: "in", value: ["Animation"] },
             ],
           },

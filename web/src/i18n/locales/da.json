@@ -3561,8 +3561,8 @@
   "m_0979bcb3e9493a": "Seneste hentning {time}",
   "m_0979dfed1bb260": "Hvornår de ser",
   "m_097c710bf915cb": {
-    "many": "{count} filer gemt til hurtig åbning",
     "one": "{count} fil gemt til hurtig åbning",
+    "many": "{count} filer gemt til hurtig åbning",
     "other": "{count} filer gemt til hurtig åbning"
   },
   "m_097cdc2819e78f": "Næste kørsel: {time}",
@@ -3922,8 +3922,8 @@
   "m_0a68c0c4b1285f": "Find en seer…",
   "m_0a6b3703078971": "Endnu ikke offentliggjort på plex.tv",
   "m_0a6bc7c9b727a1": {
-    "many": "{count} elementer",
     "one": "{count} element",
+    "many": "{count} elementer",
     "other": "{count} elementer"
   },
   "m_0a6cd6e2be65bc": "En del af det samlede budget, ikke ekstra lagerplads.",
@@ -9674,8 +9674,8 @@
   "m_19773e710c1ca5": "Regulært udtryk",
   "m_19781b1ab256cf": "Fremdrift",
   "m_197aaa92200393": {
-    "many": "{count} indeni",
     "one": "{count} indeni",
+    "many": "{count} indeni",
     "other": "{count} indeni"
   },
   "m_197bbb46bc00c3": {

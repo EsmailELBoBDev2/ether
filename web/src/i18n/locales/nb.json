@@ -3561,8 +3561,8 @@
   "m_0979bcb3e9493a": "Siste henting {time}",
   "m_0979dfed1bb260": "Når de ser på",
   "m_097c710bf915cb": {
-    "many": "{count} filer beholdt for rask åpning",
     "one": "{count} fil beholdt for rask åpning",
+    "many": "{count} filer beholdt for rask åpning",
     "other": "{count} filer beholdt for rask åpning"
   },
   "m_097cdc2819e78f": "Neste kjøring: {time}",
@@ -3922,8 +3922,8 @@
   "m_0a68c0c4b1285f": "Finn en seer …",
   "m_0a6b3703078971": "Ikke publisert til plex.tv ennå",
   "m_0a6bc7c9b727a1": {
-    "many": "{count} elementer",
     "one": "{count} element",
+    "many": "{count} elementer",
     "other": "{count} elementer"
   },
   "m_0a6cd6e2be65bc": "En del av totalbudsjettet, ikke ekstra lagring.",
@@ -9674,8 +9674,8 @@
   "m_19773e710c1ca5": "Regulært uttrykk",
   "m_19781b1ab256cf": "Fremdrift",
   "m_197aaa92200393": {
-    "many": "{count} inni",
     "one": "{count} inni",
+    "many": "{count} inni",
     "other": "{count} inni"
   },
   "m_197bbb46bc00c3": {

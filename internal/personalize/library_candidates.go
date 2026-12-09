@@ -11,8 +11,8 @@ import (
 )
 
 // libraryCandidates adds local, in-library candidates to the warm model's
-// pools. Source-specific rows (watching history, external charts, collections
-// and AI) retain their usual candidates and still pass the membership gate.
+// pools. It uses local catalogue pages and stored source pools. All rows
+// still pass the same final membership and viewer-policy gates.
 func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section core.MediaType, hc core.HubContext, model *userModel) (*userModel, uint64) {
 	if section == "" || hc.SectionID <= 0 || hc.HomeScoped || e.opts.BrowsePageLibrary == nil || e.opts.LibraryMembers == nil {
 		return model, 0
@@ -80,7 +80,8 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 // the client request path.
 func libraryCatalogueGenerator(kind string, section core.MediaType) bool {
 	switch kind {
-	case KindTop10Today, KindPopular, KindTopRated, KindNewReleases, KindHiddenGems, KindNewThisWeek, KindPerson, KindShowcase:
+	case KindTop10Today, KindTop10, KindPopular, KindTopRated, KindNewReleases, KindHiddenGems,
+		KindNewThisWeek, KindPerson, KindShowcase, KindTrending, KindTrendingTaste, KindBecause:
 		return true
 	case KindEra, KindWorld, KindOccasion, KindAcclaimed, KindTopGenre, KindStudio:
 		return section == core.TypeMovie

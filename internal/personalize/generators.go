@@ -392,7 +392,10 @@ func (b *builder) genTop10() []*candRow {
 	}
 	// The crowd graph (crowd.go) adds what fans of the viewer's favourites
 	// love, and its consensus is the strongest single vote for a title.
-	g := b.crowd()
+	var g *crowdGraph
+	if b.library == 0 {
+		g = b.crowd()
+	}
 	pool := b.pool()
 	for i, t := range g.titles() {
 		if i >= 120 {
@@ -541,7 +544,10 @@ func (b *builder) genBecause() []*candRow {
 		return nil
 	}
 	var rows []*candRow
-	g := b.crowd()
+	var g *crowdGraph
+	if b.library == 0 {
+		g = b.crowd()
+	}
 	for i, s := range b.seeds(6) {
 		seed := s.Title
 		sim := b.similar(s.Key, 30)
@@ -1472,7 +1478,7 @@ func (b *builder) genTop10Today() []*candRow {
 		return b.browse(core.BrowseQuery{Filter: core.Filter{Type: t}, Sort: core.SortPopularity, Desc: true, Limit: 60})
 	})...)
 	var here map[core.RatingKey]int
-	bz := &buzzMap{}
+	var bz *buzzMap
 	if b.library == 0 {
 		here = b.serverPlays(7)
 		bz = b.buzz()

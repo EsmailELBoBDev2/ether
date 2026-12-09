@@ -169,7 +169,20 @@ func (b *builder) memoized(key string, fetch func() ([]core.Title, error)) []cor
 
 func (b *builder) similar(k core.RatingKey, n int) []core.Title {
 	if b.library != 0 {
-		return nil // related titles from the warm model are retained
+		source, ok := b.e.catalog.(interface {
+			CachedSimilar(context.Context, core.RatingKey) ([]core.Title, error)
+		})
+		if !ok {
+			return nil
+		}
+		items := b.memoized("scoped-similar:"+k.String(), func() ([]core.Title, error) {
+			pool, err := source.CachedSimilar(b.ctx, k)
+			if err != nil {
+				return nil, err
+			}
+			return b.scopeStoredTitles(pool)
+		})
+		return items[:min(len(items), n)]
 	}
 	return b.memoized(fmt.Sprintf("similar:%d:%d", k, n), func() ([]core.Title, error) {
 		if source, ok := b.e.catalog.(interface {
@@ -183,6 +196,25 @@ func (b *builder) similar(k core.RatingKey, n int) []core.Title {
 
 func (b *builder) list(name string, t core.MediaType, n int) []core.Title {
 	if b.library != 0 {
+		if t != b.media {
+			return nil
+		}
+		if name == "trending_day" || name == "trending_week" {
+			source, ok := b.e.catalog.(interface {
+				CachedTrend(context.Context, string, core.MediaType) ([]core.Title, error)
+			})
+			if !ok {
+				return nil
+			}
+			items := b.memoized("scoped-chart:"+name, func() ([]core.Title, error) {
+				pool, err := source.CachedTrend(b.ctx, name, t)
+				if err != nil {
+					return nil, err
+				}
+				return b.scopeStoredTitles(pool)
+			})
+			return items[:min(len(items), n)]
+		}
 		q := core.BrowseQuery{Filter: core.Filter{Type: t}, Sort: core.SortPopularity, Desc: true, Limit: n}
 		switch name {
 		case "top_rated":
@@ -196,6 +228,31 @@ func (b *builder) list(name string, t core.MediaType, n int) []core.Title {
 	return b.memoized(fmt.Sprintf("list:%s:%s:%d", name, t, n), func() ([]core.Title, error) {
 		return b.e.catalog.List(b.ctx, name, t, n)
 	})
+}
+
+// scopeStoredTitles keeps the order of a bounded stored chart or related
+// list while applying the library predicate before a generator's cap.
+func (b *builder) scopeStoredTitles(pool []core.Title) ([]core.Title, error) {
+	keys := make([]core.RatingKey, 0, len(pool))
+	for _, title := range pool {
+		if title.Type == b.media {
+			keys = append(keys, title.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	members, _, _, err := b.e.opts.LibraryMembers(b.ctx, b.library, keys)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]core.Title, 0, len(members))
+	for _, title := range pool {
+		if members[title.Key] {
+			items = append(items, title)
+		}
+	}
+	return items, nil
 }
 
 func (b *builder) browse(q core.BrowseQuery) []core.Title {

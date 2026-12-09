@@ -1148,6 +1148,25 @@ func (c *Catalog) Similar(ctx context.Context, key core.RatingKey, limit int) ([
 	return copySummaryTitles(items), err
 }
 
+// CachedSimilar reads the whole warm related-title pool without starting
+// a refresh, so a caller can apply membership before its own cap.
+func (c *Catalog) CachedSimilar(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
+	if !c.TMDBConfigured() {
+		return nil, nil
+	}
+	if key.Kind() == core.KindSeason || key.Kind() == core.KindEpisode {
+		key = core.ShowKey(key.TMDB())
+	}
+	c.listMu.Lock()
+	cached, ok := c.similarCache[key]
+	c.listMu.Unlock()
+	if ok {
+		return copySummaryTitles(c.releasedTitles(ctx, cached.items)), nil
+	}
+	items, _, err := c.CrowdRecommendations(ctx, key, 1, false)
+	return copySummaryTitles(c.releasedTitles(ctx, items)), err
+}
+
 // BuildSimilar lets background recommendation builders warm and use the same
 // candidate pool that feeds client requests.
 func (c *Catalog) BuildSimilar(ctx context.Context, key core.RatingKey, limit int) ([]core.Title, error) {

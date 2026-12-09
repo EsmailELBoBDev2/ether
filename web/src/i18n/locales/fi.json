@@ -3561,8 +3561,8 @@
   "m_0979bcb3e9493a": "Viimeisin nouto {time}",
   "m_0979dfed1bb260": "Milloin he katsovat",
   "m_097c710bf915cb": {
-    "many": "{count} tiedostoa säilytetty nopeaa avausta varten",
     "one": "{count} tiedosto säilytetty nopeaa avausta varten",
+    "many": "{count} tiedostoa säilytetty nopeaa avausta varten",
     "other": "{count} tiedostoa säilytetty nopeaa avausta varten"
   },
   "m_097cdc2819e78f": "Seuraava suoritus: {time}",
@@ -3922,8 +3922,8 @@
   "m_0a68c0c4b1285f": "Etsi katselijaa…",
   "m_0a6b3703078971": "Ei vielä julkaistu plex.tv:hen",
   "m_0a6bc7c9b727a1": {
-    "many": "{count} kohdetta",
     "one": "{count} kohde",
+    "many": "{count} kohdetta",
     "other": "{count} kohdetta"
   },
   "m_0a6cd6e2be65bc": "Osa kokonaisbudjetista, ei lisätallennustilaa.",
@@ -9674,8 +9674,8 @@
   "m_19773e710c1ca5": "Säännöllinen lauseke",
   "m_19781b1ab256cf": "Eteneminen",
   "m_197aaa92200393": {
-    "many": "{count} sisällä",
     "one": "{count} sisällä",
+    "many": "{count} sisällä",
     "other": "{count} sisällä"
   },
   "m_197bbb46bc00c3": {

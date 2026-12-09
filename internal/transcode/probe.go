@@ -80,6 +80,9 @@ func probeMode(ctx context.Context, r Runner, ffprobe, input string, live bool) 
 		info, err := probeOnceMode(ctx, r, ffprobe, input, a, live)
 		if err != nil {
 			if ctx.Err() != nil {
+				if best != nil && !live {
+					break
+				}
 				return nil, ctx.Err()
 			}
 			lastErr = err

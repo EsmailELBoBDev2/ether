@@ -464,6 +464,13 @@ func TestEnsureUnicodeFoldIndexesAndRollbackSafety(t *testing.T) {
 	if err != nil {
 		t.Skipf("sqlite3 CLI not found on PATH: %v", err)
 	}
+	// The proof needs a stock CLI like the one an owner would use: FTS5 for
+	// the search triggers and SQLite's own ASCII lower() for the existing
+	// lower() indexes. Apple's system CLI has neither.
+	if opts, err := exec.CommandContext(ctx, sqlite3Bin, ":memory:", "PRAGMA compile_options;").Output(); err != nil ||
+		!strings.Contains(string(opts), "ENABLE_FTS5") || strings.Contains(string(opts), "ENABLE_ICU") {
+		t.Skipf("sqlite3 CLI at %s lacks FTS5 or uses ICU lower(): %v", sqlite3Bin, err)
+	}
 	checkNoFunc := exec.CommandContext(ctx, sqlite3Bin, dbPath, `SELECT unicode_lower('É');`)
 	if out, err := checkNoFunc.CombinedOutput(); err == nil || !strings.Contains(string(out), "no such function: unicode_lower") {
 		t.Fatalf("expected sqlite3 CLI to lack unicode_lower; err=%v out=%q", err, string(out))

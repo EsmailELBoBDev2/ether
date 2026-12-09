@@ -48,13 +48,13 @@ func rebuildCollectionAnchors(ctx context.Context, tx *sql.Tx, id int64, hasItem
 INSERT INTO plugin_collection_anchors(collection_id,library_id,scope,ordering,ordinal,item_ref,sort_title,sort_int,sort_float)
 SELECT ?,library_id,scope,?,ordinal,item_ref,sort_title,iv,fv FROM (
     SELECT library_id,scope,item_ref,sort_title,%s AS iv,%s AS fv,
-           ROW_NUMBER() OVER(PARTITION BY library_id,scope ORDER BY %s %s,item_ref) AS ordinal
+           ROW_NUMBER() OVER(PARTITION BY library_id,scope ORDER BY %s %s,item_ref %s) AS ordinal
     FROM (
         SELECT *, 'all' AS scope FROM plugin_collection_items WHERE collection_id=? AND live=1
         UNION ALL SELECT *, 'level:' || level AS scope FROM plugin_collection_items WHERE collection_id=? AND live=1
         UNION ALL SELECT *, 'root' AS scope FROM plugin_collection_items WHERE collection_id=? AND live=1 AND parent_ref=''
     ) scopes
-) ranked WHERE ordinal %% ?=0`, iv, fv, sortColumn, direction)
+) ranked WHERE ordinal %% ?=0`, iv, fv, sortColumn, direction,direction)
 				if _, err := tx.ExecContext(ctx, stmt, id, sortColumn+direction, id, id, id, collectionAnchorStride); err != nil {
 					return err
 				}

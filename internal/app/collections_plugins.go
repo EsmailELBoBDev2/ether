@@ -59,6 +59,13 @@ type appPluginCatalog struct{ app *App }
 
 var _ collections.PluginCatalog = appPluginCatalog{}
 
+func (p appPluginCatalog) LegacyKindSections(ctx context.Context) (map[int]core.MediaType, error) {
+	if items := p.app.pluginItemsStore(); items != nil {
+		return items.LegacyKindSections(ctx)
+	}
+	return nil, nil
+}
+
 func (p appPluginCatalog) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id int64, refs []core.ItemRef) error {
 	if items := p.app.pluginItemsStore(); items != nil {
 		return items.ReplaceCollectionItemsTx(ctx, tx, id, refs)
@@ -227,6 +234,13 @@ func (p appPluginCatalog) Identities(ctx context.Context, keys []core.RatingKey)
 	for partRK, parentRK := range partToParent {
 		if id, ok := out[parentRK]; ok {
 			id.Part = true
+			_, idx, _ := partRK.PluginPart()
+			for _, part := range core.ExtractKindItemPartsFromItem(byKey[parentRK].Item) {
+				if part.Index == idx {
+					id.PartTitle = part.Name
+					break
+				}
+			}
 			out[partRK] = id
 		}
 	}
@@ -252,6 +266,7 @@ func (p appPluginCatalog) Identities(ctx context.Context, keys []core.RatingKey)
 						ItemRef:   parent.Item.Ref,
 						LibraryID: parent.LibraryID,
 						Part:      true,
+						PartTitle: part.Name,
 					}
 				}
 			}
@@ -699,11 +714,11 @@ func (p appPluginCatalog) SearchTitles(ctx context.Context, query string, mediaT
 	return out, nil
 }
 
-func (a *App) collectionPluginTokens(ctx context.Context, lib core.Library, offset, limit int) ([]string, int, error) {
+func (a *App) collectionPluginTokens(ctx context.Context, lib core.Library, offset, limit int, title, desc bool) ([]string, int, error) {
 	if a.collections == nil || lib.CollectionID <= 0 {
 		return nil, 0, nil
 	}
-	return a.collections.SharedPluginPartTokens(ctx, lib.CollectionID, lib.PluginID, lib.KindKey, offset, limit)
+	return a.collections.SharedPluginPartTokens(ctx, lib.CollectionID, lib.PluginID, lib.KindKey, offset, limit, title, desc)
 }
 
 // pluginTitlesInLibrary reports which plugin RatingKeys belong to lib (applying

@@ -651,10 +651,19 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 			}
 			itemRefs[i] = token
 			if _, err := tx.ExecContext(ctx, `INSERT INTO collections_plugin_members
-				(spec_id,pos,shared,plugin_id,kind_key,item_ref,token,part_pos) VALUES(?,?,?,?,?,?,?,?)`,
-				id, i, shared, pid.PluginID, pid.KindKey, ref, token, partPos); err != nil {
+				(spec_id,pos,shared,plugin_id,kind_key,item_ref,token,part_pos,part_title) VALUES(?,?,?,?,?,?,?,?,?)`,
+				id, i, shared, pid.PluginID, pid.KindKey, ref, token, partPos, strings.ToLower(pid.PartTitle)); err != nil {
 				return time.Time{}, nil, err
 			}
+		}
+	}
+	if len(partPositions) > 0 {
+		if _, err := tx.ExecContext(ctx, `WITH ranked AS (
+			SELECT pos,ROW_NUMBER() OVER(PARTITION BY plugin_id,kind_key ORDER BY part_title,part_pos)-1 AS ordinal
+			FROM collections_plugin_members WHERE spec_id=? AND part_pos>=0
+		)
+		UPDATE collections_plugin_members AS p SET part_title_pos=r.ordinal FROM ranked r WHERE p.spec_id=? AND p.pos=r.pos`, id, id); err != nil {
+			return time.Time{}, nil, err
 		}
 	}
 	if writer, ok := s.pluginCatalog().(pluginCollectionIndexWriter); ok {

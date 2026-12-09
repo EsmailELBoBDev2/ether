@@ -43,6 +43,12 @@ WITH numbered AS (
 UPDATE collections_plugin_members AS p SET part_pos=n.ordinal FROM numbered n WHERE p.spec_id=n.spec_id AND p.pos=n.pos;
 CREATE INDEX collections_plugin_parts_page ON collections_plugin_members(spec_id,plugin_id,kind_key,part_pos,token) WHERE part_pos>=0;
 `)
+	store.Register("collections", 27, `
+ALTER TABLE collections_plugin_members ADD COLUMN part_title TEXT NOT NULL DEFAULT '';
+ALTER TABLE collections_plugin_members ADD COLUMN part_title_pos BIGINT NOT NULL DEFAULT -1;
+UPDATE collections_plugin_members SET part_title_pos=part_pos WHERE part_pos>=0;
+CREATE INDEX collections_plugin_parts_title_page ON collections_plugin_members(spec_id,plugin_id,kind_key,part_title_pos,token) WHERE part_title_pos>=0;
+`)
 }
 
 // PluginItemIdentity records the durable plugin item identity persisted on
@@ -54,7 +60,8 @@ type PluginItemIdentity struct {
 	LibraryID core.LibraryID
 	// A part has its own persistent rating key. Its parent ref is used for
 	// policy and ancestry, never to substitute the parent for this member.
-	Part bool
+	Part      bool
+	PartTitle string
 }
 
 type pluginCollectionIndexWriter interface {
@@ -691,8 +698,20 @@ func (s *Service) resolveLegacyPluginSection(ctx context.Context, slot int64) co
 		// Plugin library IDs are allocated in registration order and retained
 		// across restarts. Replay the historical encoder's linear probe in
 		// that order, including hidden and disabled kinds.
-		ids := make([]int, 0, len(sections))
-		for id, media := range sections {
+		installed := sections
+		if source, ok := s.pluginCatalog().(interface {
+			LegacyKindSections(context.Context) (map[int]core.MediaType, error)
+		}); ok {
+			known, err := source.LegacyKindSections(ctx)
+			if err != nil {
+				return unavailable
+			}
+			if known != nil {
+				installed = known
+			}
+		}
+		ids := make([]int, 0, len(installed))
+		for id, media := range installed {
 			if id > 0 && isPluginMediaType(string(media)) {
 				ids = append(ids, id)
 			}
@@ -701,7 +720,7 @@ func (s *Service) resolveLegacyPluginSection(ctx context.Context, slot int64) co
 		slots := make(map[int64]int, len(ids))
 		registered := make(map[core.MediaType]bool, len(ids))
 		for _, candidate := range ids {
-			media := sections[candidate]
+			media := installed[candidate]
 			if registered[media] {
 				continue
 			}
@@ -713,7 +732,7 @@ func (s *Service) resolveLegacyPluginSection(ctx context.Context, slot int64) co
 			slots[next] = candidate
 		}
 		id = slots[slot]
-		kind = sections[id]
+		kind = installed[id]
 		if id == 0 {
 			return unavailable
 		}

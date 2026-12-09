@@ -202,6 +202,9 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 		baseLen := len(p.baseWhere)
 		keyset := pageWhere[baseLen:]
 		order := strings.ReplaceAll(orderBy, "i.", "r.")
+		if strings.Contains(order,",") && strings.Contains(order," DESC,") {
+			order = strings.Replace(order,"r.item_ref ASC","r.item_ref DESC",1)
+		}
 		return "SELECT " + cols + " FROM " + from + " WHERE " + where + " AND " + p.baseWhere + keyset + " ORDER BY " + order + " LIMIT ?",
 			append(append(args, pageArgs...), limitPlusOne)
 	}
@@ -805,10 +808,9 @@ func (q BrowseQuery) browseKeyset(col, kind string, desc bool, cursor browseCurs
 	if q.CollectionID <= 0 {
 		return where, args
 	}
-	if desc {
-		return strings.ReplaceAll(where, "i.", "r."), args
-	}
-	return " AND (r." + col + ", r.item_ref) > (?, ?)", []any{args[0], args[2]}
+	op := ">"
+	if desc { op="<" }
+	return " AND (r."+col+", r.item_ref) "+op+" (?, ?)", []any{args[0],args[2]}
 }
 
 // browseOrderBy is the ORDER BY of a keyset browse over col: the sort column

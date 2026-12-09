@@ -159,7 +159,7 @@ func (s *Service) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id i
 			return err
 		}
 	}
-	if err := rebuildCollectionAnchors(ctx, tx, id, len(refs) > 0); err != nil {
+	if err := rebuildCollectionAnchors(ctx, tx, id, len(refs) >= collectionAnchorStride); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_revisions(collection_id,revision) VALUES(?,1)
@@ -187,8 +187,8 @@ func collectionIndexSource(isPG bool, orderBy string) string {
 	from := "plugin_collection_items r"
 	if !isPG && strings.Contains(orderBy, ",") {
 		fields := strings.Fields(orderBy)
-		column, dir := strings.TrimPrefix(fields[0], "i."), strings.ToLower(strings.TrimSuffix(fields[1], ","))
-		from += " INDEXED BY plugin_collection_" + column + "_" + dir
+		column := strings.TrimPrefix(fields[0], "i.")
+		from += " INDEXED BY plugin_collection_" + column + "_asc"
 	}
 	return collectionItemJoin(isPG, from)
 }
@@ -245,4 +245,24 @@ func (s *Service) CollectionMemberTally(ctx context.Context, q BrowseQuery) (int
 	tally, err := s.collectionBrowseTally(ctx, BrowseQuery{CollectionID: q.CollectionID, LibraryID: q.LibraryID,
 		Level: q.Level, Levels: q.Levels, AnyLevel: q.AnyLevel}, "", q.Level)
 	return tally.total, err
+}
+
+// LegacyKindSections returns the original plugin libraries in their persisted
+// registration identity. Derived collection libraries are not kind rows.
+func (s *Service) LegacyKindSections(ctx context.Context) (map[int]core.MediaType, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT library_id,plugin_id,kind_key FROM plugin_kinds WHERE library_id>0 ORDER BY library_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int]core.MediaType)
+	for rows.Next() {
+		var id int
+		var plugin, kind string
+		if err := rows.Scan(&id, &plugin, &kind); err != nil {
+			return nil, err
+		}
+		out[id] = core.PluginMediaType(plugin, kind)
+	}
+	return out, rows.Err()
 }

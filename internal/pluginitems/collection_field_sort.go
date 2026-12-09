@@ -33,7 +33,7 @@ const collectionFieldDelete = `DELETE FROM plugin_collection_fields
 
 const collectionFieldRebuild = `INSERT INTO plugin_collection_fields (collection_id,library_id,item_ref,field,v_int,v_real)
     SELECT r.collection_id,r.library_id,f.item_ref,f.field,f.v_int,f.v_real
-    FROM plugin_collection_items r CROSS JOIN plugin_item_fields f ON f.item_ref=r.item_ref AND f.v_text=''
+    FROM plugin_collection_items r JOIN plugin_item_fields f ON f.item_ref=r.item_ref AND f.v_text=''
     WHERE r.live=1`
 
 func init() {

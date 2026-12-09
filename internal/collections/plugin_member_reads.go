@@ -8,7 +8,7 @@ import (
 )
 
 // SharedPluginPartTokens seeks directly to a shared part's dense position.
-func (s *Service) SharedPluginPartTokens(ctx context.Context, id int64, plugin, kind string, offset, limit int) ([]string, int, error) {
+func (s *Service) SharedPluginPartTokens(ctx context.Context, id int64, plugin, kind string, offset, limit int, title, desc bool) ([]string, int, error) {
 	var count int
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT part_pos+1 FROM collections_plugin_members
 		WHERE spec_id=? AND plugin_id=? AND kind_key=? AND part_pos>=0 ORDER BY part_pos DESC LIMIT 1),0)`,
@@ -18,14 +18,21 @@ func (s *Service) SharedPluginPartTokens(ctx context.Context, id int64, plugin, 
 	if offset >= count || limit <= 0 {
 		return nil, count, nil
 	}
+	column, direction, op := "part_pos", "ASC", ">="
+	if title {
+		column = "part_title_pos"
+	}
+	if desc {
+		offset, direction, op = count-1-offset, "DESC", "<="
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT token FROM collections_plugin_members
-		WHERE spec_id=? AND plugin_id=? AND kind_key=? AND part_pos>=0 AND part_pos>=?
-		ORDER BY part_pos LIMIT ?`, id, plugin, kind, offset, limit)
+		WHERE spec_id=? AND plugin_id=? AND kind_key=? AND `+column+`>=0 AND `+column+op+`?
+		ORDER BY `+column+" "+direction+` LIMIT ?`, id, plugin, kind, offset, limit)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
-	tokens := make([]string, 0, min(limit, count-offset))
+	tokens := make([]string, 0, min(limit, count))
 	for rows.Next() {
 		var token string
 		if err := rows.Scan(&token); err != nil {

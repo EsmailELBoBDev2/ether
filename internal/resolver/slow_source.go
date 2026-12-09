@@ -33,7 +33,7 @@ const (
 )
 
 func init() {
-	store.Register("resolver", 16, `
+	store.Register("resolver_source_wait", 1, `
 CREATE TABLE resolver_source_wait (
   source_id TEXT PRIMARY KEY,
   useless_streak INTEGER NOT NULL DEFAULT 0,

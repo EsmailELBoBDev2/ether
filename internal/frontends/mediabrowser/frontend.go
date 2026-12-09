@@ -230,6 +230,7 @@ type instance struct {
 	pages       *browseCache
 	itemJSON    itemJSONCache
 	bookFiles   bookFileCache
+	listed      listedParents
 	credits     playCredits
 	personal    personalIdentityCache
 	views       viewFactCache

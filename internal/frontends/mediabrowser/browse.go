@@ -688,6 +688,8 @@ func (i *instance) browseRoutes() error {
 				if scope, e := i.versionScope(r, v); e == nil {
 					if target, e := i.host.VersionHandles.Resolve(i.identityContext(r), scope, wireID); e == nil && target.Item != 0 {
 						key, versionID, releaseID, err = target.Item, wireID, target.Release, nil
+					} else if target, ok := i.resolveListedItem(r, scope, wireID); ok {
+						key, versionID, releaseID, err = target.Item, wireID, target.Release, nil
 					}
 				}
 			}

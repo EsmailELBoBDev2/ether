@@ -29,7 +29,8 @@ type searchRefill struct {
 	done chan struct{}
 	live *liveSearch
 	// fresh is set once the refill has decided to search the indexers
-	// fresh, as a viewer's Play with nothing remembered would.
+	// fresh, as a viewer's fresh Play does: its rows can then feed that
+	// Play's early checks (searchPreparation.feedFrom).
 	fresh *atomic.Bool
 }
 
@@ -40,7 +41,7 @@ func (refill searchRefill) searchesFresh() bool {
 
 // logJoinedSearch records a viewer's Play joining a running refill: how old
 // the refill was, how long Play waited on it and what it took away.
-func (s *Service) logJoinedSearch(refill searchRefill, joined time.Time, fresh bool, results []core.Release, complete bool, err error) {
+func (s *Service) logJoinedSearch(refill searchRefill, joined time.Time, results []core.Release, complete bool, err error) {
 	outcome := "own_search"
 	switch {
 	case err != nil:
@@ -57,7 +58,6 @@ func (s *Service) logJoinedSearch(refill searchRefill, joined time.Time, fresh b
 	s.logger().Info("play joined running search",
 		"joined_age_ms", age,
 		"waited_ms", time.Since(joined).Milliseconds(),
-		"fresh", fresh,
 		"results", len(results),
 		"outcome", outcome,
 	)

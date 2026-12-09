@@ -1011,30 +1011,15 @@ func playbackSearch(ctx context.Context) bool {
 // A remembered miss must not delay an interactive lookup. Cached candidates
 // can still be reused when there is no negative verdict.
 func (s *Service) searchNeedsRefresh(ctx context.Context, title *core.Title, req core.SearchRequest) bool {
-	refresh, _ := s.searchRefresh(ctx, title, req)
-	return refresh
-}
-
-// searchRefresh is searchNeedsRefresh, and noEntry reports that it holds
-// only because nothing is known yet: no availability verdict and no cached
-// answer for req, not even an empty one. That is not a remembered miss, so
-// a fresh search already running for the title answers it as well as a new
-// one would (joinRunningSearchKey).
-func (s *Service) searchRefresh(ctx context.Context, title *core.Title, req core.SearchRequest) (refresh, noEntry bool) {
 	if known, available := s.Available(ctx, title.Key); known {
-		return !available, false
+		return !available
 	}
 	if _, unavailable := s.lastUnavailableChecked(ctx, int64(title.Key)); unavailable {
-		return true, false
+		return true
 	}
-	results, ok := s.peekSearchCacheFor(req)
-	return len(results) == 0, !ok
+	results, _ := s.peekSearchCacheFor(req)
+	return len(results) == 0
 }
-
-// joinRunningSearchKey marks a viewer's fresh Play search that may join a
-// detail page's fresh search already running for the same request
-// (searchCached), instead of starting a parallel one.
-type joinRunningSearchKey struct{}
 
 func (s *Service) logger() *slog.Logger {
 	if s != nil && s.log != nil {
@@ -1638,18 +1623,13 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// request that already knows about specific releases, the viewer
 	// picked a specific version, or the owner pinned a release.
 	forceFresh := retry || forgotten
-	joinRunning := false
 	pickedSlot := core.IsExplicitVersionSlotSelector(req.Prefer)
 	if route != nil && route.fallback {
 		// Reuse the search completed by the Usenet pass, if available.
 		forceFresh = false
 	} else if playbackSearch(ctx) && (!req.PreferredOnly || pickedSlot) {
 		followingSearch := hasExclude && core.IsAutoVersionSelector(req.Prefer) && s.activeLiveSearch(searchCacheKey(sreq)) != nil
-		if !forceFresh && !followingSearch {
-			var noEntry bool
-			forceFresh, noEntry = s.searchRefresh(ctx, t, sreq)
-			joinRunning = forceFresh && noEntry
-		}
+		forceFresh = forceFresh || (!followingSearch && s.searchNeedsRefresh(ctx, t, sreq))
 	} else if !forceFresh && !hasExclude && req.Prefer == "" && pin == nil && len(discovered) == 0 && len(library) == 0 {
 		if e, ok := s.getAvailability(ctx, int64(t.Key)); ok && !e.available {
 			// With cached-only off, a remembered unavailable answer older
@@ -1691,7 +1671,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if hdrAuto {
 		previous, refresh := s.preparedHDRRefresh(ctx, req, sreq, profile, prepared)
 		forceFresh = forceFresh || refresh
-		joinRunning = joinRunning && !refresh
 		previousResults = previous
 	}
 	searchStart := time.Now()
@@ -1719,8 +1698,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	cachedIncomplete := false
 	if !cached {
 		searchCtx, hitCoverage := core.WithSearchCoverage(searchCtx)
-		if joinRunning {
-			searchCtx = context.WithValue(searchCtx, joinRunningSearchKey{}, true)
+		if retry || forgotten {
+			// Answers another search fetched are not what this one is for.
+			searchCtx = core.WithOwnSourceRequests(searchCtx)
 		}
 		results, cached, searchErr = s.searchWithNumbering(searchCtx, &sreq, forceFresh)
 		_, gapOnly := hitCoverage.GapOnly()
@@ -2793,15 +2773,12 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	var mark refillMark
 	// A detail search starts before playback preparation. Join it rather
 	// than spending a second set of indexer requests for the same title.
-	// A fresh Play joins only a refill that searches fresh too, and only
-	// when nothing was remembered about the title (joinRunningSearchKey).
-	joinFresh := fresh && playbackSearch(ctx) && ctx.Value(joinRunningSearchKey{}) != nil
-	if (!fresh || joinFresh) && ctx.Value(refillSearchContextKey{}) == nil {
+	if !fresh && ctx.Value(refillSearchContextKey{}) == nil {
 		s.bgMu.Lock()
 		refill := s.refills[key]
 		mark = s.refillRetryAfter[key]
 		s.bgMu.Unlock()
-		if refill.done != nil && (!fresh || refill.searchesFresh()) {
+		if refill.done != nil {
 			// Source preparation can use live candidates from the refill.
 			// Keep the same bound on waiting before starting its own search.
 			var bound <-chan time.Time
@@ -2815,20 +2792,12 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 			joined := time.Now()
 			results, complete, err := refill.wait(ctx, req, prep, bound)
 			if playbackSearch(ctx) {
-				s.logJoinedSearch(refill, joined, fresh, results, complete, err)
+				s.logJoinedSearch(refill, joined, results, complete, err)
 			}
 			if err != nil || len(results) > 0 {
 				core.NoteSearchIncomplete(ctx)
 				gather.MarkIncomplete()
 				return results, false, err
-			}
-			if fresh {
-				// The refill searched fresh moments ago. Its whole answer
-				// with releases is what this Play's own search would ask
-				// for; an empty or partial one is not, so Play searches.
-				if e, ok := s.searchEntryFor(req); complete && ok && !e.incomplete && len(e.results) > 0 {
-					return fromCache(e), false, nil
-				}
 			}
 			entry, cacheHit = readCache()
 			if complete && speculative {
@@ -2853,6 +2822,17 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 			s.finishLiveSearch(ls, nil)
 		}
 		return nil, false, errSpeculativePaused
+	}
+	// A fresh Play never waits on a detail page's search, but its early
+	// checks take that search's rows as they arrive, while Play's own
+	// requests share the same sources' requests (newznab searchFlights).
+	if fresh && early != nil && playbackSearch(ctx) && ctx.Value(refillSearchContextKey{}) == nil {
+		s.bgMu.Lock()
+		refill := s.refills[key]
+		s.bgMu.Unlock()
+		if refill.done != nil && refill.searchesFresh() {
+			defer early.feedFrom(s, refill, req)()
+		}
 	}
 	// Keep fleet coverage separate from other searches in this Resolve.
 	// An early handoff marks the caller incomplete while the fleet can

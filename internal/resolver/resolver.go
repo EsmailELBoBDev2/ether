@@ -301,7 +301,7 @@ func (e searchCacheEntry) serves(req core.SearchRequest) bool {
 	if c := courEnrichment(req); c != "" && c != courEnrichment(e.req) {
 		return false
 	}
-	if abs := releaseparse.AnimeSearchEpisodeToken(req); abs != "" && abs != releaseparse.AnimeSearchEpisodeToken(e.req) {
+	if tokens := releaseparse.AnimeSearchEpisodeTokens(req); len(tokens) > 0 && !slices.Equal(tokens, releaseparse.AnimeSearchEpisodeTokens(e.req)) {
 		return false
 	}
 	return true
@@ -2520,6 +2520,9 @@ func withSearchEnrichment(req, from core.SearchRequest) core.SearchRequest {
 	req.AltSeason, req.AltEpisode = from.AltSeason, from.AltEpisode
 	req.ReleaseAliases, req.ReleasePackTargets, req.ReleaseNumberingKnown = from.ReleaseAliases, from.ReleasePackTargets, from.ReleaseNumberingKnown
 	req.Cour, req.CourEpisode, req.CourTVDBSeason, req.CourTVDBEpisode = from.Cour, from.CourEpisode, from.CourTVDBSeason, from.CourTVDBEpisode
+	if req.ShowEpisodeCount == 0 && from.ShowEpisodeCount > 0 {
+		req.ShowEpisodeCount = from.ShowEpisodeCount
+	}
 	return req
 }
 

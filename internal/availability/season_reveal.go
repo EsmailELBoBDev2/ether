@@ -199,6 +199,9 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 			if ep.ShowYear == 0 {
 				ep.ShowYear = show.Year
 			}
+			if ep.ShowEpisodeCount == 0 && show.LeafCount > 0 {
+				ep.ShowEpisodeCount = show.LeafCount
+			}
 			if ep.Language == "" {
 				ep.Language = show.Language
 			}

@@ -368,6 +368,9 @@ func (h *consoleAPI) season(w http.ResponseWriter, r *http.Request) {
 			if ep.ShowYear == 0 {
 				ep.ShowYear = showTitle.Year
 			}
+			if ep.ShowEpisodeCount == 0 && showTitle.LeafCount > 0 {
+				ep.ShowEpisodeCount = showTitle.LeafCount
+			}
 			if ep.ShowIDs == (core.IDs{}) {
 				ep.ShowIDs = showTitle.IDs
 			}

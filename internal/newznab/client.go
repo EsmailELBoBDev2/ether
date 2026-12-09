@@ -1147,8 +1147,9 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	// every other request stay as they were.
 	if req.Anime {
 		fmt.Fprintf(h, "|anime:%d", req.AbsoluteEpisode)
-		if token := releaseparse.AnimeSearchEpisodeToken(req); token != "" && token != fmt.Sprintf("%02d", releaseparse.AnimeSearchEpisode(req)) {
-			fmt.Fprintf(h, "|absolute-token:%s", token)
+		if tokens := releaseparse.AnimeSearchEpisodeTokens(req); len(tokens) > 0 &&
+			(len(tokens) > 1 || tokens[0] != fmt.Sprintf("%02d", releaseparse.AnimeSearchEpisode(req))) {
+			fmt.Fprintf(h, "|absolute-token:%s", strings.Join(tokens, ","))
 		}
 		if req.Cour > 0 && req.CourEpisode > 0 {
 			fmt.Fprintf(h, "|cour:%d:%d", req.Cour, req.CourEpisode)
@@ -1306,9 +1307,13 @@ func composeKanaMarks(s string) string {
 	return string(out)
 }
 
-// foldSearchTitle removes diacritics ("Anéis" → "Aneis", "Ёлки" → "Елки").
+// FoldSearchTitle removes diacritics ("Anéis" → "Aneis", "Ёлки" → "Елки").
 // The kana voiced marks stay: they change the word (ド is not ト), so
 // "メイドインアビス" must not become "メイトインアヒス".
+func FoldSearchTitle(s string) string {
+	return foldSearchTitle(s)
+}
+
 func foldSearchTitle(s string) string {
 	var b strings.Builder
 	kanaBase := false
@@ -1535,7 +1540,7 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		// Anime releases are numbered from the series start ("Show - 1071")
 		// and indexers rarely map them to seasons: search the absolute
 		// number too. Identity checks still require the title and number.
-		if token := releaseparse.AnimeSearchEpisodeToken(req); token != "" {
+		for _, token := range releaseparse.AnimeSearchEpisodeTokens(req) {
 			for _, title := range titles {
 				v := base()
 				v.Set("t", "search")
@@ -2328,11 +2333,18 @@ func (c *Client) rescueAttempts(req core.SearchRequest, caps *Caps, packsFirst b
 		// episode/bare-episode/air-date queries before falling back to broad
 		// season-pack queries.
 		if req.Season > 0 && req.Episode > 0 {
+			animeTokens := releaseparse.AnimeSearchEpisodeTokens(req)
 			for _, alt := range altTitles {
 				vSE := base()
 				vSE.Set("t", "search")
 				vSE.Set("q", fmt.Sprintf("%s S%02dE%02d", alt, req.Season, req.Episode))
 				add(vSE)
+				for _, token := range animeTokens {
+					vAbs := base()
+					vAbs.Set("t", "search")
+					vAbs.Set("q", alt+" "+token)
+					add(vAbs)
+				}
 				if req.Season == 1 || req.Episode >= 100 || nonLatinOriginal {
 					vEp := base()
 					vEp.Set("t", "search")

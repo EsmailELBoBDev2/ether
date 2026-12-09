@@ -64,6 +64,9 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 				}
 				ep.ShowKey, ep.ShowIDs = show.Key, show.IDs
 				ep.ShowTitle, ep.ShowOriginalTitle, ep.ShowYear = show.Title, show.OriginalTitle, show.Year
+				if ep.ShowEpisodeCount == 0 && show.LeafCount > 0 {
+					ep.ShowEpisodeCount = show.LeafCount
+				}
 				if ep.Language == "" {
 					ep.Language = show.Language
 				}

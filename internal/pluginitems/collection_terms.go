@@ -51,8 +51,14 @@ func init() {
 	pgDDL := strings.NewReplacer("term TEXT", `term TEXT COLLATE "C"`, "sort_title TEXT", `sort_title TEXT COLLATE "C"`,
 		"item_ref TEXT", `item_ref TEXT COLLATE "C"`).Replace(collectionTermDDL) + pgCollectionTermsFunctions
 	store.Register("pluginitems", 40, `SELECT 1;`)
+	const sqliteOrderTrigger = `
+CREATE TRIGGER IF NOT EXISTS plugin_collection_term_order AFTER UPDATE OF sort_title ON plugin_collection_items
+WHEN OLD.sort_title<>NEW.sort_title BEGIN
+ UPDATE plugin_collection_terms SET sort_title=NEW.sort_title WHERE collection_id=NEW.collection_id AND source_ref=NEW.source_ref AND item_ref=NEW.item_ref;
+END;
+`
 	store.RegisterSQLiteApply("pluginitems", 40, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, collectionTermDDL); err != nil {
+		if _, err := tx.ExecContext(ctx, collectionTermDDL+sqliteOrderTrigger); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, sqliteCollectionTermsInsert(`r.live=1`))
@@ -106,6 +112,15 @@ BEGIN
  RETURN NULL;
 END;
 $$;
+CREATE OR REPLACE FUNCTION plugin_collection_term_order() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ UPDATE plugin_collection_terms SET sort_title=NEW.sort_title WHERE collection_id=NEW.collection_id AND source_ref=NEW.source_ref AND item_ref=NEW.item_ref;
+ RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS plugin_collection_term_order ON plugin_collection_items;
+CREATE TRIGGER plugin_collection_term_order AFTER UPDATE OF sort_title ON plugin_collection_items
+FOR EACH ROW WHEN (OLD.sort_title<>NEW.sort_title) EXECUTE FUNCTION plugin_collection_term_order();
 DROP TRIGGER IF EXISTS plugin_refresh_collection_terms ON plugin_items;
 CREATE TRIGGER plugin_refresh_collection_terms AFTER UPDATE OF search_tsv,sort_title OR DELETE ON plugin_items
  FOR EACH ROW EXECUTE FUNCTION plugin_refresh_collection_terms();

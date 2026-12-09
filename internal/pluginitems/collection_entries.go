@@ -3,8 +3,11 @@ package pluginitems
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -46,12 +49,14 @@ UPDATE plugin_collection_tallies SET total=total-(
 ) WHERE collection_id IN (SELECT collection_id FROM plugin_collection_items WHERE source_ref=OLD.item_ref AND live=1);
 `
 
-const updateCollectionEntry = `UPDATE plugin_collection_items SET
+var updateCollectionEntry = fmt.Sprintf(`UPDATE plugin_collection_items SET
     library_id=NEW.library_id,level=NEW.level,parent_ref=NEW.parent_ref,
     sort_title=CASE WHEN part_key=0 THEN NEW.sort_title ELSE sort_title END,
     added_at=NEW.added_at,released=NEW.released,year=NEW.year,rating=NEW.rating,
-    idx=CASE WHEN part_key=0 THEN NEW.idx ELSE idx END,rating_level=NEW.rating_level,live=1
-    WHERE source_ref=NEW.item_ref;`
+    idx=CASE WHEN part_key=0 THEN NEW.idx ELSE idx END,rating_level=NEW.rating_level,
+    live=CASE WHEN part_key>0 AND part_key<%d AND NOT EXISTS(SELECT 1 FROM plugin_item_parts p WHERE p.seq=part_key-%d) THEN 0 ELSE 1 END
+    WHERE source_ref=NEW.item_ref;`, core.PluginKeyOffset+core.PluginKeyMaxSeq, core.PluginKeyOffset)
+
 const deleteCollectionEntry = `UPDATE plugin_collection_items SET live=0 WHERE source_ref=OLD.item_ref;`
 
 func init() {
@@ -60,7 +65,7 @@ func init() {
 		ddl += fmt.Sprintf("CREATE INDEX IF NOT EXISTS plugin_collection_rating_%s ON plugin_collection_items(collection_id,library_id,rating_level,%s,item_ref) WHERE live=1;\n", col, col)
 	}
 	const columns = collectionItemSortColumns + ", rating_level"
-	const sqliteTriggers = `
+	sqliteTriggers := `
 DROP TRIGGER IF EXISTS plugin_collection_item_insert;
 DROP TRIGGER IF EXISTS plugin_collection_item_update;
 DROP TRIGGER IF EXISTS plugin_collection_item_delete;
@@ -68,7 +73,7 @@ CREATE TRIGGER plugin_collection_item_insert AFTER INSERT ON plugin_items BEGIN 
 CREATE TRIGGER plugin_collection_item_update AFTER UPDATE OF ` + columns + ` ON plugin_items BEGIN ` + collectionEntryTallySubtract + updateCollectionEntry + collectionEntryTallyAdd + ` END;
 CREATE TRIGGER plugin_collection_item_delete AFTER DELETE ON plugin_items BEGIN ` + collectionEntryTallySubtract + deleteCollectionEntry + ` END;
 `
-	const pgTriggers = `
+	pgTriggers := `
 CREATE OR REPLACE FUNCTION plugin_sync_collection_item() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP='DELETE' THEN ` + collectionEntryTallySubtract + deleteCollectionEntry + `
@@ -97,4 +102,69 @@ CREATE TRIGGER plugin_collection_item_sync AFTER INSERT OR UPDATE OF ` + columns
 			return err
 		}, nil
 	})
+}
+
+// Stored part resolution may rename or remove a previously picked chapter.
+// Update its ordered row and tally in the same part transaction.
+func (s *Service) refreshPickedStoredPartsTx(ctx context.Context, tx *sql.Tx, ref core.ItemRef) error {
+	rows, err := tx.QueryContext(ctx, `SELECT collection_id,part_key,library_id,level,parent_ref,live
+		FROM plugin_collection_items WHERE source_ref=? AND part_key>? AND part_key<?`,
+		ref, core.PluginKeyOffset, core.PluginKeyOffset+core.PluginKeyMaxSeq)
+	if err != nil {
+		return err
+	}
+	type entry struct {
+		collection, key, library int64
+		level, parent            string
+		live                     int
+	}
+	var picks []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.collection, &e.key, &e.library, &e.level, &e.parent, &e.live); err != nil {
+			rows.Close()
+			return err
+		}
+		picks = append(picks, e)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || len(picks) == 0 {
+		return err
+	}
+	for _, pick := range picks {
+		var title string
+		var index int
+		err := tx.QueryRowContext(ctx, `SELECT name,part_index FROM plugin_item_parts WHERE item_ref=? AND seq=?`,
+			ref, pick.key-core.PluginKeyOffset).Scan(&title, &index)
+		live := 1
+		if errors.Is(err, sql.ErrNoRows) {
+			live = 0
+		} else if err != nil {
+			return err
+		}
+		if title == "" {
+			title = fmt.Sprintf("Part %d", index+1)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE plugin_collection_items SET part_title=?,sort_title=?,idx=?,live=?
+			WHERE collection_id=? AND part_key=? AND source_ref=?`, title, strings.ToLower(title), index+1, live, pick.collection, pick.key, ref); err != nil {
+			return err
+		}
+		if delta := live - pick.live; delta != 0 {
+			root := store.BoolInt(pick.parent == "")
+			if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_tallies(collection_id,library_id,level,root,total) VALUES(?,?,?,?,?)
+				ON CONFLICT(collection_id,library_id,level,root) DO UPDATE SET total=plugin_collection_tallies.total+excluded.total`,
+				pick.collection, pick.library, pick.level, root, delta); err != nil {
+				return err
+			}
+		}
+	}
+	if store.DialectOf(s.db) == store.Postgres {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_terms WHERE source_ref=?`, ref); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, pgCollectionTermsInsert(`r.source_ref=? AND r.live=1`), ref)
+		return err
+	}
+	return refreshSQLiteCollectionTerms(ctx, tx, ref)
 }

@@ -717,8 +717,8 @@ func (s *Service) Purge(ctx context.Context, id core.LibraryID) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO libraries_retired_plugin_kinds(id,plugin_id,kind_key)
-		SELECT id,plugin_id,kind_key FROM libraries WHERE id=? AND deleted=0 AND source='plugin'
+	if _, err := tx.ExecContext(ctx, `INSERT INTO libraries_retired_identities(id,plugin_id,kind_key)
+		SELECT id,plugin_id,kind_key FROM libraries WHERE id=? AND deleted=0
 		ON CONFLICT(id) DO NOTHING`, id); err != nil {
 		return err
 	}
@@ -735,8 +735,19 @@ func (s *Service) Purge(ctx context.Context, id core.LibraryID) error {
 // LegacyPluginSections includes retired kind identities so removing the
 // former owner of a hash slot cannot transfer that slot to another kind.
 func (s *Service) LegacyPluginSections(ctx context.Context) (map[int]core.MediaType, error) {
+	// A pre-upgrade hard deletion leaves a gap in the never-reused ID
+	// sequence. Its old kind is unknowable, so there is no safe replay.
+	var complete bool
+	if err := s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM (
+		SELECT id FROM libraries UNION SELECT id FROM libraries_retired_identities
+	) identities)=(SELECT next-1 FROM libraries_seq WHERE id=1)`).Scan(&complete); err != nil {
+		return nil, err
+	}
+	if !complete {
+		return map[int]core.MediaType{}, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,plugin_id,kind_key FROM libraries WHERE source='plugin'
-		UNION ALL SELECT id,plugin_id,kind_key FROM libraries_retired_plugin_kinds`)
+		UNION ALL SELECT id,plugin_id,kind_key FROM libraries_retired_identities WHERE plugin_id<>'' AND kind_key<>''`)
 	if err != nil {
 		return nil, err
 	}

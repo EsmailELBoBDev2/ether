@@ -50,10 +50,9 @@ const (
 
 // KindCatalogDeps configures a KindCatalog adapter.
 type KindCatalogDeps struct {
-	ScheduleNow      func() time.Time
-	TitleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
-	TitlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
-	CollectionTokens func(context.Context, core.Library, int, int, bool, bool) ([]string, int, error)
+	ScheduleNow     func() time.Time
+	TitleInLibrary  func(context.Context, core.Library, core.RatingKey) (bool, error)
+	TitlesInLibrary func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
 
 	Manager           *plugins.Manager
 	Libraries         *libraries.Service
@@ -93,12 +92,11 @@ type liveSearchMemo struct {
 // experience.PluginLibraries so client surfaces read exclusively from the
 // local store on browse, detail, children and facet paths.
 type KindCatalog struct {
-	scheduleNow      func() time.Time
-	hostKindsMu      sync.RWMutex
-	hostKinds        map[string]*HostKind
-	titleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
-	titlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
-	collectionTokens func(context.Context, core.Library, int, int, bool, bool) ([]string, int, error)
+	scheduleNow     func() time.Time
+	hostKindsMu     sync.RWMutex
+	hostKinds       map[string]*HostKind
+	titleInLibrary  func(context.Context, core.Library, core.RatingKey) (bool, error)
+	titlesInLibrary func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
 
 	syncCtx           context.Context
 	mgr               *plugins.Manager
@@ -152,7 +150,6 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 		syncCtx:           syncCtx,
 		titleInLibrary:    deps.TitleInLibrary,
 		titlesInLibrary:   deps.TitlesInLibrary,
-		collectionTokens:  deps.CollectionTokens,
 		mgr:               deps.Manager,
 		libs:              deps.Libraries,
 		items:             deps.Items,
@@ -587,93 +584,6 @@ func (c *KindCatalog) CollectionBrowseRevision(ctx context.Context, lib core.Lib
 	return fmt.Sprintf("%x", sum[:]), nil
 }
 
-func (c *KindCatalog) collectionMemberTokens(ctx context.Context, lib core.Library, offset, limit int, title, desc bool) ([]string, int, error) {
-	if lib.Source != core.LibraryCollection || lib.CollectionID <= 0 || c.collectionTokens == nil {
-		return nil, 0, nil
-	}
-	return c.collectionTokens(ctx, lib, offset, limit, title, desc)
-}
-
-func (c *KindCatalog) CollectionPartLayout(ctx context.Context, lib core.Library, q frontend.ItemQuery) (items, parts int, exact bool, err error) {
-	_, parts, err = c.collectionMemberTokens(ctx, lib, 0, 0, false, false)
-	if err != nil || parts == 0 {
-		return 0, parts, false, err
-	}
-	_, bq, matched, err := c.browseQuery(ctx, lib, q, "", 1)
-	if err != nil || !matched {
-		return 0, parts, false, err
-	}
-	exact = bq.Policy.Passive() && bq.ScopePolicy.Passive() && bq.TabPolicy.Passive()
-	items, err = c.items.CollectionMemberTally(ctx, bq)
-	return items, parts, exact, err
-}
-
-// CollectionPartTitles projects picked audiobook parts by their own keys.
-// The ordinary item index does not contain synthetic or stored part rows.
-func (c *KindCatalog) CollectionPartTitles(ctx context.Context, lib core.Library, q frontend.ItemQuery) ([]core.Title, error) {
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 200
-	}
-	tokens, _, err := c.collectionMemberTokens(ctx, lib, max(0, q.Offset), min(limit, 500), q.Sort == core.SortTitle || (q.Sort == "" && q.Filter.Query == ""), q.Desc)
-	if err != nil {
-		return nil, err
-	}
-	var keys []core.RatingKey
-	for _, token := range tokens {
-		if key, err := core.ParseRatingKey(token); err == nil && key.IsPluginKey() {
-			keys = append(keys, key)
-		}
-	}
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	views, err := c.ItemsMany(core.WithNoContainerExpand(ctx), keys)
-	if err != nil {
-		return nil, err
-	}
-	allowed, err := c.MembersOf(ctx, lib, keys)
-	if err != nil {
-		return nil, err
-	}
-	if len(q.Filter.TabRules) > 0 || q.Filter.TabFallback != "" {
-		rec, err := c.kindForLibrary(ctx, lib)
-		if err != nil {
-			return nil, err
-		}
-		parentKeys := make([]core.RatingKey, 0, len(views))
-		for _, view := range views {
-			parentKeys = append(parentKeys, view.Title.ParentKey)
-		}
-		parents, err := c.items.GetByKeys(ctx, parentKeys)
-		if err != nil {
-			return nil, err
-		}
-		refs := make([]core.ItemRef, 0, len(parents))
-		for _, parent := range parents {
-			refs = append(refs, parent.Item.Ref)
-		}
-		tab := core.Library{ID: rec.LibraryID, Rules: q.Filter.TabRules, VisibilityDefault: q.Filter.TabFallback}
-		visible, err := c.items.FilterVisibleRefs(core.WithDiscoverabilityRules(ctx), tab, refs)
-		if err != nil {
-			return nil, err
-		}
-		for key, view := range views {
-			if !visible[parents[view.Title.ParentKey].Item.Ref] {
-				delete(allowed, key)
-			}
-		}
-	}
-	out := make([]core.Title, 0, len(keys))
-	for _, key := range keys {
-		if view, ok := views[key]; ok && allowed[key] {
-			view.Title.LibraryID = lib.ID
-			out = append(out, view.Title)
-		}
-	}
-	return out, nil
-}
-
 // RootMediaType implements experience.PluginLibraries.
 func (c *KindCatalog) RootMediaType(ctx context.Context, lib core.Library) core.MediaType {
 	if c == nil || c.items == nil {
@@ -1099,7 +1009,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		CheapTotal:   q.CheapTotal,
 		Policy:       policy,
 		LibraryID:    rec.LibraryID,
-		CollectionID: lib.CollectionID, CollectionOffset: q.Offset, ScopePolicy: scopePolicy,
+		CollectionID: lib.CollectionID, ScopePolicy: scopePolicy,
 		ViewerID:         core.CatalogViewerID(ctx),
 		Level:            level,
 		Levels:           levels,

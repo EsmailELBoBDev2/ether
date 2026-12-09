@@ -295,15 +295,21 @@ func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
 		t.Fatalf("parts-only rating presence = %v, %v", rated, err)
 	}
 	partsQuery := frontend.ItemQuery{Filter: core.Filter{TabFallback: "show"}}
-	if visible, err := kc.CollectionPartTitles(ctx, partsLib, partsQuery); err != nil || len(visible) != 2 {
+	if visible, err := kc.Browse(ctx, partsLib, partsQuery, "", 2); err != nil || len(visible.Items) != 2 {
 		t.Fatalf("visible tab parts = %+v, %v", visible, err)
 	}
-	if descending, err := kc.CollectionPartTitles(ctx, partsLib, frontend.ItemQuery{Sort: core.SortTitle, Desc: true, Offset: 1, Limit: 1}); err != nil || len(descending) != 1 || descending[0].Key != parts[0].Key {
+	descQuery := frontend.ItemQuery{Sort: core.SortTitle, Desc: true}
+	firstPart, err := kc.Browse(ctx, partsLib, descQuery, "", 1)
+	if err != nil || len(firstPart.Items) != 1 || firstPart.Items[0].Key != parts[1].Key || firstPart.NextCursor == "" {
+		t.Fatalf("first descending part = %+v, %v", firstPart, err)
+	}
+	descending, err := kc.Browse(ctx, partsLib, descQuery, firstPart.NextCursor, 1)
+	if err != nil || len(descending.Items) != 1 || descending.Items[0].Key != parts[0].Key {
 		t.Fatalf("part title seek = %+v, %v", descending, err)
 	}
 
 	partsQuery.Filter.TabFallback = "hide"
-	if hidden, err := kc.CollectionPartTitles(ctx, partsLib, partsQuery); err != nil || len(hidden) != 0 {
+	if hidden, err := kc.Browse(ctx, partsLib, partsQuery, "", 2); err != nil || len(hidden.Items) != 0 {
 		t.Fatalf("hidden tab parts = %+v, %v", hidden, err)
 	}
 

@@ -716,13 +716,6 @@ func (p appPluginCatalog) SearchTitles(ctx context.Context, query string, mediaT
 	return out, nil
 }
 
-func (a *App) collectionPluginTokens(ctx context.Context, lib core.Library, offset, limit int, title, desc bool) ([]string, int, error) {
-	if a.collections == nil || lib.CollectionID <= 0 {
-		return nil, 0, nil
-	}
-	return a.collections.SharedPluginPartTokens(ctx, lib.CollectionID, lib.PluginID, lib.KindKey, offset, limit, title, desc)
-}
-
 // pluginTitlesInLibrary reports which plugin RatingKeys belong to lib (applying
 // the home plugin library's visibility rules, lib's own visibility rules, and
 // for a plugin-backed LibraryCollection, membership in lib.CollectionID). When

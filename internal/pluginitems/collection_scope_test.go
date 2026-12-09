@@ -180,7 +180,7 @@ func TestCollectionDeepOffsetUsesAnchors(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ sort, want string }{{"title", "row-700"}, {"year:desc", "row-099"}} {
-		q := BrowseQuery{LibraryID: 10, CollectionID: 13, CollectionOffset: 700, Level: "series", Limit: 1, Sort: tc.sort}
+		q := BrowseQuery{LibraryID: 10, CollectionID: 13, Level: "series", Limit: 1, Sort: tc.sort}
 		cursor, skipped, ok, err := s.SkipBrowse(ctx, q, 700)
 		if err != nil || !ok || skipped != 700 || cursor == "" {
 			t.Fatalf("%s seek = %q %d %v %v", tc.sort, cursor, skipped, ok, err)
@@ -247,7 +247,7 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	if err != nil || len(next.Items) != 1 || next.Items[0].Key == first.Items[0].Key {
 		t.Fatalf("next search page = %+v, %v", next, err)
 	}
-	browse := BrowseQuery{CollectionID: 41, CollectionOffset: 300, LibraryID: 10, AnyLevel: true, MaxContentRating: "PG", Limit: 20}
+	browse := BrowseQuery{CollectionID: 41, LibraryID: 10, AnyLevel: true, MaxContentRating: "PG", Limit: 20}
 	cursor, skipped, ok, err := s.SkipBrowse(ctx, browse, 300)
 	if err != nil || !ok || skipped != 300 || cursor == "" {
 		t.Fatalf("cold filtered offset = %q, %d, %t, %v", cursor, skipped, ok, err)

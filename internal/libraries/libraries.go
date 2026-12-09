@@ -24,7 +24,7 @@ func init() {
 	const metadataSource = `ALTER TABLE libraries ADD COLUMN metadata_source TEXT NOT NULL DEFAULT '';`
 	store.Register("libraries", 16, metadataSource)
 	store.Register("libraries", 17, `
-CREATE TABLE libraries_retired_plugin_kinds (
+CREATE TABLE libraries_retired_identities (
 	id BIGINT PRIMARY KEY,
 	plugin_id TEXT NOT NULL,
 	kind_key TEXT NOT NULL

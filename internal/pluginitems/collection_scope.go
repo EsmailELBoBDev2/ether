@@ -284,11 +284,3 @@ func (s *Service) collectionBrowseTally(ctx context.Context, q BrowseQuery, pare
 	tally.totalExact = err == nil
 	return tally, err
 }
-
-// CollectionMemberTally reads the build's stored item count for this level
-// selection. Consumers use it only as an estimate when applying policies.
-func (s *Service) CollectionMemberTally(ctx context.Context, q BrowseQuery) (int, error) {
-	tally, err := s.collectionBrowseTally(ctx, BrowseQuery{CollectionID: q.CollectionID, LibraryID: q.LibraryID,
-		Level: q.Level, Levels: q.Levels, AnyLevel: q.AnyLevel}, "", q.Level)
-	return tally.total, err
-}

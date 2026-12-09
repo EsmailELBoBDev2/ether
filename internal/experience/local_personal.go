@@ -299,7 +299,7 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 }
 
 func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, device core.Device, viewID string, lib core.Library, q frontend.ItemQuery) (core.Page, bool, error) {
-	if lib.Source != core.LibraryLocalFolders || shouldSkipLocalPersonalMerge(ctx) {
+	if lib.Source != core.LibraryLocalFolders || shouldSkipLocalPersonalMerge(ctx) || isCrossLibraryBrowse(ctx) {
 		return core.Page{}, false, nil
 	}
 	if q.CollectionKey != 0 || q.CatalogueOnly || wantsCataloguePerson(q.Filter) {
@@ -308,10 +308,6 @@ func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, d
 	if strings.EqualFold(q.Level, "folder") || strings.EqualFold(q.Level, "video") {
 		page, err := s.pageAndFilterPersonal(ctx, v, lib, 0, q)
 		return page, true, err
-	}
-	// Global cross-library root browse keeps personal items out of global surfaces.
-	if isCrossLibraryBrowse(ctx) {
-		return core.Page{}, false, nil
 	}
 	wantsPersonal := wantsPersonalUnservedType(q.UnservedTypes)
 	wantsCatUnserved := wantsCatalogueUnservedType(q.UnservedTypes)

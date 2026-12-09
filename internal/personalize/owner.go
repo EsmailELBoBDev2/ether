@@ -545,7 +545,10 @@ func (e *Engine) filterLibraryCandItems(ctx context.Context, sectionID int, item
 		keys[i] = it.t.Key
 	}
 	members, _, scoped, err := e.opts.LibraryMembers(ctx, core.LibraryID(sectionID), keys)
-	if err != nil || !scoped {
+	if err != nil {
+		return nil
+	}
+	if !scoped {
 		return items
 	}
 	out := make([]candItem, 0, len(items))

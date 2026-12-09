@@ -147,39 +147,32 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 			}
 			return core.Page{Items: out, Total: total, TotalExact: true}, nil
 		default:
-			window := max(q.Offset, 0) + max(q.Limit, 200)
-			if q.Limit <= 0 || window > 5000 {
-				window = 5000
+			limit := q.Limit
+			if limit <= 0 {
+				limit = 200
 			}
-			folders, fTotal, err := svc.ListPersonalFolders(vctx, lib.ID, parentPath, true, window, 0)
+			limit = min(limit, 5000)
+			offset := max(q.Offset, 0)
+			folders, fTotal, err := svc.ListPersonalFolders(vctx, lib.ID, parentPath, true, limit, offset)
 			if err != nil {
 				if errors.Is(err, localmedia.ErrNotFound) {
 					return core.Page{}, core.ErrNotFound
 				}
 				return core.Page{}, err
 			}
-			rem := max(window-len(folders), 1)
-			vOffset := 0
-			if q.Offset > fTotal {
-				vOffset = q.Offset - fTotal
-			}
-			items, vTotal, err := svc.ListPersonalSubtreeVideos(vctx, lib.ID, parentPath, sortByMtimeDesc, rem, vOffset)
+			// The video query also returns the total, even when folders fill this page.
+			remaining := limit - len(folders)
+			items, vTotal, err := svc.ListPersonalSubtreeVideos(vctx, lib.ID, parentPath, sortByMtimeDesc, max(remaining, 1), max(offset-fTotal, 0))
 			if err != nil {
 				return core.Page{}, err
 			}
 			total := fTotal + vTotal
-			out := make([]core.Title, 0, len(folders)+len(items))
-			if q.Offset < fTotal {
-				startF := min(max(q.Offset, 0), len(folders))
-				for i := startF; i < len(folders); i++ {
-					out = append(out, personalFolderTitle(folders[i]))
-				}
+			out := make([]core.Title, 0, len(folders)+min(remaining, len(items)))
+			for _, folder := range folders {
+				out = append(out, personalFolderTitle(folder))
 			}
-			for i := range items {
-				out = append(out, personalItemTitle(items[i]))
-			}
-			if q.Limit > 0 && len(out) > q.Limit {
-				out = out[:q.Limit]
+			for _, item := range items[:min(remaining, len(items))] {
+				out = append(out, personalItemTitle(item))
 			}
 			return core.Page{Items: out, Total: total, TotalExact: true}, nil
 		}

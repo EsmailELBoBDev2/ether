@@ -55,7 +55,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	req.Client = dec.caps
 	profile := dec.profile
 	sreq := s.cachedSearchRequest(req.Title)
-	results, _ := s.peekSearchCache(searchCacheKey(sreq))
+	results, ok := s.peekSearchCache(searchCacheKey(sreq))
 	for _, r := range s.nativeLocalFilesFor(ctx, req) {
 		results = withRelease(results, r)
 	}

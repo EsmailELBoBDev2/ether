@@ -628,8 +628,18 @@ func (s *Service) ListPersonalSubtreeVideos(ctx context.Context, libraryID core.
 // ordered by file mtime descending (standing Recently added fallback when no
 // release date exists). Uses local_personal_mtime index.
 func (s *Service) ListRecentPersonal(ctx context.Context, libraryID core.LibraryID, limit int) ([]PersonalItem, error) {
-	items, _, err := s.ListPersonalVideos(ctx, libraryID, true, limit, 0)
-	return items, err
+	if s == nil || !libraryAllowed(ctx, libraryID) {
+		return nil, nil
+	}
+	limit, _ = normalizePersonalPageBounds(limit, 0)
+	return s.queryPersonalItems(ctx,
+		`SELECT p.file_id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, p.mtime, f.probe, COALESCE(pf.id, 0)
+		FROM local_personal p
+		JOIN local_files f ON f.id=p.file_id
+		LEFT JOIN local_personal_folders pf ON pf.library_id=p.library_id AND pf.path=p.parent_path
+		WHERE p.library_id=?
+		ORDER BY p.mtime DESC, p.file_id DESC
+		LIMIT ?`, int64(libraryID), limit)
 }
 
 func (s *Service) queryPersonalItems(ctx context.Context, query string, args ...any) ([]PersonalItem, error) {

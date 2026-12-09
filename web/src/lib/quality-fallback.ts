@@ -15,6 +15,9 @@ function classifyDecisionClause(line: string): { text: string; generic?: boolean
   const fallback = qualityFallback(line);
   if (fallback !== line) return { text: fallback };
 
+  if (/the file matched none of the copies listed by the plugin/i.test(line)) {
+    return { text: t("The file matched none of the copies listed by the plugin") };
+  }
   if (/needs a video transcode|without a video transcode/i.test(line)) {
     return { text: t("Every matching release needs a video transcode, and transcoding is off") };
   }

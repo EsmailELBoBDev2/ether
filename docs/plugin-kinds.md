@@ -548,7 +548,9 @@ or offer several known copies with `sha256s`, `sha1s`, or `crc32s`. Each
 list accepts up to 64 hexadecimal values (64 digits for SHA-256, 40 for
 SHA-1, and 8 for IEEE CRC32). For each kind declared, the served bytes must
 match one value from its list or its single-value field. Ether checks the
-selected release file or archive member when the source serves one.
+selected release file or archive member when the source serves one. When a
+`direct` source declares a digest list, Ether serves the file through its
+range reader so it can verify the bytes.
 
 A source can also declare `size` and set `sizeApproximate: true` when the
 size is a decoded estimate. Exact sizes (`sizeApproximate` false or omitted)

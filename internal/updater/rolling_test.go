@@ -150,6 +150,35 @@ func TestCoordinatedUpdateInstallsAfterMaxDrain(t *testing.T) {
 	}
 }
 
+func TestCoordinatedBetaUpdateWaitsForQuietAndLease(t *testing.T) {
+	lease := &fakeLease{ttl: 20 * time.Minute}
+	h, c := coordHarness(t, lease, "a", nil)
+	lease.now = h.clock.Now
+	h.cfg.Channel = ChannelBeta
+	h.cfg.MaintenanceStart, h.cfg.MaintenanceEnd = "03:00", "06:00"
+	h.active = 1
+	h.run(DefaultMaxDrain + DefaultQuietPeriod)
+	if h.state() != StateWaitingIdle || c.isDraining() || lease.current() != "" || len(h.applied) != 0 {
+		t.Fatalf("active beta node: state %s, lease %q, applied %v", h.state(), lease.current(), h.applied)
+	}
+
+	h.active = 0
+	h.run(DefaultQuietPeriod - DefaultTick)
+	if h.state() != StateWaitingIdle || len(h.applied) != 0 {
+		t.Fatalf("before quiet period: state %s, applied %v", h.state(), h.applied)
+	}
+	_, _, _ = lease.acquire("b", "2.0.0")
+	h.run(2 * DefaultTick)
+	if h.state() != StateWaitingTurn || len(h.applied) != 0 {
+		t.Fatalf("while lease is held: state %s, applied %v", h.state(), h.applied)
+	}
+	lease.release("b")
+	h.run(DefaultTick)
+	if len(h.applied) != 1 || lease.current() != "a" {
+		t.Fatalf("quiet beta node: state %s, lease %q, applied %v", h.state(), lease.current(), h.applied)
+	}
+}
+
 func TestCoordinatedUpdatePostponedWhenWindowCloses(t *testing.T) {
 	lease := &fakeLease{ttl: 20 * time.Minute}
 	h, c := coordHarness(t, lease, "a", nil)

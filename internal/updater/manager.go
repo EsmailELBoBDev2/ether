@@ -806,7 +806,7 @@ func (m *Manager) advance(ctx context.Context, now time.Time) {
 type installPlan struct {
 	// open: inside the maintenance window, or the owner asked.
 	open bool
-	// early: a critical release may install outside the window once quiet.
+	// early: the Beta channel and critical releases can install once quiet.
 	early bool
 	// quiet is how long the server must have been idle.
 	quiet time.Duration
@@ -814,12 +814,9 @@ type installPlan struct {
 
 func (m *Manager) planLocked(now time.Time, cfg config.Updates, upd *Update) installPlan {
 	p := installPlan{quiet: m.opts.QuietPeriod}
-	p.open = m.requested || inWindow(now.In(m.opts.Location), cfg)
-	switch {
-	case p.open:
-	case upd.Manifest.Critical:
-		p.early = true
-	}
+	beta := cfg.Channel == ChannelBeta
+	p.open = m.requested || (!beta && inWindow(now.In(m.opts.Location), cfg))
+	p.early = !p.open && (beta || upd.Manifest.Critical)
 	return p
 }
 
@@ -998,9 +995,8 @@ func (m *Manager) advanceCoordinated(ctx context.Context, now time.Time, cfg con
 	m.mu.Lock()
 	pl := m.planLocked(now, cfg, upd)
 	inWin := pl.open
-	// Outside the window a critical release installs only once the
-	// node has been quiet. It never
-	// drains or interrupts anyone in the daytime.
+	// Beta and critical updates outside the regular schedule wait until
+	// the node has been quiet before taking the lease.
 	early := !inWin && pl.early
 	quiet := m.quietForLocked(now, pl.quiet)
 	confirmed := m.confirmed
@@ -1071,7 +1067,7 @@ func (m *Manager) advanceCoordinated(ctx context.Context, now time.Time, cfg con
 		c.SetDraining(true)
 	}
 	if early && active > 0 {
-		// Someone started watching: outside the window wait for quiet again.
+		// Someone started watching: wait for quiet again.
 		m.stopDrain(ctx)
 		m.mu.Lock()
 		m.state = StateWaitingIdle

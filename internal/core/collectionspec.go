@@ -23,9 +23,7 @@ func PluginMediaType(pluginID, kindKey string) MediaType {
 		strings.ContainsAny(kindKey, ":/ \t\r\n") {
 		return ""
 	}
-	mt := MediaType(PluginMediaTypePrefix + pluginID + ":" + kindKey)
-	registerPluginSectionSlot(mt)
-	return mt
+	return MediaType(PluginMediaTypePrefix + pluginID + ":" + kindKey)
 }
 
 // ParsePluginMediaType unpacks a "plugin:<plugin_id>:<kind_key>" identifier.
@@ -40,7 +38,6 @@ func ParsePluginMediaType(raw string) (pluginID, kindKey string, ok bool) {
 		strings.ContainsAny(kindKey, ":/ \t\r\n") {
 		return "", "", false
 	}
-	registerPluginSectionSlot(MediaType(PluginMediaTypePrefix + pluginID + ":" + kindKey))
 	return pluginID, kindKey, true
 }
 

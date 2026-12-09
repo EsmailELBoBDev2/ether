@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
-    # A tag needs CI on its exact commit, and every release commit carries
-    # release-notes/*.md, so release notes still run CI on main.
+    # main carries stable releases and beta carries vX.Y.Z-beta.N releases.
+    # A tag needs push CI on its exact commit, and every release commit
+    # carries release-notes/*.md, so release notes still run CI.
+    branches: [main, beta]
     paths-ignore:
       - 'README.md'
       - 'CONTRIBUTING.md'

@@ -13,7 +13,6 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 	var where strings.Builder
 	args := []any{int64(q.LibraryID), tsQuery}
 	where.WriteString(`i.library_id = ? AND i.search_tsv @@ to_tsquery('simple', ?)`)
-	appendCollectionMembership(&where, &args, q.CollectionID)
 	if len(q.Levels) > 0 {
 		placeholders := make([]string, len(q.Levels))
 		for idx, lv := range q.Levels {
@@ -48,13 +47,25 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 	if err := s.appendVisibilityForViewer(ctx, &where, &args, q.LibraryID, q.Policy, q.Hidden, viewerID); err != nil {
 		return BrowsePage{}, err
 	}
+	if err := s.appendVisibilityForViewer(ctx, &where, &args, q.LibraryID, q.ScopePolicy, false, viewerID); err != nil {
+		return BrowsePage{}, err
+	}
 	if err := s.appendVisibilityForViewer(ctx, &where, &args, q.LibraryID, q.TabPolicy, false, viewerID); err != nil {
 		return BrowsePage{}, err
 	}
 
+	from := "plugin_items i"
+	matchArg := 1
+	if q.MemberRefs != nil {
+		refs, raw := memberRefSource(true, q.MemberRefs)
+		from = "(" + refs + ") r CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=r.item_ref LIMIT 1) i"
+		args = append([]any{raw}, args...)
+		matchArg++
+	}
+
 	exactTitle, exactSort, prefixTitle, prefixSort := searchTitleTierArgs(q.Query)
 	querySQL := `SELECT ` + prefixedItemCols("i.") + `
-FROM plugin_items i
+FROM ` + from + `
 WHERE ` + where.String() + `
 ORDER BY
 	CASE
@@ -76,7 +87,7 @@ LIMIT ?`
 	if len(tokens) > 1 {
 		titleMatch = buildPostgresTitleTSQuery(tokens)
 	}
-	items, err := s.searchItemWindow(ctx, querySQL, qArgs, 1, titleMatch, limit)
+	items, err := s.searchItemWindow(ctx, querySQL, qArgs, matchArg, titleMatch, limit)
 	if err != nil {
 		return BrowsePage{}, err
 	}
@@ -86,7 +97,7 @@ LIMIT ?`
 	}
 
 	total, totalExact, err := s.resolveSearchTotal(ctx, q,
-		`SELECT COUNT(*) FROM plugin_items i WHERE `+where.String(),
+		`SELECT COUNT(*) FROM `+from+` WHERE `+where.String(),
 		where.String(), args, hasMore, len(items))
 	if err != nil {
 		return BrowsePage{}, err

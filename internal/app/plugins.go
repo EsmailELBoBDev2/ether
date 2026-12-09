@@ -512,7 +512,8 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	blobs := a.mediaFiles
 
 	kindCatalog := adapters.AttachKindCatalog(runCtx, adapters.KindCatalogDeps{
-		ScheduleNow: schedules.localNow,
+		ScheduleNow:      schedules.localNow,
+		CollectionTokens: a.collectionPluginTokens,
 		TitleInLibrary: func(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
 			if lib.IsPluginBacked() {
 				members, err := a.pluginTitlesInLibrary(ctx, lib, []core.RatingKey{key}, true)

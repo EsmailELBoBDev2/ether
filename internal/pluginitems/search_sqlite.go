@@ -43,7 +43,6 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 	// statistics (a library added after the last ANALYZE) make look cheap
 	// (#621). The plan always starts from the FTS matches.
 	where.WriteString(`f.plugin_item_fts MATCH ? AND +i.library_id = ?`)
-	appendCollectionMembership(&where, &args, q.CollectionID)
 	if len(q.Levels) > 0 {
 		placeholders := make([]string, len(q.Levels))
 		for idx, lv := range q.Levels {
@@ -78,16 +77,27 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 	if err := s.appendVisibilityForViewer(ctx, &where, &args, q.LibraryID, q.Policy, q.Hidden, viewerID); err != nil {
 		return BrowsePage{}, err
 	}
+	if err := s.appendVisibilityForViewer(ctx, &where, &args, q.LibraryID, q.ScopePolicy, false, viewerID); err != nil {
+		return BrowsePage{}, err
+	}
 	if err := s.appendVisibilityForViewer(ctx, &where, &args, q.LibraryID, q.TabPolicy, false, viewerID); err != nil {
 		return BrowsePage{}, err
+	}
+
+	from := "plugin_item_fts f JOIN plugin_items i ON i.seq=f.rowid"
+	matchArg := 0
+	if q.MemberRefs != nil {
+		refs, raw := memberRefSource(false, q.MemberRefs)
+		from = "(" + refs + ") r CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=r.item_ref CROSS JOIN plugin_item_fts f ON f.rowid=i.seq"
+		args = append([]any{raw}, args...)
+		matchArg++
 	}
 
 	exactTitle, exactSort, prefixTitle, prefixSort := searchTitleTierArgs(q.Query)
 	titleEq := store.FoldEqSQL(store.SQLite, "i.title", exactTitle)
 	titleLike := store.FoldLikeSQL(store.SQLite, "i.title", prefixTitle)
 	querySQL := `SELECT ` + prefixedItemCols("i.") + `
-FROM plugin_item_fts f
-JOIN plugin_items i ON i.seq = f.rowid
+FROM ` + from + `
 WHERE ` + where.String() + `
 ORDER BY
 	CASE
@@ -109,7 +119,7 @@ LIMIT ?`
 	if len(tokens) > 1 {
 		titleMatch = "title : (" + matchExpr + ")"
 	}
-	items, err := s.searchItemWindow(ctx, querySQL, qArgs, 0, titleMatch, limit)
+	items, err := s.searchItemWindow(ctx, querySQL, qArgs, matchArg, titleMatch, limit)
 	if err != nil {
 		return BrowsePage{}, err
 	}
@@ -119,7 +129,7 @@ LIMIT ?`
 	}
 
 	total, totalExact, err := s.resolveSearchTotal(ctx, q,
-		`SELECT COUNT(*) FROM plugin_item_fts f JOIN plugin_items i ON i.seq = f.rowid WHERE `+where.String(),
+		`SELECT COUNT(*) FROM `+from+` WHERE `+where.String(),
 		where.String(), args, hasMore, len(items))
 	if err != nil {
 		return BrowsePage{}, err

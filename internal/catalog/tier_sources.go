@@ -244,7 +244,8 @@ var tierUntouchedTables = []string{
 	// Offline download grants pin a file for one device's transfer; a removed
 	// title only ends the grant.
 	"safety_offline_download_grants",
-	"collections_addon_imports",
+	"collections_addon_imports", "collections_console_favorites",
+	"collections_plugin_members", // durable plugin references, with no catalogue tier key
 	// Arr download jobs store release files. Connections, categories and
 	// webhook registrations store integration state.
 	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_webhooks", "arr_local_roots",

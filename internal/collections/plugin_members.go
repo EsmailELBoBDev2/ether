@@ -10,12 +10,19 @@ import (
 )
 
 func init() {
-	store.Register("collections", 23, `
-ALTER TABLE collections_members ADD COLUMN plugin_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE collections_members ADD COLUMN kind_key TEXT NOT NULL DEFAULT '';
-ALTER TABLE collections_members ADD COLUMN item_ref TEXT NOT NULL DEFAULT '';
-CREATE INDEX collections_members_plugin_item ON collections_members(spec_id, plugin_id, kind_key, item_ref) WHERE shared = 1 AND item_ref <> '';
-CREATE INDEX collections_members_item_ref ON collections_members(item_ref) WHERE item_ref <> '';
+	store.Register("collections", 24, `
+CREATE TABLE collections_plugin_members (
+    spec_id BIGINT NOT NULL,
+    pos BIGINT NOT NULL,
+    shared INTEGER NOT NULL,
+    plugin_id TEXT NOT NULL,
+    kind_key TEXT NOT NULL,
+    item_ref TEXT NOT NULL,
+    token TEXT NOT NULL,
+    PRIMARY KEY (spec_id, pos),
+    FOREIGN KEY (spec_id, pos) REFERENCES collections_members(spec_id, pos) ON DELETE CASCADE
+);
+CREATE INDEX collections_plugin_members_scope ON collections_plugin_members(spec_id, plugin_id, kind_key, shared, token, item_ref);
 `)
 }
 
@@ -26,6 +33,9 @@ type PluginItemIdentity struct {
 	KindKey   string
 	ItemRef   core.ItemRef
 	LibraryID core.LibraryID
+	// A part has its own persistent rating key. Its parent ref is used for
+	// policy and ancestry, never to substitute the parent for this member.
+	Part bool
 }
 
 // PluginCatalog supplies plugin-backed items to the collection engine for

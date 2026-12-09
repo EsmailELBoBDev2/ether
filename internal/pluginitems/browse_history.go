@@ -84,6 +84,11 @@ rolled AS (
 	// driver facet as correlated EXISTS when present).
 	if viewerID > 0 && (!hasCursor || cur.Phase == 0) {
 		fullWhere, fullArgs := plan.fullWhereAndArgs()
+		if q.MemberRefs != nil {
+			memberSQL, rawRefs := memberRefSource(store.DialectOf(s.db) == store.Postgres, q.MemberRefs)
+			fullWhere += " AND i.item_ref IN (" + memberSQL + ")"
+			fullArgs = append(append([]any(nil), fullArgs...), rawRefs)
+		}
 		var p0Where strings.Builder
 		p0Args := make([]any, 0, len(fullArgs)+6)
 		p0Args = append(p0Args, viewerID, int64(q.LibraryID))
@@ -209,7 +214,7 @@ _drv(item_ref) AS (
 )
 SELECT ` + cols + `
 FROM _drv _d
-CROSS JOIN plugin_items i
+CROSS JOIN ` + plan.sqliteItemSource() + `
 WHERE i.item_ref = _d.item_ref AND ` + p1Where + `
 ORDER BY i.sort_title ASC, i.item_ref ASC
 LIMIT ?`

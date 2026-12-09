@@ -20,27 +20,14 @@ func TestPluginMediaTypeRoundTrip(t *testing.T) {
 
 func TestSectionCollectionKeyPluginMediaType(t *testing.T) {
 	base := SmartKey(42)
-	musicKind := PluginMediaType("music", "albums")
-	booksKind := PluginMediaType("books", "ebooks")
-
-	musicKey := SectionCollectionKey(base, musicKind)
-	booksKey := SectionCollectionKey(base, booksKind)
-	movieKey := SectionCollectionKey(base, TypeMovie)
-
-	if musicKey == base || booksKey == base || musicKey == booksKey || musicKey == movieKey {
-		t.Fatalf("expected distinct section collection keys: base=%v music=%v books=%v movie=%v", base, musicKey, booksKey, movieKey)
-	}
-	if musicKey.IsEphemeral() || booksKey.IsEphemeral() {
-		t.Fatalf("plugin section collection key must not overlap EphemeralSmartBase")
-	}
-
-	gotBase, gotKind := musicKey.CollectionSection()
-	if gotBase != base || gotKind != musicKind {
-		t.Fatalf("musicKey.CollectionSection() = (%v, %q), want (%v, %q)", gotBase, gotKind, base, musicKind)
-	}
-	gotBase, gotKind = booksKey.CollectionSection()
-	if gotBase != base || gotKind != booksKind {
-		t.Fatalf("booksKey.CollectionSection() = (%v, %q), want (%v, %q)", gotBase, gotKind, base, booksKind)
+	for _, kind := range []MediaType{
+		PluginMediaType("community.books", "k1211"),
+		PluginMediaType("community.books", "k1599"),
+	} {
+		key := SectionCollectionKey(base, kind)
+		if decoded, scope := key.CollectionSection(); decoded != base || scope != "" {
+			t.Fatalf("plugin key %v decoded as %v, %q", key, decoded, scope)
+		}
 	}
 }
 

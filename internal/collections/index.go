@@ -97,8 +97,8 @@ func (e *entry) hasPerson(rf ref) bool {
 		}
 		return in(e.cast, id) || in(e.directors, id) || in(e.writers, id) || in(e.crew, id)
 	}
-	if rf.ID > 0 && matchID(rf.ID) {
-		return true
+	if rf.ID > 0 {
+		return matchID(rf.ID)
 	}
 	if rf.Name == "" {
 		return false

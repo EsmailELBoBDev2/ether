@@ -294,8 +294,8 @@ func TestPluginCollectionMembersPersistAndReresolve(t *testing.T) {
 	}
 	specKey := core.SmartKey(specID)
 
-	// Verify durable (plugin_id, kind_key, item_ref) columns were persisted in collections_members.
-	rows, err := db.QueryContext(ctx, `SELECT key, plugin_id, kind_key, item_ref FROM collections_members WHERE spec_id = ? ORDER BY pos`, specID)
+	// Verify durable (plugin_id, kind_key, item_ref) columns were persisted alongside collections_members.
+	rows, err := db.QueryContext(ctx, `SELECT m.key, COALESCE(p.plugin_id,''), COALESCE(p.kind_key,''), COALESCE(p.item_ref,'') FROM collections_members m LEFT JOIN collections_plugin_members p ON p.spec_id=m.spec_id AND p.pos=m.pos WHERE m.spec_id = ? ORDER BY m.pos`, specID)
 	if err != nil {
 		t.Fatalf("query collections_members: %v", err)
 	}
@@ -382,8 +382,8 @@ func TestPluginCollectionMembersPersistAndReresolve(t *testing.T) {
 		t.Fatalf("List(plugin:subsonic:music) = %+v, want 1 collection with ChildCount=1", musicCollections)
 	}
 	base, section := musicCollections[0].Key.CollectionSection()
-	if base != specKey || section != core.PluginMediaType("subsonic", "music") {
-		t.Fatalf("CollectionSection = (%v, %q), want (%v, %q)", base, section, specKey, core.PluginMediaType("subsonic", "music"))
+	if base != specKey || section != "" {
+		t.Fatalf("CollectionSection = (%v, %q), want (%v, %q)", base, section, specKey, "")
 	}
 }
 

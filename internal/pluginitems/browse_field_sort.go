@@ -66,7 +66,7 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 			prefix = "WITH _drv AS MATERIALIZED (" + plan.driver.cteSQL + ") "
 			args = append(args, plan.driver.cteArgs...)
 			itemWhere = "i.item_ref = _d.item_ref AND " + itemWhere
-			from = "_drv _d CROSS JOIN plugin_items i"
+			from = "_drv _d CROSS JOIN " + plan.sqliteItemSource()
 			if isPG {
 				from = "_drv _d CROSS JOIN LATERAL (SELECT " + cols +
 					" FROM plugin_items i WHERE " + itemWhere + " LIMIT 1) i"
@@ -116,7 +116,7 @@ func (s *Service) browseIndexedField(ctx context.Context, q BrowseQuery, plan br
 	wantMissing, filterPresence := q.Empty[field.key]
 	includeMissing := !filterPresence || wantMissing
 	includeValued := !filterPresence || !wantMissing
-	if parentRef == "" && !filterPresence {
+	if parentRef == "" && !filterPresence && q.MemberRefs == nil {
 		counts, complete, err := s.browsePresenceCounts(ctx, q, level, []string{field.key})
 		if err != nil {
 			return BrowsePage{}, err
@@ -129,8 +129,8 @@ func (s *Service) browseIndexedField(ctx context.Context, q BrowseQuery, plan br
 	}
 	// Use the facet driver only with a bounded, selective tally. Untallied
 	// numeric buckets may hold nearly the entire library.
-	useDriver := plan.driver != nil && plan.driver.estCount >= 0 &&
-		plan.driver.estCount <= 20_000 && plan.driver.estCount <= max(limit, tally.libTotal/8)
+	useDriver := plan.driver != nil && (plan.driver.memberRefs || plan.driver.estCount >= 0 &&
+		plan.driver.estCount <= 20_000 && plan.driver.estCount <= max(limit, tally.libTotal/8))
 	if cur.Phase == 0 && includeValued {
 		query, args := fieldSortPageSQL(isPG, plan, field, cur, parentRef, useDriver, desc, limit+1)
 		rows, err := s.db.QueryContext(ctx, query, args...)

@@ -25,7 +25,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/frontendadapter"
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Owner console API for Libraries (spec §11, slice H). Mounted as the
@@ -1104,9 +1103,15 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		source := lib
-		collectionID := lib.CollectionID
+		ctx := r.Context()
+		refs, err := c.app.collectionPluginRefs(ctx, lib)
+		if err != nil {
+			libError(w, 500, "Could not read this collection")
+			return
+		}
+		memberRefs := refs
 		if lib.Source == core.LibraryCollection {
-			if collectionID <= 0 {
+			if lib.CollectionID <= 0 {
 				libJSON(w, http.StatusOK, map[string]any{"items": []kindItemDTO{}, "total": 0})
 				return
 			}
@@ -1126,13 +1131,21 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 					libError(w, http.StatusNotFound, "Item not found")
 					return
 				}
-				collectionID = 0
+				memberRefs = nil
 			}
 		}
 		policy, err := items.LibraryPolicy(r.Context(), source)
 		if err != nil {
 			libError(w, 400, "Invalid filter")
 			return
+		}
+		var scopePolicy *libraryfilter.Filter
+		if lib.Source == core.LibraryCollection {
+			scopePolicy, err = items.CompilePolicy(ctx, source.ID, lib.Rules, lib.VisibilityDefault)
+			if err != nil {
+				libError(w, 400, "Invalid filter")
+				return
+			}
 		}
 		hidden := false
 		if mode := p.Get("ruleVisibility"); mode != "" {
@@ -1158,7 +1171,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 				policy = policy.ForSearch()
 			}
 			page, err := items.Search(r.Context(), pluginitems.SearchQuery{
-				Policy: policy, Hidden: hidden, LibraryID: source.ID, CollectionID: lib.CollectionID, Query: q, Level: p.Get("level"), Facets: facets, Limit: limit,
+				Policy: policy, Hidden: hidden, LibraryID: source.ID, MemberRefs: refs, ScopePolicy: scopePolicy, Query: q, Level: p.Get("level"), Facets: facets, Limit: limit,
 			})
 			if err != nil {
 				libError(w, http.StatusInternalServerError, "Search failed")
@@ -1172,16 +1185,16 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 		}
 		page, err := items.Browse(r.Context(), pluginitems.BrowseQuery{
 			Policy: policy, Hidden: hidden,
-			LibraryID:    source.ID,
-			CollectionID: collectionID,
-			AnyLevel:     collectionID > 0 && p.Get("level") == "",
-			ParentRef:    core.ItemRef(p.Get("parent")),
-			Level:        p.Get("level"),
-			Sort:         p.Get("sort"),
-			Desc:         p.Get("desc") == "1",
-			Facets:       facets,
-			Cursor:       p.Get("cursor"),
-			Limit:        limit,
+			LibraryID:  source.ID,
+			MemberRefs: memberRefs, ScopePolicy: scopePolicy,
+			AnyLevel:  memberRefs != nil && p.Get("level") == "",
+			ParentRef: core.ItemRef(p.Get("parent")),
+			Level:     p.Get("level"),
+			Sort:      p.Get("sort"),
+			Desc:      p.Get("desc") == "1",
+			Facets:    facets,
+			Cursor:    p.Get("cursor"),
+			Limit:     limit,
 		})
 		if err != nil {
 			libError(w, http.StatusBadRequest, "Could not browse this library")
@@ -1241,59 +1254,56 @@ func (c *librariesConsole) validCollectionLibraryKind(ctx context.Context, colle
 	if c.app.collections == nil {
 		return libraries.SupportsCatalogueKind(media)
 	}
-	return slices.Contains(c.collectionMemberTypes(ctx, []int64{collectionID})[collectionID], media)
+	sp, err := c.app.collections.GetSpec(ctx, strconv.FormatInt(collectionID, 10))
+	if err != nil || sp.OwnerUserID != 0 {
+		return false
+	}
+	if libraries.SupportsCatalogueKind(media) && string(media) == sp.MediaType {
+		return true
+	}
+	types, err := c.collectionMemberTypes(ctx, []int64{collectionID})
+	return err == nil && slices.Contains(types[collectionID], media)
 }
 
-func (c *librariesConsole) collectionMemberTypes(ctx context.Context, specIDs []int64) map[int64][]core.MediaType {
-	out := make(map[int64][]core.MediaType, len(specIDs))
-	if c.app.db == nil || len(specIDs) == 0 {
-		return out
+func (c *librariesConsole) collectionMemberTypes(ctx context.Context, specIDs []int64) (map[int64][]core.MediaType, error) {
+	members, err := c.app.collections.SharedOwnerMembers(ctx, specIDs)
+	if err != nil {
+		return nil, err
 	}
-	read := func(query string, plugin bool) {
-		for start := 0; start < len(specIDs); start += 400 {
-			ids := specIDs[start:min(start+400, len(specIDs))]
-			args := make([]any, len(ids))
-			for i, id := range ids {
-				args[i] = id
+	var pluginKeys []core.RatingKey
+	for _, keys := range members {
+		for _, key := range keys {
+			if key.IsPluginKey() {
+				pluginKeys = append(pluginKeys, key)
 			}
-			rows, err := c.app.db.QueryContext(ctx, query+store.Placeholders(len(ids))+`) `, args...)
-			if err != nil {
-				continue
-			}
-			for rows.Next() {
-				var id int64
-				var typeOrPlugin, kind string
-				dest := []any{&id, &typeOrPlugin}
-				if plugin {
-					dest = append(dest, &kind)
-				}
-				if rows.Scan(dest...) != nil {
-					continue
-				}
-				mt := core.MediaType(typeOrPlugin)
-				if plugin {
-					mt = core.PluginMediaType(typeOrPlugin, kind)
-				} else if !libraries.SupportsCatalogueKind(mt) {
-					continue
-				}
-				if mt != "" && !slices.Contains(out[id], mt) {
-					out[id] = append(out[id], mt)
-				}
-			}
-			rows.Close()
 		}
 	}
-	read(`SELECT DISTINCT m.spec_id,t.type FROM collections_members m JOIN catalog_titles t ON t.key=m.key
-		JOIN collections_specs c ON c.id=m.spec_id AND c.owner_user_id=0
-		WHERE m.shared=1 AND m.item_ref='' AND m.spec_id IN (`, false)
-	read(`SELECT DISTINCT m.spec_id,i.plugin_id,i.kind_key FROM collections_members m
-		JOIN plugin_items i ON i.item_ref=m.item_ref AND i.plugin_id=m.plugin_id AND i.kind_key=m.kind_key
-		JOIN collections_specs c ON c.id=m.spec_id AND c.owner_user_id=0
-		WHERE m.shared=1 AND m.item_ref<>'' AND m.spec_id IN (`, true)
-	for _, kinds := range out {
-		slices.Sort(kinds)
+	plugins, err := (appPluginCatalog{app: c.app}).Identities(ctx, pluginKeys)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	out := make(map[int64][]core.MediaType, len(members))
+	for id, keys := range members {
+		for _, key := range keys {
+			var kind core.MediaType
+			if key.IsPluginKey() {
+				if item, ok := plugins[key]; ok {
+					kind = core.PluginMediaType(item.PluginID, item.KindKey)
+				}
+			} else {
+				switch key.Kind() {
+				case core.KindMovie:
+					kind = core.TypeMovie
+				case core.KindShow:
+					kind = core.TypeShow
+				}
+			}
+			if kind != "" && !slices.Contains(out[id], kind) {
+				out[id] = append(out[id], kind)
+			}
+		}
+	}
+	return out, nil
 }
 
 // handleCollectionSources lists the owner's collections for the "From a
@@ -1316,7 +1326,11 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 			ids = append(ids, id)
 		}
 	}
-	memberTypes := c.collectionMemberTypes(r.Context(), ids)
+	memberTypes, err := c.collectionMemberTypes(r.Context(), ids)
+	if err != nil {
+		libError(w, libErrStatus(err), "Could not list collection content kinds")
+		return
+	}
 	if listed, err := c.app.libraries.List(r.Context()); err == nil {
 		for _, lib := range listed {
 			if lib.Source == core.LibraryPlugin && c.app.isPluginLibraryActiveForCollections(r.Context(), lib) {
@@ -1327,14 +1341,14 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 	out := make([]collectionSourceDTO, 0, len(specs))
 	for _, sp := range specs {
 		id, err := strconv.ParseInt(sp.ID, 10, 64)
-		if err != nil || id <= 0 {
+		if err != nil || id <= 0 || sp.OwnerUserID != 0 {
 			// A built-in collection is addressed by slug and cannot back a
 			// typed library; leave it out of the picker.
 			continue
 		}
 		mediaTypes := make([]core.MediaType, 0)
 		for _, kind := range kinds {
-			if slices.Contains(memberTypes[id], kind.Key) {
+			if slices.Contains(memberTypes[id], kind.Key) || (libraries.SupportsCatalogueKind(kind.Key) && sp.MediaType == string(kind.Key)) {
 				mediaTypes = append(mediaTypes, kind.Key)
 			}
 		}

@@ -218,6 +218,7 @@ func (p appPluginCatalog) Identities(ctx context.Context, keys []core.RatingKey)
 	}
 	for partRK, parentRK := range partToParent {
 		if id, ok := out[parentRK]; ok {
+			id.Part = true
 			out[partRK] = id
 		}
 	}
@@ -242,6 +243,7 @@ func (p appPluginCatalog) Identities(ctx context.Context, keys []core.RatingKey)
 						KindKey:   kindKey,
 						ItemRef:   parent.Item.Ref,
 						LibraryID: parent.LibraryID,
+						Part:      true,
 					}
 				}
 			}
@@ -499,10 +501,7 @@ func (p appPluginCatalog) CandidateTitles(ctx context.Context, scopes []string) 
 		return nil, err
 	}
 	lookupCtx := core.WithNoContainerExpand(ctx)
-	const (
-		pageSize      = 500
-		maxPerLibrary = 5000
-	)
+	const pageSize = 500
 	var out []core.Title
 	seen := make(map[core.RatingKey]bool)
 
@@ -510,14 +509,14 @@ func (p appPluginCatalog) CandidateTitles(ctx context.Context, scopes []string) 
 		kc := p.app.pluginsRT.kindCatalog
 		for _, lib := range libs {
 			cursor := ""
-			fetched := 0
-			for fetched < maxPerLibrary {
-				limit := min(pageSize, maxPerLibrary-fetched)
-				page, berr := kc.Browse(lookupCtx, lib, frontend.ItemQuery{NoTotal: true}, cursor, limit)
-				if berr != nil || len(page.Items) == 0 {
+			for {
+				page, err := kc.Browse(lookupCtx, lib, frontend.ItemQuery{NoTotal: true}, cursor, pageSize)
+				if err != nil {
+					return nil, err
+				}
+				if len(page.Items) == 0 {
 					break
 				}
-				fetched += len(page.Items)
 				for _, t := range page.Items {
 					if t.Key == 0 || seen[t.Key] {
 						continue
@@ -533,7 +532,7 @@ func (p appPluginCatalog) CandidateTitles(ctx context.Context, scopes []string) 
 					t.BackdropPath = pluginHTTPURL(t.BackdropPath)
 					out = append(out, t)
 				}
-				if page.NextCursor == "" {
+				if page.NextCursor == "" || page.NextCursor == cursor {
 					break
 				}
 				cursor = page.NextCursor
@@ -561,37 +560,24 @@ func (p appPluginCatalog) CandidateTitles(ctx context.Context, scopes []string) 
 		if len(rec.Decl.Levels) > 0 {
 			level = rec.Decl.Levels[0].Key
 		}
-		var allowedRefs map[core.ItemRef]bool
-		if lib.Source == core.LibraryCollection {
-			if lib.CollectionID <= 0 {
-				continue
-			}
-			allowedRefs, err = p.app.collectionPluginMemberRefs(lookupCtx, lib.CollectionID)
-			if err != nil || len(allowedRefs) == 0 {
-				continue
-			}
+		refs, err := p.app.collectionPluginRefs(lookupCtx, lib)
+		if err != nil {
+			return nil, err
 		}
 		cursor := ""
-		fetched := 0
-		for fetched < maxPerLibrary {
-			limit := min(pageSize, maxPerLibrary-fetched)
-			page, berr := items.Browse(lookupCtx, pluginitems.BrowseQuery{
-				NoTotal:   true,
-				Policy:    policy,
-				LibraryID: rec.LibraryID,
-				Level:     level,
-				Cursor:    cursor,
-				Limit:     limit,
+		for {
+			page, err := items.Browse(lookupCtx, pluginitems.BrowseQuery{
+				NoTotal: true, Policy: policy, LibraryID: rec.LibraryID, Level: level,
+				MemberRefs: refs, Cursor: cursor, Limit: pageSize,
 			})
-			if berr != nil || len(page.Items) == 0 {
+			if err != nil {
+				return nil, err
+			}
+			if len(page.Items) == 0 {
 				break
 			}
-			fetched += len(page.Items)
 			for _, it := range page.Items {
 				if it.Key == 0 || seen[it.Key] {
-					continue
-				}
-				if allowedRefs != nil && !allowedRefs[it.Ref] {
 					continue
 				}
 				seen[it.Key] = true
@@ -709,26 +695,28 @@ func (p appPluginCatalog) SearchTitles(ctx context.Context, query string, mediaT
 	return out, nil
 }
 
-func (a *App) collectionPluginMemberRefs(ctx context.Context, collectionID int64) (map[core.ItemRef]bool, error) {
-	out := make(map[core.ItemRef]bool)
-	if a == nil || a.db == nil || collectionID <= 0 {
-		return out, nil
+func (a *App) collectionPluginTokens(ctx context.Context, lib core.Library) ([]string, error) {
+	if a.collections == nil || lib.CollectionID <= 0 {
+		return []string{}, nil
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT item_ref FROM collections_members WHERE spec_id = ? AND shared = 1 AND item_ref <> ''`, collectionID)
+	return a.collections.SharedPluginTokens(ctx, lib.CollectionID, lib.PluginID, lib.KindKey)
+}
+
+func (a *App) collectionPluginRefs(ctx context.Context, lib core.Library) ([]core.ItemRef, error) {
+	if lib.Source != core.LibraryCollection {
+		return nil, nil
+	}
+	tokens, err := a.collectionPluginTokens(ctx, lib)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
-		}
-		if raw != "" {
-			out[core.ItemRef(raw)] = true
+	refs := make([]core.ItemRef, 0, len(tokens))
+	for _, token := range tokens {
+		if ref := core.ItemRef(token); ref.Valid() {
+			refs = append(refs, ref)
 		}
 	}
-	return out, rows.Err()
+	return refs, nil
 }
 
 // pluginTitlesInLibrary reports which plugin RatingKeys belong to lib (applying
@@ -744,7 +732,7 @@ func (a *App) pluginTitlesInLibrary(ctx context.Context, lib core.Library, keys 
 	if lib.Source != core.LibraryPlugin && lib.Source != core.LibraryCollection {
 		return out, nil
 	}
-	if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
+	if lib.Source == core.LibraryCollection && (lib.CollectionID <= 0 || a.collections == nil || lib.Hidden) {
 		return out, nil
 	}
 	items := a.pluginItemsStore()
@@ -829,7 +817,11 @@ func (a *App) pluginTitlesInLibrary(ctx context.Context, lib core.Library, keys 
 
 	// Check home plugin library visibility when separate from lib.
 	if a.libraries != nil && rec.LibraryID != lib.ID {
-		if homeLib, herr := a.libraries.Get(ctx, rec.LibraryID); herr == nil {
+		homeLib, herr := a.libraries.Get(ctx, rec.LibraryID)
+		if herr != nil || homeLib.Hidden || !a.isPluginLibraryActiveForCollections(ctx, homeLib) {
+			return out, nil
+		}
+		{
 			homeVis, verr := items.FilterVisibleRefs(ctx, homeLib, refs)
 			if verr != nil {
 				return nil, verr
@@ -848,7 +840,11 @@ func (a *App) pluginTitlesInLibrary(ctx context.Context, lib core.Library, keys 
 
 	effectiveLib := lib
 	effectiveLib.ID = rec.LibraryID
-	libVis, err := items.FilterVisibleRefs(ctx, effectiveLib, refs)
+	policyCtx := ctx
+	if lib.Source == core.LibraryCollection {
+		policyCtx = core.WithDiscoverabilityRules(ctx)
+	}
+	libVis, err := items.FilterVisibleRefs(policyCtx, effectiveLib, refs)
 	if err != nil {
 		return nil, err
 	}
@@ -870,10 +866,10 @@ func (a *App) pluginTitlesInLibrary(ctx context.Context, lib core.Library, keys 
 
 	// Plugin-backed LibraryCollection: check collections_members (directly, and
 	// optionally up the ParentID chain for child tracks/episodes/chapters).
-	refChain := make(map[core.RatingKey][]core.ItemRef, len(candidates))
-	probeRefs := make([]core.ItemRef, 0, len(candidates))
-	seenProbe := make(map[core.ItemRef]bool, len(candidates))
-	addProbe := func(r core.ItemRef) {
+	refChain := make(map[core.RatingKey][]string, len(candidates))
+	probeRefs := make([]string, 0, len(candidates))
+	seenProbe := make(map[string]bool, len(candidates))
+	addProbe := func(r string) {
 		if r != "" && !seenProbe[r] {
 			seenProbe[r] = true
 			probeRefs = append(probeRefs, r)
@@ -881,14 +877,19 @@ func (a *App) pluginTitlesInLibrary(ctx context.Context, lib core.Library, keys 
 	}
 	if !includeDescendants {
 		for rk, it := range candidates {
-			refChain[rk] = []core.ItemRef{it.Ref}
-			addProbe(it.Ref)
+			refChain[rk] = []string{rk.String()}
+			addProbe(rk.String())
+			if byKey[reqBase[rk]].Item.Key == rk {
+				refChain[rk] = append(refChain[rk], string(it.Ref))
+				addProbe(string(it.Ref))
+			}
 		}
 	} else {
 		curItems := make(map[core.RatingKey]core.KindItem, len(candidates))
 		for rk, it := range candidates {
-			refChain[rk] = []core.ItemRef{it.Ref}
-			addProbe(it.Ref)
+			refChain[rk] = []string{rk.String(), string(it.Ref)}
+			addProbe(rk.String())
+			addProbe(string(it.Ref))
 			if it.ParentID != "" {
 				curItems[rk] = it
 			}
@@ -917,8 +918,8 @@ func (a *App) pluginTitlesInLibrary(ctx context.Context, lib core.Library, keys 
 				if !ok || parent.LibraryID != rec.LibraryID {
 					continue
 				}
-				refChain[rk] = append(refChain[rk], parent.Item.Ref)
-				addProbe(parent.Item.Ref)
+				refChain[rk] = append(refChain[rk], string(parent.Item.Ref))
+				addProbe(string(parent.Item.Ref))
 				if parent.Item.ParentID != "" {
 					nextCur[rk] = parent.Item
 				}
@@ -927,7 +928,7 @@ func (a *App) pluginTitlesInLibrary(ctx context.Context, lib core.Library, keys 
 		}
 	}
 
-	admitted, err := a.filterCollectionMemberRefs(ctx, lib.CollectionID, probeRefs)
+	admitted, err := a.collections.MatchSharedPluginTokens(ctx, lib.CollectionID, lib.PluginID, lib.KindKey, probeRefs)
 	if err != nil {
 		return nil, err
 	}
@@ -950,42 +951,4 @@ func seenRefKeys(m map[core.ItemRef]bool) []core.ItemRef {
 		}
 	}
 	return out
-}
-
-func (a *App) filterCollectionMemberRefs(ctx context.Context, collectionID int64, refs []core.ItemRef) (map[core.ItemRef]bool, error) {
-	admitted := make(map[core.ItemRef]bool, len(refs))
-	if a == nil || a.db == nil || collectionID <= 0 || len(refs) == 0 {
-		return admitted, nil
-	}
-	const chunkSize = 500
-	for start := 0; start < len(refs); start += chunkSize {
-		chunk := refs[start:min(start+chunkSize, len(refs))]
-		placeholders := make([]string, len(chunk))
-		args := make([]any, 0, 1+len(chunk))
-		args = append(args, collectionID)
-		for i, r := range chunk {
-			placeholders[i] = "?"
-			args = append(args, string(r))
-		}
-		rows, err := a.db.QueryContext(ctx,
-			`SELECT item_ref FROM collections_members WHERE spec_id = ? AND shared = 1 AND item_ref IN (`+strings.Join(placeholders, ",")+`)`,
-			args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var raw string
-			if err := rows.Scan(&raw); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			admitted[core.ItemRef(raw)] = true
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
-	}
-	return admitted, nil
 }

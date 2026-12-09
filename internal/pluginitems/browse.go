@@ -29,21 +29,22 @@ type BrowseQuery struct {
 	// BrowsePage.TotalExact) when the exact count is available cheaply from
 	// plugin_item_tally or a single-parent child count, without scanning the
 	// whole library.
-	CheapTotal   bool
-	Policy       *libraryfilter.Filter
-	TabPolicy    *libraryfilter.Filter
-	ViewerID     int64
-	Hidden       bool
-	LibraryID    core.LibraryID
-	CollectionID int64
-	ParentRef    core.ItemRef
-	Level        string
-	Levels       []string
-	AnyLevel     bool
-	PersonID     int64
-	Sort         string              // title (default), added, released, year, rating, index, lastViewed
-	Desc         bool                // false = default direction for Sort; true = reverse
-	Facets       map[string][]string // field key -> values, any of (OR within key, AND across keys)
+	CheapTotal  bool
+	Policy      *libraryfilter.Filter
+	TabPolicy   *libraryfilter.Filter
+	ViewerID    int64
+	Hidden      bool
+	LibraryID   core.LibraryID
+	MemberRefs  []core.ItemRef // nil reads the library; a non-nil slice supplies the complete scope
+	ScopePolicy *libraryfilter.Filter
+	ParentRef   core.ItemRef
+	Level       string
+	Levels      []string
+	AnyLevel    bool
+	PersonID    int64
+	Sort        string              // title (default), added, released, year, rating, index, lastViewed
+	Desc        bool                // false = default direction for Sort; true = reverse
+	Facets      map[string][]string // field key -> values, any of (OR within key, AND across keys)
 	// AllFacets requires every listed value per field; ExcludeFacets
 	// drops items having any listed value; AnyGroups adds one OR-group
 	// per entry (a single {field, values} list or {any: [...]} across
@@ -177,6 +178,7 @@ type browseDriver struct {
 	existsSQL  string // correlated EXISTS predicate on alias `i`, for last_viewed Phase 0 and legacy callers
 	existsArgs []any
 	estCount   int
+	memberRefs bool
 }
 
 type browseQueryPlan struct {
@@ -229,7 +231,7 @@ LIMIT ?`, args
 )
 SELECT ` + cols + `
 FROM _drv _d
-CROSS JOIN plugin_items i
+CROSS JOIN ` + p.sqliteItemSource() + `
 WHERE i.item_ref = _d.item_ref AND ` + pageWhere + `
 ORDER BY ` + orderBy + `
 LIMIT ?`, args
@@ -275,8 +277,15 @@ CROSS JOIN LATERAL (
 )
 SELECT COUNT(*)
 FROM _drv _d
-CROSS JOIN plugin_items i
+CROSS JOIN ` + p.sqliteItemSource() + `
 WHERE i.item_ref = _d.item_ref AND ` + p.baseWhere, args
+}
+
+func (p browseQueryPlan) sqliteItemSource() string {
+	if p.driver != nil && p.driver.memberRefs {
+		return "plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1"
+	}
+	return "plugin_items i"
 }
 
 func (p browseQueryPlan) fullWhereAndArgs() (string, []any) {
@@ -322,7 +331,6 @@ func (s *Service) buildBrowsePlan(
 		driveFromFields bool
 	)
 
-	appendCollectionMembership(&filterWhere, &filterArgs, q.CollectionID)
 	if err := s.appendBrowseEmptyPlan(ctx, q.LibraryID, &filterWhere, &filterArgs, q.Empty, tally.emptyMatchFirst); err != nil {
 		return browseQueryPlan{}, err
 	}
@@ -402,7 +410,9 @@ func (s *Service) buildBrowsePlan(
 	if seqSQL == "" && !q.Hidden {
 		seqSQL, seqArgs = q.Policy.PluginRatingCandidateSeqs(viewerID)
 	}
-	if seqSQL != "" && q.seek {
+	if seqSQL != "" && q.MemberRefs != nil {
+		// The complete policy predicate below evaluates each picked item.
+	} else if seqSQL != "" && q.seek {
 		if driver != nil {
 			filterWhere.WriteString(driver.existsSQL)
 			filterArgs = append(filterArgs, driver.existsArgs...)
@@ -422,10 +432,22 @@ func (s *Service) buildBrowsePlan(
 		}
 	}
 
+	if q.MemberRefs != nil {
+		if len(q.MemberRefs) == 0 {
+			return browseQueryPlan{empty: true}, nil
+		}
+		if driver != nil && driver.existsSQL != "" {
+			filterWhere.WriteString(driver.existsSQL)
+			filterArgs = append(filterArgs, driver.existsArgs...)
+		}
+		query, refs := memberRefSource(isPG, q.MemberRefs)
+		driver = &browseDriver{cteSQL: query, cteArgs: []any{refs}, estCount: len(q.MemberRefs), memberRefs: true}
+	}
+
 	// Base filter predicate.
 	var bw strings.Builder
 	baseArgs := []any{int64(q.LibraryID)}
-	if driveFromFields && parentRef == "" && !isPG && kind != "field" && !q.seek {
+	if !isPG && (q.MemberRefs != nil || driveFromFields && parentRef == "" && kind != "field" && !q.seek) {
 		bw.WriteString(`i.library_id + 0 = ?`)
 	} else {
 		bw.WriteString(`i.library_id = ?`)
@@ -524,6 +546,9 @@ func (s *Service) buildBrowsePlan(
 	}
 	appendBrowseExcludeQuery(&bw, &baseArgs, q.ExcludeQuery, isPG)
 	if err := s.appendVisibilityForViewer(ctx, &bw, &baseArgs, q.LibraryID, q.Policy, q.Hidden, viewerID); err != nil {
+		return browseQueryPlan{}, err
+	}
+	if err := s.appendVisibilityForViewer(ctx, &bw, &baseArgs, q.LibraryID, q.ScopePolicy, false, viewerID); err != nil {
 		return browseQueryPlan{}, err
 	}
 	if err := s.appendVisibilityForViewer(ctx, &bw, &baseArgs, q.LibraryID, q.TabPolicy, false, viewerID); err != nil {
@@ -1036,7 +1061,7 @@ func (s *Service) queryPersonTallyCounts(ctx context.Context, libraryID core.Lib
 }
 
 func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef, level string) (browseTallyInfo, error) {
-	if q.CollectionID != 0 {
+	if q.MemberRefs != nil {
 		return browseTallyInfo{}, nil
 	}
 	if len(q.Empty) > 0 {
@@ -1347,7 +1372,7 @@ func (s *Service) resolveBrowseTotal(
 	isPG := store.DialectOf(s.db) == store.Postgres
 	countSQL, countArgs := plan.countSQLAndArgs(isPG)
 
-	cacheable := q.CollectionID == 0 && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
+	cacheable := q.MemberRefs == nil && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
 	var (
 		ckey   string
 		gen    uint64

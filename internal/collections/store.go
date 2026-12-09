@@ -614,27 +614,37 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	}
 	// Keep identical positions intact. Deleting and reinserting them would
 	// invalidate every policy snapshot on each scheduled refresh.
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO collections_members(spec_id,pos,key,shared,plugin_id,kind_key,item_ref) VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(spec_id,pos) DO UPDATE SET key=excluded.key,shared=excluded.shared,plugin_id=excluded.plugin_id,kind_key=excluded.kind_key,item_ref=excluded.item_ref
-		WHERE collections_members.key<>excluded.key OR collections_members.shared<>excluded.shared OR collections_members.item_ref<>excluded.item_ref`)
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO collections_members(spec_id,pos,key,shared) VALUES(?,?,?,?)
+		ON CONFLICT(spec_id,pos) DO UPDATE SET key=excluded.key,shared=excluded.shared
+		WHERE collections_members.key<>excluded.key OR collections_members.shared<>excluded.shared`)
 	if err != nil {
 		return time.Time{}, nil, err
 	}
 	defer stmt.Close()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_plugin_members WHERE spec_id=?`, id); err != nil {
+		return time.Time{}, nil, err
+	}
 	var itemRefs []string
 	if len(pluginIDs) > 0 {
 		itemRefs = make([]string, len(keys))
 	}
 	for i, k := range keys {
-		var pluginID, kindKey, itemRef string
-		if pid, ok := pluginIDs[k]; ok {
-			pluginID, kindKey, itemRef = pid.PluginID, pid.KindKey, string(pid.ItemRef)
-			if itemRefs != nil {
-				itemRefs[i] = itemRef
-			}
-		}
-		if _, err := stmt.ExecContext(ctx, id, i, int64(k), store.BoolInt(!unshared[k]), pluginID, kindKey, itemRef); err != nil {
+		shared := store.BoolInt(!unshared[k])
+		if _, err := stmt.ExecContext(ctx, id, i, int64(k), shared); err != nil {
 			return time.Time{}, nil, err
+		}
+		if pid, ok := pluginIDs[k]; ok {
+			ref := string(pid.ItemRef)
+			token := ref
+			if pid.Part {
+				token = k.String()
+			}
+			itemRefs[i] = token
+			if _, err := tx.ExecContext(ctx, `INSERT INTO collections_plugin_members
+				(spec_id,pos,shared,plugin_id,kind_key,item_ref,token) VALUES(?,?,?,?,?,?,?)`,
+				id, i, shared, pid.PluginID, pid.KindKey, ref, token); err != nil {
+				return time.Time{}, nil, err
+			}
 		}
 	}
 	var changedAt int64
@@ -656,7 +666,7 @@ func (s *Service) loadMembers(ctx context.Context, id int64) ([]core.RatingKey, 
 }
 
 func (s *Service) loadMembersWithRefs(ctx context.Context, id int64) ([]core.RatingKey, []string, map[core.RatingKey]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT key,shared,item_ref FROM collections_members WHERE spec_id=? ORDER BY pos`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT m.key,m.shared,COALESCE(p.token,'') FROM collections_members m LEFT JOIN collections_plugin_members p ON p.spec_id=m.spec_id AND p.pos=m.pos WHERE m.spec_id=? ORDER BY m.pos`, id)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -733,7 +743,7 @@ func (s *Service) loadMembersManyWithRefs(ctx context.Context, ids []int64) (map
 		for i, id := range chunk {
 			args[i] = id
 		}
-		query := fmt.Sprintf(`SELECT spec_id,key,shared,item_ref FROM collections_members WHERE spec_id IN (%s) ORDER BY spec_id,pos`, store.Placeholders(len(chunk)))
+		query := fmt.Sprintf(`SELECT m.spec_id,m.key,m.shared,COALESCE(p.token,'') FROM collections_members m LEFT JOIN collections_plugin_members p ON p.spec_id=m.spec_id AND p.pos=m.pos WHERE m.spec_id IN (%s) ORDER BY m.spec_id,m.pos`, store.Placeholders(len(chunk)))
 		rows, err := s.db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return nil, nil, nil, err

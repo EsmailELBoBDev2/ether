@@ -42,7 +42,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		return "", 0, false, nil
 	}
 	col, kind, desc, defaultDesc := parseBrowseSort(q)
-	if kind == "last_viewed" {
+	if kind == "last_viewed" || q.MemberRefs != nil {
 		return "", 0, false, nil
 	}
 	level := strings.TrimSpace(q.Level)

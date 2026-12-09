@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 // RatingKey is the stable identity of an Ether item.
@@ -220,50 +219,7 @@ func (k RatingKey) PluginSeq() int64 {
 const (
 	sectionCollectionBase   int64 = 700_000_000_000_000
 	sectionCollectionStride int64 = 1_000_000_000_000
-	pluginSectionBase       int64 = sectionCollectionBase + 3*sectionCollectionStride
-	pluginSectionIDLimit    int64 = 10_000_000
-	pluginSectionSlots      int64 = (EphemeralSmartBase - pluginSectionBase) / pluginSectionIDLimit
 )
-
-var (
-	pluginSectionMu     sync.RWMutex
-	pluginSlotBySection = map[MediaType]int64{}
-	pluginSectionBySlot = map[int64]MediaType{}
-)
-
-func registerPluginSectionSlot(mt MediaType) int64 {
-	pluginSectionMu.RLock()
-	if slot, ok := pluginSlotBySection[mt]; ok {
-		pluginSectionMu.RUnlock()
-		return slot
-	}
-	pluginSectionMu.RUnlock()
-
-	pluginSectionMu.Lock()
-	defer pluginSectionMu.Unlock()
-	if slot, ok := pluginSlotBySection[mt]; ok {
-		return slot
-	}
-	sum := sha256.Sum256([]byte("plugin-section:" + string(mt)))
-	start := int64(binary.BigEndian.Uint64(sum[:8]) % uint64(pluginSectionSlots))
-	for i := int64(0); i < pluginSectionSlots; i++ {
-		slot := (start + i) % pluginSectionSlots
-		existing, occupied := pluginSectionBySlot[slot]
-		if !occupied || existing == mt {
-			pluginSectionBySlot[slot] = mt
-			pluginSlotBySection[mt] = slot
-			return slot
-		}
-	}
-	return start
-}
-
-func lookupPluginSectionSlot(slot int64) (MediaType, bool) {
-	pluginSectionMu.RLock()
-	mt, ok := pluginSectionBySlot[slot]
-	pluginSectionMu.RUnlock()
-	return mt, ok
-}
 
 func SectionCollectionKey(k RatingKey, t MediaType) RatingKey {
 	if k.Kind() != KindSmart || k.payload() <= 0 || k.payload() >= sectionCollectionStride {
@@ -276,13 +232,9 @@ func SectionCollectionKey(k RatingKey, t MediaType) RatingKey {
 	case TypeShow:
 		n = 2
 	default:
-		pid, kk, ok := ParsePluginMediaType(string(t))
-		if !ok || k.payload() >= pluginSectionIDLimit {
-			return k
-		}
-		mt := MediaType(PluginMediaTypePrefix + pid + ":" + kk)
-		slot := registerPluginSectionSlot(mt)
-		return SmartKey(pluginSectionBase + slot*pluginSectionIDLimit + k.payload())
+		// Plugin collection views use the canonical collection key. Their
+		// content kind comes from the library view, never a process-local ID.
+		return k
 	}
 	return SmartKey(sectionCollectionBase + n*sectionCollectionStride + k.payload())
 }
@@ -292,17 +244,7 @@ func (k RatingKey) CollectionSection() (RatingKey, MediaType) {
 		return k, ""
 	}
 	raw := k.payload()
-	if raw >= pluginSectionBase && raw < EphemeralSmartBase {
-		off := raw - pluginSectionBase
-		slot := off / pluginSectionIDLimit
-		id := off % pluginSectionIDLimit
-		if id > 0 {
-			if mt, ok := lookupPluginSectionSlot(slot); ok {
-				return SmartKey(id), mt
-			}
-		}
-		return k, ""
-	}
+
 	p := raw - sectionCollectionBase
 	if p <= sectionCollectionStride || p >= 3*sectionCollectionStride {
 		return k, ""

@@ -182,7 +182,7 @@ func trackedOwnerRequest(function, path string) bool {
 		return true
 	}
 	switch path {
-	case "/api/pages/{key}/rows/preview", "/api/collections/bulk", "/api/catalog/retier", "/api/catalog/sync":
+	case "/api/pages/{key}/rows/preview", "/api/collections/bulk", "/api/collections/{id}/favorite", "/api/catalog/retier", "/api/catalog/sync":
 		return true
 	}
 	for _, prefix := range []string{"/api/provider-import", "/api/viewers/{id}/trakt", "/api/me/trakt"} {

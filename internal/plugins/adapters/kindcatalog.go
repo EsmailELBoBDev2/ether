@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,9 +50,10 @@ const (
 
 // KindCatalogDeps configures a KindCatalog adapter.
 type KindCatalogDeps struct {
-	ScheduleNow     func() time.Time
-	TitleInLibrary  func(context.Context, core.Library, core.RatingKey) (bool, error)
-	TitlesInLibrary func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	ScheduleNow      func() time.Time
+	TitleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
+	TitlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	CollectionTokens func(context.Context, core.Library) ([]string, error)
 
 	Manager           *plugins.Manager
 	Libraries         *libraries.Service
@@ -91,11 +93,12 @@ type liveSearchMemo struct {
 // experience.PluginLibraries so client surfaces read exclusively from the
 // local store on browse, detail, children and facet paths.
 type KindCatalog struct {
-	scheduleNow     func() time.Time
-	hostKindsMu     sync.RWMutex
-	hostKinds       map[string]*HostKind
-	titleInLibrary  func(context.Context, core.Library, core.RatingKey) (bool, error)
-	titlesInLibrary func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	scheduleNow      func() time.Time
+	hostKindsMu      sync.RWMutex
+	hostKinds        map[string]*HostKind
+	titleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
+	titlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	collectionTokens func(context.Context, core.Library) ([]string, error)
 
 	syncCtx           context.Context
 	mgr               *plugins.Manager
@@ -149,6 +152,7 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 		syncCtx:           syncCtx,
 		titleInLibrary:    deps.TitleInLibrary,
 		titlesInLibrary:   deps.TitlesInLibrary,
+		collectionTokens:  deps.CollectionTokens,
 		mgr:               deps.Manager,
 		libs:              deps.Libraries,
 		items:             deps.Items,
@@ -564,6 +568,45 @@ func (c *KindCatalog) collectionSourceLibrary(ctx context.Context, lib core.Libr
 	return source, nil
 }
 
+// CollectionBrowseRevision binds offset checkpoints to this collection's
+// exact, committed list of picks. The adapter also checks catalogue revision.
+func (c *KindCatalog) CollectionBrowseRevision(ctx context.Context, lib core.Library) (string, error) {
+	tokens, err := c.collectionMemberTokens(ctx, lib)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(tokens)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("%x", sum[:]), nil
+}
+
+func (c *KindCatalog) collectionMemberTokens(ctx context.Context, lib core.Library) ([]string, error) {
+	if lib.Source != core.LibraryCollection || lib.CollectionID <= 0 || c.collectionTokens == nil {
+		return nil, nil
+	}
+	return c.collectionTokens(ctx, lib)
+}
+
+func (c *KindCatalog) collectionBrowseRefs(ctx context.Context, lib core.Library) ([]core.ItemRef, error) {
+	if lib.Source != core.LibraryCollection {
+		return nil, nil
+	}
+	tokens, err := c.collectionMemberTokens(ctx, lib)
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]core.ItemRef, 0, len(tokens))
+	for _, token := range tokens {
+		if ref := core.ItemRef(token); ref.Valid() {
+			refs = append(refs, ref)
+		}
+	}
+	return refs, nil
+}
+
 // RootMediaType implements experience.PluginLibraries.
 func (c *KindCatalog) RootMediaType(ctx context.Context, lib core.Library) core.MediaType {
 	if c == nil || c.items == nil {
@@ -923,12 +966,23 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 	if err != nil {
 		return rec, bq, false, err
 	}
+	refs, err := c.collectionBrowseRefs(ctx, lib)
+	if err != nil {
+		return rec, bq, false, err
+	}
+	var scopePolicy *libraryfilter.Filter
+	if lib.Source == core.LibraryCollection {
+		scopePolicy, err = c.items.CompilePolicy(ctx, rec.LibraryID, lib.Rules, lib.VisibilityDefault)
+		if err != nil {
+			return rec, bq, false, err
+		}
+	}
 	bq = pluginitems.BrowseQuery{
-		NoTotal:          q.NoTotal,
-		CheapTotal:       q.CheapTotal,
-		Policy:           policy,
-		LibraryID:        rec.LibraryID,
-		CollectionID:     lib.CollectionID,
+		NoTotal:    q.NoTotal,
+		CheapTotal: q.CheapTotal,
+		Policy:     policy,
+		LibraryID:  rec.LibraryID,
+		MemberRefs: refs, ScopePolicy: scopePolicy,
 		ViewerID:         core.CatalogViewerID(ctx),
 		Level:            level,
 		Levels:           levels,
@@ -2110,17 +2164,28 @@ func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string
 		return nil, err
 	}
 	facets := mapFilterToFacets(rec.Decl, q.Filter)
+	refs, err := c.collectionBrowseRefs(ctx, lib)
+	if err != nil {
+		return nil, err
+	}
+	var scopePolicy *libraryfilter.Filter
+	if lib.Source == core.LibraryCollection {
+		scopePolicy, err = c.items.CompilePolicy(ctx, rec.LibraryID, lib.Rules, lib.VisibilityDefault)
+		if err != nil {
+			return nil, err
+		}
+	}
 	sq := pluginitems.SearchQuery{
-		NoTotal:      true,
-		Policy:       policy,
-		LibraryID:    rec.LibraryID,
-		CollectionID: lib.CollectionID,
-		ViewerID:     core.CatalogViewerID(ctx),
-		Query:        query,
-		Levels:       searchLevels,
-		PersonID:     q.Filter.Person,
-		Facets:       facets,
-		Limit:        limit,
+		NoTotal:    true,
+		Policy:     policy,
+		LibraryID:  rec.LibraryID,
+		MemberRefs: refs, ScopePolicy: scopePolicy,
+		ViewerID: core.CatalogViewerID(ctx),
+		Query:    query,
+		Levels:   searchLevels,
+		PersonID: q.Filter.Person,
+		Facets:   facets,
+		Limit:    limit,
 	}
 	if len(q.Filter.TabRules) > 0 || q.Filter.TabFallback != "" {
 		tp, tpErr := c.items.CompilePolicy(visCtx, rec.LibraryID, q.Filter.TabRules, q.Filter.TabFallback)

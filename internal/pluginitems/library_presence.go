@@ -19,10 +19,17 @@ func (s *Service) HasRatedItems(ctx context.Context, q BrowseQuery) (bool, error
 	if err != nil || plan.empty {
 		return false, err
 	}
+	if q.MemberRefs != nil {
+		query, args := plan.pageSQLAndArgs(store.DialectOf(s.db) == store.Postgres,
+			"i.item_ref", plan.baseWhere, plan.baseArgs, "i.item_ref", 1)
+		var present bool
+		err := s.db.QueryRowContext(ctx, "SELECT EXISTS ("+query+")", args...).Scan(&present)
+		return present, err
+	}
 	where, args := plan.fullWhereAndArgs()
 	gen, minute := s.writeGen.Load(), s.countMinuteBucket()
 	key := browseCountCacheKey("rated-presence", where, args)
-	cacheable := q.CollectionID == 0 && !strings.Contains(where, "state_watch")
+	cacheable := !strings.Contains(where, "state_watch")
 	if cacheable {
 		if n, ok := s.countCacheGet(key, gen, minute); ok {
 			return n != 0, nil

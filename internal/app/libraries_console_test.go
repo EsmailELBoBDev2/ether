@@ -324,7 +324,7 @@ func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
 	for i, parent := range []string{"hidden-parent", "shown-parent"} {
 		batch := make([]core.KindItemPart, 20)
 		for n := range batch {
-			batch[n].Name = fmt.Sprintf("%c part %02d", 'A'+i, n)
+			batch[n].Name = fmt.Sprintf("%s part %02d", []string{"Alpha", "Beta"}[i], n)
 		}
 		saved, err := a.pluginsRT.pluginitems.SaveParts(ctx, core.NewItemRef(plugin, decl.Key, parent), batch, "fixture")
 		if err != nil {
@@ -348,11 +348,15 @@ func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	unfiltered, err := kc.Browse(ctx, combinedLib, frontend.ItemQuery{Sort: core.SortTitle}, "", 20)
+	if err != nil || len(unfiltered.Items) != 20 || unfiltered.Items[19].Title != "Alpha part 19" {
+		t.Fatalf("unfiltered first 20 parts = %+v, %v", unfiltered, err)
+	}
 	tab := frontend.ItemQuery{Sort: core.SortTitle, Filter: core.Filter{TabFallback: "hide", TabRules: []core.LibraryExclusion{{
 		MediaType: "mixed", Action: "show", Match: "all", Rules: []core.CollectionRule{{Field: "rating", Op: "gte", Value: json.RawMessage("9")}},
 	}}}}
 	visible, err := kc.Browse(ctx, combinedLib, tab, "", 20)
-	if err != nil || len(visible.Items) != 20 || visible.Items[0].Title != "B part 00" || visible.NextCursor == "" {
+	if err != nil || len(visible.Items) != 20 || visible.Items[0].Title != "Beta part 00" || visible.NextCursor == "" {
 		t.Fatalf("hidden first 20 parts = %+v, %v", visible, err)
 	}
 	last, err := kc.Browse(ctx, combinedLib, tab, visible.NextCursor, 20)

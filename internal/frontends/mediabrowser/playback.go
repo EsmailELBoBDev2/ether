@@ -385,6 +385,10 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		playback, queued = false, true
 	}
 	timings.playback = playback
+	if playback {
+		// Background writes (a viewer's saved library list) wait for this.
+		defer i.plays.begin()()
+	}
 	opts := frontend.DecideOptions{DirectPlay: queryBool(r, "EnableDirectPlay", boolValue(body.EnableDirectPlay, true)), DirectStream: queryBool(r, "EnableDirectStream", boolValue(body.EnableDirectStream, true)), AudioStream: -1, SubtitleStream: -1}
 	if body.AudioStreamIndex != nil && *body.AudioStreamIndex >= 0 {
 		opts.AudioStream = *body.AudioStreamIndex

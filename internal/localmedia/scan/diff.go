@@ -16,6 +16,7 @@ import (
 // returns its subdirectories.
 func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, dirInfo os.FileInfo, priorFP DirFingerprint, haveFP bool, knownSubs []string, childAncestors []FileKey) ([]subDir, error) {
 	s := run.s
+	run.pendingInDir = 0
 	release := s.acquire(run.device, run.class)
 	f, err := os.Open(abs)
 	if err != nil {
@@ -167,9 +168,13 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		run.force = true
 	}
 	run.sum.FilesSeen += int64(currentFiles)
-	fp := DirFingerprint{ModTime: dirInfo.ModTime(), EntryCount: len(raw)}
-	if err := s.Sink.DirSeen(run.root.ID, rel, fp); err != nil {
-		return nil, err
+	// While anything here is still settling, keep the old fingerprint so
+	// the next scan lists this directory again and re-checks it.
+	if run.pendingInDir == 0 {
+		fp := DirFingerprint{ModTime: dirInfo.ModTime(), EntryCount: len(raw)}
+		if err := s.Sink.DirSeen(run.root.ID, rel, fp); err != nil {
+			return nil, err
+		}
 	}
 	return subs, nil
 }
@@ -183,6 +188,7 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 		if run.settled(e) {
 			*addedHere = append(*addedHere, e)
 		} else {
+			run.pendingInDir++
 			run.sum.Pending = append(run.sum.Pending, e)
 		}
 		return
@@ -194,6 +200,7 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 				run.emitErr = run.emit(ctx, Change{Op: Modified, Entry: e})
 			}
 		} else {
+			run.pendingInDir++
 			run.sum.Pending = append(run.sum.Pending, e)
 		}
 	}

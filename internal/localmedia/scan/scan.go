@@ -6,9 +6,12 @@
 // changes.
 //
 // Two-strike removal contract: a file that disappears while its root is
-// online is reported once as [Missing] — a single strike. The caller must
-// confirm the removal only after a second online scan also reports it
-// missing (or no longer has it). While a root is offline (missing,
+// online is reported once as [Missing] — a single strike. The caller
+// moves struck entries out of the state [State.Files] returns, keeps them
+// aside, and confirms the removal only after a later scan of that root
+// completes online without the entry reappearing. If it reappears it is
+// reported as [Added] again, and the caller matches it to the struck
+// entry by [FileKey] and clears the strike. While a root is offline (missing,
 // unreadable, empty after holding files, or on a different device than the
 // one recorded — a dropped share showing an empty mount point), the scanner
 // emits a [RootStatus] with Online false and no Missing changes at all.
@@ -240,19 +243,19 @@ func (s *Scanner) ScanRoot(ctx context.Context, rootID string) (Summary, error) 
 	if !ok {
 		return Summary{}, fmt.Errorf("scan: unknown root %q", rootID)
 	}
-	return s.scan(ctx, r, "")
+	return s.scan(ctx, r, "", false)
 }
 
 // Rescan rescans one directory of a root (for watch events and Arr
 // webhooks). dirRel is slash-separated and relative to the root; "" means
-// the whole root. Ancestor and descendant fingerprints outside dirRel are
-// untouched.
+// the whole root. The target subtree is always listed, even when its
+// fingerprints look unmoved, because the caller knows something changed.
 func (s *Scanner) Rescan(ctx context.Context, rootID, dirRel string) (Summary, error) {
 	r, ok := s.root(rootID)
 	if !ok {
 		return Summary{}, fmt.Errorf("scan: unknown root %q", rootID)
 	}
-	return s.scan(ctx, r, slashClean(dirRel))
+	return s.scan(ctx, r, slashClean(dirRel), true)
 }
 
 // PollOnce is one cheap rescan of a root, for network shares where file
@@ -263,19 +266,22 @@ func (s *Scanner) PollOnce(ctx context.Context, rootID string) (Summary, error) 
 }
 
 type scanRun struct {
-	s       *Scanner
-	root    Root
-	sum     Summary
-	class   DeviceClass
-	device  string
-	force   bool // full walk
-	batch   []Change
-	moves   *moveBuffer
-	now     time.Time
-	emitErr error
+	s            *Scanner
+	root         Root
+	sum          Summary
+	class        DeviceClass
+	device       string
+	force        bool // full walk
+	forceDir     bool // targeted rescan: always list forceRel
+	forceRel     string
+	batch        []Change
+	pendingInDir int
+	moves        *moveBuffer
+	now          time.Time
+	emitErr      error
 }
 
-func (s *Scanner) scan(ctx context.Context, root Root, onlyDir string) (Summary, error) {
+func (s *Scanner) scan(ctx context.Context, root Root, onlyDir string, targeted bool) (Summary, error) {
 	if s.State == nil || s.Sink == nil {
 		return Summary{}, errors.New("scan: State and Sink are required")
 	}
@@ -292,7 +298,7 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir string) (Summary,
 	}
 	run := &scanRun{
 		s: s, root: root, device: status.Device, now: s.now(),
-		force: s.Full || rec.DirTimesUnreliable || onlyDir != "",
+		force: s.Full || rec.DirTimesUnreliable, forceDir: targeted, forceRel: onlyDir,
 		moves: newMoveBuffer(8192),
 	}
 	run.sum.Status = status
@@ -409,7 +415,7 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 	myKey := fileKeyOf(abs, info)
 	childAncestors := append(append([]FileKey(nil), ancestors...), myKey)
 
-	if haveFP && !run.force && priorFP.ModTime.Equal(info.ModTime()) {
+	if haveFP && !run.force && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime()) {
 		// Fingerprint unmoved: do not list. Recurse into known subdirs so
 		// their own fingerprints get checked. Their on-disk names are the
 		// recorded NFC rel paths; opening by rel path works because the

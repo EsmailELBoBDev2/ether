@@ -281,7 +281,7 @@ func (s *Service) ObservePlayback(ev playback.Event) {
 // only once media was delivered or the attempt failed. On a clustered node
 // a record the database cannot take is held and written when it is back.
 func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, problem string) error {
-	if p == nil || p.ID == "" {
+	if p == nil || p.ID == "" || unreportedInfuseRead(p) {
 		return nil
 	}
 	// Internal virtual-channel programme feeders belong to the channel's live
@@ -328,6 +328,21 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 	}()
 	r.release = release
 	return s.writePlayRecord(ctx, r)
+}
+
+// Infuse can read a Jellyfin file before posting /Sessions/Playing. The
+// captured client starts with byte ranges and omits PlaySessionId on those
+// reads, so only a client timeline can confirm the viewing for Activity.
+func unreportedInfuseRead(p *core.PlaySession) bool {
+	if p.Client.Protocol != "jellyfin" || p.LiveChannel != nil || p.ViewOffset != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(p.Client.Product)) {
+	case "infuse", "infuse-direct", "infuse-library", "infuse-download", "infuse-jellyfin":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Service) writePlayRecord(ctx context.Context, r playRecord) error {

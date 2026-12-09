@@ -444,11 +444,15 @@ def plex_prepare(lab, device, server, kind, recent, local_movies):
     detail_server = re.search(r"\bid=screen-libraries-([0-9a-f]{40})-", tree)
     if detail_server and detail_server[1] != server:
         raise Unavailable("Plex opened a title on a different server")
-    if not any(normalization(title) == normalization(label)
-               for _, labels, _ in nodes(tree) for label in labels):
-        visible = [label for line, labels, _ in nodes(tree) for label in labels
-                   if "action-button-" not in line][:5]
-        raise Unavailable(f"Plex did not open {title}. Detail labels: {visible}")
+    labels = [label for _, labels, _ in nodes(tree) for label in labels]
+    named = any(normalization(title) == normalization(label) for label in labels)
+    # Plex can replace the title with an artwork logo whose accessibility label
+    # is empty. The catalogue card was verified while focused, and Activity
+    # must still report its exact title before this play can pass.
+    logo_only = (kind == "catalogue" and title[-5:-1] in labels
+                 and "id=metadata-title " in tree)
+    if not named and not logo_only:
+        raise Unavailable(f"Plex did not open {title}")
     button = require(locate(tree, marker="id=action-button-watch "), "Plex Watch button unavailable")
     if any("id=action-button-watch " in line and ",focused" in line for line in tree.splitlines()):
         button = "ok"

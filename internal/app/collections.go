@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
+	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/llm"
@@ -55,6 +56,7 @@ func (a *App) collectionOptions(cfg config.Config) []collections.Option {
 		collections.WithTMDB(a.tmdb),
 		collections.WithArtwork(renderer, a.images),
 		collections.WithPluginCatalog(appPluginCatalog{app: a}),
+		collections.WithPluginMemberAccess(a.collectionPluginMemberAccess),
 		collections.WithPluginMemberPoster(func(ctx context.Context, key core.RatingKey) string {
 			_, _, img, err := memberArt.pluginPoster(ctx, key)
 			if err != nil {
@@ -70,6 +72,24 @@ func (a *App) collectionOptions(cfg config.Config) []collections.Option {
 		collections.WithOnRebuilt(a.onCollectionRebuilt),
 		collections.WithScopeMembers(a.collectionScopeMembers),
 	}, parityCollectionOptions()...)
+}
+
+func (a *App) collectionPluginMemberAccess(ctx context.Context, user *core.User, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+	if a.pluginsRT == nil || a.pluginsRT.kindCatalog == nil {
+		return nil, nil
+	}
+	ctx = core.WithCatalogViewer(core.WithNoContainerExpand(ctx), user)
+	catalog := a.pluginsRT.kindCatalog
+	views, err := catalog.ItemsMany(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	for key, view := range views {
+		if !experience.TitleAllowed(a.safety, user, &view.Title) {
+			delete(views, key)
+		}
+	}
+	return a.pluginLibraryGrants(ctx, catalog, user, views), nil
 }
 
 // collectionMemberArtwork handles image references recorded from authorized

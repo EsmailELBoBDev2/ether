@@ -989,10 +989,11 @@ func (a *App) pluginPlayableTitle(ctx context.Context, kindCatalog *adapters.Kin
 // pluginLibraryGrantsItem applies app publication and library membership to
 // direct plugin detail, artwork and playback requests.
 func (a *App) pluginLibraryGrantsItem(ctx context.Context, catalog *adapters.KindCatalog, user *core.User, item experience.PluginItemView) bool {
-	home := item.Library
-	if home.Hidden || !catalog.IsPluginLibraryActive(ctx, home) {
-		return false
-	}
+	return a.pluginLibraryGrants(ctx, catalog, user, map[core.RatingKey]experience.PluginItemView{item.Title.Key: item})[item.Title.Key]
+}
+
+func (a *App) pluginLibraryGrants(ctx context.Context, catalog *adapters.KindCatalog, user *core.User, items map[core.RatingKey]experience.PluginItemView) map[core.RatingKey]bool {
+	allowed := make(map[core.RatingKey]bool, len(items))
 	published := func(lib core.Library) bool {
 		if app := core.LiveApp(ctx); app != "" {
 			_, _, ok := presentLibraryForProtocol(lib.Present, core.Protocol(app), catalog.RootMediaType(ctx, lib))
@@ -1000,23 +1001,50 @@ func (a *App) pluginLibraryGrantsItem(ctx context.Context, catalog *adapters.Kin
 		}
 		return true
 	}
-	if user.AllowsLibrary(home.ID) && published(home) {
-		return true
+	type kind struct{ plugin, key string }
+	pending := make(map[kind][]core.RatingKey)
+	homePublished := make(map[core.LibraryID]bool)
+	for key, item := range items {
+		home := item.Library
+		if home.Hidden || !catalog.IsPluginLibraryActive(ctx, home) {
+			continue
+		}
+		visible, known := homePublished[home.ID]
+		if !known {
+			visible = user.AllowsLibrary(home.ID) && published(home)
+			homePublished[home.ID] = visible
+		}
+		if visible {
+			allowed[key] = true
+		} else {
+			label := kind{home.PluginID, home.KindKey}
+			pending[label] = append(pending[label], key)
+		}
+	}
+	if len(pending) == 0 {
+		return allowed
 	}
 	libs, err := catalog.Libraries(ctx)
 	if err != nil {
-		return false
+		return allowed
 	}
 	for _, lib := range libs {
-		if lib.Source != core.LibraryCollection || lib.CollectionID <= 0 || lib.Hidden ||
-			lib.PluginID != home.PluginID || lib.KindKey != home.KindKey || !user.AllowsLibrary(lib.ID) || !published(lib) {
+		keys := pending[kind{lib.PluginID, lib.KindKey}]
+		if len(keys) == 0 || lib.Source != core.LibraryCollection || lib.CollectionID <= 0 ||
+			lib.Hidden || !user.AllowsLibrary(lib.ID) || !published(lib) {
 			continue
 		}
-		if ok, err := catalog.MemberOf(core.WithCatalogViewer(ctx, user), lib, item.Title.Key); err == nil && ok {
-			return true
+		members, err := catalog.MembersOf(core.WithCatalogViewer(ctx, user), lib, keys)
+		if err != nil {
+			continue
+		}
+		for key, member := range members {
+			if member {
+				allowed[key] = true
+			}
 		}
 	}
-	return false
+	return allowed
 }
 
 // isConfiguredIndexerHost reserves plugin egress to configured API hosts.

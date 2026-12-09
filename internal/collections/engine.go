@@ -1317,7 +1317,16 @@ func (s *Service) filterForUserWithStatuses(ctx context.Context, keys []core.Rat
 			exposure = f
 		}
 	}
-	if max == "" && !personal && exposure == nil && !allowedLibs {
+	var pluginAllowed map[core.RatingKey]bool
+	checkPlugins := user != nil && !user.IsOwner && s.pluginMemberAccess != nil
+	if checkPlugins {
+		_, pluginKeys := splitPluginKeys(keys)
+		checkPlugins = len(pluginKeys) > 0
+		if checkPlugins {
+			pluginAllowed, _ = s.pluginMemberAccess(ctx, user, pluginKeys)
+		}
+	}
+	if max == "" && !personal && exposure == nil && !allowedLibs && !checkPlugins {
 		return keys
 	}
 	var statuses map[core.RatingKey]core.WatchStatus
@@ -1335,7 +1344,6 @@ func (s *Service) filterForUserWithStatuses(ctx context.Context, keys []core.Rat
 		statuses = map[core.RatingKey]core.WatchStatus{} // nothing watched
 	}
 	var allowedMovie, allowedShow bool
-	var allowedKinds map[core.MediaType]bool
 	if allowedLibs {
 		allowedMovie = user.AllowsLibrary(core.LibraryMovies)
 		allowedShow = user.AllowsLibrary(core.LibraryShows)
@@ -1349,13 +1357,6 @@ func (s *Service) filterForUserWithStatuses(ctx context.Context, keys []core.Rat
 					allowedMovie = true
 				case core.TypeShow:
 					allowedShow = true
-				default:
-					if typ != "" {
-						if allowedKinds == nil {
-							allowedKinds = make(map[core.MediaType]bool)
-						}
-						allowedKinds[typ] = true
-					}
 				}
 			}
 		}
@@ -1367,9 +1368,12 @@ func (s *Service) filterForUserWithStatuses(ctx context.Context, keys []core.Rat
 		if snap != nil {
 			e = snap.entries[k]
 		}
+		if k.IsPluginKey() && checkPlugins && !pluginAllowed[k] {
+			continue
+		}
 		if allowedLibs {
 			if k.IsPluginKey() {
-				if e == nil || !((e.libraryID != 0 && user.AllowsLibrary(e.libraryID)) || allowedKinds[e.effectiveKind()]) {
+				if !checkPlugins && (e == nil || e.libraryID == 0 || !user.AllowsLibrary(e.libraryID)) {
 					continue
 				}
 			} else if k.Kind() == core.KindMovie {

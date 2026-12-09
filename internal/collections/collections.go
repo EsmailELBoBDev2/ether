@@ -94,6 +94,7 @@ type Service struct {
 	images              *artwork.Images
 	catCfg              func() config.Catalog
 	scopeMembers        func(context.Context, core.LibraryID, []core.RatingKey) (map[core.RatingKey]bool, error)
+	pluginMemberAccess  func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	librarySections     func(context.Context) map[int]core.MediaType
 	cardFilter          func(context.Context, *core.User, core.MediaType) (core.Filter, bool, error)
 	kinds               *KindRegistry
@@ -158,6 +159,12 @@ func WithLLM(c Chatter) Option { return func(s *Service) { s.SetLLM(c) } }
 // WithArtwork enables generated collection posters.
 func WithArtwork(r *artwork.Renderer, im *artwork.Images) Option {
 	return func(s *Service) { s.art, s.images = r, im }
+}
+
+// WithPluginMemberAccess checks exact viewer grants before publishing plugin
+// collection members or selecting them for generated artwork.
+func WithPluginMemberAccess(fn func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)) Option {
+	return func(s *Service) { s.pluginMemberAccess = fn }
 }
 
 // WithLibrarySections supplies the live map of library section IDs to their

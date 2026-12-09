@@ -1411,11 +1411,8 @@ func (s *Service) BatchTitles(ctx context.Context, viewer *core.Viewer, keys []c
 		if err != nil {
 			return nil, err
 		}
-		pubCache := make(map[core.LibraryID]bool, 4)
-		for k, piv := range views {
-			if s.pluginItemAllowedCached(ctx, v, piv, pubCache) {
-				allowed[k] = piv.Title
-			}
+		for k := range s.allowedPluginViews(ctx, v, views, nil) {
+			allowed[k] = views[k].Title
 		}
 	}
 	if len(catalogKeys) > 0 {
@@ -1725,11 +1722,8 @@ func (s *Service) PageArtworkTitles(ctx context.Context, viewer *core.Viewer, ke
 			return nil, err
 		}
 		pluginTitles = make(map[core.RatingKey]core.Title, len(views))
-		pubCache := make(map[core.LibraryID]bool, 4)
-		for k, piv := range views {
-			if s.pluginItemAllowedCached(ctx, v, piv, pubCache) {
-				pluginTitles[k] = piv.Title
-			}
+		for k := range s.allowedPluginViews(ctx, v, views, nil) {
+			pluginTitles[k] = views[k].Title
 		}
 	}
 	var tmdbAllowed map[core.RatingKey]core.Title
@@ -2537,13 +2531,7 @@ func (s *Service) UserData(ctx context.Context, viewer *core.Viewer, keys []core
 		if err != nil {
 			return nil, err
 		}
-		pluginAllowed = make(map[core.RatingKey]bool, len(views))
-		pubCache := make(map[core.LibraryID]bool, 4)
-		for k, piv := range views {
-			if s.pluginItemAllowedCached(ctx, v, piv, pubCache) {
-				pluginAllowed[k] = true
-			}
-		}
+		pluginAllowed = s.allowedPluginViews(ctx, v, views, nil)
 	}
 	if len(tmdbKeys) > 0 {
 		if s.d.CachedGetMany != nil {

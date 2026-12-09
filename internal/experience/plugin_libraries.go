@@ -902,48 +902,78 @@ func (s *Service) pluginItemAllowed(ctx context.Context, v *core.User, piv Plugi
 }
 
 func (s *Service) pluginItemAllowedCached(ctx context.Context, v *core.User, piv PluginItemView, pubCache map[core.LibraryID]bool) bool {
-	if v == nil || piv.Title.Key == 0 {
-		return false
+	return s.allowedPluginViews(ctx, v, map[core.RatingKey]PluginItemView{piv.Title.Key: piv}, pubCache)[piv.Title.Key]
+}
+
+// allowedPluginViews resolves collection grants once per matching library for
+// the whole page, after the ordinary viewer and publication checks.
+func (s *Service) allowedPluginViews(ctx context.Context, v *core.User, views map[core.RatingKey]PluginItemView, pubCache map[core.LibraryID]bool) map[core.RatingKey]bool {
+	allowed := make(map[core.RatingKey]bool, len(views))
+	if v == nil {
+		return allowed
 	}
-	if v.MaxContentRating != "" && contentrating.EnforceExceeds(contentrating.EffectiveEnforcement(piv.Title.EnforcementRating, piv.Title.ContentRating, piv.Title.Adult, piv.Title.Keywords), v.MaxContentRating) {
-		return false
+	if pubCache == nil {
+		pubCache = make(map[core.LibraryID]bool)
 	}
-	if !TitleAllowed(s.d.Visibility.Policy, v, &piv.Title) {
-		return false
-	}
-	if v.AllowsLibrary(piv.Library.ID) {
-		ok, seen := pubCache[piv.Library.ID]
-		if !seen {
-			_, _, ok = s.publishedLibrary(ctx, piv.Library)
-			if pubCache != nil {
-				pubCache[piv.Library.ID] = ok
+	type kind struct{ plugin, key string }
+	pending := make(map[kind][]core.RatingKey)
+	for key, piv := range views {
+		if piv.Title.Key == 0 || !TitleAllowed(s.d.Visibility.Policy, v, &piv.Title) {
+			continue
+		}
+		if v.MaxContentRating != "" && contentrating.EnforceExceeds(contentrating.EffectiveEnforcement(piv.Title.EnforcementRating, piv.Title.ContentRating, piv.Title.Adult, piv.Title.Keywords), v.MaxContentRating) {
+			continue
+		}
+		home := piv.Library
+		if v.AllowsLibrary(home.ID) {
+			ok, seen := pubCache[home.ID]
+			if !seen {
+				_, _, ok = s.publishedLibrary(ctx, home)
+				pubCache[home.ID] = ok
+			}
+			if ok {
+				allowed[key] = true
+				continue
 			}
 		}
-		if ok {
-			return true
+		if !home.Hidden && s.d.PluginLibraries.IsPluginLibraryActive(ctx, home) {
+			label := kind{home.PluginID, home.KindKey}
+			pending[label] = append(pending[label], key)
 		}
 	}
-	// A viewer may be given a curated library without the complete plugin catalogue.
-	if piv.Library.Hidden || !s.d.PluginLibraries.IsPluginLibraryActive(ctx, piv.Library) {
-		return false
+	if len(pending) == 0 {
+		return allowed
+	}
+	batcher, ok := s.d.PluginLibraries.(interface {
+		MembersOf(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	})
+	if !ok {
+		return allowed
 	}
 	libs, err := s.d.PluginLibraries.Libraries(ctx)
 	if err != nil {
-		return false
+		return allowed
 	}
+	ctx = core.WithCatalogViewer(ctx, v)
 	for _, lib := range libs {
-		if lib.Source != core.LibraryCollection || lib.CollectionID <= 0 ||
-			lib.PluginID != piv.Library.PluginID || lib.KindKey != piv.Library.KindKey || !v.AllowsLibrary(lib.ID) {
+		keys := pending[kind{lib.PluginID, lib.KindKey}]
+		if len(keys) == 0 || lib.Source != core.LibraryCollection || lib.CollectionID <= 0 || !v.AllowsLibrary(lib.ID) {
 			continue
 		}
 		if _, _, ok := s.publishedLibrary(ctx, lib); !ok {
 			continue
 		}
-		if ok, err := s.d.PluginLibraries.MemberOf(core.WithCatalogViewer(ctx, v), lib, piv.Title.Key); err == nil && ok {
-			return true
+		members, err := batcher.MembersOf(ctx, lib, keys)
+		if err != nil {
+			continue
+		}
+		for key, ok := range members {
+			if ok {
+				allowed[key] = true
+			}
 		}
 	}
-	return false
+	return allowed
 }
 
 // sanitizePluginLibraryQuery removes sorts and filters a plugin library has
@@ -1088,9 +1118,25 @@ func (s *Service) pluginCursorScope(ctx context.Context, scope string) string {
 // catalogue revision. When a write crosses the walk, discard the result
 // and restart inside the same request. Bound recovery under sustained writes
 // so a reader never spins while holding the frontend request.
-func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, q frontend.ItemQuery, read func(string, func(int, string)) (core.Page, error)) (core.Page, error) {
+func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib *core.Library, q frontend.ItemQuery, read func(string, func(int, string)) (core.Page, error)) (core.Page, error) {
+	revision := func() (string, error) {
+		rev := s.pluginCursorScope(ctx, scope)
+		if lib == nil || lib.Source != core.LibraryCollection {
+			return rev, nil
+		}
+		if source, ok := s.d.PluginLibraries.(interface {
+			CollectionBrowseRevision(context.Context, core.Library) (string, error)
+		}); ok {
+			memberRev, err := source.CollectionBrowseRevision(ctx, *lib)
+			return rev + ":members:" + memberRev, err
+		}
+		return "", nil
+	}
 	for range 3 {
-		revisionScope := s.pluginCursorScope(ctx, scope)
+		revisionScope, err := revision()
+		if err != nil {
+			return core.Page{}, err
+		}
 		prefix := ""
 		if revisionScope != "" {
 			prefix = pluginCursorPrefix(revisionScope, q)
@@ -1109,7 +1155,14 @@ func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, q f
 		if err != nil {
 			return core.Page{}, err
 		}
-		if revisionScope != "" && s.pluginCursorScope(ctx, scope) == revisionScope {
+		current, err := revision()
+		if err != nil {
+			return core.Page{}, err
+		}
+		if current == "" && lib != nil && lib.Source == core.LibraryCollection {
+			return page, nil
+		}
+		if revisionScope != "" && current == revisionScope {
 			s.pluginCursors.put(prefix, older.offset, older.cursor)
 			s.pluginCursors.put(prefix, latest.offset, latest.cursor)
 			return page, nil
@@ -1358,7 +1411,7 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 			viewerID = v.ID
 		}
 		scope := fmt.Sprintf("lib:%d:u:%d", lib.ID, viewerID)
-		return s.readCommittedPluginPage(ctx, scope, q, func(prefix string, checkpoint func(int, string)) (core.Page, error) {
+		return s.readCommittedPluginPage(ctx, scope, &lib, q, func(prefix string, checkpoint func(int, string)) (core.Page, error) {
 			cursor := ""
 			curOffset := 0
 			if offset > 0 {
@@ -1490,6 +1543,20 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 	if err != nil {
 		return core.Page{}, err
 	}
+	_, _, homePublished := s.publishedLibrary(ctx, piv.Library)
+	needsCollectionGrant := !homePublished || !v.AllowsLibrary(piv.Library.ID)
+	allowedChildren := func(items []core.Title) []core.Title {
+		if !needsCollectionGrant {
+			return items
+		}
+		views := make(map[core.RatingKey]PluginItemView, len(items))
+		for _, item := range items {
+			views[item.Key] = PluginItemView{Title: item, Library: piv.Library}
+		}
+		allowed := s.allowedPluginViews(ctx, v, views, nil)
+		return slices.DeleteFunc(items, func(item core.Title) bool { return !allowed[item.Key] })
+	}
+
 	if q.SuppressExpand {
 		ctx = core.WithNoContainerExpand(ctx)
 	}
@@ -1527,10 +1594,10 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		return s.d.PluginLibraries.Children(ctx, parent, q.Recursive, cur, lim)
 	}
 	levelRoleSQLReady := (q.Level == "" && q.Role == "") || hasQueryChildren || hasFilteredChildren
-	if v != nil && pluginQuerySQLReady(q) && levelRoleSQLReady && len(q.Types) == 0 && len(q.UnservedTypes) == 0 && len(q.ExcludedTypes) == 0 &&
+	if !needsCollectionGrant && v != nil && pluginQuerySQLReady(q) && levelRoleSQLReady && len(q.Types) == 0 && len(q.UnservedTypes) == 0 && len(q.ExcludedTypes) == 0 &&
 		q.Watched == nil && v.MaxContentRating == "" && q.Filter.MaxContentRating == "" &&
 		len(q.Filter.ExcludeKeys) == 0 && len(q.Filter.ExcludeGenres) == 0 && s.pluginPolicyPassive(v) && q.Sort == "" && q.Limit > 0 {
-		return s.readCommittedPluginPage(ctx, "child:"+parent.String(), q, func(prefix string, checkpoint func(int, string)) (core.Page, error) {
+		return s.readCommittedPluginPage(ctx, "child:"+parent.String(), nil, q, func(prefix string, checkpoint func(int, string)) (core.Page, error) {
 			cursor := ""
 			curOffset := 0
 			if offset > 0 {
@@ -1586,7 +1653,7 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		if err != nil || page.NextCursor != "" {
 			return core.Page{}, err
 		}
-		items, err := s.filterPluginTitles(ctx, v, page.Items, q)
+		items, err := s.filterPluginTitles(ctx, v, allowedChildren(page.Items), q)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -1606,7 +1673,7 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		if err != nil {
 			return core.Page{}, err
 		}
-		batch, err := s.filterPluginTitles(ctx, v, page.Items, filterQ)
+		batch, err := s.filterPluginTitles(ctx, v, allowedChildren(page.Items), filterQ)
 		if err != nil {
 			return core.Page{}, err
 		}

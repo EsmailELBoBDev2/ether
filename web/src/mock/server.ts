@@ -7712,6 +7712,33 @@ export function createFakeServer(opts: FakeOptions = {}) {
             }),
         });
       }
+      case "GET /catalog/tags": {
+        const counts = new Map<string, number>();
+        for (const tags of ownerTags.values())
+          for (const tag of tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+        return json({
+          tags: [...counts]
+            .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+            .map(([tag, count]) => ({ tag, count })),
+        });
+      }
+      case "POST /catalog/tags/bulk": {
+        const input = body as { keys?: string[]; add?: string[]; remove?: string[] };
+        const clean = (list?: string[]) =>
+          (list ?? []).map((tag) => tag.trim().toLowerCase()).filter(Boolean);
+        const add = clean(input.add);
+        const remove = new Set(clean(input.remove));
+        let changed = 0;
+        for (const key of input.keys ?? []) {
+          const before = ownerTags.get(key) ?? [];
+          const next = [...new Set([...before.filter((tag) => !remove.has(tag)), ...add])].sort();
+          if (next.join("\u0000") !== [...before].sort().join("\u0000")) {
+            ownerTags.set(key, next);
+            changed++;
+          }
+        }
+        return json({ changed });
+      }
       case "POST /catalog/facets": {
         const facet = q.get("facet");
         const type = q.get("type");

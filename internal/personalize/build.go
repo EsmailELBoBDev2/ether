@@ -993,24 +993,70 @@ func (e *Engine) clearOwnerRows() {
 	}
 	clear(e.owner)
 	e.layoutVer++
+	e.ownerVer++
 	e.mu.Unlock()
 	e.memoMu.Lock()
 	e.memo = map[memoKey]*memoEntry{}
 	e.memoMu.Unlock()
 }
 
-func (e *Engine) ownerScopeKey(user *core.User, pl *pagePlan) (prefix, scope string) {
-	hash := fnv.New64a()
-	for _, id := range pl.placedCollections(user.ID, nil) {
-		_, _ = hash.Write([]byte(id + "\x00"))
-	}
+func (e *Engine) ownerViewerScope(user *core.User, pl *pagePlan) (prefix, viewerScope string) {
 	var ruleRevision int64
 	if e.opts.CatalogRulesRevision != nil {
 		ruleRevision = e.opts.CatalogRulesRevision(user)
 	}
-	scope = fmt.Sprint("|rules:", ruleRevision) + "|" + string(pl.key) + "|" + fmt.Sprint(hash.Sum64(), user.MaxContentRating, user.AllowedLibraries, user.IsOwner)
+	viewerScope = fmt.Sprint("|rules:", ruleRevision) + "|" + string(pl.key) + "|" + fmt.Sprint(user.MaxContentRating, user.AllowedLibraries, user.IsOwner) + "|"
 	prefix = strconv.FormatInt(user.ID, 10) + "|"
-	return prefix, scope
+	return prefix, viewerScope
+}
+
+func (e *Engine) ownerScopeKey(user *core.User, pl *pagePlan) (prefix, scope string) {
+	placed := slices.Clone(pl.placedCollections(user.ID, nil))
+	slices.Sort(placed)
+	hash := fnv.New64a()
+	for _, id := range placed {
+		_, _ = hash.Write([]byte(id + "\x00"))
+	}
+	prefix, viewerScope := e.ownerViewerScope(user, pl)
+	return prefix, viewerScope + strconv.FormatUint(hash.Sum64(), 10)
+}
+
+// standInOwnerRowsLocked reuses already-fetched collection and plugin rows for
+// the same viewer, page and policy scope while a new placed set is loading.
+func (e *Engine) standInOwnerRowsLocked(prefix, day, prevDay, viewerScope string, placed []string) ([]core.CollectionRow, time.Time) {
+	byID := make(map[string]core.CollectionRow, len(placed))
+	atByID := make(map[string]time.Time, len(placed))
+	collect := func(keyPrefix string) {
+		for k, ent := range e.owner {
+			if ent == nil || ent.at.IsZero() || !strings.HasPrefix(k, keyPrefix) {
+				continue
+			}
+			for _, cr := range ent.rows {
+				if prevAt := atByID[cr.CollectionID]; prevAt.IsZero() || ent.at.After(prevAt) {
+					byID[cr.CollectionID] = cr
+					atByID[cr.CollectionID] = ent.at
+				}
+			}
+		}
+	}
+	collect(prefix + day + viewerScope)
+	if len(byID) < len(placed) {
+		collect(prefix + prevDay + viewerScope)
+	}
+	if len(byID) == 0 {
+		return nil, time.Time{}
+	}
+	out := make([]core.CollectionRow, 0, len(placed))
+	var latest time.Time
+	for _, id := range placed {
+		if cr, ok := byID[id]; ok {
+			out = append(out, cr)
+			if crAt := atByID[id]; crAt.After(latest) {
+				latest = crAt
+			}
+		}
+	}
+	return out, latest
 }
 
 func (e *Engine) cachedOwnerCollection(user *core.User, hc core.HubContext, pl *pagePlan, collID string) (core.CollectionRow, bool) {
@@ -1018,17 +1064,22 @@ func (e *Engine) cachedOwnerCollection(user *core.User, hc core.HubContext, pl *
 		return core.CollectionRow{}, false
 	}
 	prefix, scope := e.ownerScopeKey(user, pl)
-	key := prefix + hc.Now.Format("2006-01-02") + scope
+	_, viewerScope := e.ownerViewerScope(user, pl)
+	day := hc.Now.Format("2006-01-02")
+	prevDay := hc.Now.AddDate(0, 0, -1).Format("2006-01-02")
+	key := prefix + day + scope
 	e.mu.Lock()
 	ent := e.owner[key]
 	if ent == nil || ent.at.IsZero() {
-		if prev := e.owner[prefix+hc.Now.AddDate(0, 0, -1).Format("2006-01-02")+scope]; prev != nil && !prev.at.IsZero() {
+		if prev := e.owner[prefix+prevDay+scope]; prev != nil && !prev.at.IsZero() {
 			ent = prev
 		}
 	}
 	var rows []core.CollectionRow
-	if ent != nil {
+	if ent != nil && !ent.at.IsZero() {
 		rows = ent.rows
+	} else {
+		rows, _ = e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, []string{collID})
 	}
 	e.mu.Unlock()
 	for _, cr := range rows {
@@ -1063,7 +1114,9 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		return nil, 0
 	}
 	prefix, scope := e.ownerScopeKey(user, pl)
+	_, viewerScope := e.ownerViewerScope(user, pl)
 	day := hc.Now.Format("2006-01-02")
+	prevDay := hc.Now.AddDate(0, 0, -1).Format("2006-01-02")
 	leadRead, _ := ctx.Value(homeLeadReadKey{}).(bool)
 	cachedOnly := false
 	e.mu.Lock()
@@ -1102,7 +1155,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	done, have := ent.done, !ent.at.IsZero()
 	if !have {
 		// The previous day's rows stand in while today's first fetch runs.
-		if prev := e.owner[prefix+hc.Now.AddDate(0, 0, -1).Format("2006-01-02")+scope]; prev != nil && !prev.at.IsZero() {
+		if prev := e.owner[prefix+prevDay+scope]; prev != nil && !prev.at.IsZero() {
 			ent, have = prev, true
 		}
 	}
@@ -1125,15 +1178,24 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	}
 	e.mu.Lock()
 	rows, at := ent.rows, ent.at
+	if len(rows) == 0 {
+		rows, at = e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed)
+	}
 	e.mu.Unlock()
 	var taste *Taste
 	if model != nil {
 		taste = model.taste
 	}
-	var out []*candRow
+	byID := make(map[string]core.CollectionRow, len(rows))
 	for _, cr := range rows {
-		if c := e.ownerCandidate(cr, section, taste); c != nil {
-			out = append(out, c)
+		byID[cr.CollectionID] = cr
+	}
+	var out []*candRow
+	for _, id := range placed {
+		if cr, ok := byID[id]; ok {
+			if c := e.ownerCandidate(cr, section, taste); c != nil {
+				out = append(out, c)
+			}
 		}
 	}
 	return out, at.UnixNano()
@@ -1147,6 +1209,7 @@ func (e *Engine) fetchOwnerRows(key string, user *core.User, hc core.HubContext,
 		e.mu.Lock()
 		if e.owner[key] == ent && ent.at.IsZero() {
 			ent.at = e.now()
+			e.ownerVer++
 		}
 		ent.loading = false
 		close(ent.done)
@@ -1166,7 +1229,11 @@ func (e *Engine) fetchOwnerRows(key string, user *core.User, hc core.HubContext,
 			continue
 		}
 		if row != nil {
-			rows = append(rows, *row)
+			r := *row
+			if r.CollectionID == "" {
+				r.CollectionID = id
+			}
+			rows = append(rows, r)
 		}
 	}
 	e.mu.Lock()
@@ -1178,6 +1245,7 @@ func (e *Engine) fetchOwnerRows(key string, user *core.User, hc core.HubContext,
 		ent.rows = rows
 	}
 	ent.at = e.now()
+	e.ownerVer++
 	if len(e.owner) > 5000 {
 		for k, v := range e.owner {
 			if k != key && !v.loading {

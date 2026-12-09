@@ -277,6 +277,7 @@ type Engine struct {
 	extraHomeRows func(context.Context, *core.User, core.HubContext, string, int) []core.Hub
 	rowKinds      *RowKindRegistry
 	layoutVer     uint64
+	ownerVer      uint64
 	owner         map[string]*ownerEntry
 
 	memoMu sync.Mutex
@@ -1239,6 +1240,12 @@ func (e *Engine) layoutVersion() uint64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.layoutVer
+}
+
+func (e *Engine) ownerVersion() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.ownerVer
 }
 
 // ---- core.PersonalScorer ---------------------------------------------------------

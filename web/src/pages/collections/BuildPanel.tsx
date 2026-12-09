@@ -379,7 +379,7 @@ export function BuildPanel({
       <section id="rules-section" className="scroll-mt-28" aria-labelledby="rules-h">
         <SectionHeading
           id="rules-h"
-          title={t("Rules")}
+          title={t("Include")}
           description={t("Keep only titles that match.")}
           actions={
             <Button
@@ -388,7 +388,7 @@ export function BuildPanel({
               aria-expanded={ruleMenu === "rules"}
               onClick={(event) => toggleRuleMenu("rules", event.currentTarget)}
             >
-              <Filter size={14} /> {t("Add rule")}
+              <Filter size={14} /> {t("Add inclusion")}
             </Button>
           }
         />
@@ -412,7 +412,7 @@ export function BuildPanel({
           </div>
         ) : null}
         {spec.rules.length === 0 ? (
-          <EmptyHint text={t("No rules: every title from the sources is included.")} />
+          <EmptyHint text={t("Everything from the sources is included.")} />
         ) : (
           <div className="space-y-2">
             {spec.rules.map((rule, i) => (
@@ -456,7 +456,7 @@ export function BuildPanel({
         <SectionHeading
           id="exclude-h"
           title={t("Exclude")}
-          description={t("Drop titles matching any of these, whatever the rules say.")}
+          description={t("Drop titles that match any of these.")}
           actions={
             <Button
               variant="outline"

@@ -167,7 +167,7 @@ describe("Collection Studio editor", () => {
     fireEvent.click(await studio.findByRole("button", { name: "Build with rules" }, WAIT));
     expect(studio.queryByRole("button", { name: "Add a genre rule" })).toBeNull();
     expect(studio.queryByRole("button", { name: "Include everything" })).toBeNull();
-    fireEvent.click(studio.getByRole("button", { name: /Add rule/ }));
+    fireEvent.click(studio.getByRole("button", { name: /Add inclusion/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Keyword" }, WAIT));
     const search = await studio.findByRole("combobox", { name: "Rule 1 search" }, WAIT);
     await user.type(search, "heist");
@@ -199,7 +199,7 @@ describe("Collection Studio editor", () => {
     ).toBeInTheDocument();
 
     // Add a rating rule from the field menu.
-    fireEvent.click(screen.getByRole("button", { name: /Add rule/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Add inclusion/ }));
     expect(screen.getByRole("menuitem", { name: "Votes" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Popularity" })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rating" }));
@@ -271,7 +271,7 @@ describe("Collection Studio editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Build with rules" }));
     fireEvent.click(await screen.findByRole("button", { name: "TV Shows" }, WAIT));
     fireEvent.click(screen.getByRole("button", { name: "Movies" }));
-    fireEvent.click(screen.getByRole("button", { name: /Add rule/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Add inclusion/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Latest season premiere" }));
     await waitFor(
       () =>
@@ -287,7 +287,7 @@ describe("Collection Studio editor", () => {
     );
     expect(screen.getByText("Latest season premiere in the last 30 days")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Add rule/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Add inclusion/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Latest aired episode" }));
     await waitFor(
       () =>

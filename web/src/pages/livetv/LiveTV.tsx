@@ -1029,7 +1029,7 @@ export default function LiveTV() {
     selection.kind === "guide";
 
   const emptyState = (
-    <div className="mx-auto flex w-full max-w-3xl flex-col items-center px-6 py-12 text-center sm:py-20">
+    <div className="reveal mx-auto flex w-full max-w-3xl flex-col items-center px-6 py-12 text-center sm:py-20">
       <div className="mb-6 rounded-2xl bg-primary/10 p-5">
         <Tv size={40} className="text-primary" aria-hidden />
       </div>

@@ -44,7 +44,7 @@ export function Workspace({
   useFallbackDocumentTitle([title]);
   return (
     <WorkspaceOverlayContext.Provider value={overlay}>
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden">
+      <div className="reveal relative flex min-h-0 flex-1 flex-col overflow-x-hidden">
         {header ?? (
           <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-surface px-3 py-2.5 sm:px-5">
             <div className="flex min-w-0 flex-1 basis-full items-baseline gap-3 sm:basis-auto">

@@ -273,7 +273,7 @@ export function ClusterOverview() {
   if (!s) return <LoadingRows rows={3} />;
   if (!clustered)
     return (
-      <div className="min-h-0 flex-1 space-y-5 overflow-auto p-4 sm:p-6">
+      <div className="reveal min-h-0 flex-1 space-y-5 overflow-auto p-4 sm:p-6">
         <h1 className="text-xl font-semibold">{t("Cluster")}</h1>
         <Standalone
           status={s}
@@ -289,7 +289,7 @@ export function ClusterOverview() {
 
   const cached = !!status.error || !!s.error;
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4 sm:p-6">
+    <div className="reveal flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4 sm:p-6">
       <header>
         <h1 className="text-xl font-semibold">{t("Cluster")}</h1>
         <p className="text-sm text-fg-muted">{t("Servers that share one database.")}</p>

@@ -203,21 +203,27 @@ export function LibraryPage() {
 
   if (!Number.isSafeInteger(id) || id <= 0)
     return (
-      <Workspace title={t("Libraries")}>
-        <ErrorPanel error={new Error(t("That library does not exist"))} />
-      </Workspace>
+      <>
+        <Workspace title={t("Libraries")}>
+          <ErrorPanel error={new Error(t("That library does not exist"))} />
+        </Workspace>
+      </>
     );
   if (library.loading && !lib)
     return (
-      <Workspace title={t("Libraries")}>
-        <LoadingRows />
-      </Workspace>
+      <>
+        <Workspace title={t("Libraries")}>
+          <LoadingRows />
+        </Workspace>
+      </>
     );
   if (!lib)
     return (
-      <Workspace title={t("Libraries")}>
-        <ErrorPanel error={library.error} onRetry={() => void library.reload()} />
-      </Workspace>
+      <>
+        <Workspace title={t("Libraries")}>
+          <ErrorPanel error={library.error} onRetry={() => void library.reload()} />
+        </Workspace>
+      </>
     );
 
   const roots = localRoots.data ?? [];
@@ -248,7 +254,7 @@ export function LibraryPage() {
     lib.source === "plugin" && !lib.sync?.running ? resolveDeleteGuard(lib.sync) : null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <>
       <Workspace
         leading={
           <Button size="sm" variant="ghost" onClick={() => navigate("/libraries")}>
@@ -424,6 +430,6 @@ export function LibraryPage() {
           }}
         />
       ) : null}
-    </div>
+    </>
   );
 }

@@ -237,6 +237,7 @@ func queryBool(r *http.Request, key string, def bool) bool {
 	return v
 }
 func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
+	requested := time.Now()
 	v, credential, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", 401)
@@ -703,6 +704,11 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			i.rememberAnonymousSession(r, v, session.ID, key, channel, dev, version, detailSource, sourceID, planBase)
+			if channel == "" {
+				// The preferred subtitle lookup runs beside the stream start;
+				// AddStartupSubtitle below claims it once the stream is up.
+				frontend.BeginStartupSubtitle(r.Context(), i.host.Sessions, frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, &plan, requested)
+			}
 			format := frontend.StreamDirect
 			audioOnly := channel == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 			if channel != "" || (plan.Decision.Kind != "directplay" && ((i.protocol == "jellyfin" && intent.DeclaredCaps) || plan.Decision.Kind != "copy" || !plan.Decision.AudioCopy)) {

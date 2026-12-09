@@ -635,7 +635,7 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 		if rec.Kind != vault.KindUsenet || len(rec.XML) == 0 {
 			return nil, vault.ErrPayloadMissing
 		}
-		_ = m.opts.Vault.Touch(ctx, key, true)
+		touchVaultForRead(ctx, m.opts.Vault, key)
 		return rec.XML, nil
 	}
 	cl, err := m.releaseClient(r)

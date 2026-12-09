@@ -416,8 +416,10 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		!firstStall.IsZero() && now.Sub(firstStall) <= 2*time.Minute &&
 		(recovery.SeekAt.IsZero() || firstStall.After(recovery.SeekAt))
 	viewerPosition := s.viewerPosition
+	container, name := s.container, s.name
+	noTelemetry := s.caps.NoPlaybackTelemetry
 	s.mu.Unlock()
-	if repeated && (hasHLS || decision == core.DecisionDirectPlay) {
+	if repeated && (hasHLS || (decision == core.DecisionDirectPlay && s.canRestartDirectPlay())) {
 		stillNeeded := func() bool {
 			s.mu.Lock()
 			active := !s.closed && s.viewerState != "paused" && s.viewerState != "stopped"
@@ -437,6 +439,11 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		// Byte-range players do not renegotiate when delivery slows. Keep
 		// their representation intact; bitrate adaptation belongs to an
 		// actual HLS/DASH session, where SwapInput can restart the muxer.
+		return
+	}
+	if !hasHLS && decision == core.DecisionDirectPlay && !spliceable(container, name) && !s.canRestartDirectPlay() {
+		// Non-restartable byte-range surfaces cannot follow a 409 remux
+		// switch, and non-spliceable containers cannot swap bytes in place.
 		return
 	}
 	// Safe swap paths only: an HLS/DASH session restarts ffmpeg at the
@@ -573,6 +580,8 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	if position, ok := hls.(core.PlaybackPosition); ok {
 		at = position.RequestedPosition()
+	} else if !hasHLS && !noTelemetry && viewerPosition > 0 {
+		at = viewerPosition
 	}
 	s.speedMu.Lock()
 	s.slowChecks = 0

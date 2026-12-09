@@ -15,7 +15,7 @@ const rankedArtworkPrefix = "ranked-v1:"
 // its ordinary membership and visibility checks. Callers only issue it for a
 // final authorized row position. No provider lookup or raster work occurs here.
 func RankedArtwork(img Image, rank int, wide bool) Image {
-	if rank < 1 || rank > RankedRowSize || img.Kind != ImagePoster || strings.HasPrefix(img.Path, rankedArtworkPrefix) {
+	if rank < 1 || rank > RankedRowSize || img.Kind != ImagePoster || img.Path == "" || strings.HasPrefix(img.Path, rankedArtworkPrefix) {
 		return img
 	}
 	shape := "portrait"

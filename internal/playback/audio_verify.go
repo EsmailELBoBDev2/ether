@@ -97,6 +97,9 @@ func probedRequiredAudioRejection(profile core.QualityProfile, title *core.Title
 }
 
 func probedRequiredAudioLanguage(profile core.QualityProfile, title *core.Title, rel core.Release, info core.MediaInfo, fromResume bool) string {
+	if info.StreamListIncomplete {
+		return ""
+	}
 	langs, needsVerify := candidateNeedsAudioVerification(profile, title, rel)
 	probed := releasepolicy.ProbedAudioLanguages(info.Streams)
 	// Honor a declaration when an incomplete probe cannot contradict it.
@@ -137,7 +140,7 @@ func audioLanguageEvidenceFor(rel core.Release, info core.MediaInfo, wanted []st
 			return releaseparse.LanguageMatch(tag, want) != releaseparse.LanguageNoMatch
 		})
 	}
-	if langs := releasepolicy.ProbedAudioLanguages(info.Streams); !info.Estimated && len(langs) > 0 {
+	if langs := releasepolicy.ProbedAudioLanguages(info.Streams); !info.Estimated && !info.StreamListIncomplete && len(langs) > 0 {
 		if slices.ContainsFunc(langs, matches) {
 			return core.AudioConfirmed
 		}

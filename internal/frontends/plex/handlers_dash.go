@@ -110,7 +110,7 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 	if ok && entry.key == p.key && entry.userID == pr.User.ID {
 		ps, ok = s.playback().Session(entry.playID)
 		if ok && ps != nil {
-			if entry.info.Estimated && !ps.Info.Estimated {
+			if olderStreamList(entry.info, ps.Info) {
 				ok = false
 			} else {
 				ps = sessionWithInfo(ps, entry.info)

@@ -80,6 +80,9 @@ func probeMode(ctx context.Context, r Runner, ffprobe, input string, live bool) 
 		info, err := probeOnceMode(ctx, r, ffprobe, input, a, live)
 		if err != nil {
 			if ctx.Err() != nil {
+				if best != nil && !live {
+					break
+				}
 				return nil, ctx.Err()
 			}
 			lastErr = err
@@ -101,6 +104,7 @@ func probeMode(ctx context.Context, r Runner, ffprobe, input string, live bool) 
 		}
 	}
 	if best != nil {
+		best.StreamListIncomplete = !live || best.StreamListIncomplete
 		markADTSProgramConfigs(ctx, r, ffprobe, input, best)
 		return best, nil
 	}
@@ -151,7 +155,7 @@ func probeErrorTail(log string) string {
 }
 
 func probeCompleteMode(m *core.MediaInfo, live bool) bool {
-	if m.Duration <= 0 && !live {
+	if m.StreamListIncomplete || (m.Duration <= 0 && !live) {
 		return false
 	}
 	hasAV := false
@@ -233,12 +237,13 @@ type ffprobeStream struct {
 }
 
 type ffprobeFormat struct {
-	FormatName string            `json:"format_name"`
-	StartTime  string            `json:"start_time"`
-	Duration   string            `json:"duration"`
-	Size       string            `json:"size"`
-	BitRate    string            `json:"bit_rate"`
-	Tags       map[string]string `json:"tags"`
+	StreamCount int               `json:"nb_streams"`
+	FormatName  string            `json:"format_name"`
+	StartTime   string            `json:"start_time"`
+	Duration    string            `json:"duration"`
+	Size        string            `json:"size"`
+	BitRate     string            `json:"bit_rate"`
+	Tags        map[string]string `json:"tags"`
 }
 
 // ParseProbe maps ffprobe -print_format json -show_format -show_streams
@@ -252,12 +257,13 @@ func ParseProbe(b []byte) (*core.MediaInfo, error) {
 		return nil, errors.New("transcode: ffprobe returned no format or streams")
 	}
 	m := &core.MediaInfo{
-		Container:       NormalizeContainer(out.Format.FormatName),
-		ChaptersProbed:  true,
-		Duration:        parseSeconds(out.Format.Duration),
-		FormatStartTime: parseSignedSeconds(out.Format.StartTime),
-		Size:            atoi64(out.Format.Size),
-		BitrateKbps:     probeKbps(atoi64(out.Format.BitRate)),
+		Container:            NormalizeContainer(out.Format.FormatName),
+		StreamListIncomplete: out.Format.StreamCount > len(out.Streams),
+		ChaptersProbed:       true,
+		Duration:             parseSeconds(out.Format.Duration),
+		FormatStartTime:      parseSignedSeconds(out.Format.StartTime),
+		Size:                 atoi64(out.Format.Size),
+		BitrateKbps:          probeKbps(atoi64(out.Format.BitRate)),
 	}
 	for _, c := range out.Chapters {
 		start, e1 := strconv.ParseFloat(c.Start, 64)

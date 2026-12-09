@@ -1618,6 +1618,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	profile := m.selectProfile(caps, user, title.Key)
 	s := newSession(randomID(16), id, user, caps, title, profileKey(profile), m.now())
 	s.threeDMode = profile.ThreeDMode
+	s.profileAudioLanguage = m.profileAudioLanguage(profile, title)
 	s.qualityOrder = profile.QualityOrder
 	if f.addonPlay != nil {
 		s.addonPlay = f.addonPlay
@@ -2445,7 +2446,7 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			s.cur.mu.Unlock()
 		}
 		changed := s.decision != d.Kind || s.decisionReason != d.Reason
-		hasVideo := s.cur == nil || len(s.cur.info.Streams) == 0 || s.cur.info.Video() != nil
+		hasVideo := s.cur == nil || !s.cur.videoAbsent()
 		s.decision, s.explicit = d.Kind, true
 		s.deliveryDecision = &d
 		s.decisionReason = d.Reason

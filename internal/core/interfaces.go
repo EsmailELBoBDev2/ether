@@ -1195,23 +1195,26 @@ type Chapter struct {
 // including reference frames, descriptive audio handler titles, HEVC decoder-
 // configuration completeness, in-band-only parameter sets, AAC channels,
 // scan and rotation facts, duration provenance, and format start_time.
-// Persisted probes from an older generation are cache misses.
-const ProbeFactsVersion = 13
+// Persisted probes from an older generation are cache misses. Version 14
+// excludes best-effort probes whose stream list may be incomplete.
+const ProbeFactsVersion = 14
 
 type MediaInfo struct {
-	Has64bitOffsets       *bool          `json:"has64bitOffsets,omitempty"`
-	OptimizedForStreaming *bool          `json:"optimizedForStreaming,omitempty"`
-	Chapters              []Chapter      `json:"chapters,omitempty"`
-	ChaptersProbed        bool           `json:"chaptersProbed,omitempty"`
-	Container             string         `json:"container"` // mkv, mp4, avi, mpegts
-	Duration              time.Duration  `json:"duration"`
-	FormatStartTime       *time.Duration `json:"formatStartTime,omitempty"`   // libavformat format.start_time when proved
-	DurationEstimated     bool           `json:"durationEstimated,omitempty"` // duration inferred from bitrate
-	Size                  int64          `json:"size"`
-	FileSize              int64          `json:"fileSize,omitempty"` // measured or known file bytes, even when stream facts are estimated
-	BitrateKbps           int            `json:"bitrateKbps"`
-	Streams               []StreamInfo   `json:"streams"`
-	Estimated             bool           `json:"estimated"` // derived from release name, not probed
+	PreferredAudioLanguage string         `json:"-"` // playback profile preference, not a container fact
+	Has64bitOffsets        *bool          `json:"has64bitOffsets,omitempty"`
+	OptimizedForStreaming  *bool          `json:"optimizedForStreaming,omitempty"`
+	Chapters               []Chapter      `json:"chapters,omitempty"`
+	ChaptersProbed         bool           `json:"chaptersProbed,omitempty"`
+	Container              string         `json:"container"` // mkv, mp4, avi, mpegts
+	Duration               time.Duration  `json:"duration"`
+	FormatStartTime        *time.Duration `json:"formatStartTime,omitempty"`   // libavformat format.start_time when proved
+	DurationEstimated      bool           `json:"durationEstimated,omitempty"` // duration inferred from bitrate
+	Size                   int64          `json:"size"`
+	FileSize               int64          `json:"fileSize,omitempty"` // measured or known file bytes, even when stream facts are estimated
+	BitrateKbps            int            `json:"bitrateKbps"`
+	Streams                []StreamInfo   `json:"streams"`
+	Estimated              bool           `json:"estimated"`                      // derived from release name, not probed
+	StreamListIncomplete   bool           `json:"streamListIncomplete,omitempty"` // best-effort probe, unsafe for rejecting missing tracks
 
 	// Keyframes is the container's keyframe/cue index, sorted, when it was
 	// read on open or probe; empty when unknown. Not serialized: it can hold

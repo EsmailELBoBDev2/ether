@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
 
 // HLS segment containers reported in core.Decision.Container.
@@ -193,7 +194,7 @@ func segmentContainer(videoCodec, audioCodec string) string {
 }
 
 // pickAudio returns the selected audio stream: the requested index when it
-// is an audio stream, else the default-flagged one, else the first.
+// is an audio stream, else the profile language, file default, or first track.
 func pickAudio(info core.MediaInfo, idx int) *core.StreamInfo {
 	var first, def *core.StreamInfo
 	for i := range info.Streams {
@@ -210,6 +211,9 @@ func pickAudio(info core.MediaInfo, idx int) *core.StreamInfo {
 		if s.Default && def == nil {
 			def = s
 		}
+	}
+	if pos := releasepolicy.AudioPositionForLanguage(info, info.PreferredAudioLanguage); pos >= 0 {
+		return &info.Streams[pos]
 	}
 	if def != nil {
 		return def

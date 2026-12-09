@@ -567,6 +567,9 @@ func (s *nativeSource) matroska() (*core.MediaInfo, error) {
 			return nil, err
 		}
 		if !accepted {
+			if t.kind == 2 {
+				return nil, incomplete("invalid audio TrackEntry")
+			}
 			continue
 		}
 		index++

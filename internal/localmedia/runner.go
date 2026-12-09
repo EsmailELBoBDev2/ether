@@ -73,7 +73,7 @@ type RunnerOptions struct {
 	// played (marker warming in the app). Lazy-analysis only: it
 	// must not sweep the library.
 	OnPlayed func(ctx context.Context, file File)
-	Logger     *slog.Logger
+	Logger   *slog.Logger
 	// PollInterval is the network-root check cadence (default 5m).
 	PollInterval time.Duration
 	// SettleAge overrides the scanner's still-copying quiet period.
@@ -541,10 +541,26 @@ func (r *Runner) recheckPending(rootID string, pending []scan.Entry) {
 
 // --- matching ---
 
+// identifyWindow bounds one Identify call's entries, so matching a
+// first scan of a million files costs the same memory as matching a
+// hundred: directories accumulate until the window fills, then the
+// batch is identified and stored before the next window starts.
+const identifyWindow = 2000
+
+// materializeWindow bounds the de-duplication set for titles handed
+// to the catalogue materialiser; when it fills, the titles so far are
+// handed over and the set starts again.
+const materializeWindow = 8192
+
 // identifyChanged matches new and changed files in the given
 // directories (plus their two nearest ancestors, where the show and
 // movie facts live: tvshow.nfo, the title folder). Unchanged folders
-// cost nothing: no identify work, no search calls.
+// cost nothing: no identify work, no search calls. Directories are
+// processed in sorted order in bounded windows (identifyWindow): a
+// window never splits a directory from its descendants (a Subs folder
+// stays with its videos), and NFO entries from an ancestor directory
+// are carried into the next window as context, so results match one
+// whole-tree call without holding the whole tree in memory.
 func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []string) error {
 	if len(changedDirs) == 0 {
 		return nil
@@ -565,25 +581,82 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 	}
 	sort.Strings(dirs)
 
-	var entries []identify.Entry
-	hasItem := false
+	base := r.identifyOptions(ctx, root)
+	searches := &boundedSearchCache{inner: base.Searcher, cache: map[searchCacheKey][]identify.Candidate{}}
+	materializer := &materializeAcc{seen: map[MatchedTitle]bool{}}
+
+	var batch []identify.Entry
+	lastDir := ""
+	flush := func(nextDir string) error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := r.identifyBatch(ctx, root, base, searches, batch, materializer); err != nil {
+			return err
+		}
+		// Carry ancestor NFO entries into the next window: a
+		// tvshow.nfo in the title folder is context for the
+		// season folders below it.
+		carry := batch[:0]
+		for _, e := range batch {
+			if e.Kind == identify.KindNFO && nextDir != "" {
+				if d := dirOf(e.RelPath); d == nextDir || strings.HasPrefix(nextDir, d+"/") {
+					carry = append(carry, e)
+				}
+			}
+		}
+		batch = carry
+		return materializer.flush(ctx, r, false)
+	}
 	for _, dir := range dirs {
+		if len(batch) >= identifyWindow && lastDir != "" && !strings.HasPrefix(dir, lastDir+"/") {
+			if err := flush(dir); err != nil {
+				return err
+			}
+		}
 		need, err := r.svc.FilesNeedingIdentify(ctx, root.ID, dir)
 		if err != nil {
 			return err
 		}
 		for _, e := range need {
-			entries = append(entries, localEntryToIdentify(e))
-			if e.Kind == KindVideo || e.Kind == KindDisc || e.Kind == KindStrm {
-				hasItem = true
-			}
+			batch = append(batch, localEntryToIdentify(e))
+		}
+		lastDir = dir
+	}
+	if err := flush(""); err != nil {
+		return err
+	}
+	return materializer.flush(ctx, r, true)
+}
+
+// identifyBatch identifies one window of entries and stores the
+// proposals. The Arr map is cut down to this window's files first:
+// Identify copies and normalises it per call, and a whole-root map
+// would make every window pay for every Arr file.
+func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Options, searches *boundedSearchCache, entries []identify.Entry, materializer *materializeAcc) error {
+	hasItem := false
+	for _, e := range entries {
+		if e.Kind == identify.KindVideo || e.Kind == identify.KindDisc || e.Kind == identify.KindStrm {
+			hasItem = true
+			break
 		}
 	}
 	if !hasItem {
 		return nil
 	}
-
-	props, err := identify.Identify(ctx, entries, r.identifyOptions(ctx, root))
+	opts := base
+	if base.Searcher != nil {
+		opts.Searcher = searches
+	}
+	if len(base.Arr) > 0 {
+		opts.Arr = make(map[string]identify.ArrInfo, min(len(base.Arr), len(entries)))
+		for _, e := range entries {
+			if info, ok := base.Arr[e.RelPath]; ok {
+				opts.Arr[e.RelPath] = info
+			}
+		}
+	}
+	props, err := identify.Identify(ctx, entries, opts)
 	if err != nil {
 		return err
 	}
@@ -597,16 +670,58 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 			return err
 		}
 	}
-	r.materialize(ctx, local)
+	materializer.add(local)
 	return nil
 }
 
-func (r *Runner) materialize(ctx context.Context, props []Proposal) {
-	if r.opts.Materialize == nil {
-		return
+// boundedSearchCache shares one search de-duplication across identify
+// windows (22 episodes of one show in different season folders still
+// cost one search) without growing with the library: the cache is
+// dropped whole when it fills. The identifier copies the candidates
+// it scores, so sharing the slices is safe.
+type boundedSearchCache struct {
+	inner identify.Searcher
+	mu    sync.Mutex
+	cache map[searchCacheKey][]identify.Candidate
+}
+
+type searchCacheKey struct {
+	query string
+	year  int
+	kind  string
+}
+
+const searchCacheLimit = 4096
+
+func (c *boundedSearchCache) Search(ctx context.Context, query string, year int, kind string) ([]identify.Candidate, error) {
+	key := searchCacheKey{query: query, year: year, kind: kind}
+	c.mu.Lock()
+	if hit, ok := c.cache[key]; ok {
+		c.mu.Unlock()
+		return hit, nil
 	}
-	seen := map[MatchedTitle]bool{}
-	var titles []MatchedTitle
+	c.mu.Unlock()
+	out, err := c.inner.Search(ctx, query, year, kind)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if len(c.cache) >= searchCacheLimit {
+		c.cache = map[searchCacheKey][]identify.Candidate{}
+	}
+	c.cache[key] = out
+	c.mu.Unlock()
+	return out, nil
+}
+
+// materializeAcc accumulates matched titles across identify windows,
+// de-duplicated within a bounded window.
+type materializeAcc struct {
+	seen   map[MatchedTitle]bool
+	titles []MatchedTitle
+}
+
+func (a *materializeAcc) add(props []Proposal) {
 	for _, p := range props {
 		if p.NeedsLook || len(p.Candidates) == 0 || (p.Kind != "movie" && p.Kind != "episode") {
 			continue
@@ -623,14 +738,33 @@ func (r *Runner) materialize(ctx context.Context, props []Proposal) {
 			season = p.Season
 		}
 		t := MatchedTitle{TMDB: tmdb, Kind: p.Kind, Season: season}
-		if !seen[t] {
-			seen[t] = true
-			titles = append(titles, t)
+		if !a.seen[t] {
+			a.seen[t] = true
+			a.titles = append(a.titles, t)
 		}
 	}
-	if len(titles) > 0 {
-		r.opts.Materialize(ctx, titles)
+}
+
+func (a *materializeAcc) flush(ctx context.Context, r *Runner, last bool) error {
+	if r.opts.Materialize == nil || len(a.titles) == 0 {
+		return nil
 	}
+	if !last && len(a.seen) < materializeWindow {
+		return nil
+	}
+	r.opts.Materialize(ctx, a.titles)
+	a.titles = nil
+	a.seen = map[MatchedTitle]bool{}
+	return nil
+}
+
+func (r *Runner) materialize(ctx context.Context, props []Proposal) {
+	if r.opts.Materialize == nil {
+		return
+	}
+	acc := &materializeAcc{seen: map[MatchedTitle]bool{}}
+	acc.add(props)
+	_ = acc.flush(ctx, r, true)
 }
 
 // identifyOptions builds the identifier callbacks for one root: the

@@ -2,19 +2,31 @@ package localmedia
 
 import "github.com/braedonsaunders/ether/internal/store"
 
-// Schema (component "localmedia", v1). Hot reads are all indexed:
+// Schema (component "localmedia"). Hot reads are all indexed:
 //   - files by matched title (title_key / tmdb / imdb / tvdb / anidb) for playback,
 //   - files by (root, dir) and dirs by (root, parent) for the scanner,
 //   - struck files by (root, missing_since) for ConfirmMissing,
-//   - the needs-look queue (partial index on match_state),
+//   - the needs-look queue in its read order (newest first, v2),
+//   - personal browse in its read order (folder chain, v2),
 //   - root health counts live on the root row, kept by the writer.
 //
-// Nothing on a client path scans local_files.
+// Nothing on a client path scans local_files. The v2 indexes came
+// from the 1M-file gate (etherperf localbench): without them the
+// needs-a-look and personal pages sorted every queued or personal
+// row to render their first page, so those pages' database time grew
+// with the library.
 func init() {
 	store.RegisterAfter("localmedia", "libraries")
 	store.Register("localmedia", 1, schemaSQLite)
 	store.RegisterDialect("localmedia", 1, store.Postgres, schemaPostgres)
+	store.Register("localmedia", 2, schemaV2)
+	store.RegisterDialect("localmedia", 2, store.Postgres, schemaV2)
 }
+
+const schemaV2 = `
+CREATE INDEX local_files_needs_look_recent ON local_files(updated_at DESC, id) WHERE match_state = 'needs_look';
+CREATE INDEX local_personal_browse ON local_personal(folder_chain, file_id);
+`
 
 const schemaSQLite = `
 CREATE TABLE local_seq (id INTEGER PRIMARY KEY, next INTEGER NOT NULL);

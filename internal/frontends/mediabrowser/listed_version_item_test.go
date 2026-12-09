@@ -18,8 +18,11 @@ type listedOnlyHandles struct {
 	release string
 }
 
-func (h *listedOnlyHandles) Issue(context.Context, frontend.VersionScope, frontend.RatingKey, string) (string, error) {
-	return "", frontend.ErrNotFound
+func (h *listedOnlyHandles) Issue(_ context.Context, _ frontend.VersionScope, item frontend.RatingKey, release string) (string, error) {
+	if item != 5 || release != h.release {
+		return "", frontend.ErrNotFound
+	}
+	return h.handle, nil
 }
 func (h *listedOnlyHandles) Resolve(context.Context, frontend.VersionScope, string) (frontend.VersionTarget, error) {
 	return frontend.VersionTarget{}, frontend.ErrNotFound
@@ -41,6 +44,41 @@ func (h *listedOnlyHandles) ResolveListed(_ context.Context, scope frontend.Vers
 // plays. A listed version id the viewer's device was shown resolves to its
 // title; one it was not shown stays unknown.
 func TestListedVersionOpensAsItem(t *testing.T) {
+	inst, handles, get := mountListedVersionItem(t)
+	if w := get("tv"); w.Code != 404 {
+		t.Fatalf("unshown listed id: %d %s", w.Code, w.Body.String())
+	}
+	inst.listed.remember(frontend.VersionScope{Viewer: &frontend.Viewer{ID: 1}, Device: frontend.Device{ID: "tv"}}, handles.handle, 5)
+	w := get("tv")
+	var dto map[string]any
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &dto) != nil {
+		t.Fatalf("shown listed id: %d %s", w.Code, w.Body.String())
+	}
+	if dto["Id"] != handles.handle {
+		t.Fatalf("Id = %v, want the version id", dto["Id"])
+	}
+	// Another device was not shown the id: it stays unknown there.
+	if w := get("phone"); w.Code != 404 {
+		t.Fatalf("other device: %d", w.Code)
+	}
+}
+
+// The item page names a version through detailVersionHandle; the id it shows
+// opens as an item on that device afterwards.
+func TestDetailVersionOpensAsItem(t *testing.T) {
+	inst, handles, get := mountListedVersionItem(t)
+	r := httptest.NewRequest("GET", "/Items/x", nil)
+	scope := frontend.VersionScope{Viewer: &frontend.Viewer{ID: 1}, Device: frontend.Device{ID: "tv"}, Protocol: "jellyfin"}
+	if got := inst.detailVersionHandle(r, scope, 5, handles.release); got != handles.handle {
+		t.Fatalf("handle = %q", got)
+	}
+	if w := get("tv"); w.Code != 200 {
+		t.Fatalf("detail id: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func mountListedVersionItem(t *testing.T) (*instance, *listedOnlyHandles, func(string) *httptest.ResponseRecorder) {
+	t.Helper()
 	viewer := &frontend.Viewer{ID: 1}
 	identity := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }}
 	experience := frontendtest.Experience{ItemFunc: func(_ context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
@@ -61,20 +99,5 @@ func TestListedVersionOpensAsItem(t *testing.T) {
 		inst.Handler().ServeHTTP(w, r)
 		return w
 	}
-	if w := get("tv"); w.Code != 404 {
-		t.Fatalf("unshown listed id: %d %s", w.Code, w.Body.String())
-	}
-	inst.(*instance).listed.remember(frontend.VersionScope{Viewer: viewer, Device: frontend.Device{ID: "tv"}}, handles.handle, 5)
-	w := get("tv")
-	var dto map[string]any
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &dto) != nil {
-		t.Fatalf("shown listed id: %d %s", w.Code, w.Body.String())
-	}
-	if dto["Id"] != handles.handle {
-		t.Fatalf("Id = %v, want the version id", dto["Id"])
-	}
-	// Another device was not shown the id: it stays unknown there.
-	if w := get("phone"); w.Code != 404 {
-		t.Fatalf("other device: %d", w.Code)
-	}
+	return inst.(*instance), handles, get
 }

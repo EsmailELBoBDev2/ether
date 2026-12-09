@@ -642,6 +642,11 @@ type LocalScaleReport struct {
 	WriteIdle  LocalWriteLatency `json:"writeIdle"`
 	WriteScan  LocalWriteLatency `json:"writeDuringScan"`
 	Clients    []LocalClientRow  `json:"clients"`
+	// ScanTop is the first scan's most expensive statements, so a
+	// slow first scan names its own cause.
+	ScanQueries int64                 `json:"scanQueries"`
+	ScanDBTime  time.Duration         `json:"scanDbTime"`
+	ScanTop     []store.StatementStat `json:"scanTop,omitempty"`
 }
 
 // LocalBenchReport is the whole run.
@@ -811,9 +816,14 @@ func runLocalBenchScale(ctx context.Context, opts LocalBenchOptions, files int) 
 	sampler := startHeapSampler()
 	writer := startWriteLoop(db)
 	opts.progress("%d files: first scan", files)
+	scanCtx, scanStats := store.WithQueryStats(ctx)
 	start = time.Now()
-	sum, err := runner.ScanRoot(ctx, rootID)
+	sum, err := runner.ScanRoot(scanCtx, rootID)
 	sr.FirstScan = time.Since(start)
+	sr.ScanQueries, sr.ScanDBTime = scanStats.Queries(), scanStats.DBTime()
+	if top := scanStats.Statements(); len(top) > 0 {
+		sr.ScanTop = top[:min(5, len(top))]
+	}
 	sr.PeakHeap = sampler.Stop() - baseline
 	if sr.PeakHeap < 0 {
 		sr.PeakHeap = 0
@@ -1128,6 +1138,19 @@ func WriteLocalBenchReport(w io.Writer, rep *LocalBenchReport) {
 	fmt.Fprintln(w, "|---:|---:|---:|---:|---:|---:|---:|---:|")
 	for _, s := range rep.Scales {
 		fmt.Fprintf(w, "| %d | %d | %d | %d | %d | %d | %d | %d |\n", s.Files, s.Rows, s.Matched, s.MatchedArr, s.NeedsLook, s.Personal, s.Unmatched, s.Searches)
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "First-scan database work (statements, driver time, most expensive first):")
+	fmt.Fprintln(w)
+	for _, s := range rep.Scales {
+		fmt.Fprintf(w, "- %d files: %d statements, %s in the driver\n", s.Files, s.ScanQueries, s.ScanDBTime.Round(time.Millisecond))
+		for _, st := range s.ScanTop {
+			sql := strings.Join(strings.Fields(st.SQL), " ")
+			if len(sql) > 110 {
+				sql = sql[:110] + "…"
+			}
+			fmt.Fprintf(w, "  - %s × %d: `%s`\n", st.Time.Round(time.Millisecond), st.Count, sql)
+		}
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "## Client paths")

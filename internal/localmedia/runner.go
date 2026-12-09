@@ -758,15 +758,6 @@ func (a *materializeAcc) flush(ctx context.Context, r *Runner, last bool) error 
 	return nil
 }
 
-func (r *Runner) materialize(ctx context.Context, props []Proposal) {
-	if r.opts.Materialize == nil {
-		return
-	}
-	acc := &materializeAcc{seen: map[MatchedTitle]bool{}}
-	acc.add(props)
-	_ = acc.flush(ctx, r, true)
-}
-
 // identifyOptions builds the identifier callbacks for one root: the
 // injected searcher and checker, Arr identities when an Arr is
 // configured, and a bounded NFO reader that stays inside the root.

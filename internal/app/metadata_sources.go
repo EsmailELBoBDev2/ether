@@ -128,10 +128,10 @@ func (a *App) libraryMetadataSource(ctx context.Context, title *core.Title) (cor
 	if err != nil || lib.ID == 0 {
 		return "", err
 	}
-	if lib.MetadataSource != "" {
-		return core.MetadataSourceID(lib.MetadataSource), nil
+	if lib.MediaType == "" && lib.Source == core.LibraryLocalFolders {
+		lib.MediaType = title.Type
 	}
-	return a.defaultMetadataSource(title.Type), nil
+	return a.metadataSourceForLibrary(lib), nil
 }
 
 func (a *App) libraryEpisodeOrder(ctx context.Context, show *core.Title) (catalog.EffectiveEpisodeOrder, error) {

@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"crypto/sha256"
+	"strconv"
 	"encoding/hex"
 	"encoding/json"
 	"regexp"
@@ -23,6 +24,22 @@ const (
 const ArrCatalogueSourcePrefix = "arr:"
 
 func IsArrCatalogueSource(id string) bool { return strings.HasPrefix(id, ArrCatalogueSourcePrefix) }
+
+// LocalCatalogueSourcePrefix identifies catalogue membership from native
+// local files, one source per Local folders library: "local:<library id>".
+// internal/localmedia maintains these rows in libraries_catalogue_members,
+// the same mechanism Arr-downloaded titles use to stay visible.
+const LocalCatalogueSourcePrefix = "local:"
+
+func IsLocalCatalogueSource(id string) bool {
+	return strings.HasPrefix(id, LocalCatalogueSourcePrefix)
+}
+
+// LocalCatalogueSource is the catalogue membership source id for one
+// Local folders library.
+func LocalCatalogueSource(id LibraryID) string {
+	return LocalCatalogueSourcePrefix + strconv.FormatInt(int64(id), 10)
+}
 
 // ArrBacked reports whether the library takes its membership from a named
 // Radarr or Sonarr connection.
@@ -52,6 +69,11 @@ const (
 	LibraryPlugin     LibrarySource = "plugin"     // items owned by one plugin MediaKind instance
 	LibraryCatalog    LibrarySource = "catalogue"  // owner-selected catalogue sources
 	LibraryCollection LibrarySource = "collection" // exactly the titles of one owner collection
+	// LibraryLocalFolders is a native local-files library (0.4): its items
+	// are the catalogue titles matched from the owner's folders (roots in
+	// internal/localmedia), plus personal items. MediaType is empty: a
+	// local library mixes movies, shows and personal video.
+	LibraryLocalFolders LibrarySource = "local-folders"
 )
 
 // Library card shapes.

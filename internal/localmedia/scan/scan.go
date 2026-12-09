@@ -2,8 +2,8 @@
 //
 // It does no database work and never deletes anything: prior state comes in
 // through [State], and changes go out in batches through callbacks. The
-// caller persists directory fingerprints ([Sink.DirSeen]) and applies
-// changes.
+// caller persists directory fingerprints ([Sink.DirSeen] and optionally
+// [DirRemover.DirRemoved]) and applies changes.
 //
 // Two-strike removal contract: a file that disappears while its root is
 // online is reported once as [Missing] — a single strike. The caller
@@ -31,17 +31,22 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/datafs"
 )
 
 // FileKey is a stable file identity: dev+inode on unix, volume serial +
-// file index on Windows. Zero means the filesystem has no stable identity.
+// file index on Windows. Zero (either component zero) means the filesystem
+// has no stable identity.
 type FileKey struct{ Volume, Index uint64 }
 
-// IsZero reports whether the key carries no identity.
-func (k FileKey) IsZero() bool { return k == FileKey{} }
+// IsZero reports whether the key carries no usable file identity. Both
+// volume and index must be non-zero so filesystems that report a volume ID
+// with a zero file index (such as some SMB, FAT, or FUSE mounts) fall back
+// to size+mtime+name instead of colliding all entries onto one key.
+func (k FileKey) IsZero() bool { return k.Volume == 0 || k.Index == 0 }
 
 // Kind classifies an entry by extension or disc-folder shape.
 type Kind uint8
@@ -113,6 +118,9 @@ type RootStatus struct {
 type DirFingerprint struct {
 	ModTime    time.Time
 	EntryCount int
+	// DiskRel is the on-disk (un-normalised) rel path when it differs from
+	// the NFC rel key (e.g. NFD folder names on Linux/NAS filesystems).
+	DiskRel string
 }
 
 // RootRecord is what the scanner remembers about a root.
@@ -148,6 +156,13 @@ type Sink interface {
 	RootStatus(status RootStatus) error
 }
 
+// DirRemover is an optional [Sink] extension notified when a previously
+// recorded directory is no longer present while the root is online, so
+// [State] implementations can drop stale directory fingerprints.
+type DirRemover interface {
+	DirRemoved(rootID, rel string) error
+}
+
 // Gate tells the scanner a device is busy (for example, playback is
 // reading from it). It is checked between directories; while busy, the
 // scan waits.
@@ -172,6 +187,11 @@ type Summary struct {
 	SkippedLinks []string
 }
 
+type pendingSample struct {
+	size int64
+	mod  time.Time
+}
+
 // Scanner walks roots incrementally. The zero value is usable once State
 // and Sink are set; roots are registered with AddRoot.
 type Scanner struct {
@@ -191,8 +211,13 @@ type Scanner struct {
 	// still only stat; they never read files.
 	Full bool
 
-	roots   []Root
-	limiter *deviceLimiter
+	// readDirFn is overridden in tests to inject mid-walk ReadDir errors.
+	readDirFn func(abs string) ([]os.DirEntry, error)
+
+	roots     []Root
+	limiter   deviceLimiter
+	pendingMu sync.Mutex
+	pending   map[string]pendingSample
 }
 
 func (s *Scanner) now() time.Time {
@@ -241,7 +266,7 @@ func (s *Scanner) ScanRoot(ctx context.Context, rootID string) (Summary, error) 
 	if !ok {
 		return Summary{}, fmt.Errorf("scan: unknown root %q", rootID)
 	}
-	return s.scan(ctx, r, "", false)
+	return s.scan(ctx, r, "", "", false)
 }
 
 // Rescan rescans one directory of a root (for watch events and Arr
@@ -253,7 +278,8 @@ func (s *Scanner) Rescan(ctx context.Context, rootID, dirRel string) (Summary, e
 	if !ok {
 		return Summary{}, fmt.Errorf("scan: unknown root %q", rootID)
 	}
-	return s.scan(ctx, r, slashClean(dirRel), true)
+	raw := slashClean(dirRel)
+	return s.scan(ctx, r, normName(raw), raw, true)
 }
 
 // PollOnce is one cheap rescan of a root, for network shares where file
@@ -263,9 +289,16 @@ func (s *Scanner) PollOnce(ctx context.Context, rootID string) (Summary, error) 
 	return s.ScanRoot(ctx, rootID)
 }
 
+type cachedIgnore struct {
+	rel string
+	set *ignoreSet
+}
+
 type scanRun struct {
 	s            *Scanner
 	root         Root
+	rec          RootRecord
+	haveRec      bool
 	sum          Summary
 	class        DeviceClass
 	device       string
@@ -277,9 +310,11 @@ type scanRun struct {
 	moves        *moveBuffer
 	now          time.Time
 	emitErr      error
+	offline      bool
+	ignoreStack  []cachedIgnore
 }
 
-func (s *Scanner) scan(ctx context.Context, root Root, onlyDir string, targeted bool) (Summary, error) {
+func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted bool) (Summary, error) {
 	if s.State == nil || s.Sink == nil {
 		return Summary{}, errors.New("scan: State and Sink are required")
 	}
@@ -295,19 +330,33 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir string, targeted 
 		return Summary{Status: status}, nil
 	}
 	run := &scanRun{
-		s: s, root: root, device: status.Device, now: s.now(),
+		s: s, root: root, rec: rec, haveRec: haveRec,
+		device: status.Device, now: s.now(),
 		force: s.Full || rec.DirTimesUnreliable, forceDir: targeted, forceRel: onlyDir,
 		moves: newMoveBuffer(8192),
 	}
 	run.sum.Status = status
 	run.class = run.detectClass(status)
 
-	startRel, startAbs := onlyDir, root.Path
+	startRel, startDiskRel, startAbs := onlyDir, onlyDiskRel, root.Path
+	startFromState := false
 	if onlyDir != "" {
-		startAbs = filepath.Join(root.Path, filepath.FromSlash(onlyDir))
+		if fp, ok, err := s.State.Dir(root.ID, onlyDir); err == nil && ok && fp.DiskRel != "" && startDiskRel == onlyDir {
+			startDiskRel = fp.DiskRel
+		}
+		startFromState = true
+		startAbs = filepath.Join(root.Path, filepath.FromSlash(startDiskRel))
+		if run.isAncestorIgnored(onlyDir, startDiskRel) {
+			return run.finish(ctx)
+		}
 		// A targeted rescan of a vanished directory reports its files
-		// Missing (one strike); the root is online.
+		// Missing (one strike), provided the root is still online.
 		if _, err := os.Lstat(startAbs); errors.Is(err, fs.ErrNotExist) {
+			if offline, oerr := run.checkOffline(); oerr != nil {
+				return run.sum, oerr
+			} else if offline {
+				return run.sum, nil
+			}
 			if err := run.emitMissingTree(ctx, onlyDir); err != nil {
 				return run.sum, err
 			}
@@ -317,21 +366,34 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir string, targeted 
 	type dirJob struct {
 		rel, diskRel, abs string
 		ancestors         []FileKey
+		fromState         bool
 	}
-	stack := []dirJob{{rel: startRel, diskRel: startRel, abs: startAbs}}
+	stack := []dirJob{{rel: startRel, diskRel: startDiskRel, abs: startAbs, fromState: startFromState}}
 	for len(stack) > 0 {
+		if run.offline {
+			return run.sum, nil
+		}
 		if err := ctx.Err(); err != nil {
 			return run.sum, err
 		}
 		job := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		subs, err := run.visitDir(ctx, job.rel, job.diskRel, job.abs, job.ancestors)
+		subs, err := run.visitDir(ctx, job.rel, job.diskRel, job.abs, job.ancestors, job.fromState)
 		if err != nil {
 			return run.sum, err
 		}
+		if run.offline {
+			return run.sum, nil
+		}
 		// Append reversed so traversal is in name order.
 		for i := len(subs) - 1; i >= 0; i-- {
-			stack = append(stack, dirJob{subs[i].rel, subs[i].diskRel, subs[i].abs, subs[i].ancestors})
+			stack = append(stack, dirJob{
+				rel:       subs[i].rel,
+				diskRel:   subs[i].diskRel,
+				abs:       subs[i].abs,
+				ancestors: subs[i].ancestors,
+				fromState: subs[i].fromState,
+			})
 		}
 	}
 	return run.finish(ctx)
@@ -342,6 +404,39 @@ func (run *scanRun) detectClass(status RootStatus) DeviceClass {
 		return ClassNetwork
 	}
 	return deviceClassFor(run.root.Path)
+}
+
+// checkOffline re-verifies that the root is still online (for example,
+// before emitting Missing or after an I/O error mid-walk). If the root
+// dropped out mid-walk, pending Missing changes are discarded and an
+// offline RootStatus is reported immediately.
+func (run *scanRun) checkOffline() (bool, error) {
+	if run.offline {
+		return true, nil
+	}
+	rec := run.rec
+	haveRec := run.haveRec
+	if !haveRec && run.device != "" {
+		rec.Device = run.device
+		haveRec = true
+	}
+	st, online := run.s.rootOnline(run.root, rec, haveRec)
+	if online && run.device != "" && st.Device != run.device {
+		st.Online = false
+		st.Reason = "the folder is on a different device than before"
+		online = false
+	}
+	if online {
+		return false, nil
+	}
+	run.offline = true
+	run.batch = nil
+	run.moves.clear()
+	run.sum.Status = st
+	if err := run.s.Sink.RootStatus(st); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 // rootOnline applies the offline rules. It never guesses: uncertainty
@@ -369,7 +464,7 @@ func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatu
 		return st, false
 	}
 	st.Device = deviceID(root.Path, info)
-	if haveRec && rec.Device != "" && st.Device != "" && rec.Device != st.Device {
+	if haveRec && rec.Device != "" && rec.Device != st.Device {
 		st.Reason = "the folder is on a different device than before"
 		return st, false
 	}
@@ -384,28 +479,51 @@ func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatu
 type subDir struct {
 	rel, diskRel, abs string
 	ancestors         []FileKey
+	fromState         bool
 }
 
 // visitDir lists one directory (or skips listing when its fingerprint is
 // unchanged), diffs it against prior state, and returns subdirectories to
 // visit.
-func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ancestors []FileKey) ([]subDir, error) {
+func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ancestors []FileKey, fromState bool) ([]subDir, error) {
 	s := run.s
 	if err := run.waitGate(ctx); err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, run.emitMissingTree(ctx, rel)
-		}
-		return nil, nil // unreadable directory: skip, lose nothing
-	}
-	run.sum.DirsSeen++
 	priorFP, haveFP, err := s.State.Dir(run.root.ID, rel)
 	if err != nil {
 		return nil, err
 	}
+	if fromState && haveFP && priorFP.DiskRel != "" {
+		diskRel = priorFP.DiskRel
+		abs = filepath.Join(run.root.Path, filepath.FromSlash(diskRel))
+	}
+	if rel != "" && fromState {
+		if linfo, lerr := os.Lstat(abs); lerr == nil && linfo.Mode()&fs.ModeSymlink != 0 {
+			resolved, ok := run.resolveLink(abs)
+			if !ok {
+				run.sum.SkippedLinks = append(run.sum.SkippedLinks, rel)
+				return nil, nil
+			}
+			abs = resolved
+		}
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			if offline, oerr := run.checkOffline(); oerr != nil || offline {
+				return nil, oerr
+			}
+			return nil, run.emitMissingTree(ctx, rel)
+		}
+		if !errors.Is(err, fs.ErrPermission) {
+			if offline, oerr := run.checkOffline(); oerr != nil || offline {
+				return nil, oerr
+			}
+		}
+		return nil, nil // unreadable directory: skip, lose nothing
+	}
+	run.sum.DirsSeen++
 	knownSubs, err := s.State.Dirs(run.root.ID, rel)
 	if err != nil {
 		return nil, err
@@ -415,14 +533,18 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 
 	if haveFP && !run.force && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime()) {
 		// Fingerprint unmoved: do not list. Recurse into known subdirs so
-		// their own fingerprints get checked. Their on-disk names are the
-		// recorded NFC rel paths; opening by rel path works because the
-		// disk form was used when they were recorded and unchanged names
-		// still resolve (on NFD filesystems Go opens either form).
+		// their own fingerprints get checked. Their on-disk names are
+		// resolved from each subdir's DirFingerprint.DiskRel in visitDir.
 		run.sum.DirsSkipped++
 		var subs []subDir
 		for _, ks := range knownSubs {
-			subs = append(subs, subDir{rel: ks, diskRel: ks, abs: filepath.Join(run.root.Path, filepath.FromSlash(ks)), ancestors: childAncestors})
+			subs = append(subs, subDir{
+				rel:       ks,
+				diskRel:   ks,
+				abs:       filepath.Join(run.root.Path, filepath.FromSlash(ks)),
+				ancestors: childAncestors,
+				fromState: true,
+			})
 		}
 		return subs, nil
 	}
@@ -451,6 +573,16 @@ func (run *scanRun) waitGate(ctx context.Context) error {
 
 // finish flushes the move window and the final batch, then reports status.
 func (run *scanRun) finish(ctx context.Context) (Summary, error) {
+	if run.offline {
+		return run.sum, nil
+	}
+	if run.moves.hasMissing() {
+		if offline, oerr := run.checkOffline(); oerr != nil {
+			return run.sum, oerr
+		} else if offline {
+			return run.sum, nil
+		}
+	}
 	for _, c := range run.moves.drain() {
 		if err := run.emit(ctx, c); err != nil {
 			return run.sum, err
@@ -485,7 +617,8 @@ func (run *scanRun) flush(ctx context.Context) error {
 }
 
 // emitMissingTree reports every recorded file under rel as Missing (one
-// strike each), streaming per directory.
+// strike each), streaming per directory, and clears vanished directory
+// fingerprints when the Sink implements [DirRemover].
 func (run *scanRun) emitMissingTree(ctx context.Context, rel string) error {
 	files, err := run.s.State.Files(run.root.ID, rel)
 	if err != nil {
@@ -503,6 +636,13 @@ func (run *scanRun) emitMissingTree(ctx context.Context, rel string) error {
 	for _, sd := range subs {
 		if err := run.emitMissingTree(ctx, sd); err != nil {
 			return err
+		}
+	}
+	if rel != "" {
+		if dr, ok := run.s.Sink.(DirRemover); ok {
+			if err := dr.DirRemoved(run.root.ID, rel); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

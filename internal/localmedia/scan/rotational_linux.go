@@ -21,11 +21,13 @@ func rotationalClass(path string) DeviceClass {
 	if !ok {
 		return ClassUnknown
 	}
-	major := uint64(st.Dev) >> 8
-	minor := (uint64(st.Dev) & 0xff) | (uint64(st.Dev) >> 12 &^ 0xff)
+	major, minor := linuxDevMajorMinor(uint64(st.Dev))
 	dev := filepath.Join("/sys/dev/block", fmt.Sprintf("%d:%d", major, minor))
-	// The queue directory sits on the disk device, possibly a parent of
-	// the partition node; walk up a few levels.
+	// /sys/dev/block/M:m is a symlink into /sys/devices/.../block/<disk>/<part>.
+	// Resolve it first so walking up reaches the parent disk's queue directory.
+	if resolved, err := filepath.EvalSymlinks(dev); err == nil {
+		dev = resolved
+	}
 	dir := dev
 	for range 4 {
 		data, err := os.ReadFile(filepath.Join(dir, "queue", "rotational"))

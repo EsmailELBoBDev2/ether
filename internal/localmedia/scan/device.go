@@ -3,6 +3,7 @@ package scan
 import (
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 )
 
@@ -48,11 +49,11 @@ type deviceLimiter struct {
 }
 
 func (s *Scanner) acquire(device string, class DeviceClass) func() {
-	if s.limiter == nil {
-		s.limiter = &deviceLimiter{sems: make(map[string]chan struct{})}
-	}
-	l := s.limiter
+	l := &s.limiter
 	l.mu.Lock()
+	if l.sems == nil {
+		l.sems = make(map[string]chan struct{})
+	}
 	sem, ok := l.sems[device]
 	if !ok {
 		sem = make(chan struct{}, class.Limit())
@@ -77,4 +78,31 @@ func (s *Scanner) LimitFor(rootID string) int {
 		return ClassNetwork.Limit()
 	}
 	return deviceClassFor(r.Path).Limit()
+}
+
+// windowsLongPath adds the \\?\ prefix so Windows API paths past MAX_PATH
+// open. UNC paths become \\?\UNC\server\share. Relative paths are left alone
+// because Win32 disables normalization once \\?\ is prepended.
+func windowsLongPath(p string) string {
+	if len(p) < 248 {
+		return p
+	}
+	p = strings.ReplaceAll(p, "/", `\`)
+	switch {
+	case strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\\.\`):
+		return p
+	case strings.HasPrefix(p, `\\`):
+		return `\\?\UNC\` + p[2:]
+	case len(p) >= 3 && p[1] == ':' && p[2] == '\\':
+		return `\\?\` + p
+	default:
+		return p
+	}
+}
+
+// linuxDevMajorMinor decodes Linux 64-bit dev_t per sysmacros.h.
+func linuxDevMajorMinor(dev uint64) (major, minor uint64) {
+	major = ((dev >> 8) & 0xfff) | ((dev >> 32) &^ 0xfff)
+	minor = (dev & 0xff) | ((dev >> 12) & 0xffffff00)
+	return major, minor
 }

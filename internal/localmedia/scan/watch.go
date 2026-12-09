@@ -97,7 +97,11 @@ func (w *Watcher) Status(rootID string) RootStatus {
 func (w *Watcher) Start(ctx context.Context) error {
 	ctx, w.cancel = context.WithCancel(ctx)
 	for _, root := range w.scanner.roots {
-		rec, have, _ := w.scanner.State.RootRecord(root.ID)
+		var rec RootRecord
+		var have bool
+		if w.scanner.State != nil {
+			rec, have, _ = w.scanner.State.RootRecord(root.ID)
+		}
 		st, online := w.scanner.rootOnline(root, rec, have)
 		if !online {
 			continue
@@ -175,9 +179,6 @@ func (w *Watcher) addTree(src eventSource, root Root) error {
 		if p != root.Path && (isClutter(d.Name()) || isDiscDir(p)) {
 			return filepath.SkipDir
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			return filepath.SkipDir
-		}
 		return src.Add(p)
 	})
 }
@@ -220,16 +221,28 @@ func (w *Watcher) run(ctx context.Context, root Root, src eventSource) {
 			}
 			dirAbs := ev.Name
 			if st, err := w.stat(ev.Name); err == nil && st.IsDir() && ev.Op&fsnotify.Create != 0 {
-				// New directory: watch it too, and rescan its parent.
-				_ = src.Add(ev.Name)
-			} else {
+				// New directory: watch it (and any already-present subdirs)
+				// and rescan its parent so new subtrees and disc dirs are seen.
+				if !isClutter(filepath.Base(ev.Name)) && !isDiscDir(ev.Name) {
+					if err := w.addTree(src, Root{ID: root.ID, Path: ev.Name}); err != nil && isWatchLimit(err) {
+						st := w.Status(root.ID)
+						st.Watching = false
+						st.Polling = true
+						st.Reason = "the system watch limit was reached, so the folder is checked on a timer"
+						w.setStatus(st)
+					}
+				}
+				if filepath.Clean(ev.Name) != filepath.Clean(root.Path) {
+					dirAbs = filepath.Dir(ev.Name)
+				}
+			} else if filepath.Clean(ev.Name) != filepath.Clean(root.Path) {
 				dirAbs = filepath.Dir(ev.Name)
 			}
 			rel, err := filepath.Rel(root.Path, dirAbs)
 			if err != nil || strings.HasPrefix(rel, "..") {
 				continue
 			}
-			pending[slashClean(filepath.ToSlash(rel))] = true
+			pending[normName(slashClean(filepath.ToSlash(rel)))] = true
 			arm()
 		case _, ok := <-src.Errors():
 			if !ok {

@@ -12,7 +12,7 @@ import (
 // GetFileInformationByHandle — the stable identity that survives renames
 // on NTFS and ReFS.
 func fileKeyOf(path string, _ os.FileInfo) FileKey {
-	p, err := windows.UTF16PtrFromString(longPath(path))
+	p, err := windows.UTF16PtrFromString(windowsLongPath(path))
 	if err != nil {
 		return FileKey{}
 	}
@@ -27,25 +27,15 @@ func fileKeyOf(path string, _ os.FileInfo) FileKey {
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
 		return FileKey{}
 	}
+	idx := uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)
+	if idx == ^uint64(0) {
+		// ReFS 128-bit file IDs that do not fit in 64 bits report
+		// INVALID_FILE_ID (all 1s); clear the index so fallback pairing runs.
+		idx = 0
+	}
 	return FileKey{
 		Volume: uint64(info.VolumeSerialNumber),
-		Index:  uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow),
-	}
-}
-
-// longPath adds the \\?\ prefix so paths past 260 chars open. UNC paths
-// become \\?\UNC\server\share.
-func longPath(path string) string {
-	if len(path) < 248 {
-		return path
-	}
-	switch {
-	case len(path) >= 4 && path[:4] == `\\?\`:
-		return path
-	case len(path) >= 2 && path[:2] == `\\`:
-		return `\\?\UNC\` + path[2:]
-	default:
-		return `\\?\` + path
+		Index:  idx,
 	}
 }
 

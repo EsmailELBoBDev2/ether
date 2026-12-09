@@ -9,7 +9,27 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
+
+func readDirOS(abs string) ([]os.DirEntry, error) {
+	f, err := os.Open(abs)
+	if err != nil {
+		return nil, err
+	}
+	var raw []os.DirEntry
+	for {
+		chunk, rerr := f.ReadDir(1000)
+		raw = append(raw, chunk...)
+		if rerr != nil {
+			_ = f.Close()
+			if errors.Is(rerr, io.EOF) {
+				return raw, nil
+			}
+			return nil, rerr
+		}
+	}
+}
 
 // listAndDiff reads one directory, diffs it, records its fingerprint, and
 // returns its subdirectories.
@@ -17,28 +37,27 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	s := run.s
 	run.pendingInDir = 0
 	release := s.acquire(run.device, run.class)
-	f, err := os.Open(abs)
-	if err != nil {
-		release()
-		return nil, nil // unreadable: skip, lose nothing
+	readFn := readDirOS
+	if s.readDirFn != nil {
+		readFn = s.readDirFn
 	}
-	var raw []os.DirEntry
-	for {
-		chunk, rerr := f.ReadDir(1000)
-		raw = append(raw, chunk...)
-		if errors.Is(rerr, io.EOF) || rerr != nil {
-			break
-		}
-	}
-	_ = f.Close()
+	raw, err := readFn(abs)
 	release()
+	if err != nil {
+		if !errors.Is(err, fs.ErrPermission) {
+			if offline, oerr := run.checkOffline(); oerr != nil || offline {
+				return nil, oerr
+			}
+		}
+		return nil, nil // unreadable or interrupted read: skip, lose nothing
+	}
 	sort.Slice(raw, func(i, j int) bool { return raw[i].Name() < raw[j].Name() })
 
 	// A full walk that finds differences under an unmoved fingerprint
 	// proves directory times unreliable on this root.
 	fingerprintMoved := !haveFP || !priorFP.ModTime.Equal(dirInfo.ModTime()) || priorFP.EntryCount != len(raw)
 
-	ign := loadIgnores(abs, rel)
+	ign := run.ignoresFor(rel, diskRel)
 
 	prior, err := s.State.Files(run.root.ID, rel)
 	if err != nil {
@@ -46,13 +65,14 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	}
 	priorByKey := make(map[string]Entry, len(prior))
 	for _, p := range prior {
-		priorByKey[fold(p.RelPath)] = p
+		priorByKey[p.RelPath] = p
 	}
 	seen := make(map[string]bool, len(prior))
 	presentSubs := make(map[string]bool)
 	var subs []subDir
 	var addedHere []Entry
 	dirChanged := false
+	dirIncomplete := false
 
 	currentFiles := 0
 	for _, de := range raw {
@@ -84,16 +104,29 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 			if linkTarget != "" {
 				statAbs = linkTarget
 			}
-			if isDiscDir(statAbs) {
-				e, ok := run.entryFor(childRel, childDiskRel, statAbs, Disc)
-				if ok {
-					run.noteSeen(e, priorByKey, seen, &dirChanged, &addedHere, ctx)
-					if run.emitErr != nil {
-						return nil, run.emitErr
+			isDisc, discUnreadable := discDirStatus(statAbs)
+			if isDisc {
+				e, serr := run.entryFor(childRel, childDiskRel, statAbs, Disc)
+				if serr != nil {
+					if !errors.Is(serr, fs.ErrNotExist) {
+						seen[childRel] = true
+						dirIncomplete = true
 					}
-					currentFiles++
+					continue
 				}
+				run.noteSeen(e, priorByKey, seen, &dirChanged, &addedHere, ctx)
+				if run.emitErr != nil {
+					return nil, run.emitErr
+				}
+				currentFiles++
 				continue
+			}
+			if discUnreadable {
+				if p, ok := priorByKey[childRel]; ok && p.Kind == Disc {
+					seen[childRel] = true
+					dirIncomplete = true
+					continue
+				}
 			}
 			// Loop detection: a directory whose key is already an ancestor.
 			if st, serr := os.Stat(statAbs); serr == nil {
@@ -103,7 +136,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 					continue
 				}
 			}
-			presentSubs[fold(childRel)] = true
+			presentSubs[childRel] = true
 			subs = append(subs, subDir{rel: childRel, diskRel: childDiskRel, abs: statAbs, ancestors: childAncestors})
 			continue
 		}
@@ -111,8 +144,17 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		if kind == Other {
 			continue
 		}
-		e, ok := run.entryFor(childRel, childDiskRel, childAbs, kind)
-		if !ok {
+		e, serr := run.entryFor(childRel, childDiskRel, childAbs, kind)
+		if serr != nil {
+			if !errors.Is(serr, fs.ErrNotExist) {
+				seen[childRel] = true
+				dirIncomplete = true
+				if !errors.Is(serr, fs.ErrPermission) {
+					if offline, oerr := run.checkOffline(); oerr != nil || offline {
+						return nil, oerr
+					}
+				}
+			}
 			continue
 		}
 		currentFiles++
@@ -126,8 +168,19 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	// first (the common rename), then the bounded cross-directory window.
 	var missingHere []Entry
 	for _, p := range prior {
-		if !seen[fold(p.RelPath)] {
+		if !seen[p.RelPath] {
 			missingHere = append(missingHere, p)
+		}
+	}
+	var vanishedSubs []string
+	for _, ks := range knownSubs {
+		if !presentSubs[ks] {
+			vanishedSubs = append(vanishedSubs, ks)
+		}
+	}
+	if len(missingHere) > 0 || len(vanishedSubs) > 0 {
+		if offline, oerr := run.checkOffline(); oerr != nil || offline {
+			return nil, oerr
 		}
 	}
 	if len(missingHere) > 0 {
@@ -154,12 +207,10 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		}
 	}
 	// Vanished subdirectories: their recorded files go Missing.
-	for _, ks := range knownSubs {
-		if !presentSubs[fold(ks)] {
-			dirChanged = true
-			if err := run.emitMissingTree(ctx, ks); err != nil {
-				return nil, err
-			}
+	for _, ks := range vanishedSubs {
+		dirChanged = true
+		if err := run.emitMissingTree(ctx, ks); err != nil {
+			return nil, err
 		}
 	}
 	if dirChanged && haveFP && !fingerprintMoved {
@@ -167,10 +218,13 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		run.force = true
 	}
 	run.sum.FilesSeen += int64(currentFiles)
-	// While anything here is still settling, keep the old fingerprint so
-	// the next scan lists this directory again and re-checks it.
-	if run.pendingInDir == 0 {
+	// While anything here is still settling or unreadable, keep the old
+	// fingerprint so the next scan lists this directory again.
+	if run.pendingInDir == 0 && !dirIncomplete {
 		fp := DirFingerprint{ModTime: dirInfo.ModTime(), EntryCount: len(raw)}
+		if diskRel != rel {
+			fp.DiskRel = diskRel
+		}
 		if err := s.Sink.DirSeen(run.root.ID, rel, fp); err != nil {
 			return nil, err
 		}
@@ -180,8 +234,8 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 
 // noteSeen compares a current entry with its prior record.
 func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[string]bool, dirChanged *bool, addedHere *[]Entry, ctx context.Context) {
-	seen[fold(e.RelPath)] = true
-	p, ok := priorByKey[fold(e.RelPath)]
+	seen[e.RelPath] = true
+	p, ok := priorByKey[e.RelPath]
 	if !ok {
 		*dirChanged = true
 		if run.settled(e) {
@@ -205,28 +259,72 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 	}
 }
 
-// settled reports whether a file stopped changing long enough ago. A disc
-// folder's mtime is its folder mtime; the same rule applies.
+// settled reports whether a file stopped changing long enough ago and is no
+// longer growing since the previous observation.
 func (run *scanRun) settled(e Entry) bool {
-	return !e.ModTime.After(run.now.Add(-run.s.settleAge()))
+	s := run.s
+	key := e.RootID + "\x00" + e.RelPath
+	ageOK := !e.ModTime.After(run.now.Add(-s.settleAge()))
+
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if prev, wasPending := s.pending[key]; wasPending {
+		if prev.size != e.Size || !prev.mod.Equal(e.ModTime) {
+			// Still growing or changing: hold pending even if the copy tool
+			// preserved an older mtime or the NAS clock lags behind.
+			s.pending[key] = pendingSample{size: e.Size, mod: e.ModTime}
+			return false
+		}
+		if ageOK {
+			delete(s.pending, key)
+			return true
+		}
+		return false
+	}
+	if !ageOK {
+		if s.pending == nil {
+			s.pending = make(map[string]pendingSample)
+		}
+		s.pending[key] = pendingSample{size: e.Size, mod: e.ModTime}
+		return false
+	}
+	return true
 }
 
-func (run *scanRun) entryFor(rel, diskRel, abs string, kind Kind) (Entry, bool) {
+func (run *scanRun) entryFor(rel, diskRel, abs string, kind Kind) (Entry, error) {
 	release := run.s.acquire(run.device, run.class)
 	st, err := os.Stat(abs)
-	release()
 	if err != nil {
-		return Entry{}, false
+		release()
+		return Entry{}, err
 	}
+	key := fileKeyOf(abs, st)
+	release()
 	size := st.Size()
+	mod := st.ModTime()
 	if st.IsDir() {
 		size = 0
+		if kind == Disc {
+			mod = discModTime(abs, mod)
+		}
 	}
 	return Entry{
 		RootID: run.root.ID, RelPath: rel, DiskRelPath: diskRel,
-		Size: size, ModTime: st.ModTime(), Kind: kind,
-		Key: fileKeyOf(abs, st),
-	}, true
+		Size: size, ModTime: mod, Kind: kind,
+		Key: key,
+	}, nil
+}
+
+// discModTime returns the newest mtime among the disc root and its BDMV/VIDEO_TS
+// subfolders so an in-progress rip into BDMV/STREAM isn't emitted early.
+func discModTime(abs string, base time.Time) time.Time {
+	latest := base
+	for _, sub := range []string{"BDMV", filepath.Join("BDMV", "STREAM"), "VIDEO_TS"} {
+		if st, err := os.Stat(filepath.Join(abs, sub)); err == nil && st.ModTime().After(latest) {
+			latest = st.ModTime()
+		}
+	}
+	return latest
 }
 
 // resolveLink follows a symlink only when the target stays inside one of
@@ -250,10 +348,12 @@ func (run *scanRun) resolveLink(abs string) (string, bool) {
 }
 
 func pathInside(root, target string) bool {
-	if fold(root) == fold(target) {
+	r := fold(root)
+	t := fold(target)
+	if r == t {
 		return true
 	}
-	rel, err := filepath.Rel(root, target)
+	rel, err := filepath.Rel(r, t)
 	if err != nil {
 		return false
 	}
@@ -269,11 +369,20 @@ func keyIn(k FileKey, list []FileKey) bool {
 	return false
 }
 
-func isDiscDir(abs string) bool {
+func discDirStatus(abs string) (isDisc bool, unreadable bool) {
 	for _, name := range []string{"BDMV", "VIDEO_TS"} {
-		if st, err := os.Stat(filepath.Join(abs, name)); err == nil && st.IsDir() {
-			return true
+		st, err := os.Stat(filepath.Join(abs, name))
+		if err == nil && st.IsDir() {
+			return true, false
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			unreadable = true
 		}
 	}
-	return false
+	return false, unreadable
+}
+
+func isDiscDir(abs string) bool {
+	isDisc, _ := discDirStatus(abs)
+	return isDisc
 }

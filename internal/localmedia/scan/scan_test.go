@@ -33,10 +33,14 @@ func newMemState() *memState {
 	return &memState{dirs: map[string]DirFingerprint{}, files: map[string]Entry{}}
 }
 func (m *memState) Dir(_ string, rel string) (DirFingerprint, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	fp, ok := m.dirs[rel]
 	return fp, ok, nil
 }
 func (m *memState) Files(_ string, dirRel string) ([]Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var out []Entry
 	for _, e := range m.files {
 		if parentOf(e.RelPath) == dirRel {
@@ -46,6 +50,8 @@ func (m *memState) Files(_ string, dirRel string) ([]Entry, error) {
 	return out, nil
 }
 func (m *memState) Dirs(_ string, parentRel string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var out []string
 	for rel := range m.dirs {
 		if rel != parentRel && parentOf(rel) == parentRel {
@@ -54,7 +60,11 @@ func (m *memState) Dirs(_ string, parentRel string) ([]string, error) {
 	}
 	return out, nil
 }
-func (m *memState) RootRecord(string) (RootRecord, bool, error) { return m.rec, m.haveRec, nil }
+func (m *memState) RootRecord(string) (RootRecord, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.rec, m.haveRec, nil
+}
 func (m *memState) Changes(_ context.Context, batch []Change) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -74,10 +84,20 @@ func (m *memState) Changes(_ context.Context, batch []Change) error {
 	return nil
 }
 func (m *memState) DirSeen(_ string, rel string, fp DirFingerprint) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.dirs[rel] = fp
 	return nil
 }
+func (m *memState) DirRemoved(_ string, rel string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.dirs, rel)
+	return nil
+}
 func (m *memState) RootStatus(st RootStatus) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.statuses = append(m.statuses, st)
 	if st.Online {
 		m.rec.Device = st.Device
@@ -86,8 +106,14 @@ func (m *memState) RootStatus(st RootStatus) error {
 	}
 	return nil
 }
-func (m *memState) snapshotCount() { m.rec.FileCount = int64(len(m.files)) }
+func (m *memState) snapshotCount() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rec.FileCount = int64(len(m.files))
+}
 func (m *memState) drain() []Change {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	c := m.changes
 	m.changes = nil
 	return c

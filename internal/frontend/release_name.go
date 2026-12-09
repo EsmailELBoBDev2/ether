@@ -103,7 +103,7 @@ func PlayingSourceOrigin(session *core.PlaySession) string {
 		return "Local file"
 	}
 	origin := strings.TrimSpace(session.Origin)
-	if release.Protocol == "direct" && strings.HasPrefix(release.GUID, "plugin:") {
+	if release.Protocol == core.ProtocolHTTP || (release.Protocol == "direct" && strings.HasPrefix(release.GUID, "plugin:")) {
 		// On a direct release, Origin can fall back to the indexer. Read only
 		// what the opened plugin source explicitly reports.
 		if source, ok := session.Source.(core.OriginSource); ok {
@@ -112,7 +112,6 @@ func PlayingSourceOrigin(session *core.PlaySession) string {
 				return origin
 			}
 		}
-		return ""
 	}
 	if release.Protocol == core.ProtocolTorrent {
 		if origin != "HTTP" && safeSourceOrigin(origin) {

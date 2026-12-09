@@ -628,17 +628,9 @@ func (s *StreamSources) prepareDirectURL(ctx context.Context, r core.Release, ra
 	httpRel.StreamURL = u.String()
 	httpRel.StreamHeaders = headers
 	httpRel.StreamOrigin = origin
+	httpRel.PlaybackPluginName = pluginName
 	if deb != nil {
-		raw, err := deb.DirectPayload(ctx, httpRel)
-		if err != nil {
-			return nil, err
-		}
-		p, err := debrid.DecodePayload(raw)
-		if err != nil {
-			return nil, err
-		}
-		p.DisplayOrigin = pluginName
-		return p.Encode(), nil
+		return deb.DirectPayload(ctx, httpRel)
 	}
 	size := r.Size
 	if size <= 0 {

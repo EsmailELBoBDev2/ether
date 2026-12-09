@@ -133,12 +133,22 @@ func (b *Broker) rememberedPlayCaps(viewer int64, protocol frontend.Protocol, de
 // WarmDetail implements frontend.DetailWarmer. Jellyfin can warm from
 // inferred caps when a detail request explicitly asks for media sources.
 // A declaration is preferred when the device's network locality still matches.
+//
+// With Intent.ExactVersion, Version is the scoped handle of a non-Auto version
+// the viewer is about to play (Jellyfin Web reads its item right before
+// Play). That version's source check runs ahead instead (precheckVersion);
+// no warm entry is made, so Auto's warm-up and Auto plays are unchanged.
 func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool {
-	if req.Protocol == "" || b.policy(req.Protocol).ExternalAdmission || req.Device.ID == "" || req.Viewer == nil || req.Item == 0 || req.Channel != "" || req.Version != "" || req.Intent.Hints != nil {
+	if req.Protocol == "" || b.policy(req.Protocol).ExternalAdmission || req.Device.ID == "" || req.Viewer == nil || req.Item == 0 || req.Channel != "" || req.Intent.Hints != nil {
+		return false
+	}
+	exact := req.Version != ""
+	if exact && (!req.Intent.ExactVersion || req.Intent.AutoVersion || b.deps.DB == nil) {
 		return false
 	}
 	warm, ok := b.deps.Playback.(core.Prewarmer)
-	if !ok {
+	pre, preOK := b.deps.Playback.(core.VersionPrechecker)
+	if (!exact && !ok) || (exact && !preOK) {
 		return false
 	}
 	v, err := b.viewer(ctx, req.Viewer)
@@ -169,7 +179,29 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 	if req.Intent.DeclaredCaps {
 		b.rememberPlayCaps(v, req.Protocol, req.Device, req.Item, declared)
 	}
-	return warm.Prewarm(context.WithoutCancel(ctx), v, req.Item, b.playCaps(v, req.Protocol, req.Device, declared), core.PrewarmOptions{
+	caps := b.playCaps(v, req.Protocol, req.Device, declared)
+	if exact {
+		return b.precheckVersion(ctx, pre, v, req, caps)
+	}
+	return warm.Prewarm(context.WithoutCancel(ctx), v, req.Item, caps, core.PrewarmOptions{
 		Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true,
 	})
+}
+
+// precheckVersion runs a picked version's source check ahead of its Play.
+// The handle must still name req.Item (and req.ResolvedRelease, when the
+// caller resolved it) on this surface; the release checked is the one the
+// viewer's menu showed for it, or the one that fills its slot.
+func (b *Broker) precheckVersion(ctx context.Context, pre core.VersionPrechecker, v *core.Viewer, req frontend.PlanRequest, caps core.ClientCaps) bool {
+	h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
+	scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
+	item, release, err := h.lookupRow(frontend.WithQuietIdentity(ctx), scope, req.Version)
+	if err != nil || item != req.Item || release == "" || (req.ResolvedRelease != "" && release != req.ResolvedRelease) || core.IsAutoVersionSelector(release) {
+		return false
+	}
+	offer := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, normalizeVersionHandle(req.Version)).Release
+	if offer.ID != "" && !core.IsExplicitVersionSlotSelector(release) && offer.ID != release {
+		offer = core.Release{} // a concrete handle names its own release
+	}
+	return pre.PrecheckVersion(context.WithoutCancel(ctx), v, req.Item, caps, release, offer)
 }

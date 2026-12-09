@@ -372,6 +372,7 @@ func TestMCPBoundaryAuthResourcesAndScopes(t *testing.T) {
 	for _, name := range []string{
 		"look_draft", "channel_summary", "livetv_look_save", "livetv_channel_look", "livetv_channel_apply",
 		"quality_order_set", "quality_rule_add", "quality_rule_edit", "quality_rule_move", "quality_defaults_set",
+		"collection_favorite_set",
 	} {
 		if readNames[name] {
 			t.Fatalf("read scope exposes console-only or write tool %s", name)
@@ -380,6 +381,7 @@ func TestMCPBoundaryAuthResourcesAndScopes(t *testing.T) {
 	for _, name := range []string{
 		"livetv_look_save", "livetv_channel_look", "livetv_channel_apply",
 		"quality_order_set", "quality_rule_add", "quality_rule_edit", "quality_rule_move", "quality_defaults_set",
+		"collection_favorite_set",
 	} {
 		_, denied := postRPC(t, h, "tok-read", "tools/call", map[string]any{"name": name, "arguments": map[string]any{}})
 		if denied["error"] == nil {
@@ -422,7 +424,7 @@ func TestMCPBoundaryAuthResourcesAndScopes(t *testing.T) {
 	for _, raw := range fullTools {
 		fullNames[raw.(map[string]any)["name"].(string)] = true
 	}
-	for _, name := range []string{"livetv_channel_apply", "quality_rule_add", "quality_rule_edit", "quality_rule_move", "quality_defaults_set"} {
+	for _, name := range []string{"livetv_channel_apply", "quality_rule_add", "quality_rule_edit", "quality_rule_move", "quality_defaults_set", "collection_favorite_set"} {
 		if !fullNames[name] {
 			t.Fatalf("full scope must expose %s", name)
 		}

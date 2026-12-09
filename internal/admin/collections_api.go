@@ -209,7 +209,7 @@ func collectionFavoriteAccount(ctx context.Context) (int64, bool) {
 func (h *Handler) handleSetCollectionFavorite(w http.ResponseWriter, r *http.Request) {
 	userID, signedIn := collectionFavoriteAccount(r.Context())
 	if !signedIn {
-		writeError(w, http.StatusForbidden, "sign_in_required", "Sign in to save favorites.")
+		writeError(w, http.StatusForbidden, "collection_favorite_sign_in", "Sign in to save favorites.")
 		return
 	}
 	favorites, ok := h.deps.Collections.(collectionFavorites)

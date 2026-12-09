@@ -61,7 +61,7 @@ const (
 // credential-bearing URL that must never reach disk. Keyframes travel in
 // playback_index, not here (MediaInfo.Keyframes is `json:"-"` regardless).
 func persistedProbeFacts(info core.MediaInfo) (core.MediaInfo, bool) {
-	if info.Estimated || info.Size <= 0 || info.Duration <= 0 || len(info.Streams) == 0 {
+	if info.Estimated || info.StreamListIncomplete || info.Size <= 0 || info.Duration <= 0 || len(info.Streams) == 0 {
 		return core.MediaInfo{}, false
 	}
 	if len(info.Streams) > maxPersistedProbeStreams || len(info.Chapters) > maxPersistedProbeChapters {

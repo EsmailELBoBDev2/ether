@@ -289,3 +289,34 @@ it("edits and saves a plugin step's configuration", async () => {
     resetRegistryCache();
   }
 });
+
+it("distinguishes automatic Meta Quest 3D from explicit off in profile 3D settings", async () => {
+  const { fake, drawer } = await openProfile();
+  const trigger = within(drawer).getByRole("button", { name: "3D video" });
+  expect(trigger).toHaveTextContent("Prefer 3D on Meta Quest");
+
+  fireEvent.click(trigger);
+  expect(
+    await screen.findByRole("option", { name: "Prefer 3D on Meta Quest" }, WAIT),
+  ).toBeVisible();
+  expect(screen.getByRole("option", { name: "Play 3D only when picked" })).toBeVisible();
+  expect(screen.getByRole("option", { name: "Prefer 3D, otherwise play 2D" })).toBeVisible();
+  expect(screen.getByRole("option", { name: "Only play 3D" })).toBeVisible();
+  fireEvent.click(screen.getByRole("option", { name: "Play 3D only when picked" }));
+
+  fireEvent.click(within(drawer).getByRole("button", { name: "Save profile" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument(), WAIT);
+  const savedOff = fake.state.config.quality.profiles!.find((p) => p.name === "1080p")!;
+  expect(savedOff.threeDMode).toBe("off");
+
+  fireEvent.click(await screen.findByRole("button", { name: "Edit 1080p" }, WAIT));
+  const reopened = await screen.findByRole("dialog", { name: "1080p" }, WAIT);
+  const reopenedTrigger = within(reopened).getByRole("button", { name: "3D video" });
+  expect(reopenedTrigger).toHaveTextContent("Play 3D only when picked");
+  fireEvent.click(reopenedTrigger);
+  fireEvent.click(await screen.findByRole("option", { name: "Prefer 3D on Meta Quest" }, WAIT));
+  fireEvent.click(within(reopened).getByRole("button", { name: "Save profile" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument(), WAIT);
+  const savedAuto = fake.state.config.quality.profiles!.find((p) => p.name === "1080p")!;
+  expect(savedAuto.threeDMode).toBeUndefined();
+});

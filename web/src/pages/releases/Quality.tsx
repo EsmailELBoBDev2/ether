@@ -684,19 +684,28 @@ function ProfileList({
               <LanguageSection draft={draft} patch={patch} />
 
               <SettingsSection title={t("3D video")}>
-                <SettingsRow title={t("Choose which versions play automatically")}>
+                <SettingsRow
+                  title={t("Choose which versions play automatically")}
+                  description={t(
+                    "Meta Quest headsets prefer 3D automatically unless turned off here.",
+                  )}
+                >
                   <div className="w-64 max-w-full">
                     <SearchSelect
                       {...searchSelectLabels()}
                       ariaLabel={t("3D video")}
-                      value={draft.threeDMode ?? "manual"}
+                      value={draft.threeDMode ?? "auto"}
                       onChange={(value) =>
                         patch({
-                          threeDMode: value === "prefer" || value === "require" ? value : undefined,
+                          threeDMode:
+                            value === "off" || value === "prefer" || value === "require"
+                              ? value
+                              : undefined,
                         })
                       }
                       options={[
-                        { value: "manual", label: t("Play 3D only when picked") },
+                        { value: "auto", label: t("Prefer 3D on Meta Quest") },
+                        { value: "off", label: t("Play 3D only when picked") },
                         { value: "prefer", label: t("Prefer 3D, otherwise play 2D") },
                         { value: "require", label: t("Only play 3D") },
                       ]}

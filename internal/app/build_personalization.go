@@ -186,10 +186,10 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			return page.Items, err
 		},
 		PersonalRecent: a.personalRecentTitles,
-		Now:          a.fixtureClock(),
-		RefreshEvery: parityRefreshEvery(),
-		Ranker:       parityRankerOptions(),
-		DB:           a.db, Catalog: a.catalog, State: a.state, Events: a.state, Users: a.users,
+		Now:            a.fixtureClock(),
+		RefreshEvery:   parityRefreshEvery(),
+		Ranker:         parityRankerOptions(),
+		DB:             a.db, Catalog: a.catalog, State: a.state, Events: a.state, Users: a.users,
 		FilterAvailable: func(ctx context.Context, ts []core.Title) []core.Title {
 			ts = a.catalog.FilterVisibility(ctx, ts)
 			if a.availability == nil {

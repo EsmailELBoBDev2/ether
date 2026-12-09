@@ -31,14 +31,14 @@ const (
 )
 
 const (
-	maxSeasonOccasions   = 200
-	maxSeasonCSS         = 64 << 10
-	maxSeasonText        = 200
-	maxCalendarArgBytes  = 16 << 10
-	maxCalendarItems     = 64
-	seasonsTTL           = time.Hour
-	seasonsRetry         = 5 * time.Minute
-	seasonsCallTimeout   = 5 * time.Second
+	maxSeasonOccasions  = 200
+	maxSeasonCSS        = 64 << 10
+	maxSeasonText       = 200
+	maxCalendarArgBytes = 16 << 10
+	maxCalendarItems    = 64
+	seasonsTTL          = time.Hour
+	seasonsRetry        = 5 * time.Minute
+	seasonsCallTimeout  = 5 * time.Second
 )
 
 var (

@@ -135,6 +135,9 @@ const personalSearchConflict = ` ON CONFLICT(key) DO UPDATE SET library_id=exclu
 	OR local_personal_search.equal_fold<>excluded.equal_fold OR local_personal_search.sort_asc<>excluded.sort_asc`
 
 func writePersonalSearch(ctx context.Context, tx *sql.Tx, library int64, kind int, id int64, title string) error {
+	if batch, ok := ctx.Value(personalScanRankContext{}).(personalScanRankBatch); ok {
+		batch[personalScanRankKey{kind, id}] = struct{}{}
+	}
 	_, err := tx.ExecContext(ctx, personalSearchInsert+personalSearchValues+personalSearchConflict,
 		personalSearchArgs(library, kind, id, title)...)
 	return err

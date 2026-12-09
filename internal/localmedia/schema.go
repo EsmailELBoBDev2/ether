@@ -114,6 +114,8 @@ CREATE INDEX local_files_runtime_review ON local_files(root_id, id)
 			return nil
 		}, nil
 	})
+	store.Register("localmedia", 11, personalScanRankMigration())
+	store.RegisterDialect("localmedia", 11, store.Postgres, "SELECT 1;")
 }
 
 const schemaV2 = `

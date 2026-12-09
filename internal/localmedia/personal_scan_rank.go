@@ -1,0 +1,230 @@
+package localmedia
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// A SQLite writer owns the guard and its staging tables until the proposal
+// transaction commits. Readers keep seeing the preceding consistent snapshot.
+const personalScanRankGuard = "local_personal_scan_rank_guard"
+
+func personalScanRankMigration() string {
+	const active = "NOT EXISTS(SELECT 1 FROM " + personalScanRankGuard + ")"
+	const entries = " AND e.kind=NEW.kind AND e.entry_id=NEW.entry_id AND e.scope=NEW.scope"
+	const documents = " AND e.kind=NEW.kind AND e.entry_id=NEW.entry_id"
+	const changed = "OLD.sort_asc<>NEW.sort_asc OR OLD.folded<>NEW.folded OR OLD.library_id<>NEW.library_id"
+	const remove = "DELETE FROM local_personal_rank_rows WHERE ordering>=3 AND kind=NEW.kind AND entry_id=NEW.entry_id;"
+	return "CREATE TABLE " + personalScanRankGuard + " (active INTEGER PRIMARY KEY);" +
+		"DROP TRIGGER local_personal_entries_rank;" +
+		"DROP TRIGGER local_personal_entries_secondary_sort; DROP TRIGGER local_personal_search_secondary_sort;" +
+		"DROP TRIGGER local_personal_search_secondary_sort_update;" +
+		personalRankTriggerWhen(store.SQLite, personalEntriesTable, "INSERT", "rank", active,
+			personalRankRowInsert(store.SQLite, "SELECT NEW.library_id,NEW.scope,NEW.kind,NEW.entry_id,NEW.direct,NEW.title,NEW.mtime", false)) +
+		personalRankTriggerWhen(store.SQLite, personalEntriesTable, "INSERT", "secondary_sort", active, secondaryRankRows(store.SQLite, entries, false)) +
+		personalRankTriggerWhen(store.SQLite, personalSearchTable, "INSERT", "secondary_sort", active, secondaryRankRows(store.SQLite, documents, false)) +
+		personalRankTriggerWhen(store.SQLite, personalSearchTable, "UPDATE", "secondary_sort_update",
+			active+" AND ("+changed+")", remove+secondaryRankRows(store.SQLite, documents, false))
+}
+
+type personalScanRankKey struct {
+	kind int
+	id   int64
+}
+
+type personalScanRankBatch map[personalScanRankKey]struct{}
+type personalScanRankContext struct{}
+
+func startPersonalScanRankBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect, props []Proposal) (context.Context, personalScanRankBatch, error) {
+	if dialect != store.SQLite {
+		return ctx, nil, nil
+	}
+	personal := 0
+	for _, p := range props {
+		if p.Kind == "personal" && p.Source != "arr" {
+			personal++
+		}
+	}
+	if personal < 16 {
+		return ctx, nil, nil
+	}
+	_, err := tx.ExecContext(ctx, "INSERT INTO "+personalScanRankGuard+" VALUES(1);")
+	if err != nil {
+		return ctx, nil, err
+	}
+	batch := make(personalScanRankBatch, personal)
+	return context.WithValue(ctx, personalScanRankContext{}, batch), batch, nil
+}
+
+func (b personalScanRankBatch) finish(ctx context.Context, tx *sql.Tx) error {
+	if b == nil {
+		return nil
+	}
+	if len(b) == 0 {
+		_, err := tx.ExecContext(ctx, "DELETE FROM "+personalScanRankGuard)
+		return err
+	}
+	const staged = "personal_scan_rank_rows"
+	keys := make([]any, 0, len(b)*2)
+	for k := range b {
+		keys = append(keys, k.kind, k.id)
+	}
+	values := strings.TrimSuffix(strings.Repeat("(?,?),", len(b)), ",")
+	sql := `CREATE TEMP TABLE personal_scan_rank_ids(kind INTEGER,entry_id INTEGER,PRIMARY KEY(kind,entry_id));
+		CREATE TEMP TABLE personal_scan_rank_rows AS SELECT * FROM local_personal_rank_rows WHERE 0;`
+	if _, err := tx.ExecContext(ctx, sql); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO personal_scan_rank_ids VALUES "+values, keys...); err != nil {
+		return err
+	}
+
+	const seed = `SELECT e.* FROM personal_scan_rank_ids a CROSS JOIN local_personal_entries e
+		WHERE e.kind=a.kind AND e.entry_id=a.entry_id`
+	primary := personalRankRowInsert(store.SQLite, seed, true)
+	primary = strings.Replace(primary, "INSERT INTO local_personal_rank_rows", "INSERT INTO "+staged, 1)
+	project := secondaryRankRows(store.SQLite, " AND e.kind=a.kind AND e.entry_id=a.entry_id", true)
+	project = strings.Replace(project, "INSERT INTO local_personal_rank_rows", "INSERT INTO "+staged, 1)
+	project = strings.Replace(project, "FROM local_personal_entries e", "FROM personal_scan_rank_ids a CROSS JOIN local_personal_entries e", 1)
+	const global = `INSERT INTO personal_scan_rank_rows
+		SELECT 0,scope,kind,coverage,ordering,sort_key,entry_id,ranked FROM personal_scan_rank_rows
+		WHERE ordering=2 AND library_id>0;`
+	if _, err := tx.ExecContext(ctx, primary+project+global); err != nil {
+		return err
+	}
+	if err := appendPersonalScanRanks(ctx, tx); err != nil {
+		return err
+	}
+	if err := addPersonalScanMembership(ctx, tx, personalRankWatch, "state_watch w", "w.user_id",
+		"w.rating_key="+personalRankRatingKey("r")+" AND w.view_count>0"); err != nil {
+		return err
+	}
+	if err := addPersonalScanMembership(ctx, tx, personalRankFavorite, "favorites_items w", "w.viewer_id",
+		"w.kind='title' AND w.subject_id=CAST("+personalRankRatingKey("r")+" AS TEXT)"); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		DROP TABLE personal_scan_rank_splits;
+		DROP TABLE personal_scan_rank_delta;
+		DROP TABLE personal_scan_rank_rows;
+		DROP TABLE personal_scan_rank_ids;
+		DELETE FROM `+personalScanRankGuard)
+	return err
+}
+
+func appendPersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
+	sql := fmt.Sprintf(`
+		CREATE UNIQUE INDEX personal_scan_rank_key ON personal_scan_rank_rows(%[1]s,sort_key);
+		CREATE TEMP TABLE personal_scan_rank_delta AS
+		WITH RECURSIVE path(%[1]s,sort_key,prefix,parent) AS (
+			SELECT %[1]s,sort_key,'','~' FROM personal_scan_rank_rows
+			UNION ALL
+			SELECT p.library_id,p.scope,p.kind,p.coverage,p.ordering,p.sort_key,
+				substr(p.sort_key,1,length(p.prefix)+1),p.prefix
+			FROM path p CROSS JOIN local_personal_rank_counts c
+			WHERE %[2]s AND c.prefix=p.prefix AND c.split=1
+		)
+		SELECT %[1]s,prefix,parent,COUNT(*) AS total FROM path GROUP BY %[1]s,prefix,parent;
+
+		CREATE TEMP TABLE personal_scan_rank_splits AS
+		SELECT d.* FROM personal_scan_rank_delta d LEFT JOIN local_personal_rank_counts c
+			ON %[3]s AND c.prefix=d.prefix
+		WHERE COALESCE(c.split,0)=0 AND COALESCE(c.total,0)+d.total>%[4]d;
+
+		INSERT INTO local_personal_rank_rows SELECT * FROM personal_scan_rank_rows;
+
+		INSERT INTO local_personal_rank_counts
+		SELECT d.library_id,d.scope,d.kind,d.coverage,d.ordering,d.prefix,d.parent,d.total,
+			CASE WHEN d.total>%[4]d THEN 1 ELSE 0 END
+		FROM personal_scan_rank_delta d WHERE 1=1
+		ON CONFLICT(library_id,scope,kind,coverage,ordering,prefix) DO UPDATE SET
+			total=local_personal_rank_counts.total+excluded.total,
+			split=CASE WHEN local_personal_rank_counts.total+excluded.total>%[4]d THEN 1
+				ELSE local_personal_rank_counts.split END;
+	`, rankGroupColumns, personalRankGroup("p", "c"), personalRankGroup("d", "c"), personalRankSpan)
+	if _, err := tx.ExecContext(ctx, sql); err != nil {
+		return err
+	}
+	return expandPersonalScanLeaves(ctx, tx)
+}
+
+// A leaf being split contains at most the preceding leaf span plus this
+// batch's additions. Rebuild only those ranges, never the whole folder.
+func expandPersonalScanLeaves(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key
+		FROM personal_scan_rank_splits s CROSS JOIN local_personal_rank_rows r
+		WHERE `+personalRankGroup("s", "r")+` AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~'
+		ORDER BY s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	var tree rankRebuildTree
+	var prefix string
+	var nodes []rankRebuildSummary
+	finish := func() {
+		if len(tree.stack) == 0 {
+			return
+		}
+		start := len(nodes)
+		nodes = tree.finish(nodes)
+		// The delta already wrote the leaf itself and its new total.
+		copy(nodes[start:], nodes[start+1:])
+		nodes = nodes[:len(nodes)-1]
+		for i := start; i < len(nodes); i++ {
+			nodes[i].prefix = prefix + nodes[i].prefix
+			nodes[i].parent = prefix + nodes[i].parent
+		}
+	}
+	for rows.Next() {
+		var g rankRebuildGroup
+		var leaf, key string
+		if err := rows.Scan(&g.library, &g.scope, &g.kind, &g.mode, &g.ord, &leaf, &key); err != nil {
+			return err
+		}
+		if g != tree.group || leaf != prefix {
+			finish()
+			tree, prefix = rankRebuildTree{group: g}, leaf
+		}
+		tree.insert(key[len(leaf):])
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	finish()
+	return writeRankRebuild(ctx, tx, nodes)
+}
+
+func addPersonalScanMembership(ctx context.Context, tx *sql.Tx, table, source, user, match string) error {
+	const columns = "r.library_id,r.scope,r.kind,r.coverage,r.ordering,r.sort_key"
+	sql := fmt.Sprintf(`
+		INSERT INTO %[1]s(%[2]s,prefix,user_id,total)
+		WITH RECURSIVE path(%[2]s,sort_key,user_id,prefix) AS (
+			SELECT %[3]s,%[4]s,'' FROM personal_scan_rank_rows r CROSS JOIN %[5]s WHERE r.ordering<>2 AND %[6]s
+			UNION ALL
+			SELECT %[3]s,%[4]s,substr(r.sort_key,1,length(s.prefix)+1)
+			FROM personal_scan_rank_splits s CROSS JOIN local_personal_rank_rows r CROSS JOIN %[5]s
+			WHERE %[7]s AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~' AND r.ordering<>2 AND %[6]s
+			AND NOT EXISTS(SELECT 1 FROM personal_scan_rank_rows n WHERE %[8]s AND n.sort_key=r.sort_key)
+			UNION ALL
+			SELECT p.library_id,p.scope,p.kind,p.coverage,p.ordering,p.sort_key,p.user_id,
+				substr(p.sort_key,1,length(p.prefix)+1)
+			FROM path p CROSS JOIN local_personal_rank_counts c
+			WHERE %[9]s AND c.prefix=p.prefix AND c.split=1
+		)
+		SELECT %[2]s,prefix,user_id,COUNT(*) FROM path WHERE 1=1 GROUP BY %[2]s,prefix,user_id
+		ON CONFLICT(library_id,scope,kind,coverage,ordering,prefix,user_id)
+		DO UPDATE SET total=%[1]s.total+excluded.total
+	`, table, rankGroupColumns, columns, user, source, match, personalRankGroup("s", "r"),
+		personalRankGroup("n", "r"), personalRankGroup("p", "c"))
+	_, err := tx.ExecContext(ctx, sql)
+	return err
+}

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const fileCols = `id, root_id, relpath, disk_relpath, dir, size, mtime, key_volume, key_index, kind,
@@ -602,11 +603,18 @@ func (s *Service) ApplyProposals(ctx context.Context, rootID int64, props []Prop
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
+		ctx, ranks, err := startPersonalScanRankBatch(ctx, tx, store.DialectOf(s.db), props[lo:hi])
+		if err != nil {
+			return err
+		}
 		batchTouched := false
 		for _, p := range props[lo:hi] {
 			if err := s.applyProposalTx(ctx, tx, root, p, &batchTouched); err != nil {
 				return err
 			}
+		}
+		if err := ranks.finish(ctx, tx); err != nil {
+			return err
 		}
 		if err := tx.Commit(); err != nil {
 			return err

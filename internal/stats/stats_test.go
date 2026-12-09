@@ -70,6 +70,7 @@ func TestInfuseActivityRequiresPlaybackReport(t *testing.T) {
 	attempt := *read
 	attempt.ID, attempt.Key, attempt.BytesServed = "infuse-attempt", core.MovieKey(3), 0
 	attempt.PlaybackInfoRead = true
+	attempt.Experience = &core.PlayExperience{Requested: true, RequestedAt: now}
 	if err := s.Record(ctx, read, true, ""); err != nil {
 		t.Fatal(err)
 	}

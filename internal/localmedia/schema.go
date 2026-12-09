@@ -21,6 +21,23 @@ func init() {
 	store.RegisterDialect("localmedia", 1, store.Postgres, schemaPostgres)
 	store.Register("localmedia", 2, schemaV2)
 	store.RegisterDialect("localmedia", 2, store.Postgres, schemaV2)
+	// v3: folder-level match overrides imported from the retired
+	// Local folders plugin, plus one-time import bookkeeping.
+	const v3 = `
+CREATE TABLE local_imported_matches (
+	root_id INTEGER NOT NULL,
+	dir     TEXT    NOT NULL,
+	tmdb    INTEGER NOT NULL,
+	kind    TEXT    NOT NULL,
+	PRIMARY KEY (root_id, dir)
+);
+CREATE TABLE local_import_state (
+	name    TEXT PRIMARY KEY,
+	done_at INTEGER NOT NULL
+);
+`
+	store.Register("localmedia", 3, v3)
+	store.RegisterDialect("localmedia", 3, store.Postgres, v3)
 }
 
 const schemaV2 = `

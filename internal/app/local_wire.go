@@ -97,6 +97,7 @@ func (a *App) startLocalFiles(ctx context.Context) {
 	if r == nil {
 		return
 	}
+	a.importLocalFoldersPlugin(ctx)
 	if err := r.Start(ctx); err != nil {
 		if a.log != nil {
 			a.log.Warn("local folders could not start", "err", err)

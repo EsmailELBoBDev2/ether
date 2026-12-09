@@ -505,6 +505,22 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
 	}
+	if applied, ierr := r.svc.ApplyImportedMatches(ctx, root.ID); ierr != nil && ctx.Err() == nil {
+		r.log.Warn("local folders imported matches failed", "root", rootID, "err", ierr)
+	} else if applied > 0 && r.opts.Materialize != nil {
+		if imported, merr := r.svc.ImportedMatches(ctx, root.ID); merr == nil {
+			seen := map[MatchedTitle]bool{}
+			var titles []MatchedTitle
+			for _, m := range imported {
+				t := MatchedTitle{TMDB: m.TMDB, Kind: m.Kind, Season: -1}
+				if !seen[t] {
+					seen[t] = true
+					titles = append(titles, t)
+				}
+			}
+			r.opts.Materialize(ctx, titles)
+		}
+	}
 	if perr := r.probeChanged(ctx, root); perr != nil && ctx.Err() == nil {
 		// A failed probe (corrupt file, ffprobe missing) leaves
 		// file-name facts in place; the next scan retries only

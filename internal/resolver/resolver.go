@@ -1478,6 +1478,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			}
 			if cands, _, rankErr := s.rankCandidatesLocal(vCtx, req, sreq, profile, vResults, &trace, "", false); rankErr == nil && len(cands) > 0 {
 				if out, vErr := s.resolvePreferred(vCtx, vReq, nil, cands, &trace, 1); vErr == nil && out.resolution != nil {
+					if out.optimistic {
+						optimisticPick = true
+					}
 					if autoVersion(req.Prefer) {
 						selector, slotRelease = req.Prefer, titleVC.Release.ID
 					}

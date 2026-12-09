@@ -959,6 +959,9 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			if errors.Is(err, core.ErrNotCached) {
 				return nil, &core.PickedVersionError{Uncached: true}
 			}
+			if s.offer.Release.ID != "" {
+				return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, s.offer.Unavailable())
+			}
 			return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, &core.PickedVersionError{})
 		}
 		allUncached = allUncached && errors.Is(err, core.ErrNotCached)

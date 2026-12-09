@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"time"
@@ -42,6 +43,61 @@ func (s *Service) acceptResolution(ctx context.Context, key core.RatingKey, cand
 	}
 	trace.Winner = candidates[index].rel.ID
 	return s.resolution(key, candidates, index, nzb, trace)
+}
+
+// fetchOptimisticUsenet fetches an explicit Usenet candidate's NZB, rejects
+// payloads that match known-bad, title-rejected, recently-failed, or negative
+// Usenet verdicts, and starts the background health check.
+func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey, cand candidate, trace *Trace) (candidate, []byte, error) {
+	if !reserveSpeculativeCheck(ctx) {
+		return cand, nil, errHealthBudget
+	}
+	at := time.Now()
+	fetchCtx, cancel := context.WithTimeout(ctx, candidateBudget)
+	nzb, err := s.fetchPlaybackCandidate(fetchCtx, cand.rel)
+	cancel()
+	ct := &trace.Candidates[cand.trace]
+	ct.Attempted = true
+	ct.FetchDuration = time.Since(at)
+	if err != nil {
+		if ctx.Err() != nil {
+			return cand, nil, ctx.Err()
+		}
+		ct.Rejected = true
+		ct.Reason = "nzb fetch: " + err.Error()
+		ct.err = err
+		if permanentGrabFailure(err) {
+			s.recordFailedValidation(ctx, cand.rel, validation{err: err})
+		}
+		return cand, nil, err
+	}
+	winner := cand
+	if len(nzb) > 0 {
+		winner.rel.SourceHash = fmt.Sprintf("%x", sha256.Sum256(nzb))
+	}
+	var extraKeys []string
+	winner.rel, extraKeys = s.learnReleaseContent(ctx, key, winner.rel, nzb)
+	var rejectErr error
+	switch {
+	case key != 0 && s.rejectedFor(key, winner.rel):
+		rejectErr = core.ErrReleaseRejected
+	case s.isBadRelease(winner.rel, extraKeys...):
+		rejectErr = core.ErrReleaseRejected
+	case !s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(winner.rel, extraKeys...)) && s.recentlyFailedRelease(winner.rel, extraKeys...):
+		rejectErr = core.ErrArticleMissing
+	case s.usenetVerdictRejected(winner.rel, nzb):
+		rejectErr = core.ErrArticleMissing
+	}
+	if rejectErr != nil {
+		ct.Rejected = true
+		ct.Reason = candidateErrorReason(rejectErr)
+		ct.err = rejectErr
+		return winner, nil, rejectErr
+	}
+	trace.Winner = winner.rel.ID
+	ct.Reason = "optimistic start: health check pending"
+	s.optimisticCheck(winner.rel, nzb)
+	return winner, nzb, nil
 }
 
 type preferredOutcome struct {
@@ -92,28 +148,11 @@ func (s *Service) resolvePreferred(ctx context.Context, req core.ResolveRequest,
 	}
 	out.attempted = true
 	cand := candidates[index]
-	if s.resolverCfg().OptimisticStart && !channelAvailabilityCheck(ctx) && pin == nil &&
-		playbackSearch(ctx) && !core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) &&
-		core.PlaybackAudioSearch(ctx) == nil && vault.KeyOf(cand.rel) == "" &&
-		!cand.rel.OpensOnDemand() && !cand.rel.GrantedLocalFile() &&
-		protocolOf(cand.rel) == core.ProtocolUsenet &&
-		!s.isBadRelease(cand.rel) && !s.recentlyFailedRelease(cand.rel) {
-		if !reserveSpeculativeCheck(ctx) {
-			return out, errHealthBudget
-		}
-		at := time.Now()
-		fetchCtx, cancel := context.WithTimeout(ctx, candidateBudget)
-		nzb, fetchErr := s.fetchPlaybackCandidate(fetchCtx, cand.rel)
-		cancel()
-		trace.Candidates[cand.trace].Attempted = true
-		trace.Candidates[cand.trace].FetchDuration = time.Since(at)
+	mode := s.explicitPickHealthMode(ctx, s.resolverCfg(), pin, cand.rel)
+	if mode == explicitHealthOptimistic {
+		winner, nzb, fetchErr := s.fetchOptimisticUsenet(ctx, req.Title.Key, cand, trace)
 		if fetchErr == nil {
-			winner := cand
-			winner.rel, _ = s.learnReleaseContent(ctx, req.Title.Key, winner.rel, nzb)
 			candidates[index] = winner
-			trace.Winner = winner.rel.ID
-			trace.Candidates[winner.trace].Reason = "optimistic start: health check pending"
-			s.optimisticCheck(winner.rel, nzb)
 			out.optimistic = true
 			res := s.resolution(req.Title.Key, candidates, index, nzb, trace)
 			if req.PreferredOnly {
@@ -122,20 +161,18 @@ func (s *Service) resolvePreferred(ctx context.Context, req core.ResolveRequest,
 			out.resolution = res
 			return out, nil
 		}
-		if ctx.Err() != nil {
-			return out, ctx.Err()
+		if ctx.Err() != nil || errors.Is(fetchErr, errHealthBudget) {
+			return out, fetchErr
 		}
-		trace.Candidates[cand.trace].Rejected = true
-		trace.Candidates[cand.trace].Reason = "nzb fetch: " + fetchErr.Error()
-		trace.Candidates[cand.trace].err = fetchErr
-		if permanentGrabFailure(fetchErr) {
-			s.recordFailedValidation(ctx, cand.rel, validation{err: fetchErr})
+		if !permanentFailure(fetchErr) && !permanentGrabFailure(fetchErr) {
+			if req.PreferredOnly || len(candidates) == 1 {
+				trace.Err = fetchErr.Error()
+				return out, fetchErr
+			}
+			out.transient = fetchErr
 		}
 		if req.PreferredOnly {
 			return out, core.ErrNotAvailable
-		}
-		if !permanentFailure(fetchErr) {
-			out.transient = fetchErr
 		}
 		s.log.Info("preferred release unavailable; falling back to normal ranking", "title", req.Title.Key, "preferred_ref", logredact.Fingerprint(prefer), "outcome", logredact.ErrorKind(fetchErr))
 		out.candidates = append(candidates[:index], candidates[index+1:]...)
@@ -146,15 +183,16 @@ func (s *Service) resolvePreferred(ctx context.Context, req core.ResolveRequest,
 		return out, nil
 	}
 	var inconclusive *unverifiedPool
-	strictPin := pin != nil && !pin.Fallback
 	if pin != nil {
 		ctx = core.WithOwnerPinnedRelease(ctx, pinID)
 		ctx, _ = core.WithAudioSearch(ctx, nil)
 	}
-	if strictPin {
-		ctx, inconclusive = withUnverifiedPool(ctx)
-	} else if ctx.Value(manualHealthFallbackKey{}) != nil {
-		inconclusive, _ = ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
+	if mode == explicitHealthInconclusiveFallback {
+		if pin != nil {
+			ctx, inconclusive = withUnverifiedPool(ctx)
+		} else {
+			inconclusive, _ = ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
+		}
 	}
 	winner, nzb, err := s.validateCandidates(ctx, candidates[index:index+1], trace, race)
 	if inconclusive != nil && winner < 0 {

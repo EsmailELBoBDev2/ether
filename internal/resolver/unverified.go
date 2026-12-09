@@ -10,10 +10,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/sockerr"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 // unverifiedReason marks a winner committed to after every health check
@@ -42,6 +44,67 @@ type unverifiedPool struct {
 
 type unverifiedPoolKey struct{}
 type manualHealthFallbackKey struct{}
+
+// explicitHealthMode classifies how an explicit or preferred candidate handles
+// health validation so optimistic starts, synchronous checks, and inconclusive
+// fallbacks come from one decision point.
+type explicitHealthMode int
+
+const (
+	explicitHealthSync explicitHealthMode = iota
+	explicitHealthOptimistic
+	explicitHealthInconclusiveFallback
+)
+
+func manualHealthFallback(ctx context.Context) bool {
+	return ctx.Value(manualHealthFallbackKey{}) != nil
+}
+
+func (s *Service) usenetVerdictRejected(rel core.Release, payload []byte) bool {
+	if s.usenetVerdicts == nil || protocolOf(rel) != core.ProtocolUsenet {
+		return false
+	}
+	if len(payload) == 0 {
+		urlKey := s.usenetVerdictURLKey(rel)
+		if urlKey == "" {
+			return false
+		}
+		verdict, ok := s.usenetVerdicts.Lookup(s.now(), urlKey, "", "")
+		return ok && !verdict.Available
+	}
+	urlKey, nzbHash, contentID := s.usenetVerdictKeys(rel, payload)
+	verdict, ok := s.usenetVerdicts.Lookup(s.now(), urlKey, nzbHash, contentID)
+	return ok && !verdict.Available
+}
+
+// explicitPickHealthMode chooses one validation strategy for a preferred or
+// explicitly picked candidate:
+//   - Owner pins stay synchronous; strict pins keep inconclusive timeout fallback.
+//   - Foreground Usenet picks with OptimisticStart skip the blocking health
+//     check and verify asynchronously in the background.
+//   - Other manual picks (OptimisticStart off, debrid, vault/local, etc.) stay
+//     synchronous and may still play if the health check is only inconclusive.
+//   - Speculative, background, channel, audio-search, and non-strict picks stay
+//     synchronous with no unverified fallback.
+func (s *Service) explicitPickHealthMode(ctx context.Context, rcfg config.Resolver, pin *Pin, rel core.Release) explicitHealthMode {
+	if pin != nil {
+		if !pin.Fallback {
+			return explicitHealthInconclusiveFallback
+		}
+		return explicitHealthSync
+	}
+	if rcfg.OptimisticStart && !channelAvailabilityCheck(ctx) &&
+		playbackSearch(ctx) && core.PlaybackAudioSearch(ctx) == nil &&
+		protocolOf(rel) == core.ProtocolUsenet &&
+		vault.KeyOf(rel) == "" && !rel.OpensOnDemand() && !rel.GrantedLocalFile() &&
+		!s.isBadRelease(rel) && !s.recentlyFailedRelease(rel) && !s.usenetVerdictRejected(rel, nil) {
+		return explicitHealthOptimistic
+	}
+	if manualHealthFallback(ctx) {
+		return explicitHealthInconclusiveFallback
+	}
+	return explicitHealthSync
+}
 
 func withUnverifiedPool(ctx context.Context) (context.Context, *unverifiedPool) {
 	previous, final := core.ValidationPass(ctx)
@@ -170,8 +233,7 @@ func inconclusiveCheck(ctx context.Context, v validation) bool {
 	if len(v.nzb) == 0 || !v.healthChecked {
 		return false
 	}
-	explicitPick := ctx.Value(manualHealthFallbackKey{}) != nil
-	return checkInterrupted(v.err, explicitPick && debrid.IsPayload(v.nzb))
+	return checkInterrupted(v.err, manualHealthFallback(ctx) && debrid.IsPayload(v.nzb))
 }
 
 // checkTimedOut reports a timeout-class check failure: the check's or the
@@ -218,7 +280,7 @@ func (s *Service) lastResort(ctx context.Context, p *unverifiedPool, key core.Ra
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	explicitPick := ctx.Value(manualHealthFallbackKey{}) != nil
+	explicitPick := manualHealthFallback(ctx)
 	nzbFor := func(c candidate) []byte {
 		if nzb := p.nzbs[c.rel.ID]; len(nzb) > 0 {
 			return nzb

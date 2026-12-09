@@ -100,6 +100,8 @@ func (h *Handler) collectionRoutes(mux *route.Mux, api func(string, http.Handler
 	api("PUT /api/catalog/title/{key}/episode-order", h.handleTitleEpisodeOrder)
 	api("GET /api/catalog/title/{key}/tags", h.handleCatalogTags)
 	api("PUT /api/catalog/title/{key}/tags", h.handleCatalogTags)
+	api("GET /api/catalog/tags", h.handleCatalogTagList)
+	api("POST /api/catalog/tags/bulk", h.handleCatalogBulkTags)
 	api("GET /api/catalog/title/{key}/library", h.handleCatalogTitleLibrary)
 	api("PUT /api/catalog/title/{key}/library", h.handleCatalogTitleLibrary)
 	api("DELETE /api/catalog/title/{key}/library", h.handleCatalogTitleLibrary)

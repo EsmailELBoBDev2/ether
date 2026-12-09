@@ -54,7 +54,7 @@ func Preview(ctx context.Context, idf Identifier, rootPath string, cap int) (Pre
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(d.Name()))
-		kind := KindOther
+		var kind Kind
 		switch {
 		case videoExts[ext]:
 			kind = KindVideo

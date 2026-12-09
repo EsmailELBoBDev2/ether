@@ -30,6 +30,17 @@ func TestPluginSectionCollectionKey(t *testing.T) {
 	}
 }
 
+func TestLegacyBooksPluginSectionCollectionKey(t *testing.T) {
+	key := RatingKey(6723677530000042)
+	if _, _, ok := key.PluginCollectionSection(); ok {
+		t.Fatal("legacy slot decoded as a library ID")
+	}
+	base, slot, ok := key.LegacyPluginCollectionSection()
+	if !ok || base != SmartKey(42) || slot != 2067753 {
+		t.Fatalf("legacy Books key %v decoded as %v, %v, %v", key, base, slot, ok)
+	}
+}
+
 func TestCollectionSpecContainsPluginLibrary(t *testing.T) {
 	pluginLib := Library{
 		ID:       7,

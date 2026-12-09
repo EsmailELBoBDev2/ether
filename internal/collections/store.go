@@ -552,7 +552,7 @@ func (s *Service) deleteRowTx(ctx context.Context, id int64, prunePages bool) er
 	if n, _ := res.RowsAffected(); n == 0 {
 		return core.ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=?`, id); err != nil {
+	if err := clearMembersTx(ctx, tx, id); err != nil {
 		return err
 	}
 	if prunePages {
@@ -874,4 +874,12 @@ func specFromFilter(c core.Collection) core.CollectionSpec {
 	}
 	Normalize(&sp)
 	return sp
+}
+
+func clearMembersTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_plugin_members WHERE spec_id=?`, id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=?`, id)
+	return err
 }

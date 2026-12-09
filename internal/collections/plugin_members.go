@@ -2,6 +2,8 @@ package collections
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"slices"
 	"strings"
 
@@ -10,7 +12,7 @@ import (
 )
 
 func init() {
-	store.Register("collections", 24, `
+	const memberDDL = `
 CREATE TABLE collections_plugin_members (
     spec_id BIGINT NOT NULL,
     pos BIGINT NOT NULL,
@@ -19,11 +21,17 @@ CREATE TABLE collections_plugin_members (
     kind_key TEXT NOT NULL,
     item_ref TEXT NOT NULL,
     token TEXT NOT NULL,
-    PRIMARY KEY (spec_id, pos),
-    FOREIGN KEY (spec_id, pos) REFERENCES collections_members(spec_id, pos) ON DELETE CASCADE
+    PRIMARY KEY (spec_id, pos)
 );
 CREATE INDEX collections_plugin_members_scope ON collections_plugin_members(spec_id, plugin_id, kind_key, shared, token, item_ref);
-`)
+`
+	store.Register("collections", 24, memberDDL)
+	store.Register("collections", 25, `CREATE TABLE collections_legacy_plugin_sections (
+    slot BIGINT PRIMARY KEY,
+    library_id BIGINT NOT NULL,
+    media_type TEXT NOT NULL
+);`)
+
 }
 
 // PluginItemIdentity records the durable plugin item identity persisted on
@@ -637,6 +645,9 @@ func (s *Service) sectionCollectionKey(ctx context.Context, key core.RatingKey, 
 
 func (s *Service) collectionSection(ctx context.Context, key core.RatingKey) (core.RatingKey, core.MediaType) {
 	base, id, plugin := key.PluginCollectionSection()
+	if legacyBase, slot, legacy := key.LegacyPluginCollectionSection(); legacy {
+		return legacyBase, s.resolveLegacyPluginSection(ctx, slot)
+	}
 	if !plugin {
 		return key.CollectionSection()
 	}
@@ -647,4 +658,41 @@ func (s *Service) collectionSection(ctx context.Context, key core.RatingKey) (co
 	}
 	// A removed library never widens an old section key to a full collection.
 	return base, "unavailable"
+}
+
+// Prior keys identify a kind by a hash slot. Pin the mapping the first time a
+// unique installed kind claims the slot, so later installs cannot change it.
+func (s *Service) resolveLegacyPluginSection(ctx context.Context, slot int64) core.MediaType {
+	const unavailable core.MediaType = "unavailable"
+	if s.librarySections == nil {
+		return unavailable
+	}
+	sections := s.librarySections(ctx)
+	var id int
+	var kind core.MediaType
+	const lookup = `SELECT library_id,media_type FROM collections_legacy_plugin_sections WHERE slot=?`
+	err := s.db.QueryRowContext(ctx, lookup, slot).Scan(&id, &kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		for candidate, media := range sections {
+			if !isPluginMediaType(string(media)) || core.LegacyPluginSectionSlot(media) != slot {
+				continue
+			}
+			if kind != "" && kind != media {
+				return unavailable
+			}
+			if id == 0 || candidate < id {
+				id, kind = candidate, media
+			}
+		}
+		if id == 0 {
+			return unavailable
+		}
+		err = s.db.QueryRowContext(ctx, `INSERT INTO collections_legacy_plugin_sections(slot,library_id,media_type)
+			VALUES(?,?,?) ON CONFLICT(slot) DO UPDATE SET slot=excluded.slot RETURNING library_id,media_type`,
+			slot, id, kind).Scan(&id, &kind)
+	}
+	if err != nil || sections[id] != kind {
+		return unavailable
+	}
+	return kind
 }

@@ -7,23 +7,33 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// SharedPluginPartTokens returns only the separately picked parts of one kind.
-func (s *Service) SharedPluginPartTokens(ctx context.Context, id int64, plugin, kind string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT token FROM collections_plugin_members
-		WHERE spec_id=? AND plugin_id=? AND kind_key=? AND shared=1 AND token<>item_ref ORDER BY token`, id, plugin, kind)
+// SharedPluginPartTokens seeks directly to a shared part's dense position.
+func (s *Service) SharedPluginPartTokens(ctx context.Context, id int64, plugin, kind string, offset, limit int) ([]string, int, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT part_pos+1 FROM collections_plugin_members
+		WHERE spec_id=? AND plugin_id=? AND kind_key=? AND part_pos>=0 ORDER BY part_pos DESC LIMIT 1),0)`,
+		id, plugin, kind).Scan(&count); err != nil {
+		return nil, 0, err
+	}
+	if offset >= count || limit <= 0 {
+		return nil, count, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT token FROM collections_plugin_members
+		WHERE spec_id=? AND plugin_id=? AND kind_key=? AND part_pos>=0 AND part_pos>=?
+		ORDER BY part_pos LIMIT ?`, id, plugin, kind, offset, limit)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
-	tokens := make([]string, 0)
+	tokens := make([]string, 0, min(limit, count-offset))
 	for rows.Next() {
 		var token string
 		if err := rows.Scan(&token); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		tokens = append(tokens, token)
 	}
-	return tokens, rows.Err()
+	return tokens, count, rows.Err()
 }
 
 // MatchSharedPluginTokens seeks each requested token in the covering scope

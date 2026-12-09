@@ -699,11 +699,11 @@ func (p appPluginCatalog) SearchTitles(ctx context.Context, query string, mediaT
 	return out, nil
 }
 
-func (a *App) collectionPluginTokens(ctx context.Context, lib core.Library) ([]string, error) {
+func (a *App) collectionPluginTokens(ctx context.Context, lib core.Library, offset, limit int) ([]string, int, error) {
 	if a.collections == nil || lib.CollectionID <= 0 {
-		return []string{}, nil
+		return nil, 0, nil
 	}
-	return a.collections.SharedPluginPartTokens(ctx, lib.CollectionID, lib.PluginID, lib.KindKey)
+	return a.collections.SharedPluginPartTokens(ctx, lib.CollectionID, lib.PluginID, lib.KindKey, offset, limit)
 }
 
 // pluginTitlesInLibrary reports which plugin RatingKeys belong to lib (applying

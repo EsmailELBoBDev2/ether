@@ -626,6 +626,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	}
 	var itemRefs []string
 	var indexedRefs []core.ItemRef
+	partPositions := make(map[core.MediaType]int)
 	if len(pluginIDs) > 0 {
 		itemRefs = make([]string, len(keys))
 	}
@@ -637,15 +638,21 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 		if pid, ok := pluginIDs[k]; ok {
 			ref := string(pid.ItemRef)
 			token := ref
+			partPos := -1
 			if pid.Part {
 				token = k.String()
+				if shared == 1 {
+					kind := core.PluginMediaType(pid.PluginID, pid.KindKey)
+					partPos = partPositions[kind]
+					partPositions[kind]++
+				}
 			} else if shared == 1 {
 				indexedRefs = append(indexedRefs, pid.ItemRef)
 			}
 			itemRefs[i] = token
 			if _, err := tx.ExecContext(ctx, `INSERT INTO collections_plugin_members
-				(spec_id,pos,shared,plugin_id,kind_key,item_ref,token) VALUES(?,?,?,?,?,?,?)`,
-				id, i, shared, pid.PluginID, pid.KindKey, ref, token); err != nil {
+				(spec_id,pos,shared,plugin_id,kind_key,item_ref,token,part_pos) VALUES(?,?,?,?,?,?,?,?)`,
+				id, i, shared, pid.PluginID, pid.KindKey, ref, token, partPos); err != nil {
 				return time.Time{}, nil, err
 			}
 		}

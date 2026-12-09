@@ -1364,49 +1364,60 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 	if lib.Source == core.LibraryCollection {
 		if reader, ok := s.d.PluginLibraries.(interface {
 			CollectionPartTitles(context.Context, core.Library, frontend.ItemQuery) ([]core.Title, error)
+			CollectionPartLayout(context.Context, core.Library, frontend.ItemQuery) (int, int, bool, error)
 		}); ok {
-			parts, err := reader.CollectionPartTitles(core.WithCatalogViewer(ctx, v), lib, q)
+			viewerCtx := core.WithCatalogViewer(ctx, v)
+			ordinary, totalParts, exact, err := reader.CollectionPartLayout(viewerCtx, lib, q)
 			if err != nil {
 				return core.Page{}, err
 			}
-			parts, err = s.filterPluginTitles(ctx, v, parts, q)
-			if err != nil {
-				return core.Page{}, err
-			}
-			if len(parts) > 0 {
-				all := q
-				all.Offset, all.Limit, all.AdjacentTo, all.StartAt = 0, 0, 0, 0
-				if q.Limit > 0 && q.AdjacentTo == 0 && q.StartAt == 0 {
-					all.Limit = max(q.Offset, 0) + q.Limit
+			if totalParts > 0 {
+				offset, limit := max(0, q.Offset), q.Limit
+				if limit <= 0 {
+					limit = 200
 				}
-				page, err := s.readPluginLibraryIndexedItems(ctx, v, lib, all, shelfScanContext)
-				if err != nil {
-					return core.Page{}, err
-				}
-				items := append(page.Items, parts...)
-				order := q
-				switch {
-				case q.Sort.IsLastViewed():
-					s.sortTitlesByLastViewed(ctx, v, items, q.Desc)
-				case strings.HasPrefix(string(q.Sort), "field:"):
-					// Parts have no stored numeric sort field. The indexed
-					// items keep their order and the parts follow them.
-				case q.Sort == "" && q.Filter.Query != "":
-					// Keep the existing ranked search results first.
-				default:
-					if order.Sort == "" {
-						order.Sort = core.SortTitle
-					}
-					if err := s.sortTitles(ctx, items, order); err != nil {
+				var page core.Page
+				if offset < ordinary {
+					indexed := q
+					indexed.Limit = min(limit, ordinary-offset)
+					page, err = s.readPluginLibraryIndexedItems(viewerCtx, v, lib, indexed, shelfScanContext)
+					if err != nil {
 						return core.Page{}, err
 					}
 				}
-				merged, err := slicePluginTitles(items, q)
-				if err == nil && page.Total > len(page.Items) {
-					merged.Total = page.Total + len(parts)
-					merged.TotalExact = page.TotalExact
+				if exact && offset < ordinary && len(page.Items) < min(limit, ordinary-offset) {
+					// Viewer predicates can reduce the ordinary page.
+					exact = false
 				}
-				return merged, err
+				remaining := limit - len(page.Items)
+				if remaining > 0 && !page.ScanTruncated {
+					partQuery := q
+					partQuery.Offset, partQuery.Limit = max(0, offset-ordinary), remaining
+					partQuery.AdjacentTo, partQuery.StartAt = 0, 0
+					parts, err := reader.CollectionPartTitles(viewerCtx, lib, partQuery)
+					if err != nil {
+						return core.Page{}, err
+					}
+					picked := len(parts)
+					parts, err = s.filterPluginTitles(viewerCtx, v, parts, partQuery)
+					if err != nil {
+						return core.Page{}, err
+					}
+					exact = exact && len(parts) == picked
+					page.Items = append(page.Items, parts...)
+				}
+				exact = exact && s.pluginPolicyPassiveFor(viewerCtx, v, lib, q, true) && q.Filter.MaxContentRating == "" &&
+					v.MaxContentRating == "" && q.Filter.Query == "" && q.Watched == nil && pluginQuerySQLReady(q) && !page.ScanTruncated
+				page.TotalExact = exact
+				if exact {
+					page.Total = ordinary + totalParts
+				} else {
+					page.Total = offset + len(page.Items)
+				}
+				if page.Items == nil {
+					page.Items = []core.Title{}
+				}
+				return page, nil
 			}
 		}
 	}

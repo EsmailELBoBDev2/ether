@@ -34,6 +34,15 @@ CREATE TABLE collections_legacy_plugin_sections (
     media_type TEXT NOT NULL
 );`)
 
+	store.Register("collections", 26, `
+ALTER TABLE collections_plugin_members ADD COLUMN part_pos BIGINT NOT NULL DEFAULT -1;
+WITH numbered AS (
+    SELECT spec_id,pos,ROW_NUMBER() OVER(PARTITION BY spec_id,plugin_id,kind_key ORDER BY pos)-1 AS ordinal
+    FROM collections_plugin_members WHERE shared=1 AND token<>item_ref
+)
+UPDATE collections_plugin_members AS p SET part_pos=n.ordinal FROM numbered n WHERE p.spec_id=n.spec_id AND p.pos=n.pos;
+CREATE INDEX collections_plugin_parts_page ON collections_plugin_members(spec_id,plugin_id,kind_key,part_pos,token) WHERE part_pos>=0;
+`)
 }
 
 // PluginItemIdentity records the durable plugin item identity persisted on

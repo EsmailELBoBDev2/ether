@@ -54,7 +54,7 @@ type KindCatalogDeps struct {
 	ScheduleNow      func() time.Time
 	TitleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
 	TitlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
-	CollectionTokens func(context.Context, core.Library) ([]string, error)
+	CollectionTokens func(context.Context, core.Library, int, int) ([]string, int, error)
 
 	Manager           *plugins.Manager
 	Libraries         *libraries.Service
@@ -99,7 +99,7 @@ type KindCatalog struct {
 	hostKinds        map[string]*HostKind
 	titleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
 	titlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
-	collectionTokens func(context.Context, core.Library) ([]string, error)
+	collectionTokens func(context.Context, core.Library, int, int) ([]string, int, error)
 
 	syncCtx           context.Context
 	mgr               *plugins.Manager
@@ -588,17 +588,35 @@ func (c *KindCatalog) CollectionBrowseRevision(ctx context.Context, lib core.Lib
 	return fmt.Sprintf("%x", sum[:]), nil
 }
 
-func (c *KindCatalog) collectionMemberTokens(ctx context.Context, lib core.Library) ([]string, error) {
+func (c *KindCatalog) collectionMemberTokens(ctx context.Context, lib core.Library, offset, limit int) ([]string, int, error) {
 	if lib.Source != core.LibraryCollection || lib.CollectionID <= 0 || c.collectionTokens == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
-	return c.collectionTokens(ctx, lib)
+	return c.collectionTokens(ctx, lib, offset, limit)
+}
+
+func (c *KindCatalog) CollectionPartLayout(ctx context.Context, lib core.Library, q frontend.ItemQuery) (items, parts int, exact bool, err error) {
+	_, parts, err = c.collectionMemberTokens(ctx, lib, 0, 0)
+	if err != nil || parts == 0 {
+		return 0, parts, false, err
+	}
+	_, bq, matched, err := c.browseQuery(ctx, lib, q, "", 1)
+	if err != nil || !matched {
+		return 0, parts, false, err
+	}
+	exact = bq.Policy.Passive() && bq.ScopePolicy.Passive() && bq.TabPolicy.Passive()
+	items, err = c.items.CollectionMemberTally(ctx, bq)
+	return items, parts, exact, err
 }
 
 // CollectionPartTitles projects picked audiobook parts by their own keys.
 // The ordinary item index does not contain synthetic or stored part rows.
 func (c *KindCatalog) CollectionPartTitles(ctx context.Context, lib core.Library, q frontend.ItemQuery) ([]core.Title, error) {
-	tokens, err := c.collectionMemberTokens(ctx, lib)
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	tokens, _, err := c.collectionMemberTokens(ctx, lib, max(0, q.Offset), min(limit, 500))
 	if err != nil {
 		return nil, err
 	}
@@ -727,6 +745,12 @@ func (c *KindCatalog) HasRatedItems(ctx context.Context, lib core.Library, ratin
 				return true, nil
 			}
 		}
+		// A limited probe cannot rule out a later part. Keep the library
+		// discoverable and enforce the cap when its actual page is fetched.
+		_, partCount, err := c.collectionMemberTokens(ctx, lib, 0, 0)
+		if err != nil || partCount > 200 {
+			return partCount > 200, err
+		}
 		return c.items.HasRatedItems(ctx, q)
 	}
 	policy, err := c.items.LibraryPolicy(ctx, lib)
@@ -752,8 +776,8 @@ func (c *KindCatalog) Count(ctx context.Context, lib core.Library) (int, error) 
 		if err != nil {
 			return 0, err
 		}
-		parts, err := c.CollectionPartTitles(ctx, lib, frontend.ItemQuery{})
-		return page.Total + len(parts), err
+		_, parts, err := c.collectionMemberTokens(ctx, lib, 0, 0)
+		return page.Total + parts, err
 	}
 	policy, err := c.items.LibraryPolicy(ctx, lib)
 	if err != nil {

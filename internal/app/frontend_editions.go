@@ -117,7 +117,7 @@ func (s surfaceEditions) Variants(ctx context.Context, req core.ResolveRequest, 
 	}
 	req.User = s.app.withEffectiveLanguages(ctx, req.User)
 	if req.PlayedRelease == "" && s.app.playback != nil && req.User != nil && req.User.ID > 0 && req.Title != nil {
-		if _, played, sel, ok := s.app.playback.ResumedVersion(ctx, req.User, req.Title.Key, req.Client); ok {
+		if _, played, sel, ok := s.app.playback.ResumedVersionForTitle(ctx, req.User, req.Title, req.Client); ok {
 			req.PlayedRelease = played.ID
 			req.PlayedSelector = sel
 			relCopy := played
@@ -195,7 +195,7 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 	if labels {
 		req.User = s.app.withEffectiveLanguages(ctx, req.User)
 		if req.PlayedRelease == "" && s.app.playback != nil && req.User != nil && req.User.ID > 0 && req.Title != nil {
-			if _, played, sel, ok := s.app.playback.ResumedVersion(ctx, req.User, req.Title.Key, req.Client); ok {
+			if _, played, sel, ok := s.app.playback.ResumedVersionForTitle(ctx, req.User, req.Title, req.Client); ok {
 				req.PlayedRelease = played.ID
 				req.PlayedSelector = sel
 				relCopy := played

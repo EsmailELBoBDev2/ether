@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 // The open-time episode check honours the later-season number the resolver
@@ -218,5 +219,145 @@ func TestManualPickIdentityRejectionDoesNotPoisonRetry(t *testing.T) {
 	h.m.Stop(ps.ID)
 	if len(h.resolver.excludes) != 1 || len(h.resolver.excludes[0]) != 0 {
 		t.Fatalf("retry passed stale exclusions to resolver: %+v", h.resolver.excludes)
+	}
+}
+
+func TestSeasonSplitRejectsMultiEpisodeAndUnnumberedReleases(t *testing.T) {
+	tvdbAired := core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderAired}
+	title := &core.Title{
+		Key:          core.EpisodeKey(60863, 2, 9),
+		Type:         core.TypeEpisode,
+		ShowKey:      core.ShowKey(60863),
+		ShowTitle:    "Fate/stay night [Unlimited Blade Works]",
+		ShowYear:     2014,
+		Title:        "Answer",
+		Season:       1,
+		Episode:      21,
+		EpisodeOrder: tvdbAired,
+	}
+	target := &core.ReleaseTarget{
+		CanonicalSeason:  1,
+		CanonicalEpisode: 21,
+		Season:           2,
+		Episode:          9,
+		Aliases:          []core.EpisodeNumber{{Season: 2, Episode: 9}},
+		SeasonSplit:      true,
+		EpisodeOrder:     tvdbAired,
+		ShowYear:         2014,
+		EpisodeTitle:     "Answer",
+	}
+	for _, name := range []string{
+		"Fate.Stay.Night.Unlimited.Blade.Works.S02E01-E12.2014.1080p.BluRay.x264-GRP",
+		"Fate.Stay.Night.Unlimited.Blade.Works.S02E08-E09.2014.1080p.BluRay.x264-GRP",
+		"Fate.Stay.Night.Unlimited.Blade.Works.2014.Answer.1080p.BluRay.x264-GRP",
+		"Fate.Stay.Night.Unlimited.Blade.Works.S02.Complete.2014.1080p.BluRay.x264-GRP",
+	} {
+		rel := core.Release{
+			ID:     "rel-" + name,
+			Name:   name,
+			Info:   releaseparse.Parse(name),
+			Target: target,
+		}
+		if releaseMatchesTitle(rel, title) {
+			t.Errorf("SeasonSplit accepted non-single-episode release %q", name)
+		}
+	}
+}
+
+type countingResumeCatalog struct {
+	core.Catalog
+	getCalls      int
+	cachedCalls   int
+	subtitleCalls int
+}
+
+func (c *countingResumeCatalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	c.getCalls++
+	return c.Catalog.Get(ctx, key)
+}
+
+func (c *countingResumeCatalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	c.cachedCalls++
+	return c.Catalog.Get(ctx, key)
+}
+
+func (c *countingResumeCatalog) StoredEpisodeTitles(context.Context, core.RatingKey) (map[core.RatingKey][]string, error) {
+	c.subtitleCalls++
+	return map[core.RatingKey][]string{}, nil
+}
+
+func TestResumedVersionTileRenderAvoidsCatalogAndSubtitleSQL(t *testing.T) {
+	const name = "Fate.Stay.Night.Unlimited.Blade.Works.S02E09.Alt.Subtitle.1080p.REMUX-FraMeSToR"
+	tvdbAired := core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderAired}
+	epKey := core.EpisodeKey(60863, 2, 9)
+	title := &core.Title{
+		Key:          epKey,
+		Type:         core.TypeEpisode,
+		ShowKey:      core.ShowKey(60863),
+		ShowIDs:      core.IDs{TMDB: 60863, TVDB: 279557},
+		ShowTitle:    "Fate/stay night [Unlimited Blade Works]",
+		ShowYear:     2014,
+		Title:        "Answer",
+		Season:       1,
+		Episode:      21,
+		Keywords:     []string{"anime"},
+		EpisodeOrder: tvdbAired,
+	}
+	rel := core.Release{
+		ID:       "framestor-ubw-tile",
+		Name:     name,
+		Protocol: core.ProtocolTorrent,
+		Info:     releaseparse.Parse(name),
+		Target: &core.ReleaseTarget{
+			CanonicalSeason:  1,
+			CanonicalEpisode: 21,
+			Season:           2,
+			Episode:          9,
+			Aliases:          []core.EpisodeNumber{{Season: 2, Episode: 9}},
+			SeasonSplit:      true,
+			EpisodeOrder:     tvdbAired,
+			ShowYear:         2014,
+			EpisodeTitle:     "Answer",
+			Anime:            true,
+		},
+	}
+
+	h := newHarness(t, []*fakeRelease{mkv("framestor-ubw-tile", 4<<20, 24*time.Minute)}, []string{"framestor-ubw-tile"})
+	h.catalog.titles[epKey] = title
+	h.resolver.candidates[0] = rel
+
+	ctx := t.Context()
+	caps := defaultCaps("tile-client")
+	ps, err := h.m.Prepare(ctx, owner, epKey, caps)
+	if err != nil || ps == nil {
+		t.Fatalf("Prepare: ps=%+v err=%v", ps, err)
+	}
+	h.m.Stop(ps.ID)
+	h.m.waitResumeSaves()
+
+	counter := &countingResumeCatalog{Catalog: h.catalog}
+	h.m.deps.Catalog = counter
+
+	// List/tile renders pass the already-loaded Title via ResumedVersionForTitle:
+	// zero Catalog.Get, zero CachedGet, and zero StoredEpisodeTitles scans.
+	info, gotRel, _, ok := h.m.ResumedVersionForTitle(ctx, owner, title, caps)
+	if !ok || gotRel.ID != rel.ID || info.Estimated {
+		t.Fatalf("ResumedVersionForTitle = (est=%v, id=%q, ok=%v), want hit %q", info.Estimated, gotRel.ID, ok, rel.ID)
+	}
+	if counter.getCalls != 0 || counter.cachedCalls != 0 || counter.subtitleCalls != 0 {
+		t.Fatalf("ResumedVersionForTitle triggered catalogue SQL: get=%d cached=%d subtitles=%d",
+			counter.getCalls, counter.cachedCalls, counter.subtitleCalls)
+	}
+
+	// Key-only ResumedVersion under LocalResponse + reqmemo must use CachedGet
+	// (never remote Catalog.Get) and never run StoredEpisodeTitles.
+	localCtx := reqmemo.With(core.WithLocalResponse(ctx))
+	_, gotRel, _, ok = h.m.ResumedVersion(localCtx, owner, epKey, caps)
+	if !ok || gotRel.ID != rel.ID {
+		t.Fatalf("ResumedVersion(local) = (id=%q, ok=%v), want hit %q", gotRel.ID, ok, rel.ID)
+	}
+	if counter.getCalls != 0 || counter.cachedCalls != 1 || counter.subtitleCalls != 0 {
+		t.Fatalf("ResumedVersion(local) counts: get=%d cached=%d subtitles=%d; want 0, 1, 0",
+			counter.getCalls, counter.cachedCalls, counter.subtitleCalls)
 	}
 }

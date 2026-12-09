@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/stream"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -3586,7 +3587,27 @@ func (m *Manager) resumeEpisodeTitle(ctx context.Context, key core.RatingKey, kn
 	needCatalog := key.Allocated() || (rel.Target != nil && (rel.Target.SeasonSplit ||
 		(rel.Target.CanonicalEpisode > 0 && (rel.Target.CanonicalSeason != key.Season() || rel.Target.CanonicalEpisode != key.Episode()))))
 	if needCatalog && m.deps.Catalog != nil {
-		if t, err := m.deps.Catalog.Get(ctx, key); err == nil && t != nil {
+		load := func() (*core.Title, error) {
+			if cached, ok := m.deps.Catalog.(interface {
+				CachedGet(context.Context, core.RatingKey) (*core.Title, error)
+			}); ok {
+				return cached.CachedGet(ctx, key)
+			}
+			if core.LocalResponse(ctx) {
+				return nil, core.ErrNotFound
+			}
+			return m.deps.Catalog.Get(ctx, key)
+		}
+		var (
+			t   *core.Title
+			err error
+		)
+		if reqmemo.Active(ctx) {
+			t, err = reqmemo.Do(ctx, fmt.Sprintf("playback:resume-title:%p:%d", m, key), load)
+		} else {
+			t, err = load()
+		}
+		if err == nil && t != nil {
 			return t
 		}
 	}
@@ -3597,12 +3618,16 @@ func (m *Manager) resumePointForTitle(ctx context.Context, userID int64, key cor
 	if m.resume == nil {
 		return nil, nil
 	}
+	matchCtx := ctx
+	if !payload {
+		matchCtx = withSkipSubtitleTitleScan(ctx)
+	}
 	if live := m.resume.livePoint(userID, key); live != nil {
 		if m.releaseBlocked(ctx, live.Release.ID) {
 			return nil, nil
 		}
 		title := m.resumeEpisodeTitle(ctx, key, known, live.Release)
-		if title != nil && (!m.releaseMatchesTitle(ctx, live.Release, title) || !payloadMatchesTitle(live.NZB, title)) {
+		if title != nil && (!m.releaseMatchesTitle(matchCtx, live.Release, title) || !payloadMatchesTitle(live.NZB, title)) {
 			return nil, nil
 		}
 		if payload {
@@ -3620,7 +3645,7 @@ func (m *Manager) resumePointForTitle(ctx context.Context, userID int64, key cor
 		return nil, nil
 	}
 	title := m.resumeEpisodeTitle(ctx, key, known, rec.release)
-	if title != nil && !m.releaseMatchesTitle(ctx, rec.release, title) {
+	if title != nil && !m.releaseMatchesTitle(matchCtx, rec.release, title) {
 		return nil, nil
 	}
 	if !payload && rec.nzbHash != "" && m.resume.payloadStillChecked(rec.nzbHash, key) {
@@ -3693,21 +3718,29 @@ func (m *Manager) ResumeFor(ctx context.Context, user *core.User, key core.Ratin
 
 // resumeFor is ResumeFor; payload is as for resumePoint.
 func (m *Manager) resumeFor(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, payload bool) (*ResumePoint, error) {
+	return m.resumeForTitle(ctx, user, key, nil, caps, payload)
+}
+
+func (m *Manager) resumeForTitle(ctx context.Context, user *core.User, key core.RatingKey, known *core.Title, caps core.ClientCaps, payload bool) (*ResumePoint, error) {
 	if user == nil {
 		return nil, nil
 	}
-	rp, err := m.resumePoint(ctx, user.ID, key, payload)
+	rp, err := m.resumePointForTitle(ctx, user.ID, key, known, payload)
 	if err != nil || rp == nil {
 		return nil, err
 	}
 	prof := m.selectProfile(caps, user, key)
 	current := ""
 	if releasepolicy.UsesOriginalAudio(prof.ReleaseRules) {
-		lang, err := m.catalogueLanguage(ctx, key)
-		if err != nil {
-			return nil, nil
+		if known != nil {
+			current = titleLanguage(known)
+		} else {
+			lang, err := m.catalogueLanguage(ctx, key)
+			if err != nil {
+				return nil, nil
+			}
+			current = lang
 		}
-		current = lang
 	}
 	if rp.profileKey != profileKey(prof) || !rememberedOriginalAudioCurrent(prof, rp.originalLanguage, current, rp.Release) || !offlineSourceFits(rp.Release, caps, rp.Size, rp.Duration) || !m.resumeSourceAllowed(rp.Release) {
 		return nil, nil

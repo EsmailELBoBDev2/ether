@@ -473,7 +473,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			if a.cfg != nil {
 				caps = resolver.ApplyClientRulesForTitle(a.cfg.Read().Quality, caps, u, title, a.membershipFor(ctx, title))
 			}
-			resumedInfo, resumedRel, resumedSelector, hasResumed = a.playback.ResumedVersion(ctx, u, title.Key, caps)
+			resumedInfo, resumedRel, resumedSelector, hasResumed = a.playback.ResumedVersionForTitle(ctx, u, title, caps)
 			info := resumedInfo
 			if !hasResumed || !core.IsAutoVersionSelector(resumedSelector) {
 				info = a.playback.Estimate(ctx, title, caps)

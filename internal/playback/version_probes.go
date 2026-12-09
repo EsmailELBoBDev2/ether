@@ -815,7 +815,7 @@ func (m *Manager) versionProbeRequest(ctx context.Context, user *core.User, titl
 		User:   user,
 		Client: caps,
 	}
-	if _, rel, sel, ok := m.ResumedVersion(ctx, user, title.Key, caps); ok {
+	if _, rel, sel, ok := m.ResumedVersionForTitle(ctx, user, title, caps); ok {
 		req.PlayedRelease = rel.ID
 		req.PlayedSelector = sel
 		relCopy := rel

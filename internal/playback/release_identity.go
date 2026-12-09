@@ -20,6 +20,17 @@ import (
 
 const debridPayloadPrefix = "ETHER-DEBRID/1\n"
 
+type skipSubtitleTitleScanKey struct{}
+
+func withSkipSubtitleTitleScan(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipSubtitleTitleScanKey{}, true)
+}
+
+func skipSubtitleTitleScan(ctx context.Context) bool {
+	v, _ := ctx.Value(skipSubtitleTitleScanKey{}).(bool)
+	return v
+}
+
 func seasonSplitOrderMatches(target *core.ReleaseTarget, order core.EpisodeOrder) bool {
 	return target == nil || !target.SeasonSplit || target.EpisodeOrder.Normalized() == order.Normalized()
 }
@@ -201,6 +212,16 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	if len(info.Episodes) == 0 && !info.FullSeason && info.AirDate == "" {
 		info = releaseparse.Parse(rel.Name)
 	}
+	if rel.Target != nil && rel.Target.SeasonSplit {
+		if info.FullSeason {
+			return "season_pack_number"
+		}
+		if info.Cour > 0 || len(info.AbsoluteEpisodes) > 0 ||
+			len(info.Seasons) != 1 || info.Seasons[0] != season ||
+			len(info.Episodes) != 1 || info.Episodes[0] != episode {
+			return "episode_number"
+		}
+	}
 	if episode > 0 && (len(info.Episodes) > 0 || len(info.AbsoluteEpisodes) > 0 || info.FullSeason || info.AirDate != "") {
 		if info.FullSeason {
 			if rel.Target != nil && rel.Target.SeasonSplit {
@@ -271,7 +292,7 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 		return "series_year"
 	}
 	if releaseparse.ExactNumberedEpisode(rel.Name, info, season, episode) {
-		if releaseparse.EpisodeSubtitleConflict(rel.Name, title, func() map[core.RatingKey][]string {
+		if !skipSubtitleTitleScan(ctx) && releaseparse.EpisodeSubtitleConflict(rel.Name, title, func() map[core.RatingKey][]string {
 			show := title.EpisodeShowKey()
 			catalog, ok := m.deps.Catalog.(interface {
 				StoredEpisodeTitles(context.Context, core.RatingKey) (map[core.RatingKey][]string, error)

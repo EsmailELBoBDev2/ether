@@ -1128,8 +1128,11 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	if req.ManualQuery != "" {
 		fmt.Fprintf(h, "|manual:%q", req.ManualQuery)
 	}
-	if req.EpisodeSource == core.MetadataTVDB {
-		fmt.Fprintf(h, "|tvdb:%s", req.Released.UTC().Format(time.DateOnly))
+	order := req.EffectiveEpisodeOrder()
+	if order.Source == core.MetadataTVDB {
+		fmt.Fprintf(h, "|tvdb:%s:%s", order.Kind, req.Released.UTC().Format(time.DateOnly))
+	} else if order.Source != core.MetadataTMDB || order.Kind != core.OrderAired {
+		fmt.Fprintf(h, "|order:%s:%s", order.Source, order.Kind)
 	}
 	if orig := strings.ToLower(strings.TrimSpace(req.OriginalTitle)); orig != "" && orig != strings.ToLower(strings.TrimSpace(req.Title)) {
 		fmt.Fprintf(h, "|%s", orig)

@@ -292,6 +292,9 @@ type searchCacheEntry struct {
 // results were searched with; a part it lacks takes what the entry has,
 // because the enriched search only adds queries.
 func (e searchCacheEntry) serves(req core.SearchRequest) bool {
+	if e.req.EffectiveEpisodeOrder() != req.EffectiveEpisodeOrder() {
+		return false
+	}
 	if n := numberingEnrichment(req); n != "" && n != numberingEnrichment(e.req) {
 		return false
 	}
@@ -2456,8 +2459,11 @@ func searchCacheKey(req core.SearchRequest) string {
 	if req.AttachedKey != 0 {
 		key += fmt.Sprintf("|attached:%s:%t", req.AttachedKey, req.AttachedOnly)
 	}
-	if req.EpisodeSource == core.MetadataTVDB {
-		key += "|tvdb:" + req.Released.UTC().Format(time.DateOnly)
+	order := req.EffectiveEpisodeOrder()
+	if order.Source == core.MetadataTVDB {
+		key += "|tvdb:" + order.Kind + ":" + req.Released.UTC().Format(time.DateOnly)
+	} else if order.Source != core.MetadataTMDB || order.Kind != core.OrderAired {
+		key += "|order:" + string(order.Source) + ":" + order.Kind
 	}
 	return key
 }

@@ -126,7 +126,7 @@ func (s *Service) versionRankingKey(req core.ResolveRequest, search core.SearchR
 	// Normalize transient request flags. Search results themselves are
 	// checked separately, including their targets and metadata.
 	search.Fresh = false
-	raw, err := json.Marshal([]any{detail, search, profile})
+	raw, err := json.Marshal([]any{detail, search, search.EffectiveEpisodeOrder(), profile})
 	return sha256.Sum256(raw), err == nil
 }
 

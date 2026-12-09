@@ -870,6 +870,10 @@ type resumedVersionSource interface {
 	ResumedVersion(context.Context, *frontend.User, frontend.RatingKey, frontend.ClientCaps) (frontend.MediaInfo, frontend.Release, string, bool)
 }
 
+type resumedTitleVersionSource interface {
+	ResumedVersionForTitle(context.Context, *frontend.User, *frontend.Title, frontend.ClientCaps) (frontend.MediaInfo, frontend.Release, string, bool)
+}
+
 func (s *Server) resumedTracks(ctx context.Context, pr *Request, t *frontend.Title) (frontend.MediaInfo, string, bool) {
 	info, rel, _, ok := s.resumedVersion(ctx, pr, t)
 	if !ok {
@@ -883,6 +887,13 @@ func (s *Server) resumedVersion(ctx context.Context, pr *Request, t *frontend.Ti
 		return frontend.MediaInfo{}, frontend.Release{}, "", false
 	}
 	caps := s.clientCapsForKey(pr, t.Key)
+	if src, ok := s.playback().(resumedTitleVersionSource); ok {
+		info, rel, sel, ok := src.ResumedVersionForTitle(ctx, pr.User, t, caps)
+		if !ok || rel.ID == "" || info.Estimated || !info.HasPlayableMedia() {
+			return frontend.MediaInfo{}, frontend.Release{}, "", false
+		}
+		return info, rel, sel, true
+	}
 	if src, ok := s.playback().(resumedVersionSource); ok {
 		info, rel, sel, ok := src.ResumedVersion(ctx, pr.User, t.Key, caps)
 		if !ok || rel.ID == "" || info.Estimated || !info.HasPlayableMedia() {

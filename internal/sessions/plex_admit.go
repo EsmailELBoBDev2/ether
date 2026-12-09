@@ -29,7 +29,7 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 	if !validPlexTranscodeID(req.Intent.ClientSessionID) || req.Device.ID == "" || req.Item == 0 || req.Viewer == nil {
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
-	defer func() { b.reportPlaybackFailure(ctx, "plan", req, nil, planErr) }()
+	defer func() { b.reportPlaybackFailure(ctx, "plan", req, nil, planErr, requested) }()
 	b.mu.Lock()
 	closed := b.closed
 	b.mu.Unlock()

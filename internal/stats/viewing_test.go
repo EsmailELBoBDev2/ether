@@ -267,7 +267,7 @@ func TestStreamRefusalAppearsInActivityTimeline(t *testing.T) {
 		t.Fatalf("Activity rows=%+v, err=%v", rows, err)
 	}
 	timeline, err := svc.PlayTimeline(ctx, rows[0].ID)
-	if err != nil || !timeline.Failed || len(timeline.Entries) != 1 || timeline.Entries[0].Message != "Refused: "+reason {
+	if err != nil || !timeline.Failed || len(timeline.Entries) != 2 || timeline.Entries[1].Detail != reason {
 		t.Fatalf("Activity timeline=%+v, err=%v", timeline, err)
 	}
 }

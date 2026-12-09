@@ -8,9 +8,41 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+// ObservePlaybackFailure records terminal admission failures from all playback
+// surfaces. Failures with a session already have their own viewing row.
+func (s *Service) ObservePlaybackFailure(ctx context.Context, ev events.Envelope) {
+	failure, err := events.DecodePayload[events.PlaybackSessionFailedPayload](ev)
+	if err != nil || failure.SessionID != "" || failure.PlayID != "" || failure.Viewer.ID == 0 {
+		return
+	}
+	problem := clampTimelineText(cmp.Or(failure.Reason, failure.Error))
+	if problem == "" {
+		return
+	}
+	key, _ := core.ParseRatingKey(failure.TitleKey)
+	elapsed := max(int64(0), ev.OccurredAt.UnixMilli()-failure.RequestedAtMS)
+	if failure.RequestedAtMS <= 0 {
+		elapsed = 0
+	}
+	p := &core.PlaySession{
+		UserID: failure.Viewer.ID, Username: cmp.Or(failure.Viewer.DisplayName, failure.Viewer.Username),
+		Key: key, TitleName: failure.TitleName, ClientID: failure.Client.ID,
+		Client: core.ClientCaps{
+			ClientID: failure.Client.ID, Device: failure.Client.Name, Product: failure.Client.Product,
+			Platform: failure.Client.Platform, Protocol: core.Protocol(failure.Client.Protocol),
+		},
+		StartedAt: ev.OccurredAt.Add(-time.Duration(elapsed) * time.Millisecond), LastActive: ev.OccurredAt,
+		Experience: &core.PlayExperience{AttemptMS: &elapsed, StartFailure: problem},
+	}
+	p.ID = refusalRowPrefix + attemptRowID(p, ev.OccurredAt)
+	if err := s.writePlayRecord(ctx, playRecord{p: *p, at: ev.OccurredAt, ended: true, problem: problem}); err != nil {
+		s.opts.Logger.Warn("record failed playback attempt", "err", err)
+	}
+}
 
 const (
 	refusalRowPrefix   = "refusal-"
@@ -39,10 +71,6 @@ func (s *Service) writeAttempt(ctx context.Context, p *core.PlaySession, problem
 		// Capacity refusals are visible in Activity and get their own
 		// bounded slots so diagnostic-only retries cannot overwrite them.
 		attempt.ID = refusalRowPrefix + attempt.ID
-		s.ObserveTimeline(playback.TimelineEvent{
-			SessionID: attempt.ID, At: p.LastActive,
-			Kind: "error", Level: "error", Message: "Refused: " + problem, Failing: true,
-		})
 	}
 	return s.writePlayRecord(ctx, playRecord{p: attempt, at: now, ended: true, problem: problem})
 }

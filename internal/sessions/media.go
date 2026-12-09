@@ -82,7 +82,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	if !req.PrepareOnly && viewer.ID == s.public.ViewerID {
 		request := frontend.PlanRequest{Viewer: viewer, Item: s.public.Item, Channel: s.public.Channel, Protocol: a.Protocol, Device: a.Device, Caps: s.caps}
-		defer func() { b.reportPlaybackFailure(ctx, "delivery", request, nil, streamErr) }()
+		defer func() { b.reportPlaybackFailure(ctx, "delivery", request, nil, streamErr, time.Time{}) }()
 	}
 
 	if err := ctx.Err(); err != nil {

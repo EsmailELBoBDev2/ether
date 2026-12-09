@@ -495,8 +495,8 @@ export function BuildPanel({
 
       <section id="sort-section" aria-labelledby="sort-h" className="scroll-mt-28 space-y-4">
         <SectionHeading id="sort-h" title={t("Order and size")} />
-        <div className="flex flex-wrap items-end gap-3">
-          <Field label={t("Sort by")} className="min-w-52 flex-1">
+        <div className="flex items-end gap-2">
+          <Field label={t("Sort by")} className="min-w-0 flex-1">
             <SearchSelect
               value={spec.sort}
               onChange={(v) => {

@@ -10,7 +10,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
-	"github.com/braedonsaunders/ether/internal/state"
 )
 
 // generator proposes candidate rows of one kind.

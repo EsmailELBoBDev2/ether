@@ -246,7 +246,7 @@ function TimelinePanel({
   }
 
   const hasFailure = Boolean(tl.failed || play?.failed || tl.error || play?.error);
-  const failureCause = tl.error || play?.error || (hasFailure ? failedReason("") : "");
+  const failureCause = hasFailure ? failedReason(tl.error || play?.error || "") : "";
   const entries = tl.entries ?? [];
   const visibleEntries = entries.filter(
     (entry) =>
@@ -830,7 +830,7 @@ export function PlayDrawer({
               ) : null}
               {p?.error && !p.failed ? (
                 <Detail label={t("Error")}>
-                  <span className="text-danger">{p.error}</span>
+                  <span className="text-danger">{failedReason(p.error)}</span>
                 </Detail>
               ) : null}
             </dl>

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	_ "github.com/braedonsaunders/ether/internal/localmix"
@@ -24,6 +23,13 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	}
 	plain := q.Filter
 	plain.CatalogueSources = nil
+	mediaType := plain.Type
+	switch mediaType {
+	case "", core.TypeMovie, core.TypeShow:
+		plain.Type = ""
+	default:
+		return core.Page{}, false, nil
+	}
 	if plain.ExtraFallback == "show" {
 		plain.ExtraFallback = ""
 	}
@@ -49,11 +55,9 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 			return core.Page{}, false, nil
 		}
 	}
-	if l.app.state != nil {
-		hidden, err := l.app.state.HiddenRecordingCopies(ctx, active.ID)
-		if err != nil || len(hidden) > 0 {
-			return core.Page{}, false, nil
-		}
+	var hasHiddenRecordings bool
+	if err := l.app.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM state_recording_hidden WHERE user_id=?)`, active.ID).Scan(&hasHiddenRecordings); err != nil || hasHiddenRecordings {
+		return core.Page{}, false, nil
 	}
 	svc := l.app.localMediaService()
 	if svc == nil {
@@ -84,8 +88,8 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 			}
 		}
 	}
-	movies = movies && !slices.Contains(q.ExcludedTypes, core.TypeMovie)
-	shows = shows && !slices.Contains(q.ExcludedTypes, core.TypeShow)
+	movies = movies && mediaType != core.TypeShow && !slices.Contains(q.ExcludedTypes, core.TypeMovie)
+	shows = shows && mediaType != core.TypeMovie && !slices.Contains(q.ExcludedTypes, core.TypeShow)
 	personalQ := q
 	personalQ.Types = nil
 	folders, videos := personalQueryKinds(personalQ)
@@ -108,7 +112,7 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	view := surfaceViewerPolicy{app: l.app}
 	for _, key := range keys {
 		title, ok := titles[key]
-		if !ok || !experience.TitleAllowed(view, active, &title) {
+		if !ok || !frontend.TitleAllowedContext(vctx, view, active, &title) {
 			// A concurrent metadata or policy change can invalidate the
 			// stored projection. The ordinary source path rechecks it.
 			return core.Page{}, false, nil

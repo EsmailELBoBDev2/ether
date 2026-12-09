@@ -93,6 +93,11 @@ type RankedWindowConfig[R any] struct {
 	// OnResult, when non-nil, runs in the coordinator goroutine when candidate
 	// i finishes while ctx is still live.
 	OnResult func(i int, r R)
+	// OnReadyWaiting, when non-nil, runs in the coordinator goroutine once
+	// for each candidate that succeeded while the window still waits on the
+	// better-ranked lead. It must not block, and it cannot change which
+	// candidate wins.
+	OnReadyWaiting func(lead, ready int, r R)
 	// OnDrop, when non-nil, runs during teardown (after cancelling in-flight
 	// workers and joining all worker goroutines) once for every completed
 	// non-winning result. recorded is true if OnResult was already called for
@@ -143,6 +148,7 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 	startedAt := make([]time.Time, limit)
 	done := make([]*R, limit)
 	skipped := make([]bool, limit)
+	readyNoted := make([]bool, limit)
 	var dropped []rankedItem[R]
 	winner := -1
 
@@ -371,6 +377,10 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 					wait = left
 				}
 			}
+			if cfg.OnReadyWaiting != nil && !readyNoted[k] {
+				readyNoted[k] = true
+				cfg.OnReadyWaiting(lead, k, *r)
+			}
 		}
 		// Wake when the lead's grace ends if an equivalent backup could then
 		// take its slot.
@@ -432,6 +442,9 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 	foregroundOnly := false
 
 	pending := false
+	// Opening prefetches of healthy backups held behind the lead's grace; a
+	// backup that does not win has its prefetch cancelled.
+	readyWarm := map[int]context.CancelFunc{}
 
 	isBudgetSkip := func(v validation) bool {
 		return errors.Is(v.err, errHealthBudget) && !v.healthChecked && len(v.nzb) == 0 && v.promoted == nil && len(v.fallbacks) == 0
@@ -562,6 +575,14 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 				s.recordReputation(ctx, origLeader.rel.Indexer, false)
 			}
 		},
+		OnReadyWaiting: func(_, ready int, v validation) {
+			if !playbackSearch(ctx) {
+				return
+			}
+			if cancel := s.prefetchReadyBackup(cands[ready].rel, v.nzb); cancel != nil {
+				readyWarm[ready] = cancel
+			}
+		},
 		OnDrop: func(_ int, v validation, recorded bool) {
 			if !recorded {
 				// Checks cut off by the budget or cancellation may have fetched
@@ -571,6 +592,11 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			}
 		},
 	})
+	for i, cancel := range readyWarm {
+		if i != outcome.Winner {
+			cancel()
+		}
+	}
 
 	if outcome.Err != nil {
 		return -1, nil, outcome.Err

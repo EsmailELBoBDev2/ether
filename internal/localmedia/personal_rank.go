@@ -14,18 +14,11 @@ const personalRankWhere = "library_id=? AND scope=? AND kind=? AND coverage=? AN
 // sibling sizes. A bucket has at most 17 siblings (hex digits and separator).
 // Only the remaining offset within a leaf is passed to the ordered index.
 func personalRankPage(ctx context.Context, tx *sql.Tx, lib core.LibraryID, q PersonalBrowse, kind, offset, limit int) (string, []any, error) {
-	coverage, ordering := 0, 0
-	if !q.Recursive {
-		coverage = 1
+	group, dir := personalRankOrder(lib, q, kind)
+	op := ">="
+	if dir == " DESC" {
+		op = "<"
 	}
-	if q.ByDate && kind == 1 {
-		ordering = 1
-	}
-	dir, op := " ASC", ">="
-	if q.Desc && (!q.ByDate || kind == 1) {
-		dir, op = " DESC", "<"
-	}
-	group := []any{int64(lib), q.Scope, kind, coverage, ordering}
 	parent := "~" // The root bucket has an empty prefix and this sentinel parent.
 	for {
 		prefix, remainder, split, err := personalRankChild(ctx, tx, group, parent, dir, offset)
@@ -45,6 +38,25 @@ func personalRankPage(ctx context.Context, tx *sql.Tx, lib core.LibraryID, q Per
 		return "SELECT entry_id,sort_key AS sort_value FROM local_personal_rank_rows WHERE " + where +
 			" ORDER BY sort_key" + dir + " LIMIT ? OFFSET ?", args, nil
 	}
+}
+
+func personalRankOrder(lib core.LibraryID, q PersonalBrowse, kind int) ([]any, string) {
+	coverage, ordering := 0, 0
+	if !q.Recursive {
+		coverage = 1
+	}
+	if q.ByDate && kind == 1 {
+		ordering = 1
+	}
+	dir := " ASC"
+	if q.Desc && (!q.ByDate || kind == 1) {
+		dir = " DESC"
+	}
+	return []any{int64(lib), q.Scope, kind, coverage, ordering}, dir
+}
+
+func personalRankWhereQualified(alias string) string {
+	return alias + ".library_id=? AND " + alias + ".scope=? AND " + alias + ".kind=? AND " + alias + ".coverage=? AND " + alias + ".ordering=?"
 }
 
 func personalRankChild(ctx context.Context, tx *sql.Tx, group []any, parent, dir string, offset int) (string, int, bool, error) {

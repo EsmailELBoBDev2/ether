@@ -1,6 +1,9 @@
 package localmedia
 
-import "github.com/braedonsaunders/ether/internal/store"
+import (
+	_ "github.com/braedonsaunders/ether/internal/state" // Personal watch ranks share the watch-state transaction.
+	"github.com/braedonsaunders/ether/internal/store"
+)
 
 // Schema (component "localmedia"). Hot reads are all indexed:
 //   - files by matched title (title_key / tmdb / imdb / tvdb / anidb) for playback,
@@ -16,7 +19,7 @@ import "github.com/braedonsaunders/ether/internal/store"
 // row to render their first page, so those pages' database time grew
 // with the library.
 func init() {
-	store.RegisterAfter("localmedia", "libraries")
+	store.RegisterAfter("localmedia", "libraries", "state")
 	store.Register("localmedia", 1, schemaSQLite)
 	store.RegisterDialect("localmedia", 1, store.Postgres, schemaPostgres)
 	store.Register("localmedia", 2, schemaV2)
@@ -41,7 +44,7 @@ CREATE TABLE local_import_state (
 	store.Register("localmedia", 4, schemaV4SQLite)
 	store.RegisterDialect("localmedia", 4, store.Postgres, schemaV4Postgres)
 	store.Register("localmedia", 5, personalIndexMigration(store.SQLite))
-	store.RegisterRestore("localmedia_personal_index", restorePersonalIndex, personalEntriesTable, personalCountsTable, personalRankRows, personalRankCounts)
+	store.RegisterRestore("localmedia_personal_index", restorePersonalIndex, personalEntriesTable, personalCountsTable, personalRankRows, personalRankCounts, personalRankWatch)
 	store.RegisterDialect("localmedia", 5, store.Postgres, personalIndexMigration(store.Postgres))
 	store.Register("localmedia", 6, personalRankMigration(store.SQLite))
 	store.RegisterDialect("localmedia", 6, store.Postgres, personalRankMigration(store.Postgres))

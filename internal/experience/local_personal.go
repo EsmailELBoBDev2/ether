@@ -344,26 +344,48 @@ func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, d
 	if s.d.LocalPersonal == nil {
 		return core.Page{}, false, nil
 	}
-	window := max(q.Offset, 0) + max(q.Limit, 0)
-	if q.Limit <= 0 || q.AdjacentTo != 0 || q.StartAt != 0 {
-		window = 0
-	}
 	catQ := q
 	catQ.UnservedTypes = slices.DeleteFunc(slices.Clone(q.UnservedTypes), func(kind string) bool {
 		k := strings.ToLower(kind)
 		return k == "folder" || k == "video"
 	})
-	catPage, err := personalMergeWindow(catQ, window, func(sourceQ frontend.ItemQuery) (core.Page, error) {
+	persQ := q
+	persQ.Types = nil
+	readCatalogue := func(sourceQ frontend.ItemQuery) (core.Page, error) {
 		return s.LibraryItems(withSkipLocalPersonalMerge(ctx), v, device, viewID, sourceQ)
-	})
+	}
+	readPersonal := func(sourceQ frontend.ItemQuery) (core.Page, error) {
+		return s.pageAndFilterPersonal(ctx, v, lib, 0, sourceQ)
+	}
+	if q.Sort == "" && q.StartAt == 0 && q.AdjacentTo == 0 && q.Limit > 0 {
+		cat, err := readCatalogue(catQ)
+		if err != nil {
+			return core.Page{}, true, err
+		}
+		// The default mixed view concatenates catalogue titles and personal
+		// entries. The catalogue boundary lets us translate a numeric start
+		// index without reading either source's earlier pages.
+		if cat.TotalExact {
+			persQ.Offset = max(0, q.Offset-cat.Total)
+			remaining := q.Limit - len(cat.Items)
+			persQ.Limit = max(1, remaining)
+			pers, err := readPersonal(persQ)
+			if err != nil {
+				return core.Page{}, true, err
+			}
+			items := append(cat.Items, pers.Items[:min(max(0, remaining), len(pers.Items))]...)
+			return core.Page{Items: items, Total: cat.Total + pers.Total, TotalExact: pers.TotalExact}, true, nil
+		}
+	}
+	window := max(q.Offset, 0) + max(q.Limit, 0)
+	if q.Limit <= 0 || q.AdjacentTo != 0 || q.StartAt != 0 {
+		window = 0
+	}
+	catPage, err := personalMergeWindow(catQ, window, readCatalogue)
 	if err != nil {
 		return core.Page{}, true, err
 	}
-	persQ := q
-	persQ.Types = nil
-	persPage, err := personalMergeWindow(persQ, window, func(sourceQ frontend.ItemQuery) (core.Page, error) {
-		return s.pageAndFilterPersonal(ctx, v, lib, 0, sourceQ)
-	})
+	persPage, err := personalMergeWindow(persQ, window, readPersonal)
 	if err != nil {
 		return core.Page{}, true, err
 	}

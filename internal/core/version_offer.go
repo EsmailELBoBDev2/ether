@@ -73,7 +73,8 @@ func RetryVersionCopy(ctx context.Context, variant ReleaseVariant, audio string,
 	if IsAutoVersionSelector(variant.Release.ID) || IsExplicitVersionSlotSelector(variant.Release.ID) ||
 		(variant.Release.Info.Height <= 0 && variant.Release.Name == "" && variant.Info.Video() == nil) ||
 		failure == nil || ctx.Err() != nil ||
-		errors.Is(failure, ErrPreparing) || errors.Is(failure, ErrPrepareSlow) || errors.Is(failure, ErrDownloadQueued) {
+		errors.Is(failure, ErrPreparing) || errors.Is(failure, ErrPrepareSlow) || errors.Is(failure, ErrDownloadQueued) ||
+		errors.Is(failure, ErrReleaseIdentity) {
 		return nil, failure
 	}
 	var pinned *PinnedReleaseError

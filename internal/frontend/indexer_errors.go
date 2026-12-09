@@ -218,6 +218,30 @@ var pickedVersionUncachedText = [...]string{
 	"Ve vašich stahovacích službách není připravená kopie této verze. Vyberte jinou verzi.",
 }
 
+// In playbackErrorLocaleMatcher order.
+var releaseIdentityRejectedText = [...]string{
+	"The selected version doesn't match this title. Pick another version.",
+	"Die ausgewählte Version passt nicht zu diesem Titel. Wähle eine andere Version.",
+	"La versión seleccionada no coincide con este título. Elige otra versión.",
+	"La version sélectionnée ne correspond pas à ce titre. Choisissez une autre version.",
+	"La versione selezionata non corrisponde a questo titolo. Scegli un’altra versione.",
+	"選択したバージョンはこのタイトルと一致しません。別のバージョンを選んでください。",
+	"선택한 버전이 이 제목과 일치하지 않습니다. 다른 버전을 선택하세요.",
+	"De geselecteerde versie komt niet overeen met deze titel. Kies een andere versie.",
+	"Den valgte versjonen samsvarer ikke med denne tittelen. Velg en annen versjon.",
+	"Wybrana wersja nie pasuje do tego tytułu. Wybierz inną wersję.",
+	"A versão selecionada não corresponde a este título. Escolha outra versão.",
+	"Выбранная версия не соответствует этому названию. Выберите другую версию.",
+	"Den valda versionen matchar inte den här titeln. Välj en annan version.",
+	"Seçilen sürüm bu başlıkla eşleşmiyor. Başka bir sürüm seçin.",
+	"Вибрана версія не відповідає цій назві. Виберіть іншу версію.",
+	"所选版本与此标题不匹配。请选择其他版本。",
+	"所選版本與此標題不符。請選擇其他版本。",
+	"Den valgte version matcher ikke denne titel. Vælg en anden version.",
+	"Valittu versio ei vastaa tätä nimikettä. Valitse toinen versio.",
+	"Vybraná verze neodpovídá tomuto titulu. Vyberte jinou verzi.",
+}
+
 // PlaybackSourceProblem exposes only localised, credential-free diagnostics.
 func PlaybackSourceProblem(err error, languages ...string) (code string, status int, message string) {
 	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
@@ -250,6 +274,8 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 		return "debrid_throttled", http.StatusTooManyRequests, fmt.Sprintf(debridThrottledText[locale], throttled.Provider)
 	case errors.Is(err, core.ErrBudgetExhausted):
 		return "indexer_budget_exhausted", http.StatusTooManyRequests, sourceProblemText[locale].budget
+	case errors.Is(err, core.ErrReleaseIdentity):
+		return "release_identity_rejected", http.StatusUnprocessableEntity, releaseIdentityRejectedText[locale]
 	case errors.Is(err, core.ErrKindCandidatesRejected):
 		return "releases_rejected", http.StatusUnprocessableEntity, sourceProblemText[locale].rejected
 	}

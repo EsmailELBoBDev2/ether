@@ -1313,7 +1313,7 @@ func (m *Manager) nextWarmResolution(ctx context.Context, s *session, tried *[]s
 // another episode. The warm entry built from it is detailOnly: Play
 // discards it and selects under its own profile.
 func (m *Manager) lastPlayedResolution(ctx context.Context, userID int64, title *core.Title, profile core.QualityProfile, caps core.ClientCaps) *core.Resolution {
-	rp, err := m.resumePoint(ctx, userID, title.Key, true)
+	rp, err := m.resumePointForTitle(ctx, userID, title.Key, title, true)
 	if err != nil || rp == nil || len(rp.NZB) == 0 || !m.resumeSourceAllowed(rp.Release) ||
 		!m.rememberedReleaseMatchesTitle(ctx, rp.Release, title) || m.titleReleaseRejected(ctx, title.Key, rp.Release) {
 		return nil

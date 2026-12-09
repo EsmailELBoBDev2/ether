@@ -547,7 +547,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				if out.lastErr != nil {
 					reason = out.lastErr.Error()
 				}
-				for _, failedID := range out.failed {
+				for _, failedID := range out.staleFailed {
 					m.noteStaleRelease(s.ident.key, failedID, s.title, "", reason)
 				}
 			}
@@ -948,7 +948,8 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 		if s.exact && !s.offer.SameTier {
 			if errors.Is(err, frontend.ErrTrackSourceUnavailable) || errors.Is(err, core.ErrDownloadQueued) ||
-				errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrDownloadLimit) || errors.Is(err, core.ErrDownloadRefused) {
+				errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrDownloadLimit) || errors.Is(err, core.ErrDownloadRefused) ||
+				errors.Is(err, core.ErrReleaseIdentity) {
 				return nil, err
 			}
 			if errors.Is(err, core.ErrNotFound) {
@@ -961,7 +962,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 		allUncached = allUncached && errors.Is(err, core.ErrNotCached)
 		m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
-		if isSlot && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) {
+		if isSlot && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
 			m.noteStaleRelease(s.ident.key, res.Release.ID, s.title, "", err.Error())
 		}
 		if !pinned {
@@ -1407,7 +1408,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	// Recheck at the shared open boundary, including failover and old
 	// cached alternates. A mismatch is request-specific, not a bad release.
 	if !pinned && (!m.releaseMatchesTitle(ctx, res.Release, s.title) || !payloadMatchesTitle(res.NZB, s.title)) {
-		return nil, fmt.Errorf("%w: release does not match requested episode", core.ErrWrongContent)
+		return nil, fmt.Errorf("%w: release does not match requested episode", core.ErrReleaseIdentity)
 	}
 	ctx = observeUsenetOpen(ctx)
 	openStarted := time.Now()
@@ -3569,17 +3570,35 @@ func (m *Manager) ResumePoint(ctx context.Context, userID int64, key core.Rating
 // ownership transaction, and list and Home views showing in-progress titles'
 // tracks did that for every title on every request.
 func (m *Manager) resumePoint(ctx context.Context, userID int64, key core.RatingKey, payload bool) (*ResumePoint, error) {
+	return m.resumePointForTitle(ctx, userID, key, nil, payload)
+}
+
+func (m *Manager) resumeEpisodeTitle(ctx context.Context, key core.RatingKey, known *core.Title, rel core.Release) *core.Title {
+	if known != nil {
+		return known
+	}
+	if key.Kind() != core.KindEpisode {
+		return nil
+	}
+	needCatalog := key.Allocated() || (rel.Target != nil && (rel.Target.SeasonSplit ||
+		(rel.Target.CanonicalEpisode > 0 && (rel.Target.CanonicalSeason != key.Season() || rel.Target.CanonicalEpisode != key.Episode()))))
+	if needCatalog && m.deps.Catalog != nil {
+		if t, err := m.deps.Catalog.Get(ctx, key); err == nil && t != nil {
+			return t
+		}
+	}
+	return &core.Title{Key: key, Type: core.TypeEpisode, Season: key.Season(), Episode: key.Episode()}
+}
+
+func (m *Manager) resumePointForTitle(ctx context.Context, userID int64, key core.RatingKey, known *core.Title, payload bool) (*ResumePoint, error) {
 	if m.resume == nil {
 		return nil, nil
-	}
-	var title *core.Title
-	if key.Kind() == core.KindEpisode {
-		title = &core.Title{Key: key, Type: core.TypeEpisode, Season: key.Season(), Episode: key.Episode()}
 	}
 	if live := m.resume.livePoint(userID, key); live != nil {
 		if m.releaseBlocked(ctx, live.Release.ID) {
 			return nil, nil
 		}
+		title := m.resumeEpisodeTitle(ctx, key, known, live.Release)
 		if title != nil && (!m.releaseMatchesTitle(ctx, live.Release, title) || !payloadMatchesTitle(live.NZB, title)) {
 			return nil, nil
 		}
@@ -3597,6 +3616,7 @@ func (m *Manager) resumePoint(ctx context.Context, userID int64, key core.Rating
 	if m.releaseBlocked(ctx, rec.releaseID) {
 		return nil, nil
 	}
+	title := m.resumeEpisodeTitle(ctx, key, known, rec.release)
 	if title != nil && !m.releaseMatchesTitle(ctx, rec.release, title) {
 		return nil, nil
 	}

@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -50,6 +51,13 @@ func TestRejectedReleaseGenericMessagesDescribeNoTitleMatch(t *testing.T) {
 		if code != "releases_rejected" || message != want[locale] {
 			t.Errorf("locale %s rejection = (%q, %q), want (%q, %q)", language, code, message, "releases_rejected", want[locale])
 		}
+	}
+	if len(releaseIdentityRejectedText) != len(languages) {
+		t.Fatalf("releaseIdentityRejectedText locales = %d, want %d", len(releaseIdentityRejectedText), len(languages))
+	}
+	code, status, msg := PlaybackSourceProblem(core.ErrReleaseIdentity, "en")
+	if code != "release_identity_rejected" || status != http.StatusUnprocessableEntity || msg != "The selected version doesn't match this title. Pick another version." {
+		t.Fatalf("ErrReleaseIdentity = (%q, %d, %q)", code, status, msg)
 	}
 }
 

@@ -462,3 +462,11 @@ func TestExplicitReplayRefusesWhenReleaseRevisionChanges(t *testing.T) {
 }
 
 var testVersionKey = []byte("test-version-id-key-0123456789ab")
+
+func TestExactVersionOpenErrorPreservesReleaseIdentity(t *testing.T) {
+	err := core.ErrReleaseIdentity
+	got := exactVersionOpenError(err)
+	if !errors.Is(got, core.ErrReleaseIdentity) || errors.Is(got, core.ErrVersionUnavailable) {
+		t.Fatalf("exactVersionOpenError(%v) = %v, want ErrReleaseIdentity without ErrVersionUnavailable", err, got)
+	}
+}

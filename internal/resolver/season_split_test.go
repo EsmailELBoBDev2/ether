@@ -358,8 +358,19 @@ func TestResolveTVDBSplitSeason(t *testing.T) {
 			continue
 		}
 		if len(found) != 2 || found[1].Name != remux || !seasonSplitTarget(found[1], req) ||
+			found[1].Target == nil || found[1].Target.EpisodeOrder != title.EpisodeOrder ||
 			!svc.RememberedReleaseAllowed(ctx, title, found[1]) {
 			t.Fatalf("automatic numbering: found %v", found)
+		}
+		tmdbTitle := *title
+		tmdbTitle.EpisodeOrder = core.EpisodeOrder{}
+		if svc.RememberedReleaseAllowed(ctx, &tmdbTitle, found[1]) {
+			t.Fatal("TVDB split accepted after switching show to TMDB order")
+		}
+		dvdTitle := *title
+		dvdTitle.EpisodeOrder = core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderDVD}
+		if svc.RememberedReleaseAllowed(ctx, &dvdTitle, found[1]) {
+			t.Fatal("TVDB aired split accepted under TVDB DVD order")
 		}
 		if indexer.searched() != 3 || indexer.queries[1].ManualQuery != "Night Harbor S02E09" ||
 			indexer.queries[2].ManualQuery != "Night Harbor S02E21" {

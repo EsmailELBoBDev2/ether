@@ -716,6 +716,7 @@ type SearchRequest struct {
 	Type          MediaType        // movie or episode
 	IDs           IDs              // movie ids, or the show's ids for episodes
 	EpisodeSource MetadataSourceID // provider whose coordinates this episode search uses
+	EpisodeOrder  EpisodeOrder     `json:"-"` // episode order whose coordinates this search uses
 	Title         string
 	// ManualQuery is the owner's literal indexer query. Title and the
 	// numbering fields hold the parsed release identity.
@@ -761,6 +762,16 @@ type SearchRequest struct {
 	// unknown). Indexer caches keep results for older titles longer; never
 	// part of a query or cache key (additive).
 	Released time.Time `json:"-"`
+}
+
+// EffectiveEpisodeOrder returns the episode order whose coordinates this
+// search uses, defaulting to EpisodeSource (or TMDB) aired order.
+func (r SearchRequest) EffectiveEpisodeOrder() EpisodeOrder {
+	order := r.EpisodeOrder
+	if order.Source == "" {
+		order.Source = r.EpisodeSource
+	}
+	return order.Normalized()
 }
 
 type Indexer interface {

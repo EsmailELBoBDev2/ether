@@ -1742,7 +1742,7 @@ func digitalReleaseSearchExhausted(err error) bool {
 	var pin *core.PinnedReleaseError
 	return searchExhausted(err) && !errors.As(err, &language) && !errors.As(err, &pin) &&
 		!errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrStereoRequiresVersion) &&
-		!errors.Is(err, core.ErrVideoTranscodingDisabled)
+		!errors.Is(err, core.ErrVideoTranscodingDisabled) && !errors.Is(err, core.ErrReleaseIdentity)
 }
 
 func (m *Manager) matchVersionSwitchSource(candidate *session, g *generation, id string) *core.PlaySession {

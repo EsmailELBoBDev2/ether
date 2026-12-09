@@ -90,6 +90,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		p.ReasonCode, p.Reason = "timeout", "the source took too long to respond"
 	case errors.Is(err, core.ErrSourceUnavailable):
 		p.ReasonCode, p.Reason = "source_unavailable", "the media source is temporarily unavailable"
+	case errors.Is(err, core.ErrReleaseIdentity):
+		p.ReasonCode, p.Reason = "release_identity_rejected", "the selected version does not match this title"
 	case errors.Is(err, core.ErrNotAvailable):
 		p.ReasonCode, p.Reason = "no_release", "no release found yet"
 		if p.Error != "" && p.Error != core.ErrNotAvailable.Error() {

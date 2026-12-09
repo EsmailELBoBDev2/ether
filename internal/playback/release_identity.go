@@ -20,6 +20,10 @@ import (
 
 const debridPayloadPrefix = "ETHER-DEBRID/1\n"
 
+func seasonSplitOrderMatches(target *core.ReleaseTarget, order core.EpisodeOrder) bool {
+	return target == nil || !target.SeasonSplit || target.EpisodeOrder.Normalized() == order.Normalized()
+}
+
 // payloadMatchesTitle verifies that a cached or resumed debrid payload's
 // chosen file path matches the requested episode.
 func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
@@ -34,7 +38,7 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 	if err := json.Unmarshal(nzb[len(debridPayloadPrefix):], &p); err != nil || p.Path == "" {
 		return true
 	}
-	if p.Target != nil && p.Target.SeasonSplit && title.EpisodeOrder.Source == core.MetadataTVDB {
+	if !seasonSplitOrderMatches(p.Target, title.EpisodeOrder) {
 		return false
 	}
 	season, episode := title.Season, title.Episode
@@ -167,8 +171,11 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	if title.Type != core.TypeEpisode {
 		return ""
 	}
-	if rel.Target != nil && rel.Target.SeasonSplit && title.EpisodeOrder.Source == core.MetadataTVDB {
-		return "tvdb_season_split"
+	if !seasonSplitOrderMatches(rel.Target, title.EpisodeOrder) {
+		if title.EpisodeOrder.Source == core.MetadataTVDB {
+			return "tvdb_season_split"
+		}
+		return "season_split_order"
 	}
 	season, episode := title.Season, title.Episode
 	origSeason, origEpisode := season, episode
@@ -196,6 +203,9 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	}
 	if episode > 0 && (len(info.Episodes) > 0 || len(info.AbsoluteEpisodes) > 0 || info.FullSeason || info.AirDate != "") {
 		if info.FullSeason {
+			if rel.Target != nil && rel.Target.SeasonSplit {
+				return "season_pack_number"
+			}
 			if len(info.Seasons) > 0 {
 				found := false
 				for _, n := range info.Seasons {

@@ -48,6 +48,17 @@ type EpisodeOrder struct {
 	Kind   string           `json:"kind"`
 }
 
+// Normalized returns o with unset source or kind filled in as TMDB aired order.
+func (o EpisodeOrder) Normalized() EpisodeOrder {
+	if o.Source == "" {
+		o.Source = MetadataTMDB
+	}
+	if o.Kind == "" {
+		o.Kind = OrderAired
+	}
+	return o
+}
+
 const (
 	OrderAired    = "aired"
 	OrderDVD      = "dvd"

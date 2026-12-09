@@ -117,6 +117,7 @@ var (
 	ErrPreparing           = core.ErrPreparing
 	ErrVersionUnavailable  = core.ErrVersionUnavailable
 	ErrJobsBusy            = core.ErrJobsBusy
+	ErrReleaseIdentity     = core.ErrReleaseIdentity
 	ErrReleaseRejected     = core.ErrReleaseRejected
 	ErrSourceUnavailable   = core.ErrSourceUnavailable
 	ErrSourceChanged       = core.ErrSourceChanged

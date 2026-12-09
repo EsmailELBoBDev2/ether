@@ -242,11 +242,12 @@ func provesSplitEpisode(rel core.Release, req core.SearchRequest, split core.Sea
 }
 
 // seasonSplitTarget reports a release already proven to be the requested
-// episode under a later season's number.
+// episode under a later season's number in the same episode order.
 func seasonSplitTarget(rel core.Release, req core.SearchRequest) bool {
 	t := rel.Target
 	if t == nil || !t.SeasonSplit || req.Type != core.TypeEpisode || req.Season != 1 || req.Episode <= 1 ||
 		req.DisableSeasonSplits ||
+		t.EpisodeOrder.Normalized() != req.EffectiveEpisodeOrder() ||
 		t.CanonicalSeason != req.Season || t.CanonicalEpisode != req.Episode ||
 		t.Season <= req.Season || t.Episode <= 0 {
 		return false
@@ -260,7 +261,7 @@ func seasonSplitTarget(rel core.Release, req core.SearchRequest) bool {
 }
 
 // targetSeasonSplit aims a proven release at its own number, keeping the
-// catalogue identity for playback's file checks.
+// catalogue identity and episode order for playback's file checks.
 func targetSeasonSplit(rel core.Release, req core.SearchRequest) core.Release {
 	aliased := req
 	aliased.AltSeason, aliased.AltEpisode = 0, 0
@@ -269,6 +270,7 @@ func targetSeasonSplit(rel core.Release, req core.SearchRequest) core.Release {
 	aliased.Cour, aliased.CourEpisode, aliased.CourTVDBSeason, aliased.CourTVDBEpisode = 0, 0, 0, 0
 	rel = withTarget(rel, aliased)
 	rel.Target.SeasonSplit = true
+	rel.Target.EpisodeOrder = req.EffectiveEpisodeOrder()
 	return rel
 }
 

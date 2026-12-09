@@ -254,6 +254,7 @@ type initialRaceOutcome struct {
 	fallbackBurned bool
 	audioFallback  bool
 	failed         []string
+	staleFailed    []string
 	audioRejected  []core.Release
 	attempted      int
 	lastErr        error
@@ -498,6 +499,8 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 		out.failed = append(out.failed, r.alt.ID)
 		if r.audioReject {
 			out.audioRejected = append(out.audioRejected, r.alt)
+		} else if !errors.Is(r.err, core.ErrReleaseIdentity) && !errors.Is(r.err, core.ErrVersionUnavailable) {
+			out.staleFailed = append(out.staleFailed, r.alt.ID)
 		}
 		if !errors.Is(r.err, core.ErrWrongContent) {
 			out.attempted++

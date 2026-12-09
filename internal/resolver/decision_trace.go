@@ -126,8 +126,10 @@ func decisionRank(winner string, c CandidateTrace) int {
 		return 1
 	case c.HealthChecked:
 		return 2
-	default:
+	case c.localFile:
 		return 3
+	default:
+		return 4
 	}
 }
 
@@ -181,6 +183,9 @@ func (s *Service) logPlayDecision(ctx context.Context, tr *Trace) {
 			why = reason
 			if c.Route != "" {
 				why = "routing_preference"
+			}
+			if why == "" && strings.Contains(c.CompatibilityReason, localFilePreferred) {
+				why = localFilePreferred
 			}
 			if why == "" && c.AudioUnverified {
 				why = audioUnverifiedReadiness
@@ -285,6 +290,7 @@ func rejectionBucket(c CandidateTrace) string {
 		strings.Contains(r, "mb/min"),
 		strings.Contains(r, "bytes"),
 		strings.Contains(r, "too small"),
+		r == "implausibly small",
 		strings.Contains(r, "too large"):
 		return "size"
 	case strings.Contains(r, "resolution"),

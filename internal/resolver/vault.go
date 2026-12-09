@@ -68,11 +68,12 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 		return releases, nil, false, nil
 	}
 	preferOriginal := titleOriginalLanguage(req.Title) != "" && releasepolicy.PrefersOriginalAudio(p, req.User)
-	preferSubtitles := prefersViewerSubtitles(p, req.User)
+	// Search live if a vault entry is missing a subtitle score it could earn.
+	preferSubtitles := p.CustomFormatScores[core.FormatViewerSubtitles] > 0 && len(wantedSubtitles(req.User)) > 0
 	cutoff := func(c candidate) bool {
 		return reachesVaultCutoff(c, p) &&
 			(!preferOriginal || c.trackPreference >= confirmedOriginalPreference) &&
-			(!preferSubtitles || c.preferredSubtitles)
+			(!preferSubtitles || c.hasViewerSubtitles)
 	}
 	pickIdx := 0
 	if req.Prefer != "" {

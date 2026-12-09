@@ -51,19 +51,21 @@ func TestUnprovenVAAPI4KToneMapStartsAt720p(t *testing.T) {
 		{name: "progressive", protocol: core.ProtocolHTTP, want: 720},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := &Manager{
+			m := &Manager{}
+			st := &hardwareState{
 				hw: core.HWAccel{Name: AccelVAAPI, Device: "/dev/dri/renderD128", Encoders: []string{"h264_vaapi"}},
 				feat: features{
 					encoders: map[string]bool{"h264_vaapi": true},
 					filters:  map[string]bool{"tonemapx": true, "scale_vaapi": true},
 				},
 			}
-			m.vaapiSpeed = newVAAPISpeedCache(m)
-			t.Cleanup(m.vaapiSpeed.close)
+			st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
+			m.state.Store(st)
+			t.Cleanup(st.vaapiSpeed.close)
 			if tc.result != nil {
 				done := make(chan struct{})
 				close(done)
-				m.vaapiSpeed.runs[key] = &vaapiSpeedEntry{done: done, result: *tc.result}
+				st.vaapiSpeed.runs[key] = &vaapiSpeedEntry{done: done, result: *tc.result}
 			}
 			request := opts
 			if tc.protocol != "" {
@@ -87,15 +89,16 @@ func TestUnprovenVAAPI4KToneMapStartsAt720p(t *testing.T) {
 func TestVAAPICalibrationLogsFailureOncePerKey(t *testing.T) {
 	var logs bytes.Buffer
 	calls := 0
-	m := &Manager{
+	m := (&Manager{
 		tempDir: t.TempDir(),
-		feat:    features{vaapiToneMap: func(vaapiToneKey) vaapiToneMethod { return "" }},
 		log:     slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		runner: sourceProbeTestRunner{run: func(context.Context, Command) error {
 			calls++
 			return errors.New("sample encoder failed")
 		}},
-	}
+	}).setTestState(hardwareState{
+		feat: features{vaapiToneMap: func(vaapiToneKey) vaapiToneMethod { return "" }},
+	})
 	cache := newVAAPISpeedCache(m)
 	t.Cleanup(cache.close)
 	key := vaapiSpeedKey{
@@ -123,10 +126,9 @@ func TestVAAPICalibrationYieldsToPlaybackEncode(t *testing.T) {
 	canceled := make(chan struct{}, 2)
 	canDrain := make(chan struct{})
 	allowDrain := sync.OnceFunc(func() { close(canDrain) })
-	m := &Manager{
+	m := (&Manager{
 		tempDir: t.TempDir(),
 		log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-		feat:    features{vaapiToneMap: func(vaapiToneKey) vaapiToneMethod { return "" }},
 		runner: sourceProbeTestRunner{run: func(ctx context.Context, _ Command) error {
 			started <- struct{}{}
 			<-ctx.Done()
@@ -134,7 +136,9 @@ func TestVAAPICalibrationYieldsToPlaybackEncode(t *testing.T) {
 			<-canDrain
 			return ctx.Err()
 		}},
-	}
+	}).setTestState(hardwareState{
+		feat: features{vaapiToneMap: func(vaapiToneKey) vaapiToneMethod { return "" }},
+	})
 	cache := newVAAPISpeedCache(m)
 	t.Cleanup(cache.close)
 	defer allowDrain()
@@ -227,15 +231,17 @@ func TestFixedVAAPIToneMapHonorsAutoCapacity(t *testing.T) {
 		t.Run(accel, func(t *testing.T) {
 			hevcEnc := "hevc_" + accel
 			h264Enc := "h264_" + accel
-			m := &Manager{
+			m := &Manager{}
+			st := &hardwareState{
 				hw: core.HWAccel{Name: accel, Device: "/dev/dri/renderD128", Encoders: []string{hevcEnc, h264Enc}},
 				feat: features{
 					encoders: map[string]bool{hevcEnc: true, h264Enc: true},
 					filters:  map[string]bool{"tonemapx": true, "scale_vaapi": true},
 				},
 			}
-			m.vaapiSpeed = newVAAPISpeedCache(m)
-			t.Cleanup(m.vaapiSpeed.close)
+			st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
+			m.state.Store(st)
+			t.Cleanup(st.vaapiSpeed.close)
 
 			auto := m.Decide(info, caps, core.DecideOptions{AudioStream: -1, SubtitleStream: -1})
 			outW, outH := displayOutputSize(info.Video(), auto.MaxHeight)
@@ -277,11 +283,11 @@ func TestFixedVAAPIToneMapHonorsAutoCapacity(t *testing.T) {
 			// 1080p fixed options become admissible while 2160p stays withheld.
 			done := make(chan struct{})
 			close(done)
-			m.vaapiSpeed.runs[vaapiSpeedKey{
+			st.vaapiSpeed.runs[vaapiSpeedKey{
 				vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: hevcEnc},
 				input:        2160, output: 1080,
 			}] = &vaapiSpeedEntry{done: done, result: vaapiSpeedResult{cpu: 1.8}}
-			m.vaapiSpeed.runs[vaapiSpeedKey{
+			st.vaapiSpeed.runs[vaapiSpeedKey{
 				vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: hevcEnc},
 				input:        2160, output: 2160,
 			}] = &vaapiSpeedEntry{done: done, result: vaapiSpeedResult{cpu: 0.72, gpu: 0.85}}

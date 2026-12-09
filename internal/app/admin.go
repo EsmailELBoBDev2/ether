@@ -252,6 +252,9 @@ func (a *App) buildAdmin() http.Handler {
 		SystemLoad:   func(context.Context) any { return a.load.Snapshot() },
 		RetestHardware: func() {
 			a.transcoder.RetestHardware()
+			if a.deployment != nil && a.deployment.encoder != nil {
+				a.deployment.encoder.RetestHardware()
+			}
 		},
 		HWAccelStatus: func(context.Context) any {
 			if a.transcoder == nil {
@@ -263,6 +266,12 @@ func (a *App) buildAdmin() http.Handler {
 				hw["vendor"] = vendor
 			}
 			cap := a.transcoder.Capability()
+			if cap.Reason != "" {
+				hw["reason"] = cap.Reason
+			}
+			if cap.Testing {
+				hw["testing"] = true
+			}
 			if cap.Notice != "" {
 				hw["notice"] = cap.Notice
 				hw["noticeInformational"] = cap.NoticeInformational

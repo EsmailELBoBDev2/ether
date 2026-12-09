@@ -815,6 +815,18 @@ func (p *fakeProc) simulateDASH(cmd Command, delay, end time.Duration, hold bool
 	}
 }
 
+func (m *Manager) setTestState(st hardwareState) *Manager {
+	cp := st
+	m.state.Store(&cp)
+	return m
+}
+
+func (m *Manager) editTestState(fn func(*hardwareState)) {
+	cp := *m.hardware()
+	fn(&cp)
+	m.state.Store(&cp)
+}
+
 // newTestManager builds a Manager on the fake runner with dummy tool files.
 func newTestManager(t *testing.T, fr *fakeRunner, cfg config.Transcode, opts ...Option) *Manager {
 	t.Helper()
@@ -826,13 +838,12 @@ func newTestManager(t *testing.T, fr *fakeRunner, cfg config.Transcode, opts ...
 			t.Fatal(err)
 		}
 	}
-	cfg.FFmpegPath, cfg.FFprobePath = ff, fp
 	if cfg.TempDir == "" {
 		cfg.TempDir = filepath.Join(dir, "tmp")
 	}
 	all := append([]Option{
 		WithRunner(fr),
-		withFinder(finder{goos: "darwin", isExec: isExecutable}),
+		withFinder(finder{goos: "darwin", exeDir: dir, isExec: isExecutable}),
 		WithBuffering(24*time.Second, 0, 0),
 		withPollInterval(5 * time.Millisecond),
 		// Generous: a race-instrumented run on a busy CI runner can take
@@ -846,14 +857,13 @@ func newTestManager(t *testing.T, fr *fakeRunner, cfg config.Transcode, opts ...
 	}
 	// The fake runner's ffprobe replies belong to source probes. Synthetic
 	// capability probes must not consume those replies or race call assertions.
-	if cache, ok := m.feat.decode.(*decodeProbeCache); ok {
+	if cache, ok := m.hardware().feat.decode.(*decodeProbeCache); ok {
 		cache.close()
 	}
-	m.feat.decode = testFeatures().decode
-	if cache, ok := m.feat.qsvToneMap.(*qsvToneMapCache); ok {
-		cache.close()
-	}
-	m.feat.qsvToneMap = nil
+	m.editTestState(func(st *hardwareState) {
+		st.feat.decode = testFeatures().decode
+		st.feat.qsvToneMap = nil
+	})
 	t.Cleanup(func() { _ = m.Close() })
 	return m
 }

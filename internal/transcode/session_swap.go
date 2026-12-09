@@ -330,7 +330,7 @@ func (s *Session) ReduceOutputBitrate(ctx context.Context, input string, limitKb
 	}
 	contract := *picture
 	contract.copied = false
-	if err := contract.check(s.info, s.m.feat); err != nil {
+	if err := contract.check(s.info, s.hardware().feat); err != nil {
 		return core.Decision{}, err
 	}
 	d := sourceLimitedDecision(s.decision, s.info, &contract)
@@ -702,7 +702,7 @@ func (s *Session) CheckSwap(info core.MediaInfo) error {
 	if s.contract == nil {
 		return nil
 	}
-	return s.contract.check(info, s.m.feat)
+	return s.contract.check(info, s.hardware().feat)
 }
 
 // CanSwapToVideoCopy reports whether any replacement input could switch the

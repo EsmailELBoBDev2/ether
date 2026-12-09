@@ -464,8 +464,9 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	// Software renditions can briefly overlap while the replacement publishes.
 	// Hardware handoffs drain first, even when there is spare device capacity.
 	s.stopHandoffLocked()
+	hw := s.hardware()
 	next := s.runPlanLocked(seg).decision
-	mayUseHardware := !s.forceCPU && (runSpec{Decision: next, Info: s.info, Accel: s.m.hw, Features: s.m.feat}).usesHW()
+	mayUseHardware := !s.forceCPU && (runSpec{Decision: next, Info: s.info, Accel: hw.hw, Features: hw.feat}).usesHW()
 	overlap := !s.serialRungs && !mayUseHardware && s.cur != nil && !s.cur.hw && !s.cur.rtx &&
 		!s.cur.finished && !s.cur.stopped && s.cur.track != s.wantTrack && len(s.rungs) > 1 && !s.liveInput
 	if overlap {
@@ -544,7 +545,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	if seg < 0 {
 		seg = 0
 	}
-	accel := s.m.hw
+	accel := hw.hw
 	if s.forceCPU {
 		accel = core.HWAccel{Name: AccelNone}
 	}
@@ -598,7 +599,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		InitName:             fmt.Sprintf("init-%d.mp4", s.runSeq),
 		AudioConfigName:      fmt.Sprintf("adts-%d.aac", s.runSeq),
 		Accel:                accel,
-		Features:             s.featuresLocked(),
+		Features:             s.featuresForLocked(hw),
 		BigProbe:             bigProbe,
 		InBandHeaders:        (s.forceCPU || rampClock || s.sourceLimitKbps > 0) && s.container == ContainerFMP4,
 		Protocol:             s.proto,
@@ -953,11 +954,12 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		// may make a previously valid bounded AAC seek unsuitable.
 		err = graphFailure(spec)
 	}
+	runHW := hw
 	var finishTone func(Process)
 	if err == nil {
-		finishTone = s.m.admitVAAPITone(&spec, s.id)
+		finishTone = s.m.admitVAAPIToneFor(runHW, &spec, s.id)
 		if spec.vaapiToneDecision != nil && spec.vaapiToneDecision.Route == "unavailable" {
-			s.m.recordVAAPITone(spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
+			s.m.recordVAAPIToneFor(runHW, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
 			if spec.vaapiToneDecision.contended {
 				err = ErrVAAPIToneCapacity
 			} else {
@@ -968,7 +970,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	if err == nil {
 		if !spec.ArchiveInput && needsCopyKeyframe(spec) {
 			probeCtx, cancelProbe := stopContext(stopping)
-			spec.SeekFrom, spec.HasSeekFrom = s.m.copyKeyframeBefore(probeCtx, spec)
+			spec.SeekFrom, spec.HasSeekFrom = s.m.copyKeyframeBeforeFor(probeCtx, runHW.ffprobe, spec)
 			cancelProbe()
 		}
 		args = buildArgs(spec)
@@ -1004,7 +1006,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	if err == nil && proc == nil && spec.MeasuredArchive {
 		ctx, cancel := stopContext(stopping)
-		proc, args, err = s.m.startArchiveRun(ctx, spec, runDir, stdout, stderr)
+		proc, args, err = s.m.startArchiveRunFor(ctx, runHW.ffmpeg, spec, runDir, stdout, stderr)
 		cancel()
 	} else if err == nil && proc == nil {
 		args, r.previewTap = s.m.appendPreviewTap(spec, args, sequence)
@@ -1017,7 +1019,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 			case <-launchCtx.Done():
 			}
 		}()
-		proc, err = startHardwareCommand(launchCtx, s.m.runner, Command{Path: s.m.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
+		proc, err = startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
 			hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device,
 			hardwareRejectedParameters: func() bool { return safeHardwareParameterRetry(spec, r.stderr.String()) },
 			Stderr:                     spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
@@ -1068,7 +1070,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		s.decision.Enhancement.State = "starting"
 		s.decision.Enhancement.Reason = "waiting for enhanced segments from NVEncC/NGX"
 	}
-	s.m.recordVAAPITone(spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
+	s.m.recordVAAPIToneFor(runHW, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
 	if s.adaptiveHLS {
 		s.adaptiveLastRequest = s.m.now()
 	}
@@ -1236,10 +1238,14 @@ func (s *Session) reapUnpublishedLocked(r *run, proc Process) {
 }
 
 func (s *Session) featuresLocked() features {
-	if s == nil || s.m == nil {
+	return s.featuresForLocked(s.hardware())
+}
+
+func (s *Session) featuresForLocked(st *hardwareState) features {
+	if s == nil || s.m == nil || st == nil {
 		return features{}
 	}
-	f := s.m.feat
+	f := st.feat
 	if len(s.deniedFilters) == 0 {
 		return f
 	}

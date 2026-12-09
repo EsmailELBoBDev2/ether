@@ -202,9 +202,29 @@ func (t *Thumbnails) PreviewWidth() int {
 	return t.width
 }
 
+// SetFFmpeg updates the FFmpeg executable used for future thumbnail and seek
+// preview extraction runs.
+func (t *Thumbnails) SetFFmpeg(path string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.ffmpeg = path
+	t.mu.Unlock()
+}
+
+func (t *Thumbnails) ffmpegPath() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.ffmpeg
+}
+
 // EnsureTrickplay implements core.TrickplayProvider.
 func (t *Thumbnails) EnsureTrickplay(_ context.Context, src core.TrickplaySource) {
-	if src.ReleaseID == "" || src.InputURL == "" || t.ffmpeg == "" || (len(src.Info.Streams) > 0 && src.Info.Video() == nil) {
+	if src.ReleaseID == "" || src.InputURL == "" || t.ffmpegPath() == "" || (len(src.Info.Streams) > 0 && src.Info.Video() == nil) {
 		return
 	}
 	t.mu.Lock()
@@ -728,7 +748,7 @@ func (t *Thumbnails) extractFrame(ctx context.Context, input string, at time.Dur
 	defer cancel()
 	var stdout, stderr bytes.Buffer
 	err := t.runner.Run(ctx, Command{
-		Path:   t.ffmpeg,
+		Path:   t.ffmpegPath(),
 		Args:   thumbArgs(input, at, t.width, t.quality),
 		Stdout: &stdout,
 		Stderr: &stderr,

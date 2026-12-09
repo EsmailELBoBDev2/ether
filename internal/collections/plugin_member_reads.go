@@ -3,7 +3,6 @@ package collections
 import (
 	"context"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 

@@ -875,6 +875,12 @@ func (h *recordingHost) CallHost(ctx context.Context, name string, raw json.RawM
 		return json.RawMessage(`{"name":"movie.mkv","path":"movie.mkv","dir":false,"size":1024}`), nil
 	case "notify.owner":
 		return json.RawMessage("null"), nil
+	case "calendar.active":
+		ok, err := plugins.CalendarActive(raw, time.Now())
+		if err != nil {
+			return nil, &wasm.Fault{Code: "bad_arguments", Message: err.Error()}
+		}
+		return json.Marshal(ok)
 	case "ai.complete":
 		if h.man.Ether == nil || !plugins.AIPermissionAllowsComplete(h.man.Ether.Permissions.AI) {
 			return nil, wasm.Forbidden("ai: complete permission not declared")

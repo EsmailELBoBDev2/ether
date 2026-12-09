@@ -33,10 +33,15 @@ export function ContentScopePicker({
   spec: Pick<CollectionSpec, "id" | "contentScope" | "mediaType">;
   onChange: (patch: Pick<CollectionSpec, "contentScope" | "mediaType">) => void;
 }) {
-  const libraries = useCollectionLibraries().filter(
-    (library) => !library.collectionId || String(library.collectionId) !== spec.id,
-  );
   const selected = spec.contentScope ?? scopeForType(spec.mediaType);
+  // A library made from a collection is that collection's output, not a pool
+  // of titles: collections draw from content libraries only. One saved
+  // before this rule stays listed so it can be removed.
+  const libraries = useCollectionLibraries().filter(
+    (library) =>
+      !library.collectionId ||
+      (String(library.collectionId) !== spec.id && selected.includes(library.value)),
+  );
   return (
     <ChipGroup
       ariaLabel={t("Contains")}

@@ -429,6 +429,7 @@ type candidateCheck struct {
 	done             chan struct{}
 	cancel           context.CancelFunc
 	result           validation                       // immutable after done closes
+	finished         time.Time                        // when result was set; read only after done closes
 	retrySpeculative func(context.Context) validation // foreground may admit work speculation refused
 	shortLocalProbe  bool
 }
@@ -494,7 +495,13 @@ func (c *candidateChecks) start(ctx context.Context, s *Service, rel core.Releas
 		shortLocalProbe: rel.GrantedLocalFile() && core.IsBackgroundFileProbe(ctx),
 	}
 	c.all = append(c.all, f)
-	go func() { defer close(f.done); defer cancel(); defer stop(); f.result = s.validateOne(ctx, rel) }()
+	go func() {
+		defer close(f.done)
+		defer cancel()
+		defer stop()
+		f.result = s.validateOne(ctx, rel)
+		f.finished = time.Now()
+	}()
 	return f
 }
 

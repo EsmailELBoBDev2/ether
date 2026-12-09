@@ -326,6 +326,7 @@ globalThis.ether = (() => {
     ai: { complete: (req) => call("ai.complete", [req == null ? {} : req]) },
     media: { probe: (source) => call("media.probe", [source == null ? {} : source]) },
     notify: { owner: (text) => call("notify.owner", [text]) },
+    calendar: { active: (when) => call("calendar.active", [when == null ? {} : when]) },
   };
   return ether;
 })();

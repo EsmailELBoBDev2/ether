@@ -166,10 +166,11 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 
 func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
-	original := ""
-	if s.title != nil {
-		original = s.title.Language
-	}
+	// Health checks of this selection warm the open and probe of a release
+	// whose plan is ready while its sample still runs (early_warm.go).
+	ctx, warms := m.withEarlyWarms(ctx)
+	defer warms.close()
+	original := m.titleOriginalLanguage(s.title)
 	isSlot := core.IsExplicitVersionSlotSelector(s.prefer)
 	auto := !s.exact && isAutoVersionSelector(s.prefer)
 	hdrAuto := s.caps.Protocol == "vela" && (s.caps.DolbyVision && profile.AllowDolbyVision || s.caps.HDR10 && profile.AllowHDR)
@@ -199,7 +200,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		})
 		if len(wanted) > 0 && original != "" && releaseparse.LanguageMatch(wanted[0], original) == releaseparse.LanguageNoMatch {
 			audioSearch.SetPreference(func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
-				return audioLanguageEvidence(rel, info, wanted[:1])
+				return audioLanguageEvidenceFor(rel, info, wanted[:1], original)
 			})
 		}
 	}
@@ -594,7 +595,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			fromResume = false
 			var err error
 			if len(audioRejected) > 0 {
-				alternates = m.audioSearchAlternates(audioSearch, wanted, fallbackLanguage, alternates)
+				alternates = m.audioSearchAlternates(audioSearch, wanted, fallbackLanguage, original, alternates)
 			}
 			resolveCtx := ctx
 			if continuing {
@@ -1431,6 +1432,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	}
 	src, finish, err := m.openSource(openCtx, s.sources, res)
 	m.log.Debug("playback candidate open", "session", s.id, "release", res.Release.ID, "duration", time.Since(openStarted), "ok", err == nil)
+	m.noteLiveOpen(ctx, s.id, res, time.Since(openStarted), err)
 	if err != nil {
 		m.rememberOpenFailure(s, res.Release, err)
 		if !pinned && permanentSourceFailure(err) {
@@ -1597,6 +1599,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	}
 	cancel()
 	probeDuration := time.Since(probeStarted)
+	m.noteLiveProbe(ctx, s.id, res, prober, perr == nil && info != nil, probeStarted, probeDuration)
 	var mi core.MediaInfo
 	switch {
 	case g.sourceFailure() != nil || g.articleMissing.Load():
@@ -3495,7 +3498,8 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 		if g.res.VersionSelector != "" && !isAutoVersionSelector(g.res.VersionSelector) {
 			selector = g.res.VersionSelector
 		} else {
-			selector = s.prefer
+			// A slot's listed release opened exactly records the slot.
+			selector = s.recordedSelector(g.res)
 		}
 		if selector == core.VersionCopySelector {
 			selector = g.releaseID()
@@ -3919,20 +3923,28 @@ func (m *Manager) wantedAudioLanguages(s *session, profile core.QualityProfile) 
 	return wanted, original
 }
 
-func (m *Manager) baseWantedAudioLanguages(s *session, profile core.QualityProfile) ([]string, bool) {
-	if s.title == nil {
-		return nil, false
+func (m *Manager) titleOriginalLanguage(t *core.Title) string {
+	if t == nil {
+		return ""
 	}
-	orig := strings.TrimSpace(s.title.Language)
-	if orig == "" && s.title.ShowKey != 0 && m.deps.Catalog != nil {
+	orig := strings.TrimSpace(t.Language)
+	if orig == "" && t.ShowKey != 0 && m.deps.Catalog != nil {
 		if cached, ok := m.deps.Catalog.(interface {
 			CachedGet(context.Context, core.RatingKey) (*core.Title, error)
 		}); ok {
-			if show, err := cached.CachedGet(m.ctx, s.title.ShowKey); err == nil && show != nil {
+			if show, err := cached.CachedGet(m.ctx, t.ShowKey); err == nil && show != nil {
 				orig = strings.TrimSpace(show.Language)
 			}
 		}
 	}
+	return orig
+}
+
+func (m *Manager) baseWantedAudioLanguages(s *session, profile core.QualityProfile) ([]string, bool) {
+	if s.title == nil {
+		return nil, false
+	}
+	orig := m.titleOriginalLanguage(s.title)
 	// The profile's Language (Radarr-style) decides first: Any accepts
 	// every probed track, a specific language is the wanted one.
 	profileLang := strings.ToLower(strings.TrimSpace(profile.Language))

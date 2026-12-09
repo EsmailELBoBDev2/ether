@@ -1,5 +1,6 @@
 import { pollPlexLink } from "./plex-link";
 import { t } from "../../i18n";
+import { SeasonLayer } from "../../components/SeasonLayer";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Alert, AlertDescription, Button, Card, Input, Label } from "@braedonsaunders/appkit-ui";
 import { PasswordInput, Segmented } from "../../components/fields";
@@ -8,12 +9,19 @@ import type { Bootstrap } from "../../lib/types";
 import { useVelaSkinTheme } from "../../lib/vela-skin-theme";
 import { ConnectApps } from "./ConnectApps";
 import { PortalTrakt } from "./PortalTrakt";
+import { SeasonalThemes } from "./SeasonalThemes";
 import SignInMethods, { MIN_LOCAL_PASSWORD } from "./SignInMethods";
 
 const SESSION_KEY = "ether.viewerPortal";
 const CODE_LENGTH = 6;
 type Method = "plex" | "local";
-type Viewer = { id: number; username?: string; title?: string; needsSignInSetup: boolean };
+type Viewer = {
+  id: number;
+  username?: string;
+  title?: string;
+  needsSignInSetup: boolean;
+  hasSeasons?: boolean;
+};
 type Approval = { ok: boolean; device?: string; app?: string };
 
 const APP_NAMES: Record<string, string> = {
@@ -345,6 +353,7 @@ export default function Me() {
 
   return (
     <main className="grid min-h-screen place-items-center bg-bg-subtle p-4">
+      {signedIn && viewer?.hasSeasons ? <SeasonLayer portalToken={token} /> : null}
       <div className="w-full max-w-2xl space-y-6">
         <Card className="mx-auto w-full max-w-md space-y-6 p-7 shadow-lg">
           <EtherLogo className="mx-auto w-40" />
@@ -592,6 +601,7 @@ export default function Me() {
           <>
             <ConnectApps base="/me" token={token} />
             <PortalTrakt token={token} />
+            {viewer?.hasSeasons ? <SeasonalThemes token={token} /> : null}
             <SignInMethods base="/me" token={token} />
           </>
         ) : null}

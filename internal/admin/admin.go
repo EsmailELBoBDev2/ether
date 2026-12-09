@@ -186,6 +186,17 @@ type Deps struct {
 	AuthenticatePlex func(context.Context, string) (*core.User, error)
 	LinkPlex         func(context.Context, int64, string) error
 
+	// HasSeasons reports whether any enabled plugin contributes seasonal
+	// occasions. Optional; when false or nil, UI surfaces make no season requests.
+	HasSeasons func(ctx context.Context) bool
+	// Season returns the seasonal occasion a surface shows for a viewer
+	// (plugins.ActiveSeason), or nil. Optional.
+	Season func(ctx context.Context, viewerID int64, surface string) any
+	// SeasonPrefs reads what a viewer switched off for themselves and the
+	// occasions they may choose from; SaveSeasonPrefs stores it. Optional.
+	SeasonPrefs     func(ctx context.Context, viewerID int64) (SeasonPrefs, any, error)
+	SaveSeasonPrefs func(ctx context.Context, viewerID int64, prefs SeasonPrefs) (SeasonPrefs, error)
+
 	// Extensions are owner-authenticated API subtrees keyed by relative path.
 	Extensions map[string]http.Handler
 	// PublicExtensions are API subtrees that authorise each request
@@ -588,6 +599,10 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("POST /api/setup/local", h.handleLocalSetup)
 	mux.HandleFunc("POST /api/me/login", h.handleLocalViewerLogin)
 	mux.HandleFunc("GET /api/me", h.handleMe)
+	mux.HandleFunc("GET /api/me/season", h.handleMeSeason)
+	mux.HandleFunc("GET /api/me/season/prefs", h.handleMeSeasonPrefs)
+	mux.HandleFunc("PUT /api/me/season/prefs", h.handleMeSeasonPrefs)
+	api("GET /api/season", h.handleSeason)
 	mux.HandleFunc("GET /api/me/favorite-episode-alert", h.portalFavoriteEpisodeAlert)
 	mux.HandleFunc("POST /api/me/favorite-episode-alert", h.portalFavoriteEpisodeAlert)
 	mux.HandleFunc("GET /api/me/favorites-mirror", h.portalFavoritesMirror)

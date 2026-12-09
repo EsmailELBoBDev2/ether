@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
 
@@ -88,6 +89,7 @@ func (s *Service) Close() error {
 	s.bgClosed = true
 	s.bgCancel()
 	s.bgMu.Unlock()
+	s.clearVersionPrechecks()
 	s.bgWG.Wait()
 	s.SetBus(nil)
 	return nil
@@ -138,17 +140,118 @@ func (s *Service) resolution(key core.RatingKey, cands []candidate, winner int, 
 		chosen = append(chosen, c)
 		return false
 	})
-	ct := tr.Candidates[cands[winner].trace]
-	res.HealthVerified = ct.HealthChecked && ct.Healthy && !tr.Unverified
-	if tr.preferredRelease != cands[winner].rel.ID && winner > 0 && !ct.Pinned {
+	wct := &tr.Candidates[cands[winner].trace]
+	res.HealthVerified = wct.HealthChecked && wct.Healthy && !tr.Unverified
+	if tr.preferredRelease != cands[winner].rel.ID && winner > 0 && !wct.Pinned {
 		tr.PlaybackReason = rankedFallbackReason(cands[:winner], tr)
 		res.SelectionDetail = tr.PlaybackReason
+	}
+	if tr.preferredRelease != cands[winner].rel.ID && !wct.Pinned {
+		if reason := preScoreWinnerReason(cands, winner, tr); reason != "" {
+			note := "ranked ahead of higher-scored release: " + reason
+			if !strings.Contains(wct.CompatibilityReason, note) {
+				wct.CompatibilityReason = strings.TrimPrefix(wct.CompatibilityReason+"; "+note, "; ")
+			}
+		}
 	}
 	if cands[winner].fallback || cands[winner].belowScore {
 		res.QualityFallback = qualityFallbackReason(cands[winner].rel, tr)
 		tr.Downgrade = res.QualityFallback
 	}
 	return res
+}
+
+func preScoreWinnerReason(cands []candidate, winner int, tr *Trace) string {
+	if tr == nil || winner < 0 || winner >= len(cands) {
+		return ""
+	}
+	win := cands[winner]
+	if win.trace < 0 || win.trace >= len(tr.Candidates) {
+		return ""
+	}
+	winTrace := tr.Candidates[win.trace]
+	if winTrace.Pinned || win.keys.addonOrder > 0 {
+		return ""
+	}
+	var best *candidate
+	bestScore := winTrace.Score
+	consider := func(c candidate) {
+		if c.rel.ID == win.rel.ID || c.trace < 0 || c.trace >= len(tr.Candidates) {
+			return
+		}
+		ct := tr.Candidates[c.trace]
+		if ct.Rejected || (ct.HealthChecked && !ct.Healthy) {
+			return
+		}
+		if ct.Score > bestScore {
+			copy := c
+			best = &copy
+			bestScore = ct.Score
+		}
+	}
+	for _, fb := range win.fallbacks {
+		consider(fb)
+	}
+	for _, c := range cands[winner+1:] {
+		consider(c)
+		for _, fb := range c.fallbacks {
+			consider(fb)
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	bestTrace := tr.Candidates[best.trace]
+	switch {
+	case !win.identityWeak && best.identityWeak:
+		return "stronger title identity match"
+	case win.localFirst && !best.localFirst:
+		return "local file preferred"
+	case !win.audioUnverified && best.audioUnverified:
+		return "verified required audio language"
+	case win.audioEvidence > best.audioEvidence:
+		return "confirmed preferred audio language"
+	case win.trackPreference > best.trackPreference:
+		return "preferred audio language track"
+	case !win.belowScore && best.belowScore:
+		return "meets profile minimum custom format score"
+	case win.belowScore && best.belowScore && win.counted > best.counted:
+		return "closer to profile minimum custom format score"
+	case !win.fallback && best.fallback:
+		return "matches profile preferred quality"
+	case win.fallback && best.fallback && win.keys.height > best.keys.height:
+		return "closer fallback resolution"
+	case win.policy.Fallback < best.policy.Fallback:
+		return "preferred by profile release rules"
+	case win.langOK && !best.langOK:
+		return "accepted audio language"
+	case win.bandwidth > best.bandwidth:
+		return "fits client connection bandwidth"
+	case win.keys.sourceBand < best.keys.sourceBand:
+		return "preferred source priority band"
+	case win.seasonEvidence && !best.seasonEvidence:
+		return "explicit season match"
+	case win.keys.position > best.keys.position:
+		return "higher profile quality tier"
+	case !releaseparse.IsStereo(win.rel.Info.Stereo3D) && releaseparse.IsStereo(best.rel.Info.Stereo3D):
+		return "2D version preferred over 3D"
+	case win.subtitlePriority && !best.subtitlePriority:
+		return "preferred subtitle language"
+	case win.keys.revision > best.keys.revision:
+		return "repack/proper revision"
+	case winTrace.DevicePreference != "":
+		return winTrace.DevicePreference
+	case bestTrace.Route == "usenet provider backing off":
+		return "higher-scored source on backing-off Usenet provider"
+	case releaseparse.IsStereo(win.rel.Info.Stereo3D) && !releaseparse.IsStereo(best.rel.Info.Stereo3D):
+		return "3D version preferred by profile"
+	case win.knownVideoCopy() && !best.knownVideoCopy():
+		return "direct-play video stream"
+	case winTrace.Route != "":
+		return ""
+	default:
+		return "higher pre-score ranking tier"
+	}
 }
 
 // resolutionSkipping is resolution with the caller deciding which

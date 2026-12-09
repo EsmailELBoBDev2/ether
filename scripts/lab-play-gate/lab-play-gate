@@ -547,7 +547,7 @@ def jellyfin_cards(tree):
             yield title, point
 
 
-def jellyfin_local(lab, device, tree):
+def jellyfin_library(lab, device, tree, library):
     for _ in range(5):
         if "GridView desc='My media'" in tree:
             break
@@ -562,7 +562,7 @@ def jellyfin_local(lab, device, tree):
         focused = next((point for line, _, point in nodes(row)
                         if "ComposeView" in line and ",focused" in line), None)
         current = next((i for i, (_, point) in enumerate(cards) if point == focused), None)
-        wanted = next((i for i, (name, _) in enumerate(cards) if name == "Local Test"), None)
+        wanted = next((i for i, (name, _) in enumerate(cards) if name == library), None)
         if wanted is not None and current == wanted:
             lab.press(device, "ok")
             return lab.tree(device)
@@ -574,13 +574,27 @@ def jellyfin_local(lab, device, tree):
             direction = "right" if wanted > current else "left"
             lab.press(device, f"{direction}*{abs(wanted - current)}")
         tree = lab.tree(device)
-    raise Unavailable("Local Test library is absent from Jellyfin My media")
+    raise Unavailable(f"{library} library is absent from Jellyfin My media")
+
+
+def jellyfin_cold_grid(lab, device, tree, recent):
+    for _ in range(12):
+        if "Showing All items from 'Movies'" not in tree:
+            raise Unavailable("Jellyfin did not open the lab Movies library")
+        title = next((labels[0] for line, labels, _ in nodes(tree)
+                      if "id=title " in line and labels), None)
+        if title and normalization(title) not in recent:
+            return title
+        lab.press(device, "right")
+        tree = lab.tree(device)
+    raise Unavailable("No cold catalogue movie was visible in Jellyfin Movies")
+
 
 
 def jellyfin_prepare(lab, device, kind, recent, tree):
     if kind == "local":
         title = LOCAL_TITLE
-        tree = jellyfin_local(lab, device, tree)
+        tree = jellyfin_library(lab, device, tree, "Local Test")
         if "Showing All items from 'Local Test'" not in tree:
             raise Unavailable("Jellyfin did not open Local Test")
         if locate(tree, label=title, marker="id=title "):
@@ -595,10 +609,12 @@ def jellyfin_prepare(lab, device, kind, recent, tree):
         choice = next(((i, name) for i, (name, _) in enumerate(jellyfin_cards(row))
                        if normalization(name) not in recent), None)
         if choice is None:
-            raise Unavailable("No cold movie was visible in Jellyfin's lab movie row")
-        index, title = choice
-        if index:
-            lab.press(device, f"right*{index}")
+            tree = jellyfin_library(lab, device, tree, "Movies")
+            title = jellyfin_cold_grid(lab, device, tree, recent)
+        else:
+            index, title = choice
+            if index:
+                lab.press(device, f"right*{index}")
         lab.press(device, "ok")
     tree = lab.tree(device)
     if not locate(tree, label=title, marker="id=fdTitle "):
@@ -711,7 +727,7 @@ def run_clients(ether, lab, details):
                             and locate(tree, label="Local Test"))):
                     prepare = findroid_prepare if package == FINDROID else jellyfin_prepare
                     run_pair(ether, lab, details, device, package,
-                             lambda kind: prepare(lab, device, kind, recent,
+                             lambda kind: prepare(lab, device, kind, recent | local_movies[1],
                                                   open_app(lab, device, package, reset=True)), recent)
                     return
                 if not any(marker.lower() in tree.lower() for marker in

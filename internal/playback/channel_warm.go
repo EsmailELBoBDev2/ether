@@ -25,11 +25,21 @@ func (m *Manager) scheduleChannelWindowLocked(e *warmEntry, at time.Duration) bo
 	m.channelWarmActive++
 	m.wg.Add(1)
 	res := *e.res
+	ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
+	e.windowCancel = cancel
 	go func() {
 		defer m.wg.Done()
-		defer func() { m.mu.Lock(); e.windowRunning = false; m.channelWarmActive--; m.mu.Unlock() }()
-		ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
-		defer cancel()
+		defer func() {
+			cancel()
+			m.mu.Lock()
+			e.windowRunning = false
+			e.windowCancel = nil
+			m.channelWarmActive--
+			m.mu.Unlock()
+		}()
+		if ctx.Err() != nil {
+			return
+		}
 		if err := m.deps.Engine.Prefetch(ctx, res.Release.ID, res.NZB, lo, n); err != nil && ctx.Err() == nil {
 			m.log.Debug("channel join prefetch incomplete", "release", res.Release.ID, "offset", lo, "err", err)
 		}

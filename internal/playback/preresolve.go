@@ -60,7 +60,8 @@ type warmEntry struct {
 	offset        time.Duration
 	windowAt      time.Time
 	windowRunning bool
-	profileKey    string // profileKey of profileObj
+	windowCancel  context.CancelFunc // Manager.mu
+	profileKey    string             // profileKey of profileObj
 	profileObj    core.QualityProfile
 	caps          core.ClientCaps
 	done          chan struct{}
@@ -221,7 +222,11 @@ func (e *warmEntry) releaseOpeningClaim() {
 	}
 }
 
+// abort cancels the entry's speculative work. The caller holds Manager.mu.
 func (e *warmEntry) abort() {
+	if e.windowCancel != nil {
+		e.windowCancel()
+	}
 	e.cancelMu.Lock()
 	e.aborted = true
 	cancelOpening := !e.openingClaimedLocked()
@@ -1866,6 +1871,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	e.cancelMu.Unlock()
 	if e.probe == nil {
 		if warmID == id {
+			e.abort()
 			delete(m.warm, warmID)
 		}
 	} else {

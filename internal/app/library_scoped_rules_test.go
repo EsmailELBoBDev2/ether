@@ -727,8 +727,9 @@ func TestFilteredLibraryFillsRecentAndRatedRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	tab := a.libraryRowsTab(ctx, lib.ID)
+	skipHome := false // isolate candidate fill from the separately tested Home dedupe policy
 	if _, err := a.personalize.SavePage(ctx, core.RowPage{
-		Key: core.LibraryPage(lib.ID, tab), ListOrder: true, Rows: []core.Row{
+		Key: core.LibraryPage(lib.ID, tab), ListOrder: true, SkipHome: &skipHome, Rows: []core.Row{
 			{Source: core.RowSource{Kind: "top-rated"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
 			{Source: core.RowSource{Kind: "recently-added"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
 		},

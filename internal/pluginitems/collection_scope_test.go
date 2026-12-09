@@ -434,6 +434,18 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	if err != nil || len(page.Items) != 20 || page.Items[0].ID != "row-2530" {
 		t.Fatalf("custom policy ranked page = %+v, %v", page, err)
 	}
+	purge, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer purge.Rollback()
+	if err := store.PurgeViewer(ctx, purge, 1); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := purge.QueryRowContext(ctx, "SELECT COUNT(*) FROM plugin_collection_rank_admission WHERE user_id=1").Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("viewer purge left %d rank buckets: %v", remaining, err)
+	}
 }
 
 func TestCollectionSearchPostingsFollowItemUpdates(t *testing.T) {

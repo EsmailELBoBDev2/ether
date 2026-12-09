@@ -41,11 +41,10 @@ func init() {
 		}
 	}
 	store.RegisterLocalTable(collectionAdmission)
+	// The owning watch rows drive both operations through their triggers.
+	// Deleting the buckets before state purges would subtract twice.
 	store.RegisterViewerMerge("pluginitems", []string{collectionAdmission}, func(context.Context, *sql.Tx, int64, int64) error { return nil })
-	store.RegisterViewerPurge("pluginitems", []string{collectionAdmission}, func(ctx context.Context, tx *sql.Tx, id int64) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_rank_admission WHERE user_id=?`, id)
-		return err
-	})
+	store.RegisterViewerPurge("pluginitems", []string{collectionAdmission}, func(context.Context, *sql.Tx, int64) error { return nil })
 }
 
 func collectionRankWatchKey(row string) string {
@@ -66,7 +65,6 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_admission (
  prefix TEXT COLLATE %s NOT NULL,user_id BIGINT NOT NULL,rating_level BIGINT NOT NULL,score_band BIGINT NOT NULL,total BIGINT NOT NULL,
  PRIMARY KEY(collection_id,library_id,scope,ordering,prefix,user_id,rating_level,score_band)
 );
-CREATE INDEX IF NOT EXISTS plugin_collection_admission_viewer ON plugin_collection_rank_admission(user_id) WHERE user_id>0;
 CREATE INDEX IF NOT EXISTS plugin_collection_rank_key ON plugin_collection_rank_rows(rating_key);
 CREATE INDEX IF NOT EXISTS plugin_collection_admission_empty ON plugin_collection_rank_admission(collection_id,library_id,scope,ordering) WHERE total=0;
 `, collation)

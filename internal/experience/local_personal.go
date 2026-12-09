@@ -282,9 +282,15 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 	batch.Offset = 0
 	batch.Limit = 200
 	check := q
-	check.Watched = nil // The stored listing applied it before paging.
-	if q.Watched == nil {
+	if q.Favorite != nil && *q.Favorite {
+		// A positive favorite filter can start from the viewer's liked keys
+		// even when the client also asks for a particular watch status.
+		batch.Watched = nil
 		check.Favorite = nil
+	} else if q.Watched == nil {
+		check.Favorite = nil
+	} else {
+		check.Watched = nil
 	}
 	if strings.EqualFold(check.Level, "folder") {
 		// The Folders view lists root folders alongside root personal videos.
@@ -293,7 +299,7 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 	var kept []core.Title
 	// For an order already supplied by the store, stop at the requested
 	// page and one lookahead item even when a secondary filter is present.
-	early := q.Sort == "" && q.AdjacentTo == 0 && q.StartAt == 0 && q.Limit > 0
+	early := personalPassThroughSort(q.Sort) && q.AdjacentTo == 0 && q.StartAt == 0 && q.Limit > 0
 	startAt := max(q.Offset, 0)
 	for {
 		page, err := s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, batch)

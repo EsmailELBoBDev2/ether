@@ -426,31 +426,66 @@ func hasTMDBArtwork(t *core.Title) bool {
 	return false
 }
 
+func (a *App) sourceArtworkVariants(ctx context.Context, t *core.Title, source core.MetadataSource) *core.Artwork {
+	if t == nil || a.catalog == nil || source == nil || !source.Configured() || !source.Capabilities().Images {
+		return nil
+	}
+	ref, err := a.catalog.TitleSourceRef(ctx, t, source)
+	if err != nil {
+		return nil
+	}
+	got, err := source.Images(ctx, ref)
+	if err != nil || (len(got.Posters) == 0 && len(got.Backdrops) == 0) {
+		return nil
+	}
+	return &got
+}
+
 func (a *App) artworkVariants(ctx context.Context, t *core.Title, lang string) (overlays.Artwork, error) {
 	var images *core.Artwork
-	switch {
-	case a.catalog.TMDBConfigured() && hasTMDBArtwork(t):
-		var err error
-		images, err = a.tmdb.ArtworkVariants(ctx, t, lang)
-		if err != nil {
-			return overlays.Artwork{}, err
+	if t != nil && a.catalog != nil {
+		if sourceID, err := a.libraryMetadataSource(ctx, t); err == nil && sourceID != "" && sourceID != core.MetadataTMDB {
+			images = a.sourceArtworkVariants(ctx, t, a.catalog.MetadataSources().Get(sourceID))
 		}
-	case t != nil && t.IDs.TVDB > 0:
-		source := a.catalog.MetadataSources().Get(core.MetadataTVDB)
-		if source == nil || !source.Configured() || !source.Capabilities().Images {
-			return overlays.Artwork{}, nil
+	}
+	if images == nil {
+		switch {
+		case a.catalog.TMDBConfigured() && hasTMDBArtwork(t):
+			var err error
+			images, err = a.tmdb.ArtworkVariants(ctx, t, lang)
+			if err != nil {
+				return overlays.Artwork{}, err
+			}
+		case t != nil && t.IDs.TVDB > 0:
+			source := a.catalog.MetadataSources().Get(core.MetadataTVDB)
+			if source == nil || !source.Configured() || !source.Capabilities().Images {
+				return overlays.Artwork{}, nil
+			}
+			var err error
+			got, err := source.Images(ctx, core.ProviderRef{Source: source.ID(), ID: strconv.FormatInt(t.IDs.TVDB, 10), Type: t.Type})
+			if errors.Is(err, core.ErrUnsupported) || errors.Is(err, core.ErrNotFound) {
+				return overlays.Artwork{}, nil
+			}
+			if err != nil {
+				return overlays.Artwork{}, err
+			}
+			images = &got
+		default:
+			if t != nil && a.catalog != nil {
+				for _, source := range a.catalog.MetadataSources().Configured() {
+					if source.ID() == core.MetadataTMDB || source.ID() == core.MetadataTVDB {
+						continue
+					}
+					if got := a.sourceArtworkVariants(ctx, t, source); got != nil {
+						images = got
+						break
+					}
+				}
+			}
+			if images == nil {
+				return overlays.Artwork{}, nil
+			}
 		}
-		var err error
-		got, err := source.Images(ctx, core.ProviderRef{Source: source.ID(), ID: strconv.FormatInt(t.IDs.TVDB, 10), Type: t.Type})
-		if errors.Is(err, core.ErrUnsupported) || errors.Is(err, core.ErrNotFound) {
-			return overlays.Artwork{}, nil
-		}
-		if err != nil {
-			return overlays.Artwork{}, err
-		}
-		images = &got
-	default:
-		return overlays.Artwork{}, nil
 	}
 	out := overlays.Artwork{}
 	for _, img := range images.Posters {

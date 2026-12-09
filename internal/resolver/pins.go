@@ -560,10 +560,16 @@ func (s *Service) MappedArrGrab(ctx context.Context, req core.ResolveRequest) st
 }
 
 func (s *Service) arrFilesFor(ctx context.Context, req core.SearchRequest) []core.Release {
+	var out []core.Release
 	if provider, ok := s.indexer.(core.ArrFileIndexer); ok {
-		return provider.ArrFileReleases(ctx, req)
+		out = append(out, provider.ArrFileReleases(ctx, req)...)
 	}
-	return nil
+	// Native local files ride the same "local files first" path as Arr
+	// files, so the owner's preference follows the data (0.4).
+	if provider, ok := s.indexer.(core.NativeLocalFileIndexer); ok {
+		out = append(out, provider.NativeLocalFileReleases(ctx, req)...)
+	}
+	return out
 }
 
 func (s *Service) usableArrGrab(key core.RatingKey, rel core.Release) bool {

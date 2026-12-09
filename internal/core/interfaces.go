@@ -774,6 +774,12 @@ type ArrFileIndexer interface {
 	ArrFileReleases(context.Context, SearchRequest) []Release
 }
 
+// NativeLocalFileIndexer lists matching native local files (internal/localmedia)
+// without querying remote indexers. Releases carry GUID "local-file:<id>".
+type NativeLocalFileIndexer interface {
+	NativeLocalFileReleases(context.Context, SearchRequest) []Release
+}
+
 type ResolveRequest struct {
 	// RecoveryMaxHeight constrains fresh source discovery after repeated
 	// playback stalls, including when the original quality floor was higher.

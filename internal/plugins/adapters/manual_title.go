@@ -51,8 +51,38 @@ func (s *StreamSources) SetManualSource(fn func(context.Context, core.RatingKey)
 
 func (s *StreamSources) attachedReleases(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
 	arr := s.ArrFileReleases(ctx, req)
+	local := s.NativeLocalFileReleases(ctx, req)
 	manual, err := s.manualReleases(ctx, req)
-	return append(arr, manual...), err
+	out := append(arr, local...)
+	return append(out, manual...), err
+}
+
+// NativeLocalFileReleases lists native local-file releases (0.4) without
+// querying remote indexers.
+func (s *StreamSources) NativeLocalFileReleases(ctx context.Context, req core.SearchRequest) []core.Release {
+	if s.localFiles == nil {
+		return nil
+	}
+	return s.localFiles(ctx, req)
+}
+
+// SetLocalFiles wires the native local-files lookup, prepare and open
+// hooks, parallel to SetArrFiles.
+func (s *StreamSources) SetLocalFiles(search func(context.Context, core.SearchRequest) []core.Release,
+	prepare func(context.Context, core.Release) ([]byte, error), open func(context.Context, string) (*os.File, error)) {
+	s.localFiles, s.localPrepare, s.localOpen = search, prepare, open
+}
+
+// SetLocalFilePresence wires the indexed native local-file presence check.
+func (s *StreamSources) SetLocalFilePresence(fn func(context.Context, core.SearchRequest) bool) {
+	s.localHasFile = fn
+}
+
+func (s *StreamSources) openLocalFile(ctx context.Context, ref string) (*os.File, error) {
+	if s.localOpen == nil {
+		return nil, core.ErrNotAvailable
+	}
+	return s.localOpen(ctx, ref)
 }
 
 func (s *StreamSources) ArrFileReleases(ctx context.Context, req core.SearchRequest) []core.Release {

@@ -329,6 +329,50 @@ func (s *Service) CreateCollection(ctx context.Context, name string, collectionI
 	return lib, nil
 }
 
+// CreateLocalFolders saves a native local-files library (0.4). It has no
+// media type: movies, shows and personal video are worked out per file by
+// internal/localmedia. Its catalogue membership source is "local:<id>",
+// maintained by localmedia in libraries_catalogue_members.
+func (s *Service) CreateLocalFolders(ctx context.Context, name string, p core.Presentations, options ...CreateOption) (core.Library, error) {
+	name = strings.TrimSpace(name)
+	slug := slugify(name)
+	if name == "" || slug == "" {
+		return core.Library{}, fmt.Errorf("%w: local folders library needs a name with letters or digits", ErrInvalid)
+	}
+	if err := validatePresentations(p); err != nil {
+		return core.Library{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return core.Library{}, err
+	}
+	defer tx.Rollback()
+	id, err := nextID(ctx, tx)
+	if err != nil {
+		return core.Library{}, err
+	}
+	key, err := freeKey(ctx, tx, slug)
+	if err != nil {
+		return core.Library{}, err
+	}
+	lib := core.Library{
+		ID: id, Key: key, Name: name, Source: core.LibraryLocalFolders,
+		Present: p, Sort: int(id),
+	}
+	for _, option := range options {
+		option(&lib)
+	}
+	lib, err = s.insert(ctx, tx, lib)
+	if err != nil {
+		return core.Library{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return core.Library{}, err
+	}
+	s.changed()
+	return lib, nil
+}
+
 // CollectionMember reports whether key is a shared member of the owner
 // collection collectionID: one indexed read of collections_members by
 // (spec_id, key). A deleted collection has no members and reports false,

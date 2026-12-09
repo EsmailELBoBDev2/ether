@@ -200,13 +200,14 @@ type Release struct {
 	IndexerSubtitles []string `json:"indexerSubtitles,omitempty"`
 }
 
-// GrantedLocalFile identifies direct media from an Arr path mapping or a
+// GrantedLocalFile identifies direct media from an Arr path mapping, a
+// native local file (internal/localmedia, GUID "local-file:<id>"), or a
 // plugin's folder grant. Arr .strm links have no local media size.
 func (r Release) GrantedLocalFile() bool {
 	if r.Protocol != "direct" {
 		return false
 	}
-	if strings.HasPrefix(r.GUID, "arr-file:") {
+	if strings.HasPrefix(r.GUID, "arr-file:") || strings.HasPrefix(r.GUID, "local-file:") {
 		return r.Size > 0
 	}
 	rest, ok := strings.CutPrefix(r.GUID, "plugin:")

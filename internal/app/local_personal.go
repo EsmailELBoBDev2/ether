@@ -113,6 +113,17 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 	}
 
 	incFolders, incVideos := personalQueryKinds(q)
+	// Personal titles carry no rating, genre or label. The share policy
+	// applies uniformly to the items of each kind, so a denied kind can
+	// be excluded before its index is read.
+	if incFolders {
+		t := personalFolderTitle(localmedia.PersonalFolder{ID: 1, LibraryID: lib.ID})
+		incFolders = experience.TitleAllowed(surfaceViewerPolicy{app: l.app}, active, &t)
+	}
+	if incVideos {
+		t := personalItemTitle(localmedia.PersonalItem{FileID: 1, LibraryID: lib.ID})
+		incVideos = experience.TitleAllowed(surfaceViewerPolicy{app: l.app}, active, &t)
+	}
 	if !incFolders && !incVideos {
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}

@@ -47,7 +47,7 @@ CREATE TABLE local_import_state (
 	store.Register("localmedia", 4, schemaV4SQLite)
 	store.RegisterDialect("localmedia", 4, store.Postgres, schemaV4Postgres)
 	store.Register("localmedia", 5, personalIndexMigration(store.SQLite))
-	store.RegisterRestore("localmedia_personal_index", restorePersonalIndex, personalEntriesTable, personalCountsTable, personalRankRows, personalRankCounts, personalRankWatch)
+	store.RegisterRestore("localmedia_personal_index", restorePersonalIndex, personalEntriesTable, personalCountsTable, personalRankRows, personalRankCounts, personalRankWatch, personalRankFavorite)
 	store.RegisterDialect("localmedia", 5, store.Postgres, personalIndexMigration(store.Postgres))
 	store.Register("localmedia", 6, "SELECT 1;")
 	store.RegisterSQLiteApply("localmedia", 6, func(ctx context.Context, tx *sql.Tx) error {
@@ -55,6 +55,13 @@ CREATE TABLE local_import_state (
 	})
 	store.RegisterPostgresApply("localmedia", 6, func(ctx context.Context, tx *sql.Tx) error {
 		return migratePersonalRank(ctx, tx, store.Postgres)
+	})
+	store.Register("localmedia", 7, "SELECT 1;")
+	store.RegisterSQLiteApply("localmedia", 7, func(ctx context.Context, tx *sql.Tx) error {
+		return migratePersonalRankFilters(ctx, tx, store.SQLite)
+	})
+	store.RegisterPostgresApply("localmedia", 7, func(ctx context.Context, tx *sql.Tx) error {
+		return migratePersonalRankFilters(ctx, tx, store.Postgres)
 	})
 }
 

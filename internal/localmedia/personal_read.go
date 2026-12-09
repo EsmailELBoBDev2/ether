@@ -54,7 +54,7 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 	} else if q.After != 0 {
 		return page, ErrNotFound
 	}
-	if q.Watched != nil {
+	if q.Watched != nil || q.Favorite != nil {
 		return s.browseRankedWatch(ctx, libraryID, q, limit, offset, afterKind, afterID)
 	}
 	totalOverride := -1
@@ -111,17 +111,14 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 			where += " AND (e." + sortColumn + ",e.entry_id)" + op + "(?,?)"
 			args = append(args, value, afterID)
 		}
-		prefix, from := "", "local_personal_entries e"
-		if q.Favorite != nil {
-			prefix, from, where, args = personalFavoriteListing(store.DialectOf(s.db), q, kind, where, args)
-		}
+
 		if (q.After == 0 || kind != afterKind) && offset >= total {
 			offset -= total
 			continue
 		}
 
 		// Limit the ordered index walk before fetching description and file rows.
-		pick := "SELECT e.entry_id,e." + sortColumn + " AS sort_value FROM " + from + " WHERE " + where +
+		pick := "SELECT e.entry_id,e." + sortColumn + " AS sort_value FROM local_personal_entries e WHERE " + where +
 			" ORDER BY e." + sortColumn + dir + ",e.entry_id" + dir + " LIMIT ? OFFSET ?"
 		args = append(args, limit, offset)
 		if rankTx != nil && offset >= personalRankSpan {
@@ -130,7 +127,7 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 				return page, err
 			}
 		}
-		n, err := appendPersonalRows(ctx, read, libraryID, &page, kind, prefix+pick, dir, args)
+		n, err := appendPersonalRows(ctx, read, libraryID, &page, kind, pick, dir, args)
 		if err != nil {
 			return page, err
 		}

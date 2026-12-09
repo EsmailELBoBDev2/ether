@@ -16,12 +16,13 @@ type personalWatchOverride struct {
 }
 
 type personalWatchScope struct {
-	tx            *sql.Tx
-	group         []any
-	viewer, base  int64
-	watched, desc bool
-	dir           string
-	overrides     []personalWatchOverride
+	tx           *sql.Tx
+	group        []any
+	viewer, base int64
+	wanted, desc bool
+	favorite     bool
+	dir          string
+	overrides    []personalWatchOverride
 }
 
 type personalWatchBucket struct {
@@ -38,8 +39,13 @@ func newPersonalWatchScope(ctx context.Context, tx *sql.Tx, library core.Library
 	}
 	scope := personalWatchScope{
 		tx: tx, group: group, dir: dir, desc: dir == " DESC",
-		viewer: q.ViewerID, base: base, watched: *q.Watched,
+		viewer: q.ViewerID, base: base, favorite: q.Watched == nil,
 	}
+	if scope.favorite {
+		scope.wanted = *q.Favorite
+		return scope, nil
+	}
+	scope.wanted = *q.Watched
 	// Pending standalone state writes are bounded by the pending queue.
 	var ids []any
 	for key := range q.Pending {
@@ -80,10 +86,14 @@ func newPersonalWatchScope(ctx context.Context, tx *sql.Tx, library core.Library
 func (p personalWatchScope) buckets(ctx context.Context, parent string) ([]personalWatchBucket, error) {
 	args := append([]any{p.viewer}, p.group...)
 	args = append(args, parent)
+	table := personalRankWatch
+	if p.favorite {
+		table = personalRankFavorite
+	}
 	// Keep the viewer lookup correlated to one bucket. PostgreSQL can
 	// otherwise hash the viewer's entire scope before joining 17 siblings.
 	rows, err := p.tx.QueryContext(ctx, `SELECT c.prefix,c.total,
-		COALESCE((SELECT w.total FROM local_personal_rank_watch w
+		COALESCE((SELECT w.total FROM `+table+` w
 			WHERE `+personalRankGroup("c", "w")+` AND w.prefix=c.prefix AND w.user_id=? LIMIT 1),0),c.split
 		FROM local_personal_rank_counts c
 		WHERE `+personalRankWhereQualified("c")+` AND c.parent=? ORDER BY c.prefix`+p.dir, args...)
@@ -108,7 +118,7 @@ func (p personalWatchScope) buckets(ctx context.Context, parent string) ([]perso
 				}
 			}
 		}
-		if p.watched {
+		if p.wanted {
 			b.size = watched
 		} else {
 			b.size -= watched
@@ -194,16 +204,20 @@ func (p personalWatchScope) after(ctx context.Context, id int64) (int, error) {
 func (p personalWatchScope) pick(prefix string, offset, limit int) (string, []any) {
 	args := append(append([]any{}, p.group...), prefix, prefix+"~", p.viewer, p.base)
 	status := "EXISTS"
-	if !p.watched {
+	if !p.wanted {
 		status = "NOT EXISTS"
 	}
 	predicate := status + "(SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=r.entry_id+? AND w.view_count>0 LIMIT 1 OFFSET 0)"
+	if p.favorite {
+		predicate = status + `(SELECT 1 FROM favorites_items f WHERE f.viewer_id=? AND f.kind='title'
+		AND f.subject_id=CAST(r.entry_id+? AS TEXT) LIMIT 1 OFFSET 0)`
+	}
 	var include, exclude []any
 	for _, o := range p.overrides {
 		if !strings.HasPrefix(o.key, prefix) {
 			continue
 		}
-		if o.watched == p.watched {
+		if o.watched == p.wanted {
 			include = append(include, o.id)
 		} else {
 			exclude = append(exclude, o.id)

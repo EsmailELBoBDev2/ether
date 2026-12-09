@@ -642,7 +642,8 @@ func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, li
 		q += ` AND p.library_id=?`
 		args = append(args, int64(libraryID))
 	}
-	if allowed, restricted := core.CatalogViewerAllowedLibraries(ctx); restricted {
+	allowed, restricted := core.CatalogViewerAllowedLibraries(ctx)
+	if restricted {
 		if len(allowed) == 0 || (libraryID != 0 && !slices.Contains(allowed, libraryID)) {
 			return nil, nil
 		}
@@ -653,23 +654,8 @@ func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, li
 			}
 		}
 	}
-	if libraryID != 0 && offset >= personalRankSpan {
-		tx, err := s.personalReadSnapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = tx.Rollback() }()
-		total, err := personalCount(ctx, tx, libraryID, "", 1, false)
-		if err != nil || offset >= total {
-			return nil, err
-		}
-		pick, args, err := personalRankPick(ctx, tx, []any{int64(libraryID), "", 1, 0, 2}, " ASC", offset, limit)
-		if err != nil {
-			return nil, err
-		}
-		var page PersonalDirectoryPage
-		_, err = appendPersonalRows(ctx, tx, libraryID, &page, 1, pick, " ASC", args)
-		return page.Items, err
+	if offset >= personalRankSpan || (libraryID == 0 && restricted) {
+		return s.rankConsolePersonal(ctx, libraryID, allowed, limit, offset)
 	}
 	q += ` ORDER BY p.folder_chain, p.title, p.file_id LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)

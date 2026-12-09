@@ -1596,7 +1596,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		}
 	}
 	if info == nil {
-		info, prober, perr = m.probeMedia(pctx, g, src)
+		info, prober, perr = m.probeMedia(pctx, g, src, false)
 	}
 	cancel()
 	probeDuration := time.Since(probeStarted)
@@ -1628,6 +1628,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		m.log.Warn("probe failed; using estimated media info", "session", s.id, "release", res.Release.Name, "err", perr)
 		mi = core.CloneMediaInfo(fallback(src.Size()))
 		mi.Estimated = true
+		mi.StreamListIncomplete = true
 		// An estimated catalogue runtime is not a container duration. A
 		// guessed end can make part of a longer release unseekable.
 		mi.Duration = 0
@@ -1676,7 +1677,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	// Vela publishes stable source track identities in its initial plan. A
 	// failed/incomplete probe cannot supply those identities. Let the bounded
 	// candidate loop try another release, without blacklisting this one.
-	if s.caps.Protocol == "vela" && !knownDisc && (mi.Estimated || mi.Duration <= 0 || !mi.HasPlayableMedia() || len(mi.Streams) == 0) {
+	if s.caps.Protocol == "vela" && !knownDisc && (mi.Estimated || mi.StreamListIncomplete || mi.Duration <= 0 || !mi.HasPlayableMedia() || len(mi.Streams) == 0) {
 		m.log.Warn("source lacks verified playback facts", "session", s.id, "release", res.Release.Name, "sourceSize", src.Size(), "releaseSize", res.Release.Size, "duration", mi.Duration, "estimated", mi.Estimated, "probeError", perr)
 		m.dropGeneration(g)
 		if pinned && perr != nil {
@@ -1850,6 +1851,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	setPlaybackRate(src, mi, points)
 	g.mu.Lock()
 	g.needIndex = needIndex
+	g.needTrackProbe = s.ident.surface == "plex" && mi.StreamListIncomplete && s.offlineOriginal == nil
 	g.needTrailer = prober == "native" || (facts != nil && facts.needsAugment)
 	g.mu.Unlock()
 	if holdRuntimeFallback {
@@ -1875,8 +1877,8 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 		return
 	}
 	g.mu.Lock()
-	needIndex, needTrailer := g.needIndex, g.needTrailer
-	g.needIndex, g.needTrailer = false, false
+	needIndex, needTrailer, needTrackProbe := g.needIndex, g.needTrailer, g.needTrackProbe
+	g.needIndex, g.needTrailer, g.needTrackProbe = false, false, false
 	g.mu.Unlock()
 	if needIndex {
 		// Play never waits for the container index: publish now and fill
@@ -1884,6 +1886,9 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 		m.startIndexFill(ctx, g)
 	} else {
 		g.markIndexReady()
+	}
+	if needTrackProbe {
+		m.startTrackProbe(ctx, g)
 	}
 	if needTrailer {
 		// Persisted facts predate any tail fill; it only fills facts
@@ -1896,7 +1901,7 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 // native prober can vouch for them, and otherwise runs ffprobe through the
 // loopback URL. A native probe costs no process and, for a validated Usenet
 // source, usually no network read: the first article is already cached.
-func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaSource) (*core.MediaInfo, string, error) {
+func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaSource, background bool) (*core.MediaInfo, string, error) {
 	ctx = core.WithPlaybackProbe(ctx)
 	authoredDuration := time.Duration(0)
 	if authored, ok := src.(interface{ AuthoredDuration() time.Duration }); ok {
@@ -1954,7 +1959,11 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		}
 		m.log.Debug("native probe deferred to ffprobe", "release", g.releaseID(), "took", time.Since(started), "err", err)
 	}
-	info, err := m.deps.Transcoder.Probe(ctx, m.urlFor(g)+"?probe=1")
+	input := m.urlFor(g) + "?probe=1"
+	if background {
+		input += "&background=1"
+	}
+	info, err := m.deps.Transcoder.Probe(ctx, input)
 	return applyAuthoredDuration(info), "ffprobe", err
 }
 

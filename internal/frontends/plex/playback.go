@@ -639,7 +639,7 @@ func mergeSessionProfile(pr *Request, entry *transcodeEntry) *Request {
 // audio track selected for a probed decision. Estimated decisions return -1 so
 // a subsequent start re-resolves against real probed tracks.
 func entryAudioPosition(entry *transcodeEntry) int {
-	if entry == nil || entry.info.Estimated || entry.opts.AudioStream < 0 {
+	if entry == nil || entry.info.Estimated || entry.info.StreamListIncomplete || entry.opts.AudioStream < 0 {
 		return -1
 	}
 	for i, st := range entry.info.Streams {
@@ -671,11 +671,15 @@ func entryExpectedStart(entry *transcodeEntry) playRequest {
 	return req
 }
 
+func olderStreamList(previous, current frontend.MediaInfo) bool {
+	return previous.Estimated && !current.Estimated || previous.StreamListIncomplete && !current.StreamListIncomplete
+}
+
 // sessionWithInfo retains sidecar streams attached during decision preparation
 // when reusing an underlying playback source session, without downgrading a
 // probed session back to estimated metadata.
 func sessionWithInfo(ps *frontend.PlaySession, info frontend.MediaInfo) *frontend.PlaySession {
-	if ps == nil || len(info.Streams) == 0 || (info.Estimated && !ps.Info.Estimated) {
+	if ps == nil || len(info.Streams) == 0 || olderStreamList(info, ps.Info) {
 		return ps
 	}
 	cp := *ps
@@ -2440,7 +2444,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	if ok && entry.key == p.key && entry.userID == pr.User.ID {
 		ps, ok = s.playback().Session(entry.playID)
 		if ok && ps != nil {
-			if !entry.matchesSource(ps) || (entry.info.Estimated && !ps.Info.Estimated) {
+			if !entry.matchesSource(ps) || olderStreamList(entry.info, ps.Info) {
 				ok = false
 			} else {
 				ps = sessionWithInfo(ps, entry.info)

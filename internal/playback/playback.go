@@ -2446,7 +2446,7 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			s.cur.mu.Unlock()
 		}
 		changed := s.decision != d.Kind || s.decisionReason != d.Reason
-		hasVideo := s.cur == nil || len(s.cur.info.Streams) == 0 || s.cur.info.Video() != nil
+		hasVideo := s.cur == nil || !s.cur.videoAbsent()
 		s.decision, s.explicit = d.Kind, true
 		s.deliveryDecision = &d
 		s.decisionReason = d.Reason

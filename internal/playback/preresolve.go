@@ -1274,7 +1274,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			facts.points = generation.timeMapSnapshot().Points
 			facts.pointsSource = ""
 		}
-		if facts.info.Estimated {
+		if facts.info.Estimated || facts.info.StreamListIncomplete {
 			facts = nil
 		}
 		if !metadata && (automaticReserve || reason == core.PrewarmDetail || reason == core.PrewarmNextEpisode) {
@@ -1368,7 +1368,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			complete.points = generation.timeMapSnapshot().Points
 			complete.pointsSource = ""
 		}
-		if !complete.info.Estimated {
+		if !complete.info.Estimated && !complete.info.StreamListIncomplete {
 			m.mu.Lock()
 			if m.warm[id] == e {
 				e.probe = complete

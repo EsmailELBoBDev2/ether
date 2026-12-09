@@ -123,4 +123,3 @@ func (s *Service) VisitCollectionMemberPages(ctx context.Context, user *core.Use
 	}
 	return nil
 }
-

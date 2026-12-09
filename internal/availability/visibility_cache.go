@@ -94,12 +94,10 @@ func (s *Service) clearVisibility() {
 // InvalidateTitleMatches drops remembered visibility after bindings move.
 func (s *Service) InvalidateTitleMatches() { s.clearVisibility() }
 
-type currentPolicyKey struct{}
-
 // FilterDiscoveryCurrent bypasses node-local visibility and resolver memos for
 // one bounded policy preflight batch. It performs no provider lookup.
 func (s *Service) FilterDiscoveryCurrent(ctx context.Context, items []core.Title) []core.Title {
-	return s.filterDiscovery(context.WithValue(ctx, currentPolicyKey{}, true), items, s.discoverySnapshot())
+	return s.filterDiscovery(ctx, items, s.discoverySnapshot())
 }
 
 // JudgedOnFacts returns, for one request, whether FilterDiscovery judges a

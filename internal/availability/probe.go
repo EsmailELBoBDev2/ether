@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 // probeDue executes one indexed due-items query against
@@ -273,7 +275,11 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 		}
 		asked++
 		kept, verifiedHashes := s.cachedTorrentsWithVerified(ctx, releases)
+		foundCandidate := false
 		for _, r := range kept {
+			if r.Info.Title == "" && r.Name != "" {
+				r.Info = releaseparse.Parse(r.Name)
+			}
 			accepted, reason, e := s.d.Validator.FeedCandidate(ctx, &t, r)
 			if e != nil {
 				return e
@@ -284,6 +290,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				}
 				continue
 			}
+			foundCandidate = true
 			src := feedFor(sources, accepted)
 			if src.ID == "" {
 				src = core.ReleaseFeed{ID: "probe", Name: accepted.Indexer, Generation: "probe", Protocol: accepted.Protocol, Supported: true}
@@ -291,12 +298,16 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			if e = s.remember(ctx, src, t, accepted, policy); e != nil {
 				return e
 			}
-			if accepted.InfoHash != "" && verifiedHashes[accepted.InfoHash] {
-				_ = s.openGate(ctx, input.gatePolicy, t.Key, src.ID, s.now().Unix())
+			if accepted.Protocol == core.ProtocolTorrent && accepted.InfoHash != "" &&
+				input.usable(core.ProtocolTorrent) &&
+				(verifiedHashes[accepted.InfoHash] || verifiedHashes[strings.ToLower(accepted.InfoHash)]) {
+				s.recordVerifiedRelease(ctx, src, t, accepted, policy, "Cached by a configured debrid provider", 1, input.gatePolicy)
 			}
 			if s.isGateOpen(ctx, input.gatePolicy, t.Key) {
 				return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "found", "", 0, basePrio)
 			}
+		}
+		if foundCandidate {
 			return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "none", "", 0, basePrio)
 		}
 	}
@@ -340,17 +351,22 @@ func (s *Service) cachedTorrentsWithVerified(ctx context.Context, rs []core.Rele
 	bctx, cancel := context.WithTimeout(s.budgetContext(ctx, verifyCheck), 15*time.Second)
 	cached, definitive := s.d.CacheCheck(bctx, hashes)
 	cancel()
-	if !definitive {
-		return rs, nil
-	}
 	verified := map[string]bool{}
+	for h, ok := range cached {
+		if ok {
+			verified[h] = true
+			verified[strings.ToLower(h)] = true
+		}
+	}
+	if !definitive {
+		return rs, verified
+	}
 	out := rs[:0]
 	for _, r := range rs {
 		if r.Protocol == core.ProtocolTorrent && r.InfoHash != "" {
-			if !cached[r.InfoHash] {
+			if !verified[r.InfoHash] && !verified[strings.ToLower(r.InfoHash)] {
 				continue
 			}
-			verified[r.InfoHash] = true
 		}
 		out = append(out, r)
 	}

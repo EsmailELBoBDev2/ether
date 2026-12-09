@@ -143,7 +143,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 	}
 	if f.GatePolicy != "" && f.EpisodeGateCutoff != 0 {
 		gNow := gateNowTS(f, c.now().Unix())
-		evidence, evidenceArgs := gateEvidenceSQL("e.key", false, f, gNow)
+		evidence, evidenceArgs := gateEvidenceSQL("e.key", f)
 		vals := append([]any{f.EpisodeGateCutoff, gNow}, evidenceArgs...)
 		vals = append(vals, c.now().Unix())
 		q := `SELECT COUNT(*) FROM catalog_titles e

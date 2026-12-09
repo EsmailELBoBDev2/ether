@@ -270,9 +270,11 @@ func explainPersonalReadBench(ctx context.Context, db *sql.DB, dialect store.Dia
 		{"recursive videos by date", `SELECT e.entry_id FROM local_personal_entries e WHERE e.library_id=7 AND e.scope='' AND e.kind=1 ORDER BY e.mtime,e.entry_id LIMIT 50`, nil},
 		{"Recently Added", `SELECT p.file_id FROM local_personal p JOIN local_files f ON f.id=p.file_id WHERE p.library_id=7 ORDER BY p.mtime DESC,p.file_id DESC LIMIT 50`, nil},
 		{"console personal list", `SELECT p.file_id FROM local_personal p JOIN local_files f ON f.id=p.file_id WHERE p.library_id=7 ORDER BY p.folder_chain,p.title,p.file_id LIMIT 50`, nil},
-		{"viewer rank count", `SELECT c.prefix,c.total,COALESCE(w.total,0),c.split
-		FROM local_personal_rank_counts c LEFT JOIN local_personal_rank_watch w ON w.library_id=c.library_id AND w.scope=c.scope
-		AND w.kind=c.kind AND w.coverage=c.coverage AND w.ordering=c.ordering AND w.prefix=c.prefix AND w.user_id=2
+		{"viewer rank count", `SELECT c.prefix,c.total,
+			COALESCE((SELECT w.total FROM local_personal_rank_watch w
+			WHERE w.library_id=c.library_id AND w.scope=c.scope AND w.kind=c.kind AND w.coverage=c.coverage
+				AND w.ordering=c.ordering AND w.prefix=c.prefix AND w.user_id=2 LIMIT 1),0),c.split
+		FROM local_personal_rank_counts c
 		WHERE c.library_id=7 AND c.scope='Archive' AND c.kind=1 AND c.coverage=1 AND c.ordering=0 AND c.parent=''
 		ORDER BY c.prefix`, nil},
 		{"dense unwatched leaf anti-join", `SELECT r.entry_id FROM local_personal_rank_rows r

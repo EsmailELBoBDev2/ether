@@ -80,10 +80,14 @@ func newPersonalWatchScope(ctx context.Context, tx *sql.Tx, library core.Library
 func (p personalWatchScope) buckets(ctx context.Context, parent string) ([]personalWatchBucket, error) {
 	args := append([]any{p.viewer}, p.group...)
 	args = append(args, parent)
-	rows, err := p.tx.QueryContext(ctx, `SELECT c.prefix,c.total,COALESCE(w.total,0),c.split
-		FROM local_personal_rank_counts c LEFT JOIN local_personal_rank_watch w
-			ON `+personalRankGroup("c", "w")+` AND c.prefix=w.prefix AND w.user_id=?
+	// Keep the viewer lookup correlated to one bucket. PostgreSQL can
+	// otherwise hash the viewer's entire scope before joining 17 siblings.
+	rows, err := p.tx.QueryContext(ctx, `SELECT c.prefix,c.total,
+		COALESCE((SELECT w.total FROM local_personal_rank_watch w
+			WHERE `+personalRankGroup("c", "w")+` AND w.prefix=c.prefix AND w.user_id=? LIMIT 1),0),c.split
+		FROM local_personal_rank_counts c
 		WHERE `+personalRankWhereQualified("c")+` AND c.parent=? ORDER BY c.prefix`+p.dir, args...)
+
 	if err != nil {
 		return nil, err
 	}

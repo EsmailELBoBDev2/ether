@@ -17,16 +17,10 @@ var directByteRange = regexp.MustCompile(`^bytes=([0-9]+-[0-9]*|-[1-9][0-9]*)$`)
 //
 // When allowed is false, Ether must relay the request; a non-empty reason is
 // suitable for NoteMediaRelay.
-func DirectRequestRelayReason(r *http.Request, client core.ClientCaps, checkSameOrigin bool) (allowed bool, reason string) {
-	if RequestHeaderCredential(r) {
+func DirectRequestRelayReason(r *http.Request, protocol core.Protocol, client core.ClientCaps, checkSameOrigin bool) (allowed bool, reason string) {
+	if !DirectRequestHeadersSafe(r, protocol) {
 		return false, "this request uses account headers"
 	}
-	return DirectRequestCompatibility(r, client, checkSameOrigin)
-}
-
-// DirectRequestCompatibility checks range and same-origin requirements after
-// the caller has established that the request's credentials are safe.
-func DirectRequestCompatibility(r *http.Request, client core.ClientCaps, checkSameOrigin bool) (allowed bool, reason string) {
 	if !DirectRangeRequest(r) {
 		return false, ""
 	}
@@ -34,27 +28,6 @@ func DirectRequestCompatibility(r *http.Request, client core.ClientCaps, checkSa
 		return false, "this app requires media from Ether"
 	}
 	return true, ""
-}
-
-// RequestHeaderCredential reports whether r carries a standing viewer
-// credential in a request header. Only the client knows which headers survive
-// cross-origin redirects, so reads with header credentials keep relaying.
-func RequestHeaderCredential(r *http.Request) bool {
-	return RequestHeaderCredentialOtherThan(r, "")
-}
-
-// RequestHeaderCredentialOtherThan checks for credential fields beyond a
-// specific header whose treatment the caller has already verified.
-func RequestHeaderCredentialOtherThan(r *http.Request, except string) bool {
-	if r == nil {
-		return false
-	}
-	for _, header := range []string{"Authorization", "Cookie", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token", "X-Plex-Token"} {
-		if header != except && len(r.Header.Values(header)) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // RequestQueryCredential reports whether u carries a viewer credential in its

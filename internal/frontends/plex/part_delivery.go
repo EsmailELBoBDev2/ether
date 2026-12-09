@@ -35,11 +35,11 @@ func (s *Server) partDirectDelivery(w http.ResponseWriter, r *http.Request, sess
 		return false // handlePart has already answered without a request context
 	}
 	headerCredential := clientcaps.RequestHeaderCredential(r)
-	if headerCredential && (pr.Capability || !measuredPlexTokenRedirect(r)) {
+	if headerCredential && pr.Capability {
 		frontend.NoteMediaRelay(s.playback(), sessionID, "this request uses account headers")
 		return false
 	}
-	if ok, reason := clientcaps.DirectRequestCompatibility(r, frontend.ClientCaps{Product: pr.Product, Platform: pr.Platform}, true); !ok {
+	if ok, reason := clientcaps.DirectRequestRelayReason(r, "plex", frontend.ClientCaps{Product: pr.Product, Platform: pr.Platform}, true); !ok {
 		if reason != "" {
 			frontend.NoteMediaRelay(s.playback(), sessionID, reason)
 		}

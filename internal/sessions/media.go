@@ -1029,7 +1029,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	}
 	isDirectHop := len(parts) == 4 && parts[1] == "direct" && parts[2] != "" && parts[3] == "file"
 	if isDirectHop {
-		if r.Method != http.MethodGet || caps.RequestHeaderCredential(r) ||
+		if r.Method != http.MethodGet ||
 			r.URL.RawQuery != "" || r.URL.ForceQuery || strings.Contains(wireURI(r), "?") {
 			http.NotFound(w, r)
 			return
@@ -1111,6 +1111,10 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	}
 	var viewer *core.Viewer
 	if isDirectHop {
+		if !caps.DirectRequestHeadersSafe(r, s.public.Protocol) {
+			http.NotFound(w, r)
+			return
+		}
 		hop, hopOK := b.deliveryHops.take(b.deliveryNow(), parts[2], s.public.ID, s.public.Protocol)
 		if !hopOK || hop.viewerID != s.public.ViewerID || hop.playID != s.playID || requestCarriesGrant(r, s) {
 			b.logMasterFailure(r, s.public.ID, "media delivery hop denied")

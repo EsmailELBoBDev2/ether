@@ -734,7 +734,7 @@ func (c *Catalog) WarmDetails(ctx context.Context, limit int) (int, error) {
 	if demand.any() {
 		collectionLimit = max(1, limit/2)
 	}
-	keys, err := c.collectionDetailKeys(ctx, now.Unix(), collectionLimit)
+	keys, err := c.collectionDetailKeys(ctx, now.Unix(), 0, collectionLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -817,10 +817,18 @@ func (c *Catalog) WarmDetails(ctx context.Context, limit int) (int, error) {
 
 // The app runs feature workers independently of the full catalogue scheduler.
 func (c *Catalog) warmCollectionDetailsLoop(ctx context.Context) {
+	const batch = 25
+	var after core.RatingKey
 	for ctx.Err() == nil {
 		if c.TMDBConfigured() && !c.syncing.Load() {
-			keys, err := c.collectionDetailKeys(ctx, c.now().Unix(), 25)
-			if err == nil && len(keys) > 0 {
+			keys, err := c.collectionDetailKeys(ctx, c.now().Unix(), after, batch)
+			if err == nil {
+				// Move past titles whose details could not be fetched, and
+				// retry them on the next pass through the collection.
+				after = 0
+				if len(keys) == batch {
+					after = keys[len(keys)-1]
+				}
 				_, err = c.warmKeys(ctx, keys)
 			}
 			if err != nil && ctx.Err() == nil {
@@ -836,19 +844,18 @@ func (c *Catalog) warmCollectionDetailsLoop(ctx context.Context) {
 // Collection libraries can publish released summaries from hand-picked lists
 // even when no full TMDB library is enabled. Fetch the facts that restricted
 // viewers need for catalogue and rating checks through the same detail writer.
-func (c *Catalog) collectionDetailKeys(ctx context.Context, now int64, limit int) ([]core.RatingKey, error) {
+func (c *Catalog) collectionDetailKeys(ctx context.Context, now int64, after core.RatingKey, limit int) ([]core.RatingKey, error) {
 	tables, err := existingTables(ctx, c.db, store.DialectOf(c.db))
 	if err != nil || !tables["libraries"] || !tables["collections_members"] {
 		return nil, err
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT t.key
+	rows, err := c.db.QueryContext(ctx, `SELECT DISTINCT t.key
 		FROM libraries l JOIN collections_members cm ON cm.spec_id=l.collection_id
 		JOIN catalog_titles t ON t.key=cm.key AND t.type=l.media_type
 		WHERE l.source='collection' AND l.hidden=0 AND l.deleted=0 AND cm.shared=1
 		AND t.browsable=1 AND t.detail=0 AND t.adult=0 AND t.tmdb_id>0 AND t.manual_type=''
-		AND t.release_known=1 AND t.released_ts<=?
-		GROUP BY t.key, t.popularity, t.vote_count
-		ORDER BY t.popularity DESC, t.vote_count DESC, t.key LIMIT ?`, now, limit)
+		AND t.release_known=1 AND t.released_ts<=? AND t.key>?
+		ORDER BY t.key LIMIT ?`, now, after, limit)
 	if err != nil {
 		return nil, err
 	}

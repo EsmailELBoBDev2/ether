@@ -7830,6 +7830,7 @@ type PackStyle struct {
 | `setup` | `*SetupMeta` | may be omitted (see validation for conditions) | Setup declares guided setup steps for any plugin kind (§8). |
 | `screens` | `[]ScreenMeta` | may be omitted (see validation for conditions) | Screens declares generic top-level screens rendered natively by frontends such as Vela (spec A3). |
 | `surfaces` | `[]SurfaceMeta` | may be omitted (see validation for conditions) | Surfaces are documents drawn in host slots: player overlays, toasts, Home rows and title panels (docs/plugin-screens.md, Surfaces). |
+| `seasons` | `*SeasonsMeta` | may be omitted (see validation for conditions) | Seasons names the plugin route Ether reads seasonal occasions from (decoration CSS, accent and greeting; see seasons.go). |
 
 
 ## Source: internal/plugins/contract.go#Contributes
@@ -7875,6 +7876,9 @@ type Contributes struct {
 	// Surfaces are documents drawn in host slots: player overlays, toasts,
 	// Home rows and title panels (docs/plugin-screens.md, Surfaces).
 	Surfaces []SurfaceMeta `json:"surfaces,omitempty"`
+	// Seasons names the plugin route Ether reads seasonal occasions from
+	// (decoration CSS, accent and greeting; see seasons.go).
+	Seasons *SeasonsMeta `json:"seasons,omitempty"`
 }
 ``````
 
@@ -11286,6 +11290,7 @@ func (m *Manager) syncDescriptors(ctx context.Context, r Record) {
 	m.mu.Unlock()
 	m.syncPosterBadgeSets(ctx, r)
 	m.syncLiveFeeds(ctx, r)
+	m.forgetSeasons(r.ID)
 	m.syncFlowsPlugin(ctx, r)
 	if m.deps.Registry != nil {
 		var ds []extend.Descriptor
@@ -24075,6 +24080,12 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 		return result(v, err)
 	case "notify.owner":
 		return result(nil, b.h.NotifyOwner(ctx, str(0)))
+	case "calendar.active":
+		ok, err := CalendarActive(raw, time.Now())
+		if err != nil {
+			return nil, &wasm.Fault{Code: "bad_arguments", Message: err.Error()}
+		}
+		return result(ok, nil)
 	case "log":
 		level, msg := str(0), str(1)
 		if len(args) == 1 {
@@ -25100,6 +25111,12 @@ func (h *recordingHost) CallHost(ctx context.Context, name string, raw json.RawM
 		return json.RawMessage(`{"name":"movie.mkv","path":"movie.mkv","dir":false,"size":1024}`), nil
 	case "notify.owner":
 		return json.RawMessage("null"), nil
+	case "calendar.active":
+		ok, err := plugins.CalendarActive(raw, time.Now())
+		if err != nil {
+			return nil, &wasm.Fault{Code: "bad_arguments", Message: err.Error()}
+		}
+		return json.Marshal(ok)
 	case "ai.complete":
 		if h.man.Ether == nil || !plugins.AIPermissionAllowsComplete(h.man.Ether.Permissions.AI) {
 			return nil, wasm.Forbidden("ai: complete permission not declared")
@@ -29104,6 +29121,18 @@ var settingKinds = map[string]bool{
 	"list": true, "bytes": true, "hidden": true, "multiSelect": true,
 	"orderedList": true, "language": true, "viewer": true,
 	"collection": true, "folder": true, "url": true, "title": true,
+	"textarea": true, "color": true, "rows": true,
+}
+``````
+
+## Source: internal/plugins/manifest.go#rowColumnKinds
+
+``````
+// rowColumnKinds are the kinds a rows field's columns may use: one value
+// each, nothing nested and nothing secret (rows are stored as plain JSON).
+var rowColumnKinds = map[string]bool{
+	"text": true, "textarea": true, "number": true, "bool": true,
+	"select": true, "color": true, "url": true, "viewer": true, "language": true,
 }
 ``````
 
@@ -29133,6 +29162,19 @@ func lintSettingsNode(node any, path string, add func(string, string)) {
 				add(path+".kind", "the json field kind is not allowed in plugin settings")
 			} else if !settingKinds[k] {
 				add(path+".kind", "unknown field kind "+strconv.Quote(k))
+			}
+			if k == "rows" {
+				cols, _ := n["columns"].([]any)
+				if len(cols) == 0 {
+					add(path+".columns", "a rows field needs at least one column")
+				}
+				for i, c := range cols {
+					col, _ := c.(map[string]any)
+					ck, _ := col["kind"].(string)
+					if !rowColumnKinds[ck] {
+						add(fmt.Sprintf("%s.columns[%d].kind", path, i), "a rows column cannot use the "+strconv.Quote(ck)+" kind")
+					}
+				}
 			}
 		}
 		if label, ok := n["label"].(string); ok && !strings.HasPrefix(label, "$t:") {
@@ -29552,6 +29594,9 @@ func validateContributes(m Manifest, add func(string, string)) {
 			add(base+".key", "must be a simple key")
 		}
 		label(base+".label", rc.Label, 40)
+	}
+	if c.Seasons != nil && (!strings.HasPrefix(c.Seasons.Route, "/") || len(c.Seasons.Route) > 200 || strings.ContainsAny(c.Seasons.Route, "?# ")) {
+		add("ether.contributes.seasons.route", "must be a plugin path starting with /")
 	}
 	if m.HasCapability(CapPosterBadges) && len(c.PosterBadges) == 0 {
 		add("ether.contributes.posterBadges", "is required for poster_badges")
@@ -37861,6 +37906,7 @@ globalThis.ether = (() => {
     ai: { complete: (req) => call("ai.complete", [req == null ? {} : req]) },
     media: { probe: (source) => call("media.probe", [source == null ? {} : source]) },
     notify: { owner: (text) => call("notify.owner", [text]) },
+    calendar: { active: (when) => call("calendar.active", [when == null ? {} : when]) },
   };
   return ether;
 })();
@@ -39233,7 +39279,7 @@ type Response struct {
 // http.fetch, http.fetchMany, http.fetchToCache, archive.list, archive.open, archive.read, archive.extract, catalog.search, catalog.get, viewers.history,
 // viewers.setWatchState, collections.upsert, kinds.upsert, kinds.delete,
 // kinds.items, sources.resolve, cache.put, cache.open, cache.read, cache.stat, cache.usage, cache.rasterize, cache.delete, frontend.streamURL,
-// folders.roots, folders.list, folders.stat, events.publish, notify.owner, log. Args is a JSON array of positional
+// folders.roots, folders.list, folders.stat, events.publish, notify.owner, calendar.active, log. Args is a JSON array of positional
 // arguments; the result is any JSON value. Return a *Fault to classify the
 // failure (forbidden for a missing or revoked grant).
 type Host interface {
@@ -39264,7 +39310,7 @@ var DefaultCosts = map[string]int64{
 	"kinds.get": 15, "kinds.state": 15, "kinds.favorite": 20, "kinds.played": 20, "kinds.rate": 20, "kinds.favorites": 20,
 	"kinds.playlists": 20, "kinds.playlist": 20, "kinds.playlistCreate": 50, "kinds.playlistUpdate": 50, "kinds.playlistDelete": 20, "kinds.expand": 50, "kinds.search": 50,
 	"sources.resolve": 100, "cache.put": 50, "cache.open": 20, "cache.delete": 10, "frontend.streamURL": 5,
-	"folders.matchNFO": 20, "folders.frame": 20, "folders.hashStart": 20, "folders.hashPoll": 20, "folders.hashCancel": 20, "folders.hash": 20, "folders.roots": 20, "folders.list": 20, "folders.stat": 20, "events.publish": 20, "notify.owner": 20, "settings.get": 5,
+	"folders.matchNFO": 20, "folders.frame": 20, "folders.hashStart": 20, "folders.hashPoll": 20, "folders.hashCancel": 20, "folders.hash": 20, "folders.roots": 20, "folders.list": 20, "folders.stat": 20, "events.publish": 20, "notify.owner": 20, "settings.get": 5, "calendar.active": 1,
 	"ai.complete": 200, "media.probe": 100, "screens.invalidate": 10, "screens.putRecords": 20,
 }
 ``````
@@ -68960,6 +69006,9 @@ var allowedSettingKinds = map[string]bool{
 	"hidden":      true,
 	"multiSelect": true,
 	"orderedList": true,
+	"textarea":    true,
+	"color":       true,
+	"rows":        true,
 	"language":    true,
 	"viewer":      true,
 	"collection":  true,
@@ -69145,9 +69194,45 @@ func DecodeSettings(
 			if !ok || (!strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://")) {
 				errors[ptr] = "must be an http or https URL"
 			}
+		case "textarea":
+			if _, ok := val.(string); !ok {
+				errors[ptr] = "must be text"
+			}
+		case "color":
+			if s, ok := val.(string); !ok || !hexColor(s) {
+				errors[ptr] = "must be a colour like #e3424f"
+			}
+		case "rows":
+			rows, ok := val.([]any)
+			if !ok {
+				errors[ptr] = "must be a list of rows"
+				continue
+			}
+			for _, r := range rows {
+				if _, ok := r.(map[string]any); !ok {
+					errors[ptr] = "must be a list of rows"
+					break
+				}
+			}
 		}
 	}
 	return result, errors
+}
+``````
+
+## Source: sdk/go/settings.go#hexColor
+
+``````
+func hexColor(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for _, c := range s[1:] {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 ``````
 
@@ -70351,6 +70436,10 @@ type SettingsGroup struct {
 | `min` | `*float64` | may be omitted (see validation for conditions) |  |
 | `max` | `*float64` | may be omitted (see validation for conditions) |  |
 | `placeholder` | `string` | may be omitted (see validation for conditions) |  |
+| `lines` | `int` | may be omitted (see validation for conditions) | Lines is a textarea's visible height; Code makes it monospaced. |
+| `code` | `bool` | may be omitted (see validation for conditions) |  |
+| `columns` | `[]SettingField` | may be omitted (see validation for conditions) | Columns are the fields of each row of a rows field, whose value is a list of objects keyed by column. |
+| `addLabel` | `string` | may be omitted (see validation for conditions) |  |
 
 
 ## Source: sdk/go/types.go#SettingField
@@ -70369,6 +70458,13 @@ type SettingField struct {
 	Min         *float64       `json:"min,omitempty"`
 	Max         *float64       `json:"max,omitempty"`
 	Placeholder string         `json:"placeholder,omitempty"`
+	// Lines is a textarea's visible height; Code makes it monospaced.
+	Lines int  `json:"lines,omitempty"`
+	Code  bool `json:"code,omitempty"`
+	// Columns are the fields of each row of a rows field, whose value is
+	// a list of objects keyed by column.
+	Columns  []SettingField `json:"columns,omitempty"`
+	AddLabel string         `json:"addLabel,omitempty"`
 }
 ``````
 
@@ -70408,6 +70504,7 @@ type FieldOption struct {
 | `rankingSteps` | `[]RankingStepMeta` | may be omitted (see validation for conditions) |  |
 | `ruleConditions` | `[]RuleConditionMeta` | may be omitted (see validation for conditions) |  |
 | `posterBadges` | `[]PosterBadgeSetMeta` | may be omitted (see validation for conditions) |  |
+| `seasons` | `*SeasonsMeta` | may be omitted (see validation for conditions) |  |
 | `tools` | `[]ToolMeta` | may be omitted (see validation for conditions) |  |
 | `pages` | `[]PageMeta` | may be omitted (see validation for conditions) |  |
 | `slots` | `[]SlotMeta` | may be omitted (see validation for conditions) |  |
@@ -70437,6 +70534,7 @@ type Contributes struct {
 	RankingSteps     []RankingStepMeta     `json:"rankingSteps,omitempty"`
 	RuleConditions   []RuleConditionMeta   `json:"ruleConditions,omitempty"`
 	PosterBadges     []PosterBadgeSetMeta  `json:"posterBadges,omitempty"`
+	Seasons          *SeasonsMeta          `json:"seasons,omitempty"`
 	Tools            []ToolMeta            `json:"tools,omitempty"`
 	Pages            []PageMeta            `json:"pages,omitempty"`
 	Slots            []SlotMeta            `json:"slots,omitempty"`
@@ -73485,6 +73583,24 @@ func (e *RouteError) Error() string {
 // NewRouteError constructs a structured RouteError.
 func NewRouteError(status int, code, message string) *RouteError {
 	return &RouteError{Status: status, Code: code, Message: message}
+}
+``````
+
+## Source: sdk/go/types.go#SeasonsMeta.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `route` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#SeasonsMeta
+
+``````
+// SeasonsMeta names the route Ether reads seasonal occasions from. The route
+// answers GET with {"occasions":[...],"surfaces":[...]}; Ether passes the
+// server's install date as the installedAt query value (YYYY-MM-DD).
+type SeasonsMeta struct {
+	Route string `json:"route"`
 }
 ``````
 
@@ -79693,6 +79809,18 @@ export interface KVUsage {
   quotaKeys: number;
 }
 
+/** A "when": every set field must match; within a field any value does. */
+export interface CalendarWhen {
+  /** 0 = Sunday … 6 = Saturday. */
+  days?: number[];
+  /** 1 = January … 12. */
+  months?: number[];
+  /** Inclusive ranges: "YYYY-MM-DD", or "MM-DD" with yearly. */
+  dates?: { from: string; to: string; yearly?: boolean }[];
+  /** Holiday ids such as "christmas", "ramadan" or "diwali". */
+  holidays?: string[];
+}
+
 export interface EtherHost {
   runtime?: { limits(): MaybePromise<RuntimeLimits> };
   settings?: { get(): MaybePromise<Record<string, unknown>> };
@@ -79803,6 +79931,14 @@ export interface EtherHost {
   };
   notify: {
     owner(text: string): MaybePromise<void>;
+  };
+  /**
+   * Calendar checks in the server's local time. `active` reports whether a
+   * schedule (days, months, dates, holidays; the same "when" rows use)
+   * allows now. Hosted plugins only.
+   */
+  calendar?: {
+    active(when: CalendarWhen): MaybePromise<boolean>;
   };
   /** Content-kind host services (hosted, remote, and mock clients provide them). */
   kinds?: {
@@ -79920,6 +80056,9 @@ interface GlobalEtherBindings {
     };
     notify: {
       owner: (text: string) => void;
+    };
+    calendar?: {
+      active: (when: CalendarWhen) => boolean;
     };
     ai?: {
       complete: <T = unknown>(req: AICompleteRequest) => AICompleteResponse<T>;
@@ -80255,6 +80394,12 @@ export function createHostedClient(): EtherHost {
           return;
         }
         callHost("notify.owner", [text]);
+      },
+    },
+    calendar: {
+      active(when: CalendarWhen): boolean {
+        if (g.ether?.calendar) return g.ether.calendar.active(when);
+        return callHost<boolean>("calendar.active", [when ?? {}]);
       },
     },
     kinds: {
@@ -83729,6 +83874,9 @@ const ALLOWED_KINDS = new Set([
   "hidden",
   "multiSelect",
   "orderedList",
+  "textarea",
+  "color",
+  "rows",
   "language",
   "viewer",
   "collection",
@@ -83778,7 +83926,9 @@ export function collectSettingFields(
         max: typeof obj.max === "number" ? obj.max : undefined,
       });
     }
-    for (const v of Object.values(obj)) {
+    for (const [k, v] of Object.entries(obj)) {
+      // A rows field's columns describe each row, not top-level settings.
+      if (k === "columns") continue;
       if (v && typeof v === "object") walk(v);
     }
   };
@@ -83821,7 +83971,10 @@ export function lintSettingsSchema(
       if (msg) problems.push({ field: `${path}.hint`, message: msg });
       const trimmed = obj.hint.replace(/\.+$/, "");
       if (trimmed.includes(".")) {
-        problems.push({ field: `${path}.hint`, message: "must be one sentence" });
+        problems.push({
+          field: `${path}.hint`,
+          message: "must be one sentence",
+        });
       }
     }
     for (const [k, v] of Object.entries(obj)) {
@@ -83842,7 +83995,9 @@ export function decodeSettings<S = Record<string, unknown>>(
   defaults?: Partial<S>,
 ): DecodedSettings<S> {
   const fields = collectSettingFields(schema);
-  const result: Record<string, unknown> = { ...(defaults as Record<string, unknown> | undefined) };
+  const result: Record<string, unknown> = {
+    ...(defaults as Record<string, unknown> | undefined),
+  };
   const errors: Record<string, string> = {};
 
   for (const field of fields) {
@@ -83900,8 +84055,30 @@ export function decodeSettings<S = Record<string, unknown>>(
         break;
       }
       case "url": {
-        if (typeof val !== "string" || (!val.startsWith("http://") && !val.startsWith("https://"))) {
+        if (
+          typeof val !== "string" ||
+          (!val.startsWith("http://") && !val.startsWith("https://"))
+        ) {
           errors[ptr] = "must be an http or https URL";
+        }
+        break;
+      }
+      case "textarea": {
+        if (typeof val !== "string") errors[ptr] = "must be text";
+        break;
+      }
+      case "color": {
+        if (typeof val !== "string" || !/^#[0-9a-fA-F]{6}$/.test(val)) {
+          errors[ptr] = "must be a colour like #e3424f";
+        }
+        break;
+      }
+      case "rows": {
+        if (
+          !Array.isArray(val) ||
+          val.some((r) => !r || typeof r !== "object" || Array.isArray(r))
+        ) {
+          errors[ptr] = "must be a list of rows";
         }
         break;
       }
@@ -84520,7 +84697,10 @@ export type SettingFieldKind =
   | "collection"
   | "folder"
   | "url"
-  | "title";
+  | "title"
+  | "textarea"
+  | "color"
+  | "rows";
 
 export interface FieldOption {
   value: string;
@@ -84542,6 +84722,14 @@ export interface SettingField {
   placeholder?: string;
   /** Search /ether/options/{key}?q=...; selected value persists verbatim. */
   search?: boolean;
+  /** textarea: visible lines (default 6). */
+  lines?: number;
+  /** textarea: monospaced, no spell check (CSS, code). */
+  code?: boolean;
+  /** rows: the fields of each row; the value is an array of objects keyed by column. */
+  columns?: SettingField[];
+  /** rows: the add button's label. */
+  addLabel?: string;
 }
 
 export interface SettingsSchema {
@@ -84736,6 +84924,8 @@ export interface Contributes {
   rankingSteps?: RankingStepMeta[];
   ruleConditions?: RuleConditionMeta[];
   posterBadges?: PosterBadgeSetMeta[];
+  /** Route Ether reads seasonal occasions from (GET, `installedAt` query). */
+  seasons?: { route: string };
   tools?: ToolMeta[];
   pages?: PageMeta[];
   slots?: SlotMeta[];

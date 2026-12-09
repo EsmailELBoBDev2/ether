@@ -207,7 +207,10 @@ func TestUnhealthyFreshSlotOfferWaitsForSearch(t *testing.T) {
 	if got := p.slotCheckedLocked(); got != nil || !p.slotGaveUp {
 		t.Fatalf("failed slot check handed off %v (gave up %v)", got, p.slotGaveUp)
 	}
-	p.slotOffer = func([]core.Release) (core.Release, bool) { t.Fatal("checked again after giving up"); return core.Release{}, false }
+	p.slotOffer = func([]core.Release) (core.Release, bool) {
+		t.Fatal("checked again after giving up")
+		return core.Release{}, false
+	}
 	p.startSlotCheckLocked(p.all)
 }
 

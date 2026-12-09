@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -79,8 +80,11 @@ func (s *Service) ScanStateDirs(ctx context.Context, rootID int64, parentRel str
 	if err != nil {
 		return nil, err
 	}
+	// Sorted in Go, not SQL, for the same reason as ListFilesInDir:
+	// ORDER BY relpath can be satisfied by walking the (root_id,
+	// relpath) primary key over every directory in the root.
 	rows, err := s.db.QueryContext(ctx, `SELECT relpath FROM local_dirs
-		WHERE root_id=? AND parent=? AND relpath<>'' ORDER BY relpath`,
+		WHERE root_id=? AND parent=? AND relpath<>''`,
 		rootID, normParent)
 	if err != nil {
 		return nil, err
@@ -94,7 +98,11 @@ func (s *Service) ScanStateDirs(ctx context.Context, rootID int64, parentRel str
 		}
 		out = append(out, rel)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func escapeLike(s string) string {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -114,7 +115,14 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM local_files WHERE root_id=? AND dir=? ORDER BY relpath`, rootID, normDir)
+	// No ORDER BY in SQL, sorted below instead: on a fresh database
+	// (no planner statistics yet, exactly when a first scan runs)
+	// SQLite satisfied ORDER BY relpath by walking the unique
+	// (root_id, relpath) index over every file in the root and
+	// filtering by dir, instead of seeking (root_id, dir). That
+	// made each per-directory read cost the whole root. The seek
+	// index is local_files_root_dir_rel.
+	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM local_files WHERE root_id=? AND dir=?`, rootID, normDir)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +135,11 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 		}
 		out = append(out, f)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].RelPath < out[j].RelPath })
+	return out, nil
 }
 
 // FilesNeedingIdentify lists unmatched video/disc files in a directory, for

@@ -215,7 +215,7 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 		if n == 2549 {
 			title += " tailneedle"
 		}
-		batch[n] = core.KindItem{ID: id, Title: title, Level: "series", Rating: score, Fields: map[string]json.RawMessage{
+		batch[n] = core.KindItem{ID: id, Title: title, Level: "series", Year: 1000 + n, Rating: score, Fields: map[string]json.RawMessage{
 			"contentRating": rawJSON(t, band), "pages": rawJSON(t, n)}}
 		refs[n] = core.NewItemRef(plugin, "book", id)
 	}
@@ -247,6 +247,16 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	if err != nil || len(next.Items) != 1 || next.Items[0].Key == first.Items[0].Key {
 		t.Fatalf("next search page = %+v, %v", next, err)
 	}
+	byYear := SearchQuery{CollectionID: 41, LibraryID: 10, Query: "book", Limit: 1, Sort: "year:desc"}
+	recent, err := s.Search(ctx, byYear)
+	if err != nil || recent.NextCursor == "" || len(recent.Items) != 1 || recent.Items[0].ID != "row-2549" {
+		t.Fatalf("search sorted by year = %+v, %v", recent, err)
+	}
+	byYear.Cursor = recent.NextCursor
+	recent, err = s.Search(ctx, byYear)
+	if err != nil || len(recent.Items) != 1 || recent.Items[0].ID != "row-2548" {
+		t.Fatalf("search year continuation = %+v, %v", recent, err)
+	}
 	browse := BrowseQuery{CollectionID: 41, LibraryID: 10, AnyLevel: true, MaxContentRating: "PG", Limit: 20}
 	cursor, skipped, ok, err := s.SkipBrowse(ctx, browse, 300)
 	if err != nil || !ok || skipped != 300 || cursor == "" {
@@ -276,6 +286,7 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 
 	edited := batch[len(batch)-1]
 	edited.Title = "Updated book freshneedle"
+	edited.Year = 700
 	if _, err = s.UpsertItems(ctx, plugin, "book", []core.KindItem{edited}); err != nil {
 		t.Fatal(err)
 	}
@@ -286,6 +297,11 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	oldHit, err := s.Search(ctx, SearchQuery{CollectionID: 41, LibraryID: 10, Query: "tailneedle", Limit: 1})
 	if err != nil || len(oldHit.Items) != 0 {
 		t.Fatalf("obsolete posting = %+v, %v", oldHit, err)
+	}
+	byYear.Cursor = ""
+	recent, err = s.Search(ctx, byYear)
+	if err != nil || len(recent.Items) != 1 || recent.Items[0].ID != "row-2548" {
+		t.Fatalf("updated search year order = %+v, %v", recent, err)
 	}
 
 }

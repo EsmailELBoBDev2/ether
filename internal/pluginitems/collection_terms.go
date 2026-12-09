@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode"
 
@@ -74,6 +75,59 @@ END;
 		_, err := tx.ExecContext(ctx, pgCollectionTermsInsert(`r.live=1`))
 		return err
 	})
+	registerCollectionTermSorts()
+}
+
+func registerCollectionTermSorts() {
+	fields := []string{"added_at", "released", "year", "rating", "idx"}
+	var alter, indexes strings.Builder
+	var assigns, guarded []string
+	for _, field := range fields {
+		typ := "BIGINT"
+		if field == "rating" {
+			typ = "DOUBLE PRECISION"
+		}
+		fmt.Fprintf(&alter, "ALTER TABLE plugin_collection_terms ADD COLUMN %s %s NOT NULL DEFAULT 0;\n", field, typ)
+		fmt.Fprintf(&indexes, "CREATE INDEX plugin_collection_terms_%[1]s ON plugin_collection_terms(collection_id,library_id,term,%[1]s,item_ref);\n", field)
+		assigns = append(assigns, field+"=r."+field)
+		guarded = append(guarded, "OLD."+field+"<>NEW."+field)
+	}
+	update := `UPDATE plugin_collection_terms SET ` + strings.Join(assigns, ",") + `
+		FROM plugin_collection_items r WHERE r.collection_id=plugin_collection_terms.collection_id AND r.item_ref=plugin_collection_terms.item_ref`
+	updateMember := update + `
+		AND r.collection_id=NEW.collection_id AND r.item_ref=NEW.item_ref AND plugin_collection_terms.source_ref=NEW.source_ref;`
+	updatePosting := update + `
+		AND r.collection_id=NEW.collection_id AND r.item_ref=NEW.item_ref AND plugin_collection_terms.library_id=NEW.library_id
+		AND plugin_collection_terms.term=NEW.term AND plugin_collection_terms.sort_title=NEW.sort_title;`
+	columns := strings.Join(fields, ",")
+	changed := strings.Join(guarded, " OR ")
+	ddl := alter.String() + update + ";\n" + indexes.String()
+	store.Register("pluginitems", 45, ddl+`
+CREATE TRIGGER plugin_collection_term_sort_on_insert AFTER INSERT ON plugin_collection_terms BEGIN
+ `+updatePosting+`
+END;
+CREATE TRIGGER plugin_collection_term_sort_on_update AFTER UPDATE OF `+columns+` ON plugin_collection_items
+WHEN `+changed+` BEGIN
+ `+updateMember+`
+END;`)
+	store.RegisterDialect("pluginitems", 45, store.Postgres, ddl+`
+CREATE FUNCTION plugin_collection_term_set_sort() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ SELECT `+columns+` INTO NEW.added_at,NEW.released,NEW.year,NEW.rating,NEW.idx
+ FROM plugin_collection_items WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref;
+ RETURN NEW;
+END;
+$$;
+CREATE TRIGGER plugin_collection_term_sort_on_insert BEFORE INSERT ON plugin_collection_terms
+FOR EACH ROW EXECUTE FUNCTION plugin_collection_term_set_sort();
+CREATE FUNCTION plugin_collection_term_sync_sort() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ `+updateMember+`
+ RETURN NULL;
+END;
+$$;
+CREATE TRIGGER plugin_collection_term_sort_on_update AFTER UPDATE OF `+columns+` ON plugin_collection_items
+FOR EACH ROW WHEN (`+changed+`) EXECUTE FUNCTION plugin_collection_term_sync_sort();`)
 }
 
 const collectionTermsColumns = `INSERT INTO plugin_collection_terms(collection_id,library_id,term,sort_title,item_ref,source_ref)
@@ -193,10 +247,7 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 	if desc {
 		direction, op = "DESC", "<"
 	}
-	orderColumn := "r." + col
-	if col == "sort_title" {
-		orderColumn = "p.sort_title"
-	}
+	orderColumn := "p." + col
 	if q.Cursor != "" {
 		cursor, err := decodeBrowseCursor(q.Cursor)
 		if err != nil {
@@ -212,7 +263,11 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 		args = append(args, value, cursor.ItemRef)
 	}
 
-	from := `plugin_collection_terms p CROSS JOIN plugin_collection_items r ON r.collection_id=p.collection_id AND r.item_ref=p.item_ref`
+	postingTable := `plugin_collection_terms p`
+	if !isPG && col != "sort_title" {
+		postingTable += ` INDEXED BY plugin_collection_terms_` + col
+	}
+	from := postingTable + ` CROSS JOIN plugin_collection_items r ON r.collection_id=p.collection_id AND r.item_ref=p.item_ref`
 	if isPG {
 		from = `plugin_collection_terms p CROSS JOIN LATERAL (
 			SELECT * FROM plugin_collection_items WHERE collection_id=p.collection_id AND item_ref=p.item_ref LIMIT 1) r`

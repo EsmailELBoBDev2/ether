@@ -325,7 +325,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 		name := filepath.Join(dir, prefix+strconv.Itoa(index)+".mkv")
 		copyArgs = append(copyArgs, "-map", fmt.Sprintf("%d:v:0", index), "-c:v", "copy", "-frames:v", "1", "-f", "matroska", name)
 	}
-	copyErr := t.runner.Run(ctx, Command{Path: t.ffmpeg, Args: copyArgs, PreviewPriority: true})
+	copyErr := t.runner.Run(ctx, Command{Path: t.ffmpegPath(), Args: copyArgs, PreviewPriority: true})
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -367,7 +367,7 @@ func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, cou
 			"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality),
 			"-f", "image2", "-update", "1", filepath.Join(dir, strconv.Itoa(index)+".jpg"))
 	}
-	err := t.runner.Run(ctx, Command{Path: t.ffmpeg, Args: args, PreviewPriority: true})
+	err := t.runner.Run(ctx, Command{Path: t.ffmpegPath(), Args: args, PreviewPriority: true})
 	var jpegs [][]byte
 	for _, index := range copied {
 		raw, readErr := os.ReadFile(filepath.Join(dir, strconv.Itoa(index)+".jpg"))
@@ -536,11 +536,13 @@ func (t *Thumbnails) trimPreviewCache() error {
 // transfers decoded frames to software for the small JPEG output.
 func (m *Manager) PreviewHardware() string {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.cfg.HWAccel == AccelNone {
+	hwCfg := m.cfg.HWAccel
+	m.mu.Unlock()
+	if normalizeHWAccelMode(hwCfg) == AccelNone {
 		return ""
 	}
-	switch m.hw.Name {
+	st := m.hardware()
+	switch st.hw.Name {
 	case AccelNVENC:
 		return "cuda"
 	case AccelVideoToolbox:
@@ -548,10 +550,10 @@ func (m *Manager) PreviewHardware() string {
 	case AccelVAAPI:
 		return "vaapi"
 	case AccelQSV, AccelAMF:
-		if m.feat.hwaccels["d3d11va"] {
+		if st.feat.hwaccels["d3d11va"] {
 			return "d3d11va"
 		}
-		if m.feat.hwaccels["vaapi"] {
+		if st.feat.hwaccels["vaapi"] {
 			return "vaapi"
 		}
 	}

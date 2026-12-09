@@ -316,7 +316,7 @@ func TestCopyIndexRace(t *testing.T) {
 		probe(fr, func(ctx context.Context) error { <-ctx.Done(); close(canceled); return ctx.Err() })
 		input := fakeIndexedInput(func(context.Context) []core.KeyframePoint { time.Sleep(20 * time.Millisecond); return index })
 		started := time.Now()
-		sample, race := m.sampleCopyIndexOrAwait(t.Context(), req, 0, nil, input)
+		sample, race := m.sampleCopyIndexOrAwait(t.Context(), m.FFprobePath(), req, 0, nil, input)
 		if !race.beforeSample || len(race.points) != 2 || len(sample.points) != 0 {
 			t.Fatalf("race = %+v sample = %+v", race, sample)
 		}
@@ -337,7 +337,7 @@ func TestCopyIndexRace(t *testing.T) {
 		joinCanceled := make(chan struct{})
 		input := fakeIndexedInput(func(ctx context.Context) []core.KeyframePoint { <-ctx.Done(); close(joinCanceled); return nil })
 		started := time.Now()
-		_, race := m.sampleCopyIndexOrAwait(t.Context(), req, 0, nil, input)
+		_, race := m.sampleCopyIndexOrAwait(t.Context(), m.FFprobePath(), req, 0, nil, input)
 		if race.beforeSample || len(race.points) != 0 {
 			t.Fatalf("race = %+v", race)
 		}
@@ -353,7 +353,7 @@ func TestCopyIndexRace(t *testing.T) {
 		release := make(chan struct{})
 		probe(fr, func(context.Context) error { <-release; return errors.New("exit status 1") })
 		input := fakeIndexedInput(func(context.Context) []core.KeyframePoint { defer close(release); return nil })
-		_, race := m.sampleCopyIndexOrAwait(t.Context(), req, 0, nil, input)
+		_, race := m.sampleCopyIndexOrAwait(t.Context(), m.FFprobePath(), req, 0, nil, input)
 		if race.beforeSample || len(race.points) != 0 {
 			t.Fatalf("race = %+v", race)
 		}

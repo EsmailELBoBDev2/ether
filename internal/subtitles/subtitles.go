@@ -131,6 +131,7 @@ type Service struct {
 
 	correctFlights flightGroup
 	speechSem      chan struct{}
+	ffmpegMu       sync.RWMutex
 	ffmpeg         string
 
 	addonSubtitleSealer config.FieldSealer

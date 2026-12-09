@@ -108,7 +108,7 @@ func (m *Manager) ProbeLiveWithHeaders(ctx context.Context, input string, header
 		secrets = append(secrets, v)
 	}
 	r := redactingRunner{Runner: probeHeaderRunner{Runner: m.runner, headers: normalized}, input: input, secrets: secrets}
-	info, err := probeMode(ctx, r, m.ffprobe, input, true)
+	info, err := probeMode(ctx, r, m.hardware().ffprobe, input, true)
 	if err != nil && ctx.Err() == nil {
 		message := strings.ReplaceAll(err.Error(), input, "[source]")
 		for _, value := range normalized {

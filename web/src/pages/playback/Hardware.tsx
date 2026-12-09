@@ -19,6 +19,8 @@ export type Hardware = {
   /** GPU vendor of the VA-API render node: "intel", "amd", "nvidia". */
   vendor?: string;
   ffmpeg?: unknown;
+  reason?: string;
+  testing?: boolean;
   error?: string;
   notice?: string;
   noticeInformational?: boolean;
@@ -103,11 +105,14 @@ export function useHardwareStatus(enabled = true): AsyncState<Hardware | null> {
     },
     [enabled],
   );
+  const fastPoll =
+    !hw.error &&
+    (Boolean(hw.data?.testing) || Boolean(hw.data?.hardwareVerdicts?.some((v) => v.testing)));
   useInterval(
     () => {
       if (!hw.loading) void hw.reload();
     },
-    enabled ? 5000 : null,
+    enabled ? (fastPoll ? 500 : 5000) : null,
   );
   return hw;
 }
@@ -243,6 +248,9 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
   const colour = data?.colour ?? [];
   const vendor = typeof data?.vendor === "string" ? data.vendor : undefined;
   const copy = vendorCopy(none ? "none" : accel?.name, vendor);
+  const busy = Boolean(
+    retesting || data?.testing || data?.hardwareVerdicts?.some((verdict) => verdict.testing),
+  );
 
   return (
     <Section
@@ -250,6 +258,13 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
       description={t(
         "What this machine can use to convert video for devices that can't play it directly.",
       )}
+      actions={
+        data && !data.error ? (
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void retest()}>
+            {busy ? t("Checking…") : t("Re-test")}
+          </Button>
+        ) : undefined
+      }
     >
       {hw.error && !data ? (
         <ErrorPanel error={hw.error} onRetry={() => void hw.reload()} />
@@ -261,13 +276,20 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
         </p>
       ) : (
         <div className="space-y-4">
+          {retestFailed ? (
+            <p role="alert" className="text-sm text-danger">
+              {t("Hardware test could not start.")}
+            </p>
+          ) : null}
           <div className="flex items-center gap-4">
             <span className="grid size-14 shrink-0 place-items-center rounded-2xl bg-bg-subtle text-fg">
               {vendorMark(none ? undefined : accel?.name, vendor)}
             </span>
             <div className="min-w-0">
               <p className="text-base font-semibold text-fg">{copy.title}</p>
-              <p className="text-sm text-fg-muted">{copy.detail}</p>
+              <p className="text-sm text-fg-muted">
+                {none && data.reason ? data.reason : copy.detail}
+              </p>
               <p className="mt-1 text-xs text-fg-muted">
                 {[
                   accel?.device ? t("Device {device}", { device: accel.device }) : "",
@@ -356,22 +378,7 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
           </div>
           {data.hardwareVerdicts?.length ? (
             <div className="space-y-2 rounded-lg border border-border bg-bg-subtle p-3">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-medium">{t("Hardware capability tests")}</p>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={retesting || data.hardwareVerdicts.some((verdict) => verdict.testing)}
-                  onClick={() => void retest()}
-                >
-                  {t("Re-test")}
-                </Button>
-              </div>
-              {retestFailed ? (
-                <p role="alert" className="text-sm text-danger">
-                  {t("Hardware test could not start.")}
-                </p>
-              ) : null}
+              <p className="text-sm font-medium">{t("Hardware capability tests")}</p>
               <ul className="space-y-2 text-xs">
                 {data.hardwareVerdicts.map((verdict, i) => (
                   <li key={i}>

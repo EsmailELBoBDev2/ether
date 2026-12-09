@@ -22,7 +22,7 @@ func (s *Service) HasRatedItems(ctx context.Context, q BrowseQuery) (bool, error
 	where, args := plan.fullWhereAndArgs()
 	gen, minute := s.writeGen.Load(), s.countMinuteBucket()
 	key := browseCountCacheKey("rated-presence", where, args)
-	cacheable := !strings.Contains(where, "state_watch")
+	cacheable := q.CollectionID == 0 && !strings.Contains(where, "state_watch")
 	if cacheable {
 		if n, ok := s.countCacheGet(key, gen, minute); ok {
 			return n != 0, nil

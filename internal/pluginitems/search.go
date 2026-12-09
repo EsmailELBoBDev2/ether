@@ -17,17 +17,18 @@ type SearchQuery struct {
 	NoTotal bool
 	// CheapTotal, paired with NoTotal, still populates TotalExact when the
 	// result fits on one page or is already cached for the current generation.
-	CheapTotal bool
-	Policy     *libraryfilter.Filter
-	TabPolicy  *libraryfilter.Filter
-	ViewerID   int64
-	Hidden     bool
-	LibraryID  core.LibraryID
-	Query      string
-	Level      string
-	Levels     []string
-	PersonID   int64
-	Facets     map[string][]string
+	CheapTotal   bool
+	Policy       *libraryfilter.Filter
+	TabPolicy    *libraryfilter.Filter
+	ViewerID     int64
+	Hidden       bool
+	LibraryID    core.LibraryID
+	CollectionID int64
+	Query        string
+	Level        string
+	Levels       []string
+	PersonID     int64
+	Facets       map[string][]string
 	// AllFacets requires every listed value per field; ExcludeFacets
 	// drops items having any listed value; AnyGroups adds one OR-group
 	// per entry (single field or cross-field {any: [...]}); Empty tests
@@ -207,4 +208,16 @@ func (s *Service) resolveSearchTotal(
 		s.countCachePut(ckey, total, gen, minute)
 	}
 	return total, true, nil
+}
+
+// appendCollectionMembership binds item references rather than sequence IDs,
+// which may change when a plugin catalogue is rebuilt.
+func appendCollectionMembership(where *strings.Builder, args *[]any, collectionID int64) {
+	if collectionID == 0 {
+		return
+	}
+	where.WriteString(` AND EXISTS (SELECT 1 FROM collections_members m
+		WHERE m.spec_id=? AND m.shared=1 AND m.item_ref<>'' AND m.item_ref=i.item_ref
+		AND m.plugin_id=i.plugin_id AND m.kind_key=i.kind_key)`)
+	*args = append(*args, collectionID)
 }

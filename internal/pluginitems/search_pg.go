@@ -13,6 +13,7 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 	var where strings.Builder
 	args := []any{int64(q.LibraryID), tsQuery}
 	where.WriteString(`i.library_id = ? AND i.search_tsv @@ to_tsquery('simple', ?)`)
+	appendCollectionMembership(&where, &args, q.CollectionID)
 	if len(q.Levels) > 0 {
 		placeholders := make([]string, len(q.Levels))
 		for idx, lv := range q.Levels {

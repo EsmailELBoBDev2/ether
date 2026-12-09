@@ -50,7 +50,7 @@ export function SourceEditor({
   descriptor?: SourceDescriptor;
   descriptors: readonly SourceDescriptor[];
   unavailable?: string;
-  mediaType?: "movie" | "show";
+  mediaType?: string;
   label?: string;
   pickedSort?: string;
   onUsePickedOrder?: () => void;
@@ -554,7 +554,7 @@ function HandPicked({
 }: {
   keys: string[];
   onChange: (k: string[]) => void;
-  mediaType?: "movie" | "show";
+  mediaType?: string;
 }) {
   const [known, setKnown] = useState<Record<string, TitleCard>>({});
   const move = (i: number, d: -1 | 1) => {
@@ -567,10 +567,12 @@ function HandPicked({
       <TitleSearch
         type={mediaType}
         showMediaType
+        useItemRef
         excludeKeys={new Set(keys)}
         onPick={(title) => {
-          setKnown((k) => ({ ...k, [title.key]: title }));
-          onChange([...keys, title.key]);
+          const id = title.itemRef || title.key;
+          setKnown((k) => ({ ...k, [id]: title }));
+          onChange([...keys, id]);
         }}
       />
       {keys.length === 0 ? (

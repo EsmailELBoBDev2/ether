@@ -11,6 +11,9 @@ export interface TitleCard {
   manualType?: "movie" | "other" | "show" | "episode" | "season";
   key: string;
   type: MediaKind;
+  contentKind?: PluginCollectionKind;
+  kindLabel?: string;
+  itemRef?: string;
   tmdbId?: number;
   title: string;
   year?: number;
@@ -183,6 +186,8 @@ export type Refresh = "live" | "hourly" | "daily" | "weekly";
 export type ArtworkMode = "auto" | "collage" | "backdrop" | "tmdb" | "custom";
 export type DeviceClass = "tv" | "mobile" | "web" | "desktop";
 
+export type PluginCollectionKind = `plugin:${string}:${string}`;
+
 export interface CollectionSpec {
   updates?: "viewer" | "live";
   rowPluginId?: string;
@@ -195,7 +200,7 @@ export interface CollectionSpec {
   id?: string;
   name: string;
   description?: string;
-  mediaType: "movie" | "show" | "mixed";
+  mediaType: "movie" | "show" | "mixed" | PluginCollectionKind;
   contentScope?: string[];
   sources: Source[];
   match: "all" | "any";

@@ -29,20 +29,21 @@ type BrowseQuery struct {
 	// BrowsePage.TotalExact) when the exact count is available cheaply from
 	// plugin_item_tally or a single-parent child count, without scanning the
 	// whole library.
-	CheapTotal bool
-	Policy     *libraryfilter.Filter
-	TabPolicy  *libraryfilter.Filter
-	ViewerID   int64
-	Hidden     bool
-	LibraryID  core.LibraryID
-	ParentRef  core.ItemRef
-	Level      string
-	Levels     []string
-	AnyLevel   bool
-	PersonID   int64
-	Sort       string              // title (default), added, released, year, rating, index, lastViewed
-	Desc       bool                // false = default direction for Sort; true = reverse
-	Facets     map[string][]string // field key -> values, any of (OR within key, AND across keys)
+	CheapTotal   bool
+	Policy       *libraryfilter.Filter
+	TabPolicy    *libraryfilter.Filter
+	ViewerID     int64
+	Hidden       bool
+	LibraryID    core.LibraryID
+	CollectionID int64
+	ParentRef    core.ItemRef
+	Level        string
+	Levels       []string
+	AnyLevel     bool
+	PersonID     int64
+	Sort         string              // title (default), added, released, year, rating, index, lastViewed
+	Desc         bool                // false = default direction for Sort; true = reverse
+	Facets       map[string][]string // field key -> values, any of (OR within key, AND across keys)
 	// AllFacets requires every listed value per field; ExcludeFacets
 	// drops items having any listed value; AnyGroups adds one OR-group
 	// per entry (a single {field, values} list or {any: [...]} across
@@ -321,6 +322,7 @@ func (s *Service) buildBrowsePlan(
 		driveFromFields bool
 	)
 
+	appendCollectionMembership(&filterWhere, &filterArgs, q.CollectionID)
 	if err := s.appendBrowseEmptyPlan(ctx, q.LibraryID, &filterWhere, &filterArgs, q.Empty, tally.emptyMatchFirst); err != nil {
 		return browseQueryPlan{}, err
 	}
@@ -1034,6 +1036,9 @@ func (s *Service) queryPersonTallyCounts(ctx context.Context, libraryID core.Lib
 }
 
 func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef, level string) (browseTallyInfo, error) {
+	if q.CollectionID != 0 {
+		return browseTallyInfo{}, nil
+	}
 	if len(q.Empty) > 0 {
 		return s.probeBrowsePresence(ctx, q, parentRef, level)
 	}
@@ -1342,7 +1347,7 @@ func (s *Service) resolveBrowseTotal(
 	isPG := store.DialectOf(s.db) == store.Postgres
 	countSQL, countArgs := plan.countSQLAndArgs(isPG)
 
-	cacheable := q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
+	cacheable := q.CollectionID == 0 && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
 	var (
 		ckey   string
 		gen    uint64

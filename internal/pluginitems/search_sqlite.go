@@ -43,6 +43,7 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 	// statistics (a library added after the last ANALYZE) make look cheap
 	// (#621). The plan always starts from the FTS matches.
 	where.WriteString(`f.plugin_item_fts MATCH ? AND +i.library_id = ?`)
+	appendCollectionMembership(&where, &args, q.CollectionID)
 	if len(q.Levels) > 0 {
 		placeholders := make([]string, len(q.Levels))
 		for idx, lv := range q.Levels {

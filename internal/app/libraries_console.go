@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/frontendadapter"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Owner console API for Libraries (spec §11, slice H). Mounted as the
@@ -197,17 +198,40 @@ func consoleKindPresentationInput(decl plugins.MediaKindMeta) libraries.KindPres
 }
 
 func (c *librariesConsole) resolveLibraryPresentations(ctx context.Context, lib core.Library, kind *plugins.MediaKindMeta) core.ResolvedPresentations {
-	if lib.Source == core.LibraryPlugin {
+	if lib.IsPluginBacked() {
 		if kind == nil {
 			if items, _, err := c.services(); err == nil && items != nil {
-				if rec, err := items.GetKindByLibrary(ctx, lib.ID); err == nil {
+				if rec, err := items.GetKind(ctx, lib.PluginID, lib.KindKey); err == nil {
 					decl := rec.Decl
 					kind = &decl
 				}
 			}
 		}
 		if kind != nil {
-			return libraries.ResolveKindPresentations(consoleKindPresentationInput(*kind), lib.PresentOverrides)
+			input := consoleKindPresentationInput(*kind)
+			overrides := lib.PresentOverrides
+			if lib.Source == core.LibraryCollection {
+				off := false
+				if overrides.Plex == nil && lib.Present.Plex == nil {
+					overrides.Plex = &off
+				}
+				if overrides.MediaBrowser == nil && lib.Present.MediaBrowser == nil {
+					overrides.MediaBrowser = &off
+				}
+				if overrides.Vela == nil && lib.Present.Vela == nil {
+					overrides.Vela = &off
+				}
+				if overrides.Stremio == nil && lib.Present.Stremio == nil {
+					overrides.Stremio = &off
+				}
+				if overrides.Xtream == nil && lib.Present.Xtream == nil {
+					overrides.Xtream = &off
+				}
+				if overrides.Silo == nil && lib.Present.Silo == nil {
+					overrides.Silo = &off
+				}
+			}
+			return libraries.ResolveKindPresentations(input, overrides)
 		}
 		return libraries.ResolveKindPresentations(libraries.KindPresentationInput{
 			Present: lib.Present,
@@ -289,8 +313,14 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 		EffectiveTabs:   c.effectiveTabs(ctx, lib),
 		NoVisibleTitles: emptyByPolicy,
 	}
-	switch lib.Source {
-	case core.LibraryPlugin:
+	switch {
+	case lib.Source == core.LibraryCollection && lib.IsPluginBacked():
+		if adapter := c.app.pluginsRT; adapter != nil && adapter.kindCatalog != nil {
+			if count, err := adapter.kindCatalog.Count(ctx, lib); err == nil {
+				dto.setVisibleCount(count, false)
+			}
+		}
+	case lib.Source == core.LibraryPlugin:
 		if items, _, err := c.services(); err == nil && items != nil {
 			maxItems := items.MaxItemsFor(lib.PluginID)
 			dto.MaxPluginItems = &maxItems
@@ -338,7 +368,7 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 				dto.Logo = c.app.pluginsRT.mgr.CatalogueIconURL(ctx, rec, lib.KindKey)
 			}
 		}
-	case core.LibraryBuiltin, core.LibraryCatalog, core.LibraryCollection:
+	case lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection:
 		if emptyByPolicy {
 			dto.setVisibleCount(0, false)
 			break
@@ -359,7 +389,7 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 	}
 	resolved := c.resolveLibraryPresentations(ctx, lib, dto.Kind)
 	dto.Presentations = &resolved
-	dto.HasVideo = lib.Source != core.LibraryPlugin
+	dto.HasVideo = !lib.IsPluginBacked() || resolved.MediaClass == core.MediaClassVideo
 	if kind := dto.Kind; kind != nil {
 		for _, level := range kind.Levels {
 			if kind.IsVideoTitleLevel(level.Key) ||
@@ -895,7 +925,7 @@ func (c *librariesConsole) handler() http.Handler {
 				libError(w, libErrStatus(err), strings.TrimPrefix(err.Error(), libraries.ErrInvalid.Error()+": "))
 				return
 			}
-			if lib.Source != core.LibraryPlugin {
+			if !lib.IsPluginBacked() {
 				eff = *body.Present
 			}
 			if err := svc.SetPresentAndOverrides(ctx, lib.ID, eff, ov); err != nil {
@@ -1164,28 +1194,10 @@ type collectionSourceDTO struct {
 }
 
 func (c *librariesConsole) validCollectionLibraryKind(ctx context.Context, collectionID int64, media core.MediaType) bool {
-	if !libraries.SupportsCatalogueKind(media) {
-		return false
-	}
 	if c.app.collections == nil {
-		return true
+		return libraries.SupportsCatalogueKind(media)
 	}
-	specs, err := c.app.collections.ListSpecsLight(ctx)
-	if err != nil {
-		return true
-	}
-	wantID := strconv.FormatInt(collectionID, 10)
-	for _, sp := range specs {
-		if sp.ID != wantID {
-			continue
-		}
-		declared := core.MediaType(sp.MediaType)
-		if libraries.SupportsCatalogueKind(declared) && declared != media {
-			return false
-		}
-		return true
-	}
-	return true
+	return slices.Contains(c.collectionMemberTypes(ctx, []int64{collectionID})[collectionID], media)
 }
 
 func (c *librariesConsole) collectionMemberTypes(ctx context.Context, specIDs []int64) map[int64][]core.MediaType {
@@ -1193,42 +1205,47 @@ func (c *librariesConsole) collectionMemberTypes(ctx context.Context, specIDs []
 	if c.app.db == nil || len(specIDs) == 0 {
 		return out
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(specIDs)), ",")
-	args := make([]any, len(specIDs))
-	for i, id := range specIDs {
-		args[i] = id
-	}
-	rows, err := c.app.db.QueryContext(ctx,
-		`SELECT DISTINCT m.spec_id, t.type FROM collections_members m JOIN catalog_titles t ON t.key = m.key WHERE m.shared = 1 AND m.spec_id IN (`+placeholders+`)`,
-		args...,
-	)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	present := make(map[int64]map[core.MediaType]bool, len(specIDs))
-	for rows.Next() {
-		var specID int64
-		var typ string
-		if err := rows.Scan(&specID, &typ); err != nil {
-			continue
-		}
-		mt := core.MediaType(typ)
-		if !libraries.SupportsCatalogueKind(mt) {
-			continue
-		}
-		if present[specID] == nil {
-			present[specID] = map[core.MediaType]bool{}
-		}
-		present[specID][mt] = true
-	}
-	kinds := libraries.CatalogueKinds()
-	for specID, seen := range present {
-		for _, kind := range kinds {
-			if seen[kind.Key] {
-				out[specID] = append(out[specID], kind.Key)
+	read := func(query string, plugin bool) {
+		for start := 0; start < len(specIDs); start += 400 {
+			ids := specIDs[start:min(start+400, len(specIDs))]
+			args := make([]any, len(ids))
+			for i, id := range ids {
+				args[i] = id
 			}
+			rows, err := c.app.db.QueryContext(ctx, query+store.Placeholders(len(ids))+`) `, args...)
+			if err != nil {
+				continue
+			}
+			for rows.Next() {
+				var id int64
+				var typeOrPlugin, kind string
+				dest := []any{&id, &typeOrPlugin}
+				if plugin {
+					dest = append(dest, &kind)
+				}
+				if rows.Scan(dest...) != nil {
+					continue
+				}
+				mt := core.MediaType(typeOrPlugin)
+				if plugin {
+					mt = core.PluginMediaType(typeOrPlugin, kind)
+				} else if !libraries.SupportsCatalogueKind(mt) {
+					continue
+				}
+				if mt != "" && !slices.Contains(out[id], mt) {
+					out[id] = append(out[id], mt)
+				}
+			}
+			rows.Close()
 		}
+	}
+	read(`SELECT DISTINCT m.spec_id,t.type FROM collections_members m JOIN catalog_titles t ON t.key=m.key
+		WHERE m.shared=1 AND m.item_ref='' AND m.spec_id IN (`, false)
+	read(`SELECT DISTINCT m.spec_id,i.plugin_id,i.kind_key FROM collections_members m
+		JOIN plugin_items i ON i.item_ref=m.item_ref AND i.plugin_id=m.plugin_id AND i.kind_key=m.kind_key
+		WHERE m.shared=1 AND m.item_ref<>'' AND m.spec_id IN (`, true)
+	for _, kinds := range out {
+		slices.Sort(kinds)
 	}
 	return out
 }
@@ -1247,18 +1264,20 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 		libError(w, libErrStatus(err), "Could not list collections")
 		return
 	}
-	var mixedIDs []int64
+	var ids []int64
 	for _, sp := range specs {
-		id, err := strconv.ParseInt(sp.ID, 10, 64)
-		if err != nil || id <= 0 {
-			continue
-		}
-		if !libraries.SupportsCatalogueKind(core.MediaType(sp.MediaType)) {
-			mixedIDs = append(mixedIDs, id)
+		if id, err := strconv.ParseInt(sp.ID, 10, 64); err == nil && id > 0 {
+			ids = append(ids, id)
 		}
 	}
-	memberTypes := c.collectionMemberTypes(r.Context(), mixedIDs)
-	allKeys := libraries.CatalogueKindKeys()
+	memberTypes := c.collectionMemberTypes(r.Context(), ids)
+	if listed, err := c.app.libraries.List(r.Context()); err == nil {
+		for _, lib := range listed {
+			if lib.Source == core.LibraryPlugin && c.app.isPluginLibraryActiveForCollections(r.Context(), lib) {
+				kinds = append(kinds, libraries.CatalogueKind{Key: lib.ContentKind(), Label: lib.Name})
+			}
+		}
+	}
 	out := make([]collectionSourceDTO, 0, len(specs))
 	for _, sp := range specs {
 		id, err := strconv.ParseInt(sp.ID, 10, 64)
@@ -1267,17 +1286,14 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 			// typed library; leave it out of the picker.
 			continue
 		}
-		mt := sp.MediaType
-		var mediaTypes []core.MediaType
-		if declared := core.MediaType(mt); libraries.SupportsCatalogueKind(declared) {
-			mediaTypes = []core.MediaType{declared}
-		} else if present := memberTypes[id]; len(present) > 0 {
-			mediaTypes = present
-		} else {
-			mediaTypes = allKeys
+		mediaTypes := make([]core.MediaType, 0)
+		for _, kind := range kinds {
+			if slices.Contains(memberTypes[id], kind.Key) {
+				mediaTypes = append(mediaTypes, kind.Key)
+			}
 		}
 		out = append(out, collectionSourceDTO{
-			ID: id, Name: sp.Name, MediaType: mt, MediaTypes: mediaTypes,
+			ID: id, Name: sp.Name, MediaType: sp.MediaType, MediaTypes: mediaTypes,
 			ItemCount: sp.ItemCount, BuiltIn: sp.BuiltIn,
 		})
 	}

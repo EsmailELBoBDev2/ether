@@ -383,7 +383,7 @@ function ValueEditor({
     case "title":
       return (
         <TitleListPicker
-          type={facetType}
+          type={mediaType === "mixed" ? undefined : mediaType}
           value={pickedTitlesOf(rule)}
           ariaLabel={t("{label} search", { label })}
           onChange={(picked) =>

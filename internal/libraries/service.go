@@ -292,8 +292,9 @@ func (s *Service) CreateCollection(ctx context.Context, name string, collectionI
 	if collectionID <= 0 {
 		return core.Library{}, fmt.Errorf("%w: collection library needs a collection", ErrInvalid)
 	}
-	if !SupportsCatalogueKind(mediaType) {
-		return core.Library{}, fmt.Errorf("%w: collection library type must be movie or show", ErrInvalid)
+	pluginID, kindKey, pluginKind := core.ParsePluginMediaType(string(mediaType))
+	if !pluginKind && !SupportsCatalogueKind(mediaType) {
+		return core.Library{}, fmt.Errorf("%w: unknown collection content kind", ErrInvalid)
 	}
 	if err := validatePresentations(p); err != nil {
 		return core.Library{}, err
@@ -313,7 +314,7 @@ func (s *Service) CreateCollection(ctx context.Context, name string, collectionI
 	}
 	lib := core.Library{
 		ID: id, Key: key, Name: name, Source: core.LibraryCollection,
-		MediaType: mediaType, CollectionID: collectionID, Present: p, Sort: int(id),
+		MediaType: mediaType, PluginID: pluginID, KindKey: kindKey, CollectionID: collectionID, Present: p, Sort: int(id),
 	}
 	for _, option := range options {
 		option(&lib)

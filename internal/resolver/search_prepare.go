@@ -700,6 +700,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	// Close still cancels and joins via bgCtx/bgWG.
 	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
 	searchCtx, cancel := context.WithCancel(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx))
+	searchCtx, round := p.watchSources(searchCtx)
 	coverage := core.SearchCoverageFrom(ctx)
 	type answer struct {
 		releases []core.Release
@@ -746,6 +747,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		publishMu.Unlock()
 		p.svc.finishLiveSearch(ls, norm)
 		done <- answer{r, e}
+		p.noteSourceAnswers(searchCtx, round, req, norm, cutoff)
 	}()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
@@ -765,6 +767,9 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 			if len(ready) == 0 {
 				ready = p.overdueResults(ctx)
 				why = "source discovery stopped waiting on slow indexers"
+			}
+			if len(ready) == 0 {
+				ready = p.unwaitedResults(ctx, round)
 			}
 			if len(ready) > 0 {
 				if ctx.Err() != nil {

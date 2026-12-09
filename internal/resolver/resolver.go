@@ -405,6 +405,11 @@ type Service struct {
 	seaDexKeyMiss    map[string]time.Time
 	seaDexFail       map[int64]time.Time
 
+	// sourceWait counts, per source ID, recent Play searches a slow source
+	// added nothing playable to (slow_source.go).
+	sourceWaitMu sync.Mutex
+	sourceWait   map[string]sourceWaitState
+
 	tracesMu  sync.Mutex
 	traces    []Trace
 	maxTraces int

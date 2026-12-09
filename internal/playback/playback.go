@@ -1465,6 +1465,9 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 	m.finishSessionStop(s, g)
 }
 
+// Keep the result long enough for a feature to follow its trailers.
+const prerollHandoffWindow = 10 * time.Minute
+
 type prerollFailure struct {
 	err   error
 	until time.Time
@@ -1498,7 +1501,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			if m.prerollFailures == nil {
 				m.prerollFailures = lru.New(lru.Options[flightKey, prerollFailure]{MaxEntries: 256})
 			}
-			m.prerollFailures.Add(fk, prerollFailure{err: err, until: m.now().Add(10 * time.Second)})
+			m.prerollFailures.Add(fk, prerollFailure{err: err, until: m.now().Add(prerollHandoffWindow)})
 		}
 	}
 	if err != nil && m.byIdent[fk.id] == nil {
@@ -1842,7 +1845,7 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 	}
 	if s.preparedOnly && s.preparedForPreroll {
 		// Cinema trailers can outlast the usual abandoned-start window.
-		in.AbandonedAfter = 10 * time.Minute
+		in.AbandonedAfter = prerollHandoffWindow
 	}
 	encodedOutput := s.encodedOutput
 	s.mu.Unlock()

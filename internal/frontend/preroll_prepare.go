@@ -7,7 +7,12 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-const prerollWait = 150 * time.Millisecond
+const (
+	prerollWait = 150 * time.Millisecond
+	// Playback can keep preparing during a trailer, using its usual source
+	// timeout. This outer bound also covers the adapter's selection lookup.
+	prerollPreparationTimeout = 90 * time.Second
+)
 
 // PreparePreroll starts the feature while the adapter collects its clips.
 // The returned check waits only for the remainder of the pre-roll budget.
@@ -16,7 +21,7 @@ func PreparePreroll(ctx context.Context, prepare func(context.Context) error) fu
 	deadline := time.Now().Add(prerollWait)
 	result := make(chan error, 1)
 	go func() {
-		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), prerollPreparationTimeout)
 		defer cancel()
 		result <- prepare(core.WithPrerollPreparation(work))
 	}()

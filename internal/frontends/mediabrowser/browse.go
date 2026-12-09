@@ -585,6 +585,7 @@ func (i *instance) browseRoutes() error {
 				state = map[frontend.RatingKey]frontend.WatchStatus{}
 			}
 			items := make([]any, 0, len(page))
+			r = i.withLibraryCardArtwork(r, v, "")
 			images := i.gridListImages(r, page)
 			ratingFacts := i.pageRatingFacts(r, v, page)
 			paths := i.virtualPaths(r, v, keys)
@@ -633,7 +634,7 @@ func (i *instance) browseRoutes() error {
 				for key, value := range images[title.Key] {
 					item[key] = value
 				}
-				previewRowArtwork(r, item)
+				applyCardArtwork(r, item)
 				i.shapeJellyfinItem(r, v, item, title)
 				i.jellyfinSeasonListFields(r, item, title)
 				i.stripPlaceholderMedia(item, title)
@@ -1191,6 +1192,7 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 		state = map[frontend.RatingKey]frontend.WatchStatus{}
 	}
 	items := make([]any, 0, len(page.Items))
+	r = i.withLibraryCardArtwork(r, v, "")
 	images := i.gridListImages(r, page.Items)
 	i.prefetchParentArtwork(r, page.Items)
 	ratingFacts := i.pageRatingFacts(r, v, page.Items)
@@ -1220,7 +1222,7 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 				for key, value := range images[title.Key] {
 					item[key] = value
 				}
-				previewRowArtwork(r, item)
+				applyCardArtwork(r, item)
 				i.shapeJellyfinItem(r, v, item, title)
 				i.jellyfinListFacts(r, item, title)
 				i.jellyfinListFields(r, item, title)
@@ -1248,7 +1250,7 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 		for key, value := range images[title.Key] {
 			item[key] = value
 		}
-		previewRowArtwork(r, item)
+		applyCardArtwork(r, item)
 		i.shapeJellyfinItem(r, v, item, title)
 		i.jellyfinListFacts(r, item, title)
 		i.jellyfinListFields(r, item, title)

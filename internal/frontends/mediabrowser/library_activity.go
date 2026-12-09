@@ -354,6 +354,7 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	r = i.withLibraryCardArtwork(r, viewer, "")
 	images, paths := i.gridImagesFor(r, titles), i.virtualPaths(r, viewer, keys)
 	i.prefetchParentArtwork(r, titles)
 	ratingFacts := i.pageRatingFacts(r, viewer, titles)
@@ -381,7 +382,7 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		for key, value := range images[title.Key] {
 			item[key] = value
 		}
-		previewRowArtwork(r, item)
+		applyCardArtwork(r, item)
 		i.shapeJellyfinItem(r, viewer, item, title)
 		i.jellyfinListFacts(r, item, title)
 		i.jellyfinSeasonListFields(r, item, title)

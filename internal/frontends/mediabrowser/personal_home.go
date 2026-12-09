@@ -1060,7 +1060,8 @@ func (i *instance) writePersonalItems(w http.ResponseWriter, r *http.Request, v 
 		return
 	}
 	i.notePersonalDelivery(r, v, shelf, page)
-	i.page(w, withRankedRow(withPreviewRowArtwork(r, shelf.row.PreviewOnFocus), shelf.row.RankedTop10, page, q.Offset), v, frontend.Page{Items: page, Total: total}, q.Offset)
+	r = i.withLibraryCardArtwork(withRowCardArtwork(r, shelf.row), v, shelf.viewID)
+	i.page(w, withRankedRow(r, shelf.row.RankedTop10, page, q.Offset), v, frontend.Page{Items: page, Total: total}, q.Offset)
 }
 
 func (i *instance) writePersonalActivity(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, number int64, latest bool, offset, limit int) {
@@ -1107,7 +1108,8 @@ func (i *instance) writePersonalActivity(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	i.notePersonalDelivery(r, v, shelf, page)
-	i.writeListedTitles(w, withRankedRow(withPreviewRowArtwork(r, shelf.row.PreviewOnFocus), shelf.row.RankedTop10, page, offset), v, page, nil, total, true, offset, latest)
+	r = i.withLibraryCardArtwork(withRowCardArtwork(r, shelf.row), v, shelf.viewID)
+	i.writeListedTitles(w, withRankedRow(r, shelf.row.RankedTop10, page, offset), v, page, nil, total, true, offset, latest)
 }
 
 func (i *instance) personalViewOrderWithViews(r *http.Request, v *frontend.Viewer, views []frontend.View) []string {
@@ -1587,6 +1589,7 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 	ratingFacts := i.pageRatingFacts(r, v, allTitles)
 	i.primeTitleLibraries(r, v, allTitles)
 	unrankedImages := i.gridImagesFor(r, unranked)
+	r = i.withLibraryCardArtwork(r, v, viewID)
 	categories := make([]any, 0, len(selected))
 	for _, category := range selected {
 		shelf, titles := category.shelf, category.titles
@@ -1596,14 +1599,13 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		if shelf.row.RankedTop10 {
 			images = i.gridImagesFor(withRankedRow(r, true, titles, 0), titles)
 		}
+		cardRequest := withRowCardArtwork(r, shelf.row)
 		for _, title := range titles {
 			item := i.itemDTO(r, title, states[title.Key])
 			for key, value := range images[title.Key] {
 				item[key] = value
 			}
-			if !shelf.row.RankedTop10 {
-				previewRowArtwork(withPreviewRowArtwork(r, shelf.row.PreviewOnFocus), item)
-			}
+			applyCardArtwork(cardRequest, item)
 			i.shapeJellyfinItem(r, v, item, title)
 			i.applyListedRatings(item, ratingFacts, title.Key)
 			items = append(items, item)

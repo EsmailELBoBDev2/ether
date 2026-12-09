@@ -13,51 +13,91 @@ import (
 	"time"
 )
 
-type previewRowArtworkKey struct{}
+type cardArtworkKey struct{}
 
-func withPreviewRowArtwork(r *http.Request, enabled bool) *http.Request {
-	if !enabled {
-		return r
-	}
-	return r.WithContext(context.WithValue(r.Context(), previewRowArtworkKey{}, true))
+type cardArtwork struct {
+	shape   string
+	preview bool
 }
 
-func previewRowArtwork(r *http.Request, item map[string]any) {
-	if len(rankedRowRanks(r)) > 0 {
+func withRowCardArtwork(r *http.Request, row frontend.Row) *http.Request {
+	card, _ := r.Context().Value(cardArtworkKey{}).(cardArtwork)
+	if row.Layout.Present.Card != "" {
+		card.shape = row.Layout.Present.Card
+	}
+	card.preview = row.PreviewOnFocus && !row.RankedTop10
+	return r.WithContext(context.WithValue(r.Context(), cardArtworkKey{}, card))
+}
+
+func (i *instance) withLibraryCardArtwork(r *http.Request, viewer *frontend.Viewer, viewID string) *http.Request {
+	card, _ := r.Context().Value(cardArtworkKey{}).(cardArtwork)
+	if card.shape != "" {
+		return r
+	}
+	if viewID == "" {
+		viewID, _, _ = parseLibraryParentView(r)
+	}
+	if viewID == "" || i.host.Experience == nil {
+		return r
+	}
+	views, err := i.host.Experience.Views(r.Context(), viewer)
+	if err != nil {
+		return r
+	}
+	for _, view := range views {
+		if view.ID == viewID && (view.Card == "landscape" || view.Card == "square") {
+			card.shape = view.Card
+			return r.WithContext(context.WithValue(r.Context(), cardArtworkKey{}, card))
+		}
+	}
+	return r
+}
+
+func applyCardArtwork(r *http.Request, item map[string]any) {
+	card, _ := r.Context().Value(cardArtworkKey{}).(cardArtwork)
+	if !card.preview && card.shape != "landscape" && card.shape != "square" {
 		return
 	}
-	if enabled, _ := r.Context().Value(previewRowArtworkKey{}).(bool); !enabled {
-		return
-	}
+	tags, _ := item["ImageTags"].(map[string]string)
 	backdrops, _ := item["BackdropImageTags"].([]string)
-	if len(backdrops) == 0 || backdrops[0] == "" {
+	var tag, kind string
+	if card.shape == "landscape" {
+		tag, kind = tags["Thumb"], "Thumb"
+	}
+	if (card.preview || tag == "") && len(backdrops) > 0 && backdrops[0] != "" {
+		tag, kind = backdrops[0], "Backdrop"
+	}
+	if card.shape == "square" && !card.preview {
+		if tags["Primary"] != "" {
+			item["PrimaryImageAspectRatio"] = float64(1)
+		}
 		return
 	}
-	tags := map[string]string{}
-	switch old := item["ImageTags"].(type) {
-	case map[string]string:
-		for k, v := range old {
-			tags[k] = v
+	if tag == "" {
+		if card.shape == "landscape" && tags["Primary"] != "" {
+			item["PrimaryImageAspectRatio"] = float64(16) / 9
 		}
-	case map[string]any:
-		for k, v := range old {
-			if value, ok := v.(string); ok {
-				tags[k] = value
-			}
-		}
+		return
 	}
-	tags["Primary"] = backdrops[0]
-	item["ImageTags"] = tags
+
+	// Automatic cards use the Primary ratio, while clients asking for
+	// a Thumb or Backdrop can still use the original image tags.
+	primaryTags := make(map[string]string, len(tags)+1)
+	for key, value := range tags {
+		primaryTags[key] = value
+	}
+	primaryTags["Primary"] = tag
+	item["ImageTags"] = primaryTags
 	item["PrimaryImageAspectRatio"] = float64(16) / 9
 	if old, ok := item["ImageBlurHashes"].(map[string]any); ok {
-		hashes := map[string]any{}
-		for kind, values := range old {
-			if kind != "Primary" {
-				hashes[kind] = values
+		hashes := make(map[string]any, len(old))
+		for key, values := range old {
+			if key != "Primary" {
+				hashes[key] = values
 			}
 		}
-		if byTag, ok := old["Backdrop"].(map[string]string); ok && byTag[backdrops[0]] != "" {
-			hashes["Primary"] = map[string]string{backdrops[0]: byTag[backdrops[0]]}
+		if byTag, ok := old[kind].(map[string]string); ok && byTag[tag] != "" {
+			hashes["Primary"] = map[string]string{tag: byTag[tag]}
 		}
 		item["ImageBlurHashes"] = hashes
 	}
@@ -253,11 +293,16 @@ func (i *instance) collectGridImages(out map[frontend.RatingKey]map[string]any, 
 				tags["Primary"] = img.Secret
 				primarySelected = true
 				i.addImageMetadata(result, "Primary", img.Secret, img.Image)
+				switch row.Item.Kind() {
+				case frontend.KindMovie, frontend.KindShow, frontend.KindSeason, frontend.KindCollection, frontend.KindSmart:
+					setMissing(result, "PrimaryImageAspectRatio", float64(2)/3)
+				}
 			case frontend.ImageStill:
 				if !primarySelected && !hasPoster {
 					tags["Primary"] = img.Secret
 					primarySelected = true
 					i.addImageMetadata(result, "Primary", img.Secret, img.Image)
+					setMissing(result, "PrimaryImageAspectRatio", float64(16)/9)
 				}
 			case frontend.ImageBackdrop:
 				backdrops = append(backdrops, img.Secret)

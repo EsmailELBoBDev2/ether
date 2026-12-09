@@ -1544,7 +1544,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			return
 		}
 		if s == nil && !canceledAt.IsZero() {
-			m.notePlaybackAttempt(user, fk.id.key, f.title, caps, attemptAt, canceledAt, context.Canceled)
+			m.notePlaybackAttempt(ctx, user, fk.id.key, f.title, caps, attemptAt, canceledAt, context.Canceled)
 			return
 		}
 		errSess := s
@@ -1651,7 +1651,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		Kind:    "started",
 		Level:   "info",
 		Message: "Playback requested",
-		Detail:  timelineStartDetail(caps, prefer),
+		Detail:  timelineStartDetail(ctx, caps, prefer),
 	})
 
 	openStart := time.Now()

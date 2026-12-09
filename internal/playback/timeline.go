@@ -171,7 +171,7 @@ func (m *Manager) NotePlaybackMediaRequest(id, trace string) {
 	s.firstMediaRequestSeen = true
 	s.mu.Unlock()
 	if !seen {
-		m.recordTimeline(s, TimelineEvent{Kind: "request", Level: "info", Message: trace})
+		m.recordTimeline(s, TimelineEvent{Kind: "media_request", Level: "info", Message: "Media request", Detail: trace})
 	}
 }
 

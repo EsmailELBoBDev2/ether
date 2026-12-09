@@ -418,6 +418,26 @@ export function createExperienceMock(nowMs = Date.now()) {
           entries: [
             {
               seq: 1,
+              atMs: startedMs + 800,
+              offsetMs: 800,
+              type: "event",
+              kind: "started",
+              level: "info",
+              message: "Playback requested",
+              detail: "POST /Items/{id}/PlaybackInfo?IsPlayback · IsPlayback=true",
+            },
+            {
+              seq: 2,
+              atMs: startedMs + 7500,
+              offsetMs: 7500,
+              type: "event",
+              kind: "media_request",
+              level: "info",
+              message: "Media request",
+              detail: "GET /Videos/{id}/stream?Static · Range · Static=true",
+            },
+            {
+              seq: 3,
               atMs: startedMs + offsetMs,
               offsetMs,
               type: "event",

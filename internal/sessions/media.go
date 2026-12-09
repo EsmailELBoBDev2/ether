@@ -983,7 +983,7 @@ func (b *Broker) currentItemPolicy(ctx context.Context, viewer *core.Viewer, s *
 		lookup = b.deps.Lookup
 	}
 	if lookup == nil {
-		if s.public.Item.IsPluginKey() && b.deps.KindSource != nil {
+		if b.isKindKey(s.public.Item) && b.deps.KindSource != nil {
 			in, err := b.deps.KindSource(core.WithLiveApp(ctx, string(s.public.Protocol)), viewer, s.public.Item)
 			return err == nil && in != nil && in.Title != nil && in.Title.Key == s.public.Item && !b.titleUnreleased(ctx, in.Title)
 		}

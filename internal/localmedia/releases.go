@@ -556,6 +556,9 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	if f.TitleKey != 0 || newKey != 0 {
+		s.notifyMembershipChanged()
+	}
 	return s.refreshCounts(ctx, f.RootID)
 }
 
@@ -580,6 +583,9 @@ func (s *Service) Unmatch(ctx context.Context, fileID int64) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if f.TitleKey != 0 {
+		s.notifyMembershipChanged()
 	}
 	return s.refreshCounts(ctx, f.RootID)
 }

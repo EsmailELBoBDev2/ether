@@ -1,0 +1,385 @@
+package experience
+
+import (
+	"context"
+	"slices"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
+)
+
+type crossLibraryBrowseKey struct{}
+type skipLocalPersonalMergeKey struct{}
+
+func withCrossLibraryBrowse(ctx context.Context) context.Context {
+	return context.WithValue(ctx, crossLibraryBrowseKey{}, true)
+}
+
+func isCrossLibraryBrowse(ctx context.Context) bool {
+	yes, _ := ctx.Value(crossLibraryBrowseKey{}).(bool)
+	return yes
+}
+
+func withSkipLocalPersonalMerge(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipLocalPersonalMergeKey{}, true)
+}
+
+func shouldSkipLocalPersonalMerge(ctx context.Context) bool {
+	yes, _ := ctx.Value(skipLocalPersonalMergeKey{}).(bool)
+	return yes
+}
+
+// IsLocalPersonalKey reports whether key is a personal local item or folder
+// handled by LocalPersonal on this service.
+func (s *Service) IsLocalPersonalKey(key core.RatingKey) bool {
+	return s != nil && s.d.LocalPersonal != nil && key.IsLocalPersonalKey()
+}
+
+// LocalPersonalItem carries stored metadata, artwork descriptors, and probed
+// playback facts for a native local personal folder or personal video leaf.
+type LocalPersonalItem struct {
+	Title    core.Title
+	Images   []frontend.Image
+	Playable bool
+	Tracks   []core.StreamInfo
+	Chapters []core.Chapter
+	Versions []frontend.Version
+}
+
+// LocalPersonal supplies stored folder-tree browsing and detail projection for
+// personal items inside core.LibraryLocalFolders libraries. Implementations
+// must read SQLite rows only and never walk the filesystem or run ffprobe on a
+// client request path.
+type LocalPersonal interface {
+	BrowseFolder(ctx context.Context, viewer *core.User, lib core.Library, folderKey core.RatingKey, q frontend.ItemQuery) (core.Page, error)
+	Item(ctx context.Context, viewer *core.User, key core.RatingKey) (LocalPersonalItem, error)
+	ItemsMany(ctx context.Context, viewer *core.User, keys []core.RatingKey) (map[core.RatingKey]LocalPersonalItem, error)
+	Ancestors(ctx context.Context, viewer *core.User, key core.RatingKey) ([]core.Title, error)
+	PlayableChildKeys(ctx context.Context, viewer *core.User, folderKey core.RatingKey) ([]core.RatingKey, error)
+	Recent(ctx context.Context, viewer *core.User, lib core.Library, limit int) ([]frontend.LatestItem, error)
+	Count(ctx context.Context, viewer *core.User, lib core.Library) (int, error)
+}
+
+func (s *Service) localPersonalLibraryAllowed(ctx context.Context, v *core.User, libID core.LibraryID) bool {
+	if v == nil || libID <= 0 || !v.AllowsLibrary(libID) {
+		return false
+	}
+	if s.d.PluginLibraries == nil {
+		for _, lib := range s.libraries() {
+			if lib.ID == int(libID) {
+				return true
+			}
+		}
+		return false
+	}
+	lib, err := s.d.PluginLibraries.Library(ctx, libID)
+	if err != nil || lib.Hidden || lib.Source != core.LibraryLocalFolders {
+		return false
+	}
+	_, _, published := s.publishedLibrary(ctx, lib)
+	return published
+}
+
+func (s *Service) localPersonalItemAllowed(ctx context.Context, v *core.User, item LocalPersonalItem, pubCache map[core.LibraryID]bool) bool {
+	if item.Title.Key == 0 || !s.IsLocalPersonalKey(item.Title.Key) {
+		return false
+	}
+	libID := item.Title.LibraryID
+	allowedLib, cached := pubCache[libID]
+	if !cached {
+		allowedLib = s.localPersonalLibraryAllowed(ctx, v, libID)
+		if pubCache != nil {
+			pubCache[libID] = allowedLib
+		}
+	}
+	if !allowedLib {
+		return false
+	}
+	return TitleAllowed(s.d.Visibility.Policy, v, &item.Title)
+}
+
+func (s *Service) localPersonalItem(ctx context.Context, v *core.User, key core.RatingKey) (LocalPersonalItem, error) {
+	if !s.IsLocalPersonalKey(key) {
+		return LocalPersonalItem{}, core.ErrNotFound
+	}
+	item, err := s.d.LocalPersonal.Item(ctx, v, key)
+	if err != nil {
+		return LocalPersonalItem{}, core.ErrNotFound
+	}
+	if !s.localPersonalItemAllowed(ctx, v, item, nil) {
+		return LocalPersonalItem{}, core.ErrNotFound
+	}
+	return item, nil
+}
+
+func (s *Service) localPersonalStoredDetail(ctx context.Context, v *core.User, key core.RatingKey) (frontend.ItemDetail, error) {
+	item, err := s.localPersonalItem(ctx, v, key)
+	if err != nil {
+		return frontend.ItemDetail{}, err
+	}
+	playable := item.Playable
+	return frontend.ItemDetail{
+		Title:               item.Title,
+		Images:              item.Images,
+		ImagesAuthoritative: len(item.Images) > 0,
+		CanPlay:             &playable,
+	}, nil
+}
+
+func (s *Service) localPersonalDetail(ctx context.Context, v *core.User, key core.RatingKey) (frontend.ItemDetail, error) {
+	item, err := s.localPersonalItem(ctx, v, key)
+	if err != nil {
+		return frontend.ItemDetail{}, err
+	}
+	playable := item.Playable
+	d := frontend.ItemDetail{
+		Title:               item.Title,
+		Images:              item.Images,
+		ImagesAuthoritative: len(item.Images) > 0,
+		Chapters:            append([]core.Chapter(nil), item.Chapters...),
+		Tracks:              append([]core.StreamInfo(nil), item.Tracks...),
+		TracksEstimated:     false,
+		Versions:            append([]frontend.Version(nil), item.Versions...),
+		CanPlay:             &playable,
+	}
+	d.UserData, err = s.d.State.Get(ctx, v.ID, item.Title.Key)
+	if err != nil {
+		return frontend.ItemDetail{}, err
+	}
+	if s.d.IsFavorite != nil {
+		if fav, ferr := s.d.IsFavorite(ctx, v, item.Title.Key); ferr != nil {
+			s.logPluginEnrichError("favorites", item.Title.Key, ferr)
+		} else {
+			d.UserData.IsFavorite = fav
+		}
+	}
+	if s.d.IsNotInterested != nil {
+		if ni, nerr := s.d.IsNotInterested(ctx, v, item.Title.Key); nerr != nil {
+			s.logPluginEnrichError("not_interested", item.Title.Key, nerr)
+		} else {
+			d.UserData.IsNotInterested = ni
+		}
+	}
+	if s.d.IsWatchlisted != nil {
+		if wl, werr := s.d.IsWatchlisted(ctx, v, item.Title.Key); werr != nil {
+			s.logPluginEnrichError("watchlist", item.Title.Key, werr)
+		} else {
+			d.UserData.InWatchlist = wl
+		}
+	}
+	return d, nil
+}
+
+func (s *Service) localPersonalChildren(ctx context.Context, v *core.User, key core.RatingKey, q frontend.ItemQuery) (core.Page, error) {
+	if q.FilterByProviderIDs {
+		return emptyProviderIDPage(q)
+	}
+	item, err := s.localPersonalItem(ctx, v, key)
+	if err != nil {
+		return core.Page{}, err
+	}
+	if !key.IsLocalFolderKey() {
+		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
+	}
+	var lib core.Library
+	if s.d.PluginLibraries != nil {
+		lib, err = s.d.PluginLibraries.Library(ctx, item.Title.LibraryID)
+		if err != nil {
+			return core.Page{}, core.ErrNotFound
+		}
+	} else {
+		lib = core.Library{ID: item.Title.LibraryID, Source: core.LibraryLocalFolders}
+	}
+	return s.pageAndFilterPersonal(ctx, v, lib, key, q)
+}
+
+func (s *Service) localPersonalAncestors(ctx context.Context, v *core.User, key core.RatingKey) ([]core.Title, error) {
+	if _, err := s.localPersonalItem(ctx, v, key); err != nil {
+		return nil, err
+	}
+	items, err := s.d.LocalPersonal.Ancestors(ctx, v, key)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if !TitleAllowed(s.d.Visibility.Policy, v, &items[i]) {
+			return nil, core.ErrNotFound
+		}
+	}
+	return items, nil
+}
+
+func wantsPersonalUnservedType(unserved []string) bool {
+	for _, kind := range unserved {
+		switch strings.ToLower(kind) {
+		case "folder", "video":
+			return true
+		}
+	}
+	return false
+}
+
+func wantsCatalogueUnservedType(unserved []string) bool {
+	for _, kind := range unserved {
+		switch strings.ToLower(kind) {
+		case string(core.TypeMovie), string(core.TypeShow), "series", string(core.TypeSeason), string(core.TypeEpisode):
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib core.Library, folderKey core.RatingKey, q frontend.ItemQuery) (core.Page, error) {
+	if s.d.LocalPersonal == nil {
+		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
+	}
+	needsPostFilter := q.Watched != nil || q.Favorite != nil || q.AdjacentTo != 0 || q.StartAt != 0 ||
+		(q.Sort != "" && q.Sort != core.SortTitle && q.Sort != core.SortAdded) ||
+		(q.Sort == core.SortTitle && q.Desc) ||
+		(q.Sort == core.SortAdded && !q.Desc) ||
+		strings.TrimSpace(q.Filter.Query) != "" || len(q.Filter.TitleFilters) > 0
+	if !needsPostFilter {
+		page, err := s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, q)
+		if err != nil {
+			return core.Page{}, err
+		}
+		kept := page.Items[:0]
+		for i := range page.Items {
+			if TitleAllowed(s.d.Visibility.Policy, v, &page.Items[i]) {
+				kept = append(kept, page.Items[i])
+			}
+		}
+		if len(kept) == len(page.Items) {
+			page.Items = kept
+			return page, nil
+		}
+	}
+	allQ := q
+	allQ.Offset = 0
+	allQ.Limit = 5000
+	page, err := s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, allQ)
+	if err != nil {
+		return core.Page{}, err
+	}
+	check := q
+	if strings.EqualFold(check.Level, "folder") {
+		// The Folders view lists root folders alongside root personal videos.
+		check.Level = ""
+	}
+	var kept []core.Title
+	for _, item := range page.Items {
+		if !TitleAllowed(s.d.Visibility.Policy, v, &item) {
+			continue
+		}
+		ok, e := s.matchesUserQuery(ctx, v, item, check)
+		if e != nil {
+			return core.Page{}, e
+		}
+		if ok {
+			kept = append(kept, item)
+		}
+	}
+	if err := s.sortTitles(ctx, kept, q); err != nil {
+		return core.Page{}, err
+	}
+	if q.AdjacentTo != 0 {
+		return adjacentTitles(kept, q)
+	}
+	if q.StartAt != 0 {
+		return startingTitles(kept, q)
+	}
+	total := len(kept)
+	start := min(max(q.Offset, 0), total)
+	end := total
+	if q.Limit > 0 {
+		end = min(start+q.Limit, total)
+	}
+	return core.Page{Items: kept[start:end], Total: total, TotalExact: true}, nil
+}
+
+func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, device core.Device, viewID string, lib core.Library, q frontend.ItemQuery) (core.Page, bool, error) {
+	if lib.Source != core.LibraryLocalFolders || shouldSkipLocalPersonalMerge(ctx) {
+		return core.Page{}, false, nil
+	}
+	if q.CollectionKey != 0 || q.CatalogueOnly || wantsCataloguePerson(q.Filter) {
+		return core.Page{}, false, nil
+	}
+	if strings.EqualFold(q.Level, "folder") || strings.EqualFold(q.Level, "video") {
+		page, err := s.pageAndFilterPersonal(ctx, v, lib, 0, q)
+		return page, true, err
+	}
+	// Global cross-library root browse keeps personal items out of global surfaces.
+	if isCrossLibraryBrowse(ctx) {
+		return core.Page{}, false, nil
+	}
+	wantsPersonal := wantsPersonalUnservedType(q.UnservedTypes)
+	wantsCatUnserved := wantsCatalogueUnservedType(q.UnservedTypes)
+	if len(q.Types) == 0 && len(q.UnservedTypes) > 0 {
+		if !wantsPersonal && !wantsCatUnserved {
+			if q.StartAt != 0 || q.AdjacentTo != 0 {
+				return core.Page{}, true, core.ErrNotFound
+			}
+			return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, true, nil
+		}
+		if wantsPersonal && !wantsCatUnserved {
+			page, err := s.pageAndFilterPersonal(ctx, v, lib, 0, q)
+			return page, true, err
+		}
+	}
+	includePersonalInMixed := q.MediaBrowserTypes && ((len(q.Types) == 0 && len(q.UnservedTypes) == 0) || wantsPersonal)
+	if !includePersonalInMixed {
+		return core.Page{}, false, nil
+	}
+	if s.d.LocalPersonal == nil {
+		return core.Page{}, false, nil
+	}
+	window := max(q.Offset, 0) + max(q.Limit, 0)
+	if q.Limit <= 0 || q.AdjacentTo != 0 || q.StartAt != 0 {
+		window = 5000
+	}
+	catQ := q
+	catQ.UnservedTypes = slices.DeleteFunc(slices.Clone(q.UnservedTypes), func(kind string) bool {
+		k := strings.ToLower(kind)
+		return k == "folder" || k == "video"
+	})
+	catQ.Offset = 0
+	catQ.Limit = window
+	catPage, err := s.LibraryItems(withSkipLocalPersonalMerge(ctx), v, device, viewID, catQ)
+	if err != nil {
+		return core.Page{}, true, err
+	}
+	persQ := q
+	persQ.Types = nil
+	persQ.Offset = 0
+	persQ.Limit = window
+	persPage, err := s.pageAndFilterPersonal(ctx, v, lib, 0, persQ)
+	if err != nil {
+		return core.Page{}, true, err
+	}
+	merged := make([]core.Title, 0, len(catPage.Items)+len(persPage.Items))
+	merged = append(merged, catPage.Items...)
+	merged = append(merged, persPage.Items...)
+	if err := s.sortTitles(ctx, merged, q); err != nil {
+		return core.Page{}, true, err
+	}
+	if q.AdjacentTo != 0 {
+		page, err := adjacentTitles(merged, q)
+		return page, true, err
+	}
+	if q.StartAt != 0 {
+		page, err := startingTitles(merged, q)
+		return page, true, err
+	}
+	total := catPage.Total + persPage.Total
+	start := min(max(q.Offset, 0), len(merged))
+	end := len(merged)
+	if q.Limit > 0 {
+		end = min(start+q.Limit, len(merged))
+	}
+	return core.Page{
+		Items:      merged[start:end],
+		Total:      total,
+		TotalExact: catPage.TotalExact && persPage.TotalExact,
+	}, true, nil
+}

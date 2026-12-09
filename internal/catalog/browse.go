@@ -245,7 +245,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		pageArgs = append(append([]any{}, args...), q.AfterKey)
 		// Pin the seek: planner statistics must never turn a keyset page back
 		// into a sort of the type's whole browse set.
-		if q.Filter.Topic == "" && q.Filter.Type != "" && arrLibrarySource(q.Filter) == "" && store.DialectOf(c.db) != store.Postgres {
+		if q.Filter.Topic == "" && q.Filter.Type != "" && !ownedLibrarySource(q.Filter) && store.DialectOf(c.db) != store.Postgres {
 			keysetHint = c.indexedBy(keysetIndex)
 		}
 	}
@@ -277,7 +277,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	// order from the (type, browsable, released_ts) index instead of a
 	// computed expression sorted over the whole library.
 	query := `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere + ` ORDER BY ` + order + `, t.key ASC LIMIT ? OFFSET ?`
-	if !computedAdded && (arrLibrarySource(q.Filter) != "" || (q.Filter.LocalOnly && q.NoTotal && q.Filter.Type != "")) {
+	if !computedAdded && (ownedLibrarySource(q.Filter) || (q.Filter.LocalOnly && q.NoTotal && q.Filter.Type != "")) {
 		hint := keysetHint
 		if store.DialectOf(c.db) != store.Postgres && !consolePositiveEvidence(q.Filter) && !consoleHasSparseCandidates(q.Filter) {
 			if len(q.Filter.Languages) == 1 && q.Filter.MinVotes > 0 {
@@ -782,6 +782,8 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		conds = append(conds, "EXISTS (SELECT 1 FROM catalog_genres kg WHERE kg.key=t.key AND kg.genre='Kids')")
 	}
 	arrSource := arrLibrarySource(f)
+	localSource := localLibrarySource(f)
+	owned := arrSource != "" || localSource != ""
 	if arrSource != "" {
 		downloaded := c.arrKeysCondition("t.key", c.arrBrowseKeys(f))
 		if f.IncludeKeys != nil {
@@ -789,6 +791,8 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		}
 		conds = append(conds, downloaded, "t.adult=0")
 		args = append(args, arrSource)
+	} else if localSource != "" {
+		conds = append(conds, "t.adult=0")
 	} else if !membershipOnly {
 		if tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {
 			upcoming := "t.type='movie' AND t.release_known=1 AND t.released_ts>? AND ((?<=0 AND ?<=0) OR (?>0 AND t.popularity>=?) OR (?>0 AND t.vote_count>=?))"
@@ -814,7 +818,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			args = append(args, ga...)
 		}
 	}
-	if arrSource == "" {
+	if !owned {
 		for _, hidden := range []struct {
 			kind string
 			seq  int64
@@ -904,7 +908,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 	}
 	// Rule browsing gates like everything else: its totals must match the
 	// titles queryTitles hands back, which never include ungated movies.
-	if arrSource == "" && !membershipOnly && cfg.ReleaseMode == config.ModeDigital && !(f.DigitalDiscovery && f.HiddenMovieSeq != 0) {
+	if !owned && !membershipOnly && cfg.ReleaseMode == config.ModeDigital && !(f.DigitalDiscovery && f.HiddenMovieSeq != 0) {
 		gateSQL := homeReleaseSQL("t")
 		if cfg.ShowUpcomingMovies {
 			gateSQL = "(t.type='movie' AND t.release_known=1 AND t.released_ts>? OR (" + gateSQL + "))"
@@ -913,7 +917,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		conds = append(conds, c.orPlaybackPin("t", gateSQL))
 		args = append(args, homeReleaseCutoff(c.now()), homeReleaseDeadline(c.now(), cfg.HomeReleaseOffsetDays))
 	}
-	if arrSource == "" && f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
+	if !owned && f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
 		// FilterDiscovery admits digital-mode movies only when a passed
 		// home date is known. Local and explicitly upcoming movies bypass
 		// that evidence window, as they do in the availability service.
@@ -937,7 +941,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		conds = append(conds, "(t.manual_type='' OR t.manual_library=?)")
 		args = append(args, f.ManualLibraryID)
 	}
-	if hasRestrictedCatalogueSources(f.CatalogueSources) && !(arrSource != "" && (f.Type == core.TypeEpisode || f.Type == core.TypeSeason)) {
+	if hasRestrictedCatalogueSources(f.CatalogueSources) && !(owned && (f.Type == core.TypeEpisode || f.Type == core.TypeSeason)) {
 		marks := make([]string, len(f.CatalogueSources))
 		for i, id := range f.CatalogueSources {
 			marks[i] = "?"
@@ -945,6 +949,9 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		}
 		sourceMembers := " FROM libraries_catalogue_members lcm WHERE lcm.source_id IN (" + strings.Join(marks, ",") + ")"
 		clause := "t.key IN (SELECT lcm.key" + sourceMembers + ")"
+		if localSource != "" && f.IncludeKeys == nil {
+			clause = c.arrKeysCondition("t.key", "SELECT lcm.key"+sourceMembers)
+		}
 		if f.IncludeKeys != nil || arrSource != "" {
 			// Probe the candidate's membership through (source_id, key).
 			clause = "EXISTS (SELECT 1" + sourceMembers + " AND lcm.key=t.key)"
@@ -1401,7 +1408,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			}
 		}
 	}
-	if arrSource == "" && !membershipOnly && f.RuleVisibility == "" {
+	if !owned && !membershipOnly && f.RuleVisibility == "" {
 		// The unary plus keeps "released by now" (nearly every title) from
 		// steering the plan: without planner statistics SQLite took it as a
 		// selective range on catalog_titles_type_browse_count and sorted the
@@ -1459,7 +1466,7 @@ var recountEvery = 30 * time.Second
 // is bounded by an indexed small membership set rather than scaling with the
 // full catalogue.
 func cheapCountableFilter(f core.Filter) bool {
-	return arrLibrarySource(f) != "" || f.IncludeKeys != nil || f.CollectionMembers != 0 || f.Collection > 0 || f.Person > 0 || (f.Group != nil && watchedOnly(*f.Group))
+	return ownedLibrarySource(f) || f.IncludeKeys != nil || f.CollectionMembers != 0 || f.Collection > 0 || f.Person > 0 || (f.Group != nil && watchedOnly(*f.Group))
 }
 
 func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, where string, args []any, cacheable bool) (int, bool, error) {
@@ -1473,7 +1480,7 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 		return 0, false, err
 	}
 	if !ok {
-		if arrLibrarySource(f) == "" && f.FirstCharacter != "" && (f.Type == core.TypeMovie || f.Type == core.TypeShow) {
+		if !ownedLibrarySource(f) && f.FirstCharacter != "" && (f.Type == core.TypeMovie || f.Type == core.TypeShow) {
 			// A rule-group letter count may not have a maintained tally.
 			// Prove the indexed title range is small before counting its
 			// matches. Large ranges remain inexact.

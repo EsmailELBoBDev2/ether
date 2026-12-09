@@ -52,9 +52,20 @@ func (a Source) upload(ctx context.Context, req frontend.ArtworkRequest, kind st
 	if !manualArtworkKind(kind) {
 		return core.ErrNotAvailable
 	}
-	t, err := a.title(ctx, req.Item)
-	if err != nil || t == nil || !a.visible(ctx, req.Viewer, t) {
-		return core.ErrNotFound
+	var (
+		t   *core.Title
+		err error
+	)
+	if a.isPersonalKey(req.Item) {
+		t, err = a.PersonalItem(ctx, req.Viewer, req.Device, req.Item)
+		if err != nil || t == nil {
+			return core.ErrNotFound
+		}
+	} else {
+		t, err = a.title(ctx, req.Item)
+		if err != nil || t == nil || !a.visible(ctx, req.Viewer, t) {
+			return core.ErrNotFound
+		}
 	}
 	if kind == frontend.ImageStill && t.Type != core.TypeEpisode || initial && (kind != frontend.ImageStill || t.ManualType != "episode") {
 		return core.ErrUnsupported
@@ -177,18 +188,21 @@ func (a Source) OwnerArtwork(ctx context.Context, req frontend.ArtworkRequest, k
 	}
 	var t *core.Title
 	var err error
+	personal := a.isPersonalKey(req.Item)
 	if req.Item.IsPluginKey() {
 		if a.PluginItem == nil {
 			return nil, "", core.ErrNotFound
 		}
 		t, _, err = a.PluginItem(ctx, req.Viewer, req.Device, req.Item)
+	} else if personal {
+		t, err = a.PersonalItem(ctx, req.Viewer, req.Device, req.Item)
 	} else {
 		t, err = a.title(ctx, req.Item)
 		if t != nil && !a.visible(ctx, req.Viewer, t) {
 			return nil, "", core.ErrNotFound
 		}
 	}
-	if err != nil || t == nil || t.Key != req.Item || !t.IsReleased(a.now()) {
+	if err != nil || t == nil || t.Key != req.Item || (!personal && !t.IsReleased(a.now())) {
 		return nil, "", core.ErrNotFound
 	}
 	if !manualArtworkKind(kind) {
@@ -248,7 +262,7 @@ func (a Source) selectedOwnerPath(ctx context.Context, key core.RatingKey, kind 
 			return p
 		}
 	}
-	if kind == frontend.ImagePoster && a.Assets != nil && a.AssetFolder != nil && key.Kind() != core.KindCollection && key.Kind() != core.KindSmart && key.Kind() != core.KindPlaylist {
+	if kind == frontend.ImagePoster && a.Assets != nil && a.AssetFolder != nil && key.IsTitleKey() {
 		if t, err := a.title(ctx, key); err == nil {
 			return a.Assets.Path(a.AssetFolder(), t)
 		}

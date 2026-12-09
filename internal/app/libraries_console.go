@@ -197,6 +197,9 @@ func consoleKindPresentationInput(decl plugins.MediaKindMeta) libraries.KindPres
 }
 
 func (c *librariesConsole) resolveLibraryPresentations(ctx context.Context, lib core.Library, kind *plugins.MediaKindMeta) core.ResolvedPresentations {
+	if lib.Source == core.LibraryLocalFolders {
+		return libraries.ResolveLocalFoldersPresentations(lib.Present, lib.PresentOverrides)
+	}
 	if lib.Source == core.LibraryPlugin {
 		if kind == nil {
 			if items, _, err := c.services(); err == nil && items != nil {
@@ -338,7 +341,7 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 				dto.Logo = c.app.pluginsRT.mgr.CatalogueIconURL(ctx, rec, lib.KindKey)
 			}
 		}
-	case core.LibraryBuiltin, core.LibraryCatalog, core.LibraryCollection:
+	case core.LibraryBuiltin, core.LibraryCatalog, core.LibraryCollection, core.LibraryLocalFolders:
 		if emptyByPolicy {
 			dto.setVisibleCount(0, false)
 			break
@@ -386,13 +389,16 @@ func libraryScopeFilter(lib core.Library, req core.Filter) core.Filter {
 	f := req
 	f.LocalOnly = true
 	f.CatalogueSources = lib.Sources
+	if lib.Source == core.LibraryLocalFolders {
+		f.CatalogueSources = []string{core.LocalCatalogueSource(lib.ID)}
+	}
 	if lib.Source == core.LibraryCatalog && !lib.ArrBacked() {
 		f.ManualLibraryID = lib.ID
 	}
 	if lib.MediaType != "" {
 		f.Type = lib.MediaType
 	}
-	if lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection {
+	if lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection || lib.Source == core.LibraryLocalFolders {
 		if lib.Source == core.LibraryCollection && lib.CollectionID > 0 {
 			// Exactly the collection's titles: a SQL semi-join, so the
 			// page reads one statement whatever the collection's size.
@@ -430,7 +436,7 @@ func libraryAccessFilter(lib core.Library) core.Filter {
 
 func libraryTitleAccessFilter(lib core.Library, key core.RatingKey) core.Filter {
 	f := libraryAccessFilter(lib)
-	if lib.ArrBacked() {
+	if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
 		switch key.Kind() {
 		case core.KindSeason:
 			f.Type = core.TypeSeason
@@ -443,7 +449,7 @@ func libraryTitleAccessFilter(lib core.Library, key core.RatingKey) core.Filter 
 
 // Batch authorization preserves each downloaded child's own membership.
 func (a *App) titlesInLibrary(ctx context.Context, lib core.Library, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
-	if !lib.ArrBacked() {
+	if !lib.ArrBacked() && lib.Source != core.LibraryLocalFolders {
 		return a.catalog.TitlesInFilter(ctx, libraryAccessFilter(lib), keys)
 	}
 	groups := map[core.KeyKind][]core.RatingKey{}
@@ -478,7 +484,7 @@ func (a *App) libraryRecommendationMembers(ctx context.Context, id core.LibraryI
 	if err != nil {
 		return nil, 0, false, err
 	}
-	if lib.Source != core.LibraryBuiltin && lib.Source != core.LibraryCatalog && lib.Source != core.LibraryCollection {
+	if lib.Source != core.LibraryBuiltin && lib.Source != core.LibraryCatalog && lib.Source != core.LibraryCollection && lib.Source != core.LibraryLocalFolders {
 		return nil, 0, false, nil
 	}
 	if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
@@ -487,9 +493,13 @@ func (a *App) libraryRecommendationMembers(ctx context.Context, id core.LibraryI
 	if core.IsBuiltinLibrary(lib.ID) && !core.HasLibraryScopedRules(lib.Rules) {
 		return nil, 0, false, nil
 	}
-	if lib.ArrBacked() {
+	if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
 		members, err := a.titlesInLibrary(ctx, lib, keys)
-		return members, lib.UpdatedAt.UnixNano(), true, err
+		rev := lib.UpdatedAt.UnixNano()
+		if a.catalog != nil {
+			rev = int64(uint64(rev)*1099511628211 ^ a.catalog.WriteGeneration())
+		}
+		return members, rev, true, err
 	}
 	queryKeys := keys
 	var remapped bool

@@ -268,6 +268,11 @@ func (a Source) remote(ctx context.Context, path string, width int) ([]byte, str
 }
 func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entry frontendArtworkEntry, width int) ([]byte, string, error) {
 	switch {
+	case entry.personalFileID > 0:
+		if a.PersonalPoster == nil {
+			return nil, "", core.ErrNotAvailable
+		}
+		return a.PersonalPoster(ctx, req.Viewer, entry.personalFileID)
 	case entry.programmeTitle != "":
 		if a.Raster == nil {
 			return nil, "", core.ErrNotAvailable

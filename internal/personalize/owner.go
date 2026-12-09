@@ -48,6 +48,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 	}
 	hc.Now = hc.Now.In(e.loc)
 	hc.Daypart, hc.Weekend, hc.SectionID = core.DaypartAt(hc.Now), core.IsWeekend(hc.Now), sid
+	inLibrary := section != "" || hc.SectionID > 0
 	wctx, cancel := context.WithTimeout(ctx, previewWait)
 	defer cancel()
 	_, pagePreview := previewKey(ctx)
@@ -58,7 +59,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 	if limit <= 0 {
 		limit = 12
 	}
-	if section == "" {
+	if !inLibrary {
 		for _, hub := range e.CollectionCardHubs(wctx, user, hc, limit) {
 			p.Rows = append(p.Rows, core.HomeRow{HubID: hub.ID, Title: hub.Title, Kind: SourceCollectionCards, Source: core.RowSourceOwner, Hub: hub})
 		}
@@ -111,7 +112,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 				return !e.opts.Allowed(user, &title)
 			})
 			row.ItemReasons = reasons
-			if before > 0 && len(items) == 0 && (section != "" || row.Kind != KindContinue) && row.Kind != KindPlaylists {
+			if before > 0 && len(items) == 0 && (inLibrary || row.Kind != KindContinue) && row.Kind != KindPlaylists {
 				if row.Kind != "" {
 					emptiedByRestrictions[row.Kind] = true
 				}
@@ -127,7 +128,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 		p.Rows = kept
 	}
 	def := legacyHomePicks
-	if section != "" {
+	if inLibrary {
 		def = legacyLibraryPicks
 	}
 	pl := e.planFor(ctx, user.ID, e.sectionFor(section, hc))
@@ -221,7 +222,7 @@ func (e *Engine) pageRowIdentity(r *rule, user *core.User, hc core.HubContext, s
 	switch {
 	case kind == KindPlaylists:
 		hubID = "home.playlists"
-	case kind == KindContinue && section == "":
+	case kind == KindContinue && section == "" && hc.SectionID <= 0:
 		hubID = "home.continue"
 	default:
 		hubID = sectionPrefix(section) + "." + info.slug
@@ -355,7 +356,7 @@ func (e *Engine) absentReason(ctx context.Context, pol *rule, hubID, kind string
 					}
 				}
 				libScoped := typed
-				if section != "" && hc.SectionID > 0 && e.opts.LibraryMembers != nil {
+				if hc.SectionID > 0 && e.opts.LibraryMembers != nil {
 					keys := make([]core.RatingKey, len(typed))
 					for i, it := range typed {
 						keys[i] = it.Key
@@ -565,7 +566,7 @@ func (e *Engine) libraryUtilityRows(ctx context.Context, user *core.User, sectio
 	suffix := fmt.Sprint(id)
 	var progress []candItem
 	for _, it := range e.continueItems(ctx, user, max(50, limit)) {
-		if (section == core.TypeMovie) == (it.t.Type == core.TypeMovie) && (allow == nil || allow(ctx, user, &it.t)) {
+		if (section == "" || (section == core.TypeMovie) == (it.t.Type == core.TypeMovie)) && (allow == nil || allow(ctx, user, &it.t)) {
 			progress = append(progress, it)
 		}
 	}
@@ -635,7 +636,13 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 		fetchLimit = max(fetchLimit*4, 50)
 	}
 	q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit, NoTotal: true}
-	page, err := e.catalog.Browse(ctx, q)
+	var page core.Page
+	var err error
+	if sectionID > 0 && e.opts.BrowsePageLibrary != nil {
+		page, err = e.opts.BrowsePageLibrary(ctx, core.LibraryID(sectionID), q)
+	} else {
+		page, err = e.catalog.Browse(ctx, q)
+	}
 	if err != nil {
 		return nil
 	}
@@ -644,6 +651,14 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 		out = append(out, candItem{t: it})
 	}
 	out = e.filterLibraryCandItems(ctx, sectionID, out)
+	if sectionID > 0 && e.opts.PersonalRecent != nil {
+		if personal, perr := e.opts.PersonalRecent(ctx, user, core.LibraryID(sectionID), fetchLimit); perr == nil && len(personal) > 0 {
+			for _, it := range personal {
+				out = append(out, candItem{t: it})
+			}
+			slices.SortStableFunc(out, func(a, b candItem) int { return b.t.AddedAt.Compare(a.t.AddedAt) })
+		}
+	}
 	removedOverlap := false
 	out = slices.DeleteFunc(out, func(item candItem) bool {
 		if allow != nil && !allow(ctx, user, &item.t) {

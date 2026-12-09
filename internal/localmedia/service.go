@@ -29,15 +29,19 @@ type Options struct {
 	Yield func(ctx context.Context) error
 	// BatchSize overrides the default 500 (tests).
 	BatchSize int
+	// OnMembershipChanged fires after local-file catalogue membership or
+	// episode rows commit, so catalog browse/count caches invalidate.
+	OnMembershipChanged func()
 }
 
 // Service is the local-files store. db must already be migrated.
 type Service struct {
-	db    *sql.DB
-	log   *slog.Logger
-	now   func() time.Time
-	yield func(ctx context.Context) error
-	batch int
+	db                  *sql.DB
+	log                 *slog.Logger
+	now                 func() time.Time
+	yield               func(ctx context.Context) error
+	batch               int
+	onMembershipChanged func()
 
 	// countMu guards appliedSinceCount, the per-root count of bulk
 	// rows applied since the root's health counts were last recounted
@@ -73,8 +77,21 @@ func New(db *sql.DB, o Options) (*Service, error) {
 	if b <= 0 {
 		b = BatchSize
 	}
-	return &Service{db: db, log: o.Logger.With("component", "localmedia"), now: o.Now, yield: o.Yield, batch: b,
-		appliedSinceCount: map[int64]int64{}}, nil
+	return &Service{
+		db:                  db,
+		log:                 o.Logger.With("component", "localmedia"),
+		now:                 o.Now,
+		yield:               o.Yield,
+		batch:               b,
+		onMembershipChanged: o.OnMembershipChanged,
+		appliedSinceCount:   map[int64]int64{},
+	}, nil
+}
+
+func (s *Service) notifyMembershipChanged() {
+	if s != nil && s.onMembershipChanged != nil {
+		s.onMembershipChanged()
+	}
 }
 
 // NormalizeRelPath NFC-normalises a slash-separated relative path and
@@ -362,7 +379,11 @@ func (s *Service) RemoveRoot(ctx context.Context, id int64, confirm bool) error 
 		src, int64(root.LibraryID)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notifyMembershipChanged()
+	return nil
 }
 
 // ApplyRootStatus records a scanner status report. Going offline changes

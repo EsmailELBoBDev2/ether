@@ -343,7 +343,7 @@ func (c *Catalog) PreviewVisibilityPolicy(ctx context.Context, specs []core.Libr
 }
 
 func libraryBrowsePolicy(f core.Filter, policy *libraryfilter.Filter) *libraryfilter.Filter {
-	if arrLibrarySource(f) != "" {
+	if ownedLibrarySource(f) {
 		policy, _ = policy.ForArrLibrary()
 	}
 	return policy
@@ -360,7 +360,7 @@ func (c *Catalog) PreviewVisibilityScoped(ctx context.Context, specs []core.Libr
 	if err != nil {
 		return nil, err
 	}
-	if scopeFilter != nil && arrLibrarySource(*scopeFilter) != "" {
+	if scopeFilter != nil && ownedLibrarySource(*scopeFilter) {
 		var indices []int
 		f, indices = f.ForArrLibrary()
 		if indices != nil {

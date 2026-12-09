@@ -241,6 +241,18 @@ func (s *Service) HasPersonalItems(ctx context.Context, libraryID core.LibraryID
 	return err == nil && one == 1, err
 }
 
+// CountPersonalItems counts the personal video leaves of libraryID visible to
+// ctx's viewer.
+func (s *Service) CountPersonalItems(ctx context.Context, libraryID core.LibraryID) (int, error) {
+	if s == nil || !libraryAllowed(ctx, libraryID) {
+		return 0, nil
+	}
+	var total int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM local_personal WHERE library_id=?`, int64(libraryID)).Scan(&total)
+	return total, err
+}
+
 func (s *Service) populateFolderCountsAndParent(ctx context.Context, f *PersonalFolder) error {
 	if f.ParentPath != "" && f.ParentID == 0 {
 		var pid int64
@@ -382,7 +394,13 @@ func (s *Service) GetPersonalItem(ctx context.Context, fileID int64) (PersonalIt
 // local_personal_folders_parent and local_personal_parent, so a 10,000-file
 // folder never loads unbounded rows into memory.
 func (s *Service) ListPersonalDirectory(ctx context.Context, libraryID core.LibraryID, parentPath string, limit, offset int) (PersonalDirectoryPage, error) {
-	if s == nil || !libraryAllowed(ctx, libraryID) {
+	return s.ListPersonalDirectoryFiltered(ctx, libraryID, parentPath, true, true, false, limit, offset)
+}
+
+// ListPersonalDirectoryFiltered pages one directory level of personal folders
+// and/or video items under parentPath in SQL.
+func (s *Service) ListPersonalDirectoryFiltered(ctx context.Context, libraryID core.LibraryID, parentPath string, includeFolders, includeItems, sortByMtimeDesc bool, limit, offset int) (PersonalDirectoryPage, error) {
+	if s == nil || !libraryAllowed(ctx, libraryID) || (!includeFolders && !includeItems) {
 		return PersonalDirectoryPage{}, nil
 	}
 	normParent, err := normalizeDirPrefix(parentPath)
@@ -405,15 +423,19 @@ func (s *Service) ListPersonalDirectory(ctx context.Context, libraryID core.Libr
 	}
 
 	var page PersonalDirectoryPage
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM local_personal_folders WHERE library_id=? AND parent_path=?`,
-		int64(libraryID), normParent).Scan(&page.FolderTotal); err != nil {
-		return PersonalDirectoryPage{}, err
+	if includeFolders {
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM local_personal_folders WHERE library_id=? AND parent_path=?`,
+			int64(libraryID), normParent).Scan(&page.FolderTotal); err != nil {
+			return PersonalDirectoryPage{}, err
+		}
 	}
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM local_personal WHERE library_id=? AND parent_path=?`,
-		int64(libraryID), normParent).Scan(&page.ItemTotal); err != nil {
-		return PersonalDirectoryPage{}, err
+	if includeItems {
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM local_personal WHERE library_id=? AND parent_path=?`,
+			int64(libraryID), normParent).Scan(&page.ItemTotal); err != nil {
+			return PersonalDirectoryPage{}, err
+		}
 	}
 	page.Total = page.FolderTotal + page.ItemTotal
 	if offset >= page.Total {
@@ -421,7 +443,7 @@ func (s *Service) ListPersonalDirectory(ctx context.Context, libraryID core.Libr
 	}
 
 	rem := limit
-	if offset < page.FolderTotal {
+	if includeFolders && offset < page.FolderTotal {
 		frows, err := s.db.QueryContext(ctx,
 			`SELECT f.id, f.path, f.parent_path, f.name,
 				(SELECT COUNT(*) FROM local_personal_folders c WHERE c.library_id=f.library_id AND c.parent_path=f.path) +
@@ -452,17 +474,21 @@ func (s *Service) ListPersonalDirectory(ctx context.Context, libraryID core.Libr
 		rem -= len(page.Folders)
 	}
 
-	if rem > 0 && page.ItemTotal > 0 {
+	if includeItems && rem > 0 && page.ItemTotal > 0 {
 		itemOffset := 0
 		if offset > page.FolderTotal {
 			itemOffset = offset - page.FolderTotal
+		}
+		orderBy := `p.title, p.file_id`
+		if sortByMtimeDesc {
+			orderBy = `p.mtime DESC, p.file_id DESC`
 		}
 		items, err := s.queryPersonalItems(ctx,
 			`SELECT p.file_id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, p.mtime, f.probe, ?
 			FROM local_personal p
 			JOIN local_files f ON f.id=p.file_id
 			WHERE p.library_id=? AND p.parent_path=?
-			ORDER BY p.title, p.file_id
+			ORDER BY `+orderBy+`
 			LIMIT ? OFFSET ?`,
 			parentFolderID, int64(libraryID), normParent, rem, itemOffset)
 		if err != nil {
@@ -473,16 +499,109 @@ func (s *Service) ListPersonalDirectory(ctx context.Context, libraryID core.Libr
 	return page, nil
 }
 
-// ListPersonalVideos lists all personal video leaves of a library across every
-// folder, ordered by title or mtime descending, paged in SQL.
-func (s *Service) ListPersonalVideos(ctx context.Context, libraryID core.LibraryID, sortByMtimeDesc bool, limit, offset int) ([]PersonalItem, int, error) {
+// ListPersonalFolders lists personal subfolders under parentPath ("" for root),
+// optionally recursively across the folder subtree, paged in SQL.
+func (s *Service) ListPersonalFolders(ctx context.Context, libraryID core.LibraryID, parentPath string, recursive bool, limit, offset int) ([]PersonalFolder, int, error) {
 	if s == nil || !libraryAllowed(ctx, libraryID) {
 		return nil, 0, nil
 	}
+	normParent, err := normalizeDirPrefix(parentPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !recursive {
+		page, err := s.ListPersonalDirectoryFiltered(ctx, libraryID, normParent, true, false, false, limit, offset)
+		return page.Folders, page.FolderTotal, err
+	}
 	limit, offset = normalizePersonalPageBounds(limit, offset)
+	where := `f.library_id=?`
+	args := []any{int64(libraryID)}
+	if normParent != "" {
+		var pid int64
+		err := s.db.QueryRowContext(ctx,
+			`SELECT id FROM local_personal_folders WHERE library_id=? AND path=?`,
+			int64(libraryID), normParent).Scan(&pid)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, ErrNotFound
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		where += ` AND f.path>=? AND f.path<?`
+		args = append(args, normParent+"/", normParent+"0")
+	}
 	var total int
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM local_personal WHERE library_id=?`, int64(libraryID)).Scan(&total); err != nil {
+		`SELECT COUNT(*) FROM local_personal_folders f WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 || offset >= total {
+		return nil, total, nil
+	}
+	qArgs := append(slices.Clone(args), limit, offset)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT f.id, f.path, f.parent_path, f.name, COALESCE(pf.id, 0),
+			(SELECT COUNT(*) FROM local_personal_folders c WHERE c.library_id=f.library_id AND c.parent_path=f.path) +
+			(SELECT COUNT(*) FROM local_personal p WHERE p.library_id=f.library_id AND p.parent_path=f.path)
+		FROM local_personal_folders f
+		LEFT JOIN local_personal_folders pf ON pf.library_id=f.library_id AND pf.path=f.parent_path
+		WHERE `+where+`
+		ORDER BY f.name, f.id
+		LIMIT ? OFFSET ?`,
+		qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PersonalFolder
+	for rows.Next() {
+		var fd PersonalFolder
+		if err := rows.Scan(&fd.ID, &fd.Path, &fd.ParentPath, &fd.Name, &fd.ParentID, &fd.ChildCount); err != nil {
+			return nil, 0, err
+		}
+		fd.LibraryID = libraryID
+		out = append(out, fd)
+	}
+	return out, total, rows.Err()
+}
+
+// ListPersonalVideos lists all personal video leaves of a library across every
+// folder, ordered by title or mtime descending, paged in SQL.
+func (s *Service) ListPersonalVideos(ctx context.Context, libraryID core.LibraryID, sortByMtimeDesc bool, limit, offset int) ([]PersonalItem, int, error) {
+	return s.ListPersonalSubtreeVideos(ctx, libraryID, "", sortByMtimeDesc, limit, offset)
+}
+
+// ListPersonalSubtreeVideos lists personal video leaves recursively under
+// parentPath ("" for the entire library), ordered by title or mtime descending,
+// paged in SQL.
+func (s *Service) ListPersonalSubtreeVideos(ctx context.Context, libraryID core.LibraryID, parentPath string, sortByMtimeDesc bool, limit, offset int) ([]PersonalItem, int, error) {
+	if s == nil || !libraryAllowed(ctx, libraryID) {
+		return nil, 0, nil
+	}
+	normParent, err := normalizeDirPrefix(parentPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	limit, offset = normalizePersonalPageBounds(limit, offset)
+	where := `p.library_id=?`
+	args := []any{int64(libraryID)}
+	if normParent != "" {
+		var pid int64
+		err := s.db.QueryRowContext(ctx,
+			`SELECT id FROM local_personal_folders WHERE library_id=? AND path=?`,
+			int64(libraryID), normParent).Scan(&pid)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, 0, ErrNotFound
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		where += ` AND (p.parent_path=? OR (p.parent_path>=? AND p.parent_path<?))`
+		args = append(args, normParent, normParent+"/", normParent+"0")
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM local_personal p WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	if total == 0 || offset >= total {
@@ -492,15 +611,16 @@ func (s *Service) ListPersonalVideos(ctx context.Context, libraryID core.Library
 	if sortByMtimeDesc {
 		orderBy = `p.mtime DESC, p.file_id DESC`
 	}
+	qArgs := append(slices.Clone(args), limit, offset)
 	items, err := s.queryPersonalItems(ctx,
 		`SELECT p.file_id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, p.mtime, f.probe, COALESCE(pf.id, 0)
 		FROM local_personal p
 		JOIN local_files f ON f.id=p.file_id
 		LEFT JOIN local_personal_folders pf ON pf.library_id=p.library_id AND pf.path=p.parent_path
-		WHERE p.library_id=?
+		WHERE `+where+`
 		ORDER BY `+orderBy+`
 		LIMIT ? OFFSET ?`,
-		int64(libraryID), limit, offset)
+		qArgs...)
 	return items, total, err
 }
 

@@ -25,6 +25,12 @@ func CachedArtworkOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, cachedArtworkKey{}, true)
 }
 
+// IsCachedArtworkOnly reports whether ctx restricts reads to already-cached
+// artwork (for example background blurhash/palette computation during listing).
+func IsCachedArtworkOnly(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(cachedArtworkKey{}) == true
+}
+
 func (im *Images) cachedArtworkOnly(ctx context.Context) bool {
 	return im.vault != nil && ctx.Value(cachedArtworkKey{}) == true
 }

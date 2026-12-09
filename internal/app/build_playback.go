@@ -113,7 +113,17 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 			}
 			return meta.Path, meta.Size, true
 		},
-		ExternalMediaInfo: a.newRemuxDB().Lookup,
+		ExternalMediaInfo: func() func(*core.Title, core.Release, string) (core.MediaInfo, bool) {
+			remuxLookup := a.newRemuxDB().Lookup
+			return func(title *core.Title, rel core.Release, filePath string) (core.MediaInfo, bool) {
+				if svc := a.localMediaService(); svc != nil {
+					if info, ok := svc.ReleaseMediaInfo(context.Background(), rel); ok {
+						return info, true
+					}
+				}
+				return remuxLookup(title, rel, filePath)
+			}
+		}(),
 		ContentIDOf: func(releaseID string) string {
 			if a.resolver == nil {
 				return ""

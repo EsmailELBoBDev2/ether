@@ -1251,7 +1251,7 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 			if len(items) == 0 {
 				continue
 			}
-			if section != "" && hc.SectionID > 0 && e.opts.LibraryMembers != nil {
+			if hc.SectionID > 0 && e.opts.LibraryMembers != nil {
 				keys := make([]core.RatingKey, len(items))
 				for i, it := range items {
 					keys[i] = it.t.Key

@@ -156,7 +156,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		}
 		out := make(map[int]core.MediaType, len(listed))
 		for _, l := range listed {
-			if l.Source != core.LibraryPlugin && (l.MediaType == core.TypeMovie || l.MediaType == core.TypeShow) {
+			if l.Source != core.LibraryPlugin && (l.MediaType == core.TypeMovie || l.MediaType == core.TypeShow || l.Source == core.LibraryLocalFolders) {
 				out[int(l.ID)] = l.MediaType
 			}
 		}
@@ -185,6 +185,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			page, err := a.collections.Items(ctx, u, key, 0, 500)
 			return page.Items, err
 		},
+		PersonalRecent: a.personalRecentTitles,
 		Now:          a.fixtureClock(),
 		RefreshEvery: parityRefreshEvery(),
 		Ranker:       parityRankerOptions(),
@@ -224,7 +225,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 				if !u.IsOwner && len(u.AllowedLibraries) != 0 {
 					allowed := false
 					for id, sectionType := range librarySections(ctx) {
-						if sectionType == typ && u.AllowsLibrary(core.LibraryID(id)) {
+						if (sectionType == typ || sectionType == "") && u.AllowsLibrary(core.LibraryID(id)) {
 							allowed = true
 							break
 						}

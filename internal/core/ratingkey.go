@@ -181,6 +181,23 @@ func (k RatingKey) LocalFolderID() (int64, bool) {
 	return p - LocalFolderKeyBase, true
 }
 
+// IsLocalFileKey reports whether k is a non-folder, non-plugin KindLocal file key.
+func (k RatingKey) IsLocalFileKey() bool {
+	_, ok := k.LocalFileID()
+	return ok
+}
+
+// IsLocalFolderKey reports whether k is a personal folder container RatingKey.
+func (k RatingKey) IsLocalFolderKey() bool {
+	_, ok := k.LocalFolderID()
+	return ok
+}
+
+// IsLocalPersonalKey reports whether k is a personal local file or folder RatingKey.
+func (k RatingKey) IsLocalPersonalKey() bool {
+	return k.IsLocalFileKey() || k.IsLocalFolderKey()
+}
+
 // PluginKey builds a plugin item RatingKey from a stored sequence number in
 // [1, PluginKeyMaxSeq) (spec §2.2).
 func PluginKey(seq int64) RatingKey {

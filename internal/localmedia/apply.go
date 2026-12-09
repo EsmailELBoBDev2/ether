@@ -260,18 +260,32 @@ func (s *Service) ApplyChanges(ctx context.Context, rootID int64, changes []Chan
 		return nil
 	}
 	aborted := false
+	membershipTouched := false
 	for lo := 0; lo < len(changes) && !aborted; {
 		hi := min(lo+s.batch, len(changes))
 		hi = extendBatchForMoveChains(changes, lo, hi)
-		if err := s.applyChangeBatch(ctx, root, changes[lo:hi], &aborted); err != nil {
+		touched, err := s.applyChangeBatch(ctx, root, changes[lo:hi], &aborted)
+		if touched {
+			membershipTouched = true
+		}
+		if err != nil {
+			if membershipTouched {
+				s.notifyMembershipChanged()
+			}
 			return err
 		}
 		lo = hi
 		if lo < len(changes) && !aborted {
 			if err := s.yield(ctx); err != nil {
+				if membershipTouched {
+					s.notifyMembershipChanged()
+				}
 				return err
 			}
 		}
+	}
+	if membershipTouched {
+		s.notifyMembershipChanged()
 	}
 	if aborted {
 		return nil
@@ -311,10 +325,10 @@ func extendBatchForMoveChains(changes []Change, lo, hi int) int {
 	return hi
 }
 
-func (s *Service) applyChangeBatch(ctx context.Context, root Root, batch []Change, aborted *bool) error {
+func (s *Service) applyChangeBatch(ctx context.Context, root Root, batch []Change, aborted *bool) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	// Re-check online INSIDE the transaction: a root that drops mid-scan stops here.
@@ -322,13 +336,13 @@ func (s *Service) applyChangeBatch(ctx context.Context, root Root, batch []Chang
 	if err := tx.QueryRowContext(ctx, `SELECT online FROM local_roots WHERE id=?`, root.ID).Scan(&online); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			*aborted = true
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	if online == 0 {
 		*aborted = true
-		return nil
+		return false, nil
 	}
 
 	laterMoveFrom := map[string]int{}
@@ -340,23 +354,30 @@ func (s *Service) applyChangeBatch(ctx context.Context, root Root, batch []Chang
 		}
 	}
 	parked := map[string]int64{}
+	touched := false
 
 	for _, ch := range batch {
-		if err := s.applyChangeTx(ctx, tx, root, ch, laterMoveFrom, parked); err != nil {
-			return err
+		if err := s.applyChangeTx(ctx, tx, root, ch, laterMoveFrom, parked, &touched); err != nil {
+			return false, err
 		}
 	}
 	// Clean up any parked rows that were not consumed by a later move.
 	for _, id := range parked {
 		if f, ok, err := s.getFileByIDTx(ctx, tx, id); err != nil {
-			return err
+			return false, err
 		} else if ok {
+			if f.TitleKey != 0 {
+				touched = true
+			}
 			if err := s.deleteFileTx(ctx, tx, f, root.LibraryID); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return touched, nil
 }
 
 func resolveDiskRelPath(rel, rawDisk string) (string, error) {
@@ -366,7 +387,7 @@ func resolveDiskRelPath(rel, rawDisk string) (string, error) {
 	return validateDiskRelPath(rawDisk)
 }
 
-func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch Change, laterMoveFrom map[string]int, parked map[string]int64) error {
+func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch Change, laterMoveFrom map[string]int, parked map[string]int64, touched *bool) error {
 	rel, err := NormalizeRelPath(ch.Entry.RelPath)
 	if err != nil {
 		return err
@@ -451,8 +472,13 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 					return err
 				}
 				parked[rel] = dest.ID
-			} else if err := s.deleteFileTx(ctx, tx, dest, root.LibraryID); err != nil {
-				return err
+			} else {
+				if dest.TitleKey != 0 {
+					*touched = true
+				}
+				if err := s.deleteFileTx(ctx, tx, dest, root.LibraryID); err != nil {
+					return err
+				}
 			}
 		}
 		clearProbe := e.Size != f.Size || timeNano(e.ModTime) != timeNano(f.ModTime)
@@ -487,7 +513,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			if moved, mok, err := s.getStruckFileByKeyTx(ctx, tx, root.ID, e.Key); err != nil {
 				return err
 			} else if mok {
-				return s.applyChangeTx(ctx, tx, root, Change{Op: OpMoved, Entry: e, FromRelPath: moved.RelPath}, laterMoveFrom, parked)
+				return s.applyChangeTx(ctx, tx, root, Change{Op: OpMoved, Entry: e, FromRelPath: moved.RelPath}, laterMoveFrom, parked, touched)
 			}
 			return s.insertFileTx(ctx, tx, root.ID, rel, diskRel, e)
 		}
@@ -516,6 +542,9 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		if replaced {
 			keepManual := f.Manual && !f.MissingSince.IsZero()
 			if !keepManual && f.MatchState != StateUnmatched {
+				if f.TitleKey != 0 {
+					*touched = true
+				}
 				// A different file now sits here; its match must be redone.
 				return s.clearMatchTx(ctx, tx, f, root.LibraryID)
 			}
@@ -574,26 +603,37 @@ func (s *Service) ApplyProposals(ctx context.Context, rootID int64, props []Prop
 	if err != nil {
 		return err
 	}
+	membershipTouched := false
 	err = s.inBatches(ctx, len(props), func(ctx context.Context, lo, hi int) error {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
+		batchTouched := false
 		for _, p := range props[lo:hi] {
-			if err := s.applyProposalTx(ctx, tx, root, p); err != nil {
+			if err := s.applyProposalTx(ctx, tx, root, p, &batchTouched); err != nil {
 				return err
 			}
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if batchTouched {
+			membershipTouched = true
+		}
+		return nil
 	})
+	if membershipTouched {
+		s.notifyMembershipChanged()
+	}
 	if err != nil {
 		return err
 	}
 	return s.refreshCountsMaybe(ctx, rootID, len(props))
 }
 
-func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p Proposal) error {
+func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p Proposal, touched *bool) error {
 	rel, err := NormalizeRelPath(p.RelPath)
 	if err != nil {
 		return err
@@ -708,6 +748,9 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		if err := s.addMembershipTx(ctx, tx, root.LibraryID, key); err != nil {
 			return err
 		}
+		if key != 0 || previousKey != 0 {
+			*touched = true
+		}
 		if previousKey != 0 && previousKey != key {
 			// The row now claims the new key, so excluding it is correct below.
 			if err := s.dropMembershipIfLastTx(ctx, tx, root.LibraryID, previousKey, f.ID); err != nil {
@@ -730,6 +773,7 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		}
 	}
 	if previousKey != 0 {
+		*touched = true
 		return s.dropMembershipIfLastTx(ctx, tx, root.LibraryID, previousKey, f.ID)
 	}
 	return nil

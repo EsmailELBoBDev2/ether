@@ -120,9 +120,9 @@ func (v *versionHandles) versionOffers(ctx context.Context, scope frontend.Versi
 	if limit := v.broker.deps.BitrateLimit(viewer); limit > 0 && (caps.MaxBitrateKbps == 0 || limit < caps.MaxBitrateKbps) {
 		caps.MaxBitrateKbps = limit
 	}
-	// A plugin kind item's version menu comes from its own /resolve sources,
-	// not the catalogue release pipeline.
-	if item.IsPluginKey() {
+	// A plugin or personal local kind item's version menu comes from its own
+	// sources, not the catalogue release pipeline.
+	if v.broker.isKindKey(item) {
 		if v.broker.deps.KindVersions == nil {
 			return nil, nil, core.ErrNotFound
 		}
@@ -315,7 +315,7 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 	if handle == "" {
 		return frontend.VersionTarget{}, core.ErrNotFound
 	}
-	if scope.Viewer != nil && !item.IsPluginKey() {
+	if scope.Viewer != nil && !v.broker.isKindKey(item) {
 		shown := v.broker.shownVersionOffer(v.protocol, scope.Viewer.ID, scope.Device.ID, handle)
 		if shown.ID != "" && versionID(v.key, v.protocol, item, shown.ID) == handle {
 			if _, _, err := v.authorizeVersionParent(ctx, scope, item); err != nil {
@@ -479,7 +479,7 @@ func (v *versionHandles) MatchSession(ctx context.Context, scope frontend.Versio
 	if err != nil {
 		return err
 	}
-	if item.IsPluginKey() {
+	if v.broker.isKindKey(item) {
 		if _, _, err := v.resolveRecord(ctx, scope, handle); err != nil {
 			return err
 		}

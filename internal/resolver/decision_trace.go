@@ -126,8 +126,10 @@ func decisionRank(winner string, c CandidateTrace) int {
 		return 1
 	case c.HealthChecked:
 		return 2
-	default:
+	case c.localFile:
 		return 3
+	default:
+		return 4
 	}
 }
 

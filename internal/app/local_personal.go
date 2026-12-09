@@ -113,6 +113,17 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 	}
 
 	incFolders, incVideos := personalQueryKinds(q)
+	// Personal titles carry no rating, genre or label. The share policy
+	// applies uniformly to the items of each kind, so a denied kind can
+	// be excluded before its index is read.
+	if incFolders {
+		t := personalFolderTitle(localmedia.PersonalFolder{ID: 1, LibraryID: lib.ID})
+		incFolders = experience.TitleAllowed(surfaceViewerPolicy{app: l.app}, active, &t)
+	}
+	if incVideos {
+		t := personalItemTitle(localmedia.PersonalItem{FileID: 1, LibraryID: lib.ID})
+		incVideos = experience.TitleAllowed(surfaceViewerPolicy{app: l.app}, active, &t)
+	}
 	if !incFolders && !incVideos {
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
@@ -123,8 +134,11 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 	limit = min(limit, 5000)
 	read := localmedia.PersonalBrowse{
 		Scope: parentPath, Folders: incFolders, Videos: incVideos, Recursive: q.Recursive,
-		ByDate: q.Sort == core.SortAdded, Desc: q.Desc, Limit: limit, Offset: q.Offset,
-		After: q.After, Watched: q.Watched, ViewerID: active.ID,
+		ByDate: q.Sort == core.SortAdded, Desc: q.Desc && (q.Sort == core.SortTitle || q.Sort == core.SortAdded), Limit: limit, Offset: q.Offset,
+		After: q.After, StartAt: q.StartAt, AdjacentTo: q.AdjacentTo, Watched: q.Watched, ViewerID: active.ID,
+	}
+	if q.Watched == nil {
+		read.Favorite = q.Favorite
 	}
 	if q.Watched != nil {
 		var keys []core.RatingKey
@@ -143,7 +157,6 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 				read.Pending[key] = states[key].ViewCount > 0
 			}
 		}
-		read.Limit++
 	}
 	dirPage, err := svc.BrowsePersonal(vctx, lib.ID, read)
 	if err != nil {
@@ -158,12 +171,6 @@ func (l localPersonalAdapter) BrowseFolder(ctx context.Context, viewer *core.Use
 	}
 	for _, item := range dirPage.Items {
 		out = append(out, personalItemTitle(item))
-	}
-	if q.Watched != nil {
-		// Jellyfin and Emby expect a numeric TotalRecordCount. Keep
-		// their next page available until the lookahead finds the end.
-		total := max(q.Offset, 0) + len(out)
-		return core.Page{Items: out[:min(limit, len(out))], Total: total}, nil
 	}
 	return core.Page{Items: out, Total: dirPage.Total, TotalExact: true}, nil
 }

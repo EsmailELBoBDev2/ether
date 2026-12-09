@@ -249,18 +249,18 @@ type App struct {
 	// (heartbeated; see rolling.go).
 	draining atomic.Bool
 
-	tmdb              *tmdb.Client
-	tvmaze            tvmazeVerification
-	libraries         *libraries.Service
+	tmdb                 *tmdb.Client
+	tvmaze               tvmazeVerification
+	libraries            *libraries.Service
 	localMedia           *localmedia.Service
 	localFilesRunner     *localmedia.Runner
 	localRootMu          sync.Mutex
 	arrFileMigrationDone atomic.Bool
-	manualFileBrowser manualFileBrowser
-	libProfiles       *libraryProfiles
-	catalog           *catalog.Catalog
-	catalogJobs       context.Context
-	metadataSources   *core.MetadataSources
+	manualFileBrowser    manualFileBrowser
+	libProfiles          *libraryProfiles
+	catalog              *catalog.Catalog
+	catalogJobs          context.Context
+	metadataSources      *core.MetadataSources
 
 	catalogStatusSnapshot atomic.Pointer[catalog.Stats]
 	// titleRefresh serves app "Refresh metadata" requests (title_refresh.go).

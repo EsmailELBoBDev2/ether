@@ -21,10 +21,10 @@ func TestSettingKindsTextareaColorRows(t *testing.T) {
 		t.Fatalf("lint: %v", err)
 	}
 	for name, bad := range map[string]string{
-		"no columns":     `{"groups":[{"id":"g","title":"G","fields":[{"key":"r","kind":"rows","label":"R"}]}]}`,
-		"missing key":    `{"groups":[{"id":"g","title":"G","fields":[{"key":"r","kind":"rows","label":"R","columns":[{"kind":"text","label":"X"}]}]}]}`,
-		"nested rows":    `{"groups":[{"id":"g","title":"G","fields":[{"key":"r","kind":"rows","label":"R","columns":[{"key":"x","kind":"rows","label":"X","columns":[{"key":"y","kind":"text","label":"Y"}]}]}]}]}`,
-		"secret column":  `{"groups":[{"id":"g","title":"G","fields":[{"key":"r","kind":"rows","label":"R","columns":[{"key":"x","kind":"secret","label":"X"}]}]}]}`,
+		"no columns":    `{"groups":[{"id":"g","title":"G","fields":[{"key":"r","kind":"rows","label":"R"}]}]}`,
+		"missing key":   `{"groups":[{"id":"g","title":"G","fields":[{"key":"r","kind":"rows","label":"R","columns":[{"kind":"text","label":"X"}]}]}]}`,
+		"nested rows":   `{"groups":[{"id":"g","title":"G","fields":[{"key":"r","kind":"rows","label":"R","columns":[{"key":"x","kind":"rows","label":"X","columns":[{"key":"y","kind":"text","label":"Y"}]}]}]}]}`,
+		"secret column": `{"groups":[{"id":"g","title":"G","fields":[{"key":"r","kind":"rows","label":"R","columns":[{"key":"x","kind":"secret","label":"X"}]}]}]}`,
 	} {
 		if err := LintSettingsSchema(json.RawMessage(bad)); err == nil {
 			t.Errorf("%s: accepted", name)

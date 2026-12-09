@@ -18,10 +18,10 @@ type stubPluginMetadataSource struct {
 	mediaTypes []core.MediaType
 }
 
-func (s stubPluginMetadataSource) ID() core.MetadataSourceID   { return s.id }
-func (s stubPluginMetadataSource) Name() string                { return s.name }
-func (s stubPluginMetadataSource) Enabled() bool               { return s.enabled }
-func (s stubPluginMetadataSource) Configured() bool            { return s.enabled }
+func (s stubPluginMetadataSource) ID() core.MetadataSourceID    { return s.id }
+func (s stubPluginMetadataSource) Name() string                 { return s.name }
+func (s stubPluginMetadataSource) Enabled() bool                { return s.enabled }
+func (s stubPluginMetadataSource) Configured() bool             { return s.enabled }
 func (s stubPluginMetadataSource) MediaTypes() []core.MediaType { return s.mediaTypes }
 func (s stubPluginMetadataSource) Capabilities() core.MetadataCaps {
 	var movies, shows bool

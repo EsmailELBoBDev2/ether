@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // PersonalBrowse describes one folder or subtree listing. After identifies an
@@ -18,7 +19,8 @@ type PersonalBrowse struct {
 	ByDate, Desc               bool
 	Limit, Offset              int
 	After                      core.RatingKey
-	Watched                    *bool
+	StartAt, AdjacentTo        core.RatingKey
+	Watched, Favorite          *bool
 	ViewerID                   int64
 	Pending                    map[core.RatingKey]bool
 }
@@ -29,8 +31,20 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 		return page, nil
 	}
 	limit, offset := normalizePersonalPageBounds(q.Limit, q.Offset)
-	if q.Watched != nil && q.Limit == 5001 {
-		limit = q.Limit // One additional row for the protocol lookahead.
+	var read store.Querier = s.db
+	var rankTx *sql.Tx
+	anchor := q.StartAt
+	if q.AdjacentTo != 0 {
+		anchor = q.AdjacentTo
+	}
+	if q.Watched == nil && q.Favorite == nil && q.After == 0 && (offset >= personalRankSpan || anchor != 0) {
+		var err error
+		rankTx, err = s.personalReadSnapshot(ctx)
+		if err != nil {
+			return page, err
+		}
+		defer func() { _ = rankTx.Rollback() }()
+		read = rankTx
 	}
 	afterKind, afterID := 0, int64(0)
 	if id, ok := q.After.LocalFileID(); ok {
@@ -40,11 +54,25 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 	} else if q.After != 0 {
 		return page, ErrNotFound
 	}
+	if q.Watched != nil {
+		return s.browseRankedWatch(ctx, libraryID, q, limit, offset, afterKind, afterID)
+	}
+	totalOverride := -1
+	if anchor != 0 && rankTx != nil {
+		start, size, err := personalAnchorWindow(ctx, rankTx, libraryID, q, anchor)
+		if err != nil {
+			return page, err
+		}
+		totalOverride = size
+		offset = min(offset, size)
+		limit = min(limit, size-offset)
+		offset += start
+	}
 	for kind, include := range []bool{q.Folders, q.Videos} {
 		if !include {
 			continue
 		}
-		total, err := s.personalCount(ctx, libraryID, q.Scope, kind, !q.Recursive)
+		total, err := personalCount(ctx, read, libraryID, q.Scope, kind, !q.Recursive)
 		if err != nil {
 			return page, err
 		}
@@ -72,7 +100,7 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 		}
 		if kind == afterKind && afterID > 0 {
 			var value any
-			err := s.db.QueryRowContext(ctx, `SELECT e.`+sortColumn+` FROM local_personal_entries e WHERE `+where+` AND e.entry_id=?`,
+			err := read.QueryRowContext(ctx, `SELECT e.`+sortColumn+` FROM local_personal_entries e WHERE `+where+` AND e.entry_id=?`,
 				append(args, afterID)...).Scan(&value)
 			if errors.Is(err, sql.ErrNoRows) {
 				return page, ErrNotFound
@@ -83,126 +111,101 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 			where += " AND (e." + sortColumn + ",e.entry_id)" + op + "(?,?)"
 			args = append(args, value, afterID)
 		}
-		base := core.LocalKey(0)
-		if kind == 0 {
-			base = core.LocalFolderKey(1) - 1
-		}
 		prefix, from := "", "local_personal_entries e"
-		if q.Watched != nil {
-			var on, off []any
-			for key, watched := range q.Pending {
-				id, ok := key.LocalFileID()
-				if kind == 0 {
-					id, ok = key.LocalFolderID()
-				}
-				if ok && watched {
-					on = append(on, id)
-				} else if ok {
-					off = append(off, id)
-				}
-			}
-			next := base + core.RatingKey(core.PluginKeyBase)
-			if kind == 0 {
-				next = base + core.RatingKey(core.LocalFolderMaxSeq)
-			}
-			watchSQL := `SELECT rating_key-? AS entry_id FROM state_watch
-				WHERE user_id=? AND rating_key>? AND rating_key<? AND view_count>0`
-			watchArgs := []any{int64(base), q.ViewerID, int64(base), int64(next)}
-			if len(off) > 0 {
-				watchSQL += " AND rating_key-? NOT IN (" + personalPlaceholders(len(off)) + ")"
-				watchArgs = append(watchArgs, int64(base))
-				watchArgs = append(watchArgs, off...)
-			}
-			for _, id := range on {
-				watchSQL += " UNION SELECT CAST(? AS BIGINT)"
-				watchArgs = append(watchArgs, id)
-			}
-			if *q.Watched {
-				// The viewer's completed rows are the selective side. The
-				// materialized CTE keeps unrelated watch history out of the join.
-				prefix = "WITH watched AS MATERIALIZED (" + watchSQL + ") "
-				from = "watched CROSS JOIN local_personal_entries e"
-				where += " AND e.entry_id=watched.entry_id"
-				args = append(watchArgs, args...)
-			} else {
-				where += ` AND NOT EXISTS(SELECT 1 FROM state_watch w
-					WHERE w.user_id=? AND w.rating_key=e.entry_id+? AND w.view_count>0`
-				args = append(args, q.ViewerID, int64(base))
-				if len(off) > 0 {
-					where += " AND e.entry_id NOT IN (" + personalPlaceholders(len(off)) + ")"
-					args = append(args, off...)
-				}
-				where += ")"
-				if len(on) > 0 {
-					where += " AND e.entry_id NOT IN (" + personalPlaceholders(len(on)) + ")"
-					args = append(args, on...)
-				}
-			}
+		if q.Favorite != nil {
+			prefix, from, where, args = personalFavoriteListing(store.DialectOf(s.db), q, kind, where, args)
 		}
-		startFilteredOffset := offset
-		start := offset
-		skipFiltered := q.Watched != nil && q.Folders && q.Videos && kind == 0
-		if skipFiltered {
-			// Filtered folders precede filtered videos. The caller can use
-			// After for a continuation without walking earlier matching rows.
-			start = 0
-		}
-		if q.Watched == nil && (q.After == 0 || kind != afterKind) && offset >= total {
+		if (q.After == 0 || kind != afterKind) && offset >= total {
 			offset -= total
 			continue
 		}
-		take := limit
-		if skipFiltered {
-			take += offset
-		}
+
 		// Limit the ordered index walk before fetching description and file rows.
 		pick := "SELECT e.entry_id,e." + sortColumn + " AS sort_value FROM " + from + " WHERE " + where +
 			" ORDER BY e." + sortColumn + dir + ",e.entry_id" + dir + " LIMIT ? OFFSET ?"
-		args = append(args, take, start)
-		order := " ORDER BY page.sort_value" + dir + ",page.entry_id" + dir
-		var n int
-		if kind == 0 {
-			folders, err := s.queryPersonalFolders(ctx, libraryID, prefix+`
-				SELECT f.id,f.path,f.parent_path,f.name,COALESCE(pf.id,0),
-				(SELECT COALESCE(SUM(total),0) FROM local_personal_counts c WHERE c.library_id=f.library_id AND c.scope=f.path AND c.direct=1)
-				FROM (`+pick+`) page JOIN local_personal_folders f ON f.id=page.entry_id
-				LEFT JOIN local_personal_folders pf ON pf.library_id=f.library_id AND pf.path=f.parent_path`+order, args...)
+		args = append(args, limit, offset)
+		if rankTx != nil && offset >= personalRankSpan {
+			pick, args, err = personalRankPage(ctx, rankTx, libraryID, q, kind, offset, limit)
 			if err != nil {
 				return page, err
 			}
-			n = len(folders)
-			page.Folders = folders
-			if skipFiltered {
-				page.Folders = folders[min(offset, n):]
-			}
-			limit -= len(page.Folders)
-		} else {
-			items, err := s.queryPersonalItems(ctx, prefix+`
-				SELECT p.file_id,f.root_id,p.library_id,p.parent_path,f.relpath,p.folder_chain,p.title,f.size,p.mtime,f.probe,COALESCE(pf.id,0)
-				FROM (`+pick+`) page JOIN local_personal p ON p.file_id=page.entry_id
-				JOIN local_files f ON f.id=p.file_id
-				LEFT JOIN local_personal_folders pf ON pf.library_id=p.library_id AND pf.path=p.parent_path`+order, args...)
-			if err != nil {
-				return page, err
-			}
-			n = len(items)
-			page.Items = items
-			limit -= len(page.Items)
 		}
+		n, err := appendPersonalRows(ctx, read, libraryID, &page, kind, prefix+pick, dir, args)
+		if err != nil {
+			return page, err
+		}
+		limit -= n
 		offset = 0
-		if skipFiltered {
-			offset = max(0, startFilteredOffset-n)
-		}
+	}
+	if totalOverride >= 0 {
+		page.Total = totalOverride
 	}
 	return page, nil
+}
+
+func personalAnchorWindow(ctx context.Context, tx *sql.Tx, lib core.LibraryID, q PersonalBrowse, anchor core.RatingKey) (int, int, error) {
+	kind, id := 0, int64(0)
+	if folder, ok := anchor.LocalFolderID(); ok && q.Folders {
+		id = folder
+	} else if video, ok := anchor.LocalFileID(); ok && q.Videos {
+		kind, id = 1, video
+	} else {
+		return 0, 0, ErrNotFound
+	}
+	rank, err := personalAnchorRank(ctx, tx, lib, q, kind, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	var total int
+	for k, include := range []bool{q.Folders, q.Videos} {
+		if !include {
+			continue
+		}
+		n, err := personalCount(ctx, tx, lib, q.Scope, k, !q.Recursive)
+		if err != nil {
+			return 0, 0, err
+		}
+		total += n
+		if k < kind {
+			rank += n
+		}
+	}
+	if q.AdjacentTo != 0 {
+		start := max(0, rank-1)
+		return start, min(rank+2, total) - start, nil
+	}
+	return rank, total - rank, nil
+}
+
+func appendPersonalRows(ctx context.Context, read store.Querier, libraryID core.LibraryID, page *PersonalDirectoryPage, kind int, pick, dir string, args []any) (int, error) {
+	order := " ORDER BY page.sort_value" + dir + ",page.entry_id" + dir
+	if kind == 0 {
+		folders, err := queryPersonalFolders(ctx, read, libraryID, `
+			SELECT f.id,f.path,f.parent_path,f.name,COALESCE(pf.id,0),
+			(SELECT COALESCE(SUM(total),0) FROM local_personal_counts c WHERE c.library_id=f.library_id AND c.scope=f.path AND c.direct=1)
+			FROM (`+pick+`) page JOIN local_personal_folders f ON f.id=page.entry_id
+			LEFT JOIN local_personal_folders pf ON pf.library_id=f.library_id AND pf.path=f.parent_path`+order, args...)
+		page.Folders = append(page.Folders, folders...)
+		return len(folders), err
+	}
+	items, err := queryPersonalItems(ctx, read, `
+		SELECT p.file_id,f.root_id,p.library_id,p.parent_path,f.relpath,p.folder_chain,p.title,f.size,p.mtime,f.probe,COALESCE(pf.id,0)
+		FROM (`+pick+`) page JOIN local_personal p ON p.file_id=page.entry_id
+		JOIN local_files f ON f.id=p.file_id
+		LEFT JOIN local_personal_folders pf ON pf.library_id=p.library_id AND pf.path=p.parent_path`+order, args...)
+	page.Items = append(page.Items, items...)
+	return len(items), err
 }
 
 func personalPlaceholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
-func (s *Service) queryPersonalFolders(ctx context.Context, libraryID core.LibraryID, query string, args ...any) ([]PersonalFolder, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+func queryPersonalFolders(ctx context.Context, read store.Querier, libraryID core.LibraryID, query string, args ...any) ([]PersonalFolder, error) {
+	rows, err := read.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -21,10 +21,10 @@ type toggleTestPluginMetadataSource struct {
 	enabled    atomic.Bool
 }
 
-func (s *toggleTestPluginMetadataSource) ID() core.MetadataSourceID   { return s.id }
-func (s *toggleTestPluginMetadataSource) Name() string                { return s.name }
-func (s *toggleTestPluginMetadataSource) Enabled() bool               { return s.enabled.Load() }
-func (s *toggleTestPluginMetadataSource) Configured() bool            { return s.enabled.Load() }
+func (s *toggleTestPluginMetadataSource) ID() core.MetadataSourceID    { return s.id }
+func (s *toggleTestPluginMetadataSource) Name() string                 { return s.name }
+func (s *toggleTestPluginMetadataSource) Enabled() bool                { return s.enabled.Load() }
+func (s *toggleTestPluginMetadataSource) Configured() bool             { return s.enabled.Load() }
 func (s *toggleTestPluginMetadataSource) MediaTypes() []core.MediaType { return s.mediaTypes }
 func (s *toggleTestPluginMetadataSource) Capabilities() core.MetadataCaps {
 	var movies, shows bool

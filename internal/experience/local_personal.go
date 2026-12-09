@@ -230,16 +230,35 @@ func wantsCatalogueUnservedType(unserved []string) bool {
 	return false
 }
 
+// These listings preserve the source order when no catalogue sort row exists.
+func personalPassThroughSort(sort core.SortOrder) bool {
+	switch sort {
+	case "", core.SortPlayed, core.SortLastViewed, core.SortUpdated:
+		return true
+	}
+	return false
+}
+
 func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib core.Library, folderKey core.RatingKey, q frontend.ItemQuery) (core.Page, error) {
 	if s.d.LocalPersonal == nil {
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
-	needsPostFilter := (q.Watched != nil && q.Sort != "") || q.Favorite != nil || q.AdjacentTo != 0 || q.StartAt != 0 ||
-		(q.Sort != "" && q.Sort != core.SortTitle && q.Sort != core.SortAdded) ||
+	needsPostFilter := (q.Watched != nil && (!personalPassThroughSort(q.Sort) || q.AdjacentTo != 0 || q.StartAt != 0)) || q.Favorite != nil ||
+		((q.AdjacentTo != 0 || q.StartAt != 0) && !personalPassThroughSort(q.Sort)) ||
+		(!personalPassThroughSort(q.Sort) && q.Sort != core.SortTitle && q.Sort != core.SortAdded) ||
 		(q.Sort == core.SortTitle && q.Desc) ||
 		(q.Sort == core.SortAdded && !q.Desc) ||
 		strings.TrimSpace(q.Filter.Query) != "" || len(q.Filter.TitleFilters) > 0
 	if !needsPostFilter {
+		anchor := q.StartAt
+		if q.AdjacentTo != 0 {
+			anchor = q.AdjacentTo
+		}
+		if anchor != 0 {
+			if _, err := s.localPersonalItem(ctx, v, anchor); err != nil {
+				return core.Page{}, err
+			}
+		}
 		page, err := s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, q)
 		if err != nil {
 			return core.Page{}, err
@@ -256,10 +275,23 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 		}
 	}
 	batch := q
+	if q.Sort != core.SortAdded || !q.Desc {
+		batch.Sort = ""
+	}
+	batch.StartAt, batch.AdjacentTo = 0, 0
 	batch.Offset = 0
 	batch.Limit = 200
 	check := q
-	check.Watched = nil // The stored listing applied it before paging.
+	if q.Favorite != nil && *q.Favorite {
+		// A positive favorite filter can start from the viewer's liked keys
+		// even when the client also asks for a particular watch status.
+		batch.Watched = nil
+		check.Favorite = nil
+	} else if q.Watched == nil {
+		check.Favorite = nil
+	} else {
+		check.Watched = nil
+	}
 	if strings.EqualFold(check.Level, "folder") {
 		// The Folders view lists root folders alongside root personal videos.
 		check.Level = ""
@@ -267,7 +299,7 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 	var kept []core.Title
 	// For an order already supplied by the store, stop at the requested
 	// page and one lookahead item even when a secondary filter is present.
-	early := q.Sort == "" && q.AdjacentTo == 0 && q.StartAt == 0 && q.Limit > 0
+	early := personalPassThroughSort(q.Sort) && q.AdjacentTo == 0 && q.StartAt == 0 && q.Limit > 0
 	startAt := max(q.Offset, 0)
 	for {
 		page, err := s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, batch)
@@ -344,26 +376,48 @@ func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, d
 	if s.d.LocalPersonal == nil {
 		return core.Page{}, false, nil
 	}
-	window := max(q.Offset, 0) + max(q.Limit, 0)
-	if q.Limit <= 0 || q.AdjacentTo != 0 || q.StartAt != 0 {
-		window = 0
-	}
 	catQ := q
 	catQ.UnservedTypes = slices.DeleteFunc(slices.Clone(q.UnservedTypes), func(kind string) bool {
 		k := strings.ToLower(kind)
 		return k == "folder" || k == "video"
 	})
-	catPage, err := personalMergeWindow(catQ, window, func(sourceQ frontend.ItemQuery) (core.Page, error) {
+	persQ := q
+	persQ.Types = nil
+	readCatalogue := func(sourceQ frontend.ItemQuery) (core.Page, error) {
 		return s.LibraryItems(withSkipLocalPersonalMerge(ctx), v, device, viewID, sourceQ)
-	})
+	}
+	readPersonal := func(sourceQ frontend.ItemQuery) (core.Page, error) {
+		return s.pageAndFilterPersonal(ctx, v, lib, 0, sourceQ)
+	}
+	if q.Sort == "" && q.StartAt == 0 && q.AdjacentTo == 0 && q.Limit > 0 {
+		cat, err := readCatalogue(catQ)
+		if err != nil {
+			return core.Page{}, true, err
+		}
+		// The default mixed view concatenates catalogue titles and personal
+		// entries. The catalogue boundary lets us translate a numeric start
+		// index without reading either source's earlier pages.
+		if cat.TotalExact {
+			persQ.Offset = max(0, q.Offset-cat.Total)
+			remaining := q.Limit - len(cat.Items)
+			persQ.Limit = max(1, remaining)
+			pers, err := readPersonal(persQ)
+			if err != nil {
+				return core.Page{}, true, err
+			}
+			items := append(cat.Items, pers.Items[:min(max(0, remaining), len(pers.Items))]...)
+			return core.Page{Items: items, Total: cat.Total + pers.Total, TotalExact: pers.TotalExact}, true, nil
+		}
+	}
+	window := max(q.Offset, 0) + max(q.Limit, 0)
+	if q.Limit <= 0 || q.AdjacentTo != 0 || q.StartAt != 0 {
+		window = 0
+	}
+	catPage, err := personalMergeWindow(catQ, window, readCatalogue)
 	if err != nil {
 		return core.Page{}, true, err
 	}
-	persQ := q
-	persQ.Types = nil
-	persPage, err := personalMergeWindow(persQ, window, func(sourceQ frontend.ItemQuery) (core.Page, error) {
-		return s.pageAndFilterPersonal(ctx, v, lib, 0, sourceQ)
-	})
+	persPage, err := personalMergeWindow(persQ, window, readPersonal)
 	if err != nil {
 		return core.Page{}, true, err
 	}

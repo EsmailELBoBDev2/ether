@@ -1,6 +1,12 @@
 package localmedia
 
-import "github.com/braedonsaunders/ether/internal/store"
+import (
+	"context"
+	"database/sql"
+	_ "github.com/braedonsaunders/ether/internal/favorites"
+	_ "github.com/braedonsaunders/ether/internal/state" // Personal watch ranks share the watch-state transaction.
+	"github.com/braedonsaunders/ether/internal/store"
+)
 
 // Schema (component "localmedia"). Hot reads are all indexed:
 //   - files by matched title (title_key / tmdb / imdb / tvdb / anidb) for playback,
@@ -16,7 +22,7 @@ import "github.com/braedonsaunders/ether/internal/store"
 // row to render their first page, so those pages' database time grew
 // with the library.
 func init() {
-	store.RegisterAfter("localmedia", "libraries")
+	store.RegisterAfter("localmedia", "libraries", "state", "favorites")
 	store.Register("localmedia", 1, schemaSQLite)
 	store.RegisterDialect("localmedia", 1, store.Postgres, schemaPostgres)
 	store.Register("localmedia", 2, schemaV2)
@@ -41,14 +47,21 @@ CREATE TABLE local_import_state (
 	store.Register("localmedia", 4, schemaV4SQLite)
 	store.RegisterDialect("localmedia", 4, store.Postgres, schemaV4Postgres)
 	store.Register("localmedia", 5, personalIndexMigration(store.SQLite))
-	store.RegisterRestore("localmedia_personal_index", restorePersonalIndex, personalEntriesTable, personalCountsTable)
+	store.RegisterRestore("localmedia_personal_index", restorePersonalIndex, personalEntriesTable, personalCountsTable, personalRankRows, personalRankCounts, personalRankWatch)
 	store.RegisterDialect("localmedia", 5, store.Postgres, personalIndexMigration(store.Postgres))
-	const v6 = `
+	store.Register("localmedia", 6, "SELECT 1;")
+	store.RegisterSQLiteApply("localmedia", 6, func(ctx context.Context, tx *sql.Tx) error {
+		return migratePersonalRank(ctx, tx, store.SQLite)
+	})
+	store.RegisterPostgresApply("localmedia", 6, func(ctx context.Context, tx *sql.Tx) error {
+		return migratePersonalRank(ctx, tx, store.Postgres)
+	})
+	const v7 = `
 ALTER TABLE local_files ADD COLUMN runtime_reviewed INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX local_files_runtime_review ON local_files(root_id, id)
 	WHERE runtime_reviewed=0 AND match_state='matched' AND manual=0 AND match_source<>'arr';
 `
-	store.Register("localmedia", 6, v6)
+	store.Register("localmedia", 7, v7)
 	store.RegisterDialect("localmedia", 6, store.Postgres, v6)
 }
 

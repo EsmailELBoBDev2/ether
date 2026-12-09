@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1289,7 +1290,7 @@ func defaultDataDir(goos string, getenv func(string) string, home func() (string
 		// when computed (in tests) on a non-Windows host.
 		return strings.TrimRight(base, `\/`) + `\Ether`
 	case "darwin":
-		if h, err := home(); err == nil && filepath.IsAbs(h) {
+		if h, err := home(); err == nil && (path.IsAbs(h) || filepath.IsAbs(h)) {
 			return filepath.Join(h, "Library", "Application Support", "Ether")
 		}
 		return "/Library/Application Support/Ether"
@@ -1301,7 +1302,7 @@ func defaultDataDir(goos string, getenv func(string) string, home func() (string
 			return filepath.Join(v, "ether")
 		}
 	}
-	if h, err := home(); err == nil && filepath.IsAbs(h) {
+	if h, err := home(); err == nil && (path.IsAbs(h) || filepath.IsAbs(h)) {
 		return filepath.Join(h, ".local", "share", "ether")
 	}
 	return "/var/lib/ether"

@@ -89,11 +89,11 @@ func hardwareCommand(c Command) (device string, budget, weight int) {
 				}
 			}
 		case arg == "-vaapi_device" || arg == "-qsv_device":
-			if filepath.IsAbs(value) {
+			if absDevicePath(value) {
 				renderNode = value
 			}
 		case arg == "-init_hw_device":
-			if _, path, ok := strings.Cut(value, ":"); ok && filepath.IsAbs(path) {
+			if _, path, ok := strings.Cut(value, ":"); ok && absDevicePath(path) {
 				renderNode, _, _ = strings.Cut(path, ",")
 			}
 		case arg == "-gpu":
@@ -377,4 +377,10 @@ func safeHardwareParameterRetry(s runSpec, stderr string) bool {
 	return s.Accel.Name == AccelQSV && (strings.Contains(lower, "invalid video parameters") ||
 		strings.Contains(lower, "unsupported rate control") || strings.Contains(lower, "ratecontrol mode is unsupported") ||
 		strings.Contains(lower, "ratecontrol mode is not supported"))
+}
+
+// Render nodes are Linux paths. Accept them on any host so the device key
+// does not depend on where the code runs.
+func absDevicePath(p string) bool {
+	return strings.HasPrefix(p, "/") || filepath.IsAbs(p)
 }

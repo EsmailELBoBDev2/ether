@@ -462,7 +462,7 @@ func TestEnsureUnicodeFoldIndexesAndRollbackSafety(t *testing.T) {
 	// and DELETE on all 7 tables.
 	sqlite3Bin, err := exec.LookPath("sqlite3")
 	if err != nil {
-		t.Fatalf("sqlite3 CLI not found on PATH: %v", err)
+		t.Skipf("sqlite3 CLI not found on PATH: %v", err)
 	}
 	checkNoFunc := exec.CommandContext(ctx, sqlite3Bin, dbPath, `SELECT unicode_lower('É');`)
 	if out, err := checkNoFunc.CombinedOutput(); err == nil || !strings.Contains(string(out), "no such function: unicode_lower") {

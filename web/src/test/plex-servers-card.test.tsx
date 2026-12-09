@@ -2,6 +2,9 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, expect, it, vi } from "vitest";
 import { calls, renderApp } from "./harness";
 
+// The drawer loads lazily; give slow CI runners room.
+const WAIT = { timeout: 8000 };
+
 afterEach(cleanup);
 
 it("keeps Plex inside the shared grid and persists only the global flag", async () => {
@@ -156,8 +159,8 @@ it("shows why Silo refused to save a server", async () => {
       return original(input, init);
     };
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Add server" }));
-  const drawer = await screen.findByRole("dialog", { name: "Add server" });
+  fireEvent.click(await screen.findByRole("button", { name: "Add server" }, WAIT));
+  const drawer = await screen.findByRole("dialog", { name: "Add server" }, WAIT);
   fireEvent.change(within(drawer).getByLabelText("Address"), {
     target: { value: "https://silo.example" },
   });
@@ -168,6 +171,8 @@ it("shows why Silo refused to save a server", async () => {
   expect(
     await within(drawer).findByText(
       "The server answered but refused the request. Pick a different profile.",
+      {},
+      WAIT,
     ),
   ).toBeVisible();
 });

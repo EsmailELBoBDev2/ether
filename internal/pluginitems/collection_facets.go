@@ -80,6 +80,26 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PR
 		{"plugin_item_fields", "UPDATE", "collection_facet_change", doUpdate, removeField + addField},
 	} {
 		if trigger.table == "plugin_item_fields" {
+			if postings != "plugin_item_fields" {
+				// Catalogue writes outside collections only need the
+				// source-ref probe, even when publishing many fields.
+				picked := "EXISTS(SELECT 1 FROM plugin_collection_items WHERE source_ref="
+				switch trigger.event {
+				case "INSERT":
+					picked += "NEW.item_ref)"
+				case "DELETE":
+					picked += "OLD.item_ref)"
+				default:
+					picked += "OLD.item_ref OR source_ref=NEW.item_ref)"
+				}
+				if dialect == store.Postgres {
+					trigger.body = "IF " + picked + " THEN " + trigger.body + " END IF;"
+				} else if trigger.when == "" {
+					trigger.when = picked
+				} else {
+					trigger.when = "(" + trigger.when + ") AND " + picked
+				}
+			}
 			ddl += collectionDerivedTrigger(dialect, trigger.table, trigger.event, trigger.name, trigger.when, trigger.body)
 		} else {
 			ddl += collectionIncrementalTrigger(dialect, trigger.table, trigger.event, trigger.name, trigger.when, trigger.body)

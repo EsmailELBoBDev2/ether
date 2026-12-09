@@ -76,6 +76,9 @@ var tierTouchSources = []touchSource{
 	{table: "state_playlists", column: "smart_uri", form: touchScan},
 	{table: "collections_members", column: "key", tierA: true},
 	{table: "arr_titles", column: "key", tierA: true},
+	{table: "local_files", column: "title_key", tierA: true, where: "match_state='matched'"},
+	// Imported folder overrides store a bare TMDB id.
+	{table: "local_imported_matches", column: "tmdb", form: touchIDOrKey},
 	{table: "collections_specs", column: "spec_json", form: touchScan},
 	{table: "episodeorder_preferences", column: "show_key", tierA: true},
 	{table: "episodeorder_release_preferences", column: "show_key", tierA: true},
@@ -248,6 +251,10 @@ var tierUntouchedTables = []string{
 	// Arr download jobs store release files. Connections, categories and
 	// webhook registrations store integration state.
 	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_webhooks", "arr_local_roots",
+	// Local candidates are rebuildable suggestions. The other local tables
+	// here record paths, file details, personal labels or scan bookkeeping.
+	"local_candidates", "local_dirs", "local_file_episodes", "local_file_parts", "local_import_state",
+	"local_personal", "local_roots", "local_seq", "local_sidecars",
 	// Expiring audio fallback verdicts are rebuilt on playback.
 	"playback_audio_fallback",
 	// A derived index of the title references in collections_specs, which

@@ -1188,51 +1188,6 @@ func (c *librariesConsole) validCollectionLibraryKind(ctx context.Context, colle
 	return true
 }
 
-func (c *librariesConsole) collectionMemberTypes(ctx context.Context, specIDs []int64) map[int64][]core.MediaType {
-	out := make(map[int64][]core.MediaType, len(specIDs))
-	if c.app.db == nil || len(specIDs) == 0 {
-		return out
-	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(specIDs)), ",")
-	args := make([]any, len(specIDs))
-	for i, id := range specIDs {
-		args[i] = id
-	}
-	rows, err := c.app.db.QueryContext(ctx,
-		`SELECT DISTINCT m.spec_id, t.type FROM collections_members m JOIN catalog_titles t ON t.key = m.key WHERE m.shared = 1 AND m.spec_id IN (`+placeholders+`)`,
-		args...,
-	)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	present := make(map[int64]map[core.MediaType]bool, len(specIDs))
-	for rows.Next() {
-		var specID int64
-		var typ string
-		if err := rows.Scan(&specID, &typ); err != nil {
-			continue
-		}
-		mt := core.MediaType(typ)
-		if !libraries.SupportsCatalogueKind(mt) {
-			continue
-		}
-		if present[specID] == nil {
-			present[specID] = map[core.MediaType]bool{}
-		}
-		present[specID][mt] = true
-	}
-	kinds := libraries.CatalogueKinds()
-	for specID, seen := range present {
-		for _, kind := range kinds {
-			if seen[kind.Key] {
-				out[specID] = append(out[specID], kind.Key)
-			}
-		}
-	}
-	return out
-}
-
 // handleCollectionSources lists the owner's collections for the "From a
 // collection" step together with the registered content kinds supported by
 // collection libraries.
@@ -1257,7 +1212,11 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 			mixedIDs = append(mixedIDs, id)
 		}
 	}
-	memberTypes := c.collectionMemberTypes(r.Context(), mixedIDs)
+	var memberTypes map[int64][]core.MediaType
+	if c.app.catalog != nil {
+		// On a lookup error the picker still offers every supported kind.
+		memberTypes, _ = c.app.catalog.SharedCollectionMemberTypes(r.Context(), mixedIDs)
+	}
 	allKeys := libraries.CatalogueKindKeys()
 	out := make([]collectionSourceDTO, 0, len(specs))
 	for _, sp := range specs {
@@ -1271,10 +1230,15 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 		var mediaTypes []core.MediaType
 		if declared := core.MediaType(mt); libraries.SupportsCatalogueKind(declared) {
 			mediaTypes = []core.MediaType{declared}
-		} else if present := memberTypes[id]; len(present) > 0 {
-			mediaTypes = present
 		} else {
-			mediaTypes = allKeys
+			for _, kind := range allKeys {
+				if slices.Contains(memberTypes[id], kind) {
+					mediaTypes = append(mediaTypes, kind)
+				}
+			}
+			if len(mediaTypes) == 0 {
+				mediaTypes = allKeys
+			}
 		}
 		out = append(out, collectionSourceDTO{
 			ID: id, Name: sp.Name, MediaType: mt, MediaTypes: mediaTypes,

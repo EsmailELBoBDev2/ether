@@ -15,7 +15,7 @@ var prismCandidateMigrations = map[string]int{
 	"sessions":                   14,
 	"sessions_samples":           1,
 	"viewer_policy":              10,
-	"collections":                22,
+	"collections":                23,
 	"collections_addon_imports":  3,
 	"collections_personal_reads": 1,
 	"personalize":                14,
@@ -106,6 +106,7 @@ func assertPrismCandidateArtifacts(t *testing.T, db *sql.DB) {
 		`SELECT feed_hits FROM newznab_budget`,
 		`SELECT endpoint FROM newznab_api_limits`,
 		`SELECT at,kind,background,count FROM newznab_request_usage`,
+		`SELECT user_id,spec_id FROM collections_console_favorites`,
 	} {
 		rows, err := db.Query(query)
 		if err != nil {

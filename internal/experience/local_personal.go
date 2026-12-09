@@ -346,24 +346,24 @@ func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, d
 	}
 	window := max(q.Offset, 0) + max(q.Limit, 0)
 	if q.Limit <= 0 || q.AdjacentTo != 0 || q.StartAt != 0 {
-		window = 5000
+		window = 0
 	}
 	catQ := q
 	catQ.UnservedTypes = slices.DeleteFunc(slices.Clone(q.UnservedTypes), func(kind string) bool {
 		k := strings.ToLower(kind)
 		return k == "folder" || k == "video"
 	})
-	catQ.Offset = 0
-	catQ.Limit = window
-	catPage, err := s.LibraryItems(withSkipLocalPersonalMerge(ctx), v, device, viewID, catQ)
+	catPage, err := personalMergeWindow(catQ, window, func(sourceQ frontend.ItemQuery) (core.Page, error) {
+		return s.LibraryItems(withSkipLocalPersonalMerge(ctx), v, device, viewID, sourceQ)
+	})
 	if err != nil {
 		return core.Page{}, true, err
 	}
 	persQ := q
 	persQ.Types = nil
-	persQ.Offset = 0
-	persQ.Limit = window
-	persPage, err := s.pageAndFilterPersonal(ctx, v, lib, 0, persQ)
+	persPage, err := personalMergeWindow(persQ, window, func(sourceQ frontend.ItemQuery) (core.Page, error) {
+		return s.pageAndFilterPersonal(ctx, v, lib, 0, sourceQ)
+	})
 	if err != nil {
 		return core.Page{}, true, err
 	}
@@ -392,4 +392,28 @@ func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, d
 		Total:      total,
 		TotalExact: catPage.TotalExact && persPage.TotalExact,
 	}, true, nil
+}
+
+// The merge needs the requested prefix of each ordered source, or the full
+// ordered view for an anchor request. Read the prefix across source pages.
+func personalMergeWindow(q frontend.ItemQuery, window int, read func(frontend.ItemQuery) (core.Page, error)) (core.Page, error) {
+	q.Offset, q.AdjacentTo, q.StartAt = 0, 0, 0
+	var out core.Page
+	for {
+		q.Limit = 200
+		if window > 0 {
+			q.Limit = min(q.Limit, window-len(out.Items))
+		}
+		page, err := read(q)
+		if err != nil {
+			return core.Page{}, err
+		}
+		out.Items = append(out.Items, page.Items...)
+		out.Total, out.TotalExact = page.Total, page.TotalExact
+		if len(page.Items) < q.Limit || (window > 0 && len(out.Items) >= window) ||
+			(page.TotalExact && len(out.Items) >= page.Total) {
+			return out, nil
+		}
+		q.Offset += len(page.Items)
+	}
 }

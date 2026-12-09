@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -129,7 +130,7 @@ func TestIndexedCollectionPagesAndPlaylistGrants(t *testing.T) {
 	}
 
 	members, positions, nextPosition, err = s.GrantedPlaylistPage(ctx, BrowseQuery{LibraryID: 10, AnyLevel: true}, list, grants, -1, 10, 500)
-	if err != nil || len(members) != 1 || positions[0] != 5 || nextPosition != 499 {
+	if err != nil || len(members) != 2 || positions[0] != 5 || nextPosition != -1 {
 		t.Fatalf("bounded playlist = %v, %v, %v, %v", members, positions, nextPosition, err)
 	}
 
@@ -189,5 +190,142 @@ func TestCollectionDeepOffsetUsesAnchors(t *testing.T) {
 		if err != nil || page.Total != len(items) || len(page.Items) != 1 || page.Items[0].ID != tc.want {
 			t.Fatalf("%s page = %+v, %v", tc.sort, page, err)
 		}
+	}
+}
+
+func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
+	ctx := t.Context()
+	s, db := openTestService(t, Options{})
+	const plugin = "community.books"
+	decl := sampleBookDecl()
+	decl.Fields = append(decl.Fields, plugins.KindField{Key: "contentRating", Type: "string", Label: "Rating", Indexed: true})
+	decl.Browse.Sorts = append(decl.Browse.Sorts, "field:pages")
+	if _, err := s.UpsertKind(ctx, plugin, 10, decl, false); err != nil {
+		t.Fatal(err)
+	}
+	batch := make([]core.KindItem, 2550)
+	refs := make([]core.ItemRef, len(batch))
+	for n := range batch {
+		id := fmt.Sprintf("row-%04d", n)
+		title := "Book " + id
+		band := "R"
+		if n >= 2200 {
+			band = "G"
+		}
+		if n == 2549 {
+			title += " tailneedle"
+		}
+		batch[n] = core.KindItem{ID: id, Title: title, Level: "series", Fields: map[string]json.RawMessage{
+			"contentRating": rawJSON(t, band), "pages": rawJSON(t, n)}}
+		refs[n] = core.NewItemRef(plugin, "book", id)
+	}
+	if _, err := s.UpsertItems(ctx, plugin, "book", batch); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = s.ReplaceCollectionItemsTx(ctx, tx, 41, refs); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := s.Search(ctx, SearchQuery{CollectionID: 41, LibraryID: 10, Query: "tailneedle", Limit: 1})
+	if err != nil || len(hits.Items) != 1 || hits.Items[0].ID != "row-2549" {
+		t.Fatalf("late hit = %+v, %v", hits, err)
+	}
+	common := SearchQuery{CollectionID: 41, LibraryID: 10, Query: "book", Limit: 1}
+	first, err := s.Search(ctx, common)
+	if err != nil || first.NextCursor == "" || len(first.Items) != 1 {
+		t.Fatalf("first search page = %+v, %v", first, err)
+	}
+	common.Cursor = first.NextCursor
+	next, err := s.Search(ctx, common)
+	if err != nil || len(next.Items) != 1 || next.Items[0].Key == first.Items[0].Key {
+		t.Fatalf("next search page = %+v, %v", next, err)
+	}
+	browse := BrowseQuery{CollectionID: 41, CollectionOffset: 300, LibraryID: 10, AnyLevel: true, MaxContentRating: "PG", Limit: 20}
+	cursor, skipped, ok, err := s.SkipBrowse(ctx, browse, 300)
+	if err != nil || !ok || skipped != 300 || cursor == "" {
+		t.Fatalf("cold filtered offset = %q, %d, %t, %v", cursor, skipped, ok, err)
+	}
+	browse.Cursor = cursor
+	page, err := s.Browse(ctx, browse)
+	if err != nil || len(page.Items) != 20 || page.Items[0].ID != "row-2500" || page.TotalExact {
+		t.Fatalf("eligible page = %+v, %v", page, err)
+	}
+	browse.Cursor = ""
+	browse.Sort = "field:pages:asc"
+	page, err = s.Browse(ctx, browse)
+	if err != nil || len(page.Items) != 20 || page.Items[0].ID != "row-2200" {
+		t.Fatalf("numeric eligible page = %+v, %v", page, err)
+	}
+}
+
+func TestPlaylistLateTrackAndLargeAlbumGrant(t *testing.T) {
+	ctx := t.Context()
+	s, db := openTestService(t, Options{})
+	const plugin = "community.books"
+	decl := sampleBookDecl()
+	decl.Fields = append(decl.Fields, plugins.KindField{Key: "contentRating", Type: "string", Label: "Rating", Indexed: true})
+	if _, err := s.UpsertKind(ctx, plugin, 10, decl, false); err != nil {
+		t.Fatal(err)
+	}
+	rating := func(v string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{"contentRating": rawJSON(t, v)}
+	}
+	items := []core.KindItem{{ID: "album", Title: "Album", Level: "series"}, {ID: "other", Title: "Other", Level: "series", Fields: rating("R")}}
+	for n := 0; n < 2100; n++ {
+		id := fmt.Sprintf("track-%04d", n)
+		title := "Track " + id
+		if n == 0 {
+			title = "Zulu"
+		}
+		items = append(items, core.KindItem{ID: id, Title: title, Level: "book", ParentID: "album", Fields: rating("G")})
+	}
+	if _, err := s.UpsertItems(ctx, plugin, "book", items); err != nil {
+		t.Fatal(err)
+	}
+	ref := func(id string) core.ItemRef { return core.NewItemRef(plugin, "book", id) }
+	edges := make([]core.ItemRef, 501, 2601)
+	for n := range edges {
+		edges[n] = ref("other")
+	}
+	for _, item := range items[2:] {
+		edges = append(edges, ref(item.ID))
+	}
+	raw, err := json.Marshal(edges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = s.ReplaceCollectionItemsTx(ctx, tx, 71, []core.ItemRef{ref("album")}); err != nil {
+		t.Fatal(err)
+	}
+	playlist := ref("playlist")
+	if err = writeMembersTx(ctx, tx, store.DialectOf(db) == store.Postgres, playlist, len(edges), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	grants := []PlaylistGrant{{CollectionID: 71}}
+	q := BrowseQuery{LibraryID: 10, AnyLevel: true, MaxContentRating: "PG", Sort: "title:desc"}
+	got, err := s.GrantedPlaylistOrderedPage(ctx, q, playlist, grants, "", 2)
+	if err != nil || len(got.Items) != 2 || got.Items[0].Title != "Zulu" || got.Positions[0] != 501 || got.NextCursor == "" {
+		t.Fatalf("late descending track = %+v, %v", got, err)
+	}
+	q.Sort = ""
+	cursor := encodeBrowseCursor(newBrowseCursor("position", false, "2599", browseSortValue{Int: 2599}))
+	got, err = s.GrantedPlaylistOrderedPage(ctx, q, playlist, grants, cursor, 1)
+	if err != nil || len(got.Items) != 1 || got.Items[0].ID != "track-2099" || got.Positions[0] != 2600 || got.NextCursor != "" {
+		t.Fatalf("large album tail = %+v, %v", got, err)
 	}
 }

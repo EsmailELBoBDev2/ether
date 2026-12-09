@@ -184,14 +184,16 @@ type browseDriver struct {
 }
 
 type browseQueryPlan struct {
-	driver       *browseDriver
-	collectionID int64
-	libraryID    core.LibraryID
-	matchSort    string
-	baseWhere    string
-	baseArgs     []any
-	viewerID     int64
-	empty        bool
+	driver         *browseDriver
+	collectionID   int64
+	ratingCap      int
+	seekCollection bool
+	libraryID      core.LibraryID
+	matchSort      string
+	baseWhere      string
+	baseArgs       []any
+	viewerID       int64
+	empty          bool
 }
 
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int) (string, []any) {
@@ -205,6 +207,34 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 		if strings.Contains(order, ",") && strings.Contains(order, " DESC,") {
 			order = strings.Replace(order, "r.item_ref ASC", "r.item_ref DESC", 1)
 		}
+		if p.ratingCap > 0 && !p.seekCollection && strings.Contains(orderBy, ",") {
+			field := strings.TrimPrefix(strings.Fields(orderBy)[0], "i.")
+			index := "plugin_collection_rating_" + field
+			driver := "plugin_collection_items r"
+			if !isPG {
+				driver += " INDEXED BY " + index
+			}
+			ranked := collectionEntryJoin(isPG, driver)
+			var arms []string
+			var mergedArgs []any
+			for band := 1; band <= p.ratingCap; band++ {
+				arms = append(arms, "SELECT * FROM (SELECT r.item_ref,r."+field+" AS order_value FROM "+ranked+
+					" WHERE "+where+" AND r.rating_level=? AND "+p.baseWhere+keyset+" ORDER BY "+order+" LIMIT ?) band")
+				mergedArgs = append(mergedArgs, args...)
+				mergedArgs = append(mergedArgs, band)
+				mergedArgs = append(mergedArgs, pageArgs...)
+				mergedArgs = append(mergedArgs, limitPlusOne)
+			}
+			direction := "ASC"
+			if strings.Contains(order, " DESC,") {
+				direction = "DESC"
+			}
+			merged := "WITH keys AS (" + strings.Join(arms, " UNION ALL ") + "), chosen AS (SELECT * FROM keys ORDER BY order_value " + direction + ",item_ref " + direction + " LIMIT ?)"
+			picked := collectionEntryJoin(isPG, "chosen k JOIN plugin_collection_items r ON r.collection_id=? AND r.item_ref=k.item_ref")
+			return merged + " SELECT " + collectionProjectedCols(cols) + " FROM " + picked + " ORDER BY " + order,
+				append(mergedArgs, limitPlusOne, p.collectionID)
+		}
+
 		return "SELECT " + collectionProjectedCols(cols) + " FROM " + from + " WHERE " + where + " AND " + p.baseWhere + keyset + " ORDER BY " + order + " LIMIT ?",
 			append(append(args, pageArgs...), limitPlusOne)
 	}
@@ -601,7 +631,7 @@ func (s *Service) buildBrowsePlan(
 		}
 	}
 	return browseQueryPlan{
-		collectionID: q.CollectionID, libraryID: q.LibraryID,
+		collectionID: q.CollectionID, libraryID: q.LibraryID, ratingCap: int(contentrating.EnforceLevelOf(q.MaxContentRating)), seekCollection: q.seek,
 		matchSort: matchSort,
 		driver:    driver,
 		baseWhere: bw.String(),

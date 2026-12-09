@@ -74,3 +74,63 @@ CREATE TRIGGER plugin_collection_field_sync AFTER INSERT OR UPDATE OR DELETE ON 
 		}, nil
 	})
 }
+
+func init() {
+	const indexes = `
+CREATE INDEX IF NOT EXISTS plugin_collection_field_band_int ON plugin_collection_fields(collection_id,library_id,field,rating_level,v_int,item_ref);
+CREATE INDEX IF NOT EXISTS plugin_collection_field_band_real ON plugin_collection_fields(collection_id,library_id,field,rating_level,v_real,item_ref);
+`
+	const initialize = `UPDATE plugin_collection_fields AS f SET rating_level=COALESCE((
+	SELECT r.rating_level FROM plugin_collection_items r WHERE r.collection_id=f.collection_id AND r.item_ref=f.item_ref),0)`
+	const refresh = `UPDATE plugin_collection_fields SET rating_level=NEW.rating_level
+	WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref;`
+	const sqlite = `
+CREATE TRIGGER IF NOT EXISTS plugin_collection_field_band_insert AFTER INSERT ON plugin_collection_fields BEGIN
+	` + initialize + ` WHERE f.collection_id=NEW.collection_id AND f.item_ref=NEW.item_ref AND f.field=NEW.field AND f.v_int=NEW.v_int;
+END;
+CREATE TRIGGER IF NOT EXISTS plugin_collection_field_band_update AFTER UPDATE OF rating_level ON plugin_collection_items
+	WHEN NEW.rating_level<>OLD.rating_level BEGIN ` + refresh + ` END;
+`
+	// SQLite trigger bodies require the update target's table name, not an alias.
+	sqliteDDL := strings.ReplaceAll(strings.ReplaceAll(sqlite, "plugin_collection_fields AS f", "plugin_collection_fields"), "f.", "plugin_collection_fields.")
+	const pg = `
+CREATE OR REPLACE FUNCTION plugin_collection_field_band() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	IF TG_TABLE_NAME='plugin_collection_fields' THEN
+		` + initialize + ` WHERE f.collection_id=NEW.collection_id AND f.item_ref=NEW.item_ref AND f.field=NEW.field AND f.v_int=NEW.v_int;
+	ELSIF NEW.rating_level<>OLD.rating_level THEN
+		` + refresh + `
+	END IF;
+	RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS plugin_collection_field_band_insert ON plugin_collection_fields;
+CREATE TRIGGER plugin_collection_field_band_insert AFTER INSERT ON plugin_collection_fields FOR EACH ROW EXECUTE FUNCTION plugin_collection_field_band();
+DROP TRIGGER IF EXISTS plugin_collection_field_band_update ON plugin_collection_items;
+CREATE TRIGGER plugin_collection_field_band_update AFTER UPDATE OF rating_level ON plugin_collection_items FOR EACH ROW EXECUTE FUNCTION plugin_collection_field_band();
+`
+	store.Register("pluginitems", 42, `SELECT 1;`)
+	for _, dialect := range []store.Dialect{store.SQLite, store.Postgres} {
+		apply := func(ctx context.Context, tx *sql.Tx) error {
+			if !hasColumnTx(ctx, tx, dialect, "plugin_collection_fields", "rating_level") {
+				if _, err := tx.ExecContext(ctx, `ALTER TABLE plugin_collection_fields ADD COLUMN rating_level INTEGER NOT NULL DEFAULT 0`); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, initialize); err != nil {
+				return err
+			}
+			triggers := sqliteDDL
+			if dialect == store.Postgres {
+				triggers = pg
+			}
+			_, err := tx.ExecContext(ctx, indexes+triggers)
+			return err
+		}
+		if dialect == store.SQLite {
+			store.RegisterSQLiteApply("pluginitems", 42, apply)
+		} else {
+			store.RegisterPostgresApply("pluginitems", 42, apply)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
 	"github.com/braedonsaunders/ether/internal/plextv"
@@ -304,6 +305,53 @@ func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
 	partsQuery.Filter.TabFallback = "hide"
 	if hidden, err := kc.CollectionPartTitles(ctx, partsLib, partsQuery); err != nil || len(hidden) != 0 {
 		t.Fatalf("hidden tab parts = %+v, %v", hidden, err)
+	}
+
+	if _, err := a.pluginsRT.pluginitems.UpsertItems(ctx, plugin, decl.Key, []core.KindItem{
+		{ID: "hidden-parent", Title: "Hidden parent", Level: "book", Rating: 1, Playable: true},
+		{ID: "shown-parent", Title: "Shown parent", Level: "book", Rating: 9, Playable: true},
+		{ID: "ordinary-z", Title: "Zed", Level: "book", Rating: 9, Playable: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{string(core.NewItemRef(plugin, decl.Key, "ordinary-z"))}
+	for i, parent := range []string{"hidden-parent", "shown-parent"} {
+		batch := make([]core.KindItemPart, 20)
+		for n := range batch {
+			batch[n].Name = fmt.Sprintf("%c part %02d", 'A'+i, n)
+		}
+		saved, err := a.pluginsRT.pluginitems.SaveParts(ctx, core.NewItemRef(plugin, decl.Key, parent), batch, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range saved {
+			keys = append(keys, part.Key.String())
+		}
+	}
+	combined, err := a.collections.CreateSpec(ctx, core.CollectionSpec{Name: "Mixed parts", MediaType: string(kind),
+		Sources: []core.CollectionSource{{Kind: "titles", Keys: keys}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var combinedDTO libraryDTO
+	got := call("/", `{"name":"Mixed part room","collectionId":`+combined.ID+`,"mediaType":"`+string(kind)+`"}`)
+	if got.Code != 201 || json.Unmarshal(got.Body.Bytes(), &combinedDTO) != nil {
+		t.Fatalf("create mixed parts %d %s", got.Code, got.Body)
+	}
+	combinedLib, err := a.libraries.Get(ctx, combinedDTO.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab := frontend.ItemQuery{Sort: core.SortTitle, Filter: core.Filter{TabFallback: "hide", TabRules: []core.LibraryExclusion{{
+		MediaType: "mixed", Action: "show", Match: "all", Rules: []core.CollectionRule{{Field: "rating", Op: "gte", Value: json.RawMessage("9")}},
+	}}}}
+	visible, err := kc.Browse(ctx, combinedLib, tab, "", 20)
+	if err != nil || len(visible.Items) != 20 || visible.Items[0].Title != "B part 00" || visible.NextCursor == "" {
+		t.Fatalf("hidden first 20 parts = %+v, %v", visible, err)
+	}
+	last, err := kc.Browse(ctx, combinedLib, tab, visible.NextCursor, 20)
+	if err != nil || len(last.Items) != 1 || last.Items[0].Title != "Zed" {
+		t.Fatalf("mixed title order tail = %+v, %v", last, err)
 	}
 
 }

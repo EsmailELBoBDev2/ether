@@ -74,11 +74,26 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 		} else {
 			from += " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=f.item_ref"
 		}
-		query := "SELECT " + collectionProjectedCols(cols) + ", " + value + " FROM " + from + " JOIN plugin_collection_items r ON r.collection_id=f.collection_id AND r.item_ref=f.item_ref WHERE f.collection_id=? AND f.library_id=? AND " +
-			fieldWhere + " AND " + plan.baseWhere + order
+		join := " JOIN plugin_collection_items r ON r.collection_id=f.collection_id AND r.item_ref=f.item_ref"
+		where := "f.collection_id=? AND f.library_id=? AND " + fieldWhere + " AND " + plan.baseWhere
 		args := append([]any{plan.collectionID, int64(plan.libraryID)}, fieldArgs...)
 		args = append(args, plan.baseArgs...)
-		return query, append(args, limit)
+		if plan.ratingCap > 0 {
+			if !isPG {
+				from = strings.Replace(from, "plugin_collection_field_int", "plugin_collection_field_band_int", 1)
+				from = strings.Replace(from, "plugin_collection_field_real", "plugin_collection_field_band_real", 1)
+			}
+			var arms []string
+			var mergedArgs []any
+			for band := 1; band <= plan.ratingCap; band++ {
+				arms = append(arms, "SELECT * FROM (SELECT "+collectionProjectedCols(cols)+", "+value+" AS order_value FROM "+from+join+
+					" WHERE "+where+" AND f.rating_level=?"+order+") band")
+				mergedArgs = append(mergedArgs, args...)
+				mergedArgs = append(mergedArgs, band, limit)
+			}
+			return "SELECT * FROM (" + strings.Join(arms, " UNION ALL ") + ") merged ORDER BY order_value " + dir + ",item_ref " + dir + " LIMIT ?", append(mergedArgs, limit)
+		}
+		return "SELECT " + collectionProjectedCols(cols) + ", " + value + " FROM " + from + join + " WHERE " + where + order, append(args, limit)
 	}
 
 	if useDriver || parentRef != "" {

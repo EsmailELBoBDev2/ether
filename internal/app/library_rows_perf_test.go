@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -80,6 +79,16 @@ func TestSparseLibraryRecommendedPerformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tab := a.libraryRowsTab(ctx, lib.ID)
+	skipHome := false
+	if _, err := a.personalize.SavePage(ctx, core.RowPage{
+		Key: core.LibraryPage(lib.ID, tab), ListOrder: true, SkipHome: &skipHome, Rows: []core.Row{
+			{Source: core.RowSource{Kind: "top-rated"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
+			{Source: core.RowSource{Kind: "recently-added"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	viewer, err := a.users.Owner(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +107,10 @@ func TestSparseLibraryRecommendedPerformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer instance.Close(ctx)
+	store.CaptureCallSites(true)
+	store.SetCallSiteDepth(12)
+	defer store.SetCallSiteDepth(1)
+	defer store.CaptureCallSites(false)
 	t.Logf("%d catalogue rows, 1,000 sparse members", scale.Rows())
 	for i, phase := range []string{"cold", "warm 1", "warm 2"} {
 		// An independent device and grant bypass the protocol's own response
@@ -108,7 +121,7 @@ func TestSparseLibraryRecommendedPerformance(t *testing.T) {
 			t.Fatal(err)
 		}
 		reqCtx, stats := store.WithQueryStats(ctx)
-		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/vela/v0/libraries/%d/rows?limit=30", lib.ID), nil).WithContext(reqCtx)
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/vela/v0/libraries/%d/rows?tab=%s&limit=30", lib.ID, tab), nil).WithContext(reqCtx)
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("X-Vela-Device-Id", device.ID)
 		req.Header.Set("X-Vela-Platform", device.Platform)
@@ -117,28 +130,38 @@ func TestSparseLibraryRecommendedPerformance(t *testing.T) {
 		instance.Handler().ServeHTTP(w, req)
 		elapsed := time.Since(start)
 		var page struct {
-			Items []struct{ Items []json.RawMessage }
+			Items []struct {
+				Name  string
+				Items []json.RawMessage
+			}
 		}
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) == 0 {
 			t.Fatalf("%s: %d %s", phase, w.Code, w.Body)
 		}
-		browses := int64(0)
+		var poolStatements, poolPages int64
 		for _, statement := range stats.Statements() {
-			if strings.Contains(statement.SQL, "AS page_key") && strings.Contains(statement.SQL, "catalog_keywords") {
-				browses += statement.Count
+			if strings.Contains(statement.Site, "internal/personalize/library_candidates.go:") && strings.Contains(statement.SQL, "catalog_") {
+				poolStatements += statement.Count
+				if strings.Contains(statement.SQL, "AS page_key") {
+					poolPages += statement.Count
+				}
 			}
 		}
 		cards := 0
+		populated := map[string]bool{}
 		for _, row := range page.Items {
 			cards += len(row.Items)
+			populated[row.Name] = len(row.Items) > 0
 		}
-		t.Logf("%s: %s request, %s DB, %d queries, %d rows read, %d scoped page statements, %d rows and %d cards returned",
-			phase, elapsed, stats.DBTime(), stats.Queries(), stats.Rows(), browses, len(page.Items), cards)
-		if i > 0 && browses != 0 {
-			t.Errorf("%s ran %d scoped page queries", phase, browses)
+		t.Logf("%s: %s request, %s DB, %d queries, %d rows read, %d pool SQL statements (%d filtered page selectors), %d rows and %d cards returned",
+			phase, elapsed, stats.DBTime(), stats.Queries(), stats.Rows(), poolStatements, poolPages, len(page.Items), cards)
+		if i == 0 && poolPages < 4 || i > 0 && poolStatements != 0 {
+			t.Errorf("%s: unexpected catalogue pool work: %d statements, %d page selectors", phase, poolStatements, poolPages)
 		}
-		if cards == 0 || !bytes.Contains(w.Body.Bytes(), []byte("Recently Added")) {
-			t.Errorf("%s did not serve populated recommendations", phase)
+		for _, name := range []string{"Recently Added", "Top Rated"} {
+			if !populated[name] {
+				t.Errorf("%s did not populate %s: %v", phase, name, populated)
+			}
 		}
 	}
 }

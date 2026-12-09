@@ -49,7 +49,11 @@ func (p Payload) IsDirect() bool { return p.Kind == KindHTTP }
 
 // redirectedFromAddon reports whether an add-on link can be asked for a new target.
 func (p Payload) redirectedFromAddon() bool {
-	return p.IsDirect() && !p.MediaLink && p.StreamProvider == "" && p.Link != "" && p.Link != p.URL
+	return p.hasAddonLink() && p.Link != p.URL
+}
+
+func (p Payload) hasAddonLink() bool {
+	return p.IsDirect() && !p.MediaLink && p.StreamProvider == "" && p.Link != ""
 }
 
 // directClients are the guarded clients for direct streams: a primary
@@ -325,7 +329,7 @@ func (s *Service) directPayload(ctx context.Context, rel core.Release, mediaLink
 	return base.Encode(), nil
 }
 
-func (s *Service) refreshAddonStream(ctx context.Context, p Payload) (Payload, error) {
+func (s *Service) refreshAddonStream(ctx context.Context, p Payload, force bool) (Payload, error) {
 	// Older payloads may only know the stable add-on redirect endpoint.
 	rel := core.Release{Name: p.Release, StreamURL: p.Link, StreamOrigin: p.Origin,
 		PlainAddonStream: p.PlainAddonStream, StreamHeaders: p.Headers, StreamOnDemand: p.OnDemand, PluginStream: p.PluginStream, Size: p.Size}
@@ -335,7 +339,7 @@ func (s *Service) refreshAddonStream(ctx context.Context, p Payload) (Payload, e
 		if err != nil {
 			return p, err
 		}
-	} else if p.Link == p.URL {
+	} else if !force && p.Link == p.URL {
 		return p, core.ErrSourceUnavailable
 	}
 	rel.ID, rel.Protocol, rel.Target = p.ReleaseID, core.ProtocolHTTP, p.Target

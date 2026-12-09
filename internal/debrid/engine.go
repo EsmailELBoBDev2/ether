@@ -986,7 +986,7 @@ func (f *remoteFile) renewExpiredLink(ctx context.Context, p Payload) (Payload, 
 	var out Payload
 	var err error
 	if p.IsDirect() && (p.OnDemand || p.AddonStream != nil && p.AddonStream.IndexerID != "" || p.redirectedFromAddon()) {
-		out, err = svc.refreshAddonStream(refreshCtx, p)
+		out, err = svc.refreshAddonStream(refreshCtx, p, false)
 	} else {
 		out, err = svc.Refresh(refreshCtx, p, true)
 	}
@@ -2391,6 +2391,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				}
 				return nil, tm, servedBy{}, directMediaError(payload, fmt.Errorf("debrid: link for %s keeps failing (HTTP %d): %w", f.name(), resp.StatusCode, failure))
 			}
+			if payload.IsDirect() && payload.OnDemand && payload.URL == payload.Link {
+				return nil, tm, servedBy{}, core.ErrSourceUnavailable
+			}
 			if _, _, err := f.link(ctx, true, gen); err != nil {
 				return nil, tm, servedBy{}, err
 			}
@@ -3257,7 +3260,7 @@ func (s *httpSource) AddonResumePayload() (Payload, <-chan struct{}) {
 	f := s.f
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.pl.IsDirect() || f.pl.MediaLink || f.pl.StreamProvider != "" || f.pl.Link == "" {
+	if !f.pl.hasAddonLink() {
 		return Payload{}, nil
 	}
 	if f.addonChanged == nil {

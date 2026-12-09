@@ -2708,8 +2708,8 @@ func (s *Service) Refresh(ctx context.Context, p Payload, force bool) (Payload, 
 		// redirect target is replaced by asking the link again.
 		if force {
 			if p.OnDemand {
-				if p.redirectedFromAddon() {
-					return s.refreshAddonStream(ctx, p)
+				if p.hasAddonLink() {
+					return s.refreshAddonStream(ctx, p, true)
 				}
 				return Payload{}, core.ErrSourceUnavailable
 			}

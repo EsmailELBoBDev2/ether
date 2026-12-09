@@ -1,6 +1,7 @@
 name: Release
 
-# Tag v1.2.3 (or v1.2.3-beta.1 for the beta channel) to release.
+# Tag v1.2.3 on main, or v1.2.3-beta.1 on the beta branch for the beta
+# channel, to release. The tagged commit needs green push CI first.
 # Flow: goreleaser (binaries/tarballs/deb/rpm/docker, draft release) ->
 # macOS DMG (sign+notarise) -> Windows installer + standalone binaries
 # (Azure Artifact Signing via GitHub OIDC; signing failure fails the release)
@@ -58,7 +59,7 @@ jobs:
             sleep 5
           done
           if [ -z "$run" ]; then
-            echo "::error::No main-branch CI run found for release commit $SHA"
+            echo "::error::No push CI run found for release commit $SHA; push it to main (stable) or beta (vX.Y.Z-beta.N) first"
             exit 1
           fi
           gh run watch "$run" --repo "$REPO" --interval 30 --exit-status

@@ -644,7 +644,7 @@ func (f *Filter) PluginOnlyScoreFloor() (float64, bool) {
 		return 0, false
 	}
 	c := r.rules[0]
-	if c.field != "rating" || c.op != "gte" || len(c.nums) != 1 {
+	if c.field != "rating" || c.op != "gte" || len(c.nums) != 1 || c.nums[0] <= 0 {
 		return 0, false
 	}
 	return c.nums[0], true

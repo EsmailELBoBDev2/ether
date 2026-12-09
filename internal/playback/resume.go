@@ -114,11 +114,7 @@ func (p *ResumePoint) ReleaseID() string { return p.Release.ID }
 // have no SelectionKey: fall back to the same canonical hash of the
 // object's own fields. Release rules are included in that hash.
 func profileKey(p core.QualityProfile) string {
-	key := p.SelectionKey
-	if key == "" {
-		key = p.ComputeSelectionKey()
-	}
-	return p.Name + "|" + key
+	return p.SelectionIdentity()
 }
 
 // profileName is the bare profile name of a stored profile value.
@@ -515,6 +511,7 @@ func (s *resumeStore) bumpLiveGenLocked(k resumeKey) uint64 {
 func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*probeCache) {
 	res := &core.Resolution{
 		Title:           rec.key,
+		ProfileIdentity: rec.profile,
 		Release:         rec.release,
 		NZB:             append([]byte(nil), nzb...),
 		HealthVerified:  rec.healthVerified,

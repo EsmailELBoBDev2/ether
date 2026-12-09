@@ -67,7 +67,11 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 		}
 	}
 	if res == nil {
-		res = m.resumeResolution(ctx, s.ident.userID, s.ident.key, profile, s.caps, original)
+		_, rechecksAuto := m.deps.Resolver.(preparedAutoRechecker)
+		allowOldProfile := rechecksAuto && !s.isKind() && !s.exact && isAutoVersionSelector(s.prefer) && isAutoVersionSelector(prefer) &&
+			s.offlineOriginal == nil && !core.DiscNavigation(ctx) && s.caps.BroadcastBitrateKbps == 0 &&
+			(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user}))
+		res = m.loadResumeResolution(ctx, s.ident.userID, s.ident.key, profile, s.caps, original, allowOldProfile)
 		if res != nil {
 			if prefer != "" && !isAutoVersionSelector(prefer) {
 				if !res.MatchesVersion(prefer) {
@@ -153,6 +157,10 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 		}
 	}
 	return res, cached, fromResume
+}
+
+type preparedAutoRechecker interface {
+	RecheckPreparedAuto(context.Context, core.ResolveRequest, *core.Resolution) (*core.Resolution, error)
 }
 
 const maxMoreCandidatePasses = 8
@@ -250,7 +258,8 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	var preparedResume bool
 	var recheckLocalFallback bool
 	var preparedTried []string
-	if res != nil && !s.exact {
+	profileChanged := res != nil && res.ProfileIdentity != "" && res.ProfileIdentity != profileKey(profile)
+	if res != nil && !s.exact && !profileChanged {
 		preparedTried = slices.Clone(res.FailedReleases)
 		if id := res.PreferenceFailed; id != "" && !slices.Contains(preparedTried, id) {
 			preparedTried = append(preparedTried, id)
@@ -259,9 +268,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	if auto && res != nil && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
 		s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) &&
 		(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user})) {
-		if checker, ok := m.deps.Resolver.(interface {
-			RecheckPreparedAuto(context.Context, core.ResolveRequest, *core.Resolution) (*core.Resolution, error)
-		}); ok && !s.isKind() {
+		if checker, ok := m.deps.Resolver.(preparedAutoRechecker); ok && !s.isKind() {
 			u := m.effectiveResolveUser(ctx, s.user)
 			req := core.ResolveRequest{Title: s.title, Client: s.caps, User: &u, Prefer: s.prefer, Exclude: slices.Clone(preparedTried)}
 			m.mu.Lock()
@@ -291,13 +298,16 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 						cached = nil
 					}
 				} else {
-					if !slices.ContainsFunc(next.Alternates, func(alt core.Release) bool { return alt.ID == res.Release.ID }) {
+					if !profileChanged && !slices.ContainsFunc(next.Alternates, func(alt core.Release) bool { return alt.ID == res.Release.ID }) {
 						preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
 						recheckLocalFallback = next.Release.GrantedLocalFile()
 					}
 					cached = nil
 				}
 				res, fromResume = next, fromResume && cached != nil
+			} else if profileChanged {
+				// The current profile did not admit the old source.
+				res, cached, fromResume = nil, nil, false
 			} else {
 				copy := *res
 				copy.SelectionDetail = "the new source check could not confirm a replacement, so playback reused the prepared release"
@@ -3476,6 +3486,11 @@ func containerFromName(name string) string {
 // language mismatch drops the memory for this new selection; it does not
 // change a stream that is already open.
 func (m *Manager) resumeResolution(ctx context.Context, userID int64, key core.RatingKey, profile core.QualityProfile, caps core.ClientCaps, originalLanguage string) *core.Resolution {
+	return m.loadResumeResolution(ctx, userID, key, profile, caps, originalLanguage, false)
+}
+
+// A previous profile's payload can be ranked again by Auto before playback.
+func (m *Manager) loadResumeResolution(ctx context.Context, userID int64, key core.RatingKey, profile core.QualityProfile, caps core.ClientCaps, originalLanguage string, allowOldProfile bool) *core.Resolution {
 	if m.resume == nil || m.deps.Availability.Down() {
 		return nil
 	}
@@ -3487,7 +3502,7 @@ func (m *Manager) resumeResolution(ctx context.Context, userID int64, key core.R
 		m.log.Warn("resume lookup failed", "err", err)
 		return nil
 	}
-	if rec == nil || m.releaseBlocked(ctx, rec.releaseID) || rec.profile != profileKey(profile) || !rememberedOriginalAudioCurrent(profile, rec.originalLanguage, originalLanguage, rec.release) || !offlineSourceFits(rec.release, caps, rec.size, rec.duration) || !m.resumeSourceAllowed(rec.release) || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.BroadcastBitrateKbps) {
+	if rec == nil || m.releaseBlocked(ctx, rec.releaseID) || (!allowOldProfile && rec.profile != profileKey(profile)) || !rememberedOriginalAudioCurrent(profile, rec.originalLanguage, originalLanguage, rec.release) || !offlineSourceFits(rec.release, caps, rec.size, rec.duration) || !m.resumeSourceAllowed(rec.release) || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.BroadcastBitrateKbps) {
 		return nil
 	}
 	if caps.BroadcastBitrateKbps > 0 && (rec.size <= 0 || rec.duration <= 0) {
@@ -3506,7 +3521,7 @@ func (m *Manager) resumeResolution(ctx context.Context, userID int64, key core.R
 		return nil
 	}
 	m.log.Debug("loaded stored release for playback consideration", "key", key, "release", rec.release.Name)
-	return &core.Resolution{Title: key, Release: rec.release, NZB: nzb, HealthVerified: rec.healthVerified, ResolvedAt: rec.updatedAt, VersionSelector: rec.versionSelector}
+	return &core.Resolution{Title: key, ProfileIdentity: rec.profile, Release: rec.release, NZB: nzb, HealthVerified: rec.healthVerified, ResolvedAt: rec.updatedAt, VersionSelector: rec.versionSelector}
 }
 
 // saveResume remembers the release now serving a session.

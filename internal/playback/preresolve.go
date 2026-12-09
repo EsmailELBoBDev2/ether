@@ -1888,7 +1888,11 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	}
 	// Return an immutable snapshot: the background index fill may replace
 	// e.probe after the ready signal.
-	return &warmEntry{res: e.res, probe: e.probe}
+	res := *e.res
+	if res.ProfileIdentity == "" {
+		res.ProfileIdentity = e.profileKey
+	}
+	return &warmEntry{res: &res, probe: e.probe}
 }
 
 // InvalidateTitle drops the warm (pre-resolved) entries for a title, from

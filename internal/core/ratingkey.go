@@ -275,11 +275,13 @@ func (k RatingKey) LegacyPluginCollectionSection() (RatingKey, int64, bool) {
 	return k, 0, false
 }
 
+// LegacyPluginSectionSlots is the size of the historical linear-probing range.
+const LegacyPluginSectionSlots = (EphemeralSmartBase - legacyPluginSectionBase) / pluginCollectionStride
+
 // LegacyPluginSectionSlot is the initial slot assigned by the historical encoder.
 func LegacyPluginSectionSlot(kind MediaType) int64 {
 	sum := sha256.Sum256([]byte("plugin-section:" + string(kind)))
-	const slots = (EphemeralSmartBase - legacyPluginSectionBase) / pluginCollectionStride
-	return int64(binary.BigEndian.Uint64(sum[:8]) % uint64(slots))
+	return int64(binary.BigEndian.Uint64(sum[:8]) % uint64(LegacyPluginSectionSlots))
 }
 
 func (k RatingKey) CollectionSection() (RatingKey, MediaType) {

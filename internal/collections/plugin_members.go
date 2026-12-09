@@ -678,19 +678,36 @@ func (s *Service) resolveLegacyPluginSection(ctx context.Context, slot int64) co
 	const lookup = `SELECT library_id,media_type FROM collections_legacy_plugin_sections WHERE slot=?`
 	err := s.db.QueryRowContext(ctx, lookup, slot).Scan(&id, &kind)
 	if errors.Is(err, sql.ErrNoRows) {
+		byKind := make(map[core.MediaType]int)
 		for candidate, media := range sections {
-			if !isPluginMediaType(string(media)) || core.LegacyPluginSectionSlot(media) != slot {
+			if !isPluginMediaType(string(media)) || candidate <= 0 {
 				continue
 			}
-			if kind != "" && kind != media {
-				return unavailable
-			}
-			if id == 0 || candidate < id {
-				id, kind = candidate, media
+			if prior := byKind[media]; prior == 0 || candidate < prior {
+				byKind[media] = candidate
 			}
 		}
-		if id == 0 {
+		starts := make(map[int64]int)
+		for media, candidate := range byKind {
+			start := core.LegacyPluginSectionSlot(media)
+			starts[start]++
+			if start == slot {
+				kind, id = media, candidate
+			}
+		}
+		if starts[slot] != 1 {
 			return unavailable
+		}
+		// A collision upstream could have occupied this slot before its
+		// nominal kind was registered. The old encoder did not persist
+		// that ordering, so only claim an unambiguous slot.
+		var preceding int
+		for distance := 1; distance < len(byKind); distance++ {
+			start := (slot - int64(distance) + core.LegacyPluginSectionSlots) % core.LegacyPluginSectionSlots
+			preceding += starts[start]
+			if preceding > distance {
+				return unavailable
+			}
 		}
 		err = s.db.QueryRowContext(ctx, `INSERT INTO collections_legacy_plugin_sections(slot,library_id,media_type)
 			VALUES(?,?,?) ON CONFLICT(slot) DO UPDATE SET slot=excluded.slot RETURNING library_id,media_type`,

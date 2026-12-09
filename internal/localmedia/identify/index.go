@@ -625,7 +625,7 @@ func (ix *index) nfoFor(it item, fc folderContext, parsed parsedName) (nfoData, 
 	for _, d := range dirs {
 		for _, n := range names {
 			if rel, ok := find(d, n); ok {
-				if nd, ok := read(rel); ok {
+				if nd, ok := read(rel); ok && nd.HasIDs {
 					return nd, true
 				}
 			}

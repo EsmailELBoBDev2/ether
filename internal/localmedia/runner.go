@@ -22,7 +22,7 @@ import (
 //
 //	scan.Scanner --State--> Service.ScanState* reads (per directory)
 //	scan.Scanner --Sink-->  Service.ApplyChanges / UpsertDirs / ApplyRootStatus
-//	Runner, after each scan: FilesNeedingIdentify
+//	Runner, after each scan: filesNeedingIdentify
 //	  -> identify.Identify -> Service.ApplyProposals -> Materialize
 //
 // Scans run when a root is added, on filesystem events (local disks),
@@ -427,7 +427,9 @@ func (r *Runner) KickDir(rootID, dirRel string) {
 // Kick scans a root in the background, outside any request path. It is
 // the "a root was added" and Rescan-button entry point.
 func (r *Runner) Kick(rootID string) {
+	r.mu.Lock()
 	ctx := r.baseCtx
+	r.mu.Unlock()
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
@@ -510,14 +512,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 	for d := range rs.changedDirs {
 		changed = append(changed, d)
 	}
-	if mode == modeFull {
-		retryDirs, err := r.svc.dirsNeedingIdentify(ctx, root.ID)
-		if err != nil {
-			return out, err
-		}
-		changed = append(changed, retryDirs...)
-	}
-	if ierr := r.identifyChanged(ctx, root, changed); ierr != nil && ctx.Err() == nil {
+	if ierr := r.identifyChanged(ctx, root, changed, mode == modeFull); ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
@@ -599,15 +594,27 @@ const materializeWindow = 8192
 
 // identifyChanged matches unresolved files in the given directories
 // and their two nearest ancestors, where title-level NFOs may live.
-// Directories are
-// processed in sorted order in bounded windows (identifyWindow): a
+// A full scan also rechecks stored unresolved files and applies newly
+// available Arr IDs. Directories are processed in sorted, bounded windows: a
 // window never splits a directory from its descendants (a Subs folder
 // stays with its videos), and NFO entries from an ancestor directory
 // are carried into the next window as context, so results match one
 // whole-tree call without holding the whole tree in memory.
-func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []string) error {
-	if len(changedDirs) == 0 {
+func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []string, full bool) error {
+	if len(changedDirs) == 0 && !full {
 		return nil
+	}
+	base := r.identifyOptions(ctx, root)
+	hasArr := func(rel string) bool {
+		_, ok := base.Arr[rel]
+		return ok
+	}
+	if full {
+		retryDirs, err := r.svc.dirsNeedingIdentify(ctx, root.ID, hasArr)
+		if err != nil {
+			return err
+		}
+		changedDirs = append(changedDirs, retryDirs...)
 	}
 	expanded := map[string]bool{}
 	for _, d := range changedDirs {
@@ -625,7 +632,6 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 	}
 	sort.Strings(dirs)
 
-	base := r.identifyOptions(ctx, root)
 	searches := &boundedSearchCache{inner: base.Searcher, cache: map[searchCacheKey][]identify.Candidate{}}
 	materializer := &materializeAcc{seen: map[MatchedTitle]bool{}}
 
@@ -660,7 +666,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 				return err
 			}
 		}
-		need, err := r.svc.filesNeedingIdentify(ctx, root.ID, dir)
+		need, err := r.svc.filesNeedingIdentify(ctx, root.ID, dir, hasArr)
 		if err != nil {
 			return err
 		}

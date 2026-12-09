@@ -142,39 +142,55 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 	return out, nil
 }
 
-// dirsNeedingIdentify finds stored folders with unresolved files, even if
-// the scanner skipped the folder because its contents have not changed.
-func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT dir FROM local_files
+// dirsNeedingIdentify finds files that need another pass even if the scanner
+// skipped their directory because its contents have not changed.
+func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, hasArr func(string) bool) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT dir, relpath, match_state, match_source, title_key FROM local_files
 		WHERE root_id=? AND missing_since=0 AND manual=0 AND unreadable=0
-		AND (match_state IN ('unmatched','needs_look') OR (match_state='matched' AND match_source='nfo' AND title_key=0))
-		AND kind IN (?,?,?)`,
+		AND match_source<>'arr' AND match_state<>'ignored' AND kind IN (?,?,?)`,
 		rootID, int(KindVideo), int(KindDisc), int(KindStrm))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var dirs []string
+	seen := map[string]bool{}
 	for rows.Next() {
 		var dir string
-		if err := rows.Scan(&dir); err != nil {
+		var f File
+		if err := rows.Scan(&dir, &f.RelPath, &f.MatchState, &f.MatchSource, &f.TitleKey); err != nil {
 			return nil, err
 		}
-		dirs = append(dirs, dir)
+		if !seen[dir] && needsIdentify(f, hasArr) {
+			seen[dir] = true
+			dirs = append(dirs, dir)
+		}
 	}
 	return dirs, rows.Err()
 }
 
+func needsIdentify(f File, hasArr func(string) bool) bool {
+	switch f.MatchState {
+	case StateUnmatched, StateNeedsLook:
+		return true
+	case StateMatched:
+		return (f.MatchSource == "nfo" && f.TitleKey == 0) ||
+			(f.MatchSource != "arr" && hasArr(f.RelPath))
+	case StatePersonal:
+		return hasArr(f.RelPath)
+	default:
+		return false
+	}
+}
+
 // filesNeedingIdentify lists unresolved files and their sidecar context.
-func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string) ([]File, error) {
+func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string, hasArr func(string) bool) ([]File, error) {
 	files, err := s.ListFilesInDir(ctx, rootID, dir)
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(files, func(f File) bool {
-		unresolved := f.MatchState == StateUnmatched || f.MatchState == StateNeedsLook ||
-			(f.MatchState == StateMatched && f.MatchSource == "nfo" && f.TitleKey == 0)
-		return !unresolved || f.Manual || f.Unreadable || !f.MissingSince.IsZero()
+		return f.Manual || f.Unreadable || !f.MissingSince.IsZero() || !needsIdentify(f, hasArr)
 	}), nil
 }
 

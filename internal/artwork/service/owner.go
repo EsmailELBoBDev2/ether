@@ -10,6 +10,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	_ "golang.org/x/image/webp"
 )
 
 // Owner uploads are durable source images, separate from disposable transforms.
@@ -145,25 +147,55 @@ func (a Source) upload(ctx context.Context, req frontend.ArtworkRequest, kind st
 	return os.Rename(f.Name(), p)
 }
 
+func requestContentType(r *http.Request) (string, bool) {
+	vals := r.Header.Values("Content-Type")
+	if len(vals) == 0 {
+		return "", true
+	}
+	if len(vals) > 1 {
+		return "", false
+	}
+	raw := strings.TrimSpace(vals[0])
+	if raw == "" {
+		return "", true
+	}
+	ct, _, err := mime.ParseMediaType(raw)
+	if err != nil {
+		return "", false
+	}
+	if ct == "application/octet-stream" || ct == "binary/octet-stream" {
+		return "", true
+	}
+	return ct, true
+}
+
 // UploadRequest shares bounded decoding and URL fetching between adapters.
 func (a Source) UploadRequest(w http.ResponseWriter, r *http.Request, req frontend.ArtworkRequest, kind string, encoded bool) error {
 	if req.Viewer == nil || !req.Viewer.IsOwner || req.Viewer.Delegated {
 		return core.ErrUnauthorized
 	}
 	var data []byte
+	var ct string
 	var err error
-	ct := strings.Split(r.Header.Get("Content-Type"), ";")[0]
 	if u := r.URL.Query().Get("url"); u != "" {
 		if a.URLImages == nil {
 			return core.ErrNotAvailable
 		}
 		data, ct, err = a.URLImages.GetUntrustedURL(r.Context(), u)
 	} else {
+		var ok bool
+		ct, ok = requestContentType(r)
+		if !ok {
+			return core.ErrNotAvailable
+		}
 		var body io.Reader = http.MaxBytesReader(w, r.Body, MaxImageBytes*2)
 		if encoded {
 			body = base64.NewDecoder(base64.StdEncoding, body)
 		}
 		data, err = io.ReadAll(io.LimitReader(body, MaxImageBytes+1))
+		if err == nil && !encoded && ct == "" {
+			ct = http.DetectContentType(data)
+		}
 	}
 	if err != nil {
 		return err

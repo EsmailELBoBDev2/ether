@@ -591,10 +591,47 @@ func originalAudioPreference(rel core.Release, t *core.Title, original string) i
 	if !audioAcceptable(rel.Info, rel.SourceLanguage, []string{original}, t) {
 		return 0
 	}
-	if len(rel.Info.Languages) > 0 && declaresConcreteLanguage(rel.Info, original, t) {
+	if (len(rel.Info.Languages) > 0 || dualSourceDubForOrig(rel.SourceLanguage, original) == "") &&
+		declaresConcreteLanguage(rel.Info, original, t) {
 		return confirmedOriginalPreference
 	}
 	return assumedOriginalPreference
+}
+
+func candidateTrackPreference(
+	langRel core.Release,
+	probe core.MediaInfo,
+	probed bool,
+	probedLangs []string,
+	anyProbedAudio bool,
+	t *core.Title,
+	original string,
+	wanted []string,
+	prefLang string,
+	preferOriginal bool,
+	langActive bool,
+	inferAddonOrder bool,
+	langMatch viewerLanguageMatch,
+) int {
+	if preferOriginal {
+		return originalAudioPreference(langRel, t, original)
+	}
+	if langActive && !inferAddonOrder && len(wanted) > 0 &&
+		(prefLang != "" || anyProbedAudio && titleOriginalLanguage(t) != "") {
+		// Compatibility can break ties between releases carrying the same
+		// preferred audio. A codec or an unspecified MULTI tag is not
+		// evidence that the release carries that language.
+		matchesPreferred := langMatch.Matched && langMatch.Rank == 0 && langMatch.Language != releaseparse.LanguageMulti
+		if probed && slices.ContainsFunc(probe.Streams, func(stream core.StreamInfo) bool { return stream.Type == "audio" }) {
+			matchesPreferred = slices.ContainsFunc(probedLangs, func(lang string) bool {
+				return releaseparse.LanguageMatch(lang, wanted[0]) != releaseparse.LanguageNoMatch
+			})
+		}
+		if matchesPreferred {
+			return 1
+		}
+	}
+	return 0
 }
 
 // prefersViewerSubtitles enables source priority only for a positively scored

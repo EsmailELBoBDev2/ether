@@ -160,7 +160,7 @@ func TestPluginNZBConformance(t *testing.T) {
 			{Pattern: kindstream.PatternRelease, Release: &core.ReleaseHint{NZBRef: candidate.NZBRef}},
 			{URL: "nzb:" + core.PluginNZBRefPrefix + storeRef},
 		} {
-			rel := r.kindDiagnosticRelease(playCtx, "plugin.one", src, item.Title)
+			rel := r.kindDiagnosticRelease(playCtx, src, item.Title)
 			if rel.Indexer != "Test" || rel.IndexerID != "test-indexer" {
 				t.Fatalf("opaque reference did not retain its indexer: %+v", rel)
 			}

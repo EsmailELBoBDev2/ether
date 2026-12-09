@@ -39,7 +39,11 @@ type Indexer struct {
 	flights flight.Group[string, []byte]
 	// usenetReady reports whether a Usenet provider is enabled; nil means
 	// unknown (no debrid-only source check).
-	usenetReady           func() bool
+	usenetReady func() bool
+	// pluginSources reports whether an enabled plugin source can answer
+	// searches. It only keeps MissingSources from calling such a setup
+	// empty: plugin sources do not make a Usenet release playable.
+	pluginSources         func() bool
 	packNamer             PackNamer
 	checkUsenetDescriptor func(core.Release, []byte) error
 }
@@ -63,6 +67,11 @@ func (x *Indexer) SetUsenetDescriptorCheck(check func(core.Release, []byte) erro
 }
 
 func (x *Indexer) SetUsenetReady(fn func() bool) { x.usenetReady = fn }
+
+// SetPluginSources wires the "is a plugin source enabled" check used by
+// MissingSources. It does not count as a Usenet provider: a Usenet release
+// still needs one to play.
+func (x *Indexer) SetPluginSources(fn func() bool) { x.pluginSources = fn }
 
 // sourceInventory is what MissingSources needs from the inner indexer
 // (implemented by *newznab.Manager).
@@ -92,6 +101,9 @@ func (x *Indexer) MissingSources() error {
 	direct := false
 	if sources, ok := x.inner.(interface{ HasDirectSources() bool }); ok {
 		direct = sources.HasDirectSources()
+	}
+	if !direct && x.pluginSources != nil {
+		direct = x.pluginSources()
 	}
 	if !direct && x.usenetReady != nil && !x.usenetReady() && x.svc != nil && x.svc.Enabled() && !inv.HasTorrentIndexer() {
 		return core.ErrNoTorrentSources

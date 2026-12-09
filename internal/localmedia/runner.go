@@ -880,6 +880,11 @@ func probeTarget(root Root, f File) (string, int64, bool) {
 		onDisk = f.RelPath
 	}
 	full := filepath.Join(root.Path, filepath.FromSlash(onDisk))
+	if f.Kind == KindDisc && strings.EqualFold(filepath.Ext(full), ".iso") {
+		// ffprobe cannot read an ISO filesystem; the disc engine
+		// probes the feature at play time. Do not retry forever.
+		return "", 0, false
+	}
 	if f.Kind == KindDisc && IsDiscFolderPath(full) {
 		files, _, err := DiscFeatureFiles(full)
 		if err != nil || len(files) == 0 {

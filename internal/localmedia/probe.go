@@ -209,12 +209,17 @@ func (s *Service) FilesNeedingProbe(ctx context.Context, rootID int64, limit int
 		limit = 500
 	}
 	// Ignored files are skipped, except stacked parts (they are
-	// stored ignored) whose durations the release needs.
+	// stored ignored) whose durations the release needs. The probe
+	// filter lives in SQL (with LIMIT) so a huge library never
+	// streams its rows to find unprobed files; ParseProbe below is
+	// the final guard. The version prefix mirrors Probe.Marshal.
 	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM local_files f
 		WHERE f.root_id=? AND f.missing_since=0 AND f.unreadable=0 AND f.kind IN (?,?)
+		AND NOT (f.kind=? AND lower(f.relpath) LIKE '%.iso')
+		AND (f.probe IS NULL OR f.probe='' OR substr(f.probe,1,7)<>'{"v":1,')
 		AND (f.match_state<>'ignored' OR EXISTS (SELECT 1 FROM local_file_parts p
 			JOIN local_files o ON o.id=p.file_id WHERE o.root_id=f.root_id AND p.relpath=f.relpath))
-		ORDER BY f.id`, rootID, int(KindVideo), int(KindDisc))
+		ORDER BY f.id LIMIT ?`, rootID, int(KindVideo), int(KindDisc), int(KindDisc), limit)
 	if err != nil {
 		return nil, err
 	}

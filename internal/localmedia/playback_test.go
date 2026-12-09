@@ -53,11 +53,9 @@ func addFile(t *testing.T, svc *localmedia.Service, rootID int64, rel string, si
 
 func fileByRel(t *testing.T, svc *localmedia.Service, rootID int64, rel string) localmedia.File {
 	t.Helper()
-	dir := rel
+	dir := ""
 	if i := strings.LastIndex(rel, "/"); i >= 0 {
 		dir = rel[:i]
-	} else {
-		dir = ""
 	}
 	files, err := svc.ListFilesInDir(context.Background(), rootID, dir)
 	if err != nil {

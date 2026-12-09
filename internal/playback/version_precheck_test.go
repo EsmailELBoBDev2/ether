@@ -131,3 +131,29 @@ func TestPickedVersionPrecheckMakesNoWarmEntryAndIsGated(t *testing.T) {
 	}
 	expectNoPrecheck(t, pre)
 }
+
+// A real Jellyfin Play (playback delivery) joins a detail warm-up that is
+// still running with Play's own selection inputs, as Emby, Plex and Vela do,
+// instead of resolving again beside it.
+func TestJellyfinPlayJoinsRunningDetailWarm(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+	h.resolver.mu.Lock()
+	h.resolver.delay = 150 * time.Millisecond
+	h.resolver.mu.Unlock()
+	caps := defaultCaps("jf-join")
+	caps.Protocol = "jellyfin"
+	user := &core.User{ID: 44, Username: "jf"}
+	if !h.m.Prewarm(context.Background(), user, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
+		t.Fatal("detail warm skipped")
+	}
+	ps, err := h.m.PrepareSurface(core.WithPlaybackDelivery(context.Background()), user, movieKey, caps, "", false)
+	if err != nil || ps.Resolution.Release.ID != "r1" {
+		t.Fatalf("Play = %+v, %v", ps, err)
+	}
+	h.resolver.mu.Lock()
+	calls := h.resolver.calls
+	h.resolver.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("Jellyfin Play resolved beside the running warm-up: %d resolves", calls)
+	}
+}

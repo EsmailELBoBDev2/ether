@@ -25,11 +25,8 @@ func (m *Manager) sampleCopyIndex(ctx context.Context, req core.HLSRequest, at t
 		return copyPacketSample{}
 	}
 	spec := runSpec{Input: req.InputURL, InputHeaders: req.InputHeaders, InputScopeHeaders: headers}
-	budget := m.opts.copySamplePackets
-	if budget <= 0 {
-		budget = copySamplePackets
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	budget := m.copySampleBudget()
+	ctx, cancel := context.WithTimeout(ctx, copySampleTimeout)
 	defer cancel()
 	args := []string{"-hide_banner", "-v", "error"}
 	args = append(args, inputSafetyArgs(spec.Input, false)...)
@@ -137,6 +134,51 @@ func sampledCopyPeakKbps(points []core.KeyframePoint, slot time.Duration) int {
 // copySamplePackets is the copy sample's packet budget: about 40 s of
 // 24 fps video, so only short titles are indexed whole by it.
 const copySamplePackets = 1024
+
+// copySampleTimeout bounds the pre-publication copy sample. A sample that
+// does not finish inside it returns nothing.
+const copySampleTimeout = time.Second
+
+// copySampleUnreachableBytes is the container payload a copy sample cannot
+// read inside copySampleTimeout. In that second ffprobe must start, open the
+// loopback input, parse the container header and then read every byte its
+// packets span, interleaved audio included: 20 MB is 160 Mbit/s sustained
+// from a cold open, beyond what a remote (Usenet or debrid) source delivers
+// while its first articles or ranges are still arriving.
+const copySampleUnreachableBytes = 20 << 20
+
+func (m *Manager) copySampleBudget() int {
+	if m.opts.copySamplePackets > 0 {
+		return m.opts.copySamplePackets
+	}
+	return copySamplePackets
+}
+
+// copySampleCannotFinish reports a copy sample from at whose packet budget
+// spans more than copySampleUnreachableBytes of the container. It would
+// time out and return an empty sample, so skipping it publishes the same
+// result without the wait. Unknown or estimated rates keep sampling, and a
+// high frame rate (fewer seconds per packet budget) is preferred.
+func copySampleCannotFinish(info core.MediaInfo, at time.Duration, budget int) bool {
+	v := info.Video()
+	if v == nil || info.Estimated || info.BitrateKbps <= 0 || budget <= 0 {
+		return false
+	}
+	fps := v.FrameRate
+	for _, rate := range []*float64{v.AverageFrameRate, v.ReferenceFrameRate} {
+		if rate != nil && *rate > fps {
+			fps = *rate
+		}
+	}
+	if !(fps > 0) || math.IsInf(fps, 0) {
+		return false
+	}
+	span := float64(budget) / fps
+	if info.Duration > 0 {
+		span = min(span, (info.Duration - at).Seconds())
+	}
+	return span*float64(info.BitrateKbps)*1000/8 > copySampleUnreachableBytes
+}
 
 type copyPacketSample struct {
 	points     []core.KeyframePoint

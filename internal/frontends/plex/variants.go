@@ -272,6 +272,14 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			variant.Info = mergeProbedVariantInfo(v.Info, probed, probed.Video() != nil && v.Info.BitrateKbps > 0)
 		}
 		variant.Info = variantInfoForClient(variant.Info, caps)
+		// Plex apps choose a Media by its file facts and ignore selected,
+		// and an automatic choice arrives exactly like a Play Version pick.
+		// Listed release choices and versions that cannot start now keep
+		// their labels but publish no file facts, so the app's own choice
+		// stays on Auto while a viewer can still pick them.
+		if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
+			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration}
+		}
 		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids))
 		m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
 		var previewSession *frontend.PlaySession
@@ -888,4 +896,20 @@ func detailVariantContext(ctx context.Context, pr *Request) (context.Context, co
 		budget = min(budget, time.Until(pr.detailWaitUntil))
 	}
 	return context.WithTimeout(ctx, budget)
+}
+
+// manualOnlyOffer reports a version a Plex app must not choose by itself:
+// a listed release choice, a version that is unavailable, or one that still
+// needs a download and has no probe yet. Its facts would only be guesses
+// from the release name.
+func manualOnlyOffer(v frontend.ReleaseVariant, info frontend.MediaInfo) bool {
+	switch {
+	case v.Auto:
+		return false
+	case isReleaseChoice(v.ID), v.Availability == frontend.VersionUnavailable:
+		return true
+	case v.Availability == frontend.VersionFetch:
+		return info.Estimated || !info.HasPlayableMedia()
+	}
+	return false
 }

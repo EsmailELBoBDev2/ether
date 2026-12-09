@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/arrdownload"
+	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/cachefill"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/episodeorder"
@@ -153,11 +154,11 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 			next.ServeHTTP(w, r)
 		})
 	}
-	mux.Handle("/ether/", gateConsole(consoleMux))
-	mux.Handle("/ether", gateConsole(consoleMux))
-	mux.Handle("/.well-known/oauth-protected-resource", gateConsole(consoleMux))
-	mux.Handle("/.well-known/oauth-protected-resource/ether/mcp", gateConsole(consoleMux))
-	mux.Handle("/.well-known/oauth-authorization-server", gateConsole(consoleMux))
+	mux.Handle(builtinfrontends.ConsolePath+"/", gateConsole(consoleMux))
+	mux.Handle(builtinfrontends.ConsolePath, gateConsole(consoleMux))
+	for _, path := range builtinfrontends.ConsoleDiscoveryPaths() {
+		mux.Handle(path, gateConsole(consoleMux))
+	}
 	frontendHandler := a.frontends.plexHandler()
 	mux.Handle("/", browserRootRedirectWhen(a.consoleOnMain, frontendHandler))
 	a.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

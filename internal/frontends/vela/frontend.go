@@ -357,6 +357,8 @@ func cursorExpiry(now time.Time) int64 {
 }
 
 func (i *instance) Handler() http.Handler { return http.HandlerFunc(i.serve) }
+func (Frontend) ReservedPaths() []string  { return []string{"/vela", "/sessions/media"} }
+
 func (i *instance) Listeners() []frontend.ListenerSpec {
 	var settings frontend.Settings
 	if i.host.Config != nil {
@@ -370,10 +372,7 @@ func (i *instance) Listeners() []frontend.ListenerSpec {
 	// Never leave Vela unreachable on both ports: only disable /vela on the
 	// main (Plex) port when a dedicated listener port is configured.
 	if port == 0 || ServeOnMainPort(settings) {
-		specs = append(specs,
-			frontend.ListenerSpec{Shared: true, PathPrefix: "/vela"},
-			frontend.ListenerSpec{Shared: true, PathPrefix: "/sessions/media"},
-		)
+		specs = append(specs, frontend.SharedListenerSpecs(Frontend{}.ReservedPaths())...)
 	}
 	return specs
 }

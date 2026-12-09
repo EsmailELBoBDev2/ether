@@ -85,12 +85,13 @@ func (f *Frontend) proxyHandler(inst *instance) http.Handler {
 			http.Error(w, "rate limited", http.StatusTooManyRequests)
 			return
 		}
+		query := f.pluginQuery(r)
 		req := plugins.Request{
 			PluginID:      f.decl.PluginID,
 			Method:        r.Method,
 			Path:          pluginPath(f.decl.Meta.Key, subpath),
-			Query:         firstValues(f.pluginQuery(r)),
-			RepeatedQuery: repeatedValues(f.pluginQuery(r)),
+			Query:         firstValues(query),
+			RepeatedQuery: repeatedValues(query),
 			Headers:       outboundHeaders(r, auth, requestOrigin(r, inst.host)),
 		}
 		if stagedUpload && r.Body != nil && r.Body != http.NoBody {
@@ -195,13 +196,34 @@ const UnauthenticatedPath = "/.unauthenticated"
 // anonymousViewer is the shared rate-limit bucket for unauthenticated relays.
 const anonymousViewer int64 = 0
 
-// pluginQuery is the query the plugin sees: query credentials are removed so
-// the plugin never receives a password or a token.
-func (f *Frontend) pluginQuery(r *http.Request) map[string][]string {
-	if f.decl.Meta.Auth == AuthQueryCredentials {
-		return stripQueryCredentials(r.URL.Query())
+// pluginQuery removes account and playback credentials before either the
+// authenticated or anonymous relay builds its plugin request.
+func (f *Frontend) pluginQuery(r *http.Request) url.Values {
+	query := r.URL.Query()
+	// Short fields are used for app logins and can also be ordinary
+	// parameters on other adapters. Recognize the login shape there.
+	appLogin := f.decl.Meta.Auth == AuthQueryCredentials ||
+		query.Has(queryUser) && (query.Has(queryPassword) || query.Has(queryToken) && query.Has(querySalt))
+	for name := range query {
+		if isCredentialQuery(name, appLogin) {
+			delete(query, name)
+		}
 	}
-	return r.URL.Query()
+	return query
+}
+
+func isCredentialQuery(name string, appLogin bool) bool {
+	switch strings.ToLower(name) {
+	case "x-plex-token", "api_key", "apikey", "x-emby-token", "x-mediabrowser-token",
+		"x-jellyfin-token", "x-emby-authorization", "authorization", "proxy-authorization",
+		"cookie", "x-api-key", "x-auth-token", "token", "access_token", "accesstoken",
+		"refresh_token", "refreshtoken", "password":
+		return true
+	case queryPassword, queryToken, querySalt:
+		return appLogin
+	default:
+		return isEtherHeader(name)
+	}
 }
 
 // relayUnauthenticated forwards a request without valid query credentials to
@@ -219,18 +241,12 @@ func (f *Frontend) relayUnauthenticated(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 		return
 	}
-	headers := make(map[string]string, len(forwardedRequestHeaders))
-	for _, name := range forwardedRequestHeaders {
-		if v := r.Header.Get(name); v != "" {
-			headers[name] = v
-		}
-	}
 	req := plugins.Request{
 		PluginID: f.decl.PluginID,
 		Method:   r.Method,
 		Path:     pluginPath(f.decl.Meta.Key, UnauthenticatedPath+stripPrefix(r.URL.Path, f.decl.Meta.PathPrefix)),
 		Query:    firstValues(f.pluginQuery(r)),
-		Headers:  headers,
+		Headers:  allowedRequestHeaders(r),
 	}
 	resp, stream, err := f.call(r.Context(), req)
 	if stream != nil {

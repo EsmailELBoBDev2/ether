@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
@@ -23,14 +24,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
-	"github.com/braedonsaunders/ether/internal/frontends/dlna"
-	"github.com/braedonsaunders/ether/internal/frontends/m3u"
-	"github.com/braedonsaunders/ether/internal/frontends/mediabrowser"
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
-	"github.com/braedonsaunders/ether/internal/frontends/silo"
-	"github.com/braedonsaunders/ether/internal/frontends/stremio"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
-	"github.com/braedonsaunders/ether/internal/frontends/webdav"
 	"github.com/braedonsaunders/ether/internal/frontends/xtream"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
@@ -507,35 +502,16 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	}
 	r.control.sharedStatus = r.sharedStatus
 	r.plex = plex.NewFrontend()
-	if err := r.registry.Register(r.plex); err != nil {
-		return nil, err
+	cfgFrontends := builtinfrontends.Config{
+		Plex:      r.plex,
+		MachineID: cfg.Server.MachineIdentifier,
+		Version:   a.opts.Version,
+		Vela:      vela.Frontend{AssetsDir: filepath.Join(a.frontendClientsDir(), "vela"), DB: a.db, ReplayKey: a.cfg.DerivedKey("vela-idempotency-v0"), Skins: a.velaSkinsStore(), DiscSources: r.broker, NewDiscSessions: a.discSessionFactory(), DiscMenusEnabled: a.discMenusEnabled},
 	}
-	if err := r.registry.Register(mediabrowser.Jellyfin{MachineID: cfg.Server.MachineIdentifier}); err != nil {
-		return nil, err
-	}
-	if err := r.registry.Register(mediabrowser.Emby{MachineID: cfg.Server.MachineIdentifier}); err != nil {
-		return nil, err
-	}
-	if err := r.registry.Register(silo.Frontend{MachineID: cfg.Server.MachineIdentifier, Version: a.opts.Version}); err != nil {
-		return nil, err
-	}
-	if err := r.registry.Register(vela.Frontend{AssetsDir: filepath.Join(a.frontendClientsDir(), "vela"), DB: a.db, ReplayKey: a.cfg.DerivedKey("vela-idempotency-v0"), Skins: a.velaSkinsStore(), DiscSources: r.broker, NewDiscSessions: a.discSessionFactory(), DiscMenusEnabled: a.discMenusEnabled}); err != nil {
-		return nil, err
-	}
-	if err := r.registry.Register(stremio.Frontend{}); err != nil {
-		return nil, err
-	}
-	if err := r.registry.Register(webdav.Frontend{}); err != nil {
-		return nil, err
-	}
-	if err := r.registry.Register(dlna.Frontend{MachineID: cfg.Server.MachineIdentifier}); err != nil {
-		return nil, err
-	}
-	if err := r.registry.Register(xtream.Frontend{}); err != nil {
-		return nil, err
-	}
-	if err := r.registry.Register(m3u.Frontend{}); err != nil {
-		return nil, err
+	for _, f := range builtinfrontends.Frontends(cfgFrontends) {
+		if err := r.registry.Register(f); err != nil {
+			return nil, err
+		}
 	}
 	// Plugin-provided protocol surfaces (spec §6.5): register one generic
 	// adapter frontend per declaration and keep them in step with plugin
@@ -627,7 +603,7 @@ func (r *frontendRuntime) plexHandler() http.Handler {
 		if xtreamRootPath(req.URL.Path) {
 			// Many IPTV apps drop the "/xtream" path from the server URL and
 			// call the standard Xtream paths at the root. Plex has none of them.
-			if handler := r.control.listeners.sharedHandlerWithPrefix("/xtream", ""); handler != nil {
+			if handler := r.control.listeners.sharedHandlerWithPrefix(xtream.MountPath, ""); handler != nil {
 				handler.ServeHTTP(w, req)
 				return
 			}

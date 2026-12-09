@@ -207,6 +207,9 @@ func TestUnhealthyFreshSlotOfferWaitsForSearch(t *testing.T) {
 	if got := p.slotCheckedLocked(); got != nil || !p.slotGaveUp {
 		t.Fatalf("failed slot check handed off %v (gave up %v)", got, p.slotGaveUp)
 	}
+	// With its rechecks spent (TestSlotRecheckAfterFailedOffer covers a
+	// new offer before that), a slot that gave up is not checked again.
+	p.slotRechecks = maxSlotRechecks
 	p.slotOffer = func([]core.Release) (core.Release, bool) {
 		t.Fatal("checked again after giving up")
 		return core.Release{}, false

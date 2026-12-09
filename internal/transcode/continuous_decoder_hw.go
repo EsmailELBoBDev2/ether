@@ -166,10 +166,6 @@ func liveFieldFilter(feat features, candidates ...string) string {
 	return ""
 }
 
-func (m *Manager) liveDecodeRoute(v *core.StreamInfo) (route, fallback string) {
-	return m.liveDecodeRouteFor(m.hardware(), v)
-}
-
 func (m *Manager) liveDecodeRouteFor(st *hardwareState, v *core.StreamInfo) (route, fallback string) {
 	switch st.hw.Name {
 	case AccelNVENC:

@@ -475,13 +475,6 @@ const ReasonEncoderToneMapCapacity = "encoder_tonemap_capacity"
 // on an idle host but cannot sustain real-time output under the current load.
 var ErrVAAPIToneCapacity = fmt.Errorf("VAAPI tone-mapping capacity in use: %w", core.ErrStreamLimit)
 
-// checkVAAPITone inspects cached VAAPI tone-map speed measurements and active
-// load without starting a calibration or reserving a slot. It rejects routes
-// already known to fall below real-time admission.
-func (m *Manager) checkVAAPITone(s runSpec, replacing string) error {
-	return m.checkVAAPIToneFor(m.hardware(), s, replacing)
-}
-
 func (m *Manager) checkVAAPIToneFor(st *hardwareState, s runSpec, replacing string) error {
 	key, ok := vaapiToneKeyForState(st, s)
 	if !ok {
@@ -665,10 +658,6 @@ func (m *Manager) admitVAAPIToneFor(st *hardwareState, s *runSpec, sessionID str
 		}
 		go func() { <-p.Done(); release() }()
 	}
-}
-
-func (m *Manager) recordVAAPITone(d *VAAPIToneDecision, log *slog.Logger, once *sync.Once) {
-	m.recordVAAPIToneFor(m.hardware(), d, log, once)
 }
 
 func (m *Manager) recordVAAPIToneFor(st *hardwareState, d *VAAPIToneDecision, log *slog.Logger, once *sync.Once) {

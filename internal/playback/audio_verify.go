@@ -130,10 +130,6 @@ func probedRequiredAudioLanguage(profile core.QualityProfile, title *core.Title,
 	return ""
 }
 
-func audioLanguageEvidence(rel core.Release, info core.MediaInfo, wanted []string) core.AudioEvidence {
-	return audioLanguageEvidenceFor(rel, info, wanted, "")
-}
-
 func audioLanguageEvidenceFor(rel core.Release, info core.MediaInfo, wanted []string, original string) core.AudioEvidence {
 	matches := func(tag string) bool {
 		return slices.ContainsFunc(wanted, func(want string) bool {

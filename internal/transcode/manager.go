@@ -600,10 +600,6 @@ func (m *Manager) noteGraphError(err error) {
 
 const hardwareProbingSkipped = "Video encoding is disabled by operator policy. Hardware acceleration probing was skipped."
 
-func (m *Manager) limitation(vaapiHDR bool) string {
-	return m.limitationFor(m.hardware(), vaapiHDR)
-}
-
 func (m *Manager) limitationFor(st *hardwareState, vaapiHDR bool) string {
 	if m == nil || st == nil {
 		return ""

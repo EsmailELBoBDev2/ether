@@ -133,12 +133,6 @@ func needsCopyKeyframe(s runSpec) bool {
 	return false
 }
 
-// copyKeyframeBefore is the title time of the last video keyframe at or
-// before s.Start, when one can be found quickly.
-func (m *Manager) copyKeyframeBefore(ctx context.Context, s runSpec) (time.Duration, bool) {
-	return m.copyKeyframeBeforeFor(ctx, m.hardware().ffprobe, s)
-}
-
 func (m *Manager) copyKeyframeBeforeFor(ctx context.Context, ffprobe string, s runSpec) (time.Duration, bool) {
 	if !needsCopyKeyframe(s) || ffprobe == "" {
 		return 0, false

@@ -204,14 +204,6 @@ func (c *decodeProbeCache) retryExpired() {
 	}
 }
 
-func (c *decodeProbeCache) retest() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for k := range c.results {
-		c.enqueueLocked(k, true)
-	}
-}
-
 func (c *decodeProbeCache) knownDecodeKeys(hw core.HWAccel) []decodeKey {
 	if c == nil {
 		return nil

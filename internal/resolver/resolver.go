@@ -1411,7 +1411,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
 	mayHaveLocal := s.mayHaveLocalFileFor(ctx, sreq)
-	needArr := !req.PreferredOnly || req.Prefer == "" || strings.HasPrefix(req.Prefer, "arr:") || strings.HasPrefix(req.Prefer, "local:")
+	needArr := !req.PreferredOnly || req.Prefer == "" || strings.HasPrefix(req.Prefer, "arr:") || strings.HasPrefix(req.Prefer, "local:") || strings.HasPrefix(req.Prefer, core.VersionSelectorPrefix)
 	var localFiles []core.Release
 	if needArr && mayHaveLocal {
 		localFiles = s.localFilesFor(ctx, sreq)
@@ -2607,7 +2607,7 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 		// neither proves absence nor stands as the fleet's answer.
 		core.NoteSearchIncomplete(ctx)
 	}
-	results = s.normalizeSearchResults(req, results)
+	results = s.normalizeSearchResults(req, s.stripNativeLocalFiles(results))
 	if rctx.Err() != nil {
 		gather.MarkIncomplete()
 	}
@@ -2676,7 +2676,7 @@ func (s *Service) searchRescueRows(ctx context.Context, req core.SearchRequest, 
 	if err != nil && len(results) == 0 {
 		return nil
 	}
-	results = slices.Clone(expandReleaseFallbacks(results))
+	results = slices.Clone(expandReleaseFallbacks(s.stripNativeLocalFiles(results)))
 	for i := range results {
 		if results[i].Info.Title == "" && results[i].Info.Height == 0 && results[i].Info.Source == core.SourceUnknown {
 			results[i].Info = releaseparse.Parse(results[i].Name)
@@ -2948,6 +2948,10 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		var streamedMu sync.Mutex
 		season := core.SeasonLookupFrom(ctx) != nil
 		results, err = streaming.SearchWith(searchCtx, req, func(batch []core.Release) {
+			batch = s.stripNativeLocalFiles(batch)
+			if len(batch) == 0 {
+				return
+			}
 			ls.add(s, batch)
 			if season {
 				streamedMu.Lock()
@@ -2975,7 +2979,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		}
 		return nil, false, err
 	}
-	results = s.normalizeSearchResults(req, results)
+	results = s.normalizeSearchResults(req, s.stripNativeLocalFiles(results))
 	if partial {
 		core.NoteSearchIncomplete(ctx)
 		gather.MarkIncomplete()
@@ -3006,7 +3010,7 @@ func unionHashes(a, b []string) []string {
 // rememberSearchResults normalizes a completed fleet answer and writes the
 // search cache. Used when a progressive Play start left discovery running.
 func (s *Service) rememberSearchResults(req core.SearchRequest, results []core.Release) {
-	results = s.normalizeSearchResults(req, results)
+	results = s.normalizeSearchResults(req, s.stripNativeLocalFiles(results))
 	s.storeSearchCache(req, results)
 }
 
@@ -3077,6 +3081,7 @@ func (s *Service) publishSearchAnswer(ctx context.Context, ls *liveSearch, entry
 }
 
 func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWrite) {
+	entry.results = s.stripNativeLocalFiles(entry.results)
 	if entry.incomplete && len(entry.results) == 0 {
 		return
 	}

@@ -44,6 +44,11 @@ func (s *Service) playbackAlternates(ctx context.Context, req core.ResolveReques
 		libraryReq := req
 		libraryReq.Exclude = nil
 		library, _, _, _ = s.libraryCandidates(ctx, libraryReq, search, profile, "", nil, true)
+		viewerCtx := ctx
+		if req.User != nil {
+			viewerCtx = core.WithCatalogViewer(ctx, req.User)
+		}
+		library = append(library, s.localFilesFor(viewerCtx, search)...)
 	}
 
 	results := [][]core.Release{primary.Alternates, library, cached}

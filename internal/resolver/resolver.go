@@ -468,6 +468,8 @@ type Service struct {
 
 	usenetVerdicts *UsenetVerdictCache
 
+	versionPrechecks versionPrecheckState // picked-version checks run ahead of Play (version_precheck.go)
+
 	events *events.Bus
 }
 

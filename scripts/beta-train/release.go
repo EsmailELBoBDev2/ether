@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+const notesCommitPrefix = "Write release notes for "
+const notesCommitPattern = "^" + notesCommitPrefix + `v[0-9]+\.[0-9]+\.0-beta\.[0-9]+$`
+
 type workflowRun struct {
 	ID         int64  `json:"databaseId"`
 	SHA        string `json:"headSha"`
@@ -45,8 +48,10 @@ func (t train) isAncestor(ancestor, descendant string) (bool, error) {
 
 func (t train) candidate(head, base, play string) (string, error) {
 	if _, err := t.git("cat-file", "-e", play+"^{commit}"); err != nil {
-		t.explain("No candidate: Play's commit is outside the fetched beta and tag history.")
-		return "", nil
+		// Play can certify a descendant before it is merged into beta.
+		if _, err := t.git("fetch", "--quiet", "--no-tags", "origin", play); err != nil {
+			return "", fmt.Errorf("fetch the Play gate commit %s: %w", play, err)
+		}
 	}
 	if base != "" {
 		onBranch, err := t.isAncestor(base, head)
@@ -92,8 +97,8 @@ func (t train) candidate(head, base, play string) (string, error) {
 			continue
 		}
 		if base != "" {
-			changes, err := t.git("diff", "--name-only", base, sha, "--", ".", ":(exclude)"+fragmentsPath,
-				":(exclude,glob)release-notes/v*-beta.*.md")
+			changes, err := t.git("log", "-1", "--format=%H", "--invert-grep",
+				"--extended-regexp", "--grep="+notesCommitPattern, base+".."+sha)
 			if err != nil {
 				return "", err
 			}
@@ -156,7 +161,7 @@ func (t train) cut(head, base, candidate, name string) error {
 		}
 		if subjects == "" {
 			subjects, err = t.git("log", "--first-parent", "-10", "--format=- %s",
-				"--invert-grep", "--grep=^Write release notes for v.*-beta\\.", span)
+				"--invert-grep", "--extended-regexp", "--grep="+notesCommitPattern, span)
 			if err != nil {
 				return err
 			}
@@ -190,7 +195,7 @@ func (t train) cut(head, base, candidate, name string) error {
 	if _, err := t.git("add", "--", notesPath, fragmentsPath); err != nil {
 		return err
 	}
-	if _, err := t.git("commit", "-m", "Write release notes for "+name, "-m", trailer); err != nil {
+	if _, err := t.git("commit", "-m", notesCommitPrefix+name, "-m", trailer); err != nil {
 		return err
 	}
 	if _, err := t.command(tagMarker+"\n\n"+notes+"\n", "git", "tag", "--annotate", "--cleanup=verbatim",

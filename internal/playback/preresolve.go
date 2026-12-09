@@ -976,9 +976,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					needsAudioProbe = true
 				}
 			}
-			openCtx := ctx
+			openCtx := core.WithCatalogViewer(ctx, &u)
 			if pinned {
-				openCtx = core.WithOwnerPinnedRelease(ctx, res.Release.ID)
+				openCtx = core.WithOwnerPinnedRelease(openCtx, res.Release.ID)
 			}
 			src, finish, err := m.openSource(openCtx, session.sources, res)
 			if err != nil {

@@ -985,11 +985,18 @@ func flightKey(req core.ResolveRequest, profile core.QualityProfile) string {
 	profileJSON, _ := json.Marshal(profile)
 	// Viewers with different audio or subtitle rules can pick different
 	// releases from the same search results.
-	var audio, subtitles []string
+	var audio, subtitles, libs []string
 	if req.User != nil {
 		audio, subtitles = req.User.AudioLanguages, req.User.SubtitleLanguages
+		if !req.User.IsOwner && len(req.User.AllowedLibraries) > 0 {
+			libs = make([]string, len(req.User.AllowedLibraries))
+			for i, id := range req.User.AllowedLibraries {
+				libs[i] = strconv.FormatInt(int64(id), 10)
+			}
+			sort.Strings(libs)
+		}
 	}
-	return fmt.Sprintf("%d|%s|%s|%s|%s|%s|%s|%t|%s|%s|%t", req.Title.Key, profile.Name, strings.Join(ex, ","), strings.Join(exRel, ","), capsJSON, profileJSON, req.Prefer+"|"+req.PreferVideoCodec+"|"+req.PlayedRelease+"|"+req.PlayedSelector, req.PreferredOnly, strings.Join(audio, ","), strings.Join(subtitles, ","), releasepolicy.PrefersOriginalAudio(profile, req.User))
+	return fmt.Sprintf("%d|%s|%s|%s|%s|%s|%s|%t|%s|%s|%t|%s", req.Title.Key, profile.Name, strings.Join(ex, ","), strings.Join(exRel, ","), capsJSON, profileJSON, req.Prefer+"|"+req.PreferVideoCodec+"|"+req.PlayedRelease+"|"+req.PlayedSelector, req.PreferredOnly, strings.Join(audio, ","), strings.Join(subtitles, ","), releasepolicy.PrefersOriginalAudio(profile, req.User), strings.Join(libs, ","))
 }
 
 func playbackSearch(ctx context.Context) bool {
@@ -1021,6 +1028,9 @@ func (s *Service) logger() *slog.Logger {
 // title+profile share one search via a singleflight.
 func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
+	if req.User != nil {
+		ctx = core.WithCatalogViewer(ctx, req.User)
+	}
 	if req.Title == nil {
 		return nil, fmt.Errorf("resolver: nil title")
 	}
@@ -1385,7 +1395,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
 	mayHaveLocal := s.mayHaveLocalFileFor(ctx, sreq)
-	needArr := !req.PreferredOnly || req.Prefer == "" || strings.HasPrefix(req.Prefer, "arr:")
+	needArr := !req.PreferredOnly || req.Prefer == "" || strings.HasPrefix(req.Prefer, "arr:") || strings.HasPrefix(req.Prefer, "local:")
 	var localFiles []core.Release
 	if needArr && mayHaveLocal {
 		localFiles = s.arrFilesFor(ctx, sreq)

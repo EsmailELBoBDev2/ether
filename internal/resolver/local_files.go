@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -12,6 +13,9 @@ import (
 func (s *Service) MayHaveLocalFile(ctx context.Context, req core.ResolveRequest) bool {
 	if req.Title == nil || s.indexer == nil {
 		return false
+	}
+	if req.User != nil {
+		ctx = core.WithCatalogViewer(ctx, req.User)
 	}
 	return s.mayHaveLocalFileFor(ctx, s.searchRequest(ctx, req.Title))
 }
@@ -40,6 +44,9 @@ func (s *Service) resolveLocalFileFirst(ctx context.Context, req core.ResolveReq
 	cached, _ := s.peekSearchCacheFor(search)
 	for _, r := range expandReleaseFallbacks(cached) {
 		if r.GrantedLocalFile() {
+			if strings.HasPrefix(r.GUID, "local-file:") {
+				continue // native local files come fresh from arrFilesFor (viewer-scoped)
+			}
 			files = withRelease(files, r)
 		}
 	}

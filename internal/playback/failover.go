@@ -1379,6 +1379,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 // marked bad. When the probe fails for another reason, fallback supplies the
 // media info.
 func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Resolution, fallback func(size int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
+	if s != nil && (s.user.ID != 0 || s.user.IsOwner || len(s.user.AllowedLibraries) > 0) {
+		ctx = core.WithCatalogViewer(ctx, &s.user)
+	}
 	if !m.ownerPinAllows(s, res.Release.ID) {
 		return nil, fmt.Errorf("%w: owner pinned a different release", core.ErrNotAvailable)
 	}

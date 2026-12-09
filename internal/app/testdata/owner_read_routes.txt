@@ -190,6 +190,7 @@ app/extensions.go extensionHandlers mount "indexer-order" | mount
 app/extensions.go extensionHandlers mount "indexer-sites" | mount
 app/extensions.go extensionHandlers mount "indexer-usage" | mount
 app/extensions.go extensionHandlers mount "livetv" | mount
+app/extensions.go extensionHandlers mount "local-folders" | mount
 app/extensions.go extensionHandlers mount "markers" | mount
 app/extensions.go extensionHandlers mount "mdblist" | mount
 app/extensions.go extensionHandlers mount "metadata" | mount
@@ -313,6 +314,11 @@ livetv/preview.go previewRoutes GET /sessions/{session} | media
 livetv/preview.go previewRoutes GET /sessions/{session}/index.m3u8 | media
 livetv/preview.go previewRoutes GET /sessions/{session}/relay/{segment} | media
 livetv/preview.go previewRoutes GET /sessions/{session}/resource/{resource} | media
+localmedia/http.go Handler GET /folders | read
+localmedia/http.go Handler GET /health | read
+localmedia/http.go Handler GET /needs-look | read
+localmedia/http.go Handler GET /personal | read
+localmedia/http.go Handler GET /roots | read
 mcp/pairing.go Handler GET /authorization | read
 mcp/pairing.go Handler GET /clients | read
 mdblist/handler.go Handler GET /{user}/status | read

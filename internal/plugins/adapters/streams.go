@@ -328,7 +328,11 @@ func (s *StreamSources) MayHaveLocalFile(ctx context.Context, req core.SearchReq
 	} else if s.arrFiles != nil && req.ArrTitleKey != 0 {
 		return true
 	}
-	if s.localHasFile != nil && s.localHasFile(ctx, req) {
+	if s.localHasFile != nil {
+		if s.localHasFile(ctx, req) {
+			return true
+		}
+	} else if s.localFiles != nil {
 		return true
 	}
 	if req.AttachedOnly {
@@ -338,14 +342,27 @@ func (s *StreamSources) MayHaveLocalFile(ctx context.Context, req core.SearchReq
 	return len(ids) > 0 || !complete
 }
 
+func isReservedLocalGUID(guid string) bool {
+	return strings.HasPrefix(guid, "local-file:") || strings.HasPrefix(guid, "arr-file:")
+}
+
+func dropReservedLocalGUIDs(rels []core.Release) []core.Release {
+	if len(rels) == 0 {
+		return rels
+	}
+	return slices.DeleteFunc(slices.Clone(rels), func(r core.Release) bool {
+		return isReservedLocalGUID(r.GUID)
+	})
+}
+
 // LocalFileReleases checks attached manual files and granted folder sources
 // independently of the wider indexer search, using the local file probe budget.
-// Arr files are checked separately via ArrFileReleases.
+// Arr and native local files are checked separately via ArrFileReleases and
+// NativeLocalFileReleases.
 func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRequest) ([]core.Release, bool) {
 	manual, manualErr := s.manualReleases(ctx, req)
 	notLocal := func(r core.Release) bool { return !r.GrantedLocalFile() }
 	files := slices.DeleteFunc(manual, notLocal)
-	files = append(files, slices.DeleteFunc(s.NativeLocalFileReleases(ctx, req), notLocal)...)
 	if req.AttachedOnly {
 		return files, manualErr == nil && ctx.Err() == nil
 	}
@@ -365,7 +382,7 @@ func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRe
 		OnlyIndexers: ids,
 		WaitTimeout:  timeout,
 	})
-	return append(files, slices.DeleteFunc(found.Releases, notLocal)...), true
+	return append(files, slices.DeleteFunc(dropReservedLocalGUIDs(found.Releases), notLocal)...), true
 }
 
 // SearchWith implements core.StreamingIndexer. Add-on streams are
@@ -391,9 +408,16 @@ func (s *StreamSources) searchWith(ctx context.Context, req core.SearchRequest, 
 		return nil, core.ErrNoSources
 	}
 	if st, ok := s.inner.(core.StreamingIndexer); ok && arrived != nil {
-		return st.SearchWith(ctx, req, arrived)
+		rels, err := st.SearchWith(ctx, req, func(batch []core.Release) {
+			batch = dropReservedLocalGUIDs(batch)
+			if len(batch) > 0 {
+				arrived(batch)
+			}
+		})
+		return dropReservedLocalGUIDs(rels), err
 	}
 	rels, err := s.inner.Search(ctx, req)
+	rels = dropReservedLocalGUIDs(rels)
 	if arrived != nil && len(rels) > 0 {
 		arrived(rels)
 	}
@@ -420,10 +444,13 @@ func (s *StreamSources) searchWithOptions(ctx context.Context, req core.SearchRe
 		return core.IndexerSearchResult{}, core.ErrNoSources
 	}
 	if csi, ok := s.inner.(core.ControlledSearchIndexer); ok {
-		return csi.SearchWithOptions(ctx, req, opts)
+		res, err := csi.SearchWithOptions(ctx, req, opts)
+		res.Releases = dropReservedLocalGUIDs(res.Releases)
+		return res, err
 	}
 	started := time.Now()
 	rels, err := s.inner.Search(ctx, req)
+	rels = dropReservedLocalGUIDs(rels)
 	name := s.Name()
 	ms := max(int64(0), time.Since(started).Milliseconds())
 	if err != nil {
@@ -471,10 +498,17 @@ func (s *StreamSources) SearchRescueWith(ctx context.Context, req core.SearchReq
 		return nil, nil
 	}
 	if sr, ok := s.inner.(core.StreamingRescueIndexer); ok && arrived != nil {
-		return sr.SearchRescueWith(ctx, req, arrived)
+		rels, err := sr.SearchRescueWith(ctx, req, func(batch []core.Release) {
+			batch = dropReservedLocalGUIDs(batch)
+			if len(batch) > 0 {
+				arrived(batch)
+			}
+		})
+		return dropReservedLocalGUIDs(rels), err
 	}
 	if r, ok := s.inner.(core.RescueIndexer); ok {
 		rels, err := r.SearchRescue(ctx, req)
+		rels = dropReservedLocalGUIDs(rels)
 		if arrived != nil && len(rels) > 0 {
 			arrived(rels)
 		}
@@ -487,10 +521,16 @@ func (s *StreamSources) SearchRescueWith(ctx context.Context, req core.SearchReq
 // streams are opened here at play time (their GUID names the plugin and
 // the stream); everything else is the inner indexer's.
 func (s *StreamSources) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
-	if strings.HasPrefix(r.GUID, "arr-file:") && s.arrPrepare != nil {
+	if strings.HasPrefix(r.GUID, "arr-file:") {
+		if !r.GrantedLocalFile() || s.arrPrepare == nil {
+			return nil, fmt.Errorf("release %q: %w", r.Name, core.ErrNotAvailable)
+		}
 		return s.arrPrepare(ctx, r)
 	}
-	if strings.HasPrefix(r.GUID, "local-file:") && s.localPrepare != nil {
+	if strings.HasPrefix(r.GUID, "local-file:") {
+		if !r.GrantedLocalFile() || s.localPrepare == nil {
+			return nil, fmt.Errorf("release %q: %w", r.Name, core.ErrNotAvailable)
+		}
 		return s.localPrepare(ctx, r)
 	}
 	plugin, kind, ref, direct := directStream(r.GUID)

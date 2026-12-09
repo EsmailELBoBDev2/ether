@@ -205,7 +205,9 @@ func (r Release) GrantedLocalFile() bool {
 		return false
 	}
 	if strings.HasPrefix(r.GUID, "local-file:") {
-		return r.Size > 0
+		// A .strm link carries no media size; local-file GUIDs are
+		// reserved and stripped from untrusted sources.
+		return r.Size > 0 || strings.HasSuffix(strings.ToLower(r.Name), ".strm")
 	}
 	rest, ok := strings.CutPrefix(r.GUID, "plugin:")
 	_, kind, _ := strings.Cut(rest, ":")

@@ -94,26 +94,26 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 	}
 	var q string
 	if season < 0 {
-		q = cte + `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.season, f.edition, f.probe, -1, 0
+		q = cte + `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.season, f.edition, f.probe, f.kind, -1, 0
 			FROM matches m
 			JOIN local_files f ON f.id=m.id
 			JOIN local_roots r ON r.id=f.root_id
 			WHERE r.online<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
-			AND f.kind IN (?, ?) AND f.match_kind='movie'`
-		args = append(args, int(KindDisc), int(KindVideo), int(KindDisc))
+			AND f.kind IN (?, ?, ?) AND f.match_kind='movie'`
+		args = append(args, int(KindDisc), int(KindVideo), int(KindDisc), int(KindStrm))
 		q, args = appendAllowedLibrariesFilter(ctx, q, args)
 		q += ` ORDER BY f.size DESC, f.id`
 	} else {
-		q = cte + `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.season, f.edition, f.probe,
+		q = cte + `SELECT f.id, f.relpath, f.size, f.mtime, f.match_kind, f.season, f.edition, f.probe, f.kind,
 			COALESCE(ep.season, -1), COALESCE(ep.episode, 0)
 			FROM matches m
 			JOIN local_files f ON f.id=m.id
 			JOIN local_roots r ON r.id=f.root_id
 			LEFT JOIN local_file_episodes ep ON ep.file_id=f.id
 			WHERE r.online<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
-			AND f.kind IN (?, ?) AND f.match_kind='episode'
+			AND f.kind IN (?, ?, ?) AND f.match_kind='episode'
 			AND EXISTS (SELECT 1 FROM local_file_episodes e WHERE e.file_id=f.id AND e.season=? AND e.episode=?)`
-		args = append(args, int(KindDisc), int(KindVideo), int(KindDisc), season, episode)
+		args = append(args, int(KindDisc), int(KindVideo), int(KindDisc), int(KindStrm), season, episode)
 		q, args = appendAllowedLibrariesFilter(ctx, q, args)
 		q += ` ORDER BY f.size DESC, f.id, ep.season, ep.episode`
 	}
@@ -128,20 +128,22 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 		season             int
 		episodes           []int
 		probe              string
+		strm               bool
 	}
 	var hits []hit
 	for rows.Next() {
 		var fileID, size, mt int64
 		var rel, kind, edition string
-		var fSeason, epSeason, epNum int
+		var fSeason, fileKind, epSeason, epNum int
 		var probe *string
-		if err := rows.Scan(&fileID, &rel, &size, &mt, &kind, &fSeason, &edition, &probe, &epSeason, &epNum); err != nil {
+		if err := rows.Scan(&fileID, &rel, &size, &mt, &kind, &fSeason, &edition, &probe, &fileKind, &epSeason, &epNum); err != nil {
 			return nil, err
 		}
 		if len(hits) == 0 || hits[len(hits)-1].fileID != fileID {
 			hits = append(hits, hit{
 				fileID: fileID, size: size, mt: mt,
 				rel: rel, kind: kind, edition: edition, season: fSeason,
+				strm: Kind(fileKind) == KindStrm,
 			})
 			if probe != nil {
 				hits[len(hits)-1].probe = *probe
@@ -163,6 +165,11 @@ func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, e
 			info.Edition = h.edition
 		}
 		size := h.size
+		if h.strm {
+			// A .strm is a link: its byte size says nothing about the
+			// media, and a tiny size would read as a sample.
+			size = 0
+		}
 		if p, ok := ParseProbe(h.probe); ok {
 			p.ApplyTo(&info)
 			if size <= 0 && p.Info.Size > 0 {
@@ -227,8 +234,8 @@ func (s *Service) HasLocalFile(ctx context.Context, id TitleIdentity, season, ep
 		JOIN local_files f ON f.id=m.id
 		JOIN local_roots r ON r.id=f.root_id
 		WHERE r.online<>0 AND f.match_state='matched' AND f.missing_since=0 AND f.unreadable=0 AND (f.size>0 OR f.kind=?)
-		AND f.kind IN (?, ?)`
-	args = append(args, int(KindDisc), int(KindVideo), int(KindDisc))
+		AND f.kind IN (?, ?, ?)`
+	args = append(args, int(KindDisc), int(KindVideo), int(KindDisc), int(KindStrm))
 	if season < 0 {
 		q += ` AND f.match_kind='movie'`
 	} else {

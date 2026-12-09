@@ -121,7 +121,7 @@ func (a *App) prepareLocalFile(ctx context.Context, release core.Release) ([]byt
 		if linkErr != nil {
 			return nil, core.ErrSourceUnavailable
 		}
-		data, err := a.prepareArrSTRM(ctx, "", link, release)
+		data, err := a.prepareArrSTRM(ctx, strmConnectionID(link), link, release)
 		if err != nil {
 			return nil, core.ErrSourceUnavailable
 		}

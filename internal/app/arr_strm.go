@@ -73,3 +73,18 @@ func (a *App) prepareArrSTRM(ctx context.Context, connection string, link *url.U
 	defer cancel()
 	return a.debrid.MediaLinkPayload(ctx, candidate)
 }
+
+// strmConnectionID returns the Arr connection a link Ether wrote as a
+// download client names ("…/arr-download/<connection>/stream/…"), or ""
+// for any other link. ResolveSTRM still checks host, path and token.
+func strmConnectionID(link *url.URL) string {
+	if link == nil {
+		return ""
+	}
+	_, rest, ok := strings.Cut(path.Clean(link.Path), "/arr-download/")
+	if !ok {
+		return ""
+	}
+	id, _, _ := strings.Cut(rest, "/")
+	return id
+}

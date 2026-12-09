@@ -71,6 +71,9 @@ type warmEntry struct {
 	cancelMu      sync.Mutex
 	cancel        context.CancelFunc
 	aborted       bool
+	fillCancel    context.CancelFunc
+	openingClaims int
+	openingTaken  bool
 	runtime       time.Duration // title runtime, for size rules without a probe
 	res           *core.Resolution
 	sourceReady   bool // mu; a warm source is resolved before its probe completes
@@ -112,7 +115,13 @@ func (e *warmEntry) markPromoted() {
 	if e == nil {
 		return
 	}
+	e.cancelMu.Lock()
+	if e.aborted {
+		e.cancelMu.Unlock()
+		return
+	}
 	e.promotedAt.Store(true)
+	e.cancelMu.Unlock()
 	e.promoteDo.Do(func() {
 		if e.promoted != nil {
 			close(e.promoted)
@@ -169,6 +178,16 @@ func usenetWarm(res *core.Resolution) bool {
 func (e *warmEntry) setCancel(cancel context.CancelFunc) {
 	e.cancelMu.Lock()
 	e.cancel = cancel
+	cancelOpening := e.aborted && !e.openingClaimedLocked()
+	e.cancelMu.Unlock()
+	if cancelOpening {
+		cancel()
+	}
+}
+
+func (e *warmEntry) setFillCancel(cancel context.CancelFunc) {
+	e.cancelMu.Lock()
+	e.fillCancel = cancel
 	aborted := e.aborted
 	e.cancelMu.Unlock()
 	if aborted {
@@ -176,12 +195,42 @@ func (e *warmEntry) setCancel(cancel context.CancelFunc) {
 	}
 }
 
+// openingClaimedLocked reports whether Play has joined or taken the opening.
+func (e *warmEntry) openingClaimedLocked() bool {
+	return e.isPromoted() || e.openingClaims > 0 || e.openingTaken
+}
+
+func (e *warmEntry) claimOpening() bool {
+	e.cancelMu.Lock()
+	defer e.cancelMu.Unlock()
+	if e.aborted {
+		return false
+	}
+	e.openingClaims++
+	return true
+}
+
+func (e *warmEntry) releaseOpeningClaim() {
+	e.cancelMu.Lock()
+	e.openingClaims--
+	cancelOpening := e.aborted && !e.openingClaimedLocked()
+	cancel := e.cancel
+	e.cancelMu.Unlock()
+	if cancelOpening && cancel != nil {
+		cancel()
+	}
+}
+
 func (e *warmEntry) abort() {
 	e.cancelMu.Lock()
 	e.aborted = true
-	cancel := e.cancel
+	cancelOpening := !e.openingClaimedLocked()
+	cancel, fillCancel := e.cancel, e.fillCancel
 	e.cancelMu.Unlock()
-	if cancel != nil {
+	if fillCancel != nil {
+		fillCancel()
+	}
+	if cancelOpening && cancel != nil {
 		cancel()
 	}
 }
@@ -395,6 +444,7 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 		}
 		e := m.warm[id]
 		if e != nil && !now.Before(e.expires) {
+			e.abort()
 			delete(m.warm, id)
 			e = nil
 		}
@@ -404,6 +454,7 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 			select {
 			case <-e.done:
 				if e.probe == nil || e.probe.info.Estimated || len(e.probe.info.Streams) == 0 {
+					e.abort()
 					delete(m.warm, id)
 					e = nil
 				}
@@ -648,6 +699,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	}
 	for ident, e := range m.warm {
 		if !now.Before(e.expires) && !warmRetained(ident) {
+			e.abort()
 			delete(m.warm, ident)
 		}
 	}
@@ -712,6 +764,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			m.mu.Unlock()
 			return false
 		}
+		m.warm[oldest].abort()
 		delete(m.warm, oldest)
 	}
 	// Active playback takes priority over speculation, unless the caller
@@ -853,7 +906,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					m.scheduleVersionProbes(&u, key, caps)
 				}
 			}()
-			if !playProbe && !cachedMetadata {
+			if !playProbe && !cachedMetadata && !e.isAborted() {
 				// The page's filled version slots get their source check
 				// now, beside Auto's warm-up; a picked slot's Play reuses it.
 				m.scheduleVersionPrechecks(&u, key, caps, "", core.Release{}, detailVersionPrechecks)
@@ -881,7 +934,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if reason == core.PrewarmDetail && !cachedMetadata {
 				// Reusing the remembered source skips Resolve/search. Recover only
 				// the picker candidates, without delaying or changing that source.
-				if refill, ok := m.deps.Resolver.(core.WarmupSearchCacheRefiller); ok {
+				if refill, ok := m.deps.Resolver.(core.WarmupSearchCacheRefiller); ok && !e.isAborted() {
 					refill.RefillWarmupSearchCache(title)
 				}
 			}
@@ -1032,7 +1085,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					lastErr = pinnedOpenError(res.Release, err)
 					break
 				}
-				if fromResume && reason == core.PrewarmNextEpisode && permanentSourceFailure(err) {
+				if fromResume && reason == core.PrewarmNextEpisode && permanentSourceFailure(err) && !e.isAborted() {
 					_ = m.ReplaceWarmSource(ctx, &u, key, caps, res.Release, opts.StartOffset, title.Runtime, err)
 					return
 				}
@@ -1061,7 +1114,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					lastErr = pinnedOpenError(res.Release, err)
 					break
 				}
-				if fromResume && reason == core.PrewarmNextEpisode && permanentSourceFailure(err) {
+				if fromResume && reason == core.PrewarmNextEpisode && permanentSourceFailure(err) && !e.isAborted() {
 					_ = m.ReplaceWarmSource(ctx, &u, key, caps, res.Release, opts.StartOffset, title.Runtime, err)
 					return
 				}
@@ -1187,16 +1240,19 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			rt.commitPendingRejections(m.ctx, m, session)
 		}
 		if chosenGen == nil {
-			if reason == core.PrewarmNextEpisode && lastRel.ID != "" && lastErr != nil {
+			if reason == core.PrewarmNextEpisode && lastRel.ID != "" && lastErr != nil && !e.isAborted() {
 				_ = m.ReplaceWarmSource(ctx, &u, key, caps, lastRel, opts.StartOffset, title.Runtime, lastErr)
 			}
 			return
 		}
-		if !opts.MetadataOnly {
-			m.startGenerationFills(chosenGen)
-		}
 		generation, res := chosenGen, chosenRes
 		defer m.dropGeneration(generation)
+		fillCtx, cancelFills := context.WithCancel(generation.ctx)
+		defer cancelFills()
+		e.setFillCancel(cancelFills)
+		if !opts.MetadataOnly && ctx.Err() == nil && fillCtx.Err() == nil {
+			m.startGenerationFills(fillCtx, generation)
+		}
 		infoSnap := generation.infoSnapshot()
 		facts := &probeCache{releaseID: res.Release.ID, info: infoSnap, warmReads: generation.warmReads, points: indexPointsOf(infoSnap.Keyframes), pointsSource: infoSnap.KeyframesSource}
 		if len(facts.points) == 0 {
@@ -1251,6 +1307,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			return
 		}
 		if err := m.deps.Engine.Prefetch(core.WithWarmReadWindow(core.WithReadOrigin(ctx, "playback.prewarm", string(reason)), generation.warmReads), res.Release.ID, res.NZB, warmOffset, prefetchBytes); err != nil {
+			if e.isAborted() {
+				return
+			}
 			if permanentSourceFailure(err) {
 				// Probe success is not proof that the opening window is intact.
 				// Invalidate the published warm result before a later Play uses it.
@@ -1283,6 +1342,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		// under the warm-up budget, but never hold the ready signal for it.
 		select {
 		case <-generation.indexReady:
+		case <-fillCtx.Done():
+			return
 		case <-ctx.Done():
 			return
 		}
@@ -1579,11 +1640,9 @@ func (m *Manager) DiscardWarm(user *core.User, caps core.ClientCaps, key core.Ra
 	e := m.warm[id]
 	if e != nil {
 		delete(m.warm, id)
-	}
-	m.mu.Unlock()
-	if e != nil {
 		e.abort()
 	}
+	m.mu.Unlock()
 }
 
 // WarmProbeInfo returns the probed media info of a completed warm-up for
@@ -1682,6 +1741,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	warmID := id
 	e := m.warm[id]
 	if e != nil && !now.Before(e.expires) {
+		e.abort()
 		delete(m.warm, id)
 		e = nil
 	}
@@ -1740,10 +1800,16 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	// Once Play is waiting, this is foreground preparation. Keep its
 	// existing resolve/open/probe work instead of cancelling it at the
 	// speculative deadline and repeating it on Play's critical path.
-	if sameSelection && e.foreground != nil {
-		select {
-		case e.foreground <- ctx:
-		default:
+	if sameSelection {
+		if !e.claimOpening() {
+			return nil
+		}
+		defer e.releaseOpeningClaim()
+		if e.foreground != nil {
+			select {
+			case e.foreground <- ctx:
+			default:
+			}
 		}
 	}
 	if sameSelection && !e.nextEpisode && (e.playProbe || e.isPromoted()) && isAutoVersionSelector(prefer) {
@@ -1779,6 +1845,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		// The last played release, kept for the detail page's tracks;
 		// Play selects its own source.
 		if warmID == id {
+			e.abort()
 			delete(m.warm, warmID)
 		}
 		return nil
@@ -1789,10 +1856,14 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	blocked := e.res != nil && m.releaseBlocked(ctx, e.res.Release.ID)
 	if !warmAcceptable(e, profile, caps, originalLanguage) || blocked {
 		if warmID == id || blocked {
+			e.abort()
 			delete(m.warm, warmID)
 		}
 		return nil
 	}
+	e.cancelMu.Lock()
+	e.openingTaken = true
+	e.cancelMu.Unlock()
 	if e.probe == nil {
 		if warmID == id {
 			delete(m.warm, warmID)

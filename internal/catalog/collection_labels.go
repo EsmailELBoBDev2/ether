@@ -7,7 +7,8 @@ import (
 )
 
 func (c *Catalog) hasLiveCollectionLabels(f core.Filter) bool {
-	return c.ownerCollectionLabels && (len(f.IncludeCollectionNames) > 0 || len(f.ExcludeCollectionNames) > 0)
+	return c.ownerCollectionLabels && (len(f.IncludeCollectionNames) > 0 || len(f.ExcludeCollectionNames) > 0 ||
+		(f.ChildVisibility != nil && (len(f.ChildVisibility.IncludeCollectionNames) > 0 || len(f.ChildVisibility.ExcludeCollectionNames) > 0)))
 }
 
 func (c *Catalog) collectionLabelConds(f core.Filter, name, keySQL string) ([]string, []any) {

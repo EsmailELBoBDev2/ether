@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraries"
+	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
@@ -70,4 +71,61 @@ func TestCollectionLibraryWarmsHandPickedSummaryForRestrictedViewer(t *testing.T
 		t.Fatalf("warm collection member: count %d, error %v", warmed, err)
 	}
 	check(viewer, 1)
+}
+
+func TestPlexShareLabelsMatchOwnerCollectionMembership(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	c, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	policy, err := safety.New(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(policy.Close)
+	owner := &core.User{ID: 1, IsOwner: true}
+	kid := &core.User{ID: 2, AllowedLibraries: []core.LibraryID{17}, MaxContentRating: "PG"}
+	filter := "label=Kids"
+	policy.SetPlexShare(func(u *core.User) safety.PlexShare {
+		if u.ID == kid.ID {
+			return safety.PlexShare{FilterMovies: filter}
+		}
+		return safety.PlexShare{}
+	})
+	title := core.Title{Key: core.MovieKey(5255), Type: core.TypeMovie, Title: "The Polar Express",
+		CollectionName: "The Polar Express Collection", ContentRating: "G",
+		Released: time.Date(2004, 11, 10, 0, 0, 0, 0, time.UTC)}
+	if err := c.UpsertTitle(ctx, title, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO collections_specs(id,spec_json) VALUES(71,'{"name":"Kids"}'),(72,'{"name":"Blocked"}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO collections_members(spec_id,pos,key,shared) VALUES(71,0,?,1),(72,0,?,0)`, title.Key, title.Key); err != nil {
+		t.Fatal(err)
+	}
+	check := func(u *core.User, want bool) {
+		t.Helper()
+		f := policy.BrowseShareFilter(u, core.TypeMovie)
+		f.Type, f.CollectionMembers = core.TypeMovie, 71
+		page, err := c.Browse(core.WithCatalogViewer(ctx, u), core.BrowseQuery{Filter: f, Limit: 10})
+		if err != nil || (len(page.Items) == 1) != want {
+			t.Fatalf("viewer %d browse: %+v, %v, want visible=%t", u.ID, page, err, want)
+		}
+		if got := policy.PolicyAllowed(u, &title); got != want {
+			t.Fatalf("viewer %d title policy=%t, want %t", u.ID, got, want)
+		}
+	}
+	check(owner, true)
+	check(kid, true)
+	filter = "label=Kids|label!=Blocked"
+	check(kid, true)
+	if _, err := db.ExecContext(ctx, `UPDATE collections_members SET shared=1 WHERE spec_id=72`); err != nil {
+		t.Fatal(err)
+	}
+	check(kid, false)
+	check(owner, true)
 }

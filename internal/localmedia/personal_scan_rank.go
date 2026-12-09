@@ -36,7 +36,7 @@ type personalScanRankKey struct {
 	id   int64
 }
 
-type personalScanRankBatch map[personalScanRankKey]struct{}
+type personalScanRankBatch map[personalScanRankKey][]any
 type personalScanRankContext struct{}
 
 func startPersonalScanRankBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect, props []Proposal) (context.Context, personalScanRankBatch, error) {
@@ -82,6 +82,9 @@ func (b personalScanRankBatch) finish(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, "INSERT INTO personal_scan_rank_ids VALUES "+values, keys...); err != nil {
 		return err
 	}
+	if err := b.writeSearch(ctx, tx); err != nil {
+		return err
+	}
 
 	const seed = `SELECT e.* FROM personal_scan_rank_ids a CROSS JOIN local_personal_entries e
 		WHERE e.kind=a.kind AND e.entry_id=a.entry_id`
@@ -116,6 +119,34 @@ func (b personalScanRankBatch) finish(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+func (b personalScanRankBatch) writeSearch(ctx context.Context, tx *sql.Tx) error {
+	const columns = "key,library_id,kind,entry_id,tag,folded,equal_fold,reversed,document,sort_asc,sort_desc,fold_desc"
+	const batchSize = 100
+	args := make([]any, 0, min(len(b), batchSize)*12)
+	insert := func() error {
+		if len(args) == 0 {
+			return nil
+		}
+		values := strings.TrimSuffix(strings.Repeat(personalSearchValues+",", len(args)/12), ",")
+		// A folder can be removed again before the proposal batch publishes.
+		_, err := tx.ExecContext(ctx, "WITH docs("+columns+") AS (VALUES "+values+") "+
+			"INSERT INTO local_personal_search("+columns+") SELECT "+columns+` FROM docs d
+			WHERE (d.kind=0 AND EXISTS(SELECT 1 FROM local_personal_folders f WHERE f.id=d.entry_id))
+			OR (d.kind=1 AND EXISTS(SELECT 1 FROM local_personal p WHERE p.file_id=d.entry_id))`+personalSearchConflict, args...)
+		args = args[:0]
+		return err
+	}
+	for _, doc := range b {
+		args = append(args, doc...)
+		if len(args) == batchSize*12 {
+			if err := insert(); err != nil {
+				return err
+			}
+		}
+	}
+	return insert()
+}
+
 func appendPersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
 	sql := fmt.Sprintf(`
 		CREATE UNIQUE INDEX personal_scan_rank_key ON personal_scan_rank_rows(%[1]s,sort_key);
@@ -146,8 +177,12 @@ func appendPersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
 			split=CASE WHEN local_personal_rank_counts.total+excluded.total>%[4]d THEN 1
 				ELSE local_personal_rank_counts.split END;
 	`, rankGroupColumns, personalRankGroup("p", "c"), personalRankGroup("d", "c"), personalRankSpan)
-	if _, err := tx.ExecContext(ctx, sql); err != nil {
-		return err
+	for _, statement := range strings.Split(sql, ";") {
+		if statement = strings.TrimSpace(statement); statement != "" {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
 	}
 	return expandPersonalScanLeaves(ctx, tx)
 }
@@ -213,6 +248,7 @@ func addPersonalScanMembership(ctx context.Context, tx *sql.Tx, table, source, u
 			SELECT %[3]s,%[4]s,substr(r.sort_key,1,length(s.prefix)+1)
 			FROM personal_scan_rank_splits s CROSS JOIN local_personal_rank_rows r CROSS JOIN %[5]s
 			WHERE %[7]s AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~' AND r.ordering<>2 AND %[6]s
+			AND EXISTS(SELECT 1 FROM %[1]s m WHERE %[10]s AND m.prefix=s.prefix LIMIT 1)
 			AND NOT EXISTS(SELECT 1 FROM personal_scan_rank_rows n WHERE %[8]s AND n.sort_key=r.sort_key)
 			UNION ALL
 			SELECT p.library_id,p.scope,p.kind,p.coverage,p.ordering,p.sort_key,p.user_id,
@@ -224,7 +260,7 @@ func addPersonalScanMembership(ctx context.Context, tx *sql.Tx, table, source, u
 		ON CONFLICT(library_id,scope,kind,coverage,ordering,prefix,user_id)
 		DO UPDATE SET total=%[1]s.total+excluded.total
 	`, table, rankGroupColumns, columns, user, source, match, personalRankGroup("s", "r"),
-		personalRankGroup("n", "r"), personalRankGroup("p", "c"))
+		personalRankGroup("n", "r"), personalRankGroup("p", "c"), personalRankGroup("m", "s"))
 	_, err := tx.ExecContext(ctx, sql)
 	return err
 }

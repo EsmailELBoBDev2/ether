@@ -119,7 +119,42 @@ func TestPersonalDirectoryTreePruningAnd10kPaging(t *testing.T) {
 		}
 		props[i] = localmedia.Proposal{RelPath: rel, Kind: "personal"}
 	}
-	addPersonal(changes, props)
+	// Keep one old leaf at its split boundary and seed a viewer's state for
+	// an existing item and a file that has yet to join the folder.
+	if err := svc.ApplyChanges(ctx, root.ID, changes); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ApplyProposals(ctx, root.ID, props[:128]); err != nil {
+		t.Fatal(err)
+	}
+	const splitViewer = 43
+	for _, i := range []int{0, 128} {
+		var id int64
+		if err := db.QueryRowContext(ctx, "SELECT id FROM local_files WHERE root_id=? AND relpath=?", root.ID, props[i].RelPath).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		key := core.LocalKey(id)
+		if _, err := db.ExecContext(ctx, "INSERT INTO state_watch(user_id,rating_key,view_count) VALUES(?,?,1)", splitViewer, key); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at) VALUES(?,'title',?,0)", splitViewer, key.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.ApplyProposals(ctx, root.ID, props[128:]); err != nil {
+		t.Fatal(err)
+	}
+	selected := true
+	ordered := localmedia.PersonalBrowse{Scope: "Archive", Videos: true, Limit: 10, ViewerID: splitViewer,
+		Secondary: localmedia.PersonalSecondarySort(core.SortTitle, false)}
+	for _, filter := range []struct{ watched, favorite *bool }{{&selected, nil}, {nil, &selected}} {
+		ordered.Watched, ordered.Favorite = filter.watched, filter.favorite
+		p, err := svc.BrowsePersonal(ctx, libID, ordered)
+		if err != nil || p.Total != 2 || len(p.Items) != 2 ||
+			p.Items[0].Title != "clip 00000" || p.Items[1].Title != "clip 00128" {
+			t.Fatalf("viewer counts after bulk rank split: %+v, %v", p, err)
+		}
+	}
 
 	firstPage, err := svc.ListPersonalDirectory(ctx, libID, "Archive", 50, 0)
 	if err != nil || firstPage.Total != totalBulk || len(firstPage.Items) != 50 || firstPage.Items[0].Title != "clip 00000" || firstPage.Items[49].Title != "clip 00049" {

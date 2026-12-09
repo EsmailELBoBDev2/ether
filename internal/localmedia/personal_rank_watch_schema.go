@@ -59,10 +59,13 @@ func personalRankWatchState(dialect store.Dialect, row string, delta int) string
 			WHERE c.prefix='' AND EXISTS(SELECT 1 FROM local_personal_rank_rows r
 				WHERE %s AND r.kind=(%s) AND r.entry_id=(%s));`, personalRankGroup("c", "r"), kind, entry)
 	}
-	return lock + personalRankWatchDelta(fmt.Sprintf(`
+	maintain := lock + personalRankWatchDelta(fmt.Sprintf(`
 		SELECT r.library_id,r.scope,r.kind,r.coverage,r.ordering,r.sort_key,%[1]s.user_id
-		FROM local_personal_rank_rows r WHERE r.kind=(%[2]s) AND r.entry_id=(%[3]s) AND r.ordering<>2`, row, kind, entry), delta) +
-		fmt.Sprintf(`DELETE FROM local_personal_rank_watch WHERE user_id=%s.user_id AND total=0
+		FROM local_personal_rank_rows r WHERE r.kind=(%[2]s) AND r.entry_id=(%[3]s) AND r.ordering<>2`, row, kind, entry), delta)
+	if delta > 0 {
+		return maintain
+	}
+	return maintain + fmt.Sprintf(`DELETE FROM local_personal_rank_watch WHERE user_id=%s.user_id AND total=0
 			AND (%s) IN (SELECT %s FROM local_personal_rank_rows WHERE kind=(%s) AND entry_id=(%s));`, row, cols, cols, kind, entry)
 }
 

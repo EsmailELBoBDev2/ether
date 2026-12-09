@@ -132,6 +132,12 @@ func TestPersonalDirectoryTreePruningAnd10kPaging(t *testing.T) {
 	if err != nil || len(tailPage.Items) != 25 || tailPage.Items[24].Title != "clip 09999" {
 		t.Fatalf("10k tail page: len=%d err=%v", len(tailPage.Items), err)
 	}
+	anchor := core.LocalKey(tailPage.Items[10].FileID)
+	adjacent, err := svc.BrowsePersonal(ctx, libID, localmedia.PersonalBrowse{Scope: "Archive", Videos: true, AdjacentTo: anchor})
+	if err != nil || adjacent.Total != 3 || len(adjacent.Items) != 3 || adjacent.Items[0].Title != "clip 09984" {
+		t.Fatalf("adjacent page: total=%d items=%+v err=%v", adjacent.Total, adjacent.Items, err)
+	}
+
 	// The only watched item is past the old 5,000-candidate window.
 	last := tailPage.Items[24]
 	const viewerID = 42
@@ -150,18 +156,29 @@ func TestPersonalDirectoryTreePruningAnd10kPaging(t *testing.T) {
 		t.Fatalf("watched continuation: items=%+v err=%v", filtered.Items, err)
 	}
 
-	// A dense watched prefix must not hide the final unwatched video.
+	// The unwatched query skips a prefix that covers several full buckets.
 	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count)
 		SELECT ?,file_id+?,1 FROM local_personal
-		WHERE library_id=? AND parent_path='Archive' AND title<'clip 09998'`,
+		WHERE library_id=? AND parent_path='Archive' AND title<'clip 00257'`,
 		viewerID, core.LocalKey(0), libID); err != nil {
 		t.Fatal(err)
 	}
 	watched = false
 	q.After = 0
 	filtered, err = svc.BrowsePersonal(ctx, libID, q)
-	if err != nil || filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].Title != "clip 09998" {
+	if err != nil || filtered.Total != totalBulk-258 || len(filtered.Items) != 50 || filtered.Items[0].Title != "clip 00257" {
 		t.Fatalf("dense unwatched page: total=%d items=%+v err=%v", filtered.Total, filtered.Items, err)
+	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at)
+		VALUES(?,'title',?,0)`, viewerID, core.LocalKey(last.FileID).String()); err != nil {
+		t.Fatal(err)
+	}
+	favorite := true
+	q.Watched, q.Favorite = nil, &favorite
+	filtered, err = svc.BrowsePersonal(ctx, libID, q)
+	if err != nil || len(filtered.Items) != 1 || filtered.Items[0].FileID != last.FileID {
+		t.Fatalf("favorite beyond entry 5000: items=%+v err=%v", filtered.Items, err)
 	}
 
 }

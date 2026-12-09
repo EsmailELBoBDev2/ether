@@ -230,11 +230,10 @@ func wantsCatalogueUnservedType(unserved []string) bool {
 	return false
 }
 
-// These sort fields are absent on personal entries or already use the
-// source order. Their stable sort leaves that order intact.
+// These listings preserve the source order when no catalogue sort row exists.
 func personalPassThroughSort(sort core.SortOrder) bool {
 	switch sort {
-	case "", core.SortReleased, core.SortYear, core.SortRating, core.SortPopularity, core.SortPlayed, core.SortLastViewed, core.SortUpdated:
+	case "", core.SortPlayed, core.SortLastViewed, core.SortUpdated:
 		return true
 	}
 	return false
@@ -276,6 +275,9 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 		}
 	}
 	batch := q
+	if q.Sort != core.SortAdded || !q.Desc {
+		batch.Sort = ""
+	}
 	batch.StartAt, batch.AdjacentTo = 0, 0
 	batch.Offset = 0
 	batch.Limit = 200

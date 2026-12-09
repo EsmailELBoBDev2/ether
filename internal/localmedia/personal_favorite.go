@@ -1,7 +1,7 @@
 package localmedia
 
 import (
-	"fmt"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -24,10 +24,10 @@ func personalFavoriteListing(dialect store.Dialect, q PersonalBrowse, kind int, 
 	if dialect == store.Postgres {
 		id = "CASE WHEN f.subject_id ~ '^[0-9]{16}$' THEN " + id + " END"
 	}
-	prefix := "WITH liked AS MATERIALIZED (SELECT " + id + `-? AS entry_id FROM favorites_items f
+	prefix := "WITH liked AS MATERIALIZED (SELECT (" + id + `)-? AS entry_id FROM favorites_items f
 		WHERE f.viewer_id=? AND f.kind='title' AND f.subject_id>? AND f.subject_id<?
 		AND length(f.subject_id)=16) `
-	prefixArgs := []any{base, q.ViewerID, fmt.Sprint(base), fmt.Sprint(end)}
+	prefixArgs := []any{base, q.ViewerID, strconv.FormatInt(base, 10), strconv.FormatInt(end, 10)}
 	where += " AND e.entry_id=liked.entry_id"
 	return prefix, "liked CROSS JOIN local_personal_entries e", where, append(prefixArgs, args...)
 }

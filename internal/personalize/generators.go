@@ -142,14 +142,14 @@ func (e *Engine) continueItems(ctx context.Context, user *core.User, limit int) 
 func (e *Engine) continueFrom(ctx context.Context, sts []core.WatchStatus) []candItem {
 	keys := make([]core.RatingKey, 0, len(sts))
 	for _, ws := range sts {
-		if !state.ContinueFinished(ws) {
+		if !core.ReachedWatchedThreshold(ws.ViewOffset, ws.Duration) {
 			keys = append(keys, ws.Key)
 		}
 	}
 	preloadTitles(ctx, e.catalog, keys)
 	var out []candItem
 	for i, ws := range sts {
-		if state.ContinueFinished(ws) {
+		if core.ReachedWatchedThreshold(ws.ViewOffset, ws.Duration) {
 			continue
 		}
 		t, err := e.catalog.Get(ctx, ws.Key)

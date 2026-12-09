@@ -2509,7 +2509,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		if len(sts) > 0 {
 			var keys []core.RatingKey
 			for _, st := range sts {
-				if st.Key.IsPluginKey() && state.IsInProgress(st) && (!watching || !state.ContinueFinished(st)) {
+				if st.Key.IsPluginKey() && state.IsInProgress(st) && (!watching || !core.ReachedWatchedThreshold(st.ViewOffset, st.Duration)) {
 					keys = append(keys, st.Key)
 				}
 			}

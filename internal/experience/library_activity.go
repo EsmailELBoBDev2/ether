@@ -10,7 +10,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/state"
 )
 
 const activityScanLimit = 10000
@@ -755,7 +754,7 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 			if err = ctx.Err(); err != nil {
 				return page, err
 			}
-			if s.IsLocalPersonalKey(status.Key) || state.ContinueFinished(status) || (libScoped && !libMembers[status.Key]) {
+			if s.IsLocalPersonalKey(status.Key) || core.ReachedWatchedThreshold(status.ViewOffset, status.Duration) || (libScoped && !libMembers[status.Key]) {
 				continue
 			}
 			title, err := visibility.GetTitle(ctx, status.Key)

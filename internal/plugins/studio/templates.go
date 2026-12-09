@@ -689,11 +689,8 @@ func applyProjectOptions(tpl Template, opts CreateProjectOptions) (pluginID, nam
 			entry := map[string]any{"slot": slot, "key": "custom_slot", "label": "$t:slot_label"}
 			if strings.HasPrefix(slot, "actionMenu.") {
 				action := "createHighlight"
-				switch tpl.ID {
-				case "list":
+				if tpl.ID == "list" {
 					action = "syncShelf"
-				case "local_files":
-					action = "matchFolder"
 				}
 				entry["action"] = action
 			} else {

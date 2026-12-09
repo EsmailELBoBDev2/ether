@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,5 +153,106 @@ func TestOwnedRelayFirstSegmentMediaStartsAtWindowStart(t *testing.T) {
 		if math.Abs(start-want) > 0.05 {
 			t.Fatalf("segment %d starts its media at %.3fs, its playlist position is %.3fs", seg.seq, start, want)
 		}
+	}
+}
+
+// fileRelayOrigin feeds real FFmpeg cuts to the owned relay one update at a time.
+type fileRelayOrigin struct {
+	dir      string
+	playlist []byte
+}
+
+func (o *fileRelayOrigin) media(context.Context) ([]byte, *url.URL, error) {
+	return o.playlist, nil, nil
+}
+
+func (o *fileRelayOrigin) get(_ context.Context, uri string, _, _ int64) ([]byte, error) {
+	return os.ReadFile(filepath.Join(o.dir, filepath.Base(uri)))
+}
+
+func (*fileRelayOrigin) label() string { return "FFmpeg copy fixture" }
+
+func TestOwnedRelayLongGOPCopyTarget(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(t.Context(), ffmpeg, append([]string{"-hide_banner", "-loglevel", "error"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg: %v\n%s", err, out)
+		}
+	}
+	source := filepath.Join(dir, "source.ts")
+	run("-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=14",
+		"-c:v", "libx264", "-preset", "ultrafast", "-g", "100", "-sc_threshold", "0",
+		"-force_key_frames", "0,2,4,6,10", "-f", "mpegts", source)
+	manifest := filepath.Join(dir, "copy.m3u8")
+	run("-i", source, "-c", "copy", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_flags", "omit_endlist", manifest)
+	full, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opening, _, ok := strings.Cut(string(full), "#EXTINF:4.")
+	if !ok {
+		t.Fatalf("fixture has no long copy cut:\n%s", full)
+	}
+	// The producer first sees three 2 s cuts, followed by indivisible 4 s
+	// cuts. Feed the actual upstream TS bytes to the same scanner used by
+	// the relay's input tap so the opening can use the buffered cadence.
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := newTSSplicer()
+	ts.feed(data, nil, 0)
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := &Service{o: Options{Logger: log, Now: time.Now}}
+	ss := &session{ctx: t.Context(), inputURL: "fixture.ts", info: SessionInfo{ID: "long-gop"}}
+	g := &inputGrant{ctx: t.Context(), resources: map[string]*relayResource{"0": {url: ss.inputURL}}, tap: &upstreamTap{ts: ts}}
+	s.inputRelay.bySess = map[*session]*inputGrant{ss: g}
+	info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
+	dec := core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true}
+	p := s.newRelayProducer(ss, info, core.ClientCaps{}, dec, 2*time.Second)
+	clock := time.Unix(1_000_000, 0)
+	p.tl.now = func() time.Time { return clock }
+	p.tl.slates = nil
+	origin := &fileRelayOrigin{dir: dir, playlist: []byte(opening)}
+	p.ingest.origin = origin
+	step := func() {
+		t.Helper()
+		if progress, err := p.ingest.step(t.Context()); err != nil || !progress {
+			t.Fatalf("relay ingest made progress=%v, error=%v", progress, err)
+		}
+	}
+	step()
+	target, segs := parseOwned(t, []byte(renderOwnedPlaylist(p.tl)))
+	if len(segs) != browserOpeningSegments {
+		t.Fatalf("opening playlist has %d cuts", len(segs))
+	}
+	origin.playlist = full
+	step()
+	clock = clock.Add(10 * time.Second)
+	p.tl.mu.Lock()
+	p.tl.tickLocked(clock)
+	p.tl.mu.Unlock()
+
+	nextTarget, segs := parseOwned(t, []byte(renderOwnedPlaylist(p.tl)))
+	if nextTarget != target {
+		t.Fatalf("target changed from %d to %d", target, nextTarget)
+	}
+	longCuts := 0
+	for _, seg := range segs {
+		if math.Round(seg.dur) > float64(target) {
+			t.Errorf("published EXTINF %.3f exceeds target %d", seg.dur, target)
+		}
+		if seg.dur == 4 {
+			longCuts++
+		}
+	}
+	if longCuts != 2 {
+		t.Errorf("published %d of 2 long copy cuts", longCuts)
 	}
 }

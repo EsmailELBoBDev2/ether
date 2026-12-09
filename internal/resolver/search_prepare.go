@@ -61,7 +61,20 @@ type searchPreparation struct {
 	slotCheck   *candidateCheck
 	slotResults []core.Release
 	slotGaveUp  bool
+	// slotID is the release slotCheck (or the failed check slotGaveUp
+	// records) is for; offerID the release the slot offer names from the
+	// latest rows. Play starts only on a passed check of the current offer.
+	// When more rows move the offer to another release, that release gets
+	// its own check, at most maxSlotRechecks times per Resolve.
+	slotID       string
+	offerID      string
+	slotRechecks int
+	started      time.Time
 }
+
+// maxSlotRechecks bounds the extra early checks a picked version starts
+// when arriving rows change the release it would play.
+const maxSlotRechecks = 2
 
 // earlyCheckLimit caps speculative checks per Play. Four run at once; a
 // failed check frees its slot for the next arrived candidate, so a fast
@@ -97,13 +110,23 @@ func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveReque
 		byIdentity:      map[string]*candidateCheck{},
 		identities:      map[string]bool{},
 		releases:        map[string]core.Release{},
-		seen:            map[string]bool{}}
+		seen:            map[string]bool{},
+		started:         time.Now()}
 	if progressiveSlot && !p.disabled {
 		minHeight := slot.placeholderHeight(profile)
+		// offerReady and slotOffer are asked about the same rows in turn
+		// (under p.mu): pick the version once per snapshot.
+		var memoRows []core.Release
+		var memoOffer core.ReleaseVariant
+		memoOK, memoSet := false, false
 		filled := func(results []core.Release) (core.ReleaseVariant, bool) {
+			if memoSet && len(results) == len(memoRows) && (len(results) == 0 || &results[0] == &memoRows[0]) {
+				return memoOffer, memoOK
+			}
 			// A cold placeholder has no release ID yet. Let the normal
 			// version picker fill that exact slot from the arrived rows,
 			// at the displayed resolution. Admission still checks health.
+			memoRows, memoOffer, memoOK, memoSet = results, core.ReleaseVariant{}, false, true
 			offers, err := s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
 			if err != nil {
 				return core.ReleaseVariant{}, false
@@ -114,6 +137,7 @@ func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveReque
 			if i < 0 {
 				return core.ReleaseVariant{}, false
 			}
+			memoOffer, memoOK = offers[i], true
 			return offers[i], true
 		}
 		p.offerReady = func(results []core.Release) bool {
@@ -435,19 +459,17 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 		return nil
 	}
 	if p.offerReady != nil {
-		if results := p.slotCheckedLocked(); results != nil {
-			return results
+		// New rows can move the offer to another release: see where it
+		// points before handing Play a check started for an earlier one.
+		if p.offerCount != len(p.all) {
+			p.offerCount = len(p.all)
+			results := append([]core.Release(nil), p.all...)
+			if p.offerReady(results) {
+				return results
+			}
+			p.startSlotCheckLocked(results)
 		}
-		if p.offerCount == len(p.all) {
-			return nil
-		}
-		p.offerCount = len(p.all)
-		results := append([]core.Release(nil), p.all...)
-		if p.offerReady(results) {
-			return results
-		}
-		p.startSlotCheckLocked(results)
-		return nil
+		return p.slotCheckedLocked()
 	}
 	if len(p.ranked) > 1 {
 		p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
@@ -518,20 +540,45 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 // without this a picked version waited for the slowest indexer even when a
 // fast one had already returned a healthy copy. The check is the one Auto's
 // candidates get; Play starts once it passes.
+//
+// A check already started stands while the offer names its release. When
+// arriving rows move the offer to another release, that one is checked
+// too, at most maxSlotRechecks times per Resolve.
 func (p *searchPreparation) startSlotCheckLocked(results []core.Release) {
-	if p.slotOffer == nil || p.slotCheck != nil || p.slotGaveUp || p.closed ||
+	if p.slotOffer == nil || p.closed ||
 		channelAvailabilityCheck(p.ctx) || core.PlaybackAudioSearch(p.ctx) != nil {
 		return
 	}
+	recheck := p.slotCheck != nil || p.slotGaveUp
+	if recheck && p.slotRechecks >= maxSlotRechecks {
+		// No check is left for another release. A check still running
+		// hands off only while the offer names its release.
+		if p.slotCheck == nil {
+			return
+		}
+	}
 	r, ok := p.slotOffer(results)
+	if !ok {
+		p.offerID = ""
+		return
+	}
+	p.offerID = r.ID
+	if recheck && r.ID == p.slotID {
+		// Already checking (or failed) the release the slot would play.
+		return
+	}
+	if recheck && p.slotRechecks >= maxSlotRechecks {
+		return
+	}
 	background := core.SpeculativeIndexerWork(p.ctx) || core.IsBackgroundCheck(p.ctx)
-	if !ok || r.OpensOnDemand() || (spendsGrab(r) && background && !core.SpeculativeGrabsAllowed(p.ctx)) {
+	if r.OpensOnDemand() || (spendsGrab(r) && background && !core.SpeculativeGrabsAllowed(p.ctx)) {
 		return
 	}
 	if p.deferValidation {
 		// Optimistic start admits without a prior check, as for Auto.
 		p.slotResults = results
 		p.slotCheck = &candidateCheck{done: closedDone, result: validation{rel: r, healthy: true}}
+		p.slotID, p.slotGaveUp = r.ID, false
 		return
 	}
 	check := p.byID[r.ID]
@@ -539,6 +586,13 @@ func (p *searchPreparation) startSlotCheckLocked(results []core.Release) {
 		check = p.byIdentity[discoveryIdentity(r)]
 	}
 	if check == nil {
+		if recheck {
+			p.slotRechecks++
+			p.svc.logger().Info("slot recheck started",
+				"recheck", p.slotRechecks,
+				"since_resolve_ms", time.Since(p.started).Milliseconds(),
+			)
+		}
 		identity := discoveryIdentity(r)
 		p.identities[identity] = true
 		p.releases[r.ID] = r
@@ -550,11 +604,13 @@ func (p *searchPreparation) startSlotCheckLocked(results []core.Release) {
 		p.byIdentity[identity] = check
 	}
 	p.slotCheck, p.slotResults = check, results
+	p.slotID, p.slotGaveUp = r.ID, false
 }
 
-// slotCheckedLocked hands Play the rows a passed slot check was started from.
-// A failed check keeps the complete search, which may fill the slot with an
-// equivalent source.
+// slotCheckedLocked hands Play the rows a passed slot check was started from,
+// when the check is for the release the slot offer currently names. A failed
+// check keeps the complete search, which may fill the slot with an
+// equivalent source, unless more rows move the offer to another release.
 func (p *searchPreparation) slotCheckedLocked() []core.Release {
 	if p.slotCheck == nil {
 		return nil
@@ -565,11 +621,16 @@ func (p *searchPreparation) slotCheckedLocked() []core.Release {
 		return nil
 	}
 	check, results := p.slotCheck, p.slotResults
-	p.slotCheck, p.slotResults = nil, nil
 	if check.result.err != nil || !check.result.healthy {
+		p.slotCheck, p.slotResults = nil, nil
 		p.slotGaveUp = true
 		return nil
 	}
+	if p.slotID != p.offerID {
+		// The offer moved on and no check of its release could start.
+		return nil
+	}
+	p.slotCheck, p.slotResults = nil, nil
 	return results
 }
 

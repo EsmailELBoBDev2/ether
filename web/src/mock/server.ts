@@ -2702,6 +2702,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const booksIcon = `data:image/svg+xml,${encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#6d28d9"/><path d="M14 17h9a9 9 0 0 1 9 9v23a9 9 0 0 0-9-9h-9zm36 0h-9a9 9 0 0 0-9 9v23a9 9 0 0 1 9-9h9z" fill="none" stroke="#f5f3ff" stroke-width="3.5" stroke-linejoin="round"/></svg>',
   )}`;
+  const audiobookshelfIcon = `data:image/svg+xml,${encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#92400e"/><path d="M18 34a14 14 0 0 1 28 0v10a4 4 0 0 1-4 4h-3V35h7M18 35h7v13h-3a4 4 0 0 1-4-4z" fill="none" stroke="#fef3c7" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  )}`;
+  const mockAudiobookshelf = {
+    enabled: true,
+    configured: true,
+    values: {
+      serverUrl: "https://audio.home.example",
+      apiToken: "Saved",
+    } as Record<string, unknown>,
+  };
   const mockArrTitles = new Set<string>();
   const arrDemoTitle = opts.arrDemo ? catalog.find((title) => title.type === "movie") : undefined;
   const mockArr: {
@@ -3444,6 +3455,31 @@ export function createFakeServer(opts: FakeOptions = {}) {
   }
   function mockLibraries(method: string, seg: string[], url: URL, body: unknown): Response {
     const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+    if (seg[0] === "plugins" && seg[2] === "content-integrations") {
+      if (method === "POST" && seg[4] === "test") return json({ ok: true });
+      if (seg[1] === "audiobookshelf" && seg[3] === "audiobookshelf") {
+        if (method === "PUT") {
+          if (typeof b.enabled === "boolean") mockAudiobookshelf.enabled = b.enabled;
+          if (b.settings && typeof b.settings === "object") {
+            const next = {
+              ...mockAudiobookshelf.values,
+              ...(b.settings as Record<string, unknown>),
+            };
+            if (next.apiToken && next.apiToken !== "Saved") next.apiToken = "Saved";
+            mockAudiobookshelf.values = next;
+            mockAudiobookshelf.configured = Boolean(next.serverUrl && next.apiToken);
+          }
+          return json({ ok: true });
+        }
+        if (method === "DELETE") {
+          mockAudiobookshelf.enabled = false;
+          mockAudiobookshelf.configured = false;
+          mockAudiobookshelf.values = { serverUrl: "", apiToken: "" };
+          return json({ ok: true });
+        }
+      }
+      return json({ ok: true });
+    }
     if (seg[0] === "plugins-setup") {
       if (!seg[1] && method === "GET") {
         const demoLibs = mockLibs.filter((l) => l.pluginId === "demo");
@@ -3690,6 +3726,54 @@ export function createFakeServer(opts: FakeOptions = {}) {
             enabled: true,
             libraries: [],
           },
+          ...(url.searchParams.get("includeDisabled") === "true"
+            ? (
+                [
+                  { kindKey: "audiobook", kindLabel: "Audiobooks", itemCount: 142 },
+                  { kindKey: "podcast", kindLabel: "Podcasts", itemCount: 38 },
+                ] as const
+              ).map(({ kindKey, kindLabel, itemCount }) => ({
+                id: `plugin:audiobookshelf:${kindKey}:audiobookshelf`,
+                name: "Audiobookshelf",
+                owner: "Audiobookshelf",
+                group: "plugin" as const,
+                pluginId: "audiobookshelf",
+                kindKey,
+                kindLabel,
+                mediaTypes: [kindKey],
+                health: mockAudiobookshelf.configured ? "ok" : "unknown",
+                enabled: mockAudiobookshelf.enabled,
+                logo: audiobookshelfIcon,
+                itemCount: mockAudiobookshelf.configured ? itemCount : undefined,
+                libraries: [{ id: 3, name: "Books" }],
+                service: {
+                  key: "audiobookshelf",
+                  role: "catalog" as const,
+                  description: "Sync audiobooks and podcasts from your Audiobookshelf server.",
+                  configured: mockAudiobookshelf.configured,
+                  lastSync: mockAudiobookshelf.configured
+                    ? new Date(Date.now() - 2 * 3600_000).toISOString()
+                    : undefined,
+                  testRoute: "/ether/v1/setup/test",
+                  requiredFields: ["serverUrl", "apiToken"],
+                  fields: [
+                    {
+                      key: "serverUrl",
+                      type: "string",
+                      title: "Server URL",
+                      description: "Base URL of your Audiobookshelf server.",
+                    },
+                    {
+                      key: "apiToken",
+                      type: "string",
+                      kind: "secret",
+                      title: "API token",
+                    },
+                  ],
+                  values: { ...mockAudiobookshelf.values },
+                },
+              }))
+            : []),
           {
             id: "plugin:demo:qobuz",
             name: "Qobuz",
@@ -3835,6 +3919,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
             })),
         ]
           .filter((source) => {
+            if ("service" in source && source.service) {
+              return !source.pluginId || extendMock.pluginEnabled(source.pluginId) !== false;
+            }
             if (source.pluginId) {
               const enabled = extendMock.pluginEnabled(source.pluginId);
               return (
@@ -3851,21 +3938,27 @@ export function createFakeServer(opts: FakeOptions = {}) {
           })
           .map((source) => ({
             ...source,
-            enabled: source.pluginId
-              ? extendMock.pluginEnabled(source.pluginId) === true
-              : source.id === "tvdb"
-                ? metadataSources().some((entry) => entry.id === "tvdb" && entry.configured)
-                : true,
-            libraries: mockLibs
-              .filter(
-                (lib) =>
-                  (source.group === "plugin" &&
-                    "kindKey" in source &&
-                    lib.pluginId === source.pluginId &&
-                    lib.kindKey === source.kindKey) ||
-                  ((hydrateLib(lib).sources ?? []) as string[]).includes(source.id),
-              )
-              .map((lib) => ({ id: lib.id, name: lib.name })),
+            enabled:
+              "service" in source && source.service
+                ? source.enabled
+                : source.pluginId
+                  ? extendMock.pluginEnabled(source.pluginId) === true
+                  : source.id === "tvdb"
+                    ? metadataSources().some((entry) => entry.id === "tvdb" && entry.configured)
+                    : true,
+            libraries:
+              "service" in source && source.service && source.libraries.length > 0
+                ? source.libraries
+                : mockLibs
+                    .filter(
+                      (lib) =>
+                        (source.group === "plugin" &&
+                          "kindKey" in source &&
+                          lib.pluginId === source.pluginId &&
+                          lib.kindKey === source.kindKey) ||
+                        ((hydrateLib(lib).sources ?? []) as string[]).includes(source.id),
+                    )
+                    .map((lib) => ({ id: lib.id, name: lib.name })),
           })),
       });
     if (seg[1] === "list" && method === "POST") {
@@ -4319,6 +4412,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     const route = `${method} /${seg.join("/")}`;
     if (
       (seg[0] === "libraries" && seg[1] !== "preview") ||
+      (seg[0] === "plugins" && seg[2] === "content-integrations") ||
       seg[0] === "plugins-setup" ||
       seg[0] === "arr-integrations"
     ) {

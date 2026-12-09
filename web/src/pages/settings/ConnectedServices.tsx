@@ -57,6 +57,7 @@ import {
   ContentIntegrationCards,
   ContentIntegrationPanel,
   contentServiceTab,
+  groupContentIntegrations,
   type ContentService,
 } from "./ContentIntegrations";
 import { LanguageFeatures } from "./LanguageFeatures";
@@ -671,19 +672,10 @@ export function ConnectedServices({
     () => void catalogue.reload(),
     contentServices.some((source) => source.enabled && source.health === "loading") ? 5000 : null,
   );
-  const enrichmentByProvider = new Map<string, ContentService>();
-  for (const source of contentServices) {
-    if (source.service.role !== "enrichment") continue;
-    const key = `${source.pluginId}:${source.service.key}`;
-    if (!enrichmentByProvider.has(key)) enrichmentByProvider.set(key, source);
-  }
-  const displayedContentServices = [
-    ...contentServices.filter((source) => source.service.role === "catalog"),
-    ...enrichmentByProvider.values(),
-  ];
-  const cataloguePlugins = catalogueGroups(
-    (catalogue.data ?? []).filter((source) => source.pluginId && !source.service),
+  const { displayedContentServices, plainPluginSources } = groupContentIntegrations(
+    catalogue.data ?? [],
   );
+  const cataloguePlugins = catalogueGroups(plainPluginSources);
   const descriptors = registry.descriptors.filter(isPluginDescriptor);
   const subtitlePlugins = (installed.data?.plugins ?? []).flatMap((plugin) => {
     const descriptor = descriptors.find((provider) => provider.owner === plugin.id);

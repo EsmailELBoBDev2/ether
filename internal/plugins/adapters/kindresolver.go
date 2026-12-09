@@ -264,7 +264,11 @@ func (r *KindResolver) sourceURLAuthorizer(pluginID string) func(context.Context
 		return nil
 	}
 	return func(ctx context.Context, u *url.URL) (context.Context, error) {
-		ctx, _, err := r.mgr.AuthorizeLiveStreamURL(ctx, pluginID, u)
+		// The destination grant covers the host and port. Leave any URL
+		// credentials on the outgoing request for the upstream source.
+		target := *u
+		target.User = nil
+		ctx, _, err := r.mgr.AuthorizeLiveStreamURL(ctx, pluginID, &target)
 		return ctx, err
 	}
 }

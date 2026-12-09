@@ -3,9 +3,12 @@ package adapters
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 type captureDebridBackend struct {
@@ -63,6 +66,14 @@ func TestKindResolverReleaseExplicitSelectorsEnableAllowNonVideo(t *testing.T) {
 	// Default HTTP client must honour request context without a whole-body timeout.
 	if kr.http.Timeout != 0 {
 		t.Fatalf("NewKindResolver default HTTP Timeout = %v, want 0", kr.http.Timeout)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "file:///media", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kr.http.Do(req); !errors.Is(err, safefetch.ErrBlocked) {
+		t.Fatalf("expected guarded media transport, got %v", err)
 	}
 
 	idx0 := 0

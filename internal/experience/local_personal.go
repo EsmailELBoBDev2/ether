@@ -234,7 +234,7 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 	if s.d.LocalPersonal == nil {
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
-	needsPostFilter := q.Watched != nil || q.Favorite != nil || q.AdjacentTo != 0 || q.StartAt != 0 ||
+	needsPostFilter := q.Favorite != nil || q.AdjacentTo != 0 || q.StartAt != 0 ||
 		(q.Sort != "" && q.Sort != core.SortTitle && q.Sort != core.SortAdded) ||
 		(q.Sort == core.SortTitle && q.Desc) ||
 		(q.Sort == core.SortAdded && !q.Desc) ||
@@ -255,30 +255,37 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 			return page, nil
 		}
 	}
-	allQ := q
-	allQ.Offset = 0
-	allQ.Limit = 5000
-	page, err := s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, allQ)
-	if err != nil {
-		return core.Page{}, err
-	}
+	batch := q
+	batch.Offset = 0
+	batch.Limit = 200
 	check := q
+	check.Watched = nil // The stored listing applied it before paging.
 	if strings.EqualFold(check.Level, "folder") {
 		// The Folders view lists root folders alongside root personal videos.
 		check.Level = ""
 	}
 	var kept []core.Title
-	for _, item := range page.Items {
-		if !TitleAllowed(s.d.Visibility.Policy, v, &item) {
-			continue
+	for {
+		page, err := s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, batch)
+		if err != nil {
+			return core.Page{}, err
 		}
-		ok, e := s.matchesUserQuery(ctx, v, item, check)
-		if e != nil {
-			return core.Page{}, e
+		for _, item := range page.Items {
+			if !TitleAllowed(s.d.Visibility.Policy, v, &item) {
+				continue
+			}
+			ok, err := s.matchesUserQuery(ctx, v, item, check)
+			if err != nil {
+				return core.Page{}, err
+			}
+			if ok {
+				kept = append(kept, item)
+			}
 		}
-		if ok {
-			kept = append(kept, item)
+		if len(page.Items) < batch.Limit {
+			break
 		}
+		batch.After = page.Items[len(page.Items)-1].Key
 	}
 	if err := s.sortTitles(ctx, kept, q); err != nil {
 		return core.Page{}, err

@@ -632,18 +632,27 @@ func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, li
 	if offset < 0 {
 		offset = 0
 	}
-	q := `SELECT f.id, f.root_id, r.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, f.mtime, f.probe, COALESCE(pf.id, 0)
+	q := `SELECT f.id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, f.mtime, f.probe, COALESCE(pf.id, 0)
 		FROM local_personal p
 		JOIN local_files f ON f.id=p.file_id
-		JOIN local_roots r ON r.id=f.root_id
-		LEFT JOIN local_personal_folders pf ON pf.library_id=r.library_id AND pf.path=p.parent_path
-		WHERE f.match_state='personal'`
+		LEFT JOIN local_personal_folders pf ON pf.library_id=p.library_id AND pf.path=p.parent_path
+		WHERE 1=1`
 	var args []any
 	if libraryID != 0 {
-		q += ` AND r.library_id=?`
+		q += ` AND p.library_id=?`
 		args = append(args, int64(libraryID))
 	}
-	q, args = s.appendAllowedLibrariesFilter(ctx, "", q, args)
+	if allowed, restricted := core.CatalogViewerAllowedLibraries(ctx); restricted {
+		if len(allowed) == 0 || (libraryID != 0 && !slices.Contains(allowed, libraryID)) {
+			return nil, nil
+		}
+		if libraryID == 0 {
+			q += ` AND p.library_id IN (` + personalPlaceholders(len(allowed)) + `)`
+			for _, id := range allowed {
+				args = append(args, int64(id))
+			}
+		}
+	}
 	q += ` ORDER BY p.folder_chain, p.title, p.file_id LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
 	return s.queryPersonalItems(ctx, q, args...)

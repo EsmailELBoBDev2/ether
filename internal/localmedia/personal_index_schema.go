@@ -1,6 +1,8 @@
 package localmedia
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -10,6 +12,8 @@ import (
 // the scope in the ordered index lets subtree reads seek by title or date
 // without sorting the subtree or walking unrelated folders.
 const personalIndexSchema = `
+CREATE INDEX local_personal_library_chain ON local_personal(library_id, folder_chain, title, file_id);
+CREATE INDEX local_personal_parent_date ON local_personal(library_id, parent_path, mtime, file_id);
 CREATE TABLE local_personal_entries (
 	library_id BIGINT NOT NULL,
 	scope TEXT NOT NULL,
@@ -46,14 +50,27 @@ func personalEntryInsert(seed string) string {
 	SELECT library_id, scope, kind, entry_id, direct, title, mtime FROM scopes;`
 }
 
-func personalIndexMigration(dialect store.Dialect) string {
-	migration := personalIndexSchema +
-		personalEntryInsert(`SELECT library_id, parent_path, 0, id, 1, name, CAST(0 AS BIGINT) FROM local_personal_folders`) +
+const personalEntriesTable = "local_personal_entries"
+const personalCountsTable = "local_personal_counts"
+
+func personalIndexBackfill() string {
+	return personalEntryInsert(`SELECT library_id, parent_path, 0, id, 1, name, CAST(0 AS BIGINT) FROM local_personal_folders`) +
 		personalEntryInsert(`SELECT library_id, parent_path, 1, file_id, 1, title, mtime FROM local_personal`) + `
 	INSERT INTO local_personal_counts
 	SELECT library_id, scope, kind, direct, COUNT(*) FROM local_personal_entries
 	GROUP BY library_id, scope, kind, direct;
 	`
+}
+
+func restorePersonalIndex(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+	return func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM local_personal_counts; DELETE FROM local_personal_entries;`+personalIndexBackfill())
+		return err
+	}, nil
+}
+
+func personalIndexMigration(dialect store.Dialect) string {
+	migration := personalIndexSchema + personalIndexBackfill()
 	trigger := func(table, event, suffix, body string) string {
 		name := table + "_" + suffix
 		if dialect == store.Postgres {
@@ -65,7 +82,7 @@ func personalIndexMigration(dialect store.Dialect) string {
 		return fmt.Sprintf(`CREATE TRIGGER %s AFTER %s ON %s BEGIN %s END;`, name, event, table, body)
 	}
 
-	const entries = "local_personal_entries"
+	const entries = personalEntriesTable
 	migration += trigger(entries, "INSERT", "add_count", `
 		INSERT INTO local_personal_counts(library_id, scope, kind, direct, total)
 		VALUES(NEW.library_id, NEW.scope, NEW.kind, NEW.direct, 1)

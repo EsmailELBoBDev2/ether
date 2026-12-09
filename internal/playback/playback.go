@@ -1624,7 +1624,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	if kind != nil {
 		g, err = m.openKindInitial(ctx, s, admit)
 	} else {
-		g, err = m.selectInitial(ctx, s, profile, admit)
+		g, err = m.selectInitial(allowStagedHealth(ctx, s), s, profile, admit)
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		var relID string
@@ -1723,6 +1723,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		m.Stop(old)
 	}
 	m.reg.poke()
+	m.watchStagedHealth(s, s.current())
 	m.saveResume(ctx, s, g)
 	if rec, ok := m.deps.Cache.(core.CacheProvenanceRecorder); ok {
 		rec.RecordProvenance(core.CacheProvenance{ReleaseID: g.releaseID(), RatingKey: s.title.Key, File: g.src.Name(), Size: g.src.Size(), Source: releaseLabel(g.res.Release), Indexer: g.res.Release.Indexer, Origin: sourceOrigin(g.src, g.res.Release), Title: cacheTitle(*s.title), Cause: core.CacheCausePlaying, Play: true})

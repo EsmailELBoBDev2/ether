@@ -351,7 +351,7 @@ func (s *Service) preferReadyVelaVideoCopy(ctx context.Context, req core.Resolve
 			(c.rel.Info.Height >= 720 || c.rel.Info.Height == lead.rel.Info.Height) &&
 			(videoOff || c.rel.Info.Height >= lead.rel.Info.Height) &&
 			sameDevicePreferenceBand(c, lead, true) && c.policy.Fallback <= lead.policy.Fallback &&
-			(!lead.localFirst || c.localFirst) && (!lead.subtitlePriority || c.subtitlePriority) &&
+			(!lead.localFirst || c.localFirst) &&
 			c.keys.sourceBand <= lead.keys.sourceBand &&
 			(!lead.langOK || c.langOK) && !c.identityConflict && !c.belowScore && !c.fallback && !c.starved &&
 			c.keys.addonOrder == 0 && !c.rel.OpensOnDemand() && (c.localFirst || c.verified || s.candidateKnownCached(c) || vault.KeyOf(c.rel) != "") {

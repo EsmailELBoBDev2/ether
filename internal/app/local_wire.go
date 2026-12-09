@@ -46,16 +46,17 @@ func (a *App) localRunner() *localmedia.Runner {
 	}
 	search := newLocalTMDBSearch(a.tmdb)
 	r := localmedia.NewRunner(svc, localmedia.RunnerOptions{
-		Searcher:       search,
-		EpisodeChecker: search.EpisodeExists,
-		ArrForRoot:     a.localArrForRoot,
-		ResolveNFO:     a.resolveLocalNFO,
-		Materialize:    a.materializeLocalTitles,
-		Gate:           &localPlaybackGate{app: a},
-		ProbeFile:      a.probeLocalFile,
-		OnScanFinished: a.maybeMigrateArrFileReleases,
-		OnPlayed:       a.warmLocalMarkers,
-		Logger:         a.log,
+		Searcher:        search,
+		EpisodeChecker:  search.EpisodeExists,
+		ArrForRoot:      a.localArrForRoot,
+		ResolveNFO:      a.resolveLocalNFO,
+		Materialize:     a.materializeLocalTitles,
+		Gate:            &localPlaybackGate{app: a},
+		ProbeFile:       a.probeLocalFile,
+		ExpectedRuntime: search.ExpectedRuntime,
+		OnScanFinished:  a.maybeMigrateArrFileReleases,
+		OnPlayed:        a.warmLocalMarkers,
+		Logger:          a.log,
 	})
 	a.localFilesRunner = r
 	return r

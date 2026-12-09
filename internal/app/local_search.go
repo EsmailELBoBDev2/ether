@@ -6,8 +6,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
@@ -285,4 +287,41 @@ func (s *localTMDBSearch) EpisodeExists(ctx context.Context, ids identify.IDs, s
 		s.mu.Unlock()
 	}
 	return eps[episode], true
+}
+
+// ExpectedRuntime reads the known runtime for an automatic folder match.
+// The TMDB client caches the details also used by search and materialization.
+func (s *localTMDBSearch) ExpectedRuntime(ctx context.Context, p localmedia.Proposal) time.Duration {
+	id := p.Candidates[0].TMDB
+	if !s.available() || id <= 0 {
+		return 0
+	}
+	if p.Kind == "movie" {
+		if d, err := s.client.MovieDetails(ctx, id); err == nil {
+			return time.Duration(d.Runtime) * time.Minute
+		}
+		return 0
+	}
+	if p.Season < 0 || len(p.Episodes) == 0 {
+		return 0
+	}
+	d, err := s.client.SeasonDetails(ctx, id, p.Season)
+	if err != nil {
+		return 0
+	}
+	var total time.Duration
+	for _, number := range p.Episodes {
+		var runtime time.Duration
+		for _, ep := range d.Episodes {
+			if ep.EpisodeNumber == number && ep.Runtime != nil {
+				runtime = time.Duration(*ep.Runtime) * time.Minute
+				break
+			}
+		}
+		if runtime <= 0 {
+			return 0
+		}
+		total += runtime
+	}
+	return total
 }

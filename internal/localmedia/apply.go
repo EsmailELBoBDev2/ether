@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -164,26 +165,17 @@ func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64) ([]stri
 	return dirs, rows.Err()
 }
 
-// FilesNeedingIdentify lists unresolved files and their sidecar context.
-func (s *Service) FilesNeedingIdentify(ctx context.Context, rootID int64, dir string) ([]Entry, error) {
+// filesNeedingIdentify lists unresolved files and their sidecar context.
+func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string) ([]File, error) {
 	files, err := s.ListFilesInDir(ctx, rootID, dir)
 	if err != nil {
 		return nil, err
 	}
-	var out []Entry
-	for _, f := range files {
+	return slices.DeleteFunc(files, func(f File) bool {
 		unresolved := f.MatchState == StateUnmatched || f.MatchState == StateNeedsLook ||
 			(f.MatchState == StateMatched && f.MatchSource == "nfo" && f.TitleKey == 0)
-		if !unresolved || f.Manual || f.Unreadable || !f.MissingSince.IsZero() {
-			continue
-		}
-		out = append(out, Entry{
-			RootID: strconv.FormatInt(f.RootID, 10), RelPath: f.RelPath,
-			DiskRelPath: f.DiskRelPath, Size: f.Size, ModTime: f.ModTime,
-			Key: f.Key, Kind: f.Kind, Unreadable: f.Unreadable,
-		})
-	}
-	return out, nil
+		return !unresolved || f.Manual || f.Unreadable || !f.MissingSince.IsZero()
+	}), nil
 }
 
 // clearMatchTx resets a file to unmatched, dropping candidates and personal
@@ -748,9 +740,9 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='matched', match_source=?,
 			confidence=?, match_kind=?, title_key=?, tmdb=?, imdb=?, tvdb=?, anidb=?, season=?,
-			edition='', version_group=?, extra_type=?, extra_of=?, updated_at=? WHERE id=?`,
+			edition='', version_group=?, extra_type=?, extra_of=?, runtime_reviewed=?, updated_at=? WHERE id=?`,
 			p.Source, conf, p.Kind, int64(key), c.TMDB, c.IMDB, c.TVDB, c.AniDB, season,
-			p.VersionGroup, p.ExtraType, p.ExtraOf, now, f.ID); err != nil {
+			p.VersionGroup, p.ExtraType, p.ExtraOf, b2i(p.runtimeReviewed), now, f.ID); err != nil {
 			return err
 		}
 		if p.Edition != "" {

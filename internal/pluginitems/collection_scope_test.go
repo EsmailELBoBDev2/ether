@@ -111,13 +111,13 @@ func TestIndexedCollectionPagesAndPlaylistGrants(t *testing.T) {
 		t.Fatalf("search = %+v, %v", search, err)
 	}
 	grants := []PlaylistGrant{{CollectionID: 7}}
-	members, positions, more, err := s.GrantedPlaylistPage(ctx, BrowseQuery{LibraryID: 10, AnyLevel: true}, list, grants, -1, 1)
-	if err != nil || len(members) != 1 || members[0].ID != child || positions[0] != 5 || !more {
-		t.Fatalf("first playlist page = %+v, %v, %v, %v", members, positions, more, err)
+	members, positions, nextPosition, err := s.GrantedPlaylistPage(ctx, BrowseQuery{LibraryID: 10, AnyLevel: true}, list, grants, -1, 1, 0)
+	if err != nil || len(members) != 1 || members[0].ID != child || positions[0] != 5 || nextPosition != 5 {
+		t.Fatalf("first playlist page = %+v, %v, %v, %v", members, positions, nextPosition, err)
 	}
-	members, positions, more, err = s.GrantedPlaylistPage(ctx, BrowseQuery{LibraryID: 10, AnyLevel: true}, list, grants, positions[0], 1)
-	if err != nil || len(members) != 1 || members[0].ID != "elsewhere" || positions[0] != 5000 || more {
-		t.Fatalf("next playlist page = %+v, %v, %v, %v", members, positions, more, err)
+	members, positions, nextPosition, err = s.GrantedPlaylistPage(ctx, BrowseQuery{LibraryID: 10, AnyLevel: true}, list, grants, positions[0], 1, 0)
+	if err != nil || len(members) != 1 || members[0].ID != "elsewhere" || positions[0] != 5000 || nextPosition != -1 {
+		t.Fatalf("next playlist page = %+v, %v, %v, %v", members, positions, nextPosition, err)
 	}
 
 	field := q

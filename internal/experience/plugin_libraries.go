@@ -1510,6 +1510,9 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 					checkpoint(curOffset, cursor)
 				}
 			}
+			if lib.Source == core.LibraryCollection && offset-curOffset > 256 {
+				return core.Page{Items: []core.Title{}, ScanTruncated: true}, nil
+			}
 			for curOffset < offset {
 				step := min(offset-curOffset, 500)
 				page, err := s.d.PluginLibraries.Browse(ctx, lib, stepQ, cursor, step)
@@ -1593,6 +1596,10 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		scanned += len(page.Items)
 		if q.PluginScanLimit > 0 && scanned >= q.PluginScanLimit {
 			scanTruncated = len(permitted) < limit
+			break
+		}
+		if lib.Source == core.LibraryCollection && !needAll && (len(permitted) >= limit || scanned >= 512) {
+			scanTruncated = true
 			break
 		}
 		if !needAll && len(permitted) >= limit && q.NoTotal {
@@ -1679,6 +1686,17 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		}
 		query := q
 		query.Filter.MaxContentRating = tightenRating(q.Filter.MaxContentRating, v.MaxContentRating)
+		// The SQL position window is a hard candidate budget, including
+		// rows rejected by grants or a rating cap. Any custom client sort
+		// operates only on this bounded window.
+		const grantedChildBudget = 512
+		bounded := q.ChildScanLimit > 0 || q.Sort != "" || query.Filter.MaxContentRating != ""
+		if bounded {
+			query.ChildScanLimit = grantedChildBudget
+			if q.ChildScanLimit > 0 {
+				query.ChildScanLimit = min(q.ChildScanLimit, grantedChildBudget)
+			}
+		}
 		viewerCtx := core.WithCatalogViewer(core.WithDiscoverabilityRules(ctx), v)
 		viewerCtx = context.WithValue(viewerCtx, pluginPlaylistPageKey{}, true)
 		fetch := func(cursor string, limit int) (PluginBrowsePage, bool, error) {
@@ -1689,11 +1707,34 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		if listOrder {
 			batchSize = min(limit, 200)
 		}
-		first, handled, err := fetch("", batchSize)
+		initialLimit := batchSize
+		if bounded {
+			initialLimit = query.ChildScanLimit
+		}
+		first, handled, err := fetch("", initialLimit)
 		if err != nil {
 			return core.Page{}, err
 		}
 		if handled {
+			if bounded {
+				// A subtree probe must return a complete result or decline.
+				if q.ChildScanLimit > 0 && first.NextCursor != "" {
+					return core.Page{ScanTruncated: true}, nil
+				}
+				items, err := s.filterPluginTitles(ctx, v, allowedChildren(first.Items), q)
+				if err != nil {
+					return core.Page{}, err
+				}
+				if q.Sort != "" {
+					if err := s.sortTitles(ctx, items, q); err != nil {
+						return core.Page{}, err
+					}
+				}
+				page, err := slicePluginTitles(items, q)
+				page.TotalExact = first.NextCursor == ""
+				page.ScanTruncated = first.NextCursor != ""
+				return page, err
+			}
 			read := func(prefix string, checkpoint func(int, string)) (core.Page, error) {
 				page := first
 				if prefix != "" {
@@ -1715,7 +1756,7 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 						}
 					}
 				}
-				for {
+				for windows := 0; ; windows++ {
 					batch, err := s.filterPluginTitles(ctx, v, allowedChildren(page.Items), q)
 					if err != nil {
 						return core.Page{}, err
@@ -1728,6 +1769,9 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 					}
 					if page.NextCursor == "" {
 						break
+					}
+					if windows == 3 {
+						return core.Page{Items: out, Total: matched, ScanTruncated: true}, nil
 					}
 					checkpoint(matched, page.NextCursor)
 					if listOrder && len(out) == limit {

@@ -72,6 +72,9 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	if q.ReleaseFrom != nil {
 		tally.totalExact = false
 	}
+	if q.CollectionID > 0 {
+		return s.skipCollectionBrowse(ctx, q, col, kind, desc, n, tally)
+	}
 	q.seek = true
 	if kind == "field" {
 		tally.emptyMatchFirst = nil
@@ -92,9 +95,6 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	}
 
 	pageWhere, args := plan.fullWhereAndArgs()
-	if q.CollectionID > 0 {
-		pageWhere, args = plan.baseWhere, plan.baseArgs
-	}
 	pageArgs := append([]any(nil), args...)
 	if hasCursor {
 		where, args := q.browseKeyset(col, kind, desc, parsed)
@@ -103,11 +103,6 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	}
 	querySQL := browseBoundarySQL(col, desc, pageWhere)
 	queryArgs := append(append([]any(nil), pageArgs...), n-1)
-	if q.CollectionID > 0 {
-		querySQL, queryArgs = plan.pageSQLAndArgs(store.DialectOf(s.db) == store.Postgres, "r.item_ref, r."+col, pageWhere, pageArgs, browseOrderBy(col, desc), 2)
-		querySQL += " OFFSET ?"
-		queryArgs = append(queryArgs, n-1)
-	}
 	rows, err := s.db.QueryContext(ctx, querySQL, queryArgs...)
 	if err != nil {
 		return "", 0, false, err
@@ -125,11 +120,6 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		}
 		var total int
 		countSQL := "SELECT COUNT(*) FROM plugin_items i WHERE " + pageWhere
-		if q.CollectionID > 0 {
-			where, args := collectionPredicate(q.CollectionID, q.LibraryID)
-			countSQL = "SELECT COUNT(*) FROM " + collectionIndexSource(store.DialectOf(s.db) == store.Postgres, "") + " WHERE " + where + " AND " + pageWhere
-			pageArgs = append(args, pageArgs...)
-		}
 		err := s.db.QueryRowContext(ctx, countSQL, pageArgs...).Scan(&total)
 		return "", total, err == nil, err
 	}

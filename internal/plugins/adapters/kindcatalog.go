@@ -1041,7 +1041,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		CheapTotal:   q.CheapTotal,
 		Policy:       policy,
 		LibraryID:    rec.LibraryID,
-		CollectionID: lib.CollectionID, ScopePolicy: scopePolicy,
+		CollectionID: lib.CollectionID, CollectionOffset: q.Offset, ScopePolicy: scopePolicy,
 		ViewerID:         core.CatalogViewerID(ctx),
 		Level:            level,
 		Levels:           levels,
@@ -1767,7 +1767,7 @@ func (c *KindCatalog) GrantedPlaylistChildren(ctx context.Context, parent core.R
 	}
 	query := pluginitems.BrowseQuery{LibraryID: libID, AnyLevel: true, Policy: policy, ViewerID: core.CatalogViewerID(ctx),
 		MaxContentRating: q.Filter.MaxContentRating}
-	members, positions, more, err := c.items.GrantedPlaylistPage(ctx, query, item.Ref, grants, after, limit)
+	members, positions, next, err := c.items.GrantedPlaylistPage(ctx, query, item.Ref, grants, after, limit, q.ChildScanLimit)
 	if err != nil {
 		return experience.PluginBrowsePage{}, true, err
 	}
@@ -1777,8 +1777,8 @@ func (c *KindCatalog) GrantedPlaylistChildren(ctx context.Context, parent core.R
 		titles[idx].Disc = 0
 	}
 	page := experience.PluginBrowsePage{Items: titles}
-	if more && len(positions) > 0 {
-		page.NextCursor = strconv.Itoa(positions[len(positions)-1])
+	if next >= 0 {
+		page.NextCursor = strconv.Itoa(next)
 	}
 	return page, true, nil
 }

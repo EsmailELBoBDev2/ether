@@ -1598,6 +1598,9 @@ func (s *Service) Close() {
 	if s.bgCancel != nil {
 		s.bgCancel()
 	}
+	if s.playlistIndexDone != nil {
+		<-s.playlistIndexDone
+	}
 	s.workersMu.Lock()
 	var toWait []*syncWorker
 	var drains []chan struct{}

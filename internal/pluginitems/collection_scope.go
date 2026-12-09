@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS plugin_collection_tallies (
     total BIGINT NOT NULL,
     PRIMARY KEY (collection_id,library_id,level,root)
 );
+CREATE TABLE IF NOT EXISTS plugin_collection_anchor_state (collection_id BIGINT PRIMARY KEY,valid INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS plugin_collection_revisions (
     collection_id BIGINT PRIMARY KEY,
     revision BIGINT NOT NULL
@@ -61,6 +62,16 @@ const collectionTallyRebuildSQL = `INSERT INTO plugin_collection_tallies(collect
 	SELECT collection_id,library_id,level,CASE WHEN parent_ref='' THEN 1 ELSE 0 END,COUNT(*) FROM plugin_collection_items`
 const collectionTallyGroupSQL = ` GROUP BY collection_id,library_id,level,CASE WHEN parent_ref='' THEN 1 ELSE 0 END`
 
+const invalidateCollectionAnchorsOnUpdate = `UPDATE plugin_collection_anchor_state SET valid=0
+    WHERE valid=1 AND (OLD.library_id<>NEW.library_id OR OLD.level<>NEW.level OR OLD.parent_ref<>NEW.parent_ref
+        OR OLD.sort_title<>NEW.sort_title OR OLD.added_at<>NEW.added_at OR OLD.released<>NEW.released
+        OR OLD.year<>NEW.year OR OLD.rating<>NEW.rating OR OLD.idx<>NEW.idx)
+    AND collection_id IN(SELECT collection_id FROM plugin_collection_items WHERE item_ref=OLD.item_ref);`
+const invalidateCollectionAnchorsOnInsert = `UPDATE plugin_collection_anchor_state SET valid=0
+    WHERE valid=1 AND collection_id IN(SELECT collection_id FROM plugin_collection_items WHERE item_ref=NEW.item_ref AND live=0);`
+const invalidateCollectionAnchorsOnDelete = `UPDATE plugin_collection_anchor_state SET valid=0
+    WHERE valid=1 AND collection_id IN(SELECT collection_id FROM plugin_collection_items WHERE item_ref=OLD.item_ref AND live=1);`
+
 const collectionItemUpdate = `UPDATE plugin_collection_items
     SET library_id=NEW.library_id, level=NEW.level, parent_ref=NEW.parent_ref,
         sort_title=NEW.sort_title, added_at=NEW.added_at, released=NEW.released,
@@ -80,19 +91,21 @@ func init() {
 	}
 	ddl += `CREATE INDEX IF NOT EXISTS plugin_collection_levels ON plugin_collection_items(collection_id,library_id,level,parent_ref) WHERE live=1;`
 	store.Register("pluginitems", 33, ddl+`
-CREATE TRIGGER IF NOT EXISTS plugin_collection_item_insert AFTER INSERT ON plugin_items BEGIN `+collectionItemUpdate+collectionTallyAdd+` END;
-CREATE TRIGGER IF NOT EXISTS plugin_collection_item_update AFTER UPDATE OF `+collectionItemSortColumns+` ON plugin_items BEGIN `+collectionTallySubtract+collectionItemUpdate+collectionTallyAdd+` END;
-CREATE TRIGGER IF NOT EXISTS plugin_collection_item_delete AFTER DELETE ON plugin_items BEGIN `+collectionTallySubtract+collectionItemDelete+` END;
+CREATE TRIGGER IF NOT EXISTS plugin_collection_item_insert AFTER INSERT ON plugin_items BEGIN `+invalidateCollectionAnchorsOnInsert+collectionItemUpdate+collectionTallyAdd+` END;
+CREATE TRIGGER IF NOT EXISTS plugin_collection_item_update AFTER UPDATE OF `+collectionItemSortColumns+` ON plugin_items BEGIN `+invalidateCollectionAnchorsOnUpdate+collectionTallySubtract+collectionItemUpdate+collectionTallyAdd+` END;
+CREATE TRIGGER IF NOT EXISTS plugin_collection_item_delete AFTER DELETE ON plugin_items BEGIN `+invalidateCollectionAnchorsOnDelete+collectionTallySubtract+collectionItemDelete+` END;
 `)
 	pgDDL := strings.NewReplacer("item_ref TEXT", `item_ref TEXT COLLATE "C"`, "sort_title TEXT", `sort_title TEXT COLLATE "C"`).Replace(ddl)
 	store.RegisterDialect("pluginitems", 33, store.Postgres, pgDDL+`
 CREATE OR REPLACE FUNCTION plugin_sync_collection_item() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
-        `+collectionTallySubtract+collectionItemDelete+`
+        `+invalidateCollectionAnchorsOnDelete+collectionTallySubtract+collectionItemDelete+`
     ELSE
         IF TG_OP = 'UPDATE' THEN
-            `+collectionTallySubtract+`
+            `+invalidateCollectionAnchorsOnUpdate+collectionTallySubtract+`
+        ELSE
+            `+invalidateCollectionAnchorsOnInsert+`
         END IF;
         `+collectionItemUpdate+collectionTallyAdd+`
     END IF;
@@ -146,6 +159,9 @@ func (s *Service) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id i
 			return err
 		}
 	}
+	if err := rebuildCollectionAnchors(ctx, tx, id, len(refs) > 0); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_revisions(collection_id,revision) VALUES(?,1)
 		ON CONFLICT(collection_id) DO UPDATE SET revision=plugin_collection_revisions.revision+1`, id)
 	return err
@@ -186,7 +202,11 @@ func collectionPredicate(collectionID int64, libraryID core.LibraryID) (string, 
 const CollectionSearchBudget = 2048
 
 func collectionSearchSource(isPG bool, q SearchQuery) (string, []any) {
-	window := `(SELECT item_ref FROM plugin_collection_items
+	from := "plugin_collection_items"
+	if !isPG {
+		from += " INDEXED BY plugin_collection_ref_order"
+	}
+	window := `(SELECT item_ref FROM ` + from + `
 		WHERE collection_id=? AND live=1 AND library_id=?
 		ORDER BY item_ref LIMIT ?) r`
 	return collectionItemJoin(isPG, window), []any{q.CollectionID, int64(q.LibraryID), CollectionSearchBudget}

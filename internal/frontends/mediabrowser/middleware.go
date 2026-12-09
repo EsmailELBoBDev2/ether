@@ -127,6 +127,11 @@ func (i *instance) routeMiddleware(rt route.Route, next http.Handler) http.Handl
 				ctx = frontend.WithRequestMemo(ctx)
 			}
 			r = r.WithContext(ctx)
+		} else if rt.Pattern == "/Items/{id}/PlaybackInfo" && frontend.RequestMemoFrom(r.Context()) == nil {
+			// PlaybackInfo reads the same viewer and item visibility from
+			// authorization, the plan and the version list: read them once.
+			// The viewer's policy is then fixed for this one request.
+			r = r.WithContext(frontend.WithRequestMemo(r.Context()))
 		}
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead || rt.Pattern == "/Items/{id}/PlaybackInfo") && !reqmemo.Active(r.Context()) {
 			r = r.WithContext(reqmemo.With(r.Context()))

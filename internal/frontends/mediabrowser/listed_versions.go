@@ -122,7 +122,11 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 // configured version a list row named resolves here the first time it is
 // played; the offer check runs for that one item.
 func (i *instance) resolveSourceFor(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, handle string) (frontend.RatingKey, string, string, error) {
-	target, kind, tag, err := i.resolveSource(r, scope, handle)
+	return i.resolveSourceForStored(r, scope, key, handle, false)
+}
+
+func (i *instance) resolveSourceForStored(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, handle string, notStored bool) (frontend.RatingKey, string, string, error) {
+	target, kind, tag, err := i.resolveSourceStored(r, scope, handle, notStored)
 	if err == nil || key == 0 {
 		return target, kind, tag, err
 	}

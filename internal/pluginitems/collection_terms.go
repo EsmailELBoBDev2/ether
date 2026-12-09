@@ -80,15 +80,17 @@ END;
 
 func registerCollectionTermSorts() {
 	fields := []string{"added_at", "released", "year", "rating", "idx"}
-	var alter, indexes strings.Builder
+	var alterPG, indexes strings.Builder
+	var alterSQLite []string
 	var assigns, guarded []string
 	for _, field := range fields {
 		typ := "BIGINT"
 		if field == "rating" {
 			typ = "DOUBLE PRECISION"
 		}
-		fmt.Fprintf(&alter, "ALTER TABLE plugin_collection_terms ADD COLUMN %s %s NOT NULL DEFAULT 0;\n", field, typ)
-		fmt.Fprintf(&indexes, "CREATE INDEX plugin_collection_terms_%[1]s ON plugin_collection_terms(collection_id,library_id,term,%[1]s,item_ref);\n", field)
+		alterSQLite = append(alterSQLite, fmt.Sprintf("ALTER TABLE plugin_collection_terms ADD COLUMN %s %s NOT NULL DEFAULT 0;", field, typ))
+		fmt.Fprintf(&alterPG, "ALTER TABLE plugin_collection_terms ADD COLUMN IF NOT EXISTS %s %s NOT NULL DEFAULT 0;\n", field, typ)
+		fmt.Fprintf(&indexes, "CREATE INDEX IF NOT EXISTS plugin_collection_terms_%[1]s ON plugin_collection_terms(collection_id,library_id,term,%[1]s,item_ref);\n", field)
 		assigns = append(assigns, field+"=r."+field)
 		guarded = append(guarded, "OLD."+field+"<>NEW."+field)
 	}
@@ -101,31 +103,44 @@ func registerCollectionTermSorts() {
 		AND plugin_collection_terms.term=NEW.term AND plugin_collection_terms.sort_title=NEW.sort_title;`
 	columns := strings.Join(fields, ",")
 	changed := strings.Join(guarded, " OR ")
-	ddl := alter.String() + update + ";\n" + indexes.String()
-	store.Register("pluginitems", 45, ddl+`
-CREATE TRIGGER plugin_collection_term_sort_on_insert AFTER INSERT ON plugin_collection_terms BEGIN
+	ddl := update + ";\n" + indexes.String()
+	store.Register("pluginitems", 45, `SELECT 1;`)
+	store.RegisterSQLiteApply("pluginitems", 45, func(ctx context.Context, tx *sql.Tx) error {
+		for i, field := range fields {
+			if !hasColumnTx(ctx, tx, store.SQLite, "plugin_collection_terms", field) {
+				if _, err := tx.ExecContext(ctx, alterSQLite[i]); err != nil {
+					return err
+				}
+			}
+		}
+		_, err := tx.ExecContext(ctx, ddl+`
+CREATE TRIGGER IF NOT EXISTS plugin_collection_term_sort_on_insert AFTER INSERT ON plugin_collection_terms BEGIN
  `+updatePosting+`
 END;
-CREATE TRIGGER plugin_collection_term_sort_on_update AFTER UPDATE OF `+columns+` ON plugin_collection_items
+CREATE TRIGGER IF NOT EXISTS plugin_collection_term_sort_on_update AFTER UPDATE OF `+columns+` ON plugin_collection_items
 WHEN `+changed+` BEGIN
  `+updateMember+`
 END;`)
-	store.RegisterDialect("pluginitems", 45, store.Postgres, ddl+`
-CREATE FUNCTION plugin_collection_term_set_sort() RETURNS trigger LANGUAGE plpgsql AS $$
+		return err
+	})
+	store.RegisterDialect("pluginitems", 45, store.Postgres, alterPG.String()+ddl+`
+CREATE OR REPLACE FUNCTION plugin_collection_term_set_sort() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  SELECT `+columns+` INTO NEW.added_at,NEW.released,NEW.year,NEW.rating,NEW.idx
  FROM plugin_collection_items WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref;
  RETURN NEW;
 END;
 $$;
+DROP TRIGGER IF EXISTS plugin_collection_term_sort_on_insert ON plugin_collection_terms;
 CREATE TRIGGER plugin_collection_term_sort_on_insert BEFORE INSERT ON plugin_collection_terms
 FOR EACH ROW EXECUTE FUNCTION plugin_collection_term_set_sort();
-CREATE FUNCTION plugin_collection_term_sync_sort() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION plugin_collection_term_sync_sort() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  `+updateMember+`
  RETURN NULL;
 END;
 $$;
+DROP TRIGGER IF EXISTS plugin_collection_term_sort_on_update ON plugin_collection_items;
 CREATE TRIGGER plugin_collection_term_sort_on_update AFTER UPDATE OF `+columns+` ON plugin_collection_items
 FOR EACH ROW WHEN (`+changed+`) EXECUTE FUNCTION plugin_collection_term_sync_sort();`)
 }

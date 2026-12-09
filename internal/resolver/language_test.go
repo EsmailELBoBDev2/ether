@@ -939,3 +939,66 @@ func TestProfileAudioLanguagePreferredVsRequired(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoRemuxScoreOutranksViewerSubtitles(t *testing.T) {
+	title := &core.Title{Key: core.MovieKey(284052), Type: core.TypeMovie,
+		Title: "Doctor Strange", Year: 2016, Language: "en", Runtime: 115 * time.Minute}
+	web := rel("dudu", "Doctor.Strange.2016.2160p.WEB-DL.DDP5.1.HEVC-DUDU", 22426)
+	remux := rel("framestor", "Doctor.Strange.2016.UHD.BluRay.2160p.TrueHD.Atmos.7.1.DV.HEVC.HYBRID.REMUX-FraMeSToR", 50586)
+	otherRemux := rel("trinity", "Doctor Strange 2016 Hybrid 2160p UHD BluRay REMUX DV HDR HEVC TrueHD 7.1 Atmos-TRiNiTY", 58061)
+	web.IndexerSubtitles, otherRemux.IndexerSubtitles = []string{"en"}, []string{"en"}
+	cfg := testCfg()
+	cfg.Catalog.Language = "en-US"
+	cfg.Quality.Default = "4K"
+	for i := range cfg.Quality.Profiles {
+		p := &cfg.Quality.Profiles[i]
+		if p.Name != "4K" {
+			continue
+		}
+		p.QualityOrder = []core.QualityItem{{Qualities: []string{"remux-2160", "webdl-2160"}}}
+		p.ReleaseRules = []core.ReleaseRule{{ID: "framestor", Name: "FraMeSToR", Action: "prefer",
+			Conditions: []core.ReleaseCondition{{Field: "name", Operator: "contains", Value: "FraMeSToR"}}}}
+		p.CustomFormatScores = map[string]int{
+			core.SourceFormat(core.SourceRemux): 985600,
+			core.SourceFormat(core.SourceWEBDL): 940600,
+			core.RuleFormatPrefix + "framestor": 80,
+			core.FormatViewerSubtitles:          15,
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		languages []string
+		bonus     float64
+	}{
+		{name: "no viewer subtitle preference"},
+		{name: "viewer prefers English subtitles", languages: []string{"en"}, bonus: 15},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idx := &fakeIndexer{releases: []core.Release{web, otherRemux, remux}}
+			s := New(idx, fakeHealth{}, nil, cfg, Options{})
+			defer s.Close()
+			res, err := s.Resolve(t.Context(), core.ResolveRequest{Title: title, User: &core.User{ID: 7, SubtitleLanguages: tc.languages}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Release.ID != remux.ID || res.Release.Score != 985680 {
+				t.Errorf("Auto chose %s (%.0f), want %s (985680)", res.Release.ID, res.Release.Score, remux.ID)
+			}
+			wantScores := map[string]float64{web.ID: 940600 + tc.bonus, otherRemux.ID: 985600 + tc.bonus, remux.ID: 985680}
+			for _, c := range s.Traces()[0].Candidates {
+				if want, ok := wantScores[c.ReleaseID]; ok {
+					if c.Score != want || c.Rejected {
+						t.Errorf("%s score = %.0f, rejected = %t, want %.0f and eligible", c.ReleaseID, c.Score, c.Rejected, want)
+					}
+					if strings.Contains(c.CompatibilityReason, "ranked ahead of higher-scored release: preferred subtitle language") {
+						t.Errorf("%s had a subtitle ranking verdict: %s", c.ReleaseID, c.CompatibilityReason)
+					}
+					delete(wantScores, c.ReleaseID)
+				}
+			}
+			if len(wantScores) != 0 {
+				t.Errorf("missing releases from History: %v", wantScores)
+			}
+		})
+	}
+}

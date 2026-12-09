@@ -3,6 +3,7 @@ package livetv
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -189,7 +190,7 @@ func TestOwnedRelayLongGOPCopyTarget(t *testing.T) {
 		"-c:v", "libx264", "-preset", "ultrafast", "-g", "100", "-sc_threshold", "0",
 		"-force_key_frames", "0,2,4,6,10", "-f", "mpegts", source)
 	manifest := filepath.Join(dir, "copy.m3u8")
-	run("-i", source, "-c", "copy", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_flags", "omit_endlist", manifest)
+	run("-i", source, "-c", "copy", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_flags", "omit_endlist", "-hls_segment_filename", filepath.Join(dir, "%05d.ts"), manifest)
 	full, err := os.ReadFile(manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -241,11 +242,28 @@ func TestOwnedRelayLongGOPCopyTarget(t *testing.T) {
 			}
 			origin.playlist = full
 			progress, err := p.ingest.step(t.Context())
-			if err != nil || progress != (tc.wantLongCuts > 0) {
-				t.Fatalf("long cut ingest made progress=%v, error=%v", progress, err)
-			}
-			if tc.wantLongCuts == 0 && !p.ingest.gapNext {
-				t.Fatal("rejected long cuts did not mark a discontinuity for the next cut")
+			var overlong *overlongRelayCut
+			if tc.wantLongCuts == 0 {
+				if progress || !errors.As(err, &overlong) || overlong.segment.msn != 3 {
+					t.Fatalf("expected whole cut 3 to trigger the fallback, progress=%v error=%v", progress, err)
+				}
+				if p.ingest.gapNext || p.ingest.lastMSN != 2 {
+					t.Fatal("copy ingest skipped over the cut reserved for the fallback")
+				}
+				input := &relayCopyInput{opening: overlong}
+				w := httptest.NewRecorder()
+				input.serve(w, httptest.NewRequest(http.MethodGet, "/index.m3u8", nil), "index.m3u8")
+				_, queued := parseOwned(t, w.Body.Bytes())
+				if len(queued) != 2 || queued[0].seq != 3 || queued[0].dur != 4 || queued[1].dur != 4 {
+					t.Fatalf("fallback should start at the complete rejected cut and keep the following cut:\n%s", w.Body.String())
+				}
+				w = httptest.NewRecorder()
+				input.serve(w, httptest.NewRequest(http.MethodGet, "/"+overlong.segment.uri, nil), overlong.segment.uri)
+				if w.Code != http.StatusOK || len(w.Body.Bytes()) == 0 || !bytes.Equal(w.Body.Bytes(), overlong.data) {
+					t.Fatal("fallback lost the rejected cut's media bytes")
+				}
+			} else if err != nil || !progress {
+				t.Fatalf("measured cadence must stay in copy mode, progress=%v error=%v", progress, err)
 			}
 			for until := clock.Add(10 * time.Second); clock.Before(until); {
 				clock = clock.Add(ownedTick)

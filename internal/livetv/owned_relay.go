@@ -202,6 +202,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	p.ingest.ownTarget = keyframeRelayOpening(info)
 	p.ingest.accept = p.accept
 	p.ingest.split = p.split
+	p.ingest.copyFits = p.copyFits
 	return p
 }
 
@@ -329,6 +330,10 @@ func (p *relayProducer) launch(ctx context.Context, info core.MediaInfo, dec cor
 // spliced in with a discontinuity unless it is the first producer. A
 // planned splice keeps old media already queued on the timeline.
 func (p *relayProducer) adopt(id string, hls core.HLSSession, cancel context.CancelFunc, info core.MediaInfo, dec core.Decision, cut time.Duration, discard bool) error {
+	return p.adoptRelay(id, hls, cancel, info, dec, cut, discard, false)
+}
+
+func (p *relayProducer) adoptRelay(id string, hls core.HLSSession, cancel context.CancelFunc, info core.MediaInfo, dec core.Decision, cut time.Duration, discard, retainCopyInput bool) error {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -341,6 +346,7 @@ func (p *relayProducer) adopt(id string, hls core.HLSSession, cancel context.Can
 	p.steady = nil
 	p.providerFeed.Store(nil)
 	p.hls, p.cancel, p.info, p.dec, p.cut = hls, cancel, info, dec, cut
+	p.escalated = p.escalated || retainCopyInput
 	p.reformat = nil
 	p.openedMedia, p.droppedSkewed = false, 0
 	p.startedAt = time.Now()
@@ -355,7 +361,7 @@ func (p *relayProducer) adopt(id string, hls core.HLSSession, cancel context.Can
 		}
 	}
 	p.mu.Unlock()
-	if old != nil {
+	if old != nil && !retainCopyInput {
 		oldCancel()
 		old.Close()
 	}
@@ -552,6 +558,24 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	return true
 }
 
+// copyFits reserves the target for the entire cut before its parts can
+// publish. One indivisible part sends the original whole cut to the encoder.
+func (p *relayProducer) copyFits(parts []*ownedSegment) bool {
+	p.mu.Lock()
+	copyMode := p.dec.VideoCopy
+	p.mu.Unlock()
+	if !copyMode {
+		return true
+	}
+	var longest time.Duration
+	for _, part := range parts {
+		longest = max(longest, part.dur)
+	}
+	h, _ := p.s.inputHealth(p.sess.Load())
+	_, fits := p.tl.fitRelayCut(longest, relayCopyCadence(h, longest))
+	return fits
+}
+
 func (p *relayProducer) run(ctx context.Context) {
 	warmed := false
 	failures := 0
@@ -571,6 +595,11 @@ func (p *relayProducer) run(ctx context.Context) {
 			p.mu.Lock()
 			p.progress = now
 			p.mu.Unlock()
+		}
+		var overlong *overlongRelayCut
+		if errors.As(err, &overlong) {
+			p.reencodeFromCut(ctx, overlong)
+			continue
 		}
 		if !warmed && p.tl.started() {
 			warmed = true

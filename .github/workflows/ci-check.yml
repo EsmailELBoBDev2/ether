@@ -1,0 +1,56 @@
+name: CI check
+on:
+  push:
+    branches: [ci-check-pr-kids-account]
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: gofmt -d internal/ sdk/go/ > gofmt.patch || true; cat gofmt.patch
+      - name: regenerate manifest schema and developer reference
+        run: |
+          UPDATE_MANIFEST_SCHEMA=1 go test ./internal/plugins/studio -run TestPublishedManifestSchema || true
+          go generate ./internal/plugins/devreference
+          git diff > devref.patch; git diff --stat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patches
+          path: |
+            gofmt.patch
+            devref.patch
+      - name: build
+        run: go build ./... && (cd sdk/go && go build ./... && go vet ./...)
+      - name: vet
+        run: go vet ./internal/...
+      - name: test
+        run: go test -timeout 40m ./internal/... 2>&1 | { grep -E -- "--- FAIL|^FAIL|panic:|_test.go:[0-9]+|DATA RACE|timed out" || true; } | head -200
+        shell: bash {0}
+      - name: race
+        run: go test -race -timeout 40m ./internal/resolver/... ./internal/newznab/... ./internal/usenet/... ./internal/stream/... ./internal/playback/... ./internal/sessions/... ./internal/transcode/... ./internal/frontends/mediabrowser/... ./internal/frontend/... 2>&1 | { grep -E -- "--- FAIL|^FAIL|panic:|_test.go:[0-9]+|DATA RACE|timed out" || true; } | head -200
+        shell: bash {0}
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
+      - run: pnpm format:check
+        working-directory: web
+      - run: pnpm typecheck
+        working-directory: web
+      - run: pnpm test 2>&1 | tail -80
+        working-directory: web
+        shell: bash -o pipefail {0}

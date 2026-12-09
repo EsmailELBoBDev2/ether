@@ -295,6 +295,7 @@ func (x *Indexer) warmAccountLists(ctx context.Context, req core.SearchRequest) 
 func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
 	started := time.Now()
 	ctx, gather, owner := core.WithSearchGather(ctx)
+	ctx, joins := core.WithIndexerJoins(ctx)
 	purpose, cacheOnly := core.IndexerPurpose(ctx), core.IndexerSearchCacheOnly(ctx, req.Fresh)
 	x.warmAccountLists(ctx, req)
 	var early *earlyChecks
@@ -340,7 +341,7 @@ func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 	defer func() {
 		x.svc.log.Info("source search completed", "purpose", purpose, "cacheOnly", cacheOnly, "indexers", searchDuration,
 			"cacheDiscovery", cacheDuration, "torrentHashes", hashCount,
-			"results", len(results), "took", time.Since(started), "success", err == nil)
+			"results", len(results), "indexer_joins", joins.Count(), "took", time.Since(started), "success", err == nil)
 	}()
 	if err != nil {
 		return results, err

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -49,6 +50,21 @@ type indexerTimingHistory struct {
 type searchFlights struct {
 	mu     sync.Mutex
 	active map[string]*searchFlight
+	// followAdmitted lets Play follow a background request for the same
+	// exact query once the indexer admitted it (its hit is reserved and the
+	// request is on the wire). Set for one client's wire queries only: a
+	// background title search asks fewer queries than Play does.
+	followAdmitted bool
+}
+
+type searchAdmittedKey struct{}
+
+// noteSearchAdmitted tells the flight running ctx's request that the
+// indexer admitted it.
+func noteSearchAdmitted(ctx context.Context) {
+	if f, ok := ctx.Value(searchAdmittedKey{}).(*searchFlight); ok && f != nil {
+		f.admitted.Store(true)
+	}
 }
 
 type searchFlight struct {
@@ -65,6 +81,9 @@ type searchFlight struct {
 	// partial records that the leader's source reported its answer partial
 	// (core.NoteSourcePartial); set before done closes.
 	partial bool
+	// admitted records that the leader's request was admitted by the
+	// indexer (noteSearchAdmitted).
+	admitted atomic.Bool
 }
 
 type searchSlot struct {
@@ -685,17 +704,34 @@ func (m *Manager) searchClientCoalescedWith(ctx context.Context, cl *Client, req
 // as missing part of the search either way, so the shared answer is asked
 // about only by the search that made the request. The private copies the
 // leader's request saw are noted for the follower too.
+//
+// With followAdmitted, Play also follows a background request for the same
+// query that the indexer already admitted, which saves the rest of its wait
+// and a second hit. It takes that answer only when it is whole; otherwise
+// Play sends its own request.
 func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core.Release), run func(context.Context) ([]core.Release, error)) ([]core.Release, error) {
 	fg := key + "|fg"
 	key = fg
-	if backgroundSearch(ctx) {
+	background := backgroundSearch(ctx)
+	if background {
 		key += "|bg"
 	}
+	followedBG := false
 	for ctx.Err() == nil {
 		g.mu.Lock()
 		f := g.active[fg]
 		if f == nil {
 			f = g.active[key]
+		}
+		if f == nil && g.followAdmitted && !background && !followedBG {
+			if bg := g.active[fg+"|bg"]; bg != nil && bg.admitted.Load() {
+				g.mu.Unlock()
+				followedBG = true
+				if out, ok := bg.follow(ctx, arrived); ok {
+					return out, nil
+				}
+				continue
+			}
 		}
 		if f != nil {
 			g.mu.Unlock()
@@ -727,6 +763,9 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 		g.mu.Unlock()
 		return func() (res []core.Release, err error) {
 			rctx, coverage := core.WithSearchCoverage(ctx)
+			if g.followAdmitted {
+				rctx = context.WithValue(rctx, searchAdmittedKey{}, f)
+			}
 			rctx, private := core.WithPrivateHashes(rctx)
 			rctx, partial := core.WithSourcePartial(rctx)
 			defer func() {
@@ -749,6 +788,27 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 		}()
 	}
 	return nil, ctx.Err()
+}
+
+// follow waits for an admitted background request on Play's behalf. ok is
+// false when it failed or missed part of its answer: Play then sends its
+// own request, as it would have without the background one.
+func (f *searchFlight) follow(ctx context.Context, arrived func([]core.Release)) (_ []core.Release, ok bool) {
+	select {
+	case <-f.done:
+	case <-ctx.Done():
+		return nil, false
+	}
+	if f.err != nil || f.incomplete || !f.gapUntil.IsZero() || f.partial {
+		return nil, false
+	}
+	core.NotePrivateHashes(ctx, f.private)
+	core.NoteIndexerJoin(ctx)
+	out := slices.Clone(f.results)
+	if arrived != nil && len(out) > 0 {
+		arrived(out)
+	}
+	return out, true
 }
 
 // noteCoverage notes on ctx what the flight's request missed.

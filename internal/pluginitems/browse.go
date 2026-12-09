@@ -210,9 +210,12 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 		if len(offsets) > 0 {
 			offset = offsets[0]
 		}
-		if p.ratingCap > 0 && strings.Contains(orderBy, ",") {
+		if (p.ratingCap > 0 || (p.scoreFloor > 0 && p.scoreFloor <= 10)) && strings.Contains(orderBy, ",") {
 			field := strings.TrimPrefix(strings.Fields(orderBy)[0], "i.")
-			index := "plugin_collection_rating_" + field
+			bandColumn, index, first, last := "rating_level", "plugin_collection_rating_"+field, 1, p.ratingCap
+			if p.scoreFloor > 0 && p.scoreFloor <= 10 {
+				bandColumn, index, first, last = "score_band", "plugin_collection_score_"+field, p.scoreFloor, 10
+			}
 			driver := "plugin_collection_items r"
 			if !isPG {
 				driver += " INDEXED BY " + index
@@ -220,9 +223,9 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 			ranked := collectionEntryJoin(isPG, driver)
 			var arms []string
 			var mergedArgs []any
-			for band := 1; band <= p.ratingCap; band++ {
+			for band := first; band <= last; band++ {
 				arms = append(arms, "SELECT * FROM (SELECT r.item_ref,r."+field+" AS order_value FROM "+ranked+
-					" WHERE "+where+" AND r.rating_level=? AND "+p.baseWhere+keyset+" ORDER BY "+order+" LIMIT ?) band")
+					" WHERE "+where+" AND r."+bandColumn+"=? AND "+p.baseWhere+keyset+" ORDER BY "+order+" LIMIT ?) band")
 				mergedArgs = append(mergedArgs, args...)
 				mergedArgs = append(mergedArgs, band)
 				mergedArgs = append(mergedArgs, pageArgs...)

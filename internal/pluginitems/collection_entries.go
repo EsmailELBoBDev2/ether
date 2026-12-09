@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -147,7 +146,7 @@ func (s *Service) refreshPickedStoredPartsTx(ctx context.Context, tx *sql.Tx, re
 			title = fmt.Sprintf("Part %d", index+1)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE plugin_collection_items SET part_title=?,sort_title=?,idx=?,live=?
-			WHERE collection_id=? AND part_key=? AND source_ref=?`, title, strings.ToLower(title), index+1, live, pick.collection, pick.key, ref); err != nil {
+			WHERE collection_id=? AND part_key=? AND source_ref=?`, title, SortTitle(title), index+1, live, pick.collection, pick.key, ref); err != nil {
 			return err
 		}
 		if delta := live - pick.live; delta != 0 {
@@ -167,4 +166,57 @@ func (s *Service) refreshPickedStoredPartsTx(ctx context.Context, tx *sql.Tx, re
 		return err
 	}
 	return refreshSQLiteCollectionTerms(ctx, tx, ref)
+}
+
+func init() {
+	ddl := ""
+	for _, col := range []string{"sort_title", "added_at", "released", "year", "rating", "idx"} {
+		ddl += fmt.Sprintf("CREATE INDEX IF NOT EXISTS plugin_collection_score_%s ON plugin_collection_items(collection_id,library_id,score_band,%s,item_ref) WHERE live=1;\n", col, col)
+	}
+	const refresh = `UPDATE plugin_collection_items SET score_band=CASE WHEN NEW.rating<CAST(NEW.rating AS INTEGER)
+		THEN CAST(NEW.rating AS INTEGER)-1 ELSE CAST(NEW.rating AS INTEGER) END
+		WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref;`
+	const sqlite = `
+CREATE TRIGGER IF NOT EXISTS plugin_collection_score_insert AFTER INSERT ON plugin_collection_items BEGIN ` + refresh + ` END;
+CREATE TRIGGER IF NOT EXISTS plugin_collection_score_update AFTER UPDATE OF rating ON plugin_collection_items
+WHEN OLD.rating<>NEW.rating BEGIN ` + refresh + ` END;
+`
+	const pg = `
+CREATE OR REPLACE FUNCTION plugin_collection_sync_score() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	` + refresh + `
+	RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS plugin_collection_score_insert ON plugin_collection_items;
+CREATE TRIGGER plugin_collection_score_insert AFTER INSERT ON plugin_collection_items FOR EACH ROW EXECUTE FUNCTION plugin_collection_sync_score();
+DROP TRIGGER IF EXISTS plugin_collection_score_update ON plugin_collection_items;
+CREATE TRIGGER plugin_collection_score_update AFTER UPDATE OF rating ON plugin_collection_items
+FOR EACH ROW WHEN(OLD.rating<>NEW.rating) EXECUTE FUNCTION plugin_collection_sync_score();
+`
+	store.Register("pluginitems", 44, `SELECT 1;`)
+	for _, dialect := range []store.Dialect{store.SQLite, store.Postgres} {
+		apply := func(ctx context.Context, tx *sql.Tx) error {
+			if !hasColumnTx(ctx, tx, dialect, "plugin_collection_items", "score_band") {
+				if _, err := tx.ExecContext(ctx, `ALTER TABLE plugin_collection_items ADD COLUMN score_band INTEGER NOT NULL DEFAULT 0`); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE plugin_collection_items SET score_band=CASE WHEN rating<CAST(rating AS INTEGER)
+				THEN CAST(rating AS INTEGER)-1 ELSE CAST(rating AS INTEGER) END`); err != nil {
+				return err
+			}
+			triggers := sqlite
+			if dialect == store.Postgres {
+				triggers = pg
+			}
+			_, err := tx.ExecContext(ctx, ddl+triggers)
+			return err
+		}
+		if dialect == store.SQLite {
+			store.RegisterSQLiteApply("pluginitems", 44, apply)
+		} else {
+			store.RegisterPostgresApply("pluginitems", 44, apply)
+		}
+	}
 }

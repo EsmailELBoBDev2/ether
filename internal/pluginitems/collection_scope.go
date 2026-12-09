@@ -159,6 +159,7 @@ func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id i
 			Ref   string `json:"ref"`
 			Key   int64  `json:"key"`
 			Title string `json:"title"`
+			Sort  string `json:"sort"`
 			Index int    `json:"idx"`
 		}
 		records := make([]entry, 0, len(picks))
@@ -167,7 +168,7 @@ func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id i
 			if p.Part > 0 && title == "" {
 				title = fmt.Sprintf("Part %d", p.Index)
 			}
-			records = append(records, entry{string(p.Ref), int64(p.Part), title, p.Index})
+			records = append(records, entry{string(p.Ref), int64(p.Part), title, SortTitle(title), p.Index})
 		}
 		raw, err := json.Marshal(records)
 		if err != nil {
@@ -175,17 +176,17 @@ func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id i
 		}
 		isPG := store.DialectOf(s.db) == store.Postgres
 		refs := `SELECT json_extract(value,'$.ref') AS item_ref,json_extract(value,'$.key') AS part_key,
-			json_extract(value,'$.title') AS part_title,json_extract(value,'$.idx') AS part_index FROM json_each(?)`
+			json_extract(value,'$.title') AS part_title,json_extract(value,'$.sort') AS part_sort,json_extract(value,'$.idx') AS part_index FROM json_each(?)`
 		if isPG {
-			refs = `SELECT r.ref AS item_ref,r.key AS part_key,r.title AS part_title,r.idx AS part_index
-				FROM jsonb_to_recordset(CAST(? AS jsonb)) AS r(ref text,key bigint,title text,idx bigint)`
+			refs = `SELECT r.ref AS item_ref,r.key AS part_key,r.title AS part_title,r.sort AS part_sort,r.idx AS part_index
+				FROM jsonb_to_recordset(CAST(? AS jsonb)) AS r(ref text,key bigint,title text,sort text,idx bigint)`
 		}
 		from := collectionItemJoin(isPG, "("+refs+") r")
 		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_items
 			(collection_id,item_ref,source_ref,part_key,part_title,library_id,level,parent_ref,sort_title,added_at,released,year,rating,idx,rating_level,live)
 			SELECT ?,CASE WHEN r.part_key=0 THEN i.item_ref ELSE CAST(r.part_key AS TEXT) END,
 			  i.item_ref,r.part_key,r.part_title,i.library_id,i.level,i.parent_ref,
-			  CASE WHEN r.part_key=0 THEN i.sort_title ELSE LOWER(r.part_title) END,
+			  CASE WHEN r.part_key=0 THEN i.sort_title ELSE r.part_sort END,
 			  i.added_at,i.released,i.year,i.rating,CASE WHEN r.part_key=0 THEN i.idx ELSE r.part_index END,i.rating_level,1 FROM `+from+
 			` WHERE TRUE ON CONFLICT(collection_id,item_ref) DO NOTHING`, id, string(raw)); err != nil {
 			return err

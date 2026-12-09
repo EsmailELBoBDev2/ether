@@ -577,6 +577,10 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		frontend.RefillDetailSearch(i.host.Editions, v.ID, device(r).ID, d.Title)
 	}
 	needDefault := scopeErr != nil || len(d.Versions) == 0
+	// autoListed is set once the Auto slot is listed: it is the item's
+	// default source, so a version whose handle cannot be issued must not
+	// add that same source a second time.
+	autoListed := false
 	usedLabels := map[string]bool{autoVersionName: true}
 	for n, version := range d.Versions {
 		if releaseID != "" && version.ID != releaseID {
@@ -594,6 +598,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 				i.viewerStreamDefaults(r, v, key, d.Title.Language, auto, version.Media)
 			}
 			sources = append(sources, auto)
+			autoListed = true
 			continue
 		}
 		if scopeErr != nil {
@@ -629,7 +634,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		applyLanguageVersionAudioDefault(source, version.Media, version.ID)
 		sources = append(sources, source)
 	}
-	if needDefault && releaseID == "" {
+	if needDefault && releaseID == "" && !autoListed {
 		if defaultSource == nil {
 			defaultSource = i.defaultMediaSource(r, v, token, key)
 		}

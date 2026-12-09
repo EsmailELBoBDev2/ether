@@ -67,3 +67,35 @@ func TestSlotDetailPageStartsReleaseSearch(t *testing.T) {
 		}
 	}
 }
+
+// After a picked play the detail page can list a version whose handle cannot
+// be issued for this device (the device-compatible copy the experience caps
+// add). Auto is already the item's default source, so the page must not add
+// that source again: Jellyfin showed it as a second entry named after the
+// title. Only Auto and the issued slot remain, as Plex lists them.
+func TestSlotDetailPageListsAutoOnce(t *testing.T) {
+	slot := languageVersionSelector("english")
+	detail := frontend.ItemDetail{
+		Title: frontend.Title{Key: 5, Type: "movie", Title: "Movie"},
+		Versions: []frontend.Version{
+			{ID: frontend.KindAutoVersionID, Name: "Auto"},
+			{ID: slot, Name: "4K Remux"},
+			{ID: "copy-release", Name: "1080p WEB-DL"},
+		},
+	}
+	for _, front := range []frontend.Frontend{Jellyfin{MachineID: "test"}, Emby{MachineID: "test"}} {
+		inst := mountVariants(t, front, &variantEditions{}, newVariantHandles(5, slot), frontendtest.Sessions{}, detail)
+		r := httptest.NewRequest("GET", "/Items/"+ids.RatingKeyGUID(5), nil)
+		r.Header.Set("X-Emby-Token", "grant")
+		r.Header.Set("X-Emby-Authorization", `MediaBrowser Client="Jellyfin Web", Device="Chrome", DeviceId="auto-once-device", Version="10.10.7"`)
+		w := httptest.NewRecorder()
+		inst.Handler().ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+		sources := mediaSourcesFrom(t, w.Body.Bytes())
+		if len(sources) != 2 || sources[0]["Id"] != ids.RatingKeyGUID(5) || sources[1]["Id"] != handleFor(slot) {
+			t.Fatalf("want Auto then the slot, got %d sources: %v", len(sources), sources)
+		}
+	}
+}

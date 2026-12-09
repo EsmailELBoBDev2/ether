@@ -25,6 +25,9 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		return nil
 	}
 	hasPrepared := prepared != nil && len(prepared.NZB) > 0
+	if hasPrepared && prepared.ProfileIdentity != "" && prepared.ProfileIdentity != profile.SelectionIdentity() {
+		return nil
+	}
 	selection, hasSelection := core.PlaybackSourceDecision(ctx)
 	streamScoped := hasSelection && (selection.Options.AudioStream >= 0 || selection.Options.SubtitleStream >= 0)
 	if hasSelection && ((!selection.Options.DirectPlay && !selection.Options.DirectStream) ||
@@ -183,7 +186,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			}
 			verified := prepared.HealthVerified || s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(c.rel))
 			ct := &local.Candidates[c.trace]
-			ct.HealthChecked, ct.Healthy = verified, true
+			ct.HealthChecked, ct.Healthy, ct.reusedVerified = verified, true, verified
 			payload = bytes.Clone(prepared.NZB)
 			if !verified && protocolOf(c.rel) == core.ProtocolUsenet && core.PlaybackAudioSearch(ctx) == nil {
 				s.optimisticCheck(c.rel, payload)
@@ -198,7 +201,9 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		*trace = local
 		trace.Discovery = append(trace.Discovery, DiscoveryTrace{Path: "ready-local", Count: len(ready)})
 		res := s.acceptResolution(ctx, req.Title.Key, ranked, i, payload, trace)
-		res.SelectionDetail = "Auto started the highest-ranked eligible source ready before live discovery finished"
+		if res.SelectionDetail == "" {
+			res.SelectionDetail = "Auto started the highest-ranked eligible source ready before live discovery finished"
+		}
 		return res
 	}
 	return nil
@@ -266,7 +271,14 @@ func (s *Service) preparedReadyValid(ctx context.Context, titleKey core.RatingKe
 // cached payload or probe is no evidence that it would fail playback.
 func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, index int, trace *Trace) bool {
 	pick := ranked[index]
-	for _, lead := range ranked[:index] {
+	margin := s.resolverCfg().SourceScoreMargin
+	if margin <= 0 {
+		margin = defaultSourceScoreMargin
+	}
+	for i, lead := range ranked {
+		if i == index || i > index && !sameTier(lead, pick) {
+			continue
+		}
 		ct := trace.Candidates[lead.trace]
 		failed := ct.Rejected && (ct.err == nil || permanentFailure(ct.err) ||
 			!ct.HealthChecked && permanentGrabFailure(ct.err))
@@ -274,7 +286,7 @@ func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, ind
 			s.recentlyFailedForTitle(key, lead.rel) || s.recentlyUncachedTorrent(lead.rel) {
 			continue
 		}
-		if !sameQuality(lead, pick) || pick.rel.Score < lead.rel.Score {
+		if i < index && !sameQuality(lead, pick) || pick.rel.Score < lead.rel.Score-margin {
 			return false
 		}
 	}

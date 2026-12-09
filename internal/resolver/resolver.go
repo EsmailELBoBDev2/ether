@@ -181,8 +181,9 @@ type CandidateTrace struct {
 	FetchDuration    time.Duration `json:"fetchDuration"`
 	HealthDuration   time.Duration `json:"healthDuration"`
 	// err is the validation error behind Reason (uncached.go).
-	err      error
-	rangeFit int
+	err            error
+	rangeFit       int
+	reusedVerified bool
 }
 
 // Trace is one recorded resolution attempt, for the admin UI.
@@ -1219,6 +1220,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		s.dropPoolRevision(req.Title.Key)
 	}
 	warmKey, shareWarmPick := recentWarmKey(req)
+	profileIdentity := profile.SelectionIdentity()
 	warming := core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup &&
 		!core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 	profSource, profRuleID, limitRuleIDs := dec.ruleDecision(q)
@@ -1280,6 +1282,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			return
 		}
 		if resolved != nil {
+			copy := *resolved
+			copy.ProfileIdentity = profileIdentity
+			resolved = &copy
 			failedReleases = rejectedAttemptedReleaseIDs(&trace, resolved.Release.ID)
 			// A Plex playQueue probe and its decision request are separate
 			// foreground resolves. Preserve the verified first pick across that
@@ -2197,7 +2202,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	cands = s.prepareSources(ctx, cands, req.Title, &trace, &checks)
 	if shareWarmPick && !warming && playbackSearch(ctx) && titleVC == nil && pin == nil && showVC == nil &&
 		!forgotten && !retry && !channelAvailabilityCheck(ctx) && !rcfg.OptimisticStart {
-		if res := s.reuseWarmPick(ctx, warmKey, cands, inconclusive, &trace); res != nil {
+		if res := s.reuseWarmPick(ctx, warmKey, cands, inconclusive, &trace, profileIdentity); res != nil {
 			trace.SourcePreparationDuration = time.Since(prepareStart)
 			return res, nil
 		}

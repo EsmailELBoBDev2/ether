@@ -35,7 +35,7 @@ var (
 	reSeasonFolder = regexp.MustCompile(`(?i)^(?:season|series|staffel|saison|temporada|s)\s*0*(\d{1,3})$`)
 	reBareSeason   = regexp.MustCompile(`^0*(\d{1,2})$`)
 
-	reSE       = regexp.MustCompile(`(?i)(?:^|[\s._\-(\[])S(\d{1,4})E(\d{1,4})((?:\s*[-E]\s*\d{1,4}|E\d{1,4})*)`)
+	reSE       = regexp.MustCompile(`(?i)(?:^|[\s._\-(\[])(?:ep)?S(\d{1,4})E(\d{1,4})((?:\s*-?\s*E\s*\d{1,4}|\s*-\s*\d{1,4})*)`)
 	reXEp      = regexp.MustCompile(`(?i)(?:^|[\s._\-(\[])(\d{1,2})x(\d{1,3})(?:$|[\s._\-)\]])`)
 	reDate     = regexp.MustCompile(`(?:^|[\s._\-])((?:19|20)\d{2})[-.](0[1-9]|1[0-2])[-.](0[1-9]|[12]\d|3[01])(?:$|[\s._\-])`)
 	reYearPar  = regexp.MustCompile(`\((\d{4})\)`)
@@ -171,8 +171,9 @@ func parseEpisodeMarker(stem string) (season int, episodes []int, airDate, befor
 		}
 		if len(episodes) == 2 && episodes[1] > episodes[0] && episodes[1]-episodes[0] <= 8 &&
 			strings.Contains(rest, "-") {
-			full := episodes[:1]
-			for n := episodes[0] + 1; n <= episodes[1]; n++ {
+			firstEp, lastEp := episodes[0], episodes[1]
+			full := []int{firstEp}
+			for n := firstEp + 1; n <= lastEp; n++ {
 				full = append(full, n)
 			}
 			episodes = full

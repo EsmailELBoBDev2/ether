@@ -33,18 +33,20 @@ func titleSimilarity(parsed, candidate string) float64 {
 		return 0
 	}
 	dice := 2 * float64(inter) / float64(len(ta)+len(tb))
-	// A number token on exactly one side usually means a different
-	// film ("Blade Runner" vs "Blade Runner 2049", "Movie" vs
-	// "Movie 2"), so halve rather than call it a near match.
-	if hasNumberToken(ta) != hasNumberToken(tb) || numberTokensDiffer(ta, tb) {
-		dice *= 0.5
-	}
 	// One title containing the other word-for-word ("The Matrix" in
 	// "Matrix") is closer than Dice alone says.
 	if strings.Contains(" "+b+" ", " "+a+" ") || strings.Contains(" "+a+" ", " "+b+" ") {
 		if dice < 0.9 {
 			dice = 0.9
 		}
+	}
+	// A number token on exactly one side usually means a different
+	// film ("Blade Runner" vs "Blade Runner 2049", "Movie" vs
+	// "Movie 2"), so halve rather than call it a near match. This
+	// runs after the containment bonus so a sequel number still
+	// counts against the shorter title.
+	if hasNumberToken(ta) != hasNumberToken(tb) || numberTokensDiffer(ta, tb) {
+		dice *= 0.5
 	}
 	return dice
 }
@@ -104,6 +106,11 @@ func scoreCandidate(p parsedName, c Candidate) float64 {
 		score += 0.15
 	case diff(p.Year, c.Year) == 1:
 		score += 0.10
+	default:
+		// Both years known and well apart: a remake or a different
+		// film with the same name. This must pull an exact title
+		// match (0.75 + kind) below the bar.
+		score -= 0.15
 	}
 
 	wantKind := "movie"

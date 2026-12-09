@@ -479,7 +479,7 @@ func (ix *index) nfoFor(it item, fc folderContext, parsed parsedName) (nfoData, 
 	}
 
 	dir := dirOf(it.rel)
-	var out nfoData
+	out := nfoData{Season: -1, Episode: -1}
 	found := false
 	if parsed.IsTV {
 		// Episode nfo first for season/episode/aired numbers.

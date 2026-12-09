@@ -100,7 +100,7 @@ func (i *instance) versionItem(ctx context.Context, viewer *frontend.Viewer, dev
 	req := frontend.ItemRequest{Viewer: viewer, Device: dev, Key: key}
 	if stored, ok := i.host.Experience.(interface {
 		StoredItem(context.Context, frontend.ItemRequest) (frontend.ItemDetail, error)
-	}); ok && !key.IsPluginKey() {
+	}); ok && !key.IsPluginKey() && !key.IsLocalPersonalKey() {
 		if detail, err := stored.StoredItem(ctx, req); err == nil {
 			return detail, nil
 		}
@@ -1083,7 +1083,7 @@ func versionSource(v frontend.ReleaseVariant, placeholder bool) string {
 	if label := frontend.SourceLabel(v.Release.Info.Source); label != "" {
 		return label
 	}
-	if v.Release.Protocol == "local" || strings.HasPrefix(v.Release.ID, "local:") || strings.HasPrefix(v.Release.ID, "lab:") {
+	if v.Release.Protocol == "local" || strings.HasPrefix(v.Release.ID, "local:") || strings.HasPrefix(v.Release.ID, "local-file:") || strings.HasPrefix(v.Release.ID, "lab:") {
 		return "Local"
 	}
 	return ""

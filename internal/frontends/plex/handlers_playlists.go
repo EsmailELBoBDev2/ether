@@ -79,7 +79,7 @@ func (s *Server) expandKey(ctx context.Context, pr *Request, k frontend.RatingKe
 		}
 		return s.expandPlaylist(ctx, pr, pl)
 	}
-	if k.IsPluginKey() {
+	if s.isExpKindKey(k) {
 		t, err := s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, k)
 		if err != nil {
 			return nil, err

@@ -528,11 +528,10 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, fileID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM local_personal WHERE file_id=?`, fileID); err != nil {
+		if err := s.deletePersonalTx(ctx, tx, root.LibraryID, fileID); err != nil {
 			return err
 		}
 	case "personal":
-		chain, _ := json.Marshal(personalChain(f.RelPath))
 		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='personal', match_source='manual',
 			confidence=0, match_kind='personal', title_key=0, tmdb=0, imdb='', tvdb=0, anidb=0, season=-1,
 			edition='', version_group='', extra_type='', extra_of='', manual=1, updated_at=? WHERE id=?`,
@@ -542,9 +541,7 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, fileID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO local_personal(file_id, folder_chain, title) VALUES(?,?,?)
-			ON CONFLICT(file_id) DO UPDATE SET folder_chain=excluded.folder_chain, title=excluded.title`,
-			fileID, string(chain), personalTitle(f.RelPath)); err != nil {
+		if err := s.upsertPersonalTx(ctx, tx, root.LibraryID, fileID, timeNano(f.ModTime), personalChain(f.RelPath), personalTitle(f.RelPath)); err != nil {
 			return err
 		}
 	case "movie", "episode", "extra":
@@ -562,7 +559,7 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 			m.Kind, int64(newKey), c.TMDB, c.IMDB, c.TVDB, c.AniDB, season, m.Edition, now, fileID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM local_personal WHERE file_id=?`, fileID); err != nil {
+		if err := s.deletePersonalTx(ctx, tx, root.LibraryID, fileID); err != nil {
 			return err
 		}
 		epProp := Proposal{Season: m.Season}
@@ -585,6 +582,9 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if f.TitleKey != 0 || newKey != 0 {
+		s.notifyMembershipChanged()
 	}
 	return s.refreshCounts(ctx, f.RootID)
 }
@@ -611,6 +611,9 @@ func (s *Service) Unmatch(ctx context.Context, fileID int64) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	if f.TitleKey != 0 {
+		s.notifyMembershipChanged()
+	}
 	return s.refreshCounts(ctx, f.RootID)
 }
 
@@ -629,8 +632,11 @@ func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, li
 	if offset < 0 {
 		offset = 0
 	}
-	q := `SELECT f.id, f.root_id, r.library_id, f.relpath, p.folder_chain, p.title, f.size, f.mtime
-		FROM local_personal p JOIN local_files f ON f.id=p.file_id JOIN local_roots r ON r.id=f.root_id
+	q := `SELECT f.id, f.root_id, r.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, f.mtime, f.probe, COALESCE(pf.id, 0)
+		FROM local_personal p
+		JOIN local_files f ON f.id=p.file_id
+		JOIN local_roots r ON r.id=f.root_id
+		LEFT JOIN local_personal_folders pf ON pf.library_id=r.library_id AND pf.path=p.parent_path
 		WHERE f.match_state='personal'`
 	var args []any
 	if libraryID != 0 {
@@ -640,23 +646,5 @@ func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, li
 	q, args = s.appendAllowedLibrariesFilter(ctx, "", q, args)
 	q += ` ORDER BY p.folder_chain, p.title, p.file_id LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
-	rows, err := s.db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []PersonalItem
-	for rows.Next() {
-		var it PersonalItem
-		var chain string
-		var libID, mt int64
-		if err := rows.Scan(&it.FileID, &it.RootID, &libID, &it.RelPath, &chain, &it.Title, &it.Size, &mt); err != nil {
-			return nil, err
-		}
-		it.LibraryID = core.LibraryID(libID)
-		_ = json.Unmarshal([]byte(chain), &it.FolderChain)
-		it.ModTime = nanoOrZero(mt)
-		out = append(out, it)
-	}
-	return out, rows.Err()
+	return s.queryPersonalItems(ctx, q, args...)
 }

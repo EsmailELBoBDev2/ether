@@ -105,12 +105,22 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 			return versions, err
 		}
 		if (len(versions) == 0 || versions[0].Release.ID == versions[0].ID) && req.Title != nil && core.ColdDetail(ctx, req.Title.Key) {
-			// The already-cached search can supply tracks before a background
-			// version snapshot exists. Plugin ranking remains off the read path.
+			// The already-cached search or a native local file can supply tracks
+			// before a background version snapshot exists. Plugin ranking remains
+			// off the read path.
+			var results []core.Release
+			searchWarm := false
 			if entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title))); ok && len(entry.results) > 0 {
+				results = slices.Clone(entry.results)
+				searchWarm = !entry.incomplete
+			}
+			for _, r := range s.nativeLocalFilesFor(ctx, req) {
+				results = withRelease(results, r)
+			}
+			if len(results) > 0 {
 				dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
 				if !usesPluginRanking(dec.profile) {
-					if cached, err := s.versionSlotsWithResults(ctx, req, limit, true, slices.Clone(entry.results), !entry.incomplete); err == nil && len(cached) > 0 {
+					if cached, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm); err == nil && len(cached) > 0 {
 						versions = cached
 					}
 				}
@@ -236,6 +246,9 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 				results = append(live, novelReleases(live, results)...)
 				partialLive = true
 			}
+		}
+		for _, r := range s.nativeLocalFilesFor(ctx, req) {
+			results = withRelease(results, r)
 		}
 		if req.Client.Protocol == "vela" && !req.Client.Download {
 			// A local playback hit can leave indexer discovery cold or partial.

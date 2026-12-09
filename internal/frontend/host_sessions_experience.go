@@ -155,6 +155,9 @@ func (v Visibility) titleScope(ctx context.Context, viewer *core.User, title *co
 	if v.SectionFor == nil {
 		return ctx, true
 	}
+	if title.Key.IsLocalPersonalKey() && title.LibraryID > 0 {
+		return ctx, SectionAllowed(viewer, int(title.LibraryID))
+	}
 	id, ok := v.SectionFor(title.Type)
 	if !ok {
 		switch title.Type {

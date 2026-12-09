@@ -35,7 +35,7 @@ func validImageElement(element string) bool {
 func validSectionSub(sub string) bool {
 	switch sub {
 	case "all", "allLeaves", "unwatched", "newest", "recentlyAdded", "recentlyViewedShows", "search", "autocomplete",
-		"onDeck", "recentlyViewed", "collections", "collection",
+		"onDeck", "recentlyViewed", "collections", "collection", "folder",
 		"genre", "year", "decade", "contentRating", "country", "studio", "firstCharacter", "categories", "label",
 		"sorts", "filters", "prefs", "refresh", "analyze", "emptyTrash":
 		return true

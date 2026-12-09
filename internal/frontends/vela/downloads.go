@@ -144,7 +144,7 @@ func (i *instance) grantDownload(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusNotFound, "not-found", "not_found", 0)
 		return
 	}
-	if k.Kind() != frontend.KindMovie && k.Kind() != frontend.KindEpisode && !k.IsPluginKey() {
+	if k.Kind() != frontend.KindMovie && k.Kind() != frontend.KindEpisode && !k.IsPluginKey() && !k.IsLocalFileKey() {
 		conflict("not_downloadable_kind")
 		return
 	}
@@ -175,7 +175,7 @@ func (i *instance) grantDownload(w http.ResponseWriter, r *http.Request) {
 	item := i.host.Experience.Item
 	if stored, ok := i.host.Experience.(interface {
 		StoredItem(context.Context, frontend.ItemRequest) (frontend.ItemDetail, error)
-	}); ok {
+	}); ok && !k.IsLocalPersonalKey() {
 		item = stored.StoredItem
 	}
 	detail, err := item(ctx, frontend.ItemRequest{Viewer: v, Device: dev, Key: k})
@@ -238,7 +238,7 @@ func (i *instance) grantDownload(w http.ResponseWriter, r *http.Request) {
 	// Auto receipt's release has since been blocklisted and the grant
 	// resolves a replacement file.
 	autoHandle := ""
-	if !k.IsPluginKey() {
+	if !k.IsPluginKey() && !k.IsLocalPersonalKey() {
 		autoHandle = listed(frontend.KindAutoVersionID)
 	}
 	viaAuto := autoHandle != "" && sameVersionHandle(req.VersionID, autoHandle)
@@ -262,7 +262,7 @@ func (i *instance) grantDownload(w http.ResponseWriter, r *http.Request) {
 			conflict("version_changed")
 			return
 		}
-		if !k.IsPluginKey() {
+		if !k.IsPluginKey() && !k.IsLocalPersonalKey() {
 			blocked, err := i.host.OfflineDownloads.ReleaseBlocked(ctx, binding.Release)
 			if err != nil {
 				failed("blocklist_lookup_failed", err)
@@ -295,7 +295,7 @@ func (i *instance) grantDownload(w http.ResponseWriter, r *http.Request) {
 		if autoHandle == "" || !frontend.IsAutoVersionSelector(target.Release) {
 			binding.VersionID = req.VersionID
 		}
-		if !k.IsPluginKey() && release != "" && !strings.HasPrefix(release, frontend.VersionSelectorPrefix) {
+		if !k.IsPluginKey() && !k.IsLocalPersonalKey() && release != "" && !strings.HasPrefix(release, frontend.VersionSelectorPrefix) {
 			blocked, err := i.host.OfflineDownloads.ReleaseBlocked(ctx, release)
 			if err != nil {
 				failed("blocklist_lookup_failed", err)

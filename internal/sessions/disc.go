@@ -133,7 +133,7 @@ func (b *Broker) openDiscCold(ctx, lifetime context.Context, req frontend.PlanRe
 }
 
 func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req frontend.PlanRequest, start string, excluded []string) (frontend.DiscSource, error) {
-	if req.Protocol != "vela" || req.Item == 0 || req.Item.IsPluginKey() {
+	if req.Protocol != "vela" || req.Item == 0 || b.isKindKey(req.Item) {
 		return frontend.DiscSource{}, disc.ErrUnsupported
 	}
 	var media core.DiscMedia

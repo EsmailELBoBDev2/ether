@@ -86,6 +86,8 @@ func libraryWire(view frontend.View) object {
 	defaultDirection := "asc"
 	if root != "" {
 		filters["kind"] = []string{root}
+	} else if !isPlugin {
+		filters["kind"] = []string{"movie", "show"}
 	}
 	if !isPlugin {
 		defaultSort = "title"
@@ -93,7 +95,7 @@ func libraryWire(view frontend.View) object {
 			sorts = append(sorts, object{"id": sort, "directions": []string{"asc", "desc"}})
 		}
 		filters["genre"], filters["year"], filters["favorite"], filters["collectionId"] = true, true, true, true
-		if root == "movie" {
+		if root == "movie" || root == "" {
 			filters["played"] = true
 		}
 	} else {
@@ -388,7 +390,7 @@ func libraryQuery(r *http.Request, view frontend.View, library object) (frontend
 	}
 
 	if reqLevel := strings.TrimSpace(values.Get("level")); reqLevel != "" {
-		if !isPlugin || len(reqLevel) > 64 {
+		if (!isPlugin && len(view.KindLevels) == 0) || len(reqLevel) > 64 {
 			return q, "", "", 400
 		}
 		if activeTab != nil && activeTab.Level != "" && activeTab.Level != reqLevel {
@@ -1329,12 +1331,16 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var colTypes []frontend.MediaType
+	if view.Type != "" {
+		colTypes = []frontend.MediaType{view.Type}
+	}
 	colPage, err := i.host.Experience.Collections(r.Context(), v, requestDevice(r), frontend.CollectionQuery{
 		NoTotal: true,
 		After:   c.CollectionAfter,
 		ViewID:  id,
 		Query:   query,
-		Types:   []frontend.MediaType{view.Type},
+		Types:   colTypes,
 		Offset:  c.Offset,
 		Limit:   pageLimit + 1,
 	})

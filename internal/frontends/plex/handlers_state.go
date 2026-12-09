@@ -142,7 +142,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx = frontend.WithHistoryTitle(ctx, title)
 		visible := s.titleVisible(ctx, pr.User, title)
-		if key.IsPluginKey() {
+		if s.isExpKindKey(key) {
 			visible = s.canSeePluginTitle(ctx, pr.User, title)
 		}
 		if !visible {
@@ -476,7 +476,7 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 		_, err = s.collectionRaw(ctx, pr.User, key)
 		known = err == nil
 	default:
-		if key.IsPluginKey() {
+		if s.isExpKindKey(key) {
 			title, e := s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, key)
 			known = e == nil && title != nil && s.canSeePluginTitle(ctx, pr.User, title)
 		} else if s.catalog() != nil {
@@ -530,7 +530,7 @@ func (s *Server) scrobble(w http.ResponseWriter, r *http.Request, watched bool) 
 	}
 	// Containers mark every episode.
 	keys := []frontend.RatingKey{key}
-	if key.Kind() == frontend.KindShow || key.Kind() == frontend.KindSeason || (key.IsPluginKey() && title != nil && (title.Type == frontend.TypeShow || title.Type == frontend.TypeSeason)) {
+	if key.Kind() == frontend.KindShow || key.Kind() == frontend.KindSeason || (s.isExpKindKey(key) && title != nil && (title.Type == frontend.TypeShow || title.Type == frontend.TypeSeason)) {
 		if ks, err := s.expandKey(noExpandCtx, pr, key); err == nil && len(ks) > 0 {
 			keys = ks
 		}

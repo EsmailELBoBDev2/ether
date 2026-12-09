@@ -226,10 +226,14 @@ func (s *Service) ConfirmMissing(ctx context.Context, rootID int64, dirPrefix st
 		return tx.Commit()
 	})
 	if err != nil {
+		if removed > 0 {
+			s.notifyMembershipChanged()
+		}
 		return removed, err
 	}
 	if removed == 0 {
 		return 0, nil
 	}
+	s.notifyMembershipChanged()
 	return removed, s.refreshCounts(ctx, rootID)
 }

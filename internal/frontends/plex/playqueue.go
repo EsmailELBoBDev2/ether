@@ -204,7 +204,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		feature := keys[featureIdx]
 		var allowPreroll func() bool
 		_, stagesSource := s.playback().(frontend.PlaybackPrepareWithin)
-		if stagesSource && !feature.IsPluginKey() && (feature.Kind() == frontend.KindMovie || feature.Kind() == frontend.KindEpisode) &&
+		if stagesSource && !s.isExpKindKey(feature) && (feature.Kind() == frontend.KindMovie || feature.Kind() == frontend.KindEpisode) &&
 			(cinema && s.extrasEnabled() || s.prerollsActive(ctx)) && !libraryToolClient(pr) {
 			allowPreroll = s.prepareQueueFeature(r, pr, feature, uri)
 		}
@@ -243,7 +243,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 				cleanPath, _, _ := strings.Cut(path, "?")
 				if strings.Contains(cleanPath, ",") || strings.Contains(cleanPath, "/sections/") || strings.HasSuffix(cleanPath, "/children") || strings.HasSuffix(cleanPath, "/allLeaves") || strings.HasSuffix(cleanPath, "/grandchildren") || sourceKey.Kind() == frontend.KindShow || sourceKey.Kind() == frontend.KindSeason || sourceKey.Kind() == frontend.KindCollection {
 					kind = "directory"
-				} else if sourceKey.IsPluginKey() {
+				} else if s.isExpKindKey(sourceKey) {
 					if t, err := s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, sourceKey); err == nil && t != nil && (t.Type == frontend.TypeShow || t.Type == frontend.TypeSeason) {
 						kind = "directory"
 					}
@@ -762,7 +762,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	}
 	// A plugin item is prepared by its own resolver when the client asks for
 	// the playback decision; the catalogue warm-up below does not apply to it.
-	if targetTitle, ok := byKey[targetItem.Key]; ok && !targetItem.Key.IsPluginKey() && !pr.queueSourceFailed {
+	if targetTitle, ok := byKey[targetItem.Key]; ok && !s.isExpKindKey(targetItem.Key) && !pr.queueSourceFailed {
 		if !(playIntent && s.probePlayIntent(ctx, pr, targetTitle, targetItem.ID)) {
 			if pr != nil && pr.detailWaitUntil.IsZero() {
 				startDetailPageWait(pr)
@@ -865,7 +865,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 			*md = *row.extra
 		} else {
 			rowCtx := catalogCtx
-			if row.t.Key.IsPluginKey() {
+			if s.isExpKindKey(row.t.Key) {
 				rowCtx = ctx
 			}
 			s.metadataInto(rowCtx, pr, row.t, renderOpts{detail: true, media: true, playbackResponse: true, listRender: len(rows) > 1 && row.it.ID != selItem.ID, state: state, slotPage: slotPage}, md)

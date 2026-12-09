@@ -315,8 +315,8 @@ func (s *sourceOffers) Resolve(ctx context.Context, scope frontend.VersionScope,
 		return frontend.SourceOffer{}, err
 	}
 	// Catalogue playback can recover a stale version through source admission.
-	// Plugin sources still require their current /resolve offer.
-	validateOffer := out.Target.VersionHandle != "" && out.Target.Item.IsPluginKey()
+	// Plugin and personal local sources still require their current offer.
+	validateOffer := out.Target.VersionHandle != "" && s.broker.isKindKey(out.Target.Item)
 	var allowed map[string]bool
 	if validateOffer {
 		h := &versionHandles{db: s.db, broker: s.broker, protocol: s.protocol}

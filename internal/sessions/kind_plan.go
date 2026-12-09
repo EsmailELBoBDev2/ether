@@ -34,15 +34,23 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		return frontend.PlayPlan{}, frontend.ErrTrackSourceUnavailable
 	}
 	if req.Intent.Estimate {
-		// Detail/browse estimate for a plugin item must never invoke plugin
-		// /resolve or ffprobe on the read path.
-		info := b.deps.Playback.Estimate(ctx, in.Title, req.Caps)
+		// Detail/browse estimate for a plugin or personal item must never invoke
+		// plugin /resolve or ffprobe on the read path.
+		var info core.MediaInfo
+		estimated := true
+		if in.StoredMedia != nil && in.StoredMedia.HasPlayableMedia() {
+			info = *in.StoredMedia
+			info.Estimated = false
+			estimated = false
+		} else {
+			info = b.deps.Playback.Estimate(ctx, in.Title, req.Caps)
+		}
 		dec := core.Decision{Kind: core.DecisionDirectPlay, VideoCopy: !info.AudioOnly(), AudioCopy: true, Container: info.Container}
 		if b.deps.Transcoder != nil {
 			dec = b.deps.Transcoder.Decide(info, req.Caps, req.Intent.Options)
 		}
 		return frontend.PlayPlan{
-			Estimated:    true,
+			Estimated:    estimated,
 			Media:        publicMedia(info),
 			Decision:     dec,
 			DirectPlay:   req.Intent.Options.DirectPlay && dec.Kind == core.DecisionDirectPlay,

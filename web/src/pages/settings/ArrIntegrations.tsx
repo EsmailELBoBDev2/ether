@@ -32,12 +32,7 @@ interface Connection {
   etherPath?: string;
   arrMountPath?: string;
   etherMountPath?: string;
-  realFiles?: {
-    reachable: number;
-    unreachable: number;
-    examplePath?: string;
-    symlinkTarget?: boolean;
-  };
+  folderError?: string;
   rootFolder?: string;
   qualityProfileId?: number;
   tagIds?: number[];
@@ -67,7 +62,7 @@ type ArrDraft = Omit<
   | "live"
   | "lastEvent"
   | "liveError"
-  | "realFiles"
+  | "folderError"
   | "readOnly"
   | "downloadStatus"
   | "downloadClient"
@@ -345,7 +340,7 @@ function ArrConnectionEditor({
   const downloadStatus = connection?.downloadStatus;
   const downloadsEnabled = draft.mode === "full" && (draft.handleDownloads ?? true);
   const foldersMissing = downloadsEnabled && downloadStatus?.folderState === "missing";
-  const filesMissing = !!connection?.realFiles?.unreachable && !connection.realFiles.reachable;
+  const filesMissing = !!connection?.folderError;
   const needsMapping = foldersMissing || filesMissing;
   const updateDownload = (key: keyof DownloadClientSettings, value: string) =>
     setDraft((prev) => ({
@@ -996,23 +991,7 @@ function ArrConnectionStatus({ connection: row }: { connection: Connection }) {
             : ""}
         </p>
       ) : null}
-      {row.arrPath || row.realFiles ? (
-        <p>
-          {row.realFiles
-            ? t("Real files: {reachable} reachable / {unreachable} not reachable", {
-                reachable: row.realFiles.reachable,
-                unreachable: row.realFiles.unreachable,
-              })
-            : t("Real files: no files checked yet")}
-          {row.realFiles?.examplePath
-            ? ` · ${
-                row.realFiles.symlinkTarget
-                  ? t("Symlink target {path} is unreachable", { path: row.realFiles.examplePath })
-                  : t("Could not open {path}", { path: row.realFiles.examplePath })
-              }`
-            : null}
-        </p>
-      ) : null}
+      {row.folderError ? <p>{row.folderError}</p> : null}
     </div>
   );
 }

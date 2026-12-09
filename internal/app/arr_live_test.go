@@ -149,7 +149,7 @@ func TestArrLiveModeWebhookAndLocalFile(t *testing.T) {
 		return saved
 	}
 	saved := save("POST", "/", 200)
-	if saved.Mode != "readonly" || saved.Live || len(calls) != 0 {
+	if saved.Mode != "readonly" || saved.Live || fmt.Sprint(calls) != "[GET /api/v3/rootfolder]" {
 		t.Fatalf("default is not read only: %+v, %v", saved, calls)
 	}
 	if err := a.applyArrTitleAction(ctx, arrTitleRequest{Connection: saved.ID, TitleKey: title.Key.String()}); err == nil {

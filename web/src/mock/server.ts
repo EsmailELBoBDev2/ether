@@ -2740,12 +2740,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     etherPath?: string;
     arrMountPath?: string;
     etherMountPath?: string;
-    realFiles?: {
-      reachable: number;
-      unreachable: number;
-      examplePath?: string;
-      symlinkTarget?: boolean;
-    };
+    folderError?: string;
     rootFolder?: string;
     qualityProfileId?: number;
     tagIds?: number[];
@@ -2775,12 +2770,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       etherPath: "/mnt/media",
       arrMountPath: "/debrid",
       etherMountPath: "/mnt/zurg",
-      realFiles: {
-        reachable: 4,
-        unreachable: 1,
-        examplePath: "/mnt/zurg/movies/Arrival.mkv",
-        symlinkTarget: true,
-      },
+      folderError: "Ether can't see Radarr's folder /media",
       rootFolder: "/media",
       qualityProfileId: 1,
     },
@@ -2806,7 +2796,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
       etherPath: "/mnt/media",
       arrMountPath: "/debrid",
       etherMountPath: "/mnt/zurg",
-      realFiles: { reachable: 6, unreachable: 0 },
       rootFolder: "/media",
       qualityProfileId: 1,
     },

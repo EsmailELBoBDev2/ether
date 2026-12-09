@@ -400,6 +400,7 @@ type Service struct {
 	verified         map[string]time.Time // release id -> last passed health check
 	verifiedMiss     map[string]time.Time // release id -> when resolver_verified last had no fresh check
 	failedHealth     map[string]time.Time // confirmed source failures, briefly skipped on subsequent resolves
+	failedUncached   map[string]time.Time // confirmed debrid cache misses, demoted behind ready candidates
 	healthTTL        time.Duration
 	seaDexMem        map[int64]*seaDexEntry
 	seaDexDBMiss     map[int64]time.Time
@@ -657,6 +658,7 @@ func (s *Service) forgetSourceResults(ctx context.Context) {
 	clear(s.poolRevisions)
 	clear(s.recentWarmPicks)
 	clear(s.failedHealth)
+	clear(s.failedUncached)
 	clear(s.failedGrabs)
 	s.mu.Unlock()
 	s.usenetVerdicts.Clear()
@@ -1530,7 +1532,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 	}
 
-	if !retry && !forgotten && pin == nil && showVC == nil && titleVC == nil && !hasExclude && !early.disabled {
+	if !retry && !forgotten && pin == nil && showVC == nil && titleVC == nil && (!hasExclude || prepared != nil) && !early.disabled {
 		if res := s.resolveReadyAuto(ctx, req, sreq, profile, prepared, library, discovered, &trace); res != nil {
 			if req.Prefer != "" {
 				selector, slotRelease = req.Prefer, res.Release.ID
@@ -2169,6 +2171,19 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	cands = preferred.candidates
 	optimisticErr := preferred.transient
 	preferTried := preferred.attempted
+	if !req.PreferredOnly && len(cands) > 1 {
+		var readyFirst, uncachedTail []candidate
+		for _, c := range cands {
+			if (pinID == "" || c.rel.ID != pinID) && !preparedMatchesRelease(prepared, c.rel) && s.recentlyUncachedTorrent(c.rel) {
+				uncachedTail = append(uncachedTail, c)
+			} else {
+				readyFirst = append(readyFirst, c)
+			}
+		}
+		if len(readyFirst) > 0 && len(uncachedTail) > 0 {
+			cands = append(readyFirst, uncachedTail...)
+		}
+	}
 
 	// A viewer's Auto Play lets an already healthy equivalent source win
 	// without a fresh grace on top of the time discovery already spent.
@@ -3976,6 +3991,9 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 	}
 	if s.recentlyFailedRelease(rel) {
 		return "source recently failed health check; retrying later"
+	}
+	if !preferred && s.recentlyFailedForTitle(t.Key, rel) {
+		return "source cannot serve this title"
 	}
 	lowerName := strings.ToLower(rel.Name)
 	for _, term := range rcfg.BlockedTerms {

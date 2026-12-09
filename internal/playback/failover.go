@@ -1145,7 +1145,7 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 // discover candidates do not spend a candidate attempt.
 func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, tried *[]string, audioRejected []core.Release, alternates []core.Release, mode alternateSearch, budget *failoverBudget) (*core.Resolution, error) {
 	knownOnly := mode == searchKnownAlternates
-	ctx = core.WithPlaybackVersionOffer(ctx, s.prefer, s.offer)
+	ctx = core.WithPlaybackDelivery(core.WithPlaybackVersionOffer(ctx, s.prefer, s.offer))
 	ctx = releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
 	exclude := slices.Clone(*tried)
 	if s.offer.SameTier {
@@ -2394,6 +2394,11 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if fo.stillNeeded != nil && !fo.stillNeeded() {
 		return cur, nil
 	}
+	if fo.down && !fo.startup && direct && !s.canRestartDirectPlay() {
+		m.noteFailedDownFailover(s, nil)
+		s.resetSpeed(m.now(), m.opts.SpeedGrace)
+		return cur, nil
+	}
 	if picked && fo.sourceStarved && beforePicture {
 		m.failStarvedStartup(s, cur, errChosenSourceTooSlow)
 		return nil, errChosenSourceTooSlow
@@ -2619,6 +2624,13 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		remuxSwitch bool
 		lastErr     error
 	)
+	if fo.down && !fo.repeatedStalls && !fo.startup {
+		defer func() {
+			if g == nil {
+				s.noteDownTried(tried)
+			}
+		}()
+	}
 	var prepared *core.Resolution
 	if !fo.encoder && !fo.repeatedStalls {
 		prepared = cur.takeDamageResolution(tried)
@@ -2739,7 +2751,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		var copySearchCtx context.Context
 		var copySearchCancel context.CancelFunc
 		morePasses := 0
-		for attempt := 0; g == nil && budget.available() && (!fo.startup || attempt < maxStartupCandidates); attempt++ {
+		for attempt := 0; g == nil && !(fo.down && direct && !fo.startup && !s.canRestartDirectPlay()) && budget.available() && (!fo.startup || attempt < maxStartupCandidates); attempt++ {
 			attemptCtx := ctx
 			if copySearchCtx != nil {
 				attemptCtx = copySearchCtx
@@ -2818,7 +2830,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				}
 				g = nil
 				err = fmt.Errorf("the replacement is ready and needs a playback restart: %w", core.ErrNotAvailable)
-				if s.isKind() && fallbackGen != nil && !fo.down {
+				if fallbackGen != nil {
 					lastErr = err
 					break
 				}
@@ -2891,6 +2903,16 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					m.dropGeneration(fallbackGen)
 				}
 				log.Warn("media host stalled; continuing the original release", "release", cur.res.Release.Name, "lastErr", lastErr)
+				return cur, nil
+			}
+		}
+		if g == nil && fo.down && direct && !fo.startup && !s.canRestartDirectPlay() {
+			if fallbackGen != nil {
+				m.dropGeneration(fallbackGen)
+				fallbackGen = nil
+			}
+			if !unreadable && s.takeStallContinue(cur) {
+				log.Warn("retaining direct-play release; client cannot restart onto remux", "release", cur.res.Release.Name)
 				return cur, nil
 			}
 		}

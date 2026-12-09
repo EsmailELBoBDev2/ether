@@ -57,11 +57,15 @@ func runLocalPersonalScale(ctx context.Context, outDir, pgURL string, n int, out
 	if err := seedRankedPersonalReadBench(ctx, db, dialect, root.ID, n); err != nil {
 		return err
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at) VALUES(1,'title',?,0)`, core.LocalKey(int64(n)).String()); err != nil {
+		return err
+	}
+
 	if _, err := db.ExecContext(ctx, "ANALYZE"); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "\n## %s, %d files\n\n", dialect, n)
-	watched, unwatched := true, false
+	watched, unwatched, favorite := true, false, true
 	ops := []struct {
 		name string
 		run  func() (int, error)
@@ -98,6 +102,7 @@ func runLocalPersonalScale(ctx context.Context, outDir, pgURL string, n int, out
 		{"recursive videos oldest", localmedia.PersonalBrowse{Recursive: true, Videos: true, ByDate: true}},
 		{"watched videos", localmedia.PersonalBrowse{Scope: "Archive", Videos: true, Watched: &watched, ViewerID: 1}},
 		{"unwatched videos", localmedia.PersonalBrowse{Scope: "Archive", Videos: true, Watched: &unwatched, ViewerID: 1}},
+		{"sparse personal favorite", localmedia.PersonalBrowse{Scope: "Archive", Videos: true, Favorite: &favorite, ViewerID: 1}},
 		{"dense unwatched tail", localmedia.PersonalBrowse{Scope: "Archive", Videos: true, Watched: &unwatched, ViewerID: 2}},
 		{"deep watched offset", localmedia.PersonalBrowse{Scope: "Archive", Videos: true, Watched: &watched, ViewerID: 2, Offset: n - 100}},
 	} {
@@ -166,18 +171,26 @@ func seedRankedPersonalReadBench(ctx context.Context, db *sql.DB, dialect store.
 	if err := restoreWatch(); err != nil {
 		return err
 	}
+	seedMisses := `CAST('' AS TEXT)`
+	if dialect == store.Postgres {
+		seedMisses += ` COLLATE "C"`
+	}
 	_, err = db.ExecContext(ctx, `INSERT INTO local_personal_rank_watch
-		WITH misses AS MATERIALIZED (
-			SELECT c.library_id,c.scope,c.kind,c.coverage,c.ordering,c.prefix,COUNT(*) AS total
-			FROM local_personal_rank_rows r JOIN local_personal_rank_counts c
-				ON c.library_id=r.library_id AND c.scope=r.scope AND c.kind=r.kind
-				AND c.coverage=r.coverage AND c.ordering=r.ordering AND c.prefix=substr(r.sort_key,1,length(c.prefix))
-			WHERE r.kind=1 AND r.entry_id IN (`+benchRankMisses(n)+`)
-			GROUP BY c.library_id,c.scope,c.kind,c.coverage,c.ordering,c.prefix
+		WITH RECURSIVE path(library_id,scope,kind,coverage,ordering,sort_key,prefix) AS (
+			SELECT r.library_id,r.scope,r.kind,r.coverage,r.ordering,r.sort_key,`+seedMisses+`
+			FROM local_personal_rank_rows r WHERE r.kind=1 AND r.ordering<>2 AND r.entry_id IN (`+benchRankMisses(n)+`)
+			UNION ALL
+			SELECT p.library_id,p.scope,p.kind,p.coverage,p.ordering,p.sort_key,substr(p.sort_key,1,length(p.prefix)+1)
+			FROM path p CROSS JOIN local_personal_rank_counts c WHERE c.library_id=p.library_id AND c.scope=p.scope
+				AND c.kind=p.kind AND c.coverage=p.coverage AND c.ordering=p.ordering AND c.prefix=p.prefix AND c.split=1
+		), misses AS MATERIALIZED (
+			SELECT library_id,scope,kind,coverage,ordering,prefix,COUNT(*) AS total
+			FROM path GROUP BY library_id,scope,kind,coverage,ordering,prefix
 		)
 		SELECT c.library_id,c.scope,c.kind,c.coverage,c.ordering,c.prefix,2,c.total-COALESCE(m.total,0)
 		FROM local_personal_rank_counts c LEFT JOIN misses m USING(library_id,scope,kind,coverage,ordering,prefix)
-		WHERE c.kind=1 AND c.total>COALESCE(m.total,0)`)
+		WHERE c.kind=1 AND c.ordering<>2 AND c.total>COALESCE(m.total,0)`)
+
 	return err
 }
 

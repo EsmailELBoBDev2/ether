@@ -181,7 +181,7 @@ func rebuildPersonalWatchData(ctx context.Context, tx *sql.Tx, dialect store.Dia
 			UNION ALL
 			SELECT p.library_id,p.scope,p.kind,p.coverage,p.ordering,p.sort_key,p.user_id,
 				substr(p.sort_key,1,length(p.prefix)+1)
-			FROM path p JOIN local_personal_rank_counts c ON ` + personalRankGroup("p", "c") + ` AND c.prefix=p.prefix AND c.split=1
+			FROM path p CROSS JOIN local_personal_rank_counts c WHERE ` + personalRankGroup("p", "c") + ` AND c.prefix=p.prefix AND c.split=1
 		)
 		SELECT library_id,scope,kind,coverage,ordering,prefix,user_id,COUNT(*) FROM path
 		GROUP BY library_id,scope,kind,coverage,ordering,prefix,user_id

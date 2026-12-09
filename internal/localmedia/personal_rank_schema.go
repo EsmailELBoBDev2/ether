@@ -43,7 +43,7 @@ func personalRankMigration(dialect store.Dialect) string {
 	);
 	CREATE INDEX local_personal_rank_children ON local_personal_rank_counts(library_id, scope, kind, coverage, ordering, parent, prefix);
 	CREATE INDEX local_personal_rank_empty ON local_personal_rank_counts(library_id, scope, kind, coverage, ordering) WHERE total=0;
-	
+
 	`, collation)
 
 	add := personalRankTriggerWhen(dialect, personalRankRows, "INSERT", "add_rank", "NEW.ranked=0", personalRankWatchLocks(dialect, personalRankRatingKey("NEW"))+personalRankLock(dialect, "NEW")+personalRankWatchPath("NEW", 1)+personalRankAddSQL())
@@ -54,7 +54,7 @@ func personalRankMigration(dialect store.Dialect) string {
 				SELECT CAST('' AS TEXT)
 				UNION ALL
 				SELECT substr(OLD.sort_key,1,length(keys.prefix)+1)
-				FROM keys JOIN local_personal_rank_counts c ON `+personalRankGroup("c", "OLD")+`
+				FROM keys CROSS JOIN local_personal_rank_counts c WHERE `+personalRankGroup("c", "OLD")+`
 					AND c.prefix=keys.prefix AND c.split=1
 			) SELECT prefix FROM keys);
 		DELETE FROM local_personal_rank_counts
@@ -63,7 +63,7 @@ func personalRankMigration(dialect store.Dialect) string {
 				SELECT CAST('' AS TEXT)
 				UNION ALL
 				SELECT substr(OLD.sort_key,1,length(keys.prefix)+1)
-				FROM keys JOIN local_personal_rank_counts c ON `+personalRankGroup("c", "OLD")+`
+				FROM keys CROSS JOIN local_personal_rank_counts c WHERE `+personalRankGroup("c", "OLD")+`
 					AND c.prefix=keys.prefix AND c.split=1
 			 ) SELECT prefix FROM keys);
 		DELETE FROM local_personal_rank_watch WHERE `+personalRankGroup("local_personal_rank_watch", "OLD")+` AND total=0;`)
@@ -140,7 +140,7 @@ func personalRankAddSQL() string {
 		SELECT CAST('' AS TEXT), CAST('~' AS TEXT)
 		UNION ALL
 		SELECT substr(NEW.sort_key,1,length(path.prefix)+1),path.prefix
-		FROM path JOIN local_personal_rank_counts c ON ` + personalRankGroup("c", "NEW") + ` AND c.prefix=path.prefix AND c.split=1
+		FROM path CROSS JOIN local_personal_rank_counts c WHERE ` + personalRankGroup("c", "NEW") + ` AND c.prefix=path.prefix AND c.split=1
 	)
 	SELECT NEW.library_id,NEW.scope,NEW.kind,NEW.coverage,NEW.ordering,prefix,parent,1,0 FROM path WHERE 1=1
 	ON CONFLICT(library_id,scope,kind,coverage,ordering,prefix)

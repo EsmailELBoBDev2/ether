@@ -77,7 +77,7 @@ func personalRankWatchDelta(seed string, delta int) string {
 		UNION ALL
 		SELECT p.library_id,p.scope,p.kind,p.coverage,p.ordering,p.sort_key,p.user_id,
 			substr(p.sort_key,1,length(p.prefix)+1)
-		FROM path p JOIN local_personal_rank_counts c ON %[2]s AND c.prefix=p.prefix AND c.split=1
+		FROM path p CROSS JOIN local_personal_rank_counts c WHERE %[2]s AND c.prefix=p.prefix AND c.split=1
 	)
 	SELECT library_id,scope,kind,coverage,ordering,prefix,user_id,%[3]d FROM path WHERE 1=1
 	ON CONFLICT(library_id,scope,kind,coverage,ordering,prefix,user_id)

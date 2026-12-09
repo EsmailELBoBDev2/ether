@@ -3717,7 +3717,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				note("series year differs but names no other show: ranked after correctly-labelled releases")
 			}
 			if localFirst {
-				note("local file preferred")
+				note(localFilePreferred)
 			} else if prefLang != "" && !addonOrdered {
 				switch {
 				case langMatch.Matched && langMatch.Rank == 0:
@@ -4522,12 +4522,12 @@ func rejectPolicy(rel core.Release, t *core.Title, profile core.QualityProfile, 
 		}
 	}
 	// Size sanity against runtime. An explicit pick may be smaller than
-	// the profile floor. The maximum is a ceiling: it holds unless the
-	// owner opted in to higher versions. The absolute implausibility
-	// floor always applies. A season pack's size is the whole season's,
-	// so it is not checked.
+	// the profile floor. The maximum is a ceiling unless the owner opted
+	// in to higher versions. Native local files already have a library
+	// match, so a byte count cannot distinguish a sample from a short film.
+	// A season pack's size is the whole season's, so it is not checked.
 	size := sizedForEpisode(rel).Size
-	if size > 0 && size < 5<<20 {
+	if size > 0 && size < 5<<20 && !isNativeLocalFile(rel) {
 		return "implausibly small"
 	}
 	if size > 0 && t.Runtime > 0 {

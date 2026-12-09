@@ -182,6 +182,9 @@ func (s *Service) logPlayDecision(ctx context.Context, tr *Trace) {
 			if c.Route != "" {
 				why = "routing_preference"
 			}
+			if why == "" && strings.Contains(c.CompatibilityReason, localFilePreferred) {
+				why = localFilePreferred
+			}
 			if why == "" && c.AudioUnverified {
 				why = audioUnverifiedReadiness
 			}
@@ -285,6 +288,7 @@ func rejectionBucket(c CandidateTrace) string {
 		strings.Contains(r, "mb/min"),
 		strings.Contains(r, "bytes"),
 		strings.Contains(r, "too small"),
+		r == "implausibly small",
 		strings.Contains(r, "too large"):
 		return "size"
 	case strings.Contains(r, "resolution"),

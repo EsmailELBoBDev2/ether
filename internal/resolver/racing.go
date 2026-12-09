@@ -144,7 +144,10 @@ func (s *Service) resolution(key core.RatingKey, cands []candidate, winner int, 
 	})
 	wct := &tr.Candidates[cands[winner].trace]
 	res.HealthVerified = wct.HealthChecked && wct.Healthy && !tr.Unverified
-	if wct.reusedVerified {
+	if cands[winner].localFirst && !wct.Pinned {
+		tr.PlaybackReason = localFilePreferred
+		res.SelectionDetail = localFilePreferred
+	} else if wct.reusedVerified {
 		tr.PlaybackReason = verifiedReuseReason
 		res.SelectionDetail = verifiedReuseReason
 	} else if tr.preferredRelease != cands[winner].rel.ID && winner > 0 && !wct.Pinned {

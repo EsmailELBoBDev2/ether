@@ -56,6 +56,15 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	}
 	ctx = context.WithValue(ctx, healthWorkKey{}, true)
 	fo := fetchOpts{cacheID: releaseID}
+	// A Play waiting on this check may warm its open and probe once the
+	// plan is built (core.WithPlanReady); it hears the verdict here.
+	checkStarted := time.Now()
+	var planVerdict func(bool, time.Duration)
+	defer func() {
+		if planVerdict != nil {
+			planVerdict(healthy && err == nil, time.Since(checkStarted))
+		}
+	}()
 	defer func() {
 		if err != nil && IsRejection(err) {
 			err = fmt.Errorf("%w: %w", core.ErrReleaseRejected, err)
@@ -198,6 +207,10 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 			if err := rel.verifyPar2(ctx, ready.p, healthPriority(ctx), fo, true); err != nil {
 				par2Fail(err)
 				return false, err
+			}
+			if hook := core.PlanReady(ctx); hook != nil && planVerdict == nil && releaseID != "" &&
+				!core.IsBackgroundCheck(ctx) && ready.p.kind != kindArchiveRaw && ctx.Err() == nil {
+				planVerdict = hook(releaseID, nzbData, time.Since(checkStarted))
 			}
 		}
 	}

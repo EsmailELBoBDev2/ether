@@ -164,6 +164,10 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 
 func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
+	// Health checks of this selection warm the open and probe of a release
+	// whose plan is ready while its sample still runs (early_warm.go).
+	ctx, warms := m.withEarlyWarms(ctx)
+	defer warms.close()
 	original := ""
 	if s.title != nil {
 		original = s.title.Language
@@ -1419,6 +1423,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	}
 	src, finish, err := m.openSource(openCtx, s.sources, res)
 	m.log.Debug("playback candidate open", "session", s.id, "release", res.Release.ID, "duration", time.Since(openStarted), "ok", err == nil)
+	m.noteLiveOpen(ctx, s.id, res, time.Since(openStarted), err)
 	if err != nil {
 		m.rememberOpenFailure(s, res.Release, err)
 		if !pinned && permanentSourceFailure(err) {
@@ -1585,6 +1590,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	}
 	cancel()
 	probeDuration := time.Since(probeStarted)
+	m.noteLiveProbe(ctx, s.id, res, prober, perr == nil && info != nil, probeStarted, probeDuration)
 	var mi core.MediaInfo
 	switch {
 	case g.sourceFailure() != nil || g.articleMissing.Load():

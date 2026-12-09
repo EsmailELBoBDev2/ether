@@ -64,11 +64,10 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 	}
 
 	if q.CollectionID > 0 {
-		var scope string
 		var scopeArgs []any
-		from, scope, scopeArgs = collectionSearchSource(true, q)
-		where.WriteString(" AND " + scope)
-		args = append(args, scopeArgs...)
+		from, scopeArgs = collectionSearchSource(true, q)
+		args = append(scopeArgs, args...)
+		matchArg += len(scopeArgs)
 	}
 
 	exactTitle, exactSort, prefixTitle, prefixSort := searchTitleTierArgs(q.Query)
@@ -110,5 +109,5 @@ LIMIT ?`
 	if err != nil {
 		return BrowsePage{}, err
 	}
-	return BrowsePage{Items: items, Total: total, TotalExact: totalExact}, nil
+	return BrowsePage{Items: items, Total: total, TotalExact: totalExact && q.CollectionID == 0}, nil
 }

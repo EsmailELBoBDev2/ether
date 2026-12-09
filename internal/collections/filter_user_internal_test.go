@@ -84,3 +84,26 @@ func TestLegacyBooksSectionKeepsItsKind(t *testing.T) {
 		t.Fatalf("legacy Books key followed a different library assignment: %v", kind)
 	}
 }
+
+func TestLegacyPluginSectionReplaysDisplacedKind(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	first := core.PluginMediaType("community.books", "k1211")
+	second := core.PluginMediaType("community.books", "k1599")
+	slot := core.LegacyPluginSectionSlot(first)
+	if slot != core.LegacyPluginSectionSlot(second) {
+		t.Fatal("fixture must collide")
+	}
+	sections := map[int]core.MediaType{31: second, 30: first}
+	s := &Service{db: db, librarySections: func(context.Context) map[int]core.MediaType { return sections }}
+	for i, kind := range []core.MediaType{first, second} {
+		key := core.SmartKey(703_000_000_000_000 + ((slot+int64(i))%core.LegacyPluginSectionSlots)*10_000_000 + 42)
+		if base, got := s.collectionSection(ctx, key); base != core.SmartKey(42) || got != kind {
+			t.Fatalf("key %v resolves to %v, %v, want %v", key, base, got, kind)
+		}
+	}
+}

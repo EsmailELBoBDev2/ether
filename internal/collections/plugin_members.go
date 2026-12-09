@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -678,36 +679,34 @@ func (s *Service) resolveLegacyPluginSection(ctx context.Context, slot int64) co
 	const lookup = `SELECT library_id,media_type FROM collections_legacy_plugin_sections WHERE slot=?`
 	err := s.db.QueryRowContext(ctx, lookup, slot).Scan(&id, &kind)
 	if errors.Is(err, sql.ErrNoRows) {
-		byKind := make(map[core.MediaType]int)
-		for candidate, media := range sections {
-			if !isPluginMediaType(string(media)) || candidate <= 0 {
+		// Plugin library IDs are allocated in registration order and retained
+		// across restarts. Replay the historical encoder's linear probe in
+		// that order, including hidden and disabled kinds.
+		ids := make([]int, 0, len(sections))
+		for id, media := range sections {
+			if id > 0 && isPluginMediaType(string(media)) {
+				ids = append(ids, id)
+			}
+		}
+		sort.Ints(ids)
+		slots := make(map[int64]int, len(ids))
+		registered := make(map[core.MediaType]bool, len(ids))
+		for _, candidate := range ids {
+			media := sections[candidate]
+			if registered[media] {
 				continue
 			}
-			if prior := byKind[media]; prior == 0 || candidate < prior {
-				byKind[media] = candidate
+			registered[media] = true
+			next := core.LegacyPluginSectionSlot(media)
+			for slots[next] != 0 {
+				next = (next + 1) % core.LegacyPluginSectionSlots
 			}
+			slots[next] = candidate
 		}
-		starts := make(map[int64]int)
-		for media, candidate := range byKind {
-			start := core.LegacyPluginSectionSlot(media)
-			starts[start]++
-			if start == slot {
-				kind, id = media, candidate
-			}
-		}
-		if starts[slot] != 1 {
+		id = slots[slot]
+		kind = sections[id]
+		if id == 0 {
 			return unavailable
-		}
-		// A collision upstream could have occupied this slot before its
-		// nominal kind was registered. The old encoder did not persist
-		// that ordering, so only claim an unambiguous slot.
-		var preceding int
-		for distance := 1; distance < len(byKind); distance++ {
-			start := (slot - int64(distance) + core.LegacyPluginSectionSlots) % core.LegacyPluginSectionSlots
-			preceding += starts[start]
-			if preceding > distance {
-				return unavailable
-			}
 		}
 		err = s.db.QueryRowContext(ctx, `INSERT INTO collections_legacy_plugin_sections(slot,library_id,media_type)
 			VALUES(?,?,?) ON CONFLICT(slot) DO UPDATE SET slot=excluded.slot RETURNING library_id,media_type`,

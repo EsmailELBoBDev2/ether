@@ -1411,6 +1411,9 @@ func (s *Service) resolveBrowseTotal(
 	if singlePage {
 		return itemCount, true, nil
 	}
+	if q.CollectionID > 0 {
+		return itemCount, false, nil
+	}
 
 	isPG := store.DialectOf(s.db) == store.Postgres
 	countSQL, countArgs := plan.countSQLAndArgs(isPG)
@@ -1424,16 +1427,7 @@ func (s *Service) resolveBrowseTotal(
 	if cacheable {
 		gen = s.writeGen.Load()
 		minute = s.countMinuteBucket()
-		if q.CollectionID > 0 {
-			revision, err := s.CollectionRevision(ctx, q.CollectionID)
-			if err != nil {
-				return 0, false, err
-			}
-			countArgsCopy := append(append([]any(nil), countArgs...), revision)
-			ckey = browseCountCacheKey("collection-browse", countSQL, countArgsCopy)
-		} else {
-			ckey = browseCountCacheKey("browse", countSQL, countArgs)
-		}
+		ckey = browseCountCacheKey("browse", countSQL, countArgs)
 		if cached, ok := s.countCacheGet(ckey, gen, minute); ok {
 			return cached, true, nil
 		}

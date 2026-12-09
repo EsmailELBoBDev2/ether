@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS plugin_collection_items (
     live INTEGER NOT NULL,
     PRIMARY KEY (collection_id, item_ref)
 );
+CREATE INDEX IF NOT EXISTS plugin_collection_ref_order ON plugin_collection_items(collection_id,library_id,item_ref) WHERE live=1;
 CREATE INDEX IF NOT EXISTS plugin_collection_item_ref ON plugin_collection_items(item_ref);
 CREATE TABLE IF NOT EXISTS plugin_collection_tallies (
     collection_id BIGINT NOT NULL,
@@ -70,6 +71,7 @@ const collectionItemDelete = `UPDATE plugin_collection_items SET live=0 WHERE it
 const collectionItemSortColumns = "library_id, level, parent_ref, sort_title, added_at, released, year, rating, idx"
 
 func init() {
+	store.Register("pluginitems", 36, `CREATE INDEX IF NOT EXISTS plugin_collection_ref_order ON plugin_collection_items(collection_id,library_id,item_ref) WHERE live=1;`)
 	ddl := collectionIndexDDL
 	for _, col := range []string{"sort_title", "added_at", "released", "year", "rating", "idx"} {
 		for _, dir := range []string{"asc", "desc"} {
@@ -179,22 +181,15 @@ func collectionPredicate(collectionID int64, libraryID core.LibraryID) (string, 
 	return "r.collection_id=? AND r.library_id=? AND r.live=1", []any{collectionID, int64(libraryID)}
 }
 
-// collectionSearchSource keeps the member rows outermost on both dialects.
-func collectionSearchSource(isPG bool, q SearchQuery) (string, string, []any) {
-	where, args := collectionPredicate(q.CollectionID, q.LibraryID)
-	return collectionIndexSource(isPG, ""), where, args
-}
+// CollectionSearchBudget bounds search work independently of collection size.
+// Both engines rank only this deterministic window of members.
+const CollectionSearchBudget = 2048
 
-func (s *Service) smallCollectionSearch(ctx context.Context, q SearchQuery) (bool, error) {
-	const threshold = 128
-	if q.CollectionID == 0 {
-		return len(q.MemberRefs) <= threshold, nil
-	}
-	where, args := collectionPredicate(q.CollectionID, q.LibraryID)
-	var n int
-	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM plugin_collection_items r WHERE "+where+" LIMIT ? ) small",
-		append(args, threshold+1)...).Scan(&n)
-	return n <= threshold, err
+func collectionSearchSource(isPG bool, q SearchQuery) (string, []any) {
+	window := `(SELECT item_ref FROM plugin_collection_items
+		WHERE collection_id=? AND live=1 AND library_id=?
+		ORDER BY item_ref LIMIT ?) r`
+	return collectionItemJoin(isPG, window), []any{q.CollectionID, int64(q.LibraryID), CollectionSearchBudget}
 }
 
 func (s *Service) collectionBrowseTally(ctx context.Context, q BrowseQuery, parentRef, level string) (browseTallyInfo, error) {

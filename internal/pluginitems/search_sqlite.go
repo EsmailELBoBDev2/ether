@@ -75,14 +75,7 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 
 	var where strings.Builder
 	rankSQL := "bm25(f.plugin_item_fts, 10.0, 2.0, 1.0)"
-	small := false
-	if q.CollectionID > 0 || q.MemberRefs != nil {
-		var err error
-		small, err = s.smallCollectionSearch(ctx, q)
-		if err != nil {
-			return BrowsePage{}, err
-		}
-	}
+	small := q.CollectionID > 0 || (q.MemberRefs != nil && len(q.MemberRefs) <= 128)
 	args := []any{matchExpr, int64(q.LibraryID)}
 	// The unary + keeps the planner from leading with the library's title
 	// index and running the FTS match once per item, which stale planner
@@ -149,16 +142,11 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 	}
 
 	if q.CollectionID > 0 {
-		var scope string
 		var scopeArgs []any
-		from, scope, scopeArgs = collectionSearchSource(false, q)
-		if small {
-			from += " LEFT JOIN plugin_item_fts f ON f.rowid=i.seq"
-		} else {
-			from += " CROSS JOIN plugin_item_fts f ON f.rowid=i.seq"
-		}
-		where.WriteString(" AND " + scope)
-		args = append(args, scopeArgs...)
+		from, scopeArgs = collectionSearchSource(false, q)
+		args = append(scopeArgs, args...)
+		matchArg += len(scopeArgs)
+		from += " LEFT JOIN plugin_item_fts f ON f.rowid=i.seq"
 	}
 	if small {
 		rankSQL = "CASE WHEN plugin_search_text(i.title, ?) = 1 THEN 0 ELSE 1 END"
@@ -209,5 +197,5 @@ LIMIT ?`
 	if err != nil {
 		return BrowsePage{}, err
 	}
-	return BrowsePage{Items: items, Total: total, TotalExact: totalExact}, nil
+	return BrowsePage{Items: items, Total: total, TotalExact: totalExact && q.CollectionID == 0}, nil
 }

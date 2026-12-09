@@ -848,7 +848,6 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		IdempotencyKey *string         `json:"idempotencyKey"`
 		Kind           string          `json:"kind"`
 		Device         json.RawMessage `json:"device"`
-		RefreshToken   string          `json:"refreshToken"`
 		Client         struct {
 			Device device `json:"device"`
 		} `json:"client"`
@@ -925,7 +924,14 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		if verifier, ok := i.host.Identity.(interface {
 			VerifyRefreshDevice(context.Context, string, frontend.Device) (bool, error)
 		}); ok {
-			verified, err := verifier.VerifyRefreshDevice(ctx, envelope.RefreshToken, declaredDevice.neutral())
+			var refresh struct {
+				Token string `json:"refreshToken"`
+			}
+			if json.Unmarshal(raw, &refresh) != nil {
+				problem(w, 400, "request", "invalid_request")
+				return
+			}
+			verified, err := verifier.VerifyRefreshDevice(ctx, refresh.Token, declaredDevice.neutral())
 			if err != nil {
 				fail(w, err, r)
 				return

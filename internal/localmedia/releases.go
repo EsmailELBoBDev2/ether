@@ -584,7 +584,7 @@ func (s *Service) ResolveNeedsLook(ctx context.Context, fileID int64, m ManualMa
 		return err
 	}
 	if f.TitleKey != 0 || newKey != 0 {
-		s.notifyMembershipChanged()
+		s.notifyMembershipChanged(root.LibraryID)
 	}
 	return s.refreshCounts(ctx, f.RootID)
 }
@@ -612,7 +612,7 @@ func (s *Service) Unmatch(ctx context.Context, fileID int64) error {
 		return err
 	}
 	if f.TitleKey != 0 {
-		s.notifyMembershipChanged()
+		s.notifyMembershipChanged(root.LibraryID)
 	}
 	return s.refreshCounts(ctx, f.RootID)
 }

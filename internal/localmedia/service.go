@@ -36,7 +36,7 @@ type Options struct {
 	ExpandAllowedLibraries func(ctx context.Context, allowed []core.LibraryID, matchKind string) []core.LibraryID
 	// OnMembershipChanged fires after local-file catalogue membership or
 	// episode rows commit, so catalog browse/count caches invalidate.
-	OnMembershipChanged func()
+	OnMembershipChanged func(core.LibraryID)
 }
 
 // Service is the local-files store. db must already be migrated.
@@ -47,7 +47,7 @@ type Service struct {
 	yield                  func(ctx context.Context) error
 	batch                  int
 	expandAllowedLibraries func(ctx context.Context, allowed []core.LibraryID, matchKind string) []core.LibraryID
-	onMembershipChanged    func()
+	onMembershipChanged    func(core.LibraryID)
 
 	// countMu guards appliedSinceCount, the per-root count of bulk
 	// rows applied since the root's health counts were last recounted
@@ -95,9 +95,9 @@ func New(db *sql.DB, o Options) (*Service, error) {
 	}, nil
 }
 
-func (s *Service) notifyMembershipChanged() {
+func (s *Service) notifyMembershipChanged(id core.LibraryID) {
 	if s != nil && s.onMembershipChanged != nil {
-		s.onMembershipChanged()
+		s.onMembershipChanged(id)
 	}
 }
 
@@ -389,7 +389,7 @@ func (s *Service) RemoveRoot(ctx context.Context, id int64, confirm bool) error 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.notifyMembershipChanged()
+	s.notifyMembershipChanged(root.LibraryID)
 	return nil
 }
 

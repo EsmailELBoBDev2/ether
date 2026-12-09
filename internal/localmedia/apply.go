@@ -270,7 +270,7 @@ func (s *Service) ApplyChanges(ctx context.Context, rootID int64, changes []Chan
 		}
 		if err != nil {
 			if membershipTouched {
-				s.notifyMembershipChanged()
+				s.notifyMembershipChanged(root.LibraryID)
 			}
 			return err
 		}
@@ -278,14 +278,14 @@ func (s *Service) ApplyChanges(ctx context.Context, rootID int64, changes []Chan
 		if lo < len(changes) && !aborted {
 			if err := s.yield(ctx); err != nil {
 				if membershipTouched {
-					s.notifyMembershipChanged()
+					s.notifyMembershipChanged(root.LibraryID)
 				}
 				return err
 			}
 		}
 	}
 	if membershipTouched {
-		s.notifyMembershipChanged()
+		s.notifyMembershipChanged(root.LibraryID)
 	}
 	if aborted {
 		return nil
@@ -625,7 +625,7 @@ func (s *Service) ApplyProposals(ctx context.Context, rootID int64, props []Prop
 		return nil
 	})
 	if membershipTouched {
-		s.notifyMembershipChanged()
+		s.notifyMembershipChanged(root.LibraryID)
 	}
 	if err != nil {
 		return err

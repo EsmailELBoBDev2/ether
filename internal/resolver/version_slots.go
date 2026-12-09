@@ -68,7 +68,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 	ctx = withAlternateTVDBLookupBudget(ctx)
 	req = s.withClientDeliveryBudget(req)
 	if !labels {
-		cached := s.cachedSlotMenu(req, limit)
+		cached := s.filterCachedLocalVariants(ctx, req, s.cachedSlotMenu(req, limit))
 		if len(cached) == 0 {
 			return s.versionSlots(ctx, req, limit, false)
 		}
@@ -104,6 +104,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		if err != nil {
 			return versions, err
 		}
+		versions = s.filterCachedLocalVariants(ctx, req, versions)
 		if (len(versions) == 0 || versions[0].Release.ID == versions[0].ID) && req.Title != nil && core.ColdDetail(ctx, req.Title.Key) {
 			// The already-cached search or a native local file can supply tracks
 			// before a background version snapshot exists. Plugin ranking remains
@@ -247,9 +248,6 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 				partialLive = true
 			}
 		}
-		for _, r := range s.nativeLocalFilesFor(ctx, req) {
-			results = withRelease(results, r)
-		}
 		if req.Client.Protocol == "vela" && !req.Client.Download {
 			// A local playback hit can leave indexer discovery cold or partial.
 			// Keep verified Usenet copies selectable from their vault records.
@@ -286,38 +284,23 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 		hasOwnerPin = false
 	}
 	if labels {
-		viewerCtx := ctx
-		if req.User != nil {
-			viewerCtx = core.WithCatalogViewer(ctx, req.User)
-		}
-		for _, r := range s.localFilesFor(viewerCtx, s.titleSearchRequest(req.Title)) {
-			results = withRelease(results, r)
-		}
 		titleVC = s.viewerTitleChoiceForResolve(req, nil)
 		showVC := s.viewerShowChoiceForResolve(req)
 		playedRel, hasPlayed := s.playedReleaseForSlots(req)
-		if !searchWarm && len(results) == 0 {
-			if titleVC != nil {
-				results = withRelease(results, titleVC.Release)
-			}
-			if hasOwnerPin {
-				results = withRelease(results, ownerPin.Release)
-			}
-			if hasPlayed {
-				results = withRelease(results, playedRel)
-			}
+		if hasOwnerPin {
+			results = withRelease(results, ownerPin.Release)
 		}
+		if titleVC != nil {
+			results = withRelease(results, titleVC.Release)
+		}
+		if hasPlayed {
+			results = withRelease(results, playedRel)
+		}
+		results = s.menuLocalFiles(ctx, req, results)
 		if len(results) > 0 {
 			pinID := ""
 			if hasOwnerPin {
 				pinID = ownerPin.Release.ID
-				results = withRelease(results, ownerPin.Release)
-			}
-			if titleVC != nil {
-				results = withRelease(results, titleVC.Release)
-			}
-			if hasPlayed {
-				results = withRelease(results, playedRel)
 			}
 			sreq := s.cachedSearchRequest(req.Title)
 			ranked, _, err := s.rankCandidatesLocal(forVersionMenu(ctx), req, sreq, profile, results, nil, pinID, true)

@@ -31,13 +31,12 @@ func (a *App) localMediaService() *localmedia.Service {
 	svc, err := localmedia.New(a.db, localmedia.Options{
 		Logger:                 a.log,
 		ExpandAllowedLibraries: a.expandLocalAllowedLibraries,
-		OnMembershipChanged: func() {
+		OnMembershipChanged: func(id core.LibraryID) {
 			if a.catalog != nil {
-				a.catalog.CatalogueSourcesChanged()
-				a.catalog.QueueLibraryMembershipRefresh("")
+				a.catalog.QueueLibraryMembershipRefresh(core.LocalCatalogueSource(id))
 			}
 			if a.resolver != nil {
-				a.resolver.RefreshDetailVariants()
+				a.resolver.InvalidateDetailVariants()
 			}
 		},
 	})

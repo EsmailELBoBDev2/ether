@@ -25,6 +25,7 @@ func (a *App) initStreamSources(inner core.Indexer) *adapters.StreamSources {
 	if svc := a.localMediaService(); svc != nil {
 		ss.SetLocalFiles(svc.ReleasesForSearch, a.prepareLocalFile, svc.OpenGUID)
 		ss.SetLocalFilePresence(svc.HasLocalFileForSearch)
+		ss.SetLocalSourceOpen(svc.OpenSourceGUID)
 	}
 	a.closers = append(a.closers, a.manualFileBrowser.close)
 	ss.SetClientIdentity(func() config.ClientIdentity {

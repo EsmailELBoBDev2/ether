@@ -75,13 +75,14 @@ func (s subtitleSurface) CachedSidecars(ctx context.Context, t *core.Title, u *c
 	if t == nil {
 		return nil
 	}
+	out := s.app.localSidecars(ctx, t, embedded)
 	has, _ := reqmemo.Do(ctx, "subtitles:has:"+strconv.FormatInt(int64(t.Key), 10), func() (bool, error) {
 		return s.app.subtitles.HasTitleSelections(t.Key), nil
 	})
 	if !has {
-		return nil
+		return out
 	}
-	out := s.app.subtitles.CachedSidecars(t, s.app.subtitleUser(ctx, u), embedded, s.app.subtitlePrefs(ctx, u))
+	out = append(out, s.app.subtitles.CachedSidecars(t, s.app.subtitleUser(ctx, u), embedded, s.app.subtitlePrefs(ctx, u))...)
 	if !s.app.subtitles.Enabled() {
 		out = append(out, s.app.subtitles.ManualSidecars(t, embedded)...)
 	}

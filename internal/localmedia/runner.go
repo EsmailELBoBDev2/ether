@@ -56,8 +56,20 @@ type RunnerOptions struct {
 	// path, and its failures must not fail the scan.
 	Materialize func(ctx context.Context, titles []MatchedTitle)
 	// Gate pauses scanning while a device is busy (playback).
-	Gate   scan.Gate
-	Logger *slog.Logger
+	Gate scan.Gate
+	// ProbeFile does the one cheap import read of a file (ffprobe)
+	// and returns the probe to store. Nil keeps file-name facts.
+	// It runs in the scan job under a per-device concurrency bound,
+	// never on a client path. .strm files are never passed to it.
+	ProbeFile func(ctx context.Context, absPath string) (Probe, error)
+	// ProbeLimit bounds concurrent probes per device (default: 1
+	// for network roots, 2 otherwise). Probing also waits behind
+	// the Gate, like scanning.
+	ProbeLimit func(root Root) int
+	// AfterProbe runs in the scan job right after a probe is stored
+	// (sidecar sync, for example). Errors are the caller's to log.
+	AfterProbe func(ctx context.Context, root Root, file File, probe Probe)
+	Logger     *slog.Logger
 	// PollInterval is the network-root check cadence (default 5m).
 	PollInterval time.Duration
 	// SettleAge overrides the scanner's still-copying quiet period.
@@ -82,6 +94,8 @@ type Runner struct {
 	roots   map[int64]RootRef
 	locks   map[int64]*sync.Mutex
 	runs    map[int64]*scanRunState
+	probeMu sync.Mutex
+	probeCh map[string]chan struct{} // per-device probe bounds
 	baseCtx context.Context
 	cancel  context.CancelFunc
 	watcher *scan.Watcher
@@ -473,6 +487,12 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
 	}
+	if perr := r.probeChanged(ctx, root); perr != nil && ctx.Err() == nil {
+		// A failed probe (corrupt file, ffprobe missing) leaves
+		// file-name facts in place; the next scan retries only
+		// files still missing a probe.
+		r.log.Debug("local folders probing incomplete", "root", rootID, "err", perr)
+	}
 
 	switch mode {
 	case modeTargeted:
@@ -683,6 +703,168 @@ func boundedNFO(rootPath string, disk func(string) (string, bool)) func(string) 
 		}
 		return data, nil
 	}
+}
+
+// --- import probe ---
+
+const probeBatch = 500
+
+// deviceSemaphore returns the probe bound for one device. The
+// limit comes from the first root seen on the device.
+func (r *Runner) deviceSemaphore(root Root) chan struct{} {
+	dev := root.DeviceID
+	if dev == "" {
+		dev = root.Path
+	}
+	r.probeMu.Lock()
+	defer r.probeMu.Unlock()
+	if r.probeCh == nil {
+		r.probeCh = map[string]chan struct{}{}
+	}
+	if ch, ok := r.probeCh[dev]; ok {
+		return ch
+	}
+	limit := 2
+	if root.Network {
+		limit = 1
+	}
+	if r.opts.ProbeLimit != nil {
+		if n := r.opts.ProbeLimit(root); n > 0 {
+			limit = n
+		}
+	}
+	ch := make(chan struct{}, limit)
+	r.probeCh[dev] = ch
+	return ch
+}
+
+// probeChanged probes every file of the root that has no usable
+// probe, in batches, bounded per device and behind the playback
+// gate. Unchanged probed files are never re-probed. Scan job only.
+func (r *Runner) probeChanged(ctx context.Context, root Root) error {
+	if r.opts.ProbeFile == nil {
+		return nil
+	}
+	for {
+		files, err := r.svc.FilesNeedingProbe(ctx, root.ID, probeBatch)
+		if err != nil {
+			return err
+		}
+		if len(files) == 0 {
+			return nil
+		}
+		probed := 0
+		for _, f := range files {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			ok, err := r.probeOne(ctx, root, f)
+			if err != nil {
+				r.log.Debug("local file probe failed", "file", f.RelPath, "err", err)
+				continue
+			}
+			if ok {
+				probed++
+			}
+		}
+		if probed == 0 {
+			return nil // every candidate failed; do not spin
+		}
+	}
+}
+
+// EnsureProbed probes one file now if it has no usable probe. It is
+// the lazy next-episode preparation entry point: called when a
+// title is actually played, never in a library sweep.
+func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
+	if r.opts.ProbeFile == nil {
+		return nil
+	}
+	f, err := r.svc.GetFile(ctx, fileID)
+	if err != nil {
+		return err
+	}
+	if _, ok := ParseProbe(f.Probe); ok {
+		return nil
+	}
+	root, err := r.svc.GetRoot(ctx, f.RootID)
+	if err != nil {
+		return err
+	}
+	_, err = r.probeOne(ctx, root, f)
+	return err
+}
+
+func (r *Runner) probeOne(ctx context.Context, root Root, f File) (bool, error) {
+	if !probeKindEligible(f.Kind) || !f.MissingSince.IsZero() || f.Unreadable {
+		return false, nil
+	}
+	// Disc folders probe at their main feature's first file; the
+	// stored size then describes the whole feature.
+	target, featureSize, ok := probeTarget(root, f)
+	if !ok {
+		return false, nil
+	}
+	sem := r.deviceSemaphore(root)
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case sem <- struct{}{}:
+	}
+	defer func() { <-sem }()
+	if r.opts.Gate != nil {
+		for r.opts.Gate.Busy(root.DeviceID) {
+			t := time.NewTimer(250 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return false, ctx.Err()
+			case <-t.C:
+			}
+		}
+	}
+	probe, err := r.opts.ProbeFile(ctx, target)
+	if err != nil {
+		return false, err
+	}
+	if featureSize > 0 {
+		probe.Info.Size = featureSize
+	}
+	raw, err := probe.Marshal()
+	if err != nil {
+		return false, err
+	}
+	if err := r.svc.SetProbe(ctx, f.ID, raw); err != nil {
+		return false, err
+	}
+	if r.opts.AfterProbe != nil {
+		r.opts.AfterProbe(ctx, root, f, probe)
+	}
+	return true, nil
+}
+
+// probeTarget resolves the path to hand the prober. For stacked
+// parts the file itself is probed (each part is its own row).
+func probeTarget(root Root, f File) (string, int64, bool) {
+	onDisk := f.DiskRelPath
+	if onDisk == "" {
+		onDisk = f.RelPath
+	}
+	full := filepath.Join(root.Path, filepath.FromSlash(onDisk))
+	if f.Kind == KindDisc && IsDiscFolderPath(full) {
+		files, _, err := DiscFeatureFiles(full)
+		if err != nil || len(files) == 0 {
+			return "", 0, false
+		}
+		var total int64
+		for _, p := range files {
+			if fi, err := os.Stat(p); err == nil {
+				total += fi.Size()
+			}
+		}
+		return files[0], total, true
+	}
+	return full, 0, true
 }
 
 // Propose is the Identifier the folder preview uses: a pure matching

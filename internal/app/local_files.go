@@ -3,11 +3,13 @@ package app
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
+	"github.com/braedonsaunders/ether/internal/subtitles"
 )
 
 // Native local files (0.4): the localmedia service is built lazily over
@@ -33,7 +35,60 @@ func (a *App) localMediaService() *localmedia.Service {
 		return nil
 	}
 	a.localMedia = svc
+	// Local sidecar subtitles are served through the subtitle
+	// service's ExternalURL space, read from beside the video.
+	subtitles.SetLocalSidecarOpener(func(ref string) ([]byte, string, error) {
+		fileID, index, ok := localmedia.ParseSidecarRef(ref)
+		if !ok {
+			return nil, "", core.ErrNotFound
+		}
+		return svc.OpenSidecar(context.Background(), fileID, index)
+	})
 	return svc
+}
+
+// localSidecars lists a title's local-file sidecar subtitles for
+// every frontend's sidecar catalog, skipping languages the embedded
+// streams already cover (a forced local track stays: forced tracks
+// are a distinct offer).
+func (a *App) localSidecars(ctx context.Context, t *core.Title, embedded []core.StreamInfo) []core.StreamInfo {
+	svc := a.localMediaService()
+	if svc == nil || t == nil {
+		return nil
+	}
+	var id localmedia.TitleIdentity
+	season, episode := -1, 0
+	switch t.Type {
+	case core.TypeMovie:
+		id = localmedia.IdentityFromIDs(t.IDs, "movie")
+	case core.TypeEpisode:
+		ids := t.ShowIDs
+		if ids.TMDB == 0 && ids.IMDB == "" && ids.TVDB == 0 {
+			ids.TMDB = t.ShowKey.TMDB()
+		}
+		id = localmedia.IdentityFromIDs(ids, "episode")
+		season, episode = t.Season, t.Episode
+	default:
+		return nil
+	}
+	streams, err := svc.TitleSidecarStreams(ctx, id, season, episode)
+	if err != nil || len(streams) == 0 {
+		return nil
+	}
+	covered := map[string]bool{}
+	for _, st := range embedded {
+		if st.Type == "subtitle" && st.Language != "" {
+			covered[strings.ToLower(st.Language)] = true
+		}
+	}
+	out := streams[:0]
+	for _, st := range streams {
+		if !st.Forced && covered[strings.ToLower(st.Language)] {
+			continue
+		}
+		out = append(out, st)
+	}
+	return out
 }
 
 // prepareLocalFile verifies the release is a granted local-file release whose
@@ -48,12 +103,77 @@ func (a *App) prepareLocalFile(ctx context.Context, release core.Release) ([]byt
 	if svc == nil {
 		return nil, core.ErrNotAvailable
 	}
-	f, err := svc.OpenGUID(ctx, release.GUID)
+	fileID, ok := localmedia.ParseGUID(release.GUID)
+	if !ok {
+		return nil, core.ErrSourceUnavailable
+	}
+	file, err := svc.GetFile(ctx, fileID)
 	if err != nil {
 		return nil, core.ErrSourceUnavailable
 	}
-	_ = f.Close()
+	if file.Kind == localmedia.KindStrm {
+		f, err := svc.OpenGUID(ctx, release.GUID)
+		if err != nil {
+			return nil, core.ErrSourceUnavailable
+		}
+		link, linkErr := readArrSTRM(f)
+		_ = f.Close()
+		if linkErr != nil {
+			return nil, core.ErrSourceUnavailable
+		}
+		data, err := a.prepareArrSTRM(ctx, "", link, release)
+		if err != nil {
+			return nil, core.ErrSourceUnavailable
+		}
+		return data, nil
+	}
+	src, err := svc.OpenSourceGUID(ctx, release.GUID, release.ID)
+	if err != nil {
+		return nil, core.ErrSourceUnavailable
+	}
+	_ = src.Close()
+	a.lazyLocalAnalysis(file)
 	return (adapters.LocalPayload{LocalRef: release.GUID, ReleaseID: release.ID}).Encode(), nil
+}
+
+// lazyLocalAnalysis is the only analysis a played local file starts
+// (spec item 6): intro/credits marker warming for its title, and
+// probing the next episode while this one plays. Seek thumbnails
+// and loudness already run off the playback session itself for
+// every source. Nothing here sweeps the library, and nothing runs
+// for a title nobody plays.
+func (a *App) lazyLocalAnalysis(file localmedia.File) {
+	svc := a.localMediaService()
+	if svc == nil {
+		return
+	}
+	go func() {
+		ctx := context.Background()
+		if a.markers != nil && file.TitleKey != 0 {
+			info, ok, err := svc.MediaInfoOf(ctx, file.ID)
+			if err == nil && ok {
+				key := file.TitleKey
+				if file.MatchKind == "episode" && len(file.Episodes) > 0 {
+					key = core.EpisodeKey(file.TMDB, file.Episodes[0].Season, file.Episodes[0].Episode)
+				}
+				a.markers.Warm(key, info)
+				// Chapter-named markers from the import probe are
+				// available at once, before any lookup lands.
+				if len(info.Chapters) > 0 {
+					if _, err := a.markers.CachedMarkers(ctx, key, info); err != nil && a.log != nil {
+						a.log.DebugContext(ctx, "local file markers unavailable", "err", err)
+					}
+				}
+			}
+		}
+		if runner := a.localRunner(); runner != nil {
+			if next, ok, err := svc.NextEpisodeFile(ctx, file.ID); err == nil && ok {
+				if err := runner.EnsureProbed(ctx, next.ID); err != nil && a.log != nil {
+					a.log.DebugContext(ctx, "next episode probe failed", "file", next.RelPath, "err", err)
+				}
+			}
+		}
+	}()
 }
 
 type localLibraryCreator struct{ app *App }

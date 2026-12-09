@@ -142,6 +142,9 @@ type StreamSources struct {
 	localHasFile func(context.Context, core.SearchRequest) bool
 	localOpen    func(context.Context, string) (*os.File, error)
 	localPrepare func(context.Context, core.Release) ([]byte, error)
+	// localSourceOpen opens a native local file as a full media
+	// source (stacked parts, disc folders); see SetLocalSourceOpen.
+	localSourceOpen func(context.Context, string, string) (core.MediaSource, error)
 	manualSource func(context.Context, core.RatingKey) (core.ManualTitleSource, error)
 }
 
@@ -1221,6 +1224,13 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 			return true, nil
 		}
 		if lp.LocalRef != "" {
+			if src, ok, err := e.sources.openLocalSource(ctx, lp.LocalRef, releaseID); ok {
+				if err != nil {
+					return false, err
+				}
+				_ = src.Close()
+				return true, nil
+			}
 			f, err := e.sources.openLocalFile(ctx, lp.LocalRef)
 			if err != nil {
 				return false, err
@@ -1253,6 +1263,11 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 		}
 		if e.sources == nil {
 			return nil, plugins.ErrUnavailable
+		}
+		if lp.LocalRef != "" {
+			if src, ok, err := e.sources.openLocalSource(ctx, lp.LocalRef, releaseID); ok {
+				return src, err
+			}
 		}
 		if lp.ArrRef != "" || lp.LocalRef != "" {
 			open := e.sources.openArrFile

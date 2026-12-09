@@ -7,11 +7,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // The local-files wiring map:
@@ -47,10 +49,44 @@ func (a *App) localRunner() *localmedia.Runner {
 		ArrForRoot:     a.localArrForRoot,
 		Materialize:    a.materializeLocalTitles,
 		Gate:           &localPlaybackGate{app: a},
+		ProbeFile:      a.probeLocalFile,
 		Logger:         a.log,
 	})
 	a.localFilesRunner = r
 	return r
+}
+
+var (
+	localFFprobeMu   sync.Mutex
+	localFFprobePath string
+	localFFprobeErr  error
+)
+
+// probeLocalFile is the Runner's import prober: Ether's own ffprobe
+// pass (the pinned ffmpeg's sibling ffprobe) over one file, bounded
+// by a per-file timeout. The Runner owns device concurrency.
+func (a *App) probeLocalFile(ctx context.Context, absPath string) (localmedia.Probe, error) {
+	localFFprobeMu.Lock()
+	if localFFprobePath == "" && localFFprobeErr == nil {
+		var configured, ffmpeg string
+		if a.cfg != nil {
+			cfg := a.cfg.Read()
+			configured, ffmpeg = cfg.Transcode.FFprobePath, cfg.Transcode.FFmpegPath
+		}
+		localFFprobePath, localFFprobeErr = transcode.FindFFprobe(configured, ffmpeg)
+	}
+	ffprobe, err := localFFprobePath, localFFprobeErr
+	localFFprobeMu.Unlock()
+	if err != nil {
+		return localmedia.Probe{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	info, err := transcode.ProbeFile(ctx, ffprobe, absPath)
+	if err != nil {
+		return localmedia.Probe{}, err
+	}
+	return localmedia.NewProbe(*info), nil
 }
 
 // startLocalFiles runs the Runner for the lifetime of ctx (called

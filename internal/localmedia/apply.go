@@ -484,6 +484,14 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		if err != nil {
 			return err
 		}
+		if e.Size != f.Size || !e.ModTime.Equal(f.ModTime) {
+			// The bytes changed: the stored probe describes other
+			// bytes. The scan job re-probes; an unchanged file
+			// keeps its probe and is never re-probed.
+			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET probe=NULL WHERE id=? AND probe IS NOT NULL`, f.ID); err != nil {
+				return err
+			}
+		}
 		if replaced {
 			keepManual := f.Manual && !f.MissingSince.IsZero()
 			if !keepManual && f.MatchState != StateUnmatched {

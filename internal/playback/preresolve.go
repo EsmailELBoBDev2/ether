@@ -70,6 +70,7 @@ type warmEntry struct {
 	expires       time.Time
 	cancelMu      sync.Mutex
 	cancel        context.CancelFunc
+	aborted       bool
 	runtime       time.Duration // title runtime, for size rules without a probe
 	res           *core.Resolution
 	sourceReady   bool // mu; a warm source is resolved before its probe completes
@@ -168,16 +169,27 @@ func usenetWarm(res *core.Resolution) bool {
 func (e *warmEntry) setCancel(cancel context.CancelFunc) {
 	e.cancelMu.Lock()
 	e.cancel = cancel
+	aborted := e.aborted
 	e.cancelMu.Unlock()
+	if aborted {
+		cancel()
+	}
 }
 
 func (e *warmEntry) abort() {
 	e.cancelMu.Lock()
+	e.aborted = true
 	cancel := e.cancel
 	e.cancelMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func (e *warmEntry) isAborted() bool {
+	e.cancelMu.Lock()
+	defer e.cancelMu.Unlock()
+	return e.aborted
 }
 
 type probeCache struct {
@@ -809,6 +821,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		e.setCancel(cancel)
 		defer cancel()
+		if ctx.Err() != nil {
+			return
+		}
 		if !playProbe && (opts.PlayIntent || reason == core.PrewarmPostPlay || reason == core.PrewarmNextEpisode) {
 			hold := time.Duration(0)
 			if reason == core.PrewarmDetail {
@@ -833,7 +848,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			return
 		}
 		if reason == core.PrewarmDetail && !opts.DuringPlayback {
-			defer m.scheduleVersionProbes(&u, key, caps)
+			defer func() {
+				if !e.isAborted() {
+					m.scheduleVersionProbes(&u, key, caps)
+				}
+			}()
 			if !playProbe && !cachedMetadata {
 				// The page's filled version slots get their source check
 				// now, beside Auto's warm-up; a picked slot's Play reuses it.
@@ -924,6 +943,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			return info
 		}
 		for attempt := 0; attempt < maxAttempts; attempt++ {
+			if ctx.Err() != nil {
+				return
+			}
 			if res == nil {
 				fromResume = false
 				if len(tried) == 0 {
@@ -996,6 +1018,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			openCtx := core.WithCatalogViewer(ctx, &u)
 			if pinned {
 				openCtx = core.WithOwnerPinnedRelease(openCtx, res.Release.ID)
+			}
+			if ctx.Err() != nil {
+				return
 			}
 			src, finish, err := m.openSource(openCtx, session.sources, res)
 			if err != nil {
@@ -1221,6 +1246,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		if cfg.BudgetBytes > 0 {
 			prefetchBytes = min(prefetchBytes, cfg.BudgetBytes/10)
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		if err := m.deps.Engine.Prefetch(core.WithWarmReadWindow(core.WithReadOrigin(ctx, "playback.prewarm", string(reason)), generation.warmReads), res.Release.ID, res.NZB, warmOffset, prefetchBytes); err != nil {
 			if permanentSourceFailure(err) {

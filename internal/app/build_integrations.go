@@ -10,10 +10,10 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/arrdownload"
+	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/cachefill"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/episodeorder"
-	"github.com/braedonsaunders/ether/internal/frontends/builtin"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/spike"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -154,9 +154,9 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 			next.ServeHTTP(w, r)
 		})
 	}
-	mux.Handle(builtin.ConsolePath+"/", gateConsole(consoleMux))
-	mux.Handle(builtin.ConsolePath, gateConsole(consoleMux))
-	for _, path := range builtin.ConsoleDiscoveryPaths() {
+	mux.Handle(builtinfrontends.ConsolePath+"/", gateConsole(consoleMux))
+	mux.Handle(builtinfrontends.ConsolePath, gateConsole(consoleMux))
+	for _, path := range builtinfrontends.ConsoleDiscoveryPaths() {
 		mux.Handle(path, gateConsole(consoleMux))
 	}
 	frontendHandler := a.frontends.plexHandler()

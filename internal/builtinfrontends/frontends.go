@@ -1,5 +1,5 @@
-// Package builtin declares the front ends registered by Ether.
-package builtin
+// Package builtinfrontends declares the front ends registered by Ether.
+package builtinfrontends
 
 import (
 	"errors"
@@ -44,9 +44,24 @@ func Frontends(cfg Config) []Frontend {
 		stremio.Frontend{},
 		webdav.Frontend{},
 		dlna.Frontend{MachineID: cfg.MachineID},
-		xtream.Frontend{},
+		xtreamFrontend{},
 		m3u.Frontend{},
 	}
+}
+
+// Xtream exposes its registered routes under its mount and at the server root.
+type xtreamFrontend struct{ xtream.Frontend }
+
+func (xtreamFrontend) ReservedPaths() []string {
+	routes, err := xtream.RegisteredRoutes()
+	if err != nil {
+		panic(err)
+	}
+	paths := []string{xtream.MountPath}
+	for _, route := range routes {
+		paths = append(paths, frontend.RouteRoot(route.Pattern))
+	}
+	return paths
 }
 
 const ConsolePath = "/ether"

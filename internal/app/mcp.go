@@ -12,8 +12,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/agent"
+	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/config"
-	"github.com/braedonsaunders/ether/internal/frontends/builtin"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/mcp"
 )
@@ -158,7 +158,7 @@ func (a *App) mountMCP(mux *http.ServeMux) {
 	machineOAuth := direct(oauth)
 	mux.Handle("/ether/oauth/register", machineOAuth)
 	mux.Handle("/ether/oauth/token", machineOAuth)
-	for _, path := range builtin.ConsoleDiscoveryPaths() {
+	for _, path := range builtinfrontends.ConsoleDiscoveryPaths() {
 		mux.Handle(path, machineOAuth)
 	}
 	mux.Handle("/ether/oauth/authorize", a.proxyConsoleNetwork(oauth, nil))

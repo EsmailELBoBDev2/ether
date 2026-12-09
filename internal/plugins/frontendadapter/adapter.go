@@ -13,9 +13,9 @@ import (
 	"io"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontends/builtin"
 	"github.com/braedonsaunders/ether/internal/plugins"
 )
 
@@ -82,7 +82,7 @@ func New(decl Declaration, mgr Manager) (*Frontend, error) {
 	if mgr == nil {
 		return nil, errors.New("frontendadapter: nil manager")
 	}
-	if err := builtin.ValidateAdapterPrefix(decl.Meta.PathPrefix); err != nil {
+	if err := builtinfrontends.ValidateAdapterPrefix(decl.Meta.PathPrefix); err != nil {
 		return nil, fmt.Errorf("frontendadapter: adapter %q: %w", decl.Meta.Key, err)
 	}
 	decl.Meta.PathPrefix = strings.TrimSuffix(decl.Meta.PathPrefix, "/")

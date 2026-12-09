@@ -25,18 +25,6 @@ type Frontend struct{}
 
 const MountPath = "/xtream"
 
-func (Frontend) ReservedPaths() []string {
-	routes, err := RegisteredRoutes()
-	if err != nil {
-		panic(err)
-	}
-	paths := []string{MountPath}
-	for _, route := range routes {
-		paths = append(paths, frontend.RouteRoot(route.Pattern))
-	}
-	return paths
-}
-
 func (Frontend) Describe() frontend.Descriptor {
 	return frontend.Descriptor{ID: "xtream", Name: "IPTV apps (Xtream)", Version: "1.0", SettingsSchema: frontend.AccountSchema("xtream")}
 }

@@ -17,7 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 
-	"github.com/braedonsaunders/ether/internal/frontends/builtin"
+	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 )
 
 var (
@@ -865,7 +865,7 @@ func validateFrontendAdapters(m Manifest, add func(string, string), label func(s
 		if !map[string]bool{"opds": true, "subsonic": true, "custom": true}[a.ProtocolHint] {
 			add(base+".protocolHint", "must be opds, subsonic or custom")
 		}
-		if err := builtin.ValidateAdapterPrefix(a.PathPrefix); err != nil {
+		if err := builtinfrontends.ValidateAdapterPrefix(a.PathPrefix); err != nil {
 			add(base+".pathPrefix", err.Error())
 		}
 		if a.DefaultPort < 0 || a.DefaultPort > 65535 {

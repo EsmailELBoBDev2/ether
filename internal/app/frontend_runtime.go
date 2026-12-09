@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
@@ -23,7 +24,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
-	"github.com/braedonsaunders/ether/internal/frontends/builtin"
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
 	"github.com/braedonsaunders/ether/internal/frontends/xtream"
@@ -502,13 +502,13 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	}
 	r.control.sharedStatus = r.sharedStatus
 	r.plex = plex.NewFrontend()
-	cfgFrontends := builtin.Config{
+	cfgFrontends := builtinfrontends.Config{
 		Plex:      r.plex,
 		MachineID: cfg.Server.MachineIdentifier,
 		Version:   a.opts.Version,
 		Vela:      vela.Frontend{AssetsDir: filepath.Join(a.frontendClientsDir(), "vela"), DB: a.db, ReplayKey: a.cfg.DerivedKey("vela-idempotency-v0"), Skins: a.velaSkinsStore(), DiscSources: r.broker, NewDiscSessions: a.discSessionFactory(), DiscMenusEnabled: a.discMenusEnabled},
 	}
-	for _, f := range builtin.Frontends(cfgFrontends) {
+	for _, f := range builtinfrontends.Frontends(cfgFrontends) {
 		if err := r.registry.Register(f); err != nil {
 			return nil, err
 		}

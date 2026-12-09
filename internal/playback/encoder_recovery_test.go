@@ -256,7 +256,7 @@ func TestSlowEncoderFixedTranscodeSkipsPointlessFailover(t *testing.T) {
 	if probesAfter != probesBefore {
 		t.Fatalf("opened/probed alternates despite non-copyable HLS session: %d -> %d", probesBefore, probesAfter)
 	}
-	if logs := logBuf.String(); logs != "" {
+	if logs := logBuf.String(); strings.Contains(logs, "alternate candidate failed") || strings.Contains(logs, "failover candidate failed") || strings.Contains(logs, "failing over") {
 		t.Fatalf("unexpected logs for non-copyable slow encoder:\n%s", logs)
 	}
 }

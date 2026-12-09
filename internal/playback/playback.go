@@ -380,6 +380,8 @@ type Manager struct {
 	versionProbeSem    chan struct{}
 	versionProbeWG     sync.WaitGroup
 
+	versionPrechecks versionPrecheckRuns // picked-version checks run ahead of Play (version_precheck.go)
+
 	srv     *http.Server
 	baseURL string
 

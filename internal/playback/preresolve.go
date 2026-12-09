@@ -643,6 +643,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		m.mu.Unlock()
 		if reason == core.PrewarmDetail && !opts.DuringPlayback {
 			m.scheduleVersionProbes(user, key, caps)
+			if !playProbe && !cachedMetadata {
+				m.scheduleVersionPrechecks(user, key, caps, "", core.Release{}, detailVersionPrechecks)
+			}
 		}
 		return accepted
 	}
@@ -830,6 +833,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		if reason == core.PrewarmDetail && !opts.DuringPlayback {
 			defer m.scheduleVersionProbes(&u, key, caps)
+			if !playProbe && !cachedMetadata {
+				// The page's filled version slots get their source check
+				// now, beside Auto's warm-up; a picked slot's Play reuses it.
+				m.scheduleVersionPrechecks(&u, key, caps, "", core.Release{}, detailVersionPrechecks)
+			}
 		}
 		// Warming must not override the source that actually survived the
 		// previous playback with the original, slower top-ranked release.

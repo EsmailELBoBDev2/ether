@@ -21,12 +21,17 @@ import (
 
 // ConfidenceBar is the score at or above which a parse+search match is
 // accepted without a human look. With the scoring in score.go an exact
-// title plus exact year scores 1.0, an exact title with no year 0.93,
+// title plus exact year scores 1.0, an exact title with no year 0.925,
 // and a one-word-different title (a sequel or a same-name remake with a
 // wrong year) lands at or below 0.78, so 0.80 keeps the corpus's clean
 // matches in and its near-misses in Needs a look. Ties within 0.05 of
 // the top score also force Needs a look regardless of the bar.
 const ConfidenceBar = 0.80
+
+// MaxNFOBytes bounds how much of an .nfo file identify will inspect.
+// Callers implementing Options.ReadNFO should limit reads to at most
+// MaxNFOBytes (for example with io.LimitReader).
+const MaxNFOBytes = 1 << 20
 
 // Kind mirrors the scan package's entry kinds so identify stays
 // independent of scan; wave 2 adapts between them.
@@ -117,6 +122,7 @@ type Options struct {
 	// Arr maps a normalised relpath to its Arr-asserted identity.
 	Arr map[string]ArrInfo
 	// ReadNFO returns the text of an .nfo entry by relpath.
+	// Implementations should bound reads to MaxNFOBytes.
 	ReadNFO func(relPath string) ([]byte, error)
 	// Searcher may be nil; without it parse-only items that look like
 	// movies or episodes come back NeedsLook with no candidates.

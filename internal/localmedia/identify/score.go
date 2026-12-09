@@ -11,8 +11,8 @@ import (
 
 // titleSimilarity scores 0..1 how well a parsed title matches a
 // candidate title. Token Dice over normalised titles, with an exact
-// match at 1 and a penalty when a distinguishing number (a sequel
-// count, "2049") is present on one side only.
+// match at 1 and a penalty when a distinguishing number (Arabic or
+// Roman sequel numeral, "2049") differs between the two titles.
 func titleSimilarity(parsed, candidate string) float64 {
 	a := releaseparse.NormalizeTitle(stripDisambiguator(parsed))
 	b := releaseparse.NormalizeTitle(stripDisambiguator(candidate))
@@ -40,18 +40,9 @@ func titleSimilarity(parsed, candidate string) float64 {
 		return 0
 	}
 	dice := 2 * float64(inter) / float64(len(ta)+len(tb))
-	// One title containing the other word-for-word ("The Matrix" in
-	// "Matrix") is closer than Dice alone says.
-	if strings.Contains(" "+b+" ", " "+a+" ") || strings.Contains(" "+a+" ", " "+b+" ") {
-		if dice < 0.9 {
-			dice = 0.9
-		}
-	}
-	// A number token on exactly one side usually means a different
-	// film ("Blade Runner" vs "Blade Runner 2049", "Movie" vs
-	// "Movie 2"), so halve rather than call it a near match. This
-	// runs after the containment bonus so a sequel number still
-	// counts against the shorter title.
+	// A number or Roman sequel token on one side only, or differing
+	// between sides ("Blade Runner" vs "Blade Runner 2049", "Rocky" vs
+	// "Rocky II"), usually means a different film: halve the similarity.
 	if hasNumberToken(ta) != hasNumberToken(tb) || numberTokensDiffer(ta, tb) {
 		dice *= 0.5
 	}
@@ -123,9 +114,20 @@ func tokenSet(s string) map[string]bool {
 	return out
 }
 
+func isNumberOrRoman(t string) bool {
+	if _, err := strconv.Atoi(t); err == nil {
+		return true
+	}
+	switch t {
+	case "ii", "iii", "iv", "vi", "vii", "viii", "ix":
+		return true
+	}
+	return false
+}
+
 func hasNumberToken(set map[string]bool) bool {
 	for t := range set {
-		if _, err := strconv.Atoi(t); err == nil {
+		if isNumberOrRoman(t) {
 			return true
 		}
 	}
@@ -134,12 +136,12 @@ func hasNumberToken(set map[string]bool) bool {
 
 func numberTokensDiffer(a, b map[string]bool) bool {
 	for t := range a {
-		if _, err := strconv.Atoi(t); err == nil && !b[t] {
+		if isNumberOrRoman(t) && !b[t] {
 			return true
 		}
 	}
 	for t := range b {
-		if _, err := strconv.Atoi(t); err == nil && !a[t] {
+		if isNumberOrRoman(t) && !a[t] {
 			return true
 		}
 	}
@@ -186,10 +188,21 @@ func scoreCandidate(p parsedName, c Candidate) float64 {
 		score += 0.05
 	case c.Kind == wantKind:
 		score += 0.10
+	default:
+		// Explicit kind mismatch (movie vs tv) must never clear the bar.
+		score -= 0.15
 	}
-	// A weak title can never reach the bar on year and kind alone.
+	// A non-close title (e.g. a 4-word title differing in one content
+	// word, Dice 0.75) must stay below ConfidenceBar so Needs a look
+	// catches near-misses rather than matching the wrong title.
+	if best < 0.80 && score > 0.78 {
+		score = 0.78
+	}
 	if best < 0.6 && score > 0.75*best+0.05 {
 		score = 0.75*best + 0.05
+	}
+	if score < 0 {
+		score = 0
 	}
 	if score > 1 {
 		score = 1

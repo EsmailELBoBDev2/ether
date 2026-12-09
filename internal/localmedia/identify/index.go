@@ -78,12 +78,12 @@ func (ix *index) indexSubtitles() {
 		comps := splitPath(dir)
 		// Subs/, Subtitles/, Sub/ folders: the videos live one level up;
 		// scene packs add one more level named after the episode stem.
-		if len(comps) > 0 && isSubsFolder(comps[len(comps)-1]) {
+		if len(comps) > 0 && IsSubtitleFolder(comps[len(comps)-1]) {
 			parent := strings.Join(comps[:len(comps)-1], "/")
 			ix.subsFolder[parent] = append(ix.subsFolder[parent], subFile{rel: e.RelPath, nameStem: stemOf(baseOf(e.RelPath))})
 			continue
 		}
-		if len(comps) > 1 && isSubsFolder(comps[len(comps)-2]) {
+		if len(comps) > 1 && IsSubtitleFolder(comps[len(comps)-2]) {
 			parent := strings.Join(comps[:len(comps)-2], "/")
 			ix.subsFolder[parent] = append(ix.subsFolder[parent], subFile{
 				rel: e.RelPath, subDir: comps[len(comps)-1], nameStem: stemOf(baseOf(e.RelPath)),
@@ -96,7 +96,8 @@ func (ix *index) indexSubtitles() {
 	}
 }
 
-func isSubsFolder(c string) bool {
+// IsSubtitleFolder reports whether a directory name is used for sidecar subtitles.
+func IsSubtitleFolder(c string) bool {
 	switch strings.ToLower(c) {
 	case "subs", "sub", "subtitles", "subtitle":
 		return true

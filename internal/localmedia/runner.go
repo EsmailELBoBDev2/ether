@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -626,6 +627,31 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs []s
 			cur = dirOf(cur)
 		}
 	}
+	// A retry of a video still needs subtitle entries in its unchanged
+	// Subs directory and any nested per-video directories.
+	parents := make([]string, 0, len(expanded))
+	for d := range expanded {
+		parents = append(parents, d)
+	}
+	for _, d := range parents {
+		dirs, err := r.svc.ScanStateDirs(ctx, root.ID, d)
+		if err != nil {
+			return err
+		}
+		for _, child := range dirs {
+			if !identify.IsSubtitleFolder(path.Base(child)) {
+				continue
+			}
+			expanded[child] = true
+			nested, err := r.svc.ScanStateDirs(ctx, root.ID, child)
+			if err != nil {
+				return err
+			}
+			for _, dir := range nested {
+				expanded[dir] = true
+			}
+		}
+	}
 	dirs := make([]string, 0, len(expanded))
 	for d := range expanded {
 		dirs = append(dirs, d)
@@ -715,15 +741,18 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 	if err != nil {
 		return err
 	}
-	local := make([]Proposal, len(props))
-	for i, p := range props {
+	local := make([]Proposal, 0, len(props))
+	for _, p := range props {
+		f := files[p.RelPath]
+		if f.MatchState == StateIgnored {
+			continue // secondary parts are context, not independent matches
+		}
 		if p.Source == "nfo" && len(p.Candidates) > 0 && p.Candidates[0].IDs.TMDB == 0 && r.opts.ResolveNFO != nil {
 			p.Candidates[0].IDs.TMDB = r.opts.ResolveNFO(ctx, p.Candidates[0].IDs, string(p.Kind))
 		}
-		local[i] = identifyProposalToLocal(p)
-		if f, ok := files[p.RelPath]; ok {
-			r.reviewShortMatch(ctx, root, f, &local[i])
-		}
+		proposal := identifyProposalToLocal(p)
+		r.reviewShortMatch(ctx, root, f, &proposal)
+		local = append(local, proposal)
 	}
 	for lo := 0; lo < len(local); lo += identifyBatch {
 		hi := min(lo+identifyBatch, len(local))

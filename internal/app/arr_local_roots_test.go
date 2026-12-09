@@ -451,6 +451,7 @@ func TestArrRootsNoNestingAndOfflinePreservation(t *testing.T) {
 	moviesDir := filepath.Join(parent, "movies")
 	body := strings.Repeat("v", 4096)
 	writeBackdated(t, moviesDir, "Film (2001)/film.mkv", body)
+	writeBackdated(t, moviesDir, "Film (2001)/Subs/film.en.srt", "fixture subtitle")
 
 	svc := a.localMediaService()
 	lib, err := a.libraries.CreateLocalFolders(ctx, "All media", core.Presentations{})
@@ -510,9 +511,12 @@ func TestArrRootsNoNestingAndOfflinePreservation(t *testing.T) {
 
 	// Wait for discovery's retry and verify it matched the unchanged file.
 	runner.Close()
-	if files, err := svc.ListFilesInDir(ctx, localRoot.ID, dir); err != nil ||
-		len(files) != 1 || files[0].MatchSource != "arr" || files[0].TMDB != 603 {
+	files, err := svc.ListFilesInDir(ctx, localRoot.ID, dir)
+	if err != nil || len(files) != 1 || files[0].MatchSource != "arr" || files[0].TMDB != 603 {
 		t.Fatalf("expected a match from the newly mapped Arr path: %+v, %v", files, err)
+	}
+	if sidecars, err := svc.SidecarsOf(ctx, files[0].ID); err != nil || len(sidecars) != 1 || sidecars[0].Language != "en" {
+		t.Fatalf("retry lost the subtitle in Subs: %+v, %v", sidecars, err)
 	}
 
 	// Conversely, if only the child root exists, ensuring an enclosing parent mapping skips creating an overlapping ancestor.

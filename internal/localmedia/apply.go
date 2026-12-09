@@ -190,7 +190,10 @@ func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir st
 		return nil, err
 	}
 	return slices.DeleteFunc(files, func(f File) bool {
-		return f.Manual || f.Unreadable || !f.MissingSince.IsZero() || !needsIdentify(f, hasArr)
+		// Automatically ignored videos can be secondary parts of a stack.
+		// Keep them in the identifier's input so retries can rebuild it.
+		partContext := f.MatchState == StateIgnored && (f.Kind == KindVideo || f.Kind == KindStrm)
+		return f.Manual || f.Unreadable || !f.MissingSince.IsZero() || (!partContext && !needsIdentify(f, hasArr))
 	}), nil
 }
 

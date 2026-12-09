@@ -12,9 +12,9 @@ import (
 )
 
 type stubForgingIndexer struct {
-	releases      []core.Release
-	fetchCalled   bool
-	rescueCalls   int
+	releases    []core.Release
+	fetchCalled bool
+	rescueCalls int
 }
 
 func (s *stubForgingIndexer) Name() string { return "stub" }
@@ -208,7 +208,6 @@ func TestForgedLocalFileGUIDRejected(t *testing.T) {
 		t.Fatal("inner.FetchNZB was invoked for reserved local GUID")
 	}
 }
-
 
 func TestForgedLocalFileGUIDInFallbacksRejected(t *testing.T) {
 	legitFallback := core.Release{

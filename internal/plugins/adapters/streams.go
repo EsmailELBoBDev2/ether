@@ -120,17 +120,17 @@ type StreamSources struct {
 	inner       core.Indexer
 	usenetReady func() bool
 
-	mu         sync.RWMutex
-	mgr        *plugins.Manager
-	debrid     *debrid.Service
-	order      []string
-	usage      map[string]*pluginUsage
-	now        func() time.Time
-	backends   map[string]*addonBackend
-	anime      stremio.AnimeIDs
-	specials   stremio.SpecialEpisodes
-	nzb        *http.Client
-	identity   func() config.ClientIdentity
+	mu       sync.RWMutex
+	mgr      *plugins.Manager
+	debrid   *debrid.Service
+	order    []string
+	usage    map[string]*pluginUsage
+	now      func() time.Time
+	backends map[string]*addonBackend
+	anime    stremio.AnimeIDs
+	specials stremio.SpecialEpisodes
+	nzb      *http.Client
+	identity func() config.ClientIdentity
 	// Native local files (0.4).
 	localFiles   func(context.Context, core.SearchRequest) []core.Release
 	localHasFile func(context.Context, core.SearchRequest) bool
@@ -139,7 +139,7 @@ type StreamSources struct {
 	// localSourceOpen opens a native local file as a full media
 	// source (stacked parts, disc folders); see SetLocalSourceOpen.
 	localSourceOpen func(context.Context, string, string) (core.MediaSource, error)
-	manualSource func(context.Context, core.RatingKey) (core.ManualTitleSource, error)
+	manualSource    func(context.Context, core.RatingKey) (core.ManualTitleSource, error)
 }
 
 var (

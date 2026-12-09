@@ -1,12 +1,12 @@
 package catalog_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
-	_ "github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraries"
@@ -15,9 +15,26 @@ import (
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
+// Keep collection schema fixtures local so other catalogue tests retain their
+// standalone schema and query plans.
+func openCollectionLibraryCatalogDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db := store.OpenTest(t)
+	for _, query := range []string{
+		`CREATE TABLE collections_specs (id BIGINT PRIMARY KEY, spec_json TEXT NOT NULL, owner_user_id BIGINT NOT NULL DEFAULT 0, builtin INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE collections_members (spec_id BIGINT NOT NULL, pos INTEGER NOT NULL, key BIGINT NOT NULL, shared INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (spec_id, pos))`,
+		`INSERT INTO schema_migrations(component,version) VALUES('collections',3)`,
+	} {
+		if _, err := db.ExecContext(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db
+}
+
 func TestCollectionLibraryWarmsHandPickedSummaryForRestrictedViewer(t *testing.T) {
 	ctx := t.Context()
-	db := store.OpenTest(t)
+	db := openCollectionLibraryCatalogDB(t)
 	client := tmdb.New("testkey", nil, tmdb.WithBaseURL(fakeTMDB(t).URL))
 	t.Cleanup(client.Close)
 	c, err := catalog.New(db, client, config.Catalog{Region: "US"}, nil,
@@ -75,7 +92,7 @@ func TestCollectionLibraryWarmsHandPickedSummaryForRestrictedViewer(t *testing.T
 
 func TestPlexShareLabelsMatchOwnerCollectionMembership(t *testing.T) {
 	ctx := t.Context()
-	db := store.OpenTest(t)
+	db := openCollectionLibraryCatalogDB(t)
 	c, err := catalog.New(db, nil, config.Catalog{}, nil)
 	if err != nil {
 		t.Fatal(err)

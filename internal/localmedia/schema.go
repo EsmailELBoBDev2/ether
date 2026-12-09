@@ -21,6 +21,12 @@ import (
 // needs-a-look and personal pages sorted every queued or personal
 // row to render their first page, so those pages' database time grew
 // with the library.
+const (
+	personalFilterSchemaVersion    = 8
+	personalSearchSchemaVersion    = 9
+	personalSecondarySchemaVersion = 10
+)
+
 func init() {
 	store.RegisterAfter("localmedia", "libraries", "state", "favorites")
 	store.Register("localmedia", 1, schemaSQLite)
@@ -56,21 +62,29 @@ CREATE TABLE local_import_state (
 	store.RegisterPostgresApply("localmedia", 6, func(ctx context.Context, tx *sql.Tx) error {
 		return migratePersonalRank(ctx, tx, store.Postgres)
 	})
-	store.Register("localmedia", 7, "SELECT 1;")
-	store.RegisterSQLiteApply("localmedia", 7, func(ctx context.Context, tx *sql.Tx) error {
+	const v7 = `
+ALTER TABLE local_files ADD COLUMN runtime_reviewed INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX local_files_runtime_review ON local_files(root_id, id)
+	WHERE runtime_reviewed=0 AND match_state='matched' AND manual=0 AND match_source<>'arr';
+`
+	store.Register("localmedia", 7, v7)
+	store.RegisterDialect("localmedia", 7, store.Postgres, v7)
+
+	store.Register("localmedia", personalFilterSchemaVersion, "SELECT 1;")
+	store.RegisterSQLiteApply("localmedia", personalFilterSchemaVersion, func(ctx context.Context, tx *sql.Tx) error {
 		return migratePersonalRankFilters(ctx, tx, store.SQLite)
 	})
-	store.RegisterPostgresApply("localmedia", 7, func(ctx context.Context, tx *sql.Tx) error {
+	store.RegisterPostgresApply("localmedia", personalFilterSchemaVersion, func(ctx context.Context, tx *sql.Tx) error {
 		return migratePersonalRankFilters(ctx, tx, store.Postgres)
 	})
-	store.Register("localmedia", 8, "SELECT 1;")
-	store.RegisterSQLiteApply("localmedia", 8, func(ctx context.Context, tx *sql.Tx) error {
+	store.Register("localmedia", personalSearchSchemaVersion, "SELECT 1;")
+	store.RegisterSQLiteApply("localmedia", personalSearchSchemaVersion, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, personalSearchMigration(store.SQLite)); err != nil {
 			return err
 		}
 		return BackfillPersonalSearch(ctx, tx)
 	})
-	store.RegisterPostgresApply("localmedia", 8, func(ctx context.Context, tx *sql.Tx) error {
+	store.RegisterPostgresApply("localmedia", personalSearchSchemaVersion, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, personalSearchMigration(store.Postgres)); err != nil {
 			return err
 		}
@@ -78,29 +92,28 @@ CREATE TABLE local_import_state (
 	})
 	store.RegisterRestore("localmedia_personal_search", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
-			if store.RestoreSourceVersion(ctx, "localmedia") < 8 {
+			if store.RestoreSourceVersion(ctx, "localmedia") < personalSearchSchemaVersion {
 				return BackfillPersonalSearch(ctx, tx)
 			}
 			return nil
 		}, nil
 	}, personalSearchTable)
 
-	store.Register("localmedia", 9, "SELECT 1;")
-	store.RegisterSQLiteApply("localmedia", 9, func(ctx context.Context, tx *sql.Tx) error {
+	store.Register("localmedia", personalSecondarySchemaVersion, "SELECT 1;")
+	store.RegisterSQLiteApply("localmedia", personalSecondarySchemaVersion, func(ctx context.Context, tx *sql.Tx) error {
 		return migrateSecondaryRanks(ctx, tx, store.SQLite)
 	})
-	store.RegisterPostgresApply("localmedia", 9, func(ctx context.Context, tx *sql.Tx) error {
+	store.RegisterPostgresApply("localmedia", personalSecondarySchemaVersion, func(ctx context.Context, tx *sql.Tx) error {
 		return migrateSecondaryRanks(ctx, tx, store.Postgres)
 	})
 	store.RegisterRestore("localmedia_secondary_ranks", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
-			if store.RestoreSourceVersion(ctx, "localmedia") < 9 {
+			if store.RestoreSourceVersion(ctx, "localmedia") < personalSecondarySchemaVersion {
 				return rebuildSecondaryRanks(ctx, tx, store.RestoreDialect(ctx))
 			}
 			return nil
 		}, nil
 	})
-
 }
 
 const schemaV2 = `

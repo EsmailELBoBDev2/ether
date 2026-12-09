@@ -226,7 +226,7 @@ func (s *Service) playShareKey(ctx context.Context, req core.ResolveRequest, pro
 		PresentedAudio:        req.PresentedAudioLanguages,
 		WantedAudio:           wantedAudio(profile, req.User, lang),
 		AcceptedAudio:         acceptedAudio(profile, req.User, lang, req.Title),
-		WantedSubtitles:       wantedSubtitles(req.User, lang),
+		WantedSubtitles:       wantedSubtitles(req.User),
 		UserAudio:             userAudio,
 		UserSubtitles:         userSubs,
 		PrefersOriginalAudio:  releasepolicy.PrefersOriginalAudio(profile, req.User),

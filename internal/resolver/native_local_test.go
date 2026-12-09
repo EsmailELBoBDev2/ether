@@ -114,6 +114,32 @@ func TestNativeLocalPreferAndViewerLibraryScope(t *testing.T) {
 	}
 }
 
+// A complete short film can be smaller than the heuristic for search results.
+func TestNativeLocalSmallFullLengthWinsAuto(t *testing.T) {
+	title := &core.Title{Key: core.MovieKey(45745), Type: core.TypeMovie, Title: "Sintel", Year: 2010,
+		IDs: core.IDs{TMDB: 45745}, Runtime: 14 * time.Minute}
+	local := withParsed(rel("local:sintel", "Sintel.2010.1080p.BluRay.x264.mkv", 4))
+	local.Protocol, local.GUID, local.Indexer = "direct", "local-file:4", "Local files"
+	local.TitleIDs, local.TitleIDsEchoed = title.IDs, true
+	remote := withParsed(rel("remote:sintel", "Sintel.2010.1080p.WEB.H264-CLASSiCALHD", 550))
+	idx := &nativeLocalTestIndexer{localLib: 40, localRel: local, remote: remote}
+	s := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+	t.Cleanup(func() { _ = s.Close() })
+
+	ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+	res, err := s.Resolve(ctx, core.ResolveRequest{Title: title, Client: webCaps(),
+		User: &core.User{AllowedLibraries: []core.LibraryID{40}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Release.ID != local.ID {
+		t.Fatalf("Auto picked %q, want %q", res.Release.ID, local.ID)
+	}
+	if res.SelectionDetail != localFilePreferred {
+		t.Fatalf("selection reason = %q, want %q", res.SelectionDetail, localFilePreferred)
+	}
+}
+
 type detachedLeakStreamingIndexer struct {
 	nativeLocalTestIndexer
 	mu         sync.Mutex

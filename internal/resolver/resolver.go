@@ -185,6 +185,7 @@ type CandidateTrace struct {
 	err            error
 	rangeFit       int
 	reusedVerified bool
+	localFile      bool
 }
 
 // Trace is one recorded resolution attempt, for the admin UI.
@@ -3238,7 +3239,7 @@ type rankEnv struct {
 func (env *rankEnv) audio(profile core.QualityProfile, req core.ResolveRequest) {
 	env.wanted = wantedAudio(profile, req.User, env.lang)
 	env.accepted = acceptedAudio(profile, req.User, env.lang, req.Title)
-	env.wantedSubs = wantedSubtitles(req.User, env.lang)
+	env.wantedSubs = wantedSubtitles(req.User)
 }
 
 // rankWith is rankCandidates with its environment already prepared.
@@ -3371,7 +3372,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	original := titleOriginalLanguage(t)
 	preferOriginal := original != "" && releasepolicy.PrefersOriginalAudio(profile, req.User)
-	preferSubs := prefersViewerSubtitles(profile, req.User)
 	var cands []candidate
 	sourceDecision, _ := core.PlaybackSourceDecision(ctx)
 	prepared, _ := ctx.Value(preparedVideoKey{}).(preparedVideo)
@@ -3445,7 +3445,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			rel.Target.WantedLanguages = movieLangs
 			rel.Target.OriginalLanguage = movieOrig
 		}
-		ct := CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height}
+		ct := CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name, Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, localFile: rel.GrantedLocalFile()}
 		if rel.Target != nil {
 			ct.PackID = rel.Target.PackID
 		}
@@ -3597,10 +3597,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		hasSubs := releaseHasWantedSubtitles(rel, probe, probed, env.wantedSubs)
 		trackPreference := candidateTrackPreference(langRel, probe, probed, probedLangs, anyProbedAudio, t, original, wanted, prefLang, preferOriginal, langActive, inferAddonOrder, langMatch)
-		preferredSubtitles := langOK && preferSubs && hasSubs
-		// Within a quality group, prefer wanted subtitles even if the audio
-		// needs conversion. Leave video transcodes to the profile's scores.
-		subtitlePriority := preferredSubtitles && !releaseNeedsVideoTranscode(rel, t, req.Client, 0)
 		lowBitrate := bitrateScore(sizedForEpisode(rel), t) < 0
 		starved := lowBitrate || upscales[ri]
 		yearGuessed := seriesYearGuessed(rel, sreq)
@@ -3717,7 +3713,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				note("series year differs but names no other show: ranked after correctly-labelled releases")
 			}
 			if localFirst {
-				note("local file preferred")
+				note(localFilePreferred)
 			} else if prefLang != "" && !addonOrdered {
 				switch {
 				case langMatch.Matched && langMatch.Rank == 0:
@@ -3757,7 +3753,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if addonOrdered {
 			cf = 0
 		}
-		cands = append(cands, candidate{audioEvidence: core.PlaybackAudioSearch(ctx).Evidence(rel, probe), media: probe, rangeFit: ct.rangeFit, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{audioEvidence: core.PlaybackAudioSearch(ctx).Evidence(rel, probe), media: probe, rangeFit: ct.rangeFit, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, trackPreference: trackPreference, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)
@@ -4522,12 +4518,12 @@ func rejectPolicy(rel core.Release, t *core.Title, profile core.QualityProfile, 
 		}
 	}
 	// Size sanity against runtime. An explicit pick may be smaller than
-	// the profile floor. The maximum is a ceiling: it holds unless the
-	// owner opted in to higher versions. The absolute implausibility
-	// floor always applies. A season pack's size is the whole season's,
-	// so it is not checked.
+	// the profile floor. The maximum is a ceiling unless the owner opted
+	// in to higher versions. Native local files already have a library
+	// match, so a byte count cannot distinguish a sample from a short film.
+	// A season pack's size is the whole season's, so it is not checked.
 	size := sizedForEpisode(rel).Size
-	if size > 0 && size < 5<<20 {
+	if size > 0 && size < 5<<20 && !isNativeLocalFile(rel) {
 		return "implausibly small"
 	}
 	if size > 0 && t.Runtime > 0 {

@@ -17,7 +17,7 @@ import (
 // (docs/quality-ranking.md):
 //
 //	gates       Only-play fallback tier, accepted audio language, fits the connection
-//	standard    quality position, viewer subtitle priority, revision, custom format score, preferred
+//	standard    quality position, revision, custom format score, preferred
 //	            protocol, soft source-delivery hint, indexer priority, seeders
 //	            and peers (torrents) or age (Usenet), size
 //	tie-breaks  played fine recently, indexer reliability, a single episode
@@ -125,9 +125,6 @@ func compareCandidates(a, b candidate) bool {
 	aStereo, bStereo := releaseparse.IsStereo(a.rel.Info.Stereo3D), releaseparse.IsStereo(b.rel.Info.Stereo3D)
 	if aStereo != bStereo {
 		return !aStereo
-	}
-	if a.subtitlePriority != b.subtitlePriority {
-		return a.subtitlePriority
 	}
 	if x.revision != y.revision {
 		return x.revision > y.revision
@@ -401,12 +398,8 @@ func prioritizeOwnerTracks(cands []candidate) {
 	})
 }
 
-func samePreferenceTier(a, b candidate) bool {
-	return sameProfilePreferenceTier(a, b) && a.subtitlePriority == b.subtitlePriority
-}
-
 // weakerPlaybackPreference reports when playback history would undo a local
-// file or track preference. Subtitle priority applies within the same quality group.
+// file or audio track preference.
 func weakerPlaybackPreference(played, lead candidate) bool {
 	if lead.localFirst && !played.localFirst {
 		return true
@@ -414,14 +407,10 @@ func weakerPlaybackPreference(played, lead candidate) bool {
 	if lead.preferredStereo && !played.preferredStereo {
 		return true
 	}
-	if played.trackPreference != lead.trackPreference {
-		return played.trackPreference < lead.trackPreference
-	}
-	return played.keys.position == lead.keys.position && sameProfilePreferenceTier(played, lead) &&
-		lead.subtitlePriority && !played.subtitlePriority
+	return played.trackPreference < lead.trackPreference
 }
 
-func sameProfilePreferenceTier(a, b candidate) bool {
+func samePreferenceTier(a, b candidate) bool {
 	return a.preferredStereo == b.preferredStereo && a.audioEvidence == b.audioEvidence && a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
 		(!a.belowScore || a.counted == b.counted) && (!a.fallback || a.keys.height == b.keys.height)
 }

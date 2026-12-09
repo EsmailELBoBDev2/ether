@@ -35,9 +35,8 @@ type candidate struct {
 	trace              int
 	verified           bool
 	langOK             bool            // declares no audio, or an accepted audio language (acceptedAudio)
-	preferredSubtitles bool            // matches the viewer subtitle format when scored by the profile
+	hasViewerSubtitles bool            // has evidence of subtitles in a configured viewer language
 	trackPreference    int             // evidence for the profile's preferred or original audio
-	subtitlePriority   bool            // wanted subtitles with no video transcode
 	langRank           int             // 1-based viewer-language rank (1 = first choice, 2 = second, ...; 0 = unmatched)
 	starved            bool            // below its resolution's bitrate floor (bitrateScore) or a presumed upscale
 	bandwidth          int             // fits client cap (+1), unknown (0), or exceeds hard cap / stall limit (-1)
@@ -144,7 +143,10 @@ func (s *Service) resolution(key core.RatingKey, cands []candidate, winner int, 
 	})
 	wct := &tr.Candidates[cands[winner].trace]
 	res.HealthVerified = wct.HealthChecked && wct.Healthy && !tr.Unverified
-	if wct.reusedVerified {
+	if cands[winner].localFirst && !wct.Pinned {
+		tr.PlaybackReason = localFilePreferred
+		res.SelectionDetail = localFilePreferred
+	} else if wct.reusedVerified {
 		tr.PlaybackReason = verifiedReuseReason
 		res.SelectionDetail = verifiedReuseReason
 	} else if tr.preferredRelease != cands[winner].rel.ID && winner > 0 && !wct.Pinned {
@@ -240,8 +242,6 @@ func preScoreWinnerReason(cands []candidate, winner int, tr *Trace) string {
 		return "higher profile quality tier"
 	case !releaseparse.IsStereo(win.rel.Info.Stereo3D) && releaseparse.IsStereo(best.rel.Info.Stereo3D):
 		return "2D version preferred over 3D"
-	case win.subtitlePriority && !best.subtitlePriority:
-		return "preferred subtitle language"
 	case win.keys.revision > best.keys.revision:
 		return "repack/proper revision"
 	case winTrace.DevicePreference != "":

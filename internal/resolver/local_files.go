@@ -8,6 +8,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+const localFilePreferred = "local file preferred"
+
 func isNativeLocalFile(r core.Release) bool {
 	return strings.HasPrefix(r.GUID, "local-file:")
 }

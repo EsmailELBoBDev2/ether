@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 
@@ -8,6 +9,24 @@ import (
 )
 
 type auditlogKey struct{}
+
+type auditNote struct {
+	target  string
+	details json.RawMessage
+}
+
+func setAuditNote(r *http.Request, target string, details any) {
+	note, _ := r.Context().Value(auditlogKey{}).(*auditNote)
+	if note == nil {
+		return
+	}
+	note.target = target
+	if details != nil {
+		if raw, err := json.Marshal(details); err == nil {
+			note.details = raw
+		}
+	}
+}
 
 func auditlogMethod(method string) bool {
 	switch method {
@@ -18,8 +37,8 @@ func auditlogMethod(method string) bool {
 }
 
 // recordConsoleChange stores one owner change in the audit log. Bodies are
-// never read. Only the registered pattern and result are kept.
-func (h *Handler) recordConsoleChange(r *http.Request, status int) {
+// never read. Only the registered pattern, explicit safe metadata, and result are kept.
+func (h *Handler) recordConsoleChange(r *http.Request, status int, note *auditNote) {
 	if status == 0 {
 		status = http.StatusOK
 	}
@@ -37,6 +56,14 @@ func (h *Handler) recordConsoleChange(r *http.Request, status int) {
 	if access.Admins {
 		entry.Actor = access.AdminsName
 		entry.ActorID = access.AdministratorID
+	}
+	if note != nil {
+		if note.target != "" {
+			entry.Target = note.target
+		}
+		if len(note.details) > 0 {
+			entry.Details = note.details
+		}
 	}
 	h.deps.AuditLog.Record(entry)
 }

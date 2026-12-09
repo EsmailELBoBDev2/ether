@@ -528,9 +528,11 @@ func (h *Handler) serveOwnerAPI(w http.ResponseWriter, r *http.Request, next htt
 	path := r.URL.Path
 	if h.deps.AuditLog != nil && auditlogMethod(r.Method) && strings.HasPrefix(path, "/api/") &&
 		r.Context().Value(auditlogKey{}) == nil {
+		note := &auditNote{}
+		rWithAudit := r.WithContext(context.WithValue(r.Context(), auditlogKey{}, note))
 		recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
-		h.serveOwnerAPI(recorder, r.WithContext(context.WithValue(r.Context(), auditlogKey{}, true)), next)
-		h.recordConsoleChange(r, recorder.Status())
+		h.serveOwnerAPI(recorder, rWithAudit, next)
+		h.recordConsoleChange(rWithAudit, recorder.Status(), note)
 		return
 	}
 	if !debuggate.Enabled(r.Context(), h.log) || !strings.HasPrefix(path, "/api/") ||
@@ -634,6 +636,7 @@ func (h *Handler) routes() *route.Mux {
 	api("PUT /api/frontends/{id}/settings", h.frontendSettings)
 	api("PUT /api/frontends/{id}/enabled", h.frontendToggle)
 	api("GET /api/frontends/{id}/api-keys", h.frontendAPIKeys)
+	api("POST /api/frontends/{id}/api-keys", h.frontendAPIKeyCreate)
 	api("DELETE /api/frontends/{id}/api-keys/{keyId}", h.frontendAPIKeyRevoke)
 	api("GET /api/poster-folders", h.posterFolders)
 	api("GET /api/posters/status", h.posterStatus)

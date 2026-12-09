@@ -1,0 +1,632 @@
+package localmedia
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path"
+	"strconv"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+const fileCols = `id, root_id, relpath, dir, size, mtime, key_volume, key_index, kind,
+	probe, match_state, match_source, confidence, match_kind, title_key, tmdb, imdb, tvdb, anidb,
+	season, edition, version_group, extra_type, extra_of, missing_since, strikes, manual, unreadable`
+
+func scanFile(row interface{ Scan(...any) error }) (File, error) {
+	var f File
+	var probe sql.NullString
+	var kind, manual, unreadable int
+	var mt, missing, titleKey int64
+	var kv, ki uint64
+	// key_volume/key_index are stored as signed bit patterns of the uint64 key.
+	var kvs, kis int64
+	err := row.Scan(&f.ID, &f.RootID, &f.RelPath, &f.Dir, &f.Size, &mt, &kvs, &kis, &kind,
+		&probe, &f.MatchState, &f.MatchSource, &f.Confidence, &f.MatchKind, &titleKey, &f.TMDB,
+		&f.IMDB, &f.TVDB, &f.AniDB, &f.Season, &f.Edition, &f.VersionGroup, &f.ExtraType, &f.ExtraOf,
+		&missing, &f.Strikes, &manual, &unreadable)
+	if err != nil {
+		return File{}, err
+	}
+	kv, ki = uint64(kvs), uint64(kis) //nolint:gosec // deliberate bit-pattern round trip
+	f.Key = FileKey{Volume: kv, Index: ki}
+	f.Kind = Kind(kind)
+	f.Probe = probe.String
+	f.TitleKey = core.RatingKey(titleKey)
+	f.ModTime = unixOrZero(mt)
+	f.MissingSince = unixOrZero(missing)
+	f.Manual, f.Unreadable = manual != 0, unreadable != 0
+	return f, nil
+}
+
+func (s *Service) getFileByPathTx(ctx context.Context, tx *sql.Tx, rootID int64, rel string) (File, bool, error) {
+	f, err := scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM local_files WHERE root_id=? AND relpath=?`, rootID, rel))
+	if errors.Is(err, sql.ErrNoRows) {
+		return File{}, false, nil
+	}
+	return f, err == nil, err
+}
+
+func (s *Service) getFileByKeyTx(ctx context.Context, tx *sql.Tx, rootID int64, k FileKey) (File, bool, error) {
+	if k.IsZero() {
+		return File{}, false, nil
+	}
+	f, err := scanFile(tx.QueryRowContext(ctx, `SELECT `+fileCols+` FROM local_files
+		WHERE root_id=? AND key_volume=? AND key_index=? ORDER BY id LIMIT 1`,
+		rootID, int64(k.Volume), int64(k.Index))) //nolint:gosec // bit-pattern round trip
+	if errors.Is(err, sql.ErrNoRows) {
+		return File{}, false, nil
+	}
+	return f, err == nil, err
+}
+
+// GetFile reads one file row (with its episode refs).
+func (s *Service) GetFile(ctx context.Context, id int64) (File, error) {
+	f, err := scanFile(s.db.QueryRowContext(ctx, `SELECT `+fileCols+` FROM local_files WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return File{}, ErrNotFound
+	}
+	if err != nil {
+		return File{}, err
+	}
+	eps, err := s.fileEpisodes(ctx, id)
+	if err != nil {
+		return File{}, err
+	}
+	f.Episodes = eps
+	return f, nil
+}
+
+func (s *Service) fileEpisodes(ctx context.Context, id int64) ([]EpisodeRef, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT season, episode, absolute FROM local_file_episodes WHERE file_id=? ORDER BY season, episode`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []EpisodeRef
+	for rows.Next() {
+		var e EpisodeRef
+		if err := rows.Scan(&e.Season, &e.Episode, &e.Absolute); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ListFilesInDir lists a root directory's files (scanner reconciliation).
+func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) ([]File, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM local_files WHERE root_id=? AND dir=? ORDER BY relpath`, rootID, dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []File
+	for rows.Next() {
+		f, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// FilesNeedingIdentify lists unmatched video/disc files in a directory, for
+// the wave-2 wiring to hand to the Identifier.
+func (s *Service) FilesNeedingIdentify(ctx context.Context, rootID int64, dir string) ([]Entry, error) {
+	files, err := s.ListFilesInDir(ctx, rootID, dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []Entry
+	for _, f := range files {
+		if f.MatchState != StateUnmatched || !f.MissingSince.IsZero() {
+			continue
+		}
+		out = append(out, Entry{RootID: strconv.FormatInt(f.RootID, 10), RelPath: f.RelPath, Size: f.Size,
+			ModTime: f.ModTime, Key: f.Key, Kind: f.Kind, Unreadable: f.Unreadable})
+	}
+	return out, nil
+}
+
+// clearMatchTx resets a file to unmatched, dropping candidates and personal
+// rows, and fixing catalogue membership.
+func (s *Service) clearMatchTx(ctx context.Context, tx *sql.Tx, f File, libraryID core.LibraryID) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='unmatched', match_source='',
+		confidence=0, match_kind='', title_key=0, tmdb=0, imdb='', tvdb=0, anidb=0, season=-1,
+		edition='', version_group='', extra_type='', extra_of='', manual=0, updated_at=?
+		WHERE id=?`, s.now().Unix(), f.ID); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM local_candidates WHERE file_id=?`,
+		`DELETE FROM local_file_episodes WHERE file_id=?`,
+		`DELETE FROM local_personal WHERE file_id=?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, f.ID); err != nil {
+			return err
+		}
+	}
+	if f.TitleKey != 0 {
+		return s.dropMembershipIfLastTx(ctx, tx, libraryID, f.TitleKey, f.ID)
+	}
+	return nil
+}
+
+func (s *Service) addMembershipTx(ctx context.Context, tx *sql.Tx, libraryID core.LibraryID, key core.RatingKey) error {
+	if key == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO libraries_catalogue_members(source_id, key) VALUES(?,?) ON CONFLICT DO NOTHING`,
+		core.CatalogueSourceStorageKey(core.LocalCatalogueSource(libraryID)), int64(key))
+	return err
+}
+
+func (s *Service) dropMembershipIfLastTx(ctx context.Context, tx *sql.Tx, libraryID core.LibraryID, key core.RatingKey, exceptFile int64) error {
+	var n int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM local_files f JOIN local_roots r ON r.id=f.root_id
+		WHERE r.library_id=? AND f.title_key=? AND f.match_state='matched' AND f.id<>?`,
+		int64(libraryID), int64(key), exceptFile).Scan(&n)
+	if err != nil || n > 0 {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM libraries_catalogue_members WHERE source_id=? AND key=?`,
+		core.CatalogueSourceStorageKey(core.LocalCatalogueSource(libraryID)), int64(key))
+	return err
+}
+
+func (s *Service) deleteFileTx(ctx context.Context, tx *sql.Tx, f File, libraryID core.LibraryID) error {
+	for _, q := range []string{
+		`DELETE FROM local_candidates WHERE file_id=?`,
+		`DELETE FROM local_sidecars WHERE file_id=?`,
+		`DELETE FROM local_file_parts WHERE file_id=?`,
+		`DELETE FROM local_file_episodes WHERE file_id=?`,
+		`DELETE FROM local_personal WHERE file_id=?`,
+		`DELETE FROM local_files WHERE id=?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, f.ID); err != nil {
+			return err
+		}
+	}
+	if f.TitleKey != 0 {
+		return s.dropMembershipIfLastTx(ctx, tx, libraryID, f.TitleKey, f.ID)
+	}
+	return nil
+}
+
+// ApplyChanges applies scanner changes for one root in small transactions.
+//
+// Offline rules (spec item 5):
+//   - an offline root changes nothing but its state: every change is ignored;
+//   - OpMissing adds one strike; the row is removed only on the second
+//     strike, and strikes can only be recorded while the root is online;
+//   - OpMoved keeps the row (and its manual match) and updates the path.
+//
+// Replacement rule: when a file reappears at the identical relpath with a
+// different non-zero key, a manual match is kept only if the old row was
+// missing (missing_since set) — the owner replaced the file while it was
+// gone. A different key at a path whose file was present is a new file and
+// its match is cleared. Idempotent: replaying a change is a no-op.
+func (s *Service) ApplyChanges(ctx context.Context, rootID int64, changes []Change) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	root, err := s.GetRoot(ctx, rootID)
+	if err != nil {
+		return err
+	}
+	if !root.Online {
+		return nil
+	}
+	err = s.inBatches(ctx, len(changes), func(ctx context.Context, lo, hi int) error {
+		// Re-check online per batch: a root that drops mid-scan stops here.
+		var online int
+		if err := s.db.QueryRowContext(ctx, `SELECT online FROM local_roots WHERE id=?`, rootID).Scan(&online); err != nil {
+			return err
+		}
+		if online == 0 {
+			return nil
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		for _, ch := range changes[lo:hi] {
+			if err := s.applyChangeTx(ctx, tx, root, ch); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
+	if err != nil {
+		return err
+	}
+	return s.refreshCounts(ctx, rootID)
+}
+
+func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch Change) error {
+	rel, err := NormalizeRelPath(ch.Entry.RelPath)
+	if err != nil {
+		return err
+	}
+	now := s.now().Unix()
+	e := ch.Entry
+	switch ch.Op {
+	case OpMissing:
+		f, ok, err := s.getFileByPathTx(ctx, tx, root.ID, rel)
+		if err != nil || !ok {
+			return err
+		}
+		if f.Strikes+1 >= 2 {
+			return s.deleteFileTx(ctx, tx, f, root.LibraryID)
+		}
+		missing := f.MissingSince.Unix()
+		if missing <= 0 {
+			missing = now
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE local_files SET strikes=strikes+1, missing_since=?, updated_at=? WHERE id=?`,
+			missing, now, f.ID)
+		return err
+	case OpMoved:
+		from := rel
+		if ch.FromRelPath != "" {
+			r, err := NormalizeRelPath(ch.FromRelPath)
+			if err != nil {
+				return err
+			}
+			from = r
+		}
+		f, ok, err := s.getFileByPathTx(ctx, tx, root.ID, from)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			f, ok, err = s.getFileByKeyTx(ctx, tx, root.ID, e.Key)
+			if err != nil || !ok {
+				if err != nil {
+					return err
+				}
+				return s.insertFileTx(ctx, tx, root.ID, rel, e) // move from unknown = add
+			}
+		}
+		if f.RelPath == rel {
+			_, err := tx.ExecContext(ctx, `UPDATE local_files SET strikes=0, missing_since=0, updated_at=? WHERE id=?`, now, f.ID)
+			return err
+		}
+		// If something else already sits at the destination, it is gone now.
+		if dest, dok, err := s.getFileByPathTx(ctx, tx, root.ID, rel); err != nil {
+			return err
+		} else if dok && dest.ID != f.ID {
+			if err := s.deleteFileTx(ctx, tx, dest, root.LibraryID); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE local_files SET relpath=?, dir=?, size=?, mtime=?,
+			key_volume=?, key_index=?, kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
+			rel, dirOf(rel), e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
+		return err
+	default: // Added, Modified
+		f, ok, err := s.getFileByPathTx(ctx, tx, root.ID, rel)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			// A known key at a new path is a move the scanner did not pair.
+			if moved, mok, err := s.getFileByKeyTx(ctx, tx, root.ID, e.Key); err != nil {
+				return err
+			} else if mok {
+				return s.applyChangeTx(ctx, tx, root, Change{Op: OpMoved, Entry: e, FromRelPath: moved.RelPath})
+			}
+			return s.insertFileTx(ctx, tx, root.ID, rel, e)
+		}
+		replaced := !e.Key.IsZero() && !f.Key.IsZero() && e.Key != f.Key
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET size=?, mtime=?, key_volume=?, key_index=?,
+			kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
+			e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID); err != nil { //nolint:gosec
+			return err
+		}
+		if replaced {
+			keepManual := f.Manual && !f.MissingSince.IsZero()
+			if !keepManual && f.MatchState != StateUnmatched {
+				// A different file now sits here; its match must be redone.
+				// (Probe data belongs to the old bytes too.)
+				if _, err := tx.ExecContext(ctx, `UPDATE local_files SET probe=NULL WHERE id=?`, f.ID); err != nil {
+					return err
+				}
+				return s.clearMatchTx(ctx, tx, f, root.LibraryID)
+			}
+		}
+		return nil
+	}
+}
+
+func (s *Service) insertFileTx(ctx context.Context, tx *sql.Tx, rootID int64, rel string, e Entry) error {
+	id, err := nextSeq(ctx, tx, 2)
+	if err != nil {
+		return err
+	}
+	now := s.now().Unix()
+	_, err = tx.ExecContext(ctx, `INSERT INTO local_files(id, root_id, relpath, dir, size, mtime,
+		key_volume, key_index, kind, unreadable, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(root_id, relpath) DO NOTHING`,
+		id, rootID, rel, dirOf(rel), e.Size, e.ModTime.Unix(), int64(e.Key.Volume), int64(e.Key.Index), //nolint:gosec
+		int(e.Kind), b2i(e.Unreadable), now, now)
+	return err
+}
+
+// titleKeyFor derives the catalogue rating key for a candidate, 0 when the
+// candidate carries no TMDB id (wave 2 can backfill from ID lookups).
+func titleKeyFor(c Candidate, kind string) core.RatingKey {
+	if c.TMDB <= 0 {
+		return 0
+	}
+	k := c.Kind
+	if k == "" {
+		k = kind
+	}
+	if k == "movie" {
+		return core.MovieKey(c.TMDB)
+	}
+	return core.ShowKey(c.TMDB)
+}
+
+// ApplyProposals stores identifier results in small transactions.
+//
+// Two paths per file (owner rule): Source "arr" is authoritative — the file
+// matches its first candidate with no confidence bar and never goes to
+// Needs a look. Everything else matches only at or above MatchThreshold.
+// A manual match is never overwritten by a proposal. Idempotent.
+func (s *Service) ApplyProposals(ctx context.Context, rootID int64, props []Proposal) error {
+	if len(props) == 0 {
+		return nil
+	}
+	root, err := s.GetRoot(ctx, rootID)
+	if err != nil {
+		return err
+	}
+	err = s.inBatches(ctx, len(props), func(ctx context.Context, lo, hi int) error {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		for _, p := range props[lo:hi] {
+			if err := s.applyProposalTx(ctx, tx, root, p); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
+	if err != nil {
+		return err
+	}
+	return s.refreshCounts(ctx, rootID)
+}
+
+func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p Proposal) error {
+	rel, err := NormalizeRelPath(p.RelPath)
+	if err != nil {
+		return err
+	}
+	f, ok, err := s.getFileByPathTx(ctx, tx, root.ID, rel)
+	if err != nil || !ok {
+		return err // proposal for an unknown file: nothing to store yet
+	}
+	now := s.now().Unix()
+
+	// Sidecars and parts are facts about the file, kept even for manuals.
+	if err := s.replaceSidecarsTx(ctx, tx, f.ID, p.Sidecars); err != nil {
+		return err
+	}
+	if err := s.replacePartsTx(ctx, tx, root, f, p.Parts); err != nil {
+		return err
+	}
+	if f.Manual {
+		return nil // a manual match sticks to the file; proposals never move it
+	}
+
+	// Candidates: top 3, stored whatever the outcome.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM local_candidates WHERE file_id=?`, f.ID); err != nil {
+		return err
+	}
+	for i, c := range p.Candidates {
+		if i >= 3 {
+			break
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO local_candidates(file_id, rank, tmdb, imdb, tvdb, anidb, title, year, kind, score)
+			VALUES(?,?,?,?,?,?,?,?,?,?)`, f.ID, i, c.TMDB, c.IMDB, c.TVDB, c.AniDB, c.Title, c.Year, c.Kind, c.Score); err != nil {
+			return err
+		}
+	}
+
+	previousKey := f.TitleKey
+	arr := p.Source == "arr"
+	matched := len(p.Candidates) > 0 && p.Kind != "personal" && (arr || p.Confidence >= MatchThreshold)
+	switch {
+	case p.Kind == "personal" && !arr:
+		chain := p.PersonalPath
+		if len(chain) == 0 {
+			chain = personalChain(rel)
+		}
+		chainJSON, _ := json.Marshal(chain)
+		title := personalTitle(rel)
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='personal', match_source=?,
+			confidence=?, match_kind='personal', title_key=0, updated_at=? WHERE id=?`,
+			p.Source, p.Confidence, now, f.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO local_personal(file_id, folder_chain, title) VALUES(?,?,?)
+			ON CONFLICT(file_id) DO UPDATE SET folder_chain=excluded.folder_chain, title=excluded.title`,
+			f.ID, string(chainJSON), title); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, f.ID); err != nil {
+			return err
+		}
+	case matched:
+		c := p.Candidates[0]
+		key := titleKeyFor(c, p.Kind)
+		season := -1
+		if p.Kind == "episode" || p.Kind == "extra" {
+			season = p.Season
+		}
+		conf := p.Confidence
+		if arr {
+			conf = 1
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='matched', match_source=?,
+			confidence=?, match_kind=?, title_key=?, tmdb=?, imdb=?, tvdb=?, anidb=?, season=?,
+			edition=?, version_group=?, extra_type=?, extra_of=?, updated_at=? WHERE id=?`,
+			p.Source, conf, p.Kind, int64(key), c.TMDB, c.IMDB, c.TVDB, c.AniDB, season,
+			p.Edition, p.VersionGroup, p.ExtraType, p.ExtraOf, now, f.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM local_personal WHERE file_id=?`, f.ID); err != nil {
+			return err
+		}
+		if err := s.replaceEpisodesTx(ctx, tx, f.ID, p); err != nil {
+			return err
+		}
+		if err := s.addMembershipTx(ctx, tx, root.LibraryID, key); err != nil {
+			return err
+		}
+		if previousKey != 0 && previousKey != key {
+			// The row now claims the new key, so excluding it is correct below.
+			if err := s.dropMembershipIfLastTx(ctx, tx, root.LibraryID, previousKey, f.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='needs_look', match_source=?,
+			confidence=?, match_kind=?, title_key=0, edition=?, version_group=?, extra_type=?, extra_of=?, updated_at=? WHERE id=?`,
+			p.Source, p.Confidence, p.Kind, p.Edition, p.VersionGroup, p.ExtraType, p.ExtraOf, now, f.ID); err != nil {
+			return err
+		}
+	}
+	if previousKey != 0 {
+		return s.dropMembershipIfLastTx(ctx, tx, root.LibraryID, previousKey, f.ID)
+	}
+	return nil
+}
+
+func (s *Service) replaceEpisodesTx(ctx context.Context, tx *sql.Tx, fileID int64, p Proposal) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, fileID); err != nil {
+		return err
+	}
+	for i, ep := range p.Episodes {
+		abs := 0
+		if i < len(p.Absolute) {
+			abs = p.Absolute[i]
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO local_file_episodes(file_id, season, episode, absolute)
+			VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, fileID, p.Season, ep, abs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) replaceSidecarsTx(ctx context.Context, tx *sql.Tx, fileID int64, sidecars []Sidecar) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM local_sidecars WHERE file_id=?`, fileID); err != nil {
+		return err
+	}
+	for _, sc := range sidecars {
+		rel, err := NormalizeRelPath(sc.RelPath)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO local_sidecars(file_id, relpath, language, forced, sdh, is_default)
+			VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+			fileID, rel, sc.Language, b2i(sc.Forced), b2i(sc.SDH), b2i(sc.Default)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) replacePartsTx(ctx context.Context, tx *sql.Tx, root Root, f File, parts []string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_parts WHERE file_id=?`, f.ID); err != nil {
+		return err
+	}
+	for i, part := range parts {
+		rel, err := NormalizeRelPath(part)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO local_file_parts(file_id, ord, relpath) VALUES(?,?,?) ON CONFLICT DO NOTHING`,
+			f.ID, i, rel); err != nil {
+			return err
+		}
+		// Stacked parts after the first are not titles of their own.
+		if rel != f.RelPath {
+			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='ignored', updated_at=?
+				WHERE root_id=? AND relpath=? AND manual=0 AND match_state<>'matched'`,
+				s.now().Unix(), root.ID, rel); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func personalChain(rel string) []string {
+	d := path.Dir(rel)
+	if d == "." || d == "/" {
+		return []string{}
+	}
+	return strings.Split(d, "/")
+}
+
+// personalTitle is the file name without its extension, lightly cleaned.
+func personalTitle(rel string) string {
+	base := path.Base(rel)
+	if ext := path.Ext(base); ext != "" {
+		base = strings.TrimSuffix(base, ext)
+	}
+	base = strings.NewReplacer("_", " ", ".", " ").Replace(base)
+	return strings.Join(strings.Fields(base), " ")
+}
+
+// SidecarsOf returns a file's stored sidecars.
+func (s *Service) SidecarsOf(ctx context.Context, fileID int64) ([]Sidecar, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT relpath, language, forced, sdh, is_default FROM local_sidecars WHERE file_id=? ORDER BY relpath`, fileID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Sidecar
+	for rows.Next() {
+		var sc Sidecar
+		var forced, sdh, def int
+		if err := rows.Scan(&sc.RelPath, &sc.Language, &forced, &sdh, &def); err != nil {
+			return nil, err
+		}
+		sc.Forced, sc.SDH, sc.Default = forced != 0, sdh != 0, def != 0
+		out = append(out, sc)
+	}
+	return out, rows.Err()
+}
+
+// PartsOf returns a file's stacked parts in order (just itself when none).
+func (s *Service) PartsOf(ctx context.Context, fileID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT relpath FROM local_file_parts WHERE file_id=? ORDER BY ord`, fileID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

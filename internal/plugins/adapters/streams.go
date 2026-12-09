@@ -42,7 +42,10 @@ const (
 // re-verified on every CheckRelease and Open call so revoking a folder grant
 // takes effect immediately.
 type LocalPayload struct {
-	ArrRef    string `json:"arrRef,omitempty"`
+	ArrRef string `json:"arrRef,omitempty"`
+	// LocalRef is a native local-file GUID ("local-file:<id>"), opened
+	// through the same direct-file path as ArrRef (0.4).
+	LocalRef  string `json:"localRef,omitempty"`
 	PluginID  string `json:"pluginId"`
 	ReleaseID string `json:"releaseId"`
 	FilePath  string `json:"filePath"`
@@ -72,7 +75,7 @@ func DecodeLocalPayload(b []byte) (LocalPayload, error) {
 	if err := json.Unmarshal(b[len(localPayloadMagic):], &p); err != nil {
 		return LocalPayload{}, fmt.Errorf("plugins: corrupt local payload: %w", err)
 	}
-	if p.ArrRef == "" && (p.PluginID == "" || p.FilePath == "") {
+	if p.ArrRef == "" && p.LocalRef == "" && (p.PluginID == "" || p.FilePath == "") {
 		return LocalPayload{}, errors.New("plugins: incomplete local payload")
 	}
 	return p, nil
@@ -119,21 +122,26 @@ type StreamSources struct {
 	inner       core.Indexer
 	usenetReady func() bool
 
-	mu           sync.RWMutex
-	mgr          *plugins.Manager
-	debrid       *debrid.Service
-	order        []string
-	usage        map[string]*pluginUsage
-	now          func() time.Time
-	backends     map[string]*addonBackend
-	anime        stremio.AnimeIDs
-	specials     stremio.SpecialEpisodes
-	nzb          *http.Client
-	identity     func() config.ClientIdentity
-	arrFiles     func(context.Context, core.SearchRequest) []core.Release
-	arrHasFile   func(context.Context, core.SearchRequest) bool
-	arrOpen      func(context.Context, string) (*os.File, error)
-	arrPrepare   func(context.Context, core.Release) ([]byte, error)
+	mu         sync.RWMutex
+	mgr        *plugins.Manager
+	debrid     *debrid.Service
+	order      []string
+	usage      map[string]*pluginUsage
+	now        func() time.Time
+	backends   map[string]*addonBackend
+	anime      stremio.AnimeIDs
+	specials   stremio.SpecialEpisodes
+	nzb        *http.Client
+	identity   func() config.ClientIdentity
+	arrFiles   func(context.Context, core.SearchRequest) []core.Release
+	arrHasFile func(context.Context, core.SearchRequest) bool
+	arrOpen    func(context.Context, string) (*os.File, error)
+	arrPrepare func(context.Context, core.Release) ([]byte, error)
+	// Native local files (0.4), parallel to the Arr hooks above.
+	localFiles   func(context.Context, core.SearchRequest) []core.Release
+	localHasFile func(context.Context, core.SearchRequest) bool
+	localOpen    func(context.Context, string) (*os.File, error)
+	localPrepare func(context.Context, core.Release) ([]byte, error)
 	manualSource func(context.Context, core.RatingKey) (core.ManualTitleSource, error)
 }
 
@@ -320,6 +328,9 @@ func (s *StreamSources) MayHaveLocalFile(ctx context.Context, req core.SearchReq
 	} else if s.arrFiles != nil && req.ArrTitleKey != 0 {
 		return true
 	}
+	if s.localHasFile != nil && s.localHasFile(ctx, req) {
+		return true
+	}
 	if req.AttachedOnly {
 		return false
 	}
@@ -334,6 +345,7 @@ func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRe
 	manual, manualErr := s.manualReleases(ctx, req)
 	notLocal := func(r core.Release) bool { return !r.GrantedLocalFile() }
 	files := slices.DeleteFunc(manual, notLocal)
+	files = append(files, slices.DeleteFunc(s.NativeLocalFileReleases(ctx, req), notLocal)...)
 	if req.AttachedOnly {
 		return files, manualErr == nil && ctx.Err() == nil
 	}
@@ -477,6 +489,9 @@ func (s *StreamSources) SearchRescueWith(ctx context.Context, req core.SearchReq
 func (s *StreamSources) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
 	if strings.HasPrefix(r.GUID, "arr-file:") && s.arrPrepare != nil {
 		return s.arrPrepare(ctx, r)
+	}
+	if strings.HasPrefix(r.GUID, "local-file:") && s.localPrepare != nil {
+		return s.localPrepare(ctx, r)
 	}
 	plugin, kind, ref, direct := directStream(r.GUID)
 	if !direct {
@@ -1162,6 +1177,14 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 			_ = f.Close()
 			return true, nil
 		}
+		if lp.LocalRef != "" {
+			f, err := e.sources.openLocalFile(ctx, lp.LocalRef)
+			if err != nil {
+				return false, err
+			}
+			_ = f.Close()
+			return true, nil
+		}
 		if lp.Remote {
 			size, err := e.sources.remoteFileSize(ctx, lp.PluginID, lp.FilePath)
 			return size > 0, err
@@ -1188,8 +1211,13 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 		if e.sources == nil {
 			return nil, plugins.ErrUnavailable
 		}
-		if lp.ArrRef != "" {
-			f, err := e.sources.openArrFile(ctx, lp.ArrRef)
+		if lp.ArrRef != "" || lp.LocalRef != "" {
+			open := e.sources.openArrFile
+			ref := lp.ArrRef
+			if lp.LocalRef != "" {
+				open, ref = e.sources.openLocalFile, lp.LocalRef
+			}
+			f, err := open(ctx, ref)
 			if err != nil {
 				return nil, err
 			}

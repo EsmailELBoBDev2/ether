@@ -46,6 +46,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/langfeat"
 	"github.com/braedonsaunders/ether/internal/libraries"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/liveevents"
 	"github.com/braedonsaunders/ether/internal/livetv"
@@ -252,6 +253,7 @@ type App struct {
 	tmdb              *tmdb.Client
 	tvmaze            tvmazeVerification
 	libraries         *libraries.Service
+	localMedia        *localmedia.Service
 	manualFileBrowser manualFileBrowser
 	libProfiles       *libraryProfiles
 	catalog           *catalog.Catalog

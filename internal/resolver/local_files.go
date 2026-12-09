@@ -25,7 +25,8 @@ func (s *Service) mayHaveLocalFileFor(ctx context.Context, search core.SearchReq
 	}
 	_, hasFolders := s.indexer.(core.LocalFileIndexer)
 	_, hasArrFiles := s.indexer.(core.ArrFileIndexer)
-	return hasFolders || hasArrFiles
+	_, hasNativeFiles := s.indexer.(core.NativeLocalFileIndexer)
+	return hasFolders || hasArrFiles || hasNativeFiles
 }
 
 // resolveLocalFileFirst checks local sources before Auto can reuse a fetched

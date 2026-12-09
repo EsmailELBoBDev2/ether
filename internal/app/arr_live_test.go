@@ -149,7 +149,7 @@ func TestArrLiveModeWebhookAndLocalFile(t *testing.T) {
 		return saved
 	}
 	saved := save("POST", "/", 200)
-	if saved.Mode != "readonly" || saved.Live || fmt.Sprint(calls) != "[GET /api/v3/rootfolder]" {
+	if saved.Mode != "readonly" || saved.Live || fmt.Sprint(calls) != "[]" {
 		t.Fatalf("default is not read only: %+v, %v", saved, calls)
 	}
 	if err := a.applyArrTitleAction(ctx, arrTitleRequest{Connection: saved.ID, TitleKey: title.Key.String()}); err == nil {
@@ -216,7 +216,7 @@ func TestArrLiveModeWebhookAndLocalFile(t *testing.T) {
 	_ = save("PUT", path, 200)
 	event(`{"eventType":"Download","movie":{"id":17}}`, secret, 404)
 	_ = save("DELETE", path, 204)
-	want := []string{"GET /api/v3/rootfolder", "GET /api/v3/notification", "POST /api/v3/notification", "GET /api/v3/rootfolder", "GET /api/v3/movie/17", "GET /api/v3/notification", "DELETE /api/v3/notification/7", "GET /api/v3/rootfolder"}
+	want := []string{"GET /api/v3/notification", "POST /api/v3/notification", "GET /api/v3/movie/17", "GET /api/v3/notification", "DELETE /api/v3/notification/7"}
 	callsMu.Lock()
 	defer callsMu.Unlock()
 	if fmt.Sprint(calls) != fmt.Sprint(want) {

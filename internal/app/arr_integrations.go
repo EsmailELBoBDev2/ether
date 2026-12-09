@@ -255,11 +255,8 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 			}
 		}
 		a.registerArrWebhook(r.Context(), saved)
-		if !saved.Disabled {
-			if _, derr := a.discoverArrLocalRoots(r.Context(), saved); derr != nil && a.log != nil {
-				a.log.Warn("could not check the Arr folders yet", "connection", saved.ID, "err", derr)
-			}
-		}
+		// Folder discovery runs at the end of the sync queued above, so
+		// saving makes no Arr round trips of its own.
 		libJSON(w, http.StatusOK, a.arrDTO(r.Context(), a.cfg.Read(), saved))
 	}
 }

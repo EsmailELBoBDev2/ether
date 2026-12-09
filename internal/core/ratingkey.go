@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // RatingKey is the stable identity of an Ether item.
@@ -20,7 +21,7 @@ import (
 //	KindEpisode     payload = show*10^7 + season*10^4 + ep  (show < 10^8, season < 1000, ep < 10^4)
 //	KindCollection  payload = tmdb collection id (franchise)
 //	KindSmart       payload = local smart-collection / generated hub id;
-//	                payloads 701*10^12 through 703*10^12 are reserved
+//	                payloads 701*10^12 through EphemeralSmartBase are reserved
 //	                for section-specific persisted collections;
 //	                payloads in [EphemeralSmartBase, EphemeralSmartEnd)
 //	                are reserved for ephemeral (in-memory, per-viewer)
@@ -216,8 +217,53 @@ func (k RatingKey) PluginSeq() int64 {
 
 // SectionCollectionKey gives a persisted smart collection a distinct Plex
 // identity per library. The reserved range is below ephemeral smart keys.
-const sectionCollectionBase int64 = 700_000_000_000_000
-const sectionCollectionStride int64 = 1_000_000_000_000
+const (
+	sectionCollectionBase   int64 = 700_000_000_000_000
+	sectionCollectionStride int64 = 1_000_000_000_000
+	pluginSectionBase       int64 = sectionCollectionBase + 3*sectionCollectionStride
+	pluginSectionIDLimit    int64 = 10_000_000
+	pluginSectionSlots      int64 = (EphemeralSmartBase - pluginSectionBase) / pluginSectionIDLimit
+)
+
+var (
+	pluginSectionMu     sync.RWMutex
+	pluginSlotBySection = map[MediaType]int64{}
+	pluginSectionBySlot = map[int64]MediaType{}
+)
+
+func registerPluginSectionSlot(mt MediaType) int64 {
+	pluginSectionMu.RLock()
+	if slot, ok := pluginSlotBySection[mt]; ok {
+		pluginSectionMu.RUnlock()
+		return slot
+	}
+	pluginSectionMu.RUnlock()
+
+	pluginSectionMu.Lock()
+	defer pluginSectionMu.Unlock()
+	if slot, ok := pluginSlotBySection[mt]; ok {
+		return slot
+	}
+	sum := sha256.Sum256([]byte("plugin-section:" + string(mt)))
+	start := int64(binary.BigEndian.Uint64(sum[:8]) % uint64(pluginSectionSlots))
+	for i := int64(0); i < pluginSectionSlots; i++ {
+		slot := (start + i) % pluginSectionSlots
+		existing, occupied := pluginSectionBySlot[slot]
+		if !occupied || existing == mt {
+			pluginSectionBySlot[slot] = mt
+			pluginSlotBySection[mt] = slot
+			return slot
+		}
+	}
+	return start
+}
+
+func lookupPluginSectionSlot(slot int64) (MediaType, bool) {
+	pluginSectionMu.RLock()
+	mt, ok := pluginSectionBySlot[slot]
+	pluginSectionMu.RUnlock()
+	return mt, ok
+}
 
 func SectionCollectionKey(k RatingKey, t MediaType) RatingKey {
 	if k.Kind() != KindSmart || k.payload() <= 0 || k.payload() >= sectionCollectionStride {
@@ -230,7 +276,13 @@ func SectionCollectionKey(k RatingKey, t MediaType) RatingKey {
 	case TypeShow:
 		n = 2
 	default:
-		return k
+		pid, kk, ok := ParsePluginMediaType(string(t))
+		if !ok || k.payload() >= pluginSectionIDLimit {
+			return k
+		}
+		mt := MediaType(PluginMediaTypePrefix + pid + ":" + kk)
+		slot := registerPluginSectionSlot(mt)
+		return SmartKey(pluginSectionBase + slot*pluginSectionIDLimit + k.payload())
 	}
 	return SmartKey(sectionCollectionBase + n*sectionCollectionStride + k.payload())
 }
@@ -239,7 +291,19 @@ func (k RatingKey) CollectionSection() (RatingKey, MediaType) {
 	if k.Kind() != KindSmart {
 		return k, ""
 	}
-	p := k.payload() - sectionCollectionBase
+	raw := k.payload()
+	if raw >= pluginSectionBase && raw < EphemeralSmartBase {
+		off := raw - pluginSectionBase
+		slot := off / pluginSectionIDLimit
+		id := off % pluginSectionIDLimit
+		if id > 0 {
+			if mt, ok := lookupPluginSectionSlot(slot); ok {
+				return SmartKey(id), mt
+			}
+		}
+		return k, ""
+	}
+	p := raw - sectionCollectionBase
 	if p <= sectionCollectionStride || p >= 3*sectionCollectionStride {
 		return k, ""
 	}

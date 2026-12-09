@@ -146,7 +146,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		Logger:  log.With("component", "llm"),
 	})
 	// Per-viewer Homes, built in the background and served to Plex.
-	librarySections := func(ctx context.Context) map[int]core.MediaType {
+	catalogueLibrarySections := func(ctx context.Context) map[int]core.MediaType {
 		if a.libraries == nil {
 			return nil
 		}
@@ -156,8 +156,24 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		}
 		out := make(map[int]core.MediaType, len(listed))
 		for _, l := range listed {
-			if l.Source != core.LibraryPlugin && (l.MediaType == core.TypeMovie || l.MediaType == core.TypeShow) {
+			if !l.IsPluginBacked() && (l.MediaType == core.TypeMovie || l.MediaType == core.TypeShow) {
 				out[int(l.ID)] = l.MediaType
+			}
+		}
+		return out
+	}
+	collectionLibrarySections := func(ctx context.Context) map[int]core.MediaType {
+		if a.libraries == nil {
+			return nil
+		}
+		listed, err := a.libraries.List(ctx)
+		if err != nil {
+			return nil
+		}
+		out := make(map[int]core.MediaType, len(listed))
+		for _, l := range listed {
+			if ck := core.MediaType(l.ContentKind()); ck != "" {
+				out[int(l.ID)] = ck
 			}
 		}
 		return out
@@ -200,7 +216,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		// A custom library's Recommended rows are scoped to that library's
 		// membership — the same filter its All browse runs (#549).
 		LibraryMembers:  a.libraryRecommendationMembers,
-		LibrarySections: librarySections,
+		LibrarySections: catalogueLibrarySections,
 		LibraryRowsTab:  a.libraryRowsTab,
 		PageLibraries:   a.pageLibraries,
 		BrowsePageLibrary: func(ctx context.Context, id core.LibraryID, q core.BrowseQuery) (core.Page, error) {
@@ -223,7 +239,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			cardFilter := collections.WithCollectionCardFilter(func(ctx context.Context, u *core.User, typ core.MediaType) (core.Filter, bool, error) {
 				if !u.IsOwner && len(u.AllowedLibraries) != 0 {
 					allowed := false
-					for id, sectionType := range librarySections(ctx) {
+					for id, sectionType := range collectionLibrarySections(ctx) {
 						if sectionType == typ && u.AllowsLibrary(core.LibraryID(id)) {
 							allowed = true
 							break
@@ -235,7 +251,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 				}
 				return experience.CollectionCardFilter(u, exclusions(ctx, u, typ), typ)
 			})
-			opts := append(a.collectionOptions(cfg), cardFilter, collections.WithState(a.state), collections.WithAuth(a.users), collections.WithScorer(scorer), collections.WithLibrarySections(librarySections))
+			opts := append(a.collectionOptions(cfg), cardFilter, collections.WithState(a.state), collections.WithAuth(a.users), collections.WithScorer(scorer), collections.WithLibrarySections(collectionLibrarySections))
 			var err error
 			a.collections, err = collections.New(a.db, a.catalog, log.With("component", "collections"), opts...)
 			if err != nil {

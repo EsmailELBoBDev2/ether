@@ -55,12 +55,12 @@ func (s *Service) VisitCollectionMemberPages(ctx context.Context, user *core.Use
 		key := requested[i]
 		groupByKey[key] = group
 		_, section := key.CollectionSection()
-		served[i] = sectionKeys(served[i], section)
+		served[i] = s.sectionKeysFor(ctx, served[i], section)
 		byRelease[group] = append(byRelease[group], served[i])
 	}
 	var valid [2]map[core.RatingKey]bool
 	for group, members := range byRelease {
-		keys, err := s.mirror.ValidKeys(ctx, uniqueMemberKeys(members), group == 1)
+		keys, err := s.validMemberKeys(ctx, uniqueMemberKeys(members), group == 1)
 		if err != nil {
 			return err
 		}
@@ -91,12 +91,7 @@ func (s *Service) VisitCollectionMemberPages(ctx context.Context, user *core.Use
 		var hydrated [2]map[core.RatingKey]core.Title
 		for group, pages := range pageKeys {
 			keys := uniqueMemberKeys(pages)
-			var titles []core.Title
-			if group == 0 {
-				titles, err = s.mirror.Titles(ctx, keys)
-			} else {
-				titles, err = s.mirror.TitlesIncludingFuture(ctx, keys)
-			}
+			titles, err := s.memberTitles(ctx, keys, group == 1)
 			if err != nil {
 				return err
 			}
@@ -128,3 +123,4 @@ func (s *Service) VisitCollectionMemberPages(ctx context.Context, user *core.Use
 	}
 	return nil
 }
+

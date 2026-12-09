@@ -31,6 +31,7 @@ func TestPlayingSourceDisplay(t *testing.T) {
 		{"indexer only", core.Release{Indexer: "Some Indexer"}, playingFile{}, "", ""},
 		{"local", core.Release{Protocol: "direct", GUID: "local-file:1", Name: "A Movie.mkv"}, playingFile{}, "A Movie.mkv", "Local file"},
 		{"plugin", core.Release{Protocol: "direct", GUID: "plugin:example:lazy:1", Indexer: "Indexer"}, playingFile{origin: "Example Plugin"}, "", "Example Plugin"},
+		{"content plugin", core.Release{Protocol: core.ProtocolHTTP, PlaybackPluginName: "Example Plugin"}, playingFile{origin: "HTTP"}, "", "Example Plugin"},
 		{"plugin indexer only", core.Release{Protocol: "direct", GUID: "plugin:example:lazy:1", Indexer: "Indexer"}, playingFile{}, "", ""},
 	}
 	for _, tc := range tests {

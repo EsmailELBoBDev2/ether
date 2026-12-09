@@ -120,8 +120,12 @@ func PlayingSourceOrigin(session *core.PlaySession) string {
 		}
 		return "Debrid"
 	}
-	if release.Protocol == core.ProtocolUsenet && (strings.EqualFold(origin, "Usenet") || release.DeliveryOrigin() == "Usenet") {
+	if (release.Protocol != "direct" && strings.EqualFold(origin, "Usenet")) ||
+		(release.Protocol == core.ProtocolUsenet && release.DeliveryOrigin() == "Usenet") {
 		return "Usenet"
+	}
+	if plugin := strings.TrimSpace(release.PlaybackPluginName); safeSourceOrigin(plugin) {
+		return plugin
 	}
 	return ""
 }

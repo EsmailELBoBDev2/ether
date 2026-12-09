@@ -29,8 +29,11 @@ type PluginNZBStore interface {
 
 // kindDiagnosticRelease enriches the internal playback release from its
 // host-owned reference. Preserve the playback ID used by version selection.
-func (r *KindResolver) kindDiagnosticRelease(ctx context.Context, src core.PlayableSource, title string) core.Release {
+func (r *KindResolver) kindDiagnosticRelease(ctx context.Context, pluginID string, src core.PlayableSource, title string) core.Release {
 	rel := playableSourceRelease(src, title)
+	if rel.Protocol == core.ProtocolHTTP {
+		rel.PlaybackPluginName = r.playbackPluginName(ctx, pluginID)
+	}
 	if r.pluginNZBs == nil {
 		return rel
 	}

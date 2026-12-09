@@ -768,6 +768,7 @@
   "m_0215a022388178": "Smart filter",
   "m_021615348c9ddd": "Make this server the first node. Ether backs up your data and moves your settings, viewers and history to PostgreSQL.",
   "m_0216a4d9349a81": "Device approved",
+  "m_021762a162e479": "Titles you removed by hand stay out of every rebuild.",
   "m_0217c8644a014d": "DVD",
   "m_021838b76c4ffe": "In order",
   "m_021911f6223d5e": "Titles appear here when they are added to the catalogue.",
@@ -2588,6 +2589,7 @@
     "other": "{count} channels · none in use yet"
   },
   "m_06e1071973b63e": "No accounts match this filter",
+  "m_06e12def19311f": "Removed titles",
   "m_06e1df016b6fba": "No indexers enabled",
   "m_06e1f27362a9e8": "Tuning {channel}…",
   "m_06e29bd901437e": "Impressions",

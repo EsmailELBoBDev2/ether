@@ -790,6 +790,7 @@
   "m_0215a022388178": "Inteligentny filtr",
   "m_021615348c9ddd": "Uczyń ten serwer pierwszym węzłem. Ether tworzy kopię zapasową danych i przenosi ustawienia, widzów oraz historię do PostgreSQL.",
   "m_0216a4d9349a81": "Urządzenie zatwierdzone",
+  "m_021762a162e479": "Tytuły usunięte ręcznie pozostają poza kolekcją przy każdym przebudowaniu.",
   "m_0217c8644a014d": "DVD",
   "m_021838b76c4ffe": "Po kolei",
   "m_021911f6223d5e": "Tytuły pojawią się tutaj po dodaniu do katalogu.",
@@ -2691,6 +2692,7 @@
     "other": "{count} kanału · żaden nie jest jeszcze używany"
   },
   "m_06e1071973b63e": "Żadne konta nie pasują do tego filtra",
+  "m_06e12def19311f": "Usunięte tytuły",
   "m_06e1df016b6fba": "Brak włączonych indeksatorów",
   "m_06e1f27362a9e8": "Dostrajanie kanału {channel}…",
   "m_06e29bd901437e": "Wyświetlenia",

@@ -201,6 +201,8 @@ export interface CollectionSpec {
   match: "all" | "any";
   rules: Rule[];
   exclude: Rule[];
+  /** Titles removed by hand; every rebuild leaves them out until restored. */
+  excludeKeys?: string[];
   sort: CollectionSort;
   sortDesc: boolean;
   limit: number;

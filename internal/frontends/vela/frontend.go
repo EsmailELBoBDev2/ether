@@ -314,6 +314,7 @@ type instance struct {
 	replayMu        sync.Mutex
 	replaySwept     atomic.Int64
 	replays         map[string]*replay
+	publicReplays   map[string]*replay
 	plexSelMu       sync.Mutex
 	plexSels        map[string]*plexSelection
 	aiMu            sync.Mutex
@@ -847,6 +848,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		IdempotencyKey *string         `json:"idempotencyKey"`
 		Kind           string          `json:"kind"`
 		Device         json.RawMessage `json:"device"`
+		RefreshToken   string          `json:"refreshToken"`
 		Client         struct {
 			Device device `json:"device"`
 		} `json:"client"`
@@ -881,7 +883,8 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	case "web-code", plexProfileChallengeRoute, plexProfileEnrollRoute:
 		public = false
 	}
-	public = public || r.URL.Path == "/vela/v0/negotiate"
+	negotiate := r.Pattern == "POST /vela/v0/negotiate"
+	public = public || negotiate
 	scope := ""
 	var replayDevice device
 	if !public {
@@ -907,10 +910,39 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		scope = replayDevice.ID
 	}
+	r.Body = http.NoBody
+	ctx = context.WithValue(r.Context(), bodyKey{}, raw)
+	if negotiate {
+		i.mux.ServeHTTP(w, r.WithContext(ctx))
+		return
+	}
+	durable := !public
+	if authPath == "refresh" {
+		// A refresh credential can authenticate the device after its access
+		// token expires. Verify it before making any durable replay claim.
+		if verifier, ok := i.host.Identity.(interface {
+			VerifyRefreshDevice(context.Context, string, frontend.Device) (bool, error)
+		}); ok {
+			verified, err := verifier.VerifyRefreshDevice(ctx, envelope.RefreshToken, replayDevice.neutral())
+			if err != nil {
+				fail(w, err, r)
+				return
+			}
+			durable = verified
+		}
+	}
 	key := hash(scope + "\x00" + r.Method + "\x00" + r.URL.Path + "\x00" + idemKey)
 	digest := hash(string(raw))
 	i.replayMu.Lock()
-	if old := i.replays[key]; old != nil {
+	entries := i.replays
+	if !durable {
+		if i.publicReplays == nil {
+			i.publicReplays = make(map[string]*replay)
+		}
+		entries = i.publicReplays
+		i.prunePublicReplays(time.Now())
+	}
+	if old := entries[key]; old != nil {
 		i.replayMu.Unlock()
 		if old.digest != digest {
 			problem(w, 409, "conflict", "idempotency_conflict")
@@ -926,16 +958,14 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		i.writeMutationReplay(w, r, replayDevice, savedResponse{Status: old.status, Header: old.header, Body: old.body})
 		return
 	}
-	if len(i.replays) >= 10000 {
+	if len(entries) >= 10000 || (!durable && len(entries) >= publicReplayLimit) {
 		i.replayMu.Unlock()
 		problem(w, 503, "capacity", "idempotency_capacity")
 		return
 	}
-	entry := &replay{digest: digest, done: make(chan struct{}), expires: time.Now().Add(24 * time.Hour)}
-	i.replays[key] = entry
+	entry := &replay{digest: digest, done: make(chan struct{})}
+	entries[key] = entry
 	i.replayMu.Unlock()
-	r.Body = http.NoBody
-	ctx = context.WithValue(r.Context(), bodyKey{}, raw)
 	detached := strings.HasPrefix(r.URL.Path, "/vela/v0/auth/")
 	if detached {
 		// Sign-in, refresh and pairing are short identity mutations. Finish
@@ -966,11 +996,38 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 			entry.status = http.StatusInternalServerError
 			close(entry.done)
 			i.replayMu.Lock()
-			delete(i.replays, key)
+			delete(entries, key)
 			i.replayMu.Unlock()
 			panic(p)
 		}
 	}()
+	if !durable {
+		i.mux.ServeHTTP(out, r)
+	} else {
+		i.serveDurableMutation(out, r, replayDevice, pctx, key, digest, &claimed)
+	}
+
+	entry.status = out.Code
+	entry.header = out.Header().Clone()
+	entry.body = append([]byte(nil), out.Body.Bytes()...)
+	i.replayMu.Lock()
+	if !durable && cachePublicReplay(out) {
+		entry.expires = time.Now().Add(publicReplayRetention)
+	} else {
+		delete(entries, key)
+	}
+	close(entry.done)
+	i.replayMu.Unlock()
+	for k, v := range entry.header {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(entry.status)
+	if len(entry.body) > 0 {
+		_, _ = w.Write(entry.body)
+	}
+}
+
+func (i *instance) serveDurableMutation(out *httptest.ResponseRecorder, r *http.Request, replayDevice device, pctx context.Context, key, digest string, claimed *bool) {
 	persisted, conflict, claimErr := i.claim(pctx, key, digest)
 	if claimErr != nil {
 		if errors.Is(claimErr, errPending) {
@@ -983,7 +1040,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	} else if persisted != nil {
 		i.writeMutationReplay(out, r, replayDevice, *persisted)
 	} else {
-		claimed = true
+		*claimed = true
 		i.mux.ServeHTTP(out, r)
 		// The claim's 5 s bound covers the claim only: a slow handler (a
 		// release still being prepared) outlives it, and releasing or saving
@@ -1002,20 +1059,6 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	entry.status = out.Code
-	entry.header = out.Header().Clone()
-	entry.body = append([]byte(nil), out.Body.Bytes()...)
-	close(entry.done)
-	i.replayMu.Lock()
-	delete(i.replays, key)
-	i.replayMu.Unlock()
-	for k, v := range entry.header {
-		w.Header()[k] = v
-	}
-	w.WriteHeader(entry.status)
-	if len(entry.body) > 0 {
-		_, _ = w.Write(entry.body)
-	}
 }
 
 // authMutationBound caps an auth mutation that runs on after its caller
@@ -1025,8 +1068,7 @@ const authMutationBound = 15 * time.Second
 // releasable reports a response that is not an outcome worth replaying, so
 // the key is freed for the retry instead of pinned to it:
 //   - an accepted-but-unfinished playback admission;
-//   - any refusal carrying Retry-After: the server asked for that retry, so
-//     it must run again rather than replay the refusal (rate limits included);
+//   - any client refusal or response asking for a retry;
 //   - any 5xx on an auth route: Vela derives a refresh's key from its
 //     token, so a stored server error would lock the device out for a day
 //     (elsewhere a 5xx without Retry-After stays the key's final answer);
@@ -1035,6 +1077,8 @@ const authMutationBound = 15 * time.Second
 func releasable(r *http.Request, out *httptest.ResponseRecorder, cancelled bool) bool {
 	switch {
 	case out.Code == http.StatusAccepted && r.URL.Path == "/vela/v0/playback":
+		return true
+	case out.Code >= 400 && out.Code < 500:
 		return true
 	case (out.Code < 200 || out.Code > 299) && out.Header().Get("Retry-After") != "":
 		return true

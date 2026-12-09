@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"time"
 
@@ -31,6 +32,35 @@ func encryption(key []byte) (cipher.AEAD, error) {
 		return nil, e
 	}
 	return cipher.NewGCM(c)
+}
+
+// Keep public auth retries local and bound the number and size of receipts.
+const (
+	publicReplayLimit     = 1024
+	publicReplayMaxBytes  = 16 << 10
+	publicReplayRetention = 5 * time.Minute
+)
+
+func (i *instance) prunePublicReplays(now time.Time) {
+	for key, entry := range i.publicReplays {
+		if !entry.expires.IsZero() && !entry.expires.After(now) {
+			delete(i.publicReplays, key)
+		}
+	}
+}
+
+func cachePublicReplay(out *httptest.ResponseRecorder) bool {
+	if out.Code < 200 || out.Code >= 300 {
+		return false
+	}
+	size := out.Body.Len()
+	for key, values := range out.Header() {
+		size += len(key)
+		for _, value := range values {
+			size += len(value)
+		}
+	}
+	return size <= publicReplayMaxBytes
 }
 
 // A cached refresh result must still belong to a live session when replayed.
@@ -155,7 +185,16 @@ func (i *instance) sweepReplays(now int64) {
 		defer cancel()
 		// ORDER BY expires pins the sweep to vela_replays_expiry; without it
 		// the planner scanned every stored response to find nothing.
-		_, _ = db.ExecContext(ctx, `DELETE FROM vela_replays WHERE key IN (SELECT key FROM vela_replays WHERE expires<=? ORDER BY expires LIMIT 100)`, now)
+		for {
+			res, err := db.ExecContext(ctx, `DELETE FROM vela_replays WHERE key IN (SELECT key FROM vela_replays WHERE expires<=? ORDER BY expires LIMIT 100)`, now)
+			if err != nil {
+				return
+			}
+			n, err := res.RowsAffected()
+			if err != nil || n < 100 {
+				return
+			}
+		}
 	}()
 }
 

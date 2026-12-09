@@ -402,6 +402,9 @@ func (s surfaceIdentity) SignInWithPlex(ctx context.Context, plexToken string, d
 func (s surfaceIdentity) IssueRefresh(ctx context.Context, access string, device core.Device) (string, error) {
 	return s.grants.IssueRefresh(ctx, string(s.surface), access, device)
 }
+func (s surfaceIdentity) VerifyRefreshDevice(ctx context.Context, token string, device core.Device) (bool, error) {
+	return s.grants.VerifyRefreshDevice(ctx, string(s.surface), token, device)
+}
 func (s surfaceIdentity) Refresh(ctx context.Context, token string, device core.Device) (string, string, error) {
 	if err := s.allowApp(ctx, s.poll, "refresh", s.surfaceAppName(device)); err != nil {
 		return "", "", err

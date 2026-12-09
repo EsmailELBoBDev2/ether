@@ -23,7 +23,14 @@ import { Segmented } from "../../components/fields";
 import { t, tn } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
-import { librariesApi, type CatalogueSource, type CollectionSource, type Library } from "./api";
+import {
+  librariesApi,
+  libraryKindLabel,
+  type CatalogueSource,
+  type CollectionSource,
+  type Library,
+  type LibraryKind,
+} from "./api";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
 import { AddStremioCatalogue, SourceIcon, sourceOwner } from "./CatalogueSources";
 import { useStreamEvent } from "../../lib/stream";
@@ -152,16 +159,17 @@ export function NewLibraryDrawer({
   );
   const [busy, setBusy] = useState(false);
   const registry = useAsync(
-    (signal) => librariesApi.catalogueSources(signal, { picker: true }),
+    (signal) => librariesApi.catalogueSourcesRegistry(signal, { picker: true }),
     [],
   );
   useStreamEvent("plugins.changed", () => {
     void registry.reload();
   });
   const query = search.trim().toLocaleLowerCase();
-  const sources = (registry.data ?? []).filter(
+  const sources = (registry.data?.sources ?? []).filter(
     (s) => !(s.pluginId && LEGACY_LOCAL_FOLDER_PLUGINS.has(s.pluginId)),
   );
+  const registeredKinds = registry.data?.kinds;
   if (pluginChoice) {
     const save = async () => {
       setBusy(true);
@@ -217,8 +225,13 @@ export function NewLibraryDrawer({
     return (
       <LibraryEditor
         listSource={listSource}
+        kinds={registeredKinds}
         allTitles
-        seed={new URLSearchParams({ type: listSource.mediaTypes[0] ?? "movie" })}
+        seed={
+          new URLSearchParams({
+            type: listSource.mediaTypes[0] ?? registeredKinds?.[0]?.key ?? "",
+          })
+        }
         onBack={() => setListSource(null)}
         onClose={onClose}
         onCreated={onCreated}
@@ -229,9 +242,14 @@ export function NewLibraryDrawer({
       <LibraryEditor
         sources={[selected.id]}
         sourceNames={[sourceLabel(selected)]}
+        kinds={registeredKinds}
         allTitles={step === "all"}
         initialName={selected.group === "arr" ? sourceName(selected) : undefined}
-        seed={new URLSearchParams({ type: selected.mediaTypes[0] ?? "movie" })}
+        seed={
+          new URLSearchParams({
+            type: selected.mediaTypes[0] ?? registeredKinds?.[0]?.key ?? "",
+          })
+        }
         onBack={() => setStep(selected.group === "arr" ? "source" : "narrow")}
         onClose={onClose}
         onCreated={onCreated}
@@ -455,6 +473,7 @@ export function NewLibraryDrawer({
 export function LibraryEditor({
   allTitles,
   listSource,
+  kinds,
   initialName,
   sourceNames,
   sources,
@@ -467,12 +486,22 @@ export function LibraryEditor({
   allTitles?: boolean;
   initialName?: string;
   listSource?: CatalogueSource;
+  kinds?: LibraryKind[];
   sources?: string[];
   seed?: URLSearchParams;
   onBack?: () => void;
   onClose: () => void;
   onCreated: (lib: Library) => void;
 }) {
+  const loadedKinds = useAsync(
+    (signal) =>
+      kinds
+        ? Promise.resolve(kinds)
+        : librariesApi.catalogueSourcesRegistry(signal).then((r) => r.kinds),
+    [],
+  );
+  const availableKinds = kinds ?? loadedKinds.data ?? [];
+  const initialType = seed?.get("type") || availableKinds[0]?.key || "movie";
   const [seededRules] = useState<VisibilityRule[]>(() => {
     const predicate = {
       ...compileQuery(readQuery(seed?.get("filters") ?? null), seed?.get("viewer") ?? ""),
@@ -490,7 +519,7 @@ export function LibraryEditor({
       {
         name: "",
         action: "show",
-        mediaType: seed?.get("type") === "show" ? "show" : "movie",
+        mediaType: initialType,
         match: "all",
         rules: conditions,
       },
@@ -499,12 +528,16 @@ export function LibraryEditor({
   const [rules, setRules] = useState(seededRules);
   const [fallback, setFallback] = useState(seededRules.length ? "hide" : "show");
   const [name, setName] = useState(initialName ?? "");
-  const [type, setType] = useState<"movie" | "show">(
-    seed?.get("type") === "show" ? "show" : "movie",
-  );
+  const [type, setType] = useState<string>(initialType);
   const [list, setList] = useState<Source | null>(() =>
-    listSource?.descriptor ? newSourceFromDescriptor(listSource.descriptor, type) : null,
+    listSource?.descriptor
+      ? newSourceFromDescriptor(listSource.descriptor, type === "show" ? "show" : "movie")
+      : null,
   );
+  const kindOptions = availableKinds.map((kind) => ({
+    value: kind.key,
+    label: libraryKindLabel(kind),
+  }));
   const [saving, setSaving] = useState(false);
   const [metadataSource, setMetadataSource] = useState("");
   const save = async () => {
@@ -568,6 +601,7 @@ export function LibraryEditor({
         {listSource && list ? (
           <LibraryListSourceFields
             choice={listSource}
+            kinds={availableKinds}
             source={list}
             onChange={setList}
             type={type}
@@ -618,15 +652,12 @@ export function LibraryEditor({
                       sources?.length
                         ? () => {}
                         : (next) => {
-                            setType(next === "show" ? "show" : "movie");
+                            setType(next);
                             setMetadataSource("");
                             setRules(rules.map((rule) => ({ ...rule, mediaType: next })));
                           }
                     }
-                    options={[
-                      { value: "movie", label: t("Movies") },
-                      { value: "show", label: t("TV shows") },
-                    ]}
+                    options={kindOptions}
                   />
                 </div>
               </>
@@ -675,35 +706,47 @@ export function CollectionLibraryEditor({
   onClose: () => void;
   onCreated: (lib: Library) => void;
 }) {
-  const sources = useAsync((signal) => librariesApi.listCollectionSources(signal), []);
+  const sources = useAsync((signal) => librariesApi.collectionSourcesRegistry(signal), []);
   const [name, setName] = useState("");
   const [collectionId, setCollectionId] = useState<number | null>(initialCollectionId ?? null);
   const [saving, setSaving] = useState(false);
   const [metadataSource, setMetadataSource] = useState("");
 
-  const collections: CollectionSource[] = sources.data ?? [];
+  const collections: CollectionSource[] = sources.data?.collections ?? [];
+  const registeredKinds: LibraryKind[] = sources.data?.kinds ?? [];
   const selected = collections.find((c) => c.id === collectionId) ?? null;
-  // A typed library shows one media type; a mixed collection is offered as
-  // movies (the catalogue browse keeps only movie members) but the owner
-  // may switch to shows.
-  const [type, setType] = useState<"movie" | "show">(
-    sourceType === "show" || selected?.mediaType === "show" ? "show" : "movie",
-  );
+  const collectionKindKeys = (c: CollectionSource | null) => {
+    const allKeys = registeredKinds.map((k) => k.key);
+    if (!c) return allKeys;
+    if (c.mediaTypes?.length) return c.mediaTypes;
+    if (c.mediaType !== "mixed") return [c.mediaType];
+    return allKeys;
+  };
+  const allowedKeys = collectionKindKeys(selected);
+  const [type, setType] = useState<string>(sourceType ?? "");
+  const effectiveType =
+    allowedKeys.length > 0 && !allowedKeys.includes(type)
+      ? allowedKeys[0]!
+      : type || registeredKinds[0]?.key || "";
+  const kindOptions = registeredKinds
+    .filter((kind) => allowedKeys.includes(kind.key))
+    .map((kind) => ({ value: kind.key, label: libraryKindLabel(kind) }));
   const chooseCollection = (c: CollectionSource) => {
+    const keys = collectionKindKeys(c);
     setCollectionId(c.id);
     setMetadataSource("");
-    setType(sourceType === "show" || (!sourceType && c.mediaType === "show") ? "show" : "movie");
+    setType(sourceType && keys.includes(sourceType) ? sourceType : (keys[0] ?? ""));
     if (!name.trim()) setName(c.name);
   };
 
   const save = async () => {
-    if (collectionId === null) return;
+    if (collectionId === null || !effectiveType) return;
     setSaving(true);
     try {
       const lib = await librariesApi.createCollection(
         name.trim(),
         collectionId,
-        type,
+        effectiveType,
         undefined,
         sourceIds,
         metadataSource || undefined,
@@ -793,7 +836,7 @@ export function CollectionLibraryEditor({
         <label className="library-field">
           <span>{t("Details from")}</span>
           <LibraryMetadataSource
-            mediaType={type}
+            mediaType={effectiveType}
             value={metadataSource}
             onChange={setMetadataSource}
             disabled={saving}
@@ -810,16 +853,13 @@ export function CollectionLibraryEditor({
               <span>{t("What goes in it")}</span>
               <Segmented
                 ariaLabel={t("What goes in it")}
-                value={type}
+                value={effectiveType}
                 onChange={(value) => {
                   if (sourceType) return;
                   setType(value);
                   setMetadataSource("");
                 }}
-                options={[
-                  { value: "movie", label: t("Movies") },
-                  { value: "show", label: t("TV shows") },
-                ]}
+                options={kindOptions}
               />
             </div>
           </>

@@ -51,7 +51,9 @@ func (s *Service) SnapshotItems(ctx context.Context, key core.RatingKey, offset,
 	if limit < 1 || limit > 50 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT key,shared,item_ref FROM collections_members WHERE spec_id=? AND shared=1 ORDER BY pos LIMIT ? OFFSET ?`, row.id, limit, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT m.key,m.shared,COALESCE(p.token,'') FROM collections_members m
+		LEFT JOIN collections_plugin_members p ON p.spec_id=m.spec_id AND p.pos=m.pos
+		WHERE m.spec_id=? AND m.shared=1 ORDER BY m.pos LIMIT ? OFFSET ?`, row.id, limit, offset)
 	if err != nil {
 		return core.Page{}, err
 	}

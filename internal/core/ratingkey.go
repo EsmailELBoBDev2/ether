@@ -219,6 +219,8 @@ func (k RatingKey) PluginSeq() int64 {
 const (
 	sectionCollectionBase   int64 = 700_000_000_000_000
 	sectionCollectionStride int64 = 1_000_000_000_000
+	pluginCollectionBase    int64 = sectionCollectionBase + 3*sectionCollectionStride
+	pluginCollectionStride  int64 = 10_000_000
 )
 
 func SectionCollectionKey(k RatingKey, t MediaType) RatingKey {
@@ -239,7 +241,32 @@ func SectionCollectionKey(k RatingKey, t MediaType) RatingKey {
 	return SmartKey(sectionCollectionBase + n*sectionCollectionStride + k.payload())
 }
 
+// PluginSectionCollectionKey encodes the assigned library ID and collection ID
+// directly, so the key is independent of manifest registration and process state.
+func PluginSectionCollectionKey(k RatingKey, id LibraryID) RatingKey {
+	if k.Kind() != KindSmart || k.payload() <= 0 || k.payload() >= pluginCollectionStride ||
+		id <= 0 || int64(id) >= (EphemeralSmartBase-pluginCollectionBase)/pluginCollectionStride {
+		return k
+	}
+	return SmartKey(pluginCollectionBase + int64(id)*pluginCollectionStride + k.payload())
+}
+
+// PluginCollectionSection identifies a stable library scope encoded in a key.
+func (k RatingKey) PluginCollectionSection() (RatingKey, LibraryID, bool) {
+	if k.Kind() == KindSmart && k.payload() >= pluginCollectionBase && k.payload() < EphemeralSmartBase {
+		raw := k.payload() - pluginCollectionBase
+		library, id := raw/pluginCollectionStride, raw%pluginCollectionStride
+		if library > 0 && id > 0 {
+			return SmartKey(id), LibraryID(library), true
+		}
+	}
+	return k, 0, false
+}
+
 func (k RatingKey) CollectionSection() (RatingKey, MediaType) {
+	if base, id, ok := k.PluginCollectionSection(); ok {
+		return base, MediaType("library:" + strconv.FormatInt(int64(id), 10))
+	}
 	if k.Kind() != KindSmart {
 		return k, ""
 	}

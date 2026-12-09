@@ -55,7 +55,7 @@ func (s *Service) repairMemberTiers(ctx context.Context) {
 	}
 	// Collections reads only its own table: the catalogue decides which of
 	// these rows it may promote, and the mirror says which have no row yet.
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT key FROM collections_members WHERE item_ref=''`)
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT key FROM collections_members`)
 	if err != nil {
 		return
 	}

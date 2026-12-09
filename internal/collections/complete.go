@@ -80,7 +80,7 @@ func (s *Service) visitOwned(ctx context.Context, user *core.User, typ core.Medi
 			for _, row := range batchRows {
 				key := row.key()
 				if row.spec.MediaType == MediaMixed {
-					key = core.SectionCollectionKey(key, typ)
+					key = s.sectionCollectionKey(ctx, key, typ)
 				}
 				keys = append(keys, key)
 			}

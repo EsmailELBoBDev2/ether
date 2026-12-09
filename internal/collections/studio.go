@@ -378,9 +378,10 @@ func (s *Service) SavedBuild(ctx context.Context, id string) ([]core.Title, time
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT s.last_built_at, s.item_count, m.key, COALESCE(m.item_ref, '')
+	rows, err := s.db.QueryContext(ctx, `SELECT s.last_built_at, s.item_count, m.key, COALESCE(p.token, '')
 		FROM collections_specs s
 		LEFT JOIN collections_members m ON m.spec_id=s.id AND m.shared=1
+		LEFT JOIN collections_plugin_members p ON p.spec_id=m.spec_id AND p.pos=m.pos
 		WHERE s.id=? ORDER BY m.pos`, row.id)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -575,7 +576,7 @@ func (s *Service) CollectionArtwork(ctx context.Context, user *core.User, key co
 	if key.Kind() != core.KindSmart || s.art == nil {
 		return nil, "", false, nil
 	}
-	base, section := key.CollectionSection()
+	base, section := s.collectionSection(ctx, key)
 	row, err := s.rowByKey(ctx, base)
 	if err != nil || !visible(row, user) || section != "" && row.spec.MediaType != MediaMixed {
 		return nil, "", false, nil

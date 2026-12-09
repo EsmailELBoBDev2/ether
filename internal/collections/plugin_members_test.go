@@ -381,9 +381,9 @@ func TestPluginCollectionMembersPersistAndReresolve(t *testing.T) {
 	if len(musicCollections) != 1 || musicCollections[0].ChildCount != 1 {
 		t.Fatalf("List(plugin:subsonic:music) = %+v, want 1 collection with ChildCount=1", musicCollections)
 	}
-	base, section := musicCollections[0].Key.CollectionSection()
-	if base != specKey || section != "" {
-		t.Fatalf("CollectionSection = (%v, %q), want (%v, %q)", base, section, specKey, "")
+	base, library, ok := musicCollections[0].Key.PluginCollectionSection()
+	if !ok || base != specKey || library != 10 {
+		t.Fatalf("plugin section = (%v, %v, %v), want (%v, 10, true)", base, library, ok, specKey)
 	}
 }
 

@@ -28,7 +28,7 @@ func (s *Service) CollectionPosterCandidates(ctx context.Context, user *core.Use
 	var batchKeys []core.RatingKey
 	plainViewer := s.plainMemberViewer(user)
 	for _, key := range keys {
-		base, section := key.CollectionSection()
+		base, section := s.collectionSection(ctx, key)
 		row := rows[base.TMDB()]
 		if key.IsEphemeral() || base.Kind() != core.KindSmart || row == nil || !visible(row, user) ||
 			row.spec.ReleaseMode == "upcoming" || row.spec.ReleaseMode == "mixed" ||
@@ -65,7 +65,7 @@ func (s *Service) CollectionPosterCandidates(ctx context.Context, user *core.Use
 			validSet[key] = true
 		}
 		for i, key := range batchKeys {
-			_, section := key.CollectionSection()
+			_, section := s.collectionSection(ctx, key)
 			var prefix []core.RatingKey
 			for _, member := range s.sectionKeysFor(ctx, served[i], section) {
 				if validSet[member] {

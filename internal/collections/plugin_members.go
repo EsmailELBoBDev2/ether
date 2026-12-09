@@ -619,3 +619,32 @@ func specHasNonCatalogScopes(sp core.CollectionSpec) bool {
 		return scope == "all" || isPluginMediaType(scope)
 	})
 }
+
+// sectionCollectionKey uses the lowest assigned library ID for a kind when
+// multiple libraries expose it. That assignment is persisted with the library.
+func (s *Service) sectionCollectionKey(ctx context.Context, key core.RatingKey, kind core.MediaType) core.RatingKey {
+	if !isPluginMediaType(string(kind)) || s.librarySections == nil {
+		return core.SectionCollectionKey(key, kind)
+	}
+	var id core.LibraryID
+	for candidate, media := range s.librarySections(ctx) {
+		if media == kind && candidate > 0 && (id == 0 || core.LibraryID(candidate) < id) {
+			id = core.LibraryID(candidate)
+		}
+	}
+	return core.PluginSectionCollectionKey(key, id)
+}
+
+func (s *Service) collectionSection(ctx context.Context, key core.RatingKey) (core.RatingKey, core.MediaType) {
+	base, id, plugin := key.PluginCollectionSection()
+	if !plugin {
+		return key.CollectionSection()
+	}
+	if s.librarySections != nil {
+		if kind := s.librarySections(ctx)[int(id)]; isPluginMediaType(string(kind)) {
+			return base, kind
+		}
+	}
+	// A removed library never widens an old section key to a full collection.
+	return base, "unavailable"
+}

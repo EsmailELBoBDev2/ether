@@ -66,7 +66,7 @@ func (s *Service) collectionCardHeaders(ctx context.Context, user *core.User, ke
 	ctx = core.WithCatalogViewer(ctx, user)
 	ids := make([]int64, 0, len(keys))
 	for _, key := range keys {
-		base, section := key.CollectionSection()
+		base, section := s.collectionSection(ctx, key)
 		if base.Kind() == core.KindSmart && (extended || section == "") && !key.IsEphemeral() {
 			ids = append(ids, base.TMDB())
 			byBase[base] = append(byBase[base], key)
@@ -106,7 +106,7 @@ func (s *Service) collectionCardHeaders(ctx context.Context, user *core.User, ke
 				continue
 			}
 			for _, key := range byBase[row.key()] {
-				_, section := key.CollectionSection()
+				_, section := s.collectionSection(ctx, key)
 				if section != "" && row.spec.MediaType != MediaMixed {
 					continue
 				}
@@ -136,7 +136,7 @@ func (s *Service) collectionCardHeaders(ctx context.Context, user *core.User, ke
 			continue
 		}
 		for _, key := range byBase[row.key()] {
-			_, section := key.CollectionSection()
+			_, section := s.collectionSection(ctx, key)
 			if section != "" && row.spec.MediaType != MediaMixed {
 				continue
 			}
@@ -223,7 +223,7 @@ func (s *Service) CollectionReadPage(ctx context.Context, user *core.User, key c
 
 func (s *Service) collectionCardPage(ctx context.Context, user *core.User, key core.RatingKey, after int64, offset, limit int, extended bool, layout *core.Collection) ([]core.CollectionCardMember, string, error) {
 	source, ok := s.cat.(cardMemberSource)
-	base, section := key.CollectionSection()
+	base, section := s.collectionSection(ctx, key)
 	if !ok || s.cardFilter == nil || user == nil || base.Kind() != core.KindSmart || (!extended && section != "") || key.IsEphemeral() {
 		return nil, "", core.ErrNotFound
 	}
@@ -371,7 +371,7 @@ func (s *Service) etherRowCard(ctx context.Context, row *specRow, user *core.Use
 	if err != nil {
 		return core.Collection{}, nil, err
 	}
-	_, section := key.CollectionSection()
+	_, section := s.collectionSection(ctx, key)
 	limit := collectionReadLimit(row.spec)
 	var keys []core.RatingKey
 	art := make(map[core.RatingKey]core.Title)

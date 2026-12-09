@@ -18,16 +18,15 @@ func TestPluginMediaTypeRoundTrip(t *testing.T) {
 	}
 }
 
-func TestSectionCollectionKeyPluginMediaType(t *testing.T) {
+func TestPluginSectionCollectionKey(t *testing.T) {
 	base := SmartKey(42)
-	for _, kind := range []MediaType{
-		PluginMediaType("community.books", "k1211"),
-		PluginMediaType("community.books", "k1599"),
-	} {
-		key := SectionCollectionKey(base, kind)
-		if decoded, scope := key.CollectionSection(); decoded != base || scope != "" {
-			t.Fatalf("plugin key %v decoded as %v, %q", key, decoded, scope)
-		}
+	first := PluginSectionCollectionKey(base, 1211)
+	second := PluginSectionCollectionKey(base, 1599)
+	if first == second || first.IsEphemeral() || second.IsEphemeral() {
+		t.Fatalf("invalid plugin section keys %v, %v", first, second)
+	}
+	if decoded, id, ok := first.PluginCollectionSection(); !ok || decoded != base || id != 1211 {
+		t.Fatalf("plugin key %v decoded as %v, %v, %v", first, decoded, id, ok)
 	}
 }
 

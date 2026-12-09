@@ -28,7 +28,7 @@ func (s *Service) VisitCollectionMemberPages(ctx context.Context, user *core.Use
 	var requested []core.RatingKey
 	seen := make(map[core.RatingKey]bool)
 	for _, key := range keys {
-		base, section := key.CollectionSection()
+		base, section := s.collectionSection(ctx, key)
 		row := specs[base.TMDB()]
 		if key.IsEphemeral() || base.Kind() != core.KindSmart || seen[key] ||
 			row == nil || !visible(row, user) || section != "" && row.spec.MediaType != MediaMixed {
@@ -54,7 +54,7 @@ func (s *Service) VisitCollectionMemberPages(ctx context.Context, user *core.Use
 		}
 		key := requested[i]
 		groupByKey[key] = group
-		_, section := key.CollectionSection()
+		_, section := s.collectionSection(ctx, key)
 		served[i] = s.sectionKeysFor(ctx, served[i], section)
 		byRelease[group] = append(byRelease[group], served[i])
 	}

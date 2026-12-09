@@ -172,6 +172,9 @@ func TestLibrariesConsoleCollectionSource(t *testing.T) {
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=31`); err != nil {
 		t.Fatal(err)
 	}
+	if empty := call("POST", "/", `{"name":"Empty movie library","collectionId":31,"mediaType":"movie"}`); empty.Code != 201 {
+		t.Fatalf("create from empty movie collection: %d %s", empty.Code, empty.Body)
+	}
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM collections_specs WHERE id=31`); err != nil {
 		t.Fatal(err)
 	}
@@ -239,6 +242,41 @@ func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
 	if browse.Code != 200 || !strings.Contains(browse.Body.String(), "Listed Book") || strings.Contains(browse.Body.String(), "Unlisted Book") {
 		t.Fatalf("collection browse %d %s", browse.Code, browse.Body)
 	}
+	if err := a.libraries.SetRules(ctx, lib.ID, nil, "hide"); err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := a.libraries.Get(ctx, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kc := a.pluginsRT.kindCatalog
+	browsePage, err := kc.Browse(ctx, hidden, frontend.ItemQuery{}, "", 10)
+	if err != nil || len(browsePage.Items) != 0 {
+		t.Fatalf("hidden collection browse = %+v, %v", browsePage, err)
+	}
+	hits, err := kc.Search(ctx, hidden, "Listed Book", frontend.ItemQuery{}, 10)
+	if err != nil || len(hits) != 0 {
+		t.Fatalf("hidden collection search = %+v, %v", hits, err)
+	}
+	parts, err := a.pluginsRT.pluginitems.SaveParts(ctx, core.NewItemRef(plugin, decl.Key, "picked"),
+		[]core.KindItemPart{{Name: "Part one"}, {Name: "Part two"}}, "fixture")
+	if err != nil || len(parts) != 2 {
+		t.Fatalf("part fixture: %+v, %v", parts, err)
+	}
+	pickedParts, err := a.collections.CreateSpec(ctx, core.CollectionSpec{
+		Name: "Picked parts", MediaType: string(kind),
+		Sources: []core.CollectionSource{{Kind: "titles", Keys: []string{parts[0].Key.String(), parts[1].Key.String()}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, _, err := a.collections.SavedBuild(ctx, pickedParts.ID)
+	if err != nil || len(built) != 2 || built[0].Key == built[1].Key ||
+		(built[0].Key != parts[0].Key && built[1].Key != parts[0].Key) ||
+		(built[0].Key != parts[1].Key && built[1].Key != parts[1].Key) {
+		t.Fatalf("saved parts = %+v, %v", built, err)
+	}
+
 }
 
 func TestLibrariesConsolePluginItemMatchPinClear(t *testing.T) {

@@ -949,7 +949,7 @@ func (s *Service) collectionWithArt(ctx context.Context, row *specRow, t core.Me
 		c.ChildCount = min(c.ChildCount, 10)
 	}
 	if row.spec.MediaType == MediaMixed && t != "" {
-		c.Key = core.SectionCollectionKey(c.Key, t)
+		c.Key = s.sectionCollectionKey(ctx, c.Key, t)
 	}
 	if row.builtin {
 		c.Kind = "trending"
@@ -1256,7 +1256,7 @@ func (s *Service) listCollection(ctx context.Context, user *core.User, t core.Me
 
 // Get returns one collection by key.
 func (s *Service) Get(ctx context.Context, user *core.User, key core.RatingKey) (*core.Collection, error) {
-	base, section := key.CollectionSection()
+	base, section := s.collectionSection(ctx, key)
 	if key.IsEphemeral() {
 		return s.getEphemeral(ctx, user, key)
 	}
@@ -1283,7 +1283,7 @@ func (s *Service) Get(ctx context.Context, user *core.User, key core.RatingKey) 
 
 // Items returns a page of a collection's titles as the user sees them.
 func (s *Service) Items(ctx context.Context, user *core.User, key core.RatingKey, offset, limit int) (core.Page, error) {
-	base, section := key.CollectionSection()
+	base, section := s.collectionSection(ctx, key)
 	if limit <= 0 {
 		limit = 50
 	}
@@ -1367,7 +1367,7 @@ func (s *Service) CollectionSelectionRows(ctx context.Context, user *core.User, 
 	if err != nil {
 		return nil, true, err
 	}
-	_, section := key.CollectionSection()
+	_, section := s.collectionSection(ctx, key)
 	items, err := s.serveMemberTitles(ctx, s.sectionKeysFor(ctx, keys, section), false)
 	return items, true, err
 }
@@ -1376,7 +1376,7 @@ func (s *Service) selectionRow(ctx context.Context, key core.RatingKey) (*specRo
 	if key.Kind() != core.KindSmart || key.IsEphemeral() {
 		return nil, nil
 	}
-	base, section := key.CollectionSection()
+	base, section := s.collectionSection(ctx, key)
 	row, err := s.rowByKey(ctx, base)
 	if err != nil {
 		return nil, err
@@ -1419,7 +1419,7 @@ func (s *Service) CheckMembers(ctx context.Context, user *core.User, key core.Ra
 			wantList = append(wantList, k)
 		}
 	}
-	base, section := key.CollectionSection()
+	base, section := s.collectionSection(ctx, key)
 	if key.IsEphemeral() {
 		e, ok := s.vibeReg().get(key, s.now())
 		if !ok || e.owner != vibeOwner(user) {
@@ -1545,7 +1545,7 @@ func (s *Service) CheckMembersBatch(ctx context.Context, user *core.User, keys [
 	if len(want) == 0 || scanLimit <= 0 {
 		bySection := make(map[core.MediaType][]*specRow)
 		for _, key := range uniqueKeys {
-			base, section := key.CollectionSection()
+			base, section := s.collectionSection(ctx, key)
 			if key.IsEphemeral() || base.Kind() != core.KindSmart {
 				if c, err := s.Get(ctx, user, key); err == nil && c != nil {
 					cols[key] = c
@@ -1579,7 +1579,7 @@ func (s *Service) CheckMembersBatch(ctx context.Context, user *core.User, keys [
 	seenRegular := map[core.RatingKey]bool{}
 	seenUpcoming := map[core.RatingKey]bool{}
 	for _, key := range uniqueKeys {
-		base, section := key.CollectionSection()
+		base, section := s.collectionSection(ctx, key)
 		w := want[key]
 		if key.IsEphemeral() || base.Kind() != core.KindSmart {
 			if len(w) > 0 && scanLimit > 0 {
@@ -1703,7 +1703,7 @@ func (s *Service) Placeholder(ctx context.Context, user *core.User, collection, 
 		return nil, core.ErrNotFound
 	}
 	var section core.MediaType
-	collection, section = collection.CollectionSection()
+	collection, section = s.collectionSection(ctx, collection)
 	if section != "" && len(s.sectionKeysFor(ctx, []core.RatingKey{key}, section)) == 0 {
 		return nil, core.ErrNotFound
 	}

@@ -2161,6 +2161,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 	}
 
+	// A viewer's Auto Play lets an already healthy equivalent source win
+	// without a fresh grace on top of the time discovery already spent.
+	if playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly &&
+		pin == nil && titleVC == nil && showVC == nil {
+		ctx = withEquivalentGrace(ctx, early.firstArrival())
+	}
 	prepareStart := time.Now()
 	var checks candidateChecks
 	defer checks.close()

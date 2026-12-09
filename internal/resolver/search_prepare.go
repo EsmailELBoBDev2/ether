@@ -516,13 +516,26 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 				}
 				continue
 			}
-			if lead >= 0 && !p.svc.immediateCachedHedge(p.ranked[lead], c, margin) && (!equivalentHedge(p.ranked[lead], c, margin) || time.Since(p.first) < rankedSourceGrace) {
-				continue
+			capped := false
+			if lead >= 0 && !p.svc.immediateCachedHedge(p.ranked[lead], c, margin) {
+				over := false
+				if equivalentHedge(p.ranked[lead], c, margin) {
+					over, capped = p.leadGraceOverLocked(p.ranked[lead], c, f)
+				}
+				if !over {
+					continue
+				}
 			}
 			preference := p.svc.resolverCfg().SourcePreference
 			other := preference == PreferDebrid && protocolOf(c.rel) != core.ProtocolTorrent || preference == PreferUsenet && protocolOf(c.rel) != core.ProtocolUsenet
 			if other && time.Since(p.first) < rankedSourceGrace {
 				continue
+			}
+			if capped {
+				p.svc.log.Info("resolver: early hand-off of a healthy equivalent source",
+					"grace_ms", time.Since(p.first).Milliseconds(), "healthy_ms", time.Since(f.finished).Milliseconds(),
+					"cap_ms", p.svc.healthHedgeDelay(p.ranked[lead].rel).Milliseconds(),
+					"grace_full_ms", rankedSourceGrace.Milliseconds(), "score_gap", p.ranked[lead].rel.Score-c.rel.Score)
 			}
 			return append([]core.Release(nil), p.all...)
 		default:
@@ -532,6 +545,23 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 		}
 	}
 	return nil
+}
+
+// leadGraceOverLocked reports whether a healthy equivalent candidate c may
+// be handed off ahead of lead: once the grace from the first results has
+// passed, or, on a viewer's Auto Play, once c has been healthy for the
+// lead's hedge delay and is no worse in audio or HDR (earlyEquivalent).
+// capped is set when the hedge delay, not the grace, allowed it.
+func (p *searchPreparation) leadGraceOverLocked(lead, c candidate, check *candidateCheck) (over, capped bool) {
+	if time.Since(p.first) >= rankedSourceGrace {
+		return true, false
+	}
+	if !playbackSearch(p.ctx) || !core.IsAutoVersionSelector(p.req.Prefer) || p.preferredID != "" || p.req.PreferredOnly ||
+		check.finished.IsZero() || !earlyEquivalent(lead, c) {
+		return false, false
+	}
+	over = time.Since(check.finished) >= p.svc.healthHedgeDelay(lead.rel)
+	return over, over
 }
 
 // startSlotCheckLocked checks the release a cold version slot would play
@@ -1082,6 +1112,13 @@ func (p *searchPreparation) attach(cs []candidate) {
 			attachOne(&cs[i].fallbacks[j])
 		}
 	}
+}
+
+// firstArrival is when this Play's first search results arrived, or zero.
+func (p *searchPreparation) firstArrival() time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.first
 }
 
 func (p *searchPreparation) close() {

@@ -265,6 +265,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	r = tracePlaybackInfoBody(r, body)
 	dev := device(r)
 	if values := route.Query(r.URL.Query(), "MaxStreamingBitrate"); len(values) == 1 {
 		n, e := strconv.Atoi(values[0])
@@ -976,6 +977,7 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	r = tracePlaybackInfoBody(r, body)
 	if values := route.Query(r.URL.Query(), "OpenToken"); len(values) == 1 && values[0] != "" {
 		body.OpenToken = values[0]
 	}

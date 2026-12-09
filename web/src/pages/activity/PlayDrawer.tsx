@@ -114,6 +114,9 @@ function timelineMessage(entry: TimelineEntry) {
   if (entry.kind === "error" && entry.message === "Playback failed") {
     return t("Playback failed");
   }
+  if (entry.kind === "media_request") {
+    return t("Media request");
+  }
   if (entry.kind === "version_copy") {
     return t("Picked copy unavailable; playing another copy of the same version");
   }

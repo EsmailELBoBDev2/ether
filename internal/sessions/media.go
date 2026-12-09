@@ -1188,6 +1188,12 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
+	if r.Method == http.MethodGet && len(tail) == 1 {
+		switch tail[0] {
+		case "file", "master.m3u8", "index.m3u8", "stream":
+			core.NotePlaybackMediaRequest(r.Context(), b.deps.Playback, s.playID)
+		}
+	}
 	if b.serveAudioRendition(w, r, s, tail) {
 		return
 	}

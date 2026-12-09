@@ -274,6 +274,7 @@ type session struct {
 	playbackInfoRead      bool            // guarded by mu
 	stallObserved         int             // guarded by mu; timeline stalls evaluated against delivery
 	timelineEnabled       bool
+	firstMediaRequestSeen bool
 	timelineStalls        int
 	timelineDecided       bool
 	timelineDecision      core.DecisionKind

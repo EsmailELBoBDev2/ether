@@ -11,16 +11,18 @@ import { Workspace } from "../../components/workspace";
 import { t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { api, ApiError, errorMessage } from "../../lib/api";
+import type { CollectionSpec } from "../../lib/contract";
 import { usePageTitle } from "../../lib/document-title";
 import { useAsync } from "../../lib/hooks";
 import { isRuleComplete } from "../../lib/rules";
+import { newCollectionHref } from "../collections/links";
 import { asObj } from "../settings/SchemaForm";
 import { librariesApi, type Library, type LibrarySyncRequest } from "./api";
 import { LibrarySourceIcon } from "./CatalogueSources";
 import { CatalogBrowser } from "./browser/Catalog";
+import { collectionSpecFromBrowse, hasActiveBrowseFilter } from "./browser/collectionFromBrowse";
 import { LibraryVisibilityWarning } from "./LibraryVisibilityWarning";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
-import { LibraryEditor } from "./LibraryEditor";
 import { LibrarySettings } from "./LibrarySettings";
 import { LibraryTabsSection } from "./LibraryTabsSection";
 import { LocalFoldersTab, LocalHomeVideosTab, LocalNeedsLookTab } from "./LocalFoldersLibrary";
@@ -146,7 +148,7 @@ export function LibraryPage() {
   const navigate = useNavigate();
   const { health, refreshDashboard } = useApp();
   const [params, setParams] = useSearchParams();
-  const [savingAsLibrary, setSavingAsLibrary] = useState(false);
+  const [aiSpec, setAISpec] = useState<CollectionSpec | null>(null);
   const [addingLocalFolder, setAddingLocalFolder] = useState(false);
   const [syncBusy, setSyncBusy] = useState<"keep" | "force" | "sync" | "full" | null>(null);
   const id = Number(rawId);
@@ -252,6 +254,8 @@ export function LibraryPage() {
   const catalogType = lib.mediaType || "";
   const syncGuard =
     lib.source === "plugin" && !lib.sync?.running ? resolveDeleteGuard(lib.sync) : null;
+  const canSaveAsCollection =
+    tab === "browse" && !isLocalFolders && lib.source !== "plugin" && hasActiveBrowseFilter(params);
 
   return (
     <>
@@ -294,9 +298,17 @@ export function LibraryPage() {
             ) : lib.sync?.lastError ? (
               <LevelBadge level="error" label={t("Sync failed")} />
             ) : null}
-            {tab === "browse" && !isLocalFolders && lib.source !== "plugin" ? (
-              <Button size="sm" variant="outline" onClick={() => setSavingAsLibrary(true)}>
-                <Plus size={14} /> {t("Save view as library")}
+            {canSaveAsCollection ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
+                    state: { spec: collectionSpecFromBrowse(params, lib, aiSpec) },
+                  })
+                }
+              >
+                <Plus size={14} /> {t("Save as collection")}
               </Button>
             ) : null}
           </>
@@ -386,6 +398,7 @@ export function LibraryPage() {
               params={params}
               setParams={setParams}
               refreshHealth={refreshDashboard}
+              onAISpec={setAISpec}
               libraryScope={{
                 id: lib.id,
                 type: catalogType,
@@ -419,17 +432,6 @@ export function LibraryPage() {
           </div>
         )}
       </Workspace>
-      {savingAsLibrary ? (
-        <LibraryEditor
-          sources={lib.sources}
-          seed={new URLSearchParams({ ...Object.fromEntries(params), type: catalogType })}
-          onClose={() => setSavingAsLibrary(false)}
-          onCreated={(created) => {
-            setSavingAsLibrary(false);
-            navigate(`/libraries/${created.id}`);
-          }}
-        />
-      ) : null}
     </>
   );
 }

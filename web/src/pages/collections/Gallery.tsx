@@ -261,14 +261,10 @@ export default function CollectionsGallery({
         ?.scrollIntoView({ block: "start", behavior: "smooth" });
   };
   const collectionContext: Record<string, string> = {};
-  const fromLibrary = params.get("fromLibrary");
-  if (fromLibrary) collectionContext.fromLibrary = fromLibrary;
-  const returnParams = new URLSearchParams();
-  for (const key of ["page", "editing"]) {
+  for (const key of ["fromLibrary", "page", "editing"] as const) {
     const value = params.get(key);
-    if (value) returnParams.set(key, value);
+    if (value) collectionContext[key] = value;
   }
-  if (returnParams.size) collectionContext.returnTo = `/recommendations?${returnParams}`;
   const edit = (c: CollectionSpec, section?: "artwork") =>
     navigate(`/collections/${encodeURIComponent(c.id!)}${section ? `?section=${section}` : ""}`);
   const duplicate = (c: CollectionSpec) =>

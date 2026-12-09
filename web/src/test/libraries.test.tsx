@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import type { CollectionSpec } from "../lib/contract";
 import { CatalogueResults } from "../pages/libraries/browser/CatalogueResults";
 import { calls, renderApp, settleUi } from "./harness";
 import { renderAppWith } from "./routes";
@@ -154,6 +155,108 @@ describe("Libraries workspace", () => {
     expect(within(nav).getByText("Rules")).toBeInTheDocument();
     expect(within(nav).getByText("Settings")).toBeInTheDocument();
     expect(within(nav).queryByText("Collections")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save view as library" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save as collection" })).not.toBeInTheDocument();
+  });
+
+  it("shows Save as collection only when a browse filter is active and prefills the collection drawer with the rules", async () => {
+    const filters = encodeURIComponent(
+      JSON.stringify({
+        chips: [
+          { field: "genre", op: "is", value: "Thriller" },
+          { field: "rating", op: "min", value: "7.5" },
+        ],
+        mode: "and",
+      }),
+    );
+    const { fake } = renderApp(`/libraries/1?filters=${filters}`);
+    const saveAsCollection = await screen.findByRole(
+      "button",
+      { name: "Save as collection" },
+      { timeout: 15000 },
+    );
+    expect(screen.queryByRole("button", { name: "Save view as library" })).not.toBeInTheDocument();
+    fireEvent.click(saveAsCollection);
+
+    const drawer = await screen.findByRole(
+      "dialog",
+      { name: "New collection" },
+      { timeout: 15000 },
+    );
+    expect(await within(drawer).findByText("Genre is any of Thriller")).toBeInTheDocument();
+    expect(within(drawer).getByText("Rating is at least 7.5")).toBeInTheDocument();
+
+    fireEvent.change(within(drawer).getByLabelText("Collection name"), {
+      target: { value: "Top Thrillers" },
+    });
+    fireEvent.click(within(drawer).getByRole("button", { name: /^Save$/ }));
+    await settleUi(() => {
+      const created = calls(fake, "POST", "/collections").find((c) => c.path === "/collections")
+        ?.body as CollectionSpec | undefined;
+      expect(created?.name).toBe("Top Thrillers");
+      expect(created?.rules).toEqual([
+        { field: "genre", op: "in", value: ["Thriller"] },
+        { field: "rating", op: "gte", value: 7.5 },
+      ]);
+    });
+  });
+
+  it("adds selected browse titles to a hand-picked collection and shows a toast", async () => {
+    const { fake } = renderApp("/libraries/1", {}, (server) => {
+      server.state.collections.push({
+        id: "handpicked-1",
+        name: "My Watch Picks",
+        description: "",
+        mediaType: "movie",
+        sources: [{ kind: "titles", keys: ["m-existing"] }],
+        match: "all",
+        rules: [],
+        exclude: [],
+        sort: "source",
+        sortDesc: true,
+        limit: 0,
+        refresh: "live",
+        artwork: { mode: "auto" },
+        browseInApps: true,
+      });
+    });
+
+    const selectLoaded = await screen.findByRole(
+      "button",
+      { name: "Select loaded titles" },
+      { timeout: 15000 },
+    );
+    await settleUi(() => expect(selectLoaded).not.toBeDisabled());
+    const checkboxes = screen.getAllByRole("checkbox", { name: /^Select / });
+    expect(checkboxes.length).toBeGreaterThan(1);
+    fireEvent.click(checkboxes[0]!);
+    fireEvent.click(checkboxes[1]!);
+
+    const selectionBar = within(selectLoaded.parentElement!);
+    expect(selectionBar.getByRole("button", { name: "Add to Watchlist" })).toBeInTheDocument();
+    const addToCollection = selectionBar.getByRole("button", { name: "Add to collection" });
+    fireEvent.click(addToCollection);
+
+    const menu = await screen.findByRole("menu", { name: "Add to collection" });
+    expect(within(menu).getByRole("menuitem", { name: "My Watch Picks" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "New collection" })).toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: "Edge of Your Seat" })).toBeNull();
+
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "My Watch Picks" }));
+    await settleUi(() => {
+      const put = calls(fake, "PUT", "/collections/handpicked-1").at(-1)?.body as
+        CollectionSpec | undefined;
+      expect(put?.sources).toEqual([
+        {
+          kind: "titles",
+          keys: expect.arrayContaining(["m-existing"]),
+        },
+      ]);
+      const keys = (put?.sources[0] as { kind: "titles"; keys: string[] }).keys;
+      expect(keys.length).toBe(3);
+    });
+    expect(await screen.findByText("Added to My Watch Picks")).toBeInTheDocument();
+    expect(selectionBar.queryByRole("button", { name: "Clear selection" })).not.toBeInTheDocument();
   });
 
   it("deletes the built-in Movies library like any other library", async () => {

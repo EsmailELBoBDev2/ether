@@ -383,9 +383,13 @@ function CollectionsLayout() {
       const savedId = (location.state as { savedCollection?: string } | null)?.savedCollection;
       const params = new URLSearchParams(browseSearch.current);
       if (savedId) params.set("collection", savedId);
-      navigate(templates ? "/collections/templates" : `/collections?${params}`, {
-        state: templates ? location.state?.templateStart : undefined,
-      });
+      const query = params.toString();
+      navigate(
+        templates ? "/collections/templates" : query ? `/collections?${query}` : "/collections",
+        {
+          state: templates ? location.state?.templateStart : undefined,
+        },
+      );
     },
   });
   return (

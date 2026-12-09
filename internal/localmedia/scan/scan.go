@@ -190,8 +190,6 @@ type Scanner struct {
 	// Full forces a full walk even when fingerprints match. Full walks
 	// still only stat; they never read files.
 	Full bool
-	// FollowExternalLinks is never honoured as true by policy; links are
-	// followed only inside a registered root. Kept absent on purpose.
 
 	roots   []Root
 	limiter *deviceLimiter

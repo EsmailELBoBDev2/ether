@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
 // listAndDiff reads one directory, diffs it, records its fingerprint, and
@@ -278,5 +277,3 @@ func isDiscDir(abs string) bool {
 	}
 	return false
 }
-
-var _ = time.Second

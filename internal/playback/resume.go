@@ -153,6 +153,7 @@ type resumeRecord struct {
 	releaseID        string
 	release          core.Release
 	nzbHash          string
+	previousHash     string // set only when updating the target of a playing add-on
 	profile          string
 	originalLanguage string
 	versionSelector  string
@@ -256,6 +257,13 @@ func (s *resumeStore) hold(avail *store.Availability, log *slog.Logger) {
 		Name: "playback resume", Availability: avail, Logger: log, Cap: maxHeldResumes,
 		Timeout: 3 * time.Second,
 		Merge: func(old, new resumeWrite) resumeWrite {
+			if new.rec.previousHash != "" {
+				if new.rec.previousHash != old.lease.hash || old.rec.updatedAt.After(new.rec.updatedAt) {
+					s.payload.queueRelease(new.lease.owner)
+					return old
+				}
+				new.rec.previousHash = old.rec.previousHash
+			}
 			s.payload.queueRelease(old.lease.owner)
 			return new
 		},
@@ -309,7 +317,7 @@ func (s *resumeStore) putWithProbe(ctx context.Context, rec resumeRecord, nzb []
 	if !errors.Is(err, errResumeCommitUnknown) {
 		s.releaseNZB(lease)
 	}
-	if err == nil {
+	if err == nil && rec.previousHash == "" {
 		s.rememberFresh(rec, hash, probe, len(points), pointsSource)
 	}
 	return err
@@ -538,11 +546,27 @@ func (s *resumeStore) storeLiveLocked(rec resumeRecord, nzb []byte, probe ...*pr
 
 // noteLive publishes a resume for the next prepare immediately. It supersedes
 // any save that has not published yet.
-func (s *resumeStore) noteLive(rec resumeRecord, nzb []byte, probe ...*probeCache) {
+func (s *resumeStore) noteLive(rec resumeRecord, nzb []byte, probe ...*probeCache) uint64 {
 	s.freshMu.Lock()
 	defer s.freshMu.Unlock()
-	s.bumpLiveGenLocked(resumeKey{rec.userID, rec.key})
+	gen := s.bumpLiveGenLocked(resumeKey{rec.userID, rec.key})
 	s.storeLiveLocked(rec, nzb, probe...)
+	return gen
+}
+
+func (s *resumeStore) refreshLiveTarget(gen uint64, rec resumeRecord, nzb []byte) bool {
+	s.freshMu.Lock()
+	defer s.freshMu.Unlock()
+	k := resumeKey{rec.userID, rec.key}
+	if s.liveGen[k] != gen {
+		return false
+	}
+	probe := cloneProbeCache(s.live[k].probe)
+	if probe != nil {
+		probe.nzbHash = nzbHash(nzb)
+	}
+	s.storeLiveLocked(rec, nzb, probe)
+	return true
 }
 
 func (s *resumeStore) noteLiveIndex(userID int64, key core.RatingKey, releaseID string, points []IndexPoint, source core.KeyframeIndexSource) {

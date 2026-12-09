@@ -742,6 +742,7 @@ type remoteFile struct {
 	linkMu         sync.Mutex // serializes refreshes
 	mu             sync.Mutex
 	pl             Payload
+	addonChanged   chan struct{} // closed when the verified add-on target changes
 	gen            int
 	spanHost       string // last edge serving ranges for spanGen
 	spanGen        int
@@ -948,6 +949,9 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 	}
 	moved := out.TorrentID != p.TorrentID || out.Provider != p.Provider
 	f.pl = out
+	if out.URL != p.URL && !out.directUnresolved {
+		f.notifyAddonTargetLocked()
+	}
 	f.routeDegraded = false // a freshly minted link answers for its own route
 	f.gen++
 	g = f.gen
@@ -2343,6 +2347,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				if final := resp.Request.URL.String(); final != u {
 					// Read the addon's redirect target directly until it fails.
 					f.pl.URL = final
+					f.notifyAddonTargetLocked()
 				}
 				if st, _ := resp.Request.Context().Value(directHopStateKey{}).(*directHopState); st != nil && st.unsafe {
 					f.pl.DirectRedirectUnsafe = true
@@ -3245,6 +3250,31 @@ var _ core.PlaybackDurationSetter = (*httpSource)(nil)
 var _ core.PlaybackRateSetter = (*httpSource)(nil)
 
 func (s *httpSource) MediaCapWaitKnown() bool { p, _ := s.f.payload(); return !p.IsDirect() }
+
+// AddonResumePayload returns the current verified target and a notification
+// for the next change. Other sources do not need to rewrite their payload.
+func (s *httpSource) AddonResumePayload() (Payload, <-chan struct{}) {
+	f := s.f
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.pl.IsDirect() || f.pl.MediaLink || f.pl.StreamProvider != "" || f.pl.Link == "" {
+		return Payload{}, nil
+	}
+	if f.addonChanged == nil {
+		f.addonChanged = make(chan struct{})
+	}
+	if f.pl.directUnresolved || f.expiredGen == f.gen {
+		return Payload{}, f.addonChanged
+	}
+	return f.pl, f.addonChanged
+}
+
+func (f *remoteFile) notifyAddonTargetLocked() {
+	if f.addonChanged != nil {
+		close(f.addonChanged)
+		f.addonChanged = nil
+	}
+}
 
 func (s *httpSource) Size() int64       { return s.f.size }
 func (s *httpSource) Name() string      { p, _ := s.f.payload(); return p.Name() }

@@ -3545,6 +3545,17 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 		updatedAt:        m.now(),
 	}
 	nzb := append([]byte(nil), g.res.NZB...)
+	addon, _ := sharedInner(g.src).(interface {
+		AddonResumePayload() (debrid.Payload, <-chan struct{})
+	})
+	var addonChanged <-chan struct{}
+	if addon != nil {
+		var current debrid.Payload
+		current, addonChanged = addon.AddonResumePayload()
+		if current.URL != "" {
+			nzb = current.Encode()
+		}
+	}
 	points := append([]core.KeyframePoint(nil), info.Keyframes...)
 	var liveProbe *probeCache
 	if facts, ok := persistedProbeFacts(info); ok {
@@ -3559,18 +3570,58 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 	}
 	// The next prepare reads this copy. The durable row, including its NZB
 	// rename, follows after the response so a slow disk cannot stall it.
-	m.resume.noteLive(rec, nzb, liveProbe)
+	liveGen := m.resume.noteLive(rec, nzb, liveProbe)
 	m.beginResumeSave()
 	go func() {
-		defer m.endResumeSave()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := m.resume.putWithProbe(ctx, rec, nzb, points, info); err != nil {
-			m.log.Warn("save resume record failed", "key", rec.key, "err", err)
-		}
-		m.persistReleaseProbe(ctx, rec.release, nzb, info)
-		if rec.key.IsPluginKey() {
-			m.persistItemProbe(ctx, rec.key, info)
+		func() {
+			defer m.endResumeSave()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := m.resume.putWithProbe(ctx, rec, nzb, points, info); err != nil {
+				m.log.Warn("save resume record failed", "key", rec.key, "err", err)
+			}
+			m.persistReleaseProbe(ctx, rec.release, nzb, info)
+			if rec.key.IsPluginKey() {
+				m.persistItemProbe(ctx, rec.key, info)
+			}
+		}()
+		for addonChanged != nil && g.ctx != nil {
+			select {
+			case <-g.ctx.Done():
+				return
+			case <-addonChanged:
+			}
+			var current debrid.Payload
+			current, addonChanged = addon.AddonResumePayload()
+			if current.URL == "" {
+				continue
+			}
+			next := current.Encode()
+			if bytes.Equal(next, nzb) {
+				continue
+			}
+			m.mu.Lock()
+			if m.closed {
+				m.mu.Unlock()
+				return
+			}
+			m.beginResumeSave()
+			m.mu.Unlock()
+			if !m.resume.refreshLiveTarget(liveGen, rec, next) {
+				m.endResumeSave()
+				return
+			}
+			rec.previousHash = nzbHash(nzb)
+			info := g.infoSnapshot()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := m.resume.putWithProbe(ctx, rec, next, info.Keyframes, info)
+			cancel()
+			m.endResumeSave()
+			if err != nil {
+				m.log.Warn("save renewed add-on target failed", "key", rec.key, "err", err)
+				continue
+			}
+			nzb = next
 		}
 	}()
 }

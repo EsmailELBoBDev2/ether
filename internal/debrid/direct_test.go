@@ -377,7 +377,7 @@ func TestEngineRenewsSavedAddonTargetOnResume(t *testing.T) {
 	play := core.WithOnDemandPlay(context.Background(), &core.OnDemandPlay{})
 	rel := r.release("rotate")
 	rel.StreamOnDemand = true
-	raw, err := r.svc.DirectPayload(play, rel)
+	raw, err := r.svc.DirectPayload(context.Background(), rel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,6 +388,7 @@ func TestEngineRenewsSavedAddonTargetOnResume(t *testing.T) {
 	}
 	defer src.Close()
 	stream := src.(*httpSource)
+	_, changed := stream.AddonResumePayload()
 	const offset = 17 << 20
 	buf := make([]byte, 4096)
 	if n, err := stream.ReadAtContext(play, buf, offset); err != nil || n != len(buf) {
@@ -409,11 +410,17 @@ func TestEngineRenewsSavedAddonTargetOnResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	const newTarget = "http://cdn.test/new/Movie.2014.1080p.mkv"
-	current, _ := stream.f.payload()
+	select {
+	case <-changed:
+	default:
+		t.Fatal("the resume payload did not report the new target")
+	}
+	current, _ := stream.AddonResumePayload()
 	if current.URL != newTarget || current.Link != saved.Link {
 		t.Fatal("renewal did not keep both the new target and the original link")
 	}
-	refreshed, err := r.svc.Refresh(play, saved, true)
+	failover := core.WithOnDemandPlay(context.Background(), &core.OnDemandPlay{})
+	refreshed, err := r.svc.Refresh(failover, saved, true)
 	if err != nil || refreshed.URL != newTarget {
 		t.Fatalf("forced refresh did not renew the saved target: %v", err)
 	}

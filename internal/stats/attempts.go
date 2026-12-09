@@ -85,8 +85,9 @@ func (s *Service) recordAttempt(ctx context.Context, r playRecord, start time.Ti
 		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,error,start_failed,remote,client_ip,attempt_ms)
 		VALUES(?,?,?,?,?,?,?,'',?,?,?,?,1,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET rating_key=excluded.rating_key,username=excluded.username,title=excluded.title,
-		platform=excluded.platform,device=excluded.device,started=excluded.started,updated=excluded.updated,
-		ended=excluded.ended,error=excluded.error,remote=excluded.remote,client_ip=excluded.client_ip,attempt_ms=excluded.attempt_ms
+		platform=excluded.platform,device=excluded.device,started=CASE WHEN stats_plays.updated=excluded.updated AND excluded.attempt_ms=0 THEN stats_plays.started ELSE excluded.started END,updated=excluded.updated,
+		ended=excluded.ended,error=excluded.error,remote=excluded.remote,client_ip=excluded.client_ip,
+		attempt_ms=CASE WHEN stats_plays.updated=excluded.updated AND excluded.attempt_ms=0 THEN stats_plays.attempt_ms ELSE excluded.attempt_ms END
 		WHERE stats_plays.updated<=excluded.updated`,
 		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device,
 		start.Unix(), r.at.Unix(), r.at.Unix(), problem, store.BoolInt(p.Client.Remote), nullIP(p.Client.ClientIP), *p.Experience.AttemptMS)

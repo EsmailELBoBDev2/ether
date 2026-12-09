@@ -107,6 +107,12 @@ function levelTag(level: TimelineLevel): string {
 }
 
 function timelineMessage(entry: TimelineEntry) {
+  if (entry.kind === "request" && entry.message === "Playback requested") {
+    return t("Playback requested");
+  }
+  if (entry.kind === "error" && entry.message === "Playback failed") {
+    return t("Playback failed");
+  }
   if (entry.kind === "version_copy") {
     return t("Picked copy unavailable; playing another copy of the same version");
   }

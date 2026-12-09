@@ -80,7 +80,10 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 			e.log.Debug("release health completed", "release_ref", logredact.Fingerprint(releaseID), "healthy", healthy, "outcome", logredact.ErrorKind(err),
 				"total", time.Since(started), "parse", trace.Parse, "plan", trace.Plan,
 				"sample", trace.STAT, "body", trace.Body, "samples", trace.Samples,
-				"bodyProbes", trace.BodyProbes, "bodyOK", trace.BodyOK)
+				"bodyProbes", trace.BodyProbes, "bodyOK", trace.BodyOK,
+				"statWall", trace.StatWall, "statConns", trace.StatConns, "statDepth", trace.StatDepth,
+				"statResent", trace.StatResent, "statResentWon", trace.StatResentWon, "statResentWait", trace.StatResentWait,
+				"retentionDemoted", trace.RetentionDemoted)
 		}
 	}()
 	if err := e.ctx.Err(); err != nil {
@@ -124,6 +127,10 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		trace.STAT, trace.Samples = res.duration, res.out.total
 		trace.Body, trace.BodyProbes, trace.BodyOK = res.out.bodyDuration, res.out.bodyProbes, res.out.bodyOK
 		trace.FailFast, trace.FailReason = res.out.failFast, res.out.reason
+		st := res.out.stat
+		trace.StatConns, trace.StatDepth = st.Conns, st.Depth
+		trace.StatResent, trace.StatResentWon, trace.StatResentWait = st.Resent, st.ResentWon, st.ResentWait
+		trace.StatWall, trace.RetentionDemoted = st.Wall, st.RetentionDemoted
 	}
 
 	// Read the PAR2 index (if small) alongside, so the first volume can be
@@ -424,6 +431,7 @@ type sampleOutcome struct {
 	missingFromNZB bool          // confirmed miss was an empty slot in the NZB XML
 	reason         string        // which probe confirmed the miss
 	err            error
+	stat           core.StatTraceStats
 }
 
 // newestPost is the latest NZB post date of files (zero when none is
@@ -534,8 +542,12 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 	if len(refs) == 0 {
 		return out
 	}
-	// Providers whose learned retention covers the post are asked first.
-	ctx, cancel := context.WithCancel(core.WithPostedAt(parent, newestPost(files)))
+	// The fetcher reports how the STAT sample ran (connections, depth,
+	// re-sent stragglers) and asks providers whose learned retention covers
+	// the post first. Read after every worker has returned.
+	statTrace := new(core.StatTrace)
+	defer func() { out.stat = statTrace.Stats() }()
+	ctx, cancel := context.WithCancel(core.WithPostedAt(core.WithStatTrace(parent, statTrace), newestPost(files)))
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer cancel()

@@ -19,6 +19,19 @@ type collectionRankNode struct {
 	prefix   string
 	size     int
 	children []collectionRankNode
+	classes  []collectionRankClassCount
+}
+
+type collectionRankClassCount struct{ level, score, count int }
+
+func (n *collectionRankNode) countClass(c collectionRankClassCount) {
+	for i, old := range n.classes {
+		if old.level == c.level && old.score == c.score {
+			n.classes[i].count += c.count
+			return
+		}
+	}
+	n.classes = append(n.classes, c)
 }
 
 type collectionRankBuilder struct {
@@ -34,6 +47,9 @@ func (b *collectionRankBuilder) shrink(depth int) {
 		b.stack = b.stack[:n]
 		parent := &b.stack[n-1]
 		parent.size += child.size
+		for _, c := range child.classes {
+			parent.countClass(c)
+		}
 		if child.size <= collectionRankBucketSize {
 			child.children = nil
 		}
@@ -41,7 +57,7 @@ func (b *collectionRankBuilder) shrink(depth int) {
 	}
 }
 
-func (b *collectionRankBuilder) add(key string) {
+func (b *collectionRankBuilder) add(key string, class collectionRankClassCount) {
 	common := 0
 	for common < min(len(key), len(b.last)) && key[common] == b.last[common] {
 		common++
@@ -51,6 +67,9 @@ func (b *collectionRankBuilder) add(key string) {
 		b.stack = append(b.stack, collectionRankNode{prefix: key[:len(b.stack)]})
 	}
 	b.stack[len(b.stack)-1].size++
+	if class.count != 0 {
+		b.stack[len(b.stack)-1].countClass(class)
+	}
 	b.last = key
 }
 
@@ -58,13 +77,14 @@ type collectionRankBucket struct {
 	group          collectionRankGroupKey
 	prefix, parent string
 	total          int
+	classes        []collectionRankClassCount
 }
 
 func (b *collectionRankBuilder) finish(dst []collectionRankBucket) []collectionRankBucket {
 	b.shrink(0)
 	var walk func(collectionRankNode, string)
 	walk = func(n collectionRankNode, parent string) {
-		dst = append(dst, collectionRankBucket{b.group, n.prefix, parent, n.size})
+		dst = append(dst, collectionRankBucket{b.group, n.prefix, parent, n.size, n.classes})
 		if n.size > collectionRankBucketSize {
 			for _, c := range n.children {
 				walk(c, n.prefix)
@@ -89,7 +109,28 @@ func writeCollectionRankBuckets(ctx context.Context, tx *sql.Tx, buckets []colle
 			return err
 		}
 	}
-	return nil
+	var pending []any
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		ins := "INSERT INTO " + collectionAdmission + " VALUES " + strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,0,?,?,?),", len(pending)/8), ",")
+		_, err := tx.ExecContext(ctx, ins, pending...)
+		pending = pending[:0]
+		return err
+	}
+	for _, bucket := range buckets {
+		for _, class := range bucket.classes {
+			pending = append(pending, bucket.group.args()...)
+			pending = append(pending, bucket.prefix, class.level, class.score, class.count)
+			if len(pending) >= 800 {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return flush()
 }
 
 // A full membership replacement seeds ordered keys in bulk. Single title and
@@ -102,15 +143,24 @@ func rebuildCollectionRankBuckets(ctx context.Context, tx *sql.Tx, dialect store
 			return err
 		}
 	}
+	if admission {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_rank_admission WHERE `+scope); err != nil {
+			return err
+		}
+	}
 	items := `SELECT * FROM plugin_collection_items WHERE ` + scope
 	if _, err := tx.ExecContext(ctx, collectionRankEntries(dialect, items, admission)+collectionRankNumeric(dialect, `SELECT * FROM plugin_collection_fields WHERE `+scope, admission)+collectionRankMissing(dialect, items, "", admission)); err != nil {
 		return err
 	}
 	const keys = collectionRankGroup + ",sort_key"
-	query := "SELECT " + keys + " FROM plugin_collection_rank_rows WHERE " + scope
+	columns := keys
+	if admission {
+		columns += ",rating_level,score_band"
+	}
+	query := "SELECT " + columns + " FROM plugin_collection_rank_rows WHERE " + scope
 	args := []any(nil)
 	if id > 0 {
-		query = "SELECT " + keys + " FROM plugin_collection_rank_rows WHERE collection_id=?"
+		query = "SELECT " + columns + " FROM plugin_collection_rank_rows WHERE collection_id=?"
 		args = append(args, id)
 	}
 	const batchSize = 20000
@@ -131,7 +181,13 @@ func rebuildCollectionRankBuckets(ctx context.Context, tx *sql.Tx, dialect store
 		for rows.Next() {
 			var g collectionRankGroupKey
 			var key string
-			if err := rows.Scan(&g.collection, &g.library, &g.scope, &g.order, &key); err != nil {
+			var class collectionRankClassCount
+			dest := []any{&g.collection, &g.library, &g.scope, &g.order, &key}
+			if admission {
+				dest = append(dest, &class.level, &class.score)
+				class.count = 1
+			}
+			if err := rows.Scan(dest...); err != nil {
 				rows.Close()
 				return err
 			}
@@ -139,7 +195,7 @@ func rebuildCollectionRankBuckets(ctx context.Context, tx *sql.Tx, dialect store
 				buckets = b.finish(buckets)
 				b = collectionRankBuilder{group: g}
 			}
-			b.add(key)
+			b.add(key, class)
 			last = append(g.args(), key)
 			n++
 		}
@@ -159,7 +215,7 @@ func rebuildCollectionRankBuckets(ctx context.Context, tx *sql.Tx, dialect store
 		}
 	}
 	if admission {
-		if err := rebuildRankAdmission(ctx, tx, dialect); err != nil {
+		if err := rebuildRankWatchAdmission(ctx, tx, dialect); err != nil {
 			return err
 		}
 	}

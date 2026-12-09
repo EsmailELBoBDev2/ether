@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/state"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type collectionRankFilter struct {
@@ -17,6 +18,8 @@ type collectionRankFilter struct {
 	cap, floor       int
 	hasCap, hasFloor bool
 	watched          *bool
+	plan             *browseQueryPlan
+	dialect          store.Dialect
 }
 
 func rankedCollectionFilter(ctx context.Context, q BrowseQuery) (collectionRankFilter, bool) {
@@ -87,7 +90,7 @@ func (f collectionRankFilter) buckets(ctx context.Context, tx *sql.Tx, group []a
 	cols := "b.prefix,b.total,b.split"
 	where := "b.collection_id=? AND b.library_id=? AND b.scope=? AND b.ordering=? AND b.parent=?"
 	var args []any
-	if f.restricted() {
+	if f.plan == nil && f.restricted() {
 		condition, ratingArgs := f.ratingSQL("a.")
 		var user string
 		switch {
@@ -125,11 +128,25 @@ func (f collectionRankFilter) buckets(ctx context.Context, tx *sql.Tx, group []a
 		}
 		result = append(result, b)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if f.plan != nil {
+		for i := range result {
+			b := &result[i]
+			var err error
+			b.size, err = f.countRange(ctx, tx, group, b.prefix, b.prefix+"~", "", "")
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return result, nil
 }
 
 func (f collectionRankFilter) count(ctx context.Context, tx *sql.Tx, group []any) (int, error) {
-	if !f.restricted() {
+	if !f.restricted() && f.plan == nil {
 		return collectionRankTotal(ctx, tx, group)
 	}
 	root, err := f.buckets(ctx, tx, group, "~", "ASC")
@@ -137,6 +154,40 @@ func (f collectionRankFilter) count(ctx context.Context, tx *sql.Tx, group []any
 		return 0, err
 	}
 	return root[0].size, nil
+}
+
+func (f collectionRankFilter) rangeSQL(group []any, lower, upper string) (string, []any) {
+	args := append(append([]any(nil), group...), lower, upper)
+	where := "k.collection_id=? AND k.library_id=? AND k.scope=? AND k.ordering=? AND k.sort_key>=? AND k.sort_key<?"
+	from := "plugin_collection_rank_rows k"
+	if f.plan == nil {
+		pred, predArgs := f.rowSQL()
+		// rowSQL's correlated probe needs the rank row alias.
+		pred = strings.ReplaceAll(pred, "plugin_collection_rank_rows.rating_key", "k.rating_key")
+		return " FROM " + from + " WHERE " + where + pred, append(args, predArgs...)
+	}
+	isPG := f.dialect == store.Postgres
+	join := " CROSS JOIN plugin_collection_items r ON r.collection_id=k.collection_id AND r.item_ref=k.item_ref"
+	if isPG {
+		join = " CROSS JOIN LATERAL (SELECT * FROM plugin_collection_items WHERE collection_id=k.collection_id AND item_ref=k.item_ref LIMIT 1) r"
+	}
+	if driver := f.plan.collectionDriver; driver != nil {
+		from = "(" + driver.cteSQL + ") chosen CROSS JOIN " + from + " ON k.item_ref=chosen.item_ref"
+		args = append(append([]any(nil), driver.cteArgs...), args...)
+	}
+	from = collectionEntryJoin(isPG, from+join)
+	return " FROM " + from + " WHERE " + where + " AND r.live=1 AND " + f.plan.baseWhere, append(args, f.plan.baseArgs...)
+}
+
+func (f collectionRankFilter) countRange(ctx context.Context, tx *sql.Tx, group []any, lower, upper, op, key string) (int, error) {
+	source, args := f.rangeSQL(group, lower, upper)
+	if op != "" {
+		source += " AND k.sort_key" + op + "?"
+		args = append(args, key)
+	}
+	var total int
+	err := tx.QueryRowContext(ctx, "SELECT COUNT(*)"+source, args...).Scan(&total)
+	return total, err
 }
 
 func (f collectionRankFilter) position(ctx context.Context, tx *sql.Tx, group []any, desc bool, cur browseCursor, kind string) (int, bool, error) {
@@ -185,11 +236,7 @@ func (f collectionRankFilter) position(ctx context.Context, tx *sql.Tx, group []
 				parent = bucket.prefix
 				break
 			}
-			where, args := f.rowSQL()
-			probe := append(append([]any(nil), group...), bucket.prefix, bucket.prefix+"~", key)
-			var within int
-			err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM plugin_collection_rank_rows WHERE `+collectionRankGroupWhere+
-				" AND sort_key>=? AND sort_key<? AND sort_key"+op+"?"+where, append(probe, args...)...).Scan(&within)
+			within, err := f.countRange(ctx, tx, group, bucket.prefix, bucket.prefix+"~", op, key)
 			return rank + within, err == nil, err
 		}
 		if !found {

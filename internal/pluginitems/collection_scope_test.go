@@ -383,6 +383,57 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	if err != nil || len(page.Items) != 20 || page.Items[0].ID != "row-2200" {
 		t.Fatalf("numeric visibility page = %+v, %v", page, err)
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count,last_viewed_at)
+		SELECT 1,?+seq,1,1 FROM plugin_items WHERE library_id=10 AND external_id BETWEEN 'row-2200' AND 'row-2299'`, core.PluginKeyOffset); err != nil {
+		t.Fatal(err)
+	}
+	browse.ViewerID = 1
+	watched := true
+	browse.Watched = &watched
+	browse.Cursor = ""
+	cursor, skipped, ok, err = s.SkipBrowse(ctx, browse, 80)
+	if err != nil || !ok || skipped != 80 || cursor == "" {
+		t.Fatalf("cold filtered rank = %q %d %t, %v", cursor, skipped, ok, err)
+	}
+	browse.Cursor = cursor
+	cursor, skipped, ok, err = s.SkipBrowse(ctx, browse, 15)
+	if err != nil || !ok || skipped != 15 || cursor == "" {
+		t.Fatalf("cached filtered rank = %q %d %t, %v", cursor, skipped, ok, err)
+	}
+	browse.Cursor = cursor
+	page, err = s.Browse(ctx, browse)
+	if err != nil || len(page.Items) != 6 || page.Items[0].ID != "row-2295" {
+		t.Fatalf("watched ranked page = %+v, %v", page, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE state_watch SET view_count=0 WHERE user_id=1 AND rating_key=(SELECT ?+seq FROM plugin_items WHERE external_id='row-2295')`, core.PluginKeyOffset); err != nil {
+		t.Fatal(err)
+	}
+	browse.Cursor = ""
+	cursor, skipped, ok, err = s.SkipBrowse(ctx, browse, 95)
+	if err != nil || !ok || skipped != 95 || cursor == "" {
+		t.Fatalf("updated viewer rank = %q %d %t, %v", cursor, skipped, ok, err)
+	}
+	browse.Cursor = cursor
+	page, err = s.Browse(ctx, browse)
+	if err != nil || len(page.Items) != 5 || page.Items[0].ID != "row-2296" {
+		t.Fatalf("updated watched ranked page = %+v, %v", page, err)
+	}
+	browse.Watched, browse.Cursor = nil, ""
+	browse.TabPolicy, err = s.CompilePolicy(ctx, 10, []core.LibraryExclusion{{Action: "show", Match: "all", MediaType: "mixed", Rules: []core.CollectionRule{
+		{Field: "rating", Op: "gte", Value: rawJSON(t, 9)}, {Field: "year", Op: "gte", Value: rawJSON(t, 3000)},
+	}}}, "hide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor, skipped, ok, err = s.SkipBrowse(ctx, browse, 330)
+	if err != nil || !ok || skipped != 330 || cursor == "" {
+		t.Fatalf("custom policy ranked skip = %q %d %t, %v", cursor, skipped, ok, err)
+	}
+	browse.Cursor = cursor
+	page, err = s.Browse(ctx, browse)
+	if err != nil || len(page.Items) != 20 || page.Items[0].ID != "row-2530" {
+		t.Fatalf("custom policy ranked page = %+v, %v", page, err)
+	}
 }
 
 func TestCollectionSearchPostingsFollowItemUpdates(t *testing.T) {

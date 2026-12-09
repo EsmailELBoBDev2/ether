@@ -29,7 +29,7 @@ func init() {
 			if _, err := tx.ExecContext(ctx, collectionRankAdmissionDDL(dialect)+collectionRankSchema(dialect, true)); err != nil {
 				return err
 			}
-			if err := state.InstallCompletionProjectionTx(ctx, tx, dialect, "plugin_collection_rank", collectionWatchChange(dialect, "NEW", 1), collectionWatchChange(dialect, "OLD", -1)); err != nil {
+			if err := state.InstallCompletionProjectionTx(ctx, tx, dialect, "plugin_collection_rank", collectionWatchChange(dialect, "NEW", 1), collectionWatchChange(dialect, "OLD", -1), collectionRankWatchKey); err != nil {
 				return err
 			}
 			return seedCollectionRanks(ctx, tx, dialect, true)
@@ -46,6 +46,13 @@ func init() {
 		_, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_rank_admission WHERE user_id=?`, id)
 		return err
 	})
+}
+
+func collectionRankWatchKey(row string) string {
+	partLo, _ := core.PluginPartKey(core.PluginKey(1), 0)
+	partHi := int64(partLo) + (core.PluginPartMaxSeq-1)*core.PluginPartStride
+	return fmt.Sprintf("(%[1]s.rating_key>%[2]d AND %[1]s.rating_key<%[3]d) OR (%[1]s.rating_key>=%[4]d AND %[1]s.rating_key<%[5]d)",
+		row, core.PluginKeyOffset, core.PluginKeyOffset+core.PluginKeyMaxSeq, partLo, partHi)
 }
 
 func collectionRankAdmissionDDL(dialect store.Dialect) string {
@@ -138,14 +145,10 @@ func rankSplitAdmission() string {
  GROUP BY c.collection_id,c.library_id,c.scope,c.ordering,c.prefix,a.user_id,a.rating_level,a.score_band;`
 }
 
-func rebuildRankAdmission(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+func rebuildRankWatchAdmission(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
 	const scope = "collection_id IN (SELECT collection_id FROM plugin_collection_rank_builds)"
-	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_rank_admission WHERE `+scope); err != nil {
-		return err
-	}
-	input := `SELECT ` + admissionInput("r", "0") + ` FROM plugin_collection_rank_rows r WHERE r.` + scope +
-		` UNION ALL SELECT ` + admissionInput("r", "w.user_id") + `
- FROM (` + state.CompletedWatchRowsSQL + `) w JOIN plugin_collection_rank_rows r ON w.rating_key=r.rating_key WHERE r.` + scope
+	input := `SELECT ` + admissionInput("r", "w.user_id") + `
+ FROM (` + state.CompletedWatchRowsSQL + `) w CROSS JOIN plugin_collection_rank_rows r ON w.rating_key=r.rating_key WHERE r.` + scope
 	_, err := tx.ExecContext(ctx, admissionDelta(dialect, input, 1))
 	return err
 }

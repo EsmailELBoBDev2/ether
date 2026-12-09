@@ -109,6 +109,14 @@ func init() {
 			if _, err := tx.ExecContext(ctx, collectionFacetTypedSchema+collectionFacetSchema(dialect, true)); err != nil {
 				return err
 			}
+			if dialect == store.Postgres {
+				// Range arms and numeric keys use the same byte order as
+				// the rank keys and the Go interval builder.
+				if _, err := tx.ExecContext(ctx, `ALTER TABLE plugin_collection_facets ALTER COLUMN value TYPE TEXT COLLATE "C";
+				 ALTER TABLE plugin_collection_facet_counts ALTER COLUMN value TYPE TEXT COLLATE "C";`); err != nil {
+					return err
+				}
+			}
 			return seedCollectionFacets(ctx, tx, dialect, true)
 		}
 		if dialect == store.SQLite {

@@ -13,13 +13,16 @@ const CompletedWatchRowsSQL = "SELECT user_id,rating_key FROM state_watch WHERE 
 
 // InstallCompletionProjectionTx installs transactional maintenance for a
 // derived index. The projection statements receive OLD or NEW watch rows.
-func InstallCompletionProjectionTx(ctx context.Context, tx *sql.Tx, dialect store.Dialect, name, admitNew, removeOld string) error {
+func InstallCompletionProjectionTx(ctx context.Context, tx *sql.Tx, dialect store.Dialect, name, admitNew, removeOld string, include func(string) string) error {
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS state_watch_completed_by_title ON state_watch(rating_key,user_id) WHERE view_count>0`); err != nil {
+		return err
+	}
 	const changed = "NEW.user_id<>OLD.user_id OR NEW.rating_key<>OLD.rating_key OR (NEW.view_count>0)<>(OLD.view_count>0)"
 	for _, t := range []struct{ suffix, event, when, body string }{
-		{"add", "INSERT", "NEW.view_count>0", admitNew},
-		{"remove", "DELETE", "OLD.view_count>0", removeOld},
-		{"update_remove", "UPDATE", "OLD.view_count>0 AND (" + changed + ")", removeOld},
-		{"update_write", "UPDATE", "NEW.view_count>0 AND (" + changed + ")", admitNew},
+		{"add", "INSERT", "NEW.view_count>0 AND (" + include("NEW") + ")", admitNew},
+		{"remove", "DELETE", "OLD.view_count>0 AND (" + include("OLD") + ")", removeOld},
+		{"update_remove", "UPDATE", "OLD.view_count>0 AND (" + changed + ") AND (" + include("OLD") + ")", removeOld},
+		{"update_write", "UPDATE", "NEW.view_count>0 AND (" + changed + ") AND (" + include("NEW") + ")", admitNew},
 	} {
 		trigger := "state_watch_" + name + "_" + t.suffix
 		ddl := fmt.Sprintf("DROP TRIGGER IF EXISTS %[1]s; CREATE TRIGGER %[1]s AFTER %[2]s ON state_watch WHEN (%[3]s) BEGIN %[4]s END;",

@@ -1201,7 +1201,9 @@ func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib
 			return core.Page{}, err
 		}
 		prefix := ""
-		if revisionScope != "" {
+		// Collection ranks already account for live watch state. A saved
+		// offset from an earlier watch state may identify a different row.
+		if revisionScope != "" && !(lib != nil && lib.Source == core.LibraryCollection && q.Watched != nil) {
 			prefix = pluginCursorPrefix(revisionScope, q)
 		}
 		type checkpointEntry struct {

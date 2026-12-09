@@ -282,7 +282,7 @@ func seedCollectionRanks(ctx context.Context, tx *sql.Tx, dialect store.Dialect,
 }
 
 func collectionRankScopeFor(q BrowseQuery) string {
-	if len(q.Levels) > 1 {
+	if len(q.Levels) > 1 || q.ParentRef != "" {
 		// The all-level rank is usable when these levels cover the complete
 		// collection. Compare bucket totals with the scoped tally below.
 		return ""
@@ -299,17 +299,28 @@ func collectionRankScopeFor(q BrowseQuery) string {
 	return ""
 }
 
-func (s *Service) skipRankedCollection(ctx context.Context, q BrowseQuery, col, kind string, desc bool, cur browseCursor, n int, tally browseTallyInfo) (string, int, bool, error) {
+func (s *Service) skipRankedCollection(ctx context.Context, q BrowseQuery, col, kind string, desc bool, cur browseCursor, n int, tally browseTallyInfo, plan *browseQueryPlan) (string, int, bool, error) {
 	filter, known := rankedCollectionFilter(ctx, q)
-	if !known {
+	if !known && plan == nil {
 		return "", 0, false, nil
+	}
+	scopeName := collectionRankScopeFor(q)
+	if plan != nil {
+		filter.plan, filter.dialect = plan, store.DialectOf(s.db)
+		tally.totalExact = false
 	}
 	if !tally.totalExact {
 		// Compare the index against the complete physical scope even when
 		// the request independently applies viewer admission.
-		scope := BrowseQuery{CollectionID: q.CollectionID, LibraryID: q.LibraryID, Level: q.Level, Levels: q.Levels, AnyLevel: q.AnyLevel}
+		scope := BrowseQuery{CollectionID: q.CollectionID, LibraryID: q.LibraryID, AnyLevel: scopeName != "root", Level: strings.TrimPrefix(scopeName, "level:")}
+		if scopeName == "root" {
+			scope.Level = ""
+		}
+		if plan == nil && len(q.Levels) > 1 {
+			scope.Levels = q.Levels // a subset requires the precise SQL admission path
+		}
 		var err error
-		tally, err = s.collectionBrowseTally(ctx, scope, "", strings.TrimSpace(q.Level))
+		tally, err = s.collectionBrowseTally(ctx, scope, "", scope.Level)
 		if err != nil {
 			return "", 0, false, err
 		}
@@ -323,7 +334,7 @@ func (s *Service) skipRankedCollection(ctx context.Context, q BrowseQuery, col, 
 		return "", 0, false, err
 	}
 	defer tx.Rollback()
-	group := []any{q.CollectionID, int64(q.LibraryID), collectionRankScopeFor(q), col}
+	group := []any{q.CollectionID, int64(q.LibraryID), scopeName, col}
 	groups := [][]any{group}
 	if kind == "field" {
 		groups = append(groups, []any{group[0], group[1], group[2], "missing:" + strings.TrimPrefix(col, "field:")})
@@ -424,11 +435,9 @@ func collectionRankBoundary(ctx context.Context, tx *sql.Tx, group []any, desc b
 				break
 			}
 			var ref string
-			where, extra := filter.rowSQL()
-			args := append(append([]any(nil), group...), bucket.prefix, bucket.prefix+"~")
-			args = append(args, extra...)
-			err = tx.QueryRowContext(ctx, `SELECT item_ref,v_text,v_int,v_real FROM plugin_collection_rank_rows WHERE `+collectionRankGroupWhere+
-				` AND sort_key>=? AND sort_key<?`+where+` ORDER BY sort_key `+dir+` LIMIT 1 OFFSET ?`, append(args, offset)...).Scan(&ref, &val.Str, &val.Int, &val.Float)
+			source, args := filter.rangeSQL(group, bucket.prefix, bucket.prefix+"~")
+			err = tx.QueryRowContext(ctx, `SELECT k.item_ref,k.v_text,k.v_int,k.v_real`+source+
+				` ORDER BY k.sort_key `+dir+` LIMIT 1 OFFSET ?`, append(args, offset)...).Scan(&ref, &val.Str, &val.Int, &val.Float)
 			return ref, val, err
 		}
 		if !found {

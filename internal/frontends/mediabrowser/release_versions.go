@@ -184,6 +184,7 @@ func (i *instance) releaseVersionSourceWithHandle(r *http.Request, scope fronten
 	if handle == "" {
 		return nil, false
 	}
+	i.listed.remember(scope, handle, key)
 	if offers, ok := i.host.VersionHandles.(frontend.VersionOfferRecorder); ok {
 		offers.RememberVersionOffer(scope, handle, v)
 	}
@@ -210,11 +211,14 @@ func (i *instance) detailVersionHandle(r *http.Request, scope frontend.VersionSc
 		return ""
 	}
 	ctx := i.identityContext(r)
+	var handle string
 	if preview, ok := i.host.VersionHandles.(frontend.VersionHandlePreview); ok && frontend.QuietIdentity(ctx) {
 		handles, _ := preview.PreviewVersionHandles(ctx, scope, item, []string{release})
-		return handles[release]
+		handle = handles[release]
+	} else {
+		handle, _ = i.host.VersionHandles.Issue(ctx, scope, item, release)
 	}
-	handle, _ := i.host.VersionHandles.Issue(ctx, scope, item, release)
+	i.listed.remember(scope, handle, item)
 	return handle
 }
 

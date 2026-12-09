@@ -134,3 +134,61 @@ CREATE TRIGGER plugin_collection_field_band_update AFTER UPDATE OF rating_level 
 		}
 	}
 }
+
+func init() {
+	// The integer score band is an index gate only. Exact score predicates
+	// still run against the live parent after the candidate seek.
+	const band = `COALESCE((SELECT
+		CASE WHEN r.rating<CAST(r.rating AS INTEGER) THEN CAST(r.rating AS INTEGER)-1 ELSE CAST(r.rating AS INTEGER) END
+		FROM plugin_collection_items r WHERE r.collection_id=plugin_collection_fields.collection_id AND r.item_ref=plugin_collection_fields.item_ref),0)`
+	const initialize = `UPDATE plugin_collection_fields SET score_band=` + band
+	const initializeOne = initialize + ` WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref AND field=NEW.field AND v_int=NEW.v_int;`
+	const refresh = initialize + ` WHERE collection_id=NEW.collection_id AND item_ref=NEW.item_ref;`
+	const indexes = `
+CREATE INDEX IF NOT EXISTS plugin_collection_field_score_int ON plugin_collection_fields(collection_id,library_id,field,score_band,v_int,item_ref);
+CREATE INDEX IF NOT EXISTS plugin_collection_field_score_real ON plugin_collection_fields(collection_id,library_id,field,score_band,v_real,item_ref);
+`
+	const sqlite = `
+CREATE TRIGGER IF NOT EXISTS plugin_collection_field_score_insert AFTER INSERT ON plugin_collection_fields BEGIN ` + initializeOne + ` END;
+CREATE TRIGGER IF NOT EXISTS plugin_collection_field_score_update AFTER UPDATE OF rating ON plugin_collection_items
+WHEN OLD.rating<>NEW.rating BEGIN ` + refresh + ` END;
+`
+	const pg = `
+CREATE OR REPLACE FUNCTION plugin_collection_field_score() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	IF TG_TABLE_NAME='plugin_collection_fields' THEN ` + initializeOne + `
+	ELSIF NEW.rating<>OLD.rating THEN ` + refresh + `
+	END IF;
+	RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS plugin_collection_field_score_insert ON plugin_collection_fields;
+CREATE TRIGGER plugin_collection_field_score_insert AFTER INSERT ON plugin_collection_fields FOR EACH ROW EXECUTE FUNCTION plugin_collection_field_score();
+DROP TRIGGER IF EXISTS plugin_collection_field_score_update ON plugin_collection_items;
+CREATE TRIGGER plugin_collection_field_score_update AFTER UPDATE OF rating ON plugin_collection_items FOR EACH ROW EXECUTE FUNCTION plugin_collection_field_score();
+`
+	store.Register("pluginitems", 43, `SELECT 1;`)
+	for _, dialect := range []store.Dialect{store.SQLite, store.Postgres} {
+		apply := func(ctx context.Context, tx *sql.Tx) error {
+			if !hasColumnTx(ctx, tx, dialect, "plugin_collection_fields", "score_band") {
+				if _, err := tx.ExecContext(ctx, `ALTER TABLE plugin_collection_fields ADD COLUMN score_band INTEGER NOT NULL DEFAULT 0`); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, initialize); err != nil {
+				return err
+			}
+			triggers := sqlite
+			if dialect == store.Postgres {
+				triggers = pg
+			}
+			_, err := tx.ExecContext(ctx, indexes+triggers)
+			return err
+		}
+		if dialect == store.SQLite {
+			store.RegisterSQLiteApply("pluginitems", 43, apply)
+		} else {
+			store.RegisterPostgresApply("pluginitems", 43, apply)
+		}
+	}
+}

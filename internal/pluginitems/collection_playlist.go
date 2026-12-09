@@ -221,6 +221,26 @@ func (s *Service) GrantedPlaylistOrderedPage(ctx context.Context, q BrowseQuery,
 	}
 	statement := selectWord + "i.item_ref,m.position," + sortExpr + " AS order_value FROM " + from + " WHERE " + scope + " AND " + where +
 		" ORDER BY order_value " + dir + ",m.position " + dir + " LIMIT ?"
+	if ready && !useReverse && q.MaxContentRating != "" {
+		cap := int(contentrating.EnforceLevelOf(q.MaxContentRating))
+		if cap <= 0 {
+			return GrantedPlaylistResult{}, nil
+		}
+		if !isPG {
+			from = strings.Replace(from, "plugin_playlist_order m", "plugin_playlist_order m INDEXED BY plugin_playlist_rating_"+col, 1)
+		}
+		var arms []string
+		var params []any
+		for band := 1; band <= cap; band++ {
+			arms = append(arms, "SELECT * FROM (SELECT i.item_ref,m.position,"+sortExpr+" AS order_value FROM "+from+
+				" WHERE "+scope+" AND "+where+" AND m.rating_level=? ORDER BY order_value "+dir+",m.position "+dir+" LIMIT ?) band")
+			params = append(params, queryArgs...)
+			params = append(params, band, limit+1)
+		}
+		statement = "SELECT * FROM (" + strings.Join(arms, " UNION ALL ") + ") entries ORDER BY order_value " + dir + ",position " + dir + " LIMIT ?"
+		queryArgs = params
+	}
+
 	rows, err := s.db.QueryContext(ctx, statement, append(queryArgs, limit+1)...)
 	if err != nil {
 		return GrantedPlaylistResult{}, err

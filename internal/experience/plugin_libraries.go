@@ -1493,7 +1493,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 				}
 				if ok {
 					if next == "" {
-						return core.Page{Items: []core.Title{}, Total: curOffset + skipped, TotalExact: true}, nil
+						return core.Page{Items: []core.Title{}, Total: curOffset + skipped, TotalExact: lib.Source != core.LibraryCollection || skipped > 0}, nil
 					}
 					curOffset += skipped
 					cursor = next

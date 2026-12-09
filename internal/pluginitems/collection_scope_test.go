@@ -208,14 +208,14 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	for n := range batch {
 		id := fmt.Sprintf("row-%04d", n)
 		title := "Book " + id
-		band := "R"
+		band, score := "R", float64(1)
 		if n >= 2200 {
-			band = "G"
+			band, score = "G", 9
 		}
 		if n == 2549 {
 			title += " tailneedle"
 		}
-		batch[n] = core.KindItem{ID: id, Title: title, Level: "series", Fields: map[string]json.RawMessage{
+		batch[n] = core.KindItem{ID: id, Title: title, Level: "series", Rating: score, Fields: map[string]json.RawMessage{
 			"contentRating": rawJSON(t, band), "pages": rawJSON(t, n)}}
 		refs[n] = core.NewItemRef(plugin, "book", id)
 	}
@@ -263,6 +263,17 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	if err != nil || len(page.Items) != 20 || page.Items[0].ID != "row-2200" {
 		t.Fatalf("numeric eligible page = %+v, %v", page, err)
 	}
+	browse.MaxContentRating = ""
+	browse.TabPolicy, err = s.CompilePolicy(ctx, 10, []core.LibraryExclusion{{Action: "show", Match: "all", MediaType: "mixed",
+		Rules: []core.CollectionRule{{Field: "rating", Op: "gte", Value: rawJSON(t, 9)}}}}, "hide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err = s.Browse(ctx, browse)
+	if err != nil || len(page.Items) != 20 || page.Items[0].ID != "row-2200" {
+		t.Fatalf("numeric visibility page = %+v, %v", page, err)
+	}
+
 }
 
 func TestPlaylistLateTrackAndLargeAlbumGrant(t *testing.T) {

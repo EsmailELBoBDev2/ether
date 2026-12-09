@@ -107,9 +107,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		// A cold numeric offset is relative to the filtered order. Use the
 		// same indexed scope as Browse and read just its two boundary keys.
 		isPG := store.DialectOf(s.db) == store.Postgres
-		querySQL, queryArgs = plan.pageSQLAndArgs(isPG, "r.item_ref,r."+col, pageWhere, pageArgs, browseOrderBy(col, desc), 2)
-		querySQL += " OFFSET ?"
-		queryArgs = append(queryArgs, n-1)
+		querySQL, queryArgs = plan.pageSQLAndArgs(isPG, "r.item_ref,r."+col, pageWhere, pageArgs, browseOrderBy(col, desc), 2, n-1)
 	}
 	rows, err := s.db.QueryContext(ctx, querySQL, queryArgs...)
 	if err != nil {
@@ -129,9 +127,9 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		var total int
 		countSQL := "SELECT COUNT(*) FROM plugin_items i WHERE " + pageWhere
 		if q.CollectionID > 0 {
-			where, args := collectionPredicate(q.CollectionID, q.LibraryID)
-			countSQL = "SELECT COUNT(*) FROM " + collectionIndexSource(store.DialectOf(s.db) == store.Postgres, "") + " WHERE " + where + " AND " + pageWhere
-			pageArgs = append(args, pageArgs...)
+			// A policy-filtered EOF has no cheap count. The collection
+			// caller treats the returned position as an unknown total.
+			return "", 0, true, nil
 		}
 		err := s.db.QueryRowContext(ctx, countSQL, pageArgs...).Scan(&total)
 		return "", total, err == nil, err

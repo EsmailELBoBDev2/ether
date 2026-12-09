@@ -78,14 +78,18 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 		where := "f.collection_id=? AND f.library_id=? AND " + fieldWhere + " AND " + plan.baseWhere
 		args := append([]any{plan.collectionID, int64(plan.libraryID)}, fieldArgs...)
 		args = append(args, plan.baseArgs...)
-		if plan.ratingCap > 0 {
+		if plan.ratingCap > 0 || (plan.scoreFloor > 0 && plan.scoreFloor <= 10) {
+			bandColumn, indexPrefix, first, last := "rating_level", "band", 1, plan.ratingCap
+			if plan.scoreFloor > 0 && plan.scoreFloor <= 10 {
+				bandColumn, indexPrefix, first, last = "score_band", "score", plan.scoreFloor, 10
+			}
 			if !isPG {
-				from = strings.Replace(from, "plugin_collection_field_int", "plugin_collection_field_band_int", 1)
-				from = strings.Replace(from, "plugin_collection_field_real", "plugin_collection_field_band_real", 1)
+				from = strings.Replace(from, "plugin_collection_field_int", "plugin_collection_field_"+indexPrefix+"_int", 1)
+				from = strings.Replace(from, "plugin_collection_field_real", "plugin_collection_field_"+indexPrefix+"_real", 1)
 			}
 			var arms []string
 			var mergedArgs []any
-			for band := 1; band <= plan.ratingCap; band++ {
+			for band := first; band <= last; band++ {
 				arms = append(arms, "SELECT * FROM (SELECT "+collectionProjectedCols(cols)+", "+value+" AS order_value FROM "+from+join+
 					" WHERE "+where+" AND f.rating_level=?"+order+") band")
 				mergedArgs = append(mergedArgs, args...)

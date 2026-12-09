@@ -4,8 +4,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const collectionAnchorStride = 256
-
 func init() {
 	store.Register("pluginitems", 37, `
 CREATE TABLE IF NOT EXISTS plugin_collection_anchors (

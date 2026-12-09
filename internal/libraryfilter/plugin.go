@@ -609,3 +609,23 @@ func ValidatePluginManifestPolicy(specs []core.LibraryExclusion, fallback string
 	}
 	return nil
 }
+
+// PluginScoreFloor returns a necessary catalogue score for a simple allow
+// policy. Callers still apply the original predicate, including its scope
+// and viewer-specific conditions.
+func (f *Filter) PluginScoreFloor() float64 {
+	if f == nil || f.movieFallback != "hide" || f.showFallback != "hide" || len(f.rules) != 1 {
+		return 0
+	}
+	r := f.rules[0]
+	if r.action != "show" || (r.match == "any" && len(r.rules) > 1) {
+		return 0
+	}
+	var floor float64
+	for _, c := range r.rules {
+		if c.field == "rating" && len(c.nums) > 0 && (c.op == "gte" || c.op == "is" || c.op == "between") {
+			floor = max(floor, c.nums[0])
+		}
+	}
+	return floor
+}

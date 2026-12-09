@@ -1,6 +1,7 @@
 package localmedia_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -74,6 +75,33 @@ func TestPersonalDirectoryTreePruningAnd10kPaging(t *testing.T) {
 	if err != nil || len(leafPage.Items) != 2 || leafPage.Items[0].Title != "a" || leafPage.Items[1].Title != "b" || leafPage.Items[0].ParentFolderID != y2019.ID {
 		t.Fatalf("2019 leaf page: %+v, %v", leafPage, err)
 	}
+
+	t.Run("logical backup preserves watch ranks", func(t *testing.T) {
+		const viewerID = 37
+		if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count) VALUES(?,?,1)`,
+			viewerID, core.LocalKey(leafPage.Items[1].FileID)); err != nil {
+			t.Fatal(err)
+		}
+		var dump bytes.Buffer
+		if err := store.ExportLogical(ctx, db, &dump); err != nil {
+			t.Fatal(err)
+		}
+		restored := store.OpenTest(t)
+		if err := store.ImportLogical(ctx, restored, &dump); err != nil {
+			t.Fatal(err)
+		}
+		restoredSvc, err := localmedia.New(restored, localmedia.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		watched := true
+		page, err := restoredSvc.BrowsePersonal(ctx, libID, localmedia.PersonalBrowse{
+			Scope: y2019.Path, Videos: true, Watched: &watched, ViewerID: viewerID,
+		})
+		if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Title != "b" {
+			t.Fatalf("restored watched page: %+v, %v", page, err)
+		}
+	})
 
 	recent, err := svc.ListRecentPersonal(ctx, libID, 10)
 	if err != nil || len(recent) != 3 || recent[0].Title != "b" || recent[1].Title != "road" || recent[2].Title != "a" {

@@ -4,9 +4,14 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
-var escapedReleaseNameByte = regexp.MustCompile(`(?i)%[0-9a-f]{2}`)
+var (
+	escapedReleaseNameByte = regexp.MustCompile(`(?i)%[0-9a-f]{2}`)
+	sourceHostname         = regexp.MustCompile(`[[:alnum:]-]+\.[[:alnum:]-]+`)
+)
 
 // ReleaseDisplayName extracts the source-supplied name for internal playback
 // metadata. Version pickers format their own descriptions from media facts.
@@ -24,6 +29,10 @@ func ReleaseDisplayName(release Release) string {
 			name, local = file, true
 		}
 	}
+	return filterReleaseName(name, local)
+}
+
+func filterReleaseName(name string, local bool) string {
 	name = strings.TrimSpace(name)
 	// Reject locators before extracting a basename: their last path segment
 	// can itself be a credential. Also reject encoded and query delimiters.
@@ -47,4 +56,60 @@ func ReleaseDisplayName(release Release) string {
 		return ""
 	}
 	return name
+}
+
+// PlayingReleaseName names the actual file for a pack, and the admitted
+// release otherwise. A known but rejected filename stays hidden.
+func PlayingReleaseName(session *core.PlaySession) string {
+	if session == nil || session.Resolution == nil {
+		return ""
+	}
+	release := session.Resolution.Release
+	if session.Source != nil && (release.Info.FullSeason || release.UsenetEpisodePack() ||
+		(release.Target != nil && release.Target.PackID != "")) {
+		if file := session.Source.Name(); strings.TrimSpace(file) != "" {
+			return filterReleaseName(file, release.GrantedLocalFile())
+		}
+	}
+	return ReleaseDisplayName(release)
+}
+
+// PlayingSourceOrigin names the service that supplies the active bytes.
+func PlayingSourceOrigin(session *core.PlaySession) string {
+	if session == nil || session.Resolution == nil {
+		return ""
+	}
+	release := session.Resolution.Release
+	if release.Protocol == "local" || (release.Protocol == "direct" && strings.HasPrefix(release.GUID, "local-file:") &&
+		!strings.HasSuffix(strings.ToLower(release.Name), ".strm")) {
+		return "Local file"
+	}
+	origin := strings.TrimSpace(session.Origin)
+	if release.Protocol == "direct" && strings.HasPrefix(release.GUID, "plugin:") {
+		// On a direct release, Origin can fall back to the indexer. Read only
+		// what the opened plugin source explicitly reports.
+		if source, ok := session.Source.(core.OriginSource); ok {
+			origin = strings.TrimSpace(source.Origin())
+			if origin != "HTTP" && safeSourceOrigin(origin) {
+				return origin
+			}
+		}
+		return ""
+	}
+	if release.Protocol == core.ProtocolTorrent {
+		if origin != "HTTP" && safeSourceOrigin(origin) {
+			return origin
+		}
+		return "Debrid"
+	}
+	if release.Protocol == core.ProtocolUsenet && (strings.EqualFold(origin, "Usenet") || release.DeliveryOrigin() == "Usenet") {
+		return "Usenet"
+	}
+	return ""
+}
+
+func safeSourceOrigin(name string) bool {
+	return name != "" && !strings.ContainsAny(name, `:/\?#=@`) &&
+		!escapedReleaseNameByte.MatchString(name) && !sourceHostname.MatchString(name) &&
+		strings.IndexFunc(name, unicode.IsControl) < 0
 }

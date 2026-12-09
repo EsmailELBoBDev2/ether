@@ -602,13 +602,13 @@ func (s *StreamSources) openLazyStream(ctx context.Context, r core.Release, plug
 		return s.prepareLocalFile(ctx, r, pluginID, pluginName, opened.File)
 	}
 	if opened.URL != "" {
-		return s.prepareDirectURL(ctx, r, opened.URL, opened.Headers, origin)
+		return s.prepareDirectURL(ctx, r, opened.URL, opened.Headers, origin, pluginName)
 	}
 	s.noteFailure(pluginID)
 	return nil, fmt.Errorf("plugin %s open %s returned no url or file: %w", pluginID, streamID, core.ErrSourceUnavailable)
 }
 
-func (s *StreamSources) prepareDirectURL(ctx context.Context, r core.Release, rawURL string, headers map[string]string, origin string) ([]byte, error) {
+func (s *StreamSources) prepareDirectURL(ctx context.Context, r core.Release, rawURL string, headers map[string]string, origin, pluginName string) ([]byte, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("plugin stream %q invalid url: %w", r.Name, core.ErrSourceUnavailable)
@@ -629,25 +629,35 @@ func (s *StreamSources) prepareDirectURL(ctx context.Context, r core.Release, ra
 	httpRel.StreamHeaders = headers
 	httpRel.StreamOrigin = origin
 	if deb != nil {
-		return deb.DirectPayload(ctx, httpRel)
+		raw, err := deb.DirectPayload(ctx, httpRel)
+		if err != nil {
+			return nil, err
+		}
+		p, err := debrid.DecodePayload(raw)
+		if err != nil {
+			return nil, err
+		}
+		p.DisplayOrigin = pluginName
+		return p.Encode(), nil
 	}
 	size := r.Size
 	if size <= 0 {
 		size = 100 << 20
 	}
 	p := debrid.Payload{
-		Key:          r.ID,
-		ReleaseID:    r.ID,
-		Provider:     "direct",
-		PluginStream: true,
-		Kind:         debrid.KindHTTP,
-		Path:         r.Name,
-		Size:         size,
-		Link:         u.String(),
-		URL:          u.String(),
-		Headers:      headers,
-		Origin:       origin,
-		Release:      r.Name,
+		Key:           r.ID,
+		ReleaseID:     r.ID,
+		Provider:      "direct",
+		PluginStream:  true,
+		Kind:          debrid.KindHTTP,
+		Path:          r.Name,
+		Size:          size,
+		Link:          u.String(),
+		URL:           u.String(),
+		Headers:       headers,
+		Origin:        origin,
+		DisplayOrigin: pluginName,
+		Release:       r.Name,
 	}
 	return p.Encode(), nil
 }

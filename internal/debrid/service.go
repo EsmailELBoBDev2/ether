@@ -2581,7 +2581,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 	}
 	p := base
-	p.Provider, p.Kind = e.config().ID, e.config().Kind
+	cfg := e.config()
+	p.Provider, p.Kind = cfg.ID, cfg.Kind
+	p.DisplayOrigin = displayName(cfg)
 	p.TorrentID, p.FileID, p.Path, p.Size, p.Link, p.Zip = acq.TorrentID, acq.File.ID, acq.File.Path, acq.File.Size, acq.File.Link, acq.File.Zip
 	tracked := acq.Added && !download && !lowPriority(ctx) && s.trackPlayTrial(ctx, e, p)
 	if !s.reusePlayTrial(ctx, p, acq.Added) {

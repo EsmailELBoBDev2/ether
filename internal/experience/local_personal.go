@@ -247,7 +247,8 @@ func canUsePersonalRankSort(q frontend.ItemQuery) bool {
 	default:
 		return false
 	}
-	if q.Watched != nil && q.Favorite != nil || q.Role != "" || q.Season != nil {
+	if q.Watched != nil && q.Favorite != nil || q.Role != "" || q.Season != nil ||
+		(q.Limit <= 0 && q.AdjacentTo == 0) || q.Limit > 5000 {
 		return false
 	}
 	f := q.Filter

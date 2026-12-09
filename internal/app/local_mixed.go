@@ -18,6 +18,7 @@ import (
 func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *core.User, lib core.Library, q frontend.ItemQuery) (core.Page, bool, error) {
 	if l.app == nil || l.app.catalog == nil || viewer == nil || !viewer.IsOwner || q.Recursive ||
 		(q.Sort != core.SortTitle && q.Sort != core.SortIndex) || q.Watched != nil || q.Favorite != nil ||
+		(q.Limit <= 0 && q.AdjacentTo == 0) || q.Limit > 5000 ||
 		q.Level != "" || q.Role != "" || q.Season != nil || q.FilterByProviderIDs || q.CollectionKey != 0 {
 		return core.Page{}, false, nil
 	}

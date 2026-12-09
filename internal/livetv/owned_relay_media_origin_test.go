@@ -210,9 +210,10 @@ func TestOwnedRelayLongGOPCopyTarget(t *testing.T) {
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	s := &Service{o: Options{Logger: log, Now: time.Now}}
-	ss := &session{ctx: t.Context(), inputURL: "fixture.ts", info: SessionInfo{ID: "long-gop"}}
-	g := &inputGrant{ctx: t.Context(), resources: map[string]*relayResource{"0": {url: ss.inputURL}}, tap: &upstreamTap{ts: ts}}
-	s.inputRelay.bySess = map[*session]*inputGrant{ss: g}
+	ss := &session{ctx: t.Context(), info: SessionInfo{ID: "long-gop"}}
+	g := &inputGrant{ctx: t.Context()}
+	g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts", copyCadence: ts.cadence()}})
+	s.inputRelay.health.Store(ss, g)
 	info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
 	dec := core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true}
 	p := s.newRelayProducer(ss, info, core.ClientCaps{}, dec, 2*time.Second)

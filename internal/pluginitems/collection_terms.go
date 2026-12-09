@@ -276,6 +276,26 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 				WHERE t.collection_id=r.collection_id AND t.library_id=r.library_id AND t.term=? AND t.item_ref=r.item_ref)`
 			plan.baseArgs = append(plan.baseArgs, term)
 		}
+		if kind == "field" {
+			// This limit only measures selectivity; the chosen driver or
+			// ordered fallback always sees every matching posting.
+			budget := 512
+			if plan.collectionDriver != nil {
+				budget = plan.collectionDriver.estCount
+			}
+			for _, term := range tokens {
+				query := `SELECT item_ref FROM plugin_collection_terms WHERE collection_id=? AND library_id=? AND term=?`
+				args := []any{q.CollectionID, int64(q.LibraryID), term}
+				var total int
+				if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+query+" LIMIT ?) candidates", append(args, budget+1)...).Scan(&total); err != nil {
+					return BrowsePage{}, err
+				}
+				if total <= budget {
+					plan.collectionDriver = &browseDriver{cteSQL: query, cteArgs: args, estCount: total}
+					budget = total
+				}
+			}
+		}
 		if kind == "last_viewed" {
 			return s.browseLastViewed(ctx, view, plan, true, "", q.Level, browseTallyInfo{}, desc, limit)
 		}
@@ -286,6 +306,16 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 		var cursor browseCursor
 		if q.Cursor != "" {
 			cursor, err = decodeBrowseCursor(q.Cursor)
+			if err != nil {
+				return BrowsePage{}, err
+			}
+		}
+		if q.Offset > 0 {
+			next, skipped, _, err := s.skipCollectionField(ctx, view, plan, field, cursor, desc, q.Offset)
+			if err != nil || next == "" {
+				return BrowsePage{Total: skipped, TotalExact: err == nil}, err
+			}
+			cursor, err = decodeBrowseCursor(next)
 			if err != nil {
 				return BrowsePage{}, err
 			}

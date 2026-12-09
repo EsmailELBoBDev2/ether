@@ -149,6 +149,9 @@ func (s *Service) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id i
 // ReplaceCollectionPicksTx publishes one ordered scope for items and parts,
 // in the transaction that stores the collection's shared membership.
 func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id int64, picks []core.CollectionItemPick) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_rank_builds VALUES(?) ON CONFLICT DO NOTHING`, id); err != nil {
+		return err
+	}
 	for _, table := range []string{"plugin_collection_fields", "plugin_collection_terms", "plugin_collection_items", "plugin_collection_tallies"} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE collection_id=?", id); err != nil {
 			return err
@@ -200,6 +203,9 @@ func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id i
 		if err := s.rebuildCollectionTerms(ctx, tx, id); err != nil {
 			return err
 		}
+	}
+	if err := rebuildCollectionRankBuckets(ctx, tx, store.DialectOf(s.db), id); err != nil {
+		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_revisions(collection_id,revision) VALUES(?,1)
 		ON CONFLICT(collection_id) DO UPDATE SET revision=plugin_collection_revisions.revision+1`, id)

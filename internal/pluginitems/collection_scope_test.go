@@ -199,6 +199,7 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	const plugin = "community.books"
 	decl := sampleBookDecl()
 	decl.Fields = append(decl.Fields, plugins.KindField{Key: "contentRating", Type: "string", Label: "Rating", Indexed: true})
+	decl.Fields = append(decl.Fields, plugins.KindField{Key: "reviewTag", Type: "string", Label: "Review tag", Indexed: true})
 	decl.Browse.Sorts = append(decl.Browse.Sorts, "field:pages")
 	if _, err := s.UpsertKind(ctx, plugin, 10, decl, false); err != nil {
 		t.Fatal(err)
@@ -208,15 +209,18 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	for n := range batch {
 		id := fmt.Sprintf("row-%04d", n)
 		title := "Book " + id
-		band, score := "R", float64(1)
+		band, tag, score := "R", "other", float64(1)
 		if n >= 2200 {
 			band, score = "G", 9
 		}
 		if n == 2549 {
 			title += " tailneedle"
 		}
+		if n >= 2510 {
+			tag = "chosen"
+		}
 		batch[n] = core.KindItem{ID: id, Title: title, Level: "series", Year: 1000 + n, Rating: score, Fields: map[string]json.RawMessage{
-			"contentRating": rawJSON(t, band), "pages": rawJSON(t, n)}}
+			"contentRating": rawJSON(t, band), "pages": rawJSON(t, n), "reviewTag": rawJSON(t, tag)}}
 		refs[n] = core.NewItemRef(plugin, "book", id)
 	}
 	if _, err := s.UpsertItems(ctx, plugin, "book", batch); err != nil {
@@ -232,6 +236,20 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	}
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
+	}
+	for _, tc := range []struct{ sort, want string }{
+		{"title:asc", "row-2500"}, {"field:pages:asc", "row-2500"}, {"field:pages:desc", "row-0049"},
+	} {
+		deep := BrowseQuery{CollectionID: 41, LibraryID: 10, AnyLevel: true, Sort: tc.sort, Limit: 4}
+		key, skipped, usable, err := s.SkipBrowse(ctx, deep, 2500)
+		if err != nil || !usable || skipped != 2500 || key == "" {
+			t.Fatalf("%s rank skip = %q %d %t, %v", tc.sort, key, skipped, usable, err)
+		}
+		deep.Cursor = key
+		page, err := s.Browse(ctx, deep)
+		if err != nil || len(page.Items) != 4 || page.Items[0].ID != tc.want {
+			t.Fatalf("%s rank page = %+v, %v", tc.sort, page, err)
+		}
 	}
 	hits, err := s.Search(ctx, SearchQuery{CollectionID: 41, LibraryID: 10, Query: "tailneedle", Limit: 1})
 	if err != nil || len(hits.Items) != 1 || hits.Items[0].ID != "row-2549" {
@@ -266,6 +284,22 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	longest, err = s.Search(ctx, byPages)
 	if err != nil || len(longest.Items) != 1 || longest.Items[0].ID != "row-2548" {
 		t.Fatalf("search pages continuation = %+v, %v", longest, err)
+	}
+	byPages.Query, byPages.Cursor, byPages.Offset = "tailneedle", "", 1
+	noMatch, err := s.Search(ctx, byPages)
+	if err != nil || len(noMatch.Items) != 0 {
+		t.Fatalf("offset after only numeric search match = %+v, %v", noMatch, err)
+	}
+	filteredNumeric := BrowseQuery{CollectionID: 41, LibraryID: 10, Sort: "field:pages:asc", AnyLevel: true, Limit: 5,
+		Facets: map[string][]string{"reviewTag": {"chosen"}}}
+	anchored, skippedCount, usable, err := s.SkipBrowse(ctx, filteredNumeric, 30)
+	if err != nil || !usable || skippedCount != 30 || anchored == "" {
+		t.Fatalf("numeric facet skip %q %d %t %v", anchored, skippedCount, usable, err)
+	}
+	filteredNumeric.Cursor = anchored
+	filteredPage, err := s.Browse(ctx, filteredNumeric)
+	if err != nil || len(filteredPage.Items) != 5 || filteredPage.Items[0].ID != "row-2540" {
+		t.Fatalf("numeric facet page = %+v, %v", filteredPage, err)
 	}
 	setupViewerStateTables(t, db)
 	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count,last_viewed_at) VALUES(1,?,1,1)`, hits.Items[0].Key); err != nil {

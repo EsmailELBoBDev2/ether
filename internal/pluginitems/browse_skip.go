@@ -42,7 +42,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		return "", 0, false, nil
 	}
 	col, kind, desc, defaultDesc := parseBrowseSort(q)
-	if kind == "last_viewed" || q.MemberRefs != nil || (kind == "field" && q.CollectionID > 0) {
+	if kind == "last_viewed" || q.MemberRefs != nil {
 		return "", 0, false, nil
 	}
 	level := strings.TrimSpace(q.Level)
@@ -69,6 +69,43 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	if (tally.totalExact && tally.total == 0) || tally.knownEmpty {
 		return "", 0, true, nil
 	}
+	if q.CollectionID > 0 && !hasCursor && tally.totalExact {
+		if kind != "field" {
+			ref, value, total, indexed, err := s.collectionRankBoundary(ctx, q, col, desc, n-1)
+			if err != nil {
+				return "", 0, false, err
+			}
+			if indexed && total == tally.total && n >= total {
+				return "", total, true, nil
+			}
+			if indexed && total == tally.total {
+				return encodeBrowseCursor(newBrowseCursor(col, desc, ref, value)), n, true, nil
+			}
+		} else {
+			ref, value, valued, indexed, err := s.collectionRankBoundary(ctx, q, col, desc, n-1)
+			if err != nil {
+				return "", 0, false, err
+			}
+			if indexed && n >= tally.total {
+				return "", tally.total, true, nil
+			}
+			if indexed && n < valued {
+				return encodeBrowseCursor(browseCursor{Sort: col, Desc: desc, ItemRef: ref, IntVal: value.Int, FloatVal: value.Float}), n, true, nil
+			}
+			if indexed && n == valued {
+				return encodeBrowseCursor(browseCursor{Sort: col, Desc: desc, Phase: 1, StartPhase: true}), n, true, nil
+			}
+			if indexed {
+				ref, value, missing, ready, err := s.collectionRankBoundary(ctx, q, "missing:"+strings.TrimPrefix(col, "field:"), false, n-valued-1)
+				if err != nil {
+					return "", 0, false, err
+				}
+				if ready && missing+valued == tally.total {
+					return encodeBrowseCursor(browseCursor{Sort: col, Desc: desc, Phase: 1, ItemRef: ref, StrVal: value.Str}), n, true, nil
+				}
+			}
+		}
+	}
 	if q.ReleaseFrom != nil {
 		tally.totalExact = false
 	}
@@ -87,6 +124,9 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		field, err := s.resolveIndexedBrowseSort(ctx, q.LibraryID, col)
 		if err != nil {
 			return "", 0, false, err
+		}
+		if q.CollectionID > 0 {
+			return s.skipCollectionField(ctx, q, plan, field, parsed, desc, n)
 		}
 		return s.skipIndexedField(ctx, q, plan, field, parsed, desc, n)
 	}

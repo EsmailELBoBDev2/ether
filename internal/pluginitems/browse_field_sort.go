@@ -33,7 +33,7 @@ func (s *Service) resolveIndexedBrowseSort(ctx context.Context, lib core.Library
 
 // fieldSortPageSQL drives from the field index for general library browsing,
 // or from a known narrow facet or parent when there are few candidate items.
-func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, cur browseCursor, parentRef string, useDriver, desc bool, limit int) (string, []any) {
+func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, cur browseCursor, parentRef string, useDriver, desc bool, limit int, boundaryOffset ...int) (string, []any) {
 	cols := prefixedItemCols("i.")
 	value := "f." + field.column
 	dir, op := "ASC", ">"
@@ -61,6 +61,30 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 	}
 
 	if plan.collectionID > 0 {
+		projection := collectionProjectedCols(cols)
+		var offset int
+		if len(boundaryOffset) > 0 {
+			projection = "f.item_ref"
+			offset = boundaryOffset[0]
+		}
+		finish := func(sql string, args []any) (string, []any) {
+			if offset > 0 {
+				return sql + " OFFSET ?", append(args, offset)
+			}
+			return sql, args
+		}
+		if plan.collectionDriver != nil {
+			from := collectionFacetEntries(isPG, plan.collectionDriver.cteSQL)
+			fields := " CROSS JOIN plugin_collection_fields f ON f.collection_id=r.collection_id AND f.item_ref=r.item_ref"
+			if isPG {
+				fields = " CROSS JOIN LATERAL (SELECT * FROM plugin_collection_fields WHERE collection_id=r.collection_id AND item_ref=r.item_ref OFFSET 0) f"
+			}
+			where := "r.live=1 AND " + fieldWhere + " AND " + plan.baseWhere
+			args := append(append([]any(nil), plan.collectionDriver.cteArgs...), plan.collectionID)
+			args = append(args, fieldArgs...)
+			args = append(args, plan.baseArgs...)
+			return finish("SELECT "+projection+", "+value+" FROM "+from+fields+" WHERE "+where+order, append(args, limit))
+		}
 		from := "plugin_collection_fields f"
 		if !isPG {
 			index := "plugin_collection_field_int"
@@ -75,7 +99,7 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 			from += " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=f.item_ref"
 		}
 		join := " JOIN plugin_collection_items r ON r.collection_id=f.collection_id AND r.item_ref=f.item_ref"
-		where := "f.collection_id=? AND f.library_id=? AND " + fieldWhere + " AND " + plan.baseWhere
+		where := "f.collection_id=? AND f.library_id=? AND r.live=1 AND " + fieldWhere + " AND " + plan.baseWhere
 		args := append([]any{plan.collectionID, int64(plan.libraryID)}, fieldArgs...)
 		args = append(args, plan.baseArgs...)
 		if plan.ratingCap > 0 || (plan.scoreFloor > 0 && plan.scoreFloor <= 10) {
@@ -90,14 +114,14 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 			var arms []string
 			var mergedArgs []any
 			for band := first; band <= last; band++ {
-				arms = append(arms, "SELECT * FROM (SELECT "+collectionProjectedCols(cols)+", "+value+" AS order_value FROM "+from+join+
+				arms = append(arms, "SELECT * FROM (SELECT "+projection+", "+value+" AS order_value FROM "+from+join+
 					" WHERE "+where+" AND f."+bandColumn+"=?"+order+") band")
 				mergedArgs = append(mergedArgs, args...)
-				mergedArgs = append(mergedArgs, band, limit)
+				mergedArgs = append(mergedArgs, band, limit+offset)
 			}
-			return "SELECT * FROM (" + strings.Join(arms, " UNION ALL ") + ") merged ORDER BY order_value " + dir + ",item_ref " + dir + " LIMIT ?", append(mergedArgs, limit)
+			return finish("SELECT * FROM ("+strings.Join(arms, " UNION ALL ")+") merged ORDER BY order_value "+dir+",item_ref "+dir+" LIMIT ?", append(mergedArgs, limit))
 		}
-		return "SELECT " + collectionProjectedCols(cols) + ", " + value + " FROM " + from + join + " WHERE " + where + order, append(args, limit)
+		return finish("SELECT "+projection+", "+value+" FROM "+from+join+" WHERE "+where+order, append(args, limit))
 	}
 
 	if useDriver || parentRef != "" {

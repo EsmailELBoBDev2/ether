@@ -629,3 +629,43 @@ func (f *Filter) PluginScoreFloor() float64 {
 	}
 	return floor
 }
+
+// PluginRequiredTextFacets returns necessary indexed equalities from a
+// conjunctive allow rule. The caller still evaluates the complete policy.
+func (f *Filter) PluginRequiredTextFacets() []core.KindBrowseFacetAlt {
+	if f == nil || f.movieFallback != "hide" || f.showFallback != "hide" || len(f.rules) != 1 {
+		return nil
+	}
+	r := f.rules[0]
+	if r.action != "show" || (r.match == "any" && len(r.rules) > 1) {
+		return nil
+	}
+	var facets []core.KindBrowseFacetAlt
+	var visit func(condition)
+	visit = func(c condition) {
+		if c.field == "group" && c.op == "is" {
+			for _, child := range c.children {
+				visit(child)
+			}
+			return
+		}
+		const prefix = "EXISTS (SELECT 1 FROM plugin_item_fields f WHERE f.item_ref = i.item_ref AND f.field = ? AND f.v_text IN ("
+		if c.op != "is" || !strings.HasPrefix(c.field, "browse:") || !strings.HasPrefix(c.predicateSQL, prefix) || len(c.predicateArgs) < 2 {
+			return
+		}
+		field := strings.TrimPrefix(c.field, "browse:")
+		alt := core.KindBrowseFacetAlt{Field: field}
+		for _, raw := range c.predicateArgs[1:] {
+			value, ok := raw.(string)
+			if !ok {
+				return
+			}
+			alt.Values = append(alt.Values, value)
+		}
+		facets = append(facets, alt)
+	}
+	for _, c := range r.rules {
+		visit(c)
+	}
+	return facets
+}

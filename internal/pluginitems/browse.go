@@ -183,22 +183,42 @@ type browseDriver struct {
 }
 
 type browseQueryPlan struct {
-	driver       *browseDriver
-	collectionID int64
-	ratingCap    int
-	scoreFloor   int
-	libraryID    core.LibraryID
-	matchSort    string
-	baseWhere    string
-	baseArgs     []any
-	viewerID     int64
-	empty        bool
+	driver           *browseDriver
+	collectionDriver *browseDriver
+	collectionID     int64
+	ratingCap        int
+	scoreFloor       int
+	libraryID        core.LibraryID
+	matchSort        string
+	baseWhere        string
+	baseArgs         []any
+	viewerID         int64
+	empty            bool
 }
 
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int, offsets ...int) (string, []any) {
 	if p.collectionID > 0 {
 		from := collectionIndexSource(isPG, orderBy)
 		where, args := collectionPredicate(p.collectionID, p.libraryID)
+		if p.collectionDriver != nil {
+			offset := 0
+			if len(offsets) > 0 {
+				offset = offsets[0]
+			}
+			from = collectionFacetEntries(isPG, p.collectionDriver.cteSQL)
+			order := strings.ReplaceAll(orderBy, "i.", "r.")
+			if strings.Contains(order, " DESC,") {
+				order = strings.Replace(order, "r.item_ref ASC", "r.item_ref DESC", 1)
+			}
+			if strings.HasPrefix(cols, "i.") {
+				cols = collectionProjectedCols(cols)
+			}
+			scopeArgs := append(append([]any(nil), p.collectionDriver.cteArgs...), p.collectionID)
+			scopeArgs = append(scopeArgs, args...)
+			scopeArgs = append(scopeArgs, pageArgs...)
+			return "SELECT " + cols + " FROM " + from + " WHERE " + where + " AND " + pageWhere + " ORDER BY " + order + " LIMIT ? OFFSET ?",
+				append(scopeArgs, limitPlusOne, offset)
+		}
 		// Move the keyset to the same index that supplies the ordering.
 		baseLen := len(p.baseWhere)
 		keyset := pageWhere[baseLen:]
@@ -391,10 +411,12 @@ func (s *Service) buildBrowsePlan(
 	driveFacetFromSort := shouldDriveFacetFromSortIndex(tally, col, kind, desc, defaultDesc, level, q.Levels, q.AnyLevel, limit)
 
 	var (
-		filterWhere     strings.Builder
-		filterArgs      []any
-		driver          *browseDriver
-		driveFromFields bool
+		filterWhere       strings.Builder
+		filterArgs        []any
+		driver            *browseDriver
+		collectionDriver  *browseDriver
+		driveFromFields   bool
+		collectionClauses []browseFacetClause
 	)
 
 	if err := s.appendBrowseEmptyPlan(ctx, q.LibraryID, &filterWhere, &filterArgs, q.Empty, tally.emptyMatchFirst); err != nil {
@@ -431,6 +453,7 @@ func (s *Service) buildBrowsePlan(
 			if impossible {
 				return browseQueryPlan{empty: true}, nil
 			}
+			collectionClauses = clauses
 
 			driverIdx := -1
 			if parentRef == "" {
@@ -634,6 +657,21 @@ func (s *Service) buildBrowsePlan(
 	if err := s.appendVisibilityForViewer(ctx, &bw, &baseArgs, q.LibraryID, q.TabPolicy, false, viewerID); err != nil {
 		return browseQueryPlan{}, err
 	}
+	if q.CollectionID > 0 {
+		required := q.ScopePolicy.PluginRequiredTextFacets()
+		required = append(required, q.TabPolicy.PluginRequiredTextFacets()...)
+		if !q.Hidden {
+			required = append(required, q.Policy.PluginRequiredTextFacets()...)
+		}
+		for _, facet := range required {
+			collectionClauses = append(collectionClauses, browseFacetClause{kind: clauseText, key: facet.Field, vals: facet.Values})
+		}
+		var err error
+		collectionDriver, err = s.collectionFacetDriver(ctx, q, collectionClauses)
+		if err != nil {
+			return browseQueryPlan{}, err
+		}
+	}
 	var matchSort string
 	if len(tally.emptyMatchFirst) > 0 && driver == nil {
 		matchSort = col
@@ -643,11 +681,12 @@ func (s *Service) buildBrowsePlan(
 	}
 	return browseQueryPlan{
 		collectionID: q.CollectionID, libraryID: q.LibraryID, ratingCap: int(contentrating.EnforceLevelOf(q.MaxContentRating)), scoreFloor: int(max(q.TabPolicy.PluginScoreFloor(), q.ScopePolicy.PluginScoreFloor(), q.Policy.PluginScoreFloor())),
-		matchSort: matchSort,
-		driver:    driver,
-		baseWhere: bw.String(),
-		baseArgs:  baseArgs,
-		viewerID:  viewerID,
+		matchSort:        matchSort,
+		driver:           driver,
+		collectionDriver: collectionDriver,
+		baseWhere:        bw.String(),
+		baseArgs:         baseArgs,
+		viewerID:         viewerID,
 	}, nil
 }
 

@@ -1,8 +1,9 @@
 import { SubtabNav } from "../../../components/layout";
-import { Button, EmptyState, toast } from "@braedonsaunders/appkit-ui";
+import { Button, EmptyState, Popover, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowRight,
   Bookmark,
+  ChevronDown,
   LayoutGrid,
   Plus,
   List,
@@ -11,23 +12,153 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useApp } from "../../../app-context";
 import { Drawer } from "../../../components/Drawer";
 import { TitleSearch } from "../../../components/pickers";
 import { ErrorPanel, PosterSkeletons } from "../../../components/feedback";
 import { ToolbarPicker } from "../../../components/ToolbarPicker";
 import { localized, t, tn, tx } from "../../../i18n";
-import { api, apiFetch } from "../../../lib/api";
+import { api, apiFetch, errorMessage } from "../../../lib/api";
 import { useAsync, useDebouncedValue } from "../../../lib/hooks";
 import type { CollectionSpec } from "../../../lib/contract";
+import { normalizeSpec } from "../../../lib/rules";
+import { newCollectionHref } from "../../collections/links";
 import { CreateTitleDrawer, type ManualTitleSeed } from "./CreateTitleDrawer";
 import { UnmatchedFiles } from "./UnmatchedFiles";
 import { TitleInspector } from "./TitleInspector";
-import { CatalogueResults } from "./CatalogueResults";
+import { CatalogueResults, type CatalogueCard } from "./CatalogueResults";
+import {
+  appendHandPickedTitles,
+  canTakeHandPickedTitles,
+  newHandPickedCollectionSpec,
+} from "./collectionFromBrowse";
 import "./catalog.css";
 import { useCatalogAISearch } from "./useCatalogAISearch";
 import { CatalogFilterBar, compileQuery, readQuery } from "./CatalogFilterBar";
+
+function AddToCollectionPicker({
+  selected,
+  libraryScope,
+  disabled,
+  onAdded,
+}: {
+  selected: CatalogueCard[];
+  libraryScope?: { id?: number; type: string };
+  disabled?: boolean;
+  onAdded: () => void;
+}) {
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const collections = useAsync(
+    () => (open ? api.collections() : Promise.resolve<CollectionSpec[] | null>(null)),
+    [open],
+  );
+  const selectedTypes = useMemo(() => {
+    const types = new Set<string>();
+    for (const item of selected) {
+      if (item.type) types.add(item.type);
+    }
+    if (types.size === 0 && (libraryScope?.type === "movie" || libraryScope?.type === "show")) {
+      types.add(libraryScope.type);
+    }
+    return types;
+  }, [selected, libraryScope?.type]); // i18n: memo holds no copy
+  const eligible = useMemo(
+    () =>
+      (collections.data ?? [])
+        .map((c) => normalizeSpec(c))
+        .filter((c) => canTakeHandPickedTitles(c, selectedTypes)),
+    [collections.data, selectedTypes], // i18n: memo holds no copy
+  );
+
+  const pickCollection = async (choice: CollectionSpec) => {
+    if (!choice.id) return;
+    setSaving(true);
+    try {
+      const latest = normalizeSpec(await api.collection(choice.id));
+      const updated = appendHandPickedTitles(
+        latest,
+        selected.map((item) => item.key),
+      );
+      const saved = await api.updateCollection(choice.id, updated);
+      setOpen(false);
+      onAdded();
+      toast.success(t("Added to {name}", { name: saved.name || choice.name }));
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const createNew = () => {
+    setOpen(false);
+    const spec = newHandPickedCollectionSpec(selected, libraryScope?.type);
+    navigate(newCollectionHref(libraryScope?.id ? { fromLibrary: String(libraryScope.id) } : {}), {
+      state: { spec },
+    });
+  };
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if ((disabled || saving) && next) return;
+        setOpen(next);
+      }}
+      align="start"
+      side="bottom"
+      className="w-64 max-w-[calc(100vw-1rem)] p-1"
+      trigger={
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={disabled || saving}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen((prev) => !prev)}
+        >
+          {t("Add to collection")}
+          <ChevronDown size={13} className="shrink-0 text-fg-subtle" aria-hidden />
+        </Button>
+      }
+    >
+      <div role="menu" aria-label={t("Add to collection")} className="max-h-72 overflow-y-auto">
+        {collections.loading && !collections.data ? (
+          <p className="px-2.5 py-2 text-xs text-fg-muted">{t("Loading…")}</p>
+        ) : collections.error ? (
+          <p className="px-2.5 py-2 text-xs text-danger">{errorMessage(collections.error)}</p>
+        ) : (
+          eligible.map((choice) => (
+            <button
+              key={choice.id}
+              type="button"
+              role="menuitem"
+              disabled={saving}
+              onClick={() => void pickCollection(choice)}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-fg transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+            >
+              <span className="min-w-0 flex-1 truncate font-medium">{choice.name}</span>
+            </button>
+          ))
+        )}
+        {eligible.length > 0 ? <div className="my-1 border-t border-border" /> : null}
+        <button
+          type="button"
+          role="menuitem"
+          disabled={saving}
+          onClick={createNew}
+          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm font-medium text-fg transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+        >
+          <Plus size={14} className="shrink-0 text-fg-muted" aria-hidden />
+          <span className="min-w-0 flex-1 truncate">{t("New collection")}</span>
+        </button>
+      </div>
+    </Popover>
+  );
+}
 
 const PAGE_SIZE = 48;
 /** The most titles a collection browse shows (the preview's own cap). */
@@ -51,6 +182,7 @@ export function CatalogBrowser({
   heading,
   headerActions,
   libraryScope,
+  onAISpec,
 }: {
   heading?: string;
   headerActions?: ReactNode;
@@ -64,6 +196,7 @@ export function CatalogBrowser({
   };
   /** Browse one collection's titles, in its own order, instead of the catalogue. */
   collection?: CollectionSpec;
+  onAISpec?: (spec: CollectionSpec | null) => void;
   params: URLSearchParams;
   setParams: (p: URLSearchParams, options?: { replace?: boolean }) => void;
   refreshHealth: () => Promise<void>;
@@ -293,6 +426,9 @@ export function CatalogBrowser({
   const ai = useCatalogAISearch(cursorIdentity, query, type);
   const aiResult = !collection ? ai.result : null;
   const aiActive = !!aiResult;
+  useEffect(() => {
+    onAISpec?.(aiResult?.spec ?? null);
+  }, [aiResult?.spec, onAISpec]);
   useEffect(() => {
     if (
       !collection &&
@@ -771,6 +907,18 @@ export function CatalogBrowser({
               renderAction={watchButton}
               onVisibleKeys={setVisibleKeys}
               onBulkWatchlist={targets.length ? addBulkWatchlist : undefined}
+              renderSelectionAction={
+                !collection
+                  ? (selectedItems, clear, isBusy) => (
+                      <AddToCollectionPicker
+                        selected={selectedItems}
+                        libraryScope={libraryScope}
+                        disabled={isBusy}
+                        onAdded={clear}
+                      />
+                    )
+                  : undefined
+              }
             />
           )}
         </section>

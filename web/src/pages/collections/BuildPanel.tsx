@@ -6,14 +6,7 @@ import {
   Textarea,
   type ContextMenuEntry,
 } from "@braedonsaunders/appkit-ui";
-import {
-  ArrowDownWideNarrow,
-  ArrowUpNarrowWide,
-  Filter,
-  FilterX,
-  ListPlus,
-  Plus,
-} from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Filter, FilterX, ListPlus } from "lucide-react";
 import { useState } from "react";
 import { ActionMenu } from "../../components/ActionMenu";
 import { SectionHeading } from "../../components/feedback";
@@ -91,7 +84,6 @@ export function BuildPanel({
   popularityRange,
   previewTotal,
   previewCurrent,
-  onIncludeEverything,
   kidContext: viewerForKids,
 }: {
   spec: CollectionSpec;
@@ -102,7 +94,6 @@ export function BuildPanel({
   popularityRange?: { low: number; high: number };
   previewTotal?: number;
   previewCurrent?: boolean;
-  onIncludeEverything?: () => void;
   kidContext?: boolean;
 }) {
   const [ruleMenu, setRuleMenu] = useState<"rules" | "exclude" | null>(null);
@@ -421,30 +412,7 @@ export function BuildPanel({
           </div>
         ) : null}
         {spec.rules.length === 0 ? (
-          <EmptyHint
-            text={
-              onIncludeEverything
-                ? t("Add a rule to choose titles")
-                : t("No rules: every title from the sources is included.")
-            }
-            action={
-              <div className="flex flex-wrap gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setRules("rules", [...spec.rules, newRule("genre")])}
-                >
-                  <Plus size={14} /> {t("Add a genre rule")}
-                </Button>
-                {onIncludeEverything && (
-                  <Button type="button" variant="ghost" size="sm" onClick={onIncludeEverything}>
-                    {t("Include everything")}
-                  </Button>
-                )}
-              </div>
-            }
-          />
+          <EmptyHint text={t("No rules: every title from the sources is included.")} />
         ) : (
           <div className="space-y-2">
             {spec.rules.map((rule, i) => (
@@ -696,11 +664,10 @@ export function BuildPanel({
   );
 }
 
-function EmptyHint({ text, action }: { text: string; action?: React.ReactNode }) {
+function EmptyHint({ text }: { text: string }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border px-3 py-2.5 text-sm text-fg-muted">
       {text}
-      {action}
     </div>
   );
 }

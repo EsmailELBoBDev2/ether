@@ -1,6 +1,4 @@
-import { conditionsFromBrowse } from "./browser/RuleCondition";
-import { compileQuery, readQuery } from "./browser/catalogQuery";
-import { isRuleComplete } from "../../lib/rules";
+import { isRuleComplete, isSourceComplete, newSourceFromDescriptor } from "../../lib/rules";
 import { sourceName, sourceLabel } from "./CatalogueSources";
 import { Button, Input, toast } from "@braedonsaunders/appkit-ui";
 import {
@@ -31,7 +29,6 @@ import { LibraryMetadataSource } from "./LibraryMetadataSource";
 import { LocalFoldersDrawer } from "./LocalFoldersDrawer";
 import { TitlesComeFrom } from "./TitlesComeFrom";
 import { libraryListSourceID, LibraryListSourceFields } from "./LibraryListSource";
-import { isSourceComplete, newSourceFromDescriptor } from "../../lib/rules";
 import type { Source } from "../../lib/contract";
 import { textOf } from "../../lib/extend";
 
@@ -218,7 +215,7 @@ export function NewLibraryDrawer({
       <LibraryEditor
         listSource={listSource}
         allTitles
-        seed={new URLSearchParams({ type: listSource.mediaTypes[0] ?? "movie" })}
+        mediaType={listSource.mediaTypes[0] === "show" ? "show" : "movie"}
         onBack={() => setListSource(null)}
         onClose={onClose}
         onCreated={onCreated}
@@ -231,7 +228,7 @@ export function NewLibraryDrawer({
         sourceNames={[sourceLabel(selected)]}
         allTitles={step === "all"}
         initialName={selected.group === "arr" ? sourceName(selected) : undefined}
-        seed={new URLSearchParams({ type: selected.mediaTypes[0] ?? "movie" })}
+        mediaType={selected.mediaTypes[0] === "show" ? "show" : "movie"}
         onBack={() => setStep(selected.group === "arr" ? "source" : "narrow")}
         onClose={onClose}
         onCreated={onCreated}
@@ -458,7 +455,7 @@ export function LibraryEditor({
   initialName,
   sourceNames,
   sources,
-  seed,
+  mediaType = "movie",
   onBack,
   onClose,
   onCreated,
@@ -468,40 +465,15 @@ export function LibraryEditor({
   initialName?: string;
   listSource?: CatalogueSource;
   sources?: string[];
-  seed?: URLSearchParams;
+  mediaType?: "movie" | "show";
   onBack?: () => void;
   onClose: () => void;
   onCreated: (lib: Library) => void;
 }) {
-  const [seededRules] = useState<VisibilityRule[]>(() => {
-    const predicate = {
-      ...compileQuery(readQuery(seed?.get("filters") ?? null), seed?.get("viewer") ?? ""),
-      ...(seed?.get("genre") ? { genres: [seed.get("genre")] } : {}),
-      ...(seed?.get("decade")
-        ? { yearFrom: Number(seed.get("decade")), yearTo: Number(seed.get("decade")) + 9 }
-        : {}),
-      ...(seed?.get("q")?.trim() ? { query: seed.get("q")!.trim() } : {}),
-    };
-    // A type-only source choice is the full source pool. Only an actual
-    // saved browse predicate needs an initial Show rule and a Hide default.
-    const conditions = conditionsFromBrowse(predicate);
-    if (allTitles || conditions.length === 0) return [];
-    return [
-      {
-        name: "",
-        action: "show",
-        mediaType: seed?.get("type") === "show" ? "show" : "movie",
-        match: "all",
-        rules: conditions,
-      },
-    ];
-  });
-  const [rules, setRules] = useState(seededRules);
-  const [fallback, setFallback] = useState(seededRules.length ? "hide" : "show");
+  const [rules, setRules] = useState<VisibilityRule[]>([]);
+  const [fallback, setFallback] = useState("show");
   const [name, setName] = useState(initialName ?? "");
-  const [type, setType] = useState<"movie" | "show">(
-    seed?.get("type") === "show" ? "show" : "movie",
-  );
+  const [type, setType] = useState<"movie" | "show">(mediaType);
   const [list, setList] = useState<Source | null>(() =>
     listSource?.descriptor ? newSourceFromDescriptor(listSource.descriptor, type) : null,
   );

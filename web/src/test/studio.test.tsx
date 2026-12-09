@@ -124,13 +124,49 @@ describe("Collection Studio editor", () => {
     expect(await screen.findByRole("heading", { name: "Collections" }, WAIT)).toBeInTheDocument();
   });
 
+  it("stays on Collections with the new collection selected after saving and closing, even when opened with page context", async () => {
+    const { fake } = renderApp("/collections?page=home");
+    await screen.findByRole("heading", { name: "Collections" }, WAIT);
+
+    // Create + cancel stays on Collections.
+    fireEvent.click(screen.getByRole("button", { name: "New collection" }));
+    let drawer = await screen.findByRole("dialog", { name: "New collection" }, WAIT);
+    fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
+    expect(screen.getByRole("heading", { name: "Collections" })).toBeInTheDocument();
+
+    // Create + save (0 rules includes everything by default) + close stays on Collections.
+    fireEvent.click(screen.getByRole("button", { name: "New collection" }));
+    drawer = await screen.findByRole("dialog", { name: "New collection" }, WAIT);
+    fireEvent.change(await within(drawer).findByLabelText("Collection name", {}, WAIT), {
+      target: { value: "Sunday Classics" },
+    });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Build with rules" }));
+    expect(within(drawer).queryByRole("button", { name: "Add a genre rule" })).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: "Include everything" })).toBeNull();
+    await waitFor(() => expect(previewBodies(fake).length).toBeGreaterThan(0), WAIT);
+
+    fireEvent.click(within(drawer).getByRole("button", { name: /^Save$/ }));
+    const editDrawer = await screen.findByRole("dialog", { name: "Edit collection" }, WAIT);
+    fireEvent.click(within(editDrawer).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
+
+    expect(screen.getByRole("heading", { name: "Collections" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Sunday Classics" }, WAIT)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Preview Sunday Classics" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+  });
+
   it("keeps the new collection open when Escape follows a keyword selection", async () => {
     const user = userEvent.setup();
     renderApp("/collections/new?draft=keyword-escape");
     const drawer = await screen.findByRole("dialog", { name: "New collection" }, WAIT);
     const studio = within(drawer);
     fireEvent.click(await studio.findByRole("button", { name: "Build with rules" }, WAIT));
-    fireEvent.click(studio.getByRole("button", { name: "Include everything" }));
+    expect(studio.queryByRole("button", { name: "Add a genre rule" })).toBeNull();
+    expect(studio.queryByRole("button", { name: "Include everything" })).toBeNull();
     fireEvent.click(studio.getByRole("button", { name: /Add rule/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Keyword" }, WAIT));
     const search = await studio.findByRole("combobox", { name: "Rule 1 search" }, WAIT);
@@ -150,7 +186,8 @@ describe("Collection Studio editor", () => {
     fireEvent.change(name, { target: { value: "Late-night thrillers" } });
 
     fireEvent.click(screen.getByRole("button", { name: "Build with rules" }));
-    fireEvent.click(screen.getByRole("button", { name: "Include everything" }));
+    expect(screen.queryByRole("button", { name: "Add a genre rule" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Include everything" })).toBeNull();
     // The chosen catalogue preview arrives without any rules.
     await waitFor(() => expect(previewBodies(fake).length).toBeGreaterThan(0), WAIT);
     expect(
@@ -270,7 +307,6 @@ describe("Collection Studio editor", () => {
     const { fake } = renderApp("/collections/new?draft=air-sort");
     await screen.findByLabelText("Collection name", {}, WAIT);
     fireEvent.click(screen.getByRole("button", { name: "Build with rules" }));
-    fireEvent.click(screen.getByRole("button", { name: "Include everything" }));
     for (const [label, sort] of [
       ["Latest aired episode", "latestEpisode"],
       ["Latest season premiere", "latestSeasonPremiere"],

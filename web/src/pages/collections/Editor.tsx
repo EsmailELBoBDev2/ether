@@ -127,24 +127,18 @@ export default function CollectionEditor() {
   const [summary, setSummary] = useState(location.state?.described === true);
   const fromTemplates = location.state?.fromTemplates === true;
   const returnParams = new URLSearchParams(search.get("returnTo")?.split("?")[1]);
-  const originPage = returnParams.get("page");
+  const originPage = returnParams.get("page") ?? search.get("page");
+  const originEditing = returnParams.get("editing") ?? search.get("editing");
   const originLibrary = search.get("fromLibrary");
   const homeSlot =
     !id &&
-    originPage === "home" &&
+    returnParams.get("page") === "home" &&
     returnParams.has("before") &&
     returnParams.get("add") === "collection:";
-  const browseByDefault = !returnParams.get("editing");
+  const browseByDefault = !originEditing;
   const [browseChoice, setBrowseChoice] = useState(false);
   const templateName = (location.state as { name?: string } | null)?.name;
   const [buildChosen, setBuildChosen] = useState(false);
-  const includeEverything = search.has("allTitles");
-  const includeAllTitles = () => {
-    setBuildChosen(true);
-    const next = new URLSearchParams(search);
-    next.set("allTitles", "1");
-    setSearch(next, { replace: true, state: location.state });
-  };
   const [sortChosen, setSortChosen] = useState(false);
   const [newDraftId] = useState(() => search.get("draft") ?? `new-${Date.now().toString(36)}`);
 
@@ -315,7 +309,6 @@ export default function CollectionEditor() {
     !incoming &&
     !pluginSource &&
     !buildChosen &&
-    !includeEverything &&
     isBlankCollectionSpec({ ...spec, name: "", browseInApps: true, contentScope: undefined });
   const focusWork = useRef<"rules" | "titles" | null>(null);
   useEffect(() => {
@@ -331,15 +324,6 @@ export default function CollectionEditor() {
   const incompleteSource = !spec.sources.some(isSourceComplete);
   const emptyPicked = incompleteSource && spec.sources.some((s) => s.kind === "titles");
   const missingPerson = spec.sources.some((s) => s.kind === "tmdbPerson" && !isSourceComplete(s));
-  const needsRule =
-    isNew &&
-    !templateId &&
-    !incoming &&
-    !includeEverything &&
-    (!spec.releaseMode || spec.releaseMode === "released") &&
-    spec.sources.length === 1 &&
-    spec.sources[0]?.kind === "catalog" &&
-    ![...spec.rules, ...spec.exclude].some(isRuleComplete);
   const acclaimPreview = [
     "ether-row:acclaimed-unseen",
     "ether-row:genre-showcase",
@@ -349,7 +333,7 @@ export default function CollectionEditor() {
     acclaimPreview && !spec.rules.length && !spec.exclude.length
       ? t("There are no unwatched titles with high enough ratings for this row.")
       : undefined;
-  const hidePreview = choosingStart || incompleteSource || needsRule;
+  const hidePreview = choosingStart || incompleteSource;
   const usagePages = [
     ...new Set([...(usage.data ?? []).map((use) => use.pageName), ...(usage.pickedOn ?? [])]),
   ];
@@ -406,9 +390,6 @@ export default function CollectionEditor() {
   // ---- Persistence ------------------------------------------------------------
   const [saving, setSaving] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
-  const visibleProblems = problems.filter(
-    (problem) => needsRule || problem !== t("Add a rule to choose titles"),
-  );
   const [rebuilding, setRebuilding] = useState(false);
   const describePrompt = search.get("describe");
   const [describeOpen, setDescribeOpen] = useState(Boolean(describePrompt));
@@ -423,12 +404,14 @@ export default function CollectionEditor() {
   const placementPage =
     (location.state?.placementPage as string | undefined) ??
     originParams.get("page") ??
+    search.get("page") ??
     recommendationContext()?.page ??
     "home";
   const placementViewer =
     (location.state?.placementViewer as string | undefined) ??
     originParams.get("editing") ??
-    (origin ? "" : String(recommendationContext()?.viewer ?? ""));
+    search.get("editing") ??
+    (origin || search.has("page") ? "" : String(recommendationContext()?.viewer ?? ""));
   const placementPosition =
     (location.state?.placementPosition as string | undefined) ??
     originParams.get("position") ??
@@ -489,11 +472,6 @@ export default function CollectionEditor() {
           ? { ...spec, browseInApps: false }
           : spec;
       const found = specProblems(next);
-      if (!found.length && needsRule) {
-        setTab("build");
-        setBuildChosen(true);
-        found.push(t("Add a rule to choose titles"));
-      }
       setProblems(found);
       if (found.length) {
         toast.error(t("Not saved yet"), { description: found[0] });
@@ -538,10 +516,12 @@ export default function CollectionEditor() {
         else if (!id && saved.id) {
           const returnTo = search.get("returnTo");
           const backParams = new URLSearchParams(returnTo?.split("?")[1]);
+          const hasAddReturn = backParams.has("add");
           backParams.delete("add");
-          const back = returnTo?.startsWith("/recommendations?")
-            ? `?${new URLSearchParams({ back: `/recommendations?${backParams}` })}`
-            : "";
+          const back =
+            hasAddReturn && returnTo?.startsWith("/recommendations?")
+              ? `?${new URLSearchParams({ back: `/recommendations?${backParams}` })}`
+              : "";
           navigate(`/collections/${encodeURIComponent(saved.id)}${back}`, {
             replace: true,
             state: {
@@ -585,7 +565,6 @@ export default function CollectionEditor() {
       search,
       saving,
       browseChoice,
-      needsRule,
       placementPage,
       placementKey,
       viewerId,
@@ -954,6 +933,8 @@ export default function CollectionEditor() {
                     draftKey: dKey,
                     returnTo: search.get("returnTo"),
                     fromLibrary: originLibrary,
+                    page: search.get("page") ?? undefined,
+                    editing: search.get("editing") ?? undefined,
                     mediaType: spec.mediaType,
                   },
                 });
@@ -1005,7 +986,7 @@ export default function CollectionEditor() {
         </div>
       )}
 
-      {restored || visibleProblems.length ? (
+      {restored || problems.length ? (
         <div className="shrink-0 space-y-2 border-b border-border bg-surface px-3 py-2 sm:px-6">
           {restored ? (
             <Alert variant="info">
@@ -1021,12 +1002,12 @@ export default function CollectionEditor() {
               </AlertDescription>
             </Alert>
           ) : null}
-          {visibleProblems.length ? (
+          {problems.length ? (
             <Alert variant="warning">
               <AlertTitle>{t("Before you save")}</AlertTitle>
               <AlertDescription>
                 <ul className="list-disc pl-5">
-                  {visibleProblems.map((p) => (
+                  {problems.map((p) => (
                     <li key={p}>{p}</li>
                   ))}
                 </ul>
@@ -1123,7 +1104,6 @@ export default function CollectionEditor() {
                     onChooseSort={() => setSortChosen(true)}
                     popularityRange={previewCurrent ? preview?.popularityRange : undefined}
                     previewTotal={preview?.matchedTotal ?? preview?.total}
-                    onIncludeEverything={needsRule ? includeAllTitles : undefined}
                     previewCurrent={previewCurrent && !previewError}
                   />
                   <SchedulePanel spec={spec} update={update} />
@@ -1284,19 +1264,7 @@ export default function CollectionEditor() {
                     <AlertDescription>{t(w)}</AlertDescription>
                   </Alert>
                 ))}
-              {needsRule ? (
-                <EmptyState
-                  icon={<SearchX />}
-                  title={t("Add a rule to choose titles")}
-                  action={
-                    !wide ? (
-                      <Button variant="outline" onClick={includeAllTitles}>
-                        {t("Include everything")}
-                      </Button>
-                    ) : undefined
-                  }
-                />
-              ) : emptyPicked ? (
+              {emptyPicked ? (
                 <EmptyState icon={<SearchX />} title={t("Add titles to see them here")} />
               ) : incompleteSource ? (
                 <EmptyState
@@ -1363,6 +1331,7 @@ export default function CollectionEditor() {
           }
           if (isNew) clearDraft(dKey);
           navigate(`/collections/${encodeURIComponent(saved.id!)}`, {
+            replace: isNew,
             state: {
               savedCollection: saved.id,
               described: true,

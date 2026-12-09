@@ -142,15 +142,58 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 	return out, nil
 }
 
-// filesNeedingIdentify lists unmatched video/disc files in a directory, for
-// the wave-2 wiring to hand to the Identifier.
-func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string) ([]File, error) {
+// dirsNeedingIdentify finds files that need another pass even if the scanner
+// skipped their directory because its contents have not changed.
+func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, hasArr func(string) bool) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT dir, relpath, match_state, match_source, title_key FROM local_files
+		WHERE root_id=? AND missing_since=0 AND manual=0 AND unreadable=0
+		AND match_source<>'arr' AND match_state<>'ignored' AND kind IN (?,?,?)`,
+		rootID, int(KindVideo), int(KindDisc), int(KindStrm))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var dirs []string
+	seen := map[string]bool{}
+	for rows.Next() {
+		var dir string
+		var f File
+		if err := rows.Scan(&dir, &f.RelPath, &f.MatchState, &f.MatchSource, &f.TitleKey); err != nil {
+			return nil, err
+		}
+		if !seen[dir] && needsIdentify(f, hasArr) {
+			seen[dir] = true
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs, rows.Err()
+}
+
+func needsIdentify(f File, hasArr func(string) bool) bool {
+	switch f.MatchState {
+	case StateUnmatched, StateNeedsLook:
+		return true
+	case StateMatched:
+		return (f.MatchSource == "nfo" && f.TitleKey == 0) ||
+			(f.MatchSource != "arr" && hasArr(f.RelPath))
+	case StatePersonal:
+		return hasArr(f.RelPath)
+	default:
+		return false
+	}
+}
+
+// filesNeedingIdentify lists unresolved files and their sidecar context.
+func (s *Service) filesNeedingIdentify(ctx context.Context, rootID int64, dir string, hasArr func(string) bool) ([]File, error) {
 	files, err := s.ListFilesInDir(ctx, rootID, dir)
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(files, func(f File) bool {
-		return f.MatchState != StateUnmatched || !f.MissingSince.IsZero()
+		// Automatically ignored videos can be secondary parts of a stack.
+		// Keep them in the identifier's input so retries can rebuild it.
+		partContext := f.MatchState == StateIgnored && (f.Kind == KindVideo || f.Kind == KindStrm)
+		return f.Manual || f.Unreadable || !f.MissingSince.IsZero() || (!partContext && !needsIdentify(f, hasArr))
 	}), nil
 }
 

@@ -81,7 +81,8 @@ func TestRunnerEndToEnd(t *testing.T) {
 	episodePath := writeFile(t, dir, "Breaking Bad/Season 01/Breaking Bad - S01E01 - Pilot.mkv", video)
 	writeFile(t, dir, "Family/beach day.mp4", video)
 	writeFile(t, dir, "Odd/odd.mkv", video)
-	writeFile(t, dir, "Odd/movie.nfo", `<movie><uniqueid type="tmdb">27205</uniqueid></movie>`)
+	writeFile(t, dir, "Odd/odd.nfo", `<movie><title>Inception</title></movie>`)
+	writeFile(t, dir, "Odd/movie.nfo", `<movie><uniqueid type="imdb">tt1375666</uniqueid></movie>`)
 	writeFile(t, dir, "arr.mkv", video)
 
 	now := time.Unix(1_700_000_000, 0).UTC()
@@ -118,6 +119,12 @@ func TestRunnerEndToEnd(t *testing.T) {
 			return map[string]identify.ArrInfo{
 				"arr.mkv": {IDs: identify.IDs{TMDB: 603}, Kind: "movie"},
 			}, nil
+		},
+		ResolveNFO: func(_ context.Context, ids identify.IDs, kind string) int64 {
+			if ids.IMDB == "tt1375666" && kind == "movie" {
+				return 27205
+			}
+			return 0
 		},
 		Materialize: func(_ context.Context, titles []localmedia.MatchedTitle) {
 			materialized = append(materialized, titles...)
@@ -371,5 +378,34 @@ func TestImportedMatchesUTF8FolderAndEpisodeSeasonMaterialization(t *testing.T) 
 	}
 	if len(scanFinishedRoots) != 1 || scanFinishedRoots[0] != root.ID {
 		t.Fatalf("OnScanFinished roots = %v, want [%d]", scanFinishedRoots, root.ID)
+	}
+}
+
+func TestManualMatchProbeStartsOnPlay(t *testing.T) {
+	ctx := context.Background()
+	_, svc := openSvcDB(t, localmedia.Options{})
+	root, err := svc.CreateRoot(ctx, 7, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(t, svc, root.ID, "m/film.mkv", 1)
+	file := onlyFile(t, svc, root.ID, "m")
+	runner := localmedia.NewRunner(svc, localmedia.RunnerOptions{
+		ProbeFile: func(context.Context, string) (localmedia.Probe, error) {
+			return localmedia.NewProbe(core.MediaInfo{Duration: time.Hour}), nil
+		},
+	})
+	match := localmedia.ManualMatch{Kind: "movie", Candidate: &localmedia.Candidate{TMDB: 603}}
+	if err := svc.ResolveNeedsLook(ctx, file.ID, match); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := svc.GetFile(ctx, file.ID)
+	if err != nil || !saved.Manual || saved.TitleKey != core.MovieKey(603) || saved.Probe != "" {
+		t.Fatalf("manual match did not save independently of the probe: %+v, %v", saved, err)
+	}
+	runner.NotifyPlayed(file.ID)
+	runner.Close()
+	if probe, ok, err := svc.FileProbe(ctx, file.ID); err != nil || !ok || probe.Info.Duration != time.Hour {
+		t.Fatalf("played file probe: %+v, %v, %v", probe, ok, err)
 	}
 }

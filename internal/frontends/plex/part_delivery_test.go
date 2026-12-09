@@ -321,6 +321,44 @@ func TestPartDeliveryRelaysHeaderAuthenticatedRead(t *testing.T) {
 	}
 }
 
+// The test client drops its token on the cross-origin hop but keeps it
+// on the same-origin grant request.
+func TestPartDeliveryMeasuredTokenHeader(t *testing.T) {
+	previous := plexTokenRedirectClients
+	plexTokenRedirectClients = []plexTokenRedirectClient{{
+		userAgentProduct: "TestPlex/1.2.3", product: "Test Plex", platform: "Test OS",
+	}}
+	t.Cleanup(func() { plexTokenRedirectClients = previous })
+	f, _, _ := deliveryFixture(t, config.DeliveryRedirect)
+	headers := []string{
+		"X-Plex-Token", ownerToken, "X-Plex-Product", "Test Plex", "X-Plex-Platform", "Test OS",
+		"User-Agent", "Mozilla/5.0 (Test OS)TestPlex/1.2.3", "Range", "bytes=0-9",
+	}
+	for _, extra := range [][]string{
+		{"User-Agent", "TestPlex/1.2.30"},
+		{"X-Plex-Platform", "Other OS"},
+		{"Cookie", "session=additional-credential"},
+	} {
+		rec := nativeGet(t, f, deliveryPartPath, append(headers, extra...)...)
+		if rec.Code != http.StatusPartialContent || rec.Header().Get("Location") != "" {
+			t.Fatalf("unmeasured %s gave status %d, want 206 relay", extra[0], rec.Code)
+		}
+	}
+	first := nativeGet(t, f, deliveryPartPath, headers...)
+	location := first.Header().Get("Location")
+	if first.Code != http.StatusTemporaryRedirect || !strings.HasPrefix(location, deliveryPartPath+"?"+deliveryGrantParam+"=") {
+		t.Fatalf("first hop gave status %d and location %q, want a same-origin grant", first.Code, location)
+	}
+	second := nativeGet(t, f, location, headers...)
+	if second.Code != http.StatusTemporaryRedirect || second.Header().Get("Location") != deliveryFixtureLink("hd") {
+		t.Fatalf("second hop gave status %d and location %q, want provider", second.Code, second.Header().Get("Location"))
+	}
+	replay := nativeGet(t, f, location, headers...)
+	if replay.Code != http.StatusPartialContent || replay.Header().Get("Location") != "" {
+		t.Fatalf("spent grant gave status %d, want 206 relay with the valid account credential", replay.Code)
+	}
+}
+
 func TestPartDeliveryRelaysDownloadAndHead(t *testing.T) {
 	f, _, _ := deliveryFixture(t, config.DeliveryRedirect)
 	rec := nativeGet(t, f, deliveryPartPath+"?X-Plex-Token="+ownerToken+"&download=1")

@@ -191,14 +191,65 @@ func collectionItemJoin(isPG bool, from string) string {
 	return from + " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=r.item_ref"
 }
 
-func collectionIndexSource(isPG bool, orderBy string) string {
+func collectionIndexTable(isPG bool, orderBy string) string {
 	from := "plugin_collection_items r"
-	if !isPG && strings.Contains(orderBy, ",") {
-		fields := strings.Fields(orderBy)
-		column := strings.TrimPrefix(fields[0], "i.")
-		from += " INDEXED BY plugin_collection_" + column + "_asc"
+	if !isPG {
+		index := "plugin_collection_ref_order"
+		if strings.Contains(orderBy, ",") {
+			fields := strings.Fields(orderBy)
+			column := strings.TrimPrefix(fields[0], "i.")
+			index = "plugin_collection_" + column + "_asc"
+		}
+		from += " INDEXED BY " + index
 	}
-	return collectionItemJoin(isPG, from)
+	return from
+}
+
+func collectionIndexSource(isPG bool, orderBy string) string {
+	if orderBy == "" {
+		return collectionItemJoin(isPG, "plugin_collection_items r")
+	}
+	return collectionItemJoin(isPG, collectionIndexTable(isPG, orderBy))
+}
+
+func (p browseQueryPlan) collectionWindowSQL(isPG bool, orderBy, keyset string, keyArgs []any, limit int) (string, []any) {
+	where, args := collectionPredicate(p.collectionID, p.libraryID)
+	order := strings.ReplaceAll(orderBy, "i.", "r.")
+	if strings.Contains(order, " DESC,") {
+		order = strings.Replace(order, "r.item_ref ASC", "r.item_ref DESC", 1)
+	}
+	return "SELECT r.* FROM " + collectionIndexTable(isPG, orderBy) + " WHERE " + where + keyset + " ORDER BY " + order + " LIMIT ?",
+		append(append(args, keyArgs...), limit)
+}
+
+// collectionWindowCursor reaches only the fixed window's boundary. It lets a
+// caller continue after a window whose members all failed visibility checks.
+func (s *Service) collectionWindowCursor(ctx context.Context, p browseQueryPlan, order, keyset string, args []any, col, kind string, desc bool) (string, error) {
+	window, params := p.collectionWindowSQL(store.DialectOf(s.db) == store.Postgres, order, keyset, args, CollectionSearchBudget+1)
+	rows, err := s.db.QueryContext(ctx, "SELECT item_ref,"+col+" FROM ("+window+") candidates LIMIT 2 OFFSET ?", append(params, CollectionSearchBudget-1)...)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return "", rows.Err()
+	}
+	var ref string
+	var v browseSortValue
+	var value any = &v.Int
+	if kind == "str" {
+		value = &v.Str
+	}
+	if kind == "float" {
+		value = &v.Float
+	}
+	if err := rows.Scan(&ref, value); err != nil {
+		return "", err
+	}
+	if !rows.Next() {
+		return "", rows.Err()
+	}
+	return encodeBrowseCursor(newBrowseCursor(col, desc, ref, v)), nil
 }
 
 func collectionPredicate(collectionID int64, libraryID core.LibraryID) (string, []any) {

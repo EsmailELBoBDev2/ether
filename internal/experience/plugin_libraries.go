@@ -1541,6 +1541,20 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			if err != nil {
 				return core.Page{}, err
 			}
+			if lib.Source == core.LibraryCollection && page.NextCursor != "" && len(page.Items) < limit {
+				// Filtered membership can yield fewer rows than the client
+				// requested. Continue briefly, retaining the cursor for the
+				// next page if the bounded search still has room to run.
+				for windows := 0; windows < 2 && page.NextCursor != "" && len(page.Items) < limit; windows++ {
+					more, err := s.d.PluginLibraries.Browse(ctx, lib, q, page.NextCursor, limit-len(page.Items))
+					if err != nil {
+						return core.Page{}, err
+					}
+					page.Items = append(page.Items, more.Items...)
+					page.NextCursor = more.NextCursor
+				}
+				page.Total = max(page.Total, offset+len(page.Items))
+			}
 			checkpoint(offset+len(page.Items), page.NextCursor)
 			if page.Items == nil {
 				page.Items = []core.Title{}

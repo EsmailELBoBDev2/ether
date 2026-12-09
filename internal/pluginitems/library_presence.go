@@ -20,11 +20,17 @@ func (s *Service) HasRatedItems(ctx context.Context, q BrowseQuery) (bool, error
 		return false, err
 	}
 	if q.MemberRefs != nil || q.CollectionID > 0 {
+		plan.collectionWindow = q.CollectionID > 0
 		query, args := plan.pageSQLAndArgs(store.DialectOf(s.db) == store.Postgres,
 			"i.item_ref", plan.baseWhere, plan.baseArgs, "i.item_ref", 1)
 		var present bool
 		err := s.db.QueryRowContext(ctx, "SELECT EXISTS ("+query+")", args...).Scan(&present)
-		return present, err
+		if err != nil || present || q.CollectionID == 0 {
+			return present, err
+		}
+		known, err := s.CollectionMemberTally(ctx, q)
+		// A limited probe cannot exclude a later visible member.
+		return known > CollectionSearchBudget, err
 	}
 	where, args := plan.fullWhereAndArgs()
 	gen, minute := s.writeGen.Load(), s.countMinuteBucket()

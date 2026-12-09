@@ -184,14 +184,15 @@ type browseDriver struct {
 }
 
 type browseQueryPlan struct {
-	driver       *browseDriver
-	collectionID int64
-	libraryID    core.LibraryID
-	matchSort    string
-	baseWhere    string
-	baseArgs     []any
-	viewerID     int64
-	empty        bool
+	driver           *browseDriver
+	collectionID     int64
+	collectionWindow bool
+	libraryID        core.LibraryID
+	matchSort        string
+	baseWhere        string
+	baseArgs         []any
+	viewerID         int64
+	empty            bool
 }
 
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int) (string, []any) {
@@ -204,6 +205,12 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 		order := strings.ReplaceAll(orderBy, "i.", "r.")
 		if strings.Contains(order, ",") && strings.Contains(order, " DESC,") {
 			order = strings.Replace(order, "r.item_ref ASC", "r.item_ref DESC", 1)
+		}
+		if p.collectionWindow {
+			window, windowArgs := p.collectionWindowSQL(isPG, orderBy, keyset, pageArgs[len(p.baseArgs):], CollectionSearchBudget)
+			from = collectionItemJoin(isPG, "("+window+") r")
+			return "SELECT " + cols + " FROM " + from + " WHERE " + p.baseWhere + " ORDER BY " + order + " LIMIT ?",
+				append(append(windowArgs, p.baseArgs...), limitPlusOne)
 		}
 		return "SELECT " + cols + " FROM " + from + " WHERE " + where + " AND " + p.baseWhere + keyset + " ORDER BY " + order + " LIMIT ?",
 			append(append(args, pageArgs...), limitPlusOne)
@@ -700,6 +707,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 		pageArgs = append(pageArgs, args...)
 	}
 
+	plan.collectionWindow = q.CollectionID > 0 && !tally.totalExact
 	orderBy := browseOrderBy(col, desc)
 	isPG := store.DialectOf(s.db) == store.Postgres
 	querySQL, queryArgs := plan.pageSQLAndArgs(isPG, prefixedItemCols("i."), pageWhere, pageArgs, orderBy, limit+1)
@@ -719,6 +727,15 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 			Float: last.Rating,
 		})
 		nextCursor = encodeBrowseCursor(cur)
+	}
+
+	if plan.collectionWindow && nextCursor == "" {
+		var err error
+		nextCursor, err = s.collectionWindowCursor(ctx, plan, orderBy, pageWhere[len(plan.baseWhere):],
+			pageArgs[len(plan.baseArgs):], col, kind, desc)
+		if err != nil {
+			return BrowsePage{}, err
+		}
 	}
 
 	if len(items) > 0 {
@@ -1413,11 +1430,11 @@ func (s *Service) resolveBrowseTotal(
 	if tally.totalExact {
 		return tally.total, true, nil
 	}
-	if singlePage {
-		return itemCount, true, nil
-	}
 	if q.CollectionID > 0 {
 		return itemCount, false, nil
+	}
+	if singlePage {
+		return itemCount, true, nil
 	}
 
 	isPG := store.DialectOf(s.db) == store.Postgres

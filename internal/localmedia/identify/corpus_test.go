@@ -476,6 +476,12 @@ func corpusRows() []row {
 			want: []want{{rel: "The Matrix (1999)/Featurettes/The Matrix (1999) Revisited.mkv", kind: "extra", extraType: "featurette", extraOf: "The Matrix (1999)"}}},
 		{name: "episode extra suffix in show folder", entries: []string{"v:Breaking Bad/Breaking Bad -trailer.mkv"},
 			want: []want{{rel: "Breaking Bad/Breaking Bad -trailer.mkv", kind: "extra", extraType: "trailer", extraOf: "Breaking Bad"}}},
+		{name: "10x10 is a movie title not s10e10", entries: []string{"v:1917 (2019)/1917 (2019).mkv", "v:10x10 (2019).mkv"},
+			want: []want{
+				{rel: "1917 (2019)/1917 (2019).mkv", kind: "movie", tmdb: 530915},
+				{rel: "10x10 (2019).mkv", kind: "movie", needsLook: true}}},
+		{name: "candidate year disambiguator stripped", entries: []string{"v:Dark/Season 01/Dark - S01E01.mkv"},
+			want: []want{{rel: "Dark/Season 01/Dark - S01E01.mkv", kind: "episode", tmdb: 70523, season: 1, eps: []int{1}}}},
 
 		// ---- Mixed folder ----
 		{name: "mixed root", entries: []string{
@@ -645,5 +651,31 @@ func TestTagVariants(t *testing.T) {
 	}
 	if !strings.Contains(stripTags("Movie {tmdb-603}"), "Movie") || strings.Contains(stripTags("Movie {tmdb-603}"), "603") {
 		t.Errorf("stripTags broken: %q", stripTags("Movie {tmdb-603}"))
+	}
+}
+
+func TestTitleSimilarityEdgeCases(t *testing.T) {
+	high := [][2]string{
+		{"310 to Yuma", "3:10 to Yuma"},
+		{"S W A T", "S.W.A.T."},
+		{"Chicago P D", "Chicago P.D."},
+		{"Nashville", "Nashville (2012)"},
+		{"Big Show", "Big Show (US)"},
+		{"The Matrix", "The Matrix"},
+	}
+	for _, c := range high {
+		if got := titleSimilarity(c[0], c[1]); got < 0.99 {
+			t.Errorf("titleSimilarity(%q,%q) = %.2f, want ~1", c[0], c[1], got)
+		}
+	}
+	low := [][2]string{
+		{"Blade Runner", "Blade Runner 2049"},
+		{"Movie", "Movie 2"},
+		{"Cats", "Dogs"},
+	}
+	for _, c := range low {
+		if got := titleSimilarity(c[0], c[1]); got > 0.6 {
+			t.Errorf("titleSimilarity(%q,%q) = %.2f, want <=0.6", c[0], c[1], got)
+		}
 	}
 }

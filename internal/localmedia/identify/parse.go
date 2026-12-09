@@ -35,11 +35,12 @@ var (
 	reSeasonFolder = regexp.MustCompile(`(?i)^(?:season|series|staffel|saison|temporada|s)\s*0*(\d{1,3})$`)
 	reBareSeason   = regexp.MustCompile(`^0*(\d{1,2})$`)
 
-	reSE       = regexp.MustCompile(`(?i)(?:^|[\s._\-(\[])(?:ep)?S(\d{1,4})E(\d{1,4})((?:\s*-?\s*E\s*\d{1,4}|\s*-\s*\d{1,4})*)`)
-	reXEp      = regexp.MustCompile(`(?i)(?:^|[\s._\-(\[])(\d{1,2})x(\d{1,3})(?:$|[\s._\-)\]])`)
-	reDate     = regexp.MustCompile(`(?:^|[\s._\-])((?:19|20)\d{2})[-.](0[1-9]|1[0-2])[-.](0[1-9]|[12]\d|3[01])(?:$|[\s._\-])`)
-	reYearPar  = regexp.MustCompile(`\((\d{4})\)`)
-	reYearBare = regexp.MustCompile(`(?:^|[\s._\-])((?:19|20)\d{2})(?:$|[\s._\-)\]])`)
+	reSE         = regexp.MustCompile(`(?i)(?:^|[\s._\-(\[])(?:ep)?S(\d{1,4})E(\d{1,4})((?:\s*-?\s*E\s*\d{1,4}|\s*-\s*\d{1,4})*)`)
+	reXEp        = regexp.MustCompile(`(?i)(?:^|[\s._\-(\[])(\d{1,2})x(\d{1,3})(?:$|[\s._\-)\]])`)
+	reLoneXTitle = regexp.MustCompile(`(?i)^\d{1,3}x\d{1,3}$`)
+	reDate       = regexp.MustCompile(`(?:^|[\s._\-])((?:19|20)\d{2})[-.](0[1-9]|1[0-2])[-.](0[1-9]|[12]\d|3[01])(?:$|[\s._\-])`)
+	reYearPar    = regexp.MustCompile(`\((\d{4})\)`)
+	reYearBare   = regexp.MustCompile(`(?:^|[\s._\-])((?:19|20)\d{2})(?:$|[\s._\-)\]])`)
 	// Fansub / anime absolute: "[Group] Show - 101", "Show - 101 [1080p]".
 	reFansubGroup = regexp.MustCompile(`^\s*\[([^\]]+)\]\s*`)
 	reAbsTail     = regexp.MustCompile(`[\s._]*[-–—][\s._]*(\d{1,4})\s*(?:v\d+)?\s*(?:\[|\(|$)`)
@@ -152,7 +153,7 @@ func titleYearFromName(name string) (title string, year int) {
 // parseEpisodesFromStem extracts S/E, multi-episode ranges, 1x02 and
 // date forms from a spaced stem. It returns the text before the match
 // (the show title candidate) too.
-func parseEpisodeMarker(stem string) (season int, episodes []int, airDate, before string, ok bool) {
+func parseEpisodeMarker(stem string, folderSeason int) (season int, episodes []int, airDate, before string, ok bool) {
 	season = -1
 	if loc := reSE.FindStringSubmatchIndex(stem); loc != nil {
 		season, _ = strconv.Atoi(stem[loc[2]:loc[3]])
@@ -185,9 +186,14 @@ func parseEpisodeMarker(stem string) (season int, episodes []int, airDate, befor
 		return -1, nil, airDate, stem[:loc[0]], true
 	}
 	if loc := reXEp.FindStringSubmatchIndex(stem); loc != nil {
-		season, _ = strconv.Atoi(stem[loc[2]:loc[3]])
-		ep, _ := strconv.Atoi(stem[loc[4]:loc[5]])
-		return season, []int{ep}, "", stem[:loc[0]], true
+		// "10x10" alone is a movie title, not season 10 episode 10: a
+		// 1x02 marker needs a show title before it, or a season folder
+		// around it, to count.
+		if cleanTitleText(stem[:loc[0]]) != "" || folderSeason >= 0 {
+			season, _ = strconv.Atoi(stem[loc[2]:loc[3]])
+			ep, _ := strconv.Atoi(stem[loc[4]:loc[5]])
+			return season, []int{ep}, "", stem[:loc[0]], true
+		}
 	}
 	return -1, nil, "", "", false
 }
@@ -230,8 +236,11 @@ func parseStem(stem, folderTitle string, folderYear, folderSeason int) parsedNam
 	}
 	p.Height = info.Height
 
-	season, episodes, airDate, before, hasMarker := parseEpisodeMarker(work)
-	if !hasMarker && len(info.Episodes) > 0 {
+	season, episodes, airDate, before, hasMarker := parseEpisodeMarker(work, folderSeason)
+	// A lone "10x10" token is a title, not an episode marker, however
+	// releaseparse reads it.
+	loneXTitle := reLoneXTitle.MatchString(strings.TrimSpace(reYearPar.ReplaceAllString(work, "")))
+	if !hasMarker && len(info.Episodes) > 0 && !loneXTitle {
 		hasMarker = true
 		episodes = info.Episodes
 		if len(info.Seasons) > 0 {

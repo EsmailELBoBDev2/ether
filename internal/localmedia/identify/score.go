@@ -2,6 +2,7 @@ package identify
 
 import (
 	"context"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -13,12 +14,18 @@ import (
 // match at 1 and a penalty when a distinguishing number (a sequel
 // count, "2049") is present on one side only.
 func titleSimilarity(parsed, candidate string) float64 {
-	a := releaseparse.NormalizeTitle(parsed)
-	b := releaseparse.NormalizeTitle(candidate)
+	a := releaseparse.NormalizeTitle(stripDisambiguator(parsed))
+	b := releaseparse.NormalizeTitle(stripDisambiguator(candidate))
 	if a == "" || b == "" {
 		return 0
 	}
 	if a == b {
+		return 1
+	}
+	// Folder-safe titles drop the colon in times and ratios ("3:10"
+	// becomes "310"), and spaced acronyms ("S W A T") lose their
+	// dots, so also compare with digit and letter groups squashed.
+	if squashLetters(squashDigits(a)) == squashLetters(squashDigits(b)) {
 		return 1
 	}
 	ta := tokenSet(a)
@@ -49,6 +56,63 @@ func titleSimilarity(parsed, candidate string) float64 {
 		dice *= 0.5
 	}
 	return dice
+}
+
+// reParenSuffix matches the disambiguators title databases append:
+// a trailing "(2012)" year or "(US)" country. They are not part of
+// the title a folder carries, and the year would otherwise read as a
+// sequel number.
+var reParenSuffix = regexp.MustCompile(`\s*\((?:(?:19|20)\d{2}|[A-Za-z]{2})\)\s*$`)
+
+func stripDisambiguator(s string) string {
+	for reParenSuffix.MatchString(s) {
+		s = reParenSuffix.ReplaceAllString(s, "")
+	}
+	return s
+}
+
+// squashLetters joins runs of single-letter tokens: "s w a t" ->
+// "swat", "chicago p d" -> "chicago pd".
+func squashLetters(s string) string {
+	fields := strings.Fields(s)
+	out := fields[:0]
+	singleRun := false // previous output token grew from single letters
+	for _, f := range fields {
+		if len(f) == 1 && singleRun {
+			out[len(out)-1] += f
+			continue
+		}
+		out = append(out, f)
+		singleRun = len(f) == 1
+	}
+	return strings.Join(out, " ")
+}
+
+// squashDigits joins adjacent digit tokens: "3 10 to yuma" ->
+// "310 to yuma".
+func squashDigits(s string) string {
+	fields := strings.Fields(s)
+	out := fields[:0]
+	for _, f := range fields {
+		if len(out) > 0 && isDigits(f) && isDigits(out[len(out)-1]) {
+			out[len(out)-1] += f
+			continue
+		}
+		out = append(out, f)
+	}
+	return strings.Join(out, " ")
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func tokenSet(s string) map[string]bool {

@@ -29,7 +29,7 @@ func TestLocalFoldersCatalogueMembership(t *testing.T) {
 
 	var changed atomic.Int32
 	lm, err := localmedia.New(db, localmedia.Options{
-		OnMembershipChanged: func() {
+		OnMembershipChanged: func(core.LibraryID) {
 			changed.Add(1)
 			c.CatalogueSourcesChanged()
 		},

@@ -458,7 +458,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			g.historyReason = g.res.SelectionDetail
 		}
 		if s.offlineOriginal == nil {
-			m.startGenerationFills(g)
+			m.startGenerationFills(g.ctx, g)
 		}
 		if g.res != nil && (s.caps.Protocol == "vela" || g.res.SelectionDetail != "" || len(tried) > 0) {
 			m.recordSourceSelection(s, g, profile, tried)
@@ -1860,7 +1860,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		return nil, fmt.Errorf("probe %s: %w: runtime doesn't match this title", res.Release.Name, errRuntimeMismatchDeferred)
 	}
 	if !generationFillsDeferred(ctx) {
-		m.startGenerationFills(g)
+		m.startGenerationFills(g.ctx, g)
 	}
 	return g, nil
 }
@@ -1868,7 +1868,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 // startGenerationFills starts the deferred keyframe-index and trailer fills
 // once a probed generation has been chosen rather than set aside as a
 // candidate-selection fallback.
-func (m *Manager) startGenerationFills(g *generation) {
+func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 	if g == nil {
 		return
 	}
@@ -1879,14 +1879,14 @@ func (m *Manager) startGenerationFills(g *generation) {
 	if needIndex {
 		// Play never waits for the container index: publish now and fill
 		// TimeMap.Points / MediaInfo.Keyframes in the background.
-		m.startIndexFill(g)
+		m.startIndexFill(ctx, g)
 	} else {
 		g.markIndexReady()
 	}
 	if needTrailer {
 		// Persisted facts predate any tail fill; it only fills facts
 		// that are still unknown, so a running decision never changes.
-		m.startTrailerFill(g)
+		m.startTrailerFill(ctx, g)
 	}
 }
 
@@ -1959,8 +1959,8 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 // startTrailerFill reads Matroska facts kept after the media (tail
 // chapters, per-track statistics) off the Play path and merges only
 // facts that were unknown, so a running decision never changes.
-func (m *Manager) startTrailerFill(g *generation) {
-	if core.IsBackgroundAnalysis(g.ctx) {
+func (m *Manager) startTrailerFill(parent context.Context, g *generation) {
+	if parent.Err() != nil || core.IsBackgroundAnalysis(parent) {
 		return
 	}
 	if m.deps.NativeTrailer == nil || !g.acquire() {
@@ -1983,11 +1983,14 @@ func (m *Manager) startTrailerFill(g *generation) {
 		// waiting lets it share that fetch instead of competing with it.
 		select {
 		case <-g.indexReady:
-		case <-g.ctx.Done():
+		case <-parent.Done():
 			return
 		}
-		ctx, cancel := context.WithTimeout(g.ctx, m.opts.IndexTimeout)
+		ctx, cancel := context.WithTimeout(parent, m.opts.IndexTimeout)
 		defer cancel()
+		if ctx.Err() != nil {
+			return
+		}
 		info := g.infoSnapshot()
 		if !m.deps.NativeTrailer(core.WithReadOrigin(ctx, "playback.trailer", "container facts"), g.src, &info) {
 			return
@@ -2145,8 +2148,8 @@ func probeDifference(native, ref core.MediaInfo) string {
 // startIndexFill reads the container keyframe index off the critical path
 // and installs it on the generation (and the session's virtual map when
 // this generation defines it) once read.
-func (m *Manager) startIndexFill(g *generation) {
-	if core.IsBackgroundAnalysis(g.ctx) {
+func (m *Manager) startIndexFill(parent context.Context, g *generation) {
+	if parent.Err() != nil || core.IsBackgroundAnalysis(parent) {
 		g.markIndexReady()
 		return
 	}
@@ -2169,8 +2172,11 @@ func (m *Manager) startIndexFill(g *generation) {
 		defer g.release()
 		defer m.wg.Done()
 		defer g.markIndexReady()
-		ctx, cancel := context.WithTimeout(g.ctx, m.opts.IndexTimeout)
+		ctx, cancel := context.WithTimeout(parent, m.opts.IndexTimeout)
 		defer cancel()
+		if ctx.Err() != nil {
+			return
+		}
 		points, source, err := containerIndexWithSourceErr(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), g.src, g.src.Size())
 		if len(points) == 0 {
 			m.log.Debug("container keyframe index unavailable", "session", g.sess.id, "release", g.releaseID(), "size", g.src.Size(), "err", err)

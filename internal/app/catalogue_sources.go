@@ -286,7 +286,7 @@ func (c *librariesConsole) handleCatalogueSources(w http.ResponseWriter, r *http
 			}
 		}
 	}
-	libJSON(w, http.StatusOK, map[string]any{"sources": out})
+	libJSON(w, http.StatusOK, map[string]any{"sources": out, "kinds": libraries.CatalogueKinds()})
 }
 
 func (c *librariesConsole) handleCatalogueSourceSync(w http.ResponseWriter, r *http.Request) {

@@ -140,8 +140,11 @@ func TestLibrariesConsoleCollectionSource(t *testing.T) {
 	}
 
 	w := call("POST", "/collection-sources", "")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"id":31`) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"id":31`) || !strings.Contains(w.Body.String(), `"mediaTypes":["movie"]`) || !strings.Contains(w.Body.String(), `"kinds":[`) {
 		t.Fatalf("collection sources %d %s", w.Code, w.Body)
+	}
+	if bad := call("POST", "/", `{"name":"Bad metadata","collectionId":31,"mediaType":"movie","metadataSource":"unknown"}`); bad.Code != 400 || !strings.Contains(bad.Body.String(), "invalid_metadata_source") {
+		t.Fatalf("expected invalid_metadata_source, got %d %s", bad.Code, bad.Body)
 	}
 
 	w = call("POST", "/", `{"name":"MDBList picks","collectionId":31,"mediaType":"movie"}`)

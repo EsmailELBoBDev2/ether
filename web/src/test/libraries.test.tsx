@@ -334,7 +334,7 @@ describe("Libraries workspace", () => {
   });
 
   it("creates a library from a collection through the From a collection step", async () => {
-    const { fake } = renderApp("/libraries");
+    const { fake } = renderApp("/libraries", { envMetadataKeys: ["tmdb", "tvdb"] });
     fireEvent.click(await screen.findByRole("button", { name: "New library" }, { timeout: 15000 }));
     fireEvent.click(
       await screen.findByRole("button", {
@@ -345,14 +345,21 @@ describe("Libraries workspace", () => {
     await new Promise((r) => setTimeout(r, 300));
 
     expect(await screen.findByText("New library from a collection")).toBeInTheDocument();
-    // Pick the first collection offered; its name seeds the library name.
-    // Every collection card carries its title count; the first reads
-    // "10 titles" in the mock. The wait absorbs the drawer's entry animation
-    // before the card can take a click.
+    const mixed = await screen.findByRole("button", { name: /Recently Added/ });
+    fireEvent.click(mixed);
+    const kindGroup = screen.getByRole("radiogroup", { name: "What goes in it" });
+    expect(within(kindGroup).getByRole("radio", { name: "Movies" })).toBeInTheDocument();
+    expect(within(kindGroup).getByRole("radio", { name: "TV shows" })).toBeInTheDocument();
+
+    // Pick a movie-only collection; "What goes in it" narrows to the kind actually in it.
     const option = await screen.findByRole("button", { name: /Edge of Your Seat/ });
     fireEvent.click(option);
-    // The card keeps the current selection.
     await settleUi(() => expect(option.getAttribute("aria-current")).toBe("true"));
+    expect(within(kindGroup).getByRole("radio", { name: "Movies" })).toBeInTheDocument();
+    expect(within(kindGroup).queryByRole("radio", { name: "TV shows" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Details from" }));
+    expect(await screen.findByRole("option", { name: "TMDB" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("option", { name: "TheTVDB" }));
     const input = screen.getByLabelText("Library name") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "List picks" } });
     await settleUi(() => expect(input.value).toBe("List picks"));
@@ -363,7 +370,11 @@ describe("Libraries workspace", () => {
 
     await settleUi(() => {
       const post = calls(fake, "POST", "/libraries").at(-1);
-      expect(post?.body).toMatchObject({ name: "List picks", mediaType: "movie" });
+      expect(post?.body).toMatchObject({
+        name: "List picks",
+        mediaType: "movie",
+        metadataSource: "tvdb",
+      });
       expect(typeof (post?.body as { collectionId?: unknown }).collectionId).toBe("number");
     });
   });

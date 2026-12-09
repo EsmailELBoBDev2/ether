@@ -455,11 +455,29 @@ export interface PluginSetup {
   libraries: Library[];
 }
 
+/** A registered content kind that catalogue and collection libraries can hold. */
+export interface LibraryKind {
+  key: string;
+  label: string;
+}
+
+export function libraryKindLabel(kind: LibraryKind): string {
+  switch (kind.label) {
+    case "Movies":
+      return t("Movies");
+    case "TV shows":
+      return t("TV shows");
+    default:
+      return kind.label;
+  }
+}
+
 /** One collection the "From a collection" picker can bind a library to. */
 export interface CollectionSource {
   id: number;
   name: string;
   mediaType: "movie" | "show" | "mixed";
+  mediaTypes?: string[];
   itemCount: number;
   builtIn?: boolean;
 }
@@ -480,7 +498,7 @@ export const librariesApi = {
         method: "POST",
       },
     ),
-  catalogueSources: (
+  catalogueSourcesRegistry: (
     signal?: AbortSignal,
     options?: { includeDisabled?: boolean; picker?: boolean; librarySources?: boolean },
   ) => {
@@ -488,11 +506,15 @@ export const librariesApi = {
     if (options?.includeDisabled) query.set("includeDisabled", "true");
     if (options?.picker) query.set("picker", "true");
     if (options?.librarySources) query.set("librarySources", "true");
-    return apiFetch<{ sources: CatalogueSource[] }>(
+    return apiFetch<{ sources: CatalogueSource[]; kinds?: LibraryKind[] }>(
       `/libraries/catalogue-sources${query.size ? `?${query}` : ""}`,
       { signal },
-    ).then((r) => r.sources);
+    ).then((r) => ({ sources: r.sources ?? [], kinds: r.kinds ?? [] }));
   },
+  catalogueSources: (
+    signal?: AbortSignal,
+    options?: { includeDisabled?: boolean; picker?: boolean; librarySources?: boolean },
+  ) => librariesApi.catalogueSourcesRegistry(signal, options).then((r) => r.sources),
   list: (signal?: AbortSignal) =>
     apiFetch<{ libraries: Library[] }>("/libraries/list", { method: "POST", signal }).then(
       (r) => r.libraries,
@@ -567,11 +589,16 @@ export const librariesApi = {
         ...(present ? { present } : {}),
       }),
     }),
+  collectionSourcesRegistry: (signal?: AbortSignal) =>
+    apiFetch<{ collections: CollectionSource[]; kinds?: LibraryKind[] }>(
+      "/libraries/collection-sources",
+      {
+        method: "POST",
+        signal,
+      },
+    ).then((r) => ({ collections: r.collections ?? [], kinds: r.kinds ?? [] })),
   listCollectionSources: (signal?: AbortSignal) =>
-    apiFetch<{ collections: CollectionSource[] }>("/libraries/collection-sources", {
-      method: "POST",
-      signal,
-    }).then((r) => r.collections ?? []),
+    librariesApi.collectionSourcesRegistry(signal).then((r) => r.collections),
   patch: (id: number, body: Record<string, unknown>) =>
     apiFetch<Library>(`/libraries/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   remove: (id: number) => apiFetch<void>(`/libraries/${id}`, { method: "DELETE" }),

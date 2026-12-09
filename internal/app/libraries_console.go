@@ -726,7 +726,11 @@ func (c *librariesConsole) handler() http.Handler {
 				}
 			}
 		} else if body.CollectionID > 0 {
-			lib, err = c.app.libraries.CreateCollection(r.Context(), body.Name, body.CollectionID, body.MediaType, present, options...)
+			if !c.validCollectionLibraryKind(r.Context(), body.CollectionID, media) {
+				libError(w, http.StatusBadRequest, "Collection does not contain that content kind")
+				return
+			}
+			lib, err = c.app.libraries.CreateCollection(r.Context(), body.Name, body.CollectionID, media, present, options...)
 		} else {
 			lib, err = c.app.libraries.Create(r.Context(), body.Name, body.MediaType, body.Rules, body.VisibilityDefault, present, options...)
 		}
@@ -1148,21 +1152,94 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 }
 
 // collectionSourceDTO is one collection the New library picker can bind a
-// library to: its public id, name and the media type its members are.
+// library to: its public id, name, declared mediaType, and the registered
+// content kinds actually present in it (or supported by it when empty).
 type collectionSourceDTO struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	MediaType string `json:"mediaType"`
-	ItemCount int    `json:"itemCount"`
-	BuiltIn   bool   `json:"builtIn,omitempty"`
+	ID         int64            `json:"id"`
+	Name       string           `json:"name"`
+	MediaType  string           `json:"mediaType"`
+	MediaTypes []core.MediaType `json:"mediaTypes"`
+	ItemCount  int              `json:"itemCount"`
+	BuiltIn    bool             `json:"builtIn,omitempty"`
+}
+
+func (c *librariesConsole) validCollectionLibraryKind(ctx context.Context, collectionID int64, media core.MediaType) bool {
+	if !libraries.SupportsCatalogueKind(media) {
+		return false
+	}
+	if c.app.collections == nil {
+		return true
+	}
+	specs, err := c.app.collections.ListSpecsLight(ctx)
+	if err != nil {
+		return true
+	}
+	wantID := strconv.FormatInt(collectionID, 10)
+	for _, sp := range specs {
+		if sp.ID != wantID {
+			continue
+		}
+		declared := core.MediaType(sp.MediaType)
+		if libraries.SupportsCatalogueKind(declared) && declared != media {
+			return false
+		}
+		return true
+	}
+	return true
+}
+
+func (c *librariesConsole) collectionMemberTypes(ctx context.Context, specIDs []int64) map[int64][]core.MediaType {
+	out := make(map[int64][]core.MediaType, len(specIDs))
+	if c.app.db == nil || len(specIDs) == 0 {
+		return out
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(specIDs)), ",")
+	args := make([]any, len(specIDs))
+	for i, id := range specIDs {
+		args[i] = id
+	}
+	rows, err := c.app.db.QueryContext(ctx,
+		`SELECT DISTINCT m.spec_id, t.type FROM collections_members m JOIN catalog_titles t ON t.key = m.key WHERE m.shared = 1 AND m.spec_id IN (`+placeholders+`)`,
+		args...,
+	)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	present := make(map[int64]map[core.MediaType]bool, len(specIDs))
+	for rows.Next() {
+		var specID int64
+		var typ string
+		if err := rows.Scan(&specID, &typ); err != nil {
+			continue
+		}
+		mt := core.MediaType(typ)
+		if !libraries.SupportsCatalogueKind(mt) {
+			continue
+		}
+		if present[specID] == nil {
+			present[specID] = map[core.MediaType]bool{}
+		}
+		present[specID][mt] = true
+	}
+	kinds := libraries.CatalogueKinds()
+	for specID, seen := range present {
+		for _, kind := range kinds {
+			if seen[kind.Key] {
+				out[specID] = append(out[specID], kind.Key)
+			}
+		}
+	}
+	return out
 }
 
 // handleCollectionSources lists the owner's collections for the "From a
-// collection" step. It reads the stored specifications and their counts,
-// never the members, so the list is one indexed read whatever their size.
+// collection" step together with the registered content kinds supported by
+// collection libraries.
 func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *http.Request) {
+	kinds := libraries.CatalogueKinds()
 	if c.app.collections == nil {
-		libJSON(w, http.StatusOK, map[string]any{"collections": []collectionSourceDTO{}})
+		libJSON(w, http.StatusOK, map[string]any{"collections": []collectionSourceDTO{}, "kinds": kinds})
 		return
 	}
 	specs, err := c.app.collections.ListSpecs(r.Context())
@@ -1170,6 +1247,18 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 		libError(w, libErrStatus(err), "Could not list collections")
 		return
 	}
+	var mixedIDs []int64
+	for _, sp := range specs {
+		id, err := strconv.ParseInt(sp.ID, 10, 64)
+		if err != nil || id <= 0 {
+			continue
+		}
+		if !libraries.SupportsCatalogueKind(core.MediaType(sp.MediaType)) {
+			mixedIDs = append(mixedIDs, id)
+		}
+	}
+	memberTypes := c.collectionMemberTypes(r.Context(), mixedIDs)
+	allKeys := libraries.CatalogueKindKeys()
 	out := make([]collectionSourceDTO, 0, len(specs))
 	for _, sp := range specs {
 		id, err := strconv.ParseInt(sp.ID, 10, 64)
@@ -1179,9 +1268,20 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 			continue
 		}
 		mt := sp.MediaType
-		out = append(out, collectionSourceDTO{ID: id, Name: sp.Name, MediaType: mt, ItemCount: sp.ItemCount, BuiltIn: sp.BuiltIn})
+		var mediaTypes []core.MediaType
+		if declared := core.MediaType(mt); libraries.SupportsCatalogueKind(declared) {
+			mediaTypes = []core.MediaType{declared}
+		} else if present := memberTypes[id]; len(present) > 0 {
+			mediaTypes = present
+		} else {
+			mediaTypes = allKeys
+		}
+		out = append(out, collectionSourceDTO{
+			ID: id, Name: sp.Name, MediaType: mt, MediaTypes: mediaTypes,
+			ItemCount: sp.ItemCount, BuiltIn: sp.BuiltIn,
+		})
 	}
-	libJSON(w, http.StatusOK, map[string]any{"collections": out})
+	libJSON(w, http.StatusOK, map[string]any{"collections": out, "kinds": kinds})
 }
 
 func (c *librariesConsole) handleFacets(w http.ResponseWriter, r *http.Request) {

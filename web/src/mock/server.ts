@@ -820,6 +820,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         keySource: tmdbKeySource,
         movies: true,
         shows: true,
+        mediaTypes: ["movie", "show"],
       },
       {
         id: "tvdb",
@@ -836,6 +837,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
               : "none",
         movies: true,
         shows: true,
+        mediaTypes: ["movie", "show"],
       },
     ];
   }
@@ -3516,19 +3518,35 @@ export function createFakeServer(opts: FakeOptions = {}) {
       );
     }
     if (seg[1] === "collection-sources" && method === "POST") {
+      const kinds = [
+        { key: "movie", label: "Movies" },
+        { key: "show", label: "TV shows" },
+      ];
       // The "From a collection" picker: the owner's collections, never their
-      // members.
+      // members, plus the content kinds actually present in each collection.
       return json({
+        kinds,
         collections: state.collections
           .filter((c) => typeof c.id === "string")
-          .map((c, i) => ({
-            // Seeded collections are addressed by slug (c1, c2, builtin-
-            // recent); the owner one the picker offers is a number.
-            id: /^\d+$/.test(c.id ?? "") ? Number(c.id) : 31 + i,
-            name: c.name,
-            mediaType: c.mediaType,
-            itemCount: c.itemCount ?? 0,
-          })),
+          .map((c, i) => {
+            const mediaTypes =
+              c.mediaType === "movie" || c.mediaType === "show"
+                ? [c.mediaType]
+                : (() => {
+                    const present = new Set<string>(evaluate(c).items.map((item) => item.type));
+                    const found = kinds.map((k) => k.key).filter((k) => present.has(k));
+                    return found.length > 0 ? found : kinds.map((k) => k.key);
+                  })();
+            return {
+              // Seeded collections are addressed by slug (c1, c2, builtin-
+              // recent); the owner one the picker offers is a number.
+              id: /^\d+$/.test(c.id ?? "") ? Number(c.id) : 31 + i,
+              name: c.name,
+              mediaType: c.mediaType,
+              mediaTypes,
+              itemCount: c.itemCount ?? 0,
+            };
+          }),
       });
     }
     if (seg[0] === "arr-integrations") {
@@ -3644,6 +3662,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
       return json({ running: true }, 202);
     if (seg[1] === "catalogue-sources")
       return json({
+        kinds: [
+          { key: "movie", label: "Movies" },
+          { key: "show", label: "TV shows" },
+        ],
         sources: [
           ...[
             ...new Set(mockLibs.flatMap((lib) => (lib.sources as string[] | undefined) ?? [])),

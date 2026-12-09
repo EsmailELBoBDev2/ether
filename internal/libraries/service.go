@@ -232,7 +232,7 @@ func (s *Service) Create(ctx context.Context, name string, mediaType core.MediaT
 	if name == "" || slug == "" {
 		return core.Library{}, fmt.Errorf("%w: library needs a name with letters or digits", ErrInvalid)
 	}
-	if mediaType != core.TypeMovie && mediaType != core.TypeShow {
+	if !SupportsCatalogueKind(mediaType) {
 		return core.Library{}, fmt.Errorf("%w: library type must be movie or show", ErrInvalid)
 	}
 	if err := validatePresentations(p); err != nil {
@@ -292,7 +292,7 @@ func (s *Service) CreateCollection(ctx context.Context, name string, collectionI
 	if collectionID <= 0 {
 		return core.Library{}, fmt.Errorf("%w: collection library needs a collection", ErrInvalid)
 	}
-	if mediaType != core.TypeMovie && mediaType != core.TypeShow {
+	if !SupportsCatalogueKind(mediaType) {
 		return core.Library{}, fmt.Errorf("%w: collection library type must be movie or show", ErrInvalid)
 	}
 	if err := validatePresentations(p); err != nil {

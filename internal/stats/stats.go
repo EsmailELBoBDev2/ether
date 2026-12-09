@@ -293,10 +293,7 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 	if p.Experience != nil && p.Experience.AttemptMS != nil {
 		return s.writeAttempt(ctx, p, problem, false)
 	}
-	release := ""
-	if p.Resolution != nil {
-		release = p.Resolution.Release.Name
-	}
+	release := liveRelease(p)
 	s.vmu.Lock()
 	r, rowID, ok := s.viewings.observe(*p, s.opts.Now().UTC(), ended, problem)
 	if rowID != "" && rowID != p.ID {
@@ -448,7 +445,7 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 		`live_login_number=CASE WHEN excluded.live_source_name='' THEN stats_plays.live_login_number ELSE excluded.live_login_number END,`+
 		`chapter_count=excluded.chapter_count`,
 		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device, string(p.Decision), start.Unix(), now.Unix(), end, p.BytesServed, r.watchedMS, store.BoolInt(r.completed), p.Info.Duration.Milliseconds(), p.Failovers, problem, s.opts.NodeID,
-		1, q.played, q.pictured, q.ttffMS, q.startFailed, q.bufferEvents, q.bufferMS, p.DownFailovers, q.sourceKbps, q.uhd, q.hdr, q.remote, p.Origin, q.release, q.reasonKind, q.reasonDetail, p.QualityFallback, nullIP(p.Client.ClientIP), audioCopy(p), p.Client.Product, deviceMatch, channelID, channelName, channelNumber, liveSourceName, liveLoginLabel, liveLoginNumber, p.ProbedChapterCount(), p.Client.Model, p.SourceIndexer, p.Client.Protocol)
+		1, q.played, q.pictured, q.ttffMS, q.startFailed, q.bufferEvents, q.bufferMS, p.DownFailovers, q.sourceKbps, q.uhd, q.hdr, q.remote, liveOrigin(p), q.release, q.reasonKind, q.reasonDetail, p.QualityFallback, nullIP(p.Client.ClientIP), audioCopy(p), p.Client.Product, deviceMatch, channelID, channelName, channelNumber, liveSourceName, liveLoginLabel, liveLoginNumber, p.ProbedChapterCount(), p.Client.Model, p.SourceIndexer, p.Client.Protocol)
 	if err == nil && r.deliveredVOD && s.opts.DeliveredVOD != nil {
 		s.opts.DeliveredVOD(p.ID, p.UserID, p.Key, p.Client.Protocol, start)
 	}

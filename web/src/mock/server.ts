@@ -2107,7 +2107,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
       StartedAt: new Date(Date.now() - 24 * 60000).toISOString(),
       Info: { size: 22.8 * 1024 ** 3, duration: 132 * 60 * 1e9, bitrateKbps: 23_400 },
       viewOffset: 34 * 60 * 1000,
-      origin: "Usenet",
+      playbackSource: {
+        sourceOrigin: "Usenet",
+        releaseName: `${remoteTitle.title.replace(/ /g, ".")}.${remoteTitle.year}.2160p.REMUX.HEVC.TrueHD`,
+      },
       experience: {
         requested: true,
         pictured: true,

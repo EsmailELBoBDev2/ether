@@ -1232,6 +1232,7 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
     const resolution = (pick(s, "Resolution", "resolution") ?? {}) as Record<string, unknown>;
     const releaseObj = pick(resolution, "release", "Release");
     const release = isPlainObject(releaseObj) ? releaseObj : {};
+    const source = isPlainObject(s.playbackSource) ? s.playbackSource : null;
     const expObj = pick(s, "experience", "Experience");
     const exp =
       isPlainObject(expObj) && pick(expObj, "requested", "Requested") === true ? expObj : null;
@@ -1326,8 +1327,10 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
       startedAt: parseTime(pick(s, "StartedAt", "startedAt")),
       durationMs,
       progress,
-      release: str(pick(release, "name", "Name")) || str(pick(s, "release", "Release")),
-      origin: str(pick(s, "origin", "Origin")),
+      release: source
+        ? str(source.releaseName)
+        : str(pick(release, "name", "Name")) || str(pick(s, "release", "Release")),
+      origin: source ? str(source.sourceOrigin) : str(pick(s, "origin", "Origin")),
       failovers: num(pick(s, "Failovers", "failovers")),
       ip:
         str(pick(s, "ip", "IP", "Ip")) ||

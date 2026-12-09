@@ -58,11 +58,22 @@ func filterReleaseName(name string, local bool) string {
 	return name
 }
 
+// PlayingSourceDisplay returns the labels for a VOD session snapshot.
+func PlayingSourceDisplay(session *core.PlaySession) *core.PlaybackSourceDisplay {
+	if session == nil || session.Resolution == nil || session.LiveChannel != nil {
+		return nil
+	}
+	return &core.PlaybackSourceDisplay{ReleaseName: PlayingReleaseName(session), SourceOrigin: PlayingSourceOrigin(session)}
+}
+
 // PlayingReleaseName names the actual file for a pack, and the admitted
 // release otherwise. A known but rejected filename stays hidden.
 func PlayingReleaseName(session *core.PlaySession) string {
 	if session == nil || session.Resolution == nil {
 		return ""
+	}
+	if session.PlaybackSource != nil {
+		return session.PlaybackSource.ReleaseName
 	}
 	release := session.Resolution.Release
 	if session.Source != nil && (release.Info.FullSeason || release.UsenetEpisodePack() ||
@@ -78,6 +89,9 @@ func PlayingReleaseName(session *core.PlaySession) string {
 func PlayingSourceOrigin(session *core.PlaySession) string {
 	if session == nil || session.Resolution == nil {
 		return ""
+	}
+	if session.PlaybackSource != nil {
+		return session.PlaybackSource.SourceOrigin
 	}
 	release := session.Resolution.Release
 	if release.Protocol == "local" || (release.Protocol == "direct" && strings.HasPrefix(release.GUID, "local-file:") &&

@@ -431,8 +431,8 @@ export function PlayDrawer({
   const remote = live ? live.remote : Boolean(p?.remote);
   const ip = live?.ip || p?.ip || "";
   const networkReason = networkReasonLabel(live?.networkReason || p?.networkReason);
-  const origin = live?.origin || p?.origin || "";
-  const release = live?.release || p?.release || "";
+  const origin = live?.origin ?? p?.origin ?? "";
+  const release = live?.release ?? p?.release ?? "";
   const fallback = live?.qualityFallback || p?.qualityFallback;
   const bytes = Math.max(live?.bytesServed ?? 0, p?.bytes ?? 0);
   const switches = Math.max(live?.failovers ?? 0, p?.switches ?? p?.failovers ?? 0);

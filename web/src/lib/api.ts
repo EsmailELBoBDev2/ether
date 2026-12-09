@@ -715,6 +715,8 @@ export const api = {
   createCollection: (spec: CollectionSpec) => post<CollectionSpec>("/collections", spec),
   updateCollection: (id: string, spec: CollectionSpec) =>
     put<CollectionSpec>(`/collections/${encodeURIComponent(id)}`, spec),
+  setCollectionFavorite: (id: string, favorite: boolean) =>
+    put<null>(`/collections/${encodeURIComponent(id)}/favorite`, { favorite }),
   resetEtherCollection: (id: string) =>
     post<CollectionSpec>(`/collections/${encodeURIComponent(id)}/reset`),
   deleteCollection: (id: string) =>
@@ -958,6 +960,9 @@ export function newId(prefix: string): string {
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 401) return t("Your session has expired. Sign in again.");
+    if (err.code === "collection_favorite_sign_in") return t("Sign in to save favorites.");
+    if (err.code === "invalid_favorite")
+      return t("Choose whether to save this collection as a favorite.");
     if (err.code === "cache_file_retained")
       return t("This file contains saved data and cannot be cleared from the cache.");
     if (err.code === "cache_file_in_use")

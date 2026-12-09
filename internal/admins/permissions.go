@@ -128,6 +128,11 @@ func Permission(method, pattern string) string {
 		return OwnerOnly
 	}
 	switch area {
+	case "collections":
+		// Saving a personal favorite requires access to the list.
+		if method == http.MethodPut && tail == "{id}/favorite" {
+			return "library.view"
+		}
 	case "admin":
 		if tail == "prerolls" || strings.HasPrefix(tail, "prerolls/") {
 			return OwnerOnly

@@ -1332,6 +1332,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     state.collections.push(spec);
   }
 
+  const collectionFavorites = new Set<string>();
   const demoBuildItems = new Map<string, TitleCard[]>();
   if (opts.collectionBuildDemo) {
     for (const [id, name] of [
@@ -7337,7 +7338,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
           { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } },
         );
       case "POST /collections/list":
-        return json({ collections: state.collections });
+        return json({
+          collections: state.collections.map((c) => ({
+            ...c,
+            favorite: collectionFavorites.has(c.id!),
+          })),
+        });
       case "POST /collections/bulk": {
         const req = body as { ids?: unknown; action?: string } | null;
         if (!req?.action || !["delete", "rebuild"].includes(req.action)) {
@@ -7363,6 +7369,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             if (action === "delete") {
               if (current.builtIn) return { id, ok: false, reason: "conflict" };
               pagesMock.removeCollectionRows(id.trim());
+              collectionFavorites.delete(id.trim());
               state.collections.splice(index, 1);
             }
             return { id, ok: true };
@@ -8177,6 +8184,19 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       if (idx < 0) return err(404, "not_found", "no such collection");
       const current = state.collections[idx]!;
+      if (seg[2] === "favorite" && method === "PUT") {
+        const request = body as { favorite?: boolean } | null;
+        if (typeof request?.favorite !== "boolean") {
+          return err(
+            400,
+            "invalid_favorite",
+            "Choose whether to save this collection as a favorite.",
+          );
+        }
+        if (request.favorite) collectionFavorites.add(id);
+        else collectionFavorites.delete(id);
+        return new Response(null, { status: 204 });
+      }
       if (seg[2] === "usage" && method === "GET") {
         return json({
           uses: pagesMock.collectionUsage(id),
@@ -8215,6 +8235,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       if (method === "DELETE") {
         pagesMock.removeCollectionRows(id);
+        collectionFavorites.delete(id);
         state.collections.splice(idx, 1);
         return new Response(null, { status: 204 });
       }

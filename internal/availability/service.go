@@ -349,6 +349,9 @@ func (s *Service) checksEnabled(cfg config.Availability) bool {
 }
 
 func (s *Service) needsPlayableGate(t core.Title, now time.Time, cfg config.Availability) bool {
+	if t.ManualType != "" || t.Key.Kind() == core.KindLocal {
+		return false
+	}
 	switch t.Type {
 	case core.TypeMovie:
 		if cfg.ModeFor(hiddenMovies) != config.ModePlayable || cfg.DisableMovieEvidenceGate {
@@ -365,7 +368,7 @@ func (s *Service) needsPlayableGate(t core.Title, now time.Time, cfg config.Avai
 	}
 }
 
-func (s *Service) verifyTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+func (s *Service) verifyTitle(ctx context.Context, key core.RatingKey, now time.Time) (*core.Title, error) {
 	t, err := s.d.Catalog.CachedTitle(ctx, key)
 	if err == nil && t != nil {
 		return t, nil
@@ -375,13 +378,19 @@ func (s *Service) verifyTitle(ctx context.Context, key core.RatingKey) (*core.Ti
 	}
 	showKey := core.ShowKey(key.TMDB())
 	show, serr := s.d.Catalog.CachedTitle(ctx, showKey)
-	if serr != nil || show == nil || show.Adult || (show.EpisodeOrder.Source != "" && (show.EpisodeOrder.Source != core.MetadataTMDB || show.EpisodeOrder.Kind != core.OrderAired)) {
+	if serr != nil || show == nil || show.Type != core.TypeShow || show.Key.Kind() != core.KindShow || show.Key.Allocated() ||
+		show.Adult || !show.IsReleased(now) || (show.IDs.TMDB != 0 && show.IDs.TMDB != key.TMDB()) ||
+		(show.EpisodeOrder.Source != "" && (show.EpisodeOrder.Source != core.MetadataTMDB || show.EpisodeOrder.Kind != core.OrderAired)) {
 		return nil, err
 	}
 	if c, ok := s.d.Catalog.(interface {
 		CachedDiscoveryEpisodes(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, error)
 	}); ok {
-		if children, cerr := c.CachedDiscoveryEpisodes(ctx, []core.RatingKey{showKey}); cerr == nil && len(children[showKey]) > 0 {
+		children, cerr := c.CachedDiscoveryEpisodes(ctx, []core.RatingKey{showKey})
+		if cerr != nil {
+			return nil, cerr
+		}
+		if len(children[showKey]) > 0 {
 			return nil, err
 		}
 	}
@@ -530,6 +539,12 @@ const maxVerifyPasses = 4
 
 func (s *Service) verify(parent context.Context) error {
 	for range maxVerifyPasses {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		if _, cfg := s.discoverySnap(); !s.checksEnabled(cfg) || (s.d.Active != nil && s.d.Active()) {
+			return nil
+		}
 		more, err := s.verifyPass(parent)
 		if err != nil || !more {
 			return err
@@ -539,7 +554,7 @@ func (s *Service) verify(parent context.Context) error {
 }
 
 func unverifiableHTTPStream(r core.Release, protocol string) bool {
-	return r.OpensOnDemand() || r.StreamOnDemand || (protocol == core.ProtocolHTTP && r.StreamURL == "")
+	return protocol == core.ProtocolHTTP && (r.StreamOnDemand || r.StreamURL == "")
 }
 
 func (s *Service) verifyPass(parent context.Context) (bool, error) {
@@ -647,7 +662,7 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 			}
 			continue
 		}
-		t, e := s.verifyTitle(parent, q.key)
+		t, e := s.verifyTitle(parent, q.key, nowTime)
 		if e != nil || t == nil || t.Adult || (!t.IsReleased(nowTime) && t.Type != core.TypeEpisode) || (!t.IsReleased(nowTime) && r.Info.FullSeason && protocol == core.ProtocolTorrent) || (!cfg.Verify && !s.needsPlayableGate(*t, nowTime, cfg)) {
 			_, err := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=?`, now+3600, policy, q.id, q.key, q.source)
 			if err != nil {
@@ -686,9 +701,13 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 	}
 	retryWithoutGate := false
 	if len(hashes) > 0 && s.d.CacheCheck != nil {
+		if _, c := s.discoverySnap(); !s.checksEnabled(c) || (s.d.Active != nil && s.d.Active()) {
+			return false, nil
+		}
 		bctx, cancel := context.WithTimeout(s.budgetContext(parent, verifyCheck), 15*time.Second)
 		cached, definitive := s.d.CacheCheck(bctx, hashes)
 		cancel()
+		paused := false
 		kept := work[:0]
 		for _, q := range work {
 			r, _ := s.decode(q.raw)
@@ -727,6 +746,10 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 				s.publishConsoleEvidence(parent, q.key, projectionRelease, q.source, policy, 0)
 				retryWithoutGate = true
 			default:
+				if _, c := s.discoverySnap(); !s.checksEnabled(c) || (s.d.Active != nil && s.d.Active()) {
+					paused = true
+					continue
+				}
 				_, e := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`,
 					now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
 				if e != nil {
@@ -734,6 +757,9 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 				}
 				retryWithoutGate = true
 			}
+		}
+		if paused {
+			return false, nil
 		}
 		work = kept
 	}
@@ -757,7 +783,7 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 		if !s.usable(protocol) || protocol == core.ProtocolTorrent || unverifiableHTTPStream(r, protocol) {
 			continue
 		}
-		t, e := s.verifyTitle(parent, q.key)
+		t, e := s.verifyTitle(parent, q.key, s.now())
 		if e != nil || t == nil || t.Adult || (!t.IsReleased(s.now()) && t.Type != core.TypeEpisode) || (!c.Verify && !s.needsPlayableGate(*t, s.now(), c)) {
 			_, _ = s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=?`, now+3600, policy, q.id, q.key, q.source)
 			continue

@@ -274,9 +274,9 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			continue
 		}
 		asked++
-		kept, verifiedHashes := s.cachedTorrentsWithVerified(ctx, releases)
+		verifiedHashes, definitiveCache := s.probeTorrentCache(ctx, releases)
 		foundCandidate := false
-		for _, r := range kept {
+		for _, r := range releases {
 			if r.Info.Title == "" && r.Name != "" {
 				r.Info = releaseparse.Parse(r.Name)
 			}
@@ -298,10 +298,14 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			if e = s.remember(ctx, src, t, accepted, policy); e != nil {
 				return e
 			}
-			if accepted.Protocol == core.ProtocolTorrent && accepted.InfoHash != "" &&
-				input.usable(core.ProtocolTorrent) &&
-				(verifiedHashes[accepted.InfoHash] || verifiedHashes[strings.ToLower(accepted.InfoHash)]) {
-				s.recordVerifiedRelease(ctx, src, t, accepted, policy, "Cached by a configured debrid provider", 1, input.gatePolicy)
+			if accepted.Protocol == core.ProtocolTorrent && accepted.InfoHash != "" && input.usable(core.ProtocolTorrent) {
+				if verifiedHashes[accepted.InfoHash] || verifiedHashes[strings.ToLower(accepted.InfoHash)] {
+					s.recordVerifiedRelease(ctx, src, t, accepted, policy, "Cached by a configured debrid provider", 1, input.gatePolicy)
+				} else if definitiveCache {
+					_, _ = s.db.ExecContext(ctx, `UPDATE availability_releases SET state='unavailable',reason='Not cached by the configured debrid providers',verified_at=0,policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND state<>'verified'`,
+						policy, s.now().Unix()+3600, accepted.ID, t.Key, src.ID, src.Generation)
+					s.publishConsoleEvidence(ctx, t.Key, accepted, src.ID, policy, 0)
+				}
 			}
 			if s.isGateOpen(ctx, input.gatePolicy, t.Key) {
 				return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "found", "", 0, basePrio)
@@ -335,9 +339,9 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 	return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "none", "", 0, basePrio)
 }
 
-func (s *Service) cachedTorrentsWithVerified(ctx context.Context, rs []core.Release) ([]core.Release, map[string]bool) {
+func (s *Service) probeTorrentCache(ctx context.Context, rs []core.Release) (map[string]bool, bool) {
 	if s.d.CacheCheck == nil {
-		return rs, nil
+		return nil, false
 	}
 	var hashes []string
 	for _, r := range rs {
@@ -346,7 +350,7 @@ func (s *Service) cachedTorrentsWithVerified(ctx context.Context, rs []core.Rele
 		}
 	}
 	if len(hashes) == 0 {
-		return rs, nil
+		return nil, false
 	}
 	bctx, cancel := context.WithTimeout(s.budgetContext(ctx, verifyCheck), 15*time.Second)
 	cached, definitive := s.d.CacheCheck(bctx, hashes)
@@ -358,19 +362,7 @@ func (s *Service) cachedTorrentsWithVerified(ctx context.Context, rs []core.Rele
 			verified[strings.ToLower(h)] = true
 		}
 	}
-	if !definitive {
-		return rs, verified
-	}
-	out := rs[:0]
-	for _, r := range rs {
-		if r.Protocol == core.ProtocolTorrent && r.InfoHash != "" {
-			if !verified[r.InfoHash] && !verified[strings.ToLower(r.InfoHash)] {
-				continue
-			}
-		}
-		out = append(out, r)
-	}
-	return out, verified
+	return verified, definitive
 }
 
 func feedFor(feeds []core.ReleaseFeed, r core.Release) core.ReleaseFeed {

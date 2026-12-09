@@ -14048,7 +14048,9 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 		h.noteDenied("network")
 		return false
 	}
-	if hostAllowed(r.Manifest.Ether.Permissions.Network, hostName) ||
+	network := r.Manifest.Ether.Permissions.Network
+	local := IsLocalNetworkHost(hostName)
+	if (!local && (hostAllowed(network, hostName) || localListCoversHost(network, hostName))) ||
 		g.allowsLocalHostName(hostName) ||
 		(DeclaresOperatorHosts(r.Manifest) && g.allowsOperatorHostName(hostName)) {
 		return true
@@ -14057,7 +14059,7 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 		m.noteBlockedOperatorHost(ctx, pluginID, hostName)
 		return false
 	}
-	if IsLocalNetworkHost(hostName) {
+	if local {
 		m.noteBlockedLocalHost(ctx, pluginID, hostName)
 		return false
 	}
@@ -14127,6 +14129,7 @@ func (m *Manager) AuthorizeLivePlaybackURL(ctx context.Context, pluginID string,
 		h.noteDenied("network")
 		return ctx, false, blocked
 	}
+	ctx = safefetch.WithoutMediaURLPolicy(ctx)
 	ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
 	if r.Manifest.IsStremioOnly() {
 		if r.SourceKind != "url" || r.SourceURL == "" {
@@ -28349,10 +28352,8 @@ func localGrantCoversBlockedEntry(granted []string, blocked string) bool {
 ## Source: internal/plugins/local_hosts.go#IsLocalNetworkHost
 
 ``````
-// IsLocalNetworkHost reports whether raw is an exact non-public LAN host
-// (dotless hostname, .local, .lan, .home.arpa, or a private/CGNAT IP literal).
-// Loopback (localhost, 127.0.0.1, ::1), "operator", and wildcards are excluded
-// so a manifest never pre-grants loopback or operator-placeholder access.
+// IsLocalNetworkHost reports whether a manifest entry needs local network
+// consent: exact local names (including localhost) and IP literals.
 func IsLocalNetworkHost(raw string) bool {
 	if strings.Contains(raw, "*") || strings.EqualFold(strings.TrimSpace(raw), OperatorNetworkEntry) {
 		return false
@@ -28367,10 +28368,10 @@ func IsLocalNetworkHost(raw string) bool {
 	}
 	host = strings.Trim(host, "[]")
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return false
+		return true
 	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		return safefetch.IsPrivateLANIP(ip)
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
 	}
 	return !strings.Contains(host, ".") ||
 		strings.HasSuffix(host, ".local") ||
@@ -28431,7 +28432,7 @@ func isValidManifestNetworkEntry(raw string) bool {
 
 ``````
 func networkAllowedURL(patterns []string, u *url.URL) bool {
-	if u == nil || strings.EqualFold(u.Hostname(), OperatorNetworkEntry) {
+	if u == nil || IsLocalNetworkHost(u.Hostname()) || strings.EqualFold(u.Hostname(), OperatorNetworkEntry) {
 		return false
 	}
 	if hostAllowed(patterns, u.Hostname()) {

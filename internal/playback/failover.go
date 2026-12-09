@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1400,10 +1401,11 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		return nil, core.ErrReleaseRejected
 	}
 	// A cached local payload may contain the previous URL of a replaced
-	// .strm file. Re-read the file when starting a playback generation.
-	// A plain local-file payload names the file itself and cannot go stale.
+	// .strm file, or a pre-0.4 arrRef payload from a migrated resume row.
+	// Refresh whenever the cached bytes are not a matching native local
+	// payload for this exact release.
 	if strings.HasPrefix(res.Release.GUID, "local-file:") && m.deps.FetchNZB != nil &&
-		!bytes.HasPrefix(res.NZB, []byte("ETHER-LOCAL/1\n")) {
+		!localPayloadMatchesRelease(res.NZB, res.Release) {
 		payload, err := m.deps.FetchNZB(ctx, res.Release)
 		if err != nil {
 			return nil, fmt.Errorf("refresh local file %s: %w", res.Release.Name, err)
@@ -3998,4 +4000,23 @@ func (m *Manager) rememberOpenFailure(s *session, r core.Release, err error) {
 	if len(m.openFailures[s.ident.key]) < 256 {
 		m.openFailures[s.ident.key][r.ID] = true
 	}
+}
+
+// localPayloadMatchesRelease reports whether nzb is a native ETHER-LOCAL/1
+// payload pointing at rel's exact local-file GUID and release ID. Pre-0.4
+// arrRef payloads and .strm payloads return false so openGeneration refreshes
+// them via FetchNZB.
+func localPayloadMatchesRelease(nzb []byte, rel core.Release) bool {
+	const magic = "ETHER-LOCAL/1\n"
+	if !bytes.HasPrefix(nzb, []byte(magic)) {
+		return false
+	}
+	var p struct {
+		LocalRef  string `json:"localRef"`
+		ReleaseID string `json:"releaseId"`
+	}
+	if err := json.Unmarshal(nzb[len(magic):], &p); err != nil {
+		return false
+	}
+	return p.LocalRef != "" && p.LocalRef == rel.GUID && p.ReleaseID == rel.ID
 }

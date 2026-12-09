@@ -342,9 +342,17 @@ func dropReservedLocalGUIDs(rels []core.Release) []core.Release {
 	if len(rels) == 0 {
 		return rels
 	}
-	return slices.DeleteFunc(slices.Clone(rels), func(r core.Release) bool {
-		return isReservedLocalGUID(r.GUID)
-	})
+	out := make([]core.Release, 0, len(rels))
+	for _, r := range rels {
+		if isReservedLocalGUID(r.GUID) {
+			continue
+		}
+		if len(r.Fallbacks) > 0 {
+			r.Fallbacks = dropReservedLocalGUIDs(r.Fallbacks)
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // LocalFileReleases checks attached manual files and granted folder sources

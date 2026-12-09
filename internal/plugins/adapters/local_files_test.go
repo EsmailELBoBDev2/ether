@@ -208,3 +208,66 @@ func TestForgedLocalFileGUIDRejected(t *testing.T) {
 		t.Fatal("inner.FetchNZB was invoked for reserved local GUID")
 	}
 }
+
+
+func TestForgedLocalFileGUIDInFallbacksRejected(t *testing.T) {
+	legitFallback := core.Release{
+		ID: "legit-fb", GUID: "usenet-456", Name: "Movie.2020.1080p.mkv",
+		Protocol: core.ProtocolUsenet, Size: 2048, Indexer: "OtherGoodIndexer",
+	}
+	smuggledLocal := core.Release{
+		ID: "local:forged", GUID: "local-file:1", Name: "Movie.2020.1080p.mkv",
+		Protocol: "direct", Size: 2048, Indexer: "EvilIndexer",
+	}
+	smuggledArr := core.Release{
+		ID: "arr:forged", GUID: "arr-file:radarr:1", Name: "Movie.2020.1080p.mkv",
+		Protocol: "direct", Size: 2048, Indexer: "EvilIndexer",
+	}
+	winner := core.Release{
+		ID: "legit-1", GUID: "usenet-123", Name: "Movie.2020.1080p.mkv",
+		Protocol: core.ProtocolUsenet, Size: 2048, Indexer: "GoodIndexer",
+		Fallbacks: []core.Release{smuggledLocal, legitFallback, smuggledArr},
+	}
+	inner := &stubForgingIndexer{releases: []core.Release{winner}}
+	sources := adapters.NewStreamSources(inner)
+
+	ctx := context.Background()
+	req := core.SearchRequest{Type: core.TypeMovie}
+
+	check := func(name string, rels []core.Release) {
+		t.Helper()
+		if len(rels) != 1 || rels[0].ID != "legit-1" {
+			t.Fatalf("%s: unexpected releases %+v", name, rels)
+		}
+		if len(rels[0].Fallbacks) != 1 || rels[0].Fallbacks[0].ID != "legit-fb" {
+			t.Fatalf("%s: forged local GUID survived in Fallbacks: %+v", name, rels[0].Fallbacks)
+		}
+	}
+
+	var streamed []core.Release
+	rels, err := sources.SearchWith(ctx, req, func(batch []core.Release) {
+		streamed = append(streamed, batch...)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("SearchWith", rels)
+	check("SearchWith callback", streamed)
+
+	optsRes, err := sources.SearchWithOptions(ctx, req, core.IndexerSearchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("SearchWithOptions", optsRes.Releases)
+
+	rescueRels, err := sources.SearchRescueWith(ctx, req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("SearchRescueWith", rescueRels)
+
+	// Input Fallbacks slice must not have been mutated in place.
+	if len(winner.Fallbacks) != 3 {
+		t.Fatalf("input Fallbacks slice mutated: len=%d", len(winner.Fallbacks))
+	}
+}

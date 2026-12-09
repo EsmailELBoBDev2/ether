@@ -3532,7 +3532,8 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 		if g.res.VersionSelector != "" && !isAutoVersionSelector(g.res.VersionSelector) {
 			selector = g.res.VersionSelector
 		} else {
-			selector = s.prefer
+			// A slot's listed release opened exactly records the slot.
+			selector = s.recordedSelector(g.res)
 		}
 		if selector == core.VersionCopySelector {
 			selector = g.releaseID()

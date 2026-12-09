@@ -127,3 +127,106 @@ func TestWarmDetailVersionHandlePrechecksOnlyThatVersion(t *testing.T) {
 		t.Fatalf("plain detail: prechecks=%v warmed=%d", pb.prechecks, pb.warmed)
 	}
 }
+
+type pickedSlotPlayback struct {
+	*fakePlayback
+	opened []string // release|picked slot, per exact open
+}
+
+func (p *pickedSlotPlayback) PrepareSurface(ctx context.Context, v *core.User, key core.RatingKey, caps core.ClientCaps, release string, exact bool) (*core.PlaySession, error) {
+	if !exact {
+		return nil, core.ErrNotAvailable
+	}
+	p.opened = append(p.opened, release+"|"+core.PickedVersionSlot(ctx, release))
+	ps, err := p.fakePlayback.Prepare(ctx, v, key, caps)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ps.Resolution = &core.Resolution{Release: core.Release{ID: release}}
+	ps.Info.Estimated = false
+	return ps, nil
+}
+
+// Jellyfin and Emby open a picked version as the release its menu listed
+// under the slot. Plan tells playback which slot that was, so the pick is
+// recorded under its slot like a Plex or Vela pick. A release the menu did
+// not list under a slot carries none.
+func TestPlanOpensPickedSlotReleaseUnderItsSlot(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
+	bus := NewEventBus(nil, active)
+	defer bus.Close()
+	const slot = core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ"
+	pb := &pickedSlotPlayback{fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 8}}
+	b, err := NewBroker(BrokerDeps{SurfacePolicy: testSessionPolicy, DB: db, Events: bus, Playback: pb, Transcoder: fakeBrokerTranscoder{}, Progress: &fakeProgress{}, ActiveViewer: active,
+		CanPlay: func(*core.Viewer, bool, time.Time) bool { return true }, BitrateLimit: func(*core.Viewer) int { return 0 },
+		OnTimeline: func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+		Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, k core.RatingKey) (*core.Title, error) {
+			return &core.Title{Key: k, Type: core.TypeMovie}, nil
+		},
+		ProjectVersionSlots: func(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error) {
+			return []core.ReleaseVariant{{ID: slot, Release: core.Release{ID: "rel-slot"}}}, nil
+		},
+		Variants: func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error) {
+			return []core.ReleaseVariant{{ID: core.KindAutoVersionID, Auto: true}, {ID: slot, Release: core.Release{ID: "rel-slot"}}, {ID: "rel-own", Release: core.Release{ID: "rel-own"}}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close(ctx)
+	vh, err := NewVersionHandles(db, b, "jellyfin", testVersionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := &core.Viewer{ID: 1}
+	item := core.MovieKey(5)
+	plan := func(device, handle string) {
+		t.Helper()
+		req := frontend.PlanRequest{Viewer: viewer, Device: core.Device{ID: device}, Protocol: "jellyfin", Item: item, Version: handle, Caps: core.ClientCaps{ClientID: device},
+			Intent: frontend.PlayIntent{ExactVersion: true, Options: core.DecideOptions{DirectPlay: true}}}
+		if _, err := b.Plan(ctx, req); err != nil {
+			t.Fatalf("plan %s: %v", handle, err)
+		}
+	}
+
+	// The slot's handle, shown before a release filled it: Plan recovers the
+	// slot's pick and opens it exactly, under the slot.
+	scope := frontend.VersionScope{Viewer: viewer, Device: core.Device{ID: "web"}, Protocol: "jellyfin"}
+	slotHandle, err := vh.Issue(ctx, scope, item, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan("web", slotHandle)
+
+	// The release's own handle, shown in the menu under the slot.
+	scope.Device = core.Device{ID: "tv"}
+	listed, err := vh.Issue(ctx, scope, item, "rel-slot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vh.(frontend.VersionOfferRecorder).RememberVersionOffer(scope, listed, core.ReleaseVariant{ID: slot, Release: core.Release{ID: "rel-slot", Protocol: core.ProtocolUsenet, NZBURL: "https://indexer.invalid/rel-slot"}})
+	plan("tv", listed)
+
+	// A release listed as itself opens with no slot.
+	scope.Device = core.Device{ID: "phone"}
+	own, err := vh.Issue(ctx, scope, item, "rel-own")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vh.(frontend.VersionOfferRecorder).RememberVersionOffer(scope, own, core.ReleaseVariant{ID: "rel-own", Release: core.Release{ID: "rel-own", Protocol: core.ProtocolUsenet, NZBURL: "https://indexer.invalid/rel-own"}})
+	plan("phone", own)
+
+	want := []string{"rel-slot|" + slot, "rel-slot|" + slot, "rel-own|"}
+	if len(pb.opened) != len(want) {
+		t.Fatalf("opened %v, want %v", pb.opened, want)
+	}
+	for i := range want {
+		if pb.opened[i] != want[i] {
+			t.Fatalf("opened %v, want %v", pb.opened, want)
+		}
+	}
+}

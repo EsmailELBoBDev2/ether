@@ -296,13 +296,13 @@ type Manager struct {
 	hwDetect       *hwDetectWorker
 	retired        []*hardwareState
 	textCues       textCueStore
-	slotChanged             chan struct{}
-	slotViewers             list.List
-	slotHolders             []*transcodeSlot
-	subtitleMu              sync.Mutex
-	continuousWG            sync.WaitGroup
-	slateMu                 sync.Mutex
-	subtitles               subtitleCache
+	slotChanged    chan struct{}
+	slotViewers    list.List
+	slotHolders    []*transcodeSlot
+	subtitleMu     sync.Mutex
+	continuousWG   sync.WaitGroup
+	slateMu        sync.Mutex
+	subtitles      subtitleCache
 	// subtitleSlotsCh bounds concurrent StreamSubtitle readers.
 	subtitleSlotsCh   chan struct{}
 	subtitleSlotsOnce sync.Once

@@ -591,7 +591,7 @@ func (c *KindCatalog) BrowseMediaTypes(ctx context.Context, lib core.Library, q 
 	if err != nil || len(rec.Decl.Levels) == 0 {
 		return nil, false
 	}
-	level, levels, anyLevel, matched := browseLevelsForQuery(rec.Decl, lib.Present, q)
+	level, levels, anyLevel, matched := browseLevelsForLibrary(rec.Decl, lib, q)
 	if !matched {
 		return nil, false
 	}
@@ -911,10 +911,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 	var level string
 	var levels []string
 	var anyLevel bool
-	level, levels, anyLevel, matched = browseLevelsForQuery(rec.Decl, lib.Present, q)
-	if lib.Source == core.LibraryCollection && q.Level == "" && len(q.Types) == 0 {
-		level, levels, anyLevel, matched = "", nil, true, true
-	}
+	level, levels, anyLevel, matched = browseLevelsForLibrary(rec.Decl, lib, q)
 	if !matched {
 		return rec, bq, false, nil
 	}
@@ -2137,6 +2134,7 @@ func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string
 		return nil, err
 	}
 	if lib.Source == core.LibraryCollection {
+		source.Present, source.CardShape = lib.Present, lib.CardShape
 		return c.projectSearchHits(ctx, rec, source, query, q, localPage.Items, 0, nil)
 	}
 	combined := localPage.Items
@@ -3357,6 +3355,16 @@ func levelMatchesQueryTypes(lv plugins.KindLevel, idx int, decl plugins.MediaKin
 		}
 	}
 	return false
+}
+
+// A collection can hold a pick from any level. Give browse and the viewer
+// policy the same level selection, including explicit client type exclusions.
+func browseLevelsForLibrary(decl plugins.MediaKindMeta, lib core.Library, q frontend.ItemQuery) (string, []string, bool, bool) {
+	if lib.Source != core.LibraryCollection {
+		return browseLevelsForQuery(decl, lib.Present, q)
+	}
+	levels, ok := searchLevelsForQuery(decl, lib.Present, q)
+	return "", levels, len(levels) == 0, ok
 }
 
 func browseLevelsForQuery(decl plugins.MediaKindMeta, present core.Presentations, q frontend.ItemQuery) (level string, levels []string, anyLevel bool, ok bool) {

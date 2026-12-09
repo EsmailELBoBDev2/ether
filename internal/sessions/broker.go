@@ -203,6 +203,7 @@ type brokerSession struct {
 	subtitleStartEpoch    uint64
 	startupSubtitle       *startupSubtitle
 	startupSubtitleID     string
+	startupEarly          *earlyStartupSubtitle
 	autoSubtitleCancel    context.CancelFunc
 	distributed, restored bool
 	distributedSaved      time.Time
@@ -2183,7 +2184,8 @@ func (b *Broker) keepItemSessionActive(ctx context.Context, viewerID int64, id, 
 	if t.State == "playing" {
 		if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil {
 			if revision := core.SourceRevision(ps); revision != "" {
-				b.startSubtitleWork(s, frontend.SessionAccess{Viewer: &core.Viewer{ID: viewerID}, Device: s.public.Device, Protocol: s.public.Protocol}, revision, nil)
+				b.abandonEarlyStartup(s.public.ID)
+				b.startSubtitleWork(s, frontend.SessionAccess{Viewer: &core.Viewer{ID: viewerID}, Device: s.public.Device, Protocol: s.public.Protocol}, revision, nil, nil)
 			}
 		}
 	}

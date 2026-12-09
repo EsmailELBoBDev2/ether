@@ -769,6 +769,13 @@ func runLocalBenchScale(ctx context.Context, opts LocalBenchOptions, files int) 
 		return sr, err
 	}
 	defer db.Close()
+	// The app runs the store's WAL checkpointer for the life of the
+	// server (as does syncbench); without it a scan's writes pile up
+	// in the WAL and every read walks its frames, which is a harness
+	// artifact, not the engine's cost.
+	cpCtx, stopCheckpointer := context.WithCancel(ctx)
+	defer stopCheckpointer()
+	go store.RunCheckpointer(cpCtx, db, func() bool { return true }, nil)
 	svc, err := localmedia.New(db, localmedia.Options{})
 	if err != nil {
 		return sr, err

@@ -524,6 +524,12 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 		r.log.Debug("local folders probing incomplete", "root", rootID, "err", perr)
 	}
 
+	if mode == modeFull && r.opts.ExpectedRuntime != nil {
+		if err := r.reviewStoredMatches(ctx, root); err != nil {
+			return out, err
+		}
+	}
+
 	switch mode {
 	case modeTargeted:
 		if _, err := r.svc.ConfirmMissing(ctx, root.ID, dirRel); err != nil {
@@ -731,10 +737,9 @@ func (r *Runner) reviewShortMatch(ctx context.Context, root Root, f File, p *Pro
 		return
 	}
 	expected := r.opts.ExpectedRuntime(ctx, *p)
-	// Allow alternate cuts and runtime rounding. Only strong evidence of
-	// a partial file goes to review, where the owner can confirm the match.
-	if actual < expected/4 && expected-actual >= 2*time.Minute {
-		p.NeedsLook = true
+	p.runtimeReviewed = expected > 0
+	p.NeedsLook = muchShorterThanTitle(actual, expected)
+	if p.NeedsLook {
 		r.log.Info("local file is much shorter than the matched title", "file_id", f.ID,
 			"file_duration", actual, "title_duration", expected)
 	}

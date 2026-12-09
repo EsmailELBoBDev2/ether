@@ -43,6 +43,13 @@ CREATE TABLE local_import_state (
 	store.Register("localmedia", 5, personalIndexMigration(store.SQLite))
 	store.RegisterRestore("localmedia_personal_index", restorePersonalIndex, personalEntriesTable, personalCountsTable)
 	store.RegisterDialect("localmedia", 5, store.Postgres, personalIndexMigration(store.Postgres))
+	const v6 = `
+ALTER TABLE local_files ADD COLUMN runtime_reviewed INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX local_files_runtime_review ON local_files(root_id, id)
+	WHERE runtime_reviewed=0 AND match_state='matched' AND manual=0 AND match_source<>'arr';
+`
+	store.Register("localmedia", 6, v6)
+	store.RegisterDialect("localmedia", 6, store.Postgres, v6)
 }
 
 const schemaV2 = `

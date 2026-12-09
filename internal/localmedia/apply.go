@@ -716,9 +716,9 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='matched', match_source=?,
 			confidence=?, match_kind=?, title_key=?, tmdb=?, imdb=?, tvdb=?, anidb=?, season=?,
-			edition='', version_group=?, extra_type=?, extra_of=?, updated_at=? WHERE id=?`,
+			edition='', version_group=?, extra_type=?, extra_of=?, runtime_reviewed=?, updated_at=? WHERE id=?`,
 			p.Source, conf, p.Kind, int64(key), c.TMDB, c.IMDB, c.TVDB, c.AniDB, season,
-			p.VersionGroup, p.ExtraType, p.ExtraOf, now, f.ID); err != nil {
+			p.VersionGroup, p.ExtraType, p.ExtraOf, b2i(p.runtimeReviewed), now, f.ID); err != nil {
 			return err
 		}
 		if p.Edition != "" {

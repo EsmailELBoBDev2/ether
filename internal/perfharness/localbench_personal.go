@@ -367,16 +367,22 @@ func explainPersonalReadBench(ctx context.Context, db *sql.DB, dialect store.Dia
 		ORDER BY r.sort_key LIMIT 50`, []any{fmt.Sprintf("%x", fmt.Sprintf("clip %07d", n-49)), fmt.Sprintf("%x", fmt.Sprintf("clip %07d", n)) + "~", int64(core.LocalKey(0))}},
 	}
 	last := fmt.Sprintf("%07d", n)
-	token := fmt.Sprintf("lib%016xkind1z%xq", 7, last[len(last)-3:])
+	needle := "clip " + last
+	var terms []string
+	for i := 0; i+3 <= len(needle); i++ {
+		terms = append(terms, fmt.Sprintf("lib%016xkind1z%xq", 7, needle[i:i+3]))
+	}
+	conjunction := " AND "
 	textSearch := `SELECT d.entry_id FROM local_personal_search_fts CROSS JOIN local_personal_search d
 		WHERE local_personal_search_fts MATCH ? AND d.key=local_personal_search_fts.rowid
 		AND d.library_id=7 AND d.kind=1`
 	if dialect == store.Postgres {
+		conjunction = " & "
 		textSearch = `SELECT d.entry_id FROM local_personal_search d WHERE d.library_id=7 AND d.kind=1
 			AND to_tsvector('simple',d.document) @@ to_tsquery('simple',?)`
 	}
 	probes = append(probes,
-		probe{"scoped title trigram", textSearch, []any{token}},
+		probe{"scoped title trigram", textSearch + " AND " + store.Contains(dialect, "d.folded", "?"), []any{strings.Join(terms, conjunction), needle}},
 		probe{"title equality", `SELECT entry_id FROM local_personal_search WHERE library_id=7 AND kind=1 AND equal_fold=?`, []any{"CLIP " + last}},
 		probe{"title prefix", `SELECT entry_id FROM local_personal_search WHERE library_id=7 AND kind=1 AND folded>=? AND folded<?`, []any{"clip " + last, "clip " + last + "~"}},
 		probe{"title suffix", `SELECT entry_id FROM local_personal_search WHERE library_id=7 AND kind=1 AND reversed>=? AND reversed<?`, []any{reverseBenchTitle(last), reverseBenchTitle(last) + "~"}},

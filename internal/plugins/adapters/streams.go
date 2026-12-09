@@ -522,7 +522,10 @@ func (s *StreamSources) SearchRescueWith(ctx context.Context, req core.SearchReq
 // the stream); everything else is the inner indexer's.
 func (s *StreamSources) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
 	if strings.HasPrefix(r.GUID, "arr-file:") {
-		if !r.GrantedLocalFile() || s.arrPrepare == nil {
+		// Arr .strm links carry no media size, so GrantedLocalFile is false
+		// for them; reserved GUIDs are already stripped from untrusted
+		// indexers and prepareArrFile re-resolves the path from Arr's store.
+		if s.arrPrepare == nil {
 			return nil, fmt.Errorf("release %q: %w", r.Name, core.ErrNotAvailable)
 		}
 		return s.arrPrepare(ctx, r)

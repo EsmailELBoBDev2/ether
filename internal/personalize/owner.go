@@ -646,7 +646,7 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 	var page core.Page
 	var err error
 	if scoped {
-		page, err = e.opts.BrowsePageLibrary(ctx, core.LibraryID(sectionID), q)
+		page, err = e.opts.BrowsePageLibrary(core.WithSearchLocalOnly(ctx), core.LibraryID(sectionID), q)
 	} else {
 		page, err = e.catalog.Browse(ctx, q)
 	}

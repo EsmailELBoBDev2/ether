@@ -89,7 +89,8 @@ type Options struct {
 	// library's All browse, plus a revision that changes when the library's
 	// sources/rules/membership definition change. scoped is false for the
 	// canonical built-in libraries, whose sections keep type-only behaviour.
-	// Nil leaves every section unscoped (type-only).
+	// An empty key list asks for scope and revision without checking titles.
+	// A nil callback leaves every section unscoped (type-only).
 	LibraryMembers func(ctx context.Context, id core.LibraryID, keys []core.RatingKey) (members map[core.RatingKey]bool, revision int64, scoped bool, err error)
 	// LibraryRowsTab returns the key of a library's first rows tab (a
 	// TabRecommended tab): the page Plex, Jellyfin and Emby show as the

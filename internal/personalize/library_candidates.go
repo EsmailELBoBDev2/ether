@@ -24,7 +24,7 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 	}
 	rows, _ := reqmemo.Do(ctx, fmt.Sprintf("personalize:library-candidates:%p:%d:%d:%s:%d:%d:%t", e, user.ID, id, section, model.version, hc.Now.Unix()/60, model.generic), func() ([]*candRow, error) {
 		b := &builder{
-			e: e, ctx: core.WithLocalResponse(ctx), user: *user, now: hc.Now,
+			e: e, ctx: core.WithSearchLocalOnly(core.WithLocalResponse(ctx)), user: *user, now: hc.Now,
 			generic: model.generic, taste: model.taste, library: id, media: section,
 			memo: map[string][]core.Title{}, statuses: map[core.RatingKey]core.WatchStatus{},
 			fits: map[core.RatingKey]fitMemo{},

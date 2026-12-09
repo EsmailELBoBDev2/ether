@@ -212,7 +212,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 				return core.Page{}, nil
 			}
 			q.Filter = libraryScopeFilter(lib, q.Filter)
-			return a.catalog.Browse(core.WithSearchLocalOnly(ctx), q)
+			return a.catalog.Browse(ctx, q)
 		},
 		Surfaces:        a.recommendationSurfaces,
 		PageCandidates:  a.pluginPageCandidates,

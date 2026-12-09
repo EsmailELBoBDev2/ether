@@ -1,6 +1,7 @@
 package localmedia_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -132,6 +133,12 @@ func TestPersonalDirectoryTreePruningAnd10kPaging(t *testing.T) {
 	if err != nil || len(tailPage.Items) != 25 || tailPage.Items[24].Title != "clip 09999" {
 		t.Fatalf("10k tail page: len=%d err=%v", len(tailPage.Items), err)
 	}
+	anchor := core.LocalKey(tailPage.Items[10].FileID)
+	adjacent, err := svc.BrowsePersonal(ctx, libID, localmedia.PersonalBrowse{Scope: "Archive", Videos: true, AdjacentTo: anchor})
+	if err != nil || adjacent.Total != 3 || len(adjacent.Items) != 3 || adjacent.Items[0].Title != "clip 09984" {
+		t.Fatalf("adjacent page: total=%d items=%+v err=%v", adjacent.Total, adjacent.Items, err)
+	}
+
 	// The only watched item is past the old 5,000-candidate window.
 	last := tailPage.Items[24]
 	const viewerID = 42
@@ -150,4 +157,80 @@ func TestPersonalDirectoryTreePruningAnd10kPaging(t *testing.T) {
 		t.Fatalf("watched continuation: items=%+v err=%v", filtered.Items, err)
 	}
 
+	// The unwatched query skips a prefix that covers several full buckets.
+	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count)
+		SELECT ?,file_id+?,1 FROM local_personal
+		WHERE library_id=? AND parent_path='Archive' AND title<'clip 00257'`,
+		viewerID, core.LocalKey(0), libID); err != nil {
+		t.Fatal(err)
+	}
+	watched = false
+	q.After = 0
+	filtered, err = svc.BrowsePersonal(ctx, libID, q)
+	if err != nil || filtered.Total != totalBulk-258 || len(filtered.Items) != 50 || filtered.Items[0].Title != "clip 00257" {
+		t.Fatalf("dense unwatched page: total=%d items=%+v err=%v", filtered.Total, filtered.Items, err)
+	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at)
+		VALUES(?,'title',?,0)`, viewerID, core.LocalKey(last.FileID).String()); err != nil {
+		t.Fatal(err)
+	}
+	favorite := true
+	q.Watched, q.Favorite = nil, &favorite
+	filtered, err = svc.BrowsePersonal(ctx, libID, q)
+	if err != nil || len(filtered.Items) != 1 || filtered.Items[0].FileID != last.FileID {
+		t.Fatalf("favorite beyond entry 5000: items=%+v err=%v", filtered.Items, err)
+	}
+
+}
+
+func TestPersonalLogicalRestorePreservesWatchRanks(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	svc, err := localmedia.New(db, localmedia.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const libID = core.LibraryID(11)
+	root, err := svc.CreateRoot(ctx, libID, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const file = "Archive/clip.mp4"
+	if err := svc.ApplyChanges(ctx, root.ID, []localmedia.Change{{Op: localmedia.OpAdded, Entry: localmedia.Entry{
+		RelPath: file, Size: 1024, Kind: localmedia.KindVideo,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ApplyProposals(ctx, root.ID, []localmedia.Proposal{{RelPath: file, Kind: "personal"}}); err != nil {
+		t.Fatal(err)
+	}
+	original, err := svc.ListPersonalDirectory(ctx, libID, "Archive", 1, 0)
+	if err != nil || len(original.Items) != 1 {
+		t.Fatalf("personal row before backup: %+v, %v", original, err)
+	}
+	const viewerID = 37
+	key := core.LocalKey(original.Items[0].FileID)
+	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count) VALUES(?,?,1)`, viewerID, key); err != nil {
+		t.Fatal(err)
+	}
+	var dump bytes.Buffer
+	if err := store.ExportLogical(ctx, db, &dump); err != nil {
+		t.Fatal(err)
+	}
+	restored := store.OpenTest(t)
+	if err := store.ImportLogical(ctx, restored, &dump); err != nil {
+		t.Fatal(err)
+	}
+	restoredSvc, err := localmedia.New(restored, localmedia.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watched := true
+	page, err := restoredSvc.BrowsePersonal(ctx, libID, localmedia.PersonalBrowse{
+		Scope: "Archive", Videos: true, Watched: &watched, ViewerID: viewerID,
+	})
+	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].FileID != original.Items[0].FileID {
+		t.Fatalf("restored watched page: %+v, %v", page, err)
+	}
 }

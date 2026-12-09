@@ -107,10 +107,6 @@ func (m *Manager) extractStillAt(ctx context.Context, inputURL string, v *core.S
 	return out.buf.Bytes(), nil
 }
 
-func (m *Manager) extractStillArgs(inputURL string, v *core.StreamInfo, seek time.Duration, maxWidth, maxHeight int) []string {
-	return extractStillArgsFor(m.hardware().feat, inputURL, v, seek, maxWidth, maxHeight)
-}
-
 func extractStillArgsFor(feat features, inputURL string, v *core.StreamInfo, seek time.Duration, maxWidth, maxHeight int) []string {
 	args := []string{"-hide_banner", "-nostdin", "-loglevel", "error"}
 	args = append(args, inputSafetyArgs(inputURL, false)...)

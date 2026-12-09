@@ -321,7 +321,6 @@ func TestRunnerProbesInScanJobAndLazilyOnly(t *testing.T) {
 	}
 }
 
-
 func TestOpenSTRMAndRemoveRootCleansImportedMatches(t *testing.T) {
 	ctx := context.Background()
 	svc, root, dir := newDiskSvc(t)

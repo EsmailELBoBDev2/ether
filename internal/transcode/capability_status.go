@@ -17,10 +17,6 @@ type HardwareVerdict struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-func (m *Manager) decodeStatusCache() *decodeProbeCache {
-	return m.decodeStatusCacheFor(m.hardware())
-}
-
 func (m *Manager) decodeStatusCacheFor(st *hardwareState) *decodeProbeCache {
 	if m == nil || st == nil || m.videoEncodeBlocked() {
 		return nil

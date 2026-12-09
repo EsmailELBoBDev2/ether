@@ -255,7 +255,8 @@ var tierUntouchedTables = []string{
 	// Local candidates are rebuildable suggestions. The other local tables
 	// here record paths, file details, personal labels or scan bookkeeping.
 	"local_candidates", "local_dirs", "local_file_episodes", "local_file_parts", "local_import_state",
-	"local_personal", "local_personal_counts", "local_personal_entries", "local_personal_folders", "local_roots", "local_seq", "local_sidecars",
+	"local_personal", "local_personal_counts", "local_personal_entries", "local_personal_folders",
+	"local_personal_rank_counts", "local_personal_rank_rows", "local_personal_rank_watch", "local_roots", "local_seq", "local_sidecars",
 	// Expiring audio fallback verdicts are rebuilt on playback.
 	"playback_audio_fallback",
 	// A derived index of the title references in collections_specs, which

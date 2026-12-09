@@ -23,14 +23,15 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		channelAvailabilityCheck(ctx) {
 		return nil
 	}
+	hasPrepared := prepared != nil && len(prepared.NZB) > 0
 	selection, hasSelection := core.PlaybackSourceDecision(ctx)
-	if hasSelection && (selection.Options.AudioStream >= 0 || selection.Options.SubtitleStream >= 0 ||
-		(!selection.Options.DirectPlay && !selection.Options.DirectStream)) {
+	streamScoped := hasSelection && (selection.Options.AudioStream >= 0 || selection.Options.SubtitleStream >= 0)
+	if hasSelection && ((!selection.Options.DirectPlay && !selection.Options.DirectStream) ||
+		(streamScoped && !hasPrepared)) {
 		return nil
 	}
 	cached, hasSearch := s.searchEntryFor(search)
 	mobile := mobileAuto(req.Client)
-	hasPrepared := prepared != nil && len(prepared.NZB) > 0
 	// A prepared release already has a payload. It can start while mobile
 	// quality ranking refreshes, provided it still passes admission.
 	if mobile && !hasSearch && !hasPrepared {
@@ -100,7 +101,12 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
 	var ready []int
 	for i, c := range ranked {
-		isPrepared := hasPrepared && prepared.Release.ID == c.rel.ID
+		isPrepared := hasPrepared && preparedMatchesRelease(prepared, c.rel)
+		// Stream indices belong to the probed prepared source; other local
+		// candidates do not share its stream numbering.
+		if streamScoped && !isPrepared {
+			continue
+		}
 		// On mobile with a cold search cache, only the remembered prepared
 		// release may fast-start; other vault/feed entries wait for discovery.
 		if mobile && !hasSearch && !isPrepared {
@@ -113,7 +119,8 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			!c.langOK || c.policy.Fallback > 0 || c.rel.OpensOnDemand() {
 			continue
 		}
-		if s.recentlyFailedRelease(c.rel) || s.isBadRelease(c.rel) || s.rejectedFor(req.Title.Key, c.rel) {
+		if s.recentlyFailedRelease(c.rel) || s.isBadRelease(c.rel) || s.rejectedFor(req.Title.Key, c.rel) ||
+			s.recentlyFailedForTitle(req.Title.Key, c.rel) || (!isPrepared && s.recentlyUncachedTorrent(c.rel)) {
 			continue
 		}
 		if core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
@@ -163,13 +170,17 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			continue
 		}
 		var payload []byte
-		if c := ranked[i]; hasPrepared && c.rel.ID == prepared.Release.ID {
+		if c := ranked[i]; hasPrepared && preparedMatchesRelease(prepared, c.rel) {
 			if !s.preparedReadyValid(attempt, req.Title.Key, c.rel, prepared.NZB) {
 				continue
 			}
+			verified := prepared.HealthVerified || s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(c.rel))
 			ct := &local.Candidates[c.trace]
-			ct.HealthChecked, ct.Healthy = prepared.HealthVerified, prepared.HealthVerified
+			ct.HealthChecked, ct.Healthy = verified, true
 			payload = bytes.Clone(prepared.NZB)
+			if !verified && protocolOf(c.rel) == core.ProtocolUsenet && core.PlaybackAudioSearch(ctx) == nil {
+				s.optimisticCheck(c.rel, payload)
+			}
 		} else {
 			winner, data, err := s.validateCandidates(attempt, ranked[i:i+1], &local, 1)
 			if err != nil || winner != 0 || attempt.Err() != nil {
@@ -186,13 +197,24 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	return nil
 }
 
+func preparedMatchesRelease(prepared *core.Resolution, rel core.Release) bool {
+	if prepared == nil || len(prepared.NZB) == 0 {
+		return false
+	}
+	if prepared.Release.ID != "" && prepared.Release.ID == rel.ID {
+		return true
+	}
+	return rel.InfoHash != "" && strings.EqualFold(prepared.Release.InfoHash, rel.InfoHash)
+}
+
 // preparedReadyValid verifies that a remembered prepared release and payload
 // have not been invalidated, removed, or left with an expired unverified link.
 func (s *Service) preparedReadyValid(ctx context.Context, titleKey core.RatingKey, rel core.Release, payload []byte) bool {
-	if len(payload) == 0 || s.isBadRelease(rel) || s.recentlyFailedRelease(rel) || s.rejectedFor(titleKey, rel) {
+	if len(payload) == 0 || s.isBadRelease(rel) || s.recentlyFailedRelease(rel) || s.rejectedFor(titleKey, rel) ||
+		s.recentlyFailedForTitle(titleKey, rel) {
 		return false
 	}
-	if known, key, ok := s.LookupReleaseMeta(rel.ID); ok &&
+	if known, key, ok := s.LookupReleaseMeta(rel.ID); ok && titleKey.Valid() &&
 		(key != titleKey || known.IndexerID != rel.IndexerID ||
 			known.NZBURL != rel.NZBURL || known.NZBRef != rel.NZBRef ||
 			known.SourceHash != "" && rel.SourceHash != "" && known.SourceHash != rel.SourceHash) {
@@ -241,7 +263,8 @@ func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, ind
 		ct := trace.Candidates[lead.trace]
 		failed := ct.Rejected && (ct.err == nil || permanentFailure(ct.err) ||
 			!ct.HealthChecked && permanentGrabFailure(ct.err))
-		if failed || s.recentlyFailedRelease(lead.rel) || s.isBadRelease(lead.rel) || s.rejectedFor(key, lead.rel) {
+		if failed || s.recentlyFailedRelease(lead.rel) || s.isBadRelease(lead.rel) || s.rejectedFor(key, lead.rel) ||
+			s.recentlyFailedForTitle(key, lead.rel) || s.recentlyUncachedTorrent(lead.rel) {
 			continue
 		}
 		if !sameQuality(lead, pick) || pick.rel.Score < lead.rel.Score {

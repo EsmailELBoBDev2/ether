@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -312,18 +313,44 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 			}
 		}
 	}
+	title, _ := ctx.Value(observationTitleKey{}).(*core.Title)
+	var key core.RatingKey
+	if title != nil {
+		key = title.Key
+	}
+	exactTitleKey, exactCheck := ctx.Value(exactVersionCheckKey{}).(core.RatingKey)
+	if !key.Valid() && exactCheck {
+		key = exactTitleKey
+	}
+
 	v := validation{rel: rel}
 	searchHealthKeys := s.releaseHealth.KeysForObservation(rel)
-	at := time.Now()
-	v.nzb, v.err = s.fetchPlaybackCandidate(ctx, rel)
-	v.fetchDuration = time.Since(at)
-	if titleKey, ok := ctx.Value(exactVersionCheckKey{}).(core.RatingKey); ok && rel.Protocol == core.ProtocolTorrent && ctx.Err() == nil {
-		key := versionSourceKey(titleKey, rel.ID)
-		switch {
-		case errors.Is(v.err, core.ErrWrongContent):
-			s.noteFailedGrab(ctx, []string{key}, "torrent cannot serve the selected title or file")
-		case errors.Is(v.err, core.ErrNotCached) && !errors.Is(v.err, core.ErrDownloadLimit):
-			s.noteFailedHealth(key)
+	prepared := preparedAutoSource(ctx)
+	reusedPrepared := !pinned && preparedMatchesRelease(prepared, rel) && s.preparedReadyValid(ctx, key, rel, prepared.NZB)
+	if reusedPrepared {
+		v.nzb = bytes.Clone(prepared.NZB)
+	} else {
+		at := time.Now()
+		v.nzb, v.err = s.fetchPlaybackCandidate(ctx, rel)
+		v.fetchDuration = time.Since(at)
+	}
+	if protocolOf(rel) == core.ProtocolTorrent && ctx.Err() == nil && v.err != nil {
+		if exactCheck {
+			ekey := versionSourceKey(exactTitleKey, rel.ID)
+			switch {
+			case errors.Is(v.err, core.ErrWrongContent):
+				s.noteFailedGrab(ctx, titleSourceKeys(exactTitleKey, rel), "torrent cannot serve the selected title or file")
+			case errors.Is(v.err, core.ErrNotCached) && !errors.Is(v.err, core.ErrDownloadLimit):
+				s.noteFailedHealth(ekey)
+			}
+		} else if !pinned && key.Valid() && errors.Is(v.err, core.ErrWrongContent) {
+			s.noteFailedGrab(ctx, titleSourceKeys(key, rel), "torrent cannot serve the selected title or file")
+		}
+		if !pinned && errors.Is(v.err, core.ErrNotCached) &&
+			!errors.Is(v.err, core.ErrDownloadLimit) &&
+			!errors.Is(v.err, core.ErrDebridThrottled) &&
+			!errors.Is(v.err, core.ErrDebridAddPaced) {
+			s.noteUncachedTorrent(rel)
 		}
 	}
 	if v.err == nil {
@@ -331,11 +358,6 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 			rel.SourceHash = fmt.Sprintf("%x", sha256.Sum256(v.nzb))
 		}
 		var extraKeys []string
-		title, _ := ctx.Value(observationTitleKey{}).(*core.Title)
-		var key core.RatingKey
-		if title != nil {
-			key = title.Key
-		}
 		rel, extraKeys = s.learnReleaseContent(ctx, key, rel, v.nzb)
 		v.rel = rel
 		v.extraContentKeys = extraKeys
@@ -362,9 +384,26 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 			return v
 		}
 		v.healthy = true
+		if reusedPrepared {
+			if !pinned && protocolOf(rel) == core.ProtocolUsenet && s.usenetVerdicts != nil {
+				urlKey, nzbHash, contentID := s.usenetVerdictKeys(rel, v.nzb)
+				if verdict, ok := s.usenetVerdicts.Lookup(s.now(), urlKey, nzbHash, contentID); ok && !verdict.Available {
+					v.healthy = false
+					v.err = core.ErrArticleMissing
+					return v
+				}
+			}
+			verified := prepared.HealthVerified || s.recentlyVerifiedKeys(ctx, verifyKeys)
+			v.healthChecked = verified
+			v.healthCached = verified
+			if !verified && s.health != nil && protocolOf(rel) == core.ProtocolUsenet && core.PlaybackAudioSearch(ctx) == nil {
+				s.optimisticCheck(rel, v.nzb)
+			}
+			return v
+		}
 		if s.health != nil {
 			v.healthChecked = true
-			at = time.Now()
+			at := time.Now()
 			reusedVerdict := false
 			if !pinned && protocolOf(rel) == core.ProtocolUsenet && s.usenetVerdicts != nil {
 				urlKey, nzbHash, contentID := s.usenetVerdictKeys(rel, v.nzb)
@@ -413,7 +452,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 				}
 			}
 			if v.healthy && v.err == nil && !v.healthCached && s.observed != nil && vault.KeyOf(rel) == "" {
-				if title, ok := ctx.Value(observationTitleKey{}).(*core.Title); ok {
+				if title != nil {
 					s.persistBookkeeping(ctx, func(ctx context.Context) { s.observed(ctx, title, rel) })
 				}
 			}

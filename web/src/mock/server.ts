@@ -5308,8 +5308,32 @@ export function createFakeServer(opts: FakeOptions = {}) {
         entry.enabled = (body as { enabled: boolean }).enabled;
         return json({ ok: true });
       }
-      if (action === "api-keys" && method === "GET" && (id === "jellyfin" || id === "emby")) {
-        return json(state.frontendApiKeys[id] ?? []);
+      if (action === "api-keys" && (id === "jellyfin" || id === "emby")) {
+        if (method === "GET") {
+          return json(state.frontendApiKeys[id] ?? []);
+        }
+        if (method === "POST") {
+          const rawName =
+            typeof (body as { appName?: unknown } | undefined)?.appName === "string"
+              ? (body as { appName: string }).appName.trim()
+              : "";
+          const appName = rawName || "Console";
+          if (appName.length > 128) {
+            return err(400, "invalid_app_name", "Application name must be 128 characters or fewer");
+          }
+          const list = (state.frontendApiKeys[id] ??= []);
+          const nextId = list.reduce((max, k) => Math.max(max, k.id), 0) + 1;
+          const item = { id: nextId, appName, createdAt: new Date().toISOString() };
+          list.push(item);
+          const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+          const secret =
+            "ek1_" +
+            Array.from(
+              { length: 43 },
+              (_, idx) => alphabet[(nextId * 31 + idx * 17 + appName.length * 7) % alphabet.length],
+            ).join("");
+          return json({ ...item, secret }, 201);
+        }
       }
     }
     if (

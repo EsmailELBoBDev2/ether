@@ -1242,6 +1242,61 @@ describe("Apps connection hub", () => {
     expect(screen.getByText("Jellyseerr")).toBeInTheDocument();
   });
 
+  it("creates a named Jellyfin API key, reveals its secret once, and adds it to the list", async () => {
+    const keys = [
+      {
+        id: 7,
+        appName: "Wizarr",
+        createdAt: "2026-11-18T14:20:00Z",
+        lastUsed: "2026-11-22T17:45:00Z",
+      },
+    ];
+    let createdBody: Record<string, unknown> | undefined;
+    const secret = "ek1_testOneTimeSecretValueForRadarr1234567890abc";
+    vi.mocked(apiFetch).mockImplementation(async (path, options) => {
+      if (path === "/frontends") return [row("jellyfin", "Jellyfin", true)];
+      if (path === "/config") return { server: { port: 32400 } };
+      if (path === "/frontends/jellyfin/settings") return { port: 8096 };
+      if (path === "/frontends/jellyfin/api-keys" && options?.method === "POST") {
+        createdBody = JSON.parse(String(options.body)) as Record<string, unknown>;
+        return {
+          id: 9,
+          appName: String(createdBody.appName),
+          createdAt: "2026-12-09T09:00:00Z",
+          secret,
+        };
+      }
+      if (path === "/frontends/jellyfin/api-keys") return [...keys];
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    renderApps("/apps/jellyfin");
+    expect(await screen.findByText("Wizarr")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create key" }));
+    const drawer = await screen.findByRole("dialog", { name: "Create API key" });
+    const submitBtn = within(drawer).getByRole("button", { name: "Create key" });
+    expect(submitBtn).toBeDisabled();
+
+    fireEvent.change(within(drawer).getByRole("textbox", { name: "Name" }), {
+      target: { value: "  Radarr  " },
+    });
+    expect(submitBtn).not.toBeDisabled();
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => expect(createdBody).toEqual({ appName: "Radarr" }));
+    expect(await within(drawer).findByText(secret)).toBeInTheDocument();
+    expect(
+      within(drawer).getByText("Copy this key now. It won't be shown again."),
+    ).toBeInTheDocument();
+    expect(within(drawer).getByRole("button", { name: "Copy API key" })).toBeInTheDocument();
+
+    fireEvent.click(within(drawer).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByText(secret)).not.toBeInTheDocument());
+    expect(screen.getByText("Radarr")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Revoke" })).toHaveLength(2);
+  });
+
   it("saves a Jellyfin Web theme and custom CSS on Apps › Jellyfin", async () => {
     let savedSettings: Record<string, unknown> | undefined;
     vi.mocked(apiFetch).mockImplementation(async (path, options) => {

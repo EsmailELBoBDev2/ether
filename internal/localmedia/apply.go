@@ -146,7 +146,8 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT dir FROM local_files
 		WHERE root_id=? AND missing_since=0 AND manual=0 AND unreadable=0
-		AND match_state IN ('unmatched','needs_look') AND kind IN (?,?,?)`,
+		AND (match_state IN ('unmatched','needs_look') OR (match_state='matched' AND match_source='nfo' AND title_key=0))
+		AND kind IN (?,?,?)`,
 		rootID, int(KindVideo), int(KindDisc), int(KindStrm))
 	if err != nil {
 		return nil, err
@@ -171,7 +172,9 @@ func (s *Service) FilesNeedingIdentify(ctx context.Context, rootID int64, dir st
 	}
 	var out []Entry
 	for _, f := range files {
-		if (f.MatchState != StateUnmatched && f.MatchState != StateNeedsLook) || f.Manual || f.Unreadable || !f.MissingSince.IsZero() {
+		unresolved := f.MatchState == StateUnmatched || f.MatchState == StateNeedsLook ||
+			(f.MatchState == StateMatched && f.MatchSource == "nfo" && f.TitleKey == 0)
+		if !unresolved || f.Manual || f.Unreadable || !f.MissingSince.IsZero() {
 			continue
 		}
 		out = append(out, Entry{

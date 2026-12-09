@@ -51,6 +51,9 @@ type RunnerOptions struct {
 	// relative to the root, for the files an Arr manages. Best
 	// effort: an error is logged and matching falls back to Ether.
 	ArrForRoot func(ctx context.Context, root Root) (map[string]identify.ArrInfo, error)
+	// ResolveNFO supplies a catalogue ID for a match whose NFO only
+	// supplied external provider IDs.
+	ResolveNFO func(ctx context.Context, ids identify.IDs, kind string) int64
 	// Materialize fetches and stores newly matched titles so browse
 	// can show them. It runs inside the scan job, never on a client
 	// path, and its failures must not fail the scan.
@@ -694,6 +697,9 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 	}
 	local := make([]Proposal, len(props))
 	for i, p := range props {
+		if p.Source == "nfo" && len(p.Candidates) > 0 && p.Candidates[0].IDs.TMDB == 0 && r.opts.ResolveNFO != nil {
+			p.Candidates[0].IDs.TMDB = r.opts.ResolveNFO(ctx, p.Candidates[0].IDs, string(p.Kind))
+		}
 		local[i] = identifyProposalToLocal(p)
 	}
 	for lo := 0; lo < len(local); lo += identifyBatch {
@@ -935,7 +941,8 @@ func (r *Runner) probeChanged(ctx context.Context, root Root) error {
 }
 
 // NotifyPlayed is the lazy-analysis trigger for a played local
-// file (spec item 6): it prepares the next episode (probe only)
+// file (spec item 6): it fills in any missing probe for the played
+// file and prepares the next episode (probe only)
 // while this one plays and runs the app's OnPlayed hook. It is
 // fire-and-forget off the Runner's own lifetime; nothing runs for
 // a title nobody plays, and nothing sweeps the library.
@@ -944,6 +951,9 @@ func (r *Runner) NotifyPlayed(fileID int64) {
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
+		if err := r.EnsureProbed(ctx, fileID); err != nil && ctx.Err() == nil {
+			r.log.Debug("played file probe failed", "file", fileID, "err", err)
+		}
 		f, err := r.svc.GetFile(ctx, fileID)
 		if err != nil {
 			return
@@ -960,8 +970,8 @@ func (r *Runner) NotifyPlayed(fileID int64) {
 }
 
 // EnsureProbed probes one file now if it has no usable probe. It is
-// the lazy next-episode preparation entry point: called when a
-// title is actually played, never in a library sweep.
+// the lazy playback preparation entry point for the played file and
+// the next episode.
 func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	if r.opts.ProbeFile == nil {
 		return nil

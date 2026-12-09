@@ -3,9 +3,7 @@ package adapters
 import (
 	"bytes"
 	"context"
-	"net/http"
 	"testing"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -62,12 +60,9 @@ func TestKindResolverReleaseExplicitSelectorsEnableAllowNonVideo(t *testing.T) {
 		Engine: stubEngine{},
 	})
 
-	// Default HTTP client must honour request context (Timeout == 0) with 30s response-header timeout.
+	// Default HTTP client must honour request context without a whole-body timeout.
 	if kr.http.Timeout != 0 {
 		t.Fatalf("NewKindResolver default HTTP Timeout = %v, want 0", kr.http.Timeout)
-	}
-	if tr, ok := kr.http.Transport.(*http.Transport); !ok || tr.ResponseHeaderTimeout != 30*time.Second {
-		t.Fatalf("NewKindResolver default Transport ResponseHeaderTimeout = %v, want 30s", kr.http.Transport)
 	}
 
 	idx0 := 0

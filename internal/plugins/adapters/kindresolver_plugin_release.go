@@ -283,8 +283,9 @@ func (r *KindResolver) openPluginRelease(ctx context.Context, ref core.PluginRel
 		Headers: opened.Headers,
 		MIME:    mime,
 	}, kindstream.Deps{
-		HTTP:    r.http,
-		Backoff: r.backoff,
+		HTTP:         r.http,
+		Backoff:      r.backoff,
+		AuthorizeURL: r.sourceURLAuthorizer(rec.ID),
 		Secret: func(sctx context.Context, name string) (string, error) {
 			return host.SecretGet(sctx, name)
 		},

@@ -295,7 +295,9 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 		h.noteDenied("network")
 		return false
 	}
-	if hostAllowed(r.Manifest.Ether.Permissions.Network, hostName) ||
+	network := r.Manifest.Ether.Permissions.Network
+	local := IsLocalNetworkHost(hostName)
+	if (!local && (hostAllowed(network, hostName) || localListCoversHost(network, hostName))) ||
 		g.allowsLocalHostName(hostName) ||
 		(DeclaresOperatorHosts(r.Manifest) && g.allowsOperatorHostName(hostName)) {
 		return true
@@ -304,7 +306,7 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 		m.noteBlockedOperatorHost(ctx, pluginID, hostName)
 		return false
 	}
-	if IsLocalNetworkHost(hostName) {
+	if local {
 		m.noteBlockedLocalHost(ctx, pluginID, hostName)
 		return false
 	}

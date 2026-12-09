@@ -201,6 +201,7 @@ type httpReaderConfig struct {
 	Client                *http.Client
 	CloseIdleConnections  func()
 	AllowHost             func(host string) bool
+	AuthorizeURL          func(context.Context, *url.URL) (context.Context, error)
 	Backoff               *HostBackoff
 }
 
@@ -223,6 +224,7 @@ type HTTPReaderAt struct {
 	closeIdleConnections  func()
 	closeOnce             sync.Once
 	allowHost             func(host string) bool
+	authorizeURL          func(context.Context, *url.URL) (context.Context, error)
 	backoff               *HostBackoff
 
 	head            []byte      // first <=512 bytes captured during initial probe
@@ -251,6 +253,7 @@ func newHTTPReaderAt(ctx context.Context, cfg httpReaderConfig) (*HTTPReaderAt, 
 		client:                client,
 		closeIdleConnections:  cfg.CloseIdleConnections,
 		allowHost:             cfg.AllowHost,
+		authorizeURL:          cfg.AuthorizeURL,
 		backoff:               backoff,
 	}
 	if err := r.probe(ctx); err != nil {
@@ -421,10 +424,13 @@ func (r *HTTPReaderAt) doRangeRequest(ctx context.Context, start, end int64) (*h
 				stripKeys = filtered
 			}
 		}
-		client := wrapRedirectClient(r.client, req.URL, req.Header, stripKeys, r.keepHeadersOnRedirect, r.allowHost)
+		client := wrapRedirectClient(r.client, req.URL, req.Header, stripKeys, r.keepHeadersOnRedirect, r.allowHost, r.authorizeURL)
+		if err := authorizeRequest(req, r.authorizeURL); err != nil {
+			return nil, targetURL, err
+		}
 		resp, err := client.Do(req)
 		if err != nil {
-			if errors.Is(err, ErrHostNotAllowed) || errors.Is(err, ErrInvalidTemplate) {
+			if errors.Is(err, ErrHostNotAllowed) || errors.Is(err, ErrInvalidTemplate) || errors.Is(err, safefetch.ErrBlocked) {
 				return nil, targetURL, err
 			}
 			lastErr = err

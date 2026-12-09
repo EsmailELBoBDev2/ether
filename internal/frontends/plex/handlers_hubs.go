@@ -2045,7 +2045,7 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 			if !arrSectionChecked[sec.ID] {
 				arrSectionChecked[sec.ID] = true
 				if scope, scoped := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: sec.Type}); scoped &&
-					len(scope.CatalogueSources) == 1 && frontend.IsArrCatalogueSource(scope.CatalogueSources[0]) {
+					len(scope.CatalogueSources) == 1 && (frontend.IsArrCatalogueSource(scope.CatalogueSources[0]) || frontend.IsLocalCatalogueSource(scope.CatalogueSources[0])) {
 					arrSectionScopes[sec.ID] = scope
 				}
 			}

@@ -23,6 +23,13 @@ func (s *Service) FilterDiscovery(ctx context.Context, items []core.Title) []cor
 	if len(items) == 0 {
 		return items
 	}
+	if scope, scoped := core.LibraryVisibilityScope(ctx); scoped &&
+		len(scope.CatalogueSources) == 1 &&
+		(core.IsArrCatalogueSource(scope.CatalogueSources[0]) || core.IsLocalCatalogueSource(scope.CatalogueSources[0])) {
+		out := make([]core.Title, len(items))
+		copy(out, items)
+		return out
+	}
 	snap := s.snapshotFor(ctx)
 	for _, t := range items {
 		if evidenceWindow(t, snap.now, snap.availability) {

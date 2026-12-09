@@ -350,6 +350,9 @@ func (s *Service) RemoveRoot(ctx context.Context, id int64, confirm bool) error 
 			return err
 		}
 	}
+	if err := s.prunePersonalFoldersTx(ctx, tx, root.LibraryID); err != nil {
+		return err
+	}
 	// Drop catalogue membership this root was the last local source for.
 	src := core.CatalogueSourceStorageKey(core.LocalCatalogueSource(root.LibraryID))
 	if _, err := tx.ExecContext(ctx, `DELETE FROM libraries_catalogue_members

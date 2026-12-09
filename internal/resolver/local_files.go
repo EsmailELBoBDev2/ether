@@ -32,6 +32,28 @@ func (s *Service) mayHaveLocalFileFor(ctx context.Context, search core.SearchReq
 	return hasFolders || hasNativeFiles
 }
 
+// nativeLocalFilesFor reads viewer-scoped native local-file releases from the
+// database without running indexers or filesystem I/O, and records them in the
+// title release lookup table for subsequent explicit play/choice lookups.
+func (s *Service) nativeLocalFilesFor(ctx context.Context, req core.ResolveRequest) []core.Release {
+	if req.Title == nil || s.indexer == nil {
+		return nil
+	}
+	if req.User != nil {
+		ctx = core.WithCatalogViewer(ctx, req.User)
+	}
+	sreq := s.cachedSearchRequest(req.Title)
+	if !s.mayHaveLocalFileFor(ctx, sreq) {
+		return nil
+	}
+	rels := s.localFilesFor(ctx, sreq)
+	if len(rels) == 0 {
+		return nil
+	}
+	s.rememberReleases(req.Title, rels)
+	return rels
+}
+
 // resolveLocalFileFirst checks local sources before Auto can reuse a fetched
 // release or return early from discovery. Admission honors the caller deadline and allows
 // foreground playback time to wake a sleeping disk.

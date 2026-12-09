@@ -293,14 +293,38 @@ type NeedsLookItem struct {
 
 // PersonalItem is an unmatched file browsed by its folder chain.
 type PersonalItem struct {
-	FileID      int64          `json:"fileId"`
-	RootID      int64          `json:"rootId"`
-	LibraryID   core.LibraryID `json:"libraryId"`
-	RelPath     string         `json:"relPath"`
-	FolderChain []string       `json:"folderChain"`
-	Title       string         `json:"title"`
-	Size        int64          `json:"size"`
-	ModTime     time.Time      `json:"modTime,omitempty"`
+	FileID         int64          `json:"fileId"`
+	RootID         int64          `json:"rootId"`
+	LibraryID      core.LibraryID `json:"libraryId"`
+	ParentFolderID int64          `json:"parentFolderId,omitempty"`
+	ParentPath     string         `json:"parentPath,omitempty"`
+	RelPath        string         `json:"relPath"`
+	FolderChain    []string       `json:"folderChain"`
+	Title          string         `json:"title"`
+	Size           int64          `json:"size"`
+	ModTime        time.Time      `json:"modTime,omitempty"`
+	Duration       time.Duration  `json:"duration,omitempty"`
+}
+
+// PersonalFolder is one virtual folder node in a library's personal-items tree.
+type PersonalFolder struct {
+	ID         int64          `json:"id"`
+	LibraryID  core.LibraryID `json:"libraryId"`
+	ParentID   int64          `json:"parentId,omitempty"`
+	Path       string         `json:"path"`
+	ParentPath string         `json:"parentPath,omitempty"`
+	Name       string         `json:"name"`
+	ChildCount int            `json:"childCount,omitempty"`
+}
+
+// PersonalDirectoryPage is one paged slice of a personal folder's subfolders
+// followed by its video leaves.
+type PersonalDirectoryPage struct {
+	Folders     []PersonalFolder `json:"folders"`
+	Items       []PersonalItem   `json:"items"`
+	Total       int              `json:"total"`
+	FolderTotal int              `json:"folderTotal"`
+	ItemTotal   int              `json:"itemTotal"`
 }
 
 // RootHealth is the per-root health row (spec item 10).

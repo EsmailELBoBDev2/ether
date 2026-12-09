@@ -7,7 +7,7 @@ import "github.com/braedonsaunders/ether/internal/store"
 //   - files by (root, dir) and dirs by (root, parent) for the scanner,
 //   - struck files by (root, missing_since) for ConfirmMissing,
 //   - the needs-look queue in its read order (newest first, v2),
-//   - personal browse in its read order (folder chain, v2),
+//   - personal browse in its read order (folder chain, v2; folder tree & mtime, v4),
 //   - root health counts live on the root row, kept by the writer.
 //
 // Nothing on a client path scans local_files. The v2 indexes came
@@ -38,6 +38,8 @@ CREATE TABLE local_import_state (
 `
 	store.Register("localmedia", 3, v3)
 	store.RegisterDialect("localmedia", 3, store.Postgres, v3)
+	store.Register("localmedia", 4, schemaV4SQLite)
+	store.RegisterDialect("localmedia", 4, store.Postgres, schemaV4Postgres)
 }
 
 const schemaV2 = `
@@ -47,6 +49,52 @@ CREATE INDEX local_files_root_dir_rel ON local_files(root_id, dir, relpath);
 DROP INDEX IF EXISTS local_files_root_dir;
 CREATE INDEX local_dirs_parent_rel ON local_dirs(root_id, parent, relpath);
 DROP INDEX IF EXISTS local_dirs_parent;
+`
+
+const schemaV4SQLite = `
+INSERT INTO local_seq(id, next) VALUES (3, 1) ON CONFLICT(id) DO NOTHING;
+CREATE TABLE local_personal_folders (
+	id          INTEGER PRIMARY KEY,
+	library_id  INTEGER NOT NULL,
+	path        TEXT    NOT NULL,
+	parent_path TEXT    NOT NULL DEFAULT '',
+	name        TEXT    NOT NULL,
+	UNIQUE (library_id, path)
+);
+CREATE INDEX local_personal_folders_parent ON local_personal_folders(library_id, parent_path, name, id);
+ALTER TABLE local_personal ADD COLUMN library_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE local_personal ADD COLUMN parent_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE local_personal ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0;
+UPDATE local_personal SET
+	library_id = COALESCE((SELECT r.library_id FROM local_files f JOIN local_roots r ON r.id = f.root_id WHERE f.id = local_personal.file_id), 0),
+	parent_path = COALESCE((SELECT f.dir FROM local_files f WHERE f.id = local_personal.file_id), ''),
+	mtime = COALESCE((SELECT f.mtime FROM local_files f WHERE f.id = local_personal.file_id), 0);
+CREATE INDEX local_personal_parent ON local_personal(library_id, parent_path, title, file_id);
+CREATE INDEX local_personal_lib_title ON local_personal(library_id, title, file_id);
+CREATE INDEX local_personal_mtime ON local_personal(library_id, mtime DESC, file_id DESC);
+`
+
+const schemaV4Postgres = `
+INSERT INTO local_seq(id, next) VALUES (3, 1) ON CONFLICT(id) DO NOTHING;
+CREATE TABLE local_personal_folders (
+	id          BIGINT PRIMARY KEY,
+	library_id  BIGINT NOT NULL,
+	path        TEXT   NOT NULL,
+	parent_path TEXT   NOT NULL DEFAULT '',
+	name        TEXT   NOT NULL,
+	UNIQUE (library_id, path)
+);
+CREATE INDEX local_personal_folders_parent ON local_personal_folders(library_id, parent_path, name, id);
+ALTER TABLE local_personal ADD COLUMN library_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE local_personal ADD COLUMN parent_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE local_personal ADD COLUMN mtime BIGINT NOT NULL DEFAULT 0;
+UPDATE local_personal SET
+	library_id = COALESCE((SELECT r.library_id FROM local_files f JOIN local_roots r ON r.id = f.root_id WHERE f.id = local_personal.file_id), 0),
+	parent_path = COALESCE((SELECT f.dir FROM local_files f WHERE f.id = local_personal.file_id), ''),
+	mtime = COALESCE((SELECT f.mtime FROM local_files f WHERE f.id = local_personal.file_id), 0);
+CREATE INDEX local_personal_parent ON local_personal(library_id, parent_path, title, file_id);
+CREATE INDEX local_personal_lib_title ON local_personal(library_id, title, file_id);
+CREATE INDEX local_personal_mtime ON local_personal(library_id, mtime DESC, file_id DESC);
 `
 
 const schemaSQLite = `

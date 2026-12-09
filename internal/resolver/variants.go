@@ -56,13 +56,16 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	profile := dec.profile
 	sreq := s.cachedSearchRequest(req.Title)
 	results, ok := s.peekSearchCache(searchCacheKey(sreq))
+	for _, r := range s.nativeLocalFilesFor(ctx, req) {
+		results = withRelease(results, r)
+	}
 	titleVC := s.viewerTitleChoiceForResolve(req, nil)
 	showVC := s.viewerShowChoiceForResolve(req)
 	ownerPin, hasOwnerPin := s.PinFor(req.Title.Key)
 	if req.Client.Download {
 		hasOwnerPin = false
 	}
-	if !ok || len(results) == 0 {
+	if len(results) == 0 {
 		playedRel, hasPlayed := s.playedReleaseForSlots(req)
 		if titleVC == nil && !hasPlayed && !hasOwnerPin {
 			return nil, nil

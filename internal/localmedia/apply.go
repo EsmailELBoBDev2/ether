@@ -3,7 +3,6 @@ package localmedia
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"path"
 	"sort"
@@ -175,11 +174,13 @@ func (s *Service) clearMatchTx(ctx context.Context, tx *sql.Tx, f File, libraryI
 	for _, q := range []string{
 		`DELETE FROM local_candidates WHERE file_id=?`,
 		`DELETE FROM local_file_episodes WHERE file_id=?`,
-		`DELETE FROM local_personal WHERE file_id=?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, f.ID); err != nil {
 			return err
 		}
+	}
+	if err := s.deletePersonalTx(ctx, tx, libraryID, f.ID); err != nil {
+		return err
 	}
 	if f.TitleKey != 0 {
 		return s.dropMembershipIfLastTx(ctx, tx, libraryID, f.TitleKey, f.ID)
@@ -210,12 +211,14 @@ func (s *Service) dropMembershipIfLastTx(ctx context.Context, tx *sql.Tx, librar
 }
 
 func (s *Service) deleteFileTx(ctx context.Context, tx *sql.Tx, f File, libraryID core.LibraryID) error {
+	if err := s.deletePersonalTx(ctx, tx, libraryID, f.ID); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		`DELETE FROM local_candidates WHERE file_id=?`,
 		`DELETE FROM local_sidecars WHERE file_id=?`,
 		`DELETE FROM local_file_parts WHERE file_id=?`,
 		`DELETE FROM local_file_episodes WHERE file_id=?`,
-		`DELETE FROM local_personal WHERE file_id=?`,
 		`DELETE FROM local_files WHERE id=?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, f.ID); err != nil {
@@ -462,7 +465,13 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 				key_volume=?, key_index=?, kind=?, unreadable=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
 				rel, diskRel, dirOf(rel), e.Size, timeNano(e.ModTime), int64(e.Key.Volume), int64(e.Key.Index), int(e.Kind), b2i(e.Unreadable), now, f.ID) //nolint:gosec
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if f.MatchState == StatePersonal {
+			return s.upsertPersonalTx(ctx, tx, root.LibraryID, f.ID, timeNano(e.ModTime), personalChain(rel), personalTitle(rel))
+		}
+		return nil
 	default: // Added, Modified
 		diskRel, err := resolveDiskRelPath(rel, e.DiskRelPath)
 		if err != nil {
@@ -509,6 +518,11 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			if !keepManual && f.MatchState != StateUnmatched {
 				// A different file now sits here; its match must be redone.
 				return s.clearMatchTx(ctx, tx, f, root.LibraryID)
+			}
+		}
+		if f.MatchState == StatePersonal && timeNano(e.ModTime) != timeNano(f.ModTime) {
+			if _, err := tx.ExecContext(ctx, `UPDATE local_personal SET mtime=? WHERE file_id=?`, timeNano(e.ModTime), f.ID); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -636,12 +650,14 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, f.ID); err != nil {
 			return err
 		}
+		if err := s.deletePersonalTx(ctx, tx, root.LibraryID, f.ID); err != nil {
+			return err
+		}
 	case p.Kind == "personal" && !arr:
 		chain := p.PersonalPath
 		if len(chain) == 0 {
 			chain = personalChain(rel)
 		}
-		chainJSON, _ := json.Marshal(chain)
 		title := personalTitle(rel)
 		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='personal', match_source=?,
 			confidence=?, match_kind='personal', title_key=0, tmdb=0, imdb='', tvdb=0, anidb=0, season=-1,
@@ -649,9 +665,7 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 			p.Source, p.Confidence, now, f.ID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO local_personal(file_id, folder_chain, title) VALUES(?,?,?)
-			ON CONFLICT(file_id) DO UPDATE SET folder_chain=excluded.folder_chain, title=excluded.title`,
-			f.ID, string(chainJSON), title); err != nil {
+		if err := s.upsertPersonalTx(ctx, tx, root.LibraryID, f.ID, timeNano(f.ModTime), chain, title); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, f.ID); err != nil {
@@ -670,12 +684,17 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE local_files SET match_state='matched', match_source=?,
 			confidence=?, match_kind=?, title_key=?, tmdb=?, imdb=?, tvdb=?, anidb=?, season=?,
-			edition=?, version_group=?, extra_type=?, extra_of=?, updated_at=? WHERE id=?`,
+			edition='', version_group=?, extra_type=?, extra_of=?, updated_at=? WHERE id=?`,
 			p.Source, conf, p.Kind, int64(key), c.TMDB, c.IMDB, c.TVDB, c.AniDB, season,
-			p.Edition, p.VersionGroup, p.ExtraType, p.ExtraOf, now, f.ID); err != nil {
+			p.VersionGroup, p.ExtraType, p.ExtraOf, now, f.ID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM local_personal WHERE file_id=?`, f.ID); err != nil {
+		if p.Edition != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET edition=? WHERE id=?`, p.Edition, f.ID); err != nil {
+				return err
+			}
+		}
+		if err := s.deletePersonalTx(ctx, tx, root.LibraryID, f.ID); err != nil {
 			return err
 		}
 		epProp := Proposal{Season: p.Season}
@@ -706,7 +725,7 @@ func (s *Service) applyProposalTx(ctx context.Context, tx *sql.Tx, root Root, p 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM local_file_episodes WHERE file_id=?`, f.ID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM local_personal WHERE file_id=?`, f.ID); err != nil {
+		if err := s.deletePersonalTx(ctx, tx, root.LibraryID, f.ID); err != nil {
 			return err
 		}
 	}

@@ -33,6 +33,9 @@ func (s *Service) ReleaseChoices(ctx context.Context, req core.ResolveRequest, l
 			results = append(fresh, novelReleases(fresh, results)...)
 		}
 	}
+	for _, r := range s.nativeLocalFilesFor(ctx, req) {
+		results = withRelease(results, r)
+	}
 	results = s.withVaultVersionSources(ctx, t, results)
 	if pin, ok := s.PinFor(t.Key); ok {
 		results = withRelease(results, pin.Release)

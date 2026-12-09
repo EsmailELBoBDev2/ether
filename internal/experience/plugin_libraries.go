@@ -1361,66 +1361,7 @@ func (s *Service) sortTitlesByLastViewed(ctx context.Context, v *core.User, item
 const pluginSearchWindow = 500
 
 func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery, shelfScanContext func() context.Context) (core.Page, error) {
-	if lib.Source == core.LibraryCollection {
-		if reader, ok := s.d.PluginLibraries.(interface {
-			CollectionPartTitles(context.Context, core.Library, frontend.ItemQuery) ([]core.Title, error)
-			CollectionPartLayout(context.Context, core.Library, frontend.ItemQuery) (int, int, bool, error)
-		}); ok {
-			viewerCtx := core.WithCatalogViewer(ctx, v)
-			ordinary, totalParts, exact, err := reader.CollectionPartLayout(viewerCtx, lib, q)
-			if err != nil {
-				return core.Page{}, err
-			}
-			if totalParts > 0 {
-				offset, limit := max(0, q.Offset), q.Limit
-				if limit <= 0 {
-					limit = 200
-				}
-				var page core.Page
-				if offset < ordinary {
-					indexed := q
-					indexed.Limit = min(limit, ordinary-offset)
-					page, err = s.readPluginLibraryIndexedItems(viewerCtx, v, lib, indexed, shelfScanContext)
-					if err != nil {
-						return core.Page{}, err
-					}
-				}
-				if exact && offset < ordinary && len(page.Items) < min(limit, ordinary-offset) {
-					// Viewer predicates can reduce the ordinary page.
-					exact = false
-				}
-				remaining := limit - len(page.Items)
-				if remaining > 0 && !page.ScanTruncated {
-					partQuery := q
-					partQuery.Offset, partQuery.Limit = max(0, offset-ordinary), remaining
-					partQuery.AdjacentTo, partQuery.StartAt = 0, 0
-					parts, err := reader.CollectionPartTitles(viewerCtx, lib, partQuery)
-					if err != nil {
-						return core.Page{}, err
-					}
-					picked := len(parts)
-					parts, err = s.filterPluginTitles(viewerCtx, v, parts, partQuery)
-					if err != nil {
-						return core.Page{}, err
-					}
-					exact = exact && len(parts) == picked
-					page.Items = append(page.Items, parts...)
-				}
-				exact = exact && s.pluginPolicyPassiveFor(viewerCtx, v, lib, q, true) && q.Filter.MaxContentRating == "" &&
-					(v == nil || v.MaxContentRating == "") && q.Filter.Query == "" && q.Watched == nil && pluginQuerySQLReady(q) && !page.ScanTruncated
-				page.TotalExact = exact
-				if exact {
-					page.Total = ordinary + totalParts
-				} else {
-					page.Total = offset + len(page.Items)
-				}
-				if page.Items == nil {
-					page.Items = []core.Title{}
-				}
-				return page, nil
-			}
-		}
-	}
+
 	return s.readPluginLibraryIndexedItems(ctx, v, lib, q, shelfScanContext)
 }
 
@@ -1429,6 +1370,44 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		ctx = core.WithCatalogViewer(ctx, v)
 	}
 	if query := strings.TrimSpace(q.Filter.Query); query != "" {
+		if lib.Source == core.LibraryCollection {
+			if reader, ok := s.d.PluginLibraries.(interface {
+				SearchCollectionPage(context.Context, core.Library, string, frontend.ItemQuery, string, int) (PluginBrowsePage, error)
+			}); ok {
+				queryShape := q
+				queryShape.Filter.Query = ""
+				if sqlQ, ok := s.pluginBrowseQuery(ctx, v, lib, queryShape); ok {
+					queryShape = sqlQ
+				}
+				want := q.Limit
+				if want <= 0 {
+					want = 200
+				}
+				out := make([]core.Title, 0, want)
+				var admitted int
+				var cursor string
+				for {
+					page, err := reader.SearchCollectionPage(ctx, lib, query, queryShape, cursor, min(200, max(1, max(q.Offset, 0)-admitted+want-len(out))))
+					if err != nil {
+						return core.Page{}, err
+					}
+					items, err := s.filterPluginTitles(ctx, v, page.Items, queryShape)
+					if err != nil {
+						return core.Page{}, err
+					}
+					for _, item := range items {
+						if admitted >= max(q.Offset, 0) && len(out) < want {
+							out = append(out, item)
+						}
+						admitted++
+					}
+					if page.NextCursor == "" || len(out) == want {
+						return core.Page{Items: out, Total: admitted, TotalExact: page.NextCursor == ""}, nil
+					}
+					cursor = page.NextCursor
+				}
+			}
+		}
 		// One fixed candidate window for every page: a window that grew with
 		// the offset ranked a different set per page, so pages repeated and
 		// skipped titles. Searches deeper than the window end with it.
@@ -1521,17 +1500,11 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 					checkpoint(curOffset, cursor)
 				}
 			}
-			if lib.Source == core.LibraryCollection && offset-curOffset > 256 {
-				return core.Page{Items: []core.Title{}, ScanTruncated: true}, nil
-			}
 			for curOffset < offset {
 				step := min(offset-curOffset, 500)
 				page, err := s.d.PluginLibraries.Browse(ctx, lib, stepQ, cursor, step)
 				if err != nil {
 					return core.Page{}, err
-				}
-				if len(page.Items) == 0 && lib.Source == core.LibraryCollection && page.NextCursor != "" {
-					return core.Page{Items: []core.Title{}, Total: curOffset, ScanTruncated: true}, nil
 				}
 				if len(page.Items) == 0 || page.NextCursor == "" {
 					return core.Page{Items: []core.Title{}, Total: curOffset + len(page.Items), TotalExact: page.TotalExact || lib.Source != core.LibraryCollection}, nil
@@ -1543,20 +1516,6 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			page, err := s.d.PluginLibraries.Browse(ctx, lib, q, cursor, limit)
 			if err != nil {
 				return core.Page{}, err
-			}
-			if lib.Source == core.LibraryCollection && page.NextCursor != "" && len(page.Items) < limit {
-				// Filtered membership can yield fewer rows than the client
-				// requested. Continue briefly, retaining the cursor for the
-				// next page if the bounded search still has room to run.
-				for windows := 0; windows < 2 && page.NextCursor != "" && len(page.Items) < limit; windows++ {
-					more, err := s.d.PluginLibraries.Browse(ctx, lib, q, page.NextCursor, limit-len(page.Items))
-					if err != nil {
-						return core.Page{}, err
-					}
-					page.Items = append(page.Items, more.Items...)
-					page.NextCursor = more.NextCursor
-				}
-				page.Total = max(page.Total, offset+len(page.Items))
 			}
 			checkpoint(offset+len(page.Items), page.NextCursor)
 			if page.Items == nil {
@@ -1626,11 +1585,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			scanTruncated = len(permitted) < limit
 			break
 		}
-		if lib.Source == core.LibraryCollection && !needAll && (len(permitted) >= limit || scanned >= 512) {
-			scanTruncated = true
-			break
-		}
-		if !needAll && len(permitted) >= limit && q.NoTotal {
+		if !needAll && len(permitted) >= limit && (q.NoTotal || lib.Source == core.LibraryCollection) {
 			break
 		}
 		cursor = page.NextCursor

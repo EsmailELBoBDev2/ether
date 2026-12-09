@@ -712,11 +712,45 @@ func (s *Service) RestorePluginLibrary(ctx context.Context, plugin, kind string,
 // Purge removes an automatically withdrawn declaration, but retains owner
 // tombstones even across uninstall/reinstall of the same plugin identity.
 func (s *Service) Purge(ctx context.Context, id core.LibraryID) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM libraries WHERE id=? AND deleted=0", int64(id))
-	if err == nil {
-		s.changed()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	return err
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO libraries_retired_plugin_kinds(id,plugin_id,kind_key)
+		SELECT id,plugin_id,kind_key FROM libraries WHERE id=? AND deleted=0 AND source='plugin'
+		ON CONFLICT(id) DO NOTHING`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM libraries WHERE id=? AND deleted=0`, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.changed()
+	return nil
+}
+
+// LegacyPluginSections includes retired kind identities so removing the
+// former owner of a hash slot cannot transfer that slot to another kind.
+func (s *Service) LegacyPluginSections(ctx context.Context) (map[int]core.MediaType, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,plugin_id,kind_key FROM libraries WHERE source='plugin'
+		UNION ALL SELECT id,plugin_id,kind_key FROM libraries_retired_plugin_kinds`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[int]core.MediaType)
+	for rows.Next() {
+		var id int
+		var plugin, kind string
+		if err := rows.Scan(&id, &plugin, &kind); err != nil {
+			return nil, err
+		}
+		result[id] = core.PluginMediaType(plugin, kind)
+	}
+	return result, rows.Err()
 }
 
 // Retained returns declaration identity for plugin cleanup, including tombstones.

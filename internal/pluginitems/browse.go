@@ -184,15 +184,14 @@ type browseDriver struct {
 }
 
 type browseQueryPlan struct {
-	driver           *browseDriver
-	collectionID     int64
-	collectionWindow bool
-	libraryID        core.LibraryID
-	matchSort        string
-	baseWhere        string
-	baseArgs         []any
-	viewerID         int64
-	empty            bool
+	driver       *browseDriver
+	collectionID int64
+	libraryID    core.LibraryID
+	matchSort    string
+	baseWhere    string
+	baseArgs     []any
+	viewerID     int64
+	empty        bool
 }
 
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int) (string, []any) {
@@ -206,13 +205,7 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 		if strings.Contains(order, ",") && strings.Contains(order, " DESC,") {
 			order = strings.Replace(order, "r.item_ref ASC", "r.item_ref DESC", 1)
 		}
-		if p.collectionWindow {
-			window, windowArgs := p.collectionWindowSQL(isPG, orderBy, keyset, pageArgs[len(p.baseArgs):], CollectionSearchBudget)
-			from = collectionItemJoin(isPG, "("+window+") r")
-			return "SELECT " + cols + " FROM " + from + " WHERE " + p.baseWhere + " ORDER BY " + order + " LIMIT ?",
-				append(append(windowArgs, p.baseArgs...), limitPlusOne)
-		}
-		return "SELECT " + cols + " FROM " + from + " WHERE " + where + " AND " + p.baseWhere + keyset + " ORDER BY " + order + " LIMIT ?",
+		return "SELECT " + collectionProjectedCols(cols) + " FROM " + from + " WHERE " + where + " AND " + p.baseWhere + keyset + " ORDER BY " + order + " LIMIT ?",
 			append(append(args, pageArgs...), limitPlusOne)
 	}
 	if p.driver == nil {
@@ -552,7 +545,11 @@ func (s *Service) buildBrowsePlan(
 		if lvl := contentrating.EnforceLevelOf(q.MaxContentRating); lvl == contentrating.Unrated {
 			bw.WriteString(` AND 0=1`)
 		} else {
-			bw.WriteString(` AND i.rating_level > 0 AND i.rating_level <= ?`)
+			if q.CollectionID > 0 && kind != "field" && kind != "last_viewed" {
+				bw.WriteString(` AND r.rating_level > 0 AND r.rating_level <= ?`)
+			} else {
+				bw.WriteString(` AND i.rating_level > 0 AND i.rating_level <= ?`)
+			}
 			baseArgs = append(baseArgs, int(lvl))
 		}
 	}
@@ -571,14 +568,18 @@ func (s *Service) buildBrowsePlan(
 		}
 	}
 	if q.Watched != nil {
+		key := fmt.Sprintf("%d + i.seq", core.PluginKeyOffset)
+		if q.CollectionID > 0 && kind != "field" && kind != "last_viewed" {
+			key = "CASE WHEN r.part_key>0 THEN r.part_key ELSE " + key + " END"
+		}
 		switch {
 		case viewerID <= 0 && *q.Watched:
 			bw.WriteString(` AND 0=1`)
 		case viewerID > 0 && *q.Watched:
-			bw.WriteString(fmt.Sprintf(` AND EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id = ? AND w.rating_key = %d + i.seq AND w.view_count > 0)`, core.PluginKeyOffset))
+			bw.WriteString(fmt.Sprintf(` AND EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id = ? AND w.rating_key = %s AND w.view_count > 0)`, key))
 			baseArgs = append(baseArgs, viewerID)
 		case viewerID > 0:
-			bw.WriteString(fmt.Sprintf(` AND NOT EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id = ? AND w.rating_key = %d + i.seq AND w.view_count > 0)`, core.PluginKeyOffset))
+			bw.WriteString(fmt.Sprintf(` AND NOT EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id = ? AND w.rating_key = %s AND w.view_count > 0)`, key))
 			baseArgs = append(baseArgs, viewerID)
 		}
 	}
@@ -707,7 +708,6 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 		pageArgs = append(pageArgs, args...)
 	}
 
-	plan.collectionWindow = q.CollectionID > 0 && !tally.totalExact
 	orderBy := browseOrderBy(col, desc)
 	isPG := store.DialectOf(s.db) == store.Postgres
 	querySQL, queryArgs := plan.pageSQLAndArgs(isPG, prefixedItemCols("i."), pageWhere, pageArgs, orderBy, limit+1)
@@ -727,15 +727,6 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 			Float: last.Rating,
 		})
 		nextCursor = encodeBrowseCursor(cur)
-	}
-
-	if plan.collectionWindow && nextCursor == "" {
-		var err error
-		nextCursor, err = s.collectionWindowCursor(ctx, plan, orderBy, pageWhere[len(plan.baseWhere):],
-			pageArgs[len(plan.baseArgs):], col, kind, desc)
-		if err != nil {
-			return BrowsePage{}, err
-		}
 	}
 
 	if len(items) > 0 {

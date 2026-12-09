@@ -60,15 +60,15 @@ type appPluginCatalog struct{ app *App }
 var _ collections.PluginCatalog = appPluginCatalog{}
 
 func (p appPluginCatalog) LegacyKindSections(ctx context.Context) (map[int]core.MediaType, error) {
-	if items := p.app.pluginItemsStore(); items != nil {
-		return items.LegacyKindSections(ctx)
+	if p.app.libraries != nil {
+		return p.app.libraries.LegacyPluginSections(ctx)
 	}
 	return nil, nil
 }
 
-func (p appPluginCatalog) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id int64, refs []core.ItemRef) error {
+func (p appPluginCatalog) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id int64, picks []core.CollectionItemPick) error {
 	if items := p.app.pluginItemsStore(); items != nil {
-		return items.ReplaceCollectionItemsTx(ctx, tx, id, refs)
+		return items.ReplaceCollectionPicksTx(ctx, tx, id, picks)
 	}
 	return nil
 }
@@ -235,6 +235,7 @@ func (p appPluginCatalog) Identities(ctx context.Context, keys []core.RatingKey)
 		if id, ok := out[parentRK]; ok {
 			id.Part = true
 			_, idx, _ := partRK.PluginPart()
+			id.PartIndex = idx + 1
 			for _, part := range core.ExtractKindItemPartsFromItem(byKey[parentRK].Item) {
 				if part.Index == idx {
 					id.PartTitle = part.Name
@@ -267,6 +268,7 @@ func (p appPluginCatalog) Identities(ctx context.Context, keys []core.RatingKey)
 						LibraryID: parent.LibraryID,
 						Part:      true,
 						PartTitle: part.Name,
+						PartIndex: part.PartIndex + 1,
 					}
 				}
 			}

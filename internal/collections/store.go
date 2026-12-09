@@ -625,7 +625,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 		return time.Time{}, nil, err
 	}
 	var itemRefs []string
-	var indexedRefs []core.ItemRef
+	var indexed []core.CollectionItemPick
 	partPositions := make(map[core.MediaType]int)
 	if len(pluginIDs) > 0 {
 		itemRefs = make([]string, len(keys))
@@ -646,8 +646,13 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 					partPos = partPositions[kind]
 					partPositions[kind]++
 				}
-			} else if shared == 1 {
-				indexedRefs = append(indexedRefs, pid.ItemRef)
+			}
+			if shared == 1 {
+				pick := core.CollectionItemPick{Ref: pid.ItemRef}
+				if pid.Part {
+					pick.Part, pick.Title, pick.Index = k, pid.PartTitle, pid.PartIndex
+				}
+				indexed = append(indexed, pick)
 			}
 			itemRefs[i] = token
 			if _, err := tx.ExecContext(ctx, `INSERT INTO collections_plugin_members
@@ -667,7 +672,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 		}
 	}
 	if writer, ok := s.pluginCatalog().(pluginCollectionIndexWriter); ok {
-		if err := writer.ReplaceCollectionItemsTx(ctx, tx, id, indexedRefs); err != nil {
+		if err := writer.ReplaceCollectionPicksTx(ctx, tx, id, indexed); err != nil {
 			return time.Time{}, nil, err
 		}
 	}
@@ -914,7 +919,7 @@ func (s *Service) clearStoredMembersTx(ctx context.Context, tx *sql.Tx, id int64
 		return err
 	}
 	if writer, ok := s.pluginCatalog().(pluginCollectionIndexWriter); ok {
-		return writer.ReplaceCollectionItemsTx(ctx, tx, id, nil)
+		return writer.ReplaceCollectionPicksTx(ctx, tx, id, nil)
 	}
 	return nil
 }

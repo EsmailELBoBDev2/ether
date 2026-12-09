@@ -3,9 +3,7 @@ package collections
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -62,10 +60,11 @@ type PluginItemIdentity struct {
 	// policy and ancestry, never to substitute the parent for this member.
 	Part      bool
 	PartTitle string
+	PartIndex int
 }
 
 type pluginCollectionIndexWriter interface {
-	ReplaceCollectionItemsTx(context.Context, *sql.Tx, int64, []core.ItemRef) error
+	ReplaceCollectionPicksTx(context.Context, *sql.Tx, int64, []core.CollectionItemPick) error
 }
 
 // PluginCatalog supplies plugin-backed items to the collection engine for
@@ -689,59 +688,48 @@ func (s *Service) resolveLegacyPluginSection(ctx context.Context, slot int64) co
 	if s.librarySections == nil {
 		return unavailable
 	}
-	sections := s.librarySections(ctx)
-	var id int
-	var kind core.MediaType
-	const lookup = `SELECT library_id,media_type FROM collections_legacy_plugin_sections WHERE slot=?`
-	err := s.db.QueryRowContext(ctx, lookup, slot).Scan(&id, &kind)
-	if errors.Is(err, sql.ErrNoRows) {
-		// Plugin library IDs are allocated in registration order and retained
-		// across restarts. Replay the historical encoder's linear probe in
-		// that order, including hidden and disabled kinds.
-		installed := sections
-		if source, ok := s.pluginCatalog().(interface {
-			LegacyKindSections(context.Context) (map[int]core.MediaType, error)
-		}); ok {
-			known, err := source.LegacyKindSections(ctx)
-			if err != nil {
-				return unavailable
-			}
-			if known != nil {
-				installed = known
-			}
-		}
-		ids := make([]int, 0, len(installed))
-		for id, media := range installed {
-			if id > 0 && isPluginMediaType(string(media)) {
-				ids = append(ids, id)
-			}
-		}
-		sort.Ints(ids)
-		slots := make(map[int64]int, len(ids))
-		registered := make(map[core.MediaType]bool, len(ids))
-		for _, candidate := range ids {
-			media := installed[candidate]
-			if registered[media] {
-				continue
-			}
-			registered[media] = true
-			next := core.LegacyPluginSectionSlot(media)
-			for slots[next] != 0 {
-				next = (next + 1) % core.LegacyPluginSectionSlots
-			}
-			slots[next] = candidate
-		}
-		id = slots[slot]
-		kind = installed[id]
-		if id == 0 {
+	active := s.librarySections(ctx)
+	history := active
+	if source, ok := s.pluginCatalog().(interface {
+		LegacyKindSections(context.Context) (map[int]core.MediaType, error)
+	}); ok {
+		all, err := source.LegacyKindSections(ctx)
+		if err != nil {
 			return unavailable
 		}
-		err = s.db.QueryRowContext(ctx, `INSERT INTO collections_legacy_plugin_sections(slot,library_id,media_type)
-			VALUES(?,?,?) ON CONFLICT(slot) DO UPDATE SET slot=excluded.slot RETURNING library_id,media_type`,
-			slot, id, kind).Scan(&id, &kind)
+		if all != nil {
+			history = all
+		}
 	}
-	if err != nil || sections[id] != kind {
+	// Old registration order was process-local. Any collision that could
+	// have reached this slot makes the identity ambiguous, even after the
+	// former owner has been withdrawn. Never trust the old replay table.
+	starts := make(map[int64][]core.MediaType)
+	seen := make(map[core.MediaType]bool)
+	for _, kind := range history {
+		if !isPluginMediaType(string(kind)) || seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		start := core.LegacyPluginSectionSlot(kind)
+		starts[start] = append(starts[start], kind)
+	}
+	if len(starts[slot]) != 1 {
 		return unavailable
 	}
-	return kind
+	prior := 0
+	for distance := 1; distance < len(seen); distance++ {
+		start := (slot - int64(distance) + core.LegacyPluginSectionSlots) % core.LegacyPluginSectionSlots
+		prior += len(starts[start])
+		if prior > distance {
+			return unavailable
+		}
+	}
+	kind := starts[slot][0]
+	for id, current := range active {
+		if history[id] == kind && current == kind {
+			return kind
+		}
+	}
+	return unavailable
 }

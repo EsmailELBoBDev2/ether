@@ -109,6 +109,9 @@ func scanItemRowExtra(sc rowScanner, extra ...any) (core.KindItem, core.LibraryI
 	}
 	it.Ref = core.ItemRef(refStr)
 	it.Key = core.PluginKey(seq)
+	if seq < 0 {
+		it.Key = core.RatingKey(-seq)
+	}
 	if parentRef != "" {
 		it.ParentID = core.ItemRef(parentRef).External()
 	}

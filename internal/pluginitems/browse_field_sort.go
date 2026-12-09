@@ -74,7 +74,7 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 		} else {
 			from += " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=f.item_ref"
 		}
-		query := "SELECT " + cols + ", " + value + " FROM " + from + " WHERE f.collection_id=? AND f.library_id=? AND " +
+		query := "SELECT " + collectionProjectedCols(cols) + ", " + value + " FROM " + from + " JOIN plugin_collection_items r ON r.collection_id=f.collection_id AND r.item_ref=f.item_ref WHERE f.collection_id=? AND f.library_id=? AND " +
 			fieldWhere + " AND " + plan.baseWhere + order
 		args := append([]any{plan.collectionID, int64(plan.libraryID)}, fieldArgs...)
 		args = append(args, plan.baseArgs...)
@@ -190,8 +190,17 @@ func (s *Service) browseIndexedField(ctx context.Context, q BrowseQuery, plan br
 		if !wantMissing {
 			// Keep the anti-probe correlated on PG so LIMIT can stop the title
 			// walk without hashing the entire field.
-			where += " AND NOT EXISTS (SELECT 1 FROM plugin_item_fields f WHERE f.item_ref = i.item_ref AND f.field = ? AND f.v_text = '' LIMIT 1 OFFSET 0)"
+			if q.CollectionID > 0 {
+				where += " AND (r.part_key>0 OR NOT EXISTS (SELECT 1 FROM plugin_collection_fields f WHERE f.collection_id=r.collection_id AND f.item_ref=r.item_ref AND f.field=?))"
+				// Apply to both the cursor and the scope predicate.
+				missingPlan.baseWhere = where
+			} else {
+				where += " AND NOT EXISTS (SELECT 1 FROM plugin_item_fields f WHERE f.item_ref = i.item_ref AND f.field = ? AND f.v_text = '' LIMIT 1 OFFSET 0)"
+			}
 			args = append(args, field.key)
+			if q.CollectionID > 0 {
+				missingPlan.baseArgs = args
+			}
 		}
 		if cur.Phase == 1 && !cur.StartPhase {
 			if q.CollectionID > 0 {

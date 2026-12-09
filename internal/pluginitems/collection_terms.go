@@ -1,0 +1,198 @@
+package pluginitems
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
+	"strings"
+	"unicode"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+	"modernc.org/sqlite"
+)
+
+// Each posting carries its title ordering key. A term match can seek directly
+// into the collection and stop after a page without sorting all its matches.
+const collectionTermDDL = `
+CREATE TABLE IF NOT EXISTS plugin_collection_terms (
+    collection_id BIGINT NOT NULL,
+    library_id BIGINT NOT NULL,
+    term TEXT NOT NULL,
+    sort_title TEXT NOT NULL,
+    item_ref TEXT NOT NULL,
+    source_ref TEXT NOT NULL,
+    PRIMARY KEY(collection_id,library_id,term,sort_title,item_ref)
+);
+CREATE INDEX IF NOT EXISTS plugin_collection_terms_entry ON plugin_collection_terms(collection_id,library_id,term,item_ref);
+CREATE INDEX IF NOT EXISTS plugin_collection_terms_source ON plugin_collection_terms(source_ref);
+`
+
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("plugin_collection_lexemes", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		text, _ := args[0].(string)
+		words := strings.FieldsFunc(foldSearchText(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		keys := make(map[string]struct{})
+		for _, word := range words {
+			keys["="+word] = struct{}{}
+			runes := []rune(word)
+			for n := 3; n <= len(runes); n++ {
+				keys["*"+string(runes[:n])] = struct{}{}
+			}
+		}
+		out := make([]string, 0, len(keys))
+		for key := range keys {
+			out = append(out, key)
+		}
+		data, err := json.Marshal(out)
+		return string(data), err
+	})
+	store.Register("pluginitems", 40, collectionTermDDL)
+	store.RegisterDialect("pluginitems", 40, store.Postgres,
+		strings.NewReplacer("term TEXT", `term TEXT COLLATE "C"`, "sort_title TEXT", `sort_title TEXT COLLATE "C"`,
+			"item_ref TEXT", `item_ref TEXT COLLATE "C"`).Replace(collectionTermDDL)+pgCollectionTermsFunctions)
+	store.RegisterSQLiteApply("pluginitems", 40, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, sqliteCollectionTermsInsert(`r.live=1`))
+		return err
+	})
+	store.RegisterPostgresApply("pluginitems", 40, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, pgCollectionTermsInsert(`r.live=1`))
+		return err
+	})
+}
+
+const collectionTermsColumns = `INSERT INTO plugin_collection_terms(collection_id,library_id,term,sort_title,item_ref,source_ref)
+	SELECT r.collection_id,r.library_id,t.term,r.sort_title,r.item_ref,r.source_ref `
+
+func sqliteCollectionTermsInsert(where string) string {
+	return strings.Replace(collectionTermsColumns, "t.term", "tokens.value", 1) + `FROM plugin_collection_items r
+	JOIN plugin_items i ON i.item_ref=r.source_ref
+	LEFT JOIN plugin_item_fts f ON f.rowid=i.seq
+	CROSS JOIN json_each(plugin_collection_lexemes(i.title||' '||r.part_title||' '||COALESCE(f.fields,'')||' '||COALESCE(f.people,''))) AS tokens
+	WHERE ` + where + ` ON CONFLICT DO NOTHING`
+}
+
+func pgCollectionTermsInsert(where string) string {
+	return collectionTermsColumns + `FROM plugin_collection_items r
+	JOIN plugin_items i ON i.item_ref=r.source_ref
+	CROSS JOIN LATERAL plugin_collection_lexemes(i.title||' '||r.part_title||' '||array_to_string(tsvector_to_array(i.search_tsv),' ')) AS t(term)
+	WHERE ` + where + ` ON CONFLICT DO NOTHING`
+}
+
+var pgCollectionTermsFunctions = `
+CREATE OR REPLACE FUNCTION plugin_collection_lexemes(doc text) RETURNS SETOF text
+LANGUAGE sql IMMUTABLE AS $$
+ SELECT DISTINCT '='||word FROM regexp_split_to_table(lower(doc),'[^[:alnum:]]+') word WHERE word<>''
+ UNION
+ SELECT DISTINCT '*'||left(word,n) FROM regexp_split_to_table(lower(doc),'[^[:alnum:]]+') word
+ CROSS JOIN LATERAL generate_series(3,char_length(word)) n
+$$;
+CREATE OR REPLACE FUNCTION plugin_refresh_collection_terms() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='DELETE' THEN
+  DELETE FROM plugin_collection_terms WHERE source_ref=OLD.item_ref;
+ ELSE
+  IF EXISTS(SELECT 1 FROM plugin_collection_items WHERE source_ref=NEW.item_ref AND live=1) THEN
+   DELETE FROM plugin_collection_terms WHERE source_ref=NEW.item_ref;
+   ` + pgCollectionTermsInsert(`r.source_ref=NEW.item_ref AND r.live=1`) + `;
+  END IF;
+ END IF;
+ RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS plugin_refresh_collection_terms ON plugin_items;
+CREATE TRIGGER plugin_refresh_collection_terms AFTER UPDATE OF search_tsv,sort_title OR DELETE ON plugin_items
+ FOR EACH ROW EXECUTE FUNCTION plugin_refresh_collection_terms();
+`
+
+func (s *Service) rebuildCollectionTerms(ctx context.Context, tx *sql.Tx, id int64) error {
+	stmt := sqliteCollectionTermsInsert(`r.collection_id=? AND r.live=1`)
+	if store.DialectOf(s.db) == store.Postgres {
+		stmt = pgCollectionTermsInsert(`r.collection_id=? AND r.live=1`)
+	}
+	_, err := tx.ExecContext(ctx, stmt, id)
+	return err
+}
+
+func refreshSQLiteCollectionTerms(ctx context.Context, tx *sql.Tx, ref core.ItemRef) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_terms WHERE source_ref=?`, ref); err != nil {
+		// Older search migrations and minimal search fixtures predate postings.
+		if strings.Contains(err.Error(), "no such table: plugin_collection_terms") {
+			return nil
+		}
+		return err
+	}
+	_, err := tx.ExecContext(ctx, sqliteCollectionTermsInsert(`r.source_ref=? AND r.live=1`), ref)
+	return err
+}
+
+// Collection searches are ordered by posting title and stable member key.
+// Remaining words and visibility predicates are tested before LIMIT.
+func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []string, limit int) (BrowsePage, error) {
+	isPG := store.DialectOf(s.db) == store.Postgres
+	if !isPG {
+		tokens = tokenizeSearchQuery(foldSearchText(q.Query))
+	}
+	if len(tokens) == 0 {
+		return BrowsePage{}, nil
+	}
+	for i, token := range tokens {
+		if searchTokenPrefix(token, i, len(tokens)) {
+			tokens[i] = "*" + token
+		} else {
+			tokens[i] = "=" + token
+		}
+	}
+	view := BrowseQuery{LibraryID: q.LibraryID, CollectionID: q.CollectionID, AnyLevel: true, Level: q.Level, Levels: q.Levels, ViewerID: q.ViewerID,
+		Policy: q.Policy, ScopePolicy: q.ScopePolicy, TabPolicy: q.TabPolicy, Hidden: q.Hidden, PersonID: q.PersonID,
+		Facets: q.Facets, AllFacets: q.AllFacets, ExcludeFacets: q.ExcludeFacets, AnyGroups: q.AnyGroups, Empty: q.Empty, ExcludeQuery: q.ExcludeQuery,
+		MaxContentRating: q.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.ExcludeKeys}
+	plan, err := s.buildBrowsePlan(ctx, view, "", q.Level, "sort_title", "str", false, false, limit, browseTallyInfo{})
+	if err != nil || plan.empty {
+		return BrowsePage{}, err
+	}
+	var cond strings.Builder
+	cond.WriteString("p.collection_id=? AND p.library_id=? AND p.term=? AND r.live=1 AND ")
+	cond.WriteString(plan.baseWhere)
+	args := append([]any{q.CollectionID, int64(q.LibraryID), tokens[0]}, plan.baseArgs...)
+	for _, term := range tokens[1:] {
+		cond.WriteString(` AND EXISTS(SELECT 1 FROM plugin_collection_terms t
+			WHERE t.collection_id=p.collection_id AND t.library_id=p.library_id AND t.term=? AND t.item_ref=p.item_ref)`)
+		args = append(args, term)
+	}
+	if q.Cursor != "" {
+		cursor, err := decodeBrowseCursor(q.Cursor)
+		if err != nil {
+			return BrowsePage{}, err
+		}
+		cond.WriteString(" AND (p.sort_title,p.item_ref)>(?,?)")
+		args = append(args, cursor.StrVal, cursor.ItemRef)
+	}
+	from := `plugin_collection_terms p CROSS JOIN plugin_collection_items r ON r.collection_id=p.collection_id AND r.item_ref=p.item_ref`
+	if isPG {
+		from = `plugin_collection_terms p CROSS JOIN LATERAL (
+			SELECT * FROM plugin_collection_items WHERE collection_id=p.collection_id AND item_ref=p.item_ref LIMIT 1) r`
+	}
+	rows, err := s.queryItems(ctx, `SELECT `+collectionProjectedCols(prefixedItemCols("i."))+` FROM `+collectionEntryJoin(isPG, from)+
+		` WHERE `+cond.String()+` ORDER BY p.sort_title,p.item_ref LIMIT ? OFFSET ?`, append(args, limit+1, max(0, q.Offset)), true)
+	if err != nil {
+		return BrowsePage{}, err
+	}
+	page := BrowsePage{Items: rows, Total: len(rows)}
+	if len(rows) > limit {
+		page.Items = rows[:limit]
+		last := page.Items[len(page.Items)-1]
+		page.NextCursor = encodeBrowseCursor(newBrowseCursor("sort_title", false, string(last.Ref), browseSortValue{Str: last.SortTitle}))
+	}
+	return page, nil
+}
+
+// deleteSQLiteCollectionTerms runs before the item row disappears.
+func deleteSQLiteCollectionTerms(ctx context.Context, tx *sql.Tx, seq int64) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_terms WHERE source_ref=(SELECT item_ref FROM plugin_items WHERE seq=?)`, seq)
+	if err != nil && strings.Contains(err.Error(), "no such table: plugin_collection_terms") {
+		return nil
+	}
+	return err
+}

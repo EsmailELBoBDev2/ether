@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/blobcache"
-	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -728,29 +727,11 @@ func (c *KindCatalog) HasRatedItems(ctx context.Context, lib core.Library, ratin
 		return false, nil
 	}
 	if lib.Source == core.LibraryCollection {
-		if lib.CollectionID <= 0 {
-			return false, nil
-		}
 		_, q, ok, err := c.browseQuery(ctx, lib, frontend.ItemQuery{}, "", 1)
 		if err != nil || !ok {
 			return false, err
 		}
 		q.MaxContentRating = rating
-		parts, err := c.CollectionPartTitles(ctx, lib, frontend.ItemQuery{})
-		if err != nil {
-			return false, err
-		}
-		for _, part := range parts {
-			if !contentrating.EnforceExceeds(contentrating.EffectiveEnforcement(part.EnforcementRating, part.ContentRating, part.Adult, part.Keywords), rating) {
-				return true, nil
-			}
-		}
-		// A limited probe cannot rule out a later part. Keep the library
-		// discoverable and enforce the cap when its actual page is fetched.
-		_, partCount, err := c.collectionMemberTokens(ctx, lib, 0, 0, false, false)
-		if err != nil || partCount > 200 {
-			return partCount > 200, err
-		}
 		return c.items.HasRatedItems(ctx, q)
 	}
 	policy, err := c.items.LibraryPolicy(ctx, lib)
@@ -773,11 +754,7 @@ func (c *KindCatalog) Count(ctx context.Context, lib core.Library) (int, error) 
 			return 0, err
 		}
 		page, err := c.items.Browse(ctx, q)
-		if err != nil {
-			return 0, err
-		}
-		_, parts, err := c.collectionMemberTokens(ctx, lib, 0, 0, false, false)
-		return page.Total + parts, err
+		return page.Total, err
 	}
 	policy, err := c.items.LibraryPolicy(ctx, lib)
 	if err != nil {
@@ -1010,15 +987,9 @@ func (c *KindCatalog) Browse(ctx context.Context, lib core.Library, q frontend.I
 	if lib.Source == core.LibraryCollection {
 		projection.ID = rec.LibraryID
 	}
-	titles := c.projectItems(ctx, rec, projection, page.Items)
-	if flatAudioQuery(rec.Decl, lib.Present, q) {
-		for i, item := range page.Items {
-			if item.Playable && item.Unavailable == nil {
-				titles[i] = flatAlbumIncarnation(titles[i])
-			}
-		}
-	} else {
-		c.rememberBrowseViews(ctx, rec, projection, page.Items, titles)
+	titles, err := c.projectIndexedPage(ctx, rec, projection, q, page.Items)
+	if err != nil {
+		return experience.PluginBrowsePage{}, err
 	}
 	return experience.PluginBrowsePage{
 		Items:      titles,
@@ -1026,6 +997,69 @@ func (c *KindCatalog) Browse(ctx context.Context, lib core.Library, q frontend.I
 		TotalExact: page.TotalExact,
 		NextCursor: page.NextCursor,
 	}, nil
+}
+
+// projectIndexedPage hydrates only the ordered page. Part rows have already
+// passed parent policy in SQL and retain their own playback key.
+func (c *KindCatalog) projectIndexedPage(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, q frontend.ItemQuery, items []core.KindItem) ([]core.Title, error) {
+	var ordinary []core.KindItem
+	var parts []core.RatingKey
+	for _, item := range items {
+		if item.Ref.Valid() {
+			ordinary = append(ordinary, item)
+		} else {
+			parts = append(parts, item.Key)
+		}
+	}
+	titles := c.projectItems(ctx, rec, lib, ordinary)
+	if flatAudioQuery(rec.Decl, lib.Present, q) {
+		for n, item := range ordinary {
+			if item.Playable && item.Unavailable == nil {
+				titles[n] = flatAlbumIncarnation(titles[n])
+			}
+		}
+	} else {
+		c.rememberBrowseViews(ctx, rec, lib, ordinary, titles)
+	}
+	if len(parts) == 0 {
+		return titles, nil
+	}
+	views, err := c.ItemsMany(core.WithNoContainerExpand(ctx), parts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]core.Title, 0, len(items))
+	at := 0
+	for _, item := range items {
+		if item.Ref.Valid() {
+			out = append(out, titles[at])
+			at++
+			continue
+		}
+		if view, ok := views[item.Key]; ok {
+			out = append(out, view.Title)
+		}
+	}
+	return out, nil
+}
+
+func (c *KindCatalog) SearchCollectionPage(ctx context.Context, lib core.Library, query string, q frontend.ItemQuery, cursor string, limit int) (experience.PluginBrowsePage, error) {
+	rec, browse, matched, err := c.browseQuery(core.WithExplicitSearch(ctx), lib, q, "", limit)
+	if err != nil || !matched {
+		return experience.PluginBrowsePage{}, err
+	}
+	page, err := c.items.Search(ctx, pluginitems.SearchQuery{
+		LibraryID: browse.LibraryID, CollectionID: browse.CollectionID, Policy: browse.Policy.ForSearch(), ScopePolicy: browse.ScopePolicy.ForSearch(),
+		TabPolicy: browse.TabPolicy.ForSearch(), ViewerID: browse.ViewerID, Query: query, Cursor: cursor, NoTotal: true, Level: browse.Level, Levels: browse.Levels,
+		PersonID: browse.PersonID, Facets: browse.Facets, ExcludeFacets: browse.ExcludeFacets, MaxContentRating: browse.MaxContentRating,
+		Watched: browse.Watched, ExcludeKeys: browse.ExcludeKeys, Limit: limit,
+	})
+	if err != nil {
+		return experience.PluginBrowsePage{}, err
+	}
+	lib.ID = rec.LibraryID
+	titles, err := c.projectIndexedPage(ctx, rec, lib, q, page.Items)
+	return experience.PluginBrowsePage{Items: titles, Total: page.Total, TotalExact: page.TotalExact, NextCursor: page.NextCursor}, err
 }
 
 // browseQuery builds the store query for one Browse or SkipBrowse call, so
@@ -2274,6 +2308,10 @@ func (c *KindCatalog) HasNamedFacet(ctx context.Context, lib core.Library, kind,
 func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string, q frontend.ItemQuery, limit int) ([]core.Title, error) {
 	if c == nil || c.items == nil || lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
 		return nil, nil
+	}
+	if lib.Source == core.LibraryCollection {
+		page, err := c.SearchCollectionPage(ctx, lib, query, q, "", limit)
+		return page.Items, err
 	}
 	query = strings.TrimSpace(query)
 	if query == "" {

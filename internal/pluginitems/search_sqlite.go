@@ -53,10 +53,12 @@ func sqliteIndexFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRef
 	title = strings.TrimSpace(title)
 	fieldsText = strings.TrimSpace(fieldsText)
 	peopleText = strings.TrimSpace(peopleText)
-	if title == "" && fieldsText == "" && peopleText == "" {
-		return nil
+	if title != "" || fieldsText != "" || peopleText != "" {
+		if err := sqliteInsertFTS(ctx, tx, seq, ref, libraryID, title, fieldsText, peopleText); err != nil {
+			return err
+		}
 	}
-	return sqliteInsertFTS(ctx, tx, seq, ref, libraryID, title, fieldsText, peopleText)
+	return refreshSQLiteCollectionTerms(ctx, tx, ref)
 }
 
 func sqliteInsertFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRef, libraryID core.LibraryID, title, fieldsText, peopleText string) error {
@@ -66,7 +68,10 @@ func sqliteInsertFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRe
 }
 
 func sqliteDeleteFTS(ctx context.Context, tx *sql.Tx, seq int64) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM plugin_item_fts WHERE rowid = ?`, seq)
+	if err := deleteSQLiteCollectionTerms(ctx, tx, seq); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM plugin_item_fts WHERE rowid=?`, seq)
 	return err
 }
 
@@ -75,7 +80,7 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 
 	var where strings.Builder
 	rankSQL := "bm25(f.plugin_item_fts, 10.0, 2.0, 1.0)"
-	small := q.CollectionID > 0 || (q.MemberRefs != nil && len(q.MemberRefs) <= 128)
+	small := q.MemberRefs != nil && len(q.MemberRefs) <= 128
 	args := []any{matchExpr, int64(q.LibraryID)}
 	// The unary + keeps the planner from leading with the library's title
 	// index and running the FTS match once per item, which stale planner
@@ -141,13 +146,6 @@ func (s *Service) searchSQLite(ctx context.Context, q SearchQuery, tokens []stri
 		matchArg++
 	}
 
-	if q.CollectionID > 0 {
-		var scopeArgs []any
-		from, scopeArgs = collectionSearchSource(false, q)
-		args = append(scopeArgs, args...)
-		matchArg += len(scopeArgs)
-		from += " LEFT JOIN plugin_item_fts f ON f.rowid=i.seq"
-	}
 	if small {
 		rankSQL = "CASE WHEN plugin_search_text(i.title, ?) = 1 THEN 0 ELSE 1 END"
 	}

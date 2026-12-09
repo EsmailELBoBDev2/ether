@@ -63,13 +63,6 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 		matchArg++
 	}
 
-	if q.CollectionID > 0 {
-		var scopeArgs []any
-		from, scopeArgs = collectionSearchSource(true, q)
-		args = append(scopeArgs, args...)
-		matchArg += len(scopeArgs)
-	}
-
 	exactTitle, exactSort, prefixTitle, prefixSort := searchTitleTierArgs(q.Query)
 	querySQL := `SELECT ` + prefixedItemCols("i.") + `
 FROM ` + from + `

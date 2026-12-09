@@ -3,6 +3,7 @@ package pluginitems
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -136,43 +137,84 @@ CREATE TRIGGER plugin_collection_item_sync AFTER INSERT OR UPDATE OF ` + collect
 	})
 }
 
-// ReplaceCollectionItemsTx publishes a collection's indexed browse scope
-// atomically with its source membership. Only shared, ordinary item refs are
-// supplied. Part keys have their own storage and never grant the parent item.
+// ReplaceCollectionItemsTx is the item-only form used by store callers.
 func (s *Service) ReplaceCollectionItemsTx(ctx context.Context, tx *sql.Tx, id int64, refs []core.ItemRef) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_fields WHERE collection_id=?`, id); err != nil {
-		return err
+	picks := make([]core.CollectionItemPick, len(refs))
+	for n, ref := range refs {
+		picks[n].Ref = ref
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_items WHERE collection_id=?`, id); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_tallies WHERE collection_id=?`, id); err != nil {
-		return err
-	}
-	if len(refs) > 0 {
-		var dialect = store.DialectOf(s.db)
-		refSQL, arg := memberRefSource(dialect == store.Postgres, refs)
-		from := collectionItemJoin(dialect == store.Postgres, "("+refSQL+") r")
-		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_items
-			(collection_id,item_ref,library_id,level,parent_ref,sort_title,added_at,released,year,rating,idx,live)
-			SELECT ?,i.item_ref,i.library_id,i.level,i.parent_ref,i.sort_title,i.added_at,i.released,i.year,i.rating,i.idx,1 FROM `+from, id, arg); err != nil {
+	return s.ReplaceCollectionPicksTx(ctx, tx, id, picks)
+}
+
+// ReplaceCollectionPicksTx publishes one ordered scope for items and parts,
+// in the transaction that stores the collection's shared membership.
+func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id int64, picks []core.CollectionItemPick) error {
+	for _, table := range []string{"plugin_collection_fields", "plugin_collection_terms", "plugin_collection_items", "plugin_collection_tallies"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE collection_id=?", id); err != nil {
 			return err
 		}
 	}
-	if len(refs) > 0 {
+	if len(picks) > 0 {
+		type entry struct {
+			Ref   string `json:"ref"`
+			Key   int64  `json:"key"`
+			Title string `json:"title"`
+			Index int    `json:"idx"`
+		}
+		records := make([]entry, 0, len(picks))
+		for _, p := range picks {
+			title := p.Title
+			if p.Part > 0 && title == "" {
+				title = fmt.Sprintf("Part %d", p.Index)
+			}
+			records = append(records, entry{string(p.Ref), int64(p.Part), title, p.Index})
+		}
+		raw, err := json.Marshal(records)
+		if err != nil {
+			return err
+		}
+		isPG := store.DialectOf(s.db) == store.Postgres
+		refs := `SELECT json_extract(value,'$.ref') AS item_ref,json_extract(value,'$.key') AS part_key,
+			json_extract(value,'$.title') AS part_title,json_extract(value,'$.idx') AS part_index FROM json_each(?)`
+		if isPG {
+			refs = `SELECT r.ref AS item_ref,r.key AS part_key,r.title AS part_title,r.idx AS part_index
+				FROM jsonb_to_recordset(CAST(? AS jsonb)) AS r(ref text,key bigint,title text,idx bigint)`
+		}
+		from := collectionItemJoin(isPG, "("+refs+") r")
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_items
+			(collection_id,item_ref,source_ref,part_key,part_title,library_id,level,parent_ref,sort_title,added_at,released,year,rating,idx,rating_level,live)
+			SELECT ?,CASE WHEN r.part_key=0 THEN i.item_ref ELSE CAST(r.part_key AS TEXT) END,
+			  i.item_ref,r.part_key,r.part_title,i.library_id,i.level,i.parent_ref,
+			  CASE WHEN r.part_key=0 THEN i.sort_title ELSE LOWER(r.part_title) END,
+			  i.added_at,i.released,i.year,i.rating,CASE WHEN r.part_key=0 THEN i.idx ELSE r.part_index END,i.rating_level,1 FROM `+from+
+			` WHERE TRUE ON CONFLICT(collection_id,item_ref) DO NOTHING`, id, string(raw)); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, collectionFieldRebuild+" AND r.collection_id=?", id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, collectionTallyRebuildSQL+` WHERE collection_id=? AND live=1`+collectionTallyGroupSQL, id); err != nil {
 			return err
 		}
-	}
-	if err := rebuildCollectionAnchors(ctx, tx, id, len(refs) >= collectionAnchorStride); err != nil {
-		return err
+		if err := s.rebuildCollectionTerms(ctx, tx, id); err != nil {
+			return err
+		}
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_revisions(collection_id,revision) VALUES(?,1)
 		ON CONFLICT(collection_id) DO UPDATE SET revision=plugin_collection_revisions.revision+1`, id)
 	return err
+}
+
+func collectionEntryJoin(isPG bool, from string) string {
+	if isPG {
+		return from + " CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=r.source_ref LIMIT 1) i"
+	}
+	return from + " CROSS JOIN plugin_items i INDEXED BY sqlite_autoindex_plugin_items_1 ON i.item_ref=r.source_ref"
+}
+
+func collectionProjectedCols(cols string) string {
+	return strings.NewReplacer("i.item_ref", "r.item_ref", "i.seq", "CASE WHEN r.part_key=0 THEN i.seq ELSE -r.part_key END",
+		"i.title", "CASE WHEN r.part_key=0 THEN i.title ELSE r.part_title END", "i.sort_title", "r.sort_title", "i.idx", "r.idx").Replace(cols)
 }
 
 func (s *Service) CollectionRevision(ctx context.Context, id int64) (int64, error) {
@@ -207,68 +249,13 @@ func collectionIndexTable(isPG bool, orderBy string) string {
 
 func collectionIndexSource(isPG bool, orderBy string) string {
 	if orderBy == "" {
-		return collectionItemJoin(isPG, "plugin_collection_items r")
+		return collectionEntryJoin(isPG, "plugin_collection_items r")
 	}
-	return collectionItemJoin(isPG, collectionIndexTable(isPG, orderBy))
-}
-
-func (p browseQueryPlan) collectionWindowSQL(isPG bool, orderBy, keyset string, keyArgs []any, limit int) (string, []any) {
-	where, args := collectionPredicate(p.collectionID, p.libraryID)
-	order := strings.ReplaceAll(orderBy, "i.", "r.")
-	if strings.Contains(order, " DESC,") {
-		order = strings.Replace(order, "r.item_ref ASC", "r.item_ref DESC", 1)
-	}
-	return "SELECT r.* FROM " + collectionIndexTable(isPG, orderBy) + " WHERE " + where + keyset + " ORDER BY " + order + " LIMIT ?",
-		append(append(args, keyArgs...), limit)
-}
-
-// collectionWindowCursor reaches only the fixed window's boundary. It lets a
-// caller continue after a window whose members all failed visibility checks.
-func (s *Service) collectionWindowCursor(ctx context.Context, p browseQueryPlan, order, keyset string, args []any, col, kind string, desc bool) (string, error) {
-	window, params := p.collectionWindowSQL(store.DialectOf(s.db) == store.Postgres, order, keyset, args, CollectionSearchBudget+1)
-	rows, err := s.db.QueryContext(ctx, "SELECT item_ref,"+col+" FROM ("+window+") candidates LIMIT 2 OFFSET ?", append(params, CollectionSearchBudget-1)...)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		return "", rows.Err()
-	}
-	var ref string
-	var v browseSortValue
-	var value any = &v.Int
-	if kind == "str" {
-		value = &v.Str
-	}
-	if kind == "float" {
-		value = &v.Float
-	}
-	if err := rows.Scan(&ref, value); err != nil {
-		return "", err
-	}
-	if !rows.Next() {
-		return "", rows.Err()
-	}
-	return encodeBrowseCursor(newBrowseCursor(col, desc, ref, v)), nil
+	return collectionEntryJoin(isPG, collectionIndexTable(isPG, orderBy))
 }
 
 func collectionPredicate(collectionID int64, libraryID core.LibraryID) (string, []any) {
 	return "r.collection_id=? AND r.library_id=? AND r.live=1", []any{collectionID, int64(libraryID)}
-}
-
-// CollectionSearchBudget bounds search work independently of collection size.
-// Both engines rank only this deterministic window of members.
-const CollectionSearchBudget = 2048
-
-func collectionSearchSource(isPG bool, q SearchQuery) (string, []any) {
-	from := "plugin_collection_items"
-	if !isPG {
-		from += " INDEXED BY plugin_collection_ref_order"
-	}
-	window := `(SELECT item_ref FROM ` + from + `
-		WHERE collection_id=? AND live=1 AND library_id=?
-		ORDER BY item_ref LIMIT ?) r`
-	return collectionItemJoin(isPG, window), []any{q.CollectionID, int64(q.LibraryID), CollectionSearchBudget}
 }
 
 func (s *Service) collectionBrowseTally(ctx context.Context, q BrowseQuery, parentRef, level string) (browseTallyInfo, error) {
@@ -304,24 +291,4 @@ func (s *Service) CollectionMemberTally(ctx context.Context, q BrowseQuery) (int
 	tally, err := s.collectionBrowseTally(ctx, BrowseQuery{CollectionID: q.CollectionID, LibraryID: q.LibraryID,
 		Level: q.Level, Levels: q.Levels, AnyLevel: q.AnyLevel}, "", q.Level)
 	return tally.total, err
-}
-
-// LegacyKindSections returns the original plugin libraries in their persisted
-// registration identity. Derived collection libraries are not kind rows.
-func (s *Service) LegacyKindSections(ctx context.Context) (map[int]core.MediaType, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT library_id,plugin_id,kind_key FROM plugin_kinds WHERE library_id>0 ORDER BY library_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make(map[int]core.MediaType)
-	for rows.Next() {
-		var id int
-		var plugin, kind string
-		if err := rows.Scan(&id, &plugin, &kind); err != nil {
-			return nil, err
-		}
-		out[id] = core.PluginMediaType(plugin, kind)
-	}
-	return out, rows.Err()
 }

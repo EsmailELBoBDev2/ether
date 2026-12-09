@@ -12,7 +12,7 @@ import (
 )
 
 const collectionIndexDDL = `
-CREATE TABLE plugin_collection_items (
+CREATE TABLE IF NOT EXISTS plugin_collection_items (
     collection_id BIGINT NOT NULL,
     item_ref TEXT NOT NULL,
     library_id BIGINT NOT NULL,
@@ -27,8 +27,8 @@ CREATE TABLE plugin_collection_items (
     live INTEGER NOT NULL,
     PRIMARY KEY (collection_id, item_ref)
 );
-CREATE INDEX plugin_collection_item_ref ON plugin_collection_items(item_ref);
-CREATE TABLE plugin_collection_tallies (
+CREATE INDEX IF NOT EXISTS plugin_collection_item_ref ON plugin_collection_items(item_ref);
+CREATE TABLE IF NOT EXISTS plugin_collection_tallies (
     collection_id BIGINT NOT NULL,
     library_id BIGINT NOT NULL,
     level TEXT NOT NULL,
@@ -36,7 +36,7 @@ CREATE TABLE plugin_collection_tallies (
     total BIGINT NOT NULL,
     PRIMARY KEY (collection_id,library_id,level,root)
 );
-CREATE TABLE plugin_collection_revisions (
+CREATE TABLE IF NOT EXISTS plugin_collection_revisions (
     collection_id BIGINT PRIMARY KEY,
     revision BIGINT NOT NULL
 );
@@ -73,17 +73,18 @@ func init() {
 	ddl := collectionIndexDDL
 	for _, col := range []string{"sort_title", "added_at", "released", "year", "rating", "idx"} {
 		for _, dir := range []string{"asc", "desc"} {
-			ddl += fmt.Sprintf("CREATE INDEX plugin_collection_%s_%s ON plugin_collection_items(collection_id,library_id,%s %s,item_ref) WHERE live=1;\n", col, dir, col, dir)
+			ddl += fmt.Sprintf("CREATE INDEX IF NOT EXISTS plugin_collection_%s_%s ON plugin_collection_items(collection_id,library_id,%s %s,item_ref) WHERE live=1;\n", col, dir, col, dir)
 		}
 	}
-	ddl += `CREATE INDEX plugin_collection_levels ON plugin_collection_items(collection_id,library_id,level,parent_ref) WHERE live=1;`
+	ddl += `CREATE INDEX IF NOT EXISTS plugin_collection_levels ON plugin_collection_items(collection_id,library_id,level,parent_ref) WHERE live=1;`
 	store.Register("pluginitems", 33, ddl+`
-CREATE TRIGGER plugin_collection_item_insert AFTER INSERT ON plugin_items BEGIN `+collectionItemUpdate+collectionTallyAdd+` END;
-CREATE TRIGGER plugin_collection_item_update AFTER UPDATE OF `+collectionItemSortColumns+` ON plugin_items BEGIN `+collectionTallySubtract+collectionItemUpdate+collectionTallyAdd+` END;
-CREATE TRIGGER plugin_collection_item_delete AFTER DELETE ON plugin_items BEGIN `+collectionTallySubtract+collectionItemDelete+` END;
+CREATE TRIGGER IF NOT EXISTS plugin_collection_item_insert AFTER INSERT ON plugin_items BEGIN `+collectionItemUpdate+collectionTallyAdd+` END;
+CREATE TRIGGER IF NOT EXISTS plugin_collection_item_update AFTER UPDATE OF `+collectionItemSortColumns+` ON plugin_items BEGIN `+collectionTallySubtract+collectionItemUpdate+collectionTallyAdd+` END;
+CREATE TRIGGER IF NOT EXISTS plugin_collection_item_delete AFTER DELETE ON plugin_items BEGIN `+collectionTallySubtract+collectionItemDelete+` END;
 `)
-	store.RegisterDialect("pluginitems", 33, store.Postgres, ddl+`
-CREATE FUNCTION plugin_sync_collection_item() RETURNS trigger LANGUAGE plpgsql AS $$
+	pgDDL := strings.NewReplacer("item_ref TEXT", `item_ref TEXT COLLATE "C"`, "sort_title TEXT", `sort_title TEXT COLLATE "C"`).Replace(ddl)
+	store.RegisterDialect("pluginitems", 33, store.Postgres, pgDDL+`
+CREATE OR REPLACE FUNCTION plugin_sync_collection_item() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
         `+collectionTallySubtract+collectionItemDelete+`
@@ -96,6 +97,7 @@ BEGIN
     RETURN NULL;
 END;
 $$;
+DROP TRIGGER IF EXISTS plugin_collection_item_sync ON plugin_items;
 CREATE TRIGGER plugin_collection_item_sync AFTER INSERT OR UPDATE OF `+collectionItemSortColumns+` OR DELETE ON plugin_items
     FOR EACH ROW EXECUTE FUNCTION plugin_sync_collection_item();
 `)

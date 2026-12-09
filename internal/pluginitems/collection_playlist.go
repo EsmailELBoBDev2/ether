@@ -10,7 +10,7 @@ import (
 )
 
 func init() {
-	store.Register("pluginitems", 34, `CREATE INDEX plugin_item_members_by_member ON plugin_item_members(item_ref,member_ref,position);`)
+	store.Register("pluginitems", 34, `CREATE INDEX IF NOT EXISTS plugin_item_members_by_member ON plugin_item_members(item_ref,member_ref,position);`)
 }
 
 type PlaylistGrant struct {

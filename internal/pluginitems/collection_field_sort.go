@@ -3,12 +3,13 @@ package pluginitems
 import (
 	"context"
 	"database/sql"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const collectionFieldDDL = `
-CREATE TABLE plugin_collection_fields (
+CREATE TABLE IF NOT EXISTS plugin_collection_fields (
     collection_id BIGINT NOT NULL,
     library_id BIGINT NOT NULL,
     item_ref TEXT NOT NULL,
@@ -17,8 +18,8 @@ CREATE TABLE plugin_collection_fields (
     v_real DOUBLE PRECISION NOT NULL,
     PRIMARY KEY(collection_id,item_ref,field,v_int)
 );
-CREATE INDEX plugin_collection_field_int ON plugin_collection_fields(collection_id,library_id,field,v_int,item_ref);
-CREATE INDEX plugin_collection_field_real ON plugin_collection_fields(collection_id,library_id,field,v_real,item_ref);
+CREATE INDEX IF NOT EXISTS plugin_collection_field_int ON plugin_collection_fields(collection_id,library_id,field,v_int,item_ref);
+CREATE INDEX IF NOT EXISTS plugin_collection_field_real ON plugin_collection_fields(collection_id,library_id,field,v_real,item_ref);
 `
 
 const collectionFieldInsert = `INSERT INTO plugin_collection_fields (collection_id,library_id,item_ref,field,v_int,v_real)
@@ -37,15 +38,15 @@ const collectionFieldRebuild = `INSERT INTO plugin_collection_fields (collection
 
 func init() {
 	const sqliteDDL = collectionFieldDDL + `
-CREATE TRIGGER plugin_collection_field_insert AFTER INSERT ON plugin_item_fields
+CREATE TRIGGER IF NOT EXISTS plugin_collection_field_insert AFTER INSERT ON plugin_item_fields
     WHEN NEW.v_text='' BEGIN ` + collectionFieldInsert + ` END;
-CREATE TRIGGER plugin_collection_field_update AFTER UPDATE ON plugin_item_fields
+CREATE TRIGGER IF NOT EXISTS plugin_collection_field_update AFTER UPDATE ON plugin_item_fields
     WHEN OLD.v_text='' OR NEW.v_text='' BEGIN ` + collectionFieldDelete + collectionFieldInsert + ` END;
-CREATE TRIGGER plugin_collection_field_delete AFTER DELETE ON plugin_item_fields
+CREATE TRIGGER IF NOT EXISTS plugin_collection_field_delete AFTER DELETE ON plugin_item_fields
     WHEN OLD.v_text='' BEGIN ` + collectionFieldDelete + ` END;
 `
-	const pgDDL = collectionFieldDDL + `
-CREATE FUNCTION plugin_sync_collection_field() RETURNS trigger LANGUAGE plpgsql AS $$
+	pgDDL := strings.ReplaceAll(collectionFieldDDL, "item_ref TEXT", `item_ref TEXT COLLATE "C"`) + `
+CREATE OR REPLACE FUNCTION plugin_sync_collection_field() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP <> 'INSERT' AND OLD.v_text='' THEN
         ` + collectionFieldDelete + `
@@ -56,6 +57,7 @@ BEGIN
     RETURN NULL;
 END;
 $$;
+DROP TRIGGER IF EXISTS plugin_collection_field_sync ON plugin_item_fields;
 CREATE TRIGGER plugin_collection_field_sync AFTER INSERT OR UPDATE OR DELETE ON plugin_item_fields
     FOR EACH ROW EXECUTE FUNCTION plugin_sync_collection_field();
 `

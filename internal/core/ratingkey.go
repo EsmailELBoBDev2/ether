@@ -283,6 +283,9 @@ func LegacyPluginSectionSlot(kind MediaType) int64 {
 }
 
 func (k RatingKey) CollectionSection() (RatingKey, MediaType) {
+	if base, slot, ok := k.LegacyPluginCollectionSection(); ok {
+		return base, MediaType("legacy-plugin-slot:" + strconv.FormatInt(slot, 10))
+	}
 	if base, id, ok := k.PluginCollectionSection(); ok {
 		return base, MediaType("library:" + strconv.FormatInt(int64(id), 10))
 	}

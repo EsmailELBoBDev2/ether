@@ -101,9 +101,9 @@ func (m *Manager) NotePlaybackAttempt(user *core.User, title *core.Title, caps c
 }
 
 // NoteRefusedAttempt records an admission refusal before a session exists.
-func (m *Manager) NoteRefusedAttempt(user *core.User, title *core.Title, caps core.ClientCaps, started time.Time, reason string) {
+func (m *Manager) NoteRefusedAttempt(ctx context.Context, user *core.User, title *core.Title, caps core.ClientCaps, started time.Time, reason string) {
 	if title != nil && reason != "" {
-		m.publishPlaybackAttempt(context.Background(), user, title.Key, title, caps, started, m.now(), OwnerError(errors.New(reason)), "refusal")
+		m.publishPlaybackAttempt(ctx, user, title.Key, title, caps, started, m.now(), OwnerError(errors.New(reason)), "refusal")
 	}
 }
 
@@ -138,6 +138,7 @@ func (f *flight) noteAttempt(ctx context.Context, caps core.ClientCaps, play boo
 	f.canceledAt = time.Time{}
 	if play && !caps.NoPlaybackTelemetry && !core.IsBackgroundAnalysis(ctx) && !core.IsPlaybackProbe(ctx) && f.attemptAt.IsZero() {
 		f.attemptAt = at
+		f.attemptTrace = core.PlaybackRequestTrace(ctx)
 	}
 }
 

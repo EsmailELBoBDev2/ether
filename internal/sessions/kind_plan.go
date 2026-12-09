@@ -152,7 +152,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 
 	if !b.reservePlan(v.ID) {
 		if play {
-			b.recordPlanLimit(v, in.Title, req.Caps, requested)
+			b.recordPlanLimit(ctx, v, in.Title, req.Caps, requested)
 		}
 		return frontend.PlayPlan{}, core.ErrStreamLimit
 	}

@@ -950,7 +950,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if !core.PrerollPreparation(ctx) {
 		if !b.reservePlan(v.ID) {
 			if play {
-				b.recordPlanLimit(v, title, req.Caps, requested)
+				b.recordPlanLimit(ctx, v, title, req.Caps, requested)
 			}
 			return frontend.PlayPlan{}, core.ErrStreamLimit
 		}

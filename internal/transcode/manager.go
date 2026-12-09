@@ -852,7 +852,7 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 		d.ReasonCode = ReasonEncoderToneMapCapacity
 		d.Reason = strings.Replace(d.Reason, clientToneMapLimitReason, "tone-map output limited by server encoder capacity", 1)
 	}
-	return m.enhanceDecision(info, caps, opts, d)
+	return m.enhanceDecision(info, caps, opts, d, pol)
 }
 
 var unsafeID = regexp.MustCompile(`[^A-Za-z0-9_-]+`)

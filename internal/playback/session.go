@@ -326,13 +326,14 @@ type session struct {
 	// after its flight completed (see abandonFlightLocked).
 	claimed bool
 
-	mu                sync.Mutex
-	preparedOnly      bool
-	checkedLocalFiles bool
-	backgroundHold    *backgroundSourceHold
-	analysisSource    bool
-	stoppedBySurface  bool
-	sourcePins        int
+	mu                 sync.Mutex
+	preparedOnly       bool
+	preparedForPreroll bool
+	checkedLocalFiles  bool
+	backgroundHold     *backgroundSourceHold
+	analysisSource     bool
+	stoppedBySurface   bool
+	sourcePins         int
 
 	originalRecoveryTried bool
 	originalRevision      string

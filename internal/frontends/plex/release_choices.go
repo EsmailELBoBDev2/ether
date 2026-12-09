@@ -317,11 +317,14 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 			return nil, frontend.ErrVersionUnavailable
 		}
 	} else {
-		h, err := s.releaseChoices.handle(selector, pr.User.ID, key, s.now(), true)
+		admit := !frontend.PrerollPreparation(ctx)
+		h, err := s.releaseChoices.handle(selector, pr.User.ID, key, s.now(), admit)
 		if err != nil {
 			return nil, err
 		}
-		defer func() { s.releaseChoices.finish(selector, playID, s.now()) }()
+		if admit {
+			defer func() { s.releaseChoices.finish(selector, playID, s.now()) }()
+		}
 		release = h.release
 	}
 	req := frontend.ResolveRequest{Title: t, Client: caps, User: pr.User}

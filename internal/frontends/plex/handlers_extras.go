@@ -901,6 +901,10 @@ func (s *Server) cinemaTrailerKeys(ctx context.Context, pr *Request, feature fro
 	if err != nil {
 		return nil
 	}
+	featureTitle := frontend.Title{Key: feature}
+	if title, err := s.metadataTitle(ctx, pr, feature); err == nil && title != nil {
+		featureTitle = *title
+	}
 	candidates = s.visibleTitles(ctx, pr.User, candidates)
 	state := s.stateFor(ctx, pr, candidates)
 	lang := s.viewerLanguage(pr)
@@ -911,7 +915,7 @@ func (s *Server) cinemaTrailerKeys(ctx context.Context, pr *Request, feature fro
 		if len(out) >= n || checked >= 12 {
 			break
 		}
-		if c.Key == feature || c.Type != frontend.TypeMovie || state[c.Key].ViewCount > 0 {
+		if frontend.SameTrailerTitle(featureTitle, c) || c.Type != frontend.TypeMovie || state[c.Key].ViewCount > 0 {
 			continue
 		}
 		checked++
@@ -920,7 +924,7 @@ func (s *Server) cinemaTrailerKeys(ctx context.Context, pr *Request, feature fro
 			continue
 		}
 		for _, e := range list {
-			if e.IsTrailer() {
+			if e.IsTrailer() && e.ParentKey != feature {
 				out = append(out, e.Key)
 				break
 			}

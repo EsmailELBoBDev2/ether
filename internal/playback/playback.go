@@ -345,6 +345,8 @@ type Manager struct {
 	warmRequests   map[warmBudgetKey][]time.Time
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
 
+	prerollFailures *lru.Cache[flightKey, prerollFailure]
+
 	abandonedPrepares map[*flight]flightKey
 
 	// onDemandWarmAt / onDemandWarmByAddon budget add-on streams opened
@@ -444,6 +446,7 @@ type flight struct {
 	// wait) joined, so the flight outlives its callers for a grace
 	// (abandonFlightLocked). Surface plans and detail pages cancel at once.
 	playRequest bool
+	preroll     bool
 	// playAt is when the first play request joined (experience start time).
 	playAt time.Time
 	// attemptAt and canceledAt track the shared flight's first real play
@@ -1297,6 +1300,20 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			}
 		}
 	}
+	// A confirmed pre-roll failure belongs to the imminent play of the same
+	// source. Let that play surface the original error, then allow a retry.
+	if f == nil && m.prerollFailures != nil && (recordRefusal || core.PrerollPreparation(ctx)) {
+		if failed, ok := m.prerollFailures.Get(fk); ok {
+			valid := m.now().Before(failed.until)
+			if !core.PrerollPreparation(ctx) || !valid {
+				m.prerollFailures.Remove(fk)
+			}
+			if valid {
+				m.mu.Unlock()
+				return nil, nil, failed.err
+			}
+		}
+	}
 	if f == nil {
 		parent := context.WithoutCancel(ctx)
 		if detail || core.IsBackgroundAnalysis(ctx) || caps.BroadcastBitrateKbps > 0 {
@@ -1320,6 +1337,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		}
 	}
 	f.waiters++
+	f.preroll = f.preroll || core.PrerollPreparation(ctx)
 	f.playRequest = f.playRequest || play
 	if play && f.playAt.IsZero() {
 		f.playAt = arrived
@@ -1447,6 +1465,11 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 	m.finishSessionStop(s, g)
 }
 
+type prerollFailure struct {
+	err   error
+	until time.Time
+}
+
 func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *core.User, caps core.ClientCaps) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	defer func() {
@@ -1470,15 +1493,25 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	m.mu.Lock()
 	if m.flights[fk] == f {
 		delete(m.flights, fk)
+		var pin *core.PinnedReleaseError
+		if f.preroll && (fk.exact || errors.As(err, &pin)) && core.PrerollSourceFailed(err) {
+			if m.prerollFailures == nil {
+				m.prerollFailures = lru.New(lru.Options[flightKey, prerollFailure]{MaxEntries: 256})
+			}
+			m.prerollFailures.Add(fk, prerollFailure{err: err, until: m.now().Add(10 * time.Second)})
+		}
 	}
 	if err != nil && m.byIdent[fk.id] == nil {
 		delete(m.channelGroups, fk.id)
 	}
-	playAt, attemptAt, canceledAt := f.playAt, f.attemptAt, f.canceledAt
+	playAt, attemptAt, canceledAt, preroll := f.playAt, f.attemptAt, f.canceledAt, f.preroll
 	m.mu.Unlock()
-	if s != nil && !playAt.IsZero() {
+	if s != nil && (preroll || !playAt.IsZero()) {
 		s.mu.Lock()
-		s.exp.noteRequest(playAt)
+		s.preparedForPreroll = preroll
+		if !playAt.IsZero() {
+			s.exp.noteRequest(playAt)
+		}
 		s.mu.Unlock()
 	}
 	f.sess, f.err = s, err
@@ -1806,6 +1839,10 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 		StartupGrace:     m.opts.StreamActivityTimeout,
 		IdleTimeout:      m.opts.IdleTimeout,
 		PauseRetention:   m.pauseRetention(),
+	}
+	if s.preparedOnly && s.preparedForPreroll {
+		// Cinema trailers can outlast the usual abandoned-start window.
+		in.AbandonedAfter = 10 * time.Minute
 	}
 	encodedOutput := s.encodedOutput
 	s.mu.Unlock()

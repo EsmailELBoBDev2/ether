@@ -193,14 +193,21 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 	tailCount += playlistAfter
 
 	// Cinema Trailers and the owner's pre-roll: prepend them before the
-	// feature and warm the feature while they play. A pre-roll needs no
-	// extrasPrefixCount; it never precedes a resume.
+	// feature and start its source preparation while selecting the clips.
+	// The owner's pre-roll can play without extrasPrefixCount and is
+	// skipped when resuming without Cinema Trailers.
 	prefixAt := -1
 	if !shuffle && len(keys) > 0 {
 		n, err := strconv.Atoi(q.Get("extrasPrefixCount"))
 		cinema := err == nil && n > 0
 		featureIdx := selectedIdx
 		feature := keys[featureIdx]
+		var allowPreroll func() bool
+		_, stagesSource := s.playback().(frontend.PlaybackPrepareWithin)
+		if stagesSource && !feature.IsPluginKey() && (feature.Kind() == frontend.KindMovie || feature.Kind() == frontend.KindEpisode) &&
+			(cinema && s.extrasEnabled() || s.prerollsActive(ctx)) && !libraryToolClient(pr) {
+			allowPreroll = s.prepareQueueFeature(r, pr, feature, uri)
+		}
 		var prefix []frontend.RatingKey
 		if cinema && feature.Kind() == frontend.KindMovie {
 			prefix = s.cinemaTrailerKeys(ctx, pr, feature, n)
@@ -212,12 +219,15 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 				prefix = append([]frontend.RatingKey{preroll}, prefix...)
 			}
 		}
-		if len(prefix) > 0 {
+		pr.queueSourceFailed = len(prefix) > 0 && allowPreroll != nil && !allowPreroll()
+		if len(prefix) > 0 && !pr.queueSourceFailed {
 			merged := append([]frontend.RatingKey(nil), keys[:featureIdx]...)
 			merged = append(append(merged, prefix...), keys[featureIdx:]...)
 			keys = merged
 			prefixAt = featureIdx
-			s.prewarmFeature(ctx, pr, feature, s.clientCaps(pr))
+			if allowPreroll == nil {
+				s.prewarmFeature(ctx, pr, feature, s.clientCaps(pr))
+			}
 		}
 	}
 	snap, err := s.queues.CreateWith(pr.User.ID, pr.ClientID, keys, s.now(), func(p *playQueue) {
@@ -258,6 +268,54 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writePlayQueue(w, r, snap, true)
+}
+
+// The queue can carry a stable Part/Media ID or the position from the
+// viewer's issued version list. With no selection the feature prepares as Auto.
+func (s *Server) prepareQueueFeature(r *http.Request, pr *Request, feature frontend.RatingKey, uri string) func() bool {
+	q := r.URL.Query()
+	path, _ := uriPath(uri)
+	if target, err := url.Parse(path); err == nil && (keyFromPath(target.Path) == feature || strings.HasPrefix(target.Path, "/library/parts/")) {
+		for _, name := range []string{"mediaID", "mediaIndex"} {
+			if !q.Has(name) {
+				q.Set(name, target.Query().Get(name))
+			}
+		}
+		if _, ok := partIDFromPath(target.Path); ok && !q.Has("path") {
+			q.Set("path", target.Path)
+		}
+	}
+	if _, ok := partIDFromPath(q.Get("key")); ok && !q.Has("path") {
+		q.Set("path", q.Get("key"))
+	}
+	q.Set("key", "/library/metadata/"+feature.String())
+	if !q.Has("directPlay") {
+		q.Set("directPlay", "1")
+	}
+	request := *pr
+	return frontend.PreparePreroll(r.Context(), func(ctx context.Context) error {
+		play := r.Clone(withRequest(ctx, &request))
+		play.URL.RawQuery = q.Encode()
+		p, err := s.parsePlayRequest(play)
+		if err != nil || p.key != feature {
+			return err
+		}
+		selector := s.resolveVariantSelection(ctx, &request, &p)
+		if p.mediaIndex > 0 && p.requestedPart == 0 && selector == "" {
+			return frontend.ErrVersionUnavailable
+		}
+		if isRokuClient(request.Platform, request.Product) && frontend.IsAutoVersionSelector(selector) {
+			// Roku declares its HLS limits on /decision.
+			return nil
+		}
+		caps := p.sourceSelectionCaps()
+		if isReleaseChoice(selector) {
+			caps = s.releaseChoiceCaps(&request, feature)
+		}
+		ctx = frontend.WithExplicitPlay(p.sourceDecisionContext(withRequest(ctx, &request)))
+		_, err = s.prepareIssuedVersion(ctx, &request, feature, caps, selector, p.audioStream, true)
+		return err
+	})
 }
 
 func (s *Server) queuePlaylist(ctx context.Context, pr *Request, key frontend.RatingKey) (*frontend.Playlist, error) {
@@ -704,7 +762,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	}
 	// A plugin item is prepared by its own resolver when the client asks for
 	// the playback decision; the catalogue warm-up below does not apply to it.
-	if targetTitle, ok := byKey[targetItem.Key]; ok && !targetItem.Key.IsPluginKey() {
+	if targetTitle, ok := byKey[targetItem.Key]; ok && !targetItem.Key.IsPluginKey() && !pr.queueSourceFailed {
 		if !(playIntent && s.probePlayIntent(ctx, pr, targetTitle, targetItem.ID)) {
 			if pr != nil && pr.detailWaitUntil.IsZero() {
 				startDetailPageWait(pr)

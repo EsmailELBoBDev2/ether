@@ -136,6 +136,15 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
+	var featureReady func() bool
+	if limit > 0 && i.host.Sessions != nil && i.host.Capabilities != nil && !detail.Title.Key.IsPluginKey() &&
+		(detail.Title.Type == frontend.TypeMovie && i.host.Cinema != nil ||
+			i.host.Prerolls != nil && (detail.Title.Type == frontend.TypeMovie || detail.Title.Type == frontend.TypeEpisode)) {
+		viewer := detailViewer(r, i)
+		featureReady = frontend.PreparePreroll(r.Context(), func(ctx context.Context) error {
+			return i.prepareIntroFeature(r.WithContext(ctx), viewer, detail.Title.Key)
+		})
+	}
 	var clips []frontend.Extra
 	var preroll frontend.Extra
 	prerollOrder := ""
@@ -173,14 +182,61 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 			clips = append([]frontend.Extra{preroll}, clips...)
 		}
 	}
+	if len(clips) > 0 && featureReady != nil && !featureReady() {
+		clips = nil
+	}
 	items := make([]any, 0, len(clips))
 	for _, clip := range clips {
-		if clip.Key == 0 {
+		if clip.Key == 0 || (isTrailerExtra(clip) && clip.ParentKey == detail.Title.Key) {
 			continue
 		}
 		items = append(items, i.extraItem(r, detail, clip))
 	}
 	jsonReply(w, i.queryResult(items, len(items), 0))
+}
+
+func (i *instance) prepareIntroFeature(r *http.Request, viewer *frontend.Viewer, key frontend.RatingKey) error {
+	scope, err := i.versionScope(r, viewer)
+	if err != nil {
+		return err
+	}
+	req := frontend.PlanRequest{
+		Viewer: viewer, Device: scope.Device, Protocol: i.protocol, Item: key, Caps: scope.Caps,
+		Intent: frontend.PlayIntent{Options: frontend.DecideOptions{
+			DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1,
+		}},
+	}
+	handle := r.PathValue("id")
+	if _, err := ids.ParseRatingKeyGUID(handle); err == nil {
+		handle = ""
+	}
+	if sources := route.Query(r.URL.Query(), "MediaSourceId"); len(sources) == 1 && sources[0] != "" {
+		if sourceKey, err := ids.ParseRatingKeyGUID(sources[0]); err != nil || sourceKey != key {
+			handle = sources[0]
+		}
+	}
+	if handle != "" {
+		item, kind, tag, err := i.resolvePlaybackSource(r, scope, key, handle)
+		if err != nil {
+			if parent, version := i.resolveStaleSource(r, scope, handle); parent == key && version {
+				return frontend.ErrVersionUnavailable
+			}
+			// An unrecognized or foreign selection cannot establish that
+			// the authorized feature is unavailable.
+			return nil
+		}
+		if item != key {
+			return nil
+		}
+		if kind == "detail" {
+			req.DetailSource, req.ExpectedSourceETag = handle, tag
+		} else {
+			req.Version, req.ResolvedRelease = handle, tag
+			req.Intent.ExactVersion, req.Intent.AllowVersionFallback = true, true
+		}
+	}
+	_, err = i.host.Sessions.Plan(i.identityContext(r), req)
+	return err
 }
 
 func detailViewer(r *http.Request, i *instance) *frontend.Viewer {

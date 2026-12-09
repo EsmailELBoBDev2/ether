@@ -93,11 +93,15 @@ func (s PartSources) Prepare(ctx context.Context, viewer *core.User, key core.Ra
 		return nil, core.ErrVersionUnavailable
 	}
 	if p, ok := s.Playback.(core.PlaybackPrepareWithin); ok {
-		if _, err := p.PrepareWithin(ctx, wait, viewer, key, caps, release, exact); err != nil {
+		ps, err := p.PrepareWithin(ctx, wait, viewer, key, caps, release, exact)
+		if err != nil {
 			if exact {
 				err = exactVersionOpenError(err)
 			}
 			return nil, err
+		}
+		if core.PrerollPreparation(ctx) {
+			return ps, nil
 		}
 	}
 	if exact {

@@ -201,8 +201,7 @@ func (s cinemaSurface) Trailers(ctx context.Context, viewer *core.Viewer, device
 		if lookups >= 12 {
 			break
 		}
-		if title.Key == feature || title.Type != core.TypeMovie || watched[title.Key] {
-			candidates = append(candidates, experience.CinemaCandidate{Title: title, Watched: watched[title.Key] || title.Key == feature})
+		if frontend.SameTrailerTitle(detail.Title, title) || title.Type != core.TypeMovie || watched[title.Key] {
 			continue
 		}
 		lookups++

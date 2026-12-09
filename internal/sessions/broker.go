@@ -606,7 +606,7 @@ func (b *Broker) titleUnreleased(ctx context.Context, title *core.Title) bool {
 // explicit Play only when the frontend set PlayIntent.ViewerPlay and the
 // plan is not a queued next item.
 func (b *Broker) Plan(ctx context.Context, req frontend.PlanRequest) (frontend.PlayPlan, error) {
-	return b.plan(ctx, req, true)
+	return b.plan(ctx, req, !core.PrerollPreparation(ctx))
 }
 
 // plan serves Plan and DetailPlan; play is false for a detail plan.
@@ -935,18 +935,20 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		return frontend.PlayPlan{Estimated: true, Media: publicMedia(info), Decision: dec}, nil
 	}
-	if !b.reservePlan(v.ID) {
-		if play {
-			b.recordPlanLimit(v, title, req.Caps, requested)
+	if !core.PrerollPreparation(ctx) {
+		if !b.reservePlan(v.ID) {
+			if play {
+				b.recordPlanLimit(v, title, req.Caps, requested)
+			}
+			return frontend.PlayPlan{}, core.ErrStreamLimit
 		}
-		return frontend.PlayPlan{}, core.ErrStreamLimit
+		defer b.releasePlanReservation(v.ID)
+		unlock, err := b.gates.Acquire(ctx, fmt.Sprintf("broker/owner/%d/%s", v.ID, req.Caps.ClientID))
+		if err != nil {
+			return frontend.PlayPlan{}, err
+		}
+		defer unlock()
 	}
-	defer b.releasePlanReservation(v.ID)
-	unlock, err := b.gates.Acquire(ctx, fmt.Sprintf("broker/owner/%d/%s", v.ID, req.Caps.ClientID))
-	if err != nil {
-		return frontend.PlayPlan{}, err
-	}
-	defer unlock()
 	playback, ok := b.deps.Playback.(core.SurfaceScopedPlayback)
 	if !ok {
 		return frontend.PlayPlan{}, core.ErrNotAvailable
@@ -1022,7 +1024,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		req.ExpectedSourceETag == "" {
 		ctx = b.withSourceDecision(ctx, req)
 	}
-	if play && req.Intent.ViewerPlay && !req.Intent.Queued {
+	if (play && req.Intent.ViewerPlay && !req.Intent.Queued) || core.PrerollPreparation(ctx) {
 		ctx = core.WithExplicitPlay(ctx)
 	}
 	var ps *core.PlaySession
@@ -1118,6 +1120,12 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	if ps == nil {
 		return frontend.PlayPlan{}, core.ErrNotAvailable
+	}
+	if core.PrerollPreparation(ctx) {
+		if req.Intent.ExactVersion && !ps.Resolution.MatchesVersion(release) {
+			return frontend.PlayPlan{}, core.ErrVersionUnavailable
+		}
+		return frontend.PlayPlan{}, nil
 	}
 	// An exact start is the viewer's pick only when they chose a version.
 	// The Auto entry a client was handed (Silo's default file, Jellyfin's

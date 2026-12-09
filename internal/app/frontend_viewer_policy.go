@@ -131,3 +131,85 @@ func (s surfaceViewerPolicy) RemainingDailyDownloads(ctx context.Context, u *cor
 	}
 	return s.app.safety.RemainingDailyDownloads(ctx, u)
 }
+func (s surfaceViewerPolicy) ReconcileDownloadBytes(ctx context.Context, u *core.User, key core.RatingKey, actualBytes int64) core.DownloadLimitDecision {
+	if s.app == nil || s.app.safety == nil {
+		return core.DownloadLimitDecision{Allowed: true}
+	}
+	return s.app.safety.ReconcileDownloadBytes(ctx, u, key, actualBytes)
+}
+
+func (s surfaceViewerPolicy) RecordDownloadBytes(ctx context.Context, u *core.User, key core.RatingKey, bytes int64) {
+	if s.app != nil && s.app.safety != nil {
+		s.app.safety.RecordDownloadBytes(ctx, u, key, bytes)
+	}
+}
+
+func (s surfaceViewerPolicy) ReleaseDownloadReservation(ctx context.Context, u *core.User, key core.RatingKey) {
+	if s.app != nil && s.app.safety != nil {
+		s.app.safety.ReleaseDownloadReservation(ctx, u, key)
+	}
+}
+
+func (s surfaceViewerPolicy) VideoTranscodingDisabled(u *core.User) bool {
+	return s.app != nil && s.app.safety != nil && s.app.safety.VideoTranscodingDisabled(u)
+}
+
+func (s surfaceViewerPolicy) BitrateLimit(u *core.User) int {
+	if s.app == nil || s.app.safety == nil {
+		return 0
+	}
+	return s.app.safety.BitrateLimit(u)
+}
+
+func (s surfaceViewerPolicy) Restricted(u *core.User) bool {
+	if s.app == nil || s.app.safety == nil {
+		return u == nil || u.MaxContentRating != "" || len(u.AllowedLibraries) > 0
+	}
+	return s.app.safety.Restricted(u)
+}
+
+func (s surfaceViewerPolicy) UserPolicy(u *core.User) *core.User {
+	if s.app == nil || s.app.safety == nil {
+		return u
+	}
+	return s.app.safety.UserPolicy(u)
+}
+
+func (s surfaceViewerPolicy) AllowDownloads(u *core.User) bool {
+	if s.app == nil || s.app.safety == nil {
+		return u != nil && u.IsOwner
+	}
+	return s.app.safety.AllowDownloads(u)
+}
+
+func (s surfaceViewerPolicy) BrowseBlocks(u *core.User) ([]string, []string) {
+	if s.app == nil || s.app.safety == nil {
+		return nil, nil
+	}
+	return s.app.safety.BrowseBlocks(u)
+}
+
+func (s surfaceViewerPolicy) BrowseShareFilter(u *core.User, typ core.MediaType) core.Filter {
+	if s.app == nil || s.app.safety == nil {
+		return core.Filter{}
+	}
+	return s.app.safety.BrowseShareFilter(u, typ)
+}
+
+var (
+	_ frontend.ViewerPolicy               = surfaceViewerPolicy{}
+	_ frontend.ReleaseChoicePolicy        = surfaceViewerPolicy{}
+	_ frontend.PlaybackAccessPolicy       = surfaceViewerPolicy{}
+	_ frontend.PlaybackConfirmationPolicy = surfaceViewerPolicy{}
+	_ frontend.BitrateAccessPolicy        = surfaceViewerPolicy{}
+	_ frontend.ArtworkAccessPolicy        = surfaceViewerPolicy{}
+	_ frontend.UserPolicySource           = surfaceViewerPolicy{}
+	_ frontend.DownloadAccessPolicy       = surfaceViewerPolicy{}
+	_ frontend.DownloadLimitPolicy        = surfaceViewerPolicy{}
+	_ frontend.BrowseBlocksPolicy         = surfaceViewerPolicy{}
+	_ frontend.BrowseShareFilterPolicy    = surfaceViewerPolicy{}
+)
+
+func (s surfaceViewerPolicy) CanChooseRelease(u *core.User) bool {
+	return s.app != nil && s.app.safety != nil && s.app.safety.CanChooseRelease(u)
+}

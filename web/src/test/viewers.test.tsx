@@ -328,7 +328,9 @@ describe("Viewers", () => {
     fireEvent.click(screen.getByLabelText("Local network only"));
     fireEvent.change(screen.getByLabelText("Streams at once"), { target: { value: "2" } });
     expect(screen.getByLabelText("Bedtime")).toBeChecked();
-    fireEvent.change(screen.getByLabelText("Bedtime starts"), { target: { value: "21:30" } });
+    fireEvent.change(screen.getByLabelText("Bedtime on school nights"), {
+      target: { value: "21:30" },
+    });
     fireEvent.change(screen.getByLabelText("Wake time"), { target: { value: "07:15" } });
     const days = within(screen.getByRole("group", { name: "Days" }));
     fireEvent.click(days.getByRole("button", { name: "Monday" }));

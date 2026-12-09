@@ -36,6 +36,13 @@ import { ViewerSimkl } from "./sections/ViewerSimkl";
 import { ViewerMDBList } from "./sections/ViewerMDBList";
 import { ViewerTrakt } from "./sections/ViewerTrakt";
 import { KID_PRESETS, ListText, normalizePolicy, type SafetyPolicy } from "./shared";
+import {
+  KidsAccountRow,
+  LimitMessageRows,
+  notifyKidsChanged,
+  WatchTimeRows,
+  type ViewerSafety,
+} from "./KidsAccount";
 import { librariesApi } from "../libraries/api";
 import { TagPicker, useOwnerTags } from "../../components/TagPicker";
 
@@ -227,6 +234,14 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
         }
       : null,
   );
+  // The derived kids state; the page works without it.
+  const safety = useAsync(
+    (signal) =>
+      viewer.isOwner
+        ? Promise.resolve(null)
+        : apiFetch<ViewerSafety>(`/safety/viewers/${id}`, { signal }).catch(() => null),
+    [id, viewer.isOwner],
+  );
   const rules = useDraft<SafetyPolicy>(policy.data);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -259,9 +274,25 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
       const next = normalizePolicy(preset);
       if (current?.allowReleaseChoice !== undefined)
         next.allowReleaseChoice = current.allowReleaseChoice;
-      // Presets set ratings and times; the owner's tag lists stay as they are.
+      // Presets set ratings and times; the owner's tag lists, watch time,
+      // warnings and paused stop stay as they are.
       next.allowedTags = current?.allowedTags ?? [];
       next.excludedTags = current?.excludedTags ?? [];
+      const kept = [
+        "dailyMinutesSchoolDay",
+        "dailyMinutesWeekend",
+        "episodesInARow",
+        "stopAtBedtime",
+        "limitWarnings",
+        "limitWarningsOff",
+        "limitStopMessage",
+        "bedtimeStopMessage",
+        "pausedStopMinutes",
+        "kidsAge",
+      ] as const;
+      for (const key of kept) {
+        if (current?.[key] !== undefined) Object.assign(next, { [key]: current[key] });
+      }
       const fields = [
         [t("Blocked genres"), current?.blockedGenres, next.blockedGenres],
         [t("Blocked keywords"), current?.blockedKeywords, next.blockedKeywords],
@@ -341,6 +372,8 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
       }
       setSavedLimits(true);
       setPresetChanges([]);
+      void safety.reload();
+      notifyKidsChanged();
       toast.success(t("Preferences saved"), {
         description: t("{name}'s Ether preferences are up to date.", { name }),
       });
@@ -409,6 +442,166 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
               )}
             </p>
           ) : null}
+          {user && !isOwner ? (
+            <SettingsSection
+              title={t("Kids")}
+              description={t(
+                "Watch time, bedtime, warnings and the paused stop work for any viewer, with or without a Kids account.",
+              )}
+            >
+              <KidsAccountRow
+                viewerId={id}
+                name={name}
+                status={safety.data?.kids}
+                dirty={limits.dirty || rules.dirty}
+                onChanged={async () => {
+                  await Promise.all([users.reload(), policy.reload(), safety.reload()]);
+                }}
+              />
+              <WatchTimeRows
+                viewerId={id}
+                policy={p}
+                watch={safety.data?.watch}
+                onChange={patchPolicy}
+                onWatch={(watch) => safety.setData((d) => (d ? { ...d, watch } : (d ?? null)))}
+              />
+              <SettingsRow
+                title={t("Bedtime")}
+                control={
+                  <Switch
+                    checked={!!p.bedtime}
+                    onChange={(e) =>
+                      patchPolicy({
+                        allowedHours: [],
+                        bedtime: e.target.checked
+                          ? { time: "20:00", wakeTime: "06:00", timezone: p.timezone }
+                          : null,
+                      })
+                    }
+                    aria-label={t("Bedtime")}
+                  />
+                }
+              />
+              {!p.bedtime && p.allowedHours.length > 0 ? (
+                <SettingsRow
+                  title={t("Allowed times")}
+                  control={
+                    <span>
+                      {p.allowedHours
+                        .map((hour) => `${String(hour).padStart(2, "0")}:00`)
+                        .join(", ")}
+                    </span>
+                  }
+                />
+              ) : null}
+              {p.bedtime ? (
+                <>
+                  <SettingsRow
+                    title={t("Bedtime on school nights")}
+                    description={t("Sunday to Thursday nights.")}
+                    control={
+                      <input
+                        type="time"
+                        className="rounded border border-border bg-background px-3 py-2"
+                        aria-label={t("Bedtime on school nights")}
+                        required
+                        value={p.bedtime.time}
+                        onChange={(e) =>
+                          patchPolicy({ bedtime: { ...p.bedtime!, time: e.target.value } })
+                        }
+                      />
+                    }
+                  />
+                  <SettingsRow
+                    title={t("Bedtime on weekend nights")}
+                    description={t(
+                      "Friday and Saturday nights. Leave empty to use the school-night time.",
+                    )}
+                    control={
+                      <input
+                        type="time"
+                        className="rounded border border-border bg-background px-3 py-2"
+                        aria-label={t("Bedtime on weekend nights")}
+                        value={p.bedtime.weekendTime ?? ""}
+                        onChange={(e) =>
+                          patchPolicy({
+                            bedtime: { ...p.bedtime!, weekendTime: e.target.value || undefined },
+                          })
+                        }
+                      />
+                    }
+                  />
+                  <SettingsRow
+                    title={t("Wake time")}
+                    control={
+                      <input
+                        type="time"
+                        className="rounded border border-border bg-background px-3 py-2"
+                        aria-label={t("Wake time")}
+                        required
+                        value={p.bedtime.wakeTime || "06:00"}
+                        onChange={(e) =>
+                          patchPolicy({ bedtime: { ...p.bedtime!, wakeTime: e.target.value } })
+                        }
+                      />
+                    }
+                  />
+                  <SettingsRow
+                    title={t("Days")}
+                    description={t(
+                      "Choose the days bedtime starts. With no days selected, it applies every day.",
+                    )}
+                    control={
+                      <ChipGroup
+                        ariaLabel={t("Days")}
+                        options={[
+                          { value: 0, label: t("Sunday") },
+                          { value: 1, label: t("Monday") },
+                          { value: 2, label: t("Tuesday") },
+                          { value: 3, label: t("Wednesday") },
+                          { value: 4, label: t("Thursday") },
+                          { value: 5, label: t("Friday") },
+                          { value: 6, label: t("Saturday") },
+                        ]}
+                        value={p.bedtime.days ?? []}
+                        onChange={(days) => patchPolicy({ bedtime: { ...p.bedtime!, days } })}
+                      />
+                    }
+                  />
+                  <SettingsRow
+                    title={t("Stop playback at bedtime")}
+                    description={t("When off, what is playing at bedtime can finish.")}
+                    control={
+                      <Switch
+                        checked={!!p.stopAtBedtime}
+                        onChange={(e) => patchPolicy({ stopAtBedtime: e.target.checked })}
+                        aria-label={t("Stop playback at bedtime")}
+                      />
+                    }
+                  />
+                </>
+              ) : null}
+              <SettingsRow
+                title={t("Time zone")}
+                description={t("Leave empty to use the server’s time zone.")}
+                control={
+                  <div className="w-64">
+                    <TimeZoneSelect
+                      serverDefault={!!p.bedtime || p.allowedHours.length === 0}
+                      value={p.timezone}
+                      onChange={(timezone) =>
+                        patchPolicy({
+                          timezone,
+                          ...(p.bedtime ? { bedtime: { ...p.bedtime, timezone } } : {}),
+                        })
+                      }
+                    />
+                  </div>
+                }
+              />
+              <LimitMessageRows policy={p} onChange={patchPolicy} />
+            </SettingsSection>
+          ) : null}
           {!isOwner ? (
             <SettingsSection
               title={t("Parental controls")}
@@ -430,7 +623,7 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                         settings: presetChanges.join(", "),
                       })
                     : t(
-                        "Replaces the parental controls, playback restrictions and allowed times below.",
+                        "Replaces the parental controls, playback restrictions and bedtime on this page.",
                       )
                 }
                 control={
@@ -834,117 +1027,6 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
               }
             />
           </SettingsSection>
-
-          {user && !isOwner ? (
-            <SettingsSection
-              title={t("Allowed times")}
-              description={t("Let the current item finish, then pause playback until wake time.")}
-            >
-              <SettingsRow
-                title={t("Bedtime")}
-                control={
-                  <Switch
-                    checked={!!p.bedtime}
-                    onChange={(e) =>
-                      patchPolicy({
-                        allowedHours: [],
-                        bedtime: e.target.checked
-                          ? { time: "20:00", wakeTime: "06:00", timezone: p.timezone }
-                          : null,
-                      })
-                    }
-                    aria-label={t("Bedtime")}
-                  />
-                }
-              />
-              {!p.bedtime && p.allowedHours.length > 0 ? (
-                <SettingsRow
-                  title={t("Allowed times")}
-                  control={
-                    <span>
-                      {p.allowedHours
-                        .map((hour) => `${String(hour).padStart(2, "0")}:00`)
-                        .join(", ")}
-                    </span>
-                  }
-                />
-              ) : null}
-              {p.bedtime ? (
-                <>
-                  <SettingsRow
-                    title={t("Bedtime starts")}
-                    control={
-                      <input
-                        type="time"
-                        className="rounded border border-border bg-background px-3 py-2"
-                        aria-label={t("Bedtime starts")}
-                        required
-                        value={p.bedtime.time}
-                        onChange={(e) =>
-                          patchPolicy({ bedtime: { ...p.bedtime!, time: e.target.value } })
-                        }
-                      />
-                    }
-                  />
-                  <SettingsRow
-                    title={t("Wake time")}
-                    control={
-                      <input
-                        type="time"
-                        className="rounded border border-border bg-background px-3 py-2"
-                        aria-label={t("Wake time")}
-                        required
-                        value={p.bedtime.wakeTime || "06:00"}
-                        onChange={(e) =>
-                          patchPolicy({ bedtime: { ...p.bedtime!, wakeTime: e.target.value } })
-                        }
-                      />
-                    }
-                  />
-                  <SettingsRow
-                    title={t("Days")}
-                    description={t(
-                      "Choose the days bedtime starts. With no days selected, it applies every day.",
-                    )}
-                    control={
-                      <ChipGroup
-                        ariaLabel={t("Days")}
-                        options={[
-                          { value: 0, label: t("Sunday") },
-                          { value: 1, label: t("Monday") },
-                          { value: 2, label: t("Tuesday") },
-                          { value: 3, label: t("Wednesday") },
-                          { value: 4, label: t("Thursday") },
-                          { value: 5, label: t("Friday") },
-                          { value: 6, label: t("Saturday") },
-                        ]}
-                        value={p.bedtime.days ?? []}
-                        onChange={(days) => patchPolicy({ bedtime: { ...p.bedtime!, days } })}
-                      />
-                    }
-                  />
-                </>
-              ) : null}
-              <SettingsRow
-                title={t("Time zone")}
-                description={t("Leave empty to use the server’s time zone.")}
-                control={
-                  <div className="w-64">
-                    <TimeZoneSelect
-                      serverDefault={!!p.bedtime || p.allowedHours.length === 0}
-                      value={p.timezone}
-                      onChange={(timezone) =>
-                        patchPolicy({
-                          timezone,
-                          ...(p.bedtime ? { bedtime: { ...p.bedtime, timezone } } : {}),
-                        })
-                      }
-                    />
-                  </div>
-                }
-              />
-            </SettingsSection>
-          ) : null}
         </>
       )}
 

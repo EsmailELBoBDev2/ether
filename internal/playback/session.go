@@ -673,6 +673,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		SpeedBps:          s.rate.rate(now),
 		LastActive:        s.lastActive,
 		ViewerState:       s.viewerState,
+		PausedAt:          s.pausedAt,
 		Failovers:         s.failovers,
 		DownFailovers:     s.downFailovers,
 		RequiresRemux:     s.requiresRemux,

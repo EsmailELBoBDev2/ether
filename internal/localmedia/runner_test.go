@@ -183,7 +183,7 @@ func TestRunnerEndToEnd(t *testing.T) {
 	wantMat := map[localmedia.MatchedTitle]bool{
 		{TMDB: 603, Kind: "movie", Season: -1}:   true,
 		{TMDB: 1396, Kind: "episode", Season: 1}: true,
-		{TMDB: 27205, Kind: "movie", Season: -1}:  true,
+		{TMDB: 27205, Kind: "movie", Season: -1}: true,
 	}
 	for _, m := range materialized {
 		delete(wantMat, m)

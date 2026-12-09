@@ -2,10 +2,10 @@ package scan
 
 import (
 	"context"
-	"strings"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -463,4 +463,3 @@ func TestConcurrentMultiRootScanNoRace(t *testing.T) {
 	}
 	wg.Wait()
 }
-

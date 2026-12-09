@@ -2770,7 +2770,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
       etherPath: "/mnt/media",
       arrMountPath: "/debrid",
       etherMountPath: "/mnt/zurg",
-      folderError: "Ether can't see Radarr's folder /media",
       rootFolder: "/media",
       qualityProfileId: 1,
     },

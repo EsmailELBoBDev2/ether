@@ -145,12 +145,25 @@ func writeTools(d Deps) []tools.Tool {
 				if err != nil {
 					return tools.Result{}, err
 				}
-				description := fmt.Sprintf("Remove %q from your favorites.", spec.Name)
+				description := "Remove from favorites"
 				if favorite {
-					description = fmt.Sprintf("Add %q to your favorites.", spec.Name)
+					description = "Add to favorites"
 				}
-				return propose("Collection actions", description, nil, in, func(ctx context.Context) (tools.Result, error) {
-					if err := svc.SetCollectionFavorite(ctx, p.ViewerID, spec.ID, favorite); err != nil {
+				details := []tools.ProposalDetail{{Label: "Collection", Value: spec.Name}}
+				return propose("Collection actions", description, details, in, func(ctx context.Context) (tools.Result, error) {
+					userID := p.ViewerID
+					// The console approval handler uses an owner principal without an ID.
+					if userID == 0 {
+						owner, err := d.OwnerUser(ctx)
+						if err != nil {
+							return tools.Result{}, err
+						}
+						if owner == nil {
+							return tools.Result{}, core.ErrUnauthorized
+						}
+						userID = owner.ID
+					}
+					if err := svc.SetCollectionFavorite(ctx, userID, spec.ID, favorite); err != nil {
 						return tools.Result{}, err
 					}
 					return tools.Result{Data: map[string]any{"collectionKey": in["collectionKey"], "favorite": favorite}}, nil

@@ -41,6 +41,7 @@ type stubServices struct {
 	approvals      map[string]builtin.ApprovalInfo
 	quality        config.Quality
 	qualityUpdates int
+	favoriteWrites int
 }
 
 func (s *stubServices) ServerStatus(ctx context.Context) (builtin.ServerStatus, error) {
@@ -77,6 +78,16 @@ func (s *stubServices) Search(ctx context.Context, query string, types []core.Me
 }
 func (s *stubServices) Get(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 	return nil, core.ErrNotFound
+}
+func (s *stubServices) GetSpec(_ context.Context, id string) (*core.CollectionSpec, error) {
+	if id != "7" {
+		return nil, core.ErrNotFound
+	}
+	return &core.CollectionSpec{ID: id, Name: "Weekend Movies"}, nil
+}
+func (s *stubServices) SetCollectionFavorite(context.Context, int64, string, bool) error {
+	s.favoriteWrites++
+	return nil
 }
 func (s *stubServices) SnapshotList(ctx context.Context, offset, limit int) ([]core.Collection, error) {
 	return nil, nil
@@ -458,6 +469,16 @@ func TestMCPBoundaryAuthResourcesAndScopes(t *testing.T) {
 	qrStructured := qrPropBody["result"].(map[string]any)["structuredContent"].(map[string]any)
 	if qrStructured["status"] != "pending_approval" || svc.qualityUpdates != 0 {
 		t.Fatalf("expected quality_rule_add pending_approval without mutation, got %v (updates=%d)", qrStructured, svc.qualityUpdates)
+	}
+
+	_, favoriteBody := postRPC(t, h, "tok-full", "tools/call", map[string]any{
+		"name":      "collection_favorite_set",
+		"arguments": map[string]any{"collectionKey": core.SmartKey(7).String(), "favorite": true},
+	})
+	favoriteResult, _ := favoriteBody["result"].(map[string]any)
+	favorite, _ := favoriteResult["structuredContent"].(map[string]any)
+	if favorite["status"] != "pending_approval" || svc.favoriteWrites != 0 {
+		t.Fatalf("favorite must wait for approval: %v, writes %d", favoriteBody, svc.favoriteWrites)
 	}
 
 	// Polling approval_status over MCP returns the pending approval.

@@ -2865,11 +2865,12 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 	}
 
 	flatAlbum := flatPlayableAlbum(rec.Decl, lib.Present)
+	skipListCounts := experience.SkipPluginPlaylistCounts(ctx)
 	refs := make([]core.ItemRef, len(items))
 	var listRefs []core.ItemRef
 	for i, it := range items {
 		refs[i] = it.Ref
-		if level, _, ok := rec.Decl.Level(it.Level); ok && level.Members {
+		if level, _, ok := rec.Decl.Level(it.Level); !skipListCounts && ok && level.Members {
 			listRefs = append(listRefs, it.Ref)
 		}
 	}
@@ -2892,7 +2893,7 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 		t := pluginitems.ProjectWithText(it, rec.Decl, lib.Present, resolveText, lib.CardShape)
 		t.LibraryID = lib.ID
 		scopeTitleMediaParents(&t, lib.ID)
-		if t.OrderedList {
+		if t.OrderedList && !skipListCounts {
 			t.ChildCount = memberCounts[it.Ref]
 		}
 		if len(rec.Decl.Levels) >= 2 && rec.Decl.HasChildLevels(it.Level) {

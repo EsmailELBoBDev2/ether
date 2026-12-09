@@ -1609,8 +1609,18 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	return slicePluginTitles(permitted, q)
 }
 
+type pluginPlaylistPageKey struct{}
+
+// SkipPluginPlaylistCounts reports whether this projection is needed only
+// to authorize paging. The page itself will establish its continuation.
+func SkipPluginPlaylistCounts(ctx context.Context) bool {
+	skip, _ := ctx.Value(pluginPlaylistPageKey{}).(bool)
+	return skip
+}
+
 func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.RatingKey, q frontend.ItemQuery) (core.Page, error) {
-	piv, err := s.pluginItem(core.WithNoContainerExpand(ctx), v, parent)
+	parentCtx := context.WithValue(core.WithNoContainerExpand(ctx), pluginPlaylistPageKey{}, true)
+	piv, err := s.pluginItem(parentCtx, v, parent)
 	if err != nil {
 		return core.Page{}, err
 	}
@@ -1670,6 +1680,7 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		query := q
 		query.Filter.MaxContentRating = tightenRating(q.Filter.MaxContentRating, v.MaxContentRating)
 		viewerCtx := core.WithCatalogViewer(core.WithDiscoverabilityRules(ctx), v)
+		viewerCtx = context.WithValue(viewerCtx, pluginPlaylistPageKey{}, true)
 		fetch := func(cursor string, limit int) (PluginBrowsePage, bool, error) {
 			return reader.GrantedPlaylistChildren(viewerCtx, parent, grants, query, cursor, limit)
 		}

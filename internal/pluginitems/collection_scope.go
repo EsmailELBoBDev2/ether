@@ -284,3 +284,35 @@ func (s *Service) collectionBrowseTally(ctx context.Context, q BrowseQuery, pare
 	tally.totalExact = err == nil
 	return tally, err
 }
+
+// CollectionKindLibraries reads build tallies in scope order without
+// resolving each member for the console's collection source picker.
+func (s *Service) CollectionKindLibraries(ctx context.Context, ids []int64) (map[int64][]core.LibraryID, error) {
+	out := make(map[int64][]core.LibraryID)
+	for chunk := range store.Chunks(ids, 400) {
+		args := make([]any, len(chunk))
+		for n, id := range chunk {
+			args[n] = id
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT collection_id,library_id FROM plugin_collection_tallies
+			WHERE total>0 AND collection_id IN (`+store.Placeholders(len(chunk))+`) GROUP BY collection_id,library_id`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id int64
+			var library core.LibraryID
+			if err := rows.Scan(&id, &library); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = append(out[id], library)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}

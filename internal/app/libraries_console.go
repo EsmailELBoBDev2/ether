@@ -1261,39 +1261,35 @@ func (c *librariesConsole) validCollectionLibraryKind(ctx context.Context, colle
 }
 
 func (c *librariesConsole) collectionMemberTypes(ctx context.Context, specIDs []int64) (map[int64][]core.MediaType, error) {
-	members, err := c.app.collections.SharedOwnerMembers(ctx, specIDs)
-	if err != nil {
-		return nil, err
-	}
-	var pluginKeys []core.RatingKey
-	for _, keys := range members {
-		for _, key := range keys {
-			if key.IsPluginKey() {
-				pluginKeys = append(pluginKeys, key)
-			}
+	out := make(map[int64][]core.MediaType)
+	if c.app.catalog != nil {
+		var err error
+		out, err = c.app.catalog.SharedCollectionMemberTypes(ctx, specIDs)
+		if err != nil {
+			return nil, err
 		}
 	}
-	plugins, err := (appPluginCatalog{app: c.app}).Identities(ctx, pluginKeys)
+	items := c.app.pluginItemsStore()
+	if items == nil {
+		return out, nil
+	}
+	kinds, err := items.CollectionKindLibraries(ctx, specIDs)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int64][]core.MediaType, len(members))
-	for id, keys := range members {
-		for _, key := range keys {
-			var kind core.MediaType
-			if key.IsPluginKey() {
-				if item, ok := plugins[key]; ok {
-					kind = core.PluginMediaType(item.PluginID, item.KindKey)
-				}
-			} else {
-				switch key.Kind() {
-				case core.KindMovie:
-					kind = core.TypeMovie
-				case core.KindShow:
-					kind = core.TypeShow
-				}
-			}
-			if kind != "" && !slices.Contains(out[id], kind) {
+	listed, err := c.app.libraries.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[core.LibraryID]core.MediaType)
+	for _, library := range listed {
+		if library.Source == core.LibraryPlugin {
+			byID[library.ID] = library.ContentKind()
+		}
+	}
+	for id, libraries := range kinds {
+		for _, library := range libraries {
+			if kind := byID[library]; kind != "" && !slices.Contains(out[id], kind) {
 				out[id] = append(out[id], kind)
 			}
 		}

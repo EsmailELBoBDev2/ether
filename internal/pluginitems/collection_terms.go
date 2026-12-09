@@ -56,6 +56,9 @@ CREATE TRIGGER IF NOT EXISTS plugin_collection_term_order AFTER UPDATE OF sort_t
 WHEN OLD.sort_title<>NEW.sort_title BEGIN
  UPDATE plugin_collection_terms SET sort_title=NEW.sort_title WHERE collection_id=NEW.collection_id AND source_ref=NEW.source_ref AND item_ref=NEW.item_ref;
 END;
+CREATE TRIGGER IF NOT EXISTS plugin_collection_terms_item_delete AFTER DELETE ON plugin_items BEGIN
+ DELETE FROM plugin_collection_terms WHERE source_ref=OLD.item_ref;
+END;
 `
 	store.RegisterSQLiteApply("pluginitems", 40, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, collectionTermDDL+sqliteOrderTrigger); err != nil {
@@ -87,7 +90,7 @@ func sqliteCollectionTermsInsert(where string) string {
 func pgCollectionTermsInsert(where string) string {
 	return collectionTermsColumns + `FROM plugin_collection_items r
 	JOIN plugin_items i ON i.item_ref=r.source_ref
-	CROSS JOIN LATERAL plugin_collection_lexemes(i.title||' '||r.part_title||' '||array_to_string(tsvector_to_array(i.search_tsv),' ')) AS t(term)
+	CROSS JOIN LATERAL plugin_collection_lexemes(i.title||' '||r.part_title||' '||COALESCE(array_to_string(tsvector_to_array(i.search_tsv),' '),'')) AS t(term)
 	WHERE ` + where + ` ON CONFLICT DO NOTHING`
 }
 
@@ -122,7 +125,8 @@ DROP TRIGGER IF EXISTS plugin_collection_term_order ON plugin_collection_items;
 CREATE TRIGGER plugin_collection_term_order AFTER UPDATE OF sort_title ON plugin_collection_items
 FOR EACH ROW WHEN (OLD.sort_title<>NEW.sort_title) EXECUTE FUNCTION plugin_collection_term_order();
 DROP TRIGGER IF EXISTS plugin_refresh_collection_terms ON plugin_items;
-CREATE TRIGGER plugin_refresh_collection_terms AFTER UPDATE OF search_tsv,sort_title OR DELETE ON plugin_items
+DROP TRIGGER IF EXISTS plugin_terms_after_item_sync ON plugin_items;
+CREATE TRIGGER plugin_terms_after_item_sync AFTER INSERT OR UPDATE OF search_tsv,sort_title OR DELETE ON plugin_items
  FOR EACH ROW EXECUTE FUNCTION plugin_refresh_collection_terms();
 `
 

@@ -54,9 +54,7 @@ func sqliteIndexFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRef
 	fieldsText = strings.TrimSpace(fieldsText)
 	peopleText = strings.TrimSpace(peopleText)
 	if title != "" || fieldsText != "" || peopleText != "" {
-		if err := sqliteInsertFTS(ctx, tx, seq, ref, libraryID, title, fieldsText, peopleText); err != nil {
-			return err
-		}
+		return sqliteInsertFTS(ctx, tx, seq, ref, libraryID, title, fieldsText, peopleText)
 	}
 	return refreshSQLiteCollectionTerms(ctx, tx, ref)
 }
@@ -64,7 +62,10 @@ func sqliteIndexFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRef
 func sqliteInsertFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRef, libraryID core.LibraryID, title, fieldsText, peopleText string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_item_fts(rowid, item_ref, library_id, title, fields, people) VALUES(?, ?, ?, ?, ?, ?)`,
 		seq, string(ref), int64(libraryID), title, fieldsText, peopleText)
-	return err
+	if err != nil {
+		return err
+	}
+	return refreshSQLiteCollectionTerms(ctx, tx, ref)
 }
 
 func sqliteDeleteFTS(ctx context.Context, tx *sql.Tx, seq int64) error {

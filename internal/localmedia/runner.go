@@ -332,7 +332,7 @@ func (r *Runner) noteChange(id int64, c scan.Change) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rs, ok := r.runs[id]
-	if !ok {
+	if !ok || rs.changedDirs == nil {
 		return
 	}
 	rs.changedDirs[dirOf(c.Entry.RelPath)] = true
@@ -503,7 +503,11 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 		return out, nil
 	}
 
-	if ierr := r.identifyChanged(ctx, root, rs.changedDirs); ierr != nil && ctx.Err() == nil {
+	r.mu.Lock()
+	changedDirs := rs.changedDirs
+	rs.changedDirs = nil
+	r.mu.Unlock()
+	if ierr := r.identifyChanged(ctx, root, changedDirs); ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
@@ -619,7 +623,10 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 	materializer := &materializeAcc{seen: map[MatchedTitle]bool{}}
 
 	var batch []identify.Entry
-	files := map[string]identifyFile{}
+	var files map[string]identifyFile
+	if r.opts.ExpectedRuntime != nil {
+		files = make(map[string]identifyFile)
+	}
 	lastDir := ""
 	flush := func(nextDir string) error {
 		if len(batch) == 0 {
@@ -639,6 +646,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 				}
 			}
 		}
+		clear(batch[len(carry):])
 		batch = carry
 		clear(files)
 		return materializer.flush(ctx, r, false)
@@ -655,7 +663,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 		}
 		for _, f := range need {
 			batch = append(batch, identify.Entry{RelPath: f.relPath, Size: f.size, Kind: identify.Kind(f.kind), ModTime: nanoOrZero(f.mtime)})
-			if f.kind == KindVideo {
+			if files != nil && f.kind == KindVideo {
 				files[f.relPath] = f
 			}
 		}

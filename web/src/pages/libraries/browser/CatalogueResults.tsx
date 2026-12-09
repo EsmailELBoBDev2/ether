@@ -68,7 +68,6 @@ export function CatalogueResults({
   const [columns, setColumns] = useState<string[]>([...LIST_COLUMNS]);
   const [writing, setWriting] = useState(false);
   const [bulkError, setBulkError] = useState(false);
-  const [peek, setPeek] = useState<string | null>(null);
   const requested = useRef(0);
   useEffect(() => {
     if (loading) return;
@@ -80,7 +79,6 @@ export function CatalogueResults({
   useEffect(() => {
     setSelected(new Set());
     setFocused(0);
-    setPeek(null);
     requested.current = 0;
     if (scrollParent.current) scrollParent.current.scrollTop = 0;
     else window.scrollTo(0, 0);
@@ -359,8 +357,6 @@ export function CatalogueResults({
                   width: `${100 / lanes}%`,
                   height: rowHeight,
                 }}
-                onMouseEnter={() => setPeek(title.key)}
-                onMouseLeave={() => setPeek(null)}
               >
                 {selectable && (
                   <label className="catalogue-result-select">
@@ -375,11 +371,7 @@ export function CatalogueResults({
                   className="catalogue-result-open"
                   data-catalog-index={index}
                   tabIndex={index === tabTarget ? 0 : -1}
-                  onFocus={() => {
-                    setFocused(index);
-                    setPeek(title.key);
-                  }}
-                  onBlur={() => setPeek(null)}
+                  onFocus={() => setFocused(index)}
                   onClick={() => onInspect(title.key)}
                   aria-label={t("Inspect {title}", { title: title.title })}
                 >
@@ -419,13 +411,6 @@ export function CatalogueResults({
                 </button>
                 {renderAction && (
                   <div className="catalogue-result-action">{renderAction(title.key)}</div>
-                )}
-                {peek === title.key && title.summary && (
-                  <div className="catalogue-result-peek">
-                    <strong>{title.title}</strong>
-                    <p>{title.summary}</p>
-                    <span>{title.genres?.join(" · ")}</span>
-                  </div>
                 )}
               </article>
             );

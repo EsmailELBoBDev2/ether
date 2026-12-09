@@ -230,16 +230,36 @@ func wantsCatalogueUnservedType(unserved []string) bool {
 	return false
 }
 
+// These sort fields are absent on personal entries or already use the
+// source order. Their stable sort leaves that order intact.
+func personalPassThroughSort(sort core.SortOrder) bool {
+	switch sort {
+	case "", core.SortReleased, core.SortYear, core.SortRating, core.SortPopularity, core.SortPlayed, core.SortLastViewed, core.SortUpdated:
+		return true
+	}
+	return false
+}
+
 func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib core.Library, folderKey core.RatingKey, q frontend.ItemQuery) (core.Page, error) {
 	if s.d.LocalPersonal == nil {
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
-	needsPostFilter := (q.Watched != nil && q.Sort != "") || q.Favorite != nil || q.AdjacentTo != 0 || q.StartAt != 0 ||
-		(q.Sort != "" && q.Sort != core.SortTitle && q.Sort != core.SortAdded) ||
+	needsPostFilter := (q.Watched != nil && (!personalPassThroughSort(q.Sort) || q.AdjacentTo != 0 || q.StartAt != 0)) || q.Favorite != nil ||
+		((q.AdjacentTo != 0 || q.StartAt != 0) && !personalPassThroughSort(q.Sort)) ||
+		(!personalPassThroughSort(q.Sort) && q.Sort != core.SortTitle && q.Sort != core.SortAdded) ||
 		(q.Sort == core.SortTitle && q.Desc) ||
 		(q.Sort == core.SortAdded && !q.Desc) ||
 		strings.TrimSpace(q.Filter.Query) != "" || len(q.Filter.TitleFilters) > 0
 	if !needsPostFilter {
+		anchor := q.StartAt
+		if q.AdjacentTo != 0 {
+			anchor = q.AdjacentTo
+		}
+		if anchor != 0 {
+			if _, err := s.localPersonalItem(ctx, v, anchor); err != nil {
+				return core.Page{}, err
+			}
+		}
 		page, err := s.d.LocalPersonal.BrowseFolder(ctx, v, lib, folderKey, q)
 		if err != nil {
 			return core.Page{}, err
@@ -256,10 +276,14 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 		}
 	}
 	batch := q
+	batch.StartAt, batch.AdjacentTo = 0, 0
 	batch.Offset = 0
 	batch.Limit = 200
 	check := q
 	check.Watched = nil // The stored listing applied it before paging.
+	if q.Watched == nil {
+		check.Favorite = nil
+	}
 	if strings.EqualFold(check.Level, "folder") {
 		// The Folders view lists root folders alongside root personal videos.
 		check.Level = ""

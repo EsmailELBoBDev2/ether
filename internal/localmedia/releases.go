@@ -653,6 +653,24 @@ func (s *Service) ListPersonal(ctx context.Context, libraryID core.LibraryID, li
 			}
 		}
 	}
+	if libraryID != 0 && offset >= personalRankSpan {
+		tx, err := s.personalReadSnapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		total, err := personalCount(ctx, tx, libraryID, "", 1, false)
+		if err != nil || offset >= total {
+			return nil, err
+		}
+		pick, args, err := personalRankPick(ctx, tx, []any{int64(libraryID), "", 1, 0, 2}, " ASC", offset, limit)
+		if err != nil {
+			return nil, err
+		}
+		var page PersonalDirectoryPage
+		_, err = appendPersonalRows(ctx, tx, libraryID, &page, 1, pick, " ASC", args)
+		return page.Items, err
+	}
 	q += ` ORDER BY p.folder_chain, p.title, p.file_id LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
 	return queryPersonalItems(ctx, s.db, q, args...)

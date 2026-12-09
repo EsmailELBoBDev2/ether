@@ -46,8 +46,8 @@ func personalRankMigration(dialect store.Dialect) string {
 	
 	`, collation)
 
-	add := personalRankTrigger(dialect, personalRankRows, "INSERT", "add_rank", personalRankWatchLocks(dialect, personalRankRatingKey("NEW"))+personalRankLock(dialect, "NEW")+personalRankWatchPath("NEW", 1)+personalRankAddSQL())
-	remove := personalRankTrigger(dialect, personalRankRows, "DELETE", "remove_rank", personalRankWatchLocks(dialect, personalRankRatingKey("OLD"))+personalRankLock(dialect, "OLD")+personalRankWatchPath("OLD", -1)+`
+	add := personalRankTriggerWhen(dialect, personalRankRows, "INSERT", "add_rank", "NEW.ranked=0", personalRankWatchLocks(dialect, personalRankRatingKey("NEW"))+personalRankLock(dialect, "NEW")+personalRankWatchPath("NEW", 1)+personalRankAddSQL())
+	remove := personalRankTriggerWhen(dialect, personalRankRows, "DELETE", "remove_rank", "OLD.ranked=1", personalRankWatchLocks(dialect, personalRankRatingKey("OLD"))+personalRankLock(dialect, "OLD")+personalRankWatchPath("OLD", -1)+`
 		UPDATE local_personal_rank_counts SET total=total-1
 		WHERE `+personalRankGroup("local_personal_rank_counts", "OLD")+`
 			AND prefix IN (WITH RECURSIVE keys(prefix) AS (
@@ -67,12 +67,12 @@ func personalRankMigration(dialect store.Dialect) string {
 					AND c.prefix=keys.prefix AND c.split=1
 			 ) SELECT prefix FROM keys);
 		DELETE FROM local_personal_rank_watch WHERE `+personalRankGroup("local_personal_rank_watch", "OLD")+` AND total=0;`)
-	insertEntry := personalRankTrigger(dialect, personalEntriesTable, "INSERT", "rank", personalRankRowInsert(dialect, "SELECT NEW.library_id,NEW.scope,NEW.kind,NEW.entry_id,NEW.direct,NEW.title,NEW.mtime"))
+	insertEntry := personalRankTrigger(dialect, personalEntriesTable, "INSERT", "rank", personalRankRowInsert(dialect, "SELECT NEW.library_id,NEW.scope,NEW.kind,NEW.entry_id,NEW.direct,NEW.title,NEW.mtime", false))
 	deleteEntry := personalRankTrigger(dialect, personalEntriesTable, "DELETE", "unrank", `DELETE FROM local_personal_rank_rows
 		WHERE kind=OLD.kind AND entry_id=OLD.entry_id AND scope=OLD.scope;`)
 	when := fmt.Sprintf("NEW.total>%d AND NEW.split=0", personalRankSpan)
 	split := personalRankTriggerWhen(dialect, personalRankCounts, "UPDATE OF total", "split", when, personalRankSplitSQL())
-	return schema + add + remove + split + insertEntry + deleteEntry + personalRankWatchTriggers(dialect) + personalRankRowInsert(dialect, "SELECT * FROM local_personal_entries")
+	return schema + add + remove + split + insertEntry + deleteEntry + personalRankWatchTriggers(dialect)
 }
 
 func personalRankTrigger(dialect store.Dialect, table, event, suffix, body string) string {
@@ -105,22 +105,29 @@ func personalRankGroup(a, b string) string {
 	return strings.Join(parts, " AND ")
 }
 
-func personalRankRowInsert(dialect store.Dialect, seed string) string {
+func personalRankRowInsert(dialect store.Dialect, seed string, ranked bool) string {
 	titleKey := "lower(hex(e.title))"
+	chainKey := "lower(hex((SELECT p.folder_chain FROM local_personal p WHERE p.file_id=e.entry_id)))"
 	hex := func(col string) string { return "printf('%016x', " + col + ")" }
 	if dialect == store.Postgres {
 		titleKey = "encode(convert_to(e.title,'UTF8'),'hex')"
+		chainKey = "encode(convert_to((SELECT p.folder_chain FROM local_personal p WHERE p.file_id=e.entry_id),'UTF8'),'hex')"
 		hex = func(col string) string { return "lpad(to_hex(" + col + "),16,'0')" }
 	}
 	dateKey := "(CASE WHEN e.mtime<0 THEN '0' ELSE '1' END)||" + hex("e.mtime")
-	return `INSERT INTO local_personal_rank_rows(library_id,scope,kind,coverage,ordering,sort_key,entry_id)
+	rank := "0"
+	if ranked {
+		rank = "1"
+	}
+	return `INSERT INTO local_personal_rank_rows(library_id,scope,kind,coverage,ordering,sort_key,entry_id,ranked)
 		WITH source(library_id,scope,kind,entry_id,direct,title,mtime) AS (` + seed + `)
 		SELECT e.library_id,e.scope,e.kind,c.coverage,o.ordering,
-			(CASE WHEN o.ordering=0 THEN ` + titleKey + ` ELSE ` + dateKey + ` END)||'!'||` + hex("e.entry_id") + `, e.entry_id
+			(CASE o.ordering WHEN 0 THEN ` + titleKey + ` WHEN 1 THEN ` + dateKey + ` ELSE ` + chainKey + `||'!'||` + titleKey + ` END)||'!'||` + hex("e.entry_id") + `, e.entry_id,` + rank + `
 		FROM source e
 		CROSS JOIN (SELECT 0 AS coverage UNION ALL SELECT 1) c
-		CROSS JOIN (SELECT 0 AS ordering UNION ALL SELECT 1) o
-		WHERE (c.coverage=0 OR e.direct=1) AND (o.ordering=0 OR e.kind=1);`
+		CROSS JOIN (SELECT 0 AS ordering UNION ALL SELECT 1 UNION ALL SELECT 2) o
+		WHERE (c.coverage=0 OR e.direct=1) AND (o.ordering=0 OR e.kind=1)
+		AND (o.ordering<>2 OR (c.coverage=0 AND e.scope=''));`
 }
 
 func personalRankAddSQL() string {
@@ -166,11 +173,17 @@ func personalRankSplitSQL() string {
 		CASE WHEN total>%[2]d THEN 1 ELSE 0 END FROM children;
 
 	INSERT INTO local_personal_rank_watch(library_id,scope,kind,coverage,ordering,prefix,user_id,total)
+	WITH leaf AS MATERIALIZED (
+		SELECT r.entry_id,r.kind,r.sort_key FROM local_personal_rank_rows r
+		WHERE %[1]s AND r.sort_key>=NEW.prefix AND r.sort_key<NEW.prefix||'~' AND r.ranked=1 AND NEW.ordering<>2
+	), viewed AS MATERIALIZED (
+		SELECT r.sort_key,w.user_id FROM leaf r
+		JOIN state_watch w ON w.rating_key=%[4]s AND w.view_count>0
+	)
 	SELECT NEW.library_id,NEW.scope,NEW.kind,NEW.coverage,NEW.ordering,c.prefix,w.user_id,COUNT(*)
-	FROM local_personal_rank_counts c
-	JOIN local_personal_rank_rows r ON %[1]s AND r.sort_key>=c.prefix AND r.sort_key<c.prefix||'~' AND r.ranked=1
-	JOIN state_watch w ON w.rating_key=%[4]s AND w.view_count>0
-	WHERE %[5]s AND c.prefix>NEW.prefix AND c.prefix<NEW.prefix||'~'
+	FROM viewed w JOIN local_personal_rank_counts c ON %[5]s
+		AND c.prefix>NEW.prefix AND c.prefix<NEW.prefix||'~'
+		AND c.prefix=substr(w.sort_key,1,length(c.prefix))
 	GROUP BY c.prefix,w.user_id;
 
 	UPDATE local_personal_rank_counts SET split=1 WHERE %[3]s AND prefix=NEW.prefix;
@@ -189,8 +202,13 @@ func personalRankLock(dialect store.Dialect, row string) string {
 	`, row, personalRankGroup("local_personal_rank_counts", row))
 }
 
+func migratePersonalRank(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+	if _, err := tx.ExecContext(ctx, personalRankMigration(dialect)); err != nil {
+		return err
+	}
+	return rebuildPersonalRankData(ctx, tx, dialect)
+}
+
 func restorePersonalRank(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM local_personal_rank_watch; DELETE FROM local_personal_rank_counts; DELETE FROM local_personal_rank_rows;`+
-		personalRankRowInsert(store.RestoreDialect(ctx), "SELECT * FROM local_personal_entries"))
-	return err
+	return RebuildPersonalRanks(ctx, tx, store.RestoreDialect(ctx))
 }

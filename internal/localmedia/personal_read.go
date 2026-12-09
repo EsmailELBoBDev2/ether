@@ -19,7 +19,8 @@ type PersonalBrowse struct {
 	ByDate, Desc               bool
 	Limit, Offset              int
 	After                      core.RatingKey
-	Watched                    *bool
+	StartAt, AdjacentTo        core.RatingKey
+	Watched, Favorite          *bool
 	ViewerID                   int64
 	Pending                    map[core.RatingKey]bool
 }
@@ -30,12 +31,13 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 		return page, nil
 	}
 	limit, offset := normalizePersonalPageBounds(q.Limit, q.Offset)
-	if q.Watched != nil && q.Limit == 5001 {
-		limit = q.Limit // One additional row for the protocol lookahead.
-	}
 	var read store.Querier = s.db
 	var rankTx *sql.Tx
-	if q.Watched == nil && q.After == 0 && offset >= personalRankSpan {
+	anchor := q.StartAt
+	if q.AdjacentTo != 0 {
+		anchor = q.AdjacentTo
+	}
+	if q.Watched == nil && q.Favorite == nil && q.After == 0 && (offset >= personalRankSpan || anchor != 0) {
 		var err error
 		rankTx, err = s.personalReadSnapshot(ctx)
 		if err != nil {
@@ -54,6 +56,17 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 	}
 	if q.Watched != nil {
 		return s.browseRankedWatch(ctx, libraryID, q, limit, offset, afterKind, afterID)
+	}
+	totalOverride := -1
+	if anchor != 0 && rankTx != nil {
+		start, size, err := personalAnchorWindow(ctx, rankTx, libraryID, q, anchor)
+		if err != nil {
+			return page, err
+		}
+		totalOverride = size
+		offset = min(offset, size)
+		limit = min(limit, size-offset)
+		offset += start
 	}
 	for kind, include := range []bool{q.Folders, q.Videos} {
 		if !include {
@@ -98,13 +111,17 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 			where += " AND (e." + sortColumn + ",e.entry_id)" + op + "(?,?)"
 			args = append(args, value, afterID)
 		}
+		prefix, from := "", "local_personal_entries e"
+		if q.Favorite != nil {
+			prefix, from, where, args = personalFavoriteListing(store.DialectOf(s.db), q, kind, where, args)
+		}
 		if (q.After == 0 || kind != afterKind) && offset >= total {
 			offset -= total
 			continue
 		}
 
 		// Limit the ordered index walk before fetching description and file rows.
-		pick := "SELECT e.entry_id,e." + sortColumn + " AS sort_value FROM local_personal_entries e WHERE " + where +
+		pick := "SELECT e.entry_id,e." + sortColumn + " AS sort_value FROM " + from + " WHERE " + where +
 			" ORDER BY e." + sortColumn + dir + ",e.entry_id" + dir + " LIMIT ? OFFSET ?"
 		args = append(args, limit, offset)
 		if rankTx != nil && offset >= personalRankSpan {
@@ -113,14 +130,54 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 				return page, err
 			}
 		}
-		n, err := appendPersonalRows(ctx, read, libraryID, &page, kind, pick, dir, args)
+		n, err := appendPersonalRows(ctx, read, libraryID, &page, kind, prefix+pick, dir, args)
 		if err != nil {
 			return page, err
 		}
 		limit -= n
 		offset = 0
 	}
+	if totalOverride >= 0 {
+		page.Total = totalOverride
+	}
 	return page, nil
+}
+
+func personalAnchorWindow(ctx context.Context, tx *sql.Tx, lib core.LibraryID, q PersonalBrowse, anchor core.RatingKey) (int, int, error) {
+	kind, id := 0, int64(0)
+	if folder, ok := anchor.LocalFolderID(); ok && q.Folders {
+		id = folder
+	} else if video, ok := anchor.LocalFileID(); ok && q.Videos {
+		kind, id = 1, video
+	} else {
+		return 0, 0, ErrNotFound
+	}
+	rank, err := personalAnchorRank(ctx, tx, lib, q, kind, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	var total int
+	for k, include := range []bool{q.Folders, q.Videos} {
+		if !include {
+			continue
+		}
+		n, err := personalCount(ctx, tx, lib, q.Scope, k, !q.Recursive)
+		if err != nil {
+			return 0, 0, err
+		}
+		total += n
+		if k < kind {
+			rank += n
+		}
+	}
+	if q.AdjacentTo != 0 {
+		start := max(0, rank-1)
+		return start, min(rank+2, total) - start, nil
+	}
+	return rank, total - rank, nil
 }
 
 func appendPersonalRows(ctx context.Context, read store.Querier, libraryID core.LibraryID, page *PersonalDirectoryPage, kind int, pick, dir string, args []any) (int, error) {

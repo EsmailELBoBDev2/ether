@@ -1,6 +1,9 @@
 package localmedia
 
 import (
+	"context"
+	"database/sql"
+	_ "github.com/braedonsaunders/ether/internal/favorites"
 	_ "github.com/braedonsaunders/ether/internal/state" // Personal watch ranks share the watch-state transaction.
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -19,7 +22,7 @@ import (
 // row to render their first page, so those pages' database time grew
 // with the library.
 func init() {
-	store.RegisterAfter("localmedia", "libraries", "state")
+	store.RegisterAfter("localmedia", "libraries", "state", "favorites")
 	store.Register("localmedia", 1, schemaSQLite)
 	store.RegisterDialect("localmedia", 1, store.Postgres, schemaPostgres)
 	store.Register("localmedia", 2, schemaV2)
@@ -46,8 +49,13 @@ CREATE TABLE local_import_state (
 	store.Register("localmedia", 5, personalIndexMigration(store.SQLite))
 	store.RegisterRestore("localmedia_personal_index", restorePersonalIndex, personalEntriesTable, personalCountsTable, personalRankRows, personalRankCounts, personalRankWatch)
 	store.RegisterDialect("localmedia", 5, store.Postgres, personalIndexMigration(store.Postgres))
-	store.Register("localmedia", 6, personalRankMigration(store.SQLite))
-	store.RegisterDialect("localmedia", 6, store.Postgres, personalRankMigration(store.Postgres))
+	store.Register("localmedia", 6, "SELECT 1;")
+	store.RegisterSQLiteApply("localmedia", 6, func(ctx context.Context, tx *sql.Tx) error {
+		return migratePersonalRank(ctx, tx, store.SQLite)
+	})
+	store.RegisterPostgresApply("localmedia", 6, func(ctx context.Context, tx *sql.Tx) error {
+		return migratePersonalRank(ctx, tx, store.Postgres)
+	})
 }
 
 const schemaV2 = `

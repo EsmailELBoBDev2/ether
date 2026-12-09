@@ -150,4 +150,18 @@ func TestPersonalDirectoryTreePruningAnd10kPaging(t *testing.T) {
 		t.Fatalf("watched continuation: items=%+v err=%v", filtered.Items, err)
 	}
 
+	// A dense watched prefix must not hide the final unwatched video.
+	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count)
+		SELECT ?,file_id+?,1 FROM local_personal
+		WHERE library_id=? AND parent_path='Archive' AND title<'clip 09998'`,
+		viewerID, core.LocalKey(0), libID); err != nil {
+		t.Fatal(err)
+	}
+	watched = false
+	q.After = 0
+	filtered, err = svc.BrowsePersonal(ctx, libID, q)
+	if err != nil || filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].Title != "clip 09998" {
+		t.Fatalf("dense unwatched page: total=%d items=%+v err=%v", filtered.Total, filtered.Items, err)
+	}
+
 }

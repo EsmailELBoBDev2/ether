@@ -9,6 +9,11 @@ import (
 
 const personalRankWatch = "local_personal_rank_watch"
 
+var (
+	rankFolderBase = int64(core.LocalFolderKey(1) - 1)
+	rankVideoBase  = int64(core.LocalKey(0))
+)
+
 const personalRankWatchSchema = `
 CREATE TABLE local_personal_rank_watch (
 	library_id BIGINT NOT NULL, scope TEXT NOT NULL, kind INTEGER NOT NULL,
@@ -38,7 +43,7 @@ func personalRankWatchLocks(dialect store.Dialect, ratingKey string) string {
 func personalRankWatchPath(row string, delta int) string {
 	return personalRankWatchDelta(fmt.Sprintf(`SELECT %[1]s.library_id,%[1]s.scope,%[1]s.kind,
 		%[1]s.coverage,%[1]s.ordering,%[1]s.sort_key,w.user_id FROM state_watch w
-		WHERE w.rating_key=%[2]s AND w.view_count>0`, row, personalRankRatingKey(row)), delta)
+		WHERE w.rating_key=%[2]s AND w.view_count>0 AND %[1]s.ordering<>2`, row, personalRankRatingKey(row)), delta)
 }
 
 func personalRankWatchState(dialect store.Dialect, row string, delta int) string {
@@ -56,7 +61,7 @@ func personalRankWatchState(dialect store.Dialect, row string, delta int) string
 	}
 	return lock + personalRankWatchDelta(fmt.Sprintf(`
 		SELECT r.library_id,r.scope,r.kind,r.coverage,r.ordering,r.sort_key,%[1]s.user_id
-		FROM local_personal_rank_rows r WHERE r.kind=(%[2]s) AND r.entry_id=(%[3]s)`, row, kind, entry), delta) +
+		FROM local_personal_rank_rows r WHERE r.kind=(%[2]s) AND r.entry_id=(%[3]s) AND r.ordering<>2`, row, kind, entry), delta) +
 		fmt.Sprintf(`DELETE FROM local_personal_rank_watch WHERE user_id=%s.user_id AND total=0
 			AND (%s) IN (SELECT %s FROM local_personal_rank_rows WHERE kind=(%s) AND entry_id=(%s));`, row, cols, cols, kind, entry)
 }

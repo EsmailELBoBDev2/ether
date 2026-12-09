@@ -936,6 +936,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		u = m.effectiveResolveUser(ctx, u)
 		session := newSession(randomID(16), id, &u, caps, title, e.profileKey, m.now())
+		session.profileAudioLanguage = m.profileAudioLanguage(profile, title)
 		session.threeDMode = profile.ThreeDMode
 		defer session.stopCancel()
 		defer session.sources.seal()

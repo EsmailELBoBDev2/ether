@@ -1858,7 +1858,7 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 	// An Android client starting a different copy may still hold the track
 	// list it fetched before this source was probed. Advertise the resolved
 	// audio choice as the default on the admitted Part for direct play.
-	if androidProbedDirect {
+	if androidProbedDirect || (shown.Kind == frontend.DecisionDirectPlay && ps.Info.PreferredAudioLanguage != "" && !ps.Info.Estimated) {
 		for i := range chosen.Part[0].Stream {
 			st := &chosen.Part[0].Stream[i]
 			if st.StreamType == 2 {

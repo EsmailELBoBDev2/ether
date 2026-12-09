@@ -1791,6 +1791,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	if mi.Container == "" {
 		mi.Container = containerFromName(src.Name())
 	}
+	mi.PreferredAudioLanguage = s.profileAudioLanguage
 	correctReversedSubtitleDispositions(mi.Streams)
 	// A cached warm probe was already augmented when it was made; running
 	// AugmentMedia again would put its cost back on the Play path. Facts

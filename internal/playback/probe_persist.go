@@ -68,6 +68,7 @@ func persistedProbeFacts(info core.MediaInfo) (core.MediaInfo, bool) {
 		return core.MediaInfo{}, false
 	}
 	out := info
+	out.PreferredAudioLanguage = ""
 	out.Keyframes = nil
 	out.KeyframesSource = ""
 	if info.FormatStartTime != nil {

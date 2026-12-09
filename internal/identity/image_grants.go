@@ -430,6 +430,10 @@ func (s *ImageGrantService) Serve(w http.ResponseWriter, r *http.Request, secret
 		http.NotFound(w, r)
 		return
 	}
+	if frontend.PlainRowArtwork(r.Context()) && strings.HasPrefix(claims.Path, frontend.RankedArtworkPrefix) {
+		http.NotFound(w, r)
+		return
+	}
 	if cred := s.requestCredential(r); cred != "" {
 		reqViewer, err := s.grants.Resolve(r.Context(), string(s.surface), cred)
 		if err != nil || reqViewer == nil || reqViewer.ID != claims.Viewer {

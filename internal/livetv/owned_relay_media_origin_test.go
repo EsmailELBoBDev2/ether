@@ -208,52 +208,66 @@ func TestOwnedRelayLongGOPCopyTarget(t *testing.T) {
 	ts := newTSSplicer()
 	ts.feed(data, nil, 0)
 
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	s := &Service{o: Options{Logger: log, Now: time.Now}}
-	ss := &session{ctx: t.Context(), info: SessionInfo{ID: "long-gop"}}
-	g := &inputGrant{ctx: t.Context()}
-	g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts", copyCadence: ts.cadence()}})
-	s.inputRelay.health.Store(ss, g)
-	info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
-	dec := core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true}
-	p := s.newRelayProducer(ss, info, core.ClientCaps{}, dec, 2*time.Second)
-	clock := time.Unix(1_000_000, 0)
-	p.tl.now = func() time.Time { return clock }
-	p.tl.slates = nil
-	origin := &fileRelayOrigin{dir: dir, playlist: []byte(opening)}
-	p.ingest.origin = origin
-	step := func() {
-		t.Helper()
-		if progress, err := p.ingest.step(t.Context()); err != nil || !progress {
-			t.Fatalf("relay ingest made progress=%v, error=%v", progress, err)
-		}
-	}
-	step()
-	target, segs := parseOwned(t, []byte(renderOwnedPlaylist(p.tl)))
-	if len(segs) != browserOpeningSegments {
-		t.Fatalf("opening playlist has %d cuts", len(segs))
-	}
-	origin.playlist = full
-	step()
-	clock = clock.Add(10 * time.Second)
-	p.tl.mu.Lock()
-	p.tl.tickLocked(clock)
-	p.tl.mu.Unlock()
+	for _, tc := range []struct {
+		name         string
+		cadence      time.Duration
+		wantTarget   int
+		wantLongCuts int
+	}{
+		{"measured cadence", ts.cadence(), 4, 2},
+		{"unexpected cadence change", 0, 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			s := &Service{o: Options{Logger: log, Now: time.Now}}
+			ss := &session{ctx: t.Context(), info: SessionInfo{ID: "long-gop"}}
+			g := &inputGrant{ctx: t.Context()}
+			g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts", copyCadence: tc.cadence}})
+			s.inputRelay.health.Store(ss, g)
+			info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
+			dec := core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true}
+			p := s.newRelayProducer(ss, info, core.ClientCaps{}, dec, 2*time.Second)
+			clock := time.Unix(1_000_000, 0)
+			p.tl.now = func() time.Time { return clock }
+			p.tl.slates = nil
+			origin := &fileRelayOrigin{dir: dir, playlist: []byte(opening)}
+			p.ingest.origin = origin
+			if progress, err := p.ingest.step(t.Context()); err != nil || !progress {
+				t.Fatalf("opening ingest made progress=%v, error=%v", progress, err)
+			}
+			target, segs := parseOwned(t, []byte(renderOwnedPlaylist(p.tl)))
+			if target != tc.wantTarget || len(segs) != browserOpeningSegments {
+				t.Fatalf("opening playlist target=%d cuts=%d, want target=%d cuts=%d", target, len(segs), tc.wantTarget, browserOpeningSegments)
+			}
+			origin.playlist = full
+			progress, err := p.ingest.step(t.Context())
+			if err != nil || progress != (tc.wantLongCuts > 0) {
+				t.Fatalf("long cut ingest made progress=%v, error=%v", progress, err)
+			}
+			if tc.wantLongCuts == 0 && !p.ingest.gapNext {
+				t.Fatal("rejected long cuts did not mark a discontinuity for the next cut")
+			}
+			clock = clock.Add(10 * time.Second)
+			p.tl.mu.Lock()
+			p.tl.tickLocked(clock)
+			p.tl.mu.Unlock()
 
-	nextTarget, segs := parseOwned(t, []byte(renderOwnedPlaylist(p.tl)))
-	if nextTarget != target {
-		t.Fatalf("target changed from %d to %d", target, nextTarget)
-	}
-	longCuts := 0
-	for _, seg := range segs {
-		if math.Round(seg.dur) > float64(target) {
-			t.Errorf("published EXTINF %.3f exceeds target %d", seg.dur, target)
-		}
-		if seg.dur == 4 {
-			longCuts++
-		}
-	}
-	if longCuts != 2 {
-		t.Errorf("published %d of 2 long copy cuts", longCuts)
+			nextTarget, segs := parseOwned(t, []byte(renderOwnedPlaylist(p.tl)))
+			if nextTarget != target {
+				t.Fatalf("target changed from %d to %d", target, nextTarget)
+			}
+			longCuts := 0
+			for _, seg := range segs {
+				if math.Round(seg.dur) > float64(target) {
+					t.Errorf("published EXTINF %.3f exceeds target %d", seg.dur, target)
+				}
+				if seg.dur == 4 {
+					longCuts++
+				}
+			}
+			if longCuts != tc.wantLongCuts {
+				t.Errorf("published %d long copy cuts, want %d", longCuts, tc.wantLongCuts)
+			}
+		})
 	}
 }

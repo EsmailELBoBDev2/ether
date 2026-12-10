@@ -39,7 +39,7 @@ describe("plugin catalogue collection handoff", () => {
         };
       }
     });
-    const preview = await screen.findByRole("dialog", { name: "Collection preview" });
+    const preview = await screen.findByRole("main", { name: "Collection preview" });
     fireEvent.click(await within(preview).findByRole("button", { name: new RegExp(title) }));
     const drawer = await screen.findByRole("dialog", { name: title });
     expect(await within(drawer).findByText("Kenneth Grahame")).toBeVisible();

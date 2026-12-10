@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -123,6 +124,65 @@ func normalizeHost(host string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 }
 
+var backboneRegionSuffix = regexp.MustCompile(`:[a-z]{2}(?:_[a-z]{2})*$`)
+
+// Punctuation-only variants (such as "Uzo Reto" and "uzo-reto") already
+// converge when normalized. These aliases account for differences in names.
+var backboneAliases = map[string]string{
+	"eweka":     "ewekainternetservices",
+	"highwinds": "omicron",
+}
+
+func canonicalBackbone(name string) string {
+	name = backboneRegionSuffix.ReplaceAllString(normalizeHost(name), "")
+	name = strings.Map(func(r rune) rune {
+		if ('a' <= r && r <= 'z') || ('0' <= r && r <= '9') {
+			return r
+		}
+		return -1
+	}, name)
+	if alias, ok := backboneAliases[name]; ok {
+		return alias
+	}
+	return name
+}
+
+// These mappings are only for interpreting blocklist scopes.
+var blocklistBackbonesByDomain = map[string]string{
+	"newshosting.com":   "omicron",
+	"easynews.com":      "omicron",
+	"usenetserver.com":  "omicron",
+	"astraweb.com":      "omicron",
+	"eweka.nl":          "ewekainternetservices",
+	"tweaknews.eu":      "baseip",
+	"usenetexpress.com": "usenetexpress",
+	"newsdemon.com":     "usenetexpress",
+	"giganews.com":      "giganews",
+	"xsnews.nl":         "abavia",
+	"bulknews.eu":       "abavia",
+	"vipernews.com":     "uzoreto",
+	"usenet.farm":       "usenetfarm",
+	"blocknews.net":     "netnews",
+	// Frugal uses a separate network for its bonus server. Match its main endpoints.
+	"news.frugalusenet.com":     "netnews",
+	"newswest.frugalusenet.com": "netnews",
+	"eunews.frugalusenet.com":   "netnews",
+	"afnews.frugalusenet.com":   "netnews",
+	"asnews.frugalusenet.com":   "netnews",
+	"aunews.frugalusenet.com":   "netnews",
+	"sanews.frugalusenet.com":   "netnews",
+}
+
+func inferredBlocklistBackbone(host string) string {
+	for domain := host; domain != ""; {
+		if backbone, ok := blocklistBackbonesByDomain[domain]; ok {
+			return backbone
+		}
+		_, domain, _ = strings.Cut(domain, ".")
+	}
+	return ""
+}
+
 func (e listEntry) covers(providers []config.UsenetProvider) bool {
 	if len(e.scopes) == 0 {
 		return true
@@ -132,15 +192,16 @@ func (e listEntry) covers(providers []config.UsenetProvider) bool {
 		if !p.Enabled {
 			continue
 		}
-		host, backbone := normalizeHost(p.Host), normalizeHost(p.Backbone)
-		match := false
-		for _, scope := range e.scopes {
-			if scope != "" && (host == scope || backbone == scope || strings.HasSuffix(host, "."+scope)) {
-				match = true
-				break
-			}
+		host := normalizeHost(p.Host)
+		backbone := canonicalBackbone(p.Backbone)
+		if strings.TrimSpace(p.Backbone) == "" {
+			backbone = inferredBlocklistBackbone(host)
 		}
-		if !match {
+		if !slices.ContainsFunc(e.scopes, func(scope string) bool {
+			hostScope, hostOnly := strings.CutPrefix(scope, "host:")
+			return (hostScope != "" && (host == hostScope || strings.HasSuffix(host, "."+hostScope))) ||
+				(!hostOnly && backbone != "" && backbone == canonicalBackbone(scope))
+		}) {
 			return false
 		}
 		covered = true

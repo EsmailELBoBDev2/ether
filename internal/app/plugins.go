@@ -496,6 +496,8 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	runCtx, cancelRun := context.WithCancel(context.Background())
 
 	itemsSvc, err := pluginitems.New(ctx, a.db, pluginitems.Options{
+		DisableWriteChunkBudget: a.opts.fixtureDisablePluginWriteChunkBudget,
+
 		Caller:            mgr,
 		Health:            mgr,
 		Jobs:              pluginSyncJobTracker{mgr: mgr},

@@ -367,8 +367,8 @@ func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
 }
 
 func TestLibrariesConsolePluginItemMatchPinClear(t *testing.T) {
-	a := setupTestApp(t, true)
-	ctx := context.Background()
+	a := setupTestAppWith(t, true, Options{fixtureDisablePluginWriteChunkBudget: true})
+	ctx := t.Context()
 	lib, err := a.libraries.UpsertPluginLibrary(ctx, "demo", "book", libraries.PluginLibraryDecl{Name: "Books"})
 	if err != nil {
 		t.Fatal(err)
@@ -401,12 +401,7 @@ func TestLibrariesConsolePluginItemMatchPinClear(t *testing.T) {
 	base := "/" + strconv.FormatInt(int64(lib.ID), 10)
 	h := c.handler()
 	call := func(method, path, body string) *httptest.ResponseRecorder {
-		var r *http.Request
-		if body != "" {
-			r = httptest.NewRequest(method, path, strings.NewReader(body))
-		} else {
-			r = httptest.NewRequest(method, path, nil)
-		}
+		r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w

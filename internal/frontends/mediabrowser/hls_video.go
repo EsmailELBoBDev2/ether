@@ -77,10 +77,6 @@ func videoHLSURL(item, mediaPath string) string {
 
 func (i *instance) serveVideoHLS(w http.ResponseWriter, r *http.Request) {
 	mediasafety.SetHeaders(w)
-	if i.host.Sessions == nil {
-		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		return
-	}
 	query := r.URL.Query()
 	var session, grant, resource string
 	var ok bool
@@ -104,6 +100,10 @@ func (i *instance) serveVideoHLS(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok || r.PathValue("id") == "" {
 		http.NotFound(w, r)
+		return
+	}
+	if i.host.Sessions == nil {
+		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	// Carry the item and verified peer through the broker's media delivery hop.

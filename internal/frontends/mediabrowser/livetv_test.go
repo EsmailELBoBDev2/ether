@@ -368,7 +368,11 @@ func TestSwiftfinLiveTVChannelsProgramsAndTune(t *testing.T) {
 			t.Fatalf("%s live MediaSource mismatch: %+v", proto, ms)
 		}
 		openResp := call("POST", "/LiveStreams/Open?OpenToken="+channelID, string(reqBytes))
-		if openResp.Code != 200 || !strings.Contains(openResp.Body.String(), videoHLSURL(channelID, "/sessions/media/session/grant/live/index.m3u8")) {
+		var opened struct {
+			MediaSource struct{ TranscodingURL string }
+		}
+		if err := json.Unmarshal(openResp.Body.Bytes(), &opened); err != nil || openResp.Code != 200 ||
+			opened.MediaSource.TranscodingURL != ms["TranscodingUrl"] {
 			t.Fatal(proto, openResp.Code, openResp.Body.String())
 		}
 		closeResp := call("POST", "/LiveStreams/Close?liveStreamId=session", `{}`)

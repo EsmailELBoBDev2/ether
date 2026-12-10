@@ -57,6 +57,13 @@ var publicRoutesAllowlist = map[route.Route]bool{
 	{Method: "HEAD", Pattern: "/sessions/lazy/{path...}"}:                   true,
 	{Method: "GET", Pattern: "/sessions/media/{path...}"}:                   true,
 	{Method: "HEAD", Pattern: "/sessions/media/{path...}"}:                  true,
+	// These media routes redeem a broker grant rather than an account token.
+	{Method: "GET", Pattern: videoHLSSegments}:  true,
+	{Method: "HEAD", Pattern: videoHLSSegments}: true,
+	{Method: "GET", Pattern: videoHLSLegacy}:    true,
+	{Method: "HEAD", Pattern: videoHLSLegacy}:   true,
+	{Method: "GET", Pattern: videoHLSJoined}:    true,
+	{Method: "HEAD", Pattern: videoHLSJoined}:   true,
 }
 
 // anonymousStreamRoutes are the media stream aliases a client may request
@@ -155,11 +162,6 @@ func isSensitiveAuthRoute(pattern string) bool {
 }
 
 func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Handler {
-	switch rt.Pattern {
-	case videoHLSSegments, videoHLSLegacy, videoHLSJoined:
-		return next
-	}
-
 	// Never sample hand-off request or response secrets in support recordings.
 	if rt.Pattern == "/Ether/WebSignIn" {
 		return next

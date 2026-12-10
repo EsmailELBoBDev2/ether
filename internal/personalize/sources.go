@@ -319,7 +319,7 @@ func sourceOf(hubID, kind string) (source, param string) {
 		return KindNewlyAvailMovies, ""
 	case hubID == "availability.episodes" || strings.HasPrefix(hubID, "availability.episodes."):
 		return KindNewlyAvailEpisodes, ""
-	case hubID == "discovery.rediscover":
+	case hubID == "discovery.rediscover" || strings.HasPrefix(hubID, "discovery.rediscover."):
 		return KindRediscover, ""
 	case strings.HasPrefix(hubID, "discovery.review."):
 		return KindYearReview, ""

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/homefilter"
 )
 
@@ -635,7 +636,13 @@ func applyRule(row *core.HomeRow, p *rule) {
 			row.Title = name
 			row.Hub.Title = name
 			row.Hub.TitleMessage = nil
+			return
 		}
+	}
+	if p.libraryName != "" && isPreparedHomeTitleSource(p.Source) {
+		row.Title += " " + p.libraryName
+		row.Hub.Title = row.Title
+		row.Hub.TitleMessage = rowtext.Template("{row} {library}", "row", strings.TrimSuffix(row.Title, " "+p.libraryName), "library", p.libraryName)
 	}
 }
 

@@ -295,7 +295,7 @@ func fmtAtoi(s string) (int, error) {
 // for, from its hub id ("home.rabcdefgh@2" → "rabcdefgh", 2).
 func pageRowID(hubID string) (string, core.LibraryID, bool) {
 	stem := hubStem(hubID)
-	if isAvailabilityHub(hubID) {
+	if kind, _ := sourceOf(hubID, ""); isPreparedHomeTitleSource(kind) {
 		stem = hubID[strings.LastIndexByte(hubID, '.')+1:]
 	}
 	return splitPageRowID(stem)

@@ -409,9 +409,9 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 	}
 	defer engine.Close()
 	audience := core.Audience{Mode: core.AudienceEveryone}
-	page := core.RowPage{Key: core.PageHome, Rows: []core.Row{
-		{Source: core.RowSource{Kind: personalize.KindContinue}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2, Audience: audience}},
-		{Source: core.RowSource{Kind: personalize.KindTrending}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1, Audience: audience}},
+	page := core.RowPage{Key: core.PageHome, ListOrder: true, Rows: []core.Row{
+		{Source: core.RowSource{Kind: personalize.KindTrending}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Audience: audience}},
+		{Source: core.RowSource{Kind: personalize.KindContinue}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Audience: audience}},
 	}}
 	if page, err = engine.SavePage(t.Context(), page); err != nil {
 		t.Fatal(err)
@@ -485,7 +485,7 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 		t.Errorf("item refresh after playback has totalSize %v, want 0", refreshed["totalSize"])
 	}
 
-	page.Rows[0].Placement.Position, page.Rows[1].Placement.Position = 1, 2
+	slices.Reverse(page.Rows)
 	if _, err = engine.SavePage(t.Context(), page); err != nil {
 		t.Fatal(err)
 	}

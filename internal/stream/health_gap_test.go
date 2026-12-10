@@ -79,7 +79,7 @@ func TestHealthSampleCoversEarlyGapInLargeArchive(t *testing.T) {
 	}
 	refs, _ := e.selectHealthSamples(files, 0)
 	for _, ref := range refs {
-		if ref.file == files[0] && ref.slot == gapSlot {
+		if ref.pf == files[0] && ref.slot == gapSlot {
 			return
 		}
 	}

@@ -31,7 +31,6 @@ import { titlePosterURL } from "../../lib/titles";
 import { PAGE_HOME } from "../../lib/pages";
 import { RowBody } from "../recommendations/RowVisuals";
 import { ViewerWatchlist } from "./sections/ViewerWatchlist";
-import { ViewerRecommendationLanguages } from "./ViewerRecommendationLanguages";
 import { TasteView } from "./TasteView";
 import { ViewerDashboard } from "./ViewerDashboard";
 import { ViewerAccess, ViewerAccountSync } from "./ViewerAccess";
@@ -319,7 +318,6 @@ export default function ViewerProfile() {
         <Activity viewer={v} />
       ) : tab === "taste" ? (
         <div className="space-y-8">
-          <ViewerRecommendationLanguages key={v.id} id={v.id} />
           {taste.error ? (
             <ErrorPanel error={taste.error} onRetry={() => void taste.reload()} />
           ) : !taste.data ? (

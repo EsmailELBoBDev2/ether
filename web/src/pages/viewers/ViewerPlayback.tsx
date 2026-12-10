@@ -10,6 +10,7 @@ import { t, tx } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
 import type { Viewer } from "../../lib/contract";
 import { useAsync } from "../../lib/hooks";
+import { ViewerRecommendationLanguages } from "./ViewerRecommendationLanguages";
 import { FromPlexDefaults } from "./FromPlexDefaults";
 import {
   normalizeRules,
@@ -58,7 +59,13 @@ export function ViewerPlayback({ viewer }: { viewer: Viewer }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
-  if (data.error) return <ErrorPanel error={data.error} onRetry={() => void data.reload()} />;
+  if (data.error)
+    return (
+      <div className="space-y-6">
+        <ErrorPanel error={data.error} onRetry={() => void data.reload()} />
+        <ViewerRecommendationLanguages id={id} />
+      </div>
+    );
   if (!data.data || !draft) return <LoadingRows rows={4} />;
   const { defaults, rules, memory } = data.data;
   const custom = !sameRules(rules, defaults);
@@ -137,6 +144,8 @@ export function ViewerPlayback({ viewer }: { viewer: Viewer }) {
       <FromPlexDefaults viewerId={id} show="tracks" />
 
       <StreamRulesFields value={draft} onChange={setDraft} disabled={busy} />
+
+      <ViewerRecommendationLanguages id={id} />
 
       <Section
         title={t("Show memory")}

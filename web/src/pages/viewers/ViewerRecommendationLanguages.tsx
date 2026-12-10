@@ -1,10 +1,9 @@
 import { Button, SearchSelect, SettingsSection } from "@braedonsaunders/appkit-ui";
 import { X } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { useDraft } from "../../components/SaveBar";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
-import { t, tx } from "../../i18n";
+import { t } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { useLocale } from "../../i18n/react";
 import { api, apiFetch } from "../../lib/api";
@@ -22,7 +21,7 @@ export function ViewerRecommendationLanguages({ id }: { id: number }) {
   const [error, setError] = useState<unknown>(null);
   const { locale } = useLocale();
   const selected = draft.draft ?? [];
-  const label = t("Languages I'd like more of");
+  const label = t("Preferred original languages");
   const name = (code: string) => trackLanguageName(code === "cn" ? "yue" : code, locale);
   const options = [
     ...new Set([...LANGUAGE_TAGS.map(baseLanguage), ...(facets.data ?? []).map((f) => f.key)]),
@@ -44,27 +43,8 @@ export function ViewerRecommendationLanguages({ id }: { id: number }) {
     }
   };
   return (
-    <SettingsSection
-      title={label}
-      description={t(
-        "Titles originally made in these languages can appear higher in recommendations. Other languages still appear.",
-      )}
-    >
+    <SettingsSection title={label}>
       <div className="space-y-3 px-5 py-4">
-        <p className="text-sm text-fg-muted">
-          {tx("To limit what appears, use {collections} for a row or {rules} for this viewer.", {
-            collections: (
-              <Link className="text-primary underline" to="/collections">
-                {t("collection rules")}
-              </Link>
-            ),
-            rules: (
-              <Link className="text-primary underline" to={`/viewers/${id}/limits`}>
-                {t("Catalogue rules")}
-              </Link>
-            ),
-          })}
-        </p>
         {saved.error ? (
           <ErrorPanel error={saved.error} onRetry={() => void saved.reload()} />
         ) : !saved.data ? (

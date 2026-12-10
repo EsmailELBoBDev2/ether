@@ -7058,11 +7058,6 @@
   "m_128da3a215c2b0": "Especial {number}",
   "m_128de63cfd2016": "O modo aleatório escolheu outro pre-roll que se encaixa.",
   "m_128e83250b7fc0": "Acesso",
-  "m_128f4a4b257661": {
-    "many": "Entradas mais recentes primeiro. {count} entradas mantidas na memória.",
-    "one": "Entradas mais recentes primeiro. {count} entrada mantida na memória.",
-    "other": "Entradas mais recentes primeiro. {count} entradas mantidas na memória."
-  },
   "m_128f6f3393a985": "Mantendo nome personalizado “{name}”",
   "m_128fa41a415266": "Reconexão necessária",
   "m_128ff0d8fb7b2c": "Nenhuma fonte configurada",

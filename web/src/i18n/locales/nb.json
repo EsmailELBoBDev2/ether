@@ -6896,10 +6896,6 @@
   "m_128da3a215c2b0": "Spesial {number}",
   "m_128de63cfd2016": "Det tilfeldige valget falt på en annen pre-roll som passer.",
   "m_128e83250b7fc0": "Tilgang",
-  "m_128f4a4b257661": {
-    "one": "Nyeste oppføringer først. {count} oppføring er lagret i minnet.",
-    "other": "Nyeste oppføringer først. {count} oppføringer er lagret i minnet."
-  },
   "m_128f6f3393a985": "Beholder egendefinert navn «{name}»",
   "m_128fa41a415266": "Må kobles til igjen",
   "m_128ff0d8fb7b2c": "Ingen kilde konfigurert",

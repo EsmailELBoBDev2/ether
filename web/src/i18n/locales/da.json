@@ -6896,10 +6896,6 @@
   "m_128da3a215c2b0": "Special {number}",
   "m_128de63cfd2016": "Det tilfældige valg faldt på en anden pre-roll, der passer.",
   "m_128e83250b7fc0": "Adgang",
-  "m_128f4a4b257661": {
-    "one": "Nyeste poster først. {count} post gemt i hukommelsen.",
-    "other": "Nyeste poster først. {count} poster gemt i hukommelsen."
-  },
   "m_128f6f3393a985": "Beholder brugerdefineret navn “{name}”",
   "m_128fa41a415266": "Ny forbindelse påkrævet",
   "m_128ff0d8fb7b2c": "Ingen kilde konfigureret",

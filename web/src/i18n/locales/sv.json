@@ -6896,10 +6896,6 @@
   "m_128da3a215c2b0": "Special {number}",
   "m_128de63cfd2016": "Slumpen valde en annan matchande pre-roll.",
   "m_128e83250b7fc0": "Åtkomst",
-  "m_128f4a4b257661": {
-    "one": "Nyaste posterna först. {count} post sparad i minnet.",
-    "other": "Nyaste posterna först. {count} poster sparade i minnet."
-  },
   "m_128f6f3393a985": "Behåller eget namn ”{name}”",
   "m_128fa41a415266": "Återanslutning krävs",
   "m_128ff0d8fb7b2c": "Ingen källa konfigurerad",

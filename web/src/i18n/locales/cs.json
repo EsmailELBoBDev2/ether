@@ -7222,12 +7222,6 @@
   "m_128da3a215c2b0": "Speciál {number}",
   "m_128de63cfd2016": "Náhodný výběr padl na jiný vyhovující pre-roll.",
   "m_128e83250b7fc0": "Přístup",
-  "m_128f4a4b257661": {
-    "few": "Nejnovější záznamy jako první. V paměti jsou uloženy {count} záznamy.",
-    "many": "Nejnovější záznamy jako první. V paměti je uloženo {count} záznamu.",
-    "one": "Nejnovější záznamy jako první. V paměti je uložen {count} záznam.",
-    "other": "Nejnovější záznamy jako první. V paměti je uloženo {count} záznamů."
-  },
   "m_128f6f3393a985": "Zachovává se vlastní název „{name}“",
   "m_128fa41a415266": "Je nutné se připojit znovu",
   "m_128ff0d8fb7b2c": "Žádný zdroj není nastaven",

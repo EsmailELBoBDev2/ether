@@ -7058,11 +7058,6 @@
   "m_128da3a215c2b0": "Spécial {number}",
   "m_128de63cfd2016": "Le mode aléatoire a choisi un autre pré-roll correspondant.",
   "m_128e83250b7fc0": "Accès",
-  "m_128f4a4b257661": {
-    "many": "Entrées les plus récentes en premier. {count} d’entrées conservées en mémoire.",
-    "one": "Entrées les plus récentes en premier. {count} entrée conservée en mémoire.",
-    "other": "Entrées les plus récentes en premier. {count} entrées conservées en mémoire."
-  },
   "m_128f6f3393a985": "Nom personnalisé conservé : « {name} »",
   "m_128fa41a415266": "Reconnexion requise",
   "m_128ff0d8fb7b2c": "Aucune source configurée",

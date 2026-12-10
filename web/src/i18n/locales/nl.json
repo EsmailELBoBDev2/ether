@@ -6896,10 +6896,6 @@
   "m_128da3a215c2b0": "Special {number}",
   "m_128de63cfd2016": "Willekeurig koos een andere passende pre-roll.",
   "m_128e83250b7fc0": "Toegang",
-  "m_128f4a4b257661": {
-    "one": "Nieuwste items eerst. {count} item bewaard in het geheugen.",
-    "other": "Nieuwste items eerst. {count} items bewaard in het geheugen."
-  },
   "m_128f6f3393a985": "Aangepaste naam “{name}” blijft behouden",
   "m_128fa41a415266": "Opnieuw verbinden vereist",
   "m_128ff0d8fb7b2c": "Geen bron ingesteld",

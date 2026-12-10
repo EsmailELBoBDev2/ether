@@ -6896,10 +6896,6 @@
   "m_128da3a215c2b0": "Special {number}",
   "m_128de63cfd2016": "Die Zufallsauswahl hat einen anderen passenden Pre-Roll gewählt.",
   "m_128e83250b7fc0": "Zugriff",
-  "m_128f4a4b257661": {
-    "one": "Neueste Einträge zuerst. {count} Eintrag im Arbeitsspeicher gehalten.",
-    "other": "Neueste Einträge zuerst. {count} Einträge im Arbeitsspeicher gehalten."
-  },
   "m_128f6f3393a985": "Eigener Name „{name}“ bleibt erhalten",
   "m_128fa41a415266": "Erneutes Verbinden erforderlich",
   "m_128ff0d8fb7b2c": "Keine Quelle eingerichtet",

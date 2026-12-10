@@ -7222,12 +7222,6 @@
   "m_128da3a215c2b0": "Odcinek specjalny {number}",
   "m_128de63cfd2016": "Losowanie wybrało inny pasujący pre-roll.",
   "m_128e83250b7fc0": "Dostęp",
-  "m_128f4a4b257661": {
-    "few": "Najnowsze wpisy na początku. W pamięci przechowywane są {count} wpisy.",
-    "many": "Najnowsze wpisy na początku. W pamięci przechowywanych jest {count} wpisów.",
-    "one": "Najnowsze wpisy na początku. W pamięci przechowywany jest {count} wpis.",
-    "other": "Najnowsze wpisy na początku. W pamięci przechowywanego jest {count} wpisu."
-  },
   "m_128f6f3393a985": "Zachowywana własna nazwa „{name}”",
   "m_128fa41a415266": "Wymagane ponowne połączenie",
   "m_128ff0d8fb7b2c": "Nie skonfigurowano źródła",

@@ -261,23 +261,7 @@ export function MaintenancePage() {
           <ConfigSection configKey="spike" endpoint="spike" groups={S.SPIKE} label={t("Health")} />
         </>
       ) : null}
-      {tab === "logs" ? (
-        <>
-          <ConfigSection
-            configKey="server"
-            endpoint="server"
-            groups={S.LOG_LEVEL}
-            label={t("Logs")}
-          />
-          <ConfigSection
-            configKey="telemetry"
-            endpoint="telemetry"
-            groups={S.TELEMETRY}
-            label={t("Diagnostics export")}
-          />
-          <Logs />
-        </>
-      ) : null}
+      {tab === "logs" ? <Logs /> : null}
       {tab === "audit-log" ? <AuditLog /> : null}
     </DomainPage>
   );

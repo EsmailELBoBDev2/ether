@@ -6887,10 +6887,6 @@
   "m_128da3a215c2b0": "Özel bölüm {number}",
   "m_128de63cfd2016": "Karıştırma, eşleşen başka bir pre-roll'u seçti.",
   "m_128e83250b7fc0": "Erişim",
-  "m_128f4a4b257661": {
-    "one": "En yeni kayıtlar önce. Bellekte {count} kayıt tutuluyor.",
-    "other": "En yeni kayıtlar önce. Bellekte {count} kayıt tutuluyor."
-  },
   "m_128f6f3393a985": "Özel ad korunuyor: “{name}”",
   "m_128fa41a415266": "Yeniden bağlanmak gerekiyor",
   "m_128ff0d8fb7b2c": "Yapılandırılmış kaynak yok",

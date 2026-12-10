@@ -6896,10 +6896,6 @@
   "m_128da3a215c2b0": "Erikoisjakso {number}",
   "m_128de63cfd2016": "Sekoitus valitsi toisen sopivan pre-rollin.",
   "m_128e83250b7fc0": "Käyttö",
-  "m_128f4a4b257661": {
-    "one": "Uusimmat merkinnät ensin. {count} merkintä säilytetään muistissa.",
-    "other": "Uusimmat merkinnät ensin. {count} merkintää säilytetään muistissa."
-  },
   "m_128f6f3393a985": "Säilytetään oma nimi ”{name}”",
   "m_128fa41a415266": "Uudelleenyhdistäminen vaaditaan",
   "m_128ff0d8fb7b2c": "Lähdettä ei ole määritetty",

@@ -6903,10 +6903,6 @@
   "m_128da3a215c2b0": "Special {number}",
   "m_128de63cfd2016": "Shuffle picked another matching pre-roll.",
   "m_128e83250b7fc0": "Access",
-  "m_128f4a4b257661": {
-    "one": "Newest entries first. {count} entry retained in memory.",
-    "other": "Newest entries first. {count} entries retained in memory."
-  },
   "m_128f6f3393a985": "Keeping custom name “{name}”",
   "m_128fa41a415266": "Reconnect required",
   "m_128ff0d8fb7b2c": "No source configured",

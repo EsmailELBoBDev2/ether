@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setToken } from "../lib/api";
@@ -82,7 +82,7 @@ describe("Audit log", () => {
     expect(urls.some((u) => u.includes("before=2"))).toBe(true);
   });
 
-  it("expands an entry to show its masked details", async () => {
+  it("opens a drawer with the entry’s masked details", async () => {
     setToken("ether-admin-auditlog");
     stubAuditLog();
     render(
@@ -91,6 +91,8 @@ describe("Audit log", () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByText("Plugin installed"));
-    expect(await screen.findByText(/"version": "2.0.2"/)).toBeTruthy();
+    const drawer = await screen.findByRole("dialog", { name: "Plugin installed" });
+    expect(within(drawer).getByText(/"version": "2.0.2"/)).toBeTruthy();
+    expect(within(screen.getByRole("table")).queryByText(/"version": "2.0.2"/)).toBeNull();
   });
 });

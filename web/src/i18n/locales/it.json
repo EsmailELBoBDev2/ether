@@ -7058,11 +7058,6 @@
   "m_128da3a215c2b0": "Speciale {number}",
   "m_128de63cfd2016": "La riproduzione casuale ha scelto un altro pre-roll corrispondente.",
   "m_128e83250b7fc0": "Accesso",
-  "m_128f4a4b257661": {
-    "many": "Prima le voci più recenti. {count} voci conservate in memoria.",
-    "one": "Prima le voci più recenti. {count} voce conservata in memoria.",
-    "other": "Prima le voci più recenti. {count} voci conservate in memoria."
-  },
   "m_128f6f3393a985": "Nome personalizzato mantenuto: «{name}»",
   "m_128fa41a415266": "Riconnessione necessaria",
   "m_128ff0d8fb7b2c": "Nessuna fonte configurata",

@@ -24,8 +24,10 @@ func mediaBrowserFallbackTarget(caps core.ClientCaps, info core.MediaInfo, deliv
 			case "hls", "dash", "http":
 				hasTransport = true
 				matchesTransport = matchesTransport || target.Delivery == delivery
+			default:
+				continue
 			}
-			if target.Delivery != "" && len(target.Containers) > 0 && len(target.VideoCodecs) > 0 &&
+			if len(target.Containers) > 0 && len(target.VideoCodecs) > 0 &&
 				(profileStream(info, "audio", -1) == nil || len(target.AudioCodecs) > 0) {
 				return false
 			}

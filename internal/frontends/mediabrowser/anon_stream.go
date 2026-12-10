@@ -581,6 +581,9 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 					break
 				}
 			}
+			if i.serveAliasVideoHLS(w, r, videoHLSItem(session.Item, session.Channel), session.MediaPath, session.Channel == "") {
+				return
+			}
 			url := clientnet.RedirectPath(requestRedirectPrefix(r, i.host.Origin), "", videoHLSURL(videoHLSItem(session.Item, session.Channel), session.MediaPath))
 			http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 			return
@@ -603,7 +606,11 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 	if format == frontend.StreamHLS {
 		for _, session := range sessions {
 			if session.ID == sessionID {
-				url = videoHLSURL(videoHLSItem(session.Item, session.Channel), url)
+				item := videoHLSItem(session.Item, session.Channel)
+				if i.serveAliasVideoHLS(w, r, item, url, session.Channel == "") {
+					return
+				}
+				url = videoHLSURL(item, url)
 				break
 			}
 		}

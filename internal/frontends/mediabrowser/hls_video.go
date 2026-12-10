@@ -4,11 +4,13 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
 const (
@@ -84,18 +86,21 @@ func (i *instance) serveVideoHLS(w http.ResponseWriter, r *http.Request) {
 	if legacy != "" {
 		session, grant, resource, ok = splitVideoMedia(legacy)
 	} else {
-		session, grant = query.Get(videoHLSSession), query.Get(videoHLSGrant)
+		session = singleHLSParam(query, videoHLSSession)
+		grant = singleHLSParam(query, videoHLSGrant)
 		resource = r.PathValue("resource")
 		if resource == "" {
-			resource = query.Get(videoHLSResource)
+			resource = singleHLSParam(query, videoHLSResource)
 			if !strings.HasSuffix(resource, ".m3u8") {
 				http.NotFound(w, r)
 				return
 			}
 		}
 		ok = hlsRenditionName.MatchString(session) && hlsRenditionName.MatchString(grant) && validVideoHLSResource(resource)
-		for _, key := range []string{videoHLSSession, videoHLSGrant, videoHLSResource} {
-			query.Del(key)
+		for key := range query {
+			if slices.ContainsFunc([]string{videoHLSSession, videoHLSGrant, videoHLSResource}, func(param string) bool { return strings.EqualFold(key, param) }) {
+				query.Del(key)
+			}
 		}
 	}
 	if !ok || r.PathValue("id") == "" {
@@ -106,17 +111,52 @@ func (i *instance) serveVideoHLS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	i.serveScopedVideoHLS(w, r, r.PathValue("id"), session, grant, resource, query, legacy != "")
+}
+
+func singleHLSParam(query url.Values, key string) string {
+	if values := route.Query(query, key); len(values) == 1 {
+		return values[0]
+	}
+	return ""
+}
+
+// Video aliases can resolve an authenticated or peer-bound session without a
+// redirect. Keep the broker's grant, item and peer checks on the internal hop.
+func (i *instance) serveAliasVideoHLS(w http.ResponseWriter, r *http.Request, item, mediaPath string, vod bool) bool {
+	if item == "" || !strings.HasPrefix(strings.ToLower(r.URL.Path), "/videos/") {
+		return false
+	}
+	value, ok := strings.CutPrefix(mediaPath, "/sessions/media/")
+	if !ok {
+		return false
+	}
+	session, grant, resource, ok := splitVideoMedia(value)
+	if !ok || !strings.HasSuffix(resource, ".m3u8") {
+		return false
+	}
+	if vod && resource == "master.m3u8" && strings.EqualFold(r.PathValue("name"), "main.m3u8") {
+		resource = "base/index.m3u8"
+	}
+	i.serveScopedVideoHLS(w, r, item, session, grant, resource, url.Values{}, false)
+	return true
+}
+
+func (i *instance) serveScopedVideoHLS(w http.ResponseWriter, r *http.Request, item, session, grant, resource string, query url.Values, legacy bool) {
 	// Carry the item and verified peer through the broker's media delivery hop.
-	query.Set(frontend.MediaBrowserHLSItemParam, r.PathValue("id"))
+	query.Set(frontend.MediaBrowserHLSItemParam, item)
 	peer, _ := frontend.ClientIP(i.identityContext(r))
 	query.Set(frontend.MediaBrowserHLSPeerParam, peer.Unmap().String())
 	forward := r.Clone(r.Context())
 	forward.URL.Path = "/sessions/media/" + session + "/" + grant + "/" + resource
 	forward.URL.RawPath = ""
 	forward.URL.RawQuery = query.Encode()
-	if legacy != "" {
+	if legacy {
 		i.serveSessionMedia(w, forward)
 		return
+	}
+	if i.protocol == "jellyfin" && strings.HasSuffix(resource, ".m3u8") {
+		w = jellyfinHLSResponse{w}
 	}
 	i.serveHLSPlaylist(w, forward, func(body string) string {
 		base := url.URL{Path: forward.URL.Path}
@@ -134,3 +174,16 @@ func (i *instance) serveVideoHLS(w http.ResponseWriter, r *http.Request) {
 		})
 	})
 }
+
+// Jellyfin 10.10 serves .m3u8 as application/x-mpegURL. Leave media segment
+// types and error responses owned by the underlying delivery handler.
+type jellyfinHLSResponse struct{ http.ResponseWriter }
+
+func (w jellyfinHLSResponse) WriteHeader(status int) {
+	if status == http.StatusOK && strings.EqualFold(w.Header().Get("Content-Type"), "application/vnd.apple.mpegurl") {
+		w.Header().Set("Content-Type", "application/x-mpegURL")
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w jellyfinHLSResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }

@@ -207,7 +207,7 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rt.Pattern == "/Videos/{id}/{name}" && r.URL.Query().Has(videoHLSGrant) {
+		if rt.Pattern == "/Videos/{id}/{name}" && len(route.Query(r.URL.Query(), videoHLSGrant)) != 0 {
 			switch strings.ToLower(r.PathValue("name")) {
 			case "master.m3u8", "main.m3u8":
 				i.serveVideoHLS(w, r)

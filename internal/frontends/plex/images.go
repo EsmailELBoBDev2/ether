@@ -598,6 +598,10 @@ func (s *Server) handlePhotoTranscode(w http.ResponseWriter, r *http.Request) {
 		s.serveSignedLiveLogo(w, r, m[1], m[2])
 		return
 	}
+	if m := accountAvatarPath.FindStringSubmatch(u.Path); m != nil && (u.Scheme == "" || u.Scheme == "http" || u.Scheme == "https") {
+		s.serveAccountAvatar(w, r, m[1], m[2])
+		return
+	}
 	// Android can reuse a nested URL from a different server address.
 	// Resolve the route under the outer viewer without dialing that address.
 	httpURL := u.Scheme == "http" || u.Scheme == "https"
@@ -707,7 +711,7 @@ func (s *Server) handlePhotoTranscode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.allowedImageHost(u.Host) {
-		if s.servePublishedLiveLogo(w, r, raw) {
+		if (httpURL && s.serveKnownAccountAvatar(w, r, raw)) || s.servePublishedLiveLogo(w, r, raw) {
 			return
 		}
 		writeHTTPError(w, http.StatusForbidden)

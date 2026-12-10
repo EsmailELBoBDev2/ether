@@ -691,7 +691,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		md.SessionKey = strconv.Itoa(e.sessionKey)
 		md.ViewOffset = ms(e.offset)
 		sessionUserID := s.plexAccountIDFor(ctx, &e.user)
-		md.User = &model.SessionUser{ID: strconv.FormatInt(sessionUserID, 10), Thumb: e.user.Thumb, Title: e.user.Title}
+		md.User = &model.SessionUser{ID: strconv.FormatInt(sessionUserID, 10), Thumb: s.accountAvatarURL(r, &e.user), Title: e.user.Title}
 		if md.User.Title == "" {
 			md.User.Title = e.user.Username
 		}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -399,6 +400,58 @@ func TestPlexViewerAvatarEndToEndSharedCache(t *testing.T) {
 	}
 	if got := fake.fetches("/users/kid/avatar?c=9"); got != 1 {
 		t.Fatalf("kid avatar upstream fetches = %d, want 1 shared between picker and viewer avatar", got)
+	}
+
+	// Plex Web receives a standalone HTTPS thumbnail for a managed Home user.
+	plexWeb := func(path, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Plex-Product", "Plex Web")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Origin", "https://app.plex.tv")
+		if token != "" {
+			req.Header.Set("X-Plex-Token", token)
+		}
+		rec := httptest.NewRecorder()
+		a.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	for _, path := range []string{"/accounts", "/accounts/300"} {
+		accounts := plexWeb("https://ether.example"+path, "owner-synced-token")
+		var doc struct {
+			MediaContainer struct {
+				Account []struct {
+					ID    int64
+					Thumb string
+				}
+			}
+		}
+		if err := json.Unmarshal(accounts.Body.Bytes(), &doc); accounts.Code != http.StatusOK || err != nil {
+			t.Fatalf("%s: HTTP %d, %v: %s", path, accounts.Code, err, accounts.Body.String())
+		}
+		var thumb string
+		for _, account := range doc.MediaContainer.Account {
+			if account.ID == 300 {
+				thumb = account.Thumb
+			}
+		}
+		if !strings.HasPrefix(thumb, "https://ether.example/accounts/avatars/") || strings.Contains(thumb, "?") {
+			t.Fatalf("%s managed Home thumb: %q", path, thumb)
+		}
+		img := plexWeb(thumb, "")
+		if img.Code != http.StatusOK || img.Header().Get("Access-Control-Allow-Origin") != "https://app.plex.tv" || !bytes.Equal(img.Body.Bytes(), pngKid) {
+			t.Fatalf("%s standalone thumb: HTTP %d, headers %v", path, img.Code, img.Header())
+		}
+		if bad := plexWeb(thumb+"x", ""); bad.Code != http.StatusNotFound {
+			t.Fatalf("invalid thumb signature: HTTP %d", bad.Code)
+		}
+	}
+
+	transcode := "https://ether.example/photo/:/transcode?url="
+	if img := plexWeb(transcode+url.QueryEscape(fake.kidThumb), "owner-synced-token"); img.Code != http.StatusOK || !bytes.Equal(img.Body.Bytes(), pngKid) {
+		t.Fatalf("stored Home thumbnail through photo transcode: HTTP %d", img.Code)
+	}
+	if img := plexWeb(transcode+url.QueryEscape(fake.kidThumb+"0"), "owner-synced-token"); img.Code != http.StatusForbidden {
+		t.Fatalf("unknown thumb through photo transcode: HTTP %d", img.Code)
 	}
 
 	// 6. Changing the owner's Plex avatar changes tag, invalidates bootstrap ETag (200 not 304),

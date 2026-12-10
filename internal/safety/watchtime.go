@@ -91,6 +91,9 @@ func (p Policy) validateTimeLimits() error {
 	if p.KidsAge != "" && !slices.Contains(KidsAgeGroups, p.KidsAge) {
 		return fmt.Errorf("unknown kids age group")
 	}
+	if !core.ValidWeekend(p.Weekend) {
+		return fmt.Errorf("weekend must be sat-sun or fri-sat")
+	}
 	return nil
 }
 
@@ -143,11 +146,10 @@ func nextMidnight(at time.Time, loc *time.Location) time.Time {
 	return time.Date(l.Year(), l.Month(), l.Day()+1, 0, 0, 0, 0, loc)
 }
 
-// DailyLimitMinutes is p's watch time for the local day containing at;
-// 0 is no limit.
+// DailyLimitMinutes is p's watch time for the local day containing at, by
+// the viewer's weekend (p.Weekend); 0 is no limit.
 func DailyLimitMinutes(p Policy, at time.Time) int {
-	switch at.In(PolicyLocation(p)).Weekday() {
-	case time.Saturday, time.Sunday:
+	if core.WeekendDay(at.In(PolicyLocation(p)).Weekday(), p.Weekend) {
 		return p.DailyMinutesWeekend
 	}
 	return p.DailyMinutesSchoolDay

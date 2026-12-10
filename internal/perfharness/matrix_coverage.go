@@ -92,6 +92,7 @@ func addMatrixConsoleCoverage(c *Client, availabilityMonitor bool) {
 	c.Steps = append(c.Steps, Step{Name: "viewer safety policy", Class: classConsole, Path: "/safety/policies/{viewerId}"})
 	c.Steps = append(c.Steps, Step{Name: "kids accounts", Class: classConsole, Path: "/safety/viewers/status"})
 	c.Steps = append(c.Steps, Step{Name: "viewer watch time today", Class: classConsole, Path: "/safety/viewers/{viewerId}"})
+	c.Steps = append(c.Steps, Step{Name: "kids title suggestions", Class: classConsole, Path: "/safety/viewers/kids/suggestions?type=movie&age=family&limit=48"})
 	const draftHome = `{"mode":"curated","picks":false,"length":{},"rows":[]}`
 	const spec = `{"name":"Matrix scratch collection","mediaType":"movie","sources":[{"kind":"titles","keys":["{consoleMovieKey}"]}],"sort":"source","refresh":"weekly","enabled":true,"artwork":{"mode":"custom","url":"/p.jpg"}}`
 	steps := []Step{

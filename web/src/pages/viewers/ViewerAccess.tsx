@@ -4,7 +4,6 @@ import {
   Alert,
   AlertDescription,
   Badge,
-  Button,
   SearchSelect,
   SettingsSection,
   Switch,
@@ -25,7 +24,7 @@ import {
 import { viewerName } from "../../components/pickers";
 import { t, tx } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
-import { api, apiFetch, errorMessage } from "../../lib/api";
+import { api, apiFetch } from "../../lib/api";
 import type { Viewer } from "../../lib/contract";
 import { useAsync } from "../../lib/hooks";
 import { timeZones } from "../livetv/model";
@@ -35,13 +34,16 @@ import { ViewerLiveTVAccess } from "./sections/ViewerLiveTV";
 import { ViewerSimkl } from "./sections/ViewerSimkl";
 import { ViewerMDBList } from "./sections/ViewerMDBList";
 import { ViewerTrakt } from "./sections/ViewerTrakt";
-import { KID_PRESETS, ListText, normalizePolicy, type SafetyPolicy } from "./shared";
+import { ListText, normalizePolicy, type SafetyPolicy } from "./shared";
 import {
+  bedtimeNights,
   KidsAccountRow,
+  KidsSuggestLink,
   LimitMessageRows,
   notifyKidsChanged,
   useOnKidsChanged,
   WatchTimeRows,
+  WeekendRow,
   type ViewerSafety,
 } from "./KidsAccount";
 import { librariesApi } from "../libraries/api";
@@ -248,9 +250,6 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [savedLimits, setSavedLimits] = useState(false);
-  const [presetBusy, setPresetBusy] = useState(false);
-  const [selectedPreset, setSelectedPreset] = useState<string | null>(null);
-  const [presetChanges, setPresetChanges] = useState<string[]>([]);
   const ownerTags = useOwnerTags();
   const [error, setError] = useState<unknown>(null);
 
@@ -265,85 +264,6 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
       if (next.allowReleaseChoice === undefined) delete next.allowReleaseChoice;
       return next;
     });
-
-  const applyPreset = async (age: string) => {
-    setPresetBusy(true);
-    try {
-      const { maxContentRating, ...preset } = await apiFetch<
-        Partial<SafetyPolicy> & { maxContentRating?: string }
-      >(`/safety/policies/presets/kids?age=${age}`);
-      const current = rules.draft;
-      const next = normalizePolicy(preset);
-      if (current?.allowReleaseChoice !== undefined)
-        next.allowReleaseChoice = current.allowReleaseChoice;
-      // Presets set ratings and times; the owner's tag lists, watch time,
-      // warnings and paused stop stay as they are.
-      next.allowedTags = current?.allowedTags ?? [];
-      next.excludedTags = current?.excludedTags ?? [];
-      const kept = [
-        "dailyMinutesSchoolDay",
-        "dailyMinutesWeekend",
-        "episodesInARow",
-        "stopAtBedtime",
-        "limitWarnings",
-        "limitWarningsOff",
-        "limitStopMessage",
-        "bedtimeStopMessage",
-        "pausedStopMinutes",
-        "kidsAge",
-      ] as const;
-      for (const key of kept) {
-        if (current?.[key] !== undefined) Object.assign(next, { [key]: current[key] });
-      }
-      const fields = [
-        [t("Blocked genres"), current?.blockedGenres, next.blockedGenres],
-        [t("Blocked keywords"), current?.blockedKeywords, next.blockedKeywords],
-        [t("Local network only"), current?.remoteDisabled, next.remoteDisabled],
-        [
-          t("No video transcoding"),
-          !!current?.videoTranscodingDisabled,
-          !!next.videoTranscodingDisabled,
-        ],
-        [t("Downloads"), current?.allowDownloads, next.allowDownloads],
-        [
-          t("No converting for downloads"),
-          !!current?.downloadTranscodingDisabled,
-          !!next.downloadTranscodingDisabled,
-        ],
-        [
-          t("Download limit"),
-          [current?.downloadLimitUnit, current?.downloadLimitAmount, current?.downloadLimitPeriod],
-          [next.downloadLimitUnit, next.downloadLimitAmount, next.downloadLimitPeriod],
-        ],
-        [
-          t("Highest download quality"),
-          current?.downloadMaxHeight || 0,
-          next.downloadMaxHeight || 0,
-        ],
-        [t("Maximum bitrate"), current?.maxBitrateKbps, next.maxBitrateKbps],
-        [t("Allowed times"), current?.allowedHours, next.allowedHours],
-        [t("Bedtime"), current?.bedtime ?? null, next.bedtime ?? null],
-        [t("Time zone"), current?.timezone, next.timezone],
-        [
-          t("Rating limit"),
-          limits.draft?.maxContentRating,
-          maxContentRating ?? limits.draft?.maxContentRating,
-        ],
-      ] as const;
-      setPresetChanges(
-        fields
-          .filter(([, before, after]) => JSON.stringify(before) !== JSON.stringify(after))
-          .map(([label]) => label),
-      );
-      rules.setDraft(next);
-      setSelectedPreset(age);
-      if (maxContentRating !== undefined) patchLimits({ maxContentRating });
-    } catch (e) {
-      toast.error(t("Couldn't load the preset"), { description: errorMessage(e) });
-    } finally {
-      setPresetBusy(false);
-    }
-  };
 
   const save = async () => {
     if (savingRef.current || limits.draft?.allowedLibraries?.length === 0) return;
@@ -373,7 +293,6 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
         policy.setData(rules.draft);
       }
       setSavedLimits(true);
-      setPresetChanges([]);
       void safety.reload();
       notifyKidsChanged();
       toast.success(t("Preferences saved"), {
@@ -460,6 +379,8 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                   await Promise.all([users.reload(), policy.reload(), safety.reload()]);
                 }}
               />
+              <KidsSuggestLink status={safety.data?.kids} tags={ownerTags.data ?? undefined} />
+              <WeekendRow policy={p} onChange={patchPolicy} />
               <WatchTimeRows
                 viewerId={id}
                 policy={p}
@@ -500,7 +421,7 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                 <>
                   <SettingsRow
                     title={t("Bedtime on school nights")}
-                    description={t("Sunday to Thursday nights.")}
+                    description={bedtimeNights(p).school}
                     control={
                       <input
                         type="time"
@@ -516,9 +437,7 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                   />
                   <SettingsRow
                     title={t("Bedtime on weekend nights")}
-                    description={t(
-                      "Friday and Saturday nights. Leave empty to use the school-night time.",
-                    )}
+                    description={bedtimeNights(p).weekend}
                     control={
                       <input
                         type="time"
@@ -617,34 +536,6 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                     : t("No rating limit is set. Choose library access separately below.")
               }
             >
-              <SettingsRow
-                title={t("Start from a preset")}
-                description={
-                  presetChanges.length && (limits.dirty || rules.dirty)
-                    ? t("Preset changes not saved yet: {settings}", {
-                        settings: presetChanges.join(", "),
-                      })
-                    : t(
-                        "Replaces the parental controls, playback restrictions and bedtime on this page.",
-                      )
-                }
-                control={
-                  <div className="flex flex-wrap gap-2">
-                    {KID_PRESETS.map((preset) => (
-                      <Button
-                        key={preset.value}
-                        variant={selectedPreset === preset.value ? "default" : "outline"}
-                        aria-pressed={selectedPreset === preset.value}
-                        size="sm"
-                        disabled={presetBusy}
-                        onClick={() => void applyPreset(preset.value)}
-                      >
-                        {preset.label}
-                      </Button>
-                    ))}
-                  </div>
-                }
-              />
               {user && l ? (
                 <RatingLimitRow
                   value={l.maxContentRating}
@@ -1039,14 +930,12 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
       <SaveBar
         dirty={limits.dirty || rules.dirty}
         saving={saving}
-        disabled={limits.draft?.allowedLibraries?.length === 0 || presetBusy}
+        disabled={limits.draft?.allowedLibraries?.length === 0}
         error={error}
         onSave={save}
         onDiscard={() => {
           limits.reset();
           rules.reset();
-          setSelectedPreset(null);
-          setPresetChanges([]);
           setError(null);
         }}
       />

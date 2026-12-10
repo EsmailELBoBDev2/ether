@@ -459,14 +459,76 @@ func (a *App) prefillKidsTimezone(ctx context.Context, viewerID int64, zone stri
 	return true, nil
 }
 
+// friSatWeekendZones are the time zones of countries whose weekend is
+// Friday and Saturday today. The United Arab Emirates (Asia/Dubai) moved to
+// Saturday and Sunday in 2022, so it is not here. Asia/Tel_Aviv is an old
+// name of Asia/Jerusalem that some systems still report.
+var friSatWeekendZones = map[string]bool{
+	"Africa/Algiers":  true, // Algeria
+	"Africa/Cairo":    true, // Egypt
+	"Africa/Khartoum": true, // Sudan
+	"Africa/Tripoli":  true, // Libya
+	"Asia/Aden":       true, // Yemen
+	"Asia/Amman":      true, // Jordan
+	"Asia/Baghdad":    true, // Iraq
+	"Asia/Bahrain":    true, // Bahrain
+	"Asia/Damascus":   true, // Syria
+	"Asia/Dhaka":      true, // Bangladesh
+	"Asia/Jerusalem":  true, // Israel
+	"Asia/Kuwait":     true, // Kuwait
+	"Asia/Muscat":     true, // Oman
+	"Asia/Qatar":      true, // Qatar
+	"Asia/Riyadh":     true, // Saudi Arabia
+	"Asia/Tel_Aviv":   true, // Israel (old name)
+	"Indian/Maldives": true, // Maldives
+}
+
+// weekendForZone is the weekend usual in zone's country: Friday and
+// Saturday for friSatWeekendZones, else Saturday and Sunday.
+func weekendForZone(zone string) string {
+	if friSatWeekendZones[strings.TrimSpace(zone)] {
+		return core.WeekendFriSat
+	}
+	return core.WeekendSatSun
+}
+
+// kidsWeekendZone is the zone the weekend prefill reads: the viewer's own
+// time zone, else the console's (the owner's browser).
+func kidsWeekendZone(p safety.Policy, console string) string {
+	if p.Bedtime != nil && p.Bedtime.Timezone != "" {
+		return p.Bedtime.Timezone
+	}
+	if p.Timezone != "" {
+		return p.Timezone
+	}
+	return strings.TrimSpace(console)
+}
+
+// prefillKidsWeekend gives a viewer with no weekend choice the weekend of
+// its time zone's country (see kidsWeekendZone and weekendForZone). A
+// choice already made stays.
+func (a *App) prefillKidsWeekend(ctx context.Context, viewerID int64, console string) (bool, error) {
+	p := a.safety.Get(viewerID)
+	if p.Weekend != "" {
+		return false, nil
+	}
+	p.Weekend = weekendForZone(kidsWeekendZone(p, console))
+	if err := a.safety.Put(ctx, viewerID, p); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // undoKids makes the viewer a normal account. Without undo it removes only
 // the kids tag (the "kids only" title filter) and keeps the rating limit,
 // libraries and time limits as they are. With undo it also takes back what
 // the switch adds: the Kids libraries, and the rating limit, time limits,
 // bedtime, warnings and paused stop still at the age group's defaults. It
 // never gives back an adult library: the owner opens one by hand if they
-// mean to.
-func (a *App) undoKids(ctx context.Context, viewerID int64, undo bool) ([]string, error) {
+// mean to. console is the console's time zone: the weekend choice goes
+// with undo only while it is still the one the switch filled in from the
+// time zone.
+func (a *App) undoKids(ctx context.Context, viewerID int64, undo bool, console string) ([]string, error) {
 	u, err := a.users.User(ctx, viewerID)
 	if err != nil || u == nil {
 		return nil, core.ErrNotFound
@@ -515,6 +577,10 @@ func (a *App) undoKids(ctx context.Context, viewerID int64, undo bool) ([]string
 	}
 	if undo {
 		changes = append(changes, safety.ClearKidsDefaults(&p, p.KidsAge)...)
+		if p.Weekend != "" && p.Weekend == weekendForZone(kidsWeekendZone(p, console)) {
+			p.Weekend = ""
+			changes = append(changes, "weekend")
+		}
 	}
 	if next.MaxContentRating != u.MaxContentRating || !slices.Equal(next.AllowedLibraries, u.AllowedLibraries) {
 		if err := a.users.UpdateUser(ctx, next); err != nil {

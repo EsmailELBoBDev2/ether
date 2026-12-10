@@ -71,10 +71,14 @@ type Policy struct {
 	AllowReleaseChoice *bool `json:"allowReleaseChoice,omitempty"`
 
 	// Daily watch time in minutes, counted from real playback on the
-	// server clock in the policy time zone (PolicyLocation). School days
-	// are Monday to Friday, the weekend Saturday and Sunday. 0 is no limit.
+	// server clock in the policy time zone (PolicyLocation). The weekend
+	// days are Weekend's; every other day is a school day. 0 is no limit.
 	DailyMinutesSchoolDay int `json:"dailyMinutesSchoolDay,omitempty"`
 	DailyMinutesWeekend   int `json:"dailyMinutesWeekend,omitempty"`
+	// Weekend is the viewer's weekend: core.WeekendSatSun (the default,
+	// also for "") or core.WeekendFriSat. It picks the daily limit's
+	// weekend days and bedtime's weekend nights (the nights before them).
+	Weekend string `json:"weekend,omitempty"`
 	// EpisodesInARow caps the items (episodes, and a movie as one item)
 	// started in one sitting; a sitting ends after SittingGap without
 	// playback. 0 is off.
@@ -361,6 +365,8 @@ func (s *Service) Put(ctx context.Context, id int64, p Policy) error {
 		return fmt.Errorf("invalid viewer or bitrate")
 	}
 	if p.Bedtime != nil {
+		// The weekend lives on the policy, not on the bedtime.
+		p.Bedtime.Weekend = ""
 		if p.Bedtime.WakeTime == "" {
 			p.Bedtime.WakeTime = "06:00"
 		}

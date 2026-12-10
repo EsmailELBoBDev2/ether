@@ -11,6 +11,7 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import { Hourglass, MessageSquare, Plus, Trash2 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
+import { Link } from "react-router-dom";
 import { NumberInput } from "../../components/fields";
 import { SettingsRow } from "../../components/SettingsRow";
 import { localized, t } from "../../i18n";
@@ -122,6 +123,64 @@ export const KIDS_AGES = localized(
     ] as const,
 );
 
+/** The weekend choices: which days use the weekend limit and bedtime. */
+export const WEEKENDS = localized(
+  () =>
+    [
+      { value: "sat-sun", label: t("Saturday and Sunday") },
+      { value: "fri-sat", label: t("Friday and Saturday") },
+    ] as const,
+);
+
+/** True when the viewer's weekend is Friday and Saturday. */
+export const friSatWeekend = (policy: Pick<SafetyPolicy, "weekend">) =>
+  policy.weekend === "fri-sat";
+
+/** The weekend picker: Saturday and Sunday (the default) or Friday and Saturday. */
+export function WeekendRow({
+  policy,
+  onChange,
+}: {
+  policy: SafetyPolicy;
+  onChange: (p: Partial<SafetyPolicy>) => void;
+}) {
+  return (
+    <SettingsRow
+      title={t("Weekend")}
+      description={t("The days that use the weekend limit, and the nights before them.")}
+      control={
+        <Select
+          className="w-52"
+          aria-label={t("Weekend")}
+          value={friSatWeekend(policy) ? "fri-sat" : "sat-sun"}
+          onChange={(e) =>
+            onChange({ weekend: e.currentTarget.value === "fri-sat" ? "fri-sat" : "sat-sun" })
+          }
+        >
+          {WEEKENDS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </Select>
+      }
+    />
+  );
+}
+
+/** The bedtime rows' descriptions for the viewer's weekend. */
+export function bedtimeNights(policy: Pick<SafetyPolicy, "weekend">) {
+  return friSatWeekend(policy)
+    ? {
+        school: t("Saturday to Wednesday nights."),
+        weekend: t("Thursday and Friday nights. Leave empty to use the school-night time."),
+      }
+    : {
+        school: t("Sunday to Thursday nights."),
+        weekend: t("Friday and Saturday nights. Leave empty to use the school-night time."),
+      };
+}
+
 /**
  * The Kids account switch and its age group. Both apply on the server at
  * once, so they wait while the page has unsaved changes.
@@ -152,11 +211,12 @@ export function KidsAccountRow({
     try {
       await apiFetch<ViewerSafety>(`/safety/viewers/${viewerId}/kids`, {
         method: "POST",
-        body: JSON.stringify(
-          enabled
-            ? { enabled, age: nextAge, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
-            : { enabled, undo },
-        ),
+        body: JSON.stringify({
+          enabled,
+          ...(enabled ? { age: nextAge } : { undo }),
+          // The weekend and time zone follow the owner's when the viewer has none.
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        }),
       });
       toast.success(
         enabled
@@ -264,6 +324,36 @@ export function KidsAccountRow({
   );
 }
 
+/** The library page query that opens its suggested titles. */
+export const SUGGEST_PARAM = "suggest";
+
+/**
+ * On a Kids account, a link to the Kids libraries' suggested titles while
+ * no title has the kids tag, so the Kids libraries show nothing yet.
+ */
+export function KidsSuggestLink({
+  status,
+  tags,
+}: {
+  status: KidsStatus | undefined;
+  /** Owner tags in use with their title counts; undefined while loading. */
+  tags: { tag: string; count: number }[] | undefined;
+}) {
+  const library = status?.state === "kids" ? status.kidsLibraries[0] : undefined;
+  if (!library || !tags || tags.some((x) => x.tag === "kids" && x.count > 0)) return null;
+  return (
+    <p className="px-1 text-sm text-fg-muted">
+      {t("No titles have the kids tag yet, so the Kids libraries are empty.")}{" "}
+      <Link
+        className="font-medium text-primary underline"
+        to={`/libraries/${library.id}?${SUGGEST_PARAM}=1`}
+      >
+        {t("Suggest titles")}
+      </Link>
+    </p>
+  );
+}
+
 /** Rows for the daily limit, today's watch time with bonus time, and episodes in a row. */
 export function WatchTimeRows({
   viewerId,
@@ -293,7 +383,11 @@ export function WatchTimeRows({
     <>
       <SettingsRow
         title={t("Daily limit on school days")}
-        description={t("Minutes, Monday to Friday. 0 is no limit.")}
+        description={
+          friSatWeekend(policy)
+            ? t("Minutes, Sunday to Thursday. 0 is no limit.")
+            : t("Minutes, Monday to Friday. 0 is no limit.")
+        }
         control={
           <NumberInput
             className="w-28"
@@ -307,7 +401,11 @@ export function WatchTimeRows({
       />
       <SettingsRow
         title={t("Daily limit on weekends")}
-        description={t("Minutes, Saturday and Sunday. 0 is no limit.")}
+        description={
+          friSatWeekend(policy)
+            ? t("Minutes, Friday and Saturday. 0 is no limit.")
+            : t("Minutes, Saturday and Sunday. 0 is no limit.")
+        }
         control={
           <NumberInput
             className="w-28"

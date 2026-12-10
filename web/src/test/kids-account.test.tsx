@@ -135,6 +135,7 @@ describe("Kids account", () => {
     expect(calls(fake, "POST", "/safety/viewers/3/kids")[1]!.body).toEqual({
       enabled: false,
       undo: false,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
     await waitFor(() => expect(toggle).not.toBeChecked(), WAIT);
     await waitFor(() => expect(toggle).toBeEnabled(), WAIT);
@@ -155,6 +156,7 @@ describe("Kids account", () => {
     expect(calls(fake, "POST", "/safety/viewers/3/kids")[3]!.body).toEqual({
       enabled: false,
       undo: true,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
   });
 
@@ -252,6 +254,92 @@ describe("Kids account", () => {
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         }),
       WAIT,
+    );
+  });
+
+  it("picks the weekend, and the limit and bedtime rows follow it", async () => {
+    const { fake } = renderApp(
+      "/viewers/3/limits",
+      {},
+      extraRoutes((method, path) => {
+        if (method === "GET" && path === "/safety/policies/3")
+          return {
+            ...POLICY,
+            dailyMinutesSchoolDay: 120,
+            dailyMinutesWeekend: 180,
+            bedtime: { time: "20:30", weekendTime: "21:30", wakeTime: "06:00", timezone: "UTC" },
+          };
+        if (method === "GET" && path === "/safety/viewers/status") return { viewers: {} };
+        if (method === "GET" && path === "/safety/viewers/3") return detail(false);
+        if (method === "PUT" && path === "/safety/policies/3") return { ok: true };
+        return undefined;
+      }),
+    );
+    const weekend = await screen.findByRole("button", { name: "Weekend" }, WAIT);
+    expect(weekend).toHaveTextContent("Saturday and Sunday");
+    expect(screen.getByText("Minutes, Monday to Friday. 0 is no limit.")).toBeInTheDocument();
+    expect(screen.getByText("Minutes, Saturday and Sunday. 0 is no limit.")).toBeInTheDocument();
+    expect(screen.getByText("Sunday to Thursday nights.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Friday and Saturday nights. Leave empty to use the school-night time."),
+    ).toBeInTheDocument();
+
+    fireEvent.click(weekend);
+    const list = await waitFor(() => {
+      const found = screen
+        .getAllByRole("listbox", { hidden: true })
+        .find((el) => el.tagName !== "SELECT" && within(el).queryByText("Friday and Saturday"));
+      expect(found).toBeTruthy();
+      return found!;
+    }, WAIT);
+    fireEvent.click(within(list).getByText("Friday and Saturday"));
+    expect(
+      await screen.findByText("Minutes, Sunday to Thursday. 0 is no limit.", {}, WAIT),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Minutes, Friday and Saturday. 0 is no limit.")).toBeInTheDocument();
+    expect(screen.getByText("Saturday to Wednesday nights.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Thursday and Friday nights. Leave empty to use the school-night time."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Sunday to Thursday nights.")).toBeNull();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Save changes/ }, WAIT));
+    await waitFor(() => expect(calls(fake, "PUT", "/safety/policies/3")).toHaveLength(1), WAIT);
+    expect(calls(fake, "PUT", "/safety/policies/3")[0]!.body).toMatchObject({ weekend: "fri-sat" });
+  });
+
+  it("links a Kids account to suggested titles while no title has the kids tag", async () => {
+    renderApp(
+      "/viewers/3/limits",
+      {},
+      extraRoutes((method, path) => {
+        if (method === "GET" && path === "/safety/policies/3") return POLICY;
+        if (method === "GET" && path === "/safety/viewers/status")
+          return { viewers: { "3": "kids" } };
+        if (method === "GET" && path === "/safety/viewers/3") {
+          const d = detail(true);
+          return {
+            ...d,
+            kids: {
+              ...d.kids,
+              kidsLibraries: [
+                { id: 41, name: "Kids Movies", mediaType: "movie" },
+                { id: 42, name: "Kids TV", mediaType: "show" },
+              ],
+            },
+          };
+        }
+        if (method === "GET" && path === "/catalog/tags")
+          return { tags: [{ tag: "favourites", count: 3 }] };
+        return undefined;
+      }),
+    );
+    expect(
+      await screen.findByText(/No titles have the kids tag yet/, {}, WAIT),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Suggest titles" })).toHaveAttribute(
+      "href",
+      "/libraries/41?suggest=1",
     );
   });
 });

@@ -57,8 +57,8 @@
           "version": "1.2.0",
           "results": {
             "browse": "pass",
-            "direct": "fail",
-            "remux": "unsupported",
+            "direct": "pass",
+            "remux": "fail",
             "transcode": "unsupported",
             "resume": "pass",
             "watched": "pass",

@@ -268,7 +268,11 @@ func (r hardwareRunner) StartRTX(c Command) (Process, error) {
 }
 
 func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Command) (Process, error)) (Process, error) {
+	started := time.Now()
 	res, err := r.gate.acquire(ctx, c, r.log)
+	if c.hardwareWait != nil {
+		*c.hardwareWait = time.Since(started)
+	}
 	if err != nil {
 		return nil, err
 	}

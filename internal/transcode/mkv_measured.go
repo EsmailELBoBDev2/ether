@@ -241,6 +241,7 @@ func (s *Session) publishMeasuredMatroska(r *run, path string, cut matroskaCut) 
 		}
 		s.mkvSources[dst] = mkvSource(r)
 		s.noteSegSizeLocked(n, dst)
+		s.noteFirstFragmentLocked(r, 0, n, dst)
 	} else {
 		s.removals.remove(path)
 	}

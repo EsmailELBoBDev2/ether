@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"os"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -58,10 +59,46 @@ func shortCopyOpeningSkipped(req core.HLSRequest, d core.Decision, fastStart boo
 	return ""
 }
 
+// noteStartupManifestLocked records when the first media playlist or MPD
+// is ready to write. The request may have arrived before the encoder.
+func (s *Session) noteStartupManifestLocked(kind string, started time.Time, n int) {
+	if s.log == nil || s.firstManifestLogged {
+		return
+	}
+	s.firstManifestLogged = true
+	s.log.Info("startup manifest ready", "kind", kind, "bytes", n,
+		"request_ms", time.Since(started).Milliseconds(), "session_ms", time.Since(s.created).Milliseconds())
+}
+
+func (s *Session) noteStartupRequestLocked(kind string, track, segment int, logged *bool) {
+	if s.log == nil || *logged {
+		return
+	}
+	*logged = true
+	s.log.Info("startup media request", "kind", kind, "track", track, "segment", segment,
+		"session_ms", time.Since(s.created).Milliseconds())
+}
+
+// noteFirstFragmentLocked records the published file's last write time and
+// the time publication made it available to clients. Aliases do not count.
+func (s *Session) noteFirstFragmentLocked(r *run, track, segment int, path string) {
+	if s.log == nil || r.firstFragmentLogged {
+		return
+	}
+	r.firstFragmentLogged = true
+	attrs := []any{"run", r.seq, "track", track, "segment", segment,
+		"run_ms", time.Since(r.started).Milliseconds(), "session_ms", time.Since(s.created).Milliseconds()}
+	if file, err := os.Stat(path); err == nil {
+		attrs = append(attrs, "last_write_at", file.ModTime(), "bytes", file.Size())
+	}
+	s.log.Info("first fragment published", attrs...)
+}
+
 // firstSegmentTiming is the startup summary of one session, taken under s.mu
 // when its first media segment is ready and logged once it was sent.
 type firstSegmentTiming struct {
 	attrs []any
+	ready time.Time
 }
 
 func (s *Session) firstSegmentTimingLocked(t, n int, waited time.Duration) *firstSegmentTiming {
@@ -89,7 +126,7 @@ func (s *Session) firstSegmentTimingLocked(t, n int, waited time.Duration) *firs
 	if !s.playbackStartedAt.IsZero() {
 		attrs = append(attrs, "sincePlaybackStartMs", now.Sub(s.playbackStartedAt).Milliseconds())
 	}
-	return &firstSegmentTiming{attrs: attrs}
+	return &firstSegmentTiming{attrs: attrs, ready: now}
 }
 
 // logFirstSegmentSent writes the summary once, after the segment was sent.
@@ -104,5 +141,5 @@ func (s *Session) logFirstSegmentSent(timing *firstSegmentTiming) {
 	}
 	s.firstSentLogged = true
 	s.mu.Unlock()
-	s.log.Info("first segment sent", timing.attrs...)
+	s.log.Info("first segment sent", append(timing.attrs, "transfer_ms", time.Since(timing.ready).Milliseconds())...)
 }

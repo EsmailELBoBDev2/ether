@@ -379,6 +379,10 @@ func (s *Session) PrimeOpening() {
 	if s.closed || s.liveInput || s.cur != nil || s.runSeq != 0 || s.sdrFallback != "" {
 		return
 	}
+	if !s.adaptiveHLS && len(s.rungs) > 1 && !s.decision.EncodesVideo(s.info) {
+		// A copy ladder needs the client to select its rendition.
+		return
+	}
 	if s.adaptiveHLS {
 		rungs, _ := s.adaptiveRungsLocked()
 		if len(rungs) == 0 || (len(rungs) > 1 && !s.decision.EncodesVideo(s.info)) {
@@ -427,6 +431,7 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 }
 
 func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProbe, demand bool) error {
+	runRequested := time.Now()
 	s.liveRecovering = false
 	cause := s.traceCause
 	s.traceCause = ""
@@ -918,6 +923,13 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	openArchiveRange := s.openArchiveRange
 	hint := s.m.opts.onRunStart
 	hintEnd := spec.Start + 2*s.segDur
+	if s.openingNote.shortened && seg == s.startupSegment {
+		// Fetch the opening GOPs before competing for provider connections
+		// with bytes beyond the shortened opening.
+		if next := s.segStart(seg + 2); next > spec.Start {
+			hintEnd = min(hintEnd, next)
+		}
+	}
 	s.mu.Unlock()
 	var proc Process
 	if openArchiveRange != nil {
@@ -988,6 +1000,8 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	} else {
 		hintWork.finish()
 	}
+	launchStarted := time.Now()
+	var hardwareWait time.Duration
 	if err == nil && enhancementSelected(spec.Decision) {
 		proc, args, err = s.m.startRTXRun(spec, rtxConfig, runDir, stdout, stderr)
 		if err != nil && proc == nil {
@@ -1020,10 +1034,11 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 			}
 		}()
 		proc, err = startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
-			hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device,
+			hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, hardwareWait: &hardwareWait,
 			hardwareRejectedParameters: func() bool { return safeHardwareParameterRetry(spec, r.stderr.String()) },
 			Stderr:                     spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
 	}
+	launchTime := time.Since(launchStarted)
 	if hasHardwareDecode(args) {
 		r.decodeCorruption = corruption
 		r.decodeInput = trackDecodeInput(spec.Input, inputLease)
@@ -1089,10 +1104,13 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	if s.info.Video() != nil {
 		runLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
-			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", r.hw)
+			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", r.hw,
+			"prepare_ms", launchStarted.Sub(runRequested).Milliseconds(), "gpu_wait_ms", hardwareWait.Milliseconds(),
+			"launch_ms", (launchTime - hardwareWait).Milliseconds())
 	} else {
 		runLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
-			"audioCopy", spec.Decision.AudioCopy)
+			"audioCopy", spec.Decision.AudioCopy, "prepare_ms", launchStarted.Sub(runRequested).Milliseconds(),
+			"gpu_wait_ms", hardwareWait.Milliseconds(), "launch_ms", (launchTime - hardwareWait).Milliseconds())
 	}
 	if s.traceOn() {
 		if cause == "" {

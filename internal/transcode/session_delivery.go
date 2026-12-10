@@ -74,6 +74,9 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		http.NotFound(w, r)
 		return
 	}
+	if r.Method == http.MethodGet && t >= 0 && t < len(s.done) && n >= 0 {
+		s.noteStartupRequestLocked("segment", t, n, &s.firstMediaRequested)
+	}
 	if s.adaptiveHLS && r.Method == http.MethodGet && s.cur != nil && s.cur.track == t {
 		s.adaptiveLastRequest = s.m.now()
 	}
@@ -863,6 +866,9 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 		s.mu.Unlock()
 		http.NotFound(w, r)
 		return
+	}
+	if r.Method == http.MethodGet && t >= 0 && t < len(s.done) {
+		s.noteStartupRequestLocked("init", t, InitSegment, &s.firstInitRequested)
 	}
 	if s.adaptiveHLS && r.Method == http.MethodGet {
 		if s.cur != nil && s.cur.track == t {

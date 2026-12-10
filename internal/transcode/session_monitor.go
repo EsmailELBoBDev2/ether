@@ -426,6 +426,7 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 			_ = s.noteInitLocked(r, t)
 		}
 		if r.produced == 0 {
+			s.noteFirstFragmentLocked(r, t, n, path)
 			s.log.Info("first segment ready", "run", r.seq, "segment", n, "after", time.Since(r.started))
 		}
 		s.preparationLocked("first-segment", t)

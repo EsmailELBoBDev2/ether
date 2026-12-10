@@ -2258,12 +2258,14 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 		if ctx.Err() != nil {
 			return
 		}
+		started := time.Now()
 		points, source, err := containerIndexWithSourceErr(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), g.src, g.src.Size())
+		indexTime := time.Since(started)
 		if len(points) == 0 {
-			m.log.Debug("container keyframe index unavailable", "session", g.sess.id, "release", g.releaseID(), "size", g.src.Size(), "err", err)
+			m.log.Debug("container keyframe index unavailable", "session", g.sess.id, "release", g.releaseID(), "size", g.src.Size(), "index_ms", indexTime.Milliseconds(), "err", err)
 			return
 		}
-		m.log.Debug("container keyframe index loaded", "session", g.sess.id, "release", g.releaseID(), "keyframes", len(points), "source", source)
+		m.log.Debug("container keyframe index loaded", "session", g.sess.id, "release", g.releaseID(), "keyframes", len(points), "source", source, "index_ms", indexTime.Milliseconds())
 		g.setIndex(points, source)
 		setPlaybackRate(g.src, g.infoSnapshot(), points)
 		s := g.sess
@@ -2274,6 +2276,7 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 			s.virtual.Points = points
 		}
 		s.mu.Unlock()
+		g.markIndexReady()
 		if m.resume != nil {
 			m.resume.noteLiveIndex(s.ident.userID, s.ident.key, g.releaseID(), points, source)
 			ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)

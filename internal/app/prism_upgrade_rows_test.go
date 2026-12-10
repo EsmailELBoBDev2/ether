@@ -219,6 +219,10 @@ func assertUpgradeTables(t *testing.T, db *sql.DB, before map[string]upgradeTabl
 			}
 		}
 		want := withoutSeededMeta(t, name, table.rows)
+		if name == "collections_meta" && applied["collections"] >= 28 {
+			want = append(slices.Clone(want), `["tab_order","existing"]`)
+			sort.Strings(want)
+		}
 		if name == "collections_specs" && applied["collections"] >= 19 {
 			dropEnabled := applied["collections"] >= 20
 			want = migratedCollectionRows(t, columns, want, dropEnabled, applied["collections"] >= 22)

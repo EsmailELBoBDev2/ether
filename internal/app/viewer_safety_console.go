@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
@@ -216,6 +218,8 @@ func (a *App) viewerSafetyHandler() http.Handler {
 		// timeZone is the console's own zone (the owner's browser): a viewer
 		// without one takes it when the switch turns on, so bedtime and the
 		// daily reset follow the family's clock rather than a UTC server's.
+		// A viewer without a weekend choice gets its zone's country's
+		// weekend; undo takes that back while it is unchanged.
 		var body struct {
 			Enabled  bool   `json:"enabled"`
 			Undo     bool   `json:"undo"`
@@ -239,8 +243,15 @@ func (a *App) viewerSafetyHandler() http.Handler {
 					changes = append(changes, "timezone")
 				}
 			}
+			if err == nil {
+				// After the time zone: the weekend follows the viewer's zone.
+				var weekend bool
+				if weekend, err = a.prefillKidsWeekend(r.Context(), id, body.TimeZone); weekend {
+					changes = append(changes, "weekend")
+				}
+			}
 		} else {
-			changes, err = a.undoKids(r.Context(), id, body.Undo)
+			changes, err = a.undoKids(r.Context(), id, body.Undo, body.TimeZone)
 		}
 		switch {
 		case errors.Is(err, core.ErrNotFound):
@@ -303,6 +314,57 @@ func (a *App) viewerSafetyHandler() http.Handler {
 			return
 		}
 		writeSafetyJSON(w, http.StatusOK, a.messageViewer(r.Context(), a.consoleActorID(r.Context()), id, text, body.Stop))
+	})
+	// Suggested titles for the Kids libraries: catalogue titles with a kids
+	// genre, rated at most the age group's limit, not for adults and not
+	// tagged kids yet, most popular first. ?type=movie|show, age (default
+	// family), offset and limit (at most 500). It only lists: the owner
+	// picks titles and tags them with the bulk tag route.
+	m.HandleFunc("GET /kids/suggestions", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		typ := core.MediaType(q.Get("type"))
+		if typ != core.TypeMovie && typ != core.TypeShow {
+			safetyError(w, http.StatusBadRequest, "type must be movie or show")
+			return
+		}
+		age := q.Get("age")
+		if age != "" && !slices.Contains(safety.KidsAgeGroups, age) {
+			safetyError(w, http.StatusBadRequest, "unknown age group")
+			return
+		}
+		age = safety.NormalizeKidsAge(age)
+		bounds := map[string]int{"offset": 0, "limit": 100}
+		for field := range bounds {
+			if raw := q.Get(field); raw != "" {
+				n, err := strconv.Atoi(raw)
+				if err != nil || n < 0 || (field == "limit" && (n == 0 || n > catalog.MaxKidsSuggestions)) {
+					safetyError(w, http.StatusBadRequest, "invalid page bounds")
+					return
+				}
+				bounds[field] = n
+			}
+		}
+		if a.catalog == nil {
+			safetyError(w, http.StatusServiceUnavailable, "the catalogue is unavailable")
+			return
+		}
+		rating := safety.KidsDefaultsFor(age).Rating
+		page, err := a.catalog.KidsSuggestions(r.Context(), catalog.KidsSuggestionQuery{
+			Type: typ, MaxRating: rating, Tag: kidsTag, Offset: bounds["offset"], Limit: bounds["limit"],
+		})
+		if err != nil {
+			safetyError(w, http.StatusInternalServerError, "could not read the catalogue")
+			return
+		}
+		items := make([]admin.TitleCard, 0, len(page.Items))
+		for _, t := range page.Items {
+			items = append(items, admin.CardFor(t))
+		}
+		next := bounds["offset"] + len(page.Items)
+		writeSafetyJSON(w, http.StatusOK, map[string]any{
+			"items": items, "total": page.Total, "hasMore": next < page.Total, "nextOffset": next,
+			"age": age, "rating": rating, "tag": kidsTag,
+		})
 	})
 	// The owner marks a library for adults (true), not for adults (false),
 	// or returns it to detection (null).

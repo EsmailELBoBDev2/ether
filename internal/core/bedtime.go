@@ -8,20 +8,53 @@ import (
 // Bedtime days name the day the sleep window starts (Sunday=0).
 // An empty list means every day. Empty wakeTime defaults to 06:00;
 // empty timezone uses the server's local timezone. WeekendTime, when set,
-// is the bedtime on Friday and Saturday nights (before a weekend day);
-// Time is every other night's.
+// is the bedtime on weekend nights (the nights before a weekend day, see
+// WeekendNightOf); Time is every other night's.
 type Bedtime struct {
 	Time        string `json:"time"`
 	WeekendTime string `json:"weekendTime,omitempty"`
 	WakeTime    string `json:"wakeTime"`
 	Timezone    string `json:"timezone"`
 	Days        []int  `json:"days,omitempty"`
+	// Weekend is the viewer's weekend (WeekendSatSun or WeekendFriSat). It
+	// is not stored with the bedtime: the viewer's policy holds it, and it
+	// is filled in when the bedtime is evaluated or sent to an app.
+	Weekend string `json:"weekend,omitempty"`
 }
 
-// WeekendNight reports whether a bedtime starting on day is a weekend
-// night: Friday or Saturday, the nights before Saturday and Sunday.
+// A viewer's weekend: Saturday and Sunday (the default, also used for an
+// empty value), or Friday and Saturday, as in Egypt and much of the Middle
+// East.
+const (
+	WeekendSatSun = "sat-sun"
+	WeekendFriSat = "fri-sat"
+)
+
+// ValidWeekend reports whether weekend is "" or one of the weekends.
+func ValidWeekend(weekend string) bool {
+	return weekend == "" || weekend == WeekendSatSun || weekend == WeekendFriSat
+}
+
+// WeekendDay reports whether day is a weekend day for weekend.
+func WeekendDay(day time.Weekday, weekend string) bool {
+	if weekend == WeekendFriSat {
+		return day == time.Friday || day == time.Saturday
+	}
+	return day == time.Saturday || day == time.Sunday
+}
+
+// WeekendNightOf reports whether a bedtime starting on day is a weekend
+// night: the night before a weekend day. With Saturday and Sunday those are
+// Friday and Saturday nights; with Friday and Saturday, Thursday and Friday
+// nights.
+func WeekendNightOf(day time.Weekday, weekend string) bool {
+	return WeekendDay((day+1)%7, weekend)
+}
+
+// WeekendNight is WeekendNightOf for the default weekend, Saturday and
+// Sunday: Friday and Saturday nights.
 func WeekendNight(day time.Weekday) bool {
-	return day == time.Friday || day == time.Saturday
+	return WeekendNightOf(day, WeekendSatSun)
 }
 
 type BedtimeState struct {

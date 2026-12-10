@@ -215,7 +215,7 @@ func TestKidsAccountApplyShareAndUndo(t *testing.T) {
 	if _, err := a.applyKids(ctx, first, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.undoKids(ctx, first, false); err != nil {
+	if _, err := a.undoKids(ctx, first, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	u, _ = a.users.User(ctx, first)
@@ -228,7 +228,7 @@ func TestKidsAccountApplyShareAndUndo(t *testing.T) {
 	if _, err := a.applyKids(ctx, first, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.undoKids(ctx, first, true); err != nil {
+	if _, err := a.undoKids(ctx, first, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	u, _ = a.users.User(ctx, first)
@@ -356,5 +356,151 @@ func TestKidsSwitchTakesTheOwnersTimeZone(t *testing.T) {
 	// A zone the viewer already has is never replaced.
 	if zoned, _ := a.prefillKidsTimezone(ctx, kid, "Africa/Cairo", now); zoned || a.safety.Get(kid).Timezone != far {
 		t.Fatalf("existing zone replaced: %q", a.safety.Get(kid).Timezone)
+	}
+}
+
+func TestWeekendForZone(t *testing.T) {
+	for zone, want := range map[string]string{
+		"Africa/Cairo":     core.WeekendFriSat,
+		"Asia/Riyadh":      core.WeekendFriSat,
+		"Asia/Qatar":       core.WeekendFriSat,
+		"Asia/Bahrain":     core.WeekendFriSat,
+		"Asia/Kuwait":      core.WeekendFriSat,
+		"Asia/Muscat":      core.WeekendFriSat,
+		"Asia/Baghdad":     core.WeekendFriSat,
+		"Asia/Amman":       core.WeekendFriSat,
+		"Asia/Damascus":    core.WeekendFriSat,
+		"Africa/Tripoli":   core.WeekendFriSat,
+		"Africa/Algiers":   core.WeekendFriSat,
+		"Africa/Khartoum":  core.WeekendFriSat,
+		"Asia/Aden":        core.WeekendFriSat,
+		"Asia/Jerusalem":   core.WeekendFriSat,
+		"Asia/Tel_Aviv":    core.WeekendFriSat,
+		"Asia/Dhaka":       core.WeekendFriSat,
+		" Africa/Cairo ":   core.WeekendFriSat,
+		"Asia/Dubai":       core.WeekendSatSun, // the UAE moved to Saturday and Sunday in 2022
+		"Europe/London":    core.WeekendSatSun,
+		"America/New_York": core.WeekendSatSun,
+		"":                 core.WeekendSatSun,
+		"Not/AZone":        core.WeekendSatSun,
+	} {
+		if got := weekendForZone(zone); got != want {
+			t.Errorf("weekendForZone(%q) = %q, want %q", zone, got, want)
+		}
+	}
+	for zone := range friSatWeekendZones {
+		if _, err := time.LoadLocation(zone); err != nil {
+			t.Errorf("%s is not a time zone: %v", zone, err)
+		}
+	}
+}
+
+func TestKidsSwitchPrefillsTheWeekendFromTheTimeZone(t *testing.T) {
+	a := setupTestAppOwner(t)
+	ctx := context.Background()
+	local, err := identity.NewLocal(a.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKid := func(name string) int64 {
+		t.Helper()
+		id, err := local.CreateViewer(ctx, name, "password-1234")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.users.RefreshViewers(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, "http://localhost/ether/api"+path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:1000"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Plex-Token", "test-owner")
+		r.Header.Set("X-Ether-Request", "1")
+		w := httptest.NewRecorder()
+		a.handler.ServeHTTP(w, r)
+		return w
+	}
+
+	// Cairo: Friday and Saturday, and undo takes it back.
+	cairo := newKid("cairokid")
+	path := "/safety/viewers/" + strconv.FormatInt(cairo, 10) + "/kids"
+	if w := call(http.MethodPost, path, `{"enabled":true,"timeZone":"Africa/Cairo"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"weekend"`) {
+		t.Fatalf("kids on: %d %s", w.Code, w.Body)
+	}
+	if got := a.safety.Get(cairo).Weekend; got != core.WeekendFriSat {
+		t.Fatalf("Cairo weekend = %q, want fri-sat", got)
+	}
+	if w := call(http.MethodPost, path, `{"enabled":false,"undo":true,"timeZone":"Africa/Cairo"}`); w.Code != http.StatusOK {
+		t.Fatalf("kids off: %d %s", w.Code, w.Body)
+	}
+	if got := a.safety.Get(cairo).Weekend; got != "" {
+		t.Fatalf("undo left weekend %q", got)
+	}
+
+	// London: Saturday and Sunday.
+	london := newKid("londonkid")
+	if w := call(http.MethodPost, "/safety/viewers/"+strconv.FormatInt(london, 10)+"/kids", `{"enabled":true,"timeZone":"Europe/London"}`); w.Code != http.StatusOK {
+		t.Fatalf("kids on: %d %s", w.Code, w.Body)
+	}
+	if got := a.safety.Get(london).Weekend; got != core.WeekendSatSun {
+		t.Fatalf("London weekend = %q, want sat-sun", got)
+	}
+
+	// The viewer's own zone wins over the console's, and a choice already
+	// made stays.
+	riyadh := newKid("riyadhkid")
+	if err := a.safety.Put(ctx, riyadh, safety.Policy{Timezone: "Asia/Riyadh"}); err != nil {
+		t.Fatal(err)
+	}
+	if set, err := a.prefillKidsWeekend(ctx, riyadh, "Europe/London"); err != nil || !set || a.safety.Get(riyadh).Weekend != core.WeekendFriSat {
+		t.Fatalf("viewer zone: set=%v err=%v weekend=%q", set, err, a.safety.Get(riyadh).Weekend)
+	}
+	chosen := newKid("chosenkid")
+	if err := a.safety.Put(ctx, chosen, safety.Policy{Weekend: core.WeekendSatSun}); err != nil {
+		t.Fatal(err)
+	}
+	if set, err := a.prefillKidsWeekend(ctx, chosen, "Africa/Cairo"); err != nil || set || a.safety.Get(chosen).Weekend != core.WeekendSatSun {
+		t.Fatalf("owner's choice replaced: set=%v err=%v weekend=%q", set, err, a.safety.Get(chosen).Weekend)
+	}
+
+	// Undo keeps a weekend the owner changed after the switch filled it.
+	if _, err := a.applyKids(ctx, chosen, ""); err != nil {
+		t.Fatal(err)
+	}
+	p := a.safety.Get(chosen)
+	p.Weekend = core.WeekendFriSat
+	if err := a.safety.Put(ctx, chosen, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.undoKids(ctx, chosen, true, "Europe/London"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.safety.Get(chosen).Weekend; got != core.WeekendFriSat {
+		t.Fatalf("undo cleared the owner's weekend: %q", got)
+	}
+}
+
+func TestKidsSuggestionsConsoleAPI(t *testing.T) {
+	a := setupTestAppOwner(t)
+	w := doAdminAPI(t, a, http.MethodGet, "/api/safety/viewers/kids/suggestions?type=movie&age=preschool&limit=500", "")
+	var out struct {
+		Items   []json.RawMessage `json:"items"`
+		Total   int               `json:"total"`
+		HasMore bool              `json:"hasMore"`
+		Age     string            `json:"age"`
+		Rating  string            `json:"rating"`
+		Tag     string            `json:"tag"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Items == nil || out.Age != "preschool" || out.Rating != "G" || out.Tag != "kids" {
+		t.Fatalf("suggestions: %d %s", w.Code, w.Body)
+	}
+	for _, bad := range []string{"?type=episode", "?type=movie&age=toddlers", "?type=movie&limit=501", "?type=movie&limit=0", "?type=show&offset=-1"} {
+		if w := doAdminAPI(t, a, http.MethodGet, "/api/safety/viewers/kids/suggestions"+bad, ""); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", bad, w.Code, w.Body)
+		}
 	}
 }

@@ -34,8 +34,8 @@ type KidsDefaults struct {
 	Rating            string
 	SchoolDayMinutes  int
 	WeekendMinutes    int
-	Bedtime           string // school nights, Sunday to Thursday
-	WeekendBedtime    string // Friday and Saturday nights
+	Bedtime           string // school nights
+	WeekendBedtime    string // weekend nights (see core.WeekendNightOf)
 	EpisodesInARow    int
 	Warnings          []LimitWarning
 	PausedStopMinutes int

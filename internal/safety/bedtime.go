@@ -55,6 +55,9 @@ func validateBedtime(b *core.Bedtime) error {
 			return fmt.Errorf("invalid bedtime timezone")
 		}
 	}
+	if !core.ValidWeekend(b.Weekend) {
+		return fmt.Errorf("weekend must be sat-sun or fri-sat")
+	}
 	for _, day := range b.Days {
 		if day < 0 || day > 6 {
 			return fmt.Errorf("bedtime days must be 0..6")
@@ -104,7 +107,7 @@ func BedtimeStatus(u *core.User, b *core.Bedtime, now time.Time) core.BedtimeSta
 			continue
 		}
 		start := start
-		if core.WeekendNight(date.Weekday()) {
+		if core.WeekendNightOf(date.Weekday(), b.Weekend) {
 			start = weekend
 		}
 		from := bedtimeInstant(date, start, loc)
@@ -152,18 +155,29 @@ func CheckBedtime(u *core.User, p Policy, now time.Time) error {
 	return nil
 }
 
+// PolicyBedtime is p's bedtime as it is evaluated and sent to apps: with
+// the policy time zone when the bedtime names none, and the viewer's
+// weekend. Nil when p has no bedtime.
+func PolicyBedtime(p Policy) *core.Bedtime {
+	if p.Bedtime == nil {
+		return nil
+	}
+	b := cloneBedtime(p.Bedtime)
+	if b.Timezone == "" {
+		b.Timezone = p.Timezone
+	}
+	b.Weekend = p.Weekend
+	return b
+}
+
 // PlaybackTimeState evaluates the single allowed-times policy. Old disjoint
 // hourly schedules remain exact until the owner replaces them with bedtime.
 func PlaybackTimeState(u *core.User, p Policy, now time.Time) core.BedtimeState {
 	if u == nil || u.IsOwner {
 		return core.BedtimeState{}
 	}
-	if p.Bedtime != nil {
-		b := *p.Bedtime
-		if b.Timezone == "" {
-			b.Timezone = p.Timezone
-		}
-		return BedtimeStatus(u, &b, now)
+	if b := PolicyBedtime(p); b != nil {
+		return BedtimeStatus(u, b, now)
 	}
 	if len(p.AllowedHours) == 0 {
 		return core.BedtimeState{}

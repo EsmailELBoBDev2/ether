@@ -275,6 +275,7 @@ app/vault_admin.go registerVaultAdmin GET /vault/import/{id} | read
 app/vault_admin.go registerVaultAdmin GET /vault/releases | read
 app/vault_admin.go registerVaultAdmin pattern pattern | mount
 app/vault_cluster.go clusterVault GET /private/vault/{key} | protocol
+app/viewer_safety_console.go viewerSafetyHandler GET /kids/suggestions | read
 app/viewer_safety_console.go viewerSafetyHandler GET /status | read
 app/viewer_safety_console.go viewerSafetyHandler GET /{id} | read
 availability/presentation.go Handler GET / | read

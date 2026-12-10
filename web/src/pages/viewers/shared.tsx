@@ -600,7 +600,7 @@ export function StreamRulesFields({
 export type SafetyPolicy = {
   bedtime?: {
     time: string;
-    /** Bedtime on Friday and Saturday nights; absent uses `time`. */
+    /** Bedtime on weekend nights (the nights before a weekend day); absent uses `time`. */
     weekendTime?: string;
     wakeTime: string;
     timezone: string;
@@ -628,10 +628,12 @@ export type SafetyPolicy = {
   downloadMaxHeight?: number;
   allowedHours: number[];
   timezone: string;
-  /** Daily watch time in minutes, Monday to Friday; 0 or absent is no limit. */
+  /** Daily watch time in minutes on school days; 0 or absent is no limit. */
   dailyMinutesSchoolDay?: number;
-  /** Daily watch time in minutes, Saturday and Sunday. */
+  /** Daily watch time in minutes on weekend days. */
   dailyMinutesWeekend?: number;
+  /** The weekend: "sat-sun" (the default, also for empty) or "fri-sat". */
+  weekend?: "" | "sat-sun" | "fri-sat";
   /** Titles in a row before a 30-minute break; 0 or absent is no limit. */
   episodesInARow?: number;
   /** Stop what is playing at bedtime instead of letting it finish. */

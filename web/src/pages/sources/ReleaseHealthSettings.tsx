@@ -1,12 +1,12 @@
 import {
-  Button,
   Input,
   SettingsRow as SwitchRow,
   Switch,
   Textarea,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { useState, type FormEvent } from "react";
+import { useRef, useState } from "react";
+import { SaveBar } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
 import { Section } from "../../components/layout";
 import { t } from "../../i18n";
@@ -40,6 +40,7 @@ export function ReleaseHealthSettings({
 }) {
   const [draft, setDraft] = useState<Partial<Draft>>({});
   const [saving, setSaving] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
   const current: Draft = {
     listText: saved?.blocklistUrls?.join("\n") ?? "",
     hubUrl: saved?.hubUrl ?? "",
@@ -52,8 +53,8 @@ export function ReleaseHealthSettings({
   const set = (patch: Partial<Draft>) => setDraft((previous) => ({ ...previous, ...patch }));
   const environment = t("Managed by an environment variable");
 
-  async function save(event: FormEvent) {
-    event.preventDefault();
+  async function save() {
+    if (!dirty || saving || !form.current?.reportValidity()) return;
     setSaving(true);
     try {
       await api.putSection("usenet", {
@@ -83,7 +84,14 @@ export function ReleaseHealthSettings({
 
   return (
     <Section id="release-health" title={t("Usenet release health")} bodyClassName="px-1 sm:px-4">
-      <form onSubmit={(event) => void save(event)} className="space-y-1">
+      <form
+        ref={form}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+        className="space-y-1"
+      >
         <fieldset disabled={saving}>
           {operatorLists && operatorLists.length > 0 && (
             <SettingsRow
@@ -164,12 +172,8 @@ export function ReleaseHealthSettings({
             onChange={(playEvents) => set({ playEvents })}
           />
         </fieldset>
-        <div className="flex justify-end px-4 pb-4 pt-2">
-          <Button type="submit" disabled={!dirty || saving}>
-            {t("Save changes")}
-          </Button>
-        </div>
       </form>
+      <SaveBar dirty={dirty} saving={saving} onSave={save} onDiscard={() => setDraft({})} />
     </Section>
   );
 }

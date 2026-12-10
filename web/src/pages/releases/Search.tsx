@@ -385,12 +385,7 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
 
   return (
     <>
-      <Section
-        title={t("Find a release")}
-        description={t(
-          "Search the indexers for one movie or episode and see every release, scored and judged exactly as playback would. Pin the one you want, or block a bad one.",
-        )}
-      >
+      <Section title={t("Find a release")}>
         <TitlePicker
           onPick={(k, n, picked) => {
             setProfile("");

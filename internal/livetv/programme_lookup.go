@@ -68,14 +68,14 @@ func (s *Service) ProgrammeByGUID(ctx context.Context, viewer *core.User, guid s
 	if found.ID != "" {
 		return found, nil
 	}
-	ctx, ready, err := s.withOnNowVirtual(ctx, virtual)
+	if len(virtual) == 0 {
+		return Programme{}, core.ErrNotFound
+	}
+	ctx, err = s.withVirtualGuide(ctx, virtual)
 	if err != nil {
 		return Programme{}, err
 	}
 	for _, c := range virtual {
-		if !ready[c.ID] {
-			continue
-		}
 		start, end := from, until
 		if c.Personal == nil {
 			s.virtualGuide.mu.RLock()

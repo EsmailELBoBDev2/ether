@@ -14,7 +14,6 @@ import { NowPlaying, ProtocolFilter, useNowView, ViewSwitch } from "./NowPlaying
 import { Recommendations, RecommendationPeriod } from "./Recommendations";
 import { Delivery } from "./Delivery";
 import { Viewing } from "./Viewing";
-import { fetchReleaseReports, Reports } from "./Reports";
 import { viewingQuery, type Play, type Summary, type ViewingFilter } from "./types";
 
 const TABS = localized(
@@ -26,7 +25,6 @@ const TABS = localized(
       { key: "delivery", label: t("Delivery") },
       { key: "experience", label: t("Experience") },
       { key: "recommendations", label: t("Recommendations") },
-      { key: "reports", label: t("Reports") },
     ] as const,
 );
 
@@ -94,14 +92,6 @@ export default function Activity() {
     },
     [query, historyTab],
   );
-  const reportsTab = tab === "reports";
-  const reports = useAsync(
-    async (signal) => (reportsTab ? fetchReleaseReports(signal) : undefined),
-    [reportsTab],
-  );
-  // The dashboard pushes the open count, so the badge needs no polling.
-  const openReports =
-    (dashboard?.sections["release-reports"] as { open?: number } | undefined)?.open ?? 0;
   const reloadViewing = () => {
     void summary.reload();
     void history.reload();
@@ -109,20 +99,13 @@ export default function Activity() {
 
   useLiveSessionsRefresh(sessions.reload, tab === "now" ? LIVE_SESSIONS_MS : 30_000);
   useInterval(reloadViewing, viewingTab ? 30_000 : null);
-  useInterval(() => void reports.reload(), reportsTab ? 30_000 : null);
 
   const live = sessions.data?.length;
   return (
     <DomainPage
       title={t("Activity")}
       base="/activity"
-      tabs={TABS.map((tab) =>
-        tab.key === "now" && live
-          ? { ...tab, count: live }
-          : tab.key === "reports" && openReports
-            ? { ...tab, count: openReports }
-            : tab,
-      )}
+      tabs={TABS.map((tab) => (tab.key === "now" && live ? { ...tab, count: live } : tab))}
       active={tab}
       // Every tab keeps its filters here, so its four KPIs open the page at the same place.
       tabActions={
@@ -135,7 +118,7 @@ export default function Activity() {
           <ExperiencePeriod />
         ) : tab === "recommendations" ? (
           <RecommendationPeriod viewers={viewers.data ?? []} />
-        ) : tab === "reports" ? null : (
+        ) : (
           <ViewingFilters value={filter} onChange={setFilter} viewers={viewers.data ?? []} />
         )
       }
@@ -170,8 +153,6 @@ export default function Activity() {
         <Experience />
       ) : tab === "recommendations" ? (
         <Recommendations viewers={viewers.data ?? []} />
-      ) : tab === "reports" ? (
-        <Reports state={reports} onChanged={() => void app?.refreshDashboard()} />
       ) : (
         <>
           {tab === "history" ? (

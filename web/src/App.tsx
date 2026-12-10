@@ -35,6 +35,7 @@ import {
   MonitorPlay,
   Network,
   Tags,
+  TriangleAlert,
   Tv,
   Users,
   Workflow,
@@ -97,6 +98,7 @@ import {
   type RouteDocumentTitle,
 } from "./lib/document-title";
 import { ADMIN_ROUTES, adminsCanOpen } from "./lib/admins";
+import { problemsBadgeCount, problemsSummaryOf } from "./lib/problems";
 import type { Bootstrap } from "./lib/types";
 import { theme } from "./theme";
 import Home from "./pages/Home";
@@ -121,6 +123,7 @@ const MaintenancePage = settingsPage("MaintenancePage");
 const ClusterPage = settingsPage("ClusterPage");
 const Setup = lazy(() => import("./pages/Setup"));
 const Activity = lazy(() => import("./pages/activity/Activity"));
+const Problems = lazy(() => import("./pages/problems/Problems"));
 const Notifications = lazy(() => import("./pages/notifications/Notifications"));
 const Flows = lazy(() => import("./pages/flows/Flows"));
 const LiveTV = lazy(() => import("./pages/livetv/LiveTV"));
@@ -163,6 +166,7 @@ const linkRender: LinkRender = ({ href, children, className, title, ariaCurrent,
 const NAV_ICONS = {
   Gauge,
   Activity: ActivityIcon,
+  TriangleAlert,
   Users,
   Library,
   Layers,
@@ -275,7 +279,7 @@ export function buildNavigation(
 
 /**
  * Count badges on sidebar icons (the sidebar has no badge slot of its own):
- * open viewer reports on Activity.
+ * open situations on Problems.
  */
 export function withNavBadges(
   groups: SidebarNavGroup[],
@@ -287,7 +291,7 @@ export function withNavBadges(
     items: g.items.map((item) => {
       const count = counts[item.href] ?? 0;
       if (count <= 0) return item;
-      const label = tn(count, "{count} open report", "{count} open reports");
+      const label = tn(count, "{count} open problem", "{count} open problems");
       return {
         ...item,
         icon: (
@@ -483,7 +487,13 @@ const BUILTIN_PAGES: Record<
   }
 > = {
   overview: { element: <Home /> },
-  activity: { element: <Activity />, suffix: "/:tab?" },
+  activity: {
+    element: <Activity />,
+    suffix: "/:tab?",
+    // Viewer reports moved to Problems; old links land on them there.
+    extra: [{ suffix: "/reports", element: <Navigate to="/problems?category=reports" replace /> }],
+  },
+  problems: { element: <Problems />, suffix: "/:ref?" },
   viewers: {
     element: <ViewersList />,
     extra: [
@@ -533,8 +543,7 @@ function CatalogRedirect() {
 
 function Shell() {
   const { boot, dashboard } = useApp();
-  const openReports =
-    (dashboard?.sections["release-reports"] as { open?: number } | undefined)?.open ?? 0;
+  const openProblems = problemsBadgeCount(problemsSummaryOf(dashboard?.sections));
   const ownerPath = useOwnerViewerPath();
   const location = useLocation();
   const isDesktop = useMediaQuery("(min-width: 1024px)");
@@ -602,7 +611,7 @@ function Shell() {
                 buildNavigation(navDescriptors, (href) =>
                   adminsCanOpen(boot.admins, ADMIN_ROUTES, href),
                 ),
-                { "/activity": openReports },
+                { "/problems": openProblems },
               )
         }
         pathname={location.pathname}

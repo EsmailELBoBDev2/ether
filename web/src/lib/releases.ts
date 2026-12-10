@@ -5,6 +5,9 @@ import type { QualityProfile, ResolverTrace, ReleasePreferenceResult } from "./t
 /** Release console API (/ether/api/releases): search, pins, blocklist, history. */
 
 export function releaseReasonLabel(reason: string): string {
+  if (reason === "skipped: Always Usenet only uses Usenet") {
+    return t("skipped: Always Usenet only uses Usenet");
+  }
   if (
     reason === "3D copies require Play Version" ||
     reason === "skipped: 3D copies require Play Version"

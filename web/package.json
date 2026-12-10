@@ -16,7 +16,7 @@
     "i18n": "node scripts/i18n.mjs"
   },
   "dependencies": {
-    "@braedonsaunders/appkit-ai": "^3.0.0",
+    "@braedonsaunders/appkit-ai": "^3.0.1",
     "@braedonsaunders/appkit-dashboard": "^4.0.0",
     "@braedonsaunders/appkit-i18n": "^0.2.0",
     "@braedonsaunders/appkit-tokens": "^0.2.0",
@@ -66,9 +66,6 @@
   "pnpm": {
     "overrides": {
       "dompurify": ">=3.4.17"
-    },
-    "patchedDependencies": {
-      "@braedonsaunders/appkit-ai@3.0.0": "patches/@braedonsaunders__appkit-ai@3.0.0.patch"
     }
   }
 }

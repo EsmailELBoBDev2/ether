@@ -88,9 +88,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	caps := s.clientCapsForKey(pr, t.Key)
 	var warmRelease string
 	if ps == nil && !resumed.ok && pr.User != nil {
-		if source, ok := s.playback().(interface {
-			WarmProbeRelease(*frontend.User, frontend.ClientCaps, frontend.RatingKey) (frontend.MediaInfo, string, bool)
-		}); ok {
+		if source, ok := s.playback().(frontend.WarmReleaseProber); ok {
 			if warm, id, found := source.WarmProbeRelease(pr.User, caps, t.Key); found {
 				info, warmRelease = warm, id
 			}

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -30,17 +29,6 @@ type viewerRef struct {
 type parentRuleError struct{ msg string }
 
 func (e parentRuleError) Error() string { return e.msg }
-
-// viewerDisplayName is the name the console shows for u.
-func viewerDisplayName(u *core.User) string {
-	if u == nil {
-		return ""
-	}
-	if name := strings.TrimSpace(u.Title); name != "" {
-		return name
-	}
-	return strings.TrimSpace(u.Username)
-}
 
 // isKidsAccount reports whether viewerID is a Kids account now.
 func (a *App) isKidsAccount(ctx context.Context, viewerID int64) (bool, error) {

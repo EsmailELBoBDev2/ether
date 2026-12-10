@@ -167,11 +167,11 @@ type Deps struct {
 	StremioPortalURL   func(context.Context, *http.Request) (string, error)
 	WatchTogether      WatchTogetherRooms
 	// MyKids backs a parent's "My kids" section on /ether/me. Nil hides it.
-	MyKids             MyKids
-	CreateDLNAGuest    func(context.Context) (*core.Viewer, error)
-	LocalIdentity      *identity.Local
-	IdentityGrants     *identity.Grants
-	IdentityLimiter    *identity.LoginLimiter
+	MyKids          MyKids
+	CreateDLNAGuest func(context.Context) (*core.Viewer, error)
+	LocalIdentity   *identity.Local
+	IdentityGrants  *identity.Grants
+	IdentityLimiter *identity.LoginLimiter
 	// OwnerCredentialChanged runs after an owner local sign-in, setup and
 	// any local password change (the app refreshes the owner's recovery
 	// sign-in from it). Nil does nothing.

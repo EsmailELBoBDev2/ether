@@ -40,7 +40,15 @@ func claimHealthAttempt(ctx context.Context) bool {
 	if core.IsSpeculative(ctx) && int64(speculativeHealthAttempts) < limit {
 		limit = int64(speculativeHealthAttempts)
 	}
-	return budget.Add(1) <= limit
+	for {
+		used := budget.Load()
+		if used >= limit {
+			return false
+		}
+		if budget.CompareAndSwap(used, used+1) {
+			return true
+		}
+	}
 }
 
 // launchValidation runs one candidate check in its own goroutine: a
@@ -77,6 +85,13 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		// Retire the losing open before publishing its result: a timeout must
 		// not let the next on-demand candidate start beside it.
 		cancel()
+		// A quota refusal did not check the media. Leave the health check slot
+		// available for the next copy or the next release.
+		if errors.Is(mv.err, core.ErrBudgetExhausted) && !mv.healthChecked {
+			if attempts, ok := parent.Value(healthAttemptsKey{}).(*atomic.Int64); ok {
+				attempts.Add(-1)
+			}
+		}
 		return mv
 	}
 

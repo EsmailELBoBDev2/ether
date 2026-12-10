@@ -389,7 +389,10 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 	attempts := &atomic.Int64{}
 	ctx = context.WithValue(ctx, healthAttemptsKey{}, attempts)
 	width := min(race, 4)
-	limit := min(len(cands), maxHealthAttempts)
+	limit := len(cands)
+	if core.IsSpeculative(ctx) {
+		limit = min(limit, maxHealthAttempts)
+	}
 	var transient error
 	budgetHit := false
 	for base := 0; base < limit && !core.PlaybackAudioSearch(ctx).Exhausted(); {

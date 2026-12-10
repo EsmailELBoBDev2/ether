@@ -394,8 +394,10 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 				if ctx.Err() != nil {
 					return nil, "", ctx.Err()
 				}
+				alternate := fallback.release()
+				defer vault.Hold(m.opts.Vault, alternate.ID, nzbFlightKey(alternate), alternate.ContentID)()
 				var nextErr error
-				data, nextErr = m.FetchNZB(grabCtx, fallback.release())
+				data, nextErr = m.FetchNZB(grabCtx, alternate)
 				if nextErr == nil {
 					err = nil
 					break

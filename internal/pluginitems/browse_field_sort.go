@@ -74,11 +74,11 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 			return sql, args
 		}
 		if plan.collectionDriver != nil {
-			from := collectionFacetEntries(isPG, plan.collectionDriver.cteSQL)
-			fields := " CROSS JOIN plugin_collection_fields f ON f.collection_id=r.collection_id AND f.item_ref=r.item_ref"
 			if isPG {
-				fields = " CROSS JOIN LATERAL (SELECT * FROM plugin_collection_fields WHERE collection_id=r.collection_id AND item_ref=r.item_ref OFFSET 0) f"
+				return postgresCollectionFacetFieldPage(plan, field, projection, fieldWhere, fieldArgs, dir, limit, offset, len(boundaryOffset) > 0)
 			}
+			from := collectionFacetEntries(false, plan.collectionDriver.cteSQL)
+			fields := " CROSS JOIN plugin_collection_fields f ON f.collection_id=r.collection_id AND f.item_ref=r.item_ref"
 			where := "r.live=1 AND " + fieldWhere + " AND " + plan.baseWhere
 			args := append(append([]any(nil), plan.collectionDriver.cteArgs...), plan.collectionID)
 			args = append(args, fieldArgs...)
@@ -173,6 +173,32 @@ func fieldSortPageSQL(isPG bool, plan browseQueryPlan, field indexedBrowseSort, 
 		fieldWhere += " AND i.item_ref = f.item_ref AND " + where
 	}
 	return "SELECT " + cols + ", " + value + " FROM " + from + " WHERE " + fieldWhere + order, append(args, limit)
+}
+
+// Sort narrow keys first so admission can stop once it has a page. The
+// OFFSET 0 fences keep the ordered stream and the per-key visibility
+// probes intact on PostgreSQL. Hydrate only the admitted page.
+func postgresCollectionFacetFieldPage(plan browseQueryPlan, field indexedBrowseSort, projection, fieldWhere string, fieldArgs []any, dir string, limit, offset int, keysOnly bool) (string, []any) {
+	value := "f." + field.column
+	order := " ORDER BY " + value + " " + dir + ", f.item_ref " + dir
+	sorted := "SELECT f.item_ref, " + value + " FROM (" + plan.collectionDriver.cteSQL + ") facet" +
+		" CROSS JOIN LATERAL (SELECT f.item_ref, " + value + " FROM plugin_collection_fields f" +
+		" WHERE f.collection_id=? AND f.item_ref=facet.item_ref AND " + fieldWhere + " OFFSET 0) f" + order + " OFFSET 0"
+	from := collectionEntryJoin(true, "plugin_collection_items r")
+	page := "SELECT f.item_ref, " + value + " FROM (" + sorted + ") f WHERE EXISTS (SELECT 1 FROM " + from +
+		" WHERE r.collection_id=? AND r.item_ref=f.item_ref AND r.live=1 AND " + plan.baseWhere + " LIMIT 1 OFFSET 0)" +
+		order + " LIMIT ? OFFSET ?"
+	args := append(append([]any(nil), plan.collectionDriver.cteArgs...), plan.collectionID)
+	args = append(args, fieldArgs...)
+	args = append(args, plan.collectionID)
+	args = append(args, plan.baseArgs...)
+	args = append(args, limit, offset)
+	if keysOnly {
+		return page, args
+	}
+	from = collectionEntryJoin(true, "page f CROSS JOIN LATERAL (SELECT * FROM plugin_collection_items WHERE collection_id=? AND item_ref=f.item_ref LIMIT 1) r")
+	return "WITH page AS MATERIALIZED (" + page + ") SELECT " + projection + ", " + value + " FROM " + from + order,
+		append(args, plan.collectionID)
 }
 
 func (s *Service) browseIndexedField(ctx context.Context, q BrowseQuery, plan browseQueryPlan, tally browseTallyInfo, field indexedBrowseSort, cur browseCursor, hasFacets bool, parentRef, level string, desc bool, limit int) (BrowsePage, error) {

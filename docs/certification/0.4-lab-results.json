@@ -131,7 +131,7 @@
             "skip_intro": "fail",
             "subtitles": "pass",
             "live_tv": "—",
-            "quick_connect": "—"
+            "quick_connect": "pass"
           }
         }
       ]

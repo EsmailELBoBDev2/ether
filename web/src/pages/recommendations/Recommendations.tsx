@@ -78,6 +78,9 @@ import { useAsync } from "../../lib/hooks";
 import {
   PAGE_HOME,
   FEATURED_BANNER,
+  MAX_ROWS_PER_LIBRARY_ROW,
+  fillLibrary,
+  rowScopeLibraries,
   SEASONAL,
   defaultSeasonal,
   audienceNeedsViewer,
@@ -1065,19 +1068,19 @@ function PageEditor({
   );
   const savedIds = useMemo(() => new Set(saved?.rows.map((r) => r.id) ?? []), [saved]);
 
-  const nameOf = (row?: PageRow) => {
+  const nameOf = (row?: PageRow, library?: string) => {
     if (!row) return t("Row");
     const source = sourceByKind.get(row.source.kind);
     if (row.source.kind === "picked-by-ether") return t("Picked by Ether");
     const collection = row.source.collectionId ?? row.source.params?.collection;
     const previewRow = preview?.rows?.find((entry) => entry.rowId === row.id);
     return (
-      row.name ||
+      fillLibrary(row.name ?? "", library) ||
       (collection &&
         (collectionById.get(collection)?.name ??
           source?.collectionNames?.[collection] ??
           source?.refs?.find((ref) => ref.value === collection)?.label)) ||
-      (previewRow && previewRowName(previewRow, source?.title)) ||
+      (previewRow && fillLibrary(previewRowName(previewRow, source?.title), library)) ||
       (row.source.kind === "continue" ? t("Continue Watching") : source?.title) ||
       t("Row")
     );
@@ -1093,23 +1096,30 @@ function PageEditor({
         const shown = matches.filter((row) => !row.ghost);
         if (shown.length) return shown;
         if (matches[0]) return [matches[0]];
-        return [
-          {
-            hubId: stored.id,
-            rowId: stored.id,
-            mode: stored.placement.mode,
-            ghost: true,
-            look: stored.look,
-            personal: false,
-            present: {},
-            kind: stored.source.kind,
-            title: nameOf(stored),
-            items: [],
-          },
-        ];
+        const source = sourceByKind.get(stored.source.kind);
+        const scoped =
+          stored.scope.perLibrary && !isLibraryPage
+            ? rowScopeLibraries(stored.scope, libraries, source).slice(0, MAX_ROWS_PER_LIBRARY_ROW)
+            : [];
+        return (scoped.length ? scoped : [undefined]).map((library) => ({
+          hubId: library ? `${stored.id}@${library.id}` : stored.id,
+          rowId: stored.id,
+          library: library?.id,
+          mode: stored.placement.mode,
+          ghost: true,
+          look: stored.look,
+          personal: Boolean(source?.personal),
+          present: {},
+          kind: stored.source.kind,
+          title:
+            library && !stored.name
+              ? `${nameOf(stored)} ${library.name}`
+              : nameOf(stored, library?.name),
+          items: [],
+        }));
       })
       .map((row, index) => ({ row, index, position: index + 1 }));
-  }, [preview, previewPage, sourceByKind, collectionById, editingFor]);
+  }, [preview, previewPage, sourceByKind, collectionById, editingFor, libraries, isLibraryPage]);
 
   // Links from Collections and library tabs: ?row= opens a row, ?add= a new one.
   const handledLink = useRef<string | null>(null);
@@ -2712,7 +2722,9 @@ function PageEditor({
     }
     const split = row.rowId && (rotatingInstances.get(row.rowId) ?? 0) > 1;
     const source = sourceByKind.get(row.kind);
-    return split ? row.title : previewRowName(row, stored?.name ? undefined : source?.title);
+    const library = libraries.find((library) => library.id === row.library)?.name;
+    const title = split ? row.title : previewRowName(row, stored?.name ? undefined : source?.title);
+    return fillLibrary(title, library) || nameOf(stored, library);
   };
   const pickedHideLabel = (row: PreviewRow, viewer: string) =>
     t("Stop picking {row} for {viewer}", { row: row.title, viewer });

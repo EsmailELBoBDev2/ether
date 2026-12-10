@@ -72,6 +72,40 @@ describe("Recommendations designer", () => {
     expect(screen.getByRole("heading", { name: "Home Screens" })).toBeInTheDocument();
   });
 
+  it("keeps presentation and draft titles in step while a preview is loading", async () => {
+    await home();
+    const preview = vi.spyOn(api, "previewPage").mockImplementation(() => new Promise(() => {}));
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Add a row" }));
+      const drawer = within(await screen.findByRole("dialog", {}, WAIT));
+      fireEvent.click(await drawer.findByRole("button", { name: "Something Different" }, WAIT));
+      fireEvent.change(drawer.getByRole("textbox", { name: "Name for this row" }), {
+        target: { value: "Picks {library}" },
+      });
+      const combined = drawer.getByRole("radio", { name: "One combined row" });
+      const perLibrary = drawer.getByRole("radio", { name: "One row per library" });
+      expect(combined).toBeChecked();
+      expect(drawer.getByText(/Adds one row/)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Edit Picks", exact: true })).toBeVisible();
+
+      fireEvent.click(perLibrary);
+      expect(perLibrary).toBeChecked();
+      expect(combined).not.toBeChecked();
+      expect(drawer.getByText(/3 rows kept together/)).toBeVisible();
+      expect(drawer.getByText(/Adds 3 rows/)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Edit Picks Movies", exact: true })).toBeVisible();
+      expect(screen.queryByText("Picks {library}")).toBeNull();
+
+      fireEvent.click(combined);
+      expect(combined).toBeChecked();
+      expect(drawer.getByText("One row mixing the libraries.")).toBeVisible();
+      expect(drawer.getByText(/Adds one row/)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Edit Picks", exact: true })).toBeVisible();
+    } finally {
+      preview.mockRestore();
+    }
+  });
+
   it("clears rows on each viewer switch and ignores a superseded preview", async () => {
     await home();
     const build = screen.getByRole("region", { name: "#1: Continue Watching" });

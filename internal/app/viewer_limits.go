@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"crypto/rand"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -102,7 +101,8 @@ func (a *App) stopForLimit(ctx context.Context, viewerID int64, act safety.Limit
 // stopMessageDelay lets a player leave its playback screen before a stop's
 // reason arrives. Jellyfin Web closes an open dialog when playback stops
 // (its way back out of the player), so a message sent first is never seen
-// and the player stays on a black screen.
+// and the player stays on a black screen. Vela is the exception: it gets
+// the reason just before the stop, so its ended event carries it.
 const stopMessageDelay = 1500 * time.Millisecond
 
 // stopThenMessage runs stop, then shows text, kept up until dismissed, on
@@ -113,17 +113,24 @@ func (a *App) stopThenMessage(ctx context.Context, playID string, viewerID, acto
 	if a != nil && a.frontends != nil && a.frontends.broker != nil {
 		targets = a.frontends.broker.PlaybackSessions(playID)
 	}
+	var vela, later []frontend.Session
+	for _, s := range targets {
+		if s.Protocol == "vela" {
+			vela = append(vela, s)
+		} else {
+			later = append(later, s)
+		}
+	}
+	if text != "" && len(vela) > 0 {
+		a.frontends.broker.MessageSessions(ctx, vela, actorID, text, true)
+		a.alertViewer(viewerID, kind, text)
+	}
 	err := stop()
-	if text == "" || len(targets) == 0 {
+	if text == "" || len(later) == 0 {
 		return err
 	}
-	vela := slices.ContainsFunc(targets, func(s frontend.Session) bool { return s.Protocol == "vela" })
 	time.AfterFunc(stopMessageDelay, func() {
-		bg := context.WithoutCancel(ctx)
-		a.frontends.broker.MessageSessions(bg, targets, actorID, text, true)
-		if vela {
-			a.alertViewer(viewerID, kind, text)
-		}
+		a.frontends.broker.MessageSessions(context.WithoutCancel(ctx), later, actorID, text, true)
 	})
 	return err
 }

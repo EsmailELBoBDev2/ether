@@ -3,6 +3,7 @@ package mediabrowser
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -23,9 +24,9 @@ import (
 // base is a field, not an embedding: embedding frontendtest.Sessions would
 // hide its Sessions method behind a field of the same name.
 type tileSessions struct {
-	base  frontendtest.Sessions
-	offer bool
-	cold  bool
+	base        frontendtest.Sessions
+	offer       bool
+	coldRuntime time.Duration
 }
 
 func (s tileSessions) Markers(ctx context.Context, a frontend.SessionAccess, id string) (frontend.SessionMarkers, error) {
@@ -86,14 +87,14 @@ func (t tileSessions) TrickplayOffer(context.Context, frontend.SessionAccess, co
 	if !t.offer {
 		return frontend.TrickplayOffer{}, false
 	}
-	if t.cold {
-		return frontend.DescribeTrickplay(6176950*time.Millisecond, 10*time.Second, 320)
+	if t.coldRuntime > 0 {
+		return frontend.DescribeTrickplay(t.coldRuntime, 10*time.Second, 320)
 	}
 	return frontend.TrickplayOffer{Width: 320, Height: 180, Columns: 10, Rows: 10, Count: 4, Interval: 10e9, Bandwidth: 8000}, true
 }
 
 func (t tileSessions) TrickplaySheet(context.Context, frontend.SessionAccess, core.RatingKey, int) ([]byte, error) {
-	if t.cold {
+	if t.coldRuntime > 0 {
 		return nil, frontend.ErrNotAvailable
 	}
 	return []byte{0xff, 0xd8, 0xff, 0xd9}, nil
@@ -169,6 +170,12 @@ func (a trickplayArtwork) Read(context.Context, frontend.ArtworkRequest, fronten
 	return a.jpeg, "image/jpeg", nil
 }
 
+type findroidTiles struct{ *tileSessions }
+
+func (findroidTiles) SourceTrickplay(context.Context, *core.PlaySession, bool, *time.Duration) bool {
+	return true
+}
+
 func TestFindroidColdTrickplayPrefetch(t *testing.T) {
 	const key = core.RatingKey(5)
 	still := image.NewRGBA(image.Rect(0, 0, 320, 180))
@@ -177,31 +184,55 @@ func TestFindroidColdTrickplayPrefetch(t *testing.T) {
 	if err := jpeg.Encode(&jpegStill, still, nil); err != nil {
 		t.Fatal(err)
 	}
+	sessions := &tileSessions{}
 	host := frontend.Host{
 		Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 1}, nil }},
-		Sessions: tileSessions{offer: true, cold: true},
+		Experience: frontendtest.Experience{ItemFunc: func(context.Context, frontend.ItemRequest) (frontend.ItemDetail, error) {
+			return frontend.ItemDetail{Title: frontend.Title{Key: key, Type: "movie", Title: "Sicario", Runtime: 122 * time.Minute}}, nil
+		}},
+		Sessions: findroidTiles{sessions},
 		Artwork:  trickplayArtwork{jpeg: jpegStill.Bytes()},
 	}
 	inst, err := mount(t.Context(), host, "test", "jellyfin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for index := range 64 {
-		path := fmt.Sprintf("/jellyfin/Videos/%s/Trickplay/320/%d.jpg", ids.RatingKeyGUID(key), index)
-		r := httptest.NewRequest(http.MethodGet, path, nil)
+	request := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/jellyfin"+path, nil)
 		r.Header.Set("Authorization", `MediaBrowser Client="Findroid", Device="TX1", DeviceId="tx1", Version="1.2.0", Token="grant"`)
 		w := httptest.NewRecorder()
 		inst.Handler().ServeHTTP(w, r)
-		if index == 63 { // Only the single extra Findroid request is accepted.
+		return w
+	}
+	id := ids.RatingKeyGUID(key)
+	detail := request("/Items/" + id)
+	var dto struct {
+		Trickplay map[string]map[string]struct{ ThumbnailCount, TileWidth, TileHeight int }
+	}
+	if err := json.Unmarshal(detail.Body.Bytes(), &dto); detail.Code != http.StatusOK || err != nil {
+		t.Fatalf("detail status = %d, decode error = %v", detail.Code, err)
+	}
+	offer := dto.Trickplay[id]["320"]
+	if offer.ThumbnailCount != 732 || offer.TileWidth != 5 || offer.TileHeight != 2 {
+		t.Fatalf("catalog offer = %+v", offer)
+	}
+	// The selected lab release is shorter than the pre-play catalog offer.
+	sessions.offer = true
+	sessions.coldRuntime = 7280342 * time.Millisecond
+	per := offer.TileWidth * offer.TileHeight
+	extra := (offer.ThumbnailCount + per - 1) / per
+	for _, index := range []int{39, 55, extra - 2, extra - 1, extra, extra + 1} {
+		w := request(fmt.Sprintf("/Videos/%s/Trickplay/320/%d.jpg", id, index))
+		if index > extra {
 			if w.Code != http.StatusNotFound {
-				t.Fatalf("extra sheet status = %d", w.Code)
+				t.Fatalf("out-of-range sheet status = %d", w.Code)
 			}
 			break
 		}
 		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "image/jpeg" {
 			t.Fatalf("sheet %d status = %d, headers = %v", index, w.Code, w.Header())
 		}
-		if index == 42 { // 1:11:17 at ten seconds per frame and ten frames per sheet.
+		if index == 39 || index == 55 { // The two positions sampled in the first lab scrub.
 			img, err := jpeg.Decode(w.Body)
 			if err != nil || img.Bounds().Size() != image.Pt(1600, 360) {
 				t.Fatalf("far sheet geometry: %v, %v", img, err)

@@ -144,13 +144,15 @@ func observeProblemEvent(ctx context.Context, eng *problems.Engine, ev events.En
 		}
 		return
 	}
+	// Source and server events are few and may be followed at once by their
+	// recovery, so they are written before the next event is handled.
 	sig, recovered, ok := problems.EventSignal(ev)
 	switch {
 	case !ok:
 	case recovered:
 		eng.Recovered(ctx, sig)
 	default:
-		eng.Observe(sig)
+		eng.Record(ctx, sig)
 	}
 }
 
@@ -314,6 +316,9 @@ func (a *App) serveProblems(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		problemError(w, http.StatusInternalServerError, "problems", "Problems couldn't be read.")
 		return
+	}
+	if list == nil {
+		list = []problems.Situation{}
 	}
 	libJSON(w, http.StatusOK, problemsPage{Situations: list, Summary: eng.Summary()})
 }

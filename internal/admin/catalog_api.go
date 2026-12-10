@@ -662,6 +662,47 @@ func (h *Handler) handleImage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleRemoteImage reuses the guarded artwork cache for console images from
+// services and feeds. The JSON request goes through the console auth and CSRF checks.
+func (h *Handler) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
+	access, _ := RequestAccess(r.Context())
+	if !access.Owner && !access.Admins {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "sign in with an owner account")
+		return
+	}
+	var request struct {
+		URL string `json:"url"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := decodeJSON(r, &request); err != nil || len(request.URL) > 8192 {
+		writeError(w, http.StatusBadRequest, "bad_image", errBadImagePath.Error())
+		return
+	}
+	u, err := url.Parse(request.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		writeError(w, http.StatusBadRequest, "bad_image", errBadImagePath.Error())
+		return
+	}
+	images, ok := h.deps.Images.(interface {
+		GetUntrustedURL(context.Context, string) ([]byte, string, error)
+	})
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "could not fetch the image")
+		return
+	}
+	u.Fragment = ""
+	data, contentType, err := images.GetUntrustedURL(r.Context(), u.String())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "upstream", "could not fetch the image")
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Security-Policy", imageCSP)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	_, _ = w.Write(data)
+}
+
 // imageCSP sandboxes proxied images: an SVG opened directly cannot run
 // script or load anything.
 const imageCSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"

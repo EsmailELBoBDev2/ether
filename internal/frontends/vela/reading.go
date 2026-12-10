@@ -350,12 +350,15 @@ func (i *instance) storeReadTicket(token string, entry *readTicket, now time.Tim
 
 func (i *instance) lookupReadTicket(token string, now time.Time) *readTicket {
 	i.readMu.Lock()
-	defer i.readMu.Unlock()
 	entry := i.readTickets[token]
-	if entry == nil || !entry.expiresAt.After(now) {
-		return nil
+	if entry == nil || entry.expiresAt.After(now) {
+		i.readMu.Unlock()
+		return entry
 	}
-	return entry
+	delete(i.readTickets, token)
+	i.readMu.Unlock()
+	entry.close()
+	return nil
 }
 
 func (i *instance) touchReadTicket(token string, entry *readTicket, now time.Time) bool {

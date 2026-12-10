@@ -17,7 +17,6 @@ import {
   ListChecks,
   Folder,
   Heart,
-  Layers,
   LayoutGrid,
   LayoutTemplate,
   Pencil,
@@ -200,12 +199,12 @@ export default function CollectionsGallery({
     {
       key: "shared",
       label: t("Your library"),
-      collections: items.filter((c) => !c.builtIn && !c.ownerUserId),
+      collections: items.filter((c) => !c.builtIn && !c.ownerUserId && !c.rowPluginId),
     },
     {
       key: "viewers",
       label: t("Viewers’ own collections"),
-      collections: items.filter((c) => !c.builtIn && c.ownerUserId),
+      collections: items.filter((c) => !c.builtIn && c.ownerUserId && !c.rowPluginId),
     },
     {
       key: "built-in",
@@ -221,15 +220,26 @@ export default function CollectionsGallery({
   const ordered = collectionGroups.flatMap((group) => group.collections);
   const selected = ordered.find((c) => c.id === params.get("collection"));
   const selectMode = selecting;
-  const posterIds = items.flatMap((c) => (c.id ? [c.id] : []));
   const visibleDrafts =
     filter !== "all"
       ? []
       : drafts.filter(({ draft }) =>
           match({ ...draft.value, name: draft.value.name || t("Untitled collection") }),
         );
-  const matchedIds = collectionGroups.flatMap((group) =>
-    group.collections.toSorted(byFavorite).flatMap((c) => (c.id ? [c.id] : [])),
+  const sections = collectionGroups
+    .filter((group) => group.collections.length)
+    .map((group) => ({
+      ...group,
+      ...groupPosters(group.collections.toSorted(byFavorite)),
+    }));
+  const matchedIds = ordered.flatMap((c) => (c.id ? [c.id] : []));
+  const visibleIds = sections.flatMap(({ key, loose, folders }) =>
+    [
+      ...loose,
+      ...folders.flatMap((folder) =>
+        collapsedFolders.has(folderId(key, folder.name)) ? [] : folder.items,
+      ),
+    ].flatMap((c) => (c.id ? [c.id] : [])),
   );
   const selectedItems = items.filter((c) => c.id && checked.has(c.id));
   const deletableItems = selectedItems.filter((c) => !c.builtIn);
@@ -266,7 +276,7 @@ export default function CollectionsGallery({
     ? {
         checked,
         busy,
-        toggle: (id, range) => toggleChecked(id, matchedIds, range),
+        toggle: (id, range) => toggleChecked(id, visibleIds, range),
       }
     : undefined;
   const bulkAct = async (action: CollectionBulkAction) => {
@@ -361,21 +371,25 @@ export default function CollectionsGallery({
     }
   };
 
+  const renderPoster = (collection: CollectionSpec) => (
+    <CollectionPoster
+      key={collection.id}
+      collection={collection}
+      favorites={favorites}
+      owner={collection.ownerUserId ? viewerName(collection.ownerUserId) : undefined}
+      selected={selected?.id === collection.id}
+      selection={selection}
+      onSelect={select}
+      onEditArtwork={() => edit(collection, "artwork")}
+    />
+  );
+
   return (
     <>
       <Workspace
         title={t("Collections")}
         actions={
           <>
-            <Button
-              variant={selectMode ? "secondary" : "outline"}
-              size="sm"
-              aria-pressed={selectMode}
-              disabled={busy || !mine.length}
-              onClick={() => (selectMode ? clearSelection() : setSelecting(true))}
-            >
-              <ListChecks size={14} /> {t("Select")}
-            </Button>
             {!selectMode && (
               <>
                 <Button variant="outline" size="sm" asChild>
@@ -396,327 +410,262 @@ export default function CollectionsGallery({
             )}
           </>
         }
-        asideLabel={t("Collection library")}
-        asideClassName="max-lg:max-h-[45vh]"
-        aside={
-          <>
-            {selectMode && (
-              <BulkBar
-                count={selectedItems.length}
-                busy={busy}
-                label={t("Collection actions")}
-                onClear={clearSelection}
+      >
+        <div data-workspace-scroll="" className="app-scroll min-h-0 flex-1 overflow-y-auto">
+          {selectMode && (
+            <BulkBar
+              count={selectedItems.length}
+              busy={busy}
+              label={t("Collection actions")}
+              onClear={clearSelection}
+            >
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || !selectedItems.length}
+                onClick={() => void bulkAct("rebuild")}
               >
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy || !selectedItems.length}
-                  onClick={() => void bulkAct("rebuild")}
-                >
-                  <RefreshCw size={14} /> {t("Rebuild")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy || !selectedItems.length}
-                  onClick={() =>
-                    navigate(
-                      selectedItems.length === 1
-                        ? addToPageHref(selectedItems[0]!.id!)
-                        : addCollectionsToPageHref(selectedItems.map((c) => c.id!)),
-                    )
-                  }
-                >
-                  <Plus size={14} /> {t("Add to a page…")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  disabled={busy || !deletableItems.length}
-                  onClick={() => void bulkAct("delete")}
-                >
-                  <Trash2 size={14} /> {t("Delete")}
-                </Button>
-              </BulkBar>
-            )}
-            <PanelHead>
-              <div className="flex items-center gap-1.5">
-                <div className="relative min-w-0 flex-1">
-                  <Search
-                    size={13}
-                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
-                    aria-hidden
-                  />
-                  <Input
-                    type="search"
-                    value={q}
-                    disabled={selectMode && busy}
-                    onChange={(e) => {
-                      resetSelection();
-                      setQ(e.currentTarget.value);
-                      if (params.has("collection")) {
-                        const next = new URLSearchParams(params);
-                        next.delete("collection");
-                        setParams(next, { replace: true });
-                      }
-                    }}
-                    placeholder={t("Find a collection…")}
-                    aria-label={t("Search collections")}
-                    className="h-8 pl-7 text-sm"
-                  />
-                </div>
-                <ToolbarPicker
-                  ariaLabel={t("Collection visibility")}
-                  value={filter}
+                <RefreshCw size={14} /> {t("Rebuild")}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || !selectedItems.length}
+                onClick={() =>
+                  navigate(
+                    selectedItems.length === 1
+                      ? addToPageHref(selectedItems[0]!.id!)
+                      : addCollectionsToPageHref(selectedItems.map((c) => c.id!)),
+                  )
+                }
+              >
+                <Plus size={14} /> {t("Add to a page…")}
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={busy || !deletableItems.length}
+                onClick={() => void bulkAct("delete")}
+              >
+                <Trash2 size={14} /> {t("Delete")}
+              </Button>
+            </BulkBar>
+          )}
+          <PanelHead className="px-4 pt-3 sm:px-6">
+            <div className="flex flex-wrap items-center gap-2 pb-3">
+              <div className="relative min-w-44 flex-1 sm:max-w-xs">
+                <Search
+                  size={13}
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
+                  aria-hidden
+                />
+                <Input
+                  type="search"
+                  value={q}
                   disabled={selectMode && busy}
-                  onChange={(value) => {
+                  onChange={(e) => {
                     resetSelection();
-                    setFilter(value);
+                    setQ(e.currentTarget.value);
+                    if (params.has("collection")) {
+                      const next = new URLSearchParams(params);
+                      next.delete("collection");
+                      setParams(next, { replace: true });
+                    }
                   }}
-                  options={[
-                    { value: "all", label: t("All collections") },
-                    { value: "shown", label: t("Shown in Collections") },
-                    { value: "hidden", label: t("Hidden from Collections") },
-                  ]}
+                  placeholder={t("Find a collection…")}
+                  aria-label={t("Search collections")}
+                  className="h-8 pl-7 text-sm"
                 />
               </div>
-              {selectMode && (
-                <label className="flex w-fit cursor-pointer items-center gap-2 pb-2 text-xs text-fg">
-                  <Checkbox
-                    checked={matchedIds.length > 0 && selectedItems.length === matchedIds.length}
-                    disabled={busy || matchedIds.length === 0}
-                    ref={(el) => {
-                      if (el)
-                        el.indeterminate =
-                          selectedItems.length > 0 && selectedItems.length < matchedIds.length;
-                    }}
-                    onChange={(e) => {
-                      selectionAnchor.current = null;
-                      setChecked(new Set(e.currentTarget.checked ? matchedIds : []));
-                    }}
-                  />
-                  {t("Select all matches")}
-                </label>
-              )}
-            </PanelHead>
-            <div
-              className={cn(
-                "app-scroll min-h-0 flex-1 space-y-4 overflow-y-auto p-2 sm:p-3",
-                selectMode && "pb-28 max-lg:pb-3",
-              )}
-            >
-              {visibleDrafts.length ? (
-                <section
-                  aria-label={t("Unsaved changes")}
-                  className="rounded-lg border border-dashed border-border-strong p-2.5"
-                >
-                  <h2 className="mb-2 text-[11px] font-medium uppercase tracking-wide text-fg-subtle">
-                    {t("Unsaved changes")}
-                  </h2>
-                  {visibleDrafts.map((d) => (
-                    <div key={d.id} className="flex items-center gap-2 py-1">
-                      <Link
-                        to={`/collections/new?draft=${encodeURIComponent(d.id)}`}
-                        className="min-w-0 flex-1 truncate text-xs font-medium text-fg hover:underline"
-                      >
-                        {d.draft.value.name || t("Untitled collection")}
-                        <span className="block font-normal text-fg-subtle">
-                          {relativeTime(d.draft.savedAt)}
-                        </span>
-                      </Link>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-7"
-                        aria-label={t("Discard unsaved changes to {name}", {
-                          name: d.draft.value.name || t("Untitled"),
-                        })}
-                        onClick={() => {
-                          clearDraft(draftKey("collection", d.id));
-                          setDrafts((ds) => ds.filter((x) => x.id !== d.id));
-                        }}
-                      >
-                        <Undo2 size={13} />
-                      </Button>
-                    </div>
-                  ))}
-                </section>
-              ) : null}
-              {collections.error ? (
-                <ErrorPanel error={collections.error} onRetry={() => void collections.reload()} />
-              ) : !collections.data ? (
-                <div role="status" aria-label={t("Loading collections")} className="space-y-2">
-                  {Array.from({ length: 5 }, (_, i) => (
-                    <Skeleton key={i} className="h-20 w-full rounded-lg" />
-                  ))}
-                </div>
-              ) : (
-                <>
-                  {collectionGroups
-                    .filter((group) => group.collections.length)
-                    .map((group) => (
-                      <section key={group.key} aria-label={group.label}>
-                        <div className="flex items-center justify-between px-2 text-[11px] text-fg-subtle">
-                          <span>{group.label}</span>
-                          <span>
-                            {tn(
-                              group.collections.length,
-                              "{count} collection",
-                              "{count} collections",
-                            )}
-                          </span>
-                        </div>
-                        <CollectionList
-                          items={group.collections.toSorted(byFavorite)}
-                          favorites={favorites}
-                          viewerName={viewerName}
-                          selectedId={selected?.id}
-                          selection={selection}
-                          onToggleChecked={toggleChecked}
-                          collapsedFolders={collapsedFolders}
-                          onToggleFolder={(folder) =>
-                            setCollapsedFolders((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(folder)) next.delete(folder);
-                              else next.add(folder);
-                              return next;
-                            })
-                          }
-                          onSelect={(id) => select(id)}
-                          onManageAddon={(addonId) => setImportDrawer({ open: true, addonId })}
-                        />
-                      </section>
-                    ))}
-                  {!items.length && !visibleDrafts.length ? <ListEmpty /> : null}
-                </>
-              )}
-            </div>
-            {!selectMode && (
-              <div className="mt-auto hidden shrink-0 border-t border-border px-4 py-3 lg:block">
-                <Link
-                  to="/recommendations"
-                  className="flex items-center justify-between gap-2 text-xs font-medium text-fg-muted hover:text-primary"
-                >
-                  <span>{t("Place rows on Home Screens")}</span>
-                  <ArrowRight size={13} />
-                </Link>
-              </div>
-            )}
-          </>
-        }
-        mainClassName={selectMode ? "pb-44 sm:pb-24" : undefined}
-        main={
-          collections.error ? (
-            <div className="p-6">
-              <ErrorPanel error={collections.error} onRetry={() => void collections.reload()} />
-            </div>
-          ) : !collections.data ? (
-            <div className="space-y-5 p-6">
-              <Skeleton className="h-56 w-full rounded-xl" />
-              <Skeleton className="h-60 w-full rounded-xl" />
-            </div>
-          ) : items.length ? (
-            <section className="p-5 sm:p-6" aria-label={t("Collection posters")}>
-              <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-sm font-semibold text-fg">{t("Your collections")}</h2>
-                <span className="text-xs text-fg-muted">
-                  {tn(items.length, "{count} collection", "{count} collections")}
-                </span>
-              </div>
-              <div
-                className={cn(
-                  "grid gap-x-4 gap-y-6",
-                  selectMode
-                    ? "grid-cols-[repeat(auto-fill,minmax(min(100%,8rem),1fr))]"
-                    : "grid-cols-[repeat(auto-fill,minmax(9rem,1fr))]",
-                )}
+              <ToolbarPicker
+                ariaLabel={t("Collection visibility")}
+                value={filter}
+                disabled={selectMode && busy}
+                onChange={(value) => {
+                  resetSelection();
+                  setFilter(value);
+                }}
+                options={[
+                  { value: "all", label: t("All collections") },
+                  { value: "shown", label: t("Shown in Collections") },
+                  { value: "hidden", label: t("Hidden from Collections") },
+                ]}
+              />
+              <Button
+                variant={selectMode ? "secondary" : "outline"}
+                size="sm"
+                aria-pressed={selectMode}
+                disabled={busy || !mine.length}
+                onClick={() => (selectMode ? clearSelection() : setSelecting(true))}
               >
-                {items.map((c) => (
-                  <article key={c.id} className="group relative min-w-0">
-                    {selection && c.id && (
-                      <label className="absolute end-2 top-2 z-10 grid size-8 cursor-pointer place-items-center rounded-md bg-surface shadow-sm">
-                        <CollectionCheckbox
-                          collection={c}
-                          selection={{
-                            ...selection,
-                            toggle: (id, range) => toggleChecked(id, posterIds, range),
-                          }}
-                        />
-                      </label>
-                    )}
-                    <button
-                      type="button"
-                      aria-label={
-                        selection
-                          ? t("Select {name}", { name: c.name })
-                          : t("Open {name} preview", { name: c.name })
-                      }
-                      aria-pressed={selection ? checked.has(c.id!) : undefined}
-                      tabIndex={selection ? -1 : undefined}
-                      disabled={selection && busy}
-                      onClick={(e) =>
-                        selection ? toggleChecked(c.id!, posterIds, e.shiftKey) : select(c.id!)
-                      }
-                      className="block w-full rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                <ListChecks size={14} /> {t("Select")}
+              </Button>
+              <Link
+                to="/recommendations"
+                className="ms-auto inline-flex items-center gap-2 text-xs font-medium text-fg-muted hover:text-primary"
+              >
+                {t("Place rows on Home Screens")} <ArrowRight size={13} />
+              </Link>
+            </div>
+            {selectMode && (
+              <label className="flex w-fit cursor-pointer items-center gap-2 pb-2 text-xs text-fg">
+                <Checkbox
+                  checked={matchedIds.length > 0 && selectedItems.length === matchedIds.length}
+                  disabled={busy || matchedIds.length === 0}
+                  ref={(el) => {
+                    if (el)
+                      el.indeterminate =
+                        selectedItems.length > 0 && selectedItems.length < matchedIds.length;
+                  }}
+                  onChange={(e) => {
+                    selectionAnchor.current = null;
+                    setChecked(new Set(e.currentTarget.checked ? matchedIds : []));
+                  }}
+                />
+                {t("Select all matches")}
+              </label>
+            )}
+          </PanelHead>
+          <div className={cn("space-y-6 p-4 sm:p-6", selectMode && "pb-40 sm:pb-24")}>
+            {visibleDrafts.length ? (
+              <section
+                aria-label={t("Unsaved changes")}
+                className="rounded-lg border border-dashed border-border-strong p-2.5"
+              >
+                <h2 className="mb-2 text-[11px] font-medium uppercase tracking-wide text-fg-subtle">
+                  {t("Unsaved changes")}
+                </h2>
+                {visibleDrafts.map((d) => (
+                  <div key={d.id} className="flex items-center gap-2 py-1">
+                    <Link
+                      to={`/collections/new?draft=${encodeURIComponent(d.id)}`}
+                      className="min-w-0 flex-1 truncate text-xs font-medium text-fg hover:underline"
                     >
-                      <div
-                        className={cn(
-                          "relative aspect-[2/3] overflow-hidden rounded-lg ring-1 ring-border transition group-hover:ring-primary/50",
-                          selection && checked.has(c.id!) && "ring-2 ring-primary",
-                        )}
-                      >
-                        <Artwork
-                          src={api.artworkUrl(
-                            c.id!,
-                            450,
-                            [c.updatedAt, c.lastBuiltAt].filter(Boolean).join("-"),
-                          )}
-                          alt={t("{name} collection poster", { name: c.name })}
-                          title={c.name}
-                          className="size-full"
-                        />
-                      </div>
-                      <span className="mt-2 block truncate text-sm font-medium text-fg">
-                        {c.name}
+                      {d.draft.value.name || t("Untitled collection")}
+                      <span className="block font-normal text-fg-subtle">
+                        {relativeTime(d.draft.savedAt)}
                       </span>
-                      <span className="mt-0.5 block text-xs text-fg-muted">
-                        {collectionStatus(c)}
-                      </span>
-                    </button>
-                    {!selectMode && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="mt-1 h-7 px-0 text-xs text-fg-muted"
-                        aria-label={t("Customise {name} artwork", { name: c.name })}
-                        onClick={() => edit(c, "artwork")}
-                      >
-                        <Pencil size={12} /> {t("Customise artwork")}
-                      </Button>
-                    )}
-                  </article>
+                    </Link>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-7"
+                      aria-label={t("Discard unsaved changes to {name}", {
+                        name: d.draft.value.name || t("Untitled"),
+                      })}
+                      onClick={() => {
+                        clearDraft(draftKey("collection", d.id));
+                        setDrafts((ds) => ds.filter((x) => x.id !== d.id));
+                      }}
+                    >
+                      <Undo2 size={13} />
+                    </Button>
+                  </div>
+                ))}
+              </section>
+            ) : null}
+            {collections.error ? (
+              <ErrorPanel error={collections.error} onRetry={() => void collections.reload()} />
+            ) : !collections.data ? (
+              <div role="status" aria-label={t("Loading collections")} className={POSTER_GRID}>
+                {Array.from({ length: 5 }, (_, i) => (
+                  <Skeleton key={i} className="aspect-[2/3] w-full rounded-lg" />
                 ))}
               </div>
-            </section>
-          ) : (
-            <EmptyState
-              icon={<Layers />}
-              title={t("Make room for a great collection")}
-              description={t(
-                "Start with a template, describe an idea, or build a collection from scratch.",
-              )}
-              className="px-6 py-20"
-              action={
-                <Button variant="outline" asChild>
-                  <Link to="/collections/templates" state={collectionContext}>
-                    <LayoutTemplate size={14} /> {t("Browse templates")}
-                  </Link>
-                </Button>
-              }
-            />
-          )
-        }
-      />
+            ) : sections.length ? (
+              <section className="space-y-7" aria-label={t("Collection posters")}>
+                {sections.map(({ key, label, collections, loose, folders }) => (
+                  <section key={key} className="space-y-4" aria-label={label}>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-fg">{label}</h2>
+                      <span className="text-xs text-fg-muted">
+                        {tn(collections.length, "{count} collection", "{count} collections")}
+                      </span>
+                    </div>
+                    {loose.length > 0 && <ul className={POSTER_GRID}>{loose.map(renderPoster)}</ul>}
+                    {folders.map((folder) => {
+                      const id = folderId(key, folder.name);
+                      const collapsed = collapsedFolders.has(id);
+                      return (
+                        <section key={id} aria-label={folder.name} className="space-y-3">
+                          <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-subtle p-1">
+                            <button
+                              type="button"
+                              aria-expanded={!collapsed}
+                              onClick={() =>
+                                setCollapsedFolders((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(id)) next.delete(id);
+                                  else next.add(id);
+                                  return next;
+                                })
+                              }
+                              className="flex min-w-0 flex-1 items-center gap-2 rounded-md p-2 text-left text-sm font-medium hover:bg-surface-hover"
+                            >
+                              {collapsed ? (
+                                <ChevronRight size={14} aria-hidden />
+                              ) : (
+                                <ChevronDown size={14} aria-hidden />
+                              )}
+                              <Folder size={14} aria-hidden className="text-fg-muted" />
+                              <span className="truncate">{folder.name}</span>
+                              <span className="text-xs tabular-nums text-fg-muted">
+                                {folder.count}
+                              </span>
+                              {folder.removed > 0 && (
+                                <Badge variant="warning">
+                                  {tn(folder.removed, "{count} removed", "{count} removed")}
+                                </Badge>
+                              )}
+                            </button>
+                            {folder.addonId && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-8"
+                                aria-label={t("Manage {folder} import", { folder: folder.name })}
+                                onClick={() =>
+                                  setImportDrawer({ open: true, addonId: folder.addonId })
+                                }
+                              >
+                                <RefreshCw size={14} />
+                              </Button>
+                            )}
+                          </div>
+                          {!collapsed && folder.items.length > 0 && (
+                            <ul className={POSTER_GRID}>{folder.items.map(renderPoster)}</ul>
+                          )}
+                        </section>
+                      );
+                    })}
+                  </section>
+                ))}
+              </section>
+            ) : !visibleDrafts.length ? (
+              <EmptyState
+                title={t("No collections to show.")}
+                description={
+                  mine.length
+                    ? undefined
+                    : t(
+                        "Start with a template, describe an idea, or build a collection from scratch.",
+                      )
+                }
+                className="px-6 py-12"
+                action={
+                  mine.length ? undefined : (
+                    <Button variant="outline" asChild>
+                      <Link to="/collections/templates" state={collectionContext}>
+                        <LayoutTemplate size={14} /> {t("Browse templates")}
+                      </Link>
+                    </Button>
+                  )
+                }
+              />
+            ) : null}
+          </div>
+        </div>
+      </Workspace>
       {active && selected && !selectMode ? (
         <Drawer
           open
@@ -804,195 +753,44 @@ export default function CollectionsGallery({
   );
 }
 
-const ROW =
-  "flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
-const ACTIVE = "bg-primary-subtle text-fg ring-1 ring-inset ring-primary/30";
-const INACTIVE = "text-fg hover:bg-surface-hover";
+const POSTER_GRID = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,9rem),1fr))] gap-x-4 gap-y-6";
 
-function CollectionList({
-  items,
-  favorites,
-  viewerName,
-  selectedId,
-  selection,
-  onToggleChecked,
-  collapsedFolders,
-  onToggleFolder,
-  onSelect,
-  onManageAddon,
-}: {
-  items: CollectionSpec[];
-  favorites: FavoriteControls;
-  viewerName: (id: number) => string;
-  selectedId?: string;
-  selection?: CardSelection;
-  onToggleChecked: (id: string, order: string[], range?: boolean) => void;
-  collapsedFolders: Set<string>;
-  onToggleFolder: (folder: string) => void;
-  onSelect: (id: string) => void;
-  onManageAddon: (addonId: string) => void;
-}) {
-  const hasFolders = items.some((c) => Boolean(c.folder?.trim()));
-  if (!hasFolders) {
-    return (
-      <ul className="space-y-1">
-        {items.map((c) => (
-          <CollectionRow
-            key={c.id}
-            collection={c}
-            favorites={favorites}
-            owner={c.ownerUserId ? viewerName(c.ownerUserId) : undefined}
-            selected={selectedId === c.id}
-            selection={selection}
-            onSelect={onSelect}
-          />
-        ))}
-      </ul>
-    );
-  }
-
-  // Group items by folder in first-appearance order while keeping ungrouped items inline.
-  type Group =
-    | { kind: "item"; item: CollectionSpec }
-    | {
-        kind: "folder";
-        name: string;
-        items: CollectionSpec[];
-        pinned: number;
-        removed: number;
-        addonId?: string;
-      };
-  const groups: Group[] = [];
-  const folderMap = new Map<string, Extract<Group, { kind: "folder" }>>();
-  for (const c of items) {
-    const folder = c.folder?.trim();
-    if (!folder) {
-      groups.push({ kind: "item", item: c });
-      continue;
-    }
-    if (c.favorite) groups.push({ kind: "item", item: c });
-    const key = folder.toLowerCase();
-    let group = folderMap.get(key);
-    if (!group) {
-      group = { kind: "folder", name: folder, items: [], pinned: 0, removed: 0 };
-      folderMap.set(key, group);
-    }
-    if (c.addonSync?.removed) group.removed++;
-    if (c.favorite) {
-      group.pinned++;
-    } else {
-      if (!group.items.length) groups.push(group);
-      group.items.push(c);
-    }
-    if (!group.addonId && c.addonSync?.addonId) group.addonId = c.addonSync.addonId;
-  }
-
-  // Keep the folder and its import controls available when all its rows are pinned.
-  for (const group of folderMap.values()) {
-    if (!group.items.length) groups.push(group);
-  }
-  const rowSelection = selection && {
-    ...selection,
-    toggle: (id: string, range?: boolean) => {
-      const order = groups.flatMap((g) =>
-        g.kind === "item"
-          ? [g.item.id!]
-          : collapsedFolders.has(g.name)
-            ? []
-            : g.items.map((c) => c.id!),
-      );
-      onToggleChecked(id, order, range);
-    },
-  };
-
-  return (
-    <div className="space-y-2">
-      {groups.map((g, idx) => {
-        if (g.kind === "item") {
-          return (
-            <ul key={g.item.id ?? `item-${idx}`} className="space-y-1">
-              <CollectionRow
-                collection={g.item}
-                favorites={favorites}
-                owner={g.item.ownerUserId ? viewerName(g.item.ownerUserId) : undefined}
-                selected={selectedId === g.item.id}
-                selection={rowSelection}
-                onSelect={onSelect}
-              />
-            </ul>
-          );
-        }
-        const collapsed = collapsedFolders.has(g.name);
-        return (
-          <section
-            key={`folder-${g.name}`}
-            aria-label={g.name}
-            className="rounded-lg border border-border/70 bg-bg-subtle/40 p-1"
-          >
-            <div className="flex items-center gap-1 px-1 py-1">
-              <button
-                type="button"
-                onClick={() => onToggleFolder(g.name)}
-                aria-expanded={!collapsed}
-                className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-xs font-semibold text-fg hover:bg-surface-hover"
-              >
-                {collapsed ? (
-                  <ChevronRight size={13} aria-hidden className="shrink-0 text-fg-subtle" />
-                ) : (
-                  <ChevronDown size={13} aria-hidden className="shrink-0 text-fg-subtle" />
-                )}
-                <Folder size={13} aria-hidden className="shrink-0 text-fg-muted" />
-                <span className="truncate">{g.name}</span>
-                <span className="shrink-0 tabular-nums text-[11px] font-normal text-fg-subtle">
-                  {g.items.length + g.pinned}
-                </span>
-                {g.removed > 0 ? (
-                  <Badge variant="warning" className="ml-auto shrink-0 text-[10px]">
-                    {tn(g.removed, "{count} removed", "{count} removed")}
-                  </Badge>
-                ) : null}
-              </button>
-              {g.addonId ? (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-6 shrink-0"
-                  aria-label={t("Manage {folder} import", { folder: g.name })}
-                  onClick={() => onManageAddon(g.addonId!)}
-                >
-                  <RefreshCw size={12} />
-                </Button>
-              ) : null}
-            </div>
-            {!collapsed ? (
-              <ul className="mt-1 space-y-1">
-                {g.items.map((c) => (
-                  <CollectionRow
-                    key={c.id}
-                    collection={c}
-                    favorites={favorites}
-                    owner={c.ownerUserId ? viewerName(c.ownerUserId) : undefined}
-                    selected={selectedId === c.id}
-                    selection={rowSelection}
-                    onSelect={onSelect}
-                  />
-                ))}
-              </ul>
-            ) : null}
-          </section>
-        );
-      })}
-    </div>
-  );
+function folderId(section: string, name: string) {
+  return `${section}:${name.toLowerCase()}`;
 }
 
-function CollectionRow({
+function groupPosters(items: CollectionSpec[]) {
+  const loose: CollectionSpec[] = [];
+  const folders = new Map<
+    string,
+    { name: string; items: CollectionSpec[]; count: number; removed: number; addonId?: string }
+  >();
+  for (const item of items) {
+    const name = item.folder?.trim();
+    if (!name || item.favorite) loose.push(item);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    let folder = folders.get(key);
+    if (!folder) {
+      folder = { name, items: [], count: 0, removed: 0 };
+      folders.set(key, folder);
+    }
+    folder.count++;
+    if (item.addonSync?.removed) folder.removed++;
+    folder.addonId ??= item.addonSync?.addonId;
+    if (!item.favorite) folder.items.push(item);
+  }
+  return { loose, folders: [...folders.values()] };
+}
+
+function CollectionPoster({
   collection: c,
   favorites,
   owner,
   selected,
   selection,
   onSelect,
+  onEditArtwork,
 }: {
   collection: CollectionSpec;
   favorites: FavoriteControls;
@@ -1000,80 +798,87 @@ function CollectionRow({
   selected: boolean;
   selection?: CardSelection;
   onSelect: (id: string) => void;
+  onEditArtwork: () => void;
 }) {
-  const removed = Boolean(c.addonSync?.removed);
   return (
-    <li className="relative">
-      {selection && c.id && (
-        <label className="absolute inset-y-0 start-0 z-10 grid w-10 cursor-pointer place-items-center">
+    <li className="group relative min-w-0">
+      {selection && (
+        <label className="absolute end-2 top-2 z-10 grid size-8 cursor-pointer place-items-center rounded-md bg-surface shadow-sm">
           <CollectionCheckbox collection={c} selection={selection} />
         </label>
       )}
       <button
         type="button"
-        onClick={(e) => (selection ? selection.toggle(c.id!, e.shiftKey) : onSelect(c.id!))}
         aria-label={
-          selection ? t("Select {name}", { name: c.name }) : t("Preview {name}", { name: c.name })
+          selection
+            ? t("Select {name}", { name: c.name })
+            : t("Open {name} preview", { name: c.name })
         }
         aria-current={!selection && selected ? "true" : undefined}
         aria-pressed={selection ? selection.checked.has(c.id!) : undefined}
         tabIndex={selection ? -1 : undefined}
         disabled={selection?.busy}
-        className={cn(
-          ROW,
-          (selection ? selection.checked.has(c.id!) : selected) ? ACTIVE : INACTIVE,
-          selection && "ps-10",
-          c.id && "pe-11",
-        )}
+        onClick={(e) => (selection ? selection.toggle(c.id!, e.shiftKey) : onSelect(c.id!))}
+        className="block w-full rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
       >
-        <Artwork
-          src={c.id ? api.artworkUrl(c.id, 120, c.updatedAt) : undefined}
-          alt=""
-          title={c.name}
-          className="aspect-[2/3] w-10 shrink-0 rounded shadow-sm ring-1 ring-border"
-        />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium">{c.name}</span>
-          <span className="mt-1 block text-[11px] text-fg-muted">
-            {collectionStatus(c)}
-            {c.updates ? null : ` · ${mediaLabel(c)}`}
-            {owner ? ` · ${owner}` : null}
-          </span>
-          {c.updates && c.description ? (
-            <span className="mt-1 block truncate text-[11px] text-fg-muted">
-              {t(c.description)}
-            </span>
-          ) : null}
+        <div
+          className={cn(
+            "relative aspect-[2/3] overflow-hidden rounded-lg ring-1 ring-border transition group-hover:ring-primary/50",
+            (selection ? selection.checked.has(c.id!) : selected) && "ring-2 ring-primary",
+          )}
+        >
+          <Artwork
+            src={api.artworkUrl(c.id!, 450, [c.updatedAt, c.lastBuiltAt].filter(Boolean).join("-"))}
+            alt={t("{name} collection poster", { name: c.name })}
+            title={c.name}
+            className="size-full"
+          />
+        </div>
+        <span className="mt-2 block truncate text-sm font-medium text-fg">{c.name}</span>
+        <span className="mt-0.5 block text-xs text-fg-muted">
+          {collectionStatus(c)}
+          {c.updates ? null : ` · ${mediaLabel(c)}`}
+          {owner ? ` · ${owner}` : null}
         </span>
-        {removed ? <span className="text-xs text-warning">{t("Removed from add-on")}</span> : null}
+        {c.updates && c.description ? (
+          <span className="mt-1 block truncate text-xs text-fg-muted">{t(c.description)}</span>
+        ) : null}
+        {c.addonSync?.removed && (
+          <span className="mt-1 block text-xs text-warning">{t("Removed from add-on")}</span>
+        )}
       </button>
-      {c.id && (
+      <Button
+        variant="outline"
+        size="icon"
+        className={cn(
+          "absolute start-2 top-2 size-8 bg-surface shadow-sm",
+          c.favorite && "text-primary",
+        )}
+        aria-label={c.favorite ? t("Remove from favorites") : t("Add to favorites")}
+        aria-disabled={favorites.pending.has(c.id!)}
+        onClick={() => favorites.toggle(c)}
+      >
+        <Heart size={15} className={c.favorite ? "fill-current" : undefined} aria-hidden />
+      </Button>
+      {!selection && (
         <Button
           variant="ghost"
-          size="icon"
-          className={cn(
-            "absolute end-2 top-1/2 size-8 -translate-y-1/2",
-            c.favorite && "text-primary",
-          )}
-          aria-label={c.favorite ? t("Remove from favorites") : t("Add to favorites")}
-          aria-disabled={favorites.pending.has(c.id)}
-          onClick={() => favorites.toggle(c)}
+          size="sm"
+          className="mt-1 h-7 px-0 text-xs text-fg-muted"
+          aria-label={t("Customise {name} artwork", { name: c.name })}
+          onClick={onEditArtwork}
         >
-          <Heart size={16} className={c.favorite ? "fill-current" : undefined} aria-hidden />
+          <Pencil size={12} /> {t("Customise artwork")}
         </Button>
       )}
     </li>
   );
 }
+
 function mediaLabel(c: CollectionSpec) {
   return c.mediaType === "show"
     ? t("TV shows")
     : c.mediaType === "mixed"
       ? t("Movies & TV")
       : t("Movies");
-}
-function ListEmpty() {
-  return (
-    <p className="px-3 py-8 text-center text-xs text-fg-muted">{t("No collections to show.")}</p>
-  );
 }

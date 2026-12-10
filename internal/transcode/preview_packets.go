@@ -145,6 +145,10 @@ func (t *Thumbnails) decodeIndexedPackets(ctx context.Context, dir, codec string
 	}
 	input := []string{"-protocol_whitelist", "file", "-f", "matroska", "-i", path}
 	jpegs, err := t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), decoder, filter, input)
+	if err != nil && decoder.scale != "" && ctx.Err() == nil {
+		decoder.scale = ""
+		jpegs, err = t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), decoder, filter, input)
+	}
 	if err != nil && len(hardware.input) != 0 && ctx.Err() == nil {
 		jpegs, err = t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), software, filter, input)
 	}

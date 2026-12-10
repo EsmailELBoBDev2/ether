@@ -428,6 +428,9 @@ func largePreviewVideo(video *core.StreamInfo) bool {
 }
 
 func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string, count int, copied []int, hardware previewDecoder, headerOnly, largePacket bool, video *core.StreamInfo) ([][]byte, error) {
+	// Copied clips can carry presentation details (such as rotation).
+	// Only the checked, indexed-packet path uses the VAAPI pre-scale.
+	hardware.scale = ""
 	filter, err := previewPictureFilter(t.width, video, filepath.Join(dir, "seek-preview-sdr.cube"))
 	if err != nil {
 		return nil, err
@@ -496,6 +499,9 @@ func (t *Thumbnails) decodePreviewTimeline(ctx context.Context, dir, prefix stri
 		"-copyts", "-filter_threads", "1", "-threads", "1", "-thread_type", "slice", "-skip_frame", "nokey", "-nofind_stream_info"}
 	args = append(args, hardware.init...)
 	args = append(args, hardware.input...)
+	if hardware.scale != "" {
+		args = append(args, "-hwaccel_output_format", "vaapi")
+	}
 	args = append(args, inputArgs...)
 	args = append(args, "-map", "0:v:0", "-frames:v", strconv.Itoa(count), "-vf", hardware.filter(filter),
 		"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality), "-fps_mode", "passthrough",

@@ -13,9 +13,13 @@ type previewDecoder struct {
 	init     []string
 	input    []string
 	download string
+	scale    string // VAAPI scaler for an indexed UHD Main 10 frame
 }
 
 func (d previewDecoder) filter(picture string) string {
+	if d.scale != "" {
+		return d.scale + ",hwdownload,format=p010le," + picture
+	}
 	if d.download == "" {
 		return picture
 	}
@@ -76,6 +80,12 @@ func previewDecoderFor(hw core.HWAccel, feat features, route string, video *core
 	switch route {
 	case "vaapi":
 		d.input = append(d.input, "-hwaccel_device", vaapiDevice(hw))
+		if video != nil && video.Width == 3840 && video.Height == 2160 && video.PixelFormat == "yuv420p10le" &&
+			!hw.NoGPUScale && feat.hasFilter("scale_vaapi") && feat.hasFilter("hwdownload") {
+			// P010 stays in HDR on the device. Download half-size planes
+			// for the existing area downsample and SDR tone map.
+			d.scale = vaapiScale(1920, 1080, "p010le")
+		}
 	case "d3d11va":
 		if hw.Name == AccelQSV {
 			d.init = []string{"-init_hw_device", intelD3D11Device}

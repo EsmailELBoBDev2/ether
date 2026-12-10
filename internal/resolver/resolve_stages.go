@@ -18,9 +18,12 @@ type verifyPreparedAutoKey struct{}
 
 func quickAutoSlate(ctx context.Context, candidates []candidate) bool {
 	_, auto := equivalentGraceFrom(ctx)
-	if !auto || len(candidates) < 2 || candidates[0].fallback || core.PlaybackAudioSearch(ctx) != nil ||
+	if !auto || len(candidates) == 0 || candidates[0].fallback || core.PlaybackAudioSearch(ctx).Remaining() >= 0 ||
 		core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || channelAvailabilityCheck(ctx) ||
 		core.DiscNavigation(ctx) {
+		return false
+	}
+	if len(candidates) == 1 && len(candidates[0].fallbacks) == 0 {
 		return false
 	}
 	for _, c := range candidates {

@@ -378,7 +378,8 @@ func (s *Service) logResolveEnd(ctx context.Context, tr *Trace, resolved *core.R
 		attrs = append(attrs, "chosen_ref", logredact.Fingerprint(resolved.Release.ID))
 		for _, c := range tr.Candidates {
 			if c.ReleaseID == resolved.Release.ID {
-				attrs = append(attrs, "chosen_score", c.Score)
+				attrs = append(attrs, "chosen_score", c.Score, "chosen_fetch_ms", c.FetchDuration.Milliseconds(),
+					"chosen_health_ms", c.HealthDuration.Milliseconds(), "chosen_health_checked", c.HealthChecked)
 				break
 			}
 		}

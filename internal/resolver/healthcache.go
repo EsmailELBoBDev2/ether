@@ -206,7 +206,7 @@ func (s *Service) runHealthCheck(ctx context.Context, releaseID string, payload 
 	check := func(ctx context.Context) (bool, error) {
 		return core.CheckReleaseHealth(ctx, s.health, releaseID, payload)
 	}
-	if !playbackSearch(ctx) || ctx.Value(speculativeHealthKey{}) != nil {
+	if !playbackSearch(ctx) || releaseID == "" {
 		return check(ctx)
 	}
 	key := playbackHealthKey{releaseID, sha256.Sum256(payload), core.IsOwnerPinnedRelease(ctx, releaseID)}
@@ -216,7 +216,7 @@ func (s *Service) runHealthCheck(ctx context.Context, releaseID string, payload 
 // VerifyPlaybackResolution admits payloads acquired outside normal ranked
 // validation, including optimistic starts and direct failover alternates.
 func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolution) error {
-	if res.HealthVerified || s.health == nil || res.Release.GrantedLocalFile() || res.Release.OpensOnDemand() {
+	if res.HealthVerified || s.health == nil {
 		return nil
 	}
 	rel := res.Release

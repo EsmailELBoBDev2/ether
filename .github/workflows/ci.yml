@@ -184,6 +184,14 @@ jobs:
             shard: app-migrations
           - os: windows-latest
             shard: rest
+          - os: windows-latest
+            shard: rest-frontends
+          - os: windows-latest
+            shard: rest-livetv
+          - os: windows-latest
+            shard: rest-p-r
+          - os: windows-latest
+            shard: rest-s-z
           - os: macos-latest
             shard: all
     steps:
@@ -195,14 +203,14 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Cache protocol specs
-        if: matrix.shard == 'protocols' || matrix.shard == 'rest' || matrix.shard == 'all'
+        if: matrix.shard == 'protocols' || startsWith(matrix.shard, 'rest') || matrix.shard == 'all'
         id: specs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ci-specs
           key: protocol-specs-${{ hashFiles('internal/conform/specs/manifest.json') }}
       - name: Stage protocol specs
-        if: matrix.shard == 'protocols' || matrix.shard == 'rest' || matrix.shard == 'all'
+        if: matrix.shard == 'protocols' || startsWith(matrix.shard, 'rest') || matrix.shard == 'all'
         shell: bash
         env:
           SPECS_CACHE_HIT: ${{ steps.specs.outputs.cache-hit }}
@@ -444,18 +452,30 @@ jobs:
             app-migrations)
               go test -timeout 25m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$'
               ;;
-            rest)
-              # The hosted runner's workspace and RUNNER_TEMP are on D:.
-              # Keep test fixtures and linker output off the C: system volume.
+            rest*)
+              # Live TV alone took 399s in run 48564166010, and the
+              # serial 50-package batches ran out of job time. Fan out
+              # across runners while still bounding temp disk per invocation.
               runner_tmp=$(cygpath -au "$RUNNER_TEMP")
               test_tmp=$(mktemp -d "$runner_tmp/go-test.XXXXXX")
               GOTMPDIR=$(cygpath -aw "$test_tmp")
               export GOTMPDIR TEMP="$GOTMPDIR" TMP="$GOTMPDIR"
+
+              exclude='^$'
+              case "$SHARD" in
+                rest)           pattern='.'; exclude='/ether/internal/[f-z]' ;;
+                rest-frontends) pattern='/ether/internal/[f-o]'; exclude='/ether/internal/livetv($|/)' ;;
+                rest-livetv)    pattern='/ether/internal/livetv($|/)' ;;
+                rest-p-r)       pattern='/ether/internal/[p-r]' ;;
+                rest-s-z)       pattern='/ether/internal/[s-z]' ;;
+                *)
+                  echo "::error::unknown Windows rest shard: $SHARD" >&2
+                  exit 1
+                  ;;
+              esac
               # shellcheck disable=SC2016 # $ is a regex anchor
-              pkgs=$(go list ./... | grep -vE '/internal/(app|transcode|playback)($|/)')
-              # Each invocation removes its work directory and test binaries
-              # before the next batch. xargs reports any failed invocation.
-              printf '%s\n' "$pkgs" | xargs -n 50 go test -timeout 25m
+              pkgs=$(go list ./... | grep -vE '/ether/internal/(app|transcode|playback)($|/)')
+              printf '%s\n' "$pkgs" | grep -E "$pattern" | grep -vE "$exclude" | xargs -n 50 go test -timeout 25m
               ;;
             *)
               echo "::error::unknown Windows shard: $SHARD" >&2

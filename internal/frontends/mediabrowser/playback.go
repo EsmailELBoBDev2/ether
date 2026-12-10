@@ -726,8 +726,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			audioOnly := channel == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 			staticVideo := i.protocol == "jellyfin" && strings.EqualFold(product, "Findroid") && channel == "" && plan.Media.Video() != nil
 			if channel != "" || (plan.Decision.Kind != "directplay" && ((i.protocol == "jellyfin" && intent.DeclaredCaps) || plan.Decision.Kind != "copy" || !plan.Decision.AudioCopy)) {
-				staticAudioConversion := staticVideo && !intent.DeclaredCaps && !plan.Decision.AudioCopy
-				if plan.HTTP && (!plan.HLS || staticAudioConversion || audioOnly && !mbIsHLSContainer(plan.Decision.Container)) {
+				if plan.HTTP && (!plan.HLS || audioOnly && !mbIsHLSContainer(plan.Decision.Container)) {
 					format = frontend.StreamHTTP
 				} else {
 					format = frontend.StreamHLS
@@ -755,11 +754,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			// Jellyfin never offsets an HLS playlist by StartTimeTicks: the
-			// playlist spans the whole title and every client seeks its player
-			// to the resume point. An offset playlist puts Streamyfin, Jellyfin
-			// for Android TV and others an offset away from where they think.
-			fullTimeline := i.protocol == "jellyfin" && channel == "" && format == frontend.StreamHLS
+			// MediaBrowser clients seek within the HLS playlist to resume.
+			// Keep the entire title on the timeline even with StartTimeTicks.
+			fullTimeline := channel == "" && format == frontend.StreamHLS
 			url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: format, Position: intent.Position, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS})
 			if err != nil && format == frontend.StreamHLS && staticPlayable {
 				url, err = i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: frontend.StreamDirect, Position: intent.Position})
@@ -904,6 +901,17 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						delete(source, "Path")
 					}
 					source["TranscodingUrl"] = url
+					// Findroid 1.2 reads Path for an HTTP source. Its file
+					// source builds a static URL without an .m3u8 suffix, so
+					// ExoPlayer would select the progressive media source.
+					if staticVideo && format == frontend.StreamHLS {
+						if path := i.absoluteMediaURL(r, scopedURL); path != "" {
+							source["Protocol"] = "Http"
+							source["Path"] = path
+							source["SupportsDirectPlay"] = false
+							source["SupportsDirectStream"] = false
+						}
+					}
 					if format == frontend.StreamHTTP {
 						source["TranscodingSubProtocol"] = "http"
 						if c := plan.HTTPContainer; c != "" {

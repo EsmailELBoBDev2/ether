@@ -111,7 +111,7 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 				if i >= core.MaxRowsPerLibraryRow {
 					break
 				}
-				if scopedLibrary != 0 && scopedLibrary != lib.ID {
+				if len(scopedLibrary) > 0 && scopedLibrary[0] != 0 && scopedLibrary[0] != lib.ID {
 					continue
 				}
 				items := e.libraryItems(ctx, base, lib, row.Source.Kind, plugin)

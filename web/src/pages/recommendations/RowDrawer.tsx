@@ -2937,25 +2937,23 @@ export function RowDrawer({
                   </details>
                 ) : null}
                 <Line
-                    label={t("Name for this row")}
-                    hint={
-                      row.scope.perLibrary
-                        ? t("{library} becomes each library's name.")
-                        : t("Leave it empty to use the source's name.")
-                    }
-                  >
-                    <Input
-                      aria-label={t("Name for this row")}
-                      className="h-8 w-56"
-                      maxLength={80}
-                      disabled={viewerOnly}
-                      placeholder={libraryTitle ? `${sourceTitle} {library}` : sourceTitle}
-                      value={row.name ?? ""}
-                      onChange={(e) =>
-                        onChange({ ...row, name: e.currentTarget.value || undefined })
-                      }
-                    />
-                  </Line>
+                  label={t("Name for this row")}
+                  hint={
+                    row.scope.perLibrary
+                      ? t("{library} becomes each library's name.")
+                      : t("Leave it empty to use the source's name.")
+                  }
+                >
+                  <Input
+                    aria-label={t("Name for this row")}
+                    className="h-8 w-56"
+                    maxLength={80}
+                    disabled={viewerOnly}
+                    placeholder={libraryTitle ? `${sourceTitle} {library}` : sourceTitle}
+                    value={row.name ?? ""}
+                    onChange={(e) => onChange({ ...row, name: e.currentTarget.value || undefined })}
+                  />
+                </Line>
               </Section>
               {ctx.library === null &&
               source &&

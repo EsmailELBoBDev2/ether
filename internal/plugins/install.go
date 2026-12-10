@@ -4,16 +4,21 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/plugins/pkgdigest"
 	"github.com/braedonsaunders/ether/internal/stremio"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,7 +82,19 @@ type Preview struct {
 
 // PackageDigest covers the loaded manifest and files used by Install.
 func (p *Preview) PackageDigest() string {
-	return digestOf(append([]byte(pkgDigest(p.files)), p.manifestRaw...))
+	h := sha256.New()
+	write := func(data []byte) {
+		var size [8]byte
+		binary.BigEndian.PutUint64(size[:], uint64(len(data)))
+		h.Write(size[:])
+		h.Write(data)
+	}
+	write(p.manifestRaw)
+	for _, name := range slices.Sorted(maps.Keys(p.files)) {
+		write([]byte(name))
+		write(p.files[name])
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // IsGitHubURL classifies a github.com repo URL.

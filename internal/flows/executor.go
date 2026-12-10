@@ -168,6 +168,9 @@ func redactActionParams(spec ActionSpec, params map[string]any) map[string]any {
 					masked[name] = events.RedactedValue
 				}
 				v = masked
+			case nil:
+			default:
+				v = events.RedactedValue
 			}
 		}
 		out[k] = v

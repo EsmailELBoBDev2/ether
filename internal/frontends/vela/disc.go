@@ -243,7 +243,7 @@ func (i *instance) discSessionFormatHint(ctx context.Context, viewer *frontend.V
 		// rather than inheriting an unrelated cached title-level offer.
 		if slots, available := i.host.Editions.(frontend.VersionSlots); available && i.host.Experience != nil {
 			if detail, detailErr := i.host.Experience.Item(frontend.WithColdDetail(ctx, item), frontend.ItemRequest{Viewer: viewer, Device: dev, Key: item}); detailErr == nil {
-				variants, slotErr := slots.VersionSlots(ctx, frontend.ResolveRequest{Title: &detail.Title, User: viewer, Client: caps}, frontend.MaxVariants, true)
+				variants, slotErr := slots.VersionSlots(frontend.WithLocalResponse(ctx), frontend.ResolveRequest{Title: &detail.Title, User: viewer, Client: caps}, frontend.MaxVariants, true)
 				if slotErr == nil {
 					for _, variant := range variants {
 						if variant.Release.ID != release {
@@ -576,6 +576,8 @@ func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, v *fronte
 		problem(w, 503, "capacity", "disc_session_capacity")
 	case errors.Is(err, context.Canceled):
 		return
+	case errors.Is(err, frontend.ErrVersionUnavailable):
+		i.failFor(w, v, frontend.ErrSourceUnavailable, r)
 	case errors.As(err, &wireErr) && wireErr.status >= 400 && len(wireErr.body) > 0:
 		if wireErr.retryAfter != "" {
 			w.Header().Set("Retry-After", wireErr.retryAfter)

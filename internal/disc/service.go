@@ -706,7 +706,13 @@ func (s *Service) Poll(ctx context.Context, owner Owner, id string, after *uint6
 		return DiscSession{}, err
 	}
 	signal(ss.touch)
-	timer := time.NewTimer(s.opts.Poll)
+	wait := s.opts.Poll
+	if value, _ := ss.snapshot(); value.State.Preparing {
+		// Return the current scene while a provider is still opening the disc.
+		// A new revision still wakes this request immediately.
+		wait = min(wait, 3*time.Second)
+	}
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
 		if s.ctx.Err() != nil {

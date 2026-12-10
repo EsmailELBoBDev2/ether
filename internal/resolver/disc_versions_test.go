@@ -190,7 +190,6 @@ func TestLocalVersionSlotsMergeDiscOfferFromLiveDiscovery(t *testing.T) {
 	})
 	live := svc.beginLiveSearch(search)
 	live.add(svc, []core.Release{disc})
-	defer svc.finishLiveSearch(live, nil)
 	if current := svc.currentDiscVariants(t.Context(), req, core.MaxVariants); !slices.ContainsFunc(current, func(v core.ReleaseVariant) bool {
 		return v.Release.ID == disc.ID && v.DiscFormat == "dvd"
 	}) {
@@ -201,6 +200,18 @@ func TestLocalVersionSlotsMergeDiscOfferFromLiveDiscovery(t *testing.T) {
 		return v.Release.ID == disc.ID && v.DiscFormat == "dvd"
 	}) {
 		t.Fatalf("local detail hid live disc offer: %+v, %v", got, err)
+	}
+	svc.finishLiveSearch(live, nil)
+	svc.storeSearchCache(search, []core.Release{normal})
+	got, err = svc.VersionSlots(core.WithLocalResponse(t.Context()), req, core.MaxVariants, true)
+	if err != nil || !slices.ContainsFunc(got, func(v core.ReleaseVariant) bool {
+		return v.Release.ID == disc.ID && v.DiscFormat == "dvd"
+	}) {
+		t.Fatalf("local detail lost its disc after search refresh: %+v, %v", got, err)
+	}
+	got, err = svc.DiscVariants(core.WithDiscNavigation(t.Context()), req, disc.ID, nil)
+	if first := firstDiscVariant(got); err != nil || first == nil || first.Release.ID != disc.ID {
+		t.Fatalf("exact disc open lost its descriptor: %+v, %v", got, err)
 	}
 }
 

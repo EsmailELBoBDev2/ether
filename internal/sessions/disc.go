@@ -940,18 +940,21 @@ func (b *Broker) forgetDiscOffer(viewer int64, item core.RatingKey, release stri
 }
 
 func (b *Broker) CachedDiscRelease(viewer int64, item frontend.RatingKey, release string) (string, disc.DiscFormat) {
-	return b.CachedDiscStart(viewer, item, release, "topMenu")
-}
-
-func (b *Broker) CachedDiscStart(viewer int64, item frontend.RatingKey, release, start string) (string, disc.DiscFormat) {
 	b.mu.Lock()
-	key := discReleaseKey{viewer: viewer, item: item, release: release}
-	bdjUntil := b.discBDJ[key]
-	entry := b.discReleaseFacts[key]
+	bdjUntil := b.discBDJ[discReleaseKey{viewer: viewer, item: item, release: release}]
 	b.mu.Unlock()
 	if bdjUntil.After(b.deps.Now()) {
 		return "bluray", disc.BDJ
 	}
+	return b.CachedDiscStart(viewer, item, release, "topMenu")
+}
+
+// CachedDiscStart returns the engine for the requested entry point. A later
+// Java transfer must not prevent the authored first-play or top-menu route.
+func (b *Broker) CachedDiscStart(viewer int64, item frontend.RatingKey, release, start string) (string, disc.DiscFormat) {
+	b.mu.Lock()
+	entry := b.discReleaseFacts[discReleaseKey{viewer: viewer, item: item, release: release}]
+	b.mu.Unlock()
 	if !entry.until.After(b.deps.Now()) {
 		return "", ""
 	}

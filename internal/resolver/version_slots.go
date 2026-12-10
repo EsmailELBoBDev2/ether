@@ -193,8 +193,13 @@ func (s *Service) retainDiscVariants(ctx context.Context, req core.ResolveReques
 	remembered, _ := s.con.discOffers.Get(key)
 	next := slices.Clone(remembered)
 	for _, v := range versions {
-		if v.DiscFormat != "" && v.Release.ID != "" {
-			next = withRelease(next, v.Release)
+		if v.DiscFormat == "" || v.Release.ID == "" {
+			continue
+		}
+		if idx := slices.IndexFunc(next, func(r core.Release) bool { return r.ID == v.Release.ID }); idx >= 0 {
+			next[idx] = v.Release
+		} else {
+			next = append(next, v.Release)
 		}
 	}
 	if len(next) > 0 {
@@ -210,6 +215,27 @@ func (s *Service) retainDiscVariants(ctx context.Context, req core.ResolveReques
 		offers, err := s.versionSlotsWithResults(ctx, req, limit, true, []core.Release{rel}, true)
 		if err == nil {
 			versions = mergeDiscVariants(versions, offers)
+		}
+	}
+	// Search batches can rerank the same copies. Preserve publication order
+	// for disc rows, leaving ordinary playback slots in their original order.
+	order := make(map[string]int, len(next))
+	for idx, rel := range next {
+		order[rel.ID] = idx
+	}
+	var rows []core.ReleaseVariant
+	for _, version := range versions {
+		if version.DiscFormat != "" {
+			rows = append(rows, version)
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b core.ReleaseVariant) int {
+		return order[a.Release.ID] - order[b.Release.ID]
+	})
+	for idx := range versions {
+		if versions[idx].DiscFormat != "" {
+			versions[idx] = rows[0]
+			rows = rows[1:]
 		}
 	}
 	return versions

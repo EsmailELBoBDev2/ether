@@ -22,6 +22,11 @@ func TestFireTVAutoSourceBudgetDoesNotCapDelivery(t *testing.T) {
 	if source := p.sourceSelectionCaps(); source.MaxBitrateKbps != 0 {
 		t.Fatalf("explicit version inherited Auto budget: %+v", source)
 	}
+	p.mediaIndex = 0
+	p.caps.NoVideoTranscode = true
+	if source := p.sourceSelectionCaps(); source.MaxBitrateKbps != 0 {
+		t.Fatalf("copy-only Auto inherited the bandwidth preference as a hard limit: %+v", source)
+	}
 }
 
 func TestFireTV4KMaxModelDoesNotUsePhoneHeight(t *testing.T) {

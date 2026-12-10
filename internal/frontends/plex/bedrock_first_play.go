@@ -44,7 +44,7 @@ func preferFireTVSource(caps frontend.ClientCaps) frontend.ClientCaps {
 	// headroom for bitrate peaks and gaps between segment requests.
 	// Apply this only to release selection, where oversized releases
 	// remain fallbacks. The delivery decision uses the original caps.
-	if strings.EqualFold(caps.Product, "Plex for Amazon FireTV") && caps.MaxBitrateKbps == 0 {
+	if strings.EqualFold(caps.Product, "Plex for Amazon FireTV") && caps.MaxBitrateKbps == 0 && !caps.NoVideoTranscode {
 		caps.MaxBitrateKbps = 40_000
 	}
 	return caps
@@ -123,7 +123,10 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	}
 	var autoProbe func(context.Context) error
 	if !exact {
-		caps := preferFireTVSource(s.clientCapsForKey(pr, t.Key))
+		caps := s.clientCapsForKey(pr, t.Key)
+		if !s.cfg().Transcode.VideoTranscodingOff() {
+			caps = preferFireTVSource(caps)
+		}
 		// Auto gets the shared item deadline. The version probes retain their
 		// shorter budget inside runPlayIntentProbes.
 		autoProbe = func(c context.Context) error {

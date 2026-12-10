@@ -255,6 +255,9 @@ func TestProgrammeAcquisitionTimeoutAdvancesToColdStandIn(t *testing.T) {
 			delays: map[core.RatingKey]time.Duration{first: programmeSourceDeadline + time.Second},
 		}
 		s := testService(t, Options{Playback: pb})
+		if _, err := s.SaveChannel(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
 		c.Fallback = []Item{c.Items[1]}
 		runner := &broadcastFakeRunner{decoder: func(context.Context, transcode.DecoderRequest) (transcode.Decoder, error) {
 			return &broadcastFakeDecoder{format: f, closed: make(chan struct{}), value: 90}, nil

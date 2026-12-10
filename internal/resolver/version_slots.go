@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -136,14 +137,13 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 			}
 		}
 		if req.Title != nil && req.Client.Protocol == "vela" && !req.Client.Download {
-			if current := s.currentDiscVariants(ctx, req, limit); len(current) > 0 {
-				versions = mergeDiscVariants(versions, current)
-			}
+			versions = mergeDiscVariants(versions, s.currentDiscVariants(ctx, req, limit))
+			versions = s.retainDiscVariants(ctx, req, limit, versions)
 		}
 		// The provider's cache verdict can change while the ranked menu is cached.
 		for j := range versions {
 			v := &versions[j]
-			if v.Release.Protocol == core.ProtocolTorrent {
+			if v.Release.Protocol == core.ProtocolTorrent || v.DiscFormat != "" {
 				v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, v.Release, false, true)
 			}
 		}
@@ -182,10 +182,96 @@ func (s *Service) currentDiscVariants(ctx context.Context, req core.ResolveReque
 	return versions
 }
 
+// Keep the concrete copies already published for this title across short-lived
+// search snapshots. A remembered descriptor still goes through current policy.
+func (s *Service) retainDiscVariants(ctx context.Context, req core.ResolveRequest, limit int, versions []core.ReleaseVariant) []core.ReleaseVariant {
+	key := req.Title.Key
+	s.con.mu.Lock()
+	if s.con.discOffers == nil {
+		s.con.discOffers = lru.New(lru.Options[core.RatingKey, []core.Release]{MaxEntries: 4096})
+	}
+	remembered, _ := s.con.discOffers.Get(key)
+	next := slices.Clone(remembered)
+	for _, v := range versions {
+		if v.DiscFormat == "" || v.Release.ID == "" {
+			continue
+		}
+		if idx := slices.IndexFunc(next, func(r core.Release) bool { return r.ID == v.Release.ID }); idx >= 0 {
+			next[idx] = v.Release
+		} else {
+			next = append(next, v.Release)
+		}
+	}
+	if len(next) > 0 {
+		s.con.discOffers.Add(key, next[max(0, len(next)-24):])
+	}
+	s.con.mu.Unlock()
+
+	// Re-evaluate only the copies omitted by the current search.
+	for _, rel := range remembered {
+		if slices.ContainsFunc(versions, func(v core.ReleaseVariant) bool { return v.Release.ID == rel.ID && v.DiscFormat != "" }) {
+			continue
+		}
+		offers, err := s.versionSlotsWithResults(ctx, req, limit, true, []core.Release{rel}, true)
+		if err != nil {
+			continue
+		}
+		previousLen := len(versions)
+		versions = mergeDiscVariants(versions, offers)
+		if len(versions) == previousLen {
+			availability, note := s.classifyVariantAvailability(ctx, key, rel, false, true)
+			if availability == core.VersionUnavailable {
+				versions = append(versions, core.ReleaseVariant{
+					ID: rel.ID, Release: rel, DiscFormat: releaseparse.DiscBackupFormat(rel.Name),
+					Info: estimateVariantInfo(req.Title, rel, nil), Availability: availability, AvailabilityNote: note,
+				})
+			}
+		}
+	}
+	// Search batches can rerank the same copies. Preserve publication order
+	// for disc rows, leaving ordinary playback slots in their original order.
+	order := make(map[string]int, len(next))
+	for idx, rel := range next {
+		order[rel.ID] = idx
+	}
+	var rows []core.ReleaseVariant
+	for _, version := range versions {
+		if version.DiscFormat != "" {
+			rows = append(rows, version)
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b core.ReleaseVariant) int {
+		return order[a.Release.ID] - order[b.Release.ID]
+	})
+	for idx := range versions {
+		if versions[idx].DiscFormat != "" {
+			versions[idx] = rows[0]
+			rows = rows[1:]
+		}
+	}
+	return versions
+}
+
+func (s *Service) listedDiscRelease(item core.RatingKey, id string) (core.Release, bool) {
+	s.con.mu.Lock()
+	defer s.con.mu.Unlock()
+	if s.con.discOffers != nil {
+		offers, _ := s.con.discOffers.Get(item)
+		for _, rel := range offers {
+			if rel.ID == id {
+				return rel, true
+			}
+		}
+	}
+	return core.Release{}, false
+}
+
 func mergeDiscVariants(base, current []core.ReleaseVariant) []core.ReleaseVariant {
 	seen := make(map[string]bool, len(base))
 	for _, v := range base {
-		seen[v.Release.ID] = true
+		if v.DiscFormat != "" {
+			seen[v.Release.ID] = true
+		}
 	}
 	out := append([]core.ReleaseVariant(nil), base...)
 	for _, v := range current {
@@ -1598,22 +1684,29 @@ func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exa
 		})
 	}
 	if exact != "" {
-		var cached []core.Release
-		if entry, ok := s.searchEntryFor(search); ok {
-			cached = slices.Clone(entry.results)
-		}
-		if !slices.ContainsFunc(cached, func(rel core.Release) bool { return rel.ID == exact }) {
-			if rel, item, ok := s.LookupReleaseMeta(exact); ok && item == req.Title.Key {
-				cached = append(cached, rel)
+		// The handle already names the copy. Playback validates its current
+		// health, policy and identity when opening this descriptor.
+		rel, ok := s.listedDiscRelease(req.Title.Key, exact)
+		if !ok {
+			if entry, found := s.searchEntryFor(search); found {
+				for _, candidate := range entry.results {
+					if candidate.ID == exact {
+						rel, ok = candidate, true
+						break
+					}
+				}
 			}
 		}
-		// An issued copy can outlive the ranked version menu. Keep the same
-		// policy checks on its remembered release before searching again.
-		if offers, err := offersFor(cached); core.DiscPrewarm(ctx) || err != nil ||
-			slices.ContainsFunc(offers, func(v core.ReleaseVariant) bool {
-				return v.Release.ID == exact && v.DiscFormat != "" && v.Availability != core.VersionUnavailable
-			}) {
-			return offers, err
+		if !ok {
+			var item core.RatingKey
+			rel, item, ok = s.LookupReleaseMeta(exact)
+			ok = ok && item == req.Title.Key
+		}
+		if format := releaseparse.DiscBackupFormat(rel.Name); ok && format != "" {
+			return []core.ReleaseVariant{{ID: rel.ID, Release: rel, DiscFormat: format}}, nil
+		}
+		if core.DiscPrewarm(ctx) {
+			return nil, nil
 		}
 	}
 	prep.offerReady = func(results []core.Release) bool {

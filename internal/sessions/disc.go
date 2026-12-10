@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/disc/hdmv"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/iso"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -165,7 +166,6 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 			format = m.DiscMenus().Engine(start)
 		}
 		discReleaseID = ps.SourceReleaseID()
-		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source, discReleaseID)
 		if format == disc.BDJ {
 			if err := authorizeBDJ(); err != nil {
 				_ = media.Close()
@@ -187,6 +187,7 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 			return disc.ErrMenuResourcesMissing
 		}
 
+		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source, discReleaseID)
 		return errDiscSourceCaptured
 	}
 	attempt = &discOpenAttempt{capture: capture, excluded: slices.Clone(excluded)}
@@ -210,7 +211,13 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 			break
 		}
 		lastErr = err
-		if _, _, seconds := frontend.PlaybackPending(err); seconds > 0 {
+		_, _, seconds := frontend.PlaybackPending(err)
+		if attempt.release != "" && (seconds > 0 || errors.Is(err, core.ErrSourceUnavailable) ||
+			errors.Is(err, core.ErrVersionUnavailable) || errors.Is(err, core.ErrNotAvailable) ||
+			errors.Is(err, disc.ErrUnsupported) || errors.Is(err, disc.ErrMenuResourcesMissing)) {
+			b.forgetDiscOffer(req.Viewer.ID, req.Item, attempt.release)
+		}
+		if seconds > 0 {
 			return frontend.DiscSource{}, err
 		}
 		if errors.Is(err, disc.ErrMenuResourcesMissing) {
@@ -234,6 +241,10 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 		}
 		if openCtx.Err() != nil && !errors.Is(lastErr, context.Canceled) && !errors.Is(lastErr, context.DeadlineExceeded) {
 			lastErr = errors.Join(lastErr, openCtx.Err())
+		}
+
+		if lastErr == core.ErrNotAvailable || errors.Is(lastErr, core.ErrVersionUnavailable) {
+			lastErr = core.ErrSourceUnavailable
 		}
 		return frontend.DiscSource{}, fmt.Errorf("no disc candidate opened after %d attempt(s): %w", attempted, lastErr)
 	}
@@ -361,6 +372,13 @@ func (b *Broker) PrewarmDisc(req frontend.PlanRequest, start string) {
 		b.mu.Unlock()
 		return
 	}
+	key := versionOfferScope{req.Protocol, req.Viewer.ID, req.Device.ID, req.Version}
+	if b.discPrewarmFailures != nil {
+		if until, ok := b.discPrewarmFailures.Get(key); ok && b.deps.Now().Before(until) {
+			b.mu.Unlock()
+			return
+		}
+	}
 	// Reserve the viewer slot before launching so concurrent detail and
 	// versions requests cannot create duplicate provider/debrid work.
 	reserved := &discPrewarm{request: copyRequest(req), start: start}
@@ -396,6 +414,13 @@ func (b *Broker) runDiscPrewarm(reserved *discPrewarm) {
 	if err != nil || current != reserved || b.closed {
 		if current == reserved {
 			delete(b.discPrewarms, viewer)
+			if err != nil && !errors.Is(err, context.Canceled) && req.Version != "" {
+				if b.discPrewarmFailures == nil {
+					b.discPrewarmFailures = lru.New(lru.Options[versionOfferScope, time.Time]{MaxEntries: 4096})
+				}
+				key := versionOfferScope{req.Protocol, viewer, req.Device.ID, req.Version}
+				b.discPrewarmFailures.Add(key, b.deps.Now().Add(time.Minute))
+			}
 		}
 		b.mu.Unlock()
 		if source.Close != nil {
@@ -920,19 +945,35 @@ func (b *Broker) CachedDisc(viewer int64, item frontend.RatingKey) (string, disc
 	return entry.menus.Format, entry.menus.FirstPlay
 }
 
+func (b *Broker) forgetDiscOffer(viewer int64, item core.RatingKey, release string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := discReleaseKey{viewer: viewer, item: item, release: release}
+	if facts, ok := b.discReleaseFacts[key]; ok && facts.menus.Engine("topMenu") != disc.BDJ && facts.menus.Engine("firstPlay") != disc.BDJ {
+		delete(b.discReleaseFacts, key)
+	}
+}
+
 func (b *Broker) CachedDiscRelease(viewer int64, item frontend.RatingKey, release string) (string, disc.DiscFormat) {
 	b.mu.Lock()
-	key := discReleaseKey{viewer: viewer, item: item, release: release}
-	bdjUntil := b.discBDJ[key]
-	entry := b.discReleaseFacts[key]
+	bdjUntil := b.discBDJ[discReleaseKey{viewer: viewer, item: item, release: release}]
 	b.mu.Unlock()
 	if bdjUntil.After(b.deps.Now()) {
 		return "bluray", disc.BDJ
 	}
+	return b.CachedDiscStart(viewer, item, release, "topMenu")
+}
+
+// CachedDiscStart returns the engine for the requested entry point. A later
+// Java transfer must not prevent the authored first-play or top-menu route.
+func (b *Broker) CachedDiscStart(viewer int64, item frontend.RatingKey, release, start string) (string, disc.DiscFormat) {
+	b.mu.Lock()
+	entry := b.discReleaseFacts[discReleaseKey{viewer: viewer, item: item, release: release}]
+	b.mu.Unlock()
 	if !entry.until.After(b.deps.Now()) {
 		return "", ""
 	}
-	return entry.menus.Format, entry.menus.Engine("topMenu")
+	return entry.menus.Format, entry.menus.Engine(start)
 }
 
 func (b *Broker) AuthorizeDisc(ctx context.Context, req frontend.PlanRequest) error {

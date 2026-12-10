@@ -510,13 +510,20 @@ func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Req
 	if mediaBrowser && height == 0 {
 		for _, name := range []string{"fillHeight", "maxHeight"} {
 			if n, _ := strconv.Atoi(r.URL.Query().Get(name)); n > 0 {
-				height = n
+				height = min(n, 4000)
 				break
 			}
 		}
 	}
-	if mediaBrowser && width == 0 && height == 0 && img.Kind != frontend.ImageBackdrop && img.Kind != frontend.ImageThumb && img.Kind != frontend.ImageLogo {
-		width = 500
+	if mediaBrowser && width == 0 && height == 0 {
+		switch img.Kind {
+		case frontend.ImageBackdrop:
+			width = 1920
+		case frontend.ImageThumb, frontend.ImageLogo:
+			// Preserve the source for logos and secondary thumbnails.
+		default:
+			width = 500
+		}
 	}
 	format := r.URL.Query().Get("format")
 	if mediaBrowser {

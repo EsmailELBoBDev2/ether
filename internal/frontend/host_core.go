@@ -371,3 +371,6 @@ func WithCompleteEpisodeList(ctx context.Context, show RatingKey) context.Contex
 func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 	return core.CompleteEpisodeList(ctx, show)
 }
+
+// IsFireTV reports whether a product or device identifies Amazon Fire TV.
+func IsFireTV(product, device string) bool { return core.IsFireTV(product, device) }

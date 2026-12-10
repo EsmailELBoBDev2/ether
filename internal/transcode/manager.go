@@ -1385,6 +1385,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	base, startSeg, total := offset, 0, 0
 	var opening []time.Duration
 	var shortenOpening bool
+	var openingCount int
 	opened := openingNote{plan: openingSteady}
 	if req.Continuous && proto == core.ProtocolHLS && req.Resume == nil && req.Info.Duration > 0 && !req.LiveInput && v != nil && !enhancementSelected(d) {
 		if !d.VideoCopy {
@@ -1498,13 +1499,19 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		// VOD playlists can be returned before these files exist. Keep the
 		// requested media-response lead, but shorten the published prefix
 		// when a copy timeline can cut on the source's indexed keyframes.
-		shortenOpening = req.StartupSegments > 1 && req.StartupSegments <= replayOpeningCount &&
+		openingCount = req.StartupSegments
+		opened.skipped = shortCopyOpeningSkipped(req, d, adapt.FastStart, offset, span)
+		if req.IndexedCopyOpening > 1 && req.IndexedCopyOpening <= replayOpeningCount &&
+			d.AndroidMatroskaHLS && d.Container == ContainerMatroska && d.VideoCopy &&
 			req.Resume == nil && req.SegmentDuration <= 0 && req.FirstSegmentAt == 0 &&
 			offset == 0 && span > 0 && !req.LiveInput && !req.ArchiveInput &&
-			d.VideoCopy && d.Container == ContainerMPEGTS && !adapt.FastStart && !req.AdaptiveHLS
-		opened.skipped = shortCopyOpeningSkipped(req, d, adapt.FastStart, offset, span)
+			!req.AdaptiveHLS && len(req.Info.Keyframes) > 0 {
+			openingCount = req.IndexedCopyOpening
+			opened.skipped = ""
+		}
+		shortenOpening = opened.skipped == ""
 		if shortenOpening {
-			opening = shortCopyOpening(req.Info.Keyframes, opening, segDur, req.StartupSegments)
+			opening = shortCopyOpening(req.Info.Keyframes, opening, segDur, openingCount)
 		}
 		fastStart := !req.LiveInput && adapt.FastStart && v != nil && (!d.VideoCopy || (d.Container == ContainerMPEGTS && len(req.Info.Keyframes) > 0))
 		// An encoded ramp whose encoders take the steady arguments anyway
@@ -1610,7 +1617,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		sampledRamp := offset > 0 && rampBoundary
 		oldOpeningCount := len(opening)
 		if shortenOpening {
-			opening = shortCopyOpening(points, opening, segDur, req.StartupSegments)
+			opening = shortCopyOpening(points, opening, segDur, openingCount)
 		}
 		indexed := sample.complete || sampledRamp
 		if indexed && rampBoundary {
@@ -1649,13 +1656,13 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			return nil, err
 		}
 	}
-	if shortenOpening && len(opening) >= req.StartupSegments {
+	if shortenOpening && len(opening) >= openingCount {
 		opened.plan, opened.shortened = openingShortenedCopy, true
 	} else if shortenOpening {
 		opened.skipped = "opening GOPs cannot be shortened"
 	}
-	if shortenOpening && len(opening) < req.StartupSegments {
-		m.log.Warn("keeping normal HLS cuts because the opening GOPs cannot be shortened", "session", req.SessionID, "required", req.StartupSegments)
+	if shortenOpening && len(opening) < openingCount {
+		m.log.Warn("keeping normal HLS cuts because the opening GOPs cannot be shortened", "session", req.SessionID, "required", openingCount)
 	}
 	// A copy muxer can only cut at video keyframes. Without a proven
 	// timeline, publish completed Matroska cuts instead of guessing the

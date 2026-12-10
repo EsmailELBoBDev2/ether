@@ -74,6 +74,9 @@ type HLSRequest struct {
 	// StartupSegments delays the first media response until this many leading
 	// segments are ready. Zero and one preserve immediate first-segment delivery.
 	StartupSegments int
+	// IndexedCopyOpening requests shorter leading segments in native Matroska
+	// HLS. The encoder still serves each segment as soon as it is ready.
+	IndexedCopyOpening int
 	// LadderVideoCodecs restricts optional encoded rungs when non-nil.
 	// An empty list permits only the primary decision.
 	LadderVideoCodecs []string

@@ -2568,6 +2568,13 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	}
 	startAt := ps.SourcePosition(p.offset)
 	var firstSegmentAt, segmentDuration time.Duration
+	indexedCopyOpening := 0
+	if plexFireTV(startPR) && dec.AndroidMatroskaHLS && dec.VideoCopy {
+		// The native player fetched three segments before its first frame
+		// in the Fire TV trace. Keep delivery immediate and give it
+		// smaller independently decodable segments where the index allows.
+		indexedCopyOpening = 3
+	}
 	roku := isRokuClient(startPR.Platform, startPR.Product)
 	if roku {
 		// Roku seeks to the resume point on the playlist's clock. Preserve
@@ -2593,6 +2600,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		FirstSegmentAt:      firstSegmentAt,
 		ResumeHint:          resumeHint,
 		StartupSegments:     rokuVODStartupSegments(startPR),
+		IndexedCopyOpening:  indexedCopyOpening,
 		SegmentDuration:     segmentDuration,
 		Continuous:          segmentDuration > 0 || rokuCopyNeedsContinuousHLS(startPR, dec),
 	})

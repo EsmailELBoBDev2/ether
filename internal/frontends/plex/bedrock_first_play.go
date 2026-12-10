@@ -28,7 +28,14 @@ const (
 	playIntentSelectedJoinWindow = 30 * time.Second
 )
 
-const queuePlayProbeWait = 8 * time.Second
+const (
+	queuePlayProbeWait       = 8 * time.Second
+	fireTVQueuePlayProbeWait = time.Second
+)
+
+func plexFireTV(pr *Request) bool {
+	return pr != nil && (frontend.IsFireTV(pr.Product, pr.Device) || frontend.IsFireTV("", pr.Model))
+}
 
 // Queue item IDs survive re-centering and ownership changes.
 type queueProbeKey struct {
@@ -43,7 +50,7 @@ type queueProbeWaits struct {
 	items *lru.Cache[queueProbeKey, time.Time]
 }
 
-func (w *queueProbeWaits) deadline(key queueProbeKey, now time.Time) time.Time {
+func (w *queueProbeWaits) deadline(key queueProbeKey, now time.Time, wait time.Duration) time.Time {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.items == nil {
@@ -52,7 +59,7 @@ func (w *queueProbeWaits) deadline(key queueProbeKey, now time.Time) time.Time {
 	if deadline, ok := w.items.Get(key); ok {
 		return deadline
 	}
-	deadline := now.Add(queuePlayProbeWait)
+	deadline := now.Add(wait)
 	w.items.Add(key, deadline)
 	return deadline
 }
@@ -88,7 +95,14 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		return false
 	}
 	started := time.Now()
-	deadline := s.queueProbeWaits.deadline(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, started)
+	wait := queuePlayProbeWait
+	if !exact && plexFireTV(pr) {
+		// /decision joins the same foreground flight and publishes its
+		// actual tracks. Leave it the wait for a slow source instead of
+		// holding both the queue and the subsequent metadata fetch.
+		wait = fireTVQueuePlayProbeWait
+	}
+	deadline := s.queueProbeWaits.deadline(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, started, wait)
 	probeCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if probeCtx.Err() != nil {

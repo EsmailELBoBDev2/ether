@@ -39,7 +39,8 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 		default:
 		}
 	}
-	if cands[0].verified && (s.resolverCfg().SourcePreference != PreferDebrid || protocolOf(cands[0].rel) == core.ProtocolTorrent) && !(s.usenetBackingOff() && protocolOf(cands[0].rel) == core.ProtocolUsenet) {
+	mode := strings.ToLower(strings.TrimSpace(s.resolverCfg().SourcePreference))
+	if cands[0].verified && (mode != PreferDebrid || protocolOf(cands[0].rel) == core.ProtocolTorrent) && !(s.usenetBackingOff() && protocolOf(cands[0].rel) == core.ProtocolUsenet) {
 		return cands
 	}
 	if s.knownCached(cands[0].rel) || s.readyPeer(cands) >= 0 {
@@ -111,9 +112,16 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 	var hedge *candidateCheck
 	hedgeIdx := -1
 	background := core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx)
+	// A verified play probe can supply the exact NZB without another grab.
+	// Still run candidate validation: it checks the release identity and
+	// rejects a newer negative verdict for that payload.
+	preparedAuto := preparedAutoSource(ctx)
+	canProbePreparedLead := shortGrace && mode != PreferDebrid && preparedAuto != nil &&
+		preparedAuto.HealthVerified && protocolOf(lead.rel) == core.ProtocolUsenet &&
+		preparedMatchesRelease(preparedAuto, lead.rel)
 	startHedge := func(from int) {
 		hedge, hedgeIdx = nil, -1
-		if core.PlaybackAudioSearch(ctx) != nil || !scoped || (background && !core.SpeculativeGrabsAllowed(ctx)) || s.resolverCfg().OptimisticStart || s.usenetBackingOff() {
+		if core.PlaybackAudioSearch(ctx) != nil || !scoped || (background && !core.SpeculativeGrabsAllowed(ctx)) || (s.resolverCfg().OptimisticStart && !(from == 0 && canProbePreparedLead)) || s.usenetBackingOff() {
 			return
 		}
 		// Speculative checks share ranked validation's attempt budget.
@@ -244,7 +252,11 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 				// that could displace the routed Usenet lead: routing after
 				// discovery still puts the first eligible Usenet release
 				// first. A lead already proven healthy proceeds at once.
-				if ready == 0 && !cands[0].verified && strings.EqualFold(strings.TrimSpace(s.resolverCfg().SourcePreference), PreferUsenet) {
+				// Auto also keeps a verified Usenet lead. Discovery of
+				// another torrent cannot displace it under Auto routing,
+				// and ranked validation will adopt this exact check.
+				if ready == 0 && (mode == PreferUsenet ||
+					(shortGrace && !background && mode != PreferDebrid && v.healthChecked)) {
 					return abandon()
 				}
 				// A healthy backup is in hand; spend no more speculative

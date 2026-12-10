@@ -218,14 +218,14 @@ var rules = map[string]rule{
 	events.EventIndexerServiceOutage: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := indexerSubject(p)
 		o := Occurrence{Type: TypeIndexerOutage, Subject: s, Detail: p.detail("kind", "consecutiveFailures", "error"),
-			Facts: map[string]string{"error": p.str("error")}, Correlate: []string{s.Name, s.ID}, Scopes: []string{"indexer:" + s.Name}}
+			Facts: map[string]string{"error": p.str("error")}, Correlate: []string{s.Name, s.ID}}
 		o.Text = fmt.Sprintf("%s stopped answering after %s failed requests", s.Name, cmp.Or(p.str("consecutiveFailures"), "several"))
 		return o, true
 	}},
 	events.EventIndexerRequestFailed: {threshold: 5, window: 15 * time.Minute, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := indexerSubject(p)
 		o := Occurrence{Type: TypeIndexerFailing, Subject: s, Detail: p.detail("kind", "statusCode", "error", "latencyMs"),
-			Facts: map[string]string{"error": p.str("error"), "status": p.str("statusCode")}, Correlate: []string{s.Name, s.ID}, Scopes: []string{"indexer:" + s.Name}}
+			Facts: map[string]string{"error": p.str("error"), "status": p.str("statusCode")}, Correlate: []string{s.Name, s.ID}}
 		o.Text = fmt.Sprintf("A %s request to %s failed", cmp.Or(p.str("kind"), "search"), s.Name)
 		return o, true
 	}},

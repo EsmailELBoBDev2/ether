@@ -391,6 +391,7 @@ export function createExperienceMock(nowMs = Date.now()) {
       ended: p.ended,
       bytes: p.bytes,
       completed: p.completed,
+      failedStart: p.failed,
       failovers: p.failovers,
     };
   }

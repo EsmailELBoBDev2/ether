@@ -1,0 +1,727 @@
+/**
+ * Mock Problems endpoints (GET/POST /ether/api/problems…) with fixtures that
+ * match the backend contract in internal/problems. The route handlers here
+ * belong to the backend; add more fixture rows to FIXTURES freely.
+ */
+
+type Result = { status: number; body: unknown; download?: { name: string; text: string } };
+
+export type ProblemStatus = "open" | "resolved" | "muted";
+export type Severity = "critical" | "warning" | "info";
+
+export type LogLine = { at: string; level: string; msg: string; attrs: Record<string, string> };
+export type TimelineEntry = {
+  at: string;
+  kind: "occurrence" | "event" | "action" | "recovery";
+  text: string;
+  detail?: Record<string, string>;
+  logs?: LogLine[];
+};
+export type Fix = { label: string; href: string; kind: "link" | "action"; action?: string };
+export type ProblemSummary = {
+  id: string;
+  type: string;
+  severity: Severity;
+  status: ProblemStatus;
+  headline: string;
+  subject: { kind: string; id: string; name: string };
+  affected: { viewers: number; devices: number; plays: number };
+  occurrences: number;
+  firstSeen: string;
+  lastSeen: string;
+  resolvedAt?: string;
+};
+export type Problem = ProblemSummary & {
+  summary: string;
+  alreadyDone: string[];
+  fixes: Fix[];
+  affectedDetail: {
+    viewers: { id: string; name: string }[];
+    devices: { id: string; name: string }[];
+    titles: { key: string; title: string }[];
+  };
+  timeline: TimelineEntry[];
+};
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+/** Times are offsets in ms before "now", so screenshots always look recent. */
+type Fixture = Omit<Problem, "firstSeen" | "lastSeen" | "resolvedAt" | "timeline" | "affected"> & {
+  firstAgo: number;
+  lastAgo: number;
+  resolvedAgo?: number;
+  plays?: number;
+  timeline: (Omit<TimelineEntry, "at" | "logs"> & {
+    ago: number;
+    logs?: (Omit<LogLine, "at"> & { ago: number })[];
+  })[];
+};
+
+const FIXTURES: Fixture[] = [
+  {
+    id: "prb_tv_never_started",
+    type: "playback.never_started",
+    severity: "warning",
+    status: "open",
+    headline: "Living Room TV couldn't start 3 titles",
+    subject: { kind: "device", id: "androidtv-living-room", name: "Living Room TV" },
+    occurrences: 4,
+    plays: 4,
+    firstAgo: 2 * HOUR,
+    lastAgo: 6 * MIN,
+    summary:
+      "Someone pressed Play on Living Room TV and it never began. The last reason was: part of the release is missing from the provider.",
+    alreadyDone: [
+      "Tried every other matching copy before giving up",
+      "Recorded each attempt in Activity › History",
+      "Turned on extra logging so the next time is easier to diagnose",
+    ],
+    fixes: [
+      { label: "See these attempts in History", href: "/activity/history", kind: "link" },
+      { label: "Check your sources", href: "/sources", kind: "link" },
+    ],
+    affectedDetail: {
+      viewers: [
+        { id: "7", name: "Sam" },
+        { id: "9", name: "Alex" },
+      ],
+      devices: [{ id: "androidtv-living-room", name: "Living Room TV" }],
+      titles: [
+        { key: "60001", title: "Arrival" },
+        { key: "60002", title: "The Grand Budapest Hotel" },
+        { key: "70011", title: "Severance S02E03" },
+      ],
+    },
+    timeline: [
+      {
+        ago: 2 * HOUR,
+        kind: "occurrence",
+        text: "Living Room TV couldn't start Arrival: part of the release is missing from the provider",
+        detail: {
+          reasonCode: "source_missing",
+          stage: "prepare",
+          "client.product": "Vela",
+          event: "playback.session.failed",
+        },
+        logs: [
+          {
+            ago: 2 * HOUR + 9_000,
+            level: "INFO",
+            msg: "resolver: resolve start",
+            attrs: { title_key: "60001", has_preference: "false" },
+          },
+          {
+            ago: 2 * HOUR + 4_000,
+            level: "WARN",
+            msg: "usenet: article not found",
+            attrs: { title_key: "60001", provider: "Primary news server", segment: "41/212" },
+          },
+          {
+            ago: 2 * HOUR + 1_000,
+            level: "WARN",
+            msg: "playback: every candidate failed",
+            attrs: { title_key: "60001", candidates: "4" },
+          },
+        ],
+      },
+      {
+        ago: 75 * MIN,
+        kind: "occurrence",
+        text: "Living Room TV couldn't start The Grand Budapest Hotel: part of the release is missing from the provider",
+        detail: {
+          reasonCode: "source_missing",
+          stage: "prepare",
+          event: "playback.session.failed",
+        },
+      },
+      {
+        ago: 40 * MIN,
+        kind: "occurrence",
+        text: "Living Room TV couldn't start Severance S02E03: the source took too long to respond",
+        detail: { reasonCode: "timeout", stage: "open", event: "playback.session.failed" },
+        logs: [
+          {
+            ago: 40 * MIN + 12_000,
+            level: "DEBUG",
+            msg: "resolver: play decision",
+            attrs: { title_key: "70011", winner: "rel_3", candidates_rejected: "2" },
+          },
+          {
+            ago: 40 * MIN + 2_000,
+            level: "ERROR",
+            msg: "stream: open timed out",
+            attrs: { title_key: "70011", waited_ms: "30000" },
+          },
+        ],
+      },
+      {
+        ago: 6 * MIN,
+        kind: "occurrence",
+        text: "Living Room TV couldn't start Arrival: part of the release is missing from the provider",
+        detail: {
+          reasonCode: "source_missing",
+          stage: "prepare",
+          event: "playback.session.failed",
+        },
+      },
+    ],
+  },
+  {
+    id: "prb_provider_auth",
+    type: "provider.auth",
+    severity: "critical",
+    status: "open",
+    headline: "Primary news server rejected Ether's sign-in",
+    subject: { kind: "provider", id: "usenet-primary", name: "Primary news server" },
+    occurrences: 2,
+    firstAgo: 50 * MIN,
+    lastAgo: 18 * MIN,
+    summary:
+      "Primary news server won't accept the saved account details, so nothing can be played through it. The password or key may have changed, or the account may have expired.",
+    alreadyDone: ["Stopped using this provider so other sources are tried first"],
+    fixes: [{ label: "Update the account details", href: "/sources/usenet", kind: "link" }],
+    affectedDetail: { viewers: [], devices: [], titles: [] },
+    timeline: [
+      {
+        ago: 50 * MIN,
+        kind: "occurrence",
+        text: "Primary news server rejected Ether's sign-in",
+        detail: {
+          kind: "usenet",
+          statusCode: "481",
+          error: "authentication failed",
+          event: "provider.auth.rejected",
+        },
+        logs: [
+          {
+            ago: 50 * MIN + 1_000,
+            level: "ERROR",
+            msg: "usenet: login rejected",
+            attrs: { provider: "Primary news server", code: "481", username: "[redacted]" },
+          },
+        ],
+      },
+      {
+        ago: 18 * MIN,
+        kind: "occurrence",
+        text: "Primary news server rejected Ether's sign-in",
+        detail: { kind: "usenet", statusCode: "481", event: "provider.auth.rejected" },
+      },
+    ],
+  },
+  {
+    id: "prb_indexer_outage",
+    type: "indexer.outage",
+    severity: "warning",
+    status: "open",
+    headline: "Movie Indexer isn't answering",
+    subject: { kind: "indexer", id: "idx-movies", name: "Movie Indexer" },
+    occurrences: 1,
+    firstAgo: 35 * MIN,
+    lastAgo: 35 * MIN,
+    summary:
+      "Searches to Movie Indexer kept failing, so Ether paused it. New titles may not be found until it works again.",
+    alreadyDone: [
+      "Paused searches to this indexer",
+      "Kept searching your other indexers",
+      "Will try it again by itself",
+    ],
+    fixes: [{ label: "Open indexer settings", href: "/sources/indexers", kind: "link" }],
+    affectedDetail: { viewers: [], devices: [], titles: [] },
+    timeline: [
+      {
+        ago: 35 * MIN,
+        kind: "occurrence",
+        text: "Movie Indexer stopped answering after 5 failed requests",
+        detail: {
+          consecutiveFailures: "5",
+          error: "indexer returned HTTP 503",
+          event: "indexer.service.outage",
+        },
+        logs: [
+          {
+            ago: 35 * MIN + 20_000,
+            level: "WARN",
+            msg: "newznab: search failed",
+            attrs: { indexer: "Movie Indexer", status: "503", latency_ms: "8120" },
+          },
+          {
+            ago: 35 * MIN + 2_000,
+            level: "WARN",
+            msg: "newznab: circuit open",
+            attrs: { indexer: "Movie Indexer", failures: "5" },
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "prb_backup_failed",
+    type: "backup.failed",
+    severity: "critical",
+    status: "open",
+    headline: "Backups are failing",
+    subject: { kind: "backup", id: "backup", name: "Backups" },
+    occurrences: 3,
+    firstAgo: 3 * DAY,
+    lastAgo: 9 * HOUR,
+    summary:
+      "Ether couldn't save a backup. If something goes wrong with the server, recent changes could be lost.",
+    alreadyDone: ["Kept your older backups", "Will try again by itself"],
+    fixes: [
+      {
+        label: "Back up now",
+        href: "/ether/api/problems/prb_backup_failed/actions/backup-now",
+        kind: "action",
+        action: "backup-now",
+      },
+      { label: "Open backups", href: "/maintenance/backups", kind: "link" },
+    ],
+    affectedDetail: { viewers: [], devices: [], titles: [] },
+    timeline: [
+      {
+        ago: 3 * DAY,
+        kind: "occurrence",
+        text: "A backup couldn't be made",
+        detail: {
+          kind: "scheduled",
+          error: "no space left on device",
+          event: "system.backup.failed",
+        },
+      },
+      {
+        ago: 2 * DAY,
+        kind: "occurrence",
+        text: "A backup couldn't be made",
+        detail: {
+          kind: "scheduled",
+          error: "no space left on device",
+          event: "system.backup.failed",
+        },
+      },
+      {
+        ago: 9 * HOUR,
+        kind: "occurrence",
+        text: "A backup couldn't be made",
+        detail: {
+          kind: "scheduled",
+          error: "no space left on device",
+          event: "system.backup.failed",
+        },
+        logs: [
+          {
+            ago: 9 * HOUR + 3_000,
+            level: "ERROR",
+            msg: "backup: write snapshot",
+            attrs: { err: "no space left on device", size_mb: "412" },
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "prb_phone_stalls",
+    type: "playback.stalls",
+    severity: "warning",
+    status: "open",
+    headline: "Sam's Phone keeps pausing to buffer",
+    subject: { kind: "device", id: "iphone-sam", name: "Sam's Phone" },
+    occurrences: 5,
+    plays: 0,
+    firstAgo: 70 * MIN,
+    lastAgo: 22 * MIN,
+    summary:
+      "Playback on Sam's Phone stopped to load more video 5 times. This usually means the connection to that device is too slow for the picture quality.",
+    alreadyDone: ["Kept the stream going and measured each pause"],
+    fixes: [
+      { label: "Look at this device's Plays", href: "/activity/experience", kind: "link" },
+      { label: "Lower quality for remote viewers", href: "/playback", kind: "link" },
+    ],
+    affectedDetail: {
+      viewers: [{ id: "7", name: "Sam" }],
+      devices: [{ id: "iphone-sam", name: "Sam's Phone" }],
+      titles: [{ key: "60003", title: "Oppenheimer" }],
+    },
+    timeline: [
+      {
+        ago: 70 * MIN,
+        kind: "occurrence",
+        text: "Sam's Phone paused to buffer during Oppenheimer (3 times in a short while)",
+        detail: { bufferMs: "4200", "stream.bitrateKbps": "18000", "network.location": "wan" },
+      },
+      {
+        ago: 40 * MIN,
+        kind: "occurrence",
+        text: "Sam's Phone paused to buffer during Oppenheimer",
+        detail: { bufferMs: "6100", "network.location": "wan" },
+      },
+      {
+        ago: 22 * MIN,
+        kind: "occurrence",
+        text: "Sam's Phone paused to buffer during Oppenheimer",
+        detail: { bufferMs: "3900", "network.location": "wan" },
+      },
+    ],
+  },
+  {
+    id: "prb_guide",
+    type: "livetv.guide",
+    severity: "warning",
+    status: "open",
+    headline: "The guide from Local Antenna isn't updating",
+    subject: { kind: "guide", id: "src-antenna", name: "Local Antenna" },
+    occurrences: 2,
+    firstAgo: 14 * HOUR,
+    lastAgo: 2 * HOUR,
+    summary:
+      "Ether couldn't download new guide data from Local Antenna. It is 14 hours old. Viewers may see old or missing programmes.",
+    alreadyDone: ["Kept showing the last guide it had", "Will try again by itself"],
+    fixes: [
+      {
+        label: "Update the guide now",
+        href: "/ether/api/problems/prb_guide/actions/refresh-guide",
+        kind: "action",
+        action: "refresh-guide",
+      },
+      { label: "Open guide data", href: "/livetv/guide-data", kind: "link" },
+    ],
+    affectedDetail: { viewers: [], devices: [], titles: [] },
+    timeline: [
+      {
+        ago: 14 * HOUR,
+        kind: "occurrence",
+        text: "The guide from Local Antenna couldn't be updated",
+        detail: { error: "guide download timed out", event: "livetv.guide.failed" },
+      },
+      {
+        ago: 2 * HOUR,
+        kind: "occurrence",
+        text: "The guide from Local Antenna couldn't be updated",
+        detail: {
+          error: "guide download timed out",
+          staleHours: "14",
+          event: "livetv.guide.failed",
+        },
+      },
+    ],
+  },
+  {
+    id: "prb_stream_limit",
+    type: "playback.stream_limit",
+    severity: "info",
+    status: "open",
+    headline: "Viewers hit the stream limit",
+    subject: { kind: "server", id: "streams", name: "Stream limit" },
+    occurrences: 2,
+    plays: 0,
+    firstAgo: 5 * HOUR,
+    lastAgo: 4 * HOUR,
+    summary: "Plays were refused because the server already had 4 streams running.",
+    alreadyDone: ["Kept the streams already running"],
+    fixes: [{ label: "Change the stream limit", href: "/playback", kind: "link" }],
+    affectedDetail: {
+      viewers: [{ id: "11", name: "Jordan" }],
+      devices: [{ id: "firetv-den", name: "Den Fire TV" }],
+      titles: [],
+    },
+    timeline: [
+      {
+        ago: 5 * HOUR,
+        kind: "occurrence",
+        text: "A Play was refused because 4 streams were already running (2 times in a short while)",
+        detail: { limit: "4", activeStreams: "4" },
+      },
+    ],
+  },
+  {
+    id: "prb_crash",
+    type: "server.crashed",
+    severity: "critical",
+    status: "resolved",
+    headline: "Ether stopped unexpectedly",
+    subject: { kind: "server", id: "server", name: "Ether" },
+    occurrences: 1,
+    firstAgo: 2 * DAY,
+    lastAgo: 2 * DAY,
+    resolvedAgo: DAY,
+    summary:
+      "The server process ended without a normal shutdown and was started again. Anyone watching at the time was interrupted.",
+    alreadyDone: ["Started again", "Sent Server crashed to the destinations that want it"],
+    fixes: [
+      { label: "Choose who gets crash alerts", href: "/notifications/channels", kind: "link" },
+      { label: "Check for updates", href: "/maintenance/updates", kind: "link" },
+    ],
+    affectedDetail: { viewers: [], devices: [], titles: [] },
+    timeline: [
+      {
+        ago: 2 * DAY,
+        kind: "occurrence",
+        text: "Ether stopped unexpectedly and restarted",
+        detail: { exitReason: "the previous run ended without a clean stop" },
+      },
+      {
+        ago: DAY,
+        kind: "recovery",
+        text: "Nothing new happened for a while, so Ether marked this fixed",
+      },
+    ],
+  },
+  {
+    id: "prb_plugin",
+    type: "plugin.health",
+    severity: "warning",
+    status: "resolved",
+    headline: "Sports Scores stopped working",
+    subject: { kind: "plugin", id: "org.example.sports", name: "Sports Scores" },
+    occurrences: 1,
+    firstAgo: 3 * DAY,
+    lastAgo: 3 * DAY,
+    resolvedAgo: 3 * DAY - 20 * MIN,
+    summary:
+      "The Sports Scores plugin isn't responding properly. What it adds to Ether may be missing.",
+    alreadyDone: ["Restarted the plugin"],
+    fixes: [{ label: "Open plugins", href: "/plugins", kind: "link" }],
+    affectedDetail: { viewers: [], devices: [], titles: [] },
+    timeline: [
+      {
+        ago: 3 * DAY,
+        kind: "occurrence",
+        text: "Sports Scores stopped working properly",
+        detail: { status: "unhealthy", restarts: "2", lastError: "health check timed out" },
+      },
+      { ago: 3 * DAY - 20 * MIN, kind: "recovery", text: "Sports Scores is working again" },
+    ],
+  },
+  {
+    id: "prb_cache",
+    type: "cache.full",
+    severity: "warning",
+    status: "resolved",
+    headline: "The cache is full",
+    subject: { kind: "cache", id: "segments", name: "Cache" },
+    occurrences: 1,
+    firstAgo: 5 * DAY,
+    lastAgo: 5 * DAY,
+    resolvedAgo: 5 * DAY - 3 * HOUR,
+    summary:
+      "The space set aside for the cache is used up, so Ether has to throw away older video to make room. Starting titles may be slower.",
+    alreadyDone: ["Removed the oldest cached video first"],
+    fixes: [{ label: "Change the cache size", href: "/cache", kind: "link" }],
+    affectedDetail: { viewers: [], devices: [], titles: [] },
+    timeline: [
+      {
+        ago: 5 * DAY,
+        kind: "occurrence",
+        text: "The cache reached its size limit",
+        detail: { percentUsed: "100", budgetBytes: "214748364800" },
+      },
+      { ago: 5 * DAY - 3 * HOUR, kind: "recovery", text: "The cache has room again" },
+    ],
+  },
+  {
+    id: "prb_signin",
+    type: "auth.sign_in_failures",
+    severity: "warning",
+    status: "muted",
+    headline: "Many failed sign-ins as guest",
+    subject: { kind: "account", id: "guest", name: "guest" },
+    occurrences: 6,
+    firstAgo: 6 * DAY,
+    lastAgo: 6 * DAY - 8 * MIN,
+    resolvedAgo: 6 * DAY - 7 * MIN,
+    summary:
+      "Someone tried to sign in as guest and failed 6 times in a short time. It may be a forgotten password, or someone guessing.",
+    alreadyDone: ["Slowed down further sign-in attempts"],
+    fixes: [{ label: "Review sign-in security", href: "/viewers/security", kind: "link" }],
+    affectedDetail: { viewers: [], devices: [], titles: [] },
+    timeline: [
+      {
+        ago: 6 * DAY,
+        kind: "occurrence",
+        text: "A sign-in as guest failed: wrong password (5 times in a short while)",
+        detail: { method: "password", reason: "wrong password" },
+      },
+      {
+        ago: 6 * DAY - 7 * MIN,
+        kind: "action",
+        text: "Muted: Ether won't record this kind of problem for guest again",
+      },
+    ],
+  },
+];
+
+function iso(now: number, ago: number) {
+  return new Date(now - ago).toISOString();
+}
+
+function materialize(f: Fixture, now: number): Problem {
+  const { firstAgo, lastAgo, resolvedAgo, plays, timeline, ...rest } = f;
+  return {
+    ...rest,
+    affected: {
+      viewers: f.affectedDetail.viewers.length,
+      devices: f.affectedDetail.devices.length,
+      plays: plays ?? 0,
+    },
+    firstSeen: iso(now, firstAgo),
+    lastSeen: iso(now, lastAgo),
+    ...(resolvedAgo !== undefined && f.status !== "open"
+      ? { resolvedAt: iso(now, resolvedAgo) }
+      : {}),
+    timeline: timeline.map(({ ago, logs, ...e }) => ({
+      ...e,
+      at: iso(now, ago),
+      ...(logs ? { logs: logs.map(({ ago: la, ...l }) => ({ ...l, at: iso(now, la) })) } : {}),
+    })),
+  };
+}
+
+function summaryOf(p: Problem): ProblemSummary {
+  const {
+    summary: _summary,
+    alreadyDone: _done,
+    fixes: _fixes,
+    affectedDetail: _detail,
+    timeline: _timeline,
+    ...rest
+  } = p;
+  return rest;
+}
+
+export function createProblemsMock(opts: { llmEnabled: () => boolean; empty?: boolean }) {
+  const now = Date.now();
+  const problems = new Map<string, Problem>();
+  if (!opts.empty) for (const f of FIXTURES) problems.set(f.id, materialize(f, now));
+
+  const stamp = () => new Date().toISOString();
+  const note = (p: Problem, kind: TimelineEntry["kind"], text: string) =>
+    p.timeline.push({ at: stamp(), kind, text });
+  const counts = () => {
+    let open = 0;
+    let resolved = 0;
+    for (const p of problems.values()) {
+      if (p.status === "open") open++;
+      else resolved++;
+    }
+    return { open, resolved };
+  };
+  const summary = () => {
+    const open = [...problems.values()].filter((p) => p.status === "open");
+    return { open: open.length, critical: open.filter((p) => p.severity === "critical").length };
+  };
+
+  function handle(
+    method: string,
+    seg: string[],
+    q: URLSearchParams,
+    body?: unknown,
+  ): Result | null {
+    void body;
+    if (seg[0] !== "problems") return null;
+    const route = `${method} ${seg.length}`;
+    if (route === "GET 1") {
+      const status = q.get("status") || "open";
+      const text = (q.get("q") ?? "").trim().toLowerCase();
+      const type = q.get("type") ?? "";
+      const limit = Math.min(Number(q.get("limit")) || 50, 200);
+      const offset = Number(q.get("cursor") ?? 0) || 0;
+      const items = [...problems.values()]
+        .filter((p) => (status === "open" ? p.status === "open" : p.status !== "open"))
+        .filter((p) => !type || p.type === type)
+        .filter(
+          (p) =>
+            !text ||
+            p.headline.toLowerCase().includes(text) ||
+            p.subject.name.toLowerCase().includes(text) ||
+            p.type.includes(text),
+        )
+        .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
+      const page = items.slice(offset, offset + limit).map(summaryOf);
+      return {
+        status: 200,
+        body: {
+          items: page,
+          ...(offset + limit < items.length ? { nextCursor: String(offset + limit) } : {}),
+          counts: counts(),
+        },
+      };
+    }
+    if (route === "GET 2" && seg[1] === "summary") return { status: 200, body: summary() };
+    const p = seg[1] ? problems.get(decodeURIComponent(seg[1])) : undefined;
+    if (!p)
+      return { status: 404, body: { error: { code: "not_found", message: "Problem not found" } } };
+    if (route === "GET 2") return { status: 200, body: p };
+    if (route === "GET 3" && seg[2] === "bundle") {
+      const lines = p.timeline.map((e) => `${e.at}  ${e.kind.padEnd(10)} ${e.text}`);
+      return {
+        status: 200,
+        body: null,
+        download: {
+          name: `ether-problem-${p.id}.zip`,
+          text: `${p.headline}\n${p.summary}\n\n${lines.join("\n")}\n`,
+        },
+      };
+    }
+    if (method !== "POST") return null;
+    switch (seg[2]) {
+      case "resolve":
+        if (p.status === "open") {
+          p.status = "resolved";
+          p.resolvedAt = stamp();
+          note(p, "action", "Marked fixed");
+        }
+        return { status: 200, body: p };
+      case "reopen":
+        if (p.status !== "open") {
+          p.status = "open";
+          delete p.resolvedAt;
+          p.lastSeen = stamp();
+          note(p, "action", "Reopened");
+        }
+        return { status: 200, body: p };
+      case "mute":
+        p.status = "muted";
+        p.resolvedAt = stamp();
+        note(
+          p,
+          "action",
+          `Muted: Ether won't record this kind of problem for ${p.subject.name} again`,
+        );
+        return { status: 200, body: p };
+      case "explain":
+        if (!opts.llmEnabled())
+          return {
+            status: 409,
+            body: {
+              error: {
+                code: "ai_unavailable",
+                message: "Set up AI in Integrations to use Explain this.",
+              },
+            },
+          };
+        return {
+          status: 200,
+          body: {
+            text: `${p.summary}\n\nThe most likely cause is on the ${p.subject.name} side rather than in Ether. Start with "${p.fixes[0]?.label ?? "the first fix"}", then try again. If it keeps happening, download the support file from this page and share it.`,
+          },
+        };
+      case "actions": {
+        const fix = p.fixes.find((f) => f.kind === "action" && f.action === seg[3]);
+        if (!fix)
+          return {
+            status: 404,
+            body: {
+              error: { code: "not_found", message: "This fix isn't available for this problem." },
+            },
+          };
+        note(p, "action", `${fix.label} (started from this page)`);
+        return { status: 202, body: p };
+      }
+    }
+    return null;
+  }
+
+  return { handle, summary };
+}

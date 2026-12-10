@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -424,6 +425,38 @@ func (a *App) applyKids(ctx context.Context, viewerID int64, age string) ([]stri
 		return nil, err
 	}
 	return changes, nil
+}
+
+// prefillKidsTimezone gives a viewer with no time zone the owner's zone
+// (from the console) when it differs from the server's own right now. A
+// viewer's existing zone, an unknown zone or one matching the server's
+// offset changes nothing.
+func (a *App) prefillKidsTimezone(ctx context.Context, viewerID int64, zone string, now time.Time) (bool, error) {
+	zone = strings.TrimSpace(zone)
+	if zone == "" {
+		return false, nil
+	}
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return false, nil
+	}
+	p := a.safety.Get(viewerID)
+	if p.Timezone != "" || p.Bedtime != nil && p.Bedtime.Timezone != "" {
+		return false, nil
+	}
+	_, theirs := now.In(loc).Zone()
+	_, ours := now.In(time.Local).Zone()
+	if theirs == ours {
+		return false, nil
+	}
+	p.Timezone = zone
+	if p.Bedtime != nil {
+		p.Bedtime.Timezone = zone
+	}
+	if err := a.safety.Put(ctx, viewerID, p); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // undoKids makes the viewer a normal account. Without undo it removes only

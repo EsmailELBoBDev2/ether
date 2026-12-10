@@ -75,6 +75,15 @@ export function notifyKidsChanged() {
   window.dispatchEvent(new Event(KIDS_CHANGED));
 }
 
+/** Calls reload whenever a Kids account changes: turning one on can create the Kids libraries. */
+export function useOnKidsChanged(reload: () => unknown) {
+  useEffect(() => {
+    const onChange = () => void reload();
+    window.addEventListener(KIDS_CHANGED, onChange);
+    return () => window.removeEventListener(KIDS_CHANGED, onChange);
+  }, [reload]);
+}
+
 /** Viewer ids that are kids accounts, for list and header badges. */
 export function useKidsAccounts(): Set<number> {
   const state = useAsync(
@@ -86,12 +95,7 @@ export function useKidsAccounts(): Set<number> {
       ).viewers,
     [],
   );
-  const { reload } = state;
-  useEffect(() => {
-    const onChange = () => void reload();
-    window.addEventListener(KIDS_CHANGED, onChange);
-    return () => window.removeEventListener(KIDS_CHANGED, onChange);
-  }, [reload]);
+  useOnKidsChanged(state.reload);
   return new Set(
     Object.entries(state.data ?? {})
       .filter(([, s]) => s === "kids")
@@ -148,7 +152,11 @@ export function KidsAccountRow({
     try {
       await apiFetch<ViewerSafety>(`/safety/viewers/${viewerId}/kids`, {
         method: "POST",
-        body: JSON.stringify(enabled ? { enabled, age: nextAge } : { enabled, undo }),
+        body: JSON.stringify(
+          enabled
+            ? { enabled, age: nextAge, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+            : { enabled, undo },
+        ),
       });
       toast.success(
         enabled

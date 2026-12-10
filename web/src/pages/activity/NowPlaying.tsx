@@ -603,7 +603,12 @@ export function NowPlaying({
     const releaseId = s.releaseId;
     if (!releaseId || s.isLive) return undefined;
     return () =>
-      bad.open({ releaseId, releaseName: s.release, title: s.title, ratingKey: s.ratingKey });
+      bad.open({
+        releaseId,
+        releaseName: s.release,
+        title: s.title,
+        ratingKey: s.ratingKey || Number(s.key) || undefined,
+      });
   };
   const [playId, openPlay] = usePlayParam();
   const streams = useLiveSessionProgress(state.data ?? []);

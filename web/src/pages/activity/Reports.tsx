@@ -45,7 +45,7 @@ export function Reports({
   state,
   onChanged,
 }: {
-  state: AsyncState<ReleaseReportsPage>;
+  state: AsyncState<ReleaseReportsPage | undefined>;
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);

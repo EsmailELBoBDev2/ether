@@ -2,7 +2,6 @@ package studio
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -907,8 +906,6 @@ func pluginShadowReportTool(deps ToolDeps) tools.Tool {
 	}
 }
 
-const pluginReviewAgain = "Review this plugin again before installing it."
-
 func pluginInstallTool(deps ToolDeps) tools.Tool {
 	schema := json.RawMessage(`{
 		"type": "object",
@@ -966,7 +963,7 @@ func pluginInstallTool(deps ToolDeps) tools.Tool {
 			replaying := tools.IsApprovalReplay(ctx)
 			fingerprint, _ := input["reviewFingerprint"].(string)
 			if replaying && fingerprint == "" {
-				return tools.Result{}, tools.Userf("%s", pluginReviewAgain)
+				return tools.Result{}, tools.Userf("%s", plugins.InstallReviewMessage)
 			}
 			rawURL, err := optString(input, "url", 2048)
 			if err != nil {
@@ -1011,21 +1008,11 @@ func pluginInstallTool(deps ToolDeps) tools.Tool {
 				return tools.Result{}, tools.Userf("Plugin preview failed: %s", err.Error())
 			}
 
-			review, err := json.Marshal(struct {
-				Package     string
-				Permissions []string
-				LocalHosts  []string
-				LAN         bool
-			}{preview.PackageDigest(), preview.PermissionLines, preview.LocalHosts, lan})
-			if err != nil {
-				return tools.Result{}, err
-			}
-			current := fmt.Sprintf("%x", sha256.Sum256(review))
-			if replaying && fingerprint != current {
-				return tools.Result{}, tools.Userf("%s", pluginReviewAgain)
+			if replaying && fingerprint != preview.ReviewFingerprint {
+				return tools.Result{}, tools.Userf("%s", plugins.InstallReviewMessage)
 			}
 			proposalInput := maps.Clone(input)
-			proposalInput["reviewFingerprint"] = current
+			proposalInput["reviewFingerprint"] = preview.ReviewFingerprint
 
 			// Owner-facing copy: what it adds and what it can reach, in plain
 			// words. Identifiers and runtimes stay out of the approval card.

@@ -300,6 +300,7 @@ export interface PluginDetail extends PluginSummary {
 }
 
 export interface InstallPreview {
+  reviewFingerprint?: string;
   durableQuota?: DurableQuota;
   runtimeLimits?: RuntimeLimits;
   listItems?: ListItemsGrant;

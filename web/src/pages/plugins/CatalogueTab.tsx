@@ -201,6 +201,7 @@ export function CatalogueTab({
         body: JSON.stringify({
           kind: "catalogue",
           id: selected.id,
+          reviewFingerprint: preview.reviewFingerprint,
           replaceLibraries: rebuildConfirmation ? true : undefined,
           rebuildConfirmation,
           grants: {

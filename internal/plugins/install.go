@@ -63,6 +63,7 @@ type Preview struct {
 	// Icon is a browser-loadable URL or rasterized PNG data URI for preview.
 	Icon                 string   `json:"icon,omitempty"`
 	PermissionLines      []string `json:"permissions"`
+	ReviewFingerprint    string   `json:"reviewFingerprint"`
 	NeedsViewers         bool     `json:"needsViewers"`
 	NeedsFolders         bool     `json:"needsFolders"`
 	NeedsOperatorHosts   bool     `json:"needsOperatorHosts,omitempty"`
@@ -79,6 +80,9 @@ type Preview struct {
 	resolvedSettings     json.RawMessage
 	resolvedStrings      map[string]map[string]string
 }
+
+// InstallReviewMessage tells an owner how to recover from a changed preview.
+const InstallReviewMessage = "Review this plugin again before installing it."
 
 // PackageDigest covers the loaded manifest and files used by Install.
 func (p *Preview) PackageDigest() string {
@@ -688,6 +692,17 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 		p.InstalledVersion = cur.Version
 		p.AddedPermissions = m.permissionDiff(cur.Manifest, man)
 	}
+	review, err := json.Marshal(struct {
+		Package, Kind, URL                    string
+		Permissions, LocalHosts, PendingHosts []string
+		AddedPermissions                      []string
+		LAN, Verified                         bool
+	}{p.PackageDigest(), src.Kind, src.URL, p.PermissionLines, p.LocalHosts, p.PendingOperatorHosts,
+		p.AddedPermissions, src.LAN, p.Verified})
+	if err != nil {
+		return nil, err
+	}
+	p.ReviewFingerprint = digestOf(review)
 	return p, nil
 }
 

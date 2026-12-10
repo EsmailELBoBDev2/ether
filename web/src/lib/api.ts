@@ -1018,6 +1018,8 @@ export function errorMessage(err: unknown): string {
     if (err.code === "cache_resume_warming_disabled") return t("Enable resume warming first.");
     if (err.code === "playback_active") return t("Stop playback before clearing the cache.");
     if (err.code === "self_library_rule") return t("A library cannot use itself in a rule.");
+    if (err.code === "plugin_review_changed")
+      return t("Review this plugin again before installing it.");
     if (err.code === "operator_policy") return t("Disabled by operator policy");
     if (err.code === "plex_required")
       return t("Create an owner account, or connect Plex, before finishing.");

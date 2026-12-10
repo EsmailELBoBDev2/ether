@@ -98,18 +98,18 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		}
 	}()
 	previewBatch := 4
-	if video := src.Info.Video(); video != nil && video.PreviewDecoderConfig != "" &&
-		src.Info.KeyframesSource == core.KeyframeIndexMP4STSS && len(src.Info.Keyframes) > 0 && src.Info.Keyframes[0].SampleSize > 0 {
-		previewBatch = 8
+	indexed := t.previewInput != nil && indexedPreviewVideo(src.Info) != nil
+	if indexed {
+		previewBatch = 10
 	}
 	for start := 0; start < len(slots); {
 		if !previewSourceCurrent(ctx, src) {
 			return
 		}
-		// The first available coarse image publishes independently. Following
-		// seeks share a pair of FFmpeg processes without reading between cues.
+		// Publish the first coarse image independently. An indexed fine
+		// window can share a decoder from its first requested frame.
 		end := start + 1
-		if start > 0 {
+		if start > 0 || indexed && !src.Request.Coarse {
 			end = min(start+previewBatch, len(slots))
 		}
 		var targets []time.Duration

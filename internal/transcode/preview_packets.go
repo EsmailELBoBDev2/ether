@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -33,16 +34,33 @@ type previewPacket struct {
 	slot int
 }
 
+func indexedPreviewVideo(info core.MediaInfo) *core.StreamInfo {
+	video := info.Video()
+	if info.KeyframesSource != core.KeyframeIndexMP4STSS || len(info.Keyframes) == 0 ||
+		info.Keyframes[0].SampleSize == 0 || video == nil || video.PreviewDecoderConfig == "" ||
+		video.Rotation != nil && *video.Rotation != 0 ||
+		video.SampleAspectRatio != "" && video.SampleAspectRatio != "1:1" ||
+		video.Width <= 0 || video.Height <= 0 || video.Width > 4096 || video.Height > 2160 ||
+		video.PixelFormat != "yuv420p" && video.PixelFormat != "yuv420p10le" {
+		return nil
+	}
+	return video
+}
+
 // Exact MP4 sync sample offsets and sizes already come from playback. Read
 // just those packets and wrap them in a private video-only Matroska stream
 // so one FFmpeg process can decode them without visiting the source headers.
 func (t *Thumbnails) extractPreviewPackets(ctx context.Context, info core.MediaInfo, targets []time.Duration, inputs []string, dir string) ([][]byte, error) {
-	video := info.Video()
-	if info.KeyframesSource != core.KeyframeIndexMP4STSS || video == nil || video.PreviewDecoderConfig == "" ||
-		video.NALLengthSize == nil || *video.NALLengthSize < 1 || *video.NALLengthSize > 4 ||
-		video.Rotation != nil && *video.Rotation != 0 ||
-		video.SampleAspectRatio != "" && video.SampleAspectRatio != "1:1" ||
-		video.Width <= 0 || video.Height <= 0 || video.Width > 4096 || video.Height > 2160 {
+	video := indexedPreviewVideo(info)
+	if video == nil {
+		return nil, nil
+	}
+	config := []byte(video.PreviewDecoderConfig)
+	nalWidth := nalLengthSize(config, 4)
+	if video.Codec == "hevc" {
+		nalWidth = nalLengthSize(config, 21)
+	}
+	if nalWidth == nil {
 		return nil, nil
 	}
 	track := previewMatroskaTrack(video)
@@ -64,6 +82,7 @@ func (t *Thumbnails) extractPreviewPackets(ctx context.Context, info core.MediaI
 		}
 		p := info.Keyframes[index]
 		if p.SampleSize == 0 || p.SampleSize > previewPacketLimit || p.Offset < 0 ||
+			p.Offset > math.MaxInt64-int64(p.SampleSize) ||
 			info.Size > 0 && p.Offset > info.Size-int64(p.SampleSize) || !isPreviewLoopback(inputs[i]) {
 			return nil, nil
 		}
@@ -75,7 +94,7 @@ func (t *Thumbnails) extractPreviewPackets(ctx context.Context, info core.MediaI
 	if err != nil {
 		return nil, err
 	}
-	slotForPacket, err := writePreviewPackets(ctx, file, video, track, packets, inputs)
+	slotForPacket, err := writePreviewPackets(ctx, file, video.Codec, *nalWidth, track, packets, inputs)
 	closeErr := file.Close()
 	if err != nil || closeErr != nil {
 		return nil, errors.Join(err, closeErr)
@@ -114,7 +133,7 @@ func isPreviewLoopback(input string) bool {
 	return u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()
 }
 
-func writePreviewPackets(ctx context.Context, w io.Writer, video *core.StreamInfo, track []byte, packets []previewPacket, inputs []string) ([][]int, error) {
+func writePreviewPackets(ctx context.Context, w io.Writer, codec string, nalWidth int, track []byte, packets []previewPacket, inputs []string) ([][]int, error) {
 	if _, err := w.Write(track); err != nil {
 		return nil, err
 	}
@@ -129,7 +148,7 @@ func writePreviewPackets(ctx context.Context, w io.Writer, video *core.StreamInf
 		if err != nil {
 			return nil, err
 		}
-		if !previewRandomAccessPacket(sample, video.Codec, *video.NALLengthSize) {
+		if !previewRandomAccessPacket(sample, codec, nalWidth) {
 			return nil, errors.New("sync sample has no independent picture")
 		}
 		// The synthetic PTS identifies the output JPEG. Separate clusters

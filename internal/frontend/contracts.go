@@ -529,11 +529,14 @@ type ItemQuery struct {
 	// StartAt selects an inclusive starting item after authorization, filtering
 	// and ordering. Offset and Limit apply to the resulting suffix. It cannot
 	// be combined with AdjacentTo; an absent or filtered anchor is not found.
-	StartAt       core.RatingKey
-	Offset, Limit int
-	Sort          core.SortOrder
-	Desc          bool
-	Types         []core.MediaType
+	StartAt core.RatingKey
+	// PersonalRankSort applies the stored personal comparator used by
+	// secondary sorts. The experience chooses it for supported filters.
+	PersonalRankSort bool
+	Offset, Limit    int
+	Sort             core.SortOrder
+	Desc             bool
+	Types            []core.MediaType
 	// MediaBrowserTypes restricts video item types to plugin levels that declare video.
 	MediaBrowserTypes bool
 	// UnservedTypes names the client's requested item kinds (Jellyfin/Emby

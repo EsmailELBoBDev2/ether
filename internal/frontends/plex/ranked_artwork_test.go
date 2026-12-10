@@ -133,7 +133,7 @@ func TestRankedHomeArtwork(t *testing.T) {
 // Plex Web and desktop/HTML apps drop server-supplied Image[type="coverArt"]
 // during metadata normalization and resolve Meta.DisplayImage(coverArt) to an
 // empty card. They must receive no coverArt DisplayImage so they render the
-// ranked portrait composite from thumb, while iOS/tvOS/Android keep wide coverArt.
+// ranked portrait composite from thumb, while iOS, Apple TV and Android phones keep wide coverArt.
 func TestRankedClientDisplayImageInvariant(t *testing.T) {
 	source := model.Metadata{
 		Type: "movie", RatingKey: "123", Key: "/library/metadata/123",
@@ -156,6 +156,8 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 		{"Plex iOS product", &Request{Product: "Plex", Platform: "iOS"}, true},
 		{"Plex for Apple TV", &Request{Product: "Plex for Apple TV", Platform: "tvOS"}, true},
 		{"Plex for Android", &Request{Product: "Plex for Android (Mobile)", Platform: "Android"}, true},
+		{"Google TV", &Request{Product: "Plex for Android (TV)", Platform: "Android", Device: "Google TV Streamer", Version: "2026.24.0"}, false},
+		{"Fire TV", &Request{Product: "Plex for Amazon FireTV", Platform: "Android", Model: "AFTKRT"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -186,6 +188,21 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 			}
 			if !strings.Contains(mc.Metadata[0].Thumb, "ranked=1") || strings.Contains(mc.Metadata[0].Thumb, "rankshape=wide") {
 				t.Fatalf("collection thumb = %q, want portrait ranked URL", mc.Metadata[0].Thumb)
+			}
+			if !tc.wantCoverArt {
+				wide := heroReadyHomeHubs(tc.pr, stableHomeHubs(tc.pr, []model.Hub{{
+					Type: "movie", HubIdentifier: "ranked", Style: "shelf", Layout: frontend.RowStyleWide,
+					Key: "/hubs/sections/1", HubKey: source.Key, RankedTop10: true, Metadata: []model.Metadata{source},
+				}}))[0]
+				if wide.Style != "shelf" || wide.Meta != nil || wide.Metadata[0].Thumb != got.Metadata[0].Thumb ||
+					imageURL(wide.Metadata[0], "coverPoster") != got.Metadata[0].Thumb || wide.Metadata[0].Art != source.Art {
+					t.Fatalf("wide preference changed native portrait card: %+v", wide)
+				}
+				for _, link := range []string{wide.Key, wide.HubKey} {
+					if !strings.Contains(link, rankedShelfParam+"=1") || strings.Contains(link, wideShelfParam+"=1") {
+						t.Fatalf("portrait shelf refresh link = %q", link)
+					}
+				}
 			}
 		})
 	}
@@ -295,6 +312,16 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 			t.Fatalf("%s: did not keep the numbered landscape art: %+v", path, item)
 		}
 	}
+	// Replaying an old wide URL into a portrait-sized native TV photo
+	// request must recompose the number before the transcoder crops it.
+	tvImg := f.get(t, "/photo/:/transcode?width=240&height=360&minSize=1&upscale=1&url="+url.QueryEscape(coverArtURL),
+		"X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android")
+	wantPortrait := f.get(t, "/photo/:/transcode?width=240&height=360&minSize=1&upscale=1&url="+url.QueryEscape(iosHub.Metadata[0].Thumb),
+		"X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android")
+	if tvImg.Code != http.StatusOK || wantPortrait.Code != http.StatusOK || !bytes.Equal(tvImg.Body.Bytes(), wantPortrait.Body.Bytes()) {
+		t.Fatalf("old wide URL must render the same portrait composition: wide status %d, portrait status %d", tvImg.Code, wantPortrait.Code)
+	}
+
 	etag := iosImg.Header().Get("ETag")
 	if rec := f.get(t, "/photo/:/transcode?width=480&url="+url.QueryEscape(coverArtURL),
 		"X-Plex-Product", "Plex for iOS", "X-Plex-Platform", "iOS", "If-None-Match", etag); etag == "" || rec.Code != http.StatusNotModified {

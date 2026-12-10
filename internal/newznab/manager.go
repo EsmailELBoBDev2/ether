@@ -313,6 +313,9 @@ func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, 
 				return
 			}
 			res, err := cl.SearchRescue(ctx, req)
+			if !cl.Config().Enabled {
+				return
+			}
 			slots[i].results, slots[i].err = res, err
 			if arrived != nil && err == nil && len(res) > 0 {
 				arrived(res)
@@ -322,7 +325,10 @@ func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, 
 	wg.Wait()
 	seen := map[string]int{}
 	var merged []core.Release
-	for _, s := range slots {
+	for i, s := range slots {
+		if !clients[i].Config().Enabled {
+			continue
+		}
 		if s.err != nil {
 			noteSearchMiss(ctx, s.err)
 		}
@@ -502,6 +508,10 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 			} else {
 				res, err = m.searchClientCoalescedWith(ctx, cl, req, slotArrived)
 			}
+			if !cl.Config().Enabled {
+				slots[i].skipped = true
+				return
+			}
 			if fallbacks.stop != nil && err == nil {
 				fallbacks.answered(res)
 			}
@@ -518,7 +528,7 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 	wg.Wait()
 	timings := make([]SearchTiming, 0, len(clients))
 	for i, s := range slots {
-		if !s.skipped {
+		if !s.skipped && clients[i].Config().Enabled {
 			label := clients[i].Name()
 			e := ""
 			if s.err != nil {
@@ -535,7 +545,7 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 	day := time.Now().UTC().Format("2006-01-02")
 	for i, s := range slots {
 		shareKey := clients[i].Name() + "|" + purpose
-		outcomes[i] = searchOutcome{results: s.results, err: s.err, skipped: s.skipped, name: clients[i].Config().Name}
+		outcomes[i] = searchOutcome{results: s.results, err: s.err, skipped: s.skipped || !clients[i].Config().Enabled, name: clients[i].Config().Name}
 		if s.err != nil {
 			if !errors.Is(s.err, errSpeculativeShare) || m.shouldLogSpeculativeShare(shareKey, day) {
 				m.logSearchFailure(ctx, clients[i], req, s.err)

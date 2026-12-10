@@ -147,7 +147,7 @@ function IndexerRequestSummary({
               ? tn(cap, "{count} API request a day", "{count} API requests a day")
               : t("Automatic limits")}
         {sourceNote ? ` · ${sourceNote}` : ""}
-        {usage.retryAt
+        {usage.enabled && usage.retryAt
           ? ` · ${t("Retries {time}", { time: relativeTime(new Date(usage.retryAt * 1000)) })}`
           : ""}
       </p>
@@ -859,12 +859,14 @@ export function IndexerList({
                             <Badge variant="outline">{t("From the sources file")}</Badge>
                           ) : null}
                           {!ix.enabled ? <Badge variant="secondary">{t("Disabled")}</Badge> : null}
-                          <LiveStatusBadge
-                            s={s}
-                            dailyLimit={ix.dailyLimit}
-                            unlimitedDailyLimit={ix.unlimitedDailyLimit}
-                            dailyGrabs={ix.dailyGrabs}
-                          />
+                          {ix.enabled ? (
+                            <LiveStatusBadge
+                              s={s}
+                              dailyLimit={ix.dailyLimit}
+                              unlimitedDailyLimit={ix.unlimitedDailyLimit}
+                              dailyGrabs={ix.dailyGrabs}
+                            />
+                          ) : null}
                         </>
                       }
                       order={order}

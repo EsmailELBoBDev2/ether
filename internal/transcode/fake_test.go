@@ -269,14 +269,21 @@ func (f *fakeRunner) Start(cmd Command) (Process, error) {
 		f.emptyOnceDone = true
 		emptyAt = startNum
 	}
-	if argValue(cmd.Args, "-f") == "matroska" {
+	switch {
+	case strings.HasPrefix(cmd.Args[len(cmd.Args)-1], "tcp://"):
+		// Decoder command tests inspect the launch without reading raw
+		// media. Keep the fake process alive until the decoder closes.
+		return &blockedProc{done: make(chan struct{})}, nil
+	case argValue(cmd.Args, "-f") == "matroska":
 		go p.simulateHTTP(cmd, f.httpPayload)
-	} else if argValue(cmd.Args, "-f") == "dash" {
+	case argValue(cmd.Args, "-f") == "dash":
 		go p.simulateDASH(cmd, f.segDelay, f.dashEnd, f.dashHold, f.failAfter, fail, stderr)
-	} else if fakeChunked(cmd.Args) {
+	case fakeChunked(cmd.Args):
 		go p.simulateChunks(cmd, f.segDelay, f.chunkGOP, f.chunkEnd, f.chunkAudioEnd, f.lastSeg, f.failAfter, f.eofAfter, emptyAt, fail, stderr)
-	} else {
+	case argValue(cmd.Args, "-segment_format") == "matroska" || argValue(cmd.Args, "-hls_segment_filename") != "":
 		go p.simulate(cmd, f.segDelay, f.lastSeg, f.failAfter, f.eofAfter, emptyAt, fail, stderr)
+	default:
+		return nil, fmt.Errorf("fakeRunner: unsupported output args %q", cmd.Args)
 	}
 	f.procs = append(f.procs, p)
 	return p, nil
@@ -421,6 +428,10 @@ func (p *fakeProc) wasKilled() bool {
 // refuse replacement while the polling reader holds the previous playlist;
 // never silently discard that update and pretend all segments were published.
 func (p *fakeProc) publish(path string, data []byte) bool {
+	if !filepath.IsAbs(path) {
+		p.err = fmt.Errorf("fake muxer output path must be absolute: %q", path)
+		return false
+	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		p.err = fmt.Errorf("fake muxer write: %w", err)

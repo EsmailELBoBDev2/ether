@@ -155,6 +155,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	usedLabels := make(map[string]bool, len(versions))
 	caps := s.clientCapsForKey(pr, t.Key)
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
+	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
 	stored := selection{}
 	if streams {
 		stored = s.selections.get(pr.User.ID, int64(t.Key))
@@ -220,7 +221,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// cold-slot shape until admission, on every app. Apple TV also treats
 		// offers above Auto's ceiling that way. Watch Version still has the
 		// label, position and stable ID.
-		manualOffer := !v.Auto && id != selected && ((appleTV && v.AboveProfileLimit) || manualOnlyOffer(v, v.Info))
+		// Plex Web can pick an unverified alternative over Auto from the
+		// estimated file facts alone. Keep its menu entry and Part identity
+		// so Watch Version still works, and publish tracks after admission.
+		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
+		manualOffer := !v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) || manualOnlyOffer(v, v.Info))
 		if manualOffer {
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration}
 		}

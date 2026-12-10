@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/draw"
 	"image/jpeg"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -435,15 +437,52 @@ func (b *Broker) TrickplayOffer(ctx context.Context, a frontend.SessionAccess, i
 
 // TrickplaySheet composes one JPEG grid from the borrowed provider's frames.
 func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, index int) ([]byte, error) {
-	release, info, interval, width, ok := b.trickplayReady(ctx, a, item, b.sheetTrickplayRequest(0, index))
+	request := b.sheetTrickplayRequest(0, index)
+	release, info, interval, width, ok := b.trickplayReady(ctx, a, item, request)
 	if !ok {
 		return nil, core.ErrNotFound
+	}
+	if request != nil && a.Protocol == "jellyfin" && strings.EqualFold(a.Device.Client, "Findroid") {
+		// Findroid loads its tiles once and appends successful responses to
+		// an array. A pending response drops every cell in that tile and
+		// shifts the timestamps of later cells. Let the requested sheet's
+		// coarse frames publish before replying.
+		b.waitForFindroidSheet(ctx, release, info.Duration, interval, *request)
+		current, _, _, _, ok := b.trickplayReady(ctx, a, item, nil)
+		if !ok || current != release {
+			return nil, core.ErrNotFound
+		}
 	}
 	res, err := b.composeTrickplaySheet(release, info, interval, width, 0, index, nil)
 	if err != nil {
 		return nil, err
 	}
 	return res.Body, nil
+}
+
+func (b *Broker) waitForFindroidSheet(ctx context.Context, release string, duration, interval time.Duration, request core.TrickplayRequest) {
+	inspector, ok := b.deps.Trickplay.(core.TrickplayInspector)
+	if !ok || request.Start >= duration {
+		return
+	}
+	start := int(request.Start / interval)
+	count := min(request.Slots, thumbnailCount(duration, interval)-start)
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		snapshot, ok := inspector.TrickplaySheetSnapshot(release, duration, start, count)
+		if (ok && snapshot.Drawn && !slices.ContainsFunc(snapshot.Cells, func(cell []byte) bool { return len(cell) == 0 })) ||
+			b.trickplayFailed(release, &request) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // TrickplayAvailable reports whether the borrowed provider has previews for id.

@@ -1079,6 +1079,10 @@ func (p *playRequest) sourceSelectionCaps() frontend.ClientCaps {
 			}
 		}
 	}
+	if p.protocol == frontend.ProtocolHLS && p.mediaIndex == 0 && p.partReleaseID == "" &&
+		frontend.IsAutoVersionSelector(p.variantRelease) && p.caps.MaxBitrateKbps == 0 && p.opts.MaxHeight == 0 {
+		caps = preferFireTVSource(caps)
+	}
 	return caps
 }
 

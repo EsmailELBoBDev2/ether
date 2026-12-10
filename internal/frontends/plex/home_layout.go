@@ -2,7 +2,6 @@ package plex
 
 import (
 	"context"
-	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -84,25 +83,72 @@ func capHubCards(row model.Hub, count int) model.Hub {
 // Home from the dedicated Continue Watching deck and the promoted directories.
 func plexSplitContinueTV(pr *Request) bool {
 	switch strings.ToLower(strings.TrimSpace(pr.Product)) {
-	case "plex for android (tv)", "plex for amazon firetv":
+	case "plex for android (tv)", "plex for amazon firetv", "plex for fire tv":
 		return true
 	default:
 		return false
 	}
 }
 
-// movedHomeContinue recognizes the split Home request shape. Bare requests,
-// direct hub item refreshes, and clients that do not assemble Home this way
-// keep the ordinary Plex response.
-func (s *Server) movedHomeContinue(ctx context.Context, r *http.Request, pr *Request) bool {
-	q := r.URL.Query()
-	if !plexSplitContinueTV(pr) || pr.HasPage || q.Get("identifier") != "" ||
-		q.Get("contentDirectoryID") == "" || q.Get("excludeFields") != "file,tagline" ||
-		q.Get("excludeElements") == "" {
+// splitContinueHomeScope recognizes a TV Home directory request. Library
+// requests can name a directory too, but omit the Home projection and pins.
+func splitContinueHomeScope(pr *Request, q url.Values) bool {
+	if !plexSplitContinueTV(pr) {
+		return false
+	}
+	if q.Has("pinnedContentDirectoryID") {
+		return true
+	}
+	if !q.Has("contentDirectoryID") {
+		return false
+	}
+	fields := strings.Split(q.Get("excludeFields"), ",")
+	return metadataOptionOn(q.Get("excludeContinueWatching")) ||
+		q.Get("excludeElements") != "" && slices.Contains(fields, "file") && slices.Contains(fields, "tagline")
+}
+
+func (s *Server) movedHomeContinue(ctx context.Context, pr *Request) bool {
+	if !plexSplitContinueTV(pr) {
 		return false
 	}
 	layout, ok := s.recommender().(frontend.HomeRowPositionReader)
 	return ok && layout.HomeRowPinnedPosition(ctx, pr.User, s.hubContext(pr, 0), "home.continue") > 1
+}
+
+const (
+	movedContinueHubID   = "home.ether.continue"
+	movedContinueItemURL = "/hubs/home/resume"
+)
+
+// Project the reordered row as an ordinary shelf so the TV app can use
+// its position in the Home response. Keep the painted items and watch state.
+func projectMovedContinue(row model.Hub) model.Hub {
+	row.HubIdentifier = movedContinueHubID
+	row.Context = "hub." + movedContinueHubID
+	row.Key = movedContinueItemURL
+	row.Type = "mixed"
+	row.Style = "shelf"
+	return row
+}
+
+// projectMovedHomeRows changes the wire identity after the Designer has
+// placed the original row and before identifier filters run.
+func projectMovedHomeRows(rows []model.Hub, served map[string]frontend.Hub) {
+	for i, row := range rows {
+		if row.HubIdentifier == "home.continue" {
+			rows[i] = projectMovedContinue(row)
+			if hub, ok := served[row.HubIdentifier]; ok {
+				delete(served, row.HubIdentifier)
+				served[movedContinueHubID] = hub
+			}
+			return
+		}
+	}
+}
+
+// A TV can refresh by the previous identifier after the owner moves the row.
+func homeHubSelected(selected map[string]bool, id string) bool {
+	return selected[id] || id == movedContinueHubID && selected["home.continue"]
 }
 
 // homeProgressSpecs selects the two progress rows before the screen batches

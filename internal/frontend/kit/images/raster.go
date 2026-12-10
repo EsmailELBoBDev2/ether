@@ -56,9 +56,13 @@ type RasterTransform struct {
 	Cover, Upscale bool
 	Format         string
 	Blur           bool
+	Filters        RasterFilters
 }
 
 func (t RasterTransform) changesRaster(contentType string) bool {
+	if t.Filters.active() {
+		return true
+	}
 	switch contentType {
 	case "image/jpeg", "image/png", "image/webp", "image/gif":
 		return t.Format != "" || t.Blur || t.Height > 0 || (t.Fit && t.Width > 0) || (t.Quality > 0 && contentType == "image/jpeg")
@@ -70,7 +74,7 @@ func (t RasterTransform) changesRaster(contentType string) bool {
 // RasterVariant transforms authorized bytes using the shared variant cache.
 func RasterVariant(ctx context.Context, cache VariantCache, data []byte, contentType string, transform RasterTransform) ([]byte, string, error) {
 	if (!transform.changesRaster(contentType)) ||
-		(transform.Width == 0 && transform.Height == 0 && transform.Quality == 0 && !transform.Blur && contentType == "image/"+transform.Format) {
+		(transform.Width == 0 && transform.Height == 0 && transform.Quality == 0 && !transform.Blur && !transform.Filters.active() && contentType == "image/"+transform.Format) {
 		return data, contentType, nil
 	}
 	render := func(context.Context) ([]byte, string, error) {
@@ -87,13 +91,16 @@ func RasterVariant(ctx context.Context, cache VariantCache, data []byte, content
 		if transform.Cover || transform.Upscale {
 			key = fmt.Sprintf("raster-transform-v3/%d/%d/%s/%t/%d", w, h, transform.Format, transform.Blur, transform.Quality)
 		}
+		if f := transform.Filters; f.active() {
+			key += fmt.Sprintf("/filters/%d/%d/%08x", f.Blur, f.Opacity, f.Background)
+		}
 		out, outType, err = cache.Variant(ctx, data, contentType, key, render)
 	}
 	// Fitting only makes a picture smaller. When it fails (an oversized or
 	// undecodable source), the original bytes are still a correct answer,
 	// so serve them rather than an error; a requested format or blur has
 	// no such fallback.
-	if err != nil && transform.Fit && transform.Format == "" && !transform.Blur && !errors.Is(err, context.Canceled) {
+	if err != nil && transform.Fit && transform.Format == "" && !transform.Blur && !transform.Filters.active() && !errors.Is(err, context.Canceled) {
 		return data, contentType, nil
 	}
 	return out, outType, err
@@ -138,7 +145,7 @@ func transformRaster(data []byte, contentType string, transform RasterTransform)
 	}
 	if transform.Fit && (transform.Cover || transform.Upscale) {
 		transform.Width, transform.Height = scaledSize(cfg, transform)
-		if transform.Width == cfg.Width && transform.Height == cfg.Height && transform.Format == "" && !transform.Blur && transform.Quality == 0 {
+		if transform.Width == cfg.Width && transform.Height == cfg.Height && transform.Format == "" && !transform.Blur && !transform.Filters.active() && transform.Quality == 0 {
 			return data, contentType, nil
 		}
 	} else if transform.Fit {
@@ -151,7 +158,7 @@ func transformRaster(data []byte, contentType string, transform RasterTransform)
 		}
 		// Fitting stays within the encoder's output limit.
 		maxWidth, maxHeight = min(maxWidth, 4000), min(maxHeight, 4000)
-		if maxWidth == cfg.Width && maxHeight == cfg.Height && transform.Format == "" && !transform.Blur && transform.Quality == 0 {
+		if maxWidth == cfg.Width && maxHeight == cfg.Height && transform.Format == "" && !transform.Blur && !transform.Filters.active() && transform.Quality == 0 {
 			return data, contentType, nil
 		}
 		transform.Width, transform.Height = maxWidth, maxHeight
@@ -189,6 +196,9 @@ func transformRaster(data []byte, contentType string, transform RasterTransform)
 		if err != nil {
 			return nil, "", err
 		}
+	}
+	if transform.Filters.active() {
+		src = transform.Filters.apply(src)
 	}
 	if transform.Fit && transform.Format == "" {
 		switch contentType {

@@ -30,6 +30,7 @@ import type { CandidateTrace, ResolverTrace } from "../../lib/types";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { useLocale } from "../../i18n/react";
 import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
+import "./history.css";
 
 /** "4K" for 2160, else "1080p". */
 function heightLabel(h: number) {
@@ -275,7 +276,7 @@ export function HistoryTab() {
         ) : (
           <>
             {/* Place the PagedTable search beside Refresh and keep its table and pager full width. */}
-            <div className="contents [&>div:has(>input)]:contents [&>div>input]:col-start-1 [&>div>input]:row-start-1 [&>div>input]:justify-self-end [&>div>div]:col-span-2 [&>div:not(:has(>input))]:col-span-2 [&_table]:min-w-[44rem] [&_table]:table-fixed [&_td:first-child]:max-w-0 [&_th:nth-child(2)]:w-44 [&_th:nth-child(3)]:w-32 [&_th:nth-child(4)]:w-24 [&_th:nth-child(5)]:w-32">
+            <div className="release-history-table [&_table]:min-w-[44rem] [&_table]:table-fixed [&_td:first-child]:max-w-0 [&_th:nth-child(2)]:w-44 [&_th:nth-child(3)]:w-32 [&_th:nth-child(4)]:w-24 [&_th:nth-child(5)]:w-32">
               <PagedTable<HistoryRecord>
                 rows={rows}
                 rowKey={(h) => String(h.id)}

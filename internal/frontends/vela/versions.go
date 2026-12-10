@@ -766,8 +766,18 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 	}
 
 	label := versionHumanLabel(v, placeholder, res, dr, source, edition, audio, sizeBytes)
-	if v.Label != "" {
-		label = quality.VariantLabel(v)
+	// Only use a shared concrete label if it can be reproduced from media
+	// facts. Some legacy sources carry a provider or uploader as their label.
+	sharedLabel := ""
+	if !placeholder && v.DiscFormat == "" {
+		candidate := v
+		candidate.Label = ""
+		sharedLabel = quality.VariantLabel(candidate)
+		if sharedLabel != "" && sharedLabel == quality.VariantLabel(v) {
+			label = sharedLabel
+		} else {
+			sharedLabel = ""
+		}
 	}
 	item := object{
 		"id":           handle,
@@ -779,7 +789,7 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 		layout := quality.StereoLayout(v.Release, v.Info)
 		if stereo := versionStereo(layout); stereo != nil {
 			item["stereo3d"] = stereo
-			if v.Label == "" {
+			if sharedLabel == "" {
 				label = stereoVersionLabel(label, stereo, languages)
 				item["label"] = label
 			}

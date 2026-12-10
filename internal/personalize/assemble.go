@@ -419,8 +419,9 @@ func (a *assembly) dedupeExempt(c *candRow) bool {
 	return c.hub != nil && c.hub.RankedTop10
 }
 
-// fill picks each row's items with cross-row dedupe, so a title appears
-// once per screen:
+// fill picks each row's items. Rows that allow repeats keep their
+// titles and can claim them ahead of later rows that opt into deduplication.
+// Rows that skip repeats draft in these stages:
 //
 //  1. The front end's own rows keep their items.
 //  2. Anchored rows keep their titles (the first anchored row wins a
@@ -499,8 +500,8 @@ func (a *assembly) fill(visible, pinned []*rankedRow) []core.HomeRow {
 				claimed[it.t.Key] = true
 			}
 		}
-		// Keep-whole rows can repeat titles. Later generic rows still give
-		// way to what these rows show.
+		// Rows that allow repeats claim their titles ahead of later rows
+		// that skip repeats.
 		for _, r := range sel {
 			if !r.d.repeats || a.dedupeExempt(r.c) || behaviorForRowSource(r.c.source).claimsFirst {
 				continue

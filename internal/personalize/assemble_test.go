@@ -42,6 +42,14 @@ func TestAssemblyDedupesAcrossRows(t *testing.T) {
 	top := testRow(KindTop10, "top10", items(cat, append(shared, movieKey(0, 4), movieKey(0, 5), movieKey(0, 6))...))
 	because := testRow(KindBecause, "because.1", items(cat, append(shared, movieKey(1, 1), movieKey(1, 2), movieKey(1, 3), movieKey(1, 4), movieKey(1, 5))...))
 	trend := testRow(KindTrending, "trending", items(cat, append(shared, movieKey(2, 1), movieKey(2, 2), movieKey(2, 3), movieKey(2, 4))...))
+	defaultRows := run(emptyModel(top, because, trend), nil)
+	if len(defaultRows) == 0 || defaultRows[0].Kind != KindTrending {
+		t.Fatalf("Trending should lead discovery: %v", kindsOf(defaultRows))
+	}
+	if !slices.ContainsFunc(defaultRows[0].Items, func(item core.Title) bool { return item.Key == shared[0] }) {
+		t.Fatal("Trending lost a shared title with the default repeat setting")
+	}
+
 	page := rpage(core.PageHome)
 	for _, kind := range []string{KindTop10, KindBecause, KindTrending, KindHiddenGems} {
 		row := prow(kind, core.PlacementAuto, 0)
@@ -63,13 +71,10 @@ func TestAssemblyDedupesAcrossRows(t *testing.T) {
 	if len(rows) != 3 {
 		t.Fatalf("rows = %v", kindsOf(rows))
 	}
-	// The shared titles stay in the highest row.
-	if rows[0].Kind != KindTrending {
-		t.Fatalf("Trending should lead discovery: %v", kindsOf(rows))
-	}
+	// The top chart claims the shared titles before opt-in rows draft.
 	for _, k := range shared {
-		if seen[k] != rows[1].HubID {
-			t.Fatalf("shared title %d in %s, want the top row", k, seen[k])
+		if seen[k] != "home.top10" {
+			t.Fatalf("shared title %d in %s, want home.top10", k, seen[k])
 		}
 	}
 	// A row that dedupe leaves too thin is dropped.

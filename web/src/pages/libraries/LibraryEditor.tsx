@@ -30,7 +30,7 @@ import {
   type LibraryKind,
 } from "./api";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
-import { AddStremioCatalogue, SourceIcon, sourceOwner } from "./CatalogueSources";
+import { SourceIcon, sourceOwner } from "./CatalogueSources";
 import { useStreamEvent } from "../../lib/stream";
 import { LibraryMetadataSource } from "./LibraryMetadataSource";
 import { LocalFoldersDrawer } from "./LocalFoldersDrawer";
@@ -150,7 +150,6 @@ export function NewLibraryDrawer({
   const [search, setSearch] = useState("");
   const [listSource, setListSource] = useState<CatalogueSource | null>(null);
   const [selected, setSelected] = useState<CatalogueSource | null>(null);
-  const [adding, setAdding] = useState(false);
   const [pluginChoice, setPluginChoice] = useState<{ library: Library; sources: string[] } | null>(
     null,
   );
@@ -203,13 +202,6 @@ export function NewLibraryDrawer({
       </Drawer>
     );
   }
-  if (adding)
-    return (
-      <AddStremioCatalogue
-        onClose={() => setAdding(false)}
-        onAdded={() => void registry.reload()}
-      />
-    );
   if (step === "local-folders")
     return (
       <LocalFoldersDrawer
@@ -498,9 +490,10 @@ export function NewLibraryDrawer({
           <LibrarySourceRow
             icon={<Link2 size={18} />}
             title={t("Stremio add-on")}
-            description={t("Paste an add-on's manifest link")}
+            description={t("Connect in Integrations")}
             singleLine
-            onClick={() => setAdding(true)}
+            to="/services/overview"
+            onClick={onClose}
           />
         </div>
       )}
@@ -594,9 +587,7 @@ export function LibraryEditor({
               <ArrowLeft size={14} /> {t("Back")}
             </Button>
           ) : (
-            <span className="text-xs text-fg-muted">
-              {t("Starts console-only. Turn on “Show in apps” in its Settings when ready.")}
-            </span>
+            <span />
           )}
           <span className="flex gap-2">
             <Button variant="ghost" onClick={onClose}>
@@ -790,9 +781,7 @@ export function CollectionLibraryEditor({
               <ArrowLeft size={14} /> {t("Back")}
             </Button>
           ) : (
-            <span className="text-xs text-fg-muted">
-              {t("Starts console-only. Turn on “Show in apps” in its Settings when ready.")}
-            </span>
+            <span />
           )}
           <span className="flex gap-2">
             <Button variant="ghost" onClick={onClose}>
@@ -888,11 +877,6 @@ export function CollectionLibraryEditor({
             ) : null}
           </>
         )}
-        <p className="text-sm text-fg-muted">
-          {t(
-            "The library shows exactly this collection's titles and follows it as it changes. If the collection is deleted, the library simply shows nothing.",
-          )}
-        </p>
       </div>
     </Drawer>
   );

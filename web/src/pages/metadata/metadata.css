@@ -346,19 +346,6 @@
   max-width: 360px;
   line-height: 1.65;
 }
-.metadata-empty-options {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 12px;
-}
-.metadata-empty-options span {
-  font-size: 11px;
-  border: 1px solid rgb(var(--ch-border));
-  border-radius: 5px;
-  padding: 5px 8px;
-}
 @media (max-width: 600px) {
   .metadata-controls {
     padding: 14px 14px 24px;

@@ -520,10 +520,7 @@ export function ArtworkSettings() {
                 </div>
               ) : null}
             </section>
-            <Section
-              title={t("Preview title")}
-              description={t("Try your design on artwork from your catalogue.")}
-            >
+            <Section title={t("Preview title")}>
               <TitleSearch placeholder={t("Search movies and shows…")} onPick={setTitle} />
               <div className="metadata-field-row">
                 <div className="metadata-field">
@@ -560,10 +557,7 @@ export function ArtworkSettings() {
                 <ErrorPanel error={users.error} onRetry={() => void users.reload()} />
               ) : null}
             </Section>
-            <Section
-              title={t("Title artwork")}
-              description={t("Give an individual title its own poster or backdrop.")}
-            >
+            <Section title={t("Title artwork")}>
               {title && (
                 <Button
                   className="w-full justify-start"

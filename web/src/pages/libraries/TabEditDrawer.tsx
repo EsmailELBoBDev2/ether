@@ -559,15 +559,7 @@ export function AddTabPickerDrawer({
   );
 
   return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      title={t("Add tab")}
-      description={t("Choose what this tab shows when viewers open {name} in Vela.", {
-        name: library.name,
-      })}
-      size="md"
-    >
+    <Drawer open={open} onClose={onClose} title={t("Add tab")} size="md">
       <div className="space-y-2.5">
         {cards.map((card) => (
           <button

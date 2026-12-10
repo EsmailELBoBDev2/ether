@@ -4,13 +4,13 @@ import {
   EmptyState,
   SettingsSection,
   Spinner,
-  Switch,
   cn,
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { LayoutList, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { StatusHelp } from "../../components/AppStatusList";
 import { ErrorPanel } from "../../components/feedback";
 import { DragHandle, SortableList } from "../../components/Sortable";
 import { t, tn } from "../../i18n";
@@ -288,15 +288,13 @@ export function LibraryTabsSection({
   return (
     <SettingsSection title={t("Tabs")}>
       <div className="space-y-4 p-4 sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-1">
-            <p className="text-sm text-fg-muted">
-              {t(
+        <div className="flex flex-wrap items-start justify-end gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusHelp
+              text={t(
                 "Vela shows these as tabs. Plex, Jellyfin, Emby and Silo show the first rows tab as the library's Recommended page.",
               )}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+            />
             <Badge variant={customized ? "info" : "secondary"}>
               {customized
                 ? t("Customized")
@@ -346,9 +344,6 @@ export function LibraryTabsSection({
           <EmptyState
             icon={<LayoutList />}
             title={t("No tabs configured")}
-            description={t(
-              "Add tabs to choose how viewers browse this library in Vela, or reset to restore the standard tabs.",
-            )}
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button
@@ -431,25 +426,6 @@ export function LibraryTabsSection({
                           </Link>
                         </Button>
                       ) : null}
-                      <Switch
-                        aria-label={t("Display {label} tab", { label: tab.label })}
-                        checked={!tab.hidden}
-                        disabled={saving || isOnlyVisible}
-                        onChange={(e) => {
-                          const visible = e.target.checked;
-                          const next = tabs.map((item) =>
-                            item.key === tab.key
-                              ? { ...item, hidden: visible ? undefined : true }
-                              : item,
-                          );
-                          void persistTabs(
-                            next,
-                            visible
-                              ? t("{label} tab shown", { label: tab.label })
-                              : t("{label} tab hidden", { label: tab.label }),
-                          );
-                        }}
-                      />
                       <Button
                         type="button"
                         variant="ghost"

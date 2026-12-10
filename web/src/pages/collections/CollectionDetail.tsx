@@ -386,12 +386,7 @@ export function CollectionDetail({
                 ? usedOnSummary(usage.data, undefined, usage.pickedOn)
                 : automaticUse
             }
-            detail={
-              template
-                ? t("Add it to a page once it's saved")
-                : ((usage.data?.length ? automaticUse : undefined) ??
-                  t("Rows are placed in Home Screens"))
-            }
+            detail={!template && usage.data?.length ? automaticUse : undefined}
           />
           <Readout
             icon={<Layers size={13} />}

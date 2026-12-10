@@ -190,20 +190,6 @@ export default function Calendar() {
     return () => window.removeEventListener("keydown", onKey);
   }, [step, goDate, goView, today, titleKey]);
 
-  const viewerName =
-    filters.viewer !== "all" ? viewers.get(Number(filters.viewer))?.name : undefined;
-  const subtitle = data
-    ? viewerName
-      ? tn(data.shows, "{name} follows {count} show", "{name} follows {count} shows", {
-          name: viewerName,
-        })
-      : tn(
-          data.shows,
-          "Built from {count} show the household follows, plus movie releases",
-          "Built from {count} shows the household follows, plus movie releases",
-        )
-    : undefined;
-
   const isCurrent = anchor === today;
   const emptyHousehold = data && data.entries.length === 0 && data.shows === 0 && !data.warming;
 
@@ -265,7 +251,6 @@ export default function Calendar() {
       value: "all",
       label: t("Everyone"),
       icon: <Users size={14} />,
-      hint: t("The whole household"),
     },
     ...(data?.viewers ?? upNext.data?.viewers ?? []).map((v) => ({
       value: String(v.id),
@@ -288,7 +273,6 @@ export default function Calendar() {
   return (
     <Workspace
       title={t("Calendar")}
-      subtitle={subtitle}
       actions={
         <>
           <Segmented

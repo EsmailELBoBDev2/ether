@@ -90,10 +90,7 @@ export function EpisodeOrders() {
       <MetadataWorkspace
         aside={
           <>
-            <Section
-              title={t("Episode order")}
-              description={t("Choose how episodes are numbered and listed in your apps.")}
-            >
+            <Section title={t("Episode order")}>
               {tmdbAvailable === false ? (
                 <p className="mb-3 text-sm text-fg-muted">
                   {t("TMDB episode groups need TMDB. Manage other orders from the show’s details.")}
@@ -132,15 +129,6 @@ export function EpisodeOrders() {
             <div className="metadata-empty">
               <Tv size={24} />
               <h2>{t("Select a show")}</h2>
-              <p>
-                {t("Search for a series to manage its default episode order and viewer overrides.")}
-              </p>
-              <div className="metadata-empty-options">
-                <span>{t("Aired order")}</span>
-                <span>{t("DVD order")}</span>
-                <span>{t("Story order")}</span>
-                <span>{t("Viewer overrides")}</span>
-              </div>
             </div>
           ) : (
             <div>

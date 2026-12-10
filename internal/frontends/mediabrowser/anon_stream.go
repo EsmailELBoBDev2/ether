@@ -458,6 +458,8 @@ func (i *instance) serveAnonymousStream(w http.ResponseWriter, r *http.Request, 
 	}
 	format := frontend.StreamDirect
 	switch {
+	case r.PathValue("rendition") != "":
+		format = frontend.StreamHLS
 	case name == "stream", strings.HasPrefix(name, "stream."), name == "universal":
 	case name == "master.m3u8", name == "main.m3u8":
 		format = frontend.StreamHLS
@@ -468,6 +470,11 @@ func (i *instance) serveAnonymousStream(w http.ResponseWriter, r *http.Request, 
 	entry, ok := i.anon.lookup(peer, key)
 	if !ok {
 		return false
+	}
+	if r.PathValue("rendition") != "" {
+		if ids := route.Query(r.URL.Query(), "PlaySessionId"); len(ids) > 0 && (len(ids) != 1 || ids[0] != entry.sessionID) {
+			return false
+		}
 	}
 	// A mediaSourceId/version handle given on the anonymous URL must be the
 	// one the session was opened for; nothing else is served.
@@ -480,7 +487,7 @@ func (i *instance) serveAnonymousStream(w http.ResponseWriter, r *http.Request, 
 	}
 	access, sessions, found := i.liveAnonymousSession(r, entry)
 	if !found {
-		if !entry.superseded {
+		if !entry.superseded || r.PathValue("rendition") != "" {
 			return false
 		}
 		if entry, access, sessions, found = i.reopenAnonymous(r, peer, key); !found {
@@ -517,7 +524,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 			return
 		}
 	}
-	serveDirect := func(mediaPath string) {
+	serveMedia := func(mediaPath string) {
 		req := r.Clone(r.Context())
 		u := *req.URL
 		u.Path = mediaPath
@@ -527,6 +534,18 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 			i.embyMediaHeaders(w, req)
 		}
 		i.host.Sessions.ServeMedia(w, req)
+	}
+	if resource := hlsRenditionResource(r); resource != "" {
+		for _, session := range sessions {
+			if session.ID == sessionID && strings.HasPrefix(session.MediaPath, "/sessions/media/") {
+				if dir, ok := strings.CutSuffix(session.MediaPath, "/master.m3u8"); ok {
+					serveMedia(dir + "/" + resource)
+					return
+				}
+			}
+		}
+		http.NotFound(w, r)
+		return
 	}
 	adaptiveHLS := queryBool(r, "EnableAdaptiveBitrateStreaming", false)
 	// PlaybackInfo already started this stream. Reuse its direct file or HLS
@@ -540,7 +559,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 			if session.ID != sessionID || (!directFilePath(session.MediaPath) && !progressiveVideo) {
 				continue
 			}
-			serveDirect(session.MediaPath)
+			serveMedia(session.MediaPath)
 			return
 		}
 	} else if format == frontend.StreamHLS {
@@ -571,7 +590,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 		return
 	}
 	if !explicitSession && format == frontend.StreamDirect && directFilePath(url) {
-		serveDirect(url)
+		serveMedia(url)
 		return
 	}
 	url = clientnet.RedirectPath(requestRedirectPrefix(r, i.host.Origin), "", url)

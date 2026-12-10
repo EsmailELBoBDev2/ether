@@ -1375,6 +1375,11 @@ func (i *instance) playbackRoutes() error {
 		if err := i.router.Handle(method, "/Videos/{id}/{name}", http.HandlerFunc(i.streamAlias)); err != nil {
 			return err
 		}
+		if i.protocol == "jellyfin" {
+			if err := i.router.Handle(method, hlsRenditionAlias, http.HandlerFunc(i.streamAlias)); err != nil {
+				return err
+			}
+		}
 		if err := i.router.Handle(method, "/Audio/{id}/{name}", http.HandlerFunc(i.streamAlias)); err != nil {
 			return err
 		}
@@ -1860,6 +1865,8 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 	}
 	format := frontend.StreamDirect
 	switch {
+	case r.PathValue("rendition") != "":
+		format = frontend.StreamHLS
 	case name == "stream", strings.HasPrefix(name, "stream."), name == "universal":
 	case name == "master.m3u8", name == "main.m3u8":
 		format = frontend.StreamHLS

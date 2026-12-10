@@ -37,7 +37,7 @@ func playbackRequestTrace(rt route.Route, r *http.Request) string {
 		pattern = "/sessions/media/{session}/{grant}/{media}"
 	case "/Items/{id}/PlaybackInfo", "/LiveStreams/Open", "/Items/{id}/Download", "/Items/{id}/File",
 		"/Items/{id}/Intros", "/Users/{userId}/Items/{id}/Intros", "/Items/{id}", "/Users/{userId}/Items/{id}",
-		"/Videos/{id}/index.bif", "/Videos/{id}/Trickplay/{width}/{name}", "/Items/{id}/Images/Thumbnail":
+		"/Videos/{id}/index.bif", "/Videos/{id}/Trickplay/{width}/{name}", "/Items/{id}/Images/Thumbnail", hlsRenditionAlias:
 	default:
 		return ""
 	}

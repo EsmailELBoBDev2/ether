@@ -30,11 +30,11 @@ func TestKidsSuggestionsFilter(t *testing.T) {
 	familyPG := movie(1, "Family", "PG")
 	animatedG := movie(2, "Animation", "G")
 	teen := movie(3, "Family", "PG-13")
-	movie(4, "Family", "")       // unrated
+	movie(4, "Family", "") // unrated
 	tagged := movie(5, "Family", "PG")
-	movie(6, "Drama", "G")       // not a kids genre
+	movie(6, "Drama", "G") // not a kids genre
 	adultWord := movie(7, "Animation", "PG")
-	movie(8, "Family", "R")      // above every age group
+	movie(8, "Family", "R") // above every age group
 	adultFlag := movie(9, "Family", "G")
 	exec(`INSERT INTO catalog_keywords(key,keyword) VALUES(?,?)`, int64(adultWord), contentrating.StrongAdultKeywords()[0])
 	exec(`UPDATE catalog_titles SET adult=1 WHERE key=?`, int64(adultFlag))

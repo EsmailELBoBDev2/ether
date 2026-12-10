@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { FakeServer } from "../mock/server";
 import { kidsLibraryType } from "../pages/libraries/KidsSuggestions";
+import type { VisibilityRule } from "../pages/libraries/browser/LibraryVisibility";
 import { calls, renderApp } from "./harness";
 
 const WAIT = { timeout: 4000 };
@@ -38,7 +39,7 @@ function extraRoutes(route: Route) {
   };
 }
 
-const KIDS_RULES = [
+const KIDS_RULES: VisibilityRule[] = [
   {
     name: "Kids",
     action: "show",

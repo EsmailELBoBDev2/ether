@@ -5433,7 +5433,6 @@
   "m_0ec976edd2459e": "Toplam {total} · Bağlantı başına {perConnection}",
   "m_0ece1036899793": "Özel ilke",
   "m_0ece3ddfaaf3a9": "{facet} ara",
-  "m_0ece5f9731c8e4": "Poster galerisini göster",
   "m_0ece6ca457422c": "{limit} sınırının {used} kadarı kullanılıyor",
   "m_0ecf9f37fff244": "Son başarı",
   "m_0ecfd7cb4558c2": "Raporu yukarıda seçilen izleyici için önizleyin.",
@@ -6693,7 +6692,6 @@
   "m_11f7f84d2f8a83": "Site…",
   "m_11f840b6b78c1a": "Parola ile oturum açma",
   "m_11f8cd97d4e984": "En uzunlar önce",
-  "m_11f97d925610f6": "Koleksiyon düzeni",
   "m_11f9a9d143a590": "Dizi durumu",
   "m_11fa217947316d": "Plex uygulamaları tarafından güvenilir",
   "m_11fa3ec4bd23a8": "Önbellek temizliği güvenli modda: {path}, {type} üzerinde",
@@ -7538,7 +7536,6 @@
   "m_1445a6047f841d": "Her satıra güvenilen bir URL ekleyin. Ether listeleri arka planda yeniler.",
   "m_144629da61728f": "Bir kitaplık, bir kuralda kendisine başvuramaz.",
   "m_14471a0f879228": "Kural kaldırıldı",
-  "m_1448c9a0577eb1": "Koleksiyon önizlemesini göster",
   "m_1448f4befa194a": "{hours} sa tekrar kredisi",
   "m_14491018ebe9b2": {
     "one": "{count} kaynak",

@@ -5442,7 +5442,6 @@
   "m_0ec976edd2459e": "Yhteensä {total} · {perConnection} yhteyttä kohden",
   "m_0ece1036899793": "Oma käytäntö",
   "m_0ece3ddfaaf3a9": "Hae: {facet}",
-  "m_0ece5f9731c8e4": "Näytä julistegalleria",
   "m_0ece6ca457422c": "Käytössä {used} / {limit}",
   "m_0ecf9f37fff244": "Viimeisin onnistuminen",
   "m_0ecfd7cb4558c2": "Esikatsele raportti yllä valitulle katselijalle.",
@@ -6702,7 +6701,6 @@
   "m_11f7f84d2f8a83": "Sivusto…",
   "m_11f840b6b78c1a": "Kirjautuminen salasanalla",
   "m_11f8cd97d4e984": "Pisimmät ensin",
-  "m_11f97d925610f6": "Kokoelman asettelu",
   "m_11f9a9d143a590": "Sarjan tila",
   "m_11fa217947316d": "Plex-sovellusten luottama",
   "m_11fa3ec4bd23a8": "Välimuistin siivous on vikasietotilassa: {path} on tiedostojärjestelmässä {type}",
@@ -7547,7 +7545,6 @@
   "m_1445a6047f841d": "Lisää yksi luotettu URL-osoite riville. Ether päivittää listat taustalla.",
   "m_144629da61728f": "Kirjasto ei voi viitata itseensä säännössä.",
   "m_14471a0f879228": "Sääntö poistettu",
-  "m_1448c9a0577eb1": "Näytä kokoelman esikatselu",
   "m_1448f4befa194a": "{hours} h uusintakredittiä",
   "m_14491018ebe9b2": {
     "one": "{count} lähde",

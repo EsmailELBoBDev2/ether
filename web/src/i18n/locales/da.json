@@ -5442,7 +5442,6 @@
   "m_0ec976edd2459e": "{total} i alt · {perConnection} pr. forbindelse",
   "m_0ece1036899793": "Brugerdefineret politik",
   "m_0ece3ddfaaf3a9": "Søg efter {facet}",
-  "m_0ece5f9731c8e4": "Vis plakatgalleri",
   "m_0ece6ca457422c": "{used} af {limit} i brug",
   "m_0ecf9f37fff244": "Seneste succes",
   "m_0ecfd7cb4558c2": "Forhåndsvis rapporten for den seer, der er valgt ovenfor.",
@@ -6702,7 +6701,6 @@
   "m_11f7f84d2f8a83": "Site…",
   "m_11f840b6b78c1a": "Login med adgangskode",
   "m_11f8cd97d4e984": "Længste først",
-  "m_11f97d925610f6": "Samlingslayout",
   "m_11f9a9d143a590": "Seriestatus",
   "m_11fa217947316d": "Betroet af Plex-apps",
   "m_11fa3ec4bd23a8": "Oprydning i cachen kører i sikker tilstand: {path} ligger på {type}",
@@ -7547,7 +7545,6 @@
   "m_1445a6047f841d": "Angiv én betroet URL per linje. Ether opdaterer listerne i baggrunden.",
   "m_144629da61728f": "Et bibliotek kan ikke henvise til sig selv i en regel.",
   "m_14471a0f879228": "Regel fjernet",
-  "m_1448c9a0577eb1": "Vis forhåndsvisning af samling",
   "m_1448f4befa194a": "{hours} t gensynskredit",
   "m_14491018ebe9b2": {
     "one": "{count} kilde",

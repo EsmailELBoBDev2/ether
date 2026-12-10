@@ -5442,7 +5442,6 @@
   "m_0ec976edd2459e": "{total} totalt · {perConnection} per anslutning",
   "m_0ece1036899793": "Egen policy",
   "m_0ece3ddfaaf3a9": "Sök i {facet}",
-  "m_0ece5f9731c8e4": "Visa affischgalleri",
   "m_0ece6ca457422c": "{used} av {limit} används",
   "m_0ecf9f37fff244": "Senaste lyckade",
   "m_0ecfd7cb4558c2": "Förhandsvisa rapporten för tittaren som valts ovan.",
@@ -6702,7 +6701,6 @@
   "m_11f7f84d2f8a83": "Webbplats…",
   "m_11f840b6b78c1a": "Inloggning med lösenord",
   "m_11f8cd97d4e984": "Längsta först",
-  "m_11f97d925610f6": "Samlingsvy",
   "m_11f9a9d143a590": "Seriestatus",
   "m_11fa217947316d": "Betrodd av Plex-appar",
   "m_11fa3ec4bd23a8": "Rensning av cachen körs i säkert läge: {path} ligger på {type}",
@@ -7547,7 +7545,6 @@
   "m_1445a6047f841d": "Lägg till en betrodd URL per rad. Ether uppdaterar listorna i bakgrunden.",
   "m_144629da61728f": "Ett bibliotek kan inte hänvisa till sig självt i en regel.",
   "m_14471a0f879228": "Regeln togs bort",
-  "m_1448c9a0577eb1": "Visa förhandsvisning av samling",
   "m_1448f4befa194a": "{hours} t uppspelningskredit",
   "m_14491018ebe9b2": {
     "one": "{count} källa",

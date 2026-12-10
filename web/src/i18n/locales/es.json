@@ -5562,7 +5562,6 @@
   "m_0ec976edd2459e": "{total} en total · {perConnection} por conexión",
   "m_0ece1036899793": "Política personalizada",
   "m_0ece3ddfaaf3a9": "Buscar {facet}",
-  "m_0ece5f9731c8e4": "Mostrar galería de pósters",
   "m_0ece6ca457422c": "{used} de {limit} en uso",
   "m_0ecf9f37fff244": "Último éxito",
   "m_0ecfd7cb4558c2": "Vista previa del informe para el espectador elegido arriba.",
@@ -6858,7 +6857,6 @@
   "m_11f7f84d2f8a83": "Sitio…",
   "m_11f840b6b78c1a": "Inicio de sesión con contraseña",
   "m_11f8cd97d4e984": "Más largos primero",
-  "m_11f97d925610f6": "Disposición de las colecciones",
   "m_11f9a9d143a590": "Estado de la serie",
   "m_11fa217947316d": "De confianza para las apps de Plex",
   "m_11fa3ec4bd23a8": "La limpieza de la caché está en modo seguro: {path} está en {type}",
@@ -7723,7 +7721,6 @@
   "m_1445a6047f841d": "Añade una URL de confianza por línea. Ether actualiza las listas en segundo plano.",
   "m_144629da61728f": "Una biblioteca no puede referirse a sí misma en una regla.",
   "m_14471a0f879228": "Regla quitada",
-  "m_1448c9a0577eb1": "Mostrar vista previa de la colección",
   "m_1448f4befa194a": "{hours} h de crédito de repetición",
   "m_14491018ebe9b2": {
     "many": "{count} fuentes",

@@ -533,7 +533,7 @@ export function CatalogBrowser({
           </>
         }
         params={params}
-        viewers={viewers.data || []}
+        viewers={viewers ?? []}
         collection={!!collection}
         aiEnabled={!collection && ai.enabled}
         aiBusy={aiResult?.busy}

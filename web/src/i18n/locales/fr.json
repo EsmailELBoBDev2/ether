@@ -5562,7 +5562,6 @@
   "m_0ec976edd2459e": "{total} au total · {perConnection} par connexion",
   "m_0ece1036899793": "Politique personnalisée",
   "m_0ece3ddfaaf3a9": "Rechercher : {facet}",
-  "m_0ece5f9731c8e4": "Afficher la galerie d’affiches",
   "m_0ece6ca457422c": "{used} utilisés sur {limit}",
   "m_0ecf9f37fff244": "Dernier succès",
   "m_0ecfd7cb4558c2": "Affichez l’aperçu du rapport pour le spectateur choisi ci-dessus.",
@@ -6858,7 +6857,6 @@
   "m_11f7f84d2f8a83": "Site…",
   "m_11f840b6b78c1a": "Connexion par mot de passe",
   "m_11f8cd97d4e984": "Plus longs d’abord",
-  "m_11f97d925610f6": "Disposition des collections",
   "m_11f9a9d143a590": "État de la série",
   "m_11fa217947316d": "Approuvé par les applications Plex",
   "m_11fa3ec4bd23a8": "Le nettoyage du cache est en mode sûr : {path} est sur {type}",
@@ -7723,7 +7721,6 @@
   "m_1445a6047f841d": "Ajoutez une URL de confiance par ligne. Ether actualise les listes en arrière-plan.",
   "m_144629da61728f": "Une bibliothèque ne peut pas se référencer elle-même dans une règle.",
   "m_14471a0f879228": "Règle supprimée",
-  "m_1448c9a0577eb1": "Afficher l’aperçu de la collection",
   "m_1448f4befa194a": "{hours} h de crédit de rediffusion",
   "m_14491018ebe9b2": {
     "many": "{count} sources",

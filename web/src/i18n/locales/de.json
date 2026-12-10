@@ -5442,7 +5442,6 @@
   "m_0ec976edd2459e": "Insgesamt {total} · {perConnection} pro Verbindung",
   "m_0ece1036899793": "Eigene Richtlinie",
   "m_0ece3ddfaaf3a9": "{facet} suchen",
-  "m_0ece5f9731c8e4": "Postergalerie anzeigen",
   "m_0ece6ca457422c": "{used} von {limit} belegt",
   "m_0ecf9f37fff244": "Letzter Erfolg",
   "m_0ecfd7cb4558c2": "Zeigt den Bericht für den oben gewählten Zuschauer in der Vorschau.",
@@ -6702,7 +6701,6 @@
   "m_11f7f84d2f8a83": "Seite…",
   "m_11f840b6b78c1a": "Anmeldung mit Passwort",
   "m_11f8cd97d4e984": "Längste zuerst",
-  "m_11f97d925610f6": "Sammlungslayout",
   "m_11f9a9d143a590": "Serienstatus",
   "m_11fa217947316d": "Von Plex-Apps als vertrauenswürdig erkannt",
   "m_11fa3ec4bd23a8": "Cache-Bereinigung läuft im abgesicherten Modus: {path} liegt auf {type}",
@@ -7547,7 +7545,6 @@
   "m_1445a6047f841d": "Gib pro Zeile eine vertrauenswürdige URL ein. Ether aktualisiert die Listen im Hintergrund.",
   "m_144629da61728f": "Eine Bibliothek kann in einer Regel nicht auf sich selbst verweisen.",
   "m_14471a0f879228": "Regel entfernt",
-  "m_1448c9a0577eb1": "Sammlungsvorschau anzeigen",
   "m_1448f4befa194a": "{hours} h Wiederholungsguthaben",
   "m_14491018ebe9b2": {
     "one": "{count} Quelle",

@@ -134,6 +134,7 @@ export function useCatalogWatchlist(keys: string[]) {
     }
   };
   return {
+    viewers: viewers.data,
     error: viewers.error || membership.error,
     watchButton,
     watchlistPicker,

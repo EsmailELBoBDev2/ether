@@ -408,7 +408,8 @@ func TestChannelPageOffMatchesDisabled(t *testing.T) {
 func TestAllowedChannelsSkipsColdVirtualGuide(t *testing.T) {
 	ctx := t.Context()
 	s := testService(t, Options{Now: func() time.Time { return guideTestNow }})
-	if _, err := s.ImportSource(ctx, Source{ID: "src", Name: "IPTV", Playlist: m3uFixture("a=A")}); err != nil {
+	guide := strings.ReplaceAll(xmltvFixture(3, "a=A"), "</programme>", "<rating><value>G</value></rating></programme>")
+	if _, err := s.ImportSource(ctx, Source{ID: "src", Name: "IPTV", Playlist: m3uFixture("a=A"), Guide: guide}); err != nil {
 		t.Fatal(err)
 	}
 	virtual := testChannel()

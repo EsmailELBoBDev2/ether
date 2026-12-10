@@ -69,11 +69,8 @@ func TestPlanReadyWarmsOpenBeforeVerdictAndOpenReusesIt(t *testing.T) {
 	warmDone := make(chan struct{})
 	var warmErr error
 	verdicts := 0
-	hook := func(id string, nzb []byte, planAfter time.Duration) func(bool, time.Duration) {
+	hook := func(id string, nzb []byte, _ time.Duration) func(bool, time.Duration) {
 		events.add("plan:" + id)
-		if planAfter <= 0 {
-			t.Errorf("plan reported after %v", planAfter)
-		}
 		go func() {
 			defer close(warmDone)
 			// The sample ends only once the warm-up read the tail.

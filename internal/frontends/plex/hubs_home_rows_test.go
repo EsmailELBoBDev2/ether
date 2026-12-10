@@ -412,7 +412,7 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 		{Source: core.RowSource{Kind: personalize.KindContinue}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2, Audience: audience}},
 		{Source: core.RowSource{Kind: personalize.KindTrending}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1, Audience: audience}},
 	}}
-	if _, err = engine.SavePage(t.Context(), page); err != nil {
+	if page, err = engine.SavePage(t.Context(), page); err != nil {
 		t.Fatal(err)
 	}
 	hubs := []core.Hub{

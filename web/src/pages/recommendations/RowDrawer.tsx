@@ -1067,14 +1067,18 @@ function LibrariesSection({
           label={t("Show as")}
           hint={
             per
-              ? fanCount > MAX_ROWS_PER_LIBRARY_ROW
-                ? t("Only the first {max} libraries get a row.", { max: MAX_ROWS_PER_LIBRARY_ROW })
-                : tn(
-                    fanCount,
-                    "One row, kept together with the others. Up to {max} libraries.",
-                    "{count} rows kept together, one per library. Up to {max} libraries.",
-                    { max: MAX_ROWS_PER_LIBRARY_ROW },
-                  )
+              ? fanCount === 0
+                ? t("No library here has what it needs")
+                : fanCount > MAX_ROWS_PER_LIBRARY_ROW
+                  ? t("Only the first {max} libraries get a row.", {
+                      max: MAX_ROWS_PER_LIBRARY_ROW,
+                    })
+                  : tn(
+                      fanCount,
+                      "One row, kept together with the others. Up to {max} libraries.",
+                      "{count} rows kept together, one per library. Up to {max} libraries.",
+                      { max: MAX_ROWS_PER_LIBRARY_ROW },
+                    )
               : t("One row mixing the libraries.")
           }
         >
@@ -1082,7 +1086,7 @@ function LibrariesSection({
             ariaLabel={t("Show as")}
             size="sm"
             value={per ? "per" : "one"}
-            className="[&>[aria-checked=true]]:bg-primary [&>[aria-checked=true]]:text-primary-fg"
+            className="[&>button]:transition-none [&>button[aria-checked=true]]:bg-primary [&>button[aria-checked=true]]:text-primary-fg"
             onChange={(v) => set({ ...row.scope, perLibrary: v === "per" })}
             options={[
               {
@@ -2515,7 +2519,9 @@ export function RowDrawer({
       ? t("Add a collection")
       : missing.length
         ? t("Choose {param} first", { param: missing[0]!.label.toLowerCase() })
-        : undefined;
+        : row?.scope.perLibrary && fanOut.length === 0
+          ? t("No library here has what it needs")
+          : undefined;
   const facetLibrary =
     ctx.library?.id ?? row?.scope.libraries?.[0] ?? source?.libraries?.[0] ?? null;
   const libraryTitle = ctx.library === null && source?.split;

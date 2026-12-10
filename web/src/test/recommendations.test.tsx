@@ -86,21 +86,21 @@ describe("Recommendations designer", () => {
       const perLibrary = drawer.getByRole("radio", { name: "One row per library" });
       expect(combined).toBeChecked();
       expect(drawer.getByText(/Adds one row/)).toBeVisible();
-      expect(screen.getByRole("button", { name: "Edit Picks", exact: true })).toBeVisible();
+      expect(screen.getByText("Picks", { selector: "button" })).toBeVisible();
 
       fireEvent.click(perLibrary);
       expect(perLibrary).toBeChecked();
       expect(combined).not.toBeChecked();
       expect(drawer.getByText(/3 rows kept together/)).toBeVisible();
       expect(drawer.getByText(/Adds 3 rows/)).toBeVisible();
-      expect(screen.getByRole("button", { name: "Edit Picks Movies", exact: true })).toBeVisible();
+      expect(screen.getByText("Picks Movies", { selector: "button" })).toBeVisible();
       expect(screen.queryByText("Picks {library}")).toBeNull();
 
       fireEvent.click(combined);
       expect(combined).toBeChecked();
       expect(drawer.getByText("One row mixing the libraries.")).toBeVisible();
       expect(drawer.getByText(/Adds one row/)).toBeVisible();
-      expect(screen.getByRole("button", { name: "Edit Picks", exact: true })).toBeVisible();
+      expect(screen.getByText("Picks", { selector: "button" })).toBeVisible();
     } finally {
       preview.mockRestore();
     }

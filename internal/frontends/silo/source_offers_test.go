@@ -184,15 +184,22 @@ func TestEstimatedVersionsShowKnownReleaseFacts(t *testing.T) {
 		Info: frontend.ReleaseInfo{Height: 1080, AudioCodec: "eac3", Channels: "5.1"},
 	}
 	display := quality.VariantDisplay(frontend.ReleaseVariant{Release: release, Info: media}, true)
+	slot := frontend.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUiLCJvIjoxfQ"
 	exp := frontendtest.Experience{ItemFunc: func(context.Context, frontend.ItemRequest) (frontend.ItemDetail, error) {
-		return frontend.ItemDetail{Title: frontend.Title{Key: key, Type: "movie"}, Versions: []frontend.Version{{ID: "cut", Media: media}, {ID: release.ID, Media: media, Display: display}}}, nil
+		return frontend.ItemDetail{Title: frontend.Title{Key: key, Type: "movie"}, Versions: []frontend.Version{{ID: "cut", Media: media}, {ID: slot, ReleaseID: release.ID, Media: media, Display: display}}}, nil
 	}}
 	calls := 0
 	sessions := frontendtest.Sessions{PlanFunc: func(context.Context, frontend.PlanRequest) (frontend.PlayPlan, error) {
 		calls++
 		return frontend.PlayPlan{}, nil
 	}}
-	inst, err := (Frontend{MachineID: "test"}).Mount(context.Background(), frontend.Host{Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }}, Experience: exp, Sessions: sessions, VersionHandles: testVersionHandles{}, SourceOffers: testSourceOffers{}, Capabilities: frontendtest.Capabilities{}})
+	offers := testSourceOffers{issue: func(scope frontend.VersionScope, targets []frontend.SourceOfferTarget) ([]frontend.SourceOffer, error) {
+		if len(targets) != 2 || targets[0].ListedRelease != "" || targets[1].ListedRelease != release.ID {
+			t.Fatalf("version rows issued the wrong targets: %+v", targets)
+		}
+		return (testSourceOffers{}).IssueBatch(context.Background(), scope, targets)
+	}}
+	inst, err := (Frontend{MachineID: "test"}).Mount(context.Background(), frontend.Host{Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }}, Experience: exp, Sessions: sessions, VersionHandles: testVersionHandles{}, SourceOffers: offers, Capabilities: frontendtest.Capabilities{}})
 	if err != nil {
 		t.Fatal(err)
 	}

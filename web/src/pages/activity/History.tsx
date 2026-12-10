@@ -225,12 +225,9 @@ export function PlayHistory({
               header: t("Started"),
               sortValue: (p) => p.started,
               cell: (p) => (
-                <time
-                  className="whitespace-nowrap tabular-nums"
-                  dateTime={new Date(p.started * 1000).toISOString()}
-                >
+                <span className="whitespace-nowrap tabular-nums">
                   {new Date(p.started * 1000).toLocaleString(getLocale())}
-                </time>
+                </span>
               ),
             },
             {

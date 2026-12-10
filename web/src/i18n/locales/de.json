@@ -5494,10 +5494,6 @@
   "m_0f010098dc8233": "7.–14. Februar",
   "m_0f020474b18749": "Durch Ihre Inhaltsregeln ausgeschlossen",
   "m_0f0224b72754a6": "Wenn Aufnahmen denselben Tuner benötigen, hat die höhere Priorität Vorrang.",
-  "m_0f02e2fdb3c26d": {
-    "one": "Die neuesten {shown} von {count} gesperrten Release werden angezeigt; grenze die Suche ein, um ältere zu finden.",
-    "other": "Die neuesten {shown} von {count} gesperrten Releases werden angezeigt; grenze die Suche ein, um ältere zu finden."
-  },
   "m_0f034015496fc9": "Um für diese Person an Plex zu senden, wird ihr eigenes Token für diesen Server benötigt.",
   "m_0f04c002c8b5e2": "Noch keine API-Schlüssel.",
   "m_0f0515324de652": "Die Suche nach Updates ist unten ausgeschaltet.",
@@ -6188,6 +6184,10 @@
   "m_10c2aa549811a8": "Wie Plex-Apps diesen Server finden und erreichen. Die Erreichbarkeit von außen nutzt das Konnektivitätsergebnis von Plex selbst.",
   "m_10c3a0a121bdc8": "Bis Datum warten",
   "m_10c3d5c6233976": "Entwurf konnte nicht angewendet werden",
+  "m_10c53b127b1a87": {
+    "one": "Die neuesten {shown} von {count} gesperrten Release werden angezeigt.",
+    "other": "Die neuesten {shown} von {count} gesperrten Releases werden angezeigt."
+  },
   "m_10c5a18ded2dc9": "Ausschalten",
   "m_10c5c877024303": "Anderes Video",
   "m_10c6526175c6d0": "Vorlage „{category}“",
@@ -8768,7 +8768,6 @@
   "m_179782cd126a7a": "Wähle, wohin der Wiedergabestatus und die Fortsetzungspositionen dieses Zuschauers synchronisiert werden.",
   "m_1798257d73583a": "Sprachen",
   "m_1798a87a17a5fa": "Beim Öffnen einer Sammlungskarte in Vela",
-  "m_179abc2f697e0c": "Pro Titel läuft ein Pre-Roll, zufällig ausgewählt aus den passenden.",
   "m_179bf042c3e16c": {
     "one": "{count} zurückgehaltene Änderung wird geschrieben",
     "other": "{count} zurückgehaltene Änderungen werden geschrieben"
@@ -11592,7 +11591,6 @@
   "m_1f4c2328a4a935": "Artikel",
   "m_1f4d90fb441857": "Keine Bibliothek hier kann diese Zeile füllen",
   "m_1f4dc61885b4fe": "Für diese Wiedergabe wurde kein Verlauf aufgezeichnet.",
-  "m_1f4e4c0ef79287": "Pro Titel läuft ein Pre-Roll. Bei Gleichstand entscheidet der Zufall.",
   "m_1f4f20f5dd1bea": "Benachrichtigungen werden geschützt…",
   "m_1f4f2757857261": {
     "one": "Stunde",

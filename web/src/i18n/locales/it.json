@@ -5621,11 +5621,6 @@
   "m_0f010098dc8233": "7-14 febbraio",
   "m_0f020474b18749": "Escluso dalle tue regole sui contenuti",
   "m_0f0224b72754a6": "Se più registrazioni richiedono lo stesso sintonizzatore, vince la priorità più alta.",
-  "m_0f02e2fdb3c26d": {
-    "many": "Vengono mostrate le {shown} più recenti di {count} release bloccate; restringi la ricerca per trovare quelle più vecchie.",
-    "one": "Viene mostrata la più recente ({shown}) di {count} release bloccata; restringi la ricerca per trovare quelle più vecchie.",
-    "other": "Vengono mostrate le {shown} più recenti di {count} release bloccate; restringi la ricerca per trovare quelle più vecchie."
-  },
   "m_0f034015496fc9": "Per inviare a Plex per questa persona serve il suo token per questo server.",
   "m_0f04c002c8b5e2": "Nessuna chiave API al momento.",
   "m_0f0515324de652": "Il controllo degli aggiornamenti è disattivato qui sotto.",
@@ -6338,6 +6333,11 @@
   "m_10c2aa549811a8": "Come le app Plex trovano e raggiungono questo server. La raggiungibilità dall'esterno usa il risultato di connettività di Plex.",
   "m_10c3a0a121bdc8": "Attendi fino alla data",
   "m_10c3d5c6233976": "Impossibile applicare la bozza",
+  "m_10c53b127b1a87": {
+    "many": "Vengono mostrate le {shown} più recenti di {count} release bloccate.",
+    "one": "Viene mostrata la più recente ({shown}) di {count} release bloccata.",
+    "other": "Vengono mostrate le {shown} più recenti di {count} release bloccate."
+  },
   "m_10c5a18ded2dc9": "Disattiva",
   "m_10c5c877024303": "Altro video",
   "m_10c6526175c6d0": "Modello {category}",
@@ -8977,7 +8977,6 @@
   "m_179782cd126a7a": "Scegli dove sincronizzare lo stato di visione e i punti di ripresa di questo spettatore.",
   "m_1798257d73583a": "Lingue",
   "m_1798a87a17a5fa": "Quando si apre una scheda di raccolta in Vela",
-  "m_179abc2f697e0c": "Parte un solo pre-roll per titolo, scelto a caso tra quelli che corrispondono.",
   "m_179bf042c3e16c": {
     "many": "Scrittura di {count} aggiornamenti in sospeso",
     "one": "Scrittura di {count} aggiornamento in sospeso",
@@ -11859,7 +11858,6 @@
   "m_1f4c2328a4a935": "Articoli",
   "m_1f4d90fb441857": "Nessuna biblioteca disponibile può riempire questa riga",
   "m_1f4dc61885b4fe": "Nessuna cronologia registrata per questa riproduzione.",
-  "m_1f4e4c0ef79287": "Parte un solo pre-roll per titolo. In caso di parità, la scelta è casuale.",
   "m_1f4f20f5dd1bea": "Protezione delle notifiche…",
   "m_1f4f2757857261": {
     "many": "ore",

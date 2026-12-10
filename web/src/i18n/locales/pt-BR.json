@@ -5621,11 +5621,6 @@
   "m_0f010098dc8233": "7–14 fev.",
   "m_0f020474b18749": "Excluído pelas suas regras de conteúdo",
   "m_0f0224b72754a6": "Quando as gravações precisam do mesmo sintonizador, vence a maior prioridade.",
-  "m_0f02e2fdb3c26d": {
-    "many": "Mostrando os {shown} mais recentes de {count} releases bloqueados; restrinja a pesquisa para encontrar os mais antigos.",
-    "one": "Mostrando o release bloqueado mais recente ({shown} de {count}); restrinja a pesquisa para encontrar os mais antigos.",
-    "other": "Mostrando os {shown} mais recentes de {count} releases bloqueados; restrinja a pesquisa para encontrar os mais antigos."
-  },
   "m_0f034015496fc9": "Para enviar ao Plex por esta pessoa, é preciso o token dela para este servidor.",
   "m_0f04c002c8b5e2": "Nenhuma chave de API ainda.",
   "m_0f0515324de652": "A verificação de atualizações está desativada abaixo.",
@@ -6338,6 +6333,11 @@
   "m_10c2aa549811a8": "Como os apps do Plex encontram e acessam este servidor. A acessibilidade externa usa o resultado de conectividade do próprio Plex.",
   "m_10c3a0a121bdc8": "Aguardar até a data",
   "m_10c3d5c6233976": "Não foi possível aplicar o rascunho",
+  "m_10c53b127b1a87": {
+    "many": "Mostrando os {shown} mais recentes de {count} releases bloqueados.",
+    "one": "Mostrando o release bloqueado mais recente ({shown} de {count}).",
+    "other": "Mostrando os {shown} mais recentes de {count} releases bloqueados."
+  },
   "m_10c5a18ded2dc9": "Desativar",
   "m_10c5c877024303": "Outro vídeo",
   "m_10c6526175c6d0": "Modelo de {category}",
@@ -8977,7 +8977,6 @@
   "m_179782cd126a7a": "Escolha onde sincronizar o status de exibição e os pontos de retomada deste espectador.",
   "m_1798257d73583a": "Idiomas",
   "m_1798a87a17a5fa": "Ao abrir um cartão de coleção no Vela",
-  "m_179abc2f697e0c": "Passa um pre-roll por título, sorteado entre os que se encaixam.",
   "m_179bf042c3e16c": {
     "many": "Gravando {count} atualizações retidas",
     "one": "Gravando {count} atualização retida",
@@ -11859,7 +11858,6 @@
   "m_1f4c2328a4a935": "Artigos",
   "m_1f4d90fb441857": "Nenhuma biblioteca disponível pode preencher esta fileira",
   "m_1f4dc61885b4fe": "Nenhuma linha do tempo foi registrada para esta reprodução.",
-  "m_1f4e4c0ef79287": "Passa um pre-roll por título. Empates são decididos por sorteio.",
   "m_1f4f20f5dd1bea": "Protegendo notificações…",
   "m_1f4f2757857261": {
     "many": "horas",

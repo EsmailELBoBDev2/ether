@@ -5501,10 +5501,6 @@
   "m_0f010098dc8233": "Feb 7–14",
   "m_0f020474b18749": "Excluded by your content rules",
   "m_0f0224b72754a6": "Higher priority wins when recordings compete for a tuner.",
-  "m_0f02e2fdb3c26d": {
-    "one": "Showing the newest {shown} of {count} blocked release; narrow the search to find older ones.",
-    "other": "Showing the newest {shown} of {count} blocked releases; narrow the search to find older ones."
-  },
   "m_0f034015496fc9": "Sending to Plex for this person needs their own token for this server.",
   "m_0f04c002c8b5e2": "No API keys yet.",
   "m_0f0515324de652": "Update checks are turned off below.",
@@ -6195,6 +6191,10 @@
   "m_10c2aa549811a8": "How Plex apps find and reach this server. Outside reachability uses Plex's own connectivity result.",
   "m_10c3a0a121bdc8": "Wait until date",
   "m_10c3d5c6233976": "Could not apply the draft",
+  "m_10c53b127b1a87": {
+    "one": "Showing the newest {shown} of {count} blocked release.",
+    "other": "Showing the newest {shown} of {count} blocked releases."
+  },
   "m_10c5a18ded2dc9": "Turn off",
   "m_10c5c877024303": "Other video",
   "m_10c6526175c6d0": "{category} template",
@@ -8778,7 +8778,6 @@
   "m_179782cd126a7a": "Choose where this viewer's watched status and resume points sync.",
   "m_1798257d73583a": "Languages",
   "m_1798a87a17a5fa": "When a collection card opens in Vela",
-  "m_179abc2f697e0c": "One pre-roll plays per title, picked at random from those that match.",
   "m_179bf042c3e16c": {
     "one": "Writing {count} held update",
     "other": "Writing {count} held updates"
@@ -11610,7 +11609,6 @@
   "m_1f4c2328a4a935": "Articles",
   "m_1f4d90fb441857": "No library here has what it needs",
   "m_1f4dc61885b4fe": "No timeline was recorded for this play.",
-  "m_1f4e4c0ef79287": "One pre-roll plays per title. Ties are picked at random.",
   "m_1f4f20f5dd1bea": "Securing notifications…",
   "m_1f4f2757857261": {
     "one": "hour",

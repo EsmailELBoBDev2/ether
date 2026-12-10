@@ -417,10 +417,10 @@ it("filters imported history without changing Plex access", async () => {
   expect(screen.getByText("Sam Rivera")).toBeInTheDocument();
   expect(screen.getByText("Imported history", { selector: "span" })).toBeInTheDocument();
   expect(screen.getByText("The Kids")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Plex.tv" })).toHaveAttribute(
-    "href",
-    "https://app.plex.tv/desktop/#!/settings/manage-library-access",
-  );
+  expect(screen.queryByText(/Plex sharing is managed on/)).toBeNull();
+  fireEvent.change(screen.getByPlaceholderText("Search viewers…"), { target: { value: "Sam" } });
+  expect(screen.getByText("Sam Rivera")).toBeInTheDocument();
+  expect(screen.queryByText("The Kids")).toBeNull();
   expect(
     fake.state.calls.filter((c) => ["POST", "PUT", "PATCH", "DELETE"].includes(c.method)),
   ).toHaveLength(0);

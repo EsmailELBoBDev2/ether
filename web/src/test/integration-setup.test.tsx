@@ -398,10 +398,8 @@ it("defaults RemuxDB off, toggles on from its card, edits Base URL under Advance
   await waitFor(() => expect(toggle).toBeEnabled());
   expect(toggle).not.toBeChecked();
   expect(
-    screen.getByText(
-      "Fills in real video, audio and subtitle tracks before Play, sending only the IMDb ID (with season and episode) and a random ID per start.",
-    ),
-  ).toBeInTheDocument();
+    screen.queryByText(/Fills in real video, audio and subtitle tracks before Play/),
+  ).toBeNull();
 
   fireEvent.click(toggle);
   await waitFor(() => expect(fake.state.config.remuxdb?.enabled).toBe(true));

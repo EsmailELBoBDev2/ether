@@ -208,7 +208,7 @@ describe("Watchlists (Viewers)", () => {
     ).toBeInTheDocument();
   });
 
-  it("summarizes Plex friends' watchlists in a collapsible panel and filters rate-limited friends", async () => {
+  it("summarizes Plex friends' watchlists in a drawer and filters rate-limited friends", async () => {
     const { fake } = renderAppWith(
       "/viewers/watchlists",
       discoveryRoutes({
@@ -248,6 +248,7 @@ describe("Watchlists (Viewers)", () => {
     await waitFor(() => expect(calls(fake, "POST", "/discovery/friends/sync")).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("button", { name: /Show friends \(2\)/ }));
+    expect(screen.getByRole("dialog", { name: "Plex friends' watchlists" })).toBeInTheDocument();
     expect(screen.getByText("deharryson1")).toBeInTheDocument();
     expect(screen.getByText("ehr.jm")).toBeInTheDocument();
 

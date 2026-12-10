@@ -1,7 +1,7 @@
+import { Drawer } from "../../../components/Drawer";
 import {
   Badge,
   Button,
-  Drawer,
   Input,
   SettingsSection,
   Spinner,

@@ -5750,12 +5750,6 @@
   "m_0f010098dc8233": "7.–14. února",
   "m_0f020474b18749": "Vyloučeno pravidly obsahu",
   "m_0f0224b72754a6": "Pokud nahrávky potřebují stejný tuner, vyhrává vyšší priorita.",
-  "m_0f02e2fdb3c26d": {
-    "few": "Zobrazeno nejnovějších {shown} z {count} blokovaných vydání; starší najdete zúžením hledání.",
-    "many": "Zobrazeno nejnovějších {shown} z {count} blokovaných vydání; starší najdete zúžením hledání.",
-    "one": "Zobrazeno nejnovějších {shown} z {count} blokovaného vydání; starší najdete zúžením hledání.",
-    "other": "Zobrazeno nejnovějších {shown} z {count} blokovaných vydání; starší najdete zúžením hledání."
-  },
   "m_0f034015496fc9": "Odesílání do Plexu za tuto osobu vyžaduje její vlastní token pro tento server.",
   "m_0f04c002c8b5e2": "Zatím žádné klíče API.",
   "m_0f0515324de652": "Kontrola aktualizací je níže vypnutá.",
@@ -6490,6 +6484,12 @@
   "m_10c2aa549811a8": "Jak aplikace Plex tento server najdou a připojí se k němu. Dostupnost zvenčí vychází z vlastního výsledku kontroly připojení v Plexu.",
   "m_10c3a0a121bdc8": "Čekat do data",
   "m_10c3d5c6233976": "Návrh se nepodařilo použít",
+  "m_10c53b127b1a87": {
+    "few": "Zobrazeno nejnovějších {shown} z {count} blokovaných vydání.",
+    "many": "Zobrazeno nejnovějších {shown} z {count} blokovaných vydání.",
+    "one": "Zobrazeno nejnovějších {shown} z {count} blokovaného vydání.",
+    "other": "Zobrazeno nejnovějších {shown} z {count} blokovaných vydání."
+  },
   "m_10c5a18ded2dc9": "Vypnout",
   "m_10c5c877024303": "Jiné video",
   "m_10c6526175c6d0": "Šablona: {category}",
@@ -9188,7 +9188,6 @@
   "m_179782cd126a7a": "Zvolte, kam se mají synchronizovat zhlédnuté tituly a pozice přehrávání tohoto diváka.",
   "m_1798257d73583a": "Jazyky",
   "m_1798a87a17a5fa": "Při otevření karty kolekce ve Vele",
-  "m_179abc2f697e0c": "Před každým titulem se přehraje jeden pre-roll, náhodně vybraný z vyhovujících.",
   "m_179bf042c3e16c": {
     "few": "Zapisují se {count} odložené aktualizace",
     "many": "Zapisuje se {count} odložené aktualizace",
@@ -12129,7 +12128,6 @@
   "m_1f4c2328a4a935": "Články",
   "m_1f4d90fb441857": "Tento řádek nemůže naplnit žádná zdejší knihovna",
   "m_1f4dc61885b4fe": "Pro toto přehrávání nebyla zaznamenána žádná časová osa.",
-  "m_1f4e4c0ef79287": "Před každým titulem se přehraje jeden pre-roll. Při shodě rozhodne náhoda.",
   "m_1f4f20f5dd1bea": "Zabezpečování oznámení…",
   "m_1f4f2757857261": {
     "few": "hodiny",

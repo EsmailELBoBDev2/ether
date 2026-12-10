@@ -5494,10 +5494,6 @@
   "m_0f010098dc8233": "7–14 feb.",
   "m_0f020474b18749": "Utesluten av dina innehållsregler",
   "m_0f0224b72754a6": "När inspelningar behöver samma mottagare vinner den högre prioriteten.",
-  "m_0f02e2fdb3c26d": {
-    "one": "Visar de nyaste {shown} av {count} blockerad release; begränsa sökningen för att hitta äldre.",
-    "other": "Visar de nyaste {shown} av {count} blockerade releaser; begränsa sökningen för att hitta äldre."
-  },
   "m_0f034015496fc9": "För att skicka till Plex för den här personen behövs personens egen token för den här servern.",
   "m_0f04c002c8b5e2": "Inga API-nycklar ännu.",
   "m_0f0515324de652": "Sökning efter uppdateringar är avstängd nedan.",
@@ -6188,6 +6184,10 @@
   "m_10c2aa549811a8": "Hur Plex-appar hittar och når den här servern. Nåbarhet utifrån bygger på Plex egna anslutningsresultat.",
   "m_10c3a0a121bdc8": "Vänta till datum",
   "m_10c3d5c6233976": "Kunde inte tillämpa utkastet",
+  "m_10c53b127b1a87": {
+    "one": "Visar de nyaste {shown} av {count} blockerad release.",
+    "other": "Visar de nyaste {shown} av {count} blockerade releaser."
+  },
   "m_10c5a18ded2dc9": "Stäng av",
   "m_10c5c877024303": "Annan video",
   "m_10c6526175c6d0": "Mall: {category}",
@@ -8768,7 +8768,6 @@
   "m_179782cd126a7a": "Välj vart tittarens visningsstatus och återupptagningspunkter ska synkroniseras.",
   "m_1798257d73583a": "Språk",
   "m_1798a87a17a5fa": "När ett samlingskort öppnas i Vela",
-  "m_179abc2f697e0c": "En pre-roll spelas per titel, slumpvis vald bland dem som matchar.",
   "m_179bf042c3e16c": {
     "one": "Skriver {count} väntande uppdatering",
     "other": "Skriver {count} väntande uppdateringar"
@@ -11592,7 +11591,6 @@
   "m_1f4c2328a4a935": "Artiklar",
   "m_1f4d90fb441857": "Inget bibliotek här kan fylla den här raden",
   "m_1f4dc61885b4fe": "Ingen tidslinje spelades in för denna uppspelning.",
-  "m_1f4e4c0ef79287": "En pre-roll spelas per titel. Vid lika prioritet avgör slumpen.",
   "m_1f4f20f5dd1bea": "Skyddar aviseringar…",
   "m_1f4f2757857261": {
     "one": "timme",

@@ -62,16 +62,16 @@ export function BlocklistTab() {
         schemaId="releaseBlocks"
         label={t("Words and groups")}
       />
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="flex flex-wrap items-end gap-3" role="group" aria-label={t("Filters")}>
-          <Field label={t("Search")} htmlFor={`${id}-q`} className="w-72">
-            <Input
-              id={`${id}-q`}
-              value={query}
-              onChange={(e) => setQuery(e.currentTarget.value)}
-              placeholder={t("Title or release name…")}
-            />
-          </Field>
+      <div className="flex flex-wrap items-end gap-3">
+        <Field label={t("Search")} htmlFor={`${id}-q`} className="w-72">
+          <Input
+            id={`${id}-q`}
+            value={query}
+            onChange={(e) => setQuery(e.currentTarget.value)}
+            placeholder={t("Title or release name…")}
+          />
+        </Field>
+        <div className="ms-auto flex flex-wrap items-end gap-3">
           <Field label={t("Source")} htmlFor={`${id}-source`} className="w-48">
             <Select
               id={`${id}-source`}
@@ -84,10 +84,10 @@ export function BlocklistTab() {
               <option value="owner">{t("Blocked by you")}</option>
             </Select>
           </Field>
+          <Button variant="outline" size="sm" onClick={() => void state.reload()}>
+            <RefreshCw size={14} /> {t("Refresh")}
+          </Button>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void state.reload()}>
-          <RefreshCw size={14} /> {t("Refresh")}
-        </Button>
       </div>
       {key ? (
         <p className="text-sm text-fg-muted">
@@ -105,16 +105,6 @@ export function BlocklistTab() {
         <LoadingRows rows={4} />
       ) : (
         <>
-          {state.data.total > rows.length ? (
-            <p className="text-xs text-fg-muted">
-              {tn(
-                state.data.total,
-                "Showing the newest {shown} of {count} blocked release; narrow the search to find older ones.",
-                "Showing the newest {shown} of {count} blocked releases; narrow the search to find older ones.",
-                { shown: rows.length },
-              )}
-            </p>
-          ) : null}
           <PagedTable<BlockEntry>
             rows={rows}
             rowKey={(e) => e.releaseId}
@@ -201,6 +191,16 @@ export function BlocklistTab() {
               },
             ]}
           />
+          {state.data.total > rows.length ? (
+            <p className="text-xs text-fg-muted">
+              {tn(
+                state.data.total,
+                "Showing the newest {shown} of {count} blocked release.",
+                "Showing the newest {shown} of {count} blocked releases.",
+                { shown: rows.length },
+              )}
+            </p>
+          ) : null}
         </>
       )}
     </>

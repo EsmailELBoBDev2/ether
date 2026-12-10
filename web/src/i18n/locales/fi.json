@@ -5494,10 +5494,6 @@
   "m_0f010098dc8233": "7-14 helmikuuta",
   "m_0f020474b18749": "Pois suljettu sisältösäännöilläsi",
   "m_0f0224b72754a6": "Jos tallenteet tarvitsevat samaa viritintä, suurempi etusija ratkaisee.",
-  "m_0f02e2fdb3c26d": {
-    "one": "Näytetään uusimmat {shown} / {count} estetystä julkaisusta; rajaa hakua löytääksesi vanhempia.",
-    "other": "Näytetään uusimmat {shown} / {count} estetystä julkaisusta; rajaa hakua löytääksesi vanhempia."
-  },
   "m_0f034015496fc9": "Plexiin lähettäminen tämän henkilön puolesta vaatii hänen oman tokeninsa tälle palvelimelle.",
   "m_0f04c002c8b5e2": "Ei API-avaimia vielä.",
   "m_0f0515324de652": "Päivitysten tarkistus on poistettu käytöstä alla.",
@@ -6188,6 +6184,10 @@
   "m_10c2aa549811a8": "Miten Plex-sovellukset löytävät tämän palvelimen ja ottavat siihen yhteyden. Ulkopuolinen tavoitettavuus perustuu Plexin omaan yhteystulokseen.",
   "m_10c3a0a121bdc8": "Odota päivämäärään asti",
   "m_10c3d5c6233976": "Luonnoksen käyttäminen epäonnistui",
+  "m_10c53b127b1a87": {
+    "one": "Näytetään uusimmat {shown} / {count} estetystä julkaisusta.",
+    "other": "Näytetään uusimmat {shown} / {count} estetystä julkaisusta."
+  },
   "m_10c5a18ded2dc9": "Poista käytöstä",
   "m_10c5c877024303": "Muu video",
   "m_10c6526175c6d0": "Malli: {category}",
@@ -8768,7 +8768,6 @@
   "m_179782cd126a7a": "Valitse, mihin tämän katsojan katselutila ja jatkamiskohdat synkronoidaan.",
   "m_1798257d73583a": "Kielet",
   "m_1798a87a17a5fa": "Kun kokoelmakortti avataan Velassa",
-  "m_179abc2f697e0c": "Jokaisen nimikkeen alussa toistetaan yksi pre-roll, joka valitaan satunnaisesti sopivien joukosta.",
   "m_179bf042c3e16c": {
     "one": "Kirjoitetaan {count} odottava päivitys",
     "other": "Kirjoitetaan {count} odottavaa päivitystä"
@@ -11592,7 +11591,6 @@
   "m_1f4c2328a4a935": "Artikkelit",
   "m_1f4d90fb441857": "Mikään kirjasto ei voi täyttää tätä riviä",
   "m_1f4dc61885b4fe": "Tälle toistolle ei tallennettu aikajanaa.",
-  "m_1f4e4c0ef79287": "Jokaisen nimikkeen alussa toistetaan yksi pre-roll. Tasatilanteessa valitaan satunnaisesti.",
   "m_1f4f20f5dd1bea": "Suojataan ilmoituksia…",
   "m_1f4f2757857261": {
     "one": "tunti",

@@ -5485,10 +5485,6 @@
   "m_0f010098dc8233": "7–14 Şubat",
   "m_0f020474b18749": "İçerik kurallarınız nedeniyle hariç tutuldu",
   "m_0f0224b72754a6": "Kayıtlar aynı alıcıyı istediğinde önceliği yüksek olan kazanır.",
-  "m_0f02e2fdb3c26d": {
-    "one": "Engellenen {count} sürümden en yeni {shown} tanesi gösteriliyor; daha eskilerini bulmak için aramayı daraltın.",
-    "other": "Engellenen {count} sürümden en yeni {shown} tanesi gösteriliyor; daha eskilerini bulmak için aramayı daraltın."
-  },
   "m_0f034015496fc9": "Bu kişi adına Plex'e göndermek için kişinin bu sunucuya ait kendi belirteci gerekir.",
   "m_0f04c002c8b5e2": "Henüz API anahtarı yok.",
   "m_0f0515324de652": "Güncelleme denetimi aşağıda kapatılmış.",
@@ -6179,6 +6175,10 @@
   "m_10c2aa549811a8": "Plex uygulamalarının bu sunucuyu nasıl bulup ulaştığı. Dışarıdan erişilebilirlik, Plex'in kendi bağlantı sonucunu kullanır.",
   "m_10c3a0a121bdc8": "Tarihe kadar bekle",
   "m_10c3d5c6233976": "Taslak uygulanamadı",
+  "m_10c53b127b1a87": {
+    "one": "Engellenen {count} sürümden en yeni {shown} tanesi gösteriliyor.",
+    "other": "Engellenen {count} sürümden en yeni {shown} tanesi gösteriliyor."
+  },
   "m_10c5a18ded2dc9": "Kapat",
   "m_10c5c877024303": "Diğer video",
   "m_10c6526175c6d0": "{category} şablonu",
@@ -8756,7 +8756,6 @@
   "m_179782cd126a7a": "Bu izleyicinin izleme durumunun ve kaldığı yerlerin nereye eşitleneceğini seçin.",
   "m_1798257d73583a": "Diller",
   "m_1798a87a17a5fa": "Vela’da bir koleksiyon kartı açıldığında",
-  "m_179abc2f697e0c": "Her içerikten önce, eşleşenler arasından rastgele seçilen bir pre-roll oynatılır.",
   "m_179bf042c3e16c": {
     "one": "Bekletilen {count} güncelleme yazılıyor",
     "other": "Bekletilen {count} güncelleme yazılıyor"
@@ -11580,7 +11579,6 @@
   "m_1f4c2328a4a935": "Makaleler",
   "m_1f4d90fb441857": "Buradaki hiçbir kitaplık bu satırı dolduramıyor",
   "m_1f4dc61885b4fe": "Bu oynatma için zaman çizelgesi kaydedilmedi.",
-  "m_1f4e4c0ef79287": "Her içerikten önce bir pre-roll oynatılır. Eşitlik olursa rastgele seçilir.",
   "m_1f4f20f5dd1bea": "Bildirimler korunuyor…",
   "m_1f4f2757857261": {
     "one": "saat",

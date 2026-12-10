@@ -1,14 +1,7 @@
+import { Drawer } from "../../../components/Drawer";
 import { PluginFailureTechnical, pluginFailureSentence } from "../../../components/PluginFailure";
 import { copyText } from "../../../components/CopyButton";
-import {
-  Badge,
-  Button,
-  Drawer,
-  Switch,
-  cn,
-  confirmDialog,
-  toast,
-} from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Switch, cn, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
 import { Check, ChevronRight, Copy, RefreshCw, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Segmented } from "../../../components/fields";

@@ -5621,11 +5621,6 @@
   "m_0f010098dc8233": "7-14 février",
   "m_0f020474b18749": "Exclu par vos règles de contenu",
   "m_0f0224b72754a6": "La priorité la plus élevée l’emporte lorsque des enregistrements se disputent un tuner.",
-  "m_0f02e2fdb3c26d": {
-    "many": "Affichage des {shown} plus récentes sur {count} de releases bloquées ; affinez la recherche pour trouver les plus anciennes.",
-    "one": "Affichage des {shown} plus récentes sur {count} release bloquée ; affinez la recherche pour trouver les plus anciennes.",
-    "other": "Affichage des {shown} plus récentes sur {count} releases bloquées ; affinez la recherche pour trouver les plus anciennes."
-  },
   "m_0f034015496fc9": "Pour envoyer vers Plex pour cette personne, il faut son propre jeton pour ce serveur.",
   "m_0f04c002c8b5e2": "Aucune clé API pour le moment.",
   "m_0f0515324de652": "La recherche de mises à jour est désactivée ci-dessous.",
@@ -6338,6 +6333,11 @@
   "m_10c2aa549811a8": "Comment les applications Plex trouvent ce serveur et s’y connectent. L’accessibilité depuis l’extérieur repose sur le résultat de connectivité de Plex.",
   "m_10c3a0a121bdc8": "Attendre jusqu'à une date",
   "m_10c3d5c6233976": "Impossible d’appliquer le brouillon",
+  "m_10c53b127b1a87": {
+    "many": "Affichage des {shown} plus récentes sur {count} de releases bloquées.",
+    "one": "Affichage des {shown} plus récentes sur {count} release bloquée.",
+    "other": "Affichage des {shown} plus récentes sur {count} releases bloquées."
+  },
   "m_10c5a18ded2dc9": "Désactiver",
   "m_10c5c877024303": "Autre vidéo",
   "m_10c6526175c6d0": "Modèle {category}",
@@ -8977,7 +8977,6 @@
   "m_179782cd126a7a": "Choisissez où synchroniser les titres vus et les positions de reprise de ce spectateur.",
   "m_1798257d73583a": "Langues",
   "m_1798a87a17a5fa": "À l’ouverture d’une carte de collection dans Vela",
-  "m_179abc2f697e0c": "Un seul pré-roll par titre, choisi au hasard parmi ceux qui correspondent.",
   "m_179bf042c3e16c": {
     "many": "Écriture de {count} mises à jour en attente",
     "one": "Écriture de {count} mise à jour en attente",
@@ -11855,7 +11854,6 @@
   "m_1f4c2328a4a935": "Articles",
   "m_1f4d90fb441857": "Aucune bibliothèque ici ne peut remplir cette rangée",
   "m_1f4dc61885b4fe": "Aucune chronologie n’a été enregistrée pour cette lecture.",
-  "m_1f4e4c0ef79287": "Un seul pré-roll par titre. En cas d’égalité, le choix se fait au hasard.",
   "m_1f4f20f5dd1bea": "Protection des notifications…",
   "m_1f4f2757857261": {
     "many": "heures",

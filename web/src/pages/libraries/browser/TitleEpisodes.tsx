@@ -1,5 +1,6 @@
+import { Drawer } from "../../../components/Drawer";
 import { ArrMonitorButtons, type ArrTitle } from "./arrTitle";
-import { Badge, Button, Drawer, Popover, Spinner, cn } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Popover, Spinner, cn } from "@braedonsaunders/appkit-ui";
 import {
   CalendarClock,
   ChevronRight,

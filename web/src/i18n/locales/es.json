@@ -5621,11 +5621,6 @@
   "m_0f010098dc8233": "7 al 14 de febrero",
   "m_0f020474b18749": "Excluido por tus reglas de contenido",
   "m_0f0224b72754a6": "Si dos grabaciones necesitan el mismo sintonizador, tiene preferencia la de mayor prioridad.",
-  "m_0f02e2fdb3c26d": {
-    "many": "Mostrando los {shown} más recientes de {count} lanzamientos bloqueados; acota la búsqueda para encontrar los más antiguos.",
-    "one": "Mostrando los {shown} más recientes de {count} lanzamiento bloqueado; acota la búsqueda para encontrar los más antiguos.",
-    "other": "Mostrando los {shown} más recientes de {count} lanzamientos bloqueados; acota la búsqueda para encontrar los más antiguos."
-  },
   "m_0f034015496fc9": "Para enviar a Plex en nombre de esta persona hace falta su propio token para este servidor.",
   "m_0f04c002c8b5e2": "Aún no hay claves de API.",
   "m_0f0515324de652": "La búsqueda de actualizaciones está desactivada abajo.",
@@ -6338,6 +6333,11 @@
   "m_10c2aa549811a8": "Cómo encuentran y alcanzan las apps de Plex este servidor. La accesibilidad desde el exterior usa el resultado de conectividad del propio Plex.",
   "m_10c3a0a121bdc8": "Esperar hasta la fecha",
   "m_10c3d5c6233976": "No se pudo aplicar el borrador",
+  "m_10c53b127b1a87": {
+    "many": "Mostrando los {shown} más recientes de {count} lanzamientos bloqueados.",
+    "one": "Mostrando los {shown} más recientes de {count} lanzamiento bloqueado.",
+    "other": "Mostrando los {shown} más recientes de {count} lanzamientos bloqueados."
+  },
   "m_10c5a18ded2dc9": "Desactivar",
   "m_10c5c877024303": "Otro vídeo",
   "m_10c6526175c6d0": "Plantilla de {category}",
@@ -8977,7 +8977,6 @@
   "m_179782cd126a7a": "Elige dónde sincronizar el estado de visionado y los puntos de reanudación de este espectador.",
   "m_1798257d73583a": "Idiomas",
   "m_1798a87a17a5fa": "Al abrir una tarjeta de colección en Vela",
-  "m_179abc2f697e0c": "Se reproduce un pre-roll por título, elegido al azar entre los que coinciden.",
   "m_179bf042c3e16c": {
     "many": "Escribiendo {count} actualizaciones retenidas",
     "one": "Escribiendo {count} actualización retenida",
@@ -11855,7 +11854,6 @@
   "m_1f4c2328a4a935": "Artículos",
   "m_1f4d90fb441857": "Ninguna biblioteca disponible puede llenar esta fila",
   "m_1f4dc61885b4fe": "No se registró ninguna cronología para esta reproducción.",
-  "m_1f4e4c0ef79287": "Se reproduce un pre-roll por título. Los empates se deciden al azar.",
   "m_1f4f20f5dd1bea": "Protegiendo notificaciones…",
   "m_1f4f2757857261": {
     "many": "horas",

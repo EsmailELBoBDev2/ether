@@ -5494,10 +5494,6 @@
   "m_0f010098dc8233": "7–14 feb.",
   "m_0f020474b18749": "Uitgesloten door je inhoudsregels",
   "m_0f0224b72754a6": "Vragen opnamen om dezelfde tuner, dan gaat de hoogste prioriteit voor.",
-  "m_0f02e2fdb3c26d": {
-    "one": "De nieuwste {shown} van {count} geblokkeerde release wordt getoond; verfijn de zoekopdracht om oudere te vinden.",
-    "other": "De nieuwste {shown} van {count} geblokkeerde releases worden getoond; verfijn de zoekopdracht om oudere te vinden."
-  },
   "m_0f034015496fc9": "Om voor deze persoon naar Plex te sturen, is hun eigen token voor deze server nodig.",
   "m_0f04c002c8b5e2": "Nog geen API-sleutels.",
   "m_0f0515324de652": "Controleren op updates staat hieronder uit.",
@@ -6188,6 +6184,10 @@
   "m_10c2aa549811a8": "Hoe Plex-apps deze server vinden en bereiken. Bereikbaarheid van buitenaf gebruikt het eigen connectiviteitsresultaat van Plex.",
   "m_10c3a0a121bdc8": "Wacht tot datum",
   "m_10c3d5c6233976": "Kan het concept niet toepassen",
+  "m_10c53b127b1a87": {
+    "one": "De nieuwste {shown} van {count} geblokkeerde release wordt getoond.",
+    "other": "De nieuwste {shown} van {count} geblokkeerde releases worden getoond."
+  },
   "m_10c5a18ded2dc9": "Uitschakelen",
   "m_10c5c877024303": "Andere video",
   "m_10c6526175c6d0": "Sjabloon {category}",
@@ -8768,7 +8768,6 @@
   "m_179782cd126a7a": "Kies waar de kijkstatus en hervatpunten van deze kijker worden gesynchroniseerd.",
   "m_1798257d73583a": "Talen",
   "m_1798a87a17a5fa": "Bij het openen van een collectiekaart in Vela",
-  "m_179abc2f697e0c": "Per titel speelt één pre-roll, willekeurig gekozen uit de passende.",
   "m_179bf042c3e16c": {
     "one": "{count} vastgehouden update wordt weggeschreven",
     "other": "{count} vastgehouden updates worden weggeschreven"
@@ -11592,7 +11591,6 @@
   "m_1f4c2328a4a935": "Artikelen",
   "m_1f4d90fb441857": "Geen van de beschikbare bibliotheken kan deze rij vullen",
   "m_1f4dc61885b4fe": "Er is geen tijdlijn vastgelegd voor deze weergave.",
-  "m_1f4e4c0ef79287": "Per titel speelt één pre-roll. Bij gelijke stand wordt er willekeurig gekozen.",
   "m_1f4f20f5dd1bea": "Meldingen beveiligen…",
   "m_1f4f2757857261": {
     "one": "uur",

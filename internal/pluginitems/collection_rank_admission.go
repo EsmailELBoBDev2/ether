@@ -172,7 +172,8 @@ func (f collectionRankFilter) rangeSQL(group []any, lower, upper string) (string
 		join = " CROSS JOIN LATERAL (SELECT * FROM plugin_collection_items WHERE collection_id=k.collection_id AND item_ref=k.item_ref LIMIT 1) r"
 	}
 	if driver := f.plan.collectionDriver; driver != nil {
-		from = "(" + driver.cteSQL + ") chosen CROSS JOIN " + from + " ON k.item_ref=chosen.item_ref"
+		from = "(" + driver.cteSQL + ") chosen CROSS JOIN " + from
+		where += " AND k.item_ref=chosen.item_ref"
 		args = append(append([]any(nil), driver.cteArgs...), args...)
 	}
 	from = collectionEntryJoin(isPG, from+join)

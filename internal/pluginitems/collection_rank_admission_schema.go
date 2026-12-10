@@ -146,7 +146,7 @@ func rankSplitAdmission() string {
 func rebuildRankWatchAdmission(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
 	const scope = "collection_id IN (SELECT collection_id FROM plugin_collection_rank_builds)"
 	input := `SELECT ` + admissionInput("r", "w.user_id") + `
- FROM (` + state.CompletedWatchRowsSQL + `) w CROSS JOIN plugin_collection_rank_rows r ON w.rating_key=r.rating_key WHERE r.` + scope
+ FROM (` + state.CompletedWatchRowsSQL + `) w CROSS JOIN plugin_collection_rank_rows r WHERE w.rating_key=r.rating_key AND r.` + scope
 	_, err := tx.ExecContext(ctx, admissionDelta(dialect, input, 1))
 	return err
 }

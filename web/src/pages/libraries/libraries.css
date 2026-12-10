@@ -277,3 +277,22 @@
 .library-section-tabs [role="tab"] > [aria-hidden="true"] {
   display: none;
 }
+
+/* Inside the library page, the shared page scroller owns the width and gutters. */
+.library-catalog > .catalog-query {
+  padding: 0.75rem 1.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+}
+
+.library-catalog .catalog-toolbar {
+  margin-top: 0.75rem;
+  padding-inline: 0;
+  border: 0;
+  background: transparent;
+}
+
+.library-catalog > .catalog-results,
+.library-catalog > .catalog-content > .catalog-results {
+  padding: 1rem 0 0;
+}

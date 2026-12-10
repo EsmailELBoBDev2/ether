@@ -180,10 +180,12 @@ export function CatalogBrowser({
   ruleFilter,
   collection,
   heading,
+  embedded = false,
   headerActions,
   libraryScope,
   onAISpec,
 }: {
+  embedded?: boolean;
   heading?: string;
   headerActions?: ReactNode;
   ruleFilter?: { ruleVisibility: string; rules: string; ruleFallback: string };
@@ -620,7 +622,7 @@ export function CatalogBrowser({
     setParams(next);
   };
   return (
-    <div className="catalog-scroll app-scroll">
+    <div className={embedded ? "library-catalog" : "catalog-scroll app-scroll"}>
       <CatalogFilterBar
         leading={heading ? <h1 className="catalog-page-title">{heading}</h1> : undefined}
         actions={

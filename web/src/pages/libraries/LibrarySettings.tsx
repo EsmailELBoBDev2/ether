@@ -395,7 +395,7 @@ function LibraryReleasesSection({ library }: { library: Library }) {
 
   return (
     <section data-testid="library-releases" className="rounded-xl border border-border bg-surface">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-4">
         <h2 className="text-sm font-semibold text-fg">{t("Releases")}</h2>
         <div className="flex flex-wrap items-center gap-3">
           <Link to="/releases/rules" className="text-xs font-medium text-primary hover:underline">
@@ -711,8 +711,8 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
   });
   return (
     <>
-      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
-        <div className="min-w-0 space-y-5">
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="min-w-0 space-y-6">
           {library.source !== "local-folders" ? (
             <TitlesComeFrom
               library={library}
@@ -857,7 +857,7 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
         <aside className="rounded-xl border border-border bg-surface p-5 xl:sticky xl:top-5">
           <div className="flex items-center gap-3">
             <LibrarySourceIcon library={library} size={24} />
-            <h2 className="font-semibold">{draft.name}</h2>
+            <h2 className="text-sm font-semibold text-fg">{draft.name}</h2>
           </div>
           {library.itemCount !== undefined ? (
             <p className="mt-4 text-2xl font-semibold">

@@ -24,7 +24,7 @@ func newSvc(t *testing.T) (*localmedia.Service, localmedia.Root) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := svc.CreateRoot(context.Background(), 7, "/media")
+	root, err := svc.CreateRoot(context.Background(), 7, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -131,14 +131,20 @@ func ProjectTools(s *Studio) []tools.Tool {
 		}
 		return tools.Result{Data: data}, nil
 	}
-	return []tools.Tool{read, create, save}
+	projectTools := []tools.Tool{read, create, save}
+	for i := range projectTools {
+		projectTools[i].Visible = func(_ context.Context, p tools.Principal) bool {
+			return p.Surface == "console" && p.Route == "/plugins/studio"
+		}
+	}
+	return projectTools
 }
 
 // renderedPreview runs the saved page the way the owner sees it, so the
 // model can catch output that compiles but renders wrong: literal
 // "${...}" text from a quoted template, or "$t:" keys in view data.
 func renderedPreview(ctx context.Context, s *Studio, p *Project) map[string]any {
-	prev, err := s.PreviewProject(ctx, p.ID, p.DefaultPage, "", nil)
+	prev, err := s.PreviewProject(context.WithValue(ctx, offlinePreviewKey{}, true), p.ID, p.DefaultPage, "", nil)
 	if err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}

@@ -31,6 +31,8 @@ type Principal struct {
 	IsOwner  bool
 	// Surface is "console" for Ask Ether, "mcp" for paired MCP clients.
 	Surface string
+	// Route is set by the console turn before the catalogue is read.
+	Route string
 	// Scopes holds grant scopes ("read", "full") for MCP; empty for console.
 	Scopes []string
 	// Plugin is set when a plugin acts through the catalogue.

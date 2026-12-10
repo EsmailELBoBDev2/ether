@@ -700,7 +700,8 @@ func (s *Studio) RunProject(ctx context.Context, id string, req RunRequest) (Run
 		return RunResponse{}, fmt.Errorf("studio: %s", msg)
 	}
 
-	host := &devHost{s: s, projectID: projID}
+	offline, _ := ctx.Value(offlinePreviewKey{}).(bool)
+	host := &devHost{s: s, projectID: projID, offline: offline}
 	plug, err := s.eng.LoadJS(pluginID, "0.1.0-dev", string(comp.compiledJS), host, wasm.Limits{})
 	if err != nil {
 		return RunResponse{}, err
@@ -1175,12 +1176,21 @@ func (s *Studio) Calls(_ context.Context, id string) ([]plugins.CallRecord, []Va
 }
 
 // devHost implements wasm.Host for a Studio sandboxed dev instance.
+type offlinePreviewKey struct{}
+
 type devHost struct {
+	offline   bool
 	s         *Studio
 	projectID string
 }
 
 func (h *devHost) CallHost(ctx context.Context, name string, raw json.RawMessage) (json.RawMessage, error) {
+	if h.offline {
+		switch name {
+		case "http.fetch", "http.fetchMany", "addon.get", "ai.complete":
+			return nil, wasm.Forbidden("Network access is unavailable in previews started by Ask Ether.")
+		}
+	}
 	var args []json.RawMessage
 	if len(raw) > 0 && string(raw) != "null" {
 		if err := json.Unmarshal(raw, &args); err != nil {

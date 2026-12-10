@@ -77,6 +77,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	defer func() {
 		s.log.Debug("agent loop timings", "route", tc.Route, "iterations", iterations, "duration", time.Since(started))
 	}()
+	p.Route = tc.Route
 	visible := s.catalogue.Visible(ctx, p)
 	defs := make([]llm.ToolDef, 0, len(visible))
 	byName := map[string]tools.Tool{}

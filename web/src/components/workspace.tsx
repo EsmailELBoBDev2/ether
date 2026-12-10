@@ -75,7 +75,7 @@ export function Workspace({
             >
               <aside
                 className={cn(
-                  "app-scroll flex flex-col border-b border-border lg:col-span-1 lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-r",
+                  "app-scroll flex flex-col border-b border-border bg-surface lg:col-span-1 lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-r",
                   asideClassName,
                 )}
                 aria-label={asideLabel}
@@ -108,7 +108,7 @@ export function PanelHead({ children, className }: { children: ReactNode; classN
   return (
     <div
       className={cn(
-        "sticky top-0 z-20 shrink-0 space-y-2 border-b border-border bg-bg-subtle/95 px-3 pt-3 backdrop-blur sm:px-4",
+        "sticky top-0 z-20 shrink-0 space-y-2 border-b border-border bg-surface px-3 pt-3 backdrop-blur sm:px-4",
         className,
       )}
     >

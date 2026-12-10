@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/auditlog"
-	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
@@ -255,12 +254,13 @@ func (a *App) blockBadRelease(ctx context.Context, req badReleaseRequest) (badRe
 		out.CacheScheduled = a.scheduleBadReleaseClear(req.ReleaseID)
 	}
 
-	// 5. Close viewers' reports about it.
+	// 5. Close viewers' reports about it, and their problem.
 	if store := a.releaseReports(); store != nil {
 		if n, err := store.Resolve(ctx, req.ReleaseID, releasereports.StatusBlocked); err == nil {
 			out.ReportsClosed = n
 		}
 	}
+	a.resolveReportProblem(ctx, req.ReleaseID)
 	a.recordBadReleaseAudit(ctx, out)
 	a.publishDashboard()
 	a.notifySessionsChanged()
@@ -413,12 +413,13 @@ func (a *App) serveDismissReleaseReports(w http.ResponseWriter, r *http.Request)
 		libJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "reports", "message": "The report couldn't be dismissed."}})
 		return
 	}
+	a.resolveReportProblem(r.Context(), strings.TrimSpace(body.ReleaseID))
 	a.publishDashboard()
 	libJSON(w, http.StatusOK, map[string]int{"dismissed": n})
 }
 
-// releaseReportsStatus is the dashboard section behind the count badge on
-// Activity and its Reports tab.
+// releaseReportsStatus is the dashboard section counting open viewer
+// reports; the Problems page lists them.
 func (a *App) releaseReportsStatus(ctx context.Context) any {
 	store := a.releaseReports()
 	if store == nil {
@@ -500,14 +501,15 @@ func (p releaseReporter) ReportPlay(ctx context.Context, viewer *core.Viewer, pl
 	if err != nil {
 		return nil, err
 	}
-	p.a.notifyReleaseReport(ctx, rep)
-	p.a.publishReleaseReport(rep)
+	ref := p.a.recordReportProblem(ctx, rep)
+	p.a.notifyReleaseReport(ctx, rep, ref)
+	p.a.publishReleaseReport(rep, ref)
 	p.a.publishDashboard()
 	return map[string]any{"reported": true, "playId": play.ID}, nil
 }
 
 // notifyReleaseReport tells the owner through their notification channels.
-func (a *App) notifyReleaseReport(ctx context.Context, rep releasereports.Report) {
+func (a *App) notifyReleaseReport(ctx context.Context, rep releasereports.Report, ref string) {
 	if a.notifications == nil {
 		return
 	}
@@ -516,30 +518,33 @@ func (a *App) notifyReleaseReport(ctx context.Context, rep releasereports.Report
 	if rep.Note != "" {
 		msg += " “" + rep.Note + "”"
 	}
-	msg += " Review it in Activity › Reports."
+	msg += " Review it on the Problems page."
 	fields := []notify.EmbedField{{Name: "Reason", Value: releasereports.ReasonLabel(rep.Reason), Inline: true}}
 	if rep.ReleaseName != "" {
 		fields = append(fields, notify.EmbedField{Name: "Version", Value: rep.ReleaseName})
 	}
-	ev := notify.Event{Kind: "viewer.reported", Title: "Viewer reported a problem", Message: msg, Fields: fields, LinkURL: releaseReportsLink()}
+	ev := notify.Event{Kind: "viewer.reported", Title: "Viewer reported a problem", Message: msg, Fields: fields, LinkURL: releaseReportsLink(ref)}
 	if err := a.notifications.Emit(ctx, ev); err != nil {
 		a.log.Warn("notify viewer report", "err", err)
 	}
 }
 
-// releaseReportsLink is the absolute Activity › Reports URL, or "" when the
-// server's public address is unknown.
-func releaseReportsLink() string {
-	base := strings.TrimRight(config.EnvPublicURL(), "/")
-	if base == "" {
+// releaseReportsLink is the absolute address of the report's problem, the
+// Problems page's reports when ref is empty, or "" when the server's public
+// address is unknown.
+func releaseReportsLink(ref string) string {
+	if ref == "" {
+		if link := problemsLink(""); link != "" {
+			return link + "?category=reports"
+		}
 		return ""
 	}
-	return base + "/ether/activity/reports"
+	return problemsLink(ref)
 }
 
 // publishReleaseReport puts the report on the event bus, so Flows can act on
 // it like any other viewer event.
-func (a *App) publishReleaseReport(rep releasereports.Report) {
+func (a *App) publishReleaseReport(rep releasereports.Report, ref string) {
 	key := ""
 	if rep.RatingKey != 0 {
 		key = core.RatingKey(rep.RatingKey).String()
@@ -547,6 +552,6 @@ func (a *App) publishReleaseReport(rep releasereports.Report) {
 	a.publishEvent(events.EventViewerReleaseReported, events.ViewerReleaseReportedPayload{
 		ViewerID: rep.UserID, Username: rep.Username, TitleKey: key, TitleName: rep.Title,
 		ReleaseID: rep.ReleaseID, ReleaseName: rep.ReleaseName, Reason: rep.Reason, Note: rep.Note,
-		LinkURL: releaseReportsLink(),
+		LinkURL: releaseReportsLink(ref),
 	}, events.WithSource("me"))
 }

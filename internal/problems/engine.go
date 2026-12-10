@@ -174,12 +174,29 @@ func (e *Engine) Ref(ctx context.Context, sig Signal) string {
 	if ok && c.status != StatusResolved {
 		return RefOf(c.id)
 	}
+	return e.write(ctx, sig)
+}
+
+// Record writes sig at once and returns its situation's reference, or ""
+// when it could not. It is for a caller that links to the situation, like
+// a viewer's report.
+func (e *Engine) Record(ctx context.Context, sig Signal) string {
+	if e == nil || !validCategory(sig.Category) || sig.Cause == "" {
+		return ""
+	}
+	if sig.At.IsZero() {
+		sig.At = e.opts.Now().UTC()
+	}
+	return e.write(ctx, e.resolveSubject(sig))
+}
+
+func (e *Engine) write(ctx context.Context, sig Signal) string {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refTimeout)
 	defer cancel()
-	changes, err := e.opts.Store.apply(ctx, []batch{{key: key, signals: []Signal{e.withLogs(sig)}}})
+	changes, err := e.opts.Store.apply(ctx, []batch{{key: sig.Key(), signals: []Signal{e.withLogs(sig)}}})
 	if err != nil || len(changes) == 0 {
 		if err != nil {
-			e.opts.Logger.Warn("problems: could not record a playback problem", "component", "problems", "err", err)
+			e.opts.Logger.Warn("problems: could not record a problem", "component", "problems", "err", err)
 		}
 		return ""
 	}

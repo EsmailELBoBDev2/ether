@@ -1,7 +1,7 @@
 // Package releasereports keeps viewers' "Report a problem" notes about a
 // release they played: fake, wrong audio, out of sync, broken. A report
 // only tells the owner; it never changes playback by itself. The owner
-// either blocks the release (Activity › Reports) or dismisses the report.
+// either blocks the release (Problems page) or dismisses the report.
 package releasereports
 
 import (

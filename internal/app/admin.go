@@ -309,8 +309,11 @@ func (a *App) buildAdmin() http.Handler {
 			"clients":       a.clientsStatus,
 			"artwork":       a.artworkStatus,
 
-			// Open viewer reports, for the count badge on Activity.
+			// Open viewer reports, for the Problems page's reports.
 			"release-reports": a.releaseReportsStatus,
+			// Open problems, for the Problems badge, the Overview card and
+			// the Health row.
+			"problems": a.problemsStatus,
 		},
 		ResolverTraces:  func(context.Context) (any, error) { return a.resolver.Traces(), nil },
 		Users:           a.users,

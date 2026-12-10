@@ -67,13 +67,16 @@ var problemReferencer atomic.Pointer[func(error) string]
 
 // SetProblemReferencer installs the lookup that records a source failure
 // on the owner's Problems page and returns its reference ("P-12"). The
-// lookup must be quick; nil removes it.
-func SetProblemReferencer(fn func(error) string) {
+// lookup must be quick; nil removes any. The returned func removes this
+// lookup unless another has replaced it since.
+func SetProblemReferencer(fn func(error) string) (remove func()) {
 	if fn == nil {
 		problemReferencer.Store(nil)
-		return
+		return func() {}
 	}
-	problemReferencer.Store(&fn)
+	p := &fn
+	problemReferencer.Store(p)
+	return func() { problemReferencer.CompareAndSwap(p, nil) }
 }
 
 // genericProblemMessage is the viewer's text for a source failure, with

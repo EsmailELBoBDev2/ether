@@ -209,6 +209,7 @@ app/extensions.go extensionHandlers mount "metadata" | mount
 app/extensions.go extensionHandlers mount "notifications" | mount
 app/extensions.go extensionHandlers mount "onair" | mount
 app/extensions.go extensionHandlers mount "playback" | mount
+app/extensions.go extensionHandlers mount "problems" | mount
 app/extensions.go extensionHandlers mount "quality" | mount
 app/extensions.go extensionHandlers mount "releases" | mount
 app/extensions.go extensionHandlers mount "safety/diagnostics" | mount
@@ -267,6 +268,9 @@ app/private_runtime.go prepareDeployment GET /admissionz | protocol
 app/private_runtime.go prepareDeployment GET /livez | protocol
 app/private_runtime.go prepareDeployment GET /readyz | protocol
 app/private_runtime.go prepareDeployment GET /startupz | protocol
+app/problems.go problemsHandler GET /{$} | read
+app/problems.go problemsHandler GET /{ref} | read
+app/problems.go problemsHandler GET /{ref}/bundle | read
 app/quality_explain.go qualityHandler GET /clients | read
 app/quality_explain.go qualityHandler GET /devices | read
 app/quality_explain.go qualityHandler GET /summary | read

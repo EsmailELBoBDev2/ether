@@ -102,9 +102,8 @@ func applyCardArtwork(r *http.Request, item map[string]any) {
 	}
 }
 
-// Infuse reuses item artwork across shelves and item details. The client
-// identity is sometimes only present in the image downloader's user agent.
-func plainRowArtwork(r *http.Request) bool {
+// Infuse can identify itself in the client fields or just in its user agent.
+func isInfuseRequest(r *http.Request) bool {
 	return frontend.InfuseJellyfin(device(r).Product) ||
 		strings.HasPrefix(strings.ToLower(r.UserAgent()), "infuse/")
 }
@@ -112,7 +111,7 @@ func plainRowArtwork(r *http.Request) bool {
 type rankedRowKey struct{}
 
 func withRankedRow(r *http.Request, enabled bool, titles []frontend.Title, offset int) *http.Request {
-	if !enabled || plainRowArtwork(r) || offset < 0 || offset >= frontend.RankedRowSize || len(titles) > frontend.RankedRowSize-offset {
+	if !enabled || isInfuseRequest(r) || offset < 0 || offset >= frontend.RankedRowSize || len(titles) > frontend.RankedRowSize-offset {
 		return r
 	}
 	ranks := map[frontend.RatingKey]int{}
@@ -863,7 +862,7 @@ func (i *instance) itemImages(w http.ResponseWriter, r *http.Request) {
 // the tag-less URL.
 func (i *instance) serveImageTag(w http.ResponseWriter, r *http.Request, tag string) bool {
 	miss := &grantMissWriter{ResponseWriter: w}
-	if plainRowArtwork(r) {
+	if isInfuseRequest(r) {
 		r = r.WithContext(frontend.WithPlainRowArtwork(r.Context()))
 	}
 	i.host.ImageGrants.Serve(miss, r, tag)

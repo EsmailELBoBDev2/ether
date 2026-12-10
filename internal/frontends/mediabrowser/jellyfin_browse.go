@@ -279,6 +279,9 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 				i.completeFileSource(r, raw.(map[string]any), title, path)
 			}
 		}
+		if i.protocol == "emby" {
+			i.embyInfuseListFile(r, item, title)
+		}
 		return
 	}
 	setMissing(item, "ChannelId", nil)

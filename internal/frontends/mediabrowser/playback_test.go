@@ -333,6 +333,12 @@ func TestStreamAliasChecksSessionItemAndOmitsCredential(t *testing.T) {
 			t.Fatal(id, req)
 		}
 		return "/sessions/media/session/scoped/index.m3u8", nil
+	}, ServeMediaFunc: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/sessions/media/session/scoped/index.m3u8" || strings.Contains(r.URL.RawQuery, "secret") {
+			t.Fatalf("unexpected internal URL %s", r.URL)
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-ENDLIST\n"))
 	}}
 	ident := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }}
 	inst, err := (Jellyfin{MachineID: "test"}).Mount(context.Background(), frontend.Host{Identity: ident, Sessions: sessions})
@@ -349,7 +355,7 @@ func TestStreamAliasChecksSessionItemAndOmitsCredential(t *testing.T) {
 	if w := call(6); w.Code != 404 || calls != 0 {
 		t.Fatal(w.Code, calls)
 	}
-	if w := call(5); w.Code != 307 || calls != 1 || w.Header().Get("Location") != "/jellyfin"+videoHLSURL(ids.RatingKeyGUID(5), "/sessions/media/session/scoped/index.m3u8") || strings.Contains(w.Header().Get("Location"), "secret") {
+	if w := call(5); w.Code != http.StatusOK || calls != 1 || w.Header().Get("Location") != "" {
 		t.Fatal(w.Code, w.Header(), calls)
 	}
 }

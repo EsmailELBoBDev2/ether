@@ -801,6 +801,8 @@ type ResolveRequest struct {
 	// PlayedRelease is the release this viewer last played of the title
 	// (the one a resume opens); Variants names Auto after it (additive).
 	PlayedRelease string
+	// ResumePlayback keeps an eligible played release as Auto while the viewer has a saved position.
+	ResumePlayback bool
 	// PlayedSelector is the version slot selector PlayedRelease fulfilled
 	// (empty or Auto when played via Auto). When set to a non-Auto slot,
 	// PlayedRelease stays behind that slot instead of replacing Auto.

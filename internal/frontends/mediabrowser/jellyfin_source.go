@@ -82,6 +82,12 @@ func (i *instance) applyViewerStreams(source map[string]any, media frontend.Medi
 	}
 }
 
+func applyPreferredAudio(source map[string]any, index *int) {
+	if index != nil {
+		source["DefaultAudioStreamIndex"] = *index
+	}
+}
+
 // applyLanguageVersionAudioDefault points a per-language version's
 // DefaultAudioStreamIndex at its own language's track, ahead of the
 // container's flags and the viewer's general rules. Versions whose

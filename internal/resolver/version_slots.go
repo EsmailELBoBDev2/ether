@@ -64,7 +64,14 @@ func (v versionSlot) placeholderHeight(profile core.QualityProfile) int {
 // VersionSlots describes the owner's menu without searching or resolving media.
 // Cached release facts can label and order the choices for the requesting
 // device. Only the normal admission path opens a selected slot.
-func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, limit int, labels bool) ([]core.ReleaseVariant, error) {
+func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, limit int, labels bool) (versions []core.ReleaseVariant, err error) {
+	if labels && req.ResumePlayback {
+		defer func() {
+			if err == nil {
+				s.presentResumeAuto(req, versions)
+			}
+		}()
+	}
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	ctx = withAlternateTVDBLookupBudget(ctx)
 	req = s.withClientDeliveryBudget(req)
@@ -152,9 +159,38 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 	}
 	versions, partialLive, err := s.evalVersionSlots(ctx, req, limit, labels, true)
 	if err == nil && labels && len(versions) > 0 && !partialLive {
-		s.cacheDetailVariants(req, limit, true, versions)
+		versions = s.cacheDetailVariants(req, limit, true, versions)
 	}
 	return versions, err
+}
+
+// presentResumeAuto binds the default action to the source playback will
+// reopen. Owner pins and remembered choices still take precedence.
+func (s *Service) presentResumeAuto(req core.ResolveRequest, versions []core.ReleaseVariant) {
+	if len(versions) == 0 || !versions[0].Auto || req.Title == nil || req.Client.Download {
+		return
+	}
+	auto := &versions[0]
+	if auto.Pinned || auto.Remembered {
+		return
+	}
+	rel, ok := s.playedReleaseForSlots(req)
+	if !ok || s.VersionSourceUnavailable(req.Title.Key, rel) {
+		return
+	}
+	if auto.Release.ID != rel.ID {
+		auto.Release = rel
+		auto.Edition = rel.Info.Edition
+		auto.AboveProfileLimit = false
+		if info, ok := s.probedMediaFor(rel); ok {
+			auto.Info = info
+		} else {
+			auto.Info = estimateVariantInfo(req.Title, rel, nil)
+		}
+		auto.Label = releaseparse.WithStereoLabel(variantLabel(rel, "auto"), releaseparse.StereoLayout(rel, "", auto.Info))
+	}
+	auto.Availability, auto.AvailabilityNote = core.VersionInstant, ""
+	auto.AutoSelectionReason = core.AutoResumeSource
 }
 
 func (s *Service) currentDiscVariants(ctx context.Context, req core.ResolveRequest, limit int) []core.ReleaseVariant {

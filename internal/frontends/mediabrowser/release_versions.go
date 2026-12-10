@@ -204,6 +204,7 @@ func (i *instance) releaseVersionSourceWithHandle(r *http.Request, scope fronten
 		i.applyViewerStreams(source, v.Info, choice.selection)
 	}
 	applyLanguageVersionAudioDefault(source, v.Info, v.ID)
+	applyPreferredAudio(source, v.PreferredAudioStream)
 	return source, true
 }
 
@@ -326,6 +327,7 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 					} else if c.ok {
 						i.applyViewerStreams(auto, v.Info, c.selection)
 					}
+					applyPreferredAudio(auto, v.PreferredAudioStream)
 				}
 				break
 			}
@@ -619,6 +621,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 				// The Auto slot is what the web client plays by default, so it
 				// needs the viewer's track choice as much as a named version.
 				i.viewerStreamDefaults(r, v, key, d.Title.Language, auto, version.Media)
+				applyPreferredAudio(auto, version.PreferredAudioStream)
 			}
 			sources = append(sources, auto)
 			autoListed = true
@@ -655,6 +658,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		}
 		i.viewerStreamDefaults(r, v, key, d.Title.Language, source, version.Media)
 		applyLanguageVersionAudioDefault(source, version.Media, version.ID)
+		applyPreferredAudio(source, version.PreferredAudioStream)
 		sources = append(sources, source)
 	}
 	if needDefault && releaseID == "" && !autoListed {
@@ -667,6 +671,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 			i.applyVersionMediaFacts(defaultSource, ids.RatingKeyGUID(key), info)
 			if !hadProbedStreams && defaultSource["SupportsProbing"] == true {
 				i.viewerStreamDefaults(r, v, key, d.Title.Language, defaultSource, info)
+				applyPreferredAudio(defaultSource, d.Versions[0].PreferredAudioStream)
 			}
 		}
 		sources = append(sources, defaultSource)

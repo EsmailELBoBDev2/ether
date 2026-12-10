@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/language"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -953,6 +954,10 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			req.PlayedSelector = resumed.selector
 			relCopy := resumed.rel
 			req.PlayedReleaseRecord = &relCopy
+			if withStreams && s.state() != nil {
+				status, err := s.state().Get(ctx, pr.User.ID, t.Key)
+				req.ResumePlayback = err == nil && status.ViewOffset > 0
+			}
 		}
 		if !frontend.IsExplicitVersionSlotSelector(req.PlayedSelector) {
 			req.PresentedAudioLanguages = language.ProbedAudioLanguages(info)
@@ -967,7 +972,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		// Queue and batch requests can follow a detail picker. Preserve
 		// the issued order when those requests refer to the same item.
 		keepMenu := pin.frozen || pr.versionFlowKey == t.Key || batchDetail
-		if withStreams && keepMenu && pin.configured && len(pin.variants) > 0 {
+		// A new file-check request after Stop must see the resume source.
+		// A still-frozen Play flow continues to use its admitted menu.
+		if withStreams && keepMenu && (!req.ResumePlayback || pin.frozen) && pin.configured && len(pin.variants) > 0 {
 			versions = pin.variants
 			// Release choices follow the configured slots. Trim only their
 			// suffix if the owner revoked access during a pinned menu flow.
@@ -1093,8 +1100,42 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		info, stored = subtitleInfoForPart(info, stored, m.Part[0].ID)
 		sel := s.mediaTrackSelection(ctx, pr, t, ps, info, stored)
 		m.Part[0].Stream = s.issuedStreams(t.Key, ik, m.ID, info, sel, pr.User, pr)
+		if !sessionMedia {
+			projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User), pr)
+		}
 	}
 	return []model.Media{m}, "", info
+}
+
+// projectSelectedAudio keeps the summary and Part in sync with the selected
+// stream, even when the file's default or largest track is another language.
+func projectSelectedAudio(m *model.Media, info frontend.MediaInfo, sel selection, languages []string, pr *Request) {
+	if info.Estimated {
+		return
+	}
+	pos := sel.audio
+	if !sel.audioSet || pos < 0 {
+		pos = pickAudio(info, languages)
+	}
+	if pos < 0 || pos >= len(info.Streams) || info.Streams[pos].Type != "audio" {
+		return
+	}
+	audio := &info.Streams[pos]
+	m.AudioChannels, m.AudioCodec, m.AudioProfile = audio.Channels, plexCodec(audio.Codec), audioProfile(audio)
+	if m.AudioCodec == "dca" && m.AudioProfile == "ma" {
+		m.AudioCodec = "dca-ma"
+	}
+	m.Part[0].AudioProfile = m.AudioProfile
+	if clientcaps.AndroidMobile(frontend.ClientCaps{Product: pr.Product, Platform: pr.Platform, Device: pr.Device, Model: pr.Model, Version: pr.Version}) {
+		// Android also reads the default disposition on the details page.
+		// Keep it consistent with the track selected for this viewer.
+		for n := range m.Part[0].Stream {
+			stream := &m.Part[0].Stream[n]
+			if stream.StreamType == 2 {
+				stream.Default = boolPtrIf(stream.Selected != nil && *stream.Selected)
+			}
+		}
+	}
 }
 
 // partFileName is the virtual file name shown in "Get Info".

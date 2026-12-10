@@ -820,6 +820,7 @@ func (m *Manager) versionProbeRequest(ctx context.Context, user *core.User, titl
 		req.PlayedSelector = sel
 		relCopy := rel
 		req.PlayedReleaseRecord = &relCopy
+		req.ResumePlayback = m.ResumeInProgress(ctx, user.ID, title.Key)
 	}
 	return req
 }

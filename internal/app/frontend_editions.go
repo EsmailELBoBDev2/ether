@@ -122,12 +122,14 @@ func (s surfaceEditions) Variants(ctx context.Context, req core.ResolveRequest, 
 			req.PlayedSelector = sel
 			relCopy := played
 			req.PlayedReleaseRecord = &relCopy
+			req.ResumePlayback = s.app.playback.ResumeInProgress(ctx, req.User.ID, req.Title.Key)
 		}
 	}
 	variants, err := s.app.resolver.Variants(ctx, req, max)
 	if err == nil && s.app.playback != nil {
 		variants = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, variants)
 	}
+	s.app.projectVersionAudio(ctx, req, variants)
 	return variants, err
 }
 
@@ -212,12 +214,16 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 				req.PlayedSelector = sel
 				relCopy := played
 				req.PlayedReleaseRecord = &relCopy
+				req.ResumePlayback = s.app.playback.ResumeInProgress(ctx, req.User.ID, req.Title.Key)
 			}
 		}
 	}
 	versions, err := s.app.resolver.VersionSlots(ctx, req, max, labels)
 	if err == nil && labels && s.app.playback != nil {
 		versions = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, versions)
+	}
+	if labels {
+		s.app.projectVersionAudio(ctx, req, versions)
 	}
 	return versions, err
 }

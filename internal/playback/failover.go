@@ -51,25 +51,38 @@ var errSourceBroken = fmt.Errorf("playback: source broken: %w", core.ErrArticleM
 // response: the response must end and the next decision/start is a remux.
 var errRequireRemux = errors.New("playback: failover requires remux")
 
-// preparedResolution is the source a session can open without resolving:
-// the warm entry, else the stored resume release when it was resolved for
-// the same profile. A picked version (prefer) accepts only that release.
-func (m *Manager) preparedResolution(ctx context.Context, s *session, profile core.QualityProfile, original, prefer string) (*core.Resolution, *probeCache, bool) {
+// ResumeInProgress reports whether the viewer has a saved position for this title.
+func (m *Manager) ResumeInProgress(ctx context.Context, userID int64, key core.RatingKey) bool {
+	if m.deps.State == nil {
+		return false
+	}
+	status, err := m.deps.State.Get(ctx, userID, key)
+	return err == nil && status.ViewOffset > 0
+}
+
+// preparedResolution reuses a compatible warm or saved source. During
+// resume the saved source takes precedence over a new detail warm-up.
+func (m *Manager) preparedResolution(ctx context.Context, s *session, profile core.QualityProfile, original, prefer string, continuing bool) (*core.Resolution, *probeCache, bool) {
 	if s.caps.BroadcastReadyRelease != "" || s.offer.SameTier {
 		return nil, nil, false
 	}
 	var res *core.Resolution
 	var cached *probeCache
 	fromResume := false
-	if warm := m.takeWarmResolution(ctx, s.ident, profile, s.caps, prefer, original); warm != nil {
-		res, cached = warm.res, warm.probe
-		if m.titleReleaseRejected(ctx, s.ident.key, res.Release) {
-			res, cached = nil, nil
+	takeWarm := func() {
+		if warm := m.takeWarmResolution(ctx, s.ident, profile, s.caps, prefer, original); warm != nil {
+			res, cached = warm.res, warm.probe
+			if m.titleReleaseRejected(ctx, s.ident.key, res.Release) {
+				res, cached = nil, nil
+			}
 		}
+	}
+	if !continuing {
+		takeWarm()
 	}
 	if res == nil {
 		_, rechecksAuto := m.deps.Resolver.(preparedAutoRechecker)
-		allowOldProfile := rechecksAuto && !s.isKind() && !s.exact && isAutoVersionSelector(s.prefer) && isAutoVersionSelector(prefer) &&
+		allowOldProfile := !continuing && rechecksAuto && !s.isKind() && !s.exact && isAutoVersionSelector(s.prefer) && isAutoVersionSelector(prefer) &&
 			s.offlineOriginal == nil && !core.DiscNavigation(ctx) && s.caps.BroadcastBitrateKbps == 0 &&
 			(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user}))
 		res = m.loadResumeResolution(ctx, s.ident.userID, s.ident.key, profile, s.caps, original, allowOldProfile)
@@ -78,7 +91,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 				if !res.MatchesVersion(prefer) {
 					res = nil // a picked version wins over the remembered release
 				}
-			} else if core.IsExplicitVersionSlotSelector(res.VersionSelector) {
+			} else if !continuing && core.IsExplicitVersionSlotSelector(res.VersionSelector) {
 				// An explicit non-Auto slot pick stays behind its own version slot
 				// instead of replacing Auto, unless promoted by a remembered choice.
 				if reader, ok := m.deps.Resolver.(viewerChoiceReader); !ok || s.title == nil || reader.ActiveViewerChoiceRelease(core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user, Prefer: prefer}) != res.Release.ID {
@@ -102,6 +115,9 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 				res, cached, fromResume = nil, nil, false
 			}
 		}
+	}
+	if res == nil && continuing {
+		takeWarm()
 	}
 	if res != nil && m.videoOff(s.caps) {
 		if cached != nil {
@@ -228,9 +244,15 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 		s.mu.Unlock()
 	}
-	res, cached, fromResume := m.preparedResolution(ctx, s, profile, original, s.prefer)
+	resuming := auto && !s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
+		m.resume != nil && m.ResumeInProgress(ctx, s.ident.userID, s.ident.key)
+	res, cached, fromResume := m.preparedResolution(ctx, s, profile, original, s.prefer, resuming)
+	resumeRelease := ""
+	if resuming && fromResume {
+		resumeRelease = res.Release.ID
+	}
 	if res == nil && !hdrAuto && s.prefer != "" && !s.exact && !isSlot {
-		if auto, facts, remembered := m.preparedResolution(ctx, s, profile, original, ""); auto != nil && !prefersFreshQualitySource(s, auto, facts) {
+		if auto, facts, remembered := m.preparedResolution(ctx, s, profile, original, "", false); auto != nil && !prefersFreshQualitySource(s, auto, facts) {
 			// Resolve only the explicit pick. Resolving a fresh automatic
 			// fallback would health-check a source we then discard in favour
 			// of the already checked remembered source below.
@@ -266,7 +288,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			preparedTried = append(preparedTried, id)
 		}
 	}
-	if auto && res != nil && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
+	if auto && res != nil && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
 		s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) &&
 		(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user})) {
 		if checker, ok := m.deps.Resolver.(preparedAutoRechecker); ok && !s.isKind() {
@@ -417,7 +439,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	}()
 	adoptInitial := func(g *generation, extraTried ...string) (*generation, error) {
 		admitted := false
-		if s.offlineOriginal == nil && len(audioRejected) == 0 {
+		if s.offlineOriginal == nil && len(audioRejected) == 0 && g.releaseID() != resumeRelease {
 			if alt := m.preferVideoCopy(ctx, s, profile, g, tried); alt != nil {
 				var err error
 				if admit != nil {
@@ -871,6 +893,12 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			info := g.infoSnapshot()
 			required := probedRequiredAudioLanguage(profile, s.title, res.Release, info, fromResume)
 			audioOK := m.probedAudioAcceptable(s, profile, info)
+			if !audioOK && res.Release.ID == resumeRelease {
+				audioOK = true
+				if len(wanted) > 0 {
+					m.selectAudioFallback(ctx, s, g, wanted[0])
+				}
+			}
 			if !audioOK && m.hasAuthoritativeAutoChoice(s, res.Release.ID) && m.ownerPinAllows(s, res.Release.ID) && m.rememberedChoiceAllows(s, res.Release.ID) {
 				audioOK = true
 			}
@@ -3638,6 +3666,9 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 		return
 	}
 	selector := ""
+	if isAutoVersionSelector(s.prefer) && core.IsExplicitVersionSlotSelector(g.res.VersionSelector) {
+		selector = g.res.VersionSelector
+	}
 	if s.prefer != "" && !isAutoVersionSelector(s.prefer) && g.res.MatchesVersion(s.prefer) {
 		if g.res.VersionSelector != "" && !isAutoVersionSelector(g.res.VersionSelector) {
 			selector = g.res.VersionSelector

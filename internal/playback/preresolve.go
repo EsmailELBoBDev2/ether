@@ -1673,28 +1673,34 @@ func (m *Manager) DiscardWarm(user *core.User, caps core.ClientCaps, key core.Ra
 // (core.WarmProber). It never blocks on a warm-up still in flight and never
 // consumes the entry: the later Play still takes it via takeWarmResolution.
 func (m *Manager) WarmProbeInfo(user *core.User, caps core.ClientCaps, key core.RatingKey) (core.MediaInfo, bool) {
+	info, _, ok := m.WarmProbeRelease(user, caps, key)
+	return info, ok
+}
+
+// WarmProbeRelease pairs the probe with the release it describes.
+func (m *Manager) WarmProbeRelease(user *core.User, caps core.ClientCaps, key core.RatingKey) (core.MediaInfo, string, bool) {
 	if user == nil || caps.ClientID == "" {
-		return core.MediaInfo{}, false
+		return core.MediaInfo{}, "", false
 	}
 	now := m.now()
 	m.mu.Lock()
 	e := m.findWarmEntryLocked(user, caps, key, now)
 	m.mu.Unlock()
 	if e == nil {
-		return core.MediaInfo{}, false
+		return core.MediaInfo{}, "", false
 	}
 	select {
 	case <-e.done:
 	default:
-		return core.MediaInfo{}, false
+		return core.MediaInfo{}, "", false
 	}
 	m.mu.Lock()
 	probe := e.probe
 	m.mu.Unlock()
 	if probe == nil || probe.info.Estimated || len(probe.info.Streams) == 0 {
-		return core.MediaInfo{}, false
+		return core.MediaInfo{}, "", false
 	}
-	return probe.info, true
+	return probe.info, probe.releaseID, true
 }
 
 // WaitWarmProbe waits up to budget for an already-scheduled warm-up for this

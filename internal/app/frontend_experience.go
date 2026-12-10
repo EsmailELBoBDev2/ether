@@ -527,9 +527,11 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			}
 			for _, version := range versions {
 				if hasResumed {
-					matched := (resumedRel.ID != "" && (version.Release.ID == resumedRel.ID || version.ID == resumedRel.ID)) ||
-						(!core.IsAutoVersionSelector(resumedSelector) && version.ID == resumedSelector) ||
-						(version.Auto && core.IsAutoVersionSelector(resumedSelector))
+					matched := resumedRel.ID != "" && version.Release.ID == resumedRel.ID
+					placeholder := version.Release.ID == "" || strings.HasPrefix(version.Release.ID, core.VersionSelectorPrefix)
+					if placeholder {
+						matched = version.ID == resumedSelector || (version.Auto && core.IsAutoVersionSelector(resumedSelector))
+					}
 					if matched {
 						merged := core.CloneMediaInfo(resumedInfo)
 						merged.Estimated = false

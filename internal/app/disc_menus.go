@@ -53,6 +53,9 @@ func (a *App) discFactories() map[disc.DiscFormat]disc.Factory {
 			ffmpeg, _ = exec.LookPath(a.transcoder.FFmpegPath())
 		}
 		factories[disc.BDJ] = func() disc.Engine {
+			if !a.cfg.Read().DiscMenus.Java || !a.cfg.OperatorPolicy().Allows(operatorpolicy.DiscMenusJava) {
+				return nil
+			}
 			return &bdjEngine{manager: a.bdjRuntime, ffmpeg: ffmpeg}
 		}
 	}

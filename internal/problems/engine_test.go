@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -184,5 +185,64 @@ func TestEngineAttachesRelatedLogs(t *testing.T) {
 	occ, _ := e.Store().Occurrences(context.Background(), id)
 	if len(occ) != 1 || len(occ[0].Details.Logs) != 1 || occ[0].Details.Logs[0].Message != "newznab search refused" {
 		t.Fatalf("occurrence logs = %+v", occ)
+	}
+}
+
+// One failed play is reported twice, by the request path and by its
+// session; it counts once and keeps the "never started" wording.
+func TestEngineFoldsTwoReportsOfOnePlay(t *testing.T) {
+	e, c, _ := newTestEngine(t, Options{FlushEvery: time.Hour})
+	e.Start()
+	session, ok := FailedPlaySignal(failedPlay("no_release", "playback", "not available yet"), c.now(), "")
+	if !ok {
+		t.Fatal("session failure was not a problem")
+	}
+	attempt := failedPlay("no_release", "plan", "not available yet")
+	attempt.SessionID, attempt.PlayID = "", ""
+	plan, _ := FailedPlaySignal(attempt, c.now(), "")
+	e.Observe(session)
+	e.Observe(plan)
+	e.Close()
+	s, err := e.Store().Get(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Count != 1 || !strings.Contains(s.Summary, "never started") {
+		t.Fatalf("situation = count %d summary %q, want one never-started play", s.Count, s.Summary)
+	}
+	occ, err := e.Store().Occurrences(context.Background(), s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(occ) != 1 || occ[0].Details.SessionID != "p1" {
+		t.Fatalf("occurrences = %+v, want one with the session id", occ)
+	}
+}
+
+// The second report folds in even after the first was written; a new play
+// of the same title later counts again.
+func TestEngineFoldsAcrossWritesAndCountsLaterPlays(t *testing.T) {
+	e, c, _ := newTestEngine(t, Options{})
+	e.Start()
+	count := func() int {
+		s, err := e.Store().Get(context.Background(), 1)
+		if err != nil {
+			return 0
+		}
+		return s.Count
+	}
+	first, _ := FailedPlaySignal(failedPlay("no_release", "playback", "not available yet"), c.now(), "")
+	e.Observe(first)
+	waitFor(t, "the first play", func() bool { return count() == 1 })
+	c.add(3 * time.Second)
+	again, _ := FailedPlaySignal(failedPlay("no_release", "plan", "not available yet"), c.now(), "")
+	e.Observe(again)
+	c.add(time.Minute)
+	later, _ := FailedPlaySignal(failedPlay("no_release", "plan", "not available yet"), c.now(), "")
+	e.Observe(later)
+	waitFor(t, "the later play", func() bool { return count() == 2 })
+	e.Close()
+	if n := count(); n != 2 {
+		t.Fatalf("count = %d, want 2", n)
 	}
 }

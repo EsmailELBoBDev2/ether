@@ -97,16 +97,22 @@ func (a *App) wireProblems() {
 
 	// Failed plays, source trouble and server events.
 	if a.eventBus != nil {
-		var self string
+		// Each node counts its own events; a cluster names the node by its
+		// name, and a single server names none.
+		var self, nodeName string
 		if a.cluster != nil {
-			self = a.cluster.Self().ID
+			node := a.cluster.Self()
+			self = node.ID
+			if a.clustered() {
+				nodeName = cmp.Or(node.Name, node.ID)
+			}
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		sub := a.eventBus.SubscribeFunc(ctx, events.SubscriptionOptions{Name: "problems", Buffer: 512, Patterns: problemEventTypes}, func(ctx context.Context, ev events.Envelope) {
 			if self != "" && ev.Node != "" && ev.Node != self {
 				return
 			}
-			observeProblemEvent(ctx, eng, ev)
+			observeProblemEvent(ctx, eng, ev, nodeName)
 		})
 		stops = append(stops, func() {
 			sub.Unsubscribe()
@@ -133,13 +139,14 @@ func (a *App) wireProblems() {
 }
 
 // observeProblemEvent hands one domain event to the engine.
-func observeProblemEvent(ctx context.Context, eng *problems.Engine, ev events.Envelope) {
+// node names the server in a cluster, or is "".
+func observeProblemEvent(ctx context.Context, eng *problems.Engine, ev events.Envelope, node string) {
 	if ev.Type == events.EventPlaybackSessionFailed {
 		p, err := events.DecodePayload[events.PlaybackSessionFailedPayload](ev)
 		if err != nil {
 			return
 		}
-		if sig, ok := problems.FailedPlaySignal(p, ev.OccurredAt, ev.Node); ok {
+		if sig, ok := problems.FailedPlaySignal(p, ev.OccurredAt, node); ok {
 			eng.Observe(sig)
 		}
 		return
@@ -147,6 +154,7 @@ func observeProblemEvent(ctx context.Context, eng *problems.Engine, ev events.En
 	// Source and server events are few and may be followed at once by their
 	// recovery, so they are written before the next event is handled.
 	sig, recovered, ok := problems.EventSignal(ev)
+	sig.Details.Node = node
 	switch {
 	case !ok:
 	case recovered:

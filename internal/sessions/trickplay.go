@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/jpeg"
 	"strings"
@@ -482,28 +483,56 @@ func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, it
 	if !ok {
 		return nil, core.ErrNotAvailable
 	}
+	fallback := snapshot.NearestJPEG
+	if len(fallback) == 0 {
+		fallback = snapshot.State.SampleJPEG
+	}
+	if !snapshot.Drawn && darkTrickplayFallback(fallback) {
+		// An opening fade is a poor stand-in for a distant timestamp.
+		// Give the frontend a chance to use title artwork.
+		return nil, core.ErrNotAvailable
+	}
 	offer, ok := trickplayOfferFromSample(snapshot.State.SampleJPEG, width, count, interval, snapshot.State.CoverageUntil, snapshot.State.Revision, snapshot.State.Generating)
 	if !ok {
 		return nil, core.ErrNotAvailable
 	}
-	cells := make([][]byte, slots)
+	// Findroid crops every cell, including padding on the final sheet.
+	cells := make([][]byte, trickplayColumns*trickplayRows)
 	for i := range cells {
 		var closest []byte
-		distance := slots
+		distance := len(cells)
 		for j, cell := range snapshot.Cells {
 			if d := max(i-j, j-i); len(cell) > 0 && d < distance {
 				closest, distance = cell, d
 			}
 		}
 		if len(closest) == 0 {
-			closest = snapshot.NearestJPEG
-		}
-		if len(closest) == 0 {
-			closest = snapshot.State.SampleJPEG
+			closest = fallback
 		}
 		cells[i] = closest
 	}
 	return renderTrickplaySheet(offer, cells)
+}
+
+func darkTrickplayFallback(raw []byte) bool {
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || !kitimages.WithinRasterBudget(cfg) {
+		return true
+	}
+	img, err := jpeg.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return true
+	}
+	bounds := img.Bounds()
+	for row := 1; row < 8; row++ {
+		for col := 1; col < 8; col++ {
+			pixel := img.At(bounds.Min.X+col*bounds.Dx()/8, bounds.Min.Y+row*bounds.Dy()/8)
+			if color.GrayModel.Convert(pixel).(color.Gray).Y >= 24 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (b *Broker) waitForFindroidFrame(ctx context.Context, release string, duration time.Duration, request core.TrickplayRequest, ins core.TrickplayInspector) {

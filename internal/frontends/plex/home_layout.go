@@ -101,9 +101,7 @@ func (s *Server) movedHomeContinue(ctx context.Context, r *http.Request, pr *Req
 		q.Get("excludeElements") == "" {
 		return false
 	}
-	layout, ok := s.recommender().(interface {
-		HomeRowPinnedPosition(context.Context, *frontend.User, frontend.HubContext, string) int
-	})
+	layout, ok := s.recommender().(frontend.HomeRowPositionReader)
 	return ok && layout.HomeRowPinnedPosition(ctx, pr.User, s.hubContext(pr, 0), "home.continue") > 1
 }
 

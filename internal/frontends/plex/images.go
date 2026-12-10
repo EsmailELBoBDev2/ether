@@ -11,7 +11,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 )
@@ -388,7 +387,7 @@ func (s *Server) writeRemoteImage(w http.ResponseWriter, r *http.Request, u stri
 	r = r.WithContext(kitimages.TrackCachePolicy(r.Context()))
 	width, height := photoDimensions(r)
 	if width > 0 || height > 0 {
-		r = r.WithContext(artwork.WithRasterFit(r.Context()))
+		r = r.WithContext(kitimages.WithRasterFit(r.Context()))
 	}
 	img, err := s.svc().images.Get(r.Context(), u, s.now())
 	if err != nil {

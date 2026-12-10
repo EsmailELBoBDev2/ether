@@ -180,7 +180,12 @@ func (c *Client) avatarHostAllowed(u *url.URL) (tokenHost, ok bool) {
 // the avatar client never has to trust a general-purpose image proxy.
 func plexAvatarFallback(from, to *url.URL) *url.URL {
 	if from.Scheme != "https" || !strings.EqualFold(from.Host, "secure.gravatar.com") ||
-		to.Scheme != "https" || !strings.EqualFold(to.Host, "i0.wp.com") || to.User != nil {
+		to.Scheme != "https" || to.User != nil {
+		return nil
+	}
+	switch strings.ToLower(to.Host) {
+	case "i0.wp.com", "i1.wp.com", "i2.wp.com":
+	default:
 		return nil
 	}
 	fallback, err := url.Parse(from.Query().Get("d"))

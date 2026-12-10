@@ -25,6 +25,7 @@ func TestHomeUserAvatarGravatarPlexFallback(t *testing.T) {
 		wantImage      bool
 	}{
 		{"Plex default", "https://i0.wp.com/plex.tv/avatars/default/blue?ssl=1", true},
+		{"Plex default on alternate CDN host", "https://i1.wp.com/plex.tv/avatars/default/blue?ssl=1", true},
 		{"different image", "https://i0.wp.com/plex.tv/avatars/default/red?ssl=1", false},
 		{"different origin", "https://i0.wp.com/example.com/avatars/default/blue?ssl=1", false},
 	} {

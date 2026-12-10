@@ -94,7 +94,7 @@ describe("settings index", () => {
     expect(at("Custom server URLs")[0]).toMatchObject({ href: "/apps/overview" });
     expect(at("Watchlist monitoring")[0]).toMatchObject({ href: "/viewers/watchlists" });
     expect(at("Adapt Home to tonight's browsing")[0]).toMatchObject({
-      href: "/viewers/watchlists",
+      href: "/viewers/personal-touches",
     });
   });
 

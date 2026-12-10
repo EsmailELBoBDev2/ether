@@ -58,14 +58,14 @@
           "results": {
             "browse": "pass",
             "direct": "fail",
-            "remux": "—",
-            "transcode": "—",
+            "remux": "unsupported",
+            "transcode": "unsupported",
             "resume": "pass",
             "watched": "pass",
-            "skip_intro": "—",
+            "skip_intro": "pass",
             "subtitles": "pass",
-            "live_tv": "—",
-            "quick_connect": "—"
+            "live_tv": "unsupported",
+            "quick_connect": "pass"
           }
         },
         {

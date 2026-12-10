@@ -561,6 +561,37 @@ describe("Recommendations designer", () => {
     expect(peekDraft("home")).toBeNull();
   });
 
+  it.each(["Recover draft", "Discard draft"])("keeps %s applied after reload", async (action) => {
+    let initialize = true;
+    const seed = (fixture: ReturnType<typeof renderApp>["fake"]) => {
+      const fetch = fixture.fetch;
+      fixture.fetch = async (input, init) => {
+        const response = await fetch(input, init);
+        if (!String(input).endsWith("/pages/home")) return response;
+        const doc = (await response.json()) as PageDoc;
+        if (initialize) {
+          initialize = false;
+          storeDraft({ ...doc.page, onlyFixed: !doc.page.onlyFixed }, "home", 0);
+        }
+        return Response.json({ ...doc, page: { ...doc.page, revision: 1 } });
+      };
+    };
+    renderApp("/recommendations", {}, seed);
+    const button = await screen.findByRole("button", { name: action }, WAIT);
+    expect(button.closest("header")).not.toBeNull();
+    fireEvent.click(button);
+    expect(screen.queryByRole("button", { name: "Recover draft" })).toBeNull();
+    expect(loadDraft("home", 0)).toBeNull();
+    cleanup();
+    renderApp("/recommendations", {}, seed);
+    await screen.findByRole("region", { name: /Continue Watching/ }, WAIT);
+    expect(screen.queryByRole("button", { name: "Recover draft" })).toBeNull();
+    expect(Boolean(loadDraft("home", 1))).toBe(action === "Recover draft");
+    expect(Boolean(screen.queryByRole("button", { name: "Save" }))).toBe(
+      action === "Recover draft",
+    );
+  });
+
   it("shows when the viewer’s personal picks are still being prepared", async () => {
     renderApp("/recommendations?as=3", {}, (fake) => {
       const fetch = fake.fetch;

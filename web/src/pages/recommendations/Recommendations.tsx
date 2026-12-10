@@ -795,6 +795,7 @@ function PageEditor({
   const [adopted, setAdopted] = useState<PageDoc | null | undefined>(undefined);
   const [originalBase, setOriginalBase] = useState<RowPage | null>(null);
   const [recovery, setRecovery] = useState<{ page: RowPage; base?: RowPage } | null>(null);
+  const [conflict, setConflict] = useState(false);
   const [changeDetails, setChangeDetails] = useState(false);
   const [limits, setLimits] = useState<Record<number, string>>({});
   const [previewRefresh, setPreviewRefresh] = useState(0);
@@ -802,19 +803,27 @@ function PageEditor({
     setAdopted(doc.data);
     if (doc.data) {
       const incoming = normalizePins(doc.data.page);
-      const kept = loadDraft(incoming.key, incoming.revision);
-      const stored = !kept && peekDraft(incoming.key);
-      const stale = stored && stored.revision < incoming.revision ? normalizePins(stored) : null;
+      const current = loadDraft(incoming.key, incoming.revision);
+      const kept = current && hasPageChanges(incoming, normalizePins(current)) ? current : null;
+      const resumedRecovery = kept != null && kept.revision < incoming.revision;
+      const stored = peekDraft(incoming.key, incoming.revision);
+      const stale = stored ? normalizePins(stored) : null;
       const base = stale ? readDraftBase(stale) : undefined;
       const diverged =
         stale &&
         hasPageChanges(incoming, stale) &&
         (!base || hasPageChanges(normalizePins(base), stale));
-      const rebased = diverged && base ? rebasePage(base, stale, incoming) : null;
+      const rebased = !kept && diverged && base ? rebasePage(base, stale, incoming) : null;
       setRecovery(diverged && !rebased ? { page: stale, base } : null);
-      setOriginalBase(null);
+      setOriginalBase(resumedRecovery ? (readDraftBase(kept) ?? null) : null);
+      setConflict(resumedRecovery);
       setDraft(normalizePins(kept ?? rebased ?? incoming));
-    } else setDraft(null);
+    } else {
+      setDraft(null);
+      setRecovery(null);
+      setOriginalBase(null);
+      setConflict(false);
+    }
   }
   const normalizedSaved = useMemo(
     () => (doc.data ? normalizePins(doc.data.page) : null),
@@ -823,9 +832,10 @@ function PageEditor({
   const saved = originalBase?.key === pageKey ? originalBase : normalizedSaved;
   const dirty = Boolean(draft && saved && hasPageChanges(saved, draft));
   useEffect(() => {
-    if (!draft || !saved) return;
-    storeDraft(dirty ? draft : null, saved.key, saved.revision);
-    if (!recovery) clearSubmittedDrafts(saved.key, saved.revision - 1);
+    if (!draft || !saved || normalizedSaved?.key !== pageKey) return;
+    // Keep recovered edits active at this revision while retaining their original save base.
+    storeDraft(dirty ? draft : null, saved.key, normalizedSaved.revision);
+    if (!recovery) clearSubmittedDrafts(saved.key, normalizedSaved.revision - 1);
     if (dirty) {
       try {
         localStorage.setItem(draftBaseKey(saved), JSON.stringify(saved));
@@ -833,7 +843,7 @@ function PageEditor({
         /* Storage can be unavailable. */
       }
     }
-  }, [draft, saved, dirty, recovery]);
+  }, [draft, saved, dirty, recovery, normalizedSaved, pageKey]);
   // No "Leave site?" prompt: the draft is kept in local storage, which is
   // what "kept if you leave" promises.
 
@@ -871,7 +881,6 @@ function PageEditor({
   const [childSetup, setChildSetup] = useState(() => params.get("task") === "child");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [conflict, setConflict] = useState(false);
 
   // Rows still missing a required choice stay in the drawer until complete.
   const pendingSource = pending
@@ -1715,15 +1724,15 @@ function PageEditor({
     )
       return;
     if (live.current.draft !== draft) return;
-    clearSubmittedDrafts(saved.key, saved.revision);
-    setRecovery(null);
+    if (normalizedSaved) storeDraft(null, saved.key, normalizedSaved.revision);
     setOriginalBase(null);
+    setConflict(false);
     setDraft(normalizePins(doc.data?.page ?? saved));
     setPending(null);
     setDrawer(null);
   };
   const loadTheirs = async () => {
-    if (!draft || !saved) return;
+    if (!draft || !saved || !normalizedSaved) return;
     const accepted = await confirmDialog({
       title: t("Open the latest version?"),
       message: (
@@ -1739,7 +1748,10 @@ function PageEditor({
     try {
       const latest = await api.page(draft.key);
       if (live.current.draft !== draft) return;
-      setRecovery({ page: draft, base: saved });
+      if (normalizedSaved.revision !== draft.revision) {
+        storeDraft(draft, draft.key, draft.revision);
+        storeDraft(null, draft.key, normalizedSaved.revision);
+      }
       setOriginalBase(null);
       setConflict(false);
       doc.setData(latest);
@@ -1748,11 +1760,17 @@ function PageEditor({
       toast.error(errorMessage(error));
     }
   };
+  const discardRecovery = () => {
+    if (!recovery || normalizedSaved?.key !== pageKey) return;
+    clearSubmittedDrafts(normalizedSaved.key, normalizedSaved.revision - 1);
+    setRecovery(null);
+  };
   const recover = () => {
-    if (!recovery || recovery.page.key !== pageKey) return;
+    if (!recovery || recovery.page.key !== pageKey || dirty || saving) return;
     setOriginalBase(recovery.base ?? null);
     setDraft(recovery.page);
     setConflict(true);
+    setRecovery(null);
   };
   const [confirmReset, setConfirmReset] = useState(false);
   /** Puts the page's default rows in the draft: Save keeps them, Discard drops them. */
@@ -2364,7 +2382,7 @@ function PageEditor({
   const childViewers = (viewers ?? []).filter((viewer) => !viewer.isOwner);
   const toolbar = (
     <div className="min-w-0">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1">
         <ToolbarPicker
           ariaLabel={t("Page")}
           value={pageKey}
@@ -2375,7 +2393,7 @@ function PageEditor({
             setQuery({ page: v, row: null, add: null });
           }}
           searchable
-          className="min-w-0 max-w-[60vw] justify-start text-left font-semibold sm:max-w-xs"
+          className="min-w-0 max-w-[60vw] justify-start px-1.5 text-left font-semibold sm:max-w-xs"
           trigger={
             <span className="inline-flex min-w-0 items-center gap-1.5">
               {pageKey === PAGE_HOME ? (
@@ -2394,7 +2412,7 @@ function PageEditor({
         />
         <ToolbarPicker
           ariaLabel={t("Whose screen")}
-          className="max-w-64"
+          className="max-w-64 px-1.5"
           value={shown}
           searchPlaceholder={t("Search viewers by name")}
           searchable
@@ -2454,7 +2472,7 @@ function PageEditor({
             <Button
               variant="outline"
               size="sm"
-              className="h-8 gap-1.5"
+              className="h-8 gap-1.5 px-1.5"
               onClick={() => setPreviewOpen(!previewOpen)}
               aria-haspopup="dialog"
               aria-expanded={previewOpen}
@@ -2490,7 +2508,7 @@ function PageEditor({
           </label>
         </Popover>
         {rowIds.length ? (
-          <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border px-2.5 text-sm font-medium">
+          <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border px-1.5 text-sm font-medium">
             <Checkbox
               checked={allChecked}
               disabled={saving}
@@ -2502,22 +2520,51 @@ function PageEditor({
             {t("Select all")}
           </label>
         ) : null}
-        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">
+          {recovery?.page.key === pageKey ? (
+            <div className="inline-flex">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 rounded-e-none px-1.5 focus-visible:z-10"
+                disabled={dirty || saving}
+                onClick={recover}
+              >
+                {t("Recover draft")}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="-ms-px h-8 w-8 rounded-s-none p-0 focus-visible:z-10"
+                aria-label={t("Discard draft")}
+                title={t("Discard draft")}
+                disabled={saving}
+                onClick={discardRecovery}
+              >
+                <X size={14} aria-hidden />
+              </Button>
+            </div>
+          ) : null}
           <Button
             variant="outline"
             size="sm"
-            className={cn("h-8 gap-1.5", compact && "bg-primary-subtle text-primary")}
+            className={cn("h-8 gap-1.5 px-1.5", compact && "bg-primary-subtle text-primary")}
             aria-pressed={compact}
             onClick={toggleCompact}
           >
             <List size={14} /> {t("Compact")}
           </Button>
           {previewing ? <Spinner size={12} label={t("Building the page")} /> : null}
-          <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={openSettings}>
+          <Button variant="outline" size="sm" className="h-8 gap-1.5 px-1.5" onClick={openSettings}>
             <SlidersHorizontal size={14} />
             {t("How Ether picks rows")}
           </Button>
-          <Button size="sm" className="h-8 gap-1.5" disabled={!draft} onClick={openRecommendedAdd}>
+          <Button
+            size="sm"
+            className="h-8 gap-1.5 px-1.5"
+            disabled={!draft}
+            onClick={openRecommendedAdd}
+          >
             <Plus size={15} /> {t("Add a row")}
           </Button>
         </div>
@@ -2899,11 +2946,6 @@ function PageEditor({
             {t("Load their version")}
           </Button>
         </div>
-      ) : null}
-      {recovery?.page.key === pageKey ? (
-        <Button variant="outline" size="sm" className="mb-3" onClick={recover}>
-          {t("Recover draft")}
-        </Button>
       ) : null}
       {previewError ? (
         <ErrorPanel error={previewError} />

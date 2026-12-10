@@ -23,14 +23,15 @@ func DecodeRaster(data []byte) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !withinRasterBudget(cfg) {
+	if !WithinRasterBudget(cfg) {
 		return nil, ErrDimensions
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	return img, err
 }
 
-func withinRasterBudget(cfg image.Config) bool {
+// WithinRasterBudget reports whether a decoded image can fit the pixel budget.
+func WithinRasterBudget(cfg image.Config) bool {
 	return cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= maxRasterPixels/cfg.Height
 }
 
@@ -148,7 +149,7 @@ func transformRaster(data []byte, contentType string, transform RasterTransform)
 			transform.Width = max(1, int(int64(cfg.Width)*int64(maxHeight)/int64(cfg.Height)))
 		}
 	}
-	if !withinRasterBudget(cfg) {
+	if !WithinRasterBudget(cfg) {
 		return nil, "", ErrDimensions
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))

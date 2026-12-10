@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/trickplay"
 )
 
@@ -300,6 +301,10 @@ func renderTrickplaySheet(offer frontend.TrickplayOffer, cells [][]byte) ([]byte
 	drawn := false
 	for cell, raw := range cells {
 		if len(raw) == 0 {
+			continue
+		}
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+		if err != nil || !kitimages.WithinRasterBudget(cfg) {
 			continue
 		}
 		img, err := jpeg.Decode(bytes.NewReader(raw))

@@ -480,6 +480,7 @@ export function CatalogBrowser({
   const [visibleKeys, setVisibleKeys] = useState<string[]>([]);
   const keys = Array.from(new Set([...visibleKeys, ...(selected ? [selected] : [])]));
   const {
+    viewers,
     error: watchlistError,
     watchButton,
     watchlistPicker,

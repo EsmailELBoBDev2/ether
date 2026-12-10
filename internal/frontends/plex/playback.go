@@ -149,7 +149,7 @@ func (s *Server) writeStartErr(w http.ResponseWriter, r *http.Request, pr *Reque
 	if pr != nil && pr.User != nil {
 		s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), s.playbackMessageFor(pr, err))
 	}
-	if pr != nil && pr.User != nil && webOSUnavailable(pr, err) {
+	if pr != nil && pr.User != nil && strings.Contains(r.URL.Path, "/transcode/universal/start") && webOSUnavailable(pr, err) {
 		w.Header().Del("Retry-After")
 		s.writeStatus(w, r, http.StatusNotFound, s.decisionError(r.Context(), pr, nil, err, playRequest{}))
 		return

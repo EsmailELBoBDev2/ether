@@ -312,7 +312,11 @@ func TestPlaybackFailureClientContract(t *testing.T) {
 							if tc.partGateway && strings.HasPrefix(path, "/library/parts/") {
 								badStatus = r.Code != http.StatusBadGateway
 							}
-							if badStatus || r.Header().Get("Retry-After") != "" || r.Body.Len() != 0 {
+							unexpectedBody := r.Body.Len() != 0
+							if client.name == "lg" && webOSUnavailable(&Request{Platform: client.platform}, failure) && strings.Contains(path, "/transcode/universal/start") {
+								unexpectedBody = containerAttrs(t, r.Body.Bytes())["generalDecisionText"] != want
+							}
+							if badStatus || r.Header().Get("Retry-After") != "" || unexpectedBody {
 								t.Fatalf("%s: %d %v %s", path, r.Code, r.Header(), r.Body.String())
 							}
 							checkTimeline()

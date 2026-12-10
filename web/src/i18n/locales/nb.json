@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Filen samsvarte ikke med noen av kopiene programtillegget oppga",
   "m_0000010aa5251b": "Laster markedsplass…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Vis passord",
@@ -401,6 +400,7 @@
   "m_0114ebb0f010ed": "I {collection}",
   "m_011505b9498fe5": "Fjern alle valg",
   "m_0115bd77904179": "Tester av maskinvarefunksjoner",
+  "m_011699c951c4f1": "Angi passord",
   "m_0117161bcec72a": "Ingen treff i TMDB, IMDb eller TVDB",
   "m_01179b623a9890": "Nylig",
   "m_01185709f7d106": "API-nøkkel for TheTVDB",
@@ -1724,6 +1724,7 @@
     "one": "Tillater {count} tilkobling",
     "other": "Tillater {count} tilkoblinger"
   },
+  "m_0484cae84d33da": "Nåværende passord",
   "m_0485555820808e": "Legg til en bilde-URL",
   "m_048770c27ebf8f": "Hopp over rulletekst",
   "m_04887314c36f53": "Plassering utilgjengelig",
@@ -4182,6 +4183,7 @@
   "m_0b09abc7c21f66": "Legg til kilde",
   "m_0b0bcf39ca3df1": "Minste antall sekunder",
   "m_0b0c9b5cedcb1e": "La apper spille av YouTube-trailere direkte når de kan",
+  "m_0b0d27a9e9ef17": "Filen samsvarte ikke med noen av kopiene programtillegget oppga",
   "m_0b0dd78e62e440": "Venter på avspillingstjenester",
   "m_0b0dd7a9b7e988": "Sett inn form",
   "m_0b0e70ffc776fa": "Leverandør lagt til",
@@ -4299,6 +4301,7 @@
   "m_0b604802e64e4a": "0 = ingen grense.",
   "m_0b60c728974fa0": "Én samling per stor TV-kanal og strømmetjeneste, for eksempel HBO, Netflix og BBC.",
   "m_0b60f74d606e3d": "Forkort scene",
+  "m_0b61c296fd9fcb": "Endre passord",
   "m_0b61f9dd93b5fe": "Utløsere",
   "m_0b623088686a87": "Hva som skal inn",
   "m_0b628e024bdff1": "Forrige",

@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Filen matchade ingen av kopiorna som tillägget angav",
   "m_0000010aa5251b": "Läser in marknadsplats…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Visa lösenord",
@@ -401,6 +400,7 @@
   "m_0114ebb0f010ed": "I {collection}",
   "m_011505b9498fe5": "Avmarkera alla",
   "m_0115bd77904179": "Tester av maskinvarufunktioner",
+  "m_011699c951c4f1": "Ange lösenord",
   "m_0117161bcec72a": "Ingen träff i TMDB, IMDb eller TVDB",
   "m_01179b623a9890": "Senaste",
   "m_01185709f7d106": "API-nyckel för TheTVDB",
@@ -1724,6 +1724,7 @@
     "one": "Tillåter {count} anslutning",
     "other": "Tillåter {count} anslutningar"
   },
+  "m_0484cae84d33da": "Nuvarande lösenord",
   "m_0485555820808e": "Lägg till en bild-URL",
   "m_048770c27ebf8f": "Hoppa över eftertexter",
   "m_04887314c36f53": "Placering otillgänglig",
@@ -4182,6 +4183,7 @@
   "m_0b09abc7c21f66": "Lägg till källa",
   "m_0b0bcf39ca3df1": "Minsta antal sekunder",
   "m_0b0c9b5cedcb1e": "Låt appar spela upp YouTube-trailrar direkt när de kan",
+  "m_0b0d27a9e9ef17": "Filen matchade ingen av kopiorna som tillägget angav",
   "m_0b0dd78e62e440": "Väntar på uppspelningstjänster",
   "m_0b0dd7a9b7e988": "Infoga form",
   "m_0b0e70ffc776fa": "Leverantören lades till",
@@ -4299,6 +4301,7 @@
   "m_0b604802e64e4a": "0 = ingen gräns.",
   "m_0b60c728974fa0": "En samling per stor TV-kanal och streamingtjänst, till exempel HBO, Netflix och BBC.",
   "m_0b60f74d606e3d": "Korta scenen",
+  "m_0b61c296fd9fcb": "Byt lösenord",
   "m_0b61f9dd93b5fe": "Utlösare",
   "m_0b623088686a87": "Vad som ingår",
   "m_0b628e024bdff1": "Föregående",

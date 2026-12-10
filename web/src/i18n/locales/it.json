@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Il file non corrisponde a nessuna delle copie indicate dal plugin",
   "m_0000010aa5251b": "Caricamento del Marketplace…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Mostra password",
@@ -407,6 +406,7 @@
   "m_0114ebb0f010ed": "In {collection}",
   "m_011505b9498fe5": "Deseleziona tutto",
   "m_0115bd77904179": "Test delle funzionalità hardware",
+  "m_011699c951c4f1": "Imposta password",
   "m_0117161bcec72a": "Nessuna corrispondenza TMDB, IMDb o TVDB",
   "m_01179b623a9890": "Recenti",
   "m_01185709f7d106": "Chiave API di TheTVDB",
@@ -1761,6 +1761,7 @@
     "one": "Consente {count} connessione",
     "other": "Consente {count} connessioni"
   },
+  "m_0484cae84d33da": "Password attuale",
   "m_0485555820808e": "Aggiungi l'URL di un'immagine",
   "m_048770c27ebf8f": "Salta i titoli di coda",
   "m_04887314c36f53": "Assegnazione non disponibile",
@@ -4277,6 +4278,7 @@
   "m_0b09abc7c21f66": "Aggiungi fonte",
   "m_0b0bcf39ca3df1": "Secondi minimi",
   "m_0b0c9b5cedcb1e": "Consenti alle app di riprodurre direttamente i trailer di YouTube quando possibile",
+  "m_0b0d27a9e9ef17": "Il file non corrisponde a nessuna delle copie indicate dal plugin",
   "m_0b0dd78e62e440": "In attesa dei servizi di riproduzione",
   "m_0b0dd7a9b7e988": "Inserisci forma",
   "m_0b0e70ffc776fa": "Provider aggiunto",
@@ -4397,6 +4399,7 @@
   "m_0b604802e64e4a": "0 = nessun limite.",
   "m_0b60c728974fa0": "Una raccolta per ogni grande rete TV e servizio di streaming, come HBO, Netflix e la BBC.",
   "m_0b60f74d606e3d": "Accorcia scena",
+  "m_0b61c296fd9fcb": "Cambia password",
   "m_0b61f9dd93b5fe": "Trigger",
   "m_0b623088686a87": "Cosa contiene",
   "m_0b628e024bdff1": "Precedente",

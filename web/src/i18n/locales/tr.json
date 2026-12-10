@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Dosya, eklentinin belirttiği kopyaların hiçbiriyle eşleşmedi",
   "m_0000010aa5251b": "Pazar yeri yükleniyor…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Parolayı göster",
@@ -401,6 +400,7 @@
   "m_0114ebb0f010ed": "{collection} içinde",
   "m_011505b9498fe5": "Tüm seçimleri kaldır",
   "m_0115bd77904179": "Donanım yetenek testleri",
+  "m_011699c951c4f1": "Parola belirle",
   "m_0117161bcec72a": "TMDB, IMDb veya TVDB eşleşmesi yok",
   "m_01179b623a9890": "Son eklenenler",
   "m_01185709f7d106": "TheTVDB API anahtarı",
@@ -1724,6 +1724,7 @@
     "one": "{count} bağlantıya izin verir",
     "other": "{count} bağlantıya izin verir"
   },
+  "m_0484cae84d33da": "Mevcut parola",
   "m_0485555820808e": "Bir görsel URL'si ekleyin",
   "m_048770c27ebf8f": "Jeneriği atla",
   "m_04887314c36f53": "Yerleştirme kullanılamıyor",
@@ -4182,6 +4183,7 @@
   "m_0b09abc7c21f66": "Kaynak ekle",
   "m_0b0bcf39ca3df1": "En az saniye",
   "m_0b0c9b5cedcb1e": "Destekleyen uygulamaların YouTube fragmanlarını doğrudan oynatmasına izin ver",
+  "m_0b0d27a9e9ef17": "Dosya, eklentinin belirttiği kopyaların hiçbiriyle eşleşmedi",
   "m_0b0dd78e62e440": "Oynatma hizmetleri bekleniyor",
   "m_0b0dd7a9b7e988": "Şekil ekle",
   "m_0b0e70ffc776fa": "Sağlayıcı eklendi",
@@ -4299,6 +4301,7 @@
   "m_0b604802e64e4a": "0 = sınır yok.",
   "m_0b60c728974fa0": "HBO, Netflix ve BBC gibi her büyük TV kanalı ve yayın hizmeti için bir koleksiyon.",
   "m_0b60f74d606e3d": "Sahneyi kısalt",
+  "m_0b61c296fd9fcb": "Parolayı değiştir",
   "m_0b61f9dd93b5fe": "Tetikleyiciler",
   "m_0b623088686a87": "İçine neler girer",
   "m_0b628e024bdff1": "Önceki",

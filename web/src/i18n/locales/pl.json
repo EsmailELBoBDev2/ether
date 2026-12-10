@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Plik nie pasuje do żadnej z kopii wskazanych przez wtyczkę",
   "m_0000010aa5251b": "Ładowanie sklepu…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Pokaż hasło",
@@ -413,6 +412,7 @@
   "m_0114ebb0f010ed": "W kolekcji {collection}",
   "m_011505b9498fe5": "Odznacz wszystkie",
   "m_0115bd77904179": "Testy możliwości sprzętu",
+  "m_011699c951c4f1": "Ustaw hasło",
   "m_0117161bcec72a": "Brak dopasowania w TMDB, IMDb ani TVDB",
   "m_01179b623a9890": "Najnowsze",
   "m_01185709f7d106": "Klucz API TheTVDB",
@@ -1798,6 +1798,7 @@
     "one": "Pozwala na {count} połączenie",
     "other": "Pozwala na {count} połączenia"
   },
+  "m_0484cae84d33da": "Obecne hasło",
   "m_0485555820808e": "Dodaj adres URL obrazu",
   "m_048770c27ebf8f": "Pomiń napisy końcowe",
   "m_04887314c36f53": "Przydzielanie niedostępne",
@@ -4374,6 +4375,7 @@
   "m_0b09abc7c21f66": "Dodaj źródło",
   "m_0b0bcf39ca3df1": "Minimum sekund",
   "m_0b0c9b5cedcb1e": "Pozwól aplikacjom odtwarzać zwiastuny bezpośrednio z YouTube, jeśli to obsługują",
+  "m_0b0d27a9e9ef17": "Plik nie pasuje do żadnej z kopii wskazanych przez wtyczkę",
   "m_0b0dd78e62e440": "Oczekiwanie na usługi odtwarzania",
   "m_0b0dd7a9b7e988": "Wstaw kształt",
   "m_0b0e70ffc776fa": "Dostawca dodany",
@@ -4497,6 +4499,7 @@
   "m_0b604802e64e4a": "0 = bez limitu.",
   "m_0b60c728974fa0": "Jedna kolekcja na każdą dużą stację telewizyjną i serwis streamingowy, np. HBO, Netflix i BBC.",
   "m_0b60f74d606e3d": "Skróć scenę",
+  "m_0b61c296fd9fcb": "Zmień hasło",
   "m_0b61f9dd93b5fe": "Wyzwalacze",
   "m_0b623088686a87": "Co do niej trafia",
   "m_0b628e024bdff1": "Poprzednia",

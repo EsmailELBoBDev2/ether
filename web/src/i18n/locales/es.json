@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "El archivo no coincide con ninguna de las copias indicadas por el complemento",
   "m_0000010aa5251b": "Cargando Marketplace…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Mostrar contraseña",
@@ -407,6 +406,7 @@
   "m_0114ebb0f010ed": "En {collection}",
   "m_011505b9498fe5": "No seleccionar ninguna",
   "m_0115bd77904179": "Pruebas de capacidades del hardware",
+  "m_011699c951c4f1": "Establecer contraseña",
   "m_0117161bcec72a": "Sin coincidencia en TMDB, IMDb ni TVDB",
   "m_01179b623a9890": "Reciente",
   "m_01185709f7d106": "Clave de API de TheTVDB",
@@ -1761,6 +1761,7 @@
     "one": "Permite {count} conexión",
     "other": "Permite {count} conexiones"
   },
+  "m_0484cae84d33da": "Contraseña actual",
   "m_0485555820808e": "Añade una URL de imagen",
   "m_048770c27ebf8f": "Saltar créditos",
   "m_04887314c36f53": "Asignación no disponible",
@@ -4277,6 +4278,7 @@
   "m_0b09abc7c21f66": "Añadir fuente",
   "m_0b0bcf39ca3df1": "Segundos mínimos",
   "m_0b0c9b5cedcb1e": "Permitir que las apps reproduzcan tráileres de YouTube directamente cuando puedan",
+  "m_0b0d27a9e9ef17": "El archivo no coincide con ninguna de las copias indicadas por el complemento",
   "m_0b0dd78e62e440": "Esperando los servicios de reproducción",
   "m_0b0dd7a9b7e988": "Insertar forma",
   "m_0b0e70ffc776fa": "Proveedor añadido",
@@ -4397,6 +4399,7 @@
   "m_0b604802e64e4a": "0 = sin límite.",
   "m_0b60c728974fa0": "Una colección por cada gran cadena de TV y servicio de streaming, como HBO, Netflix y la BBC.",
   "m_0b60f74d606e3d": "Acortar escena",
+  "m_0b61c296fd9fcb": "Cambiar contraseña",
   "m_0b61f9dd93b5fe": "Disparadores",
   "m_0b623088686a87": "Qué contiene",
   "m_0b628e024bdff1": "Anterior",

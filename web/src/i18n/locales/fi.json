@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Tiedosto ei vastannut mitään lisäosan ilmoittamaa kopiota",
   "m_0000010aa5251b": "Ladataan markkinapaikkaa…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Näytä salasana",
@@ -401,6 +400,7 @@
   "m_0114ebb0f010ed": "Kokoelmassa {collection}",
   "m_011505b9498fe5": "Poista kaikki valinnat",
   "m_0115bd77904179": "Laitteiston ominaisuustestit",
+  "m_011699c951c4f1": "Aseta salasana",
   "m_0117161bcec72a": "Ei vastinetta TMDB:ssä, IMDb:ssä tai TVDB:ssä",
   "m_01179b623a9890": "Viimeisimmät",
   "m_01185709f7d106": "TheTVDB:n API-avain",
@@ -1724,6 +1724,7 @@
     "one": "Sallii {count} yhteyden",
     "other": "Sallii {count} yhteyttä"
   },
+  "m_0484cae84d33da": "Nykyinen salasana",
   "m_0485555820808e": "Lisää kuvan URL-osoite",
   "m_048770c27ebf8f": "Ohita lopputekstit",
   "m_04887314c36f53": "Sijoittelu ei saatavilla",
@@ -4182,6 +4183,7 @@
   "m_0b09abc7c21f66": "Lisää lähde",
   "m_0b0bcf39ca3df1": "Sekuntien vähimmäismäärä",
   "m_0b0c9b5cedcb1e": "Salli sovellusten toistaa YouTube-trailerit suoraan, jos ne tukevat sitä",
+  "m_0b0d27a9e9ef17": "Tiedosto ei vastannut mitään lisäosan ilmoittamaa kopiota",
   "m_0b0dd78e62e440": "Odotetaan toistopalveluita",
   "m_0b0dd7a9b7e988": "Lisää muoto",
   "m_0b0e70ffc776fa": "Palveluntarjoaja lisätty",
@@ -4299,6 +4301,7 @@
   "m_0b604802e64e4a": "0 = ei rajaa.",
   "m_0b60c728974fa0": "Yksi kokoelma kutakin suurta TV-kanavaa ja suoratoistopalvelua kohden, kuten HBO, Netflix ja BBC.",
   "m_0b60f74d606e3d": "Lyhennä kohtausta",
+  "m_0b61c296fd9fcb": "Vaihda salasana",
   "m_0b61f9dd93b5fe": "Käynnistimet",
   "m_0b623088686a87": "Mitä siihen kuuluu",
   "m_0b628e024bdff1": "Edellinen",

@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "The file matched none of the copies listed by the plugin",
   "m_0000010aa5251b": "Loading marketplace…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Show password",
@@ -401,6 +400,7 @@
   "m_0114ebb0f010ed": "In {collection}",
   "m_011505b9498fe5": "Select none",
   "m_0115bd77904179": "Hardware capability tests",
+  "m_011699c951c4f1": "Set password",
   "m_0117161bcec72a": "No TMDB, IMDb or TVDB match",
   "m_01179b623a9890": "Recent",
   "m_01185709f7d106": "TheTVDB API key",
@@ -1724,6 +1724,7 @@
     "one": "Allows {count} connection",
     "other": "Allows {count} connections"
   },
+  "m_0484cae84d33da": "Current password",
   "m_0485555820808e": "Add an image URL",
   "m_048770c27ebf8f": "Skip credits",
   "m_04887314c36f53": "Placement unavailable",
@@ -4186,6 +4187,7 @@
   "m_0b09abc7c21f66": "Add source",
   "m_0b0bcf39ca3df1": "Minimum seconds",
   "m_0b0c9b5cedcb1e": "Let apps play YouTube trailers directly when they can",
+  "m_0b0d27a9e9ef17": "The file matched none of the copies listed by the plugin",
   "m_0b0dd78e62e440": "Waiting for playback services",
   "m_0b0dd7a9b7e988": "Insert shape",
   "m_0b0e70ffc776fa": "Provider added",
@@ -4303,6 +4305,7 @@
   "m_0b604802e64e4a": "0 = no cap.",
   "m_0b60c728974fa0": "One collection per major TV network and streaming service, such as HBO, Netflix and the BBC.",
   "m_0b60f74d606e3d": "Shorten scene",
+  "m_0b61c296fd9fcb": "Change password",
   "m_0b61f9dd93b5fe": "Triggers",
   "m_0b623088686a87": "What goes in it",
   "m_0b628e024bdff1": "Previous",

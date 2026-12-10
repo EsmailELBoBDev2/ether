@@ -696,6 +696,7 @@ function durationMs(w: string): number {
 }
 
 export function createFakeServer(opts: FakeOptions = {}) {
+  let portalLogin: { username: string; password: string } | undefined;
   let nextMediaServer = 4;
   let mediaServers = [
     {
@@ -9198,7 +9199,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json({ ok: true, device: "Living Room Apple TV", app: "Jellyfin" });
       }
       if (method === "GET" && sub === "identities")
-        return json({ identities: [{ id: 1, provider: "plex", display: "alice" }] });
+        return json({
+          hasPassword: Boolean(portalLogin),
+          identities: [
+            { id: 1, provider: "plex", display: "alice" },
+            ...(portalLogin ? [{ id: 2, provider: "local", display: portalLogin.username }] : []),
+          ],
+        });
       if (method === "GET" && sub === "devices")
         return json({
           devices: [
@@ -9214,7 +9221,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
         });
       if (sub === "favorite-episode-alert") return json({ enabled: false });
       if (method === "POST" && sub === "invite/redeem") return json({ token: "viewer-grant" });
-      if (method === "POST" && sub === "password") return json({ ok: true });
+      if (method === "POST" && sub === "password") {
+        const { username, password, currentPassword } = body as {
+          username: string;
+          password: string;
+          currentPassword?: string;
+        };
+        if (portalLogin && currentPassword !== portalLogin.password)
+          return err(400, "current_password", "enter your current password");
+        portalLogin = { username, password };
+        return json({ ok: true });
+      }
       if (method === "POST" && sub === "devices/revoke") return json({ ok: true });
     }
     if (seg[0] === "users" && seg[1] && seg[2] === "identities" && method === "GET") {

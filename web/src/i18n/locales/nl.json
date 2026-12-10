@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Het bestand kwam met geen van de door de plug-in opgegeven kopieën overeen",
   "m_0000010aa5251b": "Marketplace laden…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Wachtwoord tonen",
@@ -401,6 +400,7 @@
   "m_0114ebb0f010ed": "In {collection}",
   "m_011505b9498fe5": "Niets selecteren",
   "m_0115bd77904179": "Tests van hardwaremogelijkheden",
+  "m_011699c951c4f1": "Wachtwoord instellen",
   "m_0117161bcec72a": "Geen overeenkomst in TMDB, IMDb of TVDB",
   "m_01179b623a9890": "Recent",
   "m_01185709f7d106": "API-sleutel voor TheTVDB",
@@ -1724,6 +1724,7 @@
     "one": "Staat {count} verbinding toe",
     "other": "Staat {count} verbindingen toe"
   },
+  "m_0484cae84d33da": "Huidig wachtwoord",
   "m_0485555820808e": "Een afbeeldings-URL toevoegen",
   "m_048770c27ebf8f": "Aftiteling overslaan",
   "m_04887314c36f53": "Plaatsing niet beschikbaar",
@@ -4182,6 +4183,7 @@
   "m_0b09abc7c21f66": "Bron toevoegen",
   "m_0b0bcf39ca3df1": "Minimumseconden",
   "m_0b0c9b5cedcb1e": "Laat apps YouTube-trailers rechtstreeks afspelen als ze dat kunnen",
+  "m_0b0d27a9e9ef17": "Het bestand kwam met geen van de door de plug-in opgegeven kopieën overeen",
   "m_0b0dd78e62e440": "Wacht op afspeeldiensten",
   "m_0b0dd7a9b7e988": "Vorm invoegen",
   "m_0b0e70ffc776fa": "Provider toegevoegd",
@@ -4299,6 +4301,7 @@
   "m_0b604802e64e4a": "0 = geen limiet.",
   "m_0b60c728974fa0": "Eén collectie per grote tv-zender en streamingdienst, zoals HBO, Netflix en de BBC.",
   "m_0b60f74d606e3d": "Scène inkorten",
+  "m_0b61c296fd9fcb": "Wachtwoord wijzigen",
   "m_0b61f9dd93b5fe": "Triggers",
   "m_0b623088686a87": "Wat erin gaat",
   "m_0b628e024bdff1": "Vorige",

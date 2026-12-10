@@ -22,6 +22,7 @@ import (
 
 const (
 	previewPacketLimit = 2 << 20
+	previewLargePacket = 512 << 10
 	previewRangeSize   = 256 << 10
 )
 
@@ -75,6 +76,7 @@ func (t *Thumbnails) extractPreviewPackets(ctx context.Context, info core.MediaI
 		return nil, nil
 	}
 	packets := make([]previewPacket, 0, len(targets))
+	groupSize := len(targets)
 	for i, at := range targets {
 		index := previewKeyframeIndex(info.Keyframes, at+start)
 		if index < 0 {
@@ -87,18 +89,13 @@ func (t *Thumbnails) extractPreviewPackets(ctx context.Context, info core.MediaI
 			return nil, nil
 		}
 		packets = append(packets, previewPacket{KeyframePoint: p, slot: i})
+		if largePreviewVideo(video) && p.SampleSize > previewLargePacket {
+			// Detailed UHD keyframes keep larger decoder surfaces resident.
+			// Open at most two of them in one process, including hardware.
+			groupSize = 2
+		}
 	}
 	slices.SortStableFunc(packets, func(a, b previewPacket) int { return cmp.Compare(a.Time, b.Time) })
-	path := filepath.Join(dir, "packets.mkv")
-	file, err := os.Create(path)
-	if err != nil {
-		return nil, err
-	}
-	slotForPacket, err := writePreviewPackets(ctx, file, video.Codec, *nalWidth, track, packets, inputs)
-	closeErr := file.Close()
-	if err != nil || closeErr != nil {
-		return nil, errors.Join(err, closeErr)
-	}
 	filter, err := previewPictureFilter(t.width, video, filepath.Join(dir, "seek-preview-sdr.cube"))
 	if err != nil {
 		return nil, err
@@ -106,6 +103,37 @@ func (t *Thumbnails) extractPreviewPackets(ctx context.Context, info core.MediaI
 	hardware := ""
 	if t.hardware != nil {
 		hardware = t.hardware()
+	}
+	frames := make([][]byte, len(targets))
+	for first := 0; first < len(packets); {
+		end := min(first+groupSize, len(packets))
+		for end < len(packets) && packets[end].Offset == packets[end-1].Offset {
+			end++ // Keep identical sample offsets in the same group.
+		}
+		part, err := t.decodeIndexedPackets(ctx, dir, video.Codec, *nalWidth, track, packets[first:end], inputs, hardware, filter)
+		if err != nil {
+			return nil, err
+		}
+		for i, raw := range part {
+			if raw != nil {
+				frames[i] = raw
+			}
+		}
+		first = end
+	}
+	return frames, nil
+}
+
+func (t *Thumbnails) decodeIndexedPackets(ctx context.Context, dir, codec string, nalWidth int, track []byte, packets []previewPacket, inputs []string, hardware, filter string) ([][]byte, error) {
+	path := filepath.Join(dir, "packets.mkv")
+	file, err := os.Create(path)
+	if err != nil {
+		return nil, err
+	}
+	slotForPacket, err := writePreviewPackets(ctx, file, codec, nalWidth, track, packets, inputs)
+	closeErr := file.Close()
+	if err != nil || closeErr != nil {
+		return nil, errors.Join(err, closeErr)
 	}
 	jpegs, err := t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), hardware, filter,
 		[]string{"-protocol_whitelist", "file", "-f", "matroska", "-i", path})
@@ -116,7 +144,7 @@ func (t *Thumbnails) extractPreviewPackets(ctx context.Context, info core.MediaI
 	if err != nil {
 		return nil, err
 	}
-	frames := make([][]byte, len(targets))
+	frames := make([][]byte, len(inputs))
 	for i, slots := range slotForPacket {
 		for _, slot := range slots {
 			frames[slot] = jpegs[i]

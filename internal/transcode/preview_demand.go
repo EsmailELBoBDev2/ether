@@ -355,10 +355,12 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 		return nil, ctx.Err()
 	}
 	var copied []int
+	var largePacket bool
 	for index := range targets {
 		name := filepath.Join(dir, prefix+strconv.Itoa(index)+".mkv")
 		if info, err := os.Stat(name); err == nil && info.Size() > 0 && info.Size() <= 8<<20 {
 			copied = append(copied, index)
+			largePacket = largePacket || info.Size() > previewLargePacket
 		}
 	}
 	if len(copied) == 0 {
@@ -371,7 +373,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	if t.hardware != nil {
 		hardware = t.hardware()
 	}
-	jpegs, err := t.decodePreviewClips(ctx, dir, prefix, len(targets), copied, hardware, headerSeek, src.Info.Video())
+	jpegs, err := t.decodePreviewClips(ctx, dir, prefix, len(targets), copied, hardware, headerSeek, largePacket, src.Info.Video())
 	return jpegs, errors.Join(copyErr, err)
 }
 
@@ -424,13 +426,17 @@ func unsupportedPreviewRangeOption(stderr string) bool {
 		strings.Contains(stderr, "Unrecognized option 'request_size'")
 }
 
-func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string, count int, copied []int, hardware string, headerOnly bool, video *core.StreamInfo) ([][]byte, error) {
+func largePreviewVideo(video *core.StreamInfo) bool {
+	return video == nil || video.Width > 1920 || video.Height > 1080
+}
+
+func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string, count int, copied []int, hardware string, headerOnly, largePacket bool, video *core.StreamInfo) ([][]byte, error) {
 	filter, err := previewPictureFilter(t.width, video, filepath.Join(dir, "seek-preview-sdr.cube"))
 	if err != nil {
 		return nil, err
 	}
-	large := video == nil || video.Width > 1920 || video.Height > 1080
-	if headerOnly && large && len(copied) > 1 {
+	large := largePreviewVideo(video)
+	if headerOnly && large && !largePacket && len(copied) > 1 {
 		jpegs, err := t.decodePreviewBatch(ctx, dir, prefix, count, copied, hardware, filter)
 		if err != nil && hardware != "" && ctx.Err() == nil {
 			jpegs, err = t.decodePreviewBatch(ctx, dir, prefix, count, copied, "", filter)

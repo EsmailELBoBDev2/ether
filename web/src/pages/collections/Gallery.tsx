@@ -19,7 +19,6 @@ import {
   Heart,
   Layers,
   LayoutGrid,
-  PanelLeft,
   LayoutTemplate,
   Pencil,
   Plus,
@@ -223,9 +222,7 @@ export default function CollectionsGallery({
     ordered.find((c) => c.id === params.get("collection")) ??
     (needle ? ordered.find((c) => c.name.trim().toLowerCase() === needle) : undefined) ??
     ordered[0];
-  const posterView = params.get("view") === "posters";
   const selectMode = selecting;
-  const posters = items;
   const visibleDrafts =
     filter !== "all"
       ? []
@@ -290,16 +287,10 @@ export default function CollectionsGallery({
     }
   };
   const previewLabel = t("Collection preview");
-  const setView = (posters: boolean) => {
-    const p = new URLSearchParams(params);
-    if (posters) p.set("view", "posters");
-    else p.delete("view");
-    setParams(p);
-  };
-  const select = (id: string, openPreview = false) => {
+  const select = (id: string) => {
     const p = new URLSearchParams(params);
     p.set("collection", id);
-    if (openPreview) p.delete("view");
+    p.delete("view");
     setParams(p);
     if (window.matchMedia("(max-width: 1023px)").matches)
       document
@@ -389,32 +380,6 @@ export default function CollectionsGallery({
             >
               <ListChecks size={14} /> {t("Select")}
             </Button>
-            <div
-              role="group"
-              aria-label={t("Collection layout")}
-              className="flex rounded-lg border border-border bg-bg-subtle p-0.5"
-            >
-              <Button
-                variant={posterView ? "ghost" : "secondary"}
-                size="icon"
-                className="size-7"
-                aria-label={t("Show collection preview")}
-                aria-pressed={!posterView}
-                onClick={() => setView(false)}
-              >
-                <PanelLeft size={14} />
-              </Button>
-              <Button
-                variant={posterView ? "secondary" : "ghost"}
-                size="icon"
-                className="size-7"
-                aria-label={t("Show poster gallery")}
-                aria-pressed={posterView}
-                onClick={() => setView(true)}
-              >
-                <LayoutGrid size={14} />
-              </Button>
-            </div>
             {!selectMode && (
               <>
                 <Button variant="outline" size="sm" asChild>
@@ -542,7 +507,7 @@ export default function CollectionsGallery({
             <div
               className={cn(
                 "app-scroll min-h-0 flex-1 space-y-4 overflow-y-auto p-2 sm:p-3",
-                selectMode && (posterView ? "pb-28 max-lg:hidden" : "pb-28 max-lg:pb-3"),
+                selectMode && "pb-28 max-lg:pb-3",
               )}
             >
               {visibleDrafts.length ? (
@@ -655,83 +620,6 @@ export default function CollectionsGallery({
               <Skeleton className="h-56 w-full rounded-xl" />
               <Skeleton className="h-60 w-full rounded-xl" />
             </div>
-          ) : posterView && posters.length ? (
-            <section className="p-5 sm:p-6" aria-label={t("Collection posters")}>
-              <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-sm font-semibold text-fg">{t("Your collections")}</h2>
-                <span className="text-xs text-fg-muted">
-                  {tn(posters.length, "{count} collection", "{count} collections")}
-                </span>
-              </div>
-              <div
-                className={cn(
-                  "grid gap-x-4 gap-y-6",
-                  selectMode
-                    ? "grid-cols-[repeat(auto-fill,minmax(min(100%,8rem),1fr))]"
-                    : "grid-cols-[repeat(auto-fill,minmax(9rem,1fr))]",
-                )}
-              >
-                {posters.map((c) => (
-                  <article key={c.id} className="group relative min-w-0">
-                    {selection && c.id && (
-                      <label className="absolute end-2 top-2 z-10 grid size-8 cursor-pointer place-items-center rounded-md bg-surface shadow-sm">
-                        <CollectionCheckbox collection={c} selection={selection} />
-                      </label>
-                    )}
-                    <button
-                      type="button"
-                      aria-label={
-                        selection
-                          ? t("Select {name}", { name: c.name })
-                          : t("Open {name} preview", { name: c.name })
-                      }
-                      aria-pressed={selection ? checked.has(c.id!) : undefined}
-                      tabIndex={selection ? -1 : undefined}
-                      disabled={selection && busy}
-                      onClick={(e) =>
-                        selection ? selection.toggle(c.id!, e.shiftKey) : select(c.id!, true)
-                      }
-                      className="block w-full rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-                    >
-                      <div
-                        className={cn(
-                          "relative aspect-[2/3] overflow-hidden rounded-lg ring-1 ring-border transition group-hover:ring-primary/50",
-                          selection && checked.has(c.id!) && "ring-2 ring-primary",
-                        )}
-                      >
-                        <Artwork
-                          src={api.artworkUrl(
-                            c.id!,
-                            450,
-                            [c.updatedAt, c.lastBuiltAt].filter(Boolean).join("-"),
-                          )}
-                          alt={t("{name} collection poster", { name: c.name })}
-                          title={c.name}
-                          className="size-full"
-                        />
-                      </div>
-                      <span className="mt-2 block truncate text-sm font-medium text-fg">
-                        {c.name}
-                      </span>
-                      <span className="mt-0.5 block text-xs text-fg-muted">
-                        {collectionStatus(c)}
-                      </span>
-                    </button>
-                    {!selectMode && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="mt-1 h-7 px-0 text-xs text-fg-muted"
-                        aria-label={t("Customise {name} artwork", { name: c.name })}
-                        onClick={() => edit(c, "artwork")}
-                      >
-                        <Pencil size={12} /> {t("Customise artwork")}
-                      </Button>
-                    )}
-                  </article>
-                ))}
-              </div>
-            </section>
           ) : selected ? (
             <CollectionDetail
               key={selected.id}

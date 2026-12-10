@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { buildCatalog, card } from "../mock/data";
 import { setMockAgentEnabled } from "../mock/extend/agent";
 import type { CollectionSpec, Rule } from "../lib/contract";
 import { calls, renderApp } from "./harness";
@@ -412,9 +413,9 @@ describe("Collection Studio gallery", () => {
   });
 
   it("keeps the library mounted and its selection unchanged while opening a new drawer", async () => {
-    const { fake } = renderApp("/collections?view=posters&collection=c3");
+    const { fake } = renderApp("/collections?collection=c3");
     const library = await screen.findByRole("complementary", { name: "Collection library" }, WAIT);
-    const gallery = await screen.findByRole("region", { name: "Collection posters" }, WAIT);
+    const gallery = await screen.findByRole("main", { name: "Collection preview" }, WAIT);
     const count = calls(fake, "POST", "/collections/list").length;
     fireEvent.click(screen.getByRole("button", { name: "New collection" }));
     const drawer = await screen.findByRole("dialog", { name: "New collection" }, WAIT);
@@ -425,7 +426,7 @@ describe("Collection Studio gallery", () => {
     expect(calls(fake, "POST", "/collections/list")).toHaveLength(count);
     fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
-    expect(screen.getByRole("region", { name: "Collection posters" })).toBe(gallery);
+    expect(screen.getByRole("main", { name: "Collection preview" })).toBe(gallery);
     expect(screen.getByRole("complementary", { name: "Collection library" })).toBe(library);
     expect(screen.getByRole("button", { name: "Preview Family Movie Night" })).toHaveAttribute(
       "aria-current",
@@ -474,20 +475,30 @@ describe("Collection Studio gallery", () => {
     ).toBeInTheDocument();
   });
 
-  it("browses native collection posters and opens a selected preview", async () => {
-    renderApp("/collections?view=posters");
-    const gallery = await screen.findByRole("region", { name: "Collection posters" }, WAIT);
-    expect(within(gallery).getAllByRole("button", { name: /Open .+ preview/ })).toHaveLength(4);
-    fireEvent.click(
-      within(gallery).getByRole("button", { name: "Open Family Movie Night preview" }),
-    );
-    expect(
-      await screen.findByRole("heading", { name: "Family Movie Night" }, WAIT),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Show collection preview" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+  it("opens the Browse title drawer from the inline collection preview", async () => {
+    renderApp("/collections");
+    const preview = await screen.findByRole("main", { name: "Collection preview" }, WAIT);
+    const poster = await within(preview).findByRole("img", { name: "Bright Archive" }, WAIT);
+    fireEvent.click(poster);
+    const title = await screen.findByRole("dialog", { name: "Bright Archive" }, WAIT);
+    expect(within(title).getByRole("button", { name: "Add to Watchlist" })).toBeVisible();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
+    expect(screen.getByRole("main", { name: "Collection preview" })).toBe(preview);
+    expect(within(preview).getByRole("heading", { name: "Edge of Your Seat" })).toBeVisible();
+  });
+
+  it("opens the episode tabs when the collection poster is a show", async () => {
+    const show = card(buildCatalog().find((item) => item.type === "show")!);
+    renderAppWith("/collections?collection=c1", (method, path) => {
+      if (method === "POST" && path === "/collections/preview") {
+        return { items: [show], total: 1 };
+      }
+    });
+    const preview = await screen.findByRole("main", { name: "Collection preview" }, WAIT);
+    fireEvent.click(await within(preview).findByRole("img", { name: show.title }, WAIT));
+    const drawer = await screen.findByRole("dialog", { name: show.title }, WAIT);
+    expect(within(drawer).getByRole("tab", { name: "Episodes" })).toBeVisible();
   });
 
   it("saves a chosen title poster as the original TMDB image path", async () => {

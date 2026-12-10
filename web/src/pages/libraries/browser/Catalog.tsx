@@ -2,7 +2,6 @@ import { SubtabNav } from "../../../components/layout";
 import { Button, EmptyState, Popover, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowRight,
-  Bookmark,
   ChevronDown,
   LayoutGrid,
   Plus,
@@ -26,6 +25,7 @@ import { normalizeSpec } from "../../../lib/rules";
 import { newCollectionHref } from "../../collections/links";
 import { CreateTitleDrawer, type ManualTitleSeed } from "./CreateTitleDrawer";
 import { UnmatchedFiles } from "./UnmatchedFiles";
+import { useCatalogWatchlist } from "./useCatalogWatchlist";
 import { TitleInspector } from "./TitleInspector";
 import { CatalogueResults, type CatalogueCard } from "./CatalogueResults";
 import {
@@ -479,139 +479,19 @@ export function CatalogBrowser({
   const totalExact =
     aiActive || collection || currentCount?.totalExact || browsed.data?.totalExact !== false;
   const items = results.data?.items ?? [];
-  const viewers = useAsync(() => api.viewers(), []);
-  const [chosen, setChosen] = useState<number[] | null>(null);
-  const targets =
-    chosen ??
-    viewers.data
-      ?.filter((v) => v.isOwner)
-      .map((v) => v.id)
-      .slice(0, 1) ??
-    [];
   const [visibleKeys, setVisibleKeys] = useState<string[]>([]);
   const keys = Array.from(new Set([...visibleKeys, ...(selected ? [selected] : [])]));
-  const membership = useAsync(
-    async (signal) => {
-      const pairs = await Promise.all(
-        targets.map(
-          async (id) =>
-            [
-              id,
-              await apiFetch<Record<string, boolean>>(`/discovery/users/${id}/membership`, {
-                method: "POST",
-                body: JSON.stringify({ keys }),
-                signal,
-              }),
-            ] as const,
-        ),
-      );
-      return Object.fromEntries(pairs);
-    },
-    [targets.join(","), keys.join(",")],
-  );
-  const [writing, setWriting] = useState(false);
-  const allSaved = (key: string) =>
-    targets.length > 0 && targets.every((id) => membership.data?.[id]?.[key]);
-  const toggleWatchlist = async (key: string) => {
-    const add = !allSaved(key);
-    setWriting(true);
-    try {
-      const responses = await Promise.allSettled(
-        targets.map((id) =>
-          apiFetch<{ traktFailed: boolean }>(`/discovery/users/${id}/catalog/${key}`, {
-            method: add ? "PUT" : "DELETE",
-          }),
-        ),
-      );
-      if (responses.some((r) => r.status === "rejected"))
-        toast.error(t("Some watchlists could not be updated. Try again."));
-      if (responses.some((r) => r.status === "fulfilled" && r.value.traktFailed))
-        toast.error(
-          t("Changed in Ether, but Trakt could not be updated. Update Trakt separately."),
-        );
-      await membership.reload();
-    } finally {
-      setWriting(false);
-    }
-  };
-  const watchlistPicker = () => (
-    <details className="catalog-watchlist-picker">
-      <summary>{t("Watchlist viewers")}</summary>
-      <div className="catalog-watchlist-menu">
-        {(viewers.data ?? [])
-          .filter((v) => v.accessStatus !== "inactive")
-          .map((v) => (
-            <label key={v.id}>
-              <input
-                type="checkbox"
-                checked={targets.includes(v.id)}
-                disabled={!targets.includes(v.id) && targets.length >= 10}
-                onChange={(e) =>
-                  setChosen(
-                    e.target.checked ? [...targets, v.id] : targets.filter((id) => id !== v.id),
-                  )
-                }
-              />{" "}
-              {v.title || v.username}
-            </label>
-          ))}
-        <p>{t("Plex watchlist changes stay in Ether. Plex sync may restore removed titles.")}</p>
-      </div>
-    </details>
-  );
-  const watchButton = (key: string) => (
-    <div className="catalog-watchlist-action">
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={!targets.length || membership.loading || !!membership.error || writing}
-        aria-pressed={allSaved(key)}
-        onClick={() => void toggleWatchlist(key)}
-      >
-        <Bookmark size={14} fill={allSaved(key) ? "currentColor" : "none"} />
-        {allSaved(key) ? t("Remove from Watchlist") : t("Add to Watchlist")}
-      </Button>
-      {targets.length > 1 && !membership.loading && !membership.error ? (
-        <span>
-          {t("Watchlist")} {targets.filter((id) => membership.data?.[id]?.[key]).length}/
-          {targets.length}
-        </span>
-      ) : null}
-    </div>
-  );
+  const {
+    viewers,
+    error: watchlistError,
+    watchButton,
+    watchlistPicker,
+    addBulkWatchlist,
+  } = useCatalogWatchlist(keys);
   const queryParams = new URLSearchParams(params);
   ["page", "view", "title"].forEach((key) => queryParams.delete(key));
   queryParams.sort();
   const resultQueryKey = `${queryParams}|${specKey}|${JSON.stringify(ruleFilter)}`;
-  const addBulkWatchlist = async (titleKeys: string[]) => {
-    setWriting(true);
-    let failed = false;
-    let traktFailed = false;
-    try {
-      // Bound write concurrency to the selected viewer count (at most ten).
-      for (const key of titleKeys) {
-        const responses = await Promise.allSettled(
-          targets.map((id) =>
-            apiFetch<{ traktFailed: boolean }>(`/discovery/users/${id}/catalog/${key}`, {
-              method: "PUT",
-            }),
-          ),
-        );
-        failed ||= responses.some((response) => response.status === "rejected");
-        traktFailed ||= responses.some(
-          (response) => response.status === "fulfilled" && response.value.traktFailed,
-        );
-      }
-      await membership.reload();
-      if (traktFailed)
-        toast.error(
-          t("Changed in Ether, but Trakt could not be updated. Update Trakt separately."),
-        );
-      if (failed) throw new Error("Watchlist update failed");
-    } finally {
-      setWriting(false);
-    }
-  };
   const hasFilters = Boolean(query || genre || decade || waiting || advancedRaw);
   const catalogStep = dashboard?.setupSteps?.find((s) => s.id === "catalog");
   const metadataMissing = catalogStep?.complete === false;
@@ -656,7 +536,7 @@ export function CatalogBrowser({
           </>
         }
         params={params}
-        viewers={viewers.data || []}
+        viewers={viewers ?? []}
         collection={!!collection}
         aiEnabled={!collection && ai.enabled}
         aiBusy={aiResult?.busy}
@@ -744,9 +624,7 @@ export function CatalogBrowser({
       </div>
       <div className="catalog-content" style={unmatched ? { display: "none" } : undefined}>
         <section className="catalog-results" aria-label={t("Catalog titles")} aria-busy={busy}>
-          {viewers.error || membership.error ? (
-            <p role="alert">{t("Watchlist status could not be loaded.")}</p>
-          ) : null}
+          {watchlistError ? <p role="alert">{t("Watchlist status could not be loaded.")}</p> : null}
           <div className="catalog-results-head">
             <div>
               {(!libraryScope || waiting || query) && (
@@ -914,7 +792,7 @@ export function CatalogBrowser({
               onInspect={(key) => update("title", key)}
               renderAction={watchButton}
               onVisibleKeys={setVisibleKeys}
-              onBulkWatchlist={targets.length ? addBulkWatchlist : undefined}
+              onBulkWatchlist={addBulkWatchlist}
               renderSelectionAction={
                 !collection
                   ? (selectedItems, clear, isBusy) => (

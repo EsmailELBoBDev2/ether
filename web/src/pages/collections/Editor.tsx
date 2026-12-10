@@ -1,3 +1,5 @@
+import { CollectionItemDrawer } from "./CollectionItemDrawer";
+import type { TitleCard } from "../../lib/contract";
 import { ContentScopePicker, scopeForType } from "./ContentScope";
 import {
   collectionPreviewError,
@@ -350,6 +352,7 @@ export default function CollectionEditor() {
   const activePreviewKey = debouncedTaggedPreview.startsWith(previewPrefix)
     ? debouncedTaggedPreview.slice(previewPrefix.length)
     : hydration.key;
+  const [selectedItem, setSelectedItem] = useState<TitleCard | null>(null);
   const [preview, setPreview] = useState<CollectionPreview | null>(null);
   const [previewError, setPreviewError] = useState<unknown>(null);
   const acclaimPreviewNote =
@@ -1147,7 +1150,11 @@ export default function CollectionEditor() {
               ) : previewLoading ? (
                 <PosterSkeletons count={6} />
               ) : preview?.items.length ? (
-                <Shelf items={preview.items} ariaLabel={t("Collection posters")} />
+                <Shelf
+                  items={preview.items}
+                  ariaLabel={t("Collection posters")}
+                  onSelect={setSelectedItem}
+                />
               ) : !preview?.warnings?.length ? (
                 <EmptyState
                   icon={<SearchX />}
@@ -1298,7 +1305,11 @@ export default function CollectionEditor() {
                   className={cn("relative transition-opacity", previewLoading && "opacity-35")}
                   aria-hidden={previewLoading || undefined}
                 >
-                  <PosterGrid items={preview.items} caption={(item) => previewScores(item, spec)} />
+                  <PosterGrid
+                    items={preview.items}
+                    onSelect={setSelectedItem}
+                    caption={(item) => previewScores(item, spec)}
+                  />
                 </div>
               )}
             </div>
@@ -1306,6 +1317,14 @@ export default function CollectionEditor() {
         ) : null}
       </div>
 
+      {selectedItem ? (
+        <CollectionItemDrawer
+          key={selectedItem.key}
+          item={selectedItem}
+          onClose={() => setSelectedItem(null)}
+          onLibraryChange={() => setPreviewNonce((nonce) => nonce + 1)}
+        />
+      ) : null}
       <DescribeDialog
         open={describeOpen}
         nameField={{ value: spec.name, onChange: (name) => update({ name }, "name") }}

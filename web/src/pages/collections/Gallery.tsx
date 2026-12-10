@@ -490,7 +490,7 @@ export default function CollectionsGallery({
                   disabled={savingOrder || !collections.data || (selectMode && busy)}
                   onChange={(value) => {
                     resetSelection();
-                    void saveOrder(value, value === "custom" ? mine.map((c) => c.id!) : undefined);
+                    void saveOrder(value);
                   }}
                   options={[
                     { value: "existing", label: t("Original order") },

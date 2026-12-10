@@ -53,7 +53,7 @@ func (o CollectionOrderRequest) SQL(sortTitle string) string {
 	case CollectionOrderSize:
 		return " ORDER BY item_count" + desc + ",id"
 	case CollectionOrderCustom:
-		return " ORDER BY app_position,id"
+		return " ORDER BY app_position,created_at,id"
 	default:
 		return " ORDER BY builtin DESC,browse_anchor,browse_rank,id"
 	}

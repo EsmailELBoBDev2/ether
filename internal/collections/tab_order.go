@@ -13,7 +13,7 @@ import (
 func init() {
 	store.Register("collections", 28, `
 ALTER TABLE collections_specs ADD COLUMN app_position BIGINT NOT NULL DEFAULT 9223372036854775807;
-CREATE INDEX collections_specs_app_position ON collections_specs(app_position,id);
+CREATE INDEX collections_specs_app_position ON collections_specs(app_position,created_at,id);
 INSERT INTO collections_meta(k,v) VALUES('tab_order','existing');
 `)
 }
@@ -33,8 +33,25 @@ func (s *Service) SetCollectionTabOrder(ctx context.Context, mode core.Collectio
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE collections_meta SET v=? WHERE k='tab_order'`, mode); err != nil {
+	// Take the singleton write lock before reading or replacing positions.
+	var previous core.CollectionTabOrder
+	if err := tx.QueryRowContext(ctx, `UPDATE collections_meta SET v=v WHERE k='tab_order' RETURNING v`).Scan(&previous); err != nil {
 		return err
+	}
+	if mode == core.CollectionOrderCustom && ids == nil {
+		var hasPositions bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collections_specs WHERE app_position<9223372036854775807)`).Scan(&hasPositions); err != nil {
+			return err
+		}
+		if !hasPositions {
+			order := store.CollectionOrderSQL(store.DialectOf(s.db), core.CollectionOrderRequest{Mode: previous})
+			if _, err := tx.ExecContext(ctx, `WITH positions AS (
+				SELECT id, ROW_NUMBER() OVER (`+order+`) AS position FROM collections_specs
+			)
+			UPDATE collections_specs SET app_position=positions.position FROM positions WHERE positions.id=collections_specs.id`); err != nil {
+				return err
+			}
+		}
 	}
 	if ids != nil {
 		// A collection created while the console had the list open retains
@@ -58,6 +75,9 @@ func (s *Service) SetCollectionTabOrder(ctx context.Context, mode core.Collectio
 				return err
 			}
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE collections_meta SET v=? WHERE k='tab_order'`, mode); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

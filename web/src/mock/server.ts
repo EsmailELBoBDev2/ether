@@ -7462,8 +7462,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json({ mode: collectionOrder });
       case "PUT /collections/order": {
         const request = body as { mode: CollectionOrder; ids?: string[] };
+        const ids =
+          request.ids ??
+          (request.mode === "custom" && collectionPositions.size === 0
+            ? orderedCollections().map((c) => c.id!)
+            : undefined);
         collectionOrder = request.mode;
-        if (request.ids) collectionPositions = new Map(request.ids.map((id, index) => [id, index]));
+        if (ids) collectionPositions = new Map(ids.map((id, index) => [id, index]));
         return json({ mode: collectionOrder });
       }
       case "POST /collections/list":

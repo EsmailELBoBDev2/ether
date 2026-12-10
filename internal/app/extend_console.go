@@ -70,7 +70,7 @@ func consolePages() []consolePage {
 			},
 		}},
 		{id: "problems", label: T("Problems"), icon: "TriangleAlert", order: 25, meta: extend.PageMeta{
-			Route: "/problems", InNav: true, Mobile: true,
+			Route: "/problems", InNav: true,
 			Keywords: T("errors failures incidents issues alerts reports broken failed plays indexer limits"),
 		}},
 		{id: "viewers", label: T("Viewers"), icon: "Users", order: 30, meta: extend.PageMeta{

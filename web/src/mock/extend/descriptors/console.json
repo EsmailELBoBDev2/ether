@@ -571,8 +571,7 @@
     "order": 25,
     "meta": {
       "route": "/problems",
-      "page": "problems",
-      "mobile": true
+      "page": "problems"
     }
   },
   {
@@ -959,7 +958,6 @@
     "meta": {
       "route": "/problems",
       "inNav": true,
-      "mobile": true,
       "keywords": {
         "source": "errors failures incidents issues alerts reports broken failed plays indexer limits"
       }

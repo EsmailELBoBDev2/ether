@@ -89,13 +89,13 @@
           "version": "8.5.12",
           "results": {
             "browse": "pass",
-            "direct": "—",
+            "direct": "pass",
             "remux": "—",
-            "transcode": "—",
-            "resume": "—",
-            "watched": "—",
+            "transcode": "fail",
+            "resume": "pass",
+            "watched": "pass",
             "skip_intro": "—",
-            "subtitles": "—",
+            "subtitles": "pass",
             "live_tv": "—",
             "quick_connect": "unsupported"
           }

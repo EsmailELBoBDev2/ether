@@ -140,8 +140,9 @@ export function KidsSuggestions({
     if (!first.data) return;
     setPage(first.data);
     setItems(first.data.items);
-    // Every suggestion starts checked: the owner unchecks what does not fit.
-    setSelected(new Set(first.data.items.map((x) => x.key)));
+    // Every batch starts unchecked: the owner checks only titles they looked at,
+    // so tagging twice in a row never tags a batch nobody saw.
+    setSelected(new Set());
   }, [first.data]);
 
   const more = async () => {
@@ -152,7 +153,6 @@ export function KidsSuggestions({
       const known = new Set(items.map((x) => x.key));
       const fresh = next.items.filter((x) => !known.has(x.key));
       setItems((list) => [...list, ...fresh]);
-      setSelected((keys) => new Set([...keys, ...fresh.map((x) => x.key)]));
       setPage(next);
     } catch (e) {
       toast.error(errorMessage(e));
@@ -191,7 +191,7 @@ export function KidsSuggestions({
       onClose={onClose}
       title={t("Suggested titles")}
       description={t(
-        "Popular family, animation and kids titles rated for the age group, not tagged kids yet. Uncheck any you don't want, then tag the rest.",
+        "Popular family, animation and kids titles rated for the age group, not tagged kids yet. Check the ones you want, then tag them.",
       )}
       size="lg"
       footer={

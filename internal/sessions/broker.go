@@ -350,6 +350,7 @@ type Broker struct {
 	discMenuStillFlight map[discMenuStillKey]*discMenuStillCall
 	discCache           *disccache.Store
 	discPrewarms        map[int64]*discPrewarm
+	discPrewarmFailures *lru.Cache[versionOfferScope, time.Time]
 	deliveryHops        directDeliveryHopStore
 }
 

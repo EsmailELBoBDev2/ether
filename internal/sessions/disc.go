@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/disc/hdmv"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/iso"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -242,7 +243,7 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 			lastErr = errors.Join(lastErr, openCtx.Err())
 		}
 
-		if errors.Is(lastErr, core.ErrVersionUnavailable) {
+		if lastErr == core.ErrNotAvailable || errors.Is(lastErr, core.ErrVersionUnavailable) {
 			lastErr = core.ErrSourceUnavailable
 		}
 		return frontend.DiscSource{}, fmt.Errorf("no disc candidate opened after %d attempt(s): %w", attempted, lastErr)
@@ -371,6 +372,13 @@ func (b *Broker) PrewarmDisc(req frontend.PlanRequest, start string) {
 		b.mu.Unlock()
 		return
 	}
+	key := versionOfferScope{req.Protocol, req.Viewer.ID, req.Device.ID, req.Version}
+	if b.discPrewarmFailures != nil {
+		if until, ok := b.discPrewarmFailures.Get(key); ok && b.deps.Now().Before(until) {
+			b.mu.Unlock()
+			return
+		}
+	}
 	// Reserve the viewer slot before launching so concurrent detail and
 	// versions requests cannot create duplicate provider/debrid work.
 	reserved := &discPrewarm{request: copyRequest(req), start: start}
@@ -406,6 +414,13 @@ func (b *Broker) runDiscPrewarm(reserved *discPrewarm) {
 	if err != nil || current != reserved || b.closed {
 		if current == reserved {
 			delete(b.discPrewarms, viewer)
+			if err != nil && !errors.Is(err, context.Canceled) && req.Version != "" {
+				if b.discPrewarmFailures == nil {
+					b.discPrewarmFailures = lru.New(lru.Options[versionOfferScope, time.Time]{MaxEntries: 4096})
+				}
+				key := versionOfferScope{req.Protocol, viewer, req.Device.ID, req.Version}
+				b.discPrewarmFailures.Add(key, b.deps.Now().Add(time.Minute))
+			}
 		}
 		b.mu.Unlock()
 		if source.Close != nil {

@@ -1229,13 +1229,17 @@ func TestDiscSourceWaitRetriesPreparingCopy(t *testing.T) {
 		calls, closes := 0, 0
 		source, err := waitForDiscSource(t.Context(), func() (frontend.DiscSource, error) {
 			calls++
-			if calls == 1 {
+			switch calls {
+			case 1:
 				return frontend.DiscSource{Binding: frontend.DiscBinding{Close: func() { closes++ }}},
 					&frontend.PreparingError{Err: frontend.ErrDownloadQueued}
+			case 2:
+				return frontend.DiscSource{}, frontend.ErrSourceUnavailable
+			default:
+				return frontend.DiscSource{Binding: frontend.DiscBinding{Format: disc.DVD}}, nil
 			}
-			return frontend.DiscSource{Binding: frontend.DiscBinding{Format: disc.DVD}}, nil
 		})
-		if err != nil || source.Format != disc.DVD || calls != 2 || closes != 1 {
+		if err != nil || source.Format != disc.DVD || calls != 3 || closes != 1 {
 			t.Fatalf("disc source = %s, err = %v, opens = %d, closes = %d", source.Format, err, calls, closes)
 		}
 	})

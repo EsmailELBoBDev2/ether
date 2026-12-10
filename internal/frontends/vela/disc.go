@@ -746,7 +746,7 @@ func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *fr
 	}
 	var selected frontend.TitleDisc
 	var selectedRelease string
-	var unverified frontend.ReleaseVariant
+	var unverified []frontend.ReleaseVariant
 	for _, variant := range variants {
 		meta, ok := i.discVersionMeta(viewer.ID, title.Key, variant)
 		if !ok {
@@ -755,31 +755,32 @@ func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *fr
 		if selectedRelease == "" || selected.Menus == "none" && meta.Menus != "none" {
 			selected, selectedRelease = meta, variant.Release.ID
 		}
-		if probe && unverified.Release.ID == "" && meta.MenuFormat == "" &&
-			i.cachedDiscRelease(viewer.ID, title.Key, variant.Release.ID).Format == "" {
-			unverified = variant
+		if probe && meta.MenuFormat == "" && i.cachedDiscRelease(viewer.ID, title.Key, variant.Release.ID).Format == "" {
+			unverified = append(unverified, frontend.ReleaseVariant{ID: variant.Release.ID})
 		}
-		if selected.Menus != "none" && (!probe || unverified.Release.ID != "") {
+		if !probe && selected.Menus != "none" {
 			break
 		}
 	}
 	// Issue concrete handles, including when a playback slot also refers to
 	// the same release. The menu and its engine facts belong to that copy.
-	copies := make([]frontend.ReleaseVariant, 0, 2)
+	copies := make([]frontend.ReleaseVariant, 0, len(unverified)+1)
 	if selectedRelease != "" {
 		copies = append(copies, frontend.ReleaseVariant{ID: selectedRelease})
 	}
-	if unverified.Release.ID != "" && unverified.Release.ID != selectedRelease {
-		copies = append(copies, frontend.ReleaseVariant{ID: unverified.Release.ID})
-	}
+	copies = append(copies, unverified...)
 	handles := i.issueVersionHandles(r.Context(), scope, title.Key, copies)
 	if selected.VersionID = handles[selectedRelease]; selected.VersionID != "" {
 		result["disc"] = selected
 	}
-	if handle := handles[unverified.Release.ID]; handle != "" {
-		if warmer, ok := i.discSources.(interface {
-			PrewarmDisc(frontend.PlanRequest, string)
-		}); ok {
+	if warmer, ok := i.discSources.(interface {
+		PrewarmDisc(frontend.PlanRequest, string)
+	}); ok {
+		for _, candidate := range unverified {
+			handle := handles[candidate.ID]
+			if handle == "" {
+				continue
+			}
 			warmer.PrewarmDisc(frontend.PlanRequest{
 				Protocol: "vela", Viewer: viewer, Device: dev, Item: title.Key, Version: handle, Caps: caps,
 				Intent: frontend.PlayIntent{ExactVersion: true, DeclaredCaps: true, Options: frontend.DecideOptions{

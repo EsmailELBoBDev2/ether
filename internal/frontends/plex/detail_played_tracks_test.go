@@ -86,6 +86,7 @@ type playedLab struct {
 	rs     *resolver.Service
 	mgr    *playback.Manager
 	db     *sql.DB
+	probe  func(time.Duration, int64) core.MediaInfo
 	clock  atomic.Int64 // manager and resolver time, unix nanoseconds
 }
 
@@ -109,7 +110,7 @@ var playedAndroid = map[string]string{
 
 func newPlayedLab(t *testing.T, remoteMaxKbps int, sourceSize int64) *playedLab {
 	t.Helper()
-	x := &playedLab{dir: t.TempDir()}
+	x := &playedLab{dir: t.TempDir(), probe: playedProbe}
 	x.cfg = config.Defaults(x.dir)
 	x.cfg.Quality.Profiles = []core.QualityProfile{{Name: "home", MaxHeight: 2160}, {Name: "away", MaxHeight: 1080}}
 	x.cfg.Quality.Default = "home"
@@ -152,7 +153,7 @@ func (x *playedLab) open(t *testing.T) {
 			return resolver.SelectProfileForMedia(x.cfg.Quality, c, u, media)
 		},
 		NativeProbe: func(_ context.Context, s core.MediaSource) (*core.MediaInfo, error) {
-			info := playedProbe(x.title.Runtime, s.Size())
+			info := x.probe(x.title.Runtime, s.Size())
 			return &info, nil
 		},
 	}, x.cfg, playback.Options{SessionSurface: func(surface string) string {
@@ -383,4 +384,45 @@ func TestDetailKeepsPlayedReleaseTracksWhenSearchFails(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestEpisodeDetailsShowTheAudioThatResumes(t *testing.T) {
+	x := newPlayedLab(t, 0, playedLowBitrate)
+	x.title = bbE1
+	x.title.Runtime = 45 * time.Minute
+	x.f.catalog.titles[x.title.Key] = x.title
+	name := x.title.ShowTitle + ".S01E01.1080p.WEB-DL.DUAL.DDP5.1.H.264-GRP"
+	x.setSearch(t, true, []core.Release{{ID: "dual", GUID: "dual", Indexer: "offline", Name: name, Size: playedLowBitrate, PubDate: fixedNow.Add(-time.Hour), NZBURL: "offline", Info: releaseparse.Parse(name)}})
+	x.probe = func(runtime time.Duration, size int64) core.MediaInfo {
+		info := playedProbe(runtime, size)
+		info.Streams[1].Language = "ja"
+		info.Streams = append(info.Streams, core.StreamInfo{Index: 4, Type: "audio", Codec: "aac", Language: "en", Channels: 2})
+		return info
+	}
+	key := x.title.Key.String()
+	path := "/library/metadata/" + key
+	x.detailSubs(t, playedLAN)
+	play := func(offset string) {
+		t.Helper()
+		q := url.Values{"path": {path}, "session": {"played-play"}, "protocol": {"dash"}, "directPlay": {"0"}, "directStream": {"1"}, "hasMDE": {"1"}, "mediaIndex": {"0"}, "offset": {offset}}
+		decision := x.request(t, "/video/:/transcode/universal/decision?"+q.Encode(), playedLAN)
+		if decision.Code != http.StatusOK || !strings.Contains(decision.Body.String(), `languageCode="eng"`) {
+			t.Fatalf("decision: %d %s", decision.Code, decision.Body.String())
+		}
+		if sessions := x.mgr.Sessions(); len(sessions) != 1 || sessions[0].Resolution.Release.ID != "dual" {
+			t.Fatalf("decision did not admit the dual-audio release: %+v", sessions)
+		}
+	}
+	play("0")
+	stop := x.request(t, "/:/timeline?state=stopped&ratingKey="+key+"&key="+path+"&time=120000&duration=2700000&session=played-play", playedLAN)
+	if stop.Code != http.StatusOK {
+		t.Fatalf("timeline: %d %s", stop.Code, stop.Body.String())
+	}
+	for _, phase := range []string{"after stop", "after refresh"} {
+		detail := x.request(t, path, playedLAN)
+		if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `audioCodec="aac"`) {
+			t.Errorf("%s: details should describe the selected English AAC track: %s", phase, detail.Body.String())
+		}
+	}
+	play("120")
 }

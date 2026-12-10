@@ -2738,7 +2738,7 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 		s.searchCache[primaryKey] = pe
 	}
 	s.mu.Unlock()
-	s.InvalidateDetailVariants()
+	s.RefreshDetailVariants()
 	return results, "live-complete"
 }
 
@@ -2791,7 +2791,7 @@ func (s *Service) searchRescueRows(ctx context.Context, req core.SearchRequest, 
 		s.searchCache[key] = searchCacheEntry{results: append([]core.Release(nil), results...), private: private.Hashes(), expires: s.now().Add(s.searchTTL()), refreshed: s.now(), req: req}
 		s.mu.Unlock()
 		if cacheSuffix == "|rescue" {
-			s.InvalidateDetailVariants()
+			s.RefreshDetailVariants()
 		}
 	}
 	return results
@@ -3217,7 +3217,7 @@ func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWri
 	s.searchCache[key] = entry
 	s.mu.Unlock()
 	s.notifyLiveWaiters(key)
-	s.InvalidateDetailVariants()
+	s.RefreshDetailVariants()
 }
 
 // rankCandidates is scoreCandidates with the owner's pinned release id

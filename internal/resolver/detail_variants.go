@@ -188,6 +188,39 @@ func (s *Service) detailVariantTTL(versions []core.ReleaseVariant) time.Duration
 	return ttl
 }
 
+// retainDetailAuto keeps the already shown source while search returns
+// tentative replacements. A new ranked winner can take over once its
+// release is known playable and its streams have been probed.
+func (s *Service) retainDetailAuto(req core.ResolveRequest, previous, next []core.ReleaseVariant) []core.ReleaseVariant {
+	if len(previous) == 0 || !previous[0].Auto {
+		return next
+	}
+	prior := previous[0]
+	if prior.Release.ID == "" || core.IsAutoVersionSelector(prior.Release.ID) ||
+		s.VersionSourceUnavailable(req.Title.Key, prior.Release) {
+		return next
+	}
+	if len(next) == 0 {
+		return previous
+	}
+	auto := next[0]
+	if !auto.Auto || auto.Pinned || auto.Remembered {
+		return next
+	}
+	if auto.Release.ID == prior.Release.ID {
+		if auto.Info.Estimated && !prior.Info.Estimated {
+			next[0].Info = prior.Info
+		}
+		return next
+	}
+	if (auto.Availability == core.VersionInstant || auto.Availability == core.VersionCached) &&
+		!auto.Info.Estimated && auto.Info.HasPlayableMedia() {
+		return next
+	}
+	next[0] = prior
+	return next
+}
+
 func (s *Service) cacheDetailVariants(req core.ResolveRequest, limit int, slots bool, versions []core.ReleaseVariant) {
 	if s == nil || req.Title == nil || len(versions) == 0 {
 		return
@@ -325,6 +358,7 @@ func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, slots bo
 		} else {
 			versions, err = s.variants(ctx, owned, limit)
 		}
+		versions = s.retainDetailAuto(owned, stale, versions)
 		ttl := s.detailVariantTTL(versions)
 		s.bgMu.Lock()
 		entry.pending = false

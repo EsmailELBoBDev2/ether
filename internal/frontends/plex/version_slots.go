@@ -249,8 +249,17 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if id == infoTarget || probedAuto {
 				active = ps
 			}
-			sel := s.mediaTrackSelection(ctx, pr, t, active, facts, stored)
+			slotSelection := stored
+			if !slotSelection.audioSet {
+				selector := v.ID
+				if active == nil && v.Auto && sameRelease {
+					selector = resumedSelector
+				}
+				slotSelection = languageVersionSelection(slotSelection, facts, selector)
+			}
+			sel := s.mediaTrackSelection(ctx, pr, t, active, facts, slotSelection)
 			m.Part[0].Stream = s.issuedStreams(t.Key, streamIK, m.ID, facts, sel, pr.User, pr)
+			projectSelectedAudio(&m, facts, sel, s.audioLanguages(pr.User))
 		}
 		if id == selected {
 			m.Selected = model.Ptr(true)

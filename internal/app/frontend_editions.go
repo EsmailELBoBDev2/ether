@@ -122,6 +122,7 @@ func (s surfaceEditions) Variants(ctx context.Context, req core.ResolveRequest, 
 			req.PlayedSelector = sel
 			relCopy := played
 			req.PlayedReleaseRecord = &relCopy
+			req.ResumePlayback = s.app.playback.ResumeInProgress(ctx, req.User.ID, req.Title.Key)
 		}
 	}
 	variants, err := s.app.resolver.Variants(ctx, req, max)
@@ -212,6 +213,7 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 				req.PlayedSelector = sel
 				relCopy := played
 				req.PlayedReleaseRecord = &relCopy
+				req.ResumePlayback = s.app.playback.ResumeInProgress(ctx, req.User.ID, req.Title.Key)
 			}
 		}
 	}

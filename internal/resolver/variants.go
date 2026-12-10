@@ -39,7 +39,11 @@ func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int
 		// a cold snapshot must never make the client's version menu disappear.
 		return s.VersionSlots(ctx, req, max, true)
 	}
-	return s.variants(ctx, req, max)
+	versions, err := s.variants(ctx, req, max)
+	if err == nil && req.ResumePlayback {
+		s.presentResumeAuto(req, versions)
+	}
+	return versions, err
 }
 
 func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int) ([]core.ReleaseVariant, error) {

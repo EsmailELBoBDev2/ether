@@ -953,6 +953,10 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			req.PlayedSelector = resumed.selector
 			relCopy := resumed.rel
 			req.PlayedReleaseRecord = &relCopy
+			if singleDetail && s.state() != nil {
+				status, err := s.state().Get(ctx, pr.User.ID, t.Key)
+				req.ResumePlayback = err == nil && status.ViewOffset > 0
+			}
 		}
 		if !frontend.IsExplicitVersionSlotSelector(req.PlayedSelector) {
 			req.PresentedAudioLanguages = language.ProbedAudioLanguages(info)
@@ -1089,8 +1093,32 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		info, stored = subtitleInfoForPart(info, stored, m.Part[0].ID)
 		sel := s.mediaTrackSelection(ctx, pr, t, ps, info, stored)
 		m.Part[0].Stream = s.issuedStreams(t.Key, ik, m.ID, info, sel, pr.User, pr)
+		if withStreams && !sessionMedia {
+			projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User))
+		}
 	}
 	return []model.Media{m}, "", info
+}
+
+// projectSelectedAudio keeps the summary and Part in sync with the selected
+// stream, even when the file's default or largest track is another language.
+func projectSelectedAudio(m *model.Media, info frontend.MediaInfo, sel selection, languages []string) {
+	if info.Estimated {
+		return
+	}
+	pos := sel.audio
+	if !sel.audioSet || pos < 0 {
+		pos = pickAudio(info, languages)
+	}
+	if pos < 0 || pos >= len(info.Streams) || info.Streams[pos].Type != "audio" {
+		return
+	}
+	audio := &info.Streams[pos]
+	m.AudioChannels, m.AudioCodec, m.AudioProfile = audio.Channels, plexCodec(audio.Codec), audioProfile(audio)
+	if m.AudioCodec == "dca" && m.AudioProfile == "ma" {
+		m.AudioCodec = "dca-ma"
+	}
+	m.Part[0].AudioProfile = m.AudioProfile
 }
 
 // partFileName is the virtual file name shown in "Get Info".

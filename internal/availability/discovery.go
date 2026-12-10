@@ -34,7 +34,7 @@ func evidenceWindow(t core.Title, now time.Time, cfg config.Availability) bool {
 			return !cfg.DisableMovieEvidenceGate && age < time.Duration(cfg.EffectiveMovieEvidenceDays())*24*time.Hour
 		}
 	case core.TypeEpisode:
-		return cfg.ModeFor(hiddenShows) == config.ModePlayable && t.Released.After(now.UTC().Truncate(24*time.Hour).Add(-24*time.Hour))
+		return cfg.ModeFor(hiddenShows) == config.ModePlayable && t.Released.After(initialEpisodeGateCutoff(now))
 	case core.TypeShow:
 		if cfg.ModeFor(hiddenShows) != config.ModePlayable {
 			return false
@@ -47,6 +47,12 @@ func evidenceWindow(t core.Title, now time.Time, cfg config.Availability) bool {
 // showEvidence is how long a newly premiered series container needs a
 // playable child. Episodes have their own persistent cutoff.
 const showEvidence = 24 * time.Hour
+
+func initialEpisodeGateCutoff(now time.Time) time.Time {
+	// Include yesterday's date-only metadata on the first run. A midnight
+	// UTC timestamp can be more than a day old by the local air time.
+	return now.UTC().Truncate(24 * time.Hour).Add(-24*time.Hour - time.Second)
+}
 
 func (input discoverySnapshot) needsEvidence(t core.Title) bool {
 	if t.Type == core.TypeEpisode && !input.episodeGateCutoff.IsZero() {

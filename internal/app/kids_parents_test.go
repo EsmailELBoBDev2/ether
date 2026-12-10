@@ -69,7 +69,6 @@ func newParentsFixture(t *testing.T) *parentsFixture {
 	return f
 }
 
-
 func (f *parentsFixture) ownerCall(method, path, body string) *httptest.ResponseRecorder {
 	f.t.Helper()
 	return doAdminAPI(f.t, f.a, method, "/api"+path, body)

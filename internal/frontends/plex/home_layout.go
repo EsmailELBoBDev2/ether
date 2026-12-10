@@ -116,8 +116,8 @@ func (s *Server) movedHomeContinue(ctx context.Context, pr *Request) bool {
 }
 
 const (
-	movedContinueHubID   = "home.ether.continue"
-	movedContinueItemURL = "/hubs/home/resume"
+	movedContinueHubID   = "home.ether.started"
+	movedContinueItemURL = "/hubs/items/" + movedContinueHubID
 )
 
 // Project the reordered row as an ordinary shelf so the TV app can use

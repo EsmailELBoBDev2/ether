@@ -20,6 +20,7 @@ import {
   hasReleaseQuality,
   qualityLabel,
   releaseConsole,
+  releaseReasonLabel,
   type Pin,
 } from "../../lib/releases";
 import { ReleaseSearch } from "./Search";
@@ -204,7 +205,9 @@ export function PinnedTab() {
                 <span className="block">
                   <PinStatusBadge pin={p} />
                   {p.lastReason ? (
-                    <span className="mt-1 block text-xs text-fg-muted">{p.lastReason}</span>
+                    <span className="mt-1 block text-xs text-fg-muted">
+                      {releaseReasonLabel(p.lastReason)}
+                    </span>
                   ) : null}
                   {p.lastStatus ? (
                     <span className="block text-[11px] text-fg-subtle">

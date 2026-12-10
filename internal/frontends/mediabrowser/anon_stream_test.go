@@ -197,7 +197,7 @@ func TestAnonymousHLSStreamRidesSession(t *testing.T) {
 	r := httptest.NewRequest("GET", "/jellyfin/Videos/"+ids.RatingKeyGUID(5)+"/master.m3u8", nil)
 	r.Header.Set("X-Test-IP", "192.0.2.1")
 	inst.Handler().ServeHTTP(w, r)
-	if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/jellyfin/sessions/media/session-1/scoped/index.m3u8" {
+	if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/jellyfin"+videoHLSURL(ids.RatingKeyGUID(5), "/sessions/media/session-1/scoped/index.m3u8") {
 		t.Fatalf("anonymous HLS = %d %q", w.Code, w.Header().Get("Location"))
 	}
 	if len(state.startedTo) != 1 || state.startedTo[0] != "session-1" {
@@ -332,7 +332,7 @@ func TestServeAliasSessionReusesActiveHLSMaster(t *testing.T) {
 	r.Header.Set("X-Emby-Device-Id", "tablet")
 	w := httptest.NewRecorder()
 	inst.Handler().ServeHTTP(w, r)
-	if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/jellyfin/sessions/media/hls-session/scoped/master.m3u8" || startCalls != 0 {
+	if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/jellyfin"+videoHLSURL(ids.RatingKeyGUID(5), "/sessions/media/hls-session/scoped/master.m3u8") || startCalls != 0 {
 		t.Fatalf("HLS alias = %d loc=%q startCalls=%d, want 307 without restarting stream", w.Code, w.Header().Get("Location"), startCalls)
 	}
 }

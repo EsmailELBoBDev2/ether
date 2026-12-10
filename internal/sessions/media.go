@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/streamgrant"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -1035,6 +1037,15 @@ func (b *Broker) serveMedia(protocol frontend.Protocol, access *frontend.Session
 
 // serveMediaAt allows a broker-owned wrapper to keep live playlist resources
 // on its own authorized path. Empty base preserves the existing media URLs.
+func mediaBrowserHLSItemMatches(session frontend.Session, wireID string) bool {
+	if session.Channel != "" {
+		channel, err := ids.StringGUID(ids.Channel, session.Channel)
+		return err == nil && strings.EqualFold(strings.ReplaceAll(wireID, "-", ""), channel)
+	}
+	item, err := ids.ParseRatingKeyGUID(wireID)
+	return err == nil && item == session.Item
+}
+
 func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.SessionAccess, w http.ResponseWriter, r *http.Request, liveBase string) {
 	var lost func()
 	defer func() {
@@ -1137,6 +1148,17 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	if protocol != "" && s.public.Protocol != protocol {
 		http.NotFound(w, r)
 		return
+	}
+	if protocol == "jellyfin" || protocol == "emby" {
+		query := r.URL.Query()
+		if item := query.Get(frontend.MediaBrowserHLSItemParam); item != "" {
+			peer, _ := netip.ParseAddr(s.caps.ClientIP)
+			if !mediaBrowserHLSItemMatches(s.public, item) ||
+				peer.IsValid() && peer.Unmap().String() != query.Get(frontend.MediaBrowserHLSPeerParam) {
+				http.NotFound(w, r)
+				return
+			}
+		}
 	}
 	if access != nil && (access.Owner || access.Viewer == nil || access.Viewer.ID != s.public.ViewerID || access.Protocol == "" || access.Device.ID == "" || access.Device.ID != s.public.Device.ID) {
 		http.NotFound(w, r)

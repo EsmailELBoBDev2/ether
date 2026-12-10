@@ -785,6 +785,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						url = prefix + url
 					}
 				}
+				if format == frontend.StreamHLS {
+					url = videoHLSURL(videoHLSItem(key, channel), url)
+				}
 				if channel != "" {
 					if session.Media != nil {
 						media = *session.Media
@@ -1069,7 +1072,7 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	media = defaultLiveMediaInfo(media)
 	source := i.mediaSourceDTO(wireID, media)
-	i.shapeLiveMediaSource(source, wireID, channelName, session.ID, url, media, true)
+	i.shapeLiveMediaSource(source, wireID, channelName, session.ID, videoHLSURL(videoHLSItem(0, channel), url), media, true)
 	i.mediaSourceDialect(source)
 	if i.protocol == "emby" {
 		i.embyMediaSourceDTO(source, wireID, media)
@@ -1141,7 +1144,7 @@ func (i *instance) liveStreamsMediaInfo(w http.ResponseWriter, r *http.Request) 
 		}
 		media = defaultLiveMediaInfo(media)
 		source := i.mediaSourceDTO(id, media)
-		i.shapeLiveMediaSource(source, id, "", streamID, url, media, true)
+		i.shapeLiveMediaSource(source, id, "", streamID, videoHLSURL(id, url), media, true)
 		i.mediaSourceDialect(source)
 		if i.protocol == "jellyfin" {
 			i.jellyfinMediaSourceDTO(source, media, true)
@@ -1390,6 +1393,11 @@ func (i *instance) playbackRoutes() error {
 		}
 		if i.protocol == "jellyfin" {
 			if err := i.router.Handle(method, hlsRenditionAlias, http.HandlerFunc(i.streamAlias)); err != nil {
+				return err
+			}
+		}
+		for _, pattern := range []string{videoHLSSegments, videoHLSLegacy, videoHLSJoined} {
+			if err := i.router.Handle(method, pattern, http.HandlerFunc(i.serveVideoHLS)); err != nil {
 				return err
 			}
 		}

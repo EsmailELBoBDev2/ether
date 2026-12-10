@@ -57,6 +57,13 @@ var publicRoutesAllowlist = map[route.Route]bool{
 	{Method: "HEAD", Pattern: "/sessions/lazy/{path...}"}:                   true,
 	{Method: "GET", Pattern: "/sessions/media/{path...}"}:                   true,
 	{Method: "HEAD", Pattern: "/sessions/media/{path...}"}:                  true,
+	// These media routes redeem a broker grant rather than an account token.
+	{Method: "GET", Pattern: videoHLSSegments}:  true,
+	{Method: "HEAD", Pattern: videoHLSSegments}: true,
+	{Method: "GET", Pattern: videoHLSLegacy}:    true,
+	{Method: "HEAD", Pattern: videoHLSLegacy}:   true,
+	{Method: "GET", Pattern: videoHLSJoined}:    true,
+	{Method: "HEAD", Pattern: videoHLSJoined}:   true,
 }
 
 // anonymousStreamRoutes are the media stream aliases a client may request
@@ -200,6 +207,13 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rt.Pattern == "/Videos/{id}/{name}" && r.URL.Query().Has(videoHLSGrant) {
+			switch strings.ToLower(r.PathValue("name")) {
+			case "master.m3u8", "main.m3u8":
+				i.serveVideoHLS(w, r)
+				return
+			}
+		}
 		if rt.Pattern == hlsRenditionAlias && hlsRenditionResource(r) == "" ||
 			anonymousStreamRoutes[rt] && rt.Pattern != hlsRenditionAlias && !validStreamAlias(r.PathValue("id"), r.PathValue("name")) {
 			mediaBrowserError(w, r, http.StatusNotFound)

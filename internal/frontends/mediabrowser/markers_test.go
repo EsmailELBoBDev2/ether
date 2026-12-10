@@ -115,6 +115,17 @@ func TestRokuFirstPlayWarmsRemoteSegments(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"Type":"Intro"`) || !strings.Contains(w.Body.String(), `"Type":"Outro"`) {
 		t.Fatalf("first-play segments missing: %d %s", w.Code, w.Body.String())
 	}
+	if w := get("/items/" + id + "/intros"); w.Code != 200 {
+		t.Fatalf("pre-roll response: %d %s", w.Code, w.Body.String())
+	}
+	if w := get("/Items/" + id + "?fields=Chapters,Trickplay"); w.Code != 200 {
+		t.Fatalf("playback detail after pre-roll: %d %s", w.Code, w.Body.String())
+	}
+	select {
+	case <-warmer.started:
+	default:
+		t.Fatal("fresh play did not start the marker warm at item detail")
+	}
 }
 
 func TestRokuMediaSegmentDiscovery(t *testing.T) {

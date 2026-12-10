@@ -22,9 +22,10 @@ type rokuSegmentKey struct {
 }
 
 type rokuSegmentSource struct {
-	media   frontend.MediaInfo
-	version string
-	expires time.Time
+	media       frontend.MediaInfo
+	version     string
+	expires     time.Time
+	playPending bool
 }
 
 type rokuSegmentSources struct {
@@ -32,8 +33,7 @@ type rokuSegmentSources struct {
 	items *lru.Cache[rokuSegmentKey, rokuSegmentSource]
 }
 
-// Roku uses these fields both on detail screens and when loading the
-// player. Only its segment request confirms that playback is starting.
+// Roku uses these fields both on detail screens and when loading the player.
 func rokuSegmentDetail(r *http.Request) bool {
 	if !isJellyfinRoku(device(r)) {
 		return false
@@ -42,19 +42,43 @@ func rokuSegmentDetail(r *http.Request) bool {
 	return len(fields) == 2 && fields["chapters"] && fields["trickplay"]
 }
 
-func (i *instance) stageRokuSegments(r *http.Request, v *frontend.Viewer, wireID string, dto map[string]any, media frontend.MediaInfo, version string) {
+func (i *instance) noteRokuPreroll(r *http.Request, detail frontend.ItemDetail) {
+	warmer, ok := i.host.SkipMarkers.(frontend.RemoteMarkerWarmer)
+	if !ok || !warmer.CanWarmMarkers(detail.Title) {
+		return
+	}
+	v := detailViewer(r, i)
+	if v == nil {
+		return
+	}
+	key := rokuSegmentKey{v.ID, device(r).ID, strings.ToLower(r.PathValue("id"))}
+	i.rokuSegments.set(key, rokuSegmentSource{playPending: true, expires: time.Now().Add(rokuSegmentSourceTTL)})
+}
+
+func (i *instance) stageRokuSegments(r *http.Request, v *frontend.Viewer, wireID string, dto map[string]any, media frontend.MediaInfo, version string, title frontend.Title, warmer frontend.RemoteMarkerWarmer) {
 	sources, _ := dto["MediaSources"].([]any)
 	if len(sources) == 0 {
 		return
 	}
 	sources[0].(map[string]any)["HasSegments"] = true
 	key := rokuSegmentKey{v.ID, device(r).ID, strings.ToLower(wireID)}
-	i.rokuSegments.mu.Lock()
-	defer i.rokuSegments.mu.Unlock()
-	if i.rokuSegments.items == nil {
-		i.rokuSegments.items = lru.New(lru.Options[rokuSegmentKey, rokuSegmentSource]{MaxEntries: 128})
+	previous := i.rokuSegments.set(key, rokuSegmentSource{media: media, version: version, expires: time.Now().Add(rokuSegmentSourceTTL)})
+	// The pre-roll query identifies a fresh play. A detail read alone is
+	// ambiguous, so let /MediaSegments start the work on other paths.
+	if previous.playPending && time.Now().Before(previous.expires) && media.Duration > 0 && !media.Estimated {
+		warmer.WarmMarkers(title, media)
 	}
-	i.rokuSegments.items.Add(key, rokuSegmentSource{media, version, time.Now().Add(rokuSegmentSourceTTL)})
+}
+
+func (s *rokuSegmentSources) set(key rokuSegmentKey, source rokuSegmentSource) rokuSegmentSource {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.items == nil {
+		s.items = lru.New(lru.Options[rokuSegmentKey, rokuSegmentSource]{MaxEntries: 128})
+	}
+	previous, _ := s.items.Peek(key)
+	s.items.Add(key, source)
+	return previous
 }
 
 func (i *instance) rokuSegmentMarkers(r *http.Request, v *frontend.Viewer, key frontend.RatingKey, detail frontend.ItemDetail) []frontend.Marker {
@@ -73,7 +97,7 @@ func (i *instance) rokuSegmentMarkers(r *http.Request, v *frontend.Viewer, key f
 		source, _ = i.rokuSegments.items.Get(scope)
 	}
 	i.rokuSegments.mu.Unlock()
-	if !time.Now().Before(source.expires) {
+	if source.playPending || !time.Now().Before(source.expires) {
 		return markers
 	}
 

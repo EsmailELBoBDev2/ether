@@ -164,11 +164,15 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 		original := next
 		cached := i.pages.wrap(next, i.host.PageFreshness, i.warmCachedDetail)
 		next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if i.protocol == "jellyfin" && (rt.Pattern == "/Items/{id}" || rt.Pattern == "/Users/{userId}/Items/{id}") && rokuSegmentDetail(r) {
+			if i.protocol == "jellyfin" {
 				if _, ok := i.host.SkipMarkers.(frontend.RemoteMarkerWarmer); ok {
-					// A cached body cannot stage the current source for segments.
-					original.ServeHTTP(w, r)
-					return
+					detail := rt.Pattern == "/Items/{id}" || rt.Pattern == "/Users/{userId}/Items/{id}"
+					preroll := rt.Pattern == "/Items/{id}/Intros" || rt.Pattern == "/Users/{userId}/Items/{id}/Intros"
+					if (detail && rokuSegmentDetail(r)) || (preroll && isJellyfinRoku(device(r))) {
+						// These requests must stage the current source or mark a fresh play.
+						original.ServeHTTP(w, r)
+						return
+					}
 				}
 			}
 			if !publicRoutesAllowlist[rt] {

@@ -1,7 +1,8 @@
+import { ConsoleAvatar } from "../../components/ConsoleImage";
 import { SubtabNav } from "../../components/layout";
 import { Drawer } from "../../components/Drawer";
 import { DashboardPanel } from "@braedonsaunders/appkit-dashboard/primitives";
-import { Avatar, Badge, Button, EmptyState, Slider, toast, cn } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, EmptyState, Slider, toast, cn } from "@braedonsaunders/appkit-ui";
 import {
   Brain,
   CalendarRange,
@@ -711,7 +712,7 @@ export function TasteView({
                     .slice(0, 8)
                     .map((p) => (
                       <li key={p.id} className="flex items-center gap-3">
-                        <Avatar src={p.image} name={p.name} size={30} />
+                        <ConsoleAvatar src={p.image} name={p.name} size={30} />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm text-fg">{p.name}</span>
                           <span className="block text-xs text-fg-muted">{p.role}</span>

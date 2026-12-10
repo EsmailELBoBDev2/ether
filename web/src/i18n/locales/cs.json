@@ -12668,5 +12668,7 @@
     "many": "{count} šablony",
     "one": "{count} šablona",
     "other": "{count} šablon"
-  }
+  },
+  "m_07d3541dc5e249": "Přístup k síti je v tomto náhledu vypnutý.",
+  "m_19a1dc6081b5c6": "Před instalací tento modul znovu zkontrolujte."
 }

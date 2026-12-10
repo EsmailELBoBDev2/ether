@@ -12108,5 +12108,7 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} malli",
     "other": "{count} mallia"
-  }
+  },
+  "m_07d3541dc5e249": "Verkkoyhteys on pois käytöstä tässä esikatselussa.",
+  "m_19a1dc6081b5c6": "Tarkista tämä lisäosa uudelleen ennen asennusta."
 }

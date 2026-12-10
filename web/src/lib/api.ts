@@ -230,8 +230,8 @@ export const API_BASE = "/ether/api";
 /** True for URLs on this console's own API, the only place the session goes. */
 export function isConsoleApiUrl(url: string): boolean {
   try {
-    const u = new URL(url, window.location.href);
-    return u.origin === window.location.origin && u.pathname.startsWith(API_BASE + "/");
+    const u = new URL(url, globalThis.location.href);
+    return u.origin === globalThis.location.origin && u.pathname.startsWith(API_BASE + "/");
   } catch {
     return false;
   }
@@ -379,6 +379,54 @@ export function imageNeedsFetch(src: string | null | undefined): boolean {
 /** Fetch an authenticated console image, keeping the response headers. */
 export async function apiImage(url: string, signal?: AbortSignal): Promise<Response> {
   const res = await fetch(url, { headers: authHeaders({}, isConsoleApiUrl(url)), signal });
+  if (!res.ok)
+    throw new ApiError(
+      res.status,
+      "http",
+      t("Image request failed ({status})", { status: res.status }),
+    );
+  return res;
+}
+
+// TMDB is the only external image origin the console loads directly.
+function remoteArtworkSource(src: string, includeTMDB = false): string | undefined {
+  if (!globalThis.location) return;
+  try {
+    const url = new URL(src, globalThis.location.href);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    if (
+      url.origin === globalThis.location.origin ||
+      (!includeTMDB && url.origin === "https://image.tmdb.org")
+    )
+      return;
+    return url.href;
+  } catch {
+    return;
+  }
+}
+
+export function consoleImageNeedsFetch(src: string | null | undefined): boolean {
+  return Boolean(src && (remoteArtworkSource(src) || imageNeedsFetch(src)));
+}
+
+/** Load remote artwork through Ether, with the same session and CSRF headers as JSON calls. */
+export async function consoleImage(
+  src: string,
+  signal?: AbortSignal,
+  resourceToken?: string,
+): Promise<Response> {
+  const remote = remoteArtworkSource(src, resourceToken !== undefined);
+  if (!remote && !resourceToken) return apiImage(src, signal);
+  const withSession = Boolean(remote) || isConsoleApiUrl(src);
+  const headers = resourceToken && withSession ? { [SESSION_HEADER]: resourceToken } : undefined;
+  const request: RequestInit = remote
+    ? { method: "POST", body: JSON.stringify({ url: remote }), headers, signal }
+    : { headers, signal };
+  const res = await fetch(remote ? API_BASE + "/image/remote" : src, {
+    ...request,
+    redirect: "error",
+    headers: authHeaders(request, withSession),
+  });
   if (!res.ok)
     throw new ApiError(
       res.status,
@@ -970,6 +1018,8 @@ export function errorMessage(err: unknown): string {
     if (err.code === "cache_resume_warming_disabled") return t("Enable resume warming first.");
     if (err.code === "playback_active") return t("Stop playback before clearing the cache.");
     if (err.code === "self_library_rule") return t("A library cannot use itself in a rule.");
+    if (err.code === "plugin_review_changed")
+      return t("Review this plugin again before installing it.");
     if (err.code === "operator_policy") return t("Disabled by operator policy");
     if (err.code === "plex_required")
       return t("Create an owner account, or connect Plex, before finishing.");

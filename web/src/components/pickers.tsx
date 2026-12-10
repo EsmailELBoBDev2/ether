@@ -1,5 +1,5 @@
+import { ConsoleAvatar } from "./ConsoleImage";
 import {
-  Avatar,
   Badge,
   Button,
   Input,
@@ -525,7 +525,7 @@ export function LookupPicker({
               variant="secondary"
               className="gap-1 py-1 pl-1 pr-1.5 text-xs font-medium text-fg"
             >
-              {kind === "person" ? <Avatar src={v.image} name={v.name} size={18} /> : null}
+              {kind === "person" ? <ConsoleAvatar src={v.image} name={v.name} size={18} /> : null}
               {v.name}
               <button
                 type="button"

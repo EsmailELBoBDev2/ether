@@ -12108,5 +12108,7 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} Vorlage",
     "other": "{count} Vorlagen"
-  }
+  },
+  "m_07d3541dc5e249": "Der Netzwerkzugriff ist in dieser Vorschau ausgeschaltet.",
+  "m_19a1dc6081b5c6": "Prüfe dieses Plugin erneut, bevor du es installierst."
 }

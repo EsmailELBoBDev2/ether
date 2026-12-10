@@ -1697,7 +1697,7 @@ export function createPluginsMock(): {
           404,
         );
       }
-      return json(prev);
+      return json({ ...prev, reviewFingerprint: "0".repeat(64) });
     }
     if (method === "POST" && seg[1] === "install" && seg.length === 2) {
       const options =

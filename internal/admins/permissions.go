@@ -141,6 +141,10 @@ func Permission(method, pattern string) string {
 		if tail == "vault/import" || strings.HasPrefix(tail, "vault/import/") {
 			return OwnerOnly
 		}
+	case "image":
+		if method == http.MethodPost && tail == "remote" {
+			return ConsoleRead
+		}
 	case "collections":
 		// Saving a personal favorite requires access to the list.
 		if method == http.MethodPut && tail == "{id}/favorite" {

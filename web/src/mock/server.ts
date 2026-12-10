@@ -4277,6 +4277,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
   let uploadedPosters = 24;
   async function handle(method: string, url: URL, body: unknown): Promise<Response> {
     const p = url.pathname.replace(/^\/ether\/api/, "");
+    if (method === "POST" && p === "/image/remote") {
+      return new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="96"><rect width="64" height="96" fill="#52525b"/></svg>',
+        { headers: { "Content-Type": "image/svg+xml" } },
+      );
+    }
     if (method === "POST" && p === "/metadata/manual-titles/link-preview") {
       const link = (body as { url?: string }).url ?? "";
       if (!/^https?:\/\//i.test(link)) return err(400, "invalid_title_link", "Invalid URL");

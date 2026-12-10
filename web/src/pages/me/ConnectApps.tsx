@@ -1,3 +1,4 @@
+import { ConsoleImage } from "../../components/ConsoleImage";
 import { CopyButton } from "../../components/CopyButton";
 import { useEffect, useId, useState } from "react";
 import { Button, Dialog, Input, Label, buttonVariants } from "@braedonsaunders/appkit-ui";
@@ -151,7 +152,7 @@ function ConnectAppsSession({ base, token }: { base: string; token: string }) {
               ) : id === "stremio" ? (
                 <StremioMark />
               ) : isSafeLogo(adapters[id]?.logo) ? (
-                <img
+                <ConsoleImage
                   src={adapters[id]?.logo}
                   alt=""
                   aria-hidden

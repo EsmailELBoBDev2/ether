@@ -1207,8 +1207,10 @@ describe("Play timeline drawer", () => {
   });
 
   it("renders plugin item artwork on Activity Viewing and omits clipped text in w-8 fallback thumbnails", async () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
     setToken("owner-tok");
     const calls: string[] = [];
+    const artworkRequests: unknown[] = [];
     const pluginSummary = {
       plays: 2,
       watchedMs: 3_600_000,
@@ -1237,9 +1239,13 @@ describe("Play timeline drawer", () => {
     };
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         calls.push(url);
+        if (url.endsWith("/image/remote")) {
+          artworkRequests.push(JSON.parse(String(init?.body)));
+          return new Response("artwork", { headers: { "Content-Type": "image/jpeg" } });
+        }
         if (url.endsWith("/catalog/title/9005000000092613")) {
           return new Response(
             JSON.stringify({
@@ -1281,8 +1287,10 @@ describe("Play timeline drawer", () => {
     expect(screen.getByText("Unknown Plugin Track")).toBeInTheDocument();
 
     await waitFor(() => {
-      const img = view.container.querySelector('img[src="https://art.example/dsotm-cover.jpg"]');
-      expect(img).not.toBeNull();
+      expect(artworkRequests).toContainEqual({ url: "https://art.example/dsotm-cover.jpg" });
+      expect(
+        view.container.querySelector('img[src="https://art.example/dsotm-cover.jpg"]'),
+      ).toBeNull();
     });
     expect(calls.some((u) => u.endsWith("/catalog/title/9005000000092613"))).toBe(true);
     // The fallback w-8 thumbnail for Unknown Plugin Track must not duplicate/clip the label text inside the thumb box.

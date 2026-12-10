@@ -103,6 +103,7 @@ export function InstallDrawer({
         form.append(
           "options",
           JSON.stringify({
+            reviewFingerprint: preview.reviewFingerprint,
             grants: {
               viewers,
               folders,
@@ -122,6 +123,7 @@ export function InstallDrawer({
         installed = await apiFetch<PluginSummary>("/plugins/install", {
           method: "POST",
           body: JSON.stringify({
+            reviewFingerprint: preview.reviewFingerprint,
             url: url.trim(),
             lan: lan || undefined,
             grants: {

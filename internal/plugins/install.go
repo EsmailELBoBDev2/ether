@@ -4,16 +4,21 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/plugins/pkgdigest"
 	"github.com/braedonsaunders/ether/internal/stremio"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,6 +63,7 @@ type Preview struct {
 	// Icon is a browser-loadable URL or rasterized PNG data URI for preview.
 	Icon                 string   `json:"icon,omitempty"`
 	PermissionLines      []string `json:"permissions"`
+	ReviewFingerprint    string   `json:"reviewFingerprint"`
 	NeedsViewers         bool     `json:"needsViewers"`
 	NeedsFolders         bool     `json:"needsFolders"`
 	NeedsOperatorHosts   bool     `json:"needsOperatorHosts,omitempty"`
@@ -73,6 +79,26 @@ type Preview struct {
 	manifestRaw          json.RawMessage
 	resolvedSettings     json.RawMessage
 	resolvedStrings      map[string]map[string]string
+}
+
+// InstallReviewMessage tells an owner how to recover from a changed preview.
+const InstallReviewMessage = "Review this plugin again before installing it."
+
+// PackageDigest covers the loaded manifest and files used by Install.
+func (p *Preview) PackageDigest() string {
+	h := sha256.New()
+	write := func(data []byte) {
+		var size [8]byte
+		binary.BigEndian.PutUint64(size[:], uint64(len(data)))
+		h.Write(size[:])
+		h.Write(data)
+	}
+	write(p.manifestRaw)
+	for _, name := range slices.Sorted(maps.Keys(p.files)) {
+		write([]byte(name))
+		write(p.files[name])
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // IsGitHubURL classifies a github.com repo URL.
@@ -666,6 +692,17 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 		p.InstalledVersion = cur.Version
 		p.AddedPermissions = m.permissionDiff(cur.Manifest, man)
 	}
+	review, err := json.Marshal(struct {
+		Package, Kind, URL                    string
+		Permissions, LocalHosts, PendingHosts []string
+		AddedPermissions                      []string
+		LAN, Verified                         bool
+	}{p.PackageDigest(), src.Kind, src.URL, p.PermissionLines, p.LocalHosts, p.PendingOperatorHosts,
+		p.AddedPermissions, src.LAN, p.Verified})
+	if err != nil {
+		return nil, err
+	}
+	p.ReviewFingerprint = digestOf(review)
 	return p, nil
 }
 

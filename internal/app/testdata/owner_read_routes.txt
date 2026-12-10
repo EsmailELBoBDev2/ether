@@ -31,6 +31,7 @@ admin/admin.go routes GET /api/logs/stream | read
 admin/admin.go routes GET /api/maintenance | read
 admin/admin.go routes GET /api/me | read
 admin/admin.go routes GET /api/me/apps | read
+admin/admin.go routes GET /api/me/apps/{surface}/logo | derived
 admin/admin.go routes GET /api/me/devices | read
 admin/admin.go routes GET /api/me/favorite-episode-alert | read
 admin/admin.go routes GET /api/me/favorites-mirror | read

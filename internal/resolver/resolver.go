@@ -401,7 +401,6 @@ type Service struct {
 	seaDexKeyMiss    map[string]time.Time
 	seaDexFail       map[int64]time.Time
 
-
 	// chapters remembers which release groups ship chapter marks
 	// (chapter_groups.go).
 	chapters chapterLearning

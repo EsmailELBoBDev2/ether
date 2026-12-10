@@ -102,10 +102,9 @@ func splitContinueHomeScope(pr *Request, q url.Values) bool {
 	if !q.Has("contentDirectoryID") {
 		return false
 	}
+	fields := strings.Split(q.Get("excludeFields"), ",")
 	return metadataOptionOn(q.Get("excludeContinueWatching")) ||
-		(q.Get("excludeElements") != "" &&
-			slices.Contains(strings.Split(q.Get("excludeFields"), ","), "file") &&
-			slices.Contains(strings.Split(q.Get("excludeFields"), ","), "tagline"))
+		q.Get("excludeElements") != "" && slices.Contains(fields, "file") && slices.Contains(fields, "tagline")
 }
 
 func (s *Server) movedHomeContinue(ctx context.Context, pr *Request) bool {
@@ -145,6 +144,11 @@ func projectMovedHomeRows(rows []model.Hub, served map[string]frontend.Hub) {
 			return
 		}
 	}
+}
+
+// A TV can refresh by the previous identifier after the owner moves the row.
+func homeHubSelected(selected map[string]bool, id string) bool {
+	return selected[id] || id == movedContinueHubID && selected["home.continue"]
 }
 
 // homeProgressSpecs selects the two progress rows before the screen batches

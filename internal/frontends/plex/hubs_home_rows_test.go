@@ -477,8 +477,10 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 				t.Errorf("%s native deck %q = %v", product, query, got)
 			}
 		}
-		if got := hubIDs(t, f.get(t, "/hubs/promoted?pinnedContentDirectoryID=1&identifier="+movedContinueHubID, headers...).Body.Bytes()); !slices.Equal(got, []string{movedContinueHubID}) {
-			t.Errorf("%s selected shelf = %v", product, got)
+		for _, id := range []string{movedContinueHubID, "home.continue"} {
+			if got := hubIDs(t, f.get(t, "/hubs/promoted?pinnedContentDirectoryID=1&identifier="+id, headers...).Body.Bytes()); !slices.Equal(got, []string{movedContinueHubID}) {
+				t.Errorf("%s selected shelf %q = %v", product, id, got)
+			}
 		}
 
 		if got := hubIDs(t, f.get(t, "/hubs/continueWatching?contentDirectoryID=1", headers...).Body.Bytes()); !slices.Equal(got, []string{"continueWatching"}) {

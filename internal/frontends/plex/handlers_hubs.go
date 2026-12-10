@@ -900,7 +900,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 			projectMovedHomeRows(mc.Hub, served)
 		}
 		if selected != nil {
-			mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return !selected[row.HubIdentifier] })
+			mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return !homeHubSelected(selected, row.HubIdentifier) })
 		}
 	} else {
 		mc.Hub = heroReadyHomeHubs(pr, mc.Hub)

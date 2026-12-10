@@ -1283,7 +1283,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			if ref, ok := renamed[id]; ok {
 				producerID = ref.hub
 			}
-			return !selected[id] && !selected[producerID] && !selected[layoutIDs[producerID]]
+			return !homeHubSelected(selected, id) && !selected[producerID] && !selected[layoutIDs[producerID]]
 		})
 	}
 	pageScopedHubs(pr, mc)

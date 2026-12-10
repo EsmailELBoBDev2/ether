@@ -74,10 +74,8 @@ func (i *instance) refillDetailSearch(r *http.Request, title frontend.Title) {
 // mirrors the Plex frontend's own "Auto" entry.
 const autoVersionName = "Auto"
 
-// mediaSourceName builds the picker name for one variant from facts the
-// release already carries: resolution + source + codec/HDR, then audio, then
-// size, e.g. "2160p WEB-DL HEVC DV · TrueHD 7.1 · 18.4 GB". It never names
-// the release group or a file path.
+// mediaSourceName uses the shared menu label when the resolver supplies one.
+// Legacy sources without a label are described by their release facts.
 func mediaSourceName(v frontend.ReleaseVariant) string {
 	if label := quality.VariantLabel(v); v.Label != "" && label != "" {
 		return label

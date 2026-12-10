@@ -648,6 +648,34 @@ func TestVersionSlotHonorsIssuedReleaseAfterRerank(t *testing.T) {
 	}
 }
 
+func TestVersionCopyRetryUsesOriginalLanguageForUntaggedRelease(t *testing.T) {
+	cfg := testCfg()
+	cfg.Quality.Rules = nil
+	cfg.Quality.Default, cfg.Quality.DefaultAway = "4K", "4K"
+	shown := rel("missing", "The.Signal.1999.2160p.BDRemux.HDR10.HEVC.TrueHD-GRP", 42000)
+	backup := rel("backup", "The.Signal.1999.2160p.WEB-DL.HDR10.HEVC.DDP-PEER", 17000)
+	idx := &fakeIndexer{releases: []core.Release{
+		shown,
+		rel("lower", "The.Signal.1999.1080p.BDRemux.HDR10.HEVC.Eng-GRP", 27000),
+		rel("wrong-hdr", "The.Signal.1999.2160p.BDRemux.DV.HEVC.Eng-GRP", 41000),
+		rel("wrong-language", "The.Signal.1999.2160p.BDRemux.HDR10.HEVC.French-GRP", 40000),
+		backup,
+	}}
+	svc := New(idx, fakeHealth{}, nil, cfg, Options{})
+	defer svc.Close()
+	title := matrixTitle()
+	title.Language = "en"
+	req := core.ResolveRequest{Title: title, Client: appleTVCaps(), Prefer: core.VersionCopySelector,
+		PreferredOnly: true, Exclude: []string{shown.ID}}
+	ctx := core.WithPlaybackVersionOffer(t.Context(), req.Prefer, core.VersionOffer{
+		Release: shown, SameTier: true, AudioLanguage: "en",
+	})
+	result, err := svc.Resolve(ctx, req)
+	if err != nil || result == nil || result.Release.ID != backup.ID || !result.MatchesVersion(req.Prefer) {
+		t.Fatalf("copy retry = %+v, %v, want %s in the original version", result, err, backup.ID)
+	}
+}
+
 func TestCachedVersionSlotRefreshesUnknownAudio(t *testing.T) {
 	idx := &fakeIndexer{}
 	svc := New(idx, fakeHealth{}, nil, testCfg(), Options{})

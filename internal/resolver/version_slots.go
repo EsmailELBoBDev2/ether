@@ -1244,17 +1244,31 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	allowFulfill := slotPick.ID != "" || (p.req.PreferredOnly && p.slot.Kind == "tier" && p.slot.Ordinal == 0)
 	matcher := s.newSlotMatcher(p.slot, p.selected, picks, auto, titleOriginalLanguage(t))
 	if shown.ID != "" {
+		original := titleOriginalLanguage(t)
 		want := wantedAudio(p.profile, p.req.User, s.catalogLanguage())
-		if releasepolicy.PrefersOriginalAudio(p.profile, p.req.User) && titleOriginalLanguage(t) != "" {
-			want = []string{titleOriginalLanguage(t)}
+		if releasepolicy.PrefersOriginalAudio(p.profile, p.req.User) && original != "" {
+			want = []string{original}
 		}
 		if len(offer.Info.Streams) == 0 {
 			offer.Info, _ = s.probedMediaFor(shown)
 		}
+		// Use the same language evidence as the menu for untagged files.
+		// A parsed language or a real probe takes priority over estimates.
+		withLanguageEstimate := func(rel core.Release) core.Release {
+			if len(rel.Info.Languages) == 0 {
+				rel.Info.Languages = estimateAudioLanguages(rel.Info, original, rel.SourceLanguage)
+			}
+			return rel
+		}
+		offer.Release = withLanguageEstimate(offer.Release)
 		equivalent := releasepolicy.NewVersionFallback(offer, want)
+		matchesSlot := matcher.primary
 		matcher.primary = func(c candidate) bool {
+			if p.slot.Kind == "tier" && p.slot.Source != "" && !matchesSlot(c) {
+				return false
+			}
 			probe, _ := s.probedMediaFor(c.rel)
-			return equivalent.Allows(c.rel, probe)
+			return equivalent.Allows(withLanguageEstimate(c.rel), probe)
 		}
 	}
 	if shown.ID != "" || p.req.PreferredOnly {
@@ -1375,14 +1389,6 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				if !permanentFailure(err) && !permanentGrabFailure(err) {
 					optimisticErr = err
 				}
-			}
-			if offeredFirst && slotPrimary[0].rel.ID == slotPick.ID {
-				if optimisticErr != nil {
-					p.trace.Err = optimisticErr.Error()
-					return nil, optimisticErr
-				}
-				p.trace.Err = "picked version unavailable"
-				return nil, core.ErrNotAvailable
 			}
 			slotPrimary = slotPrimary[1:]
 		} else if !p.req.PreferredOnly && p.rcfg.OptimisticStart && len(slotPrimary) > 0 && vault.KeyOf(slotPrimary[0].rel) == "" {

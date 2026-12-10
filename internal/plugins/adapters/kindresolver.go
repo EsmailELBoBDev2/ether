@@ -1997,6 +1997,7 @@ type resolveSearchState struct {
 	searches         map[string]kindSearchOutcome
 	budgetSkipped    bool
 	budgetNames      map[string]struct{}
+	budgetCause      error
 	candidatesFound  bool
 	indexerAnswered  bool
 	sourcePartial    bool // a source said its answer is partial
@@ -2191,7 +2192,9 @@ func noteResolveBudgetSkip(ctx context.Context, err error) {
 	}
 	st.mu.Lock()
 	st.budgetSkipped = true
-	st.addBudgetNames(core.IndexerBudgetNames(err)...)
+	if err != nil {
+		st.budgetCause = errors.Join(st.budgetCause, core.PublicIndexerBudget(err))
+	}
 	st.mu.Unlock()
 }
 
@@ -2211,7 +2214,7 @@ func (s *resolveSearchState) addBudgetNames(names ...string) {
 func (s *resolveSearchState) budgetError() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &core.IndexerBudgetError{Names: slices.Collect(maps.Keys(s.budgetNames)), Cause: core.ErrBudgetExhausted}
+	return core.PublicIndexerBudget(errors.Join(s.budgetCause, &core.IndexerBudgetError{Names: slices.Collect(maps.Keys(s.budgetNames)), Cause: core.ErrBudgetExhausted}))
 }
 
 func (s *resolveSearchState) hasPending() bool {

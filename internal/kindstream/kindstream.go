@@ -708,7 +708,7 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 	if errors.Is(joined, core.ErrBudgetExhausted) {
 		// Individual attempts already report diagnostic details. Keep the
 		// typed quota failure when all alternatives have failed.
-		return nil, core.PlayableSource{}, &core.IndexerBudgetError{Names: core.IndexerBudgetNames(joined), Cause: core.ErrBudgetExhausted}
+		return nil, core.PlayableSource{}, core.PublicIndexerBudget(joined)
 	}
 	if allUnstreamable && joined != nil {
 		return nil, core.PlayableSource{}, joined

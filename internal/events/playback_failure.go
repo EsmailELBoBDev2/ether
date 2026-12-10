@@ -31,7 +31,7 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	var audio *core.RequiredAudioLanguageError
 	var indexers *core.IndexersPausedError
 	var throttled *core.DebridThrottleError
-	var budget *core.IndexerBudgetError
+	indexerBudget := core.IndexerBudgetDetail(err)
 	p.ReasonCode, p.Reason = "playback_failed", cmp.Or(p.Error, "playback stopped unexpectedly")
 	switch {
 	case errors.As(err, &pin):
@@ -84,9 +84,9 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		if name := core.IndexerDisplayLabel(throttled.Provider); name != "" {
 			p.Reason = name + " asked Ether to slow down"
 		}
-	case errors.As(err, &budget) && len(core.IndexerBudgetNames(err)) > 0:
+	case indexerBudget != "":
 		p.ReasonCode = "indexer_budget_exhausted"
-		p.Reason = core.FormatIndexerBudget(err, "Indexer daily limit reached", "%s daily limit reached")
+		p.Reason = indexerBudget
 	case errors.Is(err, core.ErrBudgetExhausted):
 		p.ReasonCode, p.Reason = "source_budget_exhausted", "A source reached its limit"
 	case errors.As(err, &indexers):

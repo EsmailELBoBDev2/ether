@@ -19,23 +19,34 @@ func (*IndexersPausedError) Unwrap() error { return ErrSourceUnavailable }
 
 // IndexerBudgetError carries configured display names separately from the cause.
 type IndexerBudgetError struct {
-	Names []string
-	Cause error
+	Names   []string
+	Waiting bool
+	Cause   error
 }
 
 func (*IndexerBudgetError) Error() string   { return ErrBudgetExhausted.Error() }
 func (e *IndexerBudgetError) Unwrap() error { return e.Cause }
 
-// IndexerBudgetNames collects names across parallel searches and candidate attempts.
+// IndexerBudgetNames collects display labels across searches and grabs.
 func IndexerBudgetNames(err error) []string {
-	var names []string
+	daily, waiting := indexerBudgetNames(err)
+	names := append(daily, waiting...)
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+func indexerBudgetNames(err error) (daily, waiting []string) {
 	var visit func(error)
 	visit = func(err error) {
 		switch e := err.(type) {
 		case *IndexerBudgetError:
 			for _, name := range e.Names {
 				if name = IndexerDisplayLabel(name); name != "" {
-					names = append(names, name)
+					if e.Waiting {
+						waiting = append(waiting, name)
+					} else {
+						daily = append(daily, name)
+					}
 				}
 			}
 			visit(e.Cause)
@@ -48,8 +59,22 @@ func IndexerBudgetNames(err error) []string {
 		}
 	}
 	visit(err)
-	slices.Sort(names)
-	return slices.Compact(names)
+	slices.Sort(daily)
+	slices.Sort(waiting)
+	return slices.Compact(daily), slices.Compact(waiting)
+}
+
+// PublicIndexerBudget keeps owner labels and retry classification without raw provider errors.
+func PublicIndexerBudget(err error) error {
+	daily, waiting := indexerBudgetNames(err)
+	var cause error = ErrBudgetExhausted
+	if len(waiting) > 0 {
+		cause = &IndexerBudgetError{Names: waiting, Waiting: true, Cause: cause}
+	}
+	if len(daily) > 0 {
+		cause = &IndexerBudgetError{Names: daily, Cause: cause}
+	}
+	return cause
 }
 
 func IndexerDisplayLabel(name string) string {
@@ -61,14 +86,17 @@ func IndexerDisplayLabel(name string) string {
 	}, name))
 }
 
-// FormatIndexerBudget renders only the display names, with no provider error text.
-func FormatIndexerBudget(err error, unnamed, named string) string {
-	names := IndexerBudgetNames(err)
-	if len(names) == 0 {
-		return unnamed
+// IndexerBudgetDetail gives the owner the specific budget reason.
+func IndexerBudgetDetail(err error) string {
+	daily, waiting := indexerBudgetNames(err)
+	reasons := make([]string, 0, len(daily)+len(waiting))
+	for _, name := range daily {
+		if !slices.Contains(waiting, name) {
+			reasons = append(reasons, fmt.Sprintf("%s daily limit reached", name))
+		}
 	}
-	for i, name := range names {
-		names[i] = fmt.Sprintf(named, name)
+	for _, name := range waiting {
+		reasons = append(reasons, fmt.Sprintf("%s asked Ether to wait before trying again", name))
 	}
-	return strings.Join(names, ", ")
+	return strings.Join(reasons, ", ")
 }

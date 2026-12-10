@@ -108,10 +108,6 @@ func (r pluginNZBReference) release() core.Release {
 		Name: r.Name, Size: r.Size, Category: r.Category, ContentID: r.ContentID}
 }
 
-func publicBudgetError(err error) error {
-	return &core.IndexerBudgetError{Names: core.IndexerBudgetNames(err), Cause: core.ErrBudgetExhausted}
-}
-
 const pluginRefVersion = "r1:"
 
 type pluginRefDescriptor struct {
@@ -410,7 +406,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 	}
 	if err != nil {
 		if errors.Is(err, core.ErrBudgetExhausted) {
-			return nil, "", publicBudgetError(err)
+			return nil, "", core.PublicIndexerBudget(err)
 		}
 		var refusal *GrabRefusal
 		if errors.As(err, &refusal) {
@@ -697,7 +693,7 @@ func (m *Manager) ResolvePluginTorrent(ctx context.Context, rel core.Release) (c
 			return rel, ctx.Err()
 		}
 		if errors.Is(err, core.ErrBudgetExhausted) {
-			return rel, publicBudgetError(err)
+			return rel, core.PublicIndexerBudget(err)
 		}
 		return rel, core.ErrReleaseRejected
 	}

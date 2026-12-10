@@ -350,7 +350,7 @@ type searchOutcome struct {
 type fleetSearchFailures struct {
 	eligible, budgetErrors int
 	firstNonBudgetErr      error
-	budgetNames            []string
+	budgetCauses           []error
 }
 
 func (f *fleetSearchFailures) add(err error, name string) {
@@ -362,7 +362,7 @@ func (f *fleetSearchFailures) add(err error, name string) {
 	f.eligible++
 	if errors.Is(err, core.ErrBudgetExhausted) {
 		f.budgetErrors++
-		f.budgetNames = append(f.budgetNames, name)
+		f.budgetCauses = append(f.budgetCauses, namedBudgetError(err, name))
 	} else if err != nil && f.firstNonBudgetErr == nil {
 		f.firstNonBudgetErr = err
 	}
@@ -371,7 +371,7 @@ func (f *fleetSearchFailures) add(err error, name string) {
 func (f fleetSearchFailures) err() error {
 	switch {
 	case f.eligible > 0 && f.budgetErrors == f.eligible:
-		return &core.IndexerBudgetError{Names: f.budgetNames, Cause: core.ErrBudgetExhausted}
+		return core.PublicIndexerBudget(errors.Join(f.budgetCauses...))
 	case f.firstNonBudgetErr != nil:
 		return f.firstNonBudgetErr
 	case f.budgetErrors > 0:
@@ -653,12 +653,19 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 		}
 	}
 	b, _, err := cl.fetchNZBReporting(ctx, r)
-	return b, cl.nameBudgetError(err)
+	return b, namedBudgetError(err, cl.Config().Name)
 }
 
-func (c *Client) nameBudgetError(err error) error {
-	if errors.Is(err, core.ErrBudgetExhausted) {
-		return &core.IndexerBudgetError{Names: []string{c.Config().Name}, Cause: err}
+func namedBudgetError(err error, name string) error {
+	var existing *core.IndexerBudgetError
+	if errors.Is(err, core.ErrBudgetExhausted) && !errors.As(err, &existing) {
+		var api *APIError
+		var rateLimit *RateLimitError
+		waiting := errors.As(err, &rateLimit)
+		if errors.As(err, &api) {
+			waiting = !quotaDescription(api.Description) && api.Code != 500 && api.Code != 501
+		}
+		return &core.IndexerBudgetError{Names: []string{name}, Waiting: waiting, Cause: err}
 	}
 	return err
 }

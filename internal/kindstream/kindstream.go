@@ -622,7 +622,7 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 		},
 		OnResult: func(i int, a sourceAttempt) {
 			var refusal *newznab.GrabRefusal
-			if nonVideoUsenet[i] && errors.As(a.err, &refusal) {
+			if nonVideoUsenet[i] && (errors.As(a.err, &refusal) || errors.Is(a.err, core.ErrBudgetExhausted)) {
 				usenetNonVideoGrabs--
 			}
 			attempts[i] = &a
@@ -708,7 +708,7 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 	if errors.Is(joined, core.ErrBudgetExhausted) {
 		// Individual attempts already report diagnostic details. Keep the
 		// typed quota failure when all alternatives have failed.
-		return nil, core.PlayableSource{}, core.ErrBudgetExhausted
+		return nil, core.PlayableSource{}, &core.IndexerBudgetError{Names: core.IndexerBudgetNames(joined), Cause: core.ErrBudgetExhausted}
 	}
 	if allUnstreamable && joined != nil {
 		return nil, core.PlayableSource{}, joined
@@ -733,7 +733,7 @@ func isConfirmedSourceFailure(err error) bool {
 		return false
 	}
 	var refusal *newznab.GrabRefusal
-	return errors.As(err, &refusal) || isPermanentRejection(err) ||
+	return errors.As(err, &refusal) || errors.Is(err, core.ErrBudgetExhausted) || isPermanentRejection(err) ||
 		errors.Is(err, core.ErrWrongContent) ||
 		errors.Is(err, ErrPluginAnswer) ||
 		errors.Is(err, ErrDigestMismatch) ||

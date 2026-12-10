@@ -2316,7 +2316,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			if permanentGrabFailure(err) {
 				s.recordFailedValidation(ctx, m.rel, validation{err: err})
 			} else if !permanentFailure(err) {
-				optimisticErr = err
+				if errors.Is(err, core.ErrBudgetExhausted) {
+					optimisticErr = errors.Join(optimisticErr, err)
+				} else if !errors.Is(optimisticErr, core.ErrBudgetExhausted) {
+					optimisticErr = err
+				}
 			}
 		}
 		cands = cands[1:]
@@ -2327,7 +2331,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// failed. Then it plays, and the trace says why.
 	reference := s.referenceHeight(cands, req.Exclude)
 	var primary, downgrades []candidate
-	var primaryErr error
+	var primaryErr, budgetErr error
+	if errors.Is(optimisticErr, core.ErrBudgetExhausted) {
+		budgetErr = optimisticErr
+		optimisticErr = nil
+	}
 	primaryUncached := false
 	for batch := cands; ; {
 		check, lower := splitDowngrades(batch, reference)
@@ -2369,6 +2377,13 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		batch = groupRepostCandidates(batch)
 		trace.SourcePreparationDuration += time.Since(at)
 		cands = append(cands, batch...)
+	}
+	if errors.Is(primaryErr, core.ErrBudgetExhausted) && ctx.Err() == nil &&
+		!errors.Is(primaryErr, errOnDemandForeground) && !errors.Is(primaryErr, errHealthBudget) {
+		// A quota refusal is about the indexer. Keep discovery and lower quality
+		// releases eligible, and report the refusal only if nothing plays.
+		budgetErr = errors.Join(budgetErr, primaryErr)
+		primaryErr = nil
 	}
 	if primaryErr != nil {
 		if ctx.Err() == nil && !errors.Is(primaryErr, errOnDemandForeground) && onlyUncachedOrDead(primary, &trace) {
@@ -2416,6 +2431,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 					return s.acceptResolution(ctx, t.Key, rescuePrimary, index, nzb, &trace), nil
 				}
 				if verr != nil {
+					if errors.Is(verr, core.ErrBudgetExhausted) {
+						budgetErr = errors.Join(budgetErr, verr)
+					}
 					core.NoteSearchIncomplete(ctx)
 				}
 			}
@@ -2433,6 +2451,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			trace.Downgrade = downgradeNote(reference, downgrades[index].rel, len(primary) > 0)
 			s.log.Info("resolver: playing a lower quality", "title", t.Title, "release_ref", logredact.Fingerprint(downgrades[index].rel.ID), "reason", trace.Downgrade)
 			return s.acceptResolution(ctx, t.Key, downgrades, index, nzb, &trace), nil
+		}
+		if errors.Is(verr, core.ErrBudgetExhausted) {
+			budgetErr = errors.Join(budgetErr, verr)
 		}
 	}
 
@@ -2488,6 +2509,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if optimisticErr != nil {
 		trace.Err = optimisticErr.Error()
 		return nil, fmt.Errorf("%w: %w", core.ErrDownloadWaiting, optimisticErr)
+	}
+	if budgetErr != nil {
+		trace.Err = budgetErr.Error()
+		return nil, budgetErr
 	}
 	// An unchecked add says nothing about title availability.
 	for _, c := range all {

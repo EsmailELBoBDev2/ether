@@ -25,7 +25,7 @@ func noteKindSourceFailure(ctx context.Context, err error) {
 		return
 	}
 	if errors.Is(err, core.ErrBudgetExhausted) {
-		noteResolveBudgetSkip(ctx)
+		noteResolveBudgetSkip(ctx, err)
 		return
 	}
 	if !isPermanentReleaseFailure(err) {
@@ -282,7 +282,7 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.Kin
 		}
 	}
 	if budgetSkipped {
-		return kindResolveResult{}, core.ErrBudgetExhausted
+		return kindResolveResult{}, state.budgetError()
 	}
 	if incomplete {
 		reason := "media source temporarily unavailable (indexer search incomplete)"

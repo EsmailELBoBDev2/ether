@@ -1,6 +1,6 @@
 import { cn } from "@braedonsaunders/appkit-ui";
 import { createContext, useState, type ReactNode } from "react";
-import { PageBand, PageShell } from "./layout";
+import { PageBand, PageShell, pageGutters } from "./layout";
 import { useFallbackDocumentTitle } from "../lib/document-title";
 
 export const WorkspaceOverlayContext = createContext<HTMLDivElement | null>(null);
@@ -24,6 +24,7 @@ export function Workspace({
   main,
   mainLabel,
   mainClassName,
+  contentClassName,
   children,
 }: {
   status?: ReactNode;
@@ -40,6 +41,8 @@ export function Workspace({
   main?: ReactNode;
   mainLabel?: string;
   mainClassName?: string;
+  /** Use the shared scrolling body and gutters for single-pane workspaces. */
+  contentClassName?: string;
   /** Rendered instead of the split (loading, empty and error states). */
   children?: ReactNode;
 }) {
@@ -57,30 +60,36 @@ export function Workspace({
           status={status}
           tabs={tabs}
         />
-        {children ?? (
-          <div
-            data-workspace-scroll=""
-            className="app-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto lg:grid lg:grid-cols-3 lg:overflow-hidden"
-          >
-            <aside
-              className={cn(
-                "app-scroll flex flex-col border-b border-border lg:col-span-1 lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-r",
-                asideClassName,
-              )}
-              aria-label={asideLabel}
-            >
-              {aside}
-            </aside>
-            <main
-              className={cn(
-                "app-scroll min-w-0 lg:col-span-2 lg:min-h-0 lg:overflow-y-auto",
-                mainClassName,
-              )}
-              aria-label={mainLabel}
-            >
-              {main}
-            </main>
+        {children != null && contentClassName !== undefined ? (
+          <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
+            <div className={cn(pageGutters, "py-4 sm:py-6", contentClassName)}>{children}</div>
           </div>
+        ) : (
+          (children ?? (
+            <div
+              data-workspace-scroll=""
+              className="app-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto lg:grid lg:grid-cols-3 lg:overflow-hidden"
+            >
+              <aside
+                className={cn(
+                  "app-scroll flex flex-col border-b border-border lg:col-span-1 lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-r",
+                  asideClassName,
+                )}
+                aria-label={asideLabel}
+              >
+                {aside}
+              </aside>
+              <main
+                className={cn(
+                  "app-scroll min-w-0 lg:col-span-2 lg:min-h-0 lg:overflow-y-auto",
+                  mainClassName,
+                )}
+                aria-label={mainLabel}
+              >
+                {main}
+              </main>
+            </div>
+          ))
         )}
         <div
           ref={setOverlay}

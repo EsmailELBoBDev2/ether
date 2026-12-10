@@ -20,8 +20,7 @@ import { SettingsRow } from "../../components/SettingsRow";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { ErrorPanel } from "../../components/feedback";
 import { Field, NumberInput } from "../../components/fields";
-import { OverflowTabs } from "../../components/OverflowTabs";
-import { SubtabNav, useRouteTab } from "../../components/layout";
+import { PageTabBar, SubtabNav, pageGutters, useRouteTab } from "../../components/layout";
 import { Workspace } from "../../components/workspace";
 import { localized, t, tn, tx } from "../../i18n";
 import { api, apiFetch, ApiError } from "../../lib/api";
@@ -435,75 +434,82 @@ export default function Cache() {
           )}
         </>
       }
+      status={
+        <>
+          {storage && (
+            <div
+              role="status"
+              title={storage.details.join("\n")}
+              className="flex shrink-0 flex-col gap-0.5 border-b border-warning/20 bg-warning/10 px-5 py-2 text-xs text-warning"
+            >
+              <span className="font-medium">{storage.summary}</span>
+              <span>
+                {storage.details[0]} {storage.note}
+              </span>
+            </div>
+          )}
+          {snap?.restartRequired && (
+            <div
+              role="status"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/20 bg-warning/10 px-5 py-2 text-xs text-warning"
+            >
+              <span>
+                {t(
+                  "Storage change saved. Restart this node to use the new backend or folder. The overview shows the currently active cache.",
+                )}
+              </span>
+              <RestartButton
+                context={t("Restarting puts your new cache storage to work.")}
+                label={t("Restart now")}
+              />
+            </div>
+          )}
+          {snap?.storageError && (
+            <div
+              role="alert"
+              className="shrink-0 border-b border-danger/20 bg-danger/10 px-5 py-2 text-xs text-danger"
+            >
+              {t(
+                "{error}. Cache writes are suspended until the mount and database are available.",
+                {
+                  error: snap.storageError,
+                },
+              )}
+            </div>
+          )}
+        </>
+      }
+      tabs={
+        <PageTabBar
+          ariaLabel={t("Cache sections")}
+          active={tab}
+          onSelect={(key) => navigate(`/cache/${key}`)}
+          tabs={tabs.map((tabDef) =>
+            tabDef.key === "explorer" && snap?.releases.length
+              ? { ...tabDef, count: snap.releases.length }
+              : tabDef,
+          )}
+          actions={
+            tab === "artwork" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-auto min-h-8 max-w-[50%] shrink-0 whitespace-normal py-1 text-center leading-tight"
+                disabled={artwork.busy || !artwork.storage.data?.workingBytes}
+                onClick={() => {
+                  if (window.confirm(t("Clear working artwork? Kept images will stay."))) {
+                    void artwork.change("/cache/artwork/clear-working", { method: "POST" });
+                  }
+                }}
+              >
+                {t("Clear working artwork")}
+              </Button>
+            ) : null
+          }
+        />
+      }
     >
       <div className="@container flex min-h-0 flex-1 flex-col">
-        {storage && (
-          <div
-            role="status"
-            title={storage.details.join("\n")}
-            className="flex shrink-0 flex-col gap-0.5 border-b border-warning/20 bg-warning/10 px-5 py-2 text-xs text-warning"
-          >
-            <span className="font-medium">{storage.summary}</span>
-            <span>
-              {storage.details[0]} {storage.note}
-            </span>
-          </div>
-        )}
-        {snap?.restartRequired && (
-          <div
-            role="status"
-            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/20 bg-warning/10 px-5 py-2 text-xs text-warning"
-          >
-            <span>
-              {t(
-                "Storage change saved. Restart this node to use the new backend or folder. The overview shows the currently active cache.",
-              )}
-            </span>
-            <RestartButton
-              context={t("Restarting puts your new cache storage to work.")}
-              label={t("Restart now")}
-            />
-          </div>
-        )}
-        {snap?.storageError && (
-          <div
-            role="alert"
-            className="shrink-0 border-b border-danger/20 bg-danger/10 px-5 py-2 text-xs text-danger"
-          >
-            {t("{error}. Cache writes are suspended until the mount and database are available.", {
-              error: snap.storageError,
-            })}
-          </div>
-        )}
-        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 sm:px-6">
-          <div className="min-w-0 flex-1">
-            <OverflowTabs
-              ariaLabel={t("Cache sections")}
-              active={tab}
-              onSelect={(key) => navigate(`/cache/${key}`)}
-              tabs={tabs.map((tabDef) =>
-                tabDef.key === "explorer" && snap?.releases.length
-                  ? { ...tabDef, count: snap.releases.length }
-                  : tabDef,
-              )}
-            />
-          </div>
-          {tab === "artwork" && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-auto min-h-8 max-w-[50%] shrink-0 whitespace-normal py-1 text-center leading-tight"
-              disabled={artwork.busy || !artwork.storage.data?.workingBytes}
-              onClick={() => {
-                if (window.confirm(t("Clear working artwork? Kept images will stay."))) {
-                  void artwork.change("/cache/artwork/clear-working", { method: "POST" });
-                }
-              }}
-            >
-              {t("Clear working artwork")}
-            </Button>
-          )}
-        </div>
         <main
           aria-label={
             tab === "overview"
@@ -519,7 +525,7 @@ export default function Cache() {
                       : t("Cache preloading")
           }
           className={cn(
-            "app-scroll flex min-h-0 flex-1 flex-col bg-bg",
+            "app-scroll flex min-h-0 flex-1 flex-col",
             tab === "explorer" || tab === "library"
               ? "overflow-hidden"
               : tab === "overview"
@@ -538,7 +544,7 @@ export default function Cache() {
             </div>
           ) : null}
           {tab === "overview" ? (
-            <div className="mx-auto w-full max-w-[1600px] p-4 sm:p-5 cockpit:min-h-0 cockpit:flex-1">
+            <div className={cn(pageGutters, "py-4 sm:py-6 cockpit:min-h-0 cockpit:flex-1")}>
               <CacheOverview
                 snapshot={snap}
                 policy={snap?.policy ?? saved}
@@ -567,7 +573,7 @@ export default function Cache() {
               />
             </div>
           ) : tab === "explorer" ? (
-            <div className="mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col p-4 sm:p-5">
+            <div className={cn(pageGutters, "flex min-h-0 flex-1 flex-col py-4 sm:py-6")}>
               <CacheExplorer
                 snapshot={snap ? { ...snap, policy: snap.policy ?? saved } : undefined}
                 policyName={activePolicyName}
@@ -581,17 +587,17 @@ export default function Cache() {
               />
             </div>
           ) : tab === "library" ? (
-            <div className="mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col p-4 sm:p-5">
+            <div className={cn(pageGutters, "flex min-h-0 flex-1 flex-col py-4 sm:py-6")}>
               <CacheLibrary />
             </div>
           ) : tab === "artwork" ? (
             <CacheArtwork artwork={artwork} />
           ) : tab === "libraries" ? (
-            <div className="mx-auto w-full max-w-[1600px] p-4 sm:p-5">
+            <div className={cn(pageGutters, "py-4 sm:py-6")}>
               <LibraryCaches />
             </div>
           ) : (
-            <div className="mx-auto w-full max-w-[1600px] space-y-5 p-4 sm:p-5">
+            <div className={cn(pageGutters, "space-y-5 py-4 sm:py-6")}>
               <SubtabNav
                 ariaLabel={t("Preloading")}
                 active={showPreloadSettings ? "settings" : preloadSection!}

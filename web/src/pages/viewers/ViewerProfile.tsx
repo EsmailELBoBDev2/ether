@@ -4,13 +4,13 @@ import { PluginView } from "../../viewspec/PluginView";
 import { SlotAnchor } from "../../components/SlotXray";
 import { textOf } from "../../lib/extend";
 import { usePageTitle } from "../../lib/document-title";
-import { SubtabNav } from "../../components/layout";
-import { Badge, DetailPageLayout, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
+import { PageSubtabs, PageTabBar } from "../../components/layout";
+import { Badge, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
 import { ArrowLeft, CheckCircle2, Gauge, History } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
-import { PageSubtabs } from "../../components/layout";
+import { Workspace } from "../../components/workspace";
 import { Artwork } from "../../components/Artwork";
 import { Meter } from "../../components/charts";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -212,60 +212,59 @@ export default function ViewerProfile() {
       viewerStatus(v) === "active");
 
   return (
-    <DetailPageLayout
-      className={tab === "limits" ? "viewer-limits-content" : undefined}
-      header={
-        <div>
-          <BackLink />
-          <div className="mt-2 flex flex-wrap items-center gap-4">
-            <ConsoleAvatar src={v.thumb} name={name} size={56} />
-            <div className="min-w-0 flex-1">
-              <h1 className="flex flex-wrap items-center gap-2 text-xl font-semibold text-fg">
-                {name}
-                {life.managedBy === "plex" && plexConnected ? (
-                  <>
-                    {life.paused ? <Badge variant="warning">{t("Paused by owner")}</Badge> : null}
-                    {life.plexShared === false ? (
-                      <Badge variant="outline">{t("Not shared on plex.tv")}</Badge>
-                    ) : (
-                      <>
-                        {!life.paused ? <ViewerStatus viewer={v} /> : null}
-                        <Badge variant="secondary">{t("Managed on plex.tv")}</Badge>
-                      </>
-                    )}
-                  </>
-                ) : life.paused ? (
-                  <Badge variant="warning">{t("Paused")}</Badge>
-                ) : (
-                  <ViewerStatus viewer={v} />
-                )}
-              </h1>
-              <p className="text-sm text-fg-muted">
-                {v.username} · {t("Active {time}", { time: relativeTime(v.lastActive) })}
-              </p>
-              <ExperienceLink viewer={v} />
-            </div>
-            <PluginActionMenu
-              slot="actionMenu.viewer"
-              recordId={String(id)}
-              onRefresh={() => void viewer.reload()}
-            />
-            <ViewerActions
-              viewer={v}
-              onChange={() => {
-                void viewer.reload();
-                setSettingsRev((n) => n + 1);
-              }}
-              onRebuild={() => void refresh()}
-              rebuilding={refreshing}
-              onPreviewHome={() => setTab("home")}
-            />
-          </div>
+    <Workspace
+      title={name}
+      leading={<BackLink />}
+      titleIcon={<ConsoleAvatar src={v.thumb} name={name} size={40} />}
+      subtitle={
+        <>
+          {v.username} · {t("Active {time}", { time: relativeTime(v.lastActive) })}
+        </>
+      }
+      status={
+        <div className="flex flex-wrap items-center gap-2">
+          {life.managedBy === "plex" && plexConnected ? (
+            <>
+              {life.paused ? <Badge variant="warning">{t("Paused by owner")}</Badge> : null}
+              {life.plexShared === false ? (
+                <Badge variant="outline">{t("Not shared on plex.tv")}</Badge>
+              ) : (
+                <>
+                  {!life.paused ? <ViewerStatus viewer={v} /> : null}
+                  <Badge variant="secondary">{t("Managed on plex.tv")}</Badge>
+                </>
+              )}
+            </>
+          ) : life.paused ? (
+            <Badge variant="warning">{t("Paused")}</Badge>
+          ) : (
+            <ViewerStatus viewer={v} />
+          )}
+          <ExperienceLink viewer={v} />
         </div>
       }
-      subtabs={
+      actions={
+        <>
+          <PluginActionMenu
+            slot="actionMenu.viewer"
+            recordId={String(id)}
+            onRefresh={() => void viewer.reload()}
+          />
+          <ViewerActions
+            viewer={v}
+            onChange={() => {
+              void viewer.reload();
+              setSettingsRev((n) => n + 1);
+            }}
+            onRebuild={() => void refresh()}
+            rebuilding={refreshing}
+            onPreviewHome={() => setTab("home")}
+          />
+        </>
+      }
+      tabs={
         <SlotAnchor>
-          <SubtabNav
+          <PageTabBar
             ariaLabel={t("Viewer sections")}
             active={tab}
             onSelect={setTab}
@@ -288,6 +287,7 @@ export default function ViewerProfile() {
           />
         </SlotAnchor>
       }
+      contentClassName={tab === "limits" ? "viewer-limits-content" : ""}
     >
       {pluginTab ? (
         <PluginView
@@ -406,7 +406,7 @@ export default function ViewerProfile() {
           ) : null}
         </div>
       )}
-    </DetailPageLayout>
+    </Workspace>
   );
 }
 

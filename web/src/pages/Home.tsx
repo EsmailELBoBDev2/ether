@@ -1,3 +1,4 @@
+import { Workspace } from "../components/workspace";
 import { PanelSlots } from "../viewspec/slots/Slots";
 import { DashboardPanel } from "@braedonsaunders/appkit-dashboard/primitives";
 import {
@@ -210,42 +211,46 @@ export default function Home() {
     { hwaccel?: { name?: string }; ffmpeg?: string; error?: string } | undefined;
 
   return (
-    <div className="@container flex min-h-0 flex-1 flex-col">
-      <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
-        <div className="reveal mx-auto flex w-full max-w-(--breakpoint-2xl) flex-col gap-4 p-4 sm:p-6 @5xl:h-full @5xl:min-h-[41rem] @5xl:max-w-none">
-          <h1 className="sr-only">{t("Overview")}</h1>
-          {!boot.setupComplete ? <SetupNotice /> : <GettingStarted sessions={sessions} />}
-          {dashboardError && !dashboard ? (
-            <div className="shrink-0">
-              <ErrorPanel error={dashboardError} onRetry={() => void refreshDashboard()} />
-            </div>
-          ) : null}
+    <Workspace title={t("Overview")}>
+      <div className="@container flex min-h-0 flex-1 flex-col">
+        <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
+          <div className="reveal mx-auto flex w-full max-w-(--breakpoint-2xl) flex-col gap-4 p-4 sm:p-6 @5xl:h-full @5xl:min-h-[41rem] @5xl:max-w-none">
+            {!boot.setupComplete ? <SetupNotice /> : <GettingStarted sessions={sessions} />}
+            {dashboardError && !dashboard ? (
+              <div className="shrink-0">
+                <ErrorPanel error={dashboardError} onRetry={() => void refreshDashboard()} />
+              </div>
+            ) : null}
 
-          <div className="grid items-start gap-4 @3xl:grid-cols-2 @5xl:min-h-0 @5xl:flex-1 @5xl:grid-cols-12 @5xl:grid-rows-[minmax(0,1fr)] @5xl:items-stretch">
-            <div className="flex min-h-0 min-w-0 flex-col gap-4 @3xl:col-span-2 @5xl:col-span-5">
-              <NowPlayingPanel
-                loading={!live.data && !live.error}
-                error={live.data ? null : live.error}
-                onRetry={() => void live.reload()}
-                sessions={sessions}
-                onSelect={openPlay}
-              />
-              <ActivityPanel state={activity} className="@5xl:min-h-72 @5xl:flex-1 @5xl:basis-0" />
-            </div>
-            <ServerPanel hwaccel={hw?.hwaccel?.name} className="@5xl:col-span-4" />
-            <div className="flex min-h-0 min-w-0 flex-col gap-4 @5xl:col-span-3">
-              <HealthPanel loading={!dashboard} items={health} verdict={verdict} />
-              <RowsPanel state={rows} className="@5xl:min-h-56 @5xl:flex-1 @5xl:basis-0" />
+            <div className="grid items-start gap-4 @3xl:grid-cols-2 @5xl:min-h-0 @5xl:flex-1 @5xl:grid-cols-12 @5xl:grid-rows-[minmax(0,1fr)] @5xl:items-stretch">
+              <div className="flex min-h-0 min-w-0 flex-col gap-4 @3xl:col-span-2 @5xl:col-span-5">
+                <NowPlayingPanel
+                  loading={!live.data && !live.error}
+                  error={live.data ? null : live.error}
+                  onRetry={() => void live.reload()}
+                  sessions={sessions}
+                  onSelect={openPlay}
+                />
+                <ActivityPanel
+                  state={activity}
+                  className="@5xl:min-h-72 @5xl:flex-1 @5xl:basis-0"
+                />
+              </div>
+              <ServerPanel hwaccel={hw?.hwaccel?.name} className="@5xl:col-span-4" />
+              <div className="flex min-h-0 min-w-0 flex-col gap-4 @5xl:col-span-3">
+                <HealthPanel loading={!dashboard} items={health} verdict={verdict} />
+                <RowsPanel state={rows} className="@5xl:min-h-56 @5xl:flex-1 @5xl:basis-0" />
+              </div>
             </div>
           </div>
+          {/* Plugin panels sit below the fold so the built-in view always fits. */}
+          <div className="mx-auto w-full max-w-(--breakpoint-2xl) px-4 pb-4 empty:hidden sm:px-6 sm:pb-6 @5xl:max-w-none">
+            <PanelSlots slot="dashboard.panel" />
+          </div>
         </div>
-        {/* Plugin panels sit below the fold so the built-in view always fits. */}
-        <div className="mx-auto w-full max-w-(--breakpoint-2xl) px-4 pb-4 empty:hidden sm:px-6 sm:pb-6 @5xl:max-w-none">
-          <PanelSlots slot="dashboard.panel" />
-        </div>
+        <PlayDrawer id={playId} session={activeSession} onClose={() => openPlay(null)} />
       </div>
-      <PlayDrawer id={playId} session={activeSession} onClose={() => openPlay(null)} />
-    </div>
+    </Workspace>
   );
 }
 

@@ -1,3 +1,4 @@
+import { PageTabBar } from "../../components/layout";
 import { ChannelDescribeDialog } from "./ChannelDescribeDialog";
 import Library, { LibraryAside } from "./library/Library";
 import { styleCopy, stylesName } from "./onair/naming";
@@ -7,7 +8,6 @@ import {
   Button,
   Input,
   Popover,
-  SubtabNav,
   cn,
   confirmDialog,
   toast,
@@ -868,25 +868,6 @@ export default function LiveTV() {
 
   const actions = (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-      <SubtabNav
-        ariaLabel={t("Live TV")}
-        active={activeTab}
-        onSelect={(next) => {
-          if (next === "library") navigate("/livetv/library");
-          else if (next === "looks") navigate("/livetv/looks");
-          else if (next === "guide") navigate("/livetv/guide");
-          else if (next === "recordings") navigate("/livetv/recordings");
-          else navigate("/livetv");
-        }}
-        tabs={[
-          { key: "channels", label: t("Channels") },
-          { key: "guide", label: t("Guide") },
-          { key: "looks", label: stylesName() },
-          { key: "library", label: t("Library") },
-          { key: "recordings", label: t("Recordings") },
-        ]}
-        className="max-w-full flex-wrap gap-x-0 sm:flex-nowrap sm:gap-x-1 [&_button]:px-2 [&_button]:py-1.5 sm:[&_button]:px-3"
-      />
       <div className="relative w-[min(15rem,calc(100vw-8rem))] shrink-0">
         <Search
           size={13}
@@ -1033,7 +1014,7 @@ export default function LiveTV() {
       <div className="mb-6 rounded-2xl bg-primary/10 p-5">
         <Tv size={40} className="text-primary" aria-hidden />
       </div>
-      <h1 className="text-3xl font-semibold tracking-tight">{t("No channels yet")}</h1>
+      <h2 className="text-3xl font-semibold tracking-tight">{t("No channels yet")}</h2>
       <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
         <Button
           disabled={addingDecades}
@@ -1067,7 +1048,7 @@ export default function LiveTV() {
   return (
     <>
       {empty ? (
-        emptyState
+        <Workspace title={t("Live TV")}>{emptyState}</Workspace>
       ) : (
         <Workspace
           title={t("Live TV")}
@@ -1090,7 +1071,27 @@ export default function LiveTV() {
               </>
             ) : undefined
           }
-          actions={actions}
+          tabs={
+            <PageTabBar
+              ariaLabel={t("Live TV")}
+              active={activeTab}
+              onSelect={(next) => {
+                if (next === "library") navigate("/livetv/library");
+                else if (next === "looks") navigate("/livetv/looks");
+                else if (next === "guide") navigate("/livetv/guide");
+                else if (next === "recordings") navigate("/livetv/recordings");
+                else navigate("/livetv");
+              }}
+              tabs={[
+                { key: "channels", label: t("Channels") },
+                { key: "guide", label: t("Guide") },
+                { key: "looks", label: stylesName() },
+                { key: "library", label: t("Library") },
+                { key: "recordings", label: t("Recordings") },
+              ]}
+              actions={actions}
+            />
+          }
           asideLabel={t("Lineup")}
           asideClassName={cn(
             "[scrollbar-gutter:auto] lg:overflow-hidden",

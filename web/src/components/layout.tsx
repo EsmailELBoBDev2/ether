@@ -15,13 +15,7 @@ export interface PageTab {
 // Keep the header and page content aligned across both scrolling and split pages.
 export const pageGutters = "mx-auto w-full max-w-(--breakpoint-2xl) px-4 sm:px-6";
 
-export function PageShell({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+export function PageShell({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div className={cn("reveal flex min-h-0 min-w-0 flex-1 flex-col bg-bg", className)}>
       {children}
@@ -57,7 +51,9 @@ export function PageBand({
                 {titleIcon}
                 <span className="truncate">{title}</span>
               </h1>
-              {subtitle ? <p className="hidden text-sm text-fg-muted sm:block">{subtitle}</p> : null}
+              {subtitle ? (
+                <p className="hidden text-sm text-fg-muted sm:block">{subtitle}</p>
+              ) : null}
             </div>
           </div>
           {actions ? (
@@ -81,7 +77,7 @@ export function PageTabBar({
 }: ComponentProps<typeof OverflowTabs> & { actions?: ReactNode }) {
   const root = useRef<HTMLDivElement>(null);
   return (
-    <div ref={root} className="flex flex-wrap items-end gap-x-4 gap-y-2">
+    <div ref={root} className="page-tabs flex flex-wrap items-end gap-x-4 gap-y-2">
       <div className="min-w-[min(100%,14rem)] flex-1">
         <OverflowTabs {...props} onSelect={(key) => keepScroll(root, () => onSelect(key))} />
       </div>
@@ -166,7 +162,7 @@ export function DomainPage({
           tabs && tabs.length > 1 ? (
             <PageTabBar
               ariaLabel={t("{page} sections", { page: title })}
-              active={activeKey!}
+              active={active ?? tabs[0]!.key}
               onSelect={(key) => navigate(tabHref?.(key) ?? `${base}/${key}`)}
               tabs={tabs}
               actions={tabActions}

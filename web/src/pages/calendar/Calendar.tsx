@@ -16,7 +16,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
-import { Segmented } from "../../components/fields";
+import { PageTabBar } from "../../components/layout";
 import { ErrorPanel } from "../../components/feedback";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { Workspace } from "../../components/workspace";
@@ -273,25 +273,22 @@ export default function Calendar() {
   return (
     <Workspace
       title={t("Calendar")}
-      actions={
-        <>
-          <Segmented
-            ariaLabel={t("Calendar view")}
-            size="sm"
-            value={view}
-            onChange={goView}
-            options={[
-              { value: "month", label: t("Month") },
-              { value: "week", label: t("Week") },
-              { value: "agenda", label: t("Agenda") },
-            ]}
-          />
-          <ShortcutHelp />
-        </>
+      tabs={
+        <PageTabBar
+          ariaLabel={t("Calendar view")}
+          active={view}
+          onSelect={(key) => goView(key as View)}
+          tabs={[
+            { key: "month", label: t("Month") },
+            { key: "week", label: t("Week") },
+            { key: "agenda", label: t("Agenda") },
+          ]}
+          actions={<ShortcutHelp />}
+        />
       }
     >
       <div className="flex min-h-0 flex-1">
-        <div className="app-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-bg">
+        <div className="app-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
           {upNext.data && !emptyHousehold && !roomy ? (
             <Spotlight
               entries={upNext.data.entries}
@@ -420,7 +417,7 @@ export default function Calendar() {
         {roomy && upNext.data && !emptyHousehold ? (
           <aside
             aria-label={t("Up next")}
-            className="app-scroll w-80 shrink-0 overflow-y-auto border-l border-border bg-bg-subtle"
+            className="app-scroll w-80 shrink-0 overflow-y-auto border-l border-border"
           >
             <Spotlight
               entries={upNext.data.entries}

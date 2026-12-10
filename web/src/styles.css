@@ -640,3 +640,20 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
   --color-viz-4: var(--viz-4);
   --color-viz-5: var(--viz-5);
 }
+
+/* A route change replaces the tab content immediately. Its indicator must
+ * land on the matching tab at the same time. */
+.page-tabs [role="tab"][aria-selected="true"]::after {
+  position: absolute;
+  right: 0.5rem;
+  bottom: 0;
+  left: 0.5rem;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--color-primary);
+  content: "";
+}
+
+.page-tabs [role="tab"] > [aria-hidden="true"] {
+  display: none;
+}

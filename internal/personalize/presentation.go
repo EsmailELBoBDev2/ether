@@ -88,6 +88,11 @@ func (e *Engine) assemblePage(a *assembly, key memoKey, draft bool) []core.HomeR
 		}
 	}
 	rows := a.run()
+	if key.page == core.PageHome && a.plan != nil && a.plan.page.ListOrder {
+		// The draft can recover a row into the reserve pool. Keep the
+		// relative order of previously presented rows across both pools.
+		retainHomeRowOrder(rows, a.previous)
+	}
 	if a.observe != nil {
 		return rows
 	}
@@ -118,6 +123,30 @@ func (e *Engine) assemblePage(a *assembly, key memoKey, draft bool) []core.HomeR
 	}
 	e.presentations[key] = p
 	return rows
+}
+
+func retainHomeRowOrder(rows []core.HomeRow, previous []presentedRow) {
+	if len(previous) == 0 {
+		return
+	}
+	order := make(map[string]int, len(previous))
+	for i, row := range previous {
+		order[row.id] = i
+	}
+	var slots []int
+	var retained []core.HomeRow
+	for i, row := range rows {
+		if _, ok := order[row.HubID]; ok && !row.Hidden {
+			slots = append(slots, i)
+			retained = append(retained, row)
+		}
+	}
+	sort.SliceStable(retained, func(i, j int) bool {
+		return order[retained[i].HubID] < order[retained[j].HubID]
+	})
+	for i, slot := range slots {
+		rows[slot] = retained[i]
+	}
 }
 
 func (e *Engine) clearPresentation(userID int64) {

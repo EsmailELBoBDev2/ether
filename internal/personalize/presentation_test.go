@@ -164,6 +164,33 @@ func TestPresentationDoesNotOverrideOrderedRows(t *testing.T) {
 	}
 }
 
+func TestRetainedShortChartKeepsItsFallbackPosition(t *testing.T) {
+	cat := newFakeCatalog(testNow)
+	keys := make([]core.RatingKey, 12)
+	for i := range keys {
+		keys[i] = movieKey(i/6, i%6)
+	}
+	chart := testRow(KindTop10Today, "top10.today", items(cat, keys[:6]...))
+	chart.minItems, chart.maxItems, chart.keepOrder = 5, 10, true
+	releases := testRow(KindNewReleases, "newreleases", items(cat, keys...))
+	page := rpage(core.PageHome, prow(KindPickedByEther, core.PlacementAuto, 0), prow(KindPickedByEther, core.PlacementAuto, 0))
+	page.ListOrder = true
+	plan := compilePage(page, true, 1, nil)
+	e := &Engine{opts: Options{Now: func() time.Time { return testNow }}}
+	key := memoKey{user: 1, page: core.PageHome}
+	for _, visit := range []string{"first", "retained"} {
+		a := &assembly{
+			model: emptyModel(chart, releases), user: core.User{ID: 1},
+			hc: hubContext(testNow, core.DeviceTV), plan: plan, limit: 12, minRow: 12, maxRows: 14,
+		}
+		got := kindsOf(visibleEngineRows(e.assemblePage(a, key, false)))
+		want := []string{KindNewReleases, KindTop10Today}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s visit rows = %v, want %v", visit, got, want)
+		}
+	}
+}
+
 func TestPresentationSeedMatchesPreviewInTheSameTimeBucket(t *testing.T) {
 	now := testNow
 	e := &Engine{opts: Options{Now: func() time.Time { return now }}}

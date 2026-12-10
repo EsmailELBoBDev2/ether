@@ -122,6 +122,9 @@ func TestViewerReportsNotifyOwnerAndGroup(t *testing.T) {
 		t.Fatal("notifications unavailable")
 	}
 	stop := a.notifications.Subscribe(func(e notify.Event) {
+		if e.Kind != "viewer.reported" {
+			return // problems the test app logs on its own
+		}
 		mu.Lock()
 		events = append(events, e)
 		mu.Unlock()

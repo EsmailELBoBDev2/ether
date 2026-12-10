@@ -13,7 +13,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { MoreOptions } from "../../components/ConfigSection";
-
+import { Drawer } from "../../components/Drawer";
 import { RestartButton } from "../../components/RestartDrawer";
 import { SaveBar, useDraft, useUnsavedGuard } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
@@ -251,9 +251,7 @@ export default function Cache() {
     },
     Math.min(5000 * 2 ** pollFailures, 60_000),
   );
-  const { draft, setDraft, dirty, reset } = useDraft<Policy>(
-    config.data ? { ...config.data.cache, memoryBytes: undefined } : null,
-  );
+  const { draft, setDraft, dirty, reset } = useDraft<Policy>(config.data?.cache);
   useUnsavedGuard(dirty);
   const [saving, setSaving] = useState(false),
     [error, setError] = useState<unknown>(null);
@@ -522,16 +520,14 @@ export default function Cache() {
           }
           className={cn(
             "app-scroll flex min-h-0 flex-1 flex-col bg-bg",
-            editor !== null
-              ? "overflow-y-auto"
-              : tab === "explorer" || tab === "library"
-                ? "overflow-hidden"
-                : tab === "overview"
-                  ? "overflow-y-auto cockpit:overflow-hidden"
-                  : "overflow-y-auto",
+            tab === "explorer" || tab === "library"
+              ? "overflow-hidden"
+              : tab === "overview"
+                ? "overflow-y-auto cockpit:overflow-hidden"
+                : "overflow-y-auto",
           )}
         >
-          {error && (cacheConflict || !dirty) ? (
+          {error && editor === null ? (
             <div className="shrink-0 px-4 pt-3">
               <ErrorPanel error={error} messageAsTitle={cacheConflict} />
             </div>
@@ -540,367 +536,6 @@ export default function Cache() {
             <div className="shrink-0 px-4 pt-3">
               <ErrorPanel error={live.error} onRetry={() => void live.reload()} />
             </div>
-          ) : null}
-          {editor !== null && policyEditable ? (
-            <section
-              aria-labelledby="cache-policy-heading"
-              className="mx-auto w-full max-w-[1600px] shrink-0 space-y-5 p-4 sm:p-5"
-            >
-              <div className="flex items-center justify-between gap-3">
-                <h2 id="cache-policy-heading" className="text-base font-semibold">
-                  {editor === "profiles"
-                    ? t("Choose a cache profile")
-                    : profileChoice
-                      ? t("Review your cache profile")
-                      : t("Edit cache policy")}
-                </h2>
-                <Button
-                  variant="ghost"
-                  disabled={saving}
-                  onClick={() => {
-                    reset();
-                    setEditor(null);
-                    setProfileChoice(null);
-                    setError(null);
-                  }}
-                >
-                  {t("Cancel")}
-                </Button>
-              </div>
-              {editor === "profiles" ? (
-                <div className="space-y-4">
-                  <CachePresetCards
-                    selected={profileChoice?.key ?? null}
-                    onSelect={setProfileChoice}
-                  />
-                  <Button
-                    disabled={!profileChoice || saving}
-                    onClick={() => {
-                      if (profileChoice) {
-                        patch(profileChoice.values);
-                        setEditor("policy");
-                      }
-                    }}
-                  >
-                    {t("Review profile")} <ArrowUpRight size={14} />
-                  </Button>
-                </div>
-              ) : (
-                <fieldset disabled={saving} className="min-w-0 space-y-6">
-                  <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-primary">
-                          {profileChoice ? t("Review your preset") : t("Your starting point")}
-                        </p>
-                        <p className="mt-1 text-sm font-semibold">
-                          {profileChoice?.name ?? policyName}
-                        </p>
-                      </div>
-                      <Button variant="secondary" size="sm" onClick={() => setEditor("profiles")}>
-                        <ArrowLeft size={14} /> {t("Back to presets")}
-                      </Button>
-                    </div>
-                  </div>
-                  <section aria-label={t("Cache storage")} className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-semibold">{t("Where your cache lives")}</h3>
-                      <Badge variant="secondary">
-                        {draft.storage === "shared" && snap?.clustered
-                          ? t("Cluster policy")
-                          : t("Server policy")}
-                      </Badge>
-                    </div>
-                    <div
-                      className="grid grid-cols-2 gap-3"
-                      role="radiogroup"
-                      aria-label={t("Storage backend")}
-                    >
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={draft.storage !== "shared"}
-                        onClick={() => patch({ storage: "local" })}
-                        className={cn(
-                          "rounded-xl border p-3 text-left transition",
-                          draft.storage !== "shared"
-                            ? "border-primary bg-primary/5"
-                            : "border-border hover:border-primary/40",
-                        )}
-                      >
-                        <HardDrive size={18} className="mb-2 text-primary" />
-                        <span className="block text-sm font-medium">{t("Local disk")}</span>
-                        <span className="mt-1 block text-xs text-fg-muted">
-                          {t("An independent cache on this node.")}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={draft.storage === "shared"}
-                        onClick={() =>
-                          patch({ ...config.data?.sharedCache, storage: "shared", dir: draft.dir })
-                        }
-                        className={cn(
-                          "rounded-xl border p-3 text-left transition disabled:opacity-50",
-                          draft.storage === "shared"
-                            ? "border-primary bg-primary/5"
-                            : "border-border hover:border-primary/40",
-                        )}
-                      >
-                        <Network size={18} className="mb-2 text-primary" />
-                        <span className="block text-sm font-medium">{t("Shared NAS")}</span>
-                        <span className="mt-1 block text-xs text-fg-muted">
-                          {snap?.clustered
-                            ? t("One library and budget across your cluster.")
-                            : t("Keep your cache on a mounted network share.")}
-                        </span>
-                      </button>
-                    </div>
-                    {draft.storage === "shared" && (
-                      <p className="rounded-lg bg-primary/5 p-3 text-xs leading-relaxed text-fg-muted">
-                        {snap?.clustered
-                          ? t(
-                              "Mount the same NAS share on every participating node. Each node may use a different mount path. Budgets, retention, pins, and preloading are shared; saving this policy updates all members of the pool.",
-                            )
-                          : t(
-                              "Mount your NAS share on this server and choose a dedicated folder. Your media cache lives on the NAS; its database stays on this server. No cluster is required. To let multiple Ether servers use the same cache folder, connect them in a cluster first.",
-                            )}
-                      </p>
-                    )}
-                    <Field
-                      label={
-                        draft.storage === "shared"
-                          ? t("NAS mount path on this node")
-                          : t("Cache directory")
-                      }
-                      htmlFor="cache-dir"
-                      hint={t(
-                        "Changing storage or its folder requires a node restart. Existing cache bytes stay in their original folder.",
-                      )}
-                    >
-                      <Input
-                        id="cache-dir"
-                        value={draft.dir}
-                        onChange={(e) => patch({ dir: e.target.value })}
-                        placeholder={draft.storage === "shared" ? "/mnt/media-cache" : undefined}
-                      />
-                    </Field>
-                  </section>
-
-                  <SettingsSection title={t("Budget & retention")}>
-                    <SettingsRow
-                      title={<label htmlFor="cache-budget">{t("Media disk budget")}</label>}
-                      description={
-                        <>
-                          {t(
-                            "A disk budget of 0 allows unlimited space. Choose No disk cache under Back to presets to turn it off.",
-                          )}
-                          {disk.data && draft.dir === activeDirectory && (
-                            <span className="mt-1.5 flex items-center gap-1.5 text-xs text-fg-muted">
-                              <HardDrive size={12} aria-hidden />
-                              {t("{size} currently free", {
-                                size: formatBytes(disk.data.freeBytes),
-                              })}
-                            </span>
-                          )}
-                          {disk.data &&
-                            draft.dir === activeDirectory &&
-                            enabled &&
-                            draft.budgetBytes > 0 &&
-                            draft.budgetBytes - used > disk.data.freeBytes && (
-                              <span className="mt-1.5 block rounded-md bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
-                                {t(
-                                  "This budget needs more space than is currently free. Choose a smaller budget.",
-                                )}
-                              </span>
-                            )}
-                        </>
-                      }
-                      control={
-                        <span className="flex items-center gap-2">
-                          <NumberInput
-                            id="cache-budget"
-                            aria-label={t("Media disk budget")}
-                            className="w-28"
-                            min={0}
-                            step={0.25}
-                            value={
-                              Math.round(
-                                (draft.budgetBytes / (unit === "TiB" ? 1024 * GiB : GiB)) * 1000,
-                              ) / 1000
-                            }
-                            onChange={(n) =>
-                              patch({
-                                budgetBytes: Math.round(n * (unit === "TiB" ? 1024 * GiB : GiB)),
-                              })
-                            }
-                          />
-                          <ToolbarPicker
-                            ariaLabel={t("Budget unit")}
-                            value={unit}
-                            onChange={(v) => setUnit(v)}
-                            searchable={false}
-                            className="h-9 shrink-0 px-3 text-xs"
-                            menuClassName="w-28"
-                            options={[
-                              { value: "GiB", label: "GiB" },
-                              { value: "TiB", label: "TiB" },
-                            ]}
-                          />
-                        </span>
-                      }
-                    />
-                    <SettingsRow
-                      title={
-                        <label htmlFor="cache-library-budget">{t("Release library limit")}</label>
-                      }
-                      description={t(
-                        "Saved NZBs and torrent records share this limit. Zero means no limit. To make room, releases nobody replayed are removed first. Pinned releases, releases playing now, and NZBs you attached to a title are kept.",
-                      )}
-                      control={
-                        <span className="flex items-center gap-2">
-                          <NumberInput
-                            id="cache-library-budget"
-                            aria-label={t("Release library limit")}
-                            className="w-28"
-                            min={0}
-                            step={1}
-                            value={Math.round(((draft.libraryBudgetBytes ?? 0) / GiB) * 100) / 100}
-                            onChange={(n) => patch({ libraryBudgetBytes: Math.round(n * GiB) })}
-                          />
-                          <span className="text-xs text-fg-muted">GiB</span>
-                        </span>
-                      }
-                    />
-                    <SettingsRow
-                      title={<label htmlFor="cache-mode">{t("Retention strategy")}</label>}
-                      description={
-                        !enabled
-                          ? t(
-                              "New media bytes bypass disk. Unprotected existing bytes are released; playback and pinned bytes remain protected.",
-                            )
-                          : draft.mode === "adaptive"
-                            ? t(
-                                "Repeat plays earn extra time before eviction. Popularity is learned from playback, never from background reads.",
-                              )
-                            : t(
-                                "Keep recently used bytes. The oldest unprotected segments make room first.",
-                              )
-                      }
-                      control={
-                        <ToolbarPicker
-                          id="cache-mode"
-                          ariaLabel={t("Retention strategy")}
-                          value={draft.mode || "demand"}
-                          onChange={(next) =>
-                            patch({
-                              mode: next,
-                              ...(next === "off" ? { preloadEnabled: false } : {}),
-                            })
-                          }
-                          searchable={false}
-                          className="h-9 min-w-48 justify-between px-3"
-                          options={[
-                            { value: "off", label: t("No disk cache") },
-                            { value: "demand", label: t("Keep what is streamed") },
-                            { value: "adaptive", label: t("Favour repeat watches") },
-                          ]}
-                        />
-                      }
-                    />
-                    <SettingsRow
-                      title={
-                        <label htmlFor="cache-retention">{t("Expire after inactivity")}</label>
-                      }
-                      description={t(
-                        "Days since last cache use. Zero keeps bytes until space is needed.",
-                      )}
-                      control={
-                        <span className="flex items-center gap-2">
-                          <NumberInput
-                            id="cache-retention"
-                            aria-label={t("Expire after inactivity")}
-                            className="w-28"
-                            min={0}
-                            max={3650}
-                            disabled={!enabled}
-                            value={draft.retentionDays ?? 0}
-                            onChange={(n) => patch({ retentionDays: n })}
-                          />
-                          <span className="text-sm text-fg-muted">{t("days")}</span>
-                        </span>
-                      }
-                    />
-                    <MoreOptions label={t("More options: Budget & retention")}>
-                      <SettingsRow
-                        title={<label htmlFor="cache-boost">{t("Replay credit")}</label>}
-                        description={t(
-                          "Adaptive mode gives up to eight repeat plays a recency credit. It never overrides expiry or pins. Credit fades out after 30 days without a play.",
-                        )}
-                        control={
-                          <span className="flex items-center gap-2">
-                            <NumberInput
-                              id="cache-boost"
-                              aria-label={t("Replay credit")}
-                              className="w-28"
-                              min={0}
-                              max={720}
-                              disabled={!enabled || draft.mode !== "adaptive"}
-                              value={draft.replayBoostHours ?? 0}
-                              onChange={(n) => patch({ replayBoostHours: n })}
-                            />
-                            <span className="text-sm text-fg-muted">{t("hours")}</span>
-                          </span>
-                        }
-                      />
-                      <SettingsRow
-                        title={<label htmlFor="cache-share">{t("Resume protection share")}</label>}
-                        description={t(
-                          "Maximum share of the budget assigned to in-progress releases. The most recently watched are considered first.",
-                        )}
-                        control={
-                          <span className="flex items-center gap-2">
-                            <NumberInput
-                              id="cache-share"
-                              aria-label={t("Resume protection share")}
-                              className="w-28"
-                              min={1}
-                              max={100}
-                              disabled={!enabled}
-                              value={draft.inProgressPinPercent || 50}
-                              onChange={(n) => patch({ inProgressPinPercent: n })}
-                            />
-                            <span className="text-sm text-fg-muted">%</span>
-                          </span>
-                        }
-                      />
-                      <SettingsRow
-                        title={<label htmlFor="cache-age">{t("Resume protection age")}</label>}
-                        description={t(
-                          "Abandoned titles lose their resume pin after this interval.",
-                        )}
-                        control={
-                          <DurationPicker
-                            id="cache-age"
-                            label={t("Resume protection age")}
-                            disabled={!enabled}
-                            value={draft.inProgressPinMaxAge || "720h"}
-                            onChange={(v) => patch({ inProgressPinMaxAge: v })}
-                          />
-                        }
-                      />
-                    </MoreOptions>
-                  </SettingsSection>
-
-                  <p className="text-[11px] leading-relaxed text-fg-subtle">
-                    {t(
-                      "Live streams and pinned releases can exceed the budget. Expiry never removes protected bytes. This budget covers playback segments and files downloaded by plugin libraries.",
-                    )}
-                  </p>
-                </fieldset>
-              )}
-            </section>
           ) : null}
           {tab === "overview" ? (
             <div className="mx-auto w-full max-w-[1600px] p-4 sm:p-5 cockpit:min-h-0 cockpit:flex-1">
@@ -1712,24 +1347,380 @@ export default function Cache() {
         </main>
       </div>
       <SaveBar
-        dirty={dirty && policyEditable}
+        dirty={dirty && editor === null}
         saving={saving}
-        error={dirty && !cacheConflict ? error : null}
+        error={editor === null && !cacheConflict ? error : null}
         onSave={save}
         onDiscard={() => {
           reset();
-          setEditor(null);
           setProfileChoice(null);
           setError(null);
         }}
       />
       <SaveBar
-        dirty={discovery.dirty}
+        dirty={discovery.dirty && editor === null}
         saving={discovery.saving}
-        error={discovery.error}
+        error={editor === null ? discovery.error : null}
         onSave={() => discovery.save(t("Watchlist settings saved"))}
         onDiscard={discovery.discard}
       />
+      <Drawer
+        open={editor !== null}
+        onClose={() => setEditor(null)}
+        title={
+          editor === "profiles"
+            ? t("Choose a cache profile")
+            : profileChoice
+              ? t("Review your cache profile")
+              : t("Edit cache policy")
+        }
+        size="lg"
+        footer={
+          editor === "profiles" ? (
+            <div className="flex items-center justify-end gap-3">
+              <Button
+                disabled={!profileChoice}
+                onClick={() => {
+                  if (profileChoice) {
+                    patch(profileChoice.values);
+                    setEditor("policy");
+                  }
+                }}
+              >
+                {t("Review profile")} <ArrowUpRight size={14} />
+              </Button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  reset();
+                  setEditor(null);
+                  setProfileChoice(null);
+                }}
+                disabled={saving}
+              >
+                {t("Discard changes")}
+              </Button>
+              <Button onClick={() => void save()} disabled={!dirty || saving}>
+                {saving ? t("Saving…") : t("Save policy")}
+              </Button>
+            </div>
+          )
+        }
+      >
+        {editor === "profiles" ? (
+          <div className="space-y-4">
+            <CachePresetCards selected={profileChoice?.key ?? null} onSelect={setProfileChoice} />
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-primary">
+                    {profileChoice ? t("Review your preset") : t("Your starting point")}
+                  </p>
+                  <p className="mt-1 text-sm font-semibold">{profileChoice?.name ?? policyName}</p>
+                </div>
+                <Button variant="secondary" size="sm" onClick={() => setEditor("profiles")}>
+                  <ArrowLeft size={14} /> {t("Back to presets")}
+                </Button>
+              </div>
+            </div>
+            {error ? <ErrorPanel error={error} /> : null}
+            <section aria-label={t("Cache storage")} className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold">{t("Where your cache lives")}</h3>
+                <Badge variant="secondary">
+                  {draft.storage === "shared" && snap?.clustered
+                    ? t("Cluster policy")
+                    : t("Server policy")}
+                </Badge>
+              </div>
+              <div
+                className="grid grid-cols-2 gap-3"
+                role="radiogroup"
+                aria-label={t("Storage backend")}
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={draft.storage !== "shared"}
+                  onClick={() => patch({ storage: "local" })}
+                  className={cn(
+                    "rounded-xl border p-3 text-left transition",
+                    draft.storage !== "shared"
+                      ? "border-primary bg-primary/5"
+                      : "border-border hover:border-primary/40",
+                  )}
+                >
+                  <HardDrive size={18} className="mb-2 text-primary" />
+                  <span className="block text-sm font-medium">{t("Local disk")}</span>
+                  <span className="mt-1 block text-xs text-fg-muted">
+                    {t("An independent cache on this node.")}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={draft.storage === "shared"}
+                  onClick={() =>
+                    patch({ ...config.data?.sharedCache, storage: "shared", dir: draft.dir })
+                  }
+                  className={cn(
+                    "rounded-xl border p-3 text-left transition disabled:opacity-50",
+                    draft.storage === "shared"
+                      ? "border-primary bg-primary/5"
+                      : "border-border hover:border-primary/40",
+                  )}
+                >
+                  <Network size={18} className="mb-2 text-primary" />
+                  <span className="block text-sm font-medium">{t("Shared NAS")}</span>
+                  <span className="mt-1 block text-xs text-fg-muted">
+                    {snap?.clustered
+                      ? t("One library and budget across your cluster.")
+                      : t("Keep your cache on a mounted network share.")}
+                  </span>
+                </button>
+              </div>
+              {draft.storage === "shared" && (
+                <p className="rounded-lg bg-primary/5 p-3 text-xs leading-relaxed text-fg-muted">
+                  {snap?.clustered
+                    ? t(
+                        "Mount the same NAS share on every participating node. Each node may use a different mount path. Budgets, retention, pins, and preloading are shared; saving this policy updates all members of the pool.",
+                      )
+                    : t(
+                        "Mount your NAS share on this server and choose a dedicated folder. Your media cache lives on the NAS; its database stays on this server. No cluster is required. To let multiple Ether servers use the same cache folder, connect them in a cluster first.",
+                      )}
+                </p>
+              )}
+              <Field
+                label={
+                  draft.storage === "shared"
+                    ? t("NAS mount path on this node")
+                    : t("Cache directory")
+                }
+                htmlFor="cache-dir"
+                hint={t(
+                  "Changing storage or its folder requires a node restart. Existing cache bytes stay in their original folder.",
+                )}
+              >
+                <Input
+                  id="cache-dir"
+                  value={draft.dir}
+                  onChange={(e) => patch({ dir: e.target.value })}
+                  placeholder={draft.storage === "shared" ? "/mnt/media-cache" : undefined}
+                />
+              </Field>
+            </section>
+
+            <SettingsSection title={t("Budget & retention")}>
+              <SettingsRow
+                title={<label htmlFor="cache-budget">{t("Media disk budget")}</label>}
+                description={
+                  <>
+                    {t(
+                      "A disk budget of 0 allows unlimited space. Choose No disk cache under Back to presets to turn it off.",
+                    )}
+                    {disk.data && draft.dir === activeDirectory && (
+                      <span className="mt-1.5 flex items-center gap-1.5 text-xs text-fg-muted">
+                        <HardDrive size={12} aria-hidden />
+                        {t("{size} currently free", { size: formatBytes(disk.data.freeBytes) })}
+                      </span>
+                    )}
+                    {disk.data &&
+                      draft.dir === activeDirectory &&
+                      enabled &&
+                      draft.budgetBytes > 0 &&
+                      draft.budgetBytes - used > disk.data.freeBytes && (
+                        <span className="mt-1.5 block rounded-md bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+                          {t(
+                            "This budget needs more space than is currently free. Choose a smaller budget.",
+                          )}
+                        </span>
+                      )}
+                  </>
+                }
+                control={
+                  <span className="flex items-center gap-2">
+                    <NumberInput
+                      id="cache-budget"
+                      aria-label={t("Media disk budget")}
+                      className="w-28"
+                      min={0}
+                      step={0.25}
+                      value={
+                        Math.round(
+                          (draft.budgetBytes / (unit === "TiB" ? 1024 * GiB : GiB)) * 1000,
+                        ) / 1000
+                      }
+                      onChange={(n) =>
+                        patch({
+                          budgetBytes: Math.round(n * (unit === "TiB" ? 1024 * GiB : GiB)),
+                        })
+                      }
+                    />
+                    <ToolbarPicker
+                      ariaLabel={t("Budget unit")}
+                      value={unit}
+                      onChange={(v) => setUnit(v)}
+                      searchable={false}
+                      className="h-9 shrink-0 px-3 text-xs"
+                      menuClassName="w-28"
+                      options={[
+                        { value: "GiB", label: "GiB" },
+                        { value: "TiB", label: "TiB" },
+                      ]}
+                    />
+                  </span>
+                }
+              />
+              <SettingsRow
+                title={<label htmlFor="cache-library-budget">{t("Release library limit")}</label>}
+                description={t(
+                  "Saved NZBs and torrent records share this limit. Zero means no limit. To make room, releases nobody replayed are removed first. Pinned releases, releases playing now, and NZBs you attached to a title are kept.",
+                )}
+                control={
+                  <span className="flex items-center gap-2">
+                    <NumberInput
+                      id="cache-library-budget"
+                      aria-label={t("Release library limit")}
+                      className="w-28"
+                      min={0}
+                      step={1}
+                      value={Math.round(((draft.libraryBudgetBytes ?? 0) / GiB) * 100) / 100}
+                      onChange={(n) => patch({ libraryBudgetBytes: Math.round(n * GiB) })}
+                    />
+                    <span className="text-xs text-fg-muted">GiB</span>
+                  </span>
+                }
+              />
+              <SettingsRow
+                title={<label htmlFor="cache-mode">{t("Retention strategy")}</label>}
+                description={
+                  !enabled
+                    ? t(
+                        "New media bytes bypass disk. Unprotected existing bytes are released; playback and pinned bytes remain protected.",
+                      )
+                    : draft.mode === "adaptive"
+                      ? t(
+                          "Repeat plays earn extra time before eviction. Popularity is learned from playback, never from background reads.",
+                        )
+                      : t(
+                          "Keep recently used bytes. The oldest unprotected segments make room first.",
+                        )
+                }
+                control={
+                  <ToolbarPicker
+                    id="cache-mode"
+                    ariaLabel={t("Retention strategy")}
+                    value={draft.mode || "demand"}
+                    onChange={(next) =>
+                      patch({
+                        mode: next,
+                        ...(next === "off" ? { preloadEnabled: false } : {}),
+                      })
+                    }
+                    searchable={false}
+                    className="h-9 min-w-48 justify-between px-3"
+                    options={[
+                      { value: "off", label: t("No disk cache") },
+                      { value: "demand", label: t("Keep what is streamed") },
+                      { value: "adaptive", label: t("Favour repeat watches") },
+                    ]}
+                  />
+                }
+              />
+              <SettingsRow
+                title={<label htmlFor="cache-retention">{t("Expire after inactivity")}</label>}
+                description={t(
+                  "Days since last cache use. Zero keeps bytes until space is needed.",
+                )}
+                control={
+                  <span className="flex items-center gap-2">
+                    <NumberInput
+                      id="cache-retention"
+                      aria-label={t("Expire after inactivity")}
+                      className="w-28"
+                      min={0}
+                      max={3650}
+                      disabled={!enabled}
+                      value={draft.retentionDays ?? 0}
+                      onChange={(n) => patch({ retentionDays: n })}
+                    />
+                    <span className="text-sm text-fg-muted">{t("days")}</span>
+                  </span>
+                }
+              />
+              <MoreOptions label={t("More options: Budget & retention")}>
+                <SettingsRow
+                  title={<label htmlFor="cache-boost">{t("Replay credit")}</label>}
+                  description={t(
+                    "Adaptive mode gives up to eight repeat plays a recency credit. It never overrides expiry or pins. Credit fades out after 30 days without a play.",
+                  )}
+                  control={
+                    <span className="flex items-center gap-2">
+                      <NumberInput
+                        id="cache-boost"
+                        aria-label={t("Replay credit")}
+                        className="w-28"
+                        min={0}
+                        max={720}
+                        disabled={!enabled || draft.mode !== "adaptive"}
+                        value={draft.replayBoostHours ?? 0}
+                        onChange={(n) => patch({ replayBoostHours: n })}
+                      />
+                      <span className="text-sm text-fg-muted">{t("hours")}</span>
+                    </span>
+                  }
+                />
+                <SettingsRow
+                  title={<label htmlFor="cache-share">{t("Resume protection share")}</label>}
+                  description={t(
+                    "Maximum share of the budget assigned to in-progress releases. The most recently watched are considered first.",
+                  )}
+                  control={
+                    <span className="flex items-center gap-2">
+                      <NumberInput
+                        id="cache-share"
+                        aria-label={t("Resume protection share")}
+                        className="w-28"
+                        min={1}
+                        max={100}
+                        disabled={!enabled}
+                        value={draft.inProgressPinPercent || 50}
+                        onChange={(n) => patch({ inProgressPinPercent: n })}
+                      />
+                      <span className="text-sm text-fg-muted">%</span>
+                    </span>
+                  }
+                />
+                <SettingsRow
+                  title={<label htmlFor="cache-age">{t("Resume protection age")}</label>}
+                  description={t("Abandoned titles lose their resume pin after this interval.")}
+                  control={
+                    <DurationPicker
+                      id="cache-age"
+                      label={t("Resume protection age")}
+                      disabled={!enabled}
+                      value={draft.inProgressPinMaxAge || "720h"}
+                      onChange={(v) => patch({ inProgressPinMaxAge: v })}
+                    />
+                  }
+                />
+              </MoreOptions>
+            </SettingsSection>
+
+            <p className="text-[11px] leading-relaxed text-fg-subtle">
+              {t(
+                "Live streams and pinned releases can exceed the budget. Expiry never removes protected bytes. This budget covers playback segments and files downloaded by plugin libraries.",
+              )}
+            </p>
+          </div>
+        )}
+      </Drawer>
     </Workspace>
   );
 }

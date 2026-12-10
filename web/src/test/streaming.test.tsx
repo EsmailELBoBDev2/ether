@@ -102,7 +102,7 @@ describe("Sources", () => {
     expect(enabled).not.toBeChecked();
     fireEvent.click(enabled);
     fireEvent.change(screen.getByLabelText("Extra download budget"), { target: { value: "256" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save repair settings" }));
     await waitFor(() => expect(calls(fake, "PUT", "/config/usenet")).toHaveLength(1), WAIT);
     const body = calls(fake, "PUT", "/config/usenet")[0]!.body as EtherConfig["usenet"];
     expect(body.repair).toMatchObject({ enabled: true, maxDownloadBytes: 256 * 1024 * 1024 });
@@ -130,7 +130,7 @@ describe("Sources", () => {
     fireEvent.change(await screen.findByLabelText("Articles per read"), {
       target: { value: "16" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save speed settings" }));
     await waitFor(() => expect(calls(fake, "PUT", "/config/usenet")).toHaveLength(1), WAIT);
     const body = calls(fake, "PUT", "/config/usenet")[0]!.body as EtherConfig["usenet"];
     // A value equal to the default is saved as 0 so it follows the default.
@@ -163,7 +163,7 @@ describe("Sources", () => {
     fireEvent.change(read, { target: { value: "500" } });
     // 0 keeps the default, as the guide says, rather than the minimum.
     fireEvent.change(screen.getByLabelText("Buffer fill per stream"), { target: { value: "0" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save speed settings" }));
     await waitFor(() => expect(calls(fake, "PUT", "/config/usenet")).toHaveLength(1), WAIT);
     const body = calls(fake, "PUT", "/config/usenet")[0]!.body as EtherConfig["usenet"];
     expect(body).toEqual({
@@ -1237,7 +1237,7 @@ describe("Playback", () => {
     fireEvent.change(screen.getByLabelText("Expire after inactivity"), {
       target: { value: "14" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
     await waitFor(() => expect(calls(fake, "PATCH", "/config/cache")).toHaveLength(1));
   });
 

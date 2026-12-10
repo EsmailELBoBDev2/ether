@@ -226,18 +226,6 @@ export function Prerolls() {
           <EmptyState
             icon={<Clapperboard />}
             title={t("No pre-rolls yet")}
-            description={
-              videoEncode
-                ? t("Add a short video and Ether plays it before movies or episodes you choose.")
-                : undefined
-            }
-            action={
-              videoEncode && (
-                <Button type="button" onClick={() => open()}>
-                  <Plus size={14} aria-hidden /> {t("Add pre-roll")}
-                </Button>
-              )
-            }
             className="py-10"
           />
         ) : (

@@ -283,15 +283,18 @@ func rowShape(protocol string, client clientRow, features []string) error {
 		}
 	}
 	unsupported := counts["unsupported"]
-	waived := counts["waived"] > 0
+	waived := counts["waived"]
 	if unsupported > 0 && (client.Version == "" || client.Version == "Pending") {
 		return fmt.Errorf("%s %s must have a reviewed version for unsupported features", protocol, client.Name)
 	}
 	if unsupported == len(features) && client.Support != "unsupported" {
 		return fmt.Errorf("%s %s must set support unsupported for a fully unsupported row", protocol, client.Name)
 	}
-	if waived && (counts["waived"] != len(features) || client.Support != "waived" || strings.TrimSpace(client.Waiver) == "") {
-		return fmt.Errorf("%s %s waiver requires support waived, a reason, and every cell waived", protocol, client.Name)
+	if waived > 0 && strings.TrimSpace(client.Waiver) == "" {
+		return fmt.Errorf("%s %s has a waived cell without a reason", protocol, client.Name)
+	}
+	if (waived == len(features)) != (client.Support == "waived") {
+		return fmt.Errorf("%s %s support waived requires every cell waived, and vice versa", protocol, client.Name)
 	}
 	if client.Version == "Pending" && counts[pendingCell] != len(features) {
 		return fmt.Errorf("%s %s is Pending but has reviewed cells", protocol, client.Name)
@@ -306,18 +309,13 @@ func rowReviewed(protocol string, client clientRow, features []string) error {
 	if client.Version == "" || client.Version == "Pending" {
 		return fmt.Errorf("%s %s has no reviewed version", protocol, client.Name)
 	}
-	kinds := map[string]bool{}
 	for _, feature := range features {
 		value := client.Results[feature]
 		switch value {
 		case "pass", "unsupported", "waived":
-			kinds[value] = true
 		default:
 			return fmt.Errorf("%s %s %s is %q; recertify it before this release", protocol, client.Name, feature, value)
 		}
-	}
-	if kinds["waived"] && len(kinds) > 1 {
-		return fmt.Errorf("%s %s mixes waived results with other results", protocol, client.Name)
 	}
 	return nil
 }

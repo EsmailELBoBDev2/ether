@@ -387,6 +387,9 @@ func (videoTranscodingDisabledError) Unwrap() error { return ErrNotAvailable }
 
 // ErrKindCandidatesRejected means the plugin received releases but returned
 // no playable candidate.
+// ErrSourceLayoutUnknown means structural validation ended before the media files could be identified.
+var ErrSourceLayoutUnknown = errors.New("media files could not be identified")
+
 var ErrKindCandidatesRejected = fmt.Errorf("releases found but rejected: %w", ErrReleaseRejected)
 
 // PlaybackRejectionReason identifies server-approved details for client display.

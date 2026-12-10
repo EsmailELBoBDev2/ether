@@ -119,7 +119,8 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 			}()
 		})
 	}
-	earlySample := len(cands) > 0 && !b.shouldProbe(cands)
+	needsIdentification := b.shouldProbe(cands)
+	earlySample := len(cands) > 0 && !needsIdentification && b.archiveGap(cands[0]) == nil
 	if earlySample {
 		startSample(cands[0].files)
 	}
@@ -185,6 +186,17 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		select {
 		case <-ctx.Done():
 			cancelStats()
+			if !gotPlan {
+				ready = <-planCh
+				gotPlan = true
+				trace.Plan = ready.elapsed
+				if IsRejection(ready.err) || errors.Is(ready.err, core.ErrSourceLayoutUnknown) {
+					return false, ready.err
+				}
+			}
+			if needsIdentification && ready.p == nil {
+				return false, fmt.Errorf("%w: %w", core.ErrSourceLayoutUnknown, ctx.Err())
+			}
 			return false, ctx.Err()
 		case res = <-statCh:
 			gotStats = true

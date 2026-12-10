@@ -25,7 +25,7 @@ const unverifiedReason = "played unverified after health checks timed out"
 // minForegroundHealthCheck is the minimum source health-check window granted
 // to a candidate on an interactive play even when indexer discovery already
 // consumed playStartDeadline.
-const minForegroundHealthCheck = 1500 * time.Millisecond
+const minForegroundHealthCheck = 3 * time.Second
 
 // unverifiedPool collects, for one Resolve call, the candidates whose NZB
 // was fetched but whose health check timed out. A congested provider can
@@ -248,7 +248,7 @@ func checkTimedOut(err error) bool {
 }
 
 func checkInterrupted(err error, allowCancel bool) bool {
-	if err == nil || permanentFailure(err) || errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrSourceUnavailable) || sockerr.IsConnRefused(err) {
+	if err == nil || errors.Is(err, core.ErrSourceLayoutUnknown) || permanentFailure(err) || errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrSourceUnavailable) || sockerr.IsConnRefused(err) {
 		return false
 	}
 	var dns *net.DNSError

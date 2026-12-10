@@ -89,5 +89,10 @@ func scriptPolicy(index []byte) string {
 		sum := sha256.Sum256(m[2])
 		src += " 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 	}
-	return "script-src " + src + "; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; connect-src 'self'; form-action 'self'"
+	return "script-src " + src + "; default-src 'self'" +
+		"; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; connect-src 'self'; form-action 'self'" +
+		"; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' blob: data: https: http:" +
+		"; frame-src 'self' blob: https: http:" +
+		"; img-src 'self' data: blob: https://image.tmdb.org https://artworks.thetvdb.com https://i.ytimg.com" +
+		" https://raw.githubusercontent.com https://avatars.githubusercontent.com https://cdn.jsdelivr.net"
 }

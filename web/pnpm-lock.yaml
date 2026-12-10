@@ -9,13 +9,18 @@ overrides:
 
 pnpmfileChecksum: sha256-SdebN9jpAMxUw2KpkdcLL7HqTOPujVjzv6O0kSLToVY=
 
+patchedDependencies:
+  '@braedonsaunders/appkit-ai@3.0.0':
+    hash: 6f51f82c686ec35b8577fdfda96b4fea1fd9bc0c9deb021a07ed1fdac90a5f09
+    path: patches/@braedonsaunders__appkit-ai@3.0.0.patch
+
 importers:
 
   .:
     dependencies:
       '@braedonsaunders/appkit-ai':
         specifier: ^3.0.0
-        version: 3.0.0(@braedonsaunders/appkit-ui@0.4.2(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5))(lucide-react@1.81.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react-markdown@10.1.0(@types/react@19.3.3)(react@19.3.1))(react@19.3.1)(remark-gfm@4.0.1)
+        version: 3.0.0(patch_hash=6f51f82c686ec35b8577fdfda96b4fea1fd9bc0c9deb021a07ed1fdac90a5f09)(@braedonsaunders/appkit-ui@0.4.2(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5))(lucide-react@1.81.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react-markdown@10.1.0(@types/react@19.3.3)(react@19.3.1))(react@19.3.1)(remark-gfm@4.0.1)
       '@braedonsaunders/appkit-dashboard':
         specifier: ^4.0.0
         version: 4.0.0(@braedonsaunders/appkit-ui@0.4.2(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5))(lucide-react@1.81.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -1815,7 +1820,7 @@ snapshots:
 
   '@babel/runtime@7.29.10': {}
 
-  '@braedonsaunders/appkit-ai@3.0.0(@braedonsaunders/appkit-ui@0.4.2(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5))(lucide-react@1.81.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react-markdown@10.1.0(@types/react@19.3.3)(react@19.3.1))(react@19.3.1)(remark-gfm@4.0.1)':
+  '@braedonsaunders/appkit-ai@3.0.0(patch_hash=6f51f82c686ec35b8577fdfda96b4fea1fd9bc0c9deb021a07ed1fdac90a5f09)(@braedonsaunders/appkit-ui@0.4.2(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5))(lucide-react@1.81.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react-markdown@10.1.0(@types/react@19.3.3)(react@19.3.1))(react@19.3.1)(remark-gfm@4.0.1)':
     dependencies:
       '@ai-sdk/anthropic': 3.0.138(zod@4.6.7)
       '@ai-sdk/google': 3.0.141(zod@4.6.7)

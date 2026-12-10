@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"crypto/hmac"
+	"image/color"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -134,10 +136,33 @@ func (s *Server) writeAccountAvatarPhoto(w http.ResponseWriter, r *http.Request,
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	data, contentType, err = s.transformPhoto(r, data, contentType)
+	data, contentType, err = s.transformAccountAvatar(r, data, contentType)
 	if err != nil {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
 	writeArtworkBytes(w, r, data, contentType, "private, max-age=300")
+}
+
+func (s *Server) transformAccountAvatar(r *http.Request, data []byte, contentType string) ([]byte, string, error) {
+	format := androidPhotoOutputFormat(r)
+	var filters kitimages.RasterFilters
+	if r.URL.Path == "/photo/:/transcode" {
+		q := r.URL.Query()
+		filters.Blur, _ = strconv.Atoi(photoQueryValue(q, "blur"))
+		filters.Blur = min(filters.Blur, 100)
+		filters.Opacity, _ = strconv.Atoi(photoQueryValue(q, "opacity"))
+		if background := photoQueryValue(q, "background"); q.Has("opacity") && len(background) == 6 {
+			if rgb, err := strconv.ParseUint(background, 16, 24); err == nil {
+				filters.Background = color.RGBA{R: uint8(rgb >> 16), G: uint8(rgb >> 8), B: uint8(rgb), A: 255}
+			}
+		}
+		width, height := photoDimensions(r)
+		if format == "" && (width > 0 || height > 0 || filters.Blur > 0 || filters.Background.A != 0) {
+			// Plex Web uses the original avatar for the circle and requests a
+			// softened, dimmed JPEG of the same avatar for the tile behind it.
+			format = "jpeg"
+		}
+	}
+	return s.transformPhotoWith(r, data, contentType, format, filters)
 }

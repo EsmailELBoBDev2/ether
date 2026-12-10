@@ -83,10 +83,10 @@ func TestRecentEvidenceWindow(t *testing.T) {
 	}
 }
 
-func TestEpisodeEvidenceExpiresAtOneDayNotSeries(t *testing.T) {
+func TestNewEpisodeStaysGatedAfterItsAirDate(t *testing.T) {
 	x := setup(t)
 	ep := core.Title{Key: core.EpisodeKey(7, 1, 2), Type: core.TypeEpisode, Released: x.now.Add(-23 * time.Hour)}
-	epNoEvidence := core.Title{Key: core.EpisodeKey(7, 1, 3), Type: core.TypeEpisode, Released: x.now.Add(-23 * time.Hour)}
+	epNoEvidence := core.Title{Key: core.EpisodeKey(7, 1, 3), Type: core.TypeEpisode, Released: x.now.UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)}
 	show := core.Title{Key: core.ShowKey(7), Type: core.TypeShow, Released: x.now.AddDate(-20, 0, 0)}
 	got := x.s.FilterDiscovery(t.Context(), []core.Title{show, ep, epNoEvidence})
 	if len(got) != 1 || got[0].Key != show.Key {
@@ -106,9 +106,20 @@ func TestEpisodeEvidenceExpiresAtOneDayNotSeries(t *testing.T) {
 	if got := x.s.FilterDiscovery(t.Context(), []core.Title{ep}); len(got) != 1 {
 		t.Fatal("sticky gate must not re-hide after Invalidate")
 	}
-	x.now = x.now.Add(time.Hour)
+	x.now = x.now.Add(72 * time.Hour)
+	restarted, err := New(x.s.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	for _, service := range []*Service{x.s, restarted} {
+		if got := service.FilterDiscovery(t.Context(), []core.Title{epNoEvidence}); len(got) != 0 {
+			t.Fatal("episode aged out of its evidence requirement")
+		}
+	}
+	x.s.Observe(t.Context(), &epNoEvidence, x.release("late"))
 	if got := x.s.FilterDiscovery(t.Context(), []core.Title{epNoEvidence}); len(got) != 1 {
-		t.Fatal("24h assumption did not take effect")
+		t.Fatal("late playable evidence did not unlock the episode")
 	}
 }
 

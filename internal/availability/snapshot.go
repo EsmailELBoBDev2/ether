@@ -15,6 +15,7 @@ import (
 type discoverySnapshot struct {
 	showUpcomingMovies bool
 	now                time.Time
+	episodeGateCutoff  time.Time
 	availability       config.Availability
 	policy             string
 	gatePolicy         string
@@ -39,6 +40,7 @@ func (s *Service) discoverySnapshot() discoverySnapshot {
 	return discoverySnapshot{
 		showUpcomingMovies: c.Catalog.ShowUpcomingMovies,
 		now:                s.now(),
+		episodeGateCutoff:  s.episodeGateCutoff,
 		availability:       a,
 		policy:             policy,
 		gatePolicy:         computeGatePolicy(policy, usenet, torrent, feeds),

@@ -25,7 +25,7 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 		return TitleEvidence{Code: "unknown"}, err
 	}
 	input := s.snapshotFor(ctx)
-	if !evidenceWindow(*t, input.now, input.availability) {
+	if !input.needsEvidence(*t) {
 		return TitleEvidence{Code: "outside"}, nil
 	}
 	visible := len(s.FilterDiscovery(ctx, []core.Title{*t})) == 1

@@ -206,8 +206,11 @@ func browseGateConds(f core.Filter, nowTS int64) ([]string, []any) {
 			args = append(args, sa...)
 		}
 	}
-	if f.Type == core.TypeEpisode && f.EpisodeGateCutoff != 0 {
+	if (f.Type == "" || f.Type == core.TypeEpisode) && f.EpisodeGateCutoff != 0 {
 		if ec, ea := episodeGateSQL("t", f, nowTS); ec != "" {
+			if f.Type == "" {
+				ec = "(t.type<>'episode' OR " + ec + ")"
+			}
 			conds = append(conds, ec)
 			args = append(args, ea...)
 		}

@@ -32,7 +32,7 @@ func (s *Service) FilterDiscovery(ctx context.Context, items []core.Title) []cor
 	}
 	snap := s.snapshotFor(ctx)
 	for _, t := range items {
-		if evidenceWindow(t, snap.now, snap.availability) {
+		if snap.needsEvidence(t) {
 			return s.filterDiscoverySnapshot(ctx, items, snap)
 		}
 	}
@@ -50,7 +50,7 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 	s.visibilityMu.Lock()
 	revision := s.visibilityRevision
 	for _, t := range items {
-		if (!t.Adult && s.hasPlaybackPin(t.Key)) || input.upcomingMovie(t) || !evidenceWindow(t, now, input.availability) {
+		if (!t.Adult && s.hasPlaybackPin(t.Key)) || input.upcomingMovie(t) || !input.needsEvidence(t) {
 			allowed[t.Key] = true
 			continue
 		}
@@ -120,7 +120,7 @@ func (s *Service) JudgedOnFacts(ctx context.Context) func(core.Title) bool {
 		if s.hasGateTable && t.Type == core.TypeMovie && snap.availability.ModeFor(hiddenMovies) == config.ModeDigital {
 			return false
 		}
-		return !snap.upcomingMovie(t) && evidenceWindow(t, snap.now, snap.availability)
+		return !snap.upcomingMovie(t) && snap.needsEvidence(t)
 	}
 }
 

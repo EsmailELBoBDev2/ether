@@ -231,8 +231,8 @@ func (s *Service) PagingFilter(ctx context.Context, f core.Filter) (core.Filter,
 			f.MovieGateCutoff = input.now.Add(-time.Duration(input.availability.EffectiveMovieEvidenceDays()) * 24 * time.Hour).Unix()
 		}
 		if showMode == config.ModePlayable {
-			f.EpisodeGateCutoff = input.now.Add(-episodeEvidence).Unix()
-			f.ShowGateCutoff = f.EpisodeGateCutoff
+			f.EpisodeGateCutoff = input.episodeGateCutoff.Unix()
+			f.ShowGateCutoff = input.now.Add(-showEvidence).Unix()
 		}
 		return f, nil
 	}

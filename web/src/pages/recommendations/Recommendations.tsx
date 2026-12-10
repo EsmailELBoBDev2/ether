@@ -2382,7 +2382,7 @@ function PageEditor({
   const childViewers = (viewers ?? []).filter((viewer) => !viewer.isOwner);
   const toolbar = (
     <div className="min-w-0">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1">
         <ToolbarPicker
           ariaLabel={t("Page")}
           value={pageKey}
@@ -2393,7 +2393,7 @@ function PageEditor({
             setQuery({ page: v, row: null, add: null });
           }}
           searchable
-          className="min-w-0 max-w-[60vw] justify-start text-left font-semibold sm:max-w-xs"
+          className="min-w-0 max-w-[60vw] justify-start px-1.5 text-left font-semibold sm:max-w-xs"
           trigger={
             <span className="inline-flex min-w-0 items-center gap-1.5">
               {pageKey === PAGE_HOME ? (
@@ -2412,7 +2412,7 @@ function PageEditor({
         />
         <ToolbarPicker
           ariaLabel={t("Whose screen")}
-          className="max-w-64"
+          className="max-w-64 px-1.5"
           value={shown}
           searchPlaceholder={t("Search viewers by name")}
           searchable
@@ -2472,7 +2472,7 @@ function PageEditor({
             <Button
               variant="outline"
               size="sm"
-              className="h-8 gap-1.5"
+              className="h-8 gap-1.5 px-1.5"
               onClick={() => setPreviewOpen(!previewOpen)}
               aria-haspopup="dialog"
               aria-expanded={previewOpen}
@@ -2508,7 +2508,7 @@ function PageEditor({
           </label>
         </Popover>
         {rowIds.length ? (
-          <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border px-2.5 text-sm font-medium">
+          <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border px-1.5 text-sm font-medium">
             <Checkbox
               checked={allChecked}
               disabled={saving}
@@ -2520,13 +2520,13 @@ function PageEditor({
             {t("Select all")}
           </label>
         ) : null}
-        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">
           {recovery?.page.key === pageKey ? (
             <div className="inline-flex">
               <Button
                 variant="outline"
                 size="sm"
-                className="h-8 rounded-e-none focus-visible:z-10"
+                className="h-8 rounded-e-none px-1.5 focus-visible:z-10"
                 disabled={dirty || saving}
                 onClick={recover}
               >
@@ -2548,18 +2548,23 @@ function PageEditor({
           <Button
             variant="outline"
             size="sm"
-            className={cn("h-8 gap-1.5", compact && "bg-primary-subtle text-primary")}
+            className={cn("h-8 gap-1.5 px-1.5", compact && "bg-primary-subtle text-primary")}
             aria-pressed={compact}
             onClick={toggleCompact}
           >
             <List size={14} /> {t("Compact")}
           </Button>
           {previewing ? <Spinner size={12} label={t("Building the page")} /> : null}
-          <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={openSettings}>
+          <Button variant="outline" size="sm" className="h-8 gap-1.5 px-1.5" onClick={openSettings}>
             <SlidersHorizontal size={14} />
             {t("How Ether picks rows")}
           </Button>
-          <Button size="sm" className="h-8 gap-1.5" disabled={!draft} onClick={openRecommendedAdd}>
+          <Button
+            size="sm"
+            className="h-8 gap-1.5 px-1.5"
+            disabled={!draft}
+            onClick={openRecommendedAdd}
+          >
             <Plus size={15} /> {t("Add a row")}
           </Button>
         </div>

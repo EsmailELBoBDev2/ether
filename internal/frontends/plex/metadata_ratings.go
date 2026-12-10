@@ -33,7 +33,7 @@ func (s *Server) projectRatings(ctx context.Context, pr *Request, title *fronten
 		}
 		switch score.Type {
 		case "critic":
-			if m.RatingImage == "" && m.Rating == 0 {
+			if m.RatingImage == "" {
 				m.Rating, m.RatingImage = score.Value, score.Image
 			}
 		case "audience":

@@ -538,7 +538,9 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account := s.modelAccount(r.Context(), entry.user)
-	account.Thumb = s.accountAvatarURL(r, &entry.user)
+	if _, active := dir.byLocal[entry.user.ID]; active {
+		account.Thumb = s.accountAvatarURL(r, &entry.user)
+	}
 	s.write(w, r, &model.MediaContainer{
 		Size:       1,
 		Identifier: "com.plexapp.system.accounts",

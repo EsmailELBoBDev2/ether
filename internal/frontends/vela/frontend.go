@@ -447,14 +447,11 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 			class = "capacity"
 		}
 		problem := object{"class": class, "code": code, "message": msg, "retry": object{"allowed": false}}
-		if code == "usenet_stream_limit" {
+		if code == frontend.PlaybackCapacityCode {
 			status = http.StatusServiceUnavailable
 			problem["code"] = "playback_capacity"
 			problem["retry"] = object{"allowed": true, "afterSeconds": 5}
 			w.Header().Set("Retry-After", "5")
-		}
-		if detail := frontend.PlaybackProblemDetail(err); detail != "" {
-			problem["detail"] = detail
 		}
 		send(w, status, object{"error": problem})
 		return

@@ -227,7 +227,7 @@ func (h *MediaHandler) refuse(w http.ResponseWriter, status int, code, message s
 
 // openFailure classifies why an authorized item could not be opened.
 func openFailure(err error) (int, string, string) {
-	if code, status, message := frontend.PlaybackSourceProblem(err); code == "usenet_stream_limit" {
+	if code, status, message := frontend.PlaybackSourceProblem(err); code == frontend.PlaybackCapacityCode {
 		return status, code, message
 	}
 	switch {

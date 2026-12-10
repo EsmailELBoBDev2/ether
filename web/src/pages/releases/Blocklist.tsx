@@ -19,7 +19,7 @@ import { errorMessage } from "../../lib/api";
 import { formatDateTime, relativeTime } from "../../lib/format";
 import { useAsync, useDebouncedValue } from "../../lib/hooks";
 import { releaseConsole, type BlockEntry } from "../../lib/releases";
-import { searchLink } from "./Pinned";
+import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 
 /** Releases Ether will never pick: failed health checks and failovers, plus owner blocks. */
@@ -135,7 +135,7 @@ export function BlocklistTab() {
                 cell: (e) =>
                   e.titleName && e.titleKey !== "0" ? (
                     <Link
-                      to={searchLink(e.titleKey, e.titleName)}
+                      to={releaseTitleHref(e.titleKey)}
                       className="font-medium text-fg hover:underline"
                     >
                       {e.titleName}

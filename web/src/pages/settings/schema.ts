@@ -590,9 +590,6 @@ export const TRANSCODE: FieldGroup[] = localized(() => {
     key: "mode",
     label: "RTX Video Super Resolution",
     kind: "select" as const,
-    help: t(
-      "On a supported NVIDIA graphics card, Ether can clean up a soft video before sending it. This uses extra graphics power, and Ether installs what it needs on a supported Windows computer.",
-    ),
     options: [
       { value: "off", label: t("Off") },
       { value: "auto", label: t("Automatic · local streams") },

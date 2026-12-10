@@ -37,7 +37,7 @@ import {
   type RuleResolver,
 } from "./qualitySummaryUi";
 import { RuleDrawer } from "./RuleDrawer";
-import { TitlePicker } from "./Search";
+import { TitlePicker } from "./TitlePicker";
 
 type Where = "home" | "away";
 
@@ -665,9 +665,7 @@ export function WhoGetsWhat() {
         </Section>
       </div>
 
-      <SettingsSection
-        title={t("Check one play")}
-      >
+      <SettingsSection title={t("Check one play")}>
         {viewersError || devices.error ? (
           <ErrorPanel error={viewersError ?? devices.error} onRetry={() => void devices.reload()} />
         ) : !viewers || !devices.data ? (

@@ -54,6 +54,8 @@ export function TitleInspector({
   onMatch,
   manualSeed,
   openEpisodeOrder = false,
+  openAvailability = false,
+  initialEpisodeKey = null,
   onEpisodeOrderSaved,
 }: {
   titleKey: string;
@@ -65,6 +67,8 @@ export function TitleInspector({
   onLibraryChange?: () => void;
   onMatch?: (key: string) => void;
   openEpisodeOrder?: boolean;
+  openAvailability?: boolean;
+  initialEpisodeKey?: string | null;
   onEpisodeOrderSaved?: () => void;
 }) {
   const state = useAsync(() => api.title(titleKey), [titleKey]);
@@ -96,9 +100,9 @@ export function TitleInspector({
   const [artworkRevision, setArtworkRevision] = useState(0);
   const [availabilityRevision, setAvailabilityRevision] = useState(0);
   const [orderOpen, setOrderOpen] = useState(openEpisodeOrder);
-  const [tab, setTab] = useState<InspectorTab>("overview");
+  const [tab, setTab] = useState<InspectorTab>(openAvailability ? "availability" : "overview");
   const [focus, setFocus] = useState<EpisodeFocus | null>(null);
-  const [availabilityKey, setAvailabilityKey] = useState<string | null>(null);
+  const [availabilityKey, setAvailabilityKey] = useState(initialEpisodeKey);
 
   const tabs: { key: InspectorTab; label: string }[] = !title
     ? []

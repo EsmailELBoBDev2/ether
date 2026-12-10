@@ -391,10 +391,9 @@ type localTreeWriter struct {
 	dirs sync.Map // dir -> struct{} already created
 }
 
-// WriteLocalTree writes the plan under root: sparse videos via
-// Truncate (apparent size set, no bytes written), small real sidecars,
-// deterministic old mtimes so nothing looks still-copying. It streams
-// the plan, so its own memory stays flat at any scale.
+// WriteLocalTree writes sparse videos and small sidecars under root, with
+// deterministic old mtimes so nothing looks still-copying. It streams the
+// plan, so its own memory stays flat at any scale.
 func WriteLocalTree(ctx context.Context, root string, spec LocalBenchSpec, workers int) (LocalTreeStats, error) {
 	if workers <= 0 {
 		workers = 16
@@ -434,6 +433,8 @@ func WriteLocalTree(ctx context.Context, root string, spec LocalBenchSpec, worke
 		select {
 		case jobs <- p:
 			return nil
+		case err := <-errCh:
+			return err
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -472,7 +473,7 @@ func (w *localTreeWriter) write(p LocalFilePlan) error {
 			return err
 		}
 	} else if p.Size > 0 {
-		if err := f.Truncate(p.Size); err != nil {
+		if err := truncateSparseVideo(f, p.Size); err != nil {
 			f.Close()
 			return err
 		}

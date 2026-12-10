@@ -3,7 +3,10 @@ package perfharness
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +111,21 @@ func TestLocalGateFailures(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("growing scales: missing %q in %v", want, f)
 		}
+	}
+}
+
+func TestWriteLocalTreeReturnsWorkerError(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(root, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A regular file in place of the root makes the only worker exit before
+	// the generator can send the whole plan.
+	_, err := WriteLocalTree(context.Background(), root, LocalBenchSpec{Files: 20}, 1)
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) {
+		t.Fatalf("WriteLocalTree error = %v, want a path error", err)
 	}
 }
 

@@ -1207,6 +1207,7 @@ describe("Play timeline drawer", () => {
   });
 
   it("renders plugin item artwork on Activity Viewing and omits clipped text in w-8 fallback thumbnails", async () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
     setToken("owner-tok");
     const calls: string[] = [];
     const artworkRequests: unknown[] = [];

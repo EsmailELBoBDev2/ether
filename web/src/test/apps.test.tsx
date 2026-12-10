@@ -14,6 +14,7 @@ import { usableAddresses } from "../pages/apps/reachability";
 
 const apiFetch = vi.fn();
 const apiBlob = vi.fn();
+const consoleImage = vi.fn();
 let environmentLocks: Record<string, string> | undefined;
 vi.mock("../lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/api")>();
@@ -21,6 +22,7 @@ vi.mock("../lib/api", async (importOriginal) => {
     ...actual,
     apiFetch: (...args: unknown[]) => apiFetch(...args),
     apiBlob: (...args: unknown[]) => apiBlob(...args),
+    consoleImage: (...args: unknown[]) => consoleImage(...args),
     api: { ...actual.api, viewers: async () => (await apiFetch("/viewers")).viewers },
   };
 });
@@ -161,6 +163,8 @@ describe("Apps connection hub", () => {
     setToken("");
     environmentLocks = undefined;
     apiFetch.mockReset();
+    consoleImage.mockReset();
+    consoleImage.mockRejectedValue(new Error("Image unavailable"));
     apiBlob.mockReset();
     apiBlob.mockRejectedValue(new Error("QR unavailable"));
   });
@@ -237,18 +241,18 @@ describe("Apps connection hub", () => {
     expect(proto.container.querySelector("img")?.getAttribute("src")).toMatch(/opensubsonic/);
   });
 
-  it("loads /ether/api plugin adapter icons through apiBlob when an owner token is active", async () => {
+  it("loads /ether/api plugin adapter icons through consoleImage when an owner token is active", async () => {
     setToken("owner-session-token");
     const icon = "/ether/api/plugins/ether.music/icon?adapter=subsonic&v=1.4.0-1";
     const createdUrl = "blob:http://localhost/subsonic-icon";
     const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue(createdUrl);
     const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
 
-    let resolveBlob!: (b: Blob) => void;
-    apiBlob.mockImplementationOnce(
+    let resolveImage!: (b: Response) => void;
+    consoleImage.mockImplementationOnce(
       () =>
-        new Promise<Blob>((resolve) => {
-          resolveBlob = resolve;
+        new Promise<Response>((resolve) => {
+          resolveImage = resolve;
         }),
     );
 
@@ -258,9 +262,9 @@ describe("Apps connection hub", () => {
 
     // While loading, never mount an unauthenticated <img src="/ether/api/plugins/...">; show fallback mark.
     expect(container.querySelector("img")?.getAttribute("src")).toMatch(/opensubsonic/);
-    expect(apiBlob).toHaveBeenCalledWith(icon, expect.any(AbortSignal));
+    expect(consoleImage).toHaveBeenCalledWith(icon, expect.any(AbortSignal));
 
-    resolveBlob(new Blob(["svg"], { type: "image/svg+xml" }));
+    resolveImage(new Response("svg", { headers: { "Content-Type": "image/svg+xml" } }));
     await waitFor(() =>
       expect(container.querySelector("img")?.getAttribute("src")).toBe(createdUrl),
     );
@@ -270,18 +274,18 @@ describe("Apps connection hub", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith(createdUrl);
 
     // Failed authenticated fetch falls back cleanly without mounting the raw API URL.
-    apiBlob.mockRejectedValueOnce(new Error("404"));
+    consoleImage.mockRejectedValueOnce(new Error("404"));
     const failed = render(<>{appBrandMark("plugin:ether.music:subsonic", icon)}</>);
-    await waitFor(() => expect(apiBlob).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(consoleImage).toHaveBeenCalledTimes(2));
     expect(failed.container.querySelector("img")).toBeNull();
     expect(failed.container.querySelector("svg")).not.toBeNull();
     failed.unmount();
 
-    // External URLs bypass apiBlob even when a token is active.
+    // External app branding uses the same image loader and never goes into a raw image tag.
     const ext = "https://cdn.example/adapter.png";
     const external = render(<>{appBrandMark("plugin:ether.music:subsonic", ext)}</>);
-    expect(external.container.querySelector("img")?.getAttribute("src")).toBe(ext);
-    expect(apiBlob).toHaveBeenCalledTimes(2);
+    expect(external.container.querySelector("img")).toBeNull();
+    expect(consoleImage).toHaveBeenLastCalledWith(ext, expect.any(AbortSignal));
     external.unmount();
   });
 

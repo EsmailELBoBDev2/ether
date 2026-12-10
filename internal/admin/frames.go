@@ -91,7 +91,7 @@ func scriptPolicy(index []byte) string {
 	}
 	return "script-src " + src + "; default-src 'self'" +
 		"; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; connect-src 'self'; form-action 'self'" +
-		"; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' blob: data: https: http:" +
+		"; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; media-src 'self' blob: data: https: http:" +
 		"; frame-src 'self' blob: https: http:" +
 		"; img-src 'self' data: blob: https://image.tmdb.org"
 }

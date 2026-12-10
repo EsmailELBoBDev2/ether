@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -138,7 +139,10 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 			if s.protocol != "silo" || len(target.ListedRelease) > 512 || core.IsAutoVersionSelector(target.ListedRelease) || core.IsExplicitVersionSlotSelector(target.ListedRelease) {
 				return offerSelector{}, 0, core.ErrNotFound
 			}
-			revision = target.ListedRelease
+			// A version reference starts with a normalized UUID. Include the
+			// advertised release in its identity so reranking issues a new ID
+			// and leaves the previous offer usable until it expires.
+			reference += "|" + target.ListedRelease
 		}
 	}
 	if core.RatingKey(item) != target.Item {
@@ -260,8 +264,7 @@ func (s *sourceOffers) IssueBatch(ctx context.Context, scope frontend.VersionSco
 		if selector.kind == "detail" {
 			resolved.DetailSource, resolved.ETag = selector.reference, selector.revision
 		} else {
-			resolved.VersionHandle = selector.reference
-			resolved.ListedRelease = selector.revision
+			resolved.VersionHandle, resolved.ListedRelease, _ = strings.Cut(selector.reference, "|")
 		}
 		result = append(result, frontend.SourceOffer{ID: strconv.FormatInt(id, 10), ExpiresAt: time.UnixMilli(expires).UTC(), Target: resolved})
 	}
@@ -298,8 +301,7 @@ func (s *sourceOffers) read(ctx context.Context, scope frontend.VersionScope, id
 	if kind == "detail" {
 		out.Target.DetailSource, out.Target.ETag = reference, revision
 	} else if kind == "version" {
-		out.Target.VersionHandle = reference
-		out.Target.ListedRelease = revision
+		out.Target.VersionHandle, out.Target.ListedRelease, _ = strings.Cut(reference, "|")
 	} else {
 		return frontend.SourceOffer{}, h, frontend.ErrSourceGone
 	}

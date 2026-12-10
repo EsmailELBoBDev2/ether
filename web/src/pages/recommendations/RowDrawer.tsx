@@ -41,7 +41,6 @@ import { api, errorMessage, isAbort } from "../../lib/api";
 import type { CollectionSpec, Viewer } from "../../lib/contract";
 import {
   MAX_ROWS_PER_LIBRARY_ROW,
-  PAGE_HOME,
   SOURCE_GROUP_ORDER,
   audienceNeedsViewer,
   daypartLabel,
@@ -2651,11 +2650,6 @@ export function RowDrawer({
               { key: "content", label: t("Content") },
             ]}
           />
-          {ctx.pageKey === PAGE_HOME && row.source.kind === "continue" ? (
-            <p className="my-4 text-sm text-fg-muted">
-              {t("Some Plex apps show Continue Watching first, even when you move it here.")}
-            </p>
-          ) : null}
           {tab === "content" ? (
             incompleteAudience ? (
               <p className="text-sm text-fg-muted">

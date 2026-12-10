@@ -206,7 +206,7 @@ func TestFindroidColdTrickplayPrefetch(t *testing.T) {
 			if err != nil || img.Bounds().Size() != image.Pt(1600, 360) {
 				t.Fatalf("far sheet geometry: %v, %v", img, err)
 			}
-			red, green, blue, _ := img.At(4*320+160, 180+90).RGBA()
+			red, green, blue, _ := img.At(2*320+160, 180+90).RGBA()
 			if red <= green || red <= blue {
 				t.Fatal("far thumbnail is missing the artwork fallback")
 			}

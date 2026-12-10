@@ -80,7 +80,7 @@ var consoleScriptPolicy = sync.OnceValue(func() string {
 
 var inlineScript = regexp.MustCompile(`(?is)<script([^>]*)>(.*?)</script>`)
 
-const consoleFrameSources = "frame-src 'self' blob:"
+const consoleFrameSources = "frame-src 'self'"
 
 func (h *Handler) allowVelaPreview(w http.ResponseWriter, r *http.Request) {
 	if h.deps.Frontends == nil {
@@ -119,7 +119,7 @@ func scriptPolicy(index []byte) string {
 	}
 	return "script-src " + src + "; default-src 'self'" +
 		"; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; connect-src 'self'; form-action 'self'" +
-		"; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; media-src 'self' blob: data:" +
+		"; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; media-src 'self' blob:" +
 		"; " + consoleFrameSources +
 		"; img-src 'self' data: blob: https://image.tmdb.org"
 }

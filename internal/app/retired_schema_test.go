@@ -52,6 +52,9 @@ func TestRetiredInvitesRowsSurviveLogicalRestore(t *testing.T) {
 	if err := store.ExportLogical(ctx, src, &dump); err != nil {
 		t.Fatal(err)
 	}
+	if bytes.Contains(dump.Bytes(), []byte(`"table":"local_personal_scan_rank_guard"`)) {
+		t.Fatal("SQLite scan guard leaked into logical backup")
+	}
 	dst := store.OpenTest(t) // fresh: PostgreSQL when configured
 	if err := store.ImportLogical(ctx, dst, &dump); err != nil {
 		t.Fatalf("restore into a fresh server: %v", err)
@@ -59,5 +62,21 @@ func TestRetiredInvitesRowsSurviveLogicalRestore(t *testing.T) {
 	var label string
 	if err := dst.QueryRowContext(ctx, `SELECT label FROM invites_links WHERE token_hash='h'`).Scan(&label); err != nil || label != "Cousins" {
 		t.Fatalf("restored invite %q: %v", label, err)
+	}
+	if store.DialectOf(dst) == store.Postgres {
+		// The forward import checks the SQLite backup inventory against
+		// PostgreSQL. The reverse import checks for PostgreSQL-only tables.
+		dump.Reset()
+		if err := store.ExportLogical(ctx, dst, &dump); err != nil {
+			t.Fatal(err)
+		}
+		roundTrip, err := store.OpenPath(ctx, filepath.Join(t.TempDir(), "round-trip.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer roundTrip.Close()
+		if err := store.ImportLogical(ctx, roundTrip, &dump); err != nil {
+			t.Fatalf("restore PostgreSQL backup into SQLite: %v", err)
+		}
 	}
 }

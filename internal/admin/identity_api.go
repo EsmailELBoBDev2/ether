@@ -29,7 +29,7 @@ type localLogin struct {
 	Password string `json:"password"`
 }
 
-func (h *Handler) localLogin(w http.ResponseWriter, r *http.Request, surface string) {
+func (h *Handler) readLocalLogin(w http.ResponseWriter, r *http.Request) (localLogin, bool) {
 	controller := http.NewResponseController(w)
 	_ = controller.SetReadDeadline(time.Now().Add(5 * time.Second))
 	select {
@@ -37,22 +37,30 @@ func (h *Handler) localLogin(w http.ResponseWriter, r *http.Request, surface str
 		defer func() { <-h.loginBodySlots }()
 	default:
 		writeError(w, 503, "unavailable", "sign in unavailable")
-		return
+		return localLogin{}, false
 	}
 	if !csrfOK(r) {
 		writeError(w, 403, "csrf", "request rejected")
-		return
+		return localLogin{}, false
 	}
 	if h.deps.LocalIdentity == nil || h.deps.IdentityGrants == nil || h.deps.IdentityLimiter == nil {
 		writeError(w, 503, "unavailable", "sign in unavailable")
-		return
+		return localLogin{}, false
 	}
 	var body localLogin
 	if decodeLoginJSON(w, r, &body) != nil {
 		writeError(w, 400, "invalid", "invalid request")
-		return
+		return localLogin{}, false
 	}
 	_ = controller.SetReadDeadline(time.Time{})
+	return body, true
+}
+
+func (h *Handler) localLogin(w http.ResponseWriter, r *http.Request, surface string) {
+	body, ok := h.readLocalLogin(w, r)
+	if !ok {
+		return
+	}
 	ip, _ := identity.ClientNet(r, h.proxyPrefixes()...)
 	appName := "Ether viewer portal"
 	if surface == "owner" {

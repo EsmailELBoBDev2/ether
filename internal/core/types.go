@@ -689,6 +689,8 @@ type ClientCaps struct {
 	Containers     []string `json:"containers"`              // mp4, mkv, mpegts
 	HLSContainers  []string `json:"hlsContainers,omitempty"` // explicit segmented output targets; distinct from direct-play containers
 	MaxBitrateKbps int      `json:"maxBitrateKbps"`          // 0 = unlimited
+	// ExplicitMaxBitrate distinguishes a per-play limit from a standing device profile.
+	ExplicitMaxBitrate bool `json:"explicitMaxBitrate,omitempty"`
 	// NoVideoTranscode is the owner's per-viewer switch: this viewer's video is
 	// played or remuxed as it is, never re-encoded. Audio may still convert.
 	NoVideoTranscode     bool                `json:"noVideoTranscode,omitempty"`

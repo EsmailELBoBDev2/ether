@@ -1787,6 +1787,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		releaseparse.EffectiveThreeDMode(profile.ThreeDMode, e.caps) == releaseparse.EffectiveThreeDMode(profile.ThreeDMode, caps) &&
 		slices.Equal(e.caps.VideoCodecs, caps.VideoCodecs) &&
 		e.caps.MaxHeight == caps.MaxHeight && e.caps.MaxBitrateKbps == caps.MaxBitrateKbps &&
+		e.caps.ExplicitMaxBitrate == caps.ExplicitMaxBitrate &&
 		e.caps.HDR10 == caps.HDR10 && e.caps.DolbyVision == caps.DolbyVision
 	m.mu.Unlock()
 	if caps.Protocol == "jellyfin" && core.IsPlaybackDelivery(ctx) && !e.playProbe && !e.isPromoted() {

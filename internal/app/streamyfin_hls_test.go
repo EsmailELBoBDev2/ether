@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestStreamyfinBitrateCapHLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	uhdFile := filepath.Join(dir, "uhd.mkv")
-	if out, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=3840x2160:rate=24", "-i", file, "-t", "12", "-map", "0:v", "-map", "1:a", "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-x265-params", "pools=2:frame-threads=2:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:log-level=error", "-c:a", "copy", uhdFile).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=size=3840x2160:rate=24", "-i", file, "-t", "12", "-map", "0:v", "-map", "1:a", "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-x265-params", "pools=2:frame-threads=2:bitrate=24000:vbv-maxrate=24000:vbv-bufsize=24000:strict-cbr=1:hrd=1:filler=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:log-level=error", "-c:a", "copy", uhdFile).CombinedOutput(); err != nil {
 		t.Fatalf("generate UHD media: %v %s", err, out)
 	}
 	uhd, err := os.ReadFile(uhdFile)
@@ -86,7 +87,7 @@ func TestStreamyfinBitrateCapHLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	title := core.Title{Key: core.MovieKey(999), Type: core.TypeMovie, IDs: core.IDs{TMDB: 999}, Title: "Streamyfin Fixture", Year: 2000, Runtime: 108 * time.Minute, Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}
+	title := core.Title{Key: core.MovieKey(999), Type: core.TypeMovie, IDs: core.IDs{TMDB: 999}, Title: "Streamyfin Fixture", Year: 2000, Runtime: 12 * time.Second, Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}
 	if err := a.catalog.UpsertTitle(ctx, title, true); err != nil {
 		t.Fatal(err)
 	}
@@ -145,8 +146,10 @@ func TestStreamyfinBitrateCapHLS(t *testing.T) {
 		MediaSources  []struct {
 			TranscodingURL       string
 			TranscodingContainer string
-			Bitrate              int
-			MediaStreams         []struct{ Codec string }
+			MediaStreams         []struct {
+				Codec  string
+				Height int
+			}
 		}
 	}
 	body := fmt.Sprintf(`{"isPlayback":true,"autoOpenLiveStream":true,"audioStreamIndex":0,"subtitleStreamIndex":-1,"startTimeTicks":0,"maxStreamingBitrate":8000000,"mediaSourceId":null,"deviceProfile":%s}`, profile)
@@ -155,7 +158,16 @@ func TestStreamyfinBitrateCapHLS(t *testing.T) {
 		t.Fatalf("missing transcode offer: %v %s", err, offer.Body)
 	}
 	source := info.MediaSources[0]
-	t.Logf("offer container=%s bitrate=%d streams=%v", source.TranscodingContainer, source.Bitrate, source.MediaStreams)
+	if source.TranscodingContainer != "ts" || len(source.MediaStreams) == 0 || source.MediaStreams[0].Codec != "h264" || source.MediaStreams[0].Height != 1080 {
+		t.Fatalf("expected the 1080p AVC source with MPEG-TS HLS, got container=%s streams=%v", source.TranscodingContainer, source.MediaStreams)
+	}
+	if !slices.ContainsFunc(a.playback.Sessions(), func(session *core.PlaySession) bool {
+		decision := session.DeliveryDecision
+		return session.Key == title.Key && session.Resolution != nil && session.Resolution.Release.ID == "avc" &&
+			decision != nil && decision.Kind == core.DecisionTranscode && decision.BitrateKbps > 0 && decision.BitrateKbps <= 8000
+	}) {
+		t.Fatal("missing AVC transcode capped at 8 Mbps")
+	}
 	master := "/jellyfin" + strings.Replace(source.TranscodingURL, "SubtitleMethod=Encode", "SubtitleMethod=Hls", 1)
 	uris := func(path, tag string) []string {
 		t.Helper()
@@ -208,7 +220,7 @@ func (m *streamyfinFixture) Search(ctx context.Context, q core.SearchRequest) ([
 		return releases, err
 	}
 	releases[0].Name = q.Title + ".2000.1080p.BluRay.H264.DTS"
-	releases[0].Size = 16 << 30
+	releases[0].Size = 24 << 20
 	releases[0].Info.Height = 1080
 	releases[0].Info.Source = core.SourceBluRay
 	releases[0].Info.AudioCodec = "dts"
@@ -216,7 +228,7 @@ func (m *streamyfinFixture) Search(ctx context.Context, q core.SearchRequest) ([
 	uhd := releases[0]
 	uhd.ID, uhd.GUID = "uhd", "uhd"
 	uhd.Name = q.Title + ".2000.2160p.UHD.BluRay.DV.HDR10.HEVC.DTS"
-	uhd.Size = 57 << 30
+	uhd.Size = 90 << 20
 	uhd.Info.Height, uhd.Info.VideoCodec, uhd.Info.HDR10, uhd.Info.DolbyVision = 2160, "hevc", true, true
 	return []core.Release{uhd, releases[0]}, nil
 }

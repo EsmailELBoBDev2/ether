@@ -1062,7 +1062,7 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	req.Client = dec.caps
 	if req.Client.Protocol != "plex" && mobileAuto(req.Client) && clientreg.AndroidMobile(req.Client) {
 		if videoOff, _ := s.transcodeSettingsFor(req.Client); !videoOff {
-			if !req.Client.OwnerPlayback.Bitrate && req.Client.MaxBitrateKbps > 0 {
+			if !req.Client.ExplicitMaxBitrate && !req.Client.OwnerPlayback.Bitrate && req.Client.MaxBitrateKbps > 0 {
 				req.Client.MaxBitrateKbps = req.Client.QualityRuleMaxBitrateKbps
 			}
 			req.Client.PreferredSourceHeight = 0

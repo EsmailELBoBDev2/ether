@@ -58,7 +58,8 @@ func (m *Manager) sessionFitsSelection(s *session, caps core.ClientCaps, prefer 
 		}
 	}
 	if !exact && isAutoVersionSelector(prefer) && !caps.DefaultRemoteBitrate && caps.MaxBitrateKbps > 0 &&
-		(s.caps.DefaultRemoteBitrate || s.caps.MaxBitrateKbps <= 0 || caps.MaxBitrateKbps < s.caps.MaxBitrateKbps) &&
+		(s.caps.DefaultRemoteBitrate || caps.ExplicitMaxBitrate && !s.caps.ExplicitMaxBitrate ||
+			s.caps.MaxBitrateKbps <= 0 || caps.MaxBitrateKbps < s.caps.MaxBitrateKbps) &&
 		g.res != nil && !fitsRequestedBitrate(g.res.Release, g.infoSnapshot(), s.title, caps.MaxBitrateKbps) {
 		return false
 	}

@@ -221,14 +221,12 @@ function CardShapeRow({
 /** "Show in apps", per protocol (spec §6.2, §15.3). Builtins are synthesised. */
 function PresentationsEditor({
   library,
-  name,
   resolved,
   switches,
   setupBlocked,
   onChange,
 }: {
   library: Library;
-  name: string;
   resolved: ResolvedPresentations;
   switches: AppSwitchPatch;
   setupBlocked: boolean;
@@ -257,9 +255,7 @@ function PresentationsEditor({
           ? t("This library stays hidden in apps until you finish plugin setup.")
           : adapterOnly
             ? t("This library is served only through the plugin’s own app.")
-            : t("Each app shows {name} as its own library. Pick which apps show it.", {
-                name: name.trim() || library.name,
-              })
+            : undefined
       }
     >
       {setupBlocked && library.pluginId ? (
@@ -277,7 +273,6 @@ function PresentationsEditor({
       ) : null}
       <SettingsRow
         title={t("Kind")}
-        description={t("What this library holds.")}
         control={<span className="text-sm font-medium text-fg">{libraryKindValue(library)}</span>}
       />
       {!adapterOnly &&
@@ -757,7 +752,6 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
           <SettingsSection title={t("Basics")}>
             <SettingsRow
               title={t("Name")}
-              description={t("The name viewers see in their apps.")}
               control={
                 <Input
                   aria-label={t("Library name")}
@@ -786,7 +780,6 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
             />
             <SettingsRow
               title={t("Sharing")}
-              description={t("Choose who can open each library on the Viewers page.")}
               control={
                 <Link className={buttonVariants({ variant: "outline", size: "sm" })} to="/viewers">
                   {t("Open Viewers")}
@@ -794,30 +787,15 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
               }
             />
           </SettingsSection>
-          {library.source === "builtin" ? (
-            <SettingsSection title={t("Show in apps")}>
-              <SettingsRow
-                title={t("Show in apps")}
-                description={t(
-                  "Movies and TV Shows appear in every app. Use “Hide from apps” above to hide one.",
-                )}
-                control={
-                  <Link className={buttonVariants({ variant: "outline", size: "sm" })} to="/apps">
-                    {t("Apps")}
-                  </Link>
-                }
-              />
-            </SettingsSection>
-          ) : (
+          {library.source !== "builtin" ? (
             <PresentationsEditor
               library={library}
-              name={draft.name}
               resolved={resolvedPresentations}
               switches={draft.presentApps}
               setupBlocked={setupBlocked}
               onChange={(presentApps) => setDraft({ ...draft, presentApps })}
             />
-          )}
+          ) : null}
           {!resolvedPresentations.adapterOnly &&
           library.hasVideo &&
           library.source !== "local-folders" ? (

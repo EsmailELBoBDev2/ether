@@ -437,15 +437,17 @@ describe("Libraries workspace", () => {
     });
   });
 
-  it("opens the Stremio manifest drawer directly from the source picker", async () => {
+  it("opens the Stremio connection form from Integrations", async () => {
     renderApp("/libraries");
     fireEvent.click(await screen.findByRole("button", { name: "New library" }, { timeout: 15000 }));
     fireEvent.click(
-      await screen.findByRole("button", {
+      await screen.findByRole("link", {
         name: "Stremio add-on",
-        description: "Paste an add-on's manifest link",
+        description: "Connect in Integrations",
       }),
     );
+    await screen.findByRole("heading", { name: "Integrations" });
+    fireEvent.click(await screen.findByRole("button", { name: "Stremio add-on" }));
     const drawer = await screen.findByRole("dialog", { name: "Add a Stremio add-on" });
     expect(within(drawer).getByRole("textbox", { name: "Install link" })).toBeInTheDocument();
   });
@@ -626,9 +628,6 @@ describe("Libraries workspace", () => {
   it("derives Show in apps hints from the library kind without per-app pickers", async () => {
     const { fake } = renderApp("/libraries/7/settings");
     await screen.findByText("Show in apps", {}, { timeout: 15000 });
-    expect(
-      screen.getByText("Each app shows Anime Shows as its own library. Pick which apps show it."),
-    ).toBeInTheDocument();
     expect(screen.getByText("Kind")).toBeInTheDocument();
     expect(screen.getByText("TV shows")).toBeInTheDocument();
 

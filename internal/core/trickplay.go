@@ -78,10 +78,11 @@ type TrickplayState struct {
 // TrickplaySheetSnapshot captures one sheet's addressable cell JPEGs and
 // metadata atomically from the provider.
 type TrickplaySheetSnapshot struct {
-	State    TrickplayState
-	Cells    [][]byte
-	Fallback bool
-	Drawn    bool
+	State       TrickplayState
+	NearestJPEG []byte // closest published frame when this sheet has no frames
+	Cells       [][]byte
+	Fallback    bool
+	Drawn       bool
 }
 
 // TrickplayInspector is an optional read-only capability on TrickplayProvider

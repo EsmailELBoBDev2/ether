@@ -478,6 +478,17 @@ func (t *Thumbnails) TrickplaySheetSnapshot(releaseID string, duration time.Dura
 			drawn = true
 		}
 	}
+	var nearest []byte
+	if t.demand && !drawn {
+		middle := time.Duration(startSlot+slotCount/2) * t.interval
+		var closest time.Duration
+		for at, frame := range e.frames {
+			if len(frame) > 0 && (len(nearest) == 0 || (at-middle).Abs() < (closest-middle).Abs() ||
+				(at-middle).Abs() == (closest-middle).Abs() && at < closest) {
+				nearest, closest = frame, at
+			}
+		}
+	}
 	return core.TrickplaySheetSnapshot{
 		State: core.TrickplayState{
 			SampleJPEG:    sample,
@@ -485,9 +496,10 @@ func (t *Thumbnails) TrickplaySheetSnapshot(releaseID string, duration time.Dura
 			Revision:      e.revision,
 			Generating:    t.running[releaseID] != nil,
 		},
-		Cells:    cells,
-		Fallback: fallback,
-		Drawn:    drawn,
+		NearestJPEG: nearest,
+		Cells:       cells,
+		Fallback:    fallback,
+		Drawn:       drawn,
 	}, true
 }
 

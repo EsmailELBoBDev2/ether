@@ -24,12 +24,18 @@ import {
   LayoutList,
   SearchX,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Artwork } from "../../components/Artwork";
 import { ErrorPanel, PosterSkeletons } from "../../components/feedback";
+import { CollectionItemDrawer } from "./CollectionItemDrawer";
 import { PosterGrid } from "../../components/Poster";
 import { api } from "../../lib/api";
-import type { CollectionSort, CollectionSpec, CollectionTemplate } from "../../lib/contract";
+import type {
+  CollectionSort,
+  CollectionSpec,
+  CollectionTemplate,
+  TitleCard,
+} from "../../lib/contract";
 import { localized, t, tn } from "../../i18n";
 import { relativeTime } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
@@ -71,6 +77,7 @@ export function CollectionDetail({
   template?: CollectionTemplate;
   actions: ReactNode;
 }) {
+  const [selectedItem, setSelectedItem] = useState<TitleCard | null>(null);
   const sourceKinds = useRegistry("collectionSource");
   const savedId =
     !template &&
@@ -458,6 +465,7 @@ export function CollectionDetail({
             <>
               <PosterGrid
                 items={items}
+                onSelect={template ? undefined : setSelectedItem}
                 itemClassName={({ key }) => (removals.has(key) ? "opacity-60" : undefined)}
                 caption={(item) => {
                   const scores = previewScores(item, spec);
@@ -509,6 +517,14 @@ export function CollectionDetail({
         </section>
         {template ? null : rules}
       </div>
+      {selectedItem ? (
+        <CollectionItemDrawer
+          key={selectedItem.key}
+          item={selectedItem}
+          onClose={() => setSelectedItem(null)}
+          onLibraryChange={reload}
+        />
+      ) : null}
     </div>
   );
 }

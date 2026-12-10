@@ -752,12 +752,14 @@ func (s *Server) homeHubs(w http.ResponseWriter, r *http.Request, promotedOnly b
 }
 
 func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
-	if strings.TrimSpace(r.URL.Query().Get("contentDirectoryID")) != "" {
+	q := r.URL.Query()
+	if strings.TrimSpace(q.Get("contentDirectoryID")) != "" ||
+		(q.Has("contentDirectoryID") || q.Has("pinnedContentDirectoryID")) &&
+			designerHomeClient(FromContext(r.Context())) && s.designerPageActive() {
 		return s.buildScopedHomeHubs(r, promotedOnly)
 	}
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
-	q := r.URL.Query()
 	count := countParam(r, 12)
 	composed := s.designerPageActive()
 	suggestionSlots := s.pageUsesSuggestionSlots(ctx, pr, "home")
@@ -882,6 +884,9 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	}
 	mc.Hub = stableHomeHubs(pr, rows)
 	if composed {
+		if designerHomeClient(pr) {
+			mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return row.Library != 0 })
+		}
 		for i := range mc.Hub {
 			mc.Hub[i] = scopedHomeStyle(mc.Hub[i])
 			if suggestionSlots {
@@ -1090,7 +1095,8 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	}
 	mc := hubContainer()
 	sec := Section{}
-	if raw := r.URL.Query().Get("contentDirectoryID"); raw != "" {
+	raw := s.homeContinueDirectory(r, pr)
+	if raw != "" {
 		var allowed []Section
 		seen := map[int]bool{}
 		for _, id := range parseSectionList(raw) {
@@ -1115,7 +1121,7 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	}
 	count := countParam(r, 20)
 	var spec hubSpec
-	if r.URL.Query().Get("contentDirectoryID") != "" {
+	if raw != "" {
 		// Select a common bounded candidate window before narrowing it to a
 		// library. Applying the preference filter to a window already narrowed
 		// to count could otherwise leave the combined shelf shorter than a
@@ -1152,13 +1158,27 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	s.write(w, r, mc)
 }
 
+// Home clients can request resume separately from promoted rows. An explicit
+// pin list identifies Home even when the request names a single library.
+func (s *Server) homeContinueDirectory(r *http.Request, pr *Request) string {
+	q := r.URL.Query()
+	if q.Has("pinnedContentDirectoryID") && designerHomeClient(pr) && s.designerPageActive() {
+		return ""
+	}
+	return q.Get("contentDirectoryID")
+}
+
 // handleContinueWatchingItems is the flat item list of Continue Watching
 // (/hubs/continueWatching/items, /hubs/home/continueWatching and
 // /hubs/sections/{id}/continueWatching/items).
 func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Request) {
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
-	if raw := r.URL.Query().Get("contentDirectoryID"); raw != "" && len(parseSectionList(raw)) == 0 {
+	raw := r.URL.Query().Get("contentDirectoryID")
+	if r.URL.Path == "/hubs/continueWatching/items" || r.URL.Path == "/hubs/home/continueWatching" {
+		raw = s.homeContinueDirectory(r, pr)
+	}
+	if raw != "" && len(parseSectionList(raw)) == 0 {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
@@ -1186,7 +1206,7 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 	// Keep the existing bounded 200-item resume window, then page it.
 	var ids []int
 	if v != cwSection {
-		ids = s.allowedSectionIDs(pr.User, parseSectionList(r.URL.Query().Get("contentDirectoryID")))
+		ids = s.allowedSectionIDs(pr.User, parseSectionList(raw))
 		if len(ids) == 1 {
 			if candidate, ok := s.sectionByIDCtx(ctx, ids[0]); ok && isKindSection(candidate) && isVideoSection(candidate) {
 				sec = candidate
@@ -1197,7 +1217,7 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 		ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 	}
 	hs := s.continueHub(ctx, pr, v, sec, 200)
-	if r.URL.Query().Get("contentDirectoryID") != "" && v != cwSection {
+	if raw != "" && v != cwSection {
 		// The filter and the section each row then reports agree: a title
 		// the named sections list is attributed to them.
 		ctx = withPreferredSections(ctx, ids...)

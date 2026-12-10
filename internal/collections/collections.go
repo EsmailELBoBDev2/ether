@@ -943,7 +943,7 @@ func (s *Service) collectionWithArt(ctx context.Context, row *specRow, t core.Me
 	if row.spec.MediaType == MediaMixed && t != "" {
 		keys = s.sectionKeysFor(ctx, keys, t)
 	}
-	c := core.Collection{PreviewOnFocus: row.spec.PreviewOnFocus, RankedTop10: row.spec.RankedTop10, Key: row.key(), Title: row.spec.Name, Summary: row.spec.Description, Kind: "smart",
+	c := core.Collection{PreviewOnFocus: row.spec.PreviewOnFocus, RankedTop10: row.spec.RankedTop10, Key: row.key(), Title: row.spec.Name, SortTitle: strings.TrimSpace(row.spec.SortTitle), Summary: row.spec.Description, Kind: "smart",
 		MemberLimit: row.spec.Limit, Folder: row.spec.Folder, OwnerUserID: row.owner, CreatedAt: row.createdAt, ChildCount: len(keys), Upcoming: row.spec.ReleaseMode == "upcoming" || row.spec.ReleaseMode == "mixed"}
 	if c.RankedTop10 {
 		c.ChildCount = min(c.ChildCount, 10)
@@ -1063,6 +1063,14 @@ func (s *Service) ListPage(ctx context.Context, user *core.User, t core.MediaTyp
 	}
 	if limit < 0 {
 		limit = 500
+	}
+	if order := core.RequestedCollectionOrder(ctx); order.Mode.Valid() && order.Mode != core.CollectionOrderExisting && order.Mode != core.CollectionOrderCustom {
+		all, err := s.List(ctx, user, t)
+		if err != nil {
+			return nil, 0, err
+		}
+		start := min(offset, len(all))
+		return all[start : start+min(limit, len(all)-start)], len(all), nil
 	}
 	out, ownedN, handled, err := s.IndexedOwnedCollections(ctx, user, t, nil, offset, limit, nil)
 	if err != nil {
@@ -1217,6 +1225,16 @@ func (s *Service) listFromSpecs(ctx context.Context, user *core.User, t core.Med
 		listOne(row)
 	}
 	flush()
+
+	order, err := s.tabOrder(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if order.Mode != core.CollectionOrderExisting {
+		if err := s.OrderCollectionHeaders(core.WithCollectionOrder(ctx, order), out); err != nil {
+			return nil, err
+		}
+	}
 	for _, ephemeral := range s.listEphemeral(user, t) {
 		if match == nil || match(ephemeral.Title) {
 			out = append(out, ephemeral)
@@ -1231,6 +1249,7 @@ func (s *Service) listFromSpecs(ctx context.Context, user *core.User, t core.Med
 			s.log.Debug("collections: franchise list unavailable", "err", err)
 		}
 	}
+	core.SortCollectionHeaders(out, core.RequestedCollectionOrder(ctx))
 	return out, nil
 }
 

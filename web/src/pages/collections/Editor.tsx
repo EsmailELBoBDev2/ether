@@ -744,6 +744,15 @@ export default function CollectionEditor() {
               className="mt-1 h-11 w-full text-xl font-semibold"
             />
           </label>
+          <label className="min-w-0 flex-1 basis-full text-sm font-medium sm:basis-0">
+            {t("Sort as")}
+            <Input
+              value={spec.sortTitle ?? ""}
+              onChange={(e) => update({ sortTitle: e.currentTarget.value }, "sortTitle")}
+              placeholder={spec.name}
+              className="mt-1 h-11 w-full"
+            />
+          </label>
           <div className="flex flex-wrap items-center gap-1.5">
             {summary ? (
               <Button

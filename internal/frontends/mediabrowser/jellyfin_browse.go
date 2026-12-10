@@ -575,7 +575,7 @@ func (i *instance) writeBoxSets(w http.ResponseWriter, r *http.Request, viewer *
 		jsonReply(w, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
-	page, err := i.host.Experience.Collections(r.Context(), viewer, device(r), frontend.CollectionQuery{ViewID: collectionView(r), IndexedOnly: collectionView(r) != "", Query: q.Filter.Query, Offset: q.Offset, Limit: q.Limit})
+	page, err := i.host.Experience.Collections(r.Context(), viewer, device(r), frontend.CollectionQuery{ViewID: collectionView(r), IndexedOnly: collectionView(r) != "", Query: q.Filter.Query, Offset: q.Offset, Limit: q.Limit, Order: boxSetOrder(r)})
 	if errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrNotFound) {
 		jsonReply(w, i.queryResult([]any{}, 0, q.Offset))
 		return
@@ -606,7 +606,7 @@ func (i *instance) boxSetDTO(collection frontend.Collection) map[string]any {
 	name := collection.Title
 	item := map[string]any{
 		"Id": id, "Name": name, "Type": "BoxSet", "IsFolder": true, "ChildCount": collection.ChildCount,
-		"Overview": collection.Summary, "ServerId": i.info.ID, "SortName": name, "CanDelete": false, "CanDownload": false,
+		"Overview": collection.Summary, "ServerId": i.info.ID, "SortName": collection.EffectiveSortTitle(), "CanDelete": false, "CanDownload": false,
 		"LocationType": "FileSystem", "ProviderIds": map[string]string{},
 	}
 	if i.protocol == "jellyfin" {

@@ -60,6 +60,8 @@ type AddonCatalogImporter interface {
 // with <img> tags, which cannot send the owner token.
 func (h *Handler) collectionRoutes(mux *route.Mux, api func(string, http.HandlerFunc)) {
 	api("POST /api/collections/list", h.handleListCollections)
+	api("GET /api/collections/order", h.handleCollectionOrder)
+	api("PUT /api/collections/order", h.handleCollectionOrder)
 	api("POST /api/collections", h.handleCreateCollection)
 	api("POST /api/collections/bulk", h.handleBulkCollections)
 	api("POST /api/collections/preview", h.handlePreviewCollection)
@@ -232,11 +234,53 @@ func (h *Handler) handleSetCollectionFavorite(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type collectionOrderStore interface {
+	CollectionTabOrder(context.Context) (core.CollectionTabOrder, error)
+	SetCollectionTabOrder(context.Context, core.CollectionTabOrder, []string) error
+	OrderCollectionSpecs(context.Context, []core.CollectionSpec) error
+}
+
+func (h *Handler) handleCollectionOrder(w http.ResponseWriter, r *http.Request) {
+	prefs, ok := h.deps.Collections.(collectionOrderStore)
+	if !ok {
+		h.writeServiceError(w, core.ErrNotAvailable)
+		return
+	}
+	if r.Method == http.MethodPut {
+		var request struct {
+			Mode core.CollectionTabOrder `json:"mode"`
+			IDs  []string                `json:"ids"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxBodyBytes+1)).Decode(&request); err != nil {
+			h.writeServiceError(w, errBadJSON)
+			return
+		}
+		if err := prefs.SetCollectionTabOrder(r.Context(), request.Mode, request.IDs); err != nil {
+			h.writeServiceError(w, err)
+			return
+		}
+	}
+	mode, err := prefs.CollectionTabOrder(r.Context())
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mode": mode})
+}
+
 func (h *Handler) handleListCollections(w http.ResponseWriter, r *http.Request) {
 	specs, err := h.deps.Collections.ListSpecs(r.Context())
 	if err != nil {
 		h.writeServiceError(w, err)
 		return
+	}
+	if prefs, ok := h.deps.Collections.(collectionOrderStore); ok {
+		if err := prefs.OrderCollectionSpecs(r.Context(), specs); err != nil {
+			h.writeServiceError(w, err)
+			return
+		}
+	} else {
+		sort.SliceStable(specs, func(i, j int) bool { return !specs[i].BuiltIn && specs[j].BuiltIn })
 	}
 	var favorites map[string]bool
 	if userID, signedIn := collectionFavoriteAccount(r.Context()); signedIn {
@@ -248,13 +292,6 @@ func (h *Handler) handleListCollections(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	// Owner collections first (newest edits first), then built-ins.
-	sort.SliceStable(specs, func(i, j int) bool {
-		if specs[i].BuiltIn != specs[j].BuiltIn {
-			return !specs[i].BuiltIn
-		}
-		return false
-	})
 	// Each collection is encoded on its own, so one that cannot be encoded
 	// is left out with a logged warning instead of failing the whole list.
 	out := make([]json.RawMessage, 0, len(specs))

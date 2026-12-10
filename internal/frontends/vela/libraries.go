@@ -1099,14 +1099,18 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 		if images == nil {
 			images = []object{}
 		}
-		out = append(out, object{
+		entry := object{
 			"id":          colID,
 			"name":        col.Title,
 			"summary":     col.Summary,
 			"itemCount":   col.ChildCount,
 			"defaultSort": "server",
 			"artwork":     images,
-		})
+		}
+		if col.SortTitle != "" {
+			entry["sortTitle"] = col.SortTitle
+		}
+		out = append(out, entry)
 	}
 	return out, nil
 }

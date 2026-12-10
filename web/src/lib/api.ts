@@ -7,6 +7,7 @@ import type {
   AddonCatalogPreview,
   CollectionPreview,
   CollectionSpec,
+  CollectionOrder,
   CollectionTemplate,
   CollectionTemplateBundle,
   CollectionTemplateBundleApplyResult,
@@ -759,6 +760,9 @@ export const api = {
         method: "POST",
       })
     )?.collections ?? [],
+  collectionOrder: () => apiFetch<{ mode: CollectionOrder }>("/collections/order"),
+  setCollectionOrder: (mode: CollectionOrder, ids?: string[]) =>
+    put<{ mode: CollectionOrder }>("/collections/order", { mode, ids }),
   collection: (id: string) => apiFetch<CollectionSpec>(`/collections/${encodeURIComponent(id)}`),
   createCollection: (spec: CollectionSpec) => post<CollectionSpec>("/collections", spec),
   updateCollection: (id: string, spec: CollectionSpec) =>

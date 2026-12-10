@@ -458,6 +458,7 @@ type Collection struct {
 	PreviewOnFocus bool      `json:"previewOnFocus,omitempty"`
 	Key            RatingKey `json:"key"`
 	Title          string    `json:"title"`
+	SortTitle      string    `json:"sortTitle,omitempty"`
 	Summary        string    `json:"summary,omitempty"`
 	Kind           string    `json:"kind"` // "franchise", "trending", "smart", "user"
 	Type           MediaType `json:"type"`

@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -206,6 +208,15 @@ func (a *App) registerVaultAdmin(mux interface {
 	})
 }
 func vaultImportPath(w http.ResponseWriter, r *http.Request) (string, func(), error) {
+	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if media != "multipart/form-data" {
+		var b struct{ Path string }
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&b)
+		if err == nil && strings.TrimSpace(b.Path) == "" {
+			err = errors.New("empty path")
+		}
+		return b.Path, func() {}, err
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<30)
 	m, err := r.MultipartReader()
 	if err != nil {

@@ -165,12 +165,14 @@ func jellyfinInt(value any) (int, bool) {
 // Roku 3.2.x snapshots item chapters before PlaybackInfo. An estimate cannot
 // discover chapter boundaries, so resolve only this explicitly requested item
 // using the broker's bounded detail flight.
-func (i *instance) probeRokuChapters(r *http.Request, viewer *frontend.Viewer, detail frontend.ItemDetail, key frontend.RatingKey, version string, dto map[string]any) {
+func (i *instance) probeRokuChapters(r *http.Request, viewer *frontend.Viewer, detail frontend.ItemDetail, key frontend.RatingKey, version string, dto map[string]any, probeSegments bool) frontend.MediaInfo {
 	sources, _ := dto["MediaSources"].([]any)
+	chaptersKnown := false
 	if len(sources) > 0 {
 		first, _ := sources[0].(map[string]any)
-		if _, known := first["Chapters"]; known {
-			return
+		_, chaptersKnown = first["Chapters"]
+		if chaptersKnown && !probeSegments {
+			return frontend.MediaInfo{}
 		}
 		if version == "" {
 			// Named sources retain their exact version on the detail request
@@ -182,11 +184,11 @@ func (i *instance) probeRokuChapters(r *http.Request, viewer *frontend.Viewer, d
 	}
 	planner, ok := i.host.Sessions.(frontend.DetailPlanner)
 	if !ok {
-		return
+		return frontend.MediaInfo{}
 	}
 	scope, err := i.versionScope(r, viewer)
 	if err != nil {
-		return
+		return frontend.MediaInfo{}
 	}
 	ctx := frontend.WithIndexerPurpose(i.identityContext(r), frontend.IndexerPurposeDetail)
 	plan, err := planner.DetailPlan(ctx, frontend.PlanRequest{
@@ -196,9 +198,11 @@ func (i *instance) probeRokuChapters(r *http.Request, viewer *frontend.Viewer, d
 		}},
 	})
 	if err != nil || plan.Estimated || plan.Media.Estimated {
-		return
+		return frontend.MediaInfo{}
 	}
-	dto["Chapters"] = chapterDTOs(plan.Media.Chapters)
+	if !chaptersKnown {
+		dto["Chapters"] = chapterDTOs(plan.Media.Chapters)
+	}
 	if len(sources) == 0 && version != "" {
 		// A ranked variant can be requested directly without a configured
 		// edition. Supply that item's probed source to the version picker.
@@ -210,4 +214,5 @@ func (i *instance) probeRokuChapters(r *http.Request, viewer *frontend.Viewer, d
 		i.completeDetailSources(r, dto, detail, sources)
 		dto["MediaSources"] = sources
 	}
+	return plan.Media
 }

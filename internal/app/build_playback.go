@@ -250,7 +250,7 @@ func (a *App) buildPlaybackPresentation() {
 	})
 	a.markers = markers.New(markers.Options{DB: a.db, Logger: log.With("component", "markers"), Config: func() markers.Lookup {
 		c := a.cfg.Read().Markers
-		return markers.Lookup{Enabled: c.TheIntroDB, APIKey: c.APIKey, IntroOff: !c.OfferIntro(), CreditsOff: !c.OfferCredits(), SourceOrder: append([]string(nil), c.SourceOrder...), SkipDB: c.SkipDB}
+		return markers.Lookup{Enabled: c.TheIntroDB, APIKey: c.APIKey, IntroOff: !c.OfferIntro(), CreditsOff: !c.OfferCredits(), SourceOrder: append([]string(nil), c.SourceOrder...), SkipDB: c.SkipDB, SkipDBAPIKey: c.SkipDBAPIKey}
 	}, Aligner: a.subtitles.TimelineAligner(), Dialogue: a.markerDialogue})
 	a.closers = append(a.closers, a.markers.Close)
 	a.buildAdoption()

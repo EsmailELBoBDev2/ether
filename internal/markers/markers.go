@@ -41,7 +41,8 @@ type Lookup struct {
 	SourceOrder []string
 	// SkipDB turns the built-in SkipDB source on. Reads are open, so it has
 	// no key requirement; results are cached like a plugin source.
-	SkipDB bool
+	SkipDB       bool
+	SkipDBAPIKey string
 }
 
 type Options struct {
@@ -79,6 +80,11 @@ type markerCacheKey struct {
 	runtimeMS int64
 }
 
+type markerWarmKey struct {
+	markerCacheKey
+	source string
+}
+
 type markerLogKey struct {
 	key    core.RatingKey
 	reason string
@@ -90,7 +96,7 @@ type Service struct {
 	fetchFlight flight.Group[markerCacheKey, []Marker]
 
 	warmMu     sync.Mutex
-	warming    map[markerCacheKey]chan struct{}
+	warming    map[markerWarmKey]chan struct{}
 	warmWG     sync.WaitGroup
 	warmCtx    context.Context
 	warmCancel context.CancelFunc
@@ -119,7 +125,7 @@ func New(o Options) *Service {
 	warmCtx, warmCancel := context.WithCancel(context.Background())
 	return &Service{
 		o:          o,
-		warming:    map[markerCacheKey]chan struct{}{},
+		warming:    map[markerWarmKey]chan struct{}{},
 		warmCtx:    warmCtx,
 		warmCancel: warmCancel,
 		logged:     map[markerLogKey]struct{}{},
@@ -155,23 +161,33 @@ func (s *Service) logOnce(level slog.Level, key core.RatingKey, reason, msg stri
 // caller's request path. Concurrent requests for the same (key, duration) share
 // one fetch, and total in-flight background warms are bounded.
 func (s *Service) Warm(key core.RatingKey, info core.MediaInfo) <-chan struct{} {
-	closed := make(chan struct{})
-	close(closed)
 	if s == nil || info.Estimated || info.Duration <= 0 || (key.Kind() != core.KindEpisode && key.Kind() != core.KindMovie) {
-		return closed
+		return completedWarm()
 	}
 	enabled, _, _, _ := s.lookup()
 	if !enabled {
-		return closed
+		return completedWarm()
 	}
-	ck := markerCacheKey{key: key, runtimeMS: info.Duration.Milliseconds()}
+	return s.warm(key, info.Duration, "theintrodb", func(ctx context.Context) {
+		_, _ = s.Markers(ctx, key, info)
+	})
+}
+
+func completedWarm() <-chan struct{} {
+	done := make(chan struct{})
+	close(done)
+	return done
+}
+
+func (s *Service) warm(key core.RatingKey, duration time.Duration, source string, run func(context.Context)) <-chan struct{} {
+	ck := markerWarmKey{markerCacheKey: markerCacheKey{key: key, runtimeMS: duration.Milliseconds()}, source: source}
 	s.warmMu.Lock()
 	if s.warmClosed {
 		s.warmMu.Unlock()
-		return closed
+		return completedWarm()
 	}
 	if s.warming == nil {
-		s.warming = map[markerCacheKey]chan struct{}{}
+		s.warming = map[markerWarmKey]chan struct{}{}
 	}
 	if ch, ok := s.warming[ck]; ok {
 		s.warmMu.Unlock()
@@ -180,7 +196,7 @@ func (s *Service) Warm(key core.RatingKey, info core.MediaInfo) <-chan struct{} 
 	if len(s.warming) >= maxConcurrentWarms {
 		s.warmMu.Unlock()
 		s.logOnce(slog.LevelDebug, key, "warm-busy", "marker warm skipped: concurrency limit reached", "key", key, "duration_ms", ck.runtimeMS)
-		return closed
+		return completedWarm()
 	}
 	baseCtx := s.warmCtx
 	if baseCtx == nil {
@@ -205,7 +221,7 @@ func (s *Service) Warm(key core.RatingKey, info core.MediaInfo) <-chan struct{} 
 		}()
 		wctx, cancel := context.WithTimeout(baseCtx, timeout)
 		defer cancel()
-		_, _ = s.Markers(wctx, key, info)
+		run(wctx)
 	}()
 	return done
 }

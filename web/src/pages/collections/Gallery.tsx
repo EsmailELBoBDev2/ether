@@ -10,6 +10,7 @@ import {
   cn,
 } from "@braedonsaunders/appkit-ui";
 import {
+  ArrowDownUp,
   ArrowRight,
   ChevronDown,
   ChevronRight,
@@ -468,6 +469,7 @@ export default function CollectionsGallery({
                 </div>
                 <ToolbarPicker
                   ariaLabel={t("Collection visibility")}
+                  className="max-w-[38%] shrink-0 px-1.5"
                   value={filter}
                   disabled={selectMode && busy}
                   onChange={(value) => {
@@ -481,11 +483,11 @@ export default function CollectionsGallery({
                     { value: "favorites", label: t("Favourites") },
                   ]}
                 />
-              </div>
-              <div className="flex items-center gap-2 pb-2 text-xs text-fg-muted">
-                <span>{t("Order")}</span>
                 <ToolbarPicker<CollectionOrder>
                   ariaLabel={t("Order")}
+                  iconOnly
+                  trigger={<ArrowDownUp size={15} className="shrink-0" aria-hidden />}
+                  className="shrink-0 gap-0.5 px-1"
                   value={mode}
                   disabled={savingOrder || !collections.data || (selectMode && busy)}
                   onChange={(value) => {

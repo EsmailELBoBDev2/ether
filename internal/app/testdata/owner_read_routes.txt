@@ -81,6 +81,7 @@ admin/collections_api.go collectionRoutes GET /api/catalog/title/{key}/matches |
 admin/collections_api.go collectionRoutes GET /api/catalog/title/{key}/releases | read
 admin/collections_api.go collectionRoutes GET /api/catalog/title/{key}/tags | read
 admin/collections_api.go collectionRoutes GET /api/collections/addon-imports | read
+admin/collections_api.go collectionRoutes GET /api/collections/order | read
 admin/collections_api.go collectionRoutes GET /api/collections/template-bundles | read
 admin/collections_api.go collectionRoutes GET /api/collections/templates | read
 admin/collections_api.go collectionRoutes GET /api/collections/{id} | read

@@ -15,7 +15,7 @@ var prismCandidateMigrations = map[string]int{
 	"sessions":                   14,
 	"sessions_samples":           1,
 	"viewer_policy":              10,
-	"collections":                27,
+	"collections":                28,
 	"collections_addon_imports":  3,
 	"collections_personal_reads": 1,
 	"personalize":                15,
@@ -93,6 +93,10 @@ func assertPrismCandidateArtifacts(t *testing.T, db *sql.DB) {
 	if err := db.QueryRow(`SELECT used FROM sessions_lazy_capacity WHERE id=1`).Scan(&used); err != nil || used < 0 {
 		t.Fatalf("lazy capacity singleton %d: %v", used, err)
 	}
+	var collectionOrder string
+	if err := db.QueryRow(`SELECT v FROM collections_meta WHERE k='tab_order'`).Scan(&collectionOrder); err != nil || collectionOrder != "existing" {
+		t.Fatalf("default collection order %q: %v", collectionOrder, err)
+	}
 	for _, query := range []string{
 		`SELECT generation FROM viewer_policy_epoch WHERE id=1`,
 		`SELECT used FROM sessions_lazy_capacity WHERE id=1`,
@@ -107,6 +111,7 @@ func assertPrismCandidateArtifacts(t *testing.T, db *sql.DB) {
 		`SELECT endpoint FROM newznab_api_limits`,
 		`SELECT at,kind,background,count FROM newznab_request_usage`,
 		`SELECT user_id,spec_id FROM collections_console_favorites`,
+		`SELECT app_position FROM collections_specs`,
 	} {
 		rows, err := db.Query(query)
 		if err != nil {

@@ -401,7 +401,7 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 				h.Style = "shelf"
 			} else if rankedMetadataOffset(pr, h.Metadata, 0, wide) {
 				h.Meta = rankedDisplayImageMeta(pr, h.Metadata)
-				markRankedShelf(pr, &h, wide && rankedLandscapeCards(pr))
+				markRankedShelf(&h, wide && rankedLandscapeCards(pr))
 			}
 			h.Size = len(h.Metadata)
 			if !h.More {
@@ -547,7 +547,7 @@ func heroReadyHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 							paintRankedLandscape(m, landscape)
 						}
 					}
-					markRankedShelf(pr, &h, true)
+					markRankedShelf(&h, true)
 				}
 			}
 		}

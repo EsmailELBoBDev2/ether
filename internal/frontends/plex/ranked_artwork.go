@@ -15,34 +15,14 @@ import (
 )
 
 // Carry the row's rank presentation when Plex refreshes a hub by its item links.
-const (
-	rankedShelfParam  = "etherRanked"
-	rankedBatchSuffix = "/ether/ranked"
-)
+const rankedShelfParam = "etherRanked"
 
-func markRankedShelf(pr *Request, h *model.Hub, wide bool) {
-	if pr != nil && strings.EqualFold(pr.Product, "Plex Web") {
-		// Recommendations can refresh by metadata batch. Give that batch
-		// a separate path from a plain fetch of the same rating keys.
-		h.Key = rankedBatchURL(h.Key)
-		h.HubKey = rankedBatchURL(h.HubKey)
-	}
+func markRankedShelf(h *model.Hub, wide bool) {
 	h.Key = shelfPresentationURL(h.Key, rankedShelfParam)
 	h.HubKey = shelfPresentationURL(h.HubKey, rankedShelfParam)
 	if wide {
 		markWideShelf(h)
 	}
-}
-
-func rankedBatchURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || !strings.HasPrefix(u.Path, "/library/metadata/") ||
-		strings.Contains(strings.TrimPrefix(u.Path, "/library/metadata/"), "/") ||
-		u.Query().Has("etherHub") {
-		return raw
-	}
-	u.Path += rankedBatchSuffix
-	return u.String()
 }
 
 // Ranked shelves need a portrait fallback for clients that draw a native movie

@@ -37,6 +37,7 @@ type unverifiedPool struct {
 	mu           sync.Mutex
 	nzbs         map[string][]byte // release id -> fetched NZB
 	verified     map[string][]byte // checked payloads available for immediate opening
+	unsafeLayout map[string]bool   // layout rejected or still unidentified
 	previous     map[string][]byte // prior capped passes, read-only
 	final        bool
 	warm         recentWarmPick // consumed by this Resolve only
@@ -167,6 +168,9 @@ func (p *unverifiedPool) continuation(err error, tr *Trace) error {
 		}
 	}
 	maps.Copy(nzbs, p.nzbs)
+	for id := range p.unsafeLayout {
+		delete(nzbs, id)
+	}
 	if len(nzbs) == 0 {
 		return err
 	}
@@ -224,12 +228,24 @@ func pastPlayDeadlineWithUnverified(ctx context.Context) bool {
 // It is a no-op outside a Resolve call and for every other outcome.
 func noteValidation(ctx context.Context, rel core.Release, v validation) {
 	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
-	if p == nil || !inconclusiveCheck(ctx, v) {
+	if p == nil {
+		return
+	}
+	unsafe := errors.Is(v.err, core.ErrSourceLayoutUnknown) || errors.Is(v.err, core.ErrReleaseRejected)
+	if !unsafe && !inconclusiveCheck(ctx, v) {
 		return
 	}
 	p.mu.Lock()
-	p.nzbs[rel.ID] = v.nzb
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+	if unsafe {
+		if p.unsafeLayout == nil {
+			p.unsafeLayout = make(map[string]bool)
+		}
+		p.unsafeLayout[rel.ID] = true
+		delete(p.nzbs, rel.ID)
+	} else if !p.unsafeLayout[rel.ID] {
+		p.nzbs[rel.ID] = v.nzb
+	}
 }
 
 // drainValidations notes the results of checks still running when a
@@ -314,6 +330,9 @@ func (s *Service) lastResort(ctx context.Context, p *unverifiedPool, key core.Ra
 	defer p.mu.Unlock()
 	explicitPick := manualHealthFallback(ctx)
 	nzbFor := func(c candidate) []byte {
+		if p.unsafeLayout[c.rel.ID] {
+			return nil
+		}
 		if nzb := p.nzbs[c.rel.ID]; len(nzb) > 0 {
 			return nzb
 		}

@@ -47,7 +47,7 @@ func TestRankedHubNativeTypesAndIsolation(t *testing.T) {
 // URL. Both must retain authorization across rank variants and photo transcode.
 func TestRankedHomeArtwork(t *testing.T) {
 	for _, future := range []bool{false, true} {
-		for _, layout := range []frontend.RowStyle{frontend.RowStyleStandard, frontend.RowStyleHero, frontend.RowStyleWide} {
+		for _, layout := range []string{frontend.RowStyleStandard, frontend.RowStyleHero, frontend.RowStyleWide} {
 			for _, backdrop := range []string{"/backdrop.jpg", "", "/missing.jpg"} {
 				t.Run(fmt.Sprintf("future=%t/layout=%s/backdrop=%s", future, layout, backdrop), func(t *testing.T) {
 					f := newFixture()
@@ -68,7 +68,7 @@ func TestRankedHomeArtwork(t *testing.T) {
 					md := f.srv.metadata(context.Background(), pr, &title, renderOpts{})
 					rows := heroReadyHomeHubs(nil, stableHomeHubs(nil, []model.Hub{
 						{HubIdentifier: "continue", Metadata: []model.Metadata{{Type: "movie", Thumb: "/poster", Art: "/art"}}},
-						{HubIdentifier: "collection", Type: "movie", RankedTop10: true, Layout: layout, Style: string(layout), Metadata: []model.Metadata{md}},
+						{HubIdentifier: "collection", Type: "movie", RankedTop10: true, Layout: layout, Style: layout, Metadata: []model.Metadata{md}},
 					}))
 					item := rows[1].Metadata[0]
 					wideRow := layout != frontend.RowStyleStandard

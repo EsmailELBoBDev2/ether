@@ -108,7 +108,7 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 				if img.Kind != frontend.ImageBackdrop {
 					continue
 				}
-				data, _, err := art.Read(r.Context(), req, img, frontend.ArtworkTransform{Width: max(960, width)})
+				data, _, err := art.Read(r.Context(), req, img, frontend.ArtworkTransform{Width: kitimages.PosterWidthBucket(max(960, width))})
 				if err != nil || !rankedBackdrop(data) {
 					continue
 				}
@@ -144,7 +144,7 @@ func supportsCoverArtDisplayImage(pr *Request) bool {
 // on Plex's web-client bundle overwrite server Image arrays during metadata
 // normalization and leave only coverPoster, so requesting coverArt causes them
 // to draw blank 16:9 cards; omitting Meta.DisplayImage lets them draw portrait
-// cards using thumb (the ranked portrait composite).
+// cards using thumb (the row’s ranked composite).
 func rankedDisplayImageMeta(pr *Request, items []model.Metadata) *model.Meta {
 	if !supportsCoverArtDisplayImage(pr) {
 		return nil

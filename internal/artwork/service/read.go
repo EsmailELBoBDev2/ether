@@ -397,20 +397,27 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 	}
 }
 func (a Source) transform(ctx context.Context, reference string, data []byte, contentType string, transform frontend.ArtworkTransform) ([]byte, string, error) {
-	if a.Images != nil && a.Images.store != nil && !strings.HasPrefix(reference, frontend.ViewerAvatarPrefix) && !transform.Cover && !transform.Upscale {
-		transform.Width = a.Images.store.BucketForRole(ctx, transform.Width)
-		transform.Height = a.Images.store.BucketForRole(ctx, transform.Height)
+	if cache, ok := a.Images.(interface {
+		BucketForRole(context.Context, int) int
+	}); ok && !strings.HasPrefix(reference, frontend.ViewerAvatarPrefix) && !transform.Cover && !transform.Upscale {
+		transform.Width = cache.BucketForRole(ctx, transform.Width)
+		transform.Height = cache.BucketForRole(ctx, transform.Height)
 	}
+	cache, _ := a.Images.(kitimages.VariantCache)
 	if strings.HasPrefix(contentType, "image/svg+xml") {
 		if transform.Format == "" && !transform.Blur {
 			return data, contentType, nil
 		}
-		key := fmt.Sprintf("svg-raster-v1/%d/%d/%s/%t", transform.Width, transform.Height, transform.Format, transform.Blur)
-		return a.Images.Variant(ctx, data, contentType, key, func(ctx context.Context) ([]byte, string, error) {
+		render := func(ctx context.Context) ([]byte, string, error) {
 			return a.Raster.Rasterize(ctx, reference, data, artwork.RasterOptions{Width: transform.Width, Height: transform.Height, Format: transform.Format, Blur: transform.Blur})
-		})
+		}
+		if cache == nil {
+			return render(ctx)
+		}
+		key := fmt.Sprintf("svg-raster-v1/%d/%d/%s/%t", transform.Width, transform.Height, transform.Format, transform.Blur)
+		return cache.Variant(ctx, data, contentType, key, render)
 	}
-	return kitimages.RasterVariant(ctx, a.Images, data, contentType, transform)
+	return kitimages.RasterVariant(ctx, cache, data, contentType, transform)
 }
 
 // readPluginItemArt serves a plugin library item's own artwork URL. Plugin

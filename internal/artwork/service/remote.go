@@ -55,6 +55,13 @@ func (c *RemoteCache) IsImmutableURL(rawURL string) bool {
 	return c != nil && c.store != nil && c.store.IsImmutableURL(rawURL)
 }
 
+func (c *RemoteCache) BucketForRole(ctx context.Context, width int) int {
+	if c == nil || c.store == nil {
+		return width
+	}
+	return c.store.BucketForRole(ctx, width)
+}
+
 var ErrRemoteImageNotFound = errors.New("image not found")
 
 func (c *RemoteCache) IsNotFound(err error) bool {

@@ -28,7 +28,6 @@ func init() {
 }
 
 func newFrontendSource(cfg frontend.ArtworkSourceConfig) frontend.ArtworkSource {
-	rc, _ := cfg.Images.(*RemoteCache)
 	pc, _ := cfg.Palettes.(*PaletteCache)
 	src := Source{
 		Catalog:          cfg.Catalog,
@@ -37,7 +36,7 @@ func newFrontendSource(cfg frontend.ArtworkSourceConfig) frontend.ArtworkSource 
 		Playlists:        cfg.Playlists,
 		Visibility:       cfg.Visibility,
 		Discovery:        cfg.Discovery,
-		Images:           rc,
+		Images:           cfg.Images,
 		ImageURL:         cfg.ImageURL,
 		Palettes:         pc,
 		Now:              cfg.Now,

@@ -81,6 +81,9 @@ func TestVelaDownloadGrantRebindsOnceThroughTheRealOpener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := grants.IssueRefresh(ctx, "vela", token, device); err != nil {
+		t.Fatal(err)
+	}
 	receipts, err := safety.New(ctx, db)
 	if err != nil {
 		t.Fatal(err)

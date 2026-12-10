@@ -143,6 +143,11 @@ func (s surfaceLiveTV) channels(ctx context.Context, viewer *core.Viewer, ids []
 		}
 		out = append(out, row)
 	}
+	if ids == nil && (s.surface == "m3u" || s.surface == "xtream") {
+		if err := s.app.livetv.OrderIPTVChannels(ctx, out, channels); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 

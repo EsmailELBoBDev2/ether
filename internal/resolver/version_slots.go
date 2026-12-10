@@ -1602,8 +1602,10 @@ func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exa
 		if entry, ok := s.searchEntryFor(search); ok {
 			cached = slices.Clone(entry.results)
 		}
-		if rel, item, ok := s.LookupReleaseMeta(exact); ok && item == req.Title.Key {
-			cached = withRelease(cached, rel)
+		if !slices.ContainsFunc(cached, func(rel core.Release) bool { return rel.ID == exact }) {
+			if rel, item, ok := s.LookupReleaseMeta(exact); ok && item == req.Title.Key {
+				cached = append(cached, rel)
+			}
 		}
 		// An issued copy can outlive the ranked version menu. Keep the same
 		// policy checks on its remembered release before searching again.

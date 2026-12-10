@@ -1705,8 +1705,14 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// that release as ranking input instead of waiting for the fleet again.
 	exactChoice := core.PlaybackVersionOfferDetails(ctx, req.Prefer)
 	if req.PreferredOnly && exactChoice.ExactChoice {
-		results, _ = s.peekSearchCacheFor(sreq)
-		results = withRelease(results, exactChoice.Release)
+		if core.DiscNavigation(ctx) {
+			// A different result with the same content ID must not replace
+			// the concrete backup attached to this disc handle.
+			results = []core.Release{exactChoice.Release}
+		} else {
+			results, _ = s.peekSearchCacheFor(sreq)
+			results = withRelease(results, exactChoice.Release)
+		}
 		cached = true
 	} else if core.DiscNavigation(ctx) && req.PreferredOnly && req.Prefer != "" {
 		if rel, key, ok := s.LookupReleaseMeta(req.Prefer); ok && key == t.Key && releaseparse.DiscBackupFormat(rel.Name) != "" {

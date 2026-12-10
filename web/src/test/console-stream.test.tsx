@@ -20,7 +20,7 @@ function RegistryProbe() {
 }
 
 function renderAppWithProbe() {
-  const fake = createFakeServer({});
+  const fake = createFakeServer({ problemsEmpty: true });
   vi.stubGlobal("fetch", vi.fn(fake.fetch));
   const utils = render(
     <MemoryRouter initialEntries={["/"]}>

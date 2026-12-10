@@ -109,7 +109,7 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 	var item, expires int64
 	if target.DetailSource != "" {
 		kind, reference, revision = "detail", normalizeVersionHandle(target.DetailSource), target.ETag
-		if reference == "" || revision == "" || len(revision) > 512 {
+		if reference == "" || revision == "" || len(revision) > 512 || target.ListedRelease != "" {
 			return offerSelector{}, 0, core.ErrNotFound
 		}
 		query := `SELECT item_id,expires FROM sessions_detail_sources WHERE handle=? AND viewer_id=? AND surface=? AND device_id=? AND revision=? AND expires>?`
@@ -133,6 +133,12 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 		expires = until
 		if validateOffer && !allowed[release] {
 			return offerSelector{}, 0, core.ErrNotFound
+		}
+		if target.ListedRelease != "" {
+			if s.protocol != "silo" || len(target.ListedRelease) > 512 || core.IsAutoVersionSelector(target.ListedRelease) || core.IsExplicitVersionSlotSelector(target.ListedRelease) {
+				return offerSelector{}, 0, core.ErrNotFound
+			}
+			revision = target.ListedRelease
 		}
 	}
 	if core.RatingKey(item) != target.Item {
@@ -255,6 +261,7 @@ func (s *sourceOffers) IssueBatch(ctx context.Context, scope frontend.VersionSco
 			resolved.DetailSource, resolved.ETag = selector.reference, selector.revision
 		} else {
 			resolved.VersionHandle = selector.reference
+			resolved.ListedRelease = selector.revision
 		}
 		result = append(result, frontend.SourceOffer{ID: strconv.FormatInt(id, 10), ExpiresAt: time.UnixMilli(expires).UTC(), Target: resolved})
 	}
@@ -292,6 +299,7 @@ func (s *sourceOffers) read(ctx context.Context, scope frontend.VersionScope, id
 		out.Target.DetailSource, out.Target.ETag = reference, revision
 	} else if kind == "version" {
 		out.Target.VersionHandle = reference
+		out.Target.ListedRelease = revision
 	} else {
 		return frontend.SourceOffer{}, h, frontend.ErrSourceGone
 	}

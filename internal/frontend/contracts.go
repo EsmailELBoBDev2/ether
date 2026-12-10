@@ -653,6 +653,9 @@ const (
 
 type Version struct {
 	ID string
+	// ReleaseID is the concrete release described by this row, even when ID
+	// names a version slot.
+	ReleaseID string `json:"-"`
 	// Name is a viewer-facing description of the version’s media facts.
 	Name string
 	// Display carries picker facts separately from probed file metadata.
@@ -1405,6 +1408,9 @@ type PlanRequest struct {
 	// that release and does not list offers again. Callers that did not resolve
 	// leave it empty, and Plan validates the offer itself.
 	ResolvedRelease string
+	// ListedRelease binds an authorized source offer to the concrete release
+	// it advertised for Version, independently of subsequent slot rankings.
+	ListedRelease string
 	// ExpectedSourceETag binds playback to a previously offered resolved source.
 	// It is not an authorization credential. A missing or changed source fails
 	// closed instead of resolving a different release.

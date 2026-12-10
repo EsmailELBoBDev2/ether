@@ -887,7 +887,20 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		versionHandle, req.Version = normalizeVersionHandle(req.Version), release
 	}
-	if allowListedLookup && versionHandle != "" {
+	if req.ListedRelease != "" {
+		if versionHandle == "" || req.Protocol != "silo" || core.IsAutoVersionSelector(req.ListedRelease) || core.IsExplicitVersionSlotSelector(req.ListedRelease) {
+			return frontend.PlayPlan{}, core.ErrNotFound
+		}
+		// Keep the original slot for playback history and open the exact
+		// release named by the scoped file offer.
+		offer := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, versionHandle)
+		if offer.Release.ID != req.ListedRelease {
+			offer = core.ReleaseVariant{Release: core.Release{ID: req.ListedRelease}}
+		}
+		offer.ID = req.Version
+		chosen = &offer
+		req.Version = req.ListedRelease
+	} else if allowListedLookup && versionHandle != "" {
 		offer := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, versionHandle)
 		if core.IsExplicitVersionSlotSelector(req.Version) {
 			// The issued slot handle can outlive the in-memory offer or reach
@@ -933,10 +946,12 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			return frontend.PlayPlan{}, core.ErrNotFound
 		}
 	}
+	offered := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, versionHandle)
+	if req.ListedRelease != "" && offered.Release.ID != req.ListedRelease {
+		offered = core.ReleaseVariant{}
+	}
 	if req.Intent.ExactVersion && !req.Intent.AutoVersion && !discStart && !req.Intent.Estimate && !core.IsAutoVersionSelector(req.Version) {
-		offered := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, versionHandle)
-		offered = versionDeliveryFacts(chosen, offered)
-		if _, err := b.checkVersionDelivery(req, offered, clientCap); err != nil {
+		if _, err := b.checkVersionDelivery(req, versionDeliveryFacts(chosen, offered), clientCap); err != nil {
 			return frontend.PlayPlan{}, err
 		}
 	}
@@ -994,7 +1009,6 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			discAttempt.expected = chosen.DiscFormat
 		}
 	}
-	offered := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, versionHandle)
 	if core.IsExplicitVersionSlotSelector(release) {
 		release = core.ExactVersionRelease(release, versionDeliveryFacts(chosen, offered))
 		if release == "" {
@@ -1090,7 +1104,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			prepareCtx = core.WithExactReleaseChoice(prepareCtx, chosen.Release)
 		}
 		ps, err = b.prepareSurface(prepareCtx, playback, v, req.Item, req.Caps, release, prepareExact)
-		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
+		// Silo's file IDs describe specific copies. Unresolved slots can
+		// still choose a release, but a failed concrete pick stays failed.
+		allowCopyRetry := req.Protocol != "silo" || core.IsExplicitVersionSlotSelector(release)
+		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && allowCopyRetry && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
 			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))
 			audio := ""
 			if track, _ := selectedOfferedAudio(&req.Intent, offered.Info); track != nil {

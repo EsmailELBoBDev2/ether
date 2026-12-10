@@ -308,7 +308,7 @@ export default function SignInMethods({
                 type="submit"
                 disabled={!loaded || busy || passwordTooShort || (hasPassword && !currentPassword)}
               >
-                {t("Set or reset password")}
+                {hasPassword ? t("Change password") : t("Set password")}
               </Button>
             }
           >

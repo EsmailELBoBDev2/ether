@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -333,20 +332,6 @@ func TestSwiftfinLiveTVSequenceIPTVAndVirtual(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resolveRelative := func(basePath, rel string) string {
-		u, err := url.Parse(rel)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if path.IsAbs(u.Path) {
-			return rel
-		}
-		joined := path.Join(path.Dir(basePath), u.Path)
-		if u.RawQuery != "" {
-			return joined + "?" + u.RawQuery
-		}
-		return joined
-	}
 	firstMediaURI := func(playlist string) string {
 		for _, line := range strings.Split(playlist, "\n") {
 			line = strings.TrimSpace(line)
@@ -369,15 +354,19 @@ func TestSwiftfinLiveTVSequenceIPTVAndVirtual(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		request := func(method, target, body string, withHeader bool) *httptest.ResponseRecorder {
+		mount := "/" + string(proto)
+		requestPath := func(method, target, body string, withHeader bool) *httptest.ResponseRecorder {
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(method, "/"+string(proto)+target, strings.NewReader(body))
+			r := httptest.NewRequest(method, target, strings.NewReader(body))
 			if withHeader {
 				r.Header.Set("X-Emby-Token", "grant")
 				r.Header.Set("Authorization", `MediaBrowser Client="Swiftfin", Device="Apple TV", DeviceId="swiftfin-appletv", Version="1.4.1"`)
 			}
 			inst.Handler().ServeHTTP(w, r)
 			return w
+		}
+		request := func(method, target, body string, withHeader bool) *httptest.ResponseRecorder {
+			return requestPath(method, mount+target, body, withHeader)
 		}
 
 		for _, tcChan := range []struct {
@@ -461,19 +450,30 @@ func TestSwiftfinLiveTVSequenceIPTVAndVirtual(t *testing.T) {
 				t.Fatalf("%s %s probed streams mismatch: video=%+v audio=%+v", proto, tcChan.ch.Kind, vStream, aStream)
 			}
 
-			// Step 3: Swiftfin opens the HLS URL under its server base, with query-only auth.
-			// Moonfin also appends TranscodingUrl to its configured server base (#1147).
-			swiftfinHLSURL := transcodingURL + "?token=grant&api_key=grant"
-			plW := request("GET", swiftfinHLSURL, "", false)
-			if plW.Code != 200 || !strings.Contains(plW.Body.String(), "#EXTM3U") || strings.Contains(plW.Body.String(), "upstream-token") {
-				t.Fatalf("%s %s playlist fetch (%s): %d %s", proto, tcChan.ch.Kind, swiftfinHLSURL, plW.Code, plW.Body.String())
-			}
+			for _, prefix := range []string{mount, ""} {
+				// Step 3: Swiftfin opens the HLS URL under its server base, with query-only auth.
+				// Moonfin also appends TranscodingUrl to its configured server base (#1147).
+				playlistURL, err := url.Parse(prefix + transcodingURL + "?token=grant&api_key=grant")
+				if err != nil {
+					t.Fatal(err)
+				}
+				plW := requestPath("GET", playlistURL.RequestURI(), "", false)
+				if plW.Code != 200 || !strings.Contains(plW.Body.String(), "#EXTM3U") || strings.Contains(plW.Body.String(), "upstream-token") {
+					t.Fatalf("%s %s playlist fetch (%s): %d %s", proto, tcChan.ch.Kind, playlistURL.Path, plW.Code, plW.Body.String())
+				}
 
-			// Step 4: fetch the first .ts segment (IPTV is Ether's owned media playlist)
-			nextURI := resolveRelative(transcodingURL, firstMediaURI(plW.Body.String()))
-			segW := request("GET", nextURI, "", false)
-			if segW.Code != 200 || !strings.HasPrefix(segW.Body.String(), tcChan.wantSeg) {
-				t.Fatalf("%s %s segment fetch (%s): %d %q", proto, tcChan.ch.Kind, nextURI, segW.Code, segW.Body.String())
+				// Step 4: follow the segment URI as emitted, including its scoped token.
+				segmentURL, err := playlistURL.Parse(firstMediaURI(plW.Body.String()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.HasPrefix(segmentURL.Path, prefix+"/sessions/media/") {
+					t.Fatalf("%s %s segment path %q is outside playlist mount %q", proto, tcChan.ch.Kind, segmentURL.Path, prefix)
+				}
+				segW := requestPath("GET", segmentURL.RequestURI(), "", false)
+				if segW.Code != 200 || !strings.HasPrefix(segW.Body.String(), tcChan.wantSeg) {
+					t.Fatalf("%s %s segment fetch (%s): %d %q", proto, tcChan.ch.Kind, segmentURL.Path, segW.Code, segW.Body.String())
+				}
 			}
 
 			// Step 5: Swiftfin reports Playing / Progress, then closes LiveStream and reports Stopped

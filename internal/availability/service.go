@@ -67,6 +67,7 @@ type Deps struct {
 }
 
 type Service struct {
+	episodeGateCutoff    time.Time
 	verdictMu            sync.Mutex
 	verdictQueue         verdictQueue // guarded by verdictMu
 	visibilityMu         sync.Mutex
@@ -136,6 +137,12 @@ func New(d Deps) (*Service, error) {
 		verdictQueue: verdictQueue{behind: true},
 		wake:         make(chan struct{}, 1),
 	}
+	// Grandfather the existing catalogue once. The boundary stays fixed so
+	// an episode covered by this policy never becomes visible by ageing out.
+	cutoff := s.now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour).Unix()
+	_, _ = d.DB.Exec(`INSERT INTO availability_episode_gate(id,cutoff_ts) VALUES(1,?) ON CONFLICT(id) DO NOTHING`, cutoff)
+	_ = d.DB.QueryRow(`SELECT cutoff_ts FROM availability_episode_gate WHERE id=1`).Scan(&cutoff)
+	s.episodeGateCutoff = time.Unix(cutoff, 0)
 	s.bgCtx, s.bgStop = context.WithCancel(context.Background())
 	if rows, err := d.DB.Query(`SELECT 1 FROM availability_gate LIMIT 0`); err == nil {
 		rows.Close()
@@ -362,7 +369,7 @@ func (s *Service) needsPlayableGate(t core.Title, now time.Time, cfg config.Avai
 		}
 		return evidenceWindow(t, now, cfg)
 	case core.TypeEpisode:
-		return cfg.ModeFor(hiddenShows) == config.ModePlayable && (!t.IsReleased(now) || evidenceWindow(t, now, cfg))
+		return cfg.ModeFor(hiddenShows) == config.ModePlayable && (!t.IsReleased(now) || t.Released.After(s.episodeGateCutoff))
 	default:
 		return false
 	}

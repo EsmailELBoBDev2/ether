@@ -45,6 +45,7 @@ func init() {
 
 	store.RegisterAfter("availability_gate", "availability", "availability_hidden_intervals", "availability_coverage", "availability_checks_retention")
 	store.Register("availability_gate", 1, gateMigration)
+	store.Register("availability_episode_gate", 1, `CREATE TABLE availability_episode_gate (id INTEGER PRIMARY KEY, cutoff_ts BIGINT NOT NULL);`)
 	store.Register("availability_gate", 3, `
 CREATE INDEX availability_gate_title ON availability_gate(rating_key);
 UPDATE availability_title_checks
@@ -682,7 +683,10 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 		movieSince = now.Add(-movieWindow)
 	}
 	if showPlayable {
-		epSince = now.Add(-episodeEvidence)
+		epSince = now.Add(-48 * time.Hour)
+		if epSince.Before(s.episodeGateCutoff) {
+			epSince = s.episodeGateCutoff
+		}
 	}
 
 	var candidates []core.Title
@@ -804,10 +808,6 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 			}
 			air := cmp.Or(t.EpisodeAirDate, t.Released)
 			anchorTS = air.Unix()
-			windowEndTS = air.Add(episodeEvidence).Unix()
-			if windowEndTS <= nowTS {
-				continue
-			}
 			if watch[t.Key] || watch[t.ShowKey] {
 				basePrio += 1000
 			}
@@ -831,7 +831,7 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 		if !seen || (ex.checked == 0 && (ex.anchor != anchorTS || nextAt == 0)) {
 			nextAt = firstAt
 		}
-		if nextAt >= windowEndTS {
+		if windowEndTS > 0 && nextAt >= windowEndTS {
 			nextAt = 0
 		}
 

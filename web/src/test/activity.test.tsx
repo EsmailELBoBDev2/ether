@@ -151,7 +151,10 @@ function backend(
               ID: "live",
               TitleName: "Example film",
               Username: "Sam",
-              Decision: "directplay",
+              Decision: "copy",
+              decisionVideoCopy: true,
+              decisionAudioCopy: true,
+              decisionReason: "remux for failover safety: health unverified",
               SpeedBps: 125000,
               ip: "192.168.3.10",
               networkReason: "Home network (source 192.168.3.10)",
@@ -441,6 +444,10 @@ describe("Activity", () => {
     // Card view shows computed locality reason for LAN sessions.
     const liveCard = screen.getByText("Example film").closest("article")!;
     expect(within(liveCard).getByText("Home network (source 192.168.3.10)")).toBeInTheDocument();
+
+    expect(
+      within(liveCard).getByText(/Direct Stream lets Ether switch files if it fails/),
+    ).toBeVisible();
 
     fireEvent.click(screen.getByRole("radio", { name: "List" }));
     const otherRow = screen.getByText("Other film").closest("li")!;

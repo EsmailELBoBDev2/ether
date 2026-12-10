@@ -40,7 +40,7 @@ import { qualityFallback } from "../../lib/quality-fallback";
 import { useTitle } from "../../lib/titles";
 import { trackLanguageName } from "../viewers/shared";
 import { ToneValue } from "./ExperienceDrawer";
-import { networkReasonLabel } from "./types";
+import { decisionReasonLabel, networkReasonLabel } from "./types";
 import {
   DASH,
   decisionLabel as historyDecisionLabel,
@@ -748,7 +748,9 @@ export function PlayDrawer({
                   </span>
                 ) : null}
                 {live && live.decision !== "directplay" && live.decisionReason ? (
-                  <span className="block text-xs text-fg-muted">{live.decisionReason}</span>
+                  <span className="block text-xs text-fg-muted">
+                    {decisionReasonLabel(live.decisionReason)}
+                  </span>
                 ) : null}
               </Detail>
               {live?.bitrateCapSource === "upload_budget" && live.bitrateCapKbps ? (

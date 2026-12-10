@@ -36,7 +36,7 @@ import type { AsyncState } from "../../lib/hooks";
 import { qualityFallback } from "../../lib/quality-fallback";
 import { useLiveSessionProgress } from "../../lib/sessions";
 import { useTitle } from "../../lib/titles";
-import { networkReasonLabel } from "./types";
+import { decisionReasonLabel, networkReasonLabel } from "./types";
 import { LiveProvider } from "./LiveProvider";
 import { clockOf, Flow, PlayDrawer, progressLabel, usePlayParam } from "./PlayDrawer";
 
@@ -99,6 +99,7 @@ function StreamCard({
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
   const networkReason = networkReasonLabel(s.networkReason);
+  const decisionReason = s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason);
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
   const subtitle =
@@ -261,10 +262,10 @@ function StreamCard({
         <Fact label={t("App")}>{s.protocol}</Fact>
       </dl>
       <ClusterDetails s={s} />
-      {converting && s.decisionReason ? (
+      {decisionReason ? (
         <p className="border-t border-border px-4 py-2.5 text-xs text-fg-muted">
           <Cpu size={12} className="mr-1.5 inline text-warning" aria-hidden />
-          {s.decisionReason}
+          {decisionReason}
         </p>
       ) : null}
       {s.release ? (
@@ -295,6 +296,7 @@ function StreamRow({
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
   const networkReason = networkReasonLabel(s.networkReason);
+  const decisionReason = s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason);
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
   const subtitle =
@@ -370,6 +372,7 @@ function StreamRow({
           {s.qualityFallback ? (
             <p className="truncate text-xs text-fg-muted">{qualityFallback(s.qualityFallback)}</p>
           ) : null}
+          {decisionReason ? <p className="text-xs text-fg-muted">{decisionReason}</p> : null}
           {s.release ? (
             <p className="truncate font-mono text-[11px] text-fg-subtle" title={s.release}>
               {s.release}

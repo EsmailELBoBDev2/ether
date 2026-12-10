@@ -15,6 +15,26 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
+const maxRasterPixels = 40_000_000
+
+// DecodeRaster decodes image data within the shared artwork pixel budget.
+func DecodeRaster(data []byte) (image.Image, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if !WithinRasterBudget(cfg) {
+		return nil, ErrDimensions
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	return img, err
+}
+
+// WithinRasterBudget reports whether a decoded image can fit the pixel budget.
+func WithinRasterBudget(cfg image.Config) bool {
+	return cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= maxRasterPixels/cfg.Height
+}
+
 // RasterTransform describes the requested output. Zero dimensions leave an
 // axis unconstrained when fitting, and Quality zero uses the encoder default.
 type RasterTransform struct {
@@ -129,7 +149,7 @@ func transformRaster(data []byte, contentType string, transform RasterTransform)
 			transform.Width = max(1, int(int64(cfg.Width)*int64(maxHeight)/int64(cfg.Height)))
 		}
 	}
-	if cfg.Width > 40_000_000/cfg.Height {
+	if !WithinRasterBudget(cfg) {
 		return nil, "", ErrDimensions
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))

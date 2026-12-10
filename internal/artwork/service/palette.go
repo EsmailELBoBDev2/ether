@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -19,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/lru"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -252,7 +252,7 @@ type CollectionArt = frontend.ArtworkCollectionArt
 func ComputeItemPalette(ctx context.Context, cache frontend.ArtworkImageCache, imageURL core.ImageURLFunc, key core.RatingKey, path string, now time.Time, art CollectionArt) (Palette, error) {
 	if key.Kind() == core.KindSmart && art != nil {
 		if data, _, ok, err := art.CollectionArtwork(ctx, &core.User{ID: 1, IsOwner: true}, key, "art", 300); err == nil && ok && len(data) > 0 {
-			decoded, _, decErr := image.Decode(bytes.NewReader(data))
+			decoded, decErr := kitimages.DecodeRaster(data)
 			if decErr != nil {
 				return Palette{}, fmt.Errorf("decode collection art %d: %w", key, decErr)
 			}
@@ -300,7 +300,7 @@ func ComputePalette(ctx context.Context, cache frontend.ArtworkImageCache, image
 	case <-ctx.Done():
 		return Palette{}, ctx.Err()
 	}
-	decoded, _, err := image.Decode(bytes.NewReader(img.Data))
+	decoded, err := kitimages.DecodeRaster(img.Data)
 	if err != nil {
 		return Palette{}, fmt.Errorf("decode %s: %w", path, err)
 	}

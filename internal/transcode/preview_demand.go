@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 )
 
 const maxPreviewDuration = 24 * time.Hour
@@ -417,6 +418,10 @@ func limitPreviewJPEG(raw []byte) []byte {
 	}
 	if len(raw) <= core.TrickplayMaxJPEGBytes {
 		return raw
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || !kitimages.WithinRasterBudget(cfg) {
+		return nil
 	}
 	img, err := jpeg.Decode(bytes.NewReader(raw))
 	if err != nil {

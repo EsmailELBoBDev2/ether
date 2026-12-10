@@ -3635,6 +3635,11 @@
   "m_0984cd36524fa6": "Lançamentos escolhidos por {plugin}; apenas os limites se aplicam",
   "m_0985beb1e62856": "Caminho do ffmpeg",
   "m_0986e9a7f96c3e": "Verifique as credenciais",
+  "m_09878a43a4682e": {
+    "many": "{count} dias de idade",
+    "one": "{count} dia de idade",
+    "other": "{count} dias de idade"
+  },
   "m_09886673fbfce2": "Seu design",
   "m_0989a95ee58543": "Criado em {date} · {ago}",
   "m_0989ad9e4f2bde": "Idioma desconhecido",
@@ -4859,6 +4864,7 @@
   "m_0ce1a705b7ac54": "O caminho completo de um vídeo que o Ether consegue ler. O Ether usa esse arquivo quando você salvar.",
   "m_0ce1e5e965e07f": "Este título não tem pôster utilizável",
   "m_0ce25652d8aae5": "Blocos do Debrid vindos do cache e do serviço",
+  "m_0ce26ded5360ed": "{score} {format}",
   "m_0ce280d99708ae": "Adicione também um indexador Newznab para Usenet.",
   "m_0ce29b21525e74": "Próximos lançamentos",
   "m_0ce2cc1c747f6e": "Os perfis de compatibilidade definem apenas cabeçalhos HTTP para indexadores que rejeitam agentes de usuário desconhecidos. Os parâmetros da solicitação, a frequência de busca e o transporte permanecem inalterados.",
@@ -6284,6 +6290,11 @@
   "m_1082d1a6a743cc": "Conta do Simkl conectada.",
   "m_1083e252cdd4f4": "Selecionar todos os resultados",
   "m_1084c23fbcb2e4": "Itens do catálogo",
+  "m_1084ceab8e0923": {
+    "many": "{count} downloads",
+    "one": "{count} download",
+    "other": "{count} downloads"
+  },
   "m_1084d2a863e410": "Discover: {params}",
   "m_10857f8a9bd0db": "Filmes",
   "m_10859dd9554168": "→ {resolution}",
@@ -11472,6 +11483,7 @@
     "one": "{count} canal na última importação salva",
     "other": "{count} canais na última importação salva"
   },
+  "m_1e10f7aba89da9": "Filtrar releases",
   "m_1e11114f7bbf48": "Não selecionado",
   "m_1e12b9a1ddf07d": "Associar a um espectador",
   "m_1e132639f82e15": "O Ether está montando. Você pode fechar e voltar depois.",

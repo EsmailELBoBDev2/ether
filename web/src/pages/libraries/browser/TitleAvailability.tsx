@@ -10,6 +10,7 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import {
+  ArrowDownUp,
   ArrowUpRight,
   Ban,
   HeartPulse,
@@ -37,6 +38,8 @@ import {
   MEDIA_TV,
   PROFILE_DOWNLOAD,
   PROFILE_NONE,
+  ageDays,
+  hasReleaseQuality,
   normalizeInfoHash,
   qualityLabel,
   rangeLabel,
@@ -214,6 +217,14 @@ function MovieVerdict({ code, title }: { code?: string; title: TitleDetail }) {
   );
 }
 
+const releaseSort = {
+  rank: (row: ConsoleRelease) => row.rank ?? 100_000 - row.score,
+  release: (row: ConsoleRelease) => row.release.name,
+  quality: (row: ConsoleRelease) => row.release.info.height ?? 0,
+  size: (row: ConsoleRelease) => row.release.size,
+  score: (row: ConsoleRelease) => row.score,
+};
+
 function Sources({
   searchKey,
   name,
@@ -235,6 +246,8 @@ function Sources({
   const [profile, setProfile] = useState("");
   const profiles = useAsync(() => releaseConsole.profiles(media), [media]);
   const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<keyof typeof releaseSort>("rank");
+  const [descending, setDescending] = useState(false);
   const [limit, setLimit] = useState(5);
   const result = useAsync<ConsoleSearch>(
     async (signal) => {
@@ -382,14 +395,27 @@ function Sources({
       </div>
     );
   const rows = result.data.releases ?? [];
-  const ranked = rows.filter((r) => !r.rejected).sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99));
-  const rejected = rows.length - ranked.length;
-  const winner = ranked.find((r) => r.winner);
-  const matches = [...ranked, ...rows.filter((row) => row.rejected)].filter((row) =>
-    [row.release.name, row.release.indexer, row.release.info.group].some((value) =>
-      value?.toLowerCase().includes(query.trim().toLowerCase()),
-    ),
+  const rejected = rows.filter((row) => row.rejected).length;
+  const winner = rows.find((row) => row.winner && !row.rejected);
+  const filter = query.trim().toLowerCase();
+  const matches = rows.filter((row) =>
+    [
+      row.release.name,
+      row.release.indexer,
+      row.release.info.group,
+      row.reason,
+      ...(row.customFormats ?? []).map((format) => format.name),
+    ].some((value) => value?.toLowerCase().includes(filter)),
   );
+  matches.sort((a, b) => {
+    const left = releaseSort[sortBy](a);
+    const right = releaseSort[sortBy](b);
+    const comparison =
+      typeof left === "number" && typeof right === "number"
+        ? left - right
+        : String(left).localeCompare(String(right));
+    return descending ? -comparison : comparison;
+  });
   const pin = result.data.pin;
 
   return (
@@ -469,16 +495,47 @@ function Sources({
           </Select>
         </Field>
         {rows.length > 0 ? (
-          <Input
-            type="search"
-            aria-label={t("Search releases")}
-            placeholder={t("Search releases")}
-            value={query}
-            onChange={(event) => {
-              setQuery(event.currentTarget.value);
-              setLimit(5);
-            }}
-          />
+          <>
+            <Field label={t("Sort by")} htmlFor={`${id}-sort`}>
+              <Select
+                id={`${id}-sort`}
+                value={sortBy}
+                onChange={(event) => {
+                  setSortBy(event.currentTarget.value as keyof typeof releaseSort);
+                  setLimit(5);
+                }}
+              >
+                <option value="rank">{t("Verdict")}</option>
+                <option value="release">{t("Release")}</option>
+                <option value="quality">{t("Quality")}</option>
+                <option value="size">{t("Size")}</option>
+                <option value="score">{t("Score")}</option>
+              </Select>
+            </Field>
+            <Button
+              size="icon"
+              variant="outline"
+              aria-label={t("Reverse sort direction")}
+              aria-pressed={descending}
+              onClick={() => {
+                setDescending(!descending);
+                setLimit(5);
+              }}
+            >
+              <ArrowDownUp size={14} aria-hidden />
+            </Button>
+            <Input
+              className="w-44"
+              type="search"
+              aria-label={t("Filter releases")}
+              placeholder={t("Filter releases")}
+              value={query}
+              onChange={(event) => {
+                setQuery(event.currentTarget.value);
+                setLimit(5);
+              }}
+            />
+          </>
         ) : null}
       </div>
       {pin ? (
@@ -603,7 +660,7 @@ function Sources({
           </Link>
         </Notice>
       ) : null}
-      {!ranked.length && rows.length ? (
+      {rejected > 0 && rejected === rows.length ? (
         <Notice tone="warn" icon={<ShieldAlert size={16} />}>
           {t("Every release was ruled out. The most common reason: {reason}", {
             reason: commonReason(rows) || t("not stated"),
@@ -732,6 +789,7 @@ function ReleaseCard({
   actions: ReactNode;
 }) {
   const range = rangeLabel(r.release.info);
+  const age = ageDays(r.release.pubDate);
   const indexerLabel = r.release.indexer === "Library" ? t("Library") : r.release.indexer;
   return (
     <article className={cn("catalog-release", primary && "is-primary")}>
@@ -748,16 +806,39 @@ function ReleaseCard({
         {actions}
       </div>
       <p className="catalog-release-quality">
-        {qualityLabel(r.release.info)}
-        {range ? <span> · {range}</span> : null}
+        {[
+          hasReleaseQuality(r.release.info) ? qualityLabel(r.release.info) : null,
+          range,
+          r.release.info.edition,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
       </p>
       <p className="catalog-release-name" title={r.release.name}>
         {r.release.name}
       </p>
       <p className="catalog-release-meta">
-        {[formatBytes(r.release.size), indexerLabel, r.release.info.group]
+        {[
+          r.release.size > 0 ? formatBytes(r.release.size) : null,
+          indexerLabel,
+          r.release.info.group,
+          age !== null ? tn(age, "{count} day old", "{count} days old") : null,
+          r.release.grabs ? tn(r.release.grabs, "{count} grab", "{count} grabs") : null,
+        ]
           .filter(Boolean)
           .join(" · ")}
+      </p>
+      <p className="catalog-release-meta">
+        {t("Score")} {r.score.toFixed(0)}
+        {(r.customFormats ?? []).map((format) => (
+          <span key={format.id}>
+            {" · "}
+            {t("{score} {format}", {
+              score: format.score > 0 ? `+${format.score}` : String(format.score),
+              format: format.name,
+            })}
+          </span>
+        ))}
       </p>
       <HealthBadge health={r.health} />
     </article>

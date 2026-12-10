@@ -3556,6 +3556,10 @@
   "m_0984cd36524fa6": "Udgivelser valgt af {plugin}; kun grænser gælder",
   "m_0985beb1e62856": "ffmpeg-sti",
   "m_0986e9a7f96c3e": "Kontrollér legitimationsoplysninger",
+  "m_09878a43a4682e": {
+    "one": "{count} dag gammel",
+    "other": "{count} dage gamle"
+  },
   "m_09886673fbfce2": "Dit design",
   "m_0989a95ee58543": "Oprettet {date} · {ago}",
   "m_0989ad9e4f2bde": "Ukendt sprog",
@@ -4755,6 +4759,7 @@
   "m_0ce1a705b7ac54": "Den fulde sti til en video, som Ether kan læse. Ether bruger den, når du gemmer.",
   "m_0ce1e5e965e07f": "Denne titel har ingen brugbar plakat",
   "m_0ce25652d8aae5": "Debrid-blokeringer fra cachen og fra tjenesten",
+  "m_0ce26ded5360ed": "{score} {format}",
   "m_0ce280d99708ae": "Tilføj også en Newznab-indexer til Usenet.",
   "m_0ce29b21525e74": "Kommende indhold",
   "m_0ce2cc1c747f6e": "Kompatibilitetsprofiler angiver kun HTTP-headere for indeksere, der afviser ukendte brugeragenter. Forespørgselsparametre, søgefrekvens og transport forbliver uændrede.",
@@ -6144,6 +6149,10 @@
   "m_1082d1a6a743cc": "Simkl-kontoen er tilsluttet.",
   "m_1083e252cdd4f4": "Vælg alle resultater",
   "m_1084c23fbcb2e4": "Katalogelementer",
+  "m_1084ceab8e0923": {
+    "one": "{count} hentning",
+    "other": "{count} hentninger"
+  },
   "m_1084d2a863e410": "Discover: {params}",
   "m_10857f8a9bd0db": "Film",
   "m_10859dd9554168": "→ {resolution}",
@@ -11222,6 +11231,7 @@
     "one": "{count} kanal i den senest gemte import",
     "other": "{count} kanaler i den senest gemte import"
   },
+  "m_1e10f7aba89da9": "Filtrer udgivelser",
   "m_1e11114f7bbf48": "Ikke valgt",
   "m_1e12b9a1ddf07d": "Match med en seer",
   "m_1e132639f82e15": "Ether bygger. Du kan lukke dette og komme tilbage.",

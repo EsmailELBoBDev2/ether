@@ -3556,6 +3556,10 @@
   "m_0984cd36524fa6": "Utgivelser valgt av {plugin}; bare grenser gjelder",
   "m_0985beb1e62856": "ffmpeg-sti",
   "m_0986e9a7f96c3e": "Kontroller påloggingsopplysninger",
+  "m_09878a43a4682e": {
+    "one": "{count} dag gammel",
+    "other": "{count} dager gammel"
+  },
   "m_09886673fbfce2": "Ditt design",
   "m_0989a95ee58543": "Tatt {date} · {ago}",
   "m_0989ad9e4f2bde": "Ukjent språk",
@@ -4755,6 +4759,7 @@
   "m_0ce1a705b7ac54": "Den fullstendige banen til en video Ether kan lese. Ether bruker den når du lagrer.",
   "m_0ce1e5e965e07f": "Denne tittelen har ingen brukbar plakat",
   "m_0ce25652d8aae5": "Debrid-blokkeringer fra hurtigbufferen og fra tjenesten",
+  "m_0ce26ded5360ed": "{score} {format}",
   "m_0ce280d99708ae": "Legg også til en Newznab-indekserer for Usenet.",
   "m_0ce29b21525e74": "Kommende innhold",
   "m_0ce2cc1c747f6e": "Kompatibilitetsprofiler setter kun HTTP-headere for indeksere som avviser ukjente brukeragenter. Forespørselsparametere, søkefrekvens og transport forblir uendret.",
@@ -6144,6 +6149,10 @@
   "m_1082d1a6a743cc": "Simkl-kontoen er koblet til.",
   "m_1083e252cdd4f4": "Velg alle treff",
   "m_1084c23fbcb2e4": "Katalogelementer",
+  "m_1084ceab8e0923": {
+    "one": "{count} henting",
+    "other": "{count} hentinger"
+  },
   "m_1084d2a863e410": "Discover: {params}",
   "m_10857f8a9bd0db": "Filmer",
   "m_10859dd9554168": "→ {resolution}",
@@ -11222,6 +11231,7 @@
     "one": "{count} kanal i sist lagrede import",
     "other": "{count} kanaler i sist lagrede import"
   },
+  "m_1e10f7aba89da9": "Filtrer utgivelser",
   "m_1e11114f7bbf48": "Ikke valgt",
   "m_1e12b9a1ddf07d": "Koble til en seer",
   "m_1e132639f82e15": "Ether bygger. Du kan lukke dette og komme tilbake.",

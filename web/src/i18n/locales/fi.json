@@ -3556,6 +3556,10 @@
   "m_0984cd36524fa6": "Julkaisut valitsee {plugin}; vain rajat pätevät",
   "m_0985beb1e62856": "ffmpegin polku",
   "m_0986e9a7f96c3e": "Tarkista tunnistetiedot",
+  "m_09878a43a4682e": {
+    "one": "{count} päivän ikäinen",
+    "other": "{count} päivän ikäinen"
+  },
   "m_09886673fbfce2": "Sinun suunnitelmasi",
   "m_0989a95ee58543": "Tehty {date} · {ago}",
   "m_0989ad9e4f2bde": "Tuntematon kieli",
@@ -4755,6 +4759,7 @@
   "m_0ce1a705b7ac54": "Koko polku videoon, jonka Ether pystyy lukemaan. Ether käyttää sitä, kun tallennat.",
   "m_0ce1e5e965e07f": "Tällä nimikkeellä ei ole käyttökelpoista julistetta",
   "m_0ce25652d8aae5": "Debrid-estot välimuistista ja palvelusta",
+  "m_0ce26ded5360ed": "{score} {format}",
   "m_0ce280d99708ae": "Lisää myös Newznab-indeksoija Usenetille.",
   "m_0ce29b21525e74": "Tulossa oleva sisältö",
   "m_0ce2cc1c747f6e": "Yhteensopivuusprofiilit asettavat vain HTTP-otsakkeet hakupalveluille, jotka hylkäävät tuntemattomat asiakasohjelmat. Pyyntöparametrit, hakutiheys ja yhteys pysyvät ennallaan.",
@@ -6144,6 +6149,10 @@
   "m_1082d1a6a743cc": "Simkl-tili yhdistetty.",
   "m_1083e252cdd4f4": "Valitse kaikki osumat",
   "m_1084c23fbcb2e4": "Luettelon kohteet",
+  "m_1084ceab8e0923": {
+    "one": "{count} lataus",
+    "other": "{count} latausta"
+  },
   "m_1084d2a863e410": "Discover: {params}",
   "m_10857f8a9bd0db": "Elokuvat",
   "m_10859dd9554168": "→ {resolution}",
@@ -11222,6 +11231,7 @@
     "one": "{count} kanava viimeksi tallennetussa tuonnissa",
     "other": "{count} kanavaa viimeksi tallennetussa tuonnissa"
   },
+  "m_1e10f7aba89da9": "Suodata julkaisuja",
   "m_1e11114f7bbf48": "Ei valittu",
   "m_1e12b9a1ddf07d": "Yhdistä katselijaan",
   "m_1e132639f82e15": "Ether rakentaa. Voit sulkea tämän ja palata myöhemmin.",

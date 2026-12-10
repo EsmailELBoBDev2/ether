@@ -3556,6 +3556,10 @@
   "m_0984cd36524fa6": "Releases gekozen door {plugin}; alleen limieten gelden",
   "m_0985beb1e62856": "ffmpeg-pad",
   "m_0986e9a7f96c3e": "Controleer de inloggegevens",
+  "m_09878a43a4682e": {
+    "one": "{count} dag oud",
+    "other": "{count} dagen oud"
+  },
   "m_09886673fbfce2": "Jouw ontwerp",
   "m_0989a95ee58543": "Gemaakt op {date} · {ago}",
   "m_0989ad9e4f2bde": "Onbekende taal",
@@ -4755,6 +4759,7 @@
   "m_0ce1a705b7ac54": "Het volledige pad naar een video die Ether kan lezen. Ether gebruikt hem zodra je opslaat.",
   "m_0ce1e5e965e07f": "Deze titel heeft geen bruikbare poster",
   "m_0ce25652d8aae5": "Debrid-blokkades vanuit de cache en vanuit de dienst",
+  "m_0ce26ded5360ed": "{score} {format}",
   "m_0ce280d99708ae": "Voeg ook een Newznab-indexer toe voor Usenet.",
   "m_0ce29b21525e74": "Aankomende content",
   "m_0ce2cc1c747f6e": "Compatibiliteitsprofielen stellen alleen HTTP-headers in voor indexers die onbekende user-agents weigeren. Verzoekparameters, zoekfrequentie en transport blijven ongewijzigd.",
@@ -6144,6 +6149,10 @@
   "m_1082d1a6a743cc": "Simkl-account verbonden.",
   "m_1083e252cdd4f4": "Alle overeenkomsten selecteren",
   "m_1084c23fbcb2e4": "Catalogusitems",
+  "m_1084ceab8e0923": {
+    "one": "{count} grab",
+    "other": "{count} grabs"
+  },
   "m_1084d2a863e410": "Discover: {params}",
   "m_10857f8a9bd0db": "Films",
   "m_10859dd9554168": "→ {resolution}",
@@ -11222,6 +11231,7 @@
     "one": "{count} kanaal in de laatst opgeslagen import",
     "other": "{count} kanalen in de laatst opgeslagen import"
   },
+  "m_1e10f7aba89da9": "Releases filteren",
   "m_1e11114f7bbf48": "Niet geselecteerd",
   "m_1e12b9a1ddf07d": "Aan een kijker koppelen",
   "m_1e132639f82e15": "Ether is aan het bouwen. Je kunt dit sluiten en later terugkomen.",

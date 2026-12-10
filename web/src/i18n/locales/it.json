@@ -3635,6 +3635,11 @@
   "m_0984cd36524fa6": "Release scelte da {plugin}; si applicano solo i limiti",
   "m_0985beb1e62856": "Percorso di ffmpeg",
   "m_0986e9a7f96c3e": "Controllare le credenziali",
+  "m_09878a43a4682e": {
+    "many": "{count} giorni",
+    "one": "{count} giorno",
+    "other": "{count} giorni"
+  },
   "m_09886673fbfce2": "Il tuo design",
   "m_0989a95ee58543": "Creato il {date} · {ago}",
   "m_0989ad9e4f2bde": "Lingua sconosciuta",
@@ -4859,6 +4864,7 @@
   "m_0ce1a705b7ac54": "Il percorso completo di un video accessibile a Ether. Ether lo usa quando salvi.",
   "m_0ce1e5e965e07f": "Questo titolo non ha una locandina utilizzabile",
   "m_0ce25652d8aae5": "Blocchi Debrid dalla cache e dal servizio",
+  "m_0ce26ded5360ed": "{score} {format}",
   "m_0ce280d99708ae": "Aggiungi anche un indexer Newznab per Usenet.",
   "m_0ce29b21525e74": "Contenuti in arrivo",
   "m_0ce2cc1c747f6e": "I profili di compatibilità impostano solo le intestazioni HTTP per gli indexer che rifiutano user agent sconosciuti. I parametri di richiesta, la frequenza di ricerca e il trasporto restano invariati.",
@@ -6284,6 +6290,11 @@
   "m_1082d1a6a743cc": "Account Simkl connesso.",
   "m_1083e252cdd4f4": "Seleziona tutti i risultati",
   "m_1084c23fbcb2e4": "Elementi del catalogo",
+  "m_1084ceab8e0923": {
+    "many": "{count} download",
+    "one": "{count} download",
+    "other": "{count} download"
+  },
   "m_1084d2a863e410": "Discover: {params}",
   "m_10857f8a9bd0db": "Film",
   "m_10859dd9554168": "→ {resolution}",
@@ -11472,6 +11483,7 @@
     "one": "{count} canale nell’ultima importazione salvata",
     "other": "{count} canali nell’ultima importazione salvata"
   },
+  "m_1e10f7aba89da9": "Filtra le release",
   "m_1e11114f7bbf48": "Non selezionata",
   "m_1e12b9a1ddf07d": "Abbina a uno spettatore",
   "m_1e132639f82e15": "Ether sta costruendo. Puoi chiudere e tornare più tardi.",

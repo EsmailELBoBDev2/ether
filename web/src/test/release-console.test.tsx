@@ -169,6 +169,9 @@ describe("Release search", () => {
       ).toBe(true),
     );
     await waitFor(() => expect(screen.queryByText("above profile max resolution")).toBeNull());
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter releases" }), {
+      target: { value: "YTS" },
+    });
     const menus = screen.getAllByRole("button", { name: /^Actions for .*YTS/ });
     fireEvent.click(menus[0]!);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Check health" }));

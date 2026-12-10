@@ -3715,6 +3715,12 @@
   "m_0984cd36524fa6": "Wydania wybierane przez {plugin}; obowiązują tylko limity",
   "m_0985beb1e62856": "Ścieżka ffmpeg",
   "m_0986e9a7f96c3e": "Sprawdź dane uwierzytelniające",
+  "m_09878a43a4682e": {
+    "few": "{count} dni temu",
+    "many": "{count} dni temu",
+    "one": "{count} dzień temu",
+    "other": "{count} dnia temu"
+  },
   "m_09886673fbfce2": "Twój projekt",
   "m_0989a95ee58543": "Utworzono {date} · {ago}",
   "m_0989ad9e4f2bde": "Nieznany język",
@@ -4965,6 +4971,7 @@
   "m_0ce1a705b7ac54": "Pełna ścieżka do wideo, które Ether może odczytać. Ether użyje go po zapisaniu.",
   "m_0ce1e5e965e07f": "Ten tytuł nie ma plakatu do użycia",
   "m_0ce25652d8aae5": "Blokady debrid z pamięci podręcznej i z usługi",
+  "m_0ce26ded5360ed": "{score} {format}",
   "m_0ce280d99708ae": "Dodaj także indeksator Newznab dla Usenet.",
   "m_0ce29b21525e74": "Nadchodzące treści",
   "m_0ce2cc1c747f6e": "Profile zgodności ustawiają wyłącznie nagłówki HTTP dla indekserów odrzucających nieznane identyfikatory User-Agent. Parametry zapytań, częstotliwość wyszukiwania i transport pozostają bez zmian.",
@@ -6426,6 +6433,12 @@
   "m_1082d1a6a743cc": "Konto Simkl zostało połączone.",
   "m_1083e252cdd4f4": "Wybierz wszystkie wyniki",
   "m_1084c23fbcb2e4": "Pozycje katalogu",
+  "m_1084ceab8e0923": {
+    "few": "{count} pobrania",
+    "many": "{count} pobrań",
+    "one": "{count} pobranie",
+    "other": "{count} pobrania"
+  },
   "m_1084d2a863e410": "Discover: {params}",
   "m_10857f8a9bd0db": "Filmy",
   "m_10859dd9554168": "→ {resolution}",
@@ -11725,6 +11738,7 @@
     "one": "{count} kanał w ostatnim zapisanym imporcie",
     "other": "{count} kanału w ostatnim zapisanym imporcie"
   },
+  "m_1e10f7aba89da9": "Filtruj wydania",
   "m_1e11114f7bbf48": "Niewybrane",
   "m_1e12b9a1ddf07d": "Przypisz do widza",
   "m_1e132639f82e15": "Ether buduje kolekcję. Możesz to zamknąć i wrócić później.",

@@ -3556,6 +3556,10 @@
   "m_0984cd36524fa6": "Sürümler {plugin} tarafından seçilir; yalnızca sınırlar uygulanır",
   "m_0985beb1e62856": "ffmpeg yolu",
   "m_0986e9a7f96c3e": "Kimlik bilgilerini kontrol edin",
+  "m_09878a43a4682e": {
+    "one": "{count} günlük",
+    "other": "{count} günlük"
+  },
   "m_09886673fbfce2": "Tasarımınız",
   "m_0989a95ee58543": "Alındı: {date} · {ago}",
   "m_0989ad9e4f2bde": "Bilinmeyen dil",
@@ -4749,6 +4753,7 @@
   "m_0ce1a705b7ac54": "Ether'in okuyabileceği bir videonun tam yolu. Ether bunu kaydettiğinizde kullanır.",
   "m_0ce1e5e965e07f": "Bu başlığın kullanılabilir bir posteri yok",
   "m_0ce25652d8aae5": "Önbellekten ve hizmetten gelen debrid engelleri",
+  "m_0ce26ded5360ed": "{score} {format}",
   "m_0ce280d99708ae": "Usenet için de bir Newznab dizinleyicisi ekleyin.",
   "m_0ce29b21525e74": "Yakında gelecek içerik",
   "m_0ce2cc1c747f6e": "Uyumluluk profilleri yalnızca tanınmayan kullanıcı aracılarını reddeden dizinleyiciler için HTTP üstbilgilerini ayarlar. İstek parametreleri, arama sıklığı ve aktarım değişmez.",
@@ -6135,6 +6140,10 @@
   "m_1082d1a6a743cc": "Simkl hesabı bağlandı.",
   "m_1083e252cdd4f4": "Tüm eşleşmeleri seç",
   "m_1084c23fbcb2e4": "Katalog öğeleri",
+  "m_1084ceab8e0923": {
+    "one": "{count} indirme",
+    "other": "{count} indirme"
+  },
   "m_1084d2a863e410": "Keşfet: {params}",
   "m_10857f8a9bd0db": "Filmler",
   "m_10859dd9554168": "→ {resolution}",
@@ -11210,6 +11219,7 @@
     "one": "Son kaydedilen içe aktarmada {count} kanal",
     "other": "Son kaydedilen içe aktarmada {count} kanal"
   },
+  "m_1e10f7aba89da9": "Sürümleri filtrele",
   "m_1e11114f7bbf48": "Seçilmedi",
   "m_1e12b9a1ddf07d": "Bir izleyiciyle eşleştir",
   "m_1e132639f82e15": "Ether oluşturuyor. Bunu kapatıp daha sonra geri gelebilirsiniz.",

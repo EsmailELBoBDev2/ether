@@ -3558,6 +3558,10 @@
   "m_0984cd36524fa6": "Releases chosen by {plugin}; only limits apply",
   "m_0985beb1e62856": "ffmpeg path",
   "m_0986e9a7f96c3e": "Credentials need attention",
+  "m_09878a43a4682e": {
+    "one": "{count} day old",
+    "other": "{count} days old"
+  },
   "m_09886673fbfce2": "Your design",
   "m_0989a95ee58543": "Taken {date} · {ago}",
   "m_0989ad9e4f2bde": "Unknown language",
@@ -4762,6 +4766,7 @@
   "m_0ce1a705b7ac54": "The full path to a video Ether can read. Ether uses it when you save.",
   "m_0ce1e5e965e07f": "This title has no usable poster",
   "m_0ce25652d8aae5": "Debrid blocks from cache and from the service",
+  "m_0ce26ded5360ed": "{score} {format}",
   "m_0ce280d99708ae": "Add a Newznab indexer for Usenet too.",
   "m_0ce29b21525e74": "Upcoming content",
   "m_0ce2cc1c747f6e": "Compatibility profiles only set HTTP headers for indexers that reject unfamiliar user agents. Request parameters, search cadence, and transport stay unchanged.",
@@ -6151,6 +6156,10 @@
   "m_1082d1a6a743cc": "Simkl account connected.",
   "m_1083e252cdd4f4": "Select all matches",
   "m_1084c23fbcb2e4": "Catalogue items",
+  "m_1084ceab8e0923": {
+    "one": "{count} grab",
+    "other": "{count} grabs"
+  },
   "m_1084d2a863e410": "Discover: {params}",
   "m_10857f8a9bd0db": "Movies",
   "m_10859dd9554168": "→ {resolution}",
@@ -11240,6 +11249,7 @@
     "one": "{count} channel in the last saved import",
     "other": "{count} channels in the last saved import"
   },
+  "m_1e10f7aba89da9": "Filter releases",
   "m_1e11114f7bbf48": "Not selected",
   "m_1e12b9a1ddf07d": "Match to a viewer",
   "m_1e132639f82e15": "Ether is building. You can close this and come back.",

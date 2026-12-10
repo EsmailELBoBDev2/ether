@@ -3715,6 +3715,12 @@
   "m_0984cd36524fa6": "Vydání vybírá {plugin}; platí pouze limity",
   "m_0985beb1e62856": "Cesta k ffmpeg",
   "m_0986e9a7f96c3e": "Zkontrolujte přihlašovací údaje",
+  "m_09878a43a4682e": {
+    "few": "stáří {count} dny",
+    "many": "stáří {count} dne",
+    "one": "stáří {count} den",
+    "other": "stáří {count} dní"
+  },
   "m_09886673fbfce2": "Váš návrh",
   "m_0989a95ee58543": "Pořízeno {date} · {ago}",
   "m_0989ad9e4f2bde": "Neznámý jazyk",
@@ -4965,6 +4971,7 @@
   "m_0ce1a705b7ac54": "Úplná cesta k videu, které Ether dokáže přečíst. Ether ho použije při uložení.",
   "m_0ce1e5e965e07f": "Tento titul nemá použitelný plakát",
   "m_0ce25652d8aae5": "Blokace debridu z mezipaměti a ze služby",
+  "m_0ce26ded5360ed": "{score} {format}",
   "m_0ce280d99708ae": "Přidejte i indexer Newznab pro Usenet.",
   "m_0ce29b21525e74": "Připravovaný obsah",
   "m_0ce2cc1c747f6e": "Profily kompatibility nastavují pouze hlavičky HTTP pro indexery, které odmítají neznámé identifikátory User-Agent. Parametry požadavků, četnost vyhledávání ani přenos se nemění.",
@@ -6426,6 +6433,12 @@
   "m_1082d1a6a743cc": "Účet Simkl byl připojen.",
   "m_1083e252cdd4f4": "Vybrat všechny výsledky",
   "m_1084c23fbcb2e4": "Položky katalogu",
+  "m_1084ceab8e0923": {
+    "few": "{count} stažení",
+    "many": "{count} stažení",
+    "one": "{count} stažení",
+    "other": "{count} stažení"
+  },
   "m_1084d2a863e410": "Discover: {params}",
   "m_10857f8a9bd0db": "Filmy",
   "m_10859dd9554168": "→ {resolution}",
@@ -11725,6 +11738,7 @@
     "one": "{count} kanál v posledním uloženém importu",
     "other": "{count} kanálů v posledním uloženém importu"
   },
+  "m_1e10f7aba89da9": "Filtrovat vydání",
   "m_1e11114f7bbf48": "Nevybráno",
   "m_1e12b9a1ddf07d": "Spárovat s divákem",
   "m_1e132639f82e15": "Ether ji právě sestavuje. Můžete okno zavřít a vrátit se později.",

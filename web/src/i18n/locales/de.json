@@ -3556,6 +3556,10 @@
   "m_0984cd36524fa6": "Releases werden von {plugin} gewählt; es gelten nur Limits",
   "m_0985beb1e62856": "ffmpeg-Pfad",
   "m_0986e9a7f96c3e": "Zugangsdaten prüfen",
+  "m_09878a43a4682e": {
+    "one": "{count} Tag alt",
+    "other": "{count} Tage alt"
+  },
   "m_09886673fbfce2": "Dein Design",
   "m_0989a95ee58543": "Erstellt am {date} · {ago}",
   "m_0989ad9e4f2bde": "Unbekannte Sprache",
@@ -4755,6 +4759,7 @@
   "m_0ce1a705b7ac54": "Der vollständige Pfad zu einem Video, auf das Ether zugreifen kann. Ether übernimmt es beim Speichern.",
   "m_0ce1e5e965e07f": "Dieser Titel hat kein verwendbares Poster",
   "m_0ce25652d8aae5": "Debrid-Blöcke aus dem Cache und vom Dienst",
+  "m_0ce26ded5360ed": "{score} {format}",
   "m_0ce280d99708ae": "Füge auch einen Newznab-Indexer für Usenet hinzu.",
   "m_0ce29b21525e74": "Kommende Inhalte",
   "m_0ce2cc1c747f6e": "Kompatibilitätsprofile setzen nur HTTP-Header für Indexer, die unbekannte User-Agents ablehnen. Anfrageparameter, Suchfrequenz und Transport bleiben unverändert.",
@@ -6144,6 +6149,10 @@
   "m_1082d1a6a743cc": "Simkl-Konto verbunden.",
   "m_1083e252cdd4f4": "Alle Treffer auswählen",
   "m_1084c23fbcb2e4": "Katalogeinträge",
+  "m_1084ceab8e0923": {
+    "one": "{count} Grab",
+    "other": "{count} Grabs"
+  },
   "m_1084d2a863e410": "Discover: {params}",
   "m_10857f8a9bd0db": "Filme",
   "m_10859dd9554168": "→ {resolution}",
@@ -11222,6 +11231,7 @@
     "one": "{count} Sender im letzten gespeicherten Import",
     "other": "{count} Sender im letzten gespeicherten Import"
   },
+  "m_1e10f7aba89da9": "Releases filtern",
   "m_1e11114f7bbf48": "Nicht ausgewählt",
   "m_1e12b9a1ddf07d": "Einem Zuschauer zuordnen",
   "m_1e132639f82e15": "Ether baut gerade. Du kannst das schließen und später zurückkommen.",

@@ -253,6 +253,7 @@ type instance struct {
 	// subtitleLists records whether the last item source sent to a viewer
 	// listed subtitle tracks (see subtitle_lists.go).
 	subtitleLists subtitleListShown
+	rokuSegments  rokuSegmentSources
 	// plays counts foreground play preparations; background saves wait for
 	// them (see play_preparation.go). Nil never waits.
 	plays *playPreparations

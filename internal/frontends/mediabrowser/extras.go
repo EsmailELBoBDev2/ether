@@ -136,6 +136,9 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
+	if i.protocol == "jellyfin" && isJellyfinRoku(device(r)) && limit > 0 {
+		i.noteRokuPreroll(r, detail)
+	}
 	var featureReady func() bool
 	if limit > 0 && i.host.Sessions != nil && i.host.Capabilities != nil && !detail.Title.Key.IsPluginKey() && !detail.Title.Key.IsLocalPersonalKey() &&
 		(detail.Title.Type == frontend.TypeMovie && i.host.Cinema != nil ||

@@ -823,10 +823,21 @@ func (i *instance) browseRoutes() error {
 		}
 		i.addNamedFacets(r, v, d, dto)
 		if i.protocol == "jellyfin" {
+			var markerWarmer frontend.RemoteMarkerWarmer
+			var media frontend.MediaInfo
+			var markerVersion string
 			if rokuChapters && (d.Title.Type == "movie" || d.Title.Type == "episode") && !mbDeclaredNonVideo(d.Title) {
-				i.probeRokuChapters(r, v, d, key, versionID, dto)
+				if rokuSegmentDetail(r) && dto["IsPlaceHolder"] != true && (d.CanPlay == nil || *d.CanPlay) {
+					if warmer, ok := i.host.SkipMarkers.(frontend.RemoteMarkerWarmer); ok && warmer.CanWarmMarkers(d.Title) {
+						markerWarmer = warmer
+					}
+				}
+				media, markerVersion = i.probeRokuChapters(r, v, d, key, versionID, dto)
 			}
 			i.jellyfinItemDetailDTO(d, dto)
+			if markerWarmer != nil {
+				i.stageRokuSegments(r, v, wireID, dto, media, markerVersion, d.Title, markerWarmer)
+			}
 			if sources, ok := dto["MediaSources"].([]any); ok {
 				for _, raw := range sources {
 					delete(raw.(map[string]any), "Chapters")

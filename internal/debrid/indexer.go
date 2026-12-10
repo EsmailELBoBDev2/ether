@@ -840,8 +840,19 @@ func (x *Indexer) fetchTorrentOnce(ctx context.Context, r core.Release) (data []
 			return nil, fmt.Errorf("debrid: torrent %q has no info hash: %w", r.Name, core.ErrReleaseRejected)
 		}
 		phase := time.Now()
-		resolved, err := tr.ResolveTorrent(ctx, r)
+		descriptorCtx := ctx
+		cancel := func() {}
+		quick := quickTorrentDescriptors(ctx)
+		if quick {
+			descriptorCtx, cancel = context.WithTimeout(ctx, quickTorrentDescriptorBudget)
+		}
+		resolved, err := tr.ResolveTorrent(descriptorCtx, r)
+		deferred := quick && err != nil && ctx.Err() == nil && descriptorCtx.Err() == context.DeadlineExceeded
+		cancel()
 		descriptor = time.Since(phase)
+		if deferred {
+			return nil, errors.Join(ErrTorrentDescriptorDeferred, err)
+		}
 		if err != nil {
 			return nil, err
 		}

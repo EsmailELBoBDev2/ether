@@ -155,6 +155,9 @@ func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priorit
 			// records retain their fast restore path.
 			if !isRestoredDiscCandidate(p) && !b.undersizedRestoredVideo(p) {
 				r.plan = p
+				if ready != nil {
+					ready(p.vols)
+				}
 				if debuggate.Enabled(ctx, r.e.log) {
 					r.e.log.Debug("stream: restored saved plan", "release_ref", logredact.Fingerprint(cacheID), "kind", p.kind, "size", p.size, "volumes", len(p.vols))
 				}

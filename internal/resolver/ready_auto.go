@@ -273,7 +273,7 @@ func (s *Service) preparedReadyValid(ctx context.Context, titleKey core.RatingKe
 		}
 		return true
 	}
-	return s.checkReleaseChoice(ctx, rel, payload) == nil
+	return !s.usenetVerdictRejected(rel, payload) && s.checkReleaseChoice(ctx, rel, payload) == nil
 }
 
 // canReuseAutoWinner checks every candidate the ready release would bypass.

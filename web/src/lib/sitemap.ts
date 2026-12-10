@@ -79,7 +79,7 @@ const PAGES = localized<PageDef[]>(() => [
     sections: [
       {
         key: "reports",
-        title: t("Viewer reports"),
+        title: t("Bad releases"),
         href: "/problems?category=reports",
         keywords: searchTerms(msg("bad release version problem report fake")),
       },

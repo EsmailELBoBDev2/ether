@@ -244,7 +244,7 @@ export function categoryLabel(c: string): string {
     case "server":
       return t("Server");
     case "reports":
-      return t("Viewer reports");
+      return t("Bad releases");
     default:
       return c;
   }

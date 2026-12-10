@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/problems"
 	"github.com/braedonsaunders/ether/internal/releasereports"
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
@@ -262,6 +263,11 @@ func (a *App) blockBadRelease(ctx context.Context, req badReleaseRequest) (badRe
 	}
 	a.resolveReportProblem(ctx, req.ReleaseID)
 	a.recordBadReleaseAudit(ctx, out)
+	if eng := a.problemsEngine(); eng != nil {
+		sig := problems.BlockedReleaseSignal(time.Now(), out.ReleaseID, out.ReleaseName, out.Title, int64(target.titleKey), out.Reason, out.Switched, out.KeptCannotSwitch+out.KeptNoAlternate)
+		eng.Record(ctx, sig)
+		eng.Recovered(ctx, sig)
+	}
 	a.publishDashboard()
 	a.notifySessionsChanged()
 	return out, nil

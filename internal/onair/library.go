@@ -400,9 +400,9 @@ func (s *Service) libraryDerived(ctx context.Context, a LibraryAsset, wave bool)
 			}
 		}
 		if a.Kind == "image" {
-			src, err = kitimages.DecodeRaster(data)
-			if err != nil {
-				return nil, err
+			src, e = kitimages.DecodeRaster(data)
+			if e != nil {
+				return nil, e
 			}
 		} else {
 			f, e := opentype.Parse(data)

@@ -3191,6 +3191,9 @@ func (s *Service) rankCandidatesLocal(ctx context.Context, req core.ResolveReque
 }
 
 func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string, allowSync, allowWarm bool) ([]candidate, bool, error) {
+	if req.Title == nil {
+		return nil, false, core.ErrNotFound
+	}
 	policy, err := s.compileRules(profile.ReleaseRules)
 	if err != nil {
 		return nil, true, err
@@ -3244,6 +3247,9 @@ func (env *rankEnv) audio(profile core.QualityProfile, req core.ResolveRequest) 
 
 // rankWith is rankCandidates with its environment already prepared.
 func (s *Service) rankWith(ctx context.Context, env rankEnv, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string) ([]candidate, bool, error) {
+	if req.Title == nil {
+		return nil, false, core.ErrNotFound
+	}
 	results = routedReleases(ctx, results)
 	if !core.LocalResponse(ctx) {
 		s.prepareSeriesYears(ctx, req.Title, sreq, results)
@@ -3310,6 +3316,9 @@ func (s *Service) rankRejected(env rankEnv, key core.RatingKey, rel core.Release
 func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string) ([]candidate, bool, releaseTitleRejections, error) {
 	var titleRej releaseTitleRejections
 	t := req.Title
+	if t == nil {
+		return nil, false, titleRej, core.ErrNotFound
+	}
 	videoOff, remoteCap := s.transcodeSettingsFor(req.Client)
 	menu, _ := ctx.Value(versionMenuKey{}).(bool)
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)

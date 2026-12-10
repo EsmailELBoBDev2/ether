@@ -895,7 +895,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 			mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return !selected[row.HubIdentifier] })
 		}
 	} else {
-		mc.Hub = heroReadyHomeHubs(mc.Hub)
+		mc.Hub = heroReadyHomeHubs(pr, mc.Hub)
 	}
 	if pr.HasPage {
 		total := len(mc.Hub)
@@ -1322,8 +1322,8 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	start, _ := pr.window(total)
 	mc.Size = len(mc.Metadata)
 	mc.SetPage(start, total)
-	if ranked && rankedMetadataOffset(mc.Metadata, start) {
-		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata)
+	if ranked || q.Get(rankedShelfParam) == "1" {
+		paintRankedCollection(pr, mc, start, q.Get(wideShelfParam) == "1")
 	}
 	s.log.Debug("shelf items rendered", "id", id, "user", pr.User.ID, "start", pr.Start, "requested", pr.Size, "size", mc.Size, "total", total)
 	s.write(w, r, mc)

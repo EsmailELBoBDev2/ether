@@ -1829,6 +1829,13 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		}
 	}
 	if sameSelection && !e.nextEpisode && (e.playProbe || e.isPromoted()) && isAutoVersionSelector(prefer) {
+		// A promoted detail search may still be waiting for the whole
+		// indexer fleet. Prepare can use its partial results through the
+		// foreground resolver. Keep joining once it has picked a source,
+		// so an in-progress container probe is still reusable.
+		if !e.playProbe && !waitWarmChan(ctx, e.sourced, time.Now().Add(takeWarmBudget)) {
+			return nil
+		}
 		select {
 		case <-e.done:
 		case <-ctx.Done():

@@ -326,10 +326,10 @@ func healthSample(files []*postedFile, n int) []slotRef {
 
 // healthHeadMinSlots is the baseline leading-article window for small
 // releases (matching the original 12-article / ~9 MB head check). Larger
-// releases scale up to healthHeadMaxSlots (~60 MB at typical 750 KB articles).
+// releases scale up to healthHeadMaxSlots (~96 MB at typical 750 KB articles).
 const (
 	healthHeadMinSlots     = 12
-	healthHeadMaxSlots     = 80
+	healthHeadMaxSlots     = 128
 	healthHeadStep         = 128
 	healthHeadScaleStart   = 3072
 	healthSpreadStep       = 256

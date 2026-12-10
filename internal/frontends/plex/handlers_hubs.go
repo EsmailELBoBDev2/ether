@@ -752,12 +752,13 @@ func (s *Server) homeHubs(w http.ResponseWriter, r *http.Request, promotedOnly b
 }
 
 func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
-	if strings.TrimSpace(r.URL.Query().Get("contentDirectoryID")) != "" {
+	q := r.URL.Query()
+	if strings.TrimSpace(q.Get("contentDirectoryID")) != "" ||
+		(q.Has("contentDirectoryID") || q.Has("pinnedContentDirectoryID")) && s.designerPageActive() {
 		return s.buildScopedHomeHubs(r, promotedOnly)
 	}
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
-	q := r.URL.Query()
 	count := countParam(r, 12)
 	composed := s.designerPageActive()
 	suggestionSlots := s.pageUsesSuggestionSlots(ctx, pr, "home")
@@ -882,6 +883,9 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	}
 	mc.Hub = stableHomeHubs(pr, rows)
 	if composed {
+		if plexWebClient(pr) || pinnedHomeClient(pr) {
+			mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return row.Library != 0 })
+		}
 		for i := range mc.Hub {
 			mc.Hub[i] = scopedHomeStyle(mc.Hub[i])
 			if suggestionSlots {
@@ -1090,7 +1094,14 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	}
 	mc := hubContainer()
 	sec := Section{}
-	if raw := r.URL.Query().Get("contentDirectoryID"); raw != "" {
+	q := r.URL.Query()
+	raw := q.Get("contentDirectoryID")
+	// Home clients can request resume separately from promoted rows. An
+	// explicit pin list identifies this as Home even when it names one library.
+	if s.designerPageActive() && q.Has("pinnedContentDirectoryID") && (plexWebClient(pr) || pinnedHomeClient(pr)) {
+		raw = ""
+	}
+	if raw != "" {
 		var allowed []Section
 		seen := map[int]bool{}
 		for _, id := range parseSectionList(raw) {
@@ -1115,7 +1126,7 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	}
 	count := countParam(r, 20)
 	var spec hubSpec
-	if r.URL.Query().Get("contentDirectoryID") != "" {
+	if raw != "" {
 		// Select a common bounded candidate window before narrowing it to a
 		// library. Applying the preference filter to a window already narrowed
 		// to count could otherwise leave the combined shelf shorter than a

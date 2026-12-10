@@ -1594,7 +1594,7 @@ func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exa
 		}
 		return slices.ContainsFunc(offers, func(v core.ReleaseVariant) bool {
 			return v.DiscFormat != "" && v.Availability != core.VersionUnavailable &&
-				(exact == v.Release.ID || exact == "" && (!releaseparse.IsStereo(v.Release.Info.Stero3D) || releaseparse.AutoStereo(v.Release.Info.Stereo3D, discProfile.ThreeDMode, req.Client)))
+				(exact == v.Release.ID || exact == "" && (!releaseparse.IsStereo(v.Release.Info.Stereo3D) || releaseparse.AutoStereo(v.Release.Info.Stereo3D, discProfile.ThreeDMode, req.Client)))
 		})
 	}
 	if exact != "" {

@@ -172,18 +172,18 @@ func waitForDiscSource(ctx context.Context, open func() (frontend.DiscSource, er
 		if seconds == 0 {
 			return source, err
 		}
+		if source.Close != nil {
+			source.Close()
+		}
 		delay := time.NewTimer(time.Duration(min(seconds, 30)) * time.Second)
 		select {
 		case <-ctx.Done():
 			delay.Stop()
-			return source, ctx.Err()
+			return frontend.DiscSource{}, ctx.Err()
 		case <-deadline.C:
 			delay.Stop()
-			return source, err
+			return frontend.DiscSource{}, err
 		case <-delay.C:
-			if source.Close != nil {
-				source.Close()
-			}
 		}
 	}
 }
@@ -710,45 +710,47 @@ func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *fr
 	caps.Protocol = "vela"
 	caps.ClientID = frontend.PlaybackClientID("vela", dev.ID)
 	scope := frontend.VersionScope{Viewer: viewer, Device: dev, Protocol: "vela", Caps: caps}
-	variants, err := slots.VersionSlots(frontend.WithLocalResponse(r.Context()), frontend.ResolveRequest{Title: &title, User: viewer, Client: caps}, frontend.MaxVariants, true)
+	variants, err := slots.VersionSlots(frontend.WithLocalResponse(frontend.WithColdDetail(r.Context(), title.Key)), frontend.ResolveRequest{Title: &title, User: viewer, Client: caps}, frontend.MaxVariants, true)
 	if err != nil {
 		return
 	}
-	var selected, unverified *frontend.TitleDisc
+	var selected frontend.TitleDisc
+	var selectedRelease, unverifiedRelease string
 	for _, variant := range variants {
 		meta, ok := i.discVersionMeta(viewer.ID, title.Key, variant)
 		if !ok {
 			continue
 		}
-		// A disc offer always names the concrete copy, including when a
-		// logical playback slot also refers to that release.
-		id := i.issueVersionHandles(r.Context(), scope, title.Key, []frontend.ReleaseVariant{{
-			ID: variant.Release.ID,
-		}})[variant.Release.ID]
-		if id == "" {
-			continue
+		if selectedRelease == "" || selected.Menus == "none" && meta.Menus != "none" {
+			selected, selectedRelease = meta, variant.Release.ID
 		}
-		meta.VersionID = id
-		if selected == nil || selected.Menus == "none" && meta.Menus != "none" {
-			selected = &meta
-		}
-		if unverified == nil && meta.Format == "bluray" && meta.MenuFormat == "" &&
+		if probe && unverifiedRelease == "" && meta.Format == "bluray" && meta.MenuFormat == "" &&
 			i.cachedDiscRelease(viewer.ID, title.Key, variant.Release.ID).Format == "" {
-			unverified = &meta
+			unverifiedRelease = variant.Release.ID
 		}
-		if selected.Menus != "none" && (!probe || unverified != nil) {
+		if selected.Menus != "none" && (!probe || unverifiedRelease != "") {
 			break
 		}
 	}
-	if selected != nil {
-		result["disc"] = *selected
+	// Issue concrete handles, including when a playback slot also refers to
+	// the same release. The menu and its engine facts belong to that copy.
+	copies := make([]frontend.ReleaseVariant, 0, 2)
+	if selectedRelease != "" {
+		copies = append(copies, frontend.ReleaseVariant{ID: selectedRelease})
 	}
-	if probe && unverified != nil {
+	if unverifiedRelease != "" && unverifiedRelease != selectedRelease {
+		copies = append(copies, frontend.ReleaseVariant{ID: unverifiedRelease})
+	}
+	handles := i.issueVersionHandles(r.Context(), scope, title.Key, copies)
+	if selected.VersionID = handles[selectedRelease]; selected.VersionID != "" {
+		result["disc"] = selected
+	}
+	if handle := handles[unverifiedRelease]; handle != "" {
 		if warmer, ok := i.discSources.(interface {
 			PrewarmDisc(frontend.PlanRequest, string)
 		}); ok {
 			warmer.PrewarmDisc(frontend.PlanRequest{
-				Protocol: "vela", Viewer: viewer, Device: dev, Item: title.Key, Version: unverified.VersionID, Caps: caps,
+				Protocol: "vela", Viewer: viewer, Device: dev, Item: title.Key, Version: handle, Caps: caps,
 				Intent: frontend.PlayIntent{ExactVersion: true, DeclaredCaps: true, Options: frontend.DecideOptions{
 					DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1,
 				}},

@@ -582,6 +582,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			}
 			audioRejected = append(audioRejected, out.audioRejected...)
 			if out.g != nil {
+				out.g.res.Alternates = withoutTried(alternates, append(slices.Clone(tried), out.g.releaseID()))
 				g, err := adoptInitial(out.g)
 				if !errors.Is(err, core.ErrStreamLimit) || ctx.Err() != nil {
 					return g, err
@@ -596,6 +597,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			alternates = out.remaining
 			if out.fallbackGen != nil {
 				fallbackGen = out.fallbackGen
+				fallbackGen.res.Alternates = withoutTried(alternates, append(slices.Clone(tried), fallbackGen.releaseID()))
 				fallbackBurned = out.fallbackBurned
 				if out.audioFallback && len(wanted) > 0 {
 					fallbackLanguage = wanted[0]

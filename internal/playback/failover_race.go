@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -322,7 +323,13 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 	var cands, remaining []core.Release
 	var skipped []string
 	gate := m.preferenceGate(s, tried)
+	cfg := m.config().Resolver
+	usenetFirst := strings.EqualFold(strings.TrimSpace(cfg.SourcePreference), "usenet") &&
+		(cfg.SourceAlwaysFirst || isAutoVersionSelector(s.prefer))
 	for _, alt := range alternates {
+		if usenetFirst && alt.Protocol != core.ProtocolUsenet {
+			continue
+		}
 		if alt.ID == "" || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) ||
 			slices.Contains(tried, alt.ID) || slices.Contains(s.caps.BroadcastExclude, alt.ID) ||
 			openFailed[alt.ID] || m.titleReleaseRejected(openCtx, s.ident.key, alt) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(openCtx, alt, s.title) {

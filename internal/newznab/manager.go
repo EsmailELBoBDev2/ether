@@ -343,15 +343,17 @@ type searchOutcome struct {
 	results []core.Release
 	err     error
 	skipped bool
+	name    string
 }
 
 // fleetSearchFailures classifies empty results from a completed fan-out.
 type fleetSearchFailures struct {
 	eligible, budgetErrors int
 	firstNonBudgetErr      error
+	budgetNames            []string
 }
 
-func (f *fleetSearchFailures) add(err error) {
+func (f *fleetSearchFailures) add(err error, name string) {
 	// Category capability skips are ineligible for the fleet's budget and
 	// error totals. The raw outcome still feeds coverage tracking.
 	if errors.Is(err, ErrCategoryUnsupported) {
@@ -360,6 +362,7 @@ func (f *fleetSearchFailures) add(err error) {
 	f.eligible++
 	if errors.Is(err, core.ErrBudgetExhausted) {
 		f.budgetErrors++
+		f.budgetNames = append(f.budgetNames, name)
 	} else if err != nil && f.firstNonBudgetErr == nil {
 		f.firstNonBudgetErr = err
 	}
@@ -368,7 +371,7 @@ func (f *fleetSearchFailures) add(err error) {
 func (f fleetSearchFailures) err() error {
 	switch {
 	case f.eligible > 0 && f.budgetErrors == f.eligible:
-		return fmt.Errorf("all indexers: %w", core.ErrBudgetExhausted)
+		return &core.IndexerBudgetError{Names: f.budgetNames, Cause: core.ErrBudgetExhausted}
 	case f.firstNonBudgetErr != nil:
 		return f.firstNonBudgetErr
 	case f.budgetErrors > 0:
@@ -386,7 +389,7 @@ func classifySearchOutcomes(ctx context.Context, outcomes []searchOutcome) ([]co
 		if s.skipped {
 			continue
 		}
-		failures.add(s.err)
+		failures.add(s.err, s.name)
 		if s.err != nil {
 			noteSearchMiss(ctx, s.err)
 		}
@@ -532,7 +535,7 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 	day := time.Now().UTC().Format("2006-01-02")
 	for i, s := range slots {
 		shareKey := clients[i].Name() + "|" + purpose
-		outcomes[i] = searchOutcome{results: s.results, err: s.err, skipped: s.skipped}
+		outcomes[i] = searchOutcome{results: s.results, err: s.err, skipped: s.skipped, name: clients[i].Config().Name}
 		if s.err != nil {
 			if !errors.Is(s.err, errSpeculativeShare) || m.shouldLogSpeculativeShare(shareKey, day) {
 				m.logSearchFailure(ctx, clients[i], req, s.err)
@@ -650,5 +653,12 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 		}
 	}
 	b, _, err := cl.fetchNZBReporting(ctx, r)
-	return b, err
+	return b, cl.nameBudgetError(err)
+}
+
+func (c *Client) nameBudgetError(err error) error {
+	if errors.Is(err, core.ErrBudgetExhausted) {
+		return &core.IndexerBudgetError{Names: []string{c.Config().Name}, Cause: err}
+	}
+	return err
 }

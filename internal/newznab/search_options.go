@@ -929,7 +929,7 @@ func snapshotSearchSlots(slots []searchSlot, searchStart time.Time, unfinishedSt
 			ConfiguredName: s.configuredName,
 		}
 		if !s.skipped && s.finished {
-			failures.add(s.err)
+			failures.add(s.err, s.configuredName)
 		}
 		switch {
 		case s.skipped:

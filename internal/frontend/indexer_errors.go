@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"golang.org/x/text/language"
@@ -57,12 +56,7 @@ func IndexersPausedMessage(err error, languages ...string) string {
 	t := indexersPausedText[locale]
 	reasons := make([]string, 0, len(paused.Names))
 	for _, name := range paused.Names {
-		name = strings.TrimSpace(strings.Map(func(r rune) rune {
-			if unicode.IsControl(r) {
-				return -1
-			}
-			return r
-		}, name))
+		name = core.IndexerDisplayLabel(name)
 		if name == "" {
 			name = t.unnamed
 		}
@@ -71,27 +65,27 @@ func IndexersPausedMessage(err error, languages ...string) string {
 	return fmt.Sprintf(t.noSearch, strings.Join(reasons, ", "))
 }
 
-var sourceProblemText = [...]struct{ budget, rejected string }{
-	{"Indexer daily limit reached", "No release matched this title"},
-	{"Tageslimit des Indexers erreicht", "Kein Release passte zu diesem Titel"},
-	{"Se alcanzó el límite diario del indexador", "Ninguna versión coincidió con este título"},
-	{"Limite quotidienne de l’indexeur atteinte", "Aucune version ne correspondait à ce titre"},
-	{"Limite giornaliero dell’indicizzatore raggiunto", "Nessuna versione corrispondeva a questo titolo"},
-	{"インデクサーの1日の上限に達しました", "このタイトルに一致するリリースはありません"},
-	{"인덱서의 일일 한도에 도달했습니다", "이 제목과 일치하는 릴리스가 없습니다"},
-	{"Daglimiet van indexer bereikt", "Geen enkele release kwam overeen met deze titel"},
-	{"Dagsgrensen for indeksereren er nådd", "Ingen utgivelse samsvarte med denne tittelen"},
-	{"Osiągnięto dzienny limit indeksatora", "Żadne wydanie nie pasowało do tego tytułu"},
-	{"Limite diário do indexador atingido", "Nenhum lançamento correspondeu a este título"},
-	{"Достигнут дневной лимит индексатора", "Ни один релиз не соответствовал этому названию"},
-	{"Indexeraren har nått sin dagsgräns", "Ingen utgåva matchade den här titeln"},
-	{"Dizinleyicinin günlük sınırına ulaşıldı", "Bu başlıkla eşleşen bir sürüm bulunamadı"},
-	{"Досягнуто денного ліміту індексатора", "Жоден реліз не відповідав цій назві"},
-	{"已达到索引器的每日限额", "没有发行版本与此标题匹配"},
-	{"已達索引器的每日限額", "沒有發行版本與此標題相符"},
-	{"Indekserens daglige grænse er nået", "Ingen udgivelse matchede denne titel"},
-	{"Indeksoijan päivittäinen raja on saavutettu", "Yksikään julkaisu ei vastannut tätä nimikettä"},
-	{"Byl dosažen denní limit indexeru", "Žádné vydání neodpovídalo tomuto titulu"},
+var sourceProblemText = [...]struct{ budget, rejected, namedBudget string }{
+	{"Indexer daily limit reached", "No release matched this title", "%s daily limit reached"},
+	{"Tageslimit des Indexers erreicht", "Kein Release passte zu diesem Titel", "Tageslimit von %s erreicht"},
+	{"Se alcanzó el límite diario del indexador", "Ninguna versión coincidió con este título", "Se alcanzó el límite diario de %s"},
+	{"Limite quotidienne de l’indexeur atteinte", "Aucune version ne correspondait à ce titre", "Limite quotidienne de %s atteinte"},
+	{"Limite giornaliero dell’indicizzatore raggiunto", "Nessuna versione corrispondeva a questo titolo", "Limite giornaliero di %s raggiunto"},
+	{"インデクサーの1日の上限に達しました", "このタイトルに一致するリリースはありません", "%s の1日の上限に達しました"},
+	{"인덱서의 일일 한도에 도달했습니다", "이 제목과 일치하는 릴리스가 없습니다", "%s의 일일 한도에 도달했습니다"},
+	{"Daglimiet van indexer bereikt", "Geen enkele release kwam overeen met deze titel", "Daglimiet van %s bereikt"},
+	{"Dagsgrensen for indeksereren er nådd", "Ingen utgivelse samsvarte med denne tittelen", "Dagsgrensen for %s er nådd"},
+	{"Osiągnięto dzienny limit indeksatora", "Żadne wydanie nie pasowało do tego tytułu", "Osiągnięto dzienny limit indeksatora %s"},
+	{"Limite diário do indexador atingido", "Nenhum lançamento correspondeu a este título", "Limite diário de %s atingido"},
+	{"Достигнут дневной лимит индексатора", "Ни один релиз не соответствовал этому названию", "Достигнут дневной лимит индексатора %s"},
+	{"Indexeraren har nått sin dagsgräns", "Ingen utgåva matchade den här titeln", "%s har nått sin dagsgräns"},
+	{"Dizinleyicinin günlük sınırına ulaşıldı", "Bu başlıkla eşleşen bir sürüm bulunamadı", "%s için günlük sınıra ulaşıldı"},
+	{"Досягнуто денного ліміту індексатора", "Жоден реліз не відповідав цій назві", "Досягнуто денного ліміту індексатора %s"},
+	{"已达到索引器的每日限额", "没有发行版本与此标题匹配", "%s 已达到每日限额"},
+	{"已達索引器的每日限額", "沒有發行版本與此標題相符", "%s 已達到每日限額"},
+	{"Indekserens daglige grænse er nået", "Ingen udgivelse matchede denne titel", "Den daglige grænse for %s er nået"},
+	{"Indeksoijan päivittäinen raja on saavutettu", "Yksikään julkaisu ei vastannut tätä nimikettä", "%s on saavuttanut päivittäisen rajansa"},
+	{"Byl dosažen denní limit indexeru", "Žádné vydání neodpovídalo tomuto titulu", "Byl dosažen denní limit indexeru %s"},
 }
 
 type playbackProblemReasoner interface {
@@ -242,6 +236,18 @@ var releaseIdentityRejectedText = [...]string{
 	"Vybraná verze neodpovídá tomuto titulu. Vyberte jinou verzi.",
 }
 
+func indexerBudgetMessage(err error, locale int) string {
+	text := sourceProblemText[locale]
+	names := core.IndexerBudgetNames(err)
+	if len(names) == 0 {
+		return text.budget
+	}
+	for i, name := range names {
+		names[i] = fmt.Sprintf(text.namedBudget, name)
+	}
+	return strings.Join(names, ", ")
+}
+
 // PlaybackSourceProblem exposes only localised, credential-free diagnostics.
 func PlaybackSourceProblem(err error, languages ...string) (code string, status int, message string) {
 	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
@@ -273,7 +279,7 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	case errors.As(err, &throttled):
 		return "debrid_throttled", http.StatusTooManyRequests, fmt.Sprintf(debridThrottledText[locale], throttled.Provider)
 	case errors.Is(err, core.ErrBudgetExhausted):
-		return "indexer_budget_exhausted", http.StatusTooManyRequests, sourceProblemText[locale].budget
+		return "indexer_budget_exhausted", http.StatusTooManyRequests, indexerBudgetMessage(err, locale)
 	case errors.Is(err, core.ErrReleaseIdentity):
 		return "release_identity_rejected", http.StatusUnprocessableEntity, releaseIdentityRejectedText[locale]
 	case errors.Is(err, core.ErrKindCandidatesRejected):

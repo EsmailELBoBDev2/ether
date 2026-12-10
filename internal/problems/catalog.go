@@ -134,7 +134,7 @@ var catalog = map[string]spec{
 			return fmt.Sprintf("Ether had to switch %s to another copy %s while people watched. The copies it picks first may be damaged.", r.Subject.Name, plural(r.Occurrences, "time", "times"))
 		},
 		alreadyDone: []string{"Switched to a working copy each time so playback continued"},
-		fixes: []Fix{{Label: "Review copies of this title", Href: "/releases", Kind: "link"}},
+		fixes:       []Fix{{Label: "Review copies of this title", Href: "/releases", Kind: "link"}},
 	},
 	TypePlaybackAdmission: {severity: Info, quiet: 24 * time.Hour,
 		headline: func(r *record) string { return fmt.Sprintf("%s keeps being turned away", r.Subject.Name) },

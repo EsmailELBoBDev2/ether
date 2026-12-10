@@ -174,7 +174,10 @@ func TestProblemsFromAFailedPlayEndToEnd(t *testing.T) {
 		t.Fatalf("bad status change = %d", w.Code)
 	}
 	waitForSituations(t, a, "the resolve", sources, func(l []problems.Situation) bool { return len(l) == 0 })
-	a.publishEvent(events.EventPlaybackSessionFailed, budgetFailure())
+	// The viewer presses Play again: a new play, moments later.
+	retry := budgetFailure()
+	retry.SessionID, retry.PlayID = "sess-2", "play-2"
+	a.publishEvent(events.EventPlaybackSessionFailed, retry)
 	waitForSituations(t, a, "the reopen", sources, func(l []problems.Situation) bool { return len(l) == 1 && l[0].Ref == ref && l[0].Recurrences == 1 })
 }
 

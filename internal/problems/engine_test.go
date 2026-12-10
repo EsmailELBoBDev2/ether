@@ -246,3 +246,29 @@ func TestEngineFoldsAcrossWritesAndCountsLaterPlays(t *testing.T) {
 		t.Fatalf("count = %d, want 2", n)
 	}
 }
+
+// A viewer who presses Play again at once starts a new play: it counts,
+// and the same play reported twice still folds once.
+func TestEngineCountsAQuickRetry(t *testing.T) {
+	e, c, _ := newTestEngine(t, Options{FlushEvery: time.Hour})
+	e.Start()
+	report := func(stage, id string) Signal {
+		p := failedPlay("no_release", stage, "not available yet")
+		p.SessionID, p.PlayID = id, id
+		sig, _ := FailedPlaySignal(p, c.now(), "")
+		return sig
+	}
+	e.Observe(report("playback", "p1"))
+	e.Observe(report("plan", ""))
+	c.add(2 * time.Second)
+	e.Observe(report("playback", "p2"))
+	e.Observe(report("plan", ""))
+	e.Close()
+	s, err := e.Store().Get(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Count != 2 {
+		t.Fatalf("count = %d, want 2 plays", s.Count)
+	}
+}

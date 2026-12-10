@@ -29,7 +29,7 @@
             "remux": "—",
             "transcode": "pass",
             "resume": "pass",
-            "watched": "—",
+            "watched": "pass",
             "skip_intro": "—",
             "subtitles": "pass",
             "live_tv": "—",

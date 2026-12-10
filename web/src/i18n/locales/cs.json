@@ -3071,6 +3071,7 @@
   "m_07d2298d2d8b48": "Nasazujeme zálohu. Vaše současná data zůstanou zachována, takže to můžete vrátit zpět.",
   "m_07d2e1e2b18957": "Synchronizace… · zkontrolováno {count} položek",
   "m_07d33087caf8f1": "Přepsání",
+  "m_07d3541dc5e249": "Přístup k síti je v tomto náhledu vypnutý.",
   "m_07d3fcc2c395db": "V tomto období žádná stahování z Usenetu",
   "m_07d4243a5a1f2c": "Načítání stránky…",
   "m_07d727ef1b2695": "Poskytovatel {number}",
@@ -10226,6 +10227,7 @@
   "m_19a03337702a01": "Přejmenovat",
   "m_19a038c0ecf2ec": "Nezhlédnuté",
   "m_19a0ce986f00a6": "Změny provedené po {date} — historie sledování, nastavení a noví diváci — budou nahrazeny zálohou.",
+  "m_19a1dc6081b5c6": "Před instalací tento modul znovu zkontrolujte.",
   "m_19a23621a0c882": "Searchlight Pictures",
   "m_19a27400a63e1a": "Tento token nebyl přijat jako token vlastníka.",
   "m_19a33d55392088": "Zpět (⌘Z)",
@@ -12668,7 +12670,5 @@
     "many": "{count} šablony",
     "one": "{count} šablona",
     "other": "{count} šablon"
-  },
-  "m_07d3541dc5e249": "Přístup k síti je v tomto náhledu vypnutý.",
-  "m_19a1dc6081b5c6": "Před instalací tento modul znovu zkontrolujte."
+  }
 }

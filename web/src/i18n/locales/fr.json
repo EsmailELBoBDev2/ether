@@ -3010,6 +3010,7 @@
   "m_07d2298d2d8b48": "Mise en place de la sauvegarde. Vos données actuelles sont conservées pour que vous puissiez annuler.",
   "m_07d2e1e2b18957": "Synchronisation… · {count} éléments vérifiés",
   "m_07d33087caf8f1": "Remplacement",
+  "m_07d3541dc5e249": "L’accès au réseau est désactivé dans cet aperçu.",
   "m_07d3fcc2c395db": "Aucun téléchargement Usenet sur cette période",
   "m_07d4243a5a1f2c": "Lecture de la page…",
   "m_07d727ef1b2695": "Fournisseur {number}",
@@ -9987,6 +9988,7 @@
   "m_19a03337702a01": "Renommer",
   "m_19a038c0ecf2ec": "Non regardé",
   "m_19a0ce986f00a6": "Les modifications effectuées après le {date} — historique de visionnage, paramètres et nouveaux spectateurs — sont remplacées par la sauvegarde.",
+  "m_19a1dc6081b5c6": "Vérifiez à nouveau ce module avant de l’installer.",
   "m_19a23621a0c882": "Searchlight Pictures",
   "m_19a27400a63e1a": "Ce jeton n’a pas été accepté comme jeton du propriétaire.",
   "m_19a33d55392088": "Annuler (⌘Z)",
@@ -12381,7 +12383,5 @@
     "many": "{count} modèles",
     "one": "{count} modèle",
     "other": "{count} modèles"
-  },
-  "m_07d3541dc5e249": "L’accès au réseau est désactivé dans cet aperçu.",
-  "m_19a1dc6081b5c6": "Vérifiez à nouveau ce module avant de l’installer."
+  }
 }

@@ -2949,6 +2949,7 @@
   "m_07d2298d2d8b48": "Yedek yerine konuyor. Bu işlemi geri alabilmeniz için mevcut verileriniz saklanıyor.",
   "m_07d2e1e2b18957": "Eşitleniyor… · {count} öğe denetlendi",
   "m_07d33087caf8f1": "Geçersiz kıl",
+  "m_07d3541dc5e249": "Bu önizlemede ağ erişimi kapalıdır.",
   "m_07d3fcc2c395db": "Bu dönemde Usenet indirmesi yok",
   "m_07d4243a5a1f2c": "Sayfa okunuyor…",
   "m_07d727ef1b2695": "Sağlayıcı {number}",
@@ -9747,6 +9748,7 @@
   "m_19a03337702a01": "Yeniden adlandır",
   "m_19a038c0ecf2ec": "İzlenmedi",
   "m_19a0ce986f00a6": "{date} sonrasında yapılan değişikliklerin (izleme geçmişi, ayarlar ve yeni izleyiciler) yerini yedek alır.",
+  "m_19a1dc6081b5c6": "Bu eklentiyi yüklemeden önce yeniden inceleyin.",
   "m_19a23621a0c882": "Searchlight Pictures",
   "m_19a27400a63e1a": "Bu belirteç sahip belirteci olarak kabul edilmedi.",
   "m_19a33d55392088": "Geri al (⌘Z)",
@@ -12096,7 +12098,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} şablon",
     "other": "{count} şablon"
-  },
-  "m_07d3541dc5e249": "Bu önizlemede ağ erişimi kapalıdır.",
-  "m_19a1dc6081b5c6": "Bu eklentiyi yüklemeden önce yeniden inceleyin."
+  }
 }

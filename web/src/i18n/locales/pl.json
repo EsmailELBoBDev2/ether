@@ -3071,6 +3071,7 @@
   "m_07d2298d2d8b48": "Wstawianie kopii zapasowej. Twoje bieżące dane są zachowywane, więc możesz to cofnąć.",
   "m_07d2e1e2b18957": "Synchronizowanie… · sprawdzono {count}",
   "m_07d33087caf8f1": "Nadpisanie",
+  "m_07d3541dc5e249": "W tym podglądzie dostęp do sieci jest wyłączony.",
   "m_07d3fcc2c395db": "Brak pobrań z Usenet w tym okresie",
   "m_07d4243a5a1f2c": "Odczytywanie strony…",
   "m_07d727ef1b2695": "Dostawca {number}",
@@ -10226,6 +10227,7 @@
   "m_19a03337702a01": "Zmień nazwę",
   "m_19a038c0ecf2ec": "Nieobejrzane",
   "m_19a0ce986f00a6": "Zmiany wprowadzone po {date} — historia oglądania, ustawienia i nowi widzowie — zostaną zastąpione kopią zapasową.",
+  "m_19a1dc6081b5c6": "Sprawdź ponownie tę wtyczkę przed jej zainstalowaniem.",
   "m_19a23621a0c882": "Searchlight Pictures",
   "m_19a27400a63e1a": "Ten token nie został zaakceptowany jako token właściciela.",
   "m_19a33d55392088": "Cofnij (⌘Z)",
@@ -12668,7 +12670,5 @@
     "many": "{count} szablonów",
     "one": "{count} szablon",
     "other": "{count} szablonów"
-  },
-  "m_07d3541dc5e249": "W tym podglądzie dostęp do sieci jest wyłączony.",
-  "m_19a1dc6081b5c6": "Sprawdź ponownie tę wtyczkę przed jej zainstalowaniem."
+  }
 }

@@ -2952,6 +2952,7 @@
   "m_07d2298d2d8b48": "Putting the backup in place. Your current data is kept so you can undo this.",
   "m_07d2e1e2b18957": "Syncing… · {count} items checked",
   "m_07d33087caf8f1": "Override",
+  "m_07d3541dc5e249": "Network access is off in this preview.",
   "m_07d3fcc2c395db": "No Usenet downloads in this period",
   "m_07d4243a5a1f2c": "Reading page…",
   "m_07d727ef1b2695": "Provider {number}",
@@ -9771,6 +9772,7 @@
   "m_19a03337702a01": "Rename",
   "m_19a038c0ecf2ec": "Unwatched",
   "m_19a0ce986f00a6": "Changes made after {date} — watch history, settings and new viewers — are replaced by the backup.",
+  "m_19a1dc6081b5c6": "Review this plugin again before installing it.",
   "m_19a23621a0c882": "Searchlight Pictures",
   "m_19a27400a63e1a": "That token was not accepted as the owner token.",
   "m_19a33d55392088": "Undo (⌘Z)",
@@ -12129,7 +12131,5 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} template",
     "other": "{count} templates"
-  },
-  "m_07d3541dc5e249": "Network access is off in this preview.",
-  "m_19a1dc6081b5c6": "Review this plugin again before installing it."
+  }
 }

@@ -3010,6 +3010,7 @@
   "m_07d2298d2d8b48": "Colocando la copia de seguridad. Tus datos actuales se conservan para que puedas deshacerlo.",
   "m_07d2e1e2b18957": "Sincronizando… · {count} elementos comprobados",
   "m_07d33087caf8f1": "Anulación",
+  "m_07d3541dc5e249": "El acceso a la red está desactivado en esta vista previa.",
   "m_07d3fcc2c395db": "No hay descargas de Usenet en este período",
   "m_07d4243a5a1f2c": "Leyendo la página…",
   "m_07d727ef1b2695": "Proveedor {number}",
@@ -9987,6 +9988,7 @@
   "m_19a03337702a01": "Renombrar",
   "m_19a038c0ecf2ec": "Sin ver",
   "m_19a0ce986f00a6": "Los cambios hechos después del {date} (historial de reproducción, ajustes y nuevos espectadores) se sustituyen por los de la copia de seguridad.",
+  "m_19a1dc6081b5c6": "Vuelve a revisar este complemento antes de instalarlo.",
   "m_19a23621a0c882": "Searchlight Pictures",
   "m_19a27400a63e1a": "Ese token no se aceptó como token del propietario.",
   "m_19a33d55392088": "Deshacer (⌘Z)",
@@ -12381,7 +12383,5 @@
     "many": "{count} plantillas",
     "one": "{count} plantilla",
     "other": "{count} plantillas"
-  },
-  "m_07d3541dc5e249": "El acceso a la red está desactivado en esta vista previa.",
-  "m_19a1dc6081b5c6": "Vuelve a revisar este complemento antes de instalarlo."
+  }
 }

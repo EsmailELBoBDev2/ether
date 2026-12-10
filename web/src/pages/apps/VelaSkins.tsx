@@ -1,3 +1,4 @@
+import { ConsoleImage } from "../../components/ConsoleImage";
 import {
   Alert,
   AlertDescription,
@@ -69,11 +70,12 @@ function SkinPreviewCard({ skin }: { skin: VelaSkin }) {
   if (skin.preview && !imgFailed) {
     return (
       <div className="aspect-[16/9] w-full overflow-hidden border-b border-border bg-surface-muted/40">
-        <img
+        <ConsoleImage
           src={skin.preview}
           alt=""
           loading="lazy"
           onError={() => setImgFailed(true)}
+          onUnavailable={() => setImgFailed(true)}
           className="h-full w-full object-cover"
         />
       </div>

@@ -1,3 +1,4 @@
+import { ConsoleImage } from "./components/ConsoleImage";
 import { ConfigSaveFeedback } from "./components/ConfigProblems";
 import { SeasonLayer } from "./components/SeasonLayer";
 import { McpAuthorize } from "./components/agent/McpAuthorize";
@@ -188,7 +189,7 @@ const NAV_ICONS = {
 function navIcon(icon: string | undefined): ReactNode {
   const size = 18;
   if (icon && /^(https?:)?\/\//.test(icon)) {
-    return <img src={icon} alt="" width={size} height={size} className="rounded-sm" />;
+    return <ConsoleImage src={icon} alt="" width={size} height={size} className="rounded-sm" />;
   }
   const Icon = (icon && NAV_ICONS[icon as keyof typeof NAV_ICONS]) || Puzzle;
   return <Icon size={size} />;

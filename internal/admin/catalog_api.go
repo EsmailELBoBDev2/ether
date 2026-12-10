@@ -678,8 +678,12 @@ func (h *Handler) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_image", errBadImagePath.Error())
 		return
 	}
-	u, err := url.Parse(request.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+	h.serveRemoteImage(w, r, request.URL)
+}
+
+func (h *Handler) serveRemoteImage(w http.ResponseWriter, r *http.Request, rawURL string) {
+	u, err := url.Parse(rawURL)
+	if err != nil || len(rawURL) > 8192 || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		writeError(w, http.StatusBadRequest, "bad_image", errBadImagePath.Error())
 		return
 	}

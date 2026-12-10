@@ -1,17 +1,11 @@
+import { ConsoleAvatar } from "../../components/ConsoleImage";
 import { useSlots, PluginActionMenu } from "../../viewspec/slots/Slots";
 import { PluginView } from "../../viewspec/PluginView";
 import { SlotAnchor } from "../../components/SlotXray";
 import { textOf } from "../../lib/extend";
 import { usePageTitle } from "../../lib/document-title";
 import { SubtabNav } from "../../components/layout";
-import {
-  Avatar,
-  Badge,
-  DetailPageLayout,
-  EmptyState,
-  Spinner,
-  toast,
-} from "@braedonsaunders/appkit-ui";
+import { Badge, DetailPageLayout, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
 import { ArrowLeft, CheckCircle2, Gauge, History } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -197,7 +191,7 @@ export default function ViewerProfile() {
         <div>
           <BackLink />
           <div className="mt-2 flex flex-wrap items-center gap-4">
-            <Avatar src={v.thumb} name={name} size={56} />
+            <ConsoleAvatar src={v.thumb} name={name} size={56} />
             <div className="min-w-0 flex-1">
               <h1 className="flex flex-wrap items-center gap-2 text-xl font-semibold text-fg">
                 {name}

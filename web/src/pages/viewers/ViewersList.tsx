@@ -1,13 +1,7 @@
+import { ConsoleAvatar } from "../../components/ConsoleImage";
 import { ConfigSection } from "../../components/ConfigSection";
 import { PERSONAL_TOUCHES } from "../settings/schema";
-import {
-  Avatar,
-  Button,
-  EmptyState,
-  PagedTable,
-  Skeleton,
-  toast,
-} from "@braedonsaunders/appkit-ui";
+import { Button, EmptyState, PagedTable, Skeleton, toast } from "@braedonsaunders/appkit-ui";
 import { useState } from "react";
 import { MonitorSmartphone, Plus, RefreshCw, Users } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -260,7 +254,7 @@ function People() {
             sortValue: (v) => `${v.isOwner ? "0" : "1"}${viewerName(v).toLowerCase()}`,
             cell: (v) => (
               <span className="flex items-center gap-3">
-                <Avatar src={v.thumb} name={viewerName(v)} size={34} />
+                <ConsoleAvatar src={v.thumb} name={viewerName(v)} size={34} />
                 <span className="min-w-0">
                   <span className="flex flex-wrap items-center gap-1.5 font-medium text-fg">
                     {v.isOwner ? t("You") : viewerName(v)}{" "}

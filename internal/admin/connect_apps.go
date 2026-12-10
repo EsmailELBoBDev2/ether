@@ -67,6 +67,33 @@ func (h *Handler) portalConnectApps(w http.ResponseWriter, r *http.Request) {
 	h.connectApps(w, r, viewer)
 }
 
+// A viewer can load a registered app's logo by ID. Only the owner console
+// accepts image addresses supplied by the browser.
+func (h *Handler) portalConnectAppLogo(w http.ResponseWriter, r *http.Request) {
+	viewer, err := h.portalViewer(r)
+	if err != nil || viewer == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "sign in required")
+		return
+	}
+	if h.deps.Frontends != nil {
+		infos, err := h.deps.Frontends.List(r.Context())
+		if err == nil {
+			for _, info := range infos {
+				d := info.Descriptor
+				if info.Enabled && string(d.ID) == r.PathValue("surface") && isConnectablePluginAdapter(d) && isExternalAppLogo(d.Logo) {
+					h.serveRemoteImage(w, r, d.Logo)
+					return
+				}
+			}
+		}
+	}
+	writeError(w, http.StatusNotFound, "not_found", "app unavailable")
+}
+
+func isExternalAppLogo(raw string) bool {
+	return strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "http://")
+}
+
 func (h *Handler) ownerConnectApps(w http.ResponseWriter, r *http.Request) {
 	access, ok := RequestAccess(r.Context())
 	if !ok || !access.Owner || !h.isOwner(r, tokenFromRequest(r)) || h.deps.ActiveViewer == nil {
@@ -149,6 +176,8 @@ func (h *Handler) connectApps(w http.ResponseWriter, r *http.Request, viewer *co
 				// viewer's browser cannot load; the chooser's glyph stands in.
 				if strings.HasPrefix(logo, "/ether/api/plugins/") {
 					logo = ""
+				} else if isExternalAppLogo(logo) {
+					logo = "/ether/api/me/apps/" + url.PathEscape(id) + "/logo"
 				}
 				adapters[id] = connectAdapterMeta{Name: name, Logo: logo, Auth: auth, ProtocolHint: d.ProtocolHint}
 			}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -415,7 +416,7 @@ func TestPlexViewerAvatarEndToEndSharedCache(t *testing.T) {
 		return rec
 	}
 	for _, path := range []string{"/accounts", "/accounts/300"} {
-		accounts := plexWeb("https://ether.example"+path, "server-secret-token")
+		accounts := plexWeb("https://ether.example"+path, "owner-synced-token")
 		var doc struct {
 			MediaContainer struct {
 				Account []struct {
@@ -443,6 +444,14 @@ func TestPlexViewerAvatarEndToEndSharedCache(t *testing.T) {
 		if bad := plexWeb(thumb+"x", ""); bad.Code != http.StatusNotFound {
 			t.Fatalf("invalid thumb signature: HTTP %d", bad.Code)
 		}
+	}
+
+	transcode := "https://ether.example/photo/:/transcode?url="
+	if img := plexWeb(transcode+url.QueryEscape(fake.kidThumb), "owner-synced-token"); img.Code != http.StatusOK || !bytes.Equal(img.Body.Bytes(), pngKid) {
+		t.Fatalf("stored Home thumbnail through photo transcode: HTTP %d", img.Code)
+	}
+	if img := plexWeb(transcode+url.QueryEscape(fake.kidThumb+"0"), "owner-synced-token"); img.Code != http.StatusForbidden {
+		t.Fatalf("unknown thumb through photo transcode: HTTP %d", img.Code)
 	}
 
 	// 6. Changing the owner's Plex avatar changes tag, invalidates bootstrap ETag (200 not 304),

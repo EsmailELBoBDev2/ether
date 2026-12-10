@@ -53,7 +53,40 @@ func (s *Server) serveAccountAvatar(w http.ResponseWriter, r *http.Request, id, 
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	data, contentType, err := host.Artwork.Read(r.Context(), frontend.ArtworkRequest{Viewer: viewer}, img, frontend.ArtworkTransform{})
+	s.writeAccountAvatar(w, r, host.Artwork, viewer, img)
+}
+
+// Plex Web may hand the photo endpoint a thumb cached from the account
+// service. Only match the signed-in viewer's thumb, or a listed account
+// the server owner can already see in /accounts.
+func (s *Server) serveKnownAccountAvatar(w http.ResponseWriter, r *http.Request, raw string) bool {
+	pr := FromContext(r.Context())
+	art := s.getHost().Artwork
+	if art == nil || pr.User == nil || !strings.EqualFold(pr.Product, "Plex Web") {
+		return false
+	}
+	if img, ok := frontend.ViewerAvatarImage(pr.User); ok && strings.TrimSpace(pr.User.Thumb) == raw {
+		s.writeAccountAvatar(w, r, art, pr.User, img)
+		return true
+	}
+	if !pr.User.IsOwner {
+		return false
+	}
+	users, _ := s.listUsers(r.Context())
+	for _, viewer := range users {
+		if strings.TrimSpace(viewer.Thumb) != raw {
+			continue
+		}
+		if img, ok := frontend.ViewerAvatarImage(&viewer); ok {
+			s.writeAccountAvatar(w, r, art, &viewer, img)
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) writeAccountAvatar(w http.ResponseWriter, r *http.Request, art frontend.Artwork, viewer *frontend.Viewer, img frontend.Image) {
+	data, contentType, err := art.Read(r.Context(), frontend.ArtworkRequest{Viewer: viewer}, img, frontend.ArtworkTransform{})
 	if err != nil || len(data) == 0 {
 		writeHTTPError(w, http.StatusNotFound)
 		return

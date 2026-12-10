@@ -73,10 +73,10 @@
           "version": "0.55.1",
           "results": {
             "browse": "pass",
-            "direct": "—",
+            "direct": "pass",
             "remux": "—",
-            "transcode": "—",
-            "resume": "—",
+            "transcode": "pass",
+            "resume": "pass",
             "watched": "—",
             "skip_intro": "—",
             "subtitles": "—",

@@ -1182,7 +1182,7 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
 	raw := r.URL.Query().Get("contentDirectoryID")
-	if r.URL.Path == "/hubs/continueWatching/items" || r.URL.Path == "/hubs/home/continueWatching" {
+	if r.URL.Path == "/hubs/continueWatching/items" || r.URL.Path == "/hubs/home/continueWatching" || r.URL.Path == movedContinueItemURL {
 		raw = s.homeContinueDirectory(r, pr)
 	}
 	if raw != "" && len(parseSectionList(raw)) == 0 {

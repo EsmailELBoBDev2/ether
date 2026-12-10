@@ -46,6 +46,7 @@ func (i *instance) clientCompatibilityRoutes() error {
 		{"/Years", i.years},
 		{"/Years/{year}", i.year},
 		{"/UserItems/{id}/UserData", i.userItemData},
+		{"/Users/{userId}/Items/{id}/UserData", i.userItemData},
 	} {
 		if err := i.router.Handle("GET", entry.path, entry.handler); err != nil {
 			return err

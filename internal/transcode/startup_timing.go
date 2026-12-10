@@ -62,7 +62,7 @@ func shortCopyOpeningSkipped(req core.HLSRequest, d core.Decision, fastStart boo
 // noteStartupManifestLocked records when the first media playlist or MPD
 // is ready to write. The request may have arrived before the encoder.
 func (s *Session) noteStartupManifestLocked(kind string, started time.Time, n int) {
-	if s.firstManifestLogged {
+	if s.log == nil || s.firstManifestLogged {
 		return
 	}
 	s.firstManifestLogged = true
@@ -71,7 +71,7 @@ func (s *Session) noteStartupManifestLocked(kind string, started time.Time, n in
 }
 
 func (s *Session) noteStartupRequestLocked(kind string, track, segment int, logged *bool) {
-	if *logged {
+	if s.log == nil || *logged {
 		return
 	}
 	*logged = true
@@ -82,7 +82,7 @@ func (s *Session) noteStartupRequestLocked(kind string, track, segment int, logg
 // noteFirstFragmentLocked records the published file's last write time and
 // the time publication made it available to clients. Aliases do not count.
 func (s *Session) noteFirstFragmentLocked(r *run, track, segment int, path string) {
-	if r.firstFragmentLogged {
+	if s.log == nil || r.firstFragmentLogged {
 		return
 	}
 	r.firstFragmentLogged = true

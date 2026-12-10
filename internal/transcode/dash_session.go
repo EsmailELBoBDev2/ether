@@ -253,7 +253,35 @@ func (s *Session) renderMPDLocked() []byte {
 // ServeInit implements core.DASHSession: representation rep's
 // initialization segment.
 func (s *Session) ServeInit(w http.ResponseWriter, r *http.Request, rep int) {
+	if r.Method == http.MethodGet {
+		s.waitForDASHVideoSelection(r.Context(), rep)
+	}
 	s.serveInit(w, r, rep)
+}
+
+// Audio and video inits usually arrive together. Give the video request the
+// first encoder choice so shared audio does not launch the primary rung and
+// hold the device while the chosen rung waits. A serial client still gets
+// audio from the primary after the short wait.
+func (s *Session) waitForDASHVideoSelection(ctx context.Context, rep int) {
+	s.mu.Lock()
+	wait := s.dash != nil && !s.dash.pms && len(s.rungs) > 1 && !s.liveInput && !s.closed &&
+		s.runSeq == 0 && rep == s.audioTrackLocked()
+	changed := s.changed
+	if wait {
+		s.noteStartupRequestLocked("init", rep, InitSegment, &s.firstInitRequested)
+	}
+	s.mu.Unlock()
+	if !wait {
+		return
+	}
+	timer := time.NewTimer(35 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-changed:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }
 
 // ServeMedia implements core.DASHSession: media segment n of

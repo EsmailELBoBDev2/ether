@@ -411,36 +411,55 @@ func (n *NZB) NormalizeSubjectCounts() {
 	}
 
 	type volumeShape struct {
+		set    setKey
 		poster string
 		parts  int
 		unit   int64
 	}
+	groups := make(map[volumeShape]map[int]*File)
+	for _, f := range n.Files {
+		if !f.Info.Kind.IsArchive() || f.Info.SetName == "" || len(f.Segments) < 2 ||
+			f.ExpectedSegments <= len(f.Segments) {
+			continue
+		}
+		unit, last := listedPartSizes(f)
+		if unit <= 0 || last != unit {
+			continue
+		}
+		key := volumeShape{setKey{f.Info.Kind, f.Info.SetName, f.Info.NewStyle}, f.Poster, len(f.Segments), unit}
+		volumes := groups[key]
+		if volumes == nil {
+			volumes = make(map[int]*File)
+			groups[key] = volumes
+		}
+		if _, seen := volumes[f.Info.Volume]; seen {
+			volumes[f.Info.Volume] = nil // a repost cannot corroborate this volume
+		} else {
+			volumes[f.Info.Volume] = f
+		}
+	}
+
 	// A single PAR2 article has no preceding part for comparison. Use a
 	// full part size only from a corroborated archive posted by the same
 	// uploader, and only when those sizes agree.
 	posterUnits := make(map[string]int64)
-	for _, set := range n.ArchiveSets() {
-		if !set.Complete() || len(set.Volumes) < 2 {
-			continue
-		}
-		groups := make(map[volumeShape][]*File)
-		for _, f := range set.Volumes {
-			if len(f.Segments) < 2 || f.ExpectedSegments <= len(f.Segments) {
+	for shape, volumes := range groups {
+		for i, first := range volumes {
+			if first == nil || volumes[i-1] != nil {
 				continue
 			}
-			unit, last := listedPartSizes(f)
-			if unit > 0 && last == unit {
-				key := volumeShape{f.Poster, len(f.Segments), unit}
-				groups[key] = append(groups[key], f)
+			// Compare consecutive distinct volumes with the same listed shape.
+			end := i + 1
+			disagree := false
+			for next := volumes[end]; next != nil; next = volumes[end] {
+				disagree = disagree || next.ExpectedSegments != first.ExpectedSegments
+				end++
 			}
-		}
-		for shape, files := range groups {
-			first := files[0].ExpectedSegments
-			if !slices.ContainsFunc(files[1:], func(f *File) bool { return f.ExpectedSegments != first }) {
+			if !disagree {
 				continue
 			}
-			for _, f := range files {
-				correct(f)
+			for volume := i; volume < end; volume++ {
+				correct(volumes[volume])
 			}
 			unit, seen := posterUnits[shape.poster]
 			if !seen {

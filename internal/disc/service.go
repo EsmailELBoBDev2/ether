@@ -423,7 +423,7 @@ func (s *Service) prepare(ss *session) (err error) {
 				log = slog.Default()
 			}
 			log.Error("disc preparation panic", "panic", value, "stack", string(debug.Stack()))
-			err = errors.New("The disc menu could not open.")
+			err = errors.New("The disc menu session ended. Reopen the disc menu to continue.")
 		}
 	}()
 	op, cancel := operation(ss.operation, ss.ctx)

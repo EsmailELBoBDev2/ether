@@ -488,12 +488,12 @@ func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, v *fronte
 		}})
 	case errors.Is(err, frontend.ErrDiscNeedsBDJ):
 		send(w, http.StatusForbidden, object{"error": object{
-			"class": "policy", "code": "feature_unavailable", "message": "This disc needs Blu-ray Java menus, which are unavailable on this server.",
+			"class": "policy", "code": "feature_unavailable", "message": "this disc needs Blu-ray Java menus",
 			"detail": object{"reason": "bdj_runtime_missing"}, "retry": object{"allowed": false},
 		}})
 	case errors.Is(err, frontend.ErrDiscUnsupported):
 		send(w, http.StatusForbidden, object{"error": object{
-			"class": "policy", "code": "feature_unavailable", "message": "Disc menus are unavailable for this source.",
+			"class": "policy", "code": "feature_unavailable", "message": "feature unavailable",
 			"detail": object{"reason": "disc_source_unsupported"}, "retry": object{"allowed": false},
 		}})
 	case errors.Is(err, frontend.ErrDiscInvalid):

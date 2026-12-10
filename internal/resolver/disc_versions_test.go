@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -271,5 +272,13 @@ func TestDiscVariantsReusesCompletedSearchWithoutDisc(t *testing.T) {
 				t.Fatalf("indexer searches = %d, want 1", n)
 			}
 		})
+	}
+}
+
+func TestRankPassRejectsMissingTitle(t *testing.T) {
+	var s Service
+	_, _, _, err := s.rankPass(t.Context(), rankEnv{}, core.ResolveRequest{}, core.SearchRequest{}, core.QualityProfile{}, nil, nil, "")
+	if !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("rankPass error = %v, want not found", err)
 	}
 }

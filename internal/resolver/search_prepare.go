@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -724,7 +723,7 @@ func (p *searchPreparation) recoverSearchPanic(operation string, report func(err
 	if value := recover(); value != nil {
 		p.svc.logger().Error("resolver search panic", "operation", operation, "title", p.search.ArrTitleKey, "panic", value, "stack", string(debug.Stack()))
 		if report != nil {
-			report(errors.New("source search failed"))
+			report(core.ErrNotAvailable)
 		}
 	}
 }

@@ -1174,18 +1174,27 @@ func jsonNum(n int) string {
 	return string(b)
 }
 
-func TestDiscPreparationErrorReportsMissingMenuResources(t *testing.T) {
+func TestDiscPreparationErrorReasons(t *testing.T) {
 	i := &instance{}
-	s := frontend.DiscSession{State: disc.DiscState{
-		Mode: disc.Ended, Reason: "error",
-		PreparationError: errors.Join(disc.ErrMenuResourcesMissing, disc.ErrUnsupported),
-	}}
-	i.projectDiscPreparationError(httptest.NewRequest("GET", "/vela/v0/disc-sessions/x/state", nil), nil, &s)
-	detail, _ := s.State.Error["detail"].(map[string]any)
-	if s.State.Error["class"] != "policy" || s.State.Error["code"] != "feature_unavailable" || detail["reason"] != "menu_resources_missing" {
-		t.Fatalf("projected error = %+v", s.State.Error)
-	}
-	if s.State.Message != "this disc's menu graphics are missing" {
-		t.Fatalf("projected message = %q", s.State.Message)
+	for _, tc := range []struct {
+		err    error
+		code   string
+		reason string
+	}{
+		{errors.Join(disc.ErrMenuResourcesMissing, disc.ErrUnsupported), "feature_unavailable", "menu_resources_missing"},
+		{disc.ErrNeedsBDJ, "feature_unavailable", "bdj_runtime_missing"},
+		{disc.ErrUnsupported, "feature_unavailable", "disc_source_unsupported"},
+		{frontend.ErrVideoTranscodingDisabled, "no_compatible_path", "video_conversion_disabled"},
+		{context.DeadlineExceeded, "preparation_pending", "preparation_timeout"},
+		{errors.New("disc read failed"), "service_unavailable", "disc_preparation_failed"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			s := frontend.DiscSession{State: disc.DiscState{Mode: disc.Ended, Reason: "error", PreparationError: tc.err}}
+			i.projectDiscPreparationError(httptest.NewRequest("GET", "/vela/v0/disc-sessions/x/state", nil), nil, &s)
+			detail, _ := s.State.Error["detail"].(map[string]any)
+			if s.State.Error["code"] != tc.code || detail["reason"] != tc.reason || s.State.Message == "" {
+				t.Fatalf("projected state = %+v", s.State)
+			}
+		})
 	}
 }

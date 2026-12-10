@@ -151,7 +151,7 @@ func retainEligibleOwnedSpecs(rows []*specRow, viewer *core.User, typ core.Media
 }
 
 func (s *Service) orderedSpecRows(ctx context.Context, ids []int64) ([]*specRow, error) {
-	rows, err := s.rowsByIDs(ctx, ids)
+	rows, err := s.readRowsByIDs(ctx, ids, true)
 	if err != nil {
 		return nil, err
 	}

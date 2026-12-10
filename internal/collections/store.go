@@ -359,6 +359,10 @@ func (s *Service) rowByID(ctx context.Context, id string) (*specRow, error) {
 
 // rowsByIDs reads multiple spec rows by integer ID in one query per chunk.
 func (s *Service) rowsByIDs(ctx context.Context, ids []int64) (map[int64]*specRow, error) {
+	return s.readRowsByIDs(ctx, ids, false)
+}
+
+func (s *Service) readRowsByIDs(ctx context.Context, ids []int64, skipUnreadable bool) (map[int64]*specRow, error) {
 	out := make(map[int64]*specRow, len(ids))
 	if len(ids) == 0 {
 		return out, nil
@@ -379,6 +383,10 @@ func (s *Service) rowsByIDs(ctx context.Context, ids []int64) (map[int64]*specRo
 		for rows.Next() {
 			r, err := scanSpecRow(rows)
 			if err != nil {
+				if skipUnreadable && r != nil {
+					s.log.Warn("collections: skipping unreadable collection", "err", err)
+					continue
+				}
 				rows.Close()
 				return nil, err
 			}

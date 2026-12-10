@@ -60,6 +60,7 @@ func TestPlexAndJellyfinCollectionTabOrder(t *testing.T) {
 			}
 		}
 	}
+	exec(`INSERT INTO collections_specs(id,spec_json) VALUES(4,'broken collection')`)
 	active := func(context.Context, int64) (*core.User, error) { return &ownerUser, nil }
 	exp := experience.NewDirectService(experience.ServiceDeps{
 		Active: active, Catalog: cat, Collections: cols, Franchises: cat, CollectionMemberCounts: cat.CollectionMemberCounts,

@@ -1272,7 +1272,6 @@
   "m_0367b2c4a4de27": "Conexión personalizada publicada {address}",
   "m_0367bbbcb49a59": "La última comprobación de conectividad de plex.tv indicó que el servidor era accesible.",
   "m_0367c89822bc63": "Cine japonés",
-  "m_036805a16c1d1b": "Empieza con cuatro canales de los años 80, 90, 2000 y 2010, añade IPTV o crea tus propios canales.",
   "m_03680f21296cd4": "Selección de MDBList",
   "m_03684727c8889e": {
     "one": "{count} archivo ilegible",
@@ -6445,7 +6444,6 @@
   "m_110bd9780f3cb1": "Ether consulta estas fuentes cuando alguien pulsa Reproducir. Los límites del servicio se respetan automáticamente.",
   "m_110ccde156fea5": "Tiempo de espera",
   "m_110d23c0dabac1": "El borrador y su código se eliminan. Nada de lo instalado se ve afectado.",
-  "m_110ea52091aad3": "Una guía de canales familiar para tu biblioteca e IPTV, disponible en tus aplicaciones.",
   "m_110eb756c6941e": "Transmisión HTTP directa",
   "m_110ecda360c09e": "Enviar diagnósticos",
   "m_110f3c4eba03c4": "Reproduce los torrents que TorBox ya tiene.",

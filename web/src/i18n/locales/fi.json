@@ -1245,7 +1245,6 @@
   "m_0367b2c4a4de27": "Julkaistu mukautettu yhteys {address}",
   "m_0367bbbcb49a59": "plex.tv:n viimeisin yhteystarkistus ilmoitti palvelimen olevan tavoitettavissa.",
   "m_0367c89822bc63": "Japanilainen elokuva",
-  "m_036805a16c1d1b": "Aloita neljällä kanavalla 1980-, 1990-, 2000- ja 2010-luvuilta, lisää IPTV tai luo omat kanavasi.",
   "m_03680f21296cd4": "MDBList-valinnat",
   "m_03684727c8889e": {
     "one": "{count} lukukelvoton tiedosto",
@@ -6298,7 +6297,6 @@
   "m_110bd9780f3cb1": "Ether hakee näistä, kun joku painaa Toisto. Palvelun rajat huomioidaan automaattisesti.",
   "m_110ccde156fea5": "Jäähdytysjakso",
   "m_110d23c0dabac1": "Luonnos ja sen koodi poistetaan. Asennettuun ei tule muutoksia.",
-  "m_110ea52091aad3": "Tuttu kanavaopas kirjastollesi ja IPTV:lle, katsottavissa sovelluksissasi.",
   "m_110eb756c6941e": "Suora HTTP-suoratoisto",
   "m_110ecda360c09e": "Lähetä vianmääritystietoja",
   "m_110f3c4eba03c4": "Toistaa torrentit, jotka TorBox jo sisältää.",

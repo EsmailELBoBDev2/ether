@@ -1245,7 +1245,6 @@
   "m_0367b2c4a4de27": "Published custom connection {address}",
   "m_0367bbbcb49a59": "plex.tv's last connectivity check reported the server reachable.",
   "m_0367c89822bc63": "Japanese Cinema",
-  "m_036805a16c1d1b": "Start with four channels from the 1980s, 1990s, 2000s and 2010s, add IPTV, or create your own.",
   "m_03680f21296cd4": "MDBList picks",
   "m_03684727c8889e": {
     "one": "{count} unreadable file",
@@ -6305,7 +6304,6 @@
   "m_110bd9780f3cb1": "Ether searches these when someone presses Play. Limits from the service are followed automatically.",
   "m_110ccde156fea5": "Cooldown",
   "m_110d23c0dabac1": "The draft and its code are deleted. Nothing installed is affected.",
-  "m_110ea52091aad3": "A familiar channel guide for your library and IPTV, ready to watch in your apps.",
   "m_110eb756c6941e": "Direct HTTP stream",
   "m_110ecda360c09e": "Send diagnostics",
   "m_110f3c4eba03c4": "Stream torrents TorBox already has.",

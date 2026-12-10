@@ -1143,8 +1143,8 @@ describe("Settings", () => {
     expect(fake.state.config.setupComplete).toBe(true);
   });
 
-  it("keeps local file playback and crash watching on Maintenance › Health", async () => {
-    renderApp("/maintenance/health");
+  it("keeps local file playback and crash watching in Problems › Server checks", async () => {
+    renderApp("/problems?checks=1");
     expect(await screen.findByRole("heading", { name: "Crash watcher" }, WAIT)).toBeVisible();
     expect(
       await screen.findByRole("heading", { name: "Test playback with a local file" }, WAIT),

@@ -118,7 +118,7 @@ describe("Console labels, search, surface display and stream coalescing", () => 
 
   it("coalesces bursts of sessions.changed stream events into one sessions reload (m10)", async () => {
     const { fake } = renderApp("/");
-    await screen.findByRole("button", { name: "Server health: All healthy" });
+    await screen.findByRole("link", { name: "Server health: All healthy" });
     await settleUi(() => {
       expect(calls(fake, "GET", "/status/sessions").length).toBeGreaterThanOrEqual(1);
     });

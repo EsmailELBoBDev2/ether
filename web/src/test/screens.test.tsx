@@ -86,7 +86,7 @@ describe("Overview", () => {
     expect(screen.getByText("Plays · 30 days")).toBeInTheDocument();
     expect(await screen.findByText("Best rows")).toBeInTheDocument();
     // The header health indicator summarises everything.
-    expect(screen.getByRole("button", { name: /Server health/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Server health/ })).toBeInTheDocument();
   });
 
   it("shows ranked and low-sample Best rows and renders Activity table with a sticky header", async () => {

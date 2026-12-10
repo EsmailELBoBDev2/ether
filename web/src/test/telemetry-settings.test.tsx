@@ -10,7 +10,7 @@ const WAIT = { timeout: 4000 };
 
 describe("Telemetry settings", () => {
   it("is off by default and saves the switch and endpoint", async () => {
-    const { fake } = renderApp("/maintenance/logs");
+    const { fake } = renderApp("/problems/logs");
     fireEvent.click(await screen.findByRole("button", { name: "Settings" }, WAIT));
     const settings = within(await screen.findByRole("dialog", { name: "Settings" }, WAIT));
     const exportSwitch = await settings.findByRole("switch", { name: "Send diagnostics" }, WAIT);
@@ -33,7 +33,7 @@ describe("Telemetry settings", () => {
   });
 
   it("locks both controls and names the variable when the environment sets them", async () => {
-    const { fake } = renderApp("/maintenance/logs", {}, (server) => {
+    const { fake } = renderApp("/problems/logs", {}, (server) => {
       server.state.config.telemetry = { enabled: true, endpoint: "http://collector.example:4318" };
       server.state.boot.locked = ["telemetry.enabled", "telemetry.endpoint"];
       server.state.boot.environmentLocks = {

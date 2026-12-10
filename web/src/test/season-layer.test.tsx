@@ -65,7 +65,7 @@ describe("SeasonLayer", () => {
 
   it("makes no season requests and adds no DOM on the console when no seasons plugin is installed", async () => {
     const { fake, container } = renderApp("/");
-    await screen.findByRole("button", { name: "Server health: All healthy" }, WAIT);
+    await screen.findByRole("link", { name: "Server health: All healthy" }, WAIT);
     expect(calls(fake, "GET", "/season")).toHaveLength(0);
     expect(container.querySelector(".ether-season")).toBeNull();
     expect(document.querySelector("style[data-ether-season]")).toBeNull();

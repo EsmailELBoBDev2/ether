@@ -339,10 +339,13 @@ function resolveBuiltinSubparts(
     case "maintenance": {
       if (tab === "schedule") return [t("Schedule")];
       if (tab === "updates") return [t("Updates")];
-      if (tab === "health") return [t("Health")];
-      if (tab === "logs") return [t("Logs")];
       if (tab === "audit-log") return [t("Audit log")];
       return [t("Backups")];
+    }
+    case "problems": {
+      if (tab === "resolved") return [t("Resolved")];
+      if (tab === "logs") return [t("Logs")];
+      return [t("Open")];
     }
     default:
       return resolveSectionFallback(rest, sections);

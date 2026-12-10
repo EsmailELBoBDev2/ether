@@ -2489,6 +2489,7 @@ export function RowDrawer({
         : undefined;
   const facetLibrary =
     ctx.library?.id ?? row?.scope.libraries?.[0] ?? source?.libraries?.[0] ?? null;
+  const libraryTitle = ctx.library === null && source?.split;
   const tab = (state && !picking ? state.tab : undefined) ?? "settings";
   const fanOut = row?.scope.perLibrary
     ? row.scope.libraries?.length
@@ -2935,8 +2936,7 @@ export function RowDrawer({
                     </div>
                   </details>
                 ) : null}
-                {source?.kind !== SEASONAL ? (
-                  <Line
+                <Line
                     label={t("Name for this row")}
                     hint={
                       row.scope.perLibrary
@@ -2949,14 +2949,13 @@ export function RowDrawer({
                       className="h-8 w-56"
                       maxLength={80}
                       disabled={viewerOnly}
-                      placeholder={row.scope.perLibrary ? `${sourceTitle} {library}` : sourceTitle}
+                      placeholder={libraryTitle ? `${sourceTitle} {library}` : sourceTitle}
                       value={row.name ?? ""}
                       onChange={(e) =>
                         onChange({ ...row, name: e.currentTarget.value || undefined })
                       }
                     />
                   </Line>
-                ) : null}
               </Section>
               {ctx.library === null &&
               source &&

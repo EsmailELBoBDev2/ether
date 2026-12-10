@@ -207,9 +207,6 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		r := &rule{Row: row.ID, RowID: row.ID, Source: row.Source.Kind, Mode: place.Mode, Slot: place.Position,
 			MinSlot: place.NotAbove, MaxSlot: place.NotBelow, MaxDaysPerWeek: place.DaysPerWeek, When: place.When,
 			Look: look, Layer: layer, Order: i, Name: row.Name, row: &p.Rows[i], audience: place.Audience}
-		if r.Source == core.RowSourceSeasonal {
-			r.Name = "" // the active collection names the slot
-		}
 		switch place.Mode {
 		case core.PlacementPinned:
 			r.Status = "always"
@@ -248,7 +245,7 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		if row.Source.Kind == KindPickedByEther {
 			continue
 		}
-		if row.PickedHub != "" {
+		if row.PickedHub != "" && len(row.Scope.Libraries) == 0 && !row.Scope.PerLibrary {
 			pl.picked[core.RowPlacementHub(row.PickedHub)] = r
 			continue
 		}
@@ -269,7 +266,7 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 			pl.derived = append(pl.derived, r)
 		} else if plain && pl.bySrc[skey] == nil {
 			pl.bySrc[skey] = r
-		} else if !isAvailabilityKind(row.Source.Kind) {
+		} else if !isPreparedHomeTitleSource(row.Source.Kind) {
 			r.Derived = true
 			pl.derived = append(pl.derived, r)
 		}

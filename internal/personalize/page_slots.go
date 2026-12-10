@@ -433,7 +433,7 @@ func (pl *pagePlan) canFillSuggestion(row core.HomeRow, user int64, hc core.HubC
 		if p.Gate == "audience" {
 			continue
 		}
-		if p.Source == src && (p.row == nil || p.row.PickedHub == "") {
+		if p.Source == src && (p.row == nil || p.row.PickedHub == "" || core.RowPlacementHub(p.row.PickedHub) == hub) {
 			return false
 		}
 		hasSlot = hasSlot || p.Source == KindPickedByEther && p.active(user, hc)

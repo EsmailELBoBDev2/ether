@@ -96,7 +96,7 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 			fill = &resolved
 		}
 		base := e.pageRowBase(ctx, fill, m, owner)
-		if base == nil || len(base.items) == 0 && len(base.typed) == 0 {
+		if base == nil {
 			continue
 		}
 		if pl.key != core.PageHome || len(row.Scope.Libraries) == 0 && !row.Scope.PerLibrary {
@@ -110,6 +110,9 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 			for i, lib := range libs {
 				if i >= core.MaxRowsPerLibraryRow {
 					break
+				}
+				if scopedLibrary != 0 && scopedLibrary != lib.ID {
+					continue
 				}
 				items := e.libraryItems(ctx, base, lib, row.Source.Kind, plugin)
 				if len(items) == 0 {
@@ -230,7 +233,7 @@ func pageCandRow(r *rule, base *pageRowBase, items []candItem, library, id, sour
 			}
 		}
 	}
-	if r.Source == core.RowSourceSeasonal && strings.HasPrefix(r.seasonalCollection, seasonalTemplateRef) {
+	if r.Name == "" && r.Source == core.RowSourceSeasonal && strings.HasPrefix(r.seasonalCollection, seasonalTemplateRef) {
 		c.titleMessage = rowtext.Label(title)
 	}
 	if base.hub != nil {
@@ -344,17 +347,31 @@ func (e *Engine) pageRowBase(ctx context.Context, row *core.Row, m *userModel, o
 		if m == nil {
 			return nil
 		}
+		var base *pageRowBase
+		var seen map[core.RatingKey]bool
 		for _, c := range m.rows {
-			if c.kind == kind {
+			if c.kind == kind && (row.PickedHub == "" || hubStem(row.PickedHub) == c.id) {
 				items, typed := c.items, c.typed
 				if c.relaxed != nil {
 					// A row the owner placed: the language gate only re-ranks it.
 					items, typed = c.relaxed, c.relaxedTyped
 				}
-				return &pageRowBase{kind: kind, title: c.title, reason: c.reason, items: items, typed: typed, keepOrder: c.keepOrder, source: c.source}
+				if !row.Scope.PerLibrary || !infoFor(kind).dynamic || row.PickedHub != "" {
+					return &pageRowBase{kind: kind, title: c.title, reason: c.reason, items: items, typed: typed, keepOrder: c.keepOrder, source: c.source}
+				}
+				if base == nil {
+					base = &pageRowBase{kind: kind, reason: c.reason, keepOrder: c.keepOrder, source: c.source}
+					seen = make(map[core.RatingKey]bool)
+				}
+				for _, item := range items {
+					if !seen[item.t.Key] {
+						seen[item.t.Key] = true
+						base.items = append(base.items, item)
+					}
+				}
 			}
 		}
-		return nil
+		return base
 	}
 	fromList := func(kind, list, reason string, types ...core.MediaType) *pageRowBase {
 		b := &pageRowBase{kind: kind, reason: reason, typed: map[core.MediaType][]candItem{}, keepOrder: true}
@@ -397,6 +414,8 @@ func (e *Engine) pageRowBase(ctx context.Context, row *core.Row, m *userModel, o
 		} else if base = fromModel(KindAiringToday); base == nil {
 			base = fromList(KindAiringToday, "airing_today", "New episode today", core.TypeShow)
 		}
+	case KindLibraryPlaylists:
+		base = &pageRowBase{kind: src.Kind, keepOrder: true}
 	case KindCountry:
 		base = e.originRow(ctx, src)
 	case KindWorld:
@@ -509,7 +528,11 @@ func (e *Engine) homeShelfRows(ctx context.Context, pl *pagePlan, r *rule, user 
 	var merged []candItem
 	seen := map[core.RatingKey]bool{}
 	var title string
-	for _, lib := range pl.scopeLibraries(r.row, user, []string{core.CapShelves}) {
+	libs := pl.scopeLibraries(r.row, user, []string{core.CapShelves})
+	if r.row.Scope.PerLibrary {
+		libs = libs[:min(len(libs), core.MaxRowsPerLibraryRow)]
+	}
+	for _, lib := range libs {
 		for _, cand := range plugin(ctx, lib.ID) {
 			if src, param := sourceOf(cand.HubID, cand.Kind); src != SourceShelf || param != key {
 				continue

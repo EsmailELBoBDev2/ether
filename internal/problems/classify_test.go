@@ -239,3 +239,17 @@ func TestFixesCoverEveryCause(t *testing.T) {
 		t.Fatalf("debrid outage fix = %+v", got)
 	}
 }
+
+func TestBlockedReleaseSignal(t *testing.T) {
+	at := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	sig := BlockedReleaseSignal(at, "rel-9", "Dune.2021.2160p.WEB-DL", "Dune", 42, "Fake", 1, 2)
+	if sig.Category != CategoryReports || sig.Cause != CauseReleaseBlocked || sig.Subject != "rel-9" || sig.Severity != SeverityInfo {
+		t.Fatalf("signal = %+v", sig)
+	}
+	if sig.Title != "Bad release blocked: Dune" || !strings.Contains(sig.Summary, "Fake") || !strings.Contains(sig.Summary, "1 stream(s) switched") || !strings.Contains(sig.Summary, "2 stream(s) kept playing") {
+		t.Fatalf("title %q summary %q", sig.Title, sig.Summary)
+	}
+	if got := BlockedReleaseSignal(at, "rel-9", "Dune.2021.2160p.WEB-DL", "", 0, "", 0, 0); got.Title != "Bad release blocked: Dune.2021.2160p.WEB-DL" || got.Summary != "Blocked from the console" {
+		t.Fatalf("no title: %q %q", got.Title, got.Summary)
+	}
+}

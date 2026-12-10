@@ -44,6 +44,7 @@ const (
 	CauseNodeLost       = "node-lost"
 	CausePluginJob      = "plugin-job"
 	CauseViewerReported = "viewer-report"
+	CauseReleaseBlocked = "release-blocked"
 )
 
 // sharedCauses take the most recent situation of the same cause when a
@@ -476,6 +477,36 @@ func ReportSignal(at time.Time, viewerID int64, viewer, releaseID, releaseName, 
 	}
 	if note != "" {
 		sig.Summary += " “" + note + "”"
+	}
+	return sig
+}
+
+// BlockedReleaseSignal records the owner's Bad release button: the release
+// is blocked, so the situation is a resolved record kept with the viewers'
+// reports.
+func BlockedReleaseSignal(at time.Time, releaseID, releaseName, title string, ratingKey int64, reason string, switched, kept int) Signal {
+	sig := Signal{
+		At:        at,
+		Category:  CategoryReports,
+		Cause:     CauseReleaseBlocked,
+		Subject:   releaseID,
+		Title:     "Bad release blocked: " + cmp.Or(title, releaseName, "a release"),
+		Severity:  SeverityInfo,
+		Summary:   "Blocked from the console",
+		TitleName: title,
+		RatingKey: ratingKey,
+		ReleaseID: releaseID,
+		Details:   Details{Release: releaseName},
+		Terms:     []string{releaseID, title},
+	}
+	if reason != "" {
+		sig.Summary += ": " + reason
+	}
+	if switched > 0 {
+		sig.Summary += fmt.Sprintf(" · %d stream(s) switched to another version", switched)
+	}
+	if kept > 0 {
+		sig.Summary += fmt.Sprintf(" · %d stream(s) kept playing", kept)
 	}
 	return sig
 }

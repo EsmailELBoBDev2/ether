@@ -45,6 +45,8 @@ func Fixes(s Situation) []Fix {
 		return []Fix{{ID: "open-history", Href: "/activity/history"}, {ID: "try-another-version"}}
 	case CauseViewerReported:
 		return []Fix{{ID: "block-release"}, {ID: "dismiss-report"}}
+	case CauseReleaseBlocked:
+		return []Fix{{ID: "check-blocklist", Href: "/releases/blocklist"}}
 	case CauseBackupFailed:
 		return []Fix{{ID: "check-backups", Href: "/maintenance/backups"}}
 	case CauseDiskLow:

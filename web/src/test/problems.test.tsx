@@ -91,14 +91,14 @@ describe("Problems health row", () => {
 describe("Problems page", () => {
   it("lists open problems in plain words and filters them", async () => {
     const { fake } = renderApp("/problems", { problems: [outage] });
-    const list = await screen.findByRole("list", { name: "Problems" });
+    const list = await screen.findByRole("list", { name: "Sources" });
     const row = within(list).getByRole("button", { name: /Indexer NZBGeek is down/ });
     expect(within(row).getByText(decisionErrorSummary(outage.lastError))).toBeInTheDocument();
     expect(within(row).getByText("Sources")).toBeInTheDocument();
     expect(within(row).getByText("3 times")).toBeInTheDocument();
     expect(within(row).getByText("2 viewers affected")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Viewer reports" }));
+    fireEvent.click(screen.getByRole("button", { name: "Bad releases" }));
     expect(await screen.findByText("Nothing matches these filters")).toBeInTheDocument();
     expect(calls(fake, "GET", "/problems/?status=open&category=reports").length).toBe(1);
 

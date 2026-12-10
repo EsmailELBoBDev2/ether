@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/sessions"
@@ -58,7 +59,20 @@ func validStreamMessage(text string) (string, bool) {
 // Activity. A stop hands the text to Plex as the termination reason.
 func (a *App) sendStreamMessage(ctx context.Context, actorID int64, s *core.PlaySession, text string, stop bool) streamMessageResult {
 	out := streamMessageResult{Streams: 1, Found: true}
-	reached := a.messagePlayback(ctx, s.ID, s.UserID, actorID, text, "message")
+	var reached []frontend.Session
+	if stop {
+		// Stop first: Jellyfin Web would close a message shown before it.
+		if a.frontends != nil && a.frontends.broker != nil {
+			reached = a.frontends.broker.PlaybackSessions(s.ID)
+		}
+		if err := a.stopThenMessage(ctx, s.ID, s.UserID, actorID, text, "message", func() error {
+			return a.stopOwnerSessionWithReason(ctx, s.ID, text)
+		}); err == nil {
+			out.Stopped = 1
+		}
+	} else {
+		reached = a.messagePlayback(ctx, s.ID, s.UserID, actorID, text, "message", false)
+	}
 	plex := string(s.Client.Protocol) == "plex"
 	shown := false
 	for _, r := range reached {
@@ -72,11 +86,6 @@ func (a *App) sendStreamMessage(ctx context.Context, actorID int64, s *core.Play
 		out.Plex = 1
 	} else if shown {
 		out.Shown = 1
-	}
-	if stop {
-		if err := a.stopOwnerSessionWithReason(ctx, s.ID, text); err == nil {
-			out.Stopped = 1
-		}
 	}
 	return out
 }

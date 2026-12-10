@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -84,29 +85,61 @@ func (a *App) enforceViewerLimits(ctx context.Context, from, now time.Time) {
 				a.stopForLimit(ctx, viewerID, act)
 				continue
 			}
-			a.messagePlayback(ctx, act.StreamID, viewerID, 0, act.Message, "warning")
+			a.messagePlayback(ctx, act.StreamID, viewerID, 0, act.Message, "warning", false)
 		}
 	}
 }
 
-// stopForLimit shows the stop message where the app can show one, then
-// stops the stream through the owner stop path, which hands the same text
-// to Plex as the termination reason.
+// stopForLimit stops the stream through the owner stop path, which hands
+// the text to Plex as the termination reason, then shows it where the app
+// can show one.
 func (a *App) stopForLimit(ctx context.Context, viewerID int64, act safety.LimitAction) {
-	a.messagePlayback(ctx, act.StreamID, viewerID, 0, act.Message, "warning")
-	_ = a.terminateSession(ctx, act.StreamID, "safety", act.Limit, act.Message)
+	a.stopThenMessage(ctx, act.StreamID, viewerID, 0, act.Message, "warning", func() error {
+		return a.terminateSession(ctx, act.StreamID, "safety", act.Limit, act.Message)
+	})
+}
+
+// stopMessageDelay lets a player leave its playback screen before a stop's
+// reason arrives. Jellyfin Web closes an open dialog when playback stops
+// (its way back out of the player), so a message sent first is never seen
+// and the player stays on a black screen.
+const stopMessageDelay = 1500 * time.Millisecond
+
+// stopThenMessage runs stop, then shows text, kept up until dismissed, on
+// the sessions that were playing playID. It returns stop's error.
+func (a *App) stopThenMessage(ctx context.Context, playID string, viewerID, actorID int64, text, kind string, stop func() error) error {
+	text = strings.TrimSpace(text)
+	var targets []frontend.Session
+	if a != nil && a.frontends != nil && a.frontends.broker != nil {
+		targets = a.frontends.broker.PlaybackSessions(playID)
+	}
+	err := stop()
+	if text == "" || len(targets) == 0 {
+		return err
+	}
+	vela := slices.ContainsFunc(targets, func(s frontend.Session) bool { return s.Protocol == "vela" })
+	time.AfterFunc(stopMessageDelay, func() {
+		bg := context.WithoutCancel(ctx)
+		a.frontends.broker.MessageSessions(bg, targets, actorID, text, true)
+		if vela {
+			a.alertViewer(viewerID, kind, text)
+		}
+	})
+	return err
 }
 
 // messagePlayback shows text on one stream (a playback ID from owner
 // Activity): a DisplayMessage in Jellyfin and Emby, a display_message in
 // Silo, and an in-app alert in Vela. Plex apps cannot show it. actorID is
-// the owner sending it, 0 for the server. It returns the streams reached.
-func (a *App) messagePlayback(ctx context.Context, playID string, viewerID, actorID int64, text, kind string) []frontend.Session {
+// the owner sending it, 0 for the server. sticky keeps it up until dismissed
+// (a stop's reason); otherwise Jellyfin and Emby show a brief toast. It
+// returns the streams reached.
+func (a *App) messagePlayback(ctx context.Context, playID string, viewerID, actorID int64, text, kind string, sticky bool) []frontend.Session {
 	text = strings.TrimSpace(text)
 	if a == nil || text == "" || a.frontends == nil || a.frontends.broker == nil {
 		return nil
 	}
-	reached := a.frontends.broker.MessagePlayback(ctx, playID, actorID, text)
+	reached := a.frontends.broker.MessagePlaybackSticky(ctx, playID, actorID, text, sticky)
 	for _, s := range reached {
 		if s.Protocol == "vela" {
 			a.alertViewer(viewerID, kind, text)

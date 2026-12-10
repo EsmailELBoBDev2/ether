@@ -1579,6 +1579,10 @@ type Command struct {
 	Position            time.Duration
 	StreamIndex         int
 	Message             string
+	// Sticky asks the app to keep a message up until it is dismissed (a
+	// stop's reason). Otherwise apps that can show it briefly, like
+	// Jellyfin Web's toast, do so without covering the picture.
+	Sticky              bool
 	ControllerSessionID string
 }
 type Event struct {

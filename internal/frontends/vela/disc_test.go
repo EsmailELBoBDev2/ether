@@ -479,6 +479,22 @@ func TestDiscSessionFormatHintPrefersRequestedVersion(t *testing.T) {
 	if got != disc.HDMV {
 		t.Fatalf("requested Blu-ray hint = %q, want hdmv (cached title offer is DVD)", got)
 	}
+	i.host.Capabilities = frontendtest.Capabilities{}
+	title := frontend.Title{Key: item, Type: frontend.TypeMovie}
+	viewer := &frontend.Viewer{ID: 1}
+	projected := object{}
+	request := httptest.NewRequest(http.MethodGet, "/vela/v0/titles/"+ids.RatingKeyGUID(item), nil)
+	i.projectDiscVersion(request, projected, viewer, title)
+	meta, ok := projected["disc"].(frontend.TitleDisc)
+	if !ok || meta.Format != "bluray" || meta.VersionID != "" || meta.MenuFormat != "" {
+		t.Fatalf("unverified title disc must allow another backup: %+v", projected)
+	}
+	projected = object{}
+	i.projectDisc(projected, viewer.ID, title.Key)
+	meta, ok = projected["disc"].(frontend.TitleDisc)
+	if !ok || meta.MenuFormat != disc.HDMV {
+		t.Fatalf("cached title disc should advertise HDMV: %+v", projected)
+	}
 }
 
 func TestDiscSessionInheritsNegotiatedCapabilitiesAndViewport(t *testing.T) {

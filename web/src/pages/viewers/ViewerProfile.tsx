@@ -392,13 +392,7 @@ function ExperienceLink({ viewer }: { viewer: ViewerDetail }) {
 function Activity({ viewer }: { viewer: ViewerDetail }) {
   const recent = viewer.recent ?? [];
   if (recent.length === 0)
-    return (
-      <EmptyState
-        icon={<History />}
-        title={t("Nothing watched recently")}
-        description={t("Plays, finishes and abandons appear here as they happen.")}
-      />
-    );
+    return <EmptyState icon={<History />} title={t("Nothing watched recently")} />;
   return (
     <div className="overflow-auto rounded-xl border border-border bg-surface">
       <table className="w-full text-left">

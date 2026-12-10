@@ -1,12 +1,11 @@
 import { Badge, Button, EmptyState, toast } from "@braedonsaunders/appkit-ui";
 import { History, RotateCcw } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Section } from "../../components/layout";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { viewerName } from "../../components/pickers";
-import { t, tx } from "../../i18n";
+import { t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
 import type { Viewer } from "../../lib/contract";
 import { useAsync } from "../../lib/hooks";
@@ -121,18 +120,6 @@ export function ViewerPlayback({ viewer }: { viewer: Viewer }) {
               {custom ? t("Custom for this viewer") : t("Uses default")}
             </Badge>
           </div>
-          <p className="mt-0.5 text-sm text-fg-muted">
-            {custom
-              ? t("These choices replace the defaults for this viewer.")
-              : tx("Follows {link}. Change anything below to give {name} their own.", {
-                  link: (
-                    <Link to="/playback/audio" className="font-medium text-primary hover:underline">
-                      {t("Playback")}
-                    </Link>
-                  ),
-                  name,
-                })}
-          </p>
         </div>
         {custom ? (
           <Button variant="outline" size="sm" disabled={busy} onClick={() => void restoreDefault()}>
@@ -154,12 +141,7 @@ export function ViewerPlayback({ viewer }: { viewer: Viewer }) {
         )}
       >
         {memory.length === 0 ? (
-          <EmptyState
-            icon={<History />}
-            title={t("No remembered choices")}
-            description={t("Show-specific audio and subtitle picks appear here.")}
-            className="py-6"
-          />
+          <EmptyState icon={<History />} title={t("No remembered choices")} className="py-6" />
         ) : (
           <ul className="divide-y divide-border">
             {memory.map((m) => (

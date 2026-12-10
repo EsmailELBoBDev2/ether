@@ -1,3 +1,4 @@
+import { FrontendAPIKeys } from "../apps/APIKeysSection";
 import { ArrReleasePolicy } from "../libraries/ArrReleasePolicy";
 import { Plug, Plus } from "lucide-react";
 import { librariesApi } from "../libraries/api";
@@ -85,6 +86,7 @@ export type ServiceTab =
   | "betterposters"
   | "rpdb"
   | "custom"
+  | "api-keys"
   | "overview"
   | "tmdb"
   | "trakt"
@@ -103,6 +105,7 @@ const BUILTIN_SUBTITLES = ["opensubtitles", "subdl", "subsource"] as const;
 
 const TAB_ORDER: ServiceTab[] = [
   "overview",
+  "api-keys",
   "postersplus",
   "xrdb",
   "betterposters",
@@ -142,6 +145,7 @@ export function integrationTabs(
     rpdb: "RPDB",
     custom: t("Custom posters"),
     overview: t("Overview"),
+    "api-keys": t("API keys"),
     tmdb: "TMDB",
     trakt: "Trakt",
     simkl: "Simkl",
@@ -156,12 +160,12 @@ export function integrationTabs(
     remuxdb: "RemuxDB",
   };
   const rest = [
-    ...TAB_ORDER.filter((key) => key !== "overview" && (key === "plexservers" || enabled[key])).map(
-      (key) => ({
-        key,
-        label: labels[key],
-      }),
-    ),
+    ...TAB_ORDER.filter(
+      (key) => key !== "overview" && (key === "plexservers" || key === "api-keys" || enabled[key]),
+    ).map((key) => ({
+      key,
+      label: labels[key],
+    })),
     ...plugins,
   ].sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
   return [{ key: "overview", label: labels.overview }, ...rest];
@@ -1276,6 +1280,7 @@ export function ConnectedServices({
           </IntegrationTab>
         </div>
       ) : null}
+      {tab === "api-keys" ? <FrontendAPIKeys /> : null}
       <OwnerPosters locked={locked} tab={tab} onEnabled={setPosterFlowEnabled}>
         {(ownerPosters) => (
           <PosterAccounts locked={locked} tab={tab} onEnabled={setPosterFlags}>

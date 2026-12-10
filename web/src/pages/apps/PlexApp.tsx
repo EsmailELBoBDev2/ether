@@ -564,16 +564,6 @@ export function PlexApp({
       {active === "remote" ? (
         <>
           <PlexStatus remote={dashboard?.sections?.remote} />
-          <SettingsSection title={t("Network")}>
-            <SettingsRow
-              title={t("Addresses for every app")}
-              description={
-                <Link className="underline" to="/apps/overview">
-                  {t("Away from home")}
-                </Link>
-              }
-            />
-          </SettingsSection>
           {publicUrlEnv.data ? (
             <SettingsSection title={remote.title} description={remote.description}>
               <PublicUrlEnvironmentNote env={publicUrlEnv.data} />

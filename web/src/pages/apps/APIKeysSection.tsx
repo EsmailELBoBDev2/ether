@@ -1,6 +1,8 @@
 import { Button, Input, SettingsSection, confirmDialog } from "@braedonsaunders/appkit-ui";
 import { Plus } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { PageSubtabs } from "../../components/layout";
 import { CopyButton } from "../../components/CopyButton";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
@@ -20,8 +22,32 @@ interface CreatedFrontendAPIKey extends FrontendAPIKey {
   secret: string;
 }
 
+export function FrontendAPIKeys() {
+  const [search, setSearch] = useSearchParams();
+  const id = search.get("app") === "emby" ? "emby" : "jellyfin";
+  return (
+    <div className="space-y-4">
+      <PageSubtabs
+        active={id}
+        ariaLabel={t("API keys")}
+        tabs={[
+          { key: "jellyfin", label: t("Jellyfin") },
+          { key: "emby", label: t("Emby") },
+        ]}
+        onSelect={(key) =>
+          setSearch((previous) => {
+            previous.set("app", key);
+            return previous;
+          })
+        }
+      />
+      <APIKeysSection key={id} id={id} />
+    </div>
+  );
+}
+
 /** List, create, and revoke controls for Jellyfin and Emby owner API keys. */
-export function APIKeysSection({ id }: { id: "jellyfin" | "emby" }) {
+function APIKeysSection({ id }: { id: "jellyfin" | "emby" }) {
   const [keys, setKeys] = useState<FrontendAPIKey[] | null>(null);
   const [error, setError] = useState<unknown>();
   const [revoking, setRevoking] = useState<number>();
@@ -117,16 +143,16 @@ export function APIKeysSection({ id }: { id: "jellyfin" | "emby" }) {
 
   return (
     <>
-      <SettingsSection
-        title={t("API keys")}
-        description={t("Tools like Wizarr and Jellyseerr use API keys to act as the server owner.")}
-        footer={
-          <Button type="button" variant="outline" size="sm" onClick={openCreate}>
-            <Plus size={14} aria-hidden />
-            {t("Create key")}
-          </Button>
-        }
-      >
+      <SettingsSection>
+        <SettingsRow
+          title={t("API keys")}
+          control={
+            <Button type="button" variant="outline" size="sm" onClick={openCreate}>
+              <Plus size={14} aria-hidden />
+              {t("Create key")}
+            </Button>
+          }
+        />
         {error != null ? (
           <div className="px-5 py-4">
             <ErrorPanel error={error} />
@@ -210,6 +236,9 @@ export function APIKeysSection({ id }: { id: "jellyfin" | "emby" }) {
               void createKey();
             }}
           >
+            <p className="text-sm text-fg-muted">
+              {t("Tools like Wizarr and Jellyseerr use API keys to act as the server owner.")}
+            </p>
             <div className="space-y-2">
               <label htmlFor={`${id}-api-key-name`} className="block text-sm font-medium text-fg">
                 {t("Name")}

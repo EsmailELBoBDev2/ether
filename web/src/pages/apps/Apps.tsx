@@ -21,7 +21,6 @@ import { isPlainObject } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { LANViewer } from "./LANViewer";
 import { XtreamLogins } from "./XtreamLogins";
-import { APIKeysSection } from "./APIKeysSection";
 import { AwayFromHome } from "./AwayFromHome";
 import { PlexApp } from "./PlexApp";
 import { appLabel, appPath, appRank } from "./catalog";
@@ -1115,7 +1114,6 @@ function ProtocolSettings({
           />
         ) : null}
         {id === "jellyfin" && !hidden ? <JellyfinWebClient /> : null}
-        {(id === "jellyfin" || id === "emby") && !hidden ? <APIKeysSection id={id} /> : null}
         {id === "xtream" && info?.enabled ? <XtreamLogins /> : null}
         {id.startsWith("plugin:") &&
         info?.enabled &&
@@ -1355,12 +1353,7 @@ export default function Apps() {
                 </Link>
               </p>
             ) : null}
-            <SettingsSection
-              title={t("Apps")}
-              description={t(
-                "Turn apps on or off, copy their address, or open an app to set up devices and ports.",
-              )}
-            >
+            <SettingsSection>
               <div className="divide-y divide-border">
                 {apps.map((info) => (
                   <AppOverviewRow

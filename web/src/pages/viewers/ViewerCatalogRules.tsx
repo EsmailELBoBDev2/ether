@@ -60,12 +60,7 @@ export function ViewerCatalogRules({ id, region }: { id: number; region: string 
     }
   };
   return (
-    <SettingsSection
-      title={t("Catalogue rules")}
-      description={t(
-        "Choose which catalogue rules this viewer uses. Parental controls always apply.",
-      )}
-    >
+    <SettingsSection title={t("Catalogue rules")}>
       {data.policy.broken ? (
         <p role="alert" className="text-sm text-danger">
           {t(

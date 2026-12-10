@@ -244,13 +244,7 @@ export function PlayHistory({
           ]}
         />
       ) : (
-        <EmptyState
-          icon={<HistoryIcon />}
-          title={t("No plays yet")}
-          description={t(
-            "History starts when Ether observes playback. There are no recorded plays in this period.",
-          )}
-        />
+        <EmptyState icon={<HistoryIcon />} title={t("No plays yet")} />
       )}
       {drawer}
     </>

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -417,6 +418,14 @@ func TestUpdateRootPathResetsDeviceAndValidatesPaths(t *testing.T) {
 	}
 	if got.Path != newPath || got.DeviceID != "" || got.DirTimesUnreliable {
 		t.Fatalf("UpdateRootPath did not reset device metadata: %+v", got)
+	}
+	if runtime.GOOS == "windows" {
+		for _, folder := range []string{`C:\`, `\\server\share`} {
+			got, err := svc.CreateRoot(ctx, 7, folder)
+			if err != nil || got.Path != folder {
+				t.Fatalf("CreateRoot(%q) = %+v, %v", folder, got, err)
+			}
+		}
 	}
 }
 

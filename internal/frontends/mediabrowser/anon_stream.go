@@ -556,7 +556,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 			}
 			if jellyfinStatic && strings.EqualFold(session.Device.Client, "Findroid") && strings.HasPrefix(session.MediaPath, "/sessions/media/") &&
 				strings.HasSuffix(session.MediaPath, "/master.m3u8") && !strings.ContainsAny(session.MediaPath, "\r\n?#") {
-				url := clientnet.RedirectPath(requestRedirectPrefix(r, i.host.Origin), "", session.MediaPath)
+				url := clientnet.RedirectPath(requestRedirectPrefix(r, i.host.Origin), "", videoHLSURL(r.PathValue("id"), session.MediaPath))
 				http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 				return
 			}
@@ -581,7 +581,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 					break
 				}
 			}
-			url := clientnet.RedirectPath(requestRedirectPrefix(r, i.host.Origin), "", session.MediaPath)
+			url := clientnet.RedirectPath(requestRedirectPrefix(r, i.host.Origin), "", videoHLSURL(r.PathValue("id"), session.MediaPath))
 			http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 			return
 		}
@@ -599,6 +599,9 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 	if !explicitSession && format == frontend.StreamDirect && directFilePath(url) {
 		serveMedia(url)
 		return
+	}
+	if format == frontend.StreamHLS {
+		url = videoHLSURL(r.PathValue("id"), url)
 	}
 	url = clientnet.RedirectPath(requestRedirectPrefix(r, i.host.Origin), "", url)
 	http.Redirect(w, r, url, http.StatusTemporaryRedirect)

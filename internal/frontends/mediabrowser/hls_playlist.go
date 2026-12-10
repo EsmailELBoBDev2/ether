@@ -13,15 +13,31 @@ import (
 
 var playlistURIAttribute = regexp.MustCompile(`([:,]URI=")([^"]*)"`)
 
-// Infuse can resolve playlist references against the original video URL even
-// after a redirect. Anchor them to the public broker path, retaining the same
-// grant and rendition without relying on the player's choice of base URL.
+// Keep the existing layout for clients already using scoped broker URLs.
 func (i *instance) serveSessionMedia(w http.ResponseWriter, r *http.Request) {
+	parts := strings.SplitN(r.URL.Path, "/", 6)
+	if len(parts) != 6 {
+		i.serveHLSPlaylist(w, r, nil)
+		return
+	}
+	prefix := requestRedirectPrefix(r, i.host.Origin)
+	base := url.URL{Path: clientnet.RedirectPath(prefix, "", r.URL.Path)}
+	scope := clientnet.RedirectPath(prefix, "", strings.Join(parts[:5], "/")+"/")
+	i.serveHLSPlaylist(w, r, func(body string) string {
+		return rewritePlaylistURIs(body, func(raw string) string {
+			if target := localPlaylistTarget(raw, &base, scope); target != nil {
+				return target.String()
+			}
+			return raw
+		})
+	})
+}
+
+func (i *instance) serveHLSPlaylist(w http.ResponseWriter, r *http.Request, rewrite func(string) string) {
 	if i.protocol == "emby" {
 		i.embyMediaHeaders(w, r)
 	}
-	parts := strings.SplitN(r.URL.Path, "/", 6)
-	if len(parts) != 6 || !strings.HasSuffix(parts[5], ".m3u8") {
+	if rewrite == nil || !strings.HasSuffix(r.URL.Path, ".m3u8") {
 		i.host.Sessions.ServeMedia(w, r)
 		return
 	}
@@ -32,10 +48,7 @@ func (i *instance) serveSessionMedia(w http.ResponseWriter, r *http.Request) {
 			// The original length doesn't describe the rewritten GET body.
 			w.Header().Del("Content-Length")
 		} else if bytes.HasPrefix(playlist.body.Bytes(), []byte("#EXTM3U")) {
-			prefix := requestRedirectPrefix(r, i.host.Origin)
-			base := url.URL{Path: clientnet.RedirectPath(prefix, "", r.URL.Path)}
-			scope := clientnet.RedirectPath(prefix, "", strings.Join(parts[:5], "/")+"/")
-			body := rootSessionPlaylist(playlist.body.String(), &base, scope)
+			body := rewrite(playlist.body.String())
 			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 			w.WriteHeader(playlist.status)
 			_, _ = w.Write([]byte(body))
@@ -46,18 +59,19 @@ func (i *instance) serveSessionMedia(w http.ResponseWriter, r *http.Request) {
 	_, _ = playlist.body.WriteTo(w)
 }
 
-func rootSessionPlaylist(body string, base *url.URL, scope string) string {
-	resolve := func(raw string) string {
-		ref, err := url.Parse(raw)
-		if err != nil || ref.IsAbs() || ref.Host != "" || strings.HasPrefix(raw, "/") || ref.Path == "" {
-			return raw
-		}
-		target := base.ResolveReference(ref)
-		if !strings.HasPrefix(target.Path, scope) {
-			return raw
-		}
-		return target.String()
+func localPlaylistTarget(raw string, base *url.URL, scope string) *url.URL {
+	ref, err := url.Parse(raw)
+	if err != nil || ref.IsAbs() || ref.Host != "" || strings.HasPrefix(raw, "/") || ref.Path == "" {
+		return nil
 	}
+	target := base.ResolveReference(ref)
+	if !strings.HasPrefix(target.Path, scope) {
+		return nil
+	}
+	return target
+}
+
+func rewritePlaylistURIs(body string, resolve func(string) string) string {
 	lines := strings.Split(body, "\n")
 	for n, line := range lines {
 		trimmed := strings.TrimSpace(line)

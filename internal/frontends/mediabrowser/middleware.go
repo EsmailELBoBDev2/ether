@@ -155,6 +155,11 @@ func isSensitiveAuthRoute(pattern string) bool {
 }
 
 func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Handler {
+	switch rt.Pattern {
+	case videoHLSSegments, videoHLSLegacy, videoHLSJoined:
+		return next
+	}
+
 	// Never sample hand-off request or response secrets in support recordings.
 	if rt.Pattern == "/Ether/WebSignIn" {
 		return next
@@ -200,6 +205,13 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rt.Pattern == "/Videos/{id}/{name}" && r.URL.Query().Has(videoHLSGrant) {
+			switch strings.ToLower(r.PathValue("name")) {
+			case "master.m3u8", "main.m3u8":
+				i.serveVideoHLS(w, r)
+				return
+			}
+		}
 		if rt.Pattern == hlsRenditionAlias && hlsRenditionResource(r) == "" ||
 			anonymousStreamRoutes[rt] && rt.Pattern != hlsRenditionAlias && !validStreamAlias(r.PathValue("id"), r.PathValue("name")) {
 			mediaBrowserError(w, r, http.StatusNotFound)

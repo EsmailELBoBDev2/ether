@@ -28,13 +28,17 @@ func splitVideoMedia(value string) (session, grant, resource string, ok bool) {
 }
 
 func validVideoHLSResource(resource string) bool {
-	for _, dir := range strings.Split(path.Dir(resource), "/") {
-		if dir != "." && !hlsRenditionName.MatchString(dir) {
+	if strings.HasPrefix(resource, "/") || path.Clean(resource) != resource {
+		return false
+	}
+	dirs, name := path.Split(resource)
+	for dir := range strings.SplitSeq(strings.TrimSuffix(dirs, "/"), "/") {
+		if dir != "" && !hlsRenditionName.MatchString(dir) {
 			return false
 		}
 	}
-	return !strings.HasPrefix(resource, "/") && path.Clean(resource) == resource &&
-		hlsResourceName.MatchString(path.Base(resource))
+	// Live TV resources include encryption keys and init maps with no extension.
+	return hlsResourceName.MatchString(name) || dirs == "live/resource/" && hlsRenditionName.MatchString(name)
 }
 
 func videoHLSItem(item frontend.RatingKey, channel string) string {
@@ -50,6 +54,7 @@ func videoHLSItem(item frontend.RatingKey, channel string) string {
 func videoHLSReference(session, grant, resource, name string, query url.Values) string {
 	query.Set(videoHLSSession, session)
 	query.Set(videoHLSGrant, grant)
+	query.Del(videoHLSResource)
 	if strings.HasSuffix(resource, ".m3u8") {
 		query.Set(videoHLSResource, resource)
 	} else {
@@ -79,7 +84,8 @@ func (i *instance) serveVideoHLS(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	var session, grant, resource string
 	var ok bool
-	if legacy := r.PathValue("path"); legacy != "" {
+	legacy := r.PathValue("path")
+	if legacy != "" {
 		session, grant, resource, ok = splitVideoMedia(legacy)
 	} else {
 		session, grant = query.Get(videoHLSSession), query.Get(videoHLSGrant)
@@ -106,6 +112,10 @@ func (i *instance) serveVideoHLS(w http.ResponseWriter, r *http.Request) {
 	forward.URL.Path = "/sessions/media/" + session + "/" + grant + "/" + resource
 	forward.URL.RawPath = ""
 	forward.URL.RawQuery = query.Encode()
+	if legacy != "" {
+		i.serveSessionMedia(w, forward)
+		return
+	}
 	i.serveHLSPlaylist(w, forward, func(body string) string {
 		base := url.URL{Path: forward.URL.Path}
 		scope := "/sessions/media/" + session + "/" + grant + "/"

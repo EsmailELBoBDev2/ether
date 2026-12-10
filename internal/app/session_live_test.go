@@ -437,7 +437,7 @@ func TestSwiftfinLiveTVSequenceIPTVAndVirtual(t *testing.T) {
 			}
 			if ms["SupportsDirectPlay"] != false || ms["SupportsDirectStream"] != false || ms["SupportsTranscoding"] != true ||
 				ms["IsInfiniteStream"] != true || ms["ReadAtNativeFramerate"] != true || ms["RequiresOpening"] != true || ms["RequiresClosing"] != true ||
-				ms["Container"] != "ts" || ms["TranscodingContainer"] != "ts" || ms["TranscodingSubProtocol"] != "hls" || !strings.HasPrefix(transcodingURL, "/sessions/media/") {
+				ms["Container"] != "ts" || ms["TranscodingContainer"] != "ts" || ms["TranscodingSubProtocol"] != "hls" || !strings.HasPrefix(transcodingURL, "/Videos/"+channelGUID+"/master.m3u8?") {
 				t.Fatalf("%s %s live flags/container mismatch: %+v", proto, tcChan.ch.Kind, ms)
 			}
 			streams, _ := ms["MediaStreams"].([]any)
@@ -453,7 +453,7 @@ func TestSwiftfinLiveTVSequenceIPTVAndVirtual(t *testing.T) {
 			for _, prefix := range []string{mount, ""} {
 				// Step 3: Swiftfin opens the HLS URL under its server base, with query-only auth.
 				// Moonfin also appends TranscodingUrl to its configured server base (#1147).
-				playlistURL, err := url.Parse(prefix + transcodingURL + "?token=grant&api_key=grant")
+				playlistURL, err := url.Parse(prefix + transcodingURL + "&token=grant&api_key=grant")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -467,8 +467,15 @@ func TestSwiftfinLiveTVSequenceIPTVAndVirtual(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !strings.HasPrefix(segmentURL.Path, prefix+"/sessions/media/") {
+				if !strings.HasPrefix(segmentURL.Path, prefix+"/Videos/"+channelGUID+"/hls1/") {
 					t.Fatalf("%s %s segment path %q is outside playlist mount %q", proto, tcChan.ch.Kind, segmentURL.Path, prefix)
+				}
+				if naive := prefix + "/Videos/" + channelGUID + "/" + firstMediaURI(plW.Body.String()); naive != segmentURL.RequestURI() {
+					t.Fatalf("Infuse resolves to %q, RFC resolution gives %q", naive, segmentURL.RequestURI())
+				}
+				wrongItem := strings.Replace(segmentURL.RequestURI(), "/Videos/"+channelGUID+"/", "/Videos/unknown/", 1)
+				if w := requestPath("GET", wrongItem, "", false); w.Code != http.StatusNotFound {
+					t.Fatalf("wrong item accepted: %d", w.Code)
 				}
 				segW := requestPath("GET", segmentURL.RequestURI(), "", false)
 				if segW.Code != 200 || !strings.HasPrefix(segW.Body.String(), tcChan.wantSeg) {

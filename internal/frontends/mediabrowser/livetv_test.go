@@ -134,7 +134,7 @@ func TestLivePlaybackUsesAuthorizedChannelTarget(t *testing.T) {
 	if w := call(`{"IsPlayback":false}`); w.Code != 200 || !estimate || opened {
 		t.Fatal(w.Code, estimate, opened)
 	}
-	if w := call(`{"IsPlayback":true}`); w.Code != 200 || estimate || !opened || !strings.Contains(w.Body.String(), "/sessions/media/") {
+	if w := call(`{"IsPlayback":true}`); w.Code != 200 || estimate || !opened || !strings.Contains(w.Body.String(), "/Videos/") {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }
@@ -363,12 +363,12 @@ func TestSwiftfinLiveTVChannelsProgramsAndTune(t *testing.T) {
 			ms["Container"] != "ts" || ms["Protocol"] != "Http" || ms["IsRemote"] != false || ms["IsInfiniteStream"] != true ||
 			ms["ReadAtNativeFramerate"] != true || ms["SupportsDirectPlay"] != false || ms["SupportsDirectStream"] != false ||
 			ms["SupportsTranscoding"] != true || ms["SupportsProbing"] != true || ms["RequiresOpening"] != true || ms["RequiresClosing"] != true ||
-			ms["TranscodingUrl"] != "/sessions/media/session/grant/live/index.m3u8" || ms["TranscodingSubProtocol"] != "hls" || ms["TranscodingContainer"] != "ts" ||
+			ms["TranscodingUrl"] != videoHLSURL(channelID, "/sessions/media/session/grant/live/index.m3u8") || ms["TranscodingSubProtocol"] != "hls" || ms["TranscodingContainer"] != "ts" ||
 			len(streams) != 2 || ms["DefaultAudioStreamIndex"] != float64(1) {
 			t.Fatalf("%s live MediaSource mismatch: %+v", proto, ms)
 		}
 		openResp := call("POST", "/LiveStreams/Open?OpenToken="+channelID, string(reqBytes))
-		if openResp.Code != 200 || !strings.Contains(openResp.Body.String(), `"/sessions/media/session/grant/live/index.m3u8"`) {
+		if openResp.Code != 200 || !strings.Contains(openResp.Body.String(), videoHLSURL(channelID, "/sessions/media/session/grant/live/index.m3u8")) {
 			t.Fatal(proto, openResp.Code, openResp.Body.String())
 		}
 		closeResp := call("POST", "/LiveStreams/Close?liveStreamId=session", `{}`)

@@ -349,7 +349,7 @@ func TestStreamAliasChecksSessionItemAndOmitsCredential(t *testing.T) {
 	if w := call(6); w.Code != 404 || calls != 0 {
 		t.Fatal(w.Code, calls)
 	}
-	if w := call(5); w.Code != 307 || calls != 1 || w.Header().Get("Location") != "/jellyfin/sessions/media/session/scoped/index.m3u8" || strings.Contains(w.Header().Get("Location"), "secret") {
+	if w := call(5); w.Code != 307 || calls != 1 || w.Header().Get("Location") != "/jellyfin"+videoHLSURL(ids.RatingKeyGUID(5), "/sessions/media/session/scoped/index.m3u8") || strings.Contains(w.Header().Get("Location"), "secret") {
 		t.Fatal(w.Code, w.Header(), calls)
 	}
 }
@@ -705,7 +705,7 @@ func TestFindroidPlaybackInfoOffersSeekableHLSPath(t *testing.T) {
 		t.Fatalf("unexpected media source %+v", source)
 	}
 	alias := anonymousStream(inst, "jellyfin", 5, "", "&mediaSourceId="+item)
-	if alias.Code != http.StatusTemporaryRedirect || alias.Header().Get("Location") != "/jellyfin"+master || starts != 1 {
+	if alias.Code != http.StatusTemporaryRedirect || alias.Header().Get("Location") != "/jellyfin"+videoHLSURL(item, master) || starts != 1 {
 		t.Fatalf("static alias = %d %q, stream starts = %d", alias.Code, alias.Header().Get("Location"), starts)
 	}
 }

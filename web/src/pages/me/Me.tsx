@@ -17,6 +17,7 @@ import {
 import { hasContact } from "../../lib/contact";
 import { ConnectApps } from "./ConnectApps";
 import { YourContactInfo } from "./ContactInfo";
+import { MyKids } from "./MyKids";
 import { PortalTrakt } from "./PortalTrakt";
 import { SeasonalThemes } from "./SeasonalThemes";
 import { WatchTogether } from "./WatchTogether";
@@ -617,6 +618,7 @@ export default function Me() {
           <>
             <ServerOwnerCard contact={ownerContact} />
             <ConnectApps base="/me" token={token} />
+            <MyKids token={token} />
             <WatchTogether token={token} />
             <PortalTrakt token={token} />
             <SeasonalThemes token={token} />

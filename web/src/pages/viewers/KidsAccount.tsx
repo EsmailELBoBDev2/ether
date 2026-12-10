@@ -4,15 +4,16 @@ import {
   Button,
   Dialog,
   Input,
+  MultiSelect,
   Select,
   Switch,
   Textarea,
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { Hourglass, MessageSquare, Plus, Trash2 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { NumberInput } from "../../components/fields";
+import { ChipGroup, NumberInput } from "../../components/fields";
 import { SettingsRow } from "../../components/SettingsRow";
 import { localized, t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
@@ -58,7 +59,18 @@ export type WatchStatus = {
   breakUntil?: string;
 };
 
-export type ViewerSafety = { kids: KidsStatus; watch?: WatchStatus; changes?: string[] };
+/** One viewer named on a viewer page. */
+export type ViewerRef = { id: number; name: string };
+
+export type ViewerSafety = {
+  kids: KidsStatus;
+  watch?: WatchStatus;
+  changes?: string[];
+  /** Viewers linked as this Kids account's parents. */
+  parents?: ViewerRef[];
+  /** Kids this viewer is a parent of. */
+  parentOf?: ViewerRef[];
+};
 
 export type MessageResult = {
   streams: number;
@@ -190,12 +202,15 @@ export function KidsAccountRow({
   name,
   status,
   dirty,
+  hasParents = false,
   onChanged,
 }: {
   viewerId: number;
   name: string;
   status: KidsStatus | undefined;
   dirty: boolean;
+  /** The Kids account has parents, who lose access while it is off. */
+  hasParents?: boolean;
   onChanged: () => void | Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -318,6 +333,9 @@ export function KidsAccountRow({
               "Keep the other settings: removes only the kids tag filter. The rating limit, libraries, watch time and bedtime stay.",
             )}
           </li>
+          {hasParents ? (
+            <li>{t("Parents lose access to {name} while the Kids account is off.", { name })}</li>
+          ) : null}
         </ul>
       </Dialog>
     </>
@@ -577,6 +595,231 @@ export function LimitMessageRows({
   );
 }
 
+/**
+ * The bedtime switch and, when it is on, the school-night and weekend-night
+ * times, wake time, days and the stop at bedtime. between renders after the
+ * switch (the owner's page lists old allowed hours there).
+ */
+export function BedtimeRows({
+  policy,
+  onChange,
+  between,
+}: {
+  policy: SafetyPolicy;
+  onChange: (p: Partial<SafetyPolicy>) => void;
+  between?: ReactNode;
+}) {
+  const p = policy;
+  return (
+    <>
+      <SettingsRow
+        title={t("Bedtime")}
+        control={
+          <Switch
+            checked={!!p.bedtime}
+            onChange={(e) =>
+              onChange({
+                allowedHours: [],
+                bedtime: e.target.checked
+                  ? { time: "20:00", wakeTime: "06:00", timezone: p.timezone }
+                  : null,
+              })
+            }
+            aria-label={t("Bedtime")}
+          />
+        }
+      />
+      {between}
+      {p.bedtime ? (
+        <>
+          <SettingsRow
+            title={t("Bedtime on school nights")}
+            description={bedtimeNights(p).school}
+            control={
+              <input
+                type="time"
+                className="rounded border border-border bg-background px-3 py-2"
+                aria-label={t("Bedtime on school nights")}
+                required
+                value={p.bedtime.time}
+                onChange={(e) => onChange({ bedtime: { ...p.bedtime!, time: e.target.value } })}
+              />
+            }
+          />
+          <SettingsRow
+            title={t("Bedtime on weekend nights")}
+            description={bedtimeNights(p).weekend}
+            control={
+              <input
+                type="time"
+                className="rounded border border-border bg-background px-3 py-2"
+                aria-label={t("Bedtime on weekend nights")}
+                value={p.bedtime.weekendTime ?? ""}
+                onChange={(e) =>
+                  onChange({
+                    bedtime: { ...p.bedtime!, weekendTime: e.target.value || undefined },
+                  })
+                }
+              />
+            }
+          />
+          <SettingsRow
+            title={t("Wake time")}
+            control={
+              <input
+                type="time"
+                className="rounded border border-border bg-background px-3 py-2"
+                aria-label={t("Wake time")}
+                required
+                value={p.bedtime.wakeTime || "06:00"}
+                onChange={(e) => onChange({ bedtime: { ...p.bedtime!, wakeTime: e.target.value } })}
+              />
+            }
+          />
+          <SettingsRow
+            title={t("Days")}
+            description={t(
+              "Choose the days bedtime starts. With no days selected, it applies every day.",
+            )}
+            control={
+              <ChipGroup
+                ariaLabel={t("Days")}
+                options={[
+                  { value: 0, label: t("Sunday") },
+                  { value: 1, label: t("Monday") },
+                  { value: 2, label: t("Tuesday") },
+                  { value: 3, label: t("Wednesday") },
+                  { value: 4, label: t("Thursday") },
+                  { value: 5, label: t("Friday") },
+                  { value: 6, label: t("Saturday") },
+                ]}
+                value={p.bedtime.days ?? []}
+                onChange={(days) => onChange({ bedtime: { ...p.bedtime!, days } })}
+              />
+            }
+          />
+          <SettingsRow
+            title={t("Stop playback at bedtime")}
+            description={t("When off, what is playing at bedtime can finish.")}
+            control={
+              <Switch
+                checked={!!p.stopAtBedtime}
+                onChange={(e) => onChange({ stopAtBedtime: e.target.checked })}
+                aria-label={t("Stop playback at bedtime")}
+              />
+            }
+          />
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/** A viewer the parent picker can list. */
+type ParentCandidate = { id: number; title?: string; username?: string; isOwner?: boolean };
+
+/**
+ * The owner's parent picker on a Kids account: viewers who may change the
+ * kid's watch time, bedtime and messages from their own account page. Not
+ * the owner, the kid, or another Kids account. While the Kids account is
+ * off it only lists the parents kept, who have no access then.
+ */
+export function ParentsRow({
+  viewerId,
+  status,
+  parents,
+  viewers,
+  kids,
+  onChanged,
+}: {
+  viewerId: number;
+  status: KidsStatus | undefined;
+  parents: ViewerRef[];
+  viewers: ParentCandidate[] | undefined;
+  /** Viewer ids that are Kids accounts. */
+  kids: Set<number>;
+  onChanged: (next: ViewerSafety) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const on = status?.state === "kids";
+  if (!status || (!on && parents.length === 0)) return null;
+  const linked = new Set(parents.map((p) => p.id));
+  const options = [
+    ...parents
+      .filter((p) => !viewers?.some((v) => v.id === p.id))
+      .map((p) => ({ value: String(p.id), label: p.name })),
+    ...(viewers ?? [])
+      .filter((v) => linked.has(v.id) || (on && !v.isOwner && v.id !== viewerId && !kids.has(v.id)))
+      .map((v) => ({
+        value: String(v.id),
+        label: v.title || v.username || String(v.id),
+        description: v.title && v.username && v.title !== v.username ? v.username : undefined,
+      })),
+  ];
+  const save = async (next: string[]) => {
+    setBusy(true);
+    try {
+      onChanged(
+        await apiFetch<ViewerSafety>(`/safety/viewers/${viewerId}/parents`, {
+          method: "PUT",
+          body: JSON.stringify({ parents: next.map(Number) }),
+        }),
+      );
+      toast.success(t("Parents saved"));
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <SettingsRow
+      title={t("Parents")}
+      description={
+        on
+          ? t(
+              "Parents can change this kid's watch time, bedtime and messages from their own account page. Libraries and the Kids switch stay with you.",
+            )
+          : t("Parents have no access while the Kids account is off.")
+      }
+      control={
+        <div className="w-full min-w-0 sm:w-72">
+          <MultiSelect
+            value={parents.map((p) => String(p.id))}
+            onChange={(next) => void save(next)}
+            options={options}
+            ariaLabel={t("Parents")}
+            placeholder={t("Choose parents…")}
+            searchPlaceholder={t("Search…")}
+            noMatchesLabel={t("No matches")}
+            clearLabel={t("Clear")}
+            selectAllLabel={t("Select all")}
+            disabled={busy}
+          />
+        </div>
+      }
+    />
+  );
+}
+
+/** "Parent of": the kids a viewer is linked to as a parent. */
+export function ParentOfRow({ kids }: { kids: ViewerRef[] }) {
+  if (kids.length === 0) return null;
+  return (
+    <SettingsRow
+      title={t("Parent of")}
+      description={t(
+        "This viewer can change these kids' watch time, bedtime and messages from their own account page.",
+      )}
+      control={
+        <span className="text-sm" data-parent-of="">
+          {kids.map((k) => k.name).join(", ")}
+        </span>
+      }
+    />
+  );
+}
+
 /** Compose a message for one stream or all of a viewer's streams. */
 export function PlayerMessageDialog({
   open,
@@ -677,7 +920,8 @@ async function grantBonus(viewerId: number, minutes: number): Promise<WatchStatu
   }
 }
 
-function watchSummary(watch: WatchStatus): string {
+/** Today's watch time in one sentence. */
+export function watchSummary(watch: WatchStatus): string {
   const used = Math.floor(watch.usedSeconds / 60);
   const left = Math.ceil(watch.leftSeconds / 60);
   const text = watch.limited
@@ -695,7 +939,14 @@ function watchSummary(watch: WatchStatus): string {
     : text;
 }
 
-function BonusButtons({ busy, onBonus }: { busy: boolean; onBonus: (minutes: number) => void }) {
+/** The +15 min, +30 min and +1 h bonus time buttons. */
+export function BonusButtons({
+  busy,
+  onBonus,
+}: {
+  busy: boolean;
+  onBonus: (minutes: number) => void;
+}) {
   return (
     <div className="flex flex-wrap gap-2">
       {[15, 30, 60].map((m) => (

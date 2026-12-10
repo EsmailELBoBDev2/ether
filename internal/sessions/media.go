@@ -184,9 +184,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	// progressive stream in that case, using the same delivery checks.
 	encodeStaticVideo := false
 	if req.Format == frontend.StreamDirect && androidMediaBrowser(s.caps) {
-		if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil && s.decision.EncodesVideo(ps.Info) {
-			encodeStaticVideo = true
-			req.Format = frontend.StreamHTTP
+		if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil {
+			encodeStaticVideo = s.decision.EncodesVideo(ps.Info)
+			if encodeStaticVideo || s.decision.StripDolbyVision {
+				req.Format = frontend.StreamHTTP
+			}
 		}
 	}
 	if req.Format == frontend.StreamDirect {

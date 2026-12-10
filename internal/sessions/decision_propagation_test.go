@@ -237,9 +237,9 @@ func TestAndroidStaticStreamConvertsIncompatibleVideo(t *testing.T) {
 	broker.deps.Transcoder = tc
 	viewer := &core.Viewer{ID: 2}
 	device := core.Device{ID: "phone", Client: "Findroid", Platform: "Android"}
-	client := core.ClientCaps{Protocol: "jellyfin", Product: device.Client, Platform: device.Platform, ClientID: device.ID, MaxHeight: 1080}
+	client := core.ClientCaps{Protocol: "jellyfin", Product: device.Client, Platform: device.Platform, ClientID: clientKey("jellyfin", device), MaxHeight: 1080}
 	item := core.MovieKey(1)
-	p.sessions["source"] = &core.PlaySession{ID: "source", UserID: viewer.ID, ClientID: device.ID, Key: item, Client: client, Info: core.MediaInfo{
+	p.sessions["source"] = &core.PlaySession{ID: "source", UserID: viewer.ID, ClientID: client.ClientID, Key: item, Client: client, Info: core.MediaInfo{
 		Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10}},
 	}}
 	plan, err := broker.Plan(t.Context(), frontend.PlanRequest{Viewer: viewer, Device: device, Protocol: "jellyfin", Item: item, Caps: client, Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectPlay: true, DirectStream: true, SubtitleStream: -1}}})

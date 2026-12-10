@@ -118,7 +118,9 @@ func TestHealthRejectsListedRARGapBeforeNetworkWork(t *testing.T) {
 	if healthy || !errors.Is(err, ErrIncomplete) || !errors.Is(err, core.ErrReleaseRejected) {
 		t.Fatalf("Check = %v, %v; want a structural rejection", healthy, err)
 	}
-	if trace := e.HealthTimings(); trace.Samples != 0 || trace.Plan != 0 {
-		t.Fatalf("known gap reached planning or sampling: %+v", trace)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.bodyCalls) != 0 || f.statCalls != 0 {
+		t.Fatalf("known gap made provider requests: BODY=%v STAT=%d", f.bodyCalls, f.statCalls)
 	}
 }

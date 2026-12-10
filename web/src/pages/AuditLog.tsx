@@ -142,15 +142,7 @@ export default function AuditLog() {
       ) : !page ? (
         <LoadingRows rows={6} />
       ) : page.entries.length === 0 ? (
-        <EmptyState
-          icon={<ShieldCheck />}
-          title={t("Nothing in the audit log matches")}
-          description={
-            query || category
-              ? t("Try a broader filter.")
-              : t("Changes and events will show here as they happen.")
-          }
-        />
+        <EmptyState icon={<ShieldCheck />} title={t("Nothing in the audit log matches")} />
       ) : (
         <ul className="overflow-hidden rounded-xl border border-border bg-surface">
           {page.entries.map((e) => (

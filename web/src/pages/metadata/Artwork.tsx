@@ -787,11 +787,6 @@ function TitleArtworkDrawer({
           <section className="space-y-3" aria-label={t("Posters")}>
             <div>
               <h3 className="text-sm font-semibold text-fg">{t("Poster")}</h3>
-              <p className="text-xs text-fg-muted">
-                {t(
-                  "Click a poster to pin it for everyone. Tag posters with the genres or people they feature so taste matching can pick one per viewer.",
-                )}
-              </p>
             </div>
             {choices.posters?.length ? (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

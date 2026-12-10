@@ -296,15 +296,7 @@ export default function Logs() {
       ) : !entries ? (
         <LoadingRows rows={6} />
       ) : visible.length === 0 ? (
-        <EmptyState
-          icon={<ScrollText />}
-          title={t("No log entries match")}
-          description={
-            q || level
-              ? t("Try a broader filter.")
-              : t("The server hasn't logged anything since it started or was last cleared.")
-          }
-        />
+        <EmptyState icon={<ScrollText />} title={t("No log entries match")} />
       ) : (
         <div
           className="overflow-hidden rounded-xl border border-border bg-surface"

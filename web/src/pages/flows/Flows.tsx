@@ -348,7 +348,6 @@ function FlowListTab({ flowsState }: { flowsState: ReturnType<typeof useFlowsLis
           <EmptyState
             icon={<Workflow />}
             title={flows.length ? t("No flows match") : t("No flows yet")}
-            description={flows.length ? t("Try a different search or filter.") : undefined}
             action={
               flows.length ? undefined : (
                 <div className="flex gap-2">

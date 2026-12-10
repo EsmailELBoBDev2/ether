@@ -539,13 +539,7 @@ export function UsenetProviders({
         bodyClassName="space-y-3 p-4"
       >
         {providers.length === 0 ? (
-          <EmptyState
-            icon={<Network />}
-            title={t("No Usenet providers yet")}
-            description={t(
-              "Add the account from your Usenet plan. A block account can be backfill.",
-            )}
-          />
+          <EmptyState icon={<Network />} title={t("No Usenet providers yet")} />
         ) : (
           <SortableList
             items={providers}

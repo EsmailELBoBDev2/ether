@@ -234,13 +234,6 @@ function People() {
           <EmptyState
             icon={<Users />}
             title={viewers.length ? t("No viewers match this filter") : t("No viewers yet")}
-            description={
-              viewers.length
-                ? t("Choose another status or search to see more people.")
-                : plexConnected
-                  ? t("Share this server from Plex.tv, or import viewing history.")
-                  : t("Add a viewer to get them watching.")
-            }
           />
         }
         labels={pagedTableLabels({ searchPlaceholder: t("Search viewers…") })}

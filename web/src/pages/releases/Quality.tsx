@@ -497,11 +497,7 @@ function ProfileList({
         bodyClassName=""
       >
         {profiles.length === 0 ? (
-          <EmptyState
-            icon={<SlidersHorizontal />}
-            title={t("No profiles")}
-            description={t("Add a profile so Ether knows which releases to prefer.")}
-          />
+          <EmptyState icon={<SlidersHorizontal />} title={t("No profiles")} />
         ) : (
           <ul className="divide-y divide-border">
             {profiles.map((p, i) => {

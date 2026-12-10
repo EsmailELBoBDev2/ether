@@ -2948,11 +2948,7 @@ function PageEditor({
               />
             </>
           ) : (
-            <EmptyState
-              icon={<Sparkles />}
-              title={t("No rows to show right now")}
-              description={t("Choose Add a row to put one on this page.")}
-            />
+            <EmptyState icon={<Sparkles />} title={t("No rows to show right now")} />
           )}
         </div>
       )}

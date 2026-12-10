@@ -464,13 +464,7 @@ export function DebridSources({
         bodyClassName="space-y-3 p-4"
       >
         {providers.length === 0 ? (
-          <EmptyState
-            icon={<Cloud />}
-            title={t("No debrid services yet")}
-            description={t(
-              "Add Real-Debrid, TorBox, AllDebrid, Premiumize, Debrid-Link or Offcloud to stream torrent releases.",
-            )}
-          />
+          <EmptyState icon={<Cloud />} title={t("No debrid services yet")} />
         ) : (
           <SortableList
             items={providers}

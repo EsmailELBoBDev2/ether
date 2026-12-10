@@ -726,13 +726,7 @@ export function IndexerList({
             bodyClassName="space-y-3 p-4"
           >
             {rows.length === 0 ? (
-              <EmptyState
-                icon={<Search />}
-                title={t("No indexers")}
-                description={t(
-                  "Add a site, a Newznab or Torznab indexer, a Stremio addon or a Zilean instance so Ether can find releases.",
-                )}
-              />
+              <EmptyState icon={<Search />} title={t("No indexers")} />
             ) : (
               <SortableList
                 items={rows}

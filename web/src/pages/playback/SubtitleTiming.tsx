@@ -69,12 +69,7 @@ export function SubtitleTiming() {
           onRowClick={setOpen}
           labels={pagedTableLabels({ searchPlaceholder: t("Search subtitles…") })}
           empty={
-            <EmptyState
-              icon={<Captions />}
-              title={t("No downloaded subtitles")}
-              description={t("Subtitles appear here after playback finds a matching sidecar.")}
-              className="py-6"
-            />
+            <EmptyState icon={<Captions />} title={t("No downloaded subtitles")} className="py-6" />
           }
           columns={[
             {

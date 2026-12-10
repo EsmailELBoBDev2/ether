@@ -433,12 +433,7 @@ export function RatingSources({
               enabled={Boolean((controlled ? saved : doc.data)?.enabled)}
               dirty={dirty}
             />
-            <Section
-              title={t("Available scores")}
-              description={t(
-                "Availability varies by title and provider. Missing scores stay blank.",
-              )}
-            >
+            <Section title={t("Available scores")}>
               <table className="metadata-table">
                 <thead>
                   <tr>

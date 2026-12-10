@@ -658,12 +658,7 @@ function ActivityPanel({
           {error ? (
             <ErrorPanel error={error} onRetry={() => void state.reload()} />
           ) : days.length === 0 ? (
-            <EmptyState
-              icon={<Activity />}
-              title={t("No plays yet")}
-              description={t("Activity appears after the first title is watched.")}
-              className="py-6"
-            />
+            <EmptyState icon={<Activity />} title={t("No plays yet")} className="py-6" />
           ) : asTable ? (
             <Table containerClassName="overflow-visible rounded-none border-0 shadow-none @5xl:min-h-0 @5xl:flex-1 @5xl:overflow-y-auto">
               <TableHeader className="sticky top-0 z-10 bg-surface">
@@ -736,12 +731,7 @@ function RowsPanel({
       ) : state.loading && !state.data ? (
         <LoadingRows rows={4} />
       ) : rows.length === 0 ? (
-        <EmptyState
-          icon={<Film />}
-          title={t("No row data yet")}
-          description={t("Play a title to see it here.")}
-          className="py-6"
-        />
+        <EmptyState icon={<Film />} title={t("No row data yet")} className="py-6" />
       ) : (
         // Fitted to the window, the list shows as many whole rows as there is
         // room for: a row that would be cut off wraps out of sight instead.

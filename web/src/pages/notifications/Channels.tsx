@@ -221,13 +221,7 @@ export function Channels({
             );
           })
         ) : (
-          <EmptyState
-            icon={<BellRing />}
-            title={t("No channels yet")}
-            description={t(
-              "Add a webhook, Discord, Slack, Telegram, email, ntfy or Gotify channel to get alerts.",
-            )}
-          />
+          <EmptyState icon={<BellRing />} title={t("No channels yet")} />
         )}
       </Section>
 

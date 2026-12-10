@@ -275,15 +275,6 @@ export function CatalogueTab({
           title={
             !configured ? t("No marketplace configured") : t("Could not reach the marketplace")
           }
-          description={
-            !configured
-              ? t(
-                  "You can still install plugins directly from a manifest link, a GitHub repository, or a package file.",
-                )
-              : t(
-                  "Check this server's internet connection and refresh, or install a plugin directly from a link or package file.",
-                )
-          }
           action={
             <div className="flex flex-wrap justify-center gap-2">
               {configured ? (
@@ -328,7 +319,6 @@ export function CatalogueTab({
         <EmptyState
           icon={<Store size={18} />}
           title={t("No plugins in the marketplace yet")}
-          description={t("Reviewed community plugins appear here once published.")}
           action={
             <a
               href={SUBMIT_PLUGIN_URL}
@@ -440,7 +430,6 @@ export function CatalogueTab({
             <EmptyState
               icon={<Search size={18} />}
               title={t("No matching plugins")}
-              description={t("Try clearing your search or choosing a different kind or category.")}
               action={
                 <Button
                   size="sm"

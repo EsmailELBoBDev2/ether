@@ -379,15 +379,16 @@ describe("Collection Studio editor", () => {
 });
 
 describe("Collection Studio gallery", () => {
-  it("pins favorites without changing the preview, and restores a heart if saving fails", async () => {
+  it("filters favorites without reordering the list and restores a heart if saving fails", async () => {
     const { fake } = renderAppWith("/collections", (method, path) => {
       if (method === "PUT" && path === "/collections/c2/favorite") {
         return new Response(null, { status: 500 });
       }
       return undefined;
     });
-    const library = await screen.findByRole("region", { name: "Your library" }, WAIT);
-    const rows = () => within(library).getAllByRole("listitem");
+    await screen.findByRole("region", { name: "Your library" }, WAIT);
+    const rows = () =>
+      within(screen.getByRole("region", { name: "Your library" })).getAllByRole("listitem");
     const heart = (name: string) =>
       within(rows().find((row) => within(row).queryByRole("button", { name: `Preview ${name}` }))!);
     const preview = screen.getByRole("main", { name: "Collection preview" });
@@ -397,18 +398,25 @@ describe("Collection Studio gallery", () => {
     );
     await waitFor(() => {
       expect(
-        within(rows()[0]!).getByRole("button", { name: "Preview Weeknight wind-down" }),
+        within(rows()[0]!).getByRole("button", { name: "Preview Edge of Your Seat" }),
       ).toBeVisible();
       expect(calls(fake, "PUT", "/collections/c4/favorite")[0]?.body).toEqual({ favorite: true });
     });
     expect(within(preview).getByRole("heading", { name: "Edge of Your Seat" })).toBeVisible();
     expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Collection visibility" }));
+    await userEvent.click(screen.getByText("Favourites", { exact: true }));
+    expect(
+      within(rows()[0]!).getByRole("button", { name: "Preview Weeknight wind-down" }),
+    ).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Collection visibility" }));
+    await userEvent.click(screen.getByText("All collections", { exact: true }));
 
     fireEvent.click(heart("Recently Added").getByRole("button", { name: "Add to favorites" }));
     expect(await screen.findByText("That didn't work", {}, WAIT)).toBeInTheDocument();
     expect(heart("Recently Added").getByRole("button", { name: "Add to favorites" })).toBeVisible();
     expect(
-      within(rows()[0]!).getByRole("button", { name: "Preview Weeknight wind-down" }),
+      within(rows()[0]!).getByRole("button", { name: "Preview Edge of Your Seat" }),
     ).toBeVisible();
   });
 

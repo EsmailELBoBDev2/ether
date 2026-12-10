@@ -40,6 +40,7 @@ import type {
   AddonCatalogSubscription,
   AddonImportNameMode,
   CollectionSpec,
+  CollectionOrder,
   CollectionUsage,
   Rule,
   Source,
@@ -1391,6 +1392,28 @@ export function createFakeServer(opts: FakeOptions = {}) {
   }
 
   const collectionFavorites = new Set<string>();
+  let collectionOrder: CollectionOrder = "existing";
+  let collectionPositions = new Map<string, number>();
+  const orderedCollections = () =>
+    state.collections.toSorted((a, b) => {
+      switch (collectionOrder) {
+        case "alphabetical":
+          return (a.sortTitle?.trim() || a.name).localeCompare(b.sortTitle?.trim() || b.name);
+        case "newest":
+          return state.collections.indexOf(b) - state.collections.indexOf(a);
+        case "updated":
+          return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+        case "size":
+          return (b.itemCount ?? 0) - (a.itemCount ?? 0);
+        case "custom":
+          return (
+            (collectionPositions.get(a.id!) ?? Infinity) -
+            (collectionPositions.get(b.id!) ?? Infinity)
+          );
+        default:
+          return 0;
+      }
+    });
   const demoBuildItems = new Map<string, TitleCard[]>();
   if (opts.collectionBuildDemo) {
     for (const [id, name] of [
@@ -7435,9 +7458,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
             state.logs.map((e) => `${e.time} ${e.level} ${e.message}`).join("\n"),
           { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } },
         );
+      case "GET /collections/order":
+        return json({ mode: collectionOrder });
+      case "PUT /collections/order": {
+        const request = body as { mode: CollectionOrder; ids?: string[] };
+        collectionOrder = request.mode;
+        if (request.ids) collectionPositions = new Map(request.ids.map((id, index) => [id, index]));
+        return json({ mode: collectionOrder });
+      }
       case "POST /collections/list":
         return json({
-          collections: state.collections.map((c) => ({
+          collections: orderedCollections().map((c) => ({
             ...c,
             favorite: collectionFavorites.has(c.id!),
           })),

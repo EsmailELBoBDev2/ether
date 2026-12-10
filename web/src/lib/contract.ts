@@ -189,7 +189,11 @@ export type DeviceClass = "tv" | "mobile" | "web" | "desktop";
 
 export type PluginCollectionKind = `plugin:${string}:${string}`;
 
+export type CollectionOrder =
+  "existing" | "alphabetical" | "newest" | "updated" | "size" | "custom";
+
 export interface CollectionSpec {
+  sortTitle?: string;
   favorite?: boolean;
   updates?: "viewer" | "live";
   rowPluginId?: string;

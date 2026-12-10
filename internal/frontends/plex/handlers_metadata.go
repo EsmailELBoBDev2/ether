@@ -1561,7 +1561,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 	mc.ViewGroup = string(sec.Type)
 	q := r.URL.Query()
 	order := plexCollectionOrder(q.Get("sort"))
-	ctx = core.WithCollectionOrder(ctx, order)
+	ctx = frontend.WithCollectionOrder(ctx, order)
 	hasFilter := q.Has("title") || q.Has("title!") || q.Has("title<") || q.Has("title>")
 	// Bound unpaged directory responses (like /studio and /country at 200,
 	// or defaultUnpagedLimit for /collections) so listing collections never

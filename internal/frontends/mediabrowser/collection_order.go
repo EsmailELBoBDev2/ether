@@ -4,10 +4,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
-func boxSetOrder(r *http.Request) core.CollectionOrderRequest {
+func boxSetOrder(r *http.Request) frontend.CollectionOrderRequest {
 	query := r.URL.Query()
 	var sort, direction string
 	for key := range query {
@@ -23,13 +23,13 @@ func boxSetOrder(r *http.Request) core.CollectionOrderRequest {
 	desc := strings.EqualFold(firstDirection, "descending")
 	switch strings.ToLower(field) {
 	case "sortname", "name":
-		return core.CollectionOrderRequest{Mode: core.CollectionOrderAlphabetical, Reverse: desc}
+		return frontend.CollectionOrderRequest{Mode: frontend.CollectionOrderAlphabetical, Reverse: desc}
 	case "datecreated", "premieredate":
-		return core.CollectionOrderRequest{Mode: core.CollectionOrderNewest, Reverse: !desc}
+		return frontend.CollectionOrderRequest{Mode: frontend.CollectionOrderNewest, Reverse: !desc}
 	case "datemodified", "dateupdated":
-		return core.CollectionOrderRequest{Mode: core.CollectionOrderUpdated, Reverse: !desc}
+		return frontend.CollectionOrderRequest{Mode: frontend.CollectionOrderUpdated, Reverse: !desc}
 	case "childcount":
-		return core.CollectionOrderRequest{Mode: core.CollectionOrderSize, Reverse: !desc}
+		return frontend.CollectionOrderRequest{Mode: frontend.CollectionOrderSize, Reverse: !desc}
 	}
-	return core.CollectionOrderRequest{}
+	return frontend.CollectionOrderRequest{}
 }

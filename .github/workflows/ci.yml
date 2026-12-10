@@ -445,10 +445,17 @@ jobs:
               go test -timeout 25m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$'
               ;;
             rest)
+              # The hosted runner's workspace and RUNNER_TEMP are on D:.
+              # Keep test fixtures and linker output off the C: system volume.
+              runner_tmp=$(cygpath -au "$RUNNER_TEMP")
+              test_tmp=$(mktemp -d "$runner_tmp/go-test.XXXXXX")
+              GOTMPDIR=$(cygpath -aw "$test_tmp")
+              export GOTMPDIR TEMP="$GOTMPDIR" TMP="$GOTMPDIR"
               # shellcheck disable=SC2016 # $ is a regex anchor
               pkgs=$(go list ./... | grep -vE '/internal/(app|transcode|playback)($|/)')
-              # shellcheck disable=SC2086 # one argument per package
-              go test -timeout 25m $pkgs
+              # Each invocation removes its work directory and test binaries
+              # before the next batch. xargs reports any failed invocation.
+              printf '%s\n' "$pkgs" | xargs -n 50 go test -timeout 25m
               ;;
             *)
               echo "::error::unknown Windows shard: $SHARD" >&2

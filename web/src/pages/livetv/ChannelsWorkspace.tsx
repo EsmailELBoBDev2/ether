@@ -1623,7 +1623,7 @@ export function ChannelsWorkspace({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg">
       {/* Showing-for app chips + contextual note */}
-      <div className="shrink-0 space-y-2 border-b border-border bg-surface/60 px-3 py-3 sm:px-5">
+      <div className="shrink-0 space-y-2 border-b border-border bg-surface px-3 py-3 sm:px-5">
         <div
           role="toolbar"
           aria-label={t("Showing for")}
@@ -1699,10 +1699,10 @@ export function ChannelsWorkspace({
         {/* Right virtualised channel list */}
         <section
           aria-label={t("Channels")}
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg"
         >
           {/* List header */}
-          <div className="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-border px-3 py-2.5">
+          <div className="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-border bg-surface px-3 py-2.5">
             <Checkbox
               aria-label={t("Select all matches")}
               checked={rows.length > 0 && checked.size === rows.length}

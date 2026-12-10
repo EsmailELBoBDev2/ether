@@ -29,7 +29,7 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 		return nil, "", core.ErrNotAvailable
 	}
 	if transform.Fit {
-		ctx = artwork.WithRasterFit(ctx)
+		ctx = kitimages.WithRasterFit(ctx)
 	}
 	base, rank, wide, rankErr := frontend.UnrankArtwork(img)
 	if rankErr != nil {

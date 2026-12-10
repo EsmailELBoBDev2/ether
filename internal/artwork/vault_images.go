@@ -142,15 +142,8 @@ func cachedTMDBFallback(data []byte, ct string, read func(context.Context, strin
 	return nil, "", ErrNotFound
 }
 
-// WithRasterFit lets a caller fit the source once using its final transform.
-func WithRasterFit(ctx context.Context) context.Context {
-	return context.WithValue(ctx, rasterFitKey{}, true)
-}
-
-type rasterFitKey struct{}
-
 func fitTMDBSource(ctx context.Context, im *Images, data []byte, ct, size string, n int) ([]byte, string, error) {
-	if im.cachedArtworkOnly(ctx) || ctx.Value(rasterFitKey{}) == true || n <= 0 {
+	if im.cachedArtworkOnly(ctx) || kitimages.HasRasterFit(ctx) || n <= 0 {
 		return data, ct, nil
 	}
 	t := kitimages.RasterTransform{Fit: true}

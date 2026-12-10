@@ -17,6 +17,18 @@ import (
 
 const maxRasterPixels = 40_000_000
 
+type rasterFitKey struct{}
+
+// WithRasterFit defers resizing until the caller applies its final transform.
+func WithRasterFit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rasterFitKey{}, true)
+}
+
+// HasRasterFit reports whether the caller will apply the final transform.
+func HasRasterFit(ctx context.Context) bool {
+	return ctx.Value(rasterFitKey{}) == true
+}
+
 // DecodeRaster decodes image data within the shared artwork pixel budget.
 func DecodeRaster(data []byte) (image.Image, error) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))

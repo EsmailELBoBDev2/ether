@@ -153,7 +153,8 @@ func (a *assembly) run() []core.HomeRow {
 			continue
 		}
 		rr := &rankedRow{c: c, items: items, hubID: hubID, coldSlot: coldSlot, d: decision{repeats: true}}
-		rr.slotFallback = coldSlot && (!ok || len(items) < a.minItemsFor(rr))
+		// Retaining a sparse shelf must not promote it ahead of full shelves.
+		rr.slotFallback = coldSlot && (!ok || len(items) < a.editorialMinimum(rr))
 		if p := a.plan.match(core.HomeRow{HubID: rr.hubID, Kind: c.kind}); p != nil {
 			rr.d.hidden = !p.active(a.user.ID, a.hc)
 			rr.d.pinned = !rr.d.hidden && p.Status == "always"
@@ -342,7 +343,7 @@ func smallPersonalRow(kind string) bool {
 	}
 }
 
-func (a *assembly) minItemsFor(r *rankedRow) int {
+func (a *assembly) editorialMinimum(r *rankedRow) int {
 	minimum := r.c.minItems
 	if smallPersonalRow(r.c.kind) {
 		minimum = 1
@@ -363,6 +364,11 @@ func (a *assembly) minItemsFor(r *rankedRow) int {
 	if cap := a.rowCap(r.c); minimum > cap {
 		minimum = cap
 	}
+	return minimum
+}
+
+func (a *assembly) minItemsFor(r *rankedRow) int {
+	minimum := a.editorialMinimum(r)
 	// A shelf already shown in the active browsing presentation
 	// with a smaller card window (e.g. /hubs/promoted followed by
 	// /hubs/items with count=50) must not be dropped when higher

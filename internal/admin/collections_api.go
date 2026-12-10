@@ -237,6 +237,7 @@ func (h *Handler) handleSetCollectionFavorite(w http.ResponseWriter, r *http.Req
 type collectionOrderStore interface {
 	CollectionTabOrder(context.Context) (core.CollectionTabOrder, error)
 	SetCollectionTabOrder(context.Context, core.CollectionTabOrder, []string) error
+	OrderCollectionSpecs(context.Context, []core.CollectionSpec) error
 }
 
 func (h *Handler) handleCollectionOrder(w http.ResponseWriter, r *http.Request) {
@@ -272,6 +273,14 @@ func (h *Handler) handleListCollections(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		h.writeServiceError(w, err)
 		return
+	}
+	if prefs, ok := h.deps.Collections.(collectionOrderStore); ok {
+		if err := prefs.OrderCollectionSpecs(r.Context(), specs); err != nil {
+			h.writeServiceError(w, err)
+			return
+		}
+	} else {
+		sort.SliceStable(specs, func(i, j int) bool { return !specs[i].BuiltIn && specs[j].BuiltIn })
 	}
 	var favorites map[string]bool
 	if userID, signedIn := collectionFavoriteAccount(r.Context()); signedIn {

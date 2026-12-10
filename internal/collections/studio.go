@@ -22,7 +22,7 @@ import (
 // catalogue index's first build.
 const listIndexWait = 2 * time.Second
 
-// ListSpecs returns every collection in the server’s Collections tab order.
+// ListSpecs returns every collection, owner-made first, then built-ins.
 func (s *Service) ListSpecs(ctx context.Context) ([]core.CollectionSpec, error) {
 	rows, err := s.loadRows(ctx)
 	if err != nil {
@@ -56,7 +56,7 @@ func (s *Service) ListSpecs(ctx context.Context) ([]core.CollectionSpec, error) 
 		}
 		out = append(out, v)
 	}
-	return out, s.orderedStudioSpecs(ctx, out)
+	return out, nil
 }
 
 // ListSpecsLight returns every collection's stored descriptor without waiting

@@ -222,6 +222,7 @@ func (i *instance) manifest(w http.ResponseWriter, r *http.Request) {
 	// Stremio type (spec §6.4). The library's catalog id is ether-lib-<id>;
 	// plugin items are addressed as pk: ItemRefs.
 	catalogs = append(catalogs, i.libraryCatalogs(r, viewer)...)
+	catalogs = append(catalogs, i.collectionCatalogs(r, viewer, deviceFor(credential))...)
 	writeJSON(w, map[string]any{
 		"id": "org.ether.viewer", "version": "1.0.0", "name": "Ether",
 		"types": []string{"movie", "series", "channel", "tv"}, "resources": []string{"catalog", "meta", "stream"},

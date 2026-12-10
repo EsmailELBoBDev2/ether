@@ -949,6 +949,8 @@ type ExternalRequest struct {
 // Limit defaults to 50; larger requests are capped at 500.
 type CollectionQuery struct {
 	Order core.CollectionOrderRequest
+	// AuthoredOnly omits catalogue franchises from this listing.
+	AuthoredOnly bool
 	// ServerOnly omits profile-owned collections before constructing a page.
 	ServerOnly bool
 	// IndexedOnly refuses fallback walks over all collection members.

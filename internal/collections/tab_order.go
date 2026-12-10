@@ -3,6 +3,7 @@ package collections
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -47,7 +48,13 @@ func (s *Service) SetCollectionTabOrder(ctx context.Context, mode core.Collectio
 				continue
 			}
 			seen[id] = true
-			if _, err := tx.ExecContext(ctx, `UPDATE collections_specs SET app_position=? WHERE (slug<>'' AND slug=?) OR (slug='' AND CAST(id AS TEXT)=?)`, index+1, id, id); err != nil {
+			query := `UPDATE collections_specs SET app_position=? WHERE slug=? AND builtin=1`
+			var key any = id
+			if n, err := strconv.ParseInt(id, 10, 64); err == nil {
+				query = `UPDATE collections_specs SET app_position=? WHERE id=?`
+				key = n
+			}
+			if _, err := tx.ExecContext(ctx, query, index+1, key); err != nil {
 				return err
 			}
 		}
@@ -137,7 +144,8 @@ func (s *Service) OrderCollectionHeaders(ctx context.Context, cols []core.Collec
 	return nil
 }
 
-func (s *Service) orderedStudioSpecs(ctx context.Context, specs []core.CollectionSpec) error {
+// OrderCollectionSpecs applies the same order that viewers see in apps.
+func (s *Service) OrderCollectionSpecs(ctx context.Context, specs []core.CollectionSpec) error {
 	mode, err := s.CollectionTabOrder(ctx)
 	if err != nil {
 		return err

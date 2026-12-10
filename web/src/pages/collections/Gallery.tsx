@@ -131,6 +131,11 @@ export default function CollectionsGallery({
   const mode = order.data?.mode ?? "existing";
   const saveOrder = async (nextMode: CollectionOrder, ids?: string[]) => {
     setSavingOrder(true);
+    if (selected?.id && !params.has("collection")) {
+      const next = new URLSearchParams(params);
+      next.set("collection", selected.id);
+      setParams(next, { replace: true });
+    }
     try {
       order.setData(await api.setCollectionOrder(nextMode, ids));
       await collections.reload();
@@ -162,10 +167,11 @@ export default function CollectionsGallery({
   useEffect(() => {
     if (active && !wasActive.current) {
       void collections.reload();
+      void order.reload();
       setDrafts(loadUnsavedNewDrafts());
     }
     wasActive.current = active;
-  }, [active, collections.reload]);
+  }, [active, collections.reload, order.reload]);
   const [pendingFavorites, setPendingFavorites] = useState(new Map<string, boolean>());
   const favorites: FavoriteControls = {
     pending: pendingFavorites,

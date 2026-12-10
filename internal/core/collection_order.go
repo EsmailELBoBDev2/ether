@@ -1,6 +1,11 @@
 package core
 
-import "context"
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+)
 
 type CollectionTabOrder string
 
@@ -19,6 +24,11 @@ func (m CollectionTabOrder) Valid() bool {
 		return true
 	}
 	return false
+}
+
+// CollectionTabOrderSource reads the server default for collection tabs.
+type CollectionTabOrderSource interface {
+	CollectionTabOrder(context.Context) (CollectionTabOrder, error)
 }
 
 type CollectionOrderRequest struct {
@@ -65,4 +75,28 @@ func (c Collection) EffectiveSortTitle() string {
 		return c.SortTitle
 	}
 	return c.Title
+}
+
+// SortCollectionHeaders applies a client's requested order across saved
+// collections and derived entries, before the caller constructs its page.
+func SortCollectionHeaders(cols []Collection, order CollectionOrderRequest) {
+	slices.SortStableFunc(cols, func(a, b Collection) int {
+		var diff int
+		switch order.Mode {
+		case CollectionOrderAlphabetical:
+			diff = strings.Compare(strings.ToLower(a.EffectiveSortTitle()), strings.ToLower(b.EffectiveSortTitle()))
+		case CollectionOrderNewest:
+			diff = b.CreatedAt.Compare(a.CreatedAt)
+		case CollectionOrderUpdated:
+			diff = b.UpdatedAt.Compare(a.UpdatedAt)
+		case CollectionOrderSize:
+			diff = cmp.Compare(b.ChildCount, a.ChildCount)
+		default:
+			return 0
+		}
+		if order.Reverse {
+			diff = -diff
+		}
+		return diff
+	})
 }

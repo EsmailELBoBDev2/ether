@@ -303,6 +303,18 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	groups, ungrouped := collectionTabGroups(curated, cards)
+	if source, ok := i.host.Experience.CollectionsSource().(frontend.CollectionTabOrderSource); ok {
+		mode, err := source.CollectionTabOrder(r.Context())
+		if err != nil {
+			i.collectionUnavailable(w, r, err)
+			return
+		}
+		if mode != frontend.CollectionOrderExisting {
+			// The grouped presentation moves the entire folder as a unit.
+			// The ordered tab uses a flat list so rows can cross folders.
+			groups, ungrouped = []map[string]any{}, cards
+		}
+	}
 	out := map[string]any{"library_id": id, "collections": curated, "groups": groups, "page": collectionListPage(cards, cursor, more)}
 	if len(ungrouped) != 0 {
 		out["ungrouped"] = map[string]any{"sort_order": 9999, "collections": ungrouped}

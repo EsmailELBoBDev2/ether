@@ -1629,6 +1629,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 		all = cs
 	}
 	all = s.scopedCollectionCounts(ctx, pr.User, all)
+	frontend.SortCollectionHeaders(all, order)
 	all = filterCollectionTitles(all, q)
 	lo, hi := pr.window(len(all))
 	if !pr.HasPage && hi-lo > size {
@@ -1648,6 +1649,36 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 	limit := defaultUnpagedLimit
 	if pr.HasPage {
 		limit = pr.Size
+	}
+	order := plexCollectionOrder(r.URL.Query().Get("sort"))
+	if source, ok := s.collections().(frontend.CollectionTabOrderSource); ok && !order.Mode.Valid() {
+		mode, err := source.CollectionTabOrder(ctx)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		if mode != frontend.CollectionOrderExisting {
+			order.Mode = mode
+		}
+	}
+	if order.Mode.Valid() {
+		query := frontend.CollectionQuery{Offset: pr.Start, Limit: limit}
+		// Use the shared service to merge movie and show collections before paging.
+		if explicit := plexCollectionOrder(r.URL.Query().Get("sort")); explicit.Mode.Valid() {
+			query.Order = explicit
+		}
+		result, err := s.exp().Collections(ctx, pr.User, plexDevice(pr), query)
+		if err == nil {
+			mc.Metadata = s.collectionRows(ctx, result.Items, nil)
+			mc.SetPage(pr.Start, result.Total)
+			mc.Size = len(mc.Metadata)
+			s.write(w, r, mc)
+			return
+		}
+		if !errors.Is(err, frontend.ErrNotAvailable) && !errors.Is(err, frontend.ErrNotFound) {
+			s.writeErr(w, r, err)
+			return
+		}
 	}
 	var page []frontend.Collection
 	total := 0

@@ -1064,6 +1064,14 @@ func (s *Service) ListPage(ctx context.Context, user *core.User, t core.MediaTyp
 	if limit < 0 {
 		limit = 500
 	}
+	if order := core.RequestedCollectionOrder(ctx); order.Mode.Valid() && order.Mode != core.CollectionOrderExisting && order.Mode != core.CollectionOrderCustom {
+		all, err := s.List(ctx, user, t)
+		if err != nil {
+			return nil, 0, err
+		}
+		start := min(offset, len(all))
+		return all[start : start+min(limit, len(all)-start)], len(all), nil
+	}
 	out, ownedN, handled, err := s.IndexedOwnedCollections(ctx, user, t, nil, offset, limit, nil)
 	if err != nil {
 		return nil, 0, err
@@ -1241,6 +1249,7 @@ func (s *Service) listFromSpecs(ctx context.Context, user *core.User, t core.Med
 			s.log.Debug("collections: franchise list unavailable", "err", err)
 		}
 	}
+	core.SortCollectionHeaders(out, core.RequestedCollectionOrder(ctx))
 	return out, nil
 }
 

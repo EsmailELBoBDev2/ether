@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 )
@@ -303,7 +304,7 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			return
 		}
 		if width <= 0 && height == 0 {
-			width = unsizedImageWidth(r, element, 500)
+			r, width = unsizedRemoteImage(r, element, 500)
 		}
 		s.serveRemoteImage(w, r, s.svc().imageURL(path, tmdbSize(width)))
 		return
@@ -312,9 +313,22 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 		r = r.WithContext(s.withArtworkStamp(r.Context(), t, element, stamp))
 	}
 	if width <= 0 && height == 0 {
-		width = unsizedImageWidth(r, element, defWidth)
+		r, width = unsizedRemoteImage(r, element, defWidth)
 	}
 	s.serveRemoteImage(w, r, s.svc().imageURL(path, tmdbSize(width)))
+}
+
+// Direct backdrop URLs have no fit parameters. Serve a TV-sized variant
+// through the same cache as explicitly sized photo requests.
+func unsizedRemoteImage(r *http.Request, element string, def int) (*http.Request, int) {
+	if element != "art" && element != "background" {
+		return r, unsizedImageWidth(r, element, def)
+	}
+	r = r.Clone(r.Context())
+	q := r.URL.Query()
+	q.Set("width", "1920")
+	r.URL.RawQuery = q.Encode()
+	return r, 1920
 }
 
 // unsizedImageWidth is the source width for an image request that names no
@@ -372,6 +386,10 @@ func (s *Server) serveRemoteImage(w http.ResponseWriter, r *http.Request, u stri
 
 func (s *Server) writeRemoteImage(w http.ResponseWriter, r *http.Request, u string) error {
 	r = r.WithContext(kitimages.TrackCachePolicy(r.Context()))
+	width, height := photoDimensions(r)
+	if width > 0 || height > 0 {
+		r = r.WithContext(artwork.WithRasterFit(r.Context()))
+	}
 	img, err := s.svc().images.Get(r.Context(), u, s.now())
 	if err != nil {
 		return err

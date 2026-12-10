@@ -28,6 +28,9 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 	if transform.Width < 0 || transform.Width > 4000 || transform.Height < 0 || transform.Height > 4000 || (transform.Format != "" && transform.Format != "jpeg" && transform.Format != "png") {
 		return nil, "", core.ErrNotAvailable
 	}
+	if transform.Fit {
+		ctx = artwork.WithRasterFit(ctx)
+	}
 	base, rank, wide, rankErr := frontend.UnrankArtwork(img)
 	if rankErr != nil {
 		return nil, "", rankErr
@@ -36,13 +39,14 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 		if a.Discovery == nil || a.Discovery.Overlays == nil {
 			return nil, "", core.ErrNotAvailable
 		}
-		sourceWidth := transform.Width
+		sourceWidth := artworkSourceWidth(transform)
 		if !wide && transform.Height > 0 {
 			sourceWidth = max(sourceWidth, (transform.Height*2+2)/3)
 		}
 		source := frontend.ArtworkTransform{}
 		if sourceWidth > 500 {
 			source.Width = kitimages.PosterWidthBucket(sourceWidth)
+			source.Fit = true
 		}
 		data, _, err := a.Read(ctx, req, base, source)
 		if err != nil {
@@ -148,7 +152,7 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 			if decErr != nil || len(thumb) == 0 {
 				return nil, "", core.ErrNotFound
 			}
-			width := transform.Width
+			width := artworkSourceWidth(transform)
 			if width <= 0 {
 				width = 185
 			}
@@ -158,7 +162,7 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 			}
 			return a.transform(ctx, img.Path, data, ct, transform)
 		}
-		data, ct, err := a.readEntry(ctx, req, entry, transform.Width)
+		data, ct, err := a.readEntry(ctx, req, entry, artworkSourceWidth(transform))
 		if err != nil || len(data) > MaxImageBytes {
 			return nil, "", core.ErrNotAvailable
 		}
@@ -245,6 +249,14 @@ func (a Source) readFreshPortrait(ctx context.Context, req frontend.ArtworkReque
 		return a.transform(ctx, img.Path, data, ct, transform)
 	}
 	return nil, "", core.ErrNotFound
+}
+
+// Width alone cannot select the source for height-only and cover requests.
+func artworkSourceWidth(transform frontend.ArtworkTransform) int {
+	if transform.Height > 0 && (transform.Width == 0 || transform.Cover) {
+		return 4000 // request native pixels and let the final transform fit the box
+	}
+	return transform.Width
 }
 
 func (a Source) remote(ctx context.Context, path string, width int) ([]byte, string, error) {

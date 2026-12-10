@@ -318,7 +318,9 @@ function PlayRow({ p }: { p: ExperiencePlay }) {
           <p className="truncate text-xs text-fg-muted">
             {[
               p.device || p.platform || t("Unknown device"),
-              relativeTime(new Date(p.started * 1000)),
+              p.failed
+                ? new Date(p.started * 1000).toLocaleString(getLocale())
+                : relativeTime(new Date(p.started * 1000)),
             ]
               .filter(Boolean)
               .join(" · ")}

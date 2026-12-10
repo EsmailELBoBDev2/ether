@@ -40,7 +40,15 @@ func claimHealthAttempt(ctx context.Context) bool {
 	if core.IsSpeculative(ctx) && int64(speculativeHealthAttempts) < limit {
 		limit = int64(speculativeHealthAttempts)
 	}
-	return budget.Add(1) <= limit
+	for {
+		used := budget.Load()
+		if used >= limit {
+			return false
+		}
+		if budget.CompareAndSwap(used, used+1) {
+			return true
+		}
+	}
 }
 
 // launchValidation runs one candidate check in its own goroutine: a
@@ -50,6 +58,10 @@ func claimHealthAttempt(ctx context.Context) bool {
 // The caller owns workCtx cancellation and joining wg; results buffering is
 // the caller's choice and is unchanged by this extraction.
 func (s *Service) launchValidation(wg *sync.WaitGroup, workCtx context.Context, cand candidate, i int, finalWave bool, results chan<- validation) {
+	if !claimHealthAttempt(workCtx) {
+		results <- validation{index: i, err: errHealthBudget, budgetExhausted: true}
+		return
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -57,10 +69,8 @@ func (s *Service) launchValidation(wg *sync.WaitGroup, workCtx context.Context, 
 	}()
 }
 
+// runValidation starts after the caller has reserved a health check for the lead.
 func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, finalWave bool) validation {
-	if !claimHealthAttempt(workCtx) {
-		return validation{index: i, err: errHealthBudget, budgetExhausted: true}
-	}
 	runMemberCtx := func(parent context.Context, m candidate, final bool) validation {
 		budget := checkBudgetFor(parent, m.rel, final)
 		if end, ok := parent.Deadline(); ok && m.rel.OpensOnDemand() && m.keys.addonOrder > 0 && playbackSearch(parent) {
@@ -77,6 +87,13 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		// Retire the losing open before publishing its result: a timeout must
 		// not let the next on-demand candidate start beside it.
 		cancel()
+		// A quota refusal did not check the media. Leave the health check slot
+		// available for the next copy or the next release.
+		if errors.Is(mv.err, core.ErrBudgetExhausted) && !mv.healthChecked {
+			if attempts, ok := parent.Value(healthAttemptsKey{}).(*atomic.Int64); ok {
+				attempts.Add(-1)
+			}
+		}
 		return mv
 	}
 
@@ -93,7 +110,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			if fb.rel.OpensOnDemand() || s.isBadRelease(fb.rel) || s.recentlyFailedRelease(fb.rel) {
 				continue
 			}
-			if leadCID != "" && fb.rel.EffectiveContentID() == leadCID {
+			if sameIndexedNZB(cand.rel, fb.rel) || leadCID != "" && fb.rel.EffectiveContentID() == leadCID {
 				continue
 			}
 			hedgeCandidateIdx = idx

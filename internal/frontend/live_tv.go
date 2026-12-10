@@ -281,7 +281,7 @@ func RegisterLiveTVHelpers(
 
 // DiagnoseLiveTV classifies a Live TV tune or guide error.
 func DiagnoseLiveTV(stage string, err error, languages ...string) LiveTVTuneDiagnosis {
-	if code, _, message := PlaybackSourceProblem(err, languages...); code == "usenet_stream_limit" {
+	if code, _, message := PlaybackSourceProblem(err, languages...); code == PlaybackCapacityCode {
 		return LiveTVTuneDiagnosis{Code: code, Stage: stage, Message: message}
 	}
 	if diagnoseLiveTVFunc != nil {

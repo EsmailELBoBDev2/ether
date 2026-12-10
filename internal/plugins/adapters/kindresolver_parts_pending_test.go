@@ -411,7 +411,10 @@ func (p *pendingSearchIndexer) SearchWithOptions(ctx context.Context, req core.S
 				Protocol: core.ProtocolTorrent, InfoHash: strings.Repeat("a", 40),
 				Indexer: "Slow", IndexerID: "slow",
 			}},
-			Indexers: []core.IndexerSearchStatus{{IndexerID: "slow", Indexer: "Slow", Status: core.IndexerStatusAnswered, Results: 1}},
+			Indexers: []core.IndexerSearchStatus{
+				{IndexerID: "slow", Indexer: "Slow", Status: core.IndexerStatusAnswered, Results: 1},
+				{IndexerID: "budgeted", Indexer: "Budgeted", ConfiguredName: "Budgeted", Status: core.IndexerStatusError, Error: "budget_exhausted"},
+			},
 		}, nil
 	}
 	return core.IndexerSearchResult{
@@ -733,10 +736,10 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 	mode.Store(5)
 	rejectedVideo, _, _ := h.items.GetByExternal(ctx, pluginID, "recordings", "reject-video-1")
 	_, err = kr.OpenKind(playCtx, viewer, rejectedVideo.Key, nil)
-	if !errors.Is(err, core.ErrKindCandidatesRejected) {
+	if !errors.Is(err, core.ErrKindCandidatesRejected) || errors.Is(err, core.ErrBudgetExhausted) {
 		t.Fatalf("plugin rejection error = %v", err)
 	}
-	if detail := frontend.PlaybackProblemDetail(err); detail != "No indexed release matched this scene's date." {
+	if detail := frontend.PlaybackSourceProblemText(err); detail != frontend.PlaybackUnavailableMessage() {
 		t.Fatalf("unsafe or missing plugin rejection detail: %q", detail)
 	}
 

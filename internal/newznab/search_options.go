@@ -923,13 +923,16 @@ func snapshotSearchSlots(slots []searchSlot, searchStart time.Time, unfinishedSt
 	statuses := make([]core.IndexerSearchStatus, len(slots))
 
 	for i, s := range slots {
+		if s.client != nil && !s.client.Config().Enabled {
+			s.skipped = true
+		}
 		st := core.IndexerSearchStatus{
 			IndexerID:      s.id,
 			Indexer:        s.name,
 			ConfiguredName: s.configuredName,
 		}
 		if !s.skipped && s.finished {
-			failures.add(s.err)
+			failures.add(s.err, s.configuredName)
 		}
 		switch {
 		case s.skipped:

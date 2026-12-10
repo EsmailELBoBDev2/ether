@@ -533,7 +533,9 @@ func (s *Service) ExperienceForViewer(ctx context.Context, user int64, days int)
 		return out, err
 	}
 	out.Metrics = metrics(plays)
-	recent, err := s.experienceRowsFilter(ctx, `user_id=?`, realPlay, 20, user)
+	// Include terminal admissions while leaving background observations in diagnostics.
+	recent, err := s.experienceRowsFilter(ctx, `user_id=?`,
+		`(`+realPlay+` OR (start_failed=1 AND (attempt_ms IS NULL OR id LIKE '`+refusalRowPrefix+`%')))`, 20, user)
 	if err != nil {
 		return out, err
 	}

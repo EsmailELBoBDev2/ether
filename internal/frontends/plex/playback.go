@@ -43,25 +43,8 @@ const (
 
 // User-visible playback failure messages.
 const (
-	msgNotAvailable = "Not available yet: no playable release of this title was found. Try again later."
-	msgStreamLimit  = "Stream limit reached: stop another stream on this server and try again."
-	msgPlayFailed   = "This title could not be played right now. Try again in a moment."
-	// Setup problems: the owner can fix these, and "not available" would
-	// send them looking for a missing release instead.
-	msgNoSources        = "Ether has no sources to search: add a Stremio addon or Torznab indexer under Sources › Indexers."
-	msgNoTorrentSources = "Ether streams through your debrid account but has no torrent indexer to search: add a Stremio addon or Torznab indexer under Sources › Indexers."
-	msgDebridAuth       = "Your debrid service rejected Ether's API key: check the account under Sources › Debrid."
-	msgNotCached        = "No cached release is available on your debrid service."
-	// Every release is a torrent no debrid account holds, with the owner's
-	// "Cached torrents only" on: nothing downloads until it is turned off.
-	msgNotCachedOnly       = "No cached copy. Turn off Cached torrents only to download it."
-	msgNotCachedOnlyNoNZB  = "No cached copy or Usenet release. Turn off Cached torrents only to download it."
-	msgNotCachedOnlyBadNZB = "No cached copy; Usenet releases are incomplete. Turn off Cached torrents only to download it."
-	msgNotCachedNoNZB      = "No cached copy or Usenet release is available."
-	msgNotCachedBadNZB     = "No cached copy; Usenet releases are incomplete."
-	msgDownloadRefused     = "Not cached. The download could not be started; check the Ether log for the reason."
-	msgDownloadPaused      = "Not cached. Ether temporarily paused downloads after debrid service refusals. Try again later."
-	msgDownloadLimit       = "Not cached. Your debrid account has reached its active download limit."
+	msgNotAvailable        = "Not available yet."
+	msgPlayFailed          = "This title can't play right now. Try again in a few minutes."
 	msgVideoTranscodingOff = "No playable version for this device. This title needs a video transcode, and video transcoding is turned off."
 )
 
@@ -82,7 +65,11 @@ func (s *Server) playbackMessageFor(pr *Request, err error) string {
 	if pr != nil && pr.User != nil && errors.Is(err, frontend.ErrVideoTranscodingDisabled) {
 		return frontend.VideoTranscodingOffMessage(s.policy(), pr.User)
 	}
-	return playbackMessage(err)
+	message := playbackMessage(err)
+	if pr != nil && message == msgPlayFailed {
+		return frontend.PlaybackUnavailableMessage(pr.Language)
+	}
+	return message
 }
 
 func playbackMessage(err error) string {
@@ -109,26 +96,12 @@ func playbackMessage(err error) string {
 	switch {
 	case errors.Is(err, frontend.ErrVideoTranscodingDisabled):
 		return msgVideoTranscodingOff
-	case errors.Is(err, frontend.ErrDebridAuth):
-		return msgDebridAuth
-	case errors.Is(err, frontend.ErrNoTorrentSources):
-		return msgNoTorrentSources
-	case errors.Is(err, frontend.ErrNoSources):
-		return msgNoSources
-	case errors.As(err, new(*frontend.UncachedError)), onlyNotCached(err):
-		return notCachedMessage(err)
-	case errors.Is(err, frontend.ErrArchiveUnstreamable):
-		return "This archive format or compression method cannot be streamed."
-	case errors.Is(err, context.DeadlineExceeded):
-		return "The source timed out. Try again later."
-	case errors.Is(err, frontend.ErrArticleMissing), errors.Is(err, frontend.ErrArticleCorrupt), errors.Is(err, frontend.ErrReleaseRejected):
-		return "The source is incomplete or cannot be played."
-	case errors.Is(err, frontend.ErrSourceUnavailable):
-		return "The source could not be opened or is incomplete. Try again later."
+	case errors.Is(err, frontend.ErrDebridAuth), errors.Is(err, frontend.ErrNoTorrentSources),
+		errors.Is(err, frontend.ErrNoSources), errors.As(err, new(*frontend.UncachedError)),
+		onlyNotCached(err), errors.Is(err, frontend.ErrSourceUnavailable):
+		return msgPlayFailed
 	case errors.Is(err, frontend.ErrNotAvailable):
 		return msgNotAvailable
-	case errors.Is(err, frontend.ErrStreamLimit):
-		return msgStreamLimit
 	case errors.Is(err, frontend.ErrJobsBusy):
 		return frontend.JobsBusyMessage(err)
 	}
@@ -154,7 +127,12 @@ func (s *Server) writeStartErr(w http.ResponseWriter, r *http.Request, pr *Reque
 		s.writeStatus(w, r, http.StatusNotFound, s.decisionError(r.Context(), pr, nil, err, playRequest{}))
 		return
 	}
-	if frontend.WritePlaybackSourceProblem(w, err, notificationLanguage(r)) {
+	// A failed NZB/media read already carries a decision and timeline message.
+	// Keep Plex's empty manifest response for those terminal reads.
+	mediaRejected := errors.Is(err, frontend.ErrReleaseRejected) && !errors.Is(err, frontend.ErrKindCandidatesRejected) &&
+		!errors.Is(err, frontend.ErrReleaseIdentity)
+	if !mediaRejected && !errors.Is(err, frontend.ErrArticleMissing) && !errors.Is(err, frontend.ErrArticleCorrupt) &&
+		frontend.WritePlaybackSourceProblem(w, err, notificationLanguage(r)) {
 		return
 	}
 	// A completed attempt is terminal. Retry-After on a 503 makes media
@@ -180,38 +158,6 @@ func writePlaybackStatus(w http.ResponseWriter, status int) {
 	w.Header().Del("Content-Encoding")
 	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(status)
-}
-
-// notCachedMessage words a failure whose every cause is frontend.ErrNotCached:
-// the account's download limit or a refused download first (the owner can
-// act on those), then what the resolver said about the owner's setting and
-// Usenet (*frontend.UncachedError), the same reason Releases › History records.
-func notCachedMessage(err error) string {
-	switch {
-	case errors.Is(err, frontend.ErrDownloadPaused):
-		return msgDownloadPaused
-	case errors.Is(err, frontend.ErrDownloadLimit):
-		return msgDownloadLimit
-	case errors.Is(err, frontend.ErrDownloadRefused):
-		return msgDownloadRefused
-	}
-	var ue *frontend.UncachedError
-	if !errors.As(err, &ue) {
-		return msgNotCached
-	}
-	switch {
-	case ue.CachedOnly && ue.Usenet == frontend.UsenetNone:
-		return msgNotCachedOnlyNoNZB
-	case ue.CachedOnly && ue.Usenet == frontend.UsenetFailed:
-		return msgNotCachedOnlyBadNZB
-	case ue.CachedOnly:
-		return msgNotCachedOnly
-	case ue.Usenet == frontend.UsenetNone:
-		return msgNotCachedNoNZB
-	case ue.Usenet == frontend.UsenetFailed:
-		return msgNotCachedBadNZB
-	}
-	return msgNotCached
 }
 
 // onlyNotCached reports whether every cause in err is frontend.ErrNotCached
@@ -3873,6 +3819,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
+			reportFailure(err, title)
 			s.writePartErr(w, r, pr, err)
 			return
 		}

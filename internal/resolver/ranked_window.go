@@ -498,7 +498,10 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		margin = defaultSourceScoreMargin
 	}
 	const width, wideWidth = 2, 4
-	limit := min(len(cands), maxHealthAttempts)
+	limit := len(cands)
+	if core.IsSpeculative(ctx) {
+		limit = min(limit, maxHealthAttempts)
+	}
 	budgetHit := false
 	var transient error
 	// An unattended search stops at the first on-demand candidate.
@@ -526,12 +529,18 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		return errors.Is(v.err, errHealthBudget) && !v.healthChecked && len(v.nzb) == 0 && v.promoted == nil && len(v.fallbacks) == 0
 	}
 
+	// Reserve lead checks in rank order before their goroutines begin.
+	claimed := make([]bool, limit)
 	outcome := RunRankedWindow(ctx, RankedWindowConfig[validation]{
 		Count:     limit,
 		Width:     width,
 		WideWidth: wideWidth,
 		Grace:     rankedSourceGrace,
+		OnLaunch:  func(i int) { claimed[i] = claimHealthAttempt(ctx) },
 		Run: func(workCtx context.Context, i int, finalWave bool) validation {
+			if !claimed[i] {
+				return validation{index: i, err: errHealthBudget, budgetExhausted: true}
+			}
 			return s.runValidation(workCtx, cands[i], i, finalWave)
 		},
 		Succeeded: func(v validation) bool {
@@ -539,7 +548,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		},
 		IgnoreFailure: isBudgetSkip,
 		ConfirmedFailure: func(v validation) bool {
-			return v.err == nil || permanentFailure(v.err)
+			return v.err == nil || permanentFailure(v.err) || errors.Is(v.err, core.ErrBudgetExhausted)
 		},
 		Equivalent: func(lead, other int) bool {
 			return equivalentHedge(cands[lead], cands[other], margin)
@@ -593,6 +602,9 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 				return LaunchHold, time.Time{}
 			}
 			if attempts.Load() >= int64(maxHealthAttempts) {
+				if inflight > 0 {
+					return LaunchHold, time.Time{}
+				}
 				budgetHit = true
 				return LaunchHold, time.Time{}
 			}

@@ -58,6 +58,7 @@ export type Play = {
   bytes: number;
   watchedMs: number;
   completed: boolean;
+  failedStart?: boolean;
   failovers: number;
   error: string;
 };

@@ -690,7 +690,7 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		writeHTTPError(w, http.StatusUnauthorized)
 	case errors.Is(err, frontend.ErrStreamLimit), errors.Is(err, frontend.ErrTooManyTranscodes):
 		w.Header().Set("Retry-After", "5")
-		if code, _, message := frontend.PlaybackSourceProblem(err, notificationLanguage(r)); code == "usenet_stream_limit" {
+		if code, _, message := frontend.PlaybackSourceProblem(err, notificationLanguage(r)); code == frontend.PlaybackCapacityCode {
 			http.Error(w, message, http.StatusServiceUnavailable)
 			return
 		}

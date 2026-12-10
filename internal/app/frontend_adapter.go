@@ -628,6 +628,22 @@ func (a *App) adapterMediaHandler() *frontendadapter.MediaHandler {
 		PrepareTicket: a.prepareAdapterTicket,
 		Log:           a.log.With("component", "kind-media"),
 		TrackWait:     a.pluginsRT.mgr.TrackFrontendPreparationWait,
+		ReportOpenFailure: func(ctx context.Context, viewer *core.Viewer, grant frontendadapter.StreamGrant, failure error) {
+			if a.playback == nil {
+				return
+			}
+			ref, err := core.ParseItemRef(grant.ItemID)
+			if err != nil {
+				return
+			}
+			item, _, err := items.GetByRef(ctx, ref)
+			if err != nil {
+				return
+			}
+			title := &core.Title{Key: item.Key, Title: item.Title}
+			caps := core.ClientCaps{Protocol: core.Protocol("plugin:" + grant.Adapter), Product: grant.Adapter}
+			a.playback.ReportPlaybackFailure(ctx, viewer, item.Key, title, caps, failure)
+		},
 		Viewer: func(ctx context.Context, id int64) (*core.Viewer, error) {
 			if a.users == nil {
 				return nil, core.ErrNotFound
@@ -744,7 +760,7 @@ func (a *App) prepareAdapterTicketRange(ctx context.Context, viewer *core.Viewer
 	// playback IDs, logs, or Activity.
 	scope := fmt.Sprintf("%s/%d/%s", token, part, strings.Join(accept, ","))
 	client := fmt.Sprintf("adapter-ticket/%x", sha256.Sum256([]byte(scope)))
-	caps := core.ClientCaps{Protocol: core.Protocol("plugin:" + adapter), ClientID: client}
+	caps := core.ClientCaps{Protocol: core.Protocol("plugin:" + adapter), ClientID: client, Product: adapter}
 	ps, ok := a.playback.SessionForSurfaceClient(string(caps.Protocol), viewer.ID, client, in.Title.Key)
 	if !ok {
 		var err error

@@ -1996,7 +1996,10 @@ type resolveSearchState struct {
 	mu               sync.Mutex
 	searches         map[string]kindSearchOutcome
 	budgetSkipped    bool
+	budgetNames      map[string]struct{}
+	budgetCause      error
 	candidatesFound  bool
+	searchCandidates map[string]core.SourceCandidate
 	indexerAnswered  bool
 	sourcePartial    bool // a source said its answer is partial
 	pausedIndexers   map[string]string
@@ -2115,6 +2118,17 @@ func noteResolveSearchResult(ctx context.Context, key string, res core.SourceRes
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.candidatesFound = st.candidatesFound || len(res.Candidates) > 0
+	for _, candidate := range res.Candidates {
+		// Search APIs may return the same row in multiple snapshots.
+		key := firstNonEmpty(candidate.NZBRef, candidate.TorrentRef, candidate.InfoHash, candidate.Title)
+		if key == "" || len(st.searchCandidates) >= 512 {
+			continue
+		}
+		if st.searchCandidates == nil {
+			st.searchCandidates = make(map[string]core.SourceCandidate)
+		}
+		st.searchCandidates[key] = candidate
+	}
 	for _, status := range res.Indexers {
 		switch {
 		case status.Status == core.IndexerStatusAnswered:
@@ -2130,6 +2144,7 @@ func noteResolveSearchResult(ctx context.Context, key string, res core.SourceRes
 			outcome.hostBusy = true
 		case status.Error == "budget_exhausted":
 			st.budgetSkipped = true
+			st.addBudgetNames(status.ConfiguredName)
 		case status.Status == core.IndexerStatusSkipped && status.Reason == core.IndexerSkipReasonPaused:
 			if st.pausedIndexers == nil {
 				st.pausedIndexers = make(map[string]string)
@@ -2182,14 +2197,36 @@ func (s *resolveSearchState) indexerPause() error {
 	return &core.IndexersPausedError{Names: slices.Compact(names)}
 }
 
-func noteResolveBudgetSkip(ctx context.Context) {
+func noteResolveBudgetSkip(ctx context.Context, err error) {
 	st := resolveSearchStateFrom(ctx)
 	if st == nil {
 		return
 	}
 	st.mu.Lock()
 	st.budgetSkipped = true
+	if err != nil {
+		st.budgetCause = errors.Join(st.budgetCause, core.PublicIndexerBudget(err))
+	}
 	st.mu.Unlock()
+}
+
+// addBudgetNames is called with the state lock held.
+func (s *resolveSearchState) addBudgetNames(names ...string) {
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if s.budgetNames == nil {
+			s.budgetNames = make(map[string]struct{})
+		}
+		s.budgetNames[name] = struct{}{}
+	}
+}
+
+func (s *resolveSearchState) budgetError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return core.PublicIndexerBudget(errors.Join(s.budgetCause, &core.IndexerBudgetError{Names: slices.Collect(maps.Keys(s.budgetNames)), Cause: core.ErrBudgetExhausted}))
 }
 
 func (s *resolveSearchState) hasPending() bool {
@@ -2216,7 +2253,7 @@ func (s *resolveSearchState) shouldReportBudgetSkip() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.budgetSkipped {
+	if !s.budgetSkipped || s.candidatesFound || s.indexerAnswered {
 		return false
 	}
 	for _, outcome := range s.searches {
@@ -2246,7 +2283,7 @@ func (r *KindResolver) resolveIndexerSearch(ctx context.Context, pluginID string
 		return core.SourceResolveResult{Candidates: []core.SourceCandidate{}}, nil
 	}
 	if r.speculativeSourceBudgetPaused(ctx) {
-		noteResolveBudgetSkip(ctx)
+		noteResolveBudgetSkip(ctx, nil)
 		var statuses []core.IndexerSearchStatus
 		if dir, ok := r.indexer.(core.IndexerDirectory); ok {
 			statuses = dir.EnabledIndexerStatuses(core.IndexerStatusSkipped)
@@ -2309,7 +2346,7 @@ func (r *KindResolver) resolveIndexerSearch(ctx context.Context, pluginID string
 				return core.SourceResolveResult{Indexers: statuses, Pending: pending}, searchCtx.Err()
 			}
 			if errors.Is(err, core.ErrBudgetExhausted) {
-				noteResolveBudgetSkip(ctx)
+				noteResolveBudgetSkip(ctx, err)
 				r.noteSpeculativeSourceBudgetExhausted(ctx)
 			}
 			// One broken indexer (a missing site definition, an outage)
@@ -2357,7 +2394,7 @@ func (r *KindResolver) resolveIndexerSearch(ctx context.Context, pluginID string
 				}, nil
 			}
 			if errors.Is(err, core.ErrBudgetExhausted) {
-				noteResolveBudgetSkip(ctx)
+				noteResolveBudgetSkip(ctx, err)
 				r.noteSpeculativeSourceBudgetExhausted(ctx)
 			}
 			r.log.Debug("plugin indexer search found nothing; some indexers failed")
@@ -3268,7 +3305,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	// opens reuse a fresh source, or a previously opened NZB that the vault
 	// still has. Respect explicit exclusions and provider backoff.
 	var backingOffCached *core.PlayableSource
-	var cachedBudgetExhausted bool
+	var cachedBudgetErr error
 	var resolveAfterSavedFailure bool
 	cachedSrc, ok, expired, err := r.savedWinnerForOpen(ctx, item, partIdx)
 	if err != nil {
@@ -3317,7 +3354,9 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 					"err", oerr,
 				)
 			}
-			cachedBudgetExhausted = errors.Is(oerr, core.ErrBudgetExhausted)
+			if errors.Is(oerr, core.ErrBudgetExhausted) {
+				cachedBudgetErr = oerr
+			}
 			var grabRefusal *newznab.GrabRefusal
 			// A vault miss invalidates the saved row. Keep expired rows on
 			// transient open failures so a later play can still try the vault.
@@ -3344,7 +3383,9 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 				if oerr == nil {
 					return saveAndReturn(bs, winning)
 				}
-				cachedBudgetExhausted = cachedBudgetExhausted || errors.Is(oerr, core.ErrBudgetExhausted)
+				if errors.Is(oerr, core.ErrBudgetExhausted) {
+					cachedBudgetErr = errors.Join(cachedBudgetErr, oerr)
+				}
 			}
 		}
 	}
@@ -3373,11 +3414,13 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 			if oerr == nil {
 				return saveAndReturn(bs, *backingOffCached)
 			}
-			cachedBudgetExhausted = cachedBudgetExhausted || errors.Is(oerr, core.ErrBudgetExhausted)
+			if errors.Is(oerr, core.ErrBudgetExhausted) {
+				cachedBudgetErr = errors.Join(cachedBudgetErr, oerr)
+			}
 		}
-		if cachedBudgetExhausted && errors.Is(err, core.ErrNotAvailable) {
+		if cachedBudgetErr != nil && errors.Is(err, core.ErrNotAvailable) {
 			_ = r.items.InvalidatePartResolution(ctx, item.Ref, partIdx)
-			return nil, core.PlayableSource{}, core.ErrBudgetExhausted
+			return nil, core.PlayableSource{}, cachedBudgetErr
 		}
 		return nil, core.PlayableSource{}, err
 	}
@@ -3390,10 +3433,12 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 			if oerr == nil {
 				return saveAndReturn(bs, *backingOffCached)
 			}
-			cachedBudgetExhausted = cachedBudgetExhausted || errors.Is(oerr, core.ErrBudgetExhausted)
+			if errors.Is(oerr, core.ErrBudgetExhausted) {
+				cachedBudgetErr = errors.Join(cachedBudgetErr, oerr)
+			}
 		}
-		if cachedBudgetExhausted {
-			return nil, core.PlayableSource{}, core.ErrBudgetExhausted
+		if cachedBudgetErr != nil {
+			return nil, core.PlayableSource{}, cachedBudgetErr
 		}
 		return nil, core.PlayableSource{}, core.ErrNotAvailable
 	}
@@ -3412,7 +3457,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 		}
 		if refusedIDs := refusedAttemptIDs(skipped.attempts, item.Title); len(refusedIDs) > 0 {
 			// A user failover already asked for a different version: no re-ask.
-			if !userFailover && !errors.Is(err, core.ErrPreparing) && !errors.Is(err, core.ErrBudgetExhausted) {
+			if !userFailover && !errors.Is(err, core.ErrPreparing) {
 				rExclude := mergeExclude(exclude, refusedIDs)
 				rcands, took, rerr := r.reaskAfterRefusal(ctx, rec, lib, item, partIdx, accept, rExclude, mergeExclude(remembered, refusedIDs), openStarted)
 				if len(rcands) > 0 {
@@ -3431,6 +3476,9 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 						return saveAndReturn(rbs, rwin)
 					}
 					skipped.anyPluginAnswer = true
+					if errors.Is(roerr, core.ErrBudgetExhausted) {
+						err = errors.Join(err, roerr)
+					}
 				} else if took > 0 {
 					outcome := "no new candidates"
 					if rerr != nil {
@@ -3475,6 +3523,9 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 					"err", err,
 				)
 			}
+		}
+		if errors.Is(err, core.ErrBudgetExhausted) && cachedBudgetErr != nil {
+			err = errors.Join(err, cachedBudgetErr)
 		}
 		return nil, core.PlayableSource{}, err
 	}
@@ -4108,7 +4159,7 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 		}
 		if searchState.shouldReportBudgetSkip() && !searchState.hasPending() {
 			r.clearResolveProgress(fk)
-			return kindResolveResult{}, core.ErrBudgetExhausted
+			return kindResolveResult{}, searchState.budgetError()
 		}
 		return kindResolveResult{}, parsePreparingReply(resp.Body)
 	}

@@ -159,7 +159,7 @@ func streamError(protocol frontend.Protocol, w http.ResponseWriter, err error, l
 	}
 	var serverLimit *frontend.ServerStreamLimitError
 	if errors.As(err, &serverLimit) {
-		http.Error(w, serverLimit.Error(), http.StatusServiceUnavailable)
+		http.Error(w, frontend.PlaybackUnavailableMessage(languages...), http.StatusServiceUnavailable)
 		return
 	}
 	var bedtime *frontend.ErrBedtime
@@ -1793,7 +1793,7 @@ func (i *instance) playbackInfoError(w http.ResponseWriter, v *frontend.Viewer, 
 		}
 		body["Message"] = msg
 	} else if serverFull {
-		body["Message"] = serverLimit.Error()
+		body["Message"] = frontend.PlaybackUnavailableMessage(languages...)
 	} else if errors.As(err, &bedtime) {
 		body["Message"] = bedtime.Error()
 	} else if errors.Is(err, frontend.ErrVideoTranscodingDisabled) {

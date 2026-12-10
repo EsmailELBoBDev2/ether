@@ -284,9 +284,9 @@ func TestAdmissionFailuresAppearInActivityWithoutAPlaybackSession(t *testing.T) 
 	defer bus.Close()
 	sub := bus.Subscribe(events.SubscriptionOptions{Patterns: []string{events.EventPlaybackSessionFailed}})
 	title := &core.Title{Key: core.MovieKey(1), Title: "Test film"}
-	for _, protocol := range []core.Protocol{"plex", "vela", "jellyfin", "silo"} {
+	for _, protocol := range []core.Protocol{"plex", "plex", "vela", "jellyfin", "silo"} {
 		bus.PublishPlaybackAttemptFailure(ctx, "open", &core.User{ID: 7}, title.Key, title,
-			core.ClientCaps{ClientID: "tv", Protocol: protocol}, core.ErrSourceUnavailable, "", now.Add(-800*time.Millisecond))
+			core.ClientCaps{ClientID: "tv", Protocol: protocol}, &core.IndexerBudgetError{Names: []string{"Atlas"}, Cause: core.ErrBudgetExhausted}, "", now.Add(-800*time.Millisecond))
 		select {
 		case ev := <-sub.C():
 			svc.ObservePlaybackFailure(ctx, ev)
@@ -295,13 +295,17 @@ func TestAdmissionFailuresAppearInActivityWithoutAPlaybackSession(t *testing.T) 
 		}
 	}
 	rows, err := svc.History(ctx, now.Add(-time.Minute), now.Add(time.Minute), 7, 10)
-	if err != nil || len(rows) != 4 {
+	if err != nil || len(rows) != 5 {
 		t.Fatalf("Activity rows=%+v, err=%v", rows, err)
+	}
+	viewer, err := svc.ExperienceForViewer(ctx, 7, 7)
+	if err != nil || len(viewer.Plays) != len(rows) || viewer.Plays[0].Error != "Atlas daily limit reached" || !viewer.Plays[0].Failed {
+		t.Fatalf("viewer experience = %+v, err=%v", viewer, err)
 	}
 	for _, row := range rows {
 		timeline, err := svc.PlayTimeline(ctx, row.ID)
 		if err != nil || !timeline.Failed || len(timeline.Entries) != 2 || timeline.Entries[1].OffsetMS != 800 ||
-			timeline.Error != "the media source is temporarily unavailable" || row.Key != int64(title.Key) || row.Bytes != 0 {
+			timeline.Error != "Atlas daily limit reached" || !row.FailedStart || row.Title != title.Title || row.Key != int64(title.Key) || row.Bytes != 0 {
 			t.Fatalf("row=%+v, timeline=%+v, err=%v", row, timeline, err)
 		}
 	}

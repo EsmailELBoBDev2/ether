@@ -80,9 +80,13 @@ function statusCell(p: Play) {
     <div className="space-y-1">
       <div className="flex flex-wrap gap-1">
         {isLivePlay(p) ? <Badge variant="info">{t("Live TV")}</Badge> : null}
-        <Badge variant={p.completed ? "success" : "secondary"}>
-          {p.completed ? t("Completed") : p.ended ? t("Ended") : t("Last observed")}
-        </Badge>
+        {p.failedStart ? (
+          <Badge variant="destructive">{t("Never started")}</Badge>
+        ) : (
+          <Badge variant={p.completed ? "success" : "secondary"}>
+            {p.completed ? t("Completed") : p.ended ? t("Ended") : t("Last observed")}
+          </Badge>
+        )}
         {p.failovers ? (
           <Badge variant="warning">
             {tn(p.failovers, "{count} failover", "{count} failovers")}

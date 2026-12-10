@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -15,18 +16,49 @@ import (
 
 type verifyPreparedAutoKey struct{}
 
+func quickAutoSlate(ctx context.Context, candidates []candidate) bool {
+	_, auto := equivalentGraceFrom(ctx)
+	if !auto || len(candidates) < 2 || candidates[0].fallback || core.PlaybackAudioSearch(ctx) != nil ||
+		core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || channelAvailabilityCheck(ctx) ||
+		core.DiscNavigation(ctx) {
+		return false
+	}
+	for _, c := range candidates {
+		if needsTorrentDescriptor(c.rel) || slices.ContainsFunc(c.fallbacks, func(f candidate) bool {
+			return needsTorrentDescriptor(f.rel)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+func needsTorrentDescriptor(rel core.Release) bool {
+	return protocolOf(rel) == core.ProtocolTorrent && rel.InfoHash == "" && !rel.OpensOnDemand()
+}
+
 // validateAutoSlate gives hashless torrents a short descriptor pass on viewer
 // Auto. A slow indexer can yield to a playable alternative while its source
 // remains eligible for the ordinary timeout if no alternative passes.
 func (s *Service) validateAutoSlate(ctx context.Context, candidates []candidate, trace *Trace, race int) (int, []byte, error) {
-	if _, auto := equivalentGraceFrom(ctx); !auto || len(candidates) < 2 || candidates[0].fallback ||
-		core.PlaybackAudioSearch(ctx) != nil || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) ||
-		channelAvailabilityCheck(ctx) || core.DiscNavigation(ctx) {
+	if !quickAutoSlate(ctx, candidates) {
 		return s.validateCandidates(ctx, candidates, trace, race)
 	}
 	ctx = context.WithValue(ctx, verifyPreparedAutoKey{}, true)
+	if prepared := preparedAutoSource(ctx); prepared != nil && !prepared.HealthVerified {
+		for i := range candidates {
+			if preparedMatchesRelease(prepared, candidates[i].rel) {
+				candidates[i].prepared = nil
+			}
+			for j := range candidates[i].fallbacks {
+				if preparedMatchesRelease(prepared, candidates[i].fallbacks[j].rel) {
+					candidates[i].fallbacks[j].prepared = nil
+				}
+			}
+		}
+	}
 	index, payload, err := s.validateCandidates(debrid.WithQuickTorrentDescriptors(ctx), candidates, trace, race)
-	if index >= 0 || ctx.Err() != nil || errors.Is(err, core.ErrPreparing) {
+	if ctx.Err() != nil || errors.Is(err, core.ErrPreparing) || errors.Is(err, errOnDemandForeground) {
 		return index, payload, err
 	}
 	var deferred []candidate
@@ -38,10 +70,18 @@ func (s *Service) validateAutoSlate(ctx context.Context, candidates []candidate,
 				continue
 			}
 			ct.Rejected, ct.Reason, ct.err = false, "", nil
+			if index >= 0 {
+				// Leave descriptors that need longer in the alternate list.
+				ct.Attempted = false
+				continue
+			}
 			c.fallbacks, c.prepared = nil, nil
 			deferred = append(deferred, c)
 			positions = append(positions, i)
 		}
+	}
+	if index >= 0 {
+		return index, payload, nil
 	}
 	if len(deferred) == 0 {
 		return index, payload, err

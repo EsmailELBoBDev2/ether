@@ -133,6 +133,17 @@ func (s *Server) openPlexPlan(ctx context.Context, pr *Request, p *playRequest, 
 	return plan.Decision, nil
 }
 
+// preferAndroidSurroundRemux preserves the audio fallback for unverified
+// sources when the Android streaming player cannot copy the selected surround
+// track. Verified files can use the device's original-file decoder.
+func (p *playRequest) preferAndroidSurroundRemux(pr *Request, ps *frontend.PlaySession) bool {
+	if !p.mde || !plexAndroidClient(pr) || !onDemandSession(ps) || ps.Resolution.HealthVerified {
+		return false
+	}
+	audio := selectedAudioStream(ps.Info, frontend.Decision{AudioStream: p.opts.AudioStream})
+	return audio != nil && frontend.IsSurroundAudioCodec(audio.Codec) && !frontend.SegmentedAudioCopyOK(p.caps, audio.Codec)
+}
+
 // publishBrokerPlayback plans a source that is already open.
 func (s *Server) publishBrokerPlayback(ctx context.Context, pr *Request, p *playRequest, ps *frontend.PlaySession) (frontend.Decision, error) {
 	if ps == nil {
@@ -140,7 +151,7 @@ func (s *Server) publishBrokerPlayback(ctx context.Context, pr *Request, p *play
 	}
 	return s.openPlexPlan(ctx, pr, p, func(context.Context) (frontend.PlanAdmission, error) {
 		return frontend.PlanAdmission{
-			Source: ps, Media: ps.Info, Caps: p.caps, Options: p.opts, Protocol: p.protocol,
+			Source: ps, Media: ps.Info, Caps: p.caps, Options: p.opts, PreferRemux: p.preferAndroidSurroundRemux(pr, ps), Protocol: p.protocol,
 			RemoteMaxBitrateKbps: 0,
 		}, nil
 	})

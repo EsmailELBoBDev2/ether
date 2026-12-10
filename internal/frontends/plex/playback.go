@@ -1420,7 +1420,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			s.svc().support.Observe(ev)
 		}
 		return frontend.PlanAdmission{
-			Source: ps, Media: ps.Info, Caps: p.caps, Options: p.opts, Protocol: p.protocol,
+			Source: ps, Media: ps.Info, Caps: p.caps, Options: p.opts, PreferRemux: p.preferAndroidSurroundRemux(pr, ps), Protocol: p.protocol,
 			RemoteMaxBitrateKbps: s.cfg().Transcode.RemoteMaxBitrateKbps,
 		}, nil
 	})

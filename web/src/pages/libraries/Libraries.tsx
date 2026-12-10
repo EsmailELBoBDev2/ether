@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  Switch,
   confirmDialog,
   toast,
   type ContextMenuEntry,
@@ -330,6 +331,17 @@ function LibrariesList() {
                   <Button size="sm" onClick={() => navigate(`/libraries/${lib.id}`)}>
                     {t("Open")}
                   </Button>
+                  <label className="library-card-hide">
+                    <Switch
+                      aria-label={t("Hide {name} from apps", { name: lib.name })}
+                      checked={lib.hidden}
+                      disabled={busy}
+                      onChange={(e) =>
+                        void act(() => librariesApi.patch(lib.id, { hidden: e.target.checked }))
+                      }
+                    />
+                    <span>{t("Hidden")}</span>
+                  </label>
                   <span className="flex-1" />
                   {libs.length > 1 ? (
                     <DragHandle handle={handle} label={t("Reorder {name}", { name: lib.name })} />

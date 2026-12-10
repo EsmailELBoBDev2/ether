@@ -28,7 +28,7 @@ exports[`Console surfaces without installed plugins > preserves the Integrations
 
 exports[`Console surfaces without installed plugins > preserves the New library source picker 1`] = `
 {
-  "copy": "New libraryWhere do titles come from?Included with EtherAnimeStart with rules for anime movies or TV showsLocal foldersMovies, TV shows, and home videos from folders on your drivesTMDB MoviesEvery movie on TMDBTMDB TV showsEvery show on TMDBIntegrationsRadarrConnect in IntegrationsSonarrConnect in IntegrationsStremio add-onPaste an add-on's manifest linkCancel",
+  "copy": "New libraryWhere do titles come from?Included with EtherAnimeStart with rules for anime movies or TV showsLocal foldersMovies, TV shows, and home videos from folders on your drivesTMDB MoviesEvery movie on TMDBTMDB TV showsEvery show on TMDBIntegrationsRadarrConnect in IntegrationsSonarrConnect in IntegrationsStremio add-onConnect in IntegrationsCancel",
   "headings": [
     "New library",
     "Included with Ether",

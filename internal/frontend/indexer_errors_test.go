@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"errors"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"

@@ -396,7 +396,7 @@ export function createExperienceMock(nowMs = Date.now()) {
     };
   }
 
-  const failedAttempt: MockPlay = {
+  const failedAttempt: MockPlay & { attemptMs: number } = {
     ...plays[0]!,
     id: "failed-start",
     username: "Alex Rivera",

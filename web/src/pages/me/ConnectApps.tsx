@@ -43,12 +43,20 @@ function isSafeLogo(logo?: string): logo is string {
   return typeof logo === "string" && /^(https?:|data:image\/|\/)/.test(logo);
 }
 
-export function ConnectApps(props: { base: string; token: string }) {
+export function ConnectApps(props: { base: string; token: string; manageLogins?: boolean }) {
   // A secret belongs to one viewer, even if a mint finishes after navigation.
   return <ConnectAppsSession key={`${props.base}\u0000${props.token}`} {...props} />;
 }
 
-function ConnectAppsSession({ base, token }: { base: string; token: string }) {
+function ConnectAppsSession({
+  base,
+  token,
+  manageLogins = false,
+}: {
+  base: string;
+  token: string;
+  manageLogins?: boolean;
+}) {
   const titleId = useId();
   const [apps, setApps] = useState<string[]>([]);
   const [adapters, setAdapters] = useState<Record<string, AdapterMeta>>({});
@@ -125,8 +133,10 @@ function ConnectAppsSession({ base, token }: { base: string; token: string }) {
       setBusy(false);
     }
   }
-  const visibleApps = apps.filter((id) =>
-    Boolean(names[id] || adapters[id] || id.startsWith("plugin:")),
+  const visibleApps = apps.filter(
+    (id) =>
+      Boolean(names[id] || adapters[id] || id.startsWith("plugin:")) &&
+      !(manageLogins && (id === "xtream" || adapters[id]?.auth === "query_credentials")),
   );
   if (!visibleApps.length && !error) return null;
   return (

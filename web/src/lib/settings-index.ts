@@ -109,6 +109,13 @@ export function settingsIndex(): SettingHit[] {
       href: "/services/overview",
       keywords: "poster API key",
     })),
+    {
+      key: "api-keys",
+      title: t("API keys"),
+      where: apps,
+      href: "/apps/api-keys",
+      keywords: "Jellyfin Emby Wizarr Jellyseerr",
+    },
     // Cache › Preloading
     ...rows("/cache/preloading", cachePreloading, [
       ["allow-opening-and-resume-warming", t("Allow opening and resume warming")],
@@ -240,18 +247,20 @@ export function settingsIndex(): SettingHit[] {
       ],
       "daily-budgets",
     ),
-    ...rows("/sources/indexers", t("Indexers"), [
+    ...rows("/releases/pinned", `${releases} › ${t("Pinned")}`, [
       ["check-preferred-pins", t("Check preferred pins")],
     ]),
-    ...rows(
-      "/sources/indexers",
-      t("Site definitions"),
-      [
-        ["definitions-source", t("Definitions source")],
-        ["flaresolverr", "FlareSolverr"],
-      ],
-      "site-definitions",
-    ),
+    ...rows("/services/site-definitions", t("Site definitions"), [
+      ["definitionsUrl", t("Definitions source")],
+      ["flareSolverrUrl", "FlareSolverr"],
+    ]),
+    ...rows("/services/skipdb", t("SkipDB"), [
+      ["skipDb", t("Look up SkipDB")],
+      ["skipDbApiKey", t("Optional SkipDB key")],
+    ]),
+    ...rows("/services/release-health", t("Usenet release health"), [
+      ["release-health", t("Usenet release health")],
+    ]),
     // Releases
     ...rows("/releases/profiles", releases, [["source-order", t("Source order")]]),
     ...rows("/releases/check", releases, [["check-quality", t("Who gets what")]]),
@@ -307,8 +316,11 @@ export function settingsIndex(): SettingHit[] {
       ["skip-credits", t("Skip credits")],
     ]),
     ...groupHits(S.UP_NEXT, "/playback/extras", playback),
-    // Home
-    ...groupHits(S.PERSONAL_TOUCHES, "/viewers/watchlists", `${viewers} › ${t("Watchlists")}`),
+    ...groupHits(
+      S.PERSONAL_TOUCHES,
+      "/viewers/personal-touches",
+      `${viewers} › ${t("Personal touches")}`,
+    ),
     // Notifications
     ...rows("/notifications/report", t("Weekly report"), [
       ["email-the-weekly-report", t("Email the weekly report")],

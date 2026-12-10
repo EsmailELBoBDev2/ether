@@ -696,8 +696,9 @@ describe("Settings", () => {
     expect(live().personalize.postPlay).toBe(!upNext);
   });
 
-  it("keeps personal touches on Viewers › Watchlists for everyone, not for one viewer", async () => {
+  it("opens household settings from the Personal touches tab", async () => {
     renderApp("/viewers/watchlists");
+    fireEvent.click(await screen.findByRole("tab", { name: "Personal touches" }, WAIT));
     expect(
       await screen.findByLabelText("Match and finish time on details", {}, WAIT),
     ).toBeVisible();

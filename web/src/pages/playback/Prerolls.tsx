@@ -204,9 +204,7 @@ export function Prerolls() {
     <div className="space-y-6">
       <Section
         title={t("Pre-rolls")}
-        description={t(
-          "Your own short videos, played before the feature: a welcome, a seasonal sting, a cinema intro.",
-        )}
+
         actions={
           videoEncode && (
             <>
@@ -225,23 +223,7 @@ export function Prerolls() {
         ) : !items ? (
           <LoadingRows rows={3} />
         ) : items.length === 0 ? (
-          <EmptyState
-            icon={<Clapperboard />}
-            title={t("No pre-rolls yet")}
-            description={
-              videoEncode
-                ? t("Add a short video and Ether plays it before movies or episodes you choose.")
-                : undefined
-            }
-            action={
-              videoEncode && (
-                <Button type="button" onClick={() => open()}>
-                  <Plus size={14} aria-hidden /> {t("Add pre-roll")}
-                </Button>
-              )
-            }
-            className="py-10"
-          />
+          <EmptyState icon={<Clapperboard />} title={t("No pre-rolls yet")} className="py-10" />
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

@@ -295,12 +295,7 @@ function NowPlayingPanel({
       ) : error ? (
         <ErrorPanel error={error} onRetry={onRetry} />
       ) : sessions.length === 0 ? (
-        <EmptyState
-          icon={<MonitorPlay />}
-          title={t("Nothing playing")}
-          description={t("Streams appear here when someone presses play.")}
-          className="py-6"
-        />
+        <EmptyState icon={<MonitorPlay />} title={t("Nothing playing")} className="py-6" />
       ) : (
         <ul className="space-y-3">
           {sessions.map((s) => (

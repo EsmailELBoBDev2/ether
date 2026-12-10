@@ -489,9 +489,7 @@ function ProfileList({
     <>
       <Section
         title={t("Profiles")}
-        description={t(
-          "A profile says which releases to prefer: resolution, HDR, release type and language. Rules decide who gets which profile.",
-        )}
+
         actions={
           <Button size="sm" onClick={() => setImporting(true)}>
             <Plus size={14} /> {t("Add profile")}
@@ -556,7 +554,7 @@ function ProfileList({
         open={editing !== null}
         onClose={() => !saving && setEditing(null)}
         title={isNew ? t("New profile") : draft?.name || t("Profile")}
-        description={t("How releases are filtered and ranked for plays that use this profile.")}
+
         subtabs={
           draft ? (
             <div className="[&>div]:mb-0">

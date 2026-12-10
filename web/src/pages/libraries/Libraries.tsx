@@ -9,21 +9,11 @@ import {
   toast,
   type ContextMenuEntry,
 } from "@braedonsaunders/appkit-ui";
-import {
-  ArrowLeft,
-  ArrowRight,
-  Clapperboard,
-  EyeOff,
-  Pencil,
-  Plus,
-  RefreshCw,
-  Trash2,
-} from "lucide-react";
+import { ArrowLeft, ArrowRight, Clapperboard, EyeOff, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ActionMenu } from "../../components/ActionMenu";
-import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { DomainPage } from "../../components/layout";
 import { DragHandle, SortableList, arrayMove } from "../../components/Sortable";
@@ -116,8 +106,6 @@ function LibrariesList() {
   const list = useAsync((signal) => librariesApi.list(signal), []);
   const registry = useAsync((signal) => librariesApi.catalogueSources(signal), []);
   const [creating, setCreating] = useState(false);
-  const [renaming, setRenaming] = useState<Library | null>(null);
-  const [nameDraft, setNameDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const catalogHealth = health.find((h) => h.id === "catalog");
   const libs = list.data ?? [];
@@ -185,7 +173,6 @@ function LibrariesList() {
   return (
     <DomainPage
       title={t("Libraries")}
-      description={t("Everything your viewers can open, in one place.")}
       base="/libraries"
       actions={
         <Button size="sm" onClick={() => setCreating(true)}>
@@ -196,11 +183,7 @@ function LibrariesList() {
       {list.error ? <ErrorPanel error={list.error} onRetry={() => void list.reload()} /> : null}
       {list.loading && !list.data ? <LoadingRows /> : null}
       {!list.loading && libs.length === 0 && !list.error ? (
-        <EmptyState
-          icon={<Clapperboard size={22} aria-hidden />}
-          title={t("No libraries yet")}
-          description={t("Your movies and TV shows appear here once the catalog is ready.")}
-        />
+        <EmptyState icon={<Clapperboard size={22} aria-hidden />} title={t("No libraries yet")} />
       ) : (
         <SortableList
           items={libs}
@@ -232,16 +215,6 @@ function LibrariesList() {
               lib.source === "plugin" ||
               lib.source === "local-folders";
             const menuItems: ContextMenuEntry[] = [
-              {
-                key: "rename",
-                label: t("Rename"),
-                icon: Pencil,
-                disabled: busy,
-                onSelect: () => {
-                  setRenaming(lib);
-                  setNameDraft(lib.name);
-                },
-              },
               ...(libs.length > 1
                 ? ([
                     {
@@ -399,42 +372,6 @@ function LibrariesList() {
           }}
         />
       ) : null}
-      <Drawer
-        open={renaming !== null}
-        onClose={() => setRenaming(null)}
-        title={t("Rename library")}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setRenaming(null)}>
-              {t("Cancel")}
-            </Button>
-            <Button
-              disabled={busy || !nameDraft.trim()}
-              onClick={() => {
-                if (!renaming) return;
-                void act(async () => {
-                  await librariesApi.patch(renaming.id, { name: nameDraft.trim() });
-                  setRenaming(null);
-                }, t("Library renamed"));
-              }}
-            >
-              {t("Save")}
-            </Button>
-          </div>
-        }
-      >
-        <label className="library-field">
-          <span>{t("Library name")}</span>
-          <input
-            value={nameDraft}
-            onChange={(e) => setNameDraft(e.target.value)}
-            aria-label={t("Library name")}
-          />
-        </label>
-        <p className="text-sm text-fg-muted">
-          {t("This is the name viewers see in their apps. You can change it any time.")}
-        </p>
-      </Drawer>
     </DomainPage>
   );
 }

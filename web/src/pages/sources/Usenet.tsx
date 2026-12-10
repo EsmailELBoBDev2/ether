@@ -33,7 +33,6 @@ import { useAsync } from "../../lib/hooks";
 import type { EtherConfig, UsenetProvider } from "../../lib/types";
 import { environmentLockNote } from "../settings/SchemaForm";
 import { groupTiers, nextPriority, reprioritize, sortTiers } from "./usenet-tiers";
-import { ReleaseHealthSettings } from "./ReleaseHealthSettings";
 import { PluginSourceCards, SourceCard, usenetFix } from "./cards";
 import {
   BoolRow,
@@ -680,30 +679,9 @@ export function UsenetProviders({
         ) : null}
       </Section>
 
-      <ReleaseHealthSettings
-        saved={cfg.releaseHealth}
-        operatorLists={config.data?.environment?.operatorReleaseBlocklistUrls}
-        operatorHub={config.data?.environment?.operatorReleaseHealthHubUrl}
-        operatorDefaults={config.data?.environment?.operatorReleaseHealthDefaults}
-        listsLocked={config.data?.environment?.releaseBlocklistUrls}
-        hubLocked={config.data?.environment?.releaseHealthHubUrl}
-        onSaved={config.reload}
-      />
+      <PluginSourceCards classes={["usenet"]} sectionTitle={t("Usenet plugins")} />
 
-      <PluginSourceCards
-        classes={["usenet"]}
-        sectionTitle={t("Usenet plugins")}
-        sectionDescription={t(
-          "Usenet release sources contributed by enabled plugins. NZB results stream through your configured Usenet providers.",
-        )}
-      />
-
-      <Section
-        title={t("Streaming speed")}
-        description={t(
-          "How many articles Ether downloads at once for each video. More at once starts, seeks and buffers faster, as long as your internet line and Usenet accounts have room.",
-        )}
-      >
+      <Section title={t("Streaming speed")}>
         <SettingsRow
           title={speedProfileLabel(speedProfile(streamSettings))}
           description={speedProfileDescription(speedProfile(streamSettings), streamSettings)}

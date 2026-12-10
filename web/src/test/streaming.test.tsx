@@ -34,7 +34,7 @@ async function pick(scope: HTMLElement, label: string, ...options: string[]) {
 
 describe("Sources", () => {
   it("shows operator release-health defaults and saves only the switch the owner changes", async () => {
-    const { fake } = renderApp("/sources/usenet", { hostedHealth: true });
+    const { fake } = renderApp("/services/release-health", { hostedHealth: true });
     const lookup = await screen.findByRole(
       "switch",
       { name: "Look up releases before playback" },
@@ -1377,28 +1377,21 @@ describe("Playback", () => {
     expect(screen.getByLabelText("Offset (milliseconds)")).toBeInTheDocument();
   });
 
-  it("turns the intro skip button off and names IntroDB", async () => {
+  it("turns the intro skip button off without changing its provider", async () => {
     const { fake } = renderApp("/playback/extras");
-    expect(
-      await screen.findByText("Intro and credit times from IntroDB.", {}, WAIT),
-    ).toBeInTheDocument();
-    expect(
-      screen
-        .getAllByRole("link", { name: "Integrations" })
-        .some((link) => link.getAttribute("href")?.endsWith("/services/introdb")),
-    ).toBe(true);
+    const intro = await screen.findByRole("switch", { name: "Skip intro" }, WAIT);
+    expect(screen.queryByRole("switch", { name: "Look up IntroDB" })).not.toBeInTheDocument();
     expect(screen.getByText("Chapter titles")).toBeInTheDocument();
     expect(screen.getByText("Subtitle dialogue")).toBeInTheDocument();
-    const intro = screen.getByRole("switch", { name: "Skip intro" });
     expect(intro).toBeChecked();
     fireEvent.click(intro);
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(calls(fake, "PUT", "/config/markers")).toHaveLength(1), WAIT);
     expect(calls(fake, "PUT", "/config/markers")[0]!.body).toMatchObject({
-      theIntroDb: true,
       skipIntro: false,
       skipCredits: true,
     });
+    expect(fake.state.config.markers?.theIntroDb).toBe(true);
   });
 
   it("saves nested server enhancement settings without losing transcoding preferences", async () => {

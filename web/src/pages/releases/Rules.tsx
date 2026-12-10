@@ -269,11 +269,6 @@ export function RulesTab() {
                     "Your quality settings from 0.3.20 were moved into these rules. Nothing plays differently.",
                   )}
             </p>
-            {rules.some((r) => r.from) ? (
-              <p className="mt-1 text-fg-muted">
-                {t("Each rule below says which setting it came from.")}
-              </p>
-            ) : null}
           </AlertDescription>
           <button
             type="button"

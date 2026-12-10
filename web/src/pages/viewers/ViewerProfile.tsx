@@ -30,8 +30,9 @@ import { useAsync } from "../../lib/hooks";
 import { titlePosterURL } from "../../lib/titles";
 import { PAGE_HOME } from "../../lib/pages";
 import { RowBody } from "../recommendations/RowVisuals";
+import type { HubFrontendInfo } from "../apps/ConnectionHub";
+import { XtreamLogins } from "../apps/XtreamLogins";
 import { ViewerWatchlist } from "./sections/ViewerWatchlist";
-import { ViewerRecommendationLanguages } from "./ViewerRecommendationLanguages";
 import { TasteView } from "./TasteView";
 import { ViewerDashboard } from "./ViewerDashboard";
 import { ViewerAccess, ViewerAccountSync } from "./ViewerAccess";
@@ -68,7 +69,28 @@ export default function ViewerProfile() {
   const listTab = ["alerts", "hidden"].includes(search.get("list") ?? "")
     ? search.get("list")!
     : "watchlist";
-  const signInTab = search.get("signin") === "sync" ? "sync" : "access";
+  const signIn = search.get("signin");
+  const signInOpen = tab === "sign-in";
+  const loginApps = useAsync(
+    (signal) =>
+      signInOpen ? apiFetch<HubFrontendInfo[]>("/frontends", { signal }) : Promise.resolve([]),
+    [signInOpen],
+  );
+  const loginTabs = (loginApps.data ?? [])
+    .filter(
+      ({ descriptor, enabled }) =>
+        enabled &&
+        (descriptor.id === "xtream" ||
+          (descriptor.id.startsWith("plugin:") && descriptor.auth === "query_credentials")),
+    )
+    .map(({ descriptor }) => ({
+      key: descriptor.id,
+      label: t("{app} logins", {
+        app: descriptor.id === "xtream" ? t("IPTV") : descriptor.name || descriptor.id,
+      }),
+    }));
+  const activeLogin = loginTabs.find(({ key }) => key === signIn);
+  const signInTab = activeLogin?.key ?? (signIn === "sync" ? "sync" : "access");
 
   const viewer = useAsync<ViewerDetail | null>(() => api.viewer(id), [id]);
   const taste = useAsync(() => api.taste(id), [id]);
@@ -142,8 +164,8 @@ export default function ViewerProfile() {
                     ? t("Lists & alerts")
                     : null;
   const subTitle =
-    tab === "sign-in" && signInTab === "sync"
-      ? t("Connected accounts")
+    tab === "sign-in"
+      ? (activeLogin?.label ?? (signInTab === "sync" ? t("Connected accounts") : null))
       : tab === "lists" && listTab === "alerts"
         ? t("Alerts")
         : tab === "lists" && listTab === "hidden"
@@ -297,10 +319,21 @@ export default function ViewerProfile() {
             tabs={[
               { key: "access", label: t("Access & devices") },
               { key: "sync", label: t("Connected accounts") },
+              ...loginTabs,
             ]}
           />
+          {loginApps.error ? (
+            <ErrorPanel error={loginApps.error} onRetry={() => void loginApps.reload()} />
+          ) : null}
           {signInTab === "sync" ? (
             <ViewerAccountSync key={id} viewer={v} />
+          ) : activeLogin ? (
+            <XtreamLogins
+              key={`${id}:${activeLogin.key}`}
+              viewer={id}
+              surface={activeLogin.key}
+              title={activeLogin.label}
+            />
           ) : (
             <SignInMethods
               base={`/users/${id}`}
@@ -314,7 +347,9 @@ export default function ViewerProfile() {
                 </section>
               }
               beforeDevices={
-                serverAccess ? <ConnectApps base={`/viewers/${id}`} token={getToken()} /> : null
+                serverAccess ? (
+                  <ConnectApps base={`/viewers/${id}`} token={getToken()} manageLogins />
+                ) : null
               }
             />
           )}
@@ -327,7 +362,6 @@ export default function ViewerProfile() {
         <Activity viewer={v} />
       ) : tab === "taste" ? (
         <div className="space-y-8">
-          <ViewerRecommendationLanguages key={v.id} id={v.id} />
           {taste.error ? (
             <ErrorPanel error={taste.error} onRetry={() => void taste.reload()} />
           ) : !taste.data ? (
@@ -402,13 +436,7 @@ function ExperienceLink({ viewer }: { viewer: ViewerDetail }) {
 function Activity({ viewer }: { viewer: ViewerDetail }) {
   const recent = viewer.recent ?? [];
   if (recent.length === 0)
-    return (
-      <EmptyState
-        icon={<History />}
-        title={t("Nothing watched recently")}
-        description={t("Plays, finishes and abandons appear here as they happen.")}
-      />
-    );
+    return <EmptyState icon={<History />} title={t("Nothing watched recently")} />;
   return (
     <div className="overflow-auto rounded-xl border border-border bg-surface">
       <table className="w-full text-left">

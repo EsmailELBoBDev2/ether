@@ -1679,26 +1679,9 @@ export function ChannelsWorkspace({
             );
           })}
         </div>
-        <p className="text-xs text-fg-muted">
-          {selectedApp === "all" ? (
-            <>
-              <strong className="font-semibold text-fg">{t("All apps")}</strong>:{" "}
-              {t(
-                "every channel, tagged with the apps it appears in. Pick an app to see and edit exactly what it shows.",
-              )}
-            </>
-          ) : (
-            <>
-              <strong className="font-semibold text-fg">{liveAppChipLabel(selectedApp)}</strong>{" "}
-              {t("shows {shown} of {total} channels.", {
-                shown: formatNumber(index.appTotals[selectedApp]),
-                total: formatNumber(totalChannels),
-              })}{" "}
-              {liveAppNote(selectedApp)}{" "}
-              {t("Switches and group checkboxes here change only this app.")}
-            </>
-          )}
-        </p>
+        {selectedApp !== "all" ? (
+          <p className="text-xs text-fg-muted">{liveAppNote(selectedApp)}</p>
+        ) : null}
       </div>
 
       {/* Main workspace split: Left group tree + Right virtualised channel list */}

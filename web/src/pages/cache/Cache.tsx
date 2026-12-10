@@ -10,7 +10,7 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import { ArrowLeft, ArrowUpRight, HardDrive, Network, Settings2, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { MoreOptions } from "../../components/ConfigSection";
 import { Drawer } from "../../components/Drawer";
@@ -21,7 +21,7 @@ import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { ErrorPanel } from "../../components/feedback";
 import { Field, NumberInput } from "../../components/fields";
 import { OverflowTabs } from "../../components/OverflowTabs";
-import { useRouteTab } from "../../components/layout";
+import { SubtabNav, useRouteTab } from "../../components/layout";
 import { Workspace } from "../../components/workspace";
 import { localized, t, tn, tx } from "../../i18n";
 import { api, apiFetch, ApiError } from "../../lib/api";
@@ -227,6 +227,10 @@ export default function Cache() {
   });
   const config = useAsync(() => api.getConfig(), []);
   const tab = useRouteTab(tabs);
+  const [params, setParams] = useSearchParams();
+  const preloadSection = params.get("section");
+  const showPreloadSettings = preloadSection !== "activity" && preloadSection !== "selection";
+
   const explorer = tab === "explorer";
   const artwork = useArtworkStorage(tab === "artwork");
   const live = useAsync(
@@ -588,546 +592,554 @@ export default function Cache() {
             </div>
           ) : (
             <div className="mx-auto w-full max-w-[1600px] space-y-5 p-4 sm:p-5">
-              {!enabled && (
-                <div
-                  role="status"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/25 bg-warning/10 px-4 py-3 text-xs text-warning"
-                >
-                  <span>
-                    {t(
-                      "Persistent media caching is turned off in your storage policy. Turn retention back on in Edit policy to enable warming and preloading.",
-                    )}
-                  </span>
-                  <Button variant="secondary" size="sm" onClick={() => setEditor("policy")}>
-                    <Settings2 size={14} /> {t("Edit policy")}
-                  </Button>
-                </div>
-              )}
-              <SettingsSection
-                title={t("Opening & playback warming")}
-                description={t(
-                  "Prepare small windows before and during playback so streams start and seek without waiting on providers.",
+              <SubtabNav
+                ariaLabel={t("Preloading")}
+                active={showPreloadSettings ? "settings" : preloadSection!}
+                onSelect={(key) => setParams(key === "settings" ? {} : { section: key })}
+                tabs={[
+                  { key: "settings", label: t("Settings") },
+                  { key: "activity", label: t("Preload activity") },
+                  { key: "selection", label: t("Preload selection") },
+                ]}
+              />
+              <div hidden={!showPreloadSettings} className="space-y-5">
+                {!enabled && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/25 bg-warning/10 px-4 py-3 text-xs text-warning"
+                  >
+                    <span>
+                      {t(
+                        "Persistent media caching is turned off in your storage policy. Turn retention back on in Edit policy to enable warming and preloading.",
+                      )}
+                    </span>
+                    <Button variant="secondary" size="sm" onClick={() => setEditor("policy")}>
+                      <Settings2 size={14} /> {t("Edit policy")}
+                    </Button>
+                  </div>
                 )}
-              >
-                <SettingsRow
-                  setting="allow-opening-and-resume-warming"
-                  title={
-                    <label htmlFor="cache-allow-warming">
-                      {t("Allow opening and resume warming")}
-                    </label>
-                  }
-                  description={t(
-                    "Let Ether fetch small windows before Play. Turn off for strictly on-demand media.",
-                  )}
-                  control={
-                    <Switch
-                      id="cache-allow-warming"
-                      aria-label={t("Allow opening and resume warming")}
-                      checked={speculate}
-                      disabled={!enabled}
-                      onChange={(e) => patch({ disableSpeculation: !e.currentTarget.checked })}
-                    />
-                  }
-                />
-                <SettingsRow
-                  setting="warm-detail-pages"
-                  title={<label htmlFor="cache-detail-warmup">{t("Warm detail pages")}</label>}
-                  description={t(
-                    "Opening a movie or episode prepares its source and opening bytes. Shows warm their On Deck episode when supported.",
-                  )}
-                  control={
-                    <Switch
-                      id="cache-detail-warmup"
-                      aria-label={t("Warm detail pages")}
-                      checked={draft.detailWarmup !== "off"}
-                      disabled={!speculate}
-                      onChange={(e) =>
-                        patch({ detailWarmup: e.currentTarget.checked ? "on" : "off" })
+                <SettingsSection title={t("Opening & playback warming")}>
+                  <SettingsRow
+                    setting="allow-opening-and-resume-warming"
+                    title={
+                      <label htmlFor="cache-allow-warming">
+                        {t("Allow opening and resume warming")}
+                      </label>
+                    }
+
+                    control={
+                      <Switch
+                        id="cache-allow-warming"
+                        aria-label={t("Allow opening and resume warming")}
+                        checked={speculate}
+                        disabled={!enabled}
+                        onChange={(e) => patch({ disableSpeculation: !e.currentTarget.checked })}
+                      />
+                    }
+                  />
+                  <SettingsRow
+                    setting="warm-detail-pages"
+                    title={<label htmlFor="cache-detail-warmup">{t("Warm detail pages")}</label>}
+                    description={t(
+                      "Opening a movie or episode prepares its source and opening bytes. Shows warm their On Deck episode when supported.",
+                    )}
+                    control={
+                      <Switch
+                        id="cache-detail-warmup"
+                        aria-label={t("Warm detail pages")}
+                        checked={draft.detailWarmup !== "off"}
+                        disabled={!speculate}
+                        onChange={(e) =>
+                          patch({ detailWarmup: e.currentTarget.checked ? "on" : "off" })
+                        }
+                      />
+                    }
+                  />
+                  <SettingsRow
+                    setting="prepare-the-next-episode"
+                    title={
+                      <label htmlFor="cache-next-episode">{t("Prepare the next episode")}</label>
+                    }
+                    description={t("Warm the opening near the end of the current episode.")}
+                    control={
+                      <Switch
+                        id="cache-next-episode"
+                        aria-label={t("Prepare the next episode")}
+                        checked={draft.prefetchNextEpisode}
+                        disabled={!speculate}
+                        onChange={(e) => patch({ prefetchNextEpisode: e.currentTarget.checked })}
+                      />
+                    }
+                  />
+                  <SettingsRow
+                    setting="keep-resume-points-warm"
+                    title={
+                      <label htmlFor="cache-resume-warm">{t("Keep resume points warm")}</label>
+                    }
+                    description={t("Periodically refresh a small window around Continue Watching.")}
+                    control={
+                      <Switch
+                        id="cache-resume-warm"
+                        aria-label={t("Keep resume points warm")}
+                        checked={draft.keepInProgressWarm}
+                        disabled={!speculate}
+                        onChange={(e) => patch({ keepInProgressWarm: e.currentTarget.checked })}
+                      />
+                    }
+                  />
+                  {discovery.doc.error ? (
+                    <div className="px-5 py-3">
+                      <ErrorPanel
+                        error={discovery.doc.error}
+                        onRetry={() => void discovery.doc.reload()}
+                      />
+                    </div>
+                  ) : (
+                    <SettingsRow
+                      setting="warm-up-new-arrivals"
+                      title={<label htmlFor="watchlist-prewarm">{t("Warm up new arrivals")}</label>}
+                      description={tx(
+                        "Fetch the opening minutes as soon as a title becomes available, so it starts quickly. Needs {monitoring}.",
+                        {
+                          monitoring: (
+                            <Link to="/viewers/watchlists" className="font-medium underline">
+                              {t("watchlist monitoring in Viewers")}
+                            </Link>
+                          ),
+                        },
+                      )}
+                      control={
+                        discovery.draft ? (
+                          <Switch
+                            id="watchlist-prewarm"
+                            aria-label={t("Warm up new arrivals")}
+                            checked={discovery.draft.prewarm}
+                            disabled={!discovery.draft.enabled || discovery.saving}
+                            onChange={(e) =>
+                              discovery.setDraft({
+                                ...discovery.draft!,
+                                prewarm: e.currentTarget.checked,
+                              })
+                            }
+                          />
+                        ) : (
+                          <Spinner size={16} label={t("Loading watchlist settings")} />
+                        )
                       }
                     />
-                  }
-                />
-                <SettingsRow
-                  setting="prepare-the-next-episode"
-                  title={
-                    <label htmlFor="cache-next-episode">{t("Prepare the next episode")}</label>
-                  }
-                  description={t("Warm the opening near the end of the current episode.")}
-                  control={
-                    <Switch
-                      id="cache-next-episode"
-                      aria-label={t("Prepare the next episode")}
-                      checked={draft.prefetchNextEpisode}
-                      disabled={!speculate}
-                      onChange={(e) => patch({ prefetchNextEpisode: e.currentTarget.checked })}
-                    />
-                  }
-                />
-                <SettingsRow
-                  setting="keep-resume-points-warm"
-                  title={<label htmlFor="cache-resume-warm">{t("Keep resume points warm")}</label>}
-                  description={t("Periodically refresh a small window around Continue Watching.")}
-                  control={
-                    <Switch
-                      id="cache-resume-warm"
-                      aria-label={t("Keep resume points warm")}
-                      checked={draft.keepInProgressWarm}
-                      disabled={!speculate}
-                      onChange={(e) => patch({ keepInProgressWarm: e.currentTarget.checked })}
-                    />
-                  }
-                />
-                {discovery.doc.error ? (
-                  <div className="px-5 py-3">
-                    <ErrorPanel
-                      error={discovery.doc.error}
-                      onRetry={() => void discovery.doc.reload()}
-                    />
-                  </div>
-                ) : (
-                  <SettingsRow
-                    setting="warm-up-new-arrivals"
-                    title={<label htmlFor="watchlist-prewarm">{t("Warm up new arrivals")}</label>}
-                    description={tx(
-                      "Fetch the opening minutes as soon as a title becomes available, so it starts quickly. Needs {monitoring}.",
-                      {
-                        monitoring: (
-                          <Link to="/viewers/watchlists" className="font-medium underline">
-                            {t("watchlist monitoring in Viewers")}
-                          </Link>
-                        ),
-                      },
-                    )}
-                    control={
-                      discovery.draft ? (
-                        <Switch
-                          id="watchlist-prewarm"
-                          aria-label={t("Warm up new arrivals")}
-                          checked={discovery.draft.prewarm}
-                          disabled={!discovery.draft.enabled || discovery.saving}
-                          onChange={(e) =>
-                            discovery.setDraft({
-                              ...discovery.draft!,
-                              prewarm: e.currentTarget.checked,
-                            })
-                          }
-                        />
-                      ) : (
-                        <Spinner size={16} label={t("Loading watchlist settings")} />
-                      )
-                    }
-                  />
-                )}
-                <SettingsRow
-                  setting="read-ahead-while-playing"
-                  title={
-                    <label htmlFor="cache-playback-read-ahead">
-                      {t("Read ahead while playing")}
-                    </label>
-                  }
-                  description={t(
-                    "Keeps the next minutes of whatever is playing downloaded to this cache, so a slow Usenet provider does not make viewers buffer. Uses spare connections; playback always comes first.",
                   )}
-                  control={
-                    <ToolbarPicker
-                      id="cache-playback-read-ahead"
-                      ariaLabel={t("Read ahead while playing")}
-                      disabled={!enabled}
-                      value={String(draft.playbackReadAheadMinutes ?? 5)}
-                      onChange={(v) => patch({ playbackReadAheadMinutes: Number(v) })}
-                      searchable={false}
-                      className="h-9 min-w-48 justify-between px-3"
-                      options={[...new Set([0, 2, 5, 10, draft.playbackReadAheadMinutes ?? 5])]
-                        .sort((a, b) => a - b)
-                        .map((minutes) => ({
-                          value: String(minutes),
-                          label:
-                            minutes === 0
-                              ? t("Off")
-                              : minutes === 5
-                                ? t("5 minutes (recommended)")
-                                : tn(minutes, "{count} minute", "{count} minutes"),
-                        }))}
-                    />
-                  }
-                />
-                <MoreOptions
-                  setting="playback-warming"
-                  label={t("More options: Opening & playback warming")}
-                >
                   <SettingsRow
-                    setting="opening-window"
-                    title={<label htmlFor="cache-opening">{t("Opening window")}</label>}
-                    description={t(
-                      "2–64 MiB for detail pages. Larger windows use more bandwidth; startup still depends on the source and client.",
-                    )}
-                    control={
-                      <span className="flex items-center gap-2">
-                        <NumberInput
-                          id="cache-opening"
-                          aria-label={t("Opening window")}
-                          className="w-28"
-                          min={2}
-                          max={64}
-                          disabled={!speculate}
-                          value={(draft.detailBytes || 2 * MiB) / MiB}
-                          onChange={(n) => patch({ detailBytes: Math.round(n * MiB) })}
-                        />
-                        <span className="text-sm text-fg-muted">MiB</span>
-                      </span>
-                    }
-                  />
-                  <SettingsRow
-                    setting="next-episode-resume-window"
+                    setting="read-ahead-while-playing"
                     title={
-                      <label htmlFor="cache-prefetch">{t("Next episode / resume window")}</label>
+                      <label htmlFor="cache-playback-read-ahead">
+                        {t("Read ahead while playing")}
+                      </label>
                     }
                     description={t(
-                      "Detail warming is rate limited and pauses during active playback. Trailer and post-play warming also require background warming here and their own feature settings.",
+                      "Keeps the next minutes of whatever is playing downloaded to this cache, so a slow Usenet provider does not make viewers buffer. Uses spare connections; playback always comes first.",
                     )}
                     control={
-                      <span className="flex items-center gap-2">
-                        <NumberInput
-                          id="cache-prefetch"
-                          aria-label={t("Next episode / resume window")}
-                          className="w-28"
-                          min={1}
-                          disabled={!speculate}
-                          value={draft.prefetchBytes / MiB}
-                          onChange={(n) => patch({ prefetchBytes: Math.round(n * MiB) })}
-                        />
-                        <span className="text-sm text-fg-muted">MiB</span>
-                      </span>
+                      <ToolbarPicker
+                        id="cache-playback-read-ahead"
+                        ariaLabel={t("Read ahead while playing")}
+                        disabled={!enabled}
+                        value={String(draft.playbackReadAheadMinutes ?? 5)}
+                        onChange={(v) => patch({ playbackReadAheadMinutes: Number(v) })}
+                        searchable={false}
+                        className="h-9 min-w-48 justify-between px-3"
+                        options={[...new Set([0, 2, 5, 10, draft.playbackReadAheadMinutes ?? 5])]
+                          .sort((a, b) => a - b)
+                          .map((minutes) => ({
+                            value: String(minutes),
+                            label:
+                              minutes === 0
+                                ? t("Off")
+                                : minutes === 5
+                                  ? t("5 minutes (recommended)")
+                                  : tn(minutes, "{count} minute", "{count} minutes"),
+                          }))}
+                      />
                     }
                   />
-                  <SettingsRow
-                    setting="prepare-next-episode-at"
-                    title={<label htmlFor="cache-trigger">{t("Prepare next episode at")}</label>}
-                    description={t(
-                      "Percentage of the current episode watched before warming the next one.",
-                    )}
-                    control={
-                      <span className="flex items-center gap-2">
-                        <NumberInput
-                          id="cache-trigger"
-                          aria-label={t("Prepare next episode at")}
-                          className="w-28"
-                          min={1}
-                          max={99}
-                          disabled={!speculate || !draft.prefetchNextEpisode}
-                          value={Math.round(draft.nextEpisodeAt * 100)}
-                          onChange={(n) => patch({ nextEpisodeAt: n / 100 })}
-                        />
-                        <span className="text-sm text-fg-muted">%</span>
-                      </span>
-                    }
-                  />
-                </MoreOptions>
-              </SettingsSection>
+                  <MoreOptions
+                    setting="playback-warming"
+                    label={t("More options: Opening & playback warming")}
+                  >
+                    <SettingsRow
+                      setting="opening-window"
+                      title={<label htmlFor="cache-opening">{t("Opening window")}</label>}
+                      description={t(
+                        "2–64 MiB for detail pages. Larger windows use more bandwidth; startup still depends on the source and client.",
+                      )}
+                      control={
+                        <span className="flex items-center gap-2">
+                          <NumberInput
+                            id="cache-opening"
+                            aria-label={t("Opening window")}
+                            className="w-28"
+                            min={2}
+                            max={64}
+                            disabled={!speculate}
+                            value={(draft.detailBytes || 2 * MiB) / MiB}
+                            onChange={(n) => patch({ detailBytes: Math.round(n * MiB) })}
+                          />
+                          <span className="text-sm text-fg-muted">MiB</span>
+                        </span>
+                      }
+                    />
+                    <SettingsRow
+                      setting="next-episode-resume-window"
+                      title={
+                        <label htmlFor="cache-prefetch">{t("Next episode / resume window")}</label>
+                      }
+                      description={t(
+                        "Detail warming is rate limited and pauses during active playback. Trailer and post-play warming also require background warming here and their own feature settings.",
+                      )}
+                      control={
+                        <span className="flex items-center gap-2">
+                          <NumberInput
+                            id="cache-prefetch"
+                            aria-label={t("Next episode / resume window")}
+                            className="w-28"
+                            min={1}
+                            disabled={!speculate}
+                            value={draft.prefetchBytes / MiB}
+                            onChange={(n) => patch({ prefetchBytes: Math.round(n * MiB) })}
+                          />
+                          <span className="text-sm text-fg-muted">MiB</span>
+                        </span>
+                      }
+                    />
+                    <SettingsRow
+                      setting="prepare-next-episode-at"
+                      title={<label htmlFor="cache-trigger">{t("Prepare next episode at")}</label>}
+                      description={t(
+                        "Percentage of the current episode watched before warming the next one.",
+                      )}
+                      control={
+                        <span className="flex items-center gap-2">
+                          <NumberInput
+                            id="cache-trigger"
+                            aria-label={t("Prepare next episode at")}
+                            className="w-28"
+                            min={1}
+                            max={99}
+                            disabled={!speculate || !draft.prefetchNextEpisode}
+                            value={Math.round(draft.nextEpisodeAt * 100)}
+                            onChange={(n) => patch({ nextEpisodeAt: n / 100 })}
+                          />
+                          <span className="text-sm text-fg-muted">%</span>
+                        </span>
+                      }
+                    />
+                  </MoreOptions>
+                </SettingsSection>
 
-              <SettingsSection
-                title={t("Managed local shelf")}
-                description={t(
-                  "Proactively fill a dedicated part of your cache from the local catalogue using your sources and release rules.",
-                )}
-              >
-                <SettingsRow
-                  setting="preload-movies-and-tv"
-                  title={<label htmlFor="cache-preload-enabled">{t("Preload movies & TV")}</label>}
-                  description={t(
-                    "Downloads complete movie and episode sources so chosen titles play from local disk.",
-                  )}
-                  control={
-                    <Switch
-                      id="cache-preload-enabled"
-                      aria-label={t("Preload movies & TV")}
-                      checked={draft.preloadEnabled ?? false}
-                      disabled={!enabled}
-                      onChange={(e) => {
-                        const v = e.currentTarget.checked;
-                        patch({
-                          preloadEnabled: v,
-                          ...(v && !draft.preloadBudgetBytes
-                            ? {
-                                preloadBudgetBytes: Math.min(
-                                  draft.budgetBytes || 100 * GiB,
-                                  100 * GiB,
-                                ),
-                              }
-                            : {}),
-                        });
-                      }}
-                    />
-                  }
-                />
-                <WarmingPolicy
-                  keys={draft.keepWarmTitles ?? []}
-                  speculative={draft.speculativeWarming !== "off"}
-                  disabled={!enabled || saving}
-                  onRemove={(key) =>
-                    patch({ keepWarmTitles: (draft.keepWarmTitles ?? []).filter((k) => k !== key) })
-                  }
-                  onSpeculativeChange={(value) =>
-                    patch({ speculativeWarming: value ? "on" : "off" })
-                  }
-                />
-                <SettingsRow
-                  setting="preload-allocation"
-                  title={<label htmlFor="preload-budget">{t("Preload allocation")}</label>}
-                  description={
-                    <>
-                      {t("Part of the total budget, not additional storage.")}{" "}
-                      {draft.preloadBudgetBytes
-                        ? tn(
-                            Math.floor((draft.preloadBudgetBytes ?? 0) / (8 * GiB)),
-                            "Room for roughly {count} movie-sized source at 8 GiB each. Episode sizes vary; both share this allocation.",
-                            "Room for roughly {count} movie-sized sources at 8 GiB each. Episode sizes vary; both share this allocation.",
-                          )
-                        : null}
-                    </>
-                  }
-                  control={
-                    <span className="flex items-center gap-2">
-                      <NumberInput
-                        id="preload-budget"
-                        aria-label={t("Preload allocation")}
-                        className="w-28"
-                        min={1}
-                        disabled={!shelfEnabled}
-                        value={Math.round(((draft.preloadBudgetBytes ?? 0) / GiB) * 100) / 100}
-                        onChange={(n) => patch({ preloadBudgetBytes: Math.round(n * GiB) })}
-                      />
-                      <span className="text-sm text-fg-muted">GiB</span>
-                    </span>
-                  }
-                />
-                <SettingsRow
-                  setting="include-in-your-shelf"
-                  title={<label htmlFor="preload-content">{t("Include in your shelf")}</label>}
-                  control={
-                    <ToolbarPicker
-                      id="preload-content"
-                      ariaLabel={t("Include in your shelf")}
-                      disabled={!shelfEnabled}
-                      value={draft.preloadContent || "mixed"}
-                      onChange={(v) => patch({ preloadContent: v })}
-                      searchable={false}
-                      className="h-9 min-w-48 justify-between px-3"
-                      options={[
-                        { value: "mixed", label: t("Movies & TV episodes") },
-                        { value: "movies", label: t("Movies only") },
-                        { value: "tv", label: t("TV episodes only") },
-                      ]}
-                    />
-                  }
-                />
-                <SettingsRow
-                  setting="selection-strategy"
-                  title={<label htmlFor="preload-source">{t("Selection strategy")}</label>}
-                  control={
-                    <ToolbarPicker
-                      id="preload-source"
-                      ariaLabel={t("Selection strategy")}
-                      disabled={!shelfEnabled}
-                      value={draft.preloadSource || "smart"}
-                      onChange={(v) => patch({ preloadSource: v })}
-                      searchable={false}
-                      className="h-9 min-w-48 justify-between px-3"
-                      options={[
-                        { value: "smart", label: t("Smart household blend") },
-                        { value: "popular", label: t("Catalogue popularity") },
-                        { value: "recent", label: t("Newest releases") },
-                      ]}
-                    />
-                  }
-                />
-                {(!draft.preloadSource || draft.preloadSource === "smart") && (
+                <SettingsSection title={t("Managed local shelf")}>
                   <SettingsRow
-                    setting="household-influence"
-                    title={<label htmlFor="household-weight">{t("Household influence")}</label>}
+                    setting="preload-movies-and-tv"
+                    title={
+                      <label htmlFor="cache-preload-enabled">{t("Preload movies & TV")}</label>
+                    }
                     description={t(
-                      "Recent repeat viewing, shared favourites and genre interests guide the shelf. Older viewing fades; no history falls back to catalogue popularity.",
+                      "Downloads complete movie and episode sources so chosen titles play from local disk.",
                     )}
                     control={
-                      <span className="flex items-center gap-2">
-                        <NumberInput
-                          id="household-weight"
-                          aria-label={t("Household influence")}
-                          className="w-28"
-                          min={0}
-                          max={100}
-                          step={5}
-                          disabled={!shelfEnabled}
-                          value={draft.preloadHouseholdWeight ?? 65}
-                          onChange={(n) =>
-                            patch({ preloadHouseholdWeight: Math.max(0, Math.min(100, n)) })
-                          }
-                        />
-                        <span className="text-sm text-fg-muted">%</span>
-                      </span>
-                    }
-                  />
-                )}
-                <SettingsRow
-                  setting="learn-from"
-                  title={<label htmlFor="household-scope">{t("Learn from")}</label>}
-                  description={t("Also determines whose TV progress guides episode selection.")}
-                  control={
-                    <ToolbarPicker
-                      id="household-scope"
-                      ariaLabel={t("Learn from")}
-                      disabled={!shelfEnabled}
-                      value={draft.preloadHouseholdScope || "home"}
-                      onChange={(v) => patch({ preloadHouseholdScope: v })}
-                      searchable={false}
-                      className="h-9 min-w-48 justify-between px-3"
-                      options={[
-                        { value: "home", label: t("Owner & Plex Home members") },
-                        { value: "all", label: t("All active shared viewers") },
-                      ]}
-                    />
-                  }
-                />
-                {draft.preloadContent !== "movies" && (
-                  <SettingsRow
-                    setting="episode-window-per-show"
-                    title={<label htmlFor="episode-window">{t("Episode window per show")}</label>}
-                    description={t(
-                      "A rolling shelf around current viewing positions. New shows start at episode one; different viewers share this limit.",
-                    )}
-                    control={
-                      <span className="flex items-center gap-2">
-                        <NumberInput
-                          id="episode-window"
-                          aria-label={t("Episode window per show")}
-                          className="w-28"
-                          min={1}
-                          max={24}
-                          disabled={!shelfEnabled}
-                          value={draft.preloadEpisodesAhead || 3}
-                          onChange={(n) => patch({ preloadEpisodesAhead: n })}
-                        />
-                        <span className="text-sm text-fg-muted">{t("episodes")}</span>
-                      </span>
-                    }
-                  />
-                )}
-                <MoreOptions setting="local-shelf" label={t("More options: Managed local shelf")}>
-                  <SettingsRow
-                    setting="household-history-window"
-                    title={<label htmlFor="history-window">{t("Household history window")}</label>}
-                    description={t(
-                      "Recent views count more; frequency is capped per viewer. Completed watches and reviewed imports contribute, never preload activity.",
-                    )}
-                    control={
-                      <span className="flex items-center gap-2">
-                        <NumberInput
-                          id="history-window"
-                          aria-label={t("Household history window")}
-                          className="w-28"
-                          min={1}
-                          max={730}
-                          disabled={!shelfEnabled}
-                          value={draft.preloadHistoryDays || 90}
-                          onChange={(n) => patch({ preloadHistoryDays: n })}
-                        />
-                        <span className="text-sm text-fg-muted">{t("days")}</span>
-                      </span>
-                    }
-                  />
-                  <SettingsRow
-                    setting="maximum-preloaded-titles"
-                    title={<label htmlFor="preload-count">{t("Maximum preloaded titles")}</label>}
-                    description={t("Up to {max}. The allocation still limits how many fit.", {
-                      max: formatNumber(5000),
-                    })}
-                    control={
-                      <NumberInput
-                        id="preload-count"
-                        aria-label={t("Maximum preloaded titles")}
-                        className="w-28"
-                        min={1}
-                        max={5000}
-                        disabled={!shelfEnabled}
-                        value={draft.preloadMaxTitles || 200}
-                        onChange={(n) => patch({ preloadMaxTitles: n })}
+                      <Switch
+                        id="cache-preload-enabled"
+                        aria-label={t("Preload movies & TV")}
+                        checked={draft.preloadEnabled ?? false}
+                        disabled={!enabled}
+                        onChange={(e) => {
+                          const v = e.currentTarget.checked;
+                          patch({
+                            preloadEnabled: v,
+                            ...(v && !draft.preloadBudgetBytes
+                              ? {
+                                  preloadBudgetBytes: Math.min(
+                                    draft.budgetBytes || 100 * GiB,
+                                    100 * GiB,
+                                  ),
+                                }
+                              : {}),
+                          });
+                        }}
                       />
                     }
                   />
-                  <SettingsRow
-                    setting="preload-speed"
-                    title={<label htmlFor="preload-rate">{t("Preload speed")}</label>}
-                    description={t(
-                      "Average payload cap, with short bursts for each 16 MiB window. Zero removes the cap.",
-                    )}
-                    control={
-                      <span className="flex items-center gap-2">
-                        <NumberInput
-                          id="preload-rate"
-                          aria-label={t("Preload speed")}
-                          className="w-28"
-                          min={0}
-                          max={10000}
-                          disabled={!shelfEnabled}
-                          value={draft.preloadRateMiB ?? 0}
-                          onChange={(n) => patch({ preloadRateMiB: n })}
-                        />
-                        <span className="text-sm text-fg-muted">MiB/s</span>
-                      </span>
+                  <WarmingPolicy
+                    keys={draft.keepWarmTitles ?? []}
+                    speculative={draft.speculativeWarming !== "off"}
+                    disabled={!enabled || saving}
+                    onRemove={(key) =>
+                      patch({
+                        keepWarmTitles: (draft.keepWarmTitles ?? []).filter((k) => k !== key),
+                      })
+                    }
+                    onSpeculativeChange={(value) =>
+                      patch({ speculativeWarming: value ? "on" : "off" })
                     }
                   />
                   <SettingsRow
-                    setting="keep-disk-space-free"
-                    title={<label htmlFor="preload-reserve">{t("Keep disk space free")}</label>}
-                    description={t(
-                      "Preloading waits below this reserve. Zero uses the 5 GiB default.",
-                    )}
+                    setting="preload-allocation"
+                    title={<label htmlFor="preload-budget">{t("Preload allocation")}</label>}
+                    description={
+                      <>
+                        {t("Part of the total budget, not additional storage.")}{" "}
+                        {draft.preloadBudgetBytes
+                          ? tn(
+                              Math.floor((draft.preloadBudgetBytes ?? 0) / (8 * GiB)),
+                              "Room for roughly {count} movie-sized source at 8 GiB each. Episode sizes vary; both share this allocation.",
+                              "Room for roughly {count} movie-sized sources at 8 GiB each. Episode sizes vary; both share this allocation.",
+                            )
+                          : null}
+                      </>
+                    }
                     control={
                       <span className="flex items-center gap-2">
                         <NumberInput
-                          id="preload-reserve"
-                          aria-label={t("Keep disk space free")}
+                          id="preload-budget"
+                          aria-label={t("Preload allocation")}
                           className="w-28"
-                          min={0}
+                          min={1}
                           disabled={!shelfEnabled}
-                          value={
-                            Math.round(((draft.preloadMinFreeBytes ?? 5 * GiB) / GiB) * 100) / 100
-                          }
-                          onChange={(n) => patch({ preloadMinFreeBytes: Math.round(n * GiB) })}
+                          value={Math.round(((draft.preloadBudgetBytes ?? 0) / GiB) * 100) / 100}
+                          onChange={(n) => patch({ preloadBudgetBytes: Math.round(n * GiB) })}
                         />
                         <span className="text-sm text-fg-muted">GiB</span>
                       </span>
                     }
                   />
                   <SettingsRow
-                    setting="preload-during-playback"
-                    title={
-                      <label htmlFor="preload-during-playback">
-                        {t("Preload during playback")}
-                      </label>
-                    }
-                    description={t(
-                      "Otherwise, complete-title filling waits while viewers are streaming. Opening and next-episode warming use their separate controls.",
-                    )}
+                    setting="include-in-your-shelf"
+                    title={<label htmlFor="preload-content">{t("Include in your shelf")}</label>}
                     control={
-                      <Switch
-                        id="preload-during-playback"
-                        aria-label={t("Preload during playback")}
-                        checked={draft.preloadDuringPlayback ?? false}
+                      <ToolbarPicker
+                        id="preload-content"
+                        ariaLabel={t("Include in your shelf")}
                         disabled={!shelfEnabled}
-                        onChange={(e) => patch({ preloadDuringPlayback: e.currentTarget.checked })}
+                        value={draft.preloadContent || "mixed"}
+                        onChange={(v) => patch({ preloadContent: v })}
+                        searchable={false}
+                        className="h-9 min-w-48 justify-between px-3"
+                        options={[
+                          { value: "mixed", label: t("Movies & TV episodes") },
+                          { value: "movies", label: t("Movies only") },
+                          { value: "tv", label: t("TV episodes only") },
+                        ]}
                       />
                     }
                   />
-                </MoreOptions>
-              </SettingsSection>
-
-              <div className="grid items-start gap-4 lg:grid-cols-12">
-                <section className="rounded-xl border border-border bg-surface lg:col-span-5">
+                  <SettingsRow
+                    setting="selection-strategy"
+                    title={<label htmlFor="preload-source">{t("Selection strategy")}</label>}
+                    control={
+                      <ToolbarPicker
+                        id="preload-source"
+                        ariaLabel={t("Selection strategy")}
+                        disabled={!shelfEnabled}
+                        value={draft.preloadSource || "smart"}
+                        onChange={(v) => patch({ preloadSource: v })}
+                        searchable={false}
+                        className="h-9 min-w-48 justify-between px-3"
+                        options={[
+                          { value: "smart", label: t("Smart household blend") },
+                          { value: "popular", label: t("Catalogue popularity") },
+                          { value: "recent", label: t("Newest releases") },
+                        ]}
+                      />
+                    }
+                  />
+                  {(!draft.preloadSource || draft.preloadSource === "smart") && (
+                    <SettingsRow
+                      setting="household-influence"
+                      title={<label htmlFor="household-weight">{t("Household influence")}</label>}
+                      description={t(
+                        "Recent repeat viewing, shared favourites and genre interests guide the shelf. Older viewing fades; no history falls back to catalogue popularity.",
+                      )}
+                      control={
+                        <span className="flex items-center gap-2">
+                          <NumberInput
+                            id="household-weight"
+                            aria-label={t("Household influence")}
+                            className="w-28"
+                            min={0}
+                            max={100}
+                            step={5}
+                            disabled={!shelfEnabled}
+                            value={draft.preloadHouseholdWeight ?? 65}
+                            onChange={(n) =>
+                              patch({ preloadHouseholdWeight: Math.max(0, Math.min(100, n)) })
+                            }
+                          />
+                          <span className="text-sm text-fg-muted">%</span>
+                        </span>
+                      }
+                    />
+                  )}
+                  <SettingsRow
+                    setting="learn-from"
+                    title={<label htmlFor="household-scope">{t("Learn from")}</label>}
+                    description={t("Also determines whose TV progress guides episode selection.")}
+                    control={
+                      <ToolbarPicker
+                        id="household-scope"
+                        ariaLabel={t("Learn from")}
+                        disabled={!shelfEnabled}
+                        value={draft.preloadHouseholdScope || "home"}
+                        onChange={(v) => patch({ preloadHouseholdScope: v })}
+                        searchable={false}
+                        className="h-9 min-w-48 justify-between px-3"
+                        options={[
+                          { value: "home", label: t("Owner & Plex Home members") },
+                          { value: "all", label: t("All active shared viewers") },
+                        ]}
+                      />
+                    }
+                  />
+                  {draft.preloadContent !== "movies" && (
+                    <SettingsRow
+                      setting="episode-window-per-show"
+                      title={<label htmlFor="episode-window">{t("Episode window per show")}</label>}
+                      description={t(
+                        "A rolling shelf around current viewing positions. New shows start at episode one; different viewers share this limit.",
+                      )}
+                      control={
+                        <span className="flex items-center gap-2">
+                          <NumberInput
+                            id="episode-window"
+                            aria-label={t("Episode window per show")}
+                            className="w-28"
+                            min={1}
+                            max={24}
+                            disabled={!shelfEnabled}
+                            value={draft.preloadEpisodesAhead || 3}
+                            onChange={(n) => patch({ preloadEpisodesAhead: n })}
+                          />
+                          <span className="text-sm text-fg-muted">{t("episodes")}</span>
+                        </span>
+                      }
+                    />
+                  )}
+                  <MoreOptions setting="local-shelf" label={t("More options: Managed local shelf")}>
+                    <SettingsRow
+                      setting="household-history-window"
+                      title={
+                        <label htmlFor="history-window">{t("Household history window")}</label>
+                      }
+                      description={t(
+                        "Recent views count more; frequency is capped per viewer. Completed watches and reviewed imports contribute, never preload activity.",
+                      )}
+                      control={
+                        <span className="flex items-center gap-2">
+                          <NumberInput
+                            id="history-window"
+                            aria-label={t("Household history window")}
+                            className="w-28"
+                            min={1}
+                            max={730}
+                            disabled={!shelfEnabled}
+                            value={draft.preloadHistoryDays || 90}
+                            onChange={(n) => patch({ preloadHistoryDays: n })}
+                          />
+                          <span className="text-sm text-fg-muted">{t("days")}</span>
+                        </span>
+                      }
+                    />
+                    <SettingsRow
+                      setting="maximum-preloaded-titles"
+                      title={<label htmlFor="preload-count">{t("Maximum preloaded titles")}</label>}
+                      description={t("Up to {max}. The allocation still limits how many fit.", {
+                        max: formatNumber(5000),
+                      })}
+                      control={
+                        <NumberInput
+                          id="preload-count"
+                          aria-label={t("Maximum preloaded titles")}
+                          className="w-28"
+                          min={1}
+                          max={5000}
+                          disabled={!shelfEnabled}
+                          value={draft.preloadMaxTitles || 200}
+                          onChange={(n) => patch({ preloadMaxTitles: n })}
+                        />
+                      }
+                    />
+                    <SettingsRow
+                      setting="preload-speed"
+                      title={<label htmlFor="preload-rate">{t("Preload speed")}</label>}
+                      description={t(
+                        "Average payload cap, with short bursts for each 16 MiB window. Zero removes the cap.",
+                      )}
+                      control={
+                        <span className="flex items-center gap-2">
+                          <NumberInput
+                            id="preload-rate"
+                            aria-label={t("Preload speed")}
+                            className="w-28"
+                            min={0}
+                            max={10000}
+                            disabled={!shelfEnabled}
+                            value={draft.preloadRateMiB ?? 0}
+                            onChange={(n) => patch({ preloadRateMiB: n })}
+                          />
+                          <span className="text-sm text-fg-muted">MiB/s</span>
+                        </span>
+                      }
+                    />
+                    <SettingsRow
+                      setting="keep-disk-space-free"
+                      title={<label htmlFor="preload-reserve">{t("Keep disk space free")}</label>}
+                      description={t(
+                        "Preloading waits below this reserve. Zero uses the 5 GiB default.",
+                      )}
+                      control={
+                        <span className="flex items-center gap-2">
+                          <NumberInput
+                            id="preload-reserve"
+                            aria-label={t("Keep disk space free")}
+                            className="w-28"
+                            min={0}
+                            disabled={!shelfEnabled}
+                            value={
+                              Math.round(((draft.preloadMinFreeBytes ?? 5 * GiB) / GiB) * 100) / 100
+                            }
+                            onChange={(n) => patch({ preloadMinFreeBytes: Math.round(n * GiB) })}
+                          />
+                          <span className="text-sm text-fg-muted">GiB</span>
+                        </span>
+                      }
+                    />
+                    <SettingsRow
+                      setting="preload-during-playback"
+                      title={
+                        <label htmlFor="preload-during-playback">
+                          {t("Preload during playback")}
+                        </label>
+                      }
+                      description={t(
+                        "Otherwise, complete-title filling waits while viewers are streaming. Opening and next-episode warming use their separate controls.",
+                      )}
+                      control={
+                        <Switch
+                          id="preload-during-playback"
+                          aria-label={t("Preload during playback")}
+                          checked={draft.preloadDuringPlayback ?? false}
+                          disabled={!shelfEnabled}
+                          onChange={(e) =>
+                            patch({ preloadDuringPlayback: e.currentTarget.checked })
+                          }
+                        />
+                      }
+                    />
+                  </MoreOptions>
+                </SettingsSection>
+              </div>
+              {preloadSection === "activity" ? (
+                <section className="rounded-xl border border-border bg-surface">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
                     <div>
                       <h2 className="text-sm font-semibold">{t("Preload activity")}</h2>
-                      <p className="mt-0.5 text-xs text-fg-muted">{t("Managed local library")}</p>
                     </div>
                     <Button
                       variant="secondary"
@@ -1249,7 +1261,9 @@ export default function Cache() {
                     )}
                   </div>
                 </section>
-                <section className="rounded-xl border border-border bg-surface lg:col-span-7">
+              ) : null}
+              {preloadSection === "selection" ? (
+                <section className="rounded-xl border border-border bg-surface">
                   <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
                     <div>
                       <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -1263,7 +1277,6 @@ export default function Cache() {
                         )}
                       </p>
                     </div>
-                    <Badge>{t("Local shelf choices")}</Badge>
                   </div>
                   {snap?.preload.selection?.length ? (
                     <div className="divide-y divide-border">
@@ -1327,13 +1340,8 @@ export default function Cache() {
                       )}
                     </p>
                   )}
-                  <p className="border-t border-border px-5 py-3 text-[10px] text-fg-subtle">
-                    {t(
-                      "Scores rank cache candidates, not predicted viewing probabilities. TV windows taper by episode distance. Selection does not guarantee source availability.",
-                    )}
-                  </p>
                 </section>
-              </div>
+              ) : null}
             </div>
           )}
         </main>
@@ -1369,8 +1377,7 @@ export default function Cache() {
         size="lg"
         footer={
           editor === "profiles" ? (
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-fg-muted">{t("1 / Choose a starting point")}</span>
+            <div className="flex items-center justify-end gap-3">
               <Button
                 disabled={!profileChoice}
                 onClick={() => {
@@ -1405,16 +1412,6 @@ export default function Cache() {
       >
         {editor === "profiles" ? (
           <div className="space-y-4">
-            <p className="text-sm leading-relaxed text-fg-muted">
-              {t(
-                "Pick a starting point, then review the budget and behavior. Nothing changes until you save.",
-              )}
-            </p>
-            <p className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs text-fg-muted">
-              {t(
-                "Cinema node and Edge library enable full movie and episode preloading. All sizes and limits can be customized in the next step.",
-              )}
-            </p>
             <CachePresetCards selected={profileChoice?.key ?? null} onSelect={setProfileChoice} />
           </div>
         ) : (
@@ -1431,11 +1428,6 @@ export default function Cache() {
                   <ArrowLeft size={14} /> {t("Back to presets")}
                 </Button>
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-fg-muted">
-                {t(
-                  "Choose a different preset at any time, then customize storage and retention here. Preloading options live on the Preloading tab.",
-                )}
-              </p>
             </div>
             {error ? <ErrorPanel error={error} /> : null}
             <section aria-label={t("Cache storage")} className="space-y-3">

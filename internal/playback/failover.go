@@ -3119,9 +3119,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					elapsed := time.Since(started)
 					m.swapLatency.observe(elapsed)
 					log.Info("replacement output contiguous", "release", g.releaseID(), "elapsed", elapsed, "sourceReserveTarget", m.swapLatency.target())
-					if !fo.startup {
-						// One old source stays available briefly after the first
-						// contiguous replacement output, without a second encoder.
+					if !fo.startup && !fo.stopOnFailure {
+						// Keep the previous source briefly where rollback is
+						// allowed. A permanently failed input cannot be reused.
 						timer := time.NewTimer(time.Second)
 						select {
 						case <-timer.C:

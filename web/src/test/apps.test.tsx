@@ -415,7 +415,9 @@ describe("Apps connection hub", () => {
       </MemoryRouter>,
     );
     expect(await screen.findByRole("heading", { name: "Server address" })).toBeInTheDocument();
-    expect(document.querySelector('[data-setting="server-port"]')).toHaveTextContent("32400");
+    await waitFor(() =>
+      expect(document.querySelector('[data-setting="server-port"]')).toHaveTextContent("32400"),
+    );
     expect(screen.queryByRole("spinbutton", { name: "Port" })).not.toBeInTheDocument();
     expect(screen.getAllByText("http://192.168.1.2:32400").length).toBeGreaterThan(0);
     expect(screen.getByText("http://100.64.0.2:32400")).toBeInTheDocument();
@@ -1203,7 +1205,7 @@ describe("Apps connection hub", () => {
     );
   });
 
-  it("lists and revokes Jellyfin API keys on Apps › Jellyfin", async () => {
+  it("lists and revokes Jellyfin API keys on Apps › API keys", async () => {
     const keys = [
       {
         id: 7,
@@ -1230,7 +1232,7 @@ describe("Apps connection hub", () => {
       throw new Error(`Unexpected request: ${path}`);
     });
 
-    renderApps("/apps/jellyfin");
+    renderApps("/apps/api-keys");
     render(<ConfirmRoot />);
     expect(await screen.findByText("Wizarr")).toBeInTheDocument();
     expect(screen.getByText("Jellyseerr")).toBeInTheDocument();
@@ -1274,7 +1276,7 @@ describe("Apps connection hub", () => {
       throw new Error(`Unexpected request: ${path}`);
     });
 
-    renderApps("/apps/jellyfin");
+    renderApps("/apps/api-keys");
     expect(await screen.findByText("Wizarr")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Create key" }));

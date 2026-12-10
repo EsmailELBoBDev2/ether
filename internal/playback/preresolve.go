@@ -433,8 +433,9 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 	}
 	previous, _ := core.NextEpisodePreparation(ctx)
 	budget := playProbeMetadataWait(ctx)
-	deadline := time.Now().Add(budget)
-	searchDeadline := time.Now().Add(min(budget, playProbeSearchWait))
+	started := time.Now()
+	deadline := started.Add(budget)
+	searchDeadline := started.Add(min(budget, playProbeSearchWait))
 	if dl, ok := ctx.Deadline(); ok && core.QueuePlayProbe(ctx) {
 		if !time.Now().Before(dl) {
 			return core.ErrPrepareSlow
@@ -512,7 +513,14 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 			e.markPromoted()
 		}
 
-		if err := waitPlayProbe(ctx, e.done, e.sourced, searchDeadline, deadline); err != nil {
+		sourceDeadline := searchDeadline
+		if limit := started.Add(playProbeSearchWait); wasSpeculative && limit.Before(sourceDeadline) {
+			// A queue can wait for probed tracks once there is a source.
+			// Give a catalogue search the normal pre-source budget so the
+			// player's decision request can start foreground resolution.
+			sourceDeadline = limit
+		}
+		if err := waitPlayProbe(ctx, e.done, e.sourced, sourceDeadline, deadline); err != nil {
 			if errors.Is(err, core.ErrPrepareSlow) && m.hasExactPlayMetadata(ctx, id, user, key, caps) {
 				return nil
 			}
@@ -1829,6 +1837,19 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		}
 	}
 	if sameSelection && !e.nextEpisode && (e.playProbe || e.isPromoted()) && isAutoVersionSelector(prefer) {
+		// A promoted detail search may still be waiting for the whole
+		// indexer fleet. Prepare can use its partial results through the
+		// foreground resolver. Keep joining once it has picked a source,
+		// so an in-progress container probe is still reusable.
+		if !e.playProbe {
+			select {
+			case <-e.done:
+			default:
+				if !waitWarmChan(ctx, e.sourced, time.Now().Add(takeWarmBudget)) {
+					return nil
+				}
+			}
+		}
 		select {
 		case <-e.done:
 		case <-ctx.Done():

@@ -3083,9 +3083,6 @@ function PageEditor({
         size="sm"
       >
         <div className="grid gap-2">
-          <p className="text-sm text-fg-muted">
-            {t("Choose the viewer you want to set up as a child.")}
-          </p>
           {childViewers.map((viewer) => (
             <Button
               key={viewer.id}

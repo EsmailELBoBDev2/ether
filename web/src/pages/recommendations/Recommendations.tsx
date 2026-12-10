@@ -5,7 +5,9 @@
 // One drawer adds and edits rows. Every edit goes into one page draft, kept
 // in local storage until Save or Discard.
 import {
+  Badge,
   Button,
+  Checkbox,
   type ContextMenuEntry,
   EmptyState,
   Input,
@@ -22,13 +24,17 @@ import {
   ChevronDown,
   ChevronRight,
   Eye,
+  EyeOff,
   X,
   Library,
+  List,
   Plus,
+  Repeat,
   RotateCcw,
   Save,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Undo2,
 } from "lucide-react";
 import {
@@ -42,6 +48,7 @@ import {
 } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ActionMenu } from "../../components/ActionMenu";
+import { BulkBar } from "../../components/BulkBar";
 import { Artwork } from "../../components/Artwork";
 import {
   equalValue,
@@ -111,7 +118,7 @@ import {
   rememberRecommendationContext,
 } from "../../lib/recommendations";
 import { RowDrawer, type DrawerState } from "./RowDrawer";
-import { RatingBadge, episodeCaption } from "./RowVisuals";
+import { KindChip, PlacementChip, RatingBadge, VelaOnlyChip, episodeCaption } from "./RowVisuals";
 import { checkLivePreview } from "./previewRatings";
 import { ChildSetup } from "./ChildSetup";
 import { TuningPanel } from "./TuningPanel";
@@ -153,11 +160,13 @@ function InsertGap({
   at,
   onAdd,
   active,
+  compact,
   className,
 }: {
   at: number;
   onAdd: (at: number) => void;
   active?: boolean;
+  compact?: boolean;
   className?: string;
 }) {
   const line = cn(
@@ -167,14 +176,24 @@ function InsertGap({
       : "bg-border-subtle group-hover/gap:bg-primary/50 group-focus-within/gap:bg-primary/50",
   );
   return (
-    <div className={cn("group/gap mt-2 flex h-7 items-center gap-2 px-2", className)}>
+    <div
+      className={cn(
+        "group/gap flex items-center gap-2 px-2",
+        compact ? "h-5" : "mt-2 h-7",
+        compact &&
+          !active &&
+          "transition-opacity pointer-fine:opacity-0 pointer-fine:hover:opacity-100 pointer-fine:focus-within:opacity-100",
+        className,
+      )}
+    >
       <div className={line} />
       <button
         type="button"
         aria-label={t("Add a row at position {at}", { at })}
         onClick={() => onAdd(at)}
         className={cn(
-          "inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors",
+          "inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors",
+          compact ? "h-4" : "h-7",
           active
             ? "border-primary bg-primary text-primary-fg"
             : "border-dashed border-border bg-bg text-fg-muted hover:border-solid hover:border-primary hover:text-primary focus-visible:border-primary focus-visible:text-primary",
@@ -238,6 +257,9 @@ function hasMissingCollection(row?: PageRow, source?: PageSource): boolean {
 
 function PageRowView({
   item,
+  compact,
+  selection,
+  checked,
   title,
   position,
   pageRow,
@@ -266,6 +288,9 @@ function PageRowView({
   onMoveTo,
 }: {
   item: DisplayRow;
+  compact: boolean;
+  selection?: ReactNode;
+  checked: boolean;
   title: string;
   position?: number;
   pageRow?: PageRow;
@@ -341,8 +366,22 @@ function PageRowView({
       onSelect: onRemove,
     });
   }
+  if (compact && onPreviewAs && previewAsName) {
+    items.push({
+      key: "preview-as",
+      label: t("Preview as {viewer}", { viewer: previewAsName }),
+      onSelect: onPreviewAs,
+    });
+  }
+  if (compact && onPreviewAt) {
+    items.push({
+      key: "preview-at",
+      label: t("Preview at {when} ›", { when: formatPreviewAt(new Date(row.previewAt!)) }),
+      onSelect: onPreviewAt,
+    });
+  }
   const placeholder = row.emptyReason === "personal";
-  const posters = placeholder ? [] : (row.items ?? []).slice(0, 24);
+  const posters = compact || placeholder ? [] : (row.items ?? []).slice(0, 24);
   const landscape =
     row.present.card === "landscape" ||
     (!row.present.card && (row.kind === "continue" || row.kind === "up-next"));
@@ -356,38 +395,76 @@ function PageRowView({
       onClick={(event) => {
         if (
           pageRow &&
-          !(event.target as Element).closest("button, a, summary, details, [data-ui-overlay]")
+          !(event.target as Element).closest(
+            "button, a, input, summary, details, [data-ui-overlay]",
+          )
         )
           onEdit();
       }}
       className={cn(
-        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 py-3 focus:ring-2 focus:ring-primary sm:px-4",
+        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 focus:ring-2 focus:ring-primary sm:px-4",
+        compact ? "py-0.5" : "py-3",
         selected && "ring-2 ring-primary",
+        checked && "border-primary/50 bg-primary-subtle/30",
         fresh && "border-dashed border-primary/70",
         handle?.isDragging && "shadow-lg ring-2 ring-primary/50",
         unavailable && "bg-surface/40 opacity-70",
         slot && "border-primary/60",
       )}
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={cn("flex items-center gap-2", !compact && "flex-wrap")}>
         {draggable && handle ? (
           <DragHandle handle={handle} label={t("Drag to reorder")} className="-ml-1 size-7" />
         ) : null}
-        {!emptySlot ? (
+        {selection}
+        {!emptySlot || compact ? (
           <button
             type="button"
             disabled={!pageRow}
             onClick={onEdit}
             aria-label={t("Edit {row}", { row: title })}
-            className="text-left text-sm font-semibold text-fg enabled:hover:underline sm:text-base"
+            title={compact ? title : undefined}
+            className={cn(
+              "min-w-0 truncate text-left text-sm font-semibold text-fg enabled:hover:underline",
+              !compact && "sm:text-base",
+            )}
           >
             {title}
           </button>
         ) : null}
-        {slot ? (
-          <span className="rounded-full bg-primary-subtle px-2 py-0.5 text-xs font-medium text-fg">
+        {slot && (!compact || !emptySlot) ? (
+          <span
+            className={cn(
+              "rounded-full bg-primary-subtle px-2 py-0.5 text-xs font-medium text-fg",
+              compact && "hidden shrink-0 sm:inline",
+            )}
+          >
             {t("Picked by Ether")}
           </span>
+        ) : null}
+        {compact ? (
+          <div className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap md:flex">
+            {!slot ? <KindChip collection={row.kind === "collection"} /> : null}
+            {pageRow ? (
+              <PlacementChip mode={pageRow.placement.mode} position={pageRow.placement.position} />
+            ) : null}
+            {row.present.surface ? <VelaOnlyChip /> : null}
+            {unavailable || missingCollection ? (
+              <Badge
+                variant="outline"
+                className="max-w-48 font-normal"
+                title={
+                  missingCollection ? t("Points at a collection that no longer exists") : emptyHint
+                }
+              >
+                <span className="truncate">
+                  {missingCollection
+                    ? t("Points at a collection that no longer exists")
+                    : emptyHint}
+                </span>
+              </Badge>
+            ) : null}
+          </div>
         ) : null}
         <div ref={actions} className="ml-auto flex items-center gap-0.5">
           {pageRow ? (
@@ -439,20 +516,21 @@ function PageRowView({
           </Button>
         </form>
       ) : null}
-      {missingCollection ? (
+      {!compact && missingCollection ? (
         <p className="mt-1 flex items-center gap-1 text-xs text-warning">
           <AlertTriangle size={14} aria-hidden="true" />
           {t("Points at a collection that no longer exists")}
         </p>
       ) : null}
-      {!emptySlot &&
+      {!compact &&
+      !emptySlot &&
       ((emptyHint && !missingCollection) || (!slot && personal) || row.present.surface) ? (
         <p className="mt-1 text-xs text-fg-muted">
           {emptyHint ??
             (row.present.surface ? t("Only on Vela") : t("Each viewer sees their own titles"))}
         </p>
       ) : null}
-      {emptySlot || (!unavailable && posters.length > 0) ? (
+      {!compact && (emptySlot || (!unavailable && posters.length > 0)) ? (
         <div
           className={cn(
             "mt-3",
@@ -502,7 +580,7 @@ function PageRowView({
           })}
         </div>
       ) : null}
-      {!emptySlot && ((onPreviewAs && previewAsName) || onPreviewAt) ? (
+      {!compact && !emptySlot && ((onPreviewAs && previewAsName) || onPreviewAt) ? (
         <div className="mt-1 flex flex-wrap gap-3 text-xs">
           {onPreviewAs && previewAsName ? (
             <button type="button" className="text-primary hover:underline" onClick={onPreviewAs}>
@@ -591,6 +669,21 @@ function PageEditor({
   screen: string;
   setScreen: (screen: string) => void;
 }) {
+  const [compact, setCompact] = useState(() => {
+    try {
+      return localStorage.getItem("ether.recommendations.compact") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCompact = () => {
+    setCompact(!compact);
+    try {
+      localStorage.setItem("ether.recommendations.compact", String(!compact));
+    } catch {
+      /* Storage can be unavailable. */
+    }
+  };
   const { locale } = useLocale();
   const workspaceTitle = t("Home Screens");
   const addParam = params.get("add");
@@ -612,6 +705,13 @@ function PageEditor({
       ? shownViewerId
       : null;
   const canReorder = editingFor == null;
+  const [checkedRows, setCheckedRows] = useState<Set<string>>(() => new Set());
+  const selectionAnchor = useRef<string | null>(null);
+  const clearSelection = useCallback(() => {
+    selectionAnchor.current = null;
+    setCheckedRows(new Set());
+  }, []);
+  useEffect(() => clearSelection(), [shownViewerId, clearSelection]);
   const [scopeRequest, setScopeRequest] = useState<{
     run: (viewer: number | null) => void;
     reorder?: boolean;
@@ -1361,21 +1461,27 @@ function PageEditor({
       ? rowForSource(source, {}, { page, editingFor: null }).source
       : { kind: row.kind };
   };
+  const deleteStoredRow = (
+    page: RowPage,
+    row: PageRow,
+    scope: number | null,
+    pick?: PreviewRow,
+  ) => {
+    const next = removeRow(page, row.id);
+    const hub = pick?.hubId ?? row.pickedHub;
+    if (!hub) return next;
+    const viewer = scope ?? undefined;
+    const source = pick ? pickSourceForRow(pick, page) : row.source;
+    const picks = (next.excludedPicks ?? []).filter(
+      (entry) => entry.hub !== hub || entry.viewer !== viewer,
+    );
+    return { ...next, excludedPicks: [...picks, { hub, source, viewer }] };
+  };
   const removeStoredRow = (rowId: string, scope = editingFor, pick?: PreviewRow) => {
     const row = rowOf(rowId);
     if (!row) return;
     if (scope == null || isViewerOnlyRow(row, scope)) {
-      update((page) => {
-        const next = removeRow(page, rowId);
-        const hub = pick?.hubId ?? row.pickedHub;
-        if (!hub) return next;
-        const viewer = scope ?? undefined;
-        const source = pick ? pickSourceForRow(pick, page) : row.source;
-        const picks = (next.excludedPicks ?? []).filter(
-          (entry) => entry.hub !== hub || entry.viewer !== viewer,
-        );
-        return { ...next, excludedPicks: [...picks, { hub, source, viewer }] };
-      });
+      update((page) => deleteStoredRow(page, row, scope, pick));
     } else
       update((p) => {
         const base = p.rows.find((candidate) => candidate.id === rowId);
@@ -1777,6 +1883,109 @@ function PageEditor({
   );
   const visibleRows = display.filter(({ row }) => isOnPreviewPage(row));
   const listRows = display;
+  const selectableRows = new Map<string, DisplayRow>();
+  for (const item of listRows) {
+    const id = item.row.rowId;
+    if (id && rowOf(id) && !selectableRows.has(id)) selectableRows.set(id, item);
+  }
+  const rowIds = [...selectableRows.keys()];
+  const selectedIds = rowIds.filter((id) => checkedRows.has(id));
+  const allChecked = selectedIds.length > 0 && selectedIds.length === rowIds.length;
+  const toggleAllRows = () => {
+    if (allChecked) clearSelection();
+    else {
+      selectionAnchor.current = null;
+      setCheckedRows(new Set(rowIds));
+    }
+  };
+  const toggleRow = (id: string, range: boolean, checked: boolean) => {
+    const anchor = selectionAnchor.current;
+    selectionAnchor.current = id;
+    const from = range && anchor ? rowIds.indexOf(anchor) : -1;
+    const to = rowIds.indexOf(id);
+    const ids = from < 0 ? [id] : rowIds.slice(Math.min(from, to), Math.max(from, to) + 1);
+    const next = new Set(selectedIds);
+    for (const key of ids) {
+      if (checked) next.add(key);
+      else next.delete(key);
+    }
+    setCheckedRows(next);
+  };
+  const patchSelectedRows = (action: "show" | "hide" | "keep" | "skip") => {
+    withScope((scope) => {
+      update((page) =>
+        selectedIds.reduce((next, id) => {
+          const base = next.rows.find((row) => row.id === id);
+          if (!base) return next;
+          const row = effectiveRow(next, base, scope);
+          const own = scope == null || isViewerOnlyRow(base, scope);
+          if (action === "keep" || action === "skip") {
+            const source = sourceByKind.get(row.source.kind);
+            if (
+              !source ||
+              source.kind === "collection-cards" ||
+              Boolean(row.look.keepWhole) === (action === "keep")
+            )
+              return next;
+            const look = { ...row.look, keepWhole: action === "keep" || undefined };
+            return own
+              ? replaceRow(next, { ...row, look })
+              : setOverride(next, scope, id, { look });
+          }
+          if ((row.placement.mode === "hide") === (action === "hide")) return next;
+          const placement =
+            action === "hide"
+              ? withMode(row.placement, "hide")
+              : withMode(
+                  row.placement,
+                  own || base.placement.mode === "hide" ? "auto" : base.placement.mode,
+                  base.placement.position,
+                );
+          return own
+            ? replaceRow(next, { ...row, placement })
+            : setOverride(next, scope, id, { placement });
+        }, page),
+      );
+      clearSelection();
+    });
+  };
+  const removableRows = (scope: number | null) =>
+    selectedIds.filter((id) => scope == null || isViewerOnlyRow(rowOf(id), scope));
+  const deleteSelectedRows = () =>
+    withScope(async (scope) => {
+      const ids = removableRows(scope);
+      if (
+        !ids.length ||
+        !(await confirmDialog({
+          title: t("Remove selected rows?"),
+          confirmLabel: t("Remove"),
+          tone: "danger",
+          message: (
+            <ul className="max-h-48 list-disc overflow-y-auto ps-5">
+              {ids.map((id) => {
+                const item = selectableRows.get(id);
+                return item ? <li key={id}>{rowTitle(item.row, rowOf(id))}</li> : null;
+              })}
+            </ul>
+          ),
+        }))
+      )
+        return;
+      update((page) =>
+        ids.reduce((next, id) => {
+          const row = next.rows.find((entry) => entry.id === id);
+          if (!row || (scope != null && !isViewerOnlyRow(row, scope))) return next;
+          const previewRow = selectableRows.get(id)?.row;
+          return deleteStoredRow(
+            next,
+            row,
+            scope,
+            previewRow && isResolvedPick(previewRow) ? previewRow : undefined,
+          );
+        }, page),
+      );
+      clearSelection();
+    });
   useLayoutEffect(() => {
     if (!addedRow || drawer || collectionPlacement) return;
     const scroller = workspaceScroll.current;
@@ -2271,7 +2480,29 @@ function PageEditor({
             ) : null}
           </label>
         </Popover>
-        <div className="ml-auto flex min-w-0 items-center gap-2">
+        {rowIds.length ? (
+          <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border px-2.5 text-sm font-medium">
+            <Checkbox
+              checked={allChecked}
+              disabled={saving}
+              ref={(element) => {
+                if (element) element.indeterminate = selectedIds.length > 0 && !allChecked;
+              }}
+              onChange={toggleAllRows}
+            />
+            {t("Select all")}
+          </label>
+        ) : null}
+        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className={cn("h-8 gap-1.5", compact && "bg-primary-subtle text-primary")}
+            aria-pressed={compact}
+            onClick={toggleCompact}
+          >
+            <List size={14} /> {t("Compact")}
+          </Button>
           {previewing ? <Spinner size={12} label={t("Building the page")} /> : null}
           <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={openSettings}>
             <SlidersHorizontal size={14} />
@@ -2548,6 +2779,23 @@ function PageEditor({
         ) : null}
         <PageRowView
           item={item}
+          compact={compact}
+          checked={Boolean(row.rowId && selectedIds.includes(row.rowId))}
+          selection={
+            row.rowId && selectableRows.has(row.rowId) ? (
+              <Checkbox
+                className="shrink-0"
+                aria-label={t("Select {name}", { name: title })}
+                checked={selectedIds.includes(row.rowId)}
+                disabled={saving}
+                onChange={(event) => {
+                  const range =
+                    "shiftKey" in event.nativeEvent && event.nativeEvent.shiftKey === true;
+                  toggleRow(row.rowId!, range, event.currentTarget.checked);
+                }}
+              />
+            ) : undefined
+          }
           title={title}
           position={item.position}
           pageRow={
@@ -2658,6 +2906,7 @@ function PageEditor({
           {listRows.length > 0 ? (
             <>
               <InsertGap
+                compact={compact}
                 at={1}
                 onAdd={(position) => openAdd(position, 0)}
                 active={drawer?.kind === "add" && drawer.beforeIndex === 0}
@@ -2667,17 +2916,20 @@ function PageEditor({
                 getId={(item) => dragRowKey(item.row)}
                 canDrag={(item) => canReorder && Boolean(rowOf(item.row.rowId))}
                 onReorder={(_next, { from, to }) => moveListRow(from, to)}
-                className="space-y-2"
+                className={compact ? "space-y-0" : "space-y-2"}
                 renderItem={(item, handle, index) => (
                   <>
                     {renderRow(item, index, !isOnPreviewPage(item.row), handle)}
                     {item.row.kind !== FEATURED_BANNER ? (
                       <InsertGap
+                        compact={compact}
                         at={item.position! + 1}
                         onAdd={(position) => openAdd(position, item.index + 1)}
                         active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
                         className={handle.isDragging ? "invisible" : undefined}
                       />
+                    ) : compact && index < listRows.length - 1 ? (
+                      <div aria-hidden className="h-5" />
                     ) : null}
                   </>
                 )}
@@ -2708,6 +2960,63 @@ function PageEditor({
   return (
     <>
       <Workspace title={workspaceTitle} header={toolbar}>
+        {selectedIds.length > 0 ? (
+          <BulkBar
+            count={selectedIds.length}
+            busy={saving}
+            label={t("Row actions")}
+            onClear={clearSelection}
+          >
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={saving}
+              onClick={() => patchSelectedRows("show")}
+            >
+              <Eye size={14} /> {t("Show")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={saving}
+              onClick={() => patchSelectedRows("hide")}
+            >
+              <EyeOff size={14} /> {t("Hide")}
+            </Button>
+            <ActionMenu
+              variant="ghost"
+              size="sm"
+              scrollable
+              items={[
+                {
+                  key: "keep",
+                  label: t("Allow repeats"),
+                  disabled: saving,
+                  onSelect: () => patchSelectedRows("keep"),
+                },
+                {
+                  key: "skip",
+                  label: t("Skip them"),
+                  disabled: saving,
+                  onSelect: () => patchSelectedRows("skip"),
+                },
+              ]}
+            >
+              <Repeat size={14} /> {t("Titles other rows show")} <ChevronDown size={13} />
+            </ActionMenu>
+            {removableRows(editingFor).length ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-danger"
+                disabled={saving}
+                onClick={deleteSelectedRows}
+              >
+                <Trash2 size={14} /> {t("Remove")}
+              </Button>
+            ) : null}
+          </BulkBar>
+        ) : null}
         {state ?? (
           <div
             ref={workspaceScroll}

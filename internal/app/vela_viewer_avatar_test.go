@@ -401,6 +401,50 @@ func TestPlexViewerAvatarEndToEndSharedCache(t *testing.T) {
 		t.Fatalf("kid avatar upstream fetches = %d, want 1 shared between picker and viewer avatar", got)
 	}
 
+	// Plex Web receives a standalone HTTPS thumbnail for a managed Home user.
+	plexWeb := func(path, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Plex-Product", "Plex Web")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Origin", "https://app.plex.tv")
+		if token != "" {
+			req.Header.Set("X-Plex-Token", token)
+		}
+		rec := httptest.NewRecorder()
+		a.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	for _, path := range []string{"/accounts", "/accounts/300"} {
+		accounts := plexWeb("https://ether.example"+path, "server-secret-token")
+		var doc struct {
+			MediaContainer struct {
+				Account []struct {
+					ID    int64
+					Thumb string
+				}
+			}
+		}
+		if err := json.Unmarshal(accounts.Body.Bytes(), &doc); accounts.Code != http.StatusOK || err != nil {
+			t.Fatalf("%s: HTTP %d, %v: %s", path, accounts.Code, err, accounts.Body.String())
+		}
+		var thumb string
+		for _, account := range doc.MediaContainer.Account {
+			if account.ID == 300 {
+				thumb = account.Thumb
+			}
+		}
+		if !strings.HasPrefix(thumb, "https://ether.example/accounts/avatars/") || strings.Contains(thumb, "?") {
+			t.Fatalf("%s managed Home thumb: %q", path, thumb)
+		}
+		img := plexWeb(thumb, "")
+		if img.Code != http.StatusOK || img.Header().Get("Access-Control-Allow-Origin") != "https://app.plex.tv" || !bytes.Equal(img.Body.Bytes(), pngKid) {
+			t.Fatalf("%s standalone thumb: HTTP %d, headers %v", path, img.Code, img.Header())
+		}
+		if bad := plexWeb(thumb+"x", ""); bad.Code != http.StatusNotFound {
+			t.Fatalf("invalid thumb signature: HTTP %d", bad.Code)
+		}
+	}
+
 	// 6. Changing the owner's Plex avatar changes tag, invalidates bootstrap ETag (200 not 304),
 	//    and revokes the old avatar URL.
 	fake.mu.Lock()

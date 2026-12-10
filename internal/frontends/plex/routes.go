@@ -117,6 +117,7 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 
 	pubGet, _ := bind(r)
 	pubGet("/identity", s.handleIdentity)
+	pubGet(accountAvatarPrefix+"{viewer}/{signature}", s.handleAccountAvatar)
 	pubGet("/:/resources/*", func(w http.ResponseWriter, r *http.Request) { writeHTTPError(w, http.StatusNotFound) })
 
 	r.Group(func(r chi.Router) {

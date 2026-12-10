@@ -90,8 +90,7 @@ export const SERVER: FieldGroup[] = localized(() => [
           {
             key: "note",
             label: t("Note"),
-            kind: "textarea",
-            lines: 2,
+            kind: "text",
             placeholder: t("Message me if something doesn't play"),
             help: t("A short message for viewers, up to 280 characters."),
           },

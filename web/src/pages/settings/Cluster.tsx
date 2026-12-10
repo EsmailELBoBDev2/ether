@@ -1,10 +1,11 @@
+import { PageTabBar, Section, pageGutters } from "../../components/layout";
+import { Workspace } from "../../components/workspace";
 import { SaveBar, SaveBarHost } from "../../components/SaveBar";
 import { ConfigSection } from "../../components/ConfigSection";
 import { CLUSTER_WEIGHT } from "./schema";
 import { DashboardPanel } from "@braedonsaunders/appkit-dashboard/primitives";
 import { HealthPanel } from "../Home";
 import type { HealthItem } from "../../lib/health";
-import { SubtabNav } from "../../components/layout";
 import { copyText } from "../../components/CopyButton";
 import {
   Alert,
@@ -12,6 +13,7 @@ import {
   AlertTitle,
   Badge,
   Button,
+  cn,
   confirmDialog,
   EmptyState,
   Input,
@@ -28,7 +30,6 @@ import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Field, Segmented } from "../../components/fields";
 import { ClusterRecovery } from "./ClusterRecovery";
 import { ClusterSetup } from "./ClusterSetup";
-import { Section } from "../../components/layout";
 import { SettingsRow } from "../../components/SettingsRow";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { localized, t, tn } from "../../i18n";
@@ -278,63 +279,71 @@ export function ClusterOverview() {
   if (!s) return <LoadingRows rows={3} />;
   if (!clustered)
     return (
-      <div className="reveal min-h-0 flex-1 space-y-5 overflow-auto p-4 sm:p-6">
-        <h1 className="text-xl font-semibold">{t("Cluster")}</h1>
-        <Standalone
-          status={s}
-          available={setup.data?.available ?? false}
-          message={setup.data?.state === "failed" ? setup.data.message : undefined}
-          onComplete={() => {
-            void status.reload();
-            void setup.reload();
-          }}
-        />
-      </div>
+      <Workspace title={t("Cluster")}>
+        <div className={cn(pageGutters, "app-scroll min-h-0 flex-1 overflow-auto py-4 sm:py-6")}>
+          <Standalone
+            status={s}
+            available={setup.data?.available ?? false}
+            message={setup.data?.state === "failed" ? setup.data.message : undefined}
+            onComplete={() => {
+              void status.reload();
+              void setup.reload();
+            }}
+          />
+        </div>
+      </Workspace>
     );
 
   const cached = !!status.error || !!s.error;
   return (
-    <div className="reveal flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4 sm:p-6">
-      <header>
-        <h1 className="text-xl font-semibold">{t("Cluster")}</h1>
-      </header>
-      <SubtabNav
-        className="max-sm:flex-wrap max-sm:overflow-visible"
-        ariaLabel={t("Cluster")}
-        active={tab}
-        onSelect={setTab}
-        tabs={[
-          { key: "overview", label: t("Overview") },
-          { key: "nodes", label: t("Nodes") },
-          { key: "recovery", label: t("Recovery history") },
-          { key: "tokens", label: t("Join tokens") },
-        ]}
-      />
-      {tab === "overview" ? (
-        <FleetOverview status={s} cached={cached} />
-      ) : tab === "recovery" ? (
-        <ClusterRecovery status={s} />
-      ) : (
-        <div className="min-h-0 flex-1 space-y-4 overflow-auto">
-          {tab === "nodes" ? (
-            <Nodes
-              status={s}
-              cached={cached}
-              onChanged={() => void status.reload()}
-              onAdd={() => setAddingNode(true)}
-            />
-          ) : (
-            <JoinTokens settings={settings} />
-          )}
-        </div>
-      )}
-      {addingNode ? (
-        <JoinTokenDrawer
-          onClose={() => setAddingNode(false)}
-          onCreated={() => void settings.reload()}
+    <Workspace
+      title={t("Cluster")}
+      tabs={
+        <PageTabBar
+          ariaLabel={t("Cluster")}
+          active={tab}
+          onSelect={(key) => setTab(key as typeof tab)}
+          tabs={[
+            { key: "overview", label: t("Overview") },
+            { key: "nodes", label: t("Nodes") },
+            { key: "recovery", label: t("Recovery history") },
+            { key: "tokens", label: t("Join tokens") },
+          ]}
         />
-      ) : null}
-    </div>
+      }
+    >
+      <div
+        className={cn(
+          pageGutters,
+          "flex min-h-0 flex-1 flex-col gap-4 overflow-hidden py-4 sm:py-6",
+        )}
+      >
+        {tab === "overview" ? (
+          <FleetOverview status={s} cached={cached} />
+        ) : tab === "recovery" ? (
+          <ClusterRecovery status={s} />
+        ) : (
+          <div className="min-h-0 flex-1 space-y-4 overflow-auto">
+            {tab === "nodes" ? (
+              <Nodes
+                status={s}
+                cached={cached}
+                onChanged={() => void status.reload()}
+                onAdd={() => setAddingNode(true)}
+              />
+            ) : (
+              <JoinTokens settings={settings} />
+            )}
+          </div>
+        )}
+        {addingNode ? (
+          <JoinTokenDrawer
+            onClose={() => setAddingNode(false)}
+            onCreated={() => void settings.reload()}
+          />
+        ) : null}
+      </div>
+    </Workspace>
   );
 }
 

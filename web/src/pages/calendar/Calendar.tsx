@@ -291,7 +291,7 @@ export default function Calendar() {
       }
     >
       <div className="flex min-h-0 flex-1">
-        <div className="app-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-bg">
+        <div className="app-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
           {upNext.data && !emptyHousehold && !roomy ? (
             <Spotlight
               entries={upNext.data.entries}
@@ -420,7 +420,7 @@ export default function Calendar() {
         {roomy && upNext.data && !emptyHousehold ? (
           <aside
             aria-label={t("Up next")}
-            className="app-scroll w-80 shrink-0 overflow-y-auto border-l border-border bg-bg-subtle"
+            className="app-scroll w-80 shrink-0 overflow-y-auto border-l border-border"
           >
             <Spotlight
               entries={upNext.data.entries}

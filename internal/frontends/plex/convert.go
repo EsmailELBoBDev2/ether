@@ -1045,13 +1045,17 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			info, probedSource = cachedAuto, true
 		}
 	}
+	htmlTV := !sessionMedia && plexSmartTVClient(pr)
+	if htmlTV {
+		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info)
+	}
 	m := buildMedia(t, info, stamp)
 	if !withStreams && !sessionMedia && info.Estimated {
 		var claim *frontend.Release
 		if ps != nil && ps.Resolution != nil && ps.Resolution.Release.ID != "" && !strings.HasPrefix(ps.Resolution.Release.ID, frontend.VersionSelectorPrefix) {
 			claim = &ps.Resolution.Release
 		}
-		unprobedListMedia(&m, t, claim)
+		unprobedListMedia(&m, t, claim, htmlTV)
 	}
 	// Detail pages and live sessions render with the ids this client was
 	// issued (play_identity.go); /status/sessions names the Media the
@@ -1223,7 +1227,7 @@ func buildMedia(t *frontend.Title, info frontend.MediaInfo, stamp int64) model.M
 // its name or size. claim is nil for a title without a picked release (a
 // cold configured slot or the plain estimate). Detail pages, play queues and
 // decisions are not list rows and keep their estimate until the probe lands.
-func unprobedListMedia(m *model.Media, t *frontend.Title, claim *frontend.Release) {
+func unprobedListMedia(m *model.Media, t *frontend.Title, claim *frontend.Release, htmlTV bool) {
 	var info frontend.ReleaseInfo
 	var size int64
 	if claim != nil {
@@ -1235,17 +1239,16 @@ func unprobedListMedia(m *model.Media, t *frontend.Title, claim *frontend.Releas
 	if size > 0 && t.Runtime > 0 {
 		m.Bitrate = int(float64(size) * 8 / t.Runtime.Seconds() / 1000)
 	}
-	// Width and aspect ratio are never in a release name; height is.
-	m.Width, m.AspectRatio = 0, 0
-	m.Height, m.VideoResolution = 0, ""
-	if info.Height > 0 {
-		m.Height = info.Height
-		m.VideoResolution = videoResolution(0, info.Height)
-	}
-	if info.VideoCodec != "" {
+	// The HTML TV apps can see the list row before the detail or queue.
+	// Keep the same video dimensions and codec on those surfaces.
+	if !htmlTV || m.Height == 0 {
+		m.Width, m.AspectRatio = 0, 0
+		m.Height, m.VideoResolution = 0, ""
+		if info.Height > 0 {
+			m.Height = info.Height
+			m.VideoResolution = videoResolution(0, info.Height)
+		}
 		m.VideoCodec = plexCodec(info.VideoCodec)
-	} else {
-		m.VideoCodec = ""
 	}
 	m.VideoFrameRate, m.VideoProfile = "", ""
 	if info.AudioCodec != "" {

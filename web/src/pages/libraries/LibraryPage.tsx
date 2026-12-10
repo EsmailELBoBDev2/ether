@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
-import { SubtabNav } from "../../components/layout";
+import { PageTabBar } from "../../components/layout";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { LevelBadge } from "../../components/status";
 import { Workspace } from "../../components/workspace";
@@ -298,24 +298,17 @@ export function LibraryPage() {
             ) : null}
           </>
         }
-      >
-        <div
-          className={
-            isLocalFolders
-              ? "[&>div]:mb-0!"
-              : "shrink-0 border-b border-border bg-surface [&>div]:mx-auto [&>div]:mb-0! [&>div]:max-w-(--breakpoint-2xl) [&>div]:px-4 sm:[&>div]:px-6"
-          }
-        >
-          <SubtabNav
+        tabs={
+          <PageTabBar
             ariaLabel={t("Library sections")}
-            className="library-section-tabs"
             active={tab}
             onSelect={(key) =>
               navigate(key === defaultTab ? `/libraries/${id}` : `/libraries/${id}/${key}`)
             }
             tabs={tabs}
           />
-        </div>
+        }
+      >
         {isLocalFolders ? (
           tab === "folders" ? (
             <LocalFoldersTab
@@ -348,7 +341,7 @@ export function LibraryPage() {
             </div>
           )
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col bg-bg">
+          <div className="flex min-h-0 flex-1 flex-col">
             <PageContainer key={tab} className="space-y-6">
               {tab === "browse" ? (
                 lib.pluginId && lib.kindKey ? (

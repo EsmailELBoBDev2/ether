@@ -77,8 +77,10 @@ describe("Sources › Indexers sites", () => {
     // Newznab indexers keep their redacted keys.
     expect(body.slice(0, 3).map((ix) => ix.apiKey)).toEqual(["••••", "••••", "••••"]);
     const list = screen.getByRole("region", { name: "Indexers" });
-    expect(await within(list).findByText("Torrent site", {}, WAIT)).toBeVisible();
-    expect(within(list).getByText(/Priority 5 · example-private.invalid/)).toBeVisible();
+    expect(
+      await within(list).findByText(/Priority 5 · example-private.invalid/, {}, WAIT),
+    ).toBeVisible();
+    expect(within(list).getByText("Torrent site")).toBeVisible();
     // The definition now backs an indexer, so it leaves the unused list.
     fireEvent.click(screen.getByRole("tab", { name: "Site definitions" }));
     const unused = await screen.findByRole("list", { name: "Unused definitions" });

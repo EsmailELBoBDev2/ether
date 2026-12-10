@@ -2363,8 +2363,7 @@ function PageEditor({
 
   const childViewers = (viewers ?? []).filter((viewer) => !viewer.isOwner);
   const toolbar = (
-    <header className="shrink-0 border-b border-border bg-bg px-3 py-2 sm:px-6">
-      <h1 className="sr-only">{workspaceTitle}</h1>
+    <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-2">
         <ToolbarPicker
           ariaLabel={t("Page")}
@@ -2523,8 +2522,7 @@ function PageEditor({
           </Button>
         </div>
       </div>
-      {!settingsOpen && !drawer && !collectionPlacement ? scopePrompt : null}
-    </header>
+    </div>
   );
 
   const saveConfirmation =
@@ -2967,7 +2965,11 @@ function PageEditor({
 
   return (
     <>
-      <Workspace title={workspaceTitle} header={toolbar}>
+      <Workspace
+        title={workspaceTitle}
+        actions={toolbar}
+        status={!settingsOpen && !drawer && !collectionPlacement ? scopePrompt : null}
+      >
         {selectedIds.length > 0 ? (
           <BulkBar
             count={selectedIds.length}
@@ -3029,7 +3031,7 @@ function PageEditor({
           <div
             ref={workspaceScroll}
             data-workspace-scroll=""
-            className="app-scroll isolate [overflow-anchor:none] flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden bg-bg"
+            className="app-scroll isolate [overflow-anchor:none] flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
           >
             <main
               aria-label={t("The page: edit rows right here")}

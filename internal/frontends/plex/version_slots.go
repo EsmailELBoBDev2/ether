@@ -156,6 +156,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	caps := s.clientCapsForKey(pr, t.Key)
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
+	htmlTV := plexSmartTVClient(pr)
 	stored := selection{}
 	if streams {
 		stored = s.selections.get(pr.User.ID, int64(t.Key))
@@ -218,16 +219,16 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// Plex apps choose a Media on their own for the main Play action, by
 		// its file facts, and send it exactly like a Watch Version pick.
 		// Listed release choices and versions that cannot start now get the
-		// cold-slot shape until admission, on every app. Apple TV also treats
-		// offers above Auto's ceiling that way. Watch Version still has the
-		// label, position and stable ID.
-		// Plex Web can pick an unverified alternative over Auto from the
-		// estimated file facts alone. Keep its menu entry and Part identity
-		// so Watch Version still works, and publish tracks after admission.
+		// cold-slot shape until admission on other clients. HTML TV apps
+		// need the facts to build MediaVersion. Plex Web also hides
+		// unverified alternatives, and Apple TV hides above-ceiling offers.
 		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
-		manualOffer := !v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) || manualOnlyOffer(v, v.Info))
+		manualOffer := !v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
+			(!htmlTV && manualOnlyOffer(v, v.Info)))
 		if manualOffer {
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration}
+		} else if htmlTV {
+			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info)
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		m := buildMediaVariant(t, v, stamp, id)
@@ -238,7 +239,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if !manualOffer && v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, frontend.VersionSelectorPrefix) {
 				claim = &v.Release
 			}
-			unprobedListMedia(&m, t, claim)
+			unprobedListMedia(&m, t, claim, htmlTV)
 		}
 		if streams {
 			if issuePlayID {

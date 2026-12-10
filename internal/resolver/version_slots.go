@@ -223,7 +223,7 @@ func (s *Service) retainDiscVariants(ctx context.Context, req core.ResolveReques
 			if availability == core.VersionUnavailable {
 				versions = append(versions, core.ReleaseVariant{
 					ID: rel.ID, Release: rel, DiscFormat: releaseparse.DiscBackupFormat(rel.Name),
-					Info: estimateVariantInfo(req.Title, rel, ""), Availability: availability, AvailabilityNote: note,
+					Info: estimateVariantInfo(req.Title, rel, nil), Availability: availability, AvailabilityNote: note,
 				})
 			}
 		}

@@ -4,7 +4,6 @@ import {
   EmptyState,
   SettingsSection,
   Spinner,
-  Switch,
   cn,
   toast,
 } from "@braedonsaunders/appkit-ui";
@@ -427,25 +426,6 @@ export function LibraryTabsSection({
                           </Link>
                         </Button>
                       ) : null}
-                      <Switch
-                        aria-label={t("Display {label} tab", { label: tab.label })}
-                        checked={!tab.hidden}
-                        disabled={saving || isOnlyVisible}
-                        onChange={(e) => {
-                          const visible = e.target.checked;
-                          const next = tabs.map((item) =>
-                            item.key === tab.key
-                              ? { ...item, hidden: visible ? undefined : true }
-                              : item,
-                          );
-                          void persistTabs(
-                            next,
-                            visible
-                              ? t("{label} tab shown", { label: tab.label })
-                              : t("{label} tab hidden", { label: tab.label }),
-                          );
-                        }}
-                      />
                       <Button
                         type="button"
                         variant="ghost"

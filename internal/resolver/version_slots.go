@@ -143,7 +143,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		// The provider's cache verdict can change while the ranked menu is cached.
 		for j := range versions {
 			v := &versions[j]
-			if v.Release.Protocol == core.ProtocolTorrent {
+			if v.Release.Protocol == core.ProtocolTorrent || v.DiscFormat != "" {
 				v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, v.Release, false, true)
 			}
 		}
@@ -213,8 +213,19 @@ func (s *Service) retainDiscVariants(ctx context.Context, req core.ResolveReques
 			continue
 		}
 		offers, err := s.versionSlotsWithResults(ctx, req, limit, true, []core.Release{rel}, true)
-		if err == nil {
-			versions = mergeDiscVariants(versions, offers)
+		if err != nil {
+			continue
+		}
+		previousLen := len(versions)
+		versions = mergeDiscVariants(versions, offers)
+		if len(versions) == previousLen {
+			availability, note := s.classifyVariantAvailability(ctx, key, rel, false, true)
+			if availability == core.VersionUnavailable {
+				versions = append(versions, core.ReleaseVariant{
+					ID: rel.ID, Release: rel, DiscFormat: releaseparse.DiscBackupFormat(rel.Name),
+					Info: estimateVariantInfo(req.Title, rel, ""), Availability: availability, AvailabilityNote: note,
+				})
+			}
 		}
 	}
 	// Search batches can rerank the same copies. Preserve publication order

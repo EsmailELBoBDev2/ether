@@ -1556,8 +1556,9 @@ stops applying that subscription immediately.
 
 A `dead` row without scopes applies to every provider. A scoped row applies
 only if it covers all enabled providers, including backfill. A scope can be a
-host name, domain suffix, or the configured Backbone name. Other verdicts
-describe the release itself. Search digests are matched before grabbing the
+host name, domain suffix, or backbone name. If you leave Backbone blank,
+Ether can match a backbone scope using a recognised provider domain. Other
+verdicts describe the release itself. Search digests are matched before grabbing the
 NZB. The content digest is matched as soon as the NZB is available.
 
 Set **Release health hub URL** to the base address of a trusted service. The

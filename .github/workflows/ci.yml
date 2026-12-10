@@ -512,7 +512,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, livetv, artwork/service, auth, backup, debrid, experience, handles/capability, identity, migrate, playback, playbackcontinuity, placement, plexwatch, pluginitems, sessions]
+        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, livetv, artwork/service, auth, backup, debrid, experience, handles/capability, identity, migrate, playbackcontinuity, placement, plexwatch, pluginitems, sessions]
         include:
           # Each app shard has its own PostgreSQL service and keeps the
           # 20-minute package cap. These filters also partition app subpackages.
@@ -529,6 +529,14 @@ jobs:
           - package: app
             shard: app-3
             run: '^Test[^A-P]'
+          # Playback spends much of the package budget migrating a fresh
+          # PostgreSQL schema per fixture. Keep the 20-minute cap per shard.
+          - package: playback
+            shard: playback-a-o
+            run: '^(Test[A-O]|Fuzz|Example)'
+          - package: playback
+            shard: playback-p-z
+            run: '^Test[^A-O]'
           # The node-local long-tail index on shared PostgreSQL: a node with no
           # index yet falls back without errors; each node builds its own.
           - package: catalog

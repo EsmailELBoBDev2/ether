@@ -51,13 +51,19 @@ func (l *Local) upsertPassword(ctx context.Context, viewerID int64, username, pa
 	if viewerID <= 0 || !validUsername(username) {
 		return errors.New("identity: invalid local identity")
 	}
-	var hash string
+	var hash, oldHash string
+	var err error
 	if current == nil {
-		var err error
 		hash, err = hashPassword(password)
+	} else {
+		oldHash, err = currentPasswordHash(ctx, l.db, viewerID, username)
 		if err != nil {
 			return err
 		}
+		hash, err = passwordHashForChange(ctx, oldHash, *current, password)
+	}
+	if err != nil {
+		return err
 	}
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -78,16 +84,12 @@ func (l *Local) upsertPassword(ctx context.Context, viewerID int64, username, pa
 		return core.ErrUnauthorized
 	}
 	if current != nil {
-		var oldHash string
-		err := tx.QueryRowContext(ctx, `SELECT password_hash FROM identity_links
-			WHERE viewer_id=? AND provider='local' AND password_hash<>''
-			ORDER BY CASE WHEN subject=? THEN 0 ELSE 1 END,id LIMIT 1`, viewerID, username).Scan(&oldHash)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		hash, err = passwordHashForChange(ctx, oldHash, *current, password)
+		latest, err := currentPasswordHash(ctx, tx, viewerID, username)
 		if err != nil {
 			return err
+		}
+		if latest != oldHash {
+			return ErrCurrentPassword
 		}
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO identity_links
@@ -110,6 +112,19 @@ func (l *Local) upsertPassword(ctx context.Context, viewerID int64, username, pa
 		return core.ErrUnauthorized
 	}
 	return tx.Commit()
+}
+
+func currentPasswordHash(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, viewerID int64, username string) (string, error) {
+	var hash string
+	err := q.QueryRowContext(ctx, `SELECT password_hash FROM identity_links
+		WHERE viewer_id=? AND provider='local' AND password_hash<>''
+		ORDER BY CASE WHEN subject=? THEN 0 ELSE 1 END,id LIMIT 1`, viewerID, username).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return hash, err
 }
 
 // ClearPassword removes a viewer's local password hash without removing the

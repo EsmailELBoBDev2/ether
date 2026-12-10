@@ -12,14 +12,12 @@ import { api, apiFetch } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
 import { ServerAddressPanel, type HubFrontendInfo } from "../apps/ConnectionHub";
 import type { UpdateStatus } from "../../lib/types";
-import Logs from "../Logs";
 import AuditLog from "../AuditLog";
 import { MaintenanceSchedule } from "./MaintenanceSchedule";
 import { Backups } from "./Backups";
 import { ClusterOverview, useClustered } from "./Cluster";
 import { ConsolePortSection } from "./ConsolePortDrawer";
 import { OutboundInternet } from "./OutboundInternet";
-import { ServerProtection } from "./ServerProtection";
 import { ConnectedServices, integrationTabs } from "./ConnectedServices";
 import * as S from "./schema";
 import type { FieldGroup } from "./SchemaForm";
@@ -170,8 +168,6 @@ const MAINTENANCE_TABS = localized(
       { key: "schedule", label: t("Schedule") },
       { key: "backups", label: t("Backups") },
       { key: "updates", label: t("Updates") },
-      { key: "health", label: t("Health") },
-      { key: "logs", label: t("Logs") },
       { key: "audit-log", label: t("Audit log") },
     ] as const,
 );
@@ -241,7 +237,7 @@ export function MaintenancePage() {
   const tabs = MAINTENANCE_TABS.filter(
     (item) =>
       (item.key !== "updates" || boot.capabilities?.updates !== false) &&
-      (!admins || (canReadLogs && (item.key === "logs" || item.key === "audit-log"))),
+      (!admins || (canReadLogs && item.key === "audit-log")),
   );
   const tab = useRouteTab(tabs);
   return (
@@ -255,13 +251,6 @@ export function MaintenancePage() {
       {tab === "schedule" ? <MaintenanceSchedule /> : null}
       {tab === "backups" ? <Backups /> : null}
       {tab === "updates" ? <UpdatesTab /> : null}
-      {tab === "health" ? (
-        <>
-          <ServerProtection />
-          <ConfigSection configKey="spike" endpoint="spike" groups={S.SPIKE} label={t("Health")} />
-        </>
-      ) : null}
-      {tab === "logs" ? <Logs /> : null}
       {tab === "audit-log" ? <AuditLog /> : null}
     </DomainPage>
   );

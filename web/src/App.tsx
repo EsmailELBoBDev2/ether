@@ -28,6 +28,7 @@ import {
   Server,
   Bell,
   CalendarDays,
+  CircleAlert,
   Gauge,
   LayoutTemplate,
   Layers,
@@ -67,7 +68,7 @@ import {
 } from "react-router-dom";
 import { AppProvider, useApp } from "./app-context";
 import { useMediaQuery } from "./lib/hooks";
-import { t } from "./i18n";
+import { t, tn } from "./i18n";
 import { I18nProvider, LanguagePicker } from "./i18n/react";
 import { Brand, BrandSplash, EtherMark } from "./components/brand";
 import { CommandSearch } from "./components/CommandSearch";
@@ -79,7 +80,9 @@ import { SaveBarHost } from "./components/SaveBar";
 import { SettingFocus } from "./components/SettingFocus";
 import { AutomaticWhatsNew } from "./components/UpdateNotesDrawer";
 import { UpdateReady } from "./components/UpdateReady";
-import { HealthPill, useServerVerdict } from "./components/HealthPill";
+import { useServerVerdict } from "./components/HealthPill";
+import { LevelBadge } from "./components/status";
+import { canReadProblems, useProblemCounts } from "./lib/problems";
 import { UpdatePill, useServerUpdate } from "./components/UpdatePill";
 import { useOwnerViewerPath } from "./components/pickers";
 import { api, getToken, setToken } from "./lib/api";
@@ -137,6 +140,7 @@ const DeveloperReference = lazy(() => import("./pages/plugins/DeveloperReference
 const Plugins = lazy(() => import("./pages/plugins/Plugins"));
 const Studio = lazy(() => import("./pages/plugins/Studio"));
 const PluginPage = lazy(() => import("./viewspec/PluginPage"));
+const Problems = lazy(() => import("./pages/problems/Problems"));
 
 /** react-router links for every AppKit navigation primitive. */
 const RouterAnchor = forwardRef<
@@ -182,6 +186,7 @@ const NAV_ICONS = {
   Puzzle,
   Bell,
   Boxes,
+  CircleAlert,
   LifeBuoy,
   Workflow,
 } as const;
@@ -280,11 +285,18 @@ function closeMobileDrawer(el: HTMLElement | null) {
   el?.closest('[role="dialog"]')?.querySelector<HTMLButtonElement>("header button")?.click();
 }
 
-/** The server's health pill: the same one the Overview shows, on every page. */
+/**
+ * The server's health pill on every page. It opens Problems; with problems
+ * open it turns amber and counts them, otherwise it shows the same health
+ * verdict as the Overview.
+ */
 function HealthIndicator({ mobile = false }: { mobile?: boolean } = {}) {
-  const { health } = useApp();
+  const { boot } = useApp();
   const verdict = useServerVerdict();
+  const counts = useProblemCounts(canReadProblems(boot.admins));
   const ref = useRef<HTMLSpanElement>(null);
+  const open = counts?.open ?? 0;
+  const label = open ? tn(open, "{count} problem", "{count} problems") : verdict.label;
   return (
     <span
       ref={ref}
@@ -292,12 +304,34 @@ function HealthIndicator({ mobile = false }: { mobile?: boolean } = {}) {
         mobile ? "inline-flex h-9 items-center px-2" : "inline-flex h-9 items-center px-1.5"
       }
     >
-      <HealthPill
-        items={health}
-        verdict={verdict}
-        label={(status) => t("Server health: {status}", { status })}
-        onNavigate={mobile ? () => closeMobileDrawer(ref.current) : undefined}
-      />
+      <Link
+        to="/problems"
+        aria-label={t("Server health: {status}", { status: label })}
+        data-problems-open={open || undefined}
+        onClick={mobile ? () => closeMobileDrawer(ref.current) : undefined}
+        className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <LevelBadge level={open ? "warn" : verdict.level} label={label} />
+      </Link>
+    </span>
+  );
+}
+
+/** The open-problem count beside Problems in the sidebar. */
+function ProblemsNavBadge({ count, collapsed }: { count: number; collapsed: boolean }) {
+  if (!count) return null;
+  const label = tn(count, "{count} open problem", "{count} open problems");
+  return collapsed ? (
+    <span
+      aria-label={label}
+      className="absolute right-1 top-1 size-2 rounded-full bg-warning ring-2 ring-surface"
+    />
+  ) : (
+    <span
+      aria-label={label}
+      className="ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-warning-subtle px-1.5 text-[11px] font-semibold tabular-nums text-warning"
+    >
+      {count > 99 ? "99+" : count}
     </span>
   );
 }
@@ -491,6 +525,7 @@ const BUILTIN_PAGES: Record<
   integrations: { element: <ServicesPage />, suffix: "/:tab?" },
   cluster: { element: <ClusterPage /> },
   maintenance: { element: <MaintenancePage />, suffix: "/:tab?/:backupTab?" },
+  problems: { element: <Problems />, suffix: "/:tab?" },
 };
 
 const BUILTIN_PAGE_IDS = new Set(Object.keys(BUILTIN_PAGES));
@@ -524,6 +559,7 @@ function Shell() {
     error: registryError,
     reload: reloadRegistry,
   } = useRegistry<PageMeta>("page", "navItem", "command");
+  const problemCounts = useProblemCounts(canReadProblems(boot.admins));
   const remoteSession = boot.authRequired && Boolean(getToken());
   const version = versionLabel(boot.version);
   const serverName = boot.serverName?.trim() || "Ether";
@@ -575,6 +611,20 @@ function Shell() {
         pathname={location.pathname}
         navigationMode="sidebar"
         linkRender={(props) => {
+          if (props.href === "/problems") {
+            return linkRender({
+              ...props,
+              children: (
+                <>
+                  {props.children}
+                  <ProblemsNavBadge
+                    count={problemCounts?.open ?? 0}
+                    collapsed={Boolean(props.title)}
+                  />
+                </>
+              ),
+            });
+          }
           if (props.href !== "/collections") return linkRender(props);
           const context = new URLSearchParams();
           if (location.pathname === "/recommendations") {

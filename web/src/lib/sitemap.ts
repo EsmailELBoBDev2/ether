@@ -484,13 +484,25 @@ const PAGES = localized<PageDef[]>(() => [
     keywords: searchTerms(msg("version channel beta maintenance window update now install")),
   },
   {
-    href: "/maintenance/health",
-    title: t("Health"),
+    href: "/problems",
+    title: t("Problems"),
+    sections: [],
+    keywords: searchTerms(msg("problems errors failures alerts health issues broken not working")),
+  },
+  {
+    href: "/problems/resolved",
+    title: t("Resolved problems"),
+    sections: [],
+    keywords: searchTerms(msg("fixed recovered past problems history")),
+  },
+  {
+    href: "/problems?checks=1",
+    title: t("Server checks"),
     sections: [],
     keywords: searchTerms(msg("crash watcher heartbeat uptime outage local file test playback")),
   },
   {
-    href: "/maintenance/logs",
+    href: "/problems/logs",
     title: t("Logs"),
     sections: [],
     keywords: searchTerms(msg("errors debug support zip record a problem")),

@@ -10,7 +10,7 @@ import { useAsync } from "../../lib/hooks";
 
 type Heartbeat = { enabled: boolean; endpoint: string };
 
-/** Crash watcher and uptime heartbeat (Maintenance › Health). */
+/** Crash watcher and uptime heartbeat (Problems › Server checks). */
 export function ServerProtection() {
   const id = useId();
   const notices = useAsync(() => apiFetch<{ crashWatcher?: boolean }>("/notifications/"), []);

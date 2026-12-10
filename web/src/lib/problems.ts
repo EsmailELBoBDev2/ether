@@ -1,0 +1,250 @@
+/**
+ * Problems: what Ether noticed going wrong, grouped one entry per cause, with
+ * the evidence and a recommended fix. Types mirror the owner API under
+ * /ether/api/problems.
+ */
+import { useSyncExternalStore } from "react";
+import { localized, t } from "../i18n";
+import type { AdminsSession } from "./admins";
+import { API_BASE, apiBlob, apiFetch } from "./api";
+import type { HealthLevel } from "./health";
+import { useStreamEvent } from "./stream";
+
+export type ProblemSeverity = "critical" | "warning" | "info";
+export type ProblemStatus = "open" | "resolved" | "muted";
+
+export interface ProblemSummary {
+  id: string;
+  type: string;
+  severity: ProblemSeverity;
+  status: ProblemStatus;
+  headline: string;
+  subject: { kind: string; id: string; name: string };
+  affected: { viewers: number; devices: number; plays: number };
+  occurrences: number;
+  firstSeen: string;
+  lastSeen: string;
+  resolvedAt?: string;
+}
+
+export interface ProblemFix {
+  label: string;
+  href: string;
+  kind: "link" | "action";
+  action?: string;
+}
+
+export interface ProblemLogLine {
+  at: string;
+  level: string;
+  msg: string;
+  attrs: Record<string, string>;
+}
+
+export interface TimelineEntry {
+  at: string;
+  kind: "occurrence" | "event" | "action" | "recovery";
+  text: string;
+  detail?: Record<string, string>;
+  logs?: ProblemLogLine[];
+}
+
+export interface Problem extends ProblemSummary {
+  summary: string;
+  alreadyDone: string[];
+  fixes: ProblemFix[];
+  affectedDetail: {
+    viewers: { id: string; name: string }[];
+    devices: { id: string; name: string }[];
+    titles: { key: string; title: string }[];
+  };
+  timeline: TimelineEntry[];
+}
+
+export interface ProblemList {
+  items: ProblemSummary[];
+  nextCursor?: string;
+  counts: { open: number; resolved: number };
+}
+
+export interface ProblemCounts {
+  open: number;
+  critical: number;
+}
+
+const enc = encodeURIComponent;
+
+export const problemsApi = {
+  list: (
+    params: { status: "open" | "resolved"; q?: string; type?: string; limit?: number; cursor?: string },
+    signal?: AbortSignal,
+  ) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") query.set(key, String(value));
+    }
+    return apiFetch<ProblemList>(`/problems?${query}`, { signal });
+  },
+  get: (id: string, signal?: AbortSignal) => apiFetch<Problem>(`/problems/${enc(id)}`, { signal }),
+  summary: (signal?: AbortSignal) => apiFetch<ProblemCounts>("/problems/summary", { signal }),
+  resolve: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/resolve`, { method: "POST" }),
+  reopen: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/reopen`, { method: "POST" }),
+  mute: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/mute`, { method: "POST" }),
+  explain: (id: string) =>
+    apiFetch<{ text: string }>(`/problems/${enc(id)}/explain`, { method: "POST" }),
+  bundle: (id: string) => apiBlob(`${API_BASE}/problems/${enc(id)}/bundle`),
+  /** An "action" fix: its href is the owner API path that performs it. */
+  runFix: (fix: ProblemFix) =>
+    apiFetch<unknown>(fix.href.replace(/^\/ether\/api(?=\/)/, ""), { method: "POST" }),
+};
+
+/** The health-dot level a severity reads as. */
+export function severityLevel(severity: ProblemSeverity): HealthLevel {
+  return severity === "critical" ? "error" : severity === "warning" ? "warn" : "unknown";
+}
+
+export const SEVERITY_LABEL: Record<ProblemSeverity, string> = localized(() => ({
+  critical: t("Critical"),
+  warning: t("Warning"),
+  info: t("Notice"),
+}));
+
+export const STATUS_LABEL: Record<ProblemStatus, string> = localized(() => ({
+  open: t("Open"),
+  resolved: t("Resolved"),
+  muted: t("Muted"),
+}));
+
+/** Owner-facing areas, from the first word of a problem type ("playback.session.failed"). */
+export type ProblemArea =
+  | "playback"
+  | "indexers"
+  | "providers"
+  | "livetv"
+  | "libraries"
+  | "plugins"
+  | "server";
+
+export const AREA_LABEL: Record<ProblemArea, string> = localized(() => ({
+  playback: t("Playback"),
+  indexers: t("Indexers"),
+  providers: t("Usenet and debrid"),
+  livetv: t("Live TV"),
+  libraries: t("Libraries"),
+  plugins: t("Plugins"),
+  server: t("Server"),
+}));
+
+export function problemArea(type: string): ProblemArea {
+  const head = type.split(/[._:-]/)[0]?.toLowerCase() ?? "";
+  switch (head) {
+    case "playback":
+    case "experience":
+    case "play":
+      return "playback";
+    case "indexer":
+      return "indexers";
+    case "provider":
+    case "usenet":
+    case "debrid":
+      return "providers";
+    case "livetv":
+      return "livetv";
+    case "library":
+    case "metadata":
+      return "libraries";
+    case "plugin":
+      return "plugins";
+    default:
+      return "server";
+  }
+}
+
+/** Who may read the problems API: the owner, or an admin with server access. */
+export function canReadProblems(admins: AdminsSession | null | undefined): boolean {
+  if (!admins) return true;
+  return (
+    admins.role.fullAccess ||
+    admins.role.permissions.includes("server.view") ||
+    admins.role.permissions.includes("server.manage")
+  );
+}
+
+// One shared summary for the sidebar badge and the top-bar pill: a single
+// request per refresh however many places show it.
+type SummaryState = { data: ProblemCounts | null };
+let summaryState: SummaryState = { data: null };
+const summaryListeners = new Set<() => void>();
+let summaryTimer: ReturnType<typeof setInterval> | null = null;
+let summaryInFlight: Promise<void> | null = null;
+
+/** How often the summary refreshes while something shows it. */
+export const PROBLEM_SUMMARY_POLL_MS = 30_000;
+
+function emitSummary(next: ProblemCounts | null) {
+  const prev = summaryState.data;
+  if (prev?.open === next?.open && prev?.critical === next?.critical) return;
+  summaryState = { data: next };
+  for (const fn of summaryListeners) fn();
+}
+
+/** Fetch the open/critical counts now (after resolve, mute, or a stream event). */
+export function refreshProblemSummary(): Promise<void> {
+  if (summaryInFlight) return summaryInFlight;
+  summaryInFlight = problemsApi
+    .summary()
+    .then((counts) =>
+      emitSummary({ open: Number(counts.open) || 0, critical: Number(counts.critical) || 0 }),
+    )
+    // Unavailable counts leave the pill on the health verdict.
+    .catch(() => emitSummary(null))
+    .finally(() => {
+      summaryInFlight = null;
+    });
+  return summaryInFlight;
+}
+
+function subscribeSummary(fn: () => void): () => void {
+  summaryListeners.add(fn);
+  if (summaryListeners.size === 1) {
+    void refreshProblemSummary();
+    summaryTimer = setInterval(() => void refreshProblemSummary(), PROBLEM_SUMMARY_POLL_MS);
+  }
+  return () => {
+    summaryListeners.delete(fn);
+    if (summaryListeners.size === 0 && summaryTimer !== null) {
+      clearInterval(summaryTimer);
+      summaryTimer = null;
+    }
+  };
+}
+
+const noSubscription = () => () => undefined;
+const nothing = () => null;
+
+/** Open and critical problem counts, live; null while unknown or not allowed. */
+export function useProblemCounts(enabled = true): ProblemCounts | null {
+  const counts = useSyncExternalStore(
+    enabled ? subscribeSummary : noSubscription,
+    enabled ? () => summaryState.data : nothing,
+    nothing,
+  );
+  useStreamEvent("problems.changed", () => {
+    if (enabled) void refreshProblemSummary();
+  });
+  return counts;
+}
+
+/** Run `onChanged` whenever the server says problems changed. */
+export function useProblemsChanged(onChanged: () => unknown) {
+  useStreamEvent("problems.changed", () => void onChanged());
+}
+
+/** Test hook: forget the shared summary between tests. */
+export function resetProblemSummaryForTests() {
+  if (summaryTimer !== null) clearInterval(summaryTimer);
+  summaryTimer = null;
+  summaryInFlight = null;
+  summaryState = { data: null };
+  summaryListeners.clear();
+}

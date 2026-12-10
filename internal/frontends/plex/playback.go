@@ -132,6 +132,7 @@ func (s *Server) writeStartErr(w http.ResponseWriter, r *http.Request, pr *Reque
 	if pr != nil && pr.User != nil && (browserUnavailable(pr, err) ||
 		strings.Contains(r.URL.Path, "/transcode/universal/start") && webOSUnavailable(pr, err)) {
 		w.Header().Del("Retry-After")
+		w.Header().Set("Cache-Control", "no-store")
 		s.writeStatus(w, r, http.StatusNotFound, s.decisionError(r.Context(), pr, nil, err, playRequest{}))
 		return
 	}

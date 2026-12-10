@@ -373,3 +373,30 @@ func TestWebOSUnavailableDecisionAndStart(t *testing.T) {
 		}
 	}
 }
+
+func TestPlexWebProfileMissUsesDecisionResponse(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	f.playback.failures[fightClub.Key] = &core.NoProfileReleaseError{Profile: "Owner HD"}
+	h := map[string]string{
+		"X-Plex-Product": "Plex Web", "X-Plex-Platform": "Chrome",
+		"X-Plex-Client-Identifier": "browser", "Accept": "application/json",
+	}
+	const base = "?path=/library/metadata/1000000000000550&protocol=hls&session=web1"
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/video/:/transcode/universal/decision" + base, http.StatusOK},
+		{"/video/:/transcode/universal/start.m3u8" + base, http.StatusNotFound},
+		{"/library/parts/1000000000000550/1/file.mkv", http.StatusNotFound},
+	} {
+		rec := f.request(t, http.MethodGet, tc.path, h)
+		attrs := containerAttrs(t, rec.Body.Bytes())
+		if rec.Code != tc.status || attrs["mdeDecisionText"] != msgPlayFailed ||
+			attrs["generalDecisionText"] != msgPlayFailed || attrs["size"] != "0" ||
+			strings.Contains(rec.Body.String(), "Owner HD") {
+			t.Fatalf("%s: status=%d body=%s", tc.path, rec.Code, rec.Body)
+		}
+	}
+}

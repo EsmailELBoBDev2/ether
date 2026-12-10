@@ -34,7 +34,7 @@ func OwnerError(err error) string {
 		return ""
 	}
 	var noMatch *core.NoProfileReleaseError
-	if errors.As(err, &noMatch) && !strings.Contains(err.Error(), "(last failure: ") {
+	if errors.As(err, &noMatch) {
 		err = noMatch
 	}
 	if errors.Is(err, context.Canceled) && cancellationOnly(err) {

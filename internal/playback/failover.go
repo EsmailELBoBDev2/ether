@@ -715,6 +715,9 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					}
 				}
 				if ctx.Err() != nil {
+					if lastErr != nil && cancellationOnly(err) {
+						return nil, lastErr
+					}
 					return nil, err
 				}
 				rt.commitPendingRejections(m.ctx, m, s)
@@ -740,6 +743,12 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					return nil, lastErr
 				}
 				if lastErr != nil && errors.Is(err, core.ErrNotAvailable) {
+					// A later search can run out of candidates after an
+					// earlier release failed to open.
+					var noMatch *core.NoProfileReleaseError
+					if errors.As(err, &noMatch) {
+						err = core.ErrNotAvailable
+					}
 					if errors.Is(err, core.ErrVideoTranscodingDisabled) {
 						return nil, err
 					}

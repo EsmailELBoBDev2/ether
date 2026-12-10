@@ -38,7 +38,8 @@ func TestDiscoverArrMappings(t *testing.T) {
 		{Path: "/movies/B/b.mkv", Size: 200},
 		{Path: "/other/C/c.mkv", Size: 50},
 	}
-	ether := string(filepath.Separator) + filepath.Join("mnt", "media", "movies")
+	base := t.TempDir()
+	ether := filepath.Join(base, "mnt", "media", "movies")
 	files := map[string]int64{
 		filepath.Join(ether, "A", "a.mkv"): 100,
 		filepath.Join(ether, "B", "b.mkv"): 200,
@@ -59,10 +60,14 @@ func TestDiscoverArrMappings(t *testing.T) {
 	}
 
 	// The owner's manual mapping always wins, even with no evidence.
-	row.ArrPath, row.EtherPath = "/movies", "/owner/movies"
-	disc = DiscoverArrMappings(row, []string{"/movies"}, nil, nil, fakeStat(nil))
-	if len(disc.Mappings) != 1 || !disc.Mappings[0].Manual || disc.Mappings[0].EtherRoot != "/owner/movies" {
+	row.ArrPath, row.EtherPath = "/movies", filepath.Join(base, "owner", "movies")
+	disc = DiscoverArrMappings(row, []string{"/movies", "/Movies", "/Movies/4k"}, nil, nil, fakeStat(nil))
+	want := ArrPathMapping{ArrRoot: "/movies", EtherRoot: row.EtherPath, Manual: true}
+	if len(disc.Mappings) != 1 || disc.Mappings[0] != want {
 		t.Fatalf("manual mapping lost: %+v", disc.Mappings)
+	}
+	if len(disc.Unseen) != 2 || disc.Unseen[0] != "/Movies" || disc.Unseen[1] != "/Movies/4k" {
+		t.Fatalf("case-distinct Arr roots must remain unmapped: %+v", disc.Unseen)
 	}
 }
 

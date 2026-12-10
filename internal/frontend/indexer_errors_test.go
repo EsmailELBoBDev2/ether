@@ -46,6 +46,19 @@ func TestRejectedReleaseGenericMessagesDescribeNoTitleMatch(t *testing.T) {
 	if len(sourceProblemText) != len(want) || len(languages) != len(want) {
 		t.Fatalf("locale counts = text %d, languages %d, want %d", len(sourceProblemText), len(languages), len(want))
 	}
+	budget := errors.Join(
+		&core.IndexerBudgetError{Names: []string{"Atlas", "Atlas"}, Cause: core.ErrBudgetExhausted},
+		&core.IndexerBudgetError{Names: []string{"\nBeacon"}, Cause: core.ErrBudgetExhausted},
+	)
+	for _, language := range languages {
+		code, status, message := PlaybackSourceProblem(budget, language)
+		if code != "indexer_budget_exhausted" || status != http.StatusTooManyRequests ||
+			strings.Count(message, "Atlas") != 1 || strings.Count(message, "Beacon") != 1 ||
+			strings.ContainsAny(message, "\n%") {
+			t.Errorf("locale %s budget = (%q, %d, %q)", language, code, status, message)
+		}
+	}
+
 	for locale, language := range languages {
 		code, _, message := PlaybackSourceProblem(core.ErrKindCandidatesRejected, language)
 		if code != "releases_rejected" || message != want[locale] {

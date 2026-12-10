@@ -286,7 +286,7 @@ func TestAdmissionFailuresAppearInActivityWithoutAPlaybackSession(t *testing.T) 
 	title := &core.Title{Key: core.MovieKey(1), Title: "Test film"}
 	for _, protocol := range []core.Protocol{"plex", "vela", "jellyfin", "silo"} {
 		bus.PublishPlaybackAttemptFailure(ctx, "open", &core.User{ID: 7}, title.Key, title,
-			core.ClientCaps{ClientID: "tv", Protocol: protocol}, core.ErrSourceUnavailable, "", now.Add(-800*time.Millisecond))
+			core.ClientCaps{ClientID: "tv", Protocol: protocol}, &core.IndexerBudgetError{Names: []string{"Atlas"}, Cause: core.ErrBudgetExhausted}, "", now.Add(-800*time.Millisecond))
 		select {
 		case ev := <-sub.C():
 			svc.ObservePlaybackFailure(ctx, ev)
@@ -301,7 +301,7 @@ func TestAdmissionFailuresAppearInActivityWithoutAPlaybackSession(t *testing.T) 
 	for _, row := range rows {
 		timeline, err := svc.PlayTimeline(ctx, row.ID)
 		if err != nil || !timeline.Failed || len(timeline.Entries) != 2 || timeline.Entries[1].OffsetMS != 800 ||
-			timeline.Error != "the media source is temporarily unavailable" || row.Key != int64(title.Key) || row.Bytes != 0 {
+			timeline.Error != "Atlas daily limit reached" || row.Title != title.Title || row.Key != int64(title.Key) || row.Bytes != 0 {
 			t.Fatalf("row=%+v, timeline=%+v, err=%v", row, timeline, err)
 		}
 	}

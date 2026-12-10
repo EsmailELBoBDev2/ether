@@ -304,7 +304,7 @@
         },
         {
           "name": "Silo for Android and Android TV",
-          "version": "1.2.0",
+          "version": "Android 1.2.0 / Android TV 1.0.0",
           "results": {
             "browse": "pass",
             "direct": "pass",

@@ -250,7 +250,7 @@ func TestHomeDesignerWire(t *testing.T) {
 	}
 
 	t.Run("watchlist per library", func(t *testing.T) {
-		show := core.Title{Key: core.ShowKey(800), IDs: core.IDs{TMDB: 800}, Type: core.TypeShow, Title: "Saved show", Year: 2000, PosterPath: "/poster.jpg"}
+		show := core.Title{Key: core.ShowKey(800), IDs: core.IDs{TMDB: 800}, Type: core.TypeShow, Title: "Saved show", Year: 2000, Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), PosterPath: "/poster.jpg"}
 		if err := a.catalog.UpsertTitle(ctx, show, true); err != nil {
 			t.Fatal(err)
 		}
@@ -258,8 +258,8 @@ func TestHomeDesignerWire(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, key := range []core.RatingKey{core.MovieKey(1), show.Key} {
-			if err := a.watchlist.Remind(ctx, owner, key); err != nil {
-				t.Fatal(err)
+			if err := a.watchlist.Remind(core.WithLocalResponse(ctx), owner, key); err != nil {
+				t.Fatalf("save %s on watchlist: %v", key, err)
 			}
 		}
 		row := core.Row{Name: "Saved {library}", Source: core.RowSource{Kind: personalize.KindWatchlist},

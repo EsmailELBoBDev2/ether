@@ -37,12 +37,8 @@ func NewRemoteCache(budget int64, client *http.Client) *RemoteCache {
 	if client == nil {
 		client = egress.Client(egress.CapMetadata, 20*time.Second)
 	}
-	return newRemoteCache(budget, (&safefetch.Guard{}).Client(client))
-}
-
-func newRemoteCache(budget int64, client *http.Client) *RemoteCache {
 	return &RemoteCache{
-		client: client,
+		client: (&safefetch.Guard{}).Client(client),
 		budget: budget,
 		items: lru.New(lru.Options[string, *RemoteImage]{MaxCost: budget, Cost: func(_ string, img *RemoteImage) int64 {
 			return int64(len(img.Data))

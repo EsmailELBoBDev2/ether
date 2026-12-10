@@ -1985,6 +1985,11 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		if s.AdaptiveHLS {
 			params += ":open-gop=0:high-tier=0:bframes=4:b-pyramid=1"
 		}
+		if s.LiveInput && !s.AdaptiveHLS {
+			// Publish independent cuts without waiting for the VOD lookahead.
+			params += ":open-gop=0"
+			e = append(e, "-tune", "zerolatency")
+		}
 		if pic.outRange == rangeHDR10 || pic.outRange == rangeHLG {
 			params += hdrX265Params(pic.outRange)
 		}

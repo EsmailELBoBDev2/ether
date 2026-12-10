@@ -576,7 +576,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		ArchiveTrim:          s.archiveTrim,
 		ArchiveRetuned:       s.openArchiveRange != nil,
 		MeasuredArchive:      s.measuredArchive,
-		SoftwareDecode:       s.softwareDecode,
+		SoftwareDecode:       s.softwareDecode || (s.liveInput && liveNeedsSoftwareDecode(s.info.Video())),
 		HealTimestamps:       s.healTimestamps,
 		CopyOrigin:           s.copyOrigin,
 		CopyOriginLead:       s.copyOriginLead,

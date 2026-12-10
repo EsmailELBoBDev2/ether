@@ -6,6 +6,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -28,5 +29,6 @@ func frontendVersion(title *core.Title, version core.ReleaseVariant) frontend.Ve
 			out.PartCount = &one
 		}
 	}
+	out.Display = quality.VariantDisplay(version, title.Type == "movie")
 	return out
 }

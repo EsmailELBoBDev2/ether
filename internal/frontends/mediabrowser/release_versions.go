@@ -79,6 +79,9 @@ const autoVersionName = "Auto"
 // size, e.g. "2160p WEB-DL HEVC DV · TrueHD 7.1 · 18.4 GB". It never names
 // the release group or a file path.
 func mediaSourceName(v frontend.ReleaseVariant) string {
+	if label := quality.VariantLabel(v); v.Label != "" && label != "" {
+		return label
+	}
 	info := v.Release.Info
 	video := []string{}
 	disc := quality.DiscSourceLabel(v.Release, v.DiscFormat)

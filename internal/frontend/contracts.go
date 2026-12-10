@@ -652,6 +652,8 @@ type Version struct {
 	ID string
 	// Name is a viewer-facing description of the version’s media facts.
 	Name string
+	// Display carries picker facts separately from probed file metadata.
+	Display VersionDisplay `json:"-"`
 	// Edition is the release's named cut when the catalogue recorded one.
 	Edition string
 	// AddedAt follows date added. Movies and episodes use their own release
@@ -671,6 +673,17 @@ type Version struct {
 	DateModified *time.Time `json:"dateModified,omitempty"`
 	PublishedAt  *time.Time `json:"publishedAt,omitempty"`
 }
+
+// VersionDisplay describes a named source before or after it is probed.
+type VersionDisplay struct {
+	Label       string
+	ReleaseName string
+	Height      int
+	AudioCodec  string
+	HDR         bool
+	Size        int64
+}
+
 type Marker struct {
 	Type       string
 	Start, End time.Duration

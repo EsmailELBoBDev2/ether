@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 )
 
 // Browse lists authorized version selectors only. Opening a leaf source
@@ -191,7 +192,7 @@ func (i *instance) pluginVersions(r *http.Request, scope frontend.VersionScope, 
 			continue
 		}
 		seen[id] = true
-		versions = append(versions, frontend.Version{ID: id, Name: variant.Label, Edition: variant.Edition, Media: variant.Info})
+		versions = append(versions, frontend.Version{ID: id, Name: variant.Label, Edition: variant.Edition, Media: variant.Info, Display: quality.VariantDisplay(variant, title.Type == "movie")})
 		releases = append(releases, id)
 	}
 	if len(versions) == 0 {

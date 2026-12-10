@@ -2,7 +2,9 @@ package quality
 
 import (
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"strings"
 )
 
 // VersionLabel describes the structured facts for a version picker.
@@ -50,4 +52,35 @@ func StereoLayout(release core.Release, media core.MediaInfo) string {
 // WithStereoLabel includes the detected layout in a version label.
 func WithStereoLabel(label, layout string) string {
 	return releaseparse.WithStereoLabel(label, layout)
+}
+
+// VariantLabel is the shared picker label. Configured slots and resolver
+// offers already have labels, including labels for sources not yet found.
+func VariantLabel(v core.ReleaseVariant) string {
+	if v.Label == "" && (v.Release.Info.Height > 0 || !v.Info.Estimated && v.Info.Video() != nil) {
+		v.Label = VersionLabelFromMedia(v.Release, v.Info)
+	}
+	return WithStereoLabel(v.Label, StereoLayout(v.Release, v.Info))
+}
+
+// VariantDisplay keeps known source facts separate from playback estimates.
+func VariantDisplay(v core.ReleaseVariant, movie bool) frontend.VersionDisplay {
+	out := frontend.VersionDisplay{Label: VariantLabel(v)}
+	r := v.Release
+	if r.ID == "" || strings.HasPrefix(r.ID, frontend.VersionSelectorPrefix) {
+		return out
+	}
+	out.ReleaseName = frontend.VersionReleaseName(r)
+	out.Height = r.Info.Height
+	out.AudioCodec = r.Info.AudioCodec
+	out.HDR = r.Info.HDR10 || r.Info.DolbyVision
+	switch {
+	case v.Info.FileSize > 0:
+		out.Size = v.Info.FileSize
+	case !v.Info.Estimated && v.Info.Size > 0:
+		out.Size = v.Info.Size
+	case movie && !r.Info.FullSeason && (r.Target == nil || r.Target.PackID == "") && r.Size > 0:
+		out.Size = r.Size
+	}
+	return out
 }

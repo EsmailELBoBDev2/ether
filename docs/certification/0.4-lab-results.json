@@ -128,10 +128,11 @@
             "transcode": "pass",
             "resume": "pass",
             "watched": "pass",
-            "skip_intro": "fail",
+            "skip_intro": "pass",
             "subtitles": "pass",
             "live_tv": "fail",
-            "quick_connect": "pass"
+            "quick_connect": "pass",
+            "livetv": "fail"
           }
         }
       ]

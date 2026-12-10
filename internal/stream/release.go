@@ -64,9 +64,17 @@ type release struct {
 	rarPasswords archive.RARPasswordCache
 }
 
+// Keep corrected slots outside the legacy listed and grown slot ranges.
+func initialSegmentBase(doc *nzb.NZB) int {
+	if doc.MetaValue(nzb.MetaCorrectedPartCounts) != "" {
+		return 1 << 34
+	}
+	return 0
+}
+
 func newRelease(e *Engine, digest string, doc *nzb.NZB) *release {
 	r := &release{e: e, digest: digest, doc: doc, planGate: make(chan struct{}, 1)}
-	base := 0
+	base := initialSegmentBase(doc)
 	for i, f := range doc.Files {
 		pf := newPostedFile(i, f, base, r.partSize.Load)
 		base += pf.numSlots() + 1

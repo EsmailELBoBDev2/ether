@@ -39,6 +39,11 @@ type viewerSafetyDetail struct {
 	Kids    kidsStatus          `json:"kids"`
 	Watch   *safety.WatchStatus `json:"watch,omitempty"`
 	Changes []string            `json:"changes,omitempty"`
+	// Parents are the viewers linked as this viewer's parents; ParentOf
+	// the kids this viewer is a parent of. Links stay while a Kids account
+	// is off but grant nothing then.
+	Parents  []viewerRef `json:"parents"`
+	ParentOf []viewerRef `json:"parentOf"`
 }
 
 // streamMessageResult says where a console message went.
@@ -166,11 +171,17 @@ func (a *App) viewerSafetyHandler() http.Handler {
 			safetyError(w, http.StatusInternalServerError, "could not read the viewer's limits")
 			return
 		}
-		out := viewerSafetyDetail{Kids: kids, Changes: changes}
+		out := viewerSafetyDetail{Kids: kids, Changes: changes, Parents: []viewerRef{}, ParentOf: []viewerRef{}}
 		if !u.IsOwner {
 			if watch, err := a.safety.WatchStatus(r.Context(), id, p, time.Now()); err == nil {
 				out.Watch = &watch
 			}
+			parents, kidsOf, err := a.parentLinks(r.Context(), id)
+			if err != nil {
+				safetyError(w, http.StatusInternalServerError, "could not read the viewer's parents")
+				return
+			}
+			out.Parents, out.ParentOf = parents, kidsOf
 		}
 		writeSafetyJSON(w, http.StatusOK, out)
 	}
@@ -268,6 +279,34 @@ func (a *App) viewerSafetyHandler() http.Handler {
 			changes = []string{}
 		}
 		detail(w, r, id, changes)
+	})
+	// The viewers who may change this Kids account's watch time, bedtime
+	// and messages from their own account page. The list replaces the old
+	// one; see setParents for the rules.
+	m.HandleFunc("PUT /{id}/parents", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := viewerID(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Parents []int64 `json:"parents"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		var rule parentRuleError
+		switch err := a.setParents(r.Context(), id, body.Parents); {
+		case errors.Is(err, core.ErrNotFound):
+			safetyError(w, http.StatusNotFound, "no such viewer")
+			return
+		case errors.As(err, &rule):
+			safetyError(w, http.StatusBadRequest, rule.msg)
+			return
+		case err != nil:
+			safetyError(w, http.StatusInternalServerError, "could not save the parents")
+			return
+		}
+		detail(w, r, id, nil)
 	})
 	m.HandleFunc("POST /{id}/bonus", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := viewerID(w, r)

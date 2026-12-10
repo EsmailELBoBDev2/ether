@@ -247,6 +247,8 @@ var tierUntouchedTables = []string{
 	// Watch time ledgers and sent limit notices count a viewer's playback
 	// per day and sitting; a removed title only ends its count.
 	"safety_watch_days", "safety_watch_sittings", "safety_limit_notices",
+	// Parent links name two viewers and no title.
+	"safety_parents",
 	"collections_addon_imports",
 	// Arr download jobs store release files. Connections, categories and
 	// webhook registrations store integration state.

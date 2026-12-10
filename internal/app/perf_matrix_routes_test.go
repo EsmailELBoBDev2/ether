@@ -245,6 +245,14 @@ func matrixRouteExceptions() map[perfharness.MatrixRouteKey]string {
 		"/ether/api/safety/viewers/{id}/kids")
 	add("console", http.MethodPut, "marks a library for adults, which changes what kids accounts can open in later steps",
 		"/ether/api/safety/viewers/libraries/{lib}/adult")
+	add("console", http.MethodPut, "requires a Kids account and a second viewer to link as its parent",
+		"/ether/api/safety/viewers/{id}/parents")
+	add("console", http.MethodGet, "requires a viewer portal sign-in linked as a Kids account's parent",
+		"/ether/api/me/kids/{id}/policy")
+	add("console", http.MethodPut, "requires a viewer portal sign-in linked as a Kids account's parent",
+		"/ether/api/me/kids/{id}/policy")
+	add("console", http.MethodPost, "requires a viewer portal sign-in linked as a Kids account's parent",
+		"/ether/api/me/kids/{id}/bonus", "/ether/api/me/kids/{id}/message")
 	add("console", http.MethodDelete, "requires a live session with a working source",
 		"/ether/api/libraries/{id}/live/sessions/{session}")
 	add("console", http.MethodPost, "requires a second registered cluster node to receive the control action",

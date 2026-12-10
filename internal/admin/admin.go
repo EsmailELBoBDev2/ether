@@ -166,6 +166,8 @@ type Deps struct {
 	ViewerPortalURL    func(context.Context, *http.Request) (string, error)
 	StremioPortalURL   func(context.Context, *http.Request) (string, error)
 	WatchTogether      WatchTogetherRooms
+	// MyKids backs a parent's "My kids" section on /ether/me. Nil hides it.
+	MyKids             MyKids
 	CreateDLNAGuest    func(context.Context) (*core.Viewer, error)
 	LocalIdentity      *identity.Local
 	IdentityGrants     *identity.Grants
@@ -614,6 +616,11 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("POST /api/me/favorites-mirror", h.portalFavoritesMirror)
 	mux.HandleFunc("GET /api/me/apps", h.portalConnectApps)
 	mux.HandleFunc("GET /api/me/watch-together", h.handleMeWatchTogether)
+	mux.HandleFunc("GET /api/me/kids", h.handleMyKids)
+	mux.HandleFunc("GET /api/me/kids/{id}/policy", h.handleMyKidPolicy)
+	mux.HandleFunc("PUT /api/me/kids/{id}/policy", h.handleMyKidPolicy)
+	mux.HandleFunc("POST /api/me/kids/{id}/bonus", h.handleMyKidBonus)
+	mux.HandleFunc("POST /api/me/kids/{id}/message", h.handleMyKidMessage)
 	mux.HandleFunc("POST /api/me/apps/{surface}", h.portalConnectApps)
 	mux.HandleFunc("POST /api/me/trakt", h.portalTraktStatus)
 	mux.HandleFunc("POST /api/me/trakt/device", h.portalTraktStart)

@@ -67,6 +67,7 @@ func (a *App) buildAdmin() http.Handler {
 		ViewerPortalURL:  a.frontends.viewerPortalURL,
 		StremioPortalURL: a.frontends.viewerPortalSecureURL,
 		WatchTogether:    a.frontends.watchTogether,
+		MyKids:           myKidsPortal{a},
 		CreateDLNAGuest:  a.createDLNAGuest,
 		Invites:          invites,
 		Lifecycle:        a.users,

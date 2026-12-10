@@ -171,19 +171,23 @@ func (s *Service) presentResumeAuto(req core.ResolveRequest, versions []core.Rel
 		return
 	}
 	auto := &versions[0]
-	if auto.Release.ID == req.PlayedRelease || auto.Pinned || auto.Remembered {
+	if auto.Pinned || auto.Remembered {
 		return
 	}
 	rel, ok := s.playedReleaseForSlots(req)
 	if !ok || s.VersionSourceUnavailable(req.Title.Key, rel) {
 		return
 	}
-	auto.Release = rel
-	auto.Label = variantLabel(rel, "auto")
-	if info, ok := s.probedMediaFor(rel); ok {
-		auto.Info = info
-	} else {
-		auto.Info = estimateVariantInfo(req.Title, rel, nil)
+	if auto.Release.ID != rel.ID {
+		auto.Release = rel
+		auto.Edition = rel.Info.Edition
+		auto.AboveProfileLimit = false
+		if info, ok := s.probedMediaFor(rel); ok {
+			auto.Info = info
+		} else {
+			auto.Info = estimateVariantInfo(req.Title, rel, nil)
+		}
+		auto.Label = releaseparse.WithStereoLabel(variantLabel(rel, "auto"), releaseparse.StereoLayout(rel, "", auto.Info))
 	}
 	auto.Availability, auto.AvailabilityNote = core.VersionInstant, ""
 	auto.AutoSelectionReason = core.AutoResumeSource

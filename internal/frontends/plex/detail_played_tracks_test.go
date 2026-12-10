@@ -429,6 +429,12 @@ func TestEpisodeDetailsShowTheAudioThatResumes(t *testing.T) {
 	if stop.Code != http.StatusOK {
 		t.Fatalf("timeline: %d %s", stop.Code, stop.Body.String())
 	}
+	if _, active := x.mgr.SessionFor(ownerUser.ID, playedAndroid["X-Plex-Client-Identifier"], x.title.Key); active {
+		t.Fatal("the timeline stop left playback active")
+	}
+	if status, err := x.f.state.Get(context.Background(), ownerUser.ID, x.title.Key); err != nil || status.ViewOffset != 2*time.Minute {
+		t.Fatalf("saved position after stop: %+v, %v", status, err)
+	}
 	for _, query := range []string{"", "?includeMarkers=1&checkFiles=1"} {
 		detail := x.request(t, path+query, playedLAN)
 		var result struct {

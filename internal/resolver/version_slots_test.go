@@ -703,3 +703,28 @@ func TestCachedVersionSlotRefreshesUnknownAudio(t *testing.T) {
 		t.Fatal("serving an estimate mutated the cache input or searched for a release")
 	}
 }
+
+func TestDetailAutoKeepsAnOfferedCopyUntilReplacementIsPlayable(t *testing.T) {
+	svc := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{})
+	defer svc.Close()
+	req := core.ResolveRequest{Title: matrixTitle()}
+	played := core.Release{ID: "played", Name: "Played.1080p.WEB-DL"}
+	later := core.Release{ID: "later", Name: "Later.2160p.WEB-DL"}
+	probed := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
+	previous := []core.ReleaseVariant{{Auto: true, Release: played, Info: probed}}
+	candidate := core.ReleaseVariant{Auto: true, Release: later, Availability: core.VersionCached, Info: core.MediaInfo{Estimated: true}}
+	if got := svc.retainDetailAuto(req, previous, []core.ReleaseVariant{candidate}); got[0].Release.ID != played.ID {
+		t.Fatalf("an estimated replacement displaced %s: %s", played.ID, got[0].Release.ID)
+	}
+	candidate.Info = probed
+	if got := svc.retainDetailAuto(req, previous, []core.ReleaseVariant{candidate}); got[0].Release.ID != later.ID {
+		t.Fatalf("a playable replacement was hidden behind %s", got[0].Release.ID)
+	}
+	req.PlayedRelease, req.PlayedReleaseRecord = played.ID, &played
+	req.ResumePlayback = true
+	resumeMenu := []core.ReleaseVariant{candidate}
+	svc.presentResumeAuto(req, resumeMenu)
+	if resumeMenu[0].Release.ID != played.ID || resumeMenu[0].AutoSelectionReason != core.AutoResumeSource {
+		t.Fatalf("an in-progress viewer was shown a different release: %+v", resumeMenu[0])
+	}
+}

@@ -228,9 +228,9 @@ func (s *resolveSearchState) resolveEndError(err error) error {
 }
 
 func (s *resolveSearchState) resolveFlightEndError(err error, trackPlay bool) error {
-	// The flight owns the work. Its deadline cancels the search, so asking
-	// audio clients to retry here would start that same work from scratch.
-	if trackPlay && errors.Is(err, context.DeadlineExceeded) {
+	// This flight used its budget and its indexers finished with incomplete
+	// results. Retrying would immediately repeat that failed search.
+	if trackPlay && errors.Is(err, context.DeadlineExceeded) && s.settledIncompleteSearch() {
 		return s.searchError(core.ErrSourceUnavailable, "timed out")
 	}
 	return s.resolveEndError(err)

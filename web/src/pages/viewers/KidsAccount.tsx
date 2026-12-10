@@ -4,18 +4,19 @@ import {
   Button,
   Dialog,
   Input,
-  MultiSelect,
+  SearchSelect,
   Select,
   Switch,
   Textarea,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { Hourglass, MessageSquare, Plus, Trash2 } from "lucide-react";
+import { Hourglass, MessageSquare, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ChipGroup, NumberInput } from "../../components/fields";
 import { SettingsRow } from "../../components/SettingsRow";
 import { localized, t } from "../../i18n";
+import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { formatMinutes, parseTime, unit } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
@@ -744,18 +745,16 @@ export function ParentsRow({
   const on = status?.state === "kids";
   if (!status || (!on && parents.length === 0)) return null;
   const linked = new Set(parents.map((p) => p.id));
-  const options = [
-    ...parents
-      .filter((p) => !viewers?.some((v) => v.id === p.id))
-      .map((p) => ({ value: String(p.id), label: p.name })),
-    ...(viewers ?? [])
-      .filter((v) => linked.has(v.id) || (on && !v.isOwner && v.id !== viewerId && !kids.has(v.id)))
-      .map((v) => ({
-        value: String(v.id),
-        label: v.title || v.username || String(v.id),
-        description: v.title && v.username && v.title !== v.username ? v.username : undefined,
-      })),
-  ];
+  // Parents are added one at a time: there is no "select all", so one click
+  // never hands every viewer a kid's limits.
+  const candidates = (viewers ?? [])
+    .filter((v) => on && !linked.has(v.id) && !v.isOwner && v.id !== viewerId && !kids.has(v.id))
+    .map((v) => ({
+      value: String(v.id),
+      label: v.title || v.username || String(v.id),
+      hint: v.title && v.username && v.title !== v.username ? v.username : undefined,
+    }));
+  const ids = parents.map((p) => String(p.id));
   const save = async (next: string[]) => {
     setBusy(true);
     try {
@@ -783,19 +782,40 @@ export function ParentsRow({
           : t("Parents have no access while the Kids account is off.")
       }
       control={
-        <div className="w-full min-w-0 sm:w-72">
-          <MultiSelect
-            value={parents.map((p) => String(p.id))}
-            onChange={(next) => void save(next)}
-            options={options}
-            ariaLabel={t("Parents")}
-            placeholder={t("Choose parents…")}
-            searchPlaceholder={t("Search…")}
-            noMatchesLabel={t("No matches")}
-            clearLabel={t("Clear")}
-            selectAllLabel={t("Select all")}
-            disabled={busy}
-          />
+        <div className="flex w-full min-w-0 flex-col gap-2 sm:w-72">
+          {parents.length ? (
+            <ul aria-label={t("Parents")} className="flex flex-wrap gap-1.5">
+              {parents.map((p) => (
+                <li key={p.id}>
+                  <Badge variant="secondary" className="gap-1 pr-1">
+                    {p.name}
+                    <button
+                      type="button"
+                      className="rounded-sm p-0.5 hover:bg-black/10 disabled:opacity-50"
+                      aria-label={t("Remove {name} as a parent", { name: p.name })}
+                      disabled={busy}
+                      onClick={() => void save(ids.filter((id) => id !== String(p.id)))}
+                    >
+                      <X size={12} />
+                    </button>
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {on ? (
+            <SearchSelect
+              {...searchSelectLabels()}
+              ariaLabel={t("Add a parent")}
+              placeholder={t("Add a parent…")}
+              value=""
+              onChange={(id) => {
+                if (id) void save([...ids, id]);
+              }}
+              options={candidates}
+              disabled={busy || candidates.length === 0}
+            />
+          ) : null}
         </div>
       }
     />

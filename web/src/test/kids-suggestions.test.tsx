@@ -107,16 +107,16 @@ describe("Kids library suggestions", () => {
     const drawer = await screen.findByRole("dialog", {}, WAIT);
     const paddington = await within(drawer).findByRole("checkbox", { name: "Paddington" }, WAIT);
     const moana = within(drawer).getByRole("checkbox", { name: "Moana" });
-    // Every suggestion starts checked; nothing is tagged until the owner says so.
-    expect(paddington).toBeChecked();
-    expect(moana).toBeChecked();
+    // Every suggestion starts unchecked; nothing is tagged until the owner checks it.
+    expect(paddington).not.toBeChecked();
+    expect(moana).not.toBeChecked();
     expect(calls(fake, "POST", "/catalog/tags/bulk")).toHaveLength(0);
     expect(calls(fake, "GET", "/safety/viewers/kids/suggestions")[0]!.path).toBe(
       "/safety/viewers/kids/suggestions?type=movie&age=family&offset=0&limit=100",
     );
 
-    fireEvent.click(moana);
-    expect(moana).not.toBeChecked();
+    fireEvent.click(paddington);
+    expect(paddington).toBeChecked();
     fireEvent.click(within(drawer).getByRole("button", { name: "Tag selected as kids" }));
     await waitFor(() => expect(calls(fake, "POST", "/catalog/tags/bulk")).toHaveLength(1), WAIT);
     expect(calls(fake, "POST", "/catalog/tags/bulk")[0]!.body).toEqual({

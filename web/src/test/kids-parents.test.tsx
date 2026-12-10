@@ -81,7 +81,9 @@ describe("Parents of a Kids account", () => {
         WAIT,
       ),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Parents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add a parent" }));
+    // Parents are added one at a time: no "Select all".
+    expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
     const sam = await screen.findByRole("option", { name: /Sam Rivera/ }, WAIT);
     const names = screen.getAllByRole("option").map((o) => o.textContent ?? "");
     expect(names.some((n) => n.includes("Alex Rivera"))).toBe(false); // the owner
@@ -96,9 +98,28 @@ describe("Parents of a Kids account", () => {
       WAIT,
     );
     await waitFor(
-      () => expect(screen.getByRole("button", { name: "Parents" })).toHaveTextContent("Sam Rivera"),
+      () => expect(screen.getByRole("list", { name: "Parents" })).toHaveTextContent("Sam Rivera"),
       WAIT,
     );
+    // A linked parent is removed with its own button.
+    fireEvent.click(screen.getByRole("button", { name: "Remove Sam Rivera as a parent" }));
+    await waitFor(
+      () =>
+        expect(calls(fake, "PUT", "/safety/viewers/3/parents")[1]?.body).toEqual({ parents: [] }),
+      WAIT,
+    );
+    await waitFor(
+      () => expect(screen.getByRole("button", { name: "Add a parent" })).toBeEnabled(),
+      WAIT,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add a parent" }));
+    fireEvent.click(await screen.findByRole("option", { name: /Sam Rivera/ }, WAIT));
+    await waitFor(
+      () =>
+        expect(calls(fake, "PUT", "/safety/viewers/3/parents")[2]?.body).toEqual({ parents: [2] }),
+      WAIT,
+    );
+    await screen.findByRole("list", { name: "Parents" }, WAIT);
 
     // Turning the Kids account off says the parents lose access.
     const toggle = screen.getByRole("switch", { name: "Kids account" });
@@ -129,6 +150,6 @@ describe("Parents of a Kids account", () => {
     expect(await screen.findByText("Parent of", {}, WAIT)).toBeInTheDocument();
     expect(document.querySelector("[data-parent-of]")).toHaveTextContent("The Kids");
     // Not a Kids account and no parents: no picker.
-    expect(screen.queryByRole("button", { name: "Parents" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a parent" })).toBeNull();
   });
 });

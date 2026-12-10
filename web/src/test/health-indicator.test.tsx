@@ -91,9 +91,7 @@ describe("health reporting", () => {
           ? new Response(JSON.stringify({ error: { message: "offline" } }), { status: 503 })
           : original(input, init);
     });
-    expect(
-      await screen.findByRole("link", { name: "Server health: Problem" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Server health: Problem" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Server health: Checking…" })).toBeNull();
   });
 

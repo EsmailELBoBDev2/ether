@@ -110,7 +110,11 @@ export function problemFixtures(now = Date.now()): Problem[] {
       fixes: [{ label: "Open indexer limits", href: "/sources/indexers", kind: "link" }],
       affectedDetail: { viewers: [], devices: [], titles: [] },
       timeline: [
-        { at: ago(180, now), kind: "occurrence", text: "My Indexer said the daily limit is used up." },
+        {
+          at: ago(180, now),
+          kind: "occurrence",
+          text: "My Indexer said the daily limit is used up.",
+        },
       ],
     },
     {
@@ -178,10 +182,16 @@ export function problemsFetch(
         .filter((p) => (status === "open" ? p.status === "open" : p.status !== "open"))
         .filter((p) => !q || `${p.headline} ${p.subject.name}`.toLowerCase().includes(q))
         .map(summaryOf);
-      return json({ items, counts: { open: open.length, resolved: problems.length - open.length } });
+      return json({
+        items,
+        counts: { open: open.length, resolved: problems.length - open.length },
+      });
     }
     if (id === "summary") {
-      return json({ open: open.length, critical: open.filter((p) => p.severity === "critical").length });
+      return json({
+        open: open.length,
+        critical: open.filter((p) => p.severity === "critical").length,
+      });
     }
     const problem = problems.find((p) => p.id === decodeURIComponent(id));
     if (!problem) return json({ error: "not found" }, 404);
@@ -193,7 +203,8 @@ export function problemsFetch(
       if (action === "explain") return json({ text: "Plain explanation." });
       return json({ ok: true });
     }
-    if (action === "bundle") return new Response("bundle", { headers: { "Content-Type": "text/plain" } });
+    if (action === "bundle")
+      return new Response("bundle", { headers: { "Content-Type": "text/plain" } });
     return json(problem);
   };
   return { handler, posts, problems };

@@ -25,13 +25,16 @@ export function ServerChecksStatus({
 }) {
   const { health } = useApp();
   const verdict = useServerVerdict();
-  const watchers = useAsync(async (signal) => {
-    const [notices, heartbeat] = await Promise.all([
-      apiFetch<{ crashWatcher?: boolean }>("/notifications/", { signal }).catch(() => null),
-      apiFetch<{ enabled: boolean }>("/notifications/heartbeat", { signal }).catch(() => null),
-    ]);
-    return { crash: notices?.crashWatcher, heartbeat: heartbeat?.enabled };
-  }, [revision]);
+  const watchers = useAsync(
+    async (signal) => {
+      const [notices, heartbeat] = await Promise.all([
+        apiFetch<{ crashWatcher?: boolean }>("/notifications/", { signal }).catch(() => null),
+        apiFetch<{ enabled: boolean }>("/notifications/heartbeat", { signal }).catch(() => null),
+      ]);
+      return { crash: notices?.crashWatcher, heartbeat: heartbeat?.enabled };
+    },
+    [revision],
+  );
   const w = watchers.data;
   const chip = (on: boolean | undefined, onLabel: string, offLabel: string) => (
     <button
@@ -52,8 +55,8 @@ export function ServerChecksStatus({
     >
       <HealthPill
         items={health}
-        verdict={verdict}
-        label={(status) => t("Server health: {status}", { status })}
+        verdict={{ ...verdict, label: t("Services: {status}", { status: verdict.label }) }}
+        label={() => t("Server health: {status}", { status: verdict.label })}
       />
       {w ? (
         <>
@@ -79,7 +82,12 @@ export function ServerChecksDrawer({ open, onClose }: { open: boolean; onClose: 
       <SaveBarHost drawerFooter={{ target: footer, onClose }}>
         <div className="space-y-4">
           <ServerProtection />
-          <ConfigSection configKey="spike" endpoint="spike" groups={SPIKE} label={t("Server checks")} />
+          <ConfigSection
+            configKey="spike"
+            endpoint="spike"
+            groups={SPIKE}
+            label={t("Server checks")}
+          />
         </div>
       </SaveBarHost>
     </Drawer>

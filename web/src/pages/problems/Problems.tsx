@@ -62,7 +62,12 @@ export default function Problems() {
       active={tab}
       actions={
         owner ? (
-          <Button variant="outline" size="sm" aria-haspopup="dialog" onClick={() => setChecks(true)}>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-haspopup="dialog"
+            onClick={() => setChecks(true)}
+          >
             <ShieldCheck size={14} /> {t("Server checks")}
           </Button>
         ) : undefined

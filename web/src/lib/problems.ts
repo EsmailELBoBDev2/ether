@@ -76,7 +76,13 @@ const enc = encodeURIComponent;
 
 export const problemsApi = {
   list: (
-    params: { status: "open" | "resolved"; q?: string; type?: string; limit?: number; cursor?: string },
+    params: {
+      status: "open" | "resolved";
+      q?: string;
+      type?: string;
+      limit?: number;
+      cursor?: string;
+    },
     signal?: AbortSignal,
   ) => {
     const query = new URLSearchParams();
@@ -117,13 +123,7 @@ export const STATUS_LABEL: Record<ProblemStatus, string> = localized(() => ({
 
 /** Owner-facing areas, from the first word of a problem type ("playback.session.failed"). */
 export type ProblemArea =
-  | "playback"
-  | "indexers"
-  | "providers"
-  | "livetv"
-  | "libraries"
-  | "plugins"
-  | "server";
+  "playback" | "indexers" | "providers" | "livetv" | "libraries" | "plugins" | "server";
 
 export const AREA_LABEL: Record<ProblemArea, string> = localized(() => ({
   playback: t("Playback"),

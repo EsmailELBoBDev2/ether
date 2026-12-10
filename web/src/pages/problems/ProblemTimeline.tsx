@@ -40,7 +40,8 @@ export function ProblemTimeline({ entries }: { entries: TimelineEntry[] }) {
     <ol aria-label={t("Timeline")} className="relative ml-2 space-y-4 border-l border-border pl-5">
       {ordered.map((entry, index) => {
         const prev = ordered[index - 1];
-        const newDay = !prev || new Date(prev.at).toDateString() !== new Date(entry.at).toDateString();
+        const newDay =
+          !prev || new Date(prev.at).toDateString() !== new Date(entry.at).toDateString();
         return <TimelineStep key={`${entry.at}-${index}`} entry={entry} withDate={newDay} />;
       })}
     </ol>

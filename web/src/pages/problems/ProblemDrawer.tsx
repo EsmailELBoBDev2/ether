@@ -229,7 +229,9 @@ export function ProblemDrawer({
                     variant="outline"
                     size="sm"
                     disabled={Boolean(busy)}
-                    onClick={() => void run("reopen", () => problemsApi.reopen(p.id), t("Reopened"))}
+                    onClick={() =>
+                      void run("reopen", () => problemsApi.reopen(p.id), t("Reopened"))
+                    }
                   >
                     <RotateCcw size={14} /> {t("Reopen")}
                   </Button>
@@ -252,10 +254,10 @@ export function ProblemDrawer({
               {STATUS_LABEL[p.status] ?? p.status}
             </Badge>
             <span title={formatDateTime(p.firstSeen)}>
-              {t("First seen {when}", { when: relativeTime(p.firstSeen) })}
+              {t("First happened {when}", { when: relativeTime(p.firstSeen) })}
             </span>
             <span title={formatDateTime(p.lastSeen)}>
-              {t("Last seen {when}", { when: relativeTime(p.lastSeen) })}
+              {t("Last happened {when}", { when: relativeTime(p.lastSeen) })}
             </span>
             <span>{tn(p.occurrences, "{count} time", "{count} times")}</span>
             {p.resolvedAt ? (
@@ -333,9 +335,18 @@ function Affected({ problem }: { problem: Problem }) {
   return (
     <Block title={t("Who was affected")}>
       <dl className="divide-y divide-border-subtle rounded-lg border border-border px-3.5">
-        {row(t("Viewers"), viewers.map((v) => v.name))}
-        {row(t("Devices"), devices.map((d) => d.name))}
-        {row(t("Titles"), titles.map((x) => x.title))}
+        {row(
+          t("Viewers"),
+          viewers.map((v) => v.name),
+        )}
+        {row(
+          t("Devices"),
+          devices.map((d) => d.name),
+        )}
+        {row(
+          t("Titles"),
+          titles.map((x) => x.title),
+        )}
         {plays ? (
           <div className="grid grid-cols-[7rem_1fr] gap-3 py-1.5 text-sm">
             <dt className="text-fg-muted">{t("Plays")}</dt>

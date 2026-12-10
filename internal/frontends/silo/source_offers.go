@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 )
@@ -81,7 +80,7 @@ func (i *instance) sourceVersions(r *http.Request, scope frontend.VersionScope, 
 			}
 			kept = append(kept, version)
 			target := frontend.SourceOfferTarget{Item: detail.Title.Key, VersionHandle: handles[version.ID]}
-			if version.ReleaseID != version.ID && !core.IsAutoVersionSelector(version.ReleaseID) && !core.IsExplicitVersionSlotSelector(version.ReleaseID) {
+			if version.ReleaseID != version.ID && !strings.HasPrefix(version.ReleaseID, frontend.VersionSelectorPrefix) {
 				target.ListedRelease = version.ReleaseID
 			}
 			targets = append(targets, target)

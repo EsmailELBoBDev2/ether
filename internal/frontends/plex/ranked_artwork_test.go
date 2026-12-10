@@ -224,15 +224,16 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 		}},
 	}})
 
-	fetchHub := func(product, platform string) model.Hub {
+	const promotedPath = "/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1"
+	fetchHub := func(path, product, platform string) model.Hub {
 		t.Helper()
-		rec := f.get(t, "/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1",
+		rec := f.get(t, path,
 			"Accept", "application/json",
 			"X-Plex-Product", product,
 			"X-Plex-Platform", platform,
 		)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("%s /hubs/promoted: %d %s", product, rec.Code, rec.Body.String())
+			t.Fatalf("%s %s: %d %s", product, path, rec.Code, rec.Body.String())
 		}
 		var resp struct {
 			MediaContainer struct {
@@ -252,7 +253,7 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 	}
 
 	// Lab.17 Plex Web refetched the ordered Top 10 items as a metadata batch.
-	webHub := fetchHub("Plex Web", "Chrome")
+	webHub := fetchHub("/hubs/sections/1", "Plex Web", "Chrome")
 	batch, err := url.Parse(webHub.HubKey)
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +284,7 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 		t.Fatalf("Plex Web ranked and plain photos: HTTP %d and %d, same body = %v", ranked.Code, webPlain.Code, bytes.Equal(ranked.Body.Bytes(), webPlain.Body.Bytes()))
 	}
 
-	macHub := fetchHub("Plex for Mac", "OSX")
+	macHub := fetchHub(promotedPath, "Plex for Mac", "OSX")
 	if macHub.Meta != nil {
 		t.Fatalf("Plex for Mac got Meta=%+v, want nil", macHub.Meta)
 	}
@@ -300,7 +301,7 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 		t.Fatalf("Plex for Mac ranked thumb dimensions = %v, want portrait", macRaster.Bounds())
 	}
 
-	iosHub := fetchHub("Plex for iOS", "iOS")
+	iosHub := fetchHub(promotedPath, "Plex for iOS", "iOS")
 	if iosHub.Meta == nil || len(iosHub.Meta.DisplayImage) == 0 || iosHub.Meta.DisplayImage[0].ImageType != "coverArt" {
 		t.Fatalf("Plex for iOS Meta = %+v, want coverArt DisplayImage", iosHub.Meta)
 	}

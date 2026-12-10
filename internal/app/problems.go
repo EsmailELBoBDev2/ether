@@ -158,7 +158,7 @@ func (a *App) problemsChanged() {
 // work in the background; the recovery event resolves the problem.
 func (a *App) problemActions() map[string]problems.Action {
 	out := map[string]problems.Action{}
-	out[problems.ActionBackupNow] = problems.Action{Label: "Back up now", Run: func(context.Context, string) error {
+	out[problems.ActionBackupNow] = problems.Action{Run: func(context.Context, string) error {
 		if a.backups == nil {
 			return nil
 		}
@@ -169,7 +169,7 @@ func (a *App) problemActions() map[string]problems.Action {
 		})
 		return nil
 	}}
-	out[problems.ActionRefreshGuide] = problems.Action{Label: "Update the guide now", Run: func(_ context.Context, sourceID string) error {
+	out[problems.ActionRefreshGuide] = problems.Action{Run: func(_ context.Context, sourceID string) error {
 		if a.livetv == nil {
 			return nil
 		}

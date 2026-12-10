@@ -19,6 +19,9 @@ import { formatDateTime, relativeTime } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
 import {
   STATUS_LABEL,
+  problemHeadline,
+  problemLine,
+  problemText,
   problemsApi,
   refreshProblemSummary,
   severityLevel,
@@ -163,7 +166,7 @@ export function ProblemDrawer({
           disabled={Boolean(busy)}
           onClick={() => void run(`fix:${fix.href}`, () => problemsApi.runFix(fix), t("Done"))}
         >
-          <Wrench size={14} /> {fix.label}
+          <Wrench size={14} /> {problemLine(fix)}
         </Button>
       ) : null
     ) : /^https?:\/\//.test(fix.href) ? (
@@ -174,7 +177,7 @@ export function ProblemDrawer({
         rel="noreferrer"
         className={buttonVariants({ size: "sm", variant: primary ? "default" : "outline" })}
       >
-        <ExternalLink size={14} /> {fix.label}
+        <ExternalLink size={14} /> {problemLine(fix)}
       </a>
     ) : (
       <Link
@@ -182,18 +185,19 @@ export function ProblemDrawer({
         to={fix.href}
         className={buttonVariants({ size: "sm", variant: primary ? "default" : "outline" })}
       >
-        {fix.label}
+        {problemLine(fix)}
       </Link>
     );
 
-  const title = p?.headline ?? t("Problem");
+  const headline = p ? problemHeadline(p) : null;
+  const title = headline ?? t("Problem");
   return (
     <Drawer
       open={id != null}
       onClose={onClose}
       size="lg"
       title={title}
-      documentTitle={p?.headline ?? null}
+      documentTitle={headline}
       footer={
         p ? (
           <div className="flex w-full flex-wrap items-center gap-2">
@@ -271,7 +275,9 @@ export function ProblemDrawer({
           </div>
 
           <Block title={t("What happened")}>
-            <p className="text-pretty text-sm text-fg">{p.summary}</p>
+            <p className="text-pretty text-sm text-fg">
+              {problemText(p.summaryKey, p.summaryParams, p.summary)}
+            </p>
             {explanation ? (
               <div
                 aria-label={t("Explanation")}
@@ -300,7 +306,7 @@ export function ProblemDrawer({
                 {p.alreadyDone.map((line, i) => (
                   <li key={i} className="flex items-start gap-2">
                     <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-success" aria-hidden />
-                    <span className="text-pretty">{line}</span>
+                    <span className="text-pretty">{problemLine(line)}</span>
                   </li>
                 ))}
               </ul>

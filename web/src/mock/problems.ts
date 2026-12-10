@@ -17,13 +17,17 @@ export type TimelineEntry = {
   detail?: Record<string, string>;
   logs?: LogLine[];
 };
-export type Fix = { label: string; href: string; kind: "link" | "action"; action?: string };
+export type Params = Record<string, string | number>;
+export type Line = { label: string; labelKey?: string; labelParams?: Params };
+export type Fix = Line & { href: string; kind: "link" | "action"; action?: string };
 export type ProblemSummary = {
   id: string;
   type: string;
   severity: Severity;
   status: ProblemStatus;
   headline: string;
+  headlineKey?: string;
+  headlineParams?: Params;
   subject: { kind: string; id: string; name: string };
   affected: { viewers: number; devices: number; plays: number };
   occurrences: number;
@@ -33,7 +37,9 @@ export type ProblemSummary = {
 };
 export type Problem = ProblemSummary & {
   summary: string;
-  alreadyDone: string[];
+  summaryKey?: string;
+  summaryParams?: Params;
+  alreadyDone: Line[];
   fixes: Fix[];
   affectedDetail: {
     viewers: { id: string; name: string }[];
@@ -66,6 +72,8 @@ const FIXTURES: Fixture[] = [
     severity: "warning",
     status: "open",
     headline: "Living Room TV couldn't start 3 titles",
+    headlineKey: "problems.playback.never_started.headline",
+    headlineParams: { name: "Living Room TV", count: 3 },
     subject: { kind: "device", id: "androidtv-living-room", name: "Living Room TV" },
     occurrences: 4,
     plays: 4,
@@ -73,14 +81,38 @@ const FIXTURES: Fixture[] = [
     lastAgo: 6 * MIN,
     summary:
       "Someone pressed Play on Living Room TV and it never began. The last reason was: part of the release is missing from the provider.",
+    summaryKey: "problems.playback.never_started.summary",
+    summaryParams: {
+      name: "Living Room TV",
+      reason: "part of the release is missing from the provider",
+    },
     alreadyDone: [
-      "Tried every other matching copy before giving up",
-      "Recorded each attempt in Activity › History",
-      "Turned on extra logging so the next time is easier to diagnose",
+      {
+        label: "Tried every other matching copy before giving up",
+        labelKey: "problems.playback.never_started.done.tried_copies",
+      },
+      {
+        label: "Recorded each attempt in Activity › History",
+        labelKey: "problems.playback.never_started.done.recorded",
+      },
+      {
+        label: "Turned on extra logging so the next time is easier to diagnose",
+        labelKey: "problems.done.extra_logging",
+      },
     ],
     fixes: [
-      { label: "See these attempts in History", href: "/activity/history", kind: "link" },
-      { label: "Check your sources", href: "/sources", kind: "link" },
+      {
+        label: "See these attempts in History",
+        labelKey: "problems.playback.never_started.fix.history",
+        href: "/activity/history",
+        kind: "link",
+      },
+      {
+        label: "Check your sources",
+        labelKey: "problems.fix.check_sources",
+        href: "/sources",
+        kind: "link",
+      },
     ],
     affectedDetail: {
       viewers: [
@@ -174,14 +206,30 @@ const FIXTURES: Fixture[] = [
     severity: "critical",
     status: "open",
     headline: "Primary news server rejected Ether's sign-in",
+    headlineKey: "problems.provider.auth.headline",
+    headlineParams: { name: "Primary news server" },
     subject: { kind: "provider", id: "usenet-primary", name: "Primary news server" },
     occurrences: 2,
     firstAgo: 50 * MIN,
     lastAgo: 18 * MIN,
     summary:
       "Primary news server won't accept the saved account details, so nothing can be played through it. The password or key may have changed, or the account may have expired.",
-    alreadyDone: ["Stopped using this provider so other sources are tried first"],
-    fixes: [{ label: "Update the account details", href: "/sources/usenet", kind: "link" }],
+    summaryKey: "problems.provider.auth.summary",
+    summaryParams: { name: "Primary news server" },
+    alreadyDone: [
+      {
+        label: "Stopped using this provider so other sources are tried first",
+        labelKey: "problems.provider.auth.done.stopped",
+      },
+    ],
+    fixes: [
+      {
+        label: "Update the account details",
+        labelKey: "problems.fix.account_details",
+        href: "/sources/usenet",
+        kind: "link",
+      },
+    ],
     affectedDetail: { viewers: [], devices: [], titles: [] },
     timeline: [
       {
@@ -217,18 +265,29 @@ const FIXTURES: Fixture[] = [
     severity: "warning",
     status: "open",
     headline: "Movie Indexer isn't answering",
+    headlineKey: "problems.indexer.outage.headline",
+    headlineParams: { name: "Movie Indexer" },
     subject: { kind: "indexer", id: "idx-movies", name: "Movie Indexer" },
     occurrences: 1,
     firstAgo: 35 * MIN,
     lastAgo: 35 * MIN,
     summary:
       "Searches to Movie Indexer kept failing, so Ether paused it. New titles may not be found until it works again.",
+    summaryKey: "problems.indexer.outage.summary",
+    summaryParams: { name: "Movie Indexer" },
     alreadyDone: [
-      "Paused searches to this indexer",
-      "Kept searching your other indexers",
-      "Will try it again by itself",
+      { label: "Paused searches to this indexer", labelKey: "problems.indexer.outage.done.paused" },
+      { label: "Kept searching your other indexers", labelKey: "problems.done.other_indexers" },
+      { label: "Will try it again by itself", labelKey: "problems.indexer.outage.done.retry" },
     ],
-    fixes: [{ label: "Open indexer settings", href: "/sources/indexers", kind: "link" }],
+    fixes: [
+      {
+        label: "Open indexer settings",
+        labelKey: "problems.fix.indexer_settings",
+        href: "/sources/indexers",
+        kind: "link",
+      },
+    ],
     affectedDetail: { viewers: [], devices: [], titles: [] },
     timeline: [
       {
@@ -263,21 +322,32 @@ const FIXTURES: Fixture[] = [
     severity: "critical",
     status: "open",
     headline: "Backups are failing",
+    headlineKey: "problems.backup.failed.headline",
     subject: { kind: "backup", id: "backup", name: "Backups" },
     occurrences: 3,
     firstAgo: 3 * DAY,
     lastAgo: 9 * HOUR,
     summary:
       "Ether couldn't save a backup. If something goes wrong with the server, recent changes could be lost.",
-    alreadyDone: ["Kept your older backups", "Will try again by itself"],
+    summaryKey: "problems.backup.failed.summary",
+    alreadyDone: [
+      { label: "Kept your older backups", labelKey: "problems.backup.failed.done.kept" },
+      { label: "Will try again by itself", labelKey: "problems.done.try_again" },
+    ],
     fixes: [
       {
         label: "Back up now",
+        labelKey: "problems.action.backup_now",
         href: "/ether/api/problems/prb_backup_failed/actions/backup-now",
         kind: "action",
         action: "backup-now",
       },
-      { label: "Open backups", href: "/maintenance/backups", kind: "link" },
+      {
+        label: "Open backups",
+        labelKey: "problems.fix.backups",
+        href: "/maintenance/backups",
+        kind: "link",
+      },
     ],
     affectedDetail: { viewers: [], devices: [], titles: [] },
     timeline: [
@@ -327,6 +397,8 @@ const FIXTURES: Fixture[] = [
     severity: "warning",
     status: "open",
     headline: "Sam's Phone keeps pausing to buffer",
+    headlineKey: "problems.playback.stalls.headline",
+    headlineParams: { name: "Sam's Phone" },
     subject: { kind: "device", id: "iphone-sam", name: "Sam's Phone" },
     occurrences: 5,
     plays: 0,
@@ -334,10 +406,27 @@ const FIXTURES: Fixture[] = [
     lastAgo: 22 * MIN,
     summary:
       "Playback on Sam's Phone stopped to load more video 5 times. This usually means the connection to that device is too slow for the picture quality.",
-    alreadyDone: ["Kept the stream going and measured each pause"],
+    summaryKey: "problems.playback.stalls.summary",
+    summaryParams: { name: "Sam's Phone", count: 5 },
+    alreadyDone: [
+      {
+        label: "Kept the stream going and measured each pause",
+        labelKey: "problems.playback.stalls.done.measured",
+      },
+    ],
     fixes: [
-      { label: "Look at this device's Plays", href: "/activity/experience", kind: "link" },
-      { label: "Lower quality for remote viewers", href: "/playback", kind: "link" },
+      {
+        label: "Look at this device's Plays",
+        labelKey: "problems.playback.stalls.fix.plays",
+        href: "/activity/experience",
+        kind: "link",
+      },
+      {
+        label: "Lower quality for remote viewers",
+        labelKey: "problems.playback.stalls.fix.remote_quality",
+        href: "/playback",
+        kind: "link",
+      },
     ],
     affectedDetail: {
       viewers: [{ id: "7", name: "Sam" }],
@@ -371,21 +460,34 @@ const FIXTURES: Fixture[] = [
     severity: "warning",
     status: "open",
     headline: "The guide from Local Antenna isn't updating",
+    headlineKey: "problems.livetv.guide.headline",
+    headlineParams: { name: "Local Antenna" },
     subject: { kind: "guide", id: "src-antenna", name: "Local Antenna" },
     occurrences: 2,
     firstAgo: 14 * HOUR,
     lastAgo: 2 * HOUR,
     summary:
       "Ether couldn't download new guide data from Local Antenna. It is 14 hours old. Viewers may see old or missing programmes.",
-    alreadyDone: ["Kept showing the last guide it had", "Will try again by itself"],
+    summaryKey: "problems.livetv.guide.summary_stale",
+    summaryParams: { name: "Local Antenna", count: 14 },
+    alreadyDone: [
+      { label: "Kept showing the last guide it had", labelKey: "problems.livetv.guide.done.kept" },
+      { label: "Will try again by itself", labelKey: "problems.done.try_again" },
+    ],
     fixes: [
       {
         label: "Update the guide now",
+        labelKey: "problems.action.refresh_guide",
         href: "/ether/api/problems/prb_guide/actions/refresh-guide",
         kind: "action",
         action: "refresh-guide",
       },
-      { label: "Open guide data", href: "/livetv/guide-data", kind: "link" },
+      {
+        label: "Open guide data",
+        labelKey: "problems.livetv.guide.fix.guide_data",
+        href: "/livetv/guide-data",
+        kind: "link",
+      },
     ],
     affectedDetail: { viewers: [], devices: [], titles: [] },
     timeline: [
@@ -413,14 +515,29 @@ const FIXTURES: Fixture[] = [
     severity: "info",
     status: "open",
     headline: "Viewers hit the stream limit",
+    headlineKey: "problems.playback.stream_limit.headline",
     subject: { kind: "server", id: "streams", name: "Stream limit" },
     occurrences: 2,
     plays: 0,
     firstAgo: 5 * HOUR,
     lastAgo: 4 * HOUR,
     summary: "Plays were refused because the server already had 4 streams running.",
-    alreadyDone: ["Kept the streams already running"],
-    fixes: [{ label: "Change the stream limit", href: "/playback", kind: "link" }],
+    summaryKey: "problems.playback.stream_limit.summary",
+    summaryParams: { limit: "4" },
+    alreadyDone: [
+      {
+        label: "Kept the streams already running",
+        labelKey: "problems.playback.stream_limit.done.kept",
+      },
+    ],
+    fixes: [
+      {
+        label: "Change the stream limit",
+        labelKey: "problems.playback.stream_limit.fix.limit",
+        href: "/playback",
+        kind: "link",
+      },
+    ],
     affectedDetail: {
       viewers: [{ id: "11", name: "Jordan" }],
       devices: [{ id: "firetv-den", name: "Den Fire TV" }],
@@ -441,6 +558,7 @@ const FIXTURES: Fixture[] = [
     severity: "critical",
     status: "resolved",
     headline: "Ether stopped unexpectedly",
+    headlineKey: "problems.server.crashed.headline",
     subject: { kind: "server", id: "server", name: "Ether" },
     occurrences: 1,
     firstAgo: 2 * DAY,
@@ -448,10 +566,27 @@ const FIXTURES: Fixture[] = [
     resolvedAgo: DAY,
     summary:
       "The server process ended without a normal shutdown and was started again. Anyone watching at the time was interrupted.",
-    alreadyDone: ["Started again", "Sent Server crashed to the destinations that want it"],
+    summaryKey: "problems.server.crashed.summary",
+    alreadyDone: [
+      { label: "Started again", labelKey: "problems.server.crashed.done.restarted" },
+      {
+        label: "Sent Server crashed to the destinations that want it",
+        labelKey: "problems.server.crashed.done.alerted",
+      },
+    ],
     fixes: [
-      { label: "Choose who gets crash alerts", href: "/notifications/channels", kind: "link" },
-      { label: "Check for updates", href: "/maintenance/updates", kind: "link" },
+      {
+        label: "Choose who gets crash alerts",
+        labelKey: "problems.server.crashed.fix.alerts",
+        href: "/notifications/channels",
+        kind: "link",
+      },
+      {
+        label: "Check for updates",
+        labelKey: "problems.server.crashed.fix.updates",
+        href: "/maintenance/updates",
+        kind: "link",
+      },
     ],
     affectedDetail: { viewers: [], devices: [], titles: [] },
     timeline: [
@@ -474,6 +609,8 @@ const FIXTURES: Fixture[] = [
     severity: "warning",
     status: "resolved",
     headline: "Sports Scores stopped working",
+    headlineKey: "problems.plugin.health.headline",
+    headlineParams: { name: "Sports Scores" },
     subject: { kind: "plugin", id: "org.example.sports", name: "Sports Scores" },
     occurrences: 1,
     firstAgo: 3 * DAY,
@@ -481,8 +618,14 @@ const FIXTURES: Fixture[] = [
     resolvedAgo: 3 * DAY - 20 * MIN,
     summary:
       "The Sports Scores plugin isn't responding properly. What it adds to Ether may be missing.",
-    alreadyDone: ["Restarted the plugin"],
-    fixes: [{ label: "Open plugins", href: "/plugins", kind: "link" }],
+    summaryKey: "problems.plugin.health.summary",
+    summaryParams: { name: "Sports Scores" },
+    alreadyDone: [
+      { label: "Restarted the plugin", labelKey: "problems.plugin.health.done.restarted" },
+    ],
+    fixes: [
+      { label: "Open plugins", labelKey: "problems.fix.plugins", href: "/plugins", kind: "link" },
+    ],
     affectedDetail: { viewers: [], devices: [], titles: [] },
     timeline: [
       {
@@ -500,6 +643,7 @@ const FIXTURES: Fixture[] = [
     severity: "warning",
     status: "resolved",
     headline: "The cache is full",
+    headlineKey: "problems.cache.full.headline",
     subject: { kind: "cache", id: "segments", name: "Cache" },
     occurrences: 1,
     firstAgo: 5 * DAY,
@@ -507,8 +651,21 @@ const FIXTURES: Fixture[] = [
     resolvedAgo: 5 * DAY - 3 * HOUR,
     summary:
       "The space set aside for the cache is used up, so Ether has to throw away older video to make room. Starting titles may be slower.",
-    alreadyDone: ["Removed the oldest cached video first"],
-    fixes: [{ label: "Change the cache size", href: "/cache", kind: "link" }],
+    summaryKey: "problems.cache.full.summary",
+    alreadyDone: [
+      {
+        label: "Removed the oldest cached video first",
+        labelKey: "problems.cache.full.done.oldest",
+      },
+    ],
+    fixes: [
+      {
+        label: "Change the cache size",
+        labelKey: "problems.fix.cache_size",
+        href: "/cache",
+        kind: "link",
+      },
+    ],
     affectedDetail: { viewers: [], devices: [], titles: [] },
     timeline: [
       {
@@ -526,6 +683,8 @@ const FIXTURES: Fixture[] = [
     severity: "warning",
     status: "muted",
     headline: "Many failed sign-ins as guest",
+    headlineKey: "problems.auth.sign_in_failures.headline",
+    headlineParams: { name: "guest" },
     subject: { kind: "account", id: "guest", name: "guest" },
     occurrences: 6,
     firstAgo: 6 * DAY,
@@ -533,8 +692,22 @@ const FIXTURES: Fixture[] = [
     resolvedAgo: 6 * DAY - 7 * MIN,
     summary:
       "Someone tried to sign in as guest and failed 6 times in a short time. It may be a forgotten password, or someone guessing.",
-    alreadyDone: ["Slowed down further sign-in attempts"],
-    fixes: [{ label: "Review sign-in security", href: "/viewers/security", kind: "link" }],
+    summaryKey: "problems.auth.sign_in_failures.summary",
+    summaryParams: { name: "guest", count: 6 },
+    alreadyDone: [
+      {
+        label: "Slowed down further sign-in attempts",
+        labelKey: "problems.auth.sign_in_failures.done.slowed",
+      },
+    ],
+    fixes: [
+      {
+        label: "Review sign-in security",
+        labelKey: "problems.auth.sign_in_failures.fix.security",
+        href: "/viewers/security",
+        kind: "link",
+      },
+    ],
     affectedDetail: { viewers: [], devices: [], titles: [] },
     timeline: [
       {
@@ -581,6 +754,8 @@ function materialize(f: Fixture, now: number): Problem {
 function summaryOf(p: Problem): ProblemSummary {
   const {
     summary: _summary,
+    summaryKey: _summaryKey,
+    summaryParams: _summaryParams,
     alreadyDone: _done,
     fixes: _fixes,
     affectedDetail: _detail,

@@ -91,6 +91,8 @@ func (r *record) summary() Summary {
 		Subject: r.Subject, Occurrences: r.Occurrences, FirstSeen: r.FirstSeen.UTC(), LastSeen: r.LastSeen.UTC(),
 		Affected: Affected{Viewers: len(r.Affected.Viewers), Devices: len(r.Affected.Devices), Plays: r.Affected.Plays},
 	}
+	h := specFor(r.Type).headline(r)
+	out.HeadlineKey, out.HeadlineParams = h.key, h.params
 	if !r.ResolvedAt.IsZero() && r.Status != StatusOpen {
 		at := r.ResolvedAt.UTC()
 		out.ResolvedAt = &at

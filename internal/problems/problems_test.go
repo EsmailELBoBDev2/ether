@@ -222,7 +222,7 @@ func (f fakeLLM) Chat(_ context.Context, msgs []llm.Message, _ bool) (string, er
 
 func TestHTTPRoutes(t *testing.T) {
 	ctx := context.Background()
-	s, c := newTestService(t, Options{Actions: map[string]Action{ActionBackupNow: {Label: "Back up now", Run: func(context.Context, string) error { return nil }}}})
+	s, c := newTestService(t, Options{Actions: map[string]Action{ActionBackupNow: {Run: func(context.Context, string) error { return nil }}}})
 	s.HandleEvent(ctx, envelope(t, events.EventSystemBackupFailed, c.t, events.SystemBackupFailedPayload{Kind: "scheduled", Error: "disk full"}))
 	mux := http.NewServeMux()
 	for _, p := range []string{"GET /api/problems", "GET /api/problems/summary", "GET /api/problems/{id}", "POST /api/problems/{id}/resolve",
@@ -286,7 +286,7 @@ func TestEveryRuleHasRecommendations(t *testing.T) {
 	for typ := range catalog {
 		sp := catalog[typ]
 		r := &record{Type: typ, Subject: Subject{Name: "Thing"}, Occurrences: 2, Facts: map[string]string{}}
-		if sp.headline(r) == "" || sp.summary(r) == "" || len(sp.alreadyDone) == 0 || len(sp.fixes) == 0 {
+		if sp.headline(r).english == "" || sp.summary(r).english == "" || len(sp.alreadyDone) == 0 || len(sp.fixes) == 0 {
 			t.Errorf("%s lacks text or fixes", typ)
 		}
 	}

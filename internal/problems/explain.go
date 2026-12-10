@@ -58,7 +58,11 @@ func explainPrompt(p *Problem) string {
 	fmt.Fprintf(&b, "Affected: %d viewers, %d devices, %d Plays.\n", p.Affected.Viewers, p.Affected.Devices, p.Affected.Plays)
 	fmt.Fprintf(&b, "What Ether says: %s\n", Scrub(hide(p.SummaryText)))
 	if len(p.AlreadyDone) > 0 {
-		fmt.Fprintf(&b, "Ether already: %s.\n", strings.Join(p.AlreadyDone, "; "))
+		done := make([]string, 0, len(p.AlreadyDone))
+		for _, l := range p.AlreadyDone {
+			done = append(done, l.Label)
+		}
+		fmt.Fprintf(&b, "Ether already: %s.\n", strings.Join(done, "; "))
 	}
 	if len(p.Fixes) > 0 {
 		labels := make([]string, 0, len(p.Fixes))

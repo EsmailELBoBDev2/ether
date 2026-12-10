@@ -56,12 +56,21 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 	findroid := i.protocol == "jellyfin" && strings.EqualFold(access.Device.Client, "Findroid")
 	offer, ok := tiles.TrickplayOffer(r.Context(), access, key)
 	// A failed extraction can follow an advertised offer mid-prefetch.
-	if (!ok && !(findroid && offer.Failed)) || offer.Width != width || offer.Columns <= 0 || offer.Rows <= 0 || offer.Count <= 0 || index > (offer.Count-1)/(offer.Columns*offer.Rows) {
+	if (!ok && !(findroid && offer.Failed)) || offer.Width != width || offer.Columns <= 0 || offer.Rows <= 0 || offer.Count <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	last := (offer.Count - 1) / (offer.Columns * offer.Rows)
+	// Findroid prefetches through ceil(count / cellsPerSheet), inclusively.
+	// Replay the last sheet for that extra request so its prefetch can finish.
+	if findroid && index == last+1 {
+		index = last
+	} else if index > last {
 		http.NotFound(w, r)
 		return
 	}
 	body, err := tiles.TrickplaySheet(r.Context(), access, key, index)
-	if findroid && errors.Is(err, frontend.ErrNotAvailable) {
+	if findroid && (errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrNotFound) || err == nil && len(body) == 0) {
 		body, err = i.findroidFallbackSheet(r, access, key, title, offer)
 	}
 	if errors.Is(err, frontend.ErrNotAvailable) {

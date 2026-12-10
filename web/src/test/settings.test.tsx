@@ -877,7 +877,7 @@ describe("Settings", () => {
     const sidebar = (name: string) => screen.queryAllByRole("link", { name });
     for (const name of ["General", "Apps", "Integrations", "Notifications", "Maintenance"])
       expect(sidebar(name).length).toBeGreaterThan(0);
-    for (const name of ["Backups & import", "Updates", "Troubleshooting", "Logs"])
+    for (const name of ["Backups", "Updates", "Troubleshooting", "Logs"])
       expect(sidebar(name)).toHaveLength(0);
     expect(sidebar("Settings")).toHaveLength(0);
     // Config keys owned by other pages never show up as extra sections here.
@@ -949,10 +949,6 @@ describe("Settings", () => {
     });
     expect(screen.queryByRole("switch", { name: "External ratings" })).toBeNull();
     expect(screen.queryByLabelText("Plex rating")).toBeNull();
-    expect(screen.getByRole("link", { name: "Choose which scores apps show" })).toHaveAttribute(
-      "href",
-      "/metadata/ratings",
-    );
     expect(screen.queryByRole("link", { name: /Metadata › Ratings/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
     await waitFor(

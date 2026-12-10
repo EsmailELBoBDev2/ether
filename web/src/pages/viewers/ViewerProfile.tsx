@@ -39,11 +39,14 @@ import { ViewerActions, TvCodeForm } from "./ViewerActions";
 import { ViewerPlayback } from "./ViewerPlayback";
 import { ViewerStatus, viewerLifecycle, viewerStatus } from "./ViewerStatus";
 
+import { ViewerImports } from "./ViewerImports";
+
 const TABS = [
   "overview",
   "home",
   "taste",
   "activity",
+  "import",
   "playback",
   "limits",
   "sign-in",
@@ -121,21 +124,23 @@ export default function ViewerProfile() {
   const activeViewer = v && v.id === id ? v : null;
   const tabTitle = pluginTab
     ? textOf(pluginTab.label) || pluginTab.meta?.key || null
-    : tab === "home"
-      ? t("Home")
-      : tab === "taste"
-        ? t("Taste")
-        : tab === "activity"
-          ? t("Recent activity")
-          : tab === "playback"
-            ? t("Audio & subtitles")
-            : tab === "limits"
-              ? t("Limits")
-              : tab === "sign-in"
-                ? t("Sign-in & devices")
-                : tab === "lists"
-                  ? t("Lists & alerts")
-                  : null;
+    : tab === "import"
+      ? t("Import & export")
+      : tab === "home"
+        ? t("Home")
+        : tab === "taste"
+          ? t("Taste")
+          : tab === "activity"
+            ? t("Recent activity")
+            : tab === "playback"
+              ? t("Audio & subtitles")
+              : tab === "limits"
+                ? t("Limits")
+                : tab === "sign-in"
+                  ? t("Sign-in & devices")
+                  : tab === "lists"
+                    ? t("Lists & alerts")
+                    : null;
   const subTitle =
     tab === "sign-in" && signInTab === "sync"
       ? t("Connected accounts")
@@ -247,6 +252,7 @@ export default function ViewerProfile() {
               { key: "home", label: t("Home") },
               { key: "taste", label: t("Taste") },
               { key: "activity", label: t("Recent activity") },
+              { key: "import", label: t("Import & export") },
               { key: "playback", label: t("Audio & subtitles") },
               { key: "limits", label: t("Limits") },
               { key: "sign-in", label: t("Sign-in & devices") },
@@ -315,6 +321,8 @@ export default function ViewerProfile() {
         </div>
       ) : tab === "home" ? (
         <TheirHome key={v.id} viewer={v} />
+      ) : tab === "import" ? (
+        <ViewerImports viewer={id} username={v.username} />
       ) : tab === "activity" ? (
         <Activity viewer={v} />
       ) : tab === "taste" ? (

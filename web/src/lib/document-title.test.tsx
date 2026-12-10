@@ -70,9 +70,7 @@ describe("resolveRouteTitle", () => {
     expect(titleFor("/flows/runs")).toBe("Flows · Runs — Home");
     expect(titleFor("/flows/templates")).toBe("Flows · Templates — Home");
     expect(titleFor("/cluster", "?tab=nodes")).toBe("Cluster · Nodes — Home");
-    expect(titleFor("/maintenance/backups/import")).toBe(
-      "Maintenance · Backups & import · Import & export — Home",
-    );
+    expect(titleFor("/maintenance/backups/import")).toBe("Maintenance · Backups — Home");
   });
 
   it("resolves plugin pages, plugin screens, setup, portal, MCP, and 404", () => {

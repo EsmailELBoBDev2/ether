@@ -138,6 +138,7 @@ function resolveBuiltinSubparts(
         home: () => t("Home"),
         taste: () => t("Taste"),
         activity: () => t("Recent activity"),
+        import: () => t("Import & export"),
         playback: () => t("Audio & subtitles"),
         limits: () => t("Limits"),
         "sign-in": () => t("Sign-in & devices"),
@@ -341,10 +342,7 @@ function resolveBuiltinSubparts(
       if (tab === "health") return [t("Health")];
       if (tab === "logs") return [t("Logs")];
       if (tab === "audit-log") return [t("Audit log")];
-      const parts = [t("Backups & import")];
-      if (section === "import") parts.push(t("Import & export"));
-      else if (section === "backups") parts.push(t("Backups"));
-      return parts;
+      return [t("Backups")];
     }
     default:
       return resolveSectionFallback(rest, sections);

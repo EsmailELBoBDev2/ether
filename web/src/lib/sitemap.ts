@@ -473,19 +473,9 @@ const PAGES = localized<PageDef[]>(() => [
   },
   {
     href: "/maintenance/backups",
-    title: t("Backups & import"),
-    sections: [
-      {
-        key: "backups",
-        title: t("Backups"),
-        keywords: searchTerms(msg("snapshot restore schedule")),
-      },
-      {
-        key: "import",
-        title: t("Import & export"),
-        keywords: searchTerms(msg("migrate plex csv letterboxd trakt")),
-      },
-    ],
+    title: t("Backups"),
+    sections: [],
+    keywords: searchTerms(msg("snapshot restore schedule")),
   },
   {
     href: "/maintenance/updates",

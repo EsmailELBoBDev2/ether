@@ -1,3 +1,5 @@
+import { ConfigSection } from "../../components/ConfigSection";
+import { CLUSTER_WEIGHT } from "./schema";
 import { DashboardPanel } from "@braedonsaunders/appkit-dashboard/primitives";
 import { HealthPanel } from "../Home";
 import type { HealthItem } from "../../lib/health";
@@ -808,7 +810,12 @@ function NodeDrawer({
           {t("Last seen {when}", { when: formatDateTime(node.lastSeen) })}
         </p>
         <RuntimeObservation status={status} node={node} cached={cached} />
-        <NodeControls node={node} cached={cached} onChanged={onChanged} />
+        <NodeControls
+          node={node}
+          local={status.self?.id === node.id}
+          cached={cached}
+          onChanged={onChanged}
+        />
         <RolePlan status={status} node={node} />
         {managerURL(node) ? (
           <a
@@ -844,10 +851,12 @@ export function controlFresh(
 
 function NodeControls({
   node,
+  local,
   cached,
   onChanged,
 }: {
   node: ClusterNode;
+  local: boolean;
   cached: boolean;
   onChanged: () => void;
 }) {
@@ -942,28 +951,43 @@ function NodeControls({
             {t("Failed")} · <code>{c.errorCode}</code>
           </p>
         ) : null}
-        <Field label={t("Node weight")} htmlFor="cluster-weight">
-          <Input
-            id="cluster-weight"
-            type="number"
-            min={1}
-            max={100}
-            value={draftWeight}
-            disabled={!can("weight")}
-            onChange={(e) => setWeight(e.target.valueAsNumber)}
+        {local ? (
+          <ConfigSection
+            configKey="server"
+            endpoint="server"
+            groups={CLUSTER_WEIGHT}
+            label={t("Node weight")}
+            onSaved={onChanged}
           />
-        </Field>
-        <p className="text-xs text-fg-muted">
-          {t("Applied")}: {fresh ? c?.observed.weight : t("Unknown")}
-        </p>
-        <Button
-          disabled={
-            !can("weight") || !Number.isInteger(draftWeight) || draftWeight < 1 || draftWeight > 100
-          }
-          onClick={() => void save({ weight: draftWeight })}
-        >
-          {t("Save weight")}
-        </Button>
+        ) : (
+          <>
+            <Field label={t("Node weight")} htmlFor="cluster-weight">
+              <Input
+                id="cluster-weight"
+                type="number"
+                min={1}
+                max={100}
+                value={draftWeight}
+                disabled={!can("weight")}
+                onChange={(e) => setWeight(e.target.valueAsNumber)}
+              />
+            </Field>
+            <p className="text-xs text-fg-muted">
+              {t("Applied")}: {fresh ? c?.observed.weight : t("Unknown")}
+            </p>
+            <Button
+              disabled={
+                !can("weight") ||
+                !Number.isInteger(draftWeight) ||
+                draftWeight < 1 ||
+                draftWeight > 100
+              }
+              onClick={() => void save({ weight: draftWeight })}
+            >
+              {t("Save weight")}
+            </Button>
+          </>
+        )}
         <SettingsRow
           title={t("New streams")}
           description={t(

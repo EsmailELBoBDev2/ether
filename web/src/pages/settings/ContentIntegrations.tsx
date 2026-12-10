@@ -298,6 +298,7 @@ export function ContentIntegrationCards({
             key={source.id}
             identity={{ id: source.id, name: source.name }}
             logo={<SourceIcon source={source} size={40} />}
+            description={source.service.description}
             details={
               source.service.role === "catalog" && source.itemCount !== undefined
                 ? t("{count} titles", { count: formatNumber(source.itemCount) })

@@ -545,15 +545,25 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 		return
 	}
 	adaptiveHLS := queryBool(r, "EnableAdaptiveBitrateStreaming", false)
+	jellyfinStatic := i.protocol == "jellyfin" && queryBool(r, "Static", false)
 	// PlaybackInfo already started this stream. Reuse its direct file or HLS
 	// master instead of calling StartStream again at position 0 (which would
 	// tear down and restart a resumed HLS stream from the beginning).
 	if format == frontend.StreamDirect {
 		for _, session := range sessions {
-			progressiveVideo := i.protocol == "jellyfin" && queryBool(r, "Static", false) &&
+			if session.ID != sessionID {
+				continue
+			}
+			if jellyfinStatic && strings.EqualFold(session.Device.Client, "Findroid") && strings.HasPrefix(session.MediaPath, "/sessions/media/") &&
+				strings.HasSuffix(session.MediaPath, "/master.m3u8") && !strings.ContainsAny(session.MediaPath, "\r\n?#") {
+				url := clientnet.RedirectPath(requestRedirectPrefix(r, i.host.Origin), "", session.MediaPath)
+				http.Redirect(w, r, url, http.StatusTemporaryRedirect)
+				return
+			}
+			progressiveVideo := jellyfinStatic &&
 				strings.HasPrefix(session.MediaPath, "/sessions/media/") && strings.HasSuffix(session.MediaPath, "/stream.mp4") &&
 				!strings.ContainsAny(session.MediaPath, "\r\n?#")
-			if session.ID != sessionID || (!directFilePath(session.MediaPath) && !progressiveVideo) {
+			if !directFilePath(session.MediaPath) && !progressiveVideo {
 				continue
 			}
 			serveMedia(session.MediaPath)
@@ -576,7 +586,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 			return
 		}
 	}
-	fullTimeline := i.protocol == "jellyfin" && format == frontend.StreamHLS
+	fullTimeline := format == frontend.StreamHLS
 	url, err := i.host.Sessions.StartStream(r.Context(), access, sessionID, frontend.StreamRequest{Format: format, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS})
 	if err != nil {
 		streamError(i.protocol, w, err, r.Header.Get("Accept-Language"))

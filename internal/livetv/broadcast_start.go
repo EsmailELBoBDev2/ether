@@ -405,18 +405,22 @@ func (s *Service) screenPlan(c Channel, runner transcode.ContinuousRunner, forma
 	return s.signalPlan(c, "reconnecting", "", format)
 }
 func (s *Service) startBroadcast(ctx context.Context, ss *session) error {
+	return s.startBroadcastWithRelaySeed(ctx, ss, nil)
+}
+
+func (s *Service) startBroadcastWithRelaySeed(ctx context.Context, ss *session, relaySeed **steadyLink) error {
 	if err := ss.live(ctx); err != nil {
 		return err
 	}
-	failed, err := s.startBroadcastAttempt(ctx, ss, nil)
+	failed, err := s.startBroadcastAttempt(ctx, ss, nil, relaySeed)
 	if failed != nil && ss.live(ctx) == nil {
 		s.sessionLog(ss).Info("live broadcast retrying cold", "reason", err)
-		_, err = s.startBroadcastAttempt(ctx, ss, failed)
+		_, err = s.startBroadcastAttempt(ctx, ss, failed, relaySeed)
 	}
 	return err
 }
 
-func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed *broadcast) (*broadcast, error) {
+func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed *broadcast, relaySeed **steadyLink) (*broadcast, error) {
 	ss.mu.Lock()
 	c, user, caps, refused := ss.info.Channel, ss.user, ss.caps, ss.steadyRefused
 	ss.mu.Unlock()
@@ -469,7 +473,7 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 			direct := ss.direct
 			inputURL := ss.inputURL
 			ss.mu.Unlock()
-			admitted, code, detail, admissionErr = s.admitSteadySeed(ctx, c, direct, ss.cachedMasterFor(inputURL))
+			admitted, code, detail, admissionErr = s.admitSteadySeed(ctx, c, direct, ss.cachedMasterFor(inputURL), relaySeed)
 			if admissionErr != nil {
 				return nil, admissionErr
 			}

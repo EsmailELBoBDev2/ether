@@ -52,6 +52,9 @@ func TestPlexAndJellyfinCollectionTabOrder(t *testing.T) {
 			VALUES(?,?,'movie',1,1600000000,'fixture',1)`, id, raw)
 		exec(`INSERT INTO collections_members(spec_id,pos,key) VALUES(?,0,?)`, id, key)
 		if id == 2 {
+			if err := cols.SetCollectionTabOrder(ctx, core.CollectionOrderCustom, nil); err != nil {
+				t.Fatal(err)
+			}
 			if err := cols.SetCollectionTabOrder(ctx, core.CollectionOrderCustom, []string{"2", "1"}); err != nil {
 				t.Fatal(err)
 			}
@@ -91,6 +94,11 @@ func TestPlexAndJellyfinCollectionTabOrder(t *testing.T) {
 		w := httptest.NewRecorder()
 		j.Handler().ServeHTTP(w, r)
 		return w
+	}
+	for _, mode := range []core.CollectionTabOrder{core.CollectionOrderAlphabetical, core.CollectionOrderCustom} {
+		if err := cols.SetCollectionTabOrder(ctx, mode, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assertOrder(p.get(t, "/library/sections/1/collections", "Accept", "application/json"), "New Releases", "Trending This Week", "Newly Created")
 	assertOrder(jellyfin(""), "New Releases", "Trending This Week", "Newly Created")

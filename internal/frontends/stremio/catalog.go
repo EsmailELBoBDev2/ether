@@ -298,7 +298,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			page, e := i.host.Experience.LibraryItems(r.Context(), viewer, device, libID, q)
 			err, titles = e, page.Items
 		} else {
-			q.Types = []frontend.MediaType{frontend.MediaType(map[string]string{"movie": "movie", "series": "show"}[typ])}
+			q.Types = []frontend.MediaType{collectionMediaType(typ)}
 			page, e := i.host.Experience.Search(r.Context(), viewer, device, query, q)
 			err, titles = e, page.Page.Items
 		}

@@ -633,7 +633,7 @@ func (s *Service) buildBrowsePlan(
 	}
 	if q.Watched != nil {
 		key := fmt.Sprintf("%d + i.seq", core.PluginKeyOffset)
-		if q.CollectionID > 0 && kind != "field" && kind != "last_viewed" {
+		if q.CollectionID > 0 {
 			key = "CASE WHEN r.part_key>0 THEN r.part_key ELSE " + key + " END"
 		}
 		switch {
@@ -667,7 +667,7 @@ func (s *Service) buildBrowsePlan(
 			collectionClauses = append(collectionClauses, browseFacetClause{kind: clauseText, key: facet.Field, vals: facet.Values})
 		}
 		var err error
-		collectionDriver, err = s.collectionFacetDriver(ctx, q, collectionClauses)
+		collectionDriver, err = s.collectionFacetDriver(ctx, q, collectionClauses, limit)
 		if err != nil {
 			return browseQueryPlan{}, err
 		}

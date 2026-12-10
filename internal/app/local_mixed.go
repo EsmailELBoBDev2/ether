@@ -56,8 +56,10 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 			return core.Page{}, false, nil
 		}
 	}
-	var hasHiddenRecordings bool
-	if err := l.app.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM state_recording_hidden WHERE user_id=?)`, active.ID).Scan(&hasHiddenRecordings); err != nil || hasHiddenRecordings {
+	if l.app.state == nil {
+		return core.Page{}, false, nil
+	}
+	if hidden, err := l.app.state.HasHiddenRecordingCopies(ctx, active.ID); err != nil || hidden {
 		return core.Page{}, false, nil
 	}
 	svc := l.app.localMediaService()

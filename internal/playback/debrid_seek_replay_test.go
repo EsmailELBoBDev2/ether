@@ -23,8 +23,18 @@ import (
 	"github.com/braedonsaunders/ether/internal/sessions"
 )
 
+// providerFixtureTransport lets the guarded media client reach this test's CDN.
+type providerFixtureTransport struct {
+	origin string
+	next   http.RoundTripper
+}
+
+func (t providerFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	ctx := safefetch.WithTrustedOriginFor(r.Context(), t.origin, r.URL.String())
+	return t.next.RoundTrip(r.WithContext(ctx))
+}
+
 type replayOutageTransport struct {
-	origin   string
 	next     http.RoundTripper
 	outage   *atomic.Bool
 	failures *atomic.Int64
@@ -38,7 +48,7 @@ func (t replayOutageTransport) RoundTrip(r *http.Request) (*http.Response, error
 		}
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 	}
-	return t.next.RoundTrip(r.WithContext(safefetch.WithTrustedOriginFor(r.Context(), t.origin, r.URL.String())))
+	return t.next.RoundTrip(r)
 }
 
 // A sparse CDN simulates a large unindexed BD stream without allocating it.
@@ -97,7 +107,7 @@ func TestDebridSeekConnectionReplay(t *testing.T) {
 	var outage atomic.Bool
 	var injectedFailures atomic.Int64
 	eng := debrid.NewEngine(svc, debrid.EngineOptions{WrapMediaTransport: func(next http.RoundTripper) http.RoundTripper {
-		return replayOutageTransport{origin: cdn.URL, next: next, outage: &outage, failures: &injectedFailures}
+		return replayOutageTransport{next: providerFixtureTransport{origin: cdn.URL, next: next}, outage: &outage, failures: &injectedFailures}
 	}})
 	defer eng.Close()
 	payload := debrid.Payload{ReleaseID: "A", Provider: "torbox-0", Kind: "torbox", InfoHash: "0123456789012345678901234567890123456789", Path: "00001.m2ts", Size: size, URL: cdn.URL, Expires: time.Now().Add(time.Hour)}

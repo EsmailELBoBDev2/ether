@@ -699,7 +699,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 }
 
 func primeOpening(req frontend.StreamRequest, s *brokerSession, hs core.HLSSession, videoEncode, adaptive bool, path string) string {
-	if !req.PrimeOpening || req.PrepareOnly || req.Format != frontend.StreamHLS || (!s.discAuthored && !videoEncode) {
+	if !req.PrimeOpening || req.PrepareOnly || req.Format != frontend.StreamHLS || (!s.discAuthored && !videoEncode && s.public.Protocol != "vela") {
 		return path
 	}
 	if opening, ok := hs.(interface{ PrimeOpening() }); ok {

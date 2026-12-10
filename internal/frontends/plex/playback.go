@@ -2538,10 +2538,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	startAt := ps.SourcePosition(p.offset)
 	var firstSegmentAt, segmentDuration time.Duration
 	indexedCopyOpening := 0
-	if plexFireTV(startPR) && dec.AndroidMatroskaHLS && dec.VideoCopy {
-		// The native player fetched three segments before its first frame
-		// in the Fire TV trace. Keep delivery immediate and give it
-		// smaller independently decodable segments where the index allows.
+	if dec.AndroidMatroskaHLS && dec.VideoCopy {
+		// Native Android clients can open with a smaller, independently
+		// decodable segment when the container index proves the cuts.
 		indexedCopyOpening = 3
 	}
 	roku := isRokuClient(startPR.Platform, startPR.Product)

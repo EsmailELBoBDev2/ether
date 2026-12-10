@@ -379,6 +379,10 @@ func (s *Session) PrimeOpening() {
 	if s.closed || s.liveInput || s.cur != nil || s.runSeq != 0 || s.sdrFallback != "" {
 		return
 	}
+	if !s.adaptiveHLS && len(s.rungs) > 1 && !s.decision.EncodesVideo(s.info) {
+		// A copy ladder needs the client to select its rendition.
+		return
+	}
 	if s.adaptiveHLS {
 		rungs, _ := s.adaptiveRungsLocked()
 		if len(rungs) == 0 || (len(rungs) > 1 && !s.decision.EncodesVideo(s.info)) {

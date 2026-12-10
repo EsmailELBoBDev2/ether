@@ -292,7 +292,6 @@ export function ClusterOverview() {
     <div className="reveal flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4 sm:p-6">
       <header>
         <h1 className="text-xl font-semibold">{t("Cluster")}</h1>
-        <p className="text-sm text-fg-muted">{t("Servers that share one database.")}</p>
       </header>
       <SubtabNav
         className="max-sm:flex-wrap max-sm:overflow-visible"
@@ -634,9 +633,6 @@ function Nodes({
   return (
     <Section
       title={t("Nodes")}
-      description={t(
-        "Manage nodes here. Remote weight changes require node support; other controls may be unavailable.",
-      )}
       actions={
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={onAdd}>

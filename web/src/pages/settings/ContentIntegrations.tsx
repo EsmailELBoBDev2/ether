@@ -298,7 +298,6 @@ export function ContentIntegrationCards({
             key={source.id}
             identity={{ id: source.id, name: source.name }}
             logo={<SourceIcon source={source} size={40} />}
-            description={source.service.description}
             details={
               source.service.role === "catalog" && source.itemCount !== undefined
                 ? t("{count} titles", { count: formatNumber(source.itemCount) })
@@ -340,7 +339,6 @@ export function ContentIntegrationCards({
             </Button>
           }
         >
-          <p className="mb-4 text-sm text-fg-muted">{setup.service.description}</p>
           <ServiceFields source={setup} values={values} onChange={setValues} />
         </Drawer>
       )}
@@ -416,7 +414,6 @@ export function ContentIntegrationPanel({
       {source.service.role === "catalog" && (
         <SettingsSection
           title={t("Catalogue")}
-          description={source.service.description}
           className={!hasCatalogueRows ? "[&>div:first-child]:border-b-0" : undefined}
         >
           {source.itemCount !== undefined && (

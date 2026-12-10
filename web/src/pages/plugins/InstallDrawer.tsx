@@ -172,7 +172,6 @@ export function InstallDrawer({
       open={open}
       onClose={handleClose}
       title={mode === "file" ? t("Upload a plugin") : t("Install from a link")}
-      description={t("Paste a manifest link, a GitHub repository, or upload a package file.")}
       size="lg"
       footer={
         <div className="flex w-full items-center justify-between gap-2">

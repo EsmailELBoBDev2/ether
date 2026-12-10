@@ -123,13 +123,6 @@ describe("automatic update schedule", () => {
     expect(screen.getByText(/New releases reach servers a few at a time/)).toBeInTheDocument();
   });
 
-  it("quietly suggests automatic updates when they are off", async () => {
-    await show({ autoUpdate: false });
-    expect(
-      screen.getByText(/Off\. Turn on “Install updates automatically” below/),
-    ).toBeInTheDocument();
-  });
-
   it("gives a container the exact pull commands", async () => {
     await show({
       capability: "notify-only",

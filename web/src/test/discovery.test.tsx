@@ -302,12 +302,7 @@ describe("Language model features (Integrations)", () => {
     const { fake } = renderAppWith("/services/llm", discoveryRoutes());
     const search = await screen.findByLabelText("Natural-language search", {}, WAIT);
     expect(search).not.toBeChecked();
-    expect(screen.getByText(/A viewer runs that search/)).toBeInTheDocument();
-    expect(screen.getAllByText("Uses your language model — connected ✓").length).toBeGreaterThan(0);
-    expect(screen.getByRole("link", { name: "Needs speech-to-text → Set up" })).toHaveAttribute(
-      "href",
-      "/services/llm#speech-to-text",
-    );
+    expect(screen.getByText("Needs speech-to-text")).toBeInTheDocument();
     expect(screen.queryByText(/Nothing here runs on a schedule/)).toBeNull();
     fireEvent.click(search);
     fireEvent.click(screen.getByLabelText("Translate subtitles"));

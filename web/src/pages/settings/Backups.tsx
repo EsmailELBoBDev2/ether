@@ -285,10 +285,7 @@ export function BackupsAndImport({ tab = "backups" }: { tab?: "backups" | "impor
               />
             ) : null}
             {restore?.pending ? <PendingRestore onCancelled={() => void load()} /> : null}
-            <SettingsSection
-              title={t("Automatic backups")}
-              description={t("Snapshots hold your settings and a consistent copy of the database.")}
-            >
+            <SettingsSection title={t("Automatic backups")}>
               {draft ? (
                 <>
                   <SettingsRow
@@ -312,9 +309,6 @@ export function BackupsAndImport({ tab = "backups" }: { tab?: "backups" | "impor
                   />
                   <SettingsRow
                     title={<label htmlFor="backup-retain">{t("Snapshots to keep")}</label>}
-                    description={t(
-                      "The oldest snapshot is removed when a new one would exceed this.",
-                    )}
                     control={
                       <NumberInput
                         id="backup-retain"

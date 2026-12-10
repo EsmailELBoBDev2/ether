@@ -1,6 +1,5 @@
 import { Button, Input, SettingsSection, Spinner, Switch, toast } from "@braedonsaunders/appkit-ui";
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { ErrorPanel } from "../../components/feedback";
 import { t } from "../../i18n";
 import { SaveBar } from "../../components/SaveBar";
@@ -38,13 +37,10 @@ export function LanguageFeatures({
           id="llm-natural-search"
           title={t("Natural-language search")}
           does={t("Viewers can search with a sentence, such as “90s heist movies”.")}
-          trigger={t("A viewer runs that search.")}
           checked={draft.naturalSearch}
           onChange={(on) => set({ naturalSearch: on })}
           ready={textModelReady}
-          readyLabel={t("Uses your language model — connected ✓")}
-          setupHref="/services/llm#language-model"
-          setupLabel={t("Needs a language model → Set up")}
+          setupLabel={t("Needs a language model")}
         />
         <FeatureRow
           id="llm-recaps"
@@ -52,53 +48,37 @@ export function LanguageFeatures({
           does={t(
             "Viewers get a short previously-on summary of episodes they have already finished.",
           )}
-          trigger={t("Shown on a season or episode after those episodes are watched.")}
           checked={draft.recaps}
           onChange={(on) => set({ recaps: on })}
           ready={textModelReady}
-          readyLabel={t("Uses your language model — connected ✓")}
-          setupHref="/services/llm#language-model"
-          setupLabel={t("Needs a language model → Set up")}
+          setupLabel={t("Needs a language model")}
         />
         <FeatureRow
           id="llm-subtitle-translate"
           title={t("Translate subtitles")}
           does={t("Turns a subtitle track the title already has into another language.")}
-          trigger={t(
-            "A viewer searches subtitles and picks the translated track. Nothing is created until they pick it.",
-          )}
           checked={Boolean(draft.subtitleTranslate)}
           onChange={(on) => set({ subtitleTranslate: on })}
           ready={textModelReady}
-          readyLabel={t("Uses your language model — connected ✓")}
-          setupHref="/services/llm#language-model"
-          setupLabel={t("Needs a language model → Set up")}
+          setupLabel={t("Needs a language model")}
         />
         <FeatureRow
           id="llm-speech"
           title={t("Subtitles from the audio")}
           does={t("Writes timed subtitles by listening to the audio.")}
-          trigger={t(
-            "A viewer searches subtitles and picks the track made from the audio. Nothing is created until they pick it.",
-          )}
           checked={Boolean(draft.speechToText)}
           onChange={(on) => set({ speechToText: on })}
           ready={speechReady}
-          readyLabel={t("Uses speech-to-text — connected ✓")}
-          setupHref="/services/llm#speech-to-text"
-          setupLabel={t("Needs speech-to-text → Set up")}
+          setupLabel={t("Needs speech-to-text")}
         />
         <FeatureRow
           id="llm-overview"
           title={t("Translate descriptions")}
           does={t("Translates the overview and tagline into the viewer's language.")}
-          trigger={t("A viewer opens the title in another language, or you queue a title here.")}
           checked={Boolean(draft.overviewTranslate)}
           onChange={(on) => set({ overviewTranslate: on })}
           ready={textModelReady}
-          readyLabel={t("Uses your language model — connected ✓")}
-          setupHref="/services/llm#language-model"
-          setupLabel={t("Needs a language model → Set up")}
+          setupLabel={t("Needs a language model")}
         />
         {draft.overviewTranslate ? (
           <DescriptionQueue saved={Boolean(s.doc.data?.overviewTranslate)} ready={textModelReady} />
@@ -119,23 +99,17 @@ function FeatureRow({
   id,
   title,
   does,
-  trigger,
   checked,
   onChange,
   ready,
-  readyLabel,
-  setupHref,
   setupLabel,
 }: {
   id: string;
   title: string;
   does: string;
-  trigger: string;
   checked: boolean;
   onChange: (on: boolean) => void;
   ready: boolean;
-  readyLabel: string;
-  setupHref: string;
   setupLabel: string;
 }) {
   return (
@@ -144,14 +118,7 @@ function FeatureRow({
       description={
         <span className="block space-y-1">
           <span className="block">{does}</span>
-          <span className="block text-fg-muted">{trigger}</span>
-          {ready ? (
-            <span className="block text-success">{readyLabel}</span>
-          ) : (
-            <Link to={setupHref} className="underline">
-              {setupLabel}
-            </Link>
-          )}
+          {!ready && <span className="block text-warning">{setupLabel}</span>}
         </span>
       }
       control={

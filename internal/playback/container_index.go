@@ -501,7 +501,7 @@ func parseSidx(b []byte, base, fileSize int64) ([]IndexPoint, error) {
 		}
 		seconds := float64(stamp) / float64(timescale)
 		if seconds < float64((time.Duration(1<<63-1))/time.Second) {
-			pts = append(pts, IndexPoint{off, time.Duration(seconds * float64(time.Second))})
+			pts = append(pts, IndexPoint{Offset: off, Time: time.Duration(seconds * float64(time.Second))})
 		}
 		off += int64(size)
 		stamp += uint64(dur)
@@ -782,7 +782,7 @@ func mp4TrackTables(t mp4SampleTables, fileSize int64, movieScale uint32) ([]Ind
 				} else {
 					seconds := stamp / float64(scale)
 					if seconds < float64((time.Duration(1<<63-1))/time.Second) {
-						pts = append(pts, IndexPoint{int64(off), time.Duration(seconds * float64(time.Second))})
+						pts = append(pts, IndexPoint{Offset: int64(off), Time: time.Duration(seconds * float64(time.Second)), SampleSize: sizes[sample]})
 					} else {
 						exactSTSS = false
 					}
@@ -1053,7 +1053,7 @@ func (r *indexReader) matroska() ([]IndexPoint, error) {
 				}
 			}
 			if hasPos && (video == 0 || track == video) && pos < uint64(seg.end-seg.start) && stamp <= uint64(1<<63-1)/scale {
-				pts = append(pts, IndexPoint{seg.start + int64(pos), time.Duration(stamp * scale)})
+				pts = append(pts, IndexPoint{Offset: seg.start + int64(pos), Time: time.Duration(stamp * scale)})
 			}
 		}
 	}

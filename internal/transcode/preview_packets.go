@@ -1,0 +1,270 @@
+package transcode
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+const (
+	previewPacketLimit = 2 << 20
+	previewRangeSize   = 256 << 10
+)
+
+var previewPacketClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+type previewPacket struct {
+	core.KeyframePoint
+	slot int
+}
+
+// Exact MP4 sync sample offsets and sizes already come from playback. Read
+// just those packets and wrap them in a private video-only Matroska stream
+// so one FFmpeg process can decode them without visiting the source headers.
+func (t *Thumbnails) extractPreviewPackets(ctx context.Context, info core.MediaInfo, targets []time.Duration, inputs []string, dir string) ([][]byte, error) {
+	video := info.Video()
+	if info.KeyframesSource != core.KeyframeIndexMP4STSS || video == nil || video.PreviewDecoderConfig == "" ||
+		video.NALLengthSize == nil || *video.NALLengthSize < 1 || *video.NALLengthSize > 4 ||
+		video.Rotation != nil && *video.Rotation != 0 ||
+		video.SampleAspectRatio != "" && video.SampleAspectRatio != "1:1" ||
+		video.Width <= 0 || video.Height <= 0 || video.Width > 4096 || video.Height > 2160 {
+		return nil, nil
+	}
+	track := previewMatroskaTrack(video)
+	if track == nil {
+		return nil, nil
+	}
+	var start time.Duration
+	if info.FormatStartTime != nil {
+		start = *info.FormatStartTime
+	}
+	if start < -maxPreviewDuration || start > maxPreviewDuration {
+		return nil, nil
+	}
+	packets := make([]previewPacket, 0, len(targets))
+	for i, at := range targets {
+		index := previewKeyframeIndex(info.Keyframes, at+start)
+		if index < 0 {
+			return nil, nil
+		}
+		p := info.Keyframes[index]
+		if p.SampleSize == 0 || p.SampleSize > previewPacketLimit || p.Offset < 0 ||
+			info.Size > 0 && p.Offset > info.Size-int64(p.SampleSize) || !isPreviewLoopback(inputs[i]) {
+			return nil, nil
+		}
+		packets = append(packets, previewPacket{KeyframePoint: p, slot: i})
+	}
+	slices.SortStableFunc(packets, func(a, b previewPacket) int { return cmp.Compare(a.Time, b.Time) })
+	path := filepath.Join(dir, "packets.mkv")
+	file, err := os.Create(path)
+	if err != nil {
+		return nil, err
+	}
+	slotForPacket, err := writePreviewPackets(ctx, file, video, track, packets, inputs)
+	closeErr := file.Close()
+	if err != nil || closeErr != nil {
+		return nil, errors.Join(err, closeErr)
+	}
+	filter, err := previewPictureFilter(t.width, video, filepath.Join(dir, "seek-preview-sdr.cube"))
+	if err != nil {
+		return nil, err
+	}
+	hardware := ""
+	if t.hardware != nil {
+		hardware = t.hardware()
+	}
+	jpegs, err := t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), hardware, filter,
+		[]string{"-protocol_whitelist", "file", "-f", "matroska", "-i", path})
+	if err != nil && hardware != "" && ctx.Err() == nil {
+		jpegs, err = t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), "", filter,
+			[]string{"-protocol_whitelist", "file", "-f", "matroska", "-i", path})
+	}
+	if err != nil {
+		return nil, err
+	}
+	frames := make([][]byte, len(targets))
+	for i, slots := range slotForPacket {
+		for _, slot := range slots {
+			frames[slot] = jpegs[i]
+		}
+	}
+	return frames, nil
+}
+
+func isPreviewLoopback(input string) bool {
+	u, err := url.Parse(input)
+	if err != nil || u.Scheme != "http" || u.User != nil {
+		return false
+	}
+	return u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()
+}
+
+func writePreviewPackets(ctx context.Context, w io.Writer, video *core.StreamInfo, track []byte, packets []previewPacket, inputs []string) ([][]int, error) {
+	if _, err := w.Write(track); err != nil {
+		return nil, err
+	}
+	var slots [][]int
+	var previous int64 = -1
+	for _, p := range packets {
+		if p.Offset == previous {
+			slots[len(slots)-1] = append(slots[len(slots)-1], p.slot)
+			continue
+		}
+		sample, err := readPreviewPacket(ctx, inputs[p.slot], p.KeyframePoint)
+		if err != nil {
+			return nil, err
+		}
+		if !previewRandomAccessPacket(sample, video.Codec, *video.NALLengthSize) {
+			return nil, errors.New("sync sample has no independent picture")
+		}
+		// The synthetic PTS identifies the output JPEG. Separate clusters
+		// avoid a signed block timecode limit on larger request windows.
+		timestamp := binary.BigEndian.AppendUint32(nil, uint32(len(slots)*1000))
+		block := previewElement(0xA3, []byte{0x81, 0, 0, 0x80}, sample)
+		if _, err := w.Write(previewElement(0x1F43B675, previewElement(0xE7, timestamp), block)); err != nil {
+			return nil, err
+		}
+		previous = p.Offset
+		slots = append(slots, []int{p.slot})
+	}
+	return slots, nil
+}
+
+func readPreviewPacket(ctx context.Context, input string, point core.KeyframePoint) ([]byte, error) {
+	packet := make([]byte, point.SampleSize)
+	for pos := 0; pos < len(packet); {
+		n := min(previewRangeSize, len(packet)-pos)
+		start := point.Offset + int64(pos)
+		end := start + int64(n) - 1
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, input, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+		resp, err := previewPacketClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		var first, last, total int64
+		scanned, _ := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/%d", &first, &last, &total)
+		if resp.StatusCode != http.StatusPartialContent || scanned != 3 || first != start || last != end || total <= end {
+			resp.Body.Close()
+			return nil, fmt.Errorf("invalid seek preview range response: %d", resp.StatusCode)
+		}
+		_, err = io.ReadFull(resp.Body, packet[pos:pos+n])
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		pos += n
+	}
+	return packet, nil
+}
+
+func previewRandomAccessPacket(sample []byte, codec string, width int) bool {
+	for len(sample) > width {
+		var n int
+		for _, b := range sample[:width] {
+			n = n<<8 | int(b)
+		}
+		sample = sample[width:]
+		if n < 1 || n > len(sample) {
+			return false
+		}
+		nal := sample[0]
+		if codec == "h264" {
+			typ := nal & 31
+			if typ >= 1 && typ <= 5 {
+				return typ == 5
+			}
+		} else {
+			typ := (nal >> 1) & 63
+			if typ <= 31 {
+				return n >= 2 && typ >= 16 && typ <= 21
+			}
+		}
+		sample = sample[n:]
+	}
+	return false
+}
+
+func previewMatroskaTrack(video *core.StreamInfo) []byte {
+	var codec string
+	switch video.Codec {
+	case "h264":
+		codec = "V_MPEG4/ISO/AVC"
+	case "hevc":
+		codec = "V_MPEGH/ISO/HEVC"
+	default:
+		return nil
+	}
+	header := previewElement(0x1A45DFA3,
+		previewElement(0x4286, []byte{1}), previewElement(0x42F7, []byte{1}),
+		previewElement(0x42F2, []byte{4}), previewElement(0x42F3, []byte{8}),
+		previewElement(0x4282, []byte("matroska")), previewElement(0x4287, []byte{4}), previewElement(0x4285, []byte{2}))
+	info := previewElement(0x1549A966, previewElement(0x2AD7B1, []byte{0x0F, 0x42, 0x40}),
+		previewElement(0x4D80, []byte("Ether")), previewElement(0x5741, []byte("Ether")))
+	geometry := previewElement(0xE0,
+		previewElement(0xB0, binary.BigEndian.AppendUint16(nil, uint16(video.Width))),
+		previewElement(0xBA, binary.BigEndian.AppendUint16(nil, uint16(video.Height))),
+		previewMatroskaColour(video))
+	track := previewElement(0x1654AE6B, previewElement(0xAE,
+		previewElement(0xD7, []byte{1}), previewElement(0x73C5, []byte{1}), previewElement(0x83, []byte{1}),
+		previewElement(0x86, []byte(codec)), previewElement(0x63A2, []byte(video.PreviewDecoderConfig)), geometry))
+	return bytes.Join([][]byte{header, {0x18, 0x53, 0x80, 0x67, 0xFF}, info, track}, nil)
+}
+
+func previewMatroskaColour(video *core.StreamInfo) []byte {
+	var colour []byte
+	fields := []struct {
+		id     uint32
+		value  string
+		values map[string]byte
+	}{
+		{0x55B1, video.ColorSpace, map[string]byte{"bt709": 1, "bt470bg": 5, "smpte170m": 6, "bt2020nc": 9, "bt2020c": 10}},
+		{0x55B9, video.ColorRange, map[string]byte{"tv": 1, "pc": 2}},
+		{0x55BA, video.ColorTransfer, map[string]byte{"bt709": 1, "smpte170m": 6, "iec61966-2-1": 13, "smpte2084": 16, "arib-std-b67": 18}},
+		{0x55BB, video.ColorPrimaries, map[string]byte{"bt709": 1, "bt470bg": 5, "smpte170m": 6, "bt2020": 9, "smpte432": 12}},
+	}
+	for _, field := range fields {
+		if value := field.values[field.value]; value != 0 {
+			colour = append(colour, previewElement(field.id, []byte{value})...)
+		}
+	}
+	if len(colour) == 0 {
+		return nil
+	}
+	return previewElement(0x55B0, colour)
+}
+
+// All elements here are bounded by the packet limit, so a four-byte EBML
+// size is sufficient. Use the shortest representation for the element ID.
+func previewElement(id uint32, parts ...[]byte) []byte {
+	size := 0
+	for _, part := range parts {
+		size += len(part)
+	}
+	header := binary.BigEndian.AppendUint32(nil, id)
+	header = bytes.TrimLeft(header, "\x00")
+	out := slices.Grow(header, 4+size)
+	out = binary.BigEndian.AppendUint32(out, uint32(size)|0x10000000)
+	for _, part := range parts {
+		out = append(out, part...)
+	}
+	return out
+}

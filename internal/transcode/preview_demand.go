@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -96,7 +97,11 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 			t.persistPreview(src.ReleaseID, toneMapped)
 		}
 	}()
-	const previewBatch = 4
+	previewBatch := 4
+	if video := src.Info.Video(); video != nil && video.PreviewDecoderConfig != "" &&
+		src.Info.KeyframesSource == core.KeyframeIndexMP4STSS && len(src.Info.Keyframes) > 0 && src.Info.Keyframes[0].SampleSize > 0 {
+		previewBatch = 8
+	}
 	for start := 0; start < len(slots); {
 		if !previewSourceCurrent(ctx, src) {
 			return
@@ -217,21 +222,9 @@ func previewSeek(points []core.KeyframePoint, source core.KeyframeIndexSource, a
 	if source == "" {
 		start = 0
 	}
-	index, found := slices.BinarySearchFunc(points, at+start, func(p core.KeyframePoint, tm time.Duration) int {
-		switch {
-		case p.Time < tm:
-			return -1
-		case p.Time > tm:
-			return 1
-		default:
-			return 0
-		}
-	})
-	if !found {
-		if index == 0 {
-			return at
-		}
-		index--
+	index := previewKeyframeIndex(points, at+start)
+	if index < 0 {
+		return at
 	}
 	key := points[index].Time
 	seek := key - start
@@ -247,6 +240,16 @@ func previewSeek(points []core.KeyframePoint, source core.KeyframeIndexSource, a
 		seek += lead
 	}
 	return max(0, seek)
+}
+
+func previewKeyframeIndex(points []core.KeyframePoint, at time.Duration) int {
+	index, found := slices.BinarySearchFunc(points, at, func(point core.KeyframePoint, target time.Duration) int {
+		return cmp.Compare(point.Time, target)
+	})
+	if !found {
+		index--
+	}
+	return index
 }
 
 // previewInputReorders reports whether a stream may have a frame reorder
@@ -313,6 +316,18 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 			input = scoped
 		}
 		inputs = append(inputs, input)
+	}
+	if t.previewInput != nil {
+		jpegs, err := t.extractPreviewPackets(ctx, src.Info, targets, inputs, dir)
+		if jpegs != nil {
+			return jpegs, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			t.log.Debug("indexed preview packet decode fell back to container seeks", "err", err)
+		}
 	}
 	ranged := t.previewInput != nil
 	headerSeek := previewCanSeekFromHeaders(src.Info)
@@ -414,7 +429,8 @@ func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string,
 	if err != nil {
 		return nil, err
 	}
-	if headerOnly && len(copied) > 1 {
+	large := video == nil || video.Width > 1920 || video.Height > 1080
+	if headerOnly && large && len(copied) > 1 {
 		jpegs, err := t.decodePreviewBatch(ctx, dir, prefix, count, copied, hardware, filter)
 		if err != nil && hardware != "" && ctx.Err() == nil {
 			jpegs, err = t.decodePreviewBatch(ctx, dir, prefix, count, copied, "", filter)
@@ -426,7 +442,7 @@ func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string,
 		// independent decoder. Release each decoder before opening the next.
 	}
 	step := len(copied)
-	if headerOnly || video == nil || video.Width > 1920 || video.Height > 1080 {
+	if large {
 		step = 1
 	}
 	jpegs := make([][]byte, count)
@@ -460,29 +476,42 @@ func (t *Thumbnails) decodePreviewBatch(ctx context.Context, dir, prefix string,
 	if err := os.WriteFile(list, []byte(manifest.String()), 0600); err != nil {
 		return nil, err
 	}
+	frames, err := t.decodePreviewTimeline(ctx, dir, "batch", len(copied), hardware, filter,
+		[]string{"-protocol_whitelist", "file", "-f", "concat", "-safe", "1", "-auto_convert", "0", "-i", list})
+	if err != nil {
+		return nil, err
+	}
+	jpegs := make([][]byte, count)
+	for i, index := range copied {
+		jpegs[index] = frames[i]
+	}
+	return jpegs, nil
+}
+
+func (t *Thumbnails) decodePreviewTimeline(ctx context.Context, dir, prefix string, count int, hardware, filter string, inputArgs []string) ([][]byte, error) {
 	args := []string{"-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
 		"-copyts", "-filter_threads", "1", "-threads", "1", "-thread_type", "slice", "-skip_frame", "nokey", "-nofind_stream_info"}
 	if hardware != "" {
 		args = append(args, "-hwaccel", hardware)
 	}
-	args = append(args, "-protocol_whitelist", "file", "-f", "concat", "-safe", "1", "-auto_convert", "0", "-i", list,
-		"-map", "0:v:0", "-frames:v", strconv.Itoa(len(copied)), "-vf", filter,
+	args = append(args, inputArgs...)
+	args = append(args, "-map", "0:v:0", "-frames:v", strconv.Itoa(count), "-vf", filter,
 		"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality), "-fps_mode", "passthrough",
-		"-enc_time_base", "1:1000", "-f", "image2", "-frame_pts", "1", filepath.Join(dir, "batch-%d.jpg"))
-	for i := range copied {
-		_ = os.Remove(filepath.Join(dir, fmt.Sprintf("batch-%d.jpg", i*1000)))
+		"-enc_time_base", "1:1000", "-f", "image2", "-frame_pts", "1", filepath.Join(dir, prefix+"-%d.jpg"))
+	for i := range count {
+		_ = os.Remove(filepath.Join(dir, fmt.Sprintf("%s-%d.jpg", prefix, i*1000)))
 	}
 	if err := t.runner.Run(ctx, Command{Path: t.ffmpegPath(), Args: args, PreviewPriority: true}); err != nil {
 		return nil, err
 	}
 	jpegs := make([][]byte, count)
-	for i, index := range copied {
-		raw, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("batch-%d.jpg", i*1000)))
+	for i := range count {
+		raw, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("%s-%d.jpg", prefix, i*1000)))
 		if err != nil {
 			return nil, err
 		}
-		jpegs[index] = limitPreviewJPEG(raw)
-		if jpegs[index] == nil {
+		jpegs[i] = limitPreviewJPEG(raw)
+		if jpegs[i] == nil {
 			return nil, errors.New("seek preview batch produced an invalid JPEG")
 		}
 	}

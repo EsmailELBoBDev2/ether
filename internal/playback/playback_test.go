@@ -111,7 +111,7 @@ func TestTimeMap(t *testing.T) {
 	}
 
 	// With an index: the first half of the bytes covers 20% of the time.
-	idx := TimeMap{Size: 1000, Duration: 100 * time.Second, Points: []IndexPoint{{500, 20 * time.Second}}}
+	idx := TimeMap{Size: 1000, Duration: 100 * time.Second, Points: []IndexPoint{{500, 20 * time.Second, 0}}}
 	if got := idx.TimeAt(250); got != 10*time.Second {
 		t.Fatalf("indexed TimeAt(250) = %v", got)
 	}
@@ -122,7 +122,7 @@ func TestTimeMap(t *testing.T) {
 		t.Fatalf("indexed OffsetAt(60s) = %d", got)
 	}
 	// Bad points are ignored.
-	bad := TimeMap{Size: 1000, Duration: 100 * time.Second, Points: []IndexPoint{{2000, time.Second}, {0, 0}}}
+	bad := TimeMap{Size: 1000, Duration: 100 * time.Second, Points: []IndexPoint{{2000, time.Second, 0}, {0, 0, 0}}}
 	if got := bad.TimeAt(500); got != 50*time.Second {
 		t.Fatalf("bad-index TimeAt = %v", got)
 	}

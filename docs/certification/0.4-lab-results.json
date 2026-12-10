@@ -43,7 +43,7 @@
             "browse": "pass",
             "direct": "pass",
             "remux": "pass",
-            "transcode": "—",
+            "transcode": "pass",
             "resume": "pass",
             "watched": "pass",
             "skip_intro": "—",

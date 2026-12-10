@@ -8,7 +8,8 @@ import {
 import { useRef, useState } from "react";
 import { SaveBar } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
-import { Section } from "../../components/layout";
+import { ErrorPanel, LoadingRows } from "../../components/feedback";
+import { useAsync } from "../../lib/hooks";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
 import type { EtherConfig } from "../../lib/types";
@@ -21,7 +22,27 @@ type Draft = HealthSwitches & {
   hubUrl: string;
 };
 
-export function ReleaseHealthSettings({
+export function ReleaseHealthSection({ part }: { part: "hub" | "blocklist" }) {
+  const config = useAsync(() => api.getSection<EtherConfig["usenet"]>("usenet"), []);
+  if (config.error) return <ErrorPanel error={config.error} onRetry={() => void config.reload()} />;
+  if (!config.data) return <LoadingRows rows={3} />;
+  const { environment, value } = config.data;
+  return (
+    <ReleaseHealthSettings
+      part={part}
+      saved={value?.releaseHealth}
+      operatorLists={environment?.operatorReleaseBlocklistUrls}
+      operatorHub={environment?.operatorReleaseHealthHubUrl}
+      operatorDefaults={environment?.operatorReleaseHealthDefaults}
+      listsLocked={environment?.releaseBlocklistUrls}
+      hubLocked={environment?.releaseHealthHubUrl}
+      onSaved={config.reload}
+    />
+  );
+}
+
+function ReleaseHealthSettings({
+  part,
   saved,
   operatorLists,
   operatorHub,
@@ -30,6 +51,7 @@ export function ReleaseHealthSettings({
   hubLocked,
   onSaved,
 }: {
+  part: "hub" | "blocklist";
   saved?: HealthSettings;
   operatorLists?: string[] | null;
   operatorHub?: string;
@@ -83,7 +105,7 @@ export function ReleaseHealthSettings({
   }
 
   return (
-    <Section id="release-health" title={t("Usenet release health")} bodyClassName="px-1 sm:px-4">
+    <div className="rounded-xl border border-border bg-surface px-1 sm:px-4">
       <form
         ref={form}
         onSubmit={(event) => {
@@ -93,6 +115,8 @@ export function ReleaseHealthSettings({
         className="space-y-1"
       >
         <fieldset disabled={saving}>
+          {part === "blocklist" ? (
+            <>
           {operatorLists && operatorLists.length > 0 && (
             <SettingsRow
               className="max-sm:gap-2 max-sm:py-2"
@@ -111,6 +135,7 @@ export function ReleaseHealthSettings({
           )}
           <SettingsRow
             className="max-sm:gap-2 max-sm:py-2"
+            setting="release-blocklist-urls"
             title={t("Release blocklist URLs")}
             description={t(
               "Add one trusted URL per line. Ether refreshes the lists in the background.",
@@ -130,8 +155,12 @@ export function ReleaseHealthSettings({
               />
             }
           />
+            </>
+          ) : (
+            <>
           <SettingsRow
             className="max-sm:gap-2 max-sm:py-2"
+            setting="release-health"
             title={t("Release health hub URL")}
             description={t(
               "With either hub switch on, the hub can see release digests and your enabled provider hostnames. Reports also include the outcome and time. Ether sends no titles, credentials, indexer URLs or message IDs to the hub.",
@@ -171,10 +200,12 @@ export function ReleaseHealthSettings({
             followsDefault={saved?.playEvents == null && draft.playEvents === undefined}
             onChange={(playEvents) => set({ playEvents })}
           />
+            </>
+          )}
         </fieldset>
       </form>
       <SaveBar dirty={dirty} saving={saving} onSave={save} onDiscard={() => setDraft({})} />
-    </Section>
+    </div>
   );
 }
 

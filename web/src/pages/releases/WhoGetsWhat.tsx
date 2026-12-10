@@ -425,9 +425,6 @@ export function WhoGetsWhat() {
       <div data-setting="who-gets-what">
         <Section
           title={t("Who gets what")}
-          description={t(
-            "Choose a viewer and a device to see what they get in each library, at home and away.",
-          )}
           bodyClassName="p-0"
           actions={
             viewers && devices.data ? (
@@ -670,14 +667,6 @@ export function WhoGetsWhat() {
 
       <SettingsSection
         title={t("Check one play")}
-        description={
-          clientId
-            ? t("What {viewer} gets on {device}, and what decided it.", {
-                viewer: viewer ? viewerName(viewer) : t("anyone"),
-                device: deviceName && filterDevice ? deviceName : t("any device"),
-              })
-            : undefined
-        }
       >
         {viewersError || devices.error ? (
           <ErrorPanel error={viewersError ?? devices.error} onRetry={() => void devices.reload()} />

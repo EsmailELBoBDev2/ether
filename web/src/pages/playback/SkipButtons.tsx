@@ -109,10 +109,7 @@ export function SkipButtons({ hidden = false }: { hidden?: boolean }) {
         />
       </SettingsSection>
       {registry.descriptors.some((d) => d.owner !== "builtin") || skipDb ? (
-        <SettingsSection
-          title={t("Source order")}
-          description={t("The first source with a matching range supplies the skip button.")}
-        >
+        <SettingsSection title={t("Source order")}>
           {[
             ...draft.sourceOrder,
             ...(skipDb && !draft.sourceOrder.includes("skipdb") ? ["skipdb"] : []),

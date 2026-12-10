@@ -67,9 +67,6 @@ export function PrerollSimulation({ prerolls }: { prerolls: Preroll[] }) {
   return (
     <Section
       title={t("What would play?")}
-      description={t(
-        "Pick a viewer and a title to see which pre-roll plays, and why the others don't.",
-      )}
     >
       <div className="grid gap-4 md:grid-cols-2">
         <Field label={t("Viewer")}>

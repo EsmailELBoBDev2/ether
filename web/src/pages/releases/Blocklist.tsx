@@ -1,3 +1,4 @@
+import { ReleaseHealthSection } from "../sources/ReleaseHealthSettings";
 import {
   Badge,
   Button,
@@ -54,6 +55,7 @@ export function BlocklistTab() {
 
   return (
     <>
+      <ReleaseHealthSection part="blocklist" />
       <ConfigSection
         configKey="resolver"
         endpoint="resolver"
@@ -123,9 +125,6 @@ export function BlocklistTab() {
               <EmptyState
                 icon={<Ban />}
                 title={q || source || key ? t("Nothing matches") : t("Nothing is blocked")}
-                description={t(
-                  "Releases that fail health checks or break during playback land here, as do releases you block from Search.",
-                )}
               />
             }
             columns={[

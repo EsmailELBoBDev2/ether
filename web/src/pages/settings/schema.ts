@@ -136,9 +136,6 @@ export const STREAM_LIMITS: FieldGroup[] = localized(() => [
   {
     id: "streams",
     title: t("Who can watch at once"),
-    description: t(
-      "Leave these at the defaults unless too many people are watching at the same time.",
-    ),
     fields: [],
     more: [
       {
@@ -490,7 +487,6 @@ export const PLAY_VERSIONS: FieldGroup[] = localized(() => [
 export const RELEASE_SEARCH: FieldGroup[] = localized(() => [
   {
     title: t("How Ether searches"),
-    description: t("The defaults are enough for a household."),
     fields: [
       {
         key: "maxCandidates",
@@ -518,9 +514,6 @@ export const RELEASE_SEARCH: FieldGroup[] = localized(() => [
 export const RELEASE_BLOCKS: FieldGroup[] = localized(() => [
   {
     title: t("Words and groups"),
-    description: t(
-      "Blocked terms match whole tokens. sub matches SUB, not Subtitles or SUBPACK. Subtitle language tags alone do not prove burned-in subtitles.",
-    ),
     fields: [
       {
         key: "hardSubtitles",
@@ -546,6 +539,9 @@ export const RELEASE_BLOCKS: FieldGroup[] = localized(() => [
         label: t("Blocked terms"),
         kind: "list",
         placeholder: "hardcoded, korsub",
+        help: t(
+          "Blocked terms match whole tokens. sub matches SUB, not Subtitles or SUBPACK. Subtitle language tags alone do not prove burned-in subtitles.",
+        ),
       },
     ],
   },
@@ -594,6 +590,9 @@ export const TRANSCODE: FieldGroup[] = localized(() => {
     key: "mode",
     label: "RTX Video Super Resolution",
     kind: "select" as const,
+    help: t(
+      "On a supported NVIDIA graphics card, Ether can clean up a soft video before sending it. This uses extra graphics power, and Ether installs what it needs on a supported Windows computer.",
+    ),
     options: [
       { value: "off", label: t("Off") },
       { value: "auto", label: t("Automatic · local streams") },
@@ -663,9 +662,6 @@ export const TRANSCODE: FieldGroup[] = localized(() => {
     {
       id: "convert",
       title: t("Converting for the app"),
-      description: t(
-        "Ether plays the file directly when the app can. It converts the video on this computer only when it has to.",
-      ),
       fields: [SEEK_PREVIEWS, VIDEO_TRANSCODING, HW_ACCEL],
       more: [
         {
@@ -725,9 +721,6 @@ export const TRANSCODE: FieldGroup[] = localized(() => {
     {
       id: "enhance",
       title: t("Sharper picture"),
-      description: t(
-        "On a supported NVIDIA graphics card, Ether can clean up a soft video before sending it. This uses extra graphics power, and Ether installs what it needs on a supported Windows computer.",
-      ),
       fields: [
         {
           key: "rtxVideo",
@@ -748,9 +741,6 @@ export const TRANSCODE: FieldGroup[] = localized(() => {
     {
       id: "programs",
       title: t("Converter programs"),
-      description: t(
-        "Ether includes the programs it needs. Change a path only if you installed your own copy.",
-      ),
       fields: [],
       more: [
         {
@@ -1015,7 +1005,6 @@ export const DEBRID: FieldGroup[] = localized(() => [
   },
   {
     title: t("Advanced"),
-    description: t("Leave at 0 for the built-in behaviour."),
     fields: [
       {
         key: "chunkBytes",
@@ -1233,7 +1222,6 @@ export const EXTRAS: FieldGroup[] = localized(() => [
   {
     id: "trailers",
     title: t("Trailers"),
-    description: t("Play a trailer before a movie or episode."),
     fields: [
       { key: "themeMusic", label: t("Theme music"), kind: "bool" },
       {

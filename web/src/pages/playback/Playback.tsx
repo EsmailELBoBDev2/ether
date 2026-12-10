@@ -97,7 +97,6 @@ export default function Playback() {
         if (!videoEncode) {
           return {
             ...g,
-            description: undefined,
             fields: g.fields
               .filter((field) => !VIDEO_TRANSCODING_OFF_DISABLED.has(field.key))
               .map((field) => ({ ...field, help: undefined })),

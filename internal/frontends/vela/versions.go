@@ -385,7 +385,9 @@ func (i *instance) titleVersionsProjection(ctx context.Context, v *frontend.View
 			if !active.media.Estimated && active.media.HasPlayableMedia() {
 				variant.Release.Info.Stereo3D = quality.StereoLayout(variant.Release, variant.Info)
 				variant.Info = active.media
-				variant.PreferredAudioStream = active.audio
+				if active.audio != nil && *active.audio >= 0 {
+					variant.PreferredAudioStream = active.audio
+				}
 			}
 		}
 		item := formatVersionItem(handle, variant, dev.Language)
@@ -1286,6 +1288,9 @@ func (i *instance) pollPlayingRelease(ctx context.Context, viewer *frontend.View
 		}
 	}
 	next := activeVersion{caps: before.caps, intent: before.intent, handle: before.handle, release: rel, releaseName: playing.ReleaseName, sourceOrigin: playing.SourceOrigin, media: media}
+	if sameRelease {
+		next.audio = before.audio
+	}
 	if sameRelease || before.autoReason == frontend.AutoVersionUnavailable {
 		next.autoReason = before.autoReason
 	} else if before.autoReason != "" {

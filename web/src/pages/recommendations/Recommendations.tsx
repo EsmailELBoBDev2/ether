@@ -1924,10 +1924,10 @@ function PageEditor({
             if (
               !source ||
               source.kind === "collection-cards" ||
-              Boolean(row.look.keepWhole) === (action === "keep")
+              Boolean(row.look.skipRepeats) === (action === "skip")
             )
               return next;
-            const look = { ...row.look, keepWhole: action === "keep" || undefined };
+            const look = { ...row.look, skipRepeats: action === "skip" || undefined };
             return own
               ? replaceRow(next, { ...row, look })
               : setOverride(next, scope, id, { look });

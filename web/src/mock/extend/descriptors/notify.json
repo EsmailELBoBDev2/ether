@@ -856,8 +856,7 @@
     },
     "order": 165,
     "meta": {
-      "automatic": true,
-      "critical": true
+      "automatic": true
     }
   },
   {

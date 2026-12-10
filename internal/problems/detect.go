@@ -232,8 +232,11 @@ func (s *Service) Report(ctx context.Context, o Occurrence) {
 	s.captureMore(r, o)
 	s.refreshBadge(ctx)
 	s.changed()
-	if (opened || reopened) && r.Severity != Info {
-		s.notify(ctx, "problem.opened", r)
+	if opened || reopened {
+		s.publish(events.EventSystemProblemOpened, r)
+		if r.Severity != Info {
+			s.notify(ctx, "problem.opened", r)
+		}
 	}
 }
 
@@ -377,8 +380,11 @@ func (s *Service) setStatusAt(ctx context.Context, id, status, by, kind, text st
 	}
 	s.refreshBadge(ctx)
 	s.changed()
-	if was == StatusOpen && status == StatusResolved && r.Severity != Info {
-		s.notify(ctx, "problem.resolved", r)
+	if was == StatusOpen && status == StatusResolved {
+		s.publish(events.EventSystemProblemResolved, r)
+		if r.Severity != Info {
+			s.notify(ctx, "problem.resolved", r)
+		}
 	}
 	return nil
 }
@@ -510,6 +516,20 @@ func (s *Service) endFocus(r *record) {
 func (s *Service) changed() {
 	if s.opts.Changed != nil {
 		s.opts.Changed()
+	}
+}
+
+// publish raises system.problem.opened or system.problem.resolved for flows
+// and the audit log.
+func (s *Service) publish(typ string, r *record) {
+	if s.opts.Bus == nil {
+		return
+	}
+	if err := s.opts.Bus.PublishTyped(typ, events.SystemProblemPayload{
+		ProblemID: r.ID, Kind: r.Type, Severity: r.Severity, Headline: r.Headline,
+		SubjectKind: r.Subject.Kind, SubjectID: r.Subject.ID, SubjectName: r.Subject.Name, Occurrences: r.Occurrences,
+	}, events.WithSource("problems")); err != nil {
+		s.log.Debug("problems: event not published", "err", err)
 	}
 }
 

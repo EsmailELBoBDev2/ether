@@ -227,6 +227,23 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 		return nil
 	}
 	id := res.Release.ID
+	bad := s.isBadRelease(res.Release) || s.recentlyFailedRelease(res.Release)
+	if !core.IsOwnerPinnedRelease(ctx, id) {
+		if bad {
+			return core.ErrArticleMissing
+		}
+		if err := s.checkReleaseChoice(ctx, res.Release, res.NZB); err != nil {
+			return err
+		}
+	}
+	if bad {
+		// A manual retry after a known failure needs a fresh verdict.
+		ok, err := s.runHealthCheck(ctx, id, res.NZB)
+		if !ok && err == nil {
+			err = core.ErrArticleMissing
+		}
+		return err
+	}
 	keys := []string{exactPlaybackHealthKey(id, res.NZB)}
 	ok, _, err := s.checkHealthCachedKeys(ctx, id, keys, res.NZB)
 	if err != nil {

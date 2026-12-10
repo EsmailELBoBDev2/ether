@@ -60,23 +60,27 @@ func TestEndedRelayReopensProviderPlaylist(t *testing.T) {
 	}
 }
 
-func TestVelaCopyRelayWaitsForOpeningMedia(t *testing.T) {
-	s := testService(t, Options{})
-	ss := &session{info: SessionInfo{ID: "vela-start"}}
-	media := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "hevc"}}}
-	caps := core.ClientCaps{Protocol: "vela"}
-	dec := core.Decision{VideoCopy: true, Container: transcode.ContainerFMP4}
-	p := s.newRelayProducer(ss, media, caps, dec, 2*time.Second)
-	p.tl.now = func() time.Time { return time.Unix(1_000_000, 0) }
-	for range 3 {
-		p.tl.ingest(&ownedSegment{dur: 440 * time.Millisecond, ext: "m4s", data: []byte("short")})
-	}
-	if p.tl.started() {
-		t.Fatal("published the three short fragments before a playable opening window")
-	}
-	p.tl.ingest(&ownedSegment{dur: 2 * time.Second, ext: "m4s", data: []byte("normal")})
-	if !p.tl.started() {
-		t.Fatal("did not publish once a normal cut arrived")
+func TestVelaRelayWaitsForOpeningMedia(t *testing.T) {
+	for _, videoCopy := range []bool{true, false} {
+		t.Run(fmt.Sprintf("copy=%t", videoCopy), func(t *testing.T) {
+			s := testService(t, Options{})
+			ss := &session{info: SessionInfo{ID: "vela-start"}}
+			media := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "hevc"}}}
+			caps := core.ClientCaps{Protocol: "vela"}
+			dec := core.Decision{VideoCopy: videoCopy, Container: transcode.ContainerFMP4}
+			p := s.newRelayProducer(ss, media, caps, dec, 2*time.Second)
+			p.tl.now = func() time.Time { return time.Unix(1_000_000, 0) }
+			for range 3 {
+				p.tl.ingest(&ownedSegment{dur: 440 * time.Millisecond, ext: "m4s", data: []byte("short")})
+			}
+			if p.tl.started() {
+				t.Fatal("published the three short fragments before a playable opening window")
+			}
+			p.tl.ingest(&ownedSegment{dur: 2 * time.Second, ext: "m4s", data: []byte("normal")})
+			if !p.tl.started() {
+				t.Fatal("did not publish once a normal cut arrived")
+			}
+		})
 	}
 }
 

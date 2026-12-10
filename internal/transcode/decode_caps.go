@@ -47,12 +47,6 @@ func (s runSpec) canGPUDecode() bool {
 	return !s.SoftwareDecode && v != nil && s.Features.decode != nil && s.Features.decode.supports(s.Accel, v)
 }
 
-// A live feed with malformed HEVC parameter sets can stall or fail hardware
-// decoding. Use the tolerant software decoder while keeping hardware encode.
-func liveNeedsSoftwareDecode(v *core.StreamInfo) bool {
-	return v != nil && v.Codec == "hevc" && v.MalformedHEVC
-}
-
 // gpuDecodeRoute returns the API proven by the per-source decode probe. Older
 // test doubles implement only decodeCapabilities, so established accelerators
 // retain their canonical route.

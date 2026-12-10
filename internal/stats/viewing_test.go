@@ -298,6 +298,10 @@ func TestAdmissionFailuresAppearInActivityWithoutAPlaybackSession(t *testing.T) 
 	if err != nil || len(rows) != 5 {
 		t.Fatalf("Activity rows=%+v, err=%v", rows, err)
 	}
+	viewer, err := svc.ExperienceForViewer(ctx, 7, 7)
+	if err != nil || len(viewer.Plays) != len(rows) || viewer.Plays[0].Error != "Atlas daily limit reached" || !viewer.Plays[0].Failed {
+		t.Fatalf("viewer experience = %+v, err=%v", viewer, err)
+	}
 	for _, row := range rows {
 		timeline, err := svc.PlayTimeline(ctx, row.ID)
 		if err != nil || !timeline.Failed || len(timeline.Entries) != 2 || timeline.Entries[1].OffsetMS != 800 ||

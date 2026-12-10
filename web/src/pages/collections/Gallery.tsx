@@ -19,7 +19,6 @@ import {
   Heart,
   Layers,
   LayoutGrid,
-  PanelLeft,
   LayoutTemplate,
   Pencil,
   Plus,
@@ -33,6 +32,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { PluginActionMenu } from "../../viewspec/slots/Slots";
+import { Drawer } from "../../components/Drawer";
 import { BulkBar } from "../../components/BulkBar";
 import { Artwork } from "../../components/Artwork";
 import { ErrorPanel } from "../../components/feedback";
@@ -219,13 +219,9 @@ export default function CollectionsGallery({
     })).sort((a, b) => a.label.localeCompare(b.label)),
   ];
   const ordered = collectionGroups.flatMap((group) => group.collections);
-  const selected =
-    ordered.find((c) => c.id === params.get("collection")) ??
-    (needle ? ordered.find((c) => c.name.trim().toLowerCase() === needle) : undefined) ??
-    ordered[0];
-  const posterView = params.get("view") === "posters";
+  const selected = ordered.find((c) => c.id === params.get("collection"));
   const selectMode = selecting;
-  const posters = items;
+  const posterIds = items.flatMap((c) => (c.id ? [c.id] : []));
   const visibleDrafts =
     filter !== "all"
       ? []
@@ -290,21 +286,12 @@ export default function CollectionsGallery({
     }
   };
   const previewLabel = t("Collection preview");
-  const setView = (posters: boolean) => {
+  const select = (id?: string) => {
     const p = new URLSearchParams(params);
-    if (posters) p.set("view", "posters");
-    else p.delete("view");
+    p.delete("view");
+    if (id) p.set("collection", id);
+    else p.delete("collection");
     setParams(p);
-  };
-  const select = (id: string, openPreview = false) => {
-    const p = new URLSearchParams(params);
-    p.set("collection", id);
-    if (openPreview) p.delete("view");
-    setParams(p);
-    if (window.matchMedia("(max-width: 1023px)").matches)
-      document
-        .querySelector(`[aria-label="${previewLabel.replace(/"/g, '\\"')}"]`)
-        ?.scrollIntoView({ block: "start", behavior: "smooth" });
   };
   const collectionContext: Record<string, string> = {};
   for (const key of ["fromLibrary", "page", "editing"] as const) {
@@ -389,32 +376,6 @@ export default function CollectionsGallery({
             >
               <ListChecks size={14} /> {t("Select")}
             </Button>
-            <div
-              role="group"
-              aria-label={t("Collection layout")}
-              className="flex rounded-lg border border-border bg-bg-subtle p-0.5"
-            >
-              <Button
-                variant={posterView ? "ghost" : "secondary"}
-                size="icon"
-                className="size-7"
-                aria-label={t("Show collection preview")}
-                aria-pressed={!posterView}
-                onClick={() => setView(false)}
-              >
-                <PanelLeft size={14} />
-              </Button>
-              <Button
-                variant={posterView ? "secondary" : "ghost"}
-                size="icon"
-                className="size-7"
-                aria-label={t("Show poster gallery")}
-                aria-pressed={posterView}
-                onClick={() => setView(true)}
-              >
-                <LayoutGrid size={14} />
-              </Button>
-            </div>
             {!selectMode && (
               <>
                 <Button variant="outline" size="sm" asChild>
@@ -436,7 +397,6 @@ export default function CollectionsGallery({
           </>
         }
         asideLabel={t("Collection library")}
-        mainLabel={previewLabel}
         asideClassName="max-lg:max-h-[45vh]"
         aside={
           <>
@@ -542,7 +502,7 @@ export default function CollectionsGallery({
             <div
               className={cn(
                 "app-scroll min-h-0 flex-1 space-y-4 overflow-y-auto p-2 sm:p-3",
-                selectMode && (posterView ? "pb-28 max-lg:hidden" : "pb-28 max-lg:pb-3"),
+                selectMode && "pb-28 max-lg:pb-3",
               )}
             >
               {visibleDrafts.length ? (
@@ -655,12 +615,12 @@ export default function CollectionsGallery({
               <Skeleton className="h-56 w-full rounded-xl" />
               <Skeleton className="h-60 w-full rounded-xl" />
             </div>
-          ) : posterView && posters.length ? (
+          ) : items.length ? (
             <section className="p-5 sm:p-6" aria-label={t("Collection posters")}>
               <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2">
                 <h2 className="text-sm font-semibold text-fg">{t("Your collections")}</h2>
                 <span className="text-xs text-fg-muted">
-                  {tn(posters.length, "{count} collection", "{count} collections")}
+                  {tn(items.length, "{count} collection", "{count} collections")}
                 </span>
               </div>
               <div
@@ -671,11 +631,17 @@ export default function CollectionsGallery({
                     : "grid-cols-[repeat(auto-fill,minmax(9rem,1fr))]",
                 )}
               >
-                {posters.map((c) => (
+                {items.map((c) => (
                   <article key={c.id} className="group relative min-w-0">
                     {selection && c.id && (
                       <label className="absolute end-2 top-2 z-10 grid size-8 cursor-pointer place-items-center rounded-md bg-surface shadow-sm">
-                        <CollectionCheckbox collection={c} selection={selection} />
+                        <CollectionCheckbox
+                          collection={c}
+                          selection={{
+                            ...selection,
+                            toggle: (id, range) => toggleChecked(id, posterIds, range),
+                          }}
+                        />
                       </label>
                     )}
                     <button
@@ -689,7 +655,7 @@ export default function CollectionsGallery({
                       tabIndex={selection ? -1 : undefined}
                       disabled={selection && busy}
                       onClick={(e) =>
-                        selection ? selection.toggle(c.id!, e.shiftKey) : select(c.id!, true)
+                        selection ? toggleChecked(c.id!, posterIds, e.shiftKey) : select(c.id!)
                       }
                       className="block w-full rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                     >
@@ -732,66 +698,6 @@ export default function CollectionsGallery({
                 ))}
               </div>
             </section>
-          ) : selected ? (
-            <CollectionDetail
-              key={selected.id}
-              spec={selected}
-              actions={
-                selectMode ? undefined : (
-                  <>
-                    <Button size="sm" onClick={() => edit(selected)}>
-                      <Pencil size={14} /> {t("Edit collection")}
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => edit(selected, "artwork")}>
-                      <LayoutGrid size={14} /> {t("Artwork")}
-                    </Button>
-                    <AddToPageButton spec={selected} variant="button" />
-                    <PluginActionMenu
-                      slot="actionMenu.collection"
-                      recordId={String(selected.id)}
-                      onRefresh={() => void collections.reload()}
-                      label={t("Collection actions")}
-                      items={[
-                        {
-                          key: "duplicate",
-                          label: t("Duplicate"),
-                          icon: Copy,
-                          onSelect: () => duplicate(selected),
-                        },
-                        {
-                          key: "rebuild",
-                          label: t("Rebuild now"),
-                          icon: RefreshCw,
-                          disabled: busy,
-                          onSelect: () => void act(selected, "rebuild"),
-                        },
-                        { key: "sep", separator: true as const },
-                        ...(selected.builtIn && selected.id?.startsWith("ether-row-")
-                          ? [
-                              {
-                                key: "reset-built-in",
-                                label: t("Reset to Ether’s default"),
-                                icon: Undo2,
-                                disabled: busy,
-                                onSelect: () => void resetBuiltIn(selected),
-                              },
-                            ]
-                          : [
-                              {
-                                key: "delete",
-                                label: t("Delete"),
-                                icon: Trash2,
-                                danger: true,
-                                disabled: busy || selected.builtIn,
-                                onSelect: () => void act(selected, "delete"),
-                              },
-                            ]),
-                      ]}
-                    />
-                  </>
-                )
-              }
-            />
           ) : (
             <EmptyState
               icon={<Layers />}
@@ -811,6 +717,74 @@ export default function CollectionsGallery({
           )
         }
       />
+      {active && selected && !selectMode ? (
+        <Drawer
+          open
+          onClose={() => select()}
+          title={previewLabel}
+          documentTitle={selected.name}
+          size="2xl"
+          bodyClassName="overflow-y-auto p-0"
+        >
+          <CollectionDetail
+            key={selected.id}
+            spec={selected}
+            actions={
+              <>
+                <Button size="sm" onClick={() => edit(selected)}>
+                  <Pencil size={14} /> {t("Edit collection")}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => edit(selected, "artwork")}>
+                  <LayoutGrid size={14} /> {t("Artwork")}
+                </Button>
+                <AddToPageButton spec={selected} variant="button" />
+                <PluginActionMenu
+                  slot="actionMenu.collection"
+                  recordId={String(selected.id)}
+                  onRefresh={() => void collections.reload()}
+                  label={t("Collection actions")}
+                  items={[
+                    {
+                      key: "duplicate",
+                      label: t("Duplicate"),
+                      icon: Copy,
+                      onSelect: () => duplicate(selected),
+                    },
+                    {
+                      key: "rebuild",
+                      label: t("Rebuild now"),
+                      icon: RefreshCw,
+                      disabled: busy,
+                      onSelect: () => void act(selected, "rebuild"),
+                    },
+                    { key: "sep", separator: true as const },
+                    ...(selected.builtIn && selected.id?.startsWith("ether-row-")
+                      ? [
+                          {
+                            key: "reset-built-in",
+                            label: t("Reset to Ether’s default"),
+                            icon: Undo2,
+                            disabled: busy,
+                            onSelect: () => void resetBuiltIn(selected),
+                          },
+                        ]
+                      : [
+                          {
+                            key: "delete",
+                            label: t("Delete"),
+                            icon: Trash2,
+                            danger: true,
+                            disabled: busy || selected.builtIn,
+                            onSelect: () => void act(selected, "delete"),
+                          },
+                        ]),
+                  ]}
+                />
+              </>
+            }
+          />
+        </Drawer>
+      ) : null}
       <DescribeDialog
         open={describe}
         onClose={() => setDescribe(false)}

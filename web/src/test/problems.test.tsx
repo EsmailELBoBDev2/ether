@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { healthVerdict } from "../components/HealthPill";
 import { problemsHealth } from "../lib/health";
 import type { Problem } from "../lib/problems";
+import { decisionErrorSummary } from "../lib/quality-fallback";
 import { setMockAgentEnabled } from "../mock/extend/agent";
 import { calls, renderApp, settleUi } from "./harness";
 
@@ -92,7 +93,7 @@ describe("Problems page", () => {
     const { fake } = renderApp("/problems", { problems: [outage] });
     const list = await screen.findByRole("list", { name: "Problems" });
     const row = within(list).getByRole("button", { name: /Indexer NZBGeek is down/ });
-    expect(within(row).getByText("No playable release available yet")).toBeInTheDocument();
+    expect(within(row).getByText(decisionErrorSummary(outage.lastError))).toBeInTheDocument();
     expect(within(row).getByText("Sources")).toBeInTheDocument();
     expect(within(row).getByText("3 times")).toBeInTheDocument();
     expect(within(row).getByText("2 viewers affected")).toBeInTheDocument();

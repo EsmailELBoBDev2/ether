@@ -45,6 +45,17 @@ func (s *session) canRaceFallback(cands []core.Release, next, running int) bool 
 
 type verifiedAlternatesKey struct{}
 
+const plexColdAlternateFetchBudget = 4 * time.Second
+
+func coldAlternateFetchContext(ctx context.Context, s *session, alt core.Release, hasNext bool) (context.Context, context.CancelFunc) {
+	if hasNext && s.caps.Protocol == "plex" && alt.Protocol == core.ProtocolTorrent && !alt.OpensOnDemand() {
+		// Leave time for the other candidates and their probes during the
+		// client's source wait. A sole candidate keeps the usual open budget.
+		return context.WithTimeout(ctx, plexColdAlternateFetchBudget)
+	}
+	return ctx, func() {}
+}
+
 func verifiedAlternate(ctx context.Context, alt core.Release) []byte {
 	payloads, _ := ctx.Value(verifiedAlternatesKey{}).(map[string][]byte)
 	return payloads[alt.ID]
@@ -54,7 +65,11 @@ func (m *Manager) fetchAlternate(ctx context.Context, alt core.Release, fetch fu
 	if payload := verifiedAlternate(ctx, alt); len(payload) > 0 {
 		return payload, nil
 	}
-	return fetch(core.WithDebridFailover(ctx), alt)
+	ctx = core.WithDebridFailover(ctx)
+	if alt.Protocol == core.ProtocolTorrent {
+		ctx = core.WithDebridPlaybackDeadline(ctx, time.Now().Add(2*time.Second))
+	}
+	return fetch(ctx, alt)
 }
 
 type tentativeStartupProbeKey struct{}
@@ -328,7 +343,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				continue
 			}
 		}
-		if len(remaining) > 0 && s.compareFallbackQuality(remaining[0], alt) < 0 ||
+		if len(remaining) > 0 && s.compareFallbackQuality(remaining[0], alt) < 0 && len(verifiedAlternate(openCtx, alt)) == 0 ||
 			maxBudget > 0 && len(cands) >= maxBudget {
 			remaining = append(remaining, alt)
 			continue
@@ -360,13 +375,16 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 	rctx, cancel := context.WithCancel(core.WithIndexerPurpose(openCtx, core.IndexerPurposePlayback))
 	results := make(chan initialRaceResult, len(cands))
 	altSel, altFallback := s.alternateMeta()
+	hasNext := len(cands)+len(remaining) > 1
 	next, running := 0, 0
 	launch := func() {
 		alt := cands[next]
 		next++
 		running++
 		go func() {
-			nzb, err := m.fetchAlternate(rctx, alt, m.deps.FetchNZB)
+			fetchCtx, cancelFetch := coldAlternateFetchContext(rctx, s, alt, hasNext)
+			nzb, err := m.fetchAlternate(fetchCtx, alt, m.deps.FetchNZB)
+			cancelFetch()
 			if err != nil {
 				results <- initialRaceResult{alt: alt, err: err, fetch: true}
 				return
@@ -536,7 +554,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 		out.failed = append(out.failed, r.alt.ID)
 		if r.audioReject {
 			out.audioRejected = append(out.audioRejected, r.alt)
-		} else if !errors.Is(r.err, core.ErrReleaseIdentity) && !errors.Is(r.err, core.ErrVersionUnavailable) {
+		} else if !errors.Is(r.err, core.ErrReleaseIdentity) && !errors.Is(r.err, core.ErrVersionUnavailable) && !errors.Is(r.err, context.DeadlineExceeded) && !errors.Is(r.err, core.ErrDebridThrottled) {
 			out.staleFailed = append(out.staleFailed, r.alt.ID)
 		}
 		if !errors.Is(r.err, core.ErrWrongContent) {

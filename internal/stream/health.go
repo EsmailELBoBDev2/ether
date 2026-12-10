@@ -100,6 +100,25 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	b := &builder{e: e, rel: rel, prio: healthPriority(ctx)}
 	cands := b.candidates(rel.files)
 
+	needsIdentification := b.shouldProbe(cands)
+	if !needsIdentification && len(cands) > 0 {
+		// All possible layouts already have gaps in their listed volumes.
+		// No header, PAR2 or article download can replace a missing NZB file.
+		gap := b.archiveGap(cands[0])
+		if gap != nil {
+			allIncomplete := true
+			for _, c := range cands[1:] {
+				if b.archiveGap(c) == nil {
+					allIncomplete = false
+					break
+				}
+			}
+			if allIncomplete && len(b.unknownFilesExcept(nil, 1)) == 0 {
+				return false, gap
+			}
+		}
+	}
+
 	// STAT the likely main candidate while its headers are inspected.
 	type statResult struct {
 		files    []*postedFile
@@ -119,7 +138,6 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 			}()
 		})
 	}
-	needsIdentification := b.shouldProbe(cands)
 	earlySample := len(cands) > 0 && !needsIdentification && b.archiveGap(cands[0]) == nil
 	if earlySample {
 		startSample(cands[0].files)

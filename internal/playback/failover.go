@@ -625,7 +625,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			}
 			resolveCtx := context.WithValue(ctx, verifiedAlternatesKey{}, verifiedAlternates)
 			if len(tried) > 0 {
-				resolveCtx = core.WithDebridFailover(resolveCtx)
+				resolveCtx = context.WithValue(core.WithDebridFailover(resolveCtx), initialAlternateSearchKey{}, true)
 			}
 			if continuing {
 				resolveCtx = core.WithValidationPass(resolveCtx, continuation, morePasses == maxMoreCandidatePasses)
@@ -1156,6 +1156,8 @@ func (m *Manager) nextResolution(ctx context.Context, s *session, tried []string
 	return m.nextResolutionTracking(ctx, s, &tried, nil, alternates, searchAllAlternates)
 }
 
+type initialAlternateSearchKey struct{}
+
 type alternateSearch uint8
 
 const (
@@ -1250,7 +1252,13 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				return nil, err
 			}
 			budget.charge()
-			nzb, err := m.fetchAlternate(ctx, alt, fetch)
+			fetchCtx := ctx
+			cancelFetch := func() {}
+			if ctx.Value(initialAlternateSearchKey{}) == true {
+				fetchCtx, cancelFetch = coldAlternateFetchContext(ctx, s, alt, i+1 < len(alternates))
+			}
+			nzb, err := m.fetchAlternate(fetchCtx, alt, fetch)
+			cancelFetch()
 			if err != nil {
 				if alt.OpensOnDemand() && (errors.Is(err, core.ErrPreparing) || errors.Is(err, context.Canceled)) {
 					return nil, err
@@ -1274,7 +1282,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 					// A later resolve may answer ErrNotAvailable and hide this.
 					noteTransientSearch(ctx)
 				}
-				if isSlot && !errors.Is(err, releasehealth.ErrBlocked) {
+				if isSlot && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, core.ErrDebridThrottled) {
 					m.noteStaleRelease(s.ident.key, alt.ID, s.title, "", err.Error())
 				}
 				// A fresh Resolve must not retry a link that just failed.

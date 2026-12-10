@@ -498,7 +498,7 @@ func (c *candidateCheck) wait(ctx context.Context) validation {
 		// Preserve any already-fetched NZB and healthChecked state so
 		// lastResort can play an inconclusive Usenet check after a timeout,
 		// while reporting ctx.Err() when c.cancel() stopped the check.
-		if res.err == nil || errors.Is(res.err, context.Canceled) {
+		if res.err == nil || errors.Is(res.err, context.Canceled) && !errors.Is(res.err, core.ErrSourceLayoutUnknown) {
 			res.err = ctx.Err()
 		}
 		return res

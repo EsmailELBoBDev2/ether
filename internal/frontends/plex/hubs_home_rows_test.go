@@ -444,7 +444,11 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 		if got := hubIDs(t, f.get(t, "/hubs/continueWatching?"+projection, headers...).Body.Bytes()); len(got) != 0 {
 			t.Errorf("%s returned a second Continue Watching deck: %v", product, got)
 		}
-		promoted := "/hubs/promoted?" + projection + "&pinnedContentDirectoryID=1&count=20&excludeContinueWatching=1"
+		home := projection + "&pinnedContentDirectoryID=1,2&count=20"
+		if got := hubIDs(t, f.get(t, "/hubs/continueWatching?"+home, headers...).Body.Bytes()); len(got) != 0 {
+			t.Errorf("%s returned a standalone Continue Watching deck with explicit pins: %v", product, got)
+		}
+		promoted := "/hubs/promoted?" + home + "&excludeContinueWatching=1"
 		if got := hubIDs(t, f.get(t, promoted, headers...).Body.Bytes()); !slices.Equal(got, []string{"home.trending@1", "home.continue"}) {
 			t.Errorf("%s promoted hubs = %v", product, got)
 		}

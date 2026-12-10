@@ -1093,6 +1093,17 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	mc := hubContainer()
 	sec := Section{}
 	raw := s.homeContinueDirectory(r, pr)
+	// Use the original directory to recognize the split Home request. An
+	// explicit pin list clears raw so ordinary item reads span the whole Home.
+	q := r.URL.Query()
+	if (raw != "" || strings.TrimSpace(q.Get("pinnedContentDirectoryID")) != "") && s.movedHomeContinue(ctx, r, pr) {
+		requested := q.Get("contentDirectoryID")
+		ids, _ := parseContentDirectories(requested)
+		if slices.Contains(ids, s.firstPinnedSectionID(pr.User, requested)) {
+			s.write(w, r, mc)
+			return
+		}
+	}
 	if raw != "" {
 		var allowed []Section
 		seen := map[int]bool{}
@@ -1110,15 +1121,6 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 			} else {
 				writeHTTPError(w, http.StatusNotFound)
 			}
-			return
-		}
-		// The promoted Home response owns this deck when Continue Watching
-		// has a later saved slot. Return an empty provider contribution so
-		// the TV app does not also add it to its global first row.
-		ids, _ := parseContentDirectories(raw)
-		first := s.firstPinnedSectionID(pr.User, raw)
-		if slices.Contains(ids, first) && s.movedHomeContinue(ctx, r, pr) {
-			s.write(w, r, mc)
 			return
 		}
 		if len(allowed) == 1 {

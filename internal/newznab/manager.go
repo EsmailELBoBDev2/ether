@@ -477,13 +477,22 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 			var res []core.Release
 			var err error
 			ctx, partial := core.WithSourcePartial(ctx)
-			slotArrived, flush := arrived, func() {}
+			var slotArrived func([]core.Release)
+			flush := func() {}
+			if arrived != nil {
+				slotArrived = func(batch []core.Release) {
+					if cl.Config().Enabled {
+						arrived(batch)
+					}
+				}
+			}
 			if arrived != nil && cfg.IsAddon() && core.HasIndexerStatusObserver(ctx) {
 				// An add-on answers in one piece. Its rows follow its status,
 				// so a caller that stops on the first rows already knows
 				// whether the source called its answer partial.
 				var held [][]core.Release
 				var heldMu sync.Mutex
+				publish := slotArrived
 				slotArrived = func(batch []core.Release) {
 					heldMu.Lock()
 					held = append(held, batch)
@@ -493,7 +502,7 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 					heldMu.Lock()
 					defer heldMu.Unlock()
 					for _, batch := range held {
-						arrived(batch)
+						publish(batch)
 					}
 				}
 			}

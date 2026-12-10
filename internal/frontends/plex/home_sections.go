@@ -664,8 +664,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	dirIDs, wantPlaylists := parseContentDirectories(rawDir)
 	allowedSecs := s.allowedContentSections(pr.User, dirIDs)
 	composed := s.designerPageActive()
+	splitHome := splitContinueHomeScope(pr, q)
 	pinIndependentHome := composed && designerHomeClient(pr) &&
-		(q.Has("pinnedContentDirectoryID") || rawDir == "" && q.Has("contentDirectoryID"))
+		(splitHome || q.Has("pinnedContentDirectoryID") || rawDir == "" && q.Has("contentDirectoryID"))
 	if len(allowedSecs) == 0 && !wantPlaylists && !(pinIndependentHome && rawDir == "") {
 		return homeBuild{mc: hubContainer()}
 	}
@@ -673,6 +674,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	shelves := promotedOnly && perDirectory && len(allowedSecs) == 1 && isVideoSection(allowedSecs[0]) && !wantPlaylists && s.wantsCollectionShelves(pr)
 	rawPinned := strings.TrimSpace(q.Get("pinnedContentDirectoryID"))
 	pinned := rawPinned
+	if splitHome && !q.Has("pinnedContentDirectoryID") {
+		pinned = rawDir
+	}
 	if shelves && pinned == "" {
 		pinned = s.defaultPinnedDirectories(pr.User)
 	}
@@ -752,9 +756,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 	firstSec := s.firstPinnedSectionID(pr.User, pinned)
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
-	promoteContinue := promotedOnly && composed && !shelves &&
-		rawPinned != "" && firstSec != 0 &&
-		s.movedHomeContinue(ctx, r, pr)
+	promoteContinue := splitHome && composed && !shelves && firstSec != 0 && s.movedHomeContinue(ctx, pr)
 	includeContinue := false
 	// A hidden progress row still claims its Designer slot, matching /hubs.
 	if (!excludeContinue || composed) && firstSec != 0 {
@@ -1271,6 +1273,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 		}
 	}
+	if promoteContinue {
+		projectMovedHomeRows(mc.Hub, served)
+	}
 	if composed && selected != nil {
 		mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool {
 			id := row.HubIdentifier
@@ -1280,16 +1285,6 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 			return !selected[id] && !selected[producerID] && !selected[layoutIDs[producerID]]
 		})
-	}
-	if promoteContinue {
-		for i, row := range mc.Hub {
-			if row.HubIdentifier == "home.continue" {
-				mc.Hub[i] = projectMovedContinue(row)
-				if hub, ok := served[row.HubIdentifier]; ok {
-					served[movedContinueHubID] = hub
-				}
-			}
-		}
 	}
 	pageScopedHubs(pr, mc)
 	buildSec := onlySection

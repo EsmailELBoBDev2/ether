@@ -410,8 +410,8 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 	defer engine.Close()
 	audience := core.Audience{Mode: core.AudienceEveryone}
 	page := core.RowPage{Key: core.PageHome, ListOrder: true, Rows: []core.Row{
-		{Source: core.RowSource{Kind: personalize.KindTrending}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Audience: audience}},
-		{Source: core.RowSource{Kind: personalize.KindContinue}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Audience: audience}},
+		{Source: core.RowSource{Kind: personalize.KindTrending}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: audience}},
+		{Source: core.RowSource{Kind: personalize.KindContinue}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: audience}},
 	}}
 	if page, err = engine.SavePage(t.Context(), page); err != nil {
 		t.Fatal(err)
@@ -467,6 +467,20 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 			row.Metadata[0].RatingKey != fightClub.Key.String() || row.Metadata[0].ViewOffset != resume.ViewOffset.Milliseconds() {
 			t.Fatalf("%s did not return the ordinary shelf with the expected resume card", product)
 		}
+		// lab.15 logged this pins-only Home form. A request without
+		// projection flags still needs the ordinary shelf and an empty deck.
+		for _, query := range []string{"?pinnedContentDirectoryID=1", "", "?contentDirectoryID=1&excludeContinueWatching=1"} {
+			if got := hubIDs(t, f.get(t, "/hubs/promoted"+query, headers...).Body.Bytes()); len(got) < 2 || got[1] != movedContinueHubID {
+				t.Errorf("%s promoted hubs %q = %v", product, query, got)
+			}
+			if got := hubIDs(t, f.get(t, "/hubs/continueWatching"+query, headers...).Body.Bytes()); len(got) != 0 {
+				t.Errorf("%s native deck %q = %v", product, query, got)
+			}
+		}
+		if got := hubIDs(t, f.get(t, "/hubs/promoted?pinnedContentDirectoryID=1&identifier="+movedContinueHubID, headers...).Body.Bytes()); !slices.Equal(got, []string{movedContinueHubID}) {
+			t.Errorf("%s selected shelf = %v", product, got)
+		}
+
 		if got := hubIDs(t, f.get(t, "/hubs/continueWatching?contentDirectoryID=1", headers...).Body.Bytes()); !slices.Equal(got, []string{"continueWatching"}) {
 			t.Errorf("%s dedicated refresh hubs = %v", product, got)
 		}

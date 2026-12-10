@@ -790,6 +790,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		hubs = append(hubs, source.CollectionCardHubs(ctx, pr.User, hc, count)...)
 	}
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
+	promoteContinue := composed && s.movedHomeContinue(ctx, pr)
 	candidateSelection := selected
 	if composed {
 		candidateSelection = nil
@@ -877,9 +878,11 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	rows, served := assembly.Rows(hubs, includeContinue, filterPromoted, true, frontend.HomePurpose)
 	if excludeContinue && composed {
 		rows = slices.DeleteFunc(rows, func(row model.Hub) bool {
-			return row.HubIdentifier == "home.continue" || row.HubIdentifier == "home.ondeck"
+			return row.HubIdentifier == "home.ondeck" || (!promoteContinue && row.HubIdentifier == "home.continue")
 		})
-		delete(served, "home.continue")
+		if !promoteContinue {
+			delete(served, "home.continue")
+		}
 		delete(served, "home.ondeck")
 	}
 	mc.Hub = stableHomeHubs(pr, rows)
@@ -892,6 +895,9 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 			if promotedOnly {
 				mc.Hub[i].Promoted = model.Ptr(true)
 			}
+		}
+		if promoteContinue {
+			projectMovedHomeRows(mc.Hub, served)
 		}
 		if selected != nil {
 			mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return !selected[row.HubIdentifier] })
@@ -1093,16 +1099,10 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	mc := hubContainer()
 	sec := Section{}
 	raw := s.homeContinueDirectory(r, pr)
-	// Use the original directory to recognize the split Home request. An
-	// explicit pin list clears raw so ordinary item reads span the whole Home.
 	q := r.URL.Query()
-	if (raw != "" || strings.TrimSpace(q.Get("pinnedContentDirectoryID")) != "") && s.movedHomeContinue(ctx, r, pr) {
-		requested := q.Get("contentDirectoryID")
-		ids, _ := parseContentDirectories(requested)
-		if slices.Contains(ids, s.firstPinnedSectionID(pr.User, requested)) {
-			s.write(w, r, mc)
-			return
-		}
+	if (splitContinueHomeScope(pr, q) || !q.Has("contentDirectoryID")) && s.movedHomeContinue(ctx, pr) {
+		s.write(w, r, mc)
+		return
 	}
 	if raw != "" {
 		var allowed []Section
@@ -1176,23 +1176,26 @@ func (s *Server) homeContinueDirectory(r *http.Request, pr *Request) string {
 	return q.Get("contentDirectoryID")
 }
 
-// handleContinueWatchingItems is the flat item list of Continue Watching
-// for both native and ordinary shelves.
-func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Request) {
+func (s *Server) continueWatchingItems(v cwVariant) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.handleContinueWatchingItems(w, r, v)
+	}
+}
+
+// handleContinueWatchingItems is the flat item list used to refresh
+// Continue Watching shelves.
+func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Request, v cwVariant) {
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
 	raw := r.URL.Query().Get("contentDirectoryID")
-	if r.URL.Path == "/hubs/continueWatching/items" || r.URL.Path == "/hubs/home/continueWatching" || r.URL.Path == movedContinueItemURL {
+	if v != cwSection {
 		raw = s.homeContinueDirectory(r, pr)
 	}
 	if raw != "" && len(parseSectionList(raw)) == 0 {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	v, sec := cwGlobal, Section{}
-	if r.URL.Path == "/hubs/home/continueWatching" || r.URL.Path == movedContinueItemURL {
-		v = cwHome
-	}
+	var sec Section
 	if chi.URLParam(r, "section") != "" {
 		var ok bool
 		if sec, ok = s.sectionParam(w, r); !ok {
@@ -1202,7 +1205,6 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 			s.catchUpContinueItems(w, r, sec)
 			return
 		}
-		v = cwSection
 	}
 	if v != cwSection && !s.homeContinueEnabled(ctx, pr) {
 		writeHTTPError(w, http.StatusNotFound)
@@ -1299,6 +1301,10 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/library/metadata/") {
 			id = q.Get("etherHub")
 		}
+	}
+	if id == movedContinueHubID {
+		s.handleContinueWatchingItems(w, r, cwHome)
+		return
 	}
 	count := countParam(r, 50)
 	if pr.HasPage {

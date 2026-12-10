@@ -603,12 +603,7 @@ export default function Cache() {
                   </Button>
                 </div>
               )}
-              <SettingsSection
-                title={t("Opening & playback warming")}
-                description={t(
-                  "Prepare small windows before and during playback so streams start and seek without waiting on providers.",
-                )}
-              >
+              <SettingsSection title={t("Opening & playback warming")}>
                 <SettingsRow
                   setting="allow-opening-and-resume-warming"
                   title={
@@ -616,9 +611,7 @@ export default function Cache() {
                       {t("Allow opening and resume warming")}
                     </label>
                   }
-                  description={t(
-                    "Let Ether fetch small windows before Play. Turn off for strictly on-demand media.",
-                  )}
+
                   control={
                     <Switch
                       id="cache-allow-warming"
@@ -825,12 +818,7 @@ export default function Cache() {
                 </MoreOptions>
               </SettingsSection>
 
-              <SettingsSection
-                title={t("Managed local shelf")}
-                description={t(
-                  "Proactively fill a dedicated part of your cache from the local catalogue using your sources and release rules.",
-                )}
-              >
+              <SettingsSection title={t("Managed local shelf")}>
                 <SettingsRow
                   setting="preload-movies-and-tv"
                   title={<label htmlFor="cache-preload-enabled">{t("Preload movies & TV")}</label>}
@@ -1327,11 +1315,6 @@ export default function Cache() {
                       )}
                     </p>
                   )}
-                  <p className="border-t border-border px-5 py-3 text-[10px] text-fg-subtle">
-                    {t(
-                      "Scores rank cache candidates, not predicted viewing probabilities. TV windows taper by episode distance. Selection does not guarantee source availability.",
-                    )}
-                  </p>
                 </section>
               </div>
             </div>
@@ -1369,8 +1352,7 @@ export default function Cache() {
         size="lg"
         footer={
           editor === "profiles" ? (
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-fg-muted">{t("1 / Choose a starting point")}</span>
+            <div className="flex items-center justify-end gap-3">
               <Button
                 disabled={!profileChoice}
                 onClick={() => {
@@ -1405,16 +1387,6 @@ export default function Cache() {
       >
         {editor === "profiles" ? (
           <div className="space-y-4">
-            <p className="text-sm leading-relaxed text-fg-muted">
-              {t(
-                "Pick a starting point, then review the budget and behavior. Nothing changes until you save.",
-              )}
-            </p>
-            <p className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs text-fg-muted">
-              {t(
-                "Cinema node and Edge library enable full movie and episode preloading. All sizes and limits can be customized in the next step.",
-              )}
-            </p>
             <CachePresetCards selected={profileChoice?.key ?? null} onSelect={setProfileChoice} />
           </div>
         ) : (
@@ -1431,11 +1403,6 @@ export default function Cache() {
                   <ArrowLeft size={14} /> {t("Back to presets")}
                 </Button>
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-fg-muted">
-                {t(
-                  "Choose a different preset at any time, then customize storage and retention here. Preloading options live on the Preloading tab.",
-                )}
-              </p>
             </div>
             {error ? <ErrorPanel error={error} /> : null}
             <section aria-label={t("Cache storage")} className="space-y-3">

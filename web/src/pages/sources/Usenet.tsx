@@ -33,7 +33,6 @@ import { useAsync } from "../../lib/hooks";
 import type { EtherConfig, UsenetProvider } from "../../lib/types";
 import { environmentLockNote } from "../settings/SchemaForm";
 import { groupTiers, nextPriority, reprioritize, sortTiers } from "./usenet-tiers";
-import { ReleaseHealthSettings } from "./ReleaseHealthSettings";
 import { PluginSourceCards, SourceCard, usenetFix } from "./cards";
 import {
   BoolRow,
@@ -679,16 +678,6 @@ export function UsenetProviders({
           />
         ) : null}
       </Section>
-
-      <ReleaseHealthSettings
-        saved={cfg.releaseHealth}
-        operatorLists={config.data?.environment?.operatorReleaseBlocklistUrls}
-        operatorHub={config.data?.environment?.operatorReleaseHealthHubUrl}
-        operatorDefaults={config.data?.environment?.operatorReleaseHealthDefaults}
-        listsLocked={config.data?.environment?.releaseBlocklistUrls}
-        hubLocked={config.data?.environment?.releaseHealthHubUrl}
-        onSaved={config.reload}
-      />
 
       <PluginSourceCards classes={["usenet"]} sectionTitle={t("Usenet plugins")} />
 

@@ -885,13 +885,11 @@ export function IndexerList({
         </>
       ) : (
         <SiteDefinitions
-          cfg={cfg}
           definitions={definitions}
           definitionsError={sites.error}
           inUse={inUse}
           onAdd={addSite}
           onUpload={() => setUploading("install")}
-          onConfigSaved={() => config.reload()}
           onDefinitionsChanged={notifyDefinitionsChanged}
         />
       )}

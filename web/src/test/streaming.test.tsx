@@ -34,7 +34,7 @@ async function pick(scope: HTMLElement, label: string, ...options: string[]) {
 
 describe("Sources", () => {
   it("shows operator release-health defaults and saves only the switch the owner changes", async () => {
-    const { fake } = renderApp("/sources/usenet", { hostedHealth: true });
+    const { fake } = renderApp("/services/release-health", { hostedHealth: true });
     const lookup = await screen.findByRole(
       "switch",
       { name: "Look up releases before playback" },

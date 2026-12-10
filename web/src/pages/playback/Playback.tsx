@@ -1,13 +1,11 @@
 import * as S from "../settings/schema";
 import { useMemo } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ConfigSection } from "../../components/ConfigSection";
-import { SectionHeading } from "../../components/feedback";
 import { DomainPage, SubtabNav, useRouteTab } from "../../components/layout";
-import { localized, t, tx } from "../../i18n";
+import { localized, t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
-import { settingHref } from "../../components/SettingFocus";
 import { DeviceCapabilities } from "./Devices";
 import {
   HardwareStatus,
@@ -22,9 +20,6 @@ import { HouseholdAudio } from "./HouseholdAudio";
 import { Prerolls } from "./Prerolls";
 import { SubtitleTiming } from "./SubtitleTiming";
 import { DiscMenus } from "./DiscMenus";
-
-/** Where subtitle providers are set up: their group of cards in Integrations. */
-const SUBTITLE_PROVIDERS_HREF = settingHref("/services/overview", "subtitle-providers");
 
 const TABS = localized(
   () =>
@@ -177,14 +172,6 @@ export default function Playback() {
         />
       ) : null}
       {tab === "devices" ? <DeviceCapabilities /> : null}
-      {tab === "prerolls" ? (
-        <SectionHeading
-          title={t("Before the feature")}
-          description={t(
-            "What plays before a movie or episode starts: your pre-rolls and cinema trailers.",
-          )}
-        />
-      ) : null}
       <ConfigSection
         hidden={tab !== "prerolls"}
         configKey="extras"
@@ -217,39 +204,11 @@ export default function Playback() {
       {tab === "audio" || tab === "subtitles" ? (
         <HouseholdAudio part={tab} hidden={tab === "subtitles" && subtitlesPart === "timing"} />
       ) : null}
-      {tab === "subtitles" && subtitlesPart === "settings" ? (
-        <p className="max-w-3xl text-sm text-fg-muted">
-          {tx(
-            "Missing subtitles are downloaded from the subtitle providers you set up in {link}.",
-            {
-              link: (
-                <Link to={SUBTITLE_PROVIDERS_HREF} className="font-medium text-primary underline">
-                  {t("Integrations")}
-                </Link>
-              ),
-            },
-          )}
-        </p>
-      ) : null}
       <ConfigSection
         hidden={tab !== "subtitles" || subtitlesPart !== "settings"}
         configKey="subtitles"
         groups={SUBTITLE_TRANSLATION}
         label={t("Subtitle translation")}
-        afterGroup={() => (
-          <p className="max-w-3xl text-sm text-fg-muted">
-            {tx("Uses your {model}. Paid hosted services may charge for subtitle translation.", {
-              model: (
-                <Link
-                  to="/services/llm#language-model"
-                  className="font-medium text-primary underline"
-                >
-                  {t("language model in Integrations")}
-                </Link>
-              ),
-            })}
-          </p>
-        )}
       />
       {tab === "subtitles" && subtitlesPart === "timing" ? <SubtitleTiming /> : null}
     </DomainPage>

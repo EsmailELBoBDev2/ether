@@ -305,9 +305,7 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
   return (
     <Section
       title={t("Transcoding hardware")}
-      description={t(
-        "What this machine can use to convert video for devices that can't play it directly.",
-      )}
+
       actions={
         data && !data.error ? (
           <Button variant="secondary" size="sm" disabled={busy} onClick={() => void retest()}>

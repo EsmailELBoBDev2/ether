@@ -1,10 +1,8 @@
-import { MoreOptions } from "../../components/ConfigSection";
 import {
   Alert,
   AlertDescription,
   Badge,
   Button,
-  EmptyState,
   Input,
   SearchSelect,
   SettingsSection,
@@ -13,25 +11,17 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { Download, Plus, RefreshCw, Upload } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { t, tn } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows, MutationError } from "../../components/feedback";
 import { ChipGroup, SecretInput } from "../../components/fields";
-import { SaveBar, useDraft } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
 import { api, ApiError, newId } from "../../lib/api";
 import { formatDate, formatNumber } from "../../lib/format";
-import type {
-  CatalogEntry,
-  EtherConfig,
-  Indexer,
-  IndexerSitesConfig,
-  SiteDefinition,
-  SiteSetting,
-} from "../../lib/types";
-import { BoolRow, TextRow, recordErrors, toastError } from "./form";
+import type { CatalogEntry, Indexer, SiteDefinition, SiteSetting } from "../../lib/types";
+import { BoolRow, TextRow, toastError } from "./form";
 
 /** Sites: indexers Ether searches itself from an installed definition. */
 export function isBuiltin(ix: { kind?: string }) {
@@ -517,16 +507,13 @@ export function UploadDrawer({
  * never listed twice on the page.
  */
 export function SiteDefinitions({
-  cfg,
   definitions,
   definitionsError,
   inUse,
   onAdd,
   onUpload,
-  onConfigSaved,
   onDefinitionsChanged,
 }: {
-  cfg: EtherConfig;
   definitions: SiteDefinition[] | null;
   definitionsError: unknown;
   /** Definition ids configured indexers use. */
@@ -534,38 +521,9 @@ export function SiteDefinitions({
   /** Start a new indexer from an installed definition. */
   onAdd: (def: SiteDefinition) => void;
   onUpload: () => void;
-  onConfigSaved: () => Promise<void> | void;
   onDefinitionsChanged: () => void;
 }) {
-  const saved = useMemo<IndexerSitesConfig>(
-    () => ({
-      definitionsUrl: cfg.indexerSites?.definitionsUrl ?? "",
-      flareSolverrUrl: cfg.indexerSites?.flareSolverrUrl ?? "",
-    }),
-    [cfg.indexerSites?.definitionsUrl, cfg.indexerSites?.flareSolverrUrl],
-  );
-  const { draft, setDraft, dirty, reset } = useDraft<IndexerSitesConfig>(saved);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const [errors, setErrors] = useState<Record<string, string>>({});
   const [updating, setUpdating] = useState(false);
-
-  async function save() {
-    if (!draft) return;
-    setSaving(true);
-    setError(null);
-    setErrors({});
-    try {
-      await api.putSection("indexerSites", draft);
-      toast.success(t("Settings saved"), { description: t("Site definitions") });
-      await onConfigSaved();
-    } catch (e) {
-      setError(e);
-      setErrors(recordErrors(e, "indexerSites."));
-    } finally {
-      setSaving(false);
-    }
-  }
 
   async function update() {
     setUpdating(true);
@@ -606,41 +564,16 @@ export function SiteDefinitions({
     }
   }
 
-  if (!draft) return null;
   const installed = definitions ?? [];
   const fromSource = installed.some((d) => d.source === "source");
-  const used = installed.filter((d) => inUse.has(d.id)).length;
   const unused = installed.filter((d) => !inUse.has(d.id));
   const summary =
     definitions === null
       ? t("Checking installed definitions…")
-      : installed.length === 0
-        ? t(
-            "None installed yet. Upload one, or set a definitions source and pick a site when you add an indexer.",
-          )
-        : used === 0
-          ? tn(installed.length, "{count} definition installed.", "{count} definitions installed.")
-          : used === installed.length
-            ? tn(
-                installed.length,
-                "{count} definition installed, all used by your indexers above.",
-                "{count} definitions installed, all used by your indexers above.",
-              )
-            : tn(
-                installed.length,
-                "{count} definition installed, {used} used by your indexers above.",
-                "{count} definitions installed, {used} used by your indexers above.",
-                { used },
-              );
+      : tn(installed.length, "{count} definition installed.", "{count} definitions installed.");
   return (
     <>
       <SettingsSection title={t("Site definitions")}>
-        {saved.definitionsUrl?.trim() ? null : (
-          <EmptyState
-            icon={<Upload />}
-            title={t("Add a definitions source under More options to search tracker sites")}
-          />
-        )}
         <SettingsRow
           title={t("Installed")}
           description={summary}
@@ -713,47 +646,7 @@ export function SiteDefinitions({
             </ul>
           </SettingsRow>
         ) : null}
-        <MoreOptions
-          setting="site-definitions"
-          label={t("More options: {title}", { title: t("Site definitions") })}
-        >
-          <TextRow
-            setting="definitions-source"
-            label={t("Definitions source")}
-            type="url"
-            value={draft.definitionsUrl ?? ""}
-            placeholder="https://…/definitions/"
-            error={errors.definitionsUrl}
-            help={t(
-              "Optional. A folder of Cardigann-format definitions you trust: a GitHub folder or raw folder URL, a GitHub contents API URL, or a plain list of definition URLs. Ether lists it when you add a site and updates installed definitions from it.",
-            )}
-            onChange={(v) => setDraft({ ...draft, definitionsUrl: v })}
-          />
-          <TextRow
-            setting="flaresolverr"
-            label="FlareSolverr"
-            type="url"
-            value={draft.flareSolverrUrl ?? ""}
-            placeholder="http://localhost:8191"
-            error={errors.flareSolverrUrl}
-            help={t(
-              "Optional. Passes Cloudflare browser challenges for sites that use them. Without it, those sites report that they need FlareSolverr.",
-            )}
-            onChange={(v) => setDraft({ ...draft, flareSolverrUrl: v })}
-          />
-        </MoreOptions>
       </SettingsSection>
-      <SaveBar
-        dirty={dirty}
-        saving={saving}
-        error={error}
-        onSave={save}
-        onDiscard={() => {
-          reset();
-          setError(null);
-          setErrors({});
-        }}
-      />
     </>
   );
 }

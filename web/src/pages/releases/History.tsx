@@ -255,27 +255,17 @@ export function HistoryTab() {
 
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-2xl text-sm text-fg-muted">
-          {key ? (
-            <>
-              {tx("Decisions for {title}.", {
-                title: <span className="font-medium text-fg">{titleName || key}</span>,
-              })}{" "}
-              <button
-                type="button"
-                className="text-primary underline"
-                onClick={() => setParams({})}
-              >
-                {t("Show every title")}
-              </button>
-            </>
-          ) : (
-            t(
-              "Why each release was picked or rejected: profile match, size, custom formats, pins, health checks and failovers.",
-            )
-          )}
-        </p>
+      <div className="flex flex-wrap items-center justify-end gap-3">
+        {key ? (
+          <p className="mr-auto max-w-2xl text-sm text-fg-muted">
+            {tx("Decisions for {title}.", {
+              title: <span className="font-medium text-fg">{titleName || key}</span>,
+            })}{" "}
+            <button type="button" className="text-primary underline" onClick={() => setParams({})}>
+              {t("Show every title")}
+            </button>
+          </p>
+        ) : null}
         <Button variant="outline" size="sm" onClick={() => void state.reload()}>
           <RefreshCw size={14} /> {t("Refresh")}
         </Button>

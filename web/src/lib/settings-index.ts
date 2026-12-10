@@ -243,15 +243,17 @@ export function settingsIndex(): SettingHit[] {
     ...rows("/releases/pinned", `${releases} › ${t("Pinned")}`, [
       ["check-preferred-pins", t("Check preferred pins")],
     ]),
-    ...rows(
-      "/sources/indexers?section=definitions",
-      t("Site definitions"),
-      [
-        ["definitions-source", t("Definitions source")],
-        ["flaresolverr", "FlareSolverr"],
-      ],
-      "site-definitions",
-    ),
+    ...rows("/services/site-definitions", t("Site definitions"), [
+      ["definitions-source", t("Definitions source")],
+      ["flaresolverr", "FlareSolverr"],
+    ]),
+    ...rows("/services/skipdb", t("SkipDB"), [
+      ["look-up-skipdb", t("Look up SkipDB")],
+      ["optional-skipdb-key", t("Optional SkipDB key")],
+    ]),
+    ...rows("/services/release-health", t("Usenet release health"), [
+      ["release-health", t("Usenet release health")],
+    ]),
     // Releases
     ...rows("/releases/profiles", releases, [["source-order", t("Source order")]]),
     ...rows("/releases/check", releases, [["check-quality", t("Who gets what")]]),

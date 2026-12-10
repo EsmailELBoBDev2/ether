@@ -204,9 +204,7 @@ export function Prerolls() {
     <div className="space-y-6">
       <Section
         title={t("Pre-rolls")}
-        description={t(
-          "Your own short videos, played before the feature: a welcome, a seasonal sting, a cinema intro.",
-        )}
+
         actions={
           videoEncode && (
             <>

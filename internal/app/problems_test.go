@@ -117,8 +117,8 @@ func TestProblemsFromAFailedPlayEndToEnd(t *testing.T) {
 	if s := page.Situations[0]; s.Affected.Viewers[0] != "ann" || s.Affected.Titles[0] != "The Matrix" || s.Affected.Devices[0] != "Living Room TV (Plex for LG)" {
 		t.Fatalf("affected = %+v", s.Affected)
 	}
-	if w := call("GET", "/?category=server", "test-owner", ""); !strings.Contains(w.Body.String(), `"situations":[]`) {
-		t.Fatalf("server filter = %s", w.Body)
+	if w := call("GET", "/?category=reports", "test-owner", ""); !strings.Contains(w.Body.String(), `"situations":[]`) {
+		t.Fatalf("reports filter = %s", w.Body)
 	}
 	if w := call("GET", "/?status=bogus", "test-owner", ""); w.Code != 400 {
 		t.Fatalf("bad status = %d", w.Code)

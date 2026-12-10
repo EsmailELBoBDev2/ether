@@ -171,7 +171,7 @@
         },
         {
           "name": "Emby for iOS (web-shell)",
-          "version": "Version unknown",
+          "version": "2.2.59",
           "results": {
             "browse": "unsupported",
             "direct": "unsupported",
@@ -188,7 +188,7 @@
         },
         {
           "name": "Emby for Android phones (web-shell)",
-          "version": "Version unknown",
+          "version": "3.5.79",
           "results": {
             "browse": "unsupported",
             "direct": "unsupported",
@@ -205,7 +205,7 @@
         },
         {
           "name": "Emby for Android TV",
-          "version": "Version unknown",
+          "version": "2.5.03a",
           "results": {
             "browse": "unsupported",
             "direct": "unsupported",

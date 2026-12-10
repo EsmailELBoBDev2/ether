@@ -538,7 +538,7 @@ func (s *Service) notePinSkippedByRouting(ctx context.Context, req core.ResolveR
 		return
 	}
 	p, ok := s.PinFor(req.Title.Key)
-	if !ok || (p.LastStatus == PinRejected && p.LastReason == reason) {
+	if !ok || !pinExcludedByRouting(s.resolverCfg(), p.Release) || (p.LastStatus == PinRejected && p.LastReason == reason) {
 		return
 	}
 	s.notePinForClient(ctx, req.Title.Key, p.Release.ID, PinRejected, reason, clientDisplayName(req.Client))

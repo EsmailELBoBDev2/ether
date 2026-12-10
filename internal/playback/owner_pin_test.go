@@ -71,5 +71,20 @@ func TestOwnerPinSkippedByAlwaysUsenetAllowsUsenetRelease(t *testing.T) {
 		if !h.m.ownerPinAllowsRequest(req, "torrent") && !always {
 			t.Fatalf("usenet first: the pinned release must stay allowed")
 		}
+		if !always {
+			continue
+		}
+		h.m.SetConfig(cfg)
+		h.m.deps.FetchNZB = func(_ context.Context, r core.Release) ([]byte, error) {
+			t.Fatalf("unexpected fetch of %s", r.ID)
+			return nil, nil
+		}
+		backup := core.Release{ID: "usenet-release", Protocol: core.ProtocolUsenet}
+		ctx := context.WithValue(t.Context(), verifiedAlternatesKey{}, map[string][]byte{backup.ID: []byte("verified")})
+		s := &session{title: req.Title, caps: req.Client}
+		res, err := h.m.nextResolution(ctx, s, []string{"failed-usenet"}, []core.Release{torrent, backup})
+		if err != nil || res == nil || res.Release.ID != backup.ID || string(res.NZB) != "verified" {
+			t.Fatalf("expected the verified Usenet backup: %+v %v", res, err)
+		}
 	}
 }

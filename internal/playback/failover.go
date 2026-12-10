@@ -1446,6 +1446,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	if s != nil && (s.user.ID != 0 || s.user.IsOwner || len(s.user.AllowedLibraries) > 0) {
 		ctx = core.WithCatalogViewer(ctx, &s.user)
 	}
+	if !m.sourceAllowedByAlwaysUsenet(res.Release) {
+		return nil, fmt.Errorf("%w: Always Usenet only uses Usenet", core.ErrNotAvailable)
+	}
 	if !m.ownerPinAllows(s, res.Release.ID) {
 		return nil, fmt.Errorf("%w: owner pinned a different release", core.ErrNotAvailable)
 	}

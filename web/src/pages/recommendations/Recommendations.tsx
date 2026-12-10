@@ -24,6 +24,7 @@ import {
   Eye,
   X,
   Library,
+  List,
   Plus,
   RotateCcw,
   Save,
@@ -111,7 +112,7 @@ import {
   rememberRecommendationContext,
 } from "../../lib/recommendations";
 import { RowDrawer, type DrawerState } from "./RowDrawer";
-import { RatingBadge, episodeCaption } from "./RowVisuals";
+import { KindChip, PlacementChip, RatingBadge, VelaOnlyChip, episodeCaption } from "./RowVisuals";
 import { checkLivePreview } from "./previewRatings";
 import { ChildSetup } from "./ChildSetup";
 import { TuningPanel } from "./TuningPanel";
@@ -153,11 +154,13 @@ function InsertGap({
   at,
   onAdd,
   active,
+  compact,
   className,
 }: {
   at: number;
   onAdd: (at: number) => void;
   active?: boolean;
+  compact?: boolean;
   className?: string;
 }) {
   const line = cn(
@@ -167,14 +170,21 @@ function InsertGap({
       : "bg-border-subtle group-hover/gap:bg-primary/50 group-focus-within/gap:bg-primary/50",
   );
   return (
-    <div className={cn("group/gap mt-2 flex h-7 items-center gap-2 px-2", className)}>
+    <div
+      className={cn(
+        "group/gap flex items-center gap-2 px-2",
+        compact ? "h-4" : "mt-2 h-7",
+        className,
+      )}
+    >
       <div className={line} />
       <button
         type="button"
         aria-label={t("Add a row at position {at}", { at })}
         onClick={() => onAdd(at)}
         className={cn(
-          "inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors",
+          "inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors",
+          compact ? "h-4" : "h-7",
           active
             ? "border-primary bg-primary text-primary-fg"
             : "border-dashed border-border bg-bg text-fg-muted hover:border-solid hover:border-primary hover:text-primary focus-visible:border-primary focus-visible:text-primary",
@@ -238,6 +248,7 @@ function hasMissingCollection(row?: PageRow, source?: PageSource): boolean {
 
 function PageRowView({
   item,
+  compact,
   title,
   position,
   pageRow,
@@ -266,6 +277,7 @@ function PageRowView({
   onMoveTo,
 }: {
   item: DisplayRow;
+  compact: boolean;
   title: string;
   position?: number;
   pageRow?: PageRow;
@@ -341,8 +353,22 @@ function PageRowView({
       onSelect: onRemove,
     });
   }
+  if (compact && onPreviewAs && previewAsName) {
+    items.push({
+      key: "preview-as",
+      label: t("Preview as {viewer}", { viewer: previewAsName }),
+      onSelect: onPreviewAs,
+    });
+  }
+  if (compact && onPreviewAt) {
+    items.push({
+      key: "preview-at",
+      label: t("Preview at {when} ›", { when: formatPreviewAt(new Date(row.previewAt!)) }),
+      onSelect: onPreviewAt,
+    });
+  }
   const placeholder = row.emptyReason === "personal";
-  const posters = placeholder ? [] : (row.items ?? []).slice(0, 24);
+  const posters = compact || placeholder ? [] : (row.items ?? []).slice(0, 24);
   const landscape =
     row.present.card === "landscape" ||
     (!row.present.card && (row.kind === "continue" || row.kind === "up-next"));
@@ -361,7 +387,8 @@ function PageRowView({
           onEdit();
       }}
       className={cn(
-        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 py-3 focus:ring-2 focus:ring-primary sm:px-4",
+        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 focus:ring-2 focus:ring-primary sm:px-4",
+        compact ? "py-0.5" : "py-3",
         selected && "ring-2 ring-primary",
         fresh && "border-dashed border-primary/70",
         handle?.isDragging && "shadow-lg ring-2 ring-primary/50",
@@ -369,25 +396,53 @@ function PageRowView({
         slot && "border-primary/60",
       )}
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={cn("flex items-center gap-2", !compact && "flex-wrap")}>
         {draggable && handle ? (
           <DragHandle handle={handle} label={t("Drag to reorder")} className="-ml-1 size-7" />
         ) : null}
-        {!emptySlot ? (
+        {!emptySlot || compact ? (
           <button
             type="button"
             disabled={!pageRow}
             onClick={onEdit}
             aria-label={t("Edit {row}", { row: title })}
-            className="text-left text-sm font-semibold text-fg enabled:hover:underline sm:text-base"
+            title={compact ? title : undefined}
+            className={cn(
+              "min-w-0 truncate text-left text-sm font-semibold text-fg enabled:hover:underline",
+              !compact && "sm:text-base",
+            )}
           >
             {title}
           </button>
         ) : null}
-        {slot ? (
-          <span className="rounded-full bg-primary-subtle px-2 py-0.5 text-xs font-medium text-fg">
+        {slot && (!compact || !emptySlot) ? (
+          <span
+            className={cn(
+              "rounded-full bg-primary-subtle px-2 py-0.5 text-xs font-medium text-fg",
+              compact && "hidden shrink-0 sm:inline",
+            )}
+          >
             {t("Picked by Ether")}
           </span>
+        ) : null}
+        {compact ? (
+          <div className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap md:flex">
+            {!slot ? <KindChip collection={row.kind === "collection"} /> : null}
+            {pageRow ? (
+              <PlacementChip mode={pageRow.placement.mode} position={pageRow.placement.position} />
+            ) : null}
+            {row.present.surface ? <VelaOnlyChip /> : null}
+            {unavailable || missingCollection ? (
+              <span
+                className="max-w-48 truncate text-xs text-fg-muted"
+                title={
+                  missingCollection ? t("Points at a collection that no longer exists") : emptyHint
+                }
+              >
+                {missingCollection ? t("Points at a collection that no longer exists") : emptyHint}
+              </span>
+            ) : null}
+          </div>
         ) : null}
         <div ref={actions} className="ml-auto flex items-center gap-0.5">
           {pageRow ? (
@@ -439,20 +494,21 @@ function PageRowView({
           </Button>
         </form>
       ) : null}
-      {missingCollection ? (
+      {!compact && missingCollection ? (
         <p className="mt-1 flex items-center gap-1 text-xs text-warning">
           <AlertTriangle size={14} aria-hidden="true" />
           {t("Points at a collection that no longer exists")}
         </p>
       ) : null}
-      {!emptySlot &&
+      {!compact &&
+      !emptySlot &&
       ((emptyHint && !missingCollection) || (!slot && personal) || row.present.surface) ? (
         <p className="mt-1 text-xs text-fg-muted">
           {emptyHint ??
             (row.present.surface ? t("Only on Vela") : t("Each viewer sees their own titles"))}
         </p>
       ) : null}
-      {emptySlot || (!unavailable && posters.length > 0) ? (
+      {!compact && (emptySlot || (!unavailable && posters.length > 0)) ? (
         <div
           className={cn(
             "mt-3",
@@ -502,7 +558,7 @@ function PageRowView({
           })}
         </div>
       ) : null}
-      {!emptySlot && ((onPreviewAs && previewAsName) || onPreviewAt) ? (
+      {!compact && !emptySlot && ((onPreviewAs && previewAsName) || onPreviewAt) ? (
         <div className="mt-1 flex flex-wrap gap-3 text-xs">
           {onPreviewAs && previewAsName ? (
             <button type="button" className="text-primary hover:underline" onClick={onPreviewAs}>
@@ -591,6 +647,21 @@ function PageEditor({
   screen: string;
   setScreen: (screen: string) => void;
 }) {
+  const [compact, setCompact] = useState(() => {
+    try {
+      return localStorage.getItem("ether.recommendations.compact") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCompact = () => {
+    setCompact(!compact);
+    try {
+      localStorage.setItem("ether.recommendations.compact", String(!compact));
+    } catch {
+      /* Storage can be unavailable. */
+    }
+  };
   const { locale } = useLocale();
   const workspaceTitle = t("Home Screens");
   const addParam = params.get("add");
@@ -2271,7 +2342,16 @@ function PageEditor({
             ) : null}
           </label>
         </Popover>
-        <div className="ml-auto flex min-w-0 items-center gap-2">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className={cn("h-8 gap-1.5", compact && "bg-primary-subtle text-primary")}
+            aria-pressed={compact}
+            onClick={toggleCompact}
+          >
+            <List size={14} /> {t("Compact")}
+          </Button>
           {previewing ? <Spinner size={12} label={t("Building the page")} /> : null}
           <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={openSettings}>
             <SlidersHorizontal size={14} />
@@ -2548,6 +2628,7 @@ function PageEditor({
         ) : null}
         <PageRowView
           item={item}
+          compact={compact}
           title={title}
           position={item.position}
           pageRow={
@@ -2658,6 +2739,7 @@ function PageEditor({
           {listRows.length > 0 ? (
             <>
               <InsertGap
+                compact={compact}
                 at={1}
                 onAdd={(position) => openAdd(position, 0)}
                 active={drawer?.kind === "add" && drawer.beforeIndex === 0}
@@ -2667,12 +2749,13 @@ function PageEditor({
                 getId={(item) => dragRowKey(item.row)}
                 canDrag={(item) => canReorder && Boolean(rowOf(item.row.rowId))}
                 onReorder={(_next, { from, to }) => moveListRow(from, to)}
-                className="space-y-2"
+                className={compact ? "space-y-0" : "space-y-2"}
                 renderItem={(item, handle, index) => (
                   <>
                     {renderRow(item, index, !isOnPreviewPage(item.row), handle)}
                     {item.row.kind !== FEATURED_BANNER ? (
                       <InsertGap
+                        compact={compact}
                         at={item.position! + 1}
                         onAdd={(position) => openAdd(position, item.index + 1)}
                         active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}

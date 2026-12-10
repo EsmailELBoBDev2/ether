@@ -1037,7 +1037,12 @@ describe("default rows that load slowly", () => {
     ).toBeInTheDocument();
     fireEvent.click(filter);
     expect(screen.getByRole("menuitemradio", { name: "Anime Shows" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitemradio", { name: /^Music$/ })).toBeNull();
+    // The mock server has a Music library supplied by a plugin.
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Music" }));
+    expect(
+      within(collectionsGroup).queryByRole("button", { name: "Edge of Your Seat" }),
+    ).toBeNull();
+    fireEvent.click(filter);
     fireEvent.click(screen.getByRole("menuitemradio", { name: "TV Shows" }));
     expect(
       within(collectionsGroup).queryByRole("button", { name: "Edge of Your Seat" }),

@@ -696,6 +696,7 @@ function durationMs(w: string): number {
 }
 
 export function createFakeServer(opts: FakeOptions = {}) {
+  let portalLogin: { username: string; password: string } | undefined;
   let nextMediaServer = 4;
   let mediaServers = [
     {
@@ -4276,6 +4277,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
   let uploadedPosters = 24;
   async function handle(method: string, url: URL, body: unknown): Promise<Response> {
     const p = url.pathname.replace(/^\/ether\/api/, "");
+    if (method === "POST" && p === "/image/remote") {
+      return new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="96"><rect width="64" height="96" fill="#52525b"/></svg>',
+        { headers: { "Content-Type": "image/svg+xml" } },
+      );
+    }
     if (method === "POST" && p === "/metadata/manual-titles/link-preview") {
       const link = (body as { url?: string }).url ?? "";
       if (!/^https?:\/\//i.test(link)) return err(400, "invalid_title_link", "Invalid URL");
@@ -7032,9 +7039,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           return json({
             ...base,
             state: "installed",
-            enabled: true,
-            locked: true,
-            lockReason: "host",
+            enabled: false,
+            locked: false,
+            hostProvided: true,
             size: 65_011_712,
           });
         if (scenario === "unavailable")
@@ -7049,32 +7056,44 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       case "POST /playback/disc-menus/java": {
         const enabled = (body as { enabled?: boolean } | null)?.enabled === true;
-        bdjOverride = enabled
-          ? {
-              state: "downloading",
-              enabled: true,
-              locked: false,
-              platform: "darwin-arm64",
-              downloaded: 0,
-              downloadSize: 43_143_168,
-            }
-          : bdjFilesInstalled
+        const scenario =
+          opts.bdjState ?? new URL(window.location.href).searchParams.get("bdj") ?? "off";
+        bdjOverride =
+          scenario === "host"
             ? {
                 state: "installed",
-                enabled: false,
+                enabled,
                 locked: false,
+                hostProvided: true,
                 platform: "darwin-arm64",
-                version: "1.3.4-ether.1",
                 size: 65_011_712,
-                canRemove: true,
               }
-            : {
-                state: "off",
-                enabled: false,
-                locked: false,
-                platform: "darwin-arm64",
-                downloadSize: 43_143_168,
-              };
+            : enabled
+              ? {
+                  state: "downloading",
+                  enabled: true,
+                  locked: false,
+                  platform: "darwin-arm64",
+                  downloaded: 0,
+                  downloadSize: 43_143_168,
+                }
+              : bdjFilesInstalled
+                ? {
+                    state: "installed",
+                    enabled: false,
+                    locked: false,
+                    platform: "darwin-arm64",
+                    version: "1.3.4-ether.1",
+                    size: 65_011_712,
+                    canRemove: true,
+                  }
+                : {
+                    state: "off",
+                    enabled: false,
+                    locked: false,
+                    platform: "darwin-arm64",
+                    downloadSize: 43_143_168,
+                  };
         return json(bdjOverride);
       }
       case "POST /playback/disc-menus/java/retry":
@@ -9198,7 +9217,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json({ ok: true, device: "Living Room Apple TV", app: "Jellyfin" });
       }
       if (method === "GET" && sub === "identities")
-        return json({ identities: [{ id: 1, provider: "plex", display: "alice" }] });
+        return json({
+          hasPassword: Boolean(portalLogin),
+          identities: [
+            { id: 1, provider: "plex", display: "alice" },
+            ...(portalLogin ? [{ id: 2, provider: "local", display: portalLogin.username }] : []),
+          ],
+        });
       if (method === "GET" && sub === "devices")
         return json({
           devices: [
@@ -9214,7 +9239,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
         });
       if (sub === "favorite-episode-alert") return json({ enabled: false });
       if (method === "POST" && sub === "invite/redeem") return json({ token: "viewer-grant" });
-      if (method === "POST" && sub === "password") return json({ ok: true });
+      if (method === "POST" && sub === "password") {
+        const { username, password, currentPassword } = body as {
+          username: string;
+          password: string;
+          currentPassword?: string;
+        };
+        if (portalLogin && currentPassword !== portalLogin.password)
+          return err(400, "current_password", "enter your current password");
+        portalLogin = { username, password };
+        return json({ ok: true });
+      }
       if (method === "POST" && sub === "devices/revoke") return json({ ok: true });
     }
     if (seg[0] === "users" && seg[1] && seg[2] === "identities" && method === "GET") {

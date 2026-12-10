@@ -1,3 +1,4 @@
+import { ConsoleAvatar } from "../../components/ConsoleImage";
 import { ProgrammingEditor } from "./ProgrammingEditor";
 import { programmeArtwork } from "./model";
 import { styleCopy } from "./onair/naming";
@@ -6,7 +7,7 @@ import { LookTab } from "./onair/LookTab";
 import { RecipeTab } from "./onair/RecipeTab";
 import { apiFetch } from "../../lib/api";
 import { SubtabNav } from "../../components/layout";
-import { Avatar, Badge, Button, Input, Select, Switch, cn } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Input, Select, Switch, cn } from "@braedonsaunders/appkit-ui";
 import {
   KeyRound,
   Play,
@@ -473,7 +474,7 @@ export function ChannelStudio({
                     options={users.map((u) => ({
                       value: String(u.id),
                       label: u.title || u.username,
-                      icon: <Avatar name={u.title || u.username} src={u.thumb} size={22} />,
+                      icon: <ConsoleAvatar name={u.title || u.username} src={u.thumb} size={22} />,
                     }))}
                   />
                 </>
@@ -1542,7 +1543,7 @@ function ViewerAccess({
                   : "border-border bg-surface hover:border-border-strong",
               )}
             >
-              <Avatar src={user.thumb} name={name} size={30} />
+              <ConsoleAvatar src={user.thumb} name={name} size={30} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-medium text-fg">{name}</span>
                 {reason ? <span className="block text-xs text-fg-muted">{reason}</span> : null}

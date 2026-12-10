@@ -19,7 +19,13 @@ import { Drawer } from "../../../components/Drawer";
 import { ToolbarPicker } from "../../../components/ToolbarPicker";
 import { Segmented } from "../../../components/fields";
 import { t, tn } from "../../../i18n";
-import { apiBlob, apiFetch, sessionXhrSetup, errorMessage } from "../../../lib/api";
+import {
+  apiFetch,
+  consoleImage,
+  consoleImageNeedsFetch,
+  sessionXhrSetup,
+  errorMessage,
+} from "../../../lib/api";
 import { formatBytes } from "../../../lib/format";
 import { studio, type LibraryAsset, type AssetKind } from "../onair/studio-model";
 import { onair } from "../onair/model";
@@ -44,13 +50,14 @@ function usePosterURL(url: string | undefined, enabled: boolean) {
   useEffect(() => {
     setState({ src: "", failed: false });
     if (!enabled || !url) return;
-    if (!url.startsWith("/ether/api/")) {
+    if (!url.startsWith("/ether/api/") && !consoleImageNeedsFetch(url)) {
       setState({ src: url, failed: false });
       return;
     }
     const abort = new AbortController();
     let objectURL = "";
-    void apiBlob(url, abort.signal)
+    void consoleImage(url, abort.signal)
+      .then((response) => response.blob())
       .then((blob) => {
         if (abort.signal.aborted) return;
         if (!blob.size) {
@@ -292,12 +299,11 @@ function Preview({ asset: a, full = false }: { asset: GridAsset; full?: boolean 
   }, [thumbnail]);
   const wantVideoSource =
     ready &&
-    (a.kind === "image"
-      ? full
-      : a.kind !== "video"
-        ? true
-        : localPlayable && (full || hovered || thumbFailed || posterBroken));
-  const preview = useMediaURL(mediaHref, wantVideoSource);
+    a.kind !== "image" &&
+    (a.kind !== "video" || (localPlayable && (full || hovered || thumbFailed || posterBroken)));
+  const media = useMediaURL(mediaHref, wantVideoSource);
+  const { src: image } = usePosterURL(mediaHref, ready && a.kind === "image" && full);
+  const preview = a.kind === "image" ? image : media;
   useEffect(() => {
     if (a.kind !== "font" || !preview) return;
     const face = new FontFace(`library-${a.digest}`, `url(${preview})`);

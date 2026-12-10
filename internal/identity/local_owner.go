@@ -67,7 +67,7 @@ func (l *Local) ResetOwnerPassword(ctx context.Context, username, password strin
 	} else if username == "" {
 		username = "owner"
 	}
-	if err := l.upsertPassword(ctx, id, username, password, true); err != nil {
+	if err := l.upsertPassword(ctx, id, username, password, true, nil); err != nil {
 		if errors.Is(err, core.ErrUnauthorized) {
 			return "", errors.New("the owner or username changed, or the username is already in use")
 		}
@@ -159,18 +159,7 @@ func (g *Grants) ChangeOwnerPassword(ctx context.Context, viewerID int64, curren
 	if !found || old.ViewerID != viewerID {
 		return core.ErrUnauthorized
 	}
-	select {
-	case loginKDFSlots <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	hash, err := func() (string, error) {
-		defer func() { <-loginKDFSlots }()
-		if !verifyPassword(old.Hash, current) {
-			return "", core.ErrUnauthorized
-		}
-		return hashPassword(password)
-	}()
+	hash, err := passwordHashForChange(ctx, old.Hash, current, password)
 	if err != nil {
 		return err
 	}

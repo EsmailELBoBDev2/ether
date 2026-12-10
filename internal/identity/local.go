@@ -97,6 +97,25 @@ func hashPassword(password string) (string, error) {
 	return hashPasswordWith(argonCurrent, password)
 }
 
+// ErrCurrentPassword indicates that the viewer must prove their existing password.
+var ErrCurrentPassword = fmt.Errorf("identity: incorrect current password: %w", core.ErrUnauthorized)
+
+func passwordHashForChange(ctx context.Context, oldHash, current, password string) (string, error) {
+	if len(password) < MinPasswordLength {
+		return "", ErrPasswordTooShort
+	}
+	select {
+	case loginKDFSlots <- struct{}{}:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	defer func() { <-loginKDFSlots }()
+	if oldHash != "" && !verifyPassword(oldHash, current) {
+		return "", ErrCurrentPassword
+	}
+	return hashPassword(password)
+}
+
 func hashPasswordWith(profile argonProfile, password string) (string, error) {
 	if len(password) == 0 || len(password) > 1024 {
 		return "", errors.New("identity: invalid password length")

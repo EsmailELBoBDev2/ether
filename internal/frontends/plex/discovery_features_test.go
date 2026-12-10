@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"github.com/braedonsaunders/ether/internal/artwork"
-	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/discovery"
 	"github.com/braedonsaunders/ether/internal/overlays"
@@ -181,7 +180,7 @@ func TestDiscoveryBackdropResolutionValidator(t *testing.T) {
 	}))
 	defer upstream.Close()
 	imageURL := func(path, size string) string { return upstream.URL + "/" + size + path }
-	f.srv.setImages(artworkservice.NewRemoteCache(1<<20, upstream.Client()))
+	f.srv.setImages(newFixtureArtworkCache(1<<20, upstream.Client()))
 	f.srv.setImageURL(imageURL)
 	overlays := overlays.New(discoveryDB(t), overlays.Options{
 		Images: artwork.NewImages(artwork.ImagesOptions{ImageURL: imageURL, HTTPClient: upstream.Client()}),

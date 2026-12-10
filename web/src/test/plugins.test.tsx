@@ -1,7 +1,7 @@
 import { ConfirmRoot } from "@braedonsaunders/appkit-ui";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invalidateRegistry } from "../lib/extend";
 import { createFakeServer } from "../mock/server";
 import { SetupWizard } from "../pages/libraries/SetupWizard";
@@ -554,14 +554,22 @@ describe("Server › Plugins (WS10a)", () => {
   });
 
   it("replaces card Open in Studio with Configure, keeps Open in Studio in ⋯, moves Limits behind More options, and avoids sliced initials on missing icons", async () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    const failedIcon = "https://broken.example.invalid/404.png";
+    let requestedIcon = false;
     customIntercept = async (url, init) => {
+      if (
+        url.pathname === "/ether/api/image/remote" &&
+        JSON.parse(String(init?.body)).url === failedIcon
+      ) {
+        requestedIcon = true;
+        return new Response(null, { status: 404 });
+      }
       if (url.pathname === "/ether/api/plugins" && (!init?.method || init.method === "GET")) {
         const res = await fakeServer.fetch(url.toString(), init);
         const data = (await res.json()) as { plugins: Record<string, unknown>[] };
         data.plugins = data.plugins.map((p) =>
-          p.id === "community.plutotv.ether"
-            ? { ...p, icon: "https://broken.example.invalid/404.png" }
-            : p,
+          p.id === "community.plutotv.ether" ? { ...p, icon: failedIcon } : p,
         );
         return Response.json(data);
       }
@@ -578,9 +586,8 @@ describe("Server › Plugins (WS10a)", () => {
     const dubConfigure = within(dubCard).getByRole("button", { name: "Configure" });
 
     // A 404 icon falls back to the centred glyph without two-letter initials ("PT"), and cards without icons show no initials ("DL").
-    const brokenImg = plutoCard.querySelector("img");
-    expect(brokenImg).not.toBeNull();
-    fireEvent.error(brokenImg!);
+    await waitFor(() => expect(requestedIcon).toBe(true));
+    expect(plutoCard.querySelector("img")).toBeNull();
     expect(within(plutoCard).queryByText("PT")).toBeNull();
     expect(within(dubCard).queryByText("DL")).toBeNull();
 

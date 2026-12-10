@@ -1,3 +1,4 @@
+import { ConsoleImage } from "../../components/ConsoleImage";
 import { JellyfinWebClient } from "./JellyfinWebClient";
 import { JellyfinWebLook, customCssTooLong } from "./JellyfinWebLook";
 import { VelaDistribution } from "./VelaDistribution";
@@ -150,7 +151,9 @@ function WordmarkImage({
   }, [needsFetch, src]);
   const resolved = needsFetch ? blobUrl : src;
   if (!resolved) return null;
-  return <img src={resolved} alt={alt} width={width} height={height} className={className} />;
+  return (
+    <ConsoleImage src={resolved} alt={alt} width={width} height={height} className={className} />
+  );
 }
 
 function VelaSurfacePreview({

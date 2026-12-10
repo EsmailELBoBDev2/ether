@@ -29,6 +29,22 @@ describe("Cache management", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
+  it("imports releases from a server folder and refreshes the release library", async () => {
+    const { fake } = renderApp("/cache/library");
+    fireEvent.click(await screen.findByRole("button", { name: "Import an existing setup" }, WAIT));
+    const dialog = screen.getByRole("dialog", { name: "Import an existing setup" });
+    fireEvent.change(within(dialog).getByLabelText("SABnzbd, NZBGet or folder path"), {
+      target: { value: " /media/downloads/usenet " },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Import" }));
+    expect(
+      await within(dialog).findByText("Complete 1 imported · 0 failed", {}, WAIT),
+    ).toBeVisible();
+    expect(calls(fake, "POST", "/cache/vault/import")[0]?.body).toEqual({
+      path: "/media/downloads/usenet",
+    });
+    expect(await screen.findByRole("button", { name: "Arrival" }, WAIT)).toBeInTheDocument();
+  });
   it("keeps a preset as a draft until saved and discards it without a request", async () => {
     const { fake } = renderApp("/cache");
     expect(await screen.findByRole("main", { name: "Cache overview" }, WAIT)).toBeInTheDocument();

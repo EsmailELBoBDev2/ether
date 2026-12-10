@@ -43,7 +43,7 @@ type Source struct {
 		PermittedChannels(context.Context, *core.User, []string) (map[string]livetv.Channel, error)
 	}
 	Discovery        *frontend.DiscoveryFeatures
-	Images           *RemoteCache
+	Images           frontend.ArtworkImageCache
 	ImageURL         core.ImageURLFunc
 	Palettes         *PaletteCache
 	Now              func() time.Time

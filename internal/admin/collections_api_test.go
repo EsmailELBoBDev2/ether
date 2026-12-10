@@ -181,6 +181,25 @@ func (f *fakeImages) Get(ctx context.Context, path string, w int) ([]byte, strin
 	return []byte("IMG" + path), "image/jpeg", nil
 }
 
+func (f *fakeImages) GetUntrustedURL(_ context.Context, imageURL string) ([]byte, string, error) {
+	f.calls++
+	return []byte("IMG" + imageURL), "image/jpeg", nil
+}
+
+func TestConsoleRemoteArtwork(t *testing.T) {
+	h, _, im := studioHandler(t)
+	const path = "/ether/api/image/remote"
+	const body = `{"url":"https://art.example.org/poster.jpg"}`
+	if rec := serve(h, req(http.MethodPost, path, body)); rec.Code != http.StatusUnauthorized || im.calls != 0 {
+		t.Fatalf("anonymous artwork request: status=%d, fetches=%d", rec.Code, im.calls)
+	}
+	rec := serve(h, authed(req(http.MethodPost, path, body)))
+	if rec.Code != http.StatusOK || rec.Body.String() != "IMGhttps://art.example.org/poster.jpg" ||
+		rec.Header().Get("Content-Type") != "image/jpeg" || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("console artwork: status=%d headers=%v body=%q", rec.Code, rec.Header(), rec.Body)
+	}
+}
+
 func studioHandler(t *testing.T) (http.Handler, *fakeStudio, *fakeImages) {
 	t.Helper()
 	store := newStore(t, func(c *config.Config) { seededConfig(c); c.SetupComplete = true })

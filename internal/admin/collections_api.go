@@ -109,6 +109,7 @@ func (h *Handler) collectionRoutes(mux *route.Mux, api func(string, http.Handler
 	api("GET /api/catalog/title/{key}/releases", h.handleCatalogTitleReleases)
 	mux.HandleFunc("GET /api/image", h.handleImage)
 	mux.HandleFunc("GET /api/image/generated", h.handleGeneratedImage)
+	api("POST /api/image/remote", h.handleRemoteImage)
 }
 
 // collectionView is a spec plus browser-loadable artwork.

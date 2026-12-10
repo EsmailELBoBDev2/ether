@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -209,6 +210,10 @@ func surfaceDisplayName(surface string) string {
 }
 
 func (s surfaceIdentity) allowApp(ctx context.Context, limiter *identity.LoginLimiter, key, app string) error {
+	return s.allowAttempt(ctx, limiter.AllowWithRetry, key, app)
+}
+
+func (s surfaceIdentity) allowAttempt(ctx context.Context, allow func(context.Context, string, netip.Addr) (bool, time.Duration, error), key, app string) error {
 	ip, ok := frontend.ClientIP(ctx)
 	if !ok || ip.IsUnspecified() || ip.IsMulticast() {
 		return core.ErrUnauthorized
@@ -216,7 +221,7 @@ func (s surfaceIdentity) allowApp(ctx context.Context, limiter *identity.LoginLi
 	if app == "" {
 		app = surfaceDisplayName(string(s.surface))
 	}
-	allowed, retry, err := limiter.AllowWithRetry(identity.WithRateLimitApp(ctx, app), key, ip)
+	allowed, retry, err := allow(identity.WithRateLimitApp(ctx, app), key, ip)
 	if err != nil {
 		return err
 	}
@@ -270,7 +275,7 @@ func (s surfaceIdentity) SignIn(ctx context.Context, username, password string, 
 	}
 	appName := s.surfaceAppName(device)
 	origUsername := username
-	if err := s.allowApp(ctx, s.login, origUsername, appName); err != nil {
+	if err := s.allowAttempt(ctx, s.login.AllowPasswordWithRetry, origUsername, appName); err != nil {
 		s.app.emitLoginFailed(username, "password", "rate_limited", clientName, string(s.surface), remoteIP)
 		return "", err
 	}

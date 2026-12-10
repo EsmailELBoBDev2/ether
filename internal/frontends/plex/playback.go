@@ -1324,7 +1324,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			// initially allowed direct play of the original file. Skip the
 			// proactive Usenet burn when the client can direct-play PGS itself.
 			converting := !p.opts.DirectPlay || ps.RequiresRemux
-			if onDemandSession(ps) && p.mde && p.opts.DirectStream && ps.Resolution != nil {
+			if onDemandSession(ps) && !ps.Resolution.HealthVerified && p.opts.DirectStream {
 				// A preliminary direct-play decision can still become an optional
 				// source-safety remux in the broker. Exempt only the native paths
 				// that sessions.Decide also keeps out of that remux.
@@ -1420,7 +1420,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			s.svc().support.Observe(ev)
 		}
 		return frontend.PlanAdmission{
-			Source: ps, Media: ps.Info, Caps: p.caps, Options: p.opts, PreferRemux: p.mde, Protocol: p.protocol,
+			Source: ps, Media: ps.Info, Caps: p.caps, Options: p.opts, Protocol: p.protocol,
 			RemoteMaxBitrateKbps: s.cfg().Transcode.RemoteMaxBitrateKbps,
 		}, nil
 	})

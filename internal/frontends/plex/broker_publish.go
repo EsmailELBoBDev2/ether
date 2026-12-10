@@ -76,7 +76,7 @@ func (s *Server) plexPlanRequest(pr *Request, p *playRequest) frontend.PlanReque
 	return frontend.PlanRequest{
 		Viewer: pr.User, Device: device, Protocol: "plex", Item: p.key, Caps: caps,
 		Intent: frontend.PlayIntent{
-			Options: p.opts, PreferRemux: p.mde, PlaybackID: pr.SessionID, ClientSessionID: p.sessionID,
+			Options: p.opts, PlaybackID: pr.SessionID, ClientSessionID: p.sessionID,
 			Hints: &frontend.PlayHints{
 				ManualSubtitle: p.manualSubtitle,
 				Collection:     p.collection, MediaIndex: p.mediaIndex, PartReleaseID: p.partReleaseID,
@@ -140,7 +140,7 @@ func (s *Server) publishBrokerPlayback(ctx context.Context, pr *Request, p *play
 	}
 	return s.openPlexPlan(ctx, pr, p, func(context.Context) (frontend.PlanAdmission, error) {
 		return frontend.PlanAdmission{
-			Source: ps, Media: ps.Info, Caps: p.caps, Options: p.opts, PreferRemux: p.mde, Protocol: p.protocol,
+			Source: ps, Media: ps.Info, Caps: p.caps, Options: p.opts, Protocol: p.protocol,
 			RemoteMaxBitrateKbps: 0,
 		}, nil
 	})

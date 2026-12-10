@@ -381,7 +381,12 @@ func (h *Handler) handleMeIdentities(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "unavailable", "unavailable")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"identities": items})
+	hasPassword, err := h.deps.LocalIdentity.HasPassword(r.Context(), u.ID)
+	if err != nil {
+		writeError(w, 500, "unavailable", "unavailable")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"identities": items, "hasPassword": hasPassword})
 }
 func (h *Handler) handleMePassword(w http.ResponseWriter, r *http.Request) {
 	if !csrfOK(r) {
@@ -393,12 +398,19 @@ func (h *Handler) handleMePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, "unauthorized", "sign in required")
 		return
 	}
-	var body localLogin
+	var body struct {
+		localLogin
+		CurrentPassword string `json:"currentPassword"`
+	}
 	if decodeJSON(r, &body) != nil {
 		writeError(w, 400, "invalid", "invalid request")
 		return
 	}
-	if err = h.deps.LocalIdentity.UpsertPassword(r.Context(), u.ID, body.Username, body.Password); err != nil {
+	if err = h.deps.LocalIdentity.ChangePassword(r.Context(), u.ID, body.Username, body.CurrentPassword, body.Password); err != nil {
+		if errors.Is(err, identity.ErrCurrentPassword) {
+			writeError(w, 400, "current_password", "enter your current password")
+			return
+		}
 		writePasswordError(w, err, "could not set password")
 		return
 	}

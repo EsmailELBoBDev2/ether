@@ -854,18 +854,23 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
 		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
 		lookup := h.resolveRecord
-		if allowListedLookup {
+		if allowListedLookup || discStart && b.deps.DiscVariants != nil {
 			lookup = h.lookupRow
 		}
 		item, release, err := lookup(ctx, scope, req.Version)
-		if discStart && errors.Is(err, core.ErrNotFound) && b.deps.DiscVariants != nil {
-			// The issued handle is opaque and scoped to this title. Revalidate
-			// its concrete disc release against policy-checked current offers.
-			if knownItem, knownRelease, lookupErr := h.lookupRow(ctx, scope, req.Version); lookupErr == nil && knownItem == req.Item {
-				if offers, offerErr := b.deps.DiscVariants(ctx, v, title, req.Caps, knownRelease, nil); offerErr == nil {
-					if candidate := firstDiscOffer(offers, knownRelease); candidate != nil {
-						item, release, err, chosen = knownItem, knownRelease, nil, candidate
-					}
+		if err == nil && item == req.Item && discStart && b.deps.DiscVariants != nil {
+			if core.IsAutoVersionSelector(release) || core.IsExplicitVersionSlotSelector(release) {
+				item, release, err = h.resolveRecord(ctx, scope, req.Version)
+			} else {
+				// Disc discovery is authoritative for concrete disc handles. The
+				// normal version snapshot may omit backups still being discovered.
+				offers, offerErr := b.deps.DiscVariants(ctx, v, title, req.Caps, release, nil)
+				if offerErr != nil {
+					return frontend.PlayPlan{}, offerErr
+				}
+				chosen = firstDiscOffer(offers, release)
+				if chosen == nil {
+					return frontend.PlayPlan{}, core.ErrVersionUnavailable
 				}
 			}
 		}
@@ -977,6 +982,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			release = selector
 			if release == "" {
 				release = chosen.ID
+				if autoDiscRelease {
+					release = chosen.Release.ID
+				}
 			}
 		}
 	}
@@ -1078,6 +1086,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 				prepareCtx = core.WithPickedVersionSlot(prepareCtx, release, slot)
 			}
 		}
+		if discStart && prepareExact && chosen != nil && chosen.DiscFormat != "" {
+			prepareCtx = core.WithExactReleaseChoice(prepareCtx, chosen.Release)
+		}
 		ps, err = b.prepareSurface(prepareCtx, playback, v, req.Item, req.Caps, release, prepareExact)
 		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
 			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))
@@ -1132,7 +1143,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if detail != nil && (errors.Is(err, core.ErrNotFound) || errors.Is(err, core.ErrSourceChanged)) {
 			return frontend.PlayPlan{}, frontend.ErrSourceGone
 		}
-		if req.Intent.ExactVersion && !autoRelease {
+		if req.Intent.ExactVersion && !autoRelease && !discStart {
 			err = exactVersionOpenError(err)
 		}
 		return frontend.PlayPlan{}, err

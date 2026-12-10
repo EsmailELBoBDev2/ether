@@ -1579,13 +1579,22 @@ func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exa
 	// offer is enough to proceed while slower indexers finish discovery.
 	discProfile := s.ProfileForTitle(ctx, req.Client, req.User, req.Title)
 	prep := &searchPreparation{ctx: ctx, svc: s, req: req, search: search, profile: discProfile, seen: make(map[string]bool)}
+	offersFor := func(results []core.Release) ([]core.ReleaseVariant, error) {
+		if exact != "" {
+			// An explicit handle can name a backup outside the visible ranked
+			// rows. Filter the search input before applying the offer limit.
+			results = slices.DeleteFunc(slices.Clone(results), func(r core.Release) bool { return r.ID != exact })
+		}
+		return s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
+	}
 	hasEligible := func(results []core.Release) bool {
-		offers, err := s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
+		offers, err := offersFor(results)
 		if err != nil {
 			return false
 		}
 		return slices.ContainsFunc(offers, func(v core.ReleaseVariant) bool {
-			return v.DiscFormat != "" && (exact == v.Release.ID || exact == "" && (!releaseparse.IsStereo(v.Release.Info.Stereo3D) || releaseparse.AutoStereo(v.Release.Info.Stereo3D, discProfile.ThreeDMode, req.Client)))
+			return v.DiscFormat != "" && v.Availability != core.VersionUnavailable &&
+				(exact == v.Release.ID || exact == "" && (!releaseparse.IsStereo(v.Release.Info.Stero3D) || releaseparse.AutoStereo(v.Release.Info.Stereo3D, discProfile.ThreeDMode, req.Client)))
 		})
 	}
 	prep.offerReady = func(results []core.Release) bool {
@@ -1607,7 +1616,7 @@ func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exa
 		return nil, err
 	}
 	s.rememberReleases(req.Title, results)
-	return s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
+	return offersFor(results)
 }
 
 // rankDiscCandidates preserves the viewer's ordinary candidate ranking while

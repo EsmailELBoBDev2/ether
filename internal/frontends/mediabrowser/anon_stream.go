@@ -534,7 +534,10 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 	// tear down and restart a resumed HLS stream from the beginning).
 	if format == frontend.StreamDirect {
 		for _, session := range sessions {
-			if session.ID != sessionID || !directFilePath(session.MediaPath) {
+			progressiveVideo := i.protocol == "jellyfin" && queryBool(r, "Static", false) &&
+				strings.HasPrefix(session.MediaPath, "/sessions/media/") && strings.HasSuffix(session.MediaPath, "/stream.mp4") &&
+				!strings.ContainsAny(session.MediaPath, "\r\n?#")
+			if session.ID != sessionID || (!directFilePath(session.MediaPath) && !progressiveVideo) {
 				continue
 			}
 			serveDirect(session.MediaPath)

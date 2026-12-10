@@ -725,13 +725,14 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			format := frontend.StreamDirect
 			audioOnly := channel == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 			if channel != "" || (plan.Decision.Kind != "directplay" && ((i.protocol == "jellyfin" && intent.DeclaredCaps) || plan.Decision.Kind != "copy" || !plan.Decision.AudioCopy)) {
-				if audioOnly && plan.HTTP && (!plan.HLS || !mbIsHLSContainer(plan.Decision.Container)) {
+				staticVideo := i.protocol == "jellyfin" && strings.EqualFold(product, "Findroid") && channel == "" && !audioOnly && !plan.Decision.AudioCopy
+				if plan.HTTP && (!plan.HLS || staticVideo || audioOnly && !mbIsHLSContainer(plan.Decision.Container)) {
 					format = frontend.StreamHTTP
 				} else {
 					format = frontend.StreamHLS
 				}
 			}
-			if adaptiveHLS && plan.Media.Video() != nil && plan.HLS {
+			if adaptiveHLS && plan.Media.Video() != nil && plan.HLS && format != frontend.StreamHTTP {
 				format = frontend.StreamHLS
 			}
 			// The progressive client requires an active playback demuxer. A
@@ -902,7 +903,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					source["TranscodingUrl"] = url
 					if format == frontend.StreamHTTP {
 						source["TranscodingSubProtocol"] = "http"
-						if c := plan.Decision.Container; c != "" {
+						if c := plan.HTTPContainer; c != "" {
+							source["TranscodingContainer"] = c
+						} else if c := plan.Decision.Container; c != "" {
 							source["TranscodingContainer"] = c
 						}
 					} else {

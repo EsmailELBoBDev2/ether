@@ -1351,6 +1351,11 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 				Cause:         core.ErrVideoTranscodingDisabled,
 			}
 		}
+		if err == nil && d.Kind != core.DecisionDirectPlay && !d.AudioCopy && androidMediaBrowser(req.Caps) {
+			if fallback, ok := b.mediaBrowserFallback(ps, req.Caps, req.Intent.Options, req.Intent.AllowTranscoding, "hls"); ok {
+				return fallback, nil
+			}
+		}
 		return d, err
 	}
 	if d.Kind == core.DecisionDirectPlay && profileDirectAllowedForClient(req.Caps, ps.Info, d) {
@@ -1601,6 +1606,14 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 			b.profileDiagnostic(ProfileFallbackRemux)
 		}
 		return *encodeFallback, nil
+	}
+	for _, delivery := range []string{"hls", "http"} {
+		if fallback, ok := b.mediaBrowserFallback(ps, req.Caps, req.Intent.Options, req.Intent.AllowTranscoding, delivery); ok {
+			b.profileDiagnostic(ProfileFallbackTranscode)
+			return fallback, nil
+		} else if videoOff && decisionEncodesVideo(fallback, ps.Info) {
+			rejectedForVideoOff = true
+		}
 	}
 	b.profileDiagnostic(ProfileNoDelivery)
 	outErr := &frontend.NoCompatiblePathError{RejectedPaths: rejected}

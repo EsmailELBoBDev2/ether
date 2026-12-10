@@ -7,6 +7,7 @@ import { Badge, Button, Input, Spinner, Switch, cn, toast } from "@braedonsaunde
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -45,6 +46,7 @@ import {
   audienceNeedsViewer,
   daypartLabel,
   fillLibrary,
+  rowScopeLibraries,
   hasCollectionCardSelection,
   hideWatchedLabel,
   defaultSeasonal,
@@ -1008,7 +1010,7 @@ function LibrariesSection({
   const firstExp = libraries.find((l) => l.id === chosen[0])?.experience;
   const offered = supported.filter((l) => per || !these || !firstExp || l.experience === firstExp);
   const otherKind = supported.filter((l) => !offered.includes(l));
-  const fanCount = per ? (these ? chosen.length : supported.length) : 1;
+  const fanCount = per ? rowScopeLibraries(row.scope, libraries, source).length : 1;
   const set = (scope: PageRow["scope"]) =>
     onChange({
       ...row,
@@ -1065,14 +1067,18 @@ function LibrariesSection({
           label={t("Show as")}
           hint={
             per
-              ? fanCount > MAX_ROWS_PER_LIBRARY_ROW
-                ? t("Only the first {max} libraries get a row.", { max: MAX_ROWS_PER_LIBRARY_ROW })
-                : tn(
-                    fanCount,
-                    "One row, kept together with the others. Up to {max} libraries.",
-                    "{count} rows kept together, one per library. Up to {max} libraries.",
-                    { max: MAX_ROWS_PER_LIBRARY_ROW },
-                  )
+              ? fanCount === 0
+                ? t("No library here has what it needs")
+                : fanCount > MAX_ROWS_PER_LIBRARY_ROW
+                  ? t("Only the first {max} libraries get a row.", {
+                      max: MAX_ROWS_PER_LIBRARY_ROW,
+                    })
+                  : tn(
+                      fanCount,
+                      "One row, kept together with the others. Up to {max} libraries.",
+                      "{count} rows kept together, one per library. Up to {max} libraries.",
+                      { max: MAX_ROWS_PER_LIBRARY_ROW },
+                    )
               : t("One row mixing the libraries.")
           }
         >
@@ -1080,10 +1086,21 @@ function LibrariesSection({
             ariaLabel={t("Show as")}
             size="sm"
             value={per ? "per" : "one"}
+            className="[&>button]:transition-none [&>button[aria-checked=true]]:bg-primary [&>button[aria-checked=true]]:text-primary-fg"
             onChange={(v) => set({ ...row.scope, perLibrary: v === "per" })}
             options={[
-              { value: "one", label: t("One combined row"), disabled },
-              { value: "per", label: t("One row per library"), disabled },
+              {
+                value: "one",
+                label: t("One combined row"),
+                icon: !per && <Check size={14} aria-hidden />,
+                disabled,
+              },
+              {
+                value: "per",
+                label: t("One row per library"),
+                icon: per && <Check size={14} aria-hidden />,
+                disabled,
+              },
             ]}
           />
         </Line>
@@ -2242,7 +2259,16 @@ function ContentTab({
       </div>
     );
   }
-  const rows = result.rows.map((entry) => checkLivePreview(entry, ctx.previewRating));
+  const rows = result.rows.map((entry) => ({
+    ...checkLivePreview(entry, ctx.previewRating),
+    title:
+      fillLibrary(
+        entry.title,
+        ctx.libraries.find((library) => library.id === entry.library)?.name,
+      ) ||
+      source?.title ||
+      t("Row"),
+  }));
   const filteredCount = result.rows.reduce(
     (count, row, i) => count + (row.items?.length ?? 0) - (rows[i]?.items?.length ?? 0),
     0,
@@ -2382,9 +2408,16 @@ export function RowDrawer({
     ctx.library?.experience ??
     ctx.libraries.find((l) => l.id === row?.scope.libraries?.[0])?.experience ??
     "watch";
-  const libraryNames = (row?.scope.libraries ?? []).map(
-    (id) => ctx.libraries.find((l) => l.id === id)?.name ?? "",
-  );
+  const fanOut = row?.scope.perLibrary
+    ? rowScopeLibraries(row.scope, ctx.libraries, source).slice(0, MAX_ROWS_PER_LIBRARY_ROW)
+    : [];
+  const previewLibrary =
+    state?.kind === "edit"
+      ? ctx.rowPreviews?.find((preview) => preview.hubId === state.hubId)?.library
+      : undefined;
+  const titleLibrary =
+    fanOut.find((library) => library.id === previewLibrary)?.name ??
+    (fanOut.length === 1 ? fanOut[0]?.name : undefined);
   const refParam = source?.params?.find((p) => p.type === "ref" && p.required);
   const refLabel =
     refParam && row?.source.params?.[refParam.key]
@@ -2469,7 +2502,7 @@ export function RowDrawer({
           : t("New row · {source}", { source: sourceTitle })
         : t("Add a row")
       : row?.name
-        ? fillLibrary(row.name, libraryNames[0] ?? "")
+        ? fillLibrary(row.name, titleLibrary) || sourceTitle
         : row?.source.kind === "continue"
           ? t("Continue Watching")
           : sourceTitle;
@@ -2486,26 +2519,19 @@ export function RowDrawer({
       ? t("Add a collection")
       : missing.length
         ? t("Choose {param} first", { param: missing[0]!.label.toLowerCase() })
-        : undefined;
+        : row?.scope.perLibrary && fanOut.length === 0
+          ? t("No library here has what it needs")
+          : undefined;
   const facetLibrary =
     ctx.library?.id ?? row?.scope.libraries?.[0] ?? source?.libraries?.[0] ?? null;
+  const libraryTitle = ctx.library === null && source?.split;
   const tab = (state && !picking ? state.tab : undefined) ?? "settings";
-  const fanOut = row?.scope.perLibrary
-    ? row.scope.libraries?.length
-      ? row.scope.libraries.slice(0, MAX_ROWS_PER_LIBRARY_ROW)
-      : (source?.libraries ?? []).slice(0, MAX_ROWS_PER_LIBRARY_ROW)
-    : [];
   const addSummary =
     row && source && fanOut.length > 1
       ? tn(fanOut.length, "Adds {count} row at #{at}", "Adds {count} rows at #{at}: {names}", {
           at: adding ? (pinnedAt ?? state.at) : 0,
           names: fanOut
-            .map((id) =>
-              fillLibrary(
-                row.name || `${sourceTitle} {library}`,
-                ctx.libraries.find((l) => l.id === id)?.name ?? "",
-              ),
-            )
+            .map((library) => fillLibrary(row.name || `${sourceTitle} {library}`, library.name))
             .join(", "),
         })
       : t("Pick what fills the row");
@@ -2935,28 +2961,26 @@ export function RowDrawer({
                     </div>
                   </details>
                 ) : null}
-                {source?.kind !== SEASONAL ? (
-                  <Line
-                    label={t("Name for this row")}
-                    hint={
-                      row.scope.perLibrary
-                        ? t("{library} becomes each library's name.")
+                <Line
+                  label={t("Name for this row")}
+                  hint={
+                    row.scope.perLibrary
+                      ? t("Use the tag to put each library’s name in its row title.")
+                      : libraryTitle
+                        ? t("A combined row leaves the library name out of the title.")
                         : t("Leave it empty to use the source's name.")
-                    }
-                  >
-                    <Input
-                      aria-label={t("Name for this row")}
-                      className="h-8 w-56"
-                      maxLength={80}
-                      disabled={viewerOnly}
-                      placeholder={row.scope.perLibrary ? `${sourceTitle} {library}` : sourceTitle}
-                      value={row.name ?? ""}
-                      onChange={(e) =>
-                        onChange({ ...row, name: e.currentTarget.value || undefined })
-                      }
-                    />
-                  </Line>
-                ) : null}
+                  }
+                >
+                  <Input
+                    aria-label={t("Name for this row")}
+                    className="h-8 w-56"
+                    maxLength={80}
+                    disabled={viewerOnly}
+                    placeholder={libraryTitle ? `${sourceTitle} {library}` : sourceTitle}
+                    value={row.name ?? ""}
+                    onChange={(e) => onChange({ ...row, name: e.currentTarget.value || undefined })}
+                  />
+                </Line>
               </Section>
               {ctx.library === null &&
               source &&

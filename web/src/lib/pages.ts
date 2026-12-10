@@ -954,8 +954,20 @@ export const SOURCE_GROUP_ORDER = [
 ];
 
 /** "Trending {library}" → "Trending Movies". */
-export function fillLibrary(name: string, library: string): string {
-  return name.replaceAll("{library}", library);
+export function fillLibrary(name: string, library = ""): string {
+  return (library ? name : name.replaceAll(" {library}", ""))
+    .replaceAll("{library}", library)
+    .trim();
+}
+
+/** Libraries eligible for a row, in the order picked in the drawer. */
+export function rowScopeLibraries(scope: RowScope, libraries: PageLibrary[], source?: PageSource) {
+  const supported = libraries.filter(
+    (library) => !source?.libraries || source.libraries.includes(library.id),
+  );
+  return scope.libraries?.length
+    ? scope.libraries.flatMap((id) => supported.filter((library) => library.id === id))
+    : supported;
 }
 
 /** "Fri 28 Nov · 9 PM" for the preview's date and time. */

@@ -597,3 +597,13 @@ func RowPlacementHub(id string) string {
 	}
 	return id
 }
+
+// FillRowLibraryName fills an owner's row name for one library: "{library}"
+// becomes the library's name. A row over several libraries (or none) drops
+// the placeholder and the space before it, as the designer shows it.
+func FillRowLibraryName(name, library string) string {
+	if library == "" {
+		name = strings.ReplaceAll(name, " {library}", "")
+	}
+	return strings.TrimSpace(strings.ReplaceAll(name, "{library}", library))
+}

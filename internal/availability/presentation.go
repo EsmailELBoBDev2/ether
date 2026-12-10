@@ -302,6 +302,7 @@ type HomeWindow struct {
 	Media  core.MediaType
 	Window string
 	RowID  string
+	Filter func([]core.Title) []core.Title
 }
 
 func (w HomeWindow) cutoff(now time.Time) time.Time {
@@ -380,6 +381,9 @@ func (s *Service) ScopedHubs(ctx context.Context, limit int, windows []HomeWindo
 		items = s.filterDiscoverySnapshot(ctx, items, input)
 		if scope != nil {
 			items = scope(items)
+		}
+		if window.Filter != nil {
+			items = window.Filter(items)
 		}
 		hub := core.Hub{ID: "availability.movies", Title: "Newly available movies", Type: window.Media}
 		if window.Media == core.TypeEpisode {

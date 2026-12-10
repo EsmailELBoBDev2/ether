@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/homefilter"
 )
 
@@ -627,14 +628,21 @@ func applyRule(row *core.HomeRow, p *rule) {
 	if p.Look.Numbered != nil {
 		row.Hub.RankedTop10 = *p.Look.Numbered
 	}
-	if p.Name != "" {
+	if p.Name != "" && !(p.Source == KindWatchlist && row.Hub.TitleMessage != nil &&
+		(core.WatchlistHubAvailable(row.HubID) || core.WatchlistHubComing(row.HubID))) {
 		// A fan-out rule carries the name's template on each derived row;
 		// ordinary rows use the same owner-supplied name without expansion.
-		if name := fillLibraryName(p.Name, p.libraryName); name != "" {
+		if name := core.FillRowLibraryName(p.Name, p.libraryName); name != "" {
 			row.Title = name
 			row.Hub.Title = name
 			row.Hub.TitleMessage = nil
+			return
 		}
+	}
+	if p.libraryName != "" && isPreparedHomeTitleSource(p.Source) {
+		row.Title += " " + p.libraryName
+		row.Hub.Title = row.Title
+		row.Hub.TitleMessage = rowtext.Template("{row} {library}", "row", strings.TrimSuffix(row.Title, " "+p.libraryName), "library", p.libraryName)
 	}
 }
 

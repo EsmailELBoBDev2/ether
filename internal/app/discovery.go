@@ -52,6 +52,16 @@ func (a *App) buildDiscovery() {
 			}
 			return a.personalize.WatchlistRows(ctx, viewer)
 		},
+		HomeScopes: func(ctx context.Context, viewer *core.User, row core.Row) []watchlist.RowScope {
+			if a.personalize == nil {
+				return nil
+			}
+			var out []watchlist.RowScope
+			for _, scope := range a.personalize.HomeTitleScopes(ctx, viewer, row) {
+				out = append(out, watchlist.RowScope(scope))
+			}
+			return out
+		},
 		Allowed:    a.safety.Allowed,
 		Notifier:   a.notifications,
 		Tokens:     a.discoveryToken,
@@ -121,6 +131,7 @@ func (a *App) buildDiscovery() {
 		cancel()
 	}
 	a.discoveryPersonal = personalize.NewDiscovery(a.db, a.catalog, a.state, a.safety.Allowed)
+	a.discoveryPersonal.HomeLayout = a.personalize
 	a.discoveryPersonal.NotInterested = a.notInterestedSignals
 	a.discoveryPersonal.AllowedFacts = a.safety.TitleFacts
 	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.opts.DataDir, "cache", "overlays"), Images: a.images, Allowed: a.safety.Allowed, Ratings: a.ratings, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, Variants: a.artworkVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {

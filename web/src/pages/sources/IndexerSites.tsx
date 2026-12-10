@@ -517,7 +517,7 @@ export function UploadDrawer({
  */
 const SITE_CONNECTIONS: FieldGroup[] = localized(() => [
   {
-    title: t("Site definitions"),
+    title: t("Connections"),
     fields: [
       {
         key: "definitionsUrl",
@@ -602,6 +602,11 @@ export function SiteDefinitions({
       : tn(installed.length, "{count} definition installed.", "{count} definitions installed.");
   return (
     <>
+      <ConfigSection
+        configKey="indexerSites"
+        groups={SITE_CONNECTIONS}
+        label={t("Site definitions")}
+      />
       <SettingsSection title={t("Site definitions")}>
         <SettingsRow
           title={t("Installed")}
@@ -676,11 +681,6 @@ export function SiteDefinitions({
           </SettingsRow>
         ) : null}
       </SettingsSection>
-      <ConfigSection
-        configKey="indexerSites"
-        groups={SITE_CONNECTIONS}
-        label={t("Site definitions")}
-      />
     </>
   );
 }

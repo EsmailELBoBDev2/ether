@@ -321,9 +321,10 @@ func (e *Engine) run() {
 		sig = e.withLogs(e.resolveSubject(sig))
 		key := sig.Key()
 		id := playIdentity(sig)
-		if seen, ok := plays.seen(id, sig.At); ok {
+		if seen, ok := plays.seen(id, sig); ok {
 			// The second report of one failed play: fold it into the first
 			// while that is still pending, else it is already counted.
+			plays.folded(id)
 			if seen.generation == generation {
 				if b := pending[seen.key]; b != nil && seen.index < len(b.signals) {
 					mergePlay(&b.signals[seen.index], sig)
@@ -338,7 +339,7 @@ func (e *Engine) run() {
 			order = append(order, key)
 		}
 		b.signals = append(b.signals, sig)
-		plays.remember(id, recentPlay{at: sig.At, key: key, index: len(b.signals) - 1, generation: generation})
+		plays.remember(id, recentPlay{at: sig.At, key: key, index: len(b.signals) - 1, generation: generation, sessionID: sig.Details.SessionID})
 		queued++
 	}
 	for {
@@ -388,10 +389,15 @@ type recentPlay struct {
 	key        string
 	index      int
 	generation int
+	sessionID  string
+	// fold is spent: one play is reported at most twice.
+	spent bool
 }
 
-// recentPlays remembers the last failed plays by viewer and title, so a
-// play reported twice counts once.
+// recentPlays remembers the last failed play by viewer and title, so a
+// play reported twice counts once. Reports with different session ids are
+// different plays, and a report folds into another at most once, so a
+// quick retry still counts (and reopens a resolved situation).
 type recentPlays map[string]recentPlay
 
 // playIdentity names the play a signal reports, or "" when it reports no
@@ -406,19 +412,30 @@ func playIdentity(sig Signal) string {
 	return strconv.FormatInt(sig.ViewerID, 10) + "/" + strconv.FormatInt(sig.RatingKey, 10) + "/" + sig.TitleName
 }
 
-func (r recentPlays) seen(id string, at time.Time) (recentPlay, bool) {
+func (r recentPlays) seen(id string, sig Signal) (recentPlay, bool) {
 	if id == "" {
 		return recentPlay{}, false
 	}
 	p, ok := r[id]
-	if !ok {
+	if !ok || p.spent {
 		return recentPlay{}, false
 	}
-	gap := at.Sub(p.at)
+	if p.sessionID != "" && sig.Details.SessionID != "" && p.sessionID != sig.Details.SessionID {
+		return recentPlay{}, false
+	}
+	gap := sig.At.Sub(p.at)
 	if gap < 0 {
 		gap = -gap
 	}
 	return p, gap < playFoldWindow
+}
+
+// folded spends id's fold.
+func (r recentPlays) folded(id string) {
+	if p, ok := r[id]; ok {
+		p.spent = true
+		r[id] = p
+	}
 }
 
 func (r recentPlays) remember(id string, p recentPlay) {

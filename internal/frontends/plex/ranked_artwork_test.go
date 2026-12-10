@@ -86,7 +86,7 @@ func TestRankedHomeArtwork(t *testing.T) {
 						if scope {
 							scoped := f.srv.placeholderMetadata(context.Background(), pr, &title, ck)
 							items := []model.Metadata{scoped}
-							rankedMetadataOffset(items, 0, wideRow)
+							rankedMetadataOffset(nil, items, 0, wideRow)
 							item = items[0]
 						}
 						for _, img := range item.Image {

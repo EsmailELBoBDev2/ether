@@ -207,7 +207,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		s.projectFileAvailability(r, mc)
 		mc.Size = len(mc.Metadata)
-		if q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) && rankedMetadataOffset(mc.Metadata, 0, q.Get(wideShelfParam) == "1") {
+		if q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, 0, q.Get(wideShelfParam) == "1") {
 			mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata)
 		}
 		s.write(w, r, mc)
@@ -373,7 +373,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	s.projectFileAvailability(r, mc)
 	mc.Size = len(mc.Metadata)
-	if q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) && rankedMetadataOffset(mc.Metadata, 0, q.Get(wideShelfParam) == "1") {
+	if q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, 0, q.Get(wideShelfParam) == "1") {
 		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata)
 	}
 	s.write(w, r, mc)

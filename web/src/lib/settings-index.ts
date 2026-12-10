@@ -112,8 +112,8 @@ export function settingsIndex(): SettingHit[] {
     {
       key: "api-keys",
       title: t("API keys"),
-      where: t("Integrations"),
-      href: "/services/api-keys",
+      where: apps,
+      href: "/apps/api-keys",
       keywords: "Jellyfin Emby Wizarr Jellyseerr",
     },
     // Cache › Preloading

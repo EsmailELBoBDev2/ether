@@ -340,14 +340,14 @@ export function StreamRulesFields({
   onChange,
   disabled,
   part,
-  afterLanguages,
+  additionalLanguageRow,
 }: {
   value: StreamRules;
   onChange: (next: StreamRules) => void;
   disabled?: boolean;
   /** Only the audio rows or only the subtitle rows; both when omitted. */
   part?: "audio" | "subtitles";
-  afterLanguages?: ReactNode;
+  additionalLanguageRow?: ReactNode;
 }) {
   const audio = part !== "subtitles";
   const subtitles = part !== "audio";
@@ -454,8 +454,8 @@ export function StreamRulesFields({
             />
           </>
         ) : null}
+        {additionalLanguageRow}
       </SettingsSection>
-      {afterLanguages}
       {subtitles ? (
         <SettingsSection
           title={t("Subtitle appearance")}

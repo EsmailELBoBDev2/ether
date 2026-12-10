@@ -20,6 +20,7 @@ import { usePageTitle } from "../../lib/document-title";
 import { isPlainObject } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { LANViewer } from "./LANViewer";
+import { FrontendAPIKeys } from "./APIKeysSection";
 import { AwayFromHome } from "./AwayFromHome";
 import { PlexApp } from "./PlexApp";
 import { appLabel, appPath, appRank } from "./catalog";
@@ -1270,9 +1271,16 @@ export default function Apps() {
             ? t("Account")
             : null
       : null;
-  usePageTitle(matchedApp ? [t("Apps"), nameFor(matchedApp), plexSection] : null);
+  usePageTitle(
+    routeTab === "api-keys"
+      ? [t("Apps"), t("API keys")]
+      : matchedApp
+        ? [t("Apps"), nameFor(matchedApp), plexSection]
+        : null,
+  );
   const tabs = [
     { key: "overview", label: t("Overview") },
+    { key: "api-keys", label: t("API keys") },
     ...apps
       .filter(
         (info) =>
@@ -1287,7 +1295,7 @@ export default function Apps() {
     setVisited((old) => (old.has(tab) ? old : new Set([...old, tab])));
   }, [tab]);
   useEffect(() => {
-    if (!state.data || !routeTab || routeTab === "overview") return;
+    if (!state.data || !routeTab || routeTab === "overview" || routeTab === "api-keys") return;
     const known = state.data.some((info) => pathFor(info.descriptor.id) === routeTab);
     if (!known) navigate("/apps/overview", { replace: true });
   }, [state.data, routeTab, navigate]);
@@ -1357,6 +1365,7 @@ export default function Apps() {
             <AwayFromHome />
           </div>
         ))}
+      {tab === "api-keys" && <FrontendAPIKeys />}
       {(visited.has("plex") || tab === "plex") && (
         <PlexApp
           hidden={tab !== "plex"}

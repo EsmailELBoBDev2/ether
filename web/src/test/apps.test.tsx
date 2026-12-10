@@ -4,7 +4,6 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setToken } from "../lib/api";
 import Apps from "../pages/apps/Apps";
-import { FrontendAPIKeys } from "../pages/apps/APIKeysSection";
 import {
   appBrandMark,
   classifyAppAddresses,
@@ -154,7 +153,6 @@ function renderApps(entry: string) {
       <LocationProbe />
       <Routes>
         <Route path="/apps/:tab?/:section?" element={<Apps />} />
-        <Route path="/services/api-keys" element={<FrontendAPIKeys />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -1205,7 +1203,7 @@ describe("Apps connection hub", () => {
     );
   });
 
-  it("lists and revokes Jellyfin API keys on Integrations › API keys", async () => {
+  it("lists and revokes Jellyfin API keys on Apps › API keys", async () => {
     const keys = [
       {
         id: 7,
@@ -1232,7 +1230,7 @@ describe("Apps connection hub", () => {
       throw new Error(`Unexpected request: ${path}`);
     });
 
-    renderApps("/services/api-keys");
+    renderApps("/apps/api-keys");
     render(<ConfirmRoot />);
     expect(await screen.findByText("Wizarr")).toBeInTheDocument();
     expect(screen.getByText("Jellyseerr")).toBeInTheDocument();
@@ -1276,7 +1274,7 @@ describe("Apps connection hub", () => {
       throw new Error(`Unexpected request: ${path}`);
     });
 
-    renderApps("/services/api-keys");
+    renderApps("/apps/api-keys");
     expect(await screen.findByText("Wizarr")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Create key" }));

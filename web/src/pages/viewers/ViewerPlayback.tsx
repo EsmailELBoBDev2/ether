@@ -1,4 +1,4 @@
-import { Badge, Button, EmptyState, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, EmptyState, SettingsSection, toast } from "@braedonsaunders/appkit-ui";
 import { History, RotateCcw } from "lucide-react";
 import { useState } from "react";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -62,7 +62,9 @@ export function ViewerPlayback({ viewer }: { viewer: Viewer }) {
     return (
       <div className="space-y-6">
         <ErrorPanel error={data.error} onRetry={() => void data.reload()} />
-        <ViewerRecommendationLanguages id={id} />
+        <SettingsSection title={t("Languages")}>
+          <ViewerRecommendationLanguages id={id} />
+        </SettingsSection>
       </div>
     );
   if (!data.data || !draft) return <LoadingRows rows={4} />;
@@ -134,7 +136,7 @@ export function ViewerPlayback({ viewer }: { viewer: Viewer }) {
         value={draft}
         onChange={setDraft}
         disabled={busy}
-        afterLanguages={<ViewerRecommendationLanguages id={id} />}
+        additionalLanguageRow={<ViewerRecommendationLanguages id={id} />}
       />
 
       <Section

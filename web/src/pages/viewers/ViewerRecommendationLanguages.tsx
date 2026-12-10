@@ -1,8 +1,9 @@
-import { Button, SearchSelect, SettingsSection } from "@braedonsaunders/appkit-ui";
+import { SearchSelect } from "@braedonsaunders/appkit-ui";
 import { X } from "lucide-react";
 import { useState } from "react";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
+import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { useLocale } from "../../i18n/react";
@@ -43,44 +44,53 @@ export function ViewerRecommendationLanguages({ id }: { id: number }) {
     }
   };
   return (
-    <SettingsSection title={label}>
-      <div className="space-y-3 px-5 py-4">
-        {saved.error ? (
-          <ErrorPanel error={saved.error} onRetry={() => void saved.reload()} />
-        ) : !saved.data ? (
-          <LoadingRows rows={1} />
-        ) : (
-          <div className="space-y-3">
-            {selected.length > 0 ? (
-              <ul aria-label={label} className="flex flex-wrap gap-2">
-                {selected.map((code) => (
-                  <li key={code}>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      aria-label={t("Remove {name}", { name: name(code) })}
-                      disabled={saving}
-                      onClick={() => draft.setDraft(selected.filter((item) => item !== code))}
-                    >
-                      {name(code)} <X size={14} />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            <SearchSelect
-              {...searchSelectLabels()}
-              ariaLabel={label}
-              placeholder={t("Add language…")}
-              options={options}
-              value=""
-              searchable
-              disabled={saving}
-              onChange={(code) => code && draft.setDraft([...selected, code])}
-            />
+    <>
+      <SettingsRow
+        title={label}
+        control={
+          <div className="w-72 max-w-full space-y-2">
+            {saved.error ? (
+              <ErrorPanel error={saved.error} onRetry={() => void saved.reload()} />
+            ) : !saved.data ? (
+              <LoadingRows rows={1} />
+            ) : (
+              <>
+                {selected.length > 0 ? (
+                  <ul aria-label={label} className="flex flex-wrap gap-1.5">
+                    {selected.map((code) => (
+                      <li
+                        key={code}
+                        className="inline-flex items-center gap-1 rounded-full border border-border bg-bg-subtle py-0.5 pe-1.5 ps-2.5 text-xs text-fg"
+                      >
+                        <span className="font-medium">{name(code)}</span>
+                        <button
+                          type="button"
+                          className="rounded p-0.5 text-fg-muted hover:bg-surface-hover hover:text-fg disabled:opacity-35"
+                          aria-label={t("Remove {name}", { name: name(code) })}
+                          disabled={saving}
+                          onClick={() => draft.setDraft(selected.filter((item) => item !== code))}
+                        >
+                          <X size={12} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                <SearchSelect
+                  {...searchSelectLabels()}
+                  ariaLabel={label}
+                  placeholder={t("Add language…")}
+                  options={options}
+                  value=""
+                  searchable
+                  disabled={saving}
+                  onChange={(code) => code && draft.setDraft([...selected, code])}
+                />
+              </>
+            )}
           </div>
-        )}
-      </div>
+        }
+      />
       <SaveBar
         dirty={draft.dirty}
         saving={saving}
@@ -91,6 +101,6 @@ export function ViewerRecommendationLanguages({ id }: { id: number }) {
           setError(null);
         }}
       />
-    </SettingsSection>
+    </>
   );
 }

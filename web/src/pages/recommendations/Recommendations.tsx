@@ -5,6 +5,7 @@
 // One drawer adds and edits rows. Every edit goes into one page draft, kept
 // in local storage until Save or Discard.
 import {
+  Badge,
   Button,
   Checkbox,
   type ContextMenuEntry,
@@ -178,7 +179,10 @@ function InsertGap({
     <div
       className={cn(
         "group/gap flex items-center gap-2 px-2",
-        compact ? "h-4" : "mt-2 h-7",
+        compact ? "h-5" : "mt-2 h-7",
+        compact &&
+          !active &&
+          "transition-opacity pointer-fine:opacity-0 pointer-fine:hover:opacity-100 pointer-fine:focus-within:opacity-100",
         className,
       )}
     >
@@ -446,14 +450,19 @@ function PageRowView({
             ) : null}
             {row.present.surface ? <VelaOnlyChip /> : null}
             {unavailable || missingCollection ? (
-              <span
-                className="max-w-48 truncate text-xs text-fg-muted"
+              <Badge
+                variant="outline"
+                className="max-w-48 font-normal"
                 title={
                   missingCollection ? t("Points at a collection that no longer exists") : emptyHint
                 }
               >
-                {missingCollection ? t("Points at a collection that no longer exists") : emptyHint}
-              </span>
+                <span className="truncate">
+                  {missingCollection
+                    ? t("Points at a collection that no longer exists")
+                    : emptyHint}
+                </span>
+              </Badge>
             ) : null}
           </div>
         ) : null}
@@ -2919,6 +2928,8 @@ function PageEditor({
                         active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
                         className={handle.isDragging ? "invisible" : undefined}
                       />
+                    ) : compact && index < listRows.length - 1 ? (
+                      <div aria-hidden className="h-5" />
                     ) : null}
                   </>
                 )}

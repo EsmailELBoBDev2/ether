@@ -1,8 +1,7 @@
-import { SubtabNav } from "../../components/layout";
 import { Button, Input, SettingsSection, buttonVariants, toast } from "@braedonsaunders/appkit-ui";
 import { Search } from "lucide-react";
 import { useCallback, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ConfigSection } from "../../components/ConfigSection";
 import { DomainPage, useRouteTab } from "../../components/layout";
@@ -12,17 +11,15 @@ import { localized, t } from "../../i18n";
 import { api, apiFetch } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
 import { ServerAddressPanel, type HubFrontendInfo } from "../apps/ConnectionHub";
-import type { EtherConfig, UpdateStatus } from "../../lib/types";
+import type { UpdateStatus } from "../../lib/types";
 import Logs from "../Logs";
 import AuditLog from "../AuditLog";
 import { MaintenanceSchedule } from "./MaintenanceSchedule";
-import { BackupsAndImport } from "./Backups";
+import { Backups } from "./Backups";
 import { ClusterOverview, useClustered } from "./Cluster";
 import { ConsolePortSection } from "./ConsolePortDrawer";
 import { OutboundInternet } from "./OutboundInternet";
 import { ServerProtection } from "./ServerProtection";
-import { ReleaseHealthSettings } from "../sources/ReleaseHealthSettings";
-import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { ConnectedServices, integrationTabs } from "./ConnectedServices";
 import * as S from "./schema";
 import type { FieldGroup } from "./SchemaForm";
@@ -51,11 +48,7 @@ export function GeneralPage() {
         endpoint="server"
         groups={(clustered ? S.clusterServerGroups() : S.SERVER)
           .filter((group) => group.id !== "connect")
-          .map((group) =>
-            group.id === "node"
-              ? { ...group, more: group.more?.filter((field) => field.key === "clusterWeight") }
-              : group,
-          )}
+          .map((group) => (group.id === "node" ? { ...group, more: undefined } : group))}
         label={t("General")}
         before={() => <ServerStatus />}
         afterGroup={(group) => (group.id === "identity" ? <GeneralServerAddress /> : null)}
@@ -120,31 +113,7 @@ function RunSetupWizard() {
   );
 }
 
-const STREAMING_INTEGRATIONS = localized(() => [
-  { key: "site-definitions", label: t("Site definitions") },
-  { key: "skipdb", label: t("SkipDB") },
-  { key: "release-health", label: t("Usenet release health") },
-]);
-
-const SITE_CONNECTIONS: FieldGroup[] = localized(() => [
-  {
-    title: t("Site definitions"),
-    fields: [
-      {
-        key: "definitionsUrl",
-        label: t("Definitions source"),
-        kind: "url",
-        placeholder: "https://…/definitions/",
-      },
-      {
-        key: "flareSolverrUrl",
-        label: "FlareSolverr",
-        kind: "url",
-        placeholder: "http://localhost:8191",
-      },
-    ],
-  },
-]);
+const STREAMING_INTEGRATIONS = localized(() => [{ key: "skipdb", label: t("SkipDB") }]);
 
 const SKIP_DB: FieldGroup[] = localized(() => [
   {
@@ -155,24 +124,6 @@ const SKIP_DB: FieldGroup[] = localized(() => [
     ],
   },
 ]);
-
-function ReleaseHealthIntegration() {
-  const config = useAsync(() => api.getSection<EtherConfig["usenet"]>("usenet"), []);
-  if (config.error) return <ErrorPanel error={config.error} onRetry={() => void config.reload()} />;
-  if (!config.data) return <LoadingRows rows={3} />;
-  const { environment, value } = config.data;
-  return (
-    <ReleaseHealthSettings
-      saved={value?.releaseHealth}
-      operatorLists={environment?.operatorReleaseBlocklistUrls}
-      operatorHub={environment?.operatorReleaseHealthHubUrl}
-      operatorDefaults={environment?.operatorReleaseHealthDefaults}
-      listsLocked={environment?.releaseBlocklistUrls}
-      hubLocked={environment?.releaseHealthHubUrl}
-      onSaved={config.reload}
-    />
-  );
-}
 
 export function ServicesPage() {
   const [enabledTabs, setTabs] = useState(() => integrationTabs({}));
@@ -205,35 +156,19 @@ export function ServicesPage() {
         ) : undefined
       }
     >
-      {tab === "site-definitions" ? (
-        <ConfigSection
-          configKey="indexerSites"
-          groups={SITE_CONNECTIONS}
-          label={t("Site definitions")}
-        />
-      ) : null}
       {tab === "skipdb" ? (
         <ConfigSection configKey="markers" groups={SKIP_DB} label={t("SkipDB")} />
       ) : null}
-      {tab === "release-health" ? <ReleaseHealthIntegration /> : null}
       <ConnectedServices tab={tab} onEnabled={setTabs} query={query} />
     </DomainPage>
   );
 }
 
-const BACKUP_TABS = localized(
-  () =>
-    [
-      { key: "backups", label: t("Backups") },
-      { key: "import", label: t("Import & export") },
-    ] as const,
-);
-
 const MAINTENANCE_TABS = localized(
   () =>
     [
       { key: "schedule", label: t("Schedule") },
-      { key: "backups", label: t("Backups & import") },
+      { key: "backups", label: t("Backups") },
       { key: "updates", label: t("Updates") },
       { key: "health", label: t("Health") },
       { key: "logs", label: t("Logs") },
@@ -318,7 +253,7 @@ export function MaintenancePage() {
       active={tab}
     >
       {tab === "schedule" ? <MaintenanceSchedule /> : null}
-      {tab === "backups" ? <BackupsSettings /> : null}
+      {tab === "backups" ? <Backups /> : null}
       {tab === "updates" ? <UpdatesTab /> : null}
       {tab === "health" ? (
         <>
@@ -345,23 +280,6 @@ export function MaintenancePage() {
       ) : null}
       {tab === "audit-log" ? <AuditLog /> : null}
     </DomainPage>
-  );
-}
-
-function BackupsSettings() {
-  const { backupTab } = useParams();
-  const navigate = useNavigate();
-  const tab = backupTab === "import" ? "import" : "backups";
-  return (
-    <>
-      <SubtabNav
-        ariaLabel={t("Backups & import sections")}
-        tabs={[...BACKUP_TABS]}
-        active={tab}
-        onSelect={(key) => navigate(`/maintenance/backups/${key}`)}
-      />
-      <BackupsAndImport tab={tab} />
-    </>
   );
 }
 

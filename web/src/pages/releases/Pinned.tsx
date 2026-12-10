@@ -21,9 +21,10 @@ import {
   hasReleaseQuality,
   qualityLabel,
   releaseConsole,
+  releaseReasonLabel,
   type Pin,
 } from "../../lib/releases";
-import { ReleaseSearch } from "./Search";
+import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { pinModeLabel } from "./pinMode";
 
@@ -56,12 +57,6 @@ export function PinUpkeepStatus({ pin }: { pin: Pin }) {
   );
 }
 
-/** The Pinned page with a title's releases already searched. */
-export function searchLink(key: string, title: string) {
-  return `/releases/pinned?key=${encodeURIComponent(key)}&title=${encodeURIComponent(title)}`;
-}
-
-/** Find a release to pin, then the releases already pinned, newest first. */
 export function PinnedTab() {
   const state = useAsync((signal) => releaseConsole.pins(signal), []);
   const [busy, setBusy] = useState<string | null>(null);
@@ -133,7 +128,7 @@ export function PinnedTab() {
               cell: (p) => (
                 <span className="block">
                   <Link
-                    to={searchLink(p.titleKey, p.titleName)}
+                    to={releaseTitleHref(p.titleKey)}
                     className="font-medium text-fg hover:underline"
                   >
                     {p.titleName || p.titleKey}
@@ -187,7 +182,9 @@ export function PinnedTab() {
                 <span className="block">
                   <PinStatusBadge pin={p} />
                   {p.lastReason ? (
-                    <span className="mt-1 block text-xs text-fg-muted">{p.lastReason}</span>
+                    <span className="mt-1 block text-xs text-fg-muted">
+                      {releaseReasonLabel(p.lastReason)}
+                    </span>
                   ) : null}
                   {p.lastStatus ? (
                     <span className="block text-[11px] text-fg-subtle">
@@ -228,7 +225,6 @@ export function PinnedTab() {
           ]}
         />
       )}
-      <ReleaseSearch onPinsChanged={() => void state.reload()} />
       {availability.draft ? (
         <>
           <PinUpkeepSetting availability={availability.draft} onChange={availability.setDraft} />

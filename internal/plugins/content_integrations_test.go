@@ -3,8 +3,8 @@ package plugins
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 )
 
 func TestContentIntegrationConfigurationVisibility(t *testing.T) {
@@ -75,7 +75,12 @@ func TestViewJobNameIsLocal(t *testing.T) {
 func TestViewJobRunsOnDemandWhilePlaybackIsBusy(t *testing.T) {
 	env := newTestEnv(t)
 	rec := env.installHello(t, "1.0.0")
-	env.m.deps.Busy = func() bool { return true }
+	waiting := make(chan struct{})
+	var atGate sync.Once
+	env.m.deps.Busy = func() bool {
+		atGate.Do(func() { close(waiting) })
+		return true
+	}
 	path := "/ether/job/prepare-catalogue"
 	env.fake.mu.Lock()
 	env.fake.routes[path] = func(req Request) (Response, error) {
@@ -90,13 +95,17 @@ func TestViewJobRunsOnDemandWhilePlaybackIsBusy(t *testing.T) {
 	if err != nil || job == nil {
 		t.Fatalf("schedule job: %v", err)
 	}
-	t.Cleanup(job.cancel)
-	env.m.QueueViewJob(rec.ID, raw)
+	t.Cleanup(func() {
+		job.cancel()
+		<-job.done
+	})
 	select {
+	case <-waiting:
 	case <-job.done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("catalogue job did not leave the background gate")
+		t.Fatalf("catalogue job finished before reaching the background gate: %+v", job.snapshot())
 	}
+	env.m.QueueViewJob(rec.ID, raw)
+	<-job.done
 	if status := job.snapshot(); status.State != "done" || status.Attempts != 1 {
 		t.Fatalf("unexpected promoted job: %+v", status)
 	}

@@ -124,7 +124,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	}
 	// An eligible preferred release the session has not tried is resolved
 	// before a warm or remembered source.
-	if res != nil && (!m.ownerPinAllows(s, res.Release.ID) || !m.preferenceAllows(s, res.Release.ID, nil) || !m.rememberedChoiceAllows(s, res.Release.ID) || slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(s, res.Release) || m.titleReleaseRejected(ctx, s.ident.key, res.Release)) {
+	if res != nil && (!m.sourceAllowedByAlwaysUsenet(res.Release) || !m.ownerPinAllows(s, res.Release.ID) || !m.preferenceAllows(s, res.Release.ID, nil) || !m.rememberedChoiceAllows(s, res.Release.ID) || slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(s, res.Release) || m.titleReleaseRejected(ctx, s.ident.key, res.Release)) {
 		return nil, nil, false
 	}
 	offer := core.PlaybackVersionOffer(ctx, prefer)
@@ -1445,6 +1445,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Resolution, fallback func(size int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
 	if s != nil && (s.user.ID != 0 || s.user.IsOwner || len(s.user.AllowedLibraries) > 0) {
 		ctx = core.WithCatalogViewer(ctx, &s.user)
+	}
+	if !m.sourceAllowedByAlwaysUsenet(res.Release) {
+		return nil, fmt.Errorf("%w: Always Usenet only uses Usenet", core.ErrNotAvailable)
 	}
 	if !m.ownerPinAllows(s, res.Release.ID) {
 		return nil, fmt.Errorf("%w: owner pinned a different release", core.ErrNotAvailable)

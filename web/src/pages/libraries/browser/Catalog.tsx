@@ -675,7 +675,13 @@ export function CatalogBrowser({
                 libraryType: libraryScope?.type === "show" ? "show" : "movie",
               })
             }
-            onMatch={(key) => update("title", key)}
+            onMatch={(key) => {
+              const next = new URLSearchParams(latestParams.current);
+              next.set("title", key);
+              next.delete("episode");
+              latestParams.current = next;
+              setParams(next);
+            }}
           />
         </div>
       ) : null}
@@ -962,10 +968,23 @@ export function CatalogBrowser({
         <TitleInspector
           key={selected}
           titleKey={selected}
+          openAvailability={params.get("inspector") === "availability"}
+          initialEpisodeKey={params.get("episode")}
           arrSource={libraryScope?.arrSource}
           manualSeed={{ libraryId: type === "movie" ? libraryScope?.id : undefined }}
-          onMatch={(key) => update("title", key)}
-          onClose={() => update("title", "")}
+          onMatch={(key) => {
+            const next = new URLSearchParams(latestParams.current);
+            next.set("title", key);
+            next.delete("episode");
+            latestParams.current = next;
+            setParams(next);
+          }}
+          onClose={() => {
+            const next = new URLSearchParams(latestParams.current);
+            for (const key of ["title", "inspector", "episode"]) next.delete(key);
+            latestParams.current = next;
+            setParams(next);
+          }}
           onLibraryChange={() => {
             void browsed.reload();
             void count.reload();

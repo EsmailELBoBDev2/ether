@@ -61,6 +61,18 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 	if !m.ownerPinAllowsRequest(req, "") {
 		return true
 	}
+	if m.alwaysUsenet() {
+		reader, ok := m.deps.Resolver.(interface {
+			LookupRelease(string) (core.Release, bool)
+		})
+		if !ok {
+			return false
+		}
+		release, found := reader.LookupRelease(releaseID)
+		if !found || !m.sourceAllowedByAlwaysUsenet(release) {
+			return false
+		}
+	}
 	if id != "" {
 		if eligible {
 			return id == releaseID

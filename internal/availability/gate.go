@@ -45,6 +45,7 @@ func init() {
 
 	store.RegisterAfter("availability_gate", "availability", "availability_hidden_intervals", "availability_coverage", "availability_checks_retention")
 	store.Register("availability_gate", 1, gateMigration)
+	store.Register("availability_episode_gate", 1, `CREATE TABLE availability_episode_gate (id INTEGER PRIMARY KEY, cutoff_ts BIGINT NOT NULL);`)
 	store.Register("availability_gate", 3, `
 CREATE INDEX availability_gate_title ON availability_gate(rating_key);
 UPDATE availability_title_checks
@@ -676,13 +677,22 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 	}
 
 	nowTS := now.Unix()
+	searchOnly := len(s.d.Feeds.FeedSources()) == 0
 	movieWindow := time.Duration(cfg.EffectiveMovieEvidenceDays()) * 24 * time.Hour
 	var movieSince, epSince time.Time
 	if moviePlayable {
 		movieSince = now.Add(-movieWindow)
 	}
 	if showPlayable {
-		epSince = now.Add(-episodeEvidence)
+		epSince = s.episodeGateCutoff
+		if !searchOnly {
+			// Feeds supply late uploads. Only seed targeted first looks
+			// for recent and upcoming episodes on these installations.
+			recent := now.Add(-48 * time.Hour)
+			if recent.After(epSince) {
+				epSince = recent
+			}
+		}
 	}
 
 	var candidates []core.Title
@@ -804,10 +814,6 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 			}
 			air := cmp.Or(t.EpisodeAirDate, t.Released)
 			anchorTS = air.Unix()
-			windowEndTS = air.Add(episodeEvidence).Unix()
-			if windowEndTS <= nowTS {
-				continue
-			}
 			if watch[t.Key] || watch[t.ShowKey] {
 				basePrio += 1000
 			}
@@ -819,6 +825,11 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 		}
 
 		ex, seen := existing[t.Key]
+		// Checks from the former first-day gate must get one new first
+		// look on installs that cannot discover late releases from feeds.
+		if t.Type == core.TypeEpisode && ex.state != "found" && ex.windowEnd > 0 && searchOnly {
+			ex.checked, ex.next = 0, 0
+		}
 		if ex.state == "found" || (ex.checked > 0 && ex.state != "retry") {
 			continue
 		}
@@ -826,12 +837,14 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 		wantPrio := basePrio
 		if ex.checked == 0 {
 			wantPrio += firstLookPriorityBoost
+		} else if t.Type == core.TypeEpisode && ex.state == "retry" && ex.windowEnd == 0 {
+			wantPrio = ex.priority
 		}
 		nextAt, state := ex.next, ex.state
 		if !seen || (ex.checked == 0 && (ex.anchor != anchorTS || nextAt == 0)) {
 			nextAt = firstAt
 		}
-		if nextAt >= windowEndTS {
+		if windowEndTS > 0 && nextAt >= windowEndTS {
 			nextAt = 0
 		}
 

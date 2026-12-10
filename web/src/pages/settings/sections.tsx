@@ -513,26 +513,6 @@ export function UpdatesStatus({
           ) : null
         }
       />
-      {s.capability === "self-apply" ? (
-        <SettingsRow
-          title={t("Automatic updates")}
-          description={
-            s.channel === "beta"
-              ? undefined
-              : s.autoUpdate
-                ? t("Ether installs updates by itself at night, once nobody is watching.")
-                : t(
-                    "Off. Turn on “Install updates automatically” below to get fixes overnight, while nobody is watching.",
-                  )
-          }
-          control={
-            <LevelBadge
-              level={s.autoUpdate ? "ok" : "off"}
-              label={s.autoUpdate ? t("On") : t("Off")}
-            />
-          }
-        />
-      ) : null}
       <SettingsRow
         title={
           s.lastCheck

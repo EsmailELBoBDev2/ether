@@ -154,6 +154,9 @@ type Options struct {
 	fixtureNow func() time.Time
 	// fixtureDisablePluginScheduler keeps periodic plugin work out of response fixtures.
 	fixtureDisablePluginScheduler bool
+	// fixtureDisablePluginWriteChunkBudget lets catalogue fixture writes use
+	// the test context without the bulk writer's per-transaction timer.
+	fixtureDisablePluginWriteChunkBudget bool
 	// fixtureStartupSubtitleWait overrides the broker's foreground wait in tests.
 	fixtureStartupSubtitleWait time.Duration
 	// FlowActions optionally injects a Flows action registry; nil creates an

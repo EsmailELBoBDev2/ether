@@ -906,6 +906,25 @@ func (e *Engine) HomeRowEnabled(ctx context.Context, user *core.User, hc core.Hu
 	return e.PageRowEnabled(ctx, user, hc, id)
 }
 
+// HomeRowPinnedPosition returns a saved, active slot for the requesting viewer.
+func (e *Engine) HomeRowPinnedPosition(ctx context.Context, user *core.User, hc core.HubContext, id string) int {
+	ctx = core.WithCatalogViewer(ctx, user)
+	if hc.Now.IsZero() {
+		hc.Now = e.now()
+	}
+	hc.Now = hc.Now.In(e.loc)
+	viewer := userID(user)
+	plan := e.planFor(ctx, viewer, surfHome)
+	if !plan.saved {
+		return 0
+	}
+	row := plan.match(core.HomeRow{HubID: id, Kind: hubKind(id)})
+	if row == nil || row.Status != "always" || !row.active(viewer, hc) {
+		return 0
+	}
+	return row.Slot
+}
+
 // PageRowEnabled checks the configured visibility of a native activity row
 // without building the page or applying its row count.
 func (e *Engine) PageRowEnabled(ctx context.Context, user *core.User, hc core.HubContext, id string) bool {

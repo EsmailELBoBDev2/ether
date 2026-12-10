@@ -1,3 +1,6 @@
+import { SaveBar, SaveBarHost } from "../../components/SaveBar";
+import { ConfigSection } from "../../components/ConfigSection";
+import { CLUSTER_WEIGHT } from "./schema";
 import { DashboardPanel } from "@braedonsaunders/appkit-dashboard/primitives";
 import { HealthPanel } from "../Home";
 import type { HealthItem } from "../../lib/health";
@@ -142,33 +145,35 @@ function RuntimeObservation({
     !fresh || typeof v !== "boolean" ? t("Unknown") : v ? t("Yes") : t("No");
   const sampled = runtime && parseTime(runtime.runtimeSampledAt);
   return (
-    <dl className="min-w-0 max-w-64 space-y-1 whitespace-normal text-xs">
-      <div>
-        <dt className="text-fg-muted">{t("Serving existing work")}</dt>
-        <dd>{value(runtime?.readyExisting)}</dd>
-      </div>
-      <div>
-        <dt className="text-fg-muted">{t("Accepting new work")}</dt>
-        <dd>{value(runtime?.acceptingNew)}</dd>
-      </div>
-      <div>
-        <dt className="text-fg-muted">{t("Draining")}</dt>
-        <dd>{value(runtime?.draining)}</dd>
-      </div>
-      <div>
-        <dt className="text-fg-muted">{t("Runtime observed at")}</dt>
-        <dd>
-          {sampled ? (
-            <time dateTime={runtime!.runtimeSampledAt} title={formatDateTime(sampled)}>
-              {relativeTime(sampled, new Date(now))}
-            </time>
-          ) : (
-            t("Unknown")
-          )}
-        </dd>
-      </div>
+    <div className="space-y-2">
+      <dl className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-2 whitespace-normal text-xs">
+        <div>
+          <dt className="text-fg-muted">{t("Serving existing work")}</dt>
+          <dd>{value(runtime?.readyExisting)}</dd>
+        </div>
+        <div>
+          <dt className="text-fg-muted">{t("Accepting new work")}</dt>
+          <dd>{value(runtime?.acceptingNew)}</dd>
+        </div>
+        <div>
+          <dt className="text-fg-muted">{t("Draining")}</dt>
+          <dd>{value(runtime?.draining)}</dd>
+        </div>
+        <div>
+          <dt className="text-fg-muted">{t("Runtime observed at")}</dt>
+          <dd>
+            {sampled ? (
+              <time dateTime={runtime!.runtimeSampledAt} title={formatDateTime(sampled)}>
+                {relativeTime(sampled, new Date(now))}
+              </time>
+            ) : (
+              t("Unknown")
+            )}
+          </dd>
+        </div>
+      </dl>
       {runtime && !fresh ? <Badge variant="warning">{t("Stale status")}</Badge> : null}
-    </dl>
+    </div>
   );
 }
 
@@ -292,7 +297,6 @@ export function ClusterOverview() {
     <div className="reveal flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4 sm:p-6">
       <header>
         <h1 className="text-xl font-semibold">{t("Cluster")}</h1>
-        <p className="text-sm text-fg-muted">{t("Servers that share one database.")}</p>
       </header>
       <SubtabNav
         className="max-sm:flex-wrap max-sm:overflow-visible"
@@ -634,9 +638,6 @@ function Nodes({
   return (
     <Section
       title={t("Nodes")}
-      description={t(
-        "Manage nodes here. Remote weight changes require node support; other controls may be unavailable.",
-      )}
       actions={
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={onAdd}>
@@ -786,45 +787,44 @@ function NodeDrawer({
   onClose: () => void;
   onChanged: () => void;
 }) {
+  const [footer, setFooter] = useState<HTMLDivElement | null>(null);
   return (
     <Drawer
       open
       onClose={onClose}
       title={t("Manage")}
       description={nodeName(node)}
-      footer={
-        <Button variant="outline" onClick={onClose}>
-          {t("Done")}
-        </Button>
-      }
+      footer={<div ref={setFooter} className="w-full" />}
     >
-      <div className="space-y-5">
-        <NodeCapacity node={node} cached={cached} />
-        <SettingsSection title={t("Configured roles")}>
-          <SettingsRow
-            title={nodeRoles(node).join(", ")}
-            description={t(
-              "Roles come from this node’s startup settings. Change them in its deployment or settings file.",
-            )}
+      <SaveBarHost drawerFooter={{ target: footer, onClose }}>
+        <div className="space-y-5">
+          <NodeCapacity node={node} cached={cached} />
+          <SettingsSection title={t("Configured roles")}>
+            <SettingsRow title={nodeRoles(node).join(", ")} />
+          </SettingsSection>
+          <p className="text-xs text-fg-muted">
+            {t("Last seen {when}", { when: formatDateTime(node.lastSeen) })}
+          </p>
+          <RuntimeObservation status={status} node={node} cached={cached} />
+          <NodeControls
+            node={node}
+            local={status.self?.id === node.id}
+            cached={cached}
+            onChanged={onChanged}
           />
-        </SettingsSection>
-        <p className="text-xs text-fg-muted">
-          {t("Last seen {when}", { when: formatDateTime(node.lastSeen) })}
-        </p>
-        <RuntimeObservation status={status} node={node} cached={cached} />
-        <NodeControls node={node} cached={cached} onChanged={onChanged} />
-        <RolePlan status={status} node={node} />
-        {managerURL(node) ? (
-          <a
-            className="text-sm underline"
-            href={managerURL(node)!}
-            target="_blank"
-            rel="noreferrer"
-          >
-            {t("Open manager")}
-          </a>
-        ) : null}
-      </div>
+          <RolePlan status={status} node={node} />
+          {managerURL(node) ? (
+            <a
+              className="text-sm underline"
+              href={managerURL(node)!}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {t("Open manager")}
+            </a>
+          ) : null}
+        </div>
+      </SaveBarHost>
     </Drawer>
   );
 }
@@ -848,10 +848,12 @@ export function controlFresh(
 
 function NodeControls({
   node,
+  local,
   cached,
   onChanged,
 }: {
   node: ClusterNode;
+  local: boolean;
   cached: boolean;
   onChanged: () => void;
 }) {
@@ -877,7 +879,8 @@ function NodeControls({
         control.data.requestId !== submitted.requestId))
       ? submitted
       : control.data;
-  const draftWeight = weight ?? c?.observed.weight ?? node.caps.weight ?? 1;
+  const currentWeight = c?.observed.weight ?? node.caps.weight ?? 1;
+  const draftWeight = weight ?? currentWeight;
   const fresh = !cached && !control.error && controlFresh(c, node);
   const pending =
     c?.state === "pending" ||
@@ -899,6 +902,7 @@ function NodeControls({
         patch,
       });
       setSubmitted(result);
+      if (patch.weight !== undefined) setWeight(null);
       void control.reload();
       onChanged();
     } catch (e) {
@@ -910,69 +914,65 @@ function NodeControls({
   return (
     <SettingsSection title={t("Settings")}>
       <div className="space-y-4 p-4">
-        {c ? (
-          <div className="flex flex-wrap gap-2">
-            <Badge
-              variant={
-                !fresh
-                  ? "warning"
-                  : pending
-                    ? "info"
-                    : c.state === "failed"
-                      ? "destructive"
-                      : "secondary"
-              }
-            >
-              {!fresh
-                ? t("Stale status")
-                : pending
-                  ? t("Pending")
-                  : c.state === "failed"
-                    ? t("Failed")
-                    : t("Applied")}
-            </Badge>
-            <span className="text-xs text-fg-muted">
-              {t("Settings version")}: {c.appliedVersion} / {c.requestedVersion}
-            </span>
-          </div>
-        ) : (
+        {!c ? (
           <p className="text-sm text-fg-muted">
             {t("Remote controls are not available from this server.")}
           </p>
-        )}
+        ) : !fresh || pending || c.state === "failed" ? (
+          <Badge variant={!fresh ? "warning" : pending ? "info" : "destructive"}>
+            {!fresh ? t("Stale status") : pending ? t("Pending") : t("Failed")}
+          </Badge>
+        ) : null}
         {error ? <ErrorPanel error={error} /> : null}
         {c?.errorCode ? (
           <p className="text-sm text-danger">
             {t("Failed")} · <code>{c.errorCode}</code>
           </p>
         ) : null}
-        <Field label={t("Node weight")} htmlFor="cluster-weight">
-          <Input
-            id="cluster-weight"
-            type="number"
-            min={1}
-            max={100}
-            value={draftWeight}
-            disabled={!can("weight")}
-            onChange={(e) => setWeight(e.target.valueAsNumber)}
+        {local ? (
+          <ConfigSection
+            configKey="server"
+            endpoint="server"
+            groups={CLUSTER_WEIGHT}
+            label={t("Node weight")}
+            onSaved={onChanged}
           />
-        </Field>
-        <p className="text-xs text-fg-muted">
-          {t("Applied")}: {fresh ? c?.observed.weight : t("Unknown")}
-        </p>
-        <Button
-          disabled={
-            !can("weight") || !Number.isInteger(draftWeight) || draftWeight < 1 || draftWeight > 100
-          }
-          onClick={() => void save({ weight: draftWeight })}
-        >
-          {t("Save weight")}
-        </Button>
+        ) : (
+          <>
+            <Field label={t("Node weight")} htmlFor="cluster-weight">
+              <Input
+                id="cluster-weight"
+                type="number"
+                min={1}
+                max={100}
+                value={Number.isNaN(draftWeight) ? "" : draftWeight}
+                disabled={!can("weight")}
+                onChange={(e) => setWeight(e.target.valueAsNumber)}
+              />
+            </Field>
+            <p className="text-xs text-fg-muted">
+              {t("Share of provider connections, relative to other nodes.")}
+            </p>
+            <SaveBar
+              dirty={weight !== null && draftWeight !== currentWeight}
+              saving={busy}
+              disabled={
+                !can("weight") ||
+                !Number.isInteger(draftWeight) ||
+                draftWeight < 1 ||
+                draftWeight > 100
+              }
+              onSave={() => save({ weight: draftWeight })}
+              onDiscard={() => {
+                setWeight(null);
+                setError("");
+              }}
+            />
+          </>
+        )}
         <SettingsRow
           title={t("New streams")}
-          description={t(
-            "Pausing keeps current streams playing, hands scheduled work to another node and removes this node from published connections. It resumes automatically after a server restart.",
-          )}
+          description={t("Stop sending new streams to this node.")}
           control={
             <Badge variant="outline">
               {fresh ? (c?.observed.draining ? t("Paused") : t("Not reported")) : t("Unknown")}
@@ -995,21 +995,24 @@ function NodeControls({
             ["hwAccel", t("Hardware acceleration")],
           ].map(([key, label]) => {
             const cap = c?.capabilities.find((x) => x.key === key);
+            const shared = cap?.scope === "fleet";
             return (
               <div key={key} className="py-2 text-sm">
                 <div className="flex justify-between gap-2">
                   <span>{label}</span>
                   <Badge variant="outline">
-                    {cap?.scope === "fleet" ? t("Shared settings") : t("Unavailable")}
+                    {shared ? t("Shared settings") : t("Unavailable")}
                   </Badge>
                 </div>
-                <p className="mt-1 break-words text-xs text-fg-muted">
-                  {cap?.reason === "restart_required"
-                    ? t("Restart required")
-                    : cap?.reason === "fleet_setting"
-                      ? t("Shared settings")
-                      : t("Remote controls are not available from this server.")}
-                </p>
+                {cap?.reason !== "fleet_setting" || !shared ? (
+                  <p className="mt-1 break-words text-xs text-fg-muted">
+                    {cap?.reason === "restart_required"
+                      ? t("Restart required")
+                      : cap?.reason === "fleet_setting"
+                        ? t("Shared settings")
+                        : t("Remote controls are not available from this server.")}
+                  </p>
+                ) : null}
               </div>
             );
           })}

@@ -15,7 +15,7 @@ func (s *Service) RecordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 }
 
 func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Release) {
-	if t == nil || !evidenceWindow(*t, s.now(), s.cfg().Availability) || !t.IsReleased(s.now()) {
+	if t == nil || !s.discoverySnapshot().needsEvidence(*t) || !t.IsReleased(s.now()) {
 		return
 	}
 	feeds := map[string]core.ReleaseFeed{}

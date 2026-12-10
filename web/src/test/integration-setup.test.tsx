@@ -443,9 +443,7 @@ it("merges a multi-kind catalog integration into one card and shows padded Catal
 
   const catalogueHeading = screen.getByRole("heading", { name: "Catalogue" });
   const section = catalogueHeading.closest("section")!;
-  expect(section.firstElementChild).toHaveTextContent(
-    "Sync audiobooks and podcasts from your Audiobookshelf server.",
-  );
+  expect(section.firstElementChild).toHaveTextContent("Catalogue");
 
   const rowsParent = section.children[1]!;
   const rows = Array.from(rowsParent.children);

@@ -250,7 +250,7 @@ export function settingsIndex(): SettingHit[] {
     ...rows("/releases/pinned", `${releases} › ${t("Pinned")}`, [
       ["check-preferred-pins", t("Check preferred pins")],
     ]),
-    ...rows("/services/site-definitions", t("Site definitions"), [
+    ...rows("/sources/indexers?section=definitions", t("Site definitions"), [
       ["definitionsUrl", t("Definitions source")],
       ["flareSolverrUrl", "FlareSolverr"],
     ]),
@@ -258,8 +258,11 @@ export function settingsIndex(): SettingHit[] {
       ["skipDb", t("Look up SkipDB")],
       ["skipDbApiKey", t("Optional SkipDB key")],
     ]),
-    ...rows("/services/release-health", t("Usenet release health"), [
+    ...rows("/sources/usenet?section=release-health", t("Usenet release health"), [
       ["release-health", t("Usenet release health")],
+    ]),
+    ...rows("/releases/blocklist", t("Blocklist"), [
+      ["release-blocklist-urls", t("Release blocklist URLs")],
     ]),
     // Releases
     ...rows("/releases/profiles", releases, [["source-order", t("Source order")]]),

@@ -634,7 +634,7 @@ func pinnedHomeClient(pr *Request) bool {
 	if pr == nil {
 		return false
 	}
-	if plexIOSClient(pr) || plexAndroidClient(pr) {
+	if plexIOSClient(pr) || plexAndroidClient(pr) || plexSplitContinueTV(pr) {
 		return true
 	}
 	product := strings.ToLower(strings.TrimSpace(pr.Product))
@@ -752,6 +752,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 	firstSec := s.firstPinnedSectionID(pr.User, pinned)
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
+	promoteContinue := excludeContinue && promotedOnly && composed && !shelves &&
+		rawPinned != "" && firstSec != 0 &&
+		s.movedHomeContinue(ctx, r, pr)
 	includeContinue := false
 	// A hidden progress row still claims its Designer slot, matching /hubs.
 	if (!excludeContinue || composed) && firstSec != 0 {
@@ -1228,7 +1231,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 	allRows = append(allRows, playlistRows...)
 	if composed {
-		allRows = s.arrangeScopedHomeRows(ctx, pr, allRows, layoutIDs, layoutTitles, rowSections, onlySection, excludeContinue)
+		allRows = s.arrangeScopedHomeRows(ctx, pr, allRows, layoutIDs, layoutTitles, rowSections, onlySection, excludeContinue, promoteContinue)
 		if pinnedLibraries != nil {
 			allRows = slices.DeleteFunc(allRows, func(row model.Hub) bool {
 				return row.Library != 0 && !pinnedLibraries[row.Library]
@@ -1238,7 +1241,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			allRows = mergeLibraryPieces(allRows, layoutIDs)
 		}
 		if excludeContinue {
-			delete(served, "home.continue")
+			if !promoteContinue {
+				delete(served, "home.continue")
+			}
 			delete(served, "home.ondeck")
 		}
 	}
@@ -1294,7 +1299,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 
 // arrangeScopedHomeRows places the available library projections together
 // before selecting the requested directory's slice.
-func (s *Server) arrangeScopedHomeRows(ctx context.Context, pr *Request, rows []model.Hub, layoutIDs map[string]string, layoutTitles map[string][]frontend.Title, rowSections map[string]Section, onlySection int, excludeContinue bool) []model.Hub {
+func (s *Server) arrangeScopedHomeRows(ctx context.Context, pr *Request, rows []model.Hub, layoutIDs map[string]string, layoutTitles map[string][]frontend.Title, rowSections map[string]Section, onlySection int, excludeContinue, promoteContinue bool) []model.Hub {
 	facts := make([]frontend.Hub, 0, len(rows))
 	neutral := make([]frontend.NeutralHomeRow, 0, len(rows))
 	for _, row := range rows {
@@ -1313,7 +1318,7 @@ func (s *Server) arrangeScopedHomeRows(ctx context.Context, pr *Request, rows []
 		if (onlySection != 0 && sec.ID != onlySection) || (sec.ID != 0 && !inLibraryBlock(row, sec)) {
 			continue
 		}
-		if excludeContinue && (row.HubIdentifier == "home.continue" || row.HubIdentifier == "home.ondeck") {
+		if excludeContinue && (row.HubIdentifier == "home.ondeck" || row.HubIdentifier == "home.continue" && !promoteContinue) {
 			continue
 		}
 		out = append(out, scopedHomeStyle(row))

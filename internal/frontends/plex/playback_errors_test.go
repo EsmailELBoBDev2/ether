@@ -312,7 +312,11 @@ func TestPlaybackFailureClientContract(t *testing.T) {
 							if tc.partGateway && strings.HasPrefix(path, "/library/parts/") {
 								badStatus = r.Code != http.StatusBadGateway
 							}
-							if badStatus || r.Header().Get("Retry-After") != "" || r.Body.Len() != 0 {
+							unexpectedBody := r.Body.Len() != 0
+							if client.name == "lg" && webOSUnavailable(&Request{Platform: client.platform}, failure) && strings.Contains(path, "/transcode/universal/start") {
+								unexpectedBody = containerAttrs(t, r.Body.Bytes())["generalDecisionText"] != want
+							}
+							if badStatus || r.Header().Get("Retry-After") != "" || unexpectedBody {
 								t.Fatalf("%s: %d %v %s", path, r.Code, r.Header(), r.Body.String())
 							}
 							checkTimeline()
@@ -339,5 +343,33 @@ func TestPlaybackFailureClientContract(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestWebOSUnavailableDecisionAndStart(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	f.playback.failures[fightClub.Key] = core.ErrNotAvailable
+	h := map[string]string{
+		"X-Plex-Product": "Plex for LG", "X-Plex-Platform": "webOS",
+		"X-Plex-Client-Identifier": "lg", "Accept": "application/json",
+	}
+	const base = "?path=/library/metadata/1000000000000550&protocol=hls&session="
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"decision" + base + "lg1", http.StatusOK},
+		{"start.m3u8" + base + "lg1", http.StatusNotFound},
+		{"start.mpd" + base + "lg2", http.StatusNotFound},
+	} {
+		rec := f.request(t, http.MethodGet, "/video/:/transcode/universal/"+tc.path, h)
+		attrs := containerAttrs(t, rec.Body.Bytes())
+		if rec.Code != tc.status || rec.Header().Get("Retry-After") != "" ||
+			attrs["size"] != "0" || attrs["generalDecisionCode"] != "2000" ||
+			attrs["directPlayDecisionCode"] != "3000" || attrs["mdeDecisionCode"] != "2000" ||
+			attrs["generalDecisionText"] != msgNotAvailable || attrs["mdeDecisionText"] != msgNotAvailable {
+			t.Fatalf("%s: status=%d body=%s", tc.path, rec.Code, rec.Body)
+		}
 	}
 }

@@ -194,7 +194,6 @@ function SyncSection({ quality, onSaved }: { quality: Quality; onSaved: () => Pr
   return (
     <Section
       title={title}
-      description={t("Only profiles imported from TRaSH Guides or Profilarr are updated.")}
       actions={
         <Switch
           aria-label={title}

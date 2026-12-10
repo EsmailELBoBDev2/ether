@@ -318,13 +318,7 @@ export function CatalogueTab({
 
   if (entries.length === 0) {
     return (
-      <Section
-        title={t("Marketplace")}
-        description={t(
-          "Reviewed plugins for sources, subtitles, notifications and household tools.",
-        )}
-        actions={headerActions}
-      >
+      <Section title={t("Marketplace")} actions={headerActions}>
         {refreshErr ? (
           <Alert variant="destructive">
             <AlertTitle>{t("Could not refresh marketplace")}</AlertTitle>
@@ -357,13 +351,7 @@ export function CatalogueTab({
 
   return (
     <div className="space-y-6">
-      <Section
-        title={t("Marketplace")}
-        description={t(
-          "Reviewed plugins for sources, subtitles, notifications and household tools.",
-        )}
-        actions={headerActions}
-      >
+      <Section title={t("Marketplace")} actions={headerActions}>
         {refreshErr ? (
           <Alert variant="destructive">
             <AlertTitle>{t("Could not refresh marketplace")}</AlertTitle>

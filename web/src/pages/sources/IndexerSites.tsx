@@ -1,3 +1,5 @@
+import { ConfigSection } from "../../components/ConfigSection";
+import type { FieldGroup } from "../settings/SchemaForm";
 import { SubtabNav } from "../../components/layout";
 import {
   Alert,
@@ -13,7 +15,7 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import { Download, Plus, RefreshCw, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
-import { t, tn } from "../../i18n";
+import { localized, t, tn } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows, MutationError } from "../../components/feedback";
@@ -513,6 +515,26 @@ export function UploadDrawer({
  * an indexer uses is shown in that indexer's drawer instead, so a site is
  * never listed twice on the page.
  */
+const SITE_CONNECTIONS: FieldGroup[] = localized(() => [
+  {
+    title: t("Connections"),
+    fields: [
+      {
+        key: "definitionsUrl",
+        label: t("Definitions source"),
+        kind: "url",
+        placeholder: "https://…/definitions/",
+      },
+      {
+        key: "flareSolverrUrl",
+        label: "FlareSolverr",
+        kind: "url",
+        placeholder: "http://localhost:8191",
+      },
+    ],
+  },
+]);
+
 export function SiteDefinitions({
   definitions,
   definitionsError,
@@ -580,6 +602,11 @@ export function SiteDefinitions({
       : tn(installed.length, "{count} definition installed.", "{count} definitions installed.");
   return (
     <>
+      <ConfigSection
+        configKey="indexerSites"
+        groups={SITE_CONNECTIONS}
+        label={t("Site definitions")}
+      />
       <SettingsSection title={t("Site definitions")}>
         <SettingsRow
           title={t("Installed")}

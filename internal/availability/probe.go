@@ -36,8 +36,8 @@ func (s *Service) probeDue(ctx context.Context, seedDiscovery bool) error {
 	input := s.discoverySnapshot()
 	gp := input.gatePolicy
 	rows, err := s.db.QueryContext(ctx, `SELECT rating_key,kind,anchor_ts,window_end_ts,priority,state,next_check FROM availability_title_checks AS checks
- WHERE gate_policy=? AND next_check>0 AND next_check<=? AND state<>'found'
- AND NOT EXISTS (SELECT 1 FROM availability_gate WHERE policy=? AND rating_key=checks.rating_key) ORDER BY priority DESC,next_check ASC LIMIT ?`, gp, nowTS, gp, probeBatch)
+ WHERE gate_policy=? AND next_check>0 AND next_check<=? AND state<>'found' AND (kind<>'episode' OR ?)
+ AND NOT EXISTS (SELECT 1 FROM availability_gate WHERE policy=? AND rating_key=checks.rating_key) ORDER BY priority DESC,next_check ASC LIMIT ?`, gp, nowTS, cfg.ModeFor(hiddenShows) == config.ModePlayable, gp, probeBatch)
 	if err != nil {
 		return err
 	}
@@ -213,6 +213,17 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 	policy := input.policy
 	quality := ""
 	asked, denied, failed := 0, 0, 0
+	// Search-only installs have no incoming feed to discover a late upload.
+	// Let fresh episodes go first and spend the existing budget on retries.
+	var episodeRetry int64
+	if t.Type == core.TypeEpisode && windowEndTS == 0 && len(sources) == 0 {
+		now := s.now()
+		interval := time.Hour
+		if now.Sub(time.Unix(anchorTS, 0)) >= 48*time.Hour {
+			interval = 24 * time.Hour
+		}
+		episodeRetry = now.Add(interval).Unix()
+	}
 
 	var targets, dedicated []core.ReleaseFeed
 	for _, f := range sources {
@@ -311,14 +322,17 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "found", "", 0, basePrio)
 			}
 		}
-		if foundCandidate {
+		if foundCandidate && episodeRetry == 0 {
 			return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "none", "", 0, basePrio)
 		}
+	}
+	if episodeRetry != 0 && asked > 0 {
+		return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "retry", quality, episodeRetry, 0)
 	}
 	if asked == 0 && (denied > 0 || failed > 0) {
 		nextAt := int64(0)
 		state := "none"
-		if !retry {
+		if !retry || episodeRetry != 0 {
 			now := s.now()
 			next := now.Add(15 * time.Minute)
 			if denied > 0 {

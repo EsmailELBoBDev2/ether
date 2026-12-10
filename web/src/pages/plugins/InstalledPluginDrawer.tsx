@@ -91,6 +91,7 @@ export function InstalledPluginDrawer({
   const [params] = useSearchParams();
   const [tab, setTab] = useState<DrawerTab>(initialTab ?? "overview");
   const [setupWizard, setSetupWizard] = useState(false);
+  const [setupFooter, setSetupFooter] = useState<HTMLDivElement | null>(null);
   const [detail, setDetail] = useState<PluginDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<unknown>(null);
@@ -438,6 +439,11 @@ export function InstalledPluginDrawer({
       title={inlineTitle ?? detail?.name ?? t("Plugin")}
       documentTitle={detail?.id === pluginId ? detail.name : t("Plugin")}
       description={detail ? <HeaderLine detail={detail} liveFeeds={liveFeeds} /> : undefined}
+      footer={
+        !inline && active === "setup" && detail ? (
+          <div ref={setSetupFooter} className="w-full" />
+        ) : undefined
+      }
       headerActions={
         detail ? (
           <div className="flex flex-wrap items-center gap-2">
@@ -727,6 +733,7 @@ export function InstalledPluginDrawer({
               />{" "}
               <PluginSetup
                 detail={detail}
+                drawerFooter={inline ? undefined : { target: setupFooter, onClose }}
                 onDetail={() => loadDetail(detail.id, true)}
                 onChanged={onChanged}
                 onError={setMutationError}

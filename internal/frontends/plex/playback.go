@@ -149,6 +149,11 @@ func (s *Server) writeStartErr(w http.ResponseWriter, r *http.Request, pr *Reque
 	if pr != nil && pr.User != nil {
 		s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), s.playbackMessageFor(pr, err))
 	}
+	if pr != nil && pr.User != nil && strings.Contains(r.URL.Path, "/transcode/universal/start") && webOSUnavailable(pr, err) {
+		w.Header().Del("Retry-After")
+		s.writeStatus(w, r, http.StatusNotFound, s.decisionError(r.Context(), pr, nil, err, playRequest{}))
+		return
+	}
 	if frontend.WritePlaybackSourceProblem(w, err, notificationLanguage(r)) {
 		return
 	}
@@ -1741,6 +1746,12 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 	return ctx, nil, nil
 }
 
+func webOSUnavailable(pr *Request, err error) bool {
+	return errors.Is(err, frontend.ErrNotAvailable) &&
+		(strings.EqualFold(strings.TrimSpace(pr.Product), "Plex for LG") ||
+			strings.EqualFold(strings.TrimSpace(pr.Platform), "webOS"))
+}
+
 // decisionError is the decision response for a failed resolve: no Media,
 // and the reason in every *DecisionText so whichever field a client shows
 // carries the message instead of a spinner.
@@ -1752,11 +1763,14 @@ func (s *Server) decisionError(ctx context.Context, pr *Request, t *frontend.Tit
 	msg := s.playbackMessageFor(pr, err)
 	s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), msg)
 	mc := libraryContainer()
+	webOS := webOSUnavailable(pr, err)
 	if t != nil {
 		mc = s.titleContainer(ctx, t)
-		md := s.metadata(ctx, pr, t, renderOpts{detail: true, playbackResponse: true})
-		decisionItem(&md) // shaped and typed like a successful decision's item
-		mc.Metadata = []model.Metadata{md}
+		if !webOS {
+			md := s.metadata(ctx, pr, t, renderOpts{detail: true, playbackResponse: true})
+			decisionItem(&md)
+			mc.Metadata = []model.Metadata{md}
+		}
 	}
 	mc.Extra = []model.Attr{
 		model.A("directPlayDecisionCode", codeDirectPlayError),
@@ -1766,9 +1780,9 @@ func (s *Server) decisionError(ctx context.Context, pr *Request, t *frontend.Tit
 		model.A("transcodeDecisionCode", codeTranscodeError),
 		model.A("transcodeDecisionText", msg),
 	}
-	if p.mde {
-		// MDE clients read mdeDecision* too (Plex Web shows the first
-		// *DecisionText whose code is >= 2000).
+	if p.mde || webOS {
+		// The HTML TV player can use its own decision engine even when
+		// the request omits hasMDE. Return a terminal result for it too.
 		mc.Extra = append(mc.Extra, model.A("mdeDecisionCode", codeGeneralError), model.A("mdeDecisionText", msg))
 	}
 	mc.Extra = append(mc.Extra, model.A("resourceSession", cmp.Or(pr.SessionID, pr.ClientID)))

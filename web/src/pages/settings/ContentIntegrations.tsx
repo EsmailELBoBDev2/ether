@@ -340,7 +340,6 @@ export function ContentIntegrationCards({
             </Button>
           }
         >
-          <p className="mb-4 text-sm text-fg-muted">{setup.service.description}</p>
           <ServiceFields source={setup} values={values} onChange={setValues} />
         </Drawer>
       )}
@@ -416,7 +415,6 @@ export function ContentIntegrationPanel({
       {source.service.role === "catalog" && (
         <SettingsSection
           title={t("Catalogue")}
-          description={source.service.description}
           className={!hasCatalogueRows ? "[&>div:first-child]:border-b-0" : undefined}
         >
           {source.itemCount !== undefined && (

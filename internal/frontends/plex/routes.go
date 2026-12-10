@@ -255,6 +255,7 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		get("/hubs/continueWatching", s.handleContinueWatching)
 		get("/hubs/continueWatching/items", s.handleContinueWatchingItems)
 		get("/hubs/home/continueWatching", s.handleContinueWatchingItems)
+		get(movedContinueItemURL, s.handleContinueWatchingItems)
 		get("/hubs/home/onDeck", s.handleOnDeck)
 		get("/hubs/home/recentlyAdded", s.handleRecentlyAdded)
 		get("/hubs/items", s.handleHubItems)

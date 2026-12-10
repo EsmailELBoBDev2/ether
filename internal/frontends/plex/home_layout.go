@@ -105,6 +105,22 @@ func (s *Server) movedHomeContinue(ctx context.Context, r *http.Request, pr *Req
 	return ok && layout.HomeRowPinnedPosition(ctx, pr.User, s.hubContext(pr, 0), "home.continue") > 1
 }
 
+const (
+	movedContinueHubID   = "home.ether.continue"
+	movedContinueItemURL = "/hubs/home/resume"
+)
+
+// Project the reordered row as an ordinary shelf so the TV app can use
+// its position in the Home response. Keep the painted items and watch state.
+func projectMovedContinue(row model.Hub) model.Hub {
+	row.HubIdentifier = movedContinueHubID
+	row.Context = "hub." + movedContinueHubID
+	row.Key = movedContinueItemURL
+	row.Type = "mixed"
+	row.Style = "shelf"
+	return row
+}
+
 // homeProgressSpecs selects the two progress rows before the screen batches
 // its metadata reads. The rendered identities decide if On Deck is redundant.
 func (s *Server) homeProgressSpecs(ctx context.Context, pr *Request, selected map[string]bool, includeContinue bool, count int) []hubSpec {

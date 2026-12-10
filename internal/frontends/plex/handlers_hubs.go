@@ -1177,13 +1177,12 @@ func (s *Server) homeContinueDirectory(r *http.Request, pr *Request) string {
 }
 
 // handleContinueWatchingItems is the flat item list of Continue Watching
-// (/hubs/continueWatching/items, /hubs/home/continueWatching and
-// /hubs/sections/{id}/continueWatching/items).
+// for both native and ordinary shelves.
 func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Request) {
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
 	raw := r.URL.Query().Get("contentDirectoryID")
-	if r.URL.Path == "/hubs/continueWatching/items" || r.URL.Path == "/hubs/home/continueWatching" {
+	if r.URL.Path == "/hubs/continueWatching/items" || r.URL.Path == "/hubs/home/continueWatching" || r.URL.Path == movedContinueItemURL {
 		raw = s.homeContinueDirectory(r, pr)
 	}
 	if raw != "" && len(parseSectionList(raw)) == 0 {
@@ -1191,7 +1190,7 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	v, sec := cwGlobal, Section{}
-	if r.URL.Path == "/hubs/home/continueWatching" {
+	if r.URL.Path == "/hubs/home/continueWatching" || r.URL.Path == movedContinueItemURL {
 		v = cwHome
 	}
 	if chi.URLParam(r, "section") != "" {

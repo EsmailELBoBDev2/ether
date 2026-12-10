@@ -752,7 +752,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 	firstSec := s.firstPinnedSectionID(pr.User, pinned)
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
-	promoteContinue := excludeContinue && promotedOnly && composed && !shelves &&
+	promoteContinue := promotedOnly && composed && !shelves &&
 		rawPinned != "" && firstSec != 0 &&
 		s.movedHomeContinue(ctx, r, pr)
 	includeContinue := false
@@ -1280,6 +1280,16 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 			return !selected[id] && !selected[producerID] && !selected[layoutIDs[producerID]]
 		})
+	}
+	if promoteContinue {
+		for i, row := range mc.Hub {
+			if row.HubIdentifier == "home.continue" {
+				mc.Hub[i] = projectMovedContinue(row)
+				if hub, ok := served[row.HubIdentifier]; ok {
+					served[movedContinueHubID] = hub
+				}
+			}
+		}
 	}
 	pageScopedHubs(pr, mc)
 	buildSec := onlySection

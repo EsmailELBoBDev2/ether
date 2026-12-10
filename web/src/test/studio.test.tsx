@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { buildCatalog, card } from "../mock/data";
 import { setMockAgentEnabled } from "../mock/extend/agent";
 import type { CollectionSpec, Rule } from "../lib/contract";
 import { calls, renderApp } from "./harness";
@@ -479,6 +480,19 @@ describe("Collection Studio gallery", () => {
     fireEvent.click(within(title).getByRole("button", { name: "Close" }));
     expect(await screen.findByRole("dialog", { name: "Collection preview" }, WAIT)).toBe(preview);
     expect(within(preview).getByRole("heading", { name: "Edge of Your Seat" })).toBeVisible();
+  });
+
+  it("opens the episode tabs when the collection poster is a show", async () => {
+    const show = card(buildCatalog().find((item) => item.type === "show")!);
+    renderAppWith("/collections?collection=c1", (method, path) => {
+      if (method === "POST" && path === "/collections/preview") {
+        return { items: [show], total: 1 };
+      }
+    });
+    const preview = await screen.findByRole("dialog", { name: "Collection preview" }, WAIT);
+    fireEvent.click(await within(preview).findByRole("img", { name: show.title }, WAIT));
+    const drawer = await screen.findByRole("dialog", { name: show.title }, WAIT);
+    expect(within(drawer).getByRole("tab", { name: "Episodes" })).toBeVisible();
   });
 
   it("saves a chosen title poster as the original TMDB image path", async () => {

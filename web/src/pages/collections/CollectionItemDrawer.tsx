@@ -34,7 +34,7 @@ export function CollectionItemDrawer({
       );
     }
     return (
-      <Drawer open title={item.title} size="lg" onClose={onClose}>
+      <Drawer open title={libraries.loading ? t("Item") : item.title} size="lg" onClose={onClose}>
         {libraries.loading ? (
           <LoadingRows />
         ) : (

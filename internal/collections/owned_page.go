@@ -18,6 +18,12 @@ func (s *Service) IndexedOwnedCollections(ctx context.Context, user *core.User, 
 	if !s.plainMemberViewer(user) || (typ != "" && typ != core.TypeMovie && typ != core.TypeShow) {
 		return nil, 0, false, nil
 	}
+	order, err := s.tabOrder(ctx)
+	if err != nil {
+		return nil, 0, true, err
+	}
+	ctx = core.WithCollectionOrder(ctx, order)
+
 	var viewerID int64
 	if user != nil {
 		viewerID = user.ID

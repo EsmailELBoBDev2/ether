@@ -1217,6 +1217,16 @@ func (s *Service) listFromSpecs(ctx context.Context, user *core.User, t core.Med
 		listOne(row)
 	}
 	flush()
+
+	order, err := s.tabOrder(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if order.Mode != core.CollectionOrderExisting {
+		if err := s.OrderCollectionHeaders(core.WithCollectionOrder(ctx, order), out); err != nil {
+			return nil, err
+		}
+	}
 	for _, ephemeral := range s.listEphemeral(user, t) {
 		if match == nil || match(ephemeral.Title) {
 			out = append(out, ephemeral)

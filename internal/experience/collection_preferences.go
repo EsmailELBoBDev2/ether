@@ -60,6 +60,9 @@ func sliceBounds(total, offset, limit int) (int, int) {
 // Collections filters member visibility before calculating totals and paging.
 func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.Device, q frontend.CollectionQuery) (frontend.CollectionPage, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
+	if q.Order.Mode.Valid() {
+		ctx = core.WithCollectionOrder(ctx, q.Order)
+	}
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
 		return frontend.CollectionPage{}, err
@@ -359,17 +362,22 @@ func (s *Service) collectionsPageFirst(ctx context.Context, v *core.User, allowe
 	if s.d.Franchises == nil {
 		return frontend.CollectionPage{}, false, nil
 	}
-	if !q.NoTotal && !q.ExistsOnly && strings.TrimSpace(q.Query) == "" {
+	if len(allowedTypes) <= 1 && !q.NoTotal && !q.ExistsOnly && strings.TrimSpace(q.Query) == "" {
 		page, handled, err := s.indexedOwnedCollections(ctx, v, allowedTypes, q)
 		if handled || err != nil {
 			return page, handled, err
 		}
 	}
+	visitQuery := q
+	if len(allowedTypes) > 1 {
+		visitQuery.NoTotal = false
+		visitQuery.After = 0
+	}
 	seen := make(map[core.RatingKey]bool)
 	var ownedVisible []core.Collection
 	includeFranchises := false
 	for _, typ := range allowedTypes {
-		hasFr, err := s.visitVisibleOwned(ctx, v, typ, nil, q, seen, &ownedVisible)
+		hasFr, err := s.visitVisibleOwned(ctx, v, typ, nil, visitQuery, seen, &ownedVisible)
 		if errors.Is(err, core.ErrNotAvailable) {
 			return frontend.CollectionPage{}, false, nil
 		}
@@ -379,11 +387,20 @@ func (s *Service) collectionsPageFirst(ctx context.Context, v *core.User, allowe
 		if q.ExistsOnly && len(ownedVisible) > 0 {
 			return frontend.CollectionPage{Total: 1}, true, nil
 		}
-		if q.NoTotal && len(ownedVisible)-max(q.Offset, 0) >= normalizeListLimit(q.Limit) {
+		if len(allowedTypes) <= 1 && q.NoTotal && len(ownedVisible)-max(q.Offset, 0) >= normalizeListLimit(q.Limit) {
 			start, end := sliceBounds(len(ownedVisible), q.Offset, q.Limit)
 			return frontend.CollectionPage{Items: ownedVisible[start:end], Total: len(ownedVisible)}, true, nil
 		}
 		includeFranchises = includeFranchises || hasFr && typ == core.TypeMovie
+	}
+	if len(allowedTypes) > 1 && !q.ExistsOnly {
+		if source, ok := s.d.Collections.(interface {
+			OrderCollectionHeaders(context.Context, []core.Collection) error
+		}); ok {
+			if err := source.OrderCollectionHeaders(ctx, ownedVisible); err != nil {
+				return frontend.CollectionPage{}, true, err
+			}
+		}
 	}
 	if !includeFranchises {
 		if q.ExistsOnly {

@@ -244,6 +244,9 @@ func (i *instance) libraryCollectionCards(r *http.Request, v *frontend.Viewer, t
 			continue
 		}
 		card := map[string]any{"id": ids.RatingKeyGUID(c.Key), "title": c.Title, "item_count": c.ChildCount, "poster_is_collage": false}
+		if c.SortTitle != "" {
+			card["sort_title"] = c.SortTitle
+		}
 		i.paintCatalogArtwork(r, art[c.Key], card)
 		if card["poster_url"] == nil {
 			card["poster_url"] = ""

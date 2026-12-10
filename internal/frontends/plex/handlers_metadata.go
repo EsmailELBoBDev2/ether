@@ -1472,6 +1472,7 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 		GUID:      "collection://" + rk,
 		Type:      "collection",
 		Title:     c.Title,
+		TitleSort: c.SortTitle,
 		Subtype:   string(c.Type),
 		Summary:   c.Summary,
 		Index:     model.Ptr(0),
@@ -1559,6 +1560,8 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 	_, mc.Title2 = sectionTypeTitle(sec)
 	mc.ViewGroup = string(sec.Type)
 	q := r.URL.Query()
+	order := plexCollectionOrder(q.Get("sort"))
+	ctx = core.WithCollectionOrder(ctx, order)
 	hasFilter := q.Has("title") || q.Has("title!") || q.Has("title<") || q.Has("title>")
 	// Bound unpaged directory responses (like /studio and /country at 200,
 	// or defaultUnpagedLimit for /collections) so listing collections never
@@ -1573,7 +1576,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 		}
 	}
 	if s.sectionHasLibraryScope(ctx, sec, pr.User) {
-		cq := frontend.CollectionQuery{ViewID: sec.IDString(), Limit: size, Offset: offset, IndexedOnly: true}
+		cq := frontend.CollectionQuery{ViewID: sec.IDString(), Limit: size, Offset: offset, IndexedOnly: true, Order: order}
 		if hasFilter {
 			// Only the scoped source may provide candidates for title filters.
 			cq.Query, cq.Offset, cq.Limit = q.Get("title"), 0, defaultUnpagedLimit

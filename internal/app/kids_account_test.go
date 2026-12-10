@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/identity"
@@ -315,5 +316,45 @@ func TestKidsAccountConsoleAPI(t *testing.T) {
 	}
 	if w = call(http.MethodPost, "/stats/sessions/missing/message", `{"message":"  "}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("empty stream message: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestKidsSwitchTakesTheOwnersTimeZone(t *testing.T) {
+	a := setupTestApp(t, true)
+	ctx := context.Background()
+	local, err := identity.NewLocal(a.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid, err := local.CreateViewer(ctx, "zonekid", "password-1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.users.RefreshViewers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	// A zone the server is already in at that moment changes nothing.
+	_, offset := now.In(time.Local).Zone()
+	same := "Etc/GMT"
+	if offset != 0 {
+		same = time.Local.String()
+	}
+	if zoned, err := a.prefillKidsTimezone(ctx, kid, same, now); err != nil || zoned {
+		t.Fatalf("server's own zone: zoned=%v err=%v", zoned, err)
+	}
+	far := "Pacific/Kiritimati" // UTC+14: never the server's offset
+	if zoned, err := a.prefillKidsTimezone(ctx, kid, "Not/AZone", now); err != nil || zoned {
+		t.Fatalf("unknown zone: zoned=%v err=%v", zoned, err)
+	}
+	if zoned, err := a.prefillKidsTimezone(ctx, kid, far, now); err != nil || !zoned {
+		t.Fatalf("owner's zone: zoned=%v err=%v", zoned, err)
+	}
+	if got := a.safety.Get(kid).Timezone; got != far {
+		t.Fatalf("timezone = %q, want %q", got, far)
+	}
+	// A zone the viewer already has is never replaced.
+	if zoned, _ := a.prefillKidsTimezone(ctx, kid, "Africa/Cairo", now); zoned || a.safety.Get(kid).Timezone != far {
+		t.Fatalf("existing zone replaced: %q", a.safety.Get(kid).Timezone)
 	}
 }

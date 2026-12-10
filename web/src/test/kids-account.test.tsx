@@ -116,6 +116,7 @@ describe("Kids account", () => {
     expect(calls(fake, "POST", "/safety/viewers/3/kids")[0]!.body).toEqual({
       enabled: true,
       age: "family",
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
     await waitFor(() => expect(toggle).toBeChecked(), WAIT);
     await waitFor(() => expect(toggle).toBeEnabled(), WAIT);
@@ -248,6 +249,7 @@ describe("Kids account", () => {
         expect(calls(fake, "POST", "/safety/viewers/3/kids")[0]?.body).toEqual({
           enabled: true,
           age: "teens",
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         }),
       WAIT,
     );

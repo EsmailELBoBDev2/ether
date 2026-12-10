@@ -204,10 +204,14 @@ func (a *App) viewerSafetyHandler() http.Handler {
 		// settings; without undo only the kids tag goes.
 		// age is the age group whose defaults fill in: preschool, family
 		// (the default) or teens. Empty keeps the viewer's current one.
+		// timeZone is the console's own zone (the owner's browser): a viewer
+		// without one takes it when the switch turns on, so bedtime and the
+		// daily reset follow the family's clock rather than a UTC server's.
 		var body struct {
-			Enabled bool   `json:"enabled"`
-			Undo    bool   `json:"undo"`
-			Age     string `json:"age"`
+			Enabled  bool   `json:"enabled"`
+			Undo     bool   `json:"undo"`
+			Age      string `json:"age"`
+			TimeZone string `json:"timeZone"`
 		}
 		if !decode(w, r, &body) {
 			return
@@ -220,6 +224,12 @@ func (a *App) viewerSafetyHandler() http.Handler {
 		var err error
 		if body.Enabled {
 			changes, err = a.applyKids(r.Context(), id, body.Age)
+			if err == nil {
+				var zoned bool
+				if zoned, err = a.prefillKidsTimezone(r.Context(), id, body.TimeZone, time.Now()); zoned {
+					changes = append(changes, "timezone")
+				}
+			}
 		} else {
 			changes, err = a.undoKids(r.Context(), id, body.Undo)
 		}

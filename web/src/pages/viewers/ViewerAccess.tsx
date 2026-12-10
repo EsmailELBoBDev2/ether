@@ -40,6 +40,7 @@ import {
   KidsAccountRow,
   LimitMessageRows,
   notifyKidsChanged,
+  useOnKidsChanged,
   WatchTimeRows,
   type ViewerSafety,
 } from "./KidsAccount";
@@ -89,6 +90,7 @@ function ViewerLibraries({
   onChange: (allowed: number[] | null) => void;
 }) {
   const libs = useAsync((signal) => librariesApi.list(signal), []);
+  useOnKidsChanged(libs.reload);
   const prefix = useId();
   const unrestricted = value === null;
   const selected = value ?? [];

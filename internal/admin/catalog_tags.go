@@ -12,13 +12,22 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// catalogTags is what serves owner tags: the catalog when wired, else the
+// catalog helper (tests pass one value for both).
+func (h *Handler) catalogTags() any {
+	if h.deps.CatalogTags != nil {
+		return h.deps.CatalogTags
+	}
+	return h.deps.CatalogHelper
+}
+
 type catalogTagger interface {
 	TitleTags(context.Context, core.RatingKey) ([]string, error)
 	SetTitleTags(context.Context, core.RatingKey, []string) error
 }
 
 func (h *Handler) handleCatalogTags(w http.ResponseWriter, r *http.Request) {
-	tagger, ok := h.deps.CatalogHelper.(catalogTagger)
+	tagger, ok := h.catalogTags().(catalogTagger)
 	if !ok {
 		writeError(w, 503, "unavailable", "Tags are unavailable")
 		return
@@ -62,7 +71,7 @@ type catalogTagLister interface {
 // handleCatalogTagList lists every owner tag in use with its title count,
 // for tag pickers (viewer tag lists, library rules, bulk tagging).
 func (h *Handler) handleCatalogTagList(w http.ResponseWriter, r *http.Request) {
-	lister, ok := h.deps.CatalogHelper.(catalogTagLister)
+	lister, ok := h.catalogTags().(catalogTagLister)
 	if !ok {
 		writeError(w, 503, "unavailable", "Tags are unavailable")
 		return
@@ -81,7 +90,7 @@ type catalogBulkTagger interface {
 
 // handleCatalogBulkTags adds and removes owner tags on many titles at once.
 func (h *Handler) handleCatalogBulkTags(w http.ResponseWriter, r *http.Request) {
-	tagger, ok := h.deps.CatalogHelper.(catalogBulkTagger)
+	tagger, ok := h.catalogTags().(catalogBulkTagger)
 	if !ok {
 		writeError(w, 503, "unavailable", "Tags are unavailable")
 		return

@@ -76,11 +76,16 @@ export function PageBand({
 export function PageTabBar({
   actions,
   overflow = false,
+  scrollRoot,
   onSelect,
   ...props
-}: ComponentProps<typeof OverflowTabs> & { actions?: ReactNode; overflow?: boolean }) {
+}: ComponentProps<typeof OverflowTabs> & {
+  actions?: ReactNode;
+  overflow?: boolean;
+  scrollRoot?: RefObject<HTMLElement | null>;
+}) {
   const root = useRef<HTMLDivElement>(null);
-  const select = (key: string) => keepScroll(root, () => onSelect(key));
+  const select = (key: string) => keepScroll(scrollRoot ?? root, () => onSelect(key));
   return (
     <div ref={root} className="page-tabs flex flex-wrap items-end gap-x-4 gap-y-2">
       <div className="min-w-[min(100%,14rem)] flex-1">
@@ -149,6 +154,7 @@ export function DomainPage({
   fit?: boolean;
 }) {
   const navigate = useNavigate();
+  const body = useRef<HTMLDivElement>(null);
   const activeKey = active ?? tabs?.[0]?.key;
   const activeTabLabel =
     tabs && tabs.length > 1 && activeKey && activeKey !== "overview" && activeKey !== "flows"
@@ -156,7 +162,7 @@ export function DomainPage({
       : undefined;
   useFallbackDocumentTitle([title, activeTabLabel]);
   return (
-    <PageShell className="app-scroll overflow-y-auto">
+    <PageShell className="domain-page">
       <PageBand
         title={title}
         subtitle={description}
@@ -171,6 +177,7 @@ export function DomainPage({
           tabs && tabs.length > 1 ? (
             <PageTabBar
               overflow
+              scrollRoot={body}
               ariaLabel={t("{page} sections", { page: title })}
               active={active ?? tabs[0]!.key}
               onSelect={(key) => navigate(tabHref?.(key) ?? `${base}/${key}`)}
@@ -181,14 +188,19 @@ export function DomainPage({
         }
       />
       <div
-        className={cn(
-          pageGutters,
-          "py-4 sm:py-6",
-          fit ? "flex flex-1 flex-col lg:min-h-0" : "space-y-6 pb-8 sm:pb-10",
-          className,
-        )}
+        ref={body}
+        className="domain-page-scroll app-scroll flex min-h-0 flex-1 flex-col overflow-y-auto"
       >
-        {children}
+        <div
+          className={cn(
+            pageGutters,
+            "py-4 sm:py-6",
+            fit ? "flex flex-1 flex-col lg:min-h-0" : "space-y-6 pb-8 sm:pb-10",
+            className,
+          )}
+        >
+          {children}
+        </div>
       </div>
     </PageShell>
   );

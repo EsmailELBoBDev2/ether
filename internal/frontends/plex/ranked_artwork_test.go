@@ -47,9 +47,9 @@ func TestRankedHubNativeTypesAndIsolation(t *testing.T) {
 // URL. Both must retain authorization across rank variants and photo transcode.
 func TestRankedHomeArtwork(t *testing.T) {
 	for _, future := range []bool{false, true} {
-		for _, preview := range []bool{false, true} {
+		for _, layout := range []frontend.RowStyle{frontend.RowStyleStandard, frontend.RowStyleHero, frontend.RowStyleWide} {
 			for _, backdrop := range []string{"/backdrop.jpg", "", "/missing.jpg"} {
-				t.Run(fmt.Sprintf("future=%t/preview=%t/backdrop=%s", future, preview, backdrop), func(t *testing.T) {
+				t.Run(fmt.Sprintf("future=%t/layout=%s/backdrop=%s", future, layout, backdrop), func(t *testing.T) {
 					f := newFixture()
 					defer f.srv.Close()
 					title := fightClub
@@ -68,17 +68,25 @@ func TestRankedHomeArtwork(t *testing.T) {
 					md := f.srv.metadata(context.Background(), pr, &title, renderOpts{})
 					rows := heroReadyHomeHubs(nil, stableHomeHubs(nil, []model.Hub{
 						{HubIdentifier: "continue", Metadata: []model.Metadata{{Type: "movie", Thumb: "/poster", Art: "/art"}}},
-						{HubIdentifier: "collection", Type: "movie", RankedTop10: true, PreviewOnFocus: preview, Metadata: []model.Metadata{md}},
+						{HubIdentifier: "collection", Type: "movie", RankedTop10: true, Layout: layout, Style: string(layout), Metadata: []model.Metadata{md}},
 					}))
-					if len(rows) != 2 || rows[1].Style == "hero" {
-						t.Fatal("ranked shelf became hero", rows)
+					item := rows[1].Metadata[0]
+					wideRow := layout != frontend.RowStyleStandard
+					if wideRow {
+						if item.Art != item.Thumb || item.Art != item.Composite ||
+							item.Art != imageURL(item, "background") || item.Art != imageURL(item, "coverArt") {
+							t.Fatalf("landscape artwork fields disagree: %+v", item)
+						}
+						if !strings.Contains(item.Art, "rankshape=wide") {
+							t.Fatalf("landscape row has unranked art: %q", item.Art)
+						}
 					}
 					for _, scope := range []bool{false, true} {
 						item := rows[1].Metadata[0]
 						if scope {
 							scoped := f.srv.placeholderMetadata(context.Background(), pr, &title, ck)
 							items := []model.Metadata{scoped}
-							rankedMetadataOffset(items, 0, false)
+							rankedMetadataOffset(items, 0, wideRow)
 							item = items[0]
 						}
 						for _, img := range item.Image {
@@ -99,7 +107,7 @@ func TestRankedHomeArtwork(t *testing.T) {
 									if err != nil {
 										t.Fatal(err)
 									}
-									wide := img.Type == "coverArt"
+									wide := img.Type == "coverArt" || wideRow
 									bounds := raster.Bounds()
 									if (bounds.Dx() > bounds.Dy()) != wide {
 										t.Fatalf("wide=%t dimensions=%v", wide, bounds)
@@ -268,6 +276,27 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 	if iosRaster.Bounds().Dx() <= iosRaster.Bounds().Dy() {
 		t.Fatalf("Plex for iOS ranked coverArt dimensions = %v, want wide", iosRaster.Bounds())
 	}
+	wideHub := stableHomeHubs(nil, []model.Hub{{
+		Key: iosHub.Key, HubKey: iosHub.HubKey, RankedTop10: true, Layout: frontend.RowStyleWide,
+		Metadata: []model.Metadata{{Type: "movie", RatingKey: title.Key.String()}},
+	}})[0]
+	for _, path := range []string{wideHub.Key, wideHub.HubKey} {
+		rec := f.get(t, path, "Accept", "application/json", "X-Plex-Product", "Plex for iOS", "X-Plex-Platform", "iOS")
+		var wire struct{ MediaContainer model.MediaContainer }
+		if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil || len(wire.MediaContainer.Metadata) != 1 {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+		item := wire.MediaContainer.Metadata[0]
+		if item.Art != item.Thumb || !strings.Contains(item.Art, "ranked=1") || !strings.Contains(item.Art, "rankshape=wide") {
+			t.Fatalf("%s: did not keep the numbered landscape art: %+v", path, item)
+		}
+	}
+	infuse := f.get(t, coverArtURL, "X-Plex-Product", "Infuse-Direct")
+	plain := f.get(t, "/library/metadata/"+title.Key.String()+"/thumb", "X-Plex-Product", "Infuse-Direct")
+	if infuse.Code != http.StatusOK || !bytes.Equal(infuse.Body.Bytes(), plain.Body.Bytes()) {
+		t.Fatalf("Infuse fetched a ranked image: ranked URL status %d, standard URL status %d", infuse.Code, plain.Code)
+	}
+
 }
 
 func TestRankedMixedHubUsesBothCardTypes(t *testing.T) {

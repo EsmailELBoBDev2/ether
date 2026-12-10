@@ -329,9 +329,7 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 				h.Style = "shelf"
 			} else if rankedMetadataOffset(h.Metadata, 0, wide) {
 				h.Meta = rankedDisplayImageMeta(pr, h.Metadata)
-				if wide {
-					markWideShelf(&h)
-				}
+				markRankedShelf(&h, wide)
 			}
 			h.Size = len(h.Metadata)
 			if !h.More {
@@ -477,7 +475,7 @@ func heroReadyHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 							paintRankedLandscape(m, landscape)
 						}
 					}
-					markWideShelf(&h)
+					markRankedShelf(&h, true)
 				}
 			}
 		}
@@ -560,12 +558,16 @@ func markWideShelf(h *model.Hub) {
 }
 
 func wideShelfURL(raw string) string {
+	return shelfPresentationURL(raw, wideShelfParam)
+}
+
+func shelfPresentationURL(raw, param string) string {
 	u, err := url.Parse(raw)
 	if err != nil || raw == "" {
 		return raw
 	}
 	q := u.Query()
-	q.Set(wideShelfParam, "1")
+	q.Set(param, "1")
 	u.RawQuery = q.Encode()
 	return u.String()
 }

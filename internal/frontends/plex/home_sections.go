@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -427,8 +428,11 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 					if shelfToken(query) == "" {
 						mc.Hub[i].Key = hubItemsKey(rem, hubCtx{section: sec.ID})
 					}
-					if values, _ := url.ParseQuery(query); values.Get(wideShelfParam) == "1" {
-						mc.Hub[i].Key = wideShelfURL(mc.Hub[i].Key)
+					values, _ := url.ParseQuery(query)
+					for _, param := range []string{rankedShelfParam, wideShelfParam} {
+						if values.Get(param) == "1" {
+							mc.Hub[i].Key = shelfPresentationURL(mc.Hub[i].Key, param)
+						}
 					}
 				}
 			}

@@ -468,7 +468,8 @@ func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 	// permission; containers that don't carry the attribute keep not
 	// carrying it.
 	if mc, ok := v.(*model.MediaContainer); ok {
-		if len(mc.Metadata) > 0 && r.URL.Query().Get(wideShelfParam) == "1" && !plainRankedArtwork(pr) {
+		q := r.URL.Query()
+		if len(mc.Metadata) > 0 && q.Get(wideShelfParam) == "1" && q.Get(rankedShelfParam) != "1" && !plainRankedArtwork(pr) {
 			// A hub's item links carry Wide through refresh and paging. Render
 			// only the response copy, leaving detail and shared artwork intact.
 			items := append([]model.Metadata(nil), mc.Metadata...)

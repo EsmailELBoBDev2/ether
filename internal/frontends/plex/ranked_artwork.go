@@ -12,6 +12,17 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
+// Carry the row's rank presentation when Plex refreshes a hub by its item links.
+const rankedShelfParam = "etherRanked"
+
+func markRankedShelf(h *model.Hub, wide bool) {
+	h.Key = shelfPresentationURL(h.Key, rankedShelfParam)
+	h.HubKey = shelfPresentationURL(h.HubKey, rankedShelfParam)
+	if wide {
+		markWideShelf(h)
+	}
+}
+
 func rankedMetadataOffset(items []model.Metadata, offset int, wide bool) bool {
 	if offset < 0 || offset >= frontend.RankedRowSize || len(items) == 0 || len(items) > frontend.RankedRowSize-offset {
 		return false

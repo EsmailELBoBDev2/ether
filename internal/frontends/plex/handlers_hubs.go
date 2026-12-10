@@ -1322,7 +1322,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	start, _ := pr.window(total)
 	mc.Size = len(mc.Metadata)
 	mc.SetPage(start, total)
-	if ranked {
+	if ranked || q.Get(rankedShelfParam) == "1" {
 		paintRankedCollection(pr, mc, start, q.Get(wideShelfParam) == "1")
 	}
 	s.log.Debug("shelf items rendered", "id", id, "user", pr.User.ID, "start", pr.Start, "requested", pr.Size, "size", mc.Size, "total", total)

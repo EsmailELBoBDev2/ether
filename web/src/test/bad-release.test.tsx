@@ -122,7 +122,7 @@ describe.each(["cards", "list"] as const)("Bad release on Now playing (%s)", (vi
         <NowPlaying state={state([session(null)])} protocol="" view={view} />
       </MemoryRouter>,
     );
-    expect(screen.getByRole("button", { name: /message/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Stop stream/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Bad release/ })).not.toBeInTheDocument();
   });
 });

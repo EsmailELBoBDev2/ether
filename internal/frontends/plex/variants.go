@@ -680,6 +680,8 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 		}
 	}
 	p.variantRelease = s.resolveVariantSelection(ctx, pr, p)
+	s.log.Debug("playback version selection", "key", p.key, "session", p.sessionID,
+		"mediaIndex", p.mediaIndex, "partID", p.requestedPart, "auto", frontend.IsAutoVersionSelector(p.variantRelease))
 	mediaID, err := s.admittedMedia(ctx, p)
 	if err != nil {
 		s.endVersionFlow(ctx, s.playIdentityFor(pr, p.key))

@@ -220,19 +220,20 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 	f.srv.setRecommender(&fakeRecommender{section: map[core.MediaType][]core.Hub{
 		core.TypeMovie: {{
 			ID: "movie.top10", Title: "Top 10 Movies", Type: core.TypeMovie,
-			Promoted: true, RankedTop10: true, Items: []core.Title{title},
+			Promoted: true, RankedTop10: true, Items: []core.Title{title, alien},
 		}},
 	}})
 
-	fetchHub := func(product, platform string) model.Hub {
+	const promotedPath = "/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1"
+	fetchHub := func(path, product, platform string) model.Hub {
 		t.Helper()
-		rec := f.get(t, "/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1",
+		rec := f.get(t, path,
 			"Accept", "application/json",
 			"X-Plex-Product", product,
 			"X-Plex-Platform", platform,
 		)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("%s /hubs/promoted: %d %s", product, rec.Code, rec.Body.String())
+			t.Fatalf("%s %s: %d %s", product, path, rec.Code, rec.Body.String())
 		}
 		var resp struct {
 			MediaContainer struct {
@@ -251,7 +252,39 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 		return model.Hub{}
 	}
 
-	macHub := fetchHub("Plex for Mac", "OSX")
+	// Lab.17 Plex Web refetched the ordered Top 10 items as a metadata batch.
+	webHub := fetchHub("/hubs/sections/1", "Plex Web", "Chrome")
+	batch, err := url.Parse(webHub.HubKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := batch.Query()
+	if q.Get(shelfGenerationParam) == "" || q.Get(rankedShelfParam) != "1" {
+		t.Fatalf("Plex Web ranked batch path = %q", webHub.HubKey)
+	}
+	q.Set("X-Plex-Container-Start", "0")
+	q.Set("X-Plex-Container-Size", "10")
+	batch.RawQuery = q.Encode()
+	webHeaders := []string{"Accept", "application/json", "X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome"}
+	batchReply := f.get(t, batch.String(), webHeaders...)
+	var metadata struct{ MediaContainer model.MediaContainer }
+	if err := json.Unmarshal(batchReply.Body.Bytes(), &metadata); err != nil {
+		t.Fatal(err)
+	}
+	items := metadata.MediaContainer.Metadata
+	if batchReply.Code != http.StatusOK || len(items) != 2 ||
+		items[0].RatingKey != title.Key.String() || items[1].RatingKey != alien.Key.String() ||
+		!strings.Contains(items[0].Thumb, "ranked=1") || !strings.Contains(items[1].Thumb, "ranked=2") {
+		t.Fatalf("Plex Web ranked batch: %d %s", batchReply.Code, batchReply.Body)
+	}
+	photo := "/photo/:/transcode?width=165&height=248&url="
+	ranked := f.get(t, photo+url.QueryEscape(items[0].Thumb), webHeaders...)
+	webPlain := f.get(t, photo+url.QueryEscape("/library/metadata/"+title.Key.String()+"/thumb"), webHeaders...)
+	if ranked.Code != http.StatusOK || webPlain.Code != http.StatusOK || bytes.Equal(ranked.Body.Bytes(), webPlain.Body.Bytes()) {
+		t.Fatalf("Plex Web ranked and plain photos: HTTP %d and %d, same body = %v", ranked.Code, webPlain.Code, bytes.Equal(ranked.Body.Bytes(), webPlain.Body.Bytes()))
+	}
+
+	macHub := fetchHub(promotedPath, "Plex for Mac", "OSX")
 	if macHub.Meta != nil {
 		t.Fatalf("Plex for Mac got Meta=%+v, want nil", macHub.Meta)
 	}
@@ -268,7 +301,7 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 		t.Fatalf("Plex for Mac ranked thumb dimensions = %v, want portrait", macRaster.Bounds())
 	}
 
-	iosHub := fetchHub("Plex for iOS", "iOS")
+	iosHub := fetchHub(promotedPath, "Plex for iOS", "iOS")
 	if iosHub.Meta == nil || len(iosHub.Meta.DisplayImage) == 0 || iosHub.Meta.DisplayImage[0].ImageType != "coverArt" {
 		t.Fatalf("Plex for iOS Meta = %+v, want coverArt DisplayImage", iosHub.Meta)
 	}
@@ -304,7 +337,7 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 				Metadata []struct{ Art, Thumb string }
 			}
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil || len(wire.MediaContainer.Metadata) != 1 {
+		if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil || len(wire.MediaContainer.Metadata) != 2 {
 			t.Fatalf("%s: status=%d decode=%v items=%d", path, rec.Code, err, len(wire.MediaContainer.Metadata))
 		}
 		item := wire.MediaContainer.Metadata[0]

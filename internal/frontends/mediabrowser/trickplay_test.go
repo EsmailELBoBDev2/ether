@@ -186,13 +186,13 @@ func TestFindroidColdTrickplayPrefetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for index := range 63 {
+	for index := range 64 {
 		path := fmt.Sprintf("/jellyfin/Videos/%s/Trickplay/320/%d.jpg", ids.RatingKeyGUID(key), index)
 		r := httptest.NewRequest(http.MethodGet, path, nil)
 		r.Header.Set("Authorization", `MediaBrowser Client="Findroid", Device="TX1", DeviceId="tx1", Version="1.2.0", Token="grant"`)
 		w := httptest.NewRecorder()
 		inst.Handler().ServeHTTP(w, r)
-		if index == 62 { // Findroid asks for one extra sheet after the advertised count.
+		if index == 63 { // Only the single extra Findroid request is accepted.
 			if w.Code != http.StatusNotFound {
 				t.Fatalf("extra sheet status = %d", w.Code)
 			}

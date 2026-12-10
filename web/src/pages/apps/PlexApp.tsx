@@ -10,7 +10,7 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import { ExternalLink } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ConfigSection, MoreOptions } from "../../components/ConfigSection";
 import { RemoteDiagnostics } from "../../components/RemoteDiagnostics";

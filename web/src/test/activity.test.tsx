@@ -382,13 +382,7 @@ describe("Activity", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
-    expect(
-      await screen.findByText(
-        "History starts when Ether observes playback. There are no recorded plays in this period.",
-        {},
-        WAIT,
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No plays yet", {}, WAIT)).toBeInTheDocument();
   });
 
   it("shows the serving Live TV login, local usage and previous provider in both layouts", async () => {
@@ -516,7 +510,7 @@ describe("Activity", () => {
   it("filters by a named viewer while sending the existing account ID", async () => {
     const calls = backend();
     renderAt("/activity/history");
-    await screen.findByText(/History starts when Ether observes playback/, {}, WAIT);
+    await screen.findByText("No plays yet", {}, WAIT);
     fireEvent.click(screen.getByRole("button", { name: "Viewer" }));
     expect(await screen.findByRole("option", { name: "Sam (owner)" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("option", { name: "Alex" }));

@@ -766,6 +766,13 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 	}
 
 	label := versionHumanLabel(v, placeholder, res, dr, source, edition, audio, sizeBytes)
+	sharedLabel := ""
+	if !placeholder {
+		sharedLabel = quality.VerifiedVariantLabel(v)
+		if sharedLabel != "" {
+			label = strings.TrimPrefix(sharedLabel, "Auto · ")
+		}
+	}
 	item := object{
 		"id":           handle,
 		"label":        label,
@@ -776,8 +783,10 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 		layout := quality.StereoLayout(v.Release, v.Info)
 		if stereo := versionStereo(layout); stereo != nil {
 			item["stereo3d"] = stereo
-			label = stereoVersionLabel(label, stereo, languages)
-			item["label"] = label
+			if sharedLabel == "" {
+				label = stereoVersionLabel(label, stereo, languages)
+				item["label"] = label
+			}
 		}
 		if frontend.ReleaseDisplayName(v.Release) != "" {
 			item["releaseName"] = label

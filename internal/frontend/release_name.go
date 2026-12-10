@@ -58,6 +58,20 @@ func filterReleaseName(name string, local bool) string {
 	return name
 }
 
+// VersionReleaseName returns a filtered release name for a version picker.
+func VersionReleaseName(release Release) string {
+	if release.ID == "" || strings.HasPrefix(release.ID, VersionSelectorPrefix) {
+		return ""
+	}
+	name := ReleaseDisplayName(release)
+	for _, origin := range []string{release.Indexer, release.IndexerID, release.PlaybackPluginName} {
+		if origin = strings.TrimSpace(origin); origin != "" && strings.Contains(strings.ToLower(name), strings.ToLower(origin)) {
+			return ""
+		}
+	}
+	return name
+}
+
 // PlayingSourceDisplay returns the labels for a VOD session snapshot.
 func PlayingSourceDisplay(session *core.PlaySession) *core.PlaybackSourceDisplay {
 	if session == nil || session.Resolution == nil || session.LiveChannel != nil {

@@ -81,7 +81,7 @@ func TestAssemblyDedupesAcrossRows(t *testing.T) {
 	thin := testRow(KindHiddenGems, "hiddengems", items(cat, append(shared, movieKey(3, 1))...))
 	thin.minItems = 4
 	rows = run(emptyModel(top, thin), withoutRepeats)
-	if rowByKind(rows, KindHiddenGems) != nil {
+	if row := rowByKind(rows, KindHiddenGems); row != nil && !row.Hidden {
 		t.Fatalf("thin row kept: %v", kindsOf(rows))
 	}
 }

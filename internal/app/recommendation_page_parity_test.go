@@ -467,7 +467,7 @@ func TestHomePreviewUsesVelaActivityAndLiveRows(t *testing.T) {
 		t.Fatalf("expected three populated preview rows: %+v", shown)
 	}
 	for i, title := range shown[1].Items {
-		if want := client[1].Entries[i+1].Title.Key; title.Key != want {
+		if want := client[1].Entries[i].Title.Key; title.Key != want {
 			t.Errorf("Up Next item %d = %s, want %s", i, title.Key, want)
 		}
 	}

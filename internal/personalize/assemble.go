@@ -389,7 +389,7 @@ func draftsFirst(c *candRow) bool {
 
 // Keep the same cards during a browsing visit even when session intent
 // changes the personalized ranking. Exempt rows may retain overlapping cards.
-func (a *assembly) retainExemptOrder(r *rankedRow) []candItem {
+func (a *assembly) retainCardOrder(r *rankedRow) []candItem {
 	for _, previous := range a.previous {
 		if previous.id != r.hubID {
 			continue
@@ -490,7 +490,7 @@ func (a *assembly) fill(visible, pinned []*rankedRow) []core.HomeRow {
 			}
 			items := r.items
 			if !r.c.keepOrder {
-				items = a.retainExemptOrder(r)
+				items = a.retainCardOrder(r)
 			}
 			for _, it := range items {
 				if len(picked[r]) >= a.rowCap(r.c) {
@@ -507,6 +507,9 @@ func (a *assembly) fill(visible, pinned []*rankedRow) []core.HomeRow {
 				continue
 			}
 			items := r.items
+			if r.c.source == core.RowSourceEngine && !r.c.keepOrder {
+				items = a.retainCardOrder(r)
+			}
 			if n := a.rowCap(r.c); len(items) > n {
 				items = items[:n]
 			}

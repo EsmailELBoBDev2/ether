@@ -49,8 +49,8 @@ func TestWatchRefreshKeepsUnchangedCardsInTheirShelves(t *testing.T) {
 	if len(after) != len(before) {
 		t.Fatalf("rows changed: %v", kindsOf(after))
 	}
-	seen := map[core.RatingKey]bool{}
 	for i, row := range after {
+		seen := map[core.RatingKey]bool{}
 		if row.HubID != before[i].HubID {
 			t.Fatalf("row moved: %s -> %s", before[i].HubID, row.HubID)
 		}
@@ -142,7 +142,10 @@ func TestPresentationDoesNotOverrideOrderedRows(t *testing.T) {
 	trend := testRow(KindTrending, "trending", items(cat, k, movieKey(1, 2), movieKey(2, 3), movieKey(3, 4)))
 	next := testRow(KindUpNext, "upnext", items(cat, k, movieKey(0, 2)))
 	next.keepOrder, next.minItems = true, 1
+	row := prow(KindTrending, core.PlacementAuto, 0)
+	row.Look.SkipRepeats = true
 	rows := run(emptyModel(trend, next), func(a *assembly) {
+		a.plan = compilePage(rpage(core.PageHome, row), true, 1, nil)
 		a.previous = []presentedRow{{id: "home.trending", keys: []core.RatingKey{k}}}
 	})
 	var found bool

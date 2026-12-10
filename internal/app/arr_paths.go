@@ -19,7 +19,8 @@ func normalizeArrPath(raw string) string {
 }
 
 func arrPathFold(p string) bool {
-	return arrDrivePath(p) || strings.HasPrefix(p, "//") || filepath.Separator == '\\'
+	// Case sensitivity comes from the Arr path format.
+	return arrDrivePath(p) || strings.HasPrefix(p, "//")
 }
 
 func sameArrPath(a, b string) bool {

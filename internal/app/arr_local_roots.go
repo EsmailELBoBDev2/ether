@@ -170,7 +170,11 @@ func arrCandidateRoots(arrRoot string, localRoots []string) []string {
 			out = append(out, p)
 		}
 	}
-	add(filepath.FromSlash(arrRoot))
+	// Try the Arr path directly only if it already names an absolute path
+	// on this host. On Windows, /movies would resolve on the current drive.
+	if filepath.IsAbs(arrRoot) {
+		add(arrRoot)
+	}
 	trimmed := strings.Trim(arrRoot, "/")
 	var arrSegs []string
 	if trimmed != "" {

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,7 +44,7 @@ func openSvcDB(t *testing.T, opts localmedia.Options) (*sql.DB, *localmedia.Serv
 func TestApplyRootStatusPreservesDeviceAndDirTimesWhenOffline(t *testing.T) {
 	ctx := context.Background()
 	_, svc := openSvcDB(t, localmedia.Options{})
-	root, err := svc.CreateRoot(ctx, 7, "/media")
+	root, err := svc.CreateRoot(ctx, 7, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +93,7 @@ func TestOfflineInterruptBlocksConfirmMissingUntilFreshOnlineScan(t *testing.T) 
 	ctx := context.Background()
 	now := time.Unix(1_700_000_000, 0).UTC()
 	_, svc := openSvcDB(t, localmedia.Options{Now: func() time.Time { return now }})
-	root, err := svc.CreateRoot(ctx, 7, "/media")
+	root, err := svc.CreateRoot(ctx, 7, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +174,7 @@ func TestConfirmMissingDirPrefixNormalizationAndMidBatchOffline(t *testing.T) {
 			return nil
 		},
 	})
-	root, err := svc.CreateRoot(ctx, 7, "/media")
+	root, err := svc.CreateRoot(ctx, 7, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +228,7 @@ func TestConfirmMissingDirPrefixNormalizationAndMidBatchOffline(t *testing.T) {
 func TestHardlinksInSameRootDoNotHijackEachOther(t *testing.T) {
 	ctx := context.Background()
 	_, svc := openSvcDB(t, localmedia.Options{})
-	root, err := svc.CreateRoot(ctx, 7, "/media")
+	root, err := svc.CreateRoot(ctx, 7, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +277,7 @@ func TestOpMovedSwapAndChainPreserveManualMatches(t *testing.T) {
 	ctx := context.Background()
 	// BatchSize: 1 also verifies swap detection across batch boundaries.
 	_, svc := openSvcDB(t, localmedia.Options{BatchSize: 1})
-	root, err := svc.CreateRoot(ctx, 7, "/media")
+	root, err := svc.CreateRoot(ctx, 7, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +338,7 @@ func TestOpMovedSwapAndChainPreserveManualMatches(t *testing.T) {
 func TestReplaceAndModifyClearStaleProbe(t *testing.T) {
 	ctx := context.Background()
 	_, svc := openSvcDB(t, localmedia.Options{})
-	root, err := svc.CreateRoot(ctx, 7, "/media")
+	root, err := svc.CreateRoot(ctx, 7, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,12 +392,14 @@ func TestReplaceAndModifyClearStaleProbe(t *testing.T) {
 func TestUpdateRootPathResetsDeviceAndValidatesPaths(t *testing.T) {
 	ctx := context.Background()
 	_, svc := openSvcDB(t, localmedia.Options{})
-	for _, bad := range []string{"", "relative/path", "/media/../etc", `\\.\PhysicalDrive0`, `\\?\C:\media`, "/media/\x00bad"} {
+	base := t.TempDir()
+	traversal := filepath.Join(base, "media") + string(filepath.Separator) + "../etc"
+	for _, bad := range []string{"", "relative/path", traversal, `\\.\PhysicalDrive0`, `\\?\C:\media`, filepath.Join(base, "media", "\x00bad")} {
 		if _, err := svc.CreateRoot(ctx, 7, bad); !errors.Is(err, localmedia.ErrInvalid) {
 			t.Fatalf("CreateRoot(%q) = %v, want ErrInvalid", bad, err)
 		}
 	}
-	root, err := svc.CreateRoot(ctx, 7, "/old-drive/media")
+	root, err := svc.CreateRoot(ctx, 7, filepath.Join(base, "old-drive", "media"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,22 +408,31 @@ func TestUpdateRootPathResetsDeviceAndValidatesPaths(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.UpdateRootPath(ctx, root.ID, "/new-drive/media"); err != nil {
+	newPath := filepath.Join(base, "new-drive", "media")
+	if err := svc.UpdateRootPath(ctx, root.ID, newPath); err != nil {
 		t.Fatal(err)
 	}
 	got, err := svc.GetRoot(ctx, root.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Path != "/new-drive/media" || got.DeviceID != "" || got.DirTimesUnreliable {
+	if got.Path != newPath || got.DeviceID != "" || got.DirTimesUnreliable {
 		t.Fatalf("UpdateRootPath did not reset device metadata: %+v", got)
+	}
+	if runtime.GOOS == "windows" {
+		for _, folder := range []string{`C:\`, `\\server\share`} {
+			got, err := svc.CreateRoot(ctx, 7, folder)
+			if err != nil || got.Path != folder {
+				t.Fatalf("CreateRoot(%q) = %+v, %v", folder, got, err)
+			}
+		}
 	}
 }
 
 func TestArrSplitNeverNeedsLookAndNeverRematchedByEther(t *testing.T) {
 	ctx := context.Background()
 	_, svc := openSvcDB(t, localmedia.Options{})
-	root, err := svc.CreateRoot(ctx, 7, "/media")
+	root, err := svc.CreateRoot(ctx, 7, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +478,7 @@ func TestArrSplitNeverNeedsLookAndNeverRematchedByEther(t *testing.T) {
 func TestClientQueriesUseIndexesAndNoWrongTitleKeyZeroMatch(t *testing.T) {
 	ctx := context.Background()
 	db, svc := openSvcDB(t, localmedia.Options{})
-	root, err := svc.CreateRoot(ctx, 7, "/media")
+	root, err := svc.CreateRoot(ctx, 7, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -992,7 +1004,7 @@ func TestFolderBrowserAndPreviewSecurity(t *testing.T) {
 func TestMultiEpisodeNoDuplicatesAndVersionGroups(t *testing.T) {
 	ctx := context.Background()
 	_, svc := openSvcDB(t, localmedia.Options{})
-	root, err := svc.CreateRoot(ctx, 7, "/media")
+	root, err := svc.CreateRoot(ctx, 7, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1044,7 +1056,7 @@ func TestMultiEpisodeNoDuplicatesAndVersionGroups(t *testing.T) {
 func TestResolveNeedsLookSameTitleKeepsMembershipAndClearsStaleFields(t *testing.T) {
 	ctx := context.Background()
 	db, svc := openSvcDB(t, localmedia.Options{})
-	root, err := svc.CreateRoot(ctx, 7, "/media")
+	root, err := svc.CreateRoot(ctx, 7, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

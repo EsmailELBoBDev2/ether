@@ -414,6 +414,10 @@ func TestEpisodeDetailsShowTheAudioThatResumes(t *testing.T) {
 		if start.Code != http.StatusOK {
 			t.Fatalf("start: %d %s", start.Code, start.Body.String())
 		}
+		segment := x.request(t, "/video/:/transcode/universal/session/"+session+"/base/00000.ts", playedLAN)
+		if segment.Code != http.StatusOK || !strings.Contains(segment.Body.String(), "segment-") {
+			t.Fatalf("segment: %d %s", segment.Code, segment.Body.String())
+		}
 		x.f.trans.mu.Lock()
 		chosen := x.f.trans.lastOpts.AudioStream
 		x.f.trans.mu.Unlock()
@@ -443,8 +447,10 @@ func TestEpisodeDetailsShowTheAudioThatResumes(t *testing.T) {
 					Selected bool   `xml:"selected,attr"`
 					Audio    string `xml:"audioCodec,attr"`
 					Part     struct {
-						Selected bool `xml:"selected,attr"`
-						Streams  []struct {
+						Selected   bool `xml:"selected,attr"`
+						Exists     bool `xml:"exists,attr"`
+						Accessible bool `xml:"accessible,attr"`
+						Streams    []struct {
 							Type     int  `xml:"streamType,attr"`
 							Index    int  `xml:"index,attr"`
 							Selected bool `xml:"selected,attr"`
@@ -458,6 +464,9 @@ func TestEpisodeDetailsShowTheAudioThatResumes(t *testing.T) {
 			t.Fatalf("details %q: %d %v %s", query, detail.Code, err, detail.Body.String())
 		}
 		media := result.Episode.Media[0]
+		if strings.Contains(query, "checkFiles=1") && (!media.Part.Exists || !media.Part.Accessible) {
+			t.Errorf("checkFiles did not return an available resume Part: %+v", media.Part)
+		}
 		var selected []int
 		for _, st := range media.Part.Streams {
 			if st.Type == 2 && st.Selected {

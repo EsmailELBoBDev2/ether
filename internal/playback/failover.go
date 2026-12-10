@@ -892,9 +892,12 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		if err == nil && auto && !pinned {
 			info := g.infoSnapshot()
 			required := probedRequiredAudioLanguage(profile, s.title, res.Release, info, fromResume)
-			audioOK := res.Release.ID == resumeRelease || m.probedAudioAcceptable(s, profile, info)
-			if res.Release.ID == resumeRelease && len(wanted) > 0 && !m.probedAudioAcceptable(s, profile, info) {
-				m.selectAudioFallback(ctx, s, g, wanted[0])
+			audioOK := m.probedAudioAcceptable(s, profile, info)
+			if !audioOK && res.Release.ID == resumeRelease {
+				audioOK = true
+				if len(wanted) > 0 {
+					m.selectAudioFallback(ctx, s, g, wanted[0])
+				}
 			}
 			if !audioOK && m.hasAuthoritativeAutoChoice(s, res.Release.ID) && m.ownerPinAllows(s, res.Release.ID) && m.rememberedChoiceAllows(s, res.Release.ID) {
 				audioOK = true

@@ -256,9 +256,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				active = ps
 			}
 			slotSelection := stored
-			if !slotSelection.audioSet {
+			if active == nil && !slotSelection.audioSet {
 				selector := v.ID
-				if active == nil && v.Auto && sameRelease {
+				if v.Auto && sameRelease {
 					selector = resumedSelector
 				}
 				slotSelection = languageVersionSelection(slotSelection, facts, selector)

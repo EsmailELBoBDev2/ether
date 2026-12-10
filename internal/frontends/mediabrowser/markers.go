@@ -49,20 +49,8 @@ func (i *instance) mediaSegments(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []any{}
 	for _, marker := range detail.Markers {
-		kind := ""
-		switch strings.ToLower(marker.Type) {
-		case "intro":
-			kind = "Intro"
-		case "credits", "outro":
-			kind = "Outro"
-		case "recap":
-			kind = "Recap"
-		case "commercial":
-			kind = "Commercial"
-		case "preview":
-			kind = "Preview"
-		}
-		if kind == "" || marker.Start < 0 || marker.End <= marker.Start || len(filter) > 0 && !filter[strings.ToLower(kind)] {
+		kind := mediaSegmentKind(marker)
+		if kind == "" || len(filter) > 0 && !filter[strings.ToLower(kind)] {
 			continue
 		}
 		item := ids.RatingKeyGUID(key)
@@ -70,4 +58,23 @@ func (i *instance) mediaSegments(w http.ResponseWriter, r *http.Request) {
 		items = append(items, map[string]any{"Id": hex.EncodeToString(sum[:16]), "ItemId": item, "Type": kind, "StartTicks": marker.Start.Nanoseconds() / 100, "EndTicks": marker.End.Nanoseconds() / 100})
 	}
 	jsonReply(w, map[string]any{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
+}
+
+func mediaSegmentKind(marker frontend.Marker) string {
+	if marker.Start < 0 || marker.End <= marker.Start {
+		return ""
+	}
+	switch strings.ToLower(marker.Type) {
+	case "intro":
+		return "Intro"
+	case "credits", "outro":
+		return "Outro"
+	case "recap":
+		return "Recap"
+	case "commercial":
+		return "Commercial"
+	case "preview":
+		return "Preview"
+	}
+	return ""
 }

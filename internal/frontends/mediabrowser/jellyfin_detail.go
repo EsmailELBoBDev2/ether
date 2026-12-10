@@ -2,6 +2,7 @@ package mediabrowser
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
@@ -34,6 +35,15 @@ func (i *instance) jellyfinItemDetailDTO(detail frontend.ItemDetail, dto map[str
 	}
 	dto["LocalTrailerCount"] = trailers
 	dto["SpecialFeatureCount"] = features
+	// Roku checks the first source on item detail before fetching the
+	// item's timeline from /MediaSegments.
+	if sources, ok := dto["MediaSources"].([]any); ok && len(sources) > 0 {
+		if source, ok := sources[0].(map[string]any); ok {
+			source["HasSegments"] = slices.ContainsFunc(detail.Markers, func(marker frontend.Marker) bool {
+				return mediaSegmentKind(marker) != ""
+			})
+		}
+	}
 	// The chapter timeline belongs to the default (or explicitly requested)
 	// source. Looking through alternate sources can return another cut's times.
 	if chapters := defaultSourceChapters(dto); chapters != nil {

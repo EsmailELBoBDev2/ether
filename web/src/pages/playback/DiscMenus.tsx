@@ -32,7 +32,8 @@ const globalEndpoint = "/playback/disc-menus";
 const endpoint = "/playback/disc-menus/java";
 
 function statusText(status: BDJStatus): string {
-  if (status.hostProvided) return t("Provided by the host");
+  if (status.hostProvided)
+    return t("Some Blu-ray menus need Java. This install already includes it.");
   if (status.state === "unavailable") return t("Not available on this platform");
   if (status.state === "downloading")
     return t("Downloading {downloaded} of {size}", {

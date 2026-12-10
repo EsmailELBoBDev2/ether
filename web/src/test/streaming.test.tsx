@@ -1191,7 +1191,9 @@ describe("Playback", () => {
     if (bdjState === "unavailable") expect(toggle).toBeDisabled();
     if (bdjState === "host") {
       expect(toggle).toBeEnabled();
-      expect(screen.getByRole("status")).toHaveTextContent("Provided by the host");
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Some Blu-ray menus need Java. This install already includes it.",
+      );
       expect(screen.queryByText(/Downloads about 41 MB/)).not.toBeInTheDocument();
       fireEvent.click(toggle);
       await waitFor(() => expect(toggle).toBeChecked(), WAIT);

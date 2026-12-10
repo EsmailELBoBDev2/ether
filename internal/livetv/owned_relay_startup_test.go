@@ -24,9 +24,9 @@ import (
 
 func TestEndedRelayReopensProviderPlaylist(t *testing.T) {
 	var requests atomic.Int32
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if requests.Add(1) == 2 {
-			http.NotFound(w, nil)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 2 || r.URL.Path != "/index.m3u8" {
+			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -53,9 +53,8 @@ func TestEndedRelayReopensProviderPlaylist(t *testing.T) {
 	if len(tc.requests) != 1 {
 		t.Fatal("started a producer against a missing playlist")
 	}
-	if err := p.switchSource(ctx, ss, c, src, false); err != nil {
-		t.Fatal(err)
-	}
+	ss.inputSource.URL = up.URL + "/expired"
+	p.recover(ctx, "relay ended")
 	if requests.Load() != 3 || len(tc.requests) != 2 || tc.requests[1].InputURL == firstURL || !p.ingest.gapNext {
 		t.Fatal("relay did not fetch a new playlist and splice the replacement")
 	}

@@ -98,7 +98,8 @@ func (f *plexViewerAvatarRoundTripper) RoundTrip(r *http.Request) (*http.Respons
 	case r.Method == http.MethodPost && r.URL.Path == "/api/home/users/300/switch":
 		return reply(http.StatusOK, "application/xml", []byte(`<MediaContainer><User id="300" authenticationToken="switched-300"/></MediaContainer>`)), nil
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/users/") && strings.HasSuffix(r.URL.Path, "/avatar"):
-		if tok != "plex-owner-tok" && tok != "server-secret-token" {
+		wantToken := r.URL.Path != "/users/1234567890abcdef/avatar"
+		if (wantToken && tok != "plex-owner-tok" && tok != "server-secret-token") || (!wantToken && tok != "") {
 			return reply(http.StatusUnauthorized, "application/json", []byte(`{}`)), nil
 		}
 		key := r.URL.Path + "?" + r.URL.RawQuery
@@ -130,9 +131,10 @@ func TestPlexViewerAvatarEndToEndSharedCache(t *testing.T) {
 		ownerThumb: "https://plex.tv/users/owner/avatar?c=1",
 		kidThumb:   "https://plex.tv/users/kid/avatar?c=9",
 		avatars: map[string][]byte{
-			"/users/owner/avatar?c=1": pngV1,
-			"/users/owner/avatar?c=2": pngV2,
-			"/users/kid/avatar?c=9":   pngKid,
+			"/users/owner/avatar?c=1":                     pngV1,
+			"/users/owner/avatar?c=2":                     pngV2,
+			"/users/kid/avatar?c=9":                       pngKid,
+			"/users/1234567890abcdef/avatar?c=7&size=120": pngKid,
 		},
 		avatarFetches: map[string]int{},
 	}
@@ -452,6 +454,29 @@ func TestPlexViewerAvatarEndToEndSharedCache(t *testing.T) {
 	}
 	if img := plexWeb(transcode+url.QueryEscape(fake.kidThumb+"0"), "owner-synced-token"); img.Code != http.StatusForbidden {
 		t.Fatalf("unknown thumb through photo transcode: HTTP %d", img.Code)
+	}
+
+	// Plex Web's switcher uses the Plex Home list and omits X-Plex-Product on
+	// its image requests. This member exists only in the Plex Home list.
+	const cloudThumb = "https://plex.tv/users/1234567890abcdef/avatar?c=7&size=120"
+	for _, tc := range []struct {
+		thumb string
+		token string
+		want  int
+	}{
+		{cloudThumb, "kid-synced-token", http.StatusOK},
+		{cloudThumb, "", http.StatusUnauthorized},
+		{cloudThumb + "&X-Plex-Token=nested", "kid-synced-token", http.StatusForbidden},
+		{"https://plex.tv:8443/users/1234567890abcdef/avatar", "kid-synced-token", http.StatusForbidden},
+		{"https://plex.tv/api/home/users", "kid-synced-token", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodGet, transcode+url.QueryEscape(tc.thumb), nil)
+		req.Header.Set("X-Plex-Token", tc.token)
+		rec := httptest.NewRecorder()
+		a.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.want || (tc.want == http.StatusOK && !bytes.Equal(rec.Body.Bytes(), pngKid)) {
+			t.Errorf("photo transcode for %q: HTTP %d, want %d and the avatar on success", tc.thumb, rec.Code, tc.want)
+		}
 	}
 
 	// 6. Changing the owner's Plex avatar changes tag, invalidates bootstrap ETag (200 not 304),

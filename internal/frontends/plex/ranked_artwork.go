@@ -74,11 +74,12 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		writeHTTPError(w, 404)
 		return
 	}
-	width := photoCanvasWidth(r, wide)
-	if width > 4000 {
+	requestedWidth, _ := photoDimensions(r)
+	if requestedWidth > 4000 {
 		writeHTTPError(w, 404)
 		return
 	}
+	width := min(4000, photoCanvasWidth(r, wide))
 	if width == 0 && !wide {
 		width = unsizedImageWidth(r, "poster", 500)
 	}
@@ -143,8 +144,8 @@ func supportsCoverArtDisplayImage(pr *Request) bool {
 // (such as Plex for iOS and Apple TV). Plex Web and desktop/HTML clients built
 // on Plex's web-client bundle overwrite server Image arrays during metadata
 // normalization and leave only coverPoster, so requesting coverArt causes them
-// to draw blank 16:9 cards; omitting Meta.DisplayImage lets them draw portrait
-// cards using thumb (the row’s ranked composite).
+// to draw blank 16:9 cards. Without Meta.DisplayImage they can use the
+// row's ranked thumb.
 func rankedDisplayImageMeta(pr *Request, items []model.Metadata) *model.Meta {
 	if !supportsCoverArtDisplayImage(pr) {
 		return nil

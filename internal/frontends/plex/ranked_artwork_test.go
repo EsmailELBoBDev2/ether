@@ -282,14 +282,23 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 	}})[0]
 	for _, path := range []string{wideHub.Key, wideHub.HubKey} {
 		rec := f.get(t, path, "Accept", "application/json", "X-Plex-Product", "Plex for iOS", "X-Plex-Platform", "iOS")
-		var wire struct{ MediaContainer model.MediaContainer }
+		var wire struct {
+			MediaContainer struct {
+				Metadata []struct{ Art, Thumb string }
+			}
+		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil || len(wire.MediaContainer.Metadata) != 1 {
-			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+			t.Fatalf("%s: status=%d decode=%v items=%d", path, rec.Code, err, len(wire.MediaContainer.Metadata))
 		}
 		item := wire.MediaContainer.Metadata[0]
 		if item.Art != item.Thumb || !strings.Contains(item.Art, "ranked=1") || !strings.Contains(item.Art, "rankshape=wide") {
 			t.Fatalf("%s: did not keep the numbered landscape art: %+v", path, item)
 		}
+	}
+	etag := iosImg.Header().Get("ETag")
+	if rec := f.get(t, "/photo/:/transcode?width=480&url="+url.QueryEscape(coverArtURL),
+		"X-Plex-Product", "Plex for iOS", "X-Plex-Platform", "iOS", "If-None-Match", etag); etag == "" || rec.Code != http.StatusNotModified {
+		t.Fatalf("ranked artwork did not revalidate: ETag=%q status=%d", etag, rec.Code)
 	}
 	infuse := f.get(t, coverArtURL, "X-Plex-Product", "Infuse-Direct")
 	plain := f.get(t, "/library/metadata/"+title.Key.String()+"/thumb", "X-Plex-Product", "Infuse-Direct")

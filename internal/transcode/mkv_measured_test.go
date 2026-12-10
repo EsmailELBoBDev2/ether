@@ -11,9 +11,13 @@ import (
 
 func TestMeasuredMatroskaRestartWaitsForChunkClose(t *testing.T) {
 	dir := t.TempDir()
+	chunks := filepath.Join(dir, "chunks")
+	if err := os.Mkdir(chunks, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	write := func(name string, data []byte) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(chunks, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -25,8 +29,8 @@ func TestMeasuredMatroskaRestartWaitsForChunkClose(t *testing.T) {
 	t.Cleanup(proc.Stop)
 	r := &run{
 		proc: proc, stderr: newTailBuffer(10), startSeg: 2, maxDone: 1, planEnd: -1,
-		spec:   runSpec{Dir: dir, Playlist: "run.m3u8", Info: core.MediaInfo{Duration: 16 * time.Second}},
-		chunks: &chunkRun{dir: dir, mkvRead: true, mkvVideo: 1, sl: newSlotter(0, 4*time.Second, 4, 2)},
+		spec:   runSpec{Dir: chunks, Playlist: "run.m3u8", Info: core.MediaInfo{Duration: 20 * time.Second}},
+		chunks: &chunkRun{dir: chunks, mkvRead: true, mkvVideo: 1, sl: newSlotter(0, 4*time.Second, 5, 2)},
 	}
 	s := &Session{
 		m: m, dir: dir, container: ContainerMatroska, segDur: 4 * time.Second, log: testLogger(t),
@@ -38,20 +42,22 @@ func TestMeasuredMatroskaRestartWaitsForChunkClose(t *testing.T) {
 	keyframe := mkvTestBlock(1, 0, true, []byte("keyframe"))
 	audio := mkvTestBlock(2, 0, true, []byte("audio"))
 	write("00000.mkv", mkvTestCluster(18000, keyframe))
-	write("00001.mkv", mkvTestCluster(22000, audio))
+	write("00001.mkv", mkvTestCluster(22000, keyframe))
+	write("00002.mkv", mkvTestCluster(26000, audio))
 	// ssegment publishes the list before closing the last listed file.
-	write("run.m3u8", []byte("#EXTM3U\n#EXTINF:4,\n00000.mkv\n#EXTINF:4,\n00001.mkv\n"))
+	write("run.m3u8", []byte("#EXTM3U\n#EXTINF:4,\n00000.mkv\n#EXTINF:4,\n00001.mkv\n#EXTINF:4,\n00002.mkv\n"))
 	for range maxChunkParseRetries {
 		s.collectMeasuredMatroska(r, false, false)
 		now = now.Add(m.opts.pollInterval)
 	}
-	if r.chunks.failed || r.produced != 0 {
-		t.Fatalf("partially written lookahead: failed=%v produced=%d", r.chunks.failed, r.produced)
+	if r.chunks.failed || !s.done[0][2] || s.done[0][3] {
+		t.Fatalf("partially written lookahead: failed=%v published=%v", r.chunks.failed, s.done[0])
 	}
 
-	write("00001.mkv", mkvTestCluster(22000, audio, keyframe))
-	s.collectMeasuredMatroska(r, true, true)
-	if r.chunks.failed || !s.done[0][2] || !s.done[0][3] {
-		t.Fatalf("finished restart: failed=%v published=%v", r.chunks.failed, s.done[0])
+	write("00002.mkv", mkvTestCluster(26000, audio, keyframe))
+	write("00003.mkv", nil) // The muxer opens the next file after closing 00002.
+	s.collectMeasuredMatroska(r, false, false)
+	if r.chunks.failed || !s.done[0][3] {
+		t.Fatalf("restart after close: failed=%v published=%v", r.chunks.failed, s.done[0])
 	}
 }

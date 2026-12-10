@@ -61,6 +61,9 @@ func (s *Server) playbackMessageFor(pr *Request, err error) string {
 		if msg := frontend.PlaybackSourceProblemText(err, pr.Language); msg != "" {
 			return msg
 		}
+		if errors.Is(err, frontend.ErrStreamLimit) {
+			return frontend.PlaybackStreamLimitMessage(pr.Language)
+		}
 	}
 	if pr != nil && pr.User != nil && errors.Is(err, frontend.ErrVideoTranscodingDisabled) {
 		return frontend.VideoTranscodingOffMessage(s.policy(), pr.User)
@@ -94,6 +97,8 @@ func playbackMessage(err error) string {
 		return reqLang.Error()
 	}
 	switch {
+	case errors.Is(err, frontend.ErrStreamLimit):
+		return frontend.PlaybackStreamLimitMessage()
 	case errors.Is(err, frontend.ErrVideoTranscodingDisabled):
 		return msgVideoTranscodingOff
 	case errors.Is(err, frontend.ErrDebridAuth), errors.Is(err, frontend.ErrNoTorrentSources),

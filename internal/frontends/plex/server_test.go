@@ -319,12 +319,26 @@ func TestDirectPlayRange(t *testing.T) {
 }
 
 func TestDecisionStreamLimit(t *testing.T) {
-	f := newFixture()
-	defer f.srv.Close()
-	f.playback.failures[fightClub.Key] = core.ErrStreamLimit
-	mc := decodeJSON(t, f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/1000000000000550", jsonAccept...))
-	if mc["generalDecisionCode"].(float64) != 2000 || !strings.Contains(mc["generalDecisionText"].(string), "Stream limit") {
-		t.Fatalf("decision: %v", mc)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"generic", core.ErrStreamLimit},
+		{"viewer", &core.ViewerStreamLimitError{Viewer: "owner", Limit: 1, InUse: 1}},
+		{"server", &core.ServerStreamLimitError{Limit: 1}},
+		{"automatic server limit", &core.ServerStreamLimitError{Limit: 1, UsenetConnectionsPerStream: 20}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			defer f.srv.Close()
+			f.playback.failures[fightClub.Key] = tc.err
+			mc := decodeJSON(t, f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/1000000000000550", jsonAccept...))
+			message, _ := mc["generalDecisionText"].(string)
+			if mc["generalDecisionCode"].(float64) != 2000 || !strings.Contains(message, "streams") ||
+				!strings.Contains(message, "Stop one") || strings.Contains(message, "Usenet") {
+				t.Fatalf("decision: %v", mc)
+			}
+		})
 	}
 }
 

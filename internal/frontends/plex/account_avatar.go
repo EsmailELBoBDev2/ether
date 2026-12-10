@@ -1,6 +1,7 @@
 package plex
 
 import (
+	"context"
 	"crypto/hmac"
 	"net/http"
 	"net/url"
@@ -15,6 +16,12 @@ import (
 const accountAvatarPrefix = "/accounts/avatars/"
 
 var accountAvatarPath = regexp.MustCompile(`^` + accountAvatarPrefix + `([0-9]+)/([A-Za-z0-9_-]+)$`)
+
+var plexCloudAvatarPath = regexp.MustCompile(`^/users/[a-f0-9]{16}/avatar$`)
+
+type plexCloudAvatarSource interface {
+	FetchPlexCloudAvatar(context.Context, string) ([]byte, string, error)
+}
 
 // Plex Web loads account thumbnails in the browser. Publish a URL on the
 // connected server's origin so the artwork works as a standalone image and
@@ -87,6 +94,42 @@ func (s *Server) serveKnownAccountAvatar(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) writeAccountAvatar(w http.ResponseWriter, r *http.Request, art frontend.Artwork, viewer *frontend.Viewer, img frontend.Image) {
 	data, contentType, err := art.Read(r.Context(), frontend.ArtworkRequest{Viewer: viewer}, img, frontend.ArtworkTransform{})
+	s.writeAccountAvatarPhoto(w, r, data, contentType, err)
+}
+
+// Plex Web gets the switcher's Home users from Plex and transcodes their
+// public thumbnails through the connected server. These image requests omit
+// X-Plex-Product, and profiles need not be local Ether viewers.
+func (s *Server) servePlexCloudAvatar(w http.ResponseWriter, r *http.Request, u *url.URL) bool {
+	if FromContext(r.Context()).User == nil || u.Scheme != "https" || u.Host != "plex.tv" ||
+		u.User != nil || u.Fragment != "" || !plexCloudAvatarPath.MatchString(u.EscapedPath()) {
+		return false
+	}
+	params, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return false
+	}
+	for key, values := range params {
+		if len(values) != 1 || (key != "c" && key != "size") {
+			return false
+		}
+		value, err := strconv.ParseUint(values[0], 10, 64)
+		if err != nil || (key == "size" && (value == 0 || value > 2048)) {
+			return false
+		}
+		params.Set(key, strconv.FormatUint(value, 10))
+	}
+	source, ok := s.getHost().Identity.(plexCloudAvatarSource)
+	if !ok {
+		return false
+	}
+	thumb := url.URL{Scheme: "https", Host: "plex.tv", Path: u.Path, RawQuery: params.Encode()}
+	data, contentType, err := source.FetchPlexCloudAvatar(r.Context(), thumb.String())
+	s.writeAccountAvatarPhoto(w, r, data, contentType, err)
+	return true
+}
+
+func (s *Server) writeAccountAvatarPhoto(w http.ResponseWriter, r *http.Request, data []byte, contentType string, err error) {
 	if err != nil || len(data) == 0 {
 		writeHTTPError(w, http.StatusNotFound)
 		return

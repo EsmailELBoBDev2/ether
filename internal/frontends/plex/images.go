@@ -739,7 +739,7 @@ func (s *Server) handlePhotoTranscode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.allowedImageHost(u.Host) {
-		if (httpURL && s.serveKnownAccountAvatar(w, r, raw)) || s.servePublishedLiveLogo(w, r, raw) {
+		if (httpURL && s.serveKnownAccountAvatar(w, r, raw)) || s.servePlexCloudAvatar(w, r, u) || s.servePublishedLiveLogo(w, r, raw) {
 			return
 		}
 		writeHTTPError(w, http.StatusForbidden)

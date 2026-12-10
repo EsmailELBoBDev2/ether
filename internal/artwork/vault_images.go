@@ -1,12 +1,14 @@
 package artwork
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"image"
 	"strconv"
 	"strings"
 	"time"
@@ -71,12 +73,62 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 			masterSize = "w1280"
 		}
 	}
-	key := tmdbMasterPrefix + path
-	data, ct, err := im.getImmutableURL(ctx, key, im.o.HTTPClient, im.o.ImageURL(path, masterSize))
-	if err != nil || im.cachedArtworkOnly(ctx) || size == "original" || len(size) < 2 || size == masterSize {
-		return data, ct, err
+	n, _ := strconv.Atoi(strings.TrimPrefix(strings.TrimPrefix(size, "w"), "h"))
+	fetch := func(size string) ([]byte, string, error) {
+		return im.getImmutableURL(ctx, size+path, im.o.HTTPClient, im.o.ImageURL(path, size))
 	}
-	n, _ := strconv.Atoi(size[1:])
+	// The legacy master key may contain any CDN rendition, including an
+	// imported thumbnail. Store larger sources under their actual CDN size.
+	masterWidth, _ := strconv.Atoi(masterSize[1:])
+	largerSize := size
+	if strings.HasPrefix(size, "h") {
+		largerSize = "original"
+	}
+	large := size == "original" || strings.HasPrefix(size, "h") || n > masterWidth
+	var largerErr error
+	if large && !im.cachedArtworkOnly(ctx) {
+		data, ct, err := fetch(largerSize)
+		if err == nil {
+			return fitTMDBSource(ctx, im, data, ct, size, n)
+		}
+		largerErr = err
+	}
+	data, ct, err := im.getImmutableURL(ctx, tmdbMasterPrefix+path, im.o.HTTPClient, im.o.ImageURL(path, masterSize))
+	if err != nil {
+		if largerErr != nil {
+			return nil, "", largerErr
+		}
+		return nil, "", err
+	}
+	if im.cachedArtworkOnly(ctx) {
+		return data, ct, nil
+	}
+	if !large && n > 0 && size != masterSize {
+		if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width < n {
+			if larger, largerType, err := fetch(size); err == nil {
+				data, ct = larger, largerType
+			} else {
+				largerErr = err
+			}
+		}
+	}
+	if largerErr != nil {
+		kitimages.MarkNoStore(ctx)
+	}
+	return fitTMDBSource(ctx, im, data, ct, size, n)
+}
+
+// WithRasterFit lets a caller fit the source once using its final transform.
+func WithRasterFit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rasterFitKey{}, true)
+}
+
+type rasterFitKey struct{}
+
+func fitTMDBSource(ctx context.Context, im *Images, data []byte, ct, size string, n int) ([]byte, string, error) {
+	if ctx.Value(rasterFitKey{}) == true || n <= 0 {
+		return data, ct, nil
+	}
 	t := kitimages.RasterTransform{Fit: true}
 	if size[0] == 'h' {
 		t.Height = n
@@ -123,6 +175,9 @@ func (im *Images) vaultRead(key string) ([]byte, string, time.Time, bool) {
 		hash := artworkKey(size + path)
 		data, ct, used, ok = im.vault.read(ctx, hash)
 		if ok {
+			if size == "original" {
+				return data, ct, used, true
+			}
 			_, err := im.vault.db.ExecContext(ctx, `UPDATE artwork_entries SET key=? WHERE node=? AND key=?
 AND NOT EXISTS (SELECT 1 FROM artwork_entries WHERE node=? AND key=?)`, artworkKey(key), im.vault.node, hash, im.vault.node, artworkKey(key))
 			if err != nil {

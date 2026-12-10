@@ -126,17 +126,36 @@ func TestWatchLimitsOnJellyfin(t *testing.T) {
 	}
 	data := next("GeneralCommand")
 	args, _ := data["Arguments"].(map[string]any)
-	if data["Name"] != "DisplayMessage" || args["Text"] != "5 min of watch time left today." || args["Header"] != "Ether" {
-		t.Fatalf("display message = %v", data)
+	if data["Name"] != "DisplayMessage" || args["Text"] != "5 min of watch time left today." || args["Header"] != "Ether" || args["TimeoutMs"] != "10000" {
+		t.Fatalf("display message = %v, want a brief toast", data)
+	}
+	// A stop's reason stays up until dismissed: no timeout.
+	broker.MessagePlaybackSticky(ctx, playID, 0, "BEDTIME", true)
+	data = next("GeneralCommand")
+	args, _ = data["Arguments"].(map[string]any)
+	if _, timed := args["TimeoutMs"]; args["Text"] != "BEDTIME" || timed {
+		t.Fatalf("sticky message = %v", data)
 	}
 	if got := broker.MessagePlayback(ctx, playID, 0, strings.Repeat("x", sessions.MaxSessionMessage+1)); got != nil {
 		t.Fatalf("an over-long message was sent: %+v", got)
+	}
+	// A stop looks the sessions up first and messages them after the stop,
+	// once the player has left its playback screen.
+	targets := broker.PlaybackSessions(playID)
+	if len(targets) != 1 {
+		t.Fatalf("playback sessions = %+v", targets)
 	}
 	if !broker.StopPlayback(ctx, playID) {
 		t.Fatal("stop found no stream")
 	}
 	if data := next("Playstate"); data["Command"] != "Stop" {
 		t.Fatalf("stop = %v", data)
+	}
+	broker.MessageSessions(ctx, targets, 0, "Screen time is over for today", true)
+	data = next("GeneralCommand")
+	args, _ = data["Arguments"].(map[string]any)
+	if _, timed := args["TimeoutMs"]; args["Text"] != "Screen time is over for today" || timed {
+		t.Fatalf("message after stop = %v", data)
 	}
 }
 

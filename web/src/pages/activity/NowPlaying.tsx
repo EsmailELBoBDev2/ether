@@ -40,6 +40,7 @@ import { networkReasonLabel } from "./types";
 import { LiveProvider } from "./LiveProvider";
 import { clockOf, Flow, PlayDrawer, progressLabel, usePlayParam } from "./PlayDrawer";
 import { PlayerMessageDialog, reportMessage, type MessageResult } from "../viewers/KidsAccount";
+import { BadReleaseButton, useBadRelease } from "./BadRelease";
 
 /** Mbps, the unit Activity uses everywhere. */
 export const mbpsOf = formatBitrate;
@@ -92,12 +93,15 @@ function StreamCard({
   onOpen,
   onStop,
   onMessage,
+  onBadRelease,
 }: {
   s: Stream;
   stopping: boolean;
   onOpen: () => void;
   onStop: () => void;
   onMessage: () => void;
+  /** Absent when the stream's release is unknown or it is Live TV. */
+  onBadRelease?: () => void;
 }) {
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
@@ -193,6 +197,12 @@ function StreamCard({
             )}
           </div>
           <div className="col-span-full flex justify-end gap-2 border-t border-white/15 pt-2.5 sm:col-span-1 sm:self-start sm:border-t-0 sm:pt-0">
+            {onBadRelease ? (
+              <BadReleaseButton
+                className="shrink-0 border-white/25 bg-black/30 text-on-scrim hover:bg-black/50"
+                onClick={onBadRelease}
+              />
+            ) : null}
             <Button
               variant="outline"
               size="sm"
@@ -302,12 +312,15 @@ function StreamRow({
   onOpen,
   onStop,
   onMessage,
+  onBadRelease,
 }: {
   s: Stream;
   stopping: boolean;
   onOpen: () => void;
   onStop: () => void;
   onMessage: () => void;
+  /** Absent when the stream's release is unknown or it is Live TV. */
+  onBadRelease?: () => void;
 }) {
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
@@ -463,6 +476,7 @@ function StreamRow({
           )}
         </div>
         <div className="col-span-full flex justify-end gap-2 border-t border-border/60 pt-3 sm:col-span-1 sm:col-start-3 sm:row-start-1 sm:border-t-0 sm:pt-0 lg:col-auto lg:row-auto">
+          {onBadRelease ? <BadReleaseButton className="shrink-0" onClick={onBadRelease} /> : null}
           <Button
             variant="outline"
             size="sm"
@@ -584,6 +598,13 @@ export function NowPlaying({
 }) {
   const [stopping, setStopping] = useState<string | null>(null);
   const [messaging, setMessaging] = useState<Stream | null>(null);
+  const bad = useBadRelease(() => void state.reload());
+  const badRelease = (s: Stream) => {
+    const releaseId = s.releaseId;
+    if (!releaseId || s.isLive) return undefined;
+    return () =>
+      bad.open({ releaseId, releaseName: s.release, title: s.title, ratingKey: s.ratingKey });
+  };
   const [playId, openPlay] = usePlayParam();
   const streams = useLiveSessionProgress(state.data ?? []);
   const filtered = protocol ? streams.filter((stream) => stream.protocol === protocol) : streams;
@@ -686,6 +707,7 @@ export function NowPlaying({
                 onOpen={() => openPlay(streamIdOf(s))}
                 onStop={() => void stop(s.id)}
                 onMessage={() => setMessaging(s)}
+                onBadRelease={badRelease(s)}
               />
             ))}
           </ul>
@@ -699,6 +721,7 @@ export function NowPlaying({
                 onOpen={() => openPlay(streamIdOf(s))}
                 onStop={() => void stop(s.id)}
                 onMessage={() => setMessaging(s)}
+                onBadRelease={badRelease(s)}
               />
             ))}
           </div>
@@ -714,6 +737,7 @@ export function NowPlaying({
       )}
       {drawer}
       {messageDialog}
+      {bad.dialog}
     </>
   );
 }

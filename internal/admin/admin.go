@@ -168,6 +168,7 @@ type Deps struct {
 	WatchTogether      WatchTogetherRooms
 	// MyKids backs a parent's "My kids" section on /ether/me. Nil hides it.
 	MyKids          MyKids
+	ReleaseReports  ReleaseReporter
 	CreateDLNAGuest func(context.Context) (*core.Viewer, error)
 	LocalIdentity   *identity.Local
 	IdentityGrants  *identity.Grants
@@ -621,6 +622,8 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("PUT /api/me/kids/{id}/policy", h.handleMyKidPolicy)
 	mux.HandleFunc("POST /api/me/kids/{id}/bonus", h.handleMyKidBonus)
 	mux.HandleFunc("POST /api/me/kids/{id}/message", h.handleMyKidMessage)
+	mux.HandleFunc("GET /api/me/reports", h.handleMeReports)
+	mux.HandleFunc("POST /api/me/reports", h.handleMeReports)
 	mux.HandleFunc("POST /api/me/apps/{surface}", h.portalConnectApps)
 	mux.HandleFunc("POST /api/me/trakt", h.portalTraktStatus)
 	mux.HandleFunc("POST /api/me/trakt/device", h.portalTraktStart)

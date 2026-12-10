@@ -92,7 +92,11 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 	if data, ct, err := readSource(cacheOnly, sourceSize); err == nil {
 		return fitTMDBSource(ctx, im, data, ct, size, n)
 	}
-	legacy, legacyType, _ := im.getImmutableURL(cacheOnly, legacyKey, im.o.HTTPClient, im.o.ImageURL(path, masterSize))
+	var legacy []byte
+	var legacyType string
+	if sourceSize == masterSize || im.cachedArtworkOnly(ctx) {
+		legacy, legacyType, _ = im.getImmutableURL(cacheOnly, legacyKey, im.o.HTTPClient, im.o.ImageURL(path, masterSize))
+	}
 	if len(legacy) > 0 && sourceSize == masterSize {
 		cfg, _, err := image.DecodeConfig(bytes.NewReader(legacy))
 		if err == nil && cfg.Width >= n {
@@ -100,15 +104,16 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 		}
 	}
 	if im.cachedArtworkOnly(ctx) {
-		if len(legacy) > 0 {
-			return legacy, legacyType, nil
-		}
-		return nil, "", ErrNotFound
+		return cachedTMDBFallback(legacy, legacyType, readSource, cacheOnly)
 	}
 	data, ct, err := readSource(ctx, sourceSize)
 	if err != nil && ctx.Err() == nil {
 		// Keep working artwork available offline and revalidate the response
 		// so a temporary provider failure cannot pin a small rendition.
+		if len(legacy) == 0 && sourceSize != masterSize {
+			legacy, legacyType, _ = im.getImmutableURL(cacheOnly, legacyKey, im.o.HTTPClient, im.o.ImageURL(path, masterSize))
+		}
+		legacy, legacyType, _ = cachedTMDBFallback(legacy, legacyType, readSource, cacheOnly)
 		if len(legacy) == 0 && sourceSize != masterSize {
 			legacy, legacyType, _ = readSource(ctx, masterSize)
 		}
@@ -121,6 +126,20 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 		return nil, "", err
 	}
 	return fitTMDBSource(ctx, im, data, ct, size, n)
+}
+
+// Imported artwork has provenance under its CDN key. Probe these entries
+// only for an offline read or a failed upgrade, without rewriting their keys.
+func cachedTMDBFallback(data []byte, ct string, read func(context.Context, string) ([]byte, string, error), ctx context.Context) ([]byte, string, error) {
+	if len(data) > 0 {
+		return data, ct, nil
+	}
+	for _, size := range [...]string{"original", "w1280", "w780", "w500", "h632", "w342", "w300", "w185", "w154", "w92"} {
+		if data, ct, err := read(ctx, size); err == nil {
+			return data, ct, nil
+		}
+	}
+	return nil, "", ErrNotFound
 }
 
 // WithRasterFit lets a caller fit the source once using its final transform.
@@ -168,20 +187,7 @@ func (im *Images) BucketForRole(ctx context.Context, width int) int {
 func (im *Images) vaultRead(key string) ([]byte, string, time.Time, bool) {
 	ctx, cancel := context.WithTimeout(im.bgCtx, 5*time.Second)
 	defer cancel()
-	data, ct, used, ok := im.vault.read(ctx, artworkKey(key))
-	if ok || !strings.HasPrefix(key, tmdbMasterPrefix) {
-		return data, ct, used, ok
-	}
-	// Older imports may predate the master key. Leave each imported
-	// entry under its actual CDN size so it remains available there.
-	path := strings.TrimPrefix(key, tmdbMasterPrefix)
-	for _, size := range [...]string{"original", "w1280", "w780", "w500", "h632", "w342", "w300", "w185", "w154", "w92"} {
-		data, ct, used, ok = im.vault.read(ctx, artworkKey(size+path))
-		if ok {
-			return data, ct, used, true
-		}
-	}
-	return nil, "", time.Time{}, false
+	return im.vault.read(ctx, artworkKey(key))
 }
 
 func (im *Images) recordVaultUse(ctx context.Context, key string) {

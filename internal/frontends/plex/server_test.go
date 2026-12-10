@@ -562,7 +562,7 @@ func TestPhotoTranscode(t *testing.T) {
 		t.Fatalf("still: %q", rec.Body.String())
 	}
 	rec = f.get(t, "/library/metadata/"+bbE2.Key.String()+"/art/1")
-	if rec.Body.String() != "IMG:/t/p/w1280/bbart.jpg" { // no width: TV-sized art, not the multi-MB original
+	if rec.Body.String() != "IMG:/t/p/original/bbart.jpg" { // direct art uses the original as the 1080p rendition source
 		t.Fatalf("episode art falls back to show: %q", rec.Body.String())
 	}
 	rec = f.get(t, "/library/collections/5000000000008091/thumb/1")

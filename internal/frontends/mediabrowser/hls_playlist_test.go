@@ -64,7 +64,8 @@ func TestSessionPlaylistResourcesResolveFromVideoAlias(t *testing.T) {
 					}
 					for _, resource := range refs {
 						path := mount + scope + resource
-						if !strings.Contains(w.Body.String(), path) {
+						body := w.Body.String()
+						if !strings.Contains(body, "\n"+path+"\n") && !strings.Contains(body, `URI="`+path+`"`) {
 							t.Fatalf("%s URI missing in %s", path, w.Body.String())
 						}
 						ref, _ := url.Parse(path)

@@ -427,7 +427,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 					if shelfToken(query) == "" {
 						mc.Hub[i].Key = hubItemsKey(rem, hubCtx{section: sec.ID})
 					}
-					if mc.Hub[i].Layout == frontend.RowStyleWide && !mc.Hub[i].RankedTop10 {
+					if values, _ := url.ParseQuery(query); values.Get(wideShelfParam) == "1" {
 						mc.Hub[i].Key = wideShelfURL(mc.Hub[i].Key)
 					}
 				}

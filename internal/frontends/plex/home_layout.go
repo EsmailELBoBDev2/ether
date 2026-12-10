@@ -308,7 +308,7 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 			}
 			seen[h.HubIdentifier] = true
 		}
-		if h.Layout == frontend.RowStyleHero {
+		if h.Layout == frontend.RowStyleHero && !h.RankedTop10 {
 			if painted, ok := paintHeroItems(h); ok {
 				h = painted
 			} else if len(h.Directory) == 0 || slices.ContainsFunc(h.Directory, func(card model.Directory) bool {
@@ -317,15 +317,21 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 				h.Style = "shelf"
 			}
 		}
-		if h.PreviewOnFocus || h.Layout == frontend.RowStyleWide {
+		if !h.RankedTop10 && (h.PreviewOnFocus || h.Layout == frontend.RowStyleWide) {
 			h.Metadata = append([]model.Metadata(nil), h.Metadata...)
 			landscapeMetadata(h.Metadata, h.Layout == frontend.RowStyleWide)
 		}
 		if h.RankedTop10 {
 			h = capHubCards(h, frontend.RankedRowSize)
 			h.Metadata = slices.Clone(h.Metadata)
-			if rankedMetadataOffset(h.Metadata, 0) {
+			wide := h.Layout == frontend.RowStyleWide || h.Style == "hero"
+			if plainRankedArtwork(pr) {
+				h.Style = "shelf"
+			} else if rankedMetadataOffset(h.Metadata, 0, wide) {
 				h.Meta = rankedDisplayImageMeta(pr, h.Metadata)
+				if wide {
+					markWideShelf(&h)
+				}
 			}
 			h.Size = len(h.Metadata)
 			if !h.More {
@@ -334,8 +340,7 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 		} else if h.Layout == frontend.RowStyleWide {
 			h.Meta = wideDisplayImageMeta(pr, h)
 			if len(h.Metadata) > 0 {
-				h.Key = wideShelfURL(h.Key)
-				h.HubKey = wideShelfURL(h.HubKey)
+				markWideShelf(&h)
 			}
 		}
 		out = append(out, h)
@@ -447,13 +452,13 @@ func scopedHomeStyle(row model.Hub) model.Hub {
 
 // heroReadyHomeHubs applies Home's default spotlight to rows without an
 // owner-selected layout. Explicit looks have already been painted.
-func heroReadyHomeHubs(rows []model.Hub) []model.Hub {
+func heroReadyHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 	out := make([]model.Hub, 0, len(rows))
 	lead := true
 	for _, h := range rows {
 		if h.Type == "collection" && len(h.Directory) > 0 && h.Layout != frontend.RowStyleHero {
 			h.Style = "shelf"
-		} else if h.Layout != "" {
+		} else if h.Layout != "" || h.RankedTop10 && plainRankedArtwork(pr) {
 			lead = false
 		} else if lead || strings.EqualFold(h.Style, "hero") {
 			lead = false
@@ -465,6 +470,15 @@ func heroReadyHomeHubs(rows []model.Hub) []model.Hub {
 				h.Style = "shelf"
 			} else {
 				h.Style = "hero"
+				if h.RankedTop10 {
+					for i := range h.Metadata {
+						m := &h.Metadata[i]
+						if landscape := imageURL(*m, "coverArt"); landscape != "" {
+							paintRankedLandscape(m, landscape)
+						}
+					}
+					markWideShelf(&h)
+				}
 			}
 		}
 		out = append(out, h)
@@ -539,6 +553,11 @@ func wideDisplayImageMeta(pr *Request, h model.Hub) *model.Meta {
 // wideShelfParam carries the row's presentation into requests for its
 // items, whose metadata container has no Hub or Layout field.
 const wideShelfParam = "etherWide"
+
+func markWideShelf(h *model.Hub) {
+	h.Key = wideShelfURL(h.Key)
+	h.HubKey = wideShelfURL(h.HubKey)
+}
 
 func wideShelfURL(raw string) string {
 	u, err := url.Parse(raw)

@@ -12,7 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
-func rankedMetadataOffset(items []model.Metadata, offset int) bool {
+func rankedMetadataOffset(items []model.Metadata, offset int, wide bool) bool {
 	if offset < 0 || offset >= frontend.RankedRowSize || len(items) == 0 || len(items) > frontend.RankedRowSize-offset {
 		return false
 	}
@@ -24,10 +24,10 @@ func rankedMetadataOffset(items []model.Metadata, offset int) bool {
 
 	for n := range items {
 		m := &items[n]
-		q := url.Values{"ranked": {strconv.Itoa(offset + n + 1)}, "rv": {m.Thumb}}
+		q := url.Values{"ranked": {strconv.Itoa(offset + n + 1)}, "rv": {heroPosterURL(*m)}}
 		portrait := "/library/metadata/" + m.RatingKey + "/thumb?" + q.Encode()
 		q.Set("rankshape", "wide")
-		wide := "/library/metadata/" + m.RatingKey + "/thumb?" + q.Encode()
+		landscape := "/library/metadata/" + m.RatingKey + "/art?" + q.Encode()
 		m.Thumb = portrait
 		images := make([]model.Image, 0, len(m.Image)+2)
 		for _, img := range m.Image {
@@ -35,28 +35,41 @@ func rankedMetadataOffset(items []model.Metadata, offset int) bool {
 				images = append(images, img)
 			}
 		}
-		images = append(images, model.Image{Type: "coverPoster", URL: portrait}, model.Image{Type: "coverArt", URL: wide})
+		images = append(images, model.Image{Type: "coverPoster", URL: portrait}, model.Image{Type: "coverArt", URL: landscape})
 		m.Image = images
+		if wide {
+			paintRankedLandscape(m, landscape)
+		}
 	}
 	return true
 }
 
-func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, width int) {
-	if width < 0 || width > 4000 {
-		writeHTTPError(w, 404)
-		return
-	}
-	if width == 0 {
-		width = photoCanvasWidth(r, false)
-		if width == 0 {
-			width = unsizedImageWidth(r, "poster", 500)
-		}
-	}
+// paintRankedLandscape fills both the legacy fields and the typed images.
+func paintRankedLandscape(m *model.Metadata, landscape string) {
+	m.Thumb, m.Art, m.Composite = landscape, landscape, landscape
+	m.Image = setCardImage(m.Image, model.Image{Type: "background", URL: landscape, Alt: m.Title})
+	m.Image = setCardImage(m.Image, model.Image{Type: "coverPoster", URL: landscape, Alt: m.Title})
+}
+
+func plainRankedArtwork(pr *Request) bool {
+	return pr != nil && frontend.InfuseJellyfin(pr.Product)
+}
+
+func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key frontend.RatingKey) {
 	rank, err := strconv.Atoi(r.URL.Query().Get("ranked"))
 	shape := r.URL.Query().Get("rankshape")
-	if err != nil || rank < 1 || rank > frontend.RankedRowSize || (shape != "" && shape != "wide") || (key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindShow) {
+	wide := shape == "wide"
+	if err != nil || rank < 1 || rank > frontend.RankedRowSize || (shape != "" && !wide) || (key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindShow) {
 		writeHTTPError(w, 404)
 		return
+	}
+	width := photoCanvasWidth(r, wide)
+	if width > 4000 {
+		writeHTTPError(w, 404)
+		return
+	}
+	if width == 0 && !wide {
+		width = unsizedImageWidth(r, "poster", 500)
 	}
 	art := s.getHost().Artwork
 	if art == nil {
@@ -70,25 +83,25 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 	if err != nil || !complete {
 		// Upcoming titles use collection authorization instead of the
 		// released-title artwork list, including canonical Home image URLs.
-		if s.serveRankedPlaceholder(w, r, key, rank, shape == "wide", width) {
+		if s.serveRankedPlaceholder(w, r, key, rank, wide, width) {
 			return
 		}
 		writeHTTPError(w, 404)
 		return
 	}
 	// Wide cards use the authorized backdrop, never a stretched poster. A
-	// missing or unavailable backdrop falls back to the portrait rank variant.
-	if shape == "wide" {
+	// missing or unavailable backdrop uses the shared poster-based wide composite.
+	if wide {
 		if discovery := s.discovery(); discovery != nil && discovery.Overlays != nil {
 			for _, img := range images {
 				if img.Kind != frontend.ImageBackdrop {
 					continue
 				}
-				data, _, err := art.Read(r.Context(), req, img, frontend.ArtworkTransform{Width: max(960, photoCanvasWidth(r, true))})
+				data, _, err := art.Read(r.Context(), req, img, frontend.ArtworkTransform{Width: max(960, width)})
 				if err != nil || !rankedBackdrop(data) {
 					continue
 				}
-				data, ct, err := discovery.Overlays.Ranked(r.Context(), data, rank, true, photoCanvasWidth(r, true))
+				data, ct, err := discovery.Overlays.Ranked(r.Context(), data, rank, true, width)
 				if err == nil && s.writeRankedImage(w, r, data, ct) {
 					return
 				}
@@ -99,7 +112,7 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		if img.Kind != frontend.ImagePoster {
 			continue
 		}
-		data, ct, err := art.Read(r.Context(), req, frontend.RankedArtwork(img, rank, false), frontend.ArtworkTransform{Width: width})
+		data, ct, err := art.Read(r.Context(), req, frontend.RankedArtwork(img, rank, wide), frontend.ArtworkTransform{Width: width})
 		if err == nil && len(data) > 0 && s.writeRankedImage(w, r, data, ct) {
 			return
 		}
@@ -136,13 +149,13 @@ func rankedDisplayImageMeta(pr *Request, items []model.Metadata) *model.Meta {
 	return meta
 }
 
-func paintRankedCollection(pr *Request, mc *model.MediaContainer, offset int) {
+func paintRankedCollection(pr *Request, mc *model.MediaContainer, offset int, wide bool) {
 	if offset >= frontend.RankedRowSize {
 		mc.Metadata = nil
 	} else {
 		mc.Metadata = mc.Metadata[:min(len(mc.Metadata), frontend.RankedRowSize-offset)]
 	}
-	if rankedMetadataOffset(mc.Metadata, offset) {
+	if !plainRankedArtwork(pr) && rankedMetadataOffset(mc.Metadata, offset, wide) {
 		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata)
 	}
 	total := frontend.RankedRowSize
@@ -172,9 +185,9 @@ func (s *Server) serveRankedPlaceholder(w http.ResponseWriter, r *http.Request, 
 		return false
 	}
 	if wide && title.BackdropPath != "" && s.svc().images != nil {
-		img, err := s.svc().images.Get(r.Context(), s.svc().imageURL(title.BackdropPath, tmdbSize(max(1280, photoCanvasWidth(r, true)))), s.now())
+		img, err := s.svc().images.Get(r.Context(), s.svc().imageURL(title.BackdropPath, tmdbSize(max(1280, width))), s.now())
 		if err == nil && rankedBackdrop(img.Data) {
-			data, ct, err := discovery.Overlays.Ranked(r.Context(), img.Data, rank, true, photoCanvasWidth(r, true))
+			data, ct, err := discovery.Overlays.Ranked(r.Context(), img.Data, rank, true, width)
 			if err == nil && s.writeRankedImage(w, r, data, ct) {
 				return true
 			}
@@ -194,7 +207,7 @@ func (s *Server) serveRankedPlaceholder(w http.ResponseWriter, r *http.Request, 
 		}
 		data = generated
 	}
-	data, ct, err := discovery.Overlays.Ranked(r.Context(), data, rank, false, width)
+	data, ct, err := discovery.Overlays.Ranked(r.Context(), data, rank, wide, width)
 	if err != nil {
 		return false
 	}

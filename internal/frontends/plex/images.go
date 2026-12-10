@@ -197,8 +197,19 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 		return
 	}
 	if r.URL.Query().Has("ranked") {
-		s.serveRankedArtwork(w, r, key, width)
-		return
+		if !plainRankedArtwork(FromContext(r.Context())) {
+			s.serveRankedArtwork(w, r, key)
+			return
+		}
+		w.Header().Add("Vary", "X-Plex-Product")
+		element, stamp = "thumb", ""
+		width = photoSourceWidth(r, false)
+		if original, err := url.Parse(r.URL.Query().Get("rv")); err == nil && original.Query().Has("collection") {
+			r = r.Clone(r.Context())
+			q := r.URL.Query()
+			q.Set("collection", original.Query().Get("collection"))
+			r.URL.RawQuery = q.Encode()
+		}
 	}
 	if r.URL.Path == "/photo/:/transcode" && (element == "thumb" || element == "poster") {
 		switch key.Kind() {

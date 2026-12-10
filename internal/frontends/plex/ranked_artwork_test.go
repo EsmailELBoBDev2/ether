@@ -66,7 +66,7 @@ func TestRankedHomeArtwork(t *testing.T) {
 					f.srv.bindHost(frontend.Host{Artwork: FrontendArtwork{Server: f.srv}})
 					pr := &Request{User: &ownerUser, Product: "Plex Web", Platform: "Chrome"}
 					md := f.srv.metadata(context.Background(), pr, &title, renderOpts{})
-					rows := heroReadyHomeHubs(stableHomeHubs(nil, []model.Hub{
+					rows := heroReadyHomeHubs(nil, stableHomeHubs(nil, []model.Hub{
 						{HubIdentifier: "continue", Metadata: []model.Metadata{{Type: "movie", Thumb: "/poster", Art: "/art"}}},
 						{HubIdentifier: "collection", Type: "movie", RankedTop10: true, PreviewOnFocus: preview, Metadata: []model.Metadata{md}},
 					}))
@@ -78,7 +78,7 @@ func TestRankedHomeArtwork(t *testing.T) {
 						if scope {
 							scoped := f.srv.placeholderMetadata(context.Background(), pr, &title, ck)
 							items := []model.Metadata{scoped}
-							rankedMetadataOffset(items, 0)
+							rankedMetadataOffset(items, 0, false)
 							item = items[0]
 						}
 						for _, img := range item.Image {
@@ -99,7 +99,7 @@ func TestRankedHomeArtwork(t *testing.T) {
 									if err != nil {
 										t.Fatal(err)
 									}
-									wide := img.Type == "coverArt" && backdrop != "" && backdrop != "/missing.jpg"
+									wide := img.Type == "coverArt"
 									bounds := raster.Bounds()
 									if (bounds.Dx() > bounds.Dy()) != wide {
 										t.Fatalf("wide=%t dimensions=%v", wide, bounds)
@@ -171,7 +171,7 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 			}
 
 			mc := &model.MediaContainer{Metadata: []model.Metadata{source}, TotalSize: model.Ptr(10)}
-			paintRankedCollection(tc.pr, mc, 0)
+			paintRankedCollection(tc.pr, mc, 0, false)
 			colCoverArtMeta := mc.Meta != nil && len(mc.Meta.DisplayImage) == 1 && mc.Meta.DisplayImage[0].ImageType == "coverArt"
 			if colCoverArtMeta != tc.wantCoverArt {
 				t.Fatalf("collection Meta.DisplayImage coverArt = %v, want %v (meta=%+v)", colCoverArtMeta, tc.wantCoverArt, mc.Meta)

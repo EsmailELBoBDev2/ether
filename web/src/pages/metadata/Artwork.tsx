@@ -753,7 +753,7 @@ function TitleArtworkDrawer({
       open={title !== null}
       onClose={onClose}
       title={title?.title ?? t("Title artwork")}
-      description={t("Pick the poster and backdrop for this title.")}
+
       size="xl"
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">

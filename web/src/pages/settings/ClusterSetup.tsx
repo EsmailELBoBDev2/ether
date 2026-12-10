@@ -221,7 +221,7 @@ function SetupWizard({
         if (!busy && !waiting) onClose();
       }}
       title={create ? t("Create cluster") : t("Join cluster")}
-      description={t("Set up this node without leaving Server Manager.")}
+
       size="lg"
       footer={
         waiting ? (

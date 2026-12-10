@@ -542,7 +542,7 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
             ) : null}
             <SettingsRow
               title={t("Local network only")}
-              description={t("Block playback from outside your home network.")}
+
               control={
                 <Switch
                   aria-label={t("Local network only")}

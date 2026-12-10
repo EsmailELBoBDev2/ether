@@ -1,8 +1,8 @@
 import { ArrMonitorButtons, type ArrTitle } from "./arrTitle";
-import { Badge, Button, Popover, Spinner, cn } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Drawer, Popover, Spinner, cn } from "@braedonsaunders/appkit-ui";
 import {
   CalendarClock,
-  ChevronDown,
+  ChevronRight,
   Clock,
   Ellipsis,
   Pin,
@@ -313,19 +313,19 @@ export function TitleEpisodes({
               title.manualType === "show" && e.aired && !e.airDate
                 ? "aired"
                 : episodeState(e, today);
-            const expanded = open === e.key;
+            const selected = open === e.key;
             const epMenuOpen = menuEpisode === e.key;
             return (
               <li
                 key={e.key}
                 ref={focus?.key === e.key ? focused : undefined}
-                className={cn("catalog-episode", `is-${state}`, expanded && "is-open")}
+                className={cn("catalog-episode", `is-${state}`)}
               >
                 <button
                   type="button"
                   className="catalog-episode-row"
-                  aria-expanded={expanded}
-                  onClick={() => setOpen(expanded ? null : e.key)}
+                  aria-haspopup="dialog"
+                  onClick={() => setOpen(e.key)}
                 >
                   <span className="catalog-episode-num">{e.episode}</span>
                   <span className="min-w-0 flex-1">
@@ -339,95 +339,120 @@ export function TitleEpisodes({
                     </span>
                   </span>
                   <StateBadge state={state} />
-                  <ChevronDown size={15} className="catalog-episode-chevron" aria-hidden />
+                  <ChevronRight size={15} className="catalog-episode-chevron" aria-hidden />
                 </button>
-                {expanded ? (
-                  <div className="catalog-episode-detail">
-                    {e.still ? (
-                      <Artwork
-                        src={e.still}
-                        alt=""
-                        className="catalog-episode-still aspect-video w-full rounded-md"
-                      />
-                    ) : null}
-                    <p>
-                      {e.overview ||
-                        (title.manualType
-                          ? t("No overview")
-                          : state === "aired"
-                            ? t("TMDB has no synopsis for this episode.")
-                            : t("No synopsis yet. TMDB usually adds one closer to the air date."))}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-fg-muted">
-                      {e.airDate ? (
-                        <span className="inline-flex items-center gap-1">
-                          <CalendarClock size={13} aria-hidden />
-                          {longDate(e.airDate)}
-                        </span>
+                {selected ? (
+                  <Drawer
+                    open
+                    stacked
+                    title={e.title}
+                    description={shortCode(e)}
+                    onClose={() => setOpen(null)}
+                  >
+                    <div className="catalog-episode-detail">
+                      {e.still ? (
+                        <Artwork
+                          src={e.still}
+                          alt=""
+                          className="catalog-episode-still aspect-video w-full rounded-md"
+                        />
                       ) : null}
-                      {e.runtimeMinutes ? (
-                        <span className="inline-flex items-center gap-1">
-                          <Clock size={13} aria-hidden />
-                          {t("{minutes} min", { minutes: e.runtimeMinutes })}
-                        </span>
-                      ) : null}
-                      {e.rating ? (
-                        <span className="inline-flex items-center gap-1">
-                          <Star size={13} aria-hidden />
-                          {fixed(e.rating, 1)}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ArrMonitorButtons arr={arr} season={e.season} episode={e.episode} />
-                      <Button size="sm" variant="outline" onClick={() => onEdit(e)}>
-                        {t("Edit details")}
-                      </Button>
-                      {state === "aired" || state === "today" ? (
-                        <Button size="sm" variant="outline" onClick={() => onCheck(e)}>
-                          <Search size={14} aria-hidden />
-                          {t("Check sources")}
-                        </Button>
-                      ) : (
-                        <p className="text-xs text-fg-subtle">
-                          {t("Ether can play this episode once it airs.")}
-                        </p>
-                      )}
-                      {onAddNzb ? (
-                        <Popover
-                          open={epMenuOpen}
-                          onOpenChange={(next) => setMenuEpisode(next ? e.key : null)}
-                          align="end"
-                          trigger={
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              aria-expanded={epMenuOpen}
-                              aria-label={t("More actions")}
-                              onClick={() => setMenuEpisode(epMenuOpen ? null : e.key)}
-                            >
-                              <Ellipsis size={15} />
-                            </Button>
-                          }
+                      <p>
+                        {e.overview ||
+                          (title.manualType
+                            ? t("No overview")
+                            : state === "aired"
+                              ? t("TMDB has no synopsis for this episode.")
+                              : t(
+                                  "No synopsis yet. TMDB usually adds one closer to the air date.",
+                                ))}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-fg-muted">
+                        {e.airDate ? (
+                          <span className="inline-flex items-center gap-1">
+                            <CalendarClock size={13} aria-hidden />
+                            {longDate(e.airDate)}
+                          </span>
+                        ) : null}
+                        {e.runtimeMinutes ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Clock size={13} aria-hidden />
+                            {t("{minutes} min", { minutes: e.runtimeMinutes })}
+                          </span>
+                        ) : null}
+                        {e.rating ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Star size={13} aria-hidden />
+                            {fixed(e.rating, 1)}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <ArrMonitorButtons arr={arr} season={e.season} episode={e.episode} />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setOpen(null);
+                            onEdit(e);
+                          }}
                         >
-                          <div className="grid min-w-36 gap-0.5 p-1">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="justify-start"
-                              onClick={() => {
-                                setMenuEpisode(null);
-                                onAddNzb(e);
-                              }}
-                            >
-                              <Upload size={15} />
-                              {t("Add NZB")}
-                            </Button>
-                          </div>
-                        </Popover>
-                      ) : null}
+                          {t("Edit details")}
+                        </Button>
+                        {state === "aired" || state === "today" ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setOpen(null);
+                              onCheck(e);
+                            }}
+                          >
+                            <Search size={14} aria-hidden />
+                            {t("Check sources")}
+                          </Button>
+                        ) : (
+                          <p className="text-xs text-fg-subtle">
+                            {t("Ether can play this episode once it airs.")}
+                          </p>
+                        )}
+                        {onAddNzb ? (
+                          <Popover
+                            open={epMenuOpen}
+                            onOpenChange={(next) => setMenuEpisode(next ? e.key : null)}
+                            align="end"
+                            trigger={
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                aria-expanded={epMenuOpen}
+                                aria-label={t("More actions")}
+                                onClick={() => setMenuEpisode(epMenuOpen ? null : e.key)}
+                              >
+                                <Ellipsis size={15} />
+                              </Button>
+                            }
+                          >
+                            <div className="grid min-w-36 gap-0.5 p-1">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="justify-start"
+                                onClick={() => {
+                                  setMenuEpisode(null);
+                                  setOpen(null);
+                                  onAddNzb(e);
+                                }}
+                              >
+                                <Upload size={15} />
+                                {t("Add NZB")}
+                              </Button>
+                            </div>
+                          </Popover>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
+                  </Drawer>
                 ) : null}
               </li>
             );

@@ -755,11 +755,7 @@ export function ChannelStudio({
                   {t("Advanced schedule settings")}
                 </summary>
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  <Field
-                    label={t("Schedule anchor (UTC)")}
-                    htmlFor="ch-epoch"
-                    hint={t("Start time of the repeating running order.")}
-                  >
+                  <Field label={t("Schedule anchor (UTC)")} htmlFor="ch-epoch">
                     <Input
                       id="ch-epoch"
                       type="datetime-local"

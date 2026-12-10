@@ -633,11 +633,7 @@ export function SiteDefinitions({
             <ErrorPanel error={definitionsError} onRetry={onDefinitionsChanged} />
           </SettingsRow>
         ) : unused.length ? (
-          <SettingsRow
-            stacked
-            title={t("Not added as an indexer")}
-            description={t("Installed, but not searched until you add them.")}
-          >
+          <SettingsRow stacked title={t("Not added as an indexer")}>
             <ul
               aria-label={t("Unused definitions")}
               className="divide-y divide-border rounded-xl border border-border"

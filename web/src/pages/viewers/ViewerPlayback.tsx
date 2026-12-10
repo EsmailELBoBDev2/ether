@@ -139,12 +139,7 @@ export function ViewerPlayback({ viewer }: { viewer: Viewer }) {
         additionalLanguageRow={<ViewerRecommendationLanguages id={id} />}
       />
 
-      <Section
-        title={t("Show memory")}
-        description={t(
-          "When this viewer changes tracks, later episodes of that show use the same choice.",
-        )}
-      >
+      <Section title={t("Show memory")}>
         {memory.length === 0 ? (
           <EmptyState icon={<History />} title={t("No remembered choices")} className="py-6" />
         ) : (

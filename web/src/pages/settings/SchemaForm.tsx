@@ -1723,7 +1723,7 @@ export function SchemaGroups({
       {extra.length && (active === "advanced" || primaryGroups.length === 0) ? (
         <SettingsSection
           title={t("Advanced")}
-          description={t("Additional options this server supports.")}
+
           footer={sectionFooter}
         >
           <GenericFields

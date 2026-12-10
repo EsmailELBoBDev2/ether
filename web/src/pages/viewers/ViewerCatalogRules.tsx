@@ -103,9 +103,6 @@ export function ViewerCatalogRules({ id, region }: { id: number; region: string 
           </div>
         }
       >
-        <p className="mb-4 text-sm text-fg-muted">
-          {t("Choose which catalogue rules this viewer uses. Parental controls always apply.")}
-        </p>
         <SettingsRow
           title={t("Catalogue rules")}
           control={

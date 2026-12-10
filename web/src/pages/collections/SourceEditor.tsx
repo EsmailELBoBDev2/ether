@@ -603,11 +603,6 @@ function HandPicked({
           )}
         />
       )}
-      {keys.length > 1 ? (
-        <p className="text-[11px] text-fg-subtle">
-          {t("Drag the handle or use the arrows to reorder.")}
-        </p>
-      ) : null}
     </div>
   );
 }

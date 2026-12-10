@@ -407,16 +407,13 @@ export function StreamRulesFields({
     set("subtitleAppearance", { ...DEFAULT_SUBTITLE_APPEARANCE, ...appearance, ...patch });
   return (
     <>
-      <SettingsSection
-        title={t("Languages")}
-        description={t("Plex track changes are remembered for later episodes of the same show.")}
-      >
+      <SettingsSection title={t("Languages")}>
         {audio ? (
           <>
             <SettingsRow
               setting="audio-languages"
               title={t("Audio languages")}
-              description={t("Tried in order from first to last.")}
+
               control={
                 <div className="w-72 max-w-full">
                   <OrderedLanguagePicker
@@ -449,7 +446,7 @@ export function StreamRulesFields({
             <SettingsRow
               setting="subtitle-languages"
               title={t("Subtitle languages")}
-              description={t("Tried in order from first to last.")}
+
               control={
                 <div className="w-72 max-w-full">
                   <OrderedLanguagePicker
@@ -506,12 +503,7 @@ export function StreamRulesFields({
         ) : null}
       </SettingsSection>
       {subtitles ? (
-        <SettingsSection
-          title={t("Subtitle appearance")}
-          description={t(
-            "Size, colour, background and position, in apps that can style subtitles.",
-          )}
-        >
+        <SettingsSection title={t("Subtitle appearance")}>
           <MoreOptions
             setting="subtitle-appearance"
             label={t("More options: {title}", { title: t("Subtitle appearance") })}

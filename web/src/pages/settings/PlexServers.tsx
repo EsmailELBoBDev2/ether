@@ -199,6 +199,7 @@ export function PlexServersCard({
       identity={{ id: "plexservers", name: t("Plex Media Server Sync") }}
       logo={<PlexMark />}
       description={t("Keeps watch state in step with your own Plex Media Servers, per viewer.")}
+
       enabled={enabled}
       busy={busy || servers.loading}
       disabled={disabled || !!servers.error}

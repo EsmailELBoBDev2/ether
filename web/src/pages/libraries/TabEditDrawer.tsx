@@ -1383,9 +1383,7 @@ function TabEditDrawerInner({
           <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
             <div className="space-y-1.5">
               <span className="block text-sm font-medium text-fg">{t("Layout")}</span>
-              <p className="text-xs text-fg-muted">
-                {t("Choose how matching titles are arranged in Vela.")}
-              </p>
+
               <Segmented
                 ariaLabel={t("Layout")}
                 size="sm"
@@ -1406,9 +1404,7 @@ function TabEditDrawerInner({
           <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
             <div className="space-y-1.5">
               <span className="block text-sm font-medium text-fg">{t("Card shape")}</span>
-              <p className="text-xs text-fg-muted">
-                {t("Choose how live stream thumbnails appear in this tab.")}
-              </p>
+
               <Segmented
                 ariaLabel={t("Card shape")}
                 size="sm"

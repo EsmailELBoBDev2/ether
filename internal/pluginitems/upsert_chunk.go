@@ -380,7 +380,7 @@ var errWriteChunkBudget = fmt.Errorf("%w", context.DeadlineExceeded)
 func (s *Service) runWriteChunk(ctx context.Context, write func(context.Context, *sql.Tx) error) (time.Duration, error) {
 	workCtx := ctx
 	var cancel context.CancelCauseFunc
-	if store.DialectOf(s.db) == store.SQLite {
+	if store.DialectOf(s.db) == store.SQLite && !s.disableWriteChunkBudget {
 		workCtx, cancel = context.WithCancelCause(ctx)
 		defer cancel(nil)
 	}

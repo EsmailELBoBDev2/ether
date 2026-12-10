@@ -190,8 +190,15 @@ func (s *Service) checkHealthCachedKeys(ctx context.Context, releaseID string, v
 	ok, err = s.runHealthCheck(ctx, releaseID, nzb)
 	if ok && err == nil && ctx.Value(speculativeHealthKey{}) == nil {
 		s.markVerifiedKeys(ctx, verifyKeys)
+		if key := exactPlaybackHealthKey(releaseID, nzb); !slices.Contains(verifyKeys, key) {
+			s.markVerified(ctx, key)
+		}
 	}
 	return ok, false, err
+}
+
+func exactPlaybackHealthKey(releaseID string, payload []byte) string {
+	return fmt.Sprintf("playback-payload:%s:%x", releaseID, sha256.Sum256(payload))
 }
 
 type playbackHealthKey struct {
@@ -219,12 +226,9 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 	if res.HealthVerified || s.health == nil {
 		return nil
 	}
-	rel := res.Release
-	if len(res.NZB) > 0 {
-		rel.SourceHash = fmt.Sprintf("%x", sha256.Sum256(res.NZB))
-	}
-	keys := s.allVerificationKeys(rel)
-	ok, _, err := s.checkHealthCachedKeys(ctx, rel.ID, keys, res.NZB)
+	id := res.Release.ID
+	keys := []string{exactPlaybackHealthKey(id, res.NZB)}
+	ok, _, err := s.checkHealthCachedKeys(ctx, id, keys, res.NZB)
 	if err != nil {
 		return err
 	}

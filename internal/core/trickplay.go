@@ -102,9 +102,10 @@ const (
 // TrickplayRequest selects either the whole-title coarse index or a bounded
 // set of fine slots in a requested sheet or around a scrub position.
 type TrickplayRequest struct {
-	Coarse bool
-	Start  time.Duration
-	Slots  int
+	Coarse     bool
+	Start      time.Duration
+	Slots      int
+	EarlyFrame bool // publish the first frame before batching the rest of the window
 }
 
 // TrickplayDemand distinguishes live capability advertisement from readiness.

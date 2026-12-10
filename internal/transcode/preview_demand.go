@@ -110,7 +110,7 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		// Publish the first coarse image independently. An indexed fine
 		// window can share a decoder from its first requested frame.
 		end := start + 1
-		if start > 0 || indexed && !src.Request.Coarse {
+		if start > 0 || indexed && !src.Request.Coarse && !src.Request.EarlyFrame {
 			end = min(start+previewBatch, len(slots))
 		}
 		var targets []time.Duration
@@ -123,13 +123,12 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 			start = end
 			continue
 		}
+		started := time.Now()
 		jpegs, err := t.extractPreviews(ctx, src, targets)
 		if !previewSourceCurrent(ctx, src) {
 			return
 		}
-		if err != nil {
-			t.log.Debug("seek preview extraction failed", "key", src.ReleaseID, "slots", targets, "err", err)
-		}
+		t.log.Debug("seek preview extraction finished", "key", src.ReleaseID, "slots", targets, "elapsed", time.Since(started), "err", err)
 		preempted := errors.Is(err, context.Canceled)
 		t.mu.Lock()
 		entry := t.entries[src.ReleaseID]

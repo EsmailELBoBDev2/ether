@@ -3814,6 +3814,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
+			reportFailure(err, title)
 			s.writePartErr(w, r, pr, err)
 			return
 		}

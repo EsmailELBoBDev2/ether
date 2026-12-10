@@ -75,7 +75,7 @@ func TestNeutralArtworkColdSelectionRevocationAndReferences(t *testing.T) {
 	viewer := &core.User{ID: 7, IsOwner: true}
 	policy := &artworkPolicy{viewer: viewer}
 	var fetched []string
-	images := NewRemoteCache(1024, &http.Client{Transport: imageTransport(func(r *http.Request) (*http.Response, error) {
+	images := newRemoteCache(1024, &http.Client{Transport: imageTransport(func(r *http.Request) (*http.Response, error) {
 		fetched = append(fetched, r.URL.Path)
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"image/jpeg"}}, Body: io.NopCloser(strings.NewReader("poster-bytes"))}, nil
 	})})
@@ -134,7 +134,7 @@ func TestStalePortraitCacheFetchesTheCurrentThumb(t *testing.T) {
 	fresh.Cast = []core.Person{{Name: "Actor", TMDB: 42, ThumbPath: "/actor.jpg"}}
 	viewer := &core.User{ID: 7, IsOwner: true}
 	var fetched []string
-	images := NewRemoteCache(1024, &http.Client{Transport: imageTransport(func(r *http.Request) (*http.Response, error) {
+	images := newRemoteCache(1024, &http.Client{Transport: imageTransport(func(r *http.Request) (*http.Response, error) {
 		fetched = append(fetched, r.URL.Path)
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"image/jpeg"}}, Body: io.NopCloser(strings.NewReader("portrait-bytes"))}, nil
 	})})
@@ -164,7 +164,7 @@ func TestCrewPortraitHashIsReadyOnList(t *testing.T) {
 	title := core.Title{Key: key, Type: core.TypeMovie, Released: time.Unix(1, 0), Crew: []core.Person{{Name: "Producer", Role: "Producer", TMDB: 4, ThumbPath: "/crew.jpg"}}}
 	viewer := &core.User{ID: 7, IsOwner: true}
 	var fetched []string
-	images := NewRemoteCache(1024, &http.Client{Transport: imageTransport(func(r *http.Request) (*http.Response, error) {
+	images := newRemoteCache(1024, &http.Client{Transport: imageTransport(func(r *http.Request) (*http.Response, error) {
 		fetched = append(fetched, r.URL.String())
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"image/png"}}, Body: io.NopCloser(bytes.NewReader(encoded.Bytes()))}, nil
 	})})

@@ -2223,8 +2223,11 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			replayRead = !payload.IsDirect() && !payload.IsPluginProvider() && payload.OnReplayEdge
 			if payload.IsDirect() || payload.IsPluginProvider() {
 				rctx = withDirect(rctx, payload)
-			} else if replayRead {
-				rctx = withReplay(rctx)
+			} else {
+				rctx = f.e.providerMediaContext(rctx, payload.Provider, payload.URL)
+				if replayRead {
+					rctx = withReplay(rctx)
+				}
 			}
 			if p := payload; p.hardExpiry() {
 				rctx = context.WithValue(rctx, linkExpiredKey{}, func() bool { return f.e.svc.expired(p) })
@@ -3103,9 +3106,22 @@ func (e *Engine) reduceHostCap(raw string) {
 	}
 }
 
-func publicProviderRequest(req *http.Request) *http.Request {
-	ctx := safefetch.WithTrustedOriginFor(req.Context(), "", req.URL.String())
-	return req.WithContext(safefetch.WithTrustedHosts(ctx, nil))
+// providerMediaContext grants the current configured provider endpoint. A
+// returned media URL can use this grant only at that exact origin.
+func (e *Engine) providerMediaContext(ctx context.Context, provider, target string) context.Context {
+	if e.svc != nil {
+		if entry := e.svc.entryByID(provider); entry != nil {
+			ctx = withMediaOrigin(ctx, entry.config().BaseURL, target)
+		}
+	}
+	return ctx
+}
+
+func withMediaOrigin(ctx context.Context, configured, target string) context.Context {
+	if safefetch.SameOrigin(configured, target) {
+		return safefetch.WithTrustedOrigin(ctx, configured)
+	}
+	return ctx
 }
 
 func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end int64, w *connWatch) (*http.Response, timing, error) {
@@ -3180,7 +3196,7 @@ func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end
 	if p, ok := ctx.Value(directKey{}).(Payload); ok {
 		resp, err = e.svc.directRequest(hc, req, p)
 	} else {
-		resp, err = hc.Do(publicProviderRequest(req))
+		resp, err = hc.Do(req)
 	}
 	if errors.Is(err, errSpeedDialBusy) {
 		return nil, timing{}, errSpeedDialBusy

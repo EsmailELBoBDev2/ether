@@ -141,7 +141,7 @@ func withDirect(ctx context.Context, p Payload) context.Context {
 func prepareDirect(req *http.Request, p Payload) *http.Request {
 	st := &directHopState{unsafe: req.URL.Scheme != "https"}
 	ctx := context.WithValue(req.Context(), directHopStateKey{}, st)
-	ctx = safefetch.WithTrustedOriginFor(withDirect(ctx, p), p.Origin, req.URL.String())
+	ctx = withMediaOrigin(withDirect(ctx, p), p.Origin, req.URL.String())
 	if p.MediaLink {
 		ctx = safefetch.WithMediaURLPolicy(ctx)
 	}

@@ -43,9 +43,10 @@ const (
 )
 
 type torBox struct {
-	api  *accountPacer
-	key  string
-	opts ProviderOptions
+	api         *accountPacer
+	key         string
+	opts        ProviderOptions
+	mediaOrigin string
 	// edgeApproval, when set (tests), aliases fixture hosts as CDN edges of
 	// each other; production approval runs without it.
 	edgeApproval func(raw, candidate string) bool
@@ -62,7 +63,7 @@ func newTorBox(key string, opts ProviderOptions) *torBox {
 		base := egress.Client(egress.CapDebrid, 20*time.Second)
 		opts.MediaHTTPClient = (&safefetch.Guard{}).Client(base)
 	}
-	return &torBox{api: opts.paces.forAccount("torbox", key, opts.Now), key: key, opts: opts.withDefaults(torBoxBase), known: make(map[string]string)}
+	return &torBox{api: opts.paces.forAccount("torbox", key, opts.Now), key: key, opts: opts.withDefaults(torBoxBase), mediaOrigin: opts.BaseURL, known: make(map[string]string)}
 }
 
 func (p *torBox) apiAccount() *accountPacer { return p.api }

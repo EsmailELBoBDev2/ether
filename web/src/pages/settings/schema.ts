@@ -212,9 +212,7 @@ export const CLUSTER_WEIGHT: FieldGroup[] = localized(() => [
         min: 0,
         max: 100,
         step: 1,
-        help: t(
-          "This computer's share of each provider's connections and request limits, relative to the others. 2 gets twice the share of a computer at 1; 0 means 1.",
-        ),
+        help: t("Share of provider connections, relative to other nodes."),
       },
     ],
   },

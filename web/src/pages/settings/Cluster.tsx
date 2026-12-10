@@ -1,3 +1,4 @@
+import { SaveBar, SaveBarHost } from "../../components/SaveBar";
 import { ConfigSection } from "../../components/ConfigSection";
 import { CLUSTER_WEIGHT } from "./schema";
 import { DashboardPanel } from "@braedonsaunders/appkit-dashboard/primitives";
@@ -784,50 +785,44 @@ function NodeDrawer({
   onClose: () => void;
   onChanged: () => void;
 }) {
+  const [footer, setFooter] = useState<HTMLDivElement | null>(null);
   return (
     <Drawer
       open
       onClose={onClose}
       title={t("Manage")}
       description={nodeName(node)}
-      footer={
-        <Button variant="outline" onClick={onClose}>
-          {t("Done")}
-        </Button>
-      }
+      footer={<div ref={setFooter} className="w-full" />}
     >
-      <div className="space-y-5">
-        <NodeCapacity node={node} cached={cached} />
-        <SettingsSection title={t("Configured roles")}>
-          <SettingsRow
-            title={nodeRoles(node).join(", ")}
-            description={t(
-              "Roles come from this node’s startup settings. Change them in its deployment or settings file.",
-            )}
+      <SaveBarHost drawerFooter={{ target: footer, onClose }}>
+        <div className="space-y-5">
+          <NodeCapacity node={node} cached={cached} />
+          <SettingsSection title={t("Configured roles")}>
+            <SettingsRow title={nodeRoles(node).join(", ")} />
+          </SettingsSection>
+          <p className="text-xs text-fg-muted">
+            {t("Last seen {when}", { when: formatDateTime(node.lastSeen) })}
+          </p>
+          <RuntimeObservation status={status} node={node} cached={cached} />
+          <NodeControls
+            node={node}
+            local={status.self?.id === node.id}
+            cached={cached}
+            onChanged={onChanged}
           />
-        </SettingsSection>
-        <p className="text-xs text-fg-muted">
-          {t("Last seen {when}", { when: formatDateTime(node.lastSeen) })}
-        </p>
-        <RuntimeObservation status={status} node={node} cached={cached} />
-        <NodeControls
-          node={node}
-          local={status.self?.id === node.id}
-          cached={cached}
-          onChanged={onChanged}
-        />
-        <RolePlan status={status} node={node} />
-        {managerURL(node) ? (
-          <a
-            className="text-sm underline"
-            href={managerURL(node)!}
-            target="_blank"
-            rel="noreferrer"
-          >
-            {t("Open manager")}
-          </a>
-        ) : null}
-      </div>
+          <RolePlan status={status} node={node} />
+          {managerURL(node) ? (
+            <a
+              className="text-sm underline"
+              href={managerURL(node)!}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {t("Open manager")}
+            </a>
+          ) : null}
+        </div>
+      </SaveBarHost>
     </Drawer>
   );
 }
@@ -882,7 +877,8 @@ function NodeControls({
         control.data.requestId !== submitted.requestId))
       ? submitted
       : control.data;
-  const draftWeight = weight ?? c?.observed.weight ?? node.caps.weight ?? 1;
+  const currentWeight = c?.observed.weight ?? node.caps.weight ?? 1;
+  const draftWeight = weight ?? currentWeight;
   const fresh = !cached && !control.error && controlFresh(c, node);
   const pending =
     c?.state === "pending" ||
@@ -904,6 +900,7 @@ function NodeControls({
         patch,
       });
       setSubmitted(result);
+      if (patch.weight !== undefined) setWeight(null);
       void control.reload();
       onChanged();
     } catch (e) {
@@ -915,36 +912,15 @@ function NodeControls({
   return (
     <SettingsSection title={t("Settings")}>
       <div className="space-y-4 p-4">
-        {c ? (
-          <div className="flex flex-wrap gap-2">
-            <Badge
-              variant={
-                !fresh
-                  ? "warning"
-                  : pending
-                    ? "info"
-                    : c.state === "failed"
-                      ? "destructive"
-                      : "secondary"
-              }
-            >
-              {!fresh
-                ? t("Stale status")
-                : pending
-                  ? t("Pending")
-                  : c.state === "failed"
-                    ? t("Failed")
-                    : t("Applied")}
-            </Badge>
-            <span className="text-xs text-fg-muted">
-              {t("Settings version")}: {c.appliedVersion} / {c.requestedVersion}
-            </span>
-          </div>
-        ) : (
+        {!c ? (
           <p className="text-sm text-fg-muted">
             {t("Remote controls are not available from this server.")}
           </p>
-        )}
+        ) : !fresh || pending || c.state === "failed" ? (
+          <Badge variant={!fresh ? "warning" : pending ? "info" : "destructive"}>
+            {!fresh ? t("Stale status") : pending ? t("Pending") : t("Failed")}
+          </Badge>
+        ) : null}
         {error ? <ErrorPanel error={error} /> : null}
         {c?.errorCode ? (
           <p className="text-sm text-danger">
@@ -956,7 +932,6 @@ function NodeControls({
             configKey="server"
             endpoint="server"
             groups={CLUSTER_WEIGHT}
-            inlineSave
             label={t("Node weight")}
             onSaved={onChanged}
           />
@@ -968,25 +943,29 @@ function NodeControls({
                 type="number"
                 min={1}
                 max={100}
-                value={draftWeight}
+                value={Number.isNaN(draftWeight) ? "" : draftWeight}
                 disabled={!can("weight")}
                 onChange={(e) => setWeight(e.target.valueAsNumber)}
               />
             </Field>
             <p className="text-xs text-fg-muted">
-              {t("Applied")}: {fresh ? c?.observed.weight : t("Unknown")}
+              {t("Share of provider connections, relative to other nodes.")}
             </p>
-            <Button
+            <SaveBar
+              dirty={weight !== null && draftWeight !== currentWeight}
+              saving={busy}
               disabled={
                 !can("weight") ||
                 !Number.isInteger(draftWeight) ||
                 draftWeight < 1 ||
                 draftWeight > 100
               }
-              onClick={() => void save({ weight: draftWeight })}
-            >
-              {t("Save weight")}
-            </Button>
+              onSave={() => save({ weight: draftWeight })}
+              onDiscard={() => {
+                setWeight(null);
+                setError("");
+              }}
+            />
           </>
         )}
         <SettingsRow

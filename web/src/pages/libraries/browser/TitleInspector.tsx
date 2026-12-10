@@ -89,6 +89,7 @@ export function TitleInspector({
     (signal) => (isMovie ? titleScheduleApi.releases(titleKey, signal) : Promise.resolve(null)),
     [titleKey, isMovie],
   );
+  const [editFooter, setEditFooter] = useState<HTMLDivElement | null>(null);
   const [editing, setEditing] = useState<{ key: string; title: string }>();
   const [addingNzb, setAddingNzb] = useState<{ target?: AddNzbTarget } | null>(null);
   const [episodeMenuOpen, setEpisodeMenuOpen] = useState(false);
@@ -133,6 +134,7 @@ export function TitleInspector({
       documentTitle={(title?.key === titleKey ? title.title : null) ?? t("Title details")}
       size="lg"
       bodyClassName="overflow-y-auto p-0"
+      footer={editing ? <div ref={setEditFooter} className="w-full" /> : undefined}
       headerActions={
         title && !editing && (isShow || isMovie) ? (
           <TitleMetadataActions
@@ -273,6 +275,7 @@ export function TitleInspector({
         <EditTitleDetails
           key={editing.key}
           titleKey={editing.key}
+          footer={editFooter}
           onClose={() => setEditing(undefined)}
           onSaved={() => {
             void state.reload();

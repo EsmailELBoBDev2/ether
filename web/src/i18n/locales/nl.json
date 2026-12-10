@@ -641,7 +641,6 @@
     "other": "De klok van deze node wijkt {count} seconden af van die van de databaseserver. Synchroniseer de klok (NTP) op elke node."
   },
   "m_01d4a7671217a3": "Al bekeken",
-  "m_01d4aeea8e4f81": "De rollen komen uit de opstartinstellingen van dit knooppunt. Wijzig ze in de implementatie of het instellingenbestand.",
   "m_01d4f66242d042": "Map openen",
   "m_01d5e818a752e3": "{host} verwijderen",
   "m_01d669047fb2f6": "Nog geen opnamen.",
@@ -4338,7 +4337,6 @@
   "m_0bb1f815379839": "Filmstudio's",
   "m_0bb40ff9415a56": "Afzenderadres",
   "m_0bb4dd40d808f4": "Met Meryl Streep in de hoofdrol",
-  "m_0bb5d7c67c168e": "Gewicht opslaan",
   "m_0bb637e4e15308": "Dim de bioscoopverlichting als er een film start op de woonkamer-tv",
   "m_0bb69468e3a103": "Ondertitels in een van de talen van het profiel.",
   "m_0bb6bd95ce51e1": "{start} – {end}",
@@ -5360,6 +5358,7 @@
     "other": "in de afgelopen {count} dagen"
   },
   "m_0e88e299d98fe1": "ondertitels die ingebrand moeten worden ({format})",
+  "m_0e8968e3fdf899": "Automatische back-ups slaan deze media over. Handmatige momentopnamen nemen ze mee.",
   "m_0e89a0b87e4369": "Vervaging",
   "m_0e8a5ad762b9d4": "De gedownloade update kwam niet overeen met de controlesom.",
   "m_0e8b6bad15b11d": "geforceerd",
@@ -5748,6 +5747,7 @@
   "m_0f83e98fe4a116": "Uitvoering",
   "m_0f84feee3b3f03": "Prestaties per rij",
   "m_0f85dd94958094": "Ze actueel houden",
+  "m_0f873c06ac7089": "Aandeel in verbindingen met aanbieders ten opzichte van andere knooppunten.",
   "m_0f8895fdd4a45a": "Uit het bronnenbestand",
   "m_0f89490dc13045": "Rijen getoond aan kijkers",
   "m_0f89538be32332": "is waar",
@@ -6685,7 +6685,6 @@
   "m_11e1106e131b24": "Minstens één in elke groep",
   "m_11e1af9e846e8a": "Releasenummering opgeslagen",
   "m_11e1d9d0614645": "Uploadgrootte (MiB)",
-  "m_11e225ee1881fb": "Snapshots bevatten je instellingen, database, live tv-media en de sleutel waarmee opgeslagen inloggegevens worden ontgrendeld. Snapshots op deze server zijn alleen leesbaar voor het account van Ether; downloads worden versleuteld met het onderstaande wachtwoord.",
   "m_11e3663e109dad": "Server verwijderen",
   "m_11e3c9b12971f7": "Bioscooptrailers",
   "m_11e4c78c367482": "Hervatpunten warm houden",
@@ -11144,7 +11143,6 @@
   "m_1ddaf3ed14e2a5": "Limiet voor leeftijdsclassificatie",
   "m_1ddc2f6d9cf17f": "Releases voor {title}",
   "m_1ddc6eb2aa3316": "Leeg kanaal",
-  "m_1ddc781a96afd4": "Automatische back-ups slaan de reels, video's, geluiden, afbeeldingen en lettertypen in je live tv-bibliotheek over en zijn daardoor kleiner. Zet je er een terug op een andere server, dan ontbreken die media. Snapshots die je hier maakt, bevatten ze altijd.",
   "m_1ddc7bc5f72e36": "De Lord of the Rings- en The Hobbit-trilogieën.",
   "m_1ddd7135a1e9ee": "Beoordelingsbadges",
   "m_1ddd942303a787": "Brongrootte niet vastgelegd",
@@ -11203,7 +11201,6 @@
   "m_1e0a29a111a546": "Niet beschikbaar in deze build.",
   "m_1e0cd19e750c93": "Thuismedia",
   "m_1e0e0ba816915f": "Voorbeeldtijd",
-  "m_1e0ec5107ed045": "Instellingenversie",
   "m_1e0f9a8eef04d1": {
     "one": "{count} kanaal in de laatst opgeslagen import",
     "other": "{count} kanalen in de laatst opgeslagen import"

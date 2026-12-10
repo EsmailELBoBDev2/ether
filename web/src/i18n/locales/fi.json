@@ -641,7 +641,6 @@
     "other": "Tämän solmun kello on {count} sekunnin verran eri aikaa kuin tietokantapalvelimen. Synkronoi kello (NTP) jokaisella solmulla."
   },
   "m_01d4a7671217a3": "Jo katsottu",
-  "m_01d4aeea8e4f81": "Roolit tulevat tämän solmun käynnistysasetuksista. Muuta niitä käyttöönotossa tai asetustiedostossa.",
   "m_01d4f66242d042": "Avaa kansio",
   "m_01d5e818a752e3": "Poista {host}",
   "m_01d669047fb2f6": "Ei vielä tallenteita.",
@@ -4338,7 +4337,6 @@
   "m_0bb1f815379839": "Elokuvastudiot",
   "m_0bb40ff9415a56": "Lähettäjän osoite",
   "m_0bb4dd40d808f4": "Pääosassa Meryl Streep",
-  "m_0bb5d7c67c168e": "Tallenna paino",
   "m_0bb637e4e15308": "Himmennä elokuvavalot, kun elokuva alkaa olohuoneen TV:ssä",
   "m_0bb69468e3a103": "Tekstitykset jollakin profiilin kielistä.",
   "m_0bb6bd95ce51e1": "{start} – {end}",
@@ -5360,6 +5358,7 @@
     "other": "viimeisen {count} päivän aikana"
   },
   "m_0e88e299d98fe1": "kuvaan poltettavat tekstitykset ({format})",
+  "m_0e8968e3fdf899": "Automaattiset varmuuskopiot ohittavat tämän median. Manuaaliset tilannevedokset sisältävät sen.",
   "m_0e89a0b87e4369": "Sumennus",
   "m_0e8a5ad762b9d4": "Ladattu päivitys ei vastannut tarkistussummaansa.",
   "m_0e8b6bad15b11d": "pakotettu",
@@ -5748,6 +5747,7 @@
   "m_0f83e98fe4a116": "Ajo",
   "m_0f84feee3b3f03": "Tulokset riveittäin",
   "m_0f85dd94958094": "Pitää se ajan tasalla",
+  "m_0f873c06ac7089": "Osuus palveluntarjoajien yhteyksistä suhteessa muihin solmuihin.",
   "m_0f8895fdd4a45a": "Lähdetiedostosta",
   "m_0f89490dc13045": "Katsojille näytetyt rivit",
   "m_0f89538be32332": "on tosi",
@@ -6685,7 +6685,6 @@
   "m_11e1106e131b24": "Jokin kussakin ryhmässä",
   "m_11e1af9e846e8a": "Julkaisujen numerointi tallennettu",
   "m_11e1d9d0614645": "Lähetyskoko (MiB)",
-  "m_11e225ee1881fb": "Tilannekuvat sisältävät asetuksesi, tietokannan, Live-TV-median ja avaimen, joka avaa tallennetut tunnistetiedot. Tällä palvelimella säilytettävät ovat luettavissa vain Etherin tilillä; lataukset salataan alla olevalla salasanalla.",
   "m_11e3663e109dad": "Poista palvelin",
   "m_11e3c9b12971f7": "Elokuvatrailerit",
   "m_11e4c78c367482": "Pidä jatkamiskohdat esilämmitettyinä",
@@ -11144,7 +11143,6 @@
   "m_1ddaf3ed14e2a5": "Ikärajan rajoitus",
   "m_1ddc2f6d9cf17f": "Julkaisut: {title}",
   "m_1ddc6eb2aa3316": "Tyhjä kanava",
-  "m_1ddc781a96afd4": "Automaattiset varmuuskopiot ohittavat Live-TV-kirjastosi kelat, videot, äänet, kuvat ja fontit, joten ne ovat pienempiä. Jos sellainen palautetaan toiselle palvelimelle, nämä mediat puuttuvat. Täällä luomasi tilannekuvat sisältävät ne aina.",
   "m_1ddc7bc5f72e36": "Taru sormusten herrasta ja Hobitti -trilogiat.",
   "m_1ddd7135a1e9ee": "Arvosanamerkit",
   "m_1ddd942303a787": "Lähteen kokoa ei tallennettu",
@@ -11203,7 +11201,6 @@
   "m_1e0a29a111a546": "Ei käytettävissä tässä koontiversiossa.",
   "m_1e0cd19e750c93": "Kotimedia",
   "m_1e0e0ba816915f": "Esikatselun aika",
-  "m_1e0ec5107ed045": "Asetusten versio",
   "m_1e0f9a8eef04d1": {
     "one": "{count} kanava viimeksi tallennetussa tuonnissa",
     "other": "{count} kanavaa viimeksi tallennetussa tuonnissa"

@@ -2,6 +2,7 @@ import { Button, Input, Select, Textarea } from "@braedonsaunders/appkit-ui";
 import { useId } from "react";
 import { LockKeyhole } from "lucide-react";
 import { t } from "../../../i18n";
+import { TrackLanguageSelect } from "../../viewers/shared";
 
 export type Fields = {
   title: string;
@@ -109,7 +110,17 @@ export function ManualTitleFields({
                   </Button>
                 ) : null}
               </div>
-              {key === "summary" ? (
+              {key === "language" ? (
+                <TrackLanguageSelect
+                  id={`${id}-${key}`}
+                  ariaLabel={labels.language}
+                  value={fields.language ?? ""}
+                  onChange={(language) => change("language", language)}
+                  disabled={disabled}
+                  allowOtherTags
+                  clearable
+                />
+              ) : key === "summary" ? (
                 <Textarea
                   id={`${id}-${key}`}
                   rows={4}

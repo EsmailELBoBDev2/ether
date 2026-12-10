@@ -641,7 +641,6 @@
     "other": "Die Uhr dieses Knotens weicht {count} Sekunden von der des Datenbankservers ab. Synchronisiere die Uhr (NTP) auf jedem Knoten."
   },
   "m_01d4a7671217a3": "Bereits angesehen",
-  "m_01d4aeea8e4f81": "Die Rollen stammen aus den Starteinstellungen dieses Knotens. Ändere sie in seiner Bereitstellung oder Einstellungsdatei.",
   "m_01d4f66242d042": "Ordner öffnen",
   "m_01d5e818a752e3": "{host} entfernen",
   "m_01d669047fb2f6": "Noch keine Aufnahmen vorhanden.",
@@ -4338,7 +4337,6 @@
   "m_0bb1f815379839": "Filmstudios",
   "m_0bb40ff9415a56": "Absenderadresse",
   "m_0bb4dd40d808f4": "Mit Meryl Streep",
-  "m_0bb5d7c67c168e": "Gewichtung speichern",
   "m_0bb637e4e15308": "Kinolicht dimmen, wenn ein Film auf dem Wohnzimmer-TV startet",
   "m_0bb69468e3a103": "Untertitel in einer der Sprachen des Profils.",
   "m_0bb6bd95ce51e1": "{start} – {end}",
@@ -5360,6 +5358,7 @@
     "other": "in den letzten {count} Tagen"
   },
   "m_0e88e299d98fe1": "Untertitel, die eingebrannt werden müssen ({format})",
+  "m_0e8968e3fdf899": "Automatische Sicherungen lassen diese Medien aus. Manuelle Momentaufnahmen enthalten sie.",
   "m_0e89a0b87e4369": "Unschärfe",
   "m_0e8a5ad762b9d4": "Das heruntergeladene Update stimmte nicht mit der Prüfsumme überein.",
   "m_0e8b6bad15b11d": "erzwungen",
@@ -5748,6 +5747,7 @@
   "m_0f83e98fe4a116": "Ausführung",
   "m_0f84feee3b3f03": "Leistung nach Reihe",
   "m_0f85dd94958094": "Sie aktuell halten",
+  "m_0f873c06ac7089": "Anteil an Anbieterverbindungen im Verhältnis zu anderen Knoten.",
   "m_0f8895fdd4a45a": "Aus der Quelldatei",
   "m_0f89490dc13045": "Zuschauern gezeigte Reihen",
   "m_0f89538be32332": "ist wahr",
@@ -6685,7 +6685,6 @@
   "m_11e1106e131b24": "Mindestens einer in jeder Gruppe",
   "m_11e1af9e846e8a": "Release-Nummerierung gespeichert",
   "m_11e1d9d0614645": "Uploadgröße (MiB)",
-  "m_11e225ee1881fb": "Snapshots enthalten deine Einstellungen, die Datenbank, deine Live-TV-Medien und den Schlüssel, der gespeicherte Zugangsdaten entsperrt. Auf diesem Server aufbewahrte Snapshots sind nur für das Ether-Konto lesbar; Downloads werden mit dem unten angegebenen Passwort verschlüsselt.",
   "m_11e3663e109dad": "Server entfernen",
   "m_11e3c9b12971f7": "Kinotrailer",
   "m_11e4c78c367482": "Fortsetzungspunkte vorgewärmt halten",
@@ -11144,7 +11143,6 @@
   "m_1ddaf3ed14e2a5": "Altersfreigabe-Limit",
   "m_1ddc2f6d9cf17f": "Releases für {title}",
   "m_1ddc6eb2aa3316": "Leerer Kanal",
-  "m_1ddc781a96afd4": "Automatische Backups lassen die Reels, Videos, Sounds, Bilder und Schriften deiner Live-TV-Mediathek weg und sind dadurch kleiner. Wird ein solches Backup auf einem anderen Server wiederhergestellt, fehlen diese Medien. Snapshots, die du hier erstellst, enthalten sie immer.",
   "m_1ddc7bc5f72e36": "Die Trilogien „Der Herr der Ringe“ und „Der Hobbit“.",
   "m_1ddd7135a1e9ee": "Bewertungsabzeichen",
   "m_1ddd942303a787": "Quellgröße nicht erfasst",
@@ -11203,7 +11201,6 @@
   "m_1e0a29a111a546": "In diesem Build nicht verfügbar.",
   "m_1e0cd19e750c93": "Heimmedien",
   "m_1e0e0ba816915f": "Vorschauzeit",
-  "m_1e0ec5107ed045": "Einstellungsversion",
   "m_1e0f9a8eef04d1": {
     "one": "{count} Sender im letzten gespeicherten Import",
     "other": "{count} Sender im letzten gespeicherten Import"

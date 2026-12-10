@@ -56,6 +56,71 @@ export function trackLanguageName(code: string, locale = getLocale()): string {
   }
 }
 
+export function TrackLanguageSelect({
+  value,
+  onChange,
+  ariaLabel,
+  placeholder,
+  disabled,
+  exclude,
+  allowOtherTags = false,
+  clearable,
+  id,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  ariaLabel: string;
+  placeholder?: string;
+  disabled?: boolean;
+  exclude?: string[];
+  allowOtherTags?: boolean;
+  clearable?: boolean;
+  id?: string;
+}) {
+  const { locale } = useLocale();
+  const [query, setQuery] = useState("");
+  const options = useMemo(() => {
+    const seen = new Set(exclude?.map((code) => canonicalTrackCode(code).toLowerCase()));
+    const result: { value: string; label: string }[] = [];
+    const add = (code: string) => {
+      const key = canonicalTrackCode(code).toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      result.push({ value: code, label: trackLanguageName(code, locale) });
+    };
+    add(value);
+    for (const tag of LANGUAGE_TAGS) add(baseLanguage(tag));
+    for (const tag of REGIONAL_TRACK_TAGS) add(tag);
+    result.sort((left, right) => left.label.localeCompare(right.label, locale));
+    const tag = query.trim();
+    if (allowOtherTags && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(tag)) {
+      add(tag);
+      const key = canonicalTrackCode(tag).toLowerCase();
+      const option = result.find((item) => canonicalTrackCode(item.value).toLowerCase() === key);
+      if (option && !option.label.toLowerCase().includes(tag.toLowerCase())) {
+        option.label = `${option.label} (${tag})`;
+      }
+    }
+    return result;
+  }, [allowOtherTags, exclude, locale, query, value]);
+
+  return (
+    <SearchSelect
+      {...searchSelectLabels()}
+      value={value}
+      options={options}
+      onChange={onChange}
+      onSearchChange={allowOtherTags ? setQuery : undefined}
+      ariaLabel={ariaLabel}
+      searchable
+      clearable={clearable}
+      id={id}
+      disabled={disabled}
+      placeholder={placeholder}
+    />
+  );
+}
+
 /**
  * Ordered multi-select language picker by name. Reuses the console's
  * `LANGUAGE_TAGS` + `REGIONAL_TRACK_TAGS` vocabulary and AppKit `SearchSelect`,
@@ -72,22 +137,7 @@ export function OrderedLanguagePicker({
   ariaLabel: string;
   disabled?: boolean;
 }) {
-  const { locale } = useLocale();
   const list = value ?? [];
-  const options = useMemo(() => {
-    const selectedKeys = new Set(list.map((c) => canonicalTrackCode(c).toLowerCase()));
-    const seen = new Set<string>();
-    const out: { value: string; label: string }[] = [];
-    const push = (code: string) => {
-      const key = canonicalTrackCode(code).toLowerCase();
-      if (!key || seen.has(key) || selectedKeys.has(key)) return;
-      seen.add(key);
-      out.push({ value: code, label: trackLanguageName(code, locale) });
-    };
-    for (const tag of LANGUAGE_TAGS) push(baseLanguage(tag));
-    for (const tag of REGIONAL_TRACK_TAGS) push(tag);
-    return out.sort((a, b) => a.label.localeCompare(b.label, locale));
-  }, [list, locale]);
 
   const move = (from: number, to: number) => {
     if (to < 0 || to >= list.length) return;
@@ -151,15 +201,13 @@ export function OrderedLanguagePicker({
           })}
         </ol>
       ) : null}
-      <SearchSelect
-        {...searchSelectLabels()}
+      <TrackLanguageSelect
         value=""
-        options={options}
+        exclude={list}
         onChange={(next) => {
           if (next) onChange([...list, next]);
         }}
         ariaLabel={ariaLabel}
-        searchable
         disabled={disabled}
         placeholder={list.length > 0 ? t("Add language…") : t("Any language")}
       />

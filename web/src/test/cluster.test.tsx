@@ -128,14 +128,14 @@ describe("Server › Cluster", () => {
     const drawer = await screen.findByRole("dialog", { name: "Manage" });
     await waitFor(() => expect(within(drawer).getByLabelText("Node weight")).toBeEnabled());
     fireEvent.change(within(drawer).getByLabelText("Node weight"), { target: { value: "3" } });
-    fireEvent.click(within(drawer).getByRole("button", { name: "Save weight" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
     await within(drawer).findByText("Pending");
     expect(calls(fake, "POST", "/cluster/nodes/n-attic/control")[0]!.body).toMatchObject({
       boot: "boot-n-attic",
       expectedVersion: 0,
       patch: { weight: 3 },
     });
-    expect(within(drawer).getByRole("button", { name: "Save weight" })).toBeDisabled();
+    expect(within(drawer).getByRole("button", { name: "Done" })).toBeEnabled();
     expect(within(drawer).getByRole("button", { name: "Resume new streams" })).toBeDisabled();
   });
 
@@ -467,7 +467,7 @@ describe("Cluster details elsewhere", () => {
     const drawer = await screen.findByRole("dialog", { name: "Manage" });
     const weight = await within(drawer).findByLabelText("Node weight", {}, WAIT);
     fireEvent.change(weight, { target: { value: "3" } });
-    fireEvent.click(within(drawer).getByRole("button", { name: /Save changes/ }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save", exact: true }));
     await waitFor(() => expect(calls(fake, "PUT", "/config/server")).toHaveLength(1), WAIT);
     expect(calls(fake, "PUT", "/config/server")[0]!.body).toMatchObject({ clusterWeight: 3 });
   });

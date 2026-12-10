@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { Button } from "@braedonsaunders/appkit-ui";
 import { RotateCcw, Save } from "lucide-react";
 import {
@@ -70,7 +71,6 @@ export function useUnsavedGuard(dirty: boolean) {
 }
 
 interface SaveBarProps {
-  inline?: boolean;
   dirty: boolean;
   saving?: boolean;
   onSave: () => void | Promise<void>;
@@ -91,7 +91,15 @@ const SaveBarContext = createContext<Registry | null>(null);
  * Collects every in-place form on the page into one bar: several independent
  * forms (each saving to its own endpoint) still show a single Save/Discard.
  */
-export function SaveBarHost({ children }: { children: ReactNode }) {
+export type DrawerSaveFooter = { target: HTMLElement | null; onClose: () => void };
+
+export function SaveBarHost({
+  children,
+  drawerFooter,
+}: {
+  children: ReactNode;
+  drawerFooter?: DrawerSaveFooter;
+}) {
   const [forms, setForms] = useState<Record<string, SaveBarProps>>({});
   const registry = useMemo<Registry>(
     () => ({
@@ -110,37 +118,80 @@ export function SaveBarHost({ children }: { children: ReactNode }) {
   );
   const list = Object.values(forms);
   const dirty = list.filter((f) => f.dirty);
+  const inDrawer = drawerFooter !== undefined;
   useEffect(() => {
-    setSaveBarDirty(dirty.length > 0);
-  }, [dirty.length]);
-  useEffect(() => () => setSaveBarDirty(false), []);
+    if (!inDrawer) setSaveBarDirty(dirty.length > 0);
+  }, [dirty.length, inDrawer]);
+  useEffect(
+    () => () => {
+      if (!inDrawer) setSaveBarDirty(false);
+    },
+    [inDrawer],
+  );
   const errors = list.filter((f) => f.error).map((f) => f.error);
   const single = dirty.length === 1 ? dirty[0]! : null;
+  const actions: SaveBarProps = {
+    dirty: dirty.length > 0,
+    saving: list.some((f) => f.saving),
+    disabled: dirty.some((f) => f.disabled),
+    error: errors[0],
+    message:
+      single?.message ??
+      (dirty.length > 1
+        ? tn(
+            dirty.length,
+            "{count} section has unsaved changes",
+            "{count} sections have unsaved changes",
+          )
+        : undefined),
+    saveLabel: single?.saveLabel,
+    onSave: async () => {
+      for (const f of dirty) await f.onSave();
+    },
+    onDiscard: () => dirty.forEach((f) => f.onDiscard()),
+  };
   return (
     <SaveBarContext.Provider value={registry}>
       {children}
-      <SaveBarView
-        dirty={dirty.length > 0}
-        saving={list.some((f) => f.saving)}
-        disabled={dirty.some((f) => f.disabled)}
-        error={errors[0]}
-        message={
-          single?.message ??
-          (dirty.length > 1
-            ? tn(
-                dirty.length,
-                "{count} section has unsaved changes",
-                "{count} sections have unsaved changes",
-              )
-            : undefined)
-        }
-        saveLabel={single?.saveLabel}
-        onSave={async () => {
-          for (const f of dirty) await f.onSave();
-        }}
-        onDiscard={() => dirty.forEach((f) => f.onDiscard())}
-      />
+      {drawerFooter ? (
+        <DrawerSaveActions {...actions} footer={drawerFooter} />
+      ) : (
+        <SaveBarView {...actions} />
+      )}
     </SaveBarContext.Provider>
+  );
+}
+
+function DrawerSaveActions({
+  footer,
+  dirty,
+  saving,
+  disabled,
+  error,
+  onSave,
+  onDiscard,
+}: SaveBarProps & { footer: DrawerSaveFooter }) {
+  useUnsavedGuard(dirty);
+  if (!footer.target) return null;
+  return createPortal(
+    <div className="flex w-full flex-wrap items-center justify-end gap-2">
+      {error ? <MutationError error={error} /> : null}
+      {dirty ? (
+        <>
+          <Button type="button" variant="outline" disabled={saving} onClick={onDiscard}>
+            {t("Cancel")}
+          </Button>
+          <Button type="button" disabled={saving || disabled} onClick={() => void onSave()}>
+            {saving ? t("Saving…") : t("Save")}
+          </Button>
+        </>
+      ) : (
+        <Button type="button" variant="outline" onClick={footer.onClose}>
+          {t("Done")}
+        </Button>
+      )}
+    </div>,
+    footer.target,
   );
 }
 
@@ -149,8 +200,7 @@ export function SaveBarHost({ children }: { children: ReactNode }) {
  * unsaved changes. Inside a `SaveBarHost` it merges into the page's bar.
  */
 export function SaveBar(props: SaveBarProps) {
-  const host = useContext(SaveBarContext);
-  const registry = props.inline ? null : host;
+  const registry = useContext(SaveBarContext);
   const id = useId();
   const latest = useRef(props);
   latest.current = props;
@@ -174,7 +224,6 @@ export function SaveBar(props: SaveBarProps) {
 }
 
 function SaveBarView({
-  inline = false,
   dirty,
   saving = false,
   onSave,
@@ -190,11 +239,7 @@ function SaveBarView({
     <div
       role="region"
       aria-label={t("Unsaved changes")}
-      className={
-        inline
-          ? "rounded-lg border border-border bg-elevated px-4 py-3"
-          : "fixed inset-x-3 bottom-20 z-40 mx-auto max-w-2xl rounded-xl border border-border bg-elevated px-4 py-3 shadow-lg md:bottom-5"
-      }
+      className="fixed inset-x-3 bottom-20 z-40 mx-auto max-w-2xl rounded-xl border border-border bg-elevated px-4 py-3 shadow-lg md:bottom-5"
     >
       {error ? (
         <div className="mb-3">

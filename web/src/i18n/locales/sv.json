@@ -641,7 +641,6 @@
     "other": "Den här nodens klocka går {count} sekunder fel jämfört med databasservern. Synkronisera klockan (NTP) på varje nod."
   },
   "m_01d4a7671217a3": "Redan sedd",
-  "m_01d4aeea8e4f81": "Rollerna kommer från nodens startinställningar. Ändra dem i driftsättningen eller inställningsfilen.",
   "m_01d4f66242d042": "Öppna mapp",
   "m_01d5e818a752e3": "Ta bort {host}",
   "m_01d669047fb2f6": "Inga inspelningar än.",
@@ -4338,7 +4337,6 @@
   "m_0bb1f815379839": "Filmstudior",
   "m_0bb40ff9415a56": "Avsändaradress",
   "m_0bb4dd40d808f4": "Meryl Streep i huvudrollen",
-  "m_0bb5d7c67c168e": "Spara vikt",
   "m_0bb637e4e15308": "Dämpa biolamporna när en film startar på tv:n i vardagsrummet",
   "m_0bb69468e3a103": "Undertexter på ett av profilens språk.",
   "m_0bb6bd95ce51e1": "{start} – {end}",
@@ -5360,6 +5358,7 @@
     "other": "de senaste {count} dagarna"
   },
   "m_0e88e299d98fe1": "undertexter som måste brännas in ({format})",
+  "m_0e8968e3fdf899": "Automatiska säkerhetskopior hoppar över dessa medier. Manuella ögonblicksbilder inkluderar dem.",
   "m_0e89a0b87e4369": "Oskärpa",
   "m_0e8a5ad762b9d4": "Den nedladdade uppdateringen stämde inte överens med kontrollsumman.",
   "m_0e8b6bad15b11d": "tvingade",
@@ -5748,6 +5747,7 @@
   "m_0f83e98fe4a116": "Körning",
   "m_0f84feee3b3f03": "Resultat per rad",
   "m_0f85dd94958094": "Hålla det aktuellt",
+  "m_0f873c06ac7089": "Andel av leverantörsanslutningarna jämfört med andra noder.",
   "m_0f8895fdd4a45a": "Från källfilen",
   "m_0f89490dc13045": "Rader som visats för tittare",
   "m_0f89538be32332": "är sant",
@@ -6685,7 +6685,6 @@
   "m_11e1106e131b24": "Minst ett i varje grupp",
   "m_11e1af9e846e8a": "Utgivningsnumrering sparad",
   "m_11e1d9d0614645": "Uppladdningsstorlek (MiB)",
-  "m_11e225ee1881fb": "Ögonblicksbilder innehåller dina inställningar, din databas, dina Live-TV-media och nyckeln som låser upp sparade inloggningsuppgifter. De som sparas på den här servern kan bara läsas av Ethers konto; nedladdningar krypteras med lösenordet nedan.",
   "m_11e3663e109dad": "Ta bort server",
   "m_11e3c9b12971f7": "Biotrailers",
   "m_11e4c78c367482": "Håll återupptagningspunkter förvärmda",
@@ -11144,7 +11143,6 @@
   "m_1ddaf3ed14e2a5": "Åldersgräns",
   "m_1ddc2f6d9cf17f": "Releaser för {title}",
   "m_1ddc6eb2aa3316": "Tom kanal",
-  "m_1ddc781a96afd4": "Automatiska säkerhetskopior hoppar över reels, videor, ljud, bilder och typsnitt i ditt Live-TV-bibliotek och blir därför mindre. Återställs en på en annan server saknas dessa medier. Ögonblicksbilder du skapar här innehåller dem alltid.",
   "m_1ddc7bc5f72e36": "Sagan om ringen och Hobbit-trilogierna.",
   "m_1ddd7135a1e9ee": "Betygsmärken",
   "m_1ddd942303a787": "Källstorlek ej registrerad",
@@ -11203,7 +11201,6 @@
   "m_1e0a29a111a546": "Inte tillgängligt i det här bygget.",
   "m_1e0cd19e750c93": "Hemmedia",
   "m_1e0e0ba816915f": "Tid för förhandsvisning",
-  "m_1e0ec5107ed045": "Inställningsversion",
   "m_1e0f9a8eef04d1": {
     "one": "{count} kanal i den senast sparade importen",
     "other": "{count} kanaler i den senast sparade importen"

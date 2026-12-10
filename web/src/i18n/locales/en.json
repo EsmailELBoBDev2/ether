@@ -641,7 +641,6 @@
     "other": "This node's clock is {count} seconds off the database server's. Sync the clock (NTP) on every node."
   },
   "m_01d4a7671217a3": "Already watched",
-  "m_01d4aeea8e4f81": "Roles come from this node’s startup settings. Change them in its deployment or settings file.",
   "m_01d4f66242d042": "Open folder",
   "m_01d5e818a752e3": "Remove {host}",
   "m_01d669047fb2f6": "No recordings yet.",
@@ -4342,7 +4341,6 @@
   "m_0bb1f815379839": "Movie studios",
   "m_0bb40ff9415a56": "From address",
   "m_0bb4dd40d808f4": "Starring Meryl Streep",
-  "m_0bb5d7c67c168e": "Save weight",
   "m_0bb637e4e15308": "Dim the cinema lights when a movie starts on the living-room TV",
   "m_0bb69468e3a103": "Subtitles in one of the profile's languages.",
   "m_0bb6bd95ce51e1": "{start} – {end}",
@@ -5367,6 +5365,7 @@
     "other": "in the last {count} days"
   },
   "m_0e88e299d98fe1": "subtitles that must be burned in ({format})",
+  "m_0e8968e3fdf899": "Automatic backups skip this media. Manual snapshots include it.",
   "m_0e89a0b87e4369": "Blur",
   "m_0e8a5ad762b9d4": "The downloaded update didn't match its checksum.",
   "m_0e8b6bad15b11d": "forced",
@@ -5755,6 +5754,7 @@
   "m_0f83e98fe4a116": "Run",
   "m_0f84feee3b3f03": "Performance by row",
   "m_0f85dd94958094": "Keeping it up to date",
+  "m_0f873c06ac7089": "Share of provider connections, relative to other nodes.",
   "m_0f8895fdd4a45a": "From the sources file",
   "m_0f89490dc13045": "Rows shown to viewers",
   "m_0f89538be32332": "is true",
@@ -6692,7 +6692,6 @@
   "m_11e1106e131b24": "Any in each group",
   "m_11e1af9e846e8a": "Release numbering saved",
   "m_11e1d9d0614645": "Upload size (MiB)",
-  "m_11e225ee1881fb": "Snapshots hold your settings, database, Live TV media and the key that unlocks saved credentials. Ones kept on this server are readable only by Ether's account; downloads are encrypted with the password below.",
   "m_11e3663e109dad": "Remove server",
   "m_11e3c9b12971f7": "Cinema trailers",
   "m_11e4c78c367482": "Keep resume points warm",
@@ -11162,7 +11161,6 @@
   "m_1ddaf3ed14e2a5": "Content rating limit",
   "m_1ddc2f6d9cf17f": "Releases for {title}",
   "m_1ddc6eb2aa3316": "Blank channel",
-  "m_1ddc781a96afd4": "Automatic backups skip the reels, videos, sounds, images and fonts in your Live TV library, so they are smaller. Restoring one on another server loses that media. Snapshots you create here always include it.",
   "m_1ddc7bc5f72e36": "The Lord of the Rings and The Hobbit trilogies.",
   "m_1ddd7135a1e9ee": "Rating badges",
   "m_1ddd942303a787": "Source size unrecorded",
@@ -11221,7 +11219,6 @@
   "m_1e0a29a111a546": "Unavailable in this build.",
   "m_1e0cd19e750c93": "Home media",
   "m_1e0e0ba816915f": "Preview time",
-  "m_1e0ec5107ed045": "Settings version",
   "m_1e0f9a8eef04d1": {
     "one": "{count} channel in the last saved import",
     "other": "{count} channels in the last saved import"

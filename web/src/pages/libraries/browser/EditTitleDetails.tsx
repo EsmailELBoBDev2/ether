@@ -1,5 +1,7 @@
 import { Button, Input, Spinner, toast } from "@braedonsaunders/appkit-ui";
-import { useState } from "react";
+import { useId, useState } from "react";
+import { createPortal } from "react-dom";
+import { TrackLanguageSelect } from "../../viewers/shared";
 import { ErrorPanel } from "../../../components/feedback";
 import { t } from "../../../i18n";
 import { api, apiFetch } from "../../../lib/api";
@@ -17,13 +19,16 @@ export const editTitleDetails = (key: string, edit: Edit) =>
 
 export function EditTitleDetails({
   titleKey,
+  footer,
   onSaved,
   onClose,
 }: {
   titleKey: string;
+  footer: HTMLElement | null;
   onSaved: () => void;
   onClose: () => void;
 }) {
+  const formId = useId();
   const loaded = useAsync(
     (signal) => apiFetch<Details>(titleEditsPath(titleKey), { signal }),
     [titleKey],
@@ -76,6 +81,7 @@ export function EditTitleDetails({
   return (
     <>
       <form
+        id={formId}
         className="grid gap-4 p-5"
         onSubmit={(event) => {
           event.preventDefault();
@@ -121,27 +127,35 @@ export function EditTitleDetails({
             ) : null}
           </div>
         ) : null}
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
-          {details.locked.length ? (
-            <Button
-              type="button"
-              variant="ghost"
-              className="mr-auto"
-              disabled={busy}
-              onClick={() => void save({ resetAll: true })}
-            >
-              {t("Reset all to source")}
-            </Button>
-          ) : null}
-          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
-            {t("Done")}
-          </Button>
-          <Button type="submit" disabled={busy || (!still && !Object.keys(draft).length)}>
-            {t("Save changes")}
-          </Button>
-        </div>
+        <DescriptionTranslation key={titleKey} titleKey={titleKey} />
       </form>
-      <DescriptionTranslation key={titleKey} titleKey={titleKey} />
+      {footer &&
+        createPortal(
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {details.locked.length ? (
+              <Button
+                type="button"
+                variant="ghost"
+                className="mr-auto"
+                disabled={busy}
+                onClick={() => void save({ resetAll: true })}
+              >
+                {t("Reset all to source")}
+              </Button>
+            ) : null}
+            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+              {t("Done")}
+            </Button>
+            <Button
+              type="submit"
+              form={formId}
+              disabled={busy || (!still && !Object.keys(draft).length)}
+            >
+              {t("Save changes")}
+            </Button>
+          </div>,
+          footer,
+        )}
     </>
   );
 }
@@ -156,18 +170,19 @@ function DescriptionTranslation({ titleKey }: { titleKey: string }) {
   const [busy, setBusy] = useState(false);
   if (!availability.data) return null;
   return (
-    <div className="grid gap-3 border-t border-border p-5">
+    <div className="grid gap-3 border-t border-border pt-4">
       <h2 className="text-base font-semibold">{t("Translate descriptions")}</h2>
       <div className="flex flex-wrap items-end gap-3">
-        <label className="grid gap-1 text-sm">
-          {t("Language")}
-          <Input
-            className="w-24"
+        <div className="grid min-w-48 gap-1 text-sm">
+          <span>{t("Language")}</span>
+          <TrackLanguageSelect
+            ariaLabel={t("Language")}
             value={language}
-            onChange={(e) => setLanguage(e.currentTarget.value)}
-            spellCheck={false}
+            onChange={setLanguage}
+            disabled={busy}
+            allowOtherTags
           />
-        </label>
+        </div>
         <Button
           type="button"
           variant="outline"

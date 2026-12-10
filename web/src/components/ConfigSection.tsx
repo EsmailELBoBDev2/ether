@@ -83,7 +83,6 @@ export function ConfigSection({
   afterGroup,
   test,
   onSaved,
-  inlineSave,
   hidden = false,
   show,
   fieldDisabled,
@@ -112,8 +111,6 @@ export function ConfigSection({
   /** A connection test rendered under the fields, given the live draft. */
   test?: (draft: Obj) => ReactNode;
   onSaved?: (value: Obj) => void;
-  /** Keep the Save and Discard buttons inside a record drawer. */
-  inlineSave?: boolean;
   /**
    * Keys edited on another page. The form still saves the whole draft, so these
    * values are kept. They are not rendered.
@@ -166,7 +163,6 @@ export function ConfigSection({
 
   const saveBar = (
     <SaveBar
-      inline={inlineSave}
       dirty={dirty}
       saving={saving}
       error={error}

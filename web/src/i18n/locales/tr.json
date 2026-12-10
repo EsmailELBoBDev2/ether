@@ -641,7 +641,6 @@
     "other": "Bu düğümün saati veritabanı sunucusunun saatinden {count} saniye farklı. Her düğümde saati (NTP) eşitleyin."
   },
   "m_01d4a7671217a3": "Zaten izlendi",
-  "m_01d4aeea8e4f81": "Roller bu düğümün başlangıç ayarlarından gelir. Bunları dağıtımında veya ayar dosyasında değiştirin.",
   "m_01d4f66242d042": "Klasörü aç",
   "m_01d5e818a752e3": "{host} adresini kaldır",
   "m_01d669047fb2f6": "Henüz kayıt yok.",
@@ -4338,7 +4337,6 @@
   "m_0bb1f815379839": "Film stüdyoları",
   "m_0bb40ff9415a56": "Gönderen adresi",
   "m_0bb4dd40d808f4": "Meryl Streep'in başrolde olduğu",
-  "m_0bb5d7c67c168e": "Ağırlığı kaydet",
   "m_0bb637e4e15308": "Oturma odasındaki TV'de film başladığında sinema ışıklarını kıs",
   "m_0bb69468e3a103": "Profilin dillerinden birinde altyazılar.",
   "m_0bb6bd95ce51e1": "{start} – {end}",
@@ -5351,6 +5349,7 @@
     "other": "son {count} günde"
   },
   "m_0e88e299d98fe1": "görüntüye gömülmesi gereken altyazılar ({format})",
+  "m_0e8968e3fdf899": "Otomatik yedekler bu medyayı atlar. Manuel anlık görüntüler medyayı içerir.",
   "m_0e89a0b87e4369": "Bulanıklık",
   "m_0e8a5ad762b9d4": "İndirilen güncelleme sağlama toplamıyla eşleşmedi.",
   "m_0e8b6bad15b11d": "zorunlu",
@@ -5739,6 +5738,7 @@
   "m_0f83e98fe4a116": "Çalıştırma",
   "m_0f84feee3b3f03": "Satıra göre performans",
   "m_0f85dd94958094": "Güncel tutmak",
+  "m_0f873c06ac7089": "Diğer düğümlere göre sağlayıcı bağlantılarının payı.",
   "m_0f8895fdd4a45a": "Kaynak dosyasından",
   "m_0f89490dc13045": "İzleyicilere gösterilen satırlar",
   "m_0f89538be32332": "doğru",
@@ -6676,7 +6676,6 @@
   "m_11e1106e131b24": "Her gruptaki herhangi biri",
   "m_11e1af9e846e8a": "Yayın numaralandırması kaydedildi",
   "m_11e1d9d0614645": "Yükleme boyutu (MiB)",
-  "m_11e225ee1881fb": "Anlık görüntüler ayarlarınızı, veritabanınızı, Canlı TV medyanızı ve kayıtlı kimlik bilgilerinin kilidini açan anahtarı içerir. Bu sunucuda tutulanlar yalnızca Ether'in hesabı tarafından okunabilir; indirmeler aşağıdaki parolayla şifrelenir.",
   "m_11e3663e109dad": "Sunucuyu kaldır",
   "m_11e3c9b12971f7": "Sinema fragmanları",
   "m_11e4c78c367482": "Devam noktalarını hazır tut",
@@ -11132,7 +11131,6 @@
   "m_1ddaf3ed14e2a5": "İçerik derecelendirme sınırı",
   "m_1ddc2f6d9cf17f": "{title} için sürümler",
   "m_1ddc6eb2aa3316": "Boş kanal",
-  "m_1ddc781a96afd4": "Otomatik yedekler Canlı TV kitaplığınızdaki makaraları, videoları, sesleri, görselleri ve yazı tiplerini atlar, bu yüzden daha küçüktür. Böyle bir yedek başka bir sunucuya geri yüklenirse bu medya kaybolur. Burada oluşturduğunuz anlık görüntüler onları her zaman içerir.",
   "m_1ddc7bc5f72e36": "Yüzüklerin Efendisi ve Hobbit üçlemesi.",
   "m_1ddd7135a1e9ee": "Puan rozetleri",
   "m_1ddd942303a787": "Kaynak boyutu kaydedilmedi",
@@ -11191,7 +11189,6 @@
   "m_1e0a29a111a546": "Bu derlemede kullanılamaz.",
   "m_1e0cd19e750c93": "Ev medyası",
   "m_1e0e0ba816915f": "Önizleme zamanı",
-  "m_1e0ec5107ed045": "Ayar sürümü",
   "m_1e0f9a8eef04d1": {
     "one": "Son kaydedilen içe aktarmada {count} kanal",
     "other": "Son kaydedilen içe aktarmada {count} kanal"

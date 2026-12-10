@@ -184,7 +184,7 @@ export function Backups() {
                   <SettingsRow
                     title={t("Leave out Live TV media")}
                     description={t(
-                      "Automatic backups skip the reels, videos, sounds, images and fonts in your Live TV library, so they are smaller. Restoring one on another server loses that media. Snapshots you create here always include it.",
+                      "Automatic backups skip this media. Manual snapshots include it.",
                     )}
                     control={
                       <Switch
@@ -222,9 +222,6 @@ export function Backups() {
 
             <Section
               title={t("Snapshots")}
-              description={t(
-                "Snapshots hold your settings, database, Live TV media and the key that unlocks saved credentials. Ones kept on this server are readable only by Ether's account; downloads are encrypted with the password below.",
-              )}
               actions={
                 <Button
                   size="sm"

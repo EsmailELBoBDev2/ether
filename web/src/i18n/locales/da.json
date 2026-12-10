@@ -641,7 +641,6 @@
     "other": "Denne nodes ur afviger {count} sekunder fra databaseserverens. Synkroniser uret (NTP) på hver node."
   },
   "m_01d4a7671217a3": "Allerede set",
-  "m_01d4aeea8e4f81": "Rollerne kommer fra denne nodes opstartsindstillinger. Ændr dem i dens udrulning eller indstillingsfil.",
   "m_01d4f66242d042": "Åbn mappe",
   "m_01d5e818a752e3": "Fjern {host}",
   "m_01d669047fb2f6": "Ingen optagelser endnu.",
@@ -4338,7 +4337,6 @@
   "m_0bb1f815379839": "Filmstudier",
   "m_0bb40ff9415a56": "Afsenderadresse",
   "m_0bb4dd40d808f4": "Med Meryl Streep i hovedrollen",
-  "m_0bb5d7c67c168e": "Gem vægt",
   "m_0bb637e4e15308": "Dæmp biograflampen, når en film starter på tv'et i stuen",
   "m_0bb69468e3a103": "Undertekster på et af profilens sprog.",
   "m_0bb6bd95ce51e1": "{start} – {end}",
@@ -5360,6 +5358,7 @@
     "other": "inden for de seneste {count} dage"
   },
   "m_0e88e299d98fe1": "undertekster, der skal brændes ind ({format})",
+  "m_0e8968e3fdf899": "Automatiske sikkerhedskopier udelader disse medier. Manuelle øjebliksbilleder medtager dem.",
   "m_0e89a0b87e4369": "Sløring",
   "m_0e8a5ad762b9d4": "Den hentede opdatering stemte ikke overens med kontrolsummen.",
   "m_0e8b6bad15b11d": "tvunget",
@@ -5748,6 +5747,7 @@
   "m_0f83e98fe4a116": "Kørsel",
   "m_0f84feee3b3f03": "Resultater pr. række",
   "m_0f85dd94958094": "Holde det opdateret",
+  "m_0f873c06ac7089": "Andel af forbindelser til udbydere i forhold til andre noder.",
   "m_0f8895fdd4a45a": "Fra kildefilen",
   "m_0f89490dc13045": "Rækker vist for seere",
   "m_0f89538be32332": "er sand",
@@ -6685,7 +6685,6 @@
   "m_11e1106e131b24": "Mindst ét i hver gruppe",
   "m_11e1af9e846e8a": "Udgivelsesnummerering gemt",
   "m_11e1d9d0614645": "Uploadstørrelse (MiB)",
-  "m_11e225ee1881fb": "Snapshots indeholder dine indstillinger, din database, dine live-tv-medier og nøglen, der låser gemte legitimationsoplysninger op. Dem, der opbevares på denne server, kan kun læses af Ethers konto; downloads krypteres med adgangskoden nedenfor.",
   "m_11e3663e109dad": "Fjern server",
   "m_11e3c9b12971f7": "Biograftrailere",
   "m_11e4c78c367482": "Hold genoptagelsespunkter forvarmet",
@@ -11144,7 +11143,6 @@
   "m_1ddaf3ed14e2a5": "Aldersgrænse",
   "m_1ddc2f6d9cf17f": "Udgivelser for {title}",
   "m_1ddc6eb2aa3316": "Tom kanal",
-  "m_1ddc781a96afd4": "Automatiske sikkerhedskopier springer reels, videoer, lyde, billeder og skrifttyper i dit live-tv-bibliotek over og fylder derfor mindre. Gendanner du en på en anden server, mangler de medier. Snapshots, du opretter her, indeholder dem altid.",
   "m_1ddc7bc5f72e36": "Ringenes Herre og Hobbitten-trilogierne.",
   "m_1ddd7135a1e9ee": "Vurderingsmærker",
   "m_1ddd942303a787": "Kildestørrelse ikke registreret",
@@ -11203,7 +11201,6 @@
   "m_1e0a29a111a546": "Ikke tilgængelig i denne udgave.",
   "m_1e0cd19e750c93": "Hjemmemedier",
   "m_1e0e0ba816915f": "Tid for forhåndsvisning",
-  "m_1e0ec5107ed045": "Indstillingsversion",
   "m_1e0f9a8eef04d1": {
     "one": "{count} kanal i den senest gemte import",
     "other": "{count} kanaler i den senest gemte import"

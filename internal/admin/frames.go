@@ -80,6 +80,34 @@ var consoleScriptPolicy = sync.OnceValue(func() string {
 
 var inlineScript = regexp.MustCompile(`(?is)<script([^>]*)>(.*?)</script>`)
 
+const consoleFrameSources = "frame-src 'self' blob:"
+
+func (h *Handler) allowVelaPreview(w http.ResponseWriter, r *http.Request) {
+	if h.deps.Frontends == nil {
+		return
+	}
+	address := h.velaPlayerAddress(r, func() []string {
+		infos, err := h.deps.Frontends.List(r.Context())
+		if err == nil {
+			for _, info := range infos {
+				if info.Descriptor.ID == "vela" && info.Enabled && info.Status.Mounted && info.Status.WebPlayerReady {
+					return h.presentConnectURLs(r, info).Status.ConnectURLs
+				}
+			}
+		}
+		return nil
+	})
+	u, err := url.Parse(address)
+	if err != nil || u.User != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return
+	}
+	origins, err := frameOrigins([]string{u.Scheme + "://" + u.Host})
+	if err == nil {
+		policy := w.Header().Get("Content-Security-Policy")
+		w.Header().Set("Content-Security-Policy", strings.Replace(policy, consoleFrameSources, consoleFrameSources+" "+origins[0], 1))
+	}
+}
+
 func scriptPolicy(index []byte) string {
 	src := "'self'"
 	for _, m := range inlineScript.FindAllSubmatch(index, -1) {
@@ -91,7 +119,7 @@ func scriptPolicy(index []byte) string {
 	}
 	return "script-src " + src + "; default-src 'self'" +
 		"; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; connect-src 'self'; form-action 'self'" +
-		"; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; media-src 'self' blob: data: https: http:" +
-		"; frame-src 'self' blob: https: http:" +
+		"; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; media-src 'self' blob: data:" +
+		"; " + consoleFrameSources +
 		"; img-src 'self' data: blob: https://image.tmdb.org"
 }

@@ -317,6 +317,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			creditsPtr = &credits
 		}
 	}
+	catalogueTitle := t
 	tmdbRating := t.Rating
 	if hasPlex {
 		t = applyPlexMetaTitle(t, ov.Overlay)
@@ -607,11 +608,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	} else if o.guids {
 		m.GuidLead = externalGuids(t)
 	}
-	if detail {
-		if m.AudienceRating > 0 && m.AudienceRatingImage != "" {
-			m.Rating_ = []model.RatingTag{{Image: m.AudienceRatingImage, Value: m.AudienceRating, Type: "audience"}}
-		}
-	}
+	s.projectRatings(ctx, pr, catalogueTitle, m, ov.Ratings, detail)
 	// PMS sends Image (and, for movies and shows, UltraBlurColors) on
 	// every item, in listings and hubs as well as detail pages.
 	m.Image = s.imageTags(t, show, thumbStamp, artStamp)

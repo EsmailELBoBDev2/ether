@@ -136,11 +136,11 @@ func TestDiscoveryPlexRatingNormalizationAndStickyDismissal(t *testing.T) {
 	ctx := context.Background()
 	db := discoveryDB(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"Response": "True", "Ratings": []map[string]string{{"Source": "Rotten Tomatoes", "Value": "92%"}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"Response": "True", "imdbRating": "8.8", "Ratings": []map[string]string{{"Source": "Rotten Tomatoes", "Value": "92%"}}})
 	}))
 	defer upstream.Close()
 	rs := ratings.New(db, ratings.Options{OMDbBaseURL: upstream.URL})
-	if e := rs.SaveSettings(ctx, ratings.Settings{Enabled: true, Provider: "omdb", APIKey: "owner-key", Critic: "tomatoes", CacheHours: 24}); e != nil {
+	if e := rs.SaveSettings(ctx, ratings.Settings{Enabled: true, Provider: "omdb", APIKey: "owner-key", Critic: "tomatoes", Audience: "imdb", CacheHours: 24}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := rs.Refresh(ctx, &fightClub); e != nil {
@@ -149,9 +149,14 @@ func TestDiscoveryPlexRatingNormalizationAndStickyDismissal(t *testing.T) {
 	personal := personalize.NewDiscovery(db, f.catalog, f.srv.state(), nil)
 	f.srv.setDiscovery((&discovery.Features{Ratings: rs, Personal: personal}).Frontend())
 	pr := &Request{User: &core.User{ID: 1, IsOwner: true}}
-	md := f.srv.metadata(ctx, pr, &fightClub, renderOpts{})
-	if md.Rating != 9.2 || md.RatingImage != "rottentomatoes://image.rating.ripe" {
-		t.Fatalf("rating/icon %.1f %s", md.Rating, md.RatingImage)
+	title := fightClub
+	title.Rating, title.VoteCount = 8.4, 100
+	for _, detail := range []bool{false, true} {
+		md := f.srv.metadata(ctx, pr, &title, renderOpts{detail: detail})
+		if md.Rating != 9.2 || md.RatingImage != "rottentomatoes://image.rating.ripe" ||
+			md.AudienceRating != 8.8 || md.AudienceRatingImage != "imdb://image.rating" || len(md.Rating_) != 3 {
+			t.Fatalf("detail=%v: attributes %.1f %s / %.1f %s, Rating %+v", detail, md.Rating, md.RatingImage, md.AudienceRating, md.AudienceRatingImage, md.Rating_)
+		}
 	}
 	if e := f.srv.discoveryRemoveContinue(ctx, pr, fightClub.Key); e != nil {
 		t.Fatal(e)

@@ -2163,7 +2163,6 @@ func (s *Server) onDeckItems(ctx context.Context, pr *Request, items []frontend.
 	for i := range md {
 		md[i].Guid = nil
 		md[i].GuidLead = nil
-		md[i].Rating_ = nil
 		md[i].Producer = nil
 		md[i].SetOnDeckOrder()
 		md[i].AllowSync = model.Ptr(s.downloadsAllowed(pr.User) && isPlayable(frontend.MediaType(md[i].Type)))

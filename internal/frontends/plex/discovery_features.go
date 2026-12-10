@@ -3,7 +3,6 @@ package plex
 import (
 	"context"
 	"encoding/base64"
-	"math"
 	"net/http"
 	"strings"
 
@@ -255,51 +254,6 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 		if !hasLogo && selected.LogoVersion != "" {
 			m.Image = append(m.Image, model.Image{Alt: m.Title, Type: "clearLogo", URL: discoveryArtworkURL(t.Key, "logo", selected.LogoVersion, pr.Language)})
 		}
-	}
-	if d.Ratings != nil && (t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow) {
-		bs, e := d.Ratings.Cached(ctx, t)
-		cfg, ce := d.Ratings.Settings(ctx)
-		if e == nil && ce == nil && cfg.Enabled {
-			d.Ratings.Queue(*t)
-			if cfg.Audience != "" && cfg.Audience != "none" && cfg.Missing == "tmdb" {
-				m.AudienceRating, m.AudienceRatingImage = 0, ""
-				if t.VoteCount > 0 && t.Rating > 0 && t.Rating <= 10 {
-					m.AudienceRating, m.AudienceRatingImage = math.Round(t.Rating*10)/10, "themoviedb://image.rating"
-				}
-			}
-			if cfg.Audience == "none" || (cfg.Audience != "" && cfg.Missing == "none") {
-				m.AudienceRating, m.AudienceRatingImage = 0, ""
-			}
-			if cfg.Critic != "" && cfg.Critic != "none" && cfg.Missing == "tmdb" {
-				m.Rating, m.RatingImage = 0, ""
-				if t.VoteCount > 0 && t.Rating > 0 && t.Rating <= 10 {
-					m.Rating, m.RatingImage = math.Round(t.Rating*10)/10, "themoviedb://image.rating"
-				}
-			}
-			if cfg.Critic == "none" || (cfg.Critic != "" && cfg.Missing == "none") {
-				m.Rating, m.RatingImage = 0, ""
-			}
-			for _, b := range bs {
-				if b.Source == cfg.Critic && b.Image != "" {
-					m.Rating = b.Value
-					m.RatingImage = b.Image
-				}
-				if b.Source == cfg.Audience && b.Image != "" {
-					m.AudienceRating = b.Value
-					m.AudienceRatingImage = b.Image
-				}
-			}
-		}
-		if e == nil && ce == nil && cfg.Enabled && (len(bs) > 0 || cfg.Audience == "none" || cfg.Missing != "") && len(m.Rating_) > 0 {
-			m.Rating_ = nil
-			if m.RatingImage != "" {
-				m.Rating_ = append(m.Rating_, model.RatingTag{Type: "critic", Image: m.RatingImage, Value: m.Rating})
-			}
-			if m.AudienceRatingImage != "" {
-				m.Rating_ = append(m.Rating_, model.RatingTag{Type: "audience", Image: m.AudienceRatingImage, Value: m.AudienceRating})
-			}
-		}
-
 	}
 	if d.LLM != nil && d.Watchlist != nil && (t.Type == frontend.TypeSeason || t.Type == frontend.TypeEpisode) {
 		if d.Watchlist.RecapsEnabled(ctx) {

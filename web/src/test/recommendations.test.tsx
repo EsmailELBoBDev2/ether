@@ -279,8 +279,13 @@ describe("Recommendations designer", () => {
     expect(picker).toHaveFocus();
     fireEvent.change(picker, { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    const row = await screen.findByRole("region", { name: "#3: Continue Watching" }, WAIT);
+    expect(row).toBeVisible();
+    fireEvent.click(within(row).getByRole("button", { name: "Edit Continue Watching" }));
     expect(
-      await screen.findByRole("region", { name: "#3: Continue Watching" }, WAIT),
+      await screen.findByText(
+        "Some Plex apps show Continue Watching first, even when you move it here.",
+      ),
     ).toBeVisible();
   });
 

@@ -110,7 +110,7 @@ type ViewerReleaseReportedPayload struct {
 	ReleaseName string `json:"releaseName,omitempty" event:"label=Release Name;desc=Release name when known;example=The.Matrix.1999.1080p.BluRay"`
 	Reason      string `json:"reason" event:"label=Reason;desc=Why the viewer reported it;enum=fake|wrong_audio|out_of_sync|broken|other;example=out_of_sync"`
 	Note        string `json:"note,omitempty" event:"label=Note;desc=Optional note from the viewer;pii;example=Audio is two seconds late"`
-	LinkURL     string `json:"linkUrl,omitempty" event:"label=Link;desc=Activity Reports page in the console;example=https://ether.example/ether/activity/reports"`
+	LinkURL     string `json:"linkUrl,omitempty" event:"label=Link;desc=The report on the console's Problems page;example=https://ether.example/ether/problems/P-12"`
 }
 
 func init() {
@@ -255,7 +255,7 @@ func RegisterViewerSchemas(r *Registry) {
 			ReleaseName: "The.Matrix.1999.1080p.BluRay",
 			Reason:      "out_of_sync",
 			Note:        "Audio is two seconds late",
-			LinkURL:     "https://ether.example/ether/activity/reports",
+			LinkURL:     "https://ether.example/ether/problems/P-12",
 		},
 	})
 }

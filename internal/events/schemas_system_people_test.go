@@ -78,7 +78,7 @@ func TestSystemPeopleBuiltinSchemasComplete(t *testing.T) {
 		{EventClusterDatabaseUnavailable, "cluster", true, nil, nil},
 		{EventClusterDatabaseRecovered, "cluster", false, nil, nil},
 
-		// System (11)
+		// System (12)
 		{EventSystemServerStarted, "system", false, []string{"server.started"}, nil},
 		{EventSystemServerStopping, "system", false, []string{"server.stopping"}, nil},
 		{EventSystemServerCrashed, "system", true, []string{"server.crash"}, nil},
@@ -90,6 +90,7 @@ func TestSystemPeopleBuiltinSchemasComplete(t *testing.T) {
 		{EventSystemBackupCompleted, "system", false, nil, nil},
 		{EventSystemBackupFailed, "system", true, []string{"backup.failed"}, nil},
 		{EventSystemDiskLow, "system", true, nil, nil},
+		{EventSystemProblemOpened, "system", false, []string{"problem.opened"}, nil},
 
 		// Flows (4)
 		{EventFlowsRunFailed, "flows", false, nil, nil},
@@ -187,8 +188,8 @@ func TestSystemPeopleSchemasPublishThroughBus(t *testing.T) {
 			count++
 		}
 	}
-	if count != 63 {
-		t.Fatalf("published %d domain events, want 63", count)
+	if count != 64 {
+		t.Fatalf("published %d domain events, want 64", count)
 	}
 	for _, d := range domains {
 		for _, s := range reg.ListByDomain(d) {

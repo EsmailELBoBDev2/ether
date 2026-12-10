@@ -181,7 +181,7 @@ describe("Notification setup", () => {
       "pushover",
       "mqtt",
     ]);
-    expect(events).toHaveLength(23);
+    expect(events).toHaveLength(24);
 
     const pluginDescriptor: Descriptor<ChannelKindMeta> = {
       kind: "channelKind",

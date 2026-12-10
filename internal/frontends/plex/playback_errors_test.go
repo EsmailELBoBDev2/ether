@@ -169,7 +169,7 @@ func TestPlaybackMessageKeepsTheCausePrivate(t *testing.T) {
 		{"sent to download", errors.Join(notCached("a"), fmt.Errorf("%q: %w", "b", core.ErrDownloadQueued)), "Getting playback ready…"},
 		{"queued at TorBox behind active downloads", &core.UncachedError{Err: &core.DownloadQueuedError{Provider: "TorBox", ActiveDownloads: 3, Err: core.ErrDownloadQueued}}, "Getting playback ready…"},
 		{"preparing queued plugin release", &core.PreparingError{RetryAfter: 5 * time.Second, Err: &core.UncachedError{Err: core.ErrDownloadQueued}}, "Getting playback ready…"},
-		{"stream limit", core.ErrStreamLimit, msgPlayFailed},
+		{"stream limit", core.ErrStreamLimit, "Too many streams are playing right now. Stop one to watch this."},
 		{"cached-only", &core.UncachedError{Err: notCached("a"), CachedOnly: true}, msgPlayFailed},
 		{"cached-only, Usenet found nothing", &core.UncachedError{Err: notCached("a"), CachedOnly: true, Usenet: core.UsenetNone}, msgPlayFailed},
 		{"cached-only, Usenet releases broken", fmt.Errorf("%w (last failure: x)", &core.UncachedError{Err: notCached("a"), CachedOnly: true, Usenet: core.UsenetFailed}), msgPlayFailed},

@@ -25,13 +25,16 @@ func TestViewerPlaybackErrorsKeepDiagnosticsPrivate(t *testing.T) {
 		{&core.IndexerBudgetError{Names: []string{"PrivateSource"}, Cause: core.ErrBudgetExhausted}, 429, false},
 		{&core.IndexersPausedError{Names: []string{"PrivateSource"}}, 503, false},
 		{&core.DebridThrottleError{Provider: "PrivateSource"}, 429, false},
-		{&core.ServerStreamLimitError{Limit: 10, UsenetConnectionsPerStream: 30}, 429, false},
 		{&core.PinnedReleaseError{Release: "PrivateSource", Reason: "private diagnostics"}, 422, true},
 		{&core.PickedVersionError{Uncached: true}, 409, true},
 		{core.ErrReleaseIdentity, 422, true},
 		{core.ErrKindCandidatesRejected, 422, false},
 	}
 	for i, locale := range languages {
+		code, status, message := PlaybackSourceProblem(&core.ServerStreamLimitError{Limit: 10, UsenetConnectionsPerStream: 30}, locale)
+		if code != PlaybackCapacityCode || status != 429 || message != viewerPlaybackText[i].streamLimit || message == viewerPlaybackText[i].unavailable {
+			t.Errorf("%s stream cap: got %s %d %q", locale, code, status, message)
+		}
 		for _, tc := range cases {
 			_, status, got := PlaybackSourceProblem(tc.err, locale)
 			expected := viewerPlaybackText[i].unavailable

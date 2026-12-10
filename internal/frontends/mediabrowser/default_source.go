@@ -43,7 +43,12 @@ func (i *instance) defaultMediaSource(r *http.Request, viewer *frontend.Viewer, 
 	source = i.mediaSourceDTO(id, media)
 	source["SupportsDirectPlay"], source["SupportsDirectStream"], source["SupportsTranscoding"] = plan.DirectPlay, plan.DirectStream, plan.Transcoding
 	if i.protocol == "jellyfin" {
-		offerJellyfinStatic(source, planReq.Intent.Options)
+		if !caps.AndroidMobile(capability.Client) {
+			offerJellyfinStatic(source, planReq.Intent.Options)
+		} else {
+			// Findroid builds its /Videos/.../stream URL for File sources.
+			source["Protocol"], source["IsRemote"] = "File", false
+		}
 	}
 	if plan.DirectPlay || plan.DirectStream {
 		if path := i.lazySourceURL(r, credential, planReq); path != "" {

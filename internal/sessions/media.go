@@ -63,6 +63,10 @@ func (b *Broker) mintEncoderInput(ctx context.Context, playID string) (core.Enco
 	return inputs.ReserveEncoderInput(ctx, playID, source)
 }
 
+func androidMediaBrowser(c core.ClientCaps) bool {
+	return (c.Protocol == "jellyfin" || c.Protocol == "emby") && caps.AndroidMobile(c)
+}
+
 func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id string, req frontend.StreamRequest) (_ string, streamErr error) {
 	if (req.AudioStream != nil || req.SubtitleStream != nil) && req.Format != frontend.StreamHLS && req.Format != frontend.StreamDASH {
 		return "", core.ErrNotAvailable
@@ -174,6 +178,16 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			return b.replanLive(ctx, viewer, s, *req.MaxHeight)
 		}
 		return path + "live/index.m3u8", nil
+	}
+	// Android clients can request the legacy static URL even when playback
+	// planning found that the original needs video conversion. Return a
+	// progressive stream in that case, using the same delivery checks.
+	encodeStaticVideo := false
+	if req.Format == frontend.StreamDirect && androidMediaBrowser(s.caps) {
+		if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil && s.decision.EncodesVideo(ps.Info) {
+			encodeStaticVideo = true
+			req.Format = frontend.StreamHTTP
+		}
 	}
 	if req.Format == frontend.StreamDirect {
 		// Infuse Static=true is Jellyfin DirectStream: serve the original
@@ -361,7 +375,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	} else if req.Format == frontend.StreamHTTP {
 		proto = core.ProtocolHTTP
 		var allowed bool
-		dec, allowed = b.httpOutputDecision(ps, s.caps, s.opts, s.allowTranscoding, dec)
+		opts := s.opts
+		if encodeStaticVideo {
+			opts.DirectStream = false
+		}
+		dec, allowed = b.httpOutputDecision(ps, s.caps, opts, s.allowTranscoding, dec)
 		if !allowed {
 			if !s.live && b.videoOff(s.caps) && decisionEncodesVideo(dec, ps.Info) {
 				return "", &frontend.NoCompatiblePathError{

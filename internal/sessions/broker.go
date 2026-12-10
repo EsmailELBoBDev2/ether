@@ -1537,6 +1537,11 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		playbackID = id
 	}
 	session := frontend.Session{StaticRead: p.request.Caps.StaticRead, ID: id, MediaPath: "/sessions/media/" + id + "/" + grant + "/file", Protocol: req.Protocol, ViewerID: v.ID, Device: p.request.Device, Item: p.request.Item, StartedAt: b.deps.Now(), PlayMethod: playMethod(p.decision.Kind)}
+	// A legacy static alias can reuse MediaPath without calling StartStream.
+	// Leave it unset until an appropriate output is started.
+	if androidMediaBrowser(p.request.Caps) && p.decision.EncodesVideo(ps.Info) {
+		session.MediaPath = ""
+	}
 	if req.Protocol == "silo" {
 		session.ClientSessionID = p.request.Intent.ClientSessionID
 	}

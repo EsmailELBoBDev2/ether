@@ -512,10 +512,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, livetv, app/qualityupgrade, artwork/service, auth, backup, debrid, experience, handles/capability, identity, migrate, playback, playbackcontinuity, placement, plexwatch, pluginitems, sessions]
+        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, livetv, artwork/service, auth, backup, debrid, experience, handles/capability, identity, migrate, playback, playbackcontinuity, placement, plexwatch, pluginitems, sessions]
         include:
           # Each app shard has its own PostgreSQL service and keeps the
-          # 20-minute package cap. The migration matrix is covered by app-p.
+          # 20-minute package cap. These filters also partition app subpackages.
+          # The migration matrix is covered by app-p.
           - package: app
             shard: app-1
             run: '^Test[A-F]'
@@ -556,13 +557,13 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Cache pinned ffmpeg
-        if: matrix.package == 'app' || startsWith(matrix.package, 'app/')
+        if: matrix.package == 'app'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: dist/ffmpeg/linux-amd64
           key: ffmpeg-linux-amd64-${{ hashFiles('packaging/ffmpeg.lock.json') }}
       - name: Stage pinned ffmpeg/ffprobe
-        if: matrix.package == 'app' || startsWith(matrix.package, 'app/')
+        if: matrix.package == 'app'
         run: |
           bash scripts/fetch-ffmpeg.sh linux-amd64
           staged="$GITHUB_WORKSPACE/dist/ffmpeg/linux-amd64"

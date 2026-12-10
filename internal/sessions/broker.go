@@ -288,6 +288,7 @@ type retiredSession struct {
 // Broker coordinates playback admission for every protocol, including Plex.
 type Broker struct {
 	discTitles       map[discTitleKey]discTitle
+	discReleaseFacts map[discReleaseKey]discTitle
 	discBDJ          map[discReleaseKey]time.Time
 	timelineReserved int
 	timelineEffects  []timelineEffect

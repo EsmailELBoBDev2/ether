@@ -12378,5 +12378,7 @@
     "many": "{count} plantillas",
     "one": "{count} plantilla",
     "other": "{count} plantillas"
-  }
+  },
+  "m_07d3541dc5e249": "El acceso a la red está desactivado en esta vista previa.",
+  "m_19a1dc6081b5c6": "Vuelve a revisar este complemento antes de instalarlo."
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/kit"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
@@ -1188,7 +1189,7 @@ func (h *devHost) CallHost(ctx context.Context, name string, raw json.RawMessage
 	if h.offline {
 		switch name {
 		case "http.fetch", "http.fetchMany", "addon.get", "ai.complete":
-			return nil, wasm.Forbidden("Network access is unavailable in previews started by Ask Ether.")
+			return nil, wasm.Forbidden(extend.T("Network access is off in this preview.").Source)
 		}
 	}
 	var args []json.RawMessage

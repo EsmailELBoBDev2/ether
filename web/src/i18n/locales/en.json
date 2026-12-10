@@ -12126,5 +12126,7 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} template",
     "other": "{count} templates"
-  }
+  },
+  "m_07d3541dc5e249": "Network access is off in this preview.",
+  "m_19a1dc6081b5c6": "Review this plugin again before installing it."
 }

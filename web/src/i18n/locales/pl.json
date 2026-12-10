@@ -12665,5 +12665,7 @@
     "many": "{count} szablonów",
     "one": "{count} szablon",
     "other": "{count} szablonów"
-  }
+  },
+  "m_07d3541dc5e249": "W tym podglądzie dostęp do sieci jest wyłączony.",
+  "m_19a1dc6081b5c6": "Sprawdź ponownie tę wtyczkę przed jej zainstalowaniem."
 }

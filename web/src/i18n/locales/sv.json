@@ -12105,5 +12105,7 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} mall",
     "other": "{count} mallar"
-  }
+  },
+  "m_07d3541dc5e249": "Nätverksåtkomst är avstängd i den här förhandsvisningen.",
+  "m_19a1dc6081b5c6": "Granska det här tillägget igen innan du installerar det."
 }

@@ -907,6 +907,8 @@ func pluginShadowReportTool(deps ToolDeps) tools.Tool {
 	}
 }
 
+const pluginReviewAgain = "Review this plugin again before installing it."
+
 func pluginInstallTool(deps ToolDeps) tools.Tool {
 	schema := json.RawMessage(`{
 		"type": "object",
@@ -964,7 +966,7 @@ func pluginInstallTool(deps ToolDeps) tools.Tool {
 			replaying := tools.IsApprovalReplay(ctx)
 			fingerprint, _ := input["reviewFingerprint"].(string)
 			if replaying && fingerprint == "" {
-				return tools.Result{}, tools.Userf("Ask Ether to review this plugin again before installing it.")
+				return tools.Result{}, tools.Userf("%s", pluginReviewAgain)
 			}
 			rawURL, err := optString(input, "url", 2048)
 			if err != nil {
@@ -1020,7 +1022,7 @@ func pluginInstallTool(deps ToolDeps) tools.Tool {
 			}
 			current := fmt.Sprintf("%x", sha256.Sum256(review))
 			if replaying && fingerprint != current {
-				return tools.Result{}, tools.Userf("This plugin changed after the review. Ask Ether to review it again before installing it.")
+				return tools.Result{}, tools.Userf("%s", pluginReviewAgain)
 			}
 			proposalInput := maps.Clone(input)
 			proposalInput["reviewFingerprint"] = current

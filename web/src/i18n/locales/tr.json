@@ -12093,5 +12093,7 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} şablon",
     "other": "{count} şablon"
-  }
+  },
+  "m_07d3541dc5e249": "Bu önizlemede ağ erişimi kapalıdır.",
+  "m_19a1dc6081b5c6": "Bu eklentiyi yüklemeden önce yeniden inceleyin."
 }

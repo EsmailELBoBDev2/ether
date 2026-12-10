@@ -143,6 +143,12 @@ func TestCombinedHomeMergesMixedRow(t *testing.T) {
 			want:    []string{"Trending Today"},
 		},
 		{
+			name:    "Plex Web named directory with no pins",
+			first:   "/hubs/promoted?contentDirectoryID=2&pinnedContentDirectoryID=&excludeContinueWatching=1&count=12",
+			headers: []string{"X-Plex-Product", "Plex Web"},
+			want:    []string{"Trending Today"},
+		},
+		{
 			name:    "Android TV one pin",
 			first:   "/hubs/promoted?contentDirectoryID=2&pinnedContentDirectoryID=2&excludeContinueWatching=1&count=12",
 			headers: []string{"X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android"},

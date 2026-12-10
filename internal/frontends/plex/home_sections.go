@@ -684,7 +684,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 	}
 	if promotedOnly && perDirectory && len(allowedSecs) == 1 && !wantPlaylists &&
-		rawPinned == "" && plexWebClient(pr) {
+		!pinIndependentHome && rawPinned == "" && plexWebClient(pr) {
 		b := s.buildSectionHubs(r, allowedSecs[0], false)
 		if selected != nil {
 			rows := b.mc.Hub[:0]

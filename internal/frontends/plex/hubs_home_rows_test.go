@@ -401,7 +401,8 @@ func (r designerHomeRecommender) HomeRowPinnedPosition(ctx context.Context, u *c
 func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 	f := newFixture()
 	defer f.srv.Close()
-	f.state.set(ownerUser.ID, core.WatchStatus{Key: fightClub.Key, ViewOffset: 60_000, LastViewedAt: fixedNow})
+	resume := core.WatchStatus{Key: fightClub.Key, ViewOffset: time.Minute, LastViewedAt: fixedNow}
+	f.state.set(ownerUser.ID, resume)
 	engine, err := personalize.New(personalize.Options{DB: discoveryDB(t), Catalog: f.catalog, State: f.srv.state(), RefreshEvery: -1, FlushEvery: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -463,8 +464,8 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 		row := envelope.MediaContainer.Hub[1]
 		if row.Style != "shelf" || row.Type != "mixed" || row.Context != "hub."+movedContinueHubID ||
 			row.Key != movedContinueItemURL || len(row.Metadata) != 1 ||
-			row.Metadata[0].RatingKey != fightClub.Key.String() || row.Metadata[0].ViewOffset != 60_000 {
-			t.Fatalf("%s reordered shelf = %+v", product, row)
+			row.Metadata[0].RatingKey != fightClub.Key.String() || row.Metadata[0].ViewOffset != resume.ViewOffset.Milliseconds() {
+			t.Fatalf("%s did not return the ordinary shelf with the expected resume card", product)
 		}
 		if got := hubIDs(t, f.get(t, "/hubs/continueWatching?contentDirectoryID=1", headers...).Body.Bytes()); !slices.Equal(got, []string{"continueWatching"}) {
 			t.Errorf("%s dedicated refresh hubs = %v", product, got)
@@ -488,7 +489,7 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 	if _, err = engine.SavePage(t.Context(), page); err != nil {
 		t.Fatal(err)
 	}
-	f.state.set(ownerUser.ID, core.WatchStatus{Key: fightClub.Key, ViewOffset: 60_000, LastViewedAt: fixedNow})
+	f.state.set(ownerUser.ID, resume)
 	for _, product := range products {
 		headers := []string{"Accept", "application/json", "X-Plex-Product", product}
 		home := projection + "&pinnedContentDirectoryID=1,2&count=20"

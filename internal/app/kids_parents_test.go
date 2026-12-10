@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +69,6 @@ func newParentsFixture(t *testing.T) *parentsFixture {
 	return f
 }
 
-func itoa(id int64) string { return strconv.FormatInt(id, 10) }
 
 func (f *parentsFixture) ownerCall(method, path, body string) *httptest.ResponseRecorder {
 	f.t.Helper()

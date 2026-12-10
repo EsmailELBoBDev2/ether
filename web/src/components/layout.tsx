@@ -1,4 +1,4 @@
-import { PageContainer, SubtabNav as AppKitSubtabNav, cn } from "@braedonsaunders/appkit-ui";
+import { SubtabNav as AppKitSubtabNav, cn } from "@braedonsaunders/appkit-ui";
 import { useRef, type ReactNode, type ComponentProps, type RefObject } from "react";
 import { OverflowTabs } from "./OverflowTabs";
 import { useNavigate, useParams } from "react-router-dom";
@@ -10,6 +10,86 @@ export interface PageTab {
   key: string;
   label: string;
   count?: number;
+}
+
+// Keep the header and page content aligned across both scrolling and split pages.
+export const pageGutters = "mx-auto w-full max-w-(--breakpoint-2xl) px-4 sm:px-6";
+
+export function PageShell({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={cn("reveal flex min-h-0 min-w-0 flex-1 flex-col bg-bg", className)}>
+      {children}
+    </div>
+  );
+}
+
+export function PageBand({
+  title,
+  leading,
+  titleIcon,
+  subtitle,
+  actions,
+  status,
+  tabs,
+}: {
+  title: string;
+  leading?: ReactNode;
+  titleIcon?: ReactNode;
+  subtitle?: ReactNode;
+  actions?: ReactNode;
+  status?: ReactNode;
+  tabs?: ReactNode;
+}) {
+  return (
+    <div className="shrink-0 border-b border-border bg-surface">
+      <div className={cn(pageGutters, "space-y-2")}>
+        <header className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3">
+          <div className="flex min-w-0 flex-[1_1_12rem] items-center gap-2">
+            {leading ? <div className="shrink-0">{leading}</div> : null}
+            <div className="min-w-0 space-y-1">
+              <h1 className="flex items-center gap-2 text-xl font-semibold text-fg sm:text-2xl">
+                {titleIcon}
+                <span className="truncate">{title}</span>
+              </h1>
+              {subtitle ? <p className="hidden text-sm text-fg-muted sm:block">{subtitle}</p> : null}
+            </div>
+          </div>
+          {actions ? (
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:ml-auto sm:justify-end">
+              {actions}
+            </div>
+          ) : null}
+        </header>
+        {status}
+        {tabs}
+      </div>
+    </div>
+  );
+}
+
+/** The primary tab row, shared by scrolling pages and fixed workspaces. */
+export function PageTabBar({
+  actions,
+  onSelect,
+  ...props
+}: ComponentProps<typeof OverflowTabs> & { actions?: ReactNode }) {
+  const root = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={root} className="flex flex-wrap items-end gap-x-4 gap-y-2">
+      <div className="min-w-[min(100%,14rem)] flex-1">
+        <OverflowTabs {...props} onSelect={(key) => keepScroll(root, () => onSelect(key))} />
+      </div>
+      {actions ? (
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2 pb-2">{actions}</div>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -64,77 +144,47 @@ export function DomainPage({
   fit?: boolean;
 }) {
   const navigate = useNavigate();
-  const tabsRoot = useRef<HTMLDivElement>(null);
   const activeKey = active ?? tabs?.[0]?.key;
   const activeTabLabel =
     tabs && tabs.length > 1 && activeKey && activeKey !== "overview" && activeKey !== "flows"
       ? tabs.find((x) => x.key === activeKey)?.label
       : undefined;
   useFallbackDocumentTitle([title, activeTabLabel]);
-  const head = (
-    <>
-      <div className="space-y-2">
-        <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:items-end sm:gap-x-4">
-          <div className="min-w-0 flex-[1_1_12rem] space-y-1">
-            <h1 className="truncate text-xl font-semibold text-fg sm:text-2xl">{title}</h1>
-            {description ? (
-              <p className="hidden text-sm text-fg-muted sm:block">{description}</p>
-            ) : null}
-          </div>
-          {actions ? (
-            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:ml-auto sm:justify-end">
-              {actions}
-            </div>
-          ) : null}
-        </header>
-      </div>
-      <SavedConfigWarnings />
-      {status}
-      {tabs && tabs.length > 1 ? (
-        <div
-          ref={tabsRoot}
-          className="flex flex-wrap items-end gap-x-4 gap-y-2 border-b border-border"
-        >
-          {/* Narrow screens wrap the tab actions onto their own line before the tabs collapse. */}
-          <div className="min-w-[min(100%,14rem)] flex-1">
-            <OverflowTabs
-              ariaLabel={t("{page} sections", { page: title })}
-              active={active ?? tabs[0]!.key}
-              onSelect={(key) =>
-                keepScroll(tabsRoot, () => navigate(tabHref?.(key) ?? `${base}/${key}`))
-              }
-              tabs={tabs.map((x) => ({ key: x.key, label: x.label, count: x.count }))}
-            />
-          </div>
-          {tabActions ? (
-            <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2 pb-2">
-              {tabActions}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-    </>
-  );
-  if (fit) {
-    return (
-      <div className="app-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <div
-          className={cn(
-            "reveal mx-auto flex w-full max-w-(--breakpoint-2xl) flex-1 flex-col gap-6 p-4 sm:p-6 lg:min-h-0",
-            className,
-          )}
-        >
-          {head}
-          <div className="flex flex-1 flex-col lg:min-h-0">{children}</div>
-        </div>
-      </div>
-    );
-  }
   return (
-    <PageContainer className={cn("space-y-6", className)}>
-      {head}
-      <div className="space-y-6 pb-4">{children}</div>
-    </PageContainer>
+    <PageShell className="app-scroll overflow-y-auto">
+      <PageBand
+        title={title}
+        subtitle={description}
+        actions={actions}
+        status={
+          <>
+            <SavedConfigWarnings />
+            {status}
+          </>
+        }
+        tabs={
+          tabs && tabs.length > 1 ? (
+            <PageTabBar
+              ariaLabel={t("{page} sections", { page: title })}
+              active={activeKey!}
+              onSelect={(key) => navigate(tabHref?.(key) ?? `${base}/${key}`)}
+              tabs={tabs}
+              actions={tabActions}
+            />
+          ) : null
+        }
+      />
+      <div
+        className={cn(
+          pageGutters,
+          "py-4 sm:py-6",
+          fit ? "flex flex-1 flex-col lg:min-h-0" : "space-y-6 pb-8 sm:pb-10",
+          className,
+        )}
+      >
+        {children}
+      </div>
+    </PageShell>
   );
 }
 

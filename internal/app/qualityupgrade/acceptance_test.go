@@ -542,6 +542,7 @@ func seedV0320Fixture(t *testing.T, dir string) fixtureIDs {
 		"availability": map[string]any{
 			"monitor": false,
 		},
+		"markers": map[string]any{"theIntroDb": false},
 		"frontends": map[string]any{
 			"plex":     map[string]any{"enabled": true},
 			"vela":     map[string]any{"enabled": true},

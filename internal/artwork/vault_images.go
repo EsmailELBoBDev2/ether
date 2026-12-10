@@ -74,9 +74,6 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 		}
 	}
 	n, _ := strconv.Atoi(strings.TrimPrefix(strings.TrimPrefix(size, "w"), "h"))
-	fetch := func(size string) ([]byte, string, error) {
-		return im.getImmutableURL(ctx, size+path, im.o.HTTPClient, im.o.ImageURL(path, size))
-	}
 	// A working master cached before this change may contain any CDN
 	// rendition. Only the size-specific cache keys guarantee provenance.
 	masterWidth, _ := strconv.Atoi(masterSize[1:])

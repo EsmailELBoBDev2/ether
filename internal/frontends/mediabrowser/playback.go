@@ -726,13 +726,14 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			audioOnly := channel == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 			staticVideo := i.protocol == "jellyfin" && strings.EqualFold(product, "Findroid") && channel == "" && plan.Media.Video() != nil
 			if channel != "" || (plan.Decision.Kind != "directplay" && ((i.protocol == "jellyfin" && intent.DeclaredCaps) || plan.Decision.Kind != "copy" || !plan.Decision.AudioCopy)) {
-				if plan.HTTP && (!plan.HLS || staticVideo && !plan.Decision.AudioCopy || audioOnly && !mbIsHLSContainer(plan.Decision.Container)) {
+				staticAudioConversion := staticVideo && !intent.DeclaredCaps && !plan.Decision.AudioCopy
+				if plan.HTTP && (!plan.HLS || staticAudioConversion || audioOnly && !mbIsHLSContainer(plan.Decision.Container)) {
 					format = frontend.StreamHTTP
 				} else {
 					format = frontend.StreamHLS
 				}
 			}
-			if adaptiveHLS && plan.Media.Video() != nil && plan.HLS && format != frontend.StreamHTTP {
+			if adaptiveHLS && plan.Media.Video() != nil && plan.HLS {
 				format = frontend.StreamHLS
 			}
 			// The progressive client requires an active playback demuxer. A

@@ -87,7 +87,9 @@ export function ProblemDrawer({
     if (id) void problem.reload();
   });
   const p = problem.data && problem.data.id === id ? problem.data : null;
-  const llmReady = useLanguageModelReady(Boolean(id) && canChange);
+  const llmConfigured = useLanguageModelReady(Boolean(id) && canChange);
+  const [aiUnavailable, setAiUnavailable] = useState(false);
+  const llmReady = llmConfigured && !aiUnavailable;
   const [busy, setBusy] = useState("");
   const [explanation, setExplanation] = useState("");
   useEffect(() => setExplanation(""), [id]);
@@ -128,6 +130,7 @@ export function ProblemDrawer({
       setExplanation(r.text);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
+        setAiUnavailable(true);
         toast.error(t("No language model is set up"));
       } else {
         toast.error(t("Couldn't explain this problem"), { description: errorMessage(e) });

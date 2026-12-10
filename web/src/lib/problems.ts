@@ -91,7 +91,8 @@ export const problemsApi = {
     }
     return apiFetch<ProblemList>(`/problems?${query}`, { signal });
   },
-  get: (id: string, signal?: AbortSignal) => apiFetch<Problem>(`/problems/${enc(id)}`, { signal }),
+  get: (id: string, signal?: AbortSignal) =>
+    apiFetch<Problem>(`/problems/${enc(id)}`, { signal }).then(normalizeProblem),
   summary: (signal?: AbortSignal) => apiFetch<ProblemCounts>("/problems/summary", { signal }),
   resolve: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/resolve`, { method: "POST" }),
   reopen: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/reopen`, { method: "POST" }),
@@ -103,6 +104,23 @@ export const problemsApi = {
   runFix: (fix: ProblemFix) =>
     apiFetch<unknown>(fix.href.replace(/^\/ether\/api(?=\/)/, ""), { method: "POST" }),
 };
+
+/** Empty lists may arrive as null; the drawer reads them as lists. */
+export function normalizeProblem(p: Problem): Problem {
+  const detail = p.affectedDetail ?? { viewers: [], devices: [], titles: [] };
+  return {
+    ...p,
+    alreadyDone: p.alreadyDone ?? [],
+    fixes: p.fixes ?? [],
+    timeline: p.timeline ?? [],
+    affected: p.affected ?? { viewers: 0, devices: 0, plays: 0 },
+    affectedDetail: {
+      viewers: detail.viewers ?? [],
+      devices: detail.devices ?? [],
+      titles: detail.titles ?? [],
+    },
+  };
+}
 
 /** The health-dot level a severity reads as. */
 export function severityLevel(severity: ProblemSeverity): HealthLevel {

@@ -16,8 +16,8 @@ func TestConsoleDescriptorsRegister(t *testing.T) {
 		t.Fatal(err)
 	}
 	pages := r.List(extend.KindPage)
-	if len(pages) != 25 {
-		t.Fatalf("pages = %d, want 25", len(pages))
+	if len(pages) != 26 {
+		t.Fatalf("pages = %d, want 26", len(pages))
 	}
 	// Sidebar order and grouping.
 	wantNav := []struct{ id, group, route string }{
@@ -30,6 +30,7 @@ func TestConsoleDescriptorsRegister(t *testing.T) {
 		{"apps", "connect", "/apps"}, {"integrations", "connect", "/services"},
 		{"plugins", "connect", "/plugins"},
 		{"notifications", "automate", "/notifications"}, {"flows", "automate", "/flows"},
+		{"problems", "system", "/problems"},
 		{"general", "system", "/server"}, {"cluster", "system", "/cluster"},
 		{"maintenance", "system", "/maintenance"},
 	}
@@ -48,7 +49,7 @@ func TestConsoleDescriptorsRegister(t *testing.T) {
 		"streaming": {"sources", "playback", "releases", "cache"},
 		"connect":   {"apps", "integrations", "plugins"},
 		"automate":  {"notifications", "flows"},
-		"system":    {"general", "cluster", "maintenance"},
+		"system":    {"problems", "general", "cluster", "maintenance"},
 	} {
 		var got []string
 		for _, d := range nav {

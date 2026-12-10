@@ -13,6 +13,7 @@ import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { StatusDot } from "../../components/status";
 import { t, tn } from "../../i18n";
 import { pagedTableLabels, searchSelectLabels } from "../../i18n/appkit-labels";
+import { useLocale } from "../../i18n/react";
 import { errorMessage } from "../../lib/api";
 import { formatDateTime, formatNumber, relativeTime } from "../../lib/format";
 import { useDebouncedValue } from "../../lib/hooks";
@@ -123,6 +124,7 @@ export function ProblemList({
   };
 
   const rows = useMemo(() => (items ?? []).filter((p) => matches(p, filter)), [items, filter]);
+  const locale = useLocale();
   const filterOptions = useMemo(() => {
     const present = new Set((items ?? []).map((p) => problemArea(p.type)));
     return [
@@ -134,7 +136,7 @@ export function ProblemList({
         .filter((area) => present.has(area) || filter === `area:${area}`)
         .map((area) => ({ value: `area:${area}`, label: AREA_LABEL[area], group: t("Area") })),
     ];
-  }, [items, filter]);
+  }, [items, filter, locale]);
 
   return (
     <section aria-label={STATUS_LABEL[status]} className="space-y-3">

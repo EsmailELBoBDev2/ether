@@ -724,7 +724,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 			format := frontend.StreamDirect
 			audioOnly := channel == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
-			staticVideo := i.protocol == "jellyfin" && strings.EqualFold(product, "Findroid") && channel == "" && plan.Media.Video() != nil
+			findroidVideo := i.protocol == "jellyfin" && strings.EqualFold(product, "Findroid") && channel == "" && plan.Media.Video() != nil
 			if channel != "" || (plan.Decision.Kind != "directplay" && ((i.protocol == "jellyfin" && intent.DeclaredCaps) || plan.Decision.Kind != "copy" || !plan.Decision.AudioCopy)) {
 				if plan.HTTP && (!plan.HLS || audioOnly && !mbIsHLSContainer(plan.Decision.Container)) {
 					format = frontend.StreamHTTP
@@ -895,7 +895,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					if i.protocol == "jellyfin" && intent.DeclaredCaps {
 						source["SupportsDirectPlay"] = false
 						source["SupportsDirectStream"] = false
-						if !staticVideo || format != frontend.StreamHTTP {
+						if !findroidVideo || format != frontend.StreamHTTP {
 							source["Protocol"] = "Http"
 						}
 						delete(source, "Path")
@@ -904,7 +904,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					// Findroid 1.2 reads Path for an HTTP source. Its file
 					// source builds a static URL without an .m3u8 suffix, so
 					// ExoPlayer would select the progressive media source.
-					if staticVideo && format == frontend.StreamHLS {
+					if findroidVideo && format == frontend.StreamHLS {
 						if path := i.absoluteMediaURL(r, scopedURL); path != "" {
 							source["Protocol"] = "Http"
 							source["Path"] = path

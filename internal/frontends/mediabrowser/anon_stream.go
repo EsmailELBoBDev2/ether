@@ -548,8 +548,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 		return
 	}
 	adaptiveHLS := queryBool(r, "EnableAdaptiveBitrateStreaming", false)
-	findroidStatic := format == frontend.StreamDirect && i.protocol == "jellyfin" &&
-		strings.EqualFold(access.Device.Client, "Findroid") && queryBool(r, "Static", false)
+	jellyfinStatic := i.protocol == "jellyfin" && queryBool(r, "Static", false)
 	// PlaybackInfo already started this stream. Reuse its direct file or HLS
 	// master instead of calling StartStream again at position 0 (which would
 	// tear down and restart a resumed HLS stream from the beginning).
@@ -558,13 +557,13 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 			if session.ID != sessionID {
 				continue
 			}
-			if findroidStatic && strings.HasPrefix(session.MediaPath, "/sessions/media/") &&
+			if jellyfinStatic && strings.EqualFold(session.Device.Client, "Findroid") && strings.HasPrefix(session.MediaPath, "/sessions/media/") &&
 				strings.HasSuffix(session.MediaPath, "/master.m3u8") && !strings.ContainsAny(session.MediaPath, "\r\n?#") {
 				url := clientnet.RedirectPath(requestRedirectPrefix(r, i.host.Origin), "", session.MediaPath)
 				http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 				return
 			}
-			progressiveVideo := i.protocol == "jellyfin" && queryBool(r, "Static", false) &&
+			progressiveVideo := jellyfinStatic &&
 				strings.HasPrefix(session.MediaPath, "/sessions/media/") && strings.HasSuffix(session.MediaPath, "/stream.mp4") &&
 				!strings.ContainsAny(session.MediaPath, "\r\n?#")
 			if !directFilePath(session.MediaPath) && !progressiveVideo {

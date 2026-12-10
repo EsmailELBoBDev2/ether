@@ -172,7 +172,7 @@ func (e *Engine) reapIdle() {
 		}
 	}
 	for _, r := range e.rooms {
-		if now.Sub(r.activity) < roomIdleTTL {
+		if now.Sub(r.activity) < roomIdleTTL || now.Sub(r.updated) < roomIdleTTL {
 			continue
 		}
 		active := false

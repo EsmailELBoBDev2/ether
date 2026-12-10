@@ -69,8 +69,9 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	state.release = ""
 	recoveryTried := state.recoveryTried
 	p.sourceMu.Unlock()
-	candidates := p.s.virtualCandidates(c, programme)
+	var candidates []Programme
 	if recoveryTried != nil {
+		candidates = p.s.virtualCandidates(c, programme)
 		// Visit alternatives once per sweep. When exhausted, give the scheduled
 		// item another chance rather than permanently blacklisting the airing.
 		candidates = slices.DeleteFunc(candidates, func(candidate Programme) bool {
@@ -83,7 +84,6 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			state.recoveryTried = nil
 			p.sourceMu.Unlock()
 			recoveryTried = nil
-			candidates = p.s.virtualCandidates(c, programme)
 		}
 	}
 	results := make(chan programmeSourceResult, 3)
@@ -121,6 +121,9 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			id, _ = ready.ChannelReadyRelease(ctx, &p.user, programme.Item.Key, sc)
 		}
 		start(programme, id)
+	}
+	if !recovering {
+		candidates = p.s.virtualCandidates(c, programme)
 	}
 
 	// Readiness is queried only from bounded local evidence. A concurrently

@@ -421,7 +421,7 @@ export function createExperienceMock(nowMs = Date.now()) {
     reasonDetail: "",
     switches: 0,
     failovers: 0,
-    error: "Atlas daily limit reached",
+    error: "No release matched this viewer's quality profile (HD)",
   };
 
   plays.unshift(failedAttempt);

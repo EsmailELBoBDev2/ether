@@ -2082,6 +2082,7 @@
   "m_0569c3946bafdd": "Écrasement",
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "Science-fiction déroutante des années 90",
+  "m_056a3250c5b163": "L’application a cessé d’attendre",
   "m_056ab11e3f02b7": "En ce moment",
   "m_056be7fc47e13f": {
     "one": "Enregistrement de {count} programme",
@@ -6648,6 +6649,7 @@
   "m_116a48fcce040f": "Cette rangée s’adapte à ce que chaque personne regarde.",
   "m_116a4f0dcb6c6e": "Films sortis au cours des trois derniers mois.",
   "m_116ade2ba211cb": "Halloween",
+  "m_116ae501d51e8b": "Aucune version ne correspondait au profil de qualité de ce spectateur ({profile})",
   "m_116b1accf3d677": "Démarrer avant la fin de la vérification d’état",
   "m_116b4a9be781f8": "Appliquer la correspondance",
   "m_116cfbd1d3b4eb": "Ajouter une branche",

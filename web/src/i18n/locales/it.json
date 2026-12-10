@@ -2082,6 +2082,7 @@
   "m_0569c3946bafdd": "Schiacciamento",
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "Fantascienza spiazzante degli anni '90",
+  "m_056a3250c5b163": "L’app ha smesso di aspettare",
   "m_056ab11e3f02b7": "Adesso",
   "m_056be7fc47e13f": {
     "one": "Registrazione di {count} programma",
@@ -6648,6 +6649,7 @@
   "m_116a48fcce040f": "Questa riga cambia in base a ciò che guarda ogni spettatore.",
   "m_116a4f0dcb6c6e": "Film usciti negli ultimi tre mesi.",
   "m_116ade2ba211cb": "Halloween",
+  "m_116ae501d51e8b": "Nessuna versione corrispondeva al profilo di qualità di questo spettatore ({profile})",
   "m_116b1accf3d677": "Avvia prima che il controllo di integrità finisca",
   "m_116b4a9be781f8": "Applica abbinamento",
   "m_116cfbd1d3b4eb": "Aggiungi ramo",

@@ -2042,6 +2042,7 @@
   "m_0569c3946bafdd": "Squash",
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "Mind-bending sci-fi from the 90s",
+  "m_056a3250c5b163": "The app stopped waiting",
   "m_056ab11e3f02b7": "Right now",
   "m_056be7fc47e13f": {
     "one": "Recording {count} programme",
@@ -6500,6 +6501,7 @@
   "m_116a48fcce040f": "This row changes based on what each viewer watches.",
   "m_116a4f0dcb6c6e": "Films released in the last three months.",
   "m_116ade2ba211cb": "Halloween",
+  "m_116ae501d51e8b": "No release matched this viewer's quality profile ({profile})",
   "m_116b1accf3d677": "Start before the health check finishes",
   "m_116b4a9be781f8": "Apply match",
   "m_116cfbd1d3b4eb": "Add branch",

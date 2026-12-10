@@ -2039,6 +2039,7 @@
   "m_0569c3946bafdd": "Kläm",
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "Hjärnvridande science fiction från 90-talet",
+  "m_056a3250c5b163": "Appen slutade vänta",
   "m_056ab11e3f02b7": "Just nu",
   "m_056be7fc47e13f": {
     "one": "Spelar in {count} program",
@@ -6493,6 +6494,7 @@
   "m_116a48fcce040f": "Den här raden ändras utifrån vad varje tittare ser.",
   "m_116a4f0dcb6c6e": "Filmer som släppts under de senaste tre månaderna.",
   "m_116ade2ba211cb": "Halloween",
+  "m_116ae501d51e8b": "Ingen utgåva matchade tittarens kvalitetsprofil ({profile})",
   "m_116b1accf3d677": "Starta innan hälsokontrollen är klar",
   "m_116b4a9be781f8": "Tillämpa matchning",
   "m_116cfbd1d3b4eb": "Lägg till gren",

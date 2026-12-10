@@ -2039,6 +2039,7 @@
   "m_0569c3946bafdd": "Sammentrykning",
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "Hjernevridende sci-fi fra 90’erne",
+  "m_056a3250c5b163": "Appen holdt op med at vente",
   "m_056ab11e3f02b7": "Lige nu",
   "m_056be7fc47e13f": {
     "one": "Optager {count} program",
@@ -6493,6 +6494,7 @@
   "m_116a48fcce040f": "Denne række ændrer sig efter, hvad den enkelte seer ser.",
   "m_116a4f0dcb6c6e": "Film udgivet inden for de sidste tre måneder.",
   "m_116ade2ba211cb": "Halloween",
+  "m_116ae501d51e8b": "Ingen udgivelse matchede seerens kvalitetsprofil ({profile})",
   "m_116b1accf3d677": "Start, før tilstandstjekket er færdigt",
   "m_116b4a9be781f8": "Anvend match",
   "m_116cfbd1d3b4eb": "Tilføj gren",

@@ -160,6 +160,15 @@ export function decisionLabel(decision: string): string {
 
 /** The failed-start reason as recorded, or plain words when the viewer left. */
 export function failedReason(reason: string): string {
+  if (reason === "The app stopped waiting" || reason === "context canceled") {
+    return t("The app stopped waiting");
+  }
+  const profile = /^No release matched this viewer's quality profile \((.*)\)$/s.exec(reason);
+  if (profile) {
+    return t("No release matched this viewer's quality profile ({profile})", {
+      profile: profile[1],
+    });
+  }
   return checksumMismatchSummary(reason) || reason || t("Left before the picture appeared");
 }
 

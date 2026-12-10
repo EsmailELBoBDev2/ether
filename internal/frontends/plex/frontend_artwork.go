@@ -95,7 +95,7 @@ func (a FrontendArtwork) RemoteCache() frontend.ArtworkImageCache {
 	if a.Server == nil {
 		return nil
 	}
-	return a.Server.images
+	return a.Server.svc().images
 }
 
 func (a FrontendArtwork) PaletteCache() frontend.ArtworkPaletteCache {

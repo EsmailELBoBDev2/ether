@@ -3,7 +3,7 @@
   "recertified_for": [
     "0.3"
   ],
-  "notes": "0.4 lab review in progress on 0.4.0-beta.1-lab.3. A tested row may mix passed and unsupported features. Evidence and reproduction steps are in the BB thread's recertification-0.4 directory.",
+  "notes": "0.4 lab review in progress on 0.4.0-beta.1-lab.3 and lab.4. A tested row may mix passed and unsupported features. Evidence and reproduction steps are in the BB thread's recertification-0.4 directory.",
   "protocols": [
     {
       "id": "jellyfin",
@@ -60,10 +60,10 @@
             "direct": "fail",
             "remux": "—",
             "transcode": "—",
-            "resume": "—",
-            "watched": "—",
+            "resume": "pass",
+            "watched": "pass",
             "skip_intro": "—",
-            "subtitles": "—",
+            "subtitles": "pass",
             "live_tv": "—",
             "quick_connect": "—"
           }

@@ -69,8 +69,8 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	if (tally.totalExact && tally.total == 0) || tally.knownEmpty {
 		return "", 0, true, nil
 	}
-	if q.CollectionID > 0 && !hasCursor && tally.totalExact {
-		next, skipped, indexed, err := s.skipRankedCollection(ctx, q, col, kind, desc, n, tally.total)
+	if q.CollectionID > 0 {
+		next, skipped, indexed, err := s.skipRankedCollection(ctx, q, col, kind, desc, parsed, n, tally, nil)
 		if indexed || err != nil {
 			return next, skipped, indexed, err
 		}
@@ -88,6 +88,15 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 	}
 	if plan.empty {
 		return "", 0, true, nil
+	}
+	// When there is no stored histogram for these predicates, count
+	// admission within the rank ranges. For a small indexed candidate
+	// set it is cheaper to seek directly in that set.
+	if q.CollectionID > 0 && (plan.collectionDriver == nil || plan.collectionDriver.estCount > 2*planLimit) {
+		next, skipped, indexed, err := s.skipRankedCollection(ctx, q, col, kind, desc, parsed, n, tally, &plan)
+		if indexed || err != nil {
+			return next, skipped, indexed, err
+		}
 	}
 	if kind == "field" {
 		field, err := s.resolveIndexedBrowseSort(ctx, q.LibraryID, col)

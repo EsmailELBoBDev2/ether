@@ -204,10 +204,10 @@ func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id i
 			return err
 		}
 	}
-	if err := rebuildCollectionFacets(ctx, tx); err != nil {
+	if err := rebuildCollectionFacets(ctx, tx, store.DialectOf(s.db), true); err != nil {
 		return err
 	}
-	if err := rebuildCollectionRankBuckets(ctx, tx, store.DialectOf(s.db), id); err != nil {
+	if err := rebuildCollectionRankBuckets(ctx, tx, store.DialectOf(s.db), id, true); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_revisions(collection_id,revision) VALUES(?,1)

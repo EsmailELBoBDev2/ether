@@ -221,6 +221,9 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 		}
 		batch[n] = core.KindItem{ID: id, Title: title, Level: "series", Year: 1000 + n, Rating: score, Fields: map[string]json.RawMessage{
 			"contentRating": rawJSON(t, band), "pages": rawJSON(t, n), "reviewTag": rawJSON(t, tag)}}
+		if tag == "chosen" {
+			batch[n].Fields["author"] = rawJSON(t, []map[string]string{{"name": "Shelf Author"}})
+		}
 		refs[n] = core.NewItemRef(plugin, "book", id)
 	}
 	if _, err := s.UpsertItems(ctx, plugin, "book", batch); err != nil {
@@ -311,6 +314,25 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	if err != nil || len(filteredPage.Items) != 5 || filteredPage.Items[0].ID != "row-2510" {
 		t.Fatalf("numeric owner filter from the eligible side = %+v, %v", filteredPage, err)
 	}
+	for _, tc := range []struct {
+		q     BrowseQuery
+		count int
+		first string
+	}{
+		{BrowseQuery{Facets: map[string][]string{"pages": {"1950..2549"}}}, 600, "row-1950"},
+		{BrowseQuery{ExcludeFacets: map[string][]string{"reviewTag": {"other"}}}, 40, "row-2510"},
+		{BrowseQuery{PersonID: core.PluginPersonID("Shelf Author")}, 40, "row-2510"},
+	} {
+		tc.q.CollectionID, tc.q.LibraryID, tc.q.AnyLevel, tc.q.Limit, tc.q.Sort = 41, 10, true, 5, "field:pages:asc"
+		plan, err := s.buildBrowsePlan(ctx, tc.q, "", "", "field:pages", "field", false, false, 5, browseTallyInfo{})
+		if err != nil || plan.collectionDriver == nil || plan.collectionDriver.estCount != tc.count {
+			t.Fatalf("collection facet driver=%+v, %v, want estimate %d", plan.collectionDriver, err, tc.count)
+		}
+		page, err := s.Browse(ctx, tc.q)
+		if err != nil || len(page.Items) != 5 || page.Items[0].ID != tc.first {
+			t.Fatalf("facet-led page=%+v, %v", page, err)
+		}
+	}
 	setupViewerStateTables(t, db)
 	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count,last_viewed_at) VALUES(1,?,1,1)`, hits.Items[0].Key); err != nil {
 		t.Fatal(err)
@@ -324,6 +346,16 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	viewed, err = s.Search(ctx, byHistory)
 	if err != nil || len(viewed.Items) != 1 || viewed.Items[0].ID != "row-0000" {
 		t.Fatalf("search viewing date continuation = %+v, %v", viewed, err)
+	}
+	byHistory.Cursor, byHistory.Offset = "", 2
+	viewed, err = s.Search(ctx, byHistory)
+	if err != nil || len(viewed.Items) != 1 || viewed.Items[0].ID != "row-0001" {
+		t.Fatalf("search viewing date offset across phases = %+v, %v", viewed, err)
+	}
+	byHistory.Query, byHistory.Offset = "tailneedle", 1
+	viewed, err = s.Search(ctx, byHistory)
+	if err != nil || len(viewed.Items) != 0 {
+		t.Fatalf("search viewing date offset after the only match = %+v, %v", viewed, err)
 	}
 	browse := BrowseQuery{CollectionID: 41, LibraryID: 10, AnyLevel: true, MaxContentRating: "PG", Limit: 20}
 	cursor, skipped, ok, err := s.SkipBrowse(ctx, browse, 300)
@@ -350,6 +382,69 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	page, err = s.Browse(ctx, browse)
 	if err != nil || len(page.Items) != 20 || page.Items[0].ID != "row-2200" {
 		t.Fatalf("numeric visibility page = %+v, %v", page, err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,view_count,last_viewed_at)
+		SELECT 1,?+seq,1,1 FROM plugin_items WHERE library_id=10 AND external_id BETWEEN 'row-2200' AND 'row-2299'`, core.PluginKeyOffset); err != nil {
+		t.Fatal(err)
+	}
+	browse.ViewerID = 1
+	watched := true
+	browse.Watched = &watched
+	browse.Cursor = ""
+	cursor, skipped, ok, err = s.SkipBrowse(ctx, browse, 80)
+	if err != nil || !ok || skipped != 80 || cursor == "" {
+		t.Fatalf("cold filtered rank = %q %d %t, %v", cursor, skipped, ok, err)
+	}
+	browse.Cursor = cursor
+	cursor, skipped, ok, err = s.SkipBrowse(ctx, browse, 15)
+	if err != nil || !ok || skipped != 15 || cursor == "" {
+		t.Fatalf("cached filtered rank = %q %d %t, %v", cursor, skipped, ok, err)
+	}
+	browse.Cursor = cursor
+	page, err = s.Browse(ctx, browse)
+	if err != nil || len(page.Items) != 6 || page.Items[0].ID != "row-2295" {
+		t.Fatalf("watched ranked page = %+v, %v", page, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE state_watch SET view_count=0 WHERE user_id=1 AND rating_key=(SELECT ?+seq FROM plugin_items WHERE external_id='row-2295')`, core.PluginKeyOffset); err != nil {
+		t.Fatal(err)
+	}
+	browse.Cursor = ""
+	cursor, skipped, ok, err = s.SkipBrowse(ctx, browse, 95)
+	if err != nil || !ok || skipped != 95 || cursor == "" {
+		t.Fatalf("updated viewer rank = %q %d %t, %v", cursor, skipped, ok, err)
+	}
+	browse.Cursor = cursor
+	page, err = s.Browse(ctx, browse)
+	if err != nil || len(page.Items) != 5 || page.Items[0].ID != "row-2296" {
+		t.Fatalf("updated watched ranked page = %+v, %v", page, err)
+	}
+	browse.Watched, browse.Cursor = nil, ""
+	browse.TabPolicy, err = s.CompilePolicy(ctx, 10, []core.LibraryExclusion{{Action: "show", Match: "all", MediaType: "mixed", Rules: []core.CollectionRule{
+		{Field: "rating", Op: "gte", Value: rawJSON(t, 9)}, {Field: "year", Op: "gte", Value: rawJSON(t, 3000)},
+	}}}, "hide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor, skipped, ok, err = s.SkipBrowse(ctx, browse, 330)
+	if err != nil || !ok || skipped != 330 || cursor == "" {
+		t.Fatalf("custom policy ranked skip = %q %d %t, %v", cursor, skipped, ok, err)
+	}
+	browse.Cursor = cursor
+	page, err = s.Browse(ctx, browse)
+	if err != nil || len(page.Items) != 20 || page.Items[0].ID != "row-2530" {
+		t.Fatalf("custom policy ranked page = %+v, %v", page, err)
+	}
+	purge, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer purge.Rollback()
+	if err := store.PurgeViewer(ctx, purge, 1); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := purge.QueryRowContext(ctx, "SELECT COUNT(*) FROM plugin_collection_rank_admission WHERE user_id=1").Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("viewer purge left %d rank buckets: %v", remaining, err)
 	}
 }
 

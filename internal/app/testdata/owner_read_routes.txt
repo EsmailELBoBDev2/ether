@@ -31,10 +31,12 @@ admin/admin.go routes GET /api/logs/stream | read
 admin/admin.go routes GET /api/maintenance | read
 admin/admin.go routes GET /api/me | read
 admin/admin.go routes GET /api/me/apps | read
+admin/admin.go routes GET /api/me/contact-info | read
 admin/admin.go routes GET /api/me/devices | read
 admin/admin.go routes GET /api/me/favorite-episode-alert | read
 admin/admin.go routes GET /api/me/favorites-mirror | read
 admin/admin.go routes GET /api/me/identities | read
+admin/admin.go routes GET /api/me/owner-contact | read
 admin/admin.go routes GET /api/me/season | derived
 admin/admin.go routes GET /api/me/season/prefs | read
 admin/admin.go routes GET /api/me/watch-together | read
@@ -61,6 +63,7 @@ admin/admin.go routes GET /api/users/{id} | read
 admin/admin.go routes GET /api/users/{id}/devices | read
 admin/admin.go routes GET /api/users/{id}/identities | read
 admin/admin.go routes GET /api/viewers/{id}/apps | read
+admin/admin.go routes GET /api/viewers/{id}/contact-info | read
 admin/admin.go routes GET /api/viewers/{id}/favorite-episode-alert | read
 admin/admin.go routes GET /api/viewers/{id}/favorites-mirror | read
 admin/admin.go routes GET /api/viewers/{id}/not-interested | read

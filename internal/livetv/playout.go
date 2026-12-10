@@ -1255,8 +1255,16 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	defer stopProbe()
 	sniffCtx, stopSniff := context.WithTimeout(probeCtx, sniffBudget)
 	defer stopSniff()
-	armStartBudget := func() (context.Context, context.CancelFunc) {
-		ss.startDeadline = time.Now().Add(iptvSourceStartBudget(time.Since(probeStarted)))
+	armStartBudget := func(info *core.MediaInfo) (context.Context, context.CancelFunc) {
+		budget := iptvSourceStartBudget(time.Since(probeStarted))
+		if info != nil {
+			if v := info.Video(); v != nil && (v.Height >= 2160 || v.Width >= 3840) {
+				// A 4K decoder and encoder may need several provider
+				// bursts to publish the first playable cut.
+				budget = iptvStartMax
+			}
+		}
+		ss.startDeadline = time.Now().Add(budget)
 		return context.WithDeadline(ctx, ss.startDeadline)
 	}
 	c := ss.info.Channel
@@ -1313,14 +1321,14 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 					dec := s.transcoder().Decide(*info, ss.caps, core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1})
 					needsFMP4 := broadcastUsesFMP4(ss.caps) && !strings.EqualFold(info.Container, "mp4") && !strings.EqualFold(info.Container, "fmp4")
 					if !dec.VideoCopy || !dec.AudioCopy || info.Video().Codec == "hevc" || needsFMP4 || ctx.Value(dvrTuneKey{}) != nil {
-						startCtx, stopStart := armStartBudget()
+						startCtx, stopStart := armStartBudget(info)
 						defer stopStart()
 						return s.startIPTVRelay(startCtx, ss, *info)
 					}
 				}
 			}
 		}
-		_, stopStart := armStartBudget()
+		_, stopStart := armStartBudget(nil)
 		stopStart()
 		ss.owned = s.acquirePassthrough(ss)
 		s.sessionLog(ss).Info("live playback path selected", "path", "hls_passthrough", "analyzed", ss.info.MediaInfo != nil)
@@ -1330,7 +1338,7 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 		return core.ErrNotAvailable
 	}
 	if facts != nil && len(prefix) > 0 && prefix[0] == 0x47 {
-		startCtx, stopStart := armStartBudget()
+		startCtx, stopStart := armStartBudget(&facts.Info)
 		defer stopStart()
 		if used, err := s.startFromTuneFacts(startCtx, probeCtx, ss, facts, deferSilent); used {
 			return err
@@ -1349,7 +1357,7 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	if deferSilent && !liveInputHasAudio(info) {
 		return errSilentInput
 	}
-	startCtx, stopStart := armStartBudget()
+	startCtx, stopStart := armStartBudget(&copy)
 	defer stopStart()
 	return s.startIPTVRelay(startCtx, ss, copy)
 }

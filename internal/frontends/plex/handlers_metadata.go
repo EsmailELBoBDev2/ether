@@ -171,6 +171,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 	pr := FromContext(ctx)
 	q := r.URL.Query()
+	ranked := q.Get(rankedShelfParam) == "1" || strings.HasSuffix(r.URL.Path, rankedBatchSuffix)
 	if pr.HasPage && q.Get("etherHub") != "" {
 		s.handleHubItems(w, r)
 		return
@@ -207,7 +208,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		s.projectFileAvailability(r, mc)
 		mc.Size = len(mc.Metadata)
-		if q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, 0, q.Get(wideShelfParam) == "1") {
+		if ranked && !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, 0, q.Get(wideShelfParam) == "1") {
 			mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata)
 		}
 		s.write(w, r, mc)
@@ -373,7 +374,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	s.projectFileAvailability(r, mc)
 	mc.Size = len(mc.Metadata)
-	if q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, 0, q.Get(wideShelfParam) == "1") {
+	if ranked && !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, 0, q.Get(wideShelfParam) == "1") {
 		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata)
 	}
 	s.write(w, r, mc)

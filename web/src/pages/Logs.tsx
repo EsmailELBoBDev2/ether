@@ -37,6 +37,7 @@ import { useDebouncedValue } from "../lib/hooks";
 import type { LogEntry, LogFacet } from "../lib/types";
 import { createStreamParser } from "../lib/stream";
 import { RecordProblem } from "./RecordProblem";
+import { filterChipClass } from "../lib/filter-chip";
 
 const LEVELS = localized(() => [
   { value: "", label: t("All") },
@@ -417,7 +418,8 @@ export default function Logs() {
         <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("Log categories")}>
           <Button
             size="sm"
-            variant={categories.length === 0 ? "secondary" : "ghost"}
+            variant="ghost"
+            className={filterChipClass(categories.length === 0)}
             aria-pressed={categories.length === 0}
             onClick={() => setParam("category", "")}
           >
@@ -430,7 +432,8 @@ export default function Logs() {
             <Button
               key={c}
               size="sm"
-              variant={categories.includes(c) ? "secondary" : "ghost"}
+              variant="ghost"
+              className={filterChipClass(categories.includes(c))}
               aria-pressed={categories.includes(c)}
               onClick={() => toggleCategory(c)}
             >

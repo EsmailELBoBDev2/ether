@@ -190,10 +190,7 @@ func (i *instance) discSessionFormatHint(ctx context.Context, viewer *frontend.V
 								continue
 							}
 							if meta, menu := i.discVersionMeta(viewer.ID, item, variant); menu {
-								if meta.Menus == "stream" {
-									return frontend.DiscBDJ
-								}
-								return discEngineFormat(meta.Format, "")
+								return discEngineFormat(meta.Format, meta.MenuFormat)
 							}
 						}
 					}
@@ -653,7 +650,7 @@ func (i *instance) projectDisc(result object, viewer int64, item frontend.Rating
 	if format == "" {
 		return
 	}
-	title := frontend.TitleDisc{Format: format, Menus: "none"}
+	title := frontend.TitleDisc{Format: format, Menus: "none", MenuFormat: engine}
 	for _, f := range i.discs.Feature().Formats {
 		if f == engine {
 			title.Menus = "scene"
@@ -715,12 +712,14 @@ func (i *instance) discVersionMeta(viewer int64, item frontend.RatingKey, varian
 	engine := frontend.DiscHDMV
 	if variant.DiscFormat == "dvd" {
 		engine = frontend.DiscDVD
+		meta.MenuFormat = engine
 	}
 	if cache, ok := i.discSources.(interface {
 		CachedDiscRelease(int64, frontend.RatingKey, string) (string, frontend.DiscFormat)
 	}); ok {
 		if format, confirmed := cache.CachedDiscRelease(viewer, item, variant.Release.ID); format != "" {
 			meta.Format, engine = format, confirmed
+			meta.MenuFormat = confirmed
 		}
 	}
 	if engine == frontend.DiscBDJ {

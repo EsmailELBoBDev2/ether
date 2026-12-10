@@ -35,7 +35,8 @@ func (m *Manager) sessionFitsSelection(s *session, caps core.ClientCaps, prefer 
 	}
 	if !exact && isAutoVersionSelector(prefer) {
 		req := core.ResolveRequest{Title: s.title, Client: caps, User: &s.user, Prefer: prefer}
-		if !m.ownerPinAllowsRequest(req, g.releaseID()) || !m.preferenceAllows(s, g.releaseID(), nil) {
+		if (g.res != nil && !m.sourceAllowedByAlwaysUsenet(g.res.Release)) ||
+			!m.ownerPinAllowsRequest(req, g.releaseID()) || !m.preferenceAllows(s, g.releaseID(), nil) {
 			return false
 		}
 	}

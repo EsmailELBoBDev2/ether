@@ -186,7 +186,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if req.Format == frontend.StreamDirect && androidMediaBrowser(s.caps) {
 		if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil {
 			encodeStaticVideo = s.decision.EncodesVideo(ps.Info)
-			if encodeStaticVideo || s.decision.StripDolbyVision {
+			if encodeStaticVideo || s.decision.StripDolbyVision || (s.decision.Kind != core.DecisionDirectPlay && !s.decision.AudioCopy && mediaBrowserFallbackTarget(s.caps, ps.Info, "http")) {
 				req.Format = frontend.StreamHTTP
 			}
 		}
@@ -422,7 +422,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if s.allowTranscoding != nil && !*s.allowTranscoding && decisionEncodes(dec, ps.Info) {
 		return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(req.Format), Reasons: []string{outputRejection(dec, ps.Info, s.allowTranscoding)}}}}
 	}
-	if !profileDeliveryAllowed(s.caps.Profiles, dec, ps.Info, string(req.Format)) {
+	if req.Format == frontend.StreamDASH && !profileDeliveryAllowed(s.caps.Profiles, dec, ps.Info, string(req.Format)) {
 		return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(req.Format), Reasons: []string{outputRejection(dec, ps.Info, s.allowTranscoding)}}}}
 	}
 	if dec.Kind == core.DecisionRemux && !s.opts.DirectStream {
@@ -768,8 +768,15 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 		caps.NoVideoTranscode = true
 	}
 	target := cmp.Or(opts.HTTPContainer, transcode.ContainerMatroska)
-	if dec.Kind == core.DecisionDirectPlay || dec.Container != target {
+	if dec.Kind == core.DecisionDirectPlay || (dec.Container != target &&
+		(caps.Profiles == nil || !profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "http"))) {
 		dec = b.deps.Transcoder.Decide(ps.Info, caps, opts)
+	}
+	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "http")
+	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
+		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "http"); ok {
+			return fallback, true
+		}
 	}
 	if b.videoOff(caps) && decisionEncodesVideo(dec, ps.Info) {
 		return dec, false
@@ -780,7 +787,7 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 	if dec.Kind == core.DecisionRemux && !opts.DirectStream {
 		return dec, false
 	}
-	return dec, profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "http")
+	return dec, matched
 }
 
 // hlsOutputDecision is shared by advisory planning and stream startup, so a
@@ -820,6 +827,12 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 		}
 		return d
 	})
+	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls")
+	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
+		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "hls"); ok {
+			return fallback, true
+		}
+	}
 	if b.videoOff(caps) && decisionEncodesVideo(dec, ps.Info) {
 		return dec, false
 	}
@@ -829,7 +842,7 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	if dec.Kind == core.DecisionRemux && !opts.DirectStream {
 		return dec, false
 	}
-	return dec, profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls")
+	return dec, matched
 }
 
 func (s *brokerSession) acceptsHLSMedia() bool {

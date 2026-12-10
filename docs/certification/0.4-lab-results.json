@@ -94,7 +94,7 @@
             "transcode": "fail",
             "resume": "pass",
             "watched": "pass",
-            "skip_intro": "—",
+            "skip_intro": "pass",
             "subtitles": "pass",
             "live_tv": "—",
             "quick_connect": "unsupported"

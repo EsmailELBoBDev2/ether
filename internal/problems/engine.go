@@ -3,6 +3,7 @@ package problems
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -295,6 +296,8 @@ func (e *Engine) run() {
 	pending := map[string]*batch{}
 	var order []string
 	queued := 0
+	plays := recentPlays{}
+	generation := 0
 	write := func() {
 		if queued == 0 {
 			return
@@ -304,6 +307,7 @@ func (e *Engine) run() {
 			batches = append(batches, *pending[key])
 		}
 		pending, order, queued = map[string]*batch{}, nil, 0
+		generation++
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		changes, err := e.opts.Store.apply(ctx, batches)
@@ -316,6 +320,17 @@ func (e *Engine) run() {
 	add := func(sig Signal) {
 		sig = e.withLogs(e.resolveSubject(sig))
 		key := sig.Key()
+		id := playIdentity(sig)
+		if seen, ok := plays.seen(id, sig.At); ok {
+			// The second report of one failed play: fold it into the first
+			// while that is still pending, else it is already counted.
+			if seen.generation == generation {
+				if b := pending[seen.key]; b != nil && seen.index < len(b.signals) {
+					mergePlay(&b.signals[seen.index], sig)
+				}
+			}
+			return
+		}
 		b := pending[key]
 		if b == nil {
 			b = &batch{key: key}
@@ -323,6 +338,7 @@ func (e *Engine) run() {
 			order = append(order, key)
 		}
 		b.signals = append(b.signals, sig)
+		plays.remember(id, recentPlay{at: sig.At, key: key, index: len(b.signals) - 1, generation: generation})
 		queued++
 	}
 	for {
@@ -358,6 +374,90 @@ func (e *Engine) run() {
 			cancel()
 		}
 	}
+}
+
+// playFoldWindow is how close the two reports of one failed play arrive:
+// the request path reports the attempt and the session its own failure.
+const playFoldWindow = 10 * time.Second
+
+// maxRecentPlays bounds the plays remembered for folding.
+const maxRecentPlays = 1024
+
+type recentPlay struct {
+	at         time.Time
+	key        string
+	index      int
+	generation int
+}
+
+// recentPlays remembers the last failed plays by viewer and title, so a
+// play reported twice counts once.
+type recentPlays map[string]recentPlay
+
+// playIdentity names the play a signal reports, or "" when it reports no
+// viewer's play.
+func playIdentity(sig Signal) string {
+	if sig.ViewerID == 0 || sig.Details.Stage == "" || sig.Cause == CauseViewerReported {
+		return ""
+	}
+	if sig.RatingKey == 0 && sig.TitleName == "" {
+		return ""
+	}
+	return strconv.FormatInt(sig.ViewerID, 10) + "/" + strconv.FormatInt(sig.RatingKey, 10) + "/" + sig.TitleName
+}
+
+func (r recentPlays) seen(id string, at time.Time) (recentPlay, bool) {
+	if id == "" {
+		return recentPlay{}, false
+	}
+	p, ok := r[id]
+	if !ok {
+		return recentPlay{}, false
+	}
+	gap := at.Sub(p.at)
+	if gap < 0 {
+		gap = -gap
+	}
+	return p, gap < playFoldWindow
+}
+
+func (r recentPlays) remember(id string, p recentPlay) {
+	if id == "" {
+		return
+	}
+	if len(r) >= maxRecentPlays {
+		for k, old := range r {
+			if p.at.Sub(old.at) >= playFoldWindow {
+				delete(r, k)
+			}
+		}
+	}
+	if len(r) < maxRecentPlays {
+		r[id] = p
+	}
+}
+
+// mergePlay folds a second report of one play into the first: it keeps a
+// session id and, when either report says the play never started, says so.
+func mergePlay(into *Signal, other Signal) {
+	if into.Details.SessionID == "" {
+		into.Details.SessionID = other.Details.SessionID
+	}
+	if sessionStage(into.Details.Stage) && !sessionStage(other.Details.Stage) {
+		into.Summary, into.Details.Stage = other.Summary, other.Details.Stage
+		if strings.HasSuffix(into.Title, " stopped while playing") && strings.HasSuffix(other.Title, " failed to start") {
+			into.Title = other.Title
+		}
+	}
+	if into.Error == "" {
+		into.Error = other.Error
+	}
+	into.Terms = append(into.Terms, other.Terms...)
+}
+
+// sessionStage reports a failure after the session existed.
+func sessionStage(stage string) bool {
+	return stage == "delivery" || stage == "playback"
 }
 
 // applied updates the cache and announces new situations.

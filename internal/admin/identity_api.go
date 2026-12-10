@@ -58,7 +58,7 @@ func (h *Handler) localLogin(w http.ResponseWriter, r *http.Request, surface str
 	if surface == "owner" {
 		appName = "Ether console"
 	}
-	allowed, err := h.deps.IdentityLimiter.Allow(identity.WithRateLimitApp(r.Context(), appName), body.Username, ip)
+	allowed, _, err := h.deps.IdentityLimiter.AllowPasswordWithRetry(identity.WithRateLimitApp(r.Context(), appName), body.Username, ip)
 	if err != nil || !allowed {
 		writeError(w, 429, "rate_limit", "try again later")
 		return

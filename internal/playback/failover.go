@@ -536,8 +536,23 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	morePasses := 0
 	continuing := false
 	var continuation *core.ValidationContinuation
+	var verifiedAlternates map[string][]byte
 	for attempt := 0; !capFallbackAttempted && (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
 		alternates = s.orderFallbackQuality(alternates)
+		alternateCtx := context.WithValue(openCtx, verifiedAlternatesKey{}, verifiedAlternates)
+		if len(verifiedAlternates) > 0 && auto {
+			alternates = slices.Clone(alternates)
+			slices.SortStableFunc(alternates, func(a, b core.Release) int {
+				switch {
+				case len(verifiedAlternates[a.ID]) > 0 && len(verifiedAlternates[b.ID]) == 0:
+					return -1
+				case len(verifiedAlternates[a.ID]) == 0 && len(verifiedAlternates[b.ID]) > 0:
+					return 1
+				default:
+					return 0
+				}
+			})
+		}
 		if res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
 			localAlternate := auto && slices.ContainsFunc(alternates, func(r core.Release) bool {
 				return r.GrantedLocalFile() && !slices.Contains(tried, r.ID)
@@ -549,12 +564,12 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			recheckLocalFallback = false
 		}
 		if audioSearch.Remaining() < 0 && res == nil && attempt > 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
-			s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil && len(alternates) >= 2 {
+			s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil && (len(alternates) >= 2 || len(verifiedAlternates) > 0 && len(alternates) > 0) {
 			maxBudget := 0
 			if m.opts.MaxAttempts > 0 {
 				maxBudget = m.opts.MaxAttempts - attempt
 			}
-			out := m.raceInitialAlternates(openCtx, s, profile, tried, audioRejected, alternates, fallback, failoverRaceWidth, maxBudget)
+			out := m.raceInitialAlternates(alternateCtx, s, profile, tried, audioRejected, alternates, fallback, failoverRaceWidth, maxBudget)
 			tried = append(tried, out.failed...)
 			if isSlot && s.offer.Release.ID == "" {
 				reason := "failed to open during picked version failover"
@@ -608,9 +623,12 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			if len(audioRejected) > 0 {
 				alternates = m.audioSearchAlternates(audioSearch, wanted, fallbackLanguage, original, alternates)
 			}
-			resolveCtx := ctx
+			resolveCtx := context.WithValue(ctx, verifiedAlternatesKey{}, verifiedAlternates)
+			if len(tried) > 0 {
+				resolveCtx = core.WithDebridFailover(resolveCtx)
+			}
 			if continuing {
-				resolveCtx = core.WithValidationPass(ctx, continuation, morePasses == maxMoreCandidatePasses)
+				resolveCtx = core.WithValidationPass(resolveCtx, continuation, morePasses == maxMoreCandidatePasses)
 			}
 			var rankedPool core.RankedCandidatePool
 			checkAudioPool := !checkedAudioPool && auto && len(wanted) > 0 && supportsAudioVerdicts && len(tried) == 0 && len(alternates) == 0
@@ -711,6 +729,9 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				}
 				return nil, err
 			}
+		}
+		if len(res.VerifiedAlternates) > 0 {
+			verifiedAlternates = res.VerifiedAlternates
 		}
 		capFallbackAttempted = res.ValidationFallback
 		if s.caps.BroadcastReadyRelease != "" && cached == nil {
@@ -1229,7 +1250,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				return nil, err
 			}
 			budget.charge()
-			nzb, err := fetch(ctx, alt)
+			nzb, err := m.fetchAlternate(ctx, alt, fetch)
 			if err != nil {
 				if alt.OpensOnDemand() && (errors.Is(err, core.ErrPreparing) || errors.Is(err, context.Canceled)) {
 					return nil, err

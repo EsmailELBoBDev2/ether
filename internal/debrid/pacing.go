@@ -139,6 +139,9 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 		}
 		now := time.Now()
 		next := p.until
+		if now.Before(next) && core.IsDebridFailover(ctx) {
+			return 0, nil, p.throttleError()
+		}
 		var deferred error
 		if !now.Before(next) {
 			if add && p.pacesRDAdds() {
@@ -273,7 +276,11 @@ func (p *accountPacer) retryAt() time.Time {
 
 func (p *accountPacer) cooldownFor(ctx context.Context) error {
 	until := p.retryAt()
-	if deadline, ok := core.DebridPlaybackDeadline(ctx); ok && time.Now().Before(until) && !until.Before(deadline) {
+	if !time.Now().Before(until) {
+		return nil
+	}
+	deadline, bounded := core.DebridPlaybackDeadline(ctx)
+	if core.IsDebridFailover(ctx) || bounded && !until.Before(deadline) {
 		return p.throttleError()
 	}
 	return nil
@@ -328,7 +335,7 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 		if lowPriority(ctx) {
 			return zero, core.ErrBudgetExhausted
 		}
-		if r.retry {
+		if r.retry || core.IsDebridFailover(ctx) {
 			return zero, p.throttleError()
 		}
 		r.retry = true

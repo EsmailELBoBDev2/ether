@@ -43,6 +43,20 @@ func (s *session) canRaceFallback(cands []core.Release, next, running int) bool 
 	return next < len(cands) && (running == 0 || s.compareFallbackQuality(cands[next-1], cands[next]) == 0)
 }
 
+type verifiedAlternatesKey struct{}
+
+func verifiedAlternate(ctx context.Context, alt core.Release) []byte {
+	payloads, _ := ctx.Value(verifiedAlternatesKey{}).(map[string][]byte)
+	return payloads[alt.ID]
+}
+
+func (m *Manager) fetchAlternate(ctx context.Context, alt core.Release, fetch func(context.Context, core.Release) ([]byte, error)) ([]byte, error) {
+	if payload := verifiedAlternate(ctx, alt); len(payload) > 0 {
+		return payload, nil
+	}
+	return fetch(core.WithDebridFailover(ctx), alt)
+}
+
 type tentativeStartupProbeKey struct{}
 
 type raceResult struct {
@@ -92,7 +106,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		next++
 		running++
 		go func() {
-			nzb, err := m.deps.FetchNZB(rctx, alt)
+			nzb, err := m.fetchAlternate(rctx, alt, m.deps.FetchNZB)
 			if err != nil {
 				results <- raceResult{alt: alt, err: err, fetch: true}
 				return
@@ -274,7 +288,7 @@ type initialRaceOutcome struct {
 // releases needing unknown-audio probe accounting) are returned in remaining
 // for the sequential loop.
 func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, profile core.QualityProfile, tried []string, audioRejected []core.Release, alternates []core.Release, fallback func(int64) core.MediaInfo, width, maxBudget int) initialRaceOutcome {
-	if m.deps.FetchNZB == nil || len(alternates) < 2 {
+	if m.deps.FetchNZB == nil || len(alternates) == 0 {
 		return initialRaceOutcome{remaining: alternates, allUncached: true}
 	}
 	m.mu.Lock()
@@ -321,7 +335,26 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 		}
 		cands = append(cands, alt)
 	}
-	if len(cands) < 2 {
+	// A verified candidate can open immediately. Keep cold candidates
+	// available if the verified ones fail, without starting a provider grab.
+	readyCount := 0
+	for _, alt := range cands {
+		if len(verifiedAlternate(openCtx, alt)) > 0 {
+			readyCount++
+		}
+	}
+	if readyCount > 0 {
+		ready := make([]core.Release, 0, readyCount)
+		for _, alt := range cands {
+			if len(verifiedAlternate(openCtx, alt)) > 0 {
+				ready = append(ready, alt)
+			} else {
+				remaining = append(remaining, alt)
+			}
+		}
+		cands = ready
+	}
+	if len(cands) < 2 && readyCount == 0 {
 		return initialRaceOutcome{failed: skipped, remaining: alternates, allUncached: true}
 	}
 	rctx, cancel := context.WithCancel(core.WithIndexerPurpose(openCtx, core.IndexerPurposePlayback))
@@ -333,7 +366,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 		next++
 		running++
 		go func() {
-			nzb, err := m.deps.FetchNZB(rctx, alt)
+			nzb, err := m.fetchAlternate(rctx, alt, m.deps.FetchNZB)
 			if err != nil {
 				results <- initialRaceResult{alt: alt, err: err, fetch: true}
 				return

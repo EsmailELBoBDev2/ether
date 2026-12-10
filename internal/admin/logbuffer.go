@@ -223,11 +223,11 @@ func (b *LogBuffer) Facets(f LogFilter) (categories, components []LogFacet) {
 	for c, n := range byComponent {
 		components = append(components, LogFacet{Component: c, Count: n})
 	}
-	slices.SortFunc(components, func(a, b LogFacet) int {
-		if a.Count != b.Count {
-			return b.Count - a.Count
+	slices.SortFunc(components, func(x, y LogFacet) int {
+		if x.Count != y.Count {
+			return y.Count - x.Count
 		}
-		return strings.Compare(a.Component, b.Component)
+		return strings.Compare(x.Component, y.Component)
 	})
 	return categories, components
 }

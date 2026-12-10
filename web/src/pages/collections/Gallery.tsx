@@ -469,7 +469,7 @@ export default function CollectionsGallery({
                 </div>
                 <ToolbarPicker
                   ariaLabel={t("Collection visibility")}
-                  className="max-w-[38%] shrink-0"
+                  className="max-w-[38%] shrink-0 px-1.5"
                   value={filter}
                   disabled={selectMode && busy}
                   onChange={(value) => {
@@ -487,7 +487,7 @@ export default function CollectionsGallery({
                   ariaLabel={t("Order")}
                   iconOnly
                   trigger={<ArrowDownUp size={15} className="shrink-0" aria-hidden />}
-                  className="shrink-0 gap-1 px-1.5"
+                  className="shrink-0 gap-0.5 px-1"
                   value={mode}
                   disabled={savingOrder || !collections.data || (selectMode && busy)}
                   onChange={(value) => {

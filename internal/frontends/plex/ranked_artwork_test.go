@@ -220,7 +220,7 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 	f.srv.setRecommender(&fakeRecommender{section: map[core.MediaType][]core.Hub{
 		core.TypeMovie: {{
 			ID: "movie.top10", Title: "Top 10 Movies", Type: core.TypeMovie,
-			Promoted: true, RankedTop10: true, Items: []core.Title{title},
+			Promoted: true, RankedTop10: true, Items: []core.Title{title, alien},
 		}},
 	}})
 
@@ -249,6 +249,31 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 		}
 		t.Fatalf("%s: movie.top10 hub not found in %+v", product, resp.MediaContainer.Hub)
 		return model.Hub{}
+	}
+
+	// Lab.17 Plex Web refetched the ordered Top 10 items as a metadata batch.
+	webHub := fetchHub("Plex Web", "Chrome")
+	batch, _, _ := strings.Cut(webHub.Key, "?")
+	if !strings.HasSuffix(batch, rankedBatchSuffix) {
+		t.Fatalf("Plex Web ranked batch path = %q", webHub.Key)
+	}
+	webHeaders := []string{"Accept", "application/json", "X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome"}
+	batchReply := f.get(t, batch+"?X-Plex-Container-Start=0&X-Plex-Container-Size=10", webHeaders...)
+	var metadata struct{ MediaContainer model.MediaContainer }
+	if err := json.Unmarshal(batchReply.Body.Bytes(), &metadata); err != nil {
+		t.Fatal(err)
+	}
+	items := metadata.MediaContainer.Metadata
+	if batchReply.Code != http.StatusOK || len(items) != 2 ||
+		items[0].RatingKey != title.Key.String() || items[1].RatingKey != alien.Key.String() ||
+		!strings.Contains(items[0].Thumb, "ranked=1") || !strings.Contains(items[1].Thumb, "ranked=2") {
+		t.Fatalf("Plex Web ranked batch: %d %s", batchReply.Code, batchReply.Body)
+	}
+	photo := "/photo/:/transcode?width=165&height=248&url="
+	ranked := f.get(t, photo+url.QueryEscape(items[0].Thumb), webHeaders...)
+	webPlain := f.get(t, photo+url.QueryEscape("/library/metadata/"+title.Key.String()+"/thumb"), webHeaders...)
+	if ranked.Code != http.StatusOK || webPlain.Code != http.StatusOK || bytes.Equal(ranked.Body.Bytes(), webPlain.Body.Bytes()) {
+		t.Fatalf("Plex Web ranked and plain photos: HTTP %d and %d, same body = %v", ranked.Code, webPlain.Code, bytes.Equal(ranked.Body.Bytes(), webPlain.Body.Bytes()))
 	}
 
 	macHub := fetchHub("Plex for Mac", "OSX")
@@ -304,7 +329,7 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 				Metadata []struct{ Art, Thumb string }
 			}
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil || len(wire.MediaContainer.Metadata) != 1 {
+		if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil || len(wire.MediaContainer.Metadata) != 2 {
 			t.Fatalf("%s: status=%d decode=%v items=%d", path, rec.Code, err, len(wire.MediaContainer.Metadata))
 		}
 		item := wire.MediaContainer.Metadata[0]

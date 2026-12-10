@@ -83,7 +83,8 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 	if !previewSourceCurrent(ctx, src) || t.TrickplayFailed(src.ReleaseID, src.Request) {
 		return
 	}
-	t.restorePreview(src.ReleaseID)
+	toneMapped := keepsHDR(src.Info.Video())
+	t.restorePreview(src.ReleaseID, toneMapped)
 	slots := t.previewSlots(src.Info.Duration, *src.Request)
 	changed := false
 	extractionFailed := false
@@ -92,7 +93,7 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		changed = changed || t.running[src.ReleaseID].tapPublished
 		t.mu.Unlock()
 		if changed {
-			t.persistPreview(src.ReleaseID)
+			t.persistPreview(src.ReleaseID, toneMapped)
 		}
 	}()
 	const previewBatch = 4
@@ -409,7 +410,10 @@ func unsupportedPreviewRangeOption(stderr string) bool {
 }
 
 func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string, count int, copied []int, hardware string, headerOnly bool, video *core.StreamInfo) ([][]byte, error) {
-	filter := previewScale(t.width)
+	filter, err := previewPictureFilter(t.width, video, filepath.Join(dir, "seek-preview-sdr.cube"))
+	if err != nil {
+		return nil, err
+	}
 	if headerOnly && len(copied) > 1 {
 		jpegs, err := t.decodePreviewBatch(ctx, dir, prefix, count, copied, hardware, filter)
 		if err != nil && hardware != "" && ctx.Err() == nil {
@@ -550,8 +554,8 @@ func limitPreviewJPEG(raw []byte) []byte {
 	return nil
 }
 
-func previewScale(width int) string {
-	return fmt.Sprintf("scale=%[1]d:%[2]d:flags=area:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=%[1]d:%[2]d:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuvj420p", width, core.TrickplayPreviewHeight)
+func previewGeometry(width int) string {
+	return fmt.Sprintf("scale=%[1]d:%[2]d:flags=area:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=%[1]d:%[2]d:(ow-iw)/2:(oh-ih)/2,setsar=1", width, core.TrickplayPreviewHeight)
 }
 
 // previewFileVersion is part of a stored preview's name. It changed when
@@ -560,11 +564,15 @@ func previewScale(width int) string {
 // cache trim removes the old files oldest first.
 const previewFileVersion = "seek-v2\x00"
 
-func (t *Thumbnails) previewFile(key string) string {
-	return filepath.Join(t.cacheDir, fmt.Sprintf("%x.bif", sha256.Sum256([]byte(previewFileVersion+key))))
+func (t *Thumbnails) previewFile(key string, toneMapped bool) string {
+	version := previewFileVersion
+	if toneMapped {
+		version = "seek-v3-hdr\x00" // Old HDR JPEGs were saved without tone mapping.
+	}
+	return filepath.Join(t.cacheDir, fmt.Sprintf("%x.bif", sha256.Sum256([]byte(version+key))))
 }
 
-func (t *Thumbnails) restorePreview(key string) {
+func (t *Thumbnails) restorePreview(key string, toneMapped bool) {
 	if t.cacheDir == "" {
 		return
 	}
@@ -572,7 +580,7 @@ func (t *Thumbnails) restorePreview(key string) {
 	entry := t.entries[key]
 	have := len(entry.frames) != 0
 	t.mu.Unlock()
-	path := t.previewFile(key)
+	path := t.previewFile(key, toneMapped)
 	if have {
 		_ = os.Chtimes(path, time.Now(), time.Now())
 		return
@@ -607,7 +615,7 @@ func (t *Thumbnails) restorePreview(key string) {
 	t.evictLocked(key)
 }
 
-func (t *Thumbnails) persistPreview(key string) {
+func (t *Thumbnails) persistPreview(key string, toneMapped bool) {
 	if t.cacheDir == "" {
 		return
 	}
@@ -623,12 +631,12 @@ func (t *Thumbnails) persistPreview(key string) {
 	if len(frames) == 0 {
 		return
 	}
-	if err := t.writePreview(key, frames); err != nil {
+	if err := t.writePreview(t.previewFile(key, toneMapped), frames); err != nil {
 		t.log.Warn("save seek preview cache", "err", err)
 	}
 }
 
-func (t *Thumbnails) writePreview(key string, frames []BIFFrame) error {
+func (t *Thumbnails) writePreview(path string, frames []BIFFrame) error {
 	if err := os.MkdirAll(t.cacheDir, 0700); err != nil {
 		return err
 	}
@@ -647,7 +655,7 @@ func (t *Thumbnails) writePreview(key string, frames []BIFFrame) error {
 	}
 	t.diskMu.Lock()
 	defer t.diskMu.Unlock()
-	if err := os.Rename(file.Name(), t.previewFile(key)); err != nil {
+	if err := os.Rename(file.Name(), path); err != nil {
 		return err
 	}
 	return t.trimPreviewCache()

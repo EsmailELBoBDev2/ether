@@ -100,10 +100,7 @@ func (t *Thumbnails) extractPreviewPackets(ctx context.Context, info core.MediaI
 	if err != nil {
 		return nil, err
 	}
-	hardware := ""
-	if t.hardware != nil {
-		hardware = t.hardware()
-	}
+	hardware := t.previewDecoder(video)
 	frames := make([][]byte, len(targets))
 	for first := 0; first < len(packets); {
 		end := min(first+groupSize, len(packets))
@@ -124,7 +121,7 @@ func (t *Thumbnails) extractPreviewPackets(ctx context.Context, info core.MediaI
 	return frames, nil
 }
 
-func (t *Thumbnails) decodeIndexedPackets(ctx context.Context, dir, codec string, nalWidth int, track []byte, packets []previewPacket, inputs []string, hardware, filter string) ([][]byte, error) {
+func (t *Thumbnails) decodeIndexedPackets(ctx context.Context, dir, codec string, nalWidth int, track []byte, packets []previewPacket, inputs []string, hardware previewDecoder, filter string) ([][]byte, error) {
 	path := filepath.Join(dir, "packets.mkv")
 	file, err := os.Create(path)
 	if err != nil {
@@ -137,8 +134,8 @@ func (t *Thumbnails) decodeIndexedPackets(ctx context.Context, dir, codec string
 	}
 	jpegs, err := t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), hardware, filter,
 		[]string{"-protocol_whitelist", "file", "-f", "matroska", "-i", path})
-	if err != nil && hardware != "" && ctx.Err() == nil {
-		jpegs, err = t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), "", filter,
+	if err != nil && len(hardware.input) != 0 && ctx.Err() == nil {
+		jpegs, err = t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), previewDecoder{}, filter,
 			[]string{"-protocol_whitelist", "file", "-f", "matroska", "-i", path})
 	}
 	if err != nil {

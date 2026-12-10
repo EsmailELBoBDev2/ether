@@ -369,10 +369,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 		}
 		return nil, copyErr
 	}
-	hardware := ""
-	if t.hardware != nil {
-		hardware = t.hardware()
-	}
+	hardware := t.previewDecoder(src.Info.Video())
 	jpegs, err := t.decodePreviewClips(ctx, dir, prefix, len(targets), copied, hardware, headerSeek, largePacket, src.Info.Video())
 	return jpegs, errors.Join(copyErr, err)
 }
@@ -430,7 +427,7 @@ func largePreviewVideo(video *core.StreamInfo) bool {
 	return video == nil || video.Width > 1920 || video.Height > 1080
 }
 
-func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string, count int, copied []int, hardware string, headerOnly, largePacket bool, video *core.StreamInfo) ([][]byte, error) {
+func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string, count int, copied []int, hardware previewDecoder, headerOnly, largePacket bool, video *core.StreamInfo) ([][]byte, error) {
 	filter, err := previewPictureFilter(t.width, video, filepath.Join(dir, "seek-preview-sdr.cube"))
 	if err != nil {
 		return nil, err
@@ -438,8 +435,8 @@ func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string,
 	large := largePreviewVideo(video)
 	if headerOnly && large && !largePacket && len(copied) > 1 {
 		jpegs, err := t.decodePreviewBatch(ctx, dir, prefix, count, copied, hardware, filter)
-		if err != nil && hardware != "" && ctx.Err() == nil {
-			jpegs, err = t.decodePreviewBatch(ctx, dir, prefix, count, copied, "", filter)
+		if err != nil && len(hardware.input) != 0 && ctx.Err() == nil {
+			jpegs, err = t.decodePreviewBatch(ctx, dir, prefix, count, copied, previewDecoder{}, filter)
 		}
 		if err == nil || ctx.Err() != nil {
 			return jpegs, err
@@ -456,8 +453,8 @@ func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string,
 	for start := 0; start < len(copied) && ctx.Err() == nil; start += step {
 		cells := copied[start:min(start+step, len(copied))]
 		frames, err := t.decodePreviews(ctx, dir, prefix, count, cells, hardware, headerOnly, filter)
-		if err != nil && (hardware != "" || headerOnly) && ctx.Err() == nil {
-			frames, err = t.decodePreviews(ctx, dir, prefix, count, cells, "", false, filter)
+		if err != nil && (len(hardware.input) != 0 || headerOnly) && ctx.Err() == nil {
+			frames, err = t.decodePreviews(ctx, dir, prefix, count, cells, previewDecoder{}, false, filter)
 		}
 		decodeErr = errors.Join(decodeErr, err)
 		for _, i := range cells {
@@ -472,7 +469,7 @@ func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string,
 // Each clip contains one copied key packet. Timestamp each clip by its
 // position in the list and require the corresponding output filename, so
 // a dropped frame can never move later JPEGs into an earlier slot.
-func (t *Thumbnails) decodePreviewBatch(ctx context.Context, dir, prefix string, count int, copied []int, hardware, filter string) ([][]byte, error) {
+func (t *Thumbnails) decodePreviewBatch(ctx context.Context, dir, prefix string, count int, copied []int, hardware previewDecoder, filter string) ([][]byte, error) {
 	var manifest strings.Builder
 	manifest.WriteString("ffconcat version 1.0\n")
 	for _, index := range copied {
@@ -494,14 +491,13 @@ func (t *Thumbnails) decodePreviewBatch(ctx context.Context, dir, prefix string,
 	return jpegs, nil
 }
 
-func (t *Thumbnails) decodePreviewTimeline(ctx context.Context, dir, prefix string, count int, hardware, filter string, inputArgs []string) ([][]byte, error) {
+func (t *Thumbnails) decodePreviewTimeline(ctx context.Context, dir, prefix string, count int, hardware previewDecoder, filter string, inputArgs []string) ([][]byte, error) {
 	args := []string{"-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
 		"-copyts", "-filter_threads", "1", "-threads", "1", "-thread_type", "slice", "-skip_frame", "nokey", "-nofind_stream_info"}
-	if hardware != "" {
-		args = append(args, "-hwaccel", hardware)
-	}
+	args = append(args, hardware.init...)
+	args = append(args, hardware.input...)
 	args = append(args, inputArgs...)
-	args = append(args, "-map", "0:v:0", "-frames:v", strconv.Itoa(count), "-vf", filter,
+	args = append(args, "-map", "0:v:0", "-frames:v", strconv.Itoa(count), "-vf", hardware.filter(filter),
 		"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality), "-fps_mode", "passthrough",
 		"-enc_time_base", "1:1000", "-f", "image2", "-frame_pts", "1", filepath.Join(dir, prefix+"-%d.jpg"))
 	for i := range count {
@@ -524,20 +520,19 @@ func (t *Thumbnails) decodePreviewTimeline(ctx context.Context, dir, prefix stri
 	return jpegs, nil
 }
 
-func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, count int, copied []int, hardware string, headerOnly bool, filter string) ([][]byte, error) {
+func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, count int, copied []int, hardware previewDecoder, headerOnly bool, filter string) ([][]byte, error) {
 	args := []string{"-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"}
+	args = append(args, hardware.init...)
 	for _, index := range copied {
 		args = append(args, "-threads", "1", "-thread_type", "slice", "-skip_frame", "nokey")
 		if headerOnly {
 			args = append(args, "-nofind_stream_info")
 		}
-		if hardware != "" {
-			args = append(args, "-hwaccel", hardware)
-		}
+		args = append(args, hardware.input...)
 		args = append(args, "-i", filepath.Join(dir, prefix+strconv.Itoa(index)+".mkv"))
 	}
 	for input, index := range copied {
-		args = append(args, "-map", fmt.Sprintf("%d:v:0", input), "-frames:v", "1", "-vf", filter,
+		args = append(args, "-map", fmt.Sprintf("%d:v:0", input), "-frames:v", "1", "-vf", hardware.filter(filter),
 			"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality),
 			"-f", "image2", "-update", "1", filepath.Join(dir, strconv.Itoa(index)+".jpg"))
 	}
@@ -724,32 +719,4 @@ func (t *Thumbnails) trimPreviewCache() error {
 		total -= file.Size()
 	}
 	return nil
-}
-
-// PreviewHardware uses the decoder associated with the probed encoder. FFmpeg
-// transfers decoded frames to software for the small JPEG output.
-func (m *Manager) PreviewHardware() string {
-	m.mu.Lock()
-	hwCfg := m.cfg.HWAccel
-	m.mu.Unlock()
-	if normalizeHWAccelMode(hwCfg) == AccelNone {
-		return ""
-	}
-	st := m.hardware()
-	switch st.hw.Name {
-	case AccelNVENC:
-		return "cuda"
-	case AccelVideoToolbox:
-		return "videotoolbox"
-	case AccelVAAPI:
-		return "vaapi"
-	case AccelQSV, AccelAMF:
-		if st.feat.hwaccels["d3d11va"] {
-			return "d3d11va"
-		}
-		if st.feat.hwaccels["vaapi"] {
-			return "vaapi"
-		}
-	}
-	return ""
 }

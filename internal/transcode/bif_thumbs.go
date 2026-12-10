@@ -56,7 +56,7 @@ type Thumbnails struct {
 	cacheDir        string
 	waitForPlayback func(context.Context) (context.Context, func(), error)
 	previewInput    func(context.Context, string) (string, func(), error)
-	hardware        func() string
+	hardware        func(*core.StreamInfo) previewDecoder
 }
 
 var (
@@ -74,7 +74,7 @@ type ThumbOptions struct {
 	Disabled        bool
 	WaitForPlayback func(context.Context) (context.Context, func(), error)
 	PreviewInput    func(context.Context, string) (string, func(), error)
-	Hardware        func() string
+	Hardware        func(*core.StreamInfo) previewDecoder
 
 	Runner Runner
 	FFmpeg string

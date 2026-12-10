@@ -107,8 +107,15 @@ func TestNewEpisodeStaysGatedAfterItsAirDate(t *testing.T) {
 		t.Fatal("sticky gate must not re-hide after Invalidate")
 	}
 	x.now = x.now.Add(72 * time.Hour)
-	if got := x.s.FilterDiscovery(t.Context(), []core.Title{epNoEvidence}); len(got) != 0 {
-		t.Fatal("episode aged out of its evidence requirement")
+	restarted, err := New(x.s.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	for _, service := range []*Service{x.s, restarted} {
+		if got := service.FilterDiscovery(t.Context(), []core.Title{epNoEvidence}); len(got) != 0 {
+			t.Fatal("episode aged out of its evidence requirement")
+		}
 	}
 	x.s.Observe(t.Context(), &epNoEvidence, x.release("late"))
 	if got := x.s.FilterDiscovery(t.Context(), []core.Title{epNoEvidence}); len(got) != 1 {

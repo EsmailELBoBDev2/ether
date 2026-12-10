@@ -443,6 +443,11 @@ func TestPlayableGateRequiresVerifiedEvidenceAcrossMoviesAndEpisodes(t *testing.
 		t.Fatal(err)
 	}
 	assertGate("health-verified Usenet release opens episode", epUsenet, true, "playable")
+
+	x.now = x.now.Add(72 * time.Hour)
+	assertGate("an unverified episode remains gated after its first day", epTor, false, "")
+	x.s.Observe(ctx, &epTor, probeResults["NCIS Origins"][0])
+	assertGate("late playable evidence opens the episode immediately", epTor, true, "playable")
 }
 
 func TestEpisodeAirTime2000OpensWithin30mAfter2200Upload(t *testing.T) {

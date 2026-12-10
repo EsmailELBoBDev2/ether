@@ -677,15 +677,21 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 	}
 
 	nowTS := now.Unix()
+	searchOnly := len(s.d.Feeds.FeedSources()) == 0
 	movieWindow := time.Duration(cfg.EffectiveMovieEvidenceDays()) * 24 * time.Hour
 	var movieSince, epSince time.Time
 	if moviePlayable {
 		movieSince = now.Add(-movieWindow)
 	}
 	if showPlayable {
-		epSince = now.Add(-48 * time.Hour)
-		if epSince.Before(s.episodeGateCutoff) {
-			epSince = s.episodeGateCutoff
+		epSince = s.episodeGateCutoff
+		if !searchOnly {
+			// Feeds supply late uploads. Only seed targeted first looks
+			// for recent and upcoming episodes on these installations.
+			recent := now.Add(-48 * time.Hour)
+			if recent.After(epSince) {
+				epSince = recent
+			}
 		}
 	}
 
@@ -819,6 +825,11 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 		}
 
 		ex, seen := existing[t.Key]
+		// Checks from the former first-day gate must get one new first
+		// look on installs that cannot discover late releases from feeds.
+		if t.Type == core.TypeEpisode && ex.state != "found" && ex.windowEnd > 0 && searchOnly {
+			ex.checked, ex.next = 0, 0
+		}
 		if ex.state == "found" || (ex.checked > 0 && ex.state != "retry") {
 			continue
 		}
@@ -826,6 +837,8 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 		wantPrio := basePrio
 		if ex.checked == 0 {
 			wantPrio += firstLookPriorityBoost
+		} else if t.Type == core.TypeEpisode && ex.state == "retry" && ex.windowEnd == 0 {
+			wantPrio = ex.priority
 		}
 		nextAt, state := ex.next, ex.state
 		if !seen || (ex.checked == 0 && (ex.anchor != anchorTS || nextAt == 0)) {

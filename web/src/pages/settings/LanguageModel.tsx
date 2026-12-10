@@ -219,3 +219,16 @@ export function LanguageModelSettings({
     </>
   );
 }
+
+/** A saved language model can translate and answer search. */
+export function languageModelReady(section: Record<string, unknown> | undefined): boolean {
+  if (section?.enabled !== true) return false;
+  if (section.builtIn === true) return true;
+  if (typeof section.model !== "string" || !section.model.trim()) return false;
+  return (
+    (typeof section.baseUrl === "string" && Boolean(section.baseUrl.trim())) ||
+    (typeof section.provider === "string" &&
+      section.provider !== "" &&
+      section.provider !== "custom")
+  );
+}

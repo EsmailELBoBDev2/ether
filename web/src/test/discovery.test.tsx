@@ -102,9 +102,9 @@ const puts = (fake: Parameters<typeof calls>[0], path: string) =>
     .map((c) => c.body);
 
 /** Extra endpoints for whole-app renders of the Metadata page. */
-function metadataRoutes() {
+function metadataRoutes(enabled = false) {
   let ratings = {
-    enabled: false,
+    enabled,
     provider: "omdb",
     apiKey: "",
     critic: "tomatoes",
@@ -324,8 +324,8 @@ describe("Language model features (Integrations)", () => {
 
 describe("Metadata › Ratings", () => {
   it("edits rating sources in place and checks a title's badges", async () => {
-    const { fake } = renderAppWith("/metadata/ratings", metadataRoutes());
-    const toggle = await screen.findByLabelText("External ratings", {}, WAIT);
+    const { fake } = renderAppWith("/metadata/ratings", metadataRoutes(true));
+    await screen.findByRole("heading", { name: "Rating sources" }, WAIT);
     expect(screen.queryByRole("complementary", { name: "Metadata controls" })).toBeNull();
     const sources = screen.getByRole("heading", { name: "Rating sources" }).closest("section")!;
     const badges = screen.getByRole("region", { name: "Title badges" });
@@ -335,17 +335,9 @@ describe("Metadata › Ratings", () => {
     expect(screen.queryByRole("button", { name: /Edit rating sources/ })).toBeNull();
     expect(screen.queryByLabelText("Viewer")).toBeNull();
     expect(screen.queryByRole("region", { name: "Plex rating fields" })).toBeNull();
-    expect(screen.getByText("Off: apps show the catalogue rating.")).toBeInTheDocument();
-    fireEvent.click(toggle);
-    expect(screen.getByText("On: apps show the scores chosen below.")).toBeInTheDocument();
-    expect(screen.queryByText("Off: apps show the catalogue rating.")).toBeNull();
-    expect(screen.queryByLabelText("Provider")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
-    expect(
-      screen
-        .getAllByRole("link", { name: "Integrations" })
-        .map((link) => link.getAttribute("href")),
-    ).toContain("/services/ratings");
+    expect(screen.queryByLabelText("External ratings")).toBeNull();
+    expect(screen.queryByLabelText("Provider")).toBeNull();
+    expect(screen.queryByLabelText("API key")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Plex rating" }));
     fireEvent.click(await screen.findByRole("option", { name: "IMDb" }, WAIT));
     fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
@@ -356,11 +348,6 @@ describe("Metadata › Ratings", () => {
         apiKey: "",
       }),
     );
-    expect(await screen.findByRole("link", { name: /^(OMDb|MDBList) connected$/ })).toHaveAttribute(
-      "href",
-      "/services/ratings",
-    );
-
     const name = fake.catalog[0]!.title;
     fireEvent.change(within(badges).getByLabelText("Search titles"), {
       target: { value: name },

@@ -1,12 +1,8 @@
-import { Button, Input, SettingsSection, Spinner, Switch, toast } from "@braedonsaunders/appkit-ui";
-import { useState } from "react";
+import { SettingsSection, Spinner, Switch } from "@braedonsaunders/appkit-ui";
 import { ErrorPanel } from "../../components/feedback";
 import { t } from "../../i18n";
 import { SaveBar } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
-import { TitleSearch } from "../../components/pickers";
-import { apiFetch } from "../../lib/api";
-import type { TitleCard } from "../../lib/contract";
 import { useDiscoverySettings } from "../viewers/sections/WatchlistDefaults";
 
 /**
@@ -80,9 +76,6 @@ export function LanguageFeatures({
           ready={textModelReady}
           setupLabel={t("Needs a language model")}
         />
-        {draft.overviewTranslate ? (
-          <DescriptionQueue saved={Boolean(s.doc.data?.overviewTranslate)} ready={textModelReady} />
-        ) : null}
       </SettingsSection>
       <SaveBar
         dirty={s.dirty}
@@ -130,51 +123,5 @@ function FeatureRow({
         />
       }
     />
-  );
-}
-
-function DescriptionQueue({ saved, ready }: { saved: boolean; ready: boolean }) {
-  const [picked, setPicked] = useState<TitleCard | null>(null);
-  const [language, setLanguage] = useState("fr");
-  const [busy, setBusy] = useState(false);
-  const canQueue = saved && ready && picked && language.trim() !== "";
-  return (
-    <div className="space-y-3 border-t border-border px-4 py-3">
-      <p className="text-sm font-medium text-fg">{t("Queue a title")}</p>
-      <TitleSearch onPick={setPicked} placeholder={t("Search titles")} />
-      {picked ? <p className="text-sm text-fg">{picked.title}</p> : null}
-      <label className="block text-sm text-fg" htmlFor="overview-language">
-        {t("Language")}
-        <Input
-          id="overview-language"
-          className="mt-1 w-24"
-          aria-label={t("Language")}
-          value={language}
-          onChange={(e) => setLanguage(e.currentTarget.value)}
-          spellCheck={false}
-        />
-      </label>
-      {!saved ? (
-        <p className="text-sm text-fg-muted">{t("Save this switch, then queue a title.")}</p>
-      ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        disabled={!canQueue || busy}
-        onClick={() => {
-          if (!picked) return;
-          setBusy(true);
-          void apiFetch("/discovery/translate", {
-            method: "POST",
-            body: JSON.stringify({ key: picked.key, language: language.trim() }),
-          })
-            .then(() => toast.success(t("Translation queued.")))
-            .catch((e: Error) => toast.error(e.message))
-            .finally(() => setBusy(false));
-        }}
-      >
-        {t("Queue translation")}
-      </Button>
-    </div>
   );
 }

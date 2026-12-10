@@ -61,7 +61,7 @@ import {
 } from "./ContentIntegrations";
 import { LanguageFeatures } from "./LanguageFeatures";
 import { LanguageModelHealth, languageModelStatus } from "./LanguageModelHealth";
-import { LanguageModelSettings } from "./LanguageModel";
+import { languageModelReady, LanguageModelSettings } from "./LanguageModel";
 import {
   asObj,
   CollapsibleGroup,
@@ -388,17 +388,6 @@ function useExclusive() {
 function textField(section: Obj, key: string, fallback: string): string {
   const value = section[key];
   return typeof value === "string" ? value : fallback;
-}
-
-/** A saved language model can translate and answer search. */
-function languageModelReady(section: Obj | undefined): boolean {
-  if (!section || section.enabled !== true) return false;
-  if (section.builtIn === true) return true;
-  const model = textField(section, "model", "").trim();
-  if (!model) return false;
-  const provider = textField(section, "provider", "");
-  const base = textField(section, "baseUrl", "").trim();
-  return base !== "" || (provider !== "" && provider !== "custom");
 }
 
 /** Speech-to-text is a separate endpoint from the chat model. */

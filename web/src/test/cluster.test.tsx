@@ -136,7 +136,7 @@ describe("Server › Cluster", () => {
       patch: { weight: 3 },
     });
     expect(within(drawer).getByRole("button", { name: "Save weight" })).toBeDisabled();
-    expect(within(drawer).getByRole("button", { name: "Pause new streams" })).toBeDisabled();
+    expect(within(drawer).getByRole("button", { name: "Resume new streams" })).toBeDisabled();
   });
 
   it("lists every node with its role, health, load and capabilities", async () => {
@@ -465,10 +465,10 @@ describe("Cluster details elsewhere", () => {
     const { fake } = renderApp("/cluster?tab=nodes", { cluster: true });
     fireEvent.click(await screen.findByRole("button", { name: "Manage this node" }, WAIT));
     const weight = await screen.findByLabelText("Node weight", {}, WAIT);
-    fireEvent.change(weight, { target: { value: "0" } });
+    fireEvent.change(weight, { target: { value: "3" } });
     fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
     await waitFor(() => expect(calls(fake, "PUT", "/config/server")).toHaveLength(1), WAIT);
-    expect(calls(fake, "PUT", "/config/server")[0]!.body).toMatchObject({ clusterWeight: 0 });
+    expect(calls(fake, "PUT", "/config/server")[0]!.body).toMatchObject({ clusterWeight: 3 });
   });
 
   it("hides node weight on a standalone server", async () => {

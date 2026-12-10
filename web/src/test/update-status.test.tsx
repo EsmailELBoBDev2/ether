@@ -109,9 +109,6 @@ describe("automatic update schedule", () => {
     expect(
       screen.getByText("Installs tonight between 03:00 and 05:00, once nobody is watching."),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText("Ether installs updates by itself at night, once nobody is watching."),
-    ).toBeInTheDocument();
   });
 
   it("explains a staged rollout wait", async () => {

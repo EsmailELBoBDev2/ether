@@ -348,3 +348,37 @@ func TestRankedWindowShortGraceRaceSafety(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestPrepareSourcesReleasesVerifiedUsenetLead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		prepStopped := make(chan error, 1)
+		idx := &overlappingIndexer{fetches: map[string]int{}, prepare: func(ctx context.Context) {
+			<-ctx.Done()
+			prepStopped <- ctx.Err()
+		}}
+		cfg := testCfg()
+		cfg.Resolver.SourcePreference = PreferAuto
+		cfg.Resolver.OptimisticStart = true
+		s := New(idx, fakeHealth{}, nil, cfg, Options{})
+		defer s.Close()
+		releases := routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-OTHER")
+		cands := []candidate{{rel: releases[0]}, {rel: releases[1]}}
+		ctx := withEquivalentGrace(t.Context(), time.Now())
+		ctx = context.WithValue(ctx, preparedAutoKey{}, &core.Resolution{
+			Release: releases[0], NZB: []byte("nzb:usenet"), HealthVerified: true,
+		})
+		scope := &candidateChecks{}
+		got := s.prepareSources(ctx, cands, routingTitle(false), nil, scope)
+		scope.close()
+		if err := <-prepStopped; err != context.Canceled {
+			t.Fatalf("torrent preparation should end when the verified lead is ready: %v", err)
+		}
+		check := got[0].prepared
+		if check == nil || !check.result.healthy || !check.result.healthChecked || string(check.result.nzb) != "nzb:usenet" {
+			t.Fatalf("expected the completed verified lead check for ranked validation: %+v", check)
+		}
+		if idx.fetches[releases[0].ID] != 0 {
+			t.Fatal("verified NZB was grabbed again")
+		}
+	})
+}

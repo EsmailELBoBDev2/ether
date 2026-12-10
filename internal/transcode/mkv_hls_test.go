@@ -332,8 +332,9 @@ func TestIndexedMatroskaOpeningUsesKeyframeCuts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hs.Close()
-	if hs.startupSegments != 1 || hs.segStart(3) != 6*time.Second || hs.plan.Dur(3) != 4*time.Second {
-		t.Fatalf("opening/buffer: cuts %v, startup segments %d", hs.plan.durs, hs.startupSegments)
+	session := hs.(*Session)
+	if session.startupSegments != 1 || session.segStart(3) != 6*time.Second || session.plan.Dur(3) != 4*time.Second {
+		t.Fatalf("opening/buffer: cuts %v, startup segments %d", session.plan.durs, session.startupSegments)
 	}
 	for n := 0; n < 3; n++ {
 		joined := append(fetch(t, hs, InitSegment), fetch(t, hs, n)...)

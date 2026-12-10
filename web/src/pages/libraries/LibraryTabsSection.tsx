@@ -1,16 +1,9 @@
-import {
-  Badge,
-  Button,
-  EmptyState,
-  SettingsSection,
-  Spinner,
-  cn,
-  toast,
-} from "@braedonsaunders/appkit-ui";
+import { Badge, Button, EmptyState, Spinner, cn, toast } from "@braedonsaunders/appkit-ui";
 import { LayoutList, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { StatusHelp } from "../../components/AppStatusList";
+import { Section } from "../../components/layout";
 import { ErrorPanel } from "../../components/feedback";
 import { DragHandle, SortableList } from "../../components/Sortable";
 import { t, tn } from "../../i18n";
@@ -286,10 +279,11 @@ export function LibraryTabsSection({
   );
 
   return (
-    <SettingsSection title={t("Tabs")}>
-      <div className="space-y-4 p-4 sm:p-5">
-        <div className="flex flex-wrap items-start justify-end gap-3">
-          <div className="flex flex-wrap items-center gap-2">
+    <>
+      <Section
+        title={t("Tabs")}
+        actions={
+          <>
             <StatusHelp
               text={t(
                 "Vela shows these as tabs. Plex, Jellyfin, Emby and Silo show the first rows tab as the library's Recommended page.",
@@ -330,9 +324,9 @@ export function LibraryTabsSection({
               <Plus size={14} />
               {t("Add tab")}
             </Button>
-          </div>
-        </div>
-
+          </>
+        }
+      >
         {state.error ? (
           <ErrorPanel error={state.error} onRetry={() => void state.reload()} />
         ) : state.loading && !state.data ? (
@@ -460,7 +454,7 @@ export function LibraryTabsSection({
             />
           </div>
         )}
-      </div>
+      </Section>
 
       <AddTabPickerDrawer
         open={activeDrawer.type === "pick"}
@@ -515,6 +509,6 @@ export function LibraryTabsSection({
           void handleSaveDrawer(savedTab);
         }}
       />
-    </SettingsSection>
+    </>
   );
 }

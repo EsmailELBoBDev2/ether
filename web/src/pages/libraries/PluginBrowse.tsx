@@ -36,7 +36,9 @@ export function PluginBrowse({
   controlledParams,
   onParams,
   notice,
+  embedded = false,
 }: {
+  embedded?: boolean;
   library: Library;
   ruleFilter?: Record<string, string>;
   controlledParams?: URLSearchParams;
@@ -176,7 +178,7 @@ export function PluginBrowse({
   }));
 
   return (
-    <div className="catalog-scroll app-scroll">
+    <div className={embedded ? "library-catalog" : "catalog-scroll app-scroll"}>
       {liveTabs.length > 0 ? (
         <div
           className="catalog-toolbar justify-start! py-1!"

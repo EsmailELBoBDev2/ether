@@ -1,4 +1,4 @@
-import { Badge, Button, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, PageContainer, toast } from "@braedonsaunders/appkit-ui";
 import { ArrowLeft, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -100,45 +100,43 @@ function LibraryRulesTab({
   };
 
   return (
-    <div className="catalog-scroll app-scroll">
-      <div className="mx-auto max-w-6xl space-y-4 px-5 pb-5 pt-4 lg:px-7">
-        {library.rulesBroken ? (
-          <p role="alert" className="text-sm text-danger">
-            {t(
-              "Some saved rules could not be read. Titles stay hidden until you edit or remove the rules and save.",
-            )}
-          </p>
-        ) : null}
-        <LibraryVisibilityWarning
-          library={library}
-          disabled={saving || dirty}
-          onShowUnmatched={() => void showUnmatched()}
-        />
-        <RulesPanel
-          pluginLibrary={library.source === "plugin" ? library : undefined}
-          libraryId={library.id}
-          mediaType={library.source === "plugin" ? undefined : mediaType}
-          rules={rules}
-          fallback={fallback}
-          region={region}
-          onRules={(next, nextFallback) =>
-            setDraft({ rules: next, visibilityDefault: nextFallback ?? fallback })
-          }
-          onFallback={(value) => setDraft({ rules, visibilityDefault: value })}
-        />
-        <SaveBar
-          dirty={dirty || !!library.rulesBroken}
-          saving={saving}
-          error={error}
-          disabled={dirty && !rulesReady}
-          onSave={() => void save()}
-          onDiscard={() => {
-            reset();
-            setError(null);
-          }}
-        />
-      </div>
-    </div>
+    <>
+      {library.rulesBroken ? (
+        <p role="alert" className="text-sm text-danger">
+          {t(
+            "Some saved rules could not be read. Titles stay hidden until you edit or remove the rules and save.",
+          )}
+        </p>
+      ) : null}
+      <LibraryVisibilityWarning
+        library={library}
+        disabled={saving || dirty}
+        onShowUnmatched={() => void showUnmatched()}
+      />
+      <RulesPanel
+        pluginLibrary={library.source === "plugin" ? library : undefined}
+        libraryId={library.id}
+        mediaType={library.source === "plugin" ? undefined : mediaType}
+        rules={rules}
+        fallback={fallback}
+        region={region}
+        onRules={(next, nextFallback) =>
+          setDraft({ rules: next, visibilityDefault: nextFallback ?? fallback })
+        }
+        onFallback={(value) => setDraft({ rules, visibilityDefault: value })}
+      />
+      <SaveBar
+        dirty={dirty || !!library.rulesBroken}
+        saving={saving}
+        error={error}
+        disabled={dirty && !rulesReady}
+        onSave={() => void save()}
+        onDiscard={() => {
+          reset();
+          setError(null);
+        }}
+      />
+    </>
   );
 }
 
@@ -298,25 +296,14 @@ export function LibraryPage() {
             ) : lib.sync?.lastError ? (
               <LevelBadge level="error" label={t("Sync failed")} />
             ) : null}
-            {canSaveAsCollection ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
-                    state: { spec: collectionSpecFromBrowse(params, lib, aiSpec) },
-                  })
-                }
-              >
-                <Plus size={14} /> {t("Save as collection")}
-              </Button>
-            ) : null}
           </>
         }
       >
         <div
           className={
-            tab === "settings" || tab === "tabs" || isLocalFolders ? "[&>div]:!mb-0" : undefined
+            isLocalFolders
+              ? "[&>div]:mb-0!"
+              : "shrink-0 border-b border-border bg-surface [&>div]:mx-auto [&>div]:mb-0! [&>div]:max-w-(--breakpoint-2xl) [&>div]:px-4 sm:[&>div]:px-6"
           }
         >
           <SubtabNav
@@ -360,75 +347,90 @@ export function LibraryPage() {
               </div>
             </div>
           )
-        ) : tab === "browse" ? (
-          lib.pluginId && lib.kindKey ? (
-            <PluginBrowse
-              key={lib.id}
-              library={lib}
-              notice={
-                lib.sync?.running ? (
-                  <div
-                    role="status"
-                    className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3.5 py-2.5 text-xs text-fg-muted"
-                  >
-                    <RefreshCw size={13} className="animate-spin text-fg" aria-hidden />
-                    <span>
-                      {formatSyncProgress(lib.sync, lib.storedItems ?? lib.itemCount ?? 0)}
-                    </span>
-                  </div>
-                ) : syncGuard ? (
-                  <div className="mb-3">
-                    <DeleteGuardChoice
-                      guard={syncGuard}
-                      busyAction={syncBusy}
-                      onKeep={() => void runPluginSync("keep", { keepExisting: true })}
-                      onRemoveMissing={() =>
-                        void runPluginSync("force", {
-                          force: true,
-                          fullWalk: syncGuard.source === "walk",
-                        })
-                      }
-                    />
-                  </div>
-                ) : null
-              }
-            />
-          ) : (
-            <CatalogBrowser
-              params={params}
-              setParams={setParams}
-              refreshHealth={refreshDashboard}
-              onAISpec={setAISpec}
-              libraryScope={{
-                id: lib.id,
-                type: catalogType,
-                arrSource:
-                  lib.sources?.length === 1 && lib.sources[0]?.startsWith("arr:")
-                    ? lib.sources[0].slice(4)
-                    : undefined,
-              }}
-            />
-          )
-        ) : tab === "rules" ? (
-          <LibraryRulesTab
-            library={lib}
-            mediaType={catalogType === "show" ? "show" : "movie"}
-            onSaved={async () => {
-              await library.reload();
-              void refreshDashboard();
-            }}
-          />
-        ) : tab === "tabs" ? (
-          <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
-            <div className="mx-auto max-w-4xl space-y-5 px-4 pb-5 pt-4 sm:px-5 lg:px-7">
-              <LibraryTabsSection library={lib} onChanged={() => void library.reload()} />
-            </div>
-          </div>
         ) : (
-          <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
-            <div className="space-y-5 px-3 py-4">
-              <LibrarySettings library={lib} onSaved={() => void library.reload()} />
-            </div>
+          <div className="flex min-h-0 flex-1 flex-col bg-bg">
+            <PageContainer key={tab} className="space-y-6">
+              {tab === "browse" ? (
+                lib.pluginId && lib.kindKey ? (
+                  <PluginBrowse
+                    embedded
+                    key={lib.id}
+                    library={lib}
+                    notice={
+                      lib.sync?.running ? (
+                        <div
+                          role="status"
+                          className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3.5 py-2.5 text-xs text-fg-muted"
+                        >
+                          <RefreshCw size={13} className="animate-spin text-fg" aria-hidden />
+                          <span>
+                            {formatSyncProgress(lib.sync, lib.storedItems ?? lib.itemCount ?? 0)}
+                          </span>
+                        </div>
+                      ) : syncGuard ? (
+                        <div className="mb-3">
+                          <DeleteGuardChoice
+                            guard={syncGuard}
+                            busyAction={syncBusy}
+                            onKeep={() => void runPluginSync("keep", { keepExisting: true })}
+                            onRemoveMissing={() =>
+                              void runPluginSync("force", {
+                                force: true,
+                                fullWalk: syncGuard.source === "walk",
+                              })
+                            }
+                          />
+                        </div>
+                      ) : null
+                    }
+                  />
+                ) : (
+                  <CatalogBrowser
+                    embedded
+                    headerActions={
+                      canSaveAsCollection ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
+                              state: { spec: collectionSpecFromBrowse(params, lib, aiSpec) },
+                            })
+                          }
+                        >
+                          <Plus size={14} /> {t("Save as collection")}
+                        </Button>
+                      ) : null
+                    }
+                    params={params}
+                    setParams={setParams}
+                    refreshHealth={refreshDashboard}
+                    onAISpec={setAISpec}
+                    libraryScope={{
+                      id: lib.id,
+                      type: catalogType,
+                      arrSource:
+                        lib.sources?.length === 1 && lib.sources[0]?.startsWith("arr:")
+                          ? lib.sources[0].slice(4)
+                          : undefined,
+                    }}
+                  />
+                )
+              ) : tab === "rules" ? (
+                <LibraryRulesTab
+                  library={lib}
+                  mediaType={catalogType === "show" ? "show" : "movie"}
+                  onSaved={async () => {
+                    await library.reload();
+                    void refreshDashboard();
+                  }}
+                />
+              ) : tab === "tabs" ? (
+                <LibraryTabsSection library={lib} onChanged={() => void library.reload()} />
+              ) : (
+                <LibrarySettings library={lib} onSaved={() => void library.reload()} />
+              )}
+            </PageContainer>
           </div>
         )}
       </Workspace>

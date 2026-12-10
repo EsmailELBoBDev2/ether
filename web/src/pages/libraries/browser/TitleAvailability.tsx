@@ -419,7 +419,7 @@ function Sources({
           <Button
             size="sm"
             variant="outline"
-            disabled={busy || pinSaving}
+            disabled={busy || pinSaving || result.loading}
             onClick={() => {
               setHashValue("");
               setHashName("");
@@ -435,7 +435,7 @@ function Sources({
           <Button
             size="sm"
             variant="outline"
-            disabled={busy || pinSaving}
+            disabled={busy || pinSaving || result.loading}
             onClick={() => void searchAgain()}
           >
             <RefreshCw size={14} aria-hidden />
@@ -447,7 +447,7 @@ function Sources({
         <Field label={t("Release profile")} htmlFor={`${id}-profile`}>
           <Select
             id={`${id}-profile`}
-            disabled={busy || pinSaving}
+            disabled={busy || pinSaving || result.loading}
             value={profile}
             onChange={(event) => {
               setProfile(event.currentTarget.value);
@@ -503,7 +503,7 @@ function Sources({
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={busy || pinSaving}
+                disabled={busy || pinSaving || result.loading}
                 onClick={() => void check(pin.release.id)}
               >
                 {t("Check health")}
@@ -511,7 +511,7 @@ function Sources({
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={busy || pinSaving}
+                disabled={busy || pinSaving || result.loading}
                 onClick={() => void unpin()}
               >
                 {t("Unpin")}

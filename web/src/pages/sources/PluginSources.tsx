@@ -234,10 +234,7 @@ export function PluginSourceCards({
 
   return (
     <>
-      <Section
-        title={sectionTitle ?? t("Plugin sources")}
-        bodyClassName="space-y-3 p-4"
-      >
+      <Section title={sectionTitle ?? t("Plugin sources")} bodyClassName="space-y-3 p-4">
         <SortableList
           items={ordered}
           getId={(d) => d.id}

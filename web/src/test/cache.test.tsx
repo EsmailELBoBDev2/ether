@@ -54,13 +54,13 @@ describe("Cache management", () => {
     await chooseProfile(/Encore/);
     expect(screen.getByLabelText("Media disk budget")).toHaveValue(250);
     expect(calls(fake, "PATCH", "/config/cache")).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(calls(fake, "PATCH", "/config/cache")).toHaveLength(0);
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Save policy" })).not.toBeInTheDocument(),
+      expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument(),
     );
     await chooseProfile(/Encore/);
-    fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(calls(fake, "PATCH", "/config/cache")).toHaveLength(1));
     expect(fake.state.config.cache.budgetBytes).toBe(250 * 1024 ** 3);
     expect(fake.state.config.cache.mode).toBe("adaptive");
@@ -85,7 +85,7 @@ describe("Cache management", () => {
     fireEvent.change(screen.getByLabelText("NAS mount path on this node"), {
       target: { value: "/mnt/ether-cache" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(fake.state.config.cache.storage).toBe("shared"));
     expect(fake.state.config.cache.dir).toBe("/mnt/ether-cache");
   });
@@ -99,21 +99,23 @@ describe("Cache management", () => {
     fireEvent.change(screen.getByLabelText("NAS mount path on this node"), {
       target: { value: "/Volumes/media/ether-cache" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(fake.state.config.cache.storage).toBe("shared"));
     expect(fake.state.config.cache.dir).toBe("/Volumes/media/ether-cache");
   });
   it("disables speculation controls on Preloading in no-media mode and keeps Edit policy storage-only", async () => {
     const { fake } = renderApp("/cache");
     fireEvent.click(await screen.findByRole("button", { name: "Edit policy" }, WAIT));
-    const dialog = await screen.findByRole("dialog", { name: "Edit cache policy" }, WAIT);
+    const dialog = await screen.findByRole("region", { name: "Edit cache policy" }, WAIT);
     expect(
       within(dialog).queryByRole("switch", { name: "Warm detail pages" }),
     ).not.toBeInTheDocument();
     await pickToolbarOption("Retention strategy", "No disk cache");
-    fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(fake.state.config.cache.mode).toBe("off"));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Edit cache policy" })).not.toBeInTheDocument(),
+    );
     fireEvent.click(screen.getByRole("tab", { name: "Preloading" }));
     expect(await screen.findByRole("switch", { name: "Warm detail pages" }, WAIT)).toBeDisabled();
     expect(screen.getByText(/Persistent media caching is turned off/)).toBeInTheDocument();
@@ -127,7 +129,7 @@ describe("Cache management", () => {
     await waitFor(() => expect(fake.state.config.cache.playbackReadAheadMinutes).toBe(10));
     fireEvent.click(await screen.findByRole("button", { name: "Edit policy" }, WAIT));
     await pickToolbarOption("Retention strategy", "No disk cache");
-    fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(fake.state.config.cache.mode).toBe("off"));
     expect(screen.getByRole("button", { name: "Read ahead while playing" })).toBeDisabled();
   });
@@ -189,9 +191,9 @@ describe("Cache management", () => {
   it("saves a household blend and rolling TV window from Preloading with explanations", async () => {
     const { fake } = renderApp("/cache");
     await chooseProfile(/Cinema node/);
-    fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Save policy" })).not.toBeInTheDocument(),
+      expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument(),
     );
     fireEvent.click(screen.getByRole("tab", { name: "Preloading" }));
     expect(
@@ -425,7 +427,7 @@ describe("Cache management", () => {
     expect(editBtn.className).toContain("bg-primary");
 
     fireEvent.click(editBtn);
-    const dialog = await screen.findByRole("dialog", { name: "Edit cache policy" }, WAIT);
+    const dialog = await screen.findByRole("region", { name: "Edit cache policy" }, WAIT);
     expect(
       within(dialog).getByText(/Choose No disk cache under Back to presets to turn it off/),
     ).toBeInTheDocument();

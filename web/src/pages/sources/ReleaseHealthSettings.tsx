@@ -117,89 +117,93 @@ function ReleaseHealthSettings({
         <fieldset disabled={saving}>
           {part === "blocklist" ? (
             <>
-          {operatorLists && operatorLists.length > 0 && (
-            <SettingsRow
-              className="max-sm:gap-2 max-sm:py-2"
-              title={t("Operator blocklist URLs")}
-              description={environment}
-              control={
-                <Textarea
-                  aria-label={t("Operator blocklist URLs")}
-                  className="sm:w-72"
-                  rows={2}
-                  readOnly
-                  value={operatorLists.join("\n")}
+              {operatorLists && operatorLists.length > 0 && (
+                <SettingsRow
+                  className="max-sm:gap-2 max-sm:py-2"
+                  title={t("Operator blocklist URLs")}
+                  description={environment}
+                  control={
+                    <Textarea
+                      aria-label={t("Operator blocklist URLs")}
+                      className="sm:w-72"
+                      rows={2}
+                      readOnly
+                      value={operatorLists.join("\n")}
+                    />
+                  }
                 />
-              }
-            />
-          )}
-          <SettingsRow
-            className="max-sm:gap-2 max-sm:py-2"
-            setting="release-blocklist-urls"
-            title={t("Release blocklist URLs")}
-            description={t(
-              "Add one trusted URL per line. Ether refreshes the lists in the background.",
-            )}
-            control={
-              <Textarea
-                aria-label={t("Release blocklist URLs")}
-                className="sm:w-72"
-                rows={2}
-                spellCheck={false}
-                readOnly={listsLocked}
-                value={listsLocked ? (saved?.blocklistUrls?.join("\n") ?? "") : current.listText}
-                placeholder={
-                  listsLocked ? t("Managed by operator policy") : "https://example.net/list"
+              )}
+              <SettingsRow
+                className="max-sm:gap-2 max-sm:py-2"
+                setting="release-blocklist-urls"
+                title={t("Release blocklist URLs")}
+                description={t(
+                  "Add one trusted URL per line. Ether refreshes the lists in the background.",
+                )}
+                control={
+                  <Textarea
+                    aria-label={t("Release blocklist URLs")}
+                    className="sm:w-72"
+                    rows={2}
+                    spellCheck={false}
+                    readOnly={listsLocked}
+                    value={
+                      listsLocked ? (saved?.blocklistUrls?.join("\n") ?? "") : current.listText
+                    }
+                    placeholder={
+                      listsLocked ? t("Managed by operator policy") : "https://example.net/list"
+                    }
+                    onChange={(event) => set({ listText: event.currentTarget.value })}
+                  />
                 }
-                onChange={(event) => set({ listText: event.currentTarget.value })}
               />
-            }
-          />
             </>
           ) : (
             <>
-          <SettingsRow
-            className="max-sm:gap-2 max-sm:py-2"
-            setting="release-health"
-            title={t("Release health hub URL")}
-            description={t(
-              "With either hub switch on, the hub can see release digests and your enabled provider hostnames. Reports also include the outcome and time. Ether sends no titles, credentials, indexer URLs or message IDs to the hub.",
-            )}
-            control={
-              <Input
-                aria-label={t("Release health hub URL")}
-                className="sm:w-72"
-                type="url"
-                spellCheck={false}
-                readOnly={hubLocked}
-                value={hubLocked ? (operatorHub ?? "") : current.hubUrl}
-                placeholder={hubLocked ? environment : "https://example.net"}
-                onChange={(event) => set({ hubUrl: event.currentTarget.value })}
+              <SettingsRow
+                className="max-sm:gap-2 max-sm:py-2"
+                setting="release-health"
+                title={t("Release health hub URL")}
+                description={t(
+                  "With either hub switch on, the hub can see release digests and your enabled provider hostnames. Reports also include the outcome and time. Ether sends no titles, credentials, indexer URLs or message IDs to the hub.",
+                )}
+                control={
+                  <Input
+                    aria-label={t("Release health hub URL")}
+                    className="sm:w-72"
+                    type="url"
+                    spellCheck={false}
+                    readOnly={hubLocked}
+                    value={hubLocked ? (operatorHub ?? "") : current.hubUrl}
+                    placeholder={hubLocked ? environment : "https://example.net"}
+                    onChange={(event) => set({ hubUrl: event.currentTarget.value })}
+                  />
+                }
               />
-            }
-          />
-          <HealthSwitch
-            label={t("Look up releases before playback")}
-            value={current.lookup}
-            operatorDefault={operatorDefaults?.lookup}
-            followsDefault={saved?.lookup == null && draft.lookup === undefined}
-            onChange={(lookup) => set({ lookup })}
-          />
-          <HealthSwitch
-            label={t("Report confirmed outcomes to the hub")}
-            value={current.report}
-            operatorDefault={operatorDefaults?.report}
-            followsDefault={saved?.report == null && draft.report === undefined}
-            onChange={(report) => set({ report })}
-          />
-          <HealthSwitch
-            label={t("Publish release play outcomes to Flows")}
-            help={t("These events include Usenet message IDs. A Flow can store or forward them.")}
-            value={current.playEvents}
-            operatorDefault={operatorDefaults?.playEvents}
-            followsDefault={saved?.playEvents == null && draft.playEvents === undefined}
-            onChange={(playEvents) => set({ playEvents })}
-          />
+              <HealthSwitch
+                label={t("Look up releases before playback")}
+                value={current.lookup}
+                operatorDefault={operatorDefaults?.lookup}
+                followsDefault={saved?.lookup == null && draft.lookup === undefined}
+                onChange={(lookup) => set({ lookup })}
+              />
+              <HealthSwitch
+                label={t("Report confirmed outcomes to the hub")}
+                value={current.report}
+                operatorDefault={operatorDefaults?.report}
+                followsDefault={saved?.report == null && draft.report === undefined}
+                onChange={(report) => set({ report })}
+              />
+              <HealthSwitch
+                label={t("Publish release play outcomes to Flows")}
+                help={t(
+                  "These events include Usenet message IDs. A Flow can store or forward them.",
+                )}
+                value={current.playEvents}
+                operatorDefault={operatorDefaults?.playEvents}
+                followsDefault={saved?.playEvents == null && draft.playEvents === undefined}
+                onChange={(playEvents) => set({ playEvents })}
+              />
             </>
           )}
         </fieldset>

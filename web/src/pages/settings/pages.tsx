@@ -118,9 +118,7 @@ function RunSetupWizard() {
   );
 }
 
-const STREAMING_INTEGRATIONS = localized(() => [
-  { key: "skipdb", label: t("SkipDB") },
-]);
+const STREAMING_INTEGRATIONS = localized(() => [{ key: "skipdb", label: t("SkipDB") }]);
 
 const SKIP_DB: FieldGroup[] = localized(() => [
   {

@@ -248,8 +248,8 @@ describe("Sources › Indexers sites", () => {
 });
 
 describe("Sources › Indexers definitions", () => {
-  it("edits the definitions source and FlareSolverr in Integrations", async () => {
-    const { fake } = renderApp("/services/site-definitions");
+  it("edits the definitions source and FlareSolverr under Site definitions", async () => {
+    const { fake } = renderApp("/sources/indexers?section=definitions");
     await screen.findByLabelText("FlareSolverr", {}, WAIT);
     const flare = screen.getByLabelText("FlareSolverr");
     await waitFor(() => expect(screen.queryByRole("button", { name: /Save changes/ })).toBeNull());

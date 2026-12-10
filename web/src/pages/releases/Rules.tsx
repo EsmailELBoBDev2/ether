@@ -285,19 +285,19 @@ export function RulesTab() {
         title={t("Rules")}
         actions={
           <>
-          <QualityHelp
-            summary=""
-            detail={t(
-              "A rule can pick a profile, set limits, or both. Limits only ever lower quality, and the strictest one wins. When no rule picks a profile, the two rows at the bottom do.",
-            )}
-          />
-          <Button
-            size="sm"
-            onClick={() => setTarget({ index: rules.length, rule: { id: "" } })}
-            disabled={!profiles.length}
-          >
-            <Plus size={14} /> {t("Add rule")}
-          </Button>
+            <QualityHelp
+              summary=""
+              detail={t(
+                "A rule can pick a profile, set limits, or both. Limits only ever lower quality, and the strictest one wins. When no rule picks a profile, the two rows at the bottom do.",
+              )}
+            />
+            <Button
+              size="sm"
+              onClick={() => setTarget({ index: rules.length, rule: { id: "" } })}
+              disabled={!profiles.length}
+            >
+              <Plus size={14} /> {t("Add rule")}
+            </Button>
           </>
         }
         bodyClassName=""

@@ -65,9 +65,7 @@ export function PrerollSimulation({ prerolls }: { prerolls: Preroll[] }) {
   }
 
   return (
-    <Section
-      title={t("What would play?")}
-    >
+    <Section title={t("What would play?")}>
       <div className="grid gap-4 md:grid-cols-2">
         <Field label={t("Viewer")}>
           <SearchSelect

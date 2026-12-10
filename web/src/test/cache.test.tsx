@@ -214,6 +214,7 @@ describe("Cache management", () => {
     expect(fake.state.config.cache.preloadContent).toBe("tv");
     expect(fake.state.config.cache.preloadHouseholdWeight).toBe(80);
     expect(fake.state.config.cache.preloadHouseholdScope).toBe("all");
+    fireEvent.click(screen.getByRole("tab", { name: "Preload selection" }));
     expect((await screen.findAllByText(/Severance · S02E04/)).length).toBeGreaterThan(0);
     expect(screen.getByText(/Next in a household viewing sequence/)).toBeInTheDocument();
   });
@@ -335,8 +336,11 @@ describe("Cache management", () => {
   });
   it("shows cached, queued, and failed shelf states", async () => {
     const { fake } = renderApp("/cache/preloading");
-    expect(await screen.findByText("Preload selection", {}, WAIT)).toBeInTheDocument();
-    expect(screen.getByText("Shelf manifest")).toBeInTheDocument();
+    const activity = await screen.findByRole("tab", { name: "Preload activity" }, WAIT);
+    fireEvent.click(activity);
+    expect(await screen.findByText("Shelf manifest", {}, WAIT)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Preload selection" }));
+    expect(screen.queryByText("Shelf manifest")).not.toBeInTheDocument();
     expect(screen.getAllByText("Cached").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Queued").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Failed").length).toBeGreaterThan(0);

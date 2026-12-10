@@ -1,3 +1,4 @@
+import { SubtabNav } from "../../components/layout";
 import {
   Alert,
   AlertDescription,
@@ -270,6 +271,7 @@ export function SitePicker({
   onUpload: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [tab, setTab] = useState("installed");
   const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null);
   const [catalogState, setCatalogState] = useState<"idle" | "loading" | "none" | "error">("idle");
   const [catalogError, setCatalogError] = useState<unknown>(null);
@@ -332,13 +334,19 @@ export function SitePicker({
           <Upload size={14} /> {t("Upload definition")}
         </Button>
       </div>
-      <section aria-label={t("Installed sites")} className="space-y-2">
-        <h3 className="text-sm font-semibold text-fg">{t("Installed")}</h3>
+      <SubtabNav
+        ariaLabel={t("Search sites")}
+        active={tab}
+        onSelect={setTab}
+        tabs={[
+          { key: "installed", label: t("Installed") },
+          { key: "source", label: t("From your definitions source") },
+        ]}
+      />
+      <section hidden={tab !== "installed"} aria-label={t("Installed sites")} className="space-y-2">
         {definitions.length === 0 ? (
           <p className="text-sm text-fg-muted">
-            {t(
-              "No site definitions installed yet. Upload one, or install one from your definitions source below.",
-            )}
+            {tn(0, "{count} definition installed.", "{count} definitions installed.")}
           </p>
         ) : installed.length === 0 ? (
           <p className="text-sm text-fg-muted">{t("No installed site matches.")}</p>
@@ -367,9 +375,12 @@ export function SitePicker({
           </ul>
         )}
       </section>
-      <section aria-label={t("From your definitions source")} className="space-y-2">
+      <section
+        hidden={tab !== "source"}
+        aria-label={t("From your definitions source")}
+        className="space-y-2"
+      >
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-fg">{t("From your definitions source")}</h3>
           {catalogState !== "none" ? (
             <Button
               size="sm"
@@ -382,11 +393,7 @@ export function SitePicker({
           ) : null}
         </div>
         {catalogState === "none" ? (
-          <p className="text-sm text-fg-muted">
-            {t(
-              "No definitions source is set. Add one under Site definitions, below your indexers, to browse it here.",
-            )}
-          </p>
+          <p className="text-sm text-fg-muted">{t("Not configured")}</p>
         ) : catalogState === "error" ? (
           <MutationError error={catalogError} />
         ) : catalogState === "loading" ? (

@@ -244,12 +244,12 @@ export function settingsIndex(): SettingHit[] {
       ["check-preferred-pins", t("Check preferred pins")],
     ]),
     ...rows("/services/site-definitions", t("Site definitions"), [
-      ["definitions-source", t("Definitions source")],
-      ["flaresolverr", "FlareSolverr"],
+      ["definitionsUrl", t("Definitions source")],
+      ["flareSolverrUrl", "FlareSolverr"],
     ]),
     ...rows("/services/skipdb", t("SkipDB"), [
-      ["look-up-skipdb", t("Look up SkipDB")],
-      ["optional-skipdb-key", t("Optional SkipDB key")],
+      ["skipDb", t("Look up SkipDB")],
+      ["skipDbApiKey", t("Optional SkipDB key")],
     ]),
     ...rows("/services/release-health", t("Usenet release health"), [
       ["release-health", t("Usenet release health")],

@@ -80,12 +80,11 @@ describe("Sources › Indexers sites", () => {
     expect(await within(list).findByText("Torrent site", {}, WAIT)).toBeVisible();
     expect(within(list).getByText(/Priority 5 · example-private.invalid/)).toBeVisible();
     // The definition now backs an indexer, so it leaves the unused list.
-    const unused = screen.getByRole("list", { name: "Unused definitions" });
+    fireEvent.click(screen.getByRole("tab", { name: "Site definitions" }));
+    const unused = await screen.findByRole("list", { name: "Unused definitions" });
     await waitFor(() => expect(within(unused).queryByText("Example Private")).toBeNull());
     expect(within(unused).getByText("Example Tracker")).toBeInTheDocument();
-    expect(
-      screen.getByText("2 definitions installed, 1 used by your indexers above."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("2 definitions installed.")).toBeInTheDocument();
   });
 
   it("generates the settings form from the definition", async () => {
@@ -179,6 +178,7 @@ describe("Sources › Indexers sites", () => {
       f.state.config.indexerSites = { definitionsUrl: "https://defs.invalid/definitions/" };
     });
     const picker = await openAddSite();
+    fireEvent.click(within(picker).getByRole("tab", { name: "From your definitions source" }));
     const source = within(picker).getByRole("region", { name: "From your definitions source" });
     expect(await within(source).findByText("sample-usenet")).toBeInTheDocument();
     fireEvent.change(within(picker).getByLabelText("Search sites"), { target: { value: "anime" } });
@@ -197,7 +197,8 @@ describe("Sources › Indexers sites", () => {
   it("explains that browsing needs a definitions source", async () => {
     renderApp("/sources/indexers");
     const picker = await openAddSite();
-    expect(await within(picker).findByText(/No definitions source is set/)).toBeInTheDocument();
+    fireEvent.click(within(picker).getByRole("tab", { name: "From your definitions source" }));
+    expect(await within(picker).findByText("Not configured")).toBeVisible();
   });
 
   it("marks sites that are already indexers in the picker", async () => {
@@ -326,8 +327,6 @@ describe("Sources › Indexers definitions", () => {
     await waitFor(() =>
       expect(screen.queryByRole("list", { name: "Unused definitions" })).toBeNull(),
     );
-    expect(
-      screen.getByText("1 definition installed, all used by your indexers above."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("1 definition installed.")).toBeInTheDocument();
   });
 });

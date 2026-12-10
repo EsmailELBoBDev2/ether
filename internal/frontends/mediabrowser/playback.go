@@ -724,9 +724,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 			format := frontend.StreamDirect
 			audioOnly := channel == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
+			staticVideo := i.protocol == "jellyfin" && strings.EqualFold(product, "Findroid") && channel == "" && plan.Media.Video() != nil
 			if channel != "" || (plan.Decision.Kind != "directplay" && ((i.protocol == "jellyfin" && intent.DeclaredCaps) || plan.Decision.Kind != "copy" || !plan.Decision.AudioCopy)) {
-				staticVideo := i.protocol == "jellyfin" && strings.EqualFold(product, "Findroid") && channel == "" && !audioOnly && !plan.Decision.AudioCopy
-				if plan.HTTP && (!plan.HLS || staticVideo || audioOnly && !mbIsHLSContainer(plan.Decision.Container)) {
+				if plan.HTTP && (!plan.HLS || staticVideo && !plan.Decision.AudioCopy || audioOnly && !mbIsHLSContainer(plan.Decision.Container)) {
 					format = frontend.StreamHTTP
 				} else {
 					format = frontend.StreamHLS
@@ -897,7 +897,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					if i.protocol == "jellyfin" && intent.DeclaredCaps {
 						source["SupportsDirectPlay"] = false
 						source["SupportsDirectStream"] = false
-						source["Protocol"] = "Http"
+						if !staticVideo || format != frontend.StreamHTTP {
+							source["Protocol"] = "Http"
+						}
 						delete(source, "Path")
 					}
 					source["TranscodingUrl"] = url

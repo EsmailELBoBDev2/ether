@@ -768,8 +768,15 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 		caps.NoVideoTranscode = true
 	}
 	target := cmp.Or(opts.HTTPContainer, transcode.ContainerMatroska)
-	if dec.Kind == core.DecisionDirectPlay || dec.Container != target {
+	if dec.Kind == core.DecisionDirectPlay || (dec.Container != target &&
+		(caps.Profiles == nil || !profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "http"))) {
 		dec = b.deps.Transcoder.Decide(ps.Info, caps, opts)
+	}
+	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "http")
+	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
+		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "http"); ok {
+			return fallback, true
+		}
 	}
 	if b.videoOff(caps) && decisionEncodesVideo(dec, ps.Info) {
 		return dec, false
@@ -779,12 +786,6 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 	}
 	if dec.Kind == core.DecisionRemux && !opts.DirectStream {
 		return dec, false
-	}
-	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "http")
-	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
-		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "http"); ok {
-			return fallback, true
-		}
 	}
 	return dec, matched
 }
@@ -826,6 +827,12 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 		}
 		return d
 	})
+	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls")
+	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
+		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "hls"); ok {
+			return fallback, true
+		}
+	}
 	if b.videoOff(caps) && decisionEncodesVideo(dec, ps.Info) {
 		return dec, false
 	}
@@ -834,12 +841,6 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	}
 	if dec.Kind == core.DecisionRemux && !opts.DirectStream {
 		return dec, false
-	}
-	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls")
-	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
-		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "hls"); ok {
-			return fallback, true
-		}
 	}
 	return dec, matched
 }

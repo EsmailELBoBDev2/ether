@@ -41,6 +41,11 @@ func (b *Broker) mediaBrowserFallback(ps *core.PlaySession, caps core.ClientCaps
 	opts.DirectPlay = false
 	caps.NoVideoTranscode = b.videoOff(caps)
 	caps.TranscodeVideoCodecs = []string{"h264"}
+	// A declared HEVC decoder can keep the original picture. The fallback
+	// encoder still targets AVC when the source itself cannot be copied.
+	if ps.Info.Video().Codec == "hevc" && caps.SupportsVideo("hevc") {
+		caps.TranscodeVideoCodecs = append(caps.TranscodeVideoCodecs, "hevc")
+	}
 	caps.TranscodeAudioCodecs = []string{"aac"}
 	// Registry defaults may include surround codecs for the app family.
 	// Require a device profile to advertise AC-3 before using it here.
@@ -59,10 +64,16 @@ func (b *Broker) mediaBrowserFallback(ps *core.PlaySession, caps core.ClientCaps
 		opts.Protocol, opts.HTTPContainer = core.ProtocolHTTP, transcode.ContainerFMP4
 	} else {
 		opts.Protocol = core.ProtocolHLS
-		caps.HLSContainers = []string{transcode.ContainerMPEGTS, transcode.ContainerFMP4}
+		caps.HLSContainers = slices.DeleteFunc(slices.Clone(caps.HLSContainers), func(container string) bool {
+			return profileName(container) != "mp4" && profileName(container) != transcode.ContainerMPEGTS
+		})
 	}
 	d := b.deps.Transcoder.Decide(ps.Info, caps, opts)
-	if d.Kind == "" || d.Kind == core.DecisionDirectPlay || d.VideoCodec != "h264" ||
+	if d.VideoCodec != "h264" && !d.VideoCopy && len(caps.TranscodeVideoCodecs) > 1 {
+		caps.TranscodeVideoCodecs = caps.TranscodeVideoCodecs[:1]
+		d = b.deps.Transcoder.Decide(ps.Info, caps, opts)
+	}
+	if d.Kind == "" || d.Kind == core.DecisionDirectPlay || (d.VideoCodec != "h264" && !(d.VideoCopy && d.VideoCodec == "hevc")) ||
 		(d.AudioCodec != "" && !slices.Contains(caps.TranscodeAudioCodecs, d.AudioCodec)) ||
 		(d.Container != transcode.ContainerFMP4 && (delivery != "hls" || d.Container != transcode.ContainerMPEGTS)) ||
 		(caps.NoVideoTranscode && decisionEncodesVideo(d, ps.Info)) ||
@@ -70,5 +81,11 @@ func (b *Broker) mediaBrowserFallback(ps *core.PlaySession, caps core.ClientCaps
 		(d.Kind == core.DecisionRemux && !opts.DirectStream) {
 		return d, false
 	}
-	return constrainedH264(d, ps.Info, caps, b.h264EncoderVerified())
+	d, ok := constrainedH264(d, ps.Info, caps, b.h264EncoderVerified())
+	if !ok || caps.Profiles == nil {
+		return d, ok
+	}
+	p := *caps.Profiles
+	p.Transcoding = []core.ClientTranscodeProfile{{MediaType: "video", Delivery: delivery}}
+	return d, profileDeliveryAllowed(&p, d, ps.Info, delivery)
 }

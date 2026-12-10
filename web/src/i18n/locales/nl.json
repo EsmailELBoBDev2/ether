@@ -12108,5 +12108,32 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} sjabloon",
     "other": "{count} sjablonen"
-  }
+  },
+  "m_006b4e1083a0eb": "Zo bereik je de persoon die deze server beheert.",
+  "m_00a0ba9938bdff": "E-mail",
+  "m_0aaf5e3737a096": "Voer een e-mailadres in zoals name@example.com.",
+  "m_0f272cb72b45f4": "Voer een Discord-gebruikersnaam of een uitnodigingslink in.",
+  "m_0297b82795c20e": "Voer een telefoonnummer met landcode in, of een wa.me-link.",
+  "m_0d14feb270ad4b": "Voer een @naam of een t.me-link in.",
+  "m_17e696320c2338": "Voer een webadres in dat begint met http:// of https://.",
+  "m_00195fb49a0091": "De linknaam mag maximaal 60 tekens lang zijn.",
+  "m_0f5bcc36336062": "De notitie mag maximaal 280 tekens lang zijn.",
+  "m_0611cc7baa4d67": "{count} van {max} tekens",
+  "m_02c61b8387e5fa": "Jouw contactgegevens",
+  "m_01ee4641caee08": "Alleen de servereigenaar ziet dit.",
+  "m_11c06d6790a10a": "Wat kijkers zien in het kijkersportaal.",
+  "m_0054341ab6cc68": "Kijkers zien niets zolang alle velden leeg zijn.",
+  "m_0607acdceecf72": "Contact",
+  "m_138b3d1e410aa9": "Hoe kijkers je kunnen bereiken, getoond in het kijkersportaal. Laat alle velden leeg om niets te tonen.",
+  "m_1c6c94448a98e6": "Een gebruikersnaam of een uitnodigingslink.",
+  "m_1b5e4e22f19e4f": "Een telefoonnummer met landcode, of een wa.me-link.",
+  "m_0cf31f2026810c": "Een @naam of een t.me-link.",
+  "m_0a1eb2cc70bbe6": "Andere link",
+  "m_09c986cbe16482": "Elk ander webadres, zoals een statuspagina.",
+  "m_0c636af66166a6": "Linknaam",
+  "m_1c582ee0fdcff3": "Wordt getoond in plaats van het adres. Maximaal 60 tekens.",
+  "m_0f2eadc77d1014": "Stuur me een bericht als iets niet afspeelt",
+  "m_0625e116276679": "Een kort bericht voor kijkers, maximaal 280 tekens.",
+  "m_0c78c7d4cd5206": "Nog geen contactgegevens. Kijkers kunnen die van henzelf toevoegen in het kijkersportaal.",
+  "m_0ba5925489012b": "Alleen jij ziet dit."
 }

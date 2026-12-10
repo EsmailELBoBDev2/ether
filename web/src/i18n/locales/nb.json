@@ -12108,5 +12108,32 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} mal",
     "other": "{count} maler"
-  }
+  },
+  "m_006b4e1083a0eb": "Slik når du personen som driver denne serveren.",
+  "m_00a0ba9938bdff": "E-post",
+  "m_0aaf5e3737a096": "Skriv inn en e-postadresse som name@example.com.",
+  "m_0f272cb72b45f4": "Skriv inn et Discord-brukernavn eller en invitasjonslenke.",
+  "m_0297b82795c20e": "Skriv inn et telefonnummer med landskode, eller en wa.me-lenke.",
+  "m_0d14feb270ad4b": "Skriv inn et @navn eller en t.me-lenke.",
+  "m_17e696320c2338": "Skriv inn en nettadresse som starter med http:// eller https://.",
+  "m_00195fb49a0091": "Lenkenavnet kan være på høyst 60 tegn.",
+  "m_0f5bcc36336062": "Notatet kan være på høyst 280 tegn.",
+  "m_0611cc7baa4d67": "{count} av {max} tegn",
+  "m_02c61b8387e5fa": "Kontaktinformasjonen din",
+  "m_01ee4641caee08": "Bare servereieren ser dette.",
+  "m_11c06d6790a10a": "Det seerne ser i seerportalen.",
+  "m_0054341ab6cc68": "Seerne ser ingenting så lenge alle feltene er tomme.",
+  "m_0607acdceecf72": "Kontakt",
+  "m_138b3d1e410aa9": "Hvordan seerne kan nå deg, vist i seerportalen. La alle feltene stå tomme for å ikke vise noe.",
+  "m_1c6c94448a98e6": "Et brukernavn eller en invitasjonslenke.",
+  "m_1b5e4e22f19e4f": "Et telefonnummer med landskode, eller en wa.me-lenke.",
+  "m_0cf31f2026810c": "Et @navn eller en t.me-lenke.",
+  "m_0a1eb2cc70bbe6": "Annen lenke",
+  "m_09c986cbe16482": "En hvilken som helst annen nettadresse, for eksempel en statusside.",
+  "m_0c636af66166a6": "Lenkenavn",
+  "m_1c582ee0fdcff3": "Vises i stedet for adressen. Opptil 60 tegn.",
+  "m_0f2eadc77d1014": "Send meg en melding hvis noe ikke spilles av",
+  "m_0625e116276679": "En kort melding til seerne, opptil 280 tegn.",
+  "m_0c78c7d4cd5206": "Ingen kontaktinformasjon ennå. Seerne kan legge til sin i seerportalen.",
+  "m_0ba5925489012b": "Bare du ser dette."
 }

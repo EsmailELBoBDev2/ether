@@ -12108,5 +12108,32 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} Vorlage",
     "other": "{count} Vorlagen"
-  }
+  },
+  "m_006b4e1083a0eb": "So erreichst du die Person, die diesen Server betreibt.",
+  "m_00a0ba9938bdff": "E-Mail",
+  "m_0aaf5e3737a096": "Gib eine E-Mail-Adresse wie name@example.com ein.",
+  "m_0f272cb72b45f4": "Gib einen Discord-Benutzernamen oder einen Einladungslink ein.",
+  "m_0297b82795c20e": "Gib eine Telefonnummer mit Ländervorwahl oder einen wa.me-Link ein.",
+  "m_0d14feb270ad4b": "Gib einen @Namen oder einen t.me-Link ein.",
+  "m_17e696320c2338": "Gib eine Webadresse ein, die mit http:// oder https:// beginnt.",
+  "m_00195fb49a0091": "Der Linkname darf höchstens 60 Zeichen lang sein.",
+  "m_0f5bcc36336062": "Die Notiz darf höchstens 280 Zeichen lang sein.",
+  "m_0611cc7baa4d67": "{count} von {max} Zeichen",
+  "m_02c61b8387e5fa": "Deine Kontaktdaten",
+  "m_01ee4641caee08": "Nur der Serverbesitzer sieht das.",
+  "m_11c06d6790a10a": "Das sehen Zuschauer im Zuschauerportal.",
+  "m_0054341ab6cc68": "Solange alle Felder leer sind, sehen Zuschauer nichts.",
+  "m_0607acdceecf72": "Kontakt",
+  "m_138b3d1e410aa9": "Wie Zuschauer dich erreichen, angezeigt im Zuschauerportal. Lass alle Felder leer, um nichts anzuzeigen.",
+  "m_1c6c94448a98e6": "Ein Benutzername oder ein Einladungslink.",
+  "m_1b5e4e22f19e4f": "Eine Telefonnummer mit Ländervorwahl oder ein wa.me-Link.",
+  "m_0cf31f2026810c": "Ein @Name oder ein t.me-Link.",
+  "m_0a1eb2cc70bbe6": "Weiterer Link",
+  "m_09c986cbe16482": "Eine beliebige andere Webadresse, etwa eine Statusseite.",
+  "m_0c636af66166a6": "Linkname",
+  "m_1c582ee0fdcff3": "Wird statt der Adresse angezeigt. Bis zu 60 Zeichen.",
+  "m_0f2eadc77d1014": "Schreib mir, wenn etwas nicht abspielt",
+  "m_0625e116276679": "Eine kurze Nachricht an Zuschauer, bis zu 280 Zeichen.",
+  "m_0c78c7d4cd5206": "Noch keine Kontaktdaten. Zuschauer können ihre im Zuschauerportal eintragen.",
+  "m_0ba5925489012b": "Nur du siehst das."
 }

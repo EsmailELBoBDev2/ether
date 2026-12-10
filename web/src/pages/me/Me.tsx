@@ -8,7 +8,15 @@ import { EtherLogo } from "../../components/brand";
 import type { Bootstrap } from "../../lib/types";
 import { useVelaSkinTheme } from "../../lib/vela-skin-theme";
 import { SkinPortalArt } from "../../components/SkinPortalArt";
+import {
+  ContactLinks,
+  ContactOwnerHint,
+  ServerOwnerCard,
+  useOwnerContact,
+} from "../../components/ContactLinks";
+import { hasContact } from "../../lib/contact";
 import { ConnectApps } from "./ConnectApps";
+import { YourContactInfo } from "./ContactInfo";
 import { PortalTrakt } from "./PortalTrakt";
 import { SeasonalThemes } from "./SeasonalThemes";
 import { WatchTogether } from "./WatchTogether";
@@ -141,6 +149,8 @@ export default function Me() {
   // The portal wears the viewer's Vela skin, so the two look the same: its colours, and the
   // portal art an installed skin brings.
   const skinArtBase = useVelaSkinTheme(viewer?.id);
+  // Public: shown wherever the portal says to contact the owner, and as a card once signed in.
+  const ownerContact = useOwnerContact();
 
   useEffect(() => {
     cancelled.current = false;
@@ -381,6 +391,12 @@ export default function Me() {
                   {busy ? t("Accepting…") : t("Accept invite")}
                 </Button>
               ) : null}
+              {inviteUnavailable && hasContact(ownerContact) ? (
+                <div className="space-y-2">
+                  <p className="text-sm font-medium text-fg">{t("Server owner")}</p>
+                  <ContactLinks contact={ownerContact} />
+                </div>
+              ) : null}
               <p className="text-center text-sm text-fg-muted">
                 <button
                   type="button"
@@ -399,9 +415,10 @@ export default function Me() {
             methods === null ? (
               <p role="status">{t("Loading…")}</p>
             ) : !localOn && !plexOn ? (
-              <p className="text-sm text-fg-muted">
-                {t("No sign-in method is available. Contact the server owner.")}
-              </p>
+              <ContactOwnerHint
+                text={t("No sign-in method is available. Contact the server owner.")}
+                contact={ownerContact}
+              />
             ) : (
               <FirstPassword
                 token={token}
@@ -420,9 +437,10 @@ export default function Me() {
                 {t("Loading…")}
               </p>
             ) : !localOn && !plexOn ? (
-              <p className="text-sm text-fg-muted">
-                {t("No sign-in method is available. Contact the server owner.")}
-              </p>
+              <ContactOwnerHint
+                text={t("No sign-in method is available. Contact the server owner.")}
+                contact={ownerContact}
+              />
             ) : (
               <div className="space-y-5">
                 {localOn && plexOn ? (
@@ -597,10 +615,12 @@ export default function Me() {
         </Card>
         {signedIn ? (
           <>
+            <ServerOwnerCard contact={ownerContact} />
             <ConnectApps base="/me" token={token} />
             <WatchTogether token={token} />
             <PortalTrakt token={token} />
             <SeasonalThemes token={token} />
+            <YourContactInfo token={token} />
             <SignInMethods base="/me" token={token} />
           </>
         ) : null}

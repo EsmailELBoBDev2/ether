@@ -371,7 +371,12 @@ func TestSwiftfinLiveTVSequenceIPTVAndVirtual(t *testing.T) {
 		}
 		request := func(method, target, body string, withHeader bool) *httptest.ResponseRecorder {
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(method, "/"+string(proto)+target, strings.NewReader(body))
+			// Server-rooted playlist links already include the mounted base.
+			base := "/" + string(proto)
+			if !strings.HasPrefix(target, base+"/") {
+				target = base + target
+			}
+			r := httptest.NewRequest(method, target, strings.NewReader(body))
 			if withHeader {
 				r.Header.Set("X-Emby-Token", "grant")
 				r.Header.Set("Authorization", `MediaBrowser Client="Swiftfin", Device="Apple TV", DeviceId="swiftfin-appletv", Version="1.4.1"`)

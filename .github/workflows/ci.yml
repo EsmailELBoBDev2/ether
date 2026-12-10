@@ -436,9 +436,10 @@ jobs:
             rest)
               # The hosted runner's workspace and RUNNER_TEMP are on D:.
               # Keep test fixtures and linker output off the C: system volume.
-              test_tmp=$(mktemp -d "$RUNNER_TEMP/go-test.XXXXXX")
-              export GOTMPDIR="$(cygpath -aw "$test_tmp")"
-              export TEMP="$GOTMPDIR" TMP="$GOTMPDIR"
+              runner_tmp=$(cygpath -au "$RUNNER_TEMP")
+              test_tmp=$(mktemp -d "$runner_tmp/go-test.XXXXXX")
+              GOTMPDIR=$(cygpath -aw "$test_tmp")
+              export GOTMPDIR TEMP="$GOTMPDIR" TMP="$GOTMPDIR"
               # shellcheck disable=SC2016 # $ is a regex anchor
               pkgs=$(go list ./... | grep -vE '/internal/(app|transcode|playback)($|/)')
               # Each invocation removes its work directory and test binaries

@@ -218,14 +218,12 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// Plex apps choose a Media on their own for the main Play action, by
 		// its file facts, and send it exactly like a Watch Version pick.
 		// Listed release choices and versions that cannot start now get the
-		// cold-slot shape until admission, on every app. Apple TV also treats
-		// offers above Auto's ceiling that way. Watch Version still has the
-		// label, position and stable ID.
-		// Plex Web can pick an unverified alternative over Auto from the
-		// estimated file facts alone. Keep its menu entry and Part identity
-		// so Watch Version still works, and publish tracks after admission.
+		// cold-slot shape until admission on other clients. HTML TV apps
+		// need the facts to build MediaVersion. Plex Web also hides
+		// unverified alternatives, and Apple TV hides above-ceiling offers.
 		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
-		manualOffer := !v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) || manualOnlyOffer(v, v.Info))
+		manualOffer := !v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
+			(hidesManualOfferFacts(pr) && manualOnlyOffer(v, v.Info)))
 		if manualOffer {
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration}
 		}

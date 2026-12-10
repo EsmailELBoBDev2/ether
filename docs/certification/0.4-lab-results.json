@@ -129,7 +129,7 @@
             "resume": "pass",
             "watched": "pass",
             "skip_intro": "—",
-            "subtitles": "—",
+            "subtitles": "pass",
             "live_tv": "—",
             "quick_connect": "—"
           }

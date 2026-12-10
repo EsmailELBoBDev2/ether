@@ -15,6 +15,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
+
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
 
@@ -604,5 +606,36 @@ func TestPlaybackInfoNegativeAudioIndexLeavesAudioUnset(t *testing.T) {
 		if w.Code != 200 || got.AudioSet || got.Options.AudioStream != -1 || !got.SubtitleSet || got.Options.SubtitleStream != -1 {
 			t.Fatalf("%s: status=%d intent=%+v", tc.name, w.Code, got)
 		}
+	}
+}
+
+func TestFindroidPlaybackInfoUsesAndroidCeiling(t *testing.T) {
+	host := frontend.Host{
+		Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) {
+			return &frontend.Viewer{ID: 1}, nil
+		}},
+		Capabilities: frontendtest.Capabilities{BuildFunc: func(ctx context.Context, req frontend.CapabilityRequest) (frontend.CapabilityResult, error) {
+			client, err := (caps.Builder{}).Build(ctx, req.Device, req.Profile, nil, req.UserAgent)
+			return frontend.CapabilityResult{Client: client}, err
+		}},
+		Sessions: frontendtest.Sessions{PlanFunc: func(_ context.Context, req frontend.PlanRequest) (frontend.PlayPlan, error) {
+			if req.Caps.MaxHeight != 1080 || req.Caps.MaxBitrateKbps != 1_000_000 {
+				t.Fatalf("Findroid caps: %+v", req.Caps)
+			}
+			return frontend.PlayPlan{Estimated: true, Transcoding: true, Decision: frontend.Decision{Kind: "transcode"}}, nil
+		}},
+	}
+	inst, err := (Jellyfin{MachineID: "test"}).Mount(t.Context(), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close(context.Background()) })
+	body := `{"IsPlayback":false,"DeviceProfile":{"Name":"Direct play all","MaxStreamingBitrate":1000000000,"CodecProfiles":[],"DirectPlayProfiles":[],"TranscodingProfiles":[]}}`
+	r := httptest.NewRequest("POST", "/Items/"+ids.RatingKeyGUID(5)+"/PlaybackInfo", strings.NewReader(body))
+	r.Header.Set("Authorization", `MediaBrowser Client="Findroid", Device="Reno11 Pro", DeviceId="phone", Version="1.2.0", Token="grant"`)
+	w := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"SupportsDirectPlay":false`) || !strings.Contains(w.Body.String(), `"Protocol":"File"`) {
+		t.Fatalf("PlaybackInfo: %d %s", w.Code, w.Body.String())
 	}
 }

@@ -12,7 +12,7 @@ import (
 
 func (s *Service) CanWarmMarkers(title core.Title) bool {
 	introDB, imdb, _, _ := s.remoteMarkerIDs(title)
-	return introDB || imdb != ""
+	return introDB.tmdb > 0 || imdb != ""
 }
 
 func (s *Service) WarmMarkers(title core.Title, info core.MediaInfo) []<-chan struct{} {
@@ -21,8 +21,8 @@ func (s *Service) WarmMarkers(title core.Title, info core.MediaInfo) []<-chan st
 	}
 	introDB, imdb, season, episode := s.remoteMarkerIDs(title)
 	var done []<-chan struct{}
-	if introDB {
-		done = append(done, s.Warm(title.Key, info))
+	if introDB.tmdb > 0 {
+		done = append(done, s.warmIntroDB(title.Key, info, introDB))
 	}
 	if imdb != "" {
 		done = append(done, s.warm(title.Key, info.Duration, SkipDBSource, func(ctx context.Context) {
@@ -32,28 +32,42 @@ func (s *Service) WarmMarkers(title core.Title, info core.MediaInfo) []<-chan st
 	return done
 }
 
-func (s *Service) remoteMarkerIDs(title core.Title) (introDB bool, imdb string, season, episode int) {
+type introDBTarget struct {
+	tmdb            int64
+	season, episode int
+}
+
+func introDBTargetForKey(key core.RatingKey) introDBTarget {
+	return introDBTarget{key.TMDB(), key.Season(), key.Episode()}
+}
+
+func (s *Service) remoteMarkerIDs(title core.Title) (introDB introDBTarget, imdb string, season, episode int) {
 	if s == nil || s.o.DB == nil || (title.Key.Kind() != core.KindMovie && title.Key.Kind() != core.KindEpisode) {
 		return
 	}
-	enabled, _, intro, credits := s.lookup()
-	if !intro && !credits {
-		return
-	}
-	introDB = enabled && title.Key.TMDB() > 0
-	if !s.skipDBEnabled() {
-		return
-	}
+	tmdb := title.IDs.TMDB
 	imdb = title.IDs.IMDB
 	if title.Key.Kind() == core.KindEpisode {
+		tmdb = title.ShowIDs.TMDB
 		imdb = title.ShowIDs.IMDB
 		season, episode = title.Season, title.Episode
-		if season <= 0 || episode <= 0 {
+		if episode <= 0 {
 			season, episode = title.Key.Season(), title.Key.Episode()
 		}
 		if season <= 0 || episode <= 0 {
 			imdb = ""
 		}
+	}
+	enabled, _, intro, credits := s.lookup()
+	if enabled && (intro || credits) {
+		introDB = introDBTargetForKey(title.Key)
+		if introDB.tmdb <= 0 && (title.Key.Kind() == core.KindMovie || episode > 0) {
+			introDB = introDBTarget{tmdb, season, episode}
+		}
+	}
+	if !s.skipDBEnabled() {
+		imdb = ""
+		return
 	}
 	n, err := strconv.ParseUint(strings.TrimPrefix(imdb, "tt"), 10, 64)
 	if !strings.HasPrefix(imdb, "tt") || err != nil || n == 0 {

@@ -168,8 +168,12 @@ func (s *Service) Warm(key core.RatingKey, info core.MediaInfo) <-chan struct{} 
 	if !enabled {
 		return completedWarm()
 	}
+	return s.warmIntroDB(key, info, introDBTargetForKey(key))
+}
+
+func (s *Service) warmIntroDB(key core.RatingKey, info core.MediaInfo, target introDBTarget) <-chan struct{} {
 	return s.warm(key, info.Duration, "theintrodb", func(ctx context.Context) {
-		_, _ = s.Markers(ctx, key, info)
+		_, _ = s.rawMarkers(ctx, key, info, target)
 	})
 }
 
@@ -193,9 +197,15 @@ func (s *Service) warm(key core.RatingKey, duration time.Duration, source string
 		s.warmMu.Unlock()
 		return ch
 	}
-	if len(s.warming) >= maxConcurrentWarms {
+	active := 0
+	for running := range s.warming {
+		if running.source == source {
+			active++
+		}
+	}
+	if active >= maxConcurrentWarms {
 		s.warmMu.Unlock()
-		s.logOnce(slog.LevelDebug, key, "warm-busy", "marker warm skipped: concurrency limit reached", "key", key, "duration_ms", ck.runtimeMS)
+		s.logOnce(slog.LevelDebug, key, "warm-busy", "marker warm skipped: concurrency limit reached", "key", key, "duration_ms", ck.runtimeMS, "source", source)
 		return completedWarm()
 	}
 	baseCtx := s.warmCtx
@@ -379,7 +389,7 @@ func (s *Service) Put(ctx context.Context, key core.RatingKey, d time.Duration, 
 // submitted against a different cut), with stinger scenes cut out of the
 // credits ranges.
 func (s *Service) Markers(ctx context.Context, key core.RatingKey, info core.MediaInfo) ([]Marker, error) {
-	out, err := s.rawMarkers(ctx, key, info)
+	out, err := s.rawMarkers(ctx, key, info, introDBTargetForKey(key))
 	_, _, intro, credits := s.lookup()
 	return offer(s.applyStingers(ctx, key, info, dropMovieBumpers(key, out)), intro, credits), err
 }
@@ -427,7 +437,7 @@ func (s *Service) applyStingers(ctx context.Context, key core.RatingKey, info co
 	return ApplyStingers(out, stingers, info.Duration)
 }
 
-func (s *Service) rawMarkers(ctx context.Context, key core.RatingKey, info core.MediaInfo) ([]Marker, error) {
+func (s *Service) rawMarkers(ctx context.Context, key core.RatingKey, info core.MediaInfo, target introDBTarget) ([]Marker, error) {
 	if info.Estimated {
 		return nil, nil
 	}
@@ -443,6 +453,9 @@ func (s *Service) rawMarkers(ctx context.Context, key core.RatingKey, info core.
 	if ok {
 		return s.mergeSources(ctx, key, info.Duration, out, cached), nil
 	}
+	if target.tmdb <= 0 {
+		return s.mergeSources(ctx, key, info.Duration, out, nil), nil
+	}
 	ck := markerCacheKey{key: key, runtimeMS: info.Duration.Milliseconds()}
 	remote, err := s.fetchFlight.Do(ctx, ck, func(fctx context.Context) ([]Marker, error) {
 		if cached, ok, cerr := s.cached(fctx, key, info.Duration); cerr != nil {
@@ -450,7 +463,7 @@ func (s *Service) rawMarkers(ctx context.Context, key core.RatingKey, info core.
 		} else if ok {
 			return cached, nil
 		}
-		fetched, refDuration, ferr := s.fetch(fctx, key, info.Duration, apiKey)
+		fetched, refDuration, ferr := s.fetch(fctx, target, info.Duration, apiKey)
 		if ferr != nil {
 			s.logOnce(slog.LevelInfo, key, "theintrodb-err", "theintrodb marker fetch failed", "key", key, "tmdb_id", key.TMDB(), "duration_ms", ck.runtimeMS, "err", ferr)
 			return nil, ferr
@@ -496,11 +509,11 @@ func merge(a, b []Marker) []Marker {
 // runtime the returned timestamps were submitted against
 // (group_duration_ms, present with details=true), or 0 when the API does
 // not say; markers are validated against it when known.
-func (s *Service) fetch(ctx context.Context, key core.RatingKey, d time.Duration, apiKey string) ([]Marker, time.Duration, error) {
-	q := url.Values{"tmdb_id": {strconv.FormatInt(key.TMDB(), 10)}, "duration_ms": {strconv.FormatInt(d.Milliseconds(), 10)}, "merge_unknown": {"false"}, "details": {"true"}}
-	if key.Kind() == core.KindEpisode {
-		q.Set("season", strconv.Itoa(key.Season()))
-		q.Set("episode", strconv.Itoa(key.Episode()))
+func (s *Service) fetch(ctx context.Context, target introDBTarget, d time.Duration, apiKey string) ([]Marker, time.Duration, error) {
+	q := url.Values{"tmdb_id": {strconv.FormatInt(target.tmdb, 10)}, "duration_ms": {strconv.FormatInt(d.Milliseconds(), 10)}, "merge_unknown": {"false"}, "details": {"true"}}
+	if target.episode > 0 {
+		q.Set("season", strconv.Itoa(target.season))
+		q.Set("episode", strconv.Itoa(target.episode))
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(s.o.BaseURL, "/")+"/media?"+q.Encode(), nil)
 	if err != nil {

@@ -46,6 +46,9 @@ func (i *instance) warmRokuSegments(r *http.Request, v *frontend.Viewer, wireID 
 		return
 	}
 	sources[0].(map[string]any)["HasSegments"] = true
+	if media.Estimated || media.Duration <= 0 {
+		return
+	}
 	done := warmer.WarmMarkers(title, media)
 	if len(done) == 0 {
 		return

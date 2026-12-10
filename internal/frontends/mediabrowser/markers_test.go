@@ -2,6 +2,7 @@ package mediabrowser
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -36,6 +37,79 @@ func TestMediaSegments(t *testing.T) {
 	}
 	if err := doc.Validate("GET", path, w.Code, w.Header().Get("Content-Type"), w.Body.Bytes()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type rokuMarkerWarmerStub struct {
+	done chan struct{}
+	info frontend.MediaInfo
+}
+
+func (*rokuMarkerWarmerStub) CanWarmMarkers(frontend.Title) bool { return true }
+
+func (s *rokuMarkerWarmerStub) WarmMarkers(_ frontend.Title, info frontend.MediaInfo) []<-chan struct{} {
+	s.info = info
+	return []<-chan struct{}{s.done}
+}
+
+func (s *rokuMarkerWarmerStub) CachedMarkers(_ context.Context, _ frontend.RatingKey, info frontend.MediaInfo) ([]frontend.MarkerRange, error) {
+	select {
+	case <-s.done:
+		if info.Duration == s.info.Duration {
+			return []frontend.MarkerRange{
+				{Type: "intro", StartMS: 25000, EndMS: 55000},
+				{Type: "credits", StartMS: 1000000, EndMS: 1080000},
+			}, nil
+		}
+	default:
+	}
+	return nil, nil
+}
+
+func TestRokuFirstPlayWarmsRemoteSegments(t *testing.T) {
+	warmer := &rokuMarkerWarmerStub{done: make(chan struct{})}
+	readingSegments := make(chan struct{}, 1)
+	identity := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) {
+		return &frontend.Viewer{ID: 1}, nil
+	}}
+	exp := frontendtest.Experience{ItemFunc: func(_ context.Context, _ frontend.ItemRequest) (frontend.ItemDetail, error) {
+		if warmer.info.Duration > 0 {
+			readingSegments <- struct{}{}
+		}
+		return frontend.ItemDetail{Title: frontend.Title{Key: 5, Type: "episode"}}, nil
+	}}
+	inst, err := (Jellyfin{MachineID: "test"}).Mount(context.Background(), frontend.Host{
+		Identity: identity, Experience: exp, SkipMarkers: warmer, Capabilities: frontendtest.Capabilities{},
+		Sessions: &detailPlannerStub{embeddedSessions: frontendtest.Sessions{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Authorization", `MediaBrowser Client="Jellyfin Roku", Version="3.2.5", DeviceId="device", Token="grant"`)
+		w := httptest.NewRecorder()
+		inst.Handler().ServeHTTP(w, r)
+		return w
+	}
+	id := ids.RatingKeyGUID(5)
+	if w := get("/Items/" + id); w.Code != 200 || warmer.info.Duration != 0 || strings.Contains(w.Body.String(), `"HasSegments":true`) {
+		t.Fatalf("plain item detail started marker work: %d %s", w.Code, w.Body.String())
+	}
+	if w := get("/Items/" + id + "?fields=Chapters,Trickplay"); w.Code != 200 || warmer.info.Duration != 18*time.Minute || !strings.Contains(w.Body.String(), `"HasSegments":true`) {
+		t.Fatalf("playback detail did not advertise and warm markers: %d %s", w.Code, w.Body.String())
+	}
+	response := make(chan *httptest.ResponseRecorder, 1)
+	go func() { response <- get("/mediasegments/" + id) }()
+	select {
+	case <-readingSegments:
+		close(warmer.done)
+	case w := <-response:
+		t.Fatalf("segment request never read item details: %d %s", w.Code, w.Body.String())
+	}
+	w := <-response
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"Type":"Intro"`) || !strings.Contains(w.Body.String(), `"Type":"Outro"`) {
+		t.Fatalf("first-play segments missing: %d %s", w.Code, w.Body.String())
 	}
 }
 

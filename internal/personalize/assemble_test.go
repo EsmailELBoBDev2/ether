@@ -42,7 +42,15 @@ func TestAssemblyDedupesAcrossRows(t *testing.T) {
 	top := testRow(KindTop10, "top10", items(cat, append(shared, movieKey(0, 4), movieKey(0, 5), movieKey(0, 6))...))
 	because := testRow(KindBecause, "because.1", items(cat, append(shared, movieKey(1, 1), movieKey(1, 2), movieKey(1, 3), movieKey(1, 4), movieKey(1, 5))...))
 	trend := testRow(KindTrending, "trending", items(cat, append(shared, movieKey(2, 1), movieKey(2, 2), movieKey(2, 3), movieKey(2, 4))...))
-	rows := run(emptyModel(top, because, trend), nil)
+	page := rpage(core.PageHome)
+	for _, kind := range []string{KindTop10, KindBecause, KindTrending, KindHiddenGems} {
+		row := prow(kind, core.PlacementAuto, 0)
+		row.Look.SkipRepeats = true
+		page.Rows = append(page.Rows, row)
+	}
+	plan := compilePage(page, true, 1, nil)
+	withoutRepeats := func(a *assembly) { a.plan = plan }
+	rows := run(emptyModel(top, because, trend), withoutRepeats)
 	seen := map[core.RatingKey]string{}
 	for _, r := range rows {
 		for _, it := range r.Items {
@@ -67,7 +75,7 @@ func TestAssemblyDedupesAcrossRows(t *testing.T) {
 	// A row that dedupe leaves too thin is dropped.
 	thin := testRow(KindHiddenGems, "hiddengems", items(cat, append(shared, movieKey(3, 1))...))
 	thin.minItems = 4
-	rows = run(emptyModel(top, thin), nil)
+	rows = run(emptyModel(top, thin), withoutRepeats)
 	if rowByKind(rows, KindHiddenGems) != nil {
 		t.Fatalf("thin row kept: %v", kindsOf(rows))
 	}
@@ -408,7 +416,9 @@ func TestLibraryPageFillsWhenPreferredShelfLosesItsTitles(t *testing.T) {
 
 	page := rpage(libPage(1))
 	for _, kind := range append(kinds, KindShowcase) {
-		page.Rows = append(page.Rows, prow(kind, core.PlacementAuto, 0))
+		row := prow(kind, core.PlacementAuto, 0)
+		row.Look.SkipRepeats = true
+		page.Rows = append(page.Rows, row)
 	}
 	plan := compilePage(page, true, 1, nil)
 	hc := hubContext(testNow, core.DeviceWeb)
@@ -460,6 +470,8 @@ func TestPinnedCollectionsKeepTheirMinimumAfterDeduplication(t *testing.T) {
 	}
 	first, second := makeCollection(firstKind, keys), makeCollection(secondKind, append(slices.Clone(keys), movieKey(0, 4)))
 	page := rpage(core.PageHome, prow(firstKind, core.PlacementPinned, 1), prow(secondKind, core.PlacementPinned, 2))
+	page.Rows[0].Look.SkipRepeats = true
+	page.Rows[1].Look.SkipRepeats = true
 	rows := run(emptyModel(first, second), func(a *assembly) {
 		a.plan = compilePage(page, true, 1, nil)
 	})

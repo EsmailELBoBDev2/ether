@@ -74,7 +74,7 @@
           "results": {
             "browse": "pass",
             "direct": "pass",
-            "remux": "—",
+            "remux": "pass",
             "transcode": "pass",
             "resume": "pass",
             "watched": "pass",

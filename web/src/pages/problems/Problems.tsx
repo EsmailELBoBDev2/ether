@@ -7,7 +7,7 @@ import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Segmented } from "../../components/fields";
 import { DomainPage } from "../../components/layout";
 import { StatusDot } from "../../components/status";
-import { localized, t, tn } from "../../i18n";
+import { getLocale, localized, t, tn } from "../../i18n";
 import { relativeTime } from "../../lib/format";
 import { useAsync, useDebouncedValue, useInterval } from "../../lib/hooks";
 import {
@@ -25,6 +25,7 @@ import {
   type ProblemStatus,
 } from "../../lib/problems";
 import { ProblemDrawer } from "./ProblemDrawer";
+import { filterChipClass } from "../../lib/filter-chip";
 
 const STATUSES = localized(() => [
   { value: "open" as const, label: t("Open") },
@@ -179,7 +180,8 @@ export default function Problems() {
             <Button
               key={c || "all"}
               size="sm"
-              variant={filter.category === c ? "secondary" : "ghost"}
+              variant="ghost"
+              className={filterChipClass(filter.category === c)}
               aria-pressed={filter.category === c}
               onClick={() => setFilter("category", c)}
             >
@@ -204,15 +206,26 @@ export default function Problems() {
                   )
             }
           />
+        ) : filter.category ? (
+          <ProblemList label={t("Problems")} items={situations} active={ref} onOpen={open} />
         ) : (
-          <ul
-            aria-label={t("Problems")}
-            className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border bg-surface"
-          >
-            {situations.map((p) => (
-              <ProblemRow key={p.ref} p={p} active={p.ref === ref} onOpen={() => open(p.ref)} />
-            ))}
-          </ul>
+          <div className="space-y-5">
+            {PROBLEM_CATEGORIES.map((c) => {
+              const items = situations.filter((p) => p.category === c);
+              if (items.length === 0) return null;
+              return (
+                <section key={c} className="space-y-2">
+                  <h2 className="flex items-center gap-2 text-sm font-semibold text-fg">
+                    {categoryLabel(c)}
+                    <span className="tabular-nums font-normal text-fg-subtle">
+                      {items.length.toLocaleString(getLocale())}
+                    </span>
+                  </h2>
+                  <ProblemList label={categoryLabel(c)} items={items} active={ref} onOpen={open} />
+                </section>
+              );
+            })}
+          </div>
         )}
       </div>
       <ProblemDrawer
@@ -222,6 +235,30 @@ export default function Problems() {
         onChanged={changed}
       />
     </DomainPage>
+  );
+}
+
+/** One category's problems, or every problem when a category is chosen. */
+function ProblemList({
+  label,
+  items,
+  active,
+  onOpen,
+}: {
+  label: string;
+  items: Problem[];
+  active?: string;
+  onOpen: (ref: string) => void;
+}) {
+  return (
+    <ul
+      aria-label={label}
+      className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border bg-surface"
+    >
+      {items.map((p) => (
+        <ProblemRow key={p.ref} p={p} active={p.ref === active} onOpen={() => onOpen(p.ref)} />
+      ))}
+    </ul>
   );
 }
 

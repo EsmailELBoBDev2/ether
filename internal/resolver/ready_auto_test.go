@@ -923,3 +923,49 @@ func TestPreparedAutoChecksCurrentViewerProfileBeforeReusingPlay(t *testing.T) {
 		t.Fatalf("new viewer profile: got %+v, %v; want Remux checked and selected first", got, err)
 	}
 }
+
+func TestQuickAutoSlateIncludesColdRepostsAndInitialAudioSelection(t *testing.T) {
+	ctx, audio := core.WithAudioSearch(withEquivalentGrace(t.Context(), time.Time{}), nil)
+	lead := candidate{rel: core.Release{Protocol: core.ProtocolTorrent}}
+	if quickAutoSlate(ctx, []candidate{lead}) {
+		t.Fatal("a sole descriptor should keep its normal budget")
+	}
+	lead.fallbacks = []candidate{{rel: core.Release{Protocol: core.ProtocolTorrent, InfoHash: "known"}}}
+	if !quickAutoSlate(ctx, []candidate{lead}) {
+		t.Fatal("a known repost should get a chance during initial Auto selection")
+	}
+	audio.Start()
+	if quickAutoSlate(ctx, []candidate{lead}) {
+		t.Fatal("an active audio recovery search should keep its normal budget")
+	}
+}
+
+func TestPlaybackHealthJoinsCheckUntilVerdict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		allow := make(chan struct{})
+		health := preparedHealthFunc(func(context.Context, []byte) (bool, error) {
+			calls.Add(1)
+			<-allow
+			return false, nil
+		})
+		s := New(nil, health, nil, testCfg(), Options{})
+		defer s.Close()
+		ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+		res := &core.Resolution{Release: core.Release{ID: "cold", Protocol: core.ProtocolUsenet}, NZB: []byte("payload")}
+		errs := make(chan error, 2)
+		for range 2 {
+			go func() { errs <- s.VerifyPlaybackResolution(ctx, res) }()
+		}
+		synctest.Wait()
+		if calls.Load() != 1 || len(errs) != 0 {
+			t.Errorf("calls = %d, completed = %d before verdict", calls.Load(), len(errs))
+		}
+		close(allow)
+		for range 2 {
+			if err := <-errs; !errors.Is(err, core.ErrArticleMissing) {
+				t.Errorf("admission = %v, want ErrArticleMissing", err)
+			}
+		}
+	})
+}

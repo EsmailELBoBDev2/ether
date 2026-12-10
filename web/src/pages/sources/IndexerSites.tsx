@@ -335,7 +335,7 @@ export function SitePicker({
         </Button>
       </div>
       <SubtabNav
-        ariaLabel={t("Search sites")}
+        ariaLabel={t("Add a site")}
         active={tab}
         onSelect={setTab}
         tabs={[

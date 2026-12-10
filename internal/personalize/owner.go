@@ -183,7 +183,7 @@ func (e *Engine) pageRowIdentity(r *rule, user *core.User, hc core.HubContext, s
 	if r.Derived || r.Gate == "audience" {
 		hubID = sectionPrefix(section) + "." + r.Row
 		kind = planRowKind(r.row.Source)
-		title = fillLibraryName(r.Name, r.libraryName)
+		title = core.FillRowLibraryName(r.Name, r.libraryName)
 		if title == "" {
 			title = e.pickedSourceTitle(r, user, hc, pl, spec)
 		}

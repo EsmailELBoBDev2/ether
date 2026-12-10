@@ -205,7 +205,7 @@ func pageCandRow(r *rule, base *pageRowBase, items []candItem, library, id, sour
 	}
 	title := sourceTitle
 	if r.Name != "" {
-		title = fillLibraryName(r.Name, library)
+		title = core.FillRowLibraryName(r.Name, library)
 	} else if library != "" {
 		title = sourceTitle + " " + library
 	}
@@ -246,16 +246,6 @@ func pageCandRow(r *rule, base *pageRowBase, items []candItem, library, id, sour
 		c.source = core.RowSourceEngine
 	}
 	return c
-}
-
-// fillLibraryName fills an owner's row name for one library: "{library}"
-// becomes the library's name. A row over several libraries (or none) drops
-// the placeholder and the space before it, as the designer shows it.
-func fillLibraryName(name, library string) string {
-	if library == "" {
-		name = strings.ReplaceAll(name, " {library}", "")
-	}
-	return strings.TrimSpace(strings.ReplaceAll(name, "{library}", library))
 }
 
 // scopeLibraries are the libraries a Home row draws from: the row's own
@@ -559,6 +549,56 @@ func (e *Engine) homeShelfRows(ctx context.Context, pl *pagePlan, r *rule, user 
 	}
 	if len(merged) > 0 {
 		out = append(out, pageCandRow(r, &pageRowBase{kind: SourceShelf, keepOrder: true, source: core.RowSourceOwner}, merged, "", r.RowID, title))
+	}
+	return out
+}
+
+// HomeTitleScope describes one output of a Home row supplied by an external
+// producer. A zero Library combines titles from the selected libraries.
+type HomeTitleScope struct {
+	Library core.LibraryID
+	Name    string
+	Filter  func([]core.Title) []core.Title
+}
+
+// HomeTitleScopes applies the same library choices and membership as model rows.
+func (e *Engine) HomeTitleScopes(ctx context.Context, viewer *core.User, row core.Row) []HomeTitleScope {
+	if !row.Scope.PerLibrary && len(row.Scope.Libraries) == 0 {
+		return []HomeTitleScope{{}}
+	}
+	ctx = core.WithCatalogViewer(ctx, viewer)
+	pl := e.planFor(ctx, userID(viewer), surfHome)
+	libs := pl.scopeLibraries(&row, viewer, e.sourceNeeds(row.Source.Kind))
+	if row.Scope.PerLibrary {
+		libs = libs[:min(len(libs), core.MaxRowsPerLibraryRow)]
+	}
+	filter := func(libs []core.PageLibrary) func([]core.Title) []core.Title {
+		return func(titles []core.Title) []core.Title {
+			base := pageRowBase{items: make([]candItem, 0, len(titles))}
+			for _, title := range titles {
+				base.items = append(base.items, candItem{t: title})
+			}
+			members := make(map[core.RatingKey]bool, len(titles))
+			for _, lib := range libs {
+				for _, item := range e.libraryItems(ctx, &base, lib, row.Source.Kind, e.pluginRowsMemo(viewer)) {
+					members[item.t.Key] = true
+				}
+			}
+			var out []core.Title
+			for _, title := range titles {
+				if members[title.Key] {
+					out = append(out, title)
+				}
+			}
+			return out
+		}
+	}
+	if !row.Scope.PerLibrary {
+		return []HomeTitleScope{{Filter: filter(libs)}}
+	}
+	out := make([]HomeTitleScope, 0, len(libs))
+	for _, lib := range libs {
+		out = append(out, HomeTitleScope{Library: lib.ID, Name: lib.Name, Filter: filter([]core.PageLibrary{lib})})
 	}
 	return out
 }

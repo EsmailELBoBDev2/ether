@@ -627,10 +627,11 @@ func applyRule(row *core.HomeRow, p *rule) {
 	if p.Look.Numbered != nil {
 		row.Hub.RankedTop10 = *p.Look.Numbered
 	}
-	if p.Name != "" {
+	if p.Name != "" && !(p.Source == KindWatchlist && row.Hub.TitleMessage != nil &&
+		(core.WatchlistHubAvailable(row.HubID) || core.WatchlistHubComing(row.HubID))) {
 		// A fan-out rule carries the name's template on each derived row;
 		// ordinary rows use the same owner-supplied name without expansion.
-		if name := fillLibraryName(p.Name, p.libraryName); name != "" {
+		if name := core.FillRowLibraryName(p.Name, p.libraryName); name != "" {
 			row.Title = name
 			row.Hub.Title = name
 			row.Hub.TitleMessage = nil

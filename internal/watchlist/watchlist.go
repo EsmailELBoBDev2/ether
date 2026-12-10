@@ -72,7 +72,16 @@ type Settings struct {
 	SpeechToText         bool               `json:"speechToText"`
 	OverviewTranslate    bool               `json:"overviewTranslate"`
 }
+
+// RowScope describes one library partition of a configured Watchlist row.
+type RowScope struct {
+	Library core.LibraryID
+	Name    string
+	Filter  func([]core.Title) []core.Title
+}
+
 type Options struct {
+	HomeScopes   func(context.Context, *core.User, core.Row) []RowScope
 	Rows         func(context.Context, *core.User) []core.Row
 	User         func(context.Context, int64) (*core.User, error)
 	Availability func(context.Context, *core.Title) (ready, handled bool, err error)

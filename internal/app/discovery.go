@@ -52,6 +52,16 @@ func (a *App) buildDiscovery() {
 			}
 			return a.personalize.WatchlistRows(ctx, viewer)
 		},
+		HomeScopes: func(ctx context.Context, viewer *core.User, row core.Row) []watchlist.RowScope {
+			if a.personalize == nil {
+				return nil
+			}
+			var out []watchlist.RowScope
+			for _, scope := range a.personalize.HomeTitleScopes(ctx, viewer, row) {
+				out = append(out, watchlist.RowScope(scope))
+			}
+			return out
+		},
 		Allowed:    a.safety.Allowed,
 		Notifier:   a.notifications,
 		Tokens:     a.discoveryToken,

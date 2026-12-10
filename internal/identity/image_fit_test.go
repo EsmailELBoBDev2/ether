@@ -5,17 +5,45 @@ import (
 	"context"
 	"image"
 	"image/jpeg"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 )
 
 type velaImagePixels []byte
 
 func (p velaImagePixels) Get(context.Context, string, int) ([]byte, string, error) {
 	return p, "image/jpeg", nil
+}
+
+type failedVelaArtwork struct {
+	frontendtest.Artwork
+	err error
+}
+
+func (a failedVelaArtwork) Read(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
+	return nil, "", a.err
+}
+
+func TestVelaSportsImageUnavailable(t *testing.T) {
+	logo, ok := frontend.PluginImage("sports", "https://a.espncdn.com/team.svg")
+	if !ok {
+		t.Fatal("invalid logo fixture")
+	}
+	for _, err := range []error{artwork.ErrNotFound, artwork.ErrSVG, context.DeadlineExceeded} {
+		service := &ImageGrantService{surface: "vela", artwork: failedVelaArtwork{err: err}}
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/vela/v0/images/opaque", nil)
+		service.writeGrantedImage(w, req, &core.Viewer{ID: 1}, core.Device{}, 0, "", logo)
+		if w.Code != http.StatusNotFound || w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Errorf("%v: status %d, cache control %q", err, w.Code, w.Header().Get("Cache-Control"))
+		}
+	}
 }
 
 func TestVelaGrantedImagePixels(t *testing.T) {

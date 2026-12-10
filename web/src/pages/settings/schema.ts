@@ -203,6 +203,7 @@ export function clusterServerGroups(): FieldGroup[] {
 
 export const CLUSTER_WEIGHT: FieldGroup[] = localized(() => [
   {
+    title: "",
     fields: [
       {
         key: "clusterWeight",

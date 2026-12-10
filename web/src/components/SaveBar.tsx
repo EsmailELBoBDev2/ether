@@ -70,6 +70,7 @@ export function useUnsavedGuard(dirty: boolean) {
 }
 
 interface SaveBarProps {
+  inline?: boolean;
   dirty: boolean;
   saving?: boolean;
   onSave: () => void | Promise<void>;
@@ -148,7 +149,8 @@ export function SaveBarHost({ children }: { children: ReactNode }) {
  * unsaved changes. Inside a `SaveBarHost` it merges into the page's bar.
  */
 export function SaveBar(props: SaveBarProps) {
-  const registry = useContext(SaveBarContext);
+  const host = useContext(SaveBarContext);
+  const registry = props.inline ? null : host;
   const id = useId();
   const latest = useRef(props);
   latest.current = props;
@@ -172,6 +174,7 @@ export function SaveBar(props: SaveBarProps) {
 }
 
 function SaveBarView({
+  inline = false,
   dirty,
   saving = false,
   onSave,
@@ -187,7 +190,11 @@ function SaveBarView({
     <div
       role="region"
       aria-label={t("Unsaved changes")}
-      className="fixed inset-x-3 bottom-20 z-40 mx-auto max-w-2xl rounded-xl border border-border bg-elevated px-4 py-3 shadow-lg md:bottom-5"
+      className={
+        inline
+          ? "rounded-lg border border-border bg-elevated px-4 py-3"
+          : "fixed inset-x-3 bottom-20 z-40 mx-auto max-w-2xl rounded-xl border border-border bg-elevated px-4 py-3 shadow-lg md:bottom-5"
+      }
     >
       {error ? (
         <div className="mb-3">

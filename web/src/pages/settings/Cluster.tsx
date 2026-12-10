@@ -956,6 +956,7 @@ function NodeControls({
             configKey="server"
             endpoint="server"
             groups={CLUSTER_WEIGHT}
+            inlineSave
             label={t("Node weight")}
             onSaved={onChanged}
           />

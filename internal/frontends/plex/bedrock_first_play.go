@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,8 +30,8 @@ const (
 )
 
 const (
-	queuePlayProbeWait       = 8 * time.Second
-	fireTVQueuePlayProbeWait = time.Second
+	queuePlayProbeWait          = 8 * time.Second
+	androidTVQueuePlayProbeWait = time.Second
 )
 
 func plexFireTV(pr *Request) bool {
@@ -96,11 +97,11 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	}
 	started := time.Now()
 	wait := queuePlayProbeWait
-	if !exact && plexFireTV(pr) {
+	if !exact && (plexFireTV(pr) || strings.EqualFold(pr.Product, "Plex for Android (TV)")) {
 		// /decision joins the same foreground flight and publishes its
 		// actual tracks. Leave it the wait for a slow source instead of
 		// holding both the queue and the subsequent metadata fetch.
-		wait = fireTVQueuePlayProbeWait
+		wait = androidTVQueuePlayProbeWait
 	}
 	deadline := s.queueProbeWaits.deadline(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, started, wait)
 	probeCtx, cancel := context.WithDeadline(ctx, deadline)

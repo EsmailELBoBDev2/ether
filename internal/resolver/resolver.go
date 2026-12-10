@@ -1489,6 +1489,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		ctx = context.WithValue(ctx, manualHealthFallbackKey{}, true)
 	}
 	defer func() {
+		if resolved != nil {
+			inconclusive.attachVerifiedAlternates(resolved)
+		}
 		if errors.Is(resolveErr, errHealthBudget) && ctx.Err() == nil {
 			resolveErr = inconclusive.continuation(resolveErr, &trace)
 		}

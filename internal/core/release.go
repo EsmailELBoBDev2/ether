@@ -522,8 +522,10 @@ type Resolution struct {
 	Release         Release   `json:"release"`
 	NZB             []byte    `json:"-"`
 	Alternates      []Release `json:"alternates"` // next candidates, best first
-	FailedReleases  []string  `json:"-"`          // concrete release IDs rejected during this resolve
-	ResolvedAt      time.Time `json:"resolvedAt"`
+	// VerifiedAlternates carries the payloads of checked alternates. Treat it as read-only.
+	VerifiedAlternates map[string][]byte `json:"-"`
+	FailedReleases     []string          `json:"-"` // concrete release IDs rejected during this resolve
+	ResolvedAt         time.Time         `json:"resolvedAt"`
 	// PreferenceFailed is the owner's preferred release (a pin with fallback)
 	// that this resolve tried and could not use before ranking took over.
 	PreferenceFailed string `json:"-"`

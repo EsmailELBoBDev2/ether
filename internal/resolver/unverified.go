@@ -36,6 +36,7 @@ const minForegroundHealthCheck = 3 * time.Second
 type unverifiedPool struct {
 	mu           sync.Mutex
 	nzbs         map[string][]byte // release id -> fetched NZB
+	verified     map[string][]byte // checked payloads available for immediate opening
 	previous     map[string][]byte // prior capped passes, read-only
 	final        bool
 	warm         recentWarmPick // consumed by this Resolve only
@@ -117,6 +118,37 @@ func withUnverifiedPool(ctx context.Context) (context.Context, *unverifiedPool) 
 		ctx = core.WithDebridPlaybackDeadline(ctx, p.playDeadline)
 	}
 	return context.WithValue(ctx, unverifiedPoolKey{}, p), p
+}
+
+// rememberVerifiedAlternate keeps a small request-local reserve. No additional
+// check is launched to fill it, and on-demand opens keep their usual lifecycle.
+func rememberVerifiedAlternate(ctx context.Context, v validation) {
+	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
+	if p == nil || !v.healthy || v.err != nil || !v.healthChecked || len(v.nzb) == 0 ||
+		v.rel.ID == "" || v.rel.OpensOnDemand() {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.verified) < 4 {
+		if p.verified == nil {
+			p.verified = make(map[string][]byte)
+		}
+		p.verified[v.rel.ID] = v.nzb
+	}
+}
+
+func (p *unverifiedPool) attachVerifiedAlternates(res *core.Resolution) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, alt := range res.Alternates {
+		if data := p.verified[alt.ID]; len(data) > 0 {
+			if res.VerifiedAlternates == nil {
+				res.VerifiedAlternates = make(map[string][]byte)
+			}
+			res.VerifiedAlternates[alt.ID] = data
+		}
+	}
 }
 
 // continuation snapshots the timeout evidence after the pass's checks have

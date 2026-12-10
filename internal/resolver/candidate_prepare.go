@@ -295,7 +295,8 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 	return s.FetchPlaybackNZB(ctx, rel, fetch)
 }
 
-func (s *Service) validateOne(ctx context.Context, rel core.Release) validation {
+func (s *Service) validateOne(ctx context.Context, rel core.Release) (result validation) {
+	defer func() { rememberVerifiedAlternate(ctx, result) }()
 	defer vault.HoldRelease(s.vault, rel)()
 	pinned := core.IsOwnerPinnedRelease(ctx, rel.ID)
 	if !reserveSpeculativeCheck(ctx) {

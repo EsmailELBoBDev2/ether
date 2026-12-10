@@ -38,6 +38,18 @@ func plexFireTV(pr *Request) bool {
 	return pr != nil && (frontend.IsFireTV(pr.Product, pr.Device) || frontend.IsFireTV("", pr.Model))
 }
 
+func preferFireTVSource(caps frontend.ClientCaps) frontend.ClientCaps {
+	// A Fire TV 4K Max fetched 20–25 MB remux segments at roughly
+	// 49–84 Mbps and repeatedly emptied its buffer. Give Auto enough
+	// headroom for bitrate peaks and gaps between segment requests.
+	// Apply this only to release selection, where oversized releases
+	// remain fallbacks. The delivery decision uses the original caps.
+	if strings.EqualFold(caps.Product, "Plex for Amazon FireTV") && caps.MaxBitrateKbps == 0 {
+		caps.MaxBitrateKbps = 40_000
+	}
+	return caps
+}
+
 // Queue item IDs survive re-centering and ownership changes.
 type queueProbeKey struct {
 	userID   int64
@@ -111,7 +123,7 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	}
 	var autoProbe func(context.Context) error
 	if !exact {
-		caps := s.clientCapsForKey(pr, t.Key)
+		caps := preferFireTVSource(s.clientCapsForKey(pr, t.Key))
 		// Auto gets the shared item deadline. The version probes retain their
 		// shorter budget inside runPlayIntentProbes.
 		autoProbe = func(c context.Context) error {

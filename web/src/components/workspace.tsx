@@ -16,6 +16,7 @@ export function Workspace({
   leading,
   title,
   titleIcon,
+  titleBadges,
   subtitle,
   actions,
   aside,
@@ -33,6 +34,7 @@ export function Workspace({
   leading?: ReactNode;
   title: string;
   titleIcon?: ReactNode;
+  titleBadges?: ReactNode;
   subtitle?: ReactNode;
   actions?: ReactNode;
   aside?: ReactNode;
@@ -55,6 +57,7 @@ export function Workspace({
           title={title}
           leading={leading}
           titleIcon={titleIcon}
+          titleBadges={titleBadges}
           subtitle={subtitle}
           actions={actions}
           status={status}

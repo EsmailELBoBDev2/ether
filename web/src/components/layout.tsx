@@ -27,6 +27,7 @@ export function PageBand({
   title,
   leading,
   titleIcon,
+  titleBadges,
   subtitle,
   actions,
   status,
@@ -35,6 +36,7 @@ export function PageBand({
   title: string;
   leading?: ReactNode;
   titleIcon?: ReactNode;
+  titleBadges?: ReactNode;
   subtitle?: ReactNode;
   actions?: ReactNode;
   status?: ReactNode;
@@ -50,6 +52,7 @@ export function PageBand({
               <h1 className="flex items-center gap-2 text-xl font-semibold text-fg sm:text-2xl">
                 {titleIcon}
                 <span className="truncate">{title}</span>
+                {titleBadges ? <span className="flex flex-wrap gap-2">{titleBadges}</span> : null}
               </h1>
               {subtitle ? (
                 <p className="hidden text-sm text-fg-muted sm:block">{subtitle}</p>

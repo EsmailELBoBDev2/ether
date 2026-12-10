@@ -221,8 +221,8 @@ export default function ViewerProfile() {
           {v.username} · {t("Active {time}", { time: relativeTime(v.lastActive) })}
         </>
       }
-      status={
-        <div className="flex flex-wrap items-center gap-2">
+      titleBadges={
+        <>
           {life.managedBy === "plex" && plexConnected ? (
             <>
               {life.paused ? <Badge variant="warning">{t("Paused by owner")}</Badge> : null}
@@ -240,9 +240,9 @@ export default function ViewerProfile() {
           ) : (
             <ViewerStatus viewer={v} />
           )}
-          <ExperienceLink viewer={v} />
-        </div>
+        </>
       }
+      status={<ExperienceLink viewer={v} />}
       actions={
         <>
           <PluginActionMenu

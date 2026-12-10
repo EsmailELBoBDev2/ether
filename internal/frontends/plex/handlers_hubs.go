@@ -883,7 +883,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	}
 	mc.Hub = stableHomeHubs(pr, rows)
 	if composed {
-		if plexWebClient(pr) || pinnedHomeClient(pr) {
+		if designerHomeClient(pr) {
 			mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return row.Library != 0 })
 		}
 		for i := range mc.Hub {
@@ -1094,13 +1094,7 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	}
 	mc := hubContainer()
 	sec := Section{}
-	q := r.URL.Query()
-	raw := q.Get("contentDirectoryID")
-	// Home clients can request resume separately from promoted rows. An
-	// explicit pin list identifies this as Home even when it names one library.
-	if s.designerPageActive() && q.Has("pinnedContentDirectoryID") && (plexWebClient(pr) || pinnedHomeClient(pr)) {
-		raw = ""
-	}
+	raw := s.homeContinueDirectory(r, pr)
 	if raw != "" {
 		var allowed []Section
 		seen := map[int]bool{}
@@ -1163,13 +1157,27 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	s.write(w, r, mc)
 }
 
+// Home clients can request resume separately from promoted rows. An explicit
+// pin list identifies Home even when the request names a single library.
+func (s *Server) homeContinueDirectory(r *http.Request, pr *Request) string {
+	q := r.URL.Query()
+	if q.Has("pinnedContentDirectoryID") && designerHomeClient(pr) && s.designerPageActive() {
+		return ""
+	}
+	return q.Get("contentDirectoryID")
+}
+
 // handleContinueWatchingItems is the flat item list of Continue Watching
 // (/hubs/continueWatching/items, /hubs/home/continueWatching and
 // /hubs/sections/{id}/continueWatching/items).
 func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Request) {
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
-	if raw := r.URL.Query().Get("contentDirectoryID"); raw != "" && len(parseSectionList(raw)) == 0 {
+	raw := r.URL.Query().Get("contentDirectoryID")
+	if r.URL.Path == "/hubs/continueWatching/items" || r.URL.Path == "/hubs/home/continueWatching" {
+		raw = s.homeContinueDirectory(r, pr)
+	}
+	if raw != "" && len(parseSectionList(raw)) == 0 {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
@@ -1197,7 +1205,7 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 	// Keep the existing bounded 200-item resume window, then page it.
 	var ids []int
 	if v != cwSection {
-		ids = s.allowedSectionIDs(pr.User, parseSectionList(r.URL.Query().Get("contentDirectoryID")))
+		ids = s.allowedSectionIDs(pr.User, parseSectionList(raw))
 		if len(ids) == 1 {
 			if candidate, ok := s.sectionByIDCtx(ctx, ids[0]); ok && isKindSection(candidate) && isVideoSection(candidate) {
 				sec = candidate
@@ -1208,7 +1216,7 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 		ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 	}
 	hs := s.continueHub(ctx, pr, v, sec, 200)
-	if r.URL.Query().Get("contentDirectoryID") != "" && v != cwSection {
+	if raw != "" && v != cwSection {
 		// The filter and the section each row then reports agree: a title
 		// the named sections list is attributed to them.
 		ctx = withPreferredSections(ctx, ids...)

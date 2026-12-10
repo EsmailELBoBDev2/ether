@@ -75,6 +75,11 @@ type Preview struct {
 	resolvedStrings      map[string]map[string]string
 }
 
+// PackageDigest covers the loaded manifest and files used by Install.
+func (p *Preview) PackageDigest() string {
+	return digestOf(append([]byte(pkgDigest(p.files)), p.manifestRaw...))
+}
+
 // IsGitHubURL classifies a github.com repo URL.
 func IsGitHubURL(raw string) bool {
 	u, err := url.Parse(raw)

@@ -104,6 +104,18 @@ type SecretRequest struct {
 	Store func(ctx context.Context, value string) error `json:"-"`
 }
 
+type approvalReplayKey struct{}
+
+// WithApprovalReplay marks execution using input from the stored approval.
+func WithApprovalReplay(ctx context.Context) context.Context {
+	return context.WithValue(ctx, approvalReplayKey{}, true)
+}
+
+func IsApprovalReplay(ctx context.Context) bool {
+	replay, _ := ctx.Value(approvalReplayKey{}).(bool)
+	return replay
+}
+
 // Tool is one catalogue entry.
 type Tool struct {
 	Name        string          // snake_case; plugin tools are "<plugin>__<name>" with dots as _

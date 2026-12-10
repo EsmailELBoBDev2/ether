@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,32 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
+
+func TestPreviewDecoderUsesDetectedDevice(t *testing.T) {
+	feat := features{
+		hwaccels: map[string]bool{"vaapi": true, "qsv": true, "d3d11va": true, "cuda": true},
+		filters:  map[string]bool{"hwdownload": true},
+	}
+	video := &core.StreamInfo{PixelFormat: "yuv420p10le"}
+	for _, tc := range []struct {
+		name, os, route, download string
+		hardware                  core.HWAccel
+		want                      string
+	}{
+		{name: "VAAPI render node", os: "linux", hardware: core.HWAccel{Name: AccelVAAPI, Device: "/dev/dri/renderD129"}, want: "/dev/dri/renderD129"},
+		{name: "Linux Quick Sync", os: "linux", hardware: core.HWAccel{Name: AccelQSV, Device: "/dev/dri/renderD129"}, want: "qsv=preview:hw,child_device_type=vaapi,child_device=/dev/dri/renderD129", download: "hwdownload,format=p010le"},
+		{name: "Windows Intel", os: "windows", hardware: core.HWAccel{Name: AccelQSV}, want: intelD3D11Device},
+		{name: "Windows proven QSV", os: "windows", route: "qsv", hardware: core.HWAccel{Name: AccelQSV}, want: "-hwaccel_output_format", download: "hwdownload,format=p010le"},
+		{name: "NVDEC", os: "linux", hardware: core.HWAccel{Name: AccelNVENC}, want: "cuda"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decoder := previewDecoderFor(tc.hardware, feat, tc.route, video, tc.os)
+			if !slices.Contains(decoder.init, tc.want) && !slices.Contains(decoder.input, tc.want) || decoder.download != tc.download {
+				t.Fatalf("preview was configured with %+v", decoder)
+			}
+		})
+	}
+}
 
 func TestSeekPreviewUsesBoundedHTTPRanges(t *testing.T) {
 	e := newRealEnv(t)

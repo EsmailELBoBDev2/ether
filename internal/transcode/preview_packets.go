@@ -132,11 +132,21 @@ func (t *Thumbnails) decodeIndexedPackets(ctx context.Context, dir, codec string
 	if err != nil || closeErr != nil {
 		return nil, errors.Join(err, closeErr)
 	}
-	jpegs, err := t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), hardware, filter,
-		[]string{"-protocol_whitelist", "file", "-f", "matroska", "-i", path})
+	software := previewDecoder{}
+	if codec == "hevc" && t.width <= 320 {
+		// These packets are independently decodable pictures. There are
+		// no inter-frame references to preserve, and at preview width the
+		// downsampling already smooths HEVC block boundaries.
+		software.input = []string{"-skip_loop_filter", "all"}
+	}
+	decoder := hardware
+	if len(hardware.input) == 0 {
+		decoder = software
+	}
+	input := []string{"-protocol_whitelist", "file", "-f", "matroska", "-i", path}
+	jpegs, err := t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), decoder, filter, input)
 	if err != nil && len(hardware.input) != 0 && ctx.Err() == nil {
-		jpegs, err = t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), previewDecoder{}, filter,
-			[]string{"-protocol_whitelist", "file", "-f", "matroska", "-i", path})
+		jpegs, err = t.decodePreviewTimeline(ctx, dir, "packets", len(slotForPacket), software, filter, input)
 	}
 	if err != nil {
 		return nil, err
@@ -162,6 +172,11 @@ func writePreviewPackets(ctx context.Context, w io.Writer, codec string, nalWidt
 	if _, err := w.Write(track); err != nil {
 		return nil, err
 	}
+	var maxSample uint32
+	for _, p := range packets {
+		maxSample = max(maxSample, p.SampleSize)
+	}
+	buffer := make([]byte, maxSample)
 	var slots [][]int
 	var previous int64 = -1
 	for _, p := range packets {
@@ -169,8 +184,8 @@ func writePreviewPackets(ctx context.Context, w io.Writer, codec string, nalWidt
 			slots[len(slots)-1] = append(slots[len(slots)-1], p.slot)
 			continue
 		}
-		sample, err := readPreviewPacket(ctx, inputs[p.slot], p.KeyframePoint)
-		if err != nil {
+		sample := buffer[:p.SampleSize]
+		if err := readPreviewPacket(ctx, inputs[p.slot], p.Offset, sample); err != nil {
 			return nil, err
 		}
 		if !previewRandomAccessPacket(sample, codec, nalWidth) {
@@ -178,9 +193,7 @@ func writePreviewPackets(ctx context.Context, w io.Writer, codec string, nalWidt
 		}
 		// The synthetic PTS identifies the output JPEG. Separate clusters
 		// avoid a signed block timecode limit on larger request windows.
-		timestamp := binary.BigEndian.AppendUint32(nil, uint32(len(slots)*1000))
-		block := previewElement(0xA3, []byte{0x81, 0, 0, 0x80}, sample)
-		if _, err := w.Write(previewElement(0x1F43B675, previewElement(0xE7, timestamp), block)); err != nil {
+		if err := writePreviewBlock(w, uint32(len(slots)*1000), sample); err != nil {
 			return nil, err
 		}
 		previous = p.Offset
@@ -189,35 +202,55 @@ func writePreviewPackets(ctx context.Context, w io.Writer, codec string, nalWidt
 	return slots, nil
 }
 
-func readPreviewPacket(ctx context.Context, input string, point core.KeyframePoint) ([]byte, error) {
-	packet := make([]byte, point.SampleSize)
+func readPreviewPacket(ctx context.Context, input string, offset int64, packet []byte) error {
 	for pos := 0; pos < len(packet); {
 		n := min(previewRangeSize, len(packet)-pos)
-		start := point.Offset + int64(pos)
+		start := offset + int64(pos)
 		end := start + int64(n) - 1
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, input, nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 		resp, err := previewPacketClient.Do(req)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		var first, last, total int64
 		scanned, _ := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/%d", &first, &last, &total)
 		if resp.StatusCode != http.StatusPartialContent || scanned != 3 || first != start || last != end || total <= end {
 			resp.Body.Close()
-			return nil, fmt.Errorf("invalid seek preview range response: %d", resp.StatusCode)
+			return fmt.Errorf("invalid seek preview range response: %d", resp.StatusCode)
 		}
 		_, err = io.ReadFull(resp.Body, packet[pos:pos+n])
 		resp.Body.Close()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		pos += n
 	}
-	return packet, nil
+	return nil
+}
+
+func writePreviewBlock(w io.Writer, pts uint32, sample []byte) error {
+	// Timestamp and SimpleBlock each have a one-byte ID, four-byte
+	// size and four-byte body prefix. Append the compressed frame
+	// separately so it never gets copied to build EBML headers.
+	const fields = 2 * (1 + 4 + 4)
+	var header [8 + fields]byte
+	out := binary.BigEndian.AppendUint32(header[:0], 0x1F43B675)
+	out = binary.BigEndian.AppendUint32(out, uint32(fields+len(sample))|0x10000000)
+	out = append(out, 0xE7)
+	out = binary.BigEndian.AppendUint32(out, 0x10000004)
+	out = binary.BigEndian.AppendUint32(out, pts)
+	out = append(out, 0xA3)
+	out = binary.BigEndian.AppendUint32(out, uint32(4+len(sample))|0x10000000)
+	out = append(out, 0x81, 0, 0, 0x80)
+	if _, err := w.Write(out); err != nil {
+		return err
+	}
+	_, err := w.Write(sample)
+	return err
 }
 
 func previewRandomAccessPacket(sample []byte, codec string, width int) bool {

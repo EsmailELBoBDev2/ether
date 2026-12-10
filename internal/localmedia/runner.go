@@ -611,7 +611,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 		return ok
 	}
 	if retryStored {
-		if err := r.svc.dirsNeedingIdentify(ctx, root.ID, hasArr, changedDirs); err != nil {
+		if err := r.svc.dirsNeedingIdentify(ctx, root.ID, base.Arr, changedDirs); err != nil {
 			return err
 		}
 	}

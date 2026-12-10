@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -145,28 +146,57 @@ func (s *Service) ListFilesInDir(ctx context.Context, rootID int64, dir string) 
 
 // dirsNeedingIdentify finds files that need another pass even if the scanner
 // skipped their directory because its contents have not changed.
-func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, hasArr func(string) bool, selected map[string]bool) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT dir, relpath, match_state, match_source, title_key FROM local_files
+func (s *Service) dirsNeedingIdentify(ctx context.Context, rootID int64, arr map[string]identify.ArrInfo, selected map[string]bool) error {
+	const eligible = ` FROM local_files
 		WHERE root_id=? AND missing_since=0 AND manual=0 AND unreadable=0
-		AND match_source<>'arr' AND match_state<>'ignored' AND kind IN (?,?,?)`,
-		rootID, int(KindVideo), int(KindDisc), int(KindStrm))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var dir string
-		var rel, source string
-		var state string
-		var key core.RatingKey
-		if err := rows.Scan(&dir, &rel, &state, &source, &key); err != nil {
+		AND match_source<>'arr' AND kind IN (?,?,?)`
+	args := []any{rootID, int(KindVideo), int(KindDisc), int(KindStrm)}
+	add := func(filter string, args []any) error {
+		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT dir"+eligible+filter, args...)
+		if err != nil {
 			return err
 		}
-		if !selected[dir] && needsIdentify(rel, state, source, key, hasArr) {
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var dir string
+			if err := rows.Scan(&dir); err != nil {
+				return err
+			}
 			selected[dir] = true
 		}
+		return rows.Err()
 	}
-	return rows.Err()
+	if err := add(` AND (match_state IN ('unmatched','needs_look')
+		OR (match_state='matched' AND match_source='nfo' AND title_key=0))`, args); err != nil {
+		return err
+	}
+
+	// Only saved matches and personal files at newly mapped Arr paths
+	// need the second pass. Look those up by path in bounded batches.
+	const batch = 256
+	values := make([]any, 0, batch)
+	flush := func() error {
+		if len(values) == 0 {
+			return nil
+		}
+		query := ` AND match_state IN ('matched','personal') AND relpath IN (` +
+			strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")"
+		err := add(query, append(args, values...))
+		values = values[:0]
+		return err
+	}
+	for rel := range arr {
+		if selected[dirOf(rel)] {
+			continue
+		}
+		values = append(values, rel)
+		if len(values) == batch {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	return flush()
 }
 
 func needsIdentify(rel, state, source string, key core.RatingKey, hasArr func(string) bool) bool {

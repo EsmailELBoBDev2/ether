@@ -35,7 +35,7 @@ func TestRunnerPublishesPersonalIndexesOnUnchangedRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ready := false
+	ready, promote := false, false
 	runner := localmedia.NewRunner(svc, localmedia.RunnerOptions{
 		SettleAge: time.Millisecond,
 		Searcher: identify.SearcherFunc(func(context.Context, string, int, string) ([]identify.Candidate, error) {
@@ -48,9 +48,13 @@ func TestRunnerPublishesPersonalIndexesOnUnchangedRetry(t *testing.T) {
 			if !ready {
 				return nil, nil
 			}
-			return map[string]identify.ArrInfo{
+			mappings := map[string]identify.ArrInfo{
 				"The Matrix (1999).mkv": {IDs: identify.IDs{TMDB: 603}, Kind: "movie"},
-			}, nil
+			}
+			if promote {
+				mappings["Family/VID_000.mp4"] = identify.ArrInfo{IDs: identify.IDs{TMDB: 550}, Kind: "movie"}
+			}
+			return mappings, nil
 		},
 	})
 	rootID := strconv.FormatInt(root.ID, 10)
@@ -78,6 +82,18 @@ func TestRunnerPublishesPersonalIndexesOnUnchangedRetry(t *testing.T) {
 	files, err := svc.ListFilesInDir(ctx, root.ID, "")
 	if err != nil || len(files) != 1 || files[0].MatchSource != "arr" || files[0].TitleKey != core.MovieKey(603) {
 		t.Fatalf("late Arr mapping: %+v, %v", files, err)
+	}
+	promote = true
+	sum, err = runner.ScanRoot(ctx, rootID)
+	if err != nil || sum.Changes != 0 {
+		t.Fatalf("unchanged Arr rematch: %+v, %v", sum, err)
+	}
+	if total, err := svc.CountPersonalItems(ctx, library); err != nil || total != clips-1 {
+		t.Fatalf("personal items after Arr rematch: %d, %v", total, err)
+	}
+	search, err = svc.BrowsePersonal(ctx, library, localmedia.PersonalBrowse{Scope: "Family", Videos: true, Query: "000", Limit: 2})
+	if err != nil || len(search.Items) != 0 {
+		t.Fatalf("personal search retained the Arr match: %+v, %v", search, err)
 	}
 }
 

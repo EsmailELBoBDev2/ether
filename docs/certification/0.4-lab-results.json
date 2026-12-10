@@ -41,15 +41,15 @@
           "version": "1.7.1",
           "results": {
             "browse": "pass",
-            "direct": "—",
+            "direct": "fail",
             "remux": "pass",
             "transcode": "—",
             "resume": "—",
             "watched": "pass",
             "skip_intro": "—",
             "subtitles": "—",
-            "live_tv": "—",
-            "quick_connect": "—"
+            "live_tv": "pass",
+            "quick_connect": "pass"
           }
         },
         {

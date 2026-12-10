@@ -147,30 +147,20 @@ func canonicalBackbone(name string) string {
 	return name
 }
 
-// These mappings are only for interpreting blocklist scopes.
+// These mappings are only for interpreting blocklist scopes. List only
+// providers whose backbone is well established: a wrong entry would let a
+// scoped dead verdict skip a release the provider still serves.
 var blocklistBackbonesByDomain = map[string]string{
 	"newshosting.com":   "omicron",
 	"easynews.com":      "omicron",
 	"usenetserver.com":  "omicron",
-	"astraweb.com":      "omicron",
 	"eweka.nl":          "ewekainternetservices",
 	"tweaknews.eu":      "baseip",
 	"usenetexpress.com": "usenetexpress",
 	"newsdemon.com":     "usenetexpress",
 	"giganews.com":      "giganews",
 	"xsnews.nl":         "abavia",
-	"bulknews.eu":       "abavia",
-	"vipernews.com":     "uzoreto",
 	"usenet.farm":       "usenetfarm",
-	"blocknews.net":     "netnews",
-	// Frugal uses a separate network for its bonus server. Match its main endpoints.
-	"news.frugalusenet.com":     "netnews",
-	"newswest.frugalusenet.com": "netnews",
-	"eunews.frugalusenet.com":   "netnews",
-	"afnews.frugalusenet.com":   "netnews",
-	"asnews.frugalusenet.com":   "netnews",
-	"aunews.frugalusenet.com":   "netnews",
-	"sanews.frugalusenet.com":   "netnews",
 }
 
 func inferredBlocklistBackbone(host string) string {

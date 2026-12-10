@@ -627,6 +627,9 @@ func (m *Manager) handleInstall(w http.ResponseWriter, r *http.Request) {
 		src = req.source()
 		opts = InstallOptions{Grants: req.Grants, Settings: req.Settings, AutoUpdate: req.AutoUpdate, Shadow: req.Shadow, AcceptAddedPermissions: req.AcceptAddedPermissions, ReplaceLibraries: req.ReplaceLibraries, requireRebuildConfirmation: true, rebuildConfirmation: req.RebuildConfirmation}
 	}
+	if src.Kind == "catalogue" && !m.deps.OperatorPolicy.AdmitHTTP(w, operatorpolicy.Marketplace) {
+		return
+	}
 	if requireReview && len(req.ReviewFingerprint) != 64 {
 		writeErr(w, http.StatusConflict, "plugin_review_changed", InstallReviewMessage, nil)
 		return

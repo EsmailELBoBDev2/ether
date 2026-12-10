@@ -186,6 +186,11 @@ func streamError(protocol frontend.Protocol, w http.ResponseWriter, err error, l
 	if frontend.WritePlaybackPending(w, err, languages...) {
 		return
 	}
+	if errors.Is(err, frontend.ErrSourceUnavailable) {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "Playback unavailable", http.StatusBadGateway)
+		return
+	}
 	if errors.Is(err, frontend.ErrJobsBusy) {
 		w.Header().Set("Retry-After", strconv.Itoa(frontend.JobsBusyRetrySeconds(err, 5)))
 		w.Header().Set("X-Ether-Media-Error", "jobs_busy")

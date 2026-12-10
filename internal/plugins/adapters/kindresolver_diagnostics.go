@@ -291,7 +291,11 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.Kin
 		} else if err := state.indexerPause(); err != nil {
 			return kindResolveResult{}, err
 		}
-		return kindResolveResult{}, state.searchError(core.PreparingFromPending(2000), reason)
+		cause := core.PreparingFromPending(2000)
+		if state.playbackCtx != nil && isKindTrack(rec, lib, item) && state.settledIncompleteSearch() {
+			return kindResolveResult{}, state.searchError(core.ErrSourceUnavailable, reason)
+		}
+		return kindResolveResult{}, state.searchError(cause, reason)
 	}
 	if key.source == "" && !excluded {
 		if found {

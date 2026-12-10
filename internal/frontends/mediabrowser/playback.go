@@ -638,7 +638,8 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// A declared device profile is authoritative. Static-file clients without
 	// one can use the generic static endpoint; Roku must follow the broker
 	// decision instead of being told to direct-play an incompatible source.
-	staticPlayable := jellyfinStaticPlayable(i.protocol, channel, opts) && !intent.DeclaredCaps && !caps.AndroidMobile(capability.Client)
+	staticClient := jellyfinStaticPlayable(i.protocol, channel, opts) && !intent.DeclaredCaps
+	staticPlayable := staticClient && !caps.AndroidMobile(capability.Client)
 	media := plan.Media
 	media.Estimated = media.Estimated || plan.Estimated
 	source := i.mediaSourceDTO(sourceID, media)
@@ -652,7 +653,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		// These streams are produced by Ether, even when their input is remote.
 		source["IsRemote"] = false
 	}
-	if i.protocol == "jellyfin" && channel == "" && (!media.Estimated || staticPlayable) {
+	if i.protocol == "jellyfin" && channel == "" && (!media.Estimated || staticClient) {
 		// Infuse and Swiftfin direct-play a Jellyfin file with
 		// GET /Videos/{id}/stream?Static=true. They do not open Path.
 		// IsRemote true would tell Infuse that Path is an upstream URL to

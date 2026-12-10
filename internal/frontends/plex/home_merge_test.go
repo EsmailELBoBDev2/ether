@@ -89,13 +89,11 @@ func TestCombinedHomeMergesMixedRow(t *testing.T) {
 		Source:    core.RowSource{Kind: personalize.KindTrending, Params: map[string]string{"window": "day"}},
 		Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1},
 	}
-	trending.Look.KeepWhole = true
 	perLib := core.Row{
 		Source:    core.RowSource{Kind: personalize.KindTrending, Params: map[string]string{"window": "day"}},
 		Scope:     core.RowScope{PerLibrary: true},
 		Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2},
 	}
-	perLib.Look.KeepWhole = true
 	if _, err := engine.SavePage(ctx, core.RowPage{
 		Key:  core.PageHome,
 		Rows: []core.Row{trending, perLib},

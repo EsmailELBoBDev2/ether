@@ -1179,7 +1179,7 @@ export function createPagesMock(deps: Deps) {
           mode: pl.mode as never,
           why: "",
           note:
-            !info?.personal && !r.look.keepWhole && ghosts.length > 1
+            !info?.personal && r.look.skipRepeats && ghosts.length > 1
               ? "2 skipped (shown above)"
               : undefined,
           look: r.look,
@@ -1265,7 +1265,7 @@ export function createPagesMock(deps: Deps) {
       if (!collection) continue;
       const key = JSON.stringify([collection, row.library]);
       const duplicateOf = seenCollections.get(key);
-      if (duplicateOf && !row.look.keepWhole) {
+      if (duplicateOf && row.look.skipRepeats) {
         row.skippedTitles = duplicateOf.items?.map((item) => ({
           ratingKey: item.key,
           title: item.title,

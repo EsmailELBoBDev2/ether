@@ -255,7 +255,7 @@ func TestFirstLibraryVisitMatchesPreviewAcrossModelPublication(t *testing.T) {
 	skipHome := false
 	library := core.RowPage{Key: key, ListOrder: true, SkipHome: &skipHome, Rows: []core.Row{
 		{ID: "rbbbbbbbb", Name: "Quick movies", Source: core.RowSource{Kind: "short-on-time"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
-		{ID: "raaaaaaaa", Name: "Top rated movies", Source: core.RowSource{Kind: "top-rated"}, Look: core.RowLook{KeepWhole: true}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
+		{ID: "raaaaaaaa", Name: "Top rated movies", Source: core.RowSource{Kind: "top-rated"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
 	}}
 	for range 15 {
 		library.Rows = append(library.Rows, core.Row{Source: core.RowSource{Kind: "picked-by-ether"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}})

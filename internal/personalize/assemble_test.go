@@ -423,15 +423,15 @@ func TestLibraryPageFillsWhenPreferredShelfLosesItsTitles(t *testing.T) {
 	}
 }
 
-func TestKeepWholeStillClaimsTitlesForLaterRows(t *testing.T) {
+func TestAllowRepeatsStillClaimsTitlesForLaterRows(t *testing.T) {
 	cat := newFakeCatalog(testNow)
 	shared, extra := movieKey(0, 1), movieKey(0, 2)
 	first := testRow(KindTopRated, "toprated", items(cat, shared))
 	later := testRow(KindTrending, "trending", items(cat, shared, extra))
 	later.minItems = 1
 	fixed := prow(KindTopRated, core.PlacementPinned, 1)
-	fixed.Look.KeepWhole = true
 	page := rpage(core.PageHome, fixed, prow(KindTrending, core.PlacementAuto, 0))
+	page.Rows[1].Look.SkipRepeats = true
 	rows := run(emptyModel(first, later), func(a *assembly) {
 		a.plan = compilePage(page, true, 1, nil)
 	})

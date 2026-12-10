@@ -104,7 +104,6 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 	}
 	movies := row(personalize.KindTrending, "Trending Today", 2, 1)
 	// This fixture has one playable movie for both resume and trending.
-	movies.Look.KeepWhole = true
 	movies.Look.Style = core.RowStyleHero
 	shows := row(personalize.KindTrending, "Trending Shows Today (English)", 3, 2)
 	shows.Look.Card = "landscape"

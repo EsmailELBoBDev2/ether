@@ -74,13 +74,13 @@ func dedupeComposedRowsWithWindow(rows []core.HomeRow, observe core.RowPreviewOb
 		// Ranked charts and personal progress retain their own item order.
 		ordinary := !row.Hub.RankedTop10 && !smallPersonalRow(row.Kind)
 		kept := withoutEarlierTitles(row, observe, func(title core.Title) string {
-			if row.Kind == KindUpNext {
+			if row.Kind == KindUpNext && row.Look.SkipRepeats {
 				if duplicate := resumeTitles[title.Key]; duplicate != "" {
 					return duplicate
 				}
 				return resumeShows[title.EpisodeShowKey()]
 			}
-			if first, ok := earlier[title.Key]; ordinary && !row.Look.KeepWhole && ok && (availability || first.availability) {
+			if first, ok := earlier[title.Key]; ordinary && row.Look.SkipRepeats && ok && (availability || first.availability) {
 				return first.hub
 			}
 			return ""

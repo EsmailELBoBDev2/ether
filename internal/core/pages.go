@@ -189,8 +189,8 @@ type RowLook struct {
 	// Numbered and Trailer: nil follows the source.
 	Numbered *bool `json:"numbered,omitempty"`
 	Trailer  *bool `json:"trailer,omitempty"`
-	// KeepWhole keeps titles other rows on the page already show.
-	KeepWhole bool `json:"keepWhole,omitempty"`
+	// SkipRepeats leaves out titles other rows on the page already show.
+	SkipRepeats bool `json:"skipRepeats,omitempty"`
 	// BannerSource applies to the featured banner. Empty follows the default.
 	BannerSource string `json:"bannerSource,omitempty"`
 }

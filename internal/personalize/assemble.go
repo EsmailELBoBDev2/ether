@@ -152,12 +152,12 @@ func (a *assembly) run() []core.HomeRow {
 		if len(items) == 0 && c.kind != KindContinue {
 			continue
 		}
-		rr := &rankedRow{c: c, items: items, hubID: hubID, coldSlot: coldSlot}
+		rr := &rankedRow{c: c, items: items, hubID: hubID, coldSlot: coldSlot, d: decision{repeats: true}}
 		rr.slotFallback = coldSlot && (!ok || len(items) < a.minItemsFor(rr))
 		if p := a.plan.match(core.HomeRow{HubID: rr.hubID, Kind: c.kind}); p != nil {
 			rr.d.hidden = !p.active(a.user.ID, a.hc)
 			rr.d.pinned = !rr.d.hidden && p.Status == "always"
-			rr.d.repeats = p.Look.KeepWhole
+			rr.d.repeats = !p.Look.SkipRepeats
 			if p.Slot > 0 {
 				rr.d.position = p.Slot - 1
 			}

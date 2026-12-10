@@ -11,7 +11,7 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import { useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ChipGroup, NumberInput, Segmented } from "../../components/fields";
+import { NumberInput, Segmented } from "../../components/fields";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
@@ -36,11 +36,14 @@ import { ViewerMDBList } from "./sections/ViewerMDBList";
 import { ViewerTrakt } from "./sections/ViewerTrakt";
 import { ListText, normalizePolicy, type SafetyPolicy } from "./shared";
 import {
-  bedtimeNights,
+  BedtimeRows,
   KidsAccountRow,
   KidsSuggestLink,
   LimitMessageRows,
   notifyKidsChanged,
+  ParentOfRow,
+  ParentsRow,
+  useKidsAccounts,
   useOnKidsChanged,
   WatchTimeRows,
   WeekendRow,
@@ -251,6 +254,7 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
   const savingRef = useRef(false);
   const [savedLimits, setSavedLimits] = useState(false);
   const ownerTags = useOwnerTags();
+  const kidsAccounts = useKidsAccounts();
   const [error, setError] = useState<unknown>(null);
 
   const patchLimits = (p: Partial<UserLimits>) => limits.setDraft((d) => (d ? { ...d, ...p } : d));
@@ -375,10 +379,20 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                 name={name}
                 status={safety.data?.kids}
                 dirty={limits.dirty || rules.dirty}
+                hasParents={Boolean(safety.data?.parents?.length)}
                 onChanged={async () => {
                   await Promise.all([users.reload(), policy.reload(), safety.reload()]);
                 }}
               />
+              <ParentsRow
+                viewerId={id}
+                status={safety.data?.kids}
+                parents={safety.data?.parents ?? []}
+                viewers={users.data}
+                kids={kidsAccounts}
+                onChanged={(next) => safety.setData(next)}
+              />
+              <ParentOfRow kids={safety.data?.parentOf ?? []} />
               <KidsSuggestLink status={safety.data?.kids} tags={ownerTags.data ?? undefined} />
               <WeekendRow policy={p} onChange={patchPolicy} />
               <WatchTimeRows
@@ -388,120 +402,24 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                 onChange={patchPolicy}
                 onWatch={(watch) => safety.setData((d) => (d ? { ...d, watch } : (d ?? null)))}
               />
-              <SettingsRow
-                title={t("Bedtime")}
-                control={
-                  <Switch
-                    checked={!!p.bedtime}
-                    onChange={(e) =>
-                      patchPolicy({
-                        allowedHours: [],
-                        bedtime: e.target.checked
-                          ? { time: "20:00", wakeTime: "06:00", timezone: p.timezone }
-                          : null,
-                      })
-                    }
-                    aria-label={t("Bedtime")}
-                  />
+              <BedtimeRows
+                policy={p}
+                onChange={patchPolicy}
+                between={
+                  !p.bedtime && p.allowedHours.length > 0 ? (
+                    <SettingsRow
+                      title={t("Allowed times")}
+                      control={
+                        <span>
+                          {p.allowedHours
+                            .map((hour) => `${String(hour).padStart(2, "0")}:00`)
+                            .join(", ")}
+                        </span>
+                      }
+                    />
+                  ) : null
                 }
               />
-              {!p.bedtime && p.allowedHours.length > 0 ? (
-                <SettingsRow
-                  title={t("Allowed times")}
-                  control={
-                    <span>
-                      {p.allowedHours
-                        .map((hour) => `${String(hour).padStart(2, "0")}:00`)
-                        .join(", ")}
-                    </span>
-                  }
-                />
-              ) : null}
-              {p.bedtime ? (
-                <>
-                  <SettingsRow
-                    title={t("Bedtime on school nights")}
-                    description={bedtimeNights(p).school}
-                    control={
-                      <input
-                        type="time"
-                        className="rounded border border-border bg-background px-3 py-2"
-                        aria-label={t("Bedtime on school nights")}
-                        required
-                        value={p.bedtime.time}
-                        onChange={(e) =>
-                          patchPolicy({ bedtime: { ...p.bedtime!, time: e.target.value } })
-                        }
-                      />
-                    }
-                  />
-                  <SettingsRow
-                    title={t("Bedtime on weekend nights")}
-                    description={bedtimeNights(p).weekend}
-                    control={
-                      <input
-                        type="time"
-                        className="rounded border border-border bg-background px-3 py-2"
-                        aria-label={t("Bedtime on weekend nights")}
-                        value={p.bedtime.weekendTime ?? ""}
-                        onChange={(e) =>
-                          patchPolicy({
-                            bedtime: { ...p.bedtime!, weekendTime: e.target.value || undefined },
-                          })
-                        }
-                      />
-                    }
-                  />
-                  <SettingsRow
-                    title={t("Wake time")}
-                    control={
-                      <input
-                        type="time"
-                        className="rounded border border-border bg-background px-3 py-2"
-                        aria-label={t("Wake time")}
-                        required
-                        value={p.bedtime.wakeTime || "06:00"}
-                        onChange={(e) =>
-                          patchPolicy({ bedtime: { ...p.bedtime!, wakeTime: e.target.value } })
-                        }
-                      />
-                    }
-                  />
-                  <SettingsRow
-                    title={t("Days")}
-                    description={t(
-                      "Choose the days bedtime starts. With no days selected, it applies every day.",
-                    )}
-                    control={
-                      <ChipGroup
-                        ariaLabel={t("Days")}
-                        options={[
-                          { value: 0, label: t("Sunday") },
-                          { value: 1, label: t("Monday") },
-                          { value: 2, label: t("Tuesday") },
-                          { value: 3, label: t("Wednesday") },
-                          { value: 4, label: t("Thursday") },
-                          { value: 5, label: t("Friday") },
-                          { value: 6, label: t("Saturday") },
-                        ]}
-                        value={p.bedtime.days ?? []}
-                        onChange={(days) => patchPolicy({ bedtime: { ...p.bedtime!, days } })}
-                      />
-                    }
-                  />
-                  <SettingsRow
-                    title={t("Stop playback at bedtime")}
-                    description={t("When off, what is playing at bedtime can finish.")}
-                    control={
-                      <Switch
-                        checked={!!p.stopAtBedtime}
-                        onChange={(e) => patchPolicy({ stopAtBedtime: e.target.checked })}
-                        aria-label={t("Stop playback at bedtime")}
-                      />
-                    }
-                  />
-                </>
-              ) : null}
               <SettingsRow
                 title={t("Time zone")}
                 description={t("Leave empty to use the server’s time zone.")}

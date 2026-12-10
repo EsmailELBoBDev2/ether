@@ -766,17 +766,11 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 	}
 
 	label := versionHumanLabel(v, placeholder, res, dr, source, edition, audio, sizeBytes)
-	// Only use a shared concrete label if it can be reproduced from media
-	// facts. Some legacy sources carry a provider or uploader as their label.
 	sharedLabel := ""
-	if !placeholder && v.DiscFormat == "" {
-		candidate := v
-		candidate.Label = ""
-		sharedLabel = quality.VariantLabel(candidate)
-		if sharedLabel != "" && sharedLabel == quality.VariantLabel(v) {
-			label = sharedLabel
-		} else {
-			sharedLabel = ""
+	if !placeholder {
+		sharedLabel = quality.VerifiedVariantLabel(v)
+		if sharedLabel != "" {
+			label = strings.TrimPrefix(sharedLabel, "Auto · ")
 		}
 	}
 	item := object{

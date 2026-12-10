@@ -68,6 +68,21 @@ func VariantLabel(v core.ReleaseVariant) string {
 	return WithStereoLabel(v.Label, StereoLayout(v.Release, v.Info))
 }
 
+// VerifiedVariantLabel accepts an offered label when it matches structured
+// release or probe facts. Legacy labels can contain provider or uploader text.
+func VerifiedVariantLabel(v core.ReleaseVariant) string {
+	if v.Label == "" || v.DiscFormat != "" {
+		return ""
+	}
+	label := VariantLabel(v)
+	fromRelease := WithStereoLabel(VersionLabel(v.Release, v.Release.Size), StereoLayout(v.Release, v.Info))
+	v.Label = ""
+	if label == fromRelease || label == VariantLabel(v) {
+		return label
+	}
+	return ""
+}
+
 // VariantDisplay keeps known source facts separate from playback estimates.
 func VariantDisplay(v core.ReleaseVariant, movie bool) frontend.VersionDisplay {
 	out := frontend.VersionDisplay{Label: VariantLabel(v), Size: v.Info.FileSize}
@@ -77,6 +92,12 @@ func VariantDisplay(v core.ReleaseVariant, movie bool) frontend.VersionDisplay {
 	r := v.Release
 	if r.ID == "" || strings.HasPrefix(r.ID, frontend.VersionSelectorPrefix) {
 		return out
+	}
+	if label := VerifiedVariantLabel(v); label != "" {
+		out.Label = label
+	} else {
+		v.Label = ""
+		out.Label = VariantLabel(v)
 	}
 	out.ReleaseName = frontend.VersionReleaseName(r)
 	out.Height = r.Info.Height

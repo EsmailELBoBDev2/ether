@@ -31,6 +31,6 @@ func frontendVersion(title *core.Title, version core.ReleaseVariant) frontend.Ve
 	}
 	version.Label = out.Name
 	out.Display = quality.VariantDisplay(version, title.Type == "movie")
-	out.Name = out.Display.Label
+	out.Name = quality.VariantLabel(version)
 	return out
 }

@@ -77,7 +77,7 @@ const autoVersionName = "Auto"
 // mediaSourceName uses the shared menu label when the resolver supplies one.
 // Legacy sources without a label are described by their release facts.
 func mediaSourceName(v frontend.ReleaseVariant) string {
-	if label := quality.VariantLabel(v); v.Label != "" && label != "" {
+	if label := quality.VerifiedVariantLabel(v); label != "" {
 		return label
 	}
 	info := v.Release.Info

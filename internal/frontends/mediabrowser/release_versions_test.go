@@ -118,6 +118,7 @@ func TestDetailListsAutoAndReleaseVariants(t *testing.T) {
 		releaseVariant("rel-2160", "4K Dolby Vision WEB-DL · TrueHD 7.1 · 17.1 GB", 2160, 18_400_000_000),
 		releaseVariant("rel-1080", "1080p BluRay HEVC", 1080, 4_200_000_000),
 	}
+	variants[1].Release.Info.DolbyVision = true
 	editions := &variantEditions{variants: variants}
 	for _, tc := range []struct {
 		name  string

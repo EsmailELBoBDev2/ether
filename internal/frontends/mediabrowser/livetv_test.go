@@ -388,7 +388,7 @@ func TestSwiftfinLiveTVChannelsProgramsAndTune(t *testing.T) {
 			t.Fatal(proto, stopped.Code, stopped.Body.String())
 		}
 		playProg := call("POST", "/Items/"+progID+"/PlaybackInfo", `{"IsPlayback":true}`)
-		if playProg.Code != 200 || tuned != "abc" || !strings.Contains(playProg.Body.String(), "/sessions/media/") {
+		if playProg.Code != 200 || tuned != "abc" || !strings.Contains(playProg.Body.String(), "/Videos/"+channelID+"/master.m3u8?") {
 			t.Fatal(proto, playProg.Code, tuned, playProg.Body.String())
 		}
 		if libraryCalls != 1 {

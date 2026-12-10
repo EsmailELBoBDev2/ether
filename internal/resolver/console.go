@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -112,6 +113,7 @@ type consoleState struct {
 	viewerChoices map[viewerChoiceKey]ViewerChoice
 	recent        map[string]rememberedRelease
 	order         []string
+	discOffers    *lru.Cache[core.RatingKey, []core.Release]
 	checks        map[string]HealthResult
 	blocks        map[string]BlockEntry // memory-only mode (no database)
 	history       []HistoryRecord       // memory-only mode (no database)

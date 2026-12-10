@@ -7032,9 +7032,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           return json({
             ...base,
             state: "installed",
-            enabled: true,
-            locked: true,
-            lockReason: "host",
+            enabled: false,
+            locked: false,
+            hostProvided: true,
             size: 65_011_712,
           });
         if (scenario === "unavailable")
@@ -7049,32 +7049,44 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       case "POST /playback/disc-menus/java": {
         const enabled = (body as { enabled?: boolean } | null)?.enabled === true;
-        bdjOverride = enabled
-          ? {
-              state: "downloading",
-              enabled: true,
-              locked: false,
-              platform: "darwin-arm64",
-              downloaded: 0,
-              downloadSize: 43_143_168,
-            }
-          : bdjFilesInstalled
+        const scenario =
+          opts.bdjState ?? new URL(window.location.href).searchParams.get("bdj") ?? "off";
+        bdjOverride =
+          scenario === "host"
             ? {
                 state: "installed",
-                enabled: false,
+                enabled,
                 locked: false,
+                hostProvided: true,
                 platform: "darwin-arm64",
-                version: "1.3.4-ether.1",
                 size: 65_011_712,
-                canRemove: true,
               }
-            : {
-                state: "off",
-                enabled: false,
-                locked: false,
-                platform: "darwin-arm64",
-                downloadSize: 43_143_168,
-              };
+            : enabled
+              ? {
+                  state: "downloading",
+                  enabled: true,
+                  locked: false,
+                  platform: "darwin-arm64",
+                  downloaded: 0,
+                  downloadSize: 43_143_168,
+                }
+              : bdjFilesInstalled
+                ? {
+                    state: "installed",
+                    enabled: false,
+                    locked: false,
+                    platform: "darwin-arm64",
+                    version: "1.3.4-ether.1",
+                    size: 65_011_712,
+                    canRemove: true,
+                  }
+                : {
+                    state: "off",
+                    enabled: false,
+                    locked: false,
+                    platform: "darwin-arm64",
+                    downloadSize: 43_143_168,
+                  };
         return json(bdjOverride);
       }
       case "POST /playback/disc-menus/java/retry":

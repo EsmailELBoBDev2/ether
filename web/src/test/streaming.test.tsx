@@ -1172,7 +1172,7 @@ describe("Playback", () => {
     ["downloading", true],
     ["installed", true],
     ["failed", true],
-    ["host", true],
+    ["host", false],
     ["unavailable", false],
   ] as const)("shows the Blu-ray Java %s state", async (bdjState, checked) => {
     renderApp("/playback/transcoding", { bdjState });
@@ -1188,7 +1188,14 @@ describe("Playback", () => {
       expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
     if (bdjState === "installed")
       expect(screen.getByRole("status")).toHaveTextContent("1.3.4-ether.1");
-    if (bdjState === "host" || bdjState === "unavailable") expect(toggle).toBeDisabled();
+    if (bdjState === "unavailable") expect(toggle).toBeDisabled();
+    if (bdjState === "host") {
+      expect(toggle).toBeEnabled();
+      expect(screen.getByRole("status")).toHaveTextContent("Provided by the host");
+      expect(screen.queryByText(/Downloads about 41 MB/)).not.toBeInTheDocument();
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle).toBeChecked(), WAIT);
+    }
   });
 
   it("hides Blu-ray Java menus when operator policy disables them", async () => {

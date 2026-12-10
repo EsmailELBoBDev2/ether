@@ -1651,8 +1651,10 @@ func (h *devHost) CallHost(ctx context.Context, name string, raw json.RawMessage
 		return plugins.AddonResult(resp)
 
 	case "catalog.search":
+		// Agent previews use the sample catalogue, since live lookups can
+		// refresh data through metadata providers.
 		h.s.mu.Unlock()
-		if h.s.mgr != nil {
+		if !h.offline && h.s.mgr != nil {
 			if out, ok, err := h.s.mgr.PreviewCatalogSearch(ctx, str(0), int(num(1)), int(num(2))); ok {
 				if err != nil {
 					return nil, &wasm.Fault{Code: "unavailable", Message: err.Error()}
@@ -1664,7 +1666,7 @@ func (h *devHost) CallHost(ctx context.Context, name string, raw json.RawMessage
 
 	case "catalog.get":
 		h.s.mu.Unlock()
-		if h.s.mgr != nil {
+		if !h.offline && h.s.mgr != nil {
 			if out, ok, err := h.s.mgr.PreviewCatalogGet(ctx, str(0)); ok {
 				if err != nil {
 					return nil, &wasm.Fault{Code: "unavailable", Message: err.Error()}

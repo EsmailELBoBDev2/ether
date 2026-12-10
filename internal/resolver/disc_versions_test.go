@@ -76,7 +76,7 @@ func TestDiscVariantsReturnsBeforeSlowIndexer(t *testing.T) {
 	defer cancel()
 	req := core.ResolveRequest{Title: title, Client: appleTVCaps()}
 	started := time.Now()
-	got, err := svc.DiscVariants(ctx, req, disc.ID, nil)
+	got, err := svc.DiscVariants(core.WithExplicitPlay(core.WithDiscNavigation(ctx)), req, disc.ID, nil)
 	if err != nil || !slices.ContainsFunc(got, func(v core.ReleaseVariant) bool {
 		return v.DiscFormat == "bluray" && v.Release.ID == disc.ID
 	}) {

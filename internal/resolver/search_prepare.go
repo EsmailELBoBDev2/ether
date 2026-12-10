@@ -689,7 +689,9 @@ func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.Audi
 }
 
 func (p *searchPreparation) searchPlaybackSources(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, bool, error) {
-	if !playbackSearch(p.ctx) || !core.IsAutoVersionSelector(p.req.Prefer) {
+	// Offer discovery applies its own eligibility check as rows arrive.
+	// A normal playable release must not cut off an alternate query for a disc.
+	if p.offerReady != nil || !playbackSearch(p.ctx) || !core.IsAutoVersionSelector(p.req.Prefer) {
 		r, err := indexer.SearchWith(ctx, req, arrived)
 		return r, false, err
 	}

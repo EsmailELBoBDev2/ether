@@ -229,7 +229,7 @@ func TestAliensAutoSourceFollowsQualityWithinMobileCeiling(t *testing.T) {
 		{limitedIPhone, "hd"},
 		{android, "uhd"},
 		{jellyfin, "uhd"},
-		{jellyfinLimited, "hd"},
+		{jellyfinLimited, "720"},
 		{appleTVCaps(), "uhd"},
 	} {
 		got, err := svc.Resolve(context.Background(), core.ResolveRequest{Title: title, Client: tc.caps})

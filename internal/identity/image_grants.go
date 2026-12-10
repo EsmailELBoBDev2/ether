@@ -594,6 +594,17 @@ func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Req
 		}
 	}
 	if err != nil {
+		// Vela falls back to initials for missing viewer avatars and can
+		// render live screens without logos or thumbnails. Keep failures
+		// out of the browser cache so the same grant can recover.
+		if s.surface == "vela" && (channel != "" ||
+			strings.HasPrefix(img.Path, frontend.ViewerAvatarPrefix) ||
+			strings.HasPrefix(img.Path, frontend.PluginImagePrefix) ||
+			strings.HasPrefix(img.Path, frontend.LibraryLiveThumbPrefix)) {
+			w.Header().Set("Cache-Control", "private, no-store")
+			http.NotFound(w, r)
+			return
+		}
 		// A missing image is a 404, never a gateway error: clients treat
 		// 502 as a server fault and retry in a loop (#614). Only a
 		// failure that is not "the image does not exist" stays 502.

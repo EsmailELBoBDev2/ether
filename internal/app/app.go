@@ -412,6 +412,7 @@ type App struct {
 	adminRoles         *admins.Store
 	auditlogOnce       sync.Once
 	auditlog           *auditlog.Store
+	problemsRT         problemsRuntime
 	systemEvents       *systemEventHooks
 	flowsRT            *flowsRuntime
 	liveEvents         *liveevents.Hub
@@ -1173,8 +1174,12 @@ func (a *App) Run(ctx context.Context) error {
 			if err := probe(ctx); err != nil {
 				return err
 			}
-			if err := a.notifications.Heartbeat(ctx); err != nil && ctx.Err() == nil {
+			err := a.notifications.Heartbeat(ctx)
+			if err != nil && ctx.Err() == nil {
 				a.log.Warn("external uptime heartbeat failed")
+			}
+			if ctx.Err() == nil {
+				a.observeHeartbeat(ctx, err)
 			}
 			return nil
 		}

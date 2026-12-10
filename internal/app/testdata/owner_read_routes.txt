@@ -43,6 +43,10 @@ admin/admin.go routes GET /api/outbound/connection | read
 admin/admin.go routes GET /api/plex/status | read
 admin/admin.go routes GET /api/poster-folders | read
 admin/admin.go routes GET /api/posters/status | read
+admin/admin.go routes GET /api/problems | read
+admin/admin.go routes GET /api/problems/summary | read
+admin/admin.go routes GET /api/problems/{id} | read
+admin/admin.go routes GET /api/problems/{id}/bundle | read
 admin/admin.go routes GET /api/season | derived
 admin/admin.go routes GET /api/server/console-listener | read
 admin/admin.go routes GET /api/server/proxy-hint | read

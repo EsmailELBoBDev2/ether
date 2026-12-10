@@ -46,7 +46,7 @@ var Catalog = []Group{
 		Routes:   []string{"/plugins", "/flows"}},
 	{Key: "server", Permissions: []string{"server.view", "server.manage"},
 		Segments: []string{"config", "server", "notifications", "outbound", "maintenance", "updates", "backups", "restore", "cluster",
-			"system", "hardware", "migration", "test", "disk", "health"},
+			"system", "hardware", "migration", "test", "disk", "health", "problems"},
 		Routes: []string{"/server", "/notifications", "/maintenance", "/problems", "/cluster"}},
 	{Key: "logs", Permissions: []string{"logs.view"},
 		Segments: []string{"logs", "audit-log", "support", "traces"},

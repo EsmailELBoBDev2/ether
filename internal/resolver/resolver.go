@@ -1228,6 +1228,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	warming := core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup &&
 		!core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 	profSource, profRuleID, limitRuleIDs := dec.ruleDecision(q)
+	// A title with a repeated problem gets its decision trace logged.
+	ctx = debuggate.WithScope(ctx, "title:"+t.Key.String())
 	trace := Trace{TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: profile.Name,
 		ProfileSource: profSource, ProfileRuleID: profRuleID, LimitRuleIDs: limitRuleIDs,
 		preferredRelease: req.Prefer, At: s.now(), Failover: hasExclude,

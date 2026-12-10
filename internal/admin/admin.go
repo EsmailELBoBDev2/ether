@@ -214,6 +214,9 @@ type Deps struct {
 	// AuditLog stores console changes and notable events for the audit log at
 	// /ether/api/audit-log. Nil turns the audit log off.
 	AuditLog *auditlog.Store
+	// Problems serves the /ether/api/problems routes. Nil answers them with
+	// an empty list.
+	Problems http.Handler
 	// Admins holds the console's administrator roles. Nil keeps the console owner-only.
 	Admins *admins.Store
 	// Logs is the in-memory log ring served at /ether/api/logs. A fresh
@@ -739,6 +742,15 @@ func (h *Handler) routes() *route.Mux {
 
 	api("GET /api/logs", h.handleLogs)
 	api("GET /api/audit-log", h.handleAuditLog)
+	api("GET /api/problems", h.problems)
+	api("GET /api/problems/summary", h.problems)
+	api("GET /api/problems/{id}", h.problems)
+	api("GET /api/problems/{id}/bundle", h.problems)
+	api("POST /api/problems/{id}/resolve", h.problems)
+	api("POST /api/problems/{id}/reopen", h.problems)
+	api("POST /api/problems/{id}/mute", h.problems)
+	api("POST /api/problems/{id}/explain", h.problems)
+	api("POST /api/problems/{id}/actions/{action}", h.problems)
 	api("GET /api/admins", h.handleAdmins)
 	api("POST /api/admins/roles", h.handleAdminsRoleSave)
 	api("PUT /api/admins/roles/{id}", h.handleAdminsRoleSave)

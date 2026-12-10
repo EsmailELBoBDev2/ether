@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/problems"
 	"github.com/braedonsaunders/ether/internal/stats"
 )
 
@@ -78,6 +79,7 @@ func (a *App) buildInsights() {
 		return stats.StreamSample{MemoryHits: e.MemoryHits, DiskHits: e.DiskHits, BlocksFetched: e.BlocksFetched, BytesFetched: e.BytesFetched, Hedges: e.Hedges, HedgeWins: e.HedgeWins, LinkRefreshes: e.LinkRefreshes, Errors: e.Errors}, true
 	}, Newsletter: func(ctx context.Context, html string) error {
 		now := time.Now().UTC()
+		html = problems.AppendWeekly(html, a.problemsService().WeeklySection(ctx, now.Add(-7*24*time.Hour)))
 		a.emitDigestScheduled("weekly", now.Add(-7*24*time.Hour), now, 0, 0)
 		return a.notifications.Emit(ctx, notify.Event{Kind: "newsletter.weekly", Title: "Your week on Ether", Message: "Weekly viewing summary", HTML: html})
 	}})

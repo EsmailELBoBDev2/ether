@@ -122,6 +122,39 @@ func (b *LogBuffer) Entries(limit int, level, q string) []LogEntry {
 	return out
 }
 
+// Window returns the retained entries logged between from and to (inclusive),
+// oldest first, that keep returns true for, at most limit of them (the most
+// recent win). It copies only the matches and never blocks writers for long.
+func (b *LogBuffer) Window(from, to time.Time, limit int, keep func(LogEntry) bool) []LogEntry {
+	if limit <= 0 {
+		return nil
+	}
+	b.mu.Lock()
+	n := b.next
+	if b.full {
+		n = b.cap
+	}
+	var out []LogEntry
+	for i := 0; i < n; i++ {
+		idx := i
+		if b.full {
+			idx = (b.next + i) % b.cap
+		}
+		e := b.entries[idx]
+		if e.Time.Before(from) || e.Time.After(to) {
+			continue
+		}
+		if keep == nil || keep(e) {
+			out = append(out, e)
+		}
+	}
+	b.mu.Unlock()
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
+}
+
 func entryMatches(e LogEntry, qLower string) bool {
 	if strings.Contains(strings.ToLower(e.Message), qLower) {
 		return true

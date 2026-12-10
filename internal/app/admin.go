@@ -51,6 +51,7 @@ func (a *App) buildAdmin() http.Handler {
 		SQLiteHealth:     a.sqliteHealth,
 		EventBus:         a.eventBus,
 		AuditLog:         a.auditLog(),
+		Problems:         a.problemsHandler(),
 		Admins:           a.adminRoles,
 		HasSeasons:       a.hasSeasons,
 		Season:           a.seasonFor,

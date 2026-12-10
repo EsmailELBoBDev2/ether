@@ -90,3 +90,19 @@ func (h *Handler) handleAuditLog(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, page)
 }
+
+// problems hands the Problems routes to the problems service.
+func (h *Handler) problems(w http.ResponseWriter, r *http.Request) {
+	if h.deps.Problems != nil {
+		h.deps.Problems.ServeHTTP(w, r)
+		return
+	}
+	switch r.Pattern {
+	case "GET /api/problems":
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}, "counts": map[string]int{"open": 0, "resolved": 0}})
+	case "GET /api/problems/summary":
+		writeJSON(w, http.StatusOK, map[string]int{"open": 0, "critical": 0})
+	default:
+		writeError(w, http.StatusNotFound, "not_found", "Problem not found")
+	}
+}

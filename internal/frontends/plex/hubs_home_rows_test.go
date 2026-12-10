@@ -393,6 +393,10 @@ func (r designerHomeRecommender) FinalizeNeutralHome(ctx context.Context, user *
 	return r.engine.FinalizeNeutralHome(ctx, user, sit, section, rows)
 }
 
+func (r designerHomeRecommender) HomeRowPinnedPosition(ctx context.Context, u *core.User, hc core.HubContext, id string) int {
+	return r.engine.HomeRowPinnedPosition(ctx, u, hc, id)
+}
+
 func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 	f := newFixture()
 	defer f.srv.Close()
@@ -430,6 +434,36 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 		if got := hubIDs(t, res.Body.Bytes()); !slices.Equal(got, test.want) {
 			t.Errorf("%s = %v, want %v", test.path, got, test.want)
 		}
+	}
+
+	// These TV apps assemble Home from the dedicated deck and promoted
+	// directory, even when the desired row is in a later slot.
+	const projection = "contentDirectoryID=1&excludeElements=Actor,Collection&excludeFields=file,tagline"
+	for _, product := range []string{"Plex for Android (TV)", "Plex for Amazon FireTV"} {
+		headers := []string{"Accept", "application/json", "X-Plex-Product", product}
+		if got := hubIDs(t, f.get(t, "/hubs/continueWatching?"+projection, headers...).Body.Bytes()); len(got) != 0 {
+			t.Errorf("%s returned a second Continue Watching deck: %v", product, got)
+		}
+		promoted := "/hubs/promoted?" + projection + "&pinnedContentDirectoryID=1&count=20&excludeContinueWatching=1"
+		if got := hubIDs(t, f.get(t, promoted, headers...).Body.Bytes()); !slices.Equal(got, []string{"home.trending@1", "home.continue"}) {
+			t.Errorf("%s promoted hubs = %v", product, got)
+		}
+		if got := hubIDs(t, f.get(t, "/hubs/continueWatching?contentDirectoryID=1", headers...).Body.Bytes()); !slices.Equal(got, []string{"continueWatching"}) {
+			t.Errorf("%s dedicated refresh hubs = %v", product, got)
+		}
+		items := "/hubs/home/continueWatching?X-Plex-Container-Start=0&X-Plex-Container-Size=12"
+		before := decodeJSON(t, f.get(t, items, headers...))
+		if before["totalSize"] != float64(1) {
+			t.Errorf("%s item refresh has totalSize %v, want 1", product, before["totalSize"])
+		}
+	}
+	if rec := f.get(t, "/:/scrobble?key="+fightClub.Key.String()+"&identifier=com.plexapp.plugins.library"); rec.Code != http.StatusOK {
+		t.Fatalf("scrobble: HTTP %d", rec.Code)
+	}
+	refreshed := decodeJSON(t, f.get(t, "/hubs/home/continueWatching?X-Plex-Container-Start=0&X-Plex-Container-Size=12",
+		"Accept", "application/json", "X-Plex-Product", "Plex for Android (TV)"))
+	if refreshed["totalSize"] != float64(0) {
+		t.Errorf("item refresh after playback has totalSize %v, want 0", refreshed["totalSize"])
 	}
 }
 

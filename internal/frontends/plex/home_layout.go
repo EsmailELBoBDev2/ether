@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -77,6 +78,33 @@ func capHubCards(row model.Hub, count int) model.Hub {
 		row.HubKey = pageableHubKey(row.HubKey, row.Key)
 	}
 	return row
+}
+
+// plexSplitContinueTV identifies the official TV apps observed assembling
+// Home from the dedicated Continue Watching deck and the promoted directories.
+func plexSplitContinueTV(pr *Request) bool {
+	switch strings.ToLower(strings.TrimSpace(pr.Product)) {
+	case "plex for android (tv)", "plex for amazon firetv":
+		return true
+	default:
+		return false
+	}
+}
+
+// movedHomeContinue recognizes the split Home request shape. Bare requests,
+// direct hub item refreshes, and clients that do not assemble Home this way
+// keep the ordinary Plex response.
+func (s *Server) movedHomeContinue(ctx context.Context, r *http.Request, pr *Request) bool {
+	q := r.URL.Query()
+	if !plexSplitContinueTV(pr) || pr.HasPage || q.Get("identifier") != "" ||
+		q.Get("contentDirectoryID") == "" || q.Get("excludeFields") != "file,tagline" ||
+		q.Get("excludeElements") == "" {
+		return false
+	}
+	layout, ok := s.recommender().(interface {
+		HomeRowPinnedPosition(context.Context, *frontend.User, frontend.HubContext, string) int
+	})
+	return ok && layout.HomeRowPinnedPosition(ctx, pr.User, s.hubContext(pr, 0), "home.continue") > 1
 }
 
 // homeProgressSpecs selects the two progress rows before the screen batches

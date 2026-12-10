@@ -1109,6 +1109,15 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 			}
 			return
 		}
+		// The promoted Home response owns this deck when Continue Watching
+		// has a later saved slot. Return an empty provider contribution so
+		// the TV app does not also add it to its global first row.
+		ids, _ := parseContentDirectories(raw)
+		first := s.firstPinnedSectionID(pr.User, raw)
+		if slices.Contains(ids, first) && s.movedHomeContinue(ctx, r, pr) {
+			s.write(w, r, mc)
+			return
+		}
 		if len(allowed) == 1 {
 			sec = allowed[0]
 		}

@@ -109,10 +109,12 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 				AudioStream:      -1,
 				SubtitleStream:   -1,
 			}}
-		opened, err := i.discSources.OpenDisc(ctx, lifetime, frontend.PlanRequest{
-			Protocol: "vela", Viewer: v, Device: dev, Item: item, Version: req.VersionID, Caps: declared.Client,
-			Intent: intent,
-		}, req.Start)
+		opened, err := waitForDiscSource(ctx, func() (frontend.DiscSource, error) {
+			return i.discSources.OpenDisc(ctx, lifetime, frontend.PlanRequest{
+				Protocol: "vela", Viewer: v, Device: dev, Item: item, Version: req.VersionID, Caps: declared.Client,
+				Intent: intent,
+			}, req.Start)
+		})
 		if err != nil {
 			return opened.Binding, err
 		}
@@ -137,7 +139,9 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 			}
 			if retry := source.Retry; retry != nil {
 				source.Binding.Retry = func(retryCtx, retryLifetime context.Context) (frontend.DiscBinding, error) {
-					next, retryErr := retry(retryCtx, retryLifetime)
+					next, retryErr := waitForDiscSource(retryCtx, func() (frontend.DiscSource, error) {
+						return retry(retryCtx, retryLifetime)
+					})
 					if retryErr != nil {
 						return next.Binding, retryErr
 					}
@@ -155,6 +159,33 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 	}
 	i.projectDiscPreparationError(r, v, &s)
 	send(w, http.StatusOK, s)
+}
+
+// Keep the preparing scene and admission while the provider prepares a copy.
+func waitForDiscSource(ctx context.Context, open func() (frontend.DiscSource, error)) (frontend.DiscSource, error) {
+	const maxWait = 20 * time.Minute
+	deadline := time.NewTimer(maxWait)
+	defer deadline.Stop()
+	for {
+		source, err := open()
+		_, _, seconds := frontend.PlaybackPending(err)
+		if seconds == 0 {
+			return source, err
+		}
+		delay := time.NewTimer(time.Duration(min(seconds, 30)) * time.Second)
+		select {
+		case <-ctx.Done():
+			delay.Stop()
+			return source, ctx.Err()
+		case <-deadline.C:
+			delay.Stop()
+			return source, err
+		case <-delay.C:
+			if source.Close != nil {
+				source.Close()
+			}
+		}
+	}
 }
 
 func (i *instance) discSessionFormatHint(ctx context.Context, viewer *frontend.Viewer, dev frontend.Device, item frontend.RatingKey, version string, caps frontend.ClientCaps) frontend.DiscFormat {
@@ -198,7 +229,7 @@ func (i *instance) discSessionFormatHint(ctx context.Context, viewer *frontend.V
 			}
 		}
 	}
-	if ok && viewer != nil {
+	if ok && viewer != nil && version == "" {
 		if format, engine := cache.CachedDisc(viewer.ID, item); format != "" {
 			return discEngineFormat(format, engine)
 		}
@@ -462,6 +493,15 @@ func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, v *fronte
 	var notReady frontend.DiscNavigationNotReady
 	var warmMenuUnavailable frontend.DiscWarmMenuUnavailable
 	var wireErr *discWireError
+	if code, message, seconds := frontend.PlaybackPending(err, requestDevice(r).Language); seconds > 0 {
+		seconds = min(seconds, 30)
+		frontend.SetPlaybackRetry(w, code, seconds)
+		send(w, http.StatusServiceUnavailable, object{"error": object{
+			"class": "source", "code": code, "message": message,
+			"retry": object{"allowed": true, "afterSeconds": seconds, "maxAttempts": 40},
+		}})
+		return
+	}
 	switch {
 	case errors.As(err, &stale):
 		send(w, 409, object{"error": object{"class": "conflict", "code": "stale_revision", "message": "stale disc revision", "detail": object{"session": stale.Session}}})
@@ -484,8 +524,8 @@ func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, v *fronte
 			"detail": object{"reason": "menu_resources_missing"}, "retry": object{"allowed": false},
 		}})
 	case errors.Is(err, frontend.ErrDiscNeedsBDJ):
-		send(w, http.StatusForbidden, object{"error": object{
-			"class": "policy", "code": "feature_unavailable", "message": "this disc needs Blu-ray Java menus",
+		send(w, http.StatusUnprocessableEntity, object{"error": object{
+			"class": "feature_unavailable", "code": "feature_unavailable", "message": "this disc needs Blu-ray Java menus",
 			"detail": object{"reason": "bdj_runtime_missing"}, "retry": object{"allowed": false},
 		}})
 	case errors.Is(err, frontend.ErrDiscUnsupported):

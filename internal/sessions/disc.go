@@ -206,6 +206,9 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 			break
 		}
 		lastErr = err
+		if _, _, seconds := frontend.PlaybackPending(err); seconds > 0 {
+			return frontend.DiscSource{}, err
+		}
 		if errors.Is(err, disc.ErrMenuResourcesMissing) {
 			resourcesErr = err
 		}

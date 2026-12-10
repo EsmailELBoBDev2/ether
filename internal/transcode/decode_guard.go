@@ -24,11 +24,20 @@ func (m *Manager) guardDecode(spec *runSpec, release string) {
 			spec.SoftwareDecode = true
 		}
 	}
-	if spec.Start <= 0 || spec.Decision.VideoCopy {
+	if spec.Decision.VideoCopy {
 		return
 	}
 	v := spec.Info.Video()
-	if v == nil || (NormalizeCodec(v.Codec) != "hevc" && v.Codec != "h264") {
+	if v == nil {
+		return
+	}
+	// A live probe can recognize malformed HEVC headers before the
+	// decoder starts. Keep hardware encoding, but avoid handing those
+	// headers to the hardware decoder while the viewer waits for video.
+	if spec.LiveInput && v.MalformedHEVC {
+		spec.SoftwareDecode = true
+	}
+	if spec.Start <= 0 || (NormalizeCodec(v.Codec) != "hevc" && v.Codec != "h264") {
 		return
 	}
 	// A VAAPI restart inside a transport-stream GOP hands VCN frames with

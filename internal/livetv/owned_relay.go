@@ -190,6 +190,12 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 		tl.startMinMedia, tl.startMedia = 0, 0
 		tl.startSegs, tl.startAheadSegs = 1, 0
 		tl.startBurstSegments = browserOpeningSegments
+		if caps.Protocol == "vela" && dec.VideoCopy && dec.Container == transcode.ContainerFMP4 {
+			// The short keyframe-aligned opening fragments can add up
+			// to less than one normal cut. Give Vela one cut's worth
+			// of media before placing it at the live edge.
+			tl.startMinMedia, tl.startMedia = cut, cut
+		}
 	}
 	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut}
 	p.bind(ss)
@@ -585,6 +591,10 @@ func (p *relayProducer) run(ctx context.Context) {
 		if overlong != nil {
 			if p.reencodeFromCut(ctx, overlong) {
 				overlong = nil
+			} else if h, ok := p.s.inputHealth(p.sess.Load()); ok && h.Failed {
+				// A retained cut cannot keep the relay on a dead provider.
+				overlong = nil
+				p.recover(ctx, "input failed")
 			} else if !sleepCtx(ctx, time.Second) {
 				return
 			}
@@ -1261,7 +1271,20 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 	ss.mu.Lock()
 	c, cur := ss.info.Channel, ss.inputSource
 	ss.mu.Unlock()
+	for _, configured := range c.StreamSources {
+		if configured.ID == cur.ID {
+			// The active input holds its resolved URL. Start from the
+			// configured source so a stream opener can issue a fresh one.
+			cur = configured
+			break
+		}
+	}
 	candidates := append(p.s.orderedSourceCandidates(c, cur.ID), cur)
+	if why == "relay ended" {
+		// The local muxer can end while the provider is still available.
+		// Reopen the selected feed before probing unrelated backups.
+		candidates = append([]StreamSource{cur}, candidates[:len(candidates)-1]...)
+	}
 	p.log.Warn("owned relay recovering", "reason", why, "input", cur.ID, "candidates", len(candidates))
 	for _, src := range candidates {
 		if ctx.Err() != nil {
@@ -1285,6 +1308,7 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 	p.mu.Lock()
 	p.startedAt = time.Now()
 	p.mu.Unlock()
+	sleepCtx(ctx, time.Second)
 }
 
 func (s *Service) resolveSessionSource(ctx context.Context, ss *session, c Channel, src *StreamSource) (raw string, rawHdrs map[string]string, hdrs http.Header, err error) {
@@ -1315,20 +1339,38 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 	grantSrc := src
 	grantSrc.URL = raw
 	grantSrc.Headers = rawHdrs
+	// End the old readers before revoking their URL. Otherwise the old
+	// muxer can keep restarting against a grant we just removed.
+	p.launchMu.Lock()
+	p.retireForReplacement()
+	p.launchMu.Unlock()
 	p.s.revokeInput(ss)
+	ss.setSniffedManifest(nil)
 	if err := p.s.grantInputForContext(sctx, ss, grantSrc, headers, true, p.s.latencyPolicy().TargetLatency()); err != nil {
 		return err
 	}
 	started := false
+	ss.mu.Lock()
+	oldURL, oldSource, oldHeaders := ss.inputURL, ss.inputSource, ss.inputHeaders
+	ss.inputURL, ss.inputSource, ss.inputHeaders = raw, grantSrc, headers.Clone()
+	ss.mu.Unlock()
 	defer func() {
 		if !started {
 			p.s.revokeInput(ss)
+			ss.mu.Lock()
+			ss.inputURL, ss.inputSource, ss.inputHeaders = oldURL, oldSource, oldHeaders
+			ss.mu.Unlock()
 		}
 	}()
-	ss.mu.Lock()
-	ss.inputURL, ss.inputSource, ss.inputHeaders = raw, grantSrc, headers.Clone()
-	ss.info.ActiveSourceID = src.ID
-	ss.mu.Unlock()
+	if _, err := p.s.paceSessionInput(sctx, ss); err != nil {
+		return err
+	}
+	// Open through the grant before starting another muxer. A fresh grant
+	// re-reads the manifest or opens a new TS tap and reports real upstream
+	// failures even if the codec probe can be served from cache.
+	if _, _, err := p.s.sniffInput(sctx, ss, 7); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	info, dec, cut := p.info, p.dec, p.cut
 	p.mu.Unlock()
@@ -1346,6 +1388,11 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 	}
 	err = p.start(sctx, info, dec, cut, false, true)
 	started = err == nil
+	if started {
+		ss.mu.Lock()
+		ss.info.ActiveSourceID = src.ID
+		ss.mu.Unlock()
+	}
 	return err
 }
 

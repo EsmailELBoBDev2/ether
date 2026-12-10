@@ -712,12 +712,13 @@ func TestDetailAutoKeepsAnOfferedCopyUntilReplacementIsPlayable(t *testing.T) {
 	later := core.Release{ID: "later", Name: "Later.2160p.WEB-DL"}
 	probed := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
 	previous := []core.ReleaseVariant{{Auto: true, Release: played, Info: probed}}
+	svc.cacheDetailVariants(req, core.MaxVariants, false, previous)
 	candidate := core.ReleaseVariant{Auto: true, Release: later, Availability: core.VersionCached, Info: core.MediaInfo{Estimated: true}}
-	if got := svc.retainDetailAuto(req, previous, []core.ReleaseVariant{candidate}); got[0].Release.ID != played.ID {
+	if got := svc.cacheDetailVariants(req, core.MaxVariants, false, []core.ReleaseVariant{candidate}); got[0].Release.ID != played.ID {
 		t.Fatalf("an estimated replacement displaced %s: %s", played.ID, got[0].Release.ID)
 	}
 	candidate.Info = probed
-	if got := svc.retainDetailAuto(req, previous, []core.ReleaseVariant{candidate}); got[0].Release.ID != later.ID {
+	if got := svc.cacheDetailVariants(req, core.MaxVariants, false, []core.ReleaseVariant{candidate}); got[0].Release.ID != later.ID {
 		t.Fatalf("a playable replacement was hidden behind %s", got[0].Release.ID)
 	}
 	req.PlayedRelease, req.PlayedReleaseRecord = played.ID, &played

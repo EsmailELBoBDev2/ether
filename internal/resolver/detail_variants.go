@@ -201,15 +201,15 @@ func (s *Service) retainDetailAuto(req core.ResolveRequest, previous, next []cor
 		return next
 	}
 	if len(next) == 0 {
-		return previous
+		return cloneDetailVariants(previous)
 	}
 	auto := next[0]
 	if !auto.Auto || auto.Pinned || auto.Remembered {
 		return next
 	}
 	if auto.Release.ID == prior.Release.ID {
-		if auto.Info.Estimated && !prior.Info.Estimated {
-			next[0].Info = prior.Info
+		if auto.Info.Estimated && !prior.Info.Estimated && prior.Info.HasPlayableMedia() {
+			next[0].Info = core.CloneMediaInfo(prior.Info)
 		}
 		return next
 	}
@@ -217,42 +217,58 @@ func (s *Service) retainDetailAuto(req core.ResolveRequest, previous, next []cor
 		!auto.Info.Estimated && auto.Info.HasPlayableMedia() {
 		return next
 	}
+	prior.Info = core.CloneMediaInfo(prior.Info)
 	next[0] = prior
 	return next
 }
 
-func (s *Service) cacheDetailVariants(req core.ResolveRequest, limit int, slots bool, versions []core.ReleaseVariant) {
-	if s == nil || req.Title == nil || len(versions) == 0 {
-		return
+// cacheDetailVariants stabilizes ranked menus from foreground reads too.
+func (s *Service) cacheDetailVariants(req core.ResolveRequest, limit int, slots bool, versions []core.ReleaseVariant) []core.ReleaseVariant {
+	if s == nil || req.Title == nil {
+		return versions
 	}
 	key, err := s.detailVariantKey(req, limit, slots)
 	if err != nil {
-		return
+		return versions
+	}
+	s.bgMu.Lock()
+	entry := s.detailVariants[key]
+	var previous []core.ReleaseVariant
+	if entry != nil {
+		previous = entry.variants // stored variants are immutable
+	}
+	s.bgMu.Unlock()
+	versions = s.retainDetailAuto(req, previous, versions)
+	if len(versions) == 0 {
+		return versions
 	}
 	now := s.now()
 	ttl := s.detailVariantTTL(versions)
 	s.bgMu.Lock()
 	defer s.bgMu.Unlock()
-	if s.bgClosed {
-		return
+	// Do not overwrite a snapshot published concurrently or retire a worker
+	// that is already filling it.
+	if s.bgClosed || s.detailVariants[key] != entry || (entry != nil && entry.pending) {
+		return versions
 	}
 	if s.detailVariants == nil {
 		s.detailVariants = make(map[[32]byte]*detailVariantSnapshot)
 	}
-	if _, exists := s.detailVariants[key]; !exists && len(s.detailVariants) >= 128 {
+	if entry == nil && len(s.detailVariants) >= 128 {
 		for k, v := range s.detailVariants {
 			if !v.pending && !now.Before(v.until) {
 				delete(s.detailVariants, k)
 			}
 		}
 		if len(s.detailVariants) >= 128 {
-			return
+			return versions
 		}
 	}
 	s.detailVariants[key] = &detailVariantSnapshot{
 		variants: cloneDetailVariants(versions),
 		until:    now.Add(ttl),
 	}
+	return versions
 }
 
 // cachedSlotMenu reuses a ranked menu on cheap list reads without running

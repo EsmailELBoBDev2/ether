@@ -159,7 +159,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 	}
 	versions, partialLive, err := s.evalVersionSlots(ctx, req, limit, labels, true)
 	if err == nil && labels && len(versions) > 0 && !partialLive {
-		s.cacheDetailVariants(req, limit, true, versions)
+		versions = s.cacheDetailVariants(req, limit, true, versions)
 	}
 	return versions, err
 }

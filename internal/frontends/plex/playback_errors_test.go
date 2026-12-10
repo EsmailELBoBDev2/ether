@@ -163,7 +163,7 @@ func TestPlaybackMessageKeepsTheCausePrivate(t *testing.T) {
 		{"debrid key rejected in validation", errors.Join(fmt.Errorf("Real-Debrid: %w", core.ErrDebridAuth)), msgPlayFailed},
 		{"every candidate uncached", errors.Join(errors.Join(notCached("a")), notCached("b")), msgPlayFailed},
 		{"uncached after failover", fmt.Errorf("%w: 2 releases failed (last: x)", core.ErrNotCached), msgPlayFailed},
-		{"uncached and a timeout", errors.Join(notCached("a"), errors.New("timeout")), msgPlayFailed},
+		{"uncached and a timeout", errors.Join(notCached("a"), errors.New("timeout")), msgNotAvailable},
 		{"uncached among not-available", errors.Join(notCached("a"), fmt.Errorf("x: %w", core.ErrNotAvailable)), msgNotAvailable},
 		{"plain not available", fmt.Errorf("%q: %w", "x", core.ErrNotAvailable), msgNotAvailable},
 		{"sent to download", errors.Join(notCached("a"), fmt.Errorf("%q: %w", "b", core.ErrDownloadQueued)), "Getting playback ready…"},

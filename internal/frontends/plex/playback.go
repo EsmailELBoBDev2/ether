@@ -127,7 +127,12 @@ func (s *Server) writeStartErr(w http.ResponseWriter, r *http.Request, pr *Reque
 		s.writeStatus(w, r, http.StatusNotFound, s.decisionError(r.Context(), pr, nil, err, playRequest{}))
 		return
 	}
-	if frontend.WritePlaybackSourceProblem(w, err, notificationLanguage(r)) {
+	// A failed NZB/media read already carries a decision and timeline message.
+	// Keep Plex's empty manifest response for those terminal reads.
+	mediaRejected := errors.Is(err, frontend.ErrReleaseRejected) && !errors.Is(err, frontend.ErrKindCandidatesRejected) &&
+		!errors.Is(err, frontend.ErrReleaseIdentity)
+	if !mediaRejected && !errors.Is(err, frontend.ErrArticleMissing) && !errors.Is(err, frontend.ErrArticleCorrupt) &&
+		frontend.WritePlaybackSourceProblem(w, err, notificationLanguage(r)) {
 		return
 	}
 	// A completed attempt is terminal. Retry-After on a 503 makes media

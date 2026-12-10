@@ -382,7 +382,11 @@ func TestEveryCandidateUncachedMatrix(t *testing.T) {
 				}
 				android := map[string]string{"X-Plex-Product": "Plex for Android (TV)", "X-Plex-Client-Identifier": "atv", "X-Plex-Session-Identifier": "atv-play"}
 				rec := e.f.request(t, http.MethodGet, uncachedDecision("atv", false), android)
-				if rec.Code != decisionStatus || rec.Header().Get("Retry-After") != retryAfter || !strings.Contains(rec.Body.String(), want) {
+				messageOK := strings.Contains(rec.Body.String(), want)
+				if cachedOnly {
+					messageOK = containerAttrs(t, rec.Body.Bytes())["generalDecisionText"] == want
+				}
+				if rec.Code != decisionStatus || rec.Header().Get("Retry-After") != retryAfter || !messageOK {
 					t.Fatalf("Android TV decision: %d %s", rec.Code, rec.Body.String())
 				}
 				if rec := e.f.request(t, http.MethodGet, uncachedStart("atv", "m3u8"), android); rec.Code != startStatus || rec.Header().Get("Retry-After") != retryAfter {

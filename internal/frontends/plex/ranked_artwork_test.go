@@ -253,9 +253,9 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 
 	// Lab.17 Plex Web refetched the ordered Top 10 items as a metadata batch.
 	webHub := fetchHub("Plex Web", "Chrome")
-	batch, _, _ := strings.Cut(webHub.Key, "?")
+	batch, _, _ := strings.Cut(webHub.HubKey, "?")
 	if !strings.HasSuffix(batch, rankedBatchSuffix) {
-		t.Fatalf("Plex Web ranked batch path = %q", webHub.Key)
+		t.Fatalf("Plex Web ranked batch path = %q", webHub.HubKey)
 	}
 	webHeaders := []string{"Accept", "application/json", "X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome"}
 	batchReply := f.get(t, batch+"?X-Plex-Container-Start=0&X-Plex-Container-Size=10", webHeaders...)

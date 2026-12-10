@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -23,7 +25,31 @@ func markRankedShelf(h *model.Hub, wide bool) {
 	}
 }
 
-func rankedMetadataOffset(items []model.Metadata, offset int, wide bool) bool {
+// Ranked shelves need a portrait fallback for clients that draw a native movie
+// or show poster regardless of the requested Home look. Only clients with
+// established coverArt support get the numbered landscape variant on the wire.
+func rankedLandscapeCards(pr *Request) bool {
+	if pr == nil {
+		return true
+	}
+	if !supportsCoverArtDisplayImage(pr) {
+		return false
+	}
+	switch strings.ToLower(pr.Platform) {
+	case "ios", "ipados", "tvos":
+		return true
+	}
+	switch strings.ToLower(pr.Product) {
+	case "plex for ios", "plex for apple tv":
+		return true
+	}
+	return kitcaps.AndroidMobile(frontend.ClientCaps{
+		Product: pr.Product, Platform: pr.Platform, Device: pr.Device,
+		Model: pr.Model, Version: pr.Version,
+	})
+}
+
+func rankedMetadataOffset(pr *Request, items []model.Metadata, offset int, wide bool) bool {
 	if offset < 0 || offset >= frontend.RankedRowSize || len(items) == 0 || len(items) > frontend.RankedRowSize-offset {
 		return false
 	}
@@ -33,23 +59,26 @@ func rankedMetadataOffset(items []model.Metadata, offset int, wide bool) bool {
 		}
 	}
 
+	landscapeCards := rankedLandscapeCards(pr)
 	for n := range items {
 		m := &items[n]
 		q := url.Values{"ranked": {strconv.Itoa(offset + n + 1)}, "rv": {heroPosterURL(*m)}}
 		portrait := "/library/metadata/" + m.RatingKey + "/thumb?" + q.Encode()
-		q.Set("rankshape", "wide")
-		landscape := "/library/metadata/" + m.RatingKey + "/art?" + q.Encode()
 		m.Thumb = portrait
 		images := make([]model.Image, 0, len(m.Image)+2)
 		for _, img := range m.Image {
-			if img.Type != "coverPoster" && img.Type != "coverArt" {
+			if img.Type != "coverPoster" && (!landscapeCards || img.Type != "coverArt") {
 				images = append(images, img)
 			}
 		}
-		images = append(images, model.Image{Type: "coverPoster", URL: portrait}, model.Image{Type: "coverArt", URL: landscape})
-		m.Image = images
-		if wide {
-			paintRankedLandscape(m, landscape)
+		m.Image = append(images, model.Image{Type: "coverPoster", URL: portrait})
+		if landscapeCards {
+			q.Set("rankshape", "wide")
+			landscape := "/library/metadata/" + m.RatingKey + "/art?" + q.Encode()
+			m.Image = append(m.Image, model.Image{Type: "coverArt", URL: landscape})
+			if wide {
+				paintRankedLandscape(m, landscape)
+			}
 		}
 	}
 	return true
@@ -74,10 +103,15 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		writeHTTPError(w, 404)
 		return
 	}
-	requestedWidth, _ := photoDimensions(r)
+	requestedWidth, requestedHeight := photoDimensions(r)
 	if requestedWidth > 4000 {
 		writeHTTPError(w, 404)
 		return
+	}
+	// The image box is a direct signal of the requested shape. Honor it even
+	// for a previously issued URL, before minSize can center-crop the rank.
+	if requestedWidth > 0 && requestedHeight > 0 && requestedWidth != requestedHeight {
+		wide = requestedWidth > requestedHeight
 	}
 	width := min(4000, photoCanvasWidth(r, wide))
 	if width == 0 && !wide {
@@ -147,7 +181,7 @@ func supportsCoverArtDisplayImage(pr *Request) bool {
 // to draw blank 16:9 cards. Without Meta.DisplayImage they can use the
 // row's ranked thumb.
 func rankedDisplayImageMeta(pr *Request, items []model.Metadata) *model.Meta {
-	if !supportsCoverArtDisplayImage(pr) {
+	if !rankedLandscapeCards(pr) {
 		return nil
 	}
 	meta := &model.Meta{}
@@ -167,7 +201,7 @@ func paintRankedCollection(pr *Request, mc *model.MediaContainer, offset int, wi
 	} else {
 		mc.Metadata = mc.Metadata[:min(len(mc.Metadata), frontend.RankedRowSize-offset)]
 	}
-	if !plainRankedArtwork(pr) && rankedMetadataOffset(mc.Metadata, offset, wide) {
+	if !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, offset, wide) {
 		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata)
 	}
 	total := frontend.RankedRowSize

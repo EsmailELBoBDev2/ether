@@ -399,9 +399,9 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 			wide := h.Layout == frontend.RowStyleWide || h.Layout == frontend.RowStyleHero || strings.EqualFold(h.Style, "hero")
 			if plainRankedArtwork(pr) {
 				h.Style = "shelf"
-			} else if rankedMetadataOffset(h.Metadata, 0, wide) {
+			} else if rankedMetadataOffset(pr, h.Metadata, 0, wide) {
 				h.Meta = rankedDisplayImageMeta(pr, h.Metadata)
-				markRankedShelf(&h, wide)
+				markRankedShelf(&h, wide && rankedLandscapeCards(pr))
 			}
 			h.Size = len(h.Metadata)
 			if !h.More {
@@ -528,7 +528,7 @@ func heroReadyHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 	for _, h := range rows {
 		if h.Type == "collection" && len(h.Directory) > 0 && h.Layout != frontend.RowStyleHero {
 			h.Style = "shelf"
-		} else if h.Layout != "" || h.RankedTop10 && plainRankedArtwork(pr) {
+		} else if h.Layout != "" || h.RankedTop10 && (plainRankedArtwork(pr) || !rankedLandscapeCards(pr)) {
 			lead = false
 		} else if lead || strings.EqualFold(h.Style, "hero") {
 			lead = false

@@ -130,9 +130,12 @@ export function ViewerPlayback({ viewer }: { viewer: Viewer }) {
 
       <FromPlexDefaults viewerId={id} show="tracks" />
 
-      <StreamRulesFields value={draft} onChange={setDraft} disabled={busy} />
-
-      <ViewerRecommendationLanguages id={id} />
+      <StreamRulesFields
+        value={draft}
+        onChange={setDraft}
+        disabled={busy}
+        afterLanguages={<ViewerRecommendationLanguages id={id} />}
+      />
 
       <Section
         title={t("Show memory")}

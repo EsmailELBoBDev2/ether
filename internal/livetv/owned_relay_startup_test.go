@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,6 +21,45 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
+
+func TestEndedRelayReopensProviderPlaylist(t *testing.T) {
+	var requests atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 2 {
+			http.NotFound(w, nil)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\ncut.ts\n")
+	}))
+	defer up.Close()
+	tc := &fakeTranscoder{}
+	s := testService(t, Options{HTTPClient: up.Client(), Transcoder: tc})
+	src := StreamSource{ID: "provider", URL: up.URL + "/index.m3u8", Enabled: true}
+	c := Channel{ID: "test", Kind: "iptv", StreamSources: []StreamSource{src}}
+	ctx := t.Context()
+	ss := &session{info: SessionInfo{ID: "test", Channel: c}, ctx: ctx, inputSource: src, inputURL: src.URL}
+	media := core.MediaInfo{Container: "hls"}
+	p := s.newRelayProducer(ss, media, ss.caps, core.Decision{Container: "mpegts", VideoCopy: true}, 2*time.Second)
+	defer p.close()
+	defer s.revokeInput(ss)
+	if err := p.switchSource(ctx, ss, c, src, false); err != nil {
+		t.Fatal(err)
+	}
+	firstURL := tc.requests[0].InputURL
+	if err := p.switchSource(ctx, ss, c, src, false); Diagnose("recover", err).UpstreamStatus != http.StatusNotFound {
+		t.Fatalf("expected upstream 404, got %v", err)
+	}
+	if len(tc.requests) != 1 {
+		t.Fatal("started a producer against a missing playlist")
+	}
+	if err := p.switchSource(ctx, ss, c, src, false); err != nil {
+		t.Fatal(err)
+	}
+	if requests.Load() != 3 || len(tc.requests) != 2 || tc.requests[1].InputURL == firstURL || !p.ingest.gapNext {
+		t.Fatal("relay did not fetch a new playlist and splice the replacement")
+	}
+}
 
 type lazyRelayTranscoder struct {
 	*transcode.Manager

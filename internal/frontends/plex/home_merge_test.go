@@ -117,6 +117,7 @@ func TestCombinedHomeMergesMixedRow(t *testing.T) {
 		first   string
 		second  string
 		headers []string
+		want    []string
 	}{
 		{
 			name:    "Apple TV per-pin",
@@ -135,6 +136,24 @@ func TestCombinedHomeMergesMixedRow(t *testing.T) {
 			first:   "/hubs/promoted?contentDirectoryID=1,2&pinnedContentDirectoryID=1,2&excludeContinueWatching=1&count=12",
 			headers: []string{"X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome"},
 		},
+		{
+			name:    "Plex Web no pins",
+			first:   "/hubs/promoted?contentDirectoryID=&pinnedContentDirectoryID=&excludeContinueWatching=1&count=12",
+			headers: []string{"X-Plex-Product", "Plex Web"},
+			want:    []string{"Trending Today"},
+		},
+		{
+			name:    "Android TV one pin",
+			first:   "/hubs/promoted?contentDirectoryID=2&pinnedContentDirectoryID=2&excludeContinueWatching=1&count=12",
+			headers: []string{"X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android"},
+			want:    []string{"Trending Today", "Trending TV Shows"},
+		},
+		{
+			name:    "iOS no pins",
+			first:   "/hubs?contentDirectoryID=&pinnedContentDirectoryID=&excludeContinueWatching=1&count=12",
+			headers: []string{"X-Plex-Product", "Plex for iOS", "X-Plex-Platform", "iOS"},
+			want:    []string{"Trending Today"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hubs := readHubs(tc.first, tc.headers...)
@@ -143,6 +162,9 @@ func TestCombinedHomeMergesMixedRow(t *testing.T) {
 				titles = append(titles, h.Title)
 			}
 			wantTitles := []string{"Trending Today", "Trending Movies", "Trending TV Shows"}
+			if tc.want != nil {
+				wantTitles = tc.want
+			}
 			if !slices.Equal(titles, wantTitles) {
 				t.Fatalf("titles = %q, want %q", titles, wantTitles)
 			}

@@ -183,6 +183,15 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 				}
 			}
 			checkStyles(readHubs(home, client.headers...)[1:])
+			if client.name == "Plex Web" || client.name == "Android TV" || client.name == "iOS" || client.name == "Apple TV" {
+				const empty = "?contentDirectoryID=&pinnedContentDirectoryID=&includeMeta=1&count=12"
+				if got := readWith("/hubs/promoted"+empty, client.headers...); !slices.Equal(got, want) {
+					t.Fatalf("Home without pins: rows %q, want %q", got, want)
+				}
+				if got := readWith("/hubs/continueWatching"+empty, client.headers...); !slices.Equal(got, want[:1]) {
+					t.Fatalf("Continue Watching without pins: rows %q, want %q", got, want[:1])
+				}
+			}
 
 			switch client.name {
 			case "iOS", "Apple TV", "Android", "Android TV", "Google TV", "Fire TV", "Fire TV app", "Plex iOS", "Plex Android":

@@ -128,6 +128,9 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		p.ReasonCode, p.Reason = "copy_not_ready", "The download service has no copy ready to play"
 	case errors.Is(err, core.ErrSourceUnavailable):
 		p.ReasonCode, p.Reason = "source_unavailable", "the media source is temporarily unavailable"
+		if errors.As(err, &ownerReason) {
+			p.Reason = cmp.Or(ownerReason.PlaybackOwnerReason(), p.Reason)
+		}
 	case errors.Is(err, core.ErrReleaseIdentity):
 		p.ReasonCode, p.Reason = "release_identity_rejected", "the selected version does not match this title"
 	case errors.Is(err, core.ErrNotAvailable):

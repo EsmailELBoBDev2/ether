@@ -57,20 +57,33 @@ func (e *kindDecisionError) PlaybackProblemReason() core.PlaybackRejectionReason
 // the detailed resolver trace.
 func (e *kindDecisionError) PlaybackOwnerReason() string {
 	if !errors.Is(e.cause, core.ErrKindCandidatesRejected) {
-		return ""
+		return e.reason
 	}
 	reason := "None of the versions matched this title"
-	if e.candidateCount > 0 {
-		if e.candidateCount == 1 {
-			reason = "One version was found, but it didn't match this title"
-		} else {
-			reason = fmt.Sprintf("%d versions were found, but none matched this title", e.candidateCount)
+	if e.candidateCount == 1 {
+		reason = "One version was found, but it didn't match this title"
+	} else if e.candidateCount > 1 {
+		reason = fmt.Sprintf("%d versions were found, but none matched this title", e.candidateCount)
+	}
+	switch {
+	case e.playbackReason == core.PlaybackRejectionSceneDateMismatch:
+		reason += ". No version matched the scene date"
+	case e.detail != "" && e.detail != "plugin_rejection_reason_missing":
+		reason += ". " + e.detail
+	}
+	var causes []string
+	for _, candidate := range e.candidates {
+		if !slices.Contains(causes, candidate.Reason) {
+			causes = append(causes, candidate.Reason)
+			if len(causes) == 3 {
+				break
+			}
 		}
 	}
-	if e.playbackReason == core.PlaybackRejectionSceneDateMismatch {
-		reason += ". No version matched the scene date"
+	if len(causes) > 0 {
+		reason += ". " + strings.Join(causes, " · ")
 	}
-	return reason
+	return textclip.Bytes(reason, 512)
 }
 
 func (s *resolveSearchState) searchError(cause error, reason string) error {
@@ -290,7 +303,7 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.Kin
 	r.clearResolveProgress(key)
 	state.mu.Lock()
 	found, incomplete := state.candidatesFound, len(state.searches) > 0 || state.inFlight > 0
-	budgetSkipped := state.budgetSkipped
+	budgetSkipped, answered := state.budgetSkipped, state.indexerAnswered
 	candidateCount := len(state.searchCandidates)
 	var timedOut, hostBusy bool
 	for _, outcome := range state.searches {
@@ -315,7 +328,12 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.Kin
 		}
 	}
 	if budgetSkipped {
-		return kindResolveResult{}, state.budgetError()
+		if !answered {
+			return kindResolveResult{}, state.budgetError()
+		}
+		// An in-budget search answered. A partial empty result is temporary,
+		// and must not be saved as a lasting miss or reported as all out of budget.
+		return kindResolveResult{}, state.searchError(core.ErrSourceUnavailable, "No matching version was found by the sources that answered")
 	}
 	if incomplete {
 		reason := "media source temporarily unavailable (indexer search incomplete)"

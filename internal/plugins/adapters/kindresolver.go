@@ -2253,7 +2253,7 @@ func (s *resolveSearchState) shouldReportBudgetSkip() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.budgetSkipped || s.candidatesFound {
+	if !s.budgetSkipped || s.candidatesFound || s.indexerAnswered {
 		return false
 	}
 	for _, outcome := range s.searches {

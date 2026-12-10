@@ -251,7 +251,7 @@ func TestAndroidStaticStreamConvertsIncompatibleVideo(t *testing.T) {
 		t.Fatalf("opened incompatible original: %+v %v", session, err)
 	}
 	path, err := broker.StartStream(t.Context(), frontend.SessionAccess{Viewer: viewer, Device: device, Protocol: "jellyfin"}, session.ID, frontend.StreamRequest{Format: frontend.StreamDirect})
-	if err != nil || !strings.HasSuffix(path, "/stream.mkv") || tc.request.Protocol != core.ProtocolHTTP || tc.request.Decision.VideoCopy || tc.request.Decision.Height != 1080 {
+	if err != nil || !strings.HasSuffix(path, "/stream.mkv") || tc.request.Protocol != core.ProtocolHTTP || tc.request.Decision.VideoCopy || tc.request.Decision.MaxHeight != 1080 {
 		t.Fatalf("static output %q: %v, request %+v", path, err, tc.request)
 	}
 }

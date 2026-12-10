@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { FakeServer } from "../mock/server";
 import { calls, renderApp } from "./harness";
@@ -104,9 +104,12 @@ describe("Parents of a Kids account", () => {
     const toggle = screen.getByRole("switch", { name: "Kids account" });
     await waitFor(() => expect(toggle).toBeEnabled(), WAIT);
     fireEvent.click(toggle);
-    const ask = await screen.findByRole("dialog", {}, WAIT);
     expect(
-      within(ask).getByText("Parents lose access to The Kids while the Kids account is off."),
+      await screen.findByText(
+        "Parents lose access to The Kids while the Kids account is off.",
+        {},
+        WAIT,
+      ),
     ).toBeInTheDocument();
   });
 

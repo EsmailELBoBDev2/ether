@@ -715,7 +715,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					}
 				}
 				if ctx.Err() != nil {
-					return nil, ctx.Err()
+					return nil, err
 				}
 				rt.commitPendingRejections(m.ctx, m, s)
 				m.recordTimeline(s, TimelineEvent{

@@ -1550,7 +1550,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			return
 		}
 		if s == nil && !canceledAt.IsZero() {
-			m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, canceledAt, context.Canceled)
+			m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, canceledAt, err)
 			return
 		}
 		errSess := s
@@ -1564,6 +1564,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		}
 		if errSess == nil && !attemptAt.IsZero() {
 			m.ReportPlaybackFailure(ctx, user, fk.id.key, f.title, caps, err)
+			if !errors.Is(err, core.ErrPrepareSlow) && !errors.Is(err, core.ErrPreparing) && !errors.Is(err, core.ErrDownloadQueued) && !errors.Is(err, core.ErrJobsBusy) {
+				m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, m.now(), err)
+			}
 		}
 		m.emitEvent("error", errSess, err)
 	}

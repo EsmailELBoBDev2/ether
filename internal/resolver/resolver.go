@@ -2140,7 +2140,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 		exhausted = !rescueSkipped && rescueTried
 		trace.Err = "no acceptable candidates"
-		return nil, failed(fmt.Errorf("%q: %w", t.Title, core.ErrNotAvailable))
+		if ctx.Err() != nil {
+			return nil, failed(ctx.Err())
+		}
+		return nil, failed(&core.NoProfileReleaseError{Profile: profile.Name})
 	}
 
 	if req.Prefer == "" && pin == nil {

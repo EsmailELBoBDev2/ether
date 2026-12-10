@@ -397,6 +397,17 @@ type PlaybackRejectionReason uint8
 
 const PlaybackRejectionSceneDateMismatch PlaybackRejectionReason = 1
 
+// NoProfileReleaseError carries the quality profile used for a search with no match.
+type NoProfileReleaseError struct {
+	Profile string
+}
+
+func (e *NoProfileReleaseError) Error() string {
+	return fmt.Sprintf("No release matched this viewer's quality profile (%s)", e.Profile)
+}
+
+func (e *NoProfileReleaseError) Unwrap() error { return ErrNotAvailable }
+
 // RequiredAudioLanguageError reports that no release matched the quality
 // profile's required Audio language. It unwraps to ErrNotAvailable so existing
 // availability checks keep working while frontends surface the actionable hint.

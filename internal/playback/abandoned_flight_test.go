@@ -262,7 +262,7 @@ func TestCanceledPreparationReportsElapsedAttempt(t *testing.T) {
 			case ev := <-attempts:
 				p := ev.Session
 				if p.Key != movieKey || p.TitleName == "" || p.Experience == nil ||
-					p.Experience.AttemptMS == nil || *p.Experience.AttemptMS != 2300 || ev.Error != context.Canceled.Error() {
+					p.Experience.AttemptMS == nil || *p.Experience.AttemptMS != 2300 || ev.Error != "The app stopped waiting" {
 					t.Fatalf("attempt = %+v, experience = %+v", ev, p.Experience)
 				}
 			case <-time.After(3 * time.Second):

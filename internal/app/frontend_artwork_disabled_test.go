@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -70,7 +71,11 @@ func TestPlexDisabledLocalOwnerArtworkAndStateWithoutServer(t *testing.T) {
 	source.Variants = nil
 	source.Metadata = nil
 	source.Palettes = nil
-	source.Images = artworkservice.NewRemoteCache(1024, &http.Client{Transport: disabledArtworkTransport{}})
+	source.Images = artworkservice.NewBackedRemoteCache(artwork.NewImages(artwork.ImagesOptions{
+		MemoryBytes: 1024,
+		HTTPClient:  &http.Client{Transport: disabledArtworkTransport{}},
+		ImageURL:    source.ImageURL,
+	}))
 	req := frontend.ArtworkRequest{Viewer: viewer, Item: title.Key}
 	images, complete, err := source.List(ctx, req)
 	if err != nil || !complete || len(images) == 0 {

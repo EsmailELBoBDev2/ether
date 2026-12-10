@@ -1,7 +1,7 @@
 import { Button, SearchSelect, SettingsSection } from "@braedonsaunders/appkit-ui";
 import { X } from "lucide-react";
 import { useState } from "react";
-import { useDraft } from "../../components/SaveBar";
+import { SaveBar, useDraft } from "../../components/SaveBar";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { t } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
@@ -68,25 +68,29 @@ export function ViewerRecommendationLanguages({ id }: { id: number }) {
                 ))}
               </ul>
             ) : null}
-            <div className="flex flex-wrap items-center gap-2">
-              <SearchSelect
-                {...searchSelectLabels()}
-                ariaLabel={label}
-                placeholder={t("Add language…")}
-                options={options}
-                value=""
-                searchable
-                disabled={saving}
-                onChange={(code) => code && draft.setDraft([...selected, code])}
-              />
-              <Button disabled={saving || !draft.dirty} onClick={() => void save()}>
-                {t("Save changes")}
-              </Button>
-            </div>
+            <SearchSelect
+              {...searchSelectLabels()}
+              ariaLabel={label}
+              placeholder={t("Add language…")}
+              options={options}
+              value=""
+              searchable
+              disabled={saving}
+              onChange={(code) => code && draft.setDraft([...selected, code])}
+            />
           </div>
         )}
-        {error ? <ErrorPanel error={error} /> : null}
       </div>
+      <SaveBar
+        dirty={draft.dirty}
+        saving={saving}
+        error={error}
+        onSave={save}
+        onDiscard={() => {
+          draft.reset();
+          setError(null);
+        }}
+      />
     </SettingsSection>
   );
 }

@@ -100,8 +100,8 @@ describe("New release modes", () => {
     renderApp("/services/tmdb");
     const modes = await screen.findAllByRole("radio", { name: /When they can play/ });
     expect(modes).toHaveLength(2);
-    expect(await screen.findByText(/^Follows Radarr:/)).toBeVisible();
-    expect(await screen.findByText(/^Follows Sonarr:/)).toBeVisible();
+    expect(screen.queryByText(/^Follows Radarr:/)).toBeNull();
+    expect(screen.queryByText(/^Follows Sonarr:/)).toBeNull();
     expect(screen.getAllByText("Recommended")[0]).toBeVisible();
     expect(screen.getAllByRole("radio", { name: /When they can play/ })[0]).toHaveTextContent(
       "Ether watches for new releases that match your settings.",

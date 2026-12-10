@@ -1,4 +1,3 @@
-import { ArrReleasePolicy } from "../libraries/ArrReleasePolicy";
 import { Plug, Plus } from "lucide-react";
 import { librariesApi } from "../libraries/api";
 import { AddStremioCatalogue, SourceIcon, catalogueGroups } from "../libraries/CatalogueSources";
@@ -62,7 +61,7 @@ import {
 } from "./ContentIntegrations";
 import { LanguageFeatures } from "./LanguageFeatures";
 import { LanguageModelHealth, languageModelStatus } from "./LanguageModelHealth";
-import { LanguageModelSettings } from "./LanguageModel";
+import { languageModelReady, LanguageModelSettings } from "./LanguageModel";
 import {
   asObj,
   CollapsibleGroup,
@@ -389,17 +388,6 @@ function useExclusive() {
 function textField(section: Obj, key: string, fallback: string): string {
   const value = section[key];
   return typeof value === "string" ? value : fallback;
-}
-
-/** A saved language model can translate and answer search. */
-function languageModelReady(section: Obj | undefined): boolean {
-  if (!section || section.enabled !== true) return false;
-  if (section.builtIn === true) return true;
-  const model = textField(section, "model", "").trim();
-  if (!model) return false;
-  const provider = textField(section, "provider", "");
-  const base = textField(section, "baseUrl", "").trim();
-  return base !== "" || (provider !== "" && provider !== "custom");
 }
 
 /** Speech-to-text is a separate endpoint from the chat model. */
@@ -1164,7 +1152,6 @@ export function ConnectedServices({
         open={ratingsSetup}
         onClose={() => setRatingsSetup(false)}
         title={t("Set up {app}", { app: t("OMDb and MDBList") })}
-        description={t("Save and enable turns this on. Cancel leaves it off.")}
         footer={
           <IntegrationSetupFooter
             disabled={locked}
@@ -1194,7 +1181,6 @@ export function ConnectedServices({
           setSectionSetup(null);
         }}
         title={t("Set up {app}", { app: setupService?.label ?? "" })}
-        description={t("Save and enable turns this on. Cancel leaves it off.")}
         footer={
           <IntegrationSetupFooter
             disabled={busyId !== null || locked}
@@ -1260,7 +1246,6 @@ export function ConnectedServices({
                 }
                 mediaType="movie"
               />
-              {arr.enabled.radarr && <ArrReleasePolicy kind="radarr" />}
             </div>
             <div className="space-y-3">
               <h3 className="font-semibold">{t("TV shows")}</h3>
@@ -1271,7 +1256,6 @@ export function ConnectedServices({
                 }
                 mediaType="show"
               />
-              {arr.enabled.sonarr && <ArrReleasePolicy kind="sonarr" />}
             </div>
           </IntegrationTab>
         </div>
@@ -1901,15 +1885,7 @@ function ServiceOverview({
           />
         </ContentIntegrationCards>
       </>
-      <IntegrationGroup
-        title={t("Subtitle providers")}
-        setting="subtitle-providers"
-        footer={
-          <p className="text-sm text-fg-muted">
-            {t("Every provider that is on is searched, and the best match for the file is used.")}
-          </p>
-        }
-      >
+      <IntegrationGroup title={t("Subtitle providers")} setting="subtitle-providers">
         {builtinSubtitles.includes("opensubtitles") ? (
           <IntegrationAppCard
             identity={{ id: "opensubtitles", name: "OpenSubtitles" }}

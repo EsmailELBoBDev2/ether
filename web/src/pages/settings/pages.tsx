@@ -1,8 +1,7 @@
-import { SubtabNav } from "../../components/layout";
 import { Button, Input, SettingsSection, buttonVariants, toast } from "@braedonsaunders/appkit-ui";
 import { Search } from "lucide-react";
 import { useCallback, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ConfigSection } from "../../components/ConfigSection";
 import { DomainPage, useRouteTab } from "../../components/layout";
@@ -16,7 +15,7 @@ import type { EtherConfig, UpdateStatus } from "../../lib/types";
 import Logs from "../Logs";
 import AuditLog from "../AuditLog";
 import { MaintenanceSchedule } from "./MaintenanceSchedule";
-import { BackupsAndImport } from "./Backups";
+import { Backups } from "./Backups";
 import { ClusterOverview, useClustered } from "./Cluster";
 import { ConsolePortSection } from "./ConsolePortDrawer";
 import { OutboundInternet } from "./OutboundInternet";
@@ -51,11 +50,7 @@ export function GeneralPage() {
         endpoint="server"
         groups={(clustered ? S.clusterServerGroups() : S.SERVER)
           .filter((group) => group.id !== "connect")
-          .map((group) =>
-            group.id === "node"
-              ? { ...group, more: group.more?.filter((field) => field.key === "clusterWeight") }
-              : group,
-          )}
+          .map((group) => (group.id === "node" ? { ...group, more: undefined } : group))}
         label={t("General")}
         before={() => <ServerStatus />}
         afterGroup={(group) => (group.id === "identity" ? <GeneralServerAddress /> : null)}
@@ -221,19 +216,11 @@ export function ServicesPage() {
   );
 }
 
-const BACKUP_TABS = localized(
-  () =>
-    [
-      { key: "backups", label: t("Backups") },
-      { key: "import", label: t("Import & export") },
-    ] as const,
-);
-
 const MAINTENANCE_TABS = localized(
   () =>
     [
       { key: "schedule", label: t("Schedule") },
-      { key: "backups", label: t("Backups & import") },
+      { key: "backups", label: t("Backups") },
       { key: "updates", label: t("Updates") },
       { key: "health", label: t("Health") },
       { key: "logs", label: t("Logs") },
@@ -318,7 +305,7 @@ export function MaintenancePage() {
       active={tab}
     >
       {tab === "schedule" ? <MaintenanceSchedule /> : null}
-      {tab === "backups" ? <BackupsSettings /> : null}
+      {tab === "backups" ? <Backups /> : null}
       {tab === "updates" ? <UpdatesTab /> : null}
       {tab === "health" ? (
         <>
@@ -345,23 +332,6 @@ export function MaintenancePage() {
       ) : null}
       {tab === "audit-log" ? <AuditLog /> : null}
     </DomainPage>
-  );
-}
-
-function BackupsSettings() {
-  const { backupTab } = useParams();
-  const navigate = useNavigate();
-  const tab = backupTab === "import" ? "import" : "backups";
-  return (
-    <>
-      <SubtabNav
-        ariaLabel={t("Backups & import sections")}
-        tabs={[...BACKUP_TABS]}
-        active={tab}
-        onSelect={(key) => navigate(`/maintenance/backups/${key}`)}
-      />
-      <BackupsAndImport tab={tab} />
-    </>
   );
 }
 

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { TestButton, type TestState } from "../../../components/fields";
 import { Section } from "../../../components/layout";
 import { useViewers } from "../../../components/pickers";
-import { SaveBarHost } from "../../../components/SaveBar";
+import { SaveBarHost, type DrawerSaveFooter } from "../../../components/SaveBar";
 import { SettingsRow } from "../../../components/SettingsRow";
 import { t } from "../../../i18n";
 import { useLocale } from "../../../i18n/react";
@@ -35,11 +35,13 @@ import {
  */
 export function PluginSetup({
   detail,
+  drawerFooter,
   onDetail,
   onChanged,
   onError,
 }: {
   detail: PluginDetail;
+  drawerFooter?: DrawerSaveFooter;
   /** Reload the plugin after a change made here. */
   onDetail: () => Promise<void>;
   onChanged: () => void;
@@ -201,7 +203,27 @@ export function PluginSetup({
   // add-ons that always follow their link have nothing to auto-update.
   const updatable = detail.sourceKind !== "studio" && !detail.stremioOnly;
 
-  return (
+  const runtimeEditor = (
+    <RuntimeLimitsEditor
+      key={detail.id}
+      plugin={detail.id}
+      limits={detail.runtimeLimits}
+      requested={detail.manifest.ether?.runtime?.limits}
+      storedItems={detail.impact.items}
+      maxItems={detail.impact.maxItems}
+      listItems={detail.listItems}
+      listsOnly={!hasRuntime}
+      hasUploadRoutes={hasUploadRoutes}
+      hasDurableStorage={hasDurableStorage}
+      hasMediaKinds={Boolean(detail.manifest.ether?.contributes?.mediaKinds?.length)}
+      flush
+      onSaved={() => {
+        void onDetail();
+        onChanged();
+      }}
+    />
+  );
+  const content = (
     <div className="space-y-5">
       {detail.host ? (
         <AddonSettings
@@ -327,26 +349,11 @@ export function PluginSetup({
                 );
               })}
               {hasRuntimeLimits ? (
-                <SaveBarHost>
-                  <RuntimeLimitsEditor
-                    key={detail.id}
-                    plugin={detail.id}
-                    limits={detail.runtimeLimits}
-                    requested={detail.manifest.ether?.runtime?.limits}
-                    storedItems={detail.impact.items}
-                    maxItems={detail.impact.maxItems}
-                    listItems={detail.listItems}
-                    listsOnly={!hasRuntime}
-                    hasUploadRoutes={hasUploadRoutes}
-                    hasDurableStorage={hasDurableStorage}
-                    hasMediaKinds={Boolean(detail.manifest.ether?.contributes?.mediaKinds?.length)}
-                    flush
-                    onSaved={() => {
-                      void onDetail();
-                      onChanged();
-                    }}
-                  />
-                </SaveBarHost>
+                drawerFooter ? (
+                  runtimeEditor
+                ) : (
+                  <SaveBarHost>{runtimeEditor}</SaveBarHost>
+                )
               ) : null}
             </div>
           ) : null}
@@ -354,4 +361,5 @@ export function PluginSetup({
       ) : null}
     </div>
   );
+  return drawerFooter ? <SaveBarHost drawerFooter={drawerFooter}>{content}</SaveBarHost> : content;
 }

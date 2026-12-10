@@ -656,6 +656,7 @@ it("shows an unbounded responsive dashboard and ordered viewer sections", async 
     "Home",
     "Taste",
     "Recent activity",
+    "Import & export",
     "Audio & subtitles",
     "Limits",
     "Sign-in & devices",

@@ -44,7 +44,7 @@ type Problem struct {
 var (
 	// emailAddress is the HTML living standard's valid e-mail address.
 	emailAddress   = regexp.MustCompile(`^[A-Za-z0-9.!#$%&'*+/=?^_{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
-	discordName    =regexp.MustCompile(`^[A-Za-z0-9_.]{2,32}(#[0-9]{4})?$`)
+	discordName    = regexp.MustCompile(`^[A-Za-z0-9_.]{2,32}(#[0-9]{4})?$`)
 	discordHosts   = map[string]bool{"discord.gg": true, "discord.com": true, "discordapp.com": true, "www.discord.com": true, "www.discordapp.com": true}
 	invitePath     = regexp.MustCompile(`^/(invite/)?[A-Za-z0-9-]{2,64}/?$`)
 	phoneDigits    = regexp.MustCompile(`^\+?[0-9]{6,15}$`)

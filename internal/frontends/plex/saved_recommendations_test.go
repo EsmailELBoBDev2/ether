@@ -210,8 +210,9 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 			}
 		})
 	}
-	check("/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1,2&includeMeta=1&count=12&excludeContinueWatching=1", want[1])
-	check("/hubs/promoted?contentDirectoryID=2&pinnedContentDirectoryID=1,2&includeMeta=1&count=12&excludeContinueWatching=1", want[2])
+	// Plex Web's split requests carry shared Home rows on the first pin too.
+	check("/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1,2&includeMeta=1&count=12&excludeContinueWatching=1", want[1:]...)
+	check("/hubs/promoted?contentDirectoryID=2&pinnedContentDirectoryID=1,2&includeMeta=1&count=12&excludeContinueWatching=1")
 	check("/hubs/promoted?contentDirectoryID=2,1&pinnedContentDirectoryID=2,1&includeMeta=1&count=12", want...)
 	check("/hubs/continueWatching?contentDirectoryID=1,2&pinnedContentDirectoryID=1,2&includeMeta=1&count=12", "Continue Watching")
 

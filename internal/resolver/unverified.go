@@ -139,17 +139,19 @@ func rememberVerifiedAlternate(ctx context.Context, v validation) {
 	}
 }
 
-func (p *unverifiedPool) attachVerifiedAlternates(res *core.Resolution) {
+func (p *unverifiedPool) verifiedAlternates(alternates []core.Release) map[string][]byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, alt := range res.Alternates {
+	var payloads map[string][]byte
+	for _, alt := range alternates {
 		if data := p.verified[alt.ID]; len(data) > 0 {
-			if res.VerifiedAlternates == nil {
-				res.VerifiedAlternates = make(map[string][]byte)
+			if payloads == nil {
+				payloads = make(map[string][]byte)
 			}
-			res.VerifiedAlternates[alt.ID] = data
+			payloads[alt.ID] = data
 		}
 	}
+	return payloads
 }
 
 // continuation snapshots the timeout evidence after the pass's checks have

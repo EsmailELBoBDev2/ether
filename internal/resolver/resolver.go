@@ -1490,7 +1490,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	defer func() {
 		if resolved != nil {
-			inconclusive.attachVerifiedAlternates(resolved)
+			if payloads := inconclusive.verifiedAlternates(resolved.Alternates); len(payloads) > 0 {
+				copy := *resolved
+				copy.VerifiedAlternates = payloads
+				resolved = &copy
+			}
 		}
 		if errors.Is(resolveErr, errHealthBudget) && ctx.Err() == nil {
 			resolveErr = inconclusive.continuation(resolveErr, &trace)

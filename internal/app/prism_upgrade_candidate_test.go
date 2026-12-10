@@ -71,7 +71,7 @@ func TestPrismUpgradeCandidateMigrationFailures(t *testing.T) {
 			}
 			for version := first; version <= prismCandidateMigrations[component]; version++ {
 				t.Run(fmt.Sprintf("%s/%s/%d", dialect, component, version), func(t *testing.T) {
-					// SQLite cases use private files. PostgreSQL migrations
+					// SQLite cases use private databases. PostgreSQL migrations
 					// can install extensions shared by the database.
 					if dialect == store.SQLite {
 						t.Parallel()

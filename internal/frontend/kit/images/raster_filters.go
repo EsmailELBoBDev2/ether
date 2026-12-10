@@ -37,13 +37,10 @@ func (f RasterFilters) apply(src image.Image) image.Image {
 	}
 	matte := image.NewRGBA(out.Bounds())
 	draw.Draw(matte, matte.Bounds(), image.NewUniform(f.Background), image.Point{}, draw.Src)
-	mask := image.NewUniform(color.Alpha{A: uint8(clampOpacity(f.Opacity) * 255 / 100)})
+	opacity := min(100, max(0, f.Opacity))
+	mask := image.NewUniform(color.Alpha16{A: uint16((opacity*65535 + 50) / 100)})
 	draw.DrawMask(matte, matte.Bounds(), out, image.Point{}, mask, image.Point{}, draw.Over)
 	return matte
-}
-
-func clampOpacity(opacity int) int {
-	return min(100, max(0, opacity))
 }
 
 func blurRowsAndTranspose(dst, src *image.RGBA, radius int) {

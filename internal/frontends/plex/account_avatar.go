@@ -145,22 +145,26 @@ func (s *Server) writeAccountAvatarPhoto(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) transformAccountAvatar(r *http.Request, data []byte, contentType string) ([]byte, string, error) {
-	format := androidPhotoOutputFormat(r)
-	var filters kitimages.RasterFilters
-	if r.URL.Path == "/photo/:/transcode" {
-		q := r.URL.Query()
-		filters.Blur, _ = strconv.Atoi(photoQueryValue(q, "blur"))
-		filters.Blur = min(filters.Blur, 100)
-		filters.Opacity, _ = strconv.Atoi(photoQueryValue(q, "opacity"))
-		if background := photoQueryValue(q, "background"); q.Has("opacity") && len(background) == 6 {
-			if rgb, err := strconv.ParseUint(background, 16, 24); err == nil {
-				filters.Background = color.RGBA{R: uint8(rgb >> 16), G: uint8(rgb >> 8), B: uint8(rgb), A: 255}
-			}
+	if r.URL.Path != "/photo/:/transcode" {
+		return s.transformPhoto(r, data, contentType)
+	}
+	q := r.URL.Query()
+	blur, _ := strconv.Atoi(photoQueryValue(q, "blur"))
+	filters := kitimages.RasterFilters{Blur: max(0, min(blur, 100))}
+	if background := photoQueryValue(q, "background"); q.Has("opacity") && len(background) == 6 {
+		if rgb, err := strconv.ParseUint(background, 16, 24); err == nil {
+			opacity, _ := strconv.Atoi(photoQueryValue(q, "opacity"))
+			filters.Opacity = max(0, min(opacity, 100))
+			filters.Background = color.RGBA{R: uint8(rgb >> 16), G: uint8(rgb >> 8), B: uint8(rgb), A: 255}
 		}
-		width, height := photoDimensions(r)
-		if format == "" && (width > 0 || height > 0 || filters.Blur > 0 || filters.Background.A != 0) {
-			// Plex Web uses the original avatar for the circle and requests a
-			// softened, dimmed JPEG of the same avatar for the tile behind it.
+	}
+	format := androidPhotoOutputFormat(r)
+	width, height := photoDimensions(r)
+	if format == "" && (width > 0 || height > 0 || filters.Blur > 0 || filters.Background.A != 0) {
+		// Plex Web uses a clear avatar in the circle and a softened, dimmed
+		// JPEG of the same avatar for the tile behind it.
+		switch contentType {
+		case "image/png", "image/jpeg", "image/webp", "image/gif":
 			format = "jpeg"
 		}
 	}

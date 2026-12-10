@@ -209,7 +209,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 					runtime.ReadMemStats(&after)
 				}
 				p.writeTrace(PerfTraceRecord{
-					Tag: r.Header.Get(PerfTagHeader), Surface: surface, Method: r.Method, Path: r.URL.Path, Status: responseStatus(recorder), Bytes: recorder.BytesWritten(),
+					Tag: r.Header.Get(PerfTagHeader), Surface: surface, Method: r.Method, Path: traceRoute(surface, r.URL.Path), Status: responseStatus(recorder), Bytes: recorder.BytesWritten(),
 					Start: start, Duration: elapsed, Queries: stats.Queries(), Writes: stats.Writes(), Rows: stats.Rows(), MaxRows: stats.MaxRows(), DBTime: stats.DBTime(), LockWait: stats.LockWait(),
 					Statements: stats.Statements(),
 					AllocBytes: after.TotalAlloc - before.TotalAlloc, Allocs: after.Mallocs - before.Mallocs,

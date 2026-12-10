@@ -26,6 +26,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/ramcache"
 	"github.com/braedonsaunders/ether/internal/retryafter"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 // Streaming parameters. The segment cache stores fixed blocks; HTTP range
@@ -239,23 +240,24 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	// CDN counts every open connection from this server.
 	limit := newConnCap(defaultHostConnections)
 	limit.dialGap = 250 * time.Millisecond
-	var owned []*http.Transport
-	client := func(t *http.Transport) *http.Client {
-		var transport http.RoundTripper = t
+	var owned []*http.Client
+	client := func() *http.Client {
+		t := newStreamingTransport(limit)
+		guard := &safefetch.Guard{Dial: t.DialContext}
+		guarded := guard.Client(&http.Client{Transport: t})
+		owned = append(owned, guarded)
 		if opts.WrapMediaTransport != nil {
-			transport = opts.WrapMediaTransport(transport)
+			wrapped := *guarded
+			wrapped.Transport = opts.WrapMediaTransport(guarded.Transport)
+			return &wrapped
 		}
-		return &http.Client{Transport: transport}
+		return guarded
 	}
 	if e.hc == nil {
-		t := newStreamingTransport(limit)
-		owned = append(owned, t)
-		e.hc = client(t)
+		e.hc = client()
 	}
 	if e.hedge == nil {
-		t := newStreamingTransport(limit)
-		owned = append(owned, t)
-		e.hedge = client(t)
+		e.hedge = client()
 	}
 	e.hcReplay = noRedirect(e.hc)
 	e.hedgeReplay = noRedirect(e.hedge)
@@ -3101,6 +3103,11 @@ func (e *Engine) reduceHostCap(raw string) {
 	}
 }
 
+func publicProviderRequest(req *http.Request) *http.Request {
+	ctx := safefetch.WithTrustedOriginFor(req.Context(), "", req.URL.String())
+	return req.WithContext(safefetch.WithTrustedHosts(ctx, nil))
+}
+
 func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end int64, w *connWatch) (*http.Response, timing, error) {
 	if err := core.SpendBackground(ctx, "bytes", "debrid", max(1, end-start+1)); err != nil {
 		return nil, timing{}, err
@@ -3173,7 +3180,7 @@ func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end
 	if p, ok := ctx.Value(directKey{}).(Payload); ok {
 		resp, err = e.svc.directRequest(hc, req, p)
 	} else {
-		resp, err = hc.Do(req)
+		resp, err = hc.Do(publicProviderRequest(req))
 	}
 	if errors.Is(err, errSpeedDialBusy) {
 		return nil, timing{}, errSpeedDialBusy

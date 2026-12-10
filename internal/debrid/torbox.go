@@ -18,6 +18,8 @@ import (
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 // TorBox API v1 (https://api.torbox.app/v1/api). Bearer token auth;
@@ -56,6 +58,10 @@ type torBox struct {
 }
 
 func newTorBox(key string, opts ProviderOptions) *torBox {
+	if opts.MediaHTTPClient == nil {
+		base := egress.Client(egress.CapDebrid, 20*time.Second)
+		opts.MediaHTTPClient = (&safefetch.Guard{}).Client(base)
+	}
 	return &torBox{api: opts.paces.forAccount("torbox", key, opts.Now), key: key, opts: opts.withDefaults(torBoxBase), known: make(map[string]string)}
 }
 

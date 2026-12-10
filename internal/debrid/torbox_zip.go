@@ -127,7 +127,7 @@ func (p *torBox) acquireFromZip(
 		return nil, zipErr("could not link zip", err)
 	}
 
-	zr, err := newHTTPZipReaderAt(inspectCtx, p.opts.HTTPClient, dl.URL, outer.Size)
+	zr, err := newHTTPZipReaderAt(inspectCtx, p.opts.MediaHTTPClient, dl.URL, outer.Size)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -380,7 +380,7 @@ func (r *httpZipReaderAt) fetchRange(start, end int64) (int, string, []byte, err
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 	req.Header.Set("User-Agent", httpclient.UserAgent())
-	resp, err := r.hc.Do(req)
+	resp, err := r.hc.Do(publicProviderRequest(req))
 	if err != nil {
 		return 0, "", nil, fmt.Errorf("%w: %w", ErrTransport, sanitize(err))
 	}

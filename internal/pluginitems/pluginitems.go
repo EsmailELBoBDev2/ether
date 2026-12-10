@@ -507,9 +507,6 @@ type Options struct {
 	Jobs           SyncJobTracker
 	IsLeader       func() bool
 	MaxPluginItems int
-	// DisableWriteChunkBudget lets fixtures use the caller's context for
-	// SQLite writes when they are exercising behavior outside the write budget.
-	DisableWriteChunkBudget bool
 	// MaxPluginItemsFor returns the live owner-configured stored-item ceiling
 	// for pluginID when set, overriding MaxPluginItems.
 	MaxPluginItemsFor func(pluginID string) int
@@ -519,6 +516,9 @@ type Options struct {
 	OnAttention func(ctx context.Context, pluginID, reason string)
 	// OnSyncEvent is an optional non-blocking observer for plugin library sync lifecycle.
 	OnSyncEvent func(SyncEvent)
+	// DisableWriteChunkBudget lets fixtures use the caller's context for
+	// SQLite writes when they are exercising behavior outside the write budget.
+	DisableWriteChunkBudget bool
 }
 
 // SyncEvent describes a plugin library sync lifecycle transition.
@@ -541,17 +541,18 @@ const maxPinCacheEntries = 16384
 // Service manages plugin kinds, items, browse, search, sync, projections,
 // matches and resolutions.
 type Service struct {
-	db                      *sql.DB
-	log                     *slog.Logger
-	now                     func() time.Time
-	caller                  Caller
-	health                  HealthReporter
-	jobs                    SyncJobTracker
-	isLeader                func() bool
-	onAttention             func(ctx context.Context, pluginID, reason string)
-	onSyncEvent             func(SyncEvent)
-	maxPluginItems          int
-	maxPluginItemsFor       func(pluginID string) int
+	db                *sql.DB
+	log               *slog.Logger
+	now               func() time.Time
+	caller            Caller
+	health            HealthReporter
+	jobs              SyncJobTracker
+	isLeader          func() bool
+	onAttention       func(ctx context.Context, pluginID, reason string)
+	onSyncEvent       func(SyncEvent)
+	maxPluginItems    int
+	maxPluginItemsFor func(pluginID string) int
+
 	disableWriteChunkBudget bool
 
 	syncGen  atomic.Uint64
@@ -616,37 +617,38 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s := &Service{
-		db:                      db,
-		log:                     o.Logger.With("component", "pluginitems"),
-		now:                     o.Now,
-		caller:                  o.Caller,
-		health:                  o.Health,
-		jobs:                    o.Jobs,
-		isLeader:                o.IsLeader,
-		onAttention:             o.OnAttention,
-		onSyncEvent:             o.OnSyncEvent,
-		maxPluginItems:          o.MaxPluginItems,
-		maxPluginItemsFor:       o.MaxPluginItemsFor,
+		db:                db,
+		log:               o.Logger.With("component", "pluginitems"),
+		now:               o.Now,
+		caller:            o.Caller,
+		health:            o.Health,
+		jobs:              o.Jobs,
+		isLeader:          o.IsLeader,
+		onAttention:       o.OnAttention,
+		onSyncEvent:       o.OnSyncEvent,
+		maxPluginItems:    o.MaxPluginItems,
+		maxPluginItemsFor: o.MaxPluginItemsFor,
+		kindCacheGen:      pluginItemsRestoreGen.Load(),
+		kindByLib:         map[core.LibraryID]KindRecord{},
+		kindByKey:         map[string]KindRecord{},
+		countCache:        map[string]cachedBrowseCount{},
+		kindLocks:         map[string]*sync.Mutex{},
+		syncLocks:         map[string]*sync.Mutex{},
+		bgCtx:             bgCtx,
+		bgCancel:          bgCancel,
+		personRepairGate:  make(chan struct{}, 1),
+		workers:           map[string]*syncWorker{},
+		manualSyncs:       map[string]*syncWorker{},
+		draining:          map[string]chan struct{}{},
+		reindexers:        map[string]*syncWorker{},
+		syncProgress:      map[string]syncProgress{},
+		lastOutcome:       map[string]SyncOutcome{},
+		pinSeen:           map[core.ItemRef]struct{}{},
+		pinPending:        map[core.ItemRef]struct{}{},
+		pinCh:             make(chan core.ItemRef, 256),
+		pinDone:           make(chan struct{}),
+
 		disableWriteChunkBudget: o.DisableWriteChunkBudget,
-		kindCacheGen:            pluginItemsRestoreGen.Load(),
-		kindByLib:               map[core.LibraryID]KindRecord{},
-		kindByKey:               map[string]KindRecord{},
-		countCache:              map[string]cachedBrowseCount{},
-		kindLocks:               map[string]*sync.Mutex{},
-		syncLocks:               map[string]*sync.Mutex{},
-		bgCtx:                   bgCtx,
-		bgCancel:                bgCancel,
-		personRepairGate:        make(chan struct{}, 1),
-		workers:                 map[string]*syncWorker{},
-		manualSyncs:             map[string]*syncWorker{},
-		draining:                map[string]chan struct{}{},
-		reindexers:              map[string]*syncWorker{},
-		syncProgress:            map[string]syncProgress{},
-		lastOutcome:             map[string]SyncOutcome{},
-		pinSeen:                 map[core.ItemRef]struct{}{},
-		pinPending:              map[core.ItemRef]struct{}{},
-		pinCh:                   make(chan core.ItemRef, 256),
-		pinDone:                 make(chan struct{}),
 	}
 	// Seed the sequence row if a test opened the table without data, and
 	// load the highest stored sync generation so PageFreshness never rewinds.

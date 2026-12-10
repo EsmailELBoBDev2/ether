@@ -497,12 +497,13 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 
 	itemsSvc, err := pluginitems.New(ctx, a.db, pluginitems.Options{
 		DisableWriteChunkBudget: a.opts.fixtureDisablePluginWriteChunkBudget,
-		Caller:                  mgr,
-		Health:                  mgr,
-		Jobs:                    pluginSyncJobTracker{mgr: mgr},
-		MaxPluginItemsFor:       mgr.MaxPluginItems,
-		Logger:                  a.log.With("component", "pluginitems"),
-		IsLeader:                func() bool { return a.cluster == nil || a.cluster.IsLeader() },
+
+		Caller:            mgr,
+		Health:            mgr,
+		Jobs:              pluginSyncJobTracker{mgr: mgr},
+		MaxPluginItemsFor: mgr.MaxPluginItems,
+		Logger:            a.log.With("component", "pluginitems"),
+		IsLeader:          func() bool { return a.cluster == nil || a.cluster.IsLeader() },
 	})
 	if err != nil {
 		cancelRun()

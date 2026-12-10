@@ -335,7 +335,6 @@
   "m_00f6f96a492581": "Etter en film eller sesongfinale foreslår du hva denne seeren mest sannsynlig vil se neste.",
   "m_00f6fcee6bc49a": "Legg til nøkkelbilder og bevegelsesvalg på tidslinjen.",
   "m_00f87b1d3d1785": "Sist bekreftede avspilling: oppløsning, HDR, Dolby Vision og Atmos.",
-  "m_00f8b3e72e6a99": "Legg først til en Usenet-leverandør, en indekserer, en Debrid-konto eller en IPTV-kilde.",
   "m_00f8d5b29aa241": "2–64 MiB for detaljsider. Større vinduer bruker mer båndbredde; oppstarten avhenger fortsatt av kilden og klienten.",
   "m_00f994bb4cd6e5": "Ekstra nedlastingsbudsjett",
   "m_00fb3aa4cc9d8e": "Liker det ikke",
@@ -4340,7 +4339,6 @@
   "m_0bc0ad01264b33": "Forhåndsvisning: {when}",
   "m_0bc15b08519e6e": "Ingen app har kontaktet Ether under dette opptaket. Du kan likevel fullføre. Pakken inneholder informasjon fra serveren.",
   "m_0bc17c208310c3": "{app} aktivert",
-  "m_0bc1f6fbce21c6": "Spill av en tittel. Avgjørelsen vises her.",
   "m_0bc2e85efe340d": "Flest elementer først",
   "m_0bc3b6a7902e86": "Barn",
   "m_0bc3df22ed5abf": "Fant ingen utgivelser i indekserne dine.",
@@ -8948,7 +8946,6 @@
     "one": "{count} oppføring vist.",
     "other": "{count} oppføringer vist."
   },
-  "m_17f8b4a8533105": "Åpne en kilde for å legge til abonnementsprisen og se hva strømming koster.",
   "m_17f8de80c50fb6": "Ingen installerte nettsteder samsvarer.",
   "m_17f9cff387f8a9": "Not added to Ether yet",
   "m_17f9e6e2faa1e1": "Lim det inn nedenfor. Ether leser de samme filene, så de må ligge på denne serveren.",

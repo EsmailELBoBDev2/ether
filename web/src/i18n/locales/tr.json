@@ -335,7 +335,6 @@
   "m_00f6f96a492581": "Bir filmden veya final bölümünden sonra bu izleyicinin büyük olasılıkla izleyeceği içeriği önerin.",
   "m_00f6fcee6bc49a": "Zaman çizelgesinde anahtar kareler ve hazır hareketler ekleyin.",
   "m_00f87b1d3d1785": "Son doğrulanan oynatma: çözünürlük, HDR, Dolby Vision ve Atmos.",
-  "m_00f8b3e72e6a99": "Önce bir Usenet sağlayıcısı, dizinleyici, debrid hesabı veya IPTV kaynağı ekleyin.",
   "m_00f8d5b29aa241": "Ayrıntı sayfaları için 2–64 MiB. Daha büyük pencereler daha fazla bant genişliği kullanır; başlangıç yine de kaynağa ve istemciye bağlıdır.",
   "m_00f994bb4cd6e5": "Ek indirme bütçesi",
   "m_00fb3aa4cc9d8e": "Hoşlanmıyor",
@@ -4340,7 +4339,6 @@
   "m_0bc0ad01264b33": "Önizleme: {when}",
   "m_0bc15b08519e6e": "Bu kayıt sırasında hiçbir uygulama Ether ile bağlantı kurmadı. Kaydı yine de bitirebilirsiniz. Paket, sunucu tarafındaki bilgileri içerecek.",
   "m_0bc17c208310c3": "{app} etkinleştirildi",
-  "m_0bc1f6fbce21c6": "Bir yapım oynatın. Karar burada görünür.",
   "m_0bc2e85efe340d": "En çok öğe önce",
   "m_0bc3b6a7902e86": "Çocuklar",
   "m_0bc3df22ed5abf": "İndeksleyicilerinde sürüm bulunamadı.",
@@ -8936,7 +8934,6 @@
     "one": "{count} kayıt gösteriliyor.",
     "other": "{count} kayıt gösteriliyor."
   },
-  "m_17f8b4a8533105": "Plan fiyatını eklemek ve akışın maliyetini görmek için bir kaynak açın.",
   "m_17f8de80c50fb6": "Eşleşen yüklü site yok.",
   "m_17f9cff387f8a9": "Not added to Ether yet",
   "m_17f9e6e2faa1e1": "Aşağıya yapıştırın. Ether aynı dosyaları okur, bu yüzden dosyaların bu sunucuda olması gerekir.",

@@ -340,7 +340,6 @@
   "m_00f6f96a492581": "Après un film ou un final, suggère ce que ce spectateur est le plus susceptible de regarder ensuite.",
   "m_00f6fcee6bc49a": "Ajoutez des images clés et des mouvements prédéfinis dans la timeline.",
   "m_00f87b1d3d1785": "Dernière lecture vérifiée : résolution, HDR, Dolby Vision et Atmos.",
-  "m_00f8b3e72e6a99": "Ajoutez d’abord un fournisseur Usenet, un indexeur, un compte Debrid ou une source IPTV.",
   "m_00f8d5b29aa241": "2 à 64 MiB pour les pages de détails. Les fenêtres plus grandes consomment plus de bande passante ; le démarrage dépend toujours de la source et du client.",
   "m_00f994bb4cd6e5": "Budget de téléchargement supplémentaire",
   "m_00fb3aa4cc9d8e": "Pas intéressé",
@@ -4437,7 +4436,6 @@
   "m_0bc0ad01264b33": "Aperçu : {when}",
   "m_0bc15b08519e6e": "Aucune application n’a contacté Ether pendant cet enregistrement. Vous pouvez tout de même le terminer. Le dossier contiendra les données du serveur.",
   "m_0bc17c208310c3": "{app} activée",
-  "m_0bc1f6fbce21c6": "Lancez un titre. La décision apparaît ici.",
   "m_0bc2e85efe340d": "Plus d’éléments d’abord",
   "m_0bc3b6a7902e86": "Enfants",
   "m_0bc3df22ed5abf": "Aucune version trouvée sur vos indexeurs.",
@@ -9157,7 +9155,6 @@
     "many": "{count} entrées affichées.",
     "other": "{count} entrées affichées."
   },
-  "m_17f8b4a8533105": "Ouvrez une source pour ajouter le prix de son forfait et voir ce que coûte le streaming.",
   "m_17f8de80c50fb6": "Aucun site installé ne correspond.",
   "m_17f9cff387f8a9": "Not added to Ether yet",
   "m_17f9e6e2faa1e1": "Collez-le ci-dessous. Ether lit les mêmes fichiers : ils doivent donc se trouver sur ce serveur.",

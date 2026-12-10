@@ -255,143 +255,155 @@ export function HistoryTab() {
 
   return (
     <>
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        {key ? (
-          <p className="mr-auto max-w-2xl text-sm text-fg-muted">
-            {tx("Decisions for {title}.", {
-              title: <span className="font-medium text-fg">{titleName || key}</span>,
-            })}{" "}
-            <button type="button" className="text-primary underline" onClick={() => setParams({})}>
-              {t("Show every title")}
-            </button>
-          </p>
-        ) : null}
-        <Button variant="outline" size="sm" onClick={() => void state.reload()}>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-3">
+        <Button
+          className="col-start-2 row-start-1"
+          variant="outline"
+          size="sm"
+          onClick={() => void state.reload()}
+        >
           <RefreshCw size={14} /> {t("Refresh")}
         </Button>
-      </div>
-      {state.error ? (
-        <ErrorPanel error={state.error} onRetry={() => void state.reload()} />
-      ) : !state.data ? (
-        <LoadingRows rows={5} />
-      ) : (
-        <>
-          {state.data.total > rows.length ? (
-            <p className="text-xs text-fg-muted">
-              {tn(
-                state.data.total,
-                "Showing the newest {shown} of {count} decision.",
-                "Showing the newest {shown} of {count} decisions.",
-                { shown: rows.length },
-              )}
-            </p>
-          ) : null}
-          <div className="[&_table]:min-w-[44rem] [&_table]:table-fixed [&_td:first-child]:max-w-0 [&_th:nth-child(2)]:w-44 [&_th:nth-child(3)]:w-32 [&_th:nth-child(4)]:w-24 [&_th:nth-child(5)]:w-32">
-            <PagedTable<HistoryRecord>
-              rows={rows}
-              rowKey={(h) => String(h.id)}
-              searchable
-              pageSize={25}
-              onRowClick={setOpen}
-              labels={pagedTableLabels({
-                searchLabel: t("Search release history"),
-                searchPlaceholder: t("Filter by title, profile or release…"),
-              })}
-              empty={
-                <EmptyState
-                  icon={<Route />}
-                  title={t("No decisions yet")}
-                  description={t("Play a title. The decision appears here.")}
-                />
-              }
-              columns={[
-                {
-                  key: "title",
-                  header: t("Title"),
-                  search: (h) =>
-                    `${h.titleName} ${h.profile ?? ""} ${h.playbackDevice ?? ""} ${h.releaseName ?? ""} ${decisionErrorSummary(h.error)} ${h.error ?? ""}`,
-                  sortValue: (h) => h.titleName,
-                  cell: (h) => {
-                    const summary = decisionErrorSummary(h.error);
-                    return (
-                      <span className="block min-w-0">
-                        <span className="block truncate font-medium text-fg">{h.titleName}</span>
-                        {summary ? (
-                          <span className="block truncate text-xs text-danger">{summary}</span>
-                        ) : h.releaseName ? (
-                          <span className="block truncate font-mono text-xs text-fg-muted">
-                            {h.releaseName}
-                          </span>
-                        ) : null}
-                      </span>
-                    );
-                  },
-                },
-                {
-                  key: "outcome",
-                  header: t("Outcome"),
-                  cell: (h) => {
-                    const choice = choiceLabel(h.chooser, h.chosenVersion);
-                    return (
-                      <span className="flex flex-wrap gap-1">
-                        {outcome(h)}
-                        {h.playbackDevice ? (
-                          <Badge variant="outline">{h.playbackDevice}</Badge>
-                        ) : null}
-                        {h.played && h.kept && <Badge variant="secondary">{t("Kept")}</Badge>}
-                        {choice ? <Badge variant="secondary">{choice}</Badge> : null}
-                        {flags(h)}
-                      </span>
-                    );
-                  },
-                },
-                {
-                  key: "profile",
-                  header: t("Profile"),
-                  sortValue: (h) => h.profile ?? "",
-                  cell: (h) => {
-                    if (!h.profile) return "—";
-                    const capped = deviceCappedHeight(h);
-                    return (
-                      <span className="flex flex-wrap items-center gap-1">
-                        <Badge variant="secondary">{h.profile}</Badge>
-                        {capped ? (
-                          <Badge
-                            variant="outline"
-                            title={t("The device's limit capped this profile at {resolution}.", {
-                              resolution: heightLabel(capped),
-                            })}
-                          >
-                            {t("→ {resolution}", { resolution: heightLabel(capped) })}
-                          </Badge>
-                        ) : null}
-                      </span>
-                    );
-                  },
-                },
-                {
-                  key: "candidates",
-                  header: t("Releases"),
-                  align: "right",
-                  sortValue: (h) => h.candidates,
-                  cell: (h) => <span className="tabular-nums">{h.candidates}</span>,
-                },
-                {
-                  key: "at",
-                  header: t("When"),
-                  sortValue: (h) => h.at,
-                  cell: (h) => (
-                    <span className="text-fg-muted" title={formatDateTime(h.at)}>
-                      {relativeTime(h.at)}
-                    </span>
-                  ),
-                },
-              ]}
-              defaultSort={{ key: "at", dir: "desc" }}
-            />
+        {state.error || !state.data ? (
+          <div className="col-span-2">
+            {state.error ? (
+              <ErrorPanel error={state.error} onRetry={() => void state.reload()} />
+            ) : (
+              <LoadingRows rows={5} />
+            )}
           </div>
-        </>
-      )}
+        ) : (
+          <>
+            {/* Place the PagedTable search beside Refresh and keep its table and pager full width. */}
+            <div className="contents [&>div:has(>input)]:contents [&>div>input]:col-start-1 [&>div>input]:row-start-1 [&>div>input]:justify-self-end [&>div>div]:col-span-2 [&>div:not(:has(>input))]:col-span-2 [&_table]:min-w-[44rem] [&_table]:table-fixed [&_td:first-child]:max-w-0 [&_th:nth-child(2)]:w-44 [&_th:nth-child(3)]:w-32 [&_th:nth-child(4)]:w-24 [&_th:nth-child(5)]:w-32">
+              <PagedTable<HistoryRecord>
+                rows={rows}
+                rowKey={(h) => String(h.id)}
+                searchable
+                pageSize={25}
+                onRowClick={setOpen}
+                labels={pagedTableLabels({
+                  searchLabel: t("Search release history"),
+                  searchPlaceholder: t("Filter by title, profile or release…"),
+                })}
+                empty={<EmptyState icon={<Route />} title={t("No decisions yet")} />}
+                columns={[
+                  {
+                    key: "title",
+                    header: t("Title"),
+                    search: (h) =>
+                      `${h.titleName} ${h.profile ?? ""} ${h.playbackDevice ?? ""} ${h.releaseName ?? ""} ${decisionErrorSummary(h.error)} ${h.error ?? ""}`,
+                    sortValue: (h) => h.titleName,
+                    cell: (h) => {
+                      const summary = decisionErrorSummary(h.error);
+                      return (
+                        <span className="block min-w-0">
+                          <span className="block truncate font-medium text-fg">{h.titleName}</span>
+                          {summary ? (
+                            <span className="block truncate text-xs text-danger">{summary}</span>
+                          ) : h.releaseName ? (
+                            <span className="block truncate font-mono text-xs text-fg-muted">
+                              {h.releaseName}
+                            </span>
+                          ) : null}
+                        </span>
+                      );
+                    },
+                  },
+                  {
+                    key: "outcome",
+                    header: t("Outcome"),
+                    cell: (h) => {
+                      const choice = choiceLabel(h.chooser, h.chosenVersion);
+                      return (
+                        <span className="flex flex-wrap gap-1">
+                          {outcome(h)}
+                          {h.playbackDevice ? (
+                            <Badge variant="outline">{h.playbackDevice}</Badge>
+                          ) : null}
+                          {h.played && h.kept && <Badge variant="secondary">{t("Kept")}</Badge>}
+                          {choice ? <Badge variant="secondary">{choice}</Badge> : null}
+                          {flags(h)}
+                        </span>
+                      );
+                    },
+                  },
+                  {
+                    key: "profile",
+                    header: t("Profile"),
+                    sortValue: (h) => h.profile ?? "",
+                    cell: (h) => {
+                      if (!h.profile) return "—";
+                      const capped = deviceCappedHeight(h);
+                      return (
+                        <span className="flex flex-wrap items-center gap-1">
+                          <Badge variant="secondary">{h.profile}</Badge>
+                          {capped ? (
+                            <Badge
+                              variant="outline"
+                              title={t("The device's limit capped this profile at {resolution}.", {
+                                resolution: heightLabel(capped),
+                              })}
+                            >
+                              {t("→ {resolution}", { resolution: heightLabel(capped) })}
+                            </Badge>
+                          ) : null}
+                        </span>
+                      );
+                    },
+                  },
+                  {
+                    key: "candidates",
+                    header: t("Releases"),
+                    align: "right",
+                    sortValue: (h) => h.candidates,
+                    cell: (h) => <span className="tabular-nums">{h.candidates}</span>,
+                  },
+                  {
+                    key: "at",
+                    header: t("When"),
+                    sortValue: (h) => h.at,
+                    cell: (h) => (
+                      <span className="text-fg-muted" title={formatDateTime(h.at)}>
+                        {relativeTime(h.at)}
+                      </span>
+                    ),
+                  },
+                ]}
+                defaultSort={{ key: "at", dir: "desc" }}
+              />
+            </div>
+            {key || state.data.total > rows.length ? (
+              <div className="col-span-2 space-y-2">
+                {key ? (
+                  <p className="mr-auto max-w-2xl text-sm text-fg-muted">
+                    {tx("Decisions for {title}.", {
+                      title: <span className="font-medium text-fg">{titleName || key}</span>,
+                    })}{" "}
+                    <button
+                      type="button"
+                      className="text-primary underline"
+                      onClick={() => setParams({})}
+                    >
+                      {t("Show every title")}
+                    </button>
+                  </p>
+                ) : null}
+                {state.data.total > rows.length ? (
+                  <p className="text-xs text-fg-muted">
+                    {tn(
+                      state.data.total,
+                      "Showing the newest {shown} of {count} decision.",
+                      "Showing the newest {shown} of {count} decisions.",
+                      { shown: rows.length },
+                    )}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
       <Drawer
         open={open !== null}
         onClose={() => setOpen(null)}

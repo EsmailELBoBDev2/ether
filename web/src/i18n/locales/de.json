@@ -335,7 +335,6 @@
   "m_00f6f96a492581": "Schlage nach einem Film oder Serienfinale vor, was dieser Zuschauer am wahrscheinlichsten als Nächstes ansieht.",
   "m_00f6fcee6bc49a": "Füge Keyframes und Bewegungsvorlagen in der Zeitleiste hinzu.",
   "m_00f87b1d3d1785": "Zuletzt geprüfte Wiedergabe: Auflösung, HDR, Dolby Vision und Atmos.",
-  "m_00f8b3e72e6a99": "Füge zuerst einen Usenet-Anbieter, Indexer, ein Debrid-Konto oder eine IPTV-Quelle hinzu.",
   "m_00f8d5b29aa241": "2–64 MiB für Detailseiten. Größere Fenster brauchen mehr Bandbreite; der Start hängt weiterhin von Quelle und Client ab.",
   "m_00f994bb4cd6e5": "Zusätzliches Download-Budget",
   "m_00fb3aa4cc9d8e": "Nicht interessiert",
@@ -4340,7 +4339,6 @@
   "m_0bc0ad01264b33": "Vorschau: {when}",
   "m_0bc15b08519e6e": "Während dieser Aufzeichnung hat keine App Ether kontaktiert. Du kannst die Aufzeichnung trotzdem abschließen. Das Paket enthält die Daten des Servers.",
   "m_0bc17c208310c3": "{app} aktiviert",
-  "m_0bc1f6fbce21c6": "Spiel einen Titel ab. Die Entscheidung erscheint hier.",
   "m_0bc2e85efe340d": "Meiste Einträge zuerst",
   "m_0bc3b6a7902e86": "Kinder",
   "m_0bc3df22ed5abf": "Keine Veröffentlichungen auf deinen Indexern gefunden.",
@@ -8948,7 +8946,6 @@
     "one": "{count} Eintrag angezeigt.",
     "other": "{count} Einträge angezeigt."
   },
-  "m_17f8b4a8533105": "Öffne eine Quelle, um ihren Tarifpreis einzutragen und die Streaming-Kosten zu sehen.",
   "m_17f8de80c50fb6": "Keine installierte Seite passt.",
   "m_17f9cff387f8a9": "Not added to Ether yet",
   "m_17f9e6e2faa1e1": "Füge ihn unten ein. Ether liest dieselben Dateien, sie müssen also auf diesem Server liegen.",

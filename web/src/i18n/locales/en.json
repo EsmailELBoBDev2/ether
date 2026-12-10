@@ -335,7 +335,6 @@
   "m_00f6f96a492581": "After a movie or finale, suggest what this viewer is most likely to watch next.",
   "m_00f6fcee6bc49a": "Add keyframes and motion presets in the timeline.",
   "m_00f87b1d3d1785": "Last verified playback: resolution, HDR, Dolby Vision and Atmos.",
-  "m_00f8b3e72e6a99": "Add a Usenet provider, indexer, debrid account or IPTV source first.",
   "m_00f8d5b29aa241": "2–64 MiB for detail pages. Larger windows use more bandwidth; startup still depends on the source and client.",
   "m_00f994bb4cd6e5": "Extra download budget",
   "m_00fb3aa4cc9d8e": "Not into it",
@@ -4344,7 +4343,6 @@
   "m_0bc0ad01264b33": "Preview: {when}",
   "m_0bc15b08519e6e": "No app has contacted Ether during this recording. You can still finish; the bundle will include the server's side.",
   "m_0bc17c208310c3": "{app} enabled",
-  "m_0bc1f6fbce21c6": "Play a title. The decision appears here.",
   "m_0bc2e85efe340d": "Most items first",
   "m_0bc3b6a7902e86": "Kids",
   "m_0bc3df22ed5abf": "No releases found on your indexers.",
@@ -8958,7 +8956,6 @@
     "one": "{count} entry shown.",
     "other": "{count} entries shown."
   },
-  "m_17f8b4a8533105": "Open a source to add its plan price and see what streaming costs.",
   "m_17f8de80c50fb6": "No installed site matches.",
   "m_17f9cff387f8a9": "Not added to Ether yet",
   "m_17f9e6e2faa1e1": "Paste it below. Ether reads the same files, so they must be on this server.",

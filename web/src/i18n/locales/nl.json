@@ -335,7 +335,6 @@
   "m_00f6f96a492581": "Stel na een film of finale voor wat deze kijker waarschijnlijk hierna wil kijken.",
   "m_00f6fcee6bc49a": "Voeg keyframes en bewegingspresets toe op de tijdlijn.",
   "m_00f87b1d3d1785": "Laatst geverifieerde weergave: resolutie, HDR, Dolby Vision en Atmos.",
-  "m_00f8b3e72e6a99": "Voeg eerst een Usenet-provider, indexer, debrid-account of IPTV-bron toe.",
   "m_00f8d5b29aa241": "2–64 MiB voor detailpagina's. Grotere vensters gebruiken meer bandbreedte; de opstarttijd hangt nog steeds af van de bron en de client.",
   "m_00f994bb4cd6e5": "Extra downloadbudget",
   "m_00fb3aa4cc9d8e": "Niet mijn ding",
@@ -4340,7 +4339,6 @@
   "m_0bc0ad01264b33": "Voorbeeld: {when}",
   "m_0bc15b08519e6e": "Geen enkele app heeft tijdens deze opname contact gemaakt met Ether. Je kunt de opname toch voltooien. Het pakket bevat de gegevens van de server.",
   "m_0bc17c208310c3": "{app} ingeschakeld",
-  "m_0bc1f6fbce21c6": "Speel een titel af. De keuze verschijnt hier.",
   "m_0bc2e85efe340d": "Meeste items eerst",
   "m_0bc3b6a7902e86": "Kinderen",
   "m_0bc3df22ed5abf": "Geen releases gevonden op je indexers.",
@@ -8948,7 +8946,6 @@
     "one": "{count} item getoond.",
     "other": "{count} items getoond."
   },
-  "m_17f8b4a8533105": "Open een bron om de abonnementsprijs toe te voegen en te zien wat streamen kost.",
   "m_17f8de80c50fb6": "Geen geïnstalleerde site gevonden.",
   "m_17f9cff387f8a9": "Not added to Ether yet",
   "m_17f9e6e2faa1e1": "Plak het hieronder. Ether leest dezelfde bestanden, dus ze moeten op deze server staan.",

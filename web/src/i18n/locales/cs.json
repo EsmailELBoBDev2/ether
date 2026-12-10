@@ -345,7 +345,6 @@
   "m_00f6f96a492581": "Po filmu nebo finále navrhnout, na co se tento divák nejspíš bude dívat dál.",
   "m_00f6fcee6bc49a": "Přidejte klíčové snímky a pohybové předvolby na časové ose.",
   "m_00f87b1d3d1785": "Naposledy ověřené přehrávání: rozlišení, HDR, Dolby Vision a Atmos.",
-  "m_00f8b3e72e6a99": "Nejprve přidejte poskytovatele Usenetu, indexer, účet debrid nebo zdroj IPTV.",
   "m_00f8d5b29aa241": "2–64 MiB pro stránky podrobností. Větší okna spotřebují více šířky pásma; rychlost spuštění stále závisí na zdroji a klientovi.",
   "m_00f994bb4cd6e5": "Dodatečný rozpočet stahování",
   "m_00fb3aa4cc9d8e": "Nezajímá ho to",
@@ -4536,7 +4535,6 @@
   "m_0bc0ad01264b33": "Náhled: {when}",
   "m_0bc15b08519e6e": "Během tohoto záznamu se k Etheru nepřipojila žádná aplikace. Přesto můžete záznam dokončit; balíček bude obsahovat údaje ze serveru.",
   "m_0bc17c208310c3": "{app} povoleno",
-  "m_0bc1f6fbce21c6": "Pusťte titul. Rozhodnutí se objeví tady.",
   "m_0bc2e85efe340d": "Nejvíce položek první",
   "m_0bc3b6a7902e86": "Dětský",
   "m_0bc3df22ed5abf": "Na vašich indexerech nebyla nalezena žádná vydání.",
@@ -9368,7 +9366,6 @@
     "many": "Zobrazeno {count} záznamu.",
     "other": "Zobrazeno {count} záznamů."
   },
-  "m_17f8b4a8533105": "Otevřete zdroj, přidejte cenu jeho tarifu a zjistěte, kolik streamování stojí.",
   "m_17f8de80c50fb6": "Žádný nainstalovaný web neodpovídá.",
   "m_17f9cff387f8a9": "Not added to Ether yet",
   "m_17f9e6e2faa1e1": "Vložte ho níže. Ether čte stejné soubory, takže musí být na tomto serveru.",

@@ -335,7 +335,6 @@
   "m_00f6f96a492581": "Ehdota elokuvan tai finaalin jälkeen, mitä tämä katselija todennäköisimmin katsoo seuraavaksi.",
   "m_00f6fcee6bc49a": "Lisää avainruutuja ja liike-esiasetuksia aikajanalla.",
   "m_00f87b1d3d1785": "Viimeksi varmistettu toisto: tarkkuus, HDR, Dolby Vision ja Atmos.",
-  "m_00f8b3e72e6a99": "Lisää ensin Usenet-palvelu, indeksoija, debrid-tili tai IPTV-lähde.",
   "m_00f8d5b29aa241": "2–64 MiB tietosivuille. Suuremmat ikkunat käyttävät enemmän kaistaa; käynnistys riippuu silti lähteestä ja asiakkaasta.",
   "m_00f994bb4cd6e5": "Lisälatausbudjetti",
   "m_00fb3aa4cc9d8e": "Ei kiinnosta",
@@ -4340,7 +4339,6 @@
   "m_0bc0ad01264b33": "Esikatselu: {when}",
   "m_0bc15b08519e6e": "Mikään sovellus ei ole ottanut yhteyttä Etheriin tämän tallennuksen aikana. Voit silti lopettaa tallennuksen. Paketti sisältää palvelimen tiedot.",
   "m_0bc17c208310c3": "{app} käytössä",
-  "m_0bc1f6fbce21c6": "Toista teos. Päätös näkyy tässä.",
   "m_0bc2e85efe340d": "Eniten kohteita ensin",
   "m_0bc3b6a7902e86": "Lapset",
   "m_0bc3df22ed5abf": "Indeksoijistasi ei löytynyt julkaisuja.",
@@ -8948,7 +8946,6 @@
     "one": "{count} merkintä näytetty.",
     "other": "{count} merkintää näytetty."
   },
-  "m_17f8b4a8533105": "Avaa lähde lisätäksesi sen tilauksen hinnan ja nähdäksesi, mitä suoratoisto maksaa.",
   "m_17f8de80c50fb6": "Mikään asennettu sivusto ei vastaa.",
   "m_17f9cff387f8a9": "Not added to Ether yet",
   "m_17f9e6e2faa1e1": "Liitä se alle. Ether lukee samat tiedostot, joten niiden on oltava tällä palvelimella.",

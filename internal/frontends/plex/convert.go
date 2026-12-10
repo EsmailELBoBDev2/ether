@@ -972,7 +972,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		// Queue and batch requests can follow a detail picker. Preserve
 		// the issued order when those requests refer to the same item.
 		keepMenu := pin.frozen || pr.versionFlowKey == t.Key || batchDetail
-		if withStreams && keepMenu && pin.configured && len(pin.variants) > 0 {
+		// A new file-check request after Stop must see the resume source.
+		// A still-frozen Play flow continues to use its admitted menu.
+		if withStreams && keepMenu && (!req.ResumePlayback || pin.frozen) && pin.configured && len(pin.variants) > 0 {
 			versions = pin.variants
 			// Release choices follow the configured slots. Trim only their
 			// suffix if the owner revoked access during a pinned menu flow.

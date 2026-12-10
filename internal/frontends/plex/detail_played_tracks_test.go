@@ -389,6 +389,8 @@ func TestDetailKeepsPlayedReleaseTracksWhenSearchFails(t *testing.T) {
 
 func TestEpisodeDetailsShowTheAudioThatResumes(t *testing.T) {
 	x := newPlayedLab(t, 0, playedLowBitrate)
+	transcoder := &deliveryTranscoder{fakeTranscoder: x.f.trans}
+	x.f.srv.setTranscoder(transcoder)
 	x.title = bbE1
 	x.title.Runtime = 45 * time.Minute
 	x.f.catalog.titles[x.title.Key] = x.title
@@ -415,7 +417,7 @@ func TestEpisodeDetailsShowTheAudioThatResumes(t *testing.T) {
 			t.Fatalf("start: %d %s", start.Code, start.Body.String())
 		}
 		segment := x.request(t, "/video/:/transcode/universal/session/"+session+"/base/00000.ts", playedLAN)
-		if segment.Code != http.StatusOK || !strings.Contains(segment.Body.String(), "segment-") {
+		if segment.Code != http.StatusOK || !transcoder.delivered.Load() {
 			t.Fatalf("segment: %d %s", segment.Code, segment.Body.String())
 		}
 		x.f.trans.mu.Lock()
@@ -429,7 +431,11 @@ func TestEpisodeDetailsShowTheAudioThatResumes(t *testing.T) {
 		}
 	}
 	play("played-play", "0")
-	stop := x.request(t, "/:/timeline?state=stopped&ratingKey="+key+"&key="+path+"&time=120000&duration=2700000&session=played-play", playedLAN)
+	timeline := "/:/timeline?ratingKey=" + key + "&key=" + path + "&time=120000&duration=2700000&session=played-play"
+	if report := x.request(t, timeline+"&state=playing", playedLAN); report.Code != http.StatusOK {
+		t.Fatalf("playing timeline: %d %s", report.Code, report.Body.String())
+	}
+	stop := x.request(t, timeline+"&state=stopped", playedLAN)
 	if stop.Code != http.StatusOK {
 		t.Fatalf("timeline: %d %s", stop.Code, stop.Body.String())
 	}
@@ -439,7 +445,7 @@ func TestEpisodeDetailsShowTheAudioThatResumes(t *testing.T) {
 	if status, err := x.f.state.Get(context.Background(), ownerUser.ID, x.title.Key); err != nil || status.ViewOffset != 2*time.Minute {
 		t.Fatalf("saved position after stop: %+v, %v", status, err)
 	}
-	for _, query := range []string{"", "?includeMarkers=1&checkFiles=1"} {
+	for _, query := range []string{"?includeMarkers=1&checkFiles=1", ""} {
 		detail := x.request(t, path+query, playedLAN)
 		var result struct {
 			Episode struct {

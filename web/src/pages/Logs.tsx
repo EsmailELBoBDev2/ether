@@ -37,6 +37,7 @@ import { useDebouncedValue } from "../lib/hooks";
 import type { LogEntry, LogFacet } from "../lib/types";
 import { createStreamParser } from "../lib/stream";
 import { RecordProblem } from "./RecordProblem";
+import { filterChipClass } from "../lib/filter-chip";
 
 const LEVELS = localized(() => [
   { value: "", label: t("All") },
@@ -418,10 +419,7 @@ export default function Logs() {
           <Button
             size="sm"
             variant="ghost"
-            className={cn(
-              categories.length === 0 &&
-                "bg-primary-subtle text-primary ring-1 ring-inset ring-primary hover:bg-primary-subtle hover:text-primary",
-            )}
+            className={filterChipClass(categories.length === 0)}
             aria-pressed={categories.length === 0}
             onClick={() => setParam("category", "")}
           >
@@ -435,10 +433,7 @@ export default function Logs() {
               key={c}
               size="sm"
               variant="ghost"
-              className={cn(
-                categories.includes(c) &&
-                  "bg-primary-subtle text-primary ring-1 ring-inset ring-primary hover:bg-primary-subtle hover:text-primary",
-              )}
+              className={filterChipClass(categories.includes(c))}
               aria-pressed={categories.includes(c)}
               onClick={() => toggleCategory(c)}
             >

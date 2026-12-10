@@ -282,6 +282,7 @@ export function LibraryTabsSection({
     <>
       <Section
         title={t("Tabs")}
+        className="[&>div:first-child]:items-center [&>div:first-child>div:last-child]:max-w-full"
         actions={
           <>
             <StatusHelp

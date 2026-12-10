@@ -711,8 +711,8 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
   });
   return (
     <>
-      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
-        <div className="min-w-0 space-y-5">
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="min-w-0 space-y-6">
           {library.source !== "local-folders" ? (
             <TitlesComeFrom
               library={library}

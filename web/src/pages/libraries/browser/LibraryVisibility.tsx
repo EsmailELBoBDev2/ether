@@ -10,7 +10,7 @@ import { PluginBrowse } from "../PluginBrowse";
 import { librariesApi, type Library as PluginLibrary, type MediaKind } from "../api";
 import { Link } from "react-router-dom";
 import { CatalogBrowser } from "./Catalog";
-import { Button, Input, Select } from "@braedonsaunders/appkit-ui";
+import { Button, Input, Select, cn } from "@braedonsaunders/appkit-ui";
 import {
   CheckCircle2,
   Library,
@@ -27,7 +27,6 @@ import {
 import { useMemo, useState } from "react";
 import { Drawer } from "../../../components/Drawer";
 import { Artwork } from "../../../components/Artwork";
-import { Section } from "../../../components/layout";
 import { Segmented } from "../../../components/fields";
 import { t, tn } from "../../../i18n";
 import { apiFetch } from "../../../lib/api";
@@ -467,24 +466,27 @@ export function RulesPanel({
               </p>
             </section>
           ) : null}
-          <Section bodyClassName="px-5 py-4">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-fg">
-              <Library className="shrink-0 text-primary" size={18} aria-hidden />
-              {preview.loading && !preview.data
-                ? t("Loading titles…")
-                : libraryId
-                  ? tn(
-                      preview.data?.total ?? 0,
-                      "{count} title in this library",
-                      "{count} titles in this library",
-                    )
-                  : tn(
-                      preview.data?.total ?? 0,
-                      "{count} title in your catalog",
-                      "{count} titles in your catalog",
-                    )}
-            </h2>
-          </Section>
+          <div
+            className={cn(
+              "flex items-center rounded-xl border border-border bg-surface px-5 font-semibold",
+              libraryId ? "gap-2 py-4 text-sm text-fg" : "gap-3 py-5 text-lg",
+            )}
+          >
+            <Library className="shrink-0 text-primary" size={libraryId ? 18 : 24} aria-hidden />
+            {preview.loading && !preview.data
+              ? t("Loading titles…")
+              : libraryId
+                ? tn(
+                    preview.data?.total ?? 0,
+                    "{count} title in this library",
+                    "{count} titles in this library",
+                  )
+                : tn(
+                    preview.data?.total ?? 0,
+                    "{count} title in your catalog",
+                    "{count} titles in your catalog",
+                  )}
+          </div>
           <div className="ml-6 border-l-2 border-border pl-5 space-y-4">
             <ArrowDown className="text-fg-muted" size={20} aria-hidden />
             {!pluginLibrary ? (
@@ -617,7 +619,12 @@ export function RulesPanel({
               <Plus size={14} />
               {t("Add rule")}
             </Button>
-            <div className="space-y-1.5 rounded-xl border border-border bg-surface px-3.5 py-3">
+            <div
+              className={cn(
+                "space-y-1.5 rounded-xl border border-border px-3.5 py-3",
+                libraryId ? "bg-surface" : "bg-surface-alt",
+              )}
+            >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span className="text-sm font-medium">{t("Titles not matched above")}</span>
                 <Segmented

@@ -30,7 +30,8 @@ import { useAsync } from "../../lib/hooks";
 import { titlePosterURL } from "../../lib/titles";
 import { PAGE_HOME } from "../../lib/pages";
 import { RowBody } from "../recommendations/RowVisuals";
-import { ViewerAppLogins } from "./ViewerAppLogins";
+import type { HubFrontendInfo } from "../apps/ConnectionHub";
+import { XtreamLogins } from "../apps/XtreamLogins";
 import { ViewerWatchlist } from "./sections/ViewerWatchlist";
 import { TasteView } from "./TasteView";
 import { ViewerDashboard } from "./ViewerDashboard";
@@ -66,7 +67,27 @@ export default function ViewerProfile() {
     ? search.get("list")!
     : "watchlist";
   const signIn = search.get("signin");
-  const signInTab = signIn === "sync" || signIn === "apps" ? signIn : "access";
+  const signInOpen = tab === "sign-in";
+  const loginApps = useAsync(
+    (signal) =>
+      signInOpen ? apiFetch<HubFrontendInfo[]>("/frontends", { signal }) : Promise.resolve([]),
+    [signInOpen],
+  );
+  const loginTabs = (loginApps.data ?? [])
+    .filter(
+      ({ descriptor, enabled }) =>
+        enabled &&
+        (descriptor.id === "xtream" ||
+          (descriptor.id.startsWith("plugin:") && descriptor.auth === "query_credentials")),
+    )
+    .map(({ descriptor }) => ({
+      key: descriptor.id,
+      label: t("{app} logins", {
+        app: descriptor.id === "xtream" ? t("IPTV") : descriptor.name || descriptor.id,
+      }),
+    }));
+  const activeLogin = loginTabs.find(({ key }) => key === signIn);
+  const signInTab = activeLogin?.key ?? (signIn === "sync" ? "sync" : "access");
 
   const viewer = useAsync<ViewerDetail | null>(() => api.viewer(id), [id]);
   const taste = useAsync(() => api.taste(id), [id]);
@@ -138,15 +159,13 @@ export default function ViewerProfile() {
                   ? t("Lists & alerts")
                   : null;
   const subTitle =
-    tab === "sign-in" && signInTab === "sync"
-      ? t("Connected accounts")
-      : tab === "sign-in" && signInTab === "apps"
-        ? t("App logins")
-        : tab === "lists" && listTab === "alerts"
-          ? t("Alerts")
-          : tab === "lists" && listTab === "hidden"
-            ? t("Not interested")
-            : null;
+    tab === "sign-in"
+      ? (activeLogin?.label ?? (signInTab === "sync" ? t("Connected accounts") : null))
+      : tab === "lists" && listTab === "alerts"
+        ? t("Alerts")
+        : tab === "lists" && listTab === "hidden"
+          ? t("Not interested")
+          : null;
   usePageTitle(activeViewer ? [t("Viewers"), viewerName(activeViewer), tabTitle, subTitle] : null);
   const setTab = (next: string) => navigate(`/viewers/${id}/${next}`);
   // Hooks run before the loading and error returns below.
@@ -294,13 +313,21 @@ export default function ViewerProfile() {
             tabs={[
               { key: "access", label: t("Access & devices") },
               { key: "sync", label: t("Connected accounts") },
-              { key: "apps", label: t("App logins") },
+              ...loginTabs,
             ]}
           />
+          {loginApps.error ? (
+            <ErrorPanel error={loginApps.error} onRetry={() => void loginApps.reload()} />
+          ) : null}
           {signInTab === "sync" ? (
             <ViewerAccountSync key={id} viewer={v} />
-          ) : signInTab === "apps" ? (
-            <ViewerAppLogins key={id} viewer={id} />
+          ) : activeLogin ? (
+            <XtreamLogins
+              key={`${id}:${activeLogin.key}`}
+              viewer={id}
+              surface={activeLogin.key}
+              title={activeLogin.label}
+            />
           ) : (
             <SignInMethods
               base={`/users/${id}`}

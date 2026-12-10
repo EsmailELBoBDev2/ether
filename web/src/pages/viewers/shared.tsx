@@ -392,6 +392,7 @@ export function StreamRulesFields({
                 />
               }
             />
+            {additionalLanguageRow}
           </>
         ) : null}
         {subtitles ? (
@@ -454,7 +455,6 @@ export function StreamRulesFields({
             />
           </>
         ) : null}
-        {additionalLanguageRow}
       </SettingsSection>
       {subtitles ? (
         <SettingsSection

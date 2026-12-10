@@ -9205,6 +9205,7 @@
   "m_1807e39cfaf95e": "Ordenadores y navegadores",
   "m_1807efac30bd23": "Temas e idiomas",
   "m_18082512b29f87": "Adelantar {title}",
+  "m_1808514dc5796e": "Deja de enviar nuevas transmisiones a este nodo.",
   "m_1808d9fcb4ae17": {
     "one": "{name} se movió al canal n.º {number}. Se desplazó {count} canal siguiente.",
     "many": "{name} se movió al canal n.º {number}. Se desplazaron {count} canales siguientes.",

@@ -145,33 +145,35 @@ function RuntimeObservation({
     !fresh || typeof v !== "boolean" ? t("Unknown") : v ? t("Yes") : t("No");
   const sampled = runtime && parseTime(runtime.runtimeSampledAt);
   return (
-    <dl className="min-w-0 max-w-64 space-y-1 whitespace-normal text-xs">
-      <div>
-        <dt className="text-fg-muted">{t("Serving existing work")}</dt>
-        <dd>{value(runtime?.readyExisting)}</dd>
-      </div>
-      <div>
-        <dt className="text-fg-muted">{t("Accepting new work")}</dt>
-        <dd>{value(runtime?.acceptingNew)}</dd>
-      </div>
-      <div>
-        <dt className="text-fg-muted">{t("Draining")}</dt>
-        <dd>{value(runtime?.draining)}</dd>
-      </div>
-      <div>
-        <dt className="text-fg-muted">{t("Runtime observed at")}</dt>
-        <dd>
-          {sampled ? (
-            <time dateTime={runtime!.runtimeSampledAt} title={formatDateTime(sampled)}>
-              {relativeTime(sampled, new Date(now))}
-            </time>
-          ) : (
-            t("Unknown")
-          )}
-        </dd>
-      </div>
+    <div className="space-y-2">
+      <dl className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-2 whitespace-normal text-xs">
+        <div>
+          <dt className="text-fg-muted">{t("Serving existing work")}</dt>
+          <dd>{value(runtime?.readyExisting)}</dd>
+        </div>
+        <div>
+          <dt className="text-fg-muted">{t("Accepting new work")}</dt>
+          <dd>{value(runtime?.acceptingNew)}</dd>
+        </div>
+        <div>
+          <dt className="text-fg-muted">{t("Draining")}</dt>
+          <dd>{value(runtime?.draining)}</dd>
+        </div>
+        <div>
+          <dt className="text-fg-muted">{t("Runtime observed at")}</dt>
+          <dd>
+            {sampled ? (
+              <time dateTime={runtime!.runtimeSampledAt} title={formatDateTime(sampled)}>
+                {relativeTime(sampled, new Date(now))}
+              </time>
+            ) : (
+              t("Unknown")
+            )}
+          </dd>
+        </div>
+      </dl>
       {runtime && !fresh ? <Badge variant="warning">{t("Stale status")}</Badge> : null}
-    </dl>
+    </div>
   );
 }
 
@@ -970,9 +972,7 @@ function NodeControls({
         )}
         <SettingsRow
           title={t("New streams")}
-          description={t(
-            "Pausing keeps current streams playing, hands scheduled work to another node and removes this node from published connections. It resumes automatically after a server restart.",
-          )}
+          description={t("Stop sending new streams to this node.")}
           control={
             <Badge variant="outline">
               {fresh ? (c?.observed.draining ? t("Paused") : t("Not reported")) : t("Unknown")}
@@ -995,21 +995,24 @@ function NodeControls({
             ["hwAccel", t("Hardware acceleration")],
           ].map(([key, label]) => {
             const cap = c?.capabilities.find((x) => x.key === key);
+            const shared = cap?.scope === "fleet";
             return (
               <div key={key} className="py-2 text-sm">
                 <div className="flex justify-between gap-2">
                   <span>{label}</span>
                   <Badge variant="outline">
-                    {cap?.scope === "fleet" ? t("Shared settings") : t("Unavailable")}
+                    {shared ? t("Shared settings") : t("Unavailable")}
                   </Badge>
                 </div>
-                <p className="mt-1 break-words text-xs text-fg-muted">
-                  {cap?.reason === "restart_required"
-                    ? t("Restart required")
-                    : cap?.reason === "fleet_setting"
-                      ? t("Shared settings")
-                      : t("Remote controls are not available from this server.")}
-                </p>
+                {cap?.reason !== "fleet_setting" || !shared ? (
+                  <p className="mt-1 break-words text-xs text-fg-muted">
+                    {cap?.reason === "restart_required"
+                      ? t("Restart required")
+                      : cap?.reason === "fleet_setting"
+                        ? t("Shared settings")
+                        : t("Remote controls are not available from this server.")}
+                  </p>
+                ) : null}
               </div>
             );
           })}

@@ -9417,6 +9417,7 @@
   "m_1807e39cfaf95e": "Počítače a prohlížeče",
   "m_1807efac30bd23": "Témata a jazyky",
   "m_18082512b29f87": "Posunout {title} dříve",
+  "m_1808514dc5796e": "Přestat posílat nové streamy do tohoto uzlu.",
   "m_1808d9fcb4ae17": {
     "one": "Kanál {name} byl přesunut na číslo #{number}. {count} následující kanál se posunul.",
     "few": "Kanál {name} byl přesunut na číslo #{number}. {count} následující kanály se posunuly.",

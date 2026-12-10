@@ -8995,6 +8995,7 @@
   "m_1807e39cfaf95e": "Datamaskiner og nettlesere",
   "m_1807efac30bd23": "Temaer og språk",
   "m_18082512b29f87": "Flytt {title} tidligere",
+  "m_1808514dc5796e": "Slutt å sende nye strømmer til denne noden.",
   "m_1808d9fcb4ae17": {
     "one": "{name} flyttet til kanal #{number}. {count} påfølgende kanal ble forskjøvet.",
     "other": "{name} flyttet til kanal #{number}. {count} påfølgende kanaler ble forskjøvet."

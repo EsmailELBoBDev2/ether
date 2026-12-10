@@ -9205,6 +9205,7 @@
   "m_1807e39cfaf95e": "Ordinateurs et navigateurs",
   "m_1807efac30bd23": "Thèmes et langues",
   "m_18082512b29f87": "Avancer {title}",
+  "m_1808514dc5796e": "Arrêter d’envoyer de nouveaux flux à ce nœud.",
   "m_1808d9fcb4ae17": {
     "one": "{name} déplacée sur le canal n° {number}. {count} chaîne suivante décalée.",
     "many": "{name} déplacée sur le canal n° {number}. {count} chaînes suivantes décalées.",

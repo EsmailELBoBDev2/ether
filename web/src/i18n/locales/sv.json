@@ -8995,6 +8995,7 @@
   "m_1807e39cfaf95e": "Datorer och webbläsare",
   "m_1807efac30bd23": "Teman och språk",
   "m_18082512b29f87": "Flytta {title} tidigare",
+  "m_1808514dc5796e": "Sluta skicka nya strömmar till den här noden.",
   "m_1808d9fcb4ae17": {
     "one": "{name} flyttades till kanal #{number}. {count} efterföljande kanal sköts fram.",
     "other": "{name} flyttades till kanal #{number}. {count} efterföljande kanaler sköts fram."

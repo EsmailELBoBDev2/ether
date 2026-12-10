@@ -9417,6 +9417,7 @@
   "m_1807e39cfaf95e": "Komputery i przeglądarki",
   "m_1807efac30bd23": "Motywy i języki",
   "m_18082512b29f87": "Przesuń wcześniej: {title}",
+  "m_1808514dc5796e": "Przestań wysyłać nowe strumienie do tego węzła.",
   "m_1808d9fcb4ae17": {
     "one": "Kanał {name} przeniesiono na #{number}. Przesunięto {count} kolejny kanał.",
     "few": "Kanał {name} przeniesiono na #{number}. Przesunięto {count} kolejne kanały.",

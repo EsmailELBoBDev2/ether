@@ -9205,6 +9205,7 @@
   "m_1807e39cfaf95e": "Computer e browser",
   "m_1807efac30bd23": "Temi e lingue",
   "m_18082512b29f87": "Anticipa {title}",
+  "m_1808514dc5796e": "Interrompi l’invio di nuovi flussi a questo nodo.",
   "m_1808d9fcb4ae17": {
     "one": "{name} spostato al canale n. {number}. {count} canale successivo spostato.",
     "many": "{name} spostato al canale n. {number}. {count} canali successivi spostati.",

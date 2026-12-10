@@ -9005,6 +9005,7 @@
   "m_1807e39cfaf95e": "Computers & browsers",
   "m_1807efac30bd23": "Themes & languages",
   "m_18082512b29f87": "Move {title} earlier",
+  "m_1808514dc5796e": "Stop sending new streams to this node.",
   "m_1808d9fcb4ae17": {
     "one": "{name} moved to channel #{number}. {count} following channel shifted.",
     "other": "{name} moved to channel #{number}. {count} following channels shifted."

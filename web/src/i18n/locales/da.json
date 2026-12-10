@@ -8995,6 +8995,7 @@
   "m_1807e39cfaf95e": "Computere og browsere",
   "m_1807efac30bd23": "Temaer og sprog",
   "m_18082512b29f87": "Flyt {title} tidligere",
+  "m_1808514dc5796e": "Stop med at sende nye streams til denne node.",
   "m_1808d9fcb4ae17": {
     "one": "{name} flyttet til kanal #{number}. {count} efterfølgende kanal blev forskudt.",
     "other": "{name} flyttet til kanal #{number}. {count} efterfølgende kanaler blev forskudt."

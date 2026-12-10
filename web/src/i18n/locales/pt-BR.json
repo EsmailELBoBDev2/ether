@@ -9205,6 +9205,7 @@
   "m_1807e39cfaf95e": "Computadores e navegadores",
   "m_1807efac30bd23": "Temas e idiomas",
   "m_18082512b29f87": "Mover {title} para antes",
+  "m_1808514dc5796e": "Pare de enviar novas transmissões para este nó.",
   "m_1808d9fcb4ae17": {
     "one": "{name} movido para o canal #{number}. {count} canal seguinte foi deslocado.",
     "many": "{name} movido para o canal #{number}. {count} canais seguintes foram deslocados.",

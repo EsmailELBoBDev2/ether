@@ -153,6 +153,7 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 		i.discProblem(w, r, v, err)
 		return
 	}
+	i.projectDiscPreparationError(r, v, &s)
 	send(w, http.StatusOK, s)
 }
 
@@ -371,9 +372,8 @@ func (i *instance) discState(w http.ResponseWriter, r *http.Request) {
 	send(w, http.StatusOK, s)
 }
 
-// projectDiscPreparationError preserves the exact Vela error envelope that a
-// synchronous create used to return, but nests it in the terminal session
-// state so an existing long-poll can deliver the failure.
+// Vela exits its long poll on an ended session. It retries most HTTP errors,
+// so project terminal preparation failures into the session's error envelope.
 func (i *instance) projectDiscPreparationError(r *http.Request, v *frontend.Viewer, s *frontend.DiscSession) {
 	if s == nil || s.State.PreparationError == nil {
 		return
@@ -387,6 +387,30 @@ func (i *instance) projectDiscPreparationError(r *http.Request, v *frontend.View
 		envelope.Error = map[string]any{
 			"class": "transient", "code": "service_unavailable", "message": "service unavailable",
 			"retry": map[string]any{"allowed": false},
+		}
+	}
+	detail, ok := envelope.Error["detail"].(map[string]any)
+	if !ok {
+		detail = make(map[string]any)
+		if message, ok := envelope.Error["detail"].(string); ok && message != "" {
+			detail["message"] = message
+		}
+		envelope.Error["detail"] = detail
+	}
+	if _, ok := detail["reason"]; !ok {
+		switch {
+		case errors.Is(s.State.PreparationError, context.DeadlineExceeded):
+			detail["reason"] = "preparation_timeout"
+		case errors.Is(s.State.PreparationError, frontend.ErrDiscBackgroundUnavailable):
+			detail["reason"] = "menu_background_unavailable"
+		case errors.Is(s.State.PreparationError, frontend.ErrVideoTranscodingDisabled):
+			detail["reason"] = "video_conversion_disabled"
+		case envelope.Error["reason"] != nil:
+			detail["reason"] = envelope.Error["reason"]
+		case envelope.Error["code"] != "service_unavailable":
+			detail["reason"] = envelope.Error["code"]
+		default:
+			detail["reason"] = "disc_preparation_failed"
 		}
 	}
 	s.State.Error = envelope.Error
@@ -465,9 +489,13 @@ func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, v *fronte
 	case errors.Is(err, frontend.ErrDiscNeedsBDJ):
 		send(w, http.StatusForbidden, object{"error": object{
 			"class": "policy", "code": "feature_unavailable", "message": "this disc needs Blu-ray Java menus",
+			"detail": object{"reason": "bdj_runtime_missing"}, "retry": object{"allowed": false},
 		}})
 	case errors.Is(err, frontend.ErrDiscUnsupported):
-		i.unavailable(w, r)
+		send(w, http.StatusForbidden, object{"error": object{
+			"class": "policy", "code": "feature_unavailable", "message": "feature unavailable",
+			"detail": object{"reason": "disc_source_unsupported"}, "retry": object{"allowed": false},
+		}})
 	case errors.Is(err, frontend.ErrDiscInvalid):
 		problem(w, 400, "request", "invalid_request")
 	case errors.Is(err, frontend.ErrDiscViewerCapacity):

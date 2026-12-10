@@ -245,6 +245,7 @@ func TestAutoDevicePlaybackPrefersCompatibleAudio(t *testing.T) {
 			}
 			if tc.equalVideo {
 				releases[1].Name = "The.Signal.1999.1080p.BluRay.H264.AAC.5.1-GRP"
+				releases[1].Size = releases[0].Size - 200<<20
 			}
 			health := fakeHealth{}
 			if tc.badCopy {

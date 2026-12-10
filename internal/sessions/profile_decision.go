@@ -1341,15 +1341,17 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 	if err == nil && d.Reason == "remux for failover safety: health unverified" && b.deps.Logger != nil {
 		b.deps.Logger.Debug(d.Reason, "session", ps.ID)
 	}
+	if err == nil && d.Kind != core.DecisionDirectPlay && !d.AudioCopy && androidMediaBrowser(req.Caps) {
+		for _, delivery := range []string{"hls", "http"} {
+			if fallback, ok := b.mediaBrowserFallback(ps, req.Caps, req.Intent.Options, req.Intent.AllowTranscoding, delivery); ok {
+				return fallback, nil
+			}
+		}
+	}
 	// A profile that lists no direct-play and no transcoding formats declares
 	// nothing about playback (Findroid's "Direct play all"); the ordinary
 	// capability decision stands.
 	if err != nil || req.Caps.Profiles == nil || (req.Caps.Profiles.DirectPlay == nil && req.Caps.Profiles.Transcoding == nil) {
-		if err == nil && d.Kind != core.DecisionDirectPlay && !d.AudioCopy && androidMediaBrowser(req.Caps) {
-			if fallback, ok := b.mediaBrowserFallback(ps, req.Caps, req.Intent.Options, req.Intent.AllowTranscoding, "hls"); ok {
-				return fallback, nil
-			}
-		}
 		if err == nil && videoOff && decisionEncodesVideo(d, ps.Info) {
 			return core.Decision{}, &frontend.NoCompatiblePathError{
 				RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "video", Reasons: []string{reasonVideoTranscodingOff}}},

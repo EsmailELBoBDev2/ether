@@ -96,7 +96,7 @@
             "watched": "pass",
             "skip_intro": "pass",
             "subtitles": "pass",
-            "live_tv": "—",
+            "live_tv": "unsupported",
             "quick_connect": "unsupported"
           }
         },

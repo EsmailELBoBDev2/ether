@@ -155,6 +155,10 @@ jobs:
           - os: ubuntu-latest
             shard: app-migrations-2
           - os: ubuntu-latest
+            shard: app-migrations-collections
+          - os: ubuntu-latest
+            shard: app-migrations-personalize-viewer
+          - os: ubuntu-latest
             shard: app-3
           - os: ubuntu-latest
             shard: transcode-matroska
@@ -362,12 +366,19 @@ jobs:
               go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrismUpgradeCandidateMigrationFailures$'
               ;;
             app-migrations)
-              # The failure-injection matrix outgrew one 20-minute race shard.
-              # Split it by component, without dropping cases or raising timeouts.
-              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[a-m]'
+              # The two original shards took 19m23s and timed out at 20m
+              # in run 48547990097. Give the multi-version components their
+              # own runners and keep the same coverage and timeout.
+              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[a-m]' -skip '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^collections'
               ;;
             app-migrations-2)
-              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[n-z]'
+              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[n-z]' -skip '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$'
+              ;;
+            app-migrations-collections)
+              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^collections'
+              ;;
+            app-migrations-personalize-viewer)
+              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$'
               ;;
             app-3)
               go test -race -timeout 20m ./internal/app -run '^Test[^A-P]'
@@ -503,6 +514,20 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Cache pinned ffmpeg
+        if: matrix.package == 'app'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/ffmpeg/linux-amd64
+          key: ffmpeg-linux-amd64-${{ hashFiles('packaging/ffmpeg.lock.json') }}
+      - name: Stage pinned ffmpeg/ffprobe
+        if: matrix.package == 'app'
+        run: |
+          bash scripts/fetch-ffmpeg.sh linux-amd64
+          staged="$GITHUB_WORKSPACE/dist/ffmpeg/linux-amd64"
+          "$staged/ffmpeg" -hide_banner -version
+          "$staged/ffprobe" -hide_banner -version
+          echo "$staged" >> "$GITHUB_PATH"
       - name: Test with PostgreSQL
         env:
           CGO_ENABLED: "0"

@@ -167,7 +167,7 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 					if caps.Code != 200 || json.Unmarshal(caps.Body.Bytes(), &discovery) != nil || discovery.Installation == "" {
 						t.Fatalf("caps %d %s", caps.Code, caps.Body.String())
 					}
-					raw, _ := json.Marshal(map[string]any{"protocol_version": 3, "file_id": offer.ID, "installation_id": discovery.Installation, "playback_attempt_id": "attempt"})
+					raw, _ := json.Marshal(map[string]any{"protocol_version": 3, "file_id": offer.ID, "installation_id": discovery.Installation, "playback_attempt_id": "attempt", "allow_alternate_versions": false})
 					result := make(chan *httptest.ResponseRecorder, 1)
 					go func() { result <- request("POST", "/api/v2/playback/start", string(raw)) }()
 					resumed := false

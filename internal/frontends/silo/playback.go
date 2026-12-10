@@ -70,6 +70,7 @@ type startRequest struct {
 	} `json:"client_playback_context"`
 	Features         []string `json:"client_features"`
 	FileID           string   `json:"file_id"`
+	AllowAlternates  *bool    `json:"allow_alternate_versions"`
 	ProfileID        string   `json:"profile_id"`
 	InstallationID   string   `json:"installation_id"`
 	Attempt          string   `json:"playback_attempt_id"`
@@ -251,7 +252,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		b.Position = float64(pos) / float64(time.Second)
 	}
 	// The playback start is the viewer pressing Play.
-	plan, err := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Viewer: v, Device: d, Protocol: "silo", Item: key, Channel: channel, Version: versionHandle, ListedRelease: offer.Target.ListedRelease, DetailSource: offer.Target.DetailSource, ExpectedSourceETag: offer.Target.ETag, Caps: cap.Client, Intent: frontend.PlayIntent{ExactVersion: versionHandle != "", AllowVersionFallback: true, Options: options, AllowTranscoding: &hls, AudioOrdinal: b.Audio, SubtitleOrdinal: b.Subtitle, Position: pos, PlaybackID: b.Attempt, ClientSessionID: b.InstallationID, DeclaredCaps: channel == "" && len(videoCodecs) > 0, ViewerPlay: true}})
+	plan, err := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Viewer: v, Device: d, Protocol: "silo", Item: key, Channel: channel, Version: versionHandle, ListedRelease: offer.Target.ListedRelease, DetailSource: offer.Target.DetailSource, ExpectedSourceETag: offer.Target.ETag, Caps: cap.Client, Intent: frontend.PlayIntent{ExactVersion: versionHandle != "", AllowVersionFallback: true, KeepVersion: b.AllowAlternates != nil && !*b.AllowAlternates, Options: options, AllowTranscoding: &hls, AudioOrdinal: b.Audio, SubtitleOrdinal: b.Subtitle, Position: pos, PlaybackID: b.Attempt, ClientSessionID: b.InstallationID, DeclaredCaps: channel == "" && len(videoCodecs) > 0, ViewerPlay: true}})
 	if err != nil {
 		if writePlaybackSourceProblem(w, err, r.Header.Get("Accept-Language")) {
 			return

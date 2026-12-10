@@ -1104,10 +1104,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			prepareCtx = core.WithExactReleaseChoice(prepareCtx, chosen.Release)
 		}
 		ps, err = b.prepareSurface(prepareCtx, playback, v, req.Item, req.Caps, release, prepareExact)
-		// Silo's file IDs describe specific copies. Unresolved slots can
-		// still choose a release, but a failed concrete pick stays failed.
-		allowCopyRetry := req.Protocol != "silo" || core.IsExplicitVersionSlotSelector(release)
-		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && allowCopyRetry && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
+		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && !req.Intent.KeepVersion && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
 			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))
 			audio := ""
 			if track, _ := selectedOfferedAudio(&req.Intent, offered.Info); track != nil {

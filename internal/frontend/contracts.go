@@ -1268,6 +1268,9 @@ type PlayIntent struct {
 	// version handle even after it leaves the current list, and try another
 	// copy of the same version when the selected copy cannot open.
 	AllowVersionFallback bool
+	// KeepVersion disallows a substitute copy while still permitting lookup
+	// of a previously issued handle.
+	KeepVersion bool
 	// AutoVersion marks an ExactVersion handle that Auto chose rather than
 	// the viewer: it opens that release, then fails over like Auto.
 	AutoVersion bool

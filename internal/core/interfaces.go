@@ -1113,9 +1113,12 @@ type StreamInfo struct {
 	ChromaLocation     string   `json:"chromaLocation,omitempty"`
 	CodedHeight        int      `json:"codedHeight,omitempty"`
 	CodecTag           string   `json:"codecTag,omitempty"`
-	TimeBase           string   `json:"timeBase,omitempty"`
-	NALLengthSize      *int     `json:"nalLengthSize,omitempty"`
-	ReferenceFrames    *int     `json:"referenceFrames,omitempty"`
+	// PreviewDecoderConfig is the native MP4 avcC or hvcC record, kept
+	// in memory for decoding exact sync samples without reopening the moov.
+	PreviewDecoderConfig string `json:"-"`
+	TimeBase             string `json:"timeBase,omitempty"`
+	NALLengthSize        *int   `json:"nalLengthSize,omitempty"`
+	ReferenceFrames      *int   `json:"referenceFrames,omitempty"`
 	// VideoDelay is ffprobe's has_b_frames: the decoder's frame reorder
 	// delay. Nil when the probe did not report it.
 	VideoDelay       *int   `json:"videoDelay,omitempty"`

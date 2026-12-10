@@ -707,7 +707,7 @@ func TestKeyframesPublishedInBackground(t *testing.T) {
 }
 
 func TestKeyframeOffsetAtSnapsToKeyframe(t *testing.T) {
-	m := TimeMap{Size: 1000, Duration: 100 * time.Second, Points: []IndexPoint{{0, 0}, {500, 20 * time.Second}, {900, 80 * time.Second}}}
+	m := TimeMap{Size: 1000, Duration: 100 * time.Second, Points: []IndexPoint{{0, 0, 0}, {500, 20 * time.Second, 0}, {900, 80 * time.Second, 0}}}
 	if got := m.KeyframeOffsetAt(50 * time.Second); got != 500 {
 		t.Fatalf("snap = %d, want 500", got)
 	}

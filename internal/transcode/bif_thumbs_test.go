@@ -664,6 +664,8 @@ func TestPreviewDemandPersistsOnlyRequestedWindow(t *testing.T) {
 	if _, ok := store.TrickplayFrame(source.ReleaseID, 0); ok {
 		t.Fatal("unrequested minute has a JPEG")
 	}
+	store.SetTrickplayFallback(source.ReleaseID, fakeJPEG(10, 10))
+	store.persistPreview(source.ReleaseID, false)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -674,6 +676,9 @@ func TestPreviewDemandPersistsOnlyRequestedWindow(t *testing.T) {
 	reopened.wg.Wait()
 	if _, ok := reopened.TrickplayFrame(source.ReleaseID, time.Minute); !ok || len(runner.commands) != 2 {
 		t.Fatal("preview replay did not reuse the durable JPEG")
+	}
+	if _, ok := reopened.TrickplayFrame(source.ReleaseID, 0); ok {
+		t.Fatal("fallback still was restored as a generated preview")
 	}
 	reopened.SetPreviewEnabled(false)
 	reopened.RequestTrickplay(ctx, source)
@@ -730,7 +735,7 @@ func TestPreviewDemandRebuildsPreviewsFromBeforeSeekFix(t *testing.T) {
 	}
 	// Give the stored file the name it had before.
 	key := source.ReleaseID
-	if store.previewFile(key) != stored[0] {
+	if store.previewFile(key, false) != stored[0] {
 		t.Fatal("stored preview not named after the release")
 	}
 	old := filepath.Join(dir, fmt.Sprintf("%x.bif", sha256.Sum256([]byte(key))))

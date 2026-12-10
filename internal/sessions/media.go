@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -1148,10 +1149,15 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		http.NotFound(w, r)
 		return
 	}
-	if item := r.URL.Query().Get(frontend.MediaBrowserHLSItemParam); item != "" && (protocol == "jellyfin" || protocol == "emby") {
-		if !mediaBrowserHLSItemMatches(s.public, item) {
-			http.NotFound(w, r)
-			return
+	if protocol == "jellyfin" || protocol == "emby" {
+		query := r.URL.Query()
+		if item := query.Get(frontend.MediaBrowserHLSItemParam); item != "" {
+			peer, _ := netip.ParseAddr(s.caps.ClientIP)
+			if !mediaBrowserHLSItemMatches(s.public, item) ||
+				peer.IsValid() && peer.Unmap().String() != query.Get(frontend.MediaBrowserHLSPeerParam) {
+				http.NotFound(w, r)
+				return
+			}
 		}
 	}
 	if access != nil && (access.Owner || access.Viewer == nil || access.Viewer.ID != s.public.ViewerID || access.Protocol == "" || access.Device.ID == "" || access.Device.ID != s.public.Device.ID) {

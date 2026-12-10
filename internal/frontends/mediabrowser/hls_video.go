@@ -106,8 +106,10 @@ func (i *instance) serveVideoHLS(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// Carry the item through the broker's existing media delivery hop.
+	// Carry the item and verified peer through the broker's media delivery hop.
 	query.Set(frontend.MediaBrowserHLSItemParam, r.PathValue("id"))
+	peer, _ := frontend.ClientIP(i.identityContext(r))
+	query.Set(frontend.MediaBrowserHLSPeerParam, peer.Unmap().String())
 	forward := r.Clone(r.Context())
 	forward.URL.Path = "/sessions/media/" + session + "/" + grant + "/" + resource
 	forward.URL.RawPath = ""

@@ -1,5 +1,8 @@
 package frontend
 
-// MediaBrowserHLSItemParam carries the video alias item to the broker,
-// including when the session media is delivered by another node.
-const MediaBrowserHLSItemParam = "EtherHLSItem"
+// The MediaBrowser adapter supplies these values when forwarding an HLS
+// video alias to the broker, including delivery through a peer node.
+const (
+	MediaBrowserHLSItemParam = "EtherHLSItem"
+	MediaBrowserHLSPeerParam = "EtherHLSPeer"
+)

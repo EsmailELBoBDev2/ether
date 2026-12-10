@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -324,6 +325,9 @@ func TestSwiftfinLiveTVSequenceIPTVAndVirtual(t *testing.T) {
 	}}
 	capBuilder := frontendtest.Capabilities{BuildFunc: func(ctx context.Context, req frontend.CapabilityRequest) (frontend.CapabilityResult, error) {
 		c, e := (caps.Builder{}).Build(ctx, req.Device, req.Profile, req.ProtocolInfo, req.UserAgent)
+		if ip, ok := frontend.ClientIP(ctx); ok {
+			c.ClientIP = ip.String()
+		}
 		return frontend.CapabilityResult{Client: c}, e
 	}}
 
@@ -350,6 +354,10 @@ func TestSwiftfinLiveTVSequenceIPTVAndVirtual(t *testing.T) {
 			LiveTV:       liveFacade,
 			Sessions:     sessions.BindSurface(broker, proto),
 			Capabilities: capBuilder,
+			ClientIP: func(r *http.Request) (netip.Addr, bool) {
+				peer, err := netip.ParseAddrPort(r.RemoteAddr)
+				return peer.Addr(), err == nil
+			},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -476,6 +484,14 @@ func TestSwiftfinLiveTVSequenceIPTVAndVirtual(t *testing.T) {
 				wrongItem := strings.Replace(segmentURL.RequestURI(), "/Videos/"+channelGUID+"/", "/Videos/unknown/", 1)
 				if w := requestPath("GET", wrongItem, "", false); w.Code != http.StatusNotFound {
 					t.Fatalf("wrong item accepted: %d", w.Code)
+				}
+				otherPeer := httptest.NewRequest("GET", segmentURL.RequestURI(), nil)
+				otherPeer.RemoteAddr = "198.51.100.40:1234"
+				otherPeer.Header.Set("X-Forwarded-For", "192.0.2.1")
+				peerW := httptest.NewRecorder()
+				inst.Handler().ServeHTTP(peerW, otherPeer)
+				if peerW.Code != http.StatusNotFound {
+					t.Fatalf("wrong peer accepted: %d", peerW.Code)
 				}
 				segW := requestPath("GET", segmentURL.RequestURI(), "", false)
 				if segW.Code != 200 || !strings.HasPrefix(segW.Body.String(), tcChan.wantSeg) {

@@ -323,11 +323,23 @@ func verifyPrismMigrationFailure(t *testing.T, dialect store.Dialect, target str
 		db = newPostgresSchema(t, dsn)
 		applyDelivered9503(t, db, dialect)
 		seedDeliveredRows(t, db)
-	} else {
+	} else if target == "" {
 		dir := t.TempDir()
 		buildDeliveredDB(t, dir, nil)
 		db = openSQLiteRW(t, filepath.Join(dir, "ether.db"))
 		defer db.Close()
+	} else {
+		// Candidate cases test SQL rollback and retry. A private in-memory
+		// database preserves those semantics without flushing a file per
+		// migration commit. The final-step case still uses a disk database.
+		var err error
+		db, err = sql.Open("sqlite", "file::memory:?_pragma=foreign_keys(1)&_pragma=temp_store(MEMORY)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxOpenConns(1)
+		defer db.Close()
+		populateDeliveredSQLite(t, db, nil)
 	}
 	before := captureUpgradeTables(t, db, dialect)
 	applied, err := store.AppliedMigrations(ctx, db)

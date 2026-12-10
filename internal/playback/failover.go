@@ -537,7 +537,15 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	continuing := false
 	var continuation *core.ValidationContinuation
 	var verifiedAlternates map[string][]byte
-	for attempt := 0; !capFallbackAttempted && (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
+	for attempt := 0; (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
+		if capFallbackAttempted {
+			alternates = slices.DeleteFunc(slices.Clone(alternates), func(alt core.Release) bool {
+				return len(verifiedAlternates[alt.ID]) == 0
+			})
+			if len(alternates) == 0 {
+				break
+			}
+		}
 		alternates = s.orderFallbackQuality(alternates)
 		alternateCtx := context.WithValue(openCtx, verifiedAlternatesKey{}, verifiedAlternates)
 		if len(verifiedAlternates) > 0 && auto {
@@ -553,7 +561,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				}
 			})
 		}
-		if res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
+		if !capFallbackAttempted && res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
 			localAlternate := auto && slices.ContainsFunc(alternates, func(r core.Release) bool {
 				return r.GrantedLocalFile() && !slices.Contains(tried, r.ID)
 			})
@@ -639,7 +647,14 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				resolveCtx = core.WithRankedCandidatePool(resolveCtx, func(pool core.RankedCandidatePool) { rankedPool = pool })
 			}
 			evidence.exhausted = false
-			res, err = m.nextResolutionTracking(resolveCtx, s, &tried, audioRejected, alternates, searchAllAlternates)
+			mode := searchAllAlternates
+			if capFallbackAttempted {
+				mode = searchKnownAlternates
+			}
+			res, err = m.nextResolutionTracking(resolveCtx, s, &tried, audioRejected, alternates, mode)
+			if capFallbackAttempted && err != nil {
+				break
+			}
 			continuing, continuation = false, nil
 			if err == nil && rankedPool.Revision != "" {
 				searchScope, searchScopeOK = m.audioFallbackScope(s, wanted)
@@ -735,7 +750,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		if len(res.VerifiedAlternates) > 0 {
 			verifiedAlternates = res.VerifiedAlternates
 		}
-		capFallbackAttempted = res.ValidationFallback
+		capFallbackAttempted = capFallbackAttempted || res.ValidationFallback
 		if s.caps.BroadcastReadyRelease != "" && cached == nil {
 			cached = m.persistedProbe(ctx, s.ident.userID, s.ident.key, res.Release.ID, res.NZB)
 		}
@@ -1305,6 +1320,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				QualityFallback: altFallback,
 				Title:           s.ident.key,
 				Release:         alt,
+				HealthVerified:  len(verifiedAlternate(ctx, alt)) > 0,
 				NZB:             nzb,
 				Alternates:      slices.Clone(alternates[i+1:]),
 				ResolvedAt:      m.now(),

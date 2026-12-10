@@ -396,7 +396,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				results <- initialRaceResult{alt: alt, err: err, fetch: true}
 				return
 			}
-			res := &core.Resolution{VersionSelector: altSel, QualityFallback: altFallback, Title: s.ident.key, Release: alt, NZB: nzb, ResolvedAt: m.now()}
+			res := &core.Resolution{VersionSelector: altSel, QualityFallback: altFallback, Title: s.ident.key, Release: alt, NZB: nzb, HealthVerified: len(verifiedAlternate(rctx, alt)) > 0, ResolvedAt: m.now()}
 			if len(res.NZB) > 0 {
 				res.Release.SourceHash = fmt.Sprintf("%x", sha256.Sum256(res.NZB))
 			}

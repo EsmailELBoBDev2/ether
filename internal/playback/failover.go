@@ -668,11 +668,11 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					Message: "Release search failed",
 					Detail:  OwnerError(err),
 				})
-				if s.exact && errors.Is(err, core.ErrNotCached) && !errors.Is(err, core.ErrDownloadQueued) &&
+				if s.exact && !core.DiscNavigation(ctx) && errors.Is(err, core.ErrNotCached) && !errors.Is(err, core.ErrDownloadQueued) &&
 					!errors.Is(err, core.ErrDownloadRefused) && !errors.Is(err, core.ErrDownloadLimit) {
 					return nil, &core.PickedVersionError{Uncached: true}
 				}
-				if s.offer.Release.ID != "" && !errors.Is(err, core.ErrNotCached) && (errors.Is(err, core.ErrVersionUnavailable) || errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrMoreCandidates)) {
+				if s.offer.Release.ID != "" && !core.DiscNavigation(ctx) && !errors.Is(err, core.ErrNotCached) && (errors.Is(err, core.ErrVersionUnavailable) || errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrMoreCandidates)) {
 					return nil, s.offer.Unavailable()
 				}
 				var pinErr *core.PinnedReleaseError

@@ -862,6 +862,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			if core.IsAutoVersionSelector(release) || core.IsExplicitVersionSlotSelector(release) {
 				item, release, err = h.resolveRecord(ctx, scope, req.Version)
 			} else {
+				discAttempt.release = release
 				// Disc discovery is authoritative for concrete disc handles. The
 				// normal version snapshot may omit backups still being discovered.
 				offers, offerErr := b.deps.DiscVariants(ctx, v, title, req.Caps, release, nil)
@@ -870,7 +871,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 				}
 				chosen = firstDiscOffer(offers, release)
 				if chosen == nil {
-					return frontend.PlayPlan{}, core.ErrVersionUnavailable
+					return frontend.PlayPlan{}, core.ErrSourceUnavailable
 				}
 			}
 		}
@@ -1216,7 +1217,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			b.releasePlanSource(ps.ID, pinned)
 		}
 	}()
-	if !selectedDisc {
+	if !selectedDisc && !discStart {
 		b.rememberDiscTitle(v.ID, req.Item, ps.Source, ps.SourceReleaseID())
 	}
 	if attempt, ok := ctx.Value(discOpenKey{}).(*discOpenAttempt); ok {

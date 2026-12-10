@@ -165,7 +165,6 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 			format = m.DiscMenus().Engine(start)
 		}
 		discReleaseID = ps.SourceReleaseID()
-		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source, discReleaseID)
 		if format == disc.BDJ {
 			if err := authorizeBDJ(); err != nil {
 				_ = media.Close()
@@ -187,6 +186,7 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 			return disc.ErrMenuResourcesMissing
 		}
 
+		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source, discReleaseID)
 		return errDiscSourceCaptured
 	}
 	attempt = &discOpenAttempt{capture: capture, excluded: slices.Clone(excluded)}
@@ -210,7 +210,13 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 			break
 		}
 		lastErr = err
-		if _, _, seconds := frontend.PlaybackPending(err); seconds > 0 {
+		_, _, seconds := frontend.PlaybackPending(err)
+		if attempt.release != "" && (seconds > 0 || errors.Is(err, core.ErrSourceUnavailable) ||
+			errors.Is(err, core.ErrVersionUnavailable) || errors.Is(err, core.ErrNotAvailable) ||
+			errors.Is(err, disc.ErrUnsupported) || errors.Is(err, disc.ErrMenuResourcesMissing)) {
+			b.forgetDiscOffer(req.Viewer.ID, req.Item, attempt.release)
+		}
+		if seconds > 0 {
 			return frontend.DiscSource{}, err
 		}
 		if errors.Is(err, disc.ErrMenuResourcesMissing) {
@@ -234,6 +240,10 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 		}
 		if openCtx.Err() != nil && !errors.Is(lastErr, context.Canceled) && !errors.Is(lastErr, context.DeadlineExceeded) {
 			lastErr = errors.Join(lastErr, openCtx.Err())
+		}
+
+		if errors.Is(lastErr, core.ErrVersionUnavailable) {
+			lastErr = core.ErrSourceUnavailable
 		}
 		return frontend.DiscSource{}, fmt.Errorf("no disc candidate opened after %d attempt(s): %w", attempted, lastErr)
 	}
@@ -920,7 +930,20 @@ func (b *Broker) CachedDisc(viewer int64, item frontend.RatingKey) (string, disc
 	return entry.menus.Format, entry.menus.FirstPlay
 }
 
+func (b *Broker) forgetDiscOffer(viewer int64, item core.RatingKey, release string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := discReleaseKey{viewer: viewer, item: item, release: release}
+	if facts, ok := b.discReleaseFacts[key]; ok && facts.menus.Engine("topMenu") != disc.BDJ && facts.menus.Engine("firstPlay") != disc.BDJ {
+		delete(b.discReleaseFacts, key)
+	}
+}
+
 func (b *Broker) CachedDiscRelease(viewer int64, item frontend.RatingKey, release string) (string, disc.DiscFormat) {
+	return b.CachedDiscStart(viewer, item, release, "topMenu")
+}
+
+func (b *Broker) CachedDiscStart(viewer int64, item frontend.RatingKey, release, start string) (string, disc.DiscFormat) {
 	b.mu.Lock()
 	key := discReleaseKey{viewer: viewer, item: item, release: release}
 	bdjUntil := b.discBDJ[key]
@@ -932,7 +955,7 @@ func (b *Broker) CachedDiscRelease(viewer int64, item frontend.RatingKey, releas
 	if !entry.until.After(b.deps.Now()) {
 		return "", ""
 	}
-	return entry.menus.Format, entry.menus.Engine("topMenu")
+	return entry.menus.Format, entry.menus.Engine(start)
 }
 
 func (b *Broker) AuthorizeDisc(ctx context.Context, req frontend.PlanRequest) error {

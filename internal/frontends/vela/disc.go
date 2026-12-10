@@ -98,6 +98,21 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 	}
 	req.FormatHint = i.discSessionFormatHint(r.Context(), v, dev, item, req.VersionID, declared.Client)
 	s, err := i.discs.Create(r.Context(), owner, req, func(ctx, lifetime context.Context) (frontend.DiscBinding, error) {
+		if !slices.Contains(i.discs.Feature().Formats, frontend.DiscBDJ) {
+			if cache, ok := i.discSources.(interface {
+				CachedDiscStart(int64, frontend.RatingKey, string, string) (string, frontend.DiscFormat)
+			}); ok {
+				release := i.discVersionTarget(ctx, v, dev, item, req.VersionID, declared.Client)
+				if release != "" {
+					if _, engine := cache.CachedDiscStart(v.ID, item, release, req.Start); engine == frontend.DiscBDJ {
+						if err := i.authorizeDisc(ctx, v, dev, item, declared.Client); err != nil {
+							return frontend.DiscBinding{}, err
+						}
+						return frontend.DiscBinding{}, frontend.ErrDiscNeedsBDJ
+					}
+				}
+			}
+		}
 		intent := frontend.PlayIntent{ExactVersion: req.VersionID != "", DeclaredCaps: true,
 			Options: frontend.DecideOptions{
 				MaxWidth:         max(c.MaxWidth, 0),
@@ -166,12 +181,19 @@ func waitForDiscSource(ctx context.Context, open func() (frontend.DiscSource, er
 	const maxWait = 20 * time.Minute
 	deadline := time.NewTimer(maxWait)
 	defer deadline.Stop()
+	var pending error
 	for {
 		source, err := open()
 		_, _, seconds := frontend.PlaybackPending(err)
+		if seconds == 0 && pending != nil && (errors.Is(err, frontend.ErrVersionUnavailable) || errors.Is(err, frontend.ErrSourceUnavailable)) {
+			// A rediscovery miss says nothing about the download already queued.
+			err = pending
+			_, _, seconds = frontend.PlaybackPending(err)
+		}
 		if seconds == 0 {
 			return source, err
 		}
+		pending = err
 		if source.Close != nil {
 			source.Close()
 		}
@@ -188,41 +210,47 @@ func waitForDiscSource(ctx context.Context, open func() (frontend.DiscSource, er
 	}
 }
 
+func (i *instance) discVersionTarget(ctx context.Context, viewer *frontend.Viewer, dev frontend.Device, item frontend.RatingKey, version string, caps frontend.ClientCaps) string {
+	if viewer == nil || version == "" || i.host.VersionHandles == nil {
+		return ""
+	}
+	scope := frontend.VersionScope{Viewer: viewer, Device: dev, Protocol: "vela", Caps: caps}
+	lookup := i.host.VersionHandles.Resolve
+	if stored, ok := i.host.VersionHandles.(frontend.StoredVersionLookup); ok {
+		lookup = stored.LookupStoredVersion
+	}
+	target, err := lookup(ctx, scope, version)
+	if err != nil || target.Item != item {
+		return ""
+	}
+	return target.Release
+}
+
 func (i *instance) discSessionFormatHint(ctx context.Context, viewer *frontend.Viewer, dev frontend.Device, item frontend.RatingKey, version string, caps frontend.ClientCaps) frontend.DiscFormat {
 	cache, ok := i.discSources.(interface {
 		CachedDisc(int64, frontend.RatingKey) (string, frontend.DiscFormat)
 	})
-	if viewer != nil && version != "" && i.host.VersionHandles != nil {
-		scope := frontend.VersionScope{Viewer: viewer, Device: dev, Protocol: "vela", Caps: caps}
-		var target frontend.VersionTarget
-		var err error
-		if lookup, stored := i.host.VersionHandles.(frontend.StoredVersionLookup); stored {
-			target, err = lookup.LookupStoredVersion(ctx, scope, version)
-		} else {
-			target, err = i.host.VersionHandles.Resolve(ctx, scope, version)
-		}
-		if err == nil && target.Item == item && target.Release != "" {
-			if releaseCache, cached := i.discSources.(interface {
-				CachedDiscRelease(int64, frontend.RatingKey, string) (string, frontend.DiscFormat)
-			}); cached {
-				if format, engine := releaseCache.CachedDiscRelease(viewer.ID, item, target.Release); format != "" {
-					return discEngineFormat(format, engine)
-				}
+	if release := i.discVersionTarget(ctx, viewer, dev, item, version, caps); release != "" {
+		if releaseCache, cached := i.discSources.(interface {
+			CachedDiscRelease(int64, frontend.RatingKey, string) (string, frontend.DiscFormat)
+		}); cached {
+			if format, engine := releaseCache.CachedDiscRelease(viewer.ID, item, release); format != "" {
+				return discEngineFormat(format, engine)
 			}
-			// A freshly issued handle can precede layout discovery. Recover its
-			// declared disc format from the same bounded slots used to issue it,
-			// rather than inheriting an unrelated cached title-level offer.
-			if slots, available := i.host.Editions.(frontend.VersionSlots); available && i.host.Experience != nil {
-				if detail, detailErr := i.host.Experience.Item(frontend.WithColdDetail(ctx, item), frontend.ItemRequest{Viewer: viewer, Device: dev, Key: item}); detailErr == nil {
-					variants, slotErr := slots.VersionSlots(ctx, frontend.ResolveRequest{Title: &detail.Title, User: viewer, Client: caps}, frontend.MaxVariants, true)
-					if slotErr == nil {
-						for _, variant := range variants {
-							if variant.Release.ID != target.Release {
-								continue
-							}
-							if meta, menu := i.discVersionMeta(viewer.ID, item, variant); menu {
-								return discEngineFormat(meta.Format, meta.MenuFormat)
-							}
+		}
+		// A freshly issued handle can precede layout discovery. Recover its
+		// declared disc format from the same bounded slots used to issue it,
+		// rather than inheriting an unrelated cached title-level offer.
+		if slots, available := i.host.Editions.(frontend.VersionSlots); available && i.host.Experience != nil {
+			if detail, detailErr := i.host.Experience.Item(frontend.WithColdDetail(ctx, item), frontend.ItemRequest{Viewer: viewer, Device: dev, Key: item}); detailErr == nil {
+				variants, slotErr := slots.VersionSlots(ctx, frontend.ResolveRequest{Title: &detail.Title, User: viewer, Client: caps}, frontend.MaxVariants, true)
+				if slotErr == nil {
+					for _, variant := range variants {
+						if variant.Release.ID != release {
+							continue
+						}
+						if meta, menu := i.discVersionMeta(viewer.ID, item, variant); menu {
+							return discEngineFormat(meta.Format, meta.MenuFormat)
 						}
 					}
 				}
@@ -715,7 +743,8 @@ func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *fr
 		return
 	}
 	var selected frontend.TitleDisc
-	var selectedRelease, unverifiedRelease string
+	var selectedRelease string
+	var unverified frontend.ReleaseVariant
 	for _, variant := range variants {
 		meta, ok := i.discVersionMeta(viewer.ID, title.Key, variant)
 		if !ok {
@@ -724,11 +753,11 @@ func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *fr
 		if selectedRelease == "" || selected.Menus == "none" && meta.Menus != "none" {
 			selected, selectedRelease = meta, variant.Release.ID
 		}
-		if probe && unverifiedRelease == "" && meta.Format == "bluray" && meta.MenuFormat == "" &&
+		if probe && unverified.Release.ID == "" && meta.MenuFormat == "" &&
 			i.cachedDiscRelease(viewer.ID, title.Key, variant.Release.ID).Format == "" {
-			unverifiedRelease = variant.Release.ID
+			unverified = variant
 		}
-		if selected.Menus != "none" && (!probe || unverifiedRelease != "") {
+		if selected.Menus != "none" && (!probe || unverified.Release.ID != "") {
 			break
 		}
 	}
@@ -738,14 +767,14 @@ func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *fr
 	if selectedRelease != "" {
 		copies = append(copies, frontend.ReleaseVariant{ID: selectedRelease})
 	}
-	if unverifiedRelease != "" && unverifiedRelease != selectedRelease {
-		copies = append(copies, frontend.ReleaseVariant{ID: unverifiedRelease})
+	if unverified.Release.ID != "" && unverified.Release.ID != selectedRelease {
+		copies = append(copies, frontend.ReleaseVariant{ID: unverified.Release.ID})
 	}
 	handles := i.issueVersionHandles(r.Context(), scope, title.Key, copies)
 	if selected.VersionID = handles[selectedRelease]; selected.VersionID != "" {
 		result["disc"] = selected
 	}
-	if handle := handles[unverifiedRelease]; handle != "" {
+	if handle := handles[unverified.Release.ID]; handle != "" {
 		if warmer, ok := i.discSources.(interface {
 			PrewarmDisc(frontend.PlanRequest, string)
 		}); ok {
@@ -776,8 +805,6 @@ func (i *instance) discVersionMeta(viewer int64, item frontend.RatingKey, varian
 	meta := frontend.TitleDisc{Format: variant.DiscFormat, Menus: "none"}
 	if cached := i.cachedDiscRelease(viewer, item, variant.Release.ID); cached.Format != "" {
 		meta.Format, meta.MenuFormat = cached.Format, cached.MenuFormat
-	} else if variant.DiscFormat == "dvd" {
-		meta.MenuFormat = frontend.DiscDVD
 	}
 	if slices.Contains(i.discs.Feature().Formats, meta.MenuFormat) {
 		meta.Menus = "scene"

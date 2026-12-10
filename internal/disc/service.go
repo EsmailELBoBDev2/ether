@@ -350,7 +350,7 @@ func (s *Service) run(ss *session) {
 		if ss.ctx.Err() != nil {
 			return
 		}
-		ss.setState(DiscState{Mode: Ended, Reason: "error", Message: err.Error(), PreparationError: err})
+		ss.setPreparationResult(DiscState{Mode: Ended, Reason: "error", Message: err.Error(), PreparationError: err})
 		s.releaseResources(ss)
 		s.mu.Lock()
 		ss.admitted = false
@@ -462,11 +462,21 @@ func (s *Service) prepare(ss *session) (err error) {
 	if state.Mode == "" {
 		return ErrInvalid
 	}
-	ss.stateMu.Lock()
-	ss.value.Format = ss.mounted.Format
-	ss.stateMu.Unlock()
-	ss.setState(state)
+	ss.setPreparationResult(state)
 	return nil
+}
+
+func (ss *session) setPreparationResult(state DiscState) {
+	format := ss.mounted.Format
+	if errors.Is(state.PreparationError, ErrNeedsBDJ) {
+		format = BDJ
+	}
+	if format != "" {
+		ss.stateMu.Lock()
+		ss.value.Format = format
+		ss.stateMu.Unlock()
+	}
+	ss.setState(state)
 }
 
 func (s *Service) installBinding(ss *session, b Binding) {

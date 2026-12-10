@@ -139,6 +139,7 @@ type Images struct {
 	o             ImagesOptions
 	log           *slog.Logger
 	guardedClient *http.Client
+	urlRaster     *SVGRasterizer
 
 	mu           sync.Mutex
 	items        *lru.Cache[string, *memImage]
@@ -251,6 +252,7 @@ func NewImages(o ImagesOptions) *Images {
 		o:              o,
 		log:            o.Logger,
 		guardedClient:  guard.Client(o.HTTPClient),
+		urlRaster:      NewSVGRasterizer(),
 		items: lru.New(lru.Options[string, *memImage]{MaxCost: o.MemoryBytes, Cost: func(_ string, img *memImage) int64 {
 			return int64(len(img.data))
 		}}),
@@ -393,9 +395,17 @@ func (im *Images) GetURL(ctx context.Context, rawURL string) ([]byte, string, er
 }
 
 // GetUntrustedURL fetches a URL supplied by a remote feed, preventing it from
-// reaching private addresses or rebinding across redirects. Owner-configured
-// collection URLs continue to use GetURL and retain their existing behavior.
+// reaching private addresses or rebinding across redirects. SVGs are returned
+// as PNG after validation and rendering, including on cache hits.
 func (im *Images) GetUntrustedURL(ctx context.Context, rawURL string) ([]byte, string, error) {
+	data, ct, err := im.getUntrustedURL(ctx, rawURL)
+	if err != nil || !strings.HasPrefix(ct, "image/svg+xml") {
+		return data, ct, err
+	}
+	return im.urlRaster.Rasterize(ctx, "", data, RasterOptions{Format: "png"})
+}
+
+func (im *Images) getUntrustedURL(ctx context.Context, rawURL string) ([]byte, string, error) {
 	if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://") {
 		return nil, "", ErrInvalidPath
 	}

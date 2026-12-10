@@ -630,8 +630,7 @@ func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Req
 	}
 	h := w.Header()
 	h.Set("Content-Type", contentType)
-	h.Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
-	h.Set("X-Content-Type-Options", "nosniff")
+	kitimages.SetSandboxHeaders(h)
 	if kitimages.NoStore(ctx) {
 		h.Set("Cache-Control", "private, no-store")
 	} else {

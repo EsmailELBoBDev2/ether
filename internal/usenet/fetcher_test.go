@@ -1248,13 +1248,16 @@ func TestPrimaryIdleFloorSurvivesTimeoutWithoutRedial(t *testing.T) {
 	if st := p.stats(); st.LiveConnections != 2 {
 		t.Fatalf("warm floor: %+v", st)
 	}
-	if got := len(p.idle); got != 2 {
-		t.Fatalf("idle floor = %d, want 2", got)
-	}
+	p.mu.Lock()
+	idle := len(p.idle)
 	for _, c := range p.idle {
 		if c.used.Equal(expired) {
 			t.Error("floor connection was not kept alive")
 		}
+	}
+	p.mu.Unlock()
+	if idle != 2 {
+		t.Fatalf("idle floor = %d, want 2", idle)
 	}
 	if got := s.Stats().Commands["DATE"] - dates; got != 2 {
 		t.Fatalf("DATE commands during sweep = %d, want 2", got)

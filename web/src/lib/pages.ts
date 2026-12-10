@@ -443,7 +443,7 @@ function draftKey(key: PageKey, revision: number): string {
   return `${DRAFT_PREFIX}${key}@${revision}`;
 }
 
-/** The kept draft of a page at this revision, if any. Older revisions are stale and dropped. */
+/** The kept draft of a page at this revision, if any. */
 export function loadDraft(key: PageKey, revision: number): RowPage | null {
   try {
     const mine = draftKey(key, revision);
@@ -457,21 +457,21 @@ export function loadDraft(key: PageKey, revision: number): RowPage | null {
 }
 
 /** Any kept draft of a page (whatever its revision), for the page picker's counts. */
-export function peekDraft(key: PageKey): RowPage | null {
+export function peekDraft(key: PageKey, beforeRevision = Infinity): RowPage | null {
   try {
     let found: RowPage | null = null;
+    let foundRevision = -Infinity;
     const prefix = `${DRAFT_PREFIX}${key}@`;
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       if (!k || !k.startsWith(prefix)) continue;
+      const revision = Number(k.slice(prefix.length));
+      if (!(revision < beforeRevision && revision > foundRevision)) continue;
       const page = JSON.parse(localStorage.getItem(k) ?? "null") as RowPage | null;
-      if (
-        page &&
-        page.key === key &&
-        Array.isArray(page.rows) &&
-        (!found || page.revision > found.revision)
-      )
+      if (page && page.key === key && Array.isArray(page.rows)) {
         found = page;
+        foundRevision = revision;
+      }
     }
     return found;
   } catch {

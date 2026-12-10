@@ -27,11 +27,7 @@ describe("Library tabs page", () => {
     expect(
       await screen.findByRole("switch", { name: "Display Recommendations tab" }, WAIT),
     ).toBeChecked();
-    expect(
-      screen.getByText(
-        "Vela shows these as tabs. Plex, Jellyfin, Emby and Silo show the first rows tab as the library's Recommended page.",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More information" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reset to default" })).toBeDisabled();
     expect(screen.getByRole("switch", { name: "Display Library tab" })).toBeChecked();
 

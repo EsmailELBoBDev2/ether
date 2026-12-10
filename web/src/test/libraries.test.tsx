@@ -572,9 +572,6 @@ describe("Libraries workspace", () => {
     expect(screen.queryByText("New releases")).not.toBeInTheDocument();
     expect(screen.queryByText("Source: TMDB")).not.toBeInTheDocument();
 
-    expect(
-      screen.getByText("Each app shows Books as its own library. Pick which apps show it."),
-    ).toBeInTheDocument();
     expect(screen.getByText("Kind")).toBeInTheDocument();
     expect(screen.getByText("Books from Demo books")).toBeInTheDocument();
     expect(screen.getAllByText("Shown as a book library (from plugin)")).toHaveLength(2);

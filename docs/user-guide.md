@@ -817,7 +817,9 @@ health check. For a source that has not passed a complete check, Ether can use
 Direct Stream when it can keep the original picture and sound. This lets Ether
 switch to another copy if the source fails during playback. Direct Stream can
 also be needed after Ether switches sources and the original file's byte ranges
-are no longer available. Activity shows the reason for these sessions.
+are no longer available. On an unverified source, Plex for Android can also
+convert a surround track that its streaming player cannot use. Activity shows
+the reason for these sessions.
 
 These settings have no dedicated pages yet. The owner UI lists them alongside
 the server's general settings; they are stored in the server's configuration

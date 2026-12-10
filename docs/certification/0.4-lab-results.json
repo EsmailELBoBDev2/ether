@@ -25,13 +25,13 @@
           "version": "0.20.1",
           "results": {
             "browse": "pass",
-            "direct": "—",
+            "direct": "pass",
             "remux": "—",
-            "transcode": "—",
-            "resume": "—",
+            "transcode": "pass",
+            "resume": "pass",
             "watched": "—",
             "skip_intro": "—",
-            "subtitles": "—",
+            "subtitles": "pass",
             "live_tv": "—",
             "quick_connect": "—"
           }

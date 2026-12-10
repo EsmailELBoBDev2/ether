@@ -109,6 +109,13 @@ export function settingsIndex(): SettingHit[] {
       href: "/services/overview",
       keywords: "poster API key",
     })),
+    {
+      key: "api-keys",
+      title: t("API keys"),
+      where: t("Integrations"),
+      href: "/services/api-keys",
+      keywords: "Jellyfin Emby Wizarr Jellyseerr",
+    },
     // Cache › Preloading
     ...rows("/cache/preloading", cachePreloading, [
       ["allow-opening-and-resume-warming", t("Allow opening and resume warming")],
@@ -307,8 +314,11 @@ export function settingsIndex(): SettingHit[] {
       ["skip-credits", t("Skip credits")],
     ]),
     ...groupHits(S.UP_NEXT, "/playback/extras", playback),
-    // Home
-    ...groupHits(S.PERSONAL_TOUCHES, "/viewers/watchlists", `${viewers} › ${t("Watchlists")}`),
+    ...groupHits(
+      S.PERSONAL_TOUCHES,
+      "/viewers/personal-touches",
+      `${viewers} › ${t("Personal touches")}`,
+    ),
     // Notifications
     ...rows("/notifications/report", t("Weekly report"), [
       ["email-the-weekly-report", t("Email the weekly report")],

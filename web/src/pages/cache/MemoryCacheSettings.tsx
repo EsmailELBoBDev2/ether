@@ -1,7 +1,6 @@
 import { Button, Input, toast } from "@braedonsaunders/appkit-ui";
 import { useState } from "react";
-import { Drawer } from "../../components/Drawer";
-import { ErrorPanel } from "../../components/feedback";
+import { SaveBar } from "../../components/SaveBar";
 import { Field } from "../../components/fields";
 import { getLocale, t } from "../../i18n";
 import { api } from "../../lib/api";
@@ -78,9 +77,11 @@ export function MemoryCacheSettings({
           <Button
             size="sm"
             variant="outline"
+            disabled={saving}
+            aria-expanded={size !== null}
             onClick={() => {
               setError(null);
-              setSize(String(savedBytes / GB));
+              setSize(size === null ? String(savedBytes / GB) : null);
             }}
           >
             {t("Set memory size")}
@@ -95,19 +96,20 @@ export function MemoryCacheSettings({
           })}
         </p>
       )}
-      <Drawer
-        open={size !== null}
-        title={t("Memory cache")}
-        onClose={() => {
-          if (!saving) setSize(null);
-        }}
-        footer={
-          <Button onClick={() => void save()} disabled={!canSave || locked || saving}>
-            {saving ? t("Saving…") : t("Save")}
-          </Button>
+      <SaveBar
+        dirty={
+          size !== null && (canSave || !Number.isSafeInteger(bytes) || bytes < 0 || size === "")
         }
-      >
-        {error ? <ErrorPanel error={error} /> : null}
+        saving={saving}
+        disabled={locked || !canSave}
+        error={error}
+        onSave={save}
+        onDiscard={() => {
+          setSize(null);
+          setError(null);
+        }}
+      />
+      {size !== null && !locked ? (
         <Field
           label={t("Memory cache size (GB)")}
           htmlFor="memory-cache-size"
@@ -120,12 +122,12 @@ export function MemoryCacheSettings({
             type="number"
             min={0}
             step="any"
-            value={size ?? ""}
+            value={size}
             disabled={locked || saving}
             onChange={(event) => setSize(event.target.value)}
           />
         </Field>
-      </Drawer>
+      ) : null}
     </div>
   );
 }

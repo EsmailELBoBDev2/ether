@@ -26,6 +26,7 @@ import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { SecretInput, TestButton } from "../../components/fields";
 import { Section } from "../../components/layout";
 import { SortableList, type DropPosition } from "../../components/Sortable";
+import { SaveBar } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
 import { api, newId } from "../../lib/api";
 import { formatBytes, formatThroughput, isPlainObject } from "../../lib/format";
@@ -274,6 +275,8 @@ export function UsenetProviders({
     EtherConfig["usenet"]["repair"]
   > | null>(null);
   const [speedDraft, setSpeedDraft] = useState<StreamSpeed | null>(null);
+  const [speedError, setSpeedError] = useState<unknown>(null);
+  const [repairError, setRepairError] = useState<unknown>(null);
   const [editing, setEditing] = useState<{ index: number; draft: UsenetProvider } | null>(null);
   const [errors, setErrors] = useState<Errors>({});
   const [error, setError] = useState<unknown>(null);
@@ -359,14 +362,14 @@ export function UsenetProviders({
   async function saveRepair() {
     if (!cfg || !repairDraft) return;
     setSaving(true);
-    setError(null);
+    setRepairError(null);
     try {
       await api.putSection("usenet", { repair: repairDraft });
       toast.success(t("Repair settings saved"));
       setRepairDraft(null);
       await config.reload();
     } catch (e) {
-      setError(e);
+      setRepairError(e);
     } finally {
       setSaving(false);
     }
@@ -374,14 +377,14 @@ export function UsenetProviders({
   async function saveSpeed() {
     if (!cfg || !speedDraft) return;
     setSaving(true);
-    setError(null);
+    setSpeedError(null);
     try {
       await api.putSection("usenet", speedPatch(speedDraft));
       toast.success(t("Speed settings saved"));
       setSpeedDraft(null);
       await config.reload();
     } catch (e) {
-      setError(e);
+      setSpeedError(e);
     } finally {
       setSaving(false);
     }
@@ -528,15 +531,6 @@ export function UsenetProviders({
       <Section
         id="sources-usenet"
         title={t("Usenet providers")}
-        description={
-          balanced
-            ? t(
-                "Ether spreads downloads across these accounts, least busy first. A backfill account is used only when the article is missing everywhere else.",
-              )
-            : t(
-                "Ether downloads articles from these accounts in order. A backfill account is used only when the article is missing everywhere else.",
-              )
-        }
         actions={
           <Button
             size="sm"
@@ -688,9 +682,11 @@ export function UsenetProviders({
           control={
             <Button
               variant="outline"
+              disabled={saving}
+              aria-expanded={speedDraft !== null}
               onClick={() => {
-                setError(null);
-                setSpeedDraft(streamSettings);
+                setSpeedError(null);
+                setSpeedDraft(speedDraft === null ? streamSettings : null);
               }}
             >
               {t("Configure speed")}
@@ -716,23 +712,8 @@ export function UsenetProviders({
             />
           }
         />
-      </Section>
-      <RecordDrawer
-        open={speedDraft !== null}
-        onClose={() => {
-          if (!saving) setSpeedDraft(null);
-        }}
-        title={t("Streaming speed")}
-        description={t(
-          "Each article downloading at once adds roughly 1–3 MB/s. Keep read-ahead per stream times the number of people watching at once below your accounts' total connections.",
-        )}
-        onSave={() => void saveSpeed()}
-        saving={saving}
-        saveLabel={t("Save speed settings")}
-        error={error}
-      >
         {speedDraft ? (
-          <SettingsSection title={t("Streaming speed")}>
+          <fieldset disabled={saving} className="min-w-0">
             <SettingsRow
               title={t("Profile")}
               description={speedProfileDescription(speedProfile(speedDraft), speedDraft)}
@@ -760,9 +741,14 @@ export function UsenetProviders({
                 value={speedDraft.readAheadParallel}
                 min={SPEED_LIMITS.readAheadParallel[0]}
                 max={SPEED_LIMITS.readAheadParallel[1]}
-                help={t(
-                  "Articles fetched at once just ahead of each viewer. Raise it if playback stalls while your line is mostly idle; lower it if your accounts have few connections. Standard: 8.",
-                )}
+                help={[
+                  t(
+                    "Articles fetched at once just ahead of each viewer. Raise it if playback stalls while your line is mostly idle; lower it if your accounts have few connections. Standard: 8.",
+                  ),
+                  t(
+                    "Each article downloading at once adds roughly 1–3 MB/s. Keep read-ahead per stream times the number of people watching at once below your accounts' total connections.",
+                  ),
+                ].join(" ")}
                 onChange={(n) => setSpeedField("readAheadParallel", n)}
               />
               <NumRow
@@ -797,46 +783,44 @@ export function UsenetProviders({
                 onChange={(n) => setSpeedField("prefetchSharePercent", n)}
               />
             </MoreOptions>
-          </SettingsSection>
+          </fieldset>
         ) : null}
-      </RecordDrawer>
+      </Section>
+      <SaveBar
+        dirty={speedDraft !== null && JSON.stringify(speedDraft) !== JSON.stringify(streamSettings)}
+        saving={saving}
+        error={speedError}
+        onSave={saveSpeed}
+        onDiscard={() => {
+          setSpeedDraft(null);
+          setSpeedError(null);
+        }}
+      />
 
-      <Section
-        title={t("Repair missing pieces")}
-        description={t(
-          "While a video is playing, Ether can fetch a little extra to fill gaps. Playback still switches sources if that cannot finish in time. This uses extra bandwidth.",
-        )}
-      >
+      <Section title={t("Repair missing pieces")}>
         <SettingsRow
           title={cfg?.repair?.enabled ? t("Repair enabled") : t("Repair disabled")}
           control={
             <Button
               variant="outline"
+              disabled={saving}
+              aria-expanded={repairDraft !== null}
               onClick={() => {
-                setError(null);
-                setRepairDraft(cfg?.repair ?? DEFAULT_REPAIR);
+                setRepairError(null);
+                setRepairDraft(repairDraft === null ? (cfg.repair ?? DEFAULT_REPAIR) : null);
               }}
             >
               {t("Configure repair")}
             </Button>
           }
         />
-      </Section>
-      <RecordDrawer
-        open={repairDraft !== null}
-        onClose={() => {
-          if (!saving) setRepairDraft(null);
-        }}
-        title={t("Repair missing pieces")}
-        onSave={() => void saveRepair()}
-        saving={saving}
-        saveLabel={t("Save repair settings")}
-        error={error}
-      >
         {repairDraft ? (
-          <SettingsSection title={t("Recovery")}>
+          <fieldset disabled={saving} className="min-w-0">
             <BoolRow
               label={t("Enable repair")}
+              help={t(
+                "While a video is playing, Ether can fetch a little extra to fill gaps. Playback still switches sources if that cannot finish in time. This uses extra bandwidth.",
+              )}
               value={repairDraft.enabled}
               onChange={(enabled) => setRepairDraft({ ...repairDraft, enabled })}
             />
@@ -872,9 +856,22 @@ export function UsenetProviders({
                 }
               />
             </MoreOptions>
-          </SettingsSection>
+          </fieldset>
         ) : null}
-      </RecordDrawer>
+      </Section>
+      <SaveBar
+        dirty={
+          repairDraft !== null &&
+          JSON.stringify(repairDraft) !== JSON.stringify(cfg.repair ?? DEFAULT_REPAIR)
+        }
+        saving={saving}
+        error={repairError}
+        onSave={saveRepair}
+        onDiscard={() => {
+          setRepairDraft(null);
+          setRepairError(null);
+        }}
+      />
 
       <RecordDrawer
         fileLocked={fileLocked}

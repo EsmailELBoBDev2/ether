@@ -1,10 +1,6 @@
-import {
-  Button,
-  SettingsRow as CompactRow,
-  SettingsSection,
-  Spinner,
-} from "@braedonsaunders/appkit-ui";
+import { SettingsRow as CompactRow, SettingsSection, Spinner } from "@braedonsaunders/appkit-ui";
 import { useState } from "react";
+import { SaveBar } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { ErrorPanel } from "../../components/feedback";
@@ -83,28 +79,24 @@ export function CacheArtwork({ artwork }: { artwork: ReturnType<typeof useArtwor
           <CompactRow key={label} title={label} control={<span>{value}</span>} />
         ))}
       </SettingsSection>
-      <SettingsSection
-        title={t("Budget")}
-        footer={
-          draft !== null && draft !== data.fixedBytes ? (
-            <Button
-              disabled={busy}
-              onClick={async () => {
-                if (
-                  await change("/cache/artwork", {
-                    method: "PUT",
-                    body: JSON.stringify({ fixedBytes: budget }),
-                  })
-                ) {
-                  setDraft(null);
-                }
-              }}
-            >
-              {t("Save budget")}
-            </Button>
-          ) : undefined
-        }
-      >
+      <SaveBar
+        dirty={budget !== data.fixedBytes}
+        saving={busy}
+        disabled={data.locked}
+        onDiscard={() => setDraft(null)}
+        onSave={async () => {
+          if (data.locked || busy) return;
+          if (
+            await change("/cache/artwork", {
+              method: "PUT",
+              body: JSON.stringify({ fixedBytes: budget }),
+            })
+          ) {
+            setDraft(null);
+          }
+        }}
+      />
+      <SettingsSection title={t("Budget")}>
         <SettingsRow
           title={t("Artwork budget")}
           description={data.locked ? environmentLockNote("ETHER_ARTWORK_BUDGET_BYTES") : undefined}

@@ -26,6 +26,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/ramcache"
 	"github.com/braedonsaunders/ether/internal/retryafter"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 // Streaming parameters. The segment cache stores fixed blocks; HTTP range
@@ -239,23 +240,24 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	// CDN counts every open connection from this server.
 	limit := newConnCap(defaultHostConnections)
 	limit.dialGap = 250 * time.Millisecond
-	var owned []*http.Transport
-	client := func(t *http.Transport) *http.Client {
-		var transport http.RoundTripper = t
+	var owned []*http.Client
+	client := func() *http.Client {
+		t := newStreamingTransport(limit)
+		guard := &safefetch.Guard{Dial: t.DialContext}
+		guarded := guard.Client(&http.Client{Transport: t})
+		owned = append(owned, guarded)
 		if opts.WrapMediaTransport != nil {
-			transport = opts.WrapMediaTransport(transport)
+			wrapped := *guarded
+			wrapped.Transport = opts.WrapMediaTransport(guarded.Transport)
+			return &wrapped
 		}
-		return &http.Client{Transport: transport}
+		return guarded
 	}
 	if e.hc == nil {
-		t := newStreamingTransport(limit)
-		owned = append(owned, t)
-		e.hc = client(t)
+		e.hc = client()
 	}
 	if e.hedge == nil {
-		t := newStreamingTransport(limit)
-		owned = append(owned, t)
-		e.hedge = client(t)
+		e.hedge = client()
 	}
 	e.hcReplay = noRedirect(e.hc)
 	e.hedgeReplay = noRedirect(e.hedge)
@@ -2221,8 +2223,11 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			replayRead = !payload.IsDirect() && !payload.IsPluginProvider() && payload.OnReplayEdge
 			if payload.IsDirect() || payload.IsPluginProvider() {
 				rctx = withDirect(rctx, payload)
-			} else if replayRead {
-				rctx = withReplay(rctx)
+			} else {
+				rctx = f.e.providerMediaContext(rctx, payload.Provider, payload.URL)
+				if replayRead {
+					rctx = withReplay(rctx)
+				}
 			}
 			if p := payload; p.hardExpiry() {
 				rctx = context.WithValue(rctx, linkExpiredKey{}, func() bool { return f.e.svc.expired(p) })
@@ -3099,6 +3104,24 @@ func (e *Engine) reduceHostCap(raw string) {
 	if e.limit != nil {
 		e.limit.reduce(dialAddr(raw))
 	}
+}
+
+// providerMediaContext grants the current configured provider endpoint. A
+// returned media URL can use this grant only at that exact origin.
+func (e *Engine) providerMediaContext(ctx context.Context, provider, target string) context.Context {
+	if e.svc != nil {
+		if entry := e.svc.entryByID(provider); entry != nil {
+			ctx = withMediaOrigin(ctx, entry.config().BaseURL, target)
+		}
+	}
+	return ctx
+}
+
+func withMediaOrigin(ctx context.Context, configured, target string) context.Context {
+	if safefetch.SameOrigin(configured, target) {
+		return safefetch.WithTrustedOrigin(ctx, configured)
+	}
+	return ctx
 }
 
 func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end int64, w *connWatch) (*http.Response, timing, error) {

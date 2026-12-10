@@ -21,8 +21,7 @@ func init() {
 			return NewPaletteCache(db, submit, now, log, compute)
 		},
 		func(ctx context.Context, cache frontend.ArtworkImageCache, imageURL frontend.ImageURLFunc, key frontend.RatingKey, path string, now time.Time, art frontend.ArtworkCollectionArt) (frontend.ArtworkPalette, error) {
-			rc, _ := cache.(*RemoteCache)
-			return ComputeItemPalette(ctx, rc, imageURL, key, path, now, art)
+			return ComputeItemPalette(ctx, cache, imageURL, key, path, now, art)
 		},
 		newFrontendSource,
 	)

@@ -312,12 +312,14 @@ type Provider interface {
 // ProviderOptions are shared by provider constructors (tests point BaseURL
 // at an httptest server and shorten the polls).
 type ProviderOptions struct {
-	paces        *accountPaces
-	HTTPClient   *http.Client
-	BaseURL      string
-	PollInterval time.Duration // 0 = 500ms
-	ReadyPolls   int           // 0 = 6: how long a cached torrent may take to report ready
-	Now          func() time.Time
+	paces      *accountPaces
+	HTTPClient *http.Client
+	// MediaHTTPClient overrides the guarded client for provider media reads.
+	MediaHTTPClient *http.Client
+	BaseURL         string
+	PollInterval    time.Duration // 0 = 500ms
+	ReadyPolls      int           // 0 = 6: how long a cached torrent may take to report ready
+	Now             func() time.Time
 	// RealDebridAddSpacing overrides the configured production interval in
 	// focused provider tests. Zero follows config (whose zero means 20s).
 	RealDebridAddSpacing time.Duration

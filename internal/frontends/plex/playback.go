@@ -317,7 +317,7 @@ func androidFamilyClient(pr *Request) bool {
 }
 
 // plexSmartTVClient identifies official Plex HTML TV apps (LG webOS, Samsung
-// Tizen, VIDAA, Vizio, Smart TVs, Xbox, PlayStation, Fetch TV, X1) whose
+// Tizen, VIDAA, Hisense, Vizio, Smart TVs, Xbox, PlayStation, Fetch TV, X1) whose
 // players build their direct-play audio/subtitle menus from the pre-play
 // metadata item rather than re-fetching metadata after playback starts.
 func plexSmartTVClient(pr *Request) bool {
@@ -327,7 +327,7 @@ func plexSmartTVClient(pr *Request) bool {
 	product := strings.ToLower(strings.TrimSpace(pr.Product))
 	platform := strings.ToLower(strings.TrimSpace(pr.Platform))
 	switch product {
-	case "plex for lg", "plex for samsung", "plex for vidaa", "plex for vizio",
+	case "plex for lg", "plex for samsung", "plex for vidaa", "plex for hisense", "plex for vizio",
 		"plex for smart tvs", "plex for xbox", "plex for playstation",
 		"plex for playstation 4", "plex for playstation 5",
 		"plex for fetch tv", "plex for x1":

@@ -156,6 +156,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	caps := s.clientCapsForKey(pr, t.Key)
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
+	htmlTV := plexSmartTVClient(pr)
 	stored := selection{}
 	if streams {
 		stored = s.selections.get(pr.User.ID, int64(t.Key))
@@ -223,9 +224,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// unverified alternatives, and Apple TV hides above-ceiling offers.
 		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
 		manualOffer := !v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
-			(hidesManualOfferFacts(pr) && manualOnlyOffer(v, v.Info)))
+			(!htmlTV && manualOnlyOffer(v, v.Info)))
 		if manualOffer {
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration}
+		} else if htmlTV {
+			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info)
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		m := buildMediaVariant(t, v, stamp, id)
@@ -236,7 +239,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if !manualOffer && v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, frontend.VersionSelectorPrefix) {
 				claim = &v.Release
 			}
-			unprobedListMedia(&m, t, claim)
+			unprobedListMedia(&m, t, claim, htmlTV)
 		}
 		if streams {
 			if issuePlayID {

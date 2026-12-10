@@ -257,6 +257,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	stored := s.selections.get(pr.User.ID, int64(t.Key))
 	out := make([]model.Media, 0, len(vs))
 	usedLabels := make(map[string]bool, len(vs))
+	htmlTV := plexSmartTVClient(pr)
 	for i, v := range vs {
 		// The played version carries the session's probe; before playback
 		// Auto carries the completed detail warm-up probe when available,
@@ -277,7 +278,9 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		// Listed release choices and versions that cannot start now keep
 		// their labels but publish no file facts, so the app's own choice
 		// stays on Auto while a viewer can still pick them.
-		if !v.Auto && !played && i != admittedIdx && hidesManualOfferFacts(pr) && manualOnlyOffer(v, variant.Info) {
+		if htmlTV {
+			variant.Info = s.tvVersionInfo(ctx, t, caps, variant.Info)
+		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
 			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration}
 		}
 		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids))
@@ -915,14 +918,41 @@ func detailVariantContext(ctx context.Context, pr *Request) (context.Context, co
 	return context.WithTimeout(ctx, budget)
 }
 
-// hidesManualOfferFacts reports whether the client gets a manual-only offer
-// without file facts. Plex's HTML TV apps (Samsung, LG, VIDAA...) build
-// their playback settings from each Media's facts and streams and leave a
-// factless Media out of MediaVersion; Play then fails with "Unable to find
-// setting item: MediaVersion" before any decision request. They keep the
-// estimate, as they did through v0.3.34.
-func hidesManualOfferFacts(pr *Request) bool {
-	return !plexSmartTVClient(pr)
+// tvVersionInfo fills the video fields HTML TV apps need to build
+// MediaVersion. A cold slot or a local filename can lack even a video
+// height. Use the low end of the usual playback estimate for missing
+// fields so an unknown source doesn't advertise a higher quality tier.
+// Keep the result local to the response.
+func (s *Server) tvVersionInfo(ctx context.Context, t *frontend.Title, caps frontend.ClientCaps, info frontend.MediaInfo) frontend.MediaInfo {
+	if !info.Estimated || (t.Type != frontend.TypeMovie && t.Type != frontend.TypeEpisode) || s.playback() == nil {
+		return info
+	}
+	video := info.Video()
+	if video != nil && video.Height > 0 && video.Codec != "" {
+		return info
+	}
+	caps.MaxHeight = 480
+	estimate := s.playback().Estimate(ctx, t, caps)
+	fallback := estimate.Video()
+	if fallback == nil {
+		return info
+	}
+	info.Streams = slices.Clone(info.Streams)
+	if video = info.Video(); video != nil {
+		if video.Height <= 0 {
+			video.Height, video.Width = fallback.Height, fallback.Width
+		}
+		if video.Codec == "" {
+			video.Codec = fallback.Codec
+		}
+		return info
+	}
+	videoOnly := frontend.StreamInfo{Type: "video", Codec: fallback.Codec, Width: fallback.Width, Height: fallback.Height}
+	for _, stream := range info.Streams {
+		videoOnly.Index = max(videoOnly.Index, stream.Index+1)
+	}
+	info.Streams = append(info.Streams, videoOnly)
+	return info
 }
 
 // manualOnlyOffer reports a version a Plex app must not choose by itself:

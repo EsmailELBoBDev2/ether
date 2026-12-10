@@ -1,6 +1,10 @@
 package plex
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -20,6 +24,9 @@ func TestTVAppsKeepFactsOnVersionsThatNeedDownload(t *testing.T) {
 		{"Plex for Samsung", "Tizen", true},
 		{"Plex for LG", "webOS", true},
 		{"Plex for VIDAA", "VIDAA", true},
+		{"Plex for Hisense", "", true},
+		{"Plex for Smart TVs", "", true},
+		{"Plex Web", "webOS", false},
 		{"Plex for Android (TV)", "Android", false},
 	} {
 		t.Run(tc.product, func(t *testing.T) {
@@ -42,5 +49,46 @@ func TestTVAppsKeepFactsOnVersionsThatNeedDownload(t *testing.T) {
 				t.Fatalf("version needing a download: height=%d video stream=%t, want facts=%t", fetch.Height, video, tc.wantFacts)
 			}
 		})
+	}
+}
+
+func TestTVAppsKeepColdVersionRowsAcrossDetailAndQueue(t *testing.T) {
+	f, _, resolver := configuredVariantFixture(t)
+	plan := testVariantLists()[fightClub.Key][:3]
+	plan[0].Info = core.MediaInfo{Estimated: true}
+	plan[1].Release = core.Release{ID: plan[1].ID}
+	plan[1].Info = core.MediaInfo{Estimated: true}
+	plan[2].Release = core.Release{ID: "local:version", Name: "My movie.mp4"}
+	plan[2].Info = core.MediaInfo{Estimated: true, Container: "mp4"}
+	plan[2].Availability = core.VersionInstant
+	f.srv.setVariants(&configuredFakeVariants{fakeVariantResolver: resolver, plan: plan})
+
+	path := "/library/metadata/" + fightClub.Key.String()
+	var ids []int64
+	for _, stage := range []struct{ method, path string }{
+		{http.MethodGet, path},
+		{http.MethodPost, "/playQueues?type=video&uri=" + url.QueryEscape(path)},
+	} {
+		req := httptest.NewRequest(stage.method, stage.path, nil)
+		req.Header.Set("X-Plex-Token", ownerToken)
+		req.Header.Set("X-Plex-Client-Identifier", "tv-version-facts")
+		req.Header.Set("X-Plex-Product", "Plex for Samsung")
+		req.Header.Set("Accept", "application/json")
+		rec := httptest.NewRecorder()
+		f.srv.ServeHTTP(rec, req)
+		media := configuredResponseMedia(t, rec, fightClub.Key)
+		if len(media) != 3 || !bool(media[0].Selected) || len(media[2].Part) != 1 || !strings.HasSuffix(media[2].Part[0].Key, ".mp4") {
+			t.Fatalf("%s: expected the same three versions and Auto selected: %+v", stage.method, media)
+		}
+		for i, m := range media {
+			if m.Height == 0 || len(m.Part) != 1 || len(m.Part[0].Stream) == 0 || m.Part[0].Stream[0].StreamType != 1 {
+				t.Fatalf("%s: row %d missing video facts: %+v", stage.method, i, m)
+			}
+			if stage.method == http.MethodGet {
+				ids = append(ids, int64(m.ID))
+			} else if int64(m.ID) != ids[i] {
+				t.Fatalf("queue changed version %d from %d to %d", i, ids[i], m.ID)
+			}
+		}
 	}
 }

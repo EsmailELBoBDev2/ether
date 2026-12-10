@@ -179,10 +179,7 @@ export function SiteSettingsFields({
   const fields = def.settings.filter((s) => !isInfoSetting(s) || s.label || s.default);
   if (!fields.length) return null;
   return (
-    <SettingsSection
-      title={t("Site settings")}
-      description={t("Settings {site} needs.", { site: def.name })}
-    >
+    <SettingsSection title={t("Site settings")}>
       {fields.map((s) => {
         const label = s.label || s.name;
         const value = settings[s.name] ?? settingDefault(s);

@@ -1,3 +1,4 @@
+import { PinUpkeepSetting, useAvailabilityDraft } from "../libraries/browser/NewReleasesSettings";
 import {
   Badge,
   Button,
@@ -98,18 +99,11 @@ export function PinnedTab() {
     }
   };
 
+  const availability = useAvailabilityDraft();
+
   return (
     <>
-      <ReleaseSearch onPinsChanged={() => void state.reload()} />
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-2xl text-sm text-fg-muted">
-          {t(
-            "A pinned release plays first in Auto, even before the release date or when your release rules would skip it.",
-          )}{" "}
-          {t(
-            "If the pinned file can't play, Ether keeps the pin. Turning on fallback lets Ether try another release.",
-          )}
-        </p>
+      <div className="flex flex-wrap items-center justify-end gap-3">
         <Button variant="outline" size="sm" onClick={() => void state.reload()}>
           <RefreshCw size={14} /> {t("Refresh")}
         </Button>
@@ -129,18 +123,7 @@ export function PinnedTab() {
             searchPlaceholder: t("Filter by title or release…"),
           })}
           defaultSort={{ key: "pinned", dir: "desc" }}
-          empty={
-            <EmptyState
-              icon={<PinIcon />}
-              title={t("No pinned releases")}
-              description={t("Search a title and pin the release you want it to play.")}
-              action={
-                <Link to="/releases/pinned" className="text-sm text-primary underline">
-                  {t("Search releases")}
-                </Link>
-              }
-            />
-          }
+          empty={<EmptyState icon={<PinIcon />} title={t("No pinned releases")} />}
           columns={[
             {
               key: "title",
@@ -245,6 +228,13 @@ export function PinnedTab() {
           ]}
         />
       )}
+      <ReleaseSearch onPinsChanged={() => void state.reload()} />
+      {availability.draft ? (
+        <>
+          <PinUpkeepSetting availability={availability.draft} onChange={availability.setDraft} />
+          {availability.saveBar}
+        </>
+      ) : null}
     </>
   );
 }

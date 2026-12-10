@@ -445,9 +445,7 @@ export function DebridSources({
       <Section
         id="sources-debrid"
         title={t("Debrid providers")}
-        description={t(
-          "Ether asks these accounts in order when a torrent needs a debrid service. The first one that can stream it is used.",
-        )}
+
         actions={
           newKind && (
             <Button
@@ -565,13 +563,7 @@ export function DebridSources({
         ) : null}
       </Section>
 
-      <PluginSourceCards
-        classes={["debrid"]}
-        sectionTitle={t("Debrid plugins")}
-        sectionDescription={t(
-          "Debrid stream sources contributed by enabled plugins. Results rank alongside built-in debrid accounts.",
-        )}
-      />
+      <PluginSourceCards classes={["debrid"]} sectionTitle={t("Debrid plugins")} />
 
       <DebridSettings debrid={debrid} onSaved={reloadAll} />
 

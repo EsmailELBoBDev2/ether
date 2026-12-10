@@ -240,11 +240,11 @@ export function settingsIndex(): SettingHit[] {
       ],
       "daily-budgets",
     ),
-    ...rows("/sources/indexers", t("Indexers"), [
+    ...rows("/releases/pinned", `${releases} › ${t("Pinned")}`, [
       ["check-preferred-pins", t("Check preferred pins")],
     ]),
     ...rows(
-      "/sources/indexers",
+      "/sources/indexers?section=definitions",
       t("Site definitions"),
       [
         ["definitions-source", t("Definitions source")],

@@ -253,7 +253,7 @@ describe("Sources › Indexers sites", () => {
 
 describe("Sources › Indexers definitions", () => {
   it("edits the definitions source and FlareSolverr in place", async () => {
-    const { fake } = renderApp("/sources/indexers");
+    const { fake } = renderApp("/sources/indexers?section=definitions");
     expect(screen.queryByLabelText("FlareSolverr")).toBeNull();
     fireEvent.click(
       await screen.findByRole("button", { name: "More options: Site definitions" }, WAIT),
@@ -273,7 +273,7 @@ describe("Sources › Indexers definitions", () => {
   });
 
   it("lists unused definitions with warnings and updates them from the source", async () => {
-    const { fake } = renderApp("/sources/indexers");
+    const { fake } = renderApp("/sources/indexers?section=definitions");
     const unused = await screen.findByRole("list", { name: "Unused definitions" }, WAIT);
     expect(within(unused).getByText("Example Tracker")).toBeInTheDocument();
     expect(within(unused).getByText(/filter "sparkle" is not supported/)).toBeInTheDocument();
@@ -284,7 +284,7 @@ describe("Sources › Indexers definitions", () => {
   });
 
   it("uploads a pasted definition and reports invalid ones", async () => {
-    const { fake } = renderApp("/sources/indexers");
+    const { fake } = renderApp("/sources/indexers?section=definitions");
     fireEvent.click(await screen.findByRole("button", { name: /Upload definition/ }, WAIT));
     const drawer = await screen.findByRole("dialog", { name: "Upload definition" });
     const install = within(drawer).getByRole("button", { name: /Install definition/ });
@@ -309,7 +309,7 @@ describe("Sources › Indexers definitions", () => {
   });
 
   it("adds an unused definition as an indexer", async () => {
-    renderApp("/sources/indexers");
+    renderApp("/sources/indexers?section=definitions");
     fireEvent.click(
       await screen.findByRole("button", { name: "Add Example Tracker as an indexer" }, WAIT),
     );
@@ -321,7 +321,7 @@ describe("Sources › Indexers definitions", () => {
   });
 
   it("removes an unused definition and keeps ones in use off the list", async () => {
-    const { fake } = renderApp("/sources/indexers", {}, (f) => {
+    const { fake } = renderApp("/sources/indexers?section=definitions", {}, (f) => {
       f.state.config.indexers = [...(f.state.config.indexers ?? []), builtinIndexer];
     });
     const installed = await screen.findByRole("list", { name: "Unused definitions" }, WAIT);

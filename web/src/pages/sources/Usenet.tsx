@@ -690,20 +690,9 @@ export function UsenetProviders({
         onSaved={config.reload}
       />
 
-      <PluginSourceCards
-        classes={["usenet"]}
-        sectionTitle={t("Usenet plugins")}
-        sectionDescription={t(
-          "Usenet release sources contributed by enabled plugins. NZB results stream through your configured Usenet providers.",
-        )}
-      />
+      <PluginSourceCards classes={["usenet"]} sectionTitle={t("Usenet plugins")} />
 
-      <Section
-        title={t("Streaming speed")}
-        description={t(
-          "How many articles Ether downloads at once for each video. More at once starts, seeks and buffers faster, as long as your internet line and Usenet accounts have room.",
-        )}
-      >
+      <Section title={t("Streaming speed")}>
         <SettingsRow
           title={speedProfileLabel(speedProfile(streamSettings))}
           description={speedProfileDescription(speedProfile(streamSettings), streamSettings)}

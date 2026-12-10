@@ -474,15 +474,6 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 	lock.Lock()
 	defer lock.Unlock()
 
-	var retryStored bool
-	if mode == modeFull {
-		// On an empty root every discovered file reaches matching through
-		// the change set. Only existing roots need the stored-file pass.
-		if err := r.svc.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_files WHERE root_id=?)`,
-			root.ID).Scan(&retryStored); err != nil {
-			return ScanSummary{}, err
-		}
-	}
 	if err := r.svc.MarkScanStarted(ctx, root.ID); err != nil {
 		return ScanSummary{}, err
 	}
@@ -522,7 +513,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 	changedDirs := rs.changedDirs
 	rs.changedDirs = nil
 	r.mu.Unlock()
-	if ierr := r.identifyChanged(ctx, root, changedDirs, retryStored); ierr != nil && ctx.Err() == nil {
+	if ierr := r.identifyChanged(ctx, root, changedDirs, mode == modeFull); ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)

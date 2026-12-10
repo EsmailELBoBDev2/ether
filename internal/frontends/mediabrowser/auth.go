@@ -127,7 +127,7 @@ func platformFromRequest(client, userAgent string) string {
 		return "iPadOS"
 	case strings.Contains(ua, "iphone"), strings.Contains(ua, "ios"):
 		return "iOS"
-	case strings.Contains(ua, "android"):
+	case strings.Contains(ua, "android"), strings.EqualFold(strings.TrimSpace(client), "Findroid"):
 		return "Android"
 	case strings.Contains(ua, "mac os"), strings.Contains(ua, "macos"), strings.Contains(ua, "macintosh"):
 		return "macOS"

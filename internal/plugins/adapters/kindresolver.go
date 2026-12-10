@@ -4069,7 +4069,8 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 	}
 	req := plugins.Request{Method: "POST", Path: "/ether/v1/kinds/" + rec.KindKey + "/resolve", Body: body}
 	call := r.mgr.Call
-	if cap, _ := ctx.Value(resolveCallCapKey{}).(time.Duration); cap > 0 {
+	callCap, _ := ctx.Value(resolveCallCapKey{}).(time.Duration)
+	if callCap > 0 {
 		searchState.beginSlice()
 		call = r.mgr.CallSingleSlice
 	}
@@ -4092,6 +4093,9 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 		if errors.As(err, &we) && we.Status == wasm.StatusTimeout {
 			if r.allowTimeoutPreparing(fk, searchState) {
 				return kindResolveResult{}, core.PreparingFromPending(2000)
+			}
+			if callCap == 0 && searchState.playbackCtx != nil && isKindTrack(rec, lib, item) && searchState.settledIncompleteSearch() {
+				return kindResolveResult{}, searchState.searchError(core.ErrSourceUnavailable, "timed out")
 			}
 			return kindResolveResult{}, searchState.searchError(core.PreparingFromPending(2000), "timed out")
 		}

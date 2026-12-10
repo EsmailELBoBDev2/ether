@@ -18,6 +18,7 @@ type plexWatchlistItem struct {
 	// Declare both keys so a lowercase guid never decodes into the external IDs.
 	PlexGUID  string `json:"guid"`
 	RatingKey string `json:"ratingKey"`
+	Key       string `json:"key"`
 	Type      string `json:"type"`
 	Guid      []struct {
 		ID string `json:"id"`
@@ -109,6 +110,10 @@ func (s *Service) resolvePlexWatchlistItem(ctx context.Context, token string, it
 	}
 	if len(item.Guid) == 0 {
 		key := item.RatingKey
+		if key == "" {
+			path, _ := strings.CutPrefix(item.Key, "/library/metadata/")
+			key = strings.TrimSuffix(path, "/children")
+		}
 		if guidKey, ok := strings.CutPrefix(item.PlexGUID, "plex://"+item.Type+"/"); ok {
 			key = guidKey
 		}
@@ -131,7 +136,10 @@ func (s *Service) resolvePlexWatchlistItem(ctx context.Context, token string, it
 		item = page.Metadata[0]
 	}
 	for _, guid := range item.Guid {
-		source, id, _ := strings.Cut(guid.ID, "://")
+		source, id, ok := strings.Cut(guid.ID, "://")
+		if !ok || id == "" {
+			continue
+		}
 		var title *core.Title
 		var err error
 		switch source {
@@ -146,6 +154,11 @@ func (s *Service) resolvePlexWatchlistItem(ctx context.Context, token string, it
 			}
 			title, err = s.o.Catalog.Get(ctx, key)
 		case "imdb", "tvdb":
+			if source == "tvdb" {
+				if tvdbID, parseErr := strconv.ParseInt(id, 10, 64); parseErr != nil || tvdbID <= 0 {
+					continue
+				}
+			}
 			if catalog, ok := s.o.Catalog.(typedExternalCatalog); ok {
 				title, err = catalog.ByExternalIDForType(ctx, source, id, kind)
 			}

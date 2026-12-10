@@ -73,7 +73,7 @@ func TestPlexSyncFollowsShortPagesWhenTotalIsKnown(t *testing.T) {
 			fmt.Fprintf(w, `{"MediaContainer":{"size":1,"Metadata":[{"guid":"plex://movie/%s","type":"movie","Guid":[{"id":"tmdb://1"}]}]}}`, guid)
 			return
 		}
-		item := `{"guid":"plex://movie/` + guid + `","type":"movie"}`
+		item := `{"key":"/library/metadata/` + guid + `","type":"movie"}`
 		if r.URL.Query().Get("X-Plex-Container-Start") == "1" {
 			item = `{"Guid":[{"id":"tmdb://9"}],"type":"show","guid":"plex://show/example"}`
 		}
@@ -91,5 +91,9 @@ func TestPlexSyncFollowsShortPagesWhenTotalIsKnown(t *testing.T) {
 	items, err := s.Items(ctx, &core.User{ID: 1})
 	if err != nil || len(items) != 2 || calls != 3 {
 		t.Fatalf("short page truncated watchlist: items=%d calls=%d err=%v", len(items), calls, err)
+	}
+	hubs, err := s.Hubs(ctx, &core.User{ID: 1}, 12, "en")
+	if err != nil || len(hubs) != 1 || len(hubs[0].Items) != 2 {
+		t.Fatalf("synced titles did not populate the Watchlist hub: %+v, %v", hubs, err)
 	}
 }

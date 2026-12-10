@@ -361,7 +361,7 @@ func (im *Images) InvalidateTMDB(paths []string) {
 	}
 }
 
-// GetCachedURL serves an already-authorized remote image URL through the disk
+// GetCachedURL serves a remote image URL through the disk
 // store. Immutable TMDB image URLs share the same key as Get and are never
 // revalidated; other HTTP(S) URLs follow third-party freshness and background
 // conditional revalidation.
@@ -376,7 +376,7 @@ func (im *Images) GetCachedURL(ctx context.Context, rawURL string) ([]byte, stri
 		}
 		return im.getImmutableURL(ctx, key, im.o.HTTPClient, rawURL)
 	}
-	return im.GetURL(ctx, rawURL)
+	return im.GetUntrustedURL(ctx, rawURL)
 }
 
 // GetURL fetches an owner-supplied image URL (custom collection art). Only

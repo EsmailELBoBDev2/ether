@@ -2941,7 +2941,9 @@ export function RowDrawer({
                   hint={
                     row.scope.perLibrary
                       ? t("{library} becomes each library's name.")
-                      : t("Leave it empty to use the source's name.")
+                      : libraryTitle
+                        ? t("A combined row leaves out {library}.")
+                        : t("Leave it empty to use the source's name.")
                   }
                 >
                   <Input

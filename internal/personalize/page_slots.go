@@ -1,6 +1,7 @@
 package personalize
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"maps"
@@ -228,6 +229,14 @@ func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 	slots := 0
 	for _, p := range pl.rules {
 		chosen := byRow[p.RowID]
+		if p.row != nil && p.row.Scope.PerLibrary {
+			slices.SortStableFunc(chosen, func(a, b core.HomeRow) int {
+				if order := cmp.Compare(pl.libraryIndex(p.row, a.Library), pl.libraryIndex(p.row, b.Library)); order != 0 {
+					return order
+				}
+				return cmp.Compare(a.Library, b.Library)
+			})
+		}
 		if p.Source == KindPickedByEther && p.active(user, hc) && !pl.onlyFixed() && len(suggestions) > 0 {
 			for i, group := range suggestions {
 				for _, row := range group {

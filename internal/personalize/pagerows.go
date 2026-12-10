@@ -237,7 +237,9 @@ func pageCandRow(r *rule, base *pageRowBase, items []candItem, library, id, sour
 		c.titleMessage = rowtext.Label(title)
 	}
 	if base.hub != nil {
-		c.collKey = base.hub.Key
+		if r.row == nil || !r.row.Scope.PerLibrary && len(r.row.Scope.Libraries) == 0 {
+			c.collKey = base.hub.Key
+		}
 		if r.Status == "always" && r.Source != core.RowSourceSeasonal && strings.HasPrefix(base.kind, KindCollectionPrefix) {
 			c.minItems = collectionMinItems
 		}

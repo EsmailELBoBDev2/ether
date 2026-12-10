@@ -736,7 +736,7 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 	if !errors.Is(err, core.ErrKindCandidatesRejected) {
 		t.Fatalf("plugin rejection error = %v", err)
 	}
-	if detail := frontend.PlaybackProblemDetail(err); detail != "No indexed release matched this scene's date." {
+	if detail := frontend.PlaybackSourceProblemText(err); detail != frontend.PlaybackUnavailableMessage() {
 		t.Fatalf("unsafe or missing plugin rejection detail: %q", detail)
 	}
 

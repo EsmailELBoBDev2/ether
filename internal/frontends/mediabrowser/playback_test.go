@@ -68,7 +68,7 @@ func TestStreamErrorPreparingQueuedDownloadNotMaskedAsNotFound(t *testing.T) {
 		}
 		w2 := httptest.NewRecorder()
 		streamError(proto, w2, &frontend.PreparingError{RetryAfter: 5 * time.Second, Err: &frontend.UncachedError{Err: &frontend.DownloadQueuedError{Provider: "TorBox", ActiveDownloads: 3, Err: frontend.ErrDownloadQueued}}})
-		if w2.Code != http.StatusServiceUnavailable || !strings.Contains(w2.Body.String(), "Waiting for the download service (queued at TorBox behind 3 active downloads)…") {
+		if w2.Code != http.StatusServiceUnavailable || !strings.Contains(w2.Body.String(), "Getting playback ready…") {
 			t.Fatalf("%s streamError(queued behind) = %d %s", proto, w2.Code, w2.Body.String())
 		}
 	}
@@ -87,7 +87,7 @@ func TestJellyfinStreamErrorIncludesSafePluginRejectionDetail(t *testing.T) {
 	w := httptest.NewRecorder()
 	streamError("jellyfin", w, err)
 	if w.Code != http.StatusUnprocessableEntity ||
-		!strings.Contains(w.Body.String(), "No release matched this title: No indexed release matched this scene's date.") {
+		!strings.Contains(w.Body.String(), "This title can't play right now. Try again in a few minutes.") {
 		t.Fatalf("Jellyfin rejection = %d %q", w.Code, w.Body.String())
 	}
 }

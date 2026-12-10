@@ -374,7 +374,9 @@ export function createExperienceMock(nowMs = Date.now()) {
       measuredSince,
       metrics: m,
       trend,
-      plays: mine.slice(0, 20).map(publicPlay),
+      plays: (id === failedAttempt.userId ? [failedAttempt, ...mine] : mine)
+        .slice(0, 20)
+        .map(publicPlay),
       cause: cause(inWindow, m),
     };
   }
@@ -393,8 +395,8 @@ export function createExperienceMock(nowMs = Date.now()) {
     };
   }
 
-  const failedAttempt = {
-    ...historyPlay(plays[0]!),
+  const failedAttempt: MockPlay = {
+    ...plays[0]!,
     id: "failed-start",
     username: "Alex Rivera",
     userId: 1,
@@ -402,7 +404,6 @@ export function createExperienceMock(nowMs = Date.now()) {
     platform: "Windows",
     device: "Plex for Windows",
     started: now - 60,
-    updated: now - 59,
     ended: now - 59,
     bytes: 0,
     watchedMs: 0,
@@ -412,8 +413,9 @@ export function createExperienceMock(nowMs = Date.now()) {
     attemptMs: 840,
     completed: false,
     failed: true,
+    measured: false,
     failovers: 0,
-    error: "The media source is temporarily unavailable.",
+    error: "Atlas daily limit reached",
   };
 
   function handle(method: string, seg: string[], q: URLSearchParams): Result | null {
@@ -507,7 +509,7 @@ export function createExperienceMock(nowMs = Date.now()) {
       };
     }
     if (seg[0] === "stats" && seg[1] === "plays" && seg[2] && seg.length === 3) {
-      if (seg[2] === failedAttempt.id) return { status: 200, body: failedAttempt };
+      if (seg[2] === failedAttempt.id) return { status: 200, body: historyPlay(failedAttempt) };
       const p = plays.find((x) => x.id === decodeURIComponent(seg[2]!));
       return p
         ? { status: 200, body: { ...historyPlay(p), chapterCount: p.uhd ? 12 : 0 } }
@@ -519,7 +521,7 @@ export function createExperienceMock(nowMs = Date.now()) {
       const rows = window(days).filter((p) => !user || p.userId === user);
       if (seg[1] === "history") {
         const history = rows.slice(0, 500).map(historyPlay);
-        if (!user || user === failedAttempt.userId) history.unshift(failedAttempt);
+        if (!user || user === failedAttempt.userId) history.unshift(historyPlay(failedAttempt));
         return { status: 200, body: history.slice(0, 500) };
       }
       const group = (key: (p: MockPlay) => string) => {

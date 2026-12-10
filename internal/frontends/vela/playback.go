@@ -352,7 +352,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	if e != nil {
 		var capErr *frontend.ProviderConnectionCapError
 		if errors.As(e, &capErr) {
-			sendProviderConnectionCap(w, capErr)
+			sendProviderConnectionCap(w, requestDevice(r).Language)
 			return
 		}
 		if b.ChannelID != "" {

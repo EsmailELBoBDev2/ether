@@ -474,7 +474,7 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 	}
 	var capErr *frontend.ProviderConnectionCapError
 	if errors.As(err, &capErr) {
-		sendProviderConnectionCap(w, capErr)
+		sendProviderConnectionCap(w, acceptLanguage)
 		return
 	}
 	var bedtime *frontend.ErrBedtime
@@ -533,11 +533,11 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		w.Header().Set("X-Ether-Media-Error", "jobs_busy")
 		send(w, http.StatusServiceUnavailable, object{"error": object{"class": "capacity", "code": "jobs_busy", "message": frontend.JobsBusyMessage(err), "retry": object{"allowed": true, "afterSeconds": seconds, "maxAttempts": 3}}})
 	case errors.Is(err, frontend.ErrDownloadLimit), errors.Is(err, frontend.ErrDownloadPaused):
-		problem(w, 503, "capacity", "source_capacity")
+		problemMessage(w, 503, "capacity", frontend.PlaybackCapacityCode, frontend.PlaybackUnavailableMessage(acceptLanguage))
 	case errors.Is(err, frontend.ErrDebridAuth):
-		problem(w, 502, "source", "source_authentication_failed")
+		problemMessage(w, 502, "source", "playback_unavailable", frontend.PlaybackUnavailableMessage(acceptLanguage))
 	case errors.Is(err, frontend.ErrDownloadRefused), errors.Is(err, frontend.ErrNotCached), errors.Is(err, frontend.ErrReleaseRejected), errors.Is(err, frontend.ErrArticleCorrupt), errors.Is(err, frontend.ErrArticleMissing):
-		problem(w, 502, "source", "source_unavailable")
+		problemMessage(w, 502, "source", "playback_unavailable", frontend.PlaybackUnavailableMessage(acceptLanguage))
 	case errors.Is(err, frontend.ErrReceiptCapacity):
 		var capacity *frontend.ReceiptCapacityError
 		seconds := 1
@@ -569,7 +569,7 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		}
 		message := frontend.VideoEncoderCapacityMessage(err, acceptLanguage)
 		if message == "" {
-			message = "playback capacity"
+			message = frontend.PlaybackUnavailableMessage(acceptLanguage)
 		} else if delay == 0 {
 			delay = 5 * time.Second
 		}
@@ -582,10 +582,10 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 			w.Header().Set("Retry-After", strconv.Itoa(seconds))
 			send(w, 503, object{"error": object{"class": "capacity", "code": "playback_capacity", "message": message, "retry": object{"allowed": true, "afterSeconds": seconds, "maxAttempts": 3}}})
 		} else {
-			problem(w, 503, "capacity", "playback_capacity")
+			problemMessage(w, 503, "capacity", frontend.PlaybackCapacityCode, frontend.PlaybackUnavailableMessage(acceptLanguage))
 		}
 	case errors.Is(err, frontend.ErrNoSources), errors.Is(err, frontend.ErrSourceUnavailable), errors.Is(err, frontend.ErrSourceGone):
-		problem(w, 502, "source", "source_unavailable")
+		problemMessage(w, 502, "source", "playback_unavailable", frontend.PlaybackUnavailableMessage(acceptLanguage))
 	case errors.Is(err, frontend.ErrBadPlaylist):
 		problem(w, 400, "request", "invalid_request")
 	case errors.Is(err, frontend.ErrPlaylistReadOnly):

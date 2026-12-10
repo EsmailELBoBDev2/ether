@@ -200,7 +200,7 @@ func (h *MediaHandler) refuseOpen(w http.ResponseWriter, r *http.Request, err er
 	} else if errors.Is(err, plugins.ErrBusy) {
 		w.Header().Set("Retry-After", "5")
 	}
-	status, code, message := openFailure(err)
+	status, code, message := openFailure(err, r.Header.Get("Accept-Language"))
 	h.refuse(w, status, code, message, err, item)
 }
 
@@ -226,13 +226,13 @@ func (h *MediaHandler) refuse(w http.ResponseWriter, status int, code, message s
 }
 
 // openFailure classifies why an authorized item could not be opened.
-func openFailure(err error) (int, string, string) {
-	if code, status, message := frontend.PlaybackSourceProblem(err); code == frontend.PlaybackCapacityCode {
+func openFailure(err error, languages ...string) (int, string, string) {
+	if code, status, message := frontend.PlaybackSourceProblem(err, languages...); message != "" {
 		return status, code, message
 	}
 	switch {
 	case errors.Is(err, core.ErrStreamLimit):
-		return http.StatusTooManyRequests, "stream_limit", "The viewer has reached their simultaneous stream limit."
+		return http.StatusTooManyRequests, "stream_limit", frontend.PlaybackUnavailableMessage(languages...)
 	case errors.Is(err, core.ErrJobsBusy):
 		return http.StatusServiceUnavailable, "jobs_busy", core.JobsBusyMessage(err)
 	case err == nil, errors.Is(err, core.ErrNotAvailable):

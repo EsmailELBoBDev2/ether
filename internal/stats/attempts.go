@@ -38,7 +38,8 @@ func (s *Service) ObservePlaybackFailure(ctx context.Context, ev events.Envelope
 		StartedAt: ev.OccurredAt.Add(-time.Duration(elapsed) * time.Millisecond), LastActive: ev.OccurredAt,
 		Experience: &core.PlayExperience{AttemptMS: &elapsed, StartFailure: problem},
 	}
-	p.ID = refusalRowPrefix + attemptRowID(p, ev.OccurredAt)
+	// The event ID is stable across delivery retries and distinct for each Play.
+	p.ID = refusalRowPrefix + ev.ID
 	if err := s.writePlayRecord(ctx, playRecord{p: *p, at: ev.OccurredAt, ended: true, problem: problem}); err != nil {
 		s.opts.Logger.Warn("record failed playback attempt", "err", err)
 	}

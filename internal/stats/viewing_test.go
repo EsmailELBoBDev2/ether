@@ -284,7 +284,7 @@ func TestAdmissionFailuresAppearInActivityWithoutAPlaybackSession(t *testing.T) 
 	defer bus.Close()
 	sub := bus.Subscribe(events.SubscriptionOptions{Patterns: []string{events.EventPlaybackSessionFailed}})
 	title := &core.Title{Key: core.MovieKey(1), Title: "Test film"}
-	for _, protocol := range []core.Protocol{"plex", "vela", "jellyfin", "silo"} {
+	for _, protocol := range []core.Protocol{"plex", "plex", "vela", "jellyfin", "silo"} {
 		bus.PublishPlaybackAttemptFailure(ctx, "open", &core.User{ID: 7}, title.Key, title,
 			core.ClientCaps{ClientID: "tv", Protocol: protocol}, &core.IndexerBudgetError{Names: []string{"Atlas"}, Cause: core.ErrBudgetExhausted}, "", now.Add(-800*time.Millisecond))
 		select {
@@ -295,7 +295,7 @@ func TestAdmissionFailuresAppearInActivityWithoutAPlaybackSession(t *testing.T) 
 		}
 	}
 	rows, err := svc.History(ctx, now.Add(-time.Minute), now.Add(time.Minute), 7, 10)
-	if err != nil || len(rows) != 4 {
+	if err != nil || len(rows) != 5 {
 		t.Fatalf("Activity rows=%+v, err=%v", rows, err)
 	}
 	for _, row := range rows {

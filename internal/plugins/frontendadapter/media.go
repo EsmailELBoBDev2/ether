@@ -49,6 +49,8 @@ type MediaDeps struct {
 	PrepareTicket func(ctx context.Context, viewer *core.Viewer, grant StreamGrant, token string, accept []string) (http.Handler, error)
 	// TrackWait adds an active preparation wait to plugin diagnostics.
 	TrackWait func(pluginID string, budget time.Duration, cancel context.CancelFunc) func()
+	// ReportOpenFailure records terminal raw playback failures outside shared sessions.
+	ReportOpenFailure func(context.Context, *core.Viewer, StreamGrant, error)
 	// Log records refusals and stream read failures (optional).
 	Log *slog.Logger
 }
@@ -184,6 +186,12 @@ func (h *MediaHandler) serveGrant(w http.ResponseWriter, r *http.Request, grant 
 		return
 	}
 	if err != nil || media == nil {
+		if r.Method == http.MethodGet && grant.Wait == 0 && h.deps.ReportOpenFailure != nil {
+			if err == nil {
+				err = core.ErrNotAvailable
+			}
+			h.deps.ReportOpenFailure(r.Context(), viewer, grant, err)
+		}
 		h.refuseOpen(w, r, err, grant.ItemID)
 		return
 	}

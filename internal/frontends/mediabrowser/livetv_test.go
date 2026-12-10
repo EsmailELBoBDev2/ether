@@ -244,7 +244,7 @@ func TestSwiftfinLiveTVChannelsProgramsAndTune(t *testing.T) {
 			return frontend.LiveChannel{ID: "abc", Name: "ABC10", Number: "10", Kind: "iptv"}, nil
 		},
 		ResolveProgrammeFunc: func(_ context.Context, _ *frontend.Viewer, id string, q frontend.LiveGuideQuery) (frontend.LiveProgramme, error) {
-			if id != progID || !q.Until.After(q.From) || q.Until.Sub(q.From) > 48*time.Hour {
+			if id != progID || !q.Until.After(q.From) || q.Until.Sub(q.From) != 15*24*time.Hour {
 				t.Fatal(id, q.From, q.Until)
 			}
 			return frontend.LiveProgramme{ID: "abc-news", ChannelID: "abc", Title: "ABC10 News", Start: start, End: end}, nil

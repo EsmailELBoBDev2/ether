@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type cardArtworkKey struct{}
@@ -650,7 +649,7 @@ func (i *instance) serveTaglessImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := ids.ParseGUID(ids.Programme, wireID); err == nil && i.host.LiveTV != nil {
-		p, err := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, programmeLookupQuery(time.Now().UTC()))
+		p, err := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, programmeLookupQuery(r))
 		if err == nil {
 			if image, ok := taglessImage(p.Images, imageType, index); ok {
 				grant, err := i.host.ImageGrants.Issue(r.Context(), frontend.ProgrammeImageGrant(p, image, token, device(r)))

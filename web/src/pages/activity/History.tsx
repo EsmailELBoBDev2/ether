@@ -224,7 +224,14 @@ export function PlayHistory({
               key: "started",
               header: t("Started"),
               sortValue: (p) => p.started,
-              cell: (p) => new Date(p.started * 1000).toLocaleString(getLocale()),
+              cell: (p) => (
+                <time
+                  className="whitespace-nowrap tabular-nums"
+                  dateTime={new Date(p.started * 1000).toISOString()}
+                >
+                  {new Date(p.started * 1000).toLocaleString(getLocale())}
+                </time>
+              ),
             },
             {
               key: "device",

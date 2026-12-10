@@ -29,6 +29,7 @@ import { ImportPlexViewersDrawer } from "./ImportPlexViewersDrawer";
 import { SignInLockouts } from "./sections/SignInLockouts";
 import Admins from "./Administrators";
 import { WatchlistAlerts } from "./sections/WatchlistDefaults";
+import "../../components/paged-table-toolbar.css";
 import "./people.css";
 
 type PeopleFilter = "all" | "active" | "paused" | "plex";
@@ -225,7 +226,7 @@ function People({ actions }: { actions: ReactNode }) {
           ))}
         </div>
       ) : (
-        <div className="people-results">
+        <div className="paged-table-results">
           <PagedTable<Viewer>
             rows={filtered}
             rowKey={(v) => String(v.id)}

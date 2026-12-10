@@ -164,9 +164,9 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 		original := next
 		cached := i.pages.wrap(next, i.host.PageFreshness, i.warmCachedDetail)
 		next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if i.protocol == "jellyfin" && (rt.Pattern == "/Items/{id}" || rt.Pattern == "/Users/{userId}/Items/{id}") && rokuPlaybackDetail(r) {
+			if i.protocol == "jellyfin" && (rt.Pattern == "/Items/{id}" || rt.Pattern == "/Users/{userId}/Items/{id}") && rokuSegmentDetail(r) {
 				if _, ok := i.host.SkipMarkers.(frontend.RemoteMarkerWarmer); ok {
-					// A cached body cannot start a warm for the current source.
+					// A cached body cannot stage the current source for segments.
 					original.ServeHTTP(w, r)
 					return
 				}

@@ -41,21 +41,21 @@ func TestMediaSegments(t *testing.T) {
 }
 
 type rokuMarkerWarmerStub struct {
-	done chan struct{}
-	info frontend.MediaInfo
+	done    chan struct{}
+	started chan frontend.MediaInfo
 }
 
 func (*rokuMarkerWarmerStub) CanWarmMarkers(frontend.Title) bool { return true }
 
 func (s *rokuMarkerWarmerStub) WarmMarkers(_ frontend.Title, info frontend.MediaInfo) []<-chan struct{} {
-	s.info = info
+	s.started <- info
 	return []<-chan struct{}{s.done}
 }
 
 func (s *rokuMarkerWarmerStub) CachedMarkers(_ context.Context, _ frontend.RatingKey, info frontend.MediaInfo) ([]frontend.MarkerRange, error) {
 	select {
 	case <-s.done:
-		if info.Duration == s.info.Duration {
+		if info.Duration == 18*time.Minute {
 			return []frontend.MarkerRange{
 				{Type: "intro", StartMS: 25000, EndMS: 55000},
 				{Type: "credits", StartMS: 1000000, EndMS: 1080000},
@@ -67,15 +67,11 @@ func (s *rokuMarkerWarmerStub) CachedMarkers(_ context.Context, _ frontend.Ratin
 }
 
 func TestRokuFirstPlayWarmsRemoteSegments(t *testing.T) {
-	warmer := &rokuMarkerWarmerStub{done: make(chan struct{})}
-	readingSegments := make(chan struct{}, 1)
+	warmer := &rokuMarkerWarmerStub{done: make(chan struct{}), started: make(chan frontend.MediaInfo, 1)}
 	identity := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) {
 		return &frontend.Viewer{ID: 1}, nil
 	}}
 	exp := frontendtest.Experience{ItemFunc: func(_ context.Context, _ frontend.ItemRequest) (frontend.ItemDetail, error) {
-		if warmer.info.Duration > 0 {
-			readingSegments <- struct{}{}
-		}
 		return frontend.ItemDetail{Title: frontend.Title{Key: 5, Type: "episode"}}, nil
 	}}
 	inst, err := (Jellyfin{MachineID: "test"}).Mount(context.Background(), frontend.Host{
@@ -93,19 +89,27 @@ func TestRokuFirstPlayWarmsRemoteSegments(t *testing.T) {
 		return w
 	}
 	id := ids.RatingKeyGUID(5)
-	if w := get("/Items/" + id); w.Code != 200 || warmer.info.Duration != 0 || strings.Contains(w.Body.String(), `"HasSegments":true`) {
+	if w := get("/Items/" + id); w.Code != 200 || strings.Contains(w.Body.String(), `"HasSegments":true`) {
 		t.Fatalf("plain item detail started marker work: %d %s", w.Code, w.Body.String())
 	}
-	if w := get("/Items/" + id + "?fields=Chapters,Trickplay"); w.Code != 200 || warmer.info.Duration != 18*time.Minute || !strings.Contains(w.Body.String(), `"HasSegments":true`) {
-		t.Fatalf("playback detail did not advertise and warm markers: %d %s", w.Code, w.Body.String())
+	if w := get("/Items/" + id + "?fields=Chapters,Trickplay"); w.Code != 200 || !strings.Contains(w.Body.String(), `"HasSegments":true`) {
+		t.Fatalf("Roku detail did not advertise segments: %d %s", w.Code, w.Body.String())
+	}
+	select {
+	case <-warmer.started:
+		t.Fatal("Roku detail contacted a marker provider before the segment request")
+	default:
 	}
 	response := make(chan *httptest.ResponseRecorder, 1)
 	go func() { response <- get("/mediasegments/" + id) }()
 	select {
-	case <-readingSegments:
+	case media := <-warmer.started:
 		close(warmer.done)
+		if media.Duration != 18*time.Minute {
+			t.Fatalf("marker lookup used the wrong source runtime: %v", media.Duration)
+		}
 	case w := <-response:
-		t.Fatalf("segment request never read item details: %d %s", w.Code, w.Body.String())
+		t.Fatalf("segment request never started the marker lookup: %d %s", w.Code, w.Body.String())
 	}
 	w := <-response
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"Type":"Intro"`) || !strings.Contains(w.Body.String(), `"Type":"Outro"`) {

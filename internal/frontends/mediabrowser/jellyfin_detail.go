@@ -165,15 +165,10 @@ func jellyfinInt(value any) (int, bool) {
 // Roku 3.2.x snapshots item chapters before PlaybackInfo. An estimate cannot
 // discover chapter boundaries, so resolve only this explicitly requested item
 // using the broker's bounded detail flight.
-func (i *instance) probeRokuChapters(r *http.Request, viewer *frontend.Viewer, detail frontend.ItemDetail, key frontend.RatingKey, version string, dto map[string]any, probeSegments bool) frontend.MediaInfo {
+func (i *instance) probeRokuChapters(r *http.Request, viewer *frontend.Viewer, detail frontend.ItemDetail, key frontend.RatingKey, version string, dto map[string]any) (frontend.MediaInfo, string) {
 	sources, _ := dto["MediaSources"].([]any)
-	chaptersKnown := false
 	if len(sources) > 0 {
 		first, _ := sources[0].(map[string]any)
-		_, chaptersKnown = first["Chapters"]
-		if chaptersKnown && !probeSegments {
-			return frontend.MediaInfo{}
-		}
 		if version == "" {
 			// Named sources retain their exact version on the detail request
 			// and on PlaybackInfo. Auto retains the canonical item ID.
@@ -181,28 +176,15 @@ func (i *instance) probeRokuChapters(r *http.Request, viewer *frontend.Viewer, d
 				version = id
 			}
 		}
+		if _, known := first["Chapters"]; known {
+			return frontend.MediaInfo{}, version
+		}
 	}
-	planner, ok := i.host.Sessions.(frontend.DetailPlanner)
+	plan, ok := i.planRokuSource(r, viewer, key, version)
 	if !ok {
-		return frontend.MediaInfo{}
+		return frontend.MediaInfo{}, version
 	}
-	scope, err := i.versionScope(r, viewer)
-	if err != nil {
-		return frontend.MediaInfo{}
-	}
-	ctx := frontend.WithIndexerPurpose(i.identityContext(r), frontend.IndexerPurposeDetail)
-	plan, err := planner.DetailPlan(ctx, frontend.PlanRequest{
-		Viewer: viewer, Device: scope.Device, Protocol: scope.Protocol, Item: key, Caps: scope.Caps, Version: version,
-		Intent: frontend.PlayIntent{ExactVersion: version != "", ReadChapters: true, Options: frontend.DecideOptions{
-			DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1,
-		}},
-	})
-	if err != nil || plan.Estimated || plan.Media.Estimated {
-		return frontend.MediaInfo{}
-	}
-	if !chaptersKnown {
-		dto["Chapters"] = chapterDTOs(plan.Media.Chapters)
-	}
+	dto["Chapters"] = chapterDTOs(plan.Media.Chapters)
 	if len(sources) == 0 && version != "" {
 		// A ranked variant can be requested directly without a configured
 		// edition. Supply that item's probed source to the version picker.
@@ -214,5 +196,24 @@ func (i *instance) probeRokuChapters(r *http.Request, viewer *frontend.Viewer, d
 		i.completeDetailSources(r, dto, detail, sources)
 		dto["MediaSources"] = sources
 	}
-	return plan.Media
+	return plan.Media, version
+}
+
+func (i *instance) planRokuSource(r *http.Request, viewer *frontend.Viewer, key frontend.RatingKey, version string) (frontend.PlayPlan, bool) {
+	planner, ok := i.host.Sessions.(frontend.DetailPlanner)
+	if !ok {
+		return frontend.PlayPlan{}, false
+	}
+	scope, err := i.versionScope(r, viewer)
+	if err != nil {
+		return frontend.PlayPlan{}, false
+	}
+	ctx := frontend.WithIndexerPurpose(i.identityContext(r), frontend.IndexerPurposeDetail)
+	plan, err := planner.DetailPlan(ctx, frontend.PlanRequest{
+		Viewer: viewer, Device: scope.Device, Protocol: scope.Protocol, Item: key, Caps: scope.Caps, Version: version,
+		Intent: frontend.PlayIntent{ExactVersion: version != "", ReadChapters: true, Options: frontend.DecideOptions{
+			DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1,
+		}},
+	})
+	return plan, err == nil && !plan.Estimated && !plan.Media.Estimated
 }

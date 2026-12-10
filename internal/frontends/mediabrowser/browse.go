@@ -823,19 +823,19 @@ func (i *instance) browseRoutes() error {
 		}
 		i.addNamedFacets(r, v, d, dto)
 		if i.protocol == "jellyfin" {
-			var markerWarmer frontend.RemoteMarkerWarmer
+			var markerLookup bool
 			var media frontend.MediaInfo
+			var markerVersion string
 			if rokuChapters && (d.Title.Type == "movie" || d.Title.Type == "episode") && !mbDeclaredNonVideo(d.Title) {
-				if rokuPlaybackDetail(r) && dto["IsPlaceHolder"] != true && (d.CanPlay == nil || *d.CanPlay) {
-					if warmer, ok := i.host.SkipMarkers.(frontend.RemoteMarkerWarmer); ok && warmer.CanWarmMarkers(d.Title) {
-						markerWarmer = warmer
-					}
+				if rokuSegmentDetail(r) && dto["IsPlaceHolder"] != true && (d.CanPlay == nil || *d.CanPlay) {
+					warmer, ok := i.host.SkipMarkers.(frontend.RemoteMarkerWarmer)
+					markerLookup = ok && warmer.CanWarmMarkers(d.Title)
 				}
-				media = i.probeRokuChapters(r, v, d, key, versionID, dto, markerWarmer != nil)
+				media, markerVersion = i.probeRokuChapters(r, v, d, key, versionID, dto)
 			}
 			i.jellyfinItemDetailDTO(d, dto)
-			if markerWarmer != nil {
-				i.warmRokuSegments(r, v, wireID, dto, d.Title, media, markerWarmer)
+			if markerLookup {
+				i.stageRokuSegments(r, v, wireID, dto, media, markerVersion)
 			}
 			if sources, ok := dto["MediaSources"].([]any); ok {
 				for _, raw := range sources {

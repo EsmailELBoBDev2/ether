@@ -30,18 +30,30 @@ func (a failedVelaArtwork) Read(context.Context, frontend.ArtworkRequest, fronte
 	return nil, "", a.err
 }
 
-func TestVelaSportsImageUnavailable(t *testing.T) {
+func TestVelaOptionalImageUnavailable(t *testing.T) {
 	logo, ok := frontend.PluginImage("sports", "https://a.espncdn.com/team.svg")
 	if !ok {
 		t.Fatal("invalid logo fixture")
 	}
-	for _, err := range []error{artwork.ErrNotFound, artwork.ErrSVG, context.DeadlineExceeded} {
-		service := &ImageGrantService{surface: "vela", artwork: failedVelaArtwork{err: err}}
+	avatar, ok := frontend.ViewerAvatarImage(&core.Viewer{ID: 1, PlexID: 2, Thumb: "https://plex.tv/avatar.png"})
+	if !ok {
+		t.Fatal("invalid avatar fixture")
+	}
+	for _, tc := range []struct {
+		image frontend.Image
+		err   error
+	}{
+		{logo, artwork.ErrNotFound},
+		{logo, artwork.ErrSVG},
+		{logo, context.DeadlineExceeded},
+		{avatar, frontend.ErrPlexUnreachable},
+	} {
+		service := &ImageGrantService{surface: "vela", artwork: failedVelaArtwork{err: tc.err}}
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/vela/v0/images/opaque", nil)
-		service.writeGrantedImage(w, req, &core.Viewer{ID: 1}, core.Device{}, 0, "", logo)
+		req := httptest.NewRequest(http.MethodGet, "/vela/v0/images/opaque?w=96", nil)
+		service.writeGrantedImage(w, req, &core.Viewer{ID: 1}, core.Device{}, 0, "", tc.image)
 		if w.Code != http.StatusNotFound || w.Header().Get("Cache-Control") != "private, no-store" {
-			t.Errorf("%v: status %d, cache control %q", err, w.Code, w.Header().Get("Cache-Control"))
+			t.Errorf("%s, %v: status %d, cache control %q", tc.image.Kind, tc.err, w.Code, w.Header().Get("Cache-Control"))
 		}
 	}
 }

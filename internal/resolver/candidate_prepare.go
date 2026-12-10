@@ -93,7 +93,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 			if fb.rel.OpensOnDemand() || s.isBadRelease(fb.rel) || s.recentlyFailedRelease(fb.rel) {
 				continue
 			}
-			if leadCID != "" && fb.rel.EffectiveContentID() == leadCID {
+			if sameIndexedNZB(cand.rel, fb.rel) || leadCID != "" && fb.rel.EffectiveContentID() == leadCID {
 				continue
 			}
 			hedgeCandidateIdx = idx

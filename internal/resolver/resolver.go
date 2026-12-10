@@ -2044,6 +2044,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// is Play's second pass. What speculative work did not find proves
 	// nothing about the title, so it is not remembered unavailable either.
 	if req.PreferredOnly && len(cands) == 0 {
+		if errors.Is(searchErr, core.ErrBudgetExhausted) {
+			return nil, searchErr
+		}
 		return nil, core.ErrNotAvailable
 	}
 	speculative := core.SpeculativeIndexerWork(ctx)

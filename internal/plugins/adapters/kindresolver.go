@@ -3130,9 +3130,6 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 				skipped.attempts = append(skipped.attempts, kindstream.SourceFailure{Source: src, Err: err})
 				if errors.Is(err, kindstream.ErrPluginAnswer) {
 					skipped.anyPluginAnswer = true
-					if errors.Is(roerr, core.ErrBudgetExhausted) {
-						err = errors.Join(err, roerr)
-					}
 				}
 			}
 			if r.log == nil {
@@ -3464,6 +3461,9 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 						return saveAndReturn(rbs, rwin)
 					}
 					skipped.anyPluginAnswer = true
+					if errors.Is(roerr, core.ErrBudgetExhausted) {
+						err = errors.Join(err, roerr)
+					}
 				} else if took > 0 {
 					outcome := "no new candidates"
 					if rerr != nil {

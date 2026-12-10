@@ -1166,7 +1166,8 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		defer func() {
 			if resolveErr != nil && ctx.Err() == nil &&
 				!errors.Is(resolveErr, errHealthBudget) && !errors.Is(resolveErr, core.ErrForegroundOnly) &&
-				!errors.Is(resolveErr, core.ErrPreparing) && !errors.Is(resolveErr, core.ErrDownloadQueued) {
+				!errors.Is(resolveErr, core.ErrPreparing) && !errors.Is(resolveErr, core.ErrDownloadQueued) &&
+				!errors.Is(resolveErr, core.ErrBudgetExhausted) {
 				resolveErr = offer.Unavailable()
 				p.trace.Err = resolveErr.Error()
 			}
@@ -1376,7 +1377,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 					optimisticErr = err
 				}
 			}
-			if offeredFirst && slotPrimary[0].rel.ID == slotPick.ID {
+			if offeredFirst && slotPrimary[0].rel.ID == slotPick.ID && !errors.Is(optimisticErr, core.ErrBudgetExhausted) {
 				if optimisticErr != nil {
 					p.trace.Err = optimisticErr.Error()
 					return nil, optimisticErr
@@ -1430,7 +1431,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		if len(slotPrimary) > 0 {
 			var index int
 			var nzb []byte
-			var err error
+			var err, offeredBudgetErr error
 			if offeredFirst && slotPrimary[0].rel.ID == slotPick.ID {
 				index, nzb, err = s.validateCandidates(ctx, slotPrimary[:1], p.trace, 1)
 				if err == nil && index == 0 {
@@ -1447,6 +1448,9 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				}
 				if errors.Is(err, errHealthBudget) || errors.Is(err, errOnDemandForeground) {
 					return nil, err
+				}
+				if errors.Is(err, core.ErrBudgetExhausted) {
+					offeredBudgetErr = err
 				}
 				slotPrimary = slotPrimary[1:]
 			}
@@ -1466,6 +1470,9 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				return nil, err
 			}
 			slotErr = err
+			if offeredBudgetErr != nil {
+				slotErr = errors.Join(offeredBudgetErr, err)
+			}
 		}
 	}
 
@@ -1482,6 +1489,9 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		if optimisticErr != nil {
 			p.trace.Err = optimisticErr.Error()
 			return nil, optimisticErr
+		}
+		if errors.Is(p.searchErr, core.ErrBudgetExhausted) {
+			return nil, p.searchErr
 		}
 		p.trace.Err = "picked version unavailable"
 		return nil, core.ErrNotAvailable
@@ -1523,8 +1533,8 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				if errors.Is(verr, errHealthBudget) {
 					return nil, verr
 				}
-				if verr != nil && slotErr == nil {
-					slotErr = verr
+				if verr != nil && (slotErr == nil || errors.Is(verr, core.ErrBudgetExhausted)) {
+					slotErr = errors.Join(slotErr, verr)
 				}
 			}
 			sameHeight = append(sameHeight, rescueSame...)
@@ -1562,16 +1572,16 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 
 	if res, err := tryFallback(sameHeight); res != nil || ctx.Err() != nil || errors.Is(err, errHealthBudget) {
 		return res, err
-	} else if err != nil && slotErr == nil {
-		slotErr = err
+	} else if err != nil && (slotErr == nil || errors.Is(err, core.ErrBudgetExhausted)) {
+		slotErr = errors.Join(slotErr, err)
 	}
 	for _, tier := range groupStepDownTiers(stepDown) {
 		res, err := tryFallback(tier)
 		if res != nil || ctx.Err() != nil || errors.Is(err, errHealthBudget) {
 			return res, err
 		}
-		if err != nil && slotErr == nil {
-			slotErr = err
+		if err != nil && (slotErr == nil || errors.Is(err, core.ErrBudgetExhausted)) {
+			slotErr = errors.Join(slotErr, err)
 		}
 	}
 	// When an "alternative" slot (same quality as Auto) has no other copy at

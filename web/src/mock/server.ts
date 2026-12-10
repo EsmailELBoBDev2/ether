@@ -88,6 +88,7 @@ import {
 import { createMetadataMock } from "./metadata";
 import { createExperienceMock } from "./experience";
 import { createMaintenance } from "./maintenance";
+import { createProblemsMock } from "./problems";
 import { createOpsMock, UNREACHABLE } from "./ops";
 import { createReleaseConsoleMock } from "./releases";
 import { createQualityMock } from "./quality";
@@ -177,6 +178,8 @@ export interface FakeOptions {
   envBuiltInAI?: boolean;
   llmHealth?: "healthy" | "failing";
   hostedHealth?: boolean;
+  /** Starts with no problems (the "All healthy" state). */
+  problemsEmpty?: boolean;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -1102,6 +1105,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
     llmEnabled: () =>
       Boolean(state.config.llm.enabled && (state.config.llm.model || state.config.llm.builtIn)),
     channels: maintenance.channels,
+  });
+  const problemsMock = createProblemsMock({
+    llmEnabled: () =>
+      Boolean(state.config.llm.enabled && (state.config.llm.model || state.config.llm.builtIn)),
+    empty: opts.problemsEmpty,
   });
   const qualityMock = createQualityMock();
   const safetyPolicies = new Map<number, Record<string, unknown>>();
@@ -5072,6 +5080,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
     const mr = maintenance.handle(method, seg, body);
     if (mr) return json(mr.body, mr.status);
+
+    const pr = problemsMock.handle(method, seg, q, body);
+    if (pr?.download)
+      return new Response(pr.download.text, {
+        status: pr.status,
+        headers: {
+          "Content-Type": "application/zip",
+          "Content-Disposition": `attachment; filename="${pr.download.name}"`,
+        },
+      });
+    if (pr) return json(pr.body, pr.status);
 
     if (
       method === "GET" &&

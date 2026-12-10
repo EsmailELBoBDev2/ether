@@ -29,6 +29,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
+	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -140,13 +141,15 @@ func (x *playedLab) open(t *testing.T) {
 		d.DisableEnrichment = true
 	})
 	x.f.catalog.titles[x.title.Key] = x.title
+	watch := state.New(x.db, state.Options{Now: x.now})
+	x.f.srv.setState(watch)
 	quiet := slog.New(slog.DiscardHandler)
 	// Shared store as in internal/app/build_sources.go: remembered
 	// candidates and pins survive a restart the same way.
 	x.rs = resolver.New(x.idx, nil, x.db, x.cfg, resolver.Options{Now: x.now, Logger: quiet})
 	// Profile selection is wired as in internal/app/build_playback.go.
 	x.mgr, err = playback.New(playback.Deps{
-		Catalog: x.f.catalog, State: x.f.state, Resolver: x.rs, Engine: x.engine, Transcoder: x.f.trans, DB: x.db, Logger: quiet,
+		Catalog: x.f.catalog, State: watch, Resolver: x.rs, Engine: x.engine, Transcoder: x.f.trans, DB: x.db, Logger: quiet,
 		SelectTitleProfile: func(c core.ClientCaps, u *core.User, k core.RatingKey) core.QualityProfile {
 			return x.rs.ProfileForTitle(context.Background(), c, u, &core.Title{Key: k})
 		},
@@ -442,7 +445,7 @@ func TestEpisodeDetailsShowTheAudioThatResumes(t *testing.T) {
 	if _, active := x.mgr.SessionFor(ownerUser.ID, playedAndroid["X-Plex-Client-Identifier"], x.title.Key); active {
 		t.Fatal("the timeline stop left playback active")
 	}
-	if status, err := x.f.state.Get(context.Background(), ownerUser.ID, x.title.Key); err != nil || status.ViewOffset != 2*time.Minute {
+	if status, err := x.f.srv.state().Get(context.Background(), ownerUser.ID, x.title.Key); err != nil || status.ViewOffset != 2*time.Minute {
 		t.Fatalf("saved position after stop: %+v, %v", status, err)
 	}
 	for _, query := range []string{"?includeMarkers=1&checkFiles=1", ""} {

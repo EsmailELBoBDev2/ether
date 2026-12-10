@@ -1999,6 +1999,7 @@ type resolveSearchState struct {
 	budgetNames      map[string]struct{}
 	budgetCause      error
 	candidatesFound  bool
+	searchCandidates map[string]core.SourceCandidate
 	indexerAnswered  bool
 	sourcePartial    bool // a source said its answer is partial
 	pausedIndexers   map[string]string
@@ -2117,6 +2118,17 @@ func noteResolveSearchResult(ctx context.Context, key string, res core.SourceRes
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.candidatesFound = st.candidatesFound || len(res.Candidates) > 0
+	for _, candidate := range res.Candidates {
+		// Search APIs may return the same row in multiple snapshots.
+		key := firstNonEmpty(candidate.NZBRef, candidate.TorrentRef, candidate.InfoHash, candidate.Title)
+		if key == "" || len(st.searchCandidates) >= 512 {
+			continue
+		}
+		if st.searchCandidates == nil {
+			st.searchCandidates = make(map[string]core.SourceCandidate)
+		}
+		st.searchCandidates[key] = candidate
+	}
 	for _, status := range res.Indexers {
 		switch {
 		case status.Status == core.IndexerStatusAnswered:
@@ -2241,7 +2253,7 @@ func (s *resolveSearchState) shouldReportBudgetSkip() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.budgetSkipped {
+	if !s.budgetSkipped || s.candidatesFound {
 		return false
 	}
 	for _, outcome := range s.searches {

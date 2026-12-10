@@ -31,6 +31,7 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	var audio *core.RequiredAudioLanguageError
 	var indexers *core.IndexersPausedError
 	var throttled *core.DebridThrottleError
+	var ownerReason interface{ PlaybackOwnerReason() string }
 	indexerBudget := core.IndexerBudgetDetail(err)
 	p.ReasonCode, p.Reason = "playback_failed", cmp.Or(p.Error, "playback stopped unexpectedly")
 	switch {
@@ -79,6 +80,11 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		p.ReasonCode, p.Reason = "video_conversion_off", "this device needs video conversion, which is turned off"
 	case errors.As(err, &audio):
 		p.ReasonCode, p.Reason = "required_audio_missing", logredact.Source(audio.Error())
+	case errors.Is(err, core.ErrKindCandidatesRejected):
+		p.ReasonCode, p.Reason = "no_matching_version", "None of the versions matched this title"
+		if errors.As(err, &ownerReason) {
+			p.Reason = cmp.Or(ownerReason.PlaybackOwnerReason(), p.Reason)
+		}
 	case errors.As(err, &throttled):
 		p.ReasonCode, p.Reason = "download_service_busy", "Download service asked Ether to slow down"
 		if name := core.IndexerDisplayLabel(throttled.Provider); name != "" {
@@ -120,8 +126,6 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		p.ReasonCode, p.Reason = "download_refused", "The download service refused to start the download"
 	case errors.Is(err, core.ErrNotCached):
 		p.ReasonCode, p.Reason = "copy_not_ready", "The download service has no copy ready to play"
-	case errors.Is(err, core.ErrKindCandidatesRejected):
-		p.ReasonCode, p.Reason = "no_matching_version", "None of the versions matched this title"
 	case errors.Is(err, core.ErrSourceUnavailable):
 		p.ReasonCode, p.Reason = "source_unavailable", "the media source is temporarily unavailable"
 	case errors.Is(err, core.ErrReleaseIdentity):

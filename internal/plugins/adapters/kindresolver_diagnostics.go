@@ -43,6 +43,7 @@ type kindDecisionError struct {
 	detail         string
 	candidates     []resolver.CandidateTrace
 	playbackReason core.PlaybackRejectionReason
+	candidateCount int
 }
 
 func (e *kindDecisionError) Error() string { return e.cause.Error() }
@@ -50,6 +51,26 @@ func (e *kindDecisionError) Unwrap() error { return e.cause }
 
 func (e *kindDecisionError) PlaybackProblemReason() core.PlaybackRejectionReason {
 	return e.playbackReason
+}
+
+// PlaybackOwnerReason is read by Activity. Plugin diagnostic text stays in
+// the detailed resolver trace.
+func (e *kindDecisionError) PlaybackOwnerReason() string {
+	if !errors.Is(e.cause, core.ErrKindCandidatesRejected) {
+		return ""
+	}
+	reason := "None of the versions matched this title"
+	if e.candidateCount > 0 {
+		if e.candidateCount == 1 {
+			reason = "One version was found, but it didn't match this title"
+		} else {
+			reason = fmt.Sprintf("%d versions were found, but none matched this title", e.candidateCount)
+		}
+	}
+	if e.playbackReason == core.PlaybackRejectionSceneDateMismatch {
+		reason += ". No version matched the scene date"
+	}
+	return reason
 }
 
 func (s *resolveSearchState) searchError(cause error, reason string) error {
@@ -190,7 +211,7 @@ type kindRejectionDiagnostics struct {
 	} `json:"debug"`
 }
 
-func (r *KindResolver) kindRejection(ctx context.Context, pluginID string, reply json.RawMessage) error {
+func (r *KindResolver) kindRejection(ctx context.Context, pluginID string, reply json.RawMessage) *kindDecisionError {
 	// Some resolvers include owner-configured indexer names in their prose.
 	// Preserve the reasons and release titles without carrying those labels.
 	var indexerNames []string
@@ -270,12 +291,24 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.Kin
 	state.mu.Lock()
 	found, incomplete := state.candidatesFound, len(state.searches) > 0 || state.inFlight > 0
 	budgetSkipped := state.budgetSkipped
+	candidateCount := len(state.searchCandidates)
 	var timedOut, hostBusy bool
 	for _, outcome := range state.searches {
 		timedOut = timedOut || outcome.timedOut
 		hostBusy = hostBusy || outcome.hostBusy
 	}
 	state.mu.Unlock()
+	// Once the plugin has rejected returned candidates, an unrelated indexer
+	// refusal does not explain why none of those candidates could play.
+	if found && key.source == "" && !excluded {
+		rejection := r.kindRejection(ctx, rec.PluginID, reply)
+		rejection.candidateCount = candidateCount
+		if sources := r.recoverSceneCandidates(ctx, rec, item, part, state, rejection); len(sources) > 0 {
+			return kindResolveResult{sources: sources}, nil
+		}
+		return kindResolveResult{}, rejection
+	}
+
 	if hostBusy {
 		return kindResolveResult{}, &kindDecisionError{
 			cause: core.PreparingFromPending(2000), reason: core.ErrIndexerHostBusy.Error(),
@@ -298,9 +331,6 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.Kin
 		return kindResolveResult{}, state.searchError(cause, reason)
 	}
 	if key.source == "" && !excluded {
-		if found {
-			return kindResolveResult{}, r.kindRejection(ctx, rec.PluginID, reply)
-		}
 		if !key.background && r.items != nil {
 			if isKindTrack(rec, lib, item) {
 				_ = r.items.SaveTrackPartMiss(ctx, item.Ref, part)

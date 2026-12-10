@@ -73,6 +73,8 @@ export default function SignInMethods({
   const [devices, setDevices] = useState<Device[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [username, setUsername] = useState("");
+  const [hasPassword, setHasPassword] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
   const [password, setPassword] = useState("");
   const [invite, setInvite] = useState("");
   const [error, setError] = useState("");
@@ -105,10 +107,11 @@ export default function SignInMethods({
   );
   const load = useCallback(async () => {
     const [a, b] = await Promise.all([
-      call<{ identities: Method[] }>("/identities"),
+      call<{ identities: Method[]; hasPassword?: boolean }>("/identities"),
       call<{ devices: Device[] }>("/devices"),
     ]);
     setMethods(a.identities ?? []);
+    setHasPassword(a.hasPassword ?? false);
     setDevices(b.devices ?? []);
   }, [call]);
   useEffect(() => {
@@ -135,7 +138,12 @@ export default function SignInMethods({
     setError("");
     setMessage("");
     try {
-      await call("/password", { username: localName || username.trim(), password });
+      await call("/password", {
+        username: localName || username.trim(),
+        password,
+        ...(hasPassword ? { currentPassword } : {}),
+      });
+      setCurrentPassword("");
       setPassword("");
       setMessage(t("Password saved."));
       await load();
@@ -296,7 +304,10 @@ export default function SignInMethods({
                   )
             }
             footer={
-              <Button type="submit" disabled={busy || passwordTooShort}>
+              <Button
+                type="submit"
+                disabled={!loaded || busy || passwordTooShort || (hasPassword && !currentPassword)}
+              >
                 {t("Set or reset password")}
               </Button>
             }
@@ -312,6 +323,18 @@ export default function SignInMethods({
                 required
               />
             </SettingsRow>
+            {hasPassword ? (
+              <SettingsRow stacked title={t("Current password")}>
+                <PasswordInput
+                  id={`${base}-current-password`}
+                  aria-label={t("Current password")}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.currentTarget.value)}
+                  autoComplete="current-password"
+                  required
+                />
+              </SettingsRow>
+            ) : null}
             <SettingsRow
               stacked
               title={t("New password")}

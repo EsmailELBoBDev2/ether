@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Het bestand kwam met geen van de door de plug-in opgegeven kopieën overeen",
   "m_0000010aa5251b": "Marketplace laden…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Wachtwoord tonen",
@@ -1724,6 +1723,7 @@
     "one": "Staat {count} verbinding toe",
     "other": "Staat {count} verbindingen toe"
   },
+  "m_0484cae84d33da": "Huidig wachtwoord",
   "m_0485555820808e": "Een afbeeldings-URL toevoegen",
   "m_048770c27ebf8f": "Aftiteling overslaan",
   "m_04887314c36f53": "Plaatsing niet beschikbaar",
@@ -4182,6 +4182,7 @@
   "m_0b09abc7c21f66": "Bron toevoegen",
   "m_0b0bcf39ca3df1": "Minimumseconden",
   "m_0b0c9b5cedcb1e": "Laat apps YouTube-trailers rechtstreeks afspelen als ze dat kunnen",
+  "m_0b0d27a9e9ef17": "Het bestand kwam met geen van de door de plug-in opgegeven kopieën overeen",
   "m_0b0dd78e62e440": "Wacht op afspeeldiensten",
   "m_0b0dd7a9b7e988": "Vorm invoegen",
   "m_0b0e70ffc776fa": "Provider toegevoegd",

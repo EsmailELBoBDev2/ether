@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "O arquivo não corresponde a nenhuma das cópias indicadas pelo plugin",
   "m_0000010aa5251b": "Carregando Marketplace…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Mostrar senha",
@@ -1761,6 +1760,7 @@
     "one": "Permite {count} conexão",
     "other": "Permite {count} conexões"
   },
+  "m_0484cae84d33da": "Senha atual",
   "m_0485555820808e": "Adicione a URL de uma imagem",
   "m_048770c27ebf8f": "Pular os créditos",
   "m_04887314c36f53": "Alocação indisponível",
@@ -4277,6 +4277,7 @@
   "m_0b09abc7c21f66": "Adicionar fonte",
   "m_0b0bcf39ca3df1": "Segundos mínimos",
   "m_0b0c9b5cedcb1e": "Permitir que os apps reproduzam trailers do YouTube diretamente quando possível",
+  "m_0b0d27a9e9ef17": "O arquivo não corresponde a nenhuma das cópias indicadas pelo plugin",
   "m_0b0dd78e62e440": "Aguardando serviços de reprodução",
   "m_0b0dd7a9b7e988": "Inserir forma",
   "m_0b0e70ffc776fa": "Provedor adicionado",

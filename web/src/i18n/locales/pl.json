@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Plik nie pasuje do żadnej z kopii wskazanych przez wtyczkę",
   "m_0000010aa5251b": "Ładowanie sklepu…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Pokaż hasło",
@@ -1798,6 +1797,7 @@
     "one": "Pozwala na {count} połączenie",
     "other": "Pozwala na {count} połączenia"
   },
+  "m_0484cae84d33da": "Obecne hasło",
   "m_0485555820808e": "Dodaj adres URL obrazu",
   "m_048770c27ebf8f": "Pomiń napisy końcowe",
   "m_04887314c36f53": "Przydzielanie niedostępne",
@@ -4374,6 +4374,7 @@
   "m_0b09abc7c21f66": "Dodaj źródło",
   "m_0b0bcf39ca3df1": "Minimum sekund",
   "m_0b0c9b5cedcb1e": "Pozwól aplikacjom odtwarzać zwiastuny bezpośrednio z YouTube, jeśli to obsługują",
+  "m_0b0d27a9e9ef17": "Plik nie pasuje do żadnej z kopii wskazanych przez wtyczkę",
   "m_0b0dd78e62e440": "Oczekiwanie na usługi odtwarzania",
   "m_0b0dd7a9b7e988": "Wstaw kształt",
   "m_0b0e70ffc776fa": "Dostawca dodany",

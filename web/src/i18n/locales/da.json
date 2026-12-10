@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Filen matchede ingen af de kopier, som pluginet angav",
   "m_0000010aa5251b": "Indlæser Marketplace…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Vis adgangskode",
@@ -1724,6 +1723,7 @@
     "one": "Tillader {count} forbindelse",
     "other": "Tillader {count} forbindelser"
   },
+  "m_0484cae84d33da": "Nuværende adgangskode",
   "m_0485555820808e": "Tilføj en billed-URL",
   "m_048770c27ebf8f": "Spring rulletekster over",
   "m_04887314c36f53": "Placering utilgængelig",
@@ -4182,6 +4182,7 @@
   "m_0b09abc7c21f66": "Tilføj kilde",
   "m_0b0bcf39ca3df1": "Mindste antal sekunder",
   "m_0b0c9b5cedcb1e": "Lad apps afspille YouTube-trailere direkte, når de kan",
+  "m_0b0d27a9e9ef17": "Filen matchede ingen af de kopier, som pluginet angav",
   "m_0b0dd78e62e440": "Venter på afspilningstjenester",
   "m_0b0dd7a9b7e988": "Indsæt form",
   "m_0b0e70ffc776fa": "Udbyder tilføjet",

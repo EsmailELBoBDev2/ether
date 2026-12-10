@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Le fichier ne correspond à aucune des copies indiquées par le module",
   "m_0000010aa5251b": "Chargement du Marketplace…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Afficher le mot de passe",
@@ -1761,6 +1760,7 @@
     "one": "Autorise {count} connexion",
     "other": "Autorise {count} connexions"
   },
+  "m_0484cae84d33da": "Mot de passe actuel",
   "m_0485555820808e": "Ajouter une URL d’image",
   "m_048770c27ebf8f": "Passer le générique",
   "m_04887314c36f53": "Placement indisponible",
@@ -4277,6 +4277,7 @@
   "m_0b09abc7c21f66": "Ajouter une source",
   "m_0b0bcf39ca3df1": "Secondes minimum",
   "m_0b0c9b5cedcb1e": "Autoriser les applications à lire directement les bandes-annonces YouTube si elles le peuvent",
+  "m_0b0d27a9e9ef17": "Le fichier ne correspond à aucune des copies indiquées par le module",
   "m_0b0dd78e62e440": "En attente des services de lecture",
   "m_0b0dd7a9b7e988": "Insérer une forme",
   "m_0b0e70ffc776fa": "Fournisseur ajouté",

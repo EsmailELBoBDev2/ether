@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Filen samsvarte ikke med noen av kopiene programtillegget oppga",
   "m_0000010aa5251b": "Laster markedsplass…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Vis passord",
@@ -1724,6 +1723,7 @@
     "one": "Tillater {count} tilkobling",
     "other": "Tillater {count} tilkoblinger"
   },
+  "m_0484cae84d33da": "Nåværende passord",
   "m_0485555820808e": "Legg til en bilde-URL",
   "m_048770c27ebf8f": "Hopp over rulletekst",
   "m_04887314c36f53": "Plassering utilgjengelig",
@@ -4182,6 +4182,7 @@
   "m_0b09abc7c21f66": "Legg til kilde",
   "m_0b0bcf39ca3df1": "Minste antall sekunder",
   "m_0b0c9b5cedcb1e": "La apper spille av YouTube-trailere direkte når de kan",
+  "m_0b0d27a9e9ef17": "Filen samsvarte ikke med noen av kopiene programtillegget oppga",
   "m_0b0dd78e62e440": "Venter på avspillingstjenester",
   "m_0b0dd7a9b7e988": "Sett inn form",
   "m_0b0e70ffc776fa": "Leverandør lagt til",

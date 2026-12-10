@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Soubor neodpovídá žádné kopii uvedené v doplňku",
   "m_0000010aa5251b": "Načítání tržiště…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Zobrazit heslo",
@@ -1798,6 +1797,7 @@
     "one": "Povoluje {count} připojení",
     "other": "Povoluje {count} připojení"
   },
+  "m_0484cae84d33da": "Současné heslo",
   "m_0485555820808e": "Přidejte URL obrázku",
   "m_048770c27ebf8f": "Přeskočit titulky",
   "m_04887314c36f53": "Umístění není k dispozici",
@@ -4374,6 +4374,7 @@
   "m_0b09abc7c21f66": "Přidat zdroj",
   "m_0b0bcf39ca3df1": "Minimum sekund",
   "m_0b0c9b5cedcb1e": "Povolit aplikacím přehrávat upoutávky přímo z YouTube, pokud to umějí",
+  "m_0b0d27a9e9ef17": "Soubor neodpovídá žádné kopii uvedené v doplňku",
   "m_0b0dd78e62e440": "Čekání na služby přehrávání",
   "m_0b0dd7a9b7e988": "Vložit tvar",
   "m_0b0e70ffc776fa": "Poskytovatel přidán",

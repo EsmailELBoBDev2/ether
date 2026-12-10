@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Die Datei stimmte mit keiner der vom Plugin angegebenen Kopien überein",
   "m_0000010aa5251b": "Marktplatz wird geladen…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Passwort anzeigen",
@@ -1724,6 +1723,7 @@
     "one": "Erlaubt {count} Verbindung",
     "other": "Erlaubt {count} Verbindungen"
   },
+  "m_0484cae84d33da": "Aktuelles Passwort",
   "m_0485555820808e": "Bild-URL hinzufügen",
   "m_048770c27ebf8f": "Abspann überspringen",
   "m_04887314c36f53": "Zuweisung nicht verfügbar",
@@ -4182,6 +4182,7 @@
   "m_0b09abc7c21f66": "Quelle hinzufügen",
   "m_0b0bcf39ca3df1": "Mindestsekunden",
   "m_0b0c9b5cedcb1e": "Apps YouTube-Trailer direkt abspielen lassen, wenn sie es unterstützen",
+  "m_0b0d27a9e9ef17": "Die Datei stimmte mit keiner der vom Plugin angegebenen Kopien überein",
   "m_0b0dd78e62e440": "Wartet auf Wiedergabedienste",
   "m_0b0dd7a9b7e988": "Form einfügen",
   "m_0b0e70ffc776fa": "Anbieter hinzugefügt",

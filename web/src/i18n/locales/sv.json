@@ -1,5 +1,4 @@
 {
-  "m_0b0d27a9e9ef17": "Filen matchade ingen av kopiorna som tillägget angav",
   "m_0000010aa5251b": "Läser in marknadsplats…",
   "m_00014734347949": "Torrent (Torznab)",
   "m_00017bdb2a0915": "Visa lösenord",
@@ -1724,6 +1723,7 @@
     "one": "Tillåter {count} anslutning",
     "other": "Tillåter {count} anslutningar"
   },
+  "m_0484cae84d33da": "Nuvarande lösenord",
   "m_0485555820808e": "Lägg till en bild-URL",
   "m_048770c27ebf8f": "Hoppa över eftertexter",
   "m_04887314c36f53": "Placering otillgänglig",
@@ -4182,6 +4182,7 @@
   "m_0b09abc7c21f66": "Lägg till källa",
   "m_0b0bcf39ca3df1": "Minsta antal sekunder",
   "m_0b0c9b5cedcb1e": "Låt appar spela upp YouTube-trailrar direkt när de kan",
+  "m_0b0d27a9e9ef17": "Filen matchade ingen av kopiorna som tillägget angav",
   "m_0b0dd78e62e440": "Väntar på uppspelningstjänster",
   "m_0b0dd7a9b7e988": "Infoga form",
   "m_0b0e70ffc776fa": "Leverantören lades till",

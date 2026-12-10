@@ -38,6 +38,7 @@ const TABS = localized(
     [
       { key: "people", label: t("People") },
       { key: "watchlists", label: t("Watchlists") },
+      { key: "personal-touches", label: t("Personal touches") },
       { key: "security", label: t("Security") },
       { key: "admins", label: t("Administrators") },
     ] as const,
@@ -126,15 +127,13 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
           />
         </>
       )}
-      {tab === "watchlists" && (
-        <>
-          <WatchlistAlerts />
-          <ConfigSection
-            configKey="personalize"
-            groups={PERSONAL_TOUCHES}
-            label={t("Personal touches")}
-          />
-        </>
+      {tab === "watchlists" && <WatchlistAlerts />}
+      {tab === "personal-touches" && (
+        <ConfigSection
+          configKey="personalize"
+          groups={PERSONAL_TOUCHES}
+          label={t("Personal touches")}
+        />
       )}
       {tab === "security" && <SignInLockouts />}
       {tab === "admins" && <Admins />}

@@ -102,9 +102,9 @@ describe("Viewers", () => {
     expect(await screen.findByText("Pick 2", {}, WAIT)).toBeInTheDocument();
   });
 
-  it("saves recommendation languages separately from taste corrections", async () => {
-    const { fake } = renderApp("/viewers/2/taste");
-    fireEvent.click(await screen.findByRole("button", { name: "Languages I'd like more of" }));
+  it("saves preferred original languages from Audio & subtitles", async () => {
+    const { fake } = renderApp("/viewers/2/playback");
+    fireEvent.click(await screen.findByRole("button", { name: "Preferred original languages" }));
     fireEvent.click(await screen.findByRole("option", { name: "Korean" }));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => {

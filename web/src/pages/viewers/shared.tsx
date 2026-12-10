@@ -1,7 +1,7 @@
 import { MoreOptions } from "../../components/ConfigSection";
 import { Input, SearchSelect, Select, SettingsSection, Switch } from "@braedonsaunders/appkit-ui";
 import { ArrowLeft, ArrowRight, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { SettingsRow } from "../../components/SettingsRow";
 import { getLocale, localized, t } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
@@ -340,12 +340,14 @@ export function StreamRulesFields({
   onChange,
   disabled,
   part,
+  additionalLanguageRow,
 }: {
   value: StreamRules;
   onChange: (next: StreamRules) => void;
   disabled?: boolean;
   /** Only the audio rows or only the subtitle rows; both when omitted. */
   part?: "audio" | "subtitles";
+  additionalLanguageRow?: ReactNode;
 }) {
   const audio = part !== "subtitles";
   const subtitles = part !== "audio";
@@ -390,6 +392,7 @@ export function StreamRulesFields({
                 />
               }
             />
+            {additionalLanguageRow}
           </>
         ) : null}
         {subtitles ? (

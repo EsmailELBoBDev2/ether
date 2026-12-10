@@ -649,11 +649,7 @@ export function NowPlaying({
       ) : streams.length ? (
         <p>{t("No streams match this protocol.")}</p>
       ) : (
-        <EmptyState
-          icon={<Radio />}
-          title={t("Nothing is playing")}
-          description={t("Streams appear here as soon as a viewer presses play.")}
-        />
+        <EmptyState icon={<Radio />} title={t("Nothing is playing")} />
       )}
       {drawer}
     </>

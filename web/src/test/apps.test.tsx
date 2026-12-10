@@ -1203,7 +1203,7 @@ describe("Apps connection hub", () => {
     );
   });
 
-  it("lists and revokes Jellyfin API keys on Apps › Jellyfin", async () => {
+  it("lists and revokes Jellyfin API keys on Apps › API keys", async () => {
     const keys = [
       {
         id: 7,
@@ -1230,7 +1230,7 @@ describe("Apps connection hub", () => {
       throw new Error(`Unexpected request: ${path}`);
     });
 
-    renderApps("/apps/jellyfin");
+    renderApps("/apps/api-keys");
     render(<ConfirmRoot />);
     expect(await screen.findByText("Wizarr")).toBeInTheDocument();
     expect(screen.getByText("Jellyseerr")).toBeInTheDocument();
@@ -1274,7 +1274,7 @@ describe("Apps connection hub", () => {
       throw new Error(`Unexpected request: ${path}`);
     });
 
-    renderApps("/apps/jellyfin");
+    renderApps("/apps/api-keys");
     expect(await screen.findByText("Wizarr")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Create key" }));

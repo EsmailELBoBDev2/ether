@@ -113,9 +113,6 @@ export function ViewerWatchlist({ viewerId }: { viewerId: number }) {
   return (
     <Section
       title={t("Watchlist")}
-      description={t(
-        "Titles watched for this viewer. Each one shows on their Home once it can be streamed.",
-      )}
       actions={
         <>
           <Button

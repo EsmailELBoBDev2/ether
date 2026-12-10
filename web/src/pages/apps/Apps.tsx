@@ -20,8 +20,7 @@ import { usePageTitle } from "../../lib/document-title";
 import { isPlainObject } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { LANViewer } from "./LANViewer";
-import { XtreamLogins } from "./XtreamLogins";
-import { APIKeysSection } from "./APIKeysSection";
+import { FrontendAPIKeys } from "./APIKeysSection";
 import { AwayFromHome } from "./AwayFromHome";
 import { PlexApp } from "./PlexApp";
 import { appLabel, appPath, appRank } from "./catalog";
@@ -1115,19 +1114,6 @@ function ProtocolSettings({
           />
         ) : null}
         {id === "jellyfin" && !hidden ? <JellyfinWebClient /> : null}
-        {(id === "jellyfin" || id === "emby") && !hidden ? <APIKeysSection id={id} /> : null}
-        {id === "xtream" && info?.enabled ? <XtreamLogins /> : null}
-        {id.startsWith("plugin:") &&
-        info?.enabled &&
-        info.descriptor.auth === "query_credentials" ? (
-          <XtreamLogins
-            surface={id}
-            title={t("App logins")}
-            description={t("Each viewer signs in to {app} apps with their own app login.", {
-              app: info.descriptor.name || id,
-            })}
-          />
-        ) : null}
         {lanViewer && id !== "dlna" ? (
           <SettingsSection title={t("Browse as")}>
             <LANViewer
@@ -1285,9 +1271,16 @@ export default function Apps() {
             ? t("Account")
             : null
       : null;
-  usePageTitle(matchedApp ? [t("Apps"), nameFor(matchedApp), plexSection] : null);
+  usePageTitle(
+    routeTab === "api-keys"
+      ? [t("Apps"), t("API keys")]
+      : matchedApp
+        ? [t("Apps"), nameFor(matchedApp), plexSection]
+        : null,
+  );
   const tabs = [
     { key: "overview", label: t("Overview") },
+    { key: "api-keys", label: t("API keys") },
     ...apps
       .filter(
         (info) =>
@@ -1302,7 +1295,7 @@ export default function Apps() {
     setVisited((old) => (old.has(tab) ? old : new Set([...old, tab])));
   }, [tab]);
   useEffect(() => {
-    if (!state.data || !routeTab || routeTab === "overview") return;
+    if (!state.data || !routeTab || routeTab === "overview" || routeTab === "api-keys") return;
     const known = state.data.some((info) => pathFor(info.descriptor.id) === routeTab);
     if (!known) navigate("/apps/overview", { replace: true });
   }, [state.data, routeTab, navigate]);
@@ -1355,12 +1348,7 @@ export default function Apps() {
                 </Link>
               </p>
             ) : null}
-            <SettingsSection
-              title={t("Apps")}
-              description={t(
-                "Turn apps on or off, copy their address, or open an app to set up devices and ports.",
-              )}
-            >
+            <SettingsSection>
               <div className="divide-y divide-border">
                 {apps.map((info) => (
                   <AppOverviewRow
@@ -1377,6 +1365,7 @@ export default function Apps() {
             <AwayFromHome />
           </div>
         ))}
+      {tab === "api-keys" && <FrontendAPIKeys />}
       {(visited.has("plex") || tab === "plex") && (
         <PlexApp
           hidden={tab !== "plex"}

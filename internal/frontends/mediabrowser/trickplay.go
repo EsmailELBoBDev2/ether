@@ -53,12 +53,13 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	access := frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: i.protocol}
+	findroid := i.protocol == "jellyfin" && strings.EqualFold(access.Device.Client, "Findroid")
 	offer, ok := tiles.TrickplayOffer(r.Context(), access, key)
-	if !ok || offer.Width != width || offer.Columns <= 0 || offer.Rows <= 0 || offer.Count <= 0 || index > (offer.Count-1)/(offer.Columns*offer.Rows) {
+	// A failed extraction can follow an advertised offer mid-prefetch.
+	if (!ok && !(findroid && offer.Failed)) || offer.Width != width || offer.Columns <= 0 || offer.Rows <= 0 || offer.Count <= 0 || index > (offer.Count-1)/(offer.Columns*offer.Rows) {
 		http.NotFound(w, r)
 		return
 	}
-	findroid := i.protocol == "jellyfin" && strings.EqualFold(access.Device.Client, "Findroid")
 	body, err := tiles.TrickplaySheet(r.Context(), access, key, index)
 	if findroid && errors.Is(err, frontend.ErrNotAvailable) {
 		body, err = i.findroidFallbackSheet(r, access, key, title, offer)
@@ -121,7 +122,7 @@ func (i *instance) findroidFallbackStill(r *http.Request, access frontend.Sessio
 	transform := frontend.ArtworkTransform{Width: offer.Width, Height: offer.Height, Fit: true, Format: "jpeg"}
 	images, _, err := art.List(ctx, req)
 	if err == nil {
-		for _, kind := range []string{frontend.ImageBackdrop, frontend.ImageThumb, frontend.ImagePoster} {
+		for _, kind := range []string{frontend.ImageStill, frontend.ImageBackdrop, frontend.ImageThumb, frontend.ImagePoster} {
 			for _, img := range images {
 				if img.Kind != kind || ctx.Err() != nil {
 					continue

@@ -281,7 +281,9 @@ func (b *Broker) buildTrickplayOffer(release string, info core.MediaInfo, interv
 		state, ok := ins.TrickplayState(release, info.Duration)
 		if !ok {
 			if b.trickplayFailed(release, nil) {
-				return frontend.TrickplayOffer{Failed: true}, false
+				offer, _ := frontend.DescribeTrickplay(info.Duration, interval, providerWidth)
+				offer.Failed = true
+				return offer, false
 			}
 			if previewDemandEnabled(b.deps.Trickplay) {
 				return frontend.DescribeTrickplay(info.Duration, interval, providerWidth)

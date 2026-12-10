@@ -15,7 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
-	"github.com/braedonsaunders/ether/internal/identity"
+	etheridentity "github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/sessions"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -23,7 +23,7 @@ import (
 
 type grantIdentity struct {
 	frontend.SurfaceIdentity
-	grants *identity.Grants
+	grants *etheridentity.Grants
 }
 
 func (g grantIdentity) ResolveDevice(ctx context.Context, token string, device frontend.Device) (*frontend.Viewer, time.Time, error) {
@@ -72,7 +72,7 @@ func TestVelaDownloadGrantRebindsOnceThroughTheRealOpener(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO auth_users(id,plex_id,created_at,updated_at) VALUES(?,?,0,0)`, friend.ID, friend.ID); err != nil {
 		t.Fatal(err)
 	}
-	grants, err := identity.NewGrants(db, downloadViewer{}, time.Hour, h.clock.Now)
+	grants, err := etheridentity.NewGrants(db, downloadViewer{}, time.Hour, h.clock.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"unicode"
@@ -58,4 +59,16 @@ func IndexerDisplayLabel(name string) string {
 		}
 		return r
 	}, name))
+}
+
+// FormatIndexerBudget renders only the display names, with no provider error text.
+func FormatIndexerBudget(err error, unnamed, named string) string {
+	names := IndexerBudgetNames(err)
+	if len(names) == 0 {
+		return unnamed
+	}
+	for i, name := range names {
+		names[i] = fmt.Sprintf(named, name)
+	}
+	return strings.Join(names, ", ")
 }

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
@@ -79,7 +78,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	case errors.As(err, &audio):
 		p.ReasonCode, p.Reason = "required_audio_missing", logredact.Source(audio.Error())
 	case errors.Is(err, core.ErrBudgetExhausted):
-		p.ReasonCode, _, p.Reason = frontend.PlaybackSourceProblem(err)
+		p.ReasonCode = "indexer_budget_exhausted"
+		p.Reason = core.FormatIndexerBudget(err, "Indexer daily limit reached", "%s daily limit reached")
 	case errors.As(err, &indexers):
 		p.ReasonCode, p.Reason = "search_paused", "release search is paused"
 	case errors.Is(err, core.ErrArchiveUnstreamable):

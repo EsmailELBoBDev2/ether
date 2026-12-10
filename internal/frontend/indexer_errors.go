@@ -236,18 +236,6 @@ var releaseIdentityRejectedText = [...]string{
 	"Vybraná verze neodpovídá tomuto titulu. Vyberte jinou verzi.",
 }
 
-func indexerBudgetMessage(err error, locale int) string {
-	text := sourceProblemText[locale]
-	names := core.IndexerBudgetNames(err)
-	if len(names) == 0 {
-		return text.budget
-	}
-	for i, name := range names {
-		names[i] = fmt.Sprintf(text.namedBudget, name)
-	}
-	return strings.Join(names, ", ")
-}
-
 // PlaybackSourceProblem exposes only localised, credential-free diagnostics.
 func PlaybackSourceProblem(err error, languages ...string) (code string, status int, message string) {
 	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
@@ -279,7 +267,8 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	case errors.As(err, &throttled):
 		return "debrid_throttled", http.StatusTooManyRequests, fmt.Sprintf(debridThrottledText[locale], throttled.Provider)
 	case errors.Is(err, core.ErrBudgetExhausted):
-		return "indexer_budget_exhausted", http.StatusTooManyRequests, indexerBudgetMessage(err, locale)
+		text := sourceProblemText[locale]
+		return "indexer_budget_exhausted", http.StatusTooManyRequests, core.FormatIndexerBudget(err, text.budget, text.namedBudget)
 	case errors.Is(err, core.ErrReleaseIdentity):
 		return "release_identity_rejected", http.StatusUnprocessableEntity, releaseIdentityRejectedText[locale]
 	case errors.Is(err, core.ErrKindCandidatesRejected):

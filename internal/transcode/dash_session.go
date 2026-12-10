@@ -121,6 +121,7 @@ func (s *Session) ServeManifest(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	started := time.Now()
 	delay := s.m.opts.manifestWait
 	s.mu.Lock() // SwapInput replaces s.info
 	s.touchPlaylistLocked()
@@ -167,6 +168,9 @@ func (s *Session) ServeManifest(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if body != nil {
+			if r.Method == http.MethodGet {
+				s.noteStartupManifestLocked("dash", started, len(body))
+			}
 			s.mu.Unlock()
 			h := w.Header()
 			h.Set("Content-Type", "application/dash+xml")
@@ -502,6 +506,9 @@ func (s *Session) collectDASH(r *run, exited bool) {
 			continue
 		}
 		done[n] = true
+		if sp.out.alias < 0 {
+			s.noteFirstFragmentLocked(r, sp.t, n, dst)
+		}
 		changed = true
 	}
 	produced, maxDone := -1, -1

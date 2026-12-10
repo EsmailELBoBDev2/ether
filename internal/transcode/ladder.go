@@ -636,6 +636,7 @@ func (s *Session) rungPeakKbpsLocked(t int) int {
 
 // ServeRungPlaylist implements core.HLSLadderSession.
 func (s *Session) ServeRungPlaylist(w http.ResponseWriter, r *http.Request, rungID string) {
+	started := time.Now()
 	if s.isDASH() {
 		s.ServeManifest(w, r)
 		return
@@ -661,6 +662,9 @@ func (s *Session) ServeRungPlaylist(w http.ResponseWriter, r *http.Request, rung
 	}
 	body := s.renderPlaylistLocked(t)
 	s.notePlaylistLocked(t, body)
+	if r.Method == http.MethodGet {
+		s.noteStartupManifestLocked("hls", started, len(body))
+	}
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-cache")

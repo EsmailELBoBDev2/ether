@@ -958,6 +958,7 @@ func (m *Manager) StartHLS(ctx context.Context, req core.HLSRequest) (core.HLSSe
 }
 
 func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encoderLifetime, warmAt ...int) (result core.HLSSession, resultErr error) {
+	setupStarted := time.Now()
 	defer life.finishWork()
 	defer func() {
 		if result == nil {
@@ -1839,7 +1840,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		"offset", offset, "segment", startSeg, "segments", s.total, "reason", d.Reason,
 		"damageProbe", damageProbeTime, "copyOriginProbe", copyOriginProbeTime, "packetSample", packetSampleTime,
 		"keyframeIndexWait", keyframeIndexWait, "preflightMs", (keyframeIndexWait + damageProbeTime + copyOriginProbeTime + packetSampleTime).Milliseconds(),
-		"openingCuts", opening, "opening", opened.plan)
+		"openingCuts", opening, "opening", opened.plan, "setupMs", time.Since(setupStarted).Milliseconds())
 
 	if len(warmAt) > 0 {
 		startSeg = warmAt[0]

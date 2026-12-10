@@ -115,10 +115,13 @@ type Session struct {
 	sessionAdaptation
 
 	// Startup timing for the one "first segment sent" line. Guarded by mu.
-	playbackStartedAt time.Time // playback session start, when the caller knows it
-	firstFFmpegAt     time.Time // the session's first ffmpeg start
-	firstSentLogged   bool
-	openingNote       openingNote
+	playbackStartedAt   time.Time // playback session start, when the caller knows it
+	firstFFmpegAt       time.Time // the session's first ffmpeg start
+	firstSentLogged     bool
+	firstManifestLogged bool
+	firstInitRequested  bool
+	firstMediaRequested bool
+	openingNote         openingNote
 }
 
 // IndependentSegments implements core.HLSIndependentSegments. It reports
@@ -330,6 +333,7 @@ type mkvDelivery struct {
 
 // run is one ffmpeg process producing segments from startSeg on.
 type run struct {
+	firstFragmentLogged bool
 	decodeCorruption    *decodeCorruption
 	decodeInput         decodeInput
 	decodeFallback      string // guarded by Session.mu

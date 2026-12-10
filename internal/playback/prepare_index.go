@@ -21,6 +21,7 @@ func (m *Manager) snapshotForAdmission(ctx context.Context, s *session, caps cor
 					budget = min(budget, prepareBudget-time.Since(started))
 				}
 				if budget > 0 {
+					waitStarted := time.Now()
 					timer := time.NewTimer(budget)
 					select {
 					case <-g.indexReady:
@@ -30,6 +31,8 @@ func (m *Manager) snapshotForAdmission(ctx context.Context, s *session, caps cor
 					case <-timer.C:
 					}
 					timer.Stop()
+					m.log.Debug("playback admission index wait", "session", s.id, "release", g.releaseID(),
+						"wait_ms", time.Since(waitStarted).Milliseconds())
 				}
 			}
 		}

@@ -1223,6 +1223,7 @@ export const EXTRAS: FieldGroup[] = localized(() => [
   {
     id: "trailers",
     title: t("Trailers"),
+    description: t("Play a trailer before a movie or episode."),
     fields: [
       { key: "themeMusic", label: t("Theme music"), kind: "bool" },
       {

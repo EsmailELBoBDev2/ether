@@ -3,12 +3,13 @@ import {
   Button,
   EmptyState,
   Input,
+  SearchSelect,
   Switch,
   confirmDialog,
   toast,
   cn,
 } from "@braedonsaunders/appkit-ui";
-import { CircleDot, Download, RefreshCw, ScrollText, Search, Trash2 } from "lucide-react";
+import { CircleDot, Download, RefreshCw, ScrollText, Search, Settings, Trash2 } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -20,9 +21,11 @@ import {
 } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ActionMenu } from "../components/ActionMenu";
+import { ConfigSection } from "../components/ConfigSection";
+import { Drawer } from "../components/Drawer";
+import { SaveBarHost } from "../components/SaveBar";
 import { ErrorPanel, LoadingRows } from "../components/feedback";
-import { Segmented } from "../components/fields";
-import { getLocale, localized, t, tn } from "../i18n";
+import { getLocale, localized, t } from "../i18n";
 import {
   api,
   apiBlob,
@@ -36,9 +39,10 @@ import { useDebouncedValue } from "../lib/hooks";
 import type { LogEntry } from "../lib/types";
 import { createStreamParser } from "../lib/stream";
 import { RecordProblem } from "./RecordProblem";
+import { LOG_LEVEL, TELEMETRY } from "./settings/schema";
 
 const LEVELS = localized(() => [
-  { value: "", label: t("All") },
+  { value: "all", label: t("All") },
   { value: "debug", label: t("Debug+") },
   { value: "info", label: t("Info+") },
   { value: "warn", label: t("Warnings+") },
@@ -58,7 +62,6 @@ function levelVariant(l: string): "destructive" | "warning" | "info" | "secondar
 
 export default function Logs() {
   const [entries, setEntries] = useState<LogEntry[] | null>(null);
-  const [total, setTotal] = useState(0);
   const [level, setLevel] = useState("");
   const [q, setQ] = useState("");
   const query = useDebouncedValue(q, 250);
@@ -66,6 +69,9 @@ export default function Logs() {
   const [error, setError] = useState<unknown>(null);
   const [params] = useSearchParams();
   const [record, setRecord] = useState(params.get("record") === "1");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsFooter, setSettingsFooter] = useState<HTMLDivElement | null>(null);
+  const closeSettings = () => setSettingsOpen(false);
 
   const load = useCallback(async () => {
     try {
@@ -73,7 +79,6 @@ export default function Logs() {
       setEntries(
         [...(r.entries ?? [])].reverse().sort((a, b) => Date.parse(b.time) - Date.parse(a.time)),
       );
-      setTotal(r.total);
       setError(null);
     } catch (e) {
       setError(e);
@@ -116,17 +121,14 @@ export default function Logs() {
           if (event.type === "snapshot") {
             const snapshot = JSON.parse(event.data) as {
               entries: LogEntry[] | null;
-              total: number;
             };
             lastID = Math.max(0, ...(snapshot.entries ?? []).map((e) => e.id));
             setEntries([...(snapshot.entries ?? [])].reverse());
-            setTotal(snapshot.total);
           } else if (event.type === "entry") {
-            const update = JSON.parse(event.data) as { entry: LogEntry; total: number };
+            const update = JSON.parse(event.data) as { entry: LogEntry };
             const entry = update.entry;
             if (entry.id <= lastID) return;
             lastID = entry.id;
-            setTotal(update.total);
             setEntries((old) => {
               if (old?.some((e) => e.id === entry.id)) return old;
               return [entry, ...(old ?? [])].slice(0, 1000);
@@ -210,16 +212,44 @@ export default function Logs() {
   };
 
   return (
-    <section aria-label={t("Logs")} className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-fg-muted">
-          {tn(
-            total,
-            "Newest entries first. {count} entry retained in memory.",
-            "Newest entries first. {count} entries retained in memory.",
-          )}
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
+    <section aria-label={t("Logs")} className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2" role="search">
+        <div className="relative min-w-52 flex-1 sm:max-w-sm">
+          <Search
+            size={14}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
+            aria-hidden
+          />
+          <Input
+            type="search"
+            className="h-9 pl-8"
+            placeholder={t("Filter messages…")}
+            value={q}
+            onChange={(e) => setQ(e.currentTarget.value)}
+            aria-label={t("Filter logs")}
+          />
+        </div>
+        <SearchSelect
+          ariaLabel={t("Minimum level")}
+          searchable={false}
+          className="w-32"
+          value={level || "all"}
+          onChange={(value) => setLevel(value === "all" ? "" : value)}
+          options={LEVELS}
+        />
+        <label className="flex items-center gap-2 text-sm text-fg-muted">
+          <Switch checked={follow} onChange={(e) => setFollow(e.currentTarget.checked)} />
+          {t("Live updates")}
+        </label>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            aria-haspopup="dialog"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <Settings size={14} /> {t("Settings")}
+          </Button>
           <Button variant="outline" size="sm" onClick={() => setRecord(true)}>
             <CircleDot size={14} /> {t("Record a problem")}
           </Button>
@@ -262,49 +292,13 @@ export default function Logs() {
           />
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-3" role="search">
-        <div className="relative min-w-52 flex-1 sm:max-w-sm">
-          <Search
-            size={14}
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
-            aria-hidden
-          />
-          <Input
-            type="search"
-            className="h-9 pl-8"
-            placeholder={t("Filter messages…")}
-            value={q}
-            onChange={(e) => setQ(e.currentTarget.value)}
-            aria-label={t("Filter logs")}
-          />
-        </div>
-        <Segmented
-          ariaLabel={t("Minimum level")}
-          size="sm"
-          value={level}
-          onChange={setLevel}
-          options={LEVELS}
-        />
-        <label className="flex items-center gap-2 text-sm text-fg-muted">
-          <Switch checked={follow} onChange={(e) => setFollow(e.currentTarget.checked)} />{" "}
-          {t("Live updates")}
-        </label>
-      </div>
 
       {error ? (
         <ErrorPanel error={error} onRetry={() => void load()} />
       ) : !entries ? (
         <LoadingRows rows={6} />
       ) : visible.length === 0 ? (
-        <EmptyState
-          icon={<ScrollText />}
-          title={t("No log entries match")}
-          description={
-            q || level
-              ? t("Try a broader filter.")
-              : t("The server hasn't logged anything since it started or was last cleared.")
-          }
-        />
+        <EmptyState icon={<ScrollText />} title={t("No log entries match")} />
       ) : (
         <div
           className="overflow-hidden rounded-xl border border-border bg-surface"
@@ -354,6 +348,30 @@ export default function Logs() {
           </VirtualLogs>
         </div>
       )}
+      <Drawer
+        open={settingsOpen}
+        onClose={closeSettings}
+        title={t("Settings")}
+        size="lg"
+        footer={<div className="w-full" ref={setSettingsFooter} />}
+      >
+        <SaveBarHost drawerFooter={{ target: settingsFooter, onClose: closeSettings }}>
+          <div className="space-y-4">
+            <ConfigSection
+              configKey="server"
+              endpoint="server"
+              groups={LOG_LEVEL}
+              label={t("Logs")}
+            />
+            <ConfigSection
+              configKey="telemetry"
+              endpoint="telemetry"
+              groups={TELEMETRY}
+              label={t("Diagnostics export")}
+            />
+          </div>
+        </SaveBarHost>
+      </Drawer>
       <RecordProblem open={record} onClose={() => setRecord(false)} />
     </section>
   );

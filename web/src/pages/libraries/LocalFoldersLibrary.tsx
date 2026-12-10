@@ -172,7 +172,6 @@ export function LocalFoldersTab({
           <EmptyState
             icon={<FolderOpen size={22} aria-hidden />}
             title={t("No folders yet")}
-            description={t("Add a folder on this server or network to find your media.")}
             action={
               <Button size="sm" onClick={onOpenAddFolder}>
                 <Plus size={14} /> {t("Add folder")}
@@ -413,7 +412,6 @@ export function LocalNeedsLookTab({
           <EmptyState
             icon={<CheckCircle2 size={22} aria-hidden />}
             title={t("Nothing needs a look")}
-            description={t("Every scanned file in this library has been handled.")}
           />
         ) : null}
         {items.length > 0 ? (
@@ -556,11 +554,7 @@ export function LocalHomeVideosTab({ libraryId }: { libraryId: number }) {
         ) : null}
         {personal.loading && !personal.data ? <LoadingRows rows={3} /> : null}
         {!personal.loading && !personal.error && items.length === 0 ? (
-          <EmptyState
-            icon={<Film size={22} aria-hidden />}
-            title={t("No home videos yet")}
-            description={t("Personal videos that aren't movies or TV shows appear here.")}
-          />
+          <EmptyState icon={<Film size={22} aria-hidden />} title={t("No home videos yet")} />
         ) : null}
 
         {items.length > 0 && folderPath.length > 0 ? (

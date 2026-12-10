@@ -281,11 +281,7 @@ export default function SignInMethods({
           )
         ) : (
           <div className="px-5 py-6">
-            <EmptyState
-              icon={<KeyRound />}
-              title={t("No sign-in method yet")}
-              description={t("Add a username and password, or link Plex.")}
-            />
+            <EmptyState icon={<KeyRound />} title={t("No sign-in method yet")} />
           </div>
         )}
       </SettingsSection>

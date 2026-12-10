@@ -80,7 +80,7 @@ describe("Server › Plugins (WS10a)", () => {
     });
   });
 
-  it("renders the Installed empty state explaining plugins in one sentence and offering the marketplace and Studio", async () => {
+  it("offers the marketplace and Studio when no plugins are installed", async () => {
     customIntercept = (url, init) => {
       if (url.pathname === "/ether/api/plugins" && (!init?.method || init.method === "GET")) {
         return new Response(JSON.stringify({ plugins: [] }), {
@@ -94,12 +94,6 @@ describe("Server › Plugins (WS10a)", () => {
     renderPlugins("/plugins");
 
     expect(await screen.findByText("No plugins installed")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Plugins add sources, channels, subtitle providers and custom pages to Ether.",
-      ),
-    ).toBeTruthy();
-
     expect(screen.getByRole("button", { name: "Open the marketplace" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add" })).toBeTruthy();
     expect(screen.getByRole("link", { name: /Build a plugin/i })).toBeTruthy();

@@ -1051,11 +1051,6 @@ export function IdentityRulesCard({
                 : tn(rules.length, "{count} rule", "{count} rules")}
             </Badge>
           </div>
-          <p className="text-sm text-fg-muted">
-            {t(
-              "Ether identifies honestly by default. Add compatibility rules for indexers that only accept specific apps.",
-            )}
-          </p>
           {defaultUserAgent ? (
             <p className="truncate font-mono text-xs text-fg-subtle" title={defaultUserAgent}>
               {defaultUserAgent}

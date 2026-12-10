@@ -799,11 +799,7 @@ export function TasteView({
             {t("“Not into it” hides it from recommendations. “Loves it” pushes it higher.")}
           </p>
           {overrides.length === 0 ? (
-            <EmptyState
-              title={t("No corrections")}
-              description={t("Add one below, or use a genre tag.")}
-              className="mb-4 py-6"
-            />
+            <EmptyState title={t("No corrections")} className="mb-4 py-6" />
           ) : (
             <ul className="mb-4 space-y-2">
               {overrides.map((o) => (

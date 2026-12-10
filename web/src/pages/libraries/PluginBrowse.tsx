@@ -347,15 +347,6 @@ export function PluginBrowse({
               <EmptyState
                 icon={<Search size={30} />}
                 title={hasFilters ? t("No matching titles") : t("Nothing here yet")}
-                description={
-                  hasFilters
-                    ? activeFilters
-                      ? t("Try another title or broaden your filters.")
-                      : t("Try a different search.")
-                    : t(
-                        "Items appear after the plugin syncs. Use Sync now in Settings to fetch them right away.",
-                      )
-                }
                 action={
                   hasFilters ? (
                     <Button variant="outline" onClick={clearFilters}>

@@ -148,11 +148,6 @@ export function PluginLiveTab({ library, tab }: { library: Library; tab: Library
           title={
             debouncedQuery || filter ? t("No matching live streams") : t("Nothing live right now")
           }
-          description={
-            debouncedQuery || filter
-              ? t("Try clearing your search or filter.")
-              : t("Live streams reported by this plugin appear here.")
-          }
         />
       ) : (
         <ul

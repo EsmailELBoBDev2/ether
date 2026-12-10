@@ -92,11 +92,7 @@ export function Deliveries({ data }: { data: NotificationsData }) {
           ]}
         />
       ) : (
-        <EmptyState
-          icon={<Inbox />}
-          title={t("No queued notifications")}
-          description={t("Deliveries appear here once a channel sends its first alert or test.")}
-        />
+        <EmptyState icon={<Inbox />} title={t("No queued notifications")} />
       )}
     </Section>
   );

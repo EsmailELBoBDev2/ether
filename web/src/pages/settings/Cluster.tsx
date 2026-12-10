@@ -1235,13 +1235,7 @@ function JoinTokens({ settings }: { settings: SettingsState }) {
             pageSize={10}
             searchable={false}
             labels={pagedTableLabels()}
-            empty={
-              <EmptyState
-                icon={<KeyRound />}
-                title={t("No join tokens")}
-                description={t("Create one when you're ready to add a node.")}
-              />
-            }
+            empty={<EmptyState icon={<KeyRound />} title={t("No join tokens")} />}
             columns={[
               {
                 key: "id",

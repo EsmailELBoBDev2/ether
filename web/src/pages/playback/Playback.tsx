@@ -49,17 +49,6 @@ const SUBTITLE_TRANSLATION = localized(() => [
   },
 ]);
 
-function TrailerStatus({ draft }: { draft: Record<string, unknown> }) {
-  if (!draft.enabled || String(draft.resolverCommand ?? "").trim()) return null;
-  return (
-    <p role="status" className="text-sm text-fg-muted">
-      {t(
-        "Trailers use yt-dlp. Install yt-dlp, or set your own resolver command under More options.",
-      )}
-    </p>
-  );
-}
-
 const VIDEO_TRANSCODING_OFF_DISABLED = new Set([
   "hwAccel",
   "vaapiDevice",
@@ -176,7 +165,16 @@ export default function Playback() {
         configKey="extras"
         groups={S.EXTRAS}
         label={t("Trailers")}
-        before={(draft) => externalCommands && <TrailerStatus draft={draft} />}
+        fieldHelp={(field, _response, draft) =>
+          field.key === "enabled" &&
+          externalCommands &&
+          draft.enabled &&
+          !String(draft.resolverCommand ?? "").trim()
+            ? t(
+                "Trailers use yt-dlp. Install yt-dlp, or set your own resolver command under More options.",
+              )
+            : field.help
+        }
       />
       {tab === "prerolls" ? <Prerolls /> : null}
       <SkipButtons hidden={tab !== "extras"} />

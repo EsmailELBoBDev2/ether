@@ -169,9 +169,6 @@ export default function Plugins() {
             <EmptyState
               icon={<Puzzle size={18} />}
               title={t("No plugins installed")}
-              description={t(
-                "Plugins add sources, channels, subtitle providers and custom pages to Ether.",
-              )}
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   {marketplace && (

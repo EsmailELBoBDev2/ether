@@ -1034,11 +1034,6 @@ export default function LiveTV() {
         <Tv size={40} className="text-primary" aria-hidden />
       </div>
       <h1 className="text-3xl font-semibold tracking-tight">{t("No channels yet")}</h1>
-      <p className="mt-4 max-w-xl text-fg-muted">
-        {t(
-          "Start with four channels from the 1980s, 1990s, 2000s and 2010s, add IPTV, or create your own.",
-        )}
-      </p>
       <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
         <Button
           disabled={addingDecades}
@@ -1066,9 +1061,6 @@ export default function LiveTV() {
         </Button>
         {settingsButton}
       </div>
-      <p className="mt-8 text-sm text-fg-muted">
-        {t("A familiar channel guide for your library and IPTV, ready to watch in your apps.")}
-      </p>
     </div>
   );
 

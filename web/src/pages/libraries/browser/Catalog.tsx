@@ -738,13 +738,6 @@ export function CatalogBrowser({
                     ? t("No titles on this page")
                     : t("Your catalog is getting started")
               }
-              description={
-                hasFilters
-                  ? t("Try another title or broaden your filters.")
-                  : page > 1
-                    ? t("The catalog may have changed since your last visit.")
-                    : t("Titles appear here when they are added to the catalogue.")
-              }
               action={
                 hasFilters ? (
                   <Button variant="outline" onClick={reset}>

@@ -694,9 +694,6 @@ export function LibraryGrid({
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="min-w-0 flex-1">
           <h2 className="text-xl font-semibold">{t("Your station’s creative library")}</h2>
-          <p className="text-sm text-fg-muted">
-            {t("Bumpers, stings, logos and type. Make every moment yours.")}
-          </p>
         </div>
         {!filters ? sortPicker : null}
         <label className="inline-flex h-8 cursor-pointer items-center rounded-md border border-border bg-surface px-3 text-xs font-medium text-fg transition-colors hover:bg-surface-hover focus-within:ring-2 focus-within:ring-primary">

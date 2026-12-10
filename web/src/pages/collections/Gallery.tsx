@@ -690,9 +690,6 @@ export default function CollectionsGallery({
             <EmptyState
               icon={<Layers />}
               title={t("Make room for a great collection")}
-              description={t(
-                "Start with a template, describe an idea, or build a collection from scratch.",
-              )}
               className="px-6 py-20"
               action={
                 <Button variant="outline" asChild>

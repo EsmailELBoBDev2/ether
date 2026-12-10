@@ -70,7 +70,10 @@ func VariantLabel(v core.ReleaseVariant) string {
 
 // VariantDisplay keeps known source facts separate from playback estimates.
 func VariantDisplay(v core.ReleaseVariant, movie bool) frontend.VersionDisplay {
-	out := frontend.VersionDisplay{Label: VariantLabel(v)}
+	out := frontend.VersionDisplay{Label: VariantLabel(v), Size: v.Info.FileSize}
+	if out.Size <= 0 && !v.Info.Estimated {
+		out.Size = v.Info.Size
+	}
 	r := v.Release
 	if r.ID == "" || strings.HasPrefix(r.ID, frontend.VersionSelectorPrefix) {
 		return out
@@ -79,12 +82,7 @@ func VariantDisplay(v core.ReleaseVariant, movie bool) frontend.VersionDisplay {
 	out.Height = r.Info.Height
 	out.AudioCodec = r.Info.AudioCodec
 	out.HDR = r.Info.HDR10 || r.Info.DolbyVision
-	switch {
-	case v.Info.FileSize > 0:
-		out.Size = v.Info.FileSize
-	case !v.Info.Estimated && v.Info.Size > 0:
-		out.Size = v.Info.Size
-	case movie && r.Size > 0 && r.KnownFileCount() <= 1 && !r.Info.FullSeason && (r.Target == nil || r.Target.PackID == ""):
+	if out.Size <= 0 && movie && r.Size > 0 && r.KnownFileCount() <= 1 && !r.Info.FullSeason && (r.Target == nil || r.Target.PackID == "") {
 		out.Size = r.Size
 	}
 	return out

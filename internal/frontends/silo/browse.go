@@ -1258,7 +1258,8 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 				if version.Display.Size > 0 {
 					size = version.Display.Size
 				}
-				// Apple requires file_size even when the source size is unknown.
+				// Silo’s Apple DTO decodes file_size as a required Int64.
+				// Zero remains the compatibility value for an unknown size.
 				item := map[string]any{"file_id": id, "resolution": resolution, "codec_video": video, "codec_audio": audio, "hdr": hdr, "container": container, "duration": duration, "file_size": size, "bitrate": bitrate, "added_at": d.Title.DateAdded(time.Now()).UTC().Format("2006-01-02T15:04:05.000Z")}
 				if d.Title.DateAdded(time.Now()).IsZero() {
 					delete(item, "added_at")

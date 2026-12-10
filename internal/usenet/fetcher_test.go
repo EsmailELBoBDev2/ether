@@ -1221,48 +1221,49 @@ func TestStatManyKeysByCallerID(t *testing.T) {
 func TestPrimaryIdleFloorSurvivesTimeoutWithoutRedial(t *testing.T) {
 	s := nntptest.Start(t, nntptest.Options{})
 	addSeg(t, s, "floor@x", []byte("warm"))
-	f := newFetcher(t, []config.UsenetProvider{s.Provider("primary", 4)}, Options{MinIdle: 2, IdleTimeout: time.Hour, KeepAlive: time.Second})
-	if err := f.Warm(context.Background(), 4); err != nil {
+	// Drive the pool directly so only this test runs a sweep. The fetcher's
+	// janitor can otherwise borrow a floor connection for DATE while the
+	// test counts idle sockets.
+	opts := Options{MinIdle: 2, IdleTimeout: time.Hour, KeepAlive: time.Second}
+	opts.withDefaults()
+	p := newPool("primary", s.Provider("primary", 4), &opts, quiet, opts.MinIdle, nil)
+	t.Cleanup(p.close)
+	ctx := context.Background()
+	if err := p.warm(ctx, 4); err != nil {
 		t.Fatal(err)
 	}
-	pool := f.pools[0]
-	agedUsed := time.Now().Add(-2 * time.Second)
-	agedIdle := time.Now().Add(-2 * time.Hour)
-	pool.mu.Lock()
-	if len(pool.idle) < 2 {
-		pool.mu.Unlock()
-		t.Fatalf("idle=%d", len(pool.idle))
+	if got := len(p.idle); got != 4 {
+		t.Fatalf("idle before sweep = %d, want 4", got)
 	}
-	for _, c := range pool.idle {
-		c.used = agedUsed
-		c.idleSince = agedIdle
+	expired := time.Unix(1, 0)
+	for _, c := range p.idle {
+		c.used = expired
+		c.idleSince = expired
 	}
-	pool.mu.Unlock()
-	pool.sweep()
-	st := statsFor(f, "primary")
-	if st.LiveConnections != 2 {
+	dates := s.Stats().Commands["DATE"]
+	dials := p.stats().Dials
+
+	p.sweep()
+
+	if st := p.stats(); st.LiveConnections != 2 {
 		t.Fatalf("warm floor: %+v", st)
 	}
-	pool.mu.Lock()
-	if len(pool.idle) != 2 {
-		pool.mu.Unlock()
-		t.Fatalf("idle floor=%d", len(pool.idle))
+	if got := len(p.idle); got != 2 {
+		t.Fatalf("idle floor = %d, want 2", got)
 	}
-	for _, c := range pool.idle {
-		if !c.used.After(agedUsed) {
-			t.Errorf("floor connection not kept alive: used %v aged %v", c.used, agedUsed)
+	for _, c := range p.idle {
+		if c.used.Equal(expired) {
+			t.Error("floor connection was not kept alive")
 		}
 	}
-	pool.mu.Unlock()
-	if s.Stats().Commands["DATE"] < 2 {
-		t.Fatalf("warm connections were not pinged: %+v", s.Stats().Commands)
+	if got := s.Stats().Commands["DATE"] - dates; got != 2 {
+		t.Fatalf("DATE commands during sweep = %d, want 2", got)
 	}
-	dials := st.Dials
-	if _, err := f.Body(context.Background(), "floor@x", nil, core.PriorityLive); err != nil {
+	if _, err := p.meteredBody(ctx, "floor@x", nil, core.PriorityLive); err != nil {
 		t.Fatal(err)
 	}
-	if statsFor(f, "primary").Dials != dials {
-		t.Fatal("request redialled the warm floor")
+	if p.stats().Dials != dials {
+		t.Fatal("sweep or request redialled the warm floor")
 	}
 }
 

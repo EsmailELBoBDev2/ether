@@ -31,15 +31,20 @@ func TestPlexWebAvatarPhotoFilters(t *testing.T) {
 	if err := png.Encode(&source, avatar); err != nil {
 		t.Fatal(err)
 	}
+	const thumb = "https://plex.tv/users/1234567890abcdef/avatar?c=123&size=120"
+	const origin = "https://app.plex.tv"
 	f := newFixture(func(d *testServerDeps) {
-		d.Host.Identity = testCloudAvatars{d.Host.Identity, func(string) ([]byte, string, error) {
+		d.Host.Identity = testCloudAvatars{d.Host.Identity, func(got string) ([]byte, string, error) {
+			if got != thumb {
+				t.Errorf("avatar source = %q, want %q", got, thumb)
+			}
 			return source.Bytes(), "image/png", nil
 		}}
 	})
 	defer f.srv.Close()
 
 	path := "/photo/:/transcode?width=120&height=120&minSize=1&url=" +
-		url.QueryEscape("https://plex.tv/users/1234567890abcdef/avatar?size=120")
+		url.QueryEscape(thumb) + "&X-Plex-Token=" + url.QueryEscape(ownerToken)
 	for _, tc := range []struct {
 		name, filters        string
 		centerMin, centerMax uint32
@@ -50,7 +55,13 @@ func TestPlexWebAvatarPhotoFilters(t *testing.T) {
 		{"plain after filtering", "", 250, 255},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := f.get(t, path+tc.filters)
+			rec := f.get(t, path+tc.filters, "Origin", origin)
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+				t.Errorf("avatar CORS origin = %q, want %q", got, origin)
+			}
+			if got := rec.Header().Get("Content-Type"); got != "image/jpeg" {
+				t.Errorf("avatar content type = %q, want image/jpeg", got)
+			}
 			img, kind, err := image.Decode(rec.Body)
 			if rec.Code != http.StatusOK || kind != "jpeg" || err != nil || img.Bounds().Size() != image.Pt(120, 120) {
 				t.Fatalf("avatar response: HTTP %d, format %q, decode %v", rec.Code, kind, err)

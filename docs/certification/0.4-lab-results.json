@@ -41,10 +41,10 @@
           "version": "1.7.1",
           "results": {
             "browse": "pass",
-            "direct": "fail",
+            "direct": "pass",
             "remux": "pass",
             "transcode": "—",
-            "resume": "—",
+            "resume": "pass",
             "watched": "pass",
             "skip_intro": "—",
             "subtitles": "—",

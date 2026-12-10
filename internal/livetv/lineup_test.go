@@ -406,7 +406,7 @@ func TestChannelPageOffMatchesDisabled(t *testing.T) {
 // A cold virtual guide may be building when Jellyfin asks for the lineup.
 // A viewer still gets the IPTV channels whose airing policy can be checked.
 func TestAllowedChannelsSkipsColdVirtualGuide(t *testing.T) {
-	ctx := t.Context()
+	ctx := core.WithLiveApp(t.Context(), "jellyfin")
 	s := testService(t, Options{Now: func() time.Time { return guideTestNow }})
 	guide := strings.ReplaceAll(xmltvFixture(3, "a=A"), "</programme>", "<rating><value>G</value></rating></programme>")
 	if _, err := s.ImportSource(ctx, Source{ID: "src", Name: "IPTV", Playlist: m3uFixture("a=A"), Guide: guide}); err != nil {

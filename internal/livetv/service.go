@@ -1655,12 +1655,12 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			positions = append(positions, i)
 		}
 	}
-	// Listings can use the warm part of the lineup while the guide worker
-	// prepares cold virtual channels. Export still requires a complete guide.
+	// Jellyfin channel listings are paged by clients such as Roku. Return
+	// available channels while cold virtual schedules prepare in the background.
 	var ready map[string]bool
 	var current map[int]Programme
 	var err error
-	if logos == nil {
+	if logos == nil && core.LiveApp(ctx) == "jellyfin" {
 		ctx, ready, err = s.withOnNowVirtual(ctx, guided)
 		if err == nil {
 			current, err = s.readProgrammesAt(ctx, guided, now, ready)

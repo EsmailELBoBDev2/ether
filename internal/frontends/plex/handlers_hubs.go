@@ -754,7 +754,8 @@ func (s *Server) homeHubs(w http.ResponseWriter, r *http.Request, promotedOnly b
 func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	q := r.URL.Query()
 	if strings.TrimSpace(q.Get("contentDirectoryID")) != "" ||
-		(q.Has("contentDirectoryID") || q.Has("pinnedContentDirectoryID")) && s.designerPageActive() {
+		(q.Has("contentDirectoryID") || q.Has("pinnedContentDirectoryID")) &&
+			designerHomeClient(FromContext(r.Context())) && s.designerPageActive() {
 		return s.buildScopedHomeHubs(r, promotedOnly)
 	}
 	ctx := withStoredPolicy(r.Context())

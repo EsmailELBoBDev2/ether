@@ -355,10 +355,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	if t.hardware != nil {
 		hardware = t.hardware()
 	}
-	jpegs, err := t.decodePreviews(ctx, dir, prefix, len(targets), copied, hardware, headerSeek)
-	if err != nil && (hardware != "" || headerSeek) && ctx.Err() == nil {
-		jpegs, err = t.decodePreviews(ctx, dir, prefix, len(targets), copied, "", false)
-	}
+	jpegs, err := t.decodePreviewClips(ctx, dir, prefix, len(targets), copied, hardware, headerSeek, src.Info.Video())
 	return jpegs, errors.Join(copyErr, err)
 }
 
@@ -411,10 +408,87 @@ func unsupportedPreviewRangeOption(stderr string) bool {
 		strings.Contains(stderr, "Unrecognized option 'request_size'")
 }
 
-func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, count int, copied []int, hardware string, headerOnly bool) ([][]byte, error) {
+func (t *Thumbnails) decodePreviewClips(ctx context.Context, dir, prefix string, count int, copied []int, hardware string, headerOnly bool, video *core.StreamInfo) ([][]byte, error) {
+	filter := previewScale(t.width)
+	if headerOnly && len(copied) > 1 {
+		jpegs, err := t.decodePreviewBatch(ctx, dir, prefix, count, copied, hardware, filter)
+		if err != nil && hardware != "" && ctx.Err() == nil {
+			jpegs, err = t.decodePreviewBatch(ctx, dir, prefix, count, copied, "", filter)
+		}
+		if err == nil || ctx.Err() != nil {
+			return jpegs, err
+		}
+		// Open GOPs and repeated picture-order counts can require an
+		// independent decoder. Release each decoder before opening the next.
+	}
+	step := len(copied)
+	if headerOnly || video == nil || video.Width > 1920 || video.Height > 1080 {
+		step = 1
+	}
+	jpegs := make([][]byte, count)
+	var decodeErr error
+	for start := 0; start < len(copied) && ctx.Err() == nil; start += step {
+		cells := copied[start:min(start+step, len(copied))]
+		frames, err := t.decodePreviews(ctx, dir, prefix, count, cells, hardware, headerOnly, filter)
+		if err != nil && (hardware != "" || headerOnly) && ctx.Err() == nil {
+			frames, err = t.decodePreviews(ctx, dir, prefix, count, cells, "", false, filter)
+		}
+		decodeErr = errors.Join(decodeErr, err)
+		for _, i := range cells {
+			if len(frames) > i {
+				jpegs[i] = frames[i]
+			}
+		}
+	}
+	return jpegs, errors.Join(decodeErr, ctx.Err())
+}
+
+// Each clip contains one copied key packet. Timestamp each clip by its
+// position in the list and require the corresponding output filename, so
+// a dropped frame can never move later JPEGs into an earlier slot.
+func (t *Thumbnails) decodePreviewBatch(ctx context.Context, dir, prefix string, count int, copied []int, hardware, filter string) ([][]byte, error) {
+	var manifest strings.Builder
+	manifest.WriteString("ffconcat version 1.0\n")
+	for _, index := range copied {
+		fmt.Fprintf(&manifest, "file %s%d.mkv\nduration 1\n", prefix, index)
+	}
+	list := filepath.Join(dir, "clips.ffconcat")
+	if err := os.WriteFile(list, []byte(manifest.String()), 0600); err != nil {
+		return nil, err
+	}
+	args := []string{"-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
+		"-copyts", "-filter_threads", "1", "-threads", "1", "-thread_type", "slice", "-skip_frame", "nokey", "-nofind_stream_info"}
+	if hardware != "" {
+		args = append(args, "-hwaccel", hardware)
+	}
+	args = append(args, "-protocol_whitelist", "file", "-f", "concat", "-safe", "1", "-auto_convert", "0", "-i", list,
+		"-map", "0:v:0", "-frames:v", strconv.Itoa(len(copied)), "-vf", filter,
+		"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality), "-fps_mode", "passthrough",
+		"-enc_time_base", "1:1000", "-f", "image2", "-frame_pts", "1", filepath.Join(dir, "batch-%d.jpg"))
+	for i := range copied {
+		_ = os.Remove(filepath.Join(dir, fmt.Sprintf("batch-%d.jpg", i*1000)))
+	}
+	if err := t.runner.Run(ctx, Command{Path: t.ffmpegPath(), Args: args, PreviewPriority: true}); err != nil {
+		return nil, err
+	}
+	jpegs := make([][]byte, count)
+	for i, index := range copied {
+		raw, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("batch-%d.jpg", i*1000)))
+		if err != nil {
+			return nil, err
+		}
+		jpegs[index] = limitPreviewJPEG(raw)
+		if jpegs[index] == nil {
+			return nil, errors.New("seek preview batch produced an invalid JPEG")
+		}
+	}
+	return jpegs, nil
+}
+
+func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, count int, copied []int, hardware string, headerOnly bool, filter string) ([][]byte, error) {
 	args := []string{"-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"}
 	for _, index := range copied {
-		args = append(args, "-threads", "1", "-skip_frame", "nokey")
+		args = append(args, "-threads", "1", "-thread_type", "slice", "-skip_frame", "nokey")
 		if headerOnly {
 			args = append(args, "-nofind_stream_info")
 		}
@@ -424,7 +498,7 @@ func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, cou
 		args = append(args, "-i", filepath.Join(dir, prefix+strconv.Itoa(index)+".mkv"))
 	}
 	for input, index := range copied {
-		args = append(args, "-map", fmt.Sprintf("%d:v:0", input), "-frames:v", "1", "-vf", previewScale(t.width),
+		args = append(args, "-map", fmt.Sprintf("%d:v:0", input), "-frames:v", "1", "-vf", filter,
 			"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality),
 			"-f", "image2", "-update", "1", filepath.Join(dir, strconv.Itoa(index)+".jpg"))
 	}

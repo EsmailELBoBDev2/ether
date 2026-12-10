@@ -125,7 +125,11 @@ export default function AuditLog() {
           <Button
             key={c.category || "all"}
             size="sm"
-            variant={category === c.category ? "secondary" : "ghost"}
+            variant="ghost"
+            className={cn(
+              category === c.category &&
+                "bg-primary-subtle text-primary ring-1 ring-inset ring-primary hover:bg-primary-subtle hover:text-primary",
+            )}
             aria-pressed={category === c.category}
             onClick={() => setCategory(c.category)}
           >

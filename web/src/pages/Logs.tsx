@@ -417,7 +417,11 @@ export default function Logs() {
         <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("Log categories")}>
           <Button
             size="sm"
-            variant={categories.length === 0 ? "secondary" : "ghost"}
+            variant="ghost"
+            className={cn(
+              categories.length === 0 &&
+                "bg-primary-subtle text-primary ring-1 ring-inset ring-primary hover:bg-primary-subtle hover:text-primary",
+            )}
             aria-pressed={categories.length === 0}
             onClick={() => setParam("category", "")}
           >
@@ -430,7 +434,11 @@ export default function Logs() {
             <Button
               key={c}
               size="sm"
-              variant={categories.includes(c) ? "secondary" : "ghost"}
+              variant="ghost"
+              className={cn(
+                categories.includes(c) &&
+                  "bg-primary-subtle text-primary ring-1 ring-inset ring-primary hover:bg-primary-subtle hover:text-primary",
+              )}
               aria-pressed={categories.includes(c)}
               onClick={() => toggleCategory(c)}
             >

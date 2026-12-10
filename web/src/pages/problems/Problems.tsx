@@ -179,7 +179,11 @@ export default function Problems() {
             <Button
               key={c || "all"}
               size="sm"
-              variant={filter.category === c ? "secondary" : "ghost"}
+              variant="ghost"
+              className={cn(
+                filter.category === c &&
+                  "bg-primary-subtle text-primary ring-1 ring-inset ring-primary hover:bg-primary-subtle hover:text-primary",
+              )}
               aria-pressed={filter.category === c}
               onClick={() => setFilter("category", c)}
             >

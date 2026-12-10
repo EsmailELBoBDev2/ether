@@ -884,9 +884,6 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	}
 	mc.Hub = stableHomeHubs(pr, rows)
 	if composed {
-		if designerHomeClient(pr) {
-			mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return row.Library != 0 })
-		}
 		for i := range mc.Hub {
 			mc.Hub[i] = scopedHomeStyle(mc.Hub[i])
 			if suggestionSlots {

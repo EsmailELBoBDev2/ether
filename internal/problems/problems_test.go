@@ -80,8 +80,8 @@ func TestNeverStartedGroupsByDeviceAndCountsTitles(t *testing.T) {
 	if len(p.Timeline) != 3 || p.Timeline[0].Kind != KindOccurrence || len(p.Fixes) == 0 || p.SummaryText == "" {
 		t.Fatalf("problem %+v", p)
 	}
-	if s.Summary().Open != 1 {
-		t.Fatalf("badge %+v", s.Summary())
+	if s.Summary(ctx).Open != 1 {
+		t.Fatalf("badge %+v", s.Summary(ctx))
 	}
 }
 

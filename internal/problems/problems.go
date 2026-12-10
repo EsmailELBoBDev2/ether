@@ -224,7 +224,11 @@ type Service struct {
 	pending map[string][]time.Time
 	focus   map[string]focusState
 
-	badge     atomic.Pointer[Badge]
+	badge   atomic.Pointer[Badge]
+	badgeAt atomic.Int64
+	// recordMu serializes occurrences so two sources never open the same
+	// problem twice.
+	recordMu  sync.Mutex
 	snapshots chan snapshotJob
 	stop      context.CancelFunc
 	wg        sync.WaitGroup

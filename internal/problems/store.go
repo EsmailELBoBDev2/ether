@@ -353,6 +353,7 @@ func (s *Service) refreshBadge(ctx context.Context) {
 	}
 	if rows.Err() == nil {
 		s.badge.Store(&b)
+		s.badgeAt.Store(s.now().UnixMilli())
 	}
 }
 

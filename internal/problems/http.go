@@ -32,7 +32,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, page)
 	case "/api/problems/summary":
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, s.Summary())
+		writeJSON(w, http.StatusOK, s.Summary(ctx))
 	case "/api/problems/{id}":
 		p, err := s.Get(ctx, id)
 		if s.fail(w, err) {

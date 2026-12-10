@@ -467,7 +467,7 @@ describe("Cluster details elsewhere", () => {
     const drawer = await screen.findByRole("dialog", { name: "Manage" });
     const weight = await within(drawer).findByLabelText("Node weight", {}, WAIT);
     fireEvent.change(weight, { target: { value: "3" } });
-    fireEvent.click(within(drawer).getByRole("button", { name: "Save", exact: true }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls(fake, "PUT", "/config/server")).toHaveLength(1), WAIT);
     expect(calls(fake, "PUT", "/config/server")[0]!.body).toMatchObject({ clusterWeight: 3 });
   });

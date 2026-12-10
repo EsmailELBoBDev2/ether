@@ -93,7 +93,7 @@ export function TrackLanguageSelect({
     for (const tag of REGIONAL_TRACK_TAGS) add(tag);
     result.sort((left, right) => left.label.localeCompare(right.label, locale));
     const tag = query.trim();
-    if (allowOtherTags && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(tag)) {
+    if (allowOtherTags && tag.length <= 35 && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(tag)) {
       add(tag);
       const key = canonicalTrackCode(tag).toLowerCase();
       const option = result.find((item) => canonicalTrackCode(item.value).toLowerCase() === key);
@@ -137,6 +137,7 @@ export function OrderedLanguagePicker({
   ariaLabel: string;
   disabled?: boolean;
 }) {
+  const { locale } = useLocale();
   const list = value ?? [];
 
   const move = (from: number, to: number) => {

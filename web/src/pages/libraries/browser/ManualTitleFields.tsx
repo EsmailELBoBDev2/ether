@@ -124,37 +124,7 @@ export function ManualTitleFields({
                 <Textarea
                   id={`${id}-${key}`}
                   rows={4}
-                  maxLength={16000}
-                  value={String(value)}
-                  onChange={(event) => change(key, event.target.value)}
-                />
-              ) : (
-                <Input
-                  id={`${id}-${key}`}
-                  className="w-full"
-                  required={key === "title"}
-                  type={
-                    key === "releaseDate" ? "date" : typeof value === "number" ? "number" : "text"
-                  }
-                  min={
-                    key === "year"
-                      ? 1800
-                      : key === "episode"
-                        ? 1
-                        : typeof value === "number"
-                          ? 0
-                          : undefined
-                  }
-                  max={key === "year" ? 2200 : key === "runtimeMinutes" ? 14400 : undefined}
-                  maxLength={
-                    key === "language"
-                      ? 35
-                      : key === "contentRating"
-                        ? 64
-                        : key === "genres"
-                          ? undefined
-                          : 300
-                  }
+                  maxLength={key === "contentRating" ? 64 : key === "genres" ? undefined : 300}
                   placeholder={key === "genres" ? t("Separate with commas") : undefined}
                   value={
                     Array.isArray(value)

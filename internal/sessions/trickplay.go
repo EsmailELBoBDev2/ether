@@ -438,7 +438,7 @@ func (b *Broker) TrickplayOffer(ctx context.Context, a frontend.SessionAccess, i
 func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, index int) ([]byte, error) {
 	request := b.sheetTrickplayRequest(0, index)
 	findroid := request != nil && a.Protocol == "jellyfin" && strings.EqualFold(a.Device.Client, "Findroid")
-	if findroid && index == 0 {
+	if findroid {
 		request.EarlyFrame = true
 	}
 	release, info, interval, width, ok := b.trickplayReady(ctx, a, item, request)

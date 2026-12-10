@@ -355,9 +355,9 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	if t.hardware != nil {
 		hardware = t.hardware()
 	}
-	jpegs, err := t.decodePreviews(ctx, dir, prefix, len(targets), copied, hardware)
-	if err != nil && hardware != "" && ctx.Err() == nil {
-		jpegs, err = t.decodePreviews(ctx, dir, prefix, len(targets), copied, "")
+	jpegs, err := t.decodePreviews(ctx, dir, prefix, len(targets), copied, hardware, headerSeek)
+	if err != nil && (hardware != "" || headerSeek) && ctx.Err() == nil {
+		jpegs, err = t.decodePreviews(ctx, dir, prefix, len(targets), copied, "", false)
 	}
 	return jpegs, errors.Join(copyErr, err)
 }
@@ -380,6 +380,12 @@ func previewCopyArgs(info core.MediaInfo, targets []time.Duration, inputs []stri
 			args = append(args, "-nofind_stream_info")
 		}
 		seek := previewSeek(info.Keyframes, info.KeyframesSource, targets[i], start, reorder)
+		if headerSeek && start != 0 {
+			// Without discovery, the demuxer's start time can be unset.
+			// The playback probe has already established the timestamp origin.
+			args = append(args, "-seek_timestamp", "1")
+			seek += start
+		}
 		args = append(args, "-ss", strconv.FormatFloat(seek.Seconds(), 'f', 6, 64), "-noaccurate_seek", "-i", input)
 	}
 	for i := range inputs {
@@ -405,10 +411,13 @@ func unsupportedPreviewRangeOption(stderr string) bool {
 		strings.Contains(stderr, "Unrecognized option 'request_size'")
 }
 
-func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, count int, copied []int, hardware string) ([][]byte, error) {
+func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, count int, copied []int, hardware string, headerOnly bool) ([][]byte, error) {
 	args := []string{"-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"}
 	for _, index := range copied {
 		args = append(args, "-threads", "1", "-skip_frame", "nokey")
+		if headerOnly {
+			args = append(args, "-nofind_stream_info")
+		}
 		if hardware != "" {
 			args = append(args, "-hwaccel", hardware)
 		}
@@ -421,6 +430,7 @@ func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, cou
 	}
 	err := t.runner.Run(ctx, Command{Path: t.ffmpegPath(), Args: args, PreviewPriority: true})
 	var jpegs [][]byte
+	found := 0
 	for _, index := range copied {
 		raw, readErr := os.ReadFile(filepath.Join(dir, strconv.Itoa(index)+".jpg"))
 		if readErr != nil {
@@ -431,10 +441,13 @@ func (t *Thumbnails) decodePreviews(ctx context.Context, dir, prefix string, cou
 				jpegs = make([][]byte, count)
 			}
 			jpegs[index] = frame
+			found++
 		}
 	}
 	if jpegs == nil && err == nil {
 		err = errors.New("seek preview decoded no frames")
+	} else if headerOnly && found != len(copied) && err == nil {
+		err = errors.New("seek preview did not decode every copied frame from headers")
 	}
 	return jpegs, err
 }
@@ -464,7 +477,7 @@ func limitPreviewJPEG(raw []byte) []byte {
 }
 
 func previewScale(width int) string {
-	return fmt.Sprintf("scale=%[1]d:%[2]d:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=%[1]d:%[2]d:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuvj420p", width, core.TrickplayPreviewHeight)
+	return fmt.Sprintf("scale=%[1]d:%[2]d:flags=area:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=%[1]d:%[2]d:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuvj420p", width, core.TrickplayPreviewHeight)
 }
 
 // previewFileVersion is part of a stored preview's name. It changed when
@@ -510,8 +523,9 @@ func (t *Thumbnails) restorePreview(key string) {
 	defer t.mu.Unlock()
 	for i := 0; i < bif.Len(); i++ {
 		raw := bif.Frame(i)
-		if IsJPEG(raw) {
-			entry.frames[bif.Time(i)] = raw
+		at := bif.Time(i)
+		if len(entry.frames[at]) == 0 && IsJPEG(raw) {
+			entry.frames[at] = raw
 			entry.bytes += int64(len(raw))
 		}
 	}
@@ -524,8 +538,17 @@ func (t *Thumbnails) persistPreview(key string) {
 		return
 	}
 	t.mu.Lock()
-	frames := t.entries[key].snapshotLocked()
+	entry := t.entries[key]
+	frames := make([]BIFFrame, 0, len(entry.frames))
+	for at, frame := range entry.frames {
+		frames = append(frames, BIFFrame{Time: at, JPEG: frame})
+	}
 	t.mu.Unlock()
+	// Fallback stills are for serving live requests. Saving them in the BIF
+	// would duplicate a JPEG per empty slot and restore them as real frames.
+	if len(frames) == 0 {
+		return
+	}
 	if err := t.writePreview(key, frames); err != nil {
 		t.log.Warn("save seek preview cache", "err", err)
 	}
@@ -548,6 +571,8 @@ func (t *Thumbnails) writePreview(key string, frames []BIFFrame) error {
 	if closeErr != nil {
 		return closeErr
 	}
+	t.diskMu.Lock()
+	defer t.diskMu.Unlock()
 	if err := os.Rename(file.Name(), t.previewFile(key)); err != nil {
 		return err
 	}
@@ -576,7 +601,7 @@ func (t *Thumbnails) trimPreviewCache() error {
 		if total <= t.maxBytes && len(files)-index <= t.maxReleases {
 			break
 		}
-		if err := os.Remove(filepath.Join(t.cacheDir, file.Name())); err != nil {
+		if err := os.Remove(filepath.Join(t.cacheDir, file.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		total -= file.Size()

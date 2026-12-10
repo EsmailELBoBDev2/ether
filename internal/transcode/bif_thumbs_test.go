@@ -664,6 +664,8 @@ func TestPreviewDemandPersistsOnlyRequestedWindow(t *testing.T) {
 	if _, ok := store.TrickplayFrame(source.ReleaseID, 0); ok {
 		t.Fatal("unrequested minute has a JPEG")
 	}
+	store.SetTrickplayFallback(source.ReleaseID, fakeJPEG(10, 10))
+	store.persistPreview(source.ReleaseID)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -674,6 +676,9 @@ func TestPreviewDemandPersistsOnlyRequestedWindow(t *testing.T) {
 	reopened.wg.Wait()
 	if _, ok := reopened.TrickplayFrame(source.ReleaseID, time.Minute); !ok || len(runner.commands) != 2 {
 		t.Fatal("preview replay did not reuse the durable JPEG")
+	}
+	if _, ok := reopened.TrickplayFrame(source.ReleaseID, 0); ok {
+		t.Fatal("fallback still was restored as a generated preview")
 	}
 	reopened.SetPreviewEnabled(false)
 	reopened.RequestTrickplay(ctx, source)

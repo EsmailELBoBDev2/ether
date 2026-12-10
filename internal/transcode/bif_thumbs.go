@@ -43,6 +43,7 @@ type Thumbnails struct {
 	cancel context.CancelFunc
 	sem    chan struct{}
 	wg     sync.WaitGroup
+	diskMu sync.Mutex // serializes cache replacement and trimming
 
 	mu              sync.Mutex
 	entries         map[string]*thumbEntry
@@ -81,7 +82,7 @@ type ThumbOptions struct {
 
 	Interval      time.Duration // frame spacing (default 10s)
 	Width         int           // thumbnail width px (default 320, Plex "sd")
-	Quality       int           // ffmpeg -q:v (default 7)
+	Quality       int           // ffmpeg -q:v (default 8 on demand, 7 otherwise)
 	FrameTimeout  time.Duration // per-frame extraction cap (default 25s)
 	BatchFrames   int           // frames per batch before a pause (default 12)
 	BatchPause    time.Duration // pause between batches (default 4s)
@@ -133,6 +134,9 @@ func NewThumbnails(o ThumbOptions) *Thumbnails {
 	}
 	if o.Quality <= 0 {
 		o.Quality = 7
+		if o.OnDemand {
+			o.Quality = 8
+		}
 	}
 	if o.FrameTimeout <= 0 {
 		o.FrameTimeout = 25 * time.Second

@@ -136,7 +136,10 @@ func TestDiscoveryPlexRatingNormalizationAndStickyDismissal(t *testing.T) {
 	ctx := context.Background()
 	db := discoveryDB(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"Response": "True", "imdbRating": "8.8", "Ratings": []map[string]string{{"Source": "Rotten Tomatoes", "Value": "92%"}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"Response": "True", "Ratings": []map[string]string{
+			{"Source": "Internet Movie Database", "Value": "8.8/10"},
+			{"Source": "Rotten Tomatoes", "Value": "92%"},
+		}})
 	}))
 	defer upstream.Close()
 	rs := ratings.New(db, ratings.Options{OMDbBaseURL: upstream.URL})

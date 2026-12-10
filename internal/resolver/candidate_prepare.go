@@ -58,6 +58,10 @@ func claimHealthAttempt(ctx context.Context) bool {
 // The caller owns workCtx cancellation and joining wg; results buffering is
 // the caller's choice and is unchanged by this extraction.
 func (s *Service) launchValidation(wg *sync.WaitGroup, workCtx context.Context, cand candidate, i int, finalWave bool, results chan<- validation) {
+	if !claimHealthAttempt(workCtx) {
+		results <- validation{index: i, err: errHealthBudget, budgetExhausted: true}
+		return
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -65,10 +69,8 @@ func (s *Service) launchValidation(wg *sync.WaitGroup, workCtx context.Context, 
 	}()
 }
 
+// runValidation starts after the caller has reserved a health check for the lead.
 func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, finalWave bool) validation {
-	if !claimHealthAttempt(workCtx) {
-		return validation{index: i, err: errHealthBudget, budgetExhausted: true}
-	}
 	runMemberCtx := func(parent context.Context, m candidate, final bool) validation {
 		budget := checkBudgetFor(parent, m.rel, final)
 		if end, ok := parent.Deadline(); ok && m.rel.OpensOnDemand() && m.keys.addonOrder > 0 && playbackSearch(parent) {

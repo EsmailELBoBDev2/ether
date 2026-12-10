@@ -529,12 +529,18 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		return errors.Is(v.err, errHealthBudget) && !v.healthChecked && len(v.nzb) == 0 && v.promoted == nil && len(v.fallbacks) == 0
 	}
 
+	// Reserve lead checks in rank order before their goroutines begin.
+	claimed := make([]bool, limit)
 	outcome := RunRankedWindow(ctx, RankedWindowConfig[validation]{
 		Count:     limit,
 		Width:     width,
 		WideWidth: wideWidth,
 		Grace:     rankedSourceGrace,
+		OnLaunch:  func(i int) { claimed[i] = claimHealthAttempt(ctx) },
 		Run: func(workCtx context.Context, i int, finalWave bool) validation {
+			if !claimed[i] {
+				return validation{index: i, err: errHealthBudget, budgetExhausted: true}
+			}
 			return s.runValidation(workCtx, cands[i], i, finalWave)
 		},
 		Succeeded: func(v validation) bool {

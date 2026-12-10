@@ -53,9 +53,9 @@ describe("Activity › Experience", () => {
     expect(await screen.findByText("Median start time", {}, WAIT)).toBeInTheDocument();
     expect(screen.getAllByText("Failed starts").length).toBeGreaterThan(0);
     expect(urls.some((u) => u.startsWith("/ether/api/experience?days=7"))).toBe(true);
-    // Worst first: the healthy household owner sorts last.
+    // Worst first: the household with no failed starts sorts last.
     const rows = screen.getAllByRole("row").slice(1);
-    expect(within(rows[rows.length - 1]!).getByText("Alex Rivera")).toBeInTheDocument();
+    expect(within(rows[rows.length - 1]!).getByText("The Kids")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Jordan Lee"));
     expect(screen.getByTestId("where").textContent).toContain("viewer=4");
     const dialog = await screen.findByRole("dialog", {}, WAIT);

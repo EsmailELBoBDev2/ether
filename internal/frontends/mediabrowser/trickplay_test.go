@@ -1,7 +1,13 @@
 package mediabrowser
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +25,7 @@ import (
 type tileSessions struct {
 	base  frontendtest.Sessions
 	offer bool
+	cold  bool
 }
 
 func (s tileSessions) Markers(ctx context.Context, a frontend.SessionAccess, id string) (frontend.SessionMarkers, error) {
@@ -79,10 +86,16 @@ func (t tileSessions) TrickplayOffer(context.Context, frontend.SessionAccess, co
 	if !t.offer {
 		return frontend.TrickplayOffer{}, false
 	}
+	if t.cold {
+		return frontend.DescribeTrickplay(6176950*time.Millisecond, 10*time.Second, 320)
+	}
 	return frontend.TrickplayOffer{Width: 320, Height: 180, Columns: 10, Rows: 10, Count: 4, Interval: 10e9, Bandwidth: 8000}, true
 }
 
-func (tileSessions) TrickplaySheet(context.Context, frontend.SessionAccess, core.RatingKey, int) ([]byte, error) {
+func (t tileSessions) TrickplaySheet(context.Context, frontend.SessionAccess, core.RatingKey, int) ([]byte, error) {
+	if t.cold {
+		return nil, frontend.ErrNotAvailable
+	}
 	return []byte{0xff, 0xd8, 0xff, 0xd9}, nil
 }
 
@@ -140,5 +153,63 @@ func TestJellyfinTrickplayRouteUsesBorrowedTiles(t *testing.T) {
 	inst.Handler().ServeHTTP(ww, wrong)
 	if ww.Code != 404 {
 		t.Fatal(ww.Code)
+	}
+}
+
+type trickplayArtwork struct {
+	frontendtest.Artwork
+	jpeg []byte
+}
+
+func (a trickplayArtwork) List(context.Context, frontend.ArtworkRequest) ([]frontend.Image, bool, error) {
+	return []frontend.Image{{Kind: frontend.ImageBackdrop}}, true, nil
+}
+
+func (a trickplayArtwork) Read(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error) {
+	return a.jpeg, "image/jpeg", nil
+}
+
+func TestFindroidColdTrickplayPrefetch(t *testing.T) {
+	const key = core.RatingKey(5)
+	still := image.NewRGBA(image.Rect(0, 0, 320, 180))
+	draw.Draw(still, still.Bounds(), image.NewUniform(color.RGBA{R: 192, A: 255}), image.Point{}, draw.Src)
+	var jpegStill bytes.Buffer
+	if err := jpeg.Encode(&jpegStill, still, nil); err != nil {
+		t.Fatal(err)
+	}
+	host := frontend.Host{
+		Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 1}, nil }},
+		Sessions: tileSessions{offer: true, cold: true},
+		Artwork:  trickplayArtwork{jpeg: jpegStill.Bytes()},
+	}
+	inst, err := mount(t.Context(), host, "test", "jellyfin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range 63 {
+		path := fmt.Sprintf("/jellyfin/Videos/%s/Trickplay/320/%d.jpg", ids.RatingKeyGUID(key), index)
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Authorization", `MediaBrowser Client="Findroid", Device="TX1", DeviceId="tx1", Version="1.2.0", Token="grant"`)
+		w := httptest.NewRecorder()
+		inst.Handler().ServeHTTP(w, r)
+		if index == 62 { // Findroid asks for one extra sheet after the advertised count.
+			if w.Code != http.StatusNotFound {
+				t.Fatalf("extra sheet status = %d", w.Code)
+			}
+			break
+		}
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "image/jpeg" {
+			t.Fatalf("sheet %d status = %d, headers = %v", index, w.Code, w.Header())
+		}
+		if index == 42 { // 1:11:17 at ten seconds per frame and ten frames per sheet.
+			img, err := jpeg.Decode(w.Body)
+			if err != nil || img.Bounds().Size() != image.Pt(1600, 360) {
+				t.Fatalf("far sheet geometry: %v, %v", img, err)
+			}
+			red, green, blue, _ := img.At(2*320+160, 180+90).RGBA()
+			if red <= green || red <= blue {
+				t.Fatal("far thumbnail is missing the artwork fallback")
+			}
+		}
 	}
 }

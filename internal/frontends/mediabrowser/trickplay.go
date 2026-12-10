@@ -2,8 +2,13 @@ package mediabrowser
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"net/http"
 	"strconv"
 	"strings"
@@ -42,17 +47,23 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if _, ok := i.authorizePlaybackItem(r, viewer, key); !ok {
+	title, ok := i.authorizePlaybackItem(r, viewer, key)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	access := frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: i.protocol}
+	findroid := i.protocol == "jellyfin" && strings.EqualFold(access.Device.Client, "Findroid")
 	offer, ok := tiles.TrickplayOffer(r.Context(), access, key)
-	if !ok || offer.Width != width {
+	// A failed extraction can follow an advertised offer mid-prefetch.
+	if (!ok && !(findroid && offer.Failed)) || offer.Width != width || offer.Columns <= 0 || offer.Rows <= 0 || offer.Count <= 0 || index > (offer.Count-1)/(offer.Columns*offer.Rows) {
 		http.NotFound(w, r)
 		return
 	}
 	body, err := tiles.TrickplaySheet(r.Context(), access, key, index)
+	if findroid && errors.Is(err, frontend.ErrNotAvailable) {
+		body, err = i.findroidFallbackSheet(r, access, key, title, offer)
+	}
 	if errors.Is(err, frontend.ErrNotAvailable) {
 		w.Header().Set("Retry-After", "1")
 		w.Header().Set("Cache-Control", "no-store")
@@ -65,8 +76,12 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Sheets are re-validated, not cached blind: one can still be a partial
 	// render. The ETag keeps a scrub from re-downloading unchanged tiles.
-	w.Header().Set("Cache-Control", kitimages.Revalidate)
-	if kitimages.NotModified(w, r, kitimages.ETag(body, "image/jpeg")) {
+	if findroid {
+		w.Header().Set("Cache-Control", "no-store")
+	} else {
+		w.Header().Set("Cache-Control", kitimages.Revalidate)
+	}
+	if !findroid && kitimages.NotModified(w, r, kitimages.ETag(body, "image/jpeg")) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
@@ -75,6 +90,63 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write(body)
+}
+
+// A cold source may have no decoded video frames yet. Keep each valid sheet
+// decodable during Findroid's one-shot prefetch using the title's artwork.
+func (i *instance) findroidFallbackSheet(r *http.Request, access frontend.SessionAccess, key frontend.RatingKey, title frontend.Title, offer frontend.TrickplayOffer) ([]byte, error) {
+	cell := image.Rect(0, 0, offer.Width, offer.Height)
+	canvas := image.NewRGBA(image.Rect(0, 0, cell.Dx()*offer.Columns, cell.Dy()*offer.Rows))
+	draw.Draw(canvas, canvas.Bounds(), image.NewUniform(color.RGBA{R: 24, G: 24, B: 24, A: 255}), image.Point{}, draw.Src)
+	if img := i.findroidFallbackStill(r, access, key, title, offer); img != nil {
+		for row := range offer.Rows {
+			for col := range offer.Columns {
+				point := image.Pt(col*cell.Dx(), row*cell.Dy()).Add(cell.Max.Sub(img.Bounds().Size()).Div(2))
+				draw.Draw(canvas, image.Rectangle{Min: point, Max: point.Add(img.Bounds().Size())}, img, img.Bounds().Min, draw.Over)
+			}
+		}
+	}
+	var buf bytes.Buffer
+	err := jpeg.Encode(&buf, canvas, &jpeg.Options{Quality: 80})
+	return buf.Bytes(), err
+}
+
+func (i *instance) findroidFallbackStill(r *http.Request, access frontend.SessionAccess, key frontend.RatingKey, title frontend.Title, offer frontend.TrickplayOffer) image.Image {
+	art := i.host.Artwork
+	if art == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(frontend.WithoutArtworkMetadata(i.identityContext(r)), 100*time.Millisecond)
+	defer cancel()
+	req := frontend.ArtworkRequest{Viewer: access.Viewer, Device: access.Device, Item: key}
+	transform := frontend.ArtworkTransform{Width: offer.Width, Height: offer.Height, Fit: true, Format: "jpeg"}
+	images, _, err := art.List(ctx, req)
+	if err == nil {
+		for _, kind := range []string{frontend.ImageStill, frontend.ImageBackdrop, frontend.ImageThumb, frontend.ImagePoster} {
+			for _, img := range images {
+				if img.Kind != kind || ctx.Err() != nil {
+					continue
+				}
+				data, _, err := art.Read(ctx, req, img, transform)
+				if err == nil {
+					if still, err := kitimages.DecodeRaster(data); err == nil && still.Bounds().Dx() <= offer.Width && still.Bounds().Dy() <= offer.Height {
+						return still
+					}
+				}
+			}
+		}
+	}
+	if renderer := art.PosterRenderer(); renderer != nil {
+		data, _, err := renderer.Title(r.Context(), frontend.TitlePoster{
+			Key: r.PathValue("id"), Title: title.Title, Year: title.Year, Width: max(1, offer.Height*2/3),
+		})
+		if err == nil {
+			if still, err := kitimages.DecodeRaster(data); err == nil && still.Bounds().Dx() <= offer.Width && still.Bounds().Dy() <= offer.Height {
+				return still
+			}
+		}
+	}
+	return nil
 }
 
 func (i *instance) attachTrickplay(r *http.Request, viewer *frontend.Viewer, key frontend.RatingKey, dto map[string]any) {

@@ -20,7 +20,10 @@ import (
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 )
 
-const maxPreviewDuration = 24 * time.Hour
+const (
+	maxPreviewDuration    = 24 * time.Hour
+	maxPreviewWindowSlots = 100
+)
 
 func (t *Thumbnails) TrickplayEnabled() bool {
 	t.mu.Lock()
@@ -49,15 +52,36 @@ func (t *Thumbnails) RequestTrickplay(ctx context.Context, src core.TrickplaySou
 
 // Keep adjacent sheet requests in arrival order. Retrying one window
 // should not displace other windows while FFmpeg works.
-func (job *thumbJob) enqueuePreview(src core.TrickplaySource) {
-	sameWindow := func(other core.TrickplaySource) bool {
-		return src.InputURL == other.InputURL && *src.Request == *other.Request
+func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Duration) {
+	req := *src.Request
+	end := req.Start + time.Duration(req.Slots)*interval
+	contains := func(other core.TrickplaySource) bool {
+		if src.InputURL != other.InputURL {
+			return false
+		}
+		window := *other.Request
+		return req == window || req.EarlyFrame && window.EarlyFrame && req.Start >= window.Start &&
+			end <= window.Start+time.Duration(window.Slots)*interval
 	}
-	const maxPendingWindows = 32
-	if len(job.pending) >= maxPendingWindows || (!job.canceled && sameWindow(job.source)) || slices.ContainsFunc(job.pending, sameWindow) {
+	if (!job.canceled && contains(job.source)) || slices.ContainsFunc(job.pending, contains) {
 		return
 	}
-	job.pending = append(job.pending, src)
+	// Findroid reads the whole index in order. Group adjacent queued sheets
+	// so the fast prefetch doesn't fill the queue before it reaches far tiles.
+	if req.EarlyFrame && len(job.pending) > 0 {
+		last := &job.pending[len(job.pending)-1]
+		window := *last.Request
+		if last.InputURL == src.InputURL && window.EarlyFrame && window.Slots+req.Slots <= maxPreviewWindowSlots &&
+			window.Start+time.Duration(window.Slots)*interval == req.Start {
+			window.Slots += req.Slots
+			last.Request = &window
+			return
+		}
+	}
+	const maxPendingWindows = 32
+	if len(job.pending) < maxPendingWindows {
+		job.pending = append(job.pending, src)
+	}
 }
 
 func (t *Thumbnails) previewSlots(duration time.Duration, req core.TrickplayRequest) []time.Duration {
@@ -69,7 +93,7 @@ func (t *Thumbnails) previewSlots(duration time.Duration, req core.TrickplayRequ
 	start -= start % t.interval
 	// Publish one frame per coarse bucket first so a sheet can render
 	// while its fine cells fill in.
-	end := min(duration, start+time.Duration(min(req.Slots, 100))*t.interval)
+	end := min(duration, start+time.Duration(min(req.Slots, maxPreviewWindowSlots))*t.interval)
 	for at := start - start%core.TrickplayCoarseInterval; at < end; at += core.TrickplayCoarseInterval {
 		slots = append(slots, at)
 	}
@@ -110,7 +134,7 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		// Publish the first coarse image independently. An indexed fine
 		// window can share a decoder from its first requested frame.
 		end := start + 1
-		if start > 0 || indexed && !src.Request.Coarse {
+		if start > 0 || indexed && !src.Request.Coarse && !src.Request.EarlyFrame {
 			end = min(start+previewBatch, len(slots))
 		}
 		var targets []time.Duration
@@ -123,13 +147,12 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 			start = end
 			continue
 		}
+		started := time.Now()
 		jpegs, err := t.extractPreviews(ctx, src, targets)
 		if !previewSourceCurrent(ctx, src) {
 			return
 		}
-		if err != nil {
-			t.log.Debug("seek preview extraction failed", "key", src.ReleaseID, "slots", targets, "err", err)
-		}
+		t.log.Debug("seek preview extraction finished", "key", src.ReleaseID, "slots", targets, "elapsed", time.Since(started), "err", err)
 		preempted := errors.Is(err, context.Canceled)
 		t.mu.Lock()
 		entry := t.entries[src.ReleaseID]

@@ -51,7 +51,7 @@ type pendingSheetTrickplay struct {
 func (p *pendingSheetTrickplay) TrickplayEnabled() bool                                 { return true }
 func (p *pendingSheetTrickplay) RequestTrickplay(context.Context, core.TrickplaySource) {}
 func (p *pendingSheetTrickplay) TrickplayState(string, time.Duration) (core.TrickplayState, bool) {
-	return core.TrickplayState{}, false
+	return core.TrickplayState{SampleJPEG: p.jpeg}, true
 }
 
 func (p *pendingSheetTrickplay) TrickplaySheetSnapshot(_ string, _ time.Duration, _, count int) (core.TrickplaySheetSnapshot, bool) {
@@ -94,7 +94,7 @@ func TestFindroidColdSheetRespondsWithRequestedTile(t *testing.T) {
 	if _, err := jpeg.Decode(bytes.NewReader(body)); err != nil {
 		t.Fatal(err)
 	}
-	if len(provider.ensured) != 1 || *provider.ensured[0].Request != (core.TrickplayRequest{Slots: 10}) {
+	if len(provider.ensured) != 1 || *provider.ensured[0].Request != (core.TrickplayRequest{Slots: 10, EarlyFrame: true}) {
 		t.Fatalf("thumbnail generation should request only tile zero: %+v", provider.ensured)
 	}
 }

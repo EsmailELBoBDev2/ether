@@ -639,6 +639,25 @@ func (r *previewBatchRunner) Run(_ context.Context, cmd Command) error {
 	return nil
 }
 
+func TestSequentialFindroidPrefetchRetainsFarWindow(t *testing.T) {
+	const interval = 10 * time.Second
+	source := core.TrickplaySource{InputURL: "fixture"}
+	request := func(index int) core.TrickplaySource {
+		src := source
+		src.Request = &core.TrickplayRequest{EarlyFrame: true, Start: time.Duration(index*10) * interval, Slots: 10}
+		return src
+	}
+	job := thumbJob{source: request(0)}
+	for index := 1; index <= 61; index++ {
+		job.enqueuePreview(request(index), interval)
+	}
+	job.enqueuePreview(request(42), interval)
+	last := job.pending[len(job.pending)-1].Request
+	if len(job.pending) != 7 || last.Start != 6100*time.Second || last.Slots != 10 {
+		t.Fatalf("prefetch queue has %d windows and ends at %+v", len(job.pending), last)
+	}
+}
+
 func TestPreviewDemandPersistsOnlyRequestedWindow(t *testing.T) {
 	ctx := context.Background()
 	runner := &previewBatchRunner{}

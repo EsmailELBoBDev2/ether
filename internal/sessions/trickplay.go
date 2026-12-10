@@ -6,7 +6,6 @@ import (
 	"image"
 	"image/draw"
 	"image/jpeg"
-	"slices"
 	"strings"
 	"time"
 
@@ -282,7 +281,9 @@ func (b *Broker) buildTrickplayOffer(release string, info core.MediaInfo, interv
 		state, ok := ins.TrickplayState(release, info.Duration)
 		if !ok {
 			if b.trickplayFailed(release, nil) {
-				return frontend.TrickplayOffer{Failed: true}, false
+				offer, _ := frontend.DescribeTrickplay(info.Duration, interval, providerWidth)
+				offer.Failed = true
+				return offer, false
 			}
 			if previewDemandEnabled(b.deps.Trickplay) {
 				return frontend.DescribeTrickplay(info.Duration, interval, providerWidth)
@@ -438,19 +439,17 @@ func (b *Broker) TrickplayOffer(ctx context.Context, a frontend.SessionAccess, i
 // TrickplaySheet composes one JPEG grid from the borrowed provider's frames.
 func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, index int) ([]byte, error) {
 	request := b.sheetTrickplayRequest(0, index)
+	findroid := request != nil && a.Protocol == "jellyfin" && strings.EqualFold(a.Device.Client, "Findroid")
+	if findroid {
+		request.EarlyFrame = true
+	}
 	release, info, interval, width, ok := b.trickplayReady(ctx, a, item, request)
 	if !ok {
 		return nil, core.ErrNotFound
 	}
-	if request != nil && a.Protocol == "jellyfin" && strings.EqualFold(a.Device.Client, "Findroid") {
-		// Findroid loads its tiles once and appends successful responses to
-		// an array. A pending response drops every cell in that tile and
-		// shifts the timestamps of later cells. Let the requested sheet's
-		// coarse frames publish before replying.
-		b.waitForFindroidSheet(ctx, release, info.Duration, interval, *request)
-		current, _, _, _, ok := b.trickplayReady(ctx, a, item, nil)
-		if !ok || current != release {
-			return nil, core.ErrNotFound
+	if findroid {
+		if ins, ok := b.deps.Trickplay.(core.TrickplayInspector); ok {
+			return b.findroidSheet(ctx, a, item, release, info, index, interval, width, *request, ins)
 		}
 	}
 	res, err := b.composeTrickplaySheet(release, info, interval, width, 0, index, nil)
@@ -460,21 +459,60 @@ func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 	return res.Body, nil
 }
 
-func (b *Broker) waitForFindroidSheet(ctx context.Context, release string, duration, interval time.Duration, request core.TrickplayRequest) {
-	inspector, ok := b.deps.Trickplay.(core.TrickplayInspector)
-	if !ok || request.Start >= duration {
-		return
+// Findroid 1.2 fetches sheets in order and publishes its bitmap list only
+// after the last request. A missing sheet shifts the rest of that list.
+func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, release string, info core.MediaInfo, index int, interval time.Duration, width int, request core.TrickplayRequest, ins core.TrickplayInspector) ([]byte, error) {
+	count := thumbnailCount(info.Duration, interval)
+	start := index * trickplayColumns * trickplayRows
+	if start >= count {
+		return nil, core.ErrNotFound
 	}
-	start := int(request.Start / interval)
-	count := min(request.Slots, thumbnailCount(duration, interval)-start)
+	slots := min(trickplayColumns*trickplayRows, count-start)
+	snapshot, ok := ins.TrickplaySheetSnapshot(release, info.Duration, start, slots)
+	if !ok && index == 0 {
+		// Give the first picture a chance to arrive once, for the whole
+		// prefetch. Subsequent requests use the best picture already ready.
+		b.waitForFindroidFrame(ctx, release, info.Duration, request, ins)
+		current, _, _, _, currentOK := b.trickplayReady(ctx, a, item, nil)
+		if !currentOK || current != release {
+			return nil, core.ErrNotFound
+		}
+		snapshot, ok = ins.TrickplaySheetSnapshot(release, info.Duration, start, slots)
+	}
+	if !ok {
+		return nil, core.ErrNotAvailable
+	}
+	offer, ok := trickplayOfferFromSample(snapshot.State.SampleJPEG, width, count, interval, snapshot.State.CoverageUntil, snapshot.State.Revision, snapshot.State.Generating)
+	if !ok {
+		return nil, core.ErrNotAvailable
+	}
+	cells := make([][]byte, slots)
+	for i := range cells {
+		var closest []byte
+		distance := slots
+		for j, cell := range snapshot.Cells {
+			if d := max(i-j, j-i); len(cell) > 0 && d < distance {
+				closest, distance = cell, d
+			}
+		}
+		if len(closest) == 0 {
+			closest = snapshot.NearestJPEG
+		}
+		if len(closest) == 0 {
+			closest = snapshot.State.SampleJPEG
+		}
+		cells[i] = closest
+	}
+	return renderTrickplaySheet(offer, cells)
+}
+
+func (b *Broker) waitForFindroidFrame(ctx context.Context, release string, duration time.Duration, request core.TrickplayRequest, ins core.TrickplayInspector) {
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		snapshot, ok := inspector.TrickplaySheetSnapshot(release, duration, start, count)
-		if (ok && snapshot.Drawn && !slices.ContainsFunc(snapshot.Cells, func(cell []byte) bool { return len(cell) == 0 })) ||
-			b.trickplayFailed(release, &request) {
+		if _, ok := ins.TrickplayState(release, duration); ok || b.trickplayFailed(release, &request) {
 			return
 		}
 		select {

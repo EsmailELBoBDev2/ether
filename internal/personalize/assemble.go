@@ -152,12 +152,12 @@ func (a *assembly) run() []core.HomeRow {
 		if len(items) == 0 && c.kind != KindContinue {
 			continue
 		}
-		rr := &rankedRow{c: c, items: items, hubID: hubID, coldSlot: coldSlot}
+		rr := &rankedRow{c: c, items: items, hubID: hubID, coldSlot: coldSlot, d: decision{repeats: true}}
 		rr.slotFallback = coldSlot && (!ok || len(items) < a.minItemsFor(rr))
 		if p := a.plan.match(core.HomeRow{HubID: rr.hubID, Kind: c.kind}); p != nil {
 			rr.d.hidden = !p.active(a.user.ID, a.hc)
 			rr.d.pinned = !rr.d.hidden && p.Status == "always"
-			rr.d.repeats = p.Look.KeepWhole
+			rr.d.repeats = !p.Look.SkipRepeats
 			if p.Slot > 0 {
 				rr.d.position = p.Slot - 1
 			}
@@ -389,7 +389,7 @@ func draftsFirst(c *candRow) bool {
 
 // Keep the same cards during a browsing visit even when session intent
 // changes the personalized ranking. Exempt rows may retain overlapping cards.
-func (a *assembly) retainExemptOrder(r *rankedRow) []candItem {
+func (a *assembly) retainCardOrder(r *rankedRow) []candItem {
 	for _, previous := range a.previous {
 		if previous.id != r.hubID {
 			continue
@@ -419,8 +419,9 @@ func (a *assembly) dedupeExempt(c *candRow) bool {
 	return c.hub != nil && c.hub.RankedTop10
 }
 
-// fill picks each row's items with cross-row dedupe, so a title appears
-// once per screen:
+// fill picks each row's items. Rows that allow repeats keep their
+// titles and can claim them ahead of later rows that opt into deduplication.
+// Rows that skip repeats draft in these stages:
 //
 //  1. The front end's own rows keep their items.
 //  2. Anchored rows keep their titles (the first anchored row wins a
@@ -489,7 +490,7 @@ func (a *assembly) fill(visible, pinned []*rankedRow) []core.HomeRow {
 			}
 			items := r.items
 			if !r.c.keepOrder {
-				items = a.retainExemptOrder(r)
+				items = a.retainCardOrder(r)
 			}
 			for _, it := range items {
 				if len(picked[r]) >= a.rowCap(r.c) {
@@ -499,13 +500,16 @@ func (a *assembly) fill(visible, pinned []*rankedRow) []core.HomeRow {
 				claimed[it.t.Key] = true
 			}
 		}
-		// Keep-whole rows can repeat titles. Later generic rows still give
-		// way to what these rows show.
+		// Rows that allow repeats claim their titles ahead of later rows
+		// that skip repeats.
 		for _, r := range sel {
 			if !r.d.repeats || a.dedupeExempt(r.c) || behaviorForRowSource(r.c.source).claimsFirst {
 				continue
 			}
 			items := r.items
+			if r.c.source == core.RowSourceEngine && !r.c.keepOrder {
+				items = a.retainCardOrder(r)
+			}
 			if n := a.rowCap(r.c); len(items) > n {
 				items = items[:n]
 			}

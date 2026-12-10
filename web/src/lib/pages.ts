@@ -60,7 +60,7 @@ export interface RowLook {
   hideWatched?: boolean;
   numbered?: boolean | null;
   trailer?: boolean | null;
-  keepWhole?: boolean;
+  skipRepeats?: boolean;
   bannerSource?: "visible-rows" | "first-row";
 }
 export interface DateRange {

@@ -307,7 +307,7 @@ func dedupeListTitles(rows []core.HomeRow, observe core.RowPreviewObserver) []co
 	}
 	for index := range rows {
 		row := &rows[index]
-		allowRepeats := row.Look.KeepWhole || activityRow(row.Kind)
+		allowRepeats := !row.Look.SkipRepeats || activityRow(row.Kind)
 		kept := withoutEarlierTitles(row, observe, func(title core.Title) string {
 			if !allowRepeats && claimedElsewhere(row, title) {
 				return claimed[title.Key].hub

@@ -2681,21 +2681,21 @@ export function RowDrawer({
                     </Line>
                     <Line
                       label={t("Titles other rows show")}
-                      hint={t("Skip titles shown in other rows, or let them appear here again.")}
+                      hint={t("Titles can appear in more than one row.")}
                     >
                       <Segmented
                         ariaLabel={t("Titles other rows show")}
                         size="sm"
-                        value={row.look.keepWhole ? "keep" : "skip"}
+                        value={row.look.skipRepeats ? "skip" : "keep"}
                         onChange={(value) =>
                           onChange({
                             ...row,
-                            look: { ...row.look, keepWhole: value === "keep" || undefined },
+                            look: { ...row.look, skipRepeats: value === "skip" || undefined },
                           })
                         }
                         options={[
-                          { value: "skip", label: t("Skip them") },
                           { value: "keep", label: t("Allow repeats") },
+                          { value: "skip", label: t("Skip them") },
                         ]}
                       />
                     </Line>
@@ -2735,7 +2735,7 @@ export function RowDrawer({
                       type="button"
                       className="font-medium text-primary underline"
                       onClick={() => {
-                        onChange({ ...row, look: { ...row.look, keepWhole: true } });
+                        onChange({ ...row, look: { ...row.look, skipRepeats: undefined } });
                       }}
                     >
                       {t("Allow repeats")}

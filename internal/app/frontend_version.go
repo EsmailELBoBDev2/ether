@@ -29,6 +29,8 @@ func frontendVersion(title *core.Title, version core.ReleaseVariant) frontend.Ve
 			out.PartCount = &one
 		}
 	}
+	version.Label = out.Name
 	out.Display = quality.VariantDisplay(version, title.Type == "movie")
+	out.Name = out.Display.Label
 	return out
 }

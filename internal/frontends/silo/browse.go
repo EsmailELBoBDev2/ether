@@ -1263,8 +1263,8 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 				if d.Title.DateAdded(time.Now()).IsZero() {
 					delete(item, "added_at")
 				}
-				if version.FileName != "" {
-					item["file_name"] = version.FileName
+				if fileName := frontend.ReleaseDisplayName(frontend.Release{Name: version.FileName}); fileName != "" {
+					item["file_name"] = fileName
 				} else if version.Display.ReleaseName != "" {
 					item["file_name"] = version.Display.ReleaseName
 				} else if estimated && resolution == "" && audio == "" && !hdr && version.Display.Label != "" {

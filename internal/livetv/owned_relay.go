@@ -1271,6 +1271,14 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 	ss.mu.Lock()
 	c, cur := ss.info.Channel, ss.inputSource
 	ss.mu.Unlock()
+	for _, configured := range c.StreamSources {
+		if configured.ID == cur.ID {
+			// The active input holds its resolved URL. Start from the
+			// configured source so a stream opener can issue a fresh one.
+			cur = configured
+			break
+		}
+	}
 	candidates := append(p.s.orderedSourceCandidates(c, cur.ID), cur)
 	if why == "relay ended" {
 		// The local muxer can end while the provider is still available.

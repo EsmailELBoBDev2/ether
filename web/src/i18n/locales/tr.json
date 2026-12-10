@@ -11978,5 +11978,32 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} şablon",
     "other": "{count} şablon"
-  }
+  },
+  "m_006b4e1083a0eb": "Bu sunucuyu yöneten kişiye nasıl ulaşılacağı.",
+  "m_00a0ba9938bdff": "E-posta",
+  "m_0aaf5e3737a096": "name@example.com gibi bir e-posta adresi girin.",
+  "m_0f272cb72b45f4": "Bir Discord kullanıcı adı veya davet bağlantısı girin.",
+  "m_0297b82795c20e": "Ülke koduyla birlikte bir telefon numarası veya bir wa.me bağlantısı girin.",
+  "m_0d14feb270ad4b": "Bir @ad veya t.me bağlantısı girin.",
+  "m_17e696320c2338": "http:// veya https:// ile başlayan bir web adresi girin.",
+  "m_00195fb49a0091": "Bağlantı adı en fazla 60 karakter olabilir.",
+  "m_0f5bcc36336062": "Not en fazla 280 karakter olabilir.",
+  "m_0611cc7baa4d67": "{count}/{max} karakter",
+  "m_02c61b8387e5fa": "İletişim bilgileriniz",
+  "m_01ee4641caee08": "Bunu yalnızca sunucu sahibi görür.",
+  "m_11c06d6790a10a": "İzleyicilerin izleyici portalında gördükleri.",
+  "m_0054341ab6cc68": "Tüm alanlar boş olduğu sürece izleyicilere hiçbir şey gösterilmez.",
+  "m_0607acdceecf72": "İletişim",
+  "m_138b3d1e410aa9": "İzleyicilerin size nasıl ulaşabileceği; izleyici portalında gösterilir. Hiçbir şey göstermemek için tüm alanları boş bırakın.",
+  "m_1c6c94448a98e6": "Bir kullanıcı adı veya davet bağlantısı.",
+  "m_1b5e4e22f19e4f": "Ülke koduyla birlikte bir telefon numarası veya bir wa.me bağlantısı.",
+  "m_0cf31f2026810c": "Bir @ad veya t.me bağlantısı.",
+  "m_0a1eb2cc70bbe6": "Diğer bağlantı",
+  "m_09c986cbe16482": "Durum sayfası gibi başka herhangi bir web adresi.",
+  "m_0c636af66166a6": "Bağlantı adı",
+  "m_1c582ee0fdcff3": "Adresin yerine gösterilir. En fazla 60 karakter.",
+  "m_0f2eadc77d1014": "Bir şey oynatılmazsa bana yazın",
+  "m_0625e116276679": "İzleyiciler için kısa bir mesaj, en fazla 280 karakter.",
+  "m_0c78c7d4cd5206": "Henüz iletişim bilgisi yok. İzleyiciler kendi bilgilerini izleyici portalından ekleyebilir.",
+  "m_0ba5925489012b": "Bunu yalnızca siz görürsünüz."
 }

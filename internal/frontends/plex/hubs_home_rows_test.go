@@ -404,20 +404,25 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 	defer engine.Close()
 	audience := core.Audience{Mode: core.AudienceEveryone}
 	if _, err = engine.SavePage(t.Context(), core.RowPage{Key: core.PageHome, Rows: []core.Row{
-		{Source: core.RowSource{Kind: personalize.KindContinue}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1, Audience: audience}},
-		{Source: core.RowSource{Kind: personalize.KindTrending}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2, Audience: audience}},
+		{Source: core.RowSource{Kind: personalize.KindContinue}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2, Audience: audience}},
+		{Source: core.RowSource{Kind: personalize.KindTrending}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1, Audience: audience}},
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	f.srv.setRecommender(designerHomeRecommender{engine: engine, fakeRecommender: &fakeRecommender{home: []core.Hub{
+	hubs := []core.Hub{
 		{ID: "home.trending", Title: "Trending Today", Promoted: true, Type: core.TypeMovie, Items: []core.Title{alien}},
 		{ID: "home.popular", Title: "Popular", Promoted: true, Type: core.TypeMovie, Items: []core.Title{alien}},
-	}}})
+	}
+	f.srv.setRecommender(designerHomeRecommender{engine: engine, fakeRecommender: &fakeRecommender{
+		home: hubs, section: map[core.MediaType][]core.Hub{core.TypeMovie: hubs},
+	}})
 	for _, test := range []struct {
 		path string
 		want []string
 	}{
-		{"/hubs", []string{"home.continue", "home.trending"}},
+		{"/hubs", []string{"home.trending", "home.continue"}},
+		{"/hubs/promoted", []string{"home.trending", "home.continue"}},
+		{"/hubs/promoted?contentDirectoryID=1,2&pinnedContentDirectoryID=1,2", []string{"home.trending@1", "home.continue"}},
 		{"/hubs?excludeContinueWatching=1", []string{"home.trending"}},
 		{"/hubs/promoted?excludeContinueWatching=1", []string{"home.trending"}},
 	} {

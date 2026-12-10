@@ -2650,6 +2650,11 @@ export function RowDrawer({
               { key: "content", label: t("Content") },
             ]}
           />
+          {ctx.pageKey === "home" && row.source.kind === "continue-watching" ? (
+            <p className="my-4 text-sm text-fg-muted">
+              {t("Some Plex apps show Continue Watching first, even when you move it here.")}
+            </p>
+          ) : null}
           {tab === "content" ? (
             incompleteAudience ? (
               <p className="text-sm text-fg-muted">

@@ -7250,6 +7250,7 @@
   "m_130c7c53608b63": "From {owner}",
   "m_130caa4d13d54f": "IMDb Top 250 Movies",
   "m_130dc0dd56a28f": "Ether's main address for this console and shared-port apps.",
+  "m_130e11b05af2b2": "Some Plex apps show Continue Watching first, even when you move it here.",
   "m_130e76cff9b239": "Blocked terms match whole tokens. sub matches SUB, not Subtitles or SUBPACK. Subtitle language tags alone do not prove burned-in subtitles.",
   "m_130ee2e44300d1": "Choose a username and password to sign in here and in the Jellyfin and Emby apps.",
   "m_1310e711b3eedd": "Trakt import",

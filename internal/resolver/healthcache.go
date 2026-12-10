@@ -2,8 +2,10 @@ package resolver
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -185,11 +187,51 @@ func (s *Service) checkHealthCachedKeys(ctx context.Context, releaseID string, v
 	if s.recentlyVerifiedKeys(ctx, verifyKeys) {
 		return true, true, nil
 	}
-	ok, err = core.CheckReleaseHealth(ctx, s.health, releaseID, nzb)
+	ok, err = s.runHealthCheck(ctx, releaseID, nzb)
 	if ok && err == nil && ctx.Value(speculativeHealthKey{}) == nil {
 		s.markVerifiedKeys(ctx, verifyKeys)
 	}
 	return ok, false, err
+}
+
+type playbackHealthKey struct {
+	releaseID string
+	payload   [sha256.Size]byte
+	pinned    bool
+}
+
+// runHealthCheck shares overlapping foreground checks of the exact payload.
+// A canceled leading check hands ownership back to a caller still waiting.
+func (s *Service) runHealthCheck(ctx context.Context, releaseID string, payload []byte) (bool, error) {
+	check := func(ctx context.Context) (bool, error) {
+		return core.CheckReleaseHealth(ctx, s.health, releaseID, payload)
+	}
+	if !playbackSearch(ctx) || ctx.Value(speculativeHealthKey{}) != nil {
+		return check(ctx)
+	}
+	key := playbackHealthKey{releaseID, sha256.Sum256(payload), core.IsOwnerPinnedRelease(ctx, releaseID)}
+	return s.healthFlights.Do(ctx, key, check)
+}
+
+// VerifyPlaybackResolution admits payloads acquired outside normal ranked
+// validation, including optimistic starts and direct failover alternates.
+func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolution) error {
+	if res.HealthVerified || s.health == nil || res.Release.GrantedLocalFile() || res.Release.OpensOnDemand() {
+		return nil
+	}
+	rel := res.Release
+	if len(res.NZB) > 0 {
+		rel.SourceHash = fmt.Sprintf("%x", sha256.Sum256(res.NZB))
+	}
+	keys := s.allVerificationKeys(rel)
+	ok, _, err := s.checkHealthCachedKeys(ctx, rel.ID, keys, res.NZB)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return core.ErrArticleMissing
+	}
+	return nil
 }
 
 // markVerified records a passed health check for the verified cache.

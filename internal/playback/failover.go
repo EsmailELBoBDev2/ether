@@ -1483,6 +1483,16 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	if !pinned && (!m.releaseMatchesTitle(ctx, res.Release, s.title) || !payloadMatchesTitle(res.NZB, s.title)) {
 		return nil, fmt.Errorf("%w: release does not match requested episode", core.ErrReleaseIdentity)
 	}
+	if verifier, ok := m.deps.Resolver.(interface {
+		VerifyPlaybackResolution(context.Context, *core.Resolution) error
+	}); ok && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
+		if err := verifier.VerifyPlaybackResolution(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), res); err != nil {
+			return nil, fmt.Errorf("check %s before playback: %w", res.Release.Name, err)
+		}
+		verified := *res
+		verified.HealthVerified = true
+		res = &verified
+	}
 	ctx = observeUsenetOpen(ctx)
 	openStarted := time.Now()
 	openCtx := ctx

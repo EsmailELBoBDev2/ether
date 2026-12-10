@@ -30,6 +30,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
@@ -457,8 +458,9 @@ type Service struct {
 	releaseTitleWarmWait     func(context.Context, time.Duration) error // nil = timer wait
 	releaseTitleMaxEntries   int                                        // 0 = maxReleaseTitleEntries
 
-	flightMu sync.Mutex
-	flights  map[string]*inflight
+	flightMu      sync.Mutex
+	flights       map[string]*inflight
+	healthFlights flight.Group[playbackHealthKey, bool]
 
 	delivery       deliveryState
 	clientDelivery clientDeliveryState

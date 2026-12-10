@@ -386,21 +386,22 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		}
 		v.healthy = true
 		if reusedPrepared {
-			if !pinned && protocolOf(rel) == core.ProtocolUsenet && s.usenetVerdicts != nil {
-				urlKey, nzbHash, contentID := s.usenetVerdictKeys(rel, v.nzb)
-				if verdict, ok := s.usenetVerdicts.Lookup(s.now(), urlKey, nzbHash, contentID); ok && !verdict.Available {
-					v.healthy = false
-					v.err = core.ErrArticleMissing
-					return v
-				}
+			if s.usenetVerdictRejected(rel, v.nzb) {
+				v.healthy = false
+				v.err = core.ErrArticleMissing
+				return v
 			}
 			verified := prepared.HealthVerified || s.recentlyVerifiedKeys(ctx, verifyKeys)
-			v.healthChecked = verified
-			v.healthCached = verified
-			if !verified && s.health != nil && protocolOf(rel) == core.ProtocolUsenet && core.PlaybackAudioSearch(ctx) == nil {
-				s.optimisticCheck(rel, v.nzb)
+			// The quicker automatic slate can bypass slow sources only
+			// on a successful health check or an existing verified payload.
+			if verified || ctx.Value(verifyPreparedAutoKey{}) == nil || protocolOf(rel) != core.ProtocolUsenet {
+				v.healthChecked = verified
+				v.healthCached = verified
+				if !verified && s.health != nil && protocolOf(rel) == core.ProtocolUsenet && core.PlaybackAudioSearch(ctx) == nil {
+					s.optimisticCheck(rel, v.nzb)
+				}
+				return v
 			}
-			return v
 		}
 		if s.health != nil {
 			v.healthChecked = true

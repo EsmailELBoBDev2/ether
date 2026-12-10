@@ -2330,7 +2330,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		check, lower := splitDowngrades(batch, reference)
 		downgrades = append(downgrades, lower...)
 		if len(check) > 0 {
-			index, nzb, verr := s.validateCandidates(ctx, check, &trace, rcfg.HealthRace)
+			index, nzb, verr := s.validateAutoSlate(ctx, check, &trace, rcfg.HealthRace)
 			if verr == nil && index >= 0 {
 				return s.acceptResolution(ctx, t.Key, check, index, nzb, &trace), nil
 			}

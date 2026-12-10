@@ -8,9 +8,52 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
+
+type verifyPreparedAutoKey struct{}
+
+// validateAutoSlate gives hashless torrents a short descriptor pass on viewer
+// Auto. A slow indexer can yield to a playable alternative while its source
+// remains eligible for the ordinary timeout if no alternative passes.
+func (s *Service) validateAutoSlate(ctx context.Context, candidates []candidate, trace *Trace, race int) (int, []byte, error) {
+	if _, auto := equivalentGraceFrom(ctx); !auto || len(candidates) < 2 || candidates[0].fallback ||
+		core.PlaybackAudioSearch(ctx) != nil || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) ||
+		channelAvailabilityCheck(ctx) || core.DiscNavigation(ctx) {
+		return s.validateCandidates(ctx, candidates, trace, race)
+	}
+	ctx = context.WithValue(ctx, verifyPreparedAutoKey{}, true)
+	index, payload, err := s.validateCandidates(debrid.WithQuickTorrentDescriptors(ctx), candidates, trace, race)
+	if index >= 0 || ctx.Err() != nil || errors.Is(err, core.ErrPreparing) {
+		return index, payload, err
+	}
+	var deferred []candidate
+	var positions []int
+	for i, lead := range candidates {
+		for _, c := range append([]candidate{lead}, lead.fallbacks...) {
+			ct := &trace.Candidates[c.trace]
+			if !errors.Is(ct.err, debrid.ErrTorrentDescriptorDeferred) {
+				continue
+			}
+			ct.Rejected, ct.Reason, ct.err = false, "", nil
+			c.fallbacks, c.prepared = nil, nil
+			deferred = append(deferred, c)
+			positions = append(positions, i)
+		}
+	}
+	if len(deferred) == 0 {
+		return index, payload, err
+	}
+	winner, payload, retryErr := s.validateCandidates(ctx, deferred, trace, race)
+	if winner >= 0 {
+		i := positions[winner]
+		candidates[i] = deferred[winner]
+		return i, payload, nil
+	}
+	return -1, nil, errors.Join(retryErr, err)
+}
 
 // rescueCandidates is the single discovery/ranking path for both empty-search
 // and failed-health rescues. It never reconsiders already observed releases.

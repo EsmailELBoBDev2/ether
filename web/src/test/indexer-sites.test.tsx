@@ -252,7 +252,7 @@ describe("Sources › Indexers definitions", () => {
     const { fake } = renderApp("/services/site-definitions");
     await screen.findByLabelText("FlareSolverr", {}, WAIT);
     const flare = screen.getByLabelText("FlareSolverr");
-    expect(screen.queryByRole("button", { name: /Save changes/ })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Save changes/ })).toBeNull());
     fireEvent.change(flare, { target: { value: "http://localhost:8191" } });
     fireEvent.change(screen.getByLabelText("Definitions source"), {
       target: { value: "https://defs.invalid/definitions/" },

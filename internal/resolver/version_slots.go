@@ -1597,6 +1597,23 @@ func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exa
 				(exact == v.Release.ID || exact == "" && (!releaseparse.IsStereo(v.Release.Info.Stero3D) || releaseparse.AutoStereo(v.Release.Info.Stereo3D, discProfile.ThreeDMode, req.Client)))
 		})
 	}
+	if exact != "" {
+		var cached []core.Release
+		if entry, ok := s.searchEntryFor(search); ok {
+			cached = slices.Clone(entry.results)
+		}
+		if rel, item, ok := s.LookupReleaseMeta(exact); ok && item == req.Title.Key {
+			cached = withRelease(cached, rel)
+		}
+		// An issued copy can outlive the ranked version menu. Keep the same
+		// policy checks on its remembered release before searching again.
+		if offers, err := offersFor(cached); core.DiscPrewarm(ctx) || err != nil ||
+			slices.ContainsFunc(offers, func(v core.ReleaseVariant) bool {
+				return v.Release.ID == exact && v.DiscFormat != "" && v.Availability != core.VersionUnavailable
+			}) {
+			return offers, err
+		}
+	}
 	prep.offerReady = func(results []core.Release) bool {
 		return hasEligible(results)
 	}

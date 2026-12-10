@@ -216,7 +216,7 @@ func (i *instance) titles(r *http.Request, v *frontend.Viewer, token string, ts 
 	if err != nil {
 		return nil, err
 	}
-	return i.titlesWithUserData(r, v, token, ts, states)
+	return i.titlesWithUserData(r, v, token, ts, states, false)
 }
 
 // Detail already owns the watch/favorite/watchlist state. Do not load it again
@@ -331,7 +331,7 @@ func (i *instance) titleArtworkBatch(r *http.Request, v *frontend.Viewer, token 
 	return art, nil
 }
 
-func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token string, ts []frontend.Title, states map[frontend.RatingKey]frontend.WatchStatus) ([]object, error) {
+func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token string, ts []frontend.Title, states map[frontend.RatingKey]frontend.WatchStatus, detail bool) ([]object, error) {
 	art, err := i.titleArtworkBatch(r, v, token, ts)
 	if err != nil {
 		return nil, err
@@ -356,7 +356,11 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 		if resume, ok := resumes[t.Key]; ok {
 			i.projectClientResume(r, token, t.Key, item, resume)
 		}
-		i.projectDisc(item, v.ID, t.Key)
+		if detail {
+			i.projectDiscVersion(r, item, v, t, true)
+		} else {
+			i.projectCachedDisc(r, item, v, t)
+		}
 		if l, ok := loud[t.Key]; ok {
 			if media, ok := item["media"].(object); ok {
 				media["loudness"] = loudnessWire(l)
@@ -1255,7 +1259,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		cacheDetail(w, r, object{"items": extras}, pending)
 		return
 	}
-	ts, e := i.titlesWithUserData(r, v, t, []frontend.Title{d.Title}, map[frontend.RatingKey]frontend.WatchStatus{d.Title.Key: d.UserData})
+	ts, e := i.titlesWithUserData(r, v, t, []frontend.Title{d.Title}, map[frontend.RatingKey]frontend.WatchStatus{d.Title.Key: d.UserData}, true)
 	if e != nil {
 		fail(w, e, r)
 		return
@@ -1263,7 +1267,6 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	if theme := i.detailTheme(r, t, d.Title); theme != nil {
 		ts[0]["themeMusic"] = theme
 	}
-	i.projectDiscVersion(r, ts[0], v, d.Title)
 	cast, crew, e := i.credits(r, v, t, d)
 	if e != nil {
 		fail(w, e, r)

@@ -406,6 +406,7 @@ func (i *instance) titleVersionsProjection(ctx context.Context, v *frontend.View
 			item["label"] = quality.DistinctVersionLabel(item["label"].(string), usedLabels)
 		}
 		if meta, ok := i.discVersionMeta(v.ID, title.Key, variant); ok {
+			meta.VersionID = handles[variant.Release.ID]
 			item["disc"] = meta
 		}
 		if variant.Auto && autoID == "" {

@@ -199,7 +199,11 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 	for tries := 0; tries < 3; tries++ {
 		media, format, discReleaseID = nil, "", ""
 		attempt.release, attempt.expected = "", ""
-		_, err := b.plan(context.WithValue(core.WithExplicitPlay(core.WithDiscNavigation(openCtx)), discOpenKey{}, attempt), req, false)
+		planCtx := core.WithDiscNavigation(openCtx)
+		if !core.DiscPrewarm(planCtx) {
+			planCtx = core.WithExplicitPlay(planCtx)
+		}
+		_, err := b.plan(context.WithValue(planCtx, discOpenKey{}, attempt), req, false)
 		attempted = tries + 1
 		if errors.Is(err, errDiscSourceCaptured) {
 			lastErr = nil
@@ -369,7 +373,7 @@ func (b *Broker) runDiscPrewarm(reserved *discPrewarm) {
 	req := reserved.request
 	timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), discPrewarmTTL)
 	ctx, cancel := context.WithCancel(timeoutCtx)
-	ctx = core.WithDiscPrewarm(ctx)
+	ctx, _ = core.WithSpeculative(core.WithDiscPrewarm(ctx))
 	defer timeoutCancel()
 	defer cancel()
 	gateDone := make(chan struct{})

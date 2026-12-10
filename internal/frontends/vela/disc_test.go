@@ -400,7 +400,7 @@ func TestDiscSessionHTTP(t *testing.T) {
 	}
 	i := inst.(*instance)
 	projected := object{}
-	i.projectDisc(projected, 1, item)
+	i.projectCachedDisc(httptest.NewRequest(http.MethodGet, "/", nil), projected, &frontend.Viewer{ID: 1}, frontend.Title{Key: item})
 	if _, ok := projected["disc"]; ok {
 		t.Fatalf("disabled title projected disc action: %+v", projected)
 	}
@@ -484,16 +484,10 @@ func TestDiscSessionFormatHintPrefersRequestedVersion(t *testing.T) {
 	viewer := &frontend.Viewer{ID: 1}
 	projected := object{}
 	request := httptest.NewRequest(http.MethodGet, "/vela/v0/titles/"+ids.RatingKeyGUID(item), nil)
-	i.projectDiscVersion(request, projected, viewer, title)
+	i.projectDiscVersion(request, projected, viewer, title, true)
 	meta, ok := projected["disc"].(frontend.TitleDisc)
-	if !ok || meta.Format != "bluray" || meta.VersionID != "" || meta.MenuFormat != "" {
-		t.Fatalf("unverified title disc must allow another backup: %+v", projected)
-	}
-	projected = object{}
-	i.projectDisc(projected, viewer.ID, title.Key)
-	meta, ok = projected["disc"].(frontend.TitleDisc)
-	if !ok || meta.MenuFormat != disc.HDMV {
-		t.Fatalf("cached title disc should advertise HDMV: %+v", projected)
+	if !ok || meta.Format != "bluray" || meta.VersionID != handle || meta.MenuFormat != "" || meta.Menus != "none" {
+		t.Fatalf("unverified Blu-ray must identify its copy without offering a menu: %+v", projected)
 	}
 }
 
@@ -1199,6 +1193,7 @@ func TestDiscPreparationErrorReasons(t *testing.T) {
 	}{
 		{errors.Join(disc.ErrMenuResourcesMissing, disc.ErrUnsupported), "feature_unavailable", "menu_resources_missing"},
 		{disc.ErrNeedsBDJ, "feature_unavailable", "bdj_runtime_missing"},
+		{&frontend.PreparingError{Err: frontend.ErrDownloadQueued}, "preparing", "preparing"},
 		{disc.ErrUnsupported, "feature_unavailable", "disc_source_unsupported"},
 		{frontend.ErrVideoTranscodingDisabled, "no_compatible_path", "video_conversion_disabled"},
 		{context.DeadlineExceeded, "preparation_pending", "preparation_timeout"},
@@ -1210,6 +1205,19 @@ func TestDiscPreparationErrorReasons(t *testing.T) {
 			detail, _ := s.State.Error["detail"].(map[string]any)
 			if s.State.Error["code"] != tc.code || detail["reason"] != tc.reason || s.State.Message == "" {
 				t.Fatalf("projected state = %+v", s.State)
+			}
+			if tc.reason == "bdj_runtime_missing" {
+				w := httptest.NewRecorder()
+				i.discProblem(w, httptest.NewRequest(http.MethodPost, "/", nil), nil, tc.err)
+				if w.Code != http.StatusUnprocessableEntity || s.State.Error["class"] != "source" {
+					t.Fatalf("BD-J unavailability = HTTP %d, state error %+v", w.Code, s.State.Error)
+				}
+			}
+			if tc.reason == "preparing" {
+				retry, _ := s.State.Error["retry"].(map[string]any)
+				if retry["allowed"] != true {
+					t.Fatalf("download wait must be retryable: %+v", s.State.Error)
+				}
 			}
 		})
 	}

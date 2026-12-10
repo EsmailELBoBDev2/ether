@@ -525,7 +525,7 @@ func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, v *fronte
 		}})
 	case errors.Is(err, frontend.ErrDiscNeedsBDJ):
 		send(w, http.StatusUnprocessableEntity, object{"error": object{
-			"class": "feature_unavailable", "code": "feature_unavailable", "message": "this disc needs Blu-ray Java menus",
+			"class": "source", "code": "feature_unavailable", "message": "this disc needs Blu-ray Java menus",
 			"detail": object{"reason": "bdj_runtime_missing"}, "retry": object{"allowed": false},
 		}})
 	case errors.Is(err, frontend.ErrDiscUnsupported):
@@ -676,36 +676,22 @@ func (i *instance) serveDiscMedia(w http.ResponseWriter, r *http.Request, id, gr
 	return clientID, true
 }
 
-func (i *instance) projectDisc(result object, viewer int64, item frontend.RatingKey) {
+func (i *instance) projectCachedDisc(r *http.Request, result object, viewer *frontend.Viewer, title frontend.Title) {
 	if !i.discMenusOn() {
 		return
 	}
-	cache, ok := i.discSources.(interface {
+	if cache, ok := i.discSources.(interface {
 		CachedDisc(int64, frontend.RatingKey) (string, frontend.DiscFormat)
-	})
-	if !ok {
-		return
-	}
-	format, engine := cache.CachedDisc(viewer, item)
-	if format == "" {
-		return
-	}
-	title := frontend.TitleDisc{Format: format, Menus: "none", MenuFormat: engine}
-	for _, f := range i.discs.Feature().Formats {
-		if f == engine {
-			title.Menus = "scene"
-			if engine == frontend.DiscBDJ {
-				title.Menus = "stream"
-			}
-			break
+	}); ok {
+		if format, _ := cache.CachedDisc(viewer.ID, title.Key); format != "" {
+			i.projectDiscVersion(r, result, viewer, title, false)
 		}
 	}
-	result["disc"] = title
 }
 
 // projectDiscVersion consults the same cached offers as /versions. Selection
 // and validation of the actual disc layout happen when the client opens it.
-func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *frontend.Viewer, title frontend.Title) {
+func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *frontend.Viewer, title frontend.Title, probe bool) {
 	if !i.discMenusOn() || i.discSources == nil || !i.versionsAvailable() || title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey() ||
 		(title.Type != frontend.TypeMovie && title.Type != frontend.TypeEpisode) {
 		return
@@ -728,34 +714,46 @@ func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *fr
 	if err != nil {
 		return
 	}
-	var automatic *frontend.TitleDisc
+	var selected, unverified *frontend.TitleDisc
 	for _, variant := range variants {
-		if variant.Availability == frontend.VersionUnavailable {
-			continue
-		}
 		meta, ok := i.discVersionMeta(viewer.ID, title.Key, variant)
 		if !ok {
 			continue
 		}
-		// A title-level action can try another full backup when the first
-		// candidate fails. Only bind to a version after seeing its menu engine.
-		if i.cachedDiscRelease(viewer.ID, title.Key, variant.Release.ID).MenuFormat == "" {
-			if automatic == nil {
-				automatic = &meta
-			}
-			continue
-		}
-		selector := variantSelectorID(variant)
-		id := i.issueVersionHandles(r.Context(), scope, title.Key, []frontend.ReleaseVariant{variant})[selector]
+		// A disc offer always names the concrete copy, including when a
+		// logical playback slot also refers to that release.
+		id := i.issueVersionHandles(r.Context(), scope, title.Key, []frontend.ReleaseVariant{{
+			ID: variant.Release.ID,
+		}})[variant.Release.ID]
 		if id == "" {
 			continue
 		}
 		meta.VersionID = id
-		result["disc"] = meta
-		return
+		if selected == nil || selected.Menus == "none" && meta.Menus != "none" {
+			selected = &meta
+		}
+		if unverified == nil && meta.Format == "bluray" && meta.MenuFormat == "" &&
+			i.cachedDiscRelease(viewer.ID, title.Key, variant.Release.ID).Format == "" {
+			unverified = &meta
+		}
+		if selected.Menus != "none" && (!probe || unverified != nil) {
+			break
+		}
 	}
-	if automatic != nil {
-		result["disc"] = *automatic
+	if selected != nil {
+		result["disc"] = *selected
+	}
+	if probe && unverified != nil {
+		if warmer, ok := i.discSources.(interface {
+			PrewarmDisc(frontend.PlanRequest, string)
+		}); ok {
+			warmer.PrewarmDisc(frontend.PlanRequest{
+				Protocol: "vela", Viewer: viewer, Device: dev, Item: title.Key, Version: unverified.VersionID, Caps: caps,
+				Intent: frontend.PlayIntent{ExactVersion: true, DeclaredCaps: true, Options: frontend.DecideOptions{
+					DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1,
+				}},
+			}, "topMenu")
+		}
 	}
 }
 
@@ -770,28 +768,22 @@ func (i *instance) cachedDiscRelease(viewer int64, item frontend.RatingKey, rele
 }
 
 func (i *instance) discVersionMeta(viewer int64, item frontend.RatingKey, variant frontend.ReleaseVariant) (frontend.TitleDisc, bool) {
-	if i.discs == nil || variant.DiscFormat == "" {
+	if !i.discMenusOn() || variant.DiscFormat == "" || variant.Release.ID == "" || variant.Availability == frontend.VersionUnavailable {
 		return frontend.TitleDisc{}, false
 	}
-	meta := frontend.TitleDisc{Format: variant.DiscFormat, Menus: "scene"}
-	engine := frontend.DiscHDMV
-	if variant.DiscFormat == "dvd" {
-		engine = frontend.DiscDVD
-		meta.MenuFormat = engine
-	}
+	meta := frontend.TitleDisc{Format: variant.DiscFormat, Menus: "none"}
 	if cached := i.cachedDiscRelease(viewer, item, variant.Release.ID); cached.Format != "" {
 		meta.Format, meta.MenuFormat = cached.Format, cached.MenuFormat
-		engine = cached.MenuFormat
+	} else if variant.DiscFormat == "dvd" {
+		meta.MenuFormat = frontend.DiscDVD
 	}
-	if engine == frontend.DiscBDJ {
-		meta.Menus = "stream"
-	}
-	for _, f := range i.discs.Feature().Formats {
-		if engine == f {
-			return meta, true
+	if slices.Contains(i.discs.Feature().Formats, meta.MenuFormat) {
+		meta.Menus = "scene"
+		if meta.MenuFormat == frontend.DiscBDJ {
+			meta.Menus = "stream"
 		}
 	}
-	return frontend.TitleDisc{}, false
+	return meta, true
 }
 
 type discWireError struct {

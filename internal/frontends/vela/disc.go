@@ -688,9 +688,21 @@ func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *fr
 	if err != nil {
 		return
 	}
+	var automatic *frontend.TitleDisc
 	for _, variant := range variants {
+		if variant.Availability == frontend.VersionUnavailable {
+			continue
+		}
 		meta, ok := i.discVersionMeta(viewer.ID, title.Key, variant)
 		if !ok {
+			continue
+		}
+		// A title-level action can try another full backup when the first
+		// candidate fails. Only bind to a version after seeing its menu engine.
+		if i.cachedDiscRelease(viewer.ID, title.Key, variant.Release.ID).MenuFormat == "" {
+			if automatic == nil {
+				automatic = &meta
+			}
 			continue
 		}
 		selector := variantSelectorID(variant)
@@ -702,6 +714,19 @@ func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *fr
 		result["disc"] = meta
 		return
 	}
+	if automatic != nil {
+		result["disc"] = *automatic
+	}
+}
+
+func (i *instance) cachedDiscRelease(viewer int64, item frontend.RatingKey, release string) frontend.TitleDisc {
+	if cache, ok := i.discSources.(interface {
+		CachedDiscRelease(int64, frontend.RatingKey, string) (string, frontend.DiscFormat)
+	}); ok {
+		format, engine := cache.CachedDiscRelease(viewer, item, release)
+		return frontend.TitleDisc{Format: format, MenuFormat: engine}
+	}
+	return frontend.TitleDisc{}
 }
 
 func (i *instance) discVersionMeta(viewer int64, item frontend.RatingKey, variant frontend.ReleaseVariant) (frontend.TitleDisc, bool) {
@@ -714,13 +739,9 @@ func (i *instance) discVersionMeta(viewer int64, item frontend.RatingKey, varian
 		engine = frontend.DiscDVD
 		meta.MenuFormat = engine
 	}
-	if cache, ok := i.discSources.(interface {
-		CachedDiscRelease(int64, frontend.RatingKey, string) (string, frontend.DiscFormat)
-	}); ok {
-		if format, confirmed := cache.CachedDiscRelease(viewer, item, variant.Release.ID); format != "" {
-			meta.Format, engine = format, confirmed
-			meta.MenuFormat = confirmed
-		}
+	if cached := i.cachedDiscRelease(viewer, item, variant.Release.ID); cached.Format != "" {
+		meta.Format, meta.MenuFormat = cached.Format, cached.MenuFormat
+		engine = cached.MenuFormat
 	}
 	if engine == frontend.DiscBDJ {
 		meta.Menus = "stream"

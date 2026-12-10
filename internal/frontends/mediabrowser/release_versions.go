@@ -559,6 +559,24 @@ func (i *instance) playbackTitle(r *http.Request, v *frontend.Viewer, key fronte
 	return title, true
 }
 
+// selectedVersionSource describes an authorized version opened as its own
+// item. Ranked releases can have a handle even when the base detail has no
+// matching edition. Swiftfin needs a source on the item before PlaybackInfo.
+func (i *instance) selectedVersionSource(r *http.Request, v *frontend.Viewer, title frontend.Title, key frontend.RatingKey, handle, releaseID string) map[string]any {
+	if scope, err := i.versionScope(r, v); err == nil {
+		for _, candidate := range i.releaseVariants(r, scope, title) {
+			if !candidate.Auto && candidate.Release.ID == releaseID {
+				if source, ok := i.releaseVersionSourceWithHandle(r, scope, key, title.Language, candidate, handle, nil); ok {
+					return source
+				}
+			}
+		}
+	}
+	// Keep the selected handle when the browse snapshot lacks media facts.
+	// PlaybackInfo will validate the release and discover its real tracks.
+	return i.mediaSourceDTO(handle, frontend.MediaInfo{Estimated: true})
+}
+
 // detailSources builds the MediaSources list for a single item page. With an
 // explicit release or existing editions it keeps the historical shape; with
 // neither, and when the ranked release variants are available, it lists Auto

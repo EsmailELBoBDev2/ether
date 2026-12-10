@@ -530,10 +530,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 		u.Path = mediaPath
 		u.RawPath = ""
 		req.URL = &u
-		if i.protocol == "emby" {
-			i.embyMediaHeaders(w, req)
-		}
-		i.host.Sessions.ServeMedia(w, req)
+		i.serveSessionMedia(w, req)
 	}
 	if resource := hlsRenditionResource(r); resource != "" {
 		for _, session := range sessions {

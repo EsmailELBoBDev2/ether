@@ -394,19 +394,19 @@ type App struct {
 	// Extensibility (docs/extend/SPEC.md). Each runtime type lives in its own
 	// file and is owned by one workstream: extend.go, console_stream.go,
 	// plugins.go and agent.go.
-	extendRT           *extendRuntime
-	streamRT           *consoleStreamRuntime
-	pluginsRT          *pluginRuntime
-	loudness           *loudness.Service
-	screenPublish      *screens.PublishStore
-	agentRT            *agentRuntime
-	eventBus           *events.Bus
-	plexWebhooks       *plextv.WebhookDelivery
-	eventRegistry      *events.Registry
-	adminRolesOnce     sync.Once
-	adminRoles         *admins.Store
-	auditlogOnce       sync.Once
-	auditlog           *auditlog.Store
+	extendRT       *extendRuntime
+	streamRT       *consoleStreamRuntime
+	pluginsRT      *pluginRuntime
+	loudness       *loudness.Service
+	screenPublish  *screens.PublishStore
+	agentRT        *agentRuntime
+	eventBus       *events.Bus
+	plexWebhooks   *plextv.WebhookDelivery
+	eventRegistry  *events.Registry
+	adminRolesOnce sync.Once
+	adminRoles     *admins.Store
+	auditlogOnce   sync.Once
+	auditlog       *auditlog.Store
 
 	// Viewer "Report a problem" notes, and blocked releases whose cached
 	// bytes wait for their last stream to end (bad_release.go).

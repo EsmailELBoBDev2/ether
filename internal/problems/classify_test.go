@@ -53,7 +53,7 @@ func failedPlay(code, stage, err string) events.PlaybackSessionFailedPayload {
 
 func TestFailedPlaySignal(t *testing.T) {
 	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	for _, code := range []string{"unreleased", "content_rating", "bedtime", core.TimeLimitDailyWatch, "access_denied", "version_unavailable", "stream_limit"} {
+	for _, code := range []string{"unreleased", "content_rating", "access_denied", "version_unavailable", "stream_limit"} {
 		if _, ok := FailedPlaySignal(failedPlay(code, "open", "refused"), at, "node-a"); ok {
 			t.Fatalf("policy refusal %s became a problem", code)
 		}

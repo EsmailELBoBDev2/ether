@@ -185,8 +185,8 @@ func FailedPlaySignal(p events.PlaybackSessionFailedPayload, at time.Time, node 
 		sig.Summary += " on " + device
 	}
 	switch p.ReasonCode {
-	case "unreleased", "content_rating", "content_policy", "bedtime", "access_denied", "stream_limit",
-		"version_unavailable", "required_audio_missing", core.TimeLimitDailyWatch, core.TimeLimitItemsInARow:
+	case "unreleased", "content_rating", "content_policy", "access_denied", "stream_limit",
+		"version_unavailable", "required_audio_missing":
 		// The viewer was told why and can act on it; not a problem.
 		return Signal{}, false
 	case "search_paused":

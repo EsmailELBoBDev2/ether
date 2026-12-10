@@ -12,6 +12,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"io"
 	"log/slog"
@@ -402,27 +403,67 @@ func TestEpisodeDetailsShowTheAudioThatResumes(t *testing.T) {
 	key := x.title.Key.String()
 	path := "/library/metadata/" + key
 	x.detailSubs(t, playedLAN)
-	play := func(offset string) {
+	play := func(session, offset string) {
 		t.Helper()
-		q := url.Values{"path": {path}, "session": {"played-play"}, "protocol": {"dash"}, "directPlay": {"0"}, "directStream": {"1"}, "hasMDE": {"1"}, "mediaIndex": {"0"}, "offset": {offset}}
+		q := url.Values{"path": {path}, "session": {session}, "protocol": {"hls"}, "directPlay": {"0"}, "directStream": {"1"}, "hasMDE": {"1"}, "mediaIndex": {"0"}, "offset": {offset}}
 		decision := x.request(t, "/video/:/transcode/universal/decision?"+q.Encode(), playedLAN)
 		if decision.Code != http.StatusOK || !strings.Contains(decision.Body.String(), `languageCode="eng"`) {
 			t.Fatalf("decision: %d %s", decision.Code, decision.Body.String())
+		}
+		start := x.request(t, "/video/:/transcode/universal/start.m3u8?"+q.Encode(), playedLAN)
+		if start.Code != http.StatusOK {
+			t.Fatalf("start: %d %s", start.Code, start.Body.String())
+		}
+		x.f.trans.mu.Lock()
+		chosen := x.f.trans.lastOpts.AudioStream
+		x.f.trans.mu.Unlock()
+		if chosen != 4 {
+			t.Fatalf("stream selected for playback: %d, want English stream 4", chosen)
 		}
 		if sessions := x.mgr.Sessions(); len(sessions) != 1 || sessions[0].Resolution.Release.ID != "dual" {
 			t.Fatalf("decision did not admit the dual-audio release: %+v", sessions)
 		}
 	}
-	play("0")
+	play("played-play", "0")
 	stop := x.request(t, "/:/timeline?state=stopped&ratingKey="+key+"&key="+path+"&time=120000&duration=2700000&session=played-play", playedLAN)
 	if stop.Code != http.StatusOK {
 		t.Fatalf("timeline: %d %s", stop.Code, stop.Body.String())
 	}
-	for _, phase := range []string{"after stop", "after refresh"} {
-		detail := x.request(t, path, playedLAN)
-		if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `audioCodec="aac"`) {
-			t.Errorf("%s: details should describe the selected English AAC track: %s", phase, detail.Body.String())
+	for _, query := range []string{"", "?includeMarkers=1&checkFiles=1"} {
+		detail := x.request(t, path+query, playedLAN)
+		var result struct {
+			Episode struct {
+				Media []struct {
+					Selected bool   `xml:"selected,attr"`
+					Audio    string `xml:"audioCodec,attr"`
+					Part     struct {
+						Selected bool `xml:"selected,attr"`
+						Streams  []struct {
+							Type     int  `xml:"streamType,attr"`
+							Index    int  `xml:"index,attr"`
+							Selected bool `xml:"selected,attr"`
+							Default  bool `xml:"default,attr"`
+						} `xml:"Stream"`
+					} `xml:"Part"`
+				} `xml:"Media"`
+			} `xml:"Video"`
+		}
+		if err := xml.Unmarshal(detail.Body.Bytes(), &result); err != nil || detail.Code != http.StatusOK || len(result.Episode.Media) == 0 {
+			t.Fatalf("details %q: %d %v %s", query, detail.Code, err, detail.Body.String())
+		}
+		media := result.Episode.Media[0]
+		var selected []int
+		for _, st := range media.Part.Streams {
+			if st.Type == 2 && st.Selected {
+				selected = append(selected, st.Index)
+			}
+			if st.Type == 2 && st.Default != (st.Index == 4) {
+				t.Errorf("details %q: audio stream %d has default=%t", query, st.Index, st.Default)
+			}
+		}
+		if media.Audio != "aac" || len(selected) != 1 || selected[0] != 4 || !media.Selected || !media.Part.Selected {
+			t.Errorf("details %q: media selected=%t, part selected=%t, codec=%s, audio indexes=%v", query, media.Selected, media.Part.Selected, media.Audio, selected)
 		}
 	}
-	play("120")
+	play("played-resume", "120")
 }

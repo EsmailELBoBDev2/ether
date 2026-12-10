@@ -85,6 +85,17 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		pin = s.playIDs.pinned(ik, ps != nil || s.trackRestarts.pending(ik, now), now)
 	}
 	selected := pin.selected
+	caps := s.clientCapsForKey(pr, t.Key)
+	var warmRelease string
+	if ps == nil && !resumed.ok && pr.User != nil {
+		if source, ok := s.playback().(interface {
+			WarmProbeRelease(*frontend.User, frontend.ClientCaps, frontend.RatingKey) (frontend.MediaInfo, string, bool)
+		}); ok {
+			if warm, id, found := source.WarmProbeRelease(pr.User, caps, t.Key); found {
+				info, warmRelease = warm, id
+			}
+		}
+	}
 	var (
 		resumedInfo     = resumed.info
 		resumedRel      = resumed.rel
@@ -141,9 +152,12 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 					infoTarget = int64(t.Key)
 				}
 			}
-		} else if !info.Estimated && info.HasPlayableMedia() &&
-			(len(versions) == 0 || versions[0].Info.Estimated || !versions[0].Info.HasPlayableMedia()) {
-			infoTarget = int64(t.Key)
+		} else if !info.Estimated && info.HasPlayableMedia() && len(versions) > 0 {
+			auto := versions[0]
+			placeholder := auto.Release.ID == "" || strings.HasPrefix(auto.Release.ID, frontend.VersionSelectorPrefix)
+			if (placeholder || auto.Release.ID == warmRelease) && (auto.Info.Estimated || !auto.Info.HasPlayableMedia()) {
+				infoTarget = int64(t.Key)
+			}
 		}
 		if selected == 0 {
 			// A probe from a stopped explicit version can still describe
@@ -153,7 +167,6 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	}
 	out := make([]model.Media, 0, len(versions))
 	usedLabels := make(map[string]bool, len(versions))
-	caps := s.clientCapsForKey(pr, t.Key)
 	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
 	stored := selection{}
@@ -185,13 +198,6 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			} else if ps == nil && hasResumed && (resumedRel.Name != "" || resumedRel.Info.Height > 0) {
 				if v.Release.ID == "" || strings.HasPrefix(v.Release.ID, frontend.VersionSelectorPrefix) || v.Release.ID == resumedRel.ID {
 					v.Release = resumedRel
-				}
-			}
-		} else if ps == nil && v.Auto && v.Info.Estimated && infoTarget != int64(t.Key) {
-			if wp, ok := s.playback().(frontend.WarmProber); ok && pr != nil && pr.User != nil {
-				if warm, ok := wp.WarmProbeInfo(pr.User, caps, t.Key); ok && !warm.Estimated && warm.HasPlayableMedia() {
-					v.Info = warm
-					appliedSlotProbe = true
 				}
 			}
 		}
@@ -259,7 +265,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			sel := s.mediaTrackSelection(ctx, pr, t, active, facts, slotSelection)
 			m.Part[0].Stream = s.issuedStreams(t.Key, streamIK, m.ID, facts, sel, pr.User, pr)
-			projectSelectedAudio(&m, facts, sel, s.audioLanguages(pr.User))
+			projectSelectedAudio(&m, facts, sel, s.audioLanguages(pr.User), pr)
 		}
 		if id == selected {
 			m.Selected = model.Ptr(true)

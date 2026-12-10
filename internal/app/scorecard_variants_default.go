@@ -28,5 +28,6 @@ func scorecardVariants(ctx context.Context, a *App, v *core.Viewer, t *core.Titl
 	if err == nil && a.playback != nil {
 		variants = a.playback.WithCachedVariantInfo(ctx, v, t, variants)
 	}
+	a.projectVersionAudio(ctx, req, variants)
 	return variants, err
 }

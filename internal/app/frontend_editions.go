@@ -129,6 +129,7 @@ func (s surfaceEditions) Variants(ctx context.Context, req core.ResolveRequest, 
 	if err == nil && s.app.playback != nil {
 		variants = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, variants)
 	}
+	s.app.projectVersionAudio(ctx, req, variants)
 	return variants, err
 }
 
@@ -220,6 +221,9 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 	versions, err := s.app.resolver.VersionSlots(ctx, req, max, labels)
 	if err == nil && labels && s.app.playback != nil {
 		versions = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, versions)
+	}
+	if labels {
+		s.app.projectVersionAudio(ctx, req, versions)
 	}
 	return versions, err
 }

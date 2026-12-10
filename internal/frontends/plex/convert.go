@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/language"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -1094,7 +1095,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		sel := s.mediaTrackSelection(ctx, pr, t, ps, info, stored)
 		m.Part[0].Stream = s.issuedStreams(t.Key, ik, m.ID, info, sel, pr.User, pr)
 		if withStreams && !sessionMedia {
-			projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User))
+			projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User), pr)
 		}
 	}
 	return []model.Media{m}, "", info
@@ -1102,7 +1103,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 
 // projectSelectedAudio keeps the summary and Part in sync with the selected
 // stream, even when the file's default or largest track is another language.
-func projectSelectedAudio(m *model.Media, info frontend.MediaInfo, sel selection, languages []string) {
+func projectSelectedAudio(m *model.Media, info frontend.MediaInfo, sel selection, languages []string, pr *Request) {
 	if info.Estimated {
 		return
 	}
@@ -1119,6 +1120,16 @@ func projectSelectedAudio(m *model.Media, info frontend.MediaInfo, sel selection
 		m.AudioCodec = "dca-ma"
 	}
 	m.Part[0].AudioProfile = m.AudioProfile
+	if clientcaps.AndroidMobile(frontend.ClientCaps{Product: pr.Product, Platform: pr.Platform, Device: pr.Device, Model: pr.Model, Version: pr.Version}) {
+		// Android also reads the default disposition on the details page.
+		// Keep it consistent with the track selected for this viewer.
+		for n := range m.Part[0].Stream {
+			stream := &m.Part[0].Stream[n]
+			if stream.StreamType == 2 {
+				stream.Default = boolPtrIf(stream.Selected != nil && *stream.Selected)
+			}
+		}
+	}
 }
 
 // partFileName is the virtual file name shown in "Get Info".

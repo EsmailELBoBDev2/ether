@@ -244,11 +244,11 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 		s.mu.Unlock()
 	}
-	continuing := auto && !s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
+	resuming := auto && !s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 		m.resume != nil && m.ResumeInProgress(ctx, s.ident.userID, s.ident.key)
-	res, cached, fromResume := m.preparedResolution(ctx, s, profile, original, s.prefer, continuing)
+	res, cached, fromResume := m.preparedResolution(ctx, s, profile, original, s.prefer, resuming)
 	resumeRelease := ""
-	if continuing && fromResume {
+	if resuming && fromResume {
 		resumeRelease = res.Release.ID
 	}
 	if res == nil && !hdrAuto && s.prefer != "" && !s.exact && !isSlot {

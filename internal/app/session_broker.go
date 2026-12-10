@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -146,15 +145,7 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 			if a.trackprefs == nil {
 				return opts, nil
 			}
-			scope := trackprefs.Scope{Device: device.ID}
-			if title.ShowKey != 0 {
-				scope.Series = strconv.FormatInt(int64(title.ShowKey), 10)
-			} else if title.Key.Kind() == core.KindEpisode || title.Key.Kind() == core.KindSeason || title.Key.Kind() == core.KindShow {
-				scope.Series = strconv.FormatInt(int64(core.ShowKey(title.Key.TMDB())), 10)
-			}
-			if section, ok := visibility.SectionFor(title.Type); ok {
-				scope.Library = strconv.Itoa(section)
-			}
+			scope := playbackTrackScope(device.ID, title, visibility.SectionFor)
 			rules, _, err := a.trackprefs.ScopedRules(ctx, viewer.ID, scope)
 			if err != nil {
 				return opts, err

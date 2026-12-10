@@ -1290,6 +1290,12 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		// subtitles, including a selected sidecar.
 		p.opts.BurnTextSubtitles = p.subtitles == "burn"
 		resolvePlaySelection(p, ps.Info)
+		if p.audioSel < 0 && ps.Resolution != nil {
+			sel := languageVersionSelection(selection{}, ps.Info, ps.Resolution.VersionSelector)
+			if sel.audioSet {
+				p.audioSel, p.audioStream = sel.audio, sel.audioStream
+			}
+		}
 		if ps.AudioFallback != nil {
 			sel := s.audioFallbackSelection(ctx, pr, ps, ps.Info, selection{
 				audio: p.audioSel, audioSet: p.audioSel >= 0, audioStream: p.audioStream,

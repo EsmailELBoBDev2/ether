@@ -665,8 +665,9 @@ type Version struct {
 	// AddedAt follows date added. Movies and episodes use their own release
 	// or air date. Series and seasons use the latest aired episode, then
 	// the premiere. It is not a catalogue insertion, observation, or refresh.
-	AddedAt time.Time
-	Media   core.MediaInfo
+	AddedAt              time.Time
+	Media                core.MediaInfo
+	PreferredAudioStream *int `json:"-"`
 	// Markers are ranges for this version's probed timeline. Nil means the
 	// version has no separate timeline yet; a detail-level marker set is not
 	// a substitute when several files are present.

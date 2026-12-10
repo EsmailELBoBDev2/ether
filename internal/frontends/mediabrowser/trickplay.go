@@ -62,8 +62,13 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 	if findroid {
 		if advertised, found := i.findroidOffers.get(access, key, width); found {
 			offer, ok = advertised, true
-		} else if !ready && !current.Failed && !mbDeclaredNonVideo(title) {
-			offer, ok = i.catalogTrickplayOffer(ctx, title.Runtime)
+		} else if !mbDeclaredNonVideo(title) {
+			catalog, available := i.catalogTrickplayOffer(ctx, title.Runtime)
+			if !ready && !current.Failed {
+				offer, ok = catalog, available
+			} else if available && sameTrickplayGrid(current, catalog) {
+				offer.Count = max(current.Count, catalog.Count)
+			}
 		}
 		ok = ok || offer.Failed
 	}

@@ -527,7 +527,8 @@ func darkTrickplayFallback(raw []byte) bool {
 	for row := 1; row < 8; row++ {
 		for col := 1; col < 8; col++ {
 			pixel := img.At(bounds.Min.X+col*bounds.Dx()/8, bounds.Min.Y+row*bounds.Dy()/8)
-			if color.GrayModel.Convert(pixel).(color.Gray).Y >= 24 {
+			luma, _, _, _ := color.GrayModel.Convert(pixel).RGBA()
+			if luma >= 24*257 {
 				return false
 			}
 		}

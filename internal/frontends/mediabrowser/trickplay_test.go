@@ -207,13 +207,13 @@ func TestFindroidColdTrickplayPrefetch(t *testing.T) {
 	id := ids.RatingKeyGUID(key)
 	detail := request("/Items/" + id)
 	var dto struct {
-		Trickplay map[string]map[string]struct{ ThumbnailCount, TileWidth, TileHeight int }
+		Trickplay map[string]map[string]struct{ ThumbnailCount, Width, Height, TileWidth, TileHeight, Interval int }
 	}
 	if err := json.Unmarshal(detail.Body.Bytes(), &dto); detail.Code != http.StatusOK || err != nil {
 		t.Fatalf("detail status = %d, decode error = %v", detail.Code, err)
 	}
 	offer := dto.Trickplay[id]["320"]
-	if offer.ThumbnailCount != 732 || offer.TileWidth != 5 || offer.TileHeight != 2 {
+	if offer.ThumbnailCount != 732 || offer.Width != 320 || offer.Height != 180 || offer.TileWidth != 5 || offer.TileHeight != 2 || offer.Interval != 10000 {
 		t.Fatalf("catalog offer = %+v", offer)
 	}
 	// The selected lab release is shorter than the pre-play catalog offer.
@@ -232,15 +232,14 @@ func TestFindroidColdTrickplayPrefetch(t *testing.T) {
 		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "image/jpeg" {
 			t.Fatalf("sheet %d status = %d, headers = %v", index, w.Code, w.Header())
 		}
-		if index == 39 || index == 55 { // The two positions sampled in the first lab scrub.
-			img, err := jpeg.Decode(w.Body)
-			if err != nil || img.Bounds().Size() != image.Pt(1600, 360) {
-				t.Fatalf("far sheet geometry: %v, %v", img, err)
-			}
-			red, green, blue, _ := img.At(2*320+160, 180+90).RGBA()
-			if red <= green || red <= blue {
-				t.Fatal("far thumbnail is missing the artwork fallback")
-			}
+		// Decode the complete grid Findroid crops after prefetch.
+		img, err := jpeg.Decode(w.Body)
+		if err != nil || img.Bounds().Size() != image.Pt(1600, 360) {
+			t.Fatalf("far sheet geometry: %v, %v", img, err)
+		}
+		red, green, blue, _ := img.At(img.Bounds().Dx()-160, img.Bounds().Dy()-90).RGBA()
+		if red <= green || red <= blue {
+			t.Fatal("far thumbnail is missing the artwork fallback")
 		}
 	}
 }

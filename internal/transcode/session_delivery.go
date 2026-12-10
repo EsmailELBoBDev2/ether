@@ -609,8 +609,9 @@ func (s *Session) endFetchLocked(t, n int) {
 // and the fetch never completes. An older fetch of published media is
 // delivery, not a wait: AVPlayer stops reading the body of the newest
 // segment once its forward buffer is full and already asks for the next one
-// (#778). A published head fetch (the client still on an earlier segment)
-// does not qualify, so it still cannot evict the playhead.
+// (#778). A head fetch whose segment is already published on the requested
+// track (the client still on an earlier segment) does not qualify, so it
+// still cannot evict the playhead.
 func (s *Session) blockedSeekLocked(n int) bool {
 	if n <= s.lastReq+s.restartLimit() || !s.fetchWaitsLocked(n) {
 		return false

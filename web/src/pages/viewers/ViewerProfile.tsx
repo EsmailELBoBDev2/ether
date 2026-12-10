@@ -30,6 +30,7 @@ import { useAsync } from "../../lib/hooks";
 import { titlePosterURL } from "../../lib/titles";
 import { PAGE_HOME } from "../../lib/pages";
 import { RowBody } from "../recommendations/RowVisuals";
+import { ViewerAppLogins } from "./ViewerAppLogins";
 import { ViewerWatchlist } from "./sections/ViewerWatchlist";
 import { TasteView } from "./TasteView";
 import { ViewerDashboard } from "./ViewerDashboard";
@@ -64,7 +65,8 @@ export default function ViewerProfile() {
   const listTab = ["alerts", "hidden"].includes(search.get("list") ?? "")
     ? search.get("list")!
     : "watchlist";
-  const signInTab = search.get("signin") === "sync" ? "sync" : "access";
+  const signIn = search.get("signin");
+  const signInTab = signIn === "sync" || signIn === "apps" ? signIn : "access";
 
   const viewer = useAsync<ViewerDetail | null>(() => api.viewer(id), [id]);
   const taste = useAsync(() => api.taste(id), [id]);
@@ -138,11 +140,13 @@ export default function ViewerProfile() {
   const subTitle =
     tab === "sign-in" && signInTab === "sync"
       ? t("Connected accounts")
-      : tab === "lists" && listTab === "alerts"
-        ? t("Alerts")
-        : tab === "lists" && listTab === "hidden"
-          ? t("Not interested")
-          : null;
+      : tab === "sign-in" && signInTab === "apps"
+        ? t("App logins")
+        : tab === "lists" && listTab === "alerts"
+          ? t("Alerts")
+          : tab === "lists" && listTab === "hidden"
+            ? t("Not interested")
+            : null;
   usePageTitle(activeViewer ? [t("Viewers"), viewerName(activeViewer), tabTitle, subTitle] : null);
   const setTab = (next: string) => navigate(`/viewers/${id}/${next}`);
   // Hooks run before the loading and error returns below.
@@ -290,10 +294,13 @@ export default function ViewerProfile() {
             tabs={[
               { key: "access", label: t("Access & devices") },
               { key: "sync", label: t("Connected accounts") },
+              { key: "apps", label: t("App logins") },
             ]}
           />
           {signInTab === "sync" ? (
             <ViewerAccountSync key={id} viewer={v} />
+          ) : signInTab === "apps" ? (
+            <ViewerAppLogins key={id} viewer={id} />
           ) : (
             <SignInMethods
               base={`/users/${id}`}
@@ -307,7 +314,9 @@ export default function ViewerProfile() {
                 </section>
               }
               beforeDevices={
-                serverAccess ? <ConnectApps base={`/viewers/${id}`} token={getToken()} /> : null
+                serverAccess ? (
+                  <ConnectApps base={`/viewers/${id}`} token={getToken()} manageLogins />
+                ) : null
               }
             />
           )}

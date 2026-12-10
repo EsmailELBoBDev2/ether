@@ -20,7 +20,6 @@ import { usePageTitle } from "../../lib/document-title";
 import { isPlainObject } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { LANViewer } from "./LANViewer";
-import { XtreamLogins } from "./XtreamLogins";
 import { AwayFromHome } from "./AwayFromHome";
 import { PlexApp } from "./PlexApp";
 import { appLabel, appPath, appRank } from "./catalog";
@@ -1114,18 +1113,6 @@ function ProtocolSettings({
           />
         ) : null}
         {id === "jellyfin" && !hidden ? <JellyfinWebClient /> : null}
-        {id === "xtream" && info?.enabled ? <XtreamLogins /> : null}
-        {id.startsWith("plugin:") &&
-        info?.enabled &&
-        info.descriptor.auth === "query_credentials" ? (
-          <XtreamLogins
-            surface={id}
-            title={t("App logins")}
-            description={t("Each viewer signs in to {app} apps with their own app login.", {
-              app: info.descriptor.name || id,
-            })}
-          />
-        ) : null}
         {lanViewer && id !== "dlna" ? (
           <SettingsSection title={t("Browse as")}>
             <LANViewer

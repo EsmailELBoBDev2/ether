@@ -300,15 +300,8 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 	}
 	defer os.RemoveAll(dir)
 	const prefix = "keyframe-"
-	copyArgs := []string{"-nostdin", "-hide_banner", "-loglevel", "error"}
-	rangeArgs := []string{"-initial_request_size", "262144", "-request_size", "262144", "-multiple_requests", "1"}
-	var rangeArgOffsets []int
-	var start time.Duration
-	if src.Info.FormatStartTime != nil {
-		start = *src.Info.FormatStartTime
-	}
-	reorder := previewInputReorders(src.Info)
-	for _, at := range targets {
+	inputs := make([]string, 0, len(targets))
+	for range targets {
 		input := backgroundReadURL(src.InputURL)
 		if t.previewInput != nil {
 			scoped, closeInput, err := t.previewInput(ctx, src.InputURL)
@@ -318,32 +311,29 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 			defer closeInput()
 			input = scoped
 		}
-		copyArgs = append(copyArgs, inputSafetyArgs(input, false)...)
-		if t.previewInput != nil && isNetworkURL(input) {
-			// Leave the per-seek budget available for the container index
-			// and target packet. An open-ended HTTP read can spend it all
-			// while FFmpeg is still probing the header.
-			rangeArgOffsets = append(rangeArgOffsets, len(copyArgs))
-			copyArgs = append(copyArgs, rangeArgs...)
-		}
-		seek := previewSeek(src.Info.Keyframes, src.Info.KeyframesSource, at, start, reorder)
-		copyArgs = append(copyArgs, "-threads", "1", "-probesize", "1048576", "-analyzeduration", "500000",
-			"-ss", strconv.FormatFloat(seek.Seconds(), 'f', 6, 64), "-noaccurate_seek", "-i", input)
+		inputs = append(inputs, input)
 	}
-	for index := range targets {
-		name := filepath.Join(dir, prefix+strconv.Itoa(index)+".mkv")
-		copyArgs = append(copyArgs, "-map", fmt.Sprintf("%d:v:0", index), "-c:v", "copy", "-frames:v", "1", "-f", "matroska", name)
-	}
+	ranged := t.previewInput != nil
+	headerSeek := previewCanSeekFromHeaders(src.Info)
 	var stderr tailWriter
-	copyCmd := Command{Path: t.ffmpegPath(), Args: copyArgs, Stderr: &stderr, PreviewPriority: true}
-	copyErr := t.runner.Run(ctx, copyCmd)
-	if copyErr != nil && len(rangeArgOffsets) > 0 && unsupportedPreviewRangeOption(stderr.String()) {
-		// Custom builds that predate bounded HTTP requests still get the
-		// original extraction path. The option parser failed before opening input.
-		for _, offset := range slices.Backward(rangeArgOffsets) {
-			copyCmd.Args = slices.Delete(copyCmd.Args, offset, offset+len(rangeArgs))
-		}
-		copyErr = t.runner.Run(ctx, copyCmd)
+	runCopy := func() error {
+		stderr = tailWriter{}
+		return t.runner.Run(ctx, Command{
+			Path: t.ffmpegPath(), Args: previewCopyArgs(src.Info, targets, inputs, dir, prefix, ranged, headerSeek),
+			Stderr: &stderr, PreviewPriority: true,
+		})
+	}
+	copyErr := runCopy()
+	if copyErr != nil && ranged && ctx.Err() == nil && unsupportedPreviewRangeOption(stderr.String()) {
+		// The option parser failed before opening the input.
+		ranged = false
+		copyErr = runCopy()
+	}
+	if copyErr != nil && headerSeek && ctx.Err() == nil {
+		// Preserve the ordinary probe for unusual headers and older builds.
+		// Reuse scoped readers so both attempts share the original byte budget.
+		headerSeek = false
+		copyErr = runCopy()
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -370,6 +360,44 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 		jpegs, err = t.decodePreviews(ctx, dir, prefix, len(targets), copied, "")
 	}
 	return jpegs, errors.Join(copyErr, err)
+}
+
+func previewCopyArgs(info core.MediaInfo, targets []time.Duration, inputs []string, dir, prefix string, ranged, headerSeek bool) []string {
+	args := []string{"-y", "-nostdin", "-hide_banner", "-loglevel", "error"}
+	var start time.Duration
+	if info.FormatStartTime != nil {
+		start = *info.FormatStartTime
+	}
+	reorder := previewInputReorders(info)
+	for i, input := range inputs {
+		args = append(args, inputSafetyArgs(input, false)...)
+		if ranged && isNetworkURL(input) {
+			// Leave budget for the container index and target packet.
+			args = append(args, "-initial_request_size", "262144", "-request_size", "262144", "-multiple_requests", "1")
+		}
+		args = append(args, "-threads", "1", "-probesize", "1048576", "-analyzeduration", "500000")
+		if headerSeek {
+			args = append(args, "-nofind_stream_info")
+		}
+		seek := previewSeek(info.Keyframes, info.KeyframesSource, targets[i], start, reorder)
+		args = append(args, "-ss", strconv.FormatFloat(seek.Seconds(), 'f', 6, 64), "-noaccurate_seek", "-i", input)
+	}
+	for i := range inputs {
+		name := filepath.Join(dir, prefix+strconv.Itoa(i)+".mkv")
+		args = append(args, "-map", fmt.Sprintf("%d:v:0", i), "-c:v", "copy", "-frames:v", "1", "-f", "matroska", name)
+	}
+	return args
+}
+
+// Indexed AVC and HEVC in these containers carry decoder configuration and
+// seek information in their headers. Stream discovery would read packets at
+// the start of the title again for each input, before the actual sparse seek.
+func previewCanSeekFromHeaders(info core.MediaInfo) bool {
+	video := info.Video()
+	if video == nil || len(info.Keyframes) == 0 || (video.Codec != "h264" && video.Codec != "hevc") {
+		return false
+	}
+	return info.KeyframesSource == core.KeyframeIndexMP4STSS || info.KeyframesSource == core.KeyframeIndexMKVCues
 }
 
 func unsupportedPreviewRangeOption(stderr string) bool {

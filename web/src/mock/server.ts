@@ -8519,6 +8519,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (!titleRequest) return err(404, "not_found", "no such API endpoint");
       return json({
         ...card(t),
+        releaseDate: t.released,
         episodeOrder: t.type === "show" ? episodeOrder(t.key) : undefined,
         tmdbId: t.manualType ? undefined : Number(t.key) % 1e15,
         cast: t.people.map((id) => PEOPLE.find((p) => p.id === id)).filter(Boolean),

@@ -11,7 +11,7 @@ import { localized, t } from "../../i18n";
 import { api, apiFetch } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
 import { ServerAddressPanel, type HubFrontendInfo } from "../apps/ConnectionHub";
-import type { EtherConfig, UpdateStatus } from "../../lib/types";
+import type { UpdateStatus } from "../../lib/types";
 import Logs from "../Logs";
 import AuditLog from "../AuditLog";
 import { MaintenanceSchedule } from "./MaintenanceSchedule";
@@ -20,8 +20,6 @@ import { ClusterOverview, useClustered } from "./Cluster";
 import { ConsolePortSection } from "./ConsolePortDrawer";
 import { OutboundInternet } from "./OutboundInternet";
 import { ServerProtection } from "./ServerProtection";
-import { ReleaseHealthSettings } from "../sources/ReleaseHealthSettings";
-import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { ConnectedServices, integrationTabs } from "./ConnectedServices";
 import * as S from "./schema";
 import type { FieldGroup } from "./SchemaForm";
@@ -115,31 +113,7 @@ function RunSetupWizard() {
   );
 }
 
-const STREAMING_INTEGRATIONS = localized(() => [
-  { key: "site-definitions", label: t("Site definitions") },
-  { key: "skipdb", label: t("SkipDB") },
-  { key: "release-health", label: t("Usenet release health") },
-]);
-
-const SITE_CONNECTIONS: FieldGroup[] = localized(() => [
-  {
-    title: t("Site definitions"),
-    fields: [
-      {
-        key: "definitionsUrl",
-        label: t("Definitions source"),
-        kind: "url",
-        placeholder: "https://…/definitions/",
-      },
-      {
-        key: "flareSolverrUrl",
-        label: "FlareSolverr",
-        kind: "url",
-        placeholder: "http://localhost:8191",
-      },
-    ],
-  },
-]);
+const STREAMING_INTEGRATIONS = localized(() => [{ key: "skipdb", label: t("SkipDB") }]);
 
 const SKIP_DB: FieldGroup[] = localized(() => [
   {
@@ -150,24 +124,6 @@ const SKIP_DB: FieldGroup[] = localized(() => [
     ],
   },
 ]);
-
-function ReleaseHealthIntegration() {
-  const config = useAsync(() => api.getSection<EtherConfig["usenet"]>("usenet"), []);
-  if (config.error) return <ErrorPanel error={config.error} onRetry={() => void config.reload()} />;
-  if (!config.data) return <LoadingRows rows={3} />;
-  const { environment, value } = config.data;
-  return (
-    <ReleaseHealthSettings
-      saved={value?.releaseHealth}
-      operatorLists={environment?.operatorReleaseBlocklistUrls}
-      operatorHub={environment?.operatorReleaseHealthHubUrl}
-      operatorDefaults={environment?.operatorReleaseHealthDefaults}
-      listsLocked={environment?.releaseBlocklistUrls}
-      hubLocked={environment?.releaseHealthHubUrl}
-      onSaved={config.reload}
-    />
-  );
-}
 
 export function ServicesPage() {
   const [enabledTabs, setTabs] = useState(() => integrationTabs({}));
@@ -200,17 +156,9 @@ export function ServicesPage() {
         ) : undefined
       }
     >
-      {tab === "site-definitions" ? (
-        <ConfigSection
-          configKey="indexerSites"
-          groups={SITE_CONNECTIONS}
-          label={t("Site definitions")}
-        />
-      ) : null}
       {tab === "skipdb" ? (
         <ConfigSection configKey="markers" groups={SKIP_DB} label={t("SkipDB")} />
       ) : null}
-      {tab === "release-health" ? <ReleaseHealthIntegration /> : null}
       <ConnectedServices tab={tab} onEnabled={setTabs} query={query} />
     </DomainPage>
   );

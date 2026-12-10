@@ -528,15 +528,6 @@ export function UsenetProviders({
       <Section
         id="sources-usenet"
         title={t("Usenet providers")}
-        description={
-          balanced
-            ? t(
-                "Ether spreads downloads across these accounts, least busy first. A backfill account is used only when the article is missing everywhere else.",
-              )
-            : t(
-                "Ether downloads articles from these accounts in order. A backfill account is used only when the article is missing everywhere else.",
-              )
-        }
         actions={
           <Button
             size="sm"

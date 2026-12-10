@@ -34,7 +34,7 @@ async function pick(scope: HTMLElement, label: string, ...options: string[]) {
 
 describe("Sources", () => {
   it("shows operator release-health defaults and saves only the switch the owner changes", async () => {
-    const { fake } = renderApp("/services/release-health", { hostedHealth: true });
+    const { fake } = renderApp("/sources/usenet?section=release-health", { hostedHealth: true });
     const lookup = await screen.findByRole(
       "switch",
       { name: "Look up releases before playback" },
@@ -53,7 +53,7 @@ describe("Sources", () => {
       expect(calls(fake, "PUT", "/config/usenet")[0]?.body).toEqual({
         releaseHealth: { lookup: false },
       });
-      expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+      expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
     }, WAIT);
     expect(lookup).not.toBeChecked();
     expect(report).toBeChecked();

@@ -29,7 +29,7 @@ import { releaseConsole, releaseReasonLabel, type HistoryRecord } from "../../li
 import type { CandidateTrace, ResolverTrace } from "../../lib/types";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { useLocale } from "../../i18n/react";
-import { searchLink } from "./Pinned";
+import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
 
 /** "4K" for 2160, else "1080p". */
 function heightLabel(h: number) {
@@ -598,7 +598,7 @@ export function TraceDetail({
       ) : null}
       {titleKey && !trace.pluginKind ? (
         <p className="text-sm">
-          <Link className="text-primary underline" to={searchLink(titleKey, trace.titleName)}>
+          <Link className="text-primary underline" to={releaseTitleHref(titleKey)}>
             {t("Search releases for this title")}
           </Link>
         </p>

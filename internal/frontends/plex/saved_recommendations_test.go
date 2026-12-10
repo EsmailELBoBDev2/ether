@@ -147,6 +147,7 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 		{"Google TV", []string{"X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android", "X-Plex-Device", "Google TV"}},
 		{"Fire TV", []string{"X-Plex-Product", "Plex for Android", "X-Plex-Platform", "Android", "X-Plex-Model", "AFTKRT"}},
 		{"Fire TV app", []string{"X-Plex-Product", "Plex for Fire TV", "X-Plex-Platform", "Android"}},
+		{"Amazon Fire TV", []string{"X-Plex-Product", "Plex for Amazon FireTV", "X-Plex-Platform", "Android", "X-Plex-Model", "karat", "X-Plex-Device", "AFTMA08C15"}},
 		{"Plex iOS", []string{"X-Plex-Product", "Plex", "X-Plex-Platform", "iOS"}},
 		{"Plex Android", []string{"X-Plex-Product", "Plex", "X-Plex-Platform", "Android"}},
 		{"Roku", []string{"X-Plex-Product", "Plex for Roku", "X-Plex-Platform", "Roku"}},
@@ -183,13 +184,19 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 				}
 			}
 			checkStyles(readHubs(home, client.headers...)[1:])
-			if client.name == "Plex Web" || client.name == "Android TV" || client.name == "iOS" || client.name == "Apple TV" {
-				const empty = "?contentDirectoryID=&pinnedContentDirectoryID=&includeMeta=1&count=12"
-				if got := readWith("/hubs/promoted"+empty, client.headers...); !slices.Equal(got, want) {
-					t.Fatalf("Home without pins: rows %q, want %q", got, want)
-				}
-				if got := readWith("/hubs/continueWatching"+empty, client.headers...); !slices.Equal(got, want[:1]) {
-					t.Fatalf("Continue Watching without pins: rows %q, want %q", got, want[:1])
+			switch client.name {
+			case "Plex Web", "Android TV", "Google TV", "Amazon Fire TV", "iOS", "Apple TV":
+				for _, query := range []string{
+					"?includeMeta=1&count=12",
+					"?pinnedContentDirectoryID=&includeMeta=1&count=12",
+					"?contentDirectoryID=&pinnedContentDirectoryID=&includeMeta=1&count=12",
+				} {
+					if got := readWith("/hubs/promoted"+query, client.headers...); !slices.Equal(got, want) {
+						t.Fatalf("Home without pins (%s): rows %q, want %q", query, got, want)
+					}
+					if got := readWith("/hubs/continueWatching"+query, client.headers...); !slices.Equal(got, want[:1]) {
+						t.Fatalf("Continue Watching without pins (%s): rows %q, want %q", query, got, want[:1])
+					}
 				}
 			}
 

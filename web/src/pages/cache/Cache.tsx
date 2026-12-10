@@ -481,6 +481,7 @@ export default function Cache() {
       }
       tabs={
         <PageTabBar
+          overflow
           ariaLabel={t("Cache sections")}
           active={tab}
           onSelect={(key) => navigate(`/cache/${key}`)}

@@ -41,9 +41,9 @@ export function PageBand({
   tabs?: ReactNode;
 }) {
   return (
-    <div className="shrink-0 border-b border-border bg-surface">
+    <header className="shrink-0 border-b border-border bg-surface">
       <div className={cn(pageGutters, "space-y-2")}>
-        <header className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3">
+        <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3">
           <div className="flex min-w-0 flex-[1_1_12rem] items-center gap-2">
             {leading ? <div className="shrink-0">{leading}</div> : null}
             <div className="min-w-0 space-y-1">
@@ -61,25 +61,31 @@ export function PageBand({
               {actions}
             </div>
           ) : null}
-        </header>
+        </div>
         {status}
         {tabs}
       </div>
-    </div>
+    </header>
   );
 }
 
 /** The primary tab row, shared by scrolling pages and fixed workspaces. */
 export function PageTabBar({
   actions,
+  overflow = false,
   onSelect,
   ...props
-}: ComponentProps<typeof OverflowTabs> & { actions?: ReactNode }) {
+}: ComponentProps<typeof OverflowTabs> & { actions?: ReactNode; overflow?: boolean }) {
   const root = useRef<HTMLDivElement>(null);
+  const select = (key: string) => keepScroll(root, () => onSelect(key));
   return (
     <div ref={root} className="page-tabs flex flex-wrap items-end gap-x-4 gap-y-2">
       <div className="min-w-[min(100%,14rem)] flex-1">
-        <OverflowTabs {...props} onSelect={(key) => keepScroll(root, () => onSelect(key))} />
+        {overflow ? (
+          <OverflowTabs {...props} onSelect={select} />
+        ) : (
+          <AppKitSubtabNav {...props} tabs={[...props.tabs]} onSelect={select} />
+        )}
       </div>
       {actions ? (
         <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2 pb-2">{actions}</div>
@@ -161,6 +167,7 @@ export function DomainPage({
         tabs={
           tabs && tabs.length > 1 ? (
             <PageTabBar
+              overflow
               ariaLabel={t("{page} sections", { page: title })}
               active={active ?? tabs[0]!.key}
               onSelect={(key) => navigate(tabHref?.(key) ?? `${base}/${key}`)}

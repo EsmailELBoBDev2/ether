@@ -16,7 +16,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
-import { PageTabBar } from "../../components/layout";
+import { Segmented } from "../../components/fields";
 import { ErrorPanel } from "../../components/feedback";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { Workspace } from "../../components/workspace";
@@ -273,18 +273,21 @@ export default function Calendar() {
   return (
     <Workspace
       title={t("Calendar")}
-      tabs={
-        <PageTabBar
-          ariaLabel={t("Calendar view")}
-          active={view}
-          onSelect={(key) => goView(key as View)}
-          tabs={[
-            { key: "month", label: t("Month") },
-            { key: "week", label: t("Week") },
-            { key: "agenda", label: t("Agenda") },
-          ]}
-          actions={<ShortcutHelp />}
-        />
+      actions={
+        <>
+          <Segmented
+            ariaLabel={t("Calendar view")}
+            size="sm"
+            value={view}
+            onChange={goView}
+            options={[
+              { value: "month", label: t("Month") },
+              { value: "week", label: t("Week") },
+              { value: "agenda", label: t("Agenda") },
+            ]}
+          />
+          <ShortcutHelp />
+        </>
       }
     >
       <div className="flex min-h-0 flex-1">

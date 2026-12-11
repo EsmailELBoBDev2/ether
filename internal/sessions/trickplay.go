@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"image"
-	"image/color"
 	"image/draw"
 	"image/jpeg"
 	"strings"
@@ -462,7 +461,7 @@ func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 	}
 	if findroid {
 		if ins, ok := b.deps.Trickplay.(core.TrickplayInspector); ok {
-			return b.findroidSheet(ctx, a, item, release, info, index, interval, width, ins)
+			return b.findroidSheet(ctx, a, item, release, info, index, interval, width, request, ins)
 		}
 	}
 	res, err := b.composeTrickplaySheet(release, info, interval, width, 0, index, nil)
@@ -474,7 +473,7 @@ func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 
 // Findroid 1.2 fetches sheets in order and publishes its bitmap list only
 // after the last request. A missing sheet shifts the rest of that list.
-func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, release string, info core.MediaInfo, index int, interval time.Duration, width int, ins core.TrickplayInspector) ([]byte, error) {
+func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, release string, info core.MediaInfo, index int, interval time.Duration, width int, request *core.TrickplayRequest, ins core.TrickplayInspector) ([]byte, error) {
 	count := thumbnailCount(info.Duration, interval)
 	offer := frontend.FindroidSheetOffer(frontend.TrickplayOffer{Width: width})
 	per := offer.Columns * offer.Rows
@@ -484,20 +483,20 @@ func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, it
 	}
 	slots := min(per, count-start)
 	snapshot, ok := waitForFindroidSheet(ctx, ins, release, info.Duration, start, slots)
+	if (!ok || !snapshot.Drawn) && !snapshot.State.Generating && ctx.Err() == nil {
+		// Findroid prefetches each bitmap once. Retry a completed empty
+		// extraction here before asking the client to retry the HTTP request.
+		current, _, _, _, currentOK := b.trickplayReady(ctx, a, item, request)
+		if !currentOK || current != release {
+			return nil, core.ErrNotFound
+		}
+		snapshot, ok = waitForFindroidSheet(ctx, ins, release, info.Duration, start, slots)
+	}
 	current, _, _, _, currentOK := b.trickplayReady(ctx, a, item, nil)
 	if !currentOK || current != release {
 		return nil, core.ErrNotFound
 	}
-	if !ok {
-		return nil, core.ErrNotAvailable
-	}
-	fallback := snapshot.NearestJPEG
-	if len(fallback) == 0 {
-		fallback = snapshot.State.SampleJPEG
-	}
-	if !snapshot.Drawn && darkTrickplayFallback(fallback) {
-		// An opening fade is a poor stand-in for a distant timestamp.
-		// Give the frontend a chance to use title artwork.
+	if !ok || !snapshot.Drawn {
 		return nil, core.ErrNotAvailable
 	}
 	// Findroid uses the geometry advertised before playback when it crops
@@ -512,33 +511,11 @@ func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, it
 			}
 		}
 		if len(closest) == 0 {
-			closest = fallback
+			closest = snapshot.State.SampleJPEG
 		}
 		cells[i] = closest
 	}
 	return renderTrickplaySheet(offer, cells)
-}
-
-func darkTrickplayFallback(raw []byte) bool {
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
-	if err != nil || !kitimages.WithinRasterBudget(cfg) {
-		return true
-	}
-	img, err := jpeg.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return true
-	}
-	bounds := img.Bounds()
-	for row := 1; row < 8; row++ {
-		for col := 1; col < 8; col++ {
-			pixel := img.At(bounds.Min.X+col*bounds.Dx()/8, bounds.Min.Y+row*bounds.Dy()/8)
-			luma, _, _, _ := color.GrayModel.Convert(pixel).RGBA()
-			if luma >= 24*257 {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func waitForFindroidSheet(ctx context.Context, ins core.TrickplayInspector, release string, duration time.Duration, start, slots int) (core.TrickplaySheetSnapshot, bool) {

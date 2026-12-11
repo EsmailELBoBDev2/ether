@@ -15,6 +15,8 @@ import (
 // video packet. This byte budget applies across all FFmpeg range requests.
 const previewReadBudget = 8 << 20
 
+type indexedPreviewReadKey struct{}
+
 type previewInput struct {
 	ctx       context.Context
 	path      string
@@ -40,12 +42,15 @@ func (m *Manager) IndexedPreviewInput(ctx context.Context, input string, at time
 	if g.infoSnapshot().KeyframesSource != core.KeyframeIndexMKVCues {
 		return "", nil, core.ErrNotAvailable
 	}
+	started := time.Now()
 	tm := g.timeMapSnapshot()
 	point, ok := indexedClusterAt(tm, at)
 	if !ok {
 		return "", nil, core.ErrNotAvailable
 	}
+	lookup := time.Since(started)
 	header := g.matroskaProjectionHeader(ctx, tm.Points[0].Offset)
+	m.log.Debug("indexed seek preview prepared", "session", g.sess.id, "at", at, "offset", point.Offset, "cueLookup", lookup, "headerReady", time.Since(started)-lookup, "headerBytes", len(header))
 	if len(header) == 0 || int64(len(header)) > point.Offset {
 		return "", nil, core.ErrNotAvailable
 	}

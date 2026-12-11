@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +40,7 @@ func TestIndexedMatroskaInputDecodesAtTarget(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "source.mkv")
-	args := []string{"-v", "error", "-y", "-f", "lavfi", "-i", "color=blue:size=64x36:rate=30:duration=6", "-f", "lavfi", "-i", "color=red:size=64x36:rate=30:duration=4", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-map", "2:a", "-t", "10", "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-g", "120", "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", path}
+	args := []string{"-v", "error", "-y", "-f", "lavfi", "-i", "color=blue:size=64x36:rate=30:duration=6", "-f", "lavfi", "-i", "color=red:size=64x36:rate=30:duration=4", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-map", "2:a", "-t", "10", "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-g", "120", "-bf", "3", "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", path}
 	if out, e := mediaproc.CommandContext(t.Context(), 2*time.Minute, ff, args...).CombinedOutput(); e != nil {
 		t.Fatalf("fixture:%v %s", e, out)
 	}
@@ -96,10 +98,14 @@ func TestIndexedMatroskaInputDecodesAtTarget(t *testing.T) {
 		t.Fatal("unindexed byte offset admitted", res.StatusCode)
 	}
 	t.Run("Findroid sheet from a cold indexed cluster", func(t *testing.T) {
+		// The FFmpeg guardians are fresh processes of this test binary.
+		// Exclude the race runtime's default one-second sleep on each exit.
+		t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 		target := 8500 * time.Millisecond
 		info := g.infoSnapshot()
 		thumbs := transcode.NewThumbnails(transcode.ThumbOptions{
 			FFmpeg: ff, OnDemand: true, Interval: 500 * time.Millisecond,
+			Logger: slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
 			// Leave the regular reader unset to make the projected read
 			// mandatory. The fake fallback URL is deliberately unreadable.
 			IndexedPreviewInput: func(ctx context.Context, _ string, at time.Duration) (string, func(), error) {

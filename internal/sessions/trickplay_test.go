@@ -44,8 +44,9 @@ func (m *memTrickplay) Close() error {
 
 type pendingSheetTrickplay struct {
 	memTrickplay
-	jpeg  []byte
-	reads int
+	jpeg       []byte
+	reads      int
+	emptyFirst bool
 }
 
 func (p *pendingSheetTrickplay) TrickplayEnabled() bool                                 { return true }
@@ -57,7 +58,7 @@ func (p *pendingSheetTrickplay) TrickplayState(string, time.Duration) (core.Tric
 func (p *pendingSheetTrickplay) TrickplaySheetSnapshot(_ string, _ time.Duration, _, count int) (core.TrickplaySheetSnapshot, bool) {
 	p.reads++
 	if p.reads == 1 {
-		return core.TrickplaySheetSnapshot{State: core.TrickplayState{Generating: true}}, false
+		return core.TrickplaySheetSnapshot{State: core.TrickplayState{Generating: !p.emptyFirst}}, false
 	}
 	cells := make([][]byte, count)
 	for index := range cells {
@@ -87,15 +88,32 @@ func TestFindroidColdSheetRespondsWithRequestedTile(t *testing.T) {
 		}},
 	}
 	access := frontend.SessionAccess{Viewer: viewer, Device: device, Protocol: "jellyfin"}
-	body, err := b.TrickplaySheet(t.Context(), access, key, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := jpeg.Decode(bytes.NewReader(body)); err != nil {
-		t.Fatal(err)
-	}
-	if len(provider.ensured) != 1 || *provider.ensured[0].Request != (core.TrickplayRequest{Start: 2000 * time.Second, Slots: 100, EarlyFrame: true}) {
-		t.Fatalf("thumbnail generation should request only the requested far sheet: %+v", provider.ensured)
+	for _, tc := range []struct {
+		name       string
+		emptyFirst bool
+		requests   int
+	}{
+		{name: "wait for the first attempt", requests: 1},
+		{name: "retry a completed empty attempt", emptyFirst: true, requests: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider.emptyFirst, provider.reads, provider.ensured = tc.emptyFirst, 0, nil
+			body, err := b.TrickplaySheet(t.Context(), access, key, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := jpeg.Decode(bytes.NewReader(body)); err != nil {
+				t.Fatal(err)
+			}
+			if len(provider.ensured) != tc.requests {
+				t.Fatalf("requested %d windows, want %d", len(provider.ensured), tc.requests)
+			}
+			for _, src := range provider.ensured {
+				if *src.Request != (core.TrickplayRequest{Start: 2000 * time.Second, Slots: 100, EarlyFrame: true}) {
+					t.Fatalf("thumbnail generation should request only the requested far sheet: %+v", src.Request)
+				}
+			}
+		})
 	}
 }
 

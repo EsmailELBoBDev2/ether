@@ -103,7 +103,11 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 			body, err = tiles.TrickplaySheet(ctx, access, key, index)
 		}
 		if err != nil || len(body) == 0 {
-			body, err = i.findroidFallbackSheet(r, access, key, title, offer)
+			if current.Failed {
+				body, err = i.findroidFallbackSheet(r, access, key, title, offer)
+			} else {
+				err = frontend.ErrNotAvailable
+			}
 		}
 	}
 	if errors.Is(err, frontend.ErrNotAvailable) {
@@ -134,8 +138,7 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// A cold source may have no decoded video frames yet. Keep each valid sheet
-// decodable during Findroid's one-shot prefetch using the title's artwork.
+// Permanently failed preview sources can still display title artwork.
 func (i *instance) findroidFallbackSheet(r *http.Request, access frontend.SessionAccess, key frontend.RatingKey, title frontend.Title, offer frontend.TrickplayOffer) ([]byte, error) {
 	cell := image.Rect(0, 0, offer.Width, offer.Height)
 	canvas := image.NewRGBA(image.Rect(0, 0, cell.Dx()*offer.Columns, cell.Dy()*offer.Rows))

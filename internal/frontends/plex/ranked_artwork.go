@@ -17,6 +17,17 @@ import (
 // Carry the row's rank presentation when Plex refreshes a hub by its item links.
 const rankedShelfParam = "etherRanked"
 
+func shelfRanked(query url.Values, sourceRanked bool) bool {
+	switch query.Get(rankedShelfParam) {
+	case "0":
+		return false
+	case "1":
+		return true
+	default:
+		return sourceRanked
+	}
+}
+
 func markRankedShelf(h *model.Hub, wide bool) {
 	h.Key = shelfPresentationURL(h.Key, rankedShelfParam)
 	h.HubKey = shelfPresentationURL(h.HubKey, rankedShelfParam)

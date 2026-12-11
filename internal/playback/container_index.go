@@ -816,6 +816,10 @@ func (r *indexReader) element(off, end int64) (ebmlElement, error) {
 	if e != nil {
 		return ebmlElement{}, e
 	}
+	return parseEBMLElement(b, off, end)
+}
+
+func parseEBMLElement(b []byte, off, end int64) (ebmlElement, error) {
 	id, ni, e := vint(b, true)
 	if e != nil {
 		return ebmlElement{}, e
@@ -997,6 +1001,20 @@ func (r *indexReader) matroska() ([]IndexPoint, error) {
 		off, ok := targets[id]
 		if !ok || visited[off] {
 			continue
+		}
+		// A SeekHead usually points within a few MiB of EOF. Read that
+		// small tail in one batch so a Cues header at a block boundary
+		// doesn't make the body wait on a second source request.
+		if id == 0x1c53bb6b && cues == nil && seg.end-off <= min(4<<20, int64(r.left)) {
+			left := r.left
+			if tail, err := r.read(off, int(seg.end-off)); err == nil {
+				if e, err := parseEBMLElement(tail, off, seg.end); err == nil && e.id == id {
+					cues = tail[e.start-off : e.end-off]
+					continue
+				}
+			}
+			// The Cues may be readable when trailing metadata isn't.
+			r.left = left
 		}
 		e, err := r.element(off, seg.end)
 		if err != nil || e.id != id {

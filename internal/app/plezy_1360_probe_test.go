@@ -60,7 +60,7 @@ func TestPlezyMixedSearch(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { a.frontends.registry.Unmount(ctx, core.Protocol(surface)) })
-				handler := a.frontends.observe(core.Protocol(surface), "", instance.Handler())
+				handler := a.frontends.control.listeners.observe(core.Protocol(surface), "", instance.Handler())
 				device := core.Device{ID: "search-replay"}
 				token, err := grants.Issue(ctx, owner.ID, nil, surface, device)
 				if err != nil {

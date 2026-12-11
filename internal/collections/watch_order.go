@@ -84,14 +84,15 @@ func validateWatchOrder(ve *ValidationError, spec *core.CollectionSpec) {
 	}
 }
 
-// WatchOrderSuccessor reads one indexed edge. The oldest active watch order
+// WatchOrderSuccessor reads one indexed edge. A curated order drives Up Next
+// whether or not its collection is shown in apps. The oldest watch order
 // wins when a title appears in more than one. A terminal item has a null edge.
 func (s *Service) WatchOrderSuccessor(ctx context.Context, key core.RatingKey) (core.RatingKey, bool, error) {
 	var next, repeatedOrder sql.NullString
 	err := s.db.QueryRowContext(ctx, `
 SELECT w.next_key, CASE WHEN w.next_key=w.title_key THEN s.spec_json END
 FROM collections_watch_order w JOIN collections_specs s ON s.id=w.spec_id
-WHERE w.title_key=? AND s.browse_mode<>0 ORDER BY w.spec_id LIMIT 1`, key.String()).Scan(&next, &repeatedOrder)
+WHERE w.title_key=? ORDER BY w.spec_id LIMIT 1`, key.String()).Scan(&next, &repeatedOrder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}

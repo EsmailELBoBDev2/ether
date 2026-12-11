@@ -20,7 +20,7 @@ type AdapterMeta = {
   auth?: string;
   protocolHint?: string;
   pairing?: boolean;
-  pending?: { deviceName: string; client: string; expiresAt: string }[];
+  pending?: { code: string; deviceName: string; client: string; expiresAt: string }[];
 };
 
 type PairingCode = { code: string; expiresAt: string };
@@ -68,6 +68,7 @@ function ConnectAppsSession({
 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   useEffect(() => {
     let active = true;
     let refresh: number | undefined;
@@ -102,7 +103,31 @@ function ConnectAppsSession({
       active = false;
       window.clearTimeout(refresh);
     };
-  }, [base, token]);
+  }, [base, token, refreshKey]);
+  async function decide(surface: string, code: string, action: "approve" | "deny") {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch(
+        `/ether/api${base}/apps/${encodeURIComponent(surface)}?pairing=${action}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            "X-Ether-Request": "1",
+          },
+          body: JSON.stringify({ code }),
+        },
+      );
+      if (!response.ok) throw new Error();
+    } catch {
+      setError(t("The request could not be completed. Try again."));
+    } finally {
+      setRefreshKey((current) => current + 1);
+      setBusy(false);
+    }
+  }
   function appName(id: string): string {
     if (id === "xtream") return t("IPTV apps (Xtream)");
     if (names[id]) return names[id];
@@ -189,15 +214,6 @@ function ConnectAppsSession({
               )}
               <div className="min-w-0">
                 <div className="truncate">{appName(id)}</div>
-                {!!adapters[id]?.pending?.length && (
-                  <div className="break-words text-sm font-normal text-fg-muted">
-                    {t("Waiting for approval")}
-                    {": "}
-                    {adapters[id].pending
-                      ?.map(({ deviceName, client }) => deviceName || client || t("Unknown device"))
-                      .join(", ")}
-                  </div>
-                )}
               </div>
             </div>
             {id === "plex" ? (
@@ -219,6 +235,42 @@ function ConnectAppsSession({
                 {t("Create connection")}
               </Button>
             )}
+            {adapters[id]?.pending?.map(({ code, deviceName, client }) => (
+              <div
+                key={code}
+                className="flex w-full flex-wrap items-center justify-between gap-3 border-t border-border pt-3"
+              >
+                <div className="min-w-0 break-words text-sm text-fg-muted">
+                  <div>
+                    {t("Waiting for approval")}
+                    {": "}
+                    {deviceName || client || t("Unknown device")}
+                  </div>
+                  <div>
+                    {t("Code")}
+                    {": "}
+                    <span className="font-mono text-fg">{code}</span>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void decide(id, code, "deny")}
+                  >
+                    {t("Deny")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void decide(id, code, "approve")}
+                  >
+                    {t("Approve")}
+                  </Button>
+                </div>
+              </div>
+            ))}
           </li>
         ))}
       </ul>
@@ -249,17 +301,7 @@ function ConnectAppsSession({
                 token={token}
               />
             )}
-            {connection.qr && (
-              <div className="flex flex-col items-center gap-3 rounded-xl border border-border bg-white p-4">
-                <img
-                  src={connection.qr}
-                  alt={t("QR code for the server address")}
-                  width={192}
-                  height={192}
-                  className="max-w-full"
-                />
-              </div>
-            )}
+            {connection.qr && <ConnectionQR key={connection.qr} src={connection.qr} />}
             {connection.surface === "stremio" && (
               <a
                 className={buttonVariants({ variant: "outline" })}
@@ -273,6 +315,23 @@ function ConnectAppsSession({
       </Drawer>
       {error && <p role="alert">{error}</p>}
     </section>
+  );
+}
+
+function ConnectionQR({ src }: { src: string }) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div hidden={!visible} className="rounded-xl border border-border bg-white p-4">
+      <img
+        src={src}
+        alt={t("QR code for the server address")}
+        width={192}
+        height={192}
+        className="mx-auto block max-w-full"
+        onLoad={(event) => setVisible(event.currentTarget.naturalWidth > 1)}
+        onError={() => setVisible(false)}
+      />
+    </div>
   );
 }
 

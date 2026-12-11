@@ -1,3 +1,4 @@
+import qrcode from "qrcode-generator";
 import { ADMIN_ROUTES, type AdminsMember, type AdminsRole } from "../lib/admins";
 import { t } from "../i18n";
 import collectionSourceDescriptors from "./extend/descriptors/collections.json";
@@ -797,6 +798,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   });
   // Keep the fixture stable when a setup link changes the page's query string.
   const previewParams = new URL(window.location.href).searchParams;
+  let adapterPairingPending = previewParams.has("adapter-pairing");
   const metadataMode = previewParams.get("metadata");
   const bundledTMDB =
     metadataMode !== "none" && metadataMode !== "tvdb" && !previewParams.has("catalogKey");
@@ -4935,7 +4937,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           auth?: string;
           protocolHint?: string;
           pairing?: boolean;
-          pending?: { deviceName: string; client: string; expiresAt: string }[];
+          pending?: { code: string; deviceName: string; client: string; expiresAt: string }[];
         }
       > = {};
       for (const [id, entry] of Object.entries(state.config.frontends ?? {})) {
@@ -4954,19 +4956,34 @@ export function createFakeServer(opts: FakeOptions = {}) {
           name: "Pocket Reader",
           auth: "ether_token",
           pairing: true,
-          pending: [
-            {
-              deviceName: "Living Room Tablet",
-              client: "Pocket Reader",
-              expiresAt: new Date(Date.now() + 300000).toISOString(),
-            },
-          ],
+          pending: adapterPairingPending
+            ? [
+                {
+                  code: "KMR2QW",
+                  deviceName: "Living Room Tablet",
+                  client: "Pocket Reader",
+                  expiresAt: new Date(Date.now() + 300000).toISOString(),
+                },
+              ]
+            : [],
         };
       }
       if (method === "GET" && seg.length === appsOffset + 1)
         return json(Object.keys(adapters).length ? { apps: enabled, adapters } : { apps: enabled });
       const surface = seg[appsOffset + 1] ? decodeURIComponent(seg[appsOffset + 1]!) : undefined;
       if (method === "POST" && surface && enabled.includes(surface)) {
+        const action = url.searchParams.get("pairing");
+        if (action === "approve" || action === "deny") {
+          if (
+            !adapters[surface]?.pairing ||
+            !adapterPairingPending ||
+            (body as { code?: string } | null)?.code !== "KMR2QW"
+          ) {
+            return err(400, "invalid", "invalid code");
+          }
+          adapterPairingPending = false;
+          return json({ ok: true });
+        }
         if (url.searchParams.get("pairing") === "code" && adapters[surface]?.pairing)
           return json({
             code: "7KMR2QW4TX",
@@ -5016,14 +5033,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
         }
         if (surface.startsWith("plugin:")) {
           const key = surface.split(":").at(-1) || "adapter";
-          const adapterQR = adapters[surface]?.pairing
-            ? "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMAAAADAAQMAAABoEv5EAAAABlBMVEX///8AAABVwtN+AAABGUlEQVR42uzWsa2sMBCF4R85IKSEKcWdAdsZpbgEQgejPU/GT3d1d7MrLUzAydBHcKSBsblz50tRC5Oc+f/DGgAcsKQN5rEcD2eCqTZQGSo+ySOB3J5jiQVMW9IaCQCD3Ou+z/wqUEvacyrzWD5+gy8DAGnHWernFrgK+j+490k6WSUCYA8d3xNDJUkxIJXlqOntBchJawg49tQGg4r2jEUAtxVzUOF9t58DP63STiqEgEftdZdq2l8TvBpazeyASZtbCGCpBll6jmoAAQCApC21D47pXFAL0Fq19fT7VLsKHDAmqSwq/SYQAUzVAOwortdoA0B2ZszJ73WvBZhHHYdxCAA6MBZp40zodzhJZZAgx4A7d/6YfwMArCskSwyh80cAAAAASUVORK5CYII="
-            : qr;
+          const url = `http://ether.local/${key}`;
+          const token = "mock-grant";
+          const code = qrcode(0, "M");
+          code.addData(JSON.stringify({ url, token }));
+          code.make();
           return json({
             surface,
-            url: `http://ether.local/${key}`,
-            token: "mock-grant",
-            qr: adapterQR,
+            url,
+            token,
+            qr: code.createDataURL(6),
           });
         }
         const published = state.config.frontends?.[surface]?.publishedAddresses?.[0];

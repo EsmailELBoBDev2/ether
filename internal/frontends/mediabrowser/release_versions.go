@@ -608,7 +608,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	autoListed := false
 	usedLabels := map[string]bool{autoVersionName: true}
 	for n, version := range d.Versions {
-		if releaseID != "" && version.ID != releaseID {
+		if releaseID != "" && version.ID != releaseID && version.ReleaseID != releaseID {
 			continue
 		}
 		// The first configured slot is Auto. Keep MediaBrowser's default
@@ -630,7 +630,13 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		if scopeErr != nil {
 			break
 		}
-		handle := i.detailVersionHandle(r, scope, key, version.ID)
+		// A row describing a concrete file must keep that file when opened.
+		// A cold slot has no release yet and can still discover its first copy.
+		selector := version.ID
+		if version.ReleaseID != "" && !frontend.IsAutoVersionSelector(version.ID) {
+			selector = version.ReleaseID
+		}
+		handle := i.detailVersionHandle(r, scope, key, selector)
 		if handle == "" {
 			needDefault = true
 			continue
@@ -642,7 +648,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		}
 		source["Name"] = quality.DistinctVersionLabel(name, usedLabels)
 		i.versionSourceFacts(source, version)
-		plan := frontend.PlanRequest{Viewer: v, Device: scope.Device, Protocol: i.protocol, Item: key, Version: handle, Caps: scope.Caps, Intent: frontend.PlayIntent{Estimate: true, ExactVersion: true, Options: frontend.DecideOptions{DirectPlay: true}}}
+		plan := frontend.PlanRequest{Viewer: v, Device: scope.Device, Protocol: i.protocol, Item: key, Version: handle, Caps: scope.Caps, Intent: frontend.PlayIntent{Estimate: true, ExactVersion: true, AllowVersionFallback: true, KeepVersion: true, Options: frontend.DecideOptions{DirectPlay: true}}}
 		if path := i.lazySourceURL(r, token, plan); path != "" {
 			source["Path"] = path
 		}

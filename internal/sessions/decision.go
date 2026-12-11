@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -83,6 +84,13 @@ func Decide(playback core.Playback, transcoder core.Transcoder, r DecisionReques
 	// explicit client rejection of direct play still wins.
 	if v := ps.Info.Video(); v != nil && v.Codec != "" && r.Options.DirectPlay &&
 		len(r.Caps.TranscodeVideoCodecs) > 0 && !slices.Contains(r.Caps.TranscodeVideoCodecs, v.Codec) {
+		preferRemux = false
+	}
+	// These apps handle original-file playback themselves. Once the
+	// source passed negotiation, an optional remux only changes its delivery.
+	if healthSafety && !r.PreferRemux && dec.Kind == core.DecisionDirectPlay &&
+		(clientreg.InfuseJellyfin(r.Caps.Product) || (strings.EqualFold(r.Caps.Product, "VidHub") || strings.HasPrefix(strings.ToLower(r.Caps.Product), "vidhub/")) ||
+			strings.Contains(strings.ToLower(r.Caps.Product), "swiftfin")) {
 		preferRemux = false
 	}
 	if healthSafety && !r.PreferRemux && r.Caps.Profiles != nil && len(r.Caps.Profiles.DirectPlay) > 0 && len(r.Caps.Profiles.Transcoding) == 0 {

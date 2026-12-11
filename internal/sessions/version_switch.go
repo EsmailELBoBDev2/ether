@@ -229,7 +229,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		}
 		// A copy still preparing is not a failed copy; its flight continues
 		// for the retry.
-		if exact && err != nil && !errors.Is(err, core.ErrPrepareSlow) {
+		if exact && a.Protocol != "vela" && err != nil && !errors.Is(err, core.ErrPrepareSlow) {
 			offered = b.listedVersionOffer(s.public.Item, targetSelector, offered)
 			ps, err = core.RetryVersionCopy(ctx, offered, "", err, open)
 			if err == nil && ps != nil {

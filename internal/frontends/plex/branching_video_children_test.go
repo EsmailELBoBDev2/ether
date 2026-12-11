@@ -14,12 +14,17 @@ import (
 type plexBranchingConcertExperience struct {
 	*kindExperience
 	concert        core.Title
+	standalone     core.Title
 	artistOverride *core.Title
 }
 
 func newPlexBranchingConcertExperience() *plexBranchingConcertExperience {
 	return &plexBranchingConcertExperience{
 		kindExperience: newKindExperience(),
+		standalone: core.Title{
+			Key: core.PluginKey(110), Type: core.TypeMovie, Title: "Festival Film",
+			KindLevel: "festival", MediaClass: core.MediaClassVideo, LibraryID: 7,
+		},
 		concert: core.Title{
 			Key:         core.PluginKey(109),
 			Type:        core.TypeMovie,
@@ -48,6 +53,9 @@ func (e *plexBranchingConcertExperience) Item(_ context.Context, req frontend.It
 
 func (e *plexBranchingConcertExperience) Children(_ context.Context, _ *core.Viewer, _ core.Device, parent core.RatingKey, q frontend.ItemQuery) (core.Page, error) {
 	if parent == core.PluginKey(101) {
+		if len(q.Types) == 1 && q.Types[0] == "clip" {
+			return core.Page{Items: []core.Title{e.concert}, Total: 1, TotalExact: true}, nil
+		}
 		return core.Page{
 			Items:      []core.Title{kindMusicAlbum(), e.concert},
 			Total:      2,
@@ -55,6 +63,13 @@ func (e *plexBranchingConcertExperience) Children(_ context.Context, _ *core.Vie
 		}, nil
 	}
 	return e.kindExperience.Children(context.Background(), nil, core.Device{}, parent, q)
+}
+
+func (e *plexBranchingConcertExperience) LibraryItems(ctx context.Context, v *core.Viewer, dev core.Device, view string, q frontend.ItemQuery) (core.Page, error) {
+	if view == "7" && len(q.Types) == 1 && q.Types[0] == "clip" {
+		return core.Page{Items: []core.Title{e.concert, e.standalone}, Total: 2, TotalExact: true}, nil
+	}
+	return e.kindExperience.LibraryItems(ctx, v, dev, view, q)
 }
 
 // TestPlexBranchingVideoChildUnderMusicArtist proves:
@@ -109,12 +124,12 @@ func TestPlexBranchingVideoChildUnderMusicArtist(t *testing.T) {
 		t.Fatalf("artist ?includeExtras=1 = %+v, want 1 extra clip", artistResp.MediaContainer.Metadata)
 	}
 	extra0 := artistResp.MediaContainer.Metadata[0].Extras.Metadata[0]
-	if extra0["type"] != "clip" || extra0["title"] != "Live at Newport 1958" || extra0["subtype"] != "concert" {
-		t.Fatalf("artist extra[0] = %+v, want clip/concert", extra0)
+	if extra0["type"] != "clip" || extra0["title"] != "Live at Newport 1958" || extra0["subtype"] != "musicVideo" || extra0["extraType"] != float64(4) {
+		t.Fatalf("artist extra[0] = %+v, want clip/musicVideo", extra0)
 	}
 
 	// 3. /library/metadata/{artist}/extras lists the concert clip.
-	rec = serveKindRoute(t, srv, srv.handleExtras, "/library/metadata/"+artistKeyStr+"/extras", map[string]string{"key": artistKeyStr}, &ownerUser)
+	rec = serveKindRoute(t, srv, srv.handleExtras, "/library/metadata/"+artistKeyStr+"/extras?extraTypes=4", map[string]string{"key": artistKeyStr}, &ownerUser)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("artist /extras status = %d %s", rec.Code, rec.Body.String())
 	}
@@ -126,8 +141,44 @@ func TestPlexBranchingVideoChildUnderMusicArtist(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &extrasResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(extrasResp.MediaContainer.Metadata) != 1 || extrasResp.MediaContainer.Metadata[0]["type"] != "clip" || extrasResp.MediaContainer.Metadata[0]["subtype"] != "concert" {
+	if len(extrasResp.MediaContainer.Metadata) != 1 || extrasResp.MediaContainer.Metadata[0]["type"] != "clip" || extrasResp.MediaContainer.Metadata[0]["subtype"] != "musicVideo" {
 		t.Fatalf("artist /extras = %+v, want 1 concert clip", extrasResp.MediaContainer.Metadata)
+	}
+
+	for _, route := range []struct {
+		handler http.HandlerFunc
+		path    string
+		params  map[string]string
+		total   int
+	}{
+		{srv.handleMetadataHubs, "/hubs/metadata/" + artistKeyStr, map[string]string{"key": artistKeyStr}, 1},
+		{srv.handleSectionHubs, "/hubs/sections/7", map[string]string{"section": "7"}, 2},
+	} {
+		rec = serveKindRoute(t, srv, route.handler, route.path, route.params, &ownerUser)
+		var response struct {
+			MediaContainer struct {
+				Hub []struct {
+					Type      string
+					Title     string
+					TotalSize int
+				}
+			}
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, h := range response.MediaContainer.Hub {
+			found = found || h.Type == "clip" && h.Title == "Music Videos" && h.TotalSize == route.total
+		}
+		if !found {
+			t.Fatalf("%s did not return the music videos hub: %d %s", route.path, rec.Code, rec.Body)
+		}
+	}
+	rec = serveKindRoute(t, srv, srv.handleSectionSub, "/library/sections/7/all?type=12", map[string]string{"section": "7", "sub": "all"}, &ownerUser)
+	clips := decodeMetadata(t, rec.Body.Bytes())
+	if len(clips) != 2 || clips[1]["title"] != "Festival Film" || clips[1]["subtype"] != "musicVideo" || clips[1]["parentRatingKey"] != nil {
+		t.Fatalf("section clip listing = %+v (HTTP %d)", clips, rec.Code)
 	}
 
 	// 4. Direct /library/metadata/{concert} renders as type="clip".
@@ -143,7 +194,7 @@ func TestPlexBranchingVideoChildUnderMusicArtist(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &conResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(conResp.MediaContainer.Metadata) != 1 || conResp.MediaContainer.Metadata[0]["type"] != "clip" {
+	if len(conResp.MediaContainer.Metadata) != 1 || conResp.MediaContainer.Metadata[0]["type"] != "clip" || conResp.MediaContainer.Metadata[0]["subtype"] != "musicVideo" {
 		t.Fatalf("concert metadata = %+v, want type=clip", conResp.MediaContainer.Metadata)
 	}
 

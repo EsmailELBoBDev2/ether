@@ -183,14 +183,18 @@ func (s *Server) viewerLanguage(pr *Request) string {
 
 // extrasFor lists a title's playable extras, honouring the extraTypes
 // filter (comma-separated Plex numeric types) when present.
-func (s *Server) extrasFor(ctx context.Context, pr *Request, parent *frontend.Title, extraTypes string) []frontend.ExtraClip {
+func requestedExtraTypes(extraTypes string) map[int]bool {
 	want := map[int]bool{}
 	for _, part := range strings.Split(extraTypes, ",") {
 		if n, err := strconv.Atoi(strings.TrimSpace(part)); err == nil {
 			want[n] = true
 		}
 	}
-	list, err := s.exp().DetailExtras(ctx, s.extrasSource(), parent, s.viewerLanguage(pr), want)
+	return want
+}
+
+func (s *Server) extrasFor(ctx context.Context, pr *Request, parent *frontend.Title, extraTypes string) []frontend.ExtraClip {
+	list, err := s.exp().DetailExtras(ctx, s.extrasSource(), parent, s.viewerLanguage(pr), requestedExtraTypes(extraTypes))
 	if err != nil {
 		s.log.Debug("extras list", "key", parent.Key, "err", err)
 		return nil
@@ -306,8 +310,19 @@ func (s *Server) handleExtras(w http.ResponseWriter, r *http.Request) {
 	for _, e := range s.extrasFor(ctx, pr, parent, r.URL.Query().Get("extraTypes")) {
 		mc.Metadata = append(mc.Metadata, s.extraMetadata(ctx, e, parent, true))
 	}
-	if pluginExtras := s.pluginVideoExtras(ctx, pr, parent); len(pluginExtras) > 0 {
-		mc.Metadata = append(mc.Metadata, pluginExtras...)
+	want := requestedExtraTypes(r.URL.Query().Get("extraTypes"))
+	if len(want) == 0 || want[musicVideoExtraType] {
+		offset, limit := pr.pageOf(0)
+		providerCount := len(mc.Metadata)
+		page := s.artistMusicVideos(ctx, pr, parent, max(offset-providerCount, 0), max(limit-max(providerCount-offset, 0), 1))
+		if page.Total > 0 {
+			lo, hi := pr.window(providerCount)
+			mc.Metadata = mc.Metadata[lo:hi]
+			if limit > len(mc.Metadata) {
+				mc.Metadata = append(mc.Metadata, page.Items...)
+			}
+			mc.SetPage(offset, providerCount+page.Total)
+		}
 	}
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)

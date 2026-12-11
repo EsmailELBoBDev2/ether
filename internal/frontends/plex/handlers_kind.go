@@ -101,6 +101,8 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 				mc.Title2 = "All Albums"
 			case plexBaseTrack:
 				mc.Title2 = "All Tracks"
+			case "clip":
+				mc.Title2 = musicVideoTitle(pr)
 			case plexBasePhoto:
 				mc.Title2 = "All Photos"
 			case string(frontend.TypeSeason):
@@ -364,6 +366,9 @@ func (s *Server) browseItemQuery(pr *Request, br browseRequest) (iq frontend.Ite
 
 // pluginSectionRequestedType defaults leaf routes to the section's playable type.
 func pluginSectionRequestedType(sec Section, sub, rawType string) frontend.MediaType {
+	if sec.Type == plexBaseArtist && (rawType == "12" || strings.EqualFold(rawType, "clip")) {
+		return "clip"
+	}
 	t := typeFromParam(rawType)
 	if t == "" && sub == "allLeaves" {
 		switch sec.Type {
@@ -752,47 +757,6 @@ func (s *Server) writeKindChildren(w http.ResponseWriter, r *http.Request, pr *R
 		mc.SetPage(lo, len(kids))
 	}
 	s.write(w, r, mc)
-}
-
-// pluginVideoExtras returns video-media children of a non-video plugin
-// container (e.g. concerts under a music artist) rendered as Plex clip Extras.
-func (s *Server) pluginVideoExtras(ctx context.Context, pr *Request, parent *frontend.Title) []model.Metadata {
-	if parent == nil || !parent.Key.IsPluginKey() {
-		return nil
-	}
-	base, ok := s.kindSectionBaseForTitle(ctx, parent)
-	if !ok || base != plexBaseArtist || parent.Type != frontend.TypeShow {
-		return nil
-	}
-	page, err := s.exp().Children(ctx, pr.User, plexDevice(pr), parent.Key, frontend.ItemQuery{Limit: 200})
-	if err != nil || len(page.Items) == 0 {
-		return nil
-	}
-	var videoKids []frontend.Title
-	for _, k := range page.Items {
-		if k.MediaClass == frontend.MediaClassVideo {
-			videoKids = append(videoKids, k)
-		}
-	}
-	if len(videoKids) == 0 {
-		return nil
-	}
-	rendered := s.renderTitles(ctx, pr, videoKids, renderOpts{media: true, inSection: true, storedOnly: true})
-	parentKeyStr := parent.Key.String()
-	for i := range rendered {
-		child := &videoKids[i]
-		rendered[i].Type = "clip"
-		subtype := strings.TrimSpace(string(child.MediaRole))
-		if subtype == "" {
-			subtype = "live"
-		}
-		rendered[i].Subtype = subtype
-		rendered[i].ParentRatingKey = parentKeyStr
-		rendered[i].ParentKey = "/library/metadata/" + parentKeyStr
-		rendered[i].ParentTitle = parent.Title
-		rendered[i].Extra = append(rendered[i].Extra, model.A("extraType", 12))
-	}
-	return rendered
 }
 
 // kindViewGroupForBase is the Plex viewGroup for a plugin section's child

@@ -289,6 +289,9 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	if isPluginKindSection(sec) {
 		plan := s.preparePluginSectionHubs(ctx, pr, sec, visibleCount)
 		hubs := plan.rows(s.paintHubPages(ctx, pr, plan.pages))
+		if hub := s.sectionMusicVideoHub(ctx, pr, sec, visibleCount); hub.Size > 0 {
+			hubs = append(hubs, hub)
+		}
 		err := plan.err
 		if err == nil {
 			err = ctx.Err()

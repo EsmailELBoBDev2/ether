@@ -482,7 +482,7 @@ func projectMediaType(level string, decl plugins.MediaKindMeta, present core.Pre
 	}
 	if present.MediaBrowser != nil && len(present.MediaBrowser.ItemTypes) > 0 {
 		switch present.MediaBrowser.ItemTypes[level] {
-		case "Movie", "Video":
+		case "Movie", "Video", "MusicVideo":
 			return core.TypeMovie
 		case "Series":
 			return core.TypeShow

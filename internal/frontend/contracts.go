@@ -489,11 +489,16 @@ func (q ItemQuery) MatchesItemTypes(t Title) bool {
 	allows := func(name string) bool {
 		return !t.Key.IsPluginKey() || q.AllowsPluginTypeName(name, t.MediaClass)
 	}
+	matchesClip := func(name string) bool {
+		return !q.MediaBrowserTypes && name == "clip" && t.Key.IsPluginKey() &&
+			t.Type == core.TypeMovie && t.MediaClass == core.MediaClassVideo
+	}
 	if slices.Contains(q.ExcludedTypes, t.Type) && allows(string(t.Type)) {
 		return false
 	}
 	for _, excluded := range q.ExcludedTypes {
-		if t.MBItemType != "" && MatchesPluginMBType(string(excluded), t.MBItemType) && allows(string(excluded)) {
+		if matchesClip(string(excluded)) ||
+			t.MBItemType != "" && MatchesPluginMBType(string(excluded), t.MBItemType) && allows(string(excluded)) {
 			return false
 		}
 	}
@@ -506,7 +511,7 @@ func (q ItemQuery) MatchesItemTypes(t Title) bool {
 	// Plugin levels can also match Plex role names and declared MediaBrowser types.
 	for _, want := range q.Types {
 		name := string(want)
-		if allows(name) && (t.MediaRole != "" && strings.EqualFold(name, string(t.MediaRole)) ||
+		if allows(name) && (matchesClip(name) || t.MediaRole != "" && strings.EqualFold(name, string(t.MediaRole)) ||
 			t.MBItemType != "" && MatchesPluginMBType(name, t.MBItemType)) {
 			return true
 		}

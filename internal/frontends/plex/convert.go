@@ -341,6 +341,11 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		AddedAt:       unixOrZero(added),
 		UpdatedAt:     unixOrZero(t.UpdatedAt),
 	}
+	if t.Key.IsPluginKey() && t.MediaClass == frontend.MediaClassVideo && m.Type == "clip" {
+		if base, ok := s.kindSectionBaseForTitle(ctx, t); ok && base == plexBaseArtist {
+			stampMusicVideo(m, t)
+		}
+	}
 	if t.SortTitle != "" && t.SortTitle != t.Title {
 		m.TitleSort = t.SortTitle
 	}

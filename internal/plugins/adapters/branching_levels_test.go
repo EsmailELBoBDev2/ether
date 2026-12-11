@@ -585,17 +585,19 @@ func TestBranchingContainerDirectChildCountHydrationAndTypedChildren(t *testing.
 			t.Fatalf("Children(MusicAlbum, Recursive=true) leaked %q (%q)", it.MBItemType, it.Title)
 		}
 	}
-	videosRec, err := mbExp.Children(ctx, h.users[1], core.Device{}, acdc.Key, frontend.ItemQuery{
-		Recursive:     true,
-		UnservedTypes: []string{"video"},
-		Limit:         20,
-	})
-	if err != nil || len(videosRec.Items) != 2 {
-		t.Fatalf("Children(Video, Recursive=true) len=%d err=%v, want 2 concerts", len(videosRec.Items), err)
-	}
-	for _, it := range videosRec.Items {
-		if it.MBItemType != "MusicVideo" {
-			t.Fatalf("Children(Video, Recursive=true) leaked %q (%q)", it.MBItemType, it.Title)
+	for _, kind := range []string{"musicvideo", "video"} {
+		videosRec, err := mbExp.Children(ctx, h.users[1], core.Device{}, acdc.Key, frontend.ItemQuery{
+			Recursive:     true,
+			UnservedTypes: []string{kind},
+			Limit:         20,
+		})
+		if err != nil || len(videosRec.Items) != 2 {
+			t.Fatalf("Children(%s, Recursive=true) len=%d err=%v, want 2 concerts", kind, len(videosRec.Items), err)
+		}
+		for _, it := range videosRec.Items {
+			if it.MBItemType != "MusicVideo" {
+				t.Fatalf("Children(%s, Recursive=true) leaked %q (%q)", kind, it.MBItemType, it.Title)
+			}
 		}
 	}
 	tracksRec, err := mbExp.Children(ctx, h.users[1], core.Device{}, acdc.Key, frontend.ItemQuery{

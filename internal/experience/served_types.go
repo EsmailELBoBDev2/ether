@@ -66,7 +66,7 @@ func (s *Service) servedItemKinds(ctx context.Context, v *core.User) map[string]
 		if lib.Present.Plex != nil {
 			switch strings.ToLower(lib.Present.Plex.Base) {
 			case "artist":
-				out["artist"], out["album"], out["track"] = true, true, true
+				out["artist"], out["album"], out["track"], out["clip"] = true, true, true, true
 			case "photo":
 				out["photo"] = true
 			case "show":

@@ -756,14 +756,22 @@ func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *fronte
 			s.log.Debug("related hubs", "key", t.Key, "err", err)
 		}
 	}
+	if related {
+		if hub := s.artistMusicVideoHub(ctx, pr, t, 12); hub.Size > 0 {
+			if md.Related == nil {
+				md.Related = &model.Related{}
+			}
+			md.Related.Hub = append(md.Related.Hub, hub)
+		}
+	}
 	if extras {
 		list := s.extrasFor(ctx, pr, t, extraTypes)
 		ex := &model.Extras{}
 		for _, e := range list {
 			ex.Metadata = append(ex.Metadata, s.extraMetadata(ctx, e, t, true))
 		}
-		if pluginExtras := s.pluginVideoExtras(ctx, pr, t); len(pluginExtras) > 0 {
-			ex.Metadata = append(ex.Metadata, pluginExtras...)
+		if want := requestedExtraTypes(extraTypes); len(want) == 0 || want[musicVideoExtraType] {
+			ex.Metadata = append(ex.Metadata, s.artistMusicVideos(ctx, pr, t, 0, 200).Items...)
 		}
 		ex.Size = len(ex.Metadata)
 		md.Extras = ex

@@ -1,6 +1,15 @@
 {
-  "device": {"id": "ipad-pro", "model": "iPad13,8", "os": "iPadOS 27.2.1"},
-  "app": {"name": "Infuse", "version": "8.5.12", "build": "8.5.5851", "product": "Infuse-Direct"},
+  "device": {
+    "id": "ipad-pro",
+    "model": "iPad13,8",
+    "os": "iPadOS 27.2.1"
+  },
+  "app": {
+    "name": "Infuse",
+    "version": "8.5.12",
+    "build": "8.5.5851",
+    "product": "Infuse-Direct"
+  },
   "protocol": "jellyfin",
   "observations": [
     {
@@ -13,14 +22,63 @@
       "request": {
         "method": "POST",
         "route": "/Items/{id}/PlaybackInfo",
-        "deviceProfile": null,
+        "deviceProfile": {
+          "MaxStreamingBitrate": 200000000,
+          "MaxStaticBitrate": 200000000,
+          "TranscodingProfiles": [
+            {
+              "MaxAudioChannels": "2",
+              "Context": "Streaming",
+              "BreakOnNonKeyFrames": true,
+              "Type": "Audio",
+              "AudioCodec": "aac",
+              "MinSegments": 1,
+              "Protocol": "hls",
+              "Container": "aac"
+            },
+            {
+              "MaxAudioChannels": "2",
+              "Context": "Streaming",
+              "ManifestSubtitles": "vtt",
+              "BreakOnNonKeyFrames": true,
+              "Type": "Video",
+              "VideoCodec": "hevc,h264,av1",
+              "AudioCodec": "aac",
+              "MinSegments": 1,
+              "Protocol": "hls",
+              "Container": "ts"
+            }
+          ],
+          "SubtitleProfiles": [
+            {
+              "Format": "vtt",
+              "Method": "External",
+              "AllowChunkedResponse": true
+            },
+            {
+              "Format": "ass",
+              "Method": "External"
+            },
+            {
+              "Format": "ssa",
+              "Method": "External"
+            }
+          ]
+        },
         "loggedProfile": {
           "maxHeight": 0,
           "heightDeclared": false,
           "hdr10": false,
           "dolbyVision": false
         },
-        "responseStatus": 404
+        "responseStatus": 404,
+        "path": "/jellyfin/Items/0000000000000001001ff973cafa800e/PlaybackInfo",
+        "query": {
+          "userId": "[redacted-viewer-id]"
+        },
+        "mediaSourceId": "4514f85e",
+        "isPlayback": true,
+        "enableDirectPlay": true
       },
       "delivery": {
         "decision": "directplay",
@@ -30,8 +88,10 @@
       },
       "evidence": [
         "Ether logged direct play after the PlaybackInfo response returned 404.",
-        "Infuse opened its player and displayed the Upgrade to Infuse PRO screen. Rendered frames and original audio were unverified."
-      ]
+        "Infuse opened its player and displayed the Upgrade to Infuse PRO screen. Rendered frames and original audio were unverified.",
+        "A scoped wire capture recovered the app's eight-character MediaSourceId. Replaying the same item with that prefix returned 404. Replays with the full issued UUID in either spelling returned 200."
+      ],
+      "clipSha256": "24811f789159c1cf961db45e201756357a74fb3d8892510a55291d77110d921e"
     }
   ]
 }

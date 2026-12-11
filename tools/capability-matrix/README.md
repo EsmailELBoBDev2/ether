@@ -75,3 +75,11 @@ Record media identity and stream properties with FFprobe. Use the bitstream or
 dovi_tool for properties that generic stream probing cannot distinguish.
 Software inspection establishes what is in the file. Device measurements
 establish how the app handles it.
+
+The lab corpus contains 51 files. Publish it as a Local folders library and
+classify unresolved clips as Home Videos. For Jellyfin apps, set the library
+type to Home Videos so personal clips are visible in Infuse. Restrict the test
+viewer to this library and turn off video conversion for that viewer. Use
+Ether's delivery decision to check both stream-copy flags and the original
+container before recording a direct-play result. The viewer switch still
+allows audio conversion and remuxing.

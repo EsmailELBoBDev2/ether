@@ -1,8 +1,6 @@
 import { Button, Input, SettingsSection, confirmDialog } from "@braedonsaunders/appkit-ui";
 import { Plus } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { PageSubtabs } from "../../components/layout";
 import { CopyButton } from "../../components/CopyButton";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
@@ -22,32 +20,8 @@ interface CreatedFrontendAPIKey extends FrontendAPIKey {
   secret: string;
 }
 
-export function FrontendAPIKeys() {
-  const [search, setSearch] = useSearchParams();
-  const id = search.get("app") === "emby" ? "emby" : "jellyfin";
-  return (
-    <div className="space-y-4">
-      <PageSubtabs
-        active={id}
-        ariaLabel={t("API keys")}
-        tabs={[
-          { key: "jellyfin", label: t("Jellyfin") },
-          { key: "emby", label: t("Emby") },
-        ]}
-        onSelect={(key) =>
-          setSearch((previous) => {
-            previous.set("app", key);
-            return previous;
-          })
-        }
-      />
-      <APIKeysSection key={id} id={id} />
-    </div>
-  );
-}
-
 /** List, create, and revoke controls for Jellyfin and Emby owner API keys. */
-function APIKeysSection({ id }: { id: "jellyfin" | "emby" }) {
+export function APIKeysSection({ id }: { id: "jellyfin" | "emby" }) {
   const [keys, setKeys] = useState<FrontendAPIKey[] | null>(null);
   const [error, setError] = useState<unknown>();
   const [revoking, setRevoking] = useState<number>();
@@ -59,11 +33,6 @@ function APIKeysSection({ id }: { id: "jellyfin" | "emby" }) {
 
   useEffect(() => {
     let live = true;
-    setError(undefined);
-    setDrawerOpen(false);
-    setCreated(undefined);
-    setName("");
-    setCreateError(undefined);
     void apiFetch<FrontendAPIKey[]>(`/frontends/${id}/api-keys`)
       .then((data) => {
         if (live) setKeys(Array.isArray(data) ? data : []);
@@ -145,7 +114,9 @@ function APIKeysSection({ id }: { id: "jellyfin" | "emby" }) {
     <>
       <SettingsSection>
         <SettingsRow
-          title={t("API keys")}
+          setting={`${id}-api-keys`}
+          title={<h2 className="font-semibold">{t("API keys")}</h2>}
+          className="max-sm:flex-row max-sm:items-center"
           control={
             <Button type="button" variant="outline" size="sm" onClick={openCreate}>
               <Plus size={14} aria-hidden />
@@ -236,9 +207,6 @@ function APIKeysSection({ id }: { id: "jellyfin" | "emby" }) {
               void createKey();
             }}
           >
-            <p className="text-sm text-fg-muted">
-              {t("Tools like Wizarr and Jellyseerr use API keys to act as the server owner.")}
-            </p>
             <div className="space-y-2">
               <label htmlFor={`${id}-api-key-name`} className="block text-sm font-medium text-fg">
                 {t("Name")}

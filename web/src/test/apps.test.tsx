@@ -1205,7 +1205,7 @@ describe("Apps connection hub", () => {
     );
   });
 
-  it("lists and revokes Jellyfin API keys on Apps › API keys", async () => {
+  it("lists and revokes Jellyfin API keys on Apps › Jellyfin", async () => {
     const keys = [
       {
         id: 7,
@@ -1232,7 +1232,7 @@ describe("Apps connection hub", () => {
       throw new Error(`Unexpected request: ${path}`);
     });
 
-    renderApps("/apps/api-keys");
+    renderApps("/apps/jellyfin");
     render(<ConfirmRoot />);
     expect(await screen.findByText("Wizarr")).toBeInTheDocument();
     expect(screen.getByText("Jellyseerr")).toBeInTheDocument();
@@ -1248,7 +1248,7 @@ describe("Apps connection hub", () => {
     expect(screen.getByText("Jellyseerr")).toBeInTheDocument();
   });
 
-  it("creates a named Jellyfin API key, reveals its secret once, and adds it to the list", async () => {
+  it("creates an Emby API key and reveals it once even while Emby is off", async () => {
     const keys = [
       {
         id: 7,
@@ -1260,10 +1260,10 @@ describe("Apps connection hub", () => {
     let createdBody: Record<string, unknown> | undefined;
     const secret = "ek1_testOneTimeSecretValueForRadarr1234567890abc";
     vi.mocked(apiFetch).mockImplementation(async (path, options) => {
-      if (path === "/frontends") return [row("jellyfin", "Jellyfin", true)];
+      if (path === "/frontends") return [row("emby", "Emby", false)];
       if (path === "/config") return { server: { port: 32400 } };
-      if (path === "/frontends/jellyfin/settings") return { port: 8096 };
-      if (path === "/frontends/jellyfin/api-keys" && options?.method === "POST") {
+      if (path === "/frontends/emby/settings") return { port: 8096 };
+      if (path === "/frontends/emby/api-keys" && options?.method === "POST") {
         createdBody = JSON.parse(String(options.body)) as Record<string, unknown>;
         return {
           id: 9,
@@ -1272,11 +1272,11 @@ describe("Apps connection hub", () => {
           secret,
         };
       }
-      if (path === "/frontends/jellyfin/api-keys") return [...keys];
+      if (path === "/frontends/emby/api-keys") return [...keys];
       throw new Error(`Unexpected request: ${path}`);
     });
 
-    renderApps("/apps/api-keys");
+    renderApps("/apps/emby");
     expect(await screen.findByText("Wizarr")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Create key" }));

@@ -6,7 +6,7 @@ import { VelaSkins } from "./VelaSkins";
 import { Button, Input, SettingsSection, SearchSelect, Switch } from "@braedonsaunders/appkit-ui";
 import { AlertTriangle, FileUp, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { MoreOptions } from "../../components/ConfigSection";
@@ -20,7 +20,7 @@ import { usePageTitle } from "../../lib/document-title";
 import { isPlainObject } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { LANViewer } from "./LANViewer";
-import { FrontendAPIKeys } from "./APIKeysSection";
+import { APIKeysSection } from "./APIKeysSection";
 import { AwayFromHome } from "./AwayFromHome";
 import { PlexApp } from "./PlexApp";
 import { appLabel, appPath, appRank } from "./catalog";
@@ -853,6 +853,7 @@ function ProtocolSettings({
           }
           serverName={serverName}
         />
+        {(id === "jellyfin" || id === "emby") && <APIKeysSection id={id} />}
         {id === "vela" ? (
           <VelaPortDrawer
             open={velaPortDrawerOpen}
@@ -1246,7 +1247,6 @@ export default function Apps() {
   const state = useAsync((signal) => apiFetch<FrontendInfo[]>("/frontends", { signal }), []);
   const configState = useAsync(() => fetchEtherConfig(), []);
   const { tab: routeTab, section: routeSection } = useParams();
-  const navigate = useNavigate();
   const apps = [...(state.data ?? [])].sort(
     (a, b) => appRank(a.descriptor.id) - appRank(b.descriptor.id),
   );
@@ -1266,20 +1266,15 @@ export default function Apps() {
             ? t("Account")
             : null
       : null;
-  usePageTitle(
-    routeTab === "api-keys"
-      ? [t("Apps"), t("API keys")]
-      : matchedApp
-        ? [t("Apps"), nameFor(matchedApp), plexSection]
-        : null,
-  );
+  usePageTitle(matchedApp ? [t("Apps"), nameFor(matchedApp), plexSection] : null);
   const tabs = [
     { key: "overview", label: t("Overview") },
-    { key: "api-keys", label: t("API keys") },
     ...apps
       .filter(
         (info) =>
-          info.enabled || info.descriptor.id === "vela" || pathFor(info.descriptor.id) === routeTab,
+          info.enabled ||
+          ["vela", "jellyfin", "emby"].includes(info.descriptor.id) ||
+          info === matchedApp,
       )
       .map((info) => ({ key: pathFor(info.descriptor.id), label: nameFor(info) })),
   ];
@@ -1289,11 +1284,6 @@ export default function Apps() {
   useEffect(() => {
     setVisited((old) => (old.has(tab) ? old : new Set([...old, tab])));
   }, [tab]);
-  useEffect(() => {
-    if (!state.data || !routeTab || routeTab === "overview" || routeTab === "api-keys") return;
-    const known = state.data.some((info) => pathFor(info.descriptor.id) === routeTab);
-    if (!known) navigate("/apps/overview", { replace: true });
-  }, [state.data, routeTab, navigate]);
   useInterval(() => void state.reload(), 10_000);
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState<string>();
@@ -1316,19 +1306,24 @@ export default function Apps() {
 
   const serverPort = configState.data?.server?.port ?? 32400;
   const serverName = configState.data?.server?.friendlyName || boot?.serverName || "Ether";
+  const unknownTab = Boolean(state.data && routeTab && routeTab !== "overview" && !matchedApp);
 
   return (
     <DomainPage
       title={t("Apps")}
       base="/apps"
       tabs={tabs}
-      active={tab}
+      active={unknownTab ? (routeTab ?? tab) : tab}
       actions={
-        tab === "overview" && state.data ? <OverviewPortConflictChip apps={apps} /> : undefined
+        tab === "overview" && state.data && !unknownTab ? (
+          <OverviewPortConflictChip apps={apps} />
+        ) : undefined
       }
     >
       {tab === "overview" &&
-        (state.error ? (
+        (unknownTab ? (
+          <ErrorPanel error={new Error(t("Not found"))} />
+        ) : state.error ? (
           <ErrorPanel error={state.error} onRetry={() => void state.reload()} />
         ) : !state.data ? (
           <LoadingRows />
@@ -1360,7 +1355,6 @@ export default function Apps() {
             <AwayFromHome />
           </div>
         ))}
-      {tab === "api-keys" && <FrontendAPIKeys />}
       {(visited.has("plex") || tab === "plex") && (
         <PlexApp
           hidden={tab !== "plex"}

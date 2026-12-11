@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -477,6 +478,7 @@ func (i *instance) browseRoutes() error {
 			}
 			spans := []rowSpan{}
 			titles := []frontend.Title{}
+			rowCounts := map[int]core.RowPresentation{}
 			var series frontend.RatingKey
 			var scoped bool
 			if purpose == frontend.RowNextUp {
@@ -536,6 +538,11 @@ func (i *instance) browseRoutes() error {
 					} else {
 						titles = append(titles, row.Items...)
 					}
+					if row.Layout.Present.HideEpisodeCount {
+						for index := start; index < len(titles); index++ {
+							rowCounts[index] = row.Layout.Present
+						}
+					}
 					if row.Handle != "" && len(titles) > start {
 						spans = append(spans, rowSpan{start, len(titles), row.Handle})
 					}
@@ -571,6 +578,7 @@ func (i *instance) browseRoutes() error {
 			if viewID := facetView(r); purpose == frontend.RowNextUp && viewID != "" && (viewID != "invalid" || !scoped) {
 				titles = i.libraryTitleFilter(r, v, viewID, titles)
 				spans = nil
+				rowCounts = nil
 			}
 			offset := queryInt(r, "StartIndex", 0)
 			limit := queryInt(r, "Limit", 50)
@@ -618,7 +626,7 @@ func (i *instance) browseRoutes() error {
 			i.fillSeriesTitles(r, v, page)
 			i.prefetchParentArtwork(r, page)
 			i.primeTitleLibraries(r, v, page)
-			for _, title := range page {
+			for index, title := range page {
 				item := i.itemDTO(r, title, state[title.Key])
 				if p := paths[title.Key]; p != "" {
 					item["Path"] = p
@@ -639,6 +647,7 @@ func (i *instance) browseRoutes() error {
 				i.jellyfinSeasonListFields(r, item, title)
 				i.stripPlaceholderMedia(item, title)
 				i.applyListedRatings(item, ratingFacts, title.Key)
+				projectRowCounts(rowCounts[offset+index], item, title)
 				items = append(items, item)
 			}
 			if reporter, ok := i.host.Experience.(frontend.RowInteractionReporter); ok && len(page) > 0 {
@@ -1272,6 +1281,7 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 				i.embyListFields(r, item)
 				i.stripPlaceholderMedia(item, title)
 				i.applyListedRatings(item, ratingFacts, title.Key)
+				applyRowCounts(r, item, title)
 				items = append(items, item)
 			}
 			continue
@@ -1300,6 +1310,7 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 		i.embyListFields(r, item)
 		i.stripPlaceholderMedia(item, title)
 		i.applyListedRatings(item, ratingFacts, title.Key)
+		applyRowCounts(r, item, title)
 		items = append(items, item)
 	}
 	items = append(extra, items...)

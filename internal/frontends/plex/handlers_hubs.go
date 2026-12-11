@@ -69,10 +69,11 @@ type emittedHub struct {
 	bytes   int
 }
 
-type presentedHubRank struct {
-	ranked    bool
-	layoutVer uint64
-	expires   time.Time
+type presentedHub struct {
+	ranked           bool
+	hideEpisodeCount bool
+	layoutVer        uint64
+	expires          time.Time
 }
 
 func (s *Server) pageLayoutFreshness() uint64 {
@@ -82,7 +83,8 @@ func (s *Server) pageLayoutFreshness() uint64 {
 	return 0
 }
 
-func (s *Server) recordPresentedHubRanked(ctx context.Context, pr *Request, section int, id string, ranked bool) {
+func (s *Server) recordPresentedHub(ctx context.Context, pr *Request, section int, hub model.Hub) {
+	id := hub.HubIdentifier
 	if id == "" {
 		return
 	}
@@ -96,32 +98,33 @@ func (s *Server) recordPresentedHubRanked(ctx context.Context, pr *Request, sect
 	if ctx.Err() != nil {
 		return
 	}
-	if s.hubRanked == nil || len(s.hubRanked) >= 2048 {
-		s.hubRanked = map[string]presentedHubRank{}
+	if s.hubPresentation == nil || len(s.hubPresentation) >= 2048 {
+		s.hubPresentation = map[string]presentedHub{}
 	}
-	s.hubRanked[key] = presentedHubRank{
-		ranked:    ranked,
-		layoutVer: layoutVer,
-		expires:   s.now().Add(shelfRetention),
+	s.hubPresentation[key] = presentedHub{
+		ranked:           hub.RankedTop10,
+		hideEpisodeCount: hub.HideEpisodeCount,
+		layoutVer:        layoutVer,
+		expires:          s.now().Add(shelfRetention),
 	}
 }
 
-func (s *Server) presentedHubRanked(ctx context.Context, pr *Request, section int, id string) (bool, bool) {
+func (s *Server) hubPresentationFor(ctx context.Context, pr *Request, section int, id string) (presentedHub, bool) {
 	if id == "" {
-		return false, false
+		return presentedHub{}, false
 	}
 	key := s.emittedHubKey(ctx, pr, id, section)
 	if key == "" {
-		return false, false
+		return presentedHub{}, false
 	}
 	layoutVer := s.pageLayoutFreshness()
 	s.emittedHubMu.Lock()
-	entry, ok := s.hubRanked[key]
+	entry, ok := s.hubPresentation[key]
 	s.emittedHubMu.Unlock()
 	if !ok || entry.layoutVer != layoutVer || !s.now().Before(entry.expires) {
-		return false, false
+		return presentedHub{}, false
 	}
-	return entry.ranked, true
+	return entry, true
 }
 
 func (s *Server) emittedHubKey(ctx context.Context, pr *Request, id string, section int) string {
@@ -1405,8 +1408,11 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			total = prepared.total
 			mc.Metadata = mh.Metadata
 			ranked = mh.RankedTop10
-			if override, ok := s.presentedHubRanked(ctx, pr, hc.section, id); ok {
-				ranked = override
+			if override, ok := s.hubPresentationFor(ctx, pr, hc.section, id); ok {
+				ranked = override.ranked
+				if override.hideEpisodeCount && !q.Has(episodeCountShelfParam) {
+					mc.Metadata = withoutRowEpisodeCounts(mc.Metadata)
+				}
 			}
 		}
 	}

@@ -469,6 +469,11 @@ func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 	// carrying it.
 	if mc, ok := v.(*model.MediaContainer); ok {
 		q := r.URL.Query()
+		if q.Get(episodeCountShelfParam) == "1" && isEpisodeCountShelfLink(r.URL.Path, q.Get("etherHub")) {
+			copy := *mc
+			copy.Metadata = withoutRowEpisodeCounts(mc.Metadata)
+			mc, v = &copy, &copy
+		}
 		if len(mc.Metadata) > 0 && q.Get(wideShelfParam) == "1" && q.Get(rankedShelfParam) != "1" && !plainRankedArtwork(pr) {
 			// A hub's item links carry Wide through refresh and paging. Render
 			// only the response copy, leaving detail and shared artwork intact.

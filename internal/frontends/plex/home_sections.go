@@ -426,14 +426,14 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 				rem := h
 				rem.ID = newID
 				s.rememberHub(ctx, pr, hubSpec{Hub: rem}, hc)
-				s.recordPresentedHubRanked(ctx, pr, sec.ID, newID, mc.Hub[i].RankedTop10)
+				s.recordPresentedHub(ctx, pr, sec.ID, mc.Hub[i])
 				if strings.HasPrefix(mc.Hub[i].Key, "/hubs/items/") {
 					_, query, _ := strings.Cut(mc.Hub[i].Key, "?")
 					if shelfToken(query) == "" {
 						mc.Hub[i].Key = hubItemsKey(rem, hubCtx{section: sec.ID})
 					}
 					values, _ := url.ParseQuery(query)
-					for _, param := range []string{rankedShelfParam, wideShelfParam} {
+					for _, param := range []string{rankedShelfParam, wideShelfParam, episodeCountShelfParam} {
 						if value := values.Get(param); value != "" {
 							mc.Hub[i].Key = shelfPresentationValue(mc.Hub[i].Key, param, value)
 						}
@@ -1055,7 +1055,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 					mh.HubIdentifier = libraryHubID(oldID, sec)
 				}
 				if !composed {
-					s.recordPresentedHubRanked(ctx, pr, sec.ID, mh.HubIdentifier, mh.RankedTop10)
+					s.recordPresentedHub(ctx, pr, sec.ID, mh)
 				}
 				if composed {
 					layoutIDs[mh.HubIdentifier] = oldID
@@ -1341,7 +1341,7 @@ func (s *Server) arrangeScopedHomeRows(ctx context.Context, pr *Request, rows []
 			continue
 		}
 		if sec.ID != 0 {
-			s.recordPresentedHubRanked(ctx, pr, sec.ID, row.HubIdentifier, row.RankedTop10)
+			s.recordPresentedHub(ctx, pr, sec.ID, row)
 		}
 		out = append(out, scopedHomeStyle(row))
 	}

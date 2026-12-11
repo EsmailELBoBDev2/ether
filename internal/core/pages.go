@@ -186,9 +186,10 @@ type RowLook struct {
 	// Card is "" (follows the library), poster, landscape, square or round.
 	Card        string `json:"card,omitempty"`
 	HideWatched bool   `json:"hideWatched,omitempty"`
-	// Numbered and Trailer: nil follows the source.
-	Numbered *bool `json:"numbered,omitempty"`
-	Trailer  *bool `json:"trailer,omitempty"`
+	// Numbered, Trailer and EpisodeCount: nil follows the source.
+	Numbered     *bool `json:"numbered,omitempty"`
+	Trailer      *bool `json:"trailer,omitempty"`
+	EpisodeCount *bool `json:"episodeCount,omitempty"`
 	// SkipRepeats leaves out titles other rows on the page already show.
 	SkipRepeats bool `json:"skipRepeats,omitempty"`
 	// BannerSource applies to the featured banner. Empty follows the default.

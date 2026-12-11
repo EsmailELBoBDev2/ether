@@ -60,6 +60,7 @@ export interface RowLook {
   hideWatched?: boolean;
   numbered?: boolean | null;
   trailer?: boolean | null;
+  episodeCount?: boolean | null;
   skipRepeats?: boolean;
   bannerSource?: "visible-rows" | "first-row";
 }
@@ -248,6 +249,7 @@ export interface RowPresentation {
   trailer?: boolean;
   hideWatched?: boolean;
   surface?: { plugin: string; pluginName?: string; surface: string };
+  hideEpisodeCount?: boolean;
 }
 
 /** A served row in a preview. */

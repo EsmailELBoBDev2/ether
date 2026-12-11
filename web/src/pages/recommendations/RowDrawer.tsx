@@ -1371,7 +1371,7 @@ function LookSection({
         next[k] === null ||
         next[k] === undefined ||
         next[k] === "" ||
-        (next[k] === false && k !== "numbered" && k !== "trailer")
+        (next[k] === false && k !== "numbered" && k !== "trailer" && k !== "episodeCount")
       )
         delete next[k];
     }
@@ -1467,6 +1467,24 @@ function LookSection({
                 onChange={(v) => patch({ trailer: fromTri(v) })}
                 options={[
                   { value: "source", label: t("Follow the source") },
+                  { value: "on", label: t("On") },
+                  { value: "off", label: t("Off") },
+                ]}
+              />
+            </Line>
+          ) : null}
+          {!listen && (experience === "watch" || experience === "") ? (
+            <Line
+              label={t("Episode count")}
+              hint={t("Shows how many episodes a show has on its poster.")}
+            >
+              <Segmented
+                ariaLabel={t("Episode count")}
+                size="sm"
+                value={triState(look.episodeCount)}
+                onChange={(v) => patch({ episodeCount: fromTri(v) })}
+                options={[
+                  { value: "source", label: t("Like the source") },
                   { value: "on", label: t("On") },
                   { value: "off", label: t("Off") },
                 ]}

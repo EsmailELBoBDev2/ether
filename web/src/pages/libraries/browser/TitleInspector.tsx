@@ -38,10 +38,11 @@ import "./catalog.css";
 
 type InspectorTab = "overview" | "episodes" | "calendar" | "releases" | "availability";
 
-/** Where another tab asked the drawer to go: a season, and optionally one episode. */
+/** The selected season and episode, with a separate flag for showing its details. */
 export interface EpisodeFocus {
   season: number;
   key?: string;
+  showDetails?: boolean;
 }
 
 export function TitleInspector({
@@ -122,7 +123,7 @@ export function TitleInspector({
   const active = tabs.some((x) => x.key === tab) ? tab : "overview";
 
   const openEpisode = (e: Pick<ScheduleEpisode, "season" | "key">) => {
-    setFocus({ season: e.season, key: e.key });
+    setFocus({ season: e.season, key: e.key, showDetails: true });
     setTab("episodes");
   };
   const checkEpisode = (e: Pick<ScheduleEpisode, "key">) => {
@@ -297,6 +298,7 @@ export function TitleInspector({
           title={title}
           schedule={schedule}
           focus={focus}
+          onFocusChange={setFocus}
           onCheck={checkEpisode}
           onAddNzb={(e) =>
             setAddingNzb({

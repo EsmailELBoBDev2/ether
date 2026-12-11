@@ -160,12 +160,13 @@ function defaultSeason(s: ShowSchedule | undefined | null): number | null {
   return seasons.length ? seasons[seasons.length - 1]!.season : (s.seasons?.[0]?.season ?? null);
 }
 
-/** Season picker and a compact episode list; rows expand for synopsis and sources. */
+/** Season picker and a compact episode list; rows open a drawer for synopsis and sources. */
 export function TitleEpisodes({
   arr,
   title,
   schedule,
   focus,
+  onFocusChange,
   onCheck,
   onEdit,
   onAddNzb,
@@ -174,12 +175,12 @@ export function TitleEpisodes({
   title: TitleDetail;
   schedule: AsyncState<ShowSchedule | null>;
   focus: EpisodeFocus | null;
+  onFocusChange: (focus: EpisodeFocus) => void;
   onCheck: (e: ScheduleEpisode) => void;
   onEdit: (e: ScheduleEpisode) => void;
   onAddNzb?: (e: ScheduleEpisode) => void;
 }) {
-  const [picked, setPicked] = useState<number | null>(null);
-  const season = picked ?? focus?.season ?? defaultSeason(schedule.data);
+  const season = focus?.season ?? defaultSeason(schedule.data);
   // Newest first, the way people browse a long-running show; specials last.
   const seasons = [...(schedule.data?.seasons ?? [])].sort((a, b) =>
     a.season === 0 ? 1 : b.season === 0 ? -1 : b.season - a.season,
@@ -197,7 +198,6 @@ export function TitleEpisodes({
         : titleScheduleApi.season(title.key, season, signal),
     [title.key, season],
   );
-  const [open, setOpen] = useState<string | null>(focus?.key ?? null);
   const [menuEpisode, setMenuEpisode] = useState<string | null>(null);
   const [pinningSeason, setPinningSeason] = useState(false);
   const focused = useRef<HTMLLIElement>(null);
@@ -237,10 +237,7 @@ export function TitleEpisodes({
               role="tab"
               aria-selected={s.season === season}
               className={cn("catalog-season", s.season === season && "is-active")}
-              onClick={() => {
-                setPicked(s.season);
-                setOpen(null);
-              }}
+              onClick={() => onFocusChange({ season: s.season })}
             >
               <span>
                 {s.season === 0 ? t("Specials") : t("Season {number}", { number: s.season })}
@@ -314,7 +311,11 @@ export function TitleEpisodes({
               title.manualType === "show" && e.aired && !e.airDate
                 ? "aired"
                 : episodeState(e, today);
-            const selected = open === e.key;
+            const selected = focus?.showDetails && focus.key === e.key;
+            const closeDetails = () => {
+              setMenuEpisode(null);
+              onFocusChange({ season: e.season, key: e.key });
+            };
             const epMenuOpen = menuEpisode === e.key;
             return (
               <li
@@ -326,7 +327,7 @@ export function TitleEpisodes({
                   type="button"
                   className="catalog-episode-row"
                   aria-haspopup="dialog"
-                  onClick={() => setOpen(e.key)}
+                  onClick={() => onFocusChange({ season: e.season, key: e.key, showDetails: true })}
                 >
                   <span className="catalog-episode-num">{e.episode}</span>
                   <span className="min-w-0 flex-1">
@@ -348,7 +349,7 @@ export function TitleEpisodes({
                     stacked
                     title={e.title}
                     description={shortCode(e)}
-                    onClose={() => setOpen(null)}
+                    onClose={closeDetails}
                   >
                     <div className="catalog-episode-detail">
                       {e.still ? (
@@ -394,7 +395,7 @@ export function TitleEpisodes({
                           size="sm"
                           variant="outline"
                           onClick={() => {
-                            setOpen(null);
+                            closeDetails();
                             onEdit(e);
                           }}
                         >
@@ -405,7 +406,7 @@ export function TitleEpisodes({
                             size="sm"
                             variant="outline"
                             onClick={() => {
-                              setOpen(null);
+                              closeDetails();
                               onCheck(e);
                             }}
                           >
@@ -440,8 +441,7 @@ export function TitleEpisodes({
                                 size="sm"
                                 className="justify-start"
                                 onClick={() => {
-                                  setMenuEpisode(null);
-                                  setOpen(null);
+                                  closeDetails();
                                   onAddNzb(e);
                                 }}
                               >

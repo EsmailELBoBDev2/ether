@@ -1355,6 +1355,20 @@ func hlsMuxArgs(s runSpec) []string {
 	start, segDir := s.StartSeg, s.Dir
 	if s.ChunkDir != "" {
 		segDur, start, segDir = s.chunkCut(), 0, s.ChunkDir
+		if container == ContainerFMP4 && len(s.KeyTimes) > 0 {
+			// FFmpeg measures from the first encoded frame, while the
+			// planned cuts are on the title clock. At resume, rounding to
+			// frames can put a forced keyframe just short of hls_time.
+			// Leave room for that rounding so the private muxer can cut
+			// there and the collector can fill every public segment.
+			first := s.KeyTimes[0]
+			if len(inputTimestampArgs(s)) != 0 {
+				first -= s.Start
+			}
+			if first > 0 {
+				segDur = min(segDur, max(time.Millisecond, first/2))
+			}
+		}
 	}
 	args := []string{
 		"-avoid_negative_ts", "disabled",
@@ -1994,6 +2008,11 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		}
 	case "libx265":
 		params := "log-level=error"
+		if s.Decision.Container == ContainerFMP4 && s.ChunkDir != "" && len(s.KeyTimes) > 0 {
+			// An ordinary forced I-frame near a scene cut need not be an
+			// IDR. The HLS muxer needs a marked keyframe at each planned cut.
+			e = append(e, "-forced-idr", "1")
+		}
 		if s.AdaptiveHLS {
 			params += ":open-gop=0:high-tier=0"
 			if s.LowLatencyHEVC {

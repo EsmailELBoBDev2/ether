@@ -63,7 +63,14 @@ func (s *cacheStore) save(ctx context.Context, idx Index, rawJSON []byte, sig st
 		return nil
 	}
 	unix := fetchedAt.Unix()
-	tx, err := s.db.BeginTx(ctx, nil)
+	// Shutdown cancels the catalogue refresh and waits for it to return.
+	// Keep the connection checked out until any automatic rollback finishes.
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

@@ -522,6 +522,17 @@ func (s *Server) playlistMetadata(ctx context.Context, pl *frontend.Playlist, om
 	return s.playlistMetadataOfType(ctx, pl, s.playlistType(ctx, pl), s.playlistRuntimeRows(ctx, pl.Items), omitState...)
 }
 
+func playlistComposite(pl *frontend.Playlist) string {
+	stamp := unixOrZero(pl.UpdatedAt)
+	if pl.PosterTag != "" {
+		stamp = pl.UpdatedAt.UnixNano()
+	}
+	if stamp <= 0 {
+		stamp = 1
+	}
+	return "/playlists/" + pl.Key.String() + "/composite/" + strconv.FormatInt(stamp, 10)
+}
+
 func (s *Server) playlistMetadataOfType(ctx context.Context, pl *frontend.Playlist, playlistType string, known map[frontend.RatingKey]frontend.Title, omitState ...bool) model.Metadata {
 	rk := pl.Key.String()
 	count := len(pl.Items)
@@ -532,10 +543,7 @@ func (s *Server) playlistMetadataOfType(ctx context.Context, pl *frontend.Playli
 			count = total
 		}
 	}
-	stamp := unixOrZero(pl.UpdatedAt)
-	if stamp == 0 {
-		stamp = 1
-	}
+
 	m := model.Metadata{
 		RatingKey:    rk,
 		Key:          "/playlists/" + rk + "/items",
@@ -546,7 +554,7 @@ func (s *Server) playlistMetadataOfType(ctx context.Context, pl *frontend.Playli
 		Summary:      pl.Summary,
 		Smart:        model.Ptr(pl.Smart),
 		PlaylistType: playlistType,
-		Composite:    "/playlists/" + rk + "/composite/" + strconv.FormatInt(stamp, 10),
+		Composite:    playlistComposite(pl),
 		LeafCount:    model.Ptr(count),
 		AddedAt:      unixOrZero(pl.AddedAt),
 		UpdatedAt:    unixOrZero(pl.UpdatedAt),
@@ -557,7 +565,9 @@ func (s *Server) playlistMetadataOfType(ctx context.Context, pl *frontend.Playli
 	if m.AddedAt == 0 {
 		m.AddedAt = unixOrZero(pl.UpdatedAt)
 	}
-	if count == 0 {
+	if pl.PosterTag != "" {
+		m.Thumb = playlistPosterPath(pl.Key, pl.PosterTag)
+	} else if count == 0 {
 		m.Composite = ""
 	}
 	if pl.Smart {
@@ -838,8 +848,8 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 		storedOnly := len(titles) > 0 && titles[0].Type == frontend.TypeEpisode
 		sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
 		mc.Metadata = s.renderTitles(ctx, pr, titles, renderOpts{media: true, storedOnly: storedOnly, availabilityInSQL: sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL()})
-		if total > 0 {
-			mc.Composite = "/playlists/" + pl.Key.String() + "/composite/" + strconv.FormatInt(unixOrZero(pl.UpdatedAt), 10)
+		if total > 0 || pl.PosterTag != "" {
+			mc.Composite = playlistComposite(pl)
 		}
 		for _, md := range mc.Metadata {
 			mc.Duration += md.Duration / 1000
@@ -870,8 +880,8 @@ func (s *Server) handlePlaylistItems(w http.ResponseWriter, r *http.Request) {
 	}
 	total := page.total
 	mc := &model.MediaContainer{RatingKey: pl.Key.String(), Key: "/playlists/" + pl.Key.String() + "/items", Title1: pl.Title, PlaylistType: page.playlistType, Smart: model.Ptr(pl.Smart), LeafCount: model.Ptr(total), Metadata: page.rows}
-	if total > 0 {
-		mc.Composite = "/playlists/" + pl.Key.String() + "/composite/" + strconv.FormatInt(unixOrZero(pl.UpdatedAt), 10)
+	if total > 0 || pl.PosterTag != "" {
+		mc.Composite = playlistComposite(pl)
 	}
 	mc.Duration = page.durationSec
 	if q.Get("includeMeta") == "1" {

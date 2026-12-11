@@ -635,6 +635,7 @@ type Playlist struct {
 	UserID    int64     `json:"userId"`
 	Title     string    `json:"title"`
 	TitleSort string    `json:"-"`
+	PosterTag string    `json:"-"`
 	Smart     bool      `json:"smart"`
 	SmartURI  string    `json:"-"`
 	Audio     bool      `json:"-"` // derived from viewer-visible members

@@ -648,8 +648,8 @@ func (s *Server) writeSmartPlaylistItems(w http.ResponseWriter, r *http.Request,
 	sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
 	rows := s.renderTitles(ctx, pr, titles, renderOpts{media: true, storedOnly: storedOnly, availabilityInSQL: sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL()})
 	mc := &model.MediaContainer{RatingKey: pl.Key.String(), Title1: pl.Title, PlaylistType: "video", Smart: model.Ptr(true), LeafCount: model.Ptr(total), Metadata: rows, Size: len(rows)}
-	if total > 0 {
-		mc.Composite = "/playlists/" + pl.Key.String() + "/composite/" + strconv.FormatInt(unixOrZero(pl.UpdatedAt), 10)
+	if total > 0 || pl.PosterTag != "" {
+		mc.Composite = playlistComposite(pl)
 	}
 	for _, md := range rows {
 		mc.Duration += md.Duration / 1000

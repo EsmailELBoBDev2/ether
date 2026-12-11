@@ -234,7 +234,6 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		} else {
 			ps, err = open(openCtx, targetSelector)
 		}
-
 	}
 	if err != nil {
 		switch {
@@ -256,9 +255,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	if ps == nil {
 		return frontend.PlayPlan{}, core.ErrVersionUnavailable
 	}
-	matches := ps.SourceReleaseID() == targetSelector ||
-		core.IsExplicitVersionSlotSelector(targetSelector) && ps.Resolution.MatchesVersion(targetSelector)
-	if exact && !matches {
+	if exact && !ps.Resolution.MatchesVersion(targetSelector) {
 		if !existed || previous == nil || previous.ID != ps.ID {
 			if ps.ID != s.playID {
 				b.deps.Playback.Stop(ps.ID)

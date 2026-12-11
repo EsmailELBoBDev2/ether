@@ -178,6 +178,9 @@ func entryMatchesSpecType(sp core.CollectionSpec, e *entry, sections map[int]cor
 	if e == nil {
 		return false
 	}
+	if sp.WatchOrder {
+		return e.key.Kind() == core.KindMovie || e.key.Kind() == core.KindEpisode
+	}
 	kind := e.effectiveKind()
 	if canonical, ok := canonicalPluginMediaType(sp.MediaType); ok {
 		return string(kind) == canonical

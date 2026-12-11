@@ -21,7 +21,7 @@ func (s *Service) WatchOrderNext(ctx context.Context, viewer *core.Viewer, from 
 	}
 	visible := func(key core.RatingKey) *core.Title {
 		title, err := s.d.CachedGet(ctx, key)
-		if err != nil || title == nil || title.Released.After(s.now()) || !s.d.Visibility.Visible(ctx, viewer, title) {
+		if err != nil || title == nil || title.Released.After(s.d.Now()) || !s.d.Visibility.Visible(ctx, viewer, title) {
 			return nil
 		}
 		return title

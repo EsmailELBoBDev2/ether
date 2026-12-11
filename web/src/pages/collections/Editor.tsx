@@ -80,6 +80,7 @@ import {
 } from "../../lib/rules";
 import { confirmCollectionDeletion } from "./bulk";
 import { BuildPanel } from "./BuildPanel";
+import { WatchOrderEditor } from "./WatchOrderEditor";
 import { DescribeDialog } from "./DescribeDialog";
 import { isBlankCollectionSpec, newCollectionHref, studioBackLink } from "./links";
 import { ArtworkPanel, ArtworkPreview, SchedulePanel, UsedOnPanel } from "./SettingsPanels";
@@ -994,6 +995,24 @@ export default function CollectionEditor() {
                 {t("Choose which titles to include or leave out.")}
               </span>
             </Button>
+            <Button
+              variant="outline"
+              className="h-auto min-h-16 gap-2 py-3"
+              onClick={() => {
+                setBuildChosen(true);
+                update({
+                  watchOrder: true,
+                  mediaType: "mixed",
+                  contentScope: ["movie", "show"],
+                  sources: [{ kind: "titles", keys: [] }],
+                  sort: "source",
+                  sortDesc: false,
+                  limit: 0,
+                });
+              }}
+            >
+              <ListPlus size={17} /> {t("Watch order")}
+            </Button>
           </div>
         </div>
       )}
@@ -1029,7 +1048,7 @@ export default function CollectionEditor() {
         </div>
       ) : null}
 
-      {!summary && !wide && !choosingStart ? (
+      {!spec.watchOrder && !summary && !wide && !choosingStart ? (
         <div className="shrink-0 border-b border-border bg-surface px-3 py-2">
           <Segmented
             ariaLabel={t("Show")}
@@ -1049,11 +1068,11 @@ export default function CollectionEditor() {
       ) : null}
 
       <div className="flex min-h-0 flex-1">
-        {showEdit && (!choosingStart || tab !== "build") ? (
+        {(spec.watchOrder || showEdit) && (!choosingStart || tab !== "build") ? (
           <aside
             className={cn(
               "app-scroll min-h-0 overflow-y-auto bg-surface",
-              wide ? "w-1/3 shrink-0 border-r border-border" : "w-full",
+              wide && !spec.watchOrder ? "w-1/3 shrink-0 border-r border-border" : "w-full",
             )}
             aria-label={t("Collection editor")}
           >
@@ -1068,7 +1087,7 @@ export default function CollectionEditor() {
                   { key: "used", label: t("Where it shows") },
                 ]}
               />
-              {tab === "build" && !choosingStart && (
+              {tab === "build" && !choosingStart && !spec.watchOrder && (
                 <nav
                   aria-label={t("Jump to a section")}
                   className="flex flex-wrap gap-x-3 gap-y-1 py-2 text-xs font-medium"
@@ -1095,7 +1114,12 @@ export default function CollectionEditor() {
               )}
             </div>
             <div className="min-w-0 p-3 sm:p-5">
-              {tab === "build" && !choosingStart ? (
+              {tab === "build" && spec.watchOrder ? (
+                <WatchOrderEditor
+                  keys={spec.sources[0]?.kind === "titles" ? (spec.sources[0].keys ?? []) : []}
+                  onChange={(keys) => update({ sources: [{ kind: "titles", keys }] })}
+                />
+              ) : tab === "build" && !choosingStart ? (
                 <div className="space-y-6">
                   <BuildPanel
                     spec={spec}
@@ -1180,7 +1204,7 @@ export default function CollectionEditor() {
                 ))}
             </div>
           </section>
-        ) : showPreview && (!choosingStart || tab !== "build") ? (
+        ) : !spec.watchOrder && showPreview && (!choosingStart || tab !== "build") ? (
           <section
             className="app-scroll min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg-subtle"
             aria-label={t("Live preview")}

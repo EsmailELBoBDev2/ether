@@ -663,6 +663,7 @@ export function TitleSearch({
   placeholder = t("Search the catalogue…"),
   label,
   disabled,
+  searchAction,
 }: {
   onPick: (title: TitleCard) => void;
   type?: string;
@@ -677,6 +678,7 @@ export function TitleSearch({
   label?: string;
   placeholder?: string;
   disabled?: boolean;
+  searchAction?: React.ReactNode;
 }) {
   const resolvedAction: TitleSearchAction = action ?? (excludeKeys ? "add" : "select");
   const [q, setQ] = useState("");
@@ -738,20 +740,23 @@ export function TitleSearch({
         : t("Select title");
   return (
     <div className="space-y-2">
-      <div className="relative">
-        <Search
-          size={14}
-          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
-          aria-hidden
-        />
-        <Input
-          className="pl-8"
-          value={q}
-          disabled={disabled}
-          onChange={(e) => setQ(e.currentTarget.value)}
-          placeholder={placeholder}
-          aria-label={label ?? t("Search titles")}
-        />
+      <div className="flex items-center gap-2">
+        <div className="relative min-w-0 flex-1">
+          <Search
+            size={14}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
+            aria-hidden
+          />
+          <Input
+            className="pl-8"
+            value={q}
+            disabled={disabled}
+            onChange={(e) => setQ(e.currentTarget.value)}
+            placeholder={placeholder}
+            aria-label={label ?? t("Search titles")}
+          />
+        </div>
+        {searchAction}
       </div>
       {loading ? <p className="text-xs text-fg-muted">{t("Searching…")}</p> : null}
       {error ? <p className="text-xs text-danger">{error}</p> : null}

@@ -248,6 +248,7 @@ func (s *Service) UpdateSpecFromAddonSync(ctx context.Context, id string, mutate
 // existing built members.
 func membershipSpecEqual(a, b core.CollectionSpec) bool {
 	type key struct {
+		WatchOrder    bool
 		ContentScope  []string
 		MediaType     string                  `json:"mediaType"`
 		Sources       []core.CollectionSource `json:"sources"`
@@ -264,6 +265,7 @@ func membershipSpecEqual(a, b core.CollectionSpec) bool {
 	}
 	makeKey := func(sp core.CollectionSpec) key {
 		k := key{
+			WatchOrder:    sp.WatchOrder,
 			ContentScope:  sp.ContentScope,
 			MediaType:     sp.MediaType,
 			Sources:       sp.Sources,

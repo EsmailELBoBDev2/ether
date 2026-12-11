@@ -372,7 +372,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 			continue
 		}
 		if c.e.released == 0 {
-			if !c.e.key.IsPluginKey() || sp.ReleaseMode == "upcoming" {
+			if (!sp.WatchOrder && !c.e.key.IsPluginKey()) || sp.ReleaseMode == "upcoming" {
 				continue
 			}
 		} else if (sp.ReleaseMode == "upcoming" && c.e.released <= nowUnix) ||

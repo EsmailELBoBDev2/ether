@@ -193,6 +193,7 @@ export type CollectionOrder =
   "existing" | "alphabetical" | "newest" | "updated" | "size" | "custom";
 
 export interface CollectionSpec {
+  watchOrder?: boolean;
   sortTitle?: string;
   favorite?: boolean;
   updates?: "viewer" | "live";

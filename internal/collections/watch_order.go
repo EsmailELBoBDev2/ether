@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -58,19 +59,23 @@ func validateWatchOrder(ve *ValidationError, spec *core.CollectionSpec) {
 		spec.MediaType != MediaMixed || !slices.Equal(spec.ContentScope, []string{MediaMovie, MediaShow}) ||
 		spec.Sort != "source" || spec.SortDesc || spec.Limit != 0 || spec.Rotate != nil ||
 		len(spec.Rules)+len(spec.Exclude) != 0 || spec.RankedTop10 || spec.LocalOnly {
-		ve.add("watchOrder", "Use one list of hand-picked titles in your order.")
+		ve.add("watchOrder", extend.T("Use one list of hand-picked titles in your order.").Source)
 		return
 	}
 	keys := spec.Sources[0].Keys
-	if len(keys) == 0 || len(keys) > maxMembers {
-		ve.add("sources[0].keys", "Pick at least one title.")
+	if len(keys) == 0 {
+		ve.add("sources[0].keys", extend.T("Add at least one title.").Source)
+		return
+	}
+	if len(keys) > maxMembers {
+		ve.add("sources[0].keys", extend.T("This list has too many titles.").Source)
 		return
 	}
 	seen := make(map[core.RatingKey]bool, len(keys))
 	for _, raw := range keys {
 		key, err := core.ParseRatingKey(raw)
 		if err != nil || raw != key.String() || (key.Kind() != core.KindMovie && key.Kind() != core.KindEpisode) || seen[key] {
-			ve.add("sources[0].keys", "Pick each movie or episode only once.")
+			ve.add("sources[0].keys", extend.T("Pick each movie or episode only once.").Source)
 			return
 		}
 		seen[key] = true

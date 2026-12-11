@@ -28,6 +28,8 @@ type Occurrence struct {
 	Title  *TitleRef
 	// Play counts this occurrence as one affected Play.
 	Play bool
+	// attemptID identifies a single Play even when several requests fail.
+	attemptID string
 	// Correlate are values (session id, indexer name, title key) whose log
 	// lines belong to this occurrence.
 	Correlate []string
@@ -160,6 +162,7 @@ var rules = map[string]rule{
 		if p.str("sessionId") == "" && p.str("playId") == "" {
 			// "Never started" in Activity › History.
 			o.Type = TypePlaybackNeverStarted
+			o.attemptID = cmp.Or(ev.Meta.PlaybackAttemptID, ev.ID)
 		}
 		o.Subject = deviceSubject(dev)
 		o.Text = fmt.Sprintf("%s couldn't play %s: %s", o.Subject.Name, titleName(o.Title), cmp.Or(p.str("reason"), "the stream stopped"))

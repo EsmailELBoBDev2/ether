@@ -24,6 +24,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -50,6 +51,7 @@ const (
 
 // KindCatalogDeps configures a KindCatalog adapter.
 type KindCatalogDeps struct {
+	Background      *lifecycle.Group
 	ScheduleNow     func() time.Time
 	TitleInLibrary  func(context.Context, core.Library, core.RatingKey) (bool, error)
 	TitlesInLibrary func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
@@ -92,6 +94,8 @@ type liveSearchMemo struct {
 // experience.PluginLibraries so client surfaces read exclusively from the
 // local store on browse, detail, children and facet paths.
 type KindCatalog struct {
+	background      *lifecycle.Group
+	expansionQueue  deferredExpansions
 	scheduleNow     func() time.Time
 	hostKindsMu     sync.RWMutex
 	hostKinds       map[string]*HostKind
@@ -146,6 +150,7 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 		timeout = defaultLiveSearchTimeout
 	}
 	c := &KindCatalog{
+		background:        deps.Background,
 		scheduleNow:       deps.ScheduleNow,
 		syncCtx:           syncCtx,
 		titleInLibrary:    deps.TitleInLibrary,
@@ -2566,13 +2571,24 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 		if aiSearch {
 			bgWait = plugins.AISearchRouteDeadline
 		}
-		callCtx, cancel := context.WithTimeout(c.syncCtx, bgWait)
+		parent, done, admitted := c.background.Enter(c.syncCtx)
+		if !admitted {
+			if detached {
+				<-sem
+			}
+			c.liveMu.Unlock()
+			return nil
+		}
+		callCtx, cancel := context.WithTimeout(parent, bgWait)
 		call = &liveSearchCall{done: make(chan struct{}), running: make(chan struct{}), started: time.Now(), ctx: callCtx, cancel: cancel}
 		c.liveCalls[sfKey] = call
 		if detached {
 			close(call.running)
 		}
-		go c.execLiveSearch(sfKey, sem, rec, query, limit, viewerID, call, detached)
+		go func() {
+			defer done()
+			c.execLiveSearch(sfKey, sem, rec, query, limit, viewerID, call, detached)
+		}()
 	}
 	if superseded == nil {
 		call.pinned = true

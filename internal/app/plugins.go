@@ -116,6 +116,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		schedules.close()
 	})
 	mgr, err := plugins.New(plugins.Deps{
+		Background:                        &a.background,
 		OnRecordsChanged:                  schedules.refresh,
 		ScheduleManifestRefreshExternally: true,
 		OperatorPolicy:                    a.cfg.OperatorPolicy(),
@@ -515,6 +516,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	blobs := a.mediaFiles
 
 	kindCatalog := adapters.AttachKindCatalog(runCtx, adapters.KindCatalogDeps{
+		Background:  &a.background,
 		ScheduleNow: schedules.localNow,
 		TitleInLibrary: func(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
 			if lib.IsPluginBacked() {

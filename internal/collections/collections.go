@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/contentrating"
-	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -39,6 +38,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/httpclient"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 )
 
 var (
@@ -56,23 +56,24 @@ type TitleUpserter interface {
 // Service is the collection engine.
 type Service struct {
 	background *lifecycle.Group
-	db         *sql.DB
-	mirror     *catalog.Mirror
-	cat        core.Catalog
-	log        *slog.Logger
-	now        func() time.Time
-	upserter   TitleUpserter
-	api        *tmdbAPI
-	names      *nameResolver
-	idx        *index
-	web        *webClient
-	bases      ExternalBases
-	anime      animeIDCache
-	depsMu     sync.RWMutex
-	state      core.State
-	auth       core.Auth
-	chat       Chatter
-	plugins    PluginCatalog
+
+	db       *sql.DB
+	mirror   *catalog.Mirror
+	cat      core.Catalog
+	log      *slog.Logger
+	now      func() time.Time
+	upserter TitleUpserter
+	api      *tmdbAPI
+	names    *nameResolver
+	idx      *index
+	web      *webClient
+	bases    ExternalBases
+	anime    animeIDCache
+	depsMu   sync.RWMutex
+	state    core.State
+	auth     core.Auth
+	chat     Chatter
+	plugins  PluginCatalog
 	// Ephemeral vibe-search collections (vibe_ephemeral.go).
 	describeMu                sync.Mutex
 	describeJobs              map[string]*describeJob

@@ -490,9 +490,14 @@ type candidateCheck struct {
 	finished         time.Time                        // when result was set; read only after done closes
 	retrySpeculative func(context.Context) validation // foreground may admit work speculation refused
 	shortLocalProbe  bool
+	startNow         chan struct{} // normal validation can advance a delayed hedge
 }
 
 func (c *candidateCheck) wait(ctx context.Context) validation {
+	select {
+	case c.startNow <- struct{}{}:
+	default:
+	}
 	select {
 	case <-c.done:
 		localProbeExpired := c.shortLocalProbe && ctx.Err() == nil &&
@@ -540,23 +545,42 @@ type candidateChecks struct {
 }
 
 func (c *candidateChecks) start(ctx context.Context, s *Service, rel core.Release) *candidateCheck {
+	return c.startAfter(ctx, s, rel, 0)
+}
+
+func (c *candidateChecks) startAfter(ctx context.Context, s *Service, rel core.Release, delay time.Duration) *candidateCheck {
 	budget := candidateBudget
 	if rel.GrantedLocalFile() {
 		budget = core.LocalFileProbeTimeout(ctx)
 	} else if !core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) {
 		budget = finalCandidateBudget
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget+delay)
 	stop := context.AfterFunc(s.bgCtx, cancel)
 	f := &candidateCheck{
 		started: time.Now(), done: make(chan struct{}), cancel: cancel,
 		shortLocalProbe: rel.GrantedLocalFile() && core.IsBackgroundFileProbe(ctx),
+	}
+	if delay > 0 {
+		f.startNow = make(chan struct{}, 1)
 	}
 	c.all = append(c.all, f)
 	go func() {
 		defer close(f.done)
 		defer cancel()
 		defer stop()
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				f.result = validation{err: ctx.Err()}
+				f.finished = time.Now()
+				return
+			case <-timer.C:
+			case <-f.startNow:
+			}
+		}
 		f.result = s.validateOne(ctx, rel)
 		f.finished = time.Now()
 	}()

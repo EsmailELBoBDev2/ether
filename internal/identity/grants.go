@@ -249,6 +249,9 @@ func (g *Grants) SignInWithGrant(ctx context.Context, surface, username, credent
 	if !g.viewerMatchesUsername(ctx, viewer, username) {
 		return "", core.ErrUnauthorized
 	}
+	if err := g.RecheckSignIn(ctx, viewer.ID); err != nil {
+		return "", err
+	}
 	var stored core.Device
 	err = g.db.QueryRowContext(ctx, `SELECT device_id,client,product,version FROM identity_grants WHERE hash=? AND surface=? AND revoked=0`, hash, surface).Scan(&stored.ID, &stored.Client, &stored.Product, &stored.Version)
 	if err != nil {

@@ -1,8 +1,4 @@
-import type {
-  SignInIdentity,
-  SignInLookupRequest,
-  SignInVerifyRequest,
-} from "./types.ts";
+import type { SignInIdentity, SignInLookupRequest, SignInVerifyRequest } from "./types.ts";
 import type {
   ActionRequest,
   ActionResponse,
@@ -133,14 +129,8 @@ export interface PluginContext<S = Record<string, unknown>> {
 }
 
 export interface PluginRoutes<S = Record<string, unknown>> {
-  catalog?: (
-    req: CatalogRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<CatalogResponse>;
-  meta?: (
-    req: MetaRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MetaResponse>;
+  catalog?: (req: CatalogRequest, ctx: PluginContext<S>) => MaybePromise<CatalogResponse>;
+  meta?: (req: MetaRequest, ctx: PluginContext<S>) => MaybePromise<MetaResponse>;
   signInVerify?: (
     req: SignInVerifyRequest,
     ctx: PluginContext<S>,
@@ -149,130 +139,42 @@ export interface PluginRoutes<S = Record<string, unknown>> {
     req: SignInLookupRequest,
     ctx: PluginContext<S>,
   ) => MaybePromise<SignInIdentity>;
-  metadataResolve?: (
-    req: MetadataResolveRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MetadataResolveResponse>;
-  metadataLookup?: (
-    req: MetadataLookupRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MetadataLookupResponse>;
-  metadataFind?: (
-    req: MetadataFindRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MetadataFindResponse>;
-  metadataSearch?: (
-    req: MetadataSearchRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MetadataSearchResponse>;
-  metadataSeasons?: (
-    req: MetadataSeasonsRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MetadataSeasonsResponse>;
-  metadataEpisodes?: (
-    req: MetadataEpisodesRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MetadataEpisodesResponse>;
-  metadataEpisodeOrders?: (
-    req: MetadataEpisodeOrdersRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MetadataEpisodeOrdersResponse>;
-  metadataImages?: (
-    req: MetadataImagesRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MetadataImagesResponse>;
-  metadataPerson?: (
-    req: MetadataPersonRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MetadataPersonResponse>;
-  metadataLists?: (
-    req: MetadataListsRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MetadataListsResponse>;
-  stream?: (
-    req: StreamRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<StreamResponse>;
-  openStream?: (
-    req: OpenStreamRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<OpenStreamResponse>;
-  fileCoverage?: (
-    req: FileCoverageRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<FileCoverageResponse>;
-  sourceSearch?: (
-    req: SourceSearchRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<SourceSearchResponse>;
-  releaseFiles?: (
-    req: ReleaseFilesRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<ReleaseFilesResponse>;
-  subtitles?: (
-    req: SubtitlesRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<SubtitlesResponse>;
-  subtitlesDownload?: (
-    req: { id: string; lang: string; format: string },
-    ctx: PluginContext<S>,
-  ) => MaybePromise<{
-    format: string;
-    encoding: "utf8" | "base64";
-    data: string;
-  }>;
-  markers?: (
-    req: MarkersRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<MarkersResponse>;
-  debridCacheHints?: (
-    req: DebridCacheHintsRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<DebridCacheHintsResponse>;
+  metadataResolve?: (req: MetadataResolveRequest, ctx: PluginContext<S>) => MaybePromise<MetadataResolveResponse>;
+  metadataLookup?: (req: MetadataLookupRequest, ctx: PluginContext<S>) => MaybePromise<MetadataLookupResponse>;
+  metadataFind?: (req: MetadataFindRequest, ctx: PluginContext<S>) => MaybePromise<MetadataFindResponse>;
+  metadataSearch?: (req: MetadataSearchRequest, ctx: PluginContext<S>) => MaybePromise<MetadataSearchResponse>;
+  metadataSeasons?: (req: MetadataSeasonsRequest, ctx: PluginContext<S>) => MaybePromise<MetadataSeasonsResponse>;
+  metadataEpisodes?: (req: MetadataEpisodesRequest, ctx: PluginContext<S>) => MaybePromise<MetadataEpisodesResponse>;
+  metadataEpisodeOrders?: (req: MetadataEpisodeOrdersRequest, ctx: PluginContext<S>) => MaybePromise<MetadataEpisodeOrdersResponse>;
+  metadataImages?: (req: MetadataImagesRequest, ctx: PluginContext<S>) => MaybePromise<MetadataImagesResponse>;
+  metadataPerson?: (req: MetadataPersonRequest, ctx: PluginContext<S>) => MaybePromise<MetadataPersonResponse>;
+  metadataLists?: (req: MetadataListsRequest, ctx: PluginContext<S>) => MaybePromise<MetadataListsResponse>;
+  stream?: (req: StreamRequest, ctx: PluginContext<S>) => MaybePromise<StreamResponse>;
+  openStream?: (req: OpenStreamRequest, ctx: PluginContext<S>) => MaybePromise<OpenStreamResponse>;
+  fileCoverage?: (req: FileCoverageRequest, ctx: PluginContext<S>) => MaybePromise<FileCoverageResponse>;
+  sourceSearch?: (req: SourceSearchRequest, ctx: PluginContext<S>) => MaybePromise<SourceSearchResponse>;
+  releaseFiles?: (req: ReleaseFilesRequest, ctx: PluginContext<S>) => MaybePromise<ReleaseFilesResponse>;
+  subtitles?: (req: SubtitlesRequest, ctx: PluginContext<S>) => MaybePromise<SubtitlesResponse>;
+  subtitlesDownload?: (req: { id: string; lang: string; format: string }, ctx: PluginContext<S>) => MaybePromise<{ format: string; encoding: "utf8" | "base64"; data: string }>;
+  markers?: (req: MarkersRequest, ctx: PluginContext<S>) => MaybePromise<MarkersResponse>;
+  debridCacheHints?: (req: DebridCacheHintsRequest, ctx: PluginContext<S>) => MaybePromise<DebridCacheHintsResponse>;
   channels?: (ctx: PluginContext<S>) => MaybePromise<ChannelsResponse>;
-  guide?: (
-    req: GuideRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<GuideResponse>;
-  configure?: (
-    settings: S,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<ConfigureResponse | void>;
+  guide?: (req: GuideRequest, ctx: PluginContext<S>) => MaybePromise<GuideResponse>;
+  configure?: (settings: S, ctx: PluginContext<S>) => MaybePromise<ConfigureResponse | void>;
   test?: (ctx: PluginContext<S>) => MaybePromise<TestResponse>;
-  options?: (
-    field: string,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<FieldOption[]>;
+  options?: (field: string, ctx: PluginContext<S>) => MaybePromise<FieldOption[]>;
   health?: (ctx: PluginContext<S>) => MaybePromise<HealthResponse>;
-  notify?: (
-    req: NotifyRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<NotifyResponse>;
-  event?: (
-    events: EtherEvent[],
-    ctx: PluginContext<S>,
-  ) => MaybePromise<EventResponse | void>;
+  notify?: (req: NotifyRequest, ctx: PluginContext<S>) => MaybePromise<NotifyResponse>;
+  event?: (events: EtherEvent[], ctx: PluginContext<S>) => MaybePromise<EventResponse | void>;
   flowAction?: (
     req: FlowActionRequest,
     ctx: PluginContext<S>,
   ) => MaybePromise<FlowActionResponse>;
-  view?: (
-    req: ViewRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<ViewResponse>;
-  action?: (
-    req: ActionRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<ActionResponse>;
-  tool?: (
-    req: ToolRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<ToolResponse>;
+  view?: (req: ViewRequest, ctx: PluginContext<S>) => MaybePromise<ViewResponse>;
+  action?: (req: ActionRequest, ctx: PluginContext<S>) => MaybePromise<ActionResponse>;
+  tool?: (req: ToolRequest, ctx: PluginContext<S>) => MaybePromise<ToolResponse>;
   job?: (req: JobRequest, ctx: PluginContext<S>) => MaybePromise<JobResponse>;
-  file?: (
-    req: FileRequest,
-    ctx: PluginContext<S>,
-  ) => MaybePromise<FileRangeResponse>;
+  file?: (req: FileRequest, ctx: PluginContext<S>) => MaybePromise<FileRangeResponse>;
   rankKey?: RankKeyFn<S>;
   condMatch?: CondMatchFn;
 }
@@ -291,18 +193,11 @@ export interface PluginInstance<S = Record<string, unknown>> {
   readonly manifest: Manifest;
   readonly routes: PluginRoutes<S>;
   getSettings(): S;
-  setSettings(incoming: Record<string, unknown>): {
-    settings: S;
-    errors: Record<string, string>;
-  };
+  setSettings(incoming: Record<string, unknown>): { settings: S; errors: Record<string, string> };
   handle(req: RawRequest): MaybePromise<RawResponse>;
   dispatch(req: RawRequest): Promise<RawResponse>;
   rank_key(candidate: CandidateFacts, config?: S): number;
-  cond_match(
-    candidate: CandidateFacts,
-    operator: string,
-    value: unknown,
-  ): boolean;
+  cond_match(candidate: CandidateFacts, operator: string, value: unknown): boolean;
   onCatalog(kind: string, provider: CatalogProvider<S>): void;
   onResolve(kind: string, resolver: KindResolver<S>): void;
   onMatch(kind: string, matcher: KindMatcher<S>): void;
@@ -310,17 +205,9 @@ export interface PluginInstance<S = Record<string, unknown>> {
   onLiveFeed(feed: string, provider: LiveFeedProvider<S>): void;
   onFrontend(key: string, adapter: FrontendAdapter<S>): void;
   /** Answers a document's `plugin` source: `screen` is the screen or surface id ("*" for any). */
-  onScreenSource(
-    screen: string,
-    route: string,
-    handler: import("./kinds.ts").ScreenSourceHandler<S>,
-  ): void;
+  onScreenSource(screen: string, route: string, handler: import("./kinds.ts").ScreenSourceHandler<S>): void;
   /** Runs a manifest-declared screen action. */
-  onScreenAction(
-    screen: string,
-    action: string,
-    handler: import("./kinds.ts").ScreenActionHandler<S>,
-  ): void;
+  onScreenAction(screen: string, action: string, handler: import("./kinds.ts").ScreenActionHandler<S>): void;
   onSetupTest(tester: SetupTester<S>): void;
 }
 
@@ -389,11 +276,7 @@ function parseJsonBody(body: unknown): Record<string, unknown> {
   return {};
 }
 
-function okResponse(
-  body: unknown,
-  headers?: Record<string, string>,
-  status = 200,
-): RawResponse {
+function okResponse(body: unknown, headers?: Record<string, string>, status = 200): RawResponse {
   return {
     status,
     headers: {
@@ -413,13 +296,7 @@ function errorResponse(
   return {
     status,
     headers: { "Content-Type": "application/json" },
-    body: {
-      error: {
-        code,
-        message,
-        ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
-      },
-    },
+    body: { error: { code, message, ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }) } },
   };
 }
 
@@ -441,18 +318,13 @@ function parseParams(input: string): Record<string, string> {
   for (const part of input.split("&")) {
     if (!part) continue;
     const index = part.indexOf("=");
-    const decode = (value: string) =>
-      decodeURIComponent(value.replace(/\+/g, " "));
-    result[decode(index < 0 ? part : part.slice(0, index))] = decode(
-      index < 0 ? "" : part.slice(index + 1),
-    );
+    const decode = (value: string) => decodeURIComponent(value.replace(/\+/g, " "));
+    result[decode(index < 0 ? part : part.slice(0, index))] = decode(index < 0 ? "" : part.slice(index + 1));
   }
   return result;
 }
 
-function parseExtraSegment(
-  rawExtra: string | undefined,
-): Record<string, string> {
+function parseExtraSegment(rawExtra: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (!rawExtra) return out;
   const params = parseParams(rawExtra);
@@ -463,9 +335,7 @@ function parseExtraSegment(
 }
 
 /** Decodes GET /ether/search: query, category (comma-separated Newznab ids), purpose, lookup and lookup.<field>. */
-function sourceSearchRequest(
-  query: Record<string, string>,
-): SourceSearchRequest {
+function sourceSearchRequest(query: Record<string, string>): SourceSearchRequest {
   const req: SourceSearchRequest = {
     query: query.query ?? "",
     categories: (query.category ?? "")
@@ -477,18 +347,14 @@ function sourceSearchRequest(
   if (query.lookup) {
     const fields: Record<string, string> = {};
     for (const [k, v] of Object.entries(query)) {
-      if (k.startsWith("lookup.") && k.length > "lookup.".length)
-        fields[k.slice("lookup.".length)] = v;
+      if (k.startsWith("lookup.") && k.length > "lookup.".length) fields[k.slice("lookup.".length)] = v;
     }
     req.lookup = { type: query.lookup, fields };
   }
   return req;
 }
 
-function matchStremioRoute(
-  path: string,
-  query: Record<string, string>,
-): ParsedStremioRoute | null {
+function matchStremioRoute(path: string, query: Record<string, string>): ParsedStremioRoute | null {
   if (!path.endsWith(".json")) return null;
   const trimmed = path.slice(1, -5);
   const parts = trimmed.split("/");
@@ -513,10 +379,7 @@ function matchStremioRoute(
   return { resource, type, id, extra };
 }
 
-function buildInlineStrings(
-  manifest: Manifest,
-  explicit?: StringsCatalog,
-): StringsCatalog {
+function buildInlineStrings(manifest: Manifest, explicit?: StringsCatalog): StringsCatalog {
   const catalog: StringsCatalog = {};
   if (manifest.ether?.strings) {
     for (const [loc, val] of Object.entries(manifest.ether.strings)) {
@@ -602,12 +465,14 @@ export function plugin<S = Record<string, unknown>>(
       def.host ??
       (isHostedRuntime()
         ? createHostedClient()
-        : createRemoteHostClient({
-            ...def.remoteHostOptions,
-            ...(viewerToken ? { viewerToken } : {}),
-            ...(pairingToken ? { pairingToken } : {}),
-            ...(resolveToken ? { resolveToken } : {}),
-          }));
+        : createRemoteHostClient(
+            {
+              ...def.remoteHostOptions,
+              ...(viewerToken ? { viewerToken } : {}),
+              ...(pairingToken ? { pairingToken } : {}),
+              ...(resolveToken ? { resolveToken } : {}),
+            },
+          ));
     const makeContext = (settings: S): PluginContext<S> => ({
       manifest,
       settings,
@@ -623,39 +488,21 @@ export function plugin<S = Record<string, unknown>>(
       t: (key, params) => i18n.t(key, params, locale),
     });
     if (pairingToken) return makeContext({} as S);
-    if (!hostClient.settings || req.path === "/ether/configure")
-      return makeContext(currentSettings);
+    if (!hostClient.settings || req.path === "/ether/configure") return makeContext(currentSettings);
     const fallback = () => {
-      if (!settingsFailureLogged) {
-        console.warn("plugin settings lookup failed");
-        settingsFailureLogged = true;
-      }
+      if (!settingsFailureLogged) { console.warn("plugin settings lookup failed"); settingsFailureLogged = true; }
       return makeContext({} as S);
     };
     let fresh: MaybePromise<Record<string, unknown>>;
-    try {
-      fresh = hostClient.settings.get();
-    } catch {
-      return fallback();
-    }
+    try { fresh = hostClient.settings.get(); } catch { return fallback(); }
     const resolve = (v: Record<string, unknown>) => {
       const merged = { ...v };
       for (const field of collectSettingFields(settingsSchema)) {
-        if (
-          field.kind === "secret" &&
-          (currentSettings as Record<string, unknown>)[field.key] !== undefined
-        )
-          merged[field.key] = (currentSettings as Record<string, unknown>)[
-            field.key
-          ];
+        if (field.kind === "secret" && (currentSettings as Record<string, unknown>)[field.key] !== undefined) merged[field.key] = (currentSettings as Record<string, unknown>)[field.key];
       }
-      return makeContext(
-        decodeSettings<S>(settingsSchema, merged, def.defaultSettings).settings,
-      );
+      return makeContext(decodeSettings<S>(settingsSchema, merged, def.defaultSettings).settings);
     };
-    return fresh instanceof Promise
-      ? fresh.then(resolve, fallback)
-      : resolve(fresh);
+    return fresh instanceof Promise ? fresh.then(resolve, fallback) : resolve(fresh);
   }
 
   function mapResult<T>(
@@ -668,10 +515,7 @@ export function plugin<S = Record<string, unknown>>(
     return transform(value);
   }
 
-  function dispatchCore(
-    req: RawRequest,
-    ctx: PluginContext<S>,
-  ): MaybePromise<RawResponse> {
+  function dispatchCore(req: RawRequest, ctx: PluginContext<S>): MaybePromise<RawResponse> {
     const method = (req.method || "GET").toUpperCase();
     const { path, query } = parseUrlPathAndQuery(req.path, req.query);
 
@@ -692,31 +536,18 @@ export function plugin<S = Record<string, unknown>>(
       try {
         bodyObj = parseJsonBody(req.body);
       } catch {
-        return errorResponse(
-          400,
-          "invalid_json",
-          "Request body must be valid JSON.",
-        );
+        return errorResponse(400, "invalid_json", "Request body must be valid JSON.");
       }
       const incoming =
-        bodyObj.settings &&
-        typeof bodyObj.settings === "object" &&
-        !Array.isArray(bodyObj.settings)
+        bodyObj.settings && typeof bodyObj.settings === "object" && !Array.isArray(bodyObj.settings)
           ? (bodyObj.settings as Record<string, unknown>)
           : bodyObj;
-      const decoded = decodeSettings<S>(
-        settingsSchema,
-        incoming,
-        def.defaultSettings,
-      );
+      const decoded = decodeSettings<S>(settingsSchema, incoming, def.defaultSettings);
       if (Object.keys(decoded.errors).length > 0) {
         return okResponse({ errors: decoded.errors });
       }
       if (routes.configure) {
-        const nextCtx: PluginContext<S> = {
-          ...ctx,
-          settings: decoded.settings,
-        };
+        const nextCtx: PluginContext<S> = { ...ctx, settings: decoded.settings };
         return mapResult(routes.configure(decoded.settings, nextCtx), (res) => {
           const errors = res?.errors ?? {};
           if (Object.keys(errors).length === 0) {
@@ -730,29 +561,10 @@ export function plugin<S = Record<string, unknown>>(
     }
 
     if (method === "POST" && path === "/ether/subtitles/download") {
-      if (!ctx.pickToken?.trim())
-        return errorResponse(
-          403,
-          "pick_required",
-          "A subtitle pick is required.",
-        );
-      if (!routes.subtitlesDownload)
-        return errorResponse(
-          404,
-          "not_found",
-          "Subtitle download handler is not registered.",
-        );
+      if (!ctx.pickToken?.trim()) return errorResponse(403, "pick_required", "A subtitle pick is required.");
+      if (!routes.subtitlesDownload) return errorResponse(404, "not_found", "Subtitle download handler is not registered.");
       const body = parseJsonBody(req.body);
-      return mapResult(
-        routes.subtitlesDownload(
-          {
-            id: String(body.id || ""),
-            lang: String(body.lang || ""),
-            format: String(body.format || ""),
-          },
-          ctx,
-        ),
-      );
+      return mapResult(routes.subtitlesDownload({ id: String(body.id || ""), lang: String(body.lang || ""), format: String(body.format || "") }, ctx));
     }
 
     if (method === "POST" && path === "/ether/test") {
@@ -773,11 +585,7 @@ export function plugin<S = Record<string, unknown>>(
 
     if (method === "POST" && path === "/ether/stream/open") {
       if (!routes.openStream) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Stream open handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Stream open handler is not registered.");
       }
       const bodyObj = parseJsonBody(req.body);
       return mapResult(
@@ -787,95 +595,49 @@ export function plugin<S = Record<string, unknown>>(
 
     if (method === "GET" && path.startsWith("/ether/open/")) {
       if (!routes.openStream) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Stream open handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Stream open handler is not registered.");
       }
-      const open: OpenStreamRequest = {
-        streamId: decodeURIComponent(path.slice("/ether/open/".length)),
-      };
+      const open: OpenStreamRequest = { streamId: decodeURIComponent(path.slice("/ether/open/".length)) };
       if (query.file) open.file = query.file;
       const fileIndex = Number.parseInt(query.fileIndex ?? "", 10);
-      if (Number.isInteger(fileIndex) && fileIndex >= 0)
-        open.fileIndex = fileIndex;
+      if (Number.isInteger(fileIndex) && fileIndex >= 0) open.fileIndex = fileIndex;
       return mapResult(routes.openStream(open, ctx));
     }
 
     if (method === "POST" && path === "/ether/source/file-coverage") {
       if (!routes.fileCoverage) {
-        return errorResponse(
-          404,
-          "not_found",
-          "File coverage handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "File coverage handler is not registered.");
       }
       const body = parseJsonBody(req.body);
       const { root, paths } = body;
-      if (
-        typeof root !== "string" ||
-        !root ||
-        !Array.isArray(paths) ||
-        paths.length > 32 ||
-        paths.some((path) => typeof path !== "string")
-      ) {
-        return errorResponse(
-          400,
-          "invalid_request",
-          "File coverage requires a root and up to 32 paths.",
-        );
+      if (typeof root !== "string" || !root || !Array.isArray(paths) || paths.length > 32 || paths.some((path) => typeof path !== "string")) {
+        return errorResponse(400, "invalid_request", "File coverage requires a root and up to 32 paths.");
       }
       return mapResult(routes.fileCoverage({ root, paths }, ctx));
     }
 
     if (method === "GET" && path === "/ether/search") {
       if (!routes.sourceSearch) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Source search handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Source search handler is not registered.");
       }
       return mapResult(routes.sourceSearch(sourceSearchRequest(query), ctx));
     }
 
     if (method === "GET" && path.startsWith("/ether/files/")) {
       if (!routes.releaseFiles) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Release files handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Release files handler is not registered.");
       }
-      return mapResult(
-        routes.releaseFiles(
-          { id: decodeURIComponent(path.slice("/ether/files/".length)) },
-          ctx,
-        ),
-      );
+      return mapResult(routes.releaseFiles({ id: decodeURIComponent(path.slice("/ether/files/".length)) }, ctx));
     }
 
-    if (
-      method === "GET" &&
-      path.startsWith("/ether/markers/") &&
-      path.endsWith(".json")
-    ) {
+    if (method === "GET" && path.startsWith("/ether/markers/") && path.endsWith(".json")) {
       if (!routes.markers) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Markers handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Markers handler is not registered.");
       }
       const trimmed = path.slice("/ether/markers/".length, -5);
       const parts = trimmed.split("/");
       if (parts.length < 2) {
-        return errorResponse(
-          400,
-          "invalid_path",
-          "Markers route requires type and id.",
-        );
+        return errorResponse(400, "invalid_path", "Markers route requires type and id.");
       }
       return mapResult(
         routes.markers(
@@ -917,185 +679,78 @@ export function plugin<S = Record<string, unknown>>(
       switch (path) {
         case "/ether/metadata/resolve":
           if (!routes.metadataResolve) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Metadata resolve handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Metadata resolve handler is not registered.");
           }
-          return mapResult(
-            routes.metadataResolve(
-              bodyObj as unknown as MetadataResolveRequest,
-              ctx,
-            ),
-          );
+          return mapResult(routes.metadataResolve(bodyObj as unknown as MetadataResolveRequest, ctx));
         case "/ether/metadata/lookup":
           if (!routes.metadataLookup) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Metadata lookup handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Metadata lookup handler is not registered.");
           }
-          return mapResult(
-            routes.metadataLookup(
-              bodyObj as unknown as MetadataLookupRequest,
-              ctx,
-            ),
-          );
+          return mapResult(routes.metadataLookup(bodyObj as unknown as MetadataLookupRequest, ctx));
         case "/ether/metadata/find":
           if (!routes.metadataFind) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Metadata find handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Metadata find handler is not registered.");
           }
-          return mapResult(
-            routes.metadataFind(bodyObj as unknown as MetadataFindRequest, ctx),
-          );
+          return mapResult(routes.metadataFind(bodyObj as unknown as MetadataFindRequest, ctx));
         case "/ether/metadata/search":
           if (!routes.metadataSearch) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Metadata search handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Metadata search handler is not registered.");
           }
-          return mapResult(
-            routes.metadataSearch(
-              bodyObj as unknown as MetadataSearchRequest,
-              ctx,
-            ),
-          );
+          return mapResult(routes.metadataSearch(bodyObj as unknown as MetadataSearchRequest, ctx));
         case "/ether/metadata/seasons":
           if (!routes.metadataSeasons) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Metadata seasons handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Metadata seasons handler is not registered.");
           }
-          return mapResult(
-            routes.metadataSeasons(
-              bodyObj as unknown as MetadataSeasonsRequest,
-              ctx,
-            ),
-          );
+          return mapResult(routes.metadataSeasons(bodyObj as unknown as MetadataSeasonsRequest, ctx));
         case "/ether/metadata/episodes":
           if (!routes.metadataEpisodes) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Metadata episodes handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Metadata episodes handler is not registered.");
           }
-          return mapResult(
-            routes.metadataEpisodes(
-              bodyObj as unknown as MetadataEpisodesRequest,
-              ctx,
-            ),
-          );
+          return mapResult(routes.metadataEpisodes(bodyObj as unknown as MetadataEpisodesRequest, ctx));
         case "/ether/metadata/episode-orders":
           if (!routes.metadataEpisodeOrders) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Metadata episode orders handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Metadata episode orders handler is not registered.");
           }
-          return mapResult(
-            routes.metadataEpisodeOrders(
-              bodyObj as unknown as MetadataEpisodeOrdersRequest,
-              ctx,
-            ),
-          );
+          return mapResult(routes.metadataEpisodeOrders(bodyObj as unknown as MetadataEpisodeOrdersRequest, ctx));
         case "/ether/metadata/images":
           if (!routes.metadataImages) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Metadata images handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Metadata images handler is not registered.");
           }
-          return mapResult(
-            routes.metadataImages(
-              bodyObj as unknown as MetadataImagesRequest,
-              ctx,
-            ),
-          );
+          return mapResult(routes.metadataImages(bodyObj as unknown as MetadataImagesRequest, ctx));
         case "/ether/metadata/person":
           if (!routes.metadataPerson) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Metadata person handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Metadata person handler is not registered.");
           }
-          return mapResult(
-            routes.metadataPerson(
-              bodyObj as unknown as MetadataPersonRequest,
-              ctx,
-            ),
-          );
+          return mapResult(routes.metadataPerson(bodyObj as unknown as MetadataPersonRequest, ctx));
         case "/ether/metadata/lists":
           if (!routes.metadataLists) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Metadata lists handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Metadata lists handler is not registered.");
           }
-          return mapResult(
-            routes.metadataLists(
-              bodyObj as unknown as MetadataListsRequest,
-              ctx,
-            ),
-          );
+          return mapResult(routes.metadataLists(bodyObj as unknown as MetadataListsRequest, ctx));
       }
     }
 
     if (method === "POST" && path === "/ether/debrid/hints") {
       if (!routes.debridCacheHints) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Debrid cache hints handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Debrid cache hints handler is not registered.");
       }
       const bodyObj = parseJsonBody(req.body);
-      const candidates = Array.isArray(bodyObj.candidates)
-        ? (bodyObj.candidates as DebridCacheHintsRequest["candidates"])
-        : [];
+      const candidates = Array.isArray(bodyObj.candidates) ? (bodyObj.candidates as DebridCacheHintsRequest["candidates"]) : [];
       return mapResult(routes.debridCacheHints({ candidates }, ctx));
     }
 
     if (method === "GET" && path === "/ether/channels.json") {
       if (!routes.channels) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Channels handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Channels handler is not registered.");
       }
       return mapResult(routes.channels(ctx));
     }
 
-    if (
-      method === "GET" &&
-      path.startsWith("/ether/guide/") &&
-      path.endsWith(".json")
-    ) {
+    if (method === "GET" && path.startsWith("/ether/guide/") && path.endsWith(".json")) {
       if (!routes.guide) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Guide handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Guide handler is not registered.");
       }
-      const channelId = decodeURIComponent(
-        path.slice("/ether/guide/".length, -5),
-      );
+      const channelId = decodeURIComponent(path.slice("/ether/guide/".length, -5));
       return mapResult(
         routes.guide({ channelId, from: query.from, to: query.to }, ctx),
       );
@@ -1103,21 +758,15 @@ export function plugin<S = Record<string, unknown>>(
 
     if (method === "POST" && path === "/ether/notify") {
       if (!routes.notify) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Notify handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Notify handler is not registered.");
       }
       const bodyObj = parseJsonBody(req.body);
       return mapResult(
         routes.notify(
           {
-            title:
-              typeof bodyObj.title === "string" ? bodyObj.title : undefined,
+            title: typeof bodyObj.title === "string" ? bodyObj.title : undefined,
             message: String(bodyObj.message ?? bodyObj.text ?? ""),
-            event:
-              typeof bodyObj.event === "string" ? bodyObj.event : undefined,
+            event: typeof bodyObj.event === "string" ? bodyObj.event : undefined,
             settings:
               bodyObj.settings && typeof bodyObj.settings === "object"
                 ? (bodyObj.settings as Record<string, unknown>)
@@ -1130,16 +779,10 @@ export function plugin<S = Record<string, unknown>>(
 
     if (method === "POST" && path === "/ether/event") {
       if (!routes.event) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Event handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Event handler is not registered.");
       }
       const bodyObj = parseJsonBody(req.body);
-      const events = Array.isArray(bodyObj.events)
-        ? (bodyObj.events as EtherEvent[])
-        : [];
+      const events = Array.isArray(bodyObj.events) ? (bodyObj.events as EtherEvent[]) : [];
       return mapResult(routes.event(events, ctx), (res) => {
         if (res && Array.isArray(res.ack)) {
           return okResponse({ ack: res.ack });
@@ -1150,23 +793,15 @@ export function plugin<S = Record<string, unknown>>(
 
     if (
       method === "GET" &&
-      (path === "/ether/view" ||
-        path.startsWith("/ether/view/") ||
-        pageRoutes.has(path))
+      (path === "/ether/view" || path.startsWith("/ether/view/") || pageRoutes.has(path))
     ) {
       if (!routes.view) {
-        return errorResponse(
-          404,
-          "not_found",
-          "View handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "View handler is not registered.");
       }
       let page = pageRoutes.get(path);
       if (!page) {
         page =
-          path === "/ether/view"
-            ? "home"
-            : decodeURIComponent(path.slice("/ether/view/".length));
+          path === "/ether/view" ? "home" : decodeURIComponent(path.slice("/ether/view/".length));
       }
       return mapResult(routes.view({ page, query }, ctx));
     }
@@ -1174,17 +809,11 @@ export function plugin<S = Record<string, unknown>>(
     if (method === "POST") {
       let flowKey = flowActionRoutes.get(path);
       if (!flowKey && path.startsWith("/ether/v1/flow-actions/")) {
-        flowKey = decodeURIComponent(
-          path.slice("/ether/v1/flow-actions/".length),
-        );
+        flowKey = decodeURIComponent(path.slice("/ether/v1/flow-actions/".length));
       }
       if (flowKey) {
         if (!routes.flowAction) {
-          return errorResponse(
-            404,
-            "not_found",
-            "Flow action handler is not registered.",
-          );
+          return errorResponse(404, "not_found", "Flow action handler is not registered.");
         }
         const bodyObj = parseJsonBody(req.body);
         const headerIdem = getHeader(req.headers, HEADER_IDEMPOTENCY_KEY);
@@ -1196,9 +825,7 @@ export function plugin<S = Record<string, unknown>>(
           idempotencyKey: String(headerIdem || bodyObj.idempotencyKey || ""),
           dryRun: Boolean(bodyObj.dryRun),
           params:
-            bodyObj.params &&
-            typeof bodyObj.params === "object" &&
-            !Array.isArray(bodyObj.params)
+            bodyObj.params && typeof bodyObj.params === "object" && !Array.isArray(bodyObj.params)
               ? (bodyObj.params as Record<string, unknown>)
               : {},
         };
@@ -1208,11 +835,7 @@ export function plugin<S = Record<string, unknown>>(
 
     if (method === "POST" && path.startsWith("/ether/action/")) {
       if (!routes.action) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Action handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Action handler is not registered.");
       }
       const action = decodeURIComponent(path.slice("/ether/action/".length));
       const input = parseJsonBody(req.body);
@@ -1221,11 +844,7 @@ export function plugin<S = Record<string, unknown>>(
 
     if (method === "POST" && path.startsWith("/ether/tool/")) {
       if (!routes.tool) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Tool handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Tool handler is not registered.");
       }
       const name = decodeURIComponent(path.slice("/ether/tool/".length));
       const input = parseJsonBody(req.body);
@@ -1234,32 +853,18 @@ export function plugin<S = Record<string, unknown>>(
 
     if (method === "POST" && path.startsWith("/ether/job/")) {
       if (!routes.job) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Job handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Job handler is not registered.");
       }
       const name = decodeURIComponent(path.slice("/ether/job/".length));
-      return mapResult(
-        routes.job(
-          { name, continuation: parseJsonBody(req.body).continuation },
-          ctx,
-        ),
-      );
+      return mapResult(routes.job({ name, continuation: parseJsonBody(req.body).continuation }, ctx));
     }
 
     if (method === "POST" && path === "/ether/rank-key") {
       if (!routes.rankKey) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Rank key handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Rank key handler is not registered.");
       }
       const bodyObj = parseJsonBody(req.body);
-      const candidate = (bodyObj.candidate ??
-        bodyObj) as unknown as CandidateFacts;
+      const candidate = (bodyObj.candidate ?? bodyObj) as unknown as CandidateFacts;
       const cfg = (bodyObj.config as S | undefined) ?? currentSettings;
       const score = Number(routes.rankKey(candidate, cfg)) || 0;
       return okResponse({ score });
@@ -1267,50 +872,27 @@ export function plugin<S = Record<string, unknown>>(
 
     if (method === "POST" && path === "/ether/cond-match") {
       if (!routes.condMatch) {
-        return errorResponse(
-          404,
-          "not_found",
-          "Condition match handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "Condition match handler is not registered.");
       }
       const bodyObj = parseJsonBody(req.body);
-      const candidate = (bodyObj.candidate ??
-        bodyObj) as unknown as CandidateFacts;
+      const candidate = (bodyObj.candidate ?? bodyObj) as unknown as CandidateFacts;
       const operator = String(bodyObj.operator ?? "eq");
       const value = bodyObj.value;
       const matched = Boolean(routes.condMatch(candidate, operator, value));
       return okResponse({ match: matched });
     }
 
-    if (
-      (method === "GET" || method === "HEAD") &&
-      path.startsWith("/ether/file/")
-    ) {
+    if ((method === "GET" || method === "HEAD") && path.startsWith("/ether/file/")) {
       if (!routes.file) {
-        return errorResponse(
-          404,
-          "not_found",
-          "File handler is not registered.",
-        );
+        return errorResponse(404, "not_found", "File handler is not registered.");
       }
       const relPath = decodeURIComponent(path.slice("/ether/file/".length));
-      if (
-        !relPath ||
-        relPath.startsWith("/") ||
-        relPath.split("/").includes("..")
-      ) {
-        return errorResponse(
-          400,
-          "invalid_path",
-          "File path must be a clean relative path.",
-        );
+      if (!relPath || relPath.startsWith("/") || relPath.split("/").includes("..")) {
+        return errorResponse(400, "invalid_path", "File path must be a clean relative path.");
       }
       const rangeHeader = getHeader(req.headers, "Range");
       return mapResult(
-        routes.file(
-          { path: relPath, range: rangeHeader, headOnly: method === "HEAD" },
-          ctx,
-        ),
+        routes.file({ path: relPath, range: rangeHeader, headOnly: method === "HEAD" }, ctx),
         (fileRes) => {
           const headers: Record<string, string> = {
             "Content-Type": fileRes.contentType || "application/octet-stream",
@@ -1337,15 +919,9 @@ export function plugin<S = Record<string, unknown>>(
       if (stremio) {
         if (stremio.resource === "subtitles") {
           if (!routes.subtitles) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Subtitles handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Subtitles handler is not registered.");
           }
-          const videoSize = stremio.extra.videoSize
-            ? Number(stremio.extra.videoSize)
-            : undefined;
+          const videoSize = stremio.extra.videoSize ? Number(stremio.extra.videoSize) : undefined;
           return mapResult(
             routes.subtitles(
               {
@@ -1364,11 +940,7 @@ export function plugin<S = Record<string, unknown>>(
 
         if (stremio.resource === "catalog") {
           if (!routes.catalog) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Catalog handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Catalog handler is not registered.");
           }
           const skip = stremio.extra.skip ? Number(stremio.extra.skip) || 0 : 0;
           return mapResult(
@@ -1388,30 +960,17 @@ export function plugin<S = Record<string, unknown>>(
 
         if (stremio.resource === "meta") {
           if (!routes.meta) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Meta handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Meta handler is not registered.");
           }
-          return mapResult(
-            routes.meta({ type: stremio.type, id: stremio.id }, ctx),
-          );
+          return mapResult(routes.meta({ type: stremio.type, id: stremio.id }, ctx));
         }
 
         if (stremio.resource === "stream") {
           if (!routes.stream) {
-            return errorResponse(
-              404,
-              "not_found",
-              "Stream handler is not registered.",
-            );
+            return errorResponse(404, "not_found", "Stream handler is not registered.");
           }
           return mapResult(
-            routes.stream(
-              { type: stremio.type, id: stremio.id, extra: stremio.extra },
-              ctx,
-            ),
+            routes.stream({ type: stremio.type, id: stremio.id, extra: stremio.extra }, ctx),
           );
         }
       }
@@ -1419,21 +978,11 @@ export function plugin<S = Record<string, unknown>>(
 
     if (path.startsWith("/ether/v1/")) {
       return dispatchKinds(kindHandlers, req, ctx).then(
-        (r) =>
-          r ??
-          errorResponse(
-            404,
-            "not_found",
-            `No route matched ${method} ${path}.`,
-          ),
+        (r) => r ?? errorResponse(404, "not_found", `No route matched ${method} ${path}.`),
       );
     }
 
-    return errorResponse(
-      404,
-      "not_found",
-      `No route matched ${method} ${path}.`,
-    );
+    return errorResponse(404, "not_found", `No route matched ${method} ${path}.`);
   }
 
   function handleRouteError(err: unknown): RawResponse {
@@ -1441,12 +990,7 @@ export function plugin<S = Record<string, unknown>>(
       throw err;
     }
     if (err instanceof PluginHttpError) {
-      return errorResponse(
-        err.status,
-        err.code,
-        err.message,
-        err.retryAfterSeconds,
-      );
+      return errorResponse(err.status, err.code, err.message, err.retryAfterSeconds);
     }
     if (
       err &&
@@ -1455,27 +999,16 @@ export function plugin<S = Record<string, unknown>>(
       typeof (err as { status: unknown }).status === "number"
     ) {
       const e = err as { status: number; code?: string; message?: string };
-      return errorResponse(
-        e.status,
-        e.code || "plugin_error",
-        e.message || "Request failed.",
-      );
+      return errorResponse(e.status, e.code || "plugin_error", e.message || "Request failed.");
     }
     const message = err instanceof Error ? err.message : String(err);
-    return errorResponse(
-      500,
-      "internal_error",
-      message || "Internal plugin error.",
-    );
+    return errorResponse(500, "internal_error", message || "Internal plugin error.");
   }
 
   function handleRequest(req: RawRequest): MaybePromise<RawResponse> {
     try {
       const ctx = buildContext(req);
-      const res =
-        ctx instanceof Promise
-          ? ctx.then((c) => dispatchCore(req, c))
-          : dispatchCore(req, ctx);
+      const res = ctx instanceof Promise ? ctx.then(c => dispatchCore(req, c)) : dispatchCore(req, ctx);
       return res instanceof Promise ? res.catch(handleRouteError) : res;
     } catch (err) {
       return handleRouteError(err);
@@ -1496,11 +1029,7 @@ export function plugin<S = Record<string, unknown>>(
     return Number(routes.rankKey(candidate, config ?? currentSettings)) || 0;
   }
 
-  function condMatch(
-    candidate: CandidateFacts,
-    operator: string,
-    value: unknown,
-  ): boolean {
+  function condMatch(candidate: CandidateFacts, operator: string, value: unknown): boolean {
     if (!routes.condMatch) return false;
     return Boolean(routes.condMatch(candidate, operator, value));
   }
@@ -1510,11 +1039,7 @@ export function plugin<S = Record<string, unknown>>(
     routes,
     getSettings: () => currentSettings,
     setSettings: (incoming) => {
-      const decoded = decodeSettings<S>(
-        settingsSchema,
-        incoming,
-        def.defaultSettings,
-      );
+      const decoded = decodeSettings<S>(settingsSchema, incoming, def.defaultSettings);
       if (Object.keys(decoded.errors).length === 0) {
         currentSettings = decoded.settings;
       }
@@ -1524,39 +1049,19 @@ export function plugin<S = Record<string, unknown>>(
     dispatch,
     rank_key: rankKey,
     cond_match: condMatch,
-    onCatalog: (kind, provider) => {
-      kindHandlers.catalog.set(kind, provider);
-    },
-    onResolve: (kind, resolver) => {
-      kindHandlers.resolve.set(kind, resolver);
-    },
-    onMatch: (kind, matcher) => {
-      kindHandlers.match.set(kind, matcher);
-    },
-    onLive: (kind, provider) => {
-      kindHandlers.live.set(kind, provider);
-    },
-    onLiveFeed: (feed, provider) => {
-      kindHandlers.liveFeeds.set(feed, provider);
-    },
-    onFrontend: (key, adapter) => {
-      kindHandlers.frontend.set(key, adapter);
-    },
+    onCatalog: (kind, provider) => { kindHandlers.catalog.set(kind, provider); },
+    onResolve: (kind, resolver) => { kindHandlers.resolve.set(kind, resolver); },
+    onMatch: (kind, matcher) => { kindHandlers.match.set(kind, matcher); },
+    onLive: (kind, provider) => { kindHandlers.live.set(kind, provider); },
+    onLiveFeed: (feed, provider) => { kindHandlers.liveFeeds.set(feed, provider); },
+    onFrontend: (key, adapter) => { kindHandlers.frontend.set(key, adapter); },
     onScreenSource: (screen, route, handler) => {
-      (kindHandlers.screenSources ??= new Map()).set(
-        `${screen}/${route}`,
-        handler,
-      );
+      (kindHandlers.screenSources ??= new Map()).set(`${screen}/${route}`, handler);
     },
     onScreenAction: (screen, action, handler) => {
-      (kindHandlers.screenActions ??= new Map()).set(
-        `${screen}/${action}`,
-        handler,
-      );
+      (kindHandlers.screenActions ??= new Map()).set(`${screen}/${action}`, handler);
     },
-    onSetupTest: (tester) => {
-      kindHandlers.setup = tester;
-    },
+    onSetupTest: (tester) => { kindHandlers.setup = tester; },
   };
 
   if (isHostedRuntime()) {

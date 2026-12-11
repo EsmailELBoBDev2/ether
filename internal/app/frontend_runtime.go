@@ -105,6 +105,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		return nil, err
 	}
 	a.wireSignInProviders(local, grants)
+	quick.SetViewerRecheck(grants.RecheckSignIn)
 	a.wireIdentityLocal(local)
 	a.wireIdentityGrants(grants)
 	a.wireIdentityLimiter(login, "login")

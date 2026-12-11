@@ -2394,3 +2394,32 @@ An integration with a remote runtime can declare `sign_in` in
 The SDK route names are `signInVerify` and `signInLookup` in TypeScript,
 `SignInVerify` and `SignInLookup` in Go, and `sign_in_verify` and
 `sign_in_lookup` in Python.
+
+The owner sets the group order under **Viewers › Access**. The first matching
+group wins. Every mapping names a viewer whose access settings Ether copies
+and can also give the account a console role. These roles use Ether's existing
+administrator permissions. The local owner keeps their own sign-in.
+
+The `signInProviders` key in `config.json` accepts the same list as
+`ETHER_SIGN_IN_PROVIDERS`. An environment override makes the settings
+read-only in the console. For example:
+
+```json
+[
+  {
+    "pluginId": "ether.ldap",
+    "createViewers": true,
+    "groups": [
+      { "group": "media-admins", "viewerId": 2, "roleId": 1 },
+      { "group": "media-viewers", "viewerId": 3 }
+    ]
+  }
+]
+```
+
+With more than one provider configured, enter `plugin-id:username` in the
+app's username field. The same form selects the provider when a local
+account already uses that name. Ether tries a directory password only with
+the selected provider. Ether rechecks established access on session refresh
+and device approval. A successful result is reusable for 30 seconds, with
+up to five minutes of grace for an existing session during an outage.

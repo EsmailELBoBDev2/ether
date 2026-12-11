@@ -878,114 +878,69 @@ function fixturePlugins(): Fixture[] {
         timeoutSeconds: 4,
       },
       schema: {
-        type: "object",
-        properties: {
-          servers: {
-            type: "string",
-            title: "Directory addresses",
-            description: "Enter one or more ldap:// or ldaps:// addresses, separated by commas.",
-          },
-          directory: {
-            type: "string",
-            title: "Directory type",
-            default: "ldap",
-            enum: ["ldap", "ad", "freeipa"],
-            kind: "select",
-            options: [
+        groups: [
+          {
+            key: "connection",
+            label: "Directory connection",
+            fields: [
+              { key: "servers", kind: "text", label: "Directory addresses", required: true },
               {
-                value: "ldap",
-                label: "OpenLDAP or LLDAP",
+                key: "directory",
+                kind: "select",
+                label: "Directory type",
+                default: "ldap",
+                options: [
+                  { value: "ldap", label: "OpenLDAP or LLDAP" },
+                  { value: "ad", label: "Active Directory" },
+                  { value: "freeipa", label: "FreeIPA" },
+                ],
               },
               {
-                value: "ad",
-                label: "Active Directory",
+                key: "startTLS",
+                kind: "bool",
+                label: "Encrypt ldap:// connections",
+                default: true,
               },
+              { key: "caCertificate", kind: "textarea", label: "Trusted certificate (PEM)" },
+              { key: "skipVerify", kind: "bool", label: "Skip certificate checks", default: false },
+              { key: "bindDN", kind: "text", label: "Search account name (DN)" },
+              { key: "bindPassword", kind: "secret", label: "Search account password" },
               {
-                value: "freeipa",
-                label: "FreeIPA",
+                key: "timeoutSeconds",
+                kind: "number",
+                label: "Connection timeout in seconds",
+                default: 4,
+                min: 1,
+                max: 15,
               },
             ],
           },
-          startTLS: {
-            type: "boolean",
-            title: "Encrypt ldap:// connections",
-            default: true,
-            description: "Uses StartTLS. Addresses that start with ldaps:// are always encrypted.",
+          {
+            key: "accounts",
+            label: "Account search",
+            fields: [
+              { key: "userBase", kind: "text", label: "Where to find accounts", required: true },
+              { key: "userFilter", kind: "text", label: "Account search filter" },
+              { key: "idAttribute", kind: "text", label: "Permanent account ID field" },
+              {
+                key: "nameAttribute",
+                kind: "text",
+                label: "Display name field",
+                default: "displayName",
+              },
+              { key: "emailAttribute", kind: "text", label: "Email field", default: "mail" },
+            ],
           },
-          caCertificate: {
-            type: "string",
-            title: "Trusted certificate",
-            description: "Paste the directory certificate authority in PEM format.",
+          {
+            key: "groups",
+            label: "Group search",
+            fields: [
+              { key: "groupBase", kind: "text", label: "Where to find groups" },
+              { key: "groupFilter", kind: "text", label: "Group search filter" },
+              { key: "nestedGroups", kind: "bool", label: "Include parent groups", default: true },
+            ],
           },
-          skipVerify: {
-            type: "boolean",
-            title: "Skip certificate checks",
-            default: false,
-            description: "Allows a connection even if the server certificate cannot be verified.",
-          },
-          bindDN: {
-            type: "string",
-            title: "Directory search account",
-            description:
-              "Enter the full account name used to search the directory. Leave blank for anonymous searches.",
-          },
-          bindPassword: {
-            type: "string",
-            title: "Directory search password",
-            format: "password",
-            writeOnly: true,
-            kind: "secret",
-          },
-          userBase: {
-            type: "string",
-            title: "Where to find accounts",
-            description: "Enter the part of the directory that contains the accounts.",
-          },
-          userFilter: {
-            type: "string",
-            title: "Account search filter",
-            description:
-              "Leave blank for the directory default. Use {username} where the sign-in name belongs.",
-          },
-          groupBase: {
-            type: "string",
-            title: "Where to find groups",
-            description: "Leave blank to use the same part of the directory as accounts.",
-          },
-          groupFilter: {
-            type: "string",
-            title: "Group search filter",
-            description: "Leave blank to find standard directory groups.",
-          },
-          nestedGroups: {
-            type: "boolean",
-            title: "Include parent groups",
-            default: true,
-          },
-          idAttribute: {
-            type: "string",
-            title: "Permanent account ID field",
-            description:
-              "Leave blank for objectGUID, ipaUniqueID, or entryUUID, depending on the directory type.",
-          },
-          nameAttribute: {
-            type: "string",
-            title: "Display name field",
-            default: "displayName",
-          },
-          emailAttribute: {
-            type: "string",
-            title: "Email field",
-            default: "mail",
-          },
-          timeoutSeconds: {
-            type: "number",
-            title: "Connection timeout in seconds",
-            default: 4,
-            minimum: 1,
-            maximum: 15,
-          },
-        },
+        ],
       },
       descriptors: [],
       journal: [],

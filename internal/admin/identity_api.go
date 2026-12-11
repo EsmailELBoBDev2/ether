@@ -291,6 +291,8 @@ func (h *Handler) handleApproveQuickConnect(w http.ResponseWriter, r *http.Reque
 
 func writeQuickConnectApproveError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, frontend.ErrIdentityUnavailable):
+		writeError(w, 503, "unavailable", "Sign-in is temporarily unavailable. Try again later.")
 	case errors.Is(err, identity.ErrQuickConnectExpired):
 		writeError(w, 400, "expired", "code expired")
 	case errors.Is(err, identity.ErrQuickConnectUsed):

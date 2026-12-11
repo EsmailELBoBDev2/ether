@@ -127,8 +127,12 @@ func matchGroup(provider config.SignInProvider, account sdk.SignInIdentity) conf
 	return config.SignInGroup{}
 }
 
-func (p *SignInProviders) Recheck(ctx context.Context, viewer int64) error {
-	return p.recheck(ctx, viewer, false)
+// RecheckSignIn confirms provider access when establishing or refreshing a session.
+func (g *Grants) RecheckSignIn(ctx context.Context, viewer int64) error {
+	if g.external == nil {
+		return nil
+	}
+	return g.external.recheck(ctx, viewer, false)
 }
 
 func (p *SignInProviders) recheck(ctx context.Context, viewer int64, force bool) error {
@@ -200,7 +204,7 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 	}
 	if rule.ViewerID != 0 {
 		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=? AND is_owner=0 AND plex_id IS NULL AND origin NOT IN ('sign_in','dlna_guest'))`, rule.ViewerID).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=? AND is_owner=0 AND origin NOT IN ('sign_in','dlna_guest'))`, rule.ViewerID).Scan(&exists); err != nil {
 			return 0, 0, err
 		}
 		if !exists {
@@ -272,7 +276,9 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 func applyProviderAccess(ctx context.Context, tx *sql.Tx, viewer, link int64, rule config.SignInGroup, account sdk.SignInIdentity, username string, now int64) (int, error) {
 	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET username=COALESCE(NULLIF(?,''),username),
 		title=COALESCE(NULLIF(?,''),title),email=?,active=owner_enabled,
-		(stream_limit,max_content_rating,allowed_libraries)=(SELECT stream_limit,max_content_rating,allowed_libraries FROM auth_users WHERE id=?),
+		(stream_limit,max_content_rating,allowed_libraries)=(SELECT stream_limit,max_content_rating,
+			CASE WHEN allowed_libraries IN ('[]','') AND plex_id IS NOT NULL THEN plex_sections ELSE allowed_libraries END
+			FROM auth_users WHERE id=?),
 		updated_at=? WHERE id=?`, username, account.DisplayName, account.Email, rule.ViewerID, now, viewer); err != nil {
 		return 0, err
 	}

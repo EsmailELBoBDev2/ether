@@ -45,11 +45,19 @@ const quickReplayWindow = 60 * time.Second
 // QuickConnect is a shared, one-use approval broker. HTTP handlers must rate
 // limit code approval and secret polling; codes are intentionally short.
 type QuickConnect struct {
+	beforeApprove  func(context.Context, int64) error
 	db             *sql.DB
 	ttl, grantTTL  time.Duration
 	now            func() time.Time
 	expire, insert *sql.Stmt
 	onApproved     atomic.Pointer[func(viewerID int64, target ApprovedTarget)]
+}
+
+// SetViewerRecheck installs the provider membership check before serving requests.
+func (q *QuickConnect) SetViewerRecheck(check func(context.Context, int64) error) {
+	if q != nil {
+		q.beforeApprove = check
+	}
 }
 
 // SetOnApproved installs an optional non-blocking observer notified when a
@@ -204,6 +212,11 @@ func normalizeQuickCode(code string) string {
 
 func (q *QuickConnect) approve(ctx context.Context, surface, code string, viewerID int64) error {
 	code = normalizeQuickCode(code)
+	if q.beforeApprove != nil {
+		if err := q.beforeApprove(ctx, viewerID); err != nil {
+			return err
+		}
+	}
 	res, err := q.db.ExecContext(ctx, `UPDATE identity_quickconnect SET viewer_id=? WHERE code=? AND (?='' OR surface=?) AND viewer_id IS NULL AND consumed=0 AND expires>? AND EXISTS (SELECT 1 FROM auth_users WHERE id=? AND active=1 AND origin<>'dlna_guest')`, viewerID, code, surface, surface, q.now().UnixMilli(), viewerID)
 	if err != nil {
 		return err

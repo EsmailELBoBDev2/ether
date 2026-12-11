@@ -64,7 +64,7 @@ func (h *Handler) handleSignInProviders(w http.ResponseWriter, r *http.Request) 
 	}
 	sources := []namedID{}
 	for _, viewer := range viewers {
-		if viewer.IsOwner || viewer.HasPlex || viewer.PlexID != 0 || viewer.Origin == "sign_in" || viewer.Origin == "dlna_guest" {
+		if viewer.IsOwner || viewer.Origin == "sign_in" || viewer.Origin == "dlna_guest" {
 			continue
 		}
 		name := viewer.Title

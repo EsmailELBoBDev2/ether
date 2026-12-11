@@ -922,7 +922,7 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	if !m.effectiveRecord(r).Enabled {
 		return Response{}, ErrDisabled
 	}
-	if privateSignIn && !r.Manifest.HasCapability(CapSignIn) {
+	if privateSignIn && (r.Shadow || !r.Manifest.HasCapability(CapSignIn)) {
 		return Response{}, ErrPermissionDenied
 	}
 	if cacheHintAsk(req) && !cacheHintEligible(r.Manifest, req.CacheHintSearch) {

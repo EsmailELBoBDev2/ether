@@ -33,7 +33,6 @@ func (m *Manager) signIn(ctx context.Context, pluginID, route string, input any)
 	if err != nil {
 		return SignInIdentity{}, ErrSignInUnavailable
 	}
-	defer clear(body)
 	ctx = context.WithValue(ctx, signInCallKey{}, true)
 	resp, err := m.Call(ctx, pluginID, Request{Method: http.MethodPost, Path: signInPrefix + route, Body: body})
 	var result SignInIdentity
@@ -51,5 +50,5 @@ func (m *Manager) SignInEnabled(ctx context.Context, id string) (bool, error) {
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
-	return err == nil && record.Enabled && record.Manifest.HasCapability(CapSignIn), err
+	return err == nil && record.Enabled && !record.Shadow && record.Manifest.HasCapability(CapSignIn), err
 }

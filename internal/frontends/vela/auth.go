@@ -146,6 +146,10 @@ func (i *instance) auth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a, e := i.host.Identity.SignIn(ctx, b.Username, b.Password, d)
+		if errors.Is(e, frontend.ErrIdentityUnavailable) {
+			problem(w, http.StatusServiceUnavailable, "transient", "identity_unavailable")
+			return
+		}
 		if e != nil {
 			fail(w, e, r)
 			return

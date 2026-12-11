@@ -327,7 +327,7 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 				continue
 			}
 			accepted, reason, e := s.d.Validator.FeedCandidate(rctx, &ep, raw)
-			if e != nil || reason != "" {
+			if e != nil || reason != "" || unverifiableHTTPStream(accepted, accepted.Protocol) {
 				continue
 			}
 			accepted = ensureEpisodeTarget(accepted, raw, ep)

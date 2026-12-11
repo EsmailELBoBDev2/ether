@@ -259,6 +259,33 @@ type Contributes struct {
 	Setup            *SetupMeta            `json:"setup,omitempty"`
 	Screens          []ScreenMeta          `json:"screens,omitempty"`
 	Surfaces         []SurfaceMeta         `json:"surfaces,omitempty"`
+
+	Integrations []ContentIntegrationMeta `json:"integrations,omitempty"`
+}
+
+// ContentIntegrationRole controls where the integration appears in the console.
+type ContentIntegrationRole string
+
+const (
+	ContentIntegrationCatalog    ContentIntegrationRole = "catalog"
+	ContentIntegrationEnrichment ContentIntegrationRole = "enrichment"
+	ContentIntegrationSource     ContentIntegrationRole = "source"
+)
+
+// ContentIntegrationMeta declares a service for this plugin's media kinds.
+type ContentIntegrationMeta struct {
+	Key            string                 `json:"key"`
+	Role           ContentIntegrationRole `json:"role"`
+	Label          string                 `json:"label"`
+	Description    string                 `json:"description"`
+	MediaKinds     []string               `json:"mediaKinds"`
+	Logo           string                 `json:"logo,omitempty"`
+	RequiredFields []string               `json:"requiredFields,omitempty"`
+	Settings       []string               `json:"settings,omitempty"`
+	TestRoute      string                 `json:"testRoute,omitempty"`
+	Job            string                 `json:"job,omitempty"`
+	DefaultEnabled bool                   `json:"defaultEnabled,omitempty"`
+	Local          bool                   `json:"local,omitempty"`
 }
 
 // ScreenMeta declares one generic top-level screen contributed by a plugin.

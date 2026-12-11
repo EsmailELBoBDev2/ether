@@ -2333,9 +2333,11 @@ first import. Keep resumable cursors in plugin storage. Scheduled refreshes
 continue to yield during playback.
 
 A content plugin can use `ether.contributes.integrations` to declare
-catalogues and enrichment providers alongside built-in metadata integrations.
-Each service has a unique `key`, a `role` of `catalog` or `enrichment`, a
-`label`, a one-line `description`, and the plugin's declared `mediaKinds`.
+catalogues, enrichment providers, and playback sources. Each service has a
+unique `key`, a `role`, a `label`, a one-line `description`, and the plugin's
+declared `mediaKinds`. The role controls where its card appears in Integrations.
+Use `catalog` for Catalogues, `enrichment` for Metadata, and `source` for
+Library sources. Use the plugin's playback handlers to serve playable media.
 A `logo` may name a package-relative image. Use `requiredFields` and
 `settings` to reference keys in the plugin's settings schema. Set a field's
 kind to `secret` and declare it under `permissions.secrets` for credentials.
@@ -2348,7 +2350,7 @@ values. The host publishes effective state as the boolean setting
 `integration.<key>.enabled`. The normal plugin settings and secret APIs
 continue to supply the values to the plugin. A local source, such as a
 granted folder, can use `local: true` to appear only in the library source
-picker. Enrichment providers do not appear in that picker.
+picker. The picker only lists catalogue integrations.
 
 An operator may set an environment override using
 `ETHER_PLUGIN_<PLUGIN_ID>_<SETTING_KEY>`. Ether uppercases both segments

@@ -74,6 +74,11 @@ The schema and generated reference are authoritative. Do not invent APIs from
 method names. Open `/ether/plugins/reference/getting-started` in your server,
 then search for the exact symbol. [Reference maintenance](../docs/plugin-developer-reference.md).
 
+For a service declared in `ether.contributes.integrations`, choose
+`catalog` for a catalogue, `enrichment` for metadata, or `source` for
+playable media. Playback source cards appear under Integrations → Library
+sources. Use the plugin's normal playback handlers to provide the media.
+
 ## Files
 
 ```text

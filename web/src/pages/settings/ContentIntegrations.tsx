@@ -144,11 +144,11 @@ export function groupContentIntegrations(sources: CatalogueSource[]): {
     });
   }
 
-  const enrichmentByProvider = new Map<string, ContentService>();
+  const otherServicesByProvider = new Map<string, ContentService>();
   for (const source of contentServices) {
-    if (source.service.role !== "enrichment") continue;
+    if (source.service.role === "catalog") continue;
     const key = `${source.pluginId ?? ""}:${source.service.key}`;
-    if (!enrichmentByProvider.has(key)) enrichmentByProvider.set(key, source);
+    if (!otherServicesByProvider.has(key)) otherServicesByProvider.set(key, source);
   }
 
   const plainPluginSources = sources.filter(
@@ -164,7 +164,7 @@ export function groupContentIntegrations(sources: CatalogueSource[]): {
   );
 
   return {
-    displayedContentServices: [...mergedCatalog, ...enrichmentByProvider.values()],
+    displayedContentServices: [...mergedCatalog, ...otherServicesByProvider.values()],
     plainPluginSources,
   };
 }

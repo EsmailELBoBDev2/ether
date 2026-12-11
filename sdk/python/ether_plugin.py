@@ -72,6 +72,27 @@ _BANNED_COPY_RE = re.compile(r"\b(simply|easily|just)\b", re.IGNORECASE)
 _INTERP_RE = re.compile(r"\{([A-Za-z0-9_]+)\}")
 
 
+ContentIntegrationRole = Literal["catalog", "enrichment", "source"]
+
+
+class _ContentIntegrationRequired(TypedDict):
+    key: str
+    role: ContentIntegrationRole
+    label: str
+    description: str
+    mediaKinds: List[str]
+
+
+class ContentIntegrationMeta(_ContentIntegrationRequired, total=False):
+    logo: str
+    requiredFields: List[str]
+    settings: List[str]
+    testRoute: str
+    job: str
+    defaultEnabled: bool
+    local: bool
+
+
 # Wire types for hosted folder results. Python sidecars cannot invoke these
 # host operations, but can consume their results in plugin data or fixtures.
 class _FolderEntryRequired(TypedDict):

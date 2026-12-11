@@ -465,7 +465,7 @@ export interface CommandMeta {
 export interface Contributes {
   integrations?: {
     key: string;
-    role: "catalog" | "enrichment";
+    role: "catalog" | "enrichment" | "source";
     label: string;
     description: string;
     logo?: string;

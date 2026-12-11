@@ -300,7 +300,7 @@ export interface LibrarySyncResponse {
 
 export interface ContentIntegration {
   key: string;
-  role: "catalog" | "enrichment";
+  role: "catalog" | "enrichment" | "source";
   description: string;
   configured: boolean;
   local?: boolean;

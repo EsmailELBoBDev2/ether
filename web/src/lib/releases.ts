@@ -77,6 +77,7 @@ export interface HealthResult {
 }
 
 export interface ConsoleRelease {
+  titleBlocked?: boolean;
   preferences?: ReleasePreferenceResult;
   release: Release;
   score: number;
@@ -484,6 +485,11 @@ export const releaseConsole = {
     indexer?: string;
   }) => post<BlockEntry>("/blocklist", body),
   unblock: (releaseId: string) => del(`/blocklist/${encodeURIComponent(releaseId)}`),
+  setTitleBlock: (key: string, body: { releaseId: string; name?: string; blocked: boolean }) =>
+    apiFetch<null>(`${base}/title-blocks/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
   history: async (
     params: { key?: string; limit?: number; offset?: number },
     signal?: AbortSignal,

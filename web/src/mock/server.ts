@@ -1095,7 +1095,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const releaseConsole = createReleaseConsoleMock(catalog);
   const trash = createTrashMock();
   const maintenance = createMaintenance(opts.hostedHealth);
-  const experience = createExperienceMock();
+  const experience = createExperienceMock(undefined, releaseConsole.samplePlay());
   const sites = createSitesMock();
   const cacheMock = createCacheMock(opts.cacheRestart, (key) => byKey.get(String(key))?.title);
   const liveTV = createLiveTVMock(catalog, opts.liveTVEmpty);

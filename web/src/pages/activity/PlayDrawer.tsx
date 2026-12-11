@@ -51,6 +51,7 @@ import {
   startTone,
 } from "./experience-format";
 import { LiveProvider } from "./LiveProvider";
+import { BadRelease } from "./BadRelease";
 import type { PlayDetail, PlayTimeline, TimelineEntry, TimelineLevel } from "./types";
 
 type PlayDrawerTab = "overview" | "timeline";
@@ -506,6 +507,15 @@ export function PlayDrawer({
                 { key: "timeline", label: t("Timeline") },
               ]}
             />
+            {titleKey && p?.releaseId ? (
+              <div className="mt-2">
+                <BadRelease
+                  titleKey={titleKey}
+                  releaseId={p.releaseId}
+                  releaseName={p.releaseName}
+                />
+              </div>
+            ) : null}
           </div>
         ) : undefined
       }

@@ -11,6 +11,7 @@ import { getLocale, t, tn } from "../../i18n";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import type { EtherUser } from "../../lib/types";
 import { PlayDrawer, usePlayParam } from "./PlayDrawer";
+import { BadRelease } from "./BadRelease";
 import { viewerLabel, type Play, type Summary, type ViewingFilter } from "./types";
 
 /** Period, viewer and year-in-review filters on History's and Stats' tab row. */
@@ -253,6 +254,19 @@ export function PlayHistory({
               cell: (p) => formatViewingTime(p.watchedMs),
             },
             { key: "status", header: t("Status"), cell: statusCell },
+            {
+              key: "release-action",
+              header: <span className="sr-only">{t("Actions")}</span>,
+              align: "right",
+              cell: (p) =>
+                p.releaseId && p.ratingKey && !isLivePlay(p) ? (
+                  <BadRelease
+                    titleKey={String(p.ratingKey)}
+                    releaseId={p.releaseId}
+                    releaseName={p.releaseName}
+                  />
+                ) : null,
+            },
           ]}
         />
       ) : (

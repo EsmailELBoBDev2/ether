@@ -291,3 +291,38 @@ func TestEveryRuleHasRecommendations(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordOwnerSavesTheRecordingAsAProblem(t *testing.T) {
+	logs := func(from, to time.Time, limit int, keep func(LogLine) bool) []LogLine {
+		return []LogLine{{At: to, Level: "WARN", Msg: "hls: segment late", Attrs: map[string]string{"token": "secret"}}}
+	}
+	s, c := newTestService(t, Options{Logs: logs})
+	ctx := context.Background()
+	rec := Recorded{CaptureID: "abc123", Category: "playback", Note: "freezes at the intro",
+		Device: &Ref{ID: "tv-1", Name: "Den TV"}, Started: c.now().Add(-time.Minute), Finished: c.now(),
+		Steps: []TimelineEntry{{At: c.now().Add(-30 * time.Second), Kind: KindEvent, Text: "Play was pressed"}}}
+	id, err := s.RecordOwner(ctx, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := s.RecordOwner(ctx, rec); again != id {
+		t.Fatalf("second save made %s, want %s", again, id)
+	}
+	p, err := s.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Type != TypeRecorded || p.Status != StatusOpen || p.Headline != "You recorded a problem on Den TV" || p.HeadlineKey == "" {
+		t.Fatalf("problem = %+v", p.Summary)
+	}
+	if len(p.Timeline) != 3 || p.Timeline[0].Detail["note"] != "freezes at the intro" || p.Timeline[1].Text != "Play was pressed" {
+		t.Fatalf("timeline = %+v", p.Timeline)
+	}
+	last := p.Timeline[2]
+	if len(last.Logs) != 1 || last.Logs[0].Attrs["token"] == "secret" {
+		t.Fatalf("logs = %+v", last.Logs)
+	}
+	if page, _ := s.List(ctx, Query{Status: StatusOpen}); len(page.Items) != 1 {
+		t.Fatalf("list = %+v", page.Items)
+	}
+}

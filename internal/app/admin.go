@@ -98,6 +98,7 @@ func (a *App) buildAdmin() http.Handler {
 		Logger:           a.log.With("component", "admin"),
 		Logs:             a.logs,
 		Support:          a.support,
+		RecordedProblem:  a.recordedProblem,
 		LogDir:           filepath.Join(a.opts.DataDir, "logs"),
 		Version:          a.opts.Version,
 		PlexAuth:         &plexAuth{app: a, pins: map[string]*plextv.PIN{}},

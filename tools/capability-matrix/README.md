@@ -45,11 +45,22 @@ H.264/AAC baseline clip.
 tools/capability-matrix/import-bitmap-subtitles.sh /path/to/lab/media/directory
 ```
 
+## Object and lossless audio
+
+Run the audio importer after the synthetic build. It repeats compressed
+[FFmpeg FATE](https://fate-suite.ffmpeg.org/) test bitstreams to fit the
+20-second H.264 picture and verifies the audio profile and decode. The
+TrueHD Atmos source is especially short. Use it to check stream handling and
+Atmos signaling. A spatial-rendering comparison needs longer source audio.
+
+```sh
+tools/capability-matrix/import-audio.sh /path/to/lab/media/directory
+```
+
 ## Source clips still required
 
-Obtain authorized sources for Dolby Vision 7 MEL and 7 FEL,
-EAC3 JOC, TrueHD Atmos and DTS-HD MA. Preserve the original
-compressed streams when preparing those samples. Check Dolby Vision profile,
+Obtain authorized sources for Dolby Vision 7 MEL and 7 FEL. Preserve the
+original compressed streams when preparing those samples. Check Dolby Vision profile,
 base-layer compatibility and enhancement-layer type separately. A generated
 HDR10 base with an RPU is insufficient for a Profile 7 enhancement-layer test.
 Keep source hashes, stream indexes and trim offsets so another run can use the

@@ -27,6 +27,7 @@ type tileSessions struct {
 	base        frontendtest.Sessions
 	offer       bool
 	coldRuntime time.Duration
+	failed      bool
 }
 
 func (s tileSessions) Markers(ctx context.Context, a frontend.SessionAccess, id string) (frontend.SessionMarkers, error) {
@@ -88,7 +89,9 @@ func (t tileSessions) TrickplayOffer(context.Context, frontend.SessionAccess, co
 		return frontend.TrickplayOffer{}, false
 	}
 	if t.coldRuntime > 0 {
-		return frontend.DescribeTrickplay(t.coldRuntime, 10*time.Second, 320)
+		offer, ok := frontend.DescribeTrickplay(t.coldRuntime, 10*time.Second, 320)
+		offer.Failed = t.failed
+		return offer, ok && !t.failed
 	}
 	return frontend.TrickplayOffer{Width: 320, Height: 180, Columns: 10, Rows: 10, Count: 4, Interval: 10e9, Bandwidth: 8000}, true
 }
@@ -226,6 +229,12 @@ func TestFindroidColdTrickplayPrefetch(t *testing.T) {
 	sessions.coldRuntime = 7280342 * time.Millisecond
 	per := offer.TileWidth * offer.TileHeight
 	extra := (offer.ThumbnailCount + per - 1) / per
+	pending := request(fmt.Sprintf("/Videos/%s/Trickplay/320/5.jpg", id))
+	if pending.Code != http.StatusServiceUnavailable || pending.Header().Get("Retry-After") != "1" ||
+		pending.Header().Get("Cache-Control") != "no-store" || pending.Header().Get("Content-Type") == "image/jpeg" {
+		t.Fatalf("pending sheet status = %d, headers = %v", pending.Code, pending.Header())
+	}
+	sessions.failed = true
 	for _, index := range []int{3849 / (10 * per), 5081 / (10 * per), extra - 2, extra - 1, extra, extra + 1} {
 		w := request(fmt.Sprintf("/Videos/%s/Trickplay/320/%d.jpg", id, index))
 		if index > extra {

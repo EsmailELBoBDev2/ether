@@ -706,7 +706,12 @@ describe("Server › Plugins (WS10a)", () => {
       formats: ["ebook"],
     });
     // Advances to step 2 without leaking step 1's detail onto step 2.
-    expect(await screen.findByRole("heading", { name: "Catalogue" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Catalogue" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Catalogue" })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+    expect(screen.getAllByText("Catalogue")).toHaveLength(1);
     expect(screen.queryByText("Anonymous access works and is rate-limited.")).toBeNull();
 
     // Selecting step 1 shows its passing test detail.

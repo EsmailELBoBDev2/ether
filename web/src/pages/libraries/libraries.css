@@ -237,30 +237,6 @@
   font-size: 0.8rem;
   overflow-wrap: anywhere;
 }
-.setup-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  list-style: none;
-  padding: 0;
-}
-.setup-step {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.45rem 0.7rem;
-  border-radius: 0.5rem;
-  border: 1px solid transparent;
-  text-align: left;
-}
-.setup-step.is-active {
-  border-color: var(--color-border);
-  background: var(--color-surface-hover);
-}
-.setup-step small {
-  color: var(--color-fg-muted);
-}
-
 /* Inside the library page, the shared page scroller owns the width and gutters. */
 .library-catalog > .catalog-query {
   padding: 0.75rem 1.25rem;

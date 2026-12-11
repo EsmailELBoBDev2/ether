@@ -1,6 +1,6 @@
-import { Button, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, toast } from "@braedonsaunders/appkit-ui";
 import { CheckCircle2, CircleAlert, CircleDashed, SkipForward } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { useViewers } from "../../components/pickers";
@@ -48,6 +48,7 @@ function SetupSteps({
   reload: () => void;
   onClose: () => void;
 }) {
+  const stepLabelId = useId();
   const firstOpen = data.steps.findIndex((s) => s.status !== "ok" && s.status !== "skipped");
   const [active, setActive] = useState(firstOpen === -1 ? 0 : firstOpen);
   const [values, setValues] = useState<Record<string, unknown>>(data.settings);
@@ -129,35 +130,35 @@ function SetupSteps({
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-sm text-fg-muted">
-        {data.blockers.length
-          ? t("Finish these steps and {name} can start. Its libraries stay hidden until then.", {
-              name: data.pluginName,
-            })
-          : t("{name} is set up. You can re-run any step here.", { name: data.pluginName })}
-      </p>
-      <ol className="setup-steps">
+      <ol aria-label={t("Setup progress")} className="flex flex-col gap-1.5">
         {data.steps.map((s, i) => (
           <li key={s.key}>
             <button
               type="button"
-              className={i === active ? "setup-step is-active" : "setup-step"}
+              className="flex w-full items-center gap-2 rounded-lg border border-transparent px-3 py-2 text-start text-sm font-medium hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-[current=step]:border-border aria-[current=step]:bg-surface-hover"
               aria-current={i === active ? "step" : undefined}
               onClick={() => setActive(i)}
             >
-              <StepIcon step={s} />
-              <span>{s.label}</span>
-              {s.required ? <small>{t("Required")}</small> : null}
+              <span className="inline-flex shrink-0 text-fg-muted">
+                <StepIcon step={s} />
+              </span>
+              <span id={`${stepLabelId}-${i}`} className="min-w-0 break-words">
+                {s.label}
+              </span>
+              {s.required ? (
+                <Badge variant="secondary" className="shrink-0">
+                  {t("Required")}
+                </Badge>
+              ) : null}
             </button>
           </li>
         ))}
       </ol>
       {step ? (
-        <section aria-label={step.label}>
-          <h3>{step.label}</h3>
+        <section aria-labelledby={`${stepLabelId}-${active}`} className="flex flex-col gap-3">
           {step.hint ? <p className="text-sm text-fg-muted">{step.hint}</p> : null}
           {stepFields.length ? (
-            <div className="mt-3 divide-y divide-border rounded-xl border border-border bg-surface">
+            <div className="divide-y divide-border rounded-xl border border-border bg-surface">
               {stepFields.map((key) => {
                 const field: FieldDef = fields.get(key) ?? { key, label: key, kind: "text" };
                 return (
@@ -175,14 +176,14 @@ function SetupSteps({
               })}
             </div>
           ) : (
-            <p className="mt-3 text-sm text-fg-muted">{t("Nothing to fill in for this step.")}</p>
+            <p className="text-sm text-fg-muted">{t("Nothing to fill in for this step.")}</p>
           )}
           {stepDetail ? (
-            <p role="status" className="mt-3 text-sm">
+            <p role="status" className="text-sm">
               {stepDetail}
             </p>
           ) : null}
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button disabled={busy} onClick={() => void saveAndTest()}>
               {step.test ? t("Save and test") : t("Save and continue")}
             </Button>

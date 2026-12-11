@@ -34,10 +34,21 @@ picture, and adds the same stereo tone as the synthetic clips. It checks the
 output's Dolby Vision profile and base-layer compatibility before adding it
 to the corpus.
 
+## Bitmap subtitles
+
+After the synthetic build, use FFmpeg, cURL, sha256sum and jq to add PGS and
+VobSub cues from the [FFmpeg subtitle sample archive](https://samples.ffmpeg.org/sub/).
+The importer checks source hashes and places the cues within the 20-second
+H.264/AAC baseline clip.
+
+```sh
+tools/capability-matrix/import-bitmap-subtitles.sh /path/to/lab/media/directory
+```
+
 ## Source clips still required
 
 Obtain authorized sources for Dolby Vision 7 MEL and 7 FEL,
-EAC3 JOC, TrueHD Atmos, DTS-HD MA, PGS and VobSub. Preserve the original
+EAC3 JOC, TrueHD Atmos and DTS-HD MA. Preserve the original
 compressed streams when preparing those samples. Check Dolby Vision profile,
 base-layer compatibility and enhancement-layer type separately. A generated
 HDR10 base with an RPU is insufficient for a Profile 7 enhancement-layer test.

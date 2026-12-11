@@ -33,7 +33,7 @@ Dolby Vision display mode remains unverified.
 | iPad Pro M1, iPadOS 27.2.1 | VidHub | The free App Store download requires the existing account password. Installation and playback remain unmeasured. |
 | iPhone 12, iOS 18.6.2 | Swiftfin 1.7.1 | Rendered the H.264 High 1080p AAC MKV. Ether delivered both original streams. |
 | iPhone 12, iOS 18.6.2 | Infuse 8.5.12 | Setup reached the lab server. Infuse rejected the test-viewer sign-in during entry, so playback remains unmeasured. |
-| Samsung Galaxy Tab A11 (SM-X230), Android 16 | Vela 0.3.3 | Rendered the original H.264/AAC MKV. The native negotiation and playback declaration were captured. |
+| Samsung Galaxy Tab A11 (SM-X230), Android 16 | Vela 0.3.3 | Rendered original H.264, HEVC Main10, HEVC HDR10, HLG and VP9 Profile 2 HDR. The player reported hardware tone mapping to SDR for all three HDR sources. AV1 HDR10 and Dolby Vision Profile 5 were refused before streaming with conversion disabled. The native negotiation and playback declaration were captured. |
 | tvOS | All apps | Unmeasured. The Basement Apple TV is excluded. |
 
 For Swiftfin AV1 HDR10 on iPad, the captured direct-play profile excludes

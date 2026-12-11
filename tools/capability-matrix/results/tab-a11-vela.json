@@ -130,6 +130,140 @@
       "evidence": [
         "The frame counter advanced from 262 to 349 on device. Thread storage: capability-evidence/tab-a11-vela-aac-a.png and tab-a11-vela-aac-b.png."
       ]
+    },
+    {
+      "clip": "H.264 High 4K in MP4.mp4",
+      "observedAt": "2026-12-10T21:30:43.645-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR test pattern",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "The source picture changed between captures. Thread storage: capability-evidence/tab-a11-vela-h-264-high-4k-in-mp4-a.png and tab-a11-vela-h-264-high-4k-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main10 4K in MP4.mp4",
+      "observedAt": "2026-12-10T21:30:52.372-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR test pattern",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "The source picture changed between captures. Thread storage: capability-evidence/tab-a11-vela-hevc-main10-4k-in-mp4-a.png and tab-a11-vela-hevc-main10-4k-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC HDR10 in MP4.mp4",
+      "observedAt": "2026-12-10T21:31:01.010-05:00",
+      "state": "plays",
+      "picture": "Advancing HDR10 source picture; playback info reported hardware tone mapping to SDR",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "The source picture changed between captures. Thread storage: capability-evidence/tab-a11-vela-hevc-hdr10-in-mp4-a.png and tab-a11-vela-hevc-hdr10-in-mp4-b.png.",
+        "Playback info showed Original direct and SDR tone mapping. Thread storage: capability-evidence/tab-a11-vela-hevc-hdr10-info.png."
+      ]
+    },
+    {
+      "clip": "HEVC HLG in MP4.mp4",
+      "observedAt": "2026-12-10T21:31:09.838-05:00",
+      "state": "plays",
+      "picture": "Advancing HLG source picture; playback info reported hardware tone mapping to SDR",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "The source picture changed between captures. Thread storage: capability-evidence/tab-a11-vela-hevc-hlg-in-mp4-a.png and tab-a11-vela-hevc-hlg-in-mp4-b.png.",
+        "Playback info showed Original direct and SDR tone mapping. Thread storage: capability-evidence/tab-a11-vela-hevc-hlg-info.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 5 in MP4.mp4",
+      "observedAt": "2026-12-10T21:31:18.503-05:00",
+      "state": "server_refused",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "bytes": 0
+      },
+      "evidence": [
+        "Vela said playback requires video conversion, which is disabled for the test viewer. No bytes were delivered. Thread storage: capability-evidence/tab-a11-vela-dolby-vision-profile-5-in-mp4-a.png."
+      ]
+    },
+    {
+      "clip": "AV1 HDR10 in MP4.mp4",
+      "observedAt": "2026-12-10T21:31:27.246-05:00",
+      "state": "server_refused",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "bytes": 0
+      },
+      "evidence": [
+        "Vela said playback requires video conversion, which is disabled for the test viewer. No bytes were delivered. Thread storage: capability-evidence/tab-a11-vela-av1-hdr10-in-mp4-a.png."
+      ]
+    },
+    {
+      "clip": "VP9 Profile 2 HDR in MKV.mkv",
+      "observedAt": "2026-12-10T21:31:36.053-05:00",
+      "state": "plays",
+      "picture": "Advancing VP9 Profile 2 HDR source picture; playback info reported hardware tone mapping to SDR",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The source picture changed between captures. Thread storage: capability-evidence/tab-a11-vela-vp9-profile-2-hdr-in-mkv-a.png and tab-a11-vela-vp9-profile-2-hdr-in-mkv-b.png.",
+        "Playback info showed Original direct and SDR tone mapping. Thread storage: capability-evidence/tab-a11-vela-vp9-hdr-info.png.",
+        "FFprobe identified Profile 2 and yuv420p10le. Vela\u2019s Video line reports 8-bit for this file. The report disagrees with the source probe."
+      ]
+    },
+    {
+      "clip": "Subtitles - SRT.mkv",
+      "observedAt": "2026-12-10T21:31:44.876-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR test pattern",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "unverified",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The source picture changed between captures. Thread storage: capability-evidence/tab-a11-vela-subtitles-srt-a.png and tab-a11-vela-subtitles-srt-b.png."
+      ]
     }
   ]
 }

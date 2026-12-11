@@ -29,6 +29,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/safefetch"
+	"github.com/braedonsaunders/ether/internal/stream"
 )
 
 // Retrieval pattern constants (spec §4.1, §4.3).
@@ -81,7 +82,38 @@ type SourceFailure struct {
 
 // PluginAnswer reports whether the failure points at the plugin's own
 // answer (see ErrPluginAnswer) rather than at an unavailable host.
-func (f SourceFailure) PluginAnswer() bool { return errors.Is(f.Err, ErrPluginAnswer) }
+func (f SourceFailure) PluginAnswer() bool { return IsPluginRefusal(f.Err) }
+
+// IsPluginRefusal reports whether err means the plugin's release can never be
+// opened, so the host refuses it like a plugin-answer failure: it is
+// remembered, excluded, and the plugin is asked for another. That is
+// ErrPluginAnswer, plus a Usenet release rejected from the release itself:
+// the NZB lacks segments or volumes (stream.ErrIncomplete), no playable file,
+// an archive that cannot be streamed, a missing archive volume, or an
+// archive that is compressed, encrypted, solid or unsupported. Timeouts,
+// cancellations, provider errors, missing or corrupt articles and a corrupt
+// archive body are not refusals: a retry or another provider can succeed.
+func IsPluginRefusal(err error) bool {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	for _, target := range []error{
+		ErrPluginAnswer,
+		stream.ErrIncomplete,
+		core.ErrArchiveUnstreamable,
+		core.ErrNoUsableFile,
+		archive.ErrMissingVolume,
+		archive.ErrCompressed,
+		archive.ErrEncrypted,
+		archive.ErrSolid,
+		archive.ErrUnsupported,
+	} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
+}
 
 // DefaultMaxNonVideoReleaseGrabs bounds how many non-video Usenet release
 // candidates OpenSources will fetch in a single play attempt before stopping,
@@ -438,6 +470,65 @@ func sourcesEquivalent(a, b core.PlayableSource) bool {
 	return a.Tier == nil && b.Tier == nil
 }
 
+// LosslessLeadGrace is how long a lossless lead may stay in flight before a
+// ready lossy copy of the same track overtakes it. A verified FLAC lead is
+// slower to open than a cached MP3 (an Easynews open alone takes 2-3 s), so
+// the ordinary 2 s grace let the lossy copy win every time; a lead that
+// fails, or hangs past this, still yields.
+const LosslessLeadGrace = 8 * time.Second
+
+func isLosslessSource(s core.PlayableSource) bool {
+	mime := strings.ToLower(strings.TrimSpace(strings.SplitN(s.MIME, ";", 2)[0]))
+	if strings.HasPrefix(mime, "video/") {
+		return false
+	}
+	switch mime {
+	case "audio/flac", "audio/x-flac", "audio/wav", "audio/x-wav", "audio/wave", "audio/aiff", "audio/x-aiff":
+		return true
+	}
+	for _, n := range []string{s.Label, s.Path, s.URL} {
+		if i := strings.IndexAny(n, "?#"); i >= 0 {
+			n = n[:i]
+		}
+		switch strings.ToLower(path.Ext(n)) {
+		case ".flac", ".wav", ".aiff", ".aif", ".ape", ".wv", ".alac":
+			return true
+		}
+	}
+	return false
+}
+
+func isLossyAudioSource(s core.PlayableSource) bool {
+	mime := strings.ToLower(strings.TrimSpace(strings.SplitN(s.MIME, ";", 2)[0]))
+	switch mime {
+	case "audio/mpeg", "audio/mp3", "audio/aac", "audio/opus", "audio/vorbis":
+		return true
+	case "", "audio/*", "application/octet-stream", "audio/mp4", "audio/ogg", "application/ogg":
+		// Ambiguous audio containers may also carry lossless codecs.
+	default:
+		return false
+	}
+	for _, name := range []string{s.Label, s.Path, s.URL} {
+		name, _, _ = strings.Cut(name, "?")
+		name, _, _ = strings.Cut(name, "#")
+		switch strings.ToLower(path.Ext(name)) {
+		case ".mp3", ".aac", ".opus", ".mpc", ".mp2":
+			return true
+		}
+	}
+	return false
+}
+
+// sourceGraceFor is the grace for other to overtake lead, or 0 for the
+// default: a lossless lead is not overtaken by a lossy copy within
+// LosslessLeadGrace.
+func sourceGraceFor(lead, other core.PlayableSource) time.Duration {
+	if isLosslessSource(lead) && !isLosslessSource(other) && isLossyAudioSource(other) {
+		return LosslessLeadGrace
+	}
+	return 0
+}
+
 // routeTieredSources reorders contiguous runs of sources sharing a non-nil
 // Tier using Ether's resolver routing (auto/usenet/debrid, measured startup,
 // and stall demotion). Untiered sources (Tier == nil) keep exact plugin order,
@@ -571,6 +662,12 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 		Width:     2,
 		WideWidth: 4,
 		Grace:     resolver.RankedSourceGrace,
+		GraceFor: func(lead, other int) time.Duration {
+			if !strings.HasPrefix(deps.DefaultReleaseMIME, "audio/") {
+				return 0
+			}
+			return sourceGraceFor(ordered[lead], ordered[other])
+		},
 		Run: func(workCtx context.Context, i int, _ bool) sourceAttempt {
 			candCtx := workCtx
 			var candCancel context.CancelFunc

@@ -1572,7 +1572,7 @@ func (r *KindResolver) tryOpenPartFromParentRelease(ctx context.Context, rec plu
 	}
 	media, err := r.openSingleSource(openCtx, rec, lib, parent, &idx, partSrc, !vaultedOnly, nil, nil)
 	if err != nil {
-		if ctx.Err() == nil && (errors.Is(err, kindstream.ErrPluginAnswer) || (vaultedOnly && errors.Is(err, core.ErrSourceUnavailable))) {
+		if ctx.Err() == nil && (kindstream.IsPluginRefusal(err) || (vaultedOnly && errors.Is(err, core.ErrSourceUnavailable))) {
 			return nil, false, nil
 		}
 		return nil, true, err
@@ -3143,7 +3143,7 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 			r.noteRefused(item, partIdx, src, err)
 			if skipped != nil {
 				skipped.attempts = append(skipped.attempts, kindstream.SourceFailure{Source: src, Err: err})
-				if errors.Is(err, kindstream.ErrPluginAnswer) {
+				if kindstream.IsPluginRefusal(err) {
 					skipped.anyPluginAnswer = true
 				}
 			}

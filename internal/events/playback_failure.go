@@ -129,6 +129,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		p.ReasonCode, p.Reason = "download_refused", "The download service refused to start the download"
 	case errors.Is(err, core.ErrNotCached):
 		p.ReasonCode, p.Reason = "copy_not_ready", "The download service has no copy ready to play"
+	case errors.Is(err, core.ErrReleaseRejected) && errors.As(err, &ownerReason):
+		p.ReasonCode, p.Reason = "release_unavailable", cmp.Or(ownerReason.PlaybackOwnerReason(), core.ErrReleaseRejected.Error())
 	case errors.Is(err, core.ErrSourceUnavailable):
 		p.ReasonCode, p.Reason = "source_unavailable", "the media source is temporarily unavailable"
 		if errors.As(err, &ownerReason) {

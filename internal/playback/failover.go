@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/iso"
 	"github.com/braedonsaunders/ether/internal/langtag"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
@@ -1521,9 +1522,12 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	if !pinned && (!m.releaseMatchesTitle(ctx, res.Release, s.title) || !payloadMatchesTitle(res.NZB, s.title)) {
 		return nil, fmt.Errorf("%w: release does not match requested episode", core.ErrReleaseIdentity)
 	}
+	_, canDeferHealth := m.deps.Resolver.(deferredPlaybackHealthChecker)
+	deferHealth := canDeferHealth && res.DeferredPlaybackHealth && !res.HealthVerified && !pinned &&
+		core.ExplicitPlay(ctx) && !core.IsBackgroundCheck(ctx) && !core.DiscNavigation(ctx)
 	if verifier, ok := m.deps.Resolver.(interface {
 		VerifyPlaybackResolution(context.Context, *core.Resolution) error
-	}); ok && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
+	}); ok && !deferHealth && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
 		if err := verifier.VerifyPlaybackResolution(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), res); err != nil {
 			return nil, fmt.Errorf("check %s before playback: %w", res.Release.Name, err)
 		}
@@ -1540,6 +1544,14 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		defer cancel()
 	}
 	src, finish, err := m.openSource(openCtx, s.sources, res)
+	if err == nil && deferHealth && src.Size() > 0 {
+		if readErr := confirmPlaybackOpening(ctx, src); readErr != nil {
+			finish(src.Close())
+			err = fmt.Errorf("read opening: %w", readErr)
+		} else {
+			m.log.Info("playback opening confirmed before full health check", "session", s.id, "release_ref", logredact.Fingerprint(res.Release.ID))
+		}
+	}
 	m.log.Debug("playback candidate open", "session", s.id, "release", res.Release.ID, "duration", time.Since(openStarted), "ok", err == nil)
 	m.noteLiveOpen(ctx, s.id, res, time.Since(openStarted), err)
 	if err != nil {
@@ -1622,6 +1634,28 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		})
 	}
 	return g, nil
+}
+
+type deferredPlaybackHealthChecker interface {
+	CheckDeferredPlaybackHealth(*core.Resolution)
+}
+
+func confirmPlaybackOpening(ctx context.Context, src core.MediaSource) error {
+	// A one-byte Usenet read fetches and decodes the leading article. The
+	// container probe and the first media request can reuse those bytes.
+	inner, _ := unwrapShared(src)
+	reader, ok := inner.(core.ContextReaderAt)
+	if !ok {
+		return core.ErrNotAvailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var first [1]byte
+	n, err := reader.ReadAtContext(core.WithPlaybackProbe(ctx), first[:], 0)
+	if err == nil && n != len(first) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 func (m *Manager) probeGeneration(ctx context.Context, s *session, res *core.Resolution, src core.MediaSource, finish func(error), fallback func(int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
@@ -1988,6 +2022,11 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 	needIndex, needTrailer, needTrackProbe := g.needIndex, g.needTrailer, g.needTrackProbe
 	g.needIndex, g.needTrailer, g.needTrackProbe = false, false, false
 	g.mu.Unlock()
+	if g.res != nil && g.res.DeferredPlaybackHealth && !g.res.HealthVerified {
+		if checker, ok := m.deps.Resolver.(deferredPlaybackHealthChecker); ok {
+			g.deferredHealth.Do(func() { checker.CheckDeferredPlaybackHealth(g.res) })
+		}
+	}
 	if needIndex {
 		// Play never waits for the container index: publish now and fill
 		// TimeMap.Points / MediaInfo.Keyframes in the background.

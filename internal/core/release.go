@@ -534,6 +534,9 @@ type Resolution struct {
 	PreferenceUsed string `json:"-"`
 	// ValidationFallback is the last unverified candidate after bounded validation.
 	ValidationFallback bool `json:"-"`
+	// DeferredPlaybackHealth permits an explicit Play to open and read this
+	// Usenet payload after its ranked health check timed out.
+	DeferredPlaybackHealth bool `json:"-"`
 }
 
 // MatchesVersion compares concrete picks and resolver-validated logical slots.

@@ -218,6 +218,9 @@ func Validate(s *core.CollectionSpec) error { return validateWith(defaultKinds, 
 
 func validateWith(reg *KindRegistry, s *core.CollectionSpec, allowMissing map[string]bool) error {
 	ve := &ValidationError{}
+	if s.WatchOrder {
+		validateWatchOrder(ve, s)
+	}
 	for _, scope := range s.ContentScope {
 		if scope == "all" || scope == MediaMovie || scope == MediaShow || isPluginMediaType(scope) {
 			continue
@@ -278,7 +281,9 @@ func validateWith(reg *KindRegistry, s *core.CollectionSpec, allowMissing map[st
 		if allowMissing[src.Kind] {
 			continue
 		}
-		validateSourceIn(reg, ve, fmt.Sprintf("sources[%d]", i), src)
+		if !s.WatchOrder || src.Kind != "titles" {
+			validateSourceIn(reg, ve, fmt.Sprintf("sources[%d]", i), src)
+		}
 	}
 	if s.Match != MatchAll && s.Match != MatchAny {
 		ve.add("match", `must be "all" or "any"`)

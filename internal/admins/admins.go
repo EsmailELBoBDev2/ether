@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/identity/grantsurface"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -53,7 +54,7 @@ var (
 const MaxRoles = 50
 
 // Surface is the identity grant namespace for delegated console sessions.
-const Surface = "admins-console"
+const Surface = grantsurface.AdminsConsole
 
 // Role is a named set of permissions.
 type Role struct {

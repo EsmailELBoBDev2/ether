@@ -82,6 +82,8 @@ func (c *Context) MediaProbe(src PlayableSource) (MediaProbeResult, error) {
 type Routes struct {
 	Catalog               func(ctx *Context, req CatalogRequest) (CatalogResponse, error)
 	Meta                  func(ctx *Context, req MetaRequest) (MetaResponse, error)
+	SignInVerify          func(ctx *Context, req SignInVerifyRequest) (SignInIdentity, error)
+	SignInLookup          func(ctx *Context, req SignInLookupRequest) (SignInIdentity, error)
 	MetadataResolve       func(ctx *Context, req MetadataResolveRequest) (MetadataResolveResponse, error)
 	MetadataLookup        func(ctx *Context, req MetadataLookupRequest) (MetadataLookupResponse, error)
 	MetadataFind          func(ctx *Context, req MetadataFindRequest) (MetadataFindResponse, error)
@@ -741,6 +743,14 @@ func (p *Plugin) Dispatch(ctx context.Context, req RawRequest) RawResponse {
 		return okJSON(res, http.StatusOK)
 	}
 
+	if method == http.MethodPost {
+		switch path {
+		case "/ether/sign-in/verify":
+			return runJSONRoute(pctx, req.Body, p.routes.SignInVerify, "Sign-in handler is not registered.")
+		case "/ether/sign-in/lookup":
+			return runJSONRoute(pctx, req.Body, p.routes.SignInLookup, "Account lookup handler is not registered.")
+		}
+	}
 	if method == http.MethodPost && strings.HasPrefix(path, "/ether/metadata/") {
 		if resp, handled := p.dispatchMetadataRoute(pctx, path, req.Body); handled {
 			return resp
@@ -1265,7 +1275,7 @@ func (p *Plugin) Serve(ctx context.Context, opts ServeOptions) error {
 	return h.Close()
 }
 
-func decodeMetadataJSON[T any](raw []byte, dst *T) *RawResponse {
+func decodeTypedRouteJSON[T any](raw []byte, dst *T) *RawResponse {
 	if len(raw) == 0 {
 		return nil
 	}
@@ -1276,12 +1286,12 @@ func decodeMetadataJSON[T any](raw []byte, dst *T) *RawResponse {
 	return nil
 }
 
-func runMetadataRoute[Req any, Resp any](pctx *Context, raw []byte, fn func(*Context, Req) (Resp, error), missingMsg string) RawResponse {
+func runJSONRoute[Req any, Resp any](pctx *Context, raw []byte, fn func(*Context, Req) (Resp, error), missingMsg string) RawResponse {
 	if fn == nil {
 		return errorJSON(http.StatusNotFound, "not_found", missingMsg)
 	}
 	var req Req
-	if bad := decodeMetadataJSON(raw, &req); bad != nil {
+	if bad := decodeTypedRouteJSON(raw, &req); bad != nil {
 		return *bad
 	}
 	res, err := fn(pctx, req)
@@ -1294,25 +1304,25 @@ func runMetadataRoute[Req any, Resp any](pctx *Context, raw []byte, fn func(*Con
 func (p *Plugin) dispatchMetadataRoute(pctx *Context, path string, body []byte) (RawResponse, bool) {
 	switch path {
 	case "/ether/metadata/resolve":
-		return runMetadataRoute(pctx, body, p.routes.MetadataResolve, "Metadata resolve handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataResolve, "Metadata resolve handler is not registered."), true
 	case "/ether/metadata/lookup":
-		return runMetadataRoute(pctx, body, p.routes.MetadataLookup, "Metadata lookup handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataLookup, "Metadata lookup handler is not registered."), true
 	case "/ether/metadata/find":
-		return runMetadataRoute(pctx, body, p.routes.MetadataFind, "Metadata find handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataFind, "Metadata find handler is not registered."), true
 	case "/ether/metadata/search":
-		return runMetadataRoute(pctx, body, p.routes.MetadataSearch, "Metadata search handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataSearch, "Metadata search handler is not registered."), true
 	case "/ether/metadata/seasons":
-		return runMetadataRoute(pctx, body, p.routes.MetadataSeasons, "Metadata seasons handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataSeasons, "Metadata seasons handler is not registered."), true
 	case "/ether/metadata/episodes":
-		return runMetadataRoute(pctx, body, p.routes.MetadataEpisodes, "Metadata episodes handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataEpisodes, "Metadata episodes handler is not registered."), true
 	case "/ether/metadata/episode-orders":
-		return runMetadataRoute(pctx, body, p.routes.MetadataEpisodeOrders, "Metadata episode orders handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataEpisodeOrders, "Metadata episode orders handler is not registered."), true
 	case "/ether/metadata/images":
-		return runMetadataRoute(pctx, body, p.routes.MetadataImages, "Metadata images handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataImages, "Metadata images handler is not registered."), true
 	case "/ether/metadata/person":
-		return runMetadataRoute(pctx, body, p.routes.MetadataPerson, "Metadata person handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataPerson, "Metadata person handler is not registered."), true
 	case "/ether/metadata/lists":
-		return runMetadataRoute(pctx, body, p.routes.MetadataLists, "Metadata lists handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataLists, "Metadata lists handler is not registered."), true
 	default:
 		return RawResponse{}, false
 	}

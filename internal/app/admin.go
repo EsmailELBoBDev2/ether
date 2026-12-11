@@ -41,6 +41,8 @@ func (a *App) buildAdmin() http.Handler {
 	pollLimiter, _ := identity.NewPollLimiter(a.db, time.Minute, 120, 60, nil)
 	quick, _ := identity.NewQuickConnect(a.db, 10*time.Minute, 30*24*time.Hour, nil)
 	invites, _ := identity.NewInvite(a.db, 24*time.Hour, 30*24*time.Hour, nil)
+	a.wireSignInProviders(local, grants)
+	quick.SetViewerRecheck(grants.RecheckSignIn)
 	a.wireIdentityLocal(local)
 	a.wireIdentityGrants(grants)
 	a.wireIdentityLimiter(limiter, "login")
@@ -48,6 +50,7 @@ func (a *App) buildAdmin() http.Handler {
 	a.wireIdentityQuickConnect(quick)
 	a.wireIdentityInvite(invites)
 	deps := admin.Deps{
+		SignInPlugins:    a.signInPluginChoices,
 		SQLiteHealth:     a.sqliteHealth,
 		EventBus:         a.eventBus,
 		AuditLog:         a.auditLog(),

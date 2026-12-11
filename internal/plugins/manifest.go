@@ -133,6 +133,7 @@ var capabilityKinds = map[Capability]map[Kind]bool{
 	CapListSource:      {KindIntegration: true, KindExtension: true},
 	CapPluginDirectory: {KindIntegration: true, KindExtension: true, KindSource: true},
 	CapMetadata:        {KindIntegration: true, KindExtension: true, KindSource: true},
+	CapSignIn:          {KindIntegration: true},
 	CapPosterBadges:    {KindIntegration: true, KindExtension: true, KindSource: true, KindContent: true},
 	CapLiveTV:          {KindLiveTVSource: true, KindContent: true},
 	CapSubtitles:       {KindIntegration: true, KindExtension: true},
@@ -249,6 +250,9 @@ func (m Manifest) Validate() error {
 	}
 	if e.Icon != "" && !strings.HasSuffix(strings.ToLower(e.Icon), ".svg") && !strings.HasPrefix(e.Icon, "http") {
 		add("ether.icon", "must be an SVG file")
+	}
+	if m.HasCapability(CapSignIn) && e.Runtime.Kind != "remote" {
+		add("ether.runtime.kind", "sign-in providers require a remote runtime")
 	}
 	if len(e.Contributes.Looks) > 0 && !m.HasCapability(CapLiveTVPack) {
 		add("ether.capabilities", "livetv_pack is required for style contributions")

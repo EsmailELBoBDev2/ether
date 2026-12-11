@@ -75,6 +75,9 @@ func (f *Factory) RuntimeFactory() plugins.RuntimeFactory {
 			}
 			return &contractRuntime{inner: f.Tunnel.RuntimeFor(inst.ID), plugin: inst.ID, factory: f}, nil
 		case endpointURL:
+			if inst.Manifest.HasCapability(plugins.CapSignIn) && !strings.HasPrefix(base, "https://") {
+				return nil, fmt.Errorf("sign-in providers require HTTPS or a sidecar connection")
+			}
 			opts := URLOptions{
 				Base:                 base,
 				CheckHost:            f.CheckHost,

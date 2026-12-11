@@ -1,3 +1,4 @@
+import type { SignInIdentity, SignInLookupRequest, SignInVerifyRequest } from "./types.ts";
 import type {
   ActionRequest,
   ActionResponse,
@@ -130,6 +131,14 @@ export interface PluginContext<S = Record<string, unknown>> {
 export interface PluginRoutes<S = Record<string, unknown>> {
   catalog?: (req: CatalogRequest, ctx: PluginContext<S>) => MaybePromise<CatalogResponse>;
   meta?: (req: MetaRequest, ctx: PluginContext<S>) => MaybePromise<MetaResponse>;
+  signInVerify?: (
+    req: SignInVerifyRequest,
+    ctx: PluginContext<S>,
+  ) => MaybePromise<SignInIdentity>;
+  signInLookup?: (
+    req: SignInLookupRequest,
+    ctx: PluginContext<S>,
+  ) => MaybePromise<SignInIdentity>;
   metadataResolve?: (req: MetadataResolveRequest, ctx: PluginContext<S>) => MaybePromise<MetadataResolveResponse>;
   metadataLookup?: (req: MetadataLookupRequest, ctx: PluginContext<S>) => MaybePromise<MetadataLookupResponse>;
   metadataFind?: (req: MetadataFindRequest, ctx: PluginContext<S>) => MaybePromise<MetadataFindResponse>;
@@ -641,6 +650,30 @@ export function plugin<S = Record<string, unknown>>(
       );
     }
 
+    if (
+      method === "POST" &&
+      path === "/ether/sign-in/verify" &&
+      routes.signInVerify
+    ) {
+      return mapResult(
+        routes.signInVerify(
+          parseJsonBody(req.body) as unknown as SignInVerifyRequest,
+          ctx,
+        ),
+      );
+    }
+    if (
+      method === "POST" &&
+      path === "/ether/sign-in/lookup" &&
+      routes.signInLookup
+    ) {
+      return mapResult(
+        routes.signInLookup(
+          parseJsonBody(req.body) as unknown as SignInLookupRequest,
+          ctx,
+        ),
+      );
+    }
     if (method === "POST" && path.startsWith("/ether/metadata/")) {
       const bodyObj = parseJsonBody(req.body);
       switch (path) {

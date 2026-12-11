@@ -143,6 +143,7 @@ admin/viewers_api.go personalizationRoutes GET /api/insights/recommendations | r
 admin/viewers_api.go personalizationRoutes GET /api/insights/recommendations/row | read
 admin/viewers_api.go personalizationRoutes GET /api/insights/rows | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers | read
+admin/viewers_api.go personalizationRoutes GET /api/viewers/sign-in-providers | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id} | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/catalog-rules | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/plex-watch | read

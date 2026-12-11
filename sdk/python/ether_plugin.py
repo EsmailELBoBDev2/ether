@@ -121,6 +121,31 @@ class FolderHashOptions(TypedDict, total=False):
     algorithms: List[Literal["crc32", "md5", "sha1", "oshash", "phash"]]
 
 
+class SignInVerifyRequest(TypedDict):
+    username: str
+    password: str
+
+
+class SignInLookupRequest(TypedDict):
+    externalId: str
+
+
+class SignInGroup(TypedDict):
+    id: str
+    name: str
+
+
+class _SignInIdentityRequired(TypedDict):
+    active: bool
+
+
+class SignInIdentity(_SignInIdentityRequired, total=False):
+    externalId: str
+    displayName: str
+    email: str
+    groups: List[SignInGroup]
+
+
 class _FolderHashMetadata(TypedDict):
     size: int
     modTime: int
@@ -1914,6 +1939,13 @@ class PluginInstance:
             if fn:
                 return _ok_response(fn(ctx))
             return _ok_response({"status": "ok"})
+
+        if method == "POST" and path in ("/ether/sign-in/verify", "/ether/sign-in/lookup"):
+            route = "sign_in_verify" if path.endswith("/verify") else "sign_in_lookup"
+            fn = self.routes.get(route)
+            if not fn:
+                return _error_response(404, "not_found", "Sign-in handler is not registered.")
+            return _ok_response(fn(_parse_json_body(req.get("body")), ctx))
 
         if method == "POST" and path == "/ether/subtitles/download":
             if not ctx.pick_token or not ctx.pick_token.strip():

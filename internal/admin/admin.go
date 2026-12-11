@@ -146,6 +146,7 @@ type IndexerTestReport struct {
 }
 
 type Deps struct {
+	SignInPlugins      func(context.Context) ([]SignInChoice, error)
 	SQLiteHealth       func() *store.SQLiteHealth
 	ProxyAuth          *ProxyAuth
 	SetupCode          *SetupCode

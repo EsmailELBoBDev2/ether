@@ -15,9 +15,10 @@ import (
 // merged. Plex viewers are managed on plex.tv for removal and merging,
 // though the owner can still pause and resume their access on this server.
 var (
-	ErrViewerIsOwner     = errors.New("auth: viewer is the owner")
-	ErrViewerPlexManaged = errors.New("auth: viewer is managed on plex.tv")
-	ErrMergeSameViewer   = errors.New("auth: cannot merge a viewer into itself")
+	ErrViewerIsOwner       = errors.New("auth: viewer is the owner")
+	ErrViewerPlexManaged   = errors.New("auth: viewer is managed on plex.tv")
+	ErrMergeProviderViewer = errors.New("Sign-in provider accounts keep their own viewer profile.")
+	ErrMergeSameViewer     = errors.New("auth: cannot merge a viewer into itself")
 )
 
 // plexManaged reports whether r is a Plex viewer managed on plex.tv.
@@ -184,6 +185,9 @@ func (s *Service) MergeViewersWithRules(ctx context.Context, fromID, intoID int6
 		}
 		if err := checkLifecycleAllowed(into); err != nil {
 			return err
+		}
+		if from.Origin == "sign_in" || into.Origin == "sign_in" {
+			return ErrMergeProviderViewer
 		}
 		if err := store.MergeViewerWithSealer(ctx, tx, fromID, intoID, s.o.Sealer); err != nil {
 			return err

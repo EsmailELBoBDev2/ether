@@ -754,7 +754,7 @@ func (b *streamBody) Close() error { err := b.ReadCloser.Close(); b.cancel(); re
 // CallStream returns a streaming response. The call deadline remains active
 // until the body is closed; callers must close it on every path.
 func (m *Manager) CallStream(ctx context.Context, pluginID string, req Request) (Response, io.ReadCloser, error) {
-	if req.Path == "/ether/subtitles/download" {
+	if req.Path == "/ether/subtitles/download" || strings.HasPrefix(req.Path, signInPrefix) {
 		return Response{Status: http.StatusForbidden}, nil, ErrPermissionDenied
 	}
 	r, err := m.store.record(ctx, pluginID)
@@ -898,6 +898,10 @@ func (m *Manager) RedactDiagnostic(ctx context.Context, pluginID, text string) s
 // inspector ring (secrets redacted) and feeds failures into health.
 // Adapters (WS9) call plugins only through here.
 func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (Response, error) {
+	privateSignIn := strings.HasPrefix(req.Path, signInPrefix)
+	if privateSignIn && (ctx.Value(signInCallKey{}) != true || req.Method != http.MethodPost) {
+		return Response{}, ErrPermissionDenied
+	}
 	req.Headers = cloneHeaders(req.Headers)
 	if req.Path == "/ether/subtitles/download" {
 		var body struct {
@@ -917,6 +921,9 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	}
 	if !m.effectiveRecord(r).Enabled {
 		return Response{}, ErrDisabled
+	}
+	if privateSignIn && (r.Shadow || !r.Manifest.HasCapability(CapSignIn)) {
+		return Response{}, ErrPermissionDenied
 	}
 	if cacheHintAsk(req) && !cacheHintEligible(r.Manifest, req.CacheHintSearch) {
 		return Response{}, ErrPermissionDenied
@@ -963,7 +970,7 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	}
 	// Kind resolvers and Play cache hints may have a smaller caller budget
 	// than their route's normal slice. Keep scheduled route grants intact.
-	boundToCaller := isPendingResolverRoute(req.Path) || wasm.OptionalCallPath(req.Path) ||
+	boundToCaller := privateSignIn || isPendingResolverRoute(req.Path) || wasm.OptionalCallPath(req.Path) ||
 		strings.HasPrefix(req.Path, "/ether/metadata/") || isSourceCallerBoundRoute(req.Path)
 	if cd, ok := ctx.Deadline(); ok && boundToCaller && !req.CacheHintSearch {
 		if left := cd.Sub(start); left > 0 {
@@ -985,6 +992,9 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	redact := func(value string) string { return m.RedactDiagnostic(ctx, pluginID, value) }
 	rt, epoch, err := m.runtimeForWithEpoch(ctx, r)
 	if err != nil {
+		if privateSignIn {
+			return Response{}, ErrSignInUnavailable
+		}
 		if ctx.Err() != nil {
 			return Response{}, ctx.Err()
 		}
@@ -1022,6 +1032,14 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	releaseClient := m.trackRemoteClientCall(r.Manifest, req.Path)
 	defer releaseClient()
 	resp, err := rt.Call(cctx, req)
+	if privateSignIn {
+		// Plugins may echo input in a diagnostic. Keep only status and timing.
+		m.recordCall(ctx, CallRecord{Plugin: pluginID, Route: req.Path, Method: req.Method, Status: resp.Status, MS: m.now().Sub(start).Milliseconds()})
+		if err != nil || cctx.Err() != nil {
+			return Response{}, ErrSignInUnavailable
+		}
+		return Response{Status: resp.Status, Body: resp.Body}, nil
+	}
 	if err == nil && wasm.OptionalCallPath(req.Path) {
 		// The runtime and the deadline can become ready together. Discard a
 		// late success even if the caller's context has not been cancelled.

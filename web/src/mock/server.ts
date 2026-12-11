@@ -638,6 +638,29 @@ const VIEWERS: Viewer[] = [
       managedBy: "plex",
     },
   },
+  ...(import.meta.env.MODE === "mock"
+    ? [
+        {
+          id: 5,
+          plexId: 0,
+          username: "maya",
+          title: "Maya Patel",
+          isOwner: false,
+          lastActive: "",
+          plays30d: 8,
+          hoursWatched30d: 11,
+          lifecycle: {
+            source: "signInProvider" as const,
+            paused: false,
+            plexShared: false,
+            canRemove: true,
+            canMerge: false,
+            canPause: true,
+            managedBy: "" as const,
+          },
+        },
+      ]
+    : []),
 ];
 
 /** Lifecycle as the real API reports it: Plex accounts can be paused, while remove/merge stay on plex.tv. */
@@ -1291,6 +1314,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
       ],
       emby: [],
     } as Record<string, { id: number; appName: string; createdAt: string; lastUsed?: string }[]>,
+    signInProviders: [
+      {
+        pluginId: "ether.ldap",
+        createViewers: true,
+        groups: [
+          { group: "Media administrators", viewerId: 2, roleId: 1 },
+          { group: "Family viewers", viewerId: 3 },
+        ],
+      },
+    ] as unknown,
     lockouts: [
       {
         key: "lock-firetv-jordan",
@@ -6075,6 +6108,20 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "POST /auth/session":
         return json({ done: true, token: "ether-admin-mock", expiresAt: 0 });
       case "DELETE /auth/session":
+        return json({ ok: true });
+      case "GET /viewers/sign-in-providers":
+        return json({
+          plugins: [{ id: "ether.ldap", name: "LDAP and Active Directory" }],
+          viewers: [
+            { id: 2, name: "Sam Rivera" },
+            { id: 3, name: "The Kids" },
+          ],
+          roles: [{ id: 1, name: "Administrator" }],
+          providers: state.signInProviders,
+          locked: false,
+        });
+      case "PUT /viewers/sign-in-providers":
+        state.signInProviders = body;
         return json({ ok: true });
       case "GET /auth/lockouts":
         return json({ lockouts: state.lockouts });

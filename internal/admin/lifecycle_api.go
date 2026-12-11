@@ -41,6 +41,10 @@ func lifecycleOf(u ViewerRecord) viewerLifecycle {
 	case u.IsOwner:
 		lc.Source = "owner"
 		lc.Paused = false
+	case u.Origin == "sign_in":
+		lc.Source = "signInProvider"
+		lc.CanPause, lc.CanRemove = true, true
+		return lc
 	case u.Origin == "dlna_guest":
 		lc.Source = "dlnaGuest"
 	case hasPlex && u.Home:
@@ -108,6 +112,10 @@ func refuseLifecycle(w http.ResponseWriter, u *ViewerRecord, allowed func(viewer
 		return true
 	}
 	if !allowed(lifecycleOf(*u)) {
+		if u.Origin == "sign_in" {
+			writeLifecycleError(w, auth.ErrMergeProviderViewer)
+			return true
+		}
 		writeError(w, http.StatusConflict, "plex_managed", "This viewer is managed on plex.tv. Change their access there.")
 		return true
 	}
@@ -121,6 +129,8 @@ func writeLifecycleError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "owner", "You can't change your own account this way.")
 	case errors.Is(err, auth.ErrViewerPlexManaged):
 		writeError(w, http.StatusConflict, "plex_managed", "This viewer is managed on plex.tv. Change their access there.")
+	case errors.Is(err, auth.ErrMergeProviderViewer):
+		writeError(w, http.StatusConflict, "provider_viewer", err.Error())
 	case errors.Is(err, auth.ErrMergeSameViewer):
 		writeError(w, http.StatusBadRequest, "invalid", "Choose a different viewer to merge into.")
 	case errors.Is(err, core.ErrNotFound):

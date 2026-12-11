@@ -1057,3 +1057,9 @@ unimplemented optional catalogue changes feed.
 In TypeScript, throw `new PluginHttpError(429, "rate_limited", message, 300)`.
 In Python, raise `PluginHttpError(429, "rate_limited", message, retry_after_seconds=300)`.
 In Go, return `&etherplugin.RouteError{Status: 429, Code: "rate_limited", Message: message, RetryAfterSeconds: 300}`.
+
+For a password-based sign-in integration, declare the remote `sign_in`
+capability and implement both verification and lookup. Return immutable account
+IDs and effective groups. Keep request credentials out of settings, storage,
+logs, errors and response bodies. See the sign-in provider protocol in
+[Plugin kinds](../docs/plugin-kinds.md#sign-in-providers).

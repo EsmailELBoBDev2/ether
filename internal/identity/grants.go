@@ -55,6 +55,7 @@ type ActiveViewer interface {
 // passwords are also sealed for owner recovery. Each grant is scoped to one
 // surface and expires after a sliding period of inactivity.
 type Grants struct {
+	external       *SignInProviders
 	sealer         config.FieldSealer
 	db             *sql.DB
 	viewers        ActiveViewer
@@ -173,6 +174,11 @@ func (g *Grants) issue(ctx context.Context, viewerID int64, identityID *int64, s
 	if surface == SurfaceOwnerAPI {
 		return "", core.ErrUnauthorized
 	}
+	if !ownerOnly {
+		if err := g.RecheckSignIn(ctx, viewerID); err != nil {
+			return "", err
+		}
+	}
 	if _, err := g.viewers.ActiveUser(ctx, viewerID); err != nil {
 		return "", err
 	}
@@ -247,6 +253,9 @@ func (g *Grants) SignInWithGrant(ctx context.Context, surface, username, credent
 	}
 	if !g.viewerMatchesUsername(ctx, viewer, username) {
 		return "", core.ErrUnauthorized
+	}
+	if err := g.RecheckSignIn(ctx, viewer.ID); err != nil {
+		return "", err
 	}
 	var stored core.Device
 	err = g.db.QueryRowContext(ctx, `SELECT device_id,client,product,version FROM identity_grants WHERE hash=? AND surface=? AND revoked=0`, hash, surface).Scan(&stored.ID, &stored.Client, &stored.Product, &stored.Version)

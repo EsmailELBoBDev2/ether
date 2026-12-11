@@ -3296,6 +3296,59 @@ of this plugin's kind) in place of `category` to apply the kind defaults
 and the owner's per-indexer override. These controls do not invoke providers
 or change the behaviour of movie and TV categories.
 
+### Sign-in providers
+
+An integration with a remote runtime can declare `sign_in` in
+`ether.capabilities`. Use a trusted sidecar connection or an HTTPS endpoint.
+
+- `POST /ether/sign-in/verify` takes `{username, password}`. Verify the supplied
+  password before returning an active identity. Use HTTP 200 with
+  `{active:false}` for wrong credentials. For a confirmed disabled account you
+  may include its immutable ID for access removal, but only after confirming the
+  password. Never log, save or echo the password.
+- `POST /ether/sign-in/lookup` takes `{externalId}`. Return the identity's
+  current access and effective groups. Use HTTP 200 with `{active:false}` for
+  an account confirmed missing or disabled.
+- An active answer has `{active:true, externalId, displayName, email, groups}`.
+  Each group has an `id` and a `name`. Use a stable account ID that survives
+  renames. Resolve nested group memberships before returning the answer.
+- Return an error status for temporary service failures. Ether treats an error
+  differently from a confirmed account removal. The plugin must never include
+  submitted credentials in diagnostics.
+
+The SDK route names are `signInVerify` and `signInLookup` in TypeScript,
+`SignInVerify` and `SignInLookup` in Go, and `sign_in_verify` and
+`sign_in_lookup` in Python.
+
+The owner sets the group order under **Viewers › Access**. The first matching
+group wins. Every mapping names a viewer whose access settings Ether copies
+and can also give the account a console role. These roles use Ether's existing
+administrator permissions. The local owner keeps their own sign-in.
+
+The `signInProviders` key in `config.json` accepts the same list as
+`ETHER_SIGN_IN_PROVIDERS`. An environment override makes the settings
+read-only in the console. For example:
+
+```json
+[
+  {
+    "pluginId": "ether.ldap",
+    "createViewers": true,
+    "groups": [
+      { "group": "media-admins", "viewerId": 2, "roleId": 1 },
+      { "group": "media-viewers", "viewerId": 3 }
+    ]
+  }
+]
+```
+
+With more than one provider configured, enter `plugin-id:username` in the
+app's username field. The same form selects the provider when a local
+account already uses that name. Ether tries a directory password only with
+the selected provider. Ether rechecks established access on session refresh
+and device approval. A successful result is reusable for 30 seconds, with
+up to five minutes of grace for an existing session during an outage.
+
 
 ## Source: docs/plugin-screens.md
 
@@ -7455,6 +7508,7 @@ const (
 	CapDebridProvider  Capability = "debrid_provider"
 	CapListSource      Capability = "list_source"
 	CapMetadata        Capability = "metadata"
+	CapSignIn          Capability = "sign_in"
 	CapPluginDirectory Capability = "plugin_directory"
 	CapLiveTV          Capability = "livetv_channels"
 	CapSubtitles       Capability = "subtitles"
@@ -7497,7 +7551,7 @@ const (
 // Reserved capabilities are known names a manifest may not claim in v1.
 var ReservedCapabilities = map[Capability]bool{
 	"artwork": true, "ratings": true,
-	"stats_export": true, "sign_in": true,
+	"stats_export": true,
 }
 ``````
 
@@ -29071,6 +29125,7 @@ var capabilityKinds = map[Capability]map[Kind]bool{
 	CapListSource:      {KindIntegration: true, KindExtension: true},
 	CapPluginDirectory: {KindIntegration: true, KindExtension: true, KindSource: true},
 	CapMetadata:        {KindIntegration: true, KindExtension: true, KindSource: true},
+	CapSignIn:          {KindIntegration: true},
 	CapPosterBadges:    {KindIntegration: true, KindExtension: true, KindSource: true, KindContent: true},
 	CapLiveTV:          {KindLiveTVSource: true, KindContent: true},
 	CapSubtitles:       {KindIntegration: true, KindExtension: true},
@@ -29211,6 +29266,9 @@ func (m Manifest) Validate() error {
 	}
 	if e.Icon != "" && !strings.HasSuffix(strings.ToLower(e.Icon), ".svg") && !strings.HasPrefix(e.Icon, "http") {
 		add("ether.icon", "must be an SVG file")
+	}
+	if m.HasCapability(CapSignIn) && e.Runtime.Kind != "remote" {
+		add("ether.runtime.kind", "sign-in providers require a remote runtime")
 	}
 	if len(e.Contributes.Looks) > 0 && !m.HasCapability(CapLiveTVPack) {
 		add("ether.capabilities", "livetv_pack is required for style contributions")
@@ -42197,7 +42255,8 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
               "live_events",
               "screens",
               "debrid_cache_hints",
-              "debrid_cache_hints_search"
+              "debrid_cache_hints_search",
+              "sign_in"
             ]
           },
           "type": "array",
@@ -46626,6 +46685,12 @@ unimplemented optional catalogue changes feed.
 In TypeScript, throw `new PluginHttpError(429, "rate_limited", message, 300)`.
 In Python, raise `PluginHttpError(429, "rate_limited", message, retry_after_seconds=300)`.
 In Go, return `&etherplugin.RouteError{Status: 429, Code: "rate_limited", Message: message, RetryAfterSeconds: 300}`.
+
+For a password-based sign-in integration, declare the remote `sign_in`
+capability and implement both verification and lookup. Return immutable account
+IDs and effective groups. Keep request credentials out of settings, storage,
+logs, errors and response bodies. See the sign-in provider protocol in
+[Plugin kinds](../docs/plugin-kinds.md#sign-in-providers).
 
 
 ## Source: sdk/catalogue-template/README.md
@@ -67651,6 +67716,8 @@ func (c *Context) MediaProbe(src PlayableSource) (MediaProbeResult, error) {
 type Routes struct {
 	Catalog               func(ctx *Context, req CatalogRequest) (CatalogResponse, error)
 	Meta                  func(ctx *Context, req MetaRequest) (MetaResponse, error)
+	SignInVerify          func(ctx *Context, req SignInVerifyRequest) (SignInIdentity, error)
+	SignInLookup          func(ctx *Context, req SignInLookupRequest) (SignInIdentity, error)
 	MetadataResolve       func(ctx *Context, req MetadataResolveRequest) (MetadataResolveResponse, error)
 	MetadataLookup        func(ctx *Context, req MetadataLookupRequest) (MetadataLookupResponse, error)
 	MetadataFind          func(ctx *Context, req MetadataFindRequest) (MetadataFindResponse, error)
@@ -68400,6 +68467,14 @@ func (p *Plugin) Dispatch(ctx context.Context, req RawRequest) RawResponse {
 		return okJSON(res, http.StatusOK)
 	}
 
+	if method == http.MethodPost {
+		switch path {
+		case "/ether/sign-in/verify":
+			return runJSONRoute(pctx, req.Body, p.routes.SignInVerify, "Sign-in handler is not registered.")
+		case "/ether/sign-in/lookup":
+			return runJSONRoute(pctx, req.Body, p.routes.SignInLookup, "Account lookup handler is not registered.")
+		}
+	}
 	if method == http.MethodPost && strings.HasPrefix(path, "/ether/metadata/") {
 		if resp, handled := p.dispatchMetadataRoute(pctx, path, req.Body); handled {
 			return resp
@@ -68965,10 +69040,10 @@ func (p *Plugin) Serve(ctx context.Context, opts ServeOptions) error {
 }
 ``````
 
-## Source: sdk/go/plugin.go#decodeMetadataJSON
+## Source: sdk/go/plugin.go#decodeTypedRouteJSON
 
 ``````
-func decodeMetadataJSON[T any](raw []byte, dst *T) *RawResponse {
+func decodeTypedRouteJSON[T any](raw []byte, dst *T) *RawResponse {
 	if len(raw) == 0 {
 		return nil
 	}
@@ -68980,15 +69055,15 @@ func decodeMetadataJSON[T any](raw []byte, dst *T) *RawResponse {
 }
 ``````
 
-## Source: sdk/go/plugin.go#runMetadataRoute
+## Source: sdk/go/plugin.go#runJSONRoute
 
 ``````
-func runMetadataRoute[Req any, Resp any](pctx *Context, raw []byte, fn func(*Context, Req) (Resp, error), missingMsg string) RawResponse {
+func runJSONRoute[Req any, Resp any](pctx *Context, raw []byte, fn func(*Context, Req) (Resp, error), missingMsg string) RawResponse {
 	if fn == nil {
 		return errorJSON(http.StatusNotFound, "not_found", missingMsg)
 	}
 	var req Req
-	if bad := decodeMetadataJSON(raw, &req); bad != nil {
+	if bad := decodeTypedRouteJSON(raw, &req); bad != nil {
 		return *bad
 	}
 	res, err := fn(pctx, req)
@@ -69005,25 +69080,25 @@ func runMetadataRoute[Req any, Resp any](pctx *Context, raw []byte, fn func(*Con
 func (p *Plugin) dispatchMetadataRoute(pctx *Context, path string, body []byte) (RawResponse, bool) {
 	switch path {
 	case "/ether/metadata/resolve":
-		return runMetadataRoute(pctx, body, p.routes.MetadataResolve, "Metadata resolve handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataResolve, "Metadata resolve handler is not registered."), true
 	case "/ether/metadata/lookup":
-		return runMetadataRoute(pctx, body, p.routes.MetadataLookup, "Metadata lookup handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataLookup, "Metadata lookup handler is not registered."), true
 	case "/ether/metadata/find":
-		return runMetadataRoute(pctx, body, p.routes.MetadataFind, "Metadata find handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataFind, "Metadata find handler is not registered."), true
 	case "/ether/metadata/search":
-		return runMetadataRoute(pctx, body, p.routes.MetadataSearch, "Metadata search handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataSearch, "Metadata search handler is not registered."), true
 	case "/ether/metadata/seasons":
-		return runMetadataRoute(pctx, body, p.routes.MetadataSeasons, "Metadata seasons handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataSeasons, "Metadata seasons handler is not registered."), true
 	case "/ether/metadata/episodes":
-		return runMetadataRoute(pctx, body, p.routes.MetadataEpisodes, "Metadata episodes handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataEpisodes, "Metadata episodes handler is not registered."), true
 	case "/ether/metadata/episode-orders":
-		return runMetadataRoute(pctx, body, p.routes.MetadataEpisodeOrders, "Metadata episode orders handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataEpisodeOrders, "Metadata episode orders handler is not registered."), true
 	case "/ether/metadata/images":
-		return runMetadataRoute(pctx, body, p.routes.MetadataImages, "Metadata images handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataImages, "Metadata images handler is not registered."), true
 	case "/ether/metadata/person":
-		return runMetadataRoute(pctx, body, p.routes.MetadataPerson, "Metadata person handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataPerson, "Metadata person handler is not registered."), true
 	case "/ether/metadata/lists":
-		return runMetadataRoute(pctx, body, p.routes.MetadataLists, "Metadata lists handler is not registered."), true
+		return runJSONRoute(pctx, body, p.routes.MetadataLists, "Metadata lists handler is not registered."), true
 	default:
 		return RawResponse{}, false
 	}
@@ -69641,6 +69716,81 @@ func toFloat64(v any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+``````
+
+## Source: sdk/go/signin.go#SignInVerifyRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `username` | `string` | emitted (validation may require a value) |  |
+| `password` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/signin.go#SignInVerifyRequest
+
+``````
+// SignInVerifyRequest carries credentials for one sign-in. Never record them.
+type SignInVerifyRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+``````
+
+## Source: sdk/go/signin.go#SignInLookupRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `externalId` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/signin.go#SignInLookupRequest
+
+``````
+// SignInLookupRequest checks a previously verified, immutable account ID.
+type SignInLookupRequest struct {
+	ExternalID string `json:"externalId"`
+}
+``````
+
+## Source: sdk/go/signin.go#SignInGroup.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `id` | `string` | emitted (validation may require a value) |  |
+| `name` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/signin.go#SignInGroup
+
+``````
+type SignInGroup struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+``````
+
+## Source: sdk/go/signin.go#SignInIdentity.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `active` | `bool` | emitted (validation may require a value) |  |
+| `externalId` | `string` | may be omitted (see validation for conditions) |  |
+| `displayName` | `string` | may be omitted (see validation for conditions) |  |
+| `email` | `string` | may be omitted (see validation for conditions) |  |
+| `groups` | `[]SignInGroup` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/signin.go#SignInIdentity
+
+``````
+// SignInIdentity reports current access and effective group memberships.
+type SignInIdentity struct {
+	Active      bool          `json:"active"`
+	ExternalID  string        `json:"externalId,omitempty"`
+	DisplayName string        `json:"displayName,omitempty"`
+	Email       string        `json:"email,omitempty"`
+	Groups      []SignInGroup `json:"groups,omitempty"`
 }
 ``````
 
@@ -70409,6 +70559,7 @@ const (
 	CapPosterBadges    Capability = "poster_badges"
 	CapLiveEvents      Capability = "live_events"
 	CapMetadata        Capability = "metadata"
+	CapSignIn          Capability = "sign_in"
 	// CapDebridCacheHints answers POST /ether/debrid/hints.
 	CapDebridCacheHints Capability = "debrid_cache_hints"
 	// CapDebridCacheHintsSearch answers POST /ether/debrid/hints when a
@@ -75086,6 +75237,31 @@ class FolderHashOptions(TypedDict, total=False):
     algorithms: List[Literal["crc32", "md5", "sha1", "oshash", "phash"]]
 
 
+class SignInVerifyRequest(TypedDict):
+    username: str
+    password: str
+
+
+class SignInLookupRequest(TypedDict):
+    externalId: str
+
+
+class SignInGroup(TypedDict):
+    id: str
+    name: str
+
+
+class _SignInIdentityRequired(TypedDict):
+    active: bool
+
+
+class SignInIdentity(_SignInIdentityRequired, total=False):
+    externalId: str
+    displayName: str
+    email: str
+    groups: List[SignInGroup]
+
+
 class _FolderHashMetadata(TypedDict):
     size: int
     modTime: int
@@ -76879,6 +77055,13 @@ class PluginInstance:
             if fn:
                 return _ok_response(fn(ctx))
             return _ok_response({"status": "ok"})
+
+        if method == "POST" and path in ("/ether/sign-in/verify", "/ether/sign-in/lookup"):
+            route = "sign_in_verify" if path.endswith("/verify") else "sign_in_lookup"
+            fn = self.routes.get(route)
+            if not fn:
+                return _error_response(404, "not_found", "Sign-in handler is not registered.")
+            return _ok_response(fn(_parse_json_body(req.get("body")), ctx))
 
         if method == "POST" and path == "/ether/subtitles/download":
             if not ctx.pick_token or not ctx.pick_token.strip():
@@ -83624,6 +83807,7 @@ export async function resolveCredential(
 ## Source: sdk/typescript/src/router.ts
 
 ``````
+import type { SignInIdentity, SignInLookupRequest, SignInVerifyRequest } from "./types.ts";
 import type {
   ActionRequest,
   ActionResponse,
@@ -83756,6 +83940,14 @@ export interface PluginContext<S = Record<string, unknown>> {
 export interface PluginRoutes<S = Record<string, unknown>> {
   catalog?: (req: CatalogRequest, ctx: PluginContext<S>) => MaybePromise<CatalogResponse>;
   meta?: (req: MetaRequest, ctx: PluginContext<S>) => MaybePromise<MetaResponse>;
+  signInVerify?: (
+    req: SignInVerifyRequest,
+    ctx: PluginContext<S>,
+  ) => MaybePromise<SignInIdentity>;
+  signInLookup?: (
+    req: SignInLookupRequest,
+    ctx: PluginContext<S>,
+  ) => MaybePromise<SignInIdentity>;
   metadataResolve?: (req: MetadataResolveRequest, ctx: PluginContext<S>) => MaybePromise<MetadataResolveResponse>;
   metadataLookup?: (req: MetadataLookupRequest, ctx: PluginContext<S>) => MaybePromise<MetadataLookupResponse>;
   metadataFind?: (req: MetadataFindRequest, ctx: PluginContext<S>) => MaybePromise<MetadataFindResponse>;
@@ -84267,6 +84459,30 @@ export function plugin<S = Record<string, unknown>>(
       );
     }
 
+    if (
+      method === "POST" &&
+      path === "/ether/sign-in/verify" &&
+      routes.signInVerify
+    ) {
+      return mapResult(
+        routes.signInVerify(
+          parseJsonBody(req.body) as unknown as SignInVerifyRequest,
+          ctx,
+        ),
+      );
+    }
+    if (
+      method === "POST" &&
+      path === "/ether/sign-in/lookup" &&
+      routes.signInLookup
+    ) {
+      return mapResult(
+        routes.signInLookup(
+          parseJsonBody(req.body) as unknown as SignInLookupRequest,
+          ctx,
+        ),
+      );
+    }
     if (method === "POST" && path.startsWith("/ether/metadata/")) {
       const bodyObj = parseJsonBody(req.body);
       switch (path) {
@@ -85870,7 +86086,25 @@ export type Capability =
   | "matcher"
   | "poster_badges"
   | "live_events"
-  | "metadata";
+  | "metadata"
+  | "sign_in";
+
+export interface SignInVerifyRequest {
+  username: string;
+  password: string;
+}
+
+export interface SignInLookupRequest {
+  externalId: string;
+}
+
+export interface SignInIdentity {
+  active: boolean;
+  externalId?: string;
+  displayName?: string;
+  email?: string;
+  groups?: { id: string; name: string }[];
+}
 
 export type LegacyEtherEventName =
   | "playback.started"

@@ -32,7 +32,25 @@ export type Capability =
   | "matcher"
   | "poster_badges"
   | "live_events"
-  | "metadata";
+  | "metadata"
+  | "sign_in";
+
+export interface SignInVerifyRequest {
+  username: string;
+  password: string;
+}
+
+export interface SignInLookupRequest {
+  externalId: string;
+}
+
+export interface SignInIdentity {
+  active: boolean;
+  externalId?: string;
+  displayName?: string;
+  email?: string;
+  groups?: { id: string; name: string }[];
+}
 
 export type LegacyEtherEventName =
   | "playback.started"

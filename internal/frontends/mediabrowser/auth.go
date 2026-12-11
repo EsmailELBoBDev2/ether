@@ -642,7 +642,9 @@ func (i *instance) authSessionDTO(r *http.Request, v *frontend.Viewer) map[strin
 	return session
 }
 func identityError(w http.ResponseWriter, err error) {
-	if errors.Is(err, frontend.ErrRateLimited) {
+	if errors.Is(err, frontend.ErrIdentityUnavailable) {
+		http.Error(w, "Sign-in is temporarily unavailable. Try again later.", http.StatusServiceUnavailable)
+	} else if errors.Is(err, frontend.ErrRateLimited) {
 		http.Error(w, "Too Many Requests", 429)
 	} else {
 		http.Error(w, "Unauthorized", 401)

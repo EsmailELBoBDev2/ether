@@ -132,6 +132,9 @@ func (g *Grants) Refresh(ctx context.Context, surface, token string, device core
 	if e != nil {
 		return "", "", e
 	}
+	if e = g.RecheckSignIn(ctx, memberID); e != nil {
+		return "", "", e
+	}
 	if _, e = g.viewers.ActiveUser(ctx, memberID); e != nil {
 		return "", "", e
 	}

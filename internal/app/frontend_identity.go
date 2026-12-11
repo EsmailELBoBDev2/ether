@@ -300,9 +300,13 @@ func (s surfaceIdentity) SignIn(ctx context.Context, username, password string, 
 		s.app.emitLoginSucceeded(viewerID, username, "grant", clientName, string(s.surface), remoteIP)
 		return tok, nil
 	}
-	viewer, link, err := s.local.Authenticate(ctx, username, password)
+	viewer, link, err := s.local.SignInPassword(ctx, username, password)
 	if err != nil {
-		s.app.emitLoginFailed(username, "password", "invalid_credentials", clientName, string(s.surface), remoteIP)
+		reason := "invalid_credentials"
+		if errors.Is(err, frontend.ErrIdentityUnavailable) {
+			reason = "unavailable"
+		}
+		s.app.emitLoginFailed(username, "password", reason, clientName, string(s.surface), remoteIP)
 		return "", err
 	}
 	// The grant is the sign-in. Login timestamps are recorded after the

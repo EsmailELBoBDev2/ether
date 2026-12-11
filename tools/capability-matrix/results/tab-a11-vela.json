@@ -963,11 +963,11 @@
     },
     {
       "clip": "Subtitles - VobSub.mkv",
-      "observedAt": "2026-12-10T21:39:29.386-05:00",
+      "observedAt": "2026-12-10T21:49:44.575-05:00",
       "state": "plays",
       "picture": "Advancing source picture",
       "audio": "Original AAC track delivered; device muted",
-      "subtitles": "VobSub cue skipped because the fixture\u2019s index omitted its palette",
+      "subtitles": "VobSub rendered after selecting the English track with a valid palette",
       "delivery": {
         "decision": "directplay",
         "videoCopy": true,
@@ -975,10 +975,14 @@
         "container": "mkv"
       },
       "evidence": [
-        "The original video frame changed between the two on-device captures.",
-        "Thread storage: capability-evidence/tab-a11-vela-subtitles-vobsub-a.png, capability-evidence/tab-a11-vela-subtitles-vobsub-b.png.",
-        "Vela\u2019s Android log reported VobsubParser: Skipping SPU (no palette). FFprobe confirmed that the original fixture contained no palette in the subtitle codec initialization data."
-      ]
+        "Thread storage: capability-evidence/tab-a11-vela-vobsub-rendered.png. The capture shows the embedded bitmap cue over the original picture.",
+        "The native subtitleFormats list omits dvdsub even though this device rendered the VobSub cue."
+      ],
+      "clipSha256": "0b9f37e200983345bb3337a5f98e568f7632c1bbf0838d72e8969cd68a5854f6",
+      "priorFixture": {
+        "clipSha256": "dc5b9564a13b73857f3444eff99a12566cd0baeace792162705afe94b99add75",
+        "result": "Original picture played. The VobSub parser skipped the cue because the archived index lacked its palette."
+      }
     },
     {
       "clip": "VP9 Profile 2 HDR in MP4.mp4",

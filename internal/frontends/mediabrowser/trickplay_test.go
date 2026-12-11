@@ -172,6 +172,11 @@ func (a trickplayArtwork) Read(context.Context, frontend.ArtworkRequest, fronten
 
 type findroidTiles struct{ *tileSessions }
 
+func (s findroidTiles) TrickplayOffer(ctx context.Context, access frontend.SessionAccess, key core.RatingKey) (frontend.TrickplayOffer, bool) {
+	offer, ok := s.tileSessions.TrickplayOffer(ctx, access, key)
+	return frontend.FindroidSheetOffer(offer), ok
+}
+
 func (findroidTiles) SourceTrickplay(context.Context, *core.PlaySession, bool, *time.Duration) bool {
 	return true
 }

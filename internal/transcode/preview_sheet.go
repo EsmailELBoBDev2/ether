@@ -127,15 +127,23 @@ func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySourc
 		start = *src.Info.FormatStartTime
 	}
 	seek := previewSeek(src.Info.Keyframes, src.Info.KeyframesSource, at, start, previewInputReorders(src.Info))
-	run := func(ranged bool) ([]byte, bool) {
+	run := func(ranged, headerSeek bool) ([]byte, bool) {
 		args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"}
 		args = append(args, inputSafetyArgs(input, false)...)
 		if ranged {
 			args = append(args, "-initial_request_size", "262144", "-request_size", "262144", "-multiple_requests", "1")
 		}
-		args = append(args, "-threads", "1", "-probesize", "1048576", "-analyzeduration", "500000",
-			"-skip_frame", "nokey", "-ss", strconv.FormatFloat(seek.Seconds(), 'f', 6, 64), "-noaccurate_seek", "-i", input,
-			"-map", "0:V:0", "-frames:v", "1", "-vf", filter,
+		args = append(args, "-threads", "1", "-probesize", "1048576", "-analyzeduration", "500000")
+		target := seek
+		if headerSeek {
+			args = append(args, "-nofind_stream_info")
+			if start != 0 {
+				args = append(args, "-seek_timestamp", "1")
+				target += start
+			}
+		}
+		args = append(args, "-skip_frame", "nokey", "-ss", strconv.FormatFloat(target.Seconds(), 'f', 6, 64),
+			"-noaccurate_seek", "-i", input, "-map", "0:V:0", "-frames:v", "1", "-vf", filter,
 			"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality), "-f", "image2pipe", "pipe:1")
 		var stdout bytes.Buffer
 		var stderr tailWriter
@@ -145,9 +153,17 @@ func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySourc
 		}
 		return limitPreviewJPEG(stdout.Bytes()), false
 	}
-	frame, retry := run(t.previewInput != nil && isNetworkURL(input))
+	ranged := t.previewInput != nil && isNetworkURL(input)
+	headerSeek := previewCanSeekFromHeaders(src.Info)
+	frame, retry := run(ranged, headerSeek)
 	if retry && ctx.Err() == nil {
-		frame, _ = run(false)
+		ranged = false
+		frame, _ = run(ranged, headerSeek)
+	}
+	if len(frame) == 0 && headerSeek && ctx.Err() == nil {
+		// Some containers still need stream discovery. Keep that fallback
+		// under the original deadline and scoped input's byte budget.
+		frame, _ = run(ranged, false)
 	}
 	return frame
 }

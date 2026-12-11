@@ -149,24 +149,25 @@ func TestHistoryStartsDamagedSourceReencoded(t *testing.T) {
 	}
 }
 
-func TestVelaChoosesEncodeForKnownOverlongCopyCuts(t *testing.T) {
+func TestVelaKeepsCopyForHealthyGOPAboveSegmentTarget(t *testing.T) {
 	s := testService(t, Options{Transcoder: &decisionTranscoder{}})
 	src := StreamSource{ID: "src", URL: "http://127.0.0.1:1/live.ts", Enabled: true}
 	ss := &session{
 		info: SessionInfo{Channel: Channel{ID: "c", Kind: "iptv"}},
 		caps: core.ClientCaps{Protocol: "vela"}, inputURL: src.URL, inputSource: src,
 	}
-	info := core.MediaInfo{Container: "mpegts"}
+	info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "hevc", Width: 3840, Height: 2160}}}
 	decision := core.Decision{Container: "fmp4", VideoCopy: true}
 	s.history.update("c", src, func(h *SourceHistory) {
 		h.TuneFacts = &tuneFacts{Key: tuneFactsKey(ss), Info: info, GOP: 2940 * time.Millisecond, At: s.o.Now()}
 	})
-	for _, cut := range []time.Duration{2 * time.Second, 3 * time.Second} {
-		got, reason := s.historyDecision(ss, info, decision, cut)
-		wantCopy := cut == 3*time.Second
-		if got.VideoCopy != wantCopy || got.Container != decision.Container || (reason == "") != wantCopy {
-			t.Fatalf("cut %v: got %+v (%q), want copy=%v with fMP4", cut, got, reason, wantCopy)
-		}
+	got, reason := s.historyDecision(ss, info, decision, relaySegment)
+	if !got.VideoCopy || got.Container != decision.Container || reason != "" {
+		t.Fatalf("healthy 2.94s GOP should stay in fMP4 copy: %+v (%q)", got, reason)
+	}
+	p := s.newRelayProducer(ss, info, ss.caps, got, relaySegment)
+	if p.tl.targetFloor != 3*time.Second {
+		t.Fatalf("opening target = %v, want 3s", p.tl.targetFloor)
 	}
 }
 

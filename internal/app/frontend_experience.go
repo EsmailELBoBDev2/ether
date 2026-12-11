@@ -1246,7 +1246,7 @@ func (s *surfaceExperience) startCollage(slotKey, viewID string, gen uint64, typ
 	}
 	s.collage[slotKey] = collageSlot{busy: true}
 	s.collageMu.Unlock()
-	if !s.background.start(func(parent context.Context) {
+	if !s.background.Start(func(parent context.Context) {
 		var result collageSlot
 		defer func() {
 			s.collageMu.Lock()
@@ -1722,7 +1722,7 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 		slot.busy = true
 		s.rowCache[key] = slot
 		rows := cloneHomeRows(slot.rows)
-		if !s.background.start(func(ctx context.Context) { s.refreshRows(ctx, key, gen, req, issue) }) {
+		if !s.background.Start(func(ctx context.Context) { s.refreshRows(ctx, key, gen, req, issue) }) {
 			slot.busy = false
 			s.rowCache[key] = slot
 		}

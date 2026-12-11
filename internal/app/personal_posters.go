@@ -334,7 +334,7 @@ func (a *App) kickPersonalPosterExtract(viewer *core.User, fileID int64, duratio
 		return
 	}
 	viewerCopy := *viewer
-	if !a.background.start(func(bgCtx context.Context) {
+	if !a.background.Start(func(bgCtx context.Context) {
 		defer personalPosterInFlight.Delete(cachePath)
 		a.extractPersonalPoster(bgCtx, &viewerCopy, fileID, duration, cacheDir, cachePath)
 	}) {

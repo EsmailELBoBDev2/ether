@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/contentrating"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -54,23 +55,24 @@ type TitleUpserter interface {
 
 // Service is the collection engine.
 type Service struct {
-	db       *sql.DB
-	mirror   *catalog.Mirror
-	cat      core.Catalog
-	log      *slog.Logger
-	now      func() time.Time
-	upserter TitleUpserter
-	api      *tmdbAPI
-	names    *nameResolver
-	idx      *index
-	web      *webClient
-	bases    ExternalBases
-	anime    animeIDCache
-	depsMu   sync.RWMutex
-	state    core.State
-	auth     core.Auth
-	chat     Chatter
-	plugins  PluginCatalog
+	background *lifecycle.Group
+	db         *sql.DB
+	mirror     *catalog.Mirror
+	cat        core.Catalog
+	log        *slog.Logger
+	now        func() time.Time
+	upserter   TitleUpserter
+	api        *tmdbAPI
+	names      *nameResolver
+	idx        *index
+	web        *webClient
+	bases      ExternalBases
+	anime      animeIDCache
+	depsMu     sync.RWMutex
+	state      core.State
+	auth       core.Auth
+	chat       Chatter
+	plugins    PluginCatalog
 	// Ephemeral vibe-search collections (vibe_ephemeral.go).
 	describeMu                sync.Mutex
 	describeJobs              map[string]*describeJob
@@ -216,6 +218,7 @@ func New(db *sql.DB, cat core.Catalog, log *slog.Logger, opts ...Option) (*Servi
 	s.names = newNameResolver(db, s.api, s.now)
 	s.mirror = catalog.NewMirror(db, s.now)
 	s.idx = newIndex(db, s.now, s.opts.indexTTL)
+	s.idx.background = s.background
 	if g, ok := cat.(interface{ WriteGeneration() uint64 }); ok {
 		s.idx.gen = g.WriteGeneration
 	}
@@ -251,6 +254,11 @@ type RebuildEvent struct {
 	Added          int
 	Removed        int
 	DurationMS     int64
+}
+
+// WithBackground registers detached collection work with the store owner's lifetime.
+func WithBackground(group *lifecycle.Group) Option {
+	return func(s *Service) { s.background = group }
 }
 
 // WithOnRebuilt registers a non-blocking observer notified when any collection finishes rebuilding.
@@ -533,11 +541,11 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 		}
 	}
 	if !wait {
-		go func() {
-			bctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		s.background.Start(func(parent context.Context) {
+			bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 			defer cancel()
 			_, _ = s.build(bctx, row)
-		}()
+		})
 		if ms != nil {
 			return ms, nil // stale while revalidating
 		}

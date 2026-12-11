@@ -930,7 +930,7 @@ func (a *App) startPluginLiveTV(rec plugins.Record) {
 		return
 	}
 	kind := extend.PluginID(rec.ID, "channels")
-	a.background.start(func(context.Context) {
+	a.background.Start(func(context.Context) {
 		a.pluginLiveTVMu.Lock()
 		defer a.pluginLiveTVMu.Unlock()
 		// Finish adding the source for an install already acknowledged to the owner.

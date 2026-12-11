@@ -1065,7 +1065,7 @@ func (a *App) triggerClusterMembershipObserve() {
 	if !h.clusterRunning.CompareAndSwap(false, true) {
 		return
 	}
-	if !a.background.start(func(ctx context.Context) {
+	if !a.background.Start(func(ctx context.Context) {
 		for {
 			h.clusterKick.Store(false)
 			if ctx.Err() == nil {

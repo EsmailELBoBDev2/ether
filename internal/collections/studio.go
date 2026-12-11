@@ -302,13 +302,17 @@ func (s *Service) afterSave(ctx context.Context, row *specRow) (*core.Collection
 	}
 	if hasRemoteListSource(row.spec) {
 		gate := s.remoteBuildGate()
-		go func() {
-			gate <- struct{}{}
+		s.background.Start(func(parent context.Context) {
+			select {
+			case gate <- struct{}{}:
+			case <-parent.Done():
+				return
+			}
 			defer func() { <-gate }()
-			bctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 			defer cancel()
 			_, _ = s.build(bctx, row)
-		}()
+		})
 		v := row.view()
 		return &v, nil
 	}

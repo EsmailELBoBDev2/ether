@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -83,19 +84,23 @@ func validateWatchOrder(ve *ValidationError, spec *core.CollectionSpec) {
 	}
 }
 
-// WatchOrderSuccessor reads one indexed edge. The oldest enabled watch order
+// WatchOrderSuccessor reads one indexed edge. The oldest active watch order
 // wins when a title appears in more than one. A terminal item has a null edge.
 func (s *Service) WatchOrderSuccessor(ctx context.Context, key core.RatingKey) (core.RatingKey, bool, error) {
 	var next, repeatedOrder sql.NullString
 	err := s.db.QueryRowContext(ctx, `
 SELECT w.next_key, CASE WHEN w.next_key=w.title_key THEN s.spec_json END
 FROM collections_watch_order w JOIN collections_specs s ON s.id=w.spec_id
-WHERE w.title_key=? AND s.enabled=1 ORDER BY w.spec_id LIMIT 1`, key.String()).Scan(&next, &repeatedOrder)
+WHERE w.title_key=? AND s.browse_mode<>0 ORDER BY w.spec_id LIMIT 1`, key.String()).Scan(&next, &repeatedOrder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
-	if err != nil || !next.Valid {
-		return 0, err == nil, err
+	if err != nil {
+		s.warnWatchOrderQuery(ctx, err)
+		return 0, false, err
+	}
+	if !next.Valid {
+		return 0, true, nil
 	}
 	target, err := core.ParseRatingKey(next.String)
 	if err != nil || target != key {
@@ -126,4 +131,30 @@ WHERE w.title_key=? AND s.enabled=1 ORDER BY w.spec_id LIMIT 1`, key.String()).S
 		}
 	}
 	return 0, true, nil
+}
+
+// Driver messages can contain request-specific details. Deduplicate by the
+// driver code (or the underlying error type) instead of by message.
+func (s *Service) warnWatchOrderQuery(ctx context.Context, err error) {
+	if ctx.Err() != nil || s.log == nil {
+		return
+	}
+	var state interface{ SQLState() string }
+	var code interface{ Code() int }
+	var kind string
+	switch {
+	case errors.As(err, &state):
+		kind = "postgres:" + state.SQLState()
+	case errors.As(err, &code):
+		kind = fmt.Sprintf("sqlite:%d", code.Code())
+	default:
+		cause := err
+		for errors.Unwrap(cause) != nil {
+			cause = errors.Unwrap(cause)
+		}
+		kind = fmt.Sprintf("%T", cause)
+	}
+	if _, seen := s.watchOrderWarnings.LoadOrStore(kind, struct{}{}); !seen {
+		s.log.Warn("watch order query failed", "kind", kind, "err", err)
+	}
 }

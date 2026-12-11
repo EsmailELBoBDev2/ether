@@ -233,6 +233,26 @@ func (p *providerBroadcastPlanner) setInputPlayRate(rate float64) {
 
 const steadySegment = 2 * time.Second
 
+func (p *providerBroadcastPlanner) canShowReconnect(target time.Duration) bool {
+	p.mu.Lock()
+	link := p.link
+	if p.attempt != nil {
+		link = p.attempt.link
+	} else if p.stalledAttempt != nil {
+		link = p.stalledAttempt.link
+	}
+	openFailed := len(p.startupFailures) > 0
+	p.mu.Unlock()
+	if link == nil {
+		return openFailed
+	}
+	if link.closed.Load() {
+		return true
+	}
+	h, known := p.s.inputHealth(link.ss)
+	return known && liveInputOutage(h, target)
+}
+
 func (p *providerBroadcastPlanner) bindRetry(retry func()) {
 	p.mu.Lock()
 	p.retry = retry

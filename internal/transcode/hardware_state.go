@@ -199,12 +199,14 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 		}
 
 		var toClose []*hardwareState
+		var liveSDRCtx context.Context
 		published := false
 		m.mu.Lock()
 		if !m.closed && epoch == w.epoch {
 			w.doneEpoch = epoch
 			w.attempt = nil
 			old := m.state.Swap(next)
+			liveSDRCtx = m.liveSDRCtx
 			m.detecting.Store(false)
 			if next.detectErr == "" {
 				m.graphErr = ""
@@ -235,6 +237,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			old.closeExcept(next)
 		}
 		m.primeHardwareDecode(next, prev, cfg, forceDecode)
+		m.prepareLiveSDR(next, liveSDRCtx)
 		if m.opts.onChange != nil {
 			m.opts.onChange()
 		}
@@ -283,18 +286,6 @@ func (m *Manager) primeHardwareDecode(st, prev *hardwareState, cfg config.Transc
 	}
 	if m.opts.capabilityVersion != "" && (st.hw.Name == AccelQSV || st.hw.Name == AccelVAAPI) {
 		decode.supports(st.hw, &main10DecodeSample)
-		if st.hw.Name == AccelVAAPI && st.vaapiSpeed != nil && st.feat.hasFilter("tonemapx") {
-			// Prime the 1080p SDR broadcast rung while this node is idle.
-			// Playback can preempt calibration and keep a bounded cold start.
-			for _, encoder := range st.hw.Encoders {
-				if encoder == "hevc_vaapi" || encoder == "h264_vaapi" {
-					st.vaapiSpeed.demand(vaapiSpeedKey{
-						vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: encoder},
-						input:        2160, output: 1080, fps: 50,
-					})
-				}
-			}
-		}
 	}
 }
 

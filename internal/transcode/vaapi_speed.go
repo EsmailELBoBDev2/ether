@@ -37,6 +37,12 @@ type vaapiSpeedResult struct {
 	cpuScale       bool
 }
 
+func (r vaapiSpeedResult) current(revision uint64) bool {
+	// A proven CPU mapper with hardware scaling does not depend on the
+	// hardware tone-mapper capability cache.
+	return r.revision == revision || r.method == "" && r.cpuScale && r.cpu >= vaapiMinimumFactor
+}
+
 type VAAPIToneDecision struct {
 	Route          string  `json:"route"`
 	Output         int     `json:"output"`
@@ -55,14 +61,16 @@ type vaapiSpeedEntry struct {
 }
 
 type vaapiSpeedCache struct {
-	m      *Manager
-	hw     *hardwareState
-	ctx    context.Context
-	cancel context.CancelFunc
-	mu     sync.Mutex
-	wg     sync.WaitGroup
-	runs   map[vaapiSpeedKey]*vaapiSpeedEntry
-	last   *VAAPIToneDecision
+	m            *Manager
+	hw           *hardwareState
+	ctx          context.Context
+	cancel       context.CancelFunc
+	mu           sync.Mutex
+	wg           sync.WaitGroup
+	runs         map[vaapiSpeedKey]*vaapiSpeedEntry
+	liveSDR      *vaapiSpeedEntry
+	liveSDRScope context.Context
+	last         *VAAPIToneDecision
 }
 
 func newVAAPISpeedCache(m *Manager) *vaapiSpeedCache {
@@ -124,6 +132,10 @@ func (st *hardwareState) toneCapabilityRevision() uint64 {
 func (c *vaapiSpeedCache) measured(key vaapiSpeedKey) (vaapiSpeedResult, bool) {
 	c.mu.Lock()
 	entry := c.runs[key]
+	live := key == liveSDRKey && c.liveSDR != nil
+	if live {
+		entry = c.liveSDR
+	}
 	if entry == nil {
 		c.mu.Unlock()
 		return vaapiSpeedResult{}, false
@@ -132,7 +144,7 @@ func (c *vaapiSpeedCache) measured(key vaapiSpeedKey) (vaapiSpeedResult, bool) {
 	case <-entry.done:
 		res := entry.result
 		c.mu.Unlock()
-		return res, res.revision == c.state().toneCapabilityRevision()
+		return res, live || res.current(c.state().toneCapabilityRevision())
 	default:
 		c.mu.Unlock()
 		return vaapiSpeedResult{}, false
@@ -170,10 +182,13 @@ func (c *vaapiSpeedCache) demand(key vaapiSpeedKey) (vaapiSpeedResult, <-chan st
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	st := c.state()
+	if key == liveSDRKey && c.liveSDR != nil {
+		return c.liveSDR.result, c.liveSDR.done
+	}
 	if entry := c.runs[key]; entry != nil {
 		select {
 		case <-entry.done:
-			if entry.result.revision == st.toneCapabilityRevision() {
+			if entry.result.current(st.toneCapabilityRevision()) {
 				return entry.result, entry.done
 			}
 		default:
@@ -256,9 +271,13 @@ func (c *vaapiSpeedCache) toneMethod(key vaapiToneKey) vaapiToneMethod {
 }
 
 func (c *vaapiSpeedCache) benchmark(ctx context.Context, key vaapiSpeedKey, method vaapiToneMethod, revision uint64) (vaapiSpeedResult, error) {
+	return c.benchmarkRoutes(ctx, key, method, revision, false)
+}
+
+func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey, method vaapiToneMethod, revision uint64, startup bool) (vaapiSpeedResult, error) {
 	m := c.m
 	st := c.state()
-	d := hwDetector{runner: m.runner, ffmpeg: st.ffmpeg, log: m.log, background: true, vaapiVulkan: st.feat.vaapiVulkan}
+	d := hwDetector{runner: m.runner, ffmpeg: st.ffmpeg, log: m.log, background: !startup, vaapiVulkan: st.feat.vaapiVulkan}
 	if err := ctx.Err(); err != nil {
 		return vaapiSpeedResult{}, err
 	}
@@ -270,12 +289,7 @@ func (c *vaapiSpeedCache) benchmark(ctx context.Context, key vaapiSpeedKey, meth
 		return vaapiSpeedResult{revision: revision}, fmt.Errorf("create sample directory: %w", err)
 	}
 	defer os.RemoveAll(dir)
-	seconds := 3
-	if st.hw.Name == AccelVAAPI && key.fps > 30 {
-		// Enough frames to measure a high-rate encode without letting
-		// device setup dominate the result.
-		seconds = 5
-	}
+	const seconds = 3
 	sample := filepath.Join(dir, "hdr.mkv")
 	prefix := []string{"-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-abort_on", "empty_output"}
 	fps := max(30, key.fps)
@@ -290,6 +304,9 @@ func (c *vaapiSpeedCache) benchmark(ctx context.Context, key vaapiSpeedKey, meth
 	pic := picturePlan{w: w, h: h, tenBit: key.tenBit}
 	spec := runSpec{Accel: st.hw, Rate: rateControl{TargetKbps: 5000}}
 	encode := planEncodeArgs(spec, pic, key.encoder, strings.TrimSuffix(key.encoder, "_"+st.hw.Name), true)
+	if st.hw.Name == AccelVAAPI && key.fps > 30 {
+		encode = append(encode, "-bf", "0")
+	}
 	measure := func(input []string, chain string, software bool) (float64, error) {
 		args := append(append([]string{}, prefix...), input...)
 		if software {
@@ -304,8 +321,18 @@ func (c *vaapiSpeedCache) benchmark(ctx context.Context, key vaapiSpeedKey, meth
 		routeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		start := time.Now()
-		err := d.testRun(routeCtx, append(args, "-f", "null", "-"))
+		parser := progressParser{}
+		var final Progress
+		progress := &lineWriter{fn: func(line string) {
+			if report, ok := parser.line(line); ok {
+				final = report
+			}
+		}}
+		err := d.testRunWithOutput(routeCtx, append(args, "-progress", "pipe:1", "-f", "null", "-"), progress)
 		elapsed := time.Since(start)
+		if err == nil && key.fps > 30 && final.Ended && final.Frame >= int64(seconds*fps)-1 && final.FPS > 0 {
+			return final.FPS / fps, nil
+		}
 		if err == nil || (ctx.Err() == nil && routeCtx.Err() == context.DeadlineExceeded) {
 			// On timeout this is an upper bound, already below admission.
 			return float64(seconds) / elapsed.Seconds(), err
@@ -352,14 +379,21 @@ func (c *vaapiSpeedCache) benchmark(ctx context.Context, key vaapiSpeedKey, meth
 		}
 		cpuChain = cpuFilter + ",format=" + pixel
 	}
-	cpu, err := measure(cpuInput, cpuDownload+cpuChain, true)
+	var cpu float64
 	cpuScale := false
 	if st.hw.Name == AccelVAAPI && key.input > key.output && !st.hw.NoGPUScale &&
 		!key.tenBit && st.feat.hasFilter("tonemapx") && st.feat.hasFilter("scale_vaapi") {
 		input := append(cpuInput, "-hwaccel_output_format", "vaapi")
 		filter := strings.Join(vaapiToneScaleDownload(w, h), ",") + "," + vaapiCPUToneFilter(st.feat, false) + ",format=nv12,hwupload"
-		if rate, scaleErr := measure(input, filter, true); scaleErr == nil && (err != nil || rate > cpu) {
-			cpu, err, cpuScale = rate, nil, true
+		cpu, err = measure(input, filter, true)
+		cpuScale = err == nil
+	}
+	if startup {
+		return vaapiSpeedResult{cpu: cpu, revision: revision, cpuScale: cpuScale}, err
+	}
+	if cpu < vaapiMinimumFactor {
+		if rate, baselineErr := measure(cpuInput, cpuDownload+cpuChain, true); baselineErr == nil && rate >= cpu || !cpuScale {
+			cpu, err, cpuScale = rate, baselineErr, false
 		}
 	}
 	if alternateCPU != nil {

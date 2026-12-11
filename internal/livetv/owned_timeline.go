@@ -36,16 +36,9 @@ type ownedTimeline struct {
 	now            func() time.Time
 	reserve        time.Duration // media held back behind the source's edge
 	slates         func(slateProfile) *slateClip
-	// stalled, when set, reports that the producer's input has stopped
-	// (provider health): the next segment cannot arrive, so slate goes out
-	// when that segment is due instead of after the deadline's grace.
-	// stalled and producing are called with mu held: they must only read
-	// state (atomics), never block on the producer or its input.
-	stalled func() bool
-	// producing, when set, reports a producer whose input is flowing and
-	// that is cutting on schedule: a late segment from it is jitter, so it
-	// gets the in-flight allowance before slate.
-	producing func() bool
+	// These callbacks read snapshots without waiting on the producer.
+	inputHealth func() (UpstreamHealth, bool)
+	producing   func() bool
 
 	mu                 sync.Mutex
 	target             time.Duration // fixed at the first publication
@@ -57,7 +50,6 @@ type ownedTimeline struct {
 	startSegs          int   // segments the first playlist waits for
 	startBurstSegments int   // include these when already available at first publication
 	openingDemand      int64 // publish this many ready cuts without steady-state pacing
-	openingEnd         int64 // sequence immediately after the first publication batch
 	// startMedia, when set, also starts the first playlist once that much
 	// media is in hand (a real-time producer's long first segment).
 	startMedia time.Duration
@@ -86,27 +78,29 @@ type ownedTimeline struct {
 	spanShift    map[uint32]int64 // the current span's per-track tfdt delta
 	spanMeasured bool             // spanShift was measured for the current span
 
-	firstAt   time.Time // first ingest, bounds the startup wait
-	window    []*ownedSegment
-	history   []*ownedSegment // slid out of the playlist, still served briefly
-	pending   []*ownedSegment // ingested, not yet published: the reserve
-	resources map[string]ownedResource
-	nextSeq   int64
-	discSeq   int64
-	lastAt    time.Time     // scheduled publication time of the newest segment
-	lastDur   time.Duration // its duration
-	elapsed   time.Duration // end of the newest published segment
-	lastPDT   time.Time
-	format    mediaFormat // newest published media format
-	mapRes    string      // newest published media init section
-	hint      slateProfile
-	needDisc  bool // the next media segment starts a new span
-	slating   int  // consecutive slate segments in the current run
-	slateCC   map[uint16]byte
-	notify    chan struct{}
-	inflight  bool // a producer is fetching a segment it has seen listed
-	closed    bool
-	err       error
+	firstAt      time.Time // first ingest, bounds the startup wait
+	lastIngestAt time.Time // newest media received, including the reserve
+	inputFailed  bool      // the producer observed a terminal error
+	window       []*ownedSegment
+	history      []*ownedSegment // slid out of the playlist, still served briefly
+	pending      []*ownedSegment // ingested, not yet published: the reserve
+	resources    map[string]ownedResource
+	nextSeq      int64
+	discSeq      int64
+	lastAt       time.Time     // scheduled publication time of the newest segment
+	lastDur      time.Duration // its duration
+	elapsed      time.Duration // end of the newest published segment
+	lastPDT      time.Time
+	format       mediaFormat // newest published media format
+	mapRes       string      // newest published media init section
+	hint         slateProfile
+	needDisc     bool // the next media segment starts a new span
+	slating      int  // consecutive slate segments in the current run
+	slateCC      map[uint16]byte
+	notify       chan struct{}
+	inflight     bool // a producer is fetching a segment it has seen listed
+	closed       bool
+	err          error
 
 	// Evidence, reported in logs and diagnostics.
 	slateSegments int
@@ -300,6 +294,8 @@ func (t *ownedTimeline) ingestBatch(segments []*ownedSegment) {
 		return
 	}
 	now := t.now()
+	t.lastIngestAt = now
+	t.inputFailed = false
 	if t.firstAt.IsZero() {
 		t.firstAt = now
 	}
@@ -525,7 +521,6 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			t.publishLocked(t.pending[0], now)
 			t.pending = t.pending[1:]
 		}
-		t.openingEnd = t.nextSeq
 		t.lastAt = now
 		changed = true
 		t.log.Info("owned live timeline started", "segments", n, "media", burst, "start_wait", now.Sub(t.firstAt), "target", t.target, "reserve_depth", t.depthLocked(), "reserve_target", t.reserve, "format", t.format.String())
@@ -549,32 +544,30 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		changed = true
 	}
 	if len(t.pending) == 0 && t.slates != nil {
-		// The deadline. Segment durations vary up to the target, so the
-		// next one is late only about a quarter target (at most half a
-		// second) past a target after the last publication, a little longer
-		// while its fetch is already in flight. Then splice slate, so the
-		// playlist never sits unchanged long enough for Apple's 1.5x-target
-		// rule to end playback.
-		wait := t.target + min(t.target/4, 500*time.Millisecond)
-		if t.inflight || t.producing != nil && t.producing() {
-			// A player measures 1.5x target from when it saw the last
-			// change, which is always after this publication.
-			wait = t.target + min(t.target*9/20, time.Second)
+		// Playlist sources have no persistent socket. Use the last new
+		// media received unless the producer has transport health.
+		quiet := now.Sub(t.lastIngestAt) >= 2*t.target
+		if t.inputHealth != nil {
+			if health, ok := t.inputHealth(); ok {
+				quiet = liveInputOutage(health, t.target)
+			}
 		}
-		if t.slating > 0 || t.stalled != nil && !now.Before(t.lastAt.Add(t.nextDueLocked())) && t.stalled() {
-			wait = t.nextDueLocked()
-		}
-		for !now.Before(t.lastAt.Add(wait)) {
+		for (t.inputFailed || quiet) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {
 				break
 			}
 			changed = true
-			wait = t.nextDueLocked()
 		}
 	}
 	if changed {
 		t.wakeLocked()
 	}
+}
+
+func (t *ownedTimeline) noteInputFailure() {
+	t.mu.Lock()
+	t.inputFailed = true
+	t.mu.Unlock()
 }
 
 // nextDueLocked is how long after the newest publication the next one is
@@ -1032,7 +1025,7 @@ func (t *ownedTimeline) publishSlateLocked() bool {
 		t.slateRuns++
 		t.needDisc = true
 		t.log.Warn("owned live timeline publishing slate", "since_last_segment", t.now().Sub(t.lastAt), "target", t.target, "reserve_depth", t.depthLocked(),
-			"producing", t.producing != nil && t.producing(), "input_stalled", t.stalled != nil && t.stalled(), "fetch_in_flight", t.inflight)
+			"producing", t.producing != nil && t.producing(), "input_failed", t.inputFailed, "fetch_in_flight", t.inflight)
 	}
 	t.slating++
 	t.slateSegments++

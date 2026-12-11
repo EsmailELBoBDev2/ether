@@ -22,11 +22,18 @@ func (s *Service) relayPlan(ss *session, info core.MediaInfo) (dec core.Decision
 	opts := core.DecideOptions{DirectStream: !ss.info.Channel.Transcode || !videoEncode, AudioStream: -1, SubtitleStream: -1}
 	dec = tc.Decide(info, caps, opts)
 	if videoEncode && !dec.VideoCopy && dec.VideoCodec == "hevc" && ss.caps.SupportsVideo("h264") &&
-		(len(caps.TranscodeVideoCodecs) == 0 || slices.Contains(caps.TranscodeVideoCodecs, "h264")) &&
-		transcode.PreferH264LiveRelay(tc.HWAccel(), info, dec.ToneMap) {
-		caps.TranscodeVideoCodecs = []string{"h264"}
-		opts.MaxHeight = 1080
-		dec = tc.Decide(info, caps, opts)
+		(len(caps.TranscodeVideoCodecs) == 0 || slices.Contains(caps.TranscodeVideoCodecs, "h264")) {
+		hw := tc.HWAccel()
+		captionRoute := transcode.PreferH264LiveRelay(hw, info, dec.ToneMap)
+		tryHD := dec.ToneMap && dec.MaxHeight < 1080 && hw.Name == transcode.AccelVAAPI && slices.Contains(hw.Encoders, "h264_vaapi")
+		if captionRoute || tryHD {
+			caps.TranscodeVideoCodecs = []string{"h264"}
+			opts.MaxHeight = 1080
+			alternate := tc.Decide(info, caps, opts)
+			if captionRoute || alternate.ToneMap && alternate.MaxHeight >= 1080 {
+				dec = alternate
+			}
+		}
 	}
 	canSteady := ss.steadyRefused == "" || ss.steadyRefused == steadyRefusedCopy
 	steady = videoEncode && canSteady && s.screenStyle(ss.info.Channel, false) != "error" && !dec.VideoCopy && s.canEscalateSteady(info)

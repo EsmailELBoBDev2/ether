@@ -353,6 +353,9 @@ func (s *Service) ReconcileEnabled() {
 	s.broadcasts.closed = false
 	s.broadcasts.mu.Unlock()
 	s.running = true
+	if tc, ok := s.o.Transcoder.(interface{ PrepareLiveSDR(context.Context) }); ok {
+		tc.PrepareLiveSDR(s.serviceContext())
+	}
 	if s.o.Picker != nil && s.o.Users != nil {
 		s.wg.Add(1)
 		go s.personalLoop()

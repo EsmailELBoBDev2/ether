@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestUnprovenVAAPI4KToneMapStartsAt720p(t *testing.T) {
@@ -118,6 +119,40 @@ func TestVAAPICalibrationLogsFailureOncePerKey(t *testing.T) {
 	got := logs.String()
 	if strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "generate HDR sample") || !strings.Contains(got, "sample encoder failed") {
 		t.Fatalf("wanted one warning with the failing step and error, got %q", got)
+	}
+}
+
+func TestLiveSDRCalibrationReusesStoredHardwareResult(t *testing.T) {
+	m := &Manager{tempDir: t.TempDir(), log: slog.New(slog.DiscardHandler)}
+	m.opts.decodeDB = store.OpenTest(t)
+	var runs int
+	m.runner = sourceProbeTestRunner{run: func(_ context.Context, cmd Command) error {
+		runs++
+		if cmd.Stdout != nil {
+			mustContain(t, cmd.Args, "scale_vaapi=w=1920:h=1080:format=p010le", "-bf 0")
+			_, err := io.WriteString(cmd.Stdout, "frame=150\nfps=64.00\nprogress=end\n")
+			return err
+		}
+		return nil
+	}}
+	st := &hardwareState{
+		hw:   core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"}},
+		feat: features{filters: map[string]bool{"tonemapx": true, "scale_vaapi": true}},
+	}
+	for _, tc := range []struct {
+		identity string
+		runs     int
+	}{
+		{"gpu-driver-kernel-ffmpeg", 2},
+		{"gpu-driver-kernel-ffmpeg", 2},
+		{"gpu-newDriver-kernel-ffmpeg", 4},
+	} {
+		cache := newVAAPISpeedCacheFor(m, st)
+		result, ok := cache.prepareLiveSDRForIdentity(t.Context(), tc.identity)
+		cache.close()
+		if runs != tc.runs || !ok || !result.cpuScale || result.cpu != 1.28 {
+			t.Fatalf("identity %q: want %d total runs and a qualified route, got %d and %+v (known %t)", tc.identity, tc.runs, runs, result, ok)
+		}
 	}
 }
 

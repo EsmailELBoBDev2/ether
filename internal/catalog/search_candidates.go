@@ -35,7 +35,7 @@ func (c *Catalog) viewerPolicyFacts(ctx context.Context) core.TitleFacts {
 // gain the rest of what the caller's policy and filters read, a title the
 // caller judges on its full facts is read in full, and the others are
 // recorded partial for the caller's page.
-func (c *Catalog) finishCandidates(ctx context.Context, cand *core.SearchCandidates, items []core.Title, partial map[core.RatingKey]bool, have core.TitleFacts) error {
+func (c *Catalog) finishCandidates(ctx context.Context, cand *core.SearchCandidates, items []core.Title, partial map[core.RatingKey]bool, have core.TitleFacts, episodeAirDeferred bool) error {
 	var rows []core.Title
 	var at []int
 	for i := range items {
@@ -48,7 +48,15 @@ func (c *Catalog) finishCandidates(ctx context.Context, cand *core.SearchCandida
 		return nil
 	}
 	need := (cand.Facts | c.policyFacts(c.visibilityFor(ctx)) | c.viewerPolicyFacts(ctx)) &^ have
-	if err := c.hydrateFacts(ctx, rows, need); err != nil {
+	var err error
+	if episodeAirDeferred {
+		// Availability and alternate episode orders read the air date of
+		// ranked candidates. Read it here even if no policy facts are missing.
+		err = c.hydrateRows(ctx, rows, factSet(need), false)
+	} else {
+		err = c.hydrateFacts(ctx, rows, need)
+	}
+	if err != nil {
 		return err
 	}
 	var full []int

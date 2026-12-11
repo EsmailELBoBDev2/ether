@@ -151,7 +151,11 @@ SELECT v.id,t.key,1,1,t.released_ts+604800,t.released_ts+604800 FROM catalog_tit
 				t.Errorf("%s: exceeded search budget with %d statements and %d rows", tc.name, stats.Queries(), stats.Rows())
 			}
 		}
+		var episodeAirRows int64
 		for _, st := range stats.Statements() {
+			if strings.Contains(st.SQL, "'episode_air'") {
+				episodeAirRows += st.Rows
+			}
 			if strings.HasPrefix(tc.name, "scoped-") &&
 				(strings.Contains(st.SQL, "'episode_air'") || strings.Contains(st.SQL, "type='episode' AND show_key=? GROUP BY season")) {
 				t.Errorf("%s: hydrated episodes outside the matching page: %s", tc.name, st.Site)
@@ -161,6 +165,9 @@ SELECT v.id,t.key,1,1,t.released_ts+604800,t.released_ts+604800 FROM catalog_tit
 				t.Fatal(err)
 			}
 			t.Logf("STAT %s %s", tc.name, b)
+		}
+		if tc.name == "dense-restricted" && episodeAirRows > 3000 {
+			t.Errorf("%s: read %d air dates across the bounded ranking windows", tc.name, episodeAirRows)
 		}
 	}
 }

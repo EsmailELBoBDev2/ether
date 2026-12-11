@@ -349,7 +349,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		if (deferredLocal || hydrateLocalLate) && cand != nil {
 			// The caller's candidate window: library rows stay partial,
 			// with the facts its policy and filters read.
-			if err := c.finishCandidates(ctx, cand, items, partial, windowFacts); err != nil {
+			if err := c.finishCandidates(ctx, cand, items, partial, windowFacts, deferEpisodes); err != nil {
 				return nil, err
 			}
 		} else if deferredLocal || hydrateLocalLate {
@@ -559,7 +559,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				if deferEpisodes {
 					// Read only the local policy facts and inherited rating.
 					// Credits, numbering, and display metadata wait for the page.
-					err = c.hydrateFacts(ctx, local, windowFacts)
+					err = c.hydrateRows(ctx, local, factSet(windowFacts)|factEpisodeAirLoaded, false)
 					if err == nil {
 						err = c.hydrateShowPolicy(ctx, local)
 					}

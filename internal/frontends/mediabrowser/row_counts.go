@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -18,11 +17,11 @@ func withRowCounts(r *http.Request, row frontend.Row) *http.Request {
 }
 
 func applyRowCounts(r *http.Request, item map[string]any, title frontend.Title) {
-	presentation, _ := r.Context().Value(rowCountsKey{}).(core.RowPresentation)
+	presentation, _ := r.Context().Value(rowCountsKey{}).(frontend.RowPresentation)
 	projectRowCounts(presentation, item, title)
 }
 
-func projectRowCounts(presentation core.RowPresentation, item map[string]any, title frontend.Title) {
+func projectRowCounts(presentation frontend.RowPresentation, item map[string]any, title frontend.Title) {
 	if !presentation.HidesEpisodeCount(title.Type) || mbDeclaredNonVideo(title) {
 		return
 	}

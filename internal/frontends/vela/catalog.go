@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
@@ -1130,7 +1129,7 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 	return wire, nil
 }
 
-func applyRowEpisodeCount(presentation core.RowPresentation, wire object, title frontend.Title) {
+func applyRowEpisodeCount(presentation frontend.RowPresentation, wire object, title frontend.Title) {
 	if title.MediaClass != "" && title.MediaClass != frontend.MediaClassVideo {
 		return
 	}

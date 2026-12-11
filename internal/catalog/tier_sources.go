@@ -93,6 +93,7 @@ var tierTouchSources = []touchSource{
 	{table: "resolver_pins", column: "rating_key", tierA: true},
 	{table: "resolver_bad", column: "rating_key", tierA: true, where: "manual=1"},
 	{table: "resolver_rejected", column: "rating_key", tierA: true},
+	{table: "resolver_title_blocks", column: "rating_key", tierA: true},
 	{table: "livetv_channels", column: "data", form: touchScan},
 	{table: "livetv_personal", column: "rundown", form: touchScan},
 	{table: "livetv_personal_programmes", column: "data", form: touchScan},
@@ -262,10 +263,9 @@ var tierUntouchedTables = []string{
 	"local_personal_rank_counts", "local_personal_rank_favorite", "local_personal_rank_rows", "local_personal_rank_watch", "local_personal_scan_rank_guard", "local_personal_search", "local_personal_search_fts", "local_personal_search_fts_", "local_roots", "local_seq", "local_sidecars",
 	// Expiring audio fallback verdicts are rebuilt on playback.
 	"playback_audio_fallback",
-	// A derived index of the title references in collections_specs, which
-	// is already a touch source (touchScan); provider speed tests hold no
-	// title at all.
-	"collections_title_refs", "provider_speed_results",
+	// Derived indexes of title references in collections_specs, already a touch source.
+	"collections_title_refs", "collections_watch_order",
+	"provider_speed_results",
 	"state_play_contexts",
 	// Live sports events are keyed by plugin event ids, never catalogue titles.
 	"live_event_reveals", "viewer_push_liveevent_claims",

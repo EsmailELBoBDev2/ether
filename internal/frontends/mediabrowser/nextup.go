@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"reflect"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
@@ -74,7 +73,7 @@ func (i *instance) watchOrderNextUp(r *http.Request, v *frontend.Viewer) ([]fron
 // asking to start playback at a specific episode in its series.
 func (i *instance) watchOrderEpisodePage(r *http.Request, v *frontend.Viewer, show frontend.RatingKey, q frontend.ItemQuery) (frontend.Page, bool) {
 	if !frontend.MixedNextUp(r) || q.StartAt.Kind() != frontend.KindEpisode || q.Watched != nil || q.Favorite != nil ||
-		q.FilterByProviderIDs || len(q.ExcludedTypes) > 0 || !reflect.DeepEqual(q.Filter, core.Filter{}) {
+		q.FilterByProviderIDs || len(q.ExcludedTypes) > 0 || !reflect.DeepEqual(q.Filter, frontend.Filter{}) {
 		return frontend.Page{}, false
 	}
 	title, ok := i.storedListTitle(r, v, q.StartAt)

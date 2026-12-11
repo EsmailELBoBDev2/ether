@@ -238,6 +238,11 @@ type LibraryJumpCounter interface {
 	LibraryJumpScope(ctx context.Context, viewer *core.Viewer, viewID string) (ok bool, err error)
 }
 
+// WithLibraryJumpRead keeps a jump count or listing on bounded local indexes.
+func WithLibraryJumpRead(ctx context.Context) context.Context {
+	return core.WithSearchLocalOnly(core.WithTallyOnlyFacetReads(ctx))
+}
+
 // LibraryFacetBucketsAtLevel is an optional Experience capability returning
 // discrete filter buckets scoped to a specific plugin hierarchy level.
 type LibraryFacetBucketsAtLevel interface {
@@ -349,7 +354,7 @@ type RowLayout struct {
 	// Present is the page row's presentation (Recommendations): layout,
 	// card, role, personal, library, experience, surface. Wire adapters
 	// copy it; unknown values draw as a standard shelf.
-	Present core.RowPresentation
+	Present RowPresentation
 }
 
 // RowPaint carries optional presentation colors and artwork references.

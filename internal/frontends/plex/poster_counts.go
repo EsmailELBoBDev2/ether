@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -18,11 +17,11 @@ func isEpisodeCountShelfLink(path, hub string) bool {
 }
 
 func withoutRowEpisodeCounts(items []model.Metadata) []model.Metadata {
-	presentation := core.RowPresentation{HideEpisodeCount: true}
+	presentation := frontend.RowPresentation{HideEpisodeCount: true}
 	out := slices.Clone(items)
 	for index := range out {
 		item := &out[index]
-		if presentation.HidesEpisodeCount(core.MediaType(item.Type)) {
+		if presentation.HidesEpisodeCount(frontend.MediaType(item.Type)) {
 			item.LeafCount = nil
 			item.ViewedLeafCount = nil
 		}

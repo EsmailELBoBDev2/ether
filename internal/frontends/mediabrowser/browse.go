@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -478,7 +477,7 @@ func (i *instance) browseRoutes() error {
 			}
 			spans := []rowSpan{}
 			titles := []frontend.Title{}
-			rowCounts := map[int]core.RowPresentation{}
+			rowCounts := map[int]frontend.RowPresentation{}
 			var series frontend.RatingKey
 			var scoped, ordered bool
 			if purpose == frontend.RowNextUp {

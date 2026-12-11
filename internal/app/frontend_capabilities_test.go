@@ -70,6 +70,37 @@ func TestInfuseCapturedProfileDirectPlaysDolbyVision5(t *testing.T) {
 	}
 }
 
+func TestSwiftfinCapturedProfileDoesNotOfferAV1(t *testing.T) {
+	raw, err := os.ReadFile("../../tools/capability-matrix/results/ipad-pro-swiftfin.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type observation struct {
+		Clip    string
+		Request struct{ DeviceProfile caps.DeviceProfile }
+	}
+	var capture struct{ Observations []observation }
+	if err := json.Unmarshal(raw, &capture); err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(capture.Observations, func(result observation) bool {
+		return result.Clip == "AV1 HDR10 in MP4.mp4" && len(result.Request.DeviceProfile.DirectPlayProfiles) > 0
+	})
+	if index < 0 {
+		t.Fatal("missing captured Swiftfin direct-play profile")
+	}
+	client, err := (caps.Builder{}).Build(context.Background(), caps.DeviceInfo{
+		Protocol: "jellyfin", Product: "Swiftfin iPadOS", Platform: "iPadOS", DeviceName: "iPad", Version: "1.7.1",
+	}, capture.Observations[index].Request.DeviceProfile, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client = playbackFloor(client, nil)
+	if !client.SupportsVideo("hevc") || client.SupportsVideo("av1") {
+		t.Fatalf("Swiftfin playback codecs = %v", client.VideoCodecs)
+	}
+}
+
 func TestSurfaceCapabilitiesApplyQuirksAndOwnerRules(t *testing.T) {
 	a := setupTestApp(t, true)
 	if err := a.cfg.Update(func(c *config.Config) error {

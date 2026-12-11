@@ -45,18 +45,19 @@ type Thumbnails struct {
 	wg     sync.WaitGroup
 	diskMu sync.Mutex // serializes cache replacement and trimming
 
-	mu              sync.Mutex
-	entries         map[string]*thumbEntry
-	running         map[string]*thumbJob
-	seq             uint64
-	rev             uint64
-	closed          bool
-	disabled        bool
-	demand          bool
-	cacheDir        string
-	waitForPlayback func(context.Context) (context.Context, func(), error)
-	previewInput    func(context.Context, string) (string, func(), error)
-	hardware        func(*core.StreamInfo) previewDecoder
+	mu                  sync.Mutex
+	entries             map[string]*thumbEntry
+	running             map[string]*thumbJob
+	seq                 uint64
+	rev                 uint64
+	closed              bool
+	disabled            bool
+	demand              bool
+	cacheDir            string
+	waitForPlayback     func(context.Context) (context.Context, func(), error)
+	previewInput        func(context.Context, string) (string, func(), error)
+	indexedPreviewInput func(context.Context, string, time.Duration) (string, func(), error)
+	hardware            func(*core.StreamInfo) previewDecoder
 }
 
 var (
@@ -69,12 +70,13 @@ const thumbReadBehind = 30 * time.Second
 // ThumbOptions tunes a Thumbnails store. Runner and FFmpeg are required;
 // zero limits take the defaults documented on each field.
 type ThumbOptions struct {
-	CacheDir        string
-	OnDemand        bool
-	Disabled        bool
-	WaitForPlayback func(context.Context) (context.Context, func(), error)
-	PreviewInput    func(context.Context, string) (string, func(), error)
-	Hardware        func(*core.StreamInfo) previewDecoder
+	CacheDir            string
+	OnDemand            bool
+	Disabled            bool
+	WaitForPlayback     func(context.Context) (context.Context, func(), error)
+	PreviewInput        func(context.Context, string) (string, func(), error)
+	IndexedPreviewInput func(context.Context, string, time.Duration) (string, func(), error)
+	Hardware            func(*core.StreamInfo) previewDecoder
 
 	Runner Runner
 	FFmpeg string
@@ -165,7 +167,7 @@ func NewThumbnails(o ThumbOptions) *Thumbnails {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Thumbnails{
-		disabled: o.Disabled, demand: o.OnDemand, cacheDir: o.CacheDir, waitForPlayback: o.WaitForPlayback, previewInput: o.PreviewInput, hardware: o.Hardware,
+		disabled: o.Disabled, demand: o.OnDemand, cacheDir: o.CacheDir, waitForPlayback: o.WaitForPlayback, previewInput: o.PreviewInput, indexedPreviewInput: o.IndexedPreviewInput, hardware: o.Hardware,
 		runner: o.Runner, ffmpeg: o.FFmpeg, log: o.Logger.With("component", "trickplay"),
 		interval: o.Interval, width: o.Width, quality: o.Quality,
 		frameTimeout: o.FrameTimeout, batchFrames: o.BatchFrames, batchPause: o.BatchPause,

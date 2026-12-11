@@ -1109,7 +1109,7 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "gone", http.StatusGone)
 		return
 	}
-	if cluster := r.URL.Query().Get("cluster"); cluster != "" {
+	if cluster := r.URL.Query().Get("cluster"); cluster != "" && preview == nil {
 		m.serveIndexedLoopback(w, r, g, cluster)
 		return
 	}
@@ -1119,6 +1119,9 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 		size:        g.src.Size(),
 		etag:        `"` + g.releaseID() + "-" + g.token[:8] + `"`,
 		contentType: contentTypeForInfo(g.infoSnapshot(), g.src.Name(), sourceMIME(g.src)),
+	}
+	if preview != nil && len(preview.header) != 0 {
+		rep.size = min(previewReadBudget, rep.size+int64(len(preview.header))-preview.cluster)
 	}
 	readCtx := context.WithValue(withViewPolicy(r.Context(), r), encoderRangeKey{}, true)
 	if r.URL.Query().Get("probe") == "1" {
@@ -1148,6 +1151,24 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			defer cancel()
 			stop := context.AfterFunc(preview.ctx, cancel)
 			defer stop()
+			if headerSize := int64(len(preview.header)); headerSize != 0 {
+				if start < headerSize {
+					n, err := w.Write(preview.header[start:min(start+length, headerSize)])
+					preview.remaining.Add(-int64(n))
+					if err != nil {
+						return err
+					}
+					if n != int(min(length, headerSize-start)) {
+						return io.ErrShortWrite
+					}
+					if int64(n) == length {
+						return nil
+					}
+					start += int64(n)
+					length -= int64(n)
+				}
+				start += preview.cluster - headerSize
+			}
 			// Quantities reserved for this read are refunded for bytes not sent.
 			n, rerr, werr := m.copyFrom(ctx, w, g, start, length, count, true)
 			preview.remaining.Add(-n)

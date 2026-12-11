@@ -45,6 +45,9 @@ func TestDropDeadTables(t *testing.T) {
 		if err := store.ExportLogical(ctx, old, &dump); err != nil {
 			t.Fatal(err)
 		}
+		if bytes.Contains(dump.Bytes(), []byte(`"table":"local_personal_scan_rank_guard"`)) {
+			t.Fatal("SQLite scan guard leaked into logical backup")
+		}
 
 		for _, db := range []*sql.DB{fresh, old} {
 			if err := store.Migrate(ctx, db); err != nil {
@@ -69,7 +72,11 @@ func TestDropDeadTables(t *testing.T) {
 
 	t.Run("sqlite", func(t *testing.T) {
 		dir := t.TempDir()
-		run(t, openSQLiteRW(t, filepath.Join(dir, "fresh.db")), openSQLiteRW(t, filepath.Join(dir, "old.db")), store.SQLite)
+		fresh := openSQLiteRW(t, filepath.Join(dir, "fresh.db"))
+		t.Cleanup(func() { fresh.Close() })
+		old := openSQLiteRW(t, filepath.Join(dir, "old.db"))
+		t.Cleanup(func() { old.Close() })
+		run(t, fresh, old, store.SQLite)
 	})
 	if dsn := os.Getenv(store.TestPostgresEnv); dsn != "" {
 		t.Run("postgres", func(t *testing.T) {

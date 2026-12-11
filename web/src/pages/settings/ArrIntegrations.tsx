@@ -6,7 +6,7 @@ import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, MutationError } from "../../components/feedback";
 import { Field, TestButton, type TestState } from "../../components/fields";
 import { IntegrationTab } from "../../components/IntegrationTab";
-import { IntegrationGroup } from "../../components/IntegrationGroup";
+import { ContentIntegrationCards, type ContentService } from "./ContentIntegrations";
 import { IntegrationAppCard } from "../../components/IntegrationAppCard";
 import { IntegrationSetupFooter } from "../../components/IntegrationSetupFooter";
 import { t, tn } from "../../i18n";
@@ -100,7 +100,11 @@ export function ArrIntegrations({
   tab,
   connections,
   enabled,
-}: ReturnType<typeof useArrIntegrations> & { tab: ArrKind | "overview" }) {
+  playbackSources,
+}: ReturnType<typeof useArrIntegrations> & {
+  tab: ArrKind | "overview";
+  playbackSources?: { services: ContentService[]; reload: () => void };
+}) {
   const navigate = useNavigate();
   const [query] = useSearchParams();
   const linkedId = query.get("arr");
@@ -159,8 +163,10 @@ export function ArrIntegrations({
     if (linked) return <Navigate to={`/services/${linked.kind}?${query}`} replace />;
     return (
       <>
-        <IntegrationGroup
-          title={t("Library sources")}
+        <ContentIntegrationCards
+          groupTitle={t("Library sources")}
+          services={playbackSources?.services ?? []}
+          reload={playbackSources?.reload ?? reload}
           footer={
             connections.error ? (
               <ErrorPanel error={connections.error} onRetry={() => void connections.reload()} />
@@ -190,7 +196,7 @@ export function ArrIntegrations({
               })}
             />
           ))}
-        </IntegrationGroup>
+        </ContentIntegrationCards>
         {editor}
       </>
     );

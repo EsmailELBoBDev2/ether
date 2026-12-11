@@ -1274,7 +1274,18 @@ export function ConnectedServices({
                   builtinSubtitles={builtinSubtitles}
                   pluginBusy={pluginBusy}
                   togglePlugin={togglePlugin}
-                  arrCards={<ArrIntegrations tab="overview" {...arr} />}
+                  arrCards={
+                    <ArrIntegrations
+                      tab="overview"
+                      {...arr}
+                      playbackSources={{
+                        services: displayedContentServices.filter(
+                          (source) => source.service.role === "source",
+                        ),
+                        reload: () => void catalogue.reload(),
+                      }}
+                    />
+                  }
                   ownerPosters={ownerPosters}
                   posterCards={posterCards}
                   posterSavedNote={posterSavedNote}

@@ -3974,7 +3974,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             libraries: [],
             service: {
               key: "qobuz",
-              role: "enrichment",
+              role: "source",
               description: "Play music with your Qobuz subscription.",
               configured: true,
               requiredFields: [],

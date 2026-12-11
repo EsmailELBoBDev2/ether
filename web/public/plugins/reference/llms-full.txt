@@ -3258,9 +3258,11 @@ first import. Keep resumable cursors in plugin storage. Scheduled refreshes
 continue to yield during playback.
 
 A content plugin can use `ether.contributes.integrations` to declare
-catalogues and enrichment providers alongside built-in metadata integrations.
-Each service has a unique `key`, a `role` of `catalog` or `enrichment`, a
-`label`, a one-line `description`, and the plugin's declared `mediaKinds`.
+catalogues, enrichment providers, and playback sources. Each service has a
+unique `key`, a `role`, a `label`, a one-line `description`, and the plugin's
+declared `mediaKinds`. The role controls where its card appears in Integrations.
+Use `catalog` for Catalogues, `enrichment` for Metadata, and `source` for
+Library sources. Use the plugin's playback handlers to serve playable media.
 A `logo` may name a package-relative image. Use `requiredFields` and
 `settings` to reference keys in the plugin's settings schema. Set a field's
 kind to `secret` and declare it under `permissions.secrets` for credentials.
@@ -3273,7 +3275,7 @@ values. The host publishes effective state as the boolean setting
 `integration.<key>.enabled`. The normal plugin settings and secret APIs
 continue to supply the values to the plugin. A local source, such as a
 granted folder, can use `local: true` to appear only in the library source
-picker. Enrichment providers do not appear in that picker.
+picker. The picker only lists catalogue integrations.
 
 An operator may set an environment override using
 `ETHER_PLUGIN_<PLUGIN_ID>_<SETTING_KEY>`. Ether uppercases both segments
@@ -41808,7 +41810,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.integrations[].logo` | `string` | false | {} |
 | `ether.contributes.integrations[].mediaKinds` | `array` | true | {"minItems":1} |
 | `ether.contributes.integrations[].requiredFields` | `array` | false | {"maxItems":24} |
-| `ether.contributes.integrations[].role` | `any` | true | {"enum":["catalog","enrichment"]} |
+| `ether.contributes.integrations[].role` | `any` | true | {"enum":["catalog","enrichment","source"]} |
 | `ether.contributes.integrations[].settings` | `array` | false | {"maxItems":24} |
 | `ether.contributes.integrations[].testRoute` | `string` | false | {} |
 | `ether.contributes.listSources` | `array` | false | {} |
@@ -42715,7 +42717,8 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                   "role": {
                     "enum": [
                       "catalog",
-                      "enrichment"
+                      "enrichment",
+                      "source"
                     ]
                   },
                   "settings": {
@@ -45583,6 +45586,11 @@ explicitly configured job; page results and bound work so playback comes first.
 The schema and generated reference are authoritative. Do not invent APIs from
 method names. Open `/ether/plugins/reference/getting-started` in your server,
 then search for the exact symbol. [Reference maintenance](../docs/plugin-developer-reference.md).
+
+For a service declared in `ether.contributes.integrations`, choose
+`catalog` for a catalogue, `enrichment` for metadata, or `source` for
+playable media. Playback source cards appear under Integrations → Library
+sources. Use the plugin's normal playback handlers to provide the media.
 
 ## Files
 
@@ -70893,6 +70901,7 @@ type FieldOption struct {
 | `setup` | `*SetupMeta` | may be omitted (see validation for conditions) |  |
 | `screens` | `[]ScreenMeta` | may be omitted (see validation for conditions) |  |
 | `surfaces` | `[]SurfaceMeta` | may be omitted (see validation for conditions) |  |
+| `integrations` | `[]ContentIntegrationMeta` | may be omitted (see validation for conditions) |  |
 
 
 ## Source: sdk/go/types.go#Contributes
@@ -70924,6 +70933,63 @@ type Contributes struct {
 	Setup            *SetupMeta            `json:"setup,omitempty"`
 	Screens          []ScreenMeta          `json:"screens,omitempty"`
 	Surfaces         []SurfaceMeta         `json:"surfaces,omitempty"`
+
+	Integrations []ContentIntegrationMeta `json:"integrations,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#ContentIntegrationRole
+
+``````
+// ContentIntegrationRole controls where the integration appears in the console.
+type ContentIntegrationRole string
+``````
+
+## Source: sdk/go/types.go#ContentIntegrationCatalog
+
+``````
+const (
+	ContentIntegrationCatalog    ContentIntegrationRole = "catalog"
+	ContentIntegrationEnrichment ContentIntegrationRole = "enrichment"
+	ContentIntegrationSource     ContentIntegrationRole = "source"
+)
+``````
+
+## Source: sdk/go/types.go#ContentIntegrationMeta.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `key` | `string` | emitted (validation may require a value) |  |
+| `role` | `ContentIntegrationRole` | emitted (validation may require a value) |  |
+| `label` | `string` | emitted (validation may require a value) |  |
+| `description` | `string` | emitted (validation may require a value) |  |
+| `mediaKinds` | `[]string` | emitted (validation may require a value) |  |
+| `logo` | `string` | may be omitted (see validation for conditions) |  |
+| `requiredFields` | `[]string` | may be omitted (see validation for conditions) |  |
+| `settings` | `[]string` | may be omitted (see validation for conditions) |  |
+| `testRoute` | `string` | may be omitted (see validation for conditions) |  |
+| `job` | `string` | may be omitted (see validation for conditions) |  |
+| `defaultEnabled` | `bool` | may be omitted (see validation for conditions) |  |
+| `local` | `bool` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#ContentIntegrationMeta
+
+``````
+// ContentIntegrationMeta declares a service for this plugin's media kinds.
+type ContentIntegrationMeta struct {
+	Key            string                 `json:"key"`
+	Role           ContentIntegrationRole `json:"role"`
+	Label          string                 `json:"label"`
+	Description    string                 `json:"description"`
+	MediaKinds     []string               `json:"mediaKinds"`
+	Logo           string                 `json:"logo,omitempty"`
+	RequiredFields []string               `json:"requiredFields,omitempty"`
+	Settings       []string               `json:"settings,omitempty"`
+	TestRoute      string                 `json:"testRoute,omitempty"`
+	Job            string                 `json:"job,omitempty"`
+	DefaultEnabled bool                   `json:"defaultEnabled,omitempty"`
+	Local          bool                   `json:"local,omitempty"`
 }
 ``````
 
@@ -74969,6 +75035,27 @@ ALLOWED_SETTING_KINDS = frozenset(
 
 _BANNED_COPY_RE = re.compile(r"\b(simply|easily|just)\b", re.IGNORECASE)
 _INTERP_RE = re.compile(r"\{([A-Za-z0-9_]+)\}")
+
+
+ContentIntegrationRole = Literal["catalog", "enrichment", "source"]
+
+
+class _ContentIntegrationRequired(TypedDict):
+    key: str
+    role: ContentIntegrationRole
+    label: str
+    description: str
+    mediaKinds: List[str]
+
+
+class ContentIntegrationMeta(_ContentIntegrationRequired, total=False):
+    logo: str
+    requiredFields: List[str]
+    settings: List[str]
+    testRoute: str
+    job: str
+    defaultEnabled: bool
+    local: bool
 
 
 # Wire types for hosted folder results. Python sidecars cannot invoke these
@@ -86216,7 +86303,7 @@ export interface CommandMeta {
 export interface Contributes {
   integrations?: {
     key: string;
-    role: "catalog" | "enrichment";
+    role: "catalog" | "enrichment" | "source";
     label: string;
     description: string;
     logo?: string;

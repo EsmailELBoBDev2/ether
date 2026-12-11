@@ -23,18 +23,6 @@ import * as S from "./schema";
 import type { FieldGroup } from "./SchemaForm";
 import { buildCannotCheckUpdates, UpdatesStatus } from "./sections";
 
-function ServerStatus() {
-  const { boot } = useApp();
-  const name = boot.serverName || "Ether";
-  return (
-    <p className="text-sm text-fg-muted">
-      {boot.setupComplete
-        ? t("{name} is ready for viewers.", { name })
-        : t("{name} still needs setup.", { name })}
-    </p>
-  );
-}
-
 /** Names, how Ether reaches the internet, and setup. */
 export function GeneralPage() {
   const { reloadBoot } = useApp();
@@ -48,7 +36,6 @@ export function GeneralPage() {
           .filter((group) => group.id !== "connect")
           .map((group) => (group.id === "node" ? { ...group, more: undefined } : group))}
         label={t("General")}
-        before={() => <ServerStatus />}
         afterGroup={(group) => (group.id === "identity" ? <GeneralServerAddress /> : null)}
         onSaved={() => void reloadBoot()}
       />

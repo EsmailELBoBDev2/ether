@@ -641,7 +641,7 @@ describe("Settings", () => {
       } as never;
     });
     expect(await screen.findByLabelText("Server name", {}, WAIT)).toBeInTheDocument();
-    expect(screen.getByText("Living Room Ether is ready for viewers.")).toBeInTheDocument();
+    expect(screen.queryByText(/ready for viewers/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "How apps connect" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Experiments" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Listen address")).not.toBeInTheDocument();

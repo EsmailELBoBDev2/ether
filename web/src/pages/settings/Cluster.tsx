@@ -1,4 +1,4 @@
-import { PageTabBar, Section, pageGutters } from "../../components/layout";
+import { DomainPage, PageTabBar, Section, pageGutters } from "../../components/layout";
 import { Workspace } from "../../components/workspace";
 import { SaveBar, SaveBarHost } from "../../components/SaveBar";
 import { ConfigSection } from "../../components/ConfigSection";
@@ -279,19 +279,17 @@ export function ClusterOverview() {
   if (!s) return <LoadingRows rows={3} />;
   if (!clustered)
     return (
-      <Workspace title={t("Cluster")}>
-        <div className={cn(pageGutters, "app-scroll min-h-0 flex-1 overflow-auto py-4 sm:py-6")}>
-          <Standalone
-            status={s}
-            available={setup.data?.available ?? false}
-            message={setup.data?.state === "failed" ? setup.data.message : undefined}
-            onComplete={() => {
-              void status.reload();
-              void setup.reload();
-            }}
-          />
-        </div>
-      </Workspace>
+      <DomainPage title={t("Cluster")} base="/cluster">
+        <Standalone
+          status={s}
+          available={setup.data?.available ?? false}
+          message={setup.data?.state === "failed" ? setup.data.message : undefined}
+          onComplete={() => {
+            void status.reload();
+            void setup.reload();
+          }}
+        />
+      </DomainPage>
     );
 
   const cached = !!status.error || !!s.error;

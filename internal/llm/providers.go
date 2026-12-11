@@ -300,7 +300,7 @@ func (m chatModelMetadata) allowsChat(id string, openAI bool) bool {
 	if openAI {
 		return openAIChatModel(id)
 	}
-	return !nonChatRe.MatchString(id)
+	return !nonChatCatalogIDRe.MatchString(id)
 }
 
 func nonTextOutputs(value any) bool {
@@ -317,13 +317,16 @@ func nonTextOutputs(value any) bool {
 }
 
 var (
-	nonChatRe       = regexp.MustCompile(`(?i)(^|[/:_. -])(embed(dings?|ders?)?|whisper|tts|stt|dall-e|moderation|transcrib(e|er)|rerank(ers?|ing)?|stable-diffusion|babbage|davinci|((image|audio|video)[-_. ](gen|generation|preview))|gpt-image|text[-_]to[-_](image|audio|video|speech))([/:_. -]|$)`)
-	openAINonChatRe = regexp.MustCompile(`(?i)embed|whisper|tts|audio|dall-e|image|moderation|realtime|transcribe|rerank|babbage|davinci|search|similarity|edit`)
-	openAIChatRe    = regexp.MustCompile(`(?i)^(gpt-|o1|o3|o4|chatgpt)`)
+	nonChatCatalogIDRe = regexp.MustCompile(`(?i)(^|[/:_. -])(embed(dings?|ders?)?|whisper|tts|stt|dall-e|moderation|transcrib(e|er)|rerank(ers?|ing)?|stable-diffusion|babbage|davinci|(image|audio|video)[-_. ](gen|generation|preview)|gpt-image|text[-_]to[-_](image|audio|video|speech))([/:_. -]|$)`)
+	nonChatRe          = regexp.MustCompile(`(?i)embed|whisper|tts|audio|dall-e|image|moderation|realtime|transcribe|rerank|babbage|davinci`)
+	openAINonChatRe    = regexp.MustCompile(`(?i)search|similarity|edit`)
+	openAIChatRe       = regexp.MustCompile(`(?i)^(gpt-|o1|o3|o4|chatgpt)`)
 )
+
+func chatModel(id string) bool { return !nonChatRe.MatchString(id) }
 
 // openAIChatModel keeps OpenAI's GPT and o-series chat models; the list
 // also carries embedding, speech, image and legacy completion models.
 func openAIChatModel(id string) bool {
-	return !openAINonChatRe.MatchString(id) && openAIChatRe.MatchString(id)
+	return chatModel(id) && !openAINonChatRe.MatchString(id) && openAIChatRe.MatchString(id)
 }

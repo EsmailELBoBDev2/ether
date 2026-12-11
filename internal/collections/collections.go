@@ -55,7 +55,8 @@ type TitleUpserter interface {
 
 // Service is the collection engine.
 type Service struct {
-	background *lifecycle.Group
+	background         *lifecycle.Group
+	watchOrderWarnings sync.Map
 
 	db       *sql.DB
 	mirror   *catalog.Mirror

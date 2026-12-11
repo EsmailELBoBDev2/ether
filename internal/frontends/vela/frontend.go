@@ -30,6 +30,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/webclient"
 )
 
@@ -1115,7 +1116,13 @@ func (i *instance) route(method, path string, h http.HandlerFunc) {
 			handler(w, r)
 		}
 	}
-	i.mux.HandleFunc(method+" "+pattern, h)
+	route := method + " " + pattern
+	i.mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+		if details := perftrace.FromContext(r.Context()); details != nil {
+			details.Route = route
+		}
+		h(w, r)
+	})
 	i.registered = append(i.registered, frontend.Route{Method: method, Pattern: pattern})
 }
 func (i *instance) routes() {

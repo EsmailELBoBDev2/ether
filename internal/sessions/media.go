@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/streamgrant"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -1423,12 +1424,14 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 				for _, candidate := range ls.Rungs() {
 					if candidate.ID == rung && validRung(rung) {
 						if name == "index.m3u8" {
+							b.traceFirstRendition(r, live, rung)
 							ls.ServeRungPlaylist(w, r, rung)
 							return
 						}
 						if n, ok := transcode.ParseSegmentName(name); ok {
 							w, finish := trackMedia()
 							defer finish()
+							b.traceFirstRendition(r, live, rung)
 							ls.ServeRungSegment(w, r, rung, n)
 							return
 						}
@@ -1436,12 +1439,14 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 				}
 			} else if rung == "base" || rung == "segment" {
 				if name == "index.m3u8" {
+					b.traceFirstRendition(r, live, rung)
 					hs.ServePlaylist(w, r)
 					return
 				}
 				if n, ok := transcode.ParseSegmentName(name); ok {
 					w, finish := trackMedia()
 					defer finish()
+					b.traceFirstRendition(r, live, rung)
 					hs.ServeSegment(w, r, n)
 					return
 				}
@@ -1477,6 +1482,21 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		}
 	}
 	http.NotFound(w, r)
+}
+
+// The master playlist has no rendition. Record the first authorized video
+// playlist or segment that actually selects one.
+func (b *Broker) traceFirstRendition(r *http.Request, live *brokerSession, rung string) {
+	details := perftrace.FromContext(r.Context())
+	if details == nil || r.Method != http.MethodGet {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !live.firstRenditionRequested {
+		live.firstRenditionRequested = true
+		details.RenditionID = rung
+	}
 }
 
 // writeRungVariant writes one EXT-X-STREAM-INF entry for a ladder rung.

@@ -141,6 +141,7 @@ export interface FakeOptions {
   fastUsenetSpeed?: boolean;
   /** Serve as a node of a three-node PostgreSQL cluster instead of a standalone server. */
   cluster?: boolean;
+  clusterFollower?: boolean;
   /** Pin the server in a startup state (see mock/ops.ts), e.g. "migrating" or "failed:database_corrupt". */
   startup?: string;
   /** Milliseconds per step of a simulated restart or restore. */
@@ -1220,6 +1221,24 @@ export function createFakeServer(opts: FakeOptions = {}) {
       note: "Message me if you need help signing in.",
     };
   }
+  let plexWAN = opts.clusterFollower
+    ? {
+        state: "reachable",
+        reason: "outside_client",
+        address: "http://203.0.113.7:32401",
+        checkedAt: new Date().toISOString(),
+        complete: true,
+      }
+    : undefined;
+  let plexCheck: Promise<NonNullable<typeof plexWAN>> | undefined;
+  const plexWANStatus = () =>
+    plexWAN && {
+      wan: plexWAN.state,
+      wanReason: plexWAN.reason,
+      wanAddress: plexWAN.address,
+      wanCheckedAt: plexWAN.checkedAt,
+    };
+
   const state = {
     boot: {
       ok: true,
@@ -2377,7 +2396,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
         remote: {
           claimed: true,
           ownerUsername: "Braedon",
-          publicAddress: "203.0.113.7",
+          publicAddress: opts.clusterFollower ? "http://203.0.113.7:32401" : "203.0.113.7",
+          ...(opts.clusterFollower
+            ? {
+                clusterStatus: "ready",
+                nodeWan: plexWAN,
+                lastPublish: new Date(Date.now() - 60_000).toISOString(),
+                plexReachable: true,
+                plexReachableCheckedAt: new Date(Date.now() - 60_000).toISOString(),
+              }
+            : {}),
           remoteAccess: state.config.plex.remoteAccess,
           listed: true,
           presence: { connected: true },
@@ -2586,6 +2614,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           egressIp: "203.0.113.7",
         },
       }),
+      ...(opts.clusterFollower
+        ? [node({ id: "n-living-room", name: "living-room", addrs: ["http://203.0.113.7:32401"] })]
+        : []),
       node({
         id: "n-attic",
         name: "attic",
@@ -2624,7 +2655,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
   function clusterStatus(): ClusterStatus {
     const nodes = clusterNodes();
-    const self = nodes[0]!;
+    const self = nodes[opts.clusterFollower ? 1 : 0]!;
     // Mirrors internal/app egressWarning: live nodes reaching out from several IPs.
     const byIP = new Map<string, string[]>();
     for (const n of nodes)
@@ -2681,7 +2712,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       warnings,
       mode: state.clustered ? "postgres" : "solo",
       self,
-      leader: self.id,
+      leader: nodes[0]!.id,
       epoch: state.clustered ? 4 : 1,
       nodes,
       ...(state.clustered
@@ -5568,6 +5599,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 : {}),
               lan: "unknown",
               wan: "unknown",
+              ...(descriptor.id === "plex" ? plexWANStatus() : undefined),
               clients24h: 0,
               clients24hKnown: true,
               liveStreams: 0,
@@ -5622,6 +5654,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             : {}),
           lan: "unknown",
           wan: "unknown",
+          ...(id === "plex" ? plexWANStatus() : undefined),
           clients24h: 0,
           clients24hKnown: true,
           liveStreams: 0,
@@ -6101,6 +6134,24 @@ export function createFakeServer(opts: FakeOptions = {}) {
         if (!state.config.plex.token) state.config.plex.token = "••••";
         if (!state.config.plex.ownerUsername) state.config.plex.ownerUsername = "Braedon";
         return json({ ok: true });
+      case "POST /plex/remote/check": {
+        plexCheck ??= new Promise<NonNullable<typeof plexWAN>>((resolve) => {
+          setTimeout(() => {
+            plexWAN = {
+              state: "reachable",
+              reason: opts.clusterFollower ? "outside_client" : "plex_tv",
+              address:
+                opts.envPublicUrl ?? `http://203.0.113.7:${opts.clusterFollower ? 32401 : 32400}`,
+              checkedAt: new Date().toISOString(),
+              complete: true,
+            };
+            resolve(plexWAN);
+          }, 700);
+        }).finally(() => {
+          plexCheck = undefined;
+        });
+        return json(await plexCheck);
+      }
       case "POST /plex/friends/sync":
         return json({ ok: true });
       case "POST /auth/pin":

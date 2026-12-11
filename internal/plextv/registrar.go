@@ -666,6 +666,7 @@ func (r *Registrar) NodeStatus(leader bool) Status {
 	r.mu.Lock()
 	checkedTarget := r.plexCheckedTarget
 	checkedURIs := r.reachTargets
+	st.Reachability = r.st.Reachability
 	r.mu.Unlock()
 	if !slices.Equal(targets, checkedURIs) {
 		st.Reachability = nil
@@ -1230,6 +1231,7 @@ func (r *Registrar) CheckPlexReachability(ctx context.Context) error {
 	return r.publishNow(ctx, true)
 }
 
+// RunContext is the lifetime of registration on this node, or nil when stopped.
 func (r *Registrar) RunContext() context.Context {
 	r.runMu.Lock()
 	defer r.runMu.Unlock()

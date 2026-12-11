@@ -9,7 +9,8 @@ import { createFakeServer } from "./server";
 export function installMockBackend(): void {
   // `?cluster` previews the owner UI as a node of a cluster.
   const params = new URLSearchParams(window.location.search);
-  const cluster = params.has("cluster");
+  const clusterFollower = params.has("clusterFollower");
+  const cluster = params.has("cluster") || clusterFollower;
   // `?startup=migrating` (or `failed:database_corrupt`, …) previews the
   // startup page; `?viewers=2` puts viewers on the restart drawers;
   // `?opsPace=` slows a simulated restart down (milliseconds per step);
@@ -62,6 +63,7 @@ export function installMockBackend(): void {
     remoteBudgetDemo: params.get("sessions") !== "single",
     pausedSessionDemo: params.get("sessions") === "paused",
     cluster,
+    clusterFollower,
     startup: params.get("startup") ?? undefined,
     viewers: Number(params.get("viewers") ?? 0),
     opsPace: params.has("opsPace") ? Number(params.get("opsPace")) : undefined,

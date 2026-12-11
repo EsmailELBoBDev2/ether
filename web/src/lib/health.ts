@@ -5,6 +5,7 @@ import { t, tn } from "../i18n";
 import {
   formatBytes,
   formatDate,
+  formatDateTime,
   formatNumber,
   isPlainObject,
   parseTime,
@@ -623,7 +624,8 @@ export function remoteHealth(v: unknown): HealthItem {
     details.push(t("Public address {address}", { address: str(v.publicAddress) }));
   const clustered = typeof v.clusterStatus === "string";
   const leaderReady = v.clusterStatus === "ready";
-  const presenceKnown = !clustered || (leaderReady && Boolean(presence.connected || presence.lastError));
+  const presenceKnown =
+    !clustered || (leaderReady && Boolean(presence.connected || presence.lastError));
   if (presenceKnown)
     details.push(presence.connected ? t("Connected to plex.tv") : t("Not connected to plex.tv"));
   if (v.listed === false && (!clustered || (leaderReady && parseTime(v.lastPublish))))
@@ -684,17 +686,21 @@ export function remoteHealth(v: unknown): HealthItem {
     return { ...base, level: "warn", summary: t("plex.tv connection lost"), details };
   if (clustered) {
     const node = isPlainObject(v.nodeWan) ? v.nodeWan : {};
+    const checked = parseTime(node.checkedAt);
+    if (checked) details.push(t("Last checked {when}", { when: formatDateTime(checked) }));
     if (node.state === "unreachable")
       return { ...base, level: "warn", summary: t("Not reachable away from home."), details };
-    if (!presenceKnown)
-      return { ...base, level: "unknown", summary: t("Not reported"), details };
+    if (!presenceKnown) return { ...base, level: "unknown", summary: t("Not reported"), details };
     if (node.state === "reachable")
       return {
         ...base,
         level: "ok",
-        summary: node.reason === "self_check" ? t("Connected to plex.tv") : t("Reachable away from home."),
+        summary:
+          node.reason === "self_check" ? t("Connected to plex.tv") : t("Reachable away from home."),
         details,
       };
+    if (v.remoteAccess === false && !str(node.address))
+      return { ...base, level: "off", summary: t("Local network only"), details };
     return {
       ...base,
       level: "ok",

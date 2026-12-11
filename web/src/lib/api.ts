@@ -527,6 +527,14 @@ export const api = {
     apiFetch<{ done: boolean }>(`/plex/pin/${encodeURIComponent(id)}`, { method: "POST" }),
   claim: (code?: string) =>
     post<{ ok: boolean }>("/plex/claim", code === undefined ? undefined : { code }),
+  checkPlexRemote: () =>
+    post<{
+      state: string;
+      reason?: string;
+      address?: string;
+      checkedAt?: string;
+      complete: boolean;
+    }>("/plex/remote/check"),
   syncPlexFriends: () => post<{ ok: boolean }>("/plex/friends/sync"),
 
   // ---- Config ---------------------------------------------------------------

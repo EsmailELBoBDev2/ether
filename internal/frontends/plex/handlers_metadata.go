@@ -288,6 +288,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 			}
+			if errors.Is(err, frontend.ErrNotFound) && watchlistFuture == nil && q.Get("collection") == "" {
+				watchlistFuture = s.watchlistFutureTitle(ctx, pr, k)
+			}
 			if err != nil && watchlistFuture != nil && q.Get("collection") == "" {
 				md = s.watchlistPlaceholderMetadata(ctx, pr, watchlistFuture)
 				mc = s.titleContainer(ctx, watchlistFuture)

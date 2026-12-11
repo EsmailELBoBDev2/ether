@@ -1148,12 +1148,8 @@ func (s *Server) unreleasedPlayback(ctx context.Context, pr *Request, key fronte
 	if title == nil && collection == "" {
 		title, _ = s.scheduledEpisode(ctx, pr, key)
 	}
-	if title == nil && collection == "" && key.IsTitleKey() {
-		if source, ok := s.catalog().(frontend.StoredTitleLookup); ok {
-			if stored, err := source.StoredTitle(ctx, key); err == nil && stored != nil && stored.Key == key && s.futurePlaybackTitle(stored) && s.watchlistAllowedTitle(ctx, pr, stored) {
-				title = stored
-			}
-		}
+	if title == nil && collection == "" {
+		title = s.watchlistFutureTitle(ctx, pr, key)
 	}
 	if title != nil {
 		if date := s.host.FutureRelease(ctx, *title, s.now()); !date.IsZero() {
@@ -1161,6 +1157,15 @@ func (s *Server) unreleasedPlayback(ctx context.Context, pr *Request, key fronte
 		}
 	}
 	return nil, nil
+}
+
+func (s *Server) noteWatchlistUnreleasedAttempt(ctx context.Context, pr *Request, title *frontend.Title, caps frontend.ClientCaps, started time.Time, err error) {
+	if err == nil || frontend.IsPlaybackProbe(ctx) || !s.watchlistAllowedTitle(ctx, pr, title) {
+		return
+	}
+	if observer, ok := s.playback().(frontend.PlaybackAttemptRecorder); ok {
+		observer.NotePlaybackAttempt(pr.User, title, caps, started, err)
+	}
 }
 
 // prepare resolves the title for this client and makes the decision.
@@ -1188,6 +1193,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	failureTitle = t
 	if err != nil || (t != nil && !s.host.FutureRelease(ctx, *t, s.now()).IsZero()) {
 		if title, releaseErr := s.unreleasedPlayback(ctx, pr, p.key, p.collection, t); releaseErr != nil {
+			s.noteWatchlistUnreleasedAttempt(ctx, pr, title, p.caps, started, releaseErr)
 			return title, nil, frontend.Decision{}, releaseErr
 		}
 		if err == nil {

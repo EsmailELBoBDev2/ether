@@ -9,8 +9,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -369,6 +369,18 @@ func (s *Server) addWatchlistTitles(ctx context.Context, pr *Request, titles, vi
 		}
 	}
 	return out, usedWatchlist
+}
+
+func (s *Server) watchlistFutureTitle(ctx context.Context, pr *Request, key frontend.RatingKey) *frontend.Title {
+	source, ok := s.catalog().(frontend.StoredTitleLookup)
+	if !ok || key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindShow {
+		return nil
+	}
+	t, err := source.StoredTitle(ctx, key)
+	if err == nil && t != nil && t.Key == key && s.futurePlaybackTitle(t) && s.watchlistAllowedTitle(ctx, pr, t) {
+		return t
+	}
+	return nil
 }
 
 func (s *Server) watchlistArtworkAllowed(ctx context.Context, pr *Request, t *frontend.Title) bool {

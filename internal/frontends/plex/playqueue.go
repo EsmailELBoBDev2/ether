@@ -396,8 +396,10 @@ func (s *Server) queueUnreleasedError(ctx context.Context, pr *Request, uri stri
 		return nil
 	}
 	collection, _ := url.ParseQuery(raw)
+	started, caps := s.now(), pr.ClientCaps(0)
 	title, err = s.unreleasedPlayback(ctx, pr, key, collection.Get("collection"), title)
-	s.reportPlaybackFailure(ctx, pr, &playRequest{key: key, caps: pr.ClientCaps(0)}, title, err)
+	s.noteWatchlistUnreleasedAttempt(ctx, pr, title, caps, started, err)
+	s.reportPlaybackFailure(ctx, pr, &playRequest{key: key, caps: caps}, title, err)
 	return err
 }
 

@@ -66,8 +66,8 @@ describe("registry navigation", () => {
     expect(groups[3]!.items.map((i) => i.href)).toEqual(["/apps", "/services", "/plugins"]);
     expect(groups[4]!.items.map((i) => i.href)).toEqual(["/notifications", "/flows"]);
     expect(groups[5]!.items.map((i) => i.href)).toEqual([
-      "/problems",
       "/server",
+      "/problems",
       "/cluster",
       "/maintenance",
     ]);

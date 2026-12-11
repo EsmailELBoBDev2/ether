@@ -1,4 +1,4 @@
-import { Badge, Input } from "@braedonsaunders/appkit-ui";
+import { Badge } from "@braedonsaunders/appkit-ui";
 import { X } from "lucide-react";
 import { useId, useState } from "react";
 import { t } from "../i18n";
@@ -43,15 +43,17 @@ export function TagPicker({
     setDraft("");
   };
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex h-10 min-w-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 shadow-sm transition focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/25">
       {value.length ? (
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto py-0.5 [scrollbar-width:none]">
           {value.map((tag) => (
-            <Badge key={tag} variant="secondary" className="gap-1">
-              {tag}
+            <Badge key={tag} variant="secondary" className="shrink-0 gap-1 whitespace-nowrap">
+              <span className="max-w-28 truncate" title={tag}>
+                {tag}
+              </span>
               <button
                 type="button"
-                className="rounded-sm text-fg-muted hover:text-fg"
+                className="rounded-sm text-fg-muted hover:text-fg focus-visible:outline focus-visible:outline-ring"
                 aria-label={t("Remove {tag}", { tag })}
                 onClick={() => onChange(value.filter((v) => v !== tag))}
               >
@@ -61,12 +63,13 @@ export function TagPicker({
           ))}
         </div>
       ) : null}
-      <Input
+      <input
+        className="min-w-16 flex-1 bg-transparent text-base text-fg outline-none placeholder:text-fg-subtle sm:text-sm"
         list={listId}
         aria-label={ariaLabel}
         value={draft}
         disabled={value.length >= 100}
-        placeholder={t("Type a tag and press Enter")}
+        placeholder={value.length ? t("Tag") : t("Type a tag and press Enter")}
         onChange={(event) => setDraft(event.currentTarget.value)}
         onKeyDown={(event) => {
           if (event.key !== "Enter") return;

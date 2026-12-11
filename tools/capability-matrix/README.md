@@ -39,7 +39,9 @@ to the corpus.
 After the synthetic build, use FFmpeg, cURL, sha256sum and jq to add PGS and
 VobSub cues from the [FFmpeg subtitle sample archive](https://samples.ffmpeg.org/sub/).
 The importer checks source hashes and places the cues within the 20-second
-H.264/AAC baseline clip.
+H.264/AAC baseline clip. It supplies a grayscale palette for the VobSub
+sample because the archived index omits one. Matroska carries that palette
+in the subtitle track's initialization data. [Matroska VobSub mapping](https://www.matroska.org/technical/codec_specs.html#s_vobsub)
 
 ```sh
 tools/capability-matrix/import-bitmap-subtitles.sh /path/to/lab/media/directory

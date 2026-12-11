@@ -1842,12 +1842,15 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			}
 		}
 	}
-	if sameSelection && !e.nextEpisode && (e.playProbe || e.isPromoted()) && isAutoVersionSelector(prefer) {
+	plexPlay := caps.Protocol == "plex" && core.ExplicitPlay(ctx)
+	if sameSelection && !e.nextEpisode && (e.playProbe || e.isPromoted() || plexPlay) && isAutoVersionSelector(prefer) {
 		// A promoted detail search may still be waiting for the whole
 		// indexer fleet. Prepare can use its partial results through the
 		// foreground resolver. Keep joining once it has picked a source,
 		// so an in-progress container probe is still reusable.
-		if !e.playProbe {
+		// A Plex Play that took ownership above must wait for this same
+		// resolve to finish, even if no source was picked within 400 ms.
+		if !e.playProbe && !plexPlay {
 			select {
 			case <-e.done:
 			default:

@@ -9,7 +9,7 @@ import {
   toast,
   cn,
 } from "@braedonsaunders/appkit-ui";
-import { CircleDot, Download, RefreshCw, ScrollText, Search, Settings, Trash2 } from "lucide-react";
+import { Download, RefreshCw, ScrollText, Search, Settings, Trash2 } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -19,7 +19,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useSearchParams } from "react-router-dom";
 import { ActionMenu } from "../components/ActionMenu";
 import { ConfigSection } from "../components/ConfigSection";
 import { Drawer } from "../components/Drawer";
@@ -38,7 +37,6 @@ import {
 import { useDebouncedValue } from "../lib/hooks";
 import type { LogEntry } from "../lib/types";
 import { createStreamParser } from "../lib/stream";
-import { RecordProblem } from "./RecordProblem";
 import { LOG_LEVEL, TELEMETRY } from "./settings/schema";
 
 const LEVELS = localized(() => [
@@ -67,8 +65,6 @@ export default function Logs() {
   const query = useDebouncedValue(q, 250);
   const [follow, setFollow] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [params] = useSearchParams();
-  const [record, setRecord] = useState(params.get("record") === "1");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsFooter, setSettingsFooter] = useState<HTMLDivElement | null>(null);
   const closeSettings = () => setSettingsOpen(false);
@@ -250,9 +246,6 @@ export default function Logs() {
           >
             <Settings size={14} /> {t("Settings")}
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setRecord(true)}>
-            <CircleDot size={14} /> {t("Record a problem")}
-          </Button>
           <Button variant="outline" size="sm" onClick={() => void load()}>
             <RefreshCw size={14} /> {t("Reload")}
           </Button>
@@ -368,7 +361,6 @@ export default function Logs() {
           </div>
         </SaveBarHost>
       </Drawer>
-      <RecordProblem open={record} onClose={() => setRecord(false)} />
     </section>
   );
 }

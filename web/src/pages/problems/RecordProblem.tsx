@@ -1,10 +1,10 @@
 import { Button, Input, SearchSelect } from "@braedonsaunders/appkit-ui";
 import { useEffect, useState } from "react";
-import { Drawer } from "../components/Drawer";
-import { Field } from "../components/fields";
-import { localized, t } from "../i18n";
-import { searchSelectLabels } from "../i18n/appkit-labels";
-import { api, errorMessage, type SupportCapture, type SupportDevice } from "../lib/api";
+import { Drawer } from "../../components/Drawer";
+import { Field } from "../../components/fields";
+import { localized, t } from "../../i18n";
+import { searchSelectLabels } from "../../i18n/appkit-labels";
+import { api, errorMessage, type SupportCapture, type SupportDevice } from "../../lib/api";
 
 type ProblemCategory = "playback" | "picture" | "subtitles" | "library" | "other";
 
@@ -16,7 +16,21 @@ const CATEGORIES = localized((): { value: ProblemCategory; label: string }[] => 
   { value: "other", label: t("Other") },
 ]);
 
-export function RecordProblem({ open, onClose }: { open: boolean; onClose: () => void }) {
+/**
+ * Record a problem: the owner picks a device, reproduces the problem, and
+ * Ether keeps what the device and the server did meanwhile. A finished
+ * recording becomes an owner-recorded problem in the list.
+ */
+export function RecordProblem({
+  open,
+  onClose,
+  onOpenProblem,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** Opens the problem a finished recording became; absent when the list is out of reach. */
+  onOpenProblem?: (id: string) => void;
+}) {
   const [devices, setDevices] = useState<SupportDevice[]>([]);
   const [deviceId, setDeviceId] = useState("");
   const [category, setCategory] = useState<ProblemCategory>("playback");
@@ -83,11 +97,15 @@ export function RecordProblem({ open, onClose }: { open: boolean; onClose: () =>
         return;
       }
     }
+    reset();
+    onClose();
+  };
+
+  const reset = () => {
     setCapture(null);
     setNote("");
     setReproduced(false);
     setError("");
-    onClose();
   };
 
   const start = async () => {
@@ -168,6 +186,7 @@ export function RecordProblem({ open, onClose }: { open: boolean; onClose: () =>
   const sealed = (capture?.preview?.files?.length ?? 0) > 0;
   const canSeal = recording || (finished && !sealed);
   const discovery = capture?.discovery ?? [];
+  const problemId = finished ? capture?.problemId : undefined;
   const hypotheses = (capture?.hypotheses ?? []).filter((h) => h.code !== "device_unconfirmed");
 
   return (
@@ -176,7 +195,6 @@ export function RecordProblem({ open, onClose }: { open: boolean; onClose: () =>
       onClose={() => void close()}
       title={t("Record a problem")}
       documentTitle={t("Record a problem")}
-
       size="lg"
       footer={
         <div className="flex w-full flex-wrap items-center justify-end gap-2">
@@ -198,10 +216,27 @@ export function RecordProblem({ open, onClose }: { open: boolean; onClose: () =>
             </Button>
           )}
           {finished && sealed && (
-            <Button size="sm" onClick={() => void download()} disabled={busy}>
+            <Button
+              size="sm"
+              variant={problemId ? "outline" : "default"}
+              onClick={() => void download()}
+              disabled={busy}
+            >
               {t("Download support ZIP")}
             </Button>
           )}
+          {finished && problemId && onOpenProblem ? (
+            <Button
+              size="sm"
+              onClick={() => {
+                reset();
+                onOpenProblem(problemId);
+              }}
+              disabled={busy}
+            >
+              {t("Open the problem")}
+            </Button>
+          ) : null}
         </div>
       }
     >
@@ -257,7 +292,9 @@ export function RecordProblem({ open, onClose }: { open: boolean; onClose: () =>
             <p className="text-sm text-fg-muted">
               {recording
                 ? t("Recording. {seconds}s elapsed.", { seconds: String(elapsed) })
-                : t("Recording finished.")}
+                : problemId
+                  ? t("Recording finished and saved as a problem.")
+                  : t("Recording finished.")}
             </p>
             {recording && (
               <div className="space-y-2 text-sm">

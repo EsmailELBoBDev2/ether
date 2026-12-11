@@ -211,7 +211,7 @@ export function ProblemDrawer({
             </Button>
             {canChange ? (
               <div className="ml-auto flex flex-wrap items-center gap-2">
-                {p.status !== "muted" ? (
+                {p.status !== "muted" && p.type !== "recorded" ? (
                   <Button
                     variant="ghost"
                     size="sm"

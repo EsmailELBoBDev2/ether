@@ -9,7 +9,7 @@
     "hint": {},
     "order": 10,
     "meta": {
-      "route": "/problems/logs?record=1",
+      "route": "/problems/open?record=1",
       "keywords": {
         "source": "support zip diagnostic capture"
       }

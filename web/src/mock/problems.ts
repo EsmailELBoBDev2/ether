@@ -793,7 +793,7 @@ export function createProblemsMock(opts: { llmEnabled: () => boolean; empty?: bo
     q: URLSearchParams,
     body?: unknown,
   ): Result | null {
-    void body;
+    if (seg[0] === "support") return support(method, seg, body);
     if (seg[0] !== "problems") return null;
     const route = `${method} ${seg.length}`;
     if (route === "GET 1") {
@@ -894,6 +894,230 @@ export function createProblemsMock(opts: { llmEnabled: () => boolean; empty?: bo
         note(p, "action", `${fix.label} (started from this page)`);
         return { status: 202, body: p };
       }
+    }
+    return null;
+  }
+
+  // Record a problem: one capture at a time, owned by the console.
+  const DEVICES = [
+    {
+      id: "dev_living_room",
+      name: "Living Room TV",
+      product: "Plex for Apple TV",
+      version: "8.45",
+      lastSeen: stamp(),
+    },
+    {
+      id: "dev_bedroom",
+      name: "Bedroom Fire TV",
+      product: "Jellyfin for Fire TV",
+      version: "0.18.11",
+      lastSeen: stamp(),
+    },
+  ];
+  type Capture = {
+    id: string;
+    state: string;
+    deviceConfirmed: boolean;
+    startedAt: string;
+    deadline: string;
+    finishedAt?: string;
+    category: string;
+    note?: string;
+    device?: (typeof DEVICES)[number];
+    discovery: (typeof DEVICES)[number][];
+    observations: { at: string; kind: string; count?: number; status?: number; route?: string }[];
+    hypotheses: { code: string; text: string }[];
+    coverage: { collector: string; status: string; detail: string }[];
+    preview?: unknown;
+    problemId?: string;
+  };
+  const captures = new Map<string, Capture>();
+  let captureSeq = 0;
+  const STEPS: [string, string, string?][] = [
+    ["playback.requested", "Play was pressed", "/library/metadata/4821"],
+    ["source.chosen", "Ether picked a copy to play"],
+    ["stream.requested", "The app asked for the video stream", "/video/:/transcode/universal/start.m3u8"],
+    ["encoder.started", "Video conversion started"],
+    ["media.bytes", "Ether sent video"],
+    ["timeline.received", "The app reported where it was in the video", "/:/timeline"],
+  ];
+  const observe = (c: Capture) => {
+    const seconds = (Date.now() - Date.parse(c.startedAt)) / 1000;
+    const shown = Math.min(STEPS.length, 1 + Math.floor(seconds / 5));
+    c.observations = STEPS.slice(0, shown).map(([kind, , route], i) => ({
+      at: new Date(Date.parse(c.startedAt) + i * 5000).toISOString(),
+      kind,
+      ...(route ? { route } : {}),
+      ...(kind === "timeline.received" ? { count: 4 } : {}),
+    }));
+  };
+  const recordProblem = (c: Capture): string => {
+    const id = `prb_rec_${c.id}`;
+    const at = stamp();
+    const name = c.device?.name ?? "";
+    const category = ["playback", "picture", "subtitles", "library"].includes(c.category)
+      ? c.category
+      : "other";
+    const summaryText: Record<string, string> = {
+      playback: "You recorded a problem with playback.",
+      picture: "You recorded a problem with the picture.",
+      subtitles: "You recorded a problem with subtitles.",
+      library: "You recorded a problem with the library.",
+      other: "You recorded a problem.",
+    };
+    const problem: Problem = {
+      id,
+      type: "recorded",
+      severity: "warning",
+      status: "open",
+      headline: name ? `You recorded a problem on ${name}` : "You recorded a problem",
+      headlineKey: name ? "problems.recorded.headline_device" : "problems.recorded.headline",
+      ...(name ? { headlineParams: { name } } : {}),
+      subject: c.device
+        ? { kind: "device", id: c.device.id, name }
+        : { kind: "recording", id: c.id, name: "" },
+      affected: { viewers: 0, devices: c.device ? 1 : 0, plays: 0 },
+      occurrences: 1,
+      firstSeen: c.startedAt,
+      lastSeen: at,
+      summary: `${summaryText[category]} The timeline shows what the device and Ether did while you recorded.`,
+      summaryKey: `problems.recorded.summary.${category}`,
+      alreadyDone: [
+        {
+          label: "Saved what the device and Ether did while you recorded",
+          labelKey: "problems.recorded.done.timeline",
+        },
+        {
+          label: "Kept the server's log lines from the recording",
+          labelKey: "problems.recorded.done.logs",
+        },
+      ],
+      fixes: [
+        {
+          label: "Open the server logs",
+          labelKey: "problems.recorded.fix.logs",
+          href: "/problems/logs",
+          kind: "link",
+        },
+      ],
+      affectedDetail: {
+        viewers: [],
+        devices: c.device ? [{ id: c.device.id, name }] : [],
+        titles: [],
+      },
+      timeline: [
+        {
+          at: c.startedAt,
+          kind: "event",
+          text: "You started recording",
+          ...(c.note ? { detail: { note: c.note } } : {}),
+        },
+        ...c.observations.map((o, i) => ({
+          at: o.at,
+          kind: "event" as const,
+          text: `${STEPS[i]?.[1] ?? "The app made a request"}${o.count && o.count > 1 ? ` (${o.count} times)` : ""}`,
+          ...(o.route ? { detail: { route: o.route } } : {}),
+        })),
+        {
+          at,
+          kind: "event",
+          text: "You finished recording",
+          logs: [
+            {
+              at: c.startedAt,
+              level: "INFO",
+              msg: "playback: session started",
+              attrs: { client: c.device?.product ?? "unknown" },
+            },
+            {
+              at,
+              level: "WARN",
+              msg: "transcode: segment late",
+              attrs: { segment: "14", waited: "6.2s" },
+            },
+          ],
+        },
+      ],
+    };
+    problems.set(id, problem);
+    return id;
+  };
+
+  function support(method: string, seg: string[], body?: unknown): Result | null {
+    const notFound = {
+      status: 404,
+      body: { error: { code: "not_found", message: "This recording has ended." } },
+    };
+    if (method === "GET" && seg[1] === "devices") return { status: 200, body: { devices: DEVICES } };
+    if (seg[1] !== "captures") return null;
+    if (method === "POST" && seg.length === 2) {
+      const req = (body ?? {}) as { deviceId?: string; category?: string; note?: string };
+      const device = DEVICES.find((d) => d.id === req.deviceId);
+      const now = Date.now();
+      const c: Capture = {
+        id: `cap${++captureSeq}`,
+        state: "recording",
+        deviceConfirmed: Boolean(device),
+        startedAt: new Date(now).toISOString(),
+        deadline: new Date(now + 10 * MIN).toISOString(),
+        category: req.category || "other",
+        ...(req.note ? { note: req.note } : {}),
+        ...(device ? { device } : {}),
+        discovery: device ? [] : DEVICES,
+        observations: [],
+        hypotheses: [],
+        coverage: [],
+      };
+      observe(c);
+      captures.set(c.id, c);
+      return { status: 200, body: c };
+    }
+    const c = seg[2] ? captures.get(seg[2]) : undefined;
+    if (!c) return notFound;
+    if (method === "DELETE" && seg.length === 3) {
+      captures.delete(c.id);
+      return { status: 200, body: { ok: true } };
+    }
+    if (method === "GET" && seg.length === 3) {
+      if (c.state === "recording") observe(c);
+      return { status: 200, body: c };
+    }
+    if (method === "GET" && seg[3] === "archive")
+      return {
+        status: 200,
+        body: null,
+        download: { name: "ether-support.zip", text: "mock support bundle" },
+      };
+    if (method !== "POST") return null;
+    if (seg[3] === "device") {
+      const device = DEVICES.find((d) => d.id === (body as { deviceId?: string })?.deviceId);
+      if (device) {
+        c.device = device;
+        c.deviceConfirmed = true;
+        c.discovery = [];
+      }
+      return { status: 200, body: c };
+    }
+    if (seg[3] === "finish") {
+      if (c.state === "recording") {
+        observe(c);
+        c.state = "finished";
+        c.finishedAt = stamp();
+        c.coverage = [{ collector: "server", status: "complete", detail: "Server logs saved" }];
+        c.preview = {
+          files: ["summary.txt", "server.log", "timeline.json"],
+          identity: {
+            usernamesIncluded: false,
+            addressesIncluded: false,
+            titlesIncluded: true,
+            explanation: "Usernames and addresses are left out. Titles are included.",
+          },
+          redaction: "Tokens, passwords and links are removed.",
+        };
+        c.problemId = recordProblem(c);
+      }
+      return { status: 200, body: c };
     }
     return null;
   }

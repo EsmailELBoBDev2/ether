@@ -137,10 +137,10 @@ describe("document.title integration", () => {
     });
     portal.unmount();
 
-    const drawer = renderApp("/problems/logs?record=1");
+    const drawer = renderApp("/problems/open?record=1");
     await screen.findByRole("dialog", {}, { timeout: 15000 });
     await waitFor(() => {
-      expect(document.title).toBe("Problems · Logs · Record a problem — Living Room Ether");
+      expect(document.title).toBe("Problems · Open · Record a problem — Living Room Ether");
     });
     drawer.unmount();
 

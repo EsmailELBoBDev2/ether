@@ -101,6 +101,8 @@ export interface SupportDevice {
 }
 
 export interface SupportCapture {
+  /** The owner-recorded problem a finished recording became. */
+  problemId?: string;
   id: string;
   state: string;
   deviceConfirmed: boolean;

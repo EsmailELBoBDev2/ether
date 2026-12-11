@@ -55,6 +55,22 @@ describe("Problems", () => {
     expect(await checks.findByLabelText("Serve test files", {}, WAIT)).toBeInTheDocument();
   });
 
+  it("records a problem from the header and turns it into a problem row", async () => {
+    const { fake } = renderApp("/problems/open", { problemsEmpty: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Record a problem" }, WAIT));
+    const dialog = within(await screen.findByRole("dialog", { name: "Record a problem" }, WAIT));
+    const devicePicker = await dialog.findByRole("button", { name: "Device" }, WAIT);
+    expect(devicePicker).toHaveTextContent("I don't know which device");
+    const categoryPicker = dialog.getByRole("button", { name: "Category" });
+    fireEvent.click(categoryPicker);
+    for (const label of ["Playback", "Picture", "Subtitles", "Library", "Other"]) {
+      expect(await screen.findByRole("option", { name: label })).toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByRole("option", { name: "Subtitles" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Start recording" }));
+    await waitFor(() => expect(calls(fake, "POST", "/support/captures")).toHaveLength(1), WAIT);
+  });
+
   it("opens Server checks from a problem's fix link", async () => {
     renderApp("/problems?checks=1");
     expect(await screen.findByRole("dialog", { name: "Server checks" }, WAIT)).toBeVisible();

@@ -1168,8 +1168,11 @@ export function createProblemsMock(opts: { empty?: boolean } = {}) {
       library: "You recorded a problem with the library.",
       other: "You recorded a problem.",
     };
+    const refs = [...problems.values()].map((x) => Number(x.ref?.slice(2)) || 0);
     const problem: Problem = {
       id,
+      ref: problems.get(id)?.ref ?? `P-${Math.max(20, ...refs) + 1}`,
+      related: [],
       type: "recorded",
       severity: "warning",
       status: "open",

@@ -85,7 +85,8 @@ type session struct {
 	reserved            bool
 	ready               bool
 	relayInfo           *core.MediaInfo
-	steadyRefused       string // why Steady refused this tune; Direct must not escalate back into it
+	captionPlaylist     captionPlaylistKind // fixed when the HLS entrypoint is first served
+	steadyRefused       string              // why Steady refused this tune; Direct must not escalate back into it
 	// owned is the Ether-owned client timeline of a Direct (passthrough or
 	// relay) session; ServePlaylist and ServeRelaySegment read it.
 	owned *ownedLease
@@ -1481,6 +1482,9 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 		return
 	}
 	prefix := "/livetv/sessions/" + ss.info.ID + "/0/"
+	if serveLiveCaptionMaster(w, r, ss, lease.tl, prefix) {
+		return
+	}
 	body, window := lease.tl.renderSnapshot(func(seq int64, ext string) string {
 		return withAuth(prefix+"relay/"+strconv.FormatInt(seq, 10)+"."+ext, ss.streamGrant)
 	}, func(name string) string {

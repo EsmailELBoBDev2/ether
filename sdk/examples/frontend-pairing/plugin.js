@@ -1,4 +1,4 @@
-export function handle(req) {
+function handle(req) {
   const payload = req.body ?? {};
   switch (`${req.method} ${req.path}`) {
     case "GET /ether/health":
@@ -34,3 +34,5 @@ export function handle(req) {
       return { status: 404, body: { error: "Not found" } };
   }
 }
+
+globalThis.handle = handle;

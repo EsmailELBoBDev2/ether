@@ -103,6 +103,11 @@ func schemaType(typ reflect.Type) map[string]any {
 		case reflect.TypeFor[plugins.MetadataMeta]():
 			props["types"] = map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"enum": []string{"movie", "show"}}}
 		case reflect.TypeFor[plugins.FrontendAdapterMeta]():
+			if paths, ok := props["pairingPaths"].(map[string]any); ok {
+				paths["description"] = "Exact adapter subpaths accepting credential-less POSTs for pairing on token or Basic adapters."
+				paths["maxItems"] = 16
+				paths["uniqueItems"] = true
+			}
 			if up, ok := props["uploadPaths"].(map[string]any); ok {
 				up["description"] = "Adapter subpath globs that accept uploads streamed to disk. The smallest matching maxBytes applies to the entire wire body."
 				up["maxItems"] = 16

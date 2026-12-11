@@ -647,6 +647,12 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		// Its new transport clock is signalled by an HLS discontinuity.
 		spec.Start = 0
 	}
+	// This short encode only primes a copy session. Keep its UHD Main10
+	// input off Radeon VCN even if it arrives before any competing run.
+	if rp.mode == ModeFastStart && s.decision.VideoCopy && !spec.Decision.VideoCopy &&
+		amdVAAPIUHDHEVC(spec.Accel, spec.Info.Video()) {
+		spec.SoftwareDecode = true
+	}
 	s.m.guardDecode(&spec, s.releaseID)
 	if s.container == ContainerFMP4 && !s.isDASH() {
 		scope, retained := s.clockLocked(seg, s.wantTrack)

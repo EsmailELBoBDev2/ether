@@ -20,8 +20,10 @@ func ReadCachedJPEG(path string) ([]byte, error) {
 	defer generatedJPEGs.RUnlock()
 	data, err := os.ReadFile(path)
 	if err == nil && len(data) > 0 {
-		now := time.Now()
-		_ = os.Chtimes(path, now, now)
+		if info, statErr := os.Lstat(path); statErr == nil && info.Mode().IsRegular() {
+			now := time.Now()
+			_ = os.Chtimes(path, now, now)
+		}
 	}
 	return data, err
 }
@@ -51,6 +53,16 @@ func SweepImageCache(ctx context.Context, dir string, visit func(*os.Root, strin
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	before, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !before.IsDir() {
+		return 0, errors.New("image cache path is not a directory")
+	}
 	root, err := os.OpenRoot(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -59,6 +71,13 @@ func SweepImageCache(ctx context.Context, dir string, visit func(*os.Root, strin
 		return 0, err
 	}
 	defer root.Close()
+	after, err := root.Stat(".")
+	if err != nil {
+		return 0, err
+	}
+	if !os.SameFile(before, after) {
+		return 0, errors.New("image cache directory changed")
+	}
 	f, err := root.Open(".")
 	if err != nil {
 		return 0, err

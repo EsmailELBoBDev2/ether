@@ -95,6 +95,7 @@ function SetupSteps({
   const [actionReplies, setActionReplies] = useState<
     Record<string, { detail?: string; job?: string }>
   >({});
+  const [actionErrors, setActionErrors] = useState<Record<string, string>>({});
   const [passed, setPassed] = useState<Record<string, boolean>>({});
   const [armed, setArmed] = useState<Record<string, boolean>>({});
   const [tokenSaved, setTokenSaved] = useState<Record<string, boolean>>({});
@@ -315,6 +316,11 @@ function SetupSteps({
             </p>
           ) : null}
           {actionReply?.job ? <ActionJobs id={data.pluginId} path={actionReply.job} /> : null}
+          {actionErrors[step.key] ? (
+            <p role="alert" className="whitespace-pre-wrap text-sm text-danger">
+              {actionErrors[step.key]}
+            </p>
+          ) : null}
           {stepDetail && stepDetail !== actionReply?.detail ? (
             <p role="status" className="whitespace-pre-wrap text-sm">
               {stepDetail}
@@ -329,11 +335,14 @@ function SetupSteps({
                   void run(async () => {
                     pollRequest.current?.abort();
                     if (!(await saveFields())) return;
-                    const result = await librariesApi.runSetupAction(
-                      data.pluginId,
-                      step.key,
-                      locale,
-                    );
+                    setActionErrors((prev) => ({ ...prev, [step.key]: "" }));
+                    let result: Awaited<ReturnType<typeof librariesApi.runSetupAction>>;
+                    try {
+                      result = await librariesApi.runSetupAction(data.pluginId, step.key, locale);
+                    } catch (error) {
+                      setActionErrors((prev) => ({ ...prev, [step.key]: errorMessage(error) }));
+                      return;
+                    }
                     setActionReplies((prev) => ({ ...prev, [step.key]: result }));
                     if (!step.test && !step.grant && !step.appToken)
                       setPassed((prev) => ({ ...prev, [step.key]: true }));

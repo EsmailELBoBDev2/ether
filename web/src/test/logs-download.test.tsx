@@ -46,8 +46,7 @@ describe("Logs download and mobile/support ergonomics", () => {
   it("shows log attributes and keeps the extra actions in one menu", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
+      vi.fn(async () => {
         return new Response(
           JSON.stringify({
             entries: [

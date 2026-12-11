@@ -72,9 +72,7 @@ describe("Audit log", () => {
     fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Console changes/ }));
     await waitFor(() => expect(urls.some((u) => u.includes("category=console"))).toBe(true));
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Sign-ins/ }));
-    await waitFor(() =>
-      expect(urls.some((u) => u.includes("category=console%2Cauth"))).toBe(true),
-    );
+    await waitFor(() => expect(urls.some((u) => u.includes("category=console%2Cauth"))).toBe(true));
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Search the audit log" }), {
       target: { value: "seasonal" },

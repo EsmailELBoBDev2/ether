@@ -394,9 +394,14 @@ describe("Server › Plugins (WS10a)", () => {
 
     // Real kind filters (no fake webhook/folder/composite filters).
     fireEvent.click(screen.getByRole("button", { name: "Kind" }));
-    expect(
-      (await screen.findAllByRole("menuitemcheckbox")).map((b) => b.textContent),
-    ).toEqual(["Source", "Integration", "Notification", "Live TV", "Extension", "Content"]);
+    expect((await screen.findAllByRole("menuitemcheckbox")).map((b) => b.textContent)).toEqual([
+      "Source",
+      "Integration",
+      "Notification",
+      "Live TV",
+      "Extension",
+      "Content",
+    ]);
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 
     // Search filter

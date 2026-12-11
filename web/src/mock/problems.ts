@@ -937,7 +937,11 @@ export function createProblemsMock(opts: { llmEnabled: () => boolean; empty?: bo
   const STEPS: [string, string, string?][] = [
     ["playback.requested", "Play was pressed", "/library/metadata/4821"],
     ["source.chosen", "Ether picked a copy to play"],
-    ["stream.requested", "The app asked for the video stream", "/video/:/transcode/universal/start.m3u8"],
+    [
+      "stream.requested",
+      "The app asked for the video stream",
+      "/video/:/transcode/universal/start.m3u8",
+    ],
     ["encoder.started", "Video conversion started"],
     ["media.bytes", "Ether sent video"],
     ["timeline.received", "The app reported where it was in the video", "/:/timeline"],
@@ -1049,7 +1053,8 @@ export function createProblemsMock(opts: { llmEnabled: () => boolean; empty?: bo
       status: 404,
       body: { error: { code: "not_found", message: "This recording has ended." } },
     };
-    if (method === "GET" && seg[1] === "devices") return { status: 200, body: { devices: DEVICES } };
+    if (method === "GET" && seg[1] === "devices")
+      return { status: 200, body: { devices: DEVICES } };
     if (seg[1] !== "captures") return null;
     if (method === "POST" && seg.length === 2) {
       const req = (body ?? {}) as { deviceId?: string; category?: string; note?: string };

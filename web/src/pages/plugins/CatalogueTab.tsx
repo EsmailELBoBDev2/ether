@@ -149,8 +149,7 @@ export function CatalogueTab({
     const q = query.trim().toLowerCase();
     return entries.filter((entry) => {
       if (kindFilter.length > 0 && !kindFilter.includes(entry.kind)) return false;
-      if (categoryFilter.length > 0 && !categoryFilter.includes(entry.category ?? ""))
-        return false;
+      if (categoryFilter.length > 0 && !categoryFilter.includes(entry.category ?? "")) return false;
       if (!q) return true;
       return (
         entry.name.toLowerCase().includes(q) ||

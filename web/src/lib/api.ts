@@ -693,8 +693,7 @@ export const api = {
     category?: string;
     before?: number;
     limit?: number;
-  }) =>
-    apiFetch<AuditLogPage>(`/audit-log${qs(params)}`),
+  }) => apiFetch<AuditLogPage>(`/audit-log${qs(params)}`),
   supportDevices: () => apiFetch<{ devices: SupportDevice[] }>("/support/devices"),
   supportStart: (body: SupportStart) => post<SupportCapture>("/support/captures", body),
   supportGet: (id: string) =>

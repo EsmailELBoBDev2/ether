@@ -976,6 +976,7 @@ func (e *Engine) computeStats(ctx context.Context) (*statsSnapshot, error) {
 type ownerEntry struct {
 	rows    []core.CollectionRow
 	at      time.Time
+	partial bool
 	loading bool
 	done    chan struct{}
 }
@@ -1036,6 +1037,7 @@ func mergeDegradedModelRows(dst, prev []*candRow) []*candRow {
 
 // ownerRowsTTL is how long owner collection rows are reused per context.
 const ownerRowsTTL = 5 * time.Minute
+const ownerRowsRetryTTL = 15 * time.Second
 
 // InvalidateOwnerRows drops cached owner collection rows and assembled-page
 // memos so collection creates, edits, deletes and rebuilds take effect on the
@@ -1057,6 +1059,34 @@ func (e *Engine) clearOwnerRows() {
 	e.memoMu.Lock()
 	e.memo = map[memoKey]*memoEntry{}
 	e.memoMu.Unlock()
+}
+
+// InvalidateViewerOwnerRows refreshes placed rows affected by a viewer's watchlist.
+func (e *Engine) InvalidateViewerOwnerRows(viewerID int64) {
+	if viewerID <= 0 {
+		return
+	}
+	e.clearViewerOwnerRows(viewerID)
+	e.notify("owner_rows:" + strconv.FormatInt(viewerID, 10))
+}
+
+func (e *Engine) clearViewerOwnerRows(viewerID int64) {
+	prefix := strconv.FormatInt(viewerID, 10) + "|"
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for key, ent := range e.owner {
+		if strings.HasPrefix(key, prefix) {
+			ent.rows, ent.at = nil, time.Time{}
+			delete(e.owner, key)
+		}
+	}
+	for key := range e.ownerGood {
+		if strings.HasPrefix(key, prefix) {
+			delete(e.ownerGood, key)
+		}
+	}
+	e.layoutVer++
+	e.ownerVer++
 }
 
 func (e *Engine) ownerViewerScope(user *core.User, pl *pagePlan) (prefix, viewerScope string) {
@@ -1216,7 +1246,11 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		ent = &ownerEntry{}
 		e.owner[key] = ent
 	}
-	fresh := !ent.at.IsZero() && now.Sub(ent.at) < ownerRowsTTL
+	ttl := ownerRowsTTL
+	if ent.partial {
+		ttl = ownerRowsRetryTTL
+	}
+	fresh := !ent.at.IsZero() && now.Sub(ent.at) < ttl
 	goodPrefix := prefix + viewerScope
 	if !e.closed && !cachedOnly && !fresh && !ent.loading {
 		ent.loading = true
@@ -1288,6 +1322,7 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 		e.mu.Lock()
 		if e.owner[key] == ent && ent.at.IsZero() {
 			ent.at = e.now()
+			ent.partial = true
 			e.ownerVer++
 		}
 		ent.loading = false
@@ -1304,6 +1339,9 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 	results := make([]fetchedRow, 0, len(placed))
 	for _, id := range placed {
 		row, err := e.layoutCollectionRow(ctx, user, hc, id)
+		if row == nil && err == nil {
+			err = ctx.Err()
+		}
 		if err != nil && !errors.Is(err, core.ErrNotFound) {
 			e.log.Debug("personalize: placed collection unavailable", "id", id, "err", err)
 		}
@@ -1345,12 +1383,7 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 			}
 		}
 	}
-	ent.rows = rows
-	if failed {
-		ent.at = now.Add(-ownerRowsTTL + 15*time.Second)
-	} else {
-		ent.at = now
-	}
+	ent.rows, ent.at, ent.partial = rows, now, failed
 	e.ownerVer++
 	if len(e.owner) > 5000 {
 		for k, v := range e.owner {

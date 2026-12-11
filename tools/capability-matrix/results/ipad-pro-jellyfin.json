@@ -433,6 +433,72 @@
       "evidence": [
         "The recorded DeviceProfile omits MKV. The playback log selected an MPEG-TS HLS remux. The original was not offered.",
         "Thread storage: capability-evidence/ipad-jellyfin-h264-aac-mkv-player-error.png."
+      ],
+      "lab24Retest": {
+        "labBuild": "0.4.0-beta.1-lab.24",
+        "serverReplay": {
+          "item": "0000000000000001001ff973cafa800e",
+          "status": 200,
+          "error": null,
+          "mediaSources": [
+            {
+              "Container": "mkv",
+              "SupportsDirectPlay": false,
+              "SupportsDirectStream": false,
+              "SupportsTranscoding": false,
+              "TranscodingContainer": "ts",
+              "TranscodingSubProtocol": "hls",
+              "transcodingPath": "/Videos/0000000000000001001ff973cafa800e/master.m3u8"
+            }
+          ]
+        },
+        "finding": "Ether sent a remux URL with SupportsDirectPlay, SupportsDirectStream and SupportsTranscoding all false. The app showed the playback error before requesting a stream. The branch advertises the authorized HLS remux when it preserves original video.",
+        "fixCommit": "82410fc02"
+      }
+    },
+    {
+      "clip": "H.264 High 1080p in MP4.mp4",
+      "labBuild": "0.4.0-beta.1-lab.24",
+      "observedAt": "2026-12-10T23:46:50.135-05:00",
+      "state": "plays",
+      "picture": "Advancing original H.264 test pattern. The source frame counter advanced from 341 to 444.",
+      "audio": "Ether delivered original AAC. Audio rendering remains unverified.",
+      "subtitles": "No subtitles in the source.",
+      "request": {
+        "AutoOpenLiveStream": true,
+        "IsPlayback": true,
+        "declaredClient": "Jellyfin%20iPadOS",
+        "deviceFamily": "ipad",
+        "method": "POST",
+        "path": "/jellyfin/Items/0000000000000001001ff973cafa8019/PlaybackInfo",
+        "query": {},
+        "status": 200,
+        "capabilities": "Identical to the iPad Jellyfin AAC MKV request above."
+      },
+      "serverReplay": {
+        "item": "0000000000000001001ff973cafa8019",
+        "status": 200,
+        "error": null,
+        "mediaSources": [
+          {
+            "Container": "mp4",
+            "SupportsDirectPlay": true,
+            "SupportsDirectStream": true,
+            "SupportsTranscoding": false,
+            "TranscodingContainer": null,
+            "TranscodingSubProtocol": "http",
+            "transcodingPath": ""
+          }
+        ]
+      },
+      "delivery": {
+        "decision": "directplay",
+        "container": "mp4",
+        "videoCopy": true,
+        "audioCopy": true
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ipad-jellyfin-h264-mp4-original-b.png and capability-evidence/ipad-jellyfin-h264-mp4-original-c.png."
       ]
     }
   ]

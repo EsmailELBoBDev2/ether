@@ -800,7 +800,7 @@ func TestMixedProtocolOperability(t *testing.T) {
 			opts := core.DecideOptions{DirectPlay: format == frontend.StreamDirect}
 			plan, err := broker.Plan(core.WithPlaybackDelivery(ctx), frontend.PlanRequest{
 				Viewer: owner, Device: device, Protocol: "vela", Item: title.Key,
-				Caps: core.ClientCaps{Product: device.Product}, Intent: frontend.PlayIntent{Options: opts, AllowTranscoding: true},
+				Caps: core.ClientCaps{Product: device.Product}, Intent: frontend.PlayIntent{Options: opts},
 			})
 			if err != nil {
 				t.Fatal(err)

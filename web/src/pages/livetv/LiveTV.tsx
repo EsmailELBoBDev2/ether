@@ -379,6 +379,7 @@ export default function LiveTV() {
     () => (allChannels ? allChannels.filter((c) => c.enabled).length : null),
     [allChannels],
   );
+  const showHeaderStatus = useMediaQuery("(min-width: 640px)");
   const missingCount = useMemo(() => {
     if (!allChannels) return null;
     return allChannels.filter((c) => {
@@ -1052,9 +1053,9 @@ export default function LiveTV() {
       ) : (
         <Workspace
           title={t("Live TV")}
-          subtitle={
-            liveCount !== null ? (
-              <>
+          actions={
+            showHeaderStatus && liveCount !== null ? (
+              <p className="text-sm text-fg-muted">
                 {tn(liveCount, "{count} channel on air", "{count} channels on air")}
                 {missingCount && missingCount > 0 ? (
                   <>
@@ -1068,7 +1069,7 @@ export default function LiveTV() {
                     </Link>
                   </>
                 ) : null}
-              </>
+              </p>
             ) : undefined
           }
           tabs={

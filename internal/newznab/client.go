@@ -462,7 +462,8 @@ func (c *Client) emitGrab(ctx context.Context, started time.Time, reserved bool,
 	if err != nil && (errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled) {
 		return
 	}
-	if !core.SourceRetryAt(err).IsZero() {
+	cooldown := !core.SourceRetryAt(err).IsZero()
+	if cooldown && !reserved {
 		return
 	}
 	if !reserved && (errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrForegroundOnly)) {
@@ -471,7 +472,7 @@ func (c *Client) emitGrab(ctx context.Context, started time.Time, reserved bool,
 	localBudget := !reserved && errors.Is(err, core.ErrBudgetExhausted)
 	hostBusy := errors.Is(err, core.ErrIndexerHostBusy)
 	err = logredact.SourceError(err)
-	if err != nil && logWarn && !localBudget {
+	if err != nil && logWarn && !localBudget && !cooldown {
 		c.log.Warn("indexer NZB fetch failed", "outcome", logredact.ErrorKind(err))
 	}
 	if hostBusy {
@@ -490,7 +491,7 @@ func (c *Client) emitGrab(ctx context.Context, started time.Time, reserved bool,
 		RateLimited:     reserved && errors.Is(err, core.ErrBudgetExhausted),
 		Duration:        dur,
 	})
-	if err != nil && !localBudget {
+	if err != nil && !localBudget && !cooldown {
 		c.emitRequestFailed("grab", err, dur)
 	}
 }

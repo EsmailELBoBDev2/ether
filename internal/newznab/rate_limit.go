@@ -27,9 +27,10 @@ CREATE TABLE newznab_rate_limit (
 }
 
 type rateLimitState struct {
-	mu     sync.Mutex
-	loaded bool
-	until  time.Time
+	mu        sync.Mutex
+	loaded    bool
+	until     time.Time // confirmed quota refusal
+	hintUntil time.Time // advisory header on a successful HTTP response
 }
 
 // There is no universal Newznab account-quota discovery endpoint. Let the
@@ -78,7 +79,7 @@ func (c *Client) rateLimitUntil(ctx context.Context) (time.Time, error) {
 		}
 	}
 	c.rate.loaded = true
-	return c.rate.until, nil
+	return later(c.rate.until, c.rate.hintUntil), nil
 }
 
 func (c *Client) recordRateLimit(ctx context.Context, retryAfter string, cause error) error {
@@ -141,7 +142,7 @@ func (c *Client) accountCooldown(ctx context.Context) error {
 // reservation also checks persistent cooldowns shared with cluster peers.
 func (c *Client) activeCooldown() error {
 	c.rate.mu.Lock()
-	until := c.rate.until
+	until := later(c.rate.until, c.rate.hintUntil)
 	c.rate.mu.Unlock()
 	return c.cooldownError(until)
 }
@@ -219,7 +220,7 @@ func (c *Client) observeRateHeaders(ctx context.Context, resp *http.Response) st
 		// Quotas and retry deadlines can be per account. Share pacing
 		// with the origin, and hold only the account that got this hint.
 		c.rate.mu.Lock()
-		c.rate.until = later(c.rate.until, now.Add(pause))
+		c.rate.hintUntil = later(c.rate.hintUntil, now.Add(pause))
 		c.rate.mu.Unlock()
 	}
 	return retry

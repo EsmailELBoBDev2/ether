@@ -29,7 +29,7 @@ Dolby Vision display mode remains unverified.
 | --- | --- | --- |
 | iPad Pro M1, iPadOS 27.2.1 | Infuse 8.5.12 | Infuse Pro rendered the AAC and AC3 H.264 MKVs, the HEVC HDR10 MP4, and the Dolby Vision 5 and 8.1 MP4s with original delivery. HDR/Dolby Vision display mode and audio rendering were unverified. The free tier showed the Pro upgrade screen on the AAC MKV. |
 | iPad Pro M1, iPadOS 27.2.1 | Swiftfin 1.7.1 | Rendered the original H.264/AAC MKV and HEVC HDR10 MP4. Also rendered picture from the original Profile 8.4, TrueHD Atmos, ASS, PGS and VobSub clips. SRT subtitles rendered when enabled. HDR/Dolby Vision display, TrueHD Atmos audio rendering, and the other subtitles remain unverified. |
-| iPad Pro M1, iPadOS 27.2.1 | Vela 0.3.3 | Rendered the H.264 picture from the original TrueHD Atmos MKV. Ether delivered original TrueHD Atmos. Audio rendering remains unverified. The native negotiation and playback declarations were captured. |
+| iPad Pro M1, iPadOS 27.2.1 | Vela 0.3.3 | Rendered the H.264 picture from the original TrueHD Atmos MKV. Ether delivered original TrueHD Atmos. Audio rendering remains unverified. Rendered the original Dolby Vision 7 FEL and MEL samples. The MEL playback overlay reported hardware Dolby Vision 8.1 from Profile 7. Native negotiation and playback declarations were captured. |
 | iPad Pro M1, iPadOS 27.2.1 | VidHub | The free App Store download requires the existing account password. Installation and playback remain unmeasured. |
 | iPhone 12, iOS 18.6.2 | Swiftfin 1.7.1 | Rendered the H.264 High 1080p AAC MKV. Ether delivered both original streams. |
 | iPhone 12, iOS 18.6.2 | Infuse 8.5.12 | Setup reached the lab server. Infuse rejected the test-viewer sign-in during entry, so playback remains unmeasured. |

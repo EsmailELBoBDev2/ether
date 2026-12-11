@@ -1066,6 +1066,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			audio = &n
 		}
 		var subID any = s.plan["selectedSubtitleTrackId"]
+		localSubtitle := false
 		if len(b.SubtitleTrackID) > 0 {
 			n := -1
 			if string(b.SubtitleTrackID) != "null" {
@@ -1081,8 +1082,10 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				subID = track
+				localSubtitle = embeddedSubtitleTrack(s.plan, track)
 			} else {
 				subID = nil
+				localSubtitle = true
 			}
 			sub = &n
 		}
@@ -1090,8 +1093,17 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			problem(w, 400, "request", "invalid_request")
 			return
 		}
-		position := s.position
 		currentPath := selectedPlaybackPath(s.plan, s.plan["paths"].([]object))
+		if audio == nil && localSubtitle && currentPath["original"] == true {
+			if s.plan["selectedSubtitleTrackId"] != subID {
+				s.plan["selectedSubtitleTrackId"] = subID
+				// Fence observations from before the track change without
+				// replacing the original file or restarting its delivery.
+				s.seek++
+			}
+			break
+		}
+		position := s.position
 		var url string
 		var err error
 		cap := s.restartAdaptiveCap(currentPath)
@@ -1107,8 +1119,8 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		paths := s.plan["paths"].([]object)
 		path := selectedPlaybackPath(s.plan, paths)
 		if path["original"] == true || path["id"] == "original" {
-			// Track changes are HLS: leave the original (a fallback or the
-			// client-cap choice) intact and move to its converted path.
+			// This change needs server processing. Keep the original as
+			// a fallback and move playback to its HLS path.
 			for _, candidate := range paths {
 				if candidate["id"] == "fallback-hls" || candidate["id"] == adaptivePathID || (candidate["id"] == "primary" && candidate["transport"] == "hls") {
 					delete(path, "url")

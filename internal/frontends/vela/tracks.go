@@ -119,6 +119,17 @@ func supportsEmbeddedSubtitle(codec string, formats []string) bool {
 	return false
 }
 
+func embeddedSubtitleTrack(plan object, id string) bool {
+	tracks, _ := plan["subtitleTracks"].([]object)
+	for _, track := range tracks {
+		if track["id"] == id {
+			delivery, _ := track["delivery"].(object)
+			return delivery["kind"] == "embedded"
+		}
+	}
+	return false
+}
+
 func sourceTrack(track frontend.StreamInfo) object {
 	t := object{
 		"id": strconv.Itoa(track.Index), "streamIndex": track.Index, "kind": track.Type,

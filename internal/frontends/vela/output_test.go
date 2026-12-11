@@ -158,6 +158,59 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 			t.Fatal("seek origin was doubled/lost", w.Code, s.plan)
 		}
 	})
+	t.Run("image subtitle changes preserve original or use burn-in as offered", func(t *testing.T) {
+		for _, delivery := range []string{"embedded", "burn-in"} {
+			t.Run(delivery, func(t *testing.T) {
+				starts := 0
+				sessions := &trackFixture{}
+				sessions.StartStreamFunc = func(_ context.Context, _ frontend.SessionAccess, _ string, req frontend.StreamRequest) (string, error) {
+					starts++
+					if req.Format != frontend.StreamHLS || !req.BurnImageSubtitles || req.SubtitleStream == nil || *req.SubtitleStream != 2 {
+						t.Fatalf("image subtitle burn-in request = %+v", req)
+					}
+					return "/sessions/media/session/grant/master.m3u8", nil
+				}
+				original := object{"id": "primary", "transport": "file", "url": "/file", "original": true}
+				fallback := object{"id": "fallback-hls", "transport": "hls", "readiness": "on-demand"}
+				s := &playSession{scope: "fake-family", viewer: 1, device: "device", source: 1, seek: 1, position: 47 * time.Second,
+					signal: make(chan struct{}), plan: object{
+						"sessionId": "session", "selectedPathId": "primary", "paths": []object{original, fallback},
+						"subtitleTracks": []object{{"id": "2", "codec": "pgs", "delivery": object{"kind": delivery}}},
+					}}
+				i := &instance{host: frontend.Host{Identity: identityFake{}, Sessions: sessions}, sessions: map[string]*playSession{"session": s}}
+				command := func(request json.RawMessage) *httptest.ResponseRecorder {
+					r := httptest.NewRequest("POST", "/vela/v0/sessions/session/commands", nil)
+					r.SetPathValue("id", "session")
+					r.Header.Set("Authorization", "Bearer token")
+					r.Header.Set("X-Vela-Device-Id", "device")
+					r = r.WithContext(context.WithValue(r.Context(), bodyKey{}, request))
+					w := httptest.NewRecorder()
+					i.command(w, r)
+					return w
+				}
+				// This is the body captured when Windows Vela selected PGS.
+				request := json.RawMessage(`{"kind":"tracks","subtitleTrackId":"2","sourceGeneration":1,"seekGeneration":1}`)
+				if w := command(request); w.Code != 200 || s.plan["selectedSubtitleTrackId"] != "2" || s.position != 47*time.Second {
+					t.Fatalf("selection = %d %s", w.Code, w.Body.String())
+				}
+				if delivery == "burn-in" {
+					if starts != 1 || s.plan["selectedPathId"] != "fallback-hls" || s.source != 2 {
+						t.Fatalf("burn-in route = %v, starts = %d", s.plan, starts)
+					}
+					return
+				}
+				if starts != 0 || s.plan["selectedPathId"] != "primary" || original["url"] != "/file" || s.source != 1 || s.seek != 2 {
+					t.Fatalf("embedded track replaced the original = %v, starts = %d", s.plan, starts)
+				}
+				if w := command(request); w.Code != 409 {
+					t.Fatalf("stale selection = %d %s", w.Code, w.Body.String())
+				}
+				if w := command(json.RawMessage(`{"kind":"tracks","subtitleTrackId":null,"sourceGeneration":1,"seekGeneration":2}`)); w.Code != 200 || s.plan["selectedSubtitleTrackId"] != nil || starts != 0 || s.source != 1 {
+					t.Fatalf("turning off an embedded track = %d %s, starts = %d", w.Code, w.Body.String(), starts)
+				}
+			})
+		}
+	})
 	t.Run("seek to the end of a finite HLS title", func(t *testing.T) {
 		const duration = 2762880 * time.Millisecond
 		var started []time.Duration

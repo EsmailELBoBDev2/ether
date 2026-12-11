@@ -28,7 +28,7 @@ func (m *Manager) ActiveMediaSessions() []*core.PlaySession {
 			!recentMedia(last, now, core.PlayingEvidenceWindowHLS) {
 			continue
 		}
-		row := &core.PlaySession{ID: s.ID(), StartedAt: s.started, LastActive: last, Liveness: core.SessionLivenessPlaying}
+		row := &core.PlaySession{ID: s.ID(), StartedAt: s.created, LastActive: last, Liveness: core.SessionLivenessPlaying}
 		if e := s.EncoderStatus(); e != nil {
 			row.Encoder, row.Decision = e, e.Decision.Kind
 			row.DecisionVideoCopy, row.DecisionAudioCopy = e.Decision.VideoCopy, e.Decision.AudioCopy

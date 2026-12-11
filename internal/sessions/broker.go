@@ -297,6 +297,8 @@ type Broker struct {
 	timelineDone     chan struct{}
 
 	previews            map[string]previewSession
+	previewActivityMu   sync.Mutex
+	previewActivity     map[string]previewDelivery
 	endedPreviews       map[string]endedPreview
 	previewPreparations map[int64]*previewPreparation
 	previewWG           sync.WaitGroup
@@ -2621,8 +2623,8 @@ func (b *Broker) Close(ctx context.Context) {
 	b.closed = true
 	b.multiviewGroups = nil
 	b.nonGroupEpoch = nil
-	for _, s := range b.previews {
-		s.cancel()
+	for id, s := range b.previews {
+		b.retirePreviewLocked(id, s)
 	}
 	b.previews = nil
 	b.endedPreviews = nil

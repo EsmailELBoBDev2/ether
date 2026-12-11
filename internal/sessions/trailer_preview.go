@@ -161,8 +161,6 @@ type previewSession struct {
 	source        PreviewSource
 	idleUntil     time.Time
 	readers       int
-	activeReads   int
-	lastMedia     time.Time
 	title, viewer string
 }
 
@@ -344,6 +342,9 @@ func previewGrantWithPicture(grant frontend.TrailerPreviewGrant, source PreviewS
 
 func (b *Broker) retirePreviewLocked(id string, s previewSession) {
 	s.cancel()
+	b.previewActivityMu.Lock()
+	delete(b.previewActivity, id)
+	b.previewActivityMu.Unlock()
 	delete(b.previews, id)
 	if s.grant.Purpose != "preview" {
 		return
@@ -520,12 +521,12 @@ func (b *Broker) servePreview(protocol frontend.Protocol, access *frontend.Sessi
 		w = frontend.MeterMediaResponse(w, func(int) {
 			if !delivered {
 				delivered = true
-				b.previewMediaActivity(id, 1)
+				b.previewMediaActivity(s, 1)
 			}
 		})
 		defer func() {
 			if delivered {
-				b.previewMediaActivity(id, -1)
+				b.previewMediaActivity(s, -1)
 			}
 		}()
 	}
@@ -533,25 +534,41 @@ func (b *Broker) servePreview(protocol frontend.Protocol, access *frontend.Sessi
 	return true
 }
 
-func (b *Broker) previewMediaActivity(id string, delta int) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if s, ok := b.previews[id]; ok {
-		s.activeReads += delta
-		s.lastMedia = b.deps.Now()
-		b.previews[id] = s
+type previewDelivery struct {
+	session     previewSession
+	activeReads int
+	lastMedia   time.Time
+}
+
+const previewActivityGrace = 5 * time.Second
+
+func (b *Broker) previewMediaActivity(s previewSession, delta int) {
+	// Playback callbacks can read owner activity while holding the broker lock.
+	b.previewActivityMu.Lock()
+	defer b.previewActivityMu.Unlock()
+	if s.lifetime.Err() != nil {
+		return
 	}
+	if b.previewActivity == nil {
+		b.previewActivity = make(map[string]previewDelivery)
+	}
+	d := b.previewActivity[s.public.ID]
+	d.session = s
+	d.activeReads += delta
+	d.lastMedia = b.deps.Now()
+	b.previewActivity[s.public.ID] = d
 }
 
 // ActivePreviewSessions includes previews and full trailers during delivery
 // and briefly between range reads. A retained grant alone is idle.
 func (b *Broker) ActivePreviewSessions() []*core.PlaySession {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.previewActivityMu.Lock()
+	defer b.previewActivityMu.Unlock()
 	now := b.deps.Now()
 	var out []*core.PlaySession
-	for id, s := range b.previews {
-		if s.expired(now) || (s.activeReads == 0 && (s.lastMedia.IsZero() || now.Sub(s.lastMedia) > 5*time.Second)) {
+	for id, d := range b.previewActivity {
+		s := d.session
+		if !now.Before(s.grant.ExpiresAt) || (d.activeReads == 0 && now.Sub(d.lastMedia) > previewActivityGrace) {
 			continue
 		}
 		caps := s.caps
@@ -559,7 +576,7 @@ func (b *Broker) ActivePreviewSessions() []*core.PlaySession {
 		out = append(out, &core.PlaySession{
 			ID: id, UserID: s.public.ViewerID, ClientID: s.public.Device.ID, Client: caps,
 			Key: s.public.Item, TitleName: s.title, Username: s.viewer, StartedAt: s.public.StartedAt,
-			LastActive: s.lastMedia, Decision: core.DecisionDirectPlay, Liveness: core.SessionLivenessPlaying,
+			LastActive: d.lastMedia, Decision: core.DecisionDirectPlay, Liveness: core.SessionLivenessPlaying,
 			IndependentRead: true,
 		})
 	}

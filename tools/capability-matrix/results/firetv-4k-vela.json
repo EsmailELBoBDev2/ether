@@ -119,7 +119,8 @@
   },
   "connectedDisplay": {
     "reportedHdrTypes": [],
-    "evidence": "Android dumpsys display reported no supported HDR types during the pass. The Vela request declared no HDR or Dolby Vision modes."
+    "evidence": "Android dumpsys display reported no supported HDR types during the pass. The Vela request declared no HDR or Dolby Vision modes.",
+    "audioRoute": "Fire OS reports a fixed HDMI stream. The physical HDMI line terminates at the lab USB capture stick. Speaker volume was set to zero."
   },
   "observations": [
     {
@@ -127,7 +128,7 @@
       "observedAt": "2026-12-10T21:58:56.005-05:00",
       "state": "plays",
       "picture": "Advancing source picture",
-      "audio": "Original AAC track delivered; device muted",
+      "audio": "Original AAC track delivered; HDMI capture sink only, audio rendering unverified",
       "subtitles": "not_applicable",
       "delivery": {
         "decision": "directplay",
@@ -170,7 +171,7 @@
       "observedAt": "2026-12-10T21:59:19.705-05:00",
       "state": "plays",
       "picture": "Advancing source picture",
-      "audio": "Original TrueHD Atmos track delivered; device muted",
+      "audio": "Original TrueHD Atmos track delivered; HDMI capture sink only, audio rendering unverified",
       "subtitles": "not_applicable",
       "delivery": {
         "decision": "directplay",
@@ -193,7 +194,7 @@
       "observedAt": "2026-12-10T22:00:49.139-05:00",
       "state": "plays",
       "picture": "Advancing source picture",
-      "audio": "Original AC3 track delivered; device muted",
+      "audio": "Original AC3 track delivered; HDMI capture sink only, audio rendering unverified",
       "subtitles": "not_applicable",
       "delivery": {
         "decision": "directplay",
@@ -211,7 +212,7 @@
       "observedAt": "2026-12-10T22:01:02.572-05:00",
       "state": "plays",
       "picture": "Advancing source picture",
-      "audio": "Original DTS track delivered; device muted",
+      "audio": "Original DTS track delivered; HDMI capture sink only, audio rendering unverified",
       "subtitles": "not_applicable",
       "delivery": {
         "decision": "directplay",
@@ -229,7 +230,7 @@
       "observedAt": "2026-12-10T22:01:15.417-05:00",
       "state": "plays",
       "picture": "Advancing source picture",
-      "audio": "Original DTS-HD MA track delivered; device muted",
+      "audio": "Original DTS-HD MA track delivered; HDMI capture sink only, audio rendering unverified",
       "subtitles": "not_applicable",
       "delivery": {
         "decision": "directplay",
@@ -247,7 +248,7 @@
       "observedAt": "2026-12-10T22:01:27.513-05:00",
       "state": "plays",
       "picture": "Advancing source picture",
-      "audio": "Original EAC3 track delivered; device muted",
+      "audio": "Original EAC3 track delivered; HDMI capture sink only, audio rendering unverified",
       "subtitles": "not_applicable",
       "delivery": {
         "decision": "directplay",
@@ -265,7 +266,7 @@
       "observedAt": "2026-12-10T22:01:38.816-05:00",
       "state": "plays",
       "picture": "Advancing source picture",
-      "audio": "Original EAC3 Atmos track delivered; device muted",
+      "audio": "Original EAC3 Atmos track delivered; HDMI capture sink only, audio rendering unverified",
       "subtitles": "not_applicable",
       "delivery": {
         "decision": "directplay",
@@ -283,7 +284,7 @@
       "observedAt": "2026-12-10T22:01:50.626-05:00",
       "state": "plays",
       "picture": "Advancing source picture",
-      "audio": "Original FLAC track delivered; device muted",
+      "audio": "Original FLAC track delivered; HDMI capture sink only, audio rendering unverified",
       "subtitles": "not_applicable",
       "delivery": {
         "decision": "directplay",
@@ -301,7 +302,7 @@
       "observedAt": "2026-12-10T22:02:02.611-05:00",
       "state": "plays",
       "picture": "Advancing source picture",
-      "audio": "Original Opus track delivered; device muted",
+      "audio": "Original Opus track delivered; HDMI capture sink only, audio rendering unverified",
       "subtitles": "not_applicable",
       "delivery": {
         "decision": "directplay",
@@ -319,7 +320,7 @@
       "observedAt": "2026-12-10T22:02:15.406-05:00",
       "state": "plays",
       "picture": "Advancing source picture",
-      "audio": "Original TrueHD track delivered; device muted",
+      "audio": "Original TrueHD track delivered; HDMI capture sink only, audio rendering unverified",
       "subtitles": "not_applicable",
       "delivery": {
         "decision": "directplay",
@@ -330,6 +331,84 @@
       "evidence": [
         "The original video frame changed between the two on-device captures.",
         "Thread storage: capability-evidence/firetv-4k-vela-audio-truehd-a.png, capability-evidence/firetv-4k-vela-audio-truehd-b.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 7 FEL in MKV.mkv",
+      "observedAt": "2026-12-10T22:02:27.988-05:00",
+      "state": "server_refused",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "bytes": 0
+      },
+      "evidence": [
+        "The app displayed the disabled video-conversion message before rendering. No original delivery was admitted.",
+        "Thread storage: capability-evidence/firetv-4k-vela-dolby-vision-profile-7-fel-in-mkv-a.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 7 MEL in MKV.mkv",
+      "observedAt": "2026-12-10T22:02:38.876-05:00",
+      "state": "server_refused",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "bytes": 0
+      },
+      "evidence": [
+        "The app displayed the disabled video-conversion message before rendering. No original delivery was admitted.",
+        "Thread storage: capability-evidence/firetv-4k-vela-dolby-vision-profile-7-mel-in-mkv-a.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 8.1 in MP4.mp4",
+      "observedAt": "2026-12-10T22:02:49.454-05:00",
+      "state": "server_refused",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "bytes": 0
+      },
+      "evidence": [
+        "The app displayed the disabled video-conversion message before rendering. No original delivery was admitted.",
+        "Thread storage: capability-evidence/firetv-4k-vela-dolby-vision-profile-8-1-in-mp4-a.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 8.4 in MP4.mp4",
+      "observedAt": "2026-12-10T22:03:00.119-05:00",
+      "state": "server_refused",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "bytes": 0
+      },
+      "evidence": [
+        "The app displayed the disabled video-conversion message before rendering. No original delivery was admitted.",
+        "Thread storage: capability-evidence/firetv-4k-vela-dolby-vision-profile-8-4-in-mp4-a.png."
+      ]
+    },
+    {
+      "clip": "H.264 High 1080p in MKV.mkv",
+      "observedAt": "2026-12-10T22:03:10.844-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Original AAC track delivered; HDMI capture sink only, audio rendering unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The original video frame changed between the two on-device captures.",
+        "Thread storage: capability-evidence/firetv-4k-vela-h-264-high-1080p-in-mkv-a.png, capability-evidence/firetv-4k-vela-h-264-high-1080p-in-mkv-b.png."
       ]
     }
   ]

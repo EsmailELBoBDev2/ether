@@ -88,6 +88,5 @@ func cacheUsenetPeer(lead, c candidate) bool {
 		lead.rel.Info.Edition == c.rel.Info.Edition && lead.rel.Info.VideoCodec == c.rel.Info.VideoCodec &&
 		lead.audio == c.audio && lead.videoProbed == c.videoProbed && lead.bandwidth == c.bandwidth &&
 		lead.delivery == c.delivery && lead.deliveryDemotion == c.deliveryDemotion &&
-		lead.hasViewerSubtitles == c.hasViewerSubtitles && lead.deviceRank == c.deviceRank &&
-		lead.sourcePreferred == c.sourcePreferred
+		lead.hasViewerSubtitles == c.hasViewerSubtitles && lead.sourcePreferred == c.sourcePreferred
 }

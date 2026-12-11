@@ -229,6 +229,9 @@ type Deps struct {
 	// Support is the in-memory problem-capture recorder. Nil answers the
 	// support routes with the same not-found result as an unknown path.
 	Support *diagnostics.Recorder
+	// RecordedProblem saves a finished recording as a problem and returns
+	// its id. Nil skips it.
+	RecordedProblem func(ctx context.Context, capture diagnostics.CaptureView) (string, error)
 	// Version is reported by /ether/api/bootstrap ("dev" when empty).
 	Version string
 	// UI overrides the embedded console bundle (tests). Nil serves the

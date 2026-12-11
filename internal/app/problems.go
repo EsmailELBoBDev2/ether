@@ -3,14 +3,18 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/problems"
@@ -199,4 +203,87 @@ func (a *App) observeHeartbeat(ctx context.Context, err error) {
 	if a.problemsRT.heartbeatFailing.CompareAndSwap(true, false) {
 		svc.Recover(ctx, problems.TypeHeartbeat, "heartbeat", "A heartbeat ping got through again")
 	}
+}
+
+// recordedProblem saves a finished Record a problem capture as a problem:
+// what the device and Ether did become its timeline, with the server's log
+// lines from the recording.
+func (a *App) recordedProblem(ctx context.Context, v diagnostics.CaptureView) (string, error) {
+	svc := a.problemsService()
+	if svc == nil {
+		return "", errors.New("problems unavailable")
+	}
+	rec := problems.Recorded{CaptureID: v.ID, Category: v.Category, Note: v.Note, Started: v.StartedAt}
+	if v.FinishedAt != nil {
+		rec.Finished = *v.FinishedAt
+	}
+	if d := v.Device; d != nil && v.DeviceConfirmed {
+		name := d.Name
+		if name == "" {
+			name = strings.TrimSpace(strings.Join([]string{d.Product, d.Model}, " "))
+		}
+		rec.Device = &problems.Ref{ID: d.ID, Name: cmp.Or(name, d.ID)}
+	}
+	for _, o := range v.Observations {
+		detail := map[string]string{}
+		if o.Route != "" {
+			detail["route"] = o.Route
+		}
+		if o.Status != 0 {
+			detail["status"] = strconv.Itoa(o.Status)
+		}
+		if o.Bytes > 0 {
+			detail["bytes"] = strconv.FormatInt(o.Bytes, 10)
+		}
+		if o.Code != "" {
+			detail["code"] = o.Code
+		}
+		text := recordedStep(o.Kind)
+		if o.Count > 1 {
+			text = fmt.Sprintf("%s (%d times)", text, o.Count)
+		}
+		rec.Steps = append(rec.Steps, problems.TimelineEntry{At: o.At, Kind: problems.KindEvent, Text: text, Detail: detail})
+	}
+	for _, h := range v.Hypotheses {
+		if h.Code == "device_unconfirmed" {
+			continue
+		}
+		rec.Steps = append(rec.Steps, problems.TimelineEntry{At: rec.Finished, Kind: problems.KindEvent, Text: h.Text})
+	}
+	return svc.RecordOwner(ctx, rec)
+}
+
+// recordedStep says in plain words what one recorded observation was.
+func recordedStep(k diagnostics.Kind) string {
+	switch k {
+	case diagnostics.KindDevice:
+		return "The device contacted Ether"
+	case diagnostics.KindPlaybackRequested:
+		return "Play was pressed"
+	case diagnostics.KindSourceChosen:
+		return "Ether picked a copy to play"
+	case diagnostics.KindSourceRejected:
+		return "Ether skipped a copy"
+	case diagnostics.KindStreamRequested:
+		return "The app asked for the video stream"
+	case diagnostics.KindEncoderStarted:
+		return "Video conversion started"
+	case diagnostics.KindEncoderFailed:
+		return "Video conversion failed to start"
+	case diagnostics.KindMediaRequest:
+		return "The app asked for video"
+	case diagnostics.KindMediaBytes:
+		return "Ether sent video"
+	case diagnostics.KindTimelineReceived, diagnostics.KindPlaybackReported:
+		return "The app reported where it was in the video"
+	case diagnostics.KindPoll:
+		return "The app checked in"
+	case diagnostics.KindTranscodeDecision:
+		return "Ether decided how to convert the video"
+	case diagnostics.KindPlaybackDecision:
+		return "Ether decided how to play it"
+	case diagnostics.KindClientCapabilities:
+		return "The app said what it can play"
+	}
+	return "The app made a request"
 }

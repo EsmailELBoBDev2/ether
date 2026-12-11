@@ -101,6 +101,8 @@ export interface SupportDevice {
 }
 
 export interface SupportCapture {
+  /** The owner-recorded problem a finished recording became. */
+  problemId?: string;
   id: string;
   state: string;
   deviceConfirmed: boolean;
@@ -685,8 +687,13 @@ export const api = {
     put<{ ok: boolean }>(`/admins/members/${userId}`, { roleId }),
   removeAdminsMember: (userId: number) =>
     apiFetch<{ ok: boolean }>(`/admins/members/${userId}`, { method: "DELETE" }),
-  auditlog: (params: { q?: string; category?: string; before?: number; limit?: number }) =>
-    apiFetch<AuditLogPage>(`/audit-log${qs(params)}`),
+  auditlog: (params: {
+    q?: string;
+    /** Comma-separated categories; empty keeps all. */
+    category?: string;
+    before?: number;
+    limit?: number;
+  }) => apiFetch<AuditLogPage>(`/audit-log${qs(params)}`),
   supportDevices: () => apiFetch<{ devices: SupportDevice[] }>("/support/devices"),
   supportStart: (body: SupportStart) => post<SupportCapture>("/support/captures", body),
   supportGet: (id: string) =>

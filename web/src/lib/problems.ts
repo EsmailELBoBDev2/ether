@@ -170,9 +170,17 @@ export const STATUS_LABEL: Record<ProblemStatus, string> = localized(() => ({
 
 /** Owner-facing areas, from the first word of a problem type ("playback.session.failed"). */
 export type ProblemArea =
-  "playback" | "indexers" | "providers" | "livetv" | "libraries" | "plugins" | "server";
+  | "recorded"
+  | "playback"
+  | "indexers"
+  | "providers"
+  | "livetv"
+  | "libraries"
+  | "plugins"
+  | "server";
 
 export const AREA_LABEL: Record<ProblemArea, string> = localized(() => ({
+  recorded: t("Recorded by you"),
   playback: t("Playback"),
   indexers: t("Indexers"),
   providers: t("Usenet and debrid"),
@@ -185,6 +193,8 @@ export const AREA_LABEL: Record<ProblemArea, string> = localized(() => ({
 export function problemArea(type: string): ProblemArea {
   const head = type.split(/[._:-]/)[0]?.toLowerCase() ?? "";
   switch (head) {
+    case "recorded":
+      return "recorded";
     case "playback":
     case "experience":
     case "play":

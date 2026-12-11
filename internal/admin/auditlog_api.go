@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/auditlog"
 )
@@ -68,7 +69,16 @@ func (h *Handler) recordConsoleChange(r *http.Request, status int, note *auditNo
 	h.deps.AuditLog.Record(entry)
 }
 
-// handleAuditLog serves GET /api/audit-log?q=&category=&before=&limit=.
+// auditCategories reads category=a,b and repeated category params.
+func auditCategories(values []string) []string {
+	var out []string
+	for _, v := range values {
+		out = append(out, strings.Split(v, ",")...)
+	}
+	return out
+}
+
+// handleAuditLog serves GET /api/audit-log?q=&category=a,b&before=&limit=.
 func (h *Handler) handleAuditLog(w http.ResponseWriter, r *http.Request) {
 	if h.deps.AuditLog == nil {
 		writeJSON(w, http.StatusOK, auditlog.Page{Entries: []auditlog.Entry{}, Categories: []auditlog.CategoryCount{}})
@@ -78,10 +88,10 @@ func (h *Handler) handleAuditLog(w http.ResponseWriter, r *http.Request) {
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	page, err := h.deps.AuditLog.List(r.Context(), auditlog.Query{
-		Q:        q.Get("q"),
-		Category: q.Get("category"),
-		Before:   before,
-		Limit:    limit,
+		Q:          q.Get("q"),
+		Categories: auditCategories(q["category"]),
+		Before:     before,
+		Limit:      limit,
 	})
 	if err != nil {
 		h.log.WarnContext(r.Context(), "auditlog: list", "err", err)

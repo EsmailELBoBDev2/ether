@@ -146,9 +146,20 @@ var (
 	crashedHeadlineMany     = defN("server.crashed.headline_repeated", "Ether stopped unexpectedly {count} time", "Ether stopped unexpectedly {count} times")
 	healthHeadline          = def("system.health.headline", "{name} needs attention")
 	healthSummary           = def("system.health.summary", "{name} reported a problem.")
+	recordedHeadline        = def("recorded.headline", "You recorded a problem")
+	recordedOn              = def("recorded.headline_device", "You recorded a problem on {name}")
 	genericHeadline         = def("generic.headline", "Something needs attention")
 	genericSummary          = def("generic.summary", "Ether noticed something going wrong.")
 )
+
+// recordedSummaries say what the owner recorded, by the category they picked.
+var recordedSummaries = map[string]template{
+	"playback":  def("recorded.summary.playback", "You recorded a problem with playback. The timeline shows what the device and Ether did while you recorded."),
+	"picture":   def("recorded.summary.picture", "You recorded a problem with the picture. The timeline shows what the device and Ether did while you recorded."),
+	"subtitles": def("recorded.summary.subtitles", "You recorded a problem with subtitles. The timeline shows what the device and Ether did while you recorded."),
+	"library":   def("recorded.summary.library", "You recorded a problem with the library. The timeline shows what the device and Ether did while you recorded."),
+	"other":     def("recorded.summary.other", "You recorded a problem. The timeline shows what the device and Ether did while you recorded."),
+}
 
 // fixed is a headline or summary that only uses the subject's name.
 func fixed(tp template) func(*record) text {
@@ -459,6 +470,25 @@ var catalog = map[string]spec{
 		summary:     fixed(def("server.heartbeat.summary", "Ether pings your uptime monitor once a minute and the pings are failing. Your monitor may report Ether as down when it isn't.")),
 		alreadyDone: []template{def("server.heartbeat.done.retrying", "Kept trying every minute")},
 		fixes:       []fixSpec{link(def("server.heartbeat.fix.address", "Check the heartbeat address"), "/problems?checks=1")},
+	},
+	TypeRecorded: {severity: Warning,
+		headline: func(r *record) text {
+			if r.Subject.Name != "" {
+				return recordedOn.with("name", r.Subject.Name)
+			}
+			return recordedHeadline.with()
+		},
+		summary: func(r *record) text {
+			if tp, ok := recordedSummaries[r.Facts["category"]]; ok {
+				return tp.with()
+			}
+			return recordedSummaries["other"].with()
+		},
+		alreadyDone: []template{
+			def("recorded.done.timeline", "Saved what the device and Ether did while you recorded"),
+			def("recorded.done.logs", "Kept the server's log lines from the recording"),
+		},
+		fixes: []fixSpec{link(def("recorded.fix.logs", "Open the server logs"), "/problems/logs")},
 	},
 	TypeHealth: {severity: Warning,
 		headline: fixed(healthHeadline),

@@ -263,7 +263,7 @@ func consoleCommands() []extend.Descriptor {
 	}
 	cmds := []cmd{
 		{id: "record-problem", label: T("Record a problem"), order: 10, meta: extend.CommandMeta{
-			Route: "/problems/logs?record=1", Keywords: T("support zip diagnostic capture")}},
+			Route: "/problems/open?record=1", Keywords: T("support zip diagnostic capture")}},
 		{id: "add-indexer", label: T("Add an indexer"), order: 20, meta: extend.CommandMeta{
 			Route: "/sources/indexers", Keywords: T("newznab prowlarr")}},
 		{id: "add-usenet-provider", label: T("Add a Usenet provider"), order: 30, meta: extend.CommandMeta{

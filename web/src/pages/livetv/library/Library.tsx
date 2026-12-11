@@ -714,32 +714,31 @@ export function LibraryGrid({
         <LinkImport onImported={reload} />
       </div>
       {filters ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {[
-            ["", t("All")],
-            ["video", t("Video")],
-            ["audio", t("Audio")],
-            ["image", t("Images")],
-            ["font", t("Fonts")],
-          ]
-            .filter(([k]) => !k || allowed.includes(k as AssetKind))
-            .map(([k, label]) => (
-              <Button
-                key={k}
-                size="sm"
-                variant={kind === k ? "default" : "outline"}
-                aria-pressed={kind === k}
-                onClick={() => change("kind", k!)}
-              >
-                {label}
-              </Button>
-            ))}
+        <div className="flex items-center gap-2">
           <Input
             aria-label={t("Search Library")}
             placeholder={t("Search Library")}
             value={query}
             onChange={(e) => change("q", e.target.value)}
-            className="min-w-40 flex-1"
+            className="min-w-40 flex-1 sm:max-w-sm"
+          />
+          <span className="flex-1" />
+          <ToolbarPicker
+            ariaLabel={t("Kind")}
+            value={kind}
+            onChange={(value) => change("kind", value)}
+            options={(
+              [
+                ["", t("All kinds")],
+                ["video", t("Video")],
+                ["audio", t("Audio")],
+                ["image", t("Images")],
+                ["font", t("Fonts")],
+              ] as const
+            )
+              .filter(([k]) => !k || allowed.includes(k as AssetKind))
+              .map(([value, label]) => ({ value, label }))}
+            menuClassName="w-48"
           />
           {sortPicker}
         </div>

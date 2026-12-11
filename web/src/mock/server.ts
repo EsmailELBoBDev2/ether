@@ -7431,7 +7431,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "GET /audit-log": {
         const all = [
           {
-            id: 3,
+            id: 13,
             at: new Date(Date.now() - 60_000).toISOString(),
             category: "console",
             action: "PUT config",
@@ -7441,7 +7441,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             status: 200,
           },
           {
-            id: 2,
+            id: 12,
             at: new Date(Date.now() - 600_000).toISOString(),
             category: "plugin",
             action: "plugin.package.installed",
@@ -7450,22 +7450,42 @@ export function createFakeServer(opts: FakeOptions = {}) {
             details: { pluginId: "community.october.halloween", version: "2.0.2" },
           },
           {
-            id: 1,
+            id: 11,
             at: new Date(Date.now() - 3_600_000).toISOString(),
             category: "auth",
             action: "auth.login.failed",
             label: "Sign-in failed",
             actor: "Sam",
           },
+          ...(
+            [
+              ["auth", "auth.login", "Signed in", "owner", ""],
+              ["playback", "playback.started", "Playback started", "Sam", "Dune: Part Two"],
+              ["system", "system.backup.done", "Backup finished", "", "Nightly backup"],
+              ["library", "library.scan.done", "Library scanned", "", "Movies"],
+              ["viewer", "viewer.created", "Viewer added", "owner", "Riley"],
+              ["livetv", "livetv.channel.added", "Channel added", "owner", "CBC News"],
+              ["console", "PUT /libraries/movies", "Library settings", "owner", "Movies"],
+              ["playback", "playback.stopped", "Playback stopped", "Riley", "Bluey"],
+            ] as const
+          ).map(([category, action, label, actor, target], i) => ({
+            id: 10 - i,
+            at: new Date(Date.now() - 7_200_000 - i * 1_800_000).toISOString(),
+            category,
+            action,
+            label,
+            ...(actor ? { actor } : {}),
+            ...(target ? { target } : {}),
+          })),
         ];
         const needle = (q.get("q") ?? "").toLowerCase();
-        const cat = q.get("category") ?? "";
+        const cats = (q.get("category") ?? "").split(",").filter(Boolean);
         const counts = new Map<string, number>();
         for (const e of all) counts.set(e.category, (counts.get(e.category) ?? 0) + 1);
         return json({
           entries: all.filter(
             (e) =>
-              (!cat || e.category === cat) &&
+              (cats.length === 0 || cats.includes(e.category)) &&
               (!needle || JSON.stringify(e).toLowerCase().includes(needle)),
           ),
           categories: [...counts].map(([category, count]) => ({ category, count })),

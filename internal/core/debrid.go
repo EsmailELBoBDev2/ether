@@ -319,10 +319,17 @@ var ErrDebridThrottled = errors.New("debrid rate limit")
 // DebridThrottleError identifies the provider whose cooldown blocked playback.
 type DebridThrottleError struct {
 	Provider string
+	Until    time.Time
 }
 
-func (e *DebridThrottleError) Error() string { return e.Provider + " asked Ether to slow down" }
-func (e *DebridThrottleError) Unwrap() error { return ErrDebridThrottled }
+func (e *DebridThrottleError) Error() string {
+	if e.Until.IsZero() {
+		return e.Provider + " asked Ether to slow down"
+	}
+	return e.Provider + " asked Ether to slow down until " + e.Until.Local().Format("15:04")
+}
+func (e *DebridThrottleError) RetryAt() time.Time { return e.Until }
+func (e *DebridThrottleError) Unwrap() error      { return ErrDebridThrottled }
 
 type debridPlaybackDeadlineKey struct{}
 

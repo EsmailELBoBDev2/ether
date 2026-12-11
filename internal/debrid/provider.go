@@ -569,6 +569,9 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	}
 	pace := r.pace
 	if pace != nil {
+		if err := pace.cooldown(); err != nil {
+			return 0, nil, err
+		}
 		pace.noteAttempt(ctx, class, r.retry)
 		replayCtx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
@@ -610,6 +613,13 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests && pace != nil {
 		pace.noteLimit(true)
+		if !r.paced {
+			delay := retryAfter(resp.Header.Get("Retry-After"))
+			if delay <= 0 {
+				delay = 30 * time.Second
+			}
+			pace.pause(delay)
+		}
 	}
 	if r.retryDelay != nil {
 		*r.retryDelay, _ = retryafter.Parse(resp.Header.Get("Retry-After"), time.Now(), maxBackoff)

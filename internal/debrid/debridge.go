@@ -97,7 +97,8 @@ func (p *debridge) do(ctx context.Context, client *http.Client, method, endpoint
 		if retryDelay <= 0 {
 			retryDelay = 30 * time.Second
 		}
-		return p.backoff(failure.Code, retryDelay)
+		p.api.pause(retryDelay)
+		return p.api.throttleErrorAt(p.api.retryAt())
 	case "no_capacity", "try_again":
 		return p.backoff(failure.Code, max(retryDelay, 90*time.Second))
 	case "no_upstream_configured":

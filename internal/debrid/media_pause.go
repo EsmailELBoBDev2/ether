@@ -50,6 +50,13 @@ func mediaPausedError(p mediaPause, now time.Time) error {
 }
 
 func (e *Engine) checkMediaPause(provider, raw string) error {
+	if e.svc != nil && provider != "" {
+		if account := e.svc.entryByID(provider); account != nil && account.api != nil {
+			if err := account.api.cooldown(); err != nil {
+				return err
+			}
+		}
+	}
 	now := e.now()
 	keys := [...]string{mediaPauseKey(provider, raw), mediaPauseKey(provider, "")}
 	e.mediaPauseMu.Lock()
@@ -141,8 +148,14 @@ func (f *remoteFile) pauseMedia(provider, raw string, status int, after time.Dur
 // A known provider account can hand out links on many CDN hosts. Gate its
 // acquisition before asking it for another link during the same cooldown.
 func (e *Engine) recordMediaPause(provider, raw string, status int, after time.Duration) error {
-	if e.svc != nil && e.svc.entryByID(provider) != nil {
-		e.pauseMedia(provider, "", status, after)
+	if e.svc != nil {
+		if account := e.svc.entryByID(provider); account != nil {
+			if status == http.StatusTooManyRequests && account.api != nil {
+				account.api.pause(mediaPauseDelay(after))
+				return account.api.cooldown()
+			}
+			e.pauseMedia(provider, "", status, after)
+		}
 	}
 	return e.pauseMedia(provider, raw, status, after)
 }

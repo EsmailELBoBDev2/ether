@@ -309,7 +309,7 @@ func (p *accountPacer) lockHash(ctx context.Context, hash string) (func(), error
 		select {
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				if err := p.cooldownFor(ctx); err != nil {
+				if err := p.cooldown(); err != nil {
 					return nil, err
 				}
 			}

@@ -479,6 +479,12 @@ func (s *Service) Enabled() bool { return len(s.active()) > 0 }
 // Breaker and counters.
 
 func (e *entry) blocked(now time.Time) error {
+	if e.api != nil {
+		if err := e.api.cooldown(); err != nil {
+			return err
+		}
+	}
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if now.Before(e.until) {
@@ -493,7 +499,7 @@ func (e *entry) blocked(now time.Time) error {
 }
 
 func (e *entry) acquire(ctx context.Context) error {
-	adapter, paced := e.p.(pacedProvider)
+	_, paced := e.p.(pacedProvider)
 	if paced && lowPriority(ctx) {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -503,19 +509,19 @@ func (e *entry) acquire(ctx context.Context) error {
 		}
 		return nil
 	}
-	if paced {
-		pace := adapter.accountPace()
-		if err := pace.cooldownFor(ctx); err != nil {
+	if e.api != nil {
+		if err := e.api.cooldown(); err != nil {
 			return err
 		}
 	}
 	if err := e.sem.acquire(ctx); err != nil {
-		if paced && errors.Is(err, context.DeadlineExceeded) {
-			if throttled := adapter.accountPace().cooldownFor(ctx); throttled != nil {
-				return throttled
-			}
-		}
 		return err
+	}
+	if e.api != nil {
+		if err := e.api.cooldown(); err != nil {
+			e.sem.release()
+			return err
+		}
 	}
 	return nil
 }
@@ -572,6 +578,9 @@ func (e *entry) observeTransition(now time.Time, err error) (ev *backoffEvent, p
 	case errors.Is(err, ErrAuth):
 		e.state, e.until = "auth_failed", now.Add(authBackoff)
 	case errors.As(err, &rl) || errors.Is(err, ErrRateLimited):
+		if e.api != nil {
+			return nil, prevState, 0 // accounted for by the shared admission state
+		}
 		d := 30 * time.Second
 		if rl != nil && rl.retryAfter > 0 {
 			d = min(rl.retryAfter, maxBackoff)
@@ -637,8 +646,8 @@ func (s *Service) Stats() []ProviderStats {
 		default:
 			st.State = "ok"
 		}
-		if p, ok := e.p.(pacedProvider); ok && st.State != "disabled" && st.State != "auth_failed" {
-			if until := p.accountPace().retryAt(); time.Now().Before(until) {
+		if e.api != nil && st.State != "disabled" && st.State != "auth_failed" {
+			if until := e.api.retryAt(); e.api.now().Before(until) {
 				st.State, st.RateLimitedUntil = "backoff", &until
 				if st.BackoffUntil == nil || until.After(*st.BackoffUntil) {
 					st.BackoffUntil = &until
@@ -1573,7 +1582,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	}
 	for _, err := range checks.unanswered {
 		if errors.Is(err, core.ErrDebridThrottled) {
-			return nil, err
+			return nil, joined
 		}
 	}
 	s.emitAcquisitionFailures(ctx, rel, hash, failedAccounts)

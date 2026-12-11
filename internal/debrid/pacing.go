@@ -25,7 +25,7 @@ var defaultRDAddHoldSteps = [...]time.Duration{5 * time.Minute, 15 * time.Minute
 type accountPaces struct {
 	mu         sync.Mutex
 	accounts   map[[32]byte]*accountPacer
-	onPause    func(*accountPacer, time.Time)
+	onPause    func(*accountPacer, time.Time, bool)
 	onAddPause func()
 	share      func(int) int
 	answers    *answerStore
@@ -67,7 +67,7 @@ type accountPacer struct {
 	learned                                         *lru.Cache[answerKey, learnedAnswer]
 	acquiring                                       map[string]chan struct{}
 	api                                             APICallStats
-	onPause                                         func(*accountPacer, time.Time)
+	onPause                                         func(*accountPacer, time.Time, bool)
 	onAddPause                                      func()
 	share                                           func(int) int
 }
@@ -102,12 +102,15 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 		if err := ctx.Err(); err != nil {
 			return 0, nil, err
 		}
-		now := time.Now()
+		now := p.now()
 		waiting := p.waiting
 		if !add {
 			waiting -= p.spacingWaiters
 		}
-		if waiting > 0 || p.foreground > 0 || p.background > 0 || now.Before(p.until) {
+		if now.Before(p.until) {
+			return 0, nil, p.throttleErrorAt(p.until)
+		}
+		if waiting > 0 || p.foreground > 0 || p.background > 0 {
 			return 0, nil, core.ErrBudgetExhausted
 		}
 		p.background++
@@ -123,7 +126,7 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 		if !add {
 			waiting -= p.spacingWaiters
 		}
-		if !next.IsZero() || waiting > 0 || p.foreground > 0 || time.Now().Before(p.until) {
+		if !next.IsZero() || waiting > 0 || p.foreground > 0 || p.now().Before(p.until) {
 			return 0, nil, core.ErrBudgetExhausted
 		}
 		p.background++
@@ -142,38 +145,34 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 		if err := ctx.Err(); err != nil {
 			return 0, nil, err
 		}
-		now := time.Now()
-		next := p.until
-		if now.Before(next) && core.IsDebridFailover(ctx) {
-			return 0, nil, p.throttleError()
+		now := p.now()
+		if now.Before(p.until) {
+			return 0, nil, p.throttleErrorAt(p.until)
 		}
 		var deferred error
-		if !now.Before(next) {
-			if add && p.pacesRDAdds() {
-				deferred = core.ErrDebridAddPaced
-			}
-			var err error
-			next, err = p.reserveSlot(ctx, now, add, false)
-			if err != nil {
-				return 0, nil, err
-			}
-			if err := ctx.Err(); err != nil {
-				return 0, nil, err
-			}
-			if time.Now().Before(p.until) {
-				continue
-			}
-			if next.IsZero() {
-				p.foreground++
-				return p.generation, func() {
-					p.mu.Lock()
-					p.foreground--
-					p.mu.Unlock()
-				}, nil
-			}
+		if add && p.pacesRDAdds() {
+			deferred = core.ErrDebridAddPaced
+		}
+		next, err := p.reserveSlot(ctx, now, add, false)
+		if err != nil {
+			return 0, nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return 0, nil, err
+		}
+		if p.now().Before(p.until) {
+			continue
+		}
+		if next.IsZero() {
+			p.foreground++
+			return p.generation, func() {
+				p.mu.Lock()
+				p.foreground--
+				p.mu.Unlock()
+			}, nil
 		}
 		if deferred == nil {
-			deferred = p.throttleError()
+			deferred = p.throttleErrorAt(time.Time{})
 		}
 		if deadline, ok := core.DebridPlaybackDeadline(ctx); ok && !next.Before(deadline) {
 			return 0, nil, deferred
@@ -183,7 +182,7 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 			p.spacingWaiters++
 		}
 		p.mu.Unlock()
-		err := sleep(ctx, time.Until(next))
+		err = sleep(ctx, time.Until(next))
 		p.mu.Lock()
 		if spacingWait {
 			p.spacingWaiters--
@@ -239,10 +238,10 @@ func (p *accountPacer) configureRDAdds(spacing time.Duration, holdSteps []time.D
 	}
 }
 
-func (p *accountPacer) throttle(generation uint64, delay time.Duration) time.Time {
+func (p *accountPacer) throttle(generation uint64, delay time.Duration) (time.Time, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	now := time.Now()
+	now := p.now()
 	if generation == p.generation {
 		p.generation++
 		// Success on a read says nothing about a throttled add endpoint.
@@ -258,10 +257,11 @@ func (p *accountPacer) throttle(generation uint64, delay time.Duration) time.Tim
 	}
 	// An older in-flight request may carry a longer explicit Retry-After.
 	if next := now.Add(delay); delay > 0 && next.After(p.until) {
+		started := !now.Before(p.until)
 		p.until = next
-		return next
+		return next, started
 	}
-	return time.Time{}
+	return time.Time{}, false
 }
 
 func (p *accountPacer) applyPause(until time.Time) {
@@ -279,24 +279,20 @@ func (p *accountPacer) retryAt() time.Time {
 	return p.until
 }
 
-func (p *accountPacer) cooldownFor(ctx context.Context) error {
+func (p *accountPacer) cooldown() error {
 	until := p.retryAt()
-	if !time.Now().Before(until) {
+	if !p.now().Before(until) {
 		return nil
 	}
-	deadline, bounded := core.DebridPlaybackDeadline(ctx)
-	if core.IsDebridFailover(ctx) || bounded && !until.Before(deadline) {
-		return p.throttleError()
-	}
-	return nil
+	return p.throttleErrorAt(until)
 }
 
-func (p *accountPacer) throttleError() error {
+func (p *accountPacer) throttleErrorAt(until time.Time) error {
 	label, _ := kindLabel(p.kind)
 	if label == "" {
 		label = "The debrid provider"
 	}
-	return &core.DebridThrottleError{Provider: label}
+	return &core.DebridThrottleError{Provider: label, Until: until}
 }
 
 func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bool, request func(context.Context, apiRequest) (T, error)) (T, error) {
@@ -314,7 +310,7 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 		generation, release, err := p.reserve(ctx, add)
 		if err != nil {
 			if r.retry && errors.Is(err, core.ErrDebridAddPaced) {
-				return zero, p.throttleError() // this call already received a provider 429
+				return zero, p.throttleErrorAt(p.retryAt()) // this call already received a provider 429
 			}
 			return zero, err
 		}
@@ -329,22 +325,48 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 		if !errors.As(err, &httpLimit) {
 			p.noteLimit(false)
 		}
-		until := p.throttle(generation, delay)
+		until, started := p.throttle(generation, delay)
 		release()
 		if !until.IsZero() && p.onPause != nil {
-			p.onPause(p, until)
+			p.onPause(p, until, started)
 		}
 		if core.IndexerPurpose(ctx) == core.IndexerPurposeTest {
 			return value, err
 		}
-		if lowPriority(ctx) {
-			return zero, core.ErrBudgetExhausted
-		}
-		if r.retry || core.IsDebridFailover(ctx) {
-			return zero, p.throttleError()
-		}
-		r.retry = true
-		// A provider refusal has no admitted mutation. The next actual
-		// attempt must acquire a fresh token after the shared cooldown.
+		return zero, p.throttleErrorAt(p.retryAt())
 	}
+}
+
+// pause records an account-wide upstream refusal. Only the transition into
+// cooldown is reported to the owner. Extensions still reach cluster peers.
+func (p *accountPacer) pause(delay time.Duration) {
+	p.mu.Lock()
+	started := !p.now().Before(p.until)
+	until := p.now().Add(delay)
+	changed := until.After(p.until)
+	if changed {
+		p.until = until
+		p.generation++
+	}
+	p.mu.Unlock()
+	if changed && p.onPause != nil {
+		p.onPause(p, until, started)
+	}
+}
+
+func allAccountsCoolingDown(entries []*entry) error {
+	var first error
+	for _, e := range entries {
+		if e.api == nil {
+			return nil
+		}
+		err := e.api.cooldown()
+		if err == nil {
+			return nil
+		}
+		if first == nil || core.SourceRetryAt(err).Before(core.SourceRetryAt(first)) {
+			first = err
+		}
+	}
+	return first
 }

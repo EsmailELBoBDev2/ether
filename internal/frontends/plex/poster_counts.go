@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 

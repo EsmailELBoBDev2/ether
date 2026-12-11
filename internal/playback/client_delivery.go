@@ -50,6 +50,25 @@ func (m *Manager) clientDeliveryBudget(s *session) int {
 	return 0
 }
 
+// ClientOpeningBudgetKbps uses the same viewer, device and address that
+// produced the accepted playback observations.
+func (m *Manager) ClientOpeningBudgetKbps(ps *core.PlaySession) int {
+	observer, ok := m.deps.Resolver.(interface {
+		ClientOpeningBudgetKbps(int64, core.ClientCaps) int
+	})
+	if !ok || ps == nil {
+		return 0
+	}
+	s := m.lookup(ps.ID)
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	caps := s.caps
+	s.mu.Unlock()
+	return observer.ClientOpeningBudgetKbps(s.ident.userID, caps)
+}
+
 // AutomaticSourceMatchesPin checks a client-echoed Auto release before the
 // broker turns it into an exact source binding.
 func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Title, user *core.User, caps core.ClientCaps, releaseID string) bool {

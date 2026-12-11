@@ -1323,6 +1323,9 @@ type PlayIntent struct {
 	// plan. Lazy stream fetches, version switches, failover and every other
 	// plan leave it unset.
 	ViewerPlay bool
+	// AdaptiveHLS allows Vela to open a slow client link on a temporary
+	// encoded rendition while retaining the existing copied output.
+	AdaptiveHLS bool
 	// PlaybackInfoPlay lets a subsequent file read on this binding count
 	// as a startup attempt for Infuse. It does not change source preparation.
 	PlaybackInfoPlay bool
@@ -1395,6 +1398,9 @@ type StreamRequest struct {
 	// ReencodeVideo replaces a copied video stream with an encoded one: the
 	// client could not play the copy (a transcode rung of a replan ladder).
 	ReencodeVideo bool
+	// RestoreVideoCopy selects the copied HLS output kept beside a temporary
+	// Vela opening. The broker rechecks normal codec and policy constraints.
+	RestoreVideoCopy bool
 	// MaxHeight is a viewer's quality pick for a segmented stream: the video
 	// is encoded no taller than it. A pick of 0 lifts an earlier cap. Nil
 	// leaves the session's quality as it is.

@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/handles/capability"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/state"
+	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/braedonsaunders/ether/internal/trickplay"
 )
 
@@ -1293,6 +1294,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		// and never lifts the client's declared bitrate or resolution limits
 		// into an over-cap copy when conversion cannot be admitted.
 		planClientCap = clientCapPolicy{}
+		req.Intent.AdaptiveHLS = false
 	}
 	sourceChosenAt := b.deps.Now()
 	dec, originalChoice, err := b.admitWithClientCap(ps, &req, planClientCap, b.admitPlanDecision)
@@ -2837,15 +2839,23 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 		(req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding) || b.deps.Transcoder == nil {
 		return dec
 	}
-	budget, ok := b.deps.Playback.(interface {
+	var sourceKbps, outputKbps int
+	if budget, ok := b.deps.Playback.(interface {
 		SourceRateBudget(*core.PlaySession) (int, int)
-	})
-	if !ok {
-		return dec
+	}); ok {
+		sourceKbps, outputKbps = budget.SourceRateBudget(ps)
 	}
-	sourceKbps, outputKbps := budget.SourceRateBudget(ps)
+	clientCap, copyPeak := b.clientOpeningBudget(ps, req, dec)
+	// The encoder targets an average. Leave room inside the opening
+	// budget for its advertised HLS peak and mux overhead.
+	clientTarget := clientCap * 4 / 5
+	clientOpening := clientTarget > 0 && (outputKbps <= 0 || clientTarget < outputKbps)
+	restoreCopy := clientOpening && outputKbps <= 0
 	coldOpening := false
-	if outputKbps <= 0 && dec.Kind != core.DecisionDirectPlay {
+	if clientOpening {
+		sourceKbps, outputKbps = copyPeak, clientTarget
+		coldOpening = true
+	} else if outputKbps <= 0 && dec.Kind != core.DecisionDirectPlay {
 		if cold, ok := b.deps.Playback.(interface {
 			ColdCopyRateBudget(*core.PlaySession) (int, int)
 		}); ok {
@@ -2862,14 +2872,46 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 	segmented.Intent.Options.MaxBitrateKbps = stricterLimit(segmented.Intent.Options.MaxBitrateKbps, outputKbps)
 	encoded, encodeErr := admit(ps, &segmented)
 	if encodeErr != nil || !encoded.EncodesVideo(ps.Info) ||
-		segmented.Intent.Options.SubtitleStream != req.Intent.Options.SubtitleStream {
+		segmented.Intent.Options.SubtitleStream != req.Intent.Options.SubtitleStream ||
+		(clientOpening && transcode.HDROutput(ps.Info, dec) && !transcode.HDROutput(ps.Info, encoded)) {
 		return dec
 	}
-	if b.deps.Logger != nil {
+	if clientOpening {
+		if restoreCopy {
+			encoded.ClientOpeningCapKbps = outputKbps
+			encoded.ClientOpeningCopyKbps = copyPeak
+		}
+		if b.deps.Logger != nil {
+			b.deps.Logger.Info("starting HLS with a client delivery budget", "session", ps.ID, "copy_peak_kbps", copyPeak, "output_cap_kbps", outputKbps)
+		}
+	} else if b.deps.Logger != nil {
 		b.deps.Logger.Info("starting HLS with a source delivery budget", "session", ps.ID, "source_kbps", sourceKbps, "output_cap_kbps", outputKbps)
 	}
 	encoded.ColdSourceOpening = coldOpening
 	return encoded
+}
+
+func (b *Broker) clientOpeningBudget(ps *core.PlaySession, req frontend.PlanRequest, dec core.Decision) (int, int) {
+	video := ps.Info.Video()
+	if !req.Intent.ViewerPlay || req.Intent.Queued || !req.Intent.AdaptiveHLS || req.Intent.Position != 0 ||
+		!dec.VideoCopy || dec.Kind == core.DecisionDirectPlay || ps.Info.Estimated ||
+		video == nil || (video.Width < 3800 && video.Height < 2000) {
+		return 0, 0
+	}
+	estimate, ok := b.deps.Playback.(interface{ ClientOpeningBudgetKbps(*core.PlaySession) int })
+	if !ok {
+		return 0, 0
+	}
+	info := ps.Info
+	if info.Size > 0 && info.Duration > 0 {
+		info.BitrateKbps = max(info.BitrateKbps, int(float64(info.Size)*8/info.Duration.Seconds()/1000))
+	}
+	peak := transcode.HLSCopyPeakKbps(info, 0)
+	cap := estimate.ClientOpeningBudgetKbps(ps)
+	if cap < 1000 || peak <= cap {
+		return 0, 0
+	}
+	return min(cap, 30_000), peak
 }
 
 // clientCapLifted is req without the client's own streaming cap (bitrate and

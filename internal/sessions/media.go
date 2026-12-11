@@ -734,7 +734,7 @@ func primeOpening(req frontend.StreamRequest, s *brokerSession, hs core.HLSSessi
 	if opening, ok := hs.(interface{ PrimeOpening() }); ok {
 		go opening.PrimeOpening()
 		if s.public.Protocol == "vela" && adaptive && videoEncode {
-			return path + "?start=low"
+			return path + "?start=opening"
 		}
 	}
 	return path
@@ -1552,11 +1552,20 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 				return
 			}
 		}
-		if r.URL.Query().Get("start") == "low" && s.adaptiveHLS && len(rungs) > 1 {
+		switch start := r.URL.Query().Get("start"); {
+		case start == "low" && s.adaptiveHLS && len(rungs) > 1:
 			rungs = slices.Clone(rungs)
 			slices.SortStableFunc(rungs, func(a, b core.HLSRung) int {
 				return cmp.Compare(a.Bandwidth, b.Bandwidth)
 			})
+		case start == "opening" && s.adaptiveHLS && len(rungs) > 1:
+			opening := transcode.AdaptiveOpeningRung(rungs)
+			if idx := slices.IndexFunc(rungs, func(rung core.HLSRung) bool { return rung.ID == opening }); idx > 0 {
+				rungs = slices.Clone(rungs)
+				rung := rungs[idx]
+				copy(rungs[1:idx+1], rungs[:idx])
+				rungs[0] = rung
+			}
 		}
 	}
 	if len(rungs) == 1 && rungs[0].ID == "base" && rungs[0].DynamicRange == "dv" {

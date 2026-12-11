@@ -1108,6 +1108,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if discStart && prepareExact && chosen != nil && chosen.DiscFormat != "" {
 			prepareCtx = core.WithExactReleaseChoice(prepareCtx, chosen.Release)
 		}
+		if req.Protocol == "vela" && req.Intent.ViewerPlay && !req.Intent.Queued && b.deps.Logger != nil {
+			b.deps.Logger.DebugContext(prepareCtx, "Vela Play admission ready for source preparation",
+				"title_key", req.Item, "admission_ms", b.deps.Now().Sub(requested).Milliseconds())
+		}
 		ps, err = b.prepareSurface(prepareCtx, playback, v, req.Item, req.Caps, release, prepareExact)
 		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && !req.Intent.KeepVersion && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
 			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))
@@ -2845,7 +2849,7 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 	}); ok {
 		sourceKbps, outputKbps = budget.SourceRateBudget(ps)
 	}
-	clientCap, copyPeak := b.clientOpeningBudget(ps, req, dec)
+	clientCap, copyPeak, measuredLink := b.clientOpeningBudget(ps, req, dec)
 	// The encoder targets an average. Leave room inside the opening
 	// budget for its advertised HLS peak and mux overhead.
 	clientTarget := clientCap * 4 / 5
@@ -2882,7 +2886,7 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 			encoded.ClientOpeningCopyKbps = copyPeak
 		}
 		if b.deps.Logger != nil {
-			b.deps.Logger.Info("starting HLS with a client delivery budget", "session", ps.ID, "copy_peak_kbps", copyPeak, "output_cap_kbps", outputKbps)
+			b.deps.Logger.Info("starting HLS with a client delivery budget", "session", ps.ID, "copy_peak_kbps", copyPeak, "output_cap_kbps", outputKbps, "measured_link", measuredLink)
 		}
 	} else if b.deps.Logger != nil {
 		b.deps.Logger.Info("starting HLS with a source delivery budget", "session", ps.ID, "source_kbps", sourceKbps, "output_cap_kbps", outputKbps)
@@ -2891,27 +2895,32 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 	return encoded
 }
 
-func (b *Broker) clientOpeningBudget(ps *core.PlaySession, req frontend.PlanRequest, dec core.Decision) (int, int) {
+func (b *Broker) clientOpeningBudget(ps *core.PlaySession, req frontend.PlanRequest, dec core.Decision) (capKbps, peakKbps int, measured bool) {
 	video := ps.Info.Video()
 	if !req.Intent.ViewerPlay || req.Intent.Queued || !req.Intent.AdaptiveHLS || req.Intent.Position != 0 ||
 		!dec.VideoCopy || dec.Kind == core.DecisionDirectPlay || ps.Info.Estimated ||
 		video == nil || (video.Width < 3800 && video.Height < 2000) {
-		return 0, 0
-	}
-	estimate, ok := b.deps.Playback.(interface{ ClientOpeningBudgetKbps(*core.PlaySession) int })
-	if !ok {
-		return 0, 0
+		return 0, 0, false
 	}
 	info := ps.Info
 	if info.Size > 0 && info.Duration > 0 {
 		info.BitrateKbps = max(info.BitrateKbps, int(float64(info.Size)*8/info.Duration.Seconds()/1000))
 	}
 	peak := transcode.HLSCopyPeakKbps(info, 0)
-	cap := estimate.ClientOpeningBudgetKbps(ps)
-	if cap < 1000 || peak <= cap {
-		return 0, 0
+	const maxOpeningKbps = 30_000
+	cap := maxOpeningKbps
+	if estimate, ok := b.deps.Playback.(interface{ ClientOpeningBudgetKbps(*core.PlaySession) int }); ok {
+		if link := estimate.ClientOpeningBudgetKbps(ps); link >= 1000 {
+			cap, measured = link, true
+		}
 	}
-	return min(cap, 30_000), peak
+	// The opening runs before this play can report goodput. With no recent
+	// sample, compare the copy peak with the normal UHD opening ceiling.
+	// Provider throughput and the file's average cannot establish link fit.
+	if peak <= cap {
+		return 0, 0, measured
+	}
+	return min(cap, maxOpeningKbps), peak, measured
 }
 
 // clientCapLifted is req without the client's own streaming cap (bitrate and

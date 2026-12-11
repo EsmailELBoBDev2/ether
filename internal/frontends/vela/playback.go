@@ -171,6 +171,7 @@ type playbackRequest struct {
 }
 
 func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
+	handlerAt := i.serverNow()
 	v, token, e := i.viewer(r)
 	if e != nil {
 		fail(w, e, r)
@@ -327,6 +328,15 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// POST /playback is Vela's start request: the viewer pressed Play.
+	if item != 0 && !b.Queued {
+		received, _ := r.Context().Value(requestReceivedKey{}).(time.Time)
+		if !received.IsZero() {
+			now := i.serverNow()
+			slog.DebugContext(r.Context(), "Vela Play request ready for admission", "title_key", item,
+				"request_to_handler_ms", handlerAt.Sub(received).Milliseconds(),
+				"handler_to_admission_ms", now.Sub(handlerAt).Milliseconds())
+		}
+	}
 	plan, e := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Protocol: "vela", Viewer: v, Device: requestDevice(r), Item: item, Channel: b.ChannelID, Multiview: mvTarget, Version: b.VersionID, Caps: declared.Client, Intent: frontend.PlayIntent{Options: options, AudioSet: audioSet, SubtitleSet: subtitleSet, Position: pos, ExactVersion: b.VersionID != "", AllowVersionFallback: true, KeepVersion: b.VersionID != "", AllowTranscoding: b.AllowTranscode, DeclaredCaps: true, OriginalPlayback: b.Client.OriginalPlayback, Queued: b.Queued && b.TitleID != "", ViewerPlay: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS}})
 	if e != nil {
 		e = i.host.UnreleasedPlaybackError(r.Context(), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: item}, i.serverNow(), e)

@@ -11,8 +11,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/identity/grantsurface"
+	"github.com/braedonsaunders/ether/internal/plugins/signinwire"
 	"github.com/braedonsaunders/ether/internal/store"
-	sdk "github.com/braedonsaunders/ether/sdk/go"
 )
 
 const (
@@ -23,8 +23,8 @@ const (
 
 type SignInBackend interface {
 	SignInEnabled(context.Context, string) (bool, error)
-	VerifySignIn(context.Context, string, string, string) (sdk.SignInIdentity, error)
-	LookupSignIn(context.Context, string, string) (sdk.SignInIdentity, error)
+	VerifySignIn(context.Context, string, string, string) (signinwire.SignInIdentity, error)
+	LookupSignIn(context.Context, string, string) (signinwire.SignInIdentity, error)
 }
 
 type SignInProviders struct {
@@ -113,7 +113,7 @@ func findProvider(providers []config.SignInProvider, id string) config.SignInPro
 	return config.SignInProvider{}
 }
 
-func matchGroup(provider config.SignInProvider, account sdk.SignInIdentity) config.SignInGroup {
+func matchGroup(provider config.SignInProvider, account signinwire.SignInIdentity) config.SignInGroup {
 	if account.Active {
 		for _, rule := range provider.Groups {
 			key := strings.TrimSpace(rule.Group)
@@ -150,7 +150,7 @@ func (p *SignInProviders) recheck(ctx context.Context, viewer int64, force bool)
 	}
 	id := strings.TrimPrefix(key, providerPrefix)
 	provider := findProvider(p.config(), id)
-	account := sdk.SignInIdentity{ExternalID: externalID}
+	account := signinwire.SignInIdentity{ExternalID: externalID}
 	age := time.Since(time.Unix(checked, 0))
 	manager := p.manager()
 	if provider.PluginID != "" && len(provider.Groups) != 0 {
@@ -185,7 +185,7 @@ func (p *SignInProviders) recheck(ctx context.Context, viewer int64, force bool)
 	return err
 }
 
-func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvider, account sdk.SignInIdentity, username string) (int64, int64, error) {
+func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvider, account signinwire.SignInIdentity, username string) (int64, int64, error) {
 	rule := matchGroup(provider, account)
 	key := providerPrefix + provider.PluginID
 	now := time.Now().Unix()
@@ -285,7 +285,7 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 	return viewer, link, nil
 }
 
-func applyProviderAccess(ctx context.Context, tx *sql.Tx, viewer, link int64, rule config.SignInGroup, account sdk.SignInIdentity, username string, now int64) (int, error) {
+func applyProviderAccess(ctx context.Context, tx *sql.Tx, viewer, link int64, rule config.SignInGroup, account signinwire.SignInIdentity, username string, now int64) (int, error) {
 	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET username=COALESCE(NULLIF(?,''),username),
 		title=COALESCE(NULLIF(?,''),title),email=?,active=owner_enabled,
 		(restricted,stream_limit,max_content_rating,allowed_libraries)=(SELECT restricted,stream_limit,max_content_rating,

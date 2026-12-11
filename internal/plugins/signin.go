@@ -8,8 +8,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-
-	sdk "github.com/braedonsaunders/ether/sdk/go"
+	"github.com/braedonsaunders/ether/internal/plugins/signinwire"
 )
 
 const signInPrefix = "/ether/sign-in/"
@@ -18,14 +17,14 @@ type signInCallKey struct{}
 
 var ErrSignInUnavailable = frontend.ErrIdentityUnavailable
 
-type SignInIdentity = sdk.SignInIdentity
+type SignInIdentity = signinwire.SignInIdentity
 
 func (m *Manager) VerifySignIn(ctx context.Context, pluginID, username, password string) (SignInIdentity, error) {
-	return m.signIn(ctx, pluginID, "verify", sdk.SignInVerifyRequest{Username: username, Password: password})
+	return m.signIn(ctx, pluginID, "verify", signinwire.SignInVerifyRequest{Username: username, Password: password})
 }
 
 func (m *Manager) LookupSignIn(ctx context.Context, pluginID, externalID string) (SignInIdentity, error) {
-	return m.signIn(ctx, pluginID, "lookup", sdk.SignInLookupRequest{ExternalID: externalID})
+	return m.signIn(ctx, pluginID, "lookup", signinwire.SignInLookupRequest{ExternalID: externalID})
 }
 
 func (m *Manager) signIn(ctx context.Context, pluginID, route string, input any) (SignInIdentity, error) {

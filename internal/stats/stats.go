@@ -267,7 +267,7 @@ func (s *Service) ObservePlayback(ev playback.Event) {
 	}
 	var err error
 	if ev.Kind == "refusal" {
-		err = s.writeAttempt(ctx, ev.Session, ev.Error, true)
+		err = s.recordRefusal(ctx, *ev.Session, ev.At, ev.Error)
 	} else {
 		err = s.Record(ctx, ev.Session, ended, ev.Error)
 	}
@@ -292,11 +292,15 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 	}
 	problem = clampTimelineText(problem)
 	if p.Experience != nil && p.Experience.AttemptMS != nil {
-		return s.writeAttempt(ctx, p, problem, false)
+		return s.writeAttempt(ctx, p, problem)
 	}
+	return s.recordViewing(ctx, p, s.opts.Now().UTC(), ended, problem, false)
+}
+
+func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at time.Time, ended bool, problem string, refusal bool) error {
 	release := liveRelease(p)
 	s.vmu.Lock()
-	r, rowID, ok := s.viewings.observe(*p, s.opts.Now().UTC(), ended, problem)
+	r, rowID, ok := s.viewings.observe(*p, at, ended, problem, refusal)
 	if rowID != "" && rowID != p.ID {
 		s.aliasTimelineSession(p.ID, rowID)
 	}
@@ -428,7 +432,7 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO stats_plays(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,bytes,watched_ms,completed,duration_ms,failovers,error,node_id,`+
 		`measured,played,pictured,ttff_ms,start_failed,buffer_events,buffer_ms,down_failovers,source_kbps,uhd,hdr,remote,origin,release_name,reason_kind,reason_detail,quality_fallback,client_ip,audio_copy,product,device_match,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,chapter_count,model,source_indexer,client_protocol) `+
 		`VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,title=excluded.title,platform=excluded.platform,device=excluded.device,decision=excluded.decision,updated=excluded.updated,`+
-		`ended=excluded.ended,product=CASE WHEN excluded.product='' THEN stats_plays.product ELSE excluded.product END,device_match=CASE WHEN excluded.device_match='' THEN stats_plays.device_match ELSE excluded.device_match END,`+
+		`ended=excluded.ended,started=CASE WHEN stats_plays.attempt_ms IS NULL THEN stats_plays.started ELSE excluded.started END,attempt_ms=NULL,product=CASE WHEN excluded.product='' THEN stats_plays.product ELSE excluded.product END,device_match=CASE WHEN excluded.device_match='' THEN stats_plays.device_match ELSE excluded.device_match END,`+
 		`model=CASE WHEN excluded.model='' THEN stats_plays.model ELSE excluded.model END,`+
 		`client_protocol=COALESCE(NULLIF(excluded.client_protocol,''),stats_plays.client_protocol),`+
 		`bytes=CASE WHEN excluded.bytes>stats_plays.bytes THEN excluded.bytes ELSE stats_plays.bytes END,`+

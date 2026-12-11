@@ -310,3 +310,46 @@ func TestAdmissionFailuresAppearInActivityWithoutAPlaybackSession(t *testing.T) 
 		}
 	}
 }
+
+func TestRefusalAndFailedSessionShareHistoryEntry(t *testing.T) {
+	for _, refusalFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refusal-first-%t", refusalFirst), func(t *testing.T) {
+			db := store.OpenTest(t)
+			now := time.Date(2026, 12, 10, 20, 27, 50, 0, time.UTC)
+			ctx := t.Context()
+			svc := New(db, Options{Now: func() time.Time { return now }})
+			defer svc.Close(ctx)
+			const reason = "No release matched this viewer's quality profile (4K)"
+			play := core.PlaySession{
+				ID: "failed-session", UserID: 7, Key: core.EpisodeKey(8892, 20, 38), TitleName: "Show - S20E38 - Ambag",
+				Client:     core.ClientCaps{ClientID: "browser", Protocol: "plex"},
+				StartedAt:  now,
+				Experience: &core.PlayExperience{Requested: true, RequestedAt: now, StartTime: -1, StartFailure: reason},
+			}
+			refusal := play
+			refusal.ID, refusal.TitleName = "refusal", "Ambag"
+			refusal.StartedAt = now.Add(10 * time.Second)
+			at := now.Add(21 * time.Second)
+			elapsed := at.Sub(refusal.StartedAt).Milliseconds()
+			refusal.Experience = &core.PlayExperience{AttemptMS: &elapsed, StartFailure: reason}
+			recordRefusal := func() {
+				t.Helper()
+				if err := svc.recordRefusal(ctx, refusal, at, reason); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if refusalFirst {
+				recordRefusal()
+			}
+			now = now.Add(14 * time.Second)
+			if err := svc.Record(ctx, &play, true, reason); err != nil {
+				t.Fatal(err)
+			}
+			recordRefusal()
+			rows, err := svc.History(ctx, now.Add(-time.Minute), now.Add(time.Minute), 7, 10)
+			if err != nil || len(rows) != 1 || !rows[0].FailedStart || rows[0].Title != play.TitleName || rows[0].Error != reason {
+				t.Fatalf("history=%+v, err=%v", rows, err)
+			}
+		})
+	}
+}

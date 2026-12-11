@@ -232,10 +232,11 @@ type Service struct {
 	log  *slog.Logger
 	now  func() time.Time
 
-	mu      sync.Mutex
-	mutes   map[string]bool
-	pending map[string][]time.Time
-	focus   map[string]focusState
+	mu           sync.Mutex
+	mutes        map[string]bool
+	pending      map[string][]time.Time
+	playFailures map[string]Occurrence
+	focus        map[string]focusState
 
 	badge   atomic.Pointer[Badge]
 	badgeAt atomic.Int64
@@ -264,7 +265,7 @@ func New(opts Options) *Service {
 	}
 	s := &Service{
 		opts: opts, db: opts.DB, log: opts.Logger, now: opts.Now,
-		mutes: map[string]bool{}, pending: map[string][]time.Time{}, focus: map[string]focusState{},
+		mutes: map[string]bool{}, pending: map[string][]time.Time{}, playFailures: map[string]Occurrence{}, focus: map[string]focusState{},
 		snapshots: make(chan snapshotJob, 64),
 	}
 	s.badge.Store(&Badge{})

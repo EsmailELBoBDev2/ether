@@ -78,7 +78,7 @@ func (s *Service) housekeeping(ctx context.Context) {
 	s.loadMutes(ctx)
 	if s.opts.RunMarker != "" {
 		if _, err := os.Stat(s.opts.RunMarker); err == nil {
-			s.Report(ctx, crashOccurrence("the previous run ended without a clean stop", ""))
+			s.log.Warn("previous Ether run did not leave a clean shutdown marker; the cause is unknown")
 		}
 		if err := os.WriteFile(s.opts.RunMarker, []byte(s.now().UTC().Format(time.RFC3339)), 0o600); err != nil {
 			s.log.Debug("problems: run marker not written", "err", err)
@@ -170,14 +170,15 @@ func (s *Service) HandleEvent(ctx context.Context, ev events.Envelope) {
 	if !ok {
 		return
 	}
-	if ev.Type == events.EventPlaybackSessionFailed {
-		defer s.fileUnderCause(ctx, p, o, ev.OccurredAt)
-	}
 	o.At = ev.OccurredAt
 	if o.Detail == nil {
 		o.Detail = map[string]string{}
 	}
 	o.Detail["event"] = ev.Type
+	if ev.Type == events.EventPlaybackSessionFailed {
+		s.reportPlayFailure(ctx, p, o)
+		return
+	}
 	if rl.threshold > 1 {
 		n, ok := s.countTowards(key(o.Type, o.Subject.ID), o.At, rl.threshold, rl.window)
 		if !ok {

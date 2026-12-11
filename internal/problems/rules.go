@@ -164,15 +164,15 @@ var rules = map[string]rule{
 			Facts:     map[string]string{"reason": p.firstOf("reason", "error")},
 			Correlate: []string{p.str("sessionId"), p.str("playId"), p.str("titleKey"), p.str("indexer")},
 		}
-		if p.str("sessionId") == "" && p.str("playId") == "" {
-			// "Never started" in Activity › History.
+		if p.str("pictured") != "true" {
 			o.Type = TypePlaybackNeverStarted
-			o.attemptID = cmp.Or(ev.Meta.PlaybackAttemptID, ev.ID)
+			o.attemptID = "start:" + cmp.Or(ev.Meta.PlaybackAttemptID, p.firstOf("playId", "sessionId"), ev.ID)
+		} else {
+			o.attemptID = "stop:" + cmp.Or(p.firstOf("playId", "sessionId"), ev.ID)
 		}
-		o.Subject = deviceSubject(dev)
-		o.Text = fmt.Sprintf("%s couldn't play %s: %s", o.Subject.Name, titleName(o.Title), cmp.Or(p.str("reason"), "the stream stopped"))
+		o.Text = fmt.Sprintf("%s couldn't play %s: %s", deviceSubject(dev).Name, titleName(o.Title), cmp.Or(p.str("reason"), "the stream stopped"))
 		if o.Type == TypePlaybackNeverStarted {
-			o.Text = fmt.Sprintf("%s couldn't start %s: %s", o.Subject.Name, titleName(o.Title), cmp.Or(p.str("reason"), "it never began playing"))
+			o.Text = fmt.Sprintf("%s couldn't start %s: %s", deviceSubject(dev).Name, titleName(o.Title), cmp.Or(p.str("reason"), "it never began playing"))
 		}
 		if o.Title != nil {
 			o.Scopes = []string{"title:" + p.str("titleKey")}

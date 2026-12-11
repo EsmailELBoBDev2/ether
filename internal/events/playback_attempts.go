@@ -38,7 +38,7 @@ func (b *Bus) markPlaybackAttempt(ev *Envelope) {
 	switch ev.Type {
 	case EventPlaybackSessionFailed:
 		p, err := DecodePayload[PlaybackSessionFailedPayload](*ev)
-		if err != nil || p.SessionID != "" || p.PlayID != "" || ev.Meta.PlaybackAttemptID != "" {
+		if err != nil || p.Pictured || ev.Meta.PlaybackAttemptID != "" {
 			return
 		}
 		play = p.PlaybackSessionContext

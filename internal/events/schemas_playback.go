@@ -172,6 +172,7 @@ type PlaybackSessionCompletedPayload struct {
 
 // PlaybackSessionFailedPayload is emitted when playback fails to start or continue.
 type PlaybackSessionFailedPayload struct {
+	Pictured      bool   `json:"pictured,omitempty" event:"label=Playback showed a picture"`
 	RequestedAtMS int64  `json:"requestedAtMs,omitempty" event:"label=Playback requested at;unit=ms"`
 	ReasonCode    string `json:"reasonCode,omitempty" event:"label=Reason code;example=unreleased"`
 	Reason        string `json:"reason,omitempty" event:"label=Reason;example=not released until 12 Dec 2026"`

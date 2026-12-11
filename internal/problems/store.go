@@ -72,6 +72,21 @@ CREATE TABLE problem_scopes (
 );
 CREATE INDEX problem_scopes_problem ON problem_scopes(problem_id);
 `)
+	store.Register("problems", 4, `
+UPDATE problems SET status='resolved', resolved_by='consolidated', resolved_at=last_seen
+WHERE status='open' AND type IN (
+ 'playback.never_started', 'playback.failed', 'playback.releases_rejected', 'playback.failover',
+ 'playback.admission_denied', 'provider.saturated', 'provider.throttled', 'indexer.failing',
+ 'indexer.rate_limited', 'plugin.job', 'library.metadata', 'livetv.source_degraded', 'cache.full'
+);
+UPDATE problems SET status='resolved', resolved_by='consolidated', resolved_at=last_seen
+WHERE status='open' AND type='provider.debrid_failed' AND subject_kind='provider' AND subject_id='A provider';
+UPDATE problems SET status='resolved', resolved_by='consolidated', resolved_at=last_seen
+WHERE status='open' AND type='server.crashed' AND facts NOT LIKE '%watchdog%'
+AND EXISTS (SELECT 1 FROM problem_timeline WHERE problem_id=problems.id AND detail LIKE '%the previous run ended without a clean stop%')
+AND NOT EXISTS (SELECT 1 FROM problem_timeline WHERE problem_id=problems.id AND kind='occurrence' AND detail NOT LIKE '%the previous run ended without a clean stop%');
+CREATE INDEX problems_open_cause ON problems(type, status, last_seen);
+`)
 }
 
 // ErrNotFound is returned for an unknown problem id.

@@ -462,18 +462,19 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 	movieGUID := ids.RatingKeyGUID(movieKey)
 	hAuto := "11111111-1111-4111-8111-111111111111"
 	hAlt := "22222222-2222-4222-8222-222222222222"
-	hSlow := "33333333-3333-4333-8333-333333333333"
+	slotSlow := frontend.VersionSelectorPrefix + "slow"
 	hPlayingAuto := "55555555-5555-4555-8555-555555555555"
 	hPlayingSlow := "44444444-4444-4444-8444-444444444444"
+	hReplacement := "66666666-6666-4666-8666-666666666666"
 
 	editions := &versionsEditionsFake{
 		slots: []frontend.ReleaseVariant{
 			{ID: frontend.KindAutoVersionID, Auto: true, Availability: frontend.VersionInstant, Release: frontend.Release{ID: "rel-dv-remux", Info: frontend.ReleaseInfo{Height: 2160, Source: frontend.Source("remux"), DolbyVision: true}}},
 			{ID: "slot:alt1", Availability: frontend.VersionCached, Release: frontend.Release{ID: "rel-1080p-webdl", Info: frontend.ReleaseInfo{Height: 1080, Source: frontend.Source("webdl")}}},
-			{ID: "slot:slow", Availability: frontend.VersionFetch, Release: frontend.Release{ID: "rel-slow", Info: frontend.ReleaseInfo{Height: 2160, Source: frontend.Source("bluray")}}},
+			{ID: slotSlow, Availability: frontend.VersionFetch, Release: frontend.Release{ID: "rel-slow", Info: frontend.ReleaseInfo{Height: 2160, Source: frontend.Source("bluray")}}},
 		},
 	}
-	handles := &versionsHandlesFake{item: movieKey, toUUID: map[string]string{frontend.KindAutoVersionID: hAuto, "slot:alt1": hAlt, "slot:slow": hSlow, "rel-slow": hPlayingSlow, "rel-dv-remux": hPlayingAuto}}
+	handles := &versionsHandlesFake{item: movieKey, toUUID: map[string]string{frontend.KindAutoVersionID: hAuto, "slot:alt1": hAlt, "rel-slow": hPlayingSlow, "rel-new": hReplacement, "rel-dv-remux": hPlayingAuto}}
 	sess := &versionsSessionsFake{}
 	handler := mountVersionsVela(t, movieKey, editions, handles, sess)
 
@@ -506,12 +507,19 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 		t.Fatalf("playResp = %+v", playResp)
 	}
 
+	menuPath := "/vela/v0/titles/" + movieGUID + "/versions"
+	menu := httptest.NewRecorder()
+	handler.ServeHTTP(menu, velaReq("GET", menuPath, ""))
+	if menu.Code != 200 || !strings.Contains(menu.Body.String(), `"id":"`+hPlayingSlow+`"`) {
+		t.Fatalf("switchable slot did not advertise its release's handle: %d %s", menu.Code, menu.Body.String())
+	}
+
 	// 3. In-session version switch to slow/fetching version returns 503 source/version_preparing
 	// with Retry-After, leaves active session untouched, and does NOT persist 503 replay!
 	preparing := true
 	retiring := false
 	sess.switchFunc = func(_ context.Context, _ frontend.SessionAccess, id, ver string, pos time.Duration) (frontend.PlayPlan, error) {
-		if ver == hSlow && preparing {
+		if ver == hPlayingSlow && preparing {
 			return frontend.PlayPlan{}, &frontend.PreparingError{RetryAfter: 5 * time.Second}
 		}
 		if retiring {
@@ -527,7 +535,7 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 			ReleaseID:     "rel-slow",
 		}, nil
 	}
-	cmdBody := `{"idempotencyKey":"switch-slow","kind":"version","versionId":"` + hSlow + `","sourceGeneration":1,"seekGeneration":1}`
+	cmdBody := `{"idempotencyKey":"switch-slow","kind":"version","versionId":"` + hPlayingSlow + `","sourceGeneration":1,"seekGeneration":1}`
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, velaReq("POST", "/vela/v0/sessions/"+playResp.SessionID+"/commands", cmdBody))
 	if w.Code != 503 || w.Header().Get("Retry-After") != "5" || !strings.Contains(w.Body.String(), `"version_preparing"`) {
@@ -538,6 +546,16 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 	handler.ServeHTTP(wSnap, velaReq("GET", "/vela/v0/sessions/"+playResp.SessionID, ""))
 	if wSnap.Code != 200 || !strings.Contains(wSnap.Body.String(), `"selectedVersionId":"`+hPlayingAuto+`"`) || !strings.Contains(wSnap.Body.String(), `"sourceGeneration":1`) {
 		t.Fatalf("snapshot disturbed after 503: %d %s", wSnap.Code, wSnap.Body.String())
+	}
+
+	editions.mu.Lock()
+	editions.slots[2].Release.ID = "rel-new"
+	editions.mu.Unlock()
+	menu = httptest.NewRecorder()
+	handler.ServeHTTP(menu, velaReq("GET", menuPath, ""))
+	if menu.Code != 200 || !strings.Contains(menu.Body.String(), `"id":"`+hReplacement+`"`) ||
+		strings.Contains(menu.Body.String(), `"id":"`+hPlayingSlow+`"`) {
+		t.Fatalf("refreshed slot did not get a different handle: %d %s", menu.Code, menu.Body.String())
 	}
 
 	preparing = false

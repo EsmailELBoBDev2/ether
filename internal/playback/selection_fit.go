@@ -136,6 +136,7 @@ func (m *Manager) promotePreparedLocked(id, variantID identity, prep *session, r
 	prep.alias, prep.hasAlias = id, true
 	prep.mu.Lock()
 	prep.preparedOnly = false
+	prep.switchFrom = ""
 	prep.mu.Unlock()
 	if !replaceOtherTitles {
 		return replaced

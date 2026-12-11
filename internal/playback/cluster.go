@@ -204,6 +204,9 @@ func pendingID(node string, id identity) string {
 	if id.replacement {
 		base += "/replacement"
 	}
+	if id.versionHandover {
+		base += "/version-handover"
+	}
 	if id.variant != "" || id.exact {
 		hash := sha256.Sum256([]byte(fmt.Sprintf("%t:%s", id.exact, id.variant)))
 		return fmt.Sprintf("%s/%x", base, hash)

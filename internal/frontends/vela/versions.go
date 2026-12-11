@@ -655,6 +655,14 @@ func (i *instance) refreshVersionHealthLocked(s *playSession) {
 }
 
 func variantSelectorID(v frontend.ReleaseVariant) string {
+	// A populated slot can change release between menu projections. Its
+	// handle must name the release the viewer saw. Cold slots keep their
+	// discovery handle until there is a release to list.
+	if !v.Auto && frontend.IsExplicitVersionSlotSelector(v.ID) {
+		if release := frontend.ExactVersionRelease(v.ID, v); release != "" {
+			return release
+		}
+	}
 	if v.ID != "" {
 		return v.ID
 	}

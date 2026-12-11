@@ -1077,6 +1077,11 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	picked := prefer
 	offer := core.PlaybackVersionOfferDetails(ctx, prefer)
 	offerID := offer.Release.ID
+	if reuseID != "" && exact && offer.ExactChoice {
+		// The concrete target is already part of the switch identity.
+		// Newly indexed facts about it must not start a second flight.
+		offerID = ""
+	}
 	arrived, play := m.now(), !deferSupersession || playRequested
 	recordRefusal := play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)
 	// A new Auto start must revisit local files after a passive preparation
@@ -1179,7 +1184,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				s.setNoVideoTranscode(caps.NoVideoTranscode)
 				s.notePickedSlot(ctx, prefer)
 				now := m.now()
-				if !m.sessionCountsForLimit(s, now) {
+				if reuseID == "" && !m.sessionCountsForLimit(s, now) {
 					cfg := m.config()
 					userLimit := UserStreamLimit(cfg, user)
 					serverLimit := cfg.Server.MaxStreams
@@ -1592,17 +1597,25 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	}
 	sources := f.sources
 	log := m.log.With("user", userLabel(user), "client", caps.ClientID, "key", id.key)
-	if err := m.reserve(ctx, user, caps, id); err != nil {
-		log.Info("stream limit", "err", err)
-		return nil, err
+	reserved := reuseID == ""
+	if reserved {
+		if err := m.reserve(ctx, user, caps, id); err != nil {
+			log.Info("stream limit", "err", err)
+			return nil, err
+		}
+	} else {
+		m.mu.Lock()
+		err := m.checkVersionSwitchLocked(reuseID, id)
+		m.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		m.cancelVersionProbes()
 	}
 	registered := false
 	defer func() {
-		if !registered {
-			m.mu.Lock()
-			m.unreserveLocked(id)
-			m.mu.Unlock()
-			m.reg.poke()
+		if reserved && !registered {
+			m.releaseReservation(id)
 		}
 	}()
 
@@ -1653,6 +1666,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		}
 	}()
 	s.preparedOnly = deferSupersession
+	s.switchFrom = reuseID
 	s.checkedLocalFiles = !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 	s.prefer = prefer
 	s.offer = core.PlaybackVersionOfferDetails(ctx, prefer)
@@ -1673,13 +1687,15 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	openStart := time.Now()
 	var g *generation
 	var err error
-	var releaseClaim func()
+	releaseClaim := func() {}
 	admit := func(g *generation) error {
 		if reuseID != "" {
 			if active := m.matchVersionSwitchSource(s, g, reuseID); active != nil {
 				f.reused = active
-				return nil
 			}
+			// A source being prepared for an existing player is not a
+			// viewing unit. Claim capacity when the broker admits it.
+			return nil
 		}
 		var err error
 		releaseClaim, err = m.claimUsenetStream(ctx, s, g)
@@ -1747,6 +1763,14 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		m.unpinLive(g.releaseID())
 		return nil, errors.New("playback: shutting down")
 	}
+	if reuseID != "" {
+		if err := m.checkVersionSwitchLocked(reuseID, id); err != nil {
+			m.mu.Unlock()
+			m.dropGeneration(g)
+			m.unpinLive(g.releaseID())
+			return nil, err
+		}
+	}
 	// Distinct picked-release flights can race to register the same
 	// user/client/title. Keep the first completed session and discard the
 	// losing source instead of overwriting byIdent and leaking a live stream.
@@ -1773,7 +1797,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 			replaced = append(replaced, o.id)
 		}
 	}
-	m.unreserveLocked(id)
+	if reserved {
+		m.unreserveLocked(id)
+	}
 	registered = true
 	m.sessions[s.id] = s
 	m.byIdent[id] = s
@@ -1881,6 +1907,7 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 		in.AbandonedAfter = prerollHandoffWindow
 	}
 	encodedOutput := s.encodedOutput
+	staged := s.switchFrom != ""
 	s.mu.Unlock()
 	hasEncoder := false
 	if m.deps.HLSLookup != nil {
@@ -1911,7 +1938,12 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 			in.ViewerState = ""
 		}
 	}
-	return sourceLiveness(s, core.EvaluateSessionLiveness(in, now), now)
+	l := core.EvaluateSessionLiveness(in, now)
+	if staged && l.State == core.SessionLivenessStarting {
+		l.State = core.SessionLivenessIdle
+		return l
+	}
+	return sourceLiveness(s, l, now)
 }
 
 // sessionCountsForLimit reports whether s occupies a stream-limit slot under
@@ -2172,6 +2204,9 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 	m.mu.Unlock()
 	changed := s.preparedOnly != prepared
 	s.preparedOnly = prepared
+	if !prepared {
+		s.switchFrom = ""
+	}
 	if prepared {
 		s.addonPlay.Cancel()
 		s.stoppedBySurface = true

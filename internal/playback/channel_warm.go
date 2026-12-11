@@ -3,6 +3,8 @@ package playback
 import (
 	"context"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // Called under Manager.mu. Rolling joins reuse saved resolution/probe/index
@@ -25,7 +27,7 @@ func (m *Manager) scheduleChannelWindowLocked(e *warmEntry, at time.Duration) bo
 	m.channelWarmActive++
 	m.wg.Add(1)
 	res := *e.res
-	ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(core.WithUnattendedSearch(m.ctx), 15*time.Second)
 	e.windowCancel = cancel
 	go func() {
 		defer m.wg.Done()

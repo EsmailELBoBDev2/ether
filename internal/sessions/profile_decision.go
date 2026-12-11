@@ -144,6 +144,9 @@ func profileEqualsAny(value, want string) bool {
 }
 
 func profileName(s string) string {
+	if core.IsEAC3(s) {
+		return "eac3"
+	}
 	s = strings.ToLower(strings.TrimSpace(s))
 	if strings.HasPrefix(s, "pcm_") {
 		return "pcm"
@@ -165,8 +168,6 @@ func profileName(s string) string {
 		return "aac"
 	case "ac-3":
 		return "ac3"
-	case "ec3", "e-ac3":
-		return "eac3"
 	case "dca":
 		return "dts"
 	case "mlp":

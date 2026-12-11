@@ -156,6 +156,10 @@ func FilterOutSurroundAudio(codecs []string) []string {
 	return core.FilterOutSurroundAudio(codecs)
 }
 
+func IsEAC3(codec string) bool {
+	return core.IsEAC3(codec)
+}
+
 // NewHubContext derives the request context for a hubs call.
 func NewHubContext(now time.Time, product, platform, device string) HubContext {
 	return core.NewHubContext(now, product, platform, device)

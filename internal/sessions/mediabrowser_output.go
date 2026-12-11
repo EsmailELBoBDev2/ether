@@ -70,20 +70,39 @@ func (b *Broker) mediaBrowserFallback(ps *core.PlaySession, caps core.ClientCaps
 			return profileName(container) != "mp4" && profileName(container) != transcode.ContainerMPEGTS
 		})
 	}
-	d := b.deps.Transcoder.Decide(ps.Info, caps, opts)
-	if d.VideoCodec != "h264" && !d.VideoCopy && len(caps.TranscodeVideoCodecs) > 1 {
-		caps.TranscodeVideoCodecs = caps.TranscodeVideoCodecs[:1]
-		d = b.deps.Transcoder.Decide(ps.Info, caps, opts)
+	decide := func(caps core.ClientCaps) (core.Decision, bool) {
+		d := b.deps.Transcoder.Decide(ps.Info, caps, opts)
+		if d.VideoCodec != "h264" && !d.VideoCopy && len(caps.TranscodeVideoCodecs) > 1 {
+			caps.TranscodeVideoCodecs = caps.TranscodeVideoCodecs[:1]
+			d = b.deps.Transcoder.Decide(ps.Info, caps, opts)
+		}
+		if d.Kind == "" || d.Kind == core.DecisionDirectPlay || (d.VideoCodec != "h264" && !(d.VideoCopy && d.VideoCodec == "hevc")) ||
+			(d.AudioCodec != "" && !slices.Contains(caps.TranscodeAudioCodecs, d.AudioCodec)) ||
+			(d.Container != transcode.ContainerFMP4 && (delivery != "hls" || d.Container != transcode.ContainerMPEGTS)) ||
+			(caps.NoVideoTranscode && decisionEncodesVideo(d, ps.Info)) ||
+			(allow != nil && !*allow && decisionEncodes(d, ps.Info)) ||
+			(d.Kind == core.DecisionRemux && !opts.DirectStream) {
+			return d, false
+		}
+		return constrainedH264(d, ps.Info, caps, b.h264EncoderVerified())
 	}
-	if d.Kind == "" || d.Kind == core.DecisionDirectPlay || (d.VideoCodec != "h264" && !(d.VideoCopy && d.VideoCodec == "hevc")) ||
-		(d.AudioCodec != "" && !slices.Contains(caps.TranscodeAudioCodecs, d.AudioCodec)) ||
-		(d.Container != transcode.ContainerFMP4 && (delivery != "hls" || d.Container != transcode.ContainerMPEGTS)) ||
-		(caps.NoVideoTranscode && decisionEncodesVideo(d, ps.Info)) ||
-		(allow != nil && !*allow && decisionEncodes(d, ps.Info)) ||
-		(d.Kind == core.DecisionRemux && !opts.DirectStream) {
-		return d, false
+	if profile := caps.Profiles; profile != nil && !caps.ConvertSurroundAudio {
+		if audio := profileStream(ps.Info, "audio", opts.AudioStream); audio != nil && audio.Codec == "eac3" {
+			declared := *profile
+			declared.Transcoding = slices.DeleteFunc(slices.Clone(profile.Transcoding), func(target core.ClientTranscodeProfile) bool {
+				return target.Delivery != delivery || (target.MediaType != "" && !strings.EqualFold(target.MediaType, "video")) ||
+					!slices.ContainsFunc(target.AudioCodecs, core.IsEAC3)
+			})
+			if len(declared.Transcoding) > 0 {
+				copyCaps := caps
+				copyCaps.TranscodeAudioCodecs = []string{"eac3"}
+				if d, ok := decide(copyCaps); ok && d.AudioCopy && d.AudioCodec == "eac3" && profileDeliveryAllowed(&declared, d, ps.Info, delivery) {
+					return d, true
+				}
+			}
+		}
 	}
-	d, ok := constrainedH264(d, ps.Info, caps, b.h264EncoderVerified())
+	d, ok := decide(caps)
 	if !ok || caps.Profiles == nil {
 		return d, ok
 	}

@@ -787,8 +787,11 @@ type AudioLimit struct {
 // IsSurroundAudioCodec reports the Dolby and DTS formats (AC-3, E-AC-3,
 // TrueHD, DTS) that the surround conversion rule replaces with AAC.
 func IsSurroundAudioCodec(c string) bool {
+	if IsEAC3(c) {
+		return true
+	}
 	switch strings.ToLower(strings.TrimSpace(c)) {
-	case "eac3", "ec3", "e-ac3", "ac3", "dts", "dtshd", "dts-hd", "dtshd_ma", "dca", "dca-ma", "truehd", "mlp":
+	case "ac3", "dts", "dtshd", "dts-hd", "dtshd_ma", "dca", "dca-ma", "truehd", "mlp":
 		return true
 	}
 	return false
@@ -868,6 +871,10 @@ func canonicalContainer(ct string) string {
 	return s
 }
 
+func IsEAC3(codec string) bool {
+	return canonicalAudioCodec(codec) == "eac3"
+}
+
 func canonicalAudioCodec(codec string) string {
 	s := strings.ToLower(strings.TrimSpace(codec))
 	if strings.HasPrefix(s, "pcm_") {
@@ -876,7 +883,7 @@ func canonicalAudioCodec(codec string) string {
 	switch s {
 	case "mp4a":
 		return "aac"
-	case "ec3", "e-ac3":
+	case "eac3", "ec3", "ec-3", "e-ac3", "e-ac-3", "eac3-joc":
 		return "eac3"
 	case "ac-3":
 		return "ac3"

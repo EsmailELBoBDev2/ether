@@ -254,7 +254,7 @@
       "state": "plays",
       "picture": "Advancing SDR test pattern",
       "audio": "Original AAC track delivered; device muted",
-      "subtitles": "unverified",
+      "subtitles": "SRT rendered after selecting its track",
       "delivery": {
         "decision": "directplay",
         "videoCopy": true,
@@ -262,7 +262,8 @@
         "container": "mkv"
       },
       "evidence": [
-        "The source picture changed between captures. Thread storage: capability-evidence/tab-a11-vela-subtitles-srt-a.png and tab-a11-vela-subtitles-srt-b.png."
+        "The source picture changed between captures. Thread storage: capability-evidence/tab-a11-vela-subtitles-srt-a.png and tab-a11-vela-subtitles-srt-b.png.",
+        "Thread storage: capability-evidence/tab-a11-vela-srt-rendered.png."
       ]
     },
     {
@@ -928,7 +929,7 @@
       "state": "plays",
       "picture": "Advancing source picture",
       "audio": "Original AAC track delivered; device muted",
-      "subtitles": "unverified",
+      "subtitles": "ASS rendered after selecting its track",
       "delivery": {
         "decision": "directplay",
         "videoCopy": true,
@@ -937,7 +938,8 @@
       },
       "evidence": [
         "The original video frame changed between the two on-device captures.",
-        "Thread storage: capability-evidence/tab-a11-vela-subtitles-ass-a.png, capability-evidence/tab-a11-vela-subtitles-ass-b.png."
+        "Thread storage: capability-evidence/tab-a11-vela-subtitles-ass-a.png, capability-evidence/tab-a11-vela-subtitles-ass-b.png.",
+        "Thread storage: capability-evidence/tab-a11-vela-ass-rendered.png."
       ]
     },
     {
@@ -946,7 +948,7 @@
       "state": "plays",
       "picture": "Advancing source picture",
       "audio": "Original AAC track delivered; device muted",
-      "subtitles": "unverified",
+      "subtitles": "PGS rendered after selecting its track",
       "delivery": {
         "decision": "directplay",
         "videoCopy": true,
@@ -955,7 +957,8 @@
       },
       "evidence": [
         "The original video frame changed between the two on-device captures.",
-        "Thread storage: capability-evidence/tab-a11-vela-subtitles-pgs-a.png, capability-evidence/tab-a11-vela-subtitles-pgs-b.png."
+        "Thread storage: capability-evidence/tab-a11-vela-subtitles-pgs-a.png, capability-evidence/tab-a11-vela-subtitles-pgs-b.png.",
+        "Thread storage: capability-evidence/tab-a11-vela-pgs-rendered.png."
       ]
     },
     {
@@ -964,7 +967,7 @@
       "state": "plays",
       "picture": "Advancing source picture",
       "audio": "Original AAC track delivered; device muted",
-      "subtitles": "unverified",
+      "subtitles": "VobSub cue skipped because the fixture\u2019s index omitted its palette",
       "delivery": {
         "decision": "directplay",
         "videoCopy": true,
@@ -973,7 +976,8 @@
       },
       "evidence": [
         "The original video frame changed between the two on-device captures.",
-        "Thread storage: capability-evidence/tab-a11-vela-subtitles-vobsub-a.png, capability-evidence/tab-a11-vela-subtitles-vobsub-b.png."
+        "Thread storage: capability-evidence/tab-a11-vela-subtitles-vobsub-a.png, capability-evidence/tab-a11-vela-subtitles-vobsub-b.png.",
+        "Vela\u2019s Android log reported VobsubParser: Skipping SPU (no palette). FFprobe confirmed that the original fixture contained no palette in the subtitle codec initialization data."
       ]
     },
     {

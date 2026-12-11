@@ -302,7 +302,15 @@ export const AWAY: FieldGroup[] = localized(() => [
     id: "address",
     title: t("Away from home"),
     description: t("How apps outside your home reach this server."),
-    fields: [],
+    fields: [
+      {
+        key: "customUrls",
+        label: t("Custom server URLs"),
+        kind: "list",
+        placeholder: "http://192.168.1.50:3400/",
+        help: t("Separate addresses with commas."),
+      },
+    ],
     more: [
       {
         key: "publicHost",
@@ -321,13 +329,6 @@ export const AWAY: FieldGroup[] = localized(() => [
         step: 1,
         help: t("The port forwarded on your router. 0 uses the server port."),
       },
-      {
-        key: "customUrls",
-        label: t("Custom server URLs"),
-        kind: "list",
-        placeholder: "https://ether.example.com:443",
-        help: t("Extra addresses apps should try, comma-separated."),
-      },
     ],
   },
   {
@@ -338,9 +339,7 @@ export const AWAY: FieldGroup[] = localized(() => [
         label: t("Home networks"),
         kind: "list",
         placeholder: "203.0.113.10, 2001:db8:1::/56, home.example.com",
-        help: t(
-          "Enter your home’s public IP address, exact subnet, or dynamic DNS name. After an address change, playback may count as away until DNS updates.",
-        ),
+        help: t("Your public IP, subnet or host name. Private addresses already count as home."),
       },
     ],
     more: [

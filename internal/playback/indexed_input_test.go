@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,10 +98,14 @@ func TestIndexedMatroskaInputDecodesAtTarget(t *testing.T) {
 		t.Fatal("unindexed byte offset admitted", res.StatusCode)
 	}
 	t.Run("Findroid sheet from a cold indexed cluster", func(t *testing.T) {
+		// The FFmpeg guardians are fresh processes of this test binary.
+		// Exclude the race runtime's default one-second sleep on each exit.
+		t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 		target := 8500 * time.Millisecond
 		info := g.infoSnapshot()
 		thumbs := transcode.NewThumbnails(transcode.ThumbOptions{
 			FFmpeg: ff, OnDemand: true, Interval: 500 * time.Millisecond,
+			Logger: slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
 			// Leave the regular reader unset to make the projected read
 			// mandatory. The fake fallback URL is deliberately unreadable.
 			IndexedPreviewInput: func(ctx context.Context, _ string, at time.Duration) (string, func(), error) {

@@ -54,6 +54,14 @@ type rankKeys struct {
 
 // compareCandidates reports whether a ranks before b.
 func compareCandidates(a, b candidate) bool {
+	return compareCandidateRanks(a, b, false)
+}
+
+func compareCandidatesWithChapters(a, b candidate) bool {
+	return compareCandidateRanks(a, b, true)
+}
+
+func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	// Shared names never outrank evidence identifying the requested show.
 	if a.identityWeak != b.identityWeak {
 		return !a.identityWeak
@@ -176,7 +184,7 @@ func compareCandidates(a, b candidate) bool {
 	if x.pack != y.pack {
 		return !x.pack
 	}
-	return x.chapters > y.chapters
+	return chapterTiebreak && x.chapters > y.chapters
 }
 
 // rankContext is what the keys read besides the release.

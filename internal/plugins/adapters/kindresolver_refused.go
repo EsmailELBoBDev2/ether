@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"sync"

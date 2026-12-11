@@ -746,6 +746,224 @@
       "evidence": [
         "Thread storage: capability-evidence/ether-win-vela-hevc-hlg-in-ts-b.png."
       ]
+    },
+    {
+      "clip": "HEVC Main 1080p in MKV.mkv",
+      "observedAt": "2026-12-10T22:50:50.637-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main-1080p-in-mkv-a.png, capability-evidence/ether-win-vela-hevc-main-1080p-in-mkv-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main 1080p in MP4.mp4",
+      "observedAt": "2026-12-10T22:51:09.941-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main-1080p-in-mp4-a.png, capability-evidence/ether-win-vela-hevc-main-1080p-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main 1080p in TS.ts",
+      "observedAt": "2026-12-10T22:51:27.789-05:00",
+      "state": "remux_only",
+      "picture": "Advancing picture after Ether remuxed the file. Original container playback remains unverified.",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "copy",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "fmp4",
+        "transport": "HLS"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main-1080p-in-ts-a.png, capability-evidence/ether-win-vela-hevc-main-1080p-in-ts-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main 4K in MKV.mkv",
+      "observedAt": "2026-12-10T22:51:45.402-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main-4k-in-mkv-a.png, capability-evidence/ether-win-vela-hevc-main-4k-in-mkv-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main 4K in MP4.mp4",
+      "observedAt": "2026-12-10T22:52:03.283-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main-4k-in-mp4-a.png, capability-evidence/ether-win-vela-hevc-main-4k-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main 4K in TS.ts",
+      "observedAt": "2026-12-10T22:52:21.152-05:00",
+      "state": "remux_only",
+      "picture": "Advancing picture after Ether remuxed the file. Original container playback remains unverified.",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "copy",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "fmp4",
+        "transport": "HLS"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main-4k-in-ts-a.png, capability-evidence/ether-win-vela-hevc-main-4k-in-ts-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main10 1080p in MKV.mkv",
+      "observedAt": "2026-12-10T22:52:39.142-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main10-1080p-in-mkv-a.png, capability-evidence/ether-win-vela-hevc-main10-1080p-in-mkv-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main10 1080p in MP4.mp4",
+      "observedAt": "2026-12-10T22:52:58.121-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main10-1080p-in-mp4-a.png, capability-evidence/ether-win-vela-hevc-main10-1080p-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main10 4K in MKV.mkv",
+      "observedAt": "2026-12-10T22:53:35.697-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main10-4k-in-mkv-a.png, capability-evidence/ether-win-vela-hevc-main10-4k-in-mkv-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main10 4K in MP4.mp4",
+      "observedAt": "2026-12-10T22:53:54.344-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main10-4k-in-mp4-a.png, capability-evidence/ether-win-vela-hevc-main10-4k-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main10 1080p in TS.ts",
+      "observedAt": "2026-12-10T22:53:17.455-05:00",
+      "state": "remux_render_unverified",
+      "picture": "The player was still loading when captured. Original MPEG-TS playback remains unverified.",
+      "audio": "Ether chose to copy AAC into the fMP4 HLS remux. Audio rendering remains unverified.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "copy",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "fmp4",
+        "transport": "HLS"
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main10-1080p-in-ts-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main10 4K in TS.ts",
+      "observedAt": "2026-12-10T22:54:12.988-05:00",
+      "state": "remux_render_unverified",
+      "picture": "The player was still loading when captured. Original MPEG-TS playback remains unverified.",
+      "audio": "Ether chose to copy AAC into the fMP4 HLS remux. Audio rendering remains unverified.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "copy",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "fmp4",
+        "transport": "HLS"
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ether-win-vela-hevc-main10-4k-in-ts-b.png."
+      ]
     }
   ],
   "interruption": {

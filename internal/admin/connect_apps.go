@@ -203,12 +203,42 @@ func (h *Handler) connectApps(w http.ResponseWriter, r *http.Request, viewer *co
 		return
 	}
 	pluginDesc, isPlugin := pluginAdapters[surface]
-	if r.URL.Query().Get("pairing") == "code" {
+	pairing := r.URL.Query().Get("pairing")
+	if pairing == "code" || pairing == "approve" || pairing == "deny" {
 		if !isPlugin || !pluginDesc.Pairing || h.deps.QuickConnect == nil || h.deps.IdentityLimiter == nil {
 			writeError(w, 404, "not_found", "app unavailable")
 			return
 		}
 		ip, _ := identity.ClientNet(r, h.proxyPrefixes()...)
+		if pairing != "code" {
+			var body struct {
+				Code string `json:"code"`
+			}
+			if decodeJSON(r, &body) != nil {
+				writeError(w, 400, "invalid", "invalid request")
+				return
+			}
+			app := "Ether viewer portal"
+			if r.PathValue("id") != "" {
+				app = "Ether console"
+			}
+			ok, err := h.deps.IdentityLimiter.Allow(identity.WithRateLimitApp(r.Context(), app), "quickconnect", ip)
+			if err != nil || !ok {
+				writeError(w, 429, "rate_limit", "try again later")
+				return
+			}
+			if pairing == "approve" {
+				err = h.deps.QuickConnect.ApproveSurface(r.Context(), surface, body.Code, viewer.ID)
+			} else {
+				err = h.deps.QuickConnect.DenyAdapterPairing(r.Context(), surface, body.Code)
+			}
+			if err != nil {
+				writeQuickConnectApproveError(w, err)
+				return
+			}
+			writeJSON(w, 200, map[string]bool{"ok": true})
+			return
+		}
 		ok, err := h.deps.IdentityLimiter.Allow(r.Context(), "adapter-pairing:"+strconv.FormatInt(viewer.ID, 10), ip)
 		if err != nil || !ok {
 			writeError(w, 429, "rate_limit", "try again later")

@@ -20,6 +20,7 @@ type AdapterPairingCode struct {
 }
 
 type PendingAdapterPairing struct {
+	Code       string    `json:"code"`
 	DeviceName string    `json:"deviceName"`
 	Client     string    `json:"client"`
 	ExpiresAt  time.Time `json:"expiresAt"`
@@ -29,7 +30,7 @@ func (q *QuickConnect) PendingAdapterPairings(ctx context.Context, surface strin
 	if !strings.HasPrefix(surface, "plugin:") {
 		return nil, core.ErrUnauthorized
 	}
-	rows, err := q.db.QueryContext(ctx, `SELECT device_name,client,expires FROM identity_quickconnect WHERE surface=? AND viewer_id IS NULL AND consumed=0 AND expires>? ORDER BY created_at DESC, code LIMIT 20`, surface, q.now().UnixMilli())
+	rows, err := q.db.QueryContext(ctx, `SELECT code,device_name,client,expires FROM identity_quickconnect WHERE surface=? AND viewer_id IS NULL AND consumed=0 AND expires>? ORDER BY created_at DESC, code LIMIT 20`, surface, q.now().UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -38,13 +39,33 @@ func (q *QuickConnect) PendingAdapterPairings(ctx context.Context, surface strin
 	for rows.Next() {
 		var request PendingAdapterPairing
 		var expires int64
-		if err := rows.Scan(&request.DeviceName, &request.Client, &expires); err != nil {
+		if err := rows.Scan(&request.Code, &request.DeviceName, &request.Client, &expires); err != nil {
 			return nil, err
 		}
 		request.ExpiresAt = time.UnixMilli(expires).UTC()
 		pending = append(pending, request)
 	}
 	return pending, rows.Err()
+}
+
+func (q *QuickConnect) DenyAdapterPairing(ctx context.Context, surface, code string) error {
+	if !strings.HasPrefix(surface, "plugin:") {
+		return core.ErrUnauthorized
+	}
+	res, err := q.db.ExecContext(ctx, `DELETE FROM identity_quickconnect
+		WHERE surface=? AND code=? AND viewer_id IS NULL AND consumed=0 AND expires>?`,
+		surface, normalizeQuickCode(code), q.now().UnixMilli())
+	if err != nil {
+		return err
+	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return core.ErrUnauthorized
+	}
+	return nil
 }
 
 func adapterCodeHash(surface, code string) string {

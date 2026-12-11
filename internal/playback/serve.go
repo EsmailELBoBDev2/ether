@@ -879,6 +879,10 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	}
 	pool := &m.bufs
 	depth := m.opts.ReadAhead
+	indexedPreview, _ := ctx.Value(indexedPreviewReadKey{}).(bool)
+	if indexedPreview {
+		depth = 0
+	}
 	if analysis {
 		pool = &m.analysisBufs
 		depth = min(max(depth, 1), 2)
@@ -913,7 +917,7 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			}
 			bp := pool.Get().(*[]byte)
 			want := int64(len(*bp))
-			if first {
+			if first || indexedPreview {
 				// The client is waiting for its first byte: read only up
 				// to the next firstReadAlign boundary (one debrid block)
 				// and write that at once instead of waiting for a whole
@@ -1157,10 +1161,15 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 					length -= int64(n)
 				}
 				start += preview.cluster - headerSize
+				ctx = context.WithValue(ctx, indexedPreviewReadKey{}, true)
 			}
 			// Quantities reserved for this read are refunded for bytes not sent.
+			started := time.Now()
 			n, rerr, werr := m.copyFrom(ctx, w, g, start, length, count, true)
 			preview.remaining.Add(-n)
+			if len(preview.header) != 0 {
+				m.log.Debug("indexed seek preview range", "session", g.sess.id, "offset", start, "bytes", n, "elapsed", time.Since(started), "err", errors.Join(rerr, werr))
+			}
 			return errors.Join(rerr, werr)
 		}
 		began, first := time.Now(), true

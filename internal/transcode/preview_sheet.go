@@ -178,16 +178,40 @@ func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySourc
 	return frame
 }
 
-// The source starts at the chosen cluster. FFmpeg can read the keyframe
-// directly without seeking to the end for Cues or reopening the input.
+// Remux just the first video keyframe. The finite clip lets the decoder
+// drain its reorder buffer without fetching more of the original cluster.
 func (t *Thumbnails) projectedSheetFrame(ctx context.Context, input, filter string) []byte {
-	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"}
+	file, err := os.CreateTemp("", "ether-preview-keyframe-*.mkv")
+	if err != nil {
+		return nil
+	}
+	path := file.Name()
+	_ = file.Close()
+	defer os.Remove(path)
+
+	args := []string{"-y", "-nostdin", "-hide_banner", "-loglevel", "error"}
 	args = append(args, inputSafetyArgs(input, false)...)
-	args = append(args, "-threads", "1", "-seekable", "0", "-nofind_stream_info", "-skip_frame", "nokey",
-		"-i", input, "-map", "0:V:0", "-frames:v", "1", "-vf", filter,
-		"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality), "-f", "image2pipe", "pipe:1")
+	args = append(args, "-threads", "1", "-seekable", "0", "-nofind_stream_info", "-i", input,
+		"-map", "0:V:0", "-c:v", "copy", "-frames:v", "1", "-f", "matroska", path)
+	started := time.Now()
+	err = t.runner.Run(ctx, Command{Path: t.ffmpegPath(), Args: args, PreviewPriority: true})
+	t.log.Debug("indexed seek preview packet", "elapsed", time.Since(started), "err", err)
+	if err != nil {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() == 0 {
+		return nil
+	}
+
+	args = []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1",
+		"-threads", "1", "-nofind_stream_info", "-i", path, "-map", "0:V:0", "-frames:v", "1", "-vf", filter,
+		"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality), "-f", "image2pipe", "pipe:1"}
 	var stdout bytes.Buffer
-	if err := t.runner.Run(ctx, Command{Path: t.ffmpegPath(), Args: args, Stdout: &stdout, PreviewPriority: true}); err != nil {
+	started = time.Now()
+	err = t.runner.Run(ctx, Command{Path: t.ffmpegPath(), Args: args, Stdout: &stdout, PreviewPriority: true})
+	t.log.Debug("indexed seek preview decode", "elapsed", time.Since(started), "packetClipBytes", info.Size(), "err", err)
+	if err != nil {
 		return nil
 	}
 	return limitPreviewJPEG(stdout.Bytes())

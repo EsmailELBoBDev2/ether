@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
 
 // sourcePreparer is optional: regular Usenet-only indexers need no extra
@@ -44,10 +45,12 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 		return cands
 	}
 	if s.knownCached(cands[0].rel) || s.readyPeer(cands) >= 0 {
-		// Ranking already chose a cached torrent in the accepted quality
-		// tier. Validate it now instead of delaying Play to discover the
-		// availability of a dozen lower-ranked descriptors. Validation can
-		// still reject a stale cache answer and try the normal alternates.
+		// Go straight to validation without waiting for more torrent
+		// descriptors. For UHD, a stale cache answer can otherwise put a
+		// large backup NZB entirely behind provider trials.
+		if len(scopes) > 0 && scopes[0] != nil {
+			s.prepareCachedUHDBackup(ctx, cands, scopes[0])
+		}
 		return cands
 	}
 	margin := s.resolverCfg().SourceScoreMargin
@@ -367,4 +370,29 @@ func (s *Service) cachePreparedSources(title *core.Title, byID map[string]core.R
 		}
 	}
 	c.mu.Unlock()
+}
+
+// prepareCachedUHDBackup checks one comparable NZB while a cached torrent
+// is being tried. Normal validation still determines source order. The
+// delay allows a healthy torrent to finish without another indexer grab.
+func (s *Service) prepareCachedUHDBackup(ctx context.Context, cands []candidate, scope *candidateChecks) {
+	lead := cands[0]
+	if lead.rel.Protocol != core.ProtocolTorrent || lead.rel.Info.Height < 2160 ||
+		lead.verified || lead.rel.OpensOnDemand() || lead.keys.addonOrder > 0 ||
+		!playbackSearch(ctx) || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) ||
+		core.IsBackgroundCheck(ctx) || core.PlaybackAudioSearch(ctx) != nil ||
+		s.resolverCfg().OptimisticStart || s.usenetBackingOff() {
+		return
+	}
+	for i := 1; i < len(cands) && i < maxHealthAttempts-2; i++ {
+		c := &cands[i]
+		if c.rel.Protocol == core.ProtocolUsenet && c.prepared == nil && !c.rel.OpensOnDemand() &&
+			c.keys.addonOrder == 0 && !c.fallback && c.rel.Info.Height == lead.rel.Info.Height &&
+			c.bandwidth >= lead.bandwidth && c.rel.Info.Edition == lead.rel.Info.Edition &&
+			samePreferenceTier(lead, *c) && releasepolicy.Equivalent(lead.policy, c.policy) && pluginKeysEqual(lead, *c) &&
+			c.langRank == lead.langRank && c.langOK == lead.langOK && sourceClass(c.rel.Info.Source) == sourceClass(lead.rel.Info.Source) {
+			c.prepared = scope.startAfter(ctx, s, c.rel, s.healthHedgeDelay(lead.rel))
+			return
+		}
+	}
 }

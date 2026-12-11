@@ -79,13 +79,14 @@ type generation struct {
 
 	downloadFailure sync.Once // marks the release unhealthy once per generation
 	// articleMissing records that a read hit core.ErrArticleMissing.
-	articleMissing     atomic.Bool
-	backgroundFailover atomic.Bool // at most one recovery worker for this source
-	badReadMarked      atomic.Bool // record permanent read failure once per source
-	originalRejected   bool        // guarded by the failover semaphore
-	readFailure        error       // protected by mu; distinguishes transient failover from bad data
-	retryEpoch         uint64
-	retryPending       bool
+	articleMissing         atomic.Bool
+	backgroundFailover     atomic.Bool // at most one recovery worker for this source
+	badReadMarked          atomic.Bool // record permanent read failure once per source
+	originalRejected       bool        // guarded by the failover semaphore
+	admissionIndexDeadline time.Time   // guarded by mu; shared by repeated admissions
+	readFailure            error       // protected by mu; distinguishes transient failover from bad data
+	retryEpoch             uint64
+	retryPending           bool
 
 	mu             sync.Mutex
 	needIndex      bool
@@ -329,6 +330,7 @@ type session struct {
 	mediaBytes     atomic.Int64 // client-facing media bytes delivered (excludes ffmpeg loopback / background probes)
 	directRangeEnd atomic.Int64 // highest delivered byte offset on direct-play media ranges (-1 = none yet)
 	activeReads    atomic.Int32
+	startupRanges  atomic.Uint32
 	rate           rateMeter
 
 	// claimed (guarded by Manager.mu): a caller took the session over

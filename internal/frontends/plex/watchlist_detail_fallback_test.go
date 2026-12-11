@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,6 +13,16 @@ import (
 	"github.com/braedonsaunders/ether/internal/overlays"
 	"github.com/braedonsaunders/ether/internal/watchlist"
 )
+
+type watchlistPlaybackReporter struct {
+	*fakePlayback
+	key core.RatingKey
+	err error
+}
+
+func (r *watchlistPlaybackReporter) ReportPlaybackFailure(_ context.Context, _ *core.User, key core.RatingKey, _ *core.Title, _ core.ClientCaps, err error) {
+	r.key, r.err = key, err
+}
 
 func TestWatchlistDetailAndArtworkRemainReachableWhenAvailabilityGateClosed(t *testing.T) {
 	f := newFixture()
@@ -77,6 +88,17 @@ func TestWatchlistDetailAndArtworkRemainReachableWhenAvailabilityGateClosed(t *t
 		t.Fatalf("owner watchlisted thumb = %d", rec.Code)
 	}
 
+	reporter := &watchlistPlaybackReporter{fakePlayback: f.playback}
+	f.srv.setPlayback(reporter)
+	f.playback.failures[wildwood.Key] = core.ErrNotAvailable
+	decision := f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/"+wildwood.Key.String()+"&session=watchlist", jsonAccept...)
+	if decision.Code != http.StatusOK || decodeJSON(t, decision)["generalDecisionText"] != msgNotAvailable {
+		t.Fatalf("watchlisted play failure = %d %s", decision.Code, decision.Body.String())
+	}
+	if reporter.key != wildwood.Key || !errors.Is(reporter.err, core.ErrNotAvailable) {
+		t.Fatalf("playback failure report = %d %v", reporter.key, reporter.err)
+	}
+
 	// Owner's future watchlisted movie returns placeholder metadata + thumb rather than 404.
 	if rec := f.get(t, "/library/metadata/"+upcoming.Key.String()); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `title="Future Watchlist Film"`) {
 		t.Fatalf("owner future watchlisted detail = %d %s", rec.Code, rec.Body.String())
@@ -105,6 +127,16 @@ func TestWatchlistDetailAndArtworkRemainReachableWhenAvailabilityGateClosed(t *t
 	if rec := f.get(t, "/library/metadata/"+wildwood.Key.String()+"/thumb/1", "X-Plex-Token", "kid"); rec.Code != http.StatusNotFound {
 		t.Fatalf("restricted kid thumb = %d, want 404", rec.Code)
 	}
+	adult := wildwood
+	adult.Key, adult.Adult = core.MovieKey(987001), true
+	f.catalog.titles[adult.Key] = adult
+	if _, err := db.ExecContext(ctx, `INSERT INTO watchlist_items(user_id,item_key,source,title,added) VALUES(1,?,'manual','{}',1)`, int64(adult.Key)); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.get(t, "/library/metadata/"+adult.Key.String()+"/thumb/1"); rec.Code != http.StatusNotFound {
+		t.Fatalf("watchlisted adult thumb = %d, want 404", rec.Code)
+	}
+
 }
 
 func TestWatchlistTVChildrenAllLeavesAndPlayQueueWhenAvailabilityGateClosed(t *testing.T) {

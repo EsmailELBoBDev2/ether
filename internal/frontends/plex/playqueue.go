@@ -373,7 +373,8 @@ func (s *Server) queueStartPlayable(ctx context.Context, pr *Request, key fronte
 	if err != nil || t == nil || !s.pluginAwarePlayable(ctx, pr.User, t) {
 		return false
 	}
-	return s.visibleOrWatchlistTitle(ctx, pr, t)
+	kept, _ := s.visibleOrWatchlistTitles(ctx, pr, []frontend.Title{*t})
+	return len(kept) != 0
 }
 
 func (s *Server) queueUnreleasedError(ctx context.Context, pr *Request, uri string) error {
@@ -451,11 +452,8 @@ func (s *Server) expandQueueURI(ctx context.Context, pr *Request, uri string, co
 				}
 				candidates = append(candidates, candidate)
 			}
-			kept, usedWatchlist := s.visibleOrWatchlistTitles(ctx, pr, candidates)
-			if !usedWatchlist && !s.watchlistAllowedTitle(ctx, pr, title) {
-				kept = s.availableForViewer(ctx, pr.User, kept)
-			}
-			candidates = kept
+			visible := s.availableForViewer(ctx, pr.User, s.visibleTitles(ctx, pr.User, candidates))
+			candidates, _ = s.addWatchlistTitles(ctx, pr, candidates, visible)
 			return append([]frontend.RatingKey{ep}, titleKeys(candidates)...), nil
 		}
 	}

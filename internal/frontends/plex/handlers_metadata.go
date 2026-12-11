@@ -258,15 +258,12 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			// section and would wrongly hide a music/photo item.
 			var watchlistFuture *frontend.Title
 			if err == nil && !s.isExpKindKey(k) && !s.visibleTitle(ctx, pr.User, t) {
-				if s.watchlistAllowedTitle(ctx, pr, t) {
-					if s.admittedTitle(t) {
-						ctx = withShelfMembers(ctx, []frontend.Title{*t})
-					} else {
-						watchlistFuture = t
-						err = frontend.ErrNotFound
-					}
-				} else {
-					err = frontend.ErrNotFound
+				err = frontend.ErrNotFound
+				if s.admittedTitle(t) && s.watchlistAllowedTitle(ctx, pr, t) {
+					ctx = withShelfMembers(ctx, []frontend.Title{*t})
+					err = nil
+				} else if s.futurePlaybackTitle(t) && s.watchlistAllowedTitle(ctx, pr, t) {
+					watchlistFuture = t
 				}
 			}
 			// Policy/storage reads can fail closed on cancellation. Do not turn

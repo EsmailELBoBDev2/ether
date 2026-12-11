@@ -48,7 +48,19 @@ func (w discoveryWatchlist) Hubs(ctx context.Context, viewer *core.User, limit i
 }
 
 func (w discoveryWatchlist) Contains(ctx context.Context, userID int64, key core.RatingKey) (bool, error) {
+	cfg, err := w.s.FeatureSettings(ctx)
+	if err != nil || !cfg.Enabled {
+		return false, err
+	}
 	return w.s.Contains(ctx, userID, key)
+}
+
+func (w discoveryWatchlist) ContainsMany(ctx context.Context, userID int64, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+	cfg, err := w.s.FeatureSettings(ctx)
+	if err != nil || !cfg.Enabled {
+		return nil, err
+	}
+	return w.s.ContainsMany(ctx, userID, keys)
 }
 
 func (w discoveryWatchlist) RecapsEnabled(ctx context.Context) bool {

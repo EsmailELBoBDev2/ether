@@ -1139,7 +1139,7 @@ func (s *Server) playbackContentRefusal(ctx context.Context, pr *Request, title 
 // unreleasedPlayback reuses the same viewer checks as metadata placeholders.
 func (s *Server) unreleasedPlayback(ctx context.Context, pr *Request, key frontend.RatingKey, collection string, title *frontend.Title) (*frontend.Title, error) {
 	if collection == "" && title != nil && s.pluginAwarePlayable(ctx, pr.User, title) &&
-		(s.isExpKindKey(title.Key) || s.visibilityCtx(ctx).Visible(ctx, pr.User, title)) {
+		(s.isExpKindKey(title.Key) || s.visibilityCtx(ctx).Visible(ctx, pr.User, title) || s.watchlistAllowedTitle(ctx, pr, title)) {
 		if date := s.host.FutureRelease(ctx, *title, s.now()); !date.IsZero() {
 			return title, &frontend.UnreleasedError{Title: title.Title, Date: date}
 		}
@@ -1147,6 +1147,13 @@ func (s *Server) unreleasedPlayback(ctx context.Context, pr *Request, key fronte
 	title, _, _ = s.lookupPlaceholder(ctx, pr, key, collection)
 	if title == nil && collection == "" {
 		title, _ = s.scheduledEpisode(ctx, pr, key)
+	}
+	if title == nil && collection == "" && key.IsTitleKey() {
+		if source, ok := s.catalog().(frontend.StoredTitleLookup); ok {
+			if stored, err := source.StoredTitle(ctx, key); err == nil && stored != nil && stored.Key == key && s.futurePlaybackTitle(stored) && s.watchlistAllowedTitle(ctx, pr, stored) {
+				title = stored
+			}
+		}
 	}
 	if title != nil {
 		if date := s.host.FutureRelease(ctx, *title, s.now()); !date.IsZero() {

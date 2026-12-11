@@ -279,7 +279,7 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			t, e = s.scheduledEpisode(r.Context(), FromContext(r.Context()), key)
 		}
 		if e != nil && raw == "" && key.IsTitleKey() {
-			if wt, werr := catalog.StoredTitle(r.Context(), key); werr == nil && s.watchlistAllowedTitle(r.Context(), FromContext(r.Context()), wt) {
+			if wt, werr := catalog.StoredTitle(r.Context(), key); werr == nil && wt != nil && wt.Key == key && s.watchlistArtworkAllowed(r.Context(), FromContext(r.Context()), wt) {
 				t, e = wt, nil
 			}
 		}

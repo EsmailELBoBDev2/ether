@@ -27,7 +27,8 @@ type problemsRuntime struct {
 	pending atomic.Bool
 	// heartbeatFailing avoids touching the database every minute while
 	// the uptime heartbeat is healthy.
-	heartbeatFailing atomic.Bool
+	heartbeatFailing  atomic.Bool
+	heartbeatFailures atomic.Uint32
 }
 
 // problemsService returns the Problems service, built on first use. The
@@ -52,11 +53,12 @@ func (a *App) problemsService() *problems.Service {
 				}
 				return diagnostics.TextRedactor(supportSecrets(a.cfg.Read()))
 			},
-			Notify:    a.notifyProblem,
-			Changed:   a.problemsChanged,
-			Actions:   a.problemActions(),
-			RunMarker: filepath.Join(a.opts.DataDir, "problems.running"),
-			Logger:    a.log.With("component", "problems"),
+			Notify:      a.notifyProblem,
+			Changed:     a.problemsChanged,
+			Actions:     a.problemActions(),
+			RunMarker:   filepath.Join(a.opts.DataDir, "problems.running"),
+			ActivePlays: a.problemActivePlays,
+			Logger:      a.log.With("component", "problems"),
 		})
 	})
 	return a.problemsRT.svc
@@ -108,7 +110,7 @@ func (a *App) observeProblemStart(ev playback.Event) {
 		})
 		return
 	}
-	if ev.Kind != "stop" || !p.Experience.Pictured || p.Experience.StartTime < problems.SlowStart {
+	if ev.Kind != "stop" || !p.Experience.Pictured {
 		return
 	}
 	device, viewer, title := problemPlayRefs(p)
@@ -117,8 +119,11 @@ func (a *App) observeProblemStart(ev playback.Event) {
 		at = time.Now()
 	}
 	// The detector writes to the database; keep that off the playback path.
+	picturedAt := p.Experience.PicturedAt
 	a.background.Start(func(ctx context.Context) {
-		a.problemsService().ObserveStart(ctx, device, viewer, title, took, at)
+		svc := a.problemsService()
+		svc.ObserveSuccessfulPlay(ctx, device, viewer, title, picturedAt)
+		svc.ObserveStart(ctx, device, viewer, title, took, at)
 	})
 }
 
@@ -134,6 +139,21 @@ func problemPlayRefs(p *core.PlaySession) (problems.Ref, *problems.Ref, *problem
 		title = &problems.TitleRef{Key: p.Key.String(), Title: p.TitleName}
 	}
 	return device, viewer, title
+}
+
+func (a *App) problemActivePlays() []problems.InterruptedPlay {
+	var plays []problems.InterruptedPlay
+	for _, session := range (ownerPlayback{Playback: a.playback, app: a}).localSessions() {
+		if !core.SessionActiveStream(session) || liveProgrammeSource(session) {
+			continue
+		}
+		device, viewer, title := problemPlayRefs(session)
+		if title == nil && session.LiveChannel != nil {
+			title = &problems.TitleRef{Key: session.LiveChannel.ID, Title: session.LiveChannel.Name}
+		}
+		plays = append(plays, problems.InterruptedPlay{ID: session.ID, Device: &device, Viewer: viewer, Title: title})
+	}
+	return plays
 }
 
 func (a *App) problemLogs(from, to time.Time, limit int, keep func(problems.LogLine) bool) []problems.LogLine {
@@ -218,11 +238,15 @@ func (a *App) observeHeartbeat(ctx context.Context, err error) {
 		return
 	}
 	if err != nil {
+		if a.problemsRT.heartbeatFailures.Add(1) < 2 {
+			return
+		}
 		a.problemsRT.heartbeatFailing.Store(true)
 		svc.Report(ctx, problems.Occurrence{Type: problems.TypeHeartbeat, Subject: problems.Subject{Kind: "server", ID: "heartbeat", Name: "Uptime heartbeat"},
 			Text: "A heartbeat ping didn't get through", Detail: map[string]string{"error": err.Error()}})
 		return
 	}
+	a.problemsRT.heartbeatFailures.Store(0)
 	if a.problemsRT.heartbeatFailing.CompareAndSwap(true, false) {
 		svc.Recover(ctx, problems.TypeHeartbeat, "heartbeat", "A heartbeat ping got through again")
 	}

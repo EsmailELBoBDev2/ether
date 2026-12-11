@@ -966,14 +966,49 @@ function relatedTo(p: Problem, all: Iterable<Problem>): ProblemSummary[] {
     .map(summaryOf);
 }
 
-export function createProblemsMock(opts: { empty?: boolean } = {}) {
+function consolidatedFixture(f: Fixture): Fixture {
+  if (["prb_cache", "prb_rejected_arrival", "prb_server_error"].includes(f.id)) {
+    return { ...f, status: "resolved", resolvedAgo: 0 };
+  }
+  if (f.id !== "prb_tv_never_started") return f;
+  const reason = "No release matched this viewer's quality profile (4K)";
+  return {
+    ...f,
+    headline: `Couldn't start playing (4 attempts): ${reason}`,
+    headlineKey: "problems.playback.never_started.grouped_headline",
+    headlineParams: { count: 4, reason },
+    subject: { kind: "cause", id: "quality_profile:4k", name: "4K" },
+    summary: reason,
+    summaryKey: undefined,
+    summaryParams: undefined,
+    error: undefined,
+    fixes: [
+      {
+        label: "Change the quality profile",
+        labelKey: "problems.playback.fix.quality_profile",
+        href: "/releases/profiles",
+        kind: "link",
+      },
+    ],
+    timeline: f.timeline.map(({ ago, kind }) => ({ ago, kind, text: reason })),
+  };
+}
+
+export function createProblemsMock(opts: { empty?: boolean; consolidated?: boolean } = {}) {
   const now = Date.now();
   const problems = new Map<string, Problem>();
   // Short references number problems by when they first happened.
   const byAge = [...FIXTURES].sort((a, b) => b.firstAgo - a.firstAgo);
   if (!opts.empty)
     for (const f of FIXTURES)
-      problems.set(f.id, materialize(f, now, `P-${20 + byAge.indexOf(f) + 1}`));
+      problems.set(
+        f.id,
+        materialize(
+          opts.consolidated ? consolidatedFixture(f) : f,
+          now,
+          `P-${20 + byAge.indexOf(f) + 1}`,
+        ),
+      );
 
   const stamp = () => new Date().toISOString();
   const note = (p: Problem, kind: TimelineEntry["kind"], text: string) =>

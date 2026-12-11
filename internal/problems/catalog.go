@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Problem types.
@@ -44,6 +46,7 @@ const (
 	TypeFlowFailed           = "flows.failed"
 	TypeSignInFailures       = "auth.sign_in_failures"
 	TypeServerCrashed        = "server.crashed"
+	TypeHostRestarted        = "server.host_restarted"
 	TypeHeartbeat            = "server.heartbeat"
 	TypeHealth               = "system.health"
 	TypeServerError          = "server.error"
@@ -148,6 +151,9 @@ var (
 	flowSummary             = defN("flows.failed.summary", "The flow {name} didn't finish {count} time.", "The flow {name} didn't finish {count} times.")
 	signInSummary           = defN("auth.sign_in_failures.summary", "Someone tried to sign in as {name} and failed {count} time in a short time. It may be a forgotten password, or someone guessing.", "Someone tried to sign in as {name} and failed {count} times in a short time. It may be a forgotten password, or someone guessing.")
 	crashedHeadline         = def("server.crashed.headline", "Ether stopped unexpectedly")
+	hostRestartedHeadline   = def("server.host_restarted.headline", "The computer Ether runs on restarted unexpectedly")
+	serverStartedAgain      = def("server.crashed.done.restarted", "Started again")
+	serverCheckUpdates      = def("server.crashed.fix.updates", "Check for updates")
 	crashedHeadlineMany     = defN("server.crashed.headline_repeated", "Ether stopped unexpectedly {count} time", "Ether stopped unexpectedly {count} times")
 	healthHeadline          = def("system.health.headline", "{name} needs attention")
 	healthSummary           = def("system.health.summary", "{name} reported a problem.")
@@ -189,6 +195,60 @@ func counted(tp template, n func(*record) int) func(*record) text {
 }
 
 func occurrences(r *record) int { return r.Occurrences }
+
+var (
+	groupedStartHeadline = def("playback.never_started.grouped_headline", "Couldn't start playing ({count} attempts): {reason}")
+	groupedStopHeadline  = def("playback.failed.grouped_headline", "Stopped playing ({count} attempts): {reason}")
+	fixQualityProfile    = def("playback.fix.quality_profile", "Change the quality profile")
+)
+
+func problemHeadline(r *record) text {
+	if r.Subject.Kind == "cause" {
+		tp := groupedStartHeadline
+		if r.Type == TypePlaybackFailed {
+			tp = groupedStopHeadline
+		}
+		return tp.with("count", r.Affected.Plays, "reason", r.Facts["reason"])
+	}
+	sp := displayedSpec(r)
+	result := sp.headline(r)
+	copy := *r
+	if first, size := utf8.DecodeRuneInString(r.Subject.Name); size != 0 && strings.HasPrefix(result.english, r.Subject.Name) {
+		copy.Subject.Name = string(unicode.ToUpper(first)) + r.Subject.Name[size:]
+		return sp.headline(&copy)
+	}
+	return result
+}
+
+func displayedSpec(r *record) spec {
+	if r.Type == TypeIndexerOutage && r.Facts["requestFailure"] != "" && r.Facts["paused"] == "" {
+		return specFor(TypeIndexerFailing)
+	}
+	if r.Type == TypePluginHealth && r.Facts["job"] != "" && r.Facts["unhealthy"] == "" {
+		return specFor(TypePluginJob)
+	}
+	return specFor(r.Type)
+}
+
+func problemSummary(r *record) text {
+	if r.Subject.Kind == "cause" {
+		return text{english: r.Facts["reason"]}
+	}
+	return displayedSpec(r).summary(r)
+}
+
+func quietFor(typ string) time.Duration {
+	switch typ {
+	case TypePlaybackNeverStarted, TypePlaybackFailed, TypePlaybackSlowStart, TypeProviderSaturated:
+		return 3 * time.Hour
+	case TypeBackupFailed, TypeRecorded:
+		return 7 * 24 * time.Hour
+	}
+	if d := specFor(typ).quiet; d > 0 {
+		return d
+	}
+	return 24 * time.Hour
+}
 
 // catalog holds the recommendations for every problem type. The language
 // model is optional: these are always shown.
@@ -315,7 +375,7 @@ var catalog = map[string]spec{
 		alreadyDone: []template{doneOtherProviders},
 		fixes:       []fixSpec{link(fixProviderSettings, providerHref)},
 	},
-	TypeProviderSaturated: {severity: Info, quiet: 6 * time.Hour,
+	TypeProviderSaturated: {severity: Warning, quiet: 6 * time.Hour,
 		headline:    fixed(def("provider.saturated.headline", "{name} ran out of connections")),
 		summary:     withFact(saturatedSummary, saturatedSummaryBare, "max", "max"),
 		alreadyDone: []template{def("provider.saturated.done.shared", "Shared the connections between the streams that needed them")},
@@ -470,13 +530,19 @@ var catalog = map[string]spec{
 		},
 		summary: fixed(def("server.crashed.summary", "The server process ended without a normal shutdown and was started again. Anyone watching at the time was interrupted.")),
 		alreadyDone: []template{
-			def("server.crashed.done.restarted", "Started again"),
+			serverStartedAgain,
 			def("server.crashed.done.alerted", "Sent Server crashed to the destinations that want it"),
 		},
 		fixes: []fixSpec{
 			link(def("server.crashed.fix.alerts", "Choose who gets crash alerts"), "/notifications/channels"),
-			link(def("server.crashed.fix.updates", "Check for updates"), "/maintenance/updates"),
+			link(serverCheckUpdates, "/maintenance/updates"),
 		},
+	},
+	TypeHostRestarted: {severity: Warning, quiet: 24 * time.Hour,
+		headline:    fixed(hostRestartedHeadline),
+		summary:     fixed(hostRestartedHeadline),
+		alreadyDone: []template{serverStartedAgain},
+		fixes:       []fixSpec{link(serverCheckUpdates, "/maintenance/updates")},
 	},
 	TypeHeartbeat: {severity: Warning,
 		headline:    fixed(def("server.heartbeat.headline", "The uptime heartbeat isn't getting through")),
@@ -576,7 +642,25 @@ func alreadyDoneFor(sp spec) []Line {
 
 // fixesFor resolves hrefs and adds the action fix when it can run.
 func (s *Service) fixesFor(r *record) []Fix {
-	sp := specFor(r.Type)
+	sp := displayedSpec(r)
+	if r.Subject.Kind == "cause" {
+		switch r.Facts["cause"] {
+		case "quality_profile", "required_audio_missing":
+			sp.fixes = []fixSpec{link(fixQualityProfile, "/releases/profiles")}
+		case "video_conversion_off":
+			sp.fixes = catalog[TypeTranscodeFallback].fixes
+		case "no_sources", "search_paused", "indexer_budget_exhausted", "source_budget_exhausted":
+			sp.fixes = []fixSpec{link(fixIndexerSettings, "/sources/indexers")}
+		case "provider_sign_in_failed":
+			sp.fixes = []fixSpec{link(fixAccountDetails, "/sources")}
+		case "download_service_busy", "download_limit", "download_refused":
+			sp.fixes = []fixSpec{link(fixDebridSettings, "/sources/debrid")}
+		case "provider_stream_limit":
+			sp.fixes = []fixSpec{link(fixProviderSettings, "/sources/usenet")}
+		case "pinned_release_failed", "version_unavailable", "no_matching_version", "release_identity_rejected", "unsupported_archive", "source_missing", "source_damaged":
+			sp.fixes = catalog[TypeReleasesRejected].fixes[:1]
+		}
+	}
 	out := make([]Fix, 0, len(sp.fixes)+1)
 	if sp.action != "" && r.Status == StatusOpen {
 		if _, ok := s.opts.Actions[sp.action]; ok {
@@ -590,10 +674,16 @@ func (s *Service) fixesFor(r *record) []Fix {
 		case providerHref:
 			href = "/sources/usenet"
 			if strings.Contains(strings.ToLower(r.Facts["kind"]), "debrid") {
-				href = "/sources/debrid"
+				href = "/sources/debrid?provider=" + url.QueryEscape(r.Subject.ID)
 			}
 		case flowHref:
 			href = "/flows/" + url.PathEscape(r.Subject.ID)
+		}
+		if r.Type == TypeDebridFailed && href == "/sources/debrid" {
+			href += "?provider=" + url.QueryEscape(r.Subject.ID)
+		}
+		if r.Type == TypePluginHealth && href == "/plugins" {
+			href += "?plugin=" + url.QueryEscape(r.Subject.ID)
 		}
 		out = append(out, Fix{Line: f.label.with().line(), Href: href, Kind: "link"})
 	}

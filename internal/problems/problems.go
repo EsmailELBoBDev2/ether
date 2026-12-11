@@ -220,9 +220,10 @@ type Options struct {
 	Actions map[string]Action
 	// RunMarker is a file whose presence at start means the last run ended
 	// without a clean stop. Empty skips the check.
-	RunMarker string
-	Now       func() time.Time
-	Logger    *slog.Logger
+	RunMarker   string
+	ActivePlays func() []InterruptedPlay
+	Now         func() time.Time
+	Logger      *slog.Logger
 }
 
 // Service detects, stores and serves problems.
@@ -232,10 +233,11 @@ type Service struct {
 	log  *slog.Logger
 	now  func() time.Time
 
-	mu      sync.Mutex
-	mutes   map[string]bool
-	pending map[string][]time.Time
-	focus   map[string]focusState
+	mu           sync.Mutex
+	mutes        map[string]bool
+	pending      map[string][]time.Time
+	playFailures map[string]Occurrence
+	focus        map[string]focusState
 
 	badge   atomic.Pointer[Badge]
 	badgeAt atomic.Int64
@@ -264,7 +266,7 @@ func New(opts Options) *Service {
 	}
 	s := &Service{
 		opts: opts, db: opts.DB, log: opts.Logger, now: opts.Now,
-		mutes: map[string]bool{}, pending: map[string][]time.Time{}, focus: map[string]focusState{},
+		mutes: map[string]bool{}, pending: map[string][]time.Time{}, playFailures: map[string]Occurrence{}, focus: map[string]focusState{},
 		snapshots: make(chan snapshotJob, 64),
 	}
 	s.badge.Store(&Badge{})

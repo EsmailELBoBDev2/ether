@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -874,6 +875,17 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	encoderRange, _ := ctx.Value(encoderRangeKey{}).(bool)
 	copyOnlyViews, _ := ctx.Value(copyOnlyViewsKey{}).(bool)
 	meter := !background && !core.IsPlaybackProbe(ctx)
+	if meter && !g.sess.caps.NoPlaybackTelemetry {
+		titleName := ""
+		if g.sess.title != nil {
+			titleName = g.sess.title.Title
+		}
+		ctx = core.WithPlaybackRead(ctx, core.PlaybackRead{
+			PlayID: g.sess.id, TitleKey: g.sess.ident.key.String(), TitleName: titleName,
+			ViewerID: g.sess.user.ID, ViewerName: cmp.Or(g.sess.user.Title, g.sess.user.Username),
+			DeviceID: g.sess.caps.ClientID, DeviceName: cmp.Or(g.sess.caps.DeviceName, g.sess.caps.Device),
+		})
+	}
 	ctx = core.WithReadOrigin(ctx, "playback.loopback", "client Range")
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

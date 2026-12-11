@@ -1,113 +1,156 @@
 package problems
 
 import (
-	"cmp"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
 
-// A failed Play whose reason names a source (an indexer that is paused or
-// out of searches, a provider that rejected the sign-in or asked Ether to
-// slow down, versions that were all rejected) is also filed under that
-// source's problem, so the source problem lists the viewers it turned
-// away. The Play keeps its own problem on the device too.
-
-type playCause struct {
-	typ string
-	// existing files the Play only under a source problem that is already
-	// open (the source's own event opens it); otherwise the Play opens it.
-	existing bool
+var subjectGroups = [][]string{
+	{TypeProviderAuth, TypeProviderOutage, TypeProviderQuota, TypeDebridFailed, TypeProviderSaturated},
+	{TypeLiveInputLost, TypeLiveInputStalled},
 }
 
-var playCauses = map[string]playCause{
-	"search_paused":             {typ: TypeIndexerOutage, existing: true},
-	"indexer_budget_exhausted":  {typ: TypeIndexerBudget, existing: true},
-	"source_budget_exhausted":   {typ: TypeIndexerBudget, existing: true},
-	"provider_sign_in_failed":   {typ: TypeProviderAuth, existing: true},
-	"download_service_busy":     {typ: TypeProviderThrottled},
-	"no_matching_version":       {typ: TypeReleasesRejected},
-	"release_identity_rejected": {typ: TypeReleasesRejected},
+func subjectPriority(typ string) int {
+	for _, types := range subjectGroups {
+		for index, candidate := range types {
+			if candidate == typ {
+				return len(types) - index
+			}
+		}
+	}
+	return 0
 }
 
-// maxCauseCandidates bounds the open source problems read per failed Play.
-const maxCauseCandidates = 20
+func (s *Service) openSubjectProblem(ctx context.Context, tx *sql.Tx, o Occurrence) (*record, error) {
+	for _, types := range subjectGroups {
+		if !slices.Contains(types, o.Type) {
+			continue
+		}
+		for _, typ := range types {
+			r, err := scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? ORDER BY last_seen DESC LIMIT 1`, typ, o.Subject.ID, StatusOpen))
+			if !errors.Is(err, sql.ErrNoRows) {
+				return r, err
+			}
+		}
+	}
+	return nil, nil
+}
 
-// fileUnderCause adds a failed Play to the source problem its reason names.
-func (s *Service) fileUnderCause(ctx context.Context, p payload, play Occurrence, at time.Time) {
-	cause, ok := playCauses[p.str("reasonCode")]
-	if !ok {
+func (s *Service) reportPlayFailure(ctx context.Context, p payload, play Occurrence) {
+	if subject, typ, ok := s.playSource(ctx, p); ok {
+		play.Subject, play.Type = subject, typ
+		s.Report(ctx, play)
 		return
 	}
-	reason := p.str("reason")
-	var subjects []Subject
-	switch {
-	case cause.existing:
-		subjects = s.openSubjects(ctx, cause.typ, reason, p.str("indexer"))
-	case cause.typ == TypeProviderThrottled:
-		name := strings.TrimSpace(strings.TrimSuffix(reason, " asked Ether to slow down"))
-		if name == reason || name == "" {
-			name = "Download service"
+	code := p.str("reasonCode")
+	var scope, name string
+	switch code {
+	case "video_conversion_off", "no_sources":
+	case "release_unavailable":
+		scope = p.str("qualityProfile")
+		if scope == "" {
+			return
 		}
-		subjects = []Subject{{Kind: "provider", ID: "throttled:" + strings.ToLower(name), Name: name}}
-	case cause.typ == TypeReleasesRejected:
+		code = "quality_profile"
+		name = scope
+	case "required_audio_missing":
+		scope = p.str("reason")
+	case "pinned_release_failed", "version_unavailable", "no_matching_version", "release_identity_rejected", "unsupported_archive", "source_missing", "source_damaged":
 		if play.Title == nil {
 			return
 		}
-		subjects = []Subject{{Kind: "title", ID: play.Title.Key, Name: play.Title.Title}}
+		scope, name = play.Title.Key, play.Title.Title
+	case "provider_stream_limit", "download_service_busy", "download_limit", "download_refused", "provider_sign_in_failed", "search_paused", "indexer_budget_exhausted", "source_budget_exhausted":
+		scope = p.str("indexer")
+	default:
+		return
 	}
-	who := "A viewer"
-	if play.Viewer != nil && play.Viewer.Name != "" {
-		who = play.Viewer.Name
+	digest := sha256.Sum256([]byte(scope))
+	if play.Subject.ID == "" {
+		play.Subject = Subject{Kind: "cause", ID: fmt.Sprintf("%s:%x", code, digest[:12]), Name: name}
 	}
-	device := "a device"
-	if play.Device != nil && play.Device.Name != "" {
-		device = play.Device.Name
+	play.Facts["cause"] = code
+	play.Facts["profile"] = scope
+	group := key(play.Type, play.Subject.ID)
+	s.mu.Lock()
+	previous, found := s.playFailures[group]
+	if found && previous.attemptID == play.attemptID {
+		s.mu.Unlock()
+		return
 	}
-	for _, subject := range subjects {
-		// A Play retried several times counts once under its cause too.
-		attempt := ""
-		if play.attemptID != "" {
-			attempt = play.attemptID + "\x00" + cause.typ + "\x00" + subject.ID
+	if len(s.playFailures) >= maxPending {
+		clear(s.playFailures)
+	}
+	s.playFailures[group] = play
+	s.mu.Unlock()
+	if !found || play.At.Sub(previous.At) >= time.Hour || play.At.Before(previous.At) {
+		return
+	}
+	play.prior = &previous
+	s.Report(ctx, play)
+}
+
+func (s *Service) ObserveSuccessfulPlay(ctx context.Context, device Ref, viewer *Ref, title *TitleRef, picturedAt time.Time) {
+	if s == nil || s.db == nil || viewer == nil || title == nil || picturedAt.IsZero() {
+		return
+	}
+	var candidates []Occurrence
+	s.mu.Lock()
+	for group, play := range s.playFailures {
+		if play.Type == TypePlaybackNeverStarted && play.Title != nil && play.Viewer != nil && play.Device != nil && play.Device.ID == device.ID &&
+			play.Title.Key == title.Key && play.Viewer.ID == viewer.ID && !play.At.After(picturedAt) {
+			delete(s.playFailures, group)
+			candidates = append(candidates, play)
 		}
-		s.Report(ctx, Occurrence{
-			attemptID: attempt,
-			Type:      cause.typ, Subject: subject, At: at, Viewer: play.Viewer, Device: play.Device, Title: play.Title, Play: true,
-			Text:      fmt.Sprintf("%s couldn't play %s on %s: %s", who, titleName(play.Title), device, cmp.Or(reason, "the source turned it away")),
-			Detail:    play.Detail,
-			Correlate: play.Correlate,
-		})
+	}
+	s.mu.Unlock()
+	for _, play := range candidates {
+		row := s.db.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? ORDER BY last_seen DESC LIMIT 1`, play.Type, play.Subject.ID, StatusOpen)
+		r, err := scanRecord(row)
+		if err != nil || picturedAt.Before(r.LastSeen) || len(r.Affected.Devices) != 1 || len(r.Affected.Viewers) != 1 || len(r.Affected.Titles) != 1 {
+			continue
+		}
+		if r.Affected.Devices[0].ID == device.ID && r.Affected.Viewers[0].ID == viewer.ID && r.Affected.Titles[0].Key == title.Key {
+			s.recover(ctx, Recovery{r.Type, r.Subject.ID, "The same viewer started this title on the same device"}, picturedAt)
+		}
 	}
 }
 
-// openSubjects picks the open problems of typ a failed Play belongs to:
-// those whose subject the reason (or the Play's indexer) names, or else the
-// most recent one. It reads only open problems of one type.
-func (s *Service) openSubjects(ctx context.Context, typ, reason, indexer string) []Subject {
-	rows, err := s.db.QueryContext(ctx, `SELECT subject_kind, subject_id, subject_name FROM problems WHERE type=? AND status=? ORDER BY last_seen DESC LIMIT ?`, typ, StatusOpen, maxCauseCandidates)
-	if err != nil {
-		return nil
+func (s *Service) playSource(ctx context.Context, p payload) (Subject, string, bool) {
+	var types []string
+	switch p.str("reasonCode") {
+	case "search_paused", "indexer_budget_exhausted", "source_budget_exhausted":
+		types = []string{TypeIndexerOutage, TypeIndexerBudget}
+	case "provider_sign_in_failed", "download_service_busy", "downloads_paused", "download_limit", "download_refused", "source_unavailable", "timeout":
+		types = []string{TypeProviderAuth, TypeProviderOutage, TypeProviderQuota, TypeDebridFailed}
 	}
-	defer rows.Close()
-	var all, named []Subject
-	lowerReason := strings.ToLower(reason)
-	for rows.Next() {
-		var sub Subject
-		if rows.Scan(&sub.Kind, &sub.ID, &sub.Name) != nil {
+	for _, typ := range types {
+		rows, err := s.db.QueryContext(ctx, `SELECT subject_kind, subject_id, subject_name FROM problems WHERE type=? AND status=? ORDER BY last_seen DESC LIMIT 50`, typ, StatusOpen)
+		if err != nil {
 			continue
 		}
-		all = append(all, sub)
-		name := strings.ToLower(strings.TrimSpace(sub.Name))
-		if name != "" && (strings.Contains(lowerReason, name) || strings.EqualFold(indexer, sub.Name) || strings.EqualFold(indexer, sub.ID)) {
-			named = append(named, sub)
+		var match Subject
+		for rows.Next() {
+			var subject Subject
+			if rows.Scan(&subject.Kind, &subject.ID, &subject.Name) != nil {
+				continue
+			}
+			if strings.EqualFold(p.str("indexer"), subject.ID) || strings.EqualFold(p.str("indexer"), subject.Name) ||
+				strings.HasPrefix(strings.ToLower(p.str("reason")), strings.ToLower(subject.Name)+" ") {
+				match = subject
+				break
+			}
+		}
+		rows.Close()
+		if match.ID != "" {
+			return match, typ, true
 		}
 	}
-	if len(named) > 0 {
-		return named
-	}
-	if len(all) > 0 {
-		return all[:1]
-	}
-	return nil
+	return Subject{}, "", false
 }

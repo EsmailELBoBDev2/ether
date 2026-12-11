@@ -1504,6 +1504,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		return queuedPayload, queuedErr
 	}
 	var checks cacheCheckErrors
+	var failedAccounts []acquisitionFailure
 	addDeferred := false
 	phase = time.Now()
 	ordered, held := s.markedFirst(ctx, entries, rel)
@@ -1553,10 +1554,11 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 			s.emitQuotaExhausted(e.config(), "active_downloads", 1, 1)
 			checks.add(fmt.Errorf("%s: %w", displayName(e.config()), err))
 		case errors.Is(err, core.ErrWrongContent), errors.Is(err, core.ErrReleaseRejected):
-			s.emitDebridFailed(e, rel, hash, err)
+			s.emitDebridFailed(e, rel, hash, err, false)
 			return nil, err // release-level outcome; another account cannot fix it
 		default:
 			checks.add(fmt.Errorf("%s: %w", displayName(e.config()), err))
+			failedAccounts = append(failedAccounts, acquisitionFailure{e, err})
 		}
 	}
 	if addDeferred && len(checks.unanswered) == 0 {
@@ -1574,7 +1576,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 			return nil, err
 		}
 	}
-	s.emitDebridFailed(nil, rel, hash, joined)
+	s.emitAcquisitionFailures(ctx, rel, hash, failedAccounts)
 	return nil, joined
 }
 
@@ -2202,6 +2204,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	var errs []error
 	addDeferred := false
 	var lookupDeferred error
+	var failedAccounts []acquisitionFailure
 	held := s.accountTorrents(ctx, entries, hash)
 	for _, e := range holdingFirst(entries, held) {
 		if !canCheckAccount(ctx, e, held) {
@@ -2269,7 +2272,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 		}
 		if errors.Is(err, core.ErrReleaseRejected) {
 			s.forgetQueued(rel, hash)
-			s.emitDebridFailed(e, rel, hash, err)
+			s.emitDebridFailed(e, rel, hash, err, false)
 			return nil, err
 		}
 		if errors.Is(err, errAddNameSkipped) {
@@ -2277,6 +2280,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 			continue
 		}
 		errs = append(errs, fmt.Errorf("%s: %w", displayName(e.config()), err))
+		failedAccounts = append(failedAccounts, acquisitionFailure{e, err})
 	}
 	s.forgetQueued(rel, hash)
 	if len(errs) == 0 && lookupDeferred != nil {
@@ -2287,7 +2291,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	}
 	joined := errors.Join(errs...)
 	s.log.Info("uncached torrent not sent to download", "release", rel.Name, "err", joined)
-	s.emitDebridFailed(nil, rel, hash, joined)
+	s.emitAcquisitionFailures(ctx, rel, hash, failedAccounts)
 	for _, err := range errs {
 		if errors.Is(err, core.ErrDebridThrottled) {
 			return nil, err

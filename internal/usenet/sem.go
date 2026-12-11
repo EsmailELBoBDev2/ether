@@ -39,6 +39,7 @@ type prioSem struct {
 	speedTests     map[*context.CancelFunc]struct{}
 	prefetchBodies map[*context.CancelCauseFunc]struct{}
 	onSaturated    func(active, maxConns, waiting int)
+	onPlaybackWait func(core.PlaybackRead, time.Duration, int, int, int)
 }
 
 type semWaiter struct {
@@ -286,6 +287,14 @@ func (s *prioSem) Acquire(ctx context.Context, prio core.Priority) error {
 	s.mu.Unlock()
 	if onSat != nil {
 		onSat(active, maxConns, waiting)
+	}
+	if read := core.PlaybackReadFrom(ctx); prio == core.PriorityLive && read.PlayID != "" && onSat != nil && s.onPlaybackWait != nil {
+		started := time.Now()
+		defer func() {
+			if waited := time.Since(started); waited >= 5*time.Second {
+				s.onPlaybackWait(read, waited, active, maxConns, waiting)
+			}
+		}()
 	}
 
 	select {

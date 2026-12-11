@@ -212,7 +212,9 @@ export function ProblemList({
                     {p.ref ? (
                       <span className="shrink-0 font-mono text-xs text-fg-subtle">{p.ref}</span>
                     ) : null}
-                    <span className="truncate font-medium text-fg">{problemHeadline(p)}</span>
+                    <span className="line-clamp-2 min-w-0 break-words font-medium text-fg">
+                      {problemHeadline(p)}
+                    </span>
                   </span>
                 ),
               },
@@ -224,7 +226,9 @@ export function ProblemList({
                   const line = affectedLine(p);
                   return (
                     <span className="block min-w-0">
-                      <span className="block truncate text-fg">{p.subject.name}</span>
+                      {p.subject.name ? (
+                        <span className="block truncate text-fg">{p.subject.name}</span>
+                      ) : null}
                       {line ? (
                         <span className="block truncate text-xs text-fg-muted">{line}</span>
                       ) : null}

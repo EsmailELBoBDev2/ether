@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"strconv"
 
@@ -15,7 +16,17 @@ import (
 	"github.com/braedonsaunders/ether/internal/sessions"
 )
 
-type extraSurface struct{ extras *extras.Service }
+type extraSurface struct {
+	extras *extras.Service
+	broker *sessions.Broker
+}
+
+func (s extraSurface) TrackExtraMedia(w http.ResponseWriter, r *http.Request, row core.PlaySession) (http.ResponseWriter, *http.Request, func()) {
+	if s.broker == nil {
+		return w, r, func() {}
+	}
+	return s.broker.TrackExtraMedia(w, r, row)
+}
 
 func (s extraSurface) Lookup(key core.RatingKey) (frontend.Extra, bool) {
 	if s.extras == nil {

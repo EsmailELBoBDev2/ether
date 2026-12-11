@@ -396,7 +396,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		var extraPlay frontend.ExtraStreams
 		var cinema frontend.CinemaIntros
 		if a.extras != nil {
-			extraPlay = extraSurface{extras: a.extras}
+			extraPlay = extraSurface{extras: a.extras, broker: r.broker}
 			cinema = cinemaSurface{exp: experience, extras: a.extras}
 		}
 		var prerollIntros frontend.Prerolls

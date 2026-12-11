@@ -337,6 +337,13 @@ func (i *instance) serveExtra(w http.ResponseWriter, r *http.Request, viewer *fr
 		return
 	}
 
+	dev := device(r)
+	w, r, finish := frontend.TrackExtraResponse(i.host.ExtraStreams, w, r, frontend.PlaySession{
+		UserID: viewer.ID, Username: viewer.Username, ClientID: dev.ID, Key: key, TitleName: clip.Title,
+		Client: frontend.ClientCaps{Protocol: i.protocol, ClientID: dev.ID, Product: dev.Product, DeviceName: dev.DeviceName},
+	})
+	defer finish()
+
 	if streams, ok := i.host.ExtraStreams.(frontend.ProgressiveExtraStreams); ok {
 		err := rangefile.ServeExtra(w, r, streams, key, "extra:"+key.String()+":")
 		if err == nil {

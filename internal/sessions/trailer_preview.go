@@ -342,9 +342,7 @@ func previewGrantWithPicture(grant frontend.TrailerPreviewGrant, source PreviewS
 
 func (b *Broker) retirePreviewLocked(id string, s previewSession) {
 	s.cancel()
-	b.previewActivityMu.Lock()
-	delete(b.previewActivity, id)
-	b.previewActivityMu.Unlock()
+	b.stopShortMedia(id)
 	delete(b.previews, id)
 	if s.grant.Purpose != "preview" {
 		return
@@ -516,71 +514,16 @@ func (b *Broker) servePreview(protocol frontend.Protocol, access *frontend.Sessi
 	defer done()
 	w.Header().Set("Content-Type", s.grant.MIMEType)
 	w.Header().Set("Cache-Control", "private, no-store")
-	if r.Method == http.MethodGet {
-		delivered := false
-		w = frontend.MeterMediaResponse(w, func(int) {
-			if !delivered {
-				delivered = true
-				b.previewMediaActivity(s, 1)
-			}
-		})
-		defer func() {
-			if delivered {
-				b.previewMediaActivity(s, -1)
-			}
-		}()
+	caps := s.caps
+	caps.Protocol = s.public.Protocol
+	row := core.PlaySession{
+		ID: id, UserID: s.public.ViewerID, ClientID: s.public.Device.ID, Client: caps,
+		Key: s.public.Item, TitleName: s.title, Username: s.viewer, StartedAt: s.public.StartedAt,
 	}
-	rangefile.Serve(w, r.WithContext(ctx), "preview.mp4", cmp.Or(s.source.SourceGeneration, filepath.Base(file.Name())), info.Size(), info.ModTime(), previewReadSeeker{File: file, ctx: ctx})
+	w, r, finish := b.trackShortMedia(w, r.WithContext(ctx), row, s.lifetime)
+	defer finish()
+	rangefile.Serve(w, r, "preview.mp4", cmp.Or(s.source.SourceGeneration, filepath.Base(file.Name())), info.Size(), info.ModTime(), previewReadSeeker{File: file, ctx: r.Context()})
 	return true
-}
-
-type previewDelivery struct {
-	session     previewSession
-	activeReads int
-	lastMedia   time.Time
-}
-
-const previewActivityGrace = 5 * time.Second
-
-func (b *Broker) previewMediaActivity(s previewSession, delta int) {
-	// Playback callbacks can read owner activity while holding the broker lock.
-	b.previewActivityMu.Lock()
-	defer b.previewActivityMu.Unlock()
-	if s.lifetime.Err() != nil {
-		return
-	}
-	if b.previewActivity == nil {
-		b.previewActivity = make(map[string]previewDelivery)
-	}
-	d := b.previewActivity[s.public.ID]
-	d.session = s
-	d.activeReads += delta
-	d.lastMedia = b.deps.Now()
-	b.previewActivity[s.public.ID] = d
-}
-
-// ActivePreviewSessions includes previews and full trailers during delivery
-// and briefly between range reads. A retained grant alone is idle.
-func (b *Broker) ActivePreviewSessions() []*core.PlaySession {
-	b.previewActivityMu.Lock()
-	defer b.previewActivityMu.Unlock()
-	now := b.deps.Now()
-	var out []*core.PlaySession
-	for id, d := range b.previewActivity {
-		s := d.session
-		if !now.Before(s.grant.ExpiresAt) || (d.activeReads == 0 && now.Sub(d.lastMedia) > previewActivityGrace) {
-			continue
-		}
-		caps := s.caps
-		caps.Protocol = s.public.Protocol
-		out = append(out, &core.PlaySession{
-			ID: id, UserID: s.public.ViewerID, ClientID: s.public.Device.ID, Client: caps,
-			Key: s.public.Item, TitleName: s.title, Username: s.viewer, StartedAt: s.public.StartedAt,
-			LastActive: d.lastMedia, Decision: core.DecisionDirectPlay, Liveness: core.SessionLivenessPlaying,
-			IndependentRead: true,
-		})
-	}
-	return out
 }
 
 func (b *Broker) finishPreviewRead(id string) {

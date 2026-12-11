@@ -100,7 +100,7 @@ func (p ownerPlayback) localSessions() []*core.PlaySession {
 		}
 	}
 	if p.app != nil && p.app.frontends != nil && p.app.frontends.broker != nil {
-		for _, s := range p.app.frontends.broker.ActivePreviewSessions() {
+		for _, s := range p.app.frontends.broker.ShortMediaSessions() {
 			add(s)
 		}
 	}

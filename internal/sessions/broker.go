@@ -297,8 +297,8 @@ type Broker struct {
 	timelineDone     chan struct{}
 
 	previews            map[string]previewSession
-	previewActivityMu   sync.Mutex
-	previewActivity     map[string]previewDelivery
+	shortMediaMu        sync.Mutex
+	shortMedia          map[string]shortMediaDelivery
 	endedPreviews       map[string]endedPreview
 	previewPreparations map[int64]*previewPreparation
 	previewWG           sync.WaitGroup
@@ -2595,6 +2595,9 @@ func (b *Broker) StopPlayback(ctx context.Context, playID string) bool {
 		}
 	}
 	b.mu.Unlock()
+	if b.stopShortMedia(playID) {
+		return true
+	}
 	stopped := true
 	for i := range entries {
 		if !b.stopSourceSession(ctx, &entries[i], true) {

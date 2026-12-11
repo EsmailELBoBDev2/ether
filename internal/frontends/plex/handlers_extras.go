@@ -786,7 +786,13 @@ func (s *Server) handleExtraPart(w http.ResponseWriter, r *http.Request) bool {
 		writeHTTPError(w, http.StatusForbidden)
 		return true
 	}
-	s.prewarmFeature(ctx, pr, s.featureForExtra(pr, e), s.clientCaps(pr))
+	caps := s.clientCaps(pr)
+	s.prewarmFeature(ctx, pr, s.featureForExtra(pr, e), caps)
+	w, r, finish := frontend.TrackExtraResponse(s.extrasSource(), w, r, frontend.PlaySession{
+		UserID: pr.User.ID, Username: pr.User.Username, ClientID: caps.ClientID, Client: caps, Key: key, TitleName: e.Title,
+	})
+	defer finish()
+	ctx = r.Context()
 	if streams, ok := s.extrasSource().(frontend.ProgressiveExtraStreams); ok && streams.CanStreamExtra(e) {
 		err := rangefile.ServeExtra(w, r, streams, key, "")
 		if err == nil {

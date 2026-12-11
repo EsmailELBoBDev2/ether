@@ -4,7 +4,7 @@
  * /ether/api/problems.
  */
 import { useSyncExternalStore } from "react";
-import { localized, t } from "../i18n";
+import { localized, t, tc } from "../i18n";
 import type { AdminsSession } from "./admins";
 import { API_BASE, apiBlob, apiFetch } from "./api";
 import type { HealthLevel } from "./health";
@@ -163,9 +163,9 @@ export const SEVERITY_LABEL: Record<ProblemSeverity, string> = localized(() => (
 }));
 
 export const STATUS_LABEL: Record<ProblemStatus, string> = localized(() => ({
-  open: t("Open"),
-  resolved: t("Resolved"),
-  muted: t("Muted"),
+  open: tc("problem status", "Open"),
+  resolved: tc("problem status", "Resolved"),
+  muted: tc("problem status", "Muted"),
 }));
 
 /** Owner-facing areas, from the first word of a problem type ("playback.session.failed"). */

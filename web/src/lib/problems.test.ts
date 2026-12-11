@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { loadLocale } from "../i18n";
-import { problemLine, problemText } from "./problems";
+import { loadLocale, t } from "../i18n";
+import { STATUS_LABEL, problemLine, problemText } from "./problems";
 
 afterEach(() => loadLocale("en"));
 
@@ -16,5 +16,12 @@ describe("problem copy", () => {
     );
     expect(problemText("problems.not_a_key", {}, "As sent")).toBe("As sent");
     expect(problemLine({ label: "As sent" })).toBe("As sent");
+  });
+
+  it("reads a problem's status as the adjective, apart from the verb on buttons", async () => {
+    expect(STATUS_LABEL.open).toBe("Open");
+    await loadLocale("de");
+    expect(STATUS_LABEL.open).toBe("Offen");
+    expect(t("Open")).toBe("Öffnen");
   });
 });

@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -262,7 +263,10 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		if prefixAt >= 0 {
 			p.Selected = prefixAt // playback starts with the first trailer
 		}
-		if shuffle {
+		if shuffle && len(p.Items) > 0 {
+			// Creation chooses a new starting item. The shared shuffle keeps
+			// the selection fixed for shuffling an already playing queue.
+			p.Selected = rand.IntN(len(p.Items))
 			frontend.ShuffleQueue(p)
 		}
 	})

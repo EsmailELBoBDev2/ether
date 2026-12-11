@@ -798,7 +798,8 @@ type Quality struct {
 	// MigratedRules marks the one-time move of the v0.3.20 mapping
 	// (per-media defaults, library profiles, remote and viewer caps) into
 	// rules as done, so cluster peers do not repeat it.
-	MigratedRules int `json:"migratedRules,omitempty"`
+	MigratedRules  int `json:"migratedRules,omitempty"`
+	FormatDefaults int `json:"formatDefaults,omitempty"`
 	// RulesMigration is the v0.3.20 mapping config load could not finish
 	// alone (it needs the libraries and viewers); the app applies it once
 	// at startup and clears it. Delete with the migration.

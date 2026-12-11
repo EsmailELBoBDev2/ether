@@ -308,6 +308,7 @@ func (h *Handler) persistConfig(edit func(*config.Config) error) error {
 // Provenance and the notice timestamp belong to the migration. Only the
 // dismissal can be changed by a config write.
 func preserveQualityMigration(next *config.Quality, current config.Quality) {
+	next.FormatDefaults = current.FormatDefaults
 	origins := make(map[string]*config.QualityRuleOrigin)
 	for _, rule := range current.Rules {
 		if rule.From != nil {

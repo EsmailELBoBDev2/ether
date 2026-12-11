@@ -45,6 +45,14 @@ func (h *listedOnlyHandles) ResolveListed(_ context.Context, scope frontend.Vers
 	return frontend.VersionTarget{Item: item, Release: h.release}, nil
 }
 
+func (h *listedOnlyHandles) ResolveListedPrefix(ctx context.Context, scope frontend.VersionScope, item frontend.RatingKey, prefix string) (string, frontend.VersionTarget, error) {
+	if !strings.HasPrefix(h.handle, prefix) {
+		return "", frontend.VersionTarget{}, frontend.ErrNotFound
+	}
+	target, err := h.ResolveListed(ctx, scope, item, h.handle)
+	return h.handle, target, err
+}
+
 // Jellyfin Web opens a picked version as /Items/{mediaSourceId} before it
 // plays. A listed version id the viewer's device was shown resolves to its
 // title; one it was not shown stays unknown.
@@ -110,7 +118,6 @@ func TestCapturedInfusePersonalPlaybackInfo(t *testing.T) {
 				IsPlayback       bool
 				EnableDirectPlay bool
 				DeviceProfile    json.RawMessage
-				ResponseStatus   int
 			}
 		}
 	}
@@ -125,8 +132,14 @@ func TestCapturedInfusePersonalPlaybackInfo(t *testing.T) {
 	inst.host.Sessions = newAnonBroker(&anonState{}, frontend.Device{ID: "tv"})
 	for _, tc := range []struct {
 		source string
+		client string
 		status int
-	}{{req.MediaSourceID, req.ResponseStatus}, {strings.ReplaceAll(handles.handle, "-", ""), 200}} {
+	}{
+		{req.MediaSourceID, "Infuse-Direct", 200},
+		{strings.ReplaceAll(handles.handle, "-", ""), "Infuse-Direct", 200},
+		{"12345678", "Infuse-Direct", 404},
+		{req.MediaSourceID, "Swiftfin", 404},
+	} {
 		body, err := json.Marshal(map[string]any{
 			"MediaSourceId": tc.source, "IsPlayback": req.IsPlayback, "EnableDirectPlay": req.EnableDirectPlay, "DeviceProfile": req.DeviceProfile,
 		})
@@ -134,7 +147,7 @@ func TestCapturedInfusePersonalPlaybackInfo(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := httptest.NewRequest("POST", req.Path, bytes.NewReader(body))
-		r.Header.Set("Authorization", `MediaBrowser Token="grant", DeviceId="tv", Client="Infuse-Direct"`)
+		r.Header.Set("Authorization", `MediaBrowser Token="grant", DeviceId="tv", Client="`+tc.client+`"`)
 		w := httptest.NewRecorder()
 		inst.Handler().ServeHTTP(w, r)
 		if w.Code != tc.status {

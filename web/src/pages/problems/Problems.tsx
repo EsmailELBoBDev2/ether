@@ -5,7 +5,12 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { DomainPage, useRouteTab, type PageTab } from "../../components/layout";
 import { t, tc } from "../../i18n";
-import { canReadProblems, useProblemCounts, type ProblemList as Counts } from "../../lib/problems";
+import {
+  canReadProblems,
+  refreshProblemSummary,
+  useProblemCounts,
+  type ProblemList as Counts,
+} from "../../lib/problems";
 import Logs from "../Logs";
 import { ProblemList } from "./ProblemList";
 import { RecordProblem } from "./RecordProblem";
@@ -45,6 +50,7 @@ export default function Problems() {
   const checksOpen = owner && params.get("checks") === "1";
   const recordOpen = canReadLogs && params.get("record") === "1";
   const [checksRevision, setChecksRevision] = useState(0);
+  const [listRevision, setListRevision] = useState(0);
   const setFlag = (key: "checks" | "record", on: boolean) =>
     setParams(
       (prev) => {
@@ -98,7 +104,12 @@ export default function Problems() {
       }
     >
       {tab === "open" || tab === "resolved" ? (
-        <ProblemList key={tab} status={tab} canChange={canChange} onCounts={onCounts} />
+        <ProblemList
+          key={`${tab}-${listRevision}`}
+          status={tab}
+          canChange={canChange}
+          onCounts={onCounts}
+        />
       ) : null}
       {tab === "logs" ? <Logs /> : null}
       {owner ? <ServerChecksDrawer open={checksOpen} onClose={() => setChecks(false)} /> : null}
@@ -106,6 +117,10 @@ export default function Problems() {
         <RecordProblem
           open={recordOpen}
           onClose={() => setFlag("record", false)}
+          onRecorded={() => {
+            setListRevision((r) => r + 1);
+            void refreshProblemSummary();
+          }}
           onOpenProblem={
             canList
               ? (id) =>

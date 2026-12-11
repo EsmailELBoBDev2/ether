@@ -25,9 +25,12 @@ export function RecordProblem({
   open,
   onClose,
   onOpenProblem,
+  onRecorded,
 }: {
   open: boolean;
   onClose: () => void;
+  /** A finished recording became a problem. */
+  onRecorded?: () => void;
   /** Opens the problem a finished recording became; absent when the list is out of reach. */
   onOpenProblem?: (id: string) => void;
 }) {
@@ -145,13 +148,13 @@ export function RecordProblem({
     setBusy(true);
     setError("");
     try {
-      setCapture(
-        await api.supportFinish(capture.id, {
-          includeTitles: titles,
-          includeUsernames: usernames,
-          includeAddresses: addresses,
-        }),
-      );
+      const next = await api.supportFinish(capture.id, {
+        includeTitles: titles,
+        includeUsernames: usernames,
+        includeAddresses: addresses,
+      });
+      setCapture(next);
+      if (next.problemId) onRecorded?.();
     } catch (e) {
       setError(errorMessage(e));
     } finally {

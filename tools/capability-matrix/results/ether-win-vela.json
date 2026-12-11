@@ -310,10 +310,173 @@
       "evidence": [
         "Thread storage: capability-evidence/ether-win-vela-av1-8-bit-in-mp4-a.png, capability-evidence/ether-win-vela-av1-8-bit-in-mp4-b.png, capability-evidence/ether-win-vela-av1-8-bit-in-mp4-info.png."
       ]
+    },
+    {
+      "clip": "AV1 HDR10 in MKV.mkv",
+      "observedAt": "2026-12-10T22:44:00.115-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture; HDR output mode unverified",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-av1-hdr10-in-mkv-a.png, capability-evidence/ether-win-vela-av1-hdr10-in-mkv-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - AC3.mkv",
+      "observedAt": "2026-12-10T22:44:17.335-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AC3 track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-audio-ac3-a.png, capability-evidence/ether-win-vela-audio-ac3-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - DTS.mkv",
+      "observedAt": "2026-12-10T22:44:33.948-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "DTS track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-audio-dts-a.png, capability-evidence/ether-win-vela-audio-dts-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - DTS-HD MA.mkv",
+      "observedAt": "2026-12-10T22:44:50.375-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "DTS-HD MA track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-audio-dts-hd-ma-a.png, capability-evidence/ether-win-vela-audio-dts-hd-ma-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - EAC3.mkv",
+      "observedAt": "2026-12-10T22:45:07.808-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "EAC3 track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-audio-eac3-a.png, capability-evidence/ether-win-vela-audio-eac3-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - EAC3 Atmos.mkv",
+      "observedAt": "2026-12-10T22:45:24.207-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "EAC3 Atmos track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-audio-eac3-atmos-a.png, capability-evidence/ether-win-vela-audio-eac3-atmos-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - FLAC.mkv",
+      "observedAt": "2026-12-10T22:45:40.848-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "FLAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-audio-flac-a.png, capability-evidence/ether-win-vela-audio-flac-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - Opus.mkv",
+      "observedAt": "2026-12-10T22:45:57.180-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Opus track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-audio-opus-a.png, capability-evidence/ether-win-vela-audio-opus-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - TrueHD.mkv",
+      "observedAt": "2026-12-10T22:46:13.578-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "TrueHD track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-audio-truehd-a.png, capability-evidence/ether-win-vela-audio-truehd-b.png."
+      ]
     }
   ],
   "interruption": {
     "evidence": "A follow-up attempt displayed that the native player stopped responding. Vela resumed original playback after restarting the Windows app. Thread storage: capability-evidence/ether-win-vela-native-player-interrupted.png.",
     "hevcHdr10": "Ether admitted the MP4 original after restart. The captured player overlay still showed loading, so rendering and output mode remain unverified."
-  }
+  },
+  "labBuild": "0.4.0-beta.1-lab.23"
 }

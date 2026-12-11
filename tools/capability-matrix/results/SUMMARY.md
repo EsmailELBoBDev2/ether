@@ -23,7 +23,11 @@ direct play. After Scan for Changes and Refresh Metadata, the capture
 showed the app still sent only the first eight characters in PlaybackInfo
 and used the full compact ID in its static request. The branch adds a
 PlaybackInfo resolver for unique prefixes within the authorized local item.
-Dolby Vision display mode remains unverified.
+On lab.23 (`601113fe7`), the live iPad app again sent eight characters and
+received HTTP 200. Its next static request used the full ID and received HTTP
+206. Ether logged original video and audio delivery, and Infuse rendered the
+Profile 5 picture. The same short request replay advertised direct play with
+transcoding disabled. Dolby Vision display mode remains unverified.
 
 | Device | App | Result |
 | --- | --- | --- |

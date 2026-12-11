@@ -49,10 +49,19 @@ type rankKeys struct {
 	hasAge      bool
 	size        float64 // size in 200 MB steps
 	reliability float64 // learned indexer grab success
+	chapters    int
 }
 
 // compareCandidates reports whether a ranks before b.
 func compareCandidates(a, b candidate) bool {
+	return compareCandidateRanks(a, b, false)
+}
+
+func compareCandidatesWithChapters(a, b candidate) bool {
+	return compareCandidateRanks(a, b, true)
+}
+
+func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	// Shared names never outrank evidence identifying the requested show.
 	if a.identityWeak != b.identityWeak {
 		return !a.identityWeak
@@ -172,7 +181,10 @@ func compareCandidates(a, b candidate) bool {
 	}
 	// With nothing else to tell them apart, the single-episode release
 	// goes first: it is the episode's own file, not a season to open.
-	return !x.pack && y.pack
+	if x.pack != y.pack {
+		return !x.pack
+	}
+	return chapterTiebreak && x.chapters > y.chapters
 }
 
 // rankContext is what the keys read besides the release.
@@ -274,6 +286,10 @@ func keysFor(rel core.Release, starved bool, rc rankContext) rankKeys {
 	}
 	if rc.addonOrder[rel.IndexerID] {
 		k.addonOrder = rel.SourceOrder
+	}
+	if score := rc.profile.CustomFormatScores[core.FormatChapters]; score != 0 &&
+		k.addonOrder == 0 && info.Source == core.SourceWEBDL && releaseparse.HasStreamingServiceTag(rel.Name, info.Group) {
+		k.chapters = score
 	}
 	k.position = core.QualityPosition(rc.profile.QualityOrder, info, k.height)
 	if rc.preferRevision {

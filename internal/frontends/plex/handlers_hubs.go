@@ -1771,6 +1771,13 @@ func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
 // upNextHub is shared by post-play and the advertised shelf-items URL so
 // clients can reload the row or use it as a play-queue source.
 func (s *Server) upNextHub(ctx context.Context, pr *Request, k frontend.RatingKey) (hubSpec, bool) {
+	if next, handled := frontend.WatchOrderNext(ctx, s.exp(), pr.User, k, pr.MixedNextUp); handled {
+		if next == nil {
+			return hubSpec{}, false
+		}
+		return hubSpec{Hub: frontend.Hub{ID: "tv.upnext", Title: upNextTitle(pr.Language), Type: next.Type,
+			Context: "hub.tv.upnext", Items: []frontend.Title{*next}}, state: s.stateFor(ctx, pr, []frontend.Title{*next})}, true
+	}
 	if k.Kind() != frontend.KindEpisode {
 		return hubSpec{}, false
 	}

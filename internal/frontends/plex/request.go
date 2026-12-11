@@ -30,6 +30,7 @@ type Request struct {
 	Vendor          string // X-Plex-Device-Vendor
 	Language        string // X-Plex-Language
 
+	MixedNextUp  bool
 	Features     string // X-Plex-Features
 	ProfileName  string // X-Plex-Client-Profile-Name
 	ProfileExtra string // X-Plex-Client-Profile-Extra
@@ -180,6 +181,7 @@ func parseRequest(r *http.Request, trusted []netip.Prefix, home []string) *Reque
 		Language:        requestLanguage(r),
 		RowLocale:       rowtext.Locale(plexParam(r, "X-Plex-Language"), plexParam(r, "X-Plex-Accept-Language"), r.Header.Get("Accept-Language")),
 
+		MixedNextUp:  frontend.MixedNextUp(r),
 		Features:     plexParam(r, "X-Plex-Features"),
 		ProfileExtra: plexParam(r, "X-Plex-Client-Profile-Extra"),
 		ProfileName:  profileParam(r, "X-Plex-Client-Profile-Name"),

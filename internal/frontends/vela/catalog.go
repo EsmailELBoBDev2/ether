@@ -1209,6 +1209,7 @@ func (i *instance) rows(w http.ResponseWriter, r *http.Request) {
 var youtubeVideoID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 
 func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", "X-Ether-Watch-Order-Next-Up")
 	v, t, e := i.viewer(r)
 	if e != nil {
 		fail(w, e, r)
@@ -1273,6 +1274,19 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := object{"title": ts[0], "extras": extras, "chapters": detailChapters(d), "cast": cast, "crew": crew}
+	if frontend.MixedNextUp(r) {
+		if next, handled := frontend.WatchOrderNext(r.Context(), i.host.Experience, v, k, true); handled {
+			out["nextUp"] = nil
+			if next != nil {
+				states, err := i.host.Experience.UserData(r.Context(), v, []frontend.RatingKey{next.Key})
+				if err == nil {
+					if cards, err := i.titlesWithUserData(r, v, t, []frontend.Title{*next}, states, false); err == nil && len(cards) != 0 {
+						out["nextUp"] = cards[0]
+					}
+				}
+			}
+		}
+	}
 	if reading.IsBookTitle(d.Title) {
 		out["canPlay"] = false
 		canRead := i.host.KindStreams != nil && d.Title.Key.IsPluginKey() && d.Unavailable == nil &&

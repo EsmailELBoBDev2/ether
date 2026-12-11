@@ -48,9 +48,22 @@ func (i *instance) seriesForItem(r *http.Request, viewer *frontend.Viewer, key f
 }
 
 func (i *instance) seriesNextUp(r *http.Request, v *frontend.Viewer, series frontend.RatingKey) ([]frontend.Title, error) {
-	title, err := frontend.LoadSeriesNextUp(r.Context(), i.host.Experience, v, device(r), series, queryBool(r, "EnableResumable", true))
+	title, err := frontend.LoadSeriesNextUpWithOrder(r.Context(), i.host.Experience, v, device(r), series, queryBool(r, "EnableResumable", true), frontend.MixedNextUp(r))
 	if err != nil || title == nil {
 		return nil, err
 	}
 	return []frontend.Title{*title}, nil
+}
+
+// watchOrderNextUp lets a player ask about the exact item that just played.
+func (i *instance) watchOrderNextUp(r *http.Request, v *frontend.Viewer) ([]frontend.Title, bool) {
+	key, err := ids.ParseRatingKeyGUID(firstQuery(r, "fromItemId"))
+	if err != nil {
+		return nil, false
+	}
+	next, handled := frontend.WatchOrderNext(r.Context(), i.host.Experience, v, key, frontend.MixedNextUp(r))
+	if next != nil {
+		return []frontend.Title{*next}, true
+	}
+	return nil, handled
 }

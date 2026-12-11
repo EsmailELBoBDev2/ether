@@ -186,6 +186,9 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if plKey == 0 && !shuffle && q.Get("continuous") == "1" && startIdx < len(keys) {
+		keys = s.watchOrderQueue(ctx, pr, keys, startIdx)
+	}
 	keys, baseOffset, tailCount := windowKeys(keys, startIdx)
 	selectedIdx := startIdx - baseOffset
 
@@ -504,6 +507,23 @@ func (s *Server) pqParam(w http.ResponseWriter, r *http.Request) (int64, *fronte
 		return 0, nil, false
 	}
 	return id, u, true
+}
+
+// Replace the queue tail at the first curated item. The queue remains
+// bounded and a cycle across overlapping collections cannot repeat a title.
+func (s *Server) watchOrderQueue(ctx context.Context, pr *Request, keys []frontend.RatingKey, start int) []frontend.RatingKey {
+	next, handled := frontend.WatchOrderNext(ctx, s.exp(), pr.User, keys[start], pr.MixedNextUp)
+	if !handled {
+		return keys
+	}
+	keys = keys[:start+1]
+	seen := map[frontend.RatingKey]bool{keys[start]: true}
+	for next != nil && len(keys)-start < maxWatchOrderQueueItems && !seen[next.Key] {
+		seen[next.Key] = true
+		keys = append(keys, next.Key)
+		next, _ = frontend.WatchOrderNext(ctx, s.exp(), pr.User, next.Key, pr.MixedNextUp)
+	}
+	return keys
 }
 
 func (s *Server) handlePlayQueue(w http.ResponseWriter, r *http.Request) {
@@ -923,3 +943,5 @@ type pqItem = frontend.QueueItem
 type playQueue = frontend.PlayQueue
 
 const maxQueues = frontend.MaxPlayQueues
+
+const maxWatchOrderQueueItems = 8

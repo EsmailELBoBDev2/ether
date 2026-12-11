@@ -41,6 +41,10 @@ func lifecycleOf(u ViewerRecord) viewerLifecycle {
 	case u.IsOwner:
 		lc.Source = "owner"
 		lc.Paused = false
+	case u.Origin == "sign_in":
+		lc.Source = "signInProvider"
+		lc.CanPause, lc.CanRemove = true, true
+		return lc
 	case u.Origin == "dlna_guest":
 		lc.Source = "dlnaGuest"
 	case hasPlex && u.Home:

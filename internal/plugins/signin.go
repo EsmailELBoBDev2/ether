@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/frontend"
+
 	sdk "github.com/braedonsaunders/ether/sdk/go"
 )
 
@@ -14,7 +16,7 @@ const signInPrefix = "/ether/sign-in/"
 
 type signInCallKey struct{}
 
-var ErrSignInUnavailable = errors.New("Sign-in is temporarily unavailable. Try again later.")
+var ErrSignInUnavailable = frontend.ErrIdentityUnavailable
 
 type SignInIdentity = sdk.SignInIdentity
 
@@ -42,4 +44,12 @@ func (m *Manager) signIn(ctx context.Context, pluginID, route string, input any)
 		return SignInIdentity{}, ErrSignInUnavailable
 	}
 	return result, nil
+}
+
+func (m *Manager) SignInEnabled(ctx context.Context, id string) (bool, error) {
+	record, err := m.Get(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil && record.Enabled && record.Manifest.HasCapability(CapSignIn), err
 }

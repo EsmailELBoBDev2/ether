@@ -72,7 +72,7 @@ func (l *Local) upsertPassword(ctx context.Context, viewerID int64, username, pa
 	defer tx.Rollback()
 	// Take the viewer row's write lock before reading its local links. On
 	// PostgreSQL the next statement then sees the previous reset's commit.
-	locked, err := tx.ExecContext(ctx, `UPDATE auth_users SET updated_at=updated_at WHERE id=? AND origin<>'dlna_guest'
+	locked, err := tx.ExecContext(ctx, `UPDATE auth_users SET updated_at=updated_at WHERE id=? AND origin NOT IN ('dlna_guest','sign_in')
 		AND (?=0 OR (is_owner=1 AND active=1)) AND (?=0 OR active=1)`,
 		viewerID, store.BoolInt(ownerOnly), store.BoolInt(current != nil))
 	if err != nil {
@@ -95,7 +95,7 @@ func (l *Local) upsertPassword(ctx context.Context, viewerID int64, username, pa
 	result, err := tx.ExecContext(ctx, `INSERT INTO identity_links
 		(viewer_id, provider, subject, display, verified_at, password_hash)
 		SELECT id, 'local', ?, ?, ?, ? FROM auth_users
-		WHERE id=? AND origin<>'dlna_guest'
+		WHERE id=? AND origin NOT IN ('dlna_guest','sign_in')
 			AND (NOT EXISTS(SELECT 1 FROM identity_links WHERE viewer_id=auth_users.id AND provider='local')
 				OR EXISTS(SELECT 1 FROM identity_links WHERE viewer_id=auth_users.id AND provider='local' AND subject=?))
 		ON CONFLICT(provider, subject) DO UPDATE SET password_hash=excluded.password_hash

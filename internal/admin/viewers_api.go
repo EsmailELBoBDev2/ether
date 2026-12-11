@@ -47,6 +47,8 @@ type invalidFields interface {
 
 // personalizationRoutes registers the viewers, Recommendations pages and insights API.
 func (h *Handler) personalizationRoutes(api func(pattern string, fn http.HandlerFunc)) {
+	api("GET /api/viewers/sign-in-providers", h.handleSignInProviders)
+	api("PUT /api/viewers/sign-in-providers", h.handleSignInProviders)
 	api("GET /api/viewers", h.handleViewers)
 	api("GET /api/viewers/{id}/catalog-rules", h.handleViewerCatalogRules)
 	api("PUT /api/viewers/{id}/catalog-rules", h.handleViewerCatalogRules)

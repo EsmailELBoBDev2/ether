@@ -48,6 +48,21 @@ func IntegrationEnvironmentSet(path string) bool {
 
 func integrationEnvironmentLocks() (map[string]settingLock, error) {
 	locks := make(map[string]settingLock)
+	if raw := strings.TrimSpace(os.Getenv("ETHER_SIGN_IN_PROVIDERS")); raw != "" {
+		var providers []SignInProvider
+		if err := json.Unmarshal([]byte(raw), &providers); err != nil {
+			return nil, fmt.Errorf("ETHER_SIGN_IN_PROVIDERS: expected a list of providers")
+		}
+		if err := ValidateSignInProviders(providers); err != nil {
+			return nil, fmt.Errorf("ETHER_SIGN_IN_PROVIDERS: %w", err)
+		}
+		lock, err := compileSettingLock("signInProviders", json.RawMessage(raw))
+		if err != nil {
+			return nil, err
+		}
+		lock.environment = "ETHER_SIGN_IN_PROVIDERS"
+		locks[lock.path] = lock
+	}
 	if raw := strings.TrimSpace(os.Getenv(OwnerContactEnv)); raw != "" {
 		lock, err := compileSettingLock("server.contact", json.RawMessage(raw))
 		if err != nil {

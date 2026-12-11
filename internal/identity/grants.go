@@ -55,6 +55,7 @@ type ActiveViewer interface {
 // passwords are also sealed for owner recovery. Each grant is scoped to one
 // surface and expires after a sliding period of inactivity.
 type Grants struct {
+	external       *SignInProviders
 	sealer         config.FieldSealer
 	db             *sql.DB
 	viewers        ActiveViewer

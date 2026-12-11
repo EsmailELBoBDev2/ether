@@ -426,6 +426,7 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 				return config.Config{}, nil, err
 			}
 		}
+		candidate.SignInProviders = prev.SignInProviders
 		if !hasPlexServers {
 			candidate.PlexServers = prev.PlexServers
 		}

@@ -138,11 +138,11 @@ func (s *Service) seedGatePolicy(ctx context.Context, input discoverySnapshot) (
 			s.log.Info("availability gate seeding progress", "scanned", scanned, "admitted", admitted, "duration", time.Since(start))
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if _, err = tx.ExecContext(ctx, `INSERT INTO availability_gate_policy(policy,seeded_at) VALUES(?,?) ON CONFLICT(policy) DO NOTHING`, policy, s.now().Unix()); err != nil {
 		return false, err
 	}

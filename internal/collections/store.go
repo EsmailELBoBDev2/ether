@@ -603,11 +603,11 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 			}
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return time.Time{}, nil, err
 	}
-	defer tx.Rollback()
+	defer finish()
 	q := `UPDATE collections_specs SET build_hash=build_hash`
 	var args []any
 	if resolved != expected {

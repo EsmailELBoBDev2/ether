@@ -116,6 +116,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		schedules.close()
 	})
 	mgr, err := plugins.New(plugins.Deps{
+		Background:                        &a.background,
 		OnRecordsChanged:                  schedules.refresh,
 		ScheduleManifestRefreshExternally: true,
 		OperatorPolicy:                    a.cfg.OperatorPolicy(),
@@ -515,6 +516,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	blobs := a.mediaFiles
 
 	kindCatalog := adapters.AttachKindCatalog(runCtx, adapters.KindCatalogDeps{
+		Background:  &a.background,
 		ScheduleNow: schedules.localNow,
 		TitleInLibrary: func(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
 			if lib.IsPluginBacked() {
@@ -930,7 +932,7 @@ func (a *App) startPluginLiveTV(rec plugins.Record) {
 		return
 	}
 	kind := extend.PluginID(rec.ID, "channels")
-	a.background.start(func(context.Context) {
+	a.background.Start(func(context.Context) {
 		a.pluginLiveTVMu.Lock()
 		defer a.pluginLiveTVMu.Unlock()
 		// Finish adding the source for an install already acknowledged to the owner.

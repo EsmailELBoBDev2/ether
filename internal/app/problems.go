@@ -103,7 +103,7 @@ func (a *App) observeProblemStart(ev playback.Event) {
 		if at.IsZero() {
 			at = time.Now()
 		}
-		a.background.start(func(ctx context.Context) {
+		a.background.Start(func(ctx context.Context) {
 			a.problemsService().ObserveGaveUp(ctx, device, viewer, title, waited, at, playID)
 		})
 		return
@@ -117,7 +117,7 @@ func (a *App) observeProblemStart(ev playback.Event) {
 		at = time.Now()
 	}
 	// The detector writes to the database; keep that off the playback path.
-	a.background.start(func(ctx context.Context) {
+	a.background.Start(func(ctx context.Context) {
 		a.problemsService().ObserveStart(ctx, device, viewer, title, took, at)
 	})
 }
@@ -189,7 +189,7 @@ func (a *App) problemActions() map[string]problems.Action {
 		if a.backups == nil {
 			return nil
 		}
-		a.background.start(func(ctx context.Context) {
+		a.background.Start(func(ctx context.Context) {
 			if _, err := a.backups.Create(ctx); err != nil {
 				a.log.Warn("problems: backup from Problems failed", "err", err)
 			}
@@ -200,7 +200,7 @@ func (a *App) problemActions() map[string]problems.Action {
 		if a.livetv == nil {
 			return nil
 		}
-		a.background.start(func(ctx context.Context) {
+		a.background.Start(func(ctx context.Context) {
 			if _, err := a.livetv.RefreshSource(ctx, sourceID); err != nil {
 				a.log.Warn("problems: guide refresh from Problems failed", "err", err)
 			}

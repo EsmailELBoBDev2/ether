@@ -96,6 +96,7 @@ type Options struct {
 	Resolver         core.Resolver
 	Engine           core.Engine
 	Trakt            Source
+	MDBList          Source
 	Tokens           func(context.Context, int64) (string, error)
 	Users            func(context.Context) ([]core.User, error)
 	Allowed          func(*core.User, *core.Title) bool
@@ -731,16 +732,24 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 		}
 	}
 	if cfg.Trakt && s.o.Trakt != nil {
-		ts, e := s.o.Trakt.Watchlist(ctx, u.ID, 1000)
-		var unlinked interface{ NotConnected() bool }
-		if errors.As(e, &unlinked) && unlinked.NotConnected() {
-			e = nil
-		} else if e == nil {
-			e = s.replace(ctx, u, "trakt", ts)
-		}
-		errs = append(errs, e)
+		errs = append(errs, s.syncSource(ctx, u, "trakt", s.o.Trakt))
+	}
+	if s.o.MDBList != nil {
+		errs = append(errs, s.syncSource(ctx, u, "mdblist", s.o.MDBList))
 	}
 	return errors.Join(errs...)
+}
+
+func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string, source Source) error {
+	titles, err := source.Watchlist(ctx, viewer.ID, 1000)
+	var unlinked interface{ NotConnected() bool }
+	if errors.As(err, &unlinked) && unlinked.NotConnected() {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.replace(ctx, viewer, name, titles)
 }
 
 func (s *Service) Items(ctx context.Context, u *core.User) ([]Item, error) {

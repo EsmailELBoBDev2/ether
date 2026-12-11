@@ -692,6 +692,12 @@ Sharing a server with a friend does not grant access to that friend's Plex
 Watchlist. Trakt watchlist monitoring is a separate option and requires that
 viewer's linked account.
 
+When **Watchlist monitoring** is on, Ether also syncs MDBList watchlists for
+linked viewers. Turn on MDBList in **Integrations**, then link each viewer's
+key under their **Connected accounts**. If the owner hasn't linked a
+personal MDBList key, Ether uses the MDBList key from **Ratings** for the
+owner's watchlist only.
+
 For a hand-picked list, create a collection and add it to Home from
 **Where it shows** in the collection editor.
 

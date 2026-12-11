@@ -169,7 +169,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		if ev.Kind == "stop" && ev.Session != nil && ev.Session.ID != "" && a.frontends != nil && a.frontends.broker != nil {
 			broker := a.frontends.broker
 			playID := ev.Session.ID
-			a.background.start(func(parent context.Context) {
+			a.background.Start(func(parent context.Context) {
 				ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 				defer cancel()
 				broker.CleanupStoppedPlayback(ctx, playID)

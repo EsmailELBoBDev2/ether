@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/langfeat"
+	"github.com/braedonsaunders/ether/internal/mdblist"
 	"github.com/braedonsaunders/ether/internal/overlays"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plexguid"
@@ -44,8 +45,18 @@ func (a *App) buildDiscovery() {
 		Engine:   sourceEngine,
 		Cache:    sourceCache,
 		Trakt:    a.trakt,
-		Users:    a.users.Users,
-		User:     a.users.User,
+		MDBList: &mdblist.WatchlistSource{
+			Tokens:  a.mdblistService().Tokens,
+			Catalog: a.catalog,
+			OwnerKey: func(ctx context.Context, userID int64) string {
+				if viewer, err := a.users.User(ctx, userID); err == nil && viewer != nil && viewer.IsOwner {
+					return ratings.MDBListAPIKey(ctx, a.db, a.cfg)
+				}
+				return ""
+			},
+		},
+		Users: a.users.Users,
+		User:  a.users.User,
 		Rows: func(ctx context.Context, viewer *core.User) []core.Row {
 			if a.personalize == nil {
 				return nil

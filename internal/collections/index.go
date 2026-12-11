@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 )
 
 // entry is the compact, in-memory form of one browsable movie, show, or plugin item:
@@ -258,9 +259,10 @@ func (in *interner) lower(s string) string { return in.str(strings.ToLower(strin
 // when the mirror changes. Readers get the current snapshot without
 // blocking; the first load is synchronous.
 type index struct {
-	mirror   *catalog.Mirror
-	now      func() time.Time
-	checkTTL time.Duration
+	background *lifecycle.Group
+	mirror     *catalog.Mirror
+	now        func() time.Time
+	checkTTL   time.Duration
 
 	mu        sync.RWMutex
 	snap      *snapshot
@@ -342,12 +344,14 @@ func (ix *index) readyWithin(ctx context.Context, d time.Duration) *snapshot {
 		return snap
 	}
 	done := make(chan struct{})
-	go func() {
+	if !ix.background.Start(func(parent context.Context) {
 		defer close(done)
-		bctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
 		_, _ = ix.rebuild(bctx)
-	}()
+	}) {
+		return ix.current()
+	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
@@ -385,8 +389,8 @@ func (ix *index) checkBehind() {
 		}
 	}
 	ix.mu.Unlock()
-	go func() {
-		bctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ix.background.Start(func(parent context.Context) {
+		bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
 		fp, err := ix.fingerprint(bctx)
 		if err != nil {
@@ -399,7 +403,7 @@ func (ix *index) checkBehind() {
 			return
 		}
 		_, _ = ix.rebuild(bctx)
-	}()
+	})
 }
 
 // buildBehind starts the first build in the background.
@@ -410,11 +414,11 @@ func (ix *index) buildBehind() {
 	if building {
 		return
 	}
-	go func() {
-		bctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ix.background.Start(func(parent context.Context) {
+		bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
 		_, _ = ix.rebuild(bctx)
-	}()
+	})
 }
 
 // current returns the snapshot (which already includes joined entries).

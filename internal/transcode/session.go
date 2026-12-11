@@ -336,7 +336,10 @@ type mkvDelivery struct {
 
 // run is one ffmpeg process producing segments from startSeg on.
 type run struct {
-	firstFragmentLogged bool
+	firstFragmentAt      time.Time
+	firstFragmentTrack   int
+	firstFragmentSegment int
+
 	decodeCorruption    *decodeCorruption
 	decodeInput         decodeInput
 	decodeFallback      string // guarded by Session.mu

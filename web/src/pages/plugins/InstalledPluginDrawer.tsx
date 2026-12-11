@@ -143,9 +143,10 @@ export function InstalledPluginDrawer({
     setWizardStep("");
   }
 
+  const tabParam = params.get("tab");
   useEffect(
-    () => setTab(initialTab ?? (params.get("tab") === "setup" ? "setup" : "overview")),
-    [pluginId, initialTab, params],
+    () => setTab(initialTab ?? (tabParam === "setup" ? "setup" : "overview")),
+    [pluginId, initialTab, tabParam],
   );
   useEffect(() => {
     setBusy(null);

@@ -210,6 +210,12 @@ func parseRequest(r *http.Request, trusted []netip.Prefix, home []string) *Reque
 		}
 	}
 	pr.Platform = profileParam(r, "X-Plex-Platform")
+	if pr.Platform == "" && !strings.HasPrefix(strings.ToLower(r.UserAgent()), "mozilla/") {
+		switch platform := nativePlatform(r.UserAgent()); platform {
+		case "iOS", "iPadOS", "tvOS", "macOS":
+			pr.Platform = platform
+		}
+	}
 	pr.Device = profileParam(r, "X-Plex-Device")
 	pr.excludeMedia = excludesListMedia(r)
 	pr.Format = model.XML

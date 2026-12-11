@@ -205,7 +205,8 @@ func playbackFloor(declared core.ClientCaps, overrides []core.ClientCapabilityOv
 	// An Apple app can omit its original-file profile while posting HLS
 	// targets. Use the identified device's decoder range for that case.
 	mediaBrowser := declared.Protocol == "jellyfin" || declared.Protocol == "emby"
-	sparseApple := mediaBrowser && (defaults.ID == "apple-tv" || defaults.ID == "ios") &&
+	sparseApple := mediaBrowser && (defaults.ID == "apple-tv" || defaults.ID == "ios" || defaults.ID == "macos" ||
+		defaults.ID == "apple-third-party" || defaults.ID == "apple-software-player") &&
 		(declared.Profiles == nil || declared.Profiles.DirectPlay == nil)
 	nativePlayer := transcode.HasQuirk(declared.Product, declared.Platform, device, "", declared.Version, "native-player-dynamic-range")
 	if !declared.ExplicitNoHDR && (nativePlayer || sparseApple) {

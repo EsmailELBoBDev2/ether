@@ -64,6 +64,12 @@ func ConsoleEntry(req ConsoleRequest) (Entry, bool) {
 		return Entry{}, false
 	}
 	label := humanize(resource)
+	if route == "/api/viewers/{id}/directory-account" {
+		label = "Linked a directory account"
+		if req.Method == http.MethodDelete {
+			label = "Unlinked a directory account"
+		}
+	}
 	if label == "" {
 		return Entry{}, false
 	}

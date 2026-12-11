@@ -67,13 +67,6 @@ func (p *SignInProviders) verify(ctx context.Context, username, password string)
 		if len(configured) != 1 {
 			return 0, 0, core.ErrUnauthorized
 		}
-		var reserved bool
-		if err := p.local.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_links WHERE provider='local' AND LOWER(subject)=LOWER(?))`, username).Scan(&reserved); err != nil {
-			return 0, 0, err
-		}
-		if reserved {
-			return 0, 0, core.ErrUnauthorized
-		}
 		provider, name = configured[0], username
 	} else {
 		provider = findProvider(configured, prefix)
@@ -101,7 +94,7 @@ func (p *SignInProviders) verify(ctx context.Context, username, password string)
 		}
 		return 0, 0, core.ErrUnauthorized
 	}
-	return p.apply(ctx, provider, account, name)
+	return p.apply(ctx, provider, account, name, 0)
 }
 
 func findProvider(providers []config.SignInProvider, id string) config.SignInProvider {
@@ -140,8 +133,8 @@ func (g *Grants) RecheckSignIn(ctx context.Context, viewer int64) error {
 
 func (p *SignInProviders) recheck(ctx context.Context, viewer int64, force bool) error {
 	var key, externalID string
-	var checked int64
-	err := p.local.db.QueryRowContext(ctx, `SELECT i.provider,i.subject,i.verified_at FROM identity_links i JOIN auth_users u ON u.id=i.viewer_id WHERE u.id=? AND u.origin='sign_in' AND i.provider LIKE 'plugin:%'`, viewer).Scan(&key, &externalID, &checked)
+	var checked, link int64
+	err := p.local.db.QueryRowContext(ctx, `SELECT i.provider,i.subject,i.verified_at,i.id FROM identity_links i JOIN auth_users u ON u.id=i.viewer_id WHERE u.id=? AND u.origin='sign_in' AND i.provider LIKE 'plugin:%'`, viewer).Scan(&key, &externalID, &checked, &link)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -181,11 +174,11 @@ func (p *SignInProviders) recheck(ctx context.Context, viewer int64, force bool)
 	}
 	provider.PluginID = id
 	account.ExternalID = externalID
-	_, _, err = p.apply(ctx, provider, account, "")
+	_, _, err = p.apply(ctx, provider, account, "", link)
 	return err
 }
 
-func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvider, account signinwire.SignInIdentity, username string) (int64, int64, error) {
+func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvider, account signinwire.SignInIdentity, username string, expectedLink int64) (int64, int64, error) {
 	rule := matchGroup(provider, account)
 	key := providerPrefix + provider.PluginID
 	now := time.Now().Unix()
@@ -205,6 +198,9 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 	if err != nil && !created {
 		return 0, 0, err
 	}
+	if expectedLink != 0 && link != expectedLink {
+		return 0, 0, core.ErrUnauthorized
+	}
 	if rule.ViewerID != 0 {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=? AND is_owner=0 AND origin NOT IN ('sign_in','dlna_guest'))`, rule.ViewerID).Scan(&exists); err != nil {
@@ -216,6 +212,15 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 	}
 	if created {
 		if !provider.Create || rule.ViewerID == 0 || username == "" {
+			return 0, 0, core.ErrUnauthorized
+		}
+		var reserved bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM identity_links WHERE provider='local' AND LOWER(subject)=LOWER(?)
+			UNION ALL SELECT 1 FROM auth_users WHERE origin IN ('local','invite') AND LOWER(username)=LOWER(?))`, username, username).Scan(&reserved); err != nil {
+			return 0, 0, err
+		}
+		if reserved {
 			return 0, 0, core.ErrUnauthorized
 		}
 		err = tx.QueryRowContext(ctx, `INSERT INTO auth_users(username,title,email,is_owner,active,origin,created_at,updated_at)
@@ -232,6 +237,13 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 	if err = lockRefreshViewer(ctx, tx, viewer); err != nil {
 		return 0, 0, err
 	}
+	var stillLinked bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_links i JOIN auth_users u ON u.id=i.viewer_id WHERE i.id=? AND u.id=? AND u.origin='sign_in')`, link, viewer).Scan(&stillLinked); err != nil {
+		return 0, 0, err
+	}
+	if !stillLinked {
+		return 0, 0, core.ErrUnauthorized
+	}
 	var revoked int
 	if rule.ViewerID == 0 {
 		if _, err = tx.ExecContext(ctx, `UPDATE auth_users SET active=0,updated_at=? WHERE id=?`, now, viewer); err != nil {
@@ -243,19 +255,7 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 		if _, err = tx.ExecContext(ctx, `DELETE FROM admin_members WHERE user_id=?`, viewer); err != nil {
 			return 0, 0, err
 		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM identity_quickconnect WHERE viewer_id=?`, viewer); err != nil {
-			return 0, 0, err
-		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM identity_web_codes WHERE viewer_id=?`, viewer); err != nil {
-			return 0, 0, err
-		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, viewer); err != nil {
-			return 0, 0, err
-		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM auth_delegations WHERE user_id=?`, viewer); err != nil {
-			return 0, 0, err
-		}
-		revoked, err = revokeGrants(ctx, tx, viewer, "1=1", "1=1")
+		revoked, err = revokeProviderSessions(ctx, tx, viewer)
 	} else {
 		revoked, err = applyProviderAccess(ctx, tx, viewer, link, rule, account, username, now)
 	}
@@ -286,12 +286,14 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 }
 
 func applyProviderAccess(ctx context.Context, tx *sql.Tx, viewer, link int64, rule config.SignInGroup, account signinwire.SignInIdentity, username string, now int64) (int, error) {
-	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET username=COALESCE(NULLIF(?,''),username),
-		title=COALESCE(NULLIF(?,''),title),email=?,active=owner_enabled,
+	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET username=CASE WHEN d.viewer_id IS NULL THEN COALESCE(NULLIF(?,''),username) ELSE username END,
+		title=CASE WHEN d.viewer_id IS NULL THEN COALESCE(NULLIF(?,''),title) ELSE title END,
+		email=CASE WHEN d.viewer_id IS NULL THEN ? ELSE email END,active=owner_enabled,
 		(restricted,stream_limit,max_content_rating,allowed_libraries)=(SELECT restricted,stream_limit,max_content_rating,
 			CASE WHEN allowed_libraries IN ('[]','') AND plex_id IS NOT NULL THEN plex_sections ELSE allowed_libraries END
 			FROM auth_users WHERE id=?),
-		updated_at=? WHERE id=?`, username, account.DisplayName, account.Email, rule.ViewerID, now, viewer); err != nil {
+		updated_at=? FROM (SELECT (SELECT viewer_id FROM identity_directory_links WHERE viewer_id=?) AS viewer_id) d
+		WHERE id=?`, username, account.DisplayName, account.Email, rule.ViewerID, now, viewer, viewer); err != nil {
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO safety_policies(user_id,policy)

@@ -2382,7 +2382,7 @@ An integration with a remote runtime can declare `sign_in` in
   may include its immutable ID for access removal, but only after confirming the
   password. Never log, save or echo the password.
 - Optional `POST /ether/sign-in/find` takes `{username}` for one exact
-  directory login name (up to 256 bytes). Return a single active identity with
+  directory login name (up to 128 bytes). Return a single active identity with
   its immutable ID, name, email and effective groups, or `{active:false}`
   for an absent, ambiguous or disabled account. Only the owner can request a
   search. Ether checks the selected account again by immutable ID before linking.

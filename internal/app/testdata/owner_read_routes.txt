@@ -146,6 +146,7 @@ admin/viewers_api.go personalizationRoutes GET /api/viewers | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/sign-in-providers | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id} | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/catalog-rules | read
+admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/directory-account | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/plex-watch | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/taste | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/trakt/unmatched | read

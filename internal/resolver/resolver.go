@@ -357,6 +357,7 @@ type Service struct {
 	subMiss              map[string]time.Time
 	subVerdicts          map[string]bool
 	rejections           map[core.RatingKey][]core.Release
+	titleBlocks          map[core.RatingKey]map[string]string
 	searchObserved       func(context.Context, *core.Title, []core.Release)
 	discovered           func(context.Context, *core.Title) []core.Release
 	observed             func(context.Context, *core.Title, core.Release)
@@ -3364,7 +3365,7 @@ func onlyUncachedOrDead(cands []candidate, tr *Trace) bool {
 
 func (s *Service) rankRejected(env rankEnv, key core.RatingKey, rel core.Release) bool {
 	if env.feedRejections != nil {
-		return slices.ContainsFunc(env.feedRejections[key], func(old core.Release) bool { return nearRelease(old, rel) })
+		return s.titleReleaseBlocked(key, rel.ID) || slices.ContainsFunc(env.feedRejections[key], func(old core.Release) bool { return nearRelease(old, rel) })
 	}
 	return s.rejectedFor(key, rel)
 }

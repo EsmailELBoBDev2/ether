@@ -1,6 +1,7 @@
 package plex
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,6 +12,10 @@ import (
 )
 
 const artworkChoicePrefix = "ether-choice-"
+
+func artworkChoiceContext(ctx context.Context, kind string) context.Context {
+	return frontend.WithArtworkKinds(frontend.WithoutArtworkMetadata(ctx), map[string]bool{kind: true})
+}
 
 func ownerArtworkRequest(r *http.Request, key frontend.RatingKey) frontend.ArtworkRequest {
 	pr := FromContext(r.Context())
@@ -28,7 +33,8 @@ func artworkChoiceBase(key frontend.RatingKey, kind string) string {
 func (s *Server) selectOwnerArtwork(w http.ResponseWriter, r *http.Request, req frontend.ArtworkRequest, kind, ref string) {
 	art := s.getHost().Artwork
 	uploader, ok := art.(frontend.ArtworkUploader)
-	images, _, err := art.List(r.Context(), req)
+	ctx := artworkChoiceContext(r.Context(), kind)
+	images, _, err := art.List(ctx, req)
 	if err != nil {
 		writeHTTPError(w, http.StatusNotFound)
 		return
@@ -47,7 +53,7 @@ func (s *Server) selectOwnerArtwork(w http.ResponseWriter, r *http.Request, req 
 				writeHTTPError(w, http.StatusNotFound)
 				return
 			}
-			data, contentType, err := art.Read(r.Context(), req, img, frontend.ArtworkTransform{})
+			data, contentType, err := art.Read(ctx, req, img, frontend.ArtworkTransform{})
 			if err != nil || uploader.Upload(r.Context(), req, kind, data, contentType) != nil {
 				writeHTTPError(w, http.StatusBadRequest)
 				return
@@ -90,17 +96,22 @@ func (s *Server) handleOwnerArtwork(w http.ResponseWriter, r *http.Request) {
 	req := ownerArtworkRequest(r, key)
 	if selectedURL := r.URL.Query().Get("url"); selectedURL != "" {
 		base := artworkChoiceBase(key, kind)
-		if selectedURL == base {
-			s.selectOwnerArtwork(w, r, req, kind, "")
-			return
-		}
-		if ref, ok := strings.CutPrefix(selectedURL, base+"/"); ok {
-			s.selectOwnerArtwork(w, r, req, kind, ref)
-			return
-		}
-		if parsed, err := url.Parse(selectedURL); err == nil && parsed.Scheme == "" && parsed.Host == "" {
-			s.selectOwnerArtwork(w, r, req, kind, selectedURL)
-			return
+		if parsed, err := url.Parse(selectedURL); err == nil && parsed.User == nil {
+			local := parsed.Scheme == "" && parsed.Host == ""
+			if local || (parsed.Scheme == "http" || parsed.Scheme == "https") && strings.EqualFold(parsed.Host, r.Host) {
+				if parsed.Path == base {
+					s.selectOwnerArtwork(w, r, req, kind, "")
+					return
+				}
+				if ref, ok := strings.CutPrefix(parsed.Path, base+"/"); ok {
+					s.selectOwnerArtwork(w, r, req, kind, ref)
+					return
+				}
+				if local {
+					s.selectOwnerArtwork(w, r, req, kind, selectedURL)
+					return
+				}
+			}
 		}
 	}
 	if err := uploader.UploadRequest(w, r, req, kind, false); err != nil {
@@ -121,15 +132,15 @@ func (s *Server) ownerArtworkCandidates(w http.ResponseWriter, r *http.Request) 
 		writeHTTPError(w, 404)
 		return
 	}
-	req := ownerArtworkRequest(r, key)
-	images, _, err := art.List(r.Context(), req)
-	if err != nil {
-		writeHTTPError(w, 404)
-		return
-	}
 	kind := frontend.ImagePoster
 	if strings.HasSuffix(r.URL.Path, "/arts") {
 		kind = frontend.ImageBackdrop
+	}
+	req := ownerArtworkRequest(r, key)
+	images, _, err := art.List(artworkChoiceContext(r.Context(), kind), req)
+	if err != nil {
+		writeHTTPError(w, 404)
+		return
 	}
 	mc := libraryContainer()
 	for _, img := range images {
@@ -156,14 +167,15 @@ func (s *Server) serveArtworkChoice(w http.ResponseWriter, r *http.Request, key 
 	}
 	art := s.getHost().Artwork
 	req := ownerArtworkRequest(r, key)
+	ctx := artworkChoiceContext(r.Context(), kind)
 	if art != nil {
-		images, _, err := art.List(r.Context(), req)
+		images, _, err := art.List(ctx, req)
 		if err == nil {
 			for _, img := range images {
 				if img.Kind != kind || img.Tag != tag {
 					continue
 				}
-				data, ct, err := art.Read(r.Context(), req, img, frontend.ArtworkTransform{})
+				data, ct, err := art.Read(ctx, req, img, frontend.ArtworkTransform{})
 				if err == nil {
 					data, ct, err = s.transformPhoto(r, data, ct)
 				}

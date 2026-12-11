@@ -204,6 +204,65 @@
       "evidence": [
         "Vela displayed the disabled video-conversion message before a stream was admitted. Thread storage: capability-evidence/ether-win-vela-dolby-vision-profile-5-in-mp4-a.png."
       ]
+    },
+    {
+      "clip": "Audio - TrueHD Atmos.mkv",
+      "observedAt": "2026-12-10T22:39:24.653-05:00",
+      "state": "plays",
+      "picture": "Advancing H.264 SDR source picture",
+      "audio": "Original TrueHD Atmos delivered. The app reported 7.1 PCM at 48 kHz via the speaker output. Windows volume was lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The overlay reported hardware video and Original direct.",
+        "Thread storage: capability-evidence/ether-win-vela-audio-truehd-atmos-a.png, capability-evidence/ether-win-vela-audio-truehd-atmos-b.png, capability-evidence/ether-win-vela-audio-truehd-atmos-info.png."
+      ]
+    },
+    {
+      "clip": "VP9 Profile 2 HDR in MKV.mkv",
+      "observedAt": "2026-12-10T22:40:00.414-05:00",
+      "state": "plays",
+      "picture": "Advancing HDR10 source picture. Playback info reported 10-bit VP9 Profile 2 software decoding and output tone-mapped to SDR.",
+      "audio": "Original AAC delivered. Windows volume was lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The overlay reported Original direct.",
+        "Thread storage: capability-evidence/ether-win-vela-vp9-profile-2-hdr-in-mkv-a.png, capability-evidence/ether-win-vela-vp9-profile-2-hdr-in-mkv-b.png, capability-evidence/ether-win-vela-vp9-profile-2-hdr-in-mkv-info.png."
+      ]
+    },
+    {
+      "clip": "H.264 High 4K in TS.ts",
+      "observedAt": "2026-12-10T22:40:17.660-05:00",
+      "state": "remux_only",
+      "picture": "Vela rendered the copied H.264 picture from an HLS remux. Original MPEG-TS playback remains unverified.",
+      "audio": "Ether copied AAC into the remux. Windows volume was lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "copy",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "fmp4",
+        "transport": "HLS"
+      },
+      "evidence": [
+        "Ether logged remux to HLS fMP4 because the declared original playback containers omit MPEG-TS.",
+        "Thread storage: capability-evidence/ether-win-vela-h-264-high-4k-in-ts-info.png."
+      ]
     }
-  ]
+  ],
+  "interruption": {
+    "evidence": "A follow-up attempt displayed that the native player stopped responding. Vela resumed original playback after restarting the Windows app. Thread storage: capability-evidence/ether-win-vela-native-player-interrupted.png.",
+    "hevcHdr10": "Ether admitted the MP4 original after restart. The captured player overlay still showed loading, so rendering and output mode remain unverified."
+  }
 }

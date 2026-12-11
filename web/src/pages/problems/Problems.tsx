@@ -4,7 +4,7 @@ import { useCallback, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { DomainPage, useRouteTab, type PageTab } from "../../components/layout";
-import { t } from "../../i18n";
+import { t, tc } from "../../i18n";
 import { canReadProblems, useProblemCounts, type ProblemList as Counts } from "../../lib/problems";
 import Logs from "../Logs";
 import { ProblemList } from "./ProblemList";
@@ -32,8 +32,8 @@ export default function Problems() {
   const tabs: PageTab[] = [
     ...(canList
       ? [
-          { key: "open", label: t("Open"), count: open || undefined },
-          { key: "resolved", label: t("Resolved") },
+          { key: "open", label: tc("problems tab", "Open"), count: open || undefined },
+          { key: "resolved", label: tc("problems tab", "Resolved") },
         ]
       : []),
     ...(canReadLogs ? [{ key: "logs", label: t("Logs") }] : []),

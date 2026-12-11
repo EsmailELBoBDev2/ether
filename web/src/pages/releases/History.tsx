@@ -245,6 +245,8 @@ export function HistoryTab() {
     return normalizeTrace(
       {
         ...raw,
+        chooser: raw.chooser ?? open.chooser,
+        chosenVersion: raw.chosenVersion ?? open.chosenVersion,
         profileMaxHeight: raw.profileMaxHeight ?? detail.data.profileMaxHeight,
         clientMaxHeight: raw.clientMaxHeight ?? detail.data.clientMaxHeight,
         effectiveMaxHeight: raw.effectiveMaxHeight ?? detail.data.effectiveMaxHeight,
@@ -297,14 +299,20 @@ export function HistoryTab() {
                     sortValue: (h) => h.titleName,
                     cell: (h) => {
                       const summary = decisionErrorSummary(h.error);
+                      const choice =
+                        h.chooser === "viewer" ? choiceLabel(h.chooser, h.chosenVersion) : null;
+                      const secondary = [choice, summary || h.releaseName]
+                        .filter(Boolean)
+                        .join(" · ");
                       return (
                         <span className="block min-w-0">
                           <span className="block truncate font-medium text-fg">{h.titleName}</span>
-                          {summary ? (
-                            <span className="block truncate text-xs text-danger">{summary}</span>
-                          ) : h.releaseName ? (
-                            <span className="block truncate font-mono text-xs text-fg-muted">
-                              {h.releaseName}
+                          {secondary ? (
+                            <span
+                              className={`block truncate text-xs ${summary ? "text-danger" : "text-fg-muted"}${!choice && !summary ? " font-mono" : ""}`}
+                              title={secondary}
+                            >
+                              {secondary}
                             </span>
                           ) : null}
                         </span>
@@ -315,7 +323,7 @@ export function HistoryTab() {
                     key: "outcome",
                     header: t("Outcome"),
                     cell: (h) => {
-                      const choice = choiceLabel(h.chooser, h.chosenVersion);
+                      const choice = h.chooser === "auto" ? choiceLabel(h.chooser) : null;
                       return (
                         <span className="flex flex-wrap items-center gap-1">
                           {outcome(h)}
@@ -427,6 +435,7 @@ export function HistoryTab() {
             ? [
                 open.profile ? t("Profile {profile}", { profile: open.profile }) : "",
                 open.playbackDevice,
+                !trace ? choiceLabel(open.chooser, open.chosenVersion) : null,
                 formatDateTime(open.at),
                 !open.played && trace && !trace.pluginKind
                   ? t("search took {duration}", { duration: formatNanos(trace.searchDuration) })

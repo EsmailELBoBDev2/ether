@@ -1627,9 +1627,11 @@ export function ChannelsWorkspace({
         <div
           role="toolbar"
           aria-label={t("Showing for")}
-          className="flex flex-wrap items-center gap-1.5"
+          className="app-scroll flex min-w-0 items-center gap-1 overflow-x-auto whitespace-nowrap"
         >
-          <span className="mr-1 text-xs font-medium text-fg-muted">{t("Showing for")}</span>
+          <span className="mr-1 shrink-0 text-xs font-medium text-fg-muted">
+            {t("Showing for")}
+          </span>
           <button
             type="button"
             aria-pressed={selectedApp === "all"}
@@ -1641,14 +1643,16 @@ export function ChannelsWorkspace({
               clearSelection();
             }}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+              "inline-flex min-w-max sm:min-w-0 items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
               selectedApp === "all"
                 ? "border-primary/50 bg-primary-subtle text-primary"
                 : "border-border bg-surface text-fg-muted hover:border-border-strong hover:text-fg",
             )}
           >
-            <span>{t("All apps")}</span>
-            <span className="tabular-nums text-[11px] opacity-80">
+            <span className="min-w-[2ch] truncate" title={t("All apps")}>
+              {t("All apps")}
+            </span>
+            <span className="shrink-0 tabular-nums text-[11px] opacity-80">
               {formatNumber(totalChannels)}
             </span>
           </button>
@@ -1665,14 +1669,16 @@ export function ChannelsWorkspace({
                   clearSelection();
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                  "inline-flex min-w-max sm:min-w-0 items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
                   active
                     ? "border-primary/50 bg-primary-subtle text-primary"
                     : "border-border bg-surface text-fg-muted hover:border-border-strong hover:text-fg",
                 )}
               >
-                <span>{liveAppChipLabel(app)}</span>
-                <span className="tabular-nums text-[11px] opacity-80">
+                <span className="min-w-[2ch] truncate" title={liveAppChipLabel(app)}>
+                  {liveAppChipLabel(app)}
+                </span>
+                <span className="shrink-0 tabular-nums text-[11px] opacity-80">
                   {formatNumber(shown)} / {formatNumber(totalChannels)}
                 </span>
               </button>

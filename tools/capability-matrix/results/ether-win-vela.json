@@ -259,6 +259,57 @@
         "Ether logged remux to HLS fMP4 because the declared original playback containers omit MPEG-TS.",
         "Thread storage: capability-evidence/ether-win-vela-h-264-high-4k-in-ts-info.png."
       ]
+    },
+    {
+      "clip": "AV1 10-bit in MP4.mp4",
+      "observedAt": "2026-12-10T22:42:46.871-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR source picture. Vela reported software AV1 playback.",
+      "audio": "Original AAC track delivered. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ether-win-vela-av1-10-bit-in-mp4-a.png, capability-evidence/ether-win-vela-av1-10-bit-in-mp4-b.png, capability-evidence/ether-win-vela-av1-10-bit-in-mp4-info.png."
+      ]
+    },
+    {
+      "clip": "AV1 8-bit in MKV.mkv",
+      "observedAt": "2026-12-10T22:43:04.205-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR source picture. Vela reported software AV1 playback.",
+      "audio": "Original AAC track delivered. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ether-win-vela-av1-8-bit-in-mkv-a.png, capability-evidence/ether-win-vela-av1-8-bit-in-mkv-b.png, capability-evidence/ether-win-vela-av1-8-bit-in-mkv-info.png."
+      ]
+    },
+    {
+      "clip": "AV1 8-bit in MP4.mp4",
+      "observedAt": "2026-12-10T22:43:21.628-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR source picture. Vela reported software AV1 playback.",
+      "audio": "Original AAC track delivered. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ether-win-vela-av1-8-bit-in-mp4-a.png, capability-evidence/ether-win-vela-av1-8-bit-in-mp4-b.png, capability-evidence/ether-win-vela-av1-8-bit-in-mp4-info.png."
+      ]
     }
   ],
   "interruption": {

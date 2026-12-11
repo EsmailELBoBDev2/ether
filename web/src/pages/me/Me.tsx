@@ -1,6 +1,7 @@
 import { pollPlexLink } from "./plex-link";
 import { t } from "../../i18n";
 import { SeasonLayer } from "../../components/SeasonLayer";
+import { SkinPortalArt } from "../../components/SkinPortalArt";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Alert, AlertDescription, Button, Card, Input, Label } from "@braedonsaunders/appkit-ui";
 import { PasswordInput, Segmented } from "../../components/fields";
@@ -143,7 +144,7 @@ export default function Me() {
   const codeRef = useRef<HTMLInputElement>(null);
   const submitted = useRef("");
   // The portal wears the viewer's Vela skin, so the two look the same.
-  useVelaSkinTheme(viewer?.id);
+  const skinArtBase = useVelaSkinTheme(viewer?.id);
 
   useEffect(() => {
     cancelled.current = false;
@@ -353,8 +354,9 @@ export default function Me() {
 
   return (
     <main className="grid min-h-screen place-items-center bg-bg-subtle p-4">
+      {skinArtBase ? <SkinPortalArt key={skinArtBase} base={skinArtBase} /> : null}
       {signedIn && viewer?.hasSeasons ? <SeasonLayer portalToken={token} /> : null}
-      <div className="w-full max-w-2xl space-y-6">
+      <div className="relative z-10 w-full max-w-2xl space-y-6">
         <Card className="mx-auto w-full max-w-md space-y-6 p-7 shadow-lg">
           <EtherLogo className="mx-auto w-40" />
           <div className="space-y-1 text-center">

@@ -1276,11 +1276,6 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	// A cold tune overlaps codec analysis with the prefix read. When a
 	// previous tune supplied facts, verify them while the relay starts.
 	facts := s.lastTuneFacts(ss)
-	// Verify Vela fMP4 input before choosing the producer. A stale copy
-	// decision can leave the player waiting for a replacement init segment.
-	if ss.caps.Protocol == "vela" && broadcastUsesFMP4(ss.caps) {
-		facts = nil
-	}
 	probeCh, probeCancel := s.startEarlyProbe(probeCtx, ss, probe && facts == nil)
 	if probeCancel != nil {
 		defer probeCancel()

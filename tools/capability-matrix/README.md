@@ -57,14 +57,19 @@ Atmos signaling. A spatial-rendering comparison needs longer source audio.
 tools/capability-matrix/import-audio.sh /path/to/lab/media/directory
 ```
 
-## Source clips still required
+## Dolby Vision Profile 7
 
-Obtain authorized sources for Dolby Vision 7 MEL and 7 FEL. Preserve the
-original compressed streams when preparing those samples. Check Dolby Vision profile,
-base-layer compatibility and enhancement-layer type separately. A generated
-HDR10 base with an RPU is insufficient for a Profile 7 enhancement-layer test.
-Keep source hashes, stream indexes and trim offsets so another run can use the
-same input.
+Run the Profile 7 importer with dovi_tool 2.3.2 and mkvmerge in PATH.
+
+```sh
+tools/capability-matrix/import-dolby-vision-7.sh /path/to/lab/media/directory
+```
+
+Its pinned FFmpeg FATE source contains one independently coded Profile 7
+FEL picture. The importer preserves both layers, converts a copy to MEL
+using dovi_tool, and loops each access unit for 20 seconds. Use the clips
+to check stream compatibility and Dolby Vision mode. Their static image
+does not test enhancement-layer motion or dynamic scene changes.
 
 Record media identity and stream properties with FFprobe. Use the bitstream or
 dovi_tool for properties that generic stream probing cannot distinguish.

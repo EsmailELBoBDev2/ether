@@ -518,7 +518,10 @@ func (f *Fetcher) fetchPart(ctx context.Context, messageID string, groups []stri
 func articlePart(part *yenc.Part) core.ArticlePart {
 	h := part.Header
 	ap := core.ArticlePart{Name: h.Name, FileSize: h.Size, Part: h.Part, Total: h.Total, Begin: h.Begin, End: h.End}
-	if ap.Part == 0 {
+	if ap.Part == 0 && h.Multipart {
+		ap.Part = part.Trailer.Part
+	}
+	if ap.Part == 0 && !h.Multipart {
 		ap.Part, ap.Total = 1, max(h.Total, 1)
 	}
 	return ap
@@ -1942,6 +1945,12 @@ func readBoundedLine(c *Conn) (line []byte, terminator bool, err error) {
 	return line, false, nil
 }
 
+func nextLineIsYencPart(c *Conn) bool {
+	const prefix = "=ypart "
+	next, _ := c.r.Peek(len(prefix))
+	return bytes.Equal(next, []byte(prefix))
+}
+
 // readYencHeader scans to the =ybegin line (skipping a bounded preamble)
 // and parses the following =ypart line of multipart posts.
 func readYencHeader(c *Conn) (yenc.Header, error) {
@@ -1961,7 +1970,7 @@ func readYencHeader(c *Conn) (yenc.Header, error) {
 		if err != nil {
 			return hdr, fmt.Errorf("%w: %w", ErrCorrupt, err)
 		}
-		if hdr.Part <= 0 {
+		if hdr.Part <= 0 && !nextLineIsYencPart(c) {
 			return hdr, nil
 		}
 		line, term, err = readBoundedLine(c)
@@ -1984,11 +1993,11 @@ func validateYencHeader(hdr yenc.Header, maxPart int64, want core.ArticlePart) e
 		return fmt.Errorf("%w: part size %d out of range", ErrCorrupt, hdr.PartSize())
 	}
 	part := hdr.Part
-	if part == 0 {
+	if part == 0 && !hdr.Multipart {
 		part = 1 // single-part post
 	}
 	switch {
-	case want.Part > 0 && part != want.Part:
+	case want.Part > 0 && part > 0 && part != want.Part:
 		return fmt.Errorf("%w: yEnc part %d, want %d", ErrCorrupt, part, want.Part)
 	case want.Total > 0 && hdr.Total > 0 && hdr.Total != want.Total:
 		return fmt.Errorf("%w: yEnc total %d, want %d", ErrCorrupt, hdr.Total, want.Total)

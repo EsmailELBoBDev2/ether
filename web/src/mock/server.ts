@@ -641,6 +641,16 @@ const VIEWERS: Viewer[] = [
   ...(import.meta.env.MODE === "mock"
     ? [
         {
+          id: 37,
+          plexId: 0,
+          username: "nora",
+          title: "Nora Chen",
+          isOwner: false,
+          lastActive: "",
+          plays30d: 12,
+          hoursWatched30d: 18,
+        },
+        {
           id: 5,
           plexId: 0,
           username: "maya",
@@ -1314,6 +1324,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       ],
       emby: [],
     } as Record<string, { id: number; appName: string; createdAt: string; lastUsed?: string }[]>,
+    directoryAccounts: new Map<number, { pluginId: string; display: string }>(),
     signInProviders: [
       {
         pluginId: "ether.ldap",
@@ -8923,6 +8934,42 @@ export function createFakeServer(opts: FakeOptions = {}) {
       const id = Number(seg[1]);
       const v = [...VIEWERS, ...state.dlnaGuests, ...state.addedViewers].find((x) => x.id === id);
       if (!v || state.removedViewers.has(id)) return err(404, "not_found", "no such viewer");
+      if (seg[2] === "directory-account") {
+        const link = state.directoryAccounts.get(id);
+        const canLink = id === 37 && !link;
+        if (method === "GET") {
+          return json({
+            canLink,
+            link,
+            providers: [{ id: "ether.ldap", name: "LDAP and Active Directory" }],
+          });
+        }
+        if (method === "POST" && canLink) {
+          const { username } = body as { username: string };
+          return json(
+            username.toLowerCase() === "nora"
+              ? {
+                  active: true,
+                  externalId: "nora-directory-id",
+                  displayName: "Nora Chen",
+                  email: "nora.chen@example.com",
+                }
+              : { active: false },
+          );
+        }
+        if (method === "PUT" && canLink) {
+          const account = body as { pluginId: string; externalId: string };
+          if (account.pluginId === "ether.ldap" && account.externalId === "nora-directory-id") {
+            state.directoryAccounts.set(id, { pluginId: account.pluginId, display: "Nora Chen" });
+            return json({ ok: true });
+          }
+        }
+        if (method === "DELETE" && link) {
+          state.directoryAccounts.delete(id);
+          return json({ ok: true });
+        }
+        return err(409, "directory_link_conflict", "Could not change the directory account.");
+      }
       if (seg[2] === "recommendation-languages") {
         if (method === "PUT") {
           viewerRecommendationLanguages.set(id, (body as { languages: string[] }).languages);

@@ -1034,10 +1034,22 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 			case <-launchCtx.Done():
 			}
 		}()
-		proc, err = startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
-			hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, hardwareWait: &hardwareWait,
-			hardwareRejectedParameters: func() bool { return safeHardwareParameterRetry(spec, r.stderr.String()) },
-			Stderr:                     spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
+		start := func() (Process, error) {
+			return startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
+				hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, hardwareWait: &hardwareWait,
+				hardwareRejectedParameters: func() bool { return safeHardwareParameterRetry(spec, r.stderr.String()) },
+				Stderr:                     spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
+		}
+		proc, err = start()
+		if errors.Is(err, errVAAPIUHDDecodeBusy) {
+			if r.previewTap != nil {
+				r.previewTap.finish(nil)
+			}
+			spec.SoftwareDecode = true
+			r.spec = spec
+			args, r.previewTap = s.m.appendPreviewTap(spec, buildArgs(spec), sequence)
+			proc, err = start()
+		}
 	}
 	launchTime := time.Since(launchStarted)
 	if hasHardwareDecode(args) {
@@ -1092,6 +1104,9 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	s.preparationLocked("encoder-start", r.track)
 	r.proc = proc
+	if identity, ok := proc.(core.ProcessIdentity); ok {
+		runLog = runLog.With("pid", identity.PID())
+	}
 	s.cur = r
 	started = true
 	// A previous run's EOF does not bound the replacement. The copy of a

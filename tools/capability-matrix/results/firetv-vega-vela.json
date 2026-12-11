@@ -1,0 +1,64 @@
+{
+  "device": {
+    "id": "firetv-vega",
+    "model": "Amazon Fire TV Stick 4K Select",
+    "os": "Vega OS 2.1 (TV Ship/534)"
+  },
+  "app": {
+    "name": "Vela",
+    "version": "0.3.3",
+    "build": "1"
+  },
+  "labBuild": "0.4.0-beta.1-lab.23",
+  "protocol": "vela",
+  "negotiation": {
+    "client": {
+      "audioCodecs": [
+        "aac"
+      ],
+      "containers": [
+        "mp4"
+      ],
+      "hdr": [],
+      "hls": false,
+      "maxHeight": 1080,
+      "maxWidth": 1920,
+      "mse": true,
+      "subtitleFormats": [],
+      "videoCodecs": [
+        "h264"
+      ]
+    },
+    "device": {
+      "appVersion": "0.3.3",
+      "platform": "vega"
+    },
+    "path": "/vela/v0/negotiate",
+    "titleId": null
+  },
+  "observations": [
+    {
+      "clip": "Subtitles - VobSub.mkv",
+      "observedAt": "2026-12-10T23:13:53.411-05:00",
+      "state": "remux_only",
+      "picture": "The player showed the source test pattern after Ether remuxed the file. Original MKV playback remains unverified.",
+      "audio": "Ether copied AAC into fMP4 HLS. Audio rendering remains unverified.",
+      "subtitles": "Rendering remains unverified. The app declared an empty subtitle format list.",
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8037",
+        "capabilities": "Identical to the captured negotiation"
+      },
+      "delivery": {
+        "decision": "copy",
+        "transport": "HLS",
+        "container": "fmp4",
+        "videoCopy": true,
+        "audioCopy": true
+      },
+      "evidence": [
+        "Ether logged that the client omitted MKV support. Thread storage: capability-evidence/firetv-vega-vela-vobsub-remux-a.png and capability-evidence/firetv-vega-vela-vobsub-remux-b.png."
+      ]
+    }
+  ]
+}

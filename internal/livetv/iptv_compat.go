@@ -100,7 +100,7 @@ func (s *Service) startIPTVRelay(ctx context.Context, ss *session, info core.Med
 	}
 	started := time.Now()
 	attrs := []any{}
-	if next, evidence := s.historyDecision(ss, info, dec); evidence != "" {
+	if next, evidence := s.historyDecision(ss, info, dec, cut); evidence != "" {
 		// The source's history says copy would hand damage or stalled
 		// cuts to the player: start re-encoded instead of copy-then-switch.
 		dec = next

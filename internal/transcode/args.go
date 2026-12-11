@@ -1768,10 +1768,11 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 	// tone-mapped contract. Tone mappers produce limited-range BT.709.
 	p010CUDA := accel == AccelNVENC && s.Features.cudaP010ToneMap && !pictureOf(v).full && (s.Target == nil || (s.Target.pic.prim == "bt709" && s.Target.pic.matrix == "bt709" && !s.Target.pic.full))
 	decodeOK := s.canGPUDecode()
-	// A cold asynchronous capability result previously disabled decoding for
-	// the entire first HDR run, even when the hardware supports Main10. Give
-	// this run a small demand-only budget before selecting the GPU graph.
-	if s.waitDecode && !decodeOK && pic.tonemap && !s.SoftwareDecode && (accel == AccelVideoToolbox || accel == AccelNVENC || accel == AccelQSV || accel == AccelVAAPI || accel == AccelAMF) {
+	// Give startup a bounded chance to load or confirm the decode route
+	// before committing to software for the entire run.
+	waitForToneMap := pic.tonemap && (accel == AccelVideoToolbox || accel == AccelNVENC || accel == AccelQSV || accel == AccelVAAPI || accel == AccelAMF)
+	waitForLiveHEVC := v.Codec == "hevc" && s.vaapiLiveOpening()
+	if s.waitDecode && !decodeOK && !s.SoftwareDecode && (waitForToneMap || waitForLiveHEVC) {
 		if cache, ok := s.Features.decode.(*decodeProbeCache); ok {
 			decodeOK = cache.supportsWithin(s.Accel, v, 300*time.Millisecond)
 		}

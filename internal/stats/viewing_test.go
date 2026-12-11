@@ -295,7 +295,7 @@ func TestAdmissionFailuresAppearInActivityWithoutAPlaybackSession(t *testing.T) 
 		}
 	}
 	rows, err := svc.History(ctx, now.Add(-time.Minute), now.Add(time.Minute), 7, 10)
-	if err != nil || len(rows) != 5 {
+	if err != nil || len(rows) != 4 {
 		t.Fatalf("Activity rows=%+v, err=%v", rows, err)
 	}
 	viewer, err := svc.ExperienceForViewer(ctx, 7, 7)

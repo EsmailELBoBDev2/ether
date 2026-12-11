@@ -83,7 +83,7 @@ func device(r *http.Request) frontend.Device {
 	platform := platformFromRequest(client, r.UserAgent())
 	if platform == "" || platform == "Android" {
 		switch reported := platformFromRequest("", name); reported {
-		case "Android TV", "Fire TV":
+		case "Android TV", "Fire TV", "tvOS", "iOS", "iPadOS", "macOS":
 			platform = reported
 		default:
 			if platform == "" && strings.EqualFold(name, "Android") {

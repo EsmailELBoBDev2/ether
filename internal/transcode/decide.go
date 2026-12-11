@@ -481,7 +481,8 @@ func collectIssues(info core.MediaInfo, v, a, sub *core.StreamInfo, ctx issueCon
 		if len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(v.Codec) {
 			videoIssues = append(videoIssues, fmt.Sprintf("video codec %s not supported", v.Codec))
 		}
-		if profiles := caps.VideoProfiles[v.Codec]; len(profiles) > 0 {
+		ownerDecoder := original && caps.OwnerPlayback.Video && caps.SupportsVideo(v.Codec)
+		if profiles := caps.VideoProfiles[v.Codec]; len(profiles) > 0 && !ownerDecoder {
 			supported := false
 			for _, p := range profiles {
 				if strings.EqualFold(p, v.Profile) {
@@ -492,7 +493,7 @@ func collectIssues(info core.MediaInfo, v, a, sub *core.StreamInfo, ctx issueCon
 				videoIssues = append(videoIssues, fmt.Sprintf("video profile %s not supported", v.Profile))
 			}
 		}
-		if level := caps.VideoLevels[v.Codec]; level > 0 && v.Level > level {
+		if level := caps.VideoLevels[v.Codec]; level > 0 && v.Level > level && !ownerDecoder {
 			videoIssues = append(videoIssues, fmt.Sprintf("video level %d exceeds %d", v.Level, level))
 		}
 		if ctx.heightCap > 0 && v.Height > ctx.heightCap {

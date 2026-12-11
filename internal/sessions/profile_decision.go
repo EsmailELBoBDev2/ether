@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -84,6 +85,15 @@ func decisionEncodesVideo(d core.Decision, info core.MediaInfo) bool {
 
 func applySubtitleProfiles(caps *core.ClientCaps) {
 	if caps.OwnerPlayback.Subtitles || caps.Profiles == nil || caps.Profiles.Subtitles == nil {
+		return
+	}
+	// Infuse's captured sparse profile describes subtitles delivered by
+	// the server. Its original-file player also decodes embedded images.
+	if clientreg.InfuseJellyfin(caps.Product) && caps.Profiles.DirectPlay == nil {
+		caps.SubtitleCodecs = slices.Clone(caps.SubtitleCodecs)
+		for _, group := range imageSubtitleProfileNames {
+			caps.SubtitleCodecs = append(caps.SubtitleCodecs, group...)
+		}
 		return
 	}
 	caps.SubtitleCodecs = make([]string, 0)
@@ -853,6 +863,8 @@ func directProfileConditions(cs []core.ClientProfileCondition, caps core.ClientC
 			return owner.Height
 		case "videobitrate", "containerbitrate":
 			return owner.Bitrate
+		case "videoprofile", "videolevel", "level":
+			return owner.Video && stream != nil && stream.Type == "video" && caps.SupportsVideo(stream.Codec)
 		case "videorangetype", "videobitdepth":
 			if stream != nil && stream.DolbyVision {
 				return (owner.DV || owner.DVProfiles) && transcode.SupportsDVProfile(caps, stream.DolbyVisionProfile)
@@ -1264,6 +1276,17 @@ func sideSubtitleStream(ps *core.PlaySession, req frontend.PlanRequest, dec core
 	return nil
 }
 
+func directFileDecision(info core.MediaInfo, opts core.DecideOptions) core.Decision {
+	d := core.Decision{Kind: core.DecisionDirectPlay, Container: info.Container, VideoCopy: !info.AudioOnly(), AudioCopy: true, AudioStream: opts.AudioStream, SubtitleStream: opts.SubtitleStream}
+	if video := info.Video(); video != nil {
+		d.VideoCodec = video.Codec
+	}
+	if audio := profileStream(info, "audio", d.AudioStream); audio != nil {
+		d.AudioStream, d.AudioCodec = audio.Index, audio.Codec
+	}
+	return d
+}
+
 func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (core.Decision, error) {
 	if ps == nil {
 		return core.Decision{}, core.ErrNotFound
@@ -1275,20 +1298,15 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 	if rr, ok := b.deps.Playback.(core.RemuxRequirer); ok && rr.RequiresRemux(ps.ID) {
 		requiresRemux = true
 	}
+	// A static read already negotiated original-file delivery on the wire.
+	// Keep Android clients' existing progressive compatibility fallback.
+	if !requiresRemux && req.Caps.StaticRead && !androidMediaBrowser(req.Caps) &&
+		req.Channel == "" && req.Intent.Options.DirectPlay {
+		return directFileDecision(ps.Info, req.Intent.Options), nil
+	}
 	if !requiresRemux && req.Protocol == "vela" && req.Channel == "" && req.Intent.Options.DirectPlay && !selectedImageSubtitle(ps.Info, req.Intent.Options.SubtitleStream) && len(b.originalBudgetRejection(ps.Info, req)) == 0 && (req.Intent.OriginalPlayback.Supports(ps.Info, req.Intent.Options.AudioStream) || (b.AudioFallbackAvailable() && req.Intent.OriginalPlayback.SupportsAudio("aac") && (req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding) && req.Intent.OriginalPlayback.SupportsVideo(ps.Info))) {
-		d := core.Decision{Kind: core.DecisionDirectPlay, Reason: "original_runtime", Container: ps.Info.Container, VideoCopy: !ps.Info.AudioOnly(), AudioCopy: true, AudioStream: req.Intent.Options.AudioStream, SubtitleStream: req.Intent.Options.SubtitleStream}
-		if audio := profileStream(ps.Info, "audio", d.AudioStream); audio != nil {
-			d.AudioStream = audio.Index
-		}
-		for _, s := range ps.Info.Streams {
-			if s.Type == "video" {
-				d.VideoCodec = s.Codec
-			}
-			if s.Type == "audio" && (s.Index == d.AudioStream || d.AudioStream < 0) {
-				d.AudioStream = s.Index
-				d.AudioCodec = s.Codec
-			}
-		}
+		d := directFileDecision(ps.Info, req.Intent.Options)
+		d.Reason = "original_runtime"
 		return d, nil
 	}
 

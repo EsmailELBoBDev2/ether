@@ -54,6 +54,9 @@ CREATE TABLE problem_mutes (
 	PRIMARY KEY (type, subject_id)
 );
 `)
+	store.Register("problems", 2, `
+CREATE TABLE problem_playback_attempts (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE INDEX problem_playback_attempts_at ON problem_playback_attempts(at);`)
 }
 
 // ErrNotFound is returned for an unknown problem id.
@@ -363,6 +366,9 @@ func (s *Service) refreshBadge(ctx context.Context) {
 // beyond MaxProblems.
 func (s *Service) prune(ctx context.Context) error {
 	cutoff := s.now().Add(-Retention).UnixMilli()
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM problem_playback_attempts WHERE at<?`, cutoff); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM problem_timeline WHERE problem_id IN (SELECT id FROM problems WHERE status<>? AND last_seen<?)`, StatusOpen, cutoff); err != nil {
 		return err
 	}

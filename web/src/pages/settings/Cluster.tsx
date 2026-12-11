@@ -596,7 +596,6 @@ function Standalone({
       <SettingsSection title={t("This server")}>
         <SettingsRow
           title={t("Role")}
-          description={t("Your data currently lives in this server’s SQLite database.")}
           control={<Badge variant="secondary">{t("Standalone (SQLite)")}</Badge>}
         />
         {status.self?.version ? (

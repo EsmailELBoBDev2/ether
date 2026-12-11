@@ -537,6 +537,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		} else {
 			intent.ExactVersion = true
 			intent.AllowVersionFallback = true
+			intent.KeepVersion = true
 			// Selecting a version is foreground playback preparation, even
 			// when a client omits IsPlayback on its PlaybackInfo request.
 			// Probe this release so its own embedded tracks reach the picker.
@@ -583,8 +584,6 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	listVersions := len(variants) > 1
 	if err != nil && errors.Is(err, frontend.ErrVideoTranscodingDisabled) && detailSource != "" && version == "" {
-		detailSource = ""
-		planBase.DetailSource, planBase.ExpectedSourceETag = "", ""
 		planBase.Intent.AudioSet, planBase.Intent.SubtitleSet = false, false
 		planBase.Intent.Options.AudioStream, planBase.Intent.Options.SubtitleStream = -1, -1
 		planBase.Intent.Options.BurnSubtitles = false
@@ -1973,6 +1972,7 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	explicitSession := len(vals) == 1 && vals[0] != ""
+	staticFile := channel == "" && format == frontend.StreamDirect && queryBool(r, "Static", false)
 	sessionID := ""
 	for _, session := range sessions {
 		if session.Item != key || session.Channel != channel || session.Protocol != i.protocol || session.Device.ID != access.Device.ID {
@@ -1983,34 +1983,30 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 		if session.StaticRead || (explicitSession && session.ID != vals[0]) {
 			continue
 		}
+		if staticFile && !explicitSession {
+			if version != "" && i.host.VersionHandles != nil &&
+				i.host.VersionHandles.MatchSession(i.identityContext(r), versionScope, version, session.ID) != nil {
+				continue
+			}
+			if detailSource != "" {
+				planner, ok := i.host.Sessions.(frontend.DetailPlanner)
+				if !ok || planner.MatchDetailSession(i.identityContext(r), versionScope, detailSource, session.ID) != nil {
+					continue
+				}
+			}
+		}
 		if sessionID != "" {
 			http.Error(w, "Ambiguous session", 409)
 			return
 		}
 		sessionID = session.ID
 	}
-	if sessionID != "" && !explicitSession {
-		// When a client omits PlaySessionId (e.g. Infuse Static=true) and sends
-		// a verified handle whose source moved on during PlaybackInfo, map to
-		// the current session or open the requested version instead of 404ing.
-		if detailSource != "" {
-			if planner, ok := i.host.Sessions.(frontend.DetailPlanner); ok {
-				if errors.Is(planner.MatchDetailSession(i.identityContext(r), versionScope, detailSource, sessionID), frontend.ErrSourceGone) {
-					detailSource = ""
-				}
-			}
-		}
-		if version != "" && i.host.VersionHandles != nil && channel == "" && format == frontend.StreamDirect && queryBool(r, "Static", false) {
-			if i.host.VersionHandles.MatchSession(i.identityContext(r), versionScope, version, sessionID) != nil {
-				sessionID = ""
-			}
-		}
-	}
+
 	// Infuse opens PlaybackInfo, then ignores PlaySessionId and reads
 	// /Videos/{id}/stream?Static=true. Reuse the session PlaybackInfo
 	// already started so Range hits the same file. Without a session,
 	// open the source through the authenticated lazy broker.
-	if sessionID == "" && channel == "" && format == frontend.StreamDirect && queryBool(r, "Static", false) && !explicitSession {
+	if sessionID == "" && staticFile && !explicitSession {
 		lazy, ok := i.host.LazyStreams.(frontend.AuthenticatedLazyStreams)
 		if !ok || i.host.Capabilities == nil {
 			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -2022,7 +2018,7 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		request := frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Version: version, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: frontend.PlayIntent{ExactVersion: version != "", AllowVersionFallback: true, Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true}}}
+		request := frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Version: version, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: frontend.PlayIntent{ExactVersion: version != "", AllowVersionFallback: true, KeepVersion: true, Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true}}}
 		lazy.ServeAuthenticated(w, r, credential, request)
 		return
 	}

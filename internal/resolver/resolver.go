@@ -4555,7 +4555,7 @@ func rejectPolicy(rel core.Release, t *core.Title, profile core.QualityProfile, 
 		if h := caps.VideoMaxHeights[codec]; h > 0 && rel.Info.Height > h {
 			return ReasonAboveClientMaxResolution
 		}
-		if h := clientreg.DecoderLevelHeight(codec, caps.VideoLevels[codec]); h > 0 && rel.Info.Height > h {
+		if h := clientreg.DecoderLevelHeight(codec, caps.VideoLevels[codec]); !caps.OwnerPlayback.Video && h > 0 && rel.Info.Height > h {
 			return ReasonAboveClientMaxResolution
 		}
 	}

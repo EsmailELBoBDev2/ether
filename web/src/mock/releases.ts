@@ -783,7 +783,8 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
             : undefined,
         pinned: i === 0 ? rels[2]!.id : undefined,
         pinStatus: i === 0 ? "used" : undefined,
-        chooser: i === 3 ? undefined : "auto",
+        chooser: i === 3 ? undefined : i === 0 ? "viewer" : "auto",
+        chosenVersion: i === 0 ? "1080p Blu-ray · Original audio mix" : undefined,
         candidates: rels.map((r) => {
           const j = judge(r, profile);
           const failed = qualityFallback && r.id === rels[0]!.id;

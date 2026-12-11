@@ -359,7 +359,11 @@ type Deps struct {
 	// AddonCatalogImports backs /api/collections/addon-imports*.
 	AddonCatalogImports AddonCatalogImporter
 	// CatalogHelper backs /api/catalog/*.
-	CatalogHelper   CatalogHelper
+	CatalogHelper CatalogHelper
+	// CatalogTags backs the owner tag routes under /api/catalog (the
+	// catalog, not the collections service behind CatalogHelper). Nil falls
+	// back to CatalogHelper.
+	CatalogTags     any
 	TitleManagement CatalogTitleManagement
 	MetadataSources *core.MetadataSources
 	// PluginTitleDetail resolves plugin-library rating keys for

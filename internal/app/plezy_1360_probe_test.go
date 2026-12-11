@@ -152,8 +152,9 @@ func TestPlezyMixedSearch(t *testing.T) {
 					run("hints", http.MethodGet, "/Search/Hints?SearchTerm=loudermilk&Limit=24&IncludePeople=true", "")
 				case "plex":
 					for _, path := range []string{"/hubs/search", "/search", "/library/search"} {
-						run(path, http.MethodGet, path+"?query=loudermilk&limit=30", "")
+						run(strings.TrimPrefix(path, "/"), http.MethodGet, path+"?query=loudermilk&limit=30", "")
 					}
+					run("library/search-episodes", http.MethodGet, "/library/search?query=loudermilk&limit=30&searchTypes=episodes", "")
 				case "vela":
 					for _, mode := range []string{"fast", "auto", "typeahead"} {
 						run(mode, http.MethodPost, "/vela/v0/search", fmt.Sprintf(`{"query":"loudermilk","mode":%q,"limit":24,"intent":"typing","generation":1,"idempotencyKey":"search-replay"}`, mode))

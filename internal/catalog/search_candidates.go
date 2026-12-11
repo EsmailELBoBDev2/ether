@@ -124,11 +124,16 @@ func (c *Catalog) SearchDetails(ctx context.Context, items []core.Title) ([]core
 func (c *Catalog) SearchListDetails(ctx context.Context, items []core.Title) ([]core.Title, error) {
 	cand := core.SearchCandidatesFrom(ctx)
 	out := slices.Clone(items)
-	var rows []core.Title
-	var at []int
+	var rows, episodes []core.Title
+	var at, episodeAt []int
 	for i := range out {
 		if cand.Partial(out[i].Key) {
 			t := out[i]
+			if t.Type == core.TypeEpisode {
+				episodes = append(episodes, t)
+				episodeAt = append(episodeAt, i)
+				continue
+			}
 			// The facts the window read are read again with the list's.
 			t.Genres, t.Studios, t.Countries, t.Keywords, t.AlternativeTitles = nil, nil, nil, nil, nil
 			t.Cast, t.Directors, t.Writers, t.Crew = nil, nil, nil, nil
@@ -136,14 +141,22 @@ func (c *Catalog) SearchListDetails(ctx context.Context, items []core.Title) ([]
 			at = append(at, i)
 		}
 	}
-	if len(rows) == 0 {
-		return out, nil
-	}
 	if err := c.hydrateListSlice(ctx, rows); err != nil {
 		return nil, err
 	}
 	for j, i := range at {
 		out[i] = rows[j]
+	}
+	if len(episodes) > 0 {
+		// Read canonical coordinates before applying the selected order again.
+		// List hydration uses those coordinates for absolute episode numbers.
+		full, err := c.SearchDetails(ctx, episodes)
+		if err != nil {
+			return nil, err
+		}
+		for j, i := range episodeAt {
+			out[i] = full[j]
+		}
 	}
 	return out, nil
 }

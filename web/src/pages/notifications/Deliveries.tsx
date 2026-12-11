@@ -35,10 +35,7 @@ export function Deliveries({ data }: { data: NotificationsData }) {
       ? t("Ether could not read this notification.")
       : (d.error ?? "");
   return (
-    <Section
-      title={t("Delivery history")}
-      description={t("The last 100 deliveries, kept for 30 days.")}
-    >
+    <Section title={t("Delivery history")}>
       {data.deliveries.length ? (
         <PagedTable
           rows={data.deliveries}

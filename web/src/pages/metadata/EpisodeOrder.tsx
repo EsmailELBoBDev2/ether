@@ -114,14 +114,6 @@ export function EpisodeOrders() {
                 </Button>
               </form>
             </Section>
-            <div className="metadata-note">
-              <Tv size={17} />
-              <p>
-                {t(
-                  "Orders change how episodes are listed. Watch history stays on the original episodes.",
-                )}
-              </p>
-            </div>
           </>
         }
         main={
@@ -233,7 +225,7 @@ function ShowOrderDrawer({ show, onClose }: { show: TitleCard | null; onClose: (
       open={show !== null}
       onClose={onClose}
       title={show?.title ?? t("Episode order")}
-      description={t("Episode order for this show")}
+
       size="lg"
     >
       {!show ? null : groups.error ? (
@@ -297,7 +289,7 @@ function ShowOrderDrawer({ show, onClose }: { show: TitleCard | null; onClose: (
               })
             : t("Viewer order")
         }
-        description={t("This viewer's episode order for the show")}
+
         size="lg"
       >
         {show && viewer ? (

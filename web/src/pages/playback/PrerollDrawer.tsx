@@ -420,10 +420,7 @@ export function PrerollDrawer({
                 onChange={(n) => set({ priority: Math.max(0, Math.round(n)) })}
               />
             </Field>
-            <Field
-              label={t("Cinema trailers")}
-              hint={t("Whether it plays before or after any cinema trailers.")}
-            >
+            <Field label={t("Cinema trailers")}>
               <Segmented
                 ariaLabel={t("Cinema trailers")}
                 value={draft.order}

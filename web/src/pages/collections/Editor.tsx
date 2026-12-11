@@ -1265,13 +1265,6 @@ export default function CollectionEditor() {
                 </Alert>
               )}
               {!hidePreview && acclaimPreviewNote}
-              {!hidePreview && spec.sources.some(({ kind }) => kind.startsWith("ether-row:")) ? (
-                <p className="text-xs text-fg-muted">
-                  {t(
-                    "Home Screens shows what each viewer sees after applying page rules and removing repeated titles.",
-                  )}
-                </p>
-              ) : null}
               {!hidePreview &&
                 previewCurrent &&
                 !previewError &&

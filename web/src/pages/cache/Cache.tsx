@@ -667,7 +667,7 @@ export default function Cache() {
                     title={
                       <label htmlFor="cache-next-episode">{t("Prepare the next episode")}</label>
                     }
-                    description={t("Warm the opening near the end of the current episode.")}
+
                     control={
                       <Switch
                         id="cache-next-episode"
@@ -683,7 +683,7 @@ export default function Cache() {
                     title={
                       <label htmlFor="cache-resume-warm">{t("Keep resume points warm")}</label>
                     }
-                    description={t("Periodically refresh a small window around Continue Watching.")}
+
                     control={
                       <Switch
                         id="cache-resume-warm"
@@ -987,7 +987,7 @@ export default function Cache() {
                   <SettingsRow
                     setting="learn-from"
                     title={<label htmlFor="household-scope">{t("Learn from")}</label>}
-                    description={t("Also determines whose TV progress guides episode selection.")}
+
                     control={
                       <ToolbarPicker
                         id="household-scope"

@@ -311,11 +311,11 @@ export default function Logs() {
                 key={e.id}
                 data-log-entry=""
                 className={cn(
-                  "flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border-subtle px-3 py-2 sm:gap-y-0.5 sm:py-1.5",
+                  "grid items-baseline gap-x-3 gap-y-1 border-b border-border-subtle px-3 py-2 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-y-0.5 sm:py-1.5",
                   e.level.toLowerCase().startsWith("err") && "bg-danger-subtle/40",
                 )}
               >
-                <div className="flex w-full items-center gap-2 sm:w-auto sm:shrink-0 sm:gap-3">
+                <div className="flex items-center gap-2 sm:gap-3">
                   <time
                     className="shrink-0 tabular-nums text-fg-subtle"
                     dateTime={e.time}
@@ -330,19 +330,15 @@ export default function Logs() {
                     {e.level}
                   </Badge>
                 </div>
-                <span className="min-w-0 basis-full break-words text-fg sm:flex-1 sm:basis-auto">
-                  {e.message}
-                </span>
-                {e.attrs && Object.keys(e.attrs).length ? (
-                  <span className="w-full break-words text-fg-muted sm:w-auto">
-                    {Object.entries(e.attrs).map(([k, v]) => (
-                      <span key={k} className="mr-2">
-                        <span className="text-fg-subtle">{k}=</span>
-                        {v}
-                      </span>
-                    ))}
-                  </span>
-                ) : null}
+                <div className="min-w-0 wrap-anywhere">
+                  <span className="text-fg">{e.message}</span>
+                  {Object.entries(e.attrs ?? {}).map(([key, value]) => (
+                    <span key={key} className="ms-2 text-fg-muted">
+                      <span className="text-fg-subtle">{key}=</span>
+                      {value}
+                    </span>
+                  ))}
+                </div>
               </div>
             )}
           </VirtualLogs>

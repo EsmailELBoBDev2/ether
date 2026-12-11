@@ -202,7 +202,7 @@ function CardShapeRow({
   return (
     <SettingsRow
       title={t("Card shape")}
-      description={t("How thumbnails are shaped when viewers browse this library.")}
+
       control={
         <div className="w-56">
           <SearchSelect
@@ -736,7 +736,7 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
               {library.source !== "plugin" ? (
                 <SettingsRow
                   title={t("Details from")}
-                  description={t("Sets the source for artwork, credits and episode lists.")}
+
                   control={
                     <LibraryMetadataSource
                       mediaType={library.mediaType}

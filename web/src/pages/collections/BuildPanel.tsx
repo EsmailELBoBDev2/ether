@@ -386,7 +386,7 @@ export function BuildPanel({
         <SectionHeading
           id="rules-h"
           title={t("Include")}
-          description={t("Keep only titles that match.")}
+
           actions={
             <Button
               variant="outline"
@@ -462,7 +462,7 @@ export function BuildPanel({
         <SectionHeading
           id="exclude-h"
           title={t("Exclude")}
-          description={t("Drop titles that match any of these.")}
+
           actions={
             <Button
               variant="outline"
@@ -601,7 +601,7 @@ export function BuildPanel({
         <div className="mt-4 space-y-4">
           <Field
             label={t("Description")}
-            hint={t("Shown under the collection title.")}
+
             htmlFor="collection-description"
           >
             <Textarea

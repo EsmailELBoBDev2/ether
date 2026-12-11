@@ -205,21 +205,6 @@
 .metadata-toggle > div {
   max-width: 80%;
 }
-.metadata-note {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-}
-.metadata-note svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: rgb(var(--ch-fg-muted));
-}
-.metadata-note p {
-  font-size: 11px;
-  line-height: 1.6;
-  color: rgb(var(--ch-fg-muted));
-}
 .metadata-canvas {
   padding: 16px 20px 80px;
 }

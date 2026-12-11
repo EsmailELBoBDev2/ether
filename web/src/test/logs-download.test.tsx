@@ -77,7 +77,8 @@ describe("Logs download and mobile/support ergonomics", () => {
         <Logs />
       </MemoryRouter>,
     );
-    expect(await screen.findByText("usenet connection pool ready")).toHaveClass("basis-full");
+    const message = await screen.findByText("usenet connection pool ready");
+    expect(message.closest("[data-log-entry]")).toHaveTextContent("host=news.example.invalid");
     expect(screen.getByRole("button", { name: "More actions" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Record a problem" }));

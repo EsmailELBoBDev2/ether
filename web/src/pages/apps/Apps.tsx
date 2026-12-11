@@ -596,7 +596,7 @@ function VelaBranding({
       <SettingsRow
         stacked
         title={t("Live preview")}
-        description={t("How your name and wordmark appear on light and dark Vela surfaces.")}
+
         control={
           <div data-testid="vela-branding-preview" className="grid gap-3 pt-1 sm:grid-cols-2">
             <VelaSurfacePreview
@@ -638,12 +638,7 @@ function VelaSignIn({
   const allOff = !passwordSignIn && !plexSignIn && !quickConnect;
 
   return (
-    <SettingsSection
-      title={t("Sign in")}
-      description={t(
-        "Choose how viewers can sign in to Vela. Your Ether console sign-in is always available.",
-      )}
-    >
+    <SettingsSection title={t("Sign in")}>
       {allOff ? (
         <div
           role="alert"
@@ -659,7 +654,7 @@ function VelaSignIn({
       ) : null}
       <SettingsRow
         title={t("Password")}
-        description={t("Sign in with an Ether username and password.")}
+
         control={
           <Switch
             checked={passwordSignIn}
@@ -670,7 +665,7 @@ function VelaSignIn({
       />
       <SettingsRow
         title={t("Plex")}
-        description={t("Sign in with a shared Plex account when Plex is connected.")}
+
         control={
           <Switch
             checked={plexSignIn}
@@ -1199,7 +1194,7 @@ function SignInSection({
     <SettingsSection title={t("How people sign in")}>
       <SettingsRow
         title={t("Viewer accounts")}
-        description={t("People sign in with their Ether viewer account.")}
+
         control={
           <Button asChild variant="outline" size="sm">
             <Link to="/viewers">{t("Viewers")}</Link>

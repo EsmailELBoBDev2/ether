@@ -278,7 +278,10 @@ it("edits and saves a plugin step's configuration", async () => {
     fireEvent.click(await screen.findByRole("option", { name: /Dub preference/ }, WAIT));
     fireEvent.click(within(drawer).getByRole("button", { name: "Add plugin" }));
     fireEvent.click(within(drawer).getByRole("button", { name: "Configure Dub preference" }));
-    fireEvent.click(within(drawer).getByRole("switch", { name: "Dub preference" }));
+    const values = await screen.findByRole("dialog", { name: "Dub preference" }, WAIT);
+    fireEvent.click(within(values).getByRole("switch", { name: "Dub preference" }));
+    fireEvent.click(within(values).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(values).not.toBeInTheDocument(), WAIT);
     fireEvent.click(within(drawer).getByRole("button", { name: "Save profile" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument(), WAIT);
     const saved = fake.state.config.quality.profiles!.find((p) => p.name === "1080p")!;

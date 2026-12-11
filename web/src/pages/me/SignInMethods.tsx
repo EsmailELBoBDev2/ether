@@ -358,7 +358,7 @@ export default function SignInMethods({
       {showInvite ? (
         <SettingsSection
           title={t("Invite")}
-          description={t("Send a link so someone can create their own viewer account.")}
+
           footer={
             <Button
               variant="outline"
@@ -380,10 +380,7 @@ export default function SignInMethods({
         </SettingsSection>
       ) : null}
       {beforeDevices}
-      <SettingsSection
-        title={t("Devices")}
-        description={t("Phones, TVs and browsers that stay signed in.")}
-      >
+      <SettingsSection title={t("Devices")}>
         {!loaded ? (
           <div className="px-5 py-4">
             <LoadingRows rows={2} />

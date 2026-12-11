@@ -1020,7 +1020,7 @@ function LibrariesSection({
       },
     });
   return (
-    <Section title={t("Libraries")} hint={t("Choose which libraries this row uses.")}>
+    <Section title={t("Libraries")}>
       <Line label={t("Draw from")}>
         <Segmented
           ariaLabel={t("Draw from")}
@@ -1216,11 +1216,6 @@ function LibraryOrder({
           ))}
         </div>
       ) : null}
-      {per && chosen.length > 1 ? (
-        <p className="text-xs text-fg-muted">
-          {t("The rows show in this order. Drag a library, or use its arrows, to change it.")}
-        </p>
-      ) : null}
     </div>
   );
 }
@@ -1378,7 +1373,7 @@ function LookSection({
     onChange(next);
   };
   return (
-    <Section title={t("Look of this row")} hint={t("Changes this page only")}>
+    <Section title={t("Look of this row")}>
       <div className="space-y-2">
         <div
           role="radiogroup"
@@ -1824,7 +1819,7 @@ function AudienceSection({
   const audience = placement.audience?.mode ?? "everyone";
   const set = (patch: Partial<RowPlacement>) => onChange({ ...placement, ...patch });
   return (
-    <Section title={t("Who sees it")} hint={t("Changes this page only")}>
+    <Section title={t("Who sees it")}>
       <Line
         label={t("Viewers")}
         hint={
@@ -1893,7 +1888,7 @@ function VisibilitySection({
   );
   const set = (p: Partial<RowPlacement>) => onChange({ ...placement, ...p });
   return (
-    <Section title={t("When it shows")} hint={t("Changes this page only")}>
+    <Section title={t("When it shows")}>
       {placement.mode !== "hide" ? (
         <ScheduleEditor when={placement.when} onChange={(when) => set({ when })} />
       ) : null}
@@ -2565,19 +2560,7 @@ export function RowDrawer({
       open={state !== null}
       onClose={onClose}
       title={title}
-      description={
-        replacing
-          ? t("Replace this row in the draft, then save the page.")
-          : adding
-            ? pinnedAt
-              ? t("It goes into the draft at this position and shows in the page as you set it up.")
-              : t("It goes into the draft and shows in the page as you set it up.")
-            : viewerOnly
-              ? t("These settings apply only to {viewer}.", {
-                  viewer: viewerName(ctx.editingFor!),
-                })
-              : undefined
-      }
+
       size="md"
       footer={
         scopePrompt ??
@@ -2684,7 +2667,7 @@ export function RowDrawer({
             ) : (
               <div className="space-y-5">
                 {source && source.kind !== "collection-cards" ? (
-                  <Section title={t("Title filters")} hint={t("Changes this page only")}>
+                  <Section title={t("Title filters")}>
                     <Line
                       label={hideWatchedLabel(experience)}
                       hint={t(
@@ -2800,7 +2783,7 @@ export function RowDrawer({
                 previewViewer={ctx.preview.viewer}
                 onChange={(placement) => onChange({ ...row, placement })}
               />
-              <Section title={t("What fills it")} hint={t("Changes this page only")}>
+              <Section title={t("What fills it")}>
                 <Line
                   label={
                     <span className="inline-flex items-center gap-2">
@@ -2893,12 +2876,6 @@ export function RowDrawer({
                     })}{" "}
                     {t("This row has no title list.")}
                   </p>
-                ) : null}
-                {source?.kind === "live" ? (
-                  <p className="text-xs text-fg-muted">{t("This row shows live channels.")}</p>
-                ) : null}
-                {source?.kind === "playlists" || source?.kind === "library-playlists" ? (
-                  <p className="text-xs text-fg-muted">{t("This row shows playlists.")}</p>
                 ) : null}
                 {builtIn && !viewerOnly && !editCollection ? (
                   <Button variant="ghost" size="sm" onClick={() => void resetBuiltIn()}>

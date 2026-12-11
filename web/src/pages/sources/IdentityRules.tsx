@@ -760,7 +760,7 @@ function RuleEditorDrawer({
         if (!saving) onClose();
       }}
       title={isNew ? t("Add identity rule") : t("Edit identity rule")}
-      description={t("Choose what this rule applies to and how Ether identifies itself.")}
+
       size="lg"
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">

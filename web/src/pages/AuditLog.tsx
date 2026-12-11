@@ -106,7 +106,7 @@ export default function AuditLog() {
 
   return (
     <section aria-label={t("Audit log")} className="space-y-4">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <ListNavProvider
           value={{
             pathname,
@@ -122,26 +122,27 @@ export default function AuditLog() {
             clearLabel={t("Clear search")}
           />
         </ListNavProvider>
-        <Button className="ml-auto" variant="outline" size="sm" onClick={() => void load()}>
-          <RefreshCw size={14} /> {t("Reload")}
-        </Button>
-      </div>
-
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("Categories")}>
-        {filters.map((c) => (
-          <Button
-            key={c.category || "all"}
-            size="sm"
-            variant={category === c.category ? "secondary" : "ghost"}
-            aria-pressed={category === c.category}
-            onClick={() => setCategory(c.category)}
-          >
-            {c.category ? categoryLabel(c.category) : t("All")}
-            <span className="ml-1 tabular-nums text-fg-subtle">
-              {c.count.toLocaleString(getLocale())}
-            </span>
+        <div className="ms-auto flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("Categories")}>
+            {filters.map((c) => (
+              <Button
+                key={c.category || "all"}
+                size="sm"
+                variant={category === c.category ? "secondary" : "ghost"}
+                aria-pressed={category === c.category}
+                onClick={() => setCategory(c.category)}
+              >
+                {c.category ? categoryLabel(c.category) : t("All")}
+                <span className="ml-1 tabular-nums text-fg-subtle">
+                  {c.count.toLocaleString(getLocale())}
+                </span>
+              </Button>
+            ))}
+          </div>
+          <Button variant="outline" size="sm" onClick={() => void load()}>
+            <RefreshCw size={14} /> {t("Reload")}
           </Button>
-        ))}
+        </div>
       </div>
 
       {error ? (

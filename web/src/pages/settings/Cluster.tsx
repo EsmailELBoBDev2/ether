@@ -981,7 +981,7 @@ function NodeControls({
         )}
         <SettingsRow
           title={t("New streams")}
-          description={t("Stop sending new streams to this node.")}
+
           control={
             <Badge variant="outline">
               {fresh ? (c?.observed.draining ? t("Paused") : t("Not reported")) : t("Unknown")}
@@ -1357,7 +1357,7 @@ function JoinTokenDrawer({ onClose, onCreated }: { onClose: () => void; onCreate
       open
       onClose={onClose}
       title={t("Create join token")}
-      description={t("Lets one new machine join this cluster.")}
+
       size="lg"
       footer={
         created ? (

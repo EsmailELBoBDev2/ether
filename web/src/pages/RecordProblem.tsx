@@ -176,7 +176,7 @@ export function RecordProblem({ open, onClose }: { open: boolean; onClose: () =>
       onClose={() => void close()}
       title={t("Record a problem")}
       documentTitle={t("Record a problem")}
-      description={t("Record what Ether sees and download a support package.")}
+
       size="lg"
       footer={
         <div className="flex w-full flex-wrap items-center justify-end gap-2">
@@ -286,9 +286,6 @@ export function RecordProblem({ open, onClose }: { open: boolean; onClose: () =>
             )}
             {!capture.deviceConfirmed && recording && discovery.length > 0 && (
               <div className="space-y-2">
-                <p className="text-sm">
-                  {t("If you see the device that had the problem, you can select it here.")}
-                </p>
                 {discovery.map((d) => (
                   <Button
                     key={d.id}

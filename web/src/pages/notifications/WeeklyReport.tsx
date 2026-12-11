@@ -225,7 +225,7 @@ export function WeeklyReport({ notifications }: { notifications: NotificationsDa
         <SettingsRow
           setting="time"
           title={t("Time")}
-          description={t("Your local time.")}
+
           control={
             <div className="w-44">
               <Select
@@ -245,7 +245,7 @@ export function WeeklyReport({ notifications }: { notifications: NotificationsDa
         <SettingsRow
           setting="report-viewer"
           title={t("Report viewer")}
-          description={t("Whose viewing the report covers.")}
+
           control={
             <div className="w-56">
               <Select

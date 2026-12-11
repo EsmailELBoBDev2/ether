@@ -687,11 +687,7 @@ function Sources({
               </p>
             </div>
             <PinModeField id={`${id}-mode`} fallback={fallback} onChange={setFallback} />
-            <Field
-              label={t("Note")}
-              htmlFor={`${id}-note`}
-              hint={t("Optional: why you pinned it.")}
-            >
+            <Field label={t("Note")} htmlFor={`${id}-note`}>
               <Input
                 id={`${id}-note`}
                 value={note}
@@ -754,11 +750,7 @@ function Sources({
             />
           </Field>
           <PinModeField id={`${id}-hash-mode`} fallback={fallback} onChange={setFallback} />
-          <Field
-            label={t("Note")}
-            htmlFor={`${id}-hash-note`}
-            hint={t("Optional: why you pinned it.")}
-          >
+          <Field label={t("Note")} htmlFor={`${id}-hash-note`}>
             <Input
               id={`${id}-hash-note`}
               value={note}

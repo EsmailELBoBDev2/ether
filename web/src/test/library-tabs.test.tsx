@@ -85,7 +85,7 @@ describe("Library tabs page", () => {
     expect(await screen.findByText("Customized")).toBeInTheDocument();
 
     const resetBtn = screen.getByRole("button", { name: "Reset to plugin tabs" });
-    expect(resetBtn).not.toBeDisabled();
+    await waitFor(() => expect(resetBtn).toBeEnabled(), WAIT);
     fireEvent.click(resetBtn);
     await settleUi(() => {
       expect(calls(fake, "DELETE", "/libraries/3/tabs")).toHaveLength(1);

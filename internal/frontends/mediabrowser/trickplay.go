@@ -22,6 +22,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
+const trickplaySheetRoute = "/Videos/{id}/Trickplay/{width}/{name}"
+
+func trickplaySheetIndex(name string) (int, bool) {
+	index, err := strconv.Atoi(strings.TrimSuffix(strings.ToLower(name), ".jpg"))
+	return index, err == nil && index >= 0
+}
+
 func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 	tiles, ok := i.host.Sessions.(frontend.TrickplayTiles)
 	if !ok {
@@ -43,9 +50,8 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	name := strings.TrimSuffix(strings.ToLower(r.PathValue("name")), ".jpg")
-	index, err := strconv.Atoi(name)
-	if err != nil || index < 0 {
+	index, ok := trickplaySheetIndex(r.PathValue("name"))
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}

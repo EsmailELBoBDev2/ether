@@ -351,7 +351,16 @@ func (s *Server) liveDiscoveryToMetadata(r *http.Request, ps []frontend.LiveTVPr
 			out = append(out, s.liveChannelMetadata(r, c))
 			continue
 		}
-		out = append(out, s.liveProgrammeMetadata(c, p, liveProgrammeOnAir(p, now), s.liveGuideLogo(r, c)))
+		// Use the same channel-first labels as channel search for on-air
+		// cards. Guide, detail and upcoming listings keep programme titles.
+		md, onAir := s.liveChannelMatchAiringMetadata(r, c, p, now, "")
+		if onAir && c.Name != "" && md.Type == "movie" {
+			// Film tiles have no series line, so keep both labels in title.
+			if title := strings.TrimSpace(p.Item.Title); title != "" && !strings.EqualFold(title, c.Name) {
+				md.Title += " · " + title
+			}
+		}
+		out = append(out, md)
 	}
 	return out
 }

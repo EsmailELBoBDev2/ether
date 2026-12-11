@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -107,5 +108,45 @@ func TestLiveDiscoveryBoundedProjection(t *testing.T) {
 	sort.Slice(numbers, func(i, j int) bool { return compareChannelNum(numbers[i], numbers[j]) })
 	if fmt.Sprint(numbers) != "[1 2 4.2 4.10 10 NaN]" {
 		t.Fatalf("natural ordering: %v", numbers)
+	}
+}
+
+func TestLiveDiscoveryChannelAndProgrammeLabels(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	r := httptest.NewRequest("GET", "/hubs", nil)
+	ch := frontend.LiveTVChannel{ID: "station", Name: "Discovery"}
+	channels := map[string]frontend.LiveTVChannel{ch.ID: ch}
+	now := f.srv.now()
+	p := frontend.LiveTVProgramme{ID: "airing", ChannelID: ch.ID, Start: now.Add(-time.Minute), End: now.Add(time.Hour)}
+	for _, tc := range []struct {
+		name          string
+		item          frontend.LiveTVItem
+		title, series string
+	}{
+		{"guide title only", frontend.LiveTVItem{Title: "I Was Prey"}, "Discovery", "I Was Prey"},
+		{"named episode", frontend.LiveTVItem{Title: "Expedition X", ShowTitle: "Expedition X", EpisodeTitle: "Into the Unknown"}, "Discovery", "Expedition X"},
+		{"movie", frontend.LiveTVItem{Title: "The Deep", MediaType: "movie"}, "Discovery · The Deep", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := p
+			current.Item = tc.item
+			next := current
+			next.Start, next.End = p.End, p.End.Add(time.Hour)
+			md := f.srv.liveDiscoveryToMetadata(r, []frontend.LiveTVProgramme{current, next, {ChannelID: ch.ID}}, channels)
+			if len(md) != 3 || md[0].Title != tc.title || md[0].GrandparentTitle != tc.series || md[0].RatingKey != p.ID {
+				t.Fatalf("bad current card: %+v", md)
+			}
+			if tc.item.EpisodeTitle != "" && !strings.Contains(md[0].Summary, tc.item.EpisodeTitle) {
+				t.Fatal("episode name missing from summary")
+			}
+			want := tc.item.Title
+			if tc.item.EpisodeTitle != "" {
+				want = tc.item.EpisodeTitle
+			}
+			if md[1].Title != want || md[2].Title != ch.Name {
+				t.Fatalf("unexpected upcoming / no-guide labels %q / %q", md[1].Title, md[2].Title)
+			}
+		})
 	}
 }

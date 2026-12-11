@@ -193,13 +193,6 @@ type document struct {
 	Version     int               `json:"version"`
 	Presets     map[string]preset `json:"presets"`
 	Definitions []definition      `json:"definitions"`
-	// PROVISIONAL. Replace with measured client results once the Apple
-	// capability matrix is available.
-	ProvisionalAppleDefaults []struct {
-		BeforeID   string       `json:"beforeId"`
-		BeforeRole string       `json:"beforeRole"`
-		Defaults   []definition `json:"defaults"`
-	} `json:"provisionalAppleDefaults"`
 }
 
 type preset struct {
@@ -293,15 +286,6 @@ func mustLoad() document {
 	}
 	if doc.Version < 1 {
 		panic("clientreg: registry version missing")
-	}
-	for _, group := range doc.ProvisionalAppleDefaults {
-		i := slices.IndexFunc(doc.Definitions, func(d definition) bool {
-			return d.ID == group.BeforeID && d.Role == group.BeforeRole
-		})
-		if i < 0 {
-			panic("clientreg: missing provisional Apple capabilities anchor " + group.BeforeID)
-		}
-		doc.Definitions = slices.Insert(doc.Definitions, i, group.Defaults...)
 	}
 	return doc
 }
@@ -616,6 +600,16 @@ func recordIDs(playbackID, policyID string) []string {
 }
 
 func matchingOverrides(ids []string, id Identity, overrides []core.ClientCapabilityOverride) []int {
+	if len(overrides) == 0 {
+		return nil
+	}
+	// Keep saved override selectors when an app's playback defaults change.
+	// An alias supplies only a match against an existing override.
+	for _, alias := range loaded.Definitions {
+		if alias.Role == "override-alias" && alias.Match.ok(id) && !slices.Contains(ids, alias.ID) {
+			ids = append(ids, alias.ID)
+		}
+	}
 	var out []int
 	for i, o := range overrides {
 		if OverrideApplies(o, ids, id) {

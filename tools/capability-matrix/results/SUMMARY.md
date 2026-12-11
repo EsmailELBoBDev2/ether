@@ -52,6 +52,30 @@ sent no stream request. The decoder remains unmeasured.
 
 The iPad also has Plex 2026.23.1 and Emby 2.2.59 installed. Their dedicated-viewer playback remains unmeasured.
 
+## Shipped capability defaults
+
+Infuse-Direct 8.5.12 on iPadOS sends conversion targets without an original-file
+profile. Ether fills that gap with the observed H.264 and HEVC inputs, AAC
+and AC3 streams, MP4 and MKV containers, and tested resolutions up to 2160p.
+The app rendered originals from the HDR10 and Dolby Vision 5, 8.1 and 8.4
+files. These defaults allow those inputs. Display HDR and Dolby Vision modes
+remain unverified, as does audio rendering on the muted iPad. The app does
+not report its exact iPad model or Infuse Pro entitlement in its playback
+request. The fallback therefore matches the reported app version and
+iPadOS identity.
+
+Swiftfin and the official Jellyfin app send original-file profiles, which
+Ether continues to use. Vela continues to negotiate its native capabilities.
+The Vega observations establish 1080p H.264 MP4 playback over HTTPS and the
+HTTP restriction for the same file. The Android tablet observation records
+VobSub rendering and its omission from Vela's declaration.
+
+The proposed macOS, SenPlayer, Odin, Cedar, VidHub and shared third-party
+Apple presets lacked device evidence. Ether follows the app declarations and
+ordinary family fallback for those clients. The old names still match saved
+owner overrides. VidHub's installation required the existing App Store
+account password. The other apps in those proposed presets remain unmeasured.
+
 All other combinations are unmeasured. A paywall or a server refusal provides
 no evidence about decoder support. An Ether direct-play decision describes what
 it delivered. To establish support, also observe what the app actually plays.

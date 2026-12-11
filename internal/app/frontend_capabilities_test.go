@@ -18,18 +18,19 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-func TestPlaybackFloorSparseAppleProfile(t *testing.T) {
+func TestPlaybackFloorPreservesDeclaredRangeForUnmeasuredAppleApps(t *testing.T) {
 	for _, product := range []string{"Swiftfin", "Infuse-Direct", "VidHub", "Cedar", "Zaply", "Rex"} {
 		t.Run(product, func(t *testing.T) {
 			declared := core.ClientCaps{Protocol: "jellyfin", Product: product, DeviceName: "Apple TV", Platform: "tvOS",
 				Profiles: &core.ClientCapabilityProfiles{Transcoding: []core.ClientTranscodeProfile{{MediaType: "video", VideoCodecs: []string{"h264"}}}}}
 			got := playbackFloor(declared, nil)
-			if !got.HDR10 || !got.DolbyVision || !got.SupportsVideo("hevc") || !got.SupportsContainer("mkv") {
-				t.Fatalf("conversion-only profile replaced file capabilities: %+v", got)
+			if got.HDR10 || got.DolbyVision {
+				t.Fatalf("unmeasured app inherited a dynamic range declaration: %+v", got)
 			}
-			declared.ExplicitNoHDR = true
-			if got := playbackFloor(declared, nil); got.HDR10 || got.DolbyVision {
-				t.Fatalf("explicit range refusal lost: %+v", got)
+			declared.HDR10 = true
+			declared.DolbyVision = true
+			if got := playbackFloor(declared, nil); !got.HDR10 || !got.DolbyVision {
+				t.Fatalf("app range declaration lost: %+v", got)
 			}
 		})
 	}
@@ -58,6 +59,12 @@ func TestInfuseCapturedProfileDirectPlaysDolbyVision5(t *testing.T) {
 		t.Fatal(err)
 	}
 	client = playbackFloor(client, nil)
+	if !client.HDR10 || !client.DolbyVision || client.MaxHeight != 2160 ||
+		!slices.Equal(client.VideoCodecs, []string{"h264", "hevc"}) ||
+		!slices.Equal(client.AudioCodecs, []string{"aac", "ac3"}) ||
+		!slices.Equal(client.Containers, []string{"mp4", "mkv"}) {
+		t.Fatalf("measured Infuse defaults not applied: %+v", client)
+	}
 	client.DVProfiles = transcode.ClientPolicyFor(client).DolbyVisionProfiles
 	client.NoVideoTranscode = true
 	media := core.MediaInfo{Container: "mp4", Streams: []core.StreamInfo{
@@ -67,6 +74,10 @@ func TestInfuseCapturedProfileDirectPlaysDolbyVision5(t *testing.T) {
 	decision := transcode.Decide(media, client, core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1}, transcode.Policy{})
 	if decision.Kind != core.DecisionDirectPlay || !decision.VideoCopy || !decision.AudioCopy {
 		t.Fatalf("Infuse Profile 5 decision = %+v", decision)
+	}
+	client.ExplicitNoHDR, client.HDR10, client.DolbyVision = true, false, false
+	if got := playbackFloor(client, nil); got.HDR10 || got.DolbyVision {
+		t.Fatalf("Infuse explicit range refusal lost: %+v", got)
 	}
 }
 

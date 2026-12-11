@@ -1179,6 +1179,11 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.Intent.ExactVersion && !ps.Resolution.MatchesVersion(release) {
 			return frontend.PlayPlan{}, core.ErrVersionUnavailable
 		}
+		if req.Intent.ViewerPlay {
+			if noter, ok := b.deps.Playback.(interface{ NotePlayRequest(string, time.Time) }); ok {
+				noter.NotePlayRequest(ps.ID, requested)
+			}
+		}
 		return frontend.PlayPlan{}, nil
 	}
 	// An exact start is the viewer's pick only when they chose a version.

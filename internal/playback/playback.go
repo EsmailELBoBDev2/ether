@@ -2415,7 +2415,7 @@ func (m *Manager) finishSessionStop(s *session, g *generation) {
 	id := s.id
 	s.mu.Lock()
 	if !s.exp.requestedAt.IsZero() && s.exp.failure == "" && s.exp.pictureAt.IsZero() &&
-		s.mediaBytes.Load() == 0 && s.viewerState != "playing" && !s.caps.NoPlaybackTelemetry &&
+		s.mediaBytes.Load() == 0 && (s.viewerState != "playing" || s.caps.InferBuffering) && !s.caps.NoPlaybackTelemetry &&
 		!s.ident.staticRead && !s.analysisSource && s.backgroundHold == nil {
 		s.exp.failure = AppStoppedWaiting
 	}

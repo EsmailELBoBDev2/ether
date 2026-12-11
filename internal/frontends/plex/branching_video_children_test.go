@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -65,6 +66,10 @@ func (e *plexBranchingConcertExperience) Children(_ context.Context, _ *core.Vie
 	return e.kindExperience.Children(context.Background(), nil, core.Device{}, parent, q)
 }
 
+func (e *plexBranchingConcertExperience) NewDetailRelated(o frontend.DetailRelatedOptions) frontend.DetailRelated {
+	return (&experience.Service{}).NewDetailRelated(o)
+}
+
 func (e *plexBranchingConcertExperience) LibraryItems(ctx context.Context, v *core.Viewer, dev core.Device, view string, q frontend.ItemQuery) (core.Page, error) {
 	if view == "7" && len(q.Types) == 1 && q.Types[0] == "clip" {
 		return core.Page{Items: []core.Title{e.concert, e.standalone}, Total: 2, TotalExact: true}, nil
@@ -79,7 +84,8 @@ func (e *plexBranchingConcertExperience) LibraryItems(ctx context.Context, v *co
 //   - direct /library/metadata/{concert} renders as type="clip" (not track/album)
 func TestPlexBranchingVideoChildUnderMusicArtist(t *testing.T) {
 	exp := newPlexBranchingConcertExperience()
-	srv := newTestServer(testServerDeps{Experience: exp})
+	f := newFixture(func(d *testServerDeps) { d.Experience = exp })
+	srv := f.srv
 	artistKeyStr := core.PluginKey(101).String()
 	concertKeyStr := exp.concert.Key.String()
 
@@ -145,16 +151,16 @@ func TestPlexBranchingVideoChildUnderMusicArtist(t *testing.T) {
 		t.Fatalf("artist /extras = %+v, want 1 concert clip", extrasResp.MediaContainer.Metadata)
 	}
 
+	webHeaders := []string{"Accept", "application/json", "X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome"}
 	for _, route := range []struct {
-		handler http.HandlerFunc
-		path    string
-		params  map[string]string
-		total   int
+		path  string
+		total int
 	}{
-		{srv.handleMetadataHubs, "/hubs/metadata/" + artistKeyStr, map[string]string{"key": artistKeyStr}, 1},
-		{srv.handleSectionHubs, "/hubs/sections/7", map[string]string{"section": "7"}, 2},
+		{"/hubs/metadata/" + artistKeyStr, 1},
+		{"/hubs/sections/7?includeMeta=1&count=12", 2},
+		{"/hubs/promoted?contentDirectoryID=7&includeMeta=1&count=12", 2},
 	} {
-		rec = serveKindRoute(t, srv, route.handler, route.path, route.params, &ownerUser)
+		rec = f.get(t, route.path, webHeaders...)
 		var response struct {
 			MediaContainer struct {
 				Hub []struct {
@@ -175,7 +181,7 @@ func TestPlexBranchingVideoChildUnderMusicArtist(t *testing.T) {
 			t.Fatalf("%s did not return the music videos hub: %d %s", route.path, rec.Code, rec.Body)
 		}
 	}
-	rec = serveKindRoute(t, srv, srv.handleSectionSub, "/library/sections/7/all?type=12", map[string]string{"section": "7", "sub": "all"}, &ownerUser)
+	rec = f.get(t, "/library/sections/7/all?type=12", webHeaders...)
 	clips := decodeMetadata(t, rec.Body.Bytes())
 	if len(clips) != 2 || clips[1]["title"] != "Festival Film" || clips[1]["subtype"] != "musicVideo" || clips[1]["parentRatingKey"] != nil {
 		t.Fatalf("section clip listing = %+v (HTTP %d)", clips, rec.Code)

@@ -862,10 +862,17 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 					plan.layout = append(plan.layout, frontend.NeutralHomeRow{})
 				}
 			}
+			var musicVideos model.Hub
+			if !multiSection {
+				musicVideos = s.sectionMusicVideoHub(ctx, pr, sec, count)
+			}
 			start := len(pages)
 			pages = append(pages, plan.pages...)
 			return func(painted []model.Hub) ([]model.Hub, map[string]frontend.Hub, bool) {
 				kindHubs := plan.rows(painted[start : start+len(plan.pages)])
+				if musicVideos.Size > 0 {
+					kindHubs = append(kindHubs, musicVideos)
+				}
 				var homeRows []model.Hub
 				if len(progress) > 0 {
 					homeRows = append(homeRows, painted[progressStart])

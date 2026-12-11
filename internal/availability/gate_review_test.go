@@ -100,6 +100,28 @@ func TestVerifyPassChecksDualLinkAddonTorrentsAndUsenet(t *testing.T) {
 	}
 }
 
+func TestDirectHTTPVerificationWithNoProviderAllowance(t *testing.T) {
+	x := setup(t)
+	ctx := t.Context()
+	x.c.Availability.Monitor = false
+	x.c.Availability.Checks = 0
+	feed := x.f.sources[0]
+	title := x.cat.titles[core.MovieKey(1)]
+	direct := core.Release{
+		ID: "direct-http", Name: "Film.2020.1080p.WEB-DL", Indexer: feed.Name,
+		Protocol: core.ProtocolHTTP, StreamURL: "https://stream.example/film",
+	}
+	if err := x.s.remember(ctx, feed, title, direct, x.s.policy()); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.s.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !x.s.isGateOpen(ctx, x.s.currentGatePolicy(), title.Key) {
+		t.Fatal("direct HTTP descriptor was skipped when the provider allowance was zero")
+	}
+}
+
 func TestProbeRemembersUncachedTorrentForLaterVerification(t *testing.T) {
 	x := setup(t)
 	ctx := context.Background()

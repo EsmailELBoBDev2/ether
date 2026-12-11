@@ -677,9 +677,6 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 		}
 		if protocol == core.ProtocolHTTP {
 			r.Protocol = protocol
-		} else if budgetFull {
-			budgetBlocked = true
-			continue
 		}
 		t, e := s.verifyTitle(parent, q.key, nowTime)
 		if e != nil || t == nil || t.Adult || (!t.IsReleased(nowTime) && t.Type != core.TypeEpisode) || (!t.IsReleased(nowTime) && r.Info.FullSeason && protocol == core.ProtocolTorrent) || (!cfg.Verify && !s.needsPlayableGate(*t, nowTime, cfg)) {
@@ -698,6 +695,10 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 			if e != nil {
 				return false, e
 			}
+			continue
+		}
+		if budgetFull && protocol != core.ProtocolHTTP {
+			budgetBlocked = true
 			continue
 		}
 		eligible = append(eligible, q)

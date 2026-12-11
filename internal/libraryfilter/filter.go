@@ -415,7 +415,7 @@ func compileTag(r core.CollectionRule, plugin bool) (condition, error) {
 	var tags []string
 	for _, v := range vals {
 		v = strings.ToLower(strings.TrimSpace(v))
-		if v == "" || len([]rune(v)) > 64 {
+		if v == "" || strings.ContainsRune(v, 0) || len([]rune(v)) > 64 {
 			return condition{}, fmt.Errorf("invalid tag value")
 		}
 		tags = append(tags, v)
@@ -1579,6 +1579,18 @@ func (g rule) hiddenKeysSQL(d store.Dialect) (string, []any, bool) {
 }
 
 func (c condition) indexedKeysSQL(d store.Dialect) (string, []any, bool) {
+	if c.field == core.RuleFieldTag && c.op == "is" && c.predicate != nil && len(c.predicate.RequireAnyTags) > 0 {
+		tags := c.predicate.RequireAnyTags
+		args := make([]any, 0, 2*len(tags))
+		for range 2 {
+			for _, tag := range tags {
+				args = append(args, tag)
+			}
+		}
+		match := "ot.tag IN (" + store.Placeholders(len(tags)) + ")"
+		return "SELECT ot.key FROM catalog_owner_tags ot WHERE " + match +
+			" UNION SELECT child.key FROM catalog_owner_tags ot JOIN catalog_titles child ON child.show_key=ot.key WHERE " + match, args, true
+	}
 	if c.predicate != nil || c.op == "unknown" || c.op == "known" {
 		return "", nil, false
 	}

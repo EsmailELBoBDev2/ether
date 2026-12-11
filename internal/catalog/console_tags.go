@@ -22,6 +22,8 @@ const maxTitleTags = 16
 // maxBulkTagTitles bounds one bulk tag request.
 const maxBulkTagTitles = 5000
 
+const ownerTagWriteLock = "catalog-owner-tags"
+
 // NormalizeTag folds an owner tag the way it is stored: trimmed and
 // lower-cased. It reports false for an empty or over-long tag.
 func NormalizeTag(tag string) (string, bool) {
@@ -148,6 +150,9 @@ func (c *Catalog) SetTitleTags(ctx context.Context, key core.RatingKey, tags []s
 		return err
 	}
 	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.DialectOf(c.db), tx, ownerTagWriteLock); err != nil {
+		return err
+	}
 	var present int
 	if err = tx.QueryRowContext(ctx, `SELECT 1 FROM catalog_titles WHERE key=?`, int64(key)).Scan(&present); errors.Is(err, sql.ErrNoRows) {
 		return core.ErrNotFound
@@ -213,6 +218,9 @@ func (c *Catalog) BulkTags(ctx context.Context, keys []core.RatingKey, add, remo
 		return out, err
 	}
 	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.DialectOf(c.db), tx, ownerTagWriteLock); err != nil {
+		return out, err
+	}
 	seen := map[core.RatingKey]bool{}
 	for _, key := range keys {
 		if seen[key] {

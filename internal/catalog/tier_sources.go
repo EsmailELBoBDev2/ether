@@ -272,6 +272,7 @@ var tierUntouchedTables = []string{
 	"sessions_devices", "sessions_play_caps", "sessions_lazy_", "sessions_sample_receipts", "sessions_delivery_tokens",
 	"sessions_xtream_connections", "viewer_alert_preferences", "viewer_episode_scan", "viewer_policy_",
 	"viewer_push_subscriptions", "favorites_mirror", "notinterested_revisions", "state_playlist_markers",
+	"state_playlist_posters", // Custom playlist artwork, keyed by playlist; never names a title.
 	"state_source_sequence", "simkl_devices", "simkl_post_pacing", "simkl_tokens", "trakt_tokens", "trakt_progress_cursor", "trakt_progress_echo",
 	"mdblist_accounts", "mdblist_post_pacing",
 	"plexwatch_account", "plexwatch_fence", "plexwatch_pin", "plexwatch_pms", "plexwatch_pms_held", "plexwatch_pms_unmatched",

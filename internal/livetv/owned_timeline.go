@@ -57,6 +57,7 @@ type ownedTimeline struct {
 	startSegs          int   // segments the first playlist waits for
 	startBurstSegments int   // include these when already available at first publication
 	openingDemand      int64 // publish this many ready cuts without steady-state pacing
+	openingEnd         int64 // sequence immediately after the first publication batch
 	// startMedia, when set, also starts the first playlist once that much
 	// media is in hand (a real-time producer's long first segment).
 	startMedia time.Duration
@@ -524,6 +525,7 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			t.publishLocked(t.pending[0], now)
 			t.pending = t.pending[1:]
 		}
+		t.openingEnd = t.nextSeq
 		t.lastAt = now
 		changed = true
 		t.log.Info("owned live timeline started", "segments", n, "media", burst, "start_wait", now.Sub(t.firstAt), "target", t.target, "reserve_depth", t.depthLocked(), "reserve_target", t.reserve, "format", t.format.String())

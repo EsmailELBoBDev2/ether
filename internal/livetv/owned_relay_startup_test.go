@@ -84,6 +84,56 @@ func TestVelaRelayWaitsForOpeningMedia(t *testing.T) {
 	}
 }
 
+func TestEncodedRelayKeepsOpeningMediaAcrossQuietSocket(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		health UpstreamHealth
+	}{
+		{"open socket between bursts", UpstreamHealth{Kind: "ts", LiveSocket: true, DataAge: 2 * time.Second}},
+		{"open socket marked stalled", UpstreamHealth{Kind: "ts", LiveSocket: true, Stalled: true}},
+		{"failed source", UpstreamHealth{Kind: "ts", Failed: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testService(t, Options{})
+			ss := &session{info: SessionInfo{ID: "vela-start"}}
+			info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "hevc"}}}
+			dec := core.Decision{Container: transcode.ContainerFMP4}
+			p := s.newRelayProducer(ss, info, core.ClientCaps{Protocol: "vela"}, dec, 2*time.Second)
+			tl := p.tl
+			clock := time.Unix(1_000_000, 0)
+			tl.now = func() time.Time { return clock }
+			tl.slates = func(slateProfile) *slateClip {
+				return &slateClip{ext: "ts", dur: 2 * time.Second, data: slateTS(0)}
+			}
+			for range 4 {
+				tl.ingest(&ownedSegment{dur: 500 * time.Millisecond, ext: "m4s"})
+			}
+			if tl.nextSeq != 4 {
+				t.Fatalf("opening published %d segments, want 4", tl.nextSeq)
+			}
+			p.noteInputHealth(tc.health, true)
+			clock = clock.Add(1277 * time.Millisecond)
+			tl.tickLocked(clock)
+			if tc.health.Failed {
+				if tl.slateSegments != 1 {
+					t.Fatal("a failed source should publish slate immediately")
+				}
+				return
+			}
+			if tl.slateSegments != 0 {
+				t.Fatal("published slate over a quiet socket before the regular cut")
+			}
+			clock = clock.Add(235 * time.Millisecond)
+			p.noteInputHealth(UpstreamHealth{Kind: "ts", LiveSocket: true}, true)
+			tl.ingest(&ownedSegment{dur: 1500 * time.Millisecond, ext: "m4s"})
+			next := tl.window[len(tl.window)-1]
+			if next.seq != 4 || next.disc || next.slate {
+				t.Fatalf("regular media did not continue the opening span: %+v", next)
+			}
+		})
+	}
+}
+
 type lazyRelayTranscoder struct {
 	*transcode.Manager
 	onStarted func()

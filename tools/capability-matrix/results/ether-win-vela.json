@@ -472,6 +472,80 @@
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-audio-truehd-a.png, capability-evidence/ether-win-vela-audio-truehd-b.png."
       ]
+    },
+    {
+      "clip": "Dolby Vision Profile 8.1 in MP4.mp4",
+      "observedAt": "2026-12-10T22:47:04.884-05:00",
+      "state": "remux_only",
+      "picture": "The HDR10 base picture from the HLS remux advanced. Dolby Vision playback remains unverified.",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "copy",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "fmp4",
+        "transport": "HLS",
+        "videoRange": "HDR10 base layer"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-dolby-vision-profile-8-1-in-mp4-a.png, capability-evidence/ether-win-vela-dolby-vision-profile-8-1-in-mp4-b.png.",
+        "Ether logged that Dolby Vision was disabled for this client and chose the compatible HDR10 base layer."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 8.4 in MP4.mp4",
+      "observedAt": "2026-12-10T22:47:22.529-05:00",
+      "state": "server_refused",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "bytes": 0
+      },
+      "evidence": [
+        "Ether refused the original with conversion disabled. No stream was admitted.",
+        "Thread storage: capability-evidence/ether-win-vela-dolby-vision-profile-8-4-in-mp4-a.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 7 FEL in MKV.mkv",
+      "observedAt": "2026-12-10T22:46:30.137-05:00",
+      "state": "remux_only",
+      "picture": "The timer advanced on the HDR10 base picture. The Profile 7 sample repeats one source frame.",
+      "audio": "AAC track copied into the remux; Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "copy",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "fmp4",
+        "transport": "HLS",
+        "videoRange": "HDR10 base layer"
+      },
+      "evidence": [
+        "Ether logged a copy from the compatible HDR10 base layer with Dolby Vision disabled. Thread storage: capability-evidence/ether-win-vela-dolby-vision-profile-7-fel-in-mkv-a.png, capability-evidence/ether-win-vela-dolby-vision-profile-7-fel-in-mkv-b.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 7 MEL in MKV.mkv",
+      "observedAt": "2026-12-10T22:46:47.483-05:00",
+      "state": "remux_only",
+      "picture": "The timer advanced on the HDR10 base picture. The Profile 7 sample repeats one source frame.",
+      "audio": "AAC track copied into the remux; Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "copy",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "fmp4",
+        "transport": "HLS",
+        "videoRange": "HDR10 base layer"
+      },
+      "evidence": [
+        "Ether logged a copy from the compatible HDR10 base layer with Dolby Vision disabled. Thread storage: capability-evidence/ether-win-vela-dolby-vision-profile-7-mel-in-mkv-a.png, capability-evidence/ether-win-vela-dolby-vision-profile-7-mel-in-mkv-b.png."
+      ]
     }
   ],
   "interruption": {

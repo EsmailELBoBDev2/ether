@@ -39,13 +39,15 @@ transcoding disabled. Dolby Vision display mode remains unverified.
 | iPhone 12, iOS 18.6.2 | Infuse 8.5.12 | Setup reached the lab server. Infuse rejected the test-viewer sign-in during entry, so playback remains unmeasured. |
 | iPhone 12, iOS 18.6.2 | Vela 0.3.3 | WebDriverAgent timed out during dedicated viewer setup, including after a successful unlock and app launch on retry. Playback and negotiation remain unmeasured. |
 | Samsung Galaxy Tab A11 (SM-X230), Android 16 | Vela 0.3.3 | Tested all 51 clips for original delivery. 40 rendered advancing picture and 11 AV1 or Dolby Vision clips were refused before streaming with conversion disabled. The player reported hardware tone mapping to SDR for HEVC HDR10, HLG and VP9 HDR. SRT, ASS, PGS and VobSub rendered when selected. The native declaration omitted VobSub. Native negotiation and the baseline playback declaration were captured. |
-| Amazon Fire TV Stick 4K Plus (AFTMA08C15), Fire OS 8.1.8.6 | Vela 0.3.3 | Rendered advancing H.264 picture with all ten original audio streams. Audio rendering remains unverified. The fixed HDMI route ends at the USB capture stick. Vela’s playback requests for all five Dolby Vision variants were refused before streaming. All six AV1 files rendered advancing picture on HDMI, including 8-bit, 10-bit and HDR10 in MKV and MP4. Vela reported hardware AV1 playback for the SDR 8-bit MP4. H.264 High 1080p and 4K, HEVC Main 1080p and 4K, HEVC HDR10 and HLG rendered from their original MKV, MP4 and TS files. A lab build swap interrupted the Main10 attempts. The app declared no HDR or Dolby Vision display modes, and Android reported none on the capture path. HDR10 output mode remains unverified. |
+| Amazon Fire TV Stick 4K Plus (AFTMA08C15), Fire OS 8.1.8.6 | Vela 0.3.3 | Rendered advancing H.264 picture with all ten original audio streams. Audio rendering remains unverified. The fixed HDMI route ends at the USB capture stick. Vela’s playback requests for all five Dolby Vision variants were refused before streaming. All six AV1 files rendered advancing picture on HDMI, including 8-bit, 10-bit and HDR10 in MKV and MP4. Vela reported hardware AV1 playback for the SDR 8-bit MP4. H.264 High 1080p and 4K, HEVC Main 1080p and 4K, HEVC HDR10 and HLG rendered from their original MKV, MP4 and TS files. 39 of 51 clips have a result. A lab build swap interrupted the Main10 attempts. Main10, subtitles and VP9 remain unmeasured for this device. The app declared no HDR or Dolby Vision display modes, and Android reported none on the capture path. HDR10 output mode remains unverified. |
 | tvOS | All apps | Unmeasured. The Basement Apple TV is excluded. |
 
 For Swiftfin AV1 HDR10 on iPad, the captured direct-play profile excludes
 AV1. PlaybackInfo returned HTTP 200 with `NoCompatibleStream` and no media
 sources because the test viewer has video conversion disabled. Swiftfin
 sent no stream request. The decoder remains unmeasured.
+
+The iPad also has Plex 2026.23.1, Jellyfin 1.8.0 and Emby 2.2.59 installed. Their dedicated-viewer playback remains unmeasured.
 
 All other combinations are unmeasured. A paywall or a server refusal provides
 no evidence about decoder support. An Ether direct-play decision describes what

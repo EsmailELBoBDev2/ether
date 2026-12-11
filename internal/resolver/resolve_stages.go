@@ -139,7 +139,11 @@ func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey,
 		return cand, nil, errHealthBudget
 	}
 	at := time.Now()
-	fetchCtx, cancel := context.WithTimeout(ctx, candidateBudget)
+	budget := candidateBudget
+	if deferHealth {
+		budget = checkBudgetFor(ctx, cand.rel, true)
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, budget)
 	nzb, err := s.fetchPlaybackCandidate(fetchCtx, cand.rel)
 	cancel()
 	ct := &trace.Candidates[cand.trace]

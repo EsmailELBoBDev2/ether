@@ -4,16 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	mbconform "github.com/braedonsaunders/ether/internal/conform/mediabrowser"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -55,11 +58,14 @@ func TestPlezyMixedSearch(t *testing.T) {
 			seedMixedSearch(t, a, ctx, shows)
 
 			for _, surface := range []string{"jellyfin", "emby", "plex", "vela"} {
-				instance, err := a.frontends.registry.Mount(ctx, core.Protocol(surface))
-				if err != nil {
-					t.Fatal(err)
+				instance, mounted := a.frontends.registry.Instance(core.Protocol(surface))
+				if !mounted {
+					instance, err = a.frontends.registry.Mount(ctx, core.Protocol(surface))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { a.frontends.registry.Unmount(ctx, core.Protocol(surface)) })
 				}
-				t.Cleanup(func() { a.frontends.registry.Unmount(ctx, core.Protocol(surface)) })
 				handler := a.frontends.control.listeners.observe(core.Protocol(surface), "", instance.Handler())
 				device := core.Device{ID: "search-replay"}
 				token, err := grants.Issue(ctx, owner.ID, nil, surface, device)
@@ -119,8 +125,9 @@ func TestPlezyMixedSearch(t *testing.T) {
 				}
 				switch surface {
 				case "jellyfin":
-					for name, path := range mixedSearchJellyfinRequests(protocol) {
-						run(name, http.MethodGet, path, "")
+					paths := mixedSearchJellyfinRequests(protocol)
+					for _, name := range slices.Sorted(maps.Keys(paths)) {
+						run(name, http.MethodGet, paths[name], "")
 					}
 				case "emby":
 					run("items", http.MethodGet, "/Items?SearchTerm=loudermilk&IncludeItemTypes=Movie,Series&Limit=24&Recursive=true", "")
@@ -130,7 +137,7 @@ func TestPlezyMixedSearch(t *testing.T) {
 						run(path, http.MethodGet, path+"?query=loudermilk&limit=30", "")
 					}
 				case "vela":
-					for _, mode := range []string{"title", "auto"} {
+					for _, mode := range []string{"title", "typeahead", "auto"} {
 						run(mode, http.MethodPost, "/vela/v0/search", fmt.Sprintf(`{"query":"loudermilk","mode":%q,"limit":24}`, mode))
 					}
 				}
@@ -172,7 +179,10 @@ func mixedSearchJellyfinRequests(protocol *mbconform.Protocol) map[string]string
 	const term = "SearchTerm=loudermilk"
 	const fields = "&Fields=PrimaryImageAspectRatio,CanDelete,MediaSourceCount&EnableTotalRecordCount=false&ImageTypeLimit=1"
 	items := "/Items?" + term + "&Recursive=true"
+	view, _ := ids.GUID(ids.View, int64(core.LibraryShows))
 	requests := map[string]string{
+		"web-tv-library":  items + "&ParentId=" + view + "&IncludeItemTypes=Series,Episode&Limit=100&IsMissing=false" + fields,
+		"web-programs":    items + "&IncludeItemTypes=LiveTvProgram&Limit=100" + fields,
 		"findroid":        items + "&IncludeItemTypes=Movie,Series",
 		"web-all":         items + "&IncludeItemTypes=Movie,Series,Episode,Playlist,MusicAlbum,Audio,TvChannel,PhotoAlbum,Photo,AudioBook,Book,BoxSet&Limit=100&IsMissing=false" + fields,
 		"web-video":       items + "&MediaTypes=Video&ExcludeItemTypes=Movie,Episode,TvChannel&Limit=100" + fields,

@@ -24,6 +24,9 @@ func TestLosslessLeadGrace(t *testing.T) {
 	if g := sourceGraceFor(flac, flacByName); g != 0 {
 		t.Fatalf("lossless over lossless keeps the default grace, got %s", g)
 	}
+	if g := sourceGraceFor(flac, core.PlayableSource{MIME: "video/mp4", Label: "track.mp3"}); g != 0 {
+		t.Fatalf("video keeps the default grace, got %s", g)
+	}
 	if LosslessLeadGrace <= resolver.RankedSourceGrace || LosslessLeadGrace > 10*time.Second {
 		t.Fatalf("LosslessLeadGrace = %s", LosslessLeadGrace)
 	}

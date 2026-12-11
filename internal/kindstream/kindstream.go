@@ -478,7 +478,11 @@ func sourcesEquivalent(a, b core.PlayableSource) bool {
 const LosslessLeadGrace = 8 * time.Second
 
 func isLosslessSource(s core.PlayableSource) bool {
-	switch strings.ToLower(s.MIME) {
+	mime := strings.ToLower(strings.TrimSpace(strings.SplitN(s.MIME, ";", 2)[0]))
+	if strings.HasPrefix(mime, "video/") {
+		return false
+	}
+	switch mime {
 	case "audio/flac", "audio/x-flac", "audio/wav", "audio/x-wav", "audio/wave", "audio/aiff", "audio/x-aiff":
 		return true
 	}
@@ -494,11 +498,32 @@ func isLosslessSource(s core.PlayableSource) bool {
 	return false
 }
 
+func isLossyAudioSource(s core.PlayableSource) bool {
+	mime := strings.ToLower(strings.TrimSpace(strings.SplitN(s.MIME, ";", 2)[0]))
+	switch mime {
+	case "audio/mpeg", "audio/mp3", "audio/aac", "audio/opus", "audio/vorbis":
+		return true
+	case "", "audio/*", "application/octet-stream", "audio/mp4", "audio/ogg", "application/ogg":
+		// Ambiguous audio containers may also carry lossless codecs.
+	default:
+		return false
+	}
+	for _, name := range []string{s.Label, s.Path, s.URL} {
+		name, _, _ = strings.Cut(name, "?")
+		name, _, _ = strings.Cut(name, "#")
+		switch strings.ToLower(path.Ext(name)) {
+		case ".mp3", ".aac", ".opus", ".mpc", ".mp2":
+			return true
+		}
+	}
+	return false
+}
+
 // sourceGraceFor is the grace for other to overtake lead, or 0 for the
 // default: a lossless lead is not overtaken by a lossy copy within
 // LosslessLeadGrace.
 func sourceGraceFor(lead, other core.PlayableSource) time.Duration {
-	if isLosslessSource(lead) && !isLosslessSource(other) {
+	if isLosslessSource(lead) && !isLosslessSource(other) && isLossyAudioSource(other) {
 		return LosslessLeadGrace
 	}
 	return 0
@@ -638,6 +663,9 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 		WideWidth: 4,
 		Grace:     resolver.RankedSourceGrace,
 		GraceFor: func(lead, other int) time.Duration {
+			if !strings.HasPrefix(deps.DefaultReleaseMIME, "audio/") {
+				return 0
+			}
 			return sourceGraceFor(ordered[lead], ordered[other])
 		},
 		Run: func(workCtx context.Context, i int, _ bool) sourceAttempt {

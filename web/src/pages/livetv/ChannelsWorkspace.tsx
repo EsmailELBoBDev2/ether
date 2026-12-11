@@ -1635,6 +1635,7 @@ export function ChannelsWorkspace({
           <button
             type="button"
             aria-pressed={selectedApp === "all"}
+            title={`${t("All apps")} · ${formatNumber(totalChannels)}`}
             onClick={() => {
               setSelectedApp("all");
               if (statusFilter === "shown" || statusFilter === "hidden") {
@@ -1643,43 +1644,41 @@ export function ChannelsWorkspace({
               clearSelection();
             }}
             className={cn(
-              "inline-flex min-w-max sm:min-w-0 items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
+              "inline-flex min-w-max sm:min-w-min items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
               selectedApp === "all"
                 ? "border-primary/50 bg-primary-subtle text-primary"
                 : "border-border bg-surface text-fg-muted hover:border-border-strong hover:text-fg",
             )}
           >
-            <span className="min-w-[2ch] truncate" title={t("All apps")}>
-              {t("All apps")}
-            </span>
-            <span className="shrink-0 tabular-nums text-[11px] opacity-80">
+            <span className="shrink-0">{t("All apps")}</span>
+            <span className="min-w-[3ch] truncate tabular-nums text-[11px] opacity-80">
               {formatNumber(totalChannels)}
             </span>
           </button>
           {LIVE_APPS.map((app) => {
             const active = selectedApp === app;
-            const shown = index.appTotals[app];
+            const label = liveAppChipLabel(app);
+            const count = `${formatNumber(index.appTotals[app])} / ${formatNumber(totalChannels)}`;
             return (
               <button
                 key={app}
                 type="button"
                 aria-pressed={active}
+                title={`${label} · ${count}`}
                 onClick={() => {
                   setSelectedApp(app);
                   clearSelection();
                 }}
                 className={cn(
-                  "inline-flex min-w-max sm:min-w-0 items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
+                  "inline-flex min-w-max sm:min-w-min items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
                   active
                     ? "border-primary/50 bg-primary-subtle text-primary"
                     : "border-border bg-surface text-fg-muted hover:border-border-strong hover:text-fg",
                 )}
               >
-                <span className="min-w-[2ch] truncate" title={liveAppChipLabel(app)}>
-                  {liveAppChipLabel(app)}
-                </span>
-                <span className="shrink-0 tabular-nums text-[11px] opacity-80">
-                  {formatNumber(shown)} / {formatNumber(totalChannels)}
+                <span className="shrink-0">{label}</span>
+                <span className="min-w-[3ch] truncate tabular-nums text-[11px] opacity-80">
+                  {count}
                 </span>
               </button>
             );

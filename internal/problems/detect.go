@@ -230,6 +230,9 @@ func (s *Service) Report(ctx context.Context, o Occurrence) {
 		}
 		return
 	}
+	if r == nil {
+		return // This Play already has an occurrence.
+	}
 	s.queueSnapshot(snapshotJob{problemID: r.ID, seq: seq, at: o.At, correlate: o.Correlate})
 	s.captureMore(r, o)
 	s.refreshBadge(ctx)
@@ -248,6 +251,16 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 		return false, false, nil, 0, err
 	}
 	defer tx.Rollback()
+	if o.attemptID != "" {
+		result, err := tx.ExecContext(ctx, `INSERT INTO problem_playback_attempts(id, at) VALUES(?, ?) ON CONFLICT(id) DO NOTHING`, o.attemptID, o.At.UnixMilli())
+		if err != nil {
+			return false, false, nil, 0, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil || n == 0 {
+			return false, false, nil, 0, err
+		}
+	}
 	r, err = s.latest(ctx, tx, o.Type, o.Subject.ID, o.At)
 	if err != nil {
 		return false, false, nil, 0, err

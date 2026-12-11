@@ -48,6 +48,36 @@ func failed(device, title, key string) events.PlaybackSessionFailedPayload {
 	return p
 }
 
+func TestNeverStartedCountsAClientRetryBurstOnce(t *testing.T) {
+	s, c := newTestService(t, Options{})
+	bus := events.NewBus(events.BusOptions{})
+	defer bus.Close()
+	sub := bus.Subscribe(events.SubscriptionOptions{Patterns: []string{events.EventPlaybackSessionFailed}})
+	payload := failed("tv-1", "Arrival", "101")
+	report := func(at time.Time) {
+		t.Helper()
+		bus.Publish(envelope(t, events.EventPlaybackSessionFailed, at, payload))
+		s.HandleEvent(t.Context(), <-sub.C())
+	}
+	check := func(want int) {
+		t.Helper()
+		page, err := s.List(t.Context(), Query{})
+		if err != nil || len(page.Items) != 1 || page.Items[0].Occurrences != want || page.Items[0].Affected.Plays != want {
+			t.Fatalf("want %d plays and occurrences, got %+v, err=%v", want, page, err)
+		}
+	}
+	for retry := range 8 {
+		report(c.t.Add(time.Duration(retry) * 5 * time.Second))
+	}
+	check(1)
+	bus.Publish(envelope(t, events.EventPlaybackSessionStarted, c.t.Add(36*time.Second),
+		events.PlaybackSessionStartedPayload{PlaybackSessionContext: payload.PlaybackSessionContext}))
+	report(c.t.Add(37 * time.Second))
+	check(2)
+	report(c.t.Add(2 * time.Minute))
+	check(3)
+}
+
 func TestNeverStartedGroupsByDeviceAndCountsTitles(t *testing.T) {
 	ctx := context.Background()
 	s, c := newTestService(t, Options{})

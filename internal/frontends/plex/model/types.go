@@ -541,9 +541,10 @@ type Stream struct {
 
 // Hub is a row of items.
 type Hub struct {
-	Meta           *Meta `plex:"Meta,object"`
-	RankedTop10    bool  `plex:"-"`
-	PreviewOnFocus bool  `plex:"-"`
+	Meta             *Meta `plex:"Meta,object"`
+	RankedTop10      bool  `plex:"-"`
+	HideEpisodeCount bool  `plex:"-"`
+	PreviewOnFocus   bool  `plex:"-"`
 	// Layout is the page row's look (core RowLook style: standard, hero,
 	// wide, tiles, tracks; "" = the app's default).
 	Layout string `plex:"-"`

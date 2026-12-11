@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
@@ -978,7 +980,8 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 		return nil, e
 	}
 	byID := map[string]object{}
-	for _, t := range converted {
+	for index, t := range converted {
+		applyRowEpisodeCount(row.Layout.Present, t, ts[index])
 		if !rowTitleExcluded(t) {
 			byID[t["id"].(string)] = t
 		}
@@ -1125,6 +1128,42 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 		wire["continuation"] = "unknown"
 	}
 	return wire, nil
+}
+
+func applyRowEpisodeCount(presentation core.RowPresentation, wire object, title frontend.Title) {
+	if title.MediaClass != "" && title.MediaClass != frontend.MediaClassVideo {
+		return
+	}
+	kind, _ := wire["kind"].(string)
+	if presentation.HidesEpisodeCount(frontend.MediaType(kind)) {
+		delete(wire, "episodeCount")
+		if media, ok := wire["media"].(object); ok {
+			delete(media, "childCount")
+			if counts, ok := media["childCounts"].(map[string]int); ok {
+				counts = maps.Clone(counts)
+				delete(counts, string(frontend.MediaRoleEpisode))
+				if len(counts) == 0 {
+					delete(media, "childCounts")
+				} else {
+					media["childCounts"] = counts
+				}
+			}
+		}
+		return
+	}
+	count := title.LeafCount
+	switch frontend.MediaType(kind) {
+	case frontend.TypeSeason:
+		if count == 0 {
+			count = title.ChildCount
+		}
+	case frontend.TypeShow:
+	default:
+		return
+	}
+	if count > 0 {
+		wire["episodeCount"] = count
+	}
 }
 
 func (i *instance) buildBootstrap(r *http.Request, v *frontend.Viewer, t string, avatar object, spoilerFree, refresh, plexHomeSwitchAllowed bool) (object, error) {

@@ -4,8 +4,31 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
+
+const episodeCountShelfParam = "etherHideEpisodeCount"
+
+func isEpisodeCountShelfLink(path, hub string) bool {
+	return path == "/hubs/items" || strings.HasPrefix(path, "/hubs/items/") ||
+		path == "/hubs/home/recentlyAdded" || strings.HasSuffix(path, "/continueWatching/items") ||
+		strings.HasPrefix(path, "/library/sections/") && (strings.HasSuffix(path, "/recentlyAdded") || strings.HasSuffix(path, "/all")) ||
+		strings.HasPrefix(path, "/library/metadata/") && hub != ""
+}
+
+func withoutRowEpisodeCounts(items []model.Metadata) []model.Metadata {
+	presentation := core.RowPresentation{HideEpisodeCount: true}
+	out := slices.Clone(items)
+	for index := range out {
+		item := &out[index]
+		if presentation.HidesEpisodeCount(core.MediaType(item.Type)) {
+			item.LeafCount = nil
+			item.ViewedLeafCount = nil
+		}
+	}
+	return out
+}
 
 func requiresEpisodeCounts(product string) bool {
 	// Plex Web and desktop clients use leafCount for the Mark as Watched

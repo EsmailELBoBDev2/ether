@@ -407,6 +407,7 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 			i.jellyfinResumeFields(r, item, title)
 		}
 		i.applyListedRatings(item, ratingFacts, title.Key)
+		applyRowCounts(r, item, title)
 		items = append(items, item)
 	}
 	if latest {

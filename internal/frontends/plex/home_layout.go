@@ -276,7 +276,7 @@ func (s *Server) arrangeHomeRows(ctx context.Context, pr *Request, hc frontend.H
 					painted = kept
 				}
 				presented := presentHub(painted, row)
-				s.recordPresentedHubRanked(ctx, pr, hc.SectionID, presented.HubIdentifier, presented.RankedTop10)
+				s.recordPresentedHub(ctx, pr, hc.SectionID, presented)
 				out = append(out, presented)
 			}
 		}
@@ -315,6 +315,15 @@ func presentHub(h model.Hub, row frontend.NeutralHomeRow) model.Hub {
 	}
 	if p.HideWatched {
 		h = hideWatched(h)
+	}
+	if p.HideEpisodeCount {
+		h.HideEpisodeCount = true
+		h.Metadata = withoutRowEpisodeCounts(h.Metadata)
+		listing := h.Key
+		h.Key = shelfPresentationURL(h.Key, episodeCountShelfParam)
+		if h.HubKey == listing || strings.Contains(h.HubKey, "etherHub=") {
+			h.HubKey = shelfPresentationURL(h.HubKey, episodeCountShelfParam)
+		}
 	}
 	h.PreviewOnFocus = p.Trailer
 	if h.RankedTop10 && !p.Numbered {

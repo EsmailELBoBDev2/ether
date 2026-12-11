@@ -1125,6 +1125,7 @@ func (i *instance) writePersonalItems(w http.ResponseWriter, r *http.Request, v 
 	}
 	i.notePersonalDelivery(r, v, shelf, page)
 	r = i.withLibraryCardArtwork(withRowCardArtwork(r, shelf.row), v, shelf.viewID)
+	r = withRowCounts(r, shelf.row)
 	i.page(w, withRankedRow(r, shelf.row.RankedTop10, page, q.Offset), v, frontend.Page{Items: page, Total: total}, q.Offset)
 }
 
@@ -1173,6 +1174,7 @@ func (i *instance) writePersonalActivity(w http.ResponseWriter, r *http.Request,
 	}
 	i.notePersonalDelivery(r, v, shelf, page)
 	r = i.withLibraryCardArtwork(withRowCardArtwork(r, shelf.row), v, shelf.viewID)
+	r = withRowCounts(r, shelf.row)
 	i.writeListedTitles(w, withRankedRow(r, shelf.row.RankedTop10, page, offset), v, page, nil, total, true, offset, latest)
 }
 
@@ -1664,6 +1666,7 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 			images = i.gridImagesFor(withRankedRow(r, true, titles, 0), titles)
 		}
 		cardRequest := withRowCardArtwork(r, shelf.row)
+		rowRequest := withRowCounts(r, shelf.row)
 		for _, title := range titles {
 			item := i.itemDTO(r, title, states[title.Key])
 			for key, value := range images[title.Key] {
@@ -1672,6 +1675,7 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 			applyCardArtwork(cardRequest, item)
 			i.shapeJellyfinItem(r, v, item, title)
 			i.applyListedRatings(item, ratingFacts, title.Key)
+			applyRowCounts(rowRequest, item, title)
 			items = append(items, item)
 		}
 		kind, baseline := recommendationWire(shelf.row)

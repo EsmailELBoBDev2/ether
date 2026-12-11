@@ -100,6 +100,7 @@ export function installMockBackend(): void {
           },
         }
       : undefined,
+    sourceCooldown: params.has("sourceCooldown"),
     ...(params.has("problemsEmpty") ? { problemsEmpty: true } : {}),
     ...(params.has("problemsConsolidated") ? { problemsConsolidated: true } : {}),
     ...(params.has("hostedHealth")

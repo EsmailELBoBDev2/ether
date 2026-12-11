@@ -156,7 +156,7 @@ type rule struct {
 // rules maps event types to the problems they signal.
 var rules = map[string]rule{
 	events.EventPlaybackSessionFailed: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
-		if policyReasons[p.str("reasonCode")] {
+		if p.str("reasonCode") == "source_cooldown" || policyReasons[p.str("reasonCode")] {
 			return Occurrence{}, false
 		}
 		dev := p.device()
@@ -243,8 +243,20 @@ var rules = map[string]rule{
 		o.Text = fmt.Sprintf("%s stopped responding", s.Name)
 		return o, true
 	}},
+	events.EventIndexerRateLimited: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+		s := indexerSubject(p)
+		until := ev.OccurredAt.Add(time.Duration(p.num("retryAfterMs")) * time.Millisecond)
+		return rateLimitOccurrence(TypeIndexerRateLimited, s, until), true
+	}},
 	events.EventProviderQuotaExhausted: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := providerSubject(p)
+		if p.str("metric") == "rate_limit" {
+			until, err := time.Parse(time.RFC3339, p.str("resetsAt"))
+			if err != nil {
+				return Occurrence{}, false
+			}
+			return rateLimitOccurrence(TypeProviderThrottled, s, until), true
+		}
 		o := Occurrence{Type: TypeProviderQuota, Subject: s, Detail: p.detail("kind", "metric", "used", "limit"), Facts: map[string]string{"kind": p.str("kind"), "metric": p.str("metric")}, Correlate: []string{s.Name}}
 		o.Text = fmt.Sprintf("%s ran out of its allowance", s.Name)
 		return o, true
@@ -493,6 +505,14 @@ func deviceSubject(dev *Ref) Subject {
 func indexerSubject(p payload) Subject {
 	name := cmp.Or(p.str("indexerName"), p.str("indexerId"), "An indexer")
 	return Subject{Kind: "indexer", ID: cmp.Or(p.str("indexerId"), name), Name: name}
+}
+
+func rateLimitOccurrence(kind string, subject Subject, until time.Time) Occurrence {
+	at := until.Local().Format("15:04")
+	return Occurrence{
+		Type: kind, Subject: subject, Text: subject.Name + " asked Ether to slow down until " + at,
+		Facts: map[string]string{"retryTime": at},
+	}
 }
 
 func providerSubject(p payload) Subject {

@@ -248,6 +248,14 @@ func shortError(msg string) string {
 // observe updates e's breaker after a call and broadcasts a pause or its
 // end to the other nodes.
 func (s *Service) observe(e *entry, err error) {
+	if e.api != nil && errors.Is(err, ErrRateLimited) && core.SourceRetryAt(err).IsZero() && e.api.cooldown() == nil {
+		var limited *rateLimitError
+		delay := time.Duration(0)
+		if errors.As(err, &limited) {
+			delay = limited.retryAfter
+		}
+		e.api.pauseRefusal(delay)
+	}
 	ev, prevState, outageDur := e.observeTransition(s.now(), err)
 	if ev == nil {
 		return
@@ -257,23 +265,26 @@ func (s *Service) observe(e *entry, err error) {
 	s.publishBackoff(*ev)
 }
 
-func (s *Service) publishAccountPause(p *accountPacer, until time.Time) {
+func (s *Service) publishAccountPause(p *accountPacer, until time.Time, started bool) {
 	s.notifyChange()
-	if s.clusterNode() == nil {
-		return
-	}
 	s.mu.RLock()
-	var id string
+	var account *entry
 	for _, e := range s.entries {
-		if provider, ok := e.p.(pacedProvider); ok && provider.accountPace() == p {
-			id = e.serviceRef().ID
+		if e.api == p {
+			account = e
 			break
 		}
 	}
 	s.mu.RUnlock()
-	if id != "" {
-		s.publishBackoff(backoffEvent{Provider: id, State: "rate_limited", Until: until.UnixMilli()})
+	if account == nil {
+		return
 	}
+	cfg := account.config()
+	if started {
+		s.log.Warn("account asked Ether to slow down", "provider", displayName(cfg), "provider_id", cfg.ID, "retry_at", until)
+		s.emitRateLimited(cfg, until)
+	}
+	s.publishBackoff(backoffEvent{Provider: cfg.ID, State: "rate_limited", Until: until.UnixMilli()})
 }
 
 func (s *Service) publishBackoff(ev backoffEvent) {
@@ -316,9 +327,8 @@ func (s *Service) onBackoff(msg []byte) {
 		return
 	}
 	if ev.State == "rate_limited" {
-		if p, ok := e.p.(pacedProvider); ok {
-			now := s.now()
-			p.accountPace().applyPause(now.Add(min(maxBackoff, time.UnixMilli(ev.Until).Sub(now))))
+		if e.api != nil {
+			e.api.applyPause(time.UnixMilli(ev.Until))
 		}
 	} else {
 		e.applyRemote(s.now(), ev)

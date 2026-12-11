@@ -822,17 +822,35 @@ func (x *Indexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 	return x.fetchTorrent(ctx, r)
 }
 
+// SourceCooldown checks account admission without fetching a release.
+func (x *Indexer) SourceCooldown(ctx context.Context, r core.Release) error {
+	if r.Protocol == core.ProtocolTorrent {
+		return allAccountsCoolingDown(x.svc.active())
+	}
+	if inspector, ok := x.inner.(interface {
+		SourceCooldown(context.Context, core.Release) error
+	}); ok {
+		return inspector.SourceCooldown(ctx, r)
+	}
+	return nil
+}
+
 func (x *Indexer) fetchTorrentOnce(ctx context.Context, r core.Release) (data []byte, err error) {
 	started := time.Now()
 	var descriptor, provider time.Duration
 	reused := false
 	defer func() {
-		x.svc.log.Info("debrid payload prepared", "release", r.ID, "reused", reused,
-			"descriptor", descriptor, "provider", provider, "took", time.Since(started), "success", err == nil)
+		if core.SourceRetryAt(err).IsZero() {
+			x.svc.log.Info("debrid payload prepared", "release", r.ID, "reused", reused,
+				"descriptor", descriptor, "provider", provider, "took", time.Since(started), "success", err == nil)
+		}
 	}()
 	if p, ok := x.svc.reusablePayload(ctx, r); ok {
 		reused = true
 		return p.Encode(), nil
+	}
+	if err := allAccountsCoolingDown(x.svc.active()); err != nil {
+		return nil, err
 	}
 	if r.InfoHash == "" {
 		tr, ok := x.inner.(TorrentResolver)

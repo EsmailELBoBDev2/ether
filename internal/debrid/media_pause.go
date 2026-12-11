@@ -50,6 +50,13 @@ func mediaPausedError(p mediaPause, now time.Time) error {
 }
 
 func (e *Engine) checkMediaPause(provider, raw string) error {
+	if e.svc != nil && provider != "" {
+		if account := e.svc.entryByID(provider); account != nil && account.api != nil {
+			if err := account.api.cooldown(); err != nil {
+				return fmt.Errorf("%w: %w: %w", err, core.ErrSourceUnavailable, ErrRateLimited)
+			}
+		}
+	}
 	now := e.now()
 	keys := [...]string{mediaPauseKey(provider, raw), mediaPauseKey(provider, "")}
 	e.mediaPauseMu.Lock()
@@ -118,6 +125,9 @@ func (f *remoteFile) checkMediaPause(provider, raw string) error {
 	p, own, healthy := f.mediaPause, f.mediaPauseKey == key, f.mediaHealthyKey == key
 	f.mu.Unlock()
 	if own && now.Before(p.until) {
+		if err := f.e.checkMediaPause(provider, raw); err != nil {
+			return err
+		}
 		return mediaPausedError(p, now)
 	}
 	if healthy {
@@ -127,9 +137,12 @@ func (f *remoteFile) checkMediaPause(provider, raw string) error {
 }
 
 func (f *remoteFile) pauseMedia(provider, raw string, status int, after time.Duration) error {
-	after = mediaPauseDelay(after)
+	delay := mediaPauseDelay(after)
+	if after > 0 && (status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable) {
+		delay = min(after, maxAccountPause)
+	}
 	key := mediaPauseKey(provider, raw)
-	pause := mediaPause{until: f.e.now().Add(after), status: status}
+	pause := mediaPause{until: f.e.now().Add(delay), status: status}
 	f.mu.Lock()
 	if f.mediaPauseKey != key || pause.until.After(f.mediaPause.until) {
 		f.mediaPauseKey, f.mediaPause = key, pause
@@ -141,8 +154,18 @@ func (f *remoteFile) pauseMedia(provider, raw string, status int, after time.Dur
 // A known provider account can hand out links on many CDN hosts. Gate its
 // acquisition before asking it for another link during the same cooldown.
 func (e *Engine) recordMediaPause(provider, raw string, status int, after time.Duration) error {
-	if e.svc != nil && e.svc.entryByID(provider) != nil {
-		e.pauseMedia(provider, "", status, after)
+	if e.svc != nil {
+		if account := e.svc.entryByID(provider); account != nil {
+			if account.api != nil && (status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable && after > 0) {
+				delay := mediaPauseDelay(after)
+				if after > 0 {
+					delay = min(after, maxAccountPause)
+				}
+				account.api.pause(delay)
+				return fmt.Errorf("%w: %w: %w", account.api.throttleErrorAt(account.api.retryAt()), core.ErrSourceUnavailable, ErrRateLimited)
+			}
+			e.pauseMedia(provider, "", status, after)
+		}
 	}
 	return e.pauseMedia(provider, raw, status, after)
 }

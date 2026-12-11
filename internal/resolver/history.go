@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -84,7 +85,7 @@ func compactTrace(tr Trace) Trace {
 	cands := append([]CandidateTrace(nil), tr.Candidates...)
 	sort.SliceStable(cands, func(i, j int) bool { return rank(cands[i]) < rank(cands[j]) })
 	tr.Omitted = len(cands) - maxTraceCandidates
-	tr.Candidates = cands[:maxTraceCandidates]
+	tr.Candidates = slices.Clone(cands[:maxTraceCandidates])
 	return tr
 }
 

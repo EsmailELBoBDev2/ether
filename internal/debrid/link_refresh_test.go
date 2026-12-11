@@ -867,7 +867,7 @@ func TestDebridgeRateLimitedRefreshMovesProvider(t *testing.T) {
 	clock := newClock()
 	cfg := config.Debrid{Providers: []config.DebridProvider{
 		{ID: "a", Kind: config.DebridDebridge, Enabled: true, BaseURL: a.URL, APIKey: testKey, Priority: 0},
-		{ID: "b", Kind: config.DebridDebridge, Enabled: true, BaseURL: b.URL, APIKey: testKey, Priority: 1},
+		{ID: "b", Kind: config.DebridDebridge, Enabled: true, BaseURL: b.URL, APIKey: "other-test-key", Priority: 1},
 	}}
 	svc := NewService(cfg, Options{Now: clock.now})
 	t.Cleanup(svc.Close)

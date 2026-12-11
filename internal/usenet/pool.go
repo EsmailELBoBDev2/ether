@@ -622,6 +622,9 @@ func (p *pool) dialConn(ctx context.Context, probe uint64, hedge, wakeIdle bool)
 	if err != nil {
 		// Keep this dial in the wave until its refusal is accounted for.
 		defer p.releaseFailedDial()
+		if refusal := p.recordAccountCooldown(err); refusal != nil {
+			return nil, refusal
+		}
 		switch {
 		case ctxErr(ctx) != nil:
 			return nil, ctxErr(ctx)
@@ -953,6 +956,9 @@ func (p *pool) firstCommand(ctx context.Context, c *Conn) error {
 	cctx, cancel := context.WithTimeout(ctx, p.o.CommandTimeout)
 	defer cancel()
 	_, err := c.Date(cctx)
+	if refusal := p.recordAccountCooldown(err); refusal != nil {
+		return refusal
+	}
 	var pe *ProtocolError
 	if err != nil && errors.As(err, &pe) && !c.Broken() && !probeRejecting(pe) {
 		return nil
@@ -1542,6 +1548,13 @@ func (p *pool) warm(ctx context.Context, n int) error {
 // errors discard an unproven socket without penalizing the provider.
 func (p *pool) commandFailed(c *Conn, err error, reused bool, ctx context.Context) error {
 	probe := c.recoveryProbe
+	if probe != 0 {
+		if refusal := p.recordAccountCooldown(err); refusal != nil {
+			_ = c.Close()
+			p.brk.releaseProbe(probe)
+			return refusal
+		}
+	}
 	if probe == 0 {
 		return p.failed(err, reused, ctx)
 	}
@@ -1564,6 +1577,9 @@ func (p *pool) commandFailed(c *Conn, err error, reused bool, ctx context.Contex
 
 // failed classifies and records an error from a request on this pool.
 func (p *pool) failed(err error, reused bool, ctx context.Context) error {
+	if refusal := p.recordAccountCooldown(err); refusal != nil {
+		return refusal
+	}
 	switch {
 	case ctxErr(ctx) != nil:
 		return ctxErr(ctx)

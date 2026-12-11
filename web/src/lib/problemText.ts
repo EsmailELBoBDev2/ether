@@ -215,6 +215,7 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.server.heartbeat.headline": (p) => t("The uptime heartbeat isn't getting through", p),
   "problems.server.heartbeat.summary": (p) => t("Ether pings your uptime monitor once a minute and the pings are failing. Your monitor may report Ether as down when it isn't.", p),
   "problems.server.host_restarted.headline": (p) => t("The computer Ether runs on restarted unexpectedly", p),
+  "problems.source.rate_limit.summary": (p) => t("{name} asked Ether to slow down. Ether will try this account again at {time}.", p),
   "problems.system.disk_low.done.running": (p) => t("Kept running normally for now", p),
   "problems.system.disk_low.headline": (p) => t("{name} is almost full", p),
   "problems.system.disk_low.summary": (p) => t("{name} is {percent}% full. When it fills up, Ether can't save settings, backups or video.", p),

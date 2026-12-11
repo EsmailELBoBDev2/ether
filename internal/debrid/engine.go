@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ import (
 // requests span runs of blocks whose length grows from one block (fast
 // first byte) towards ChunkBytes.
 const (
+	maxIdleFiles        = 32
 	defaultBlockSize    = 512 << 10 // cache unit and first-request size
 	defaultMaxRunBytes  = 8 << 20   // config.Debrid.ChunkBytes default
 	freshRunBlocks      = 8         // first request at a new position: 4 MiB of 512 KiB blocks
@@ -611,6 +613,13 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 	if p.Target != nil && p.Path != "" && (!fileIdentityMatches(File{Path: p.Path}, p.Target) || !chosenFileMatchesTarget(p.Path, p.Target)) {
 		return nil, fmt.Errorf("debrid: payload file %q does not match target episode: %w", p.Path, core.ErrReleaseRejected)
 	}
+	if e.svc != nil && p.Provider != "" {
+		if account := e.svc.entryByID(p.Provider); account != nil && account.api != nil {
+			if err := account.api.cooldown(); err != nil {
+				return nil, fmt.Errorf("%w: %w: %w", err, core.ErrSourceUnavailable, ErrRateLimited)
+			}
+		}
+	}
 	if !e.svc.reusePlayTrial(ctx, p, false) {
 		return nil, ErrGone
 	}
@@ -622,6 +631,7 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 	f := e.files[releaseID]
 	if f == nil || f.tag != p.fileTag() {
 		if f != nil && f.refs <= 0 {
+			f.dropMemory()
 			f.cancel()
 		}
 		f = e.newFile(releaseID, p)
@@ -640,6 +650,9 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 		e.kickLeases()
 	}
 	if _, _, err := f.link(ctx, false); err != nil {
+		f.mu.Lock()
+		f.discardWhenIdle = true
+		f.mu.Unlock()
 		e.releaseFile(f)
 		return nil, err
 	}
@@ -654,6 +667,7 @@ func (e *Engine) releaseFile(f *remoteFile) {
 	// A file replaced while in use (its payload named another file) is no
 	// longer in e.files, so trimming never reaches it: end it here.
 	replaced := idle && e.files[f.id] != f
+	var discard bool
 	var hunt context.CancelFunc
 	if idle {
 		f.clearHistory()
@@ -662,19 +676,26 @@ func (e *Engine) releaseFile(f *remoteFile) {
 		// closed stamp onto the revived file nor dodge it.
 		f.mu.Lock()
 		f.closed = true // stream close ends background hunts before trim cancels f.ctx
+		discard = f.discardWhenIdle || e.now().Before(f.mediaPause.until)
+		if discard && !replaced {
+			delete(e.files, f.id)
+		}
 		if f.pl.noCache {
 			f.pl.URL = ""
 		}
 		hunt = f.huntCancel
 		f.huntCancel = nil
 		f.mu.Unlock()
+		// The shared RAM cache and disk cache still hold reusable blocks.
+		// Idle files must not pin an additional copy outside that budget.
+		f.dropMemory()
+		e.trimLocked()
 	}
 	e.mu.Unlock()
 	if hunt != nil {
 		hunt() // an in-flight exploration dies at the stream's end, not just its adoption
 	}
-	if replaced {
-		f.dropMemory()
+	if replaced || discard {
 		f.cancel()
 	}
 	if idle {
@@ -685,11 +706,25 @@ func (e *Engine) releaseFile(f *remoteFile) {
 // trimLocked forgets files idle for a while (their blocks stay on disk).
 func (e *Engine) trimLocked() {
 	now := e.now()
+	idle := make([]*remoteFile, 0, maxIdleFiles)
 	for id, f := range e.files {
-		if f.refs <= 0 && now.Sub(f.lastUsed) > idleFileTTL {
-			f.dropMemory()
+		if f.refs > 0 {
+			continue
+		}
+		if now.Sub(f.lastUsed) > idleFileTTL {
 			f.cancel()
+			f.dropMemory()
 			delete(e.files, id)
+			continue
+		}
+		idle = append(idle, f)
+	}
+	if len(idle) > maxIdleFiles {
+		slices.SortFunc(idle, func(a, b *remoteFile) int { return a.lastUsed.Compare(b.lastUsed) })
+		for _, f := range idle[:len(idle)-maxIdleFiles] {
+			f.cancel()
+			f.dropMemory()
+			delete(e.files, f.id)
 		}
 	}
 }
@@ -780,7 +815,8 @@ type remoteFile struct {
 	edgeCursorHost  string             // last actual probe; next wave starts after this host
 	rerouteAt       time.Time          // next link-regeneration wave allowed after a host failure
 	rerouteSem      chan struct{}      // one reroute wave at a time; waiters reuse its result
-	mediaHealthyKey string             // a shared cooldown must not interrupt another healthy file
+	discardWhenIdle bool
+	mediaHealthyKey string // a shared cooldown must not interrupt another healthy file
 	mediaPauseKey   string
 	mediaPause      mediaPause
 
@@ -1908,7 +1944,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 				err = errRunCancelled
 			} else {
 				err = fmt.Errorf("debrid: read %s: %w: %w", f.name(), core.ErrSourceUnavailable, sanitize(err))
-				f.e.log.Warn("debrid range failed", "release", f.id, "offset", idx*f.e.block, "runOffset", first*f.e.block, "origin", core.SourceReadOrigin(ctx).Component, "reason", core.SourceReadOrigin(ctx).Reason, "mode", mode.String(), "err", err)
+				if core.SourceRetryAt(err).IsZero() {
+					f.e.log.Warn("debrid range failed", "release", f.id, "offset", idx*f.e.block, "runOffset", first*f.e.block, "origin", core.SourceReadOrigin(ctx).Component, "reason", core.SourceReadOrigin(ctx).Reason, "mode", mode.String(), "err", err)
+				}
 			}
 			fail(err)
 			break
@@ -2444,16 +2482,13 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			after, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), analysisPauseLimit)
 			return nil, tm, servedBy{}, f.pauseMedia(payload.Provider, u, resp.StatusCode, after)
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-			ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), analysisPauseLimit)
+			ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), maxAccountPause)
 			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
 			if resp.StatusCode == http.StatusTooManyRequests || ra > 0 {
 				// Error bodies can stall too. Headers establish the pause;
 				// do not wait to drain an unneeded body on the Play path.
 				resp.Body.Close()
 				if resp.StatusCode == http.StatusTooManyRequests {
-					if f.e.svc != nil {
-						f.e.svc.pauseAnalysisAccount(payload.Provider, ra)
-					}
 					if isAnalysisRead(ctx) {
 						f.analysis.errors.Add(1)
 						if f.e.svc != nil {
@@ -2461,7 +2496,8 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 						}
 					}
 					demand := urgent || (mode == fetchMetadata && gateUrgent(ctx))
-					if attempt == 0 && demand && ra > 0 && ra <= maxDemandMediaPause {
+					if attempt == 0 && demand && ra > 0 && ra <= maxDemandMediaPause &&
+						(payload.IsDirect() || f.e.svc == nil || f.e.svc.entryByID(payload.Provider) == nil) {
 						f.pauseMedia(payload.Provider, u, resp.StatusCode, ra)
 						jitter := time.Duration(uint64(start)%250) * time.Millisecond
 						if err := sleep(ctx, ra+jitter); err != nil {

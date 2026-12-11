@@ -151,6 +151,7 @@ func (m *Manager) openSource(ctx context.Context, s *sourceLifetime, res *core.R
 			return nil, nil, err
 		}
 	}
+	grace := m.opts.PayloadReplayGrace
 	var once sync.Once
 	finish := func(closeErr error) {
 		once.Do(func() {
@@ -164,7 +165,7 @@ func (m *Manager) openSource(ctx context.Context, s *sourceLifetime, res *core.R
 			if m.resume != nil {
 				// onGone settles only after the durable row is deleted. A resume
 				// share of that row is not settlement.
-				err := m.resume.payload.releaseSourceLater(context.Background(), owner, m.opts.PayloadReplayGrace, func() { ticket.settle(nil) })
+				err := m.resume.payload.releaseSourceLater(context.Background(), owner, grace, func() { ticket.settle(nil) })
 				if errors.Is(err, errPayloadRetained) {
 					return
 				}
@@ -182,6 +183,9 @@ func (m *Manager) openSource(ctx context.Context, s *sourceLifetime, res *core.R
 	src, err := m.openShared(ctx, res)
 	backend = time.Since(phase)
 	if err != nil || src == nil {
+		if !core.SourceRetryAt(err).IsZero() {
+			grace = 0
+		}
 		if src != nil {
 			finish(src.Close())
 		} else {

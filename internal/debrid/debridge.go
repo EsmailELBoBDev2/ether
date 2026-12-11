@@ -30,11 +30,9 @@ type debridge struct {
 	opts         ProviderOptions
 	streamClient *http.Client
 
-	mu           sync.Mutex
-	quotaUntil   time.Time
-	backoffUntil time.Time
-	backoffErr   error
-	noUpstream   bool
+	mu         sync.Mutex
+	quotaUntil time.Time
+	noUpstream bool
 }
 
 func newDebridge(key string, opts ProviderOptions) *debridge {
@@ -56,9 +54,6 @@ func (p *debridge) do(ctx context.Context, client *http.Client, method, endpoint
 	p.mu.Lock()
 	now := p.opts.Now()
 	var paused error
-	if now.Before(p.backoffUntil) {
-		paused = p.backoffErr
-	}
 	if endpoint == "/v1/streams" {
 		if now.Before(p.quotaUntil) {
 			paused = errDebridgeQuota
@@ -131,13 +126,8 @@ func (p *debridge) do(ctx context.Context, client *http.Client, method, endpoint
 }
 
 func (p *debridge) backoff(code string, delay time.Duration) error {
-	err := fmt.Errorf("debridge: %s; retry in %s: %w", code, delay, &rateLimitError{retryAfter: delay})
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if until := p.opts.Now().Add(delay); until.After(p.backoffUntil) {
-		p.backoffUntil, p.backoffErr = until, err
-	}
-	return p.backoffErr
+	p.api.pause(delay)
+	return fmt.Errorf("debridge: %s; retry in %s: %w", code, delay, &rateLimitError{retryAfter: delay})
 }
 
 type debridgeFile struct {

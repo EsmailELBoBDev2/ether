@@ -172,6 +172,13 @@ func (s *Service) emitAcquisitionFailures(ctx context.Context, rel core.Release,
 	}
 }
 
+func (s *Service) emitRateLimited(cfg config.DebridProvider, until time.Time) {
+	s.publishEvent(events.EventProviderQuotaExhausted, events.ProviderQuotaExhaustedPayload{
+		ProviderID: cfg.ID, ProviderName: displayName(cfg), Kind: cfg.Kind,
+		Metric: "rate_limit", ResetsAt: &until,
+	})
+}
+
 func (s *Service) emitQuotaExhausted(cfg config.DebridProvider, metric string, used, limit int64) {
 	if s == nil || s.opts.Events == nil {
 		return

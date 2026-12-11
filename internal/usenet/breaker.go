@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // Provider states reported in statistics.
@@ -66,6 +68,8 @@ type breaker struct {
 	connectIPLocked bool // only a fresh recovery probe can clear an IP refusal
 	commandFailures int
 	commandUntil    time.Time
+	rateUntil       time.Time
+	rateName        string
 	readTimeouts    int // consecutive read timeouts
 
 	authErr   error
@@ -123,6 +127,9 @@ func (b *breaker) authDisabled() error {
 func (b *breaker) idleAllowed() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.now().Before(b.rateUntil) {
+		return b.accountCooldownLocked()
+	}
 	if b.authErr != nil {
 		return fmt.Errorf("%w: %v", ErrProviderDisabled, b.authErr)
 	}
@@ -136,6 +143,9 @@ func (b *breaker) idleAllowed() error {
 func (b *breaker) allow() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.now().Before(b.rateUntil) {
+		return b.accountCooldownLocked()
+	}
 	if b.authErr != nil {
 		return fmt.Errorf("%w: %v", ErrProviderDisabled, b.authErr)
 	}
@@ -154,6 +164,9 @@ func (b *breaker) allow() error {
 func (b *breaker) admit() (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.now().Before(b.rateUntil) {
+		return 0, b.accountCooldownLocked()
+	}
 	if b.authErr != nil {
 		return 0, fmt.Errorf("%w: %v", ErrProviderDisabled, b.authErr)
 	}
@@ -352,6 +365,10 @@ func (b *breaker) open(failures *int, until *time.Time, cause tripCause, err err
 	if probeID != 0 && b.networkProbe != probeID {
 		return 0
 	}
+	if !core.SourceRetryAt(err).IsZero() {
+		b.releaseProbeLocked(probeID)
+		return 0
+	}
 	var prevErr string
 	prevState, prevErr = b.reportedLocked()
 	// Runs under the same lock hold, after the cooldown is recorded below.
@@ -547,6 +564,9 @@ func (b *breaker) state() (state string, until time.Time, lastErr error, lastAt 
 
 func (b *breaker) blockedUntil() time.Time {
 	until := b.connectUntil
+	if b.rateUntil.After(until) {
+		until = b.rateUntil
+	}
 	if b.commandUntil.After(until) {
 		until = b.commandUntil
 	}
@@ -578,6 +598,9 @@ func (b *breaker) backoffWait(hasIdle bool) (ready, disabled, hasTimer bool, wai
 		return false, true, false, 0, nil
 	}
 	now := b.now()
+	if now.Before(b.rateUntil) {
+		return false, false, true, b.rateUntil.Sub(now), b.changed
+	}
 	if now.Before(b.commandUntil) {
 		return false, false, true, b.commandUntil.Sub(now), b.changed
 	}

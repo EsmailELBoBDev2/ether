@@ -218,7 +218,8 @@ func matchesQueuedHash(candidate string, hashes ...string) bool {
 
 func (p *torBox) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retErr error) {
 	defer scrubProviderError(&retErr, p.key)
-	r.pace = p.api
+	var retryDelay time.Duration
+	r.pace, r.retryDelay = p.api, &retryDelay
 	status, body, err := call(ctx, p.opts.HTTPClient, p.opts.BaseURL, r, func(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+p.key)
 	})
@@ -240,7 +241,11 @@ func (p *torBox) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retEr
 		return nil, fmt.Errorf("%w: %w", ErrTransport, derr)
 	}
 	logProviderResponse(ctx, p.key, status, env.Error, env.Detail)
-	return nil, p.classify(status, env)
+	err = p.classify(status, env)
+	if errors.Is(err, ErrRateLimited) {
+		p.api.pauseRefusal(retryDelay)
+	}
+	return nil, err
 }
 
 func (p *torBox) classify(status int, env tbEnvelope) error {

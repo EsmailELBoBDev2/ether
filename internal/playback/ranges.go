@@ -209,6 +209,14 @@ func serveSingleRangeBody(w http.ResponseWriter, r *http.Request, status int, st
 			http.Error(w, message, status)
 			return err
 		}
+		if until := core.SourceRetryAt(err); until.After(time.Now()) {
+			seconds := (time.Until(until) + time.Second - 1) / time.Second
+			h.Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+			if !frontend.WritePlaybackSourceProblem(w, err, r.Header.Get("Accept-Language")) {
+				http.Error(w, frontend.PlaybackUnavailableMessage(r.Header.Get("Accept-Language")), http.StatusServiceUnavailable)
+			}
+			return err
+		}
 		if errors.Is(err, errStartupSourceUnavailable) {
 			http.Error(w, errStartupSourceUnavailable.Error(), http.StatusBadGateway)
 			return err

@@ -213,7 +213,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		}
 		failed = append(failed, r.alt.ID)
 		lastErr = r.err
-		if r.fetch {
+		if r.fetch && core.SourceRetryAt(r.err).IsZero() {
 			m.recordTimeline(s, TimelineEvent{
 				Kind:    "candidate",
 				Level:   "warn",
@@ -228,7 +228,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		}
 		if isNeedsEncodingRejection(r.err) {
 			m.log.Debug("alternate candidate requires video encoding", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
-		} else {
+		} else if core.SourceRetryAt(r.err).IsZero() {
 			m.log.Warn("alternate candidate failed", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
 		}
 		for running < width && budget.available() && s.canRaceFallback(cands, next, running) && (held == nil || (s.compareFallbackQuality(held.res.Release, cands[next]) == 0 && m.attemptAllowed(next))) {
@@ -292,6 +292,8 @@ type initialRaceOutcome struct {
 	audioRejected  []core.Release
 	attempted      int
 	lastErr        error
+	cooldown       *core.PlaybackCooldownError
+	unsettled      bool
 	allUncached    bool
 	remaining      []core.Release
 }
@@ -303,7 +305,9 @@ type initialRaceOutcome struct {
 // untouched. Any alternates ineligible for racing (on-demand add-on links or
 // releases needing unknown-audio probe accounting) are returned in remaining
 // for the sequential loop.
-func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, profile core.QualityProfile, tried []string, audioRejected []core.Release, alternates []core.Release, fallback func(int64) core.MediaInfo, width, maxBudget int) initialRaceOutcome {
+func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, profile core.QualityProfile, tried []string, audioRejected []core.Release, alternates []core.Release, fallback func(int64) core.MediaInfo, width, maxBudget int) (out initialRaceOutcome) {
+	var cooldown core.EarliestSourceCooldown
+	defer func() { out.cooldown = cooldown.Failure() }()
 	if m.deps.FetchNZB == nil || len(alternates) == 0 {
 		return initialRaceOutcome{remaining: alternates, allUncached: true}
 	}
@@ -453,7 +457,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 	for running < width && s.canRaceFallback(cands, next, running) && openCtx.Err() == nil {
 		launch()
 	}
-	out := initialRaceOutcome{
+	out = initialRaceOutcome{
 		failed:      skipped,
 		allUncached: true,
 		remaining:   remaining,
@@ -568,8 +572,12 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 			out.attempted++
 		}
 		out.lastErr = r.err
+		cooldown.Add(r.err)
+		out.unsettled = out.unsettled || !settledCooldownCandidate(r.err)
 		out.allUncached = out.allUncached && errors.Is(r.err, core.ErrNotCached)
-		if r.fetch {
+		if !core.SourceRetryAt(r.err).IsZero() {
+			// The account transition already records this refusal.
+		} else if r.fetch {
 			m.log.Warn("alternate nzb fetch failed", "session", s.id, "release", r.alt.Name, "err", r.err)
 			m.recordTimeline(s, TimelineEvent{
 				Kind:    "candidate",

@@ -1315,8 +1315,16 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			s.logger().Debug("resolver: below 4K", "title_key", trace.TitleKey)
 		}
 		s.logResolveEnd(ctx, &trace, resolved, resolveErr)
-		s.addTrace(trace)
-		s.queueHistory(trace, nil)
+		retained := trace
+		if resolved == nil && !core.SourceRetryAt(resolveErr).IsZero() {
+			retained = compactTrace(trace)
+			retained.Candidates = slices.Clone(retained.Candidates)
+			for i := range retained.Candidates {
+				retained.Candidates[i].err = nil
+			}
+		}
+		s.addTrace(retained)
+		s.queueHistory(retained, nil)
 		s.emitResolveOutcome(req, profile, trace, resolved, resolveErr)
 	}()
 
@@ -2484,6 +2492,24 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// Provider pacing is temporary and must not become an uncached or
 	// unavailable title. Other providers and rescue candidates can still win.
 	all := concat(lead, primary, rescuePrimary, downgrades)
+	var cooldown core.EarliestSourceCooldown
+	allSettled := len(all) > 0 && ctx.Err() == nil && !rescueSkipped
+	inspector, _ := s.indexer.(interface {
+		SourceCooldown(context.Context, core.Release) error
+	})
+	for _, c := range all {
+		failure := trace.Candidates[c.trace].err
+		if inspector != nil && !permanentFailure(failure) && core.SourceRetryAt(failure).IsZero() {
+			failure = inspector.SourceCooldown(ctx, c.rel)
+		}
+		cooldown.Add(failure)
+		allSettled = allSettled && (permanentFailure(failure) || !core.SourceRetryAt(failure).IsZero())
+	}
+	cooldown.Add(searchErr)
+	if failure := cooldown.Failure(); failure != nil && allSettled && (!coverage.Incomplete() || !core.SourceRetryAt(searchErr).IsZero()) {
+		trace.Err = failure.Error()
+		return nil, failure
+	}
 	for _, c := range all {
 		if err := trace.Candidates[c.trace].err; errors.Is(err, core.ErrDebridThrottled) || errors.Is(err, releasehealth.ErrBlocked) {
 			trace.Err = err.Error()

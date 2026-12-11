@@ -398,6 +398,9 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 			e.mu.Lock()
 			e.cfg.Store(&pc)
 			e.mu.Unlock()
+			if e.api != nil {
+				e.api.setLabel(displayName(pc))
+			}
 			if pc.Kind == config.DebridRealDebrid && e.api != nil {
 				e.api.configureRDAdds(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
 			}
@@ -413,6 +416,9 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 				e.api = p.accountPace()
 			case interface{ apiAccount() *accountPacer }:
 				e.api = p.apiAccount()
+			}
+			if e.api != nil {
+				e.api.setLabel(displayName(pc))
 			}
 			if pc.Kind == config.DebridRealDebrid && e.api != nil {
 				e.api.configureRDAdds(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
@@ -479,6 +485,12 @@ func (s *Service) Enabled() bool { return len(s.active()) > 0 }
 // Breaker and counters.
 
 func (e *entry) blocked(now time.Time) error {
+	if e.api != nil {
+		if err := e.api.cooldown(); err != nil {
+			return err
+		}
+	}
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if now.Before(e.until) {
@@ -493,7 +505,12 @@ func (e *entry) blocked(now time.Time) error {
 }
 
 func (e *entry) acquire(ctx context.Context) error {
-	adapter, paced := e.p.(pacedProvider)
+	if e.api != nil {
+		if err := e.api.cooldown(); err != nil {
+			return err
+		}
+	}
+	_, paced := e.p.(pacedProvider)
 	if paced && lowPriority(ctx) {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -503,21 +520,25 @@ func (e *entry) acquire(ctx context.Context) error {
 		}
 		return nil
 	}
-	if paced {
-		pace := adapter.accountPace()
-		if err := pace.cooldownFor(ctx); err != nil {
+	if err := e.sem.acquire(ctx); err != nil {
+		return err
+	}
+	if e.api != nil {
+		if err := e.api.cooldown(); err != nil {
+			e.sem.release()
 			return err
 		}
 	}
-	if err := e.sem.acquire(ctx); err != nil {
-		if paced && errors.Is(err, context.DeadlineExceeded) {
-			if throttled := adapter.accountPace().cooldownFor(ctx); throttled != nil {
-				return throttled
-			}
-		}
-		return err
-	}
 	return nil
+}
+
+func (e *entry) withCooldown(err error) error {
+	if e.api != nil && errors.Is(err, ErrRateLimited) && core.SourceRetryAt(err).IsZero() {
+		if cooldown := e.api.cooldown(); cooldown != nil {
+			return cooldown
+		}
+	}
+	return err
 }
 
 func (e *entry) release() { e.sem.release() }
@@ -572,6 +593,9 @@ func (e *entry) observeTransition(now time.Time, err error) (ev *backoffEvent, p
 	case errors.Is(err, ErrAuth):
 		e.state, e.until = "auth_failed", now.Add(authBackoff)
 	case errors.As(err, &rl) || errors.Is(err, ErrRateLimited):
+		if e.api != nil {
+			return nil, prevState, 0 // accounted for by the shared admission state
+		}
 		d := 30 * time.Second
 		if rl != nil && rl.retryAfter > 0 {
 			d = min(rl.retryAfter, maxBackoff)
@@ -637,8 +661,8 @@ func (s *Service) Stats() []ProviderStats {
 		default:
 			st.State = "ok"
 		}
-		if p, ok := e.p.(pacedProvider); ok && st.State != "disabled" && st.State != "auth_failed" {
-			if until := p.accountPace().retryAt(); time.Now().Before(until) {
+		if e.api != nil && st.State != "disabled" && st.State != "auth_failed" {
+			if until := e.api.retryAt(); e.api.now().Before(until) {
 				st.State, st.RateLimitedUntil = "backoff", &until
 				if st.BackoffUntil == nil || until.After(*st.BackoffUntil) {
 					st.BackoffUntil = &until
@@ -1281,6 +1305,10 @@ func (s *Service) checkCachedProviders(ctx context.Context, hashes []string, ref
 			continue
 		}
 		if err := e.acquire(ctx); err != nil {
+			if errors.Is(err, core.ErrDebridThrottled) {
+				definitive = false
+				continue
+			}
 			return out, by, false
 		}
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1525,6 +1553,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		play := &apiPlayCalls{account: e.api}
 		playCtx := context.WithValue(ctx, apiPlayKey{}, play)
 		p, err := s.acquireReleaseOn(playCtx, e, rel, base, choose, len(held) > 1)
+		err = e.withCooldown(err)
 		if err == nil {
 			if e.api != nil && !lowPriority(ctx) {
 				e.api.mu.Lock()
@@ -1573,7 +1602,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	}
 	for _, err := range checks.unanswered {
 		if errors.Is(err, core.ErrDebridThrottled) {
-			return nil, err
+			return nil, joined
 		}
 	}
 	s.emitAcquisitionFailures(ctx, rel, hash, failedAccounts)
@@ -2221,6 +2250,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 		}
 		started := s.now()
 		p, err := s.acquireOn(ctx, e, base, choose, true, len(held) > 1)
+		err = e.withCooldown(err)
 		if err == nil {
 			s.forgetQueued(rel, hash)
 			s.savePayload(ctx, p)

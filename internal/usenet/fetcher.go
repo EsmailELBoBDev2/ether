@@ -800,7 +800,12 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 	// every missing article undecided.
 	var pools []*pool
 	var firstErr error
+	var cooldown core.EarliestSourceCooldown
 	for _, p := range all {
+		if err := p.brk.accountCooldown(); err != nil {
+			cooldown.Add(err)
+			continue
+		}
 		if err := p.brk.allow(); errors.Is(err, ErrProviderDisabled) {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s: %w", providerLabel(p.cfg), err)
@@ -809,8 +814,15 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 		}
 		pools = append(pools, p)
 	}
+	paused := cooldown.Failure()
 	if len(pools) == 0 {
+		if paused != nil {
+			return paused
+		}
 		return fmt.Errorf("%w: %w", ErrNoProviders, firstErr)
+	}
+	if paused != nil && firstErr == nil {
+		firstErr = paused
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -859,7 +871,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 		return max(1, min(liveStatFanout, p.target()-1, n))
 	}
 	finalMiss := func(st *statPending) bool {
-		return !st.uncertain && !eligibleIn(st, pools)
+		return paused == nil && !st.uncertain && !eligibleIn(st, pools)
 	}
 	trace := core.StatTraceFrom(ctx)
 	if trace != nil {
@@ -1204,7 +1216,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 		if !still {
 			continue
 		}
-		if st.missed && !st.uncertain {
+		if st.missed && finalMiss(st) {
 			completeMiss(id, st)
 			if !fn(st.caller, false) {
 				return nil
@@ -1294,7 +1306,7 @@ func (f *Fetcher) each(ctx context.Context, id, kind string, req routeReq, op fu
 	// backfill remains immediate; missing/corrupt/auth failures never enter this
 	// loop. One fixed budget spans all probes, so a broken provider cannot turn
 	// retries into an unbounded wave. STAT/health probes keep their fast failure.
-	if kind == "fetch-body" && errors.Is(err, ErrProviderBackoff) && ctxErr(ctx) == nil {
+	if kind == "fetch-body" && errors.Is(err, ErrProviderBackoff) && core.SourceRetryAt(err).IsZero() && ctxErr(ctx) == nil {
 		recovery, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		lastBackoff := err
@@ -1365,6 +1377,7 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 	}
 	evidence := core.ReleaseEvidenceFrom(ctx)
 	directMisses := 0
+	var cooldown core.EarliestSourceCooldown
 	var (
 		answered, missing int
 		lastErr, corrupt  error
@@ -1381,6 +1394,10 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 		if slices.Contains(known, p.key) {
 			answered++
 			missing++
+			continue
+		}
+		if err := p.brk.accountCooldown(); err != nil {
+			cooldown.Add(err)
 			continue
 		}
 		if err := p.brk.allow(); errors.Is(err, ErrProviderDisabled) {
@@ -1482,6 +1499,11 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 				}
 				break attempts
 			case errors.Is(err, ErrProviderBackoff):
+				if !core.SourceRetryAt(err).IsZero() {
+					cooldown.Add(err)
+					answered--
+					break attempts
+				}
 				lastErr = fmt.Errorf("%s: %w", providerLabel(p.cfg), err)
 				if debug {
 					prevReason = "backoff"
@@ -1512,6 +1534,9 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 				}
 			}
 		}
+	}
+	if paused := cooldown.Failure(); paused != nil && answered == missing && corrupt == nil {
+		return paused
 	}
 	switch {
 

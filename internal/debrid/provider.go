@@ -103,6 +103,11 @@ func (e releaseNoUsableError) Unwrap() []error {
 // rateLimitError carries the provider's Retry-After hint.
 type rateLimitError struct{ retryAfter time.Duration }
 
+// RateLimitResponse carries a provider's Retry-After without retaining the response.
+func RateLimitResponse(header string) error {
+	return &rateLimitError{retryAfter: retryAfter(header)}
+}
+
 func (e *rateLimitError) Error() string { return ErrRateLimited.Error() }
 func (e *rateLimitError) Unwrap() error { return ErrRateLimited }
 
@@ -569,6 +574,9 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	}
 	pace := r.pace
 	if pace != nil {
+		if err := pace.cooldown(); err != nil {
+			return 0, nil, err
+		}
 		pace.noteAttempt(ctx, class, r.retry)
 		replayCtx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
@@ -608,11 +616,23 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 		return 0, nil, fmt.Errorf("%w: %w", ErrTransport, sanitize(err))
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests && pace != nil {
-		pace.noteLimit(true)
-	}
+	delay := retryAfter(resp.Header.Get("Retry-After"))
 	if r.retryDelay != nil {
-		*r.retryDelay, _ = retryafter.Parse(resp.Header.Get("Retry-After"), time.Now(), maxBackoff)
+		*r.retryDelay = delay
+	}
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable && delay > 0 &&
+		(pace == nil || pace.kind != config.DebridDebridge) {
+		limited := &rateLimitError{retryAfter: delay}
+		if pace != nil {
+			pace.noteLimit(true)
+			if !r.paced {
+				pace.pauseRefusal(delay)
+				if core.IndexerPurpose(ctx) != core.IndexerPurposeTest {
+					return resp.StatusCode, nil, fmt.Errorf("%w: %w", pace.throttleErrorAt(pace.retryAt()), limited)
+				}
+			}
+		}
+		return resp.StatusCode, nil, limited
 	}
 	if r.reply != nil {
 		*r.reply = apiReply{status: resp.StatusCode, header: resp.Header}
@@ -624,9 +644,6 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return resp.StatusCode, nil, fmt.Errorf("%w: %w", ErrTransport, sanitize(err))
-	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return resp.StatusCode, data, &rateLimitError{retryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 	}
 	if r.maxResponseBytes > 0 && int64(len(data)) > r.maxResponseBytes {
 		return resp.StatusCode, nil, errAPIResponseTooLarge
@@ -649,11 +666,9 @@ func sanitize(err error) error {
 	return err
 }
 
-// retryAfter parses a Retry-After header, capped at maxBackoff: a huge
-// value must neither overflow the duration nor pause a provider or CDN
-// host for longer than this server's own longest back-off.
+// retryAfter respects the upstream deadline within the account cooldown cap.
 func retryAfter(v string) time.Duration {
-	d, _ := retryafter.Parse(v, time.Now(), maxBackoff)
+	d, _ := retryafter.Parse(v, time.Now(), maxAccountPause)
 	return d
 }
 

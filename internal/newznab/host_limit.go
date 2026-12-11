@@ -125,6 +125,9 @@ func (l *HostLimiter) sweepPacersLocked(now time.Time) {
 }
 
 func (c *Client) waitForPacer(ctx context.Context, key string) error {
+	if err := c.activeCooldown(); err != nil {
+		return err
+	}
 	if key == "" {
 		return nil
 	}
@@ -332,6 +335,9 @@ type heldHost struct {
 // under a held slot uses the departure its holder was paced for once; any
 // further request on it (a fallback path) is paced again.
 func (c *Client) acquireHost(ctx context.Context, rawURL string) (context.Context, func(), error) {
+	if err := c.activeCooldown(); err != nil {
+		return ctx, nil, err
+	}
 	key := hostKey(rawURL)
 	pKey := c.paceKey(rawURL)
 	if held, _ := ctx.Value(heldHostKey{}).(*heldHost); held != nil && key != "" && held.key == key {

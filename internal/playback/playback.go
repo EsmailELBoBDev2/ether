@@ -348,6 +348,7 @@ type Manager struct {
 	prerollFailures *lru.Cache[flightKey, prerollFailure]
 
 	abandonedPrepares map[*flight]flightKey
+	cooldownFailures  *lru.Cache[flightKey, *core.PlaybackCooldownError]
 
 	// onDemandWarmAt / onDemandWarmByAddon budget add-on streams opened
 	// by warm-ups (onDemandWarmAdmit); lazily created under mu.
@@ -461,6 +462,7 @@ type flight struct {
 	// acts only if no caller joined since it was armed.
 	abandoned       int
 	abandonDeadline time.Time
+	abandonTimer    *time.Timer
 	fallbackWaiters int
 	sess            *session
 	reused          *core.PlaySession // matched active source at admission
@@ -653,6 +655,16 @@ func (m *Manager) Close() error {
 	}
 	m.closed = true
 	m.cancel()
+	for f := range m.abandonedPrepares {
+		if f.abandonTimer != nil {
+			f.abandonTimer.Stop()
+			f.abandonTimer = nil
+		}
+	}
+	clear(m.abandonedPrepares)
+	if m.cooldownFailures != nil {
+		m.cooldownFailures.Clear()
+	}
 	ids := make([]string, 0, len(m.sessions))
 	for id := range m.sessions {
 		ids = append(ids, id)
@@ -1312,6 +1324,16 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			}
 		}
 	}
+	if f == nil && m.cooldownFailures != nil {
+		cacheKey := cooldownFlightKey(fk)
+		if failure, ok := m.cooldownFailures.Get(cacheKey); ok {
+			if m.now().Before(failure.Until) {
+				m.mu.Unlock()
+				return nil, nil, failure
+			}
+			m.cooldownFailures.Remove(cacheKey)
+		}
+	}
 	// A confirmed pre-roll failure belongs to the imminent play of the same
 	// source. Let that play surface the original error, then allow a retry.
 	if f == nil && m.prerollFailures != nil && (recordRefusal || core.PrerollPreparation(ctx)) {
@@ -1438,10 +1460,18 @@ func (m *Manager) abandonFlightLocked(fk flightKey, f *flight) {
 		}
 		m.abandonedPrepares[f] = fk
 	}
-	time.AfterFunc(m.opts.AbandonedPrepareGrace, func() { m.expireAbandonedFlight(fk, f, gen) })
+	if f.abandonTimer != nil {
+		f.abandonTimer.Stop()
+	}
+	f.abandonTimer = time.AfterFunc(m.opts.AbandonedPrepareGrace, func() { m.expireAbandonedFlight(fk, f, gen) })
 }
 
 func (m *Manager) cancelFlightLocked(fk flightKey, f *flight) {
+	delete(m.abandonedPrepares, f)
+	if f.abandonTimer != nil {
+		f.abandonTimer.Stop()
+		f.abandonTimer = nil
+	}
 	if m.flights[fk] == f {
 		delete(m.flights, fk)
 	}
@@ -1455,6 +1485,7 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 		return
 	}
 	delete(m.abandonedPrepares, f)
+	f.abandonTimer = nil
 	if f.waiters > 0 || f.detached {
 		m.mu.Unlock()
 		return
@@ -1485,6 +1516,14 @@ type prerollFailure struct {
 	until time.Time
 }
 
+func cooldownFlightKey(fk flightKey) flightKey {
+	fk.deferSupersession = false
+	fk.id.replacement = false
+	fk.id.exact = false // fk.exact preserves explicit version selection.
+	fk.id.variant = ""  // fk.prefer preserves the picked release.
+	return fk
+}
+
 func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *core.User, caps core.ClientCaps) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	defer func() {
@@ -1508,6 +1547,14 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	m.mu.Lock()
 	if m.flights[fk] == f {
 		delete(m.flights, fk)
+		var cooldown *core.PlaybackCooldownError
+		if errors.As(err, &cooldown) && m.now().Before(cooldown.Until) && fk.id.clientID != "" &&
+			!fk.detail && (f.playRequest || !f.attemptAt.IsZero()) {
+			if m.cooldownFailures == nil {
+				m.cooldownFailures = lru.New(lru.Options[flightKey, *core.PlaybackCooldownError]{MaxEntries: 512})
+			}
+			m.cooldownFailures.Add(cooldownFlightKey(fk), cooldown)
+		}
 		var pin *core.PinnedReleaseError
 		if f.preroll && (fk.exact || errors.As(err, &pin)) && core.PrerollSourceFailed(err) {
 			if m.prerollFailures == nil {
@@ -1518,6 +1565,13 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	}
 	if err != nil && m.byIdent[fk.id] == nil {
 		delete(m.channelGroups, fk.id)
+	}
+	if err != nil {
+		delete(m.abandonedPrepares, f)
+		if f.abandonTimer != nil {
+			f.abandonTimer.Stop()
+			f.abandonTimer = nil
+		}
 	}
 	playAt, attemptAt, canceledAt, preroll := f.playAt, f.attemptAt, f.canceledAt, f.preroll
 	attemptTrace := f.attemptTrace
@@ -1734,7 +1788,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		if !errors.Is(err, core.ErrStreamLimit) {
 			f.failedSess = s
 		}
-		log.Info("prepare failed", "err", err)
+		if core.SourceRetryAt(err).IsZero() {
+			log.Info("prepare failed", "err", err)
+		}
 		if !exact && digitalReleaseSearchExhausted(err) &&
 			m.deps.AwaitingDigitalRelease != nil && m.deps.AwaitingDigitalRelease(ctx, *title) &&
 			!m.HasPlaybackPin(title.Key) && !m.arrLibraryDownloaded(ctx, title.Key) {
@@ -2651,6 +2707,11 @@ func (m *Manager) janitor() {
 func (m *Manager) expire() {
 	now := m.now()
 	m.mu.Lock()
+	if m.cooldownFailures != nil {
+		m.cooldownFailures.RemoveFunc(func(_ flightKey, failure *core.PlaybackCooldownError) bool {
+			return !now.Before(failure.Until)
+		})
+	}
 	list := make([]*session, 0, len(m.sessions))
 	for _, s := range m.sessions {
 		list = append(list, s)

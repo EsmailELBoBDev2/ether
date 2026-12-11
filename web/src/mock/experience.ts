@@ -332,6 +332,7 @@ function publicPlay(p: MockPlay): ExperiencePlay {
 export function createExperienceMock(
   nowMs = Date.now(),
   sample?: { title: string; ratingKey: number; releaseId: string; releaseName: string },
+  sourceCooldown = false,
 ) {
   const now = Math.floor(nowMs / 1000);
   const measuredSince = now - 9 * DAY - 3 * 3600;
@@ -426,7 +427,9 @@ export function createExperienceMock(
     reasonDetail: "",
     switches: 0,
     failovers: 0,
-    error: "No release matched this viewer's quality profile (HD)",
+    error: sourceCooldown
+      ? "TorBox asked Ether to slow down until 16:42"
+      : "No release matched this viewer's quality profile (HD)",
   };
 
   plays.unshift(failedAttempt);

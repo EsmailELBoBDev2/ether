@@ -194,7 +194,7 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool) speedt
 			e.reduceHostCap(resp.Request.URL.String())
 		}
 		if wait > 0 || resp.StatusCode == http.StatusTooManyRequests {
-			e.pauseMedia(id, resp.Request.URL.String(), resp.StatusCode, wait)
+			e.recordMediaPause(id, resp.Request.URL.String(), resp.StatusCode, wait)
 		}
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
 		r.Status = "no_recent_file"

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -26,9 +27,10 @@ CREATE TABLE newznab_rate_limit (
 }
 
 type rateLimitState struct {
-	mu     sync.Mutex
-	loaded bool
-	until  time.Time
+	mu        sync.Mutex
+	loaded    bool
+	until     time.Time // confirmed quota refusal
+	hintUntil time.Time // advisory header on a successful HTTP response
 }
 
 // There is no universal Newznab account-quota discovery endpoint. Let the
@@ -77,7 +79,7 @@ func (c *Client) rateLimitUntil(ctx context.Context) (time.Time, error) {
 		}
 	}
 	c.rate.loaded = true
-	return c.rate.until, nil
+	return later(c.rate.until, c.rate.hintUntil), nil
 }
 
 func (c *Client) recordRateLimit(ctx context.Context, retryAfter string, cause error) error {
@@ -106,24 +108,51 @@ func (c *Client) recordRateLimit(ctx context.Context, retryAfter string, cause e
 	if key := c.requestPaceKey(ctx); key != "" {
 		c.hosts.pacer(key).noteThrottle()
 	}
-	ctx = context.WithoutCancel(ctx)
 	c.rate.mu.Lock()
-	defer c.rate.mu.Unlock()
-	if c.rate.until.After(until) {
-		until = c.rate.until
-	}
+	started := !now.Before(c.rate.until)
+	changed := until.After(c.rate.until)
+	until = later(until, c.rate.until)
 	c.rate.loaded, c.rate.until = true, until
-	if c.db != nil {
-		_, err := c.db.ExecContext(ctx, `INSERT INTO newznab_rate_limit(indexer_id, retry_at) VALUES (?,?)
+	c.rate.mu.Unlock()
+	if changed && c.db != nil {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_, err := c.db.ExecContext(writeCtx, `INSERT INTO newznab_rate_limit(indexer_id, retry_at) VALUES (?,?)
 ON CONFLICT(indexer_id) DO UPDATE SET retry_at=CASE WHEN excluded.retry_at > newznab_rate_limit.retry_at THEN excluded.retry_at ELSE newznab_rate_limit.retry_at END`, c.indexerID(), until.Unix())
 		if err != nil {
 			c.log.Warn("could not persist indexer pause", "outcome", logredact.ErrorKind(err))
 		}
 	}
-	c.log.Info("indexer paused by service; will retry automatically",
-		"indexer", c.Config().Name, "indexer_id", c.indexerID(), "retryAt", until.UTC())
-	c.emitRateLimited(until, cause)
-	return cause
+	if started {
+		c.log.Warn("indexer asked Ether to slow down",
+			"indexer", c.Config().Name, "indexer_id", c.indexerID(), "retry_at", until)
+		c.emitRateLimited(until, cause)
+	}
+	return &core.SourceCooldownError{Account: c.Name(), Until: until, Cause: errors.Join(core.ErrBudgetExhausted, cause)}
+}
+
+func (c *Client) accountCooldown(ctx context.Context) error {
+	if until, err := c.rateLimitUntil(ctx); err == nil {
+		return c.cooldownError(until)
+	}
+	return nil
+}
+
+// activeCooldown is the fast gate before pacing. The final budget
+// reservation also checks persistent cooldowns shared with cluster peers.
+func (c *Client) activeCooldown() error {
+	c.rate.mu.Lock()
+	until := later(c.rate.until, c.rate.hintUntil)
+	c.rate.mu.Unlock()
+	return c.cooldownError(until)
+}
+
+func (c *Client) cooldownError(until time.Time) error {
+	if !c.now().Before(until) {
+		return nil
+	}
+	return &core.IndexerBudgetError{Names: []string{c.Config().Name}, Waiting: true,
+		Cause: &core.SourceCooldownError{Account: c.Name(), Until: until, Cause: errors.Join(errLocalBudget, core.ErrBudgetExhausted)}}
 }
 
 func (c *Client) requestPaceKey(ctx context.Context) string {
@@ -191,7 +220,7 @@ func (c *Client) observeRateHeaders(ctx context.Context, resp *http.Response) st
 		// Quotas and retry deadlines can be per account. Share pacing
 		// with the origin, and hold only the account that got this hint.
 		c.rate.mu.Lock()
-		c.rate.until = later(c.rate.until, now.Add(pause))
+		c.rate.hintUntil = later(c.rate.hintUntil, now.Add(pause))
 		c.rate.mu.Unlock()
 	}
 	return retry

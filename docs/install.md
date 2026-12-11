@@ -277,7 +277,7 @@ from support bundles.
 | `ETHER_INTRODB_API_KEY`, `ETHER_SKIPDB_API_KEY` | Optional API keys for the matching skip-time providers. |
 | `ETHER_PROWLARR_URL`, `ETHER_PROWLARR_API_KEY` | Prowlarr HTTP(S) base URL and API key for discovery and sync. |
 | `ETHER_PORT`, `ETHER_CONSOLE_PORT` | Main server port and dedicated owner-console port. Each takes a port from 1 to 65535. |
-| `ETHER_OWNER_CONTACT` | JSON for Server → General → Contact, for example `{"email":"owner@example.com","note":"Ask me for help signing in."}`. Accepts `email`, `discord`, `whatsapp`, `telegram`, `otherUrl`, `otherLabel`, and `note`. Replaces and locks the whole card; `{}` hides it. These details are public, including before sign-in. |
+| `ETHER_OWNER_CONTACT` | JSON for General → Contact, for example `{"email":"owner@example.com","note":"Ask me for help signing in."}`. Accepts `email`, `discord`, `whatsapp`, `telegram`, `otherUrl`, `otherLabel`, and `note`. Replaces and locks the whole card; `{}` hides it. These details are public, including before sign-in. |
 | `ETHER_OUTBOUND_PROXY` | HTTP, HTTPS, or SOCKS5 proxy address for Ether's selective outbound routes. May include credentials; use the file variable for mounted secrets. |
 | `ETHER_OUTBOUND_PROXY_FILE` | Path to a file containing one proxy URL, including optional credentials. A direct `ETHER_OUTBOUND_PROXY` value takes precedence. |
 | `ETHER_OUTBOUND_PROXY_ROUTES` | Comma-separated routes controlled by the operator: `indexers`, `stremio`, `livetv`, `debrid`, `usenet`, `metadata`, `extras`, and `plextv`. Unlisted routes stay direct. |

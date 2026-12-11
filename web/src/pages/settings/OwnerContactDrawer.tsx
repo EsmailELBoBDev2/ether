@@ -1,10 +1,11 @@
 import { Button, SettingsSection, Spinner, toast } from "@braedonsaunders/appkit-ui";
+import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { useApp } from "../../app-context";
 import { ContactLinks } from "../../components/ContactLinks";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
-import { SettingsRow } from "../../components/SettingsRow";
+import { SettingAnchor } from "../../components/SettingFocus";
 import { t } from "../../i18n";
 import { api, ApiError } from "../../lib/api";
 import { contactFieldMessage, hasContact, type ContactFields } from "../../lib/contact";
@@ -30,15 +31,17 @@ export function OwnerContactSection() {
   const locked = boot.locked?.includes("server.contact") ?? false;
   return (
     <SettingsSection>
-      <SettingsRow
-        setting="contact"
-        title={title}
-        control={
-          <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
-            {locked ? t("View") : t("Edit")}
-          </Button>
-        }
-      />
+      <SettingAnchor id="contact">
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          className="flex w-full items-center justify-between rounded-xl px-5 py-4 text-left text-sm font-medium text-fg hover:bg-bg-subtle"
+          onClick={() => setOpen(true)}
+        >
+          {title}
+          <ChevronRight size={16} className="text-fg-muted" aria-hidden />
+        </button>
+      </SettingAnchor>
       {open ? (
         <OwnerContactDrawer title={title} locked={locked} onClose={() => setOpen(false)} />
       ) : null}

@@ -82,6 +82,13 @@ func (h UpstreamHealth) pictureThreshold() time.Duration {
 	return h.StallAfter
 }
 
+// liveInputOutage requires transport failure or silence beyond both the
+// playlist's normal cadence and the source's observed burst cadence.
+func liveInputOutage(h UpstreamHealth, target time.Duration) bool {
+	return h.Failed || (h.Kind == "ts" && h.Stalled && !h.LiveSocket && !h.bufferedEOFReconnect) ||
+		h.DataAge >= max(2*target, h.pictureThreshold())
+}
+
 // UpstreamEventKind names a change in an input's health.
 type UpstreamEventKind int
 

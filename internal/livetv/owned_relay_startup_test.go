@@ -111,7 +111,8 @@ func TestEncodedRelayKeepsOpeningMediaAcrossQuietSocket(t *testing.T) {
 			if tl.nextSeq != 4 {
 				t.Fatalf("opening published %d segments, want 4", tl.nextSeq)
 			}
-			p.noteInputHealth(tc.health, true)
+			health := tc.health
+			tl.inputHealth = func() (UpstreamHealth, bool) { return health, true }
 			clock = clock.Add(1277 * time.Millisecond)
 			tl.tickLocked(clock)
 			if tc.health.Failed {
@@ -124,11 +125,23 @@ func TestEncodedRelayKeepsOpeningMediaAcrossQuietSocket(t *testing.T) {
 				t.Fatal("published slate over a quiet socket before the regular cut")
 			}
 			clock = clock.Add(235 * time.Millisecond)
-			p.noteInputHealth(UpstreamHealth{Kind: "ts", LiveSocket: true}, true)
+			health = UpstreamHealth{Kind: "ts", LiveSocket: true}
 			tl.ingest(&ownedSegment{dur: 1500 * time.Millisecond, ext: "m4s"})
 			next := tl.window[len(tl.window)-1]
 			if next.seq != 4 || next.disc || next.slate {
 				t.Fatalf("regular media did not continue the opening span: %+v", next)
+			}
+			health.Stalled, health.DataAge = true, 3900*time.Millisecond
+			clock = clock.Add(2055 * time.Millisecond)
+			tl.tickLocked(clock)
+			if tl.slateSegments != 0 {
+				t.Fatal("published slate between regular cuts while the socket was still open")
+			}
+			health.DataAge = 4 * time.Second
+			clock = clock.Add(100 * time.Millisecond)
+			tl.tickLocked(clock)
+			if tl.slateSegments != 1 {
+				t.Fatal("sustained loss of provider bytes should publish slate")
 			}
 		})
 	}

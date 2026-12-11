@@ -99,12 +99,7 @@ type relayProducer struct {
 	// churnAt and slateRuns are the run loop's own (no lock).
 	churnAt   []time.Time
 	slateRuns int
-	// starving is set while a running copy producer is past its next
-	// segment with input flowing; producing while input flows and nothing
-	// is starving. The timeline reads both without locks.
-	starving   atomic.Bool
-	producing  atomic.Bool
-	inputStall atomic.Uint32 // relayInputStall, read by the timeline
+	producing atomic.Bool
 	// damaged is set when a copy segment failed its decode check: the
 	// source is delivering damage copy passes straight to the player.
 	damaged atomic.Bool
@@ -149,25 +144,6 @@ func (s *Service) startOwnedRelay(ctx context.Context, ss *session, info core.Me
 const relayStartWait = 6 * time.Second
 
 const browserOpeningSegments = 3
-
-type relayInputStall uint32
-
-const (
-	relayInputFlowing relayInputStall = iota
-	relayInputQuiet
-	relayInputStalled
-)
-
-func (p *relayProducer) noteInputHealth(h UpstreamHealth, known bool) {
-	stall := relayInputFlowing
-	if known && (h.Failed || h.Stalled || h.Kind == "ts" && h.DataAge > time.Second) {
-		stall = relayInputStalled
-		if !h.Failed && h.Kind == "ts" && h.LiveSocket {
-			stall = relayInputQuiet
-		}
-	}
-	p.inputStall.Store(uint32(stall))
-}
 
 func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.ClientCaps, dec core.Decision, cut time.Duration) *relayProducer {
 	c := ss.info.Channel
@@ -225,17 +201,8 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	}
 	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut}
 	p.bind(ss)
-	// The timeline reads only these flags under its lock; input health is
-	// sampled by the producer loop, so a busy tap never delays publication.
 	tl.producing = p.producing.Load
-	tl.stalled = func() bool {
-		stall := relayInputStall(p.inputStall.Load())
-		// The first regular cut can take a full target after a burst of
-		// short encoded cuts. For a quiet socket, use the normal deadline
-		// across that transition. Hard failures can still advance slate.
-		shortOpening := keyframeOpening && !dec.VideoCopy && tl.nextSeq == tl.openingEnd && tl.lastDur < tl.target
-		return p.starving.Load() || stall == relayInputStalled || stall == relayInputQuiet && !shortOpening
-	}
+	tl.inputHealth = func() (UpstreamHealth, bool) { return p.s.inputHealth(p.sess.Load()) }
 	p.ingest = newHLSIngest(tl, nil, log, 0, 2)
 	p.ingest.live = true
 	p.ingest.ownTarget = keyframeRelayOpening(info)
@@ -672,6 +639,9 @@ func (p *relayProducer) run(ctx context.Context) {
 			// the deadline and slate still guard this timeline. Only a
 			// feed that ended outright brings the relay back.
 			if errors.Is(err, errOriginEnded) || failures >= 15 {
+				if errors.Is(err, errOriginEnded) {
+					p.tl.noteInputFailure()
+				}
 				p.recover(ctx, "steady feed ended")
 			}
 			continue
@@ -696,8 +666,10 @@ func (p *relayProducer) run(ctx context.Context) {
 			}
 		}
 		programEnding := input != nil && input.programEnding()
+		if !programEnding && errors.Is(err, errOriginEnded) {
+			p.tl.noteInputFailure()
+		}
 		h, healthy := p.s.inputHealth(ss)
-		p.noteInputHealth(h, healthy)
 		if healthy && h.FormatGeneration != 0 {
 			switch {
 			case p.formatGen == 0:
@@ -774,7 +746,6 @@ func (p *relayProducer) run(ctx context.Context) {
 			starveLimit = max(starveLimit, relayStartWait, relayCopyCadence(h, lastDur)+time.Second)
 		}
 		starving := !programEnding && copyMode && !cold && started && !escalated && starvedFor > lastDur+500*time.Millisecond
-		p.starving.Store(starving)
 		p.producing.Store(!cold && !flowing.IsZero() && !starving)
 		if h := p.hedgeState(); h != nil {
 			switch {

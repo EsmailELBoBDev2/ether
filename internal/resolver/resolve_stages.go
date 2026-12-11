@@ -133,8 +133,8 @@ func (s *Service) acceptResolution(ctx context.Context, key core.RatingKey, cand
 
 // fetchOptimisticUsenet fetches an explicit Usenet candidate's NZB, rejects
 // payloads that match known-bad, title-rejected, recently-failed, or negative
-// Usenet verdicts, and starts the background health check.
-func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey, cand candidate, trace *Trace) (candidate, []byte, error) {
+// Usenet verdicts. A fixed Play queues health after admitting the opening.
+func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey, cand candidate, trace *Trace, deferHealth bool) (candidate, []byte, error) {
 	if !reserveSpeculativeCheck(ctx) {
 		return cand, nil, errHealthBudget
 	}
@@ -182,7 +182,9 @@ func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey,
 	}
 	trace.Winner = winner.rel.ID
 	ct.Reason = "optimistic start: health check pending"
-	s.optimisticCheck(winner.rel, nzb)
+	if !deferHealth {
+		s.optimisticCheck(winner.rel, nzb)
+	}
 	return winner, nzb, nil
 }
 
@@ -235,12 +237,18 @@ func (s *Service) resolvePreferred(ctx context.Context, req core.ResolveRequest,
 	out.attempted = true
 	cand := candidates[index]
 	mode := s.explicitPickHealthMode(ctx, s.resolverCfg(), pin, cand.rel)
-	if mode == explicitHealthOptimistic {
-		winner, nzb, fetchErr := s.fetchOptimisticUsenet(ctx, req.Title.Key, cand, trace)
+	deferHealth := s.deferFixedUsenetHealth(ctx, req, pin, cand.rel)
+	if mode == explicitHealthOptimistic || deferHealth {
+		winner, nzb, fetchErr := s.fetchOptimisticUsenet(ctx, req.Title.Key, cand, trace, deferHealth)
 		if fetchErr == nil {
 			candidates[index] = winner
 			out.optimistic = true
+			deferred := deferHealth && !debrid.IsPayload(nzb)
+			if deferred {
+				trace.Unverified = true
+			}
 			res := s.resolution(req.Title.Key, candidates, index, nzb, trace)
+			res.DeferredPlaybackHealth = deferred
 			if req.PreferredOnly {
 				res.Alternates = nil
 			}

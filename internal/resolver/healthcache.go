@@ -255,9 +255,8 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 	return nil
 }
 
-// CheckDeferredPlaybackHealth queues a full verdict for a timed-out candidate
-// whose opening was read successfully. Use the existing post-start budget and
-// provider priority.
+// CheckDeferredPlaybackHealth queues a full verdict after a successful
+// opening read, using the existing post-start budget and provider priority.
 func (s *Service) CheckDeferredPlaybackHealth(res *core.Resolution) {
 	if res != nil && res.DeferredPlaybackHealth && !res.HealthVerified {
 		s.optimisticCheck(res.Release, res.NZB)

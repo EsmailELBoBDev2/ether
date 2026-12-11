@@ -535,7 +535,8 @@ type Resolution struct {
 	// ValidationFallback is the last unverified candidate after bounded validation.
 	ValidationFallback bool `json:"-"`
 	// DeferredPlaybackHealth permits an explicit Play to open and read this
-	// Usenet payload after its ranked health check timed out.
+	// Usenet payload before the full health verdict when selection is settled
+	// or its ranked health check was inconclusive.
 	DeferredPlaybackHealth bool `json:"-"`
 }
 

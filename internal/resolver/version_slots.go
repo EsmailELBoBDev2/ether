@@ -1412,7 +1412,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				if mi > 0 && (s.isBadRelease(m.rel) || s.recentlyFailedRelease(m.rel) || s.usenetVerdictRejected(m.rel, nil)) {
 					continue
 				}
-				winner, nzb, err := s.fetchOptimisticUsenet(ctx, t.Key, m, p.trace)
+				winner, nzb, err := s.fetchOptimisticUsenet(ctx, t.Key, m, p.trace, false)
 				if err == nil {
 					slotPrimary[0] = winner
 					fulfill(winner.rel.ID, allowFulfill)

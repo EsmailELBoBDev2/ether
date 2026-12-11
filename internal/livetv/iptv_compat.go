@@ -23,7 +23,7 @@ func (s *Service) relayPlan(ss *session, info core.MediaInfo) (dec core.Decision
 	dec = tc.Decide(info, caps, opts)
 	if videoEncode && !dec.VideoCopy && dec.VideoCodec == "hevc" && ss.caps.SupportsVideo("h264") &&
 		(len(caps.TranscodeVideoCodecs) == 0 || slices.Contains(caps.TranscodeVideoCodecs, "h264")) &&
-		transcode.PreferH264LiveRelay(tc.HWAccel(), info) {
+		transcode.PreferH264LiveRelay(tc.HWAccel(), info, dec.ToneMap) {
 		caps.TranscodeVideoCodecs = []string{"h264"}
 		opts.MaxHeight = 1080
 		dec = tc.Decide(info, caps, opts)

@@ -1783,6 +1783,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 		(accel == AccelQSV && s.Accel.QSVDeinterlace)
 	gpuOff := (v.Interlaced && !hardwareDeinterlace) || s.PictureCrop != nil || pic.pad || pic.convert != "" || (pic.tonemap && pic.tenBit && !p010CUDA)
 	dv5 := pic.tonemap && v.DolbyVision && v.DolbyVisionProfile == 5
+	preScaled := false
 	gpuInput, gpuFilters, gpuOK := gpuPipeline(s, accel, pic.w, pic.h, pic.tonemap, pic.tenBit, burn)
 	if accel == AccelVAAPI && pic.tonemap && !dv5 && pic.convert == "" && pic.w > 0 && pic.h > 0 {
 		method := s.vaapiToneMethod(v, pic)
@@ -1880,6 +1881,16 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 		}
 		if decodeOK {
 			inputArgs = append(inputArgs, "-hwaccel", "vaapi", "-hwaccel_device", decodeDevice)
+			if choice := s.vaapiToneDecision; choice != nil && choice.Route == "cpu" && choice.cpuScale &&
+				!gpuOff && !dv5 && !burn && !s.Accel.NoGPUScale && pic.scaling &&
+				pic.w > 0 && pic.h > 0 && pic.w <= v.Width && pic.h <= v.Height {
+				inputArgs = append(inputArgs, "-hwaccel_output_format", "vaapi")
+				chain = append(chain, vaapiToneScaleDownload(pic.w, pic.h)...)
+				if pic.setSAR != "" {
+					chain = append(chain, pic.setSAR)
+				}
+				preScaled = true
+			}
 		}
 	}
 
@@ -1890,7 +1901,6 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 		if v.Interlaced {
 			chain = append(chain, "yadif=mode=send_frame:parity=auto:deint=all")
 		}
-		preScaled := false
 		switch {
 		case pic.convert != "":
 			chain = append(chain, pic.convert)
@@ -1903,7 +1913,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 				// Jellyfin's SIMD 10-bit YUV tone-mapper avoids single-threaded
 				// float32 RGB conversion on CPU filter paths (such as Windows QSV
 				// HDR->SDR, #408). Scaling 10-bit YUV first cuts pixel work 4x+.
-				if !burn && s.PictureCrop == nil && pic.scaling && (v.Width <= 0 || (pic.w <= v.Width && pic.h <= v.Height)) {
+				if !preScaled && !burn && s.PictureCrop == nil && pic.scaling && (v.Width <= 0 || (pic.w <= v.Width && pic.h <= v.Height)) {
 					chain = size(chain)
 					preScaled = true
 				}
@@ -2137,7 +2147,7 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 	if codec == "hevc" {
 		e = append(e, "-tag:v", "hvc1")
 	}
-	if s.LiveInput && enc == "h264_vaapi" && PreferH264LiveRelay(s.Accel, s.Info) {
+	if s.LiveInput && enc == "h264_vaapi" && PreferH264LiveRelay(s.Accel, s.Info, pic.tonemap) {
 		e = append(e, "-bf", "0")
 	} else if s.AdaptiveHLS && enc != "libx264" && enc != "libx265" {
 		// Hardware presets can choose different reordering between rungs.

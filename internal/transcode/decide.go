@@ -407,16 +407,16 @@ func ProfileVideoKbps(height int) int { return bitrateCeiling(height, "h264") }
 
 const clientToneMapLimitReason = "tone-map output limited by client processing budget"
 
-// PreferH264LiveRelay uses the source probe to avoid HEVC VAAPI's caption
-// SEI bottleneck on UHD60 broadcasts. An invalid initial HEVC header can
-// conceal the caption flag in a short probe. H.264 VAAPI retains A/53 data,
-// and 1080p is the measured real-time rendition at this input frame rate.
-func PreferH264LiveRelay(hw core.HWAccel, info core.MediaInfo) bool {
+// PreferH264LiveRelay keeps A/53 captions when converting a UHD broadcast to
+// SDR and avoids HEVC VAAPI's caption SEI bottleneck on UHD60 broadcasts.
+// An invalid initial HEVC header can conceal the caption flag in a short probe.
+func PreferH264LiveRelay(hw core.HWAccel, info core.MediaInfo, toneMap bool) bool {
 	v := info.Video()
-	return hw.Name == AccelVAAPI && slices.Contains(hw.Encoders, "h264_vaapi") &&
-		info.Container == "mpegts" && v != nil && v.Codec == "hevc" &&
-		(v.A53Captions || v.MalformedHEVC) && (v.Width >= 3840 || v.Height >= 2160) &&
-		v.FrameRate >= 59 && encodedRange(v) == rangeSDR
+	if hw.Name != AccelVAAPI || !slices.Contains(hw.Encoders, "h264_vaapi") ||
+		info.Container != "mpegts" || v == nil || v.Codec != "hevc" || (v.Width < 3840 && v.Height < 2160) {
+		return false
+	}
+	return toneMap && v.A53Captions || (v.A53Captions || v.MalformedHEVC) && v.FrameRate >= 59 && encodedRange(v) == rangeSDR
 }
 
 func bitrateCeiling(height int, codec string) int {

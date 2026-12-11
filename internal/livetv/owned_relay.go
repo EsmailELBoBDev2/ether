@@ -102,11 +102,9 @@ type relayProducer struct {
 	// starving is set while a running copy producer is past its next
 	// segment with input flowing; producing while input flows and nothing
 	// is starving. The timeline reads both without locks.
-	starving  atomic.Bool
-	producing atomic.Bool
-	// inputStalled mirrors the input's health: stalled, failed, or a TS
-	// tap with no byte for a second.
-	inputStalled atomic.Bool
+	starving   atomic.Bool
+	producing  atomic.Bool
+	inputStall atomic.Uint32 // relayInputStall, read by the timeline
 	// damaged is set when a copy segment failed its decode check: the
 	// source is delivering damage copy passes straight to the player.
 	damaged atomic.Bool
@@ -152,6 +150,25 @@ const relayStartWait = 6 * time.Second
 
 const browserOpeningSegments = 3
 
+type relayInputStall uint32
+
+const (
+	relayInputFlowing relayInputStall = iota
+	relayInputQuiet
+	relayInputStalled
+)
+
+func (p *relayProducer) noteInputHealth(h UpstreamHealth, known bool) {
+	stall := relayInputFlowing
+	if known && (h.Failed || h.Stalled || h.Kind == "ts" && h.DataAge > time.Second) {
+		stall = relayInputStalled
+		if !h.Failed && h.Kind == "ts" && h.LiveSocket {
+			stall = relayInputQuiet
+		}
+	}
+	p.inputStall.Store(uint32(stall))
+}
+
 func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.ClientCaps, dec core.Decision, cut time.Duration) *relayProducer {
 	c := ss.info.Channel
 	log := s.sessionLog(ss).With("owned", "relay")
@@ -194,7 +211,8 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	// playlist waits for them, even when one long copy GOP already covers
 	// the startup media. A real-time producer keeps the bounds above.
 	tl.startAheadSegs = browserOpeningSegments
-	if keyframeRelayOpening(info) {
+	keyframeOpening := keyframeRelayOpening(info)
+	if keyframeOpening {
 		tl.startMinMedia, tl.startMedia = 0, 0
 		tl.startSegs, tl.startAheadSegs = 1, 0
 		tl.startBurstSegments = browserOpeningSegments
@@ -210,7 +228,14 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	// The timeline reads only these flags under its lock; input health is
 	// sampled by the producer loop, so a busy tap never delays publication.
 	tl.producing = p.producing.Load
-	tl.stalled = func() bool { return p.starving.Load() || p.inputStalled.Load() }
+	tl.stalled = func() bool {
+		stall := relayInputStall(p.inputStall.Load())
+		// The first regular cut can take a full target after a burst of
+		// short encoded cuts. For a quiet socket, use the normal deadline
+		// across that transition. Hard failures can still advance slate.
+		shortOpening := keyframeOpening && !dec.VideoCopy && tl.nextSeq == tl.openingEnd && tl.lastDur < tl.target
+		return p.starving.Load() || stall == relayInputStalled || stall == relayInputQuiet && !shortOpening
+	}
 	p.ingest = newHLSIngest(tl, nil, log, 0, 2)
 	p.ingest.live = true
 	p.ingest.ownTarget = keyframeRelayOpening(info)
@@ -672,7 +697,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		}
 		programEnding := input != nil && input.programEnding()
 		h, healthy := p.s.inputHealth(ss)
-		p.inputStalled.Store(healthy && (h.Stalled || h.Failed || h.Kind == "ts" && h.DataAge > time.Second))
+		p.noteInputHealth(h, healthy)
 		if healthy && h.FormatGeneration != 0 {
 			switch {
 			case p.formatGen == 0:

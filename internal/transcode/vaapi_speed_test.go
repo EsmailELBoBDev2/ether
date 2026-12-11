@@ -218,6 +218,31 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 			t.Fatalf("got ToneMap=%v MaxHeight=%d, want true 1080", d.ToneMap, d.MaxHeight)
 		}
 	})
+
+	t.Run("measured 1080p CPU route wins over a slow lower rung", func(t *testing.T) {
+		key720 := key1080
+		key720.output = 720
+		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
+			key720:  {cpu: 1.12},
+			key1080: {method: vaapiToneVulkanVPP, cpu: 1.30, gpu: 1.49, cpuScale: true},
+		}, true)
+		info := hdrInfo(3840, 2160)
+		d := m.Decide(info, sdrCaps, opts)
+		if d.MaxHeight != 1080 {
+			t.Fatalf("measured 1080p route masked by lower rung: %+v", d)
+		}
+		if err := m.AdmitDecision(info, d); err != nil {
+			t.Fatalf("measured 1080p CPU route refused: %v", err)
+		}
+		spec := runSpec{Info: info, Decision: d, Accel: m.hardware().hw}
+		release := m.admitVAAPITone(&spec, "live")
+		if release != nil {
+			defer release(nil)
+		}
+		if got := spec.vaapiToneDecision; got == nil || got.Route != "cpu" || !got.cpuScale || got.GPU != 0 {
+			t.Fatalf("wanted measured hardware scale and CPU tone map, got %+v", got)
+		}
+	})
 }
 
 func TestManagerAdmitDecisionVAAPIToneMap(t *testing.T) {

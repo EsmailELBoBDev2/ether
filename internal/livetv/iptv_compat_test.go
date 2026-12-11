@@ -60,6 +60,13 @@ func TestIPTVUHD60CaptionEncoding(t *testing.T) {
 	if !dec.VideoCopy || dec.VideoCodec != "hevc" {
 		t.Fatalf("compatible HEVC relay: %+v", dec)
 	}
+	info.Video().FrameRate = 50
+	info.Video().ColorTransfer = "smpte2084"
+	ss.caps.HDR10 = false
+	dec, _, _ = s.relayPlan(ss, info)
+	if !dec.ToneMap || dec.VideoCopy || dec.VideoCodec != "h264" || dec.MaxHeight != 1080 {
+		t.Fatalf("UHD HDR captioned relay to SDR: %+v", dec)
+	}
 }
 
 func TestIPTVHLSChecksDecoderCompatibilityBeforePassthrough(t *testing.T) {

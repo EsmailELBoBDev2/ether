@@ -202,14 +202,14 @@ func playbackFloor(declared core.ClientCaps, overrides []core.ClientCapabilityOv
 	// native-player-dynamic-range: Stremio desktop/Android, Nuvio) renders
 	// HDR itself and tone-maps for an SDR display, so the record's range
 	// flags are the player's, not a display claim. An explicit refusal wins.
-	// An Apple app can omit its original-file profile while posting HLS
-	// targets. Use the identified device's decoder range for that case.
+	// Infuse on the measured iPad plays the original HDR files while posting
+	// only HLS targets. These flags allow the original input. They do not
+	// describe the display output.
 	mediaBrowser := declared.Protocol == "jellyfin" || declared.Protocol == "emby"
-	sparseApple := mediaBrowser && (defaults.ID == "apple-tv" || defaults.ID == "ios" || defaults.ID == "macos" ||
-		defaults.ID == "apple-third-party" || defaults.ID == "apple-software-player" || defaults.ID == "vidhub") &&
+	measuredInfuse := mediaBrowser && defaults.ID == "infuse-ipad" &&
 		(declared.Profiles == nil || declared.Profiles.DirectPlay == nil)
 	nativePlayer := transcode.HasQuirk(declared.Product, declared.Platform, device, "", declared.Version, "native-player-dynamic-range")
-	if !declared.ExplicitNoHDR && (nativePlayer || sparseApple) {
+	if !declared.ExplicitNoHDR && (nativePlayer || measuredInfuse) {
 		declared.HDR10 = declared.HDR10 || defaults.HDR10
 		declared.DolbyVision = declared.DolbyVision || (defaults.DolbyVision && !defaults.DolbyVisionOff)
 	}

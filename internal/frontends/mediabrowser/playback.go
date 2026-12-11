@@ -917,6 +917,12 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					if i.protocol == "jellyfin" && intent.DeclaredCaps {
 						source["SupportsDirectPlay"] = false
 						source["SupportsDirectStream"] = false
+						// Jellyfin opens TranscodingUrl only when SupportsTranscoding
+						// is true. Video conversion can be off while this stream copies
+						// the original video into a supported container.
+						if allowed && plan.VideoTranscodingOff && plan.Decision.VideoCopy {
+							source["SupportsTranscoding"] = true
+						}
 						if !findroidVideo || format != frontend.StreamHTTP {
 							source["Protocol"] = "Http"
 						}

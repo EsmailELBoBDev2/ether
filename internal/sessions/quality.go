@@ -236,7 +236,7 @@ func (b *Broker) AdaptiveHLSUnavailable(ctx context.Context, a frontend.SessionA
 // those already planned as a tone-mapped encode.
 func (b *Broker) adaptiveVideoDecision(ps *core.PlaySession, s *brokerSession, d core.Decision) core.Decision {
 	v := ps.Info.Video()
-	if s.public.Protocol != "vela" || v == nil || d.VideoCodec != "hevc" || !s.caps.SupportsVideo("h264") ||
+	if s.public.Protocol != "vela" || d.ClientOpeningCapKbps > 0 || v == nil || d.VideoCodec != "hevc" || !s.caps.SupportsVideo("h264") ||
 		v.DolbyVision || v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67" {
 		return d
 	}

@@ -1294,6 +1294,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		// and never lifts the client's declared bitrate or resolution limits
 		// into an over-cap copy when conversion cannot be admitted.
 		planClientCap = clientCapPolicy{}
+		req.Intent.AdaptiveHLS = false
 	}
 	sourceChosenAt := b.deps.Now()
 	dec, originalChoice, err := b.admitWithClientCap(ps, &req, planClientCap, b.admitPlanDecision)
@@ -2845,10 +2846,14 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 		sourceKbps, outputKbps = budget.SourceRateBudget(ps)
 	}
 	clientCap, copyPeak := b.clientOpeningBudget(ps, req, dec)
-	clientOpening := clientCap > 0 && outputKbps <= 0
+	// The encoder targets an average. Leave room inside the opening
+	// budget for its advertised HLS peak and mux overhead.
+	clientTarget := clientCap * 4 / 5
+	clientOpening := clientTarget > 0 && (outputKbps <= 0 || clientTarget < outputKbps)
+	restoreCopy := clientOpening && outputKbps <= 0
 	coldOpening := false
 	if clientOpening {
-		sourceKbps, outputKbps = copyPeak, clientCap
+		sourceKbps, outputKbps = copyPeak, clientTarget
 		coldOpening = true
 	} else if outputKbps <= 0 && dec.Kind != core.DecisionDirectPlay {
 		if cold, ok := b.deps.Playback.(interface {
@@ -2872,8 +2877,10 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 		return dec
 	}
 	if clientOpening {
-		encoded.ClientOpeningCapKbps = outputKbps
-		encoded.ClientOpeningCopyKbps = copyPeak
+		if restoreCopy {
+			encoded.ClientOpeningCapKbps = outputKbps
+			encoded.ClientOpeningCopyKbps = copyPeak
+		}
 		if b.deps.Logger != nil {
 			b.deps.Logger.Info("starting HLS with a client delivery budget", "session", ps.ID, "copy_peak_kbps", copyPeak, "output_cap_kbps", outputKbps)
 		}
@@ -2901,7 +2908,7 @@ func (b *Broker) clientOpeningBudget(ps *core.PlaySession, req frontend.PlanRequ
 	}
 	peak := transcode.HLSCopyPeakKbps(info, 0)
 	cap := estimate.ClientOpeningBudgetKbps(ps)
-	if cap <= 0 || peak <= cap {
+	if cap < 1000 || peak <= cap {
 		return 0, 0
 	}
 	return min(cap, 30_000), peak

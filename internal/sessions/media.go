@@ -254,6 +254,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	qualityChanged := req.MaxHeight != nil && *req.MaxHeight >= 0 && (req.Format == frontend.StreamHLS || req.Format == frontend.StreamDASH)
 	tracksChanged := req.AudioStream != nil || req.SubtitleStream != nil || qualityChanged
 	reencode := req.ReencodeVideo && (s.opts.DirectStream || s.decision.VideoCopy)
+	explicitAdaptiveCap := s.decision.ClientOpeningCapKbps > 0 && req.AdaptiveMaxBitrate > 0 && !req.PrepareOnly
 	if req.RestoreVideoCopy && (s.public.Protocol != "vela" || req.Format != frontend.StreamHLS ||
 		s.decision.ClientOpeningCopyKbps <= 0 || !s.opts.DirectStream || reencode) {
 		return "", core.ErrNotAvailable
@@ -301,7 +302,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 
 	dec := s.decision
-	if tracksChanged || reencode || req.RestoreVideoCopy || dec.Reason == "original_runtime" || ((req.Format == frontend.StreamHLS || req.Format == frontend.StreamHTTP) && dec.Kind == core.DecisionDirectPlay) {
+	if tracksChanged || reencode || explicitAdaptiveCap || req.RestoreVideoCopy || dec.Reason == "original_runtime" || ((req.Format == frontend.StreamHLS || req.Format == frontend.StreamHTTP) && dec.Kind == core.DecisionDirectPlay) {
 		options := s.opts
 		if reencode {
 			// No copy: the client refused the copied video. Later restarts
@@ -354,7 +355,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		decisionOptions := options
 		if !req.RestoreVideoCopy && dec.ClientOpeningCapKbps > 0 {
 			decisionOptions.DirectStream = false
-			decisionOptions.MaxBitrateKbps = stricterLimit(options.MaxBitrateKbps, dec.ClientOpeningCapKbps)
+			limit := dec.ClientOpeningCapKbps
+			if explicitAdaptiveCap {
+				limit = max(1, req.AdaptiveMaxBitrate/1000)
+			}
+			decisionOptions.MaxBitrateKbps = stricterLimit(options.MaxBitrateKbps, limit)
 		}
 		d, e := b.decideProfile(ps, frontend.PlanRequest{Viewer: viewer, Device: s.public.Device, Protocol: s.public.Protocol, Item: s.public.Item, Caps: s.caps, Intent: frontend.PlayIntent{Options: decisionOptions, AllowTranscoding: s.allowTranscoding}})
 		if e != nil {
@@ -437,8 +442,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			Cause:         core.ErrVideoTranscodingDisabled,
 		}
 	}
-	if req.RestoreVideoCopy && !dec.VideoCopy {
-		return "", core.ErrNotAvailable
+	if req.RestoreVideoCopy {
+		limit := b.qualityBitrateCap(ctx, s, viewer, s.decision.ClientOpeningCopyKbps)
+		if !dec.VideoCopy || limit > 0 && dec.BitrateKbps > limit {
+			return "", core.ErrNotAvailable
+		}
 	}
 	if s.allowTranscoding != nil && !*s.allowTranscoding && decisionEncodes(dec, ps.Info) {
 		return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(req.Format), Reasons: []string{outputRejection(dec, ps.Info, s.allowTranscoding)}}}}
@@ -490,11 +498,8 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}
 		hardCap := b.qualityBitrateCap(ctx, s, viewer, demand)
 		request.AdaptiveMaxKbps = hardCap
-		if dec.ClientOpeningCapKbps > 0 {
-			request.AdaptiveMaxKbps = stricterLimit(hardCap, dec.ClientOpeningCapKbps)
-		}
 		if req.AdaptiveMaxBitrate > 0 {
-			request.AdaptiveMaxKbps = stricterLimit(request.AdaptiveMaxKbps, max(1, req.AdaptiveMaxBitrate/1000))
+			request.AdaptiveMaxKbps = stricterLimit(hardCap, max(1, req.AdaptiveMaxBitrate/1000))
 		}
 		request.LazyStart, request.Continuous, request.QualityRungs = true, true, true
 		base, variants, limits, unavailable := b.adaptiveSet(ps, s, dec, request.AdaptiveMaxKbps)
@@ -508,7 +513,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			request.AdaptiveUnavailable = unavailable
 		default:
 			request.Decision = base
-			if len(variants) == 0 && s.public.Protocol == "vela" && req.AdaptiveMaxBitrate > 0 && dec.ClientOpeningCapKbps == 0 && request.AdaptiveMaxKbps != hardCap {
+			if len(variants) == 0 && s.public.Protocol == "vela" && req.AdaptiveMaxBitrate > 0 && request.AdaptiveMaxKbps != hardCap {
 				// A client bandwidth estimate can fall below the encoder floor.
 				// Find the lowest rendition that still fits every policy cap.
 				allowed, _ := b.qualityVariants(ps.Info, base, s, s.caps, hardCap, true)

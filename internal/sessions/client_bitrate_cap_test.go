@@ -469,7 +469,7 @@ func TestVelaStartsUHDWithinMeasuredClientBudgetAndCanRestoreCopy(t *testing.T) 
 	plan, err := b.Plan(t.Context(), req)
 	if err != nil || !plan.HLS || !plan.Decision.EncodesVideo(plan.Media) ||
 		!transcode.HDROutput(plan.Media, plan.Decision) || plan.Decision.ClientOpeningCopyKbps <= 18_750 ||
-		plan.Decision.ClientOpeningCapKbps != 18_750 || !plan.Decision.ColdSourceOpening {
+		plan.Decision.ClientOpeningCapKbps != 15_000 || !plan.Decision.ColdSourceOpening {
 		t.Fatalf("Play plan: %+v, %v", plan.Decision, err)
 	}
 	opened, err := b.Open(t.Context(), frontend.OpenRequest{Protocol: req.Protocol, Viewer: req.Viewer, Device: req.Device, PlanID: plan.ID})
@@ -478,8 +478,12 @@ func TestVelaStartsUHDWithinMeasuredClientBudgetAndCanRestoreCopy(t *testing.T) 
 	}
 	access := frontend.SessionAccess{Protocol: req.Protocol, Viewer: req.Viewer, Device: req.Device}
 	_, err = b.StartStream(t.Context(), access, opened.ID, frontend.StreamRequest{Format: frontend.StreamHLS, AdaptiveHLS: true, Continuous: true})
-	if err != nil || tc.last.AdaptiveMaxKbps != 18_750 || tc.last.Decision.VideoCopy {
+	if err != nil || tc.last.AdaptiveMaxKbps != 0 || tc.last.Decision.VideoCopy || tc.last.Decision.BitrateKbps > 15_000 {
 		t.Fatalf("opening stream: %+v, %v", tc.last.Decision, err)
+	}
+	_, err = b.StartStream(t.Context(), access, opened.ID, frontend.StreamRequest{Format: frontend.StreamHLS, AdaptiveHLS: true, Continuous: true, AdaptiveMaxBitrate: 30_000_000, Position: 3 * time.Second})
+	if err != nil || tc.last.AdaptiveMaxKbps != 30_000 || tc.last.Decision.BitrateKbps <= 15_000 {
+		t.Fatalf("manual quality above opening budget: %+v, %v", tc.last.Decision, err)
 	}
 	_, err = b.StartStream(t.Context(), access, opened.ID, frontend.StreamRequest{Format: frontend.StreamHLS, Continuous: true, RestoreVideoCopy: true, Position: 4 * time.Second})
 	if err != nil || !tc.last.Decision.VideoCopy || tc.last.AdaptiveMaxKbps != 0 {

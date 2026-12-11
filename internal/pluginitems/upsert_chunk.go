@@ -796,8 +796,10 @@ func sqliteCollectionUpsertRefs(ctx context.Context, tx *sql.Tx, chunk []prepare
 	if len(args) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT source_ref FROM plugin_collection_items
-		INDEXED BY plugin_collection_source_ref WHERE source_ref IN (`+store.Placeholders(len(args))+`)`, args...)
+	rows, err := tx.QueryContext(ctx, `WITH changed(ref) AS (VALUES `+strings.Repeat("(?),", len(args)-1)+`(?))
+		SELECT ref FROM changed WHERE EXISTS (
+			SELECT 1 FROM plugin_collection_items INDEXED BY plugin_collection_source_ref WHERE source_ref=changed.ref
+		)`, args...)
 	if err != nil {
 		return nil, err
 	}

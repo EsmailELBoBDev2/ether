@@ -364,6 +364,60 @@
         "Thread storage: capability-evidence/ipad-infuse-dolby-vision-5-lab23-a.png.",
         "The same source rendered advancing frames on the repeat at 2026-12-10T22:19:34.156-05:00. Thread storage: capability-evidence/ipad-infuse-dolby-vision-5-lab23-repeat-b.png and capability-evidence/ipad-infuse-dolby-vision-5-lab23-repeat-c.png."
       ]
+    },
+    {
+      "clip": "H.264 High 4K in MP4.mp4",
+      "observedAt": "2026-12-10T23:52:33.977-05:00",
+      "labBuild": "0.4.0-beta.1-lab.24",
+      "state": "plays",
+      "picture": "Advancing original frames.",
+      "audio": "Original AAC delivered. Player volume showed 0%. Audio rendering remains unverified.",
+      "subtitles": "No subtitles in the source.",
+      "delivery": {
+        "decision": "directplay",
+        "container": "mp4",
+        "videoCopy": true,
+        "audioCopy": true
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ipad-infuse-lab24-h-264-high-4k-in-mp4-a.png and capability-evidence/ipad-infuse-lab24-h-264-high-4k-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC Main10 4K in MP4.mp4",
+      "observedAt": "2026-12-10T23:53:14.820-05:00",
+      "labBuild": "0.4.0-beta.1-lab.24",
+      "state": "plays",
+      "picture": "Advancing original frames.",
+      "audio": "Original AAC delivered. Player volume showed 0%. Audio rendering remains unverified.",
+      "subtitles": "No subtitles in the source.",
+      "delivery": {
+        "decision": "directplay",
+        "container": "mp4",
+        "videoCopy": true,
+        "audioCopy": true
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ipad-infuse-lab24-hevc-main10-4k-in-mp4-a.png and capability-evidence/ipad-infuse-lab24-hevc-main10-4k-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 8.4 in MP4.mp4",
+      "observedAt": "2026-12-10T23:53:47.049-05:00",
+      "labBuild": "0.4.0-beta.1-lab.24",
+      "state": "plays",
+      "picture": "Advancing original frames. Dolby Vision display mode remains unverified.",
+      "audio": "Original AAC delivered. Player volume showed 0%. Audio rendering remains unverified.",
+      "subtitles": "No subtitles in the source.",
+      "delivery": {
+        "decision": "directplay",
+        "container": "mp4",
+        "videoCopy": true,
+        "audioCopy": true
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ipad-infuse-lab24-dolby-vision-profile-8-4-in-mp4-a.png and capability-evidence/ipad-infuse-lab24-dolby-vision-profile-8-4-in-mp4-b.png."
+      ]
     }
   ]
 }

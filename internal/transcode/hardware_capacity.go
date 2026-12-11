@@ -46,12 +46,7 @@ func (s runSpec) hardwareLoad() hardwareLoad {
 		w, h = s.Target.width, s.Target.height
 	}
 	load := hardwareLoad{width: w, height: h, tenBit: pic.tenBit}
-	if s.Accel.Name == AccelVAAPI && !s.SoftwareDecode && NormalizeCodec(v.Codec) == "hevc" &&
-		(v.Width >= 3840 || v.Height >= 2160) &&
-		(v.BitDepth > 8 || strings.EqualFold(v.Profile, "main 10") ||
-			strings.EqualFold(v.PixelFormat, "yuv420p10le") || strings.EqualFold(v.PixelFormat, "p010le")) {
-		load.amdUHDDecode = GPUVendor(vaapiDevice(s.Accel)) == "amd"
-	}
+	load.amdUHDDecode = !s.SoftwareDecode && s.Decision.EncodesVideo(s.Info) && amdVAAPIUHDHEVC(s.Accel, v)
 	if tone := s.vaapiToneDecision; tone != nil {
 		if tone.Route == "gpu" {
 			load.speed = tone.GPU

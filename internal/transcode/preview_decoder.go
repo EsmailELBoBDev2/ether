@@ -44,6 +44,11 @@ func (m *Manager) PreviewHardware(video *core.StreamInfo) previewDecoder {
 		return previewDecoder{}
 	}
 	state := m.hardware()
+	// Preview workers can open several inputs and do not reserve playback
+	// decoder capacity. Keep UHD Main10 preview decode off the Radeon VCN.
+	if amdVAAPIUHDHEVC(state.hw, video) {
+		return previewDecoder{}
+	}
 	route := ""
 	if video != nil {
 		if cache, ok := state.feat.decode.(*decodeProbeCache); ok {

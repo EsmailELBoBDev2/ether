@@ -270,6 +270,8 @@ func downloadProfile(caps core.ClientCaps) core.ClientCaps {
 func downloadConvertArgs(input string, info core.MediaInfo, dec core.Decision, accel core.HWAccel, feat features, out string) []string {
 	dec.Container = ContainerFMP4
 	spec := runSpec{Input: input, Info: info, Decision: dec, Accel: accel, Features: feat}
+	// Keep the Radeon UHD decoder available for playback during downloads.
+	spec.SoftwareDecode = amdVAAPIUHDHEVC(accel, info.Video())
 	args := buildCodecArgs(spec)
 	codec := dec.VideoCodec
 	if dec.VideoCopy {

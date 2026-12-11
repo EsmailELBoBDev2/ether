@@ -685,15 +685,24 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		pr, pw := io.Pipe()
 		stderr := newTailBuffer(40)
-		args := buildArgs(spec)
 		corruption := newDecodeCorruption()
-		hwDecode := hasHardwareDecode(args)
-		cmd := Command{Path: hw.ffmpeg, Args: args, Stdout: pw, Stderr: spec.Features.vaapiVulkan.watch(args, &lineWriter{fn: func(line string) {
-			stderr.add(line)
-			if hwDecode {
-				corruption.observe(redactRTXLine(line, spec.Input, spec.commandHeaders()))
-			}
-		}})}
+		var hwDecode bool
+		start := func(spec runSpec) (Process, error) {
+			args := buildArgs(spec)
+			hwDecode = hasHardwareDecode(args)
+			cmd := Command{Path: hw.ffmpeg, Args: args, Stdout: pw, Stderr: spec.Features.vaapiVulkan.watch(args, &lineWriter{fn: func(line string) {
+				stderr.add(line)
+				if hwDecode {
+					corruption.observe(redactRTXLine(line, spec.Input, spec.commandHeaders()))
+				}
+			}})}
+			// Progressive encodes use normal priority. The output pipe
+			// backpressures them when the client has enough media.
+			cmd.hardwareLoad, cmd.hardwareDevice = spec.hardwareLoad(), spec.Accel.Device
+			cmd.hardwareRejectedParameters = func() bool { return safeHardwareParameterRetry(spec, stderr.String()) }
+			cmd.Background = !spec.LiveInput && !spec.Decision.EncodesVideo(spec.Info)
+			return startHardwareCommand(r.Context(), s.m.runner, cmd)
+		}
 		encoding := s.req.Info.Video() != nil && !s.req.Decision.VideoCopy
 		work, err := s.life.runWork(encoding)
 		if err != nil {
@@ -706,12 +715,12 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "transcode failed", http.StatusServiceUnavailable)
 			return
 		}
-		// Progressive encodes run at normal priority; the output pipe
-		// naturally backpressures them when the client has enough media.
-		cmd.hardwareLoad, cmd.hardwareDevice = spec.hardwareLoad(), spec.Accel.Device
-		cmd.hardwareRejectedParameters = func() bool { return safeHardwareParameterRetry(spec, stderr.String()) }
-		cmd.Background = !s.req.LiveInput && !s.req.Decision.EncodesVideo(s.req.Info)
-		proc, err := startHardwareCommand(r.Context(), s.m.runner, cmd)
+		proc, err := start(spec)
+		if errors.Is(err, errVAAPIUHDDecodeBusy) {
+			s.log.Info("Using software decode while the UHD decoder is busy")
+			spec.SoftwareDecode = true
+			proc, err = start(spec)
+		}
 		if finishTone != nil {
 			finishTone(proc)
 		}

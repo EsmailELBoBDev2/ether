@@ -1686,7 +1686,8 @@ func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mc := hubContainer()
-	if title, lookupErr := s.metadataTitle(ctx, pr, k); lookupErr == nil {
+	title, lookupErr := s.metadataTitle(ctx, pr, k)
+	if lookupErr == nil {
 		if sec, ok := s.sectionForTitle(ctx, title); ok {
 			mc.LibrarySectionID = model.Ptr(sec.ID)
 			mc.LibrarySectionTitle = sec.Title
@@ -1699,6 +1700,11 @@ func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
 			s.log.Debug("related hubs", "key", k, "err", err)
 		}
 		mc.Hub = s.renderHubs(ctx, pr, hubs, hubCtx{related: k})
+	}
+	if lookupErr == nil {
+		if hub := s.artistMusicVideoHub(ctx, pr, title, countParam(r, 12)); hub.Size > 0 {
+			mc.Hub = append(mc.Hub, hub)
+		}
 	}
 	mc.Size = len(mc.Hub)
 	s.write(w, r, mc)

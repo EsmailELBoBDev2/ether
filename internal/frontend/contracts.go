@@ -489,11 +489,16 @@ func (q ItemQuery) MatchesItemTypes(t Title) bool {
 	allows := func(name string) bool {
 		return !t.Key.IsPluginKey() || q.AllowsPluginTypeName(name, t.MediaClass)
 	}
+	matchesClip := func(name string) bool {
+		return !q.MediaBrowserTypes && name == "clip" && t.Key.IsPluginKey() &&
+			t.Type == core.TypeMovie && t.MediaClass == core.MediaClassVideo
+	}
 	if slices.Contains(q.ExcludedTypes, t.Type) && allows(string(t.Type)) {
 		return false
 	}
 	for _, excluded := range q.ExcludedTypes {
-		if t.MBItemType != "" && strings.EqualFold(string(excluded), t.MBItemType) && allows(string(excluded)) {
+		if matchesClip(string(excluded)) ||
+			t.MBItemType != "" && MatchesPluginMBType(string(excluded), t.MBItemType) && allows(string(excluded)) {
 			return false
 		}
 	}
@@ -506,17 +511,24 @@ func (q ItemQuery) MatchesItemTypes(t Title) bool {
 	// Plugin levels can also match Plex role names and declared MediaBrowser types.
 	for _, want := range q.Types {
 		name := string(want)
-		if allows(name) && (t.MediaRole != "" && strings.EqualFold(name, string(t.MediaRole)) ||
-			t.MBItemType != "" && strings.EqualFold(name, t.MBItemType)) {
+		if allows(name) && (matchesClip(name) || t.MediaRole != "" && strings.EqualFold(name, string(t.MediaRole)) ||
+			t.MBItemType != "" && MatchesPluginMBType(name, t.MBItemType)) {
 			return true
 		}
 	}
 	for _, kind := range q.UnservedTypes {
-		if allows(kind) && (strings.EqualFold(kind, string(t.Type)) || strings.EqualFold(kind, t.MBItemType)) {
+		if allows(kind) && (strings.EqualFold(kind, string(t.Type)) || MatchesPluginMBType(kind, t.MBItemType)) {
 			return true
 		}
 	}
 	return false
+}
+
+// MatchesPluginMBType keeps existing Video filters working for plugin levels
+// now published as MusicVideo.
+func MatchesPluginMBType(requested, projected string) bool {
+	return strings.EqualFold(requested, projected) ||
+		projected == "MusicVideo" && strings.EqualFold(requested, "Video")
 }
 
 type ItemQuery struct {

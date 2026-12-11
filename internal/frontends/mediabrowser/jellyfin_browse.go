@@ -819,7 +819,7 @@ func attachParentIdentity(m map[string]any, t frontend.Title) {
 	if seasonKey == 0 && t.Type == frontend.TypeEpisode {
 		seasonKey = t.Key.Parent()
 	}
-	if show == 0 && t.MBItemType == "Video" && t.ParentKey != 0 {
+	if show == 0 && (t.MBItemType == "Video" || t.MBItemType == "MusicVideo") && t.ParentKey != 0 {
 		m["ParentId"] = ids.RatingKeyGUID(t.ParentKey)
 		if t.ItemIndex > 0 {
 			m["IndexNumber"] = t.ItemIndex

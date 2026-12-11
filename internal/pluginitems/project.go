@@ -89,8 +89,12 @@ func resolveLevelPresentation(level string, decl plugins.MediaKindMeta, present 
 	if present.MediaBrowser != nil {
 		if len(present.MediaBrowser.ItemTypes) > 0 {
 			mbItemType = present.MediaBrowser.ItemTypes[level]
-		} else if res.Effective.MediaBrowser != nil {
-			mbItemType = res.Effective.MediaBrowser.ItemTypes[level]
+		}
+		if res.Effective.MediaBrowser != nil {
+			if effective := res.Effective.MediaBrowser.ItemTypes[level]; len(present.MediaBrowser.ItemTypes) == 0 ||
+				(effective == "MusicVideo" && (mbItemType == "" || mbItemType == "Video")) {
+				mbItemType = effective
+			}
 		}
 	}
 	return class, role, mbItemType
@@ -478,7 +482,7 @@ func projectMediaType(level string, decl plugins.MediaKindMeta, present core.Pre
 	}
 	if present.MediaBrowser != nil && len(present.MediaBrowser.ItemTypes) > 0 {
 		switch present.MediaBrowser.ItemTypes[level] {
-		case "Movie", "Video":
+		case "Movie", "Video", "MusicVideo":
 			return core.TypeMovie
 		case "Series":
 			return core.TypeShow

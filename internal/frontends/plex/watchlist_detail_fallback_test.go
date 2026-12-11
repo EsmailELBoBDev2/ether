@@ -2,7 +2,6 @@ package plex
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -95,7 +94,7 @@ func TestWatchlistDetailAndArtworkRemainReachableWhenAvailabilityGateClosed(t *t
 	if decision.Code != http.StatusOK || decodeJSON(t, decision)["generalDecisionText"] != msgNotAvailable {
 		t.Fatalf("watchlisted play failure = %d %s", decision.Code, decision.Body.String())
 	}
-	if reporter.key != wildwood.Key || !errors.Is(reporter.err, core.ErrNotAvailable) {
+	if reporter.key != wildwood.Key || reporter.err != core.ErrNotAvailable {
 		t.Fatalf("playback failure report = %d %v", reporter.key, reporter.err)
 	}
 

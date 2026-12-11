@@ -1122,6 +1122,11 @@ func (s *Server) notePartRefusal(r *http.Request, pr *Request, title *frontend.T
 }
 
 func (s *Server) reportPlaybackFailure(ctx context.Context, pr *Request, p *playRequest, title *frontend.Title, err error) {
+	// A broker wrapper around the bare availability error adds no owner
+	// detail. Preserve richer typed and wrapped failures for History.
+	if errors.Unwrap(err) == frontend.ErrNotAvailable {
+		err = frontend.ErrNotAvailable
+	}
 	if reporter, ok := s.playback().(frontend.PlaybackFailureReporter); ok {
 		reporter.ReportPlaybackFailure(ctx, pr.User, p.key, title, p.caps, err)
 	}

@@ -372,6 +372,10 @@ func (s *Server) addWatchlistTitles(ctx context.Context, pr *Request, titles, vi
 }
 
 func (s *Server) watchlistFutureTitle(ctx context.Context, pr *Request, key frontend.RatingKey) *frontend.Title {
+	d := s.discovery()
+	if d == nil || d.Watchlist == nil || pr == nil || pr.User == nil || pr.User.ID <= 0 {
+		return nil
+	}
 	source, ok := s.catalog().(frontend.StoredTitleLookup)
 	if !ok || key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindShow {
 		return nil

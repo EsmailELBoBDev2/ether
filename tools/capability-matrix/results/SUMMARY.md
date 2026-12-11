@@ -1,5 +1,22 @@
 # Physical-device playback results
 
+## Infuse Home Videos PlaybackInfo failure
+
+Infuse 8.5.12 sent `POST /jellyfin/Items/0000000000000001001ff973cafa800e/PlaybackInfo?userId=[redacted-viewer-id]`.
+The item ID is a Home Videos local-file rating key, returned as a Jellyfin
+`Video`. Infuse sent `MediaSourceId: "4514f85e"` in the body. Ether offered
+`4514f85e-1d90-4a1b-b3b7-057cb76cd202`. The shortened ID reached the unknown
+source response at `internal/frontends/mediabrowser/playback.go:528`. On the
+running lab build, replaying the shortened ID returned 404. Both the full
+dashed ID and its compact spelling returned 200.
+
+The original Profile 5 attempt logged effective Dolby Vision as off,
+then returned HTTP 409 from the static stream route. On lab revision
+`8083190c8`, a replay for the same Profile 5 item with the captured
+Infuse profile and iPad identity advertised direct play. An authenticated
+range read for the full source returned HTTP 206. The older on-device
+refusal remains unmeasured for decoder and display support.
+
 | Device | App | Result |
 | --- | --- | --- |
 | iPad Pro M1, iPadOS 27.2.1 | Infuse 8.5.12 | Infuse Pro rendered the AAC and AC3 H.264 MKVs, the HEVC HDR10 MP4, and the Dolby Vision 8.1 MP4 with original delivery. HDR/Dolby Vision display mode and audio rendering were unverified. Dolby Vision 5 MP4 was refused by Ether (HTTP 409). The free tier showed the Pro upgrade screen on the AAC MKV. |
@@ -18,5 +35,5 @@ subtitle rendering with the test track selected.
 For Infuse, publishing this corpus as Home Videos let the app browse the
 local personal-video entries over Jellyfin. The Movies presentation resulted
 in an empty folder in Infuse even though Ether's Items endpoint returned 46
-entries. The inspected Ether debug logs contained parsed profile fields and
-the delivery decision. The full PlaybackInfo request body was unavailable.
+entries. Ether's debug logs supplied the delivery decision. A scoped wire capture
+supplied the request's source ID and device profile.

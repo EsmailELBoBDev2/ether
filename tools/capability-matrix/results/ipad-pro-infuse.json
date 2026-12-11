@@ -182,7 +182,20 @@
       },
       "evidence": [
         "Infuse displayed HTTP 409 before frames rendered. Thread storage capability-evidence/ipad-infuse-dolby-vision-profile-5-in-mp4-a.png."
-      ]
+      ],
+      "serverReplay": {
+        "revision": "8083190c86f6fac2ff8035a46c97a1e464f3965e",
+        "deviceIdentity": "iPad",
+        "profileFrom": "Captured Infuse PlaybackInfo device profile in this file",
+        "playbackInfo": {
+          "shortSourceId": 404,
+          "fullCompactSourceId": 200,
+          "supportsDirectPlay": true,
+          "supportsTranscoding": false
+        },
+        "staticRangeWithFullMediaSourceId": 206,
+        "deviceDisplay": "unverified"
+      }
     }
   ]
 }

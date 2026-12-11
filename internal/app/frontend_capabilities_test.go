@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -31,6 +32,41 @@ func TestPlaybackFloorSparseAppleProfile(t *testing.T) {
 				t.Fatalf("explicit range refusal lost: %+v", got)
 			}
 		})
+	}
+}
+
+func TestInfuseCapturedProfileDirectPlaysDolbyVision5(t *testing.T) {
+	raw, err := os.ReadFile("../../tools/capability-matrix/results/ipad-pro-infuse.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capture struct {
+		Observations []struct {
+			Request struct {
+				DeviceProfile caps.DeviceProfile
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &capture); err != nil || len(capture.Observations) == 0 {
+		t.Fatalf("invalid Infuse capture: %v", err)
+	}
+	profile := capture.Observations[0].Request.DeviceProfile
+	client, err := (caps.Builder{}).Build(context.Background(), caps.DeviceInfo{
+		Protocol: "jellyfin", Product: "Infuse-Direct", Platform: "iPadOS", DeviceName: "iPad", Version: "8.5.12",
+	}, profile, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client = playbackFloor(client, nil)
+	client.DVProfiles = transcode.ClientPolicyFor(client).DolbyVisionProfiles
+	client.NoVideoTranscode = true
+	media := core.MediaInfo{Container: "mp4", Streams: []core.StreamInfo{
+		{Type: "video", Codec: "hevc", Width: 1920, Height: 1080, BitDepth: 10, DolbyVision: true, DolbyVisionProfile: 5},
+		{Type: "audio", Index: 1, Codec: "aac", Channels: 2},
+	}}
+	decision := transcode.Decide(media, client, core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1}, transcode.Policy{})
+	if decision.Kind != core.DecisionDirectPlay || !decision.VideoCopy || !decision.AudioCopy {
+		t.Fatalf("Infuse Profile 5 decision = %+v", decision)
 	}
 }
 

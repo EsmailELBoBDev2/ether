@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,12 +16,17 @@ import (
 
 type watchlistPlaybackReporter struct {
 	*fakePlayback
-	key core.RatingKey
-	err error
+	key     core.RatingKey
+	err     error
+	attempt error
 }
 
 func (r *watchlistPlaybackReporter) ReportPlaybackFailure(_ context.Context, _ *core.User, key core.RatingKey, _ *core.Title, _ core.ClientCaps, err error) {
 	r.key, r.err = key, err
+}
+
+func (r *watchlistPlaybackReporter) NotePlaybackAttempt(_ *core.User, _ *core.Title, _ core.ClientCaps, _ time.Time, err error) {
+	r.attempt = err
 }
 
 func TestWatchlistDetailAndArtworkRemainReachableWhenAvailabilityGateClosed(t *testing.T) {
@@ -104,6 +110,12 @@ func TestWatchlistDetailAndArtworkRemainReachableWhenAvailabilityGateClosed(t *t
 	}
 	if rec := f.get(t, "/library/metadata/"+upcoming.Key.String()+"/thumb/1"); rec.Code != http.StatusOK {
 		t.Fatalf("owner future watchlisted thumb = %d", rec.Code)
+	}
+
+	futureDecision := f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/"+upcoming.Key.String()+"&session=watchlist-future", jsonAccept...)
+	var unreleased *core.UnreleasedError
+	if futureDecision.Code != http.StatusOK || !errors.As(reporter.attempt, &unreleased) || !unreleased.Date.Equal(upcoming.Released) {
+		t.Fatalf("future watchlist attempt = %d %v, want the scheduled release date", futureDecision.Code, reporter.attempt)
 	}
 
 	// Friend does NOT have Wildwood on their Watchlist: stays hidden (404).

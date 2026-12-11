@@ -347,7 +347,8 @@ func (i *instance) extraPlayback(w http.ResponseWriter, r *http.Request, viewer 
 	return true
 }
 
-func abortCanceledExtra(r *http.Request) {
+// Let net/http close a cancelled media request without writing a failure.
+func abortCanceledStream(r *http.Request) {
 	if errors.Is(r.Context().Err(), context.Canceled) {
 		panic(http.ErrAbortHandler)
 	}
@@ -384,7 +385,7 @@ func (i *instance) serveExtra(w http.ResponseWriter, r *http.Request, viewer *fr
 		if err == nil {
 			return
 		}
-		abortCanceledExtra(r)
+		abortCanceledStream(r)
 		if !errors.Is(err, frontend.ErrNotAvailable) {
 			http.Error(w, "Playback unavailable", http.StatusServiceUnavailable)
 			return
@@ -401,7 +402,7 @@ func (i *instance) serveExtra(w http.ResponseWriter, r *http.Request, viewer *fr
 			}
 			return
 		}
-		abortCanceledExtra(r)
+		abortCanceledStream(r)
 		if !errors.Is(err, frontend.ErrNotAvailable) {
 			http.Error(w, "Playback unavailable", http.StatusServiceUnavailable)
 			return
@@ -409,7 +410,7 @@ func (i *instance) serveExtra(w http.ResponseWriter, r *http.Request, viewer *fr
 	}
 	_, rawURL, headers, err := i.host.ExtraStreams.Open(r.Context(), key)
 	if err != nil || !publicExtraURL(rawURL) {
-		abortCanceledExtra(r)
+		abortCanceledStream(r)
 		http.Error(w, "Playback unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -432,7 +433,7 @@ func (i *instance) serveExtra(w http.ResponseWriter, r *http.Request, viewer *fr
 	}
 	response, err := i.extraClient.Do(upstream)
 	if err != nil {
-		abortCanceledExtra(r)
+		abortCanceledStream(r)
 		http.Error(w, "Playback unavailable", http.StatusBadGateway)
 		return
 	}

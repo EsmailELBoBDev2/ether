@@ -292,7 +292,12 @@ func (i *instance) catchUpTimeline(w http.ResponseWriter, r *http.Request, v *fr
 	live := i.host.LiveTV
 	archive, ok := live.(frontend.LiveCatchUp)
 	if !ok || !i.catchUpSession(v, body.PlaySessionId, body.ItemId) {
-		http.NotFound(w, r)
+		if i.protocol == "jellyfin" {
+			// The airing's progress can outlive the archive stream.
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			http.NotFound(w, r)
+		}
 		return true
 	}
 	if stopped {

@@ -592,6 +592,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 	fullTimeline := format == frontend.StreamHLS
 	url, err := i.host.Sessions.StartStream(r.Context(), access, sessionID, frontend.StreamRequest{Format: format, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS})
 	if err != nil {
+		abortCanceledStream(r)
 		streamError(i.protocol, w, err, r.Header.Get("Accept-Language"))
 		return
 	}

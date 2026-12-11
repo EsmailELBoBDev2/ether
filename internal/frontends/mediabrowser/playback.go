@@ -1707,7 +1707,10 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 }
 
 func canonicalPlaySessionID(id string) string {
-	compact := strings.ReplaceAll(id, "-", "")
+	compact := id
+	if len(id) == 36 && id[8] == '-' && id[13] == '-' && id[18] == '-' && id[23] == '-' {
+		compact = strings.ReplaceAll(id, "-", "")
+	}
 	if len(compact) == 32 {
 		if _, err := hex.DecodeString(compact); err == nil {
 			return strings.ToLower(compact)

@@ -227,24 +227,23 @@ func mount(ctx context.Context, host frontend.Host, machineID string, protocol f
 }
 
 type instance struct {
-	protocol       frontend.Protocol
-	life           context.Context
-	cancel         context.CancelFunc
-	workMu         sync.Mutex
-	work           sync.WaitGroup
-	host           frontend.Host
-	info           PublicInfo
-	router         *route.Router
-	pages          *browseCache
-	itemJSON       itemJSONCache
-	bookFiles      bookFileCache
-	listed         listedParents
-	credits        playCredits
-	timelineMisses timelineMissLog
-	personal       personalIdentityCache
-	views          viewFactCache
-	extraClient    *http.Client
-	extraGrants    extraStreamGrants
+	protocol    frontend.Protocol
+	life        context.Context
+	cancel      context.CancelFunc
+	workMu      sync.Mutex
+	work        sync.WaitGroup
+	host        frontend.Host
+	info        PublicInfo
+	router      *route.Router
+	pages       *browseCache
+	itemJSON    itemJSONCache
+	bookFiles   bookFileCache
+	listed      listedParents
+	credits     playCredits
+	personal    personalIdentityCache
+	views       viewFactCache
+	extraClient *http.Client
+	extraGrants extraStreamGrants
 	// webClient installs and serves the official Jellyfin Web build. Nil on
 	// Emby and when the host supplies no clients directory.
 	webClient               *webclient.Installer
@@ -254,6 +253,7 @@ type instance struct {
 	// subtitleLists records whether the last item source sent to a viewer
 	// listed subtitle tracks (see subtitle_lists.go).
 	subtitleLists  subtitleListShown
+	timelineMisses timelineMissLog
 	findroidOffers findroidOffers
 	rokuSegments   rokuSegmentSources
 	// plays counts foreground play preparations; background saves wait for

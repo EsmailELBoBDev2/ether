@@ -73,7 +73,7 @@ func (s *Service) fileUnderCause(ctx context.Context, p payload, play Occurrence
 		}
 		s.Report(ctx, Occurrence{
 			attemptID: attempt,
-			Type: cause.typ, Subject: subject, At: at, Viewer: play.Viewer, Device: play.Device, Title: play.Title, Play: true,
+			Type:      cause.typ, Subject: subject, At: at, Viewer: play.Viewer, Device: play.Device, Title: play.Title, Play: true,
 			Text:      fmt.Sprintf("%s couldn't play %s on %s: %s", who, titleName(play.Title), device, cmp.Or(reason, "the source turned it away")),
 			Detail:    play.Detail,
 			Correlate: play.Correlate,

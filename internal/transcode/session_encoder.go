@@ -388,9 +388,9 @@ func (s *Session) PrimeOpening() {
 		if len(rungs) == 0 || (len(rungs) > 1 && !s.decision.EncodesVideo(s.info)) {
 			return
 		}
-		// Vela's HLS startup master advertises the lowest encode first.
+		opening := AdaptiveOpeningRung(rungs)
 		for track, rung := range s.rungs {
-			if rung.id == rungs[len(rungs)-1].ID {
+			if rung.id == opening {
 				s.wantTrack = track
 				break
 			}

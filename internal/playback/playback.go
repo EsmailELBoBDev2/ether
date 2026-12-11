@@ -1585,6 +1585,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 }
 
 func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, caps core.ClientCaps, prefer string, exact, deferSupersession bool, kind *core.KindInput, f *flight, reuseID string) (_ *session, prepareErr error) {
+	prepareAt := time.Now()
 	if telemetry.Enabled() {
 		spanCtx, span := telemetry.Start(ctx, telemetry.Interactive, "playback.prepare")
 		ctx = spanCtx
@@ -1704,6 +1705,10 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	if kind != nil {
 		g, err = m.openKindInitial(ctx, s, admit)
 	} else {
+		if caps.Protocol == "vela" && core.ExplicitPlay(ctx) {
+			log.DebugContext(ctx, "Vela Play source preparation ready to resolve",
+				"prepare_to_resolve_ms", openStart.Sub(prepareAt).Milliseconds())
+		}
 		g, err = m.selectInitial(ctx, s, profile, admit)
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {

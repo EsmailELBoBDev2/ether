@@ -1108,6 +1108,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if discStart && prepareExact && chosen != nil && chosen.DiscFormat != "" {
 			prepareCtx = core.WithExactReleaseChoice(prepareCtx, chosen.Release)
 		}
+		if req.Protocol == "vela" && req.Intent.ViewerPlay && !req.Intent.Queued && b.deps.Logger != nil {
+			b.deps.Logger.DebugContext(prepareCtx, "Vela Play admission ready for source preparation",
+				"title_key", req.Item, "admission_ms", b.deps.Now().Sub(requested).Milliseconds())
+		}
 		ps, err = b.prepareSurface(prepareCtx, playback, v, req.Item, req.Caps, release, prepareExact)
 		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && !req.Intent.KeepVersion && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
 			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))

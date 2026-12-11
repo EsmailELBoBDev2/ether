@@ -464,6 +464,28 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 	}
 }
 
+// AdaptiveOpeningRung picks a modest opening from the already capped ladder.
+// The master and encoder must agree even when the ladder has no 720p variant.
+func AdaptiveOpeningRung(rungs []core.HLSRung) string {
+	var lowest, opening core.HLSRung
+	for _, r := range rungs {
+		if r.Bandwidth <= 0 {
+			continue
+		}
+		if lowest.ID == "" || r.Bandwidth < lowest.Bandwidth {
+			lowest = r
+		}
+		if r.Height > 0 && r.Height <= 720 && (r.Height > opening.Height ||
+			r.Height == opening.Height && r.Bandwidth < opening.Bandwidth) {
+			opening = r
+		}
+	}
+	if opening.ID != "" {
+		return opening.ID
+	}
+	return lowest.ID
+}
+
 func adaptiveTracksMatch(d, base core.Decision) bool {
 	return d.Container == base.Container && d.AudioCodec == base.AudioCodec &&
 		d.AudioStream == base.AudioStream && d.AudioCopy == base.AudioCopy &&

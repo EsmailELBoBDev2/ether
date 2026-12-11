@@ -379,7 +379,7 @@ func (s *Service) prepareCachedUHDBackup(ctx context.Context, cands []candidate,
 	lead := cands[0]
 	if lead.rel.Protocol != core.ProtocolTorrent || lead.rel.Info.Height < 2160 ||
 		lead.verified || lead.rel.OpensOnDemand() || lead.keys.addonOrder > 0 ||
-		!playbackSearch(ctx) || core.IsSpeculative(ctx) || core.IsSpeculativeIndexerWork(ctx) ||
+		!playbackSearch(ctx) || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) ||
 		core.IsBackgroundCheck(ctx) || core.PlaybackAudioSearch(ctx) != nil ||
 		s.resolverCfg().OptimisticStart || s.usenetBackingOff() {
 		return

@@ -143,8 +143,10 @@ keep their direct-play primary. For an opted-in client, Ether also offers an
 `switch`, `prepare-fallback`, `tracks`, or server handoff. An offered adaptive
 path keeps `adaptive: true` with `readiness: "on-demand"` and no URL while
 another path is selected, or carries `adaptiveUnavailable: {reason, message}`
-when decisions already prevent a switching set. Use `switch` with its `pathId`
-to switch to Automatic.
+when decisions already prevent a switching set. When the adaptive path itself
+is unavailable, Ether omits it from `paths` while another path is selected.
+A later availability check can restore it as an on-demand option. Use
+`switch` with the offered `pathId` to switch to Automatic.
 
 `features.adaptiveHLS.serverHandoff` advertises Ether's automatic handoff.
 The playback plan, including plans in SSE events, carries

@@ -1,0 +1,37 @@
+{
+  "device": {"id": "ipad-pro", "model": "iPad13,8", "os": "iPadOS 27.2.1"},
+  "app": {"name": "Infuse", "version": "8.5.12", "build": "8.5.5851", "product": "Infuse-Direct"},
+  "protocol": "jellyfin",
+  "observations": [
+    {
+      "clip": "Audio - AAC.mkv",
+      "observedAt": "2026-12-10T19:58:15-05:00",
+      "state": "paywall",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "request": {
+        "method": "POST",
+        "route": "/Items/{id}/PlaybackInfo",
+        "deviceProfile": null,
+        "loggedProfile": {
+          "maxHeight": 0,
+          "heightDeclared": false,
+          "hdr10": false,
+          "dolbyVision": false
+        },
+        "responseStatus": 404
+      },
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Ether logged direct play after the PlaybackInfo response returned 404.",
+        "Infuse opened its player and displayed the Upgrade to Infuse PRO screen. Rendered frames and original audio were unverified."
+      ]
+    }
+  ]
+}

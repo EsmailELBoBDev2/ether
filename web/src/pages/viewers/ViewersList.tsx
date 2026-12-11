@@ -26,6 +26,7 @@ import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { isActiveViewer, isPlexSource, LifecycleBadges, lifecycleOf } from "./lifecycle";
 import { AddViewerDrawer } from "./ManageViewers";
 import { ImportPlexViewersDrawer } from "./ImportPlexViewersDrawer";
+import { SignInProviders } from "./sections/SignInProviders";
 import { SignInLockouts } from "./sections/SignInLockouts";
 import Admins from "./Administrators";
 import { WatchlistAlerts } from "./sections/WatchlistDefaults";
@@ -38,6 +39,7 @@ const TABS = localized(
   () =>
     [
       { key: "people", label: t("People") },
+      { key: "access", label: t("Access") },
       { key: "watchlists", label: t("Watchlists") },
       { key: "personal-touches", label: t("Personal touches") },
       { key: "security", label: t("Security") },
@@ -58,6 +60,7 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
     (item) =>
       !admins ||
       (item.key !== "security" &&
+        item.key !== "access" &&
         (item.key !== "admins" ||
           admins.role.fullAccess ||
           admins.role.permissions.includes("admins.manage"))),
@@ -128,6 +131,7 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
           />
         </>
       )}
+      {tab === "access" && !admins && <SignInProviders />}
       {tab === "watchlists" && <WatchlistAlerts />}
       {tab === "personal-touches" && (
         <ConfigSection

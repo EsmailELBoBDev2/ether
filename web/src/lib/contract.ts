@@ -478,7 +478,8 @@ export interface LookupResult {
 
 export type ViewerAccessStatus = "owner" | "active" | "imported" | "inactive";
 
-export type ViewerSource = "owner" | "local" | "invite" | "plex" | "plexHome" | "dlnaGuest";
+export type ViewerSource =
+  "owner" | "local" | "invite" | "plex" | "plexHome" | "dlnaGuest" | "signInProvider";
 
 /** What the owner may do with this viewer, and who manages the account. */
 export interface ViewerLifecycle {

@@ -794,6 +794,205 @@ function fixturePlugins(): Fixture[] {
   });
 
   return [
+    {
+      detail: {
+        id: "ether.ldap",
+        name: "LDAP and Active Directory",
+        version: "0.1.0",
+        kind: "integration",
+        summary: "Sign in with an existing directory account",
+        enabled: true,
+        verified: true,
+        shadow: false,
+        autoUpdate: false,
+        health: "ok",
+        capabilities: ["sign_in"],
+        sourceKind: "pkg",
+        installedAt: 1762000000,
+        manifest: {
+          id: "ether.ldap",
+          name: "LDAP and Active Directory",
+          version: "0.1.0",
+          description: "Sign in to Ether with an existing directory account.",
+          ether: {
+            protocol: 1,
+            kind: "integration",
+            summary: "Sign in with an existing directory account",
+            author: {
+              name: "Ether",
+            },
+            license: "MIT",
+            runtime: {
+              kind: "remote",
+            },
+            sidecar: {
+              command: "ether-plugin-ldap",
+            },
+            capabilities: ["sign_in"],
+            permissions: {
+              secrets: ["bindPassword"],
+            },
+          },
+        },
+        permissions: {
+          lines: ["Stores a directory search password"],
+          declared: {
+            secrets: ["bindPassword"],
+          },
+          grants: {},
+          needsViewers: false,
+          needsFolders: false,
+        },
+        healthDetail: {
+          status: "ok",
+          restarts: 0,
+          slow: 0,
+          drops: 0,
+          egressBytes: 0,
+        },
+        privacy: {
+          declaredHosts: [],
+          observedHosts: {},
+        },
+        impact: {
+          calls: 2,
+          errors: 0,
+          p50Ms: 42,
+          p95Ms: 56,
+          egressBytes: 0,
+          kvBytes: 0,
+          slow: 0,
+          eventDrops: 0,
+          restarts: 0,
+        },
+      },
+      settings: {
+        directory: "ad",
+        servers: "ldaps://directory.example.net",
+        userBase: "DC=example,DC=net",
+        groupBase: "OU=Groups,DC=example,DC=net",
+        bindDN: "CN=Ether Search,OU=Services,DC=example,DC=net",
+        bindPassword: "••••",
+        startTLS: true,
+        nestedGroups: true,
+        timeoutSeconds: 4,
+      },
+      schema: {
+        type: "object",
+        properties: {
+          servers: {
+            type: "string",
+            title: "Directory addresses",
+            description: "Enter one or more ldap:// or ldaps:// addresses, separated by commas.",
+          },
+          directory: {
+            type: "string",
+            title: "Directory type",
+            default: "ldap",
+            enum: ["ldap", "ad", "freeipa"],
+            kind: "select",
+            options: [
+              {
+                value: "ldap",
+                label: "OpenLDAP or LLDAP",
+              },
+              {
+                value: "ad",
+                label: "Active Directory",
+              },
+              {
+                value: "freeipa",
+                label: "FreeIPA",
+              },
+            ],
+          },
+          startTLS: {
+            type: "boolean",
+            title: "Encrypt ldap:// connections",
+            default: true,
+            description: "Uses StartTLS. Addresses that start with ldaps:// are always encrypted.",
+          },
+          caCertificate: {
+            type: "string",
+            title: "Trusted certificate",
+            description: "Paste the directory certificate authority in PEM format.",
+          },
+          skipVerify: {
+            type: "boolean",
+            title: "Skip certificate checks",
+            default: false,
+            description: "Allows a connection even if the server certificate cannot be verified.",
+          },
+          bindDN: {
+            type: "string",
+            title: "Directory search account",
+            description:
+              "Enter the full account name used to search the directory. Leave blank for anonymous searches.",
+          },
+          bindPassword: {
+            type: "string",
+            title: "Directory search password",
+            format: "password",
+            writeOnly: true,
+            kind: "secret",
+          },
+          userBase: {
+            type: "string",
+            title: "Where to find accounts",
+            description: "Enter the part of the directory that contains the accounts.",
+          },
+          userFilter: {
+            type: "string",
+            title: "Account search filter",
+            description:
+              "Leave blank for the directory default. Use {username} where the sign-in name belongs.",
+          },
+          groupBase: {
+            type: "string",
+            title: "Where to find groups",
+            description: "Leave blank to use the same part of the directory as accounts.",
+          },
+          groupFilter: {
+            type: "string",
+            title: "Group search filter",
+            description: "Leave blank to find standard directory groups.",
+          },
+          nestedGroups: {
+            type: "boolean",
+            title: "Include parent groups",
+            default: true,
+          },
+          idAttribute: {
+            type: "string",
+            title: "Permanent account ID field",
+            description:
+              "Leave blank for objectGUID, ipaUniqueID, or entryUUID, depending on the directory type.",
+          },
+          nameAttribute: {
+            type: "string",
+            title: "Display name field",
+            default: "displayName",
+          },
+          emailAttribute: {
+            type: "string",
+            title: "Email field",
+            default: "mail",
+          },
+          timeoutSeconds: {
+            type: "number",
+            title: "Connection timeout in seconds",
+            default: 4,
+            minimum: 1,
+            maximum: 15,
+          },
+        },
+      },
+      descriptors: [],
+      journal: [],
+      shadowJournal: [],
+      logs: [],
+      calls: [],
+    },
     streamAddon,
     easynews,
     animeTosho,

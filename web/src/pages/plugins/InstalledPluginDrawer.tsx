@@ -26,7 +26,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { IntegrationPanel } from "../../components/IntegrationPanel";
 import { ErrorPanel, LoadingRows, MutationError } from "../../components/feedback";
@@ -784,6 +784,14 @@ export function InstalledPluginDrawer({
                   void reloadCalls();
                 }}
               />{" "}
+              {detail.capabilities?.includes("sign_in") && (
+                <Link
+                  to="/viewers/access"
+                  className="text-sm font-medium text-accent hover:underline"
+                >
+                  {t("Manage group access")}
+                </Link>
+              )}
               <PluginSetup
                 detail={detail}
                 drawerFooter={inline ? undefined : { target: setupFooter, onClose }}

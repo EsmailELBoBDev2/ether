@@ -42,6 +42,7 @@ const SOURCE_LABELS: Record<ViewerSource, string> = localized(() => ({
   plex: t("Plex"),
   plexHome: t("Plex Home"),
   dlnaGuest: t("Living-room guest"),
+  signInProvider: t("Sign-in provider"),
 }));
 
 function sourceLabel(source: ViewerSource): string {

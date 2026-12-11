@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 	sdk "github.com/braedonsaunders/ether/sdk/go"
 )
 
@@ -188,7 +189,7 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 	}
 	defer tx.Rollback()
 	// Serialize account creation, membership and policy changes across nodes.
-	if _, err = tx.ExecContext(ctx, `UPDATE auth_membership_epoch SET epoch=epoch WHERE id=1`); err != nil {
+	if err = store.LockKey(ctx, store.DialectOf(db), tx, "sign-in:"+key+":"+account.ExternalID); err != nil {
 		return 0, 0, err
 	}
 	var viewer, link int64
@@ -199,7 +200,7 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 	}
 	if rule.ViewerID != 0 {
 		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=? AND is_owner=0 AND origin NOT IN ('sign_in','dlna_guest'))`, rule.ViewerID).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=? AND is_owner=0 AND plex_id IS NULL AND origin NOT IN ('sign_in','dlna_guest'))`, rule.ViewerID).Scan(&exists); err != nil {
 			return 0, 0, err
 		}
 		if !exists {
@@ -233,6 +234,9 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 			return 0, 0, err
 		}
 		if _, err = tx.ExecContext(ctx, `DELETE FROM admin_members WHERE user_id=?`, viewer); err != nil {
+			return 0, 0, err
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM identity_quickconnect WHERE viewer_id=?`, viewer); err != nil {
 			return 0, 0, err
 		}
 		revoked, err = revokeGrants(ctx, tx, viewer, "1=1", "1=1")
@@ -275,6 +279,11 @@ func applyProviderAccess(ctx context.Context, tx *sql.Tx, viewer, link int64, ru
 	if _, err := tx.ExecContext(ctx, `INSERT INTO safety_policies(user_id,policy)
 		VALUES(?,COALESCE((SELECT policy FROM safety_policies WHERE user_id=?),'{}'))
 		ON CONFLICT(user_id) DO UPDATE SET policy=excluded.policy WHERE safety_policies.policy<>excluded.policy`, viewer, rule.ViewerID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_policies(user_id,data)
+		VALUES(?,COALESCE((SELECT data FROM livetv_policies WHERE user_id=?),'{}'))
+		ON CONFLICT(user_id) DO UPDATE SET data=excluded.data WHERE livetv_policies.data<>excluded.data`, viewer, rule.ViewerID); err != nil {
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE identity_links SET verified_at=?,display=? WHERE id=?`, now, account.DisplayName, link); err != nil {

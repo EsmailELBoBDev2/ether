@@ -519,10 +519,10 @@ func (s *Server) playlist(ctx context.Context, u *frontend.User, k frontend.Rati
 }
 
 func (s *Server) playlistMetadata(ctx context.Context, pl *frontend.Playlist, omitState ...bool) model.Metadata {
-	return s.playlistMetadataOfType(ctx, pl, s.playlistType(ctx, pl), omitState...)
+	return s.playlistMetadataOfType(ctx, pl, s.playlistType(ctx, pl), s.playlistRuntimeRows(ctx, pl.Items), omitState...)
 }
 
-func (s *Server) playlistMetadataOfType(ctx context.Context, pl *frontend.Playlist, playlistType string, omitState ...bool) model.Metadata {
+func (s *Server) playlistMetadataOfType(ctx context.Context, pl *frontend.Playlist, playlistType string, known map[frontend.RatingKey]frontend.Title, omitState ...bool) model.Metadata {
 	rk := pl.Key.String()
 	count := len(pl.Items)
 	if pl.SmartURI != "" {
@@ -563,35 +563,62 @@ func (s *Server) playlistMetadataOfType(ctx context.Context, pl *frontend.Playli
 	if pl.Smart {
 		m.Icon = "playlist://image.smart"
 	}
-	m.Duration = s.playlistDuration(pl.Items)
+	m.Duration = s.playlistDurationFromRows(pl.Items, known)
 	if len(omitState) > 0 && !omitState[0] {
 		s.applyListWatch(ctx, &m, pl.Key)
 	}
 	return m
 }
 
-// playlistDuration is the total runtime PMS reports on a playlist, from
-// the title-detail cache without blocking: it is omitted (0) until every
-// item's runtime is known, and unknown items are fetched in the background.
+// playlistRuntimeRows loads persisted runtimes in batches for the requested
+// membership. Missing runtimes are never fetched from a provider here.
+func (s *Server) playlistRuntimeRows(ctx context.Context, keys []frontend.RatingKey) map[frontend.RatingKey]frontend.Title {
+	cat, ok := s.catalog().(playlistTitleRowsCatalog)
+	if !ok || len(keys) == 0 {
+		return nil
+	}
+	pr := FromContext(ctx)
+	var storedKeys []frontend.RatingKey
+	for _, key := range keys {
+		if !s.isExpKindKey(key) {
+			storedKeys = append(storedKeys, key)
+		}
+	}
+	rows, _ := cat.PlaylistTitleRows(frontend.WithCatalogViewer(ctx, pr.User), storedKeys, 0)
+	return rows
+}
+
+func (s *Server) playlistDurationFromRows(items []frontend.RatingKey, known map[frontend.RatingKey]frontend.Title) int64 {
+	if len(known) == 0 {
+		return s.playlistDuration(items)
+	}
+	var seconds int64
+	var missing []frontend.RatingKey
+	for _, key := range items {
+		if runtime := known[key].Runtime; runtime > 0 {
+			seconds += runtime.Milliseconds() / 1000
+		} else {
+			missing = append(missing, key)
+		}
+	}
+	return seconds*1000 + s.playlistDuration(missing)
+}
+
+// playlistDuration sums the runtimes already in the title-detail cache.
 func (s *Server) playlistDuration(items []frontend.RatingKey) int64 {
 	titles := s.titleDetails()
 	if titles == nil {
 		return 0
 	}
 	var seconds int64
-	known := true
 	for _, key := range items {
 		title := titles.get(key)
 		if title == nil || title.Runtime <= 0 {
-			known = false
 			continue
 		}
 		// PMS truncates each member before summing; truncating the total
 		// instead incorrectly carries fractional seconds between members.
 		seconds += title.Runtime.Milliseconds() / 1000
-	}
-	if !known {
-		return 0
 	}
 	return seconds * 1000
 }
@@ -669,7 +696,7 @@ func (s *Server) handlePlaylistCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notifyPlaylistLifecycle(pl, true)
-	mc := &model.MediaContainer{Size: 1, Metadata: []model.Metadata{s.playlistMetadataOfType(ctx, pl, playlistType, true)}}
+	mc := &model.MediaContainer{Size: 1, Metadata: []model.Metadata{s.playlistMetadataOfType(ctx, pl, playlistType, s.playlistRuntimeRows(ctx, pl.Items), true)}}
 	s.write(w, r, mc)
 }
 

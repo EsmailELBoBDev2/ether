@@ -1087,6 +1087,7 @@ func (s *Server) playlistsHubProjection(ctx context.Context, pr *Request, count 
 		return model.Hub{}, frontend.Row{}, false
 	}
 	owned := pls[:0:0]
+	var memberKeys []frontend.RatingKey
 	plKeys := make([]frontend.RatingKey, 0, len(pls))
 	for _, pl := range pls {
 		if pl.UserID != pr.User.ID {
@@ -1094,15 +1095,17 @@ func (s *Server) playlistsHubProjection(ctx context.Context, pr *Request, count 
 		}
 		owned = append(owned, pl)
 		plKeys = append(plKeys, pl.Key)
+		memberKeys = append(memberKeys, pl.Items...)
 	}
 	var states map[frontend.RatingKey]frontend.WatchStatus
 	if s.state() != nil && len(plKeys) > 0 {
 		states, _ = s.state().GetMany(ctx, pr.User.ID, plKeys)
 	}
+	known := s.playlistRuntimeRows(ctx, memberKeys)
 	meta := make(map[frontend.RatingKey]model.Metadata, len(owned))
 	for i := range owned {
 		st, hasState := states[owned[i].Key]
-		meta[owned[i].Key] = s.playlistListingMetadataWithState(ctx, &owned[i], s.playlistType(ctx, &owned[i]), st, hasState)
+		meta[owned[i].Key] = s.playlistListingMetadataWithState(ctx, &owned[i], s.playlistType(ctx, &owned[i]), st, hasState, known)
 	}
 	pls = owned
 	sort.SliceStable(pls, func(i, j int) bool { return meta[pls[i].Key].LastViewedAt > meta[pls[j].Key].LastViewedAt })

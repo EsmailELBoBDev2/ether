@@ -114,7 +114,7 @@ func (a *App) buildDiscovery() {
 				}
 			}
 			if a.personalize != nil {
-				a.personalize.InvalidateViewerOwnerRows(userID)
+				a.personalize.InvalidateOwnerRows()
 			}
 		},
 	})

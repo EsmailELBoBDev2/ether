@@ -1559,13 +1559,7 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 				return cmp.Compare(a.Bandwidth, b.Bandwidth)
 			})
 		case start == "opening" && s.adaptiveHLS && len(rungs) > 1:
-			opening := transcode.AdaptiveOpeningRung(rungs)
-			if idx := slices.IndexFunc(rungs, func(rung core.HLSRung) bool { return rung.ID == opening }); idx > 0 {
-				rungs = slices.Clone(rungs)
-				rung := rungs[idx]
-				copy(rungs[1:idx+1], rungs[:idx])
-				rungs[0] = rung
-			}
+			rungs = transcode.AdaptiveOpeningRungs(rungs)
 		}
 	}
 	if len(rungs) == 1 && rungs[0].ID == "base" && rungs[0].DynamicRange == "dv" {

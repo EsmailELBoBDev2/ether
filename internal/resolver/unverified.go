@@ -62,6 +62,20 @@ func manualHealthFallback(ctx context.Context) bool {
 	return ctx.Value(manualHealthFallbackKey{}) != nil
 }
 
+// A concrete Play no longer needs a verdict to choose between releases.
+// Owner pins and known failures keep their existing stricter retry rules.
+func (s *Service) deferFixedUsenetHealth(ctx context.Context, req core.ResolveRequest, pin *Pin, rel core.Release) bool {
+	return s.health != nil && pin == nil && req.PreferredOnly && !core.AutomaticVersion(ctx) && core.ExplicitPlay(ctx) &&
+		!core.DiscNavigation(ctx) && req.Client.BroadcastBitrateKbps == 0 && s.canStartUsenetBeforeFullHealth(ctx, rel)
+}
+
+func (s *Service) canStartUsenetBeforeFullHealth(ctx context.Context, rel core.Release) bool {
+	return !channelAvailabilityCheck(ctx) && playbackSearch(ctx) &&
+		core.PlaybackAudioSearch(ctx) == nil && protocolOf(rel) == core.ProtocolUsenet &&
+		vault.KeyOf(rel) == "" && !rel.OpensOnDemand() && !rel.GrantedLocalFile() &&
+		!s.isBadRelease(rel) && !s.recentlyFailedRelease(rel) && !s.usenetVerdictRejected(rel, nil)
+}
+
 func (s *Service) usenetVerdictRejected(rel core.Release, payload []byte) bool {
 	if s.usenetVerdicts == nil || protocolOf(rel) != core.ProtocolUsenet {
 		return false
@@ -95,11 +109,7 @@ func (s *Service) explicitPickHealthMode(ctx context.Context, rcfg config.Resolv
 		}
 		return explicitHealthSync
 	}
-	if rcfg.OptimisticStart && !channelAvailabilityCheck(ctx) &&
-		playbackSearch(ctx) && core.PlaybackAudioSearch(ctx) == nil &&
-		protocolOf(rel) == core.ProtocolUsenet &&
-		vault.KeyOf(rel) == "" && !rel.OpensOnDemand() && !rel.GrantedLocalFile() &&
-		!s.isBadRelease(rel) && !s.recentlyFailedRelease(rel) && !s.usenetVerdictRejected(rel, nil) {
+	if rcfg.OptimisticStart && s.canStartUsenetBeforeFullHealth(ctx, rel) {
 		return explicitHealthOptimistic
 	}
 	if manualHealthFallback(ctx) {

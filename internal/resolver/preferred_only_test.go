@@ -124,6 +124,10 @@ func TestExplicitPickHealthMode(t *testing.T) {
 			t.Fatalf("preferred-only alternates = %+v, want none", res.Alternates)
 		}
 
+		if !res.DeferredPlaybackHealth || res.HealthVerified {
+			t.Fatalf("expected playback to confirm the opening before full health: %+v", res)
+		}
+		svc.CheckDeferredPlaybackHealth(res) // playback calls this after opening
 		<-h.entered
 		close(h.release)
 		svc.bgWG.Wait()
@@ -235,11 +239,11 @@ func TestExplicitPickHealthMode(t *testing.T) {
 		}
 	})
 
-	t.Run("inconclusive fallback when optimisticStart is off", func(t *testing.T) {
+	t.Run("fixed Play defers full health even when optimisticStart is off", func(t *testing.T) {
 		cfg := testCfg()
 		cfg.Resolver.OptimisticStart = false
-		h := timeoutHealth(map[string]error{"sd720": context.DeadlineExceeded})
-		svc := New(&fakeIndexer{releases: movieReleases()}, h, nil, cfg, Options{})
+		var checks atomic.Int64
+		svc := New(&fakeIndexer{releases: movieReleases()}, fakeHealth{checks: &checks}, nil, cfg, Options{})
 		defer svc.Close()
 
 		res, err := svc.Resolve(core.WithExplicitPlay(t.Context()), core.ResolveRequest{
@@ -251,6 +255,19 @@ func TestExplicitPickHealthMode(t *testing.T) {
 		if err != nil || res == nil {
 			t.Fatalf("inconclusive explicit pick = %+v, %v", res, err)
 		}
-		assertUnverifiedPlay(t, svc, res, "sd720")
+		if !res.DeferredPlaybackHealth || res.HealthVerified || checks.Load() != 0 {
+			t.Fatalf("fixed Play = %+v, checks = %d", res, checks.Load())
+		}
+	})
+
+	t.Run("ranked Play still rejects an unhealthy lead", func(t *testing.T) {
+		cfg := testCfg()
+		cfg.Resolver.OptimisticStart = false
+		svc := New(&fakeIndexer{releases: continuationReleases(2)}, fakeHealth{unhealthy: map[string]bool{"source00": true}}, nil, cfg, Options{})
+		defer svc.Close()
+		res, err := svc.Resolve(core.WithExplicitPlay(t.Context()), core.ResolveRequest{Title: matrixTitle(), Client: webCaps()})
+		if err != nil || res == nil || res.Release.ID != "source01" || !res.HealthVerified || res.DeferredPlaybackHealth {
+			t.Fatalf("ranked Play = %+v, %v", res, err)
+		}
 	})
 }

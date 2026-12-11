@@ -371,7 +371,7 @@ var catalog = map[string]spec{
 		alreadyDone: []template{doneOtherProviders},
 		fixes:       []fixSpec{link(fixProviderSettings, providerHref)},
 	},
-	TypeProviderSaturated: {severity: Info, quiet: 6 * time.Hour,
+	TypeProviderSaturated: {severity: Warning, quiet: 6 * time.Hour,
 		headline:    fixed(def("provider.saturated.headline", "{name} ran out of connections")),
 		summary:     withFact(saturatedSummary, saturatedSummaryBare, "max", "max"),
 		alreadyDone: []template{def("provider.saturated.done.shared", "Shared the connections between the streams that needed them")},
@@ -664,10 +664,16 @@ func (s *Service) fixesFor(r *record) []Fix {
 		case providerHref:
 			href = "/sources/usenet"
 			if strings.Contains(strings.ToLower(r.Facts["kind"]), "debrid") {
-				href = "/sources/debrid"
+				href = "/sources/debrid?provider=" + url.QueryEscape(r.Subject.ID)
 			}
 		case flowHref:
 			href = "/flows/" + url.PathEscape(r.Subject.ID)
+		}
+		if r.Type == TypeDebridFailed && href == "/sources/debrid" {
+			href += "?provider=" + url.QueryEscape(r.Subject.ID)
+		}
+		if r.Type == TypePluginHealth && href == "/plugins" {
+			href += "?plugin=" + url.QueryEscape(r.Subject.ID)
 		}
 		out = append(out, Fix{Line: f.label.with().line(), Href: href, Kind: "link"})
 	}

@@ -89,6 +89,9 @@ type ProviderConnectionsSaturatedPayload struct {
 	MaxConnections    int    `json:"maxConnections" event:"label=Max connections;example=20"`
 	WaitingReaders    int    `json:"waitingReaders" event:"label=Waiting readers;example=4"`
 	PlaybackWaitMS    int64  `json:"playbackWaitMs,omitempty" event:"label=Play wait;duration_ms;unit=ms"`
+	TitleName         string `json:"titleName,omitempty" event:"label=Title name"`
+	ViewerName        string `json:"viewerName,omitempty" event:"label=Viewer name"`
+	DeviceName        string `json:"deviceName,omitempty" event:"label=Device name"`
 }
 
 // RegisterProviderSchemas registers all built-in provider event schemas.

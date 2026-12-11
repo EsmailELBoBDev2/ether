@@ -251,6 +251,16 @@ var rules = map[string]rule{
 		o := Occurrence{Type: TypeProviderSaturated, Subject: s, Play: true, Detail: detail,
 			attemptID: "provider-wait:" + s.ID + ":" + ev.Correlation.PlayID,
 			Facts:     map[string]string{"max": p.str("maxConnections")}, Correlate: []string{s.Name, ev.Correlation.PlayID}}
+		if ev.Correlation.TitleID != "" {
+			o.Title = &TitleRef{Key: ev.Correlation.TitleID, Title: cmp.Or(p.str("titleName"), ev.Correlation.TitleID)}
+		}
+		if ev.Correlation.ViewerID != 0 {
+			id := strconv.FormatInt(ev.Correlation.ViewerID, 10)
+			o.Viewer = &Ref{ID: id, Name: cmp.Or(p.str("viewerName"), "Viewer "+id)}
+		}
+		if ev.Correlation.DeviceID != "" {
+			o.Device = &Ref{ID: ev.Correlation.DeviceID, Name: cmp.Or(p.str("deviceName"), "A device")}
+		}
 		o.Text = fmt.Sprintf("A Play waited %s seconds for a connection to %s", trimFloat(strconv.FormatFloat(p.num("playbackWaitMs")/1000, 'f', 2, 64)), s.Name)
 		return o, true
 	}},
@@ -308,6 +318,9 @@ var rules = map[string]rule{
 		return o, true
 	}},
 	events.EventPluginHealthDegraded: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+		if p.num("consecutiveFailures") < 2 && p.str("status") != "disabled" {
+			return Occurrence{}, false
+		}
 		s := pluginSubject(p)
 		o := Occurrence{Type: TypePluginHealth, Subject: s, Detail: p.detail("status", "restarts", "consecutiveFailures", "lastError"), Facts: map[string]string{"unhealthy": "true"}, Correlate: []string{s.ID, s.Name}}
 		o.Text = fmt.Sprintf("%s stopped working properly", s.Name)
@@ -320,6 +333,9 @@ var rules = map[string]rule{
 		return o, true
 	}},
 	events.EventSystemBackupFailed: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+		if p.str("kind") != "manual" && p.num("consecutiveFailures") < 2 {
+			return Occurrence{}, false
+		}
 		s := Subject{Kind: "backup", ID: "backup", Name: "Backups"}
 		o := Occurrence{Type: TypeBackupFailed, Subject: s, Detail: p.detail("kind", "error", "consecutiveFailures"), Correlate: []string{"backup"}}
 		o.Text = "A backup couldn't be made"

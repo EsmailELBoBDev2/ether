@@ -96,16 +96,28 @@ func (s *Service) reportPlayFailure(ctx context.Context, p payload, play Occurre
 	s.Report(ctx, play)
 }
 
-func (s *Service) ObserveSuccessfulPlay(viewer *Ref, title *TitleRef, picturedAt time.Time) {
-	if s == nil || viewer == nil || title == nil || picturedAt.IsZero() {
+func (s *Service) ObserveSuccessfulPlay(ctx context.Context, device Ref, viewer *Ref, title *TitleRef, picturedAt time.Time) {
+	if s == nil || s.db == nil || viewer == nil || title == nil || picturedAt.IsZero() {
 		return
 	}
+	var candidates []Occurrence
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for group, play := range s.playFailures {
-		if play.Type == TypePlaybackNeverStarted && play.Title != nil && play.Viewer != nil &&
+		if play.Type == TypePlaybackNeverStarted && play.Title != nil && play.Viewer != nil && play.Device != nil && play.Device.ID == device.ID &&
 			play.Title.Key == title.Key && play.Viewer.ID == viewer.ID && !play.At.After(picturedAt) {
 			delete(s.playFailures, group)
+			candidates = append(candidates, play)
+		}
+	}
+	s.mu.Unlock()
+	for _, play := range candidates {
+		row := s.db.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? ORDER BY last_seen DESC LIMIT 1`, play.Type, play.Subject.ID, StatusOpen)
+		r, err := scanRecord(row)
+		if err != nil || picturedAt.Before(r.LastSeen) || len(r.Affected.Devices) != 1 || len(r.Affected.Viewers) != 1 || len(r.Affected.Titles) != 1 {
+			continue
+		}
+		if r.Affected.Devices[0].ID == device.ID && r.Affected.Viewers[0].ID == viewer.ID && r.Affected.Titles[0].Key == title.Key {
+			s.recover(ctx, Recovery{r.Type, r.Subject.ID, "The same viewer started this title on the same device"}, picturedAt)
 		}
 	}
 }

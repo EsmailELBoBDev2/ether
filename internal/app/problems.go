@@ -27,7 +27,8 @@ type problemsRuntime struct {
 	pending atomic.Bool
 	// heartbeatFailing avoids touching the database every minute while
 	// the uptime heartbeat is healthy.
-	heartbeatFailing atomic.Bool
+	heartbeatFailing  atomic.Bool
+	heartbeatFailures atomic.Uint32
 }
 
 // problemsService returns the Problems service, built on first use. The
@@ -119,7 +120,7 @@ func (a *App) observeProblemStart(ev playback.Event) {
 	// The detector writes to the database; keep that off the playback path.
 	a.background.start(func(ctx context.Context) {
 		svc := a.problemsService()
-		svc.ObserveSuccessfulPlay(viewer, title, p.Experience.PicturedAt)
+		svc.ObserveSuccessfulPlay(ctx, device, viewer, title, p.Experience.PicturedAt)
 		if took >= problems.SlowStart {
 			svc.ObserveStart(ctx, device, viewer, title, took, at)
 		}
@@ -222,11 +223,15 @@ func (a *App) observeHeartbeat(ctx context.Context, err error) {
 		return
 	}
 	if err != nil {
+		if a.problemsRT.heartbeatFailures.Add(1) < 2 {
+			return
+		}
 		a.problemsRT.heartbeatFailing.Store(true)
 		svc.Report(ctx, problems.Occurrence{Type: problems.TypeHeartbeat, Subject: problems.Subject{Kind: "server", ID: "heartbeat", Name: "Uptime heartbeat"},
 			Text: "A heartbeat ping didn't get through", Detail: map[string]string{"error": err.Error()}})
 		return
 	}
+	a.problemsRT.heartbeatFailures.Store(0)
 	if a.problemsRT.heartbeatFailing.CompareAndSwap(true, false) {
 		svc.Recover(ctx, problems.TypeHeartbeat, "heartbeat", "A heartbeat ping got through again")
 	}

@@ -127,6 +127,7 @@ type record struct {
 	Severity     string
 	Status       string
 	storedStatus string
+	storedLast   int64
 	Headline     string
 	Occurrences  int
 	FirstSeen    time.Time
@@ -178,6 +179,7 @@ func scanRecord(row scanner) (*record, error) {
 	}
 	r.FirstSeen, r.LastSeen = time.UnixMilli(first).UTC(), time.UnixMilli(last).UTC()
 	r.storedStatus = r.Status
+	r.storedLast = last
 	if resolved > 0 {
 		r.ResolvedAt = time.UnixMilli(resolved).UTC()
 	}
@@ -239,9 +241,9 @@ func (s *Service) insert(ctx context.Context, tx *sql.Tx, r *record) error {
 func (s *Service) update(ctx context.Context, tx *sql.Tx, r *record) error {
 	affected, _ := json.Marshal(r.Affected)
 	facts, _ := json.Marshal(r.Facts)
-	result, err := tx.ExecContext(ctx, `UPDATE problems SET type=?,came_back=?,subject_name=?,severity=?,status=?,headline=?,occurrences=?,first_seen=?,last_seen=?,resolved_at=?,resolved_by=?,affected=?,facts=?,log_lines=? WHERE id=? AND status=?`,
+	result, err := tx.ExecContext(ctx, `UPDATE problems SET type=?,came_back=?,subject_name=?,severity=?,status=?,headline=?,occurrences=?,first_seen=?,last_seen=?,resolved_at=?,resolved_by=?,affected=?,facts=?,log_lines=? WHERE id=? AND status=? AND last_seen=?`,
 		r.Type, r.CameBack, r.Subject.Name, r.Severity, r.Status, r.Headline, r.Occurrences, r.FirstSeen.UnixMilli(), r.LastSeen.UnixMilli(), unixMilli(r.ResolvedAt), r.ResolvedBy,
-		string(affected), string(facts), r.LogLines, r.ID, r.storedStatus)
+		string(affected), string(facts), r.LogLines, r.ID, r.storedStatus, r.storedLast)
 	if err != nil {
 		return err
 	}

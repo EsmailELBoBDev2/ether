@@ -7,10 +7,13 @@ type playbackRequestTraceKey struct{}
 type playbackReadKey struct{}
 
 type PlaybackRead struct {
-	PlayID   string
-	TitleKey string
-	ViewerID int64
-	DeviceID string
+	PlayID     string
+	TitleKey   string
+	TitleName  string
+	ViewerID   int64
+	ViewerName string
+	DeviceID   string
+	DeviceName string
 }
 
 func WithPlaybackRead(ctx context.Context, read PlaybackRead) context.Context {

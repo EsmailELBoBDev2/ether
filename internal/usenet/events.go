@@ -108,6 +108,7 @@ func (p *pool) wireEvents() {
 		_ = bus.PublishTyped(events.EventProviderConnectionsSaturated, events.ProviderConnectionsSaturatedPayload{
 			ProviderID: provID, ProviderName: provName, ActiveConnections: active, MaxConnections: maxConns,
 			WaitingReaders: waiting, PlaybackWaitMS: waited.Milliseconds(),
+			TitleName: read.TitleName, ViewerName: read.ViewerName, DeviceName: read.DeviceName,
 		}, events.WithCorrelation(events.Correlation{SourceID: provID, PlayID: read.PlayID, SessionID: read.PlayID,
 			ViewerID: read.ViewerID, DeviceID: read.DeviceID, TitleID: read.TitleKey}))
 	}

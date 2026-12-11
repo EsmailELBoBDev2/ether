@@ -246,7 +246,7 @@ func TestLogSnapshotScrubsAndExplainPromptIsClean(t *testing.T) {
 func TestHTTPRoutes(t *testing.T) {
 	ctx := context.Background()
 	s, c := newTestService(t, Options{Actions: map[string]Action{ActionBackupNow: {Run: func(context.Context, string) error { return nil }}}})
-	s.HandleEvent(ctx, envelope(t, events.EventSystemBackupFailed, c.t, events.SystemBackupFailedPayload{Kind: "scheduled", Error: "disk full"}))
+	s.HandleEvent(ctx, envelope(t, events.EventSystemBackupFailed, c.t, events.SystemBackupFailedPayload{Kind: "scheduled", Error: "disk full", ConsecutiveFailures: 2}))
 	mux := http.NewServeMux()
 	for _, p := range []string{"GET /api/problems", "GET /api/problems/summary", "GET /api/problems/{id}", "POST /api/problems/{id}/resolve",
 		"POST /api/problems/{id}/ask", "POST /api/problems/{id}/actions/{action}", "GET /api/problems/{id}/bundle"} {

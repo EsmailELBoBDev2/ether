@@ -705,13 +705,15 @@ func (s *Service) PlayByID(ctx context.Context, id string) (map[string]any, erro
 	var sourceKbps, uhd, hdr int
 	var release string
 	var chapterCount *int
-	err = s.db.QueryRowContext(ctx, `SELECT source_kbps,uhd,hdr,release_name,chapter_count FROM stats_plays WHERE id=?`, rowID).Scan(&sourceKbps, &uhd, &hdr, &release, &chapterCount)
+	var releaseID string
+	err = s.db.QueryRowContext(ctx, `SELECT source_kbps,uhd,hdr,release_name,chapter_count,release_id FROM stats_plays WHERE id=?`, rowID).Scan(&sourceKbps, &uhd, &hdr, &release, &chapterCount, &releaseID)
 	if err != nil {
 		return nil, err
 	}
 	out["id"] = id
 	out["sourceKbps"], out["uhd"], out["hdr"], out["releaseName"] = sourceKbps, uhd != 0, hdr != 0, release
 	out["chapterCount"] = chapterCount
+	out["releaseId"] = releaseID
 	out["ttffMs"] = exp[0].StartMS
 	out["avgBitrateKbps"] = float64(0)
 	var ipStr string
@@ -836,6 +838,7 @@ func (s *Service) livePlayDetail(id string, live *core.PlaySession, lv liveViewi
 		"origin":         liveOrigin(live),
 		"release":        rel,
 		"releaseName":    rel,
+		"releaseId":      live.SourceReleaseID(),
 		"remote":         live.Client.Remote,
 		"sourceKbps":     q.sourceKbps,
 		"chapterCount":   live.ProbedChapterCount(),
@@ -919,6 +922,7 @@ func (s *Service) overlayLivePlay(out map[string]any, live *core.PlaySession, lv
 	if live.Resolution != nil {
 		rel := liveRelease(live)
 		out["release"], out["releaseName"] = rel, rel
+		out["releaseId"] = live.SourceReleaseID()
 	}
 	if origin := liveOrigin(live); origin != "" || live.Resolution != nil {
 		out["origin"] = origin

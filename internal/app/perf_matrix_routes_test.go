@@ -307,6 +307,8 @@ func matrixRouteExceptions() map[perfharness.MatrixRouteKey]string {
 	add("plugin-host", http.MethodPost, "requires a configured AI completion provider", "/ether/plugin-host/ai/complete")
 	add("plugin-host", http.MethodPost, "requires a viewer-bound request made by a mounted frontend adapter",
 		"/ether/plugin-host/kinds/{kind}/browse", "/ether/plugin-host/kinds/{kind}/visible", "/ether/plugin-host/frontend/stream-url")
+	add("plugin-host", http.MethodPost, "requires an active credential-less pairing request to a mounted adapter",
+		"/ether/plugin-host/frontend/pairing/{operation}")
 	add("plugin-host", http.MethodPost, "requires a resolvable media source",
 		"/ether/plugin-host/media/probe", "/ether/plugin-host/sources/resolve")
 	add("plugin-host", http.MethodPost, "requires a plugin with a declared screen provider",

@@ -110,6 +110,7 @@ func (f *Frontend) Describe() frontend.Descriptor {
 		Name:           name,
 		Logo:           f.decl.Icon,
 		ProtocolHint:   f.decl.Meta.ProtocolHint,
+		Pairing:        f.decl.Meta.SupportsPairing(),
 		Version:        f.decl.Version,
 		DocsURL:        f.decl.DocsURL,
 		DefaultPort:    port,

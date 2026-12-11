@@ -1081,6 +1081,8 @@ export interface KindLyrics {
 }
 
 export interface FrontendAdapterMeta {
+  /** Exact credential-less POST subpaths for token or Basic sign-in. */
+  pairingPaths?: string[];
   key: string;
   label: string;
   protocolHint: "opds" | "subsonic" | "custom";
@@ -1094,6 +1096,27 @@ export interface FrontendAdapterMeta {
   uploadPaths?: FrontendUploadPath[];
   /** Path to an SVG or PNG inside the package, shown as the adapter's mark on the Apps page. Without one the plugin's icon stands in. */
   icon?: string;
+}
+
+export interface FrontendPairingDevice {
+  deviceId: string;
+  deviceName?: string;
+  client?: string;
+  version?: string;
+}
+
+export interface FrontendPairingStart {
+  code: string;
+  secret: string;
+  expiresAt: string;
+}
+
+export type FrontendPairingPoll =
+  | { status: "pending" | "expired" }
+  | { status: "approved"; token: string };
+
+export interface FrontendPairingGrant {
+  token: string;
 }
 
 export interface SetupStep {

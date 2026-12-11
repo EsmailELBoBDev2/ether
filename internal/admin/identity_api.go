@@ -310,7 +310,18 @@ func quickConnectApproval(r *http.Request, h *Handler, code string, viewerID int
 		out["device"] = device
 	}
 	if app := strings.TrimSpace(target.Surface); app != "" {
-		out["app"] = app
+		if !strings.HasPrefix(app, "plugin:") {
+			out["app"] = app
+		} else if h.deps.Frontends != nil {
+			if infos, err := h.deps.Frontends.List(r.Context()); err == nil {
+				for _, info := range infos {
+					if string(info.Descriptor.ID) == app {
+						out["app"] = info.Descriptor.Name
+						break
+					}
+				}
+			}
+		}
 	}
 	return out
 }

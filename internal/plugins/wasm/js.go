@@ -312,7 +312,14 @@ globalThis.ether = (() => {
              rasterize: (lib, name, blobRef, opts) => call("cache.rasterize", opts == null ? [lib, name, blobRef] : [lib, name, blobRef, opts]),
              delete: (blobRef) => call("cache.delete", [blobRef]) },
     archive: { list: (blobRef) => call("archive.list", [blobRef]), open: (blobRef, member, range) => call("archive.open", [blobRef, member, range]), read: (blobRef, reads) => call("archive.read", [blobRef, reads]), extract: (blobRef, member, opts) => call("archive.extract", opts == null ? [blobRef, member] : [blobRef, member, opts]) },
-    frontend: { streamURL: (itemRef, opts) => call("frontend.streamURL", opts == null ? [itemRef] : [itemRef, opts]) },
+    frontend: {
+        streamURL: (itemRef, opts) => call("frontend.streamURL", opts == null ? [itemRef] : [itemRef, opts]),
+        quickConnect: {
+            initiate: (device) => call("frontend.quickConnect.initiate", [device]),
+            poll: (secret) => call("frontend.quickConnect.poll", [secret]),
+        },
+        exchangeCode: (code) => call("frontend.exchangeCode", [code]),
+    },
     folders: { roots: () => call("folders.roots", []),
                list: (root, path, options) => call("folders.list", [root, path ?? "", options ?? {}]),
                matchNFO: (root, path, kind, showId) => call("folders.matchNFO", [root, path, kind, showId ?? 0]),

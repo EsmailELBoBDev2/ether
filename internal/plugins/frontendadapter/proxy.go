@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -73,6 +74,11 @@ func (f *Frontend) proxyHandler(inst *instance) http.Handler {
 		}
 		auth, err := inst.auth.authenticate(r.Context(), r)
 		if err != nil {
+			if r.Method == http.MethodPost && len(r.Header.Values("Authorization")) == 0 &&
+				errors.Is(err, errUnauthenticated) && f.decl.Meta.SupportsPairing() && slices.Contains(f.decl.Meta.PairingPaths, subpath) {
+				f.relayPairing(w, r, inst, subpath)
+				return
+			}
 			if f.decl.Meta.Auth == AuthQueryCredentials && errors.Is(err, errUnauthenticated) {
 				f.relayUnauthenticated(w, r, inst)
 				return
@@ -192,6 +198,58 @@ func allowAnyOrigin(w http.ResponseWriter, r *http.Request) bool {
 // answer only with its protocol's authentication error or a public document
 // (for example a capabilities list the protocol defines as auth-free).
 const UnauthenticatedPath = "/.unauthenticated"
+
+func (f *Frontend) relayPairing(w http.ResponseWriter, r *http.Request, inst *instance, subpath string) {
+	w.Header().Set("Cache-Control", "no-store")
+	service, ok := f.mgr.(interface {
+		PairingCall(context.Context, string, string, json.RawMessage) (any, error)
+	})
+	if !ok {
+		writeAuthError(w, errUnauthenticated)
+		return
+	}
+	if !inst.limits.allow(anonymousViewer, time.Now()) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "rate limited", http.StatusTooManyRequests)
+		return
+	}
+	body, err := readBody(r)
+	if err != nil {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	query := f.pluginQuery(r)
+	req := plugins.Request{
+		PluginID:      f.decl.PluginID,
+		Method:        r.Method,
+		Path:          pluginPath(f.decl.Meta.Key, plugins.FrontendPairingPath+subpath),
+		Query:         firstValues(query),
+		RepeatedQuery: repeatedValues(query),
+		Headers:       allowedRequestHeaders(r),
+	}
+	setRequestBody(&req, r.Header.Get("Content-Type"), body)
+	ctx := plugins.WithFrontendPairing(r.Context(), func(ctx context.Context, operation string, value json.RawMessage) (any, error) {
+		return service.PairingCall(ctx, string(f.ID()), operation, value)
+	})
+	resp, stream, err := f.call(ctx, req)
+	if stream != nil {
+		defer stream.Close()
+	}
+	if err != nil || resp.Blob != nil || resp.Media != nil || resp.Art != nil || resp.Status == http.StatusNotFound {
+		writeAuthError(w, errUnauthenticated)
+		return
+	}
+	for name := range resp.Headers {
+		if strings.EqualFold(name, "Cache-Control") {
+			delete(resp.Headers, name)
+		}
+	}
+	if stream != nil {
+		writeStream(w, resp, stream)
+		return
+	}
+	writeResponse(w, resp)
+}
 
 // anonymousViewer is the shared rate-limit bucket for unauthenticated relays.
 const anonymousViewer int64 = 0

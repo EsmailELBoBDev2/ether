@@ -517,7 +517,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	// adapter frontend per declaration and keep them in step with plugin
 	// lifecycle. OnSync replays every installed plugin, so this also does
 	// the initial registration.
-	if _, err := a.buildAdapterController(r.registry); err != nil {
+	if _, err := a.buildAdapterController(r.registry, quick); err != nil {
 		return nil, err
 	}
 	if cfg.Frontends == nil || cfg.Frontends["plex"].Enabled {

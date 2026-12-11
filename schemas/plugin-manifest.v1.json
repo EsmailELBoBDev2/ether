@@ -468,6 +468,15 @@
                     },
                     "type": "array"
                   },
+                  "pairingPaths": {
+                    "description": "Exact adapter subpaths accepting credential-less POSTs for pairing on token or Basic adapters.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "uniqueItems": true,
+                    "type": "array"
+                  },
                   "pathPrefix": {
                     "type": "string"
                   },

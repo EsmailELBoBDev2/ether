@@ -1312,12 +1312,17 @@ type FrontendAdapterMeta struct {
 	// and may call ai.complete when permissions.ai is "complete+search" (#702).
 	// When omitted, conventional search subpaths (ending in /search, /search2,
 	// or /search3, with optional .json/.xml/.view suffix) are recognized.
-	SearchPaths []string `json:"searchPaths,omitempty"`
+	SearchPaths  []string `json:"searchPaths,omitempty"`
+	PairingPaths []string `json:"pairingPaths,omitempty"`
 	// UploadPaths opt in to disk staging for selected adapter subpaths.
 	UploadPaths []FrontendUploadPath `json:"uploadPaths,omitempty"`
 	// Icon is the adapter's own mark on the Apps page: a path to an SVG or
 	// PNG inside the package. Without one the plugin's icon stands in.
 	Icon string `json:"icon,omitempty"`
+}
+
+func (a FrontendAdapterMeta) SupportsPairing() bool {
+	return len(a.PairingPaths) > 0 && (a.Auth == "" || a.Auth == "ether_token" || a.Auth == "basic")
 }
 
 // FrontendUploadPath declares a glob and the maximum wire body size in bytes.

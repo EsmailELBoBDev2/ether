@@ -32,6 +32,7 @@ type Descriptor struct {
 	// Auth declares the authentication mode; none_lan requires an owner-selected viewer.
 	Auth       string   `json:"auth,omitempty"`
 	PathPrefix string   `json:"pathPrefix,omitempty"`
+	Pairing    bool     `json:"pairing,omitempty"`
 	ID         Protocol `json:"id"`
 	Name       string   `json:"name"`
 	Logo       string   `json:"logo,omitempty"`

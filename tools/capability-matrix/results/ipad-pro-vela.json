@@ -169,8 +169,8 @@
       "clip": "Dolby Vision Profile 7 FEL in MKV.mkv",
       "observedAt": "2026-12-10T21:12:45.805-05:00",
       "state": "plays",
-      "picture": "Source picture rendered; Dolby Vision display mode and enhancement-layer contribution unverified",
-      "audio": "Original AAC track delivered; device muted",
+      "picture": "Source picture rendered; player reported hardware Dolby Vision 8.1 from Profile 7",
+      "audio": "Original AAC track delivered; player reported PCM stereo at 48 kHz; device muted",
       "subtitles": "not_applicable",
       "delivery": {
         "decision": "directplay",
@@ -180,7 +180,8 @@
       },
       "evidence": [
         "The source loops one independently coded picture. This measures stream handling and the visible image. The enhancement-layer contribution cannot be determined from it.",
-        "Thread storage: capability-evidence/ipad-vela-dolby-vision-7-fel-playing.png."
+        "Thread storage: capability-evidence/ipad-vela-dolby-vision-7-fel-playing.png.",
+        "The overlay on a repeat playback reported hardware Dolby Vision 8.1 from the original Profile 7 file. Thread storage: capability-evidence/ipad-vela-dolby-vision-7-fel-playback-info.png."
       ]
     },
     {

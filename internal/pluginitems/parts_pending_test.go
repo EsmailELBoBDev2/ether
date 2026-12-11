@@ -253,14 +253,13 @@ func TestSavePartCandidatesKeepsWinnerSavedAfterTheRead(t *testing.T) {
 	if err := s.SavePartResolution(ctx, ref, nil, old); err != nil {
 		t.Fatal(err)
 	}
-	savePartCandidatesAfterRead = func() {
-		savePartCandidatesAfterRead = nil
+	match := func(_, _ core.PlayableSource) bool {
 		if err := s.SavePartResolution(ctx, ref, nil, fresh); err != nil {
 			t.Error(err)
 		}
+		return false
 	}
-	t.Cleanup(func() { savePartCandidatesAfterRead = nil })
-	if err := s.SavePartCandidates(ctx, ref, nil, []core.PlayableSource{other}, nil); err != nil {
+	if err := s.SavePartCandidates(ctx, ref, nil, []core.PlayableSource{other}, match); err != nil {
 		t.Fatal(err)
 	}
 	if w, ok, err := s.GetPartResolution(ctx, ref, nil); err != nil || !ok || w.ID != "fresh" {

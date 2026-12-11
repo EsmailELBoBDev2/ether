@@ -3838,17 +3838,17 @@ func (s *Service) SavePartCandidates(ctx context.Context, ref core.ItemRef, part
 	dropSrc := "" // saved source JSON to clear; cleared only if the row still holds it
 	var savedPattern, savedJSON string
 	var savedNeg int
-	if qerr := s.db.QueryRowContext(ctx,
+	qerr := s.db.QueryRowContext(ctx,
 		`SELECT pattern, source, negative FROM plugin_resolutions WHERE item_ref = ?`, key,
-	).Scan(&savedPattern, &savedJSON, &savedNeg); qerr == nil && savedNeg == 0 &&
-		savedPattern != "" && savedJSON != "" && savedJSON != "{}" {
+	).Scan(&savedPattern, &savedJSON, &savedNeg)
+	if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+		return qerr
+	}
+	if qerr == nil && savedNeg == 0 && savedPattern != "" && savedJSON != "" && savedJSON != "{}" {
 		var saved core.PlayableSource
 		if json.Unmarshal([]byte(savedJSON), &saved) == nil && !candidatesHoldSource(saved, sources, same) {
 			dropSrc = savedJSON
 		}
-	}
-	if savePartCandidatesAfterRead != nil {
-		savePartCandidatesAfterRead()
 	}
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO plugin_resolutions(item_ref, pattern, source, candidates, negative, expires_at)
@@ -3862,9 +3862,6 @@ ON CONFLICT(item_ref) DO UPDATE SET
 		key, string(raw), exp, dropSrc, dropSrc, dropSrc, dropSrc)
 	return err
 }
-
-// savePartCandidatesAfterRead is a test hook run between the read and the write.
-var savePartCandidatesAfterRead func()
 
 // candidatesHoldSource reports whether the saved winner is still offered by
 // cands. A saved source with no id and no matcher cannot be compared, so it is

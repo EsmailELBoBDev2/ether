@@ -21,7 +21,10 @@
             "type": "string"
           }
         },
-        "required": ["type", "id"],
+        "required": [
+          "type",
+          "id"
+        ],
         "type": "object"
       },
       "type": "array"
@@ -78,7 +81,10 @@
           "uniqueItems": true
         },
         "cluster": {
-          "enum": ["leader", "every_node"]
+          "enum": [
+            "leader",
+            "every_node"
+          ]
         },
         "contributes": {
           "description": "Per-capability metadata. Mandatory metadata is enforced by the Go validator.",
@@ -92,7 +98,9 @@
                   "const": true
                 }
               },
-              "required": ["test"],
+              "required": [
+                "test"
+              ],
               "type": "object"
             },
             "commands": {
@@ -109,7 +117,11 @@
                     "type": "string"
                   }
                 },
-                "required": ["key", "label", "action"],
+                "required": [
+                  "key",
+                  "label",
+                  "action"
+                ],
                 "type": "object"
               },
               "type": "array"
@@ -143,7 +155,9 @@
                                     "type": "string"
                                   }
                                 },
-                                "required": ["value"],
+                                "required": [
+                                  "value"
+                                ],
                                 "type": "object"
                               },
                               "type": "array"
@@ -184,7 +198,11 @@
                               "type": "string"
                             }
                           },
-                          "required": ["name", "type", "label"],
+                          "required": [
+                            "name",
+                            "type",
+                            "label"
+                          ],
                           "type": "object"
                         },
                         "maxItems": 64,
@@ -203,7 +221,10 @@
                         "type": "integer"
                       }
                     },
-                    "required": ["key", "label"],
+                    "required": [
+                      "key",
+                      "label"
+                    ],
                     "type": "object"
                   },
                   "maxItems": 64,
@@ -259,7 +280,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["value"],
+                            "required": [
+                              "value"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -300,7 +323,11 @@
                           "type": "string"
                         }
                       },
-                      "required": ["name", "type", "label"],
+                      "required": [
+                        "name",
+                        "type",
+                        "label"
+                      ],
                       "type": "object"
                     },
                     "maxItems": 64,
@@ -326,7 +353,9 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["value"],
+                            "required": [
+                              "value"
+                            ],
                             "type": "object"
                           },
                           "type": "array"
@@ -377,7 +406,11 @@
                           "type": "string"
                         }
                       },
-                      "required": ["key", "type", "label"],
+                      "required": [
+                        "key",
+                        "type",
+                        "label"
+                      ],
                       "type": "object"
                     },
                     "maxItems": 64,
@@ -395,7 +428,11 @@
                     "type": "string"
                   }
                 },
-                "required": ["key", "label", "route"],
+                "required": [
+                  "key",
+                  "label",
+                  "route"
+                ],
                 "type": "object"
               },
               "maxItems": 64,
@@ -431,15 +468,17 @@
                     },
                     "type": "array"
                   },
-                  "pathPrefix": {
-                    "type": "string"
-                  },
                   "pairingPaths": {
                     "description": "Exact adapter subpaths accepting credential-less POSTs for pairing on token or Basic adapters.",
-                    "items": { "type": "string" },
+                    "items": {
+                      "type": "string"
+                    },
                     "maxItems": 16,
                     "uniqueItems": true,
                     "type": "array"
+                  },
+                  "pathPrefix": {
+                    "type": "string"
                   },
                   "protocolHint": {
                     "type": "string"
@@ -466,7 +505,10 @@
                           "type": "string"
                         }
                       },
-                      "required": ["path", "maxBytes"],
+                      "required": [
+                        "path",
+                        "maxBytes"
+                      ],
                       "type": "object"
                     },
                     "maxItems": 16,
@@ -491,7 +533,11 @@
                   "type": "string"
                 },
                 "connect": {
-                  "enum": ["fields", "device_code", "none"]
+                  "enum": [
+                    "fields",
+                    "device_code",
+                    "none"
+                  ]
                 },
                 "logo": {
                   "type": "string"
@@ -500,7 +546,11 @@
                   "type": "boolean"
                 }
               },
-              "required": ["category", "adds", "connect"],
+              "required": [
+                "category",
+                "adds",
+                "connect"
+              ],
               "type": "object"
             },
             "integrations": {
@@ -542,7 +592,10 @@
                     "type": "array"
                   },
                   "role": {
-                    "enum": ["catalog", "enrichment"]
+                    "enum": [
+                      "catalog",
+                      "enrichment"
+                    ]
                   },
                   "settings": {
                     "items": {
@@ -594,7 +647,11 @@
                     "type": "string"
                   }
                 },
-                "required": ["key", "label", "catalog"],
+                "required": [
+                  "key",
+                  "label",
+                  "catalog"
+                ],
                 "type": "object"
               },
               "type": "array"
@@ -626,12 +683,19 @@
               "properties": {
                 "kinds": {
                   "items": {
-                    "enum": ["intro", "credits", "recap", "preview"]
+                    "enum": [
+                      "intro",
+                      "credits",
+                      "recap",
+                      "preview"
+                    ]
                   },
                   "type": "array"
                 }
               },
-              "required": ["kinds"],
+              "required": [
+                "kinds"
+              ],
               "type": "object"
             },
             "mediaKinds": {
@@ -871,13 +935,20 @@
                   "library": {
                     "properties": {
                       "card": {
-                        "enum": ["poster", "landscape", "square"]
+                        "enum": [
+                          "poster",
+                          "landscape",
+                          "square"
+                        ]
                       },
                       "catalogueField": {
                         "type": "string"
                       },
                       "dateDisplay": {
-                        "enum": ["year", "date"]
+                        "enum": [
+                          "year",
+                          "date"
+                        ]
                       },
                       "experience": {
                         "pattern": "^[a-z][a-z0-9-]{0,31}$",
@@ -893,7 +964,10 @@
                         "items": {
                           "properties": {
                             "direction": {
-                              "enum": ["asc", "desc"]
+                              "enum": [
+                                "asc",
+                                "desc"
+                              ]
                             },
                             "facet": {
                               "type": "string"
@@ -1106,10 +1180,17 @@
                         "items": {
                           "properties": {
                             "card": {
-                              "enum": ["poster", "landscape", "square"]
+                              "enum": [
+                                "poster",
+                                "landscape",
+                                "square"
+                              ]
                             },
                             "direction": {
-                              "enum": ["asc", "desc"]
+                              "enum": [
+                                "asc",
+                                "desc"
+                              ]
                             },
                             "facet": {
                               "type": "string"
@@ -1237,13 +1318,20 @@
                               "type": "string"
                             },
                             "layout": {
-                              "enum": ["grid", "list", "timeline"]
+                              "enum": [
+                                "grid",
+                                "list",
+                                "timeline"
+                              ]
                             },
                             "level": {
                               "type": "string"
                             },
                             "order": {
-                              "enum": ["count", "name"]
+                              "enum": [
+                                "count",
+                                "name"
+                              ]
                             },
                             "search": {
                               "type": "boolean"
@@ -1255,7 +1343,10 @@
                               "items": {
                                 "properties": {
                                   "direction": {
-                                    "enum": ["asc", "desc"]
+                                    "enum": [
+                                      "asc",
+                                      "desc"
+                                    ]
                                   },
                                   "facet": {
                                     "type": "string"
@@ -1686,7 +1777,10 @@
                         "type": "string"
                       },
                       "undo": {
-                        "enum": ["snapshots", "ids"]
+                        "enum": [
+                          "snapshots",
+                          "ids"
+                        ]
                       }
                     },
                     "type": "object"
@@ -1721,7 +1815,10 @@
                 },
                 "types": {
                   "items": {
-                    "enum": ["movie", "show"]
+                    "enum": [
+                      "movie",
+                      "show"
+                    ]
                   },
                   "minItems": 1,
                   "type": "array"
@@ -1746,7 +1843,9 @@
                   "const": true
                 }
               },
-              "required": ["sendTest"],
+              "required": [
+                "sendTest"
+              ],
               "type": "object"
             },
             "onairFeeds": {
@@ -1754,7 +1853,12 @@
                 "properties": {
                   "fields": {
                     "additionalProperties": {
-                      "enum": ["text", "number", "image", "list"]
+                      "enum": [
+                        "text",
+                        "number",
+                        "image",
+                        "list"
+                      ]
                     },
                     "type": "object"
                   },
@@ -1768,7 +1872,11 @@
                     "type": "object"
                   }
                 },
-                "required": ["id", "fields", "maxAge"],
+                "required": [
+                  "id",
+                  "fields",
+                  "maxAge"
+                ],
                 "type": "object"
               },
               "type": "array"
@@ -1801,7 +1909,13 @@
                     "type": "string"
                   }
                 },
-                "required": ["id", "name", "duration", "file", "feeds"],
+                "required": [
+                  "id",
+                  "name",
+                  "duration",
+                  "file",
+                  "feeds"
+                ],
                 "type": "object"
               },
               "type": "array"
@@ -1827,7 +1941,11 @@
                     "type": "string"
                   }
                 },
-                "required": ["key", "label", "route"],
+                "required": [
+                  "key",
+                  "label",
+                  "route"
+                ],
                 "type": "object"
               },
               "type": "array"
@@ -1848,7 +1966,10 @@
                     "type": "string"
                   }
                 },
-                "required": ["key", "label"],
+                "required": [
+                  "key",
+                  "label"
+                ],
                 "type": "object"
               },
               "maxItems": 4,
@@ -1871,7 +1992,10 @@
                     "type": "string"
                   }
                 },
-                "required": ["key", "label"],
+                "required": [
+                  "key",
+                  "label"
+                ],
                 "type": "object"
               },
               "type": "array"
@@ -1894,7 +2018,10 @@
                     "type": "array"
                   }
                 },
-                "required": ["key", "label"],
+                "required": [
+                  "key",
+                  "label"
+                ],
                 "type": "object"
               },
               "type": "array"
@@ -1990,9 +2117,13 @@
                   {
                     "else": {
                       "not": {
-                        "required": ["action"]
+                        "required": [
+                          "action"
+                        ]
                       },
-                      "required": ["route"]
+                      "required": [
+                        "route"
+                      ]
                     },
                     "if": {
                       "properties": {
@@ -2000,13 +2131,19 @@
                           "pattern": "^actionMenu\\."
                         }
                       },
-                      "required": ["slot"]
+                      "required": [
+                        "slot"
+                      ]
                     },
                     "then": {
                       "not": {
-                        "required": ["route"]
+                        "required": [
+                          "route"
+                        ]
                       },
-                      "required": ["action"]
+                      "required": [
+                        "action"
+                      ]
                     }
                   }
                 ],
@@ -2030,7 +2167,11 @@
                     "type": "string"
                   }
                 },
-                "required": ["slot", "key", "label"],
+                "required": [
+                  "slot",
+                  "key",
+                  "label"
+                ],
                 "type": "object"
               },
               "type": "array"
@@ -2044,7 +2185,12 @@
                   "type": "array"
                 },
                 "class": {
-                  "enum": ["debrid", "usenet", "indexer", "direct"]
+                  "enum": [
+                    "debrid",
+                    "usenet",
+                    "indexer",
+                    "direct"
+                  ]
                 },
                 "fileCoverage": {
                   "description": "Opt a hosted stream_source with folders read permission in to POST /ether/source/file-coverage. Ether sends {root, paths} with up to 32 slash-relative paths, including directories. Return {covered} with the exact requested paths already matched by the plugin. Ether keeps entries visible if the callback fails.",
@@ -2077,7 +2223,9 @@
                       "uniqueItems": true
                     }
                   },
-                  "required": ["categories"],
+                  "required": [
+                    "categories"
+                  ],
                   "type": "object"
                 },
                 "season": {
@@ -2085,7 +2233,9 @@
                   "type": "boolean"
                 }
               },
-              "required": ["class"],
+              "required": [
+                "class"
+              ],
               "type": "object"
             },
             "subtitles": {
@@ -2126,7 +2276,12 @@
                     "type": "string"
                   }
                 },
-                "required": ["name", "title", "description", "inputSchema"],
+                "required": [
+                  "name",
+                  "title",
+                  "description",
+                  "inputSchema"
+                ],
                 "type": "object"
               },
               "type": "array"
@@ -2164,20 +2319,36 @@
           "properties": {
             "ai": {
               "description": "Use the owner's configured language model for bounded completions in actions, jobs, sync, and other non-viewer routes (\"complete\"), or also on interactive search routes — Stremio catalog search, kinds search, and frontend adapter search routes — with a hard 20 s bound and per-query caching (\"complete+search\"). Every other viewer/client path stays refused.",
-              "enum": ["none", "complete", "complete+search"]
+              "enum": [
+                "none",
+                "complete",
+                "complete+search"
+              ]
             },
             "catalog": {
-              "enum": ["none", "read"]
+              "enum": [
+                "none",
+                "read"
+              ]
             },
             "collections": {
-              "enum": ["none", "write"]
+              "enum": [
+                "none",
+                "write"
+              ]
             },
             "folders": {
-              "enum": ["none", "read"]
+              "enum": [
+                "none",
+                "read"
+              ]
             },
             "media": {
               "description": "Probe container metadata ({durationSec, container, width, height, sizeBytes}) for a PlayableSource via media.probe from jobs, actions, background sync, and other non-viewer routes (\"probe\"). Reuses Ether's durable release_probes cache, is rate-limited per plugin, and is bounded at 10 s per probe. Every viewer or client request path is refused.",
-              "enum": ["none", "probe"]
+              "enum": [
+                "none",
+                "probe"
+              ]
             },
             "network": {
               "items": {
@@ -2204,18 +2375,33 @@
             },
             "storage": {
               "description": "Keep up to 1 GiB of durable blobs per plugin. Durable blobs are removed by cache.delete or plugin uninstall.",
-              "enum": ["none", "durable"]
+              "enum": [
+                "none",
+                "durable"
+              ]
             },
             "viewers": {
               "properties": {
                 "identity": {
-                  "enum": ["none", "granted_viewers", "all"]
+                  "enum": [
+                    "none",
+                    "granted_viewers",
+                    "all"
+                  ]
                 },
                 "watch_history": {
-                  "enum": ["none", "own_items", "granted_viewers", "all"]
+                  "enum": [
+                    "none",
+                    "own_items",
+                    "granted_viewers",
+                    "all"
+                  ]
                 },
                 "write_watch_state": {
-                  "enum": ["none", "granted_viewers"]
+                  "enum": [
+                    "none",
+                    "granted_viewers"
+                  ]
                 }
               },
               "type": "object"
@@ -2236,7 +2422,10 @@
               "type": "string"
             },
             "kind": {
-              "enum": ["hosted", "remote"]
+              "enum": [
+                "hosted",
+                "remote"
+              ]
             },
             "limits": {
               "description": "Hosted/data requests are clamped to owner-controlled global or per-plugin ceilings. Default ceilings: 2 GiB memory (up to wasm32 4 GiB), 12h, effectively unlimited background compute, 8 GiB download/member and 32 GiB total expansion. Viewer request-path time/compute budgets stay tight.",
@@ -2299,7 +2488,9 @@
               "type": "string"
             }
           },
-          "required": ["kind"],
+          "required": [
+            "kind"
+          ],
           "type": "object"
         },
         "schedule": {
@@ -2319,7 +2510,10 @@
                     "type": "string"
                   }
                 },
-                "required": ["every", "call"],
+                "required": [
+                  "every",
+                  "call"
+                ],
                 "type": "object"
               },
               "type": "array"
@@ -2331,10 +2525,14 @@
           "description": "Global search participation. The default is enabled.",
           "oneOf": [
             {
-              "required": ["global"]
+              "required": [
+                "global"
+              ]
             },
             {
-              "required": ["globalSetting"]
+              "required": [
+                "globalSetting"
+              ]
             }
           ],
           "properties": {
@@ -2363,7 +2561,11 @@
           "type": "string"
         }
       },
-      "required": ["protocol", "kind", "runtime"],
+      "required": [
+        "protocol",
+        "kind",
+        "runtime"
+      ],
       "type": "object"
     },
     "id": {
@@ -2399,7 +2601,11 @@
       "type": "string"
     }
   },
-  "required": ["id", "version", "name"],
+  "required": [
+    "id",
+    "version",
+    "name"
+  ],
   "title": "Ether plugin manifest (EPP/1)",
   "type": "object"
 }

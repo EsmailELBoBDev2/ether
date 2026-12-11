@@ -86,6 +86,7 @@ import {
   createRemoteHostClient,
   HEADER_IDEMPOTENCY_KEY,
   HEADER_VIEWER_TOKEN,
+  HEADER_PAIRING_TOKEN,
   HEADER_RESOLVE_TOKEN,
   isHostedRuntime,
   type EtherHost,
@@ -449,6 +450,7 @@ export function plugin<S = Record<string, unknown>>(
     const pickToken = getHeader(req.headers, "X-Ether-Pick");
     const requestId = getHeader(req.headers, "X-Ether-Request-ID");
     const viewerToken = getHeader(req.headers, HEADER_VIEWER_TOKEN);
+    const pairingToken = getHeader(req.headers, HEADER_PAIRING_TOKEN);
     const resolveToken = getHeader(req.headers, HEADER_RESOLVE_TOKEN);
     const hostClient =
       def.host ??
@@ -458,6 +460,7 @@ export function plugin<S = Record<string, unknown>>(
             {
               ...def.remoteHostOptions,
               ...(viewerToken ? { viewerToken } : {}),
+              ...(pairingToken ? { pairingToken } : {}),
               ...(resolveToken ? { resolveToken } : {}),
             },
           ));
@@ -475,6 +478,7 @@ export function plugin<S = Record<string, unknown>>(
       i18n,
       t: (key, params) => i18n.t(key, params, locale),
     });
+    if (pairingToken) return makeContext({} as S);
     if (!hostClient.settings || req.path === "/ether/configure") return makeContext(currentSettings);
     const fallback = () => {
       if (!settingsFailureLogged) { console.warn("plugin settings lookup failed"); settingsFailureLogged = true; }

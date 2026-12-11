@@ -461,10 +461,17 @@ func decodeJSONMap(raw json.RawMessage) (map[string]any, error) {
 
 // Dispatch routes a RawRequest through the plugin and returns a RawResponse.
 func (p *Plugin) Dispatch(ctx context.Context, req RawRequest) RawResponse {
+	pairingToken := headerValue(req.Headers, HeaderPairingToken)
+	if pairingToken != "" {
+		ctx = context.WithValue(ctx, pairingTokenKey{}, pairingToken)
+	}
 	pctx := p.buildContext(ctx, req)
+	if pairingToken != "" {
+		pctx.Settings = map[string]any{}
+	}
 	if getter, ok := pctx.Ether.(interface {
 		SettingsGet(context.Context) (map[string]any, error)
-	}); ok && req.Path != "/ether/configure" {
+	}); ok && pairingToken == "" && req.Path != "/ether/configure" {
 		remote, isRemote := pctx.Ether.(*RemoteHostClient)
 		if !isRemote || remote.credential != "" {
 			settings, err := getter.SettingsGet(ctx)

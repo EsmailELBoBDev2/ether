@@ -2338,7 +2338,6 @@
   "m_061f91fdeeb785": "Ingen data endnu",
   "m_061faebf66749d": "Forbundet",
   "m_0620728b070495": "Intet er blokeret",
-  "m_0621aedf5635a9": "Hvor længe en node i klyngen venter på, at den aktuelle afspilning slutter, før den installerer. Lad feltet stå tomt for at vente 30 minutter. En server alene venter, indtil ingen ser med.",
   "m_0621c37a6b5396": "sat på pause efter fejl",
   "m_0621d6397c8b58": "Kun seere, du giver den til, kan se den, også folk du tilføjer senere.",
   "m_0622cf421a2c90": {
@@ -3203,6 +3202,7 @@
   "m_086c1d210287f9": "Forbundet som {name}",
   "m_086cd47ba4d1fb": "Stremio-plugin",
   "m_086d871fdbd202": "Brug tokenet, før det udløber; du kan altid oprette et nyt.",
+  "m_086daac1f906b0": "Lad feltet stå tomt, så hver node venter op til 30 minutter på, at afspilningen slutter, før den opdaterer.",
   "m_086dd4d638dbe3": "Denne version understøtter ikke Quick Sync på denne generation af Intel-grafik. Vælg VA-API under Hardwareacceleration.",
   "m_086e558119161d": "Logget ind. Tilknytter denne server…",
   "m_086ec56e8c5f77": "Afspil forhåndsvisning",
@@ -5680,6 +5680,7 @@
   "m_0f1d9064a6eb74": "Login mislykkedes.",
   "m_0f1dcea0713105": "Biblioteker denne seer kan åbne",
   "m_0f1ea966fb0c9c": "Kræver et kig",
+  "m_0f1f0bc78579f9": "Klyngeopdateringer",
   "m_0f1f71e41f1f05": "Sen nat løber fra kl. 22.00 til 05.00 og tæller med den dag, den startede.",
   "m_0f212f37bbb538": "Skjul de tjek, den bestod",
   "m_0f21a95c8d829d": "Download programmet",

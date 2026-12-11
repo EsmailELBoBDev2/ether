@@ -2338,7 +2338,6 @@
   "m_061f91fdeeb785": "Nog geen gegevens",
   "m_061faebf66749d": "Verbonden",
   "m_0620728b070495": "Niets is geblokkeerd",
-  "m_0621aedf5635a9": "Hoelang een knooppunt in het cluster wacht tot het huidige afspelen stopt voordat het installeert. Laat leeg om 30 minuten te wachten. Een server op zichzelf wacht tot niemand kijkt.",
   "m_0621c37a6b5396": "gepauzeerd na fouten",
   "m_0621d6397c8b58": "Alleen kijkers aan wie je hem geeft kunnen kijken, ook mensen die je later toevoegt.",
   "m_0622cf421a2c90": {
@@ -3203,6 +3202,7 @@
   "m_086c1d210287f9": "Verbonden als {name}",
   "m_086cd47ba4d1fb": "Stremio-plugin",
   "m_086d871fdbd202": "Gebruik het token voordat het verloopt; je kunt altijd een nieuw maken.",
+  "m_086daac1f906b0": "Laat dit veld leeg om elk knooppunt vóór de update maximaal 30 minuten te laten wachten tot het afspelen klaar is.",
   "m_086dd4d638dbe3": "Deze versie ondersteunt Quick Sync niet op deze generatie Intel-grafische chips. Kies VA-API bij Hardwareversnelling.",
   "m_086e558119161d": "Ingelogd. Deze server wordt geclaimd…",
   "m_086ec56e8c5f77": "Voorbeeld afspelen",
@@ -5680,6 +5680,7 @@
   "m_0f1d9064a6eb74": "Inloggen is mislukt.",
   "m_0f1dcea0713105": "Bibliotheken die deze kijker kan openen",
   "m_0f1ea966fb0c9c": "Even nakijken",
+  "m_0f1f0bc78579f9": "Clusterupdates",
   "m_0f1f71e41f1f05": "Nacht loopt van 22.00 tot 05.00 uur en telt mee voor de dag waarop die begint.",
   "m_0f212f37bbb538": "Geslaagde controles verbergen",
   "m_0f21a95c8d829d": "Programma downloaden",

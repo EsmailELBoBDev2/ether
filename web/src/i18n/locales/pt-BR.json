@@ -2392,7 +2392,6 @@
   "m_061f91fdeeb785": "Nenhum dado ainda",
   "m_061faebf66749d": "Conectado",
   "m_0620728b070495": "Nada está bloqueado",
-  "m_0621aedf5635a9": "Por quanto tempo um nó do cluster espera a reprodução atual terminar antes de instalar. Deixe vazio para esperar 30 minutos. Um servidor sozinho espera até ninguém estar assistindo.",
   "m_0621c37a6b5396": "pausado após falhas",
   "m_0621d6397c8b58": "Só os espectadores para quem você liberar podem assistir, inclusive pessoas adicionadas depois.",
   "m_0622cf421a2c90": {
@@ -3279,6 +3278,7 @@
   "m_086c1d210287f9": "Conectado como {name}",
   "m_086cd47ba4d1fb": "Plugin do Stremio",
   "m_086d871fdbd202": "Use o token antes que ele expire; você sempre pode criar outro.",
+  "m_086daac1f906b0": "Deixe este campo em branco para que cada nó espere até 30 minutos pelo fim da reprodução antes de se atualizar.",
   "m_086dd4d638dbe3": "Esta versão não oferece suporte ao Quick Sync nesta geração de gráficos Intel. Escolha VA-API em Aceleração de hardware.",
   "m_086e558119161d": "Login feito. Reivindicando este servidor…",
   "m_086ec56e8c5f77": "Reproduzir prévia",
@@ -5819,6 +5819,7 @@
   "m_0f1d9064a6eb74": "Falha no login.",
   "m_0f1dcea0713105": "Bibliotecas que este espectador pode abrir",
   "m_0f1ea966fb0c9c": "Precisa de revisão",
+  "m_0f1f0bc78579f9": "Atualizações do cluster",
   "m_0f1f71e41f1f05": "A madrugada vai das 22h às 5h e conta para o dia em que começou.",
   "m_0f212f37bbb538": "Ocultar as verificações aprovadas",
   "m_0f21a95c8d829d": "Baixar o programa",

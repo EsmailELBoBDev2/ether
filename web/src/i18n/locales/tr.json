@@ -2338,7 +2338,6 @@
   "m_061f91fdeeb785": "Henüz veri yok",
   "m_061faebf66749d": "Bağlı",
   "m_0620728b070495": "Engellenen bir şey yok",
-  "m_0621aedf5635a9": "Kümedeki bir düğümün, güncellemeyi kurmadan önce süren oynatmanın bitmesini ne kadar bekleyeceği. 30 dakika için boş bırakın. Tek başına bir sunucu, kimse izlemeyene kadar bekler.",
   "m_0621c37a6b5396": "hatalardan sonra duraklatıldı",
   "m_0621d6397c8b58": "Yalnızca izin verdiğiniz izleyiciler izleyebilir; sonradan eklediğiniz kişiler de buna dahil.",
   "m_0622cf421a2c90": {
@@ -3203,6 +3202,7 @@
   "m_086c1d210287f9": "{name} olarak bağlı",
   "m_086cd47ba4d1fb": "Stremio eklentisi",
   "m_086d871fdbd202": "Belirteci süresi dolmadan kullanın; her zaman bir tane daha oluşturabilirsiniz.",
+  "m_086daac1f906b0": "Her düğümün güncellenmeden önce oynatmanın bitmesi için en fazla 30 dakika beklemesini istiyorsanız bu alanı boş bırakın.",
   "m_086dd4d638dbe3": "Bu sürüm, bu nesil Intel grafik donanımında Quick Sync’i desteklemiyor. Donanım hızlandırma ayarında VA-API’yi seçin.",
   "m_086e558119161d": "Oturum açıldı. Bu sunucu sahipleniliyor…",
   "m_086ec56e8c5f77": "Önizlemeyi oynat",
@@ -5671,6 +5671,7 @@
   "m_0f1d9064a6eb74": "Oturum açma başarısız oldu.",
   "m_0f1dcea0713105": "Bu izleyicinin açabileceği kitaplıklar",
   "m_0f1ea966fb0c9c": "Kontrol gerekli",
+  "m_0f1f0bc78579f9": "Küme güncellemeleri",
   "m_0f1f71e41f1f05": "Gece 22.00–05.00 arasındadır ve başladığı güne sayılır.",
   "m_0f212f37bbb538": "Geçtiği kontrolleri gizle",
   "m_0f21a95c8d829d": "Programı indir",

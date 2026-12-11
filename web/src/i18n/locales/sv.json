@@ -2338,7 +2338,6 @@
   "m_061f91fdeeb785": "Ingen data än",
   "m_061faebf66749d": "Ansluten",
   "m_0620728b070495": "Inget är blockerat",
-  "m_0621aedf5635a9": "Hur länge en nod i klustret väntar på att den pågående uppspelningen ska ta slut innan den installerar. Lämna tomt för att vänta 30 minuter. En ensam server väntar tills ingen tittar.",
   "m_0621c37a6b5396": "pausad efter fel",
   "m_0621d6397c8b58": "Bara tittare du ger den till kan titta, även personer du lägger till senare.",
   "m_0622cf421a2c90": {
@@ -3203,6 +3202,7 @@
   "m_086c1d210287f9": "Ansluten som {name}",
   "m_086cd47ba4d1fb": "Stremio-plugin",
   "m_086d871fdbd202": "Använd token innan den går ut; du kan alltid skapa en ny.",
+  "m_086daac1f906b0": "Lämna fältet tomt så väntar varje nod i upp till 30 minuter på att uppspelningen ska slutföras innan den uppdateras.",
   "m_086dd4d638dbe3": "Den här versionen stöder inte Quick Sync på den här generationen Intel-grafik. Välj VA-API under Maskinvaruacceleration.",
   "m_086e558119161d": "Inloggad. Kopplar den här servern…",
   "m_086ec56e8c5f77": "Spela upp förhandsvisning",
@@ -5680,6 +5680,7 @@
   "m_0f1d9064a6eb74": "Inloggningen misslyckades.",
   "m_0f1dcea0713105": "Bibliotek den här tittaren kan öppna",
   "m_0f1ea966fb0c9c": "Behöver kollas",
+  "m_0f1f0bc78579f9": "Klusteruppdateringar",
   "m_0f1f71e41f1f05": "Natt är kl. 22.00–05.00 och räknas till dagen då den börjar.",
   "m_0f212f37bbb538": "Dölj kontrollerna den klarade",
   "m_0f21a95c8d829d": "Ladda ner programmet",

@@ -907,12 +907,20 @@ export const UPDATES: FieldGroup[] = localized(() => [
         wide: true,
         help: t("Leave empty for the official feed."),
       },
+    ],
+  },
+]);
+
+export const CLUSTER_UPDATES: FieldGroup[] = localized(() => [
+  {
+    title: t("Cluster updates"),
+    fields: [
       {
         key: "maxDrain",
         label: t("Wait for playback to finish"),
         kind: "duration",
         help: t(
-          "How long a clustered node waits for current playback to end before installing. Leave empty to wait 30 minutes. A server on its own waits until nobody is watching.",
+          "Leave this blank to let each node wait up to 30 minutes for playback to finish before updating.",
         ),
       },
     ],

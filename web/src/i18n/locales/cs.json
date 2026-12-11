@@ -2446,7 +2446,6 @@
   "m_061f91fdeeb785": "Zatím žádná data",
   "m_061faebf66749d": "Připojeno",
   "m_0620728b070495": "Nic není blokováno",
-  "m_0621aedf5635a9": "Jak dlouho uzel v clusteru čeká na konec probíhajícího přehrávání, než nainstaluje aktualizaci. Prázdné pole znamená 30 minut. Samostatný server čeká, dokud nikdo nesleduje.",
   "m_0621c37a6b5396": "pozastaveno po selháních",
   "m_0621d6397c8b58": "Sledovat mohou jen diváci, kterým ho přidělíte, včetně lidí přidaných později.",
   "m_0622cf421a2c90": {
@@ -3355,6 +3354,7 @@
   "m_086c1d210287f9": "Připojeno jako {name}",
   "m_086cd47ba4d1fb": "Plugin Stremio",
   "m_086d871fdbd202": "Použijte token, než vyprší; vždy můžete vytvořit další.",
+  "m_086daac1f906b0": "Pokud pole necháte prázdné, každý uzel před aktualizací počká až 30 minut na dokončení přehrávání.",
   "m_086dd4d638dbe3": "Tato verze nepodporuje Quick Sync na této generaci grafiky Intel. V nastavení hardwarové akcelerace vyberte VA-API.",
   "m_086e558119161d": "Přihlášeno. Páruje se tento server…",
   "m_086ec56e8c5f77": "Přehrát náhled",
@@ -5960,6 +5960,7 @@
   "m_0f1d9064a6eb74": "Přihlášení se nezdařilo.",
   "m_0f1dcea0713105": "Knihovny, které může tento divák otevřít",
   "m_0f1ea966fb0c9c": "Vyžaduje kontrolu",
+  "m_0f1f0bc78579f9": "Aktualizace clusteru",
   "m_0f1f71e41f1f05": "Pozdě v noci běží od 22:00 do 05:00 a počítá se do dne, kdy to začalo.",
   "m_0f212f37bbb538": "Skrýt splněné podmínky",
   "m_0f21a95c8d829d": "Stáhnout program",

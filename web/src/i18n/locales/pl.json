@@ -2446,7 +2446,6 @@
   "m_061f91fdeeb785": "Brak danych",
   "m_061faebf66749d": "Połączono",
   "m_0620728b070495": "Nic nie jest zablokowane",
-  "m_0621aedf5635a9": "Jak długo węzeł w klastrze czeka na koniec bieżącego odtwarzania, zanim zainstaluje aktualizację. Pozostaw puste, aby czekać 30 minut. Serwer działający samodzielnie czeka, aż nikt nie ogląda.",
   "m_0621c37a6b5396": "wstrzymano po błędach",
   "m_0621d6397c8b58": "Mogą go oglądać tylko widzowie, którym go przydzielisz, także osoby dodane później.",
   "m_0622cf421a2c90": {
@@ -3355,6 +3354,7 @@
   "m_086c1d210287f9": "Połączono jako {name}",
   "m_086cd47ba4d1fb": "Plugin Stremio",
   "m_086d871fdbd202": "Użyj tokenu przed wygaśnięciem; zawsze możesz utworzyć kolejny.",
+  "m_086daac1f906b0": "Pozostaw to pole puste, aby każdy węzeł przed aktualizacją czekał do 30 minut na zakończenie odtwarzania.",
   "m_086dd4d638dbe3": "Ta wersja nie obsługuje Quick Sync w tej generacji grafiki Intel. Wybierz VA-API w ustawieniu Przyspieszenie sprzętowe.",
   "m_086e558119161d": "Zalogowano. Przypisywanie serwera…",
   "m_086ec56e8c5f77": "Odtwórz podgląd",
@@ -5960,6 +5960,7 @@
   "m_0f1d9064a6eb74": "Logowanie nie powiodło się.",
   "m_0f1dcea0713105": "Biblioteki, które ten widz może otwierać",
   "m_0f1ea966fb0c9c": "Wymaga sprawdzenia",
+  "m_0f1f0bc78579f9": "Aktualizacje klastra",
   "m_0f1f71e41f1f05": "Pora nocna trwa od 22:00 do 5:00 i należy do dnia, w którym się rozpoczęła.",
   "m_0f212f37bbb538": "Ukryj spełnione warunki",
   "m_0f21a95c8d829d": "Pobierz program",

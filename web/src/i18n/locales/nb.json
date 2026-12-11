@@ -2338,7 +2338,6 @@
   "m_061f91fdeeb785": "Ingen data ennå",
   "m_061faebf66749d": "Tilkoblet",
   "m_0620728b070495": "Ingenting er blokkert",
-  "m_0621aedf5635a9": "Hvor lenge en node i klyngen venter på at avspillingen som pågår er ferdig før den installerer. La feltet stå tomt for å vente 30 minutter. En server alene venter til ingen ser på.",
   "m_0621c37a6b5396": "satt på pause etter feil",
   "m_0621d6397c8b58": "Bare seere du gir den til, kan se den, også folk du legger til senere.",
   "m_0622cf421a2c90": {
@@ -3203,6 +3202,7 @@
   "m_086c1d210287f9": "Tilkoblet som {name}",
   "m_086cd47ba4d1fb": "Stremio-plugin",
   "m_086d871fdbd202": "Bruk tokenet før det utløper; du kan alltid opprette et nytt.",
+  "m_086daac1f906b0": "La feltet stå tomt, så venter hver node i opptil 30 minutter på at avspillingen skal bli ferdig før den oppdaterer.",
   "m_086dd4d638dbe3": "Denne versjonen støtter ikke Quick Sync på denne generasjonen Intel-grafikk. Velg VA-API under Maskinvareakselerasjon.",
   "m_086e558119161d": "Logget inn. Gjør krav på denne serveren …",
   "m_086ec56e8c5f77": "Spill av forhåndsvisning",
@@ -5680,6 +5680,7 @@
   "m_0f1d9064a6eb74": "Pålogging mislyktes.",
   "m_0f1dcea0713105": "Biblioteker denne seeren kan åpne",
   "m_0f1ea966fb0c9c": "Trenger en sjekk",
+  "m_0f1f0bc78579f9": "Klyngeoppdateringer",
   "m_0f1f71e41f1f05": "Sen natt går fra 22.00 til 05.00 og teller mot dagen den startet.",
   "m_0f212f37bbb538": "Skjul sjekkene den besto",
   "m_0f21a95c8d829d": "Last ned programmet",

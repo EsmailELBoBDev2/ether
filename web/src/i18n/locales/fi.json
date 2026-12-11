@@ -2338,7 +2338,6 @@
   "m_061f91fdeeb785": "Ei vielä tietoja",
   "m_061faebf66749d": "Yhdistetty",
   "m_0620728b070495": "Mitään ei ole estetty",
-  "m_0621aedf5635a9": "Kuinka kauan klusterin solmu odottaa nykyisen toiston päättymistä ennen asennusta. Jätä tyhjäksi, niin odotus on 30 minuuttia. Yksin toimiva palvelin odottaa, kunnes kukaan ei katso.",
   "m_0621c37a6b5396": "keskeytetty virheiden jälkeen",
   "m_0621d6397c8b58": "Vain katselijat, joille annat sen, voivat katsoa sitä, myös myöhemmin lisäämäsi.",
   "m_0622cf421a2c90": {
@@ -3203,6 +3202,7 @@
   "m_086c1d210287f9": "Yhdistetty käyttäjänä {name}",
   "m_086cd47ba4d1fb": "Stremio-plugin",
   "m_086d871fdbd202": "Käytä token ennen sen vanhenemista; voit aina luoda uuden.",
+  "m_086daac1f906b0": "Jätä kenttä tyhjäksi, niin kukin solmu odottaa enintään 30 minuuttia toiston päättymistä ennen päivitystä.",
   "m_086dd4d638dbe3": "Tämä versio ei tue Quick Synciä tässä Intelin grafiikkasukupolvessa. Valitse laitteistokiihdytykseksi VA-API.",
   "m_086e558119161d": "Kirjauduttu sisään. Liitetään tämä palvelin…",
   "m_086ec56e8c5f77": "Toista esikatselu",
@@ -5680,6 +5680,7 @@
   "m_0f1d9064a6eb74": "Kirjautuminen epäonnistui.",
   "m_0f1dcea0713105": "Kirjastot, jotka tämä katsoja voi avata",
   "m_0f1ea966fb0c9c": "Tarkistettava",
+  "m_0f1f0bc78579f9": "Klusterin päivitykset",
   "m_0f1f71e41f1f05": "Myöhäinen yö alkaa klo 22.00-05.00 ja lasketaan alkamispäivään.",
   "m_0f212f37bbb538": "Piilota läpäistyt tarkistukset",
   "m_0f21a95c8d829d": "Lataa ohjelma",

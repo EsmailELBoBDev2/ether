@@ -174,6 +174,17 @@ func (s *Service) preferSteadyAtTune(c Channel, key broadcastKey) bool {
 		return true
 	}
 	for _, src := range s.orderedSourceCandidates(c) {
+		if history, ok := s.sourceHistory(c.ID, src); ok {
+			if facts := history.TuneFacts; facts != nil && s.o.Now().Sub(facts.At) < tuneFactsLifetime {
+				code, _ := steadyRefusal(&facts.Info)
+				if code == steadyRefusedUHD || code == steadyRefusedHDR {
+					// The Direct tune verifies the current stream. Avoid a
+					// separate Steady admission probe for a feed that Steady
+					// could not serve when last measured.
+					return false
+				}
+			}
+		}
 		return s.steadyClass(c, src) == steadyClassFlaky
 	}
 	return false

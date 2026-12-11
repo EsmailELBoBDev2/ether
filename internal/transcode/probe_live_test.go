@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -48,7 +49,7 @@ func TestLiveProbeErrorsNeverCarryCredentials(t *testing.T) {
 			}
 			msg := strings.Repeat("x", 1000) + " " + input + " " + h + " " + strings.Repeat("y", 320) + ": Server returned 403 Forbidden"
 			_, _ = cmd.Stderr.Write([]byte(msg))
-			return context.DeadlineExceeded
+			return errors.New("probe failed")
 		}
 		m := (&Manager{runner: fr}).setTestState(hardwareState{ffprobe: "ffprobe"})
 		var err error
@@ -65,5 +66,14 @@ func TestLiveProbeErrorsNeverCarryCredentials(t *testing.T) {
 				t.Errorf("headers %v: error carries %q: %v", headers, secret, err)
 			}
 		}
+	}
+}
+
+func TestLiveProbeKeepsTimeoutClassification(t *testing.T) {
+	fr := newFakeRunner()
+	fr.runFunc = func(context.Context, Command) error { return context.DeadlineExceeded }
+	m := (&Manager{runner: fr}).setTestState(hardwareState{ffprobe: "ffprobe"})
+	if _, err := m.ProbeLive(t.Context(), "https://fixture.invalid/live"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("live probe error lost its timeout classification: %v", err)
 	}
 }

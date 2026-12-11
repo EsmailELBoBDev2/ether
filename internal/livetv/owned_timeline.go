@@ -30,11 +30,12 @@ import (
 // quarter target duration after a segment is due, publishes pre-encoded
 // slate instead.
 type ownedTimeline struct {
-	label   string
-	log     *slog.Logger
-	now     func() time.Time
-	reserve time.Duration // media held back behind the source's edge
-	slates  func(slateProfile) *slateClip
+	hasA53Captions bool // caption packets observed in the actual HLS output
+	label          string
+	log            *slog.Logger
+	now            func() time.Time
+	reserve        time.Duration // media held back behind the source's edge
+	slates         func(slateProfile) *slateClip
 	// stalled, when set, reports that the producer's input has stopped
 	// (provider health): the next segment cannot arrive, so slate goes out
 	// when that segment is due instead of after the deadline's grace.
@@ -300,6 +301,14 @@ func (t *ownedTimeline) ingestBatch(segments []*ownedSegment) {
 	now := t.now()
 	if t.firstAt.IsZero() {
 		t.firstAt = now
+	}
+	if !t.hasA53Captions {
+		for _, seg := range segments {
+			if seg.key.method == "" && a53CaptionPackets(seg.data) {
+				t.hasA53Captions = true
+				break
+			}
+		}
 	}
 	t.pending = append(t.pending, segments...)
 	t.tickLocked(now)

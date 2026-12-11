@@ -462,7 +462,11 @@ func (s *Service) probeSteadyLink(ctx context.Context, sniffBudget time.Duration
 	// revokeInput runs, so revoking the probe does not close the provider
 	// connection right before the decoder opens it.
 	s.retainProbedTap(probe, link.ss)
-	return s.probeSessionInput(ctx, probe)
+	info, err := s.probeSessionInput(ctx, probe)
+	if err != nil {
+		return nil, Diagnose("probe", err)
+	}
+	return info, nil
 }
 
 func (s *Service) retainProbedTap(from, into *session) {

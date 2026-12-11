@@ -106,7 +106,7 @@ func (s *Service) startIPTVRelay(ctx context.Context, ss *session, info core.Med
 		dec = next
 		attrs = append(attrs, "reason", "history", "evidence", evidence)
 	}
-	s.sessionLog(ss).Info("live playback path selected", append([]any{"path", string(dec.Kind), "video_copy", dec.VideoCopy, "audio_copy", dec.AudioCopy, "container", dec.Container, "video_codec", dec.VideoCodec, "audio_codec", dec.AudioCodec}, attrs...)...)
+	s.sessionLog(ss).Info("live playback path selected", append([]any{"path", string(dec.Kind), "decision", dec.Reason, "video_copy", dec.VideoCopy, "audio_copy", dec.AudioCopy, "container", dec.Container, "video_codec", dec.VideoCodec, "audio_codec", dec.AudioCodec}, attrs...)...)
 	lease, err := s.startOwnedRelay(ctx, ss, info, relayCaps(ss.caps), dec, cut)
 	if err != nil {
 		return Diagnose("relay_start", err)

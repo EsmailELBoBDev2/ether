@@ -587,7 +587,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		KeepSourceRecord:     s.keepSourceRecord,
 		RTXTimeline:          s.rtxTimeline,
 		AudioGainDB:          s.audioMatch.gain,
-		LiveKeyframeOpening:  s.liveKeyframeOpening && s.runSeq == 1,
+		LiveKeyframeOpening:  s.liveKeyframeOpening && (s.runSeq == 1 || (seg == 0 && !rp.decision.VideoCopy)),
 		LiveInput:            s.liveInput,
 		LiveFromBacklog:      s.liveFromBacklog,
 		LoopInput:            s.loopInput,
@@ -1104,7 +1104,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	if s.info.Video() != nil {
 		runLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
-			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", r.hw,
+			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", r.hw, "softwareDecode", spec.SoftwareDecode,
 			"prepare_ms", launchStarted.Sub(runRequested).Milliseconds(), "gpu_wait_ms", hardwareWait.Milliseconds(),
 			"launch_ms", (launchTime - hardwareWait).Milliseconds())
 	} else {

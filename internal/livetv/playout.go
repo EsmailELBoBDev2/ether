@@ -687,13 +687,15 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	// close can therefore cancel it through the session context instead of
 	// waiting behind up to ~10s of upstream work.
 	if s.useBroadcast(c) {
-		err = s.startBroadcast(ctx, ss)
+		var relaySeed *steadyLink
+		err = s.startBroadcastWithRelaySeed(ctx, ss, &relaySeed)
+		defer relaySeed.close(s)
 		if errors.Is(err, errSteadyRefused) {
 			// A refused tune is an ordinary direct session: it holds its own
 			// viewer reservation instead of a share of the channel output.
 			err = s.reserveDirectViewer(u, caps, ss)
 			if err == nil {
-				err = s.startIPTVSession(ctx, ss)
+				err = s.startIPTVSession(ctx, ss, relaySeed)
 			}
 		}
 		if err != nil {
@@ -701,7 +703,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			return SessionInfo{}, s.wrapProviderConnectionCap(c.SourceID, err)
 		}
 	} else {
-		err = s.startIPTVSession(ctx, ss)
+		err = s.startIPTVSession(ctx, ss, nil)
 		if err != nil {
 			s.Stop(ctx, ss.info.ID, u)
 			return SessionInfo{}, s.wrapProviderConnectionCap(c.SourceID, err)
@@ -915,7 +917,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 		ss.mu.Unlock()
 	}
 
-	err := s.startIPTVSession(ctx, ss)
+	err := s.startIPTVSession(ctx, ss, nil)
 	if err != nil {
 		s.Stop(ctx, ss.info.ID, u)
 		return SessionInfo{}, err
@@ -1122,7 +1124,7 @@ func (s *Service) Stop(ctx context.Context, id string, u *core.User) error {
 // staged selection is published under ss.mu (including the input-relay
 // grant, which is re-keyed from the stage to ss); if the session closed or
 // changed generation meanwhile, the staged relay/grant are discarded.
-func (s *Service) startIPTVSession(ctx context.Context, ss *session) error {
+func (s *Service) startIPTVSession(ctx context.Context, ss *session, relaySeed *steadyLink) error {
 	ss.prepareMu.Lock()
 	defer ss.prepareMu.Unlock()
 	ss.mu.Lock()
@@ -1149,7 +1151,7 @@ func (s *Service) startIPTVSession(ctx context.Context, ss *session) error {
 			s.revokeInput(stage)
 		}
 	}()
-	if err := s.startIPTV(ctx, stage); err != nil {
+	if err := s.startIPTV(ctx, stage, relaySeed); err != nil {
 		return err
 	}
 	ss.mu.Lock()

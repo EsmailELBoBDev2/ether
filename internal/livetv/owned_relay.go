@@ -190,7 +190,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 		tl.startMinMedia, tl.startMedia = 0, 0
 		tl.startSegs, tl.startAheadSegs = 1, 0
 		tl.startBurstSegments = browserOpeningSegments
-		if caps.Protocol == "vela" && dec.VideoCopy && dec.Container == transcode.ContainerFMP4 {
+		if caps.Protocol == "vela" && dec.Container == transcode.ContainerFMP4 {
 			// The short keyframe-aligned opening fragments can add up
 			// to less than one normal cut. Give Vela one cut's worth
 			// of media before placing it at the live edge.

@@ -1550,7 +1550,7 @@ func (r *KindResolver) tryOpenPartFromParentRelease(ctx context.Context, rec plu
 	relHint.File = ""
 	if relHint.Candidate != nil {
 		cc := *relHint.Candidate
-		cc.FileIndex = &fi
+		cc.FileIndex, cc.File = &fi, ""
 		relHint.Candidate = &cc
 	}
 	partSrc := *baseSrc
@@ -3131,7 +3131,7 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 			return r.openReleaseWithCategory(octx, hint, defaultCategory)
 		},
 		OpenReleaseSource: func(octx context.Context, src core.PlayableSource) (core.MediaSource, error) {
-			return r.openReleaseForSourceWithCategory(octx, src, defaultMIME, defaultCategory, secretFn)
+			return r.openReleaseForSourcePart(octx, src, defaultMIME, defaultCategory, partIdx, secretFn)
 		},
 		DefaultReleaseMIME:   defaultMIME,
 		CandidateOpenTimeout: r.candidateOpenTimeout,
@@ -4670,6 +4670,10 @@ func (r *KindResolver) openReleaseForSource(ctx context.Context, src core.Playab
 }
 
 func (r *KindResolver) openReleaseForSourceWithCategory(ctx context.Context, src core.PlayableSource, fallbackMIME string, fallbackCategory int, secretFn func(context.Context, string) (string, error)) (core.MediaSource, error) {
+	return r.openReleaseForSourcePart(ctx, src, fallbackMIME, fallbackCategory, nil, secretFn)
+}
+
+func (r *KindResolver) openReleaseForSourcePart(ctx context.Context, src core.PlayableSource, fallbackMIME string, fallbackCategory int, partIdx *int, secretFn func(context.Context, string) (string, error)) (core.MediaSource, error) {
 	if r.engine == nil {
 		return nil, core.ErrSourceUnavailable
 	}
@@ -4681,7 +4685,29 @@ func (r *KindResolver) openReleaseForSourceWithCategory(ctx context.Context, src
 		return nil, err
 	}
 	if ref := pluginReleaseOf(src.Release); ref != nil && rel.Protocol == "direct" {
-		return r.openPluginRelease(ctx, *ref, rel, firstNonEmpty(src.MIME, fallbackMIME))
+		mime := firstNonEmpty(src.MIME, fallbackMIME)
+		// Older audiobook resolvers can return a plugin release without a
+		// file choice. Resolve that choice against the plugin's own listing.
+		if (fallbackCategory == 3030 || rel.Category == 3030) && (rel.Target == nil || (rel.Target.ExactFile == "" && rel.Target.FileIndex == nil)) {
+			listed, listErr := r.pluginReleaseFiles(ctx, *src.Release.Candidate)
+			if listErr == nil && len(listed) > 0 && len(listed[0].Files) > 0 {
+				file, err := selectPluginAudiobookFile(listed[0].Files, mime, partIdx)
+				if err != nil {
+					return nil, err
+				}
+				if rel.Target == nil {
+					rel.Target = &core.ReleaseTarget{AllowNonVideo: true}
+				}
+				rel.Target.ExactFile, rel.Target.FileIndex = file.Path, &file.Index
+				assignKindReleaseID(&rel)
+			} else if partIdx != nil && *partIdx > 0 {
+				if listErr != nil {
+					return nil, listErr
+				}
+				return nil, core.ErrNoUsableFile
+			}
+		}
+		return r.openPluginRelease(ctx, *ref, rel, mime)
 	}
 	if rel.Category == 0 && fallbackCategory != 0 {
 		rel.Category = fallbackCategory

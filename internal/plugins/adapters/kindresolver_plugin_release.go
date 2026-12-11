@@ -8,15 +8,17 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/kindstream"
-	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/plugins"
-	"github.com/braedonsaunders/ether/internal/textclip"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 )
 
 // Plugin releases (#792): an indexer_search candidate a source plugin
@@ -73,20 +75,14 @@ func pluginReleaseStatusError(route, plugin, id string, status int) error {
 	return fmt.Errorf("plugin %s %s %s status %d: %w", plugin, route, id, status, core.ErrSourceUnavailable)
 }
 
-func (r *KindResolver) pluginReleaseBadRequest(ctx context.Context, plugin string, body json.RawMessage) error {
-	var reply struct {
-		Error json.RawMessage `json:"error"`
+func pluginReleaseBadRequest(failure *plugins.RouteFailure) error {
+	reason := core.ErrReleaseRejected.Error()
+	if failure != nil && failure.Message != "" {
+		reason = failure.Message
 	}
-	var routeError struct {
-		Message string `json:"message"`
-	}
-	if json.Unmarshal(body, &reply) == nil && json.Unmarshal(reply.Error, &routeError) != nil {
-		_ = json.Unmarshal(reply.Error, &routeError.Message)
-	}
-	reason := logredact.Source(r.mgr.RedactDiagnostic(ctx, plugin, strings.TrimSpace(routeError.Message)))
 	return &kindDecisionError{
 		cause:  pluginReleaseContractError{},
-		reason: firstNonEmpty(textclip.Bytes(reason, 512), core.ErrReleaseRejected.Error()),
+		reason: reason,
 	}
 }
 
@@ -229,6 +225,46 @@ func (r *KindResolver) pluginReleaseFiles(ctx context.Context, cand core.SourceC
 	return cloneSourceCandidates(cands), nil
 }
 
+// selectPluginAudiobookFile maps an item part to a file in the plugin's
+// listing. The chapter order can differ from the plugin's open-route indices.
+func selectPluginAudiobookFile(files []core.ReleaseFile, mime string, partIdx *int) (core.ReleaseFile, error) {
+	if len(files) == 1 && (partIdx == nil || *partIdx == 0) {
+		// Keep single-file releases playable even when the file is an archive
+		// or its path has no extension.
+		return files[0], nil
+	}
+	var ordered []core.ReleaseFile
+	bestRank := 0
+	for _, file := range files {
+		if nzb.FileFamily(file.Path) != "audio" {
+			continue
+		}
+		rank := max(1, nzb.NonVideoMatchRank(file.Path, mime))
+		if strings.EqualFold(filepath.Ext(file.Path), ".m4b") {
+			rank = 3
+		}
+		if rank > bestRank {
+			ordered = ordered[:0]
+			bestRank = rank
+		}
+		if rank == bestRank {
+			ordered = append(ordered, file)
+		}
+	}
+	idx := 0
+	if partIdx != nil {
+		idx = *partIdx
+	}
+	if idx < 0 || idx >= len(ordered) {
+		return core.ReleaseFile{}, core.ErrNoUsableFile
+	}
+	chapterOrder := collate.New(language.Und, collate.Numeric)
+	slices.SortStableFunc(ordered, func(a, b core.ReleaseFile) int {
+		return chapterOrder.CompareString(a.Path, b.Path)
+	})
+	return ordered[idx], nil
+}
+
 // openPluginRelease opens a plugin release's chosen file through the
 // source plugin's open route.
 func (r *KindResolver) openPluginRelease(ctx context.Context, ref core.PluginReleaseRef, rel core.Release, mime string) (core.MediaSource, error) {
@@ -283,7 +319,7 @@ func (r *KindResolver) openPluginRelease(ctx context.Context, ref core.PluginRel
 		return nil, fmt.Errorf("plugin %s open %s: %w", rec.ID, ref.ID, core.ErrSourceUnavailable)
 	}
 	if resp.Status == http.StatusBadRequest {
-		return nil, r.pluginReleaseBadRequest(ctx, rec.ID, resp.Body)
+		return nil, pluginReleaseBadRequest(resp.Failure)
 	}
 	if resp.Status < 200 || resp.Status > 299 {
 		return nil, pluginReleaseStatusError("open", rec.ID, ref.ID, resp.Status)

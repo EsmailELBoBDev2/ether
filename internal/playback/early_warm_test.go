@@ -295,6 +295,23 @@ func TestEarlyWarmChoosesSameReleaseAsWithout(t *testing.T) {
 	}
 }
 
+func TestEarlyOpeningPrefetchRunsOnceOnBackgroundLane(t *testing.T) {
+	h := newHarness(t, nil, nil)
+	var reads atomic.Int64
+	src := &prefetchLaneSource{fakeSource: &fakeSource{rel: mkv("uhd", 2*earlyOpeningBytes, time.Minute)}, lane: &reads}
+	info := &core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "hevc", Width: 3840, Height: 2160}}}
+	w := &earlyWarms{m: h.m, warmOpening: true}
+	w.prefetchOpening(t.Context(), &earlyWarm{verdict: earlyVerdictFailed}, src, info)
+	if reads.Load() != 0 {
+		t.Fatal("prefetched a rejected candidate")
+	}
+	w.prefetchOpening(t.Context(), &earlyWarm{}, src, info)
+	w.prefetchOpening(t.Context(), &earlyWarm{}, src, info)
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("prefetch calls = %d, want one", got)
+	}
+}
+
 func TestEarlyWarmsBoundedAndClosed(t *testing.T) {
 	h := newHarness(t, nil, nil)
 	engine := &warmProbeEngine{fakeEngine: newFakeEngine(
@@ -309,7 +326,7 @@ func TestEarlyWarmsBoundedAndClosed(t *testing.T) {
 		}
 		return nativeInfo(src), nil
 	}
-	ctx, w := h.m.withEarlyWarms(context.Background())
+	ctx, w := h.m.withEarlyWarms(context.Background(), false)
 	if w == nil {
 		t.Fatal("no warm-up controller")
 	}

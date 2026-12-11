@@ -82,12 +82,13 @@ func (s *Session) noteStartupRequestLocked(kind string, track, segment int, logg
 // noteFirstFragmentLocked records the published file's last write time and
 // the time publication made it available to clients. Aliases do not count.
 func (s *Session) noteFirstFragmentLocked(r *run, track, segment int, path string) {
-	if s.log == nil || r.firstFragmentLogged {
+	if s.log == nil || !r.firstFragmentAt.IsZero() {
 		return
 	}
-	r.firstFragmentLogged = true
+	r.firstFragmentAt = time.Now()
+	r.firstFragmentTrack, r.firstFragmentSegment = track, segment
 	attrs := []any{"run", r.seq, "track", track, "segment", segment,
-		"run_ms", time.Since(r.started).Milliseconds(), "session_ms", time.Since(s.created).Milliseconds()}
+		"run_ms", r.firstFragmentAt.Sub(r.started).Milliseconds(), "session_ms", r.firstFragmentAt.Sub(s.created).Milliseconds()}
 	if file, err := os.Stat(path); err == nil {
 		attrs = append(attrs, "last_write_at", file.ModTime(), "bytes", file.Size())
 	}
@@ -124,8 +125,12 @@ func (s *Session) firstSegmentTimingLocked(t, n int, waited time.Duration) *firs
 		attrs = append(attrs, "shortenedOpeningSkipped", s.openingNote.skipped)
 	}
 	if !s.firstFFmpegAt.IsZero() {
-		attrs = append(attrs, "sessionToFFmpegMs", s.firstFFmpegAt.Sub(s.created).Milliseconds(),
-			"ffmpegToReadyMs", now.Sub(s.firstFFmpegAt).Milliseconds())
+		attrs = append(attrs, "sessionToFFmpegMs", s.firstFFmpegAt.Sub(s.created).Milliseconds())
+	}
+	if r := s.cur; r != nil && !r.firstFragmentAt.IsZero() && r.firstFragmentTrack == t && r.firstFragmentSegment == n {
+		attrs = append(attrs,
+			"runToFragmentMs", r.firstFragmentAt.Sub(r.started).Milliseconds(),
+			"fragmentToRequestMs", max(now.Add(-waited).Sub(r.firstFragmentAt), 0).Milliseconds())
 	}
 	if !s.playbackStartedAt.IsZero() {
 		attrs = append(attrs, "sincePlaybackStartMs", now.Sub(s.playbackStartedAt).Milliseconds())

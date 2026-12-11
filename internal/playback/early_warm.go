@@ -29,6 +29,9 @@ const (
 	// ranked window checks several candidates and only one plays.
 	earlyWarmConcurrent = 2
 	earlyWarmTotal      = 6
+	// Match the normal FFmpeg input probe's byte budget. Only one candidate
+	// per Vela Play can pull these extra bytes before its verdict.
+	earlyOpeningBytes = 5_000_000
 )
 
 const (
@@ -58,24 +61,26 @@ type earlyWarm struct {
 
 // earlyWarms belongs to one initial source selection.
 type earlyWarms struct {
-	m      *Manager
-	opener core.NZBProbeOpener
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	m           *Manager
+	opener      core.NZBProbeOpener
+	ctx         context.Context
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	warmOpening bool
 
-	mu      sync.Mutex
-	closed  bool
-	active  int
-	started int
-	byID    map[string]*earlyWarm
+	mu             sync.Mutex
+	closed         bool
+	active         int
+	started        int
+	openingStarted bool
+	byID           map[string]*earlyWarm
 }
 
 type earlyWarmsKey struct{}
 
 // withEarlyWarms installs the plan-ready hook for the health checks of one
 // selection. The returned controller's close cancels every warm-up.
-func (m *Manager) withEarlyWarms(ctx context.Context) (context.Context, *earlyWarms) {
+func (m *Manager) withEarlyWarms(ctx context.Context, warmOpening bool) (context.Context, *earlyWarms) {
 	if m == nil || m.deps.NativeProbe == nil || core.PlanReady(ctx) != nil {
 		return ctx, nil
 	}
@@ -86,7 +91,7 @@ func (m *Manager) withEarlyWarms(ctx context.Context) (context.Context, *earlyWa
 	// The warm-up outlives no selection and carries none of its values: its
 	// reads are attributed to it alone and never mark the Play's source.
 	wctx, cancel := context.WithCancel(m.ctx)
-	w := &earlyWarms{m: m, opener: opener, ctx: wctx, cancel: cancel, byID: map[string]*earlyWarm{}}
+	w := &earlyWarms{m: m, opener: opener, ctx: wctx, cancel: cancel, warmOpening: warmOpening, byID: map[string]*earlyWarm{}}
 	ctx = context.WithValue(ctx, earlyWarmsKey{}, w)
 	return core.WithPlanReady(ctx, w.planReady), w
 }
@@ -133,7 +138,6 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		w.active--
 		w.mu.Unlock()
 	}()
-	defer close(ew.done)
 	defer ew.cancel()
 	log := w.m.log
 	ctx = core.WithReadOrigin(core.WithPlaybackProbe(ctx), "playback.early_probe", "container facts before the health verdict")
@@ -142,15 +146,16 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 	openStarted := time.Now()
 	src, err := w.opener.OpenForProbe(ctx, releaseID, nzb)
 	ew.openDur = time.Since(openStarted)
+	var info *core.MediaInfo
+	if src != nil {
+		defer src.Close()
+	}
 	if err == nil && src != nil && src.Size() > 0 {
 		probeStarted := time.Now()
 		ew.probeStarted.Store(probeStarted.UnixNano())
-		_, err = w.m.deps.NativeProbe(ctx, earlyProbeSource{src})
+		info, err = w.m.deps.NativeProbe(ctx, earlyProbeSource{src})
 		ew.probeDur = time.Since(probeStarted)
 		ew.ok = err == nil
-	}
-	if src != nil {
-		_ = src.Close()
 	}
 	w.mu.Lock()
 	verdict := ew.verdict
@@ -159,6 +164,34 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		"open_ms", ew.openDur.Milliseconds(), "probe_ms", ew.probeDur.Milliseconds(),
 		"since_plan_ms", time.Since(ew.hooked).Milliseconds(), "verdict", earlyVerdictName(verdict),
 		"outcome", logredact.ErrorKind(err))
+	close(ew.done)
+	if ew.ok {
+		w.prefetchOpening(ctx, ew, src, info)
+	}
+}
+
+func (w *earlyWarms) prefetchOpening(ctx context.Context, ew *earlyWarm, src core.MediaSource, info *core.MediaInfo) {
+	if !w.warmOpening || ctx.Err() != nil || info == nil || info.Estimated ||
+		(info.Container != "mkv" && info.Container != "matroska") {
+		return
+	}
+	video := info.Video()
+	reader, ok := src.(core.PrefetchReaderAt)
+	if !ok || video == nil || video.Codec != "hevc" || (video.Width < 3840 && video.Height < 2160) {
+		return
+	}
+	w.mu.Lock()
+	if w.closed || w.openingStarted || ew.verdict == earlyVerdictFailed {
+		w.mu.Unlock()
+		return
+	}
+	w.openingStarted = true
+	w.mu.Unlock()
+	ctx = core.WithReadOrigin(ctx, "playback.early_opening", "Matroska encoder input")
+	start := time.Now()
+	n, err := reader.ReadAtPrefetchContext(ctx, make([]byte, min(src.Size(), earlyOpeningBytes)), 0)
+	w.m.log.Debug("early encoder input prefetch", "release_ref", ew.ref, "bytes", n,
+		"elapsed_ms", time.Since(start).Milliseconds(), "outcome", logredact.ErrorKind(err))
 }
 
 func (w *earlyWarms) verdict(ew *earlyWarm, healthy bool, elapsed time.Duration) {

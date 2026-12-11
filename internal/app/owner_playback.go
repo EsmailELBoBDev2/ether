@@ -62,40 +62,86 @@ func (p ownerPlayback) activeLocalSessions() []*core.PlaySession {
 // and Activity use the same liveness filter.
 func (p ownerPlayback) localSessions() []*core.PlaySession {
 	var live []*core.PlaySession
-	if p.app != nil && p.app.livetv != nil {
-		live = p.app.livetv.ViewingSessions()
-	}
-	groups := map[string]bool{}
-	for _, s := range live {
-		if core.SessionVisible(s) {
-			groups[s.ID] = true
-		}
-	}
-	out := make([]*core.PlaySession, 0, len(live))
-	backend := p.Playback
+	backends := []core.Playback{p.Playback}
 	if p.app != nil {
+		if p.app.livetv != nil {
+			live = p.app.livetv.ViewingSessions()
+		}
 		if p.app.brokerPlayback != nil {
-			backend = p.app.brokerPlayback
-		} else if p.app.spikeLibrary != nil {
-			backend = p.app.spikeLibrary.Playback()
+			backends = append(backends, p.app.brokerPlayback)
+		}
+		if p.app.spikeLibrary != nil {
+			backends = append(backends, p.app.spikeLibrary.Playback())
 		}
 	}
-	if manager, ok := backend.(*playback.Manager); ok && manager == nil {
-		backend = nil
-	}
-	var local []*core.PlaySession
-	if manager, ok := backend.(*playback.Manager); ok {
-		local = manager.ActivitySessions()
-	} else if backend != nil {
-		local = backend.Sessions()
-	}
-	for _, s := range local {
-		if !core.SessionVisible(s) || groups[s.ID] || groups[s.PlaybackGroup] {
-			continue
+
+	var rows []*core.PlaySession
+	seen := make(map[string]int)
+	add := func(s *core.PlaySession) {
+		if s == nil {
+			return
 		}
-		out = append(out, s)
+		if i, exists := seen[s.ID]; exists {
+			if core.SessionActiveStream(s) && !core.SessionActiveStream(rows[i]) {
+				rows[i] = s
+			}
+			return
+		}
+		seen[s.ID] = len(rows)
+		rows = append(rows, s)
 	}
 	for _, s := range live {
+		add(s)
+	}
+	for _, backend := range backends {
+		var snapshots []*core.PlaySession
+		if manager, ok := backend.(*playback.Manager); ok {
+			if manager != nil {
+				snapshots = manager.ActivitySessions()
+			}
+		} else if backend != nil {
+			snapshots = backend.Sessions()
+		}
+		for _, s := range snapshots {
+			if s != nil && s.PlaybackGroup != "" && s.PlaybackGroup != s.ID {
+				if i, ok := seen[s.PlaybackGroup]; ok {
+					if core.SessionActiveStream(s) && !core.SessionActiveStream(rows[i]) {
+						row := *rows[i]
+						row.Liveness = core.SessionLivenessPlaying
+						rows[i] = &row
+					}
+					continue
+				}
+			}
+			add(s)
+		}
+	}
+	if p.app != nil && p.app.transcoder != nil {
+		for _, enc := range p.app.transcoder.ActiveMediaSessions() {
+			id := enc.ID
+			if f := p.app.frontends; f != nil && f.broker != nil {
+				if sourceID := f.broker.PlayIDFor(id); sourceID != "" {
+					id = sourceID
+				}
+			}
+			if i, ok := seen[id]; ok {
+				source := rows[i]
+				if !core.SessionPaused(source) && !core.SessionActiveStream(source) {
+					row := *source
+					row.PreparedOnly = false
+					row.Liveness = core.SessionLivenessPlaying
+					row.Encoder = enc.Encoder
+					row.Decision = enc.Decision
+					row.DecisionVideoCopy, row.DecisionAudioCopy = enc.DecisionVideoCopy, enc.DecisionAudioCopy
+					rows[i] = &row
+				}
+				continue
+			}
+			add(enc)
+		}
+	}
+	out := make([]*core.PlaySession, 0, len(rows))
+	for _, s := range rows {
 		if core.SessionVisible(s) {
 			out = append(out, s)
 		}

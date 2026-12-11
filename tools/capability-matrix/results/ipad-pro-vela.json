@@ -1,0 +1,169 @@
+{
+  "device": {
+    "id": "ipad-pro",
+    "model": "iPad13,8",
+    "os": "iPadOS 27.2.1"
+  },
+  "app": {
+    "name": "Vela",
+    "version": "0.3.3",
+    "build": "3003"
+  },
+  "protocol": "vela",
+  "negotiation": {
+    "client": {
+      "audioCodecs": [
+        "aac",
+        "ac3",
+        "eac3",
+        "mp3",
+        "alac",
+        "flac",
+        "pcm"
+      ],
+      "audioOutput": {
+        "immersive": [
+          "eac3-joc",
+          "truehd-atmos",
+          "dtsx"
+        ],
+        "lossless": true,
+        "maxChannels": 12,
+        "passthrough": [
+          "ac3",
+          "eac3",
+          "eac3-joc"
+        ]
+      },
+      "containers": [
+        "mp4",
+        "mp3",
+        "aac",
+        "m4a",
+        "m4b",
+        "flac",
+        "wav"
+      ],
+      "dolbyVisionProfiles": [
+        "5",
+        "7",
+        "8.1",
+        "8.4"
+      ],
+      "hdr": [
+        "hdr10",
+        "hdr10+",
+        "hlg",
+        "dv"
+      ],
+      "hls": true,
+      "mse": false,
+      "originalPlayback": {
+        "audioDecoders": [
+          "aac",
+          "ac3",
+          "eac3",
+          "dts",
+          "truehd",
+          "mlp",
+          "flac",
+          "alac",
+          "opus",
+          "vorbis",
+          "mp3",
+          "mp2",
+          "mp1",
+          "pcm_s16le",
+          "pcm_s16be",
+          "pcm_s24le",
+          "pcm_s24be",
+          "pcm_s32le",
+          "pcm_f32le",
+          "pcm_bluray",
+          "pcm_dvd",
+          "pcm_alaw",
+          "pcm_mulaw",
+          "wmav2",
+          "wmapro",
+          "wmalossless"
+        ],
+        "demuxContainers": [
+          "mkv",
+          "webm",
+          "mp4",
+          "mov",
+          "mpegts",
+          "m2ts",
+          "avi",
+          "ogg",
+          "flv",
+          "asf",
+          "rm",
+          "mpegps"
+        ],
+        "range": true,
+        "version": 1,
+        "videoDecoders": [
+          "h264",
+          "hevc",
+          "mpeg2video",
+          "mpeg4",
+          "vc1",
+          "wmv3",
+          "vp8",
+          "h263",
+          "mpeg1video",
+          "msmpeg4v3",
+          "theora"
+        ],
+        "webgpu": false
+      },
+      "subtitleFormats": [
+        "webvtt",
+        "srt",
+        "ass",
+        "ssa",
+        "pgs",
+        "tx3g",
+        "dvbsub",
+        "dvdsub"
+      ],
+      "videoCodecs": [
+        "h264",
+        "hevc"
+      ]
+    },
+    "device": {
+      "appVersion": "0.3.3",
+      "platform": "ipados"
+    },
+    "path": "/vela/v0/negotiate",
+    "titleId": null
+  },
+  "observations": [
+    {
+      "clip": "Audio - TrueHD Atmos.mkv",
+      "observedAt": "2026-12-10T21:11:10.039-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR test pattern",
+      "audio": "Original TrueHD Atmos track delivered; device muted, render mode unverified",
+      "subtitles": "not_applicable",
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa803a",
+        "client": "Identical to the captured negotiation above"
+      },
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The native client advertised H.264 and TrueHD in originalPlayback and the iPad rendered the original MKV picture. The frame counter advanced from 81 to 207.",
+        "The wire profile lists TrueHD Atmos output support. Muted playback does not establish the renderer or spatial output mode.",
+        "Thread storage: capability-evidence/ipad-vela-truehd-atmos-a.png and ipad-vela-truehd-atmos-b.png."
+      ]
+    }
+  ]
+}

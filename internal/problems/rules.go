@@ -27,7 +27,8 @@ type Occurrence struct {
 	Device *Ref
 	Title  *TitleRef
 	// Play counts this occurrence as one affected Play.
-	Play bool
+	Play        bool
+	interrupted []InterruptedPlay
 	// attemptID identifies a single Play even when several requests fail.
 	attemptID string
 	prior     *Occurrence

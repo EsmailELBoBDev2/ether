@@ -72,13 +72,13 @@ func (s *Service) Close() {
 
 func (s *Service) housekeeping(ctx context.Context) {
 	s.loadMutes(ctx)
+	var marker *runMarker
+	var snapshots <-chan time.Time
 	if s.opts.RunMarker != "" {
-		if _, err := os.Stat(s.opts.RunMarker); err == nil {
-			s.log.Warn("previous Ether run did not leave a clean shutdown marker; the cause is unknown")
-		}
-		if err := os.WriteFile(s.opts.RunMarker, []byte(s.now().UTC().Format(time.RFC3339)), 0o600); err != nil {
-			s.log.Debug("problems: run marker not written", "err", err)
-		}
+		marker = s.startRunMarker(ctx)
+		poll := time.NewTicker(10 * time.Second)
+		defer poll.Stop()
+		snapshots = poll.C
 	}
 	s.refreshBadge(ctx)
 	tick := time.NewTicker(5 * time.Minute)
@@ -92,10 +92,16 @@ func (s *Service) housekeeping(ctx context.Context) {
 			lastPrune = s.now()
 		}
 		s.resolveQuiet(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
+	housekeep:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-snapshots:
+				s.saveRunMarker(marker)
+			case <-tick.C:
+				break housekeep
+			}
 		}
 	}
 }
@@ -351,6 +357,9 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 		scopes = addPlayAffected(r, *prior, scopes)
 	}
 	scopes = addPlayAffected(r, o, scopes)
+	for _, play := range o.interrupted {
+		scopes = addPlayAffected(r, Occurrence{Title: play.Title, Viewer: play.Viewer, Device: play.Device, Play: true}, scopes)
+	}
 	r.Headline = clip(problemHeadline(r).english, 300)
 	if opened {
 		if err := s.insert(ctx, tx, r); err != nil {

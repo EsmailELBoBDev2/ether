@@ -53,11 +53,12 @@ func (a *App) problemsService() *problems.Service {
 				}
 				return diagnostics.TextRedactor(supportSecrets(a.cfg.Read()))
 			},
-			Notify:    a.notifyProblem,
-			Changed:   a.problemsChanged,
-			Actions:   a.problemActions(),
-			RunMarker: filepath.Join(a.opts.DataDir, "problems.running"),
-			Logger:    a.log.With("component", "problems"),
+			Notify:      a.notifyProblem,
+			Changed:     a.problemsChanged,
+			Actions:     a.problemActions(),
+			RunMarker:   filepath.Join(a.opts.DataDir, "problems.running"),
+			ActivePlays: a.problemActivePlays,
+			Logger:      a.log.With("component", "problems"),
 		})
 	})
 	return a.problemsRT.svc
@@ -139,6 +140,21 @@ func problemPlayRefs(p *core.PlaySession) (problems.Ref, *problems.Ref, *problem
 		title = &problems.TitleRef{Key: p.Key.String(), Title: p.TitleName}
 	}
 	return device, viewer, title
+}
+
+func (a *App) problemActivePlays() []problems.InterruptedPlay {
+	var plays []problems.InterruptedPlay
+	for _, session := range (ownerPlayback{Playback: a.playback, app: a}).localSessions() {
+		if !core.SessionActiveStream(session) || liveProgrammeSource(session) {
+			continue
+		}
+		device, viewer, title := problemPlayRefs(session)
+		if title == nil && session.LiveChannel != nil {
+			title = &problems.TitleRef{Key: session.LiveChannel.ID, Title: session.LiveChannel.Name}
+		}
+		plays = append(plays, problems.InterruptedPlay{ID: session.ID, Device: &device, Viewer: viewer, Title: title})
+	}
+	return plays
 }
 
 func (a *App) problemLogs(from, to time.Time, limit int, keep func(problems.LogLine) bool) []problems.LogLine {

@@ -46,6 +46,7 @@ const (
 	TypeFlowFailed           = "flows.failed"
 	TypeSignInFailures       = "auth.sign_in_failures"
 	TypeServerCrashed        = "server.crashed"
+	TypeHostRestarted        = "server.host_restarted"
 	TypeHeartbeat            = "server.heartbeat"
 	TypeHealth               = "system.health"
 	TypeServerError          = "server.error"
@@ -150,6 +151,9 @@ var (
 	flowSummary             = defN("flows.failed.summary", "The flow {name} didn't finish {count} time.", "The flow {name} didn't finish {count} times.")
 	signInSummary           = defN("auth.sign_in_failures.summary", "Someone tried to sign in as {name} and failed {count} time in a short time. It may be a forgotten password, or someone guessing.", "Someone tried to sign in as {name} and failed {count} times in a short time. It may be a forgotten password, or someone guessing.")
 	crashedHeadline         = def("server.crashed.headline", "Ether stopped unexpectedly")
+	hostRestartedHeadline   = def("server.host_restarted.headline", "The computer Ether runs on restarted unexpectedly")
+	serverStartedAgain      = def("server.crashed.done.restarted", "Started again")
+	serverCheckUpdates      = def("server.crashed.fix.updates", "Check for updates")
 	crashedHeadlineMany     = defN("server.crashed.headline_repeated", "Ether stopped unexpectedly {count} time", "Ether stopped unexpectedly {count} times")
 	healthHeadline          = def("system.health.headline", "{name} needs attention")
 	healthSummary           = def("system.health.summary", "{name} reported a problem.")
@@ -526,13 +530,19 @@ var catalog = map[string]spec{
 		},
 		summary: fixed(def("server.crashed.summary", "The server process ended without a normal shutdown and was started again. Anyone watching at the time was interrupted.")),
 		alreadyDone: []template{
-			def("server.crashed.done.restarted", "Started again"),
+			serverStartedAgain,
 			def("server.crashed.done.alerted", "Sent Server crashed to the destinations that want it"),
 		},
 		fixes: []fixSpec{
 			link(def("server.crashed.fix.alerts", "Choose who gets crash alerts"), "/notifications/channels"),
-			link(def("server.crashed.fix.updates", "Check for updates"), "/maintenance/updates"),
+			link(serverCheckUpdates, "/maintenance/updates"),
 		},
+	},
+	TypeHostRestarted: {severity: Warning, quiet: 24 * time.Hour,
+		headline:    fixed(hostRestartedHeadline),
+		summary:     fixed(hostRestartedHeadline),
+		alreadyDone: []template{serverStartedAgain},
+		fixes:       []fixSpec{link(serverCheckUpdates, "/maintenance/updates")},
 	},
 	TypeHeartbeat: {severity: Warning,
 		headline:    fixed(def("server.heartbeat.headline", "The uptime heartbeat isn't getting through")),

@@ -213,6 +213,23 @@ func setupStepOf(r Record, key string) (SetupStep, bool) {
 	return SetupStep{}, false
 }
 
+// ConfigureSetupStep saves settings through Configure's normal validation and
+// sealing, with access to integration fields declared by this setup step.
+func (m *Manager) ConfigureSetupStep(ctx context.Context, pluginID, step string, values map[string]any) (map[string]string, error) {
+	return m.configure(ctx, pluginID, values, false, step)
+}
+
+// SetupSettingLocks identifies integration settings managed by the environment.
+func (m Manifest) SetupSettingLocks() map[string]string {
+	locks := map[string]string{}
+	for key := range integrationFields(m) {
+		if name, value := contentEnvironment(m, key); value != "" {
+			locks[key] = name
+		}
+	}
+	return locks
+}
+
 // TestSetupStep runs one setup step's test against the saved settings
 // and records the result. Only the step's non-secret field values are
 // sent; secrets reach the plugin through SecretGet, never in the test

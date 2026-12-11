@@ -86,7 +86,7 @@ function SetupSteps({
     try {
       const picked: Record<string, unknown> = {};
       for (const k of stepFields) if (k in values) picked[k] = values[k];
-      const saved = await librariesApi.saveSetupSettings(data.pluginId, {
+      const saved = await librariesApi.saveSetupSettings(data.pluginId, step.key, {
         ...data.settings,
         ...picked,
       });
@@ -159,11 +159,11 @@ function SetupSteps({
           {stepFields.length ? (
             <div className="mt-3 divide-y divide-border rounded-xl border border-border bg-surface">
               {stepFields.map((key) => {
-                const field = fields.get(key) ?? { key, label: key, kind: "text" };
+                const field: FieldDef = fields.get(key) ?? { key, label: key, kind: "text" };
                 return (
                   <SchemaField
                     key={key}
-                    def={field}
+                    def={{ ...field, environmentLock: data.settingLocks?.[key] }}
                     path={`settings.${key}`}
                     errors={fieldErrors}
                     searchOptions={searchOptions}

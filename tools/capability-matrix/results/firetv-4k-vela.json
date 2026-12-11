@@ -2,7 +2,7 @@
   "device": {
     "id": "firetv-4k",
     "model": "Amazon AFTMA08C15",
-    "os": "Fire OS 8.0 (Android 11)"
+    "os": "Fire OS 8.1.8.6 (Android 11)"
   },
   "app": {
     "name": "Vela",
@@ -187,6 +187,150 @@
         "titleId": "0000000000000001001ff973cafa803a",
         "capabilities": "Identical to the captured playback declaration above"
       }
+    },
+    {
+      "clip": "Audio - AC3.mkv",
+      "observedAt": "2026-12-10T22:00:49.139-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Original AC3 track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The original video frame changed between the two on-device captures.",
+        "Thread storage: capability-evidence/firetv-4k-vela-audio-ac3-a.png, capability-evidence/firetv-4k-vela-audio-ac3-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - DTS.mkv",
+      "observedAt": "2026-12-10T22:01:02.572-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Original DTS track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The original video frame changed between the two on-device captures.",
+        "Thread storage: capability-evidence/firetv-4k-vela-audio-dts-a.png, capability-evidence/firetv-4k-vela-audio-dts-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - DTS-HD MA.mkv",
+      "observedAt": "2026-12-10T22:01:15.417-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Original DTS-HD MA track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The original video frame changed between the two on-device captures.",
+        "Thread storage: capability-evidence/firetv-4k-vela-audio-dts-hd-ma-a.png, capability-evidence/firetv-4k-vela-audio-dts-hd-ma-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - EAC3.mkv",
+      "observedAt": "2026-12-10T22:01:27.513-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Original EAC3 track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The original video frame changed between the two on-device captures.",
+        "Thread storage: capability-evidence/firetv-4k-vela-audio-eac3-a.png, capability-evidence/firetv-4k-vela-audio-eac3-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - EAC3 Atmos.mkv",
+      "observedAt": "2026-12-10T22:01:38.816-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Original EAC3 Atmos track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The original video frame changed between the two on-device captures.",
+        "Thread storage: capability-evidence/firetv-4k-vela-audio-eac3-atmos-a.png, capability-evidence/firetv-4k-vela-audio-eac3-atmos-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - FLAC.mkv",
+      "observedAt": "2026-12-10T22:01:50.626-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Original FLAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The original video frame changed between the two on-device captures.",
+        "Thread storage: capability-evidence/firetv-4k-vela-audio-flac-a.png, capability-evidence/firetv-4k-vela-audio-flac-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - Opus.mkv",
+      "observedAt": "2026-12-10T22:02:02.611-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Original Opus track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The original video frame changed between the two on-device captures.",
+        "Thread storage: capability-evidence/firetv-4k-vela-audio-opus-a.png, capability-evidence/firetv-4k-vela-audio-opus-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - TrueHD.mkv",
+      "observedAt": "2026-12-10T22:02:15.406-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Original TrueHD track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The original video frame changed between the two on-device captures.",
+        "Thread storage: capability-evidence/firetv-4k-vela-audio-truehd-a.png, capability-evidence/firetv-4k-vela-audio-truehd-b.png."
+      ]
     }
   ]
 }

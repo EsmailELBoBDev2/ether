@@ -28,28 +28,29 @@ import (
 // dialled by a slot holder when no idle one is left. After the target
 // shrinks, connections above it close as they are returned.
 type pool struct {
-	bodyMu        sync.Mutex
-	bodyWG        sync.WaitGroup
-	bodyQueue     [numPriorities][]*bodyFlight
-	bodyWorkers   [numPriorities]int
-	bodyClaimed   [numPriorities]int // workers holding a dequeued flight
-	bodyFlights   map[bodyKey]*bodyFlight
-	bodyAdmission *prioSem
-	raisedBodies  int           // registered raised flights, guarded by bodyMu
-	raisedChanged chan struct{} // closed on completion or capacity changes
-	bodyBatches   atomic.Int64
-	bodyPipelined atomic.Int64
-	key           string // unique per pool instance (provider id + generation)
-	cfg           config.UsenetProvider
-	sockets       *socketBudget
-	socketOwner   socketOwner
-	dialGen       uint64 // fetcher dial generation; a bump drops warm connections
-	o             *Options
-	addrs         *addrPlan
-	log           *slog.Logger
-	sem           *prioSem
-	brk           *breaker
-	statTrust     *statTrust
+	bodyMu               sync.Mutex
+	bodyWG               sync.WaitGroup
+	bodyQueue            [numPriorities][]*bodyFlight
+	bodyWorkers          [numPriorities]int
+	bodyClaimed          [numPriorities]int // workers holding a dequeued flight
+	bodyFlights          map[bodyKey]*bodyFlight
+	bodyAdmission        *prioSem
+	raisedBodies         int           // registered raised flights, guarded by bodyMu
+	raisedChanged        chan struct{} // closed on completion or capacity changes
+	bodyBatches          atomic.Int64
+	bodyPipelined        atomic.Int64
+	speculativeBodyUntil atomic.Int64
+	key                  string // unique per pool instance (provider id + generation)
+	cfg                  config.UsenetProvider
+	sockets              *socketBudget
+	socketOwner          socketOwner
+	dialGen              uint64 // fetcher dial generation; a bump drops warm connections
+	o                    *Options
+	addrs                *addrPlan
+	log                  *slog.Logger
+	sem                  *prioSem
+	brk                  *breaker
+	statTrust            *statTrust
 	// backboneName is the live backbone name (backbone.go). cfg.Backbone
 	// can be stale: a backbone-only edit reuses the pool.
 	backboneName atomic.Pointer[string]
@@ -343,6 +344,10 @@ func (p *pool) noteBodyTransfer(c *Conn, wireBytes int64, d time.Duration) {
 // sockets too: those sockets are what failed. A credential lockout refuses
 // every socket.
 func (p *pool) get(ctx context.Context, prio core.Priority) (*Conn, error) {
+	return p.getFor(ctx, prio, false, nil)
+}
+
+func (p *pool) getFor(ctx context.Context, prio core.Priority, body bool, yield *context.CancelCauseFunc) (*Conn, error) {
 	if isStatBorrow(ctx) {
 		return p.borrowIdle(prio)
 	}
@@ -360,9 +365,22 @@ func (p *pool) get(ctx context.Context, prio core.Priority) (*Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		c, _, err := p.checkout(ctx)
+		if yield != nil {
+			p.sem.addPrefetchBody(yield)
+		}
+		var c *Conn
+		if err = ctx.Err(); err == nil && body {
+			err = p.bodyBackoff(prio)
+		}
 		if err == nil {
+			c, _, err = p.checkout(ctx)
+		}
+		if err == nil {
+			c.prefetchYield = yield
 			return c, nil
+		}
+		if yield != nil {
+			p.sem.donePrefetchBody(yield)
 		}
 		p.sem.Release(prio)
 		if !errors.Is(err, errAtLimit) || try >= 3 {
@@ -664,6 +682,10 @@ func (p *pool) establishedCount() int {
 
 // put returns a connection and its slot. Broken connections are closed.
 func (p *pool) put(c *Conn, prio core.Priority) {
+	if c.prefetchYield != nil {
+		p.sem.donePrefetchBody(c.prefetchYield)
+		c.prefetchYield = nil
+	}
 	probe := c.recoveryProbe
 	c.recoveryProbe = 0
 	widened := false

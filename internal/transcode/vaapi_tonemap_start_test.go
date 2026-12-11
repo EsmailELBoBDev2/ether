@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestUnprovenVAAPI4KToneMapStartsAt720p(t *testing.T) {
@@ -121,9 +122,9 @@ func TestVAAPICalibrationLogsFailureOncePerKey(t *testing.T) {
 	}
 }
 
-func TestLiveSDRStartupCalibratesHardwareScaleBeforeServing(t *testing.T) {
+func TestLiveSDRCalibrationReusesStoredHardwareResult(t *testing.T) {
 	m := &Manager{tempDir: t.TempDir(), log: slog.New(slog.DiscardHandler)}
-	m.opts.capabilityVersion = "test"
+	m.opts.decodeDB = store.OpenTest(t)
 	var runs int
 	m.runner = sourceProbeTestRunner{run: func(_ context.Context, cmd Command) error {
 		runs++
@@ -138,13 +139,20 @@ func TestLiveSDRStartupCalibratesHardwareScaleBeforeServing(t *testing.T) {
 		hw:   core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"}},
 		feat: features{filters: map[string]bool{"tonemapx": true, "scale_vaapi": true}},
 	}
-	st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
-	t.Cleanup(st.vaapiSpeed.close)
-	m.calibrateLiveSDRAtStartup(t.Context(), st)
-	key := vaapiSpeedKey{vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: "h264_vaapi"}, input: 2160, output: 1080, fps: 50}
-	result, ok := st.vaapiSpeed.measured(key)
-	if runs != 2 || !ok || !result.cpuScale || result.cpu != 1.28 {
-		t.Fatalf("want one sample and one qualified 1080p route, got %d runs and %+v (known %t)", runs, result, ok)
+	for _, tc := range []struct {
+		identity string
+		runs     int
+	}{
+		{"gpu-driver-kernel-ffmpeg", 2},
+		{"gpu-driver-kernel-ffmpeg", 2},
+		{"gpu-newDriver-kernel-ffmpeg", 4},
+	} {
+		cache := newVAAPISpeedCacheFor(m, st)
+		result, ok := cache.prepareLiveSDRForIdentity(t.Context(), tc.identity)
+		cache.close()
+		if runs != tc.runs || !ok || !result.cpuScale || result.cpu != 1.28 {
+			t.Fatalf("identity %q: want %d total runs and a qualified route, got %d and %+v (known %t)", tc.identity, tc.runs, runs, result, ok)
+		}
 	}
 }
 

@@ -199,12 +199,14 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 		}
 
 		var toClose []*hardwareState
+		var liveSDRCtx context.Context
 		published := false
 		m.mu.Lock()
 		if !m.closed && epoch == w.epoch {
 			w.doneEpoch = epoch
 			w.attempt = nil
 			old := m.state.Swap(next)
+			liveSDRCtx = m.liveSDRCtx
 			m.detecting.Store(false)
 			if next.detectErr == "" {
 				m.graphErr = ""
@@ -235,6 +237,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			old.closeExcept(next)
 		}
 		m.primeHardwareDecode(next, prev, cfg, forceDecode)
+		m.prepareLiveSDR(next, liveSDRCtx)
 		if m.opts.onChange != nil {
 			m.opts.onChange()
 		}

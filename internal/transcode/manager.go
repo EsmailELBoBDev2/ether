@@ -333,8 +333,9 @@ type Manager struct {
 	// graphErr is the latest owner-visible reason a graph could not be built.
 	graphErr string
 
-	mu  sync.Mutex
-	cfg config.Transcode
+	mu         sync.Mutex
+	cfg        config.Transcode
+	liveSDRCtx context.Context
 	// throttleSeconds mirrors cfg.ThrottleSeconds for sessions, which read it
 	// under their own lock and must not take the manager's.
 	throttleSeconds atomic.Int64
@@ -397,9 +398,6 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	}
 	m.state.Store(st)
 	m.cleanStale()
-	if !cfg.VideoEncodeBlocked() {
-		m.calibrateLiveSDRAtStartup(ctx, st)
-	}
 	m.primeHardwareDecode(st, nil, cfg, false)
 	m.wg.Add(1)
 	go m.reaper()

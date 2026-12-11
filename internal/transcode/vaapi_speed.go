@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,14 +61,16 @@ type vaapiSpeedEntry struct {
 }
 
 type vaapiSpeedCache struct {
-	m      *Manager
-	hw     *hardwareState
-	ctx    context.Context
-	cancel context.CancelFunc
-	mu     sync.Mutex
-	wg     sync.WaitGroup
-	runs   map[vaapiSpeedKey]*vaapiSpeedEntry
-	last   *VAAPIToneDecision
+	m            *Manager
+	hw           *hardwareState
+	ctx          context.Context
+	cancel       context.CancelFunc
+	mu           sync.Mutex
+	wg           sync.WaitGroup
+	runs         map[vaapiSpeedKey]*vaapiSpeedEntry
+	liveSDR      *vaapiSpeedEntry
+	liveSDRScope context.Context
+	last         *VAAPIToneDecision
 }
 
 func newVAAPISpeedCache(m *Manager) *vaapiSpeedCache {
@@ -131,6 +132,10 @@ func (st *hardwareState) toneCapabilityRevision() uint64 {
 func (c *vaapiSpeedCache) measured(key vaapiSpeedKey) (vaapiSpeedResult, bool) {
 	c.mu.Lock()
 	entry := c.runs[key]
+	live := key == liveSDRKey && c.liveSDR != nil
+	if live {
+		entry = c.liveSDR
+	}
 	if entry == nil {
 		c.mu.Unlock()
 		return vaapiSpeedResult{}, false
@@ -139,7 +144,7 @@ func (c *vaapiSpeedCache) measured(key vaapiSpeedKey) (vaapiSpeedResult, bool) {
 	case <-entry.done:
 		res := entry.result
 		c.mu.Unlock()
-		return res, res.current(c.state().toneCapabilityRevision())
+		return res, live || res.current(c.state().toneCapabilityRevision())
 	default:
 		c.mu.Unlock()
 		return vaapiSpeedResult{}, false
@@ -177,6 +182,9 @@ func (c *vaapiSpeedCache) demand(key vaapiSpeedKey) (vaapiSpeedResult, <-chan st
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	st := c.state()
+	if key == liveSDRKey && c.liveSDR != nil {
+		return c.liveSDR.result, c.liveSDR.done
+	}
 	if entry := c.runs[key]; entry != nil {
 		select {
 		case <-entry.done:
@@ -264,33 +272,6 @@ func (c *vaapiSpeedCache) toneMethod(key vaapiToneKey) vaapiToneMethod {
 
 func (c *vaapiSpeedCache) benchmark(ctx context.Context, key vaapiSpeedKey, method vaapiToneMethod, revision uint64) (vaapiSpeedResult, error) {
 	return c.benchmarkRoutes(ctx, key, method, revision, false)
-}
-
-func (m *Manager) calibrateLiveSDRAtStartup(ctx context.Context, st *hardwareState) {
-	if m.opts.capabilityVersion == "" || st.hw.Name != AccelVAAPI || st.vaapiSpeed == nil ||
-		st.hw.NoGPUScale || !st.feat.hasFilter("tonemapx") || !st.feat.hasFilter("scale_vaapi") ||
-		!slices.Contains(st.hw.Encoders, "h264_vaapi") {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, 16*time.Second)
-	defer cancel()
-	ctx, finish := vaapiCalibration.waitIdle(ctx)
-	if finish == nil {
-		return
-	}
-	key := vaapiSpeedKey{vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: "h264_vaapi"}, input: 2160, output: 1080, fps: 50}
-	c := st.vaapiSpeed
-	result, err := c.benchmarkRoutes(ctx, key, "", st.toneCapabilityRevision(), true)
-	if completed := finish(); !completed || err != nil || !result.realTime(false) {
-		m.log.Info("1080p SDR broadcast calibration did not qualify", "cpuFactor", result.cpu, "err", err)
-		return
-	}
-	done := make(chan struct{})
-	close(done)
-	c.mu.Lock()
-	c.runs[key] = &vaapiSpeedEntry{done: done, result: result}
-	c.mu.Unlock()
-	m.log.Info("1080p SDR broadcast calibration ready", "encoder", key.encoder, "frameRate", key.fps, "cpuFactor", result.cpu)
 }
 
 func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey, method vaapiToneMethod, revision uint64, startup bool) (vaapiSpeedResult, error) {

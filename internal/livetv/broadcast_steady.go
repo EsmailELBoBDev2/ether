@@ -451,7 +451,7 @@ func (s *Service) probeSteadyLink(ctx context.Context, sniffBudget time.Duration
 		defer stopSniff()
 	}
 	if _, _, err := s.sniffInput(sniffCtx, probe, 1); err != nil {
-		return nil, err
+		return nil, Diagnose("input_sniff", err)
 	}
 	if direct != nil {
 		dURL, dRawHdrs, dHdrs, _, dGen, _, _ := direct.current()

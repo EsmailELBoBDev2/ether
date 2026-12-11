@@ -3,6 +3,7 @@ package livetv
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"net/http"
@@ -131,6 +132,13 @@ func (s *Service) previewRoutes(r chi.Router, owner *core.User) {
 		}
 		info, err := s.TuneWithSession(core.WithLivePIN(r.Context(), request), viewer, chi.URLParam(r, "id"), caps, caps.ClientID)
 		if err != nil {
+			// Watch uses the saved channel, even when the editor has
+			// unsaved changes. Explain an off-air channel to its owner.
+			if errors.Is(err, core.ErrUnauthorized) {
+				if saved, loadErr := s.Channel(r.Context(), chi.URLParam(r, "id")); loadErr == nil && !saved.Enabled {
+					err = errors.New("This channel is off air. Enable “On air” and save the channel before playing it.")
+				}
+			}
 			ownerResult(w, nil, err, r.Header.Get("Accept-Language"))
 			return
 		}

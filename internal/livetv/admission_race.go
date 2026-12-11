@@ -165,6 +165,13 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 						// so a silent primary leaves probe window for backup.
 						sniffBudget = min(sniffBudget, steadyWaveProbeBudget)
 					}
+					// Steady reads the prefix before starting the codec probe.
+					// Keep the original deadline for a silent provider, but
+					// leave one full live sample after a late first byte when
+					// there is no backup waiting.
+					if len(candidates) == 1 {
+						probeBudget += liveSampleBudget
+					}
 					probeCtx, stopProbe := context.WithTimeout(life, probeBudget)
 					probeStarted := time.Now()
 					info, err = s.probeSteadyLink(probeCtx, sniffBudget, c, link)

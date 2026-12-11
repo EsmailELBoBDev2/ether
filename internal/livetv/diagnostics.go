@@ -77,6 +77,12 @@ func (e *TuneError) Error() string {
 	case "provider_http":
 		return "The Live TV provider returned an unsuccessful stream response."
 	case "timeout":
+		if e.Stage == "input_sniff" {
+			return "The provider did not deliver the start of the stream before the timeout."
+		}
+		if e.Stage == "probe" {
+			return "The stream opened, but identifying its audio and video took too long."
+		}
 		return "The channel source isn't responding (the provider took too long)."
 	case "cancelled":
 		return "The Live TV request was cancelled."
@@ -99,6 +105,9 @@ func (e *TuneError) Error() string {
 	case "unsupported":
 		return "The Live TV source returned an unsupported stream format."
 	default:
+		if e.Stage == "probe" {
+			return "The stream opened, but Ether could not identify its audio and video."
+		}
 		return "The live channel could not be started."
 	}
 }

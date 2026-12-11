@@ -20,9 +20,10 @@ import (
 const (
 	segmentDuration = 4 * time.Second
 
-	iptvProbeBudget = 8 * time.Second
-	iptvStartFloor  = 8 * time.Second
-	iptvStartMax    = 12 * time.Second
+	liveSampleBudget = 5 * time.Second
+	iptvProbeBudget  = 8 * time.Second
+	iptvStartFloor   = 8 * time.Second
+	iptvStartMax     = 12 * time.Second
 )
 
 // iptvSourceStartBudget gives post-probe stream startup its own bounded window
@@ -1326,7 +1327,7 @@ func (s *Service) Failover(ctx context.Context, id string, u *core.User) error {
 // ffmpeg, whose existing input layer reconnects on network errors with bounded
 // delay. Probing runs under sniffBudget/probeBudget; once the input proves
 // alive, relay/timeline startup gets its own bounded startDeadline.
-func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget, probeBudget time.Duration, deferSilent bool) error {
+func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget, probeBudget time.Duration, deferSilent, singleInput bool) error {
 	if ss.closed {
 		return core.ErrNotFound
 	}
@@ -1424,7 +1425,20 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 			return err
 		}
 	}
+	// The live probe's two sample windows (2s and 3s) start before
+	// the provider redirect completes. If the first window was lost
+	// waiting for TS bytes, give a failed probe one fresh sample on the
+	// already open relay. Never delay failover or a best-effort tune.
+	lateTS := singleInput && len(prefix) > 0 && prefix[0] == 0x47 && time.Since(probeStarted) >= 2*time.Second
 	info, err = s.takeEarlyProbe(probeCtx, ss, probeCh)
+	if err != nil && lateTS && probeCh != nil && !ss.caps.BestEffortLiveStart && ctx.Err() == nil {
+		switch Diagnose("probe", err).Code {
+		case "timeout", "source_unavailable":
+			retryCtx, cancel := context.WithTimeout(ctx, liveSampleBudget)
+			info, err = s.probeSessionInput(retryCtx, ss)
+			cancel()
+		}
+	}
 	if err != nil {
 		return Diagnose("probe", err)
 	}

@@ -76,7 +76,9 @@ func (l *adaptiveTestLadder) AdaptiveRungs() []core.HLSRung {
 		{ID: "720p", Bandwidth: 4600000, AverageBandwidth: 4000000, Width: 1280, Height: 720, FrameRate: 23.976, Codecs: "hvc1.2.4.L120.90,ec-3", DynamicRange: "hdr10"},
 	}
 	if l.withLow {
-		rungs = append(rungs, core.HLSRung{ID: "360p", Bandwidth: 1_000_000, Width: 640, Height: 360})
+		rungs = append(rungs,
+			core.HLSRung{ID: "720p6m", Bandwidth: 7_200_000, Width: 1280, Height: 720},
+			core.HLSRung{ID: "360p", Bandwidth: 1_000_000, Width: 640, Height: 360})
 	}
 	return rungs
 }
@@ -133,9 +135,9 @@ func TestBrokerAdaptiveHLSMaster(t *testing.T) {
 	w = httptest.NewRecorder()
 	broker.serveMaster(w, httptest.NewRequest(http.MethodGet, "/?start=opening", nil), capped, &adaptiveTestLadder{withLow: true})
 	body := w.Body.String()
-	opening := strings.Index(body, "720p/index.m3u8")
-	if w.Code != http.StatusOK || strings.Count(body, "#EXT-X-STREAM-INF:") != 3 || opening < 0 ||
-		opening >= strings.Index(body, "base/index.m3u8") || opening >= strings.Index(body, "360p/index.m3u8") {
+	_, variants, _ := strings.Cut(body, "#EXT-X-STREAM-INF:")
+	if w.Code != http.StatusOK || strings.Count(body, "#EXT-X-STREAM-INF:") != 4 ||
+		!strings.HasPrefix(variants, "BANDWIDTH=7200000,RESOLUTION=1280x720,VIDEO-RANGE=SDR\n720p6m/index.m3u8\n") {
 		t.Fatalf("opening master: %d %s", w.Code, body)
 	}
 	s := &brokerSession{public: frontend.Session{ID: "s", Protocol: "vela"}, playID: "p"}

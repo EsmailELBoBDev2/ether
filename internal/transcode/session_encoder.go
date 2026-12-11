@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -388,13 +389,12 @@ func (s *Session) PrimeOpening() {
 		if len(rungs) == 0 || (len(rungs) > 1 && !s.decision.EncodesVideo(s.info)) {
 			return
 		}
-		opening := AdaptiveOpeningRung(rungs)
-		for track, rung := range s.rungs {
-			if rung.id == opening {
-				s.wantTrack = track
-				break
-			}
+		opening := AdaptiveOpeningRungs(rungs)[0]
+		track := slices.IndexFunc(s.rungs, func(r rung) bool { return r.id == opening.ID })
+		if track < 0 {
+			return
 		}
+		s.wantTrack = track
 	}
 	if err := s.startRunForLocked(s.startupSegment, false, "prime opening"); err != nil {
 		s.log.Debug("opening segment prime deferred to player", "segment", s.startupSegment, "err", err)

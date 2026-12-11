@@ -464,26 +464,32 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 	}
 }
 
-// AdaptiveOpeningRung picks a modest opening from the already capped ladder.
-// The master and encoder must agree even when the ladder has no 720p variant.
-func AdaptiveOpeningRung(rungs []core.HLSRung) string {
-	var lowest, opening core.HLSRung
-	for _, r := range rungs {
+// AdaptiveOpeningRungs puts the variant to prime first in the capped ladder.
+// Media3 chose the higher-bitrate 720p when both 720p variants were available.
+func AdaptiveOpeningRungs(rungs []core.HLSRung) []core.HLSRung {
+	lowest, opening := -1, -1
+	for i, r := range rungs {
 		if r.Bandwidth <= 0 {
 			continue
 		}
-		if lowest.ID == "" || r.Bandwidth < lowest.Bandwidth {
-			lowest = r
+		if lowest < 0 || r.Bandwidth < rungs[lowest].Bandwidth {
+			lowest = i
 		}
-		if r.Height > 0 && r.Height <= 720 && (r.Height > opening.Height ||
-			r.Height == opening.Height && r.Bandwidth < opening.Bandwidth) {
-			opening = r
+		if r.Height > 0 && r.Height <= 720 && (opening < 0 || r.Height > rungs[opening].Height ||
+			r.Height == rungs[opening].Height && r.Bandwidth > rungs[opening].Bandwidth) {
+			opening = i
 		}
 	}
-	if opening.ID != "" {
-		return opening.ID
+	if opening < 0 {
+		opening = lowest
 	}
-	return lowest.ID
+	if opening <= 0 {
+		return rungs
+	}
+	ordered := slices.Clone(rungs)
+	copy(ordered[1:opening+1], rungs[:opening])
+	ordered[0] = rungs[opening]
+	return ordered
 }
 
 func adaptiveTracksMatch(d, base core.Decision) bool {

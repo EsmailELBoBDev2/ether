@@ -25,12 +25,7 @@ CREATE TABLE collections_plugin_members (
 CREATE INDEX collections_plugin_members_scope ON collections_plugin_members(spec_id, plugin_id, kind_key, shared, token, item_ref);
 `
 	store.Register("collections", 24, memberDDL)
-	store.Register("collections", 25, `CREATE INDEX collections_plugin_members_parts ON collections_plugin_members(spec_id,plugin_id,kind_key,token) WHERE shared=1 AND token<>item_ref;
-CREATE TABLE collections_legacy_plugin_sections (
-    slot BIGINT PRIMARY KEY,
-    library_id BIGINT NOT NULL,
-    media_type TEXT NOT NULL
-);`)
+	store.Register("collections", 25, `CREATE INDEX collections_plugin_members_parts ON collections_plugin_members(spec_id,plugin_id,kind_key,token) WHERE shared=1 AND token<>item_ref;`)
 
 	store.Register("collections", 26, `
 ALTER TABLE collections_plugin_members ADD COLUMN part_pos BIGINT NOT NULL DEFAULT -1;

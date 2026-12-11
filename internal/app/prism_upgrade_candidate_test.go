@@ -15,14 +15,14 @@ var prismCandidateMigrations = map[string]int{
 	"sessions":                   14,
 	"sessions_samples":           1,
 	"viewer_policy":              10,
-	"collections":                28,
+	"collections":                29,
 	"collections_addon_imports":  3,
 	"collections_personal_reads": 1,
 	"personalize":                15,
 	"resolver":                   15,
 	"availability":               7,
 	"availability_gate":          3,
-	"newznab":                    9,
+	"newznab":                    10,
 	"newznab_limits":             2,
 	"newznab_usage":              2,
 	"capability_tickets":         1,
@@ -35,6 +35,10 @@ var prismCandidateMigrations = map[string]int{
 	"state_plexwatch":            6,
 	"watchsend":                  2,
 	"plexmeta":                   3,
+	"invites":                    3,
+	"onair":                      6,
+	"pluginitems":                50,
+	"plugins_catalogue":          3,
 }
 
 func assertPrismCandidateBoundary(t *testing.T) {
@@ -65,6 +69,9 @@ func TestPrismUpgradeCandidateMigrationFailures(t *testing.T) {
 			}
 			if component == "collections" {
 				first = 19
+			}
+			if component == "newznab" {
+				first = 9
 			}
 			if component == "personalize" {
 				first = 11
@@ -119,14 +126,15 @@ func assertPrismCandidateArtifacts(t *testing.T, db *sql.DB) {
 		}
 		rows.Close()
 	}
+	dialect := store.DialectOf(db)
 	for _, table := range []string{"frontend_image_grants", "frontend_tickets", "handle_reservations", "experience_receipt_actions"} {
-		query := `SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`
-		if store.DialectOf(db) == store.Postgres {
-			query = `SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=?`
+		if upgradeTableExists(t, db, dialect, table) {
+			t.Errorf("retired table %s remains", table)
 		}
-		var count int
-		if err := db.QueryRow(query, table).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("retired table %s remains: %d %v", table, count, err)
+	}
+	for table := range upgradeDroppedTables {
+		if upgradeTableExists(t, db, dialect, table) {
+			t.Errorf("retired table %s remains", table)
 		}
 	}
 }

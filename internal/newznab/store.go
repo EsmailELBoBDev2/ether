@@ -31,7 +31,9 @@ CREATE TABLE newznab_nzb_refusals (
 CREATE INDEX newznab_nzb_refusals_expiry ON newznab_nzb_refusals(retry_at);
 `)
 	store.Register("newznab", 5, `CREATE TABLE newznab_search_modes (indexer_id TEXT PRIMARY KEY, identity TEXT NOT NULL, mode INTEGER NOT NULL DEFAULT 0, verified INTEGER NOT NULL DEFAULT 0, checked_at INTEGER NOT NULL);`)
-	store.Register("newznab", 4, `CREATE TABLE newznab_feed_modes (indexer_id TEXT PRIMARY KEY, identity TEXT NOT NULL, unfiltered INTEGER NOT NULL DEFAULT 0, checked_at INTEGER NOT NULL);`)
+	// Version 4 formerly created newznab_feed_modes.
+	store.Register("newznab", 4, "SELECT 1;")
+	store.Register("newznab", 10, `DROP TABLE IF EXISTS newznab_feed_modes;`)
 	// endpoint fingerprints the URL and API key the caps were fetched
 	// from: an indexer edited to point elsewhere must not reuse them.
 	store.Register("newznab", 3, `ALTER TABLE newznab_caps ADD COLUMN endpoint TEXT NOT NULL DEFAULT '';`)

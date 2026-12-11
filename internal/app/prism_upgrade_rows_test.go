@@ -133,15 +133,28 @@ type upgradeColumnRename struct {
 	version   int
 }
 
+// Each table must disappear when its drop migration commits. Until then,
+// the row comparison still checks any copy present in the delivered fixture.
+var upgradeDroppedTables = map[string]struct {
+	component string
+	version   int
+}{
+	"collections_defaults":               {"collections", 29},
+	"collections_legacy_plugin_sections": {"collections", 29},
+	"invites_claims":                     {"invites", 3},
+	"invites_links":                      {"invites", 3},
+	"invites_pins":                       {"invites", 3},
+	"newznab_feed_modes":                 {"newznab", 10},
+	"onair_copy":                         {"onair", 6},
+	"personalize_home_layout":            {"personalize", 6},
+	"plugin_collection_anchor_state":     {"pluginitems", 50},
+	"plugin_collection_anchors":          {"pluginitems", 50},
+	"plugins_catalogue_entries":          {"plugins_catalogue", 3},
+}
+
 // upgradeRenamedColumns are delivered columns a later migration renamed;
 // their values must survive under the new name once that migration applies
 // (and under the original name when a PostgreSQL transaction rolls back).
-// upgradeRetiredTables are delivered tables a later migration moved into
-// new ones and dropped (their data is checked by that migration's tests).
-var upgradeRetiredTables = map[string]upgradeColumnRename{
-	"personalize_home_layout": {to: "personalize_pages", component: "personalize", version: 6}, // Recommendations pages (rows-pages-v1)
-}
-
 var upgradeRenamedColumns = map[string]map[string]upgradeColumnRename{
 	"auth_users": {"allowed_sections": {to: "allowed_libraries", component: "auth", version: 9}}, // auth/9 (v0.3.8 libraries)
 }
@@ -208,8 +221,14 @@ func assertUpgradeTables(t *testing.T, db *sql.DB, before map[string]upgradeTabl
 	if err != nil {
 		t.Fatal(err)
 	}
+	dialect := store.DialectOf(db)
+	for name, drop := range upgradeDroppedTables {
+		if applied[drop.component] >= drop.version && upgradeTableExists(t, db, dialect, name) {
+			t.Errorf("retired table %s remains after %s/%d", name, drop.component, drop.version)
+		}
+	}
 	for name, table := range before {
-		if retired, ok := upgradeRetiredTables[name]; ok && applied[retired.component] >= retired.version {
+		if drop, ok := upgradeDroppedTables[name]; ok && applied[drop.component] >= drop.version {
 			continue
 		}
 		columns := append([]string(nil), table.columns...)

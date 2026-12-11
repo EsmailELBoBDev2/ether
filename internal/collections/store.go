@@ -68,6 +68,12 @@ CREATE TABLE collections_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '');
 	// Builds stored before v3 mark every member shared; rebuild them all so
 	// match-"any" collections with per-viewer rules serve correctly.
 	store.Register("collections", 4, `UPDATE collections_specs SET build_hash='';`)
+	// Version 5 formerly created collections_defaults.
+	store.Register("collections", 5, "SELECT 1;")
+	store.Register("collections", 29, `
+DROP TABLE IF EXISTS collections_defaults;
+DROP TABLE IF EXISTS collections_legacy_plugin_sections;
+`)
 	store.Register("collections", 6, `CREATE TABLE collections_air_dates (show_key INTEGER PRIMARY KEY, episode_ts INTEGER NOT NULL, premiere_ts INTEGER NOT NULL, fetched_at INTEGER NOT NULL, attempted_at INTEGER NOT NULL, failed INTEGER NOT NULL);`)
 	store.Register("collections", 7, repairNanoStampsSQL)
 	store.RegisterDialect("collections", 12, store.SQLite, `CREATE INDEX collections_card_name ON collections_specs

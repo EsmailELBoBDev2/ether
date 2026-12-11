@@ -109,13 +109,16 @@ export function settingsIndex(): SettingHit[] {
       href: "/services/overview",
       keywords: "poster API key",
     })),
-    {
-      key: "api-keys",
+    ...[
+      ["jellyfin", t("Jellyfin")],
+      ["emby", t("Emby")],
+    ].map(([id, name]) => ({
+      key: `${id}-api-keys`,
       title: t("API keys"),
-      where: apps,
-      href: "/apps/api-keys",
-      keywords: "Jellyfin Emby Wizarr Jellyseerr",
-    },
+      where: `${apps} › ${name}`,
+      href: `/apps/${id}`,
+      keywords: `${name} Wizarr Jellyseerr`,
+    })),
     // Cache › Preloading
     ...rows("/cache/preloading", cachePreloading, [
       ["allow-opening-and-resume-warming", t("Allow opening and resume warming")],

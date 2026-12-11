@@ -35,7 +35,7 @@ func (a *App) diagnosticsHandler() http.Handler {
 		}
 		add("Plex account", st.Claimed, "The server must be claimed by the owner account.", "Sign in and claim this server in Plex & remote access.")
 		if st.ClusterStatus == "waiting" || (st.ClusterStatus == "ready" && st.LastPublish.IsZero()) {
-			steps = append(steps, diagnostic{"Server discovery", "unknown", "Waiting for Plex status.", ""})
+			steps = append(steps, diagnostic{"Server discovery", "unknown", "", ""})
 		} else {
 			add("Server discovery", st.Listed && st.LastPublishError == "", "Plex must list Ether and its connection addresses.", "Check the published address and refresh registration.")
 		}

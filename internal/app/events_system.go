@@ -1431,11 +1431,10 @@ func (a *App) observeReachabilityChange() {
 	if a.clustered() {
 		check := a.registrar.NodeStatus(a.activePlexLeader()).WANCheck()
 		if check.State == "reachable" || check.State == "unreachable" {
-			scope := "remote_access"
+			a.recordReachability("remote_access", check.State, check.Address, 0, 0, "")
 			if check.Reason == "plex_tv" || check.Reason == "outside_client" {
-				scope = "external"
+				a.recordReachability("external", check.State, check.Address, 0, 0, "")
 			}
-			a.recordReachability(scope, check.State, check.Address, 0, 0, "")
 		}
 		return
 	}

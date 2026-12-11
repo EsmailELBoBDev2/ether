@@ -287,7 +287,7 @@ func (h *Handler) handleCheckPlexRemote(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "plex_remote_check_failed", "Remote access checks are unavailable.")
 		return
 	}
-	writeJSON(w, http.StatusOK, h.safeStatus(r, func(context.Context) any { return result }))
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (h *Handler) handleSyncPlexFriends(w http.ResponseWriter, r *http.Request) {
@@ -318,12 +318,16 @@ func (h *Handler) handleSyncPlexFriends(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) handlePlexStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := h.deps.Config.Get()
+	status := h.deps.RemoteStatus
+	if status == nil {
+		status = func(context.Context) any { return h.deps.PlexAuth.Status() }
+	}
 	out := map[string]any{
 		"claimed":       cfg.Plex.Claimed,
 		"signedIn":      cfg.Plex.Token != "",
 		"ownerUsername": cfg.Plex.OwnerUsername,
 		"ownerPlexId":   cfg.Plex.OwnerPlexID,
-		"detail":        h.safeStatus(r, func(context.Context) any { return h.deps.PlexAuth.Status() }),
+		"detail":        h.safeStatus(r, status),
 	}
 	if h.deps.PlexWebhookStatus != nil {
 		out["webhooks"] = h.deps.PlexWebhookStatus()

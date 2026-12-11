@@ -713,7 +713,6 @@ func directCheckURI(host string, port int, proxyOnly bool) string {
 // ResetLeadership clears results owned by the previous registrar term.
 func (r *Registrar) ResetLeadership() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.st.Listed = false
 	r.st.PublishedURIs = nil
 	r.st.ResourceConnections = nil
@@ -733,6 +732,8 @@ func (r *Registrar) ResetLeadership() {
 	r.connectivityDone = nil
 	r.publishTokenRejected, r.friendTokenRejected = false, false
 	r.next[taskFriends] = time.Time{}
+	r.mu.Unlock()
+	r.presence.set(func(st *PresenceStatus) { *st = PresenceStatus{} })
 }
 
 // ObserveRemoteClient is called only after Plex authentication. It performs
@@ -1224,7 +1225,7 @@ func (r *Registrar) PublishNow(ctx context.Context) error {
 // its async identifier while the caller is waiting.
 func (r *Registrar) CheckPlexReachability(ctx context.Context) error {
 	cfg := r.o.Config.Read()
-	if !plexAppsEnabled(cfg) || !cfg.Plex.Claimed || cfg.Plex.Token == "" || !cfg.Plex.EffectiveRemoteAccess() {
+	if !plexAppsEnabled(cfg) || !cfg.Plex.Claimed || cfg.Plex.Token == "" {
 		return nil
 	}
 	r.refreshAddresses(ctx, cfg)
@@ -1241,6 +1242,9 @@ func (r *Registrar) RunContext() context.Context {
 func (r *Registrar) publishNow(ctx context.Context, waitConnectivity bool) error {
 	r.publicationRunMu.Lock()
 	defer r.publicationRunMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.publicationMu.Lock()
 	if !r.publicationEnabled {
 		r.publicationMu.Unlock()
@@ -1600,12 +1604,13 @@ func (r *Registrar) RequestReachabilityCheck() {
 // every outside custom route (the first direct WAN URI when neither exists).
 func (r *Registrar) reachURIs(cfg config.Config) []string {
 	var uris []string
+	direct := cfg.Plex.EffectiveRemoteAccess()
 	// PMS checks its own public plex.direct name on the mapped public port,
 	// even when the local listener uses a different port.
 	r.mu.Lock()
 	wan := r.lastWAN
 	r.mu.Unlock()
-	if ip := net.ParseIP(wan); ip != nil && cfg.Plex.CertHash != "" {
+	if ip := net.ParseIP(wan); direct && ip != nil && cfg.Plex.CertHash != "" {
 		hash := cfg.Plex.CertHash
 		if r.o.Certs != nil {
 			if ci := r.o.Certs.Info(); ci.Present && !ci.SelfSigned && ci.Hash != "" {
@@ -1617,7 +1622,7 @@ func (r *Registrar) reachURIs(cfg config.Config) []string {
 		}
 	}
 	for _, c := range r.connections(cfg) {
-		if !c.Local && (len(uris) == 0 || c.Custom) && !slices.Contains(uris, c.URI) {
+		if !c.Local && (c.Custom || (direct && len(uris) == 0)) && !slices.Contains(uris, c.URI) {
 			uris = append(uris, c.URI)
 		}
 	}

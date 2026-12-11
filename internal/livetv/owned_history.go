@@ -57,11 +57,8 @@ func (s *Service) historyDecision(ss *session, info core.MediaInfo, dec core.Dec
 	}
 	ev := s.historyStart(ss.info.Channel.ID, ss.inputSource)
 	if ev == "" && ss.caps.Protocol == "vela" && dec.Container == transcode.ContainerFMP4 && info.Container == "mpegts" {
-		gop := s.tuneSourceGOP(ss)
-		if facts := s.lastTuneFacts(ss); facts != nil && sameTuneStreams(&facts.Info, &info) {
-			gop = max(gop, facts.GOP)
-		}
-		if segmentHLSTarget(gop) > relayTargetFloor(cut) {
+		gop := s.relayCopyGOP(ss, info)
+		if gop >= historyKeyframeGap && segmentHLSTarget(gop) > relayTargetFloor(cut) {
 			ev = "keyframe"
 		}
 	}
@@ -74,6 +71,16 @@ func (s *Service) historyDecision(ss *session, info core.MediaInfo, dec core.Dec
 	}
 	next.Container = dec.Container
 	return next, ev
+}
+
+// relayCopyGOP combines the current tap's cadence with the most recent
+// matching probe, before the muxer has a full segment to measure.
+func (s *Service) relayCopyGOP(ss *session, info core.MediaInfo) time.Duration {
+	gop := s.tuneSourceGOP(ss)
+	if facts := s.lastTuneFacts(ss); facts != nil && sameTuneStreams(&facts.Info, &info) {
+		gop = max(gop, facts.GOP)
+	}
+	return gop
 }
 
 // LearnedSourceHealth is the owner-facing summary of a source's history: the

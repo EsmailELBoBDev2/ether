@@ -1074,6 +1074,8 @@ type StreamInfo struct {
 	Stereo3D string `json:"stereo3d,omitempty"` // explicit probe layout, including "2D"; empty when unknown
 	// MalformedHEVC marks an invalid SPS header found in the probe data.
 	MalformedHEVC bool `json:"malformedHEVC,omitempty"`
+	// A53Captions marks in-band broadcast closed captions seen in the probe.
+	A53Captions bool `json:"a53Captions,omitempty"`
 	// Probe hints for enhancement backends that require progressive, steady-rate input.
 	Interlaced        bool `json:"interlaced,omitempty"`
 	VariableFrameRate bool `json:"variableFrameRate,omitempty"`

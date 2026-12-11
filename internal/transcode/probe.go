@@ -217,6 +217,7 @@ type ffprobeStream struct {
 	NALLengthSize  json.RawMessage   `json:"nal_length_size"`
 	Refs           *int              `json:"refs"`
 	HasBFrames     *int              `json:"has_b_frames"`
+	ClosedCaptions int               `json:"closed_captions"`
 	RFrameRate     string            `json:"r_frame_rate"`
 	AvgFrameRate   string            `json:"avg_frame_rate"`
 	SampleFmt      string            `json:"sample_fmt"`
@@ -316,6 +317,7 @@ func mapStream(s ffprobeStream) (core.StreamInfo, bool) {
 		return si, false // data, attachment (fonts)
 	}
 	si.Codec = NormalizeCodec(s.CodecName)
+	si.A53Captions = s.CodecType == "video" && s.ClosedCaptions == 1
 	si.Profile = s.Profile
 	if strings.HasPrefix(s.CodecName, "pcm_") {
 		si.SampleFormat = s.SampleFmt

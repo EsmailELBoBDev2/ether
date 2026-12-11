@@ -31,6 +31,37 @@ func (f *compatibilityTranscoder) Decide(info core.MediaInfo, caps core.ClientCa
 	return transcode.Decide(info, caps, opts, transcode.Policy{})
 }
 
+type vaapiRelayTranscoder struct{ fakeTranscoder }
+
+func (*vaapiRelayTranscoder) HWAccel() core.HWAccel {
+	return core.HWAccel{Name: transcode.AccelVAAPI, Encoders: []string{"hevc_vaapi", "h264_vaapi"}}
+}
+
+func (*vaapiRelayTranscoder) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
+	return transcode.Decide(info, caps, opts, transcode.Policy{HEVCHardware: true, HEVCEncoder: true})
+}
+
+func TestIPTVUHD60CaptionEncoding(t *testing.T) {
+	s := testService(t, Options{Transcoder: &vaapiRelayTranscoder{}})
+	ss := &session{caps: core.ClientCaps{
+		Protocol: "vela", Platform: "Android", VideoCodecs: []string{"hevc", "h264"},
+		HLSContainers: []string{"fmp4"}, HDR10: true,
+	}}
+	info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{
+		{Type: "video", Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10,
+			FrameRate: 59.94, A53Captions: true, MalformedHEVC: true, ColorTransfer: "bt2020-10"},
+	}}
+	dec, _, _ := s.relayPlan(ss, info)
+	if dec.VideoCopy || dec.VideoCodec != "h264" || dec.MaxHeight != 1080 {
+		t.Fatalf("UHD60 captioned relay: %+v", dec)
+	}
+	info.Video().MalformedHEVC = false
+	dec, _, _ = s.relayPlan(ss, info)
+	if !dec.VideoCopy || dec.VideoCodec != "hevc" {
+		t.Fatalf("compatible HEVC relay: %+v", dec)
+	}
+}
+
 func TestIPTVHLSChecksDecoderCompatibilityBeforePassthrough(t *testing.T) {
 	for _, tt := range []struct {
 		name, video, audio string

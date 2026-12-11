@@ -173,7 +173,15 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 		container = "fmp4"
 	}
 	tl.setHint(slateProfileFromInfo(c.ID, &output, container))
-	tl.expectStart(2, relayTargetFloor(cut))
+	target := relayTargetFloor(cut)
+	if dec.VideoCopy && caps.Protocol == "vela" && dec.Container == transcode.ContainerFMP4 && keyframeRelayOpening(info) {
+		// A short opening cut can publish before the tap has seen another
+		// GOP. Reserve room in the fixed HLS target for the verified cadence.
+		if gop := s.relayCopyGOP(ss, info); gop < historyKeyframeGap {
+			target = max(target, segmentHLSTarget(gop))
+		}
+	}
+	tl.expectStart(2, target)
 	tl.startMinMedia = 2 * cut
 	tl.startMedia = max(2*cut, 4*time.Second)
 	tl.startWait = relayStartWait

@@ -291,7 +291,13 @@ it.each([
 ])("distinguishes database status %j without suggesting corruption", async (value, summary) => {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => new Response(JSON.stringify({ value }))),
+    vi.fn(async (input: RequestInfo | URL) =>
+      Response.json(
+        String(input).endsWith("/maintenance")
+          ? { tasks: [{ id: "database", nextRun: "2026-11-07T03:00:00Z" }] }
+          : { value },
+      ),
+    ),
   );
   render(
     <MemoryRouter>
@@ -299,6 +305,11 @@ it.each([
     </MemoryRouter>,
   );
   expect(await screen.findByText(summary)).toBeInTheDocument();
+  if (summary === "Not checked") {
+    expect(await screen.findByText(/Next check: .+ \(when no one is watching\)/)).toBeVisible();
+  } else {
+    expect(screen.queryByText(/Next check:/)).not.toBeInTheDocument();
+  }
   expect(screen.queryByText("The last database check found an issue")).not.toBeInTheDocument();
   expect(screen.queryByText(/Check again before choosing recovery/)).not.toBeInTheDocument();
 });

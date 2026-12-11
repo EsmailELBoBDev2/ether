@@ -8848,6 +8848,7 @@
   "m_175c860d236dda": "any device except {names}",
   "m_175c97b3c130d7": "Open this flow",
   "m_175cfa3258b22d": "Plex asked Ether to slow down. Ether will try again.",
+  "m_175ddc678e3bb9": "Next check: {time} (when no one is watching)",
   "m_175e432f982b84": "Move channel",
   "m_17605a8e62f397": "Recovered in {value} s",
   "m_176083558e4ebd": "To date",

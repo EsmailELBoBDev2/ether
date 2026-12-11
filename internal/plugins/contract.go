@@ -1341,12 +1341,26 @@ type SetupMeta struct {
 // fields is the whole step; otherwise Ether posts the step's saved
 // field values to Test, conventionally /ether/v1/setup/<key>/test.
 type SetupStep struct {
-	Key      string   `json:"key"`
-	Label    string   `json:"label"`
-	Hint     string   `json:"hint,omitempty"`
-	Fields   []string `json:"fields"` // settings field keys this step collects
-	Test     string   `json:"test"`   // plugin route, or "" for no test
-	Required bool     `json:"required"`
+	Key           string            `json:"key"`
+	Label         string            `json:"label,omitempty"`
+	Hint          string            `json:"hint,omitempty"`
+	Fields        []string          `json:"fields"` // settings field keys this step collects
+	Test          string            `json:"test"`   // plugin route, or "" for no test
+	Required      bool              `json:"required"`
+	Title         string            `json:"title,omitempty"`
+	Body          string            `json:"body,omitempty"`
+	FieldHelp     map[string]string `json:"fieldHelp,omitempty"`
+	TestLabel     string            `json:"testLabel,omitempty"`
+	ContinueLabel string            `json:"continueLabel,omitempty"`
+	SkipLabel     string            `json:"skipLabel,omitempty"`
+	Action        string            `json:"action,omitempty"`
+	ActionLabel   string            `json:"actionLabel,omitempty"`
+	WaitFor       bool              `json:"waitFor,omitempty"`
+	Optional      bool              `json:"optional,omitempty"`
+	Grant         string            `json:"grant,omitempty"`
+	AppToken      string            `json:"appToken,omitempty"`
+	Link          string            `json:"link,omitempty"`
+	LinkLabel     string            `json:"linkLabel,omitempty"`
 }
 
 // Request is one HTTP-shaped call from Ether to a plugin (SPEC §5.1.2).

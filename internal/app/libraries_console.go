@@ -2067,7 +2067,7 @@ type setupStepDTO struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-func (c *librariesConsole) setupFor(ctx context.Context, pluginID string) (map[string]any, error) {
+func (c *librariesConsole) setupFor(ctx context.Context, pluginID, locale string) (map[string]any, error) {
 	mgr := c.app.pluginsRT.mgr
 	rec, err := mgr.Get(ctx, pluginID)
 	if err != nil {
@@ -2088,7 +2088,7 @@ func (c *librariesConsole) setupFor(ctx context.Context, pluginID string) (map[s
 		if !ok {
 			return v
 		}
-		if got, ok := mgr.ResolveText(ctx, pluginID, key, "en"); ok && strings.TrimSpace(got) != "" {
+		if got, ok := mgr.ResolveText(ctx, pluginID, key, locale); ok && strings.TrimSpace(got) != "" {
 			return got
 		}
 		return key
@@ -2103,8 +2103,18 @@ func (c *librariesConsole) setupFor(ctx context.Context, pluginID string) (map[s
 				status = plugins.SetupPending
 			}
 			s.Label, s.Hint = resolveText(s.Label), resolveText(s.Hint)
+			s.Title, s.Body = resolveText(s.Title), strings.Join(strings.Fields(resolveText(s.Body)), " ")
+			s.ActionLabel, s.LinkLabel = resolveText(s.ActionLabel), resolveText(s.LinkLabel)
+			s.TestLabel, s.ContinueLabel, s.SkipLabel = resolveText(s.TestLabel), resolveText(s.ContinueLabel), resolveText(s.SkipLabel)
+			if s.FieldHelp != nil {
+				help := make(map[string]string, len(s.FieldHelp))
+				for key, value := range s.FieldHelp {
+					help[key] = resolveText(value)
+				}
+				s.FieldHelp = help
+			}
 			steps = append(steps, setupStepDTO{SetupStep: s, Status: status, Detail: st.Detail})
-			if s.Required && status != plugins.SetupOK && status != plugins.SetupSkipped {
+			if s.Required && !s.Optional && status != plugins.SetupOK && status != plugins.SetupSkipped {
 				blockers = append(blockers, s.Key)
 			}
 		}
@@ -2150,7 +2160,7 @@ func (c *librariesConsole) writeSetup(w http.ResponseWriter, r *http.Request, li
 		libError(w, http.StatusNotFound, "This library has no plugin setup")
 		return
 	}
-	out, err := c.setupFor(r.Context(), lib.PluginID)
+	out, err := c.setupFor(r.Context(), lib.PluginID, r.URL.Query().Get("locale"))
 	if err != nil {
 		libError(w, http.StatusNotFound, "Plugin not found")
 		return
@@ -2269,7 +2279,7 @@ func (c *librariesConsole) setupHandler() http.Handler {
 			c.app.pluginsRT.kindCatalog.RefreshPlugin(ctx, rec)
 		}
 		c.app.publishLibrarySections()
-		out, err := c.setupFor(ctx, pluginID)
+		out, err := c.setupFor(ctx, pluginID, r.URL.Query().Get("locale"))
 		if err != nil {
 			libError(w, http.StatusNotFound, "Plugin not found")
 			return
@@ -2280,7 +2290,7 @@ func (c *librariesConsole) setupHandler() http.Handler {
 		if !guard(w) {
 			return
 		}
-		out, err := c.setupFor(r.Context(), r.PathValue("plugin"))
+		out, err := c.setupFor(r.Context(), r.PathValue("plugin"), r.URL.Query().Get("locale"))
 		if err != nil {
 			libError(w, http.StatusNotFound, "Plugin not found")
 			return
@@ -2322,6 +2332,20 @@ func (c *librariesConsole) setupHandler() http.Handler {
 			return
 		}
 		libJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /{plugin}/{step}/action", func(w http.ResponseWriter, r *http.Request) {
+		if !guard(w) {
+			return
+		}
+		result, err := c.app.pluginsRT.mgr.RunSetupAction(r.Context(), r.PathValue("plugin"), r.PathValue("step"), r.URL.Query().Get("locale"))
+		if err != nil {
+			if result.Detail == "" {
+				result.Detail = "The action did not work"
+			}
+			libError(w, http.StatusBadRequest, result.Detail)
+			return
+		}
+		libJSON(w, http.StatusOK, result)
 	})
 	return mux
 }

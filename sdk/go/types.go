@@ -682,12 +682,26 @@ type SetupMeta struct {
 
 // SetupStep is one setup wizard step; an empty Test means saving is the step.
 type SetupStep struct {
-	Key      string   `json:"key"`
-	Label    string   `json:"label"`
-	Hint     string   `json:"hint,omitempty"`
-	Fields   []string `json:"fields"`
-	Test     string   `json:"test"`
-	Required bool     `json:"required"`
+	Key           string            `json:"key"`
+	Label         string            `json:"label,omitempty"`
+	Hint          string            `json:"hint,omitempty"`
+	Fields        []string          `json:"fields"`
+	Test          string            `json:"test"`
+	Required      bool              `json:"required"`
+	Title         string            `json:"title,omitempty"`
+	Body          string            `json:"body,omitempty"`
+	FieldHelp     map[string]string `json:"fieldHelp,omitempty"`
+	TestLabel     string            `json:"testLabel,omitempty"`
+	ContinueLabel string            `json:"continueLabel,omitempty"`
+	SkipLabel     string            `json:"skipLabel,omitempty"`
+	Action        string            `json:"action,omitempty"`
+	ActionLabel   string            `json:"actionLabel,omitempty"`
+	WaitFor       bool              `json:"waitFor,omitempty"`
+	Optional      bool              `json:"optional,omitempty"`
+	Grant         string            `json:"grant,omitempty"`
+	AppToken      string            `json:"appToken,omitempty"`
+	Link          string            `json:"link,omitempty"`
+	LinkLabel     string            `json:"linkLabel,omitempty"`
 }
 
 // SourceMeta describes a stream source contribution.

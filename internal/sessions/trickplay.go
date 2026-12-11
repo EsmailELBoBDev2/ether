@@ -303,16 +303,20 @@ func (b *Broker) buildTrickplayOffer(release string, info core.MediaInfo, interv
 func renderTrickplaySheet(offer frontend.TrickplayOffer, cells [][]byte) ([]byte, error) {
 	canvas := image.NewRGBA(image.Rect(0, 0, offer.Width*offer.Columns, offer.Height*offer.Rows))
 	drawn := false
+	decoded := make(map[*byte]image.Image)
 	for cell, raw := range cells {
 		if len(raw) == 0 {
 			continue
 		}
-		cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
-		if err != nil || !kitimages.WithinRasterBudget(cfg) {
-			continue
+		img, seen := decoded[&raw[0]]
+		if !seen {
+			cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+			if err == nil && kitimages.WithinRasterBudget(cfg) {
+				img, _ = jpeg.Decode(bytes.NewReader(raw))
+			}
+			decoded[&raw[0]] = img
 		}
-		img, err := jpeg.Decode(bytes.NewReader(raw))
-		if err != nil {
+		if img == nil {
 			continue
 		}
 		col, row := cell%offer.Columns, cell/offer.Columns
@@ -434,14 +438,22 @@ func (b *Broker) TrickplayOffer(ctx context.Context, a frontend.SessionAccess, i
 	if !ok {
 		return frontend.TrickplayOffer{}, false
 	}
-	return b.buildTrickplayOffer(release, info, interval, width)
+	offer, ok := b.buildTrickplayOffer(release, info, interval, width)
+	if a.Protocol == "jellyfin" && strings.EqualFold(a.Device.Client, "Findroid") {
+		offer = frontend.FindroidSheetOffer(offer)
+	}
+	return offer, ok
 }
 
 // TrickplaySheet composes one JPEG grid from the borrowed provider's frames.
 func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, index int) ([]byte, error) {
 	request := b.sheetTrickplayRequest(0, index)
-	findroid := request != nil && a.Protocol == "jellyfin" && strings.EqualFold(a.Device.Client, "Findroid")
-	if findroid {
+	findroid := a.Protocol == "jellyfin" && strings.EqualFold(a.Device.Client, "Findroid")
+	if findroid && request != nil {
+		grid := frontend.FindroidSheetOffer(frontend.TrickplayOffer{})
+		request.Slots = grid.Columns * grid.Rows
+		interval, _ := trickplayShape(b.deps.Trickplay)
+		request.Start = time.Duration(index*request.Slots) * interval
 		request.EarlyFrame = true
 	}
 	release, info, interval, width, ok := b.trickplayReady(ctx, a, item, request)
@@ -464,11 +476,13 @@ func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 // after the last request. A missing sheet shifts the rest of that list.
 func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, release string, info core.MediaInfo, index int, interval time.Duration, width int, ins core.TrickplayInspector) ([]byte, error) {
 	count := thumbnailCount(info.Duration, interval)
-	start := index * trickplayColumns * trickplayRows
+	offer := frontend.FindroidSheetOffer(frontend.TrickplayOffer{Width: width})
+	per := offer.Columns * offer.Rows
+	start := index * per
 	if start >= count {
 		return nil, core.ErrNotFound
 	}
-	slots := min(trickplayColumns*trickplayRows, count-start)
+	slots := min(per, count-start)
 	snapshot, ok := waitForFindroidSheet(ctx, ins, release, info.Duration, start, slots)
 	current, _, _, _, currentOK := b.trickplayReady(ctx, a, item, nil)
 	if !currentOK || current != release {
@@ -486,12 +500,9 @@ func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, it
 		// Give the frontend a chance to use title artwork.
 		return nil, core.ErrNotAvailable
 	}
-	offer, ok := trickplayOfferFromSample(snapshot.State.SampleJPEG, width, count, interval, snapshot.State.CoverageUntil, snapshot.State.Revision, snapshot.State.Generating)
-	if !ok {
-		return nil, core.ErrNotAvailable
-	}
-	// Findroid crops every cell, including padding on the final sheet.
-	cells := make([][]byte, trickplayColumns*trickplayRows)
+	// Findroid uses the geometry advertised before playback when it crops
+	// each bitmap, including every padding cell on the last sheet.
+	cells := make([][]byte, per)
 	for i := range cells {
 		var closest []byte
 		distance := len(cells)
@@ -531,7 +542,7 @@ func darkTrickplayFallback(raw []byte) bool {
 }
 
 func waitForFindroidSheet(ctx context.Context, ins core.TrickplayInspector, release string, duration time.Duration, start, slots int) (core.TrickplaySheetSnapshot, bool) {
-	ctx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()

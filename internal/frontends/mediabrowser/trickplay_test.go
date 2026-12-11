@@ -213,7 +213,7 @@ func TestFindroidColdTrickplayPrefetch(t *testing.T) {
 		t.Fatalf("detail status = %d, decode error = %v", detail.Code, err)
 	}
 	offer := dto.Trickplay[id]["320"]
-	if offer.ThumbnailCount != 732 || offer.Width != 320 || offer.Height != 180 || offer.TileWidth != 5 || offer.TileHeight != 2 || offer.Interval != 10000 {
+	if offer.ThumbnailCount != 732 || offer.Width != 320 || offer.Height != 180 || offer.TileWidth != 10 || offer.TileHeight != 10 || offer.Interval != 10000 {
 		t.Fatalf("catalog offer = %+v", offer)
 	}
 	// The selected lab release is shorter than the pre-play catalog offer.
@@ -221,7 +221,7 @@ func TestFindroidColdTrickplayPrefetch(t *testing.T) {
 	sessions.coldRuntime = 7280342 * time.Millisecond
 	per := offer.TileWidth * offer.TileHeight
 	extra := (offer.ThumbnailCount + per - 1) / per
-	for _, index := range []int{39, 55, extra - 2, extra - 1, extra, extra + 1} {
+	for _, index := range []int{3849 / (10 * per), 5081 / (10 * per), extra - 2, extra - 1, extra, extra + 1} {
 		w := request(fmt.Sprintf("/Videos/%s/Trickplay/320/%d.jpg", id, index))
 		if index > extra {
 			if w.Code != http.StatusNotFound {
@@ -234,7 +234,7 @@ func TestFindroidColdTrickplayPrefetch(t *testing.T) {
 		}
 		// Decode the complete grid Findroid crops after prefetch.
 		img, err := jpeg.Decode(w.Body)
-		if err != nil || img.Bounds().Size() != image.Pt(1600, 360) {
+		if err != nil || img.Bounds().Size() != image.Pt(offer.Width*offer.TileWidth, offer.Height*offer.TileHeight) {
 			t.Fatalf("far sheet geometry: %v, %v", img, err)
 		}
 		red, green, blue, _ := img.At(img.Bounds().Dx()-160, img.Bounds().Dy()-90).RGBA()

@@ -87,14 +87,14 @@ func TestFindroidColdSheetRespondsWithRequestedTile(t *testing.T) {
 		}},
 	}
 	access := frontend.SessionAccess{Viewer: viewer, Device: device, Protocol: "jellyfin"}
-	body, err := b.TrickplaySheet(t.Context(), access, key, 12)
+	body, err := b.TrickplaySheet(t.Context(), access, key, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := jpeg.Decode(bytes.NewReader(body)); err != nil {
 		t.Fatal(err)
 	}
-	if len(provider.ensured) != 1 || *provider.ensured[0].Request != (core.TrickplayRequest{Start: 20 * time.Minute, Slots: 10, EarlyFrame: true}) {
+	if len(provider.ensured) != 1 || *provider.ensured[0].Request != (core.TrickplayRequest{Start: 2000 * time.Second, Slots: 100, EarlyFrame: true}) {
 		t.Fatalf("thumbnail generation should request only the requested far sheet: %+v", provider.ensured)
 	}
 }

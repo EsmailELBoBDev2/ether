@@ -21,7 +21,7 @@ func (t *Thumbnails) generateSeekSheet(ctx context.Context, src core.TrickplaySo
 	targets := make(chan time.Duration, maxPreviewWindowSlots)
 	t.mu.Lock()
 	entry := t.entries[src.ReleaseID]
-	for at := start; at < end; at += t.interval {
+	for _, at := range seekSheetTargets(start, end, t.interval) {
 		if len(entry.frames[at]) == 0 {
 			targets <- at
 		}
@@ -31,7 +31,7 @@ func (t *Thumbnails) generateSeekSheet(ctx context.Context, src core.TrickplaySo
 	if len(targets) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, min(t.frameTimeout, 3*time.Second))
+	ctx, cancel := context.WithTimeout(ctx, min(t.frameTimeout, 1350*time.Millisecond))
 	defer cancel()
 	if t.waitForPlayback != nil {
 		ready, release, err := t.waitForPlayback(ctx)
@@ -89,6 +89,29 @@ func (t *Thumbnails) generateSeekSheet(ctx context.Context, src core.TrickplaySo
 	}
 }
 
+// Spread the first four seeks across the sheet. A slow source can hit the
+// extraction deadline after one batch, so each quarter needs an early image.
+func seekSheetTargets(start, end, interval time.Duration) []time.Duration {
+	count := int((end - start + interval - 1) / interval)
+	if count <= 0 {
+		return nil
+	}
+	targets := make([]time.Duration, 0, count)
+	anchors := make([]bool, count)
+	for quarter := range min(4, count) {
+		q := min(4, count)
+		slot := (2*quarter + 1) * count / (2 * q)
+		anchors[slot] = true
+		targets = append(targets, start+time.Duration(slot)*interval)
+	}
+	for slot, anchor := range anchors {
+		if !anchor {
+			targets = append(targets, start+time.Duration(slot)*interval)
+		}
+	}
+	return targets
+}
+
 func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySource, at time.Duration, filter string) []byte {
 	input := backgroundReadURL(src.InputURL)
 	if t.previewInput != nil {
@@ -111,7 +134,7 @@ func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySourc
 			args = append(args, "-initial_request_size", "262144", "-request_size", "262144", "-multiple_requests", "1")
 		}
 		args = append(args, "-threads", "1", "-probesize", "1048576", "-analyzeduration", "500000",
-			"-ss", strconv.FormatFloat(seek.Seconds(), 'f', 6, 64), "-noaccurate_seek", "-i", input,
+			"-skip_frame", "nokey", "-ss", strconv.FormatFloat(seek.Seconds(), 'f', 6, 64), "-noaccurate_seek", "-i", input,
 			"-map", "0:V:0", "-frames:v", "1", "-vf", filter,
 			"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality), "-f", "image2pipe", "pipe:1")
 		var stdout bytes.Buffer

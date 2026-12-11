@@ -1918,6 +1918,14 @@ func DescribeTrickplay(duration, interval time.Duration, width int) (TrickplayOf
 	}, true
 }
 
+// FindroidSheetOffer keeps the full timestamp grid but packs more cells per
+// response. Findroid 1.2 fetches and crops every sheet before showing any image.
+func FindroidSheetOffer(offer TrickplayOffer) TrickplayOffer {
+	offer.Columns, offer.Rows = 10, 10
+	offer.Height = core.TrickplayPreviewHeight
+	return offer
+}
+
 // SourceTrickplay uses a part's already authorized playback source.
 type SourceTrickplay interface {
 	SourceTrickplay(context.Context, *PlaySession, bool, *time.Duration) bool

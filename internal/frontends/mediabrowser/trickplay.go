@@ -70,6 +70,7 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 			offer, ok = advertised, true
 		} else if !mbDeclaredNonVideo(title) {
 			catalog, available := i.catalogTrickplayOffer(ctx, title.Runtime)
+			catalog = frontend.FindroidSheetOffer(catalog)
 			if !ready && !current.Failed {
 				offer, ok = catalog, available
 			} else if available && sameTrickplayGrid(current, catalog) {
@@ -272,6 +273,7 @@ func (i *instance) attachTrickplay(r *http.Request, viewer *frontend.Viewer, key
 		return
 	}
 	if findroidTrickplay(access) {
+		offer = frontend.FindroidSheetOffer(offer)
 		i.findroidOffers.note(access, key, offer)
 	}
 	sourceID := ids.RatingKeyGUID(key)

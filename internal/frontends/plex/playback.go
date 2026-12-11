@@ -3943,7 +3943,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		}
 		s.observeClientAdmission(pr, caps)
 		// A restart after a track change keeps the release being watched.
-		ps, err = s.prepareIssuedVersion(ctx, pr, key, caps, releaseID, s.selections.get(pr.User.ID, int64(key)).audioStream, !download)
+		ps, err = s.prepareIssuedVersion(ctx, pr, key, caps, releaseID, !download)
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return
 		}

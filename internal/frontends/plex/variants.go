@@ -693,7 +693,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 	}
 	p.mediaID = mediaID
 	// A restart after a track change keeps the release being watched.
-	ps, err := s.prepareIssuedVersion(p.sourceDecisionContext(ctx), pr, p.key, p.sourceSelectionCaps(), p.variantRelease, p.audioStream, true)
+	ps, err := s.prepareIssuedVersion(p.sourceDecisionContext(ctx), pr, p.key, p.sourceSelectionCaps(), p.variantRelease, true)
 	if err != nil {
 		s.endVersionFlow(ctx, s.playIdentityFor(pr, p.key))
 	}
@@ -719,7 +719,7 @@ func versionSourceUnavailable(err error) bool {
 		errors.Is(err, frontend.ErrArticleMissing) || errors.Is(err, frontend.ErrArchiveUnstreamable)
 }
 
-func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, audio *frontend.StreamInfo, allowSlotDiscovery bool) (*frontend.PlaySession, error) {
+func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, allowSlotDiscovery bool) (*frontend.PlaySession, error) {
 	if isReleaseChoice(selector) {
 		return s.prepareReleaseChoice(ctx, pr, key, caps, selector)
 	}
@@ -731,25 +731,13 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 	open := func(openCtx context.Context, release string) (*frontend.PlaySession, error) {
 		return s.prepareForRelease(openCtx, pr.User, key, caps, release, true)
 	}
-	retry := func(err error) (*frontend.PlaySession, error) {
-		// An issued concrete file and a playback restart both name a release.
-		// Only an unbound slot can look for another candidate.
-		if !allowSlotDiscovery || s.isExpKindKey(key) || pinned || release != "" {
-			return nil, err
-		}
-		lang := ""
-		if audio != nil {
-			lang = audio.Language
-		}
-		return frontend.RetryVersionCopy(ctx, offer, lang, err, open)
-	}
 	if pinned {
 		ps, err := open(ctx, restart)
 		if err == nil {
 			return ps, nil
 		}
 		if !frontend.IsAutoVersionSelector(selector) {
-			return retry(err)
+			return nil, err
 		}
 		if !allowSlotDiscovery || !versionSourceUnavailable(err) || ctx.Err() != nil {
 			return nil, err
@@ -790,11 +778,7 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 	if issued && offer.Release.ID == release {
 		openCtx = frontend.WithExactReleaseChoice(ctx, offer.Release)
 	}
-	ps, err := open(openCtx, release)
-	if err != nil {
-		return retry(err)
-	}
-	return ps, nil
+	return open(openCtx, release)
 }
 
 // admittedMedia is the Media id a prepared request plays: the Part it

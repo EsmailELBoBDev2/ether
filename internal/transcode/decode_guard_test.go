@@ -69,6 +69,10 @@ func TestUnindexedRestartKeepsVAAPIEncode(t *testing.T) {
 	m.guardDecode(&s, "")
 	mustNotContain(t, buildArgs(s), "-hwaccel ")
 	mustContain(t, buildArgs(s), "-c:v hevc_vaapi")
+	s.LiveKeyframeOpening, s.SoftwareDecode = true, false
+	m.guardDecode(&s, "")
+	mustContain(t, buildArgs(s), "-hwaccel vaapi", "-c:v hevc_vaapi")
+
 	s.LiveInput, s.Info.Video().MalformedHEVC, s.SoftwareDecode = false, false, false
 	m.softwareDecodeReleases.Store("release", struct{}{})
 	m.guardDecode(&s, "release")

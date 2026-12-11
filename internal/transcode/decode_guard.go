@@ -31,10 +31,13 @@ func (m *Manager) guardDecode(spec *runSpec, release string) {
 	if v == nil {
 		return
 	}
-	// A live probe can recognize malformed HEVC headers before the
-	// decoder starts. Keep hardware encoding, but avoid handing those
-	// headers to the hardware decoder while the viewer waits for video.
-	if spec.LiveInput && v.MalformedHEVC {
+	// On a keyframe-aligned TS tune, FFmpeg's VAAPI path parses the
+	// headers and skips bad SEI before submitting pictures. The strict
+	// SPS check used for client copy is more conservative. Let VAAPI
+	// start here and retain the decode watchdog for real picture errors.
+	vaapiLiveOpening := spec.Accel.Name == AccelVAAPI && spec.LiveKeyframeOpening &&
+		spec.Start == 0 && spec.Info.Container == "mpegts"
+	if spec.LiveInput && v.MalformedHEVC && !vaapiLiveOpening {
 		spec.SoftwareDecode = true
 	}
 	if spec.Start <= 0 || (NormalizeCodec(v.Codec) != "hevc" && v.Codec != "h264") {

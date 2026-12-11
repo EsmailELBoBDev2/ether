@@ -821,6 +821,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		// Never take s.mu here: Stop holds it while waiting for ffmpeg to
 		// exit, and exit waits for this pipe to drain.
 		r.progressMu.Lock()
+		firstLiveFrame := spec.LiveInput && p.Frame > 0 && r.progress.Frame == 0
 		if p.OutTime > 0 && !r.outTimeSeen {
 			r.outTimeSeen = true
 			if r.spec.Start > 0 && p.OutTime < r.spec.Start/2 {
@@ -833,9 +834,9 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		if s.traceOn() {
 			interval = time.Second
 		}
-		if time.Since(lastLog) > interval {
+		if firstLiveFrame || time.Since(lastLog) > interval {
 			lastLog = time.Now()
-			runLog.Debug("ffmpeg progress", "outTime", p.OutTime, "speed", p.Speed, "fps", p.FPS)
+			runLog.Debug("ffmpeg progress", "frame", p.Frame, "outTime", p.OutTime, "speed", p.Speed, "fps", p.FPS)
 		}
 	}}
 	corruption := newDecodeCorruption()

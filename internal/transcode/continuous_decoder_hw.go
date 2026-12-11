@@ -214,6 +214,10 @@ func (m *Manager) startLiveDecoder(ctx context.Context, r DecoderRequest, u *url
 		if ctx.Err() != nil {
 			return nil, err
 		}
+		if errors.Is(err, errVAAPIUHDDecodeBusy) {
+			m.log.Info("Using software decode while the UHD decoder is busy")
+			return m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
+		}
 		m.liveDecodeFallback(r, "The graphics hardware video reader could not start")
 		return m.startRawDecoderFor(st, ctx, r, u, liveDecodeGraph{})
 	}

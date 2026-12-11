@@ -74,6 +74,7 @@ func (l hardwareLoad) weight(budget int) int {
 
 // hardwareCommand recognizes the final encoder arguments, including probes.
 // Pure copies and decode-only workers have no video encoder to charge.
+// A managed UHD VA-API decoder can still reserve the device decode slot.
 func hardwareCommand(c Command) (device string, budget, weight int) {
 	var backend, renderNode, adapter string
 	streams := 0
@@ -103,6 +104,10 @@ func hardwareCommand(c Command) (device string, budget, weight int) {
 			adapter = value
 		}
 	}
+	if streams == 0 && c.hardwareLoad.amdUHDDecode && hasHardwareDecode(c.Args) {
+		backend = AccelVAAPI
+	}
+
 	switch backend {
 	case AccelVAAPI, AccelQSV, AccelAMF:
 		budget = integratedEncodeBudget

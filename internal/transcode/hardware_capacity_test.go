@@ -115,6 +115,12 @@ func TestAMDVAAPIUHDDecodeReservationFollowsInputAndProcess(t *testing.T) {
 	if _, err := runner.gate.acquire(ctx, cmd, runner.log); !errors.Is(err, errVAAPIUHDDecodeBusy) {
 		t.Errorf("second UHD decoder while the first is stopping: %v", err)
 	}
+	raw := cmd
+	raw.Args = args[:2]
+	if _, err := runner.gate.acquire(ctx, raw, runner.log); !errors.Is(err, errVAAPIUHDDecodeBusy) {
+		t.Errorf("decode-only UHD worker bypassed the occupied slot: %v", err)
+	}
+
 	for _, other := range []Command{
 		{Args: args, hardwareDevice: "/dev/dri/renderD129", hardwareLoad: cmd.hardwareLoad},
 		{Args: args[2:], hardwareDevice: cmd.hardwareDevice, hardwareLoad: cmd.hardwareLoad},
@@ -127,7 +133,7 @@ func TestAMDVAAPIUHDDecodeReservationFollowsInputAndProcess(t *testing.T) {
 	}
 	close(child.done)
 	<-active.Done()
-	res, err := runner.gate.acquire(ctx, cmd, runner.log)
+	res, err := runner.gate.acquire(ctx, raw, runner.log)
 	if err != nil {
 		t.Fatal(err)
 	}

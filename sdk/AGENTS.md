@@ -923,6 +923,18 @@ viewer identity always comes from Ether's authenticated request context (and the
 host-minted, request-scoped `X-Ether-Viewer-Token` header on remote plugin
 callbacks) — never from guest-supplied parameters.
 
+**Pairing sign-in:** On an `ether_token` or `basic` adapter, declare exact
+POST subpaths in `frontendAdapters[].pairingPaths`. Without Authorization,
+Ether forwards only those paths, as `/.pairing/<original path>` inside that
+adapter's handler. There is no viewer, and the only permitted Ether host
+action is one of `frontend.quickConnect.initiate(device)`,
+`frontend.quickConnect.poll(secret)`, or `frontend.exchangeCode(code)` per
+request. Use the existing Quick Connect form to approve the code shown by
+the client, or create a one-time code in Connect apps for the client to
+exchange. Both issue the same adapter-scoped credential as Connect apps.
+See [the example](examples/frontend-pairing/README.md) and
+[pairing sign-in](../docs/plugin-kinds.md#pairing-sign-in).
+
 Hosted QuickJS (`plugin.js`):
 
 ```js

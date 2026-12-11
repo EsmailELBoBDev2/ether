@@ -1384,6 +1384,44 @@ shape (Subsonic error 40) or serve a document the protocol defines as
 public (OpenSubsonic's `getOpenSubsonicExtensions`). Anything you do not
 handle there (404) falls back to 401.
 
+### Pairing sign-in
+
+Clients that cannot accept a pasted token can sign in through their own
+device-code or one-time-code screen. On an `ether_token` (the default) or
+`basic` adapter, declare up to 16 exact `pairingPaths`, for example
+`["/api/auth/device", "/api/auth/token", "/api/auth/exchange"]`. Ether relays
+credential-less POSTs to those paths under
+`/ether/v1/frontend/{key}/.pairing/<original path>`. SDK adapter handlers see
+the subpath starting with `/.pairing/`. Other paths and requests with an
+invalid Authorization header keep their normal authentication behavior.
+
+These requests share the adapter's anonymous rate limit and have no viewer,
+library access, staged uploads, or host-served media. They allow at most one
+pairing host call per request and no other host service:
+
+- `frontend.quickConnect.initiate({deviceId, deviceName?, client?, version?})`
+  returns `{code, secret, expiresAt}`. The client displays `code` and keeps
+  `secret` for polling. The owner or viewer enters the displayed code in the
+  existing Quick Connect approval form. Connect apps lists pending devices
+  without revealing their approval codes.
+- `frontend.quickConnect.poll(secret)` returns `{status: "pending" | "expired"}`
+  or `{status: "approved", token}`. Map these results to the client's protocol.
+- `frontend.exchangeCode(code)` accepts a one-time code created in Connect
+  apps, returns `{token}`, and consumes the code. Codes expire in five minutes
+  or sooner and cannot be used for another adapter.
+
+Both flows return a normal revocable credential for the selected viewer and
+this adapter only. Use it as the bearer token on subsequent requests, or as
+the password for Basic authentication. Don't log or cache polling secrets,
+one-time codes, or access tokens. Remote SDKs automatically send the
+request-scoped `X-Ether-Pairing-Token` on their Ether host callbacks. Custom
+remote integrations must send it with their normal plugin credential when
+posting a JSON argument to `/ether/plugin-host/frontend/pairing/{operation}`
+where `{operation}` is the full host-call name above. The token carries no
+viewer identity and is not the client credential.
+
+See the [frontend pairing example](../sdk/examples/frontend-pairing/README.md).
+
 ### Host-served media and artwork
 
 An adapter response may name bytes for Ether to serve at the adapter URL

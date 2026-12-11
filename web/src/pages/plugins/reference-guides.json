@@ -281,6 +281,17 @@
     "patterns": ["@host:StreamURL"]
   },
   {
+    "id": "host-frontend-pairing",
+    "title": "Frontend pairing sign-in",
+    "group": "Host services",
+    "body": "Let clients sign in without pasting an access token. On a token or Basic adapter, list exact POST subpaths in `frontendAdapters[].pairingPaths`. Ether sends uncredentialed requests to `/.pairing/<original path>` in your adapter handler. Each request has no viewer or data access and can make one pairing call.\n\n- `ether.frontend.quickConnect.initiate({deviceId, deviceName?, client?, version?})` → `{code, secret, expiresAt}`. Show `code` on the device; the owner or viewer enters it in the existing approval form. Connect apps lists pending devices.\n- `ether.frontend.quickConnect.poll(secret)` → `{status: \"pending\" | \"expired\"}` or `{status: \"approved\", token}`.\n- `ether.frontend.exchangeCode(code)` → `{token}`. Make the code in Connect apps; it expires in five minutes or sooner.\n\nBoth methods issue a normal, revocable credential for this adapter and viewer only. Use it as the bearer token or Basic password on later requests. Never log or cache secrets or credentials. The SDK passes the request-scoped pairing token to Ether automatically on sidecar callbacks.",
+    "patterns": [
+      "sdk/examples/frontend-pairing",
+      "sdk/go/pairing.go",
+      "internal/plugins/host_pairing.go"
+    ]
+  },
+  {
     "id": "host-folders",
     "title": "Storage & folders",
     "group": "Host services",

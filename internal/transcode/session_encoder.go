@@ -614,7 +614,9 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	if s.adaptiveHLS {
 		spec.AdaptiveHLS = true
 		spec.AdaptiveCopyDecodeLead = s.adaptiveCopyDecodeLead
-		spec.AdaptiveHEVCLevel = s.rungs[s.wantTrack].hevcLevel
+		rung := s.rungs[s.wantTrack]
+		spec.AdaptiveHEVCLevel = rung.hevcLevel
+		spec.LowLatencyHEVC = s.coldSourceOpening && rung.height > 0 && rung.height <= 480
 	}
 	if spec.Decision.VideoCodec == s.qsvCodec && spec.Rate.Quality == s.qsvQuality {
 		spec.QSVMode = s.qsvMode

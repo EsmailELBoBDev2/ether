@@ -314,3 +314,18 @@ func TestLocalCopyPlaylistSurvivesAdaptiveBitrateCap(t *testing.T) {
 		t.Fatalf("fixed copy accepted adaptive cap: %v", capErr)
 	}
 }
+
+func TestColdSourceAdaptiveOpeningKeepsOneSecondCutsBeforeSteadyGrid(t *testing.T) {
+	m := newTestManager(t, newFakeRunner(), config.Transcode{})
+	req := remuxRequest(t, "cold-source-opening", 2*time.Minute)
+	req.Decision.Container = ContainerFMP4
+	req.Decision.Kind, req.Decision.VideoCopy = core.DecisionTranscode, false
+	req.Decision.VideoCodec, req.Decision.ColdSourceOpening = "h264", true
+	req.AdaptiveHLS, req.Continuous, req.LazyStart = true, true, true
+	s := startSession(t, m, req)
+	for segment, expected := range []time.Duration{time.Second, time.Second, time.Second, time.Second, DefaultSegmentDuration} {
+		if got := s.plan.Dur(segment); got != expected {
+			t.Fatalf("segment %d duration = %s, want %s", segment, got, expected)
+		}
+	}
+}

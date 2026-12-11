@@ -915,3 +915,19 @@ func TestChunkedMPEGTSToneMapSeeksBeforeTheKeyframe(t *testing.T) {
 	mustContain(t, args[:inputIndex(args)+1], "-noaccurate_seek -ss 3229.958 -i")
 	mustContain(t, args, "[0:0]trim=start=3231.958333333,", "atrim=start=3231.958333333", "-force_key_frames 3235.958 ")
 }
+
+func TestColdSourceLowResolutionX265KeepsHDRWithNoLookahead(t *testing.T) {
+	info := mustParse(t, "mkv_truehd_atmos.json")
+	info.Streams[0].ColorTransfer = "smpte2084"
+	info.Streams[0].BitDepth = 10
+	d := Decide(info, appleTV, allow(), Policy{})
+	d.Kind, d.VideoCodec, d.VideoCopy, d.MaxHeight, d.ToneMap = core.DecisionTranscode, "hevc", false, 360, false
+	s := baseSpec(info, d)
+	s.AdaptiveHLS, s.LowLatencyHEVC = true, true
+	args := buildArgs(s)
+	mustContain(t, args, "-c:v libx265", "-preset ultrafast", "-tune zerolatency",
+		"open-gop=0:high-tier=0:bframes=0:rc-lookahead=0", "hdr10-opt=1")
+	mustNotContain(t, args, "bframes=4")
+	s.LowLatencyHEVC = false
+	mustContain(t, buildArgs(s), "-preset veryfast", "bframes=4:b-pyramid=1")
+}

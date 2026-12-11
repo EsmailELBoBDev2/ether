@@ -227,7 +227,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			}
 		}
 		if availability == segmentReady {
-			s.log.Debug("segment ready to send", "segment", n, "track", t, "ready_after", time.Since(waitStart), "restarts", restarts)
+			s.log.Debug("segment ready to send", "segment", n, "track", t,
+				"planned_duration", s.liveDurationLocked(t, n), "ready_after", time.Since(waitStart), "restarts", restarts)
 			var timing *firstSegmentTiming
 			if r.Method == http.MethodGet {
 				timing = s.firstSegmentTimingLocked(t, n, time.Since(waitStart))

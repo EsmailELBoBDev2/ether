@@ -1316,6 +1316,10 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 
 	requestedOffset := offset
+	coldOpening := req.Decision.ColdSourceOpening && req.AdaptiveHLS && req.Continuous && offset == 0 &&
+		req.FirstSegmentAt == 0 && req.Resume == nil && req.RecoveryStart == nil &&
+		req.SegmentDuration <= 0 && req.Ramp.Version == 0 && d.EncodesVideo(req.Info) &&
+		d.Container == ContainerFMP4 && !enhancementSelected(d)
 	// Continuous clients rebase their first video presentation packet to zero.
 	// Resolve the true copy origin before authoring the playlist and audio cut.
 	copyOverCap := req.AdaptiveHLS && req.AdaptiveEncodeTop && d.VideoCopy && req.AdaptiveMaxKbps > 0 &&
@@ -1393,6 +1397,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if req.Continuous && proto == core.ProtocolHLS && req.Resume == nil && req.Info.Duration > 0 && !req.LiveInput && v != nil && !enhancementSelected(d) {
 		if !d.VideoCopy {
 			opening = []time.Duration{500 * time.Millisecond, 500 * time.Millisecond, time.Second}
+			if coldOpening {
+				// The first request carries a full second of media. Keep
+				// cuts short through the jump to the normal four-second grid.
+				opening = []time.Duration{time.Second, time.Second, time.Second, time.Second}
+			}
 		} else if copyStart.next > base {
 			opening = []time.Duration{copyStart.next - base}
 		}
@@ -1744,6 +1753,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		openingNote:             opened,
 		serialRungs:             req.QualityRungs || req.AdaptiveHLS,
 		adaptiveHLS:             req.AdaptiveHLS,
+		coldSourceOpening:       coldOpening,
 		adaptiveUnavailable:     req.AdaptiveUnavailable,
 		sdrFallback:             req.SDRFallbackRungID,
 		adaptiveCopyAligned:     adaptiveCopyAligned,

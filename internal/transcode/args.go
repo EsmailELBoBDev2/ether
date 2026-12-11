@@ -103,6 +103,7 @@ type runSpec struct {
 	KeyTimes               []time.Duration
 	AdaptiveHLS            bool
 	AdaptiveHEVCLevel      int
+	LowLatencyHEVC         bool
 	AdaptiveCopyDecodeLead time.Duration
 	// Target, when set, is the static-header session's video contract
 	// every encode must deliver (contract.go).
@@ -1984,7 +1985,16 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 	case "libx265":
 		params := "log-level=error"
 		if s.AdaptiveHLS {
-			params += ":open-gop=0:high-tier=0:bframes=4:b-pyramid=1"
+			params += ":open-gop=0:high-tier=0"
+			if s.LowLatencyHEVC {
+				// Small opening renditions keep the same HDR format and
+				// use the same encoder settings on subsequent starts.
+				xPreset = "ultrafast"
+				e = append(e, "-tune", "zerolatency")
+				params += ":bframes=0:rc-lookahead=0"
+			} else {
+				params += ":bframes=4:b-pyramid=1"
+			}
 		}
 		if s.LiveInput && !s.AdaptiveHLS {
 			// Publish independent cuts without waiting for the VOD lookahead.

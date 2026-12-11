@@ -2821,11 +2821,13 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 		return dec
 	}
 	sourceKbps, outputKbps := budget.SourceRateBudget(ps)
+	coldOpening := false
 	if outputKbps <= 0 && dec.Kind != core.DecisionDirectPlay {
 		if cold, ok := b.deps.Playback.(interface {
 			ColdCopyRateBudget(*core.PlaySession) (int, int)
 		}); ok {
 			sourceKbps, outputKbps = cold.ColdCopyRateBudget(ps)
+			coldOpening = outputKbps > 0
 		}
 	}
 	if outputKbps <= 0 {
@@ -2843,6 +2845,7 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 	if b.deps.Logger != nil {
 		b.deps.Logger.Info("starting HLS with a source delivery budget", "session", ps.ID, "source_kbps", sourceKbps, "output_cap_kbps", outputKbps)
 	}
+	encoded.ColdSourceOpening = coldOpening
 	return encoded
 }
 

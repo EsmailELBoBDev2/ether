@@ -709,7 +709,7 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 		}
 	}
 	hs, err := s.transcoder().StartHLS(context.WithoutCancel(ctx), frontend.HLSRequest{
-		SessionID: p.sessionID, InputURL: sess.resolved.Input(),
+		SessionID: p.sessionID, InputURL: sess.resolved.Input(), ShortMedia: true, EncoderViewer: pr.User.Username,
 		InputHeaders: sess.resolved.Headers, NoVideoTranscode: sess.caps.NoVideoTranscode,
 		Info: sess.info, Decision: dec, StartOffset: p.offset, Protocol: proto,
 		PMSDASH: dash && !strings.EqualFold(strings.TrimSpace(pr.Product), "Plex Web"),
@@ -786,7 +786,13 @@ func (s *Server) handleExtraPart(w http.ResponseWriter, r *http.Request) bool {
 		writeHTTPError(w, http.StatusForbidden)
 		return true
 	}
-	s.prewarmFeature(ctx, pr, s.featureForExtra(pr, e), s.clientCaps(pr))
+	caps := s.clientCaps(pr)
+	s.prewarmFeature(ctx, pr, s.featureForExtra(pr, e), caps)
+	w, r, finish := frontend.TrackExtraResponse(s.extrasSource(), w, r, frontend.PlaySession{
+		UserID: pr.User.ID, Username: pr.User.Username, ClientID: caps.ClientID, Client: caps, Key: key, TitleName: e.Title,
+	})
+	defer finish()
+	ctx = r.Context()
 	if streams, ok := s.extrasSource().(frontend.ProgressiveExtraStreams); ok && streams.CanStreamExtra(e) {
 		err := rangefile.ServeExtra(w, r, streams, key, "")
 		if err == nil {

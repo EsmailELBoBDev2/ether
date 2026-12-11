@@ -68,6 +68,8 @@ type Session struct {
 	resumeWarmUsed          bool
 	resumePlayhead          bool // the player's latest media GET went to resumeWarm
 	speculative             bool
+	resumeChild             bool // client media demand belongs to the parent session
+	shortMedia              bool
 	androidMatroskaHLS      bool // immutable client HLS contract, retained across source swaps
 	healTimestamps          bool // positively sampled MPEG-TS clock discontinuity
 	qsvCodec                string

@@ -297,6 +297,8 @@ type Broker struct {
 	timelineDone     chan struct{}
 
 	previews            map[string]previewSession
+	shortMediaMu        sync.Mutex
+	shortMedia          map[string]shortMediaDelivery
 	endedPreviews       map[string]endedPreview
 	previewPreparations map[int64]*previewPreparation
 	previewWG           sync.WaitGroup
@@ -1755,6 +1757,19 @@ func (b *Broker) PlayIDFor(id string) string {
 	}
 	return ""
 }
+
+// EncoderPlayback returns the viewer and device behind a bound encoder.
+func (b *Broker) EncoderPlayback(id string) *core.PlaySession {
+	binding, ok := b.bindings.Get(id)
+	if !ok || binding.PlayID == "" {
+		return nil
+	}
+	return &core.PlaySession{
+		ID: binding.PlayID, UserID: binding.UserID, ClientID: binding.ClientID,
+		Key: binding.Key, Client: binding.Caps,
+	}
+}
+
 func (b *Broker) TranscodeFor(_ context.Context, id string) (core.HLSSession, bool) {
 	// Neutral frontends use the public session ID, which is also the encoder
 	// ID. Do not interpret it as a playback source ID: those are distinct.
@@ -2568,6 +2583,11 @@ func (b *Broker) stopSourceSession(ctx context.Context, s *brokerSession, comman
 // StopPlayback stops every local broker session fed by a source ID.
 func (b *Broker) StopPlayback(ctx context.Context, playID string) bool {
 	b.mu.Lock()
+	if preview, ok := b.previews[playID]; ok {
+		b.retirePreviewLocked(playID, preview)
+		b.mu.Unlock()
+		return true
+	}
 	var entries []brokerSession
 	for _, s := range b.sessions {
 		if s.playID == playID {
@@ -2575,6 +2595,9 @@ func (b *Broker) StopPlayback(ctx context.Context, playID string) bool {
 		}
 	}
 	b.mu.Unlock()
+	if b.stopShortMedia(playID) {
+		return true
+	}
 	stopped := true
 	for i := range entries {
 		if !b.stopSourceSession(ctx, &entries[i], true) {
@@ -2616,8 +2639,8 @@ func (b *Broker) Close(ctx context.Context) {
 	b.closed = true
 	b.multiviewGroups = nil
 	b.nonGroupEpoch = nil
-	for _, s := range b.previews {
-		s.cancel()
+	for id, s := range b.previews {
+		b.retirePreviewLocked(id, s)
 	}
 	b.previews = nil
 	b.endedPreviews = nil

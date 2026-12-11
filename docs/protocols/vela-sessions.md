@@ -131,11 +131,14 @@ timeline origin.
 A Vela client can set `client.features.adaptiveHLS: true` when starting a
 session. Check `features.adaptiveHLS.available` in the server capabilities
 to discover support. When the selected HLS path has `adaptive: true`, give
-its `url` directly to Media3's HLS media source or to AVPlayer. Leave native
-adaptive track selection enabled and do not pin an initial rendition or send
-a `switch` command in response to bandwidth changes. Explicit path switches
-remain available for manual quality choices. Eligible original files keep
-their direct-play primary. For an opted-in client, Ether also offers an
+its `url` directly to Media3's HLS media source or to AVPlayer. When Ether
+primes an encode, the path includes `initialRenditionId`, the matching entry's
+`id` in `qualities` after the path's quality limits apply. Use it as an
+opening hint and leave native adaptive track selection enabled. The field
+is optional and is omitted when the path has no matching primed encode.
+Explicit path switches remain available for manual quality choices. Let the
+player handle bandwidth changes within the master. Eligible original files
+keep their direct-play primary. For an opted-in client, Ether also offers an
 `adaptive-hls` path with `readiness: "on-demand"` and no URL until started by
 `switch`, `prepare-fallback`, `tracks`, or server handoff. An offered adaptive
 path keeps `adaptive: true` with `readiness: "on-demand"` and no URL while

@@ -499,6 +499,129 @@
       "maxHeight": 2160
     }
   },
+  "provisionalAppleDefaults": [
+    {
+      "beforeId": "generic",
+      "beforeRole": "policy",
+      "defaults": [
+        {
+          "id": "macos",
+          "role": "policy",
+          "class": "computer",
+          "family": "macOS",
+          "preset": "text",
+          "dolbyVisionProfiles": [5, 8],
+          "match": {"field": "platform", "op": "equals", "value": "macos"}
+        },
+        {
+          "id": "apple-third-party",
+          "role": "policy",
+          "preset": "text",
+          "dolbyVisionProfiles": [5, 8],
+          "match": {"any": [
+            {"field": "product", "op": "equals", "value": "reflix"},
+            {"field": "product", "op": "equals", "value": "rex"},
+            {"field": "product", "op": "equals", "value": "dusk"},
+            {"field": "product", "op": "equals", "value": "vivid iphone"},
+            {"field": "product", "op": "prefix", "value": "coax:"},
+            {"field": "product", "op": "equals", "value": "jellytv"},
+            {"field": "product", "op": "equals", "value": "zuno"},
+            {"field": "product", "op": "equals", "value": "liquidfin"},
+            {"field": "product", "op": "equals", "value": "moonfin for ios"},
+            {"field": "product", "op": "equals", "value": "nowseen"},
+            {"field": "product", "op": "equals", "value": "zaply"}
+          ]}
+        }
+      ]
+    },
+    {
+      "beforeId": "infuse",
+      "beforeRole": "playback",
+      "defaults": [
+        {
+          "id": "apple-software-player",
+          "role": "playback",
+          "preset": "htpc",
+          "dolbyVision": true,
+          "match": {"any": [
+            {"field": "product", "op": "equals", "value": "senplayer"},
+            {"field": "product", "op": "equals", "value": "odin"},
+            {"all": [
+              {"field": "product", "op": "equals", "value": "cedar"},
+              {"any": [
+                {"field": "platform", "op": "equals", "value": "tvos"},
+                {"field": "platform", "op": "equals", "value": "ios"},
+                {"field": "platform", "op": "equals", "value": "ipados"},
+                {"field": "platform", "op": "equals", "value": "macos"}
+              ]}
+            ]}
+          ]}
+        },
+        {
+          "id": "apple-software-player",
+          "role": "policy",
+          "preset": "image",
+          "dolbyVisionProfiles": [5, 8],
+          "match": {"any": [
+            {"field": "product", "op": "equals", "value": "senplayer"},
+            {"field": "product", "op": "equals", "value": "odin"}
+          ]}
+        },
+        {
+          "id": "vidhub",
+          "role": "playback",
+          "preset": "htpc",
+          "dolbyVision": true,
+          "match": {"any": [
+            {"field": "product", "op": "equals", "value": "vidhub"},
+            {"field": "product", "op": "prefix", "value": "vidhub/"}
+          ]}
+        },
+        {
+          "id": "vidhub",
+          "role": "policy",
+          "family": "VidHub",
+          "preset": "image",
+          "dolbyVisionProfiles": [5, 8],
+          "match": {"any": [
+            {"field": "product", "op": "equals", "value": "vidhub"},
+            {"field": "product", "op": "prefix", "value": "vidhub/"}
+          ]}
+        }
+      ]
+    },
+    {
+      "beforeId": "generic",
+      "beforeRole": "playback",
+      "defaults": [
+        {
+          "id": "macos",
+          "role": "playback",
+          "class": "computer",
+          "preset": "apple",
+          "match": {"field": "platform", "op": "equals", "value": "macos"}
+        },
+        {
+          "id": "apple-third-party",
+          "role": "playback",
+          "preset": "apple",
+          "match": {"any": [
+            {"field": "product", "op": "equals", "value": "reflix"},
+            {"field": "product", "op": "equals", "value": "rex"},
+            {"field": "product", "op": "equals", "value": "dusk"},
+            {"field": "product", "op": "equals", "value": "vivid iphone"},
+            {"field": "product", "op": "prefix", "value": "coax:"},
+            {"field": "product", "op": "equals", "value": "jellytv"},
+            {"field": "product", "op": "equals", "value": "zuno"},
+            {"field": "product", "op": "equals", "value": "liquidfin"},
+            {"field": "product", "op": "equals", "value": "moonfin for ios"},
+            {"field": "product", "op": "equals", "value": "nowseen"},
+            {"field": "product", "op": "equals", "value": "zaply"}
+          ]}
+        }
+      ]
+    }
+  ],
   "definitions": [
     {
       "id": "meta-quest",
@@ -825,34 +948,6 @@
       }
     },
     {
-      "id": "macos",
-      "role": "policy",
-      "class": "computer",
-      "family": "macOS",
-      "preset": "text",
-      "dolbyVisionProfiles": [5, 8],
-      "match": {"field": "platform", "op": "equals", "value": "macos"}
-    },
-    {
-      "id": "apple-third-party",
-      "role": "policy",
-      "preset": "text",
-      "dolbyVisionProfiles": [5, 8],
-      "match": {"any": [
-        {"field": "product", "op": "equals", "value": "reflix"},
-        {"field": "product", "op": "equals", "value": "rex"},
-        {"field": "product", "op": "equals", "value": "dusk"},
-        {"field": "product", "op": "equals", "value": "vivid iphone"},
-        {"field": "product", "op": "prefix", "value": "coax:"},
-        {"field": "product", "op": "equals", "value": "jellytv"},
-        {"field": "product", "op": "equals", "value": "zuno"},
-        {"field": "product", "op": "equals", "value": "liquidfin"},
-        {"field": "product", "op": "equals", "value": "moonfin for ios"},
-        {"field": "product", "op": "equals", "value": "nowseen"},
-        {"field": "product", "op": "equals", "value": "zaply"}
-      ]}
-    },
-    {
       "id": "generic",
       "role": "policy",
       "family": "generic",
@@ -905,56 +1000,6 @@
       "match": {"any": [
         {"field": "product", "op": "equals", "value": "pm4k"},
         {"field": "product", "op": "equals", "value": "plex for kodi"}
-      ]}
-    },
-    {
-      "id": "apple-software-player",
-      "role": "playback",
-      "preset": "htpc",
-      "dolbyVision": true,
-      "match": {"any": [
-        {"field": "product", "op": "equals", "value": "senplayer"},
-        {"field": "product", "op": "equals", "value": "odin"},
-        {"all": [
-          {"field": "product", "op": "equals", "value": "cedar"},
-          {"any": [
-            {"field": "platform", "op": "equals", "value": "tvos"},
-            {"field": "platform", "op": "equals", "value": "ios"},
-            {"field": "platform", "op": "equals", "value": "ipados"},
-            {"field": "platform", "op": "equals", "value": "macos"}
-          ]}
-        ]}
-      ]}
-    },
-    {
-      "id": "apple-software-player",
-      "role": "policy",
-      "preset": "image",
-      "dolbyVisionProfiles": [5, 8],
-      "match": {"any": [
-        {"field": "product", "op": "equals", "value": "senplayer"},
-        {"field": "product", "op": "equals", "value": "odin"}
-      ]}
-    },
-    {
-      "id": "vidhub",
-      "role": "playback",
-      "preset": "htpc",
-      "dolbyVision": true,
-      "match": {"any": [
-        {"field": "product", "op": "equals", "value": "vidhub"},
-        {"field": "product", "op": "prefix", "value": "vidhub/"}
-      ]}
-    },
-    {
-      "id": "vidhub",
-      "role": "policy",
-      "family": "VidHub",
-      "preset": "image",
-      "dolbyVisionProfiles": [5, 8],
-      "match": {"any": [
-        {"field": "product", "op": "equals", "value": "vidhub"},
-        {"field": "product", "op": "prefix", "value": "vidhub/"}
       ]}
     },
     {
@@ -1257,31 +1302,6 @@
       "class": "computer",
       "preset": "browserFirefox",
       "match": {"field": "platform", "op": "contains", "value": "firefox"}
-    },
-    {
-      "id": "macos",
-      "role": "playback",
-      "class": "computer",
-      "preset": "apple",
-      "match": {"field": "platform", "op": "equals", "value": "macos"}
-    },
-    {
-      "id": "apple-third-party",
-      "role": "playback",
-      "preset": "apple",
-      "match": {"any": [
-        {"field": "product", "op": "equals", "value": "reflix"},
-        {"field": "product", "op": "equals", "value": "rex"},
-        {"field": "product", "op": "equals", "value": "dusk"},
-        {"field": "product", "op": "equals", "value": "vivid iphone"},
-        {"field": "product", "op": "prefix", "value": "coax:"},
-        {"field": "product", "op": "equals", "value": "jellytv"},
-        {"field": "product", "op": "equals", "value": "zuno"},
-        {"field": "product", "op": "equals", "value": "liquidfin"},
-        {"field": "product", "op": "equals", "value": "moonfin for ios"},
-        {"field": "product", "op": "equals", "value": "nowseen"},
-        {"field": "product", "op": "equals", "value": "zaply"}
-      ]}
     },
     {
       "id": "generic",
@@ -1850,11 +1870,7 @@
             {"field": "platform", "op": "equals", "value": "ios"}
           ]}
         ]},
-        {"field": "product", "op": "contains", "value": "infuse"},
-        {"field": "product", "op": "equals", "value": "vidhub"},
-        {"field": "product", "op": "prefix", "value": "vidhub/"},
-        {"field": "product", "op": "equals", "value": "senplayer"},
-        {"field": "product", "op": "equals", "value": "odin"}
+        {"field": "product", "op": "contains", "value": "infuse"}
       ]}
     }
   ]

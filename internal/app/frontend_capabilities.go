@@ -206,7 +206,7 @@ func playbackFloor(declared core.ClientCaps, overrides []core.ClientCapabilityOv
 	// targets. Use the identified device's decoder range for that case.
 	mediaBrowser := declared.Protocol == "jellyfin" || declared.Protocol == "emby"
 	sparseApple := mediaBrowser && (defaults.ID == "apple-tv" || defaults.ID == "ios" || defaults.ID == "macos" ||
-		defaults.ID == "apple-third-party" || defaults.ID == "apple-software-player") &&
+		defaults.ID == "apple-third-party" || defaults.ID == "apple-software-player" || defaults.ID == "vidhub") &&
 		(declared.Profiles == nil || declared.Profiles.DirectPlay == nil)
 	nativePlayer := transcode.HasQuirk(declared.Product, declared.Platform, device, "", declared.Version, "native-player-dynamic-range")
 	if !declared.ExplicitNoHDR && (nativePlayer || sparseApple) {

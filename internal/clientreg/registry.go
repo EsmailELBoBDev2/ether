@@ -193,6 +193,13 @@ type document struct {
 	Version     int               `json:"version"`
 	Presets     map[string]preset `json:"presets"`
 	Definitions []definition      `json:"definitions"`
+	// PROVISIONAL. Replace with measured client results once the Apple
+	// capability matrix is available.
+	ProvisionalAppleDefaults []struct {
+		BeforeID   string       `json:"beforeId"`
+		BeforeRole string       `json:"beforeRole"`
+		Defaults   []definition `json:"defaults"`
+	} `json:"provisionalAppleDefaults"`
 }
 
 type preset struct {
@@ -286,6 +293,15 @@ func mustLoad() document {
 	}
 	if doc.Version < 1 {
 		panic("clientreg: registry version missing")
+	}
+	for _, group := range doc.ProvisionalAppleDefaults {
+		i := slices.IndexFunc(doc.Definitions, func(d definition) bool {
+			return d.ID == group.BeforeID && d.Role == group.BeforeRole
+		})
+		if i < 0 {
+			panic("clientreg: missing provisional Apple capabilities anchor " + group.BeforeID)
+		}
+		doc.Definitions = slices.Insert(doc.Definitions, i, group.Defaults...)
 	}
 	return doc
 }

@@ -146,7 +146,7 @@
       "observedAt": "2026-12-10T21:11:10.039-05:00",
       "state": "plays",
       "picture": "Advancing SDR test pattern",
-      "audio": "Original TrueHD Atmos track delivered; device muted, render mode unverified",
+      "audio": "Original TrueHD Atmos track delivered; player reported rendered 7.1.4 PCM at 48 kHz / 24-bit with 11 Atmos objects; device muted",
       "subtitles": "not_applicable",
       "request": {
         "path": "/vela/v0/playback",
@@ -161,7 +161,7 @@
       },
       "evidence": [
         "The native client advertised H.264 and TrueHD in originalPlayback and the iPad rendered the original MKV picture. The frame counter advanced from 81 to 207.",
-        "The wire profile lists TrueHD Atmos output support. Muted playback does not establish the renderer or spatial output mode.",
+        "The playback overlay on a repeat run reported rendered PCM on the speaker route and labeled it lossy. The device was muted and the test audio loops a short source, so speaker output and spatial fidelity were unverified. Thread storage: capability-evidence/ipad-vela-truehd-atmos-playback-info.png.",
         "Thread storage: capability-evidence/ipad-vela-truehd-atmos-a.png and ipad-vela-truehd-atmos-b.png."
       ]
     },

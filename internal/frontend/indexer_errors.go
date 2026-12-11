@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"golang.org/x/text/language"
 )
 
@@ -94,6 +95,9 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 		return "playback_unavailable", http.StatusServiceUnavailable, text.unavailable
 	case errors.As(err, &throttled), errors.Is(err, core.ErrBudgetExhausted):
 		return "playback_unavailable", http.StatusTooManyRequests, text.unavailable
+	case errors.Is(err, core.ErrTrackNotInRelease):
+		message := core.TrackNotInReleaseMessage
+		return "track_not_in_release", http.StatusUnprocessableEntity, rowtext.Template(message).Render(rowtext.Locale(languages...), message)
 	case errors.Is(err, core.ErrKindCandidatesRejected), errors.Is(err, core.ErrArchiveUnstreamable),
 		errors.Is(err, core.ErrReleaseRejected), errors.Is(err, core.ErrArticleMissing), errors.Is(err, core.ErrArticleCorrupt):
 		return "playback_unavailable", http.StatusUnprocessableEntity, text.unavailable

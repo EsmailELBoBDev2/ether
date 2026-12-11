@@ -249,7 +249,24 @@
         "On lab.22, Infuse rendered the original Profile 5 test clip after falling back to the static stream.",
         "The live app retry still received a PlaybackInfo 404. A separate fresh detail request issued the compact source ID, and replaying the captured profile with that ID advertised direct play.",
         "Thread storage: capability-evidence/ipad-infuse-dolby-vision-5-lab22-playing.png and ipad-infuse-dolby-vision-5-lab22-later.png."
-      ]
+      ],
+      "postRefreshWireCapture": {
+        "time": "2026-12-10T20:54:05.242-05:00",
+        "actions": [
+          "Scan for Changes",
+          "Refresh Metadata"
+        ],
+        "playbackInfo": {
+          "mediaSourceId": "6b57b78e",
+          "status": 404
+        },
+        "staticStream": {
+          "mediaSourceId": "6b57b78eaf634b53a7a3746e64aa9bce",
+          "destination": "/jellyfin/Videos/0000000000000001001ff973cafa8015/stream",
+          "decision": "directplay"
+        },
+        "deviceProfile": "Same DeviceProfile as the first captured request"
+      }
     }
   ]
 }

@@ -19,12 +19,16 @@ showed File Not Found. On lab.22 (`e63b2ddae`), Infuse Pro rendered the
 original Profile 5 file via the static stream after a live PlaybackInfo 404.
 A fresh detail request issued a 32-character source ID. The captured
 PlaybackInfo profile replay with that ID returned HTTP 200 and advertised
-direct play. Dolby Vision display mode remains unverified.
+direct play. After Scan for Changes and Refresh Metadata, the capture
+showed the app still sent only the first eight characters in PlaybackInfo
+and used the full compact ID in its static request. The branch adds a
+PlaybackInfo resolver for unique prefixes within the authorized local item.
+Dolby Vision display mode remains unverified.
 
 | Device | App | Result |
 | --- | --- | --- |
 | iPad Pro M1, iPadOS 27.2.1 | Infuse 8.5.12 | Infuse Pro rendered the AAC and AC3 H.264 MKVs, the HEVC HDR10 MP4, and the Dolby Vision 5 and 8.1 MP4s with original delivery. HDR/Dolby Vision display mode and audio rendering were unverified. The free tier showed the Pro upgrade screen on the AAC MKV. |
-| iPad Pro M1, iPadOS 27.2.1 | Swiftfin 1.7.1 | Rendered the original H.264/AAC MKV and HEVC HDR10 MP4. SRT subtitles rendered when enabled. HDR display mode was unverified. |
+| iPad Pro M1, iPadOS 27.2.1 | Swiftfin 1.7.1 | Rendered the original H.264/AAC MKV and HEVC HDR10 MP4. Also rendered picture from the original Profile 8.4, TrueHD Atmos, ASS, PGS and VobSub clips. SRT subtitles rendered when enabled. HDR/Dolby Vision display, TrueHD Atmos audio rendering, and the other subtitles remain unverified. |
 | iPad Pro M1, iPadOS 27.2.1 | VidHub | The free App Store download requires the existing account password. Installation and playback remain unmeasured. |
 | iPhone 12, iOS 18.6.2 | Swiftfin 1.7.1 | Rendered the H.264 High 1080p AAC MKV. Ether delivered both original streams. |
 | iPhone 12, iOS 18.6.2 | Infuse 8.5.12 | Setup reached the lab server. Infuse rejected the test-viewer sign-in during entry, so playback remains unmeasured. |

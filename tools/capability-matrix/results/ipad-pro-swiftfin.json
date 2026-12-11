@@ -83,6 +83,91 @@
         "Swiftfin displayed \u201cUnable to load this item.\u201d Ether ended the matching playback session without delivering bytes. Decoder support remains unverified.",
         "Thread storage: capability-evidence/ipad-swiftfin-av1-hdr10-load-error.png."
       ]
+    },
+    {
+      "clip": "Subtitles - ASS.mkv",
+      "observedAt": "2026-12-10T20:44:22.063-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR test pattern",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "unverified",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ipad-swiftfin-subtitles-ass-a.png and ipad-swiftfin-subtitles-ass-b.png."
+      ]
+    },
+    {
+      "clip": "Subtitles - PGS.mkv",
+      "observedAt": "2026-12-10T20:44:48.086-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR test pattern",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "unverified",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ipad-swiftfin-subtitles-pgs-a.png and ipad-swiftfin-subtitles-pgs-b.png."
+      ]
+    },
+    {
+      "clip": "Subtitles - VobSub.mkv",
+      "observedAt": "2026-12-10T20:45:14.220-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR test pattern",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "unverified",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ipad-swiftfin-subtitles-vobsub-a.png and ipad-swiftfin-subtitles-vobsub-b.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 8.4 in MP4.mp4",
+      "observedAt": "2026-12-10T20:47:53.267-05:00",
+      "state": "plays",
+      "picture": "Advancing source frames; Dolby Vision display mode unverified",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ipad-swiftfin-dolby-vision-profile-8-4-in-mp4-a.png and ipad-swiftfin-dolby-vision-profile-8-4-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "Audio - TrueHD Atmos.mkv",
+      "observedAt": "2026-12-10T20:48:18.796-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR test pattern",
+      "audio": "Original TrueHD Atmos track delivered; device muted, render mode unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ipad-swiftfin-audio-truehd-atmos-a.png and ipad-swiftfin-audio-truehd-atmos-b.png."
+      ]
     }
   ]
 }

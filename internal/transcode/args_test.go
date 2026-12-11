@@ -914,7 +914,7 @@ func TestChunkedMPEGTSToneMapSeeksBeforeTheKeyframe(t *testing.T) {
 	if g := filterGraph(args); !strings.HasPrefix(g, "[0:0]trim=start=3225.958333333,scale_vaapi=") || !strings.Contains(g, "libplacebo=") {
 		t.Errorf("graph does not trim at Start ahead of the tone map: %s", g)
 	}
-	mustContain(t, args, "atrim=start=3225.958333333", "-force_key_frames 3226.458,3226.958,3227.958,3231.958 ", "-hls_time 0.500")
+	mustContain(t, args, "atrim=start=3225.958333333", "-force_key_frames 3226.458,3226.958,3227.958,3231.958 ", "-hls_time 0.250")
 
 	// A run that restarts inside a GOP (a rung switch at segment 4) too.
 	s.Start, s.StartSeg, s.KeyTimes = 3231958333333*time.Nanosecond, 4, []time.Duration{3235958333333 * time.Nanosecond}

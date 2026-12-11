@@ -36,6 +36,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -1051,7 +1052,7 @@ func (s *Service) logger() *slog.Logger {
 func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) {
-		ctx = context.WithValue(ctx, cacheAutoKey{}, true)
+		ctx = context.WithValue(reqmemo.With(ctx), cacheAutoKey{}, true)
 	}
 	if req.User != nil {
 		ctx = core.WithCatalogViewer(ctx, req.User)

@@ -2,10 +2,12 @@ package resolver
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 type cacheAutoKey struct{}
@@ -51,9 +53,13 @@ func (s *Service) preferCachedUsenetPeers(ctx context.Context, req core.ResolveR
 	}
 	// The shared index can sit on another node. Ranking can proceed without
 	// its answer, and never waits for the cache to index or open media.
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Millisecond)
-	states := load(readCtx, ids)
-	cancel()
+	slices.Sort(ids)
+	key, _ := json.Marshal(ids)
+	states, _ := reqmemo.Do(ctx, "resolver:disk-cache:"+string(key), func() (map[string]core.ReleaseCacheState, error) {
+		readCtx, cancel := context.WithTimeout(ctx, 15*time.Millisecond)
+		defer cancel()
+		return load(readCtx, ids), readCtx.Err()
+	})
 	newest, tied := -1, false
 	var lastPlayed time.Time
 	for i := range cands[:end] {

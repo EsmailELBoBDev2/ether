@@ -50,6 +50,24 @@
         "The gray steps visibly advanced between captures.",
         "Thread storage: capability-evidence/ipad-swiftfin-hevc-hdr10-a.png and ipad-swiftfin-hevc-hdr10-b.png."
       ]
+    },
+    {
+      "clip": "Subtitles - SRT.mkv",
+      "observedAt": "2026-12-10T20:43:47.897-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR test pattern",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "English SubRip rendered after turning subtitles on",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The rendered cue reads \u201cSubtitles are visible.\u201d",
+        "Thread storage: capability-evidence/ipad-swiftfin-srt-rendered.png."
+      ]
     }
   ]
 }

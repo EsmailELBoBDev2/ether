@@ -964,6 +964,96 @@
       "evidence": [
         "Thread storage: capability-evidence/ether-win-vela-hevc-main10-4k-in-ts-b.png."
       ]
+    },
+    {
+      "clip": "Subtitles - ASS.mkv",
+      "observedAt": "2026-12-10T22:54:31.194-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "unverified",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-subtitles-ass-a.png, capability-evidence/ether-win-vela-subtitles-ass-b.png."
+      ]
+    },
+    {
+      "clip": "Subtitles - PGS.mkv",
+      "observedAt": "2026-12-10T22:54:49.452-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "unverified",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-subtitles-pgs-a.png, capability-evidence/ether-win-vela-subtitles-pgs-b.png."
+      ]
+    },
+    {
+      "clip": "Subtitles - SRT.mkv",
+      "observedAt": "2026-12-10T22:55:07.256-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "unverified",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-subtitles-srt-a.png, capability-evidence/ether-win-vela-subtitles-srt-b.png."
+      ]
+    },
+    {
+      "clip": "Subtitles - VobSub.mkv",
+      "observedAt": "2026-12-10T22:55:26.265-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "unverified",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-subtitles-vobsub-a.png, capability-evidence/ether-win-vela-subtitles-vobsub-b.png."
+      ]
+    },
+    {
+      "clip": "VP9 Profile 2 HDR in MP4.mp4",
+      "observedAt": "2026-12-10T22:55:44.670-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture; HDR output mode unverified",
+      "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "Both captures show different source frames.",
+        "Thread storage: capability-evidence/ether-win-vela-vp9-profile-2-hdr-in-mp4-a.png, capability-evidence/ether-win-vela-vp9-profile-2-hdr-in-mp4-b.png."
+      ]
     }
   ],
   "interruption": {

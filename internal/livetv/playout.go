@@ -308,6 +308,15 @@ func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usa
 		ch.Provider, ch.PreviousProvider = ss.servingProviderLocked().snapshot(usage)
 		p.LiveChannel = &ch
 	}
+	if ss.http != nil {
+		p.DeliveryEncoderIDs = append(p.DeliveryEncoderIDs, ss.http.ID())
+	}
+	if ss.dash != nil {
+		p.DeliveryEncoderIDs = append(p.DeliveryEncoderIDs, ss.dash.ID())
+	}
+	if ss.catchUp != nil && ss.catchUp.hls != nil {
+		p.DeliveryEncoderIDs = append(p.DeliveryEncoderIDs, ss.catchUp.hls.ID())
+	}
 	liveness := s.sessionLivenessLocked(ss, now)
 	p.Liveness = liveness.State
 	if !ss.closed && ss.reserved && (p.Liveness == core.SessionLivenessIdle || liveness.Expired) {
@@ -1673,6 +1682,9 @@ func (s *Service) ViewingSessions() []*core.PlaySession {
 			// Startup I/O holds ss.mu: never block monitoring.
 			p = ss.view
 			p.Liveness = core.SessionLivenessStarting
+			if ss.activeReads.Load() > 0 {
+				p.Liveness = core.SessionLivenessPlaying
+			}
 		}
 		out = append(out, &p)
 	}

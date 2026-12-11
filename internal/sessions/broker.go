@@ -2568,6 +2568,11 @@ func (b *Broker) stopSourceSession(ctx context.Context, s *brokerSession, comman
 // StopPlayback stops every local broker session fed by a source ID.
 func (b *Broker) StopPlayback(ctx context.Context, playID string) bool {
 	b.mu.Lock()
+	if preview, ok := b.previews[playID]; ok {
+		b.retirePreviewLocked(playID, preview)
+		b.mu.Unlock()
+		return true
+	}
 	var entries []brokerSession
 	for _, s := range b.sessions {
 		if s.playID == playID {

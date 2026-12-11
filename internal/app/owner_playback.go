@@ -90,8 +90,17 @@ func (p ownerPlayback) localSessions() []*core.PlaySession {
 		seen[s.ID] = len(rows)
 		rows = append(rows, s)
 	}
+	encoderOwner := make(map[string]string)
 	for _, s := range live {
 		add(s)
+		for _, id := range s.DeliveryEncoderIDs {
+			encoderOwner[id] = s.ID
+		}
+	}
+	if p.app != nil && p.app.frontends != nil && p.app.frontends.broker != nil {
+		for _, s := range p.app.frontends.broker.ActivePreviewSessions() {
+			add(s)
+		}
 	}
 	for _, backend := range backends {
 		var snapshots []*core.PlaySession
@@ -119,7 +128,9 @@ func (p ownerPlayback) localSessions() []*core.PlaySession {
 	if p.app != nil && p.app.transcoder != nil {
 		for _, enc := range p.app.transcoder.ActiveMediaSessions() {
 			id := enc.ID
-			if f := p.app.frontends; f != nil && f.broker != nil {
+			if ownerID := encoderOwner[id]; ownerID != "" {
+				id = ownerID
+			} else if f := p.app.frontends; f != nil && f.broker != nil {
 				if sourceID := f.broker.PlayIDFor(id); sourceID != "" {
 					id = sourceID
 				}
@@ -211,10 +222,15 @@ func (a *App) terminateSession(ctx context.Context, id, actor, reason, message s
 		// session still has to stop.
 		if a.brokerPlayback != nil {
 			a.brokerPlayback.Stop(id)
-		} else if a.spikeLibrary != nil {
+		}
+		if a.spikeLibrary != nil {
 			a.spikeLibrary.Playback().Stop(id)
-		} else if a.playback != nil {
+		}
+		if a.playback != nil {
 			a.playback.Stop(id)
+		}
+		if a.transcoder != nil {
+			a.transcoder.Stop(id)
 		}
 	}
 	a.publishEvent(

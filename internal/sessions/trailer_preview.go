@@ -151,16 +151,19 @@ const (
 )
 
 type previewSession struct {
-	lifetime   context.Context
-	cancel     context.CancelFunc
-	public     frontend.Session
-	grant      frontend.TrailerPreviewGrant
-	token, key string
-	extra      core.RatingKey
-	caps       core.ClientCaps
-	source     PreviewSource
-	idleUntil  time.Time
-	readers    int
+	lifetime      context.Context
+	cancel        context.CancelFunc
+	public        frontend.Session
+	grant         frontend.TrailerPreviewGrant
+	token, key    string
+	extra         core.RatingKey
+	caps          core.ClientCaps
+	source        PreviewSource
+	idleUntil     time.Time
+	readers       int
+	activeReads   int
+	lastMedia     time.Time
+	title, viewer string
 }
 
 type endedPreview struct {
@@ -304,7 +307,7 @@ func (b *Broker) trailerSession(ctx context.Context, req PreviewRequest, purpose
 	if purpose == "preview" {
 		idleUntil = now.Add(previewIdleTimeout)
 	}
-	b.previews[id] = previewSession{idleUntil: idleUntil, lifetime: lifetime, cancel: cancel, public: frontend.Session{ID: id, MediaPath: grant.URL, Protocol: req.Protocol, ViewerID: viewer.ID, Device: req.Device, Item: req.Item, StartedAt: now, PlayMethod: "DirectPlay", Purpose: purpose}, extra: req.Extra, grant: grant, token: token, key: req.IdempotencyKey, caps: req.Caps, source: source}
+	b.previews[id] = previewSession{title: title.Title, viewer: viewer.Username, idleUntil: idleUntil, lifetime: lifetime, cancel: cancel, public: frontend.Session{ID: id, MediaPath: grant.URL, Protocol: req.Protocol, ViewerID: viewer.ID, Device: req.Device, Item: req.Item, StartedAt: now, PlayMethod: "DirectPlay", Purpose: purpose}, extra: req.Extra, grant: grant, token: token, key: req.IdempotencyKey, caps: req.Caps, source: source}
 	return PreviewResult{State: "ready", Grant: previewGrantWithPicture(grant, source, req.Protocol)}, nil
 }
 
@@ -512,8 +515,55 @@ func (b *Broker) servePreview(protocol frontend.Protocol, access *frontend.Sessi
 	defer done()
 	w.Header().Set("Content-Type", s.grant.MIMEType)
 	w.Header().Set("Cache-Control", "private, no-store")
+	if r.Method == http.MethodGet {
+		delivered := false
+		w = frontend.MeterMediaResponse(w, func(int) {
+			if !delivered {
+				delivered = true
+				b.previewMediaActivity(id, 1)
+			}
+		})
+		defer func() {
+			if delivered {
+				b.previewMediaActivity(id, -1)
+			}
+		}()
+	}
 	rangefile.Serve(w, r.WithContext(ctx), "preview.mp4", cmp.Or(s.source.SourceGeneration, filepath.Base(file.Name())), info.Size(), info.ModTime(), previewReadSeeker{File: file, ctx: ctx})
 	return true
+}
+
+func (b *Broker) previewMediaActivity(id string, delta int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if s, ok := b.previews[id]; ok {
+		s.activeReads += delta
+		s.lastMedia = b.deps.Now()
+		b.previews[id] = s
+	}
+}
+
+// ActivePreviewSessions includes previews and full trailers during delivery
+// and briefly between range reads. A retained grant alone is idle.
+func (b *Broker) ActivePreviewSessions() []*core.PlaySession {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.deps.Now()
+	var out []*core.PlaySession
+	for id, s := range b.previews {
+		if s.expired(now) || (s.activeReads == 0 && (s.lastMedia.IsZero() || now.Sub(s.lastMedia) > 5*time.Second)) {
+			continue
+		}
+		caps := s.caps
+		caps.Protocol = s.public.Protocol
+		out = append(out, &core.PlaySession{
+			ID: id, UserID: s.public.ViewerID, ClientID: s.public.Device.ID, Client: caps,
+			Key: s.public.Item, TitleName: s.title, Username: s.viewer, StartedAt: s.public.StartedAt,
+			LastActive: s.lastMedia, Decision: core.DecisionDirectPlay, Liveness: core.SessionLivenessPlaying,
+			IndependentRead: true,
+		})
+	}
+	return out
 }
 
 func (b *Broker) finishPreviewRead(id string) {

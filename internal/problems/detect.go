@@ -39,14 +39,10 @@ func (s *Service) Start() {
 				s.HandleEvent(ctx, ev)
 			})
 	}
-	s.wg.Add(3)
+	s.wg.Add(2)
 	go func() {
 		defer s.wg.Done()
 		s.snapshotLoop(ctx)
-	}()
-	go func() {
-		defer s.wg.Done()
-		s.serverErrorLoop(ctx)
 	}()
 	go func() {
 		defer s.wg.Done()
@@ -139,7 +135,7 @@ func (s *Service) resolveQuiet(ctx context.Context) {
 		if rows.Scan(&id, &typ, &last) != nil {
 			continue
 		}
-		if q := specFor(typ).quiet; q > 0 && now.Sub(time.UnixMilli(last)) >= q {
+		if q := quietFor(typ); q > 0 && now.Sub(time.UnixMilli(last)) >= q {
 			due = append(due, id)
 		}
 	}
@@ -182,7 +178,10 @@ func (s *Service) HandleEvent(ctx context.Context, ev events.Envelope) {
 	if rl.threshold > 1 {
 		n, ok := s.countTowards(key(o.Type, o.Subject.ID), o.At, rl.threshold, rl.window)
 		if !ok {
-			return
+			var existing string
+			if err := s.db.QueryRowContext(ctx, `SELECT id FROM problems WHERE type=? AND subject_id=? AND status=? LIMIT 1`, o.Type, o.Subject.ID, StatusOpen).Scan(&existing); err != nil {
+				return
+			}
 		}
 		o.Count = n
 	}
@@ -265,17 +264,34 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 		return false, false, nil, 0, err
 	}
 	defer tx.Rollback()
-	if o.attemptID != "" {
-		result, err := tx.ExecContext(ctx, `INSERT INTO problem_playback_attempts(id, at) VALUES(?, ?) ON CONFLICT(id) DO NOTHING`, o.attemptID, o.At.UnixMilli())
+	if claimed, err := claimAttempt(ctx, tx, o); err != nil || !claimed {
+		return false, false, nil, 0, err
+	}
+	prior := o.prior
+	if prior != nil {
+		claimed, err := claimAttempt(ctx, tx, *prior)
 		if err != nil {
 			return false, false, nil, 0, err
 		}
-		n, err := result.RowsAffected()
-		if err != nil || n == 0 {
-			return false, false, nil, 0, err
+		if !claimed {
+			prior = nil
 		}
 	}
-	r, err = s.latest(ctx, tx, o.Type, o.Subject.ID)
+	r, err = s.openSubjectProblem(ctx, tx, o)
+	if err != nil {
+		return false, false, nil, 0, err
+	}
+	if r != nil {
+		if subjectPriority(o.Type) > subjectPriority(r.Type) {
+			r.Type, r.Severity = o.Type, specFor(o.Type).severity
+			r.Facts = map[string]string{}
+		} else if o.Type != r.Type {
+			o.Facts = nil
+		}
+		o.Type = r.Type
+	} else {
+		r, err = s.latest(ctx, tx, o.Type, o.Subject.ID)
+	}
 	if err != nil {
 		return false, false, nil, 0, err
 	}
@@ -300,6 +316,13 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 	if o.At.After(r.LastSeen) {
 		r.LastSeen = o.At
 	}
+	if prior != nil {
+		r.Occurrences++
+		if prior.At.Before(r.FirstSeen) {
+			r.FirstSeen = prior.At
+		}
+		steps = append(steps, TimelineEntry{At: prior.At, Kind: KindOccurrence, Text: prior.Text, Detail: scrubDetail(prior.Detail)})
+	}
 	if o.Subject.Name != "" {
 		r.Subject.Name = o.Subject.Name
 	}
@@ -323,19 +346,12 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 		n, _ := strconv.Atoi(r.Facts[factGaveUp])
 		r.Facts[factGaveUp] = strconv.Itoa(n + 1)
 	}
-	addRef(&r.Affected.Viewers, o.Viewer)
-	addRef(&r.Affected.Devices, o.Device)
 	var scopes []string
-	if addTitle(&r.Affected.Titles, o.Title) {
-		scopes = append(scopes, titleScope(o.Title.Key))
+	if prior != nil {
+		scopes = addPlayAffected(r, *prior, scopes)
 	}
-	if release := strings.TrimSpace(o.Detail["releaseId"]); release != "" && addRelease(&r.Affected.Releases, release) {
-		scopes = append(scopes, releaseScope(release))
-	}
-	if o.Play {
-		r.Affected.Plays++
-	}
-	r.Headline = clip(sp.headline(r).english, 300)
+	scopes = addPlayAffected(r, o, scopes)
+	r.Headline = clip(problemHeadline(r).english, 300)
 	if opened {
 		if err := s.insert(ctx, tx, r); err != nil {
 			return false, false, nil, 0, err
@@ -364,11 +380,41 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 	return opened, reopened, r, seq, tx.Commit()
 }
 
+func claimAttempt(ctx context.Context, tx *sql.Tx, o Occurrence) (bool, error) {
+	if o.attemptID == "" {
+		return true, nil
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO problem_playback_attempts(id, at) VALUES(?, ?) ON CONFLICT(id) DO NOTHING`, o.attemptID, o.At.UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n != 0, err
+}
+
+func addPlayAffected(r *record, o Occurrence, scopes []string) []string {
+	addRef(&r.Affected.Viewers, o.Viewer)
+	addRef(&r.Affected.Devices, o.Device)
+	if addTitle(&r.Affected.Titles, o.Title) {
+		scopes = append(scopes, titleScope(o.Title.Key))
+	}
+	if release := strings.TrimSpace(o.Detail["releaseId"]); release != "" && addRelease(&r.Affected.Releases, release) {
+		scopes = append(scopes, releaseScope(release))
+	}
+	if o.Play {
+		r.Affected.Plays++
+	}
+	return scopes
+}
+
 // recover resolves the open problem for a recovery signal.
 func (s *Service) recover(ctx context.Context, rc Recovery, at time.Time) {
 	if rc.SubjectID == "" {
 		return
 	}
+	s.mu.Lock()
+	delete(s.pending, key(rc.Type, rc.SubjectID))
+	s.mu.Unlock()
 	var id string
 	err := s.db.QueryRowContext(ctx, `SELECT id FROM problems WHERE type=? AND subject_id=? AND status=? LIMIT 1`, rc.Type, rc.SubjectID, StatusOpen).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) || err != nil {
@@ -377,9 +423,6 @@ func (s *Service) recover(ctx context.Context, rc Recovery, at time.Time) {
 	if err := s.setStatusAt(ctx, id, StatusResolved, "auto", KindRecovery, rc.Text, at); err != nil {
 		s.log.Debug("problems: recovery failed", "id", id, "err", err)
 	}
-	s.mu.Lock()
-	delete(s.pending, key(rc.Type, rc.SubjectID))
-	s.mu.Unlock()
 }
 
 // Recover resolves an open problem of typ for subjectID (direct sources
@@ -411,6 +454,12 @@ func (s *Service) setStatusAt(ctx context.Context, id, status, by, kind, text st
 	}
 	was := r.Status
 	if was == status {
+		return nil
+	}
+	if by == "auto" && (was != StatusOpen || at.Before(r.LastSeen)) {
+		return nil
+	}
+	if by == "quiet" && (was != StatusOpen || at.Sub(r.LastSeen) < quietFor(r.Type)) {
 		return nil
 	}
 	r.Status, r.ResolvedBy = status, by
@@ -596,7 +645,7 @@ func (s *Service) notify(ctx context.Context, kind string, r *record) {
 	}
 	link := "/problems/open"
 	title := "Problem: " + r.Headline
-	message := specFor(r.Type).summary(r).english
+	message := problemSummary(r).english
 	if kind == "problem.resolved" {
 		link = "/problems/resolved"
 		title = "Fixed: " + r.Headline
@@ -634,8 +683,8 @@ func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
 	if err != nil {
 		return nil, err
 	}
-	sp := specFor(r.Type)
-	summary := sp.summary(r)
+	sp := displayedSpec(r)
+	summary := problemSummary(r)
 	p := &Problem{
 		Summary: r.summary(), SummaryText: summary.english, SummaryKey: summary.key, SummaryParams: summary.params,
 		AlreadyDone: alreadyDoneFor(sp), Fixes: s.fixesFor(r), Timeline: tl, Error: r.Facts[factRawError], Related: related,

@@ -27,17 +27,18 @@ func clampPriority(p core.Priority) core.Priority {
 // never granted while a live or readahead request is waiting, so background
 // work yields to viewers as soon as a slot frees up.
 type prioSem struct {
-	mu          sync.Mutex
-	size        int
-	prefetchMax int
-	inUse       int
-	prefetching int
-	nonLive     int
-	reserveLive bool                     // connection pools reserve one slot against all speculative work
-	waiters     [numPriorities]list.List // of *semWaiter
-	closed      bool
-	speedTests  map[*context.CancelFunc]struct{}
-	onSaturated func(active, maxConns, waiting int)
+	mu             sync.Mutex
+	size           int
+	prefetchMax    int
+	inUse          int
+	prefetching    int
+	nonLive        int
+	reserveLive    bool                     // connection pools reserve one slot against all speculative work
+	waiters        [numPriorities]list.List // of *semWaiter
+	closed         bool
+	speedTests     map[*context.CancelFunc]struct{}
+	onSaturated    func(active, maxConns, waiting int)
+	onPlaybackWait func(core.PlaybackRead, time.Duration, int, int, int)
 }
 
 type semWaiter struct {
@@ -257,6 +258,14 @@ func (s *prioSem) Acquire(ctx context.Context, prio core.Priority) error {
 	s.mu.Unlock()
 	if onSat != nil {
 		onSat(active, maxConns, waiting)
+	}
+	if read := core.PlaybackReadFrom(ctx); prio == core.PriorityLive && read.PlayID != "" && onSat != nil && s.onPlaybackWait != nil {
+		started := time.Now()
+		defer func() {
+			if waited := time.Since(started); waited >= 5*time.Second {
+				s.onPlaybackWait(read, waited, active, maxConns, waiting)
+			}
+		}()
 	}
 
 	select {

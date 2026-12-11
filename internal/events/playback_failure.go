@@ -31,6 +31,7 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	var audio *core.RequiredAudioLanguageError
 	var indexers *core.IndexersPausedError
 	var throttled *core.DebridThrottleError
+	var profile *core.NoProfileReleaseError
 	var ownerReason interface{ PlaybackOwnerReason() string }
 	indexerBudget := core.IndexerBudgetDetail(err)
 	p.ReasonCode, p.Reason = "playback_failed", cmp.Or(p.Error, "playback stopped unexpectedly")
@@ -134,6 +135,9 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	case errors.Is(err, core.ErrReleaseIdentity):
 		p.ReasonCode, p.Reason = "release_identity_rejected", "the selected version does not match this title"
 	case errors.Is(err, core.ErrNotAvailable):
+		if errors.As(err, &profile) {
+			p.QualityProfile = profile.Profile
+		}
 		p.ReasonCode, p.Reason = "no_release", "no release found yet"
 		if p.Error != "" && p.Error != core.ErrNotAvailable.Error() {
 			p.ReasonCode, p.Reason = "release_unavailable", p.Error

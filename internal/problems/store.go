@@ -73,11 +73,30 @@ CREATE TABLE problem_scopes (
 CREATE INDEX problem_scopes_problem ON problem_scopes(problem_id);
 `)
 	store.Register("problems", 4, `
+WITH duplicates AS (
+ SELECT root.id AS root_id, symptom.id AS symptom_id
+ FROM problems root JOIN problems symptom ON symptom.subject_id=root.subject_id
+ WHERE root.status='open' AND symptom.status='open' AND
+ ((root.type='indexer.outage' AND symptom.type='indexer.failing') OR
+  (root.type='plugin.health' AND symptom.type='plugin.job'))
+), steps AS (
+ SELECT d.root_id, t.at, t.kind, t.text, t.detail, t.logs,
+ ROW_NUMBER() OVER (PARTITION BY d.root_id ORDER BY t.at DESC, t.problem_id, t.seq DESC) AS rn
+ FROM duplicates d JOIN problem_timeline t ON t.problem_id=d.symptom_id
+)
+INSERT INTO problem_timeline(problem_id,seq,at,kind,text,detail,logs)
+SELECT root_id, (SELECT COALESCE(MAX(seq),0) FROM problem_timeline WHERE problem_id=root_id)+21-rn,
+ at,kind,text,detail,logs FROM steps WHERE rn<=20;
+UPDATE problems AS root SET last_seen=COALESCE((SELECT MAX(symptom.last_seen) FROM problems symptom
+ WHERE symptom.subject_id=root.subject_id AND symptom.status='open' AND symptom.last_seen>root.last_seen
+ AND ((root.type='indexer.outage' AND symptom.type='indexer.failing') OR
+      (root.type='plugin.health' AND symptom.type='plugin.job'))), root.last_seen)
+WHERE root.status='open' AND root.type IN ('indexer.outage','plugin.health');
 UPDATE problems SET status='resolved', resolved_by='consolidated', resolved_at=last_seen
 WHERE status='open' AND type IN (
  'playback.never_started', 'playback.failed', 'playback.releases_rejected', 'playback.failover',
  'playback.admission_denied', 'provider.saturated', 'provider.throttled', 'indexer.failing',
- 'indexer.rate_limited', 'plugin.job', 'library.metadata', 'livetv.source_degraded', 'cache.full'
+ 'indexer.rate_limited', 'plugin.job', 'library.metadata', 'livetv.source_degraded', 'cache.full', 'server.error'
 );
 UPDATE problems SET status='resolved', resolved_by='consolidated', resolved_at=last_seen
 WHERE status='open' AND type='provider.debrid_failed' AND subject_kind='provider' AND subject_id='A provider';
@@ -86,6 +105,12 @@ WHERE status='open' AND type='server.crashed' AND facts NOT LIKE '%watchdog%'
 AND EXISTS (SELECT 1 FROM problem_timeline WHERE problem_id=problems.id AND detail LIKE '%the previous run ended without a clean stop%')
 AND NOT EXISTS (SELECT 1 FROM problem_timeline WHERE problem_id=problems.id AND kind='occurrence' AND detail NOT LIKE '%the previous run ended without a clean stop%');
 CREATE INDEX problems_open_cause ON problems(type, status, last_seen);
+CREATE INDEX problems_subject_recent ON problems(type, subject_id, status, last_seen);
+CREATE INDEX problems_listing ON problems(status, last_seen, id);
+CREATE INDEX problems_resolved_listing ON problems(last_seen, id) WHERE status IN ('resolved','muted');
+CREATE TABLE problem_counts (id INTEGER PRIMARY KEY, open_count BIGINT NOT NULL, resolved_count BIGINT NOT NULL);
+INSERT INTO problem_counts(id,open_count,resolved_count)
+SELECT 1, COUNT(CASE WHEN status='open' THEN 1 END), COUNT(CASE WHEN status<>'open' THEN 1 END) FROM problems;
 `)
 }
 
@@ -94,22 +119,23 @@ var ErrNotFound = errors.New("problem not found")
 
 // record is one stored problem.
 type record struct {
-	ID          string
-	Ref         int64
-	CameBack    int
-	Type        string
-	Subject     Subject
-	Severity    string
-	Status      string
-	Headline    string
-	Occurrences int
-	FirstSeen   time.Time
-	LastSeen    time.Time
-	ResolvedAt  time.Time
-	ResolvedBy  string
-	Affected    stored
-	Facts       map[string]string
-	LogLines    int
+	ID           string
+	Ref          int64
+	CameBack     int
+	Type         string
+	Subject      Subject
+	Severity     string
+	Status       string
+	storedStatus string
+	Headline     string
+	Occurrences  int
+	FirstSeen    time.Time
+	LastSeen     time.Time
+	ResolvedAt   time.Time
+	ResolvedBy   string
+	Affected     stored
+	Facts        map[string]string
+	LogLines     int
 }
 
 // stored is the affected column.
@@ -124,11 +150,12 @@ type stored struct {
 
 func (r *record) summary() Summary {
 	out := Summary{
-		ID: r.ID, Ref: refLabel(r.Ref), CameBack: r.CameBack, Type: r.Type, Severity: r.Severity, Status: r.Status, Headline: r.Headline,
+		ID: r.ID, Ref: refLabel(r.Ref), CameBack: r.CameBack, Type: r.Type, Severity: r.Severity, Status: r.Status,
 		Subject: r.Subject, Occurrences: r.Occurrences, FirstSeen: r.FirstSeen.UTC(), LastSeen: r.LastSeen.UTC(),
 		Affected: Affected{Viewers: len(r.Affected.Viewers), Devices: len(r.Affected.Devices), Plays: r.Affected.Plays},
 	}
-	h := specFor(r.Type).headline(r)
+	h := problemHeadline(r)
+	out.Headline = clip(h.english, 300)
 	out.HeadlineKey, out.HeadlineParams = h.key, h.params
 	if !r.ResolvedAt.IsZero() && r.Status != StatusOpen {
 		at := r.ResolvedAt.UTC()
@@ -150,6 +177,7 @@ func scanRecord(row scanner) (*record, error) {
 		return nil, err
 	}
 	r.FirstSeen, r.LastSeen = time.UnixMilli(first).UTC(), time.UnixMilli(last).UTC()
+	r.storedStatus = r.Status
 	if resolved > 0 {
 		r.ResolvedAt = time.UnixMilli(resolved).UTC()
 	}
@@ -182,7 +210,7 @@ func (s *Service) latest(ctx context.Context, tx *sql.Tx, typ, subjectID string)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	r, err = scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? ORDER BY last_seen DESC LIMIT 1`,
+	r, err = scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? AND resolved_by<>'consolidated' ORDER BY last_seen DESC LIMIT 1`,
 		typ, subjectID, StatusResolved))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -202,17 +230,43 @@ func (s *Service) insert(ctx context.Context, tx *sql.Tx, r *record) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO problems(`+recordColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.ID, r.Ref, r.CameBack, r.Type, r.Subject.Kind, r.Subject.ID, r.Subject.Name, r.Severity, r.Status, r.Headline, r.Occurrences,
 		r.FirstSeen.UnixMilli(), r.LastSeen.UnixMilli(), unixMilli(r.ResolvedAt), r.ResolvedBy, string(affected), string(facts), r.LogLines)
-	return err
+	if err != nil {
+		return err
+	}
+	return changeProblemCounts(ctx, tx, "", r.Status)
 }
 
-func (s *Service) update(ctx context.Context, tx interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, r *record) error {
+func (s *Service) update(ctx context.Context, tx *sql.Tx, r *record) error {
 	affected, _ := json.Marshal(r.Affected)
 	facts, _ := json.Marshal(r.Facts)
-	_, err := tx.ExecContext(ctx, `UPDATE problems SET came_back=?,subject_name=?,severity=?,status=?,headline=?,occurrences=?,last_seen=?,resolved_at=?,resolved_by=?,affected=?,facts=?,log_lines=? WHERE id=?`,
-		r.CameBack, r.Subject.Name, r.Severity, r.Status, r.Headline, r.Occurrences, r.LastSeen.UnixMilli(), unixMilli(r.ResolvedAt), r.ResolvedBy,
-		string(affected), string(facts), r.LogLines, r.ID)
+	result, err := tx.ExecContext(ctx, `UPDATE problems SET type=?,came_back=?,subject_name=?,severity=?,status=?,headline=?,occurrences=?,first_seen=?,last_seen=?,resolved_at=?,resolved_by=?,affected=?,facts=?,log_lines=? WHERE id=? AND status=?`,
+		r.Type, r.CameBack, r.Subject.Name, r.Severity, r.Status, r.Headline, r.Occurrences, r.FirstSeen.UnixMilli(), r.LastSeen.UnixMilli(), unixMilli(r.ResolvedAt), r.ResolvedBy,
+		string(affected), string(facts), r.LogLines, r.ID, r.storedStatus)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(err, ErrNotFound)
+	}
+	return changeProblemCounts(ctx, tx, r.storedStatus, r.Status)
+}
+
+func changeProblemCounts(ctx context.Context, tx *sql.Tx, before, after string) error {
+	if before == after || (before != "" && after != "" && before != StatusOpen && after != StatusOpen) {
+		return nil
+	}
+	var open, resolved int
+	if before == StatusOpen {
+		open--
+	} else if before != "" {
+		resolved--
+	}
+	if after == StatusOpen {
+		open++
+	} else if after != "" {
+		resolved++
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE problem_counts SET open_count=open_count+?,resolved_count=resolved_count+? WHERE id=1`, open, resolved)
 	return err
 }
 
@@ -349,8 +403,7 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 		where = append(where, "status=?")
 		args = append(args, StatusOpen)
 	case StatusResolved:
-		where = append(where, "status IN (?,?)")
-		args = append(args, StatusResolved, StatusMuted)
+		where = append(where, "status IN ('resolved','muted')")
 	case StatusMuted:
 		where = append(where, "status=?")
 		args = append(args, StatusMuted)
@@ -405,24 +458,8 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 
 func (s *Service) counts(ctx context.Context) (Counts, error) {
 	var c Counts
-	rows, err := s.db.QueryContext(ctx, `SELECT status, COUNT(*) FROM problems GROUP BY status`)
-	if err != nil {
-		return c, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var status string
-		var n int
-		if err := rows.Scan(&status, &n); err != nil {
-			return c, err
-		}
-		if status == StatusOpen {
-			c.Open += n
-		} else {
-			c.Resolved += n
-		}
-	}
-	return c, rows.Err()
+	err := s.db.QueryRowContext(ctx, `SELECT open_count,resolved_count FROM problem_counts WHERE id=1`).Scan(&c.Open, &c.Resolved)
+	return c, err
 }
 
 // refreshBadge recounts open problems for the top bar (indexed by status).
@@ -477,13 +514,30 @@ func (s *Service) prune(ctx context.Context) error {
 // dropResolvedBefore deletes problems that are not open and were last seen
 // before cutoff, with their timelines and scopes.
 func (s *Service) dropResolvedBefore(ctx context.Context, cutoff int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	for _, table := range []string{"problem_timeline", "problem_scopes"} {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE problem_id IN (SELECT id FROM problems WHERE status<>? AND last_seen<?)`, StatusOpen, cutoff); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE problem_id IN (SELECT id FROM problems WHERE status<>? AND last_seen<?)`, StatusOpen, cutoff); err != nil {
 			return err
 		}
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM problems WHERE status<>? AND last_seen<?`, StatusOpen, cutoff)
-	return err
+	result, err := tx.ExecContext(ctx, `DELETE FROM problems WHERE status<>? AND last_seen<?`, StatusOpen, cutoff)
+	if err != nil {
+		return err
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if removed > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE problem_counts SET resolved_count=resolved_count-? WHERE id=1`, removed); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // refLabel is the console's short reference for a problem number.

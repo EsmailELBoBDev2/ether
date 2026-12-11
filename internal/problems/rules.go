@@ -30,6 +30,7 @@ type Occurrence struct {
 	Play bool
 	// attemptID identifies a single Play even when several requests fail.
 	attemptID string
+	prior     *Occurrence
 	// Correlate are values (session id, indexer name, title key) whose log
 	// lines belong to this occurrence.
 	Correlate []string
@@ -187,28 +188,6 @@ var rules = map[string]rule{
 		o.Text = fmt.Sprintf("%s paused to buffer during %s", o.Subject.Name, titleName(o.Title))
 		return o, true
 	}},
-	events.EventPlaybackSourceFailover: {threshold: 3, window: time.Hour, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
-		t := p.title()
-		if t == nil {
-			return Occurrence{}, false
-		}
-		o := Occurrence{Type: TypePlaybackFailover, Subject: Subject{Kind: "title", ID: t.Key, Name: t.Title}, Title: t, Device: p.device(), Viewer: p.viewer(),
-			Detail:    p.detail("reason", "fromIndexer", "toIndexer", "attempt"),
-			Correlate: []string{p.str("sessionId"), p.str("titleKey")}, Scopes: []string{"title:" + t.Key}}
-		o.Text = fmt.Sprintf("Ether switched %s to another copy: %s", t.Title, cmp.Or(p.str("reason"), "the first copy failed"))
-		return o, true
-	}},
-	events.EventPlaybackAdmissionDenied: {threshold: 3, window: time.Hour, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
-		v := p.viewer()
-		subject := Subject{Kind: "viewer", ID: "unknown", Name: "A viewer"}
-		if v != nil {
-			subject = Subject{Kind: "viewer", ID: v.ID, Name: v.Name}
-		}
-		o := Occurrence{Type: TypePlaybackAdmission, Subject: subject, Viewer: v, Title: p.title(), Detail: p.detail("policy", "reason", "client", "remote"),
-			Facts: map[string]string{"reason": p.str("reason")}}
-		o.Text = fmt.Sprintf("%s was turned away: %s", subject.Name, cmp.Or(p.str("reason"), "a playback rule"))
-		return o, true
-	}},
 	events.EventPlaybackConcurrencyExceeded: {threshold: 2, window: time.Hour, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		o := Occurrence{Type: TypeStreamLimit, Subject: Subject{Kind: "server", ID: "streams", Name: "Stream limit"}, Device: p.device(), Viewer: p.viewer(), Title: p.title(),
 			Detail: p.detail("limit", "activeStreams", "activeTranscodes"), Facts: map[string]string{"limit": p.str("limit")}}
@@ -226,14 +205,14 @@ var rules = map[string]rule{
 	events.EventIndexerServiceOutage: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := indexerSubject(p)
 		o := Occurrence{Type: TypeIndexerOutage, Subject: s, Detail: p.detail("kind", "consecutiveFailures", "error"),
-			Facts: map[string]string{"error": p.str("error")}, Correlate: []string{s.Name, s.ID}}
+			Facts: map[string]string{"error": p.str("error"), "paused": "true"}, Correlate: []string{s.Name, s.ID}}
 		o.Text = fmt.Sprintf("%s stopped answering after %s failed requests", s.Name, cmp.Or(p.str("consecutiveFailures"), "several"))
 		return o, true
 	}},
 	events.EventIndexerRequestFailed: {threshold: 5, window: 15 * time.Minute, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := indexerSubject(p)
-		o := Occurrence{Type: TypeIndexerFailing, Subject: s, Detail: p.detail("kind", "statusCode", "error", "latencyMs"),
-			Facts: map[string]string{"error": p.str("error"), "status": p.str("statusCode")}, Correlate: []string{s.Name, s.ID}}
+		o := Occurrence{Type: TypeIndexerOutage, Subject: s, Detail: p.detail("kind", "statusCode", "error", "latencyMs"),
+			Facts: map[string]string{"error": p.str("error"), "status": p.str("statusCode"), "requestFailure": "true"}, Correlate: []string{s.Name, s.ID}}
 		o.Text = fmt.Sprintf("A %s request to %s failed", cmp.Or(p.str("kind"), "search"), s.Name)
 		return o, true
 	}},
@@ -242,12 +221,6 @@ var rules = map[string]rule{
 		o := Occurrence{Type: TypeIndexerBudget, Subject: s, Detail: p.detail("metric", "used", "limit", "resetsAt"),
 			Facts: map[string]string{"metric": p.str("metric"), "limit": p.str("limit"), "resetsAt": p.str("resetsAt")}, Correlate: []string{s.Name}}
 		o.Text = fmt.Sprintf("%s used its daily allowance of %s %s", s.Name, cmp.Or(p.str("limit"), "all"), metricName(p.str("metric")))
-		return o, true
-	}},
-	events.EventIndexerRateLimited: {threshold: 3, window: time.Hour, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
-		s := indexerSubject(p)
-		o := Occurrence{Type: TypeIndexerRateLimited, Subject: s, Detail: p.detail("retryAfterMs", "statusCode"), Correlate: []string{s.Name}}
-		o.Text = fmt.Sprintf("%s asked Ether to slow down", s.Name)
 		return o, true
 	}},
 	events.EventProviderAuthRejected: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
@@ -268,14 +241,23 @@ var rules = map[string]rule{
 		o.Text = fmt.Sprintf("%s ran out of its allowance", s.Name)
 		return o, true
 	}},
-	events.EventProviderConnectionsSaturated: {threshold: 3, window: time.Hour, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+	events.EventProviderConnectionsSaturated: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+		if ev.Correlation.PlayID == "" || p.num("playbackWaitMs") < 5000 {
+			return Occurrence{}, false
+		}
 		s := providerSubject(p)
-		o := Occurrence{Type: TypeProviderSaturated, Subject: s, Detail: p.detail("activeConnections", "maxConnections", "waitingReaders"),
-			Facts: map[string]string{"max": p.str("maxConnections")}, Correlate: []string{s.Name}}
-		o.Text = fmt.Sprintf("All %s connections to %s were busy", cmp.Or(p.str("maxConnections"), ""), s.Name)
+		detail := p.detail("activeConnections", "maxConnections", "waitingReaders", "playbackWaitMs")
+		detail["playId"] = ev.Correlation.PlayID
+		o := Occurrence{Type: TypeProviderSaturated, Subject: s, Play: true, Detail: detail,
+			attemptID: "provider-wait:" + s.ID + ":" + ev.Correlation.PlayID,
+			Facts:     map[string]string{"max": p.str("maxConnections")}, Correlate: []string{s.Name, ev.Correlation.PlayID}}
+		o.Text = fmt.Sprintf("A Play waited %s seconds for a connection to %s", trimFloat(strconv.FormatFloat(p.num("playbackWaitMs")/1000, 'f', 2, 64)), s.Name)
 		return o, true
 	}},
 	events.EventProviderDebridFailed: {threshold: 3, window: time.Hour, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+		if p.str("providerId") == "" || p.str("accountFault") != "true" {
+			return Occurrence{}, false
+		}
 		s := providerSubject(p)
 		o := Occurrence{Type: TypeDebridFailed, Subject: s, Title: p.title(), Detail: p.detail("error", "titleKey"), Correlate: []string{s.Name, p.str("titleKey")}}
 		o.Text = fmt.Sprintf("%s couldn't prepare %s", s.Name, titleName(o.Title))
@@ -294,9 +276,9 @@ var rules = map[string]rule{
 		o.Text = fmt.Sprintf("%s stopped sending video for a moment", s.Name)
 		return o, true
 	}},
-	events.EventLiveTVSourceDegraded: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+	events.EventLiveTVSourceDegraded: {threshold: 2, window: time.Hour, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := channelSubject(p)
-		o := Occurrence{Type: TypeLiveDegraded, Subject: s, Detail: p.detail("sourceId", "damagePerHour", "stallsPerHour", "maxKeyframeGapMs"), Correlate: []string{s.ID, s.Name}}
+		o := Occurrence{Type: TypeLiveInputStalled, Subject: s, Detail: p.detail("sourceId", "damagePerHour", "stallsPerHour", "maxKeyframeGapMs"), Correlate: []string{s.ID, s.Name}}
 		o.Text = fmt.Sprintf("%s's picture is often damaged or freezing", s.Name)
 		return o, true
 	}},
@@ -325,22 +307,15 @@ var rules = map[string]rule{
 		o.Text = fmt.Sprintf("%s couldn't be updated", s.Name)
 		return o, true
 	}},
-	events.EventLibraryMetadataFailed: {threshold: 5, window: time.Hour, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
-		provider := cmp.Or(p.str("provider"), "metadata")
-		s := Subject{Kind: "metadata", ID: provider, Name: metadataName(provider)}
-		o := Occurrence{Type: TypeMetadata, Subject: s, Title: p.title(), Detail: p.detail("provider", "titleKey", "mediaType", "error"), Correlate: []string{provider, p.str("titleKey")}}
-		o.Text = fmt.Sprintf("%s couldn't fill in details for %s", s.Name, titleName(o.Title))
-		return o, true
-	}},
 	events.EventPluginHealthDegraded: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := pluginSubject(p)
-		o := Occurrence{Type: TypePluginHealth, Subject: s, Detail: p.detail("status", "restarts", "consecutiveFailures", "lastError"), Correlate: []string{s.ID, s.Name}}
+		o := Occurrence{Type: TypePluginHealth, Subject: s, Detail: p.detail("status", "restarts", "consecutiveFailures", "lastError"), Facts: map[string]string{"unhealthy": "true"}, Correlate: []string{s.ID, s.Name}}
 		o.Text = fmt.Sprintf("%s stopped working properly", s.Name)
 		return o, true
 	}},
 	events.EventPluginJobFailed: {threshold: 2, window: 24 * time.Hour, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := pluginSubject(p)
-		o := Occurrence{Type: TypePluginJob, Subject: s, Detail: p.detail("job", "kind", "error", "durationMs"), Facts: map[string]string{"job": p.str("job")}, Correlate: []string{s.ID, s.Name}}
+		o := Occurrence{Type: TypePluginHealth, Subject: s, Detail: p.detail("job", "kind", "error", "durationMs"), Facts: map[string]string{"job": cmp.Or(p.str("job"), p.str("kind"), "background")}, Correlate: []string{s.ID, s.Name}}
 		o.Text = fmt.Sprintf("%s's task %q failed", s.Name, cmp.Or(p.str("job"), "background"))
 		return o, true
 	}},
@@ -348,13 +323,6 @@ var rules = map[string]rule{
 		s := Subject{Kind: "backup", ID: "backup", Name: "Backups"}
 		o := Occurrence{Type: TypeBackupFailed, Subject: s, Detail: p.detail("kind", "error", "consecutiveFailures"), Correlate: []string{"backup"}}
 		o.Text = "A backup couldn't be made"
-		return o, true
-	}},
-	events.EventCacheBudgetFull: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
-		kind := cmp.Or(p.str("cacheKind"), "cache")
-		s := Subject{Kind: "cache", ID: kind, Name: "Cache"}
-		o := Occurrence{Type: TypeCacheFull, Subject: s, Detail: p.detail("cacheKind", "usedBytes", "budgetBytes", "percentUsed")}
-		o.Text = "The cache reached its size limit"
 		return o, true
 	}},
 	events.EventSystemDiskLow: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
@@ -376,7 +344,7 @@ var rules = map[string]rule{
 		o.Text = "The shared database couldn't be reached"
 		return o, true
 	}},
-	events.EventFlowsRunFailed: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+	events.EventFlowsRunFailed: {threshold: 2, window: time.Hour, build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := Subject{Kind: "flow", ID: p.str("flowId"), Name: cmp.Or(p.str("flowName"), "A flow")}
 		o := Occurrence{Type: TypeFlowFailed, Subject: s, Detail: p.detail("runId", "error", "consecutiveFailures"), Correlate: []string{p.str("runId"), s.ID}}
 		o.Text = fmt.Sprintf("%s failed", s.Name)
@@ -421,7 +389,7 @@ var recoveries = map[string]func(p payload) []Recovery{
 	events.EventProviderServiceRecovered: func(p payload) []Recovery {
 		id := providerSubject(p).ID
 		text := providerSubject(p).Name + " is working again"
-		return []Recovery{{TypeProviderOutage, id, text}, {TypeProviderAuth, id, text}, {TypeProviderQuota, id, text}}
+		return []Recovery{{TypeProviderOutage, id, text}, {TypeProviderAuth, id, text}, {TypeProviderQuota, id, text}, {TypeDebridFailed, id, text}, {TypeProviderSaturated, id, text}}
 	},
 	events.EventLiveTVInputRecovered: func(p payload) []Recovery {
 		s := channelSubject(p)

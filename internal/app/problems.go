@@ -108,7 +108,7 @@ func (a *App) observeProblemStart(ev playback.Event) {
 		})
 		return
 	}
-	if ev.Kind != "stop" || !p.Experience.Pictured || p.Experience.StartTime < problems.SlowStart {
+	if ev.Kind != "stop" || !p.Experience.Pictured {
 		return
 	}
 	device, viewer, title := problemPlayRefs(p)
@@ -118,7 +118,11 @@ func (a *App) observeProblemStart(ev playback.Event) {
 	}
 	// The detector writes to the database; keep that off the playback path.
 	a.background.start(func(ctx context.Context) {
-		a.problemsService().ObserveStart(ctx, device, viewer, title, took, at)
+		svc := a.problemsService()
+		svc.ObserveSuccessfulPlay(viewer, title, p.Experience.PicturedAt)
+		if took >= problems.SlowStart {
+			svc.ObserveStart(ctx, device, viewer, title, took, at)
+		}
 	})
 }
 

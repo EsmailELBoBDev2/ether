@@ -4,10 +4,44 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
+
+var subjectGroups = [][]string{
+	{TypeProviderAuth, TypeProviderOutage, TypeProviderQuota, TypeDebridFailed, TypeProviderSaturated},
+	{TypeLiveInputLost, TypeLiveInputStalled},
+}
+
+func subjectPriority(typ string) int {
+	for _, types := range subjectGroups {
+		for index, candidate := range types {
+			if candidate == typ {
+				return len(types) - index
+			}
+		}
+	}
+	return 0
+}
+
+func (s *Service) openSubjectProblem(ctx context.Context, tx *sql.Tx, o Occurrence) (*record, error) {
+	for _, types := range subjectGroups {
+		if !slices.Contains(types, o.Type) {
+			continue
+		}
+		for _, typ := range types {
+			r, err := scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? ORDER BY last_seen DESC LIMIT 1`, typ, o.Subject.ID, StatusOpen))
+			if !errors.Is(err, sql.ErrNoRows) {
+				return r, err
+			}
+		}
+	}
+	return nil, nil
+}
 
 func (s *Service) reportPlayFailure(ctx context.Context, p payload, play Occurrence) {
 	if subject, typ, ok := s.playSource(ctx, p); ok {
@@ -18,14 +52,17 @@ func (s *Service) reportPlayFailure(ctx context.Context, p payload, play Occurre
 	code := p.str("reasonCode")
 	var scope, name string
 	switch code {
-	case "video_conversion_off", "no_sources", "stream_limit":
+	case "video_conversion_off", "no_sources":
+	case "stream_limit":
+		play.Subject = Subject{Kind: "server", ID: "streams", Name: "Stream limit"}
+		play.Type = TypeStreamLimit
 	case "release_unavailable":
-		profile, ok := strings.CutPrefix(p.str("reason"), "No release matched this viewer's quality profile (")
-		if !ok || !strings.HasSuffix(profile, ")") {
+		scope = p.str("qualityProfile")
+		if scope == "" {
 			return
 		}
-		scope = strings.TrimSuffix(profile, ")")
 		code = "quality_profile"
+		name = scope
 	case "required_audio_missing":
 		scope = p.str("reason")
 	case "pinned_release_failed", "version_unavailable", "no_matching_version", "release_identity_rejected", "unsupported_archive", "source_missing", "source_damaged":
@@ -39,7 +76,9 @@ func (s *Service) reportPlayFailure(ctx context.Context, p payload, play Occurre
 		return
 	}
 	digest := sha256.Sum256([]byte(scope))
-	play.Subject = Subject{Kind: "cause", ID: fmt.Sprintf("%s:%x", code, digest[:12]), Name: cmp.Or(name, deviceSubject(play.Device).Name)}
+	if play.Subject.ID == "" {
+		play.Subject = Subject{Kind: "cause", ID: fmt.Sprintf("%s:%x", code, digest[:12]), Name: name}
+	}
 	play.Facts["cause"] = code
 	play.Facts["profile"] = scope
 	group := key(play.Type, play.Subject.ID)
@@ -57,8 +96,22 @@ func (s *Service) reportPlayFailure(ctx context.Context, p payload, play Occurre
 	if !found || play.At.Sub(previous.At) >= time.Hour || play.At.Before(previous.At) {
 		return
 	}
-	s.Report(ctx, previous)
+	play.prior = &previous
 	s.Report(ctx, play)
+}
+
+func (s *Service) ObserveSuccessfulPlay(viewer *Ref, title *TitleRef, picturedAt time.Time) {
+	if s == nil || viewer == nil || title == nil || picturedAt.IsZero() {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for group, play := range s.playFailures {
+		if play.Type == TypePlaybackNeverStarted && play.Title != nil && play.Viewer != nil &&
+			play.Title.Key == title.Key && play.Viewer.ID == viewer.ID && !play.At.After(picturedAt) {
+			delete(s.playFailures, group)
+		}
+	}
 }
 
 func (s *Service) playSource(ctx context.Context, p payload) (Subject, string, bool) {

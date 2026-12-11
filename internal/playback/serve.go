@@ -874,6 +874,11 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	encoderRange, _ := ctx.Value(encoderRangeKey{}).(bool)
 	copyOnlyViews, _ := ctx.Value(copyOnlyViewsKey{}).(bool)
 	meter := !background && !core.IsPlaybackProbe(ctx)
+	if meter && !g.sess.caps.NoPlaybackTelemetry {
+		ctx = core.WithPlaybackRead(ctx, core.PlaybackRead{
+			PlayID: g.sess.id, TitleKey: g.sess.ident.key.String(), ViewerID: g.sess.user.ID, DeviceID: g.sess.caps.ClientID,
+		})
+	}
 	ctx = core.WithReadOrigin(ctx, "playback.loopback", "client Range")
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

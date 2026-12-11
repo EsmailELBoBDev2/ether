@@ -4,6 +4,24 @@ import "context"
 
 type playbackRequestTraceKey struct{}
 
+type playbackReadKey struct{}
+
+type PlaybackRead struct {
+	PlayID   string
+	TitleKey string
+	ViewerID int64
+	DeviceID string
+}
+
+func WithPlaybackRead(ctx context.Context, read PlaybackRead) context.Context {
+	return context.WithValue(ctx, playbackReadKey{}, read)
+}
+
+func PlaybackReadFrom(ctx context.Context) PlaybackRead {
+	read, _ := ctx.Value(playbackReadKey{}).(PlaybackRead)
+	return read
+}
+
 // WithPlaybackRequestTrace attaches a frontend-sanitized request description.
 // It must contain only known route names, safe flags and opaque references.
 func WithPlaybackRequestTrace(ctx context.Context, trace string) context.Context {

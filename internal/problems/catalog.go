@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Problem types.
@@ -189,6 +191,60 @@ func counted(tp template, n func(*record) int) func(*record) text {
 }
 
 func occurrences(r *record) int { return r.Occurrences }
+
+var (
+	groupedStartHeadline = def("playback.never_started.grouped_headline", "Couldn't start playing ({count} attempts): {reason}")
+	groupedStopHeadline  = def("playback.failed.grouped_headline", "Stopped playing ({count} attempts): {reason}")
+	fixQualityProfile    = def("playback.fix.quality_profile", "Change the quality profile")
+)
+
+func problemHeadline(r *record) text {
+	if r.Subject.Kind == "cause" {
+		tp := groupedStartHeadline
+		if r.Type == TypePlaybackFailed {
+			tp = groupedStopHeadline
+		}
+		return tp.with("count", r.Affected.Plays, "reason", r.Facts["reason"])
+	}
+	sp := displayedSpec(r)
+	result := sp.headline(r)
+	copy := *r
+	if first, size := utf8.DecodeRuneInString(r.Subject.Name); size != 0 && strings.HasPrefix(result.english, r.Subject.Name) {
+		copy.Subject.Name = string(unicode.ToUpper(first)) + r.Subject.Name[size:]
+		return sp.headline(&copy)
+	}
+	return result
+}
+
+func displayedSpec(r *record) spec {
+	if r.Type == TypeIndexerOutage && r.Facts["requestFailure"] != "" && r.Facts["paused"] == "" {
+		return specFor(TypeIndexerFailing)
+	}
+	if r.Type == TypePluginHealth && r.Facts["job"] != "" && r.Facts["unhealthy"] == "" {
+		return specFor(TypePluginJob)
+	}
+	return specFor(r.Type)
+}
+
+func problemSummary(r *record) text {
+	if r.Subject.Kind == "cause" {
+		return text{english: r.Facts["reason"]}
+	}
+	return displayedSpec(r).summary(r)
+}
+
+func quietFor(typ string) time.Duration {
+	switch typ {
+	case TypePlaybackNeverStarted, TypePlaybackFailed, TypePlaybackSlowStart, TypeProviderSaturated:
+		return 3 * time.Hour
+	case TypeBackupFailed, TypeRecorded:
+		return 7 * 24 * time.Hour
+	}
+	if d := specFor(typ).quiet; d > 0 {
+		return d
+	}
+	return 24 * time.Hour
+}
 
 // catalog holds the recommendations for every problem type. The language
 // model is optional: these are always shown.
@@ -576,7 +632,23 @@ func alreadyDoneFor(sp spec) []Line {
 
 // fixesFor resolves hrefs and adds the action fix when it can run.
 func (s *Service) fixesFor(r *record) []Fix {
-	sp := specFor(r.Type)
+	sp := displayedSpec(r)
+	if r.Subject.Kind == "cause" {
+		switch r.Facts["cause"] {
+		case "quality_profile", "required_audio_missing":
+			sp.fixes = []fixSpec{link(fixQualityProfile, "/releases/profiles")}
+		case "video_conversion_off":
+			sp.fixes = catalog[TypeTranscodeFallback].fixes
+		case "no_sources", "search_paused", "indexer_budget_exhausted", "source_budget_exhausted":
+			sp.fixes = []fixSpec{link(fixIndexerSettings, "/sources/indexers")}
+		case "provider_sign_in_failed":
+			sp.fixes = []fixSpec{link(fixAccountDetails, "/sources")}
+		case "download_service_busy", "download_limit", "download_refused":
+			sp.fixes = []fixSpec{link(fixDebridSettings, "/sources/debrid")}
+		case "provider_stream_limit":
+			sp.fixes = []fixSpec{link(fixProviderSettings, "/sources/usenet")}
+		}
+	}
 	out := make([]Fix, 0, len(sp.fixes)+1)
 	if sp.action != "" && r.Status == StatusOpen {
 		if _, ok := s.opts.Actions[sp.action]; ok {

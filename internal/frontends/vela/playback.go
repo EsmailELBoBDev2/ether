@@ -86,6 +86,8 @@ type playSession struct {
 	subtitleFormats   []string
 	canBurn           bool
 	canHandoff        bool
+	copyOpeningGoodAt time.Duration
+	copyOpeningTried  bool
 	mse               bool
 	preparation       []frontend.HLSPreparationEvent
 	diagnostics       any
@@ -327,7 +329,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// POST /playback is Vela's start request: the viewer pressed Play.
-	plan, e := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Protocol: "vela", Viewer: v, Device: requestDevice(r), Item: item, Channel: b.ChannelID, Multiview: mvTarget, Version: b.VersionID, Caps: declared.Client, Intent: frontend.PlayIntent{Options: options, AudioSet: audioSet, SubtitleSet: subtitleSet, Position: pos, ExactVersion: b.VersionID != "", AllowVersionFallback: true, KeepVersion: b.VersionID != "", AllowTranscoding: b.AllowTranscode, DeclaredCaps: true, OriginalPlayback: b.Client.OriginalPlayback, Queued: b.Queued && b.TitleID != "", ViewerPlay: true}})
+	plan, e := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Protocol: "vela", Viewer: v, Device: requestDevice(r), Item: item, Channel: b.ChannelID, Multiview: mvTarget, Version: b.VersionID, Caps: declared.Client, Intent: frontend.PlayIntent{Options: options, AudioSet: audioSet, SubtitleSet: subtitleSet, Position: pos, ExactVersion: b.VersionID != "", AllowVersionFallback: true, KeepVersion: b.VersionID != "", AllowTranscoding: b.AllowTranscode, DeclaredCaps: true, OriginalPlayback: b.Client.OriginalPlayback, Queued: b.Queued && b.TitleID != "", ViewerPlay: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS}})
 	if e != nil {
 		e = i.host.UnreleasedPlaybackError(r.Context(), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: item}, i.serverNow(), e)
 		if b.VersionID != "" && errors.Is(e, frontend.ErrNotFound) {
@@ -498,6 +500,9 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	if b.TitleID != "" && !original {
 		if choice := originalChoicePath(plan, audioOnly, b.Client); choice != nil {
 			p["paths"] = append(p["paths"].([]object), choice)
+		}
+		if plan.Decision.ClientOpeningCopyKbps > 0 && transport == "hls" {
+			p["paths"] = append(p["paths"].([]object), openingCopyPath(plan))
 		}
 	}
 	dev := requestDevice(r)
@@ -1025,7 +1030,8 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			var e error
 			cap := s.restartAdaptiveCap(path)
 			if !s.port(w, func() {
-				url, e = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: frontend.StreamHLS, Position: pos, LazyStart: true, Continuous: true, AdaptiveHLS: s.client.Features.AdaptiveHLS && s.rungFor(path) == "", AdaptiveMaxBitrate: cap})
+				copyVideo := path["id"] == openingCopyPathID
+				url, e = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: frontend.StreamHLS, Position: pos, LazyStart: true, Continuous: true, AdaptiveHLS: !copyVideo && s.client.Features.AdaptiveHLS && s.rungFor(path) == "", AdaptiveMaxBitrate: cap, RestoreVideoCopy: copyVideo})
 			}) {
 				return
 			}
@@ -1118,7 +1124,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		}
 		paths := s.plan["paths"].([]object)
 		path := selectedPlaybackPath(s.plan, paths)
-		if path["original"] == true || path["id"] == "original" {
+		if path["original"] == true || path["id"] == "original" || path["id"] == openingCopyPathID {
 			// This change needs server processing. Keep the original as
 			// a fallback and move playback to its HLS path.
 			for _, candidate := range paths {
@@ -1477,7 +1483,8 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 		format = frontend.StreamHTTP
 	}
 	origin := pos
-	useAdaptive := s.client.Features.AdaptiveHLS && s.rungFor(path) == ""
+	copyVideo := pathID == openingCopyPathID
+	useAdaptive := !copyVideo && s.client.Features.AdaptiveHLS && s.rungFor(path) == ""
 	if fallback, ok := s.plan["fallback"].(object); ok && fallback["state"] == "ready" && fallback["pathId"] == pathID && pathBitrate(path) == adaptiveCap {
 		if at, ok := path["timelineOriginSeconds"].(float64); ok {
 			if prepared, valid := seconds(at); valid && prepared <= pos {
@@ -1490,7 +1497,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	var url string
 	var err error
 	if !s.port(w, func() {
-		url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: format, Position: origin, LazyStart: true, Continuous: true, AdaptiveHLS: useAdaptive, AdaptiveMaxBitrate: adaptiveCap, ReencodeVideo: handoff})
+		url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: format, Position: origin, LazyStart: true, Continuous: true, AdaptiveHLS: useAdaptive, AdaptiveMaxBitrate: adaptiveCap, ReencodeVideo: handoff, RestoreVideoCopy: copyVideo})
 	}) {
 		return false, nil
 	}
@@ -1734,6 +1741,12 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		adapted, current := i.adaptDirectPlayback(w, r, v, s, playerFailed)
 		if !current {
 			return
+		}
+		if !adapted && !playerFailed {
+			adapted, current = i.restoreOpeningCopy(w, r, v, s, throughput)
+			if !current {
+				return
+			}
 		}
 		s.updateServerHandoff()
 		clockOnly := !adapted && !tracksChanged && previousHandoff == s.plan["serverHandoff"] && (previous == state ||

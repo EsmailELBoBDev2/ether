@@ -1283,6 +1283,11 @@ type Decision struct {
 	// delivery rate was known. It is local to the planner and encoder.
 	ColdSourceOpening bool `json:"-"`
 
+	// ClientOpeningCapKbps limits the temporary opening on a measured link.
+	// ClientOpeningCopyKbps is the peak needed to restore the copied video.
+	ClientOpeningCapKbps  int `json:"-"`
+	ClientOpeningCopyKbps int `json:"-"`
+
 	// AndroidMatroskaHLS selects the measured Plex Android HLS transport.
 	AndroidMatroskaHLS bool `json:"androidMatroskaHLS,omitempty"`
 

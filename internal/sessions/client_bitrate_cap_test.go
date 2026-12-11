@@ -26,7 +26,7 @@ func (t *capTranscoder) QualitySupport() transcode.QualitySupport { return t.sup
 
 func (*capTranscoder) ProactiveFallbackAvailable() bool { return true }
 func (t *capTranscoder) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
-	return transcode.Decide(info, caps, opts, transcode.Policy{})
+	return transcode.Decide(info, caps, opts, transcode.Policy{HEVCEncoder: t.support.HEVC})
 }
 func (t *capTranscoder) StartHLS(ctx context.Context, r core.HLSRequest) (core.HLSSession, error) {
 	t.starts++
@@ -442,5 +442,47 @@ func TestVelaPlansCappedHLSForUnmeasuredUHDCopy(t *testing.T) {
 	if err != nil || !plan.HLS || !plan.Decision.EncodesVideo(plan.Media) ||
 		plan.Decision.BitrateKbps <= 0 || plan.Decision.BitrateKbps > 30_000 || !plan.Decision.ColdSourceOpening || tc.starts != 0 {
 		t.Fatalf("expected capped HLS plan, got %+v, %v", plan.Decision, err)
+	}
+}
+
+type measuredClientPlayback struct{ *sourceTrackPlayback }
+
+func (measuredClientPlayback) ClientOpeningBudgetKbps(*core.PlaySession) int { return 18_750 }
+
+func TestVelaStartsUHDWithinMeasuredClientBudgetAndCanRestoreCopy(t *testing.T) {
+	info := capUHD
+	info.Streams = append([]core.StreamInfo(nil), info.Streams...)
+	info.Streams[0].ColorTransfer = "smpte2084"
+	b, tc := capBrokerWithMedia(t, info, 0, false)
+	b.deps.Playback = measuredClientPlayback{b.deps.Playback.(*sourceTrackPlayback)}
+	tc.support.HEVC = true
+	req := capRequest(0, 0, 0)
+	req.Intent.OriginalPlayback = nil
+	req.Caps.HDR10 = true
+	req.Caps.HDRFormats = []string{"hdr10"}
+	req.Intent.AdaptiveHLS = true
+	baseline, err := b.Plan(t.Context(), req)
+	if err != nil || !baseline.Decision.VideoCopy {
+		t.Fatalf("non-Play plan: %+v, %v", baseline.Decision, err)
+	}
+	req.Intent.ViewerPlay = true
+	plan, err := b.Plan(t.Context(), req)
+	if err != nil || !plan.HLS || !plan.Decision.EncodesVideo(plan.Media) ||
+		!transcode.HDROutput(plan.Media, plan.Decision) || plan.Decision.ClientOpeningCopyKbps <= 18_750 ||
+		plan.Decision.ClientOpeningCapKbps != 18_750 || !plan.Decision.ColdSourceOpening {
+		t.Fatalf("Play plan: %+v, %v", plan.Decision, err)
+	}
+	opened, err := b.Open(t.Context(), frontend.OpenRequest{Protocol: req.Protocol, Viewer: req.Viewer, Device: req.Device, PlanID: plan.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := frontend.SessionAccess{Protocol: req.Protocol, Viewer: req.Viewer, Device: req.Device}
+	_, err = b.StartStream(t.Context(), access, opened.ID, frontend.StreamRequest{Format: frontend.StreamHLS, AdaptiveHLS: true, Continuous: true})
+	if err != nil || tc.last.AdaptiveMaxKbps != 18_750 || tc.last.Decision.VideoCopy {
+		t.Fatalf("opening stream: %+v, %v", tc.last.Decision, err)
+	}
+	_, err = b.StartStream(t.Context(), access, opened.ID, frontend.StreamRequest{Format: frontend.StreamHLS, Continuous: true, RestoreVideoCopy: true, Position: 4 * time.Second})
+	if err != nil || !tc.last.Decision.VideoCopy || tc.last.AdaptiveMaxKbps != 0 {
+		t.Fatalf("restored stream: %+v, %v", tc.last.Decision, err)
 	}
 }

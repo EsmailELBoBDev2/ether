@@ -254,6 +254,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	qualityChanged := req.MaxHeight != nil && *req.MaxHeight >= 0 && (req.Format == frontend.StreamHLS || req.Format == frontend.StreamDASH)
 	tracksChanged := req.AudioStream != nil || req.SubtitleStream != nil || qualityChanged
 	reencode := req.ReencodeVideo && (s.opts.DirectStream || s.decision.VideoCopy)
+	if req.RestoreVideoCopy && (s.public.Protocol != "vela" || req.Format != frontend.StreamHLS ||
+		s.decision.ClientOpeningCopyKbps <= 0 || !s.opts.DirectStream || reencode) {
+		return "", core.ErrNotAvailable
+	}
 	if !tracksChanged && !reencode && s.adaptiveHLS == adaptive && s.adaptiveMaxBitrate == req.AdaptiveMaxBitrate && (s.format == req.Format || (s.public.Protocol == "vela" && s.format == frontend.StreamDirect && req.Format == frontend.StreamHLS)) && s.streamPosition == req.Position && s.segmentDuration == req.SegmentDuration {
 		if hs, ok := b.transcodeSession(id); ok && hs != nil {
 			var mediaPath string
@@ -297,7 +301,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 
 	dec := s.decision
-	if tracksChanged || reencode || dec.Reason == "original_runtime" || ((req.Format == frontend.StreamHLS || req.Format == frontend.StreamHTTP) && dec.Kind == core.DecisionDirectPlay) {
+	if tracksChanged || reencode || req.RestoreVideoCopy || dec.Reason == "original_runtime" || ((req.Format == frontend.StreamHLS || req.Format == frontend.StreamHTTP) && dec.Kind == core.DecisionDirectPlay) {
 		options := s.opts
 		if reencode {
 			// No copy: the client refused the copied video. Later restarts
@@ -347,7 +351,12 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		// Track restarts must package the selected source tracks, never silently
 		// return the original file's default audio selection.
 		options.DirectPlay = false
-		d, e := b.decideProfile(ps, frontend.PlanRequest{Viewer: viewer, Device: s.public.Device, Protocol: s.public.Protocol, Item: s.public.Item, Caps: s.caps, Intent: frontend.PlayIntent{Options: options, AllowTranscoding: s.allowTranscoding}})
+		decisionOptions := options
+		if !req.RestoreVideoCopy && dec.ClientOpeningCapKbps > 0 {
+			decisionOptions.DirectStream = false
+			decisionOptions.MaxBitrateKbps = stricterLimit(options.MaxBitrateKbps, dec.ClientOpeningCapKbps)
+		}
+		d, e := b.decideProfile(ps, frontend.PlanRequest{Viewer: viewer, Device: s.public.Device, Protocol: s.public.Protocol, Item: s.public.Item, Caps: s.caps, Intent: frontend.PlayIntent{Options: decisionOptions, AllowTranscoding: s.allowTranscoding}})
 		if e != nil {
 			return "", e
 		}
@@ -361,6 +370,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			if entry.Requested.Options.DirectStream && reencode {
 				d.Reason = strings.Replace(d.Reason, "direct stream not allowed by client", "player refused the copied stream", 1)
 			}
+		}
+		if !req.RestoreVideoCopy {
+			d.ClientOpeningCapKbps = dec.ClientOpeningCapKbps
+			d.ClientOpeningCopyKbps = dec.ClientOpeningCopyKbps
 		}
 		dec = d
 		s.opts = options
@@ -424,6 +437,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			Cause:         core.ErrVideoTranscodingDisabled,
 		}
 	}
+	if req.RestoreVideoCopy && !dec.VideoCopy {
+		return "", core.ErrNotAvailable
+	}
 	if s.allowTranscoding != nil && !*s.allowTranscoding && decisionEncodes(dec, ps.Info) {
 		return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(req.Format), Reasons: []string{outputRejection(dec, ps.Info, s.allowTranscoding)}}}}
 	}
@@ -474,8 +490,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}
 		hardCap := b.qualityBitrateCap(ctx, s, viewer, demand)
 		request.AdaptiveMaxKbps = hardCap
+		if dec.ClientOpeningCapKbps > 0 {
+			request.AdaptiveMaxKbps = stricterLimit(hardCap, dec.ClientOpeningCapKbps)
+		}
 		if req.AdaptiveMaxBitrate > 0 {
-			request.AdaptiveMaxKbps = stricterLimit(hardCap, max(1, req.AdaptiveMaxBitrate/1000))
+			request.AdaptiveMaxKbps = stricterLimit(request.AdaptiveMaxKbps, max(1, req.AdaptiveMaxBitrate/1000))
 		}
 		request.LazyStart, request.Continuous, request.QualityRungs = true, true, true
 		base, variants, limits, unavailable := b.adaptiveSet(ps, s, dec, request.AdaptiveMaxKbps)
@@ -489,7 +508,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			request.AdaptiveUnavailable = unavailable
 		default:
 			request.Decision = base
-			if len(variants) == 0 && s.public.Protocol == "vela" && req.AdaptiveMaxBitrate > 0 && request.AdaptiveMaxKbps != hardCap {
+			if len(variants) == 0 && s.public.Protocol == "vela" && req.AdaptiveMaxBitrate > 0 && dec.ClientOpeningCapKbps == 0 && request.AdaptiveMaxKbps != hardCap {
 				// A client bandwidth estimate can fall below the encoder floor.
 				// Find the lowest rendition that still fits every policy cap.
 				allowed, _ := b.qualityVariants(ps.Info, base, s, s.caps, hardCap, true)
@@ -675,7 +694,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			if tracksChanged || !req.AdaptiveHLS || s.public.Protocol != "vela" || s.format != frontend.StreamDirect {
 				live.opts = s.opts
 			}
-			live.decision = dec
+			if !req.RestoreVideoCopy {
+				live.decision = dec
+			}
 			live.qualityCapped = s.qualityCapped
 		}
 		if req.AudioStream != nil {

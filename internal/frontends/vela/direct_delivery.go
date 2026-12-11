@@ -204,6 +204,59 @@ func (i *instance) adaptDirectPlayback(w http.ResponseWriter, r *http.Request, v
 	return ok, ok
 }
 
+const openingCopyPathID = "original-copy"
+
+func openingCopyPath(plan frontend.PlayPlan) object {
+	return object{
+		"id": openingCopyPathID, "kind": "remux", "transport": "hls",
+		"mimeType": "application/vnd.apple.mpegurl", "readiness": "on-demand",
+		"sourceId": plan.ETag, "timelineId": plan.ETag, "bitrate": plan.Decision.ClientOpeningCopyKbps * 1000,
+		"qualities": []object{}, "boundaries": []object{},
+	}
+}
+
+// Restore copy only after the opening has played through and the device
+// sustains goodput above the advertised copy peak. The observation wire
+// reports playback position, so use advancing playback rather than assuming
+// how much is buffered. A viewer can also choose the copy directly.
+func (i *instance) restoreOpeningCopy(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, s *playSession, throughput float64) (bool, bool) {
+	if s.source != 1 || s.seek != 1 || s.copyOpeningTried || s.commandActive || s.plan["selectedPathId"] != "primary" {
+		return false, true
+	}
+	var copyPath object
+	paths, _ := s.plan["paths"].([]object)
+	for _, path := range paths {
+		if path["id"] == openingCopyPathID {
+			copyPath = path
+			break
+		}
+	}
+	peak, _ := copyPath["bitrate"].(int)
+	if peak <= 0 {
+		return false, true
+	}
+	if s.observedState != "playing" || throughput < float64(peak)*1.25 {
+		s.copyOpeningGoodAt = 0
+		return false, true
+	}
+	if s.copyOpeningGoodAt == 0 {
+		s.copyOpeningGoodAt = s.position
+		return false, true
+	}
+	if s.position-s.copyOpeningGoodAt < 4*time.Second || !s.commandMu.TryLock() {
+		return false, true
+	}
+	defer s.commandMu.Unlock()
+	s.commandActive = true
+	defer func() { s.commandActive = false }()
+	s.copyOpeningTried = true
+	ok, err := i.switchPlaybackPath(w, r, v, s, copyPath, s.position, 0, false)
+	if err != nil {
+		return false, true
+	}
+	return ok, ok
+}
+
 // Meter only successful file bodies. Time between batches includes both
 // blocked writes and gaps between a client's sequential range requests.
 type directDeliveryWriter struct {

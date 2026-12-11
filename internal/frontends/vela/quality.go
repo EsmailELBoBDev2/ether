@@ -64,6 +64,18 @@ func (i *instance) addQualityPaths(ctx context.Context, a frontend.SessionAccess
 }
 
 const adaptivePathID = "adaptive-hls"
+const openingCopyPathID = "original-copy"
+
+// The copy runs on its own timeline. Offer it on demand so a faster
+// connection does not interrupt the adaptive stream the viewer is watching.
+func openingCopyPath(plan frontend.PlayPlan) object {
+	return object{
+		"id": openingCopyPathID, "kind": "remux", "transport": "hls", "original": true,
+		"mimeType": "application/vnd.apple.mpegurl", "readiness": "on-demand",
+		"sourceId": plan.ETag, "timelineId": plan.ETag, "bitrate": plan.Decision.ClientOpeningCopyKbps * 1000,
+		"qualities": []object{}, "boundaries": []object{},
+	}
+}
 
 func adaptivePath(plan object, id string) object {
 	paths := plan["paths"].([]object)

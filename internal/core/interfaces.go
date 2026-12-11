@@ -1284,7 +1284,7 @@ type Decision struct {
 	ColdSourceOpening bool `json:"-"`
 
 	// ClientOpeningCapKbps limits the temporary opening on a measured link.
-	// ClientOpeningCopyKbps is the peak needed to restore the copied video.
+	// ClientOpeningCopyKbps is the peak of the separately selectable copy.
 	ClientOpeningCapKbps  int `json:"-"`
 	ClientOpeningCopyKbps int `json:"-"`
 

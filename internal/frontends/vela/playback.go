@@ -86,8 +86,6 @@ type playSession struct {
 	subtitleFormats   []string
 	canBurn           bool
 	canHandoff        bool
-	copyOpeningGoodAt time.Duration
-	copyOpeningTried  bool
 	mse               bool
 	preparation       []frontend.HLSPreparationEvent
 	diagnostics       any
@@ -1100,7 +1098,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		currentPath := selectedPlaybackPath(s.plan, s.plan["paths"].([]object))
-		if audio == nil && localSubtitle && currentPath["original"] == true {
+		if audio == nil && localSubtitle && currentPath["original"] == true && currentPath["transport"] == "file" {
 			if s.plan["selectedSubtitleTrackId"] != subID {
 				s.plan["selectedSubtitleTrackId"] = subID
 				// Fence observations from before the track change without
@@ -1124,7 +1122,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		}
 		paths := s.plan["paths"].([]object)
 		path := selectedPlaybackPath(s.plan, paths)
-		if path["original"] == true || path["id"] == "original" || path["id"] == openingCopyPathID {
+		if path["original"] == true || path["id"] == "original" {
 			// This change needs server processing. Keep the original as
 			// a fallback and move playback to its HLS path.
 			for _, candidate := range paths {
@@ -1505,7 +1503,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 		return false, err
 	}
 	for _, previous := range paths {
-		if previous["id"] != pathID && previous["original"] != true {
+		if previous["id"] != pathID && (previous["original"] != true || previous["transport"] != "file") {
 			resetPreparedPath(previous)
 		}
 	}
@@ -1741,12 +1739,6 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		adapted, current := i.adaptDirectPlayback(w, r, v, s, playerFailed)
 		if !current {
 			return
-		}
-		if !adapted && !playerFailed {
-			adapted, current = i.restoreOpeningCopy(w, r, v, s, throughput)
-			if !current {
-				return
-			}
 		}
 		s.updateServerHandoff()
 		clockOnly := !adapted && !tracksChanged && previousHandoff == s.plan["serverHandoff"] && (previous == state ||

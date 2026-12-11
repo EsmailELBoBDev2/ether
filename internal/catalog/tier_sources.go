@@ -225,7 +225,7 @@ var tierUntouchedTables = []string{
 	"markers_cache", "markers_plugin_cache", "markers_breaks_", "ratings_cache", "ratings_settings",
 	"plexmeta_titles", "plexguid_", "resolver_availability", "resolver_hardsub", "resolver_reputation",
 	"resolver_release_titles", "resolver_seadex", "resolver_source_wait", "resolver_seadex_keys", "resolver_subtitle_checks", "resolver_verified", "collections_air_dates", "collections_external",
-	"collections_names", "collections_defaults", "collections_meta", "release_observations", "release_probes", "vault_tracks", "availability_",
+	"collections_names", "collections_meta", "release_observations", "release_probes", "vault_tracks", "availability_",
 	"cachefill_shared", "plex_ultrablur", "plex_shelf_generations", "onair_", "xtream_vod", "xtream_vod_refresh", "experience_row_",
 	"mediabrowser_personal_home", "segcache_", "debrid_", "newznab_", "cardigann_",
 	// DVR rules, jobs and recordings name channels and guide programmes,
@@ -242,7 +242,7 @@ var tierUntouchedTables = []string{
 	// Encrypted idempotency responses and installed Vela skins hold no title references.
 	"vela_replays", "vela_skins",
 	// Accounts, identity, sessions and devices.
-	"auth_", "identity_", "invites_", "mcp_oauth_", "capability_", "credentials_format", "safety_policies",
+	"auth_", "identity_", "mcp_oauth_", "capability_", "credentials_format", "safety_policies",
 	// Download quota ledger: counts a viewer's downloads per day; a removed
 	// title only frees a quota entry and is never a reason to keep it.
 	"safety_download_usage",
@@ -250,7 +250,7 @@ var tierUntouchedTables = []string{
 	// title only ends the grant.
 	"safety_offline_download_grants",
 	"collections_addon_imports", "collections_console_favorites",
-	"collections_plugin_members", "collections_legacy_plugin_sections", // durable plugin references, with no catalogue tier key
+	"collections_plugin_members", // durable plugin references, with no catalogue tier key
 	// Arr download jobs store release files. Connections, categories and
 	// webhook registrations store integration state.
 	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_webhooks", "arr_local_roots",

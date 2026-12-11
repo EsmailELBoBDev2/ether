@@ -602,6 +602,10 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
   padding-bottom: 0.28rem;
 }
 
+.before\:left-0.before\:bg-primary::before {
+  content: none;
+}
+
 /* A ⌘K jump points at one setting row for a moment. */
 .setting-focus {
   border-radius: 0.5rem;

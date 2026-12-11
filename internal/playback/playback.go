@@ -348,6 +348,7 @@ type Manager struct {
 	prerollFailures *lru.Cache[flightKey, prerollFailure]
 
 	abandonedPrepares map[*flight]flightKey
+	cooldownFailures  *lru.Cache[flightKey, *core.PlaybackCooldownError]
 
 	// onDemandWarmAt / onDemandWarmByAddon budget add-on streams opened
 	// by warm-ups (onDemandWarmAdmit); lazily created under mu.
@@ -1313,6 +1314,16 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			}
 		}
 	}
+	if f == nil && m.cooldownFailures != nil {
+		cacheKey := cooldownFlightKey(fk)
+		if failure, ok := m.cooldownFailures.Get(cacheKey); ok {
+			if m.now().Before(failure.Until) {
+				m.mu.Unlock()
+				return nil, nil, failure
+			}
+			m.cooldownFailures.Remove(cacheKey)
+		}
+	}
 	// A confirmed pre-roll failure belongs to the imminent play of the same
 	// source. Let that play surface the original error, then allow a retry.
 	if f == nil && m.prerollFailures != nil && (recordRefusal || core.PrerollPreparation(ctx)) {
@@ -1490,6 +1501,14 @@ type prerollFailure struct {
 	until time.Time
 }
 
+func cooldownFlightKey(fk flightKey) flightKey {
+	fk.deferSupersession = false
+	fk.id.replacement = false
+	fk.id.exact = false // fk.exact preserves explicit version selection.
+	fk.id.variant = ""  // fk.prefer preserves the picked release.
+	return fk
+}
+
 func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *core.User, caps core.ClientCaps) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	defer func() {
@@ -1513,6 +1532,14 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	m.mu.Lock()
 	if m.flights[fk] == f {
 		delete(m.flights, fk)
+		var cooldown *core.PlaybackCooldownError
+		if errors.As(err, &cooldown) && m.now().Before(cooldown.Until) && fk.id.clientID != "" &&
+			!fk.detail && (f.playRequest || !f.attemptAt.IsZero()) {
+			if m.cooldownFailures == nil {
+				m.cooldownFailures = lru.New(lru.Options[flightKey, *core.PlaybackCooldownError]{MaxEntries: 512})
+			}
+			m.cooldownFailures.Add(cooldownFlightKey(fk), cooldown)
+		}
 		var pin *core.PinnedReleaseError
 		if f.preroll && (fk.exact || errors.As(err, &pin)) && core.PrerollSourceFailed(err) {
 			if m.prerollFailures == nil {
@@ -1746,7 +1773,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		if !errors.Is(err, core.ErrStreamLimit) {
 			f.failedSess = s
 		}
-		log.Info("prepare failed", "err", err)
+		if core.SourceRetryAt(err).IsZero() {
+			log.Info("prepare failed", "err", err)
+		}
 		if !exact && digitalReleaseSearchExhausted(err) &&
 			m.deps.AwaitingDigitalRelease != nil && m.deps.AwaitingDigitalRelease(ctx, *title) &&
 			!m.HasPlaybackPin(title.Key) && !m.arrLibraryDownloaded(ctx, title.Key) {

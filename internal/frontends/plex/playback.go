@@ -123,7 +123,9 @@ func (s *Server) writeStartErr(w http.ResponseWriter, r *http.Request, pr *Reque
 	if frontend.WritePlaybackPending(w, err, notificationLanguage(r)) {
 		return
 	}
-	s.log.Warn("playback start failed", "reason", playbackMessage(err), "err", err)
+	if core.SourceRetryAt(err).IsZero() {
+		s.log.Warn("playback start failed", "reason", playbackMessage(err), "err", err)
+	}
 	if pr != nil && pr.User != nil {
 		s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), s.playbackMessageFor(pr, err))
 	}
@@ -1604,7 +1606,9 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		if frontend.WritePlaybackPending(w, err, notificationLanguage(r)) {
 			return
 		}
-		s.log.Warn("playback decision failed", "client", pr.ClientID, "key", p.key, "user", pr.User.Username, "reason", playbackMessage(err), "err", err)
+		if core.SourceRetryAt(err).IsZero() {
+			s.log.Warn("playback decision failed", "client", pr.ClientID, "key", p.key, "user", pr.User.Username, "reason", playbackMessage(err), "err", err)
+		}
 		// The client follows a failed decision with start.mpd/start.m3u8
 		// for the same session: answer it with this error, not a second
 		// full resolve that fails the same way.
@@ -2452,7 +2456,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	// A slow decision leaves acquisition running. Join that shared flight
 	// below; only a completed source failure should short-circuit start.
 	if err, failed := s.transcodes.takeFailure(p.sessionID, pr.User.ID, p.key, s.now()); failed && !errors.Is(err, frontend.ErrPrepareSlow) && !errors.Is(err, frontend.ErrPreparing) && !errors.Is(err, frontend.ErrJobsBusy) {
-		s.log.Info("start playback failed", "key", p.key, "reason", playbackMessage(err), "err", err, "decision", "remembered")
+		if core.SourceRetryAt(err).IsZero() {
+			s.log.Info("start playback failed", "key", p.key, "reason", playbackMessage(err), "err", err, "decision", "remembered")
+		}
 		s.writeStartErr(w, r, pr, err)
 		return
 	}
@@ -2506,7 +2512,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			s.log.Info("start playback failed", "key", p.key, "reason", playbackMessage(err), "err", err)
+			if core.SourceRetryAt(err).IsZero() {
+				s.log.Info("start playback failed", "key", p.key, "reason", playbackMessage(err), "err", err)
+			}
 			s.writeStartErr(w, r, pr, err)
 			return
 		}
@@ -3997,7 +4005,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			s.log.Info("direct play failed", "key", key, "reason", playbackMessage(err), "err", err)
+			if core.SourceRetryAt(err).IsZero() {
+				s.log.Info("direct play failed", "key", key, "reason", playbackMessage(err), "err", err)
+			}
 			s.writePartErr(w, r, pr, err)
 			return
 		}
@@ -4116,7 +4126,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 // Part acquisition failures distinguish an absent provider file from a failed
 // upstream transport; the conversion start routes retain their own contract.
 func (s *Server) writePartErr(w http.ResponseWriter, r *http.Request, pr *Request, err error) {
-	if errors.Is(err, frontend.ErrVersionUnavailable) || errors.Is(err, frontend.ErrNotFound) || errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrUnauthorized) || errors.Is(err, frontend.ErrStreamLimit) || errors.Is(err, frontend.ErrPrepareSlow) || errors.Is(err, frontend.ErrPreparing) || errors.Is(err, frontend.ErrDownloadQueued) || errors.Is(err, frontend.ErrJobsBusy) || errors.Is(err, frontend.ErrArchiveUnstreamable) || errors.As(err, new(*frontend.IndexersPausedError)) {
+	if !core.SourceRetryAt(err).IsZero() || errors.Is(err, frontend.ErrVersionUnavailable) || errors.Is(err, frontend.ErrNotFound) || errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrUnauthorized) || errors.Is(err, frontend.ErrStreamLimit) || errors.Is(err, frontend.ErrPrepareSlow) || errors.Is(err, frontend.ErrPreparing) || errors.Is(err, frontend.ErrDownloadQueued) || errors.Is(err, frontend.ErrJobsBusy) || errors.Is(err, frontend.ErrArchiveUnstreamable) || errors.As(err, new(*frontend.IndexersPausedError)) {
 		s.writeStartErr(w, r, pr, err)
 		return
 	}

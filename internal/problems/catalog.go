@@ -160,6 +160,7 @@ var (
 	recordedHeadline        = def("recorded.headline", "You recorded a problem")
 	recordedOn              = def("recorded.headline_device", "You recorded a problem on {name}")
 	serverErrorSummary      = defN("server.error.summary", "Ether logged this error {count} time: {message}", "Ether logged this error {count} times: {message}")
+	rateLimitSummary        = def("source.rate_limit.summary", "{name} asked Ether to slow down. Ether will try this account again at {time}.")
 	throttledSummary        = defN("provider.throttled.summary", "{name} refused requests because too many arrived too quickly, so {count} Play couldn't start.", "{name} refused requests because too many arrived too quickly, so {count} Plays couldn't start.")
 	rejectedSummary         = defN("playback.releases_rejected.summary", "Ether found versions of {name}, but none of them matched, so {count} Play couldn't start.", "Ether found versions of {name}, but none of them matched, so {count} Plays couldn't start.")
 	genericHeadline         = def("generic.headline", "Something needs attention")
@@ -353,7 +354,7 @@ var catalog = map[string]spec{
 	},
 	TypeIndexerRateLimited: {severity: Info, quiet: 6 * time.Hour,
 		headline:    fixed(def("indexer.rate_limited.headline", "{name} keeps asking Ether to slow down")),
-		summary:     fixed(def("indexer.rate_limited.summary", "{name} refused requests because too many arrived too quickly.")),
+		summary:     withFact(rateLimitSummary, def("indexer.rate_limited.summary", "{name} refused requests because too many arrived too quickly."), "time", "retryTime"),
 		alreadyDone: []template{def("indexer.rate_limited.done.waited", "Waited before asking again")},
 		fixes:       []fixSpec{link(fixIndexerUsage, "/sources/usage")},
 	},
@@ -592,8 +593,13 @@ var catalog = map[string]spec{
 		fixes:       []fixSpec{link(def("server.error.fix.logs", "Open the logs"), "/problems/logs")},
 	},
 	TypeProviderThrottled: {severity: Warning, quiet: 6 * time.Hour,
-		headline:    fixed(def("provider.throttled.headline", "{name} asked Ether to slow down")),
-		summary:     counted(throttledSummary, plays),
+		headline: fixed(def("provider.throttled.headline", "{name} asked Ether to slow down")),
+		summary: func(r *record) text {
+			if at := r.Facts["retryTime"]; at != "" {
+				return rateLimitSummary.with("name", r.Subject.Name, "time", at)
+			}
+			return counted(throttledSummary, plays)(r)
+		},
 		alreadyDone: []template{def("provider.throttled.done.waited", "Waited before asking again"), doneOtherProviders},
 		fixes:       []fixSpec{link(fixDebridSettings, "/sources/debrid")},
 	},

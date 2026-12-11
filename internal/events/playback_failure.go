@@ -15,6 +15,7 @@ import (
 // ReportablePlaybackFailure excludes background work and intermediate retry responses.
 func ReportablePlaybackFailure(ctx context.Context, caps core.ClientCaps, err error) bool {
 	return err != nil && !caps.NoPlaybackTelemetry && !core.IsBackgroundAnalysis(ctx) && !core.IsPlaybackProbe(ctx) &&
+		core.SourceRetryAt(err).IsZero() &&
 		!errors.Is(err, context.Canceled) &&
 		!errors.Is(err, core.ErrPrepareSlow) && !errors.Is(err, core.ErrPreparing) &&
 		!errors.Is(err, core.ErrDownloadQueued) && !errors.Is(err, core.ErrJobsBusy)

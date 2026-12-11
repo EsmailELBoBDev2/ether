@@ -183,6 +183,7 @@ export interface FakeOptions {
   hostedHealth?: boolean;
   /** Starts with no problems (the "All healthy" state). */
   problemsEmpty?: boolean;
+  sourceCooldown?: boolean;
   problemsConsolidated?: boolean;
 }
 
@@ -1101,7 +1102,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const releaseConsole = createReleaseConsoleMock(catalog);
   const trash = createTrashMock();
   const maintenance = createMaintenance(opts.hostedHealth);
-  const experience = createExperienceMock(undefined, releaseConsole.samplePlay());
+  const experience = createExperienceMock(undefined, releaseConsole.samplePlay(), opts.sourceCooldown);
   const sites = createSitesMock();
   const cacheMock = createCacheMock(opts.cacheRestart, (key) => byKey.get(String(key))?.title);
   const liveTV = createLiveTVMock(catalog, opts.liveTVEmpty);
@@ -1114,6 +1115,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   });
   const problemsMock = createProblemsMock({
     empty: opts.problemsEmpty,
+    sourceCooldown: opts.sourceCooldown,
     consolidated: opts.problemsConsolidated,
   });
   const qualityMock = createQualityMock();

@@ -561,6 +561,12 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	continuing := false
 	var continuation *core.ValidationContinuation
 	var verifiedAlternates map[string][]byte
+	var cooldown core.EarliestSourceCooldown
+	openFailuresSettled := true
+	noteOpenCooldown := func(err error) {
+		cooldown.Add(err)
+		openFailuresSettled = openFailuresSettled && settledCooldownCandidate(err)
+	}
 	for attempt := 0; (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
 		if capFallbackAttempted {
 			alternates = slices.DeleteFunc(slices.Clone(alternates), func(alt core.Release) bool {
@@ -603,6 +609,10 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			}
 			out := m.raceInitialAlternates(alternateCtx, s, profile, tried, audioRejected, alternates, fallback, failoverRaceWidth, maxBudget)
 			tried = append(tried, out.failed...)
+			if out.cooldown != nil {
+				cooldown.Add(out.cooldown)
+			}
+			openFailuresSettled = openFailuresSettled && !out.unsettled
 			if isSlot && s.offer.Release.ID == "" {
 				reason := "failed to open during picked version failover"
 				if out.lastErr != nil {
@@ -730,6 +740,16 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					Message: "Release search failed",
 					Detail:  OwnerError(err),
 				})
+				var exhausted *core.PlaybackCooldownError
+				if errors.As(err, &exhausted) && openFailuresSettled {
+					cooldown.Add(exhausted)
+					return nil, cooldown.Failure()
+				}
+				if openFailuresSettled && (errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNoSources) || errors.Is(err, core.ErrNotCached)) {
+					if cooled := cooldown.Failure(); cooled != nil {
+						return nil, cooled
+					}
+				}
 				if s.exact && !core.DiscNavigation(ctx) && errors.Is(err, core.ErrNotCached) && !errors.Is(err, core.ErrDownloadQueued) &&
 					!errors.Is(err, core.ErrDownloadRefused) && !errors.Is(err, core.ErrDownloadLimit) {
 					return nil, &core.PickedVersionError{Uncached: true}
@@ -1019,6 +1039,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			}
 		}
 		lastErr = err
+		noteOpenCooldown(err)
 		if !settledOpenFailure(err) {
 			searchIncomplete = true
 		}
@@ -1038,6 +1059,9 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			attempt--
 		}
 		if s.exact && !s.offer.SameTier {
+			if cooled := cooldown.Failure(); cooled != nil && openFailuresSettled {
+				return nil, cooled
+			}
 			if errors.Is(err, frontend.ErrTrackSourceUnavailable) || errors.Is(err, core.ErrDownloadQueued) ||
 				errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrDownloadLimit) || errors.Is(err, core.ErrDownloadRefused) ||
 				errors.Is(err, core.ErrReleaseIdentity) {
@@ -1055,11 +1079,13 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, &core.PickedVersionError{})
 		}
 		allUncached = allUncached && errors.Is(err, core.ErrNotCached)
-		m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
-		if isSlot && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
+		if core.SourceRetryAt(err).IsZero() {
+			m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
+		}
+		if core.SourceRetryAt(err).IsZero() && isSlot && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
 			m.noteStaleRelease(s.ident.key, res.Release.ID, s.title, "", err.Error())
 		}
-		if !pinned {
+		if !pinned && core.SourceRetryAt(err).IsZero() {
 			m.notePreferredOpenFailure(ctx, s, res.PreferenceUsed, res.Release.ID, err)
 		}
 		tried = append(tried, res.Release.ID)
@@ -1167,9 +1193,16 @@ func settledOpenFailure(err error) bool {
 // problem) or every release uncached on the debrid accounts. Other release
 // errors stay text only, so release-level sentinels (ErrNotFound and the
 // like) cannot change how the failure is reported to the client.
+func settledCooldownCandidate(err error) bool {
+	return !core.SourceRetryAt(err).IsZero() || errors.Is(err, core.ErrNotCached) ||
+		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrWrongContent)
+}
+
 func releasesFailed(n int, lastErr error, allUncached bool) error {
 	var reqLang *core.RequiredAudioLanguageError
 	switch {
+	case !core.SourceRetryAt(lastErr).IsZero():
+		return fmt.Errorf("%d releases failed: %w", n, lastErr)
 	case errors.Is(lastErr, core.ErrVideoTranscodingDisabled):
 		return fmt.Errorf("%d releases failed: %w", n, lastErr)
 	case errors.As(lastErr, &reqLang):
@@ -1321,11 +1354,15 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				}
 				if ctx.Err() != nil {
 					if errors.Is(ctx.Err(), context.DeadlineExceeded) && m.ctx.Err() == nil {
-						m.log.Warn("alternate nzb fetch failed", "session", s.id, "release", alt.Name, "err", err)
+						if core.SourceRetryAt(err).IsZero() {
+							m.log.Warn("alternate nzb fetch failed", "session", s.id, "release", alt.Name, "err", err)
+						}
 					}
 					return nil, ctx.Err()
 				}
-				m.log.Warn("alternate nzb fetch failed", "session", s.id, "release", alt.Name, "err", err)
+				if core.SourceRetryAt(err).IsZero() {
+					m.log.Warn("alternate nzb fetch failed", "session", s.id, "release", alt.Name, "err", err)
+				}
 				m.recordTimeline(s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "warn",

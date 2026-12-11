@@ -994,13 +994,41 @@ function consolidatedFixture(f: Fixture): Fixture {
   };
 }
 
-export function createProblemsMock(opts: { empty?: boolean; consolidated?: boolean } = {}) {
+const sourceCooldownFixture: Fixture = {
+  id: "prb_source_cooldown",
+  type: "provider.throttled",
+  severity: "warning",
+  status: "open",
+  headline: "TorBox asked Ether to slow down",
+  headlineKey: "problems.provider.throttled.headline",
+  headlineParams: { name: "TorBox" },
+  subject: { kind: "provider", id: "torbox", name: "TorBox" },
+  occurrences: 1,
+  firstAgo: MIN,
+  lastAgo: MIN,
+  summary: "TorBox asked Ether to slow down. Ether will try this account again at 16:42.",
+  summaryKey: "problems.source.rate_limit.summary",
+  summaryParams: { name: "TorBox", time: "16:42" },
+  alreadyDone: [
+    { label: "Waited before asking again", labelKey: "problems.provider.throttled.done.waited" },
+  ],
+  fixes: [],
+  affectedDetail: { viewers: [], devices: [], titles: [] },
+  timeline: [
+    { ago: MIN, kind: "occurrence", text: "TorBox asked Ether to slow down until 16:42" },
+  ],
+};
+
+export function createProblemsMock(
+  opts: { empty?: boolean; consolidated?: boolean; sourceCooldown?: boolean } = {},
+) {
   const now = Date.now();
   const problems = new Map<string, Problem>();
   // Short references number problems by when they first happened.
-  const byAge = [...FIXTURES].sort((a, b) => b.firstAgo - a.firstAgo);
+  const fixtures = opts.sourceCooldown ? [...FIXTURES, sourceCooldownFixture] : FIXTURES;
+  const byAge = [...fixtures].sort((a, b) => b.firstAgo - a.firstAgo);
   if (!opts.empty)
-    for (const f of FIXTURES)
+    for (const f of fixtures)
       problems.set(
         f.id,
         materialize(

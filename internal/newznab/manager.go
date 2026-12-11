@@ -390,7 +390,7 @@ func (f fleetSearchFailures) err() error {
 		}
 		budget := core.PublicIndexerBudget(errors.Join(f.budgetCauses...))
 		if earliest != nil {
-			return &core.SourceCooldownError{Account: earliest.Account, Until: earliest.Until, Cause: budget}
+			return &core.PlaybackCooldownError{SourceCooldownError: &core.SourceCooldownError{Account: earliest.Account, Until: earliest.Until, Cause: budget}}
 		}
 		return budget
 	case f.firstNonBudgetErr != nil:

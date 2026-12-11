@@ -34,3 +34,45 @@ func SourceRetryAt(err error) time.Time {
 		return time.Time{}
 	}
 }
+
+// PlaybackCooldownError means source selection exhausted the usable choices
+// and at least one will become eligible when its account cooldown expires.
+type PlaybackCooldownError struct {
+	*SourceCooldownError
+}
+
+// EarliestSourceCooldown retains only one deadline and a safe account label.
+// It does not keep the failed release, transport or response attached.
+type EarliestSourceCooldown struct {
+	first *SourceCooldownError
+}
+
+func (c *EarliestSourceCooldown) Add(err error) {
+	switch e := err.(type) {
+	case *PlaybackCooldownError:
+		c.Add(e.SourceCooldownError)
+	case *SourceCooldownError:
+		c.add(e.Account, e.Until)
+	case *DebridThrottleError:
+		c.add(e.Provider, e.Until)
+	case interface{ Unwrap() error }:
+		c.Add(e.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, err := range e.Unwrap() {
+			c.Add(err)
+		}
+	}
+}
+
+func (c *EarliestSourceCooldown) add(account string, until time.Time) {
+	if !until.IsZero() && (c.first == nil || until.Before(c.first.Until)) {
+		c.first = &SourceCooldownError{Account: account, Until: until, Cause: ErrSourceUnavailable}
+	}
+}
+
+func (c *EarliestSourceCooldown) Failure() *PlaybackCooldownError {
+	if c.first == nil {
+		return nil
+	}
+	return &PlaybackCooldownError{c.first}
+}

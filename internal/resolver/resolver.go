@@ -2484,6 +2484,18 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// Provider pacing is temporary and must not become an uncached or
 	// unavailable title. Other providers and rescue candidates can still win.
 	all := concat(lead, primary, rescuePrimary, downgrades)
+	var cooldown core.EarliestSourceCooldown
+	allSettled := len(all) > 0 && ctx.Err() == nil && !rescueSkipped
+	for _, c := range all {
+		failure := trace.Candidates[c.trace].err
+		cooldown.Add(failure)
+		allSettled = allSettled && (permanentFailure(failure) || errors.Is(failure, core.ErrNotCached) || !core.SourceRetryAt(failure).IsZero())
+	}
+	cooldown.Add(searchErr)
+	if failure := cooldown.Failure(); failure != nil && allSettled && (!coverage.Incomplete() || !core.SourceRetryAt(searchErr).IsZero()) {
+		trace.Err = failure.Error()
+		return nil, failure
+	}
 	for _, c := range all {
 		if err := trace.Candidates[c.trace].err; errors.Is(err, core.ErrDebridThrottled) || errors.Is(err, releasehealth.ErrBlocked) {
 			trace.Err = err.Error()

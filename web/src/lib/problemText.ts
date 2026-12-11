@@ -183,6 +183,8 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.provider.saturated.headline": (p) => t("{name} ran out of connections", p),
   "problems.provider.saturated.summary": (p) => t("Every connection your {name} plan allows ({max}) was busy, so some video had to wait.", p),
   "problems.provider.saturated.summary_no_max": (p) => t("Every connection your {name} plan allows was busy, so some video had to wait.", p),
+  "problems.source.rate_limit.summary": (p) =>
+    t("{name} asked Ether to slow down. Ether will try this account again at {time}.", p),
   "problems.provider.throttled.done.waited": (p) => t("Waited before asking again", p),
   "problems.provider.throttled.headline": (p) => t("{name} asked Ether to slow down", p),
   "problems.provider.throttled.summary": (p) =>

@@ -24,7 +24,7 @@ func (m *Manager) ActiveMediaSessions() []*core.PlaySession {
 	out := make([]*core.PlaySession, 0, len(hls)+len(progressive))
 	for _, s := range hls {
 		last := s.LastMediaAccess()
-		if s.stoppedAt.Load() != 0 || s.pausedAt.Load() != 0 ||
+		if s.resumeChild || s.stoppedAt.Load() != 0 || s.pausedAt.Load() != 0 ||
 			!recentMedia(last, now, core.PlayingEvidenceWindowHLS) {
 			continue
 		}

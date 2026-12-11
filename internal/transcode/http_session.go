@@ -563,8 +563,10 @@ func (s *httpSession) serveAudioSpool(w http.ResponseWriter, r *http.Request) bo
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Accept-Ranges", "bytes")
-		s.delivered.Store(true)
-		s.touchMediaAccess()
+		if r.Method == http.MethodGet {
+			s.delivered.Store(true)
+			s.touchMediaAccess()
+		}
 		http.ServeContent(w, r, "", time.Time{}, f)
 		return true
 	}

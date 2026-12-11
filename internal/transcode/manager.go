@@ -1858,7 +1858,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if len(warmAt) > 0 {
 		startSeg = warmAt[0]
 		s.lastReq = startSeg
-		s.speculative = true
+		s.speculative, s.resumeChild = true, true
 	}
 	s.startupSegment = startSeg
 	s.mu.Lock()

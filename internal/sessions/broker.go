@@ -1757,6 +1757,19 @@ func (b *Broker) PlayIDFor(id string) string {
 	}
 	return ""
 }
+
+// EncoderPlayback returns the viewer and device behind a bound encoder.
+func (b *Broker) EncoderPlayback(id string) *core.PlaySession {
+	binding, ok := b.bindings.Get(id)
+	if !ok || binding.PlayID == "" {
+		return nil
+	}
+	return &core.PlaySession{
+		ID: binding.PlayID, UserID: binding.UserID, ClientID: binding.ClientID,
+		Key: binding.Key, Client: binding.Caps,
+	}
+}
+
 func (b *Broker) TranscodeFor(_ context.Context, id string) (core.HLSSession, bool) {
 	// Neutral frontends use the public session ID, which is also the encoder
 	// ID. Do not interpret it as a playback source ID: those are distinct.

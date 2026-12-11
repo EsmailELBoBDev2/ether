@@ -91,8 +91,10 @@ func (p ownerPlayback) localSessions() []*core.PlaySession {
 		rows = append(rows, s)
 	}
 	encoderOwner := make(map[string]string)
+	liveIDs := make(map[string]bool, len(live))
 	for _, s := range live {
 		add(s)
+		liveIDs[s.ID] = true
 		for _, id := range s.DeliveryEncoderIDs {
 			encoderOwner[id] = s.ID
 		}
@@ -112,15 +114,14 @@ func (p ownerPlayback) localSessions() []*core.PlaySession {
 			snapshots = backend.Sessions()
 		}
 		for _, s := range snapshots {
-			if s != nil && s.PlaybackGroup != "" && s.PlaybackGroup != s.ID {
-				if i, ok := seen[s.PlaybackGroup]; ok {
-					if core.SessionActiveStream(s) && !core.SessionActiveStream(rows[i]) {
-						row := *rows[i]
-						row.Liveness = core.SessionLivenessPlaying
-						rows[i] = &row
-					}
-					continue
+			if s != nil && liveIDs[s.PlaybackGroup] {
+				i := seen[s.PlaybackGroup]
+				if core.SessionActiveStream(s) && !liveProgrammeSource(s) && !core.SessionActiveStream(rows[i]) {
+					row := *rows[i]
+					row.Liveness = core.SessionLivenessPlaying
+					rows[i] = &row
 				}
+				continue
 			}
 			add(s)
 		}
@@ -131,8 +132,10 @@ func (p ownerPlayback) localSessions() []*core.PlaySession {
 			if ownerID := encoderOwner[id]; ownerID != "" {
 				id = ownerID
 			} else if f := p.app.frontends; f != nil && f.broker != nil {
-				if sourceID := f.broker.PlayIDFor(id); sourceID != "" {
-					id = sourceID
+				if source := f.broker.EncoderPlayback(id); source != nil {
+					id = source.ID
+					enc.ID, enc.UserID, enc.ClientID = id, source.UserID, source.ClientID
+					enc.Key, enc.Client = source.Key, source.Client
 				}
 			}
 			if i, ok := seen[id]; ok {

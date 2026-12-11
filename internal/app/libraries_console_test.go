@@ -189,7 +189,7 @@ func TestLibrariesConsoleCollectionSource(t *testing.T) {
 }
 
 func TestLibrariesConsolePluginCollectionSource(t *testing.T) {
-	a := setupTestApp(t, true)
+	a := setupTestAppWith(t, true, Options{fixtureDisablePluginWriteChunkBudget: true})
 	ctx := t.Context()
 	decl := plugins.MediaKindMeta{
 		Key: "book", Label: "Books", Media: "book",
@@ -494,7 +494,7 @@ func (f *fakeBookMatchRuntime) Call(_ context.Context, req plugins.Request) (plu
 func (f *fakeBookMatchRuntime) Close() error { return nil }
 
 func TestLibrariesConsoleBookMatchRunsResolverAndFeedsMatcher(t *testing.T) {
-	a := setupTestApp(t, true)
+	a := setupTestAppWith(t, true, Options{fixtureDisablePluginWriteChunkBudget: true})
 	ctx := context.Background()
 	rt := &fakeBookMatchRuntime{}
 	a.pluginsRT.mgr.RegisterRuntime("hosted", func(plugins.Installed) (plugins.Runtime, error) {

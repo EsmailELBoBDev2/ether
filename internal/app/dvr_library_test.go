@@ -108,7 +108,7 @@ func TestDVRLibraryItems(t *testing.T) {
 }
 
 func TestPlexPlayQueueForDVRRecording(t *testing.T) {
-	a := setupTestAppOwner(t)
+	a := setupTestAppOwnerWith(t, Options{fixtureDisablePluginWriteChunkBudget: true})
 	ctx := t.Context()
 	root := t.TempDir()
 	path := filepath.Join(root, "recording.ts")

@@ -178,6 +178,10 @@ jobs:
             shard: livetv
           - os: ubuntu-latest
             shard: rest
+          - os: ubuntu-latest
+            shard: rest-p
+          - os: ubuntu-latest
+            shard: rest-n-z
           - os: windows-latest
             shard: app-transcode-playback
           - os: windows-latest
@@ -293,14 +297,6 @@ jobs:
         if: matrix.shard == 'rest' || matrix.shard == 'all'
         env:
           CGO_ENABLED: "0"
-        run: go build ./...
-      - name: Build Windows ARM64 with portable yEnc fallback
-        if: runner.os == 'Linux' && matrix.shard == 'rest'
-        env:
-          CGO_ENABLED: "0"
-          GOEXPERIMENT: simd
-          GOOS: windows
-          GOARCH: arm64
         run: go build ./...
       - name: Test yEnc portable SWAR fallback
         if: matrix.shard == 'rest' || matrix.shard == 'all'
@@ -425,9 +421,17 @@ jobs:
               # Its broadcast tests run real ffmpeg; under -race the package alone takes ~17 minutes.
               go test -race -timeout 35m ./internal/livetv/...
               ;;
-            rest)
+            rest|rest-p|rest-n-z)
+              # Run 48727540558 spent nearly 33 minutes testing these
+              # packages. The internal/p* group alone accounted for over
+              # a third of the summed package times.
               # shellcheck disable=SC2016 # $ is a regex anchor
-              pkgs=$(go list ./... | grep -vE '/internal/(app|transcode|playback|usenet|plex|frontends|catalog|resolver|debrid|livetv)($|/)')
+              pkgs=$(go list ./... | grep -vE '/ether/internal/(app|transcode|playback|usenet|plex|frontends|catalog|resolver|debrid|livetv)($|/)')
+              case "$SHARD" in
+                rest)      pkgs=$(printf '%s\n' "$pkgs" | grep -vE '/ether/internal/[n-z]') ;;
+                rest-p)    pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/p') ;;
+                rest-n-z)  pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[noq-z]') ;;
+              esac
               # shellcheck disable=SC2086 # one argument per package
               go test -race -timeout 20m $pkgs
               ;;
@@ -489,11 +493,31 @@ jobs:
         # Same per-package budget as the Windows shards: internal/app alone
         # runs close to go test's 10m default on hosted macOS runners.
         run: go test -timeout 25m ./...
-      - name: Cross-compile matrix
-        if: runner.os == 'Linux' && matrix.shard == 'rest'
-        shell: bash
+
+  cross-compile:
+    name: Cross-compile Go
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+      GOEXPERIMENT: simd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build Windows ARM64 with portable yEnc fallback
         env:
-          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: arm64
+        run: go build ./...
+      - name: Cross-compile matrix
+        shell: bash
         run: |
           # shellcheck disable=SC2016 # the bash -c script expands its own variables
           printf '%s\n' linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 | \
@@ -753,7 +777,7 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [changes, lint, sdk, go, postgres, vulnerabilities, performance, web, packaging]
+    needs: [changes, lint, sdk, go, cross-compile, postgres, vulnerabilities, performance, web, packaging]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

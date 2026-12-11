@@ -42,7 +42,7 @@ func TestCatalogueSourcesMultiKindContentIntegrationPerKindCountsAndLibraries(t 
 	mgr.RegisterRuntime("hosted", func(plugins.Installed) (plugins.Runtime, error) {
 		return nil, nil
 	})
-	items, err := pluginitems.New(ctx, db, pluginitems.Options{Logger: log})
+	items, err := pluginitems.New(ctx, db, pluginitems.Options{Logger: log, DisableWriteChunkBudget: true})
 	if err != nil {
 		t.Fatal(err)
 	}

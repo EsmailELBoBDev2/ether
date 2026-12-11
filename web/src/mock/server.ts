@@ -1559,19 +1559,23 @@ export function createFakeServer(opts: FakeOptions = {}) {
   }
 
   const levels = ["debug", "info", "info", "info", "warn", "error"];
+  const logExamples = [
+    { category: "server", component: "ether", message: "server status checked" },
+    { category: "apps", component: "plex", message: "served hubs" },
+    { category: "library", component: "metadata", message: "library details refreshed" },
+    { category: "playback", component: "stream", message: "stream started" },
+    { category: "sources", component: "resolver", message: "indexer budget low" },
+    { category: "playback", component: "stream", message: "segment fetch failed" },
+  ];
   for (let i = 0; i < 80; i++) {
-    const lvl = levels[i % levels.length] as string;
+    const example = logExamples[i % logExamples.length]!;
     state.logs.push({
       id: i + 1,
       time: new Date(Date.now() - (80 - i) * 45000).toISOString(),
-      level: lvl.toUpperCase(),
-      message:
-        lvl === "error"
-          ? "segment fetch failed"
-          : lvl === "warn"
-            ? "indexer budget low"
-            : "served hubs",
-      attrs: { component: i % 2 ? "plex" : "resolver", user: "owner" },
+      level: levels[i % levels.length]!.toUpperCase(),
+      category: example.category,
+      message: example.message,
+      attrs: { component: example.component, user: "owner" },
     });
   }
 
@@ -7387,15 +7391,31 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "GET /logs": {
         const lvl = q.get("level") ?? "";
         const order = ["debug", "info", "warn", "error"];
-        const needle = (q.get("q") ?? "").toLowerCase();
+        const needle = (q.get("q") ?? "").trim().toLowerCase();
+        const values = (key: string) =>
+          q.getAll(key).flatMap((value) =>
+            value
+              .split(",")
+              .map((part) => part.trim())
+              .filter(Boolean),
+          );
+        const categories = values("category").map((value) => value.toLowerCase());
+        const components = values("component");
         const entries = state.logs.filter(
           (e) =>
             (!lvl || order.indexOf(e.level.toLowerCase()) >= order.indexOf(lvl)) &&
-            (!needle || e.message.toLowerCase().includes(needle)),
+            (!categories.length || categories.includes(e.category ?? "")) &&
+            (!components.length || components.includes(e.attrs?.component ?? "")) &&
+            (!needle ||
+              e.message.toLowerCase().includes(needle) ||
+              Object.entries(e.attrs ?? {}).some(([key, value]) =>
+                `${key}=${value}`.toLowerCase().includes(needle),
+              )),
         );
         return json({
           entries: entries.slice(-Number(q.get("limit") ?? 500)),
           total: state.logs.length,
+          components: [...new Set(state.logs.flatMap((e) => e.attrs?.component || []))].sort(),
         });
       }
       case "DELETE /logs":

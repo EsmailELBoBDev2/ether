@@ -1024,6 +1024,7 @@ export interface TestResult {
   durationMs: number;
 }
 export interface LogEntry {
+  category?: string;
   id: number;
   time: string;
   level: string;

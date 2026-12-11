@@ -98,7 +98,7 @@ func mbIsBookItem(t frontend.Title) bool {
 // a Video MediaType) must not be stamped on it.
 func mbDeclaredNonVideo(t frontend.Title) bool {
 	switch t.MBItemType {
-	case "", "Movie", "Series", "Season", "Episode", "Video":
+	case "", "Movie", "Series", "Season", "Episode", "Video", "MusicVideo":
 		return false
 	}
 	return true
@@ -111,7 +111,7 @@ func mbIsFolder(t frontend.Title) bool {
 	switch t.MBItemType {
 	case "Series", "Season", "Folder", "MusicArtist", "MusicAlbum", "PhotoAlbum":
 		return true
-	case "Movie", "Episode", "Video", "Audio", "AudioBook", "Book", "Photo":
+	case "Movie", "Episode", "Video", "MusicVideo", "Audio", "AudioBook", "Book", "Photo":
 		return false
 	}
 	return t.Type == "show" || t.Type == "season" || t.Type == "boxset"
@@ -122,7 +122,7 @@ func mbIsFolder(t frontend.Title) bool {
 // movie/episode/video leaves that carry video playback. Containers carry none.
 func mbMediaType(t frontend.Title) (string, bool) {
 	switch t.MBItemType {
-	case "Video":
+	case "Video", "MusicVideo":
 		return "Video", true
 	case "Audio", "AudioBook":
 		return "Audio", true
@@ -215,7 +215,7 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 		m["MediaType"] = mediaType
 	}
 	attachParentIdentity(m, t)
-	if kind == "MusicAlbum" || kind == "Audio" {
+	if kind == "MusicAlbum" || kind == "Audio" || kind == "MusicVideo" {
 		attachMusicArtistCredits(m, t)
 	}
 	if (t.Key.IsPluginKey() || t.Key.IsLocalPersonalKey()) && t.ParentKey == 0 && t.LibraryID > 0 {

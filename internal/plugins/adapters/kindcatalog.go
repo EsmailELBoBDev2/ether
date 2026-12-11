@@ -3389,7 +3389,7 @@ func levelMatchesTypeName(lv plugins.KindLevel, idx int, decl plugins.MediaKindM
 			return false
 		}
 	}
-	if strings.EqualFold(name, string(projected.Type)) || strings.EqualFold(name, projected.MBItemType) {
+	if strings.EqualFold(name, string(projected.Type)) || frontend.MatchesPluginMBType(name, projected.MBItemType) {
 		return true
 	}
 	if lv.Role != "" && strings.EqualFold(name, lv.Role) {

@@ -192,7 +192,7 @@ func TestBranchingLevelsVideoChildrenTabsAndPlayback(t *testing.T) {
 	}
 
 	con1 := concertsPage.Items[0]
-	if con1.Type != core.TypeMovie || con1.MediaClass != core.MediaClassVideo || con1.MediaRole != "concert" || con1.MBItemType != "Video" {
+	if con1.Type != core.TypeMovie || con1.MediaClass != core.MediaClassVideo || con1.MediaRole != "concert" || con1.MBItemType != "MusicVideo" {
 		t.Fatalf("concert title = %+v, want movie/video/concert/Video", con1)
 	}
 	if len(con1.MediaParents) != 1 || con1.MediaParents[0].Key != artist.Key || con1.MediaParents[0].Role != core.MediaRoleArtist {
@@ -594,7 +594,7 @@ func TestBranchingContainerDirectChildCountHydrationAndTypedChildren(t *testing.
 		t.Fatalf("Children(Video, Recursive=true) len=%d err=%v, want 2 concerts", len(videosRec.Items), err)
 	}
 	for _, it := range videosRec.Items {
-		if it.MBItemType != "Video" {
+		if it.MBItemType != "MusicVideo" {
 			t.Fatalf("Children(Video, Recursive=true) leaked %q (%q)", it.MBItemType, it.Title)
 		}
 	}

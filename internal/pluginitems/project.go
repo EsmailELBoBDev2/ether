@@ -89,8 +89,12 @@ func resolveLevelPresentation(level string, decl plugins.MediaKindMeta, present 
 	if present.MediaBrowser != nil {
 		if len(present.MediaBrowser.ItemTypes) > 0 {
 			mbItemType = present.MediaBrowser.ItemTypes[level]
-		} else if res.Effective.MediaBrowser != nil {
-			mbItemType = res.Effective.MediaBrowser.ItemTypes[level]
+		}
+		if res.Effective.MediaBrowser != nil {
+			if effective := res.Effective.MediaBrowser.ItemTypes[level]; len(present.MediaBrowser.ItemTypes) == 0 ||
+				(effective == "MusicVideo" && (mbItemType == "" || mbItemType == "Video")) {
+				mbItemType = effective
+			}
 		}
 	}
 	return class, role, mbItemType

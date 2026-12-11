@@ -954,7 +954,14 @@ func inferMediaBrowserItemTypes(class core.MediaClass, levels []KindPresentation
 	depths, isLeaf, maxDepth := levelTreeShape(levels)
 	treeHeight := maxDepth + 1
 	for i, lv := range levels {
-		if lv.Key == "" || out[lv.Key] != "" {
+		if lv.Key == "" {
+			continue
+		}
+		if class == core.MediaClassMusic && lv.Playable && lv.Media == string(core.MediaClassVideo) &&
+			(out[lv.Key] == "" || out[lv.Key] == "Video") {
+			out[lv.Key] = "MusicVideo"
+		}
+		if out[lv.Key] != "" {
 			continue
 		}
 		var role core.MediaRole

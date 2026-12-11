@@ -18,14 +18,14 @@ import (
 var allowedSiloTypes = map[string]bool{
 	"movies": true, "tvshows": true, "music": true, "audiobooks": true, "books": true, "photos": true, "homevideos": true, "mixed": true,
 	"movie": true, "series": true, "show": true,
-	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true, "Folder": true, "MusicArtist": true, "MusicAlbum": true, "Audio": true, "AudioBook": true, "Book": true, "PhotoAlbum": true, "Photo": true,
+	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true, "MusicVideo": true, "Folder": true, "MusicArtist": true, "MusicAlbum": true, "Audio": true, "AudioBook": true, "Book": true, "PhotoAlbum": true, "Photo": true,
 }
 
 // allowedMediaBrowserItemTypes is the closed set a presentation's per-level
 // MediaBrowser itemTypes may name; mirrors the manifest rule so a console
 // edit cannot store a type no client knows.
 var allowedMediaBrowserItemTypes = map[string]bool{
-	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true, "Folder": true,
+	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true, "MusicVideo": true, "Folder": true,
 	"MusicArtist": true, "MusicAlbum": true, "Audio": true, "AudioBook": true,
 	"Book": true, "PhotoAlbum": true, "Photo": true,
 }

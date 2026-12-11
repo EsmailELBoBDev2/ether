@@ -493,7 +493,7 @@ func (q ItemQuery) MatchesItemTypes(t Title) bool {
 		return false
 	}
 	for _, excluded := range q.ExcludedTypes {
-		if t.MBItemType != "" && strings.EqualFold(string(excluded), t.MBItemType) && allows(string(excluded)) {
+		if t.MBItemType != "" && MatchesPluginMBType(string(excluded), t.MBItemType) && allows(string(excluded)) {
 			return false
 		}
 	}
@@ -507,16 +507,23 @@ func (q ItemQuery) MatchesItemTypes(t Title) bool {
 	for _, want := range q.Types {
 		name := string(want)
 		if allows(name) && (t.MediaRole != "" && strings.EqualFold(name, string(t.MediaRole)) ||
-			t.MBItemType != "" && strings.EqualFold(name, t.MBItemType)) {
+			t.MBItemType != "" && MatchesPluginMBType(name, t.MBItemType)) {
 			return true
 		}
 	}
 	for _, kind := range q.UnservedTypes {
-		if allows(kind) && (strings.EqualFold(kind, string(t.Type)) || strings.EqualFold(kind, t.MBItemType)) {
+		if allows(kind) && (strings.EqualFold(kind, string(t.Type)) || MatchesPluginMBType(kind, t.MBItemType)) {
 			return true
 		}
 	}
 	return false
+}
+
+// MatchesPluginMBType keeps existing Video filters working for plugin levels
+// now published as MusicVideo.
+func MatchesPluginMBType(requested, projected string) bool {
+	return strings.EqualFold(requested, projected) ||
+		projected == "MusicVideo" && strings.EqualFold(requested, "Video")
 }
 
 type ItemQuery struct {

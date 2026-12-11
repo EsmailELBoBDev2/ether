@@ -12,6 +12,7 @@ import type {
   PluginLiveEventsOverview,
 } from "../../pages/plugins/types";
 import type { ExtendHandler } from "./index";
+import { bookSetupSteps } from "../plugin-setup";
 import { createStudioMock } from "./studio";
 
 interface PluginSummary {
@@ -1272,6 +1273,8 @@ export function createPluginsMock(): {
   let version = 1;
   const fixtures = fixturePlugins();
   const books = addonDetail("demo", "Open Library", "books.example", []);
+  books.permissions.needsFolders = true;
+  books.permissions.declared.folders = "read";
   books.manifest = {
     id: "demo",
     name: "Open Library",
@@ -1280,6 +1283,7 @@ export function createPluginsMock(): {
       protocol: 1,
       kind: "integration",
       contributes: {
+        setup: { steps: bookSetupSteps },
         mediaKinds: [
           {
             key: "book",

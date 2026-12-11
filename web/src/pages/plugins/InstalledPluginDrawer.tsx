@@ -45,6 +45,8 @@ import { PluginOverview } from "./drawer/PluginOverview";
 import { PluginSetup } from "./drawer/PluginSetup";
 import { PluginCatalogueSettings } from "./drawer/PluginCatalogueSettings";
 import { SetupWizard } from "../libraries/SetupWizard";
+import { librariesApi } from "../libraries/api";
+import { useAsync } from "../../lib/hooks";
 import { MenuItem } from "./MenuItem";
 import { openInStudio } from "./openInStudio";
 import {
@@ -88,9 +90,8 @@ export function InstalledPluginDrawer({
   onRemoved: () => void;
 }) {
   const navigate = useNavigate();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const [tab, setTab] = useState<DrawerTab>(initialTab ?? "overview");
-  const [setupWizard, setSetupWizard] = useState(false);
   const [setupFooter, setSetupFooter] = useState<HTMLDivElement | null>(null);
   const [detail, setDetail] = useState<PluginDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -105,6 +106,42 @@ export function InstalledPluginDrawer({
   const [liveFeeds, setLiveFeeds] = useState<PluginFeedOverview[] | undefined>(undefined);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { calls, reload: reloadCalls } = usePluginCalls(pluginId, logRevision);
+  const hasSetup =
+    detail?.id === pluginId && Boolean(detail?.manifest.ether?.contributes?.setup?.steps?.length);
+  const setup = useAsync(
+    (signal) =>
+      hasSetup && pluginId ? librariesApi.setup(pluginId, signal) : Promise.resolve(undefined),
+    [pluginId, hasSetup],
+  );
+  const setupPluginParam = inline ? "setupPlugin" : "plugin";
+  const setupStep = params.get(setupPluginParam) === pluginId ? params.get("setupStep") : null;
+  const setupOffer = params.get("plugin") === pluginId && params.has("setupOffer");
+  const setupPending =
+    setup.data?.pluginId === pluginId &&
+    setup.data.steps.some((step) => step.status !== "ok" && step.status !== "skipped");
+
+  function setWizardStep(step: string | null) {
+    if (!pluginId) return;
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (step !== null) {
+          next.set(setupPluginParam, pluginId);
+          next.set("setupStep", step);
+        } else {
+          next.delete("setupStep");
+          if (inline) next.delete(setupPluginParam);
+        }
+        next.delete("setupOffer");
+        return next;
+      },
+      { replace: true },
+    );
+  }
+
+  function openSetup() {
+    setWizardStep("");
+  }
 
   useEffect(
     () => setTab(initialTab ?? (params.get("tab") === "setup" ? "setup" : "overview")),
@@ -428,8 +465,18 @@ export function InstalledPluginDrawer({
   ];
   const active = tabs.some((x) => x.key === tab) ? tab : "overview";
 
-  if (setupWizard && detail)
-    return <SetupWizard pluginId={detail.id} onClose={() => setSetupWizard(false)} />;
+  if (setupStep !== null && detail?.id === pluginId && pluginId)
+    return (
+      <SetupWizard
+        pluginId={pluginId}
+        initialStep={setupStep || undefined}
+        onStep={setWizardStep}
+        onClose={() => {
+          setWizardStep(null);
+          void setup.reload();
+        }}
+      />
+    );
   const Container = inline ? IntegrationPanel : Drawer;
   return (
     <Container
@@ -653,11 +700,6 @@ export function InstalledPluginDrawer({
               })}
               action={
                 <span className="flex gap-2">
-                  {detail.manifest.ether?.contributes?.setup ? (
-                    <Button size="sm" variant="outline" onClick={() => setSetupWizard(true)}>
-                      {t("Run setup")}
-                    </Button>
-                  ) : null}
                   <Button size="sm" onClick={() => navigate("/libraries")}>
                     {t("Open Libraries")}
                   </Button>
@@ -698,6 +740,16 @@ export function InstalledPluginDrawer({
           ) : null}
           <MutationError error={mutationError} />
 
+          {active === "overview" && hasSetup ? (
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2">
+              <span className="text-sm font-medium">
+                {setupPending && !setupOffer ? t("Continue setup") : t("Plugin setup")}
+              </span>
+              <Button size="sm" variant={setupOffer ? undefined : "outline"} onClick={openSetup}>
+                {setupOffer ? t("Run setup") : t("Open")}
+              </Button>
+            </div>
+          ) : null}
           {active === "overview" ? (
             <>
               <PluginOverview
@@ -725,7 +777,7 @@ export function InstalledPluginDrawer({
             <>
               <PluginCatalogueSettings
                 pluginId={detail.id}
-                onSetup={() => setSetupWizard(true)}
+                onSetup={openSetup}
                 onSyncActivity={() => {
                   void loadDetail(detail.id, true);
                   void reloadCalls();

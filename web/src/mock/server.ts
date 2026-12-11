@@ -99,6 +99,7 @@ import { createCalendarMock } from "./calendar";
 import { createFlowsMock } from "./flows";
 import { createLiveTVMock } from "./livetv";
 import { createExtendMock } from "./extend";
+import { bookSetupSteps } from "./plugin-setup";
 import { createLocalFoldersMock } from "./localFolders";
 import { TEMPLATE_BUNDLES, TEMPLATES } from "./templates";
 import { NOT_RATED, RATING_LEVELS, canonicalRating } from "../lib/contentRatings";
@@ -1113,6 +1114,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const mdblistAccounts = new Map<number, { connected: boolean; lastSync?: string }>();
   const traktAccounts = new Map<number, Omit<TraktStatus, "configured">>();
   const extendMock = createExtendMock();
+  const bookSetupStatus = new Map<
+    string,
+    { status: "ok" | "failed" | "skipped"; detail?: string }
+  >();
+  const bookScanJob = "/ether/job/scan-books";
+  let bookScanState: "running" | "done" | "cancelled" | undefined;
   /** The one indexer search order (internal/app/indexer_order.go). */
   const indexerOrder = (): IndexerOrder => {
     const placed = new Map((state.config.pluginIndexers ?? []).map((p) => [p.plugin, p.priority]));
@@ -3594,12 +3601,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ],
         });
       }
+      const steps =
+        seg[1] === "demo"
+          ? bookSetupSteps.map((step) => ({
+              status: "pending",
+              ...step,
+              ...bookSetupStatus.get(step.key),
+            }))
+          : [];
       if (method === "GET" || (method === "POST" && seg[2] === "ensure"))
         return json({
           pluginId: seg[1],
           pluginName: "Demo books",
-          steps: [],
-          blockers: [],
+          steps,
+          blockers: steps
+            .filter((step) => step.required && step.status !== "ok" && step.status !== "skipped")
+            .map((step) => step.key),
           settings: {},
           schema: {},
           kinds: mockLibs
@@ -3609,6 +3626,26 @@ export function createFakeServer(opts: FakeOptions = {}) {
           libraries: mockLibs.filter((l) => l.pluginId === seg[1]),
         });
       if (seg[2] === "settings") return json({ fieldErrors: null });
+      if (seg[1] === "demo" && seg[2] && method === "POST") {
+        if (seg[3] === "action" && seg[2] === "scan") {
+          const detail = "The scan has started.";
+          bookScanState = "running";
+          bookSetupStatus.set(seg[2], { status: "ok", detail });
+          return json({ detail, job: bookScanJob });
+        }
+        if (seg[3] === "skip") bookSetupStatus.set(seg[2], { status: "skipped" });
+        if (seg[3] === "test") {
+          const ok = seg[2] !== "first-book";
+          const detail =
+            seg[2] === "first-book"
+              ? "No book has been opened yet."
+              : seg[2] === "sources"
+                ? "Your sources are ready."
+                : undefined;
+          bookSetupStatus.set(seg[2], { status: ok ? "ok" : "failed", detail });
+          return json({ ok, detail });
+        }
+      }
       return json({ ok: true });
     }
     if (seg[1] === "child-setup" && method === "GET") {
@@ -4943,6 +4980,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (method === "GET" && seg.length === appsOffset + 1)
         return json(Object.keys(adapters).length ? { apps: enabled, adapters } : { apps: enabled });
       const surface = seg[appsOffset + 1] ? decodeURIComponent(seg[appsOffset + 1]!) : undefined;
+      if (method === "POST" && surface === "plugin:demo:opds")
+        return json({ url: "http://ether.local/books", token: "mock-grant" });
       if (method === "POST" && surface && enabled.includes(surface)) {
         const qr =
           "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
@@ -5017,6 +5056,19 @@ export function createFakeServer(opts: FakeOptions = {}) {
     const site = sites.handle(method, seg, body, state.config);
     if (site) return json(site.body, site.status);
 
+    if (seg[0] === "plugins" && seg[1] === "demo" && seg[2] === "jobs" && bookScanState) {
+      if (method === "POST" && seg[3] === "cancel") {
+        bookScanState = "cancelled";
+        return json({ ok: true });
+      }
+      if (method === "GET") {
+        const current = bookScanState;
+        if (current === "running") bookScanState = "done";
+        return json([
+          { path: bookScanJob, label: "Scan books", state: current, progress: "24 books found" },
+        ]);
+      }
+    }
     const ext = await extendMock.handle(method, seg, q, body);
     if (ext) return ext;
 

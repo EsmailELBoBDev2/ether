@@ -56,9 +56,11 @@ export default function Plugins() {
   const [open, setOpenState] = useState<string | null>(() => params.get("plugin"));
   const setOpen = (id: string | null) => {
     setOpenState(id);
-    if (!id && params.has("plugin")) {
+    if (!id && (params.has("plugin") || params.has("setupStep") || params.has("setupOffer"))) {
       const next = new URLSearchParams(params);
       next.delete("plugin");
+      next.delete("setupStep");
+      next.delete("setupOffer");
       setParams(next, { replace: true });
     }
   };
@@ -126,7 +128,7 @@ export default function Plugins() {
     setInstallUrl(null);
     await load(true);
     invalidateRegistry();
-    if (active !== "installed") navigate("/plugins/installed");
+    navigate(`/plugins/installed?${new URLSearchParams({ plugin: id, setupOffer: "1" })}`);
     setOpen(id);
   };
 

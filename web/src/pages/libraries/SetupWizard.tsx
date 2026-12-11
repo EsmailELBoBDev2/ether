@@ -1,15 +1,20 @@
 import { Badge, Button, toast } from "@braedonsaunders/appkit-ui";
 import { CheckCircle2, CircleAlert, CircleDashed, SkipForward } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import { useNavigate } from "react-router-dom";
+import { CopyButton } from "../../components/CopyButton";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
-import { useViewers } from "../../components/pickers";
+import { useViewers, viewerName } from "../../components/pickers";
 import { t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
-import { errorMessage } from "../../lib/api";
-import { useAsync } from "../../lib/hooks";
+import { apiFetch, errorMessage } from "../../lib/api";
+import { useAsync, useInterval } from "../../lib/hooks";
+import { FolderGrantsPicker } from "../plugins/PermissionSheet";
+import { ActionJobs } from "../plugins/drawer/ActionJobs";
 import { loadPluginStaticOptions, usePluginOptions } from "../plugins/options";
-import { schemaToFieldGroups } from "../plugins/types";
+import { schemaToFieldGroups, type PluginDetail } from "../plugins/types";
 import { SchemaField, type FieldDef } from "../settings/SchemaForm";
 import { librariesApi, type PluginSetup, type SetupStep } from "./api";
 
@@ -26,14 +31,35 @@ function StepIcon({ step }: { step: SetupStep }) {
  * and running its test. Required steps block the plugin's libraries
  * until they pass or the owner skips them.
  */
-export function SetupWizard({ pluginId, onClose }: { pluginId: string; onClose: () => void }) {
-  const setup = useAsync((signal) => librariesApi.setup(pluginId, signal), [pluginId]);
+export function SetupWizard({
+  pluginId,
+  initialStep,
+  onStep,
+  onClose,
+}: {
+  pluginId: string;
+  initialStep?: string;
+  onStep?: (key: string) => void;
+  onClose: () => void;
+}) {
+  const { locale } = useLocale();
+  const setup = useAsync(
+    (signal) => librariesApi.setup(pluginId, signal, locale),
+    [pluginId, locale],
+  );
   return (
     <Drawer open onClose={onClose} title={t("Plugin setup")} size="lg">
       {setup.loading && !setup.data ? <LoadingRows /> : null}
       {setup.error ? <ErrorPanel error={setup.error} onRetry={() => void setup.reload()} /> : null}
       {setup.data ? (
-        <SetupSteps data={setup.data} reload={() => void setup.reload()} onClose={onClose} />
+        <SetupSteps
+          key={pluginId}
+          data={setup.data}
+          initialStep={initialStep}
+          onStep={onStep}
+          reload={() => void setup.reload()}
+          onClose={onClose}
+        />
       ) : null}
     </Drawer>
   );
@@ -41,22 +67,44 @@ export function SetupWizard({ pluginId, onClose }: { pluginId: string; onClose: 
 
 function SetupSteps({
   data,
+  initialStep,
+  onStep,
   reload,
   onClose,
 }: {
   data: PluginSetup;
+  initialStep?: string;
+  onStep?: (key: string) => void;
   reload: () => void;
   onClose: () => void;
 }) {
   const stepLabelId = useId();
+  const navigate = useNavigate();
   const firstOpen = data.steps.findIndex((s) => s.status !== "ok" && s.status !== "skipped");
-  const [active, setActive] = useState(firstOpen === -1 ? 0 : firstOpen);
+  const savedStep = data.steps.findIndex((s) => s.key === initialStep);
+  const [active, setActive] = useState(savedStep >= 0 ? savedStep : Math.max(firstOpen, 0));
   const [values, setValues] = useState<Record<string, unknown>>(data.settings);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const pollRequest = useRef<AbortController | null>(null);
+  const resumeLink = useRef(initialStep);
+  const updateURL = useRef(onStep);
+  updateURL.current = onStep;
   const [details, setDetails] = useState<Record<string, string>>({});
+  const [actionReplies, setActionReplies] = useState<
+    Record<string, { detail?: string; job?: string }>
+  >({});
+  const [passed, setPassed] = useState<Record<string, boolean>>({});
+  const [armed, setArmed] = useState<Record<string, boolean>>({});
+  const [tokenSaved, setTokenSaved] = useState<Record<string, boolean>>({});
+  const [foldersReady, setFoldersReady] = useState(false);
   useEffect(() => setValues(data.settings), [data.settings]);
   const step: SetupStep | undefined = data.steps[active];
+  useEffect(() => {
+    if (step?.key) updateURL.current?.(step.key);
+    return () => pollRequest.current?.abort();
+  }, [step?.key]);
   const schema = data.schema ?? {};
   const { viewers } = useViewers();
   const searchOptions = usePluginOptions(data.pluginId);
@@ -75,58 +123,109 @@ function SetupSteps({
   }
   const stepFields = step?.fields ?? [];
   const stepDetail = step ? (details[step.key] ?? step.detail) : "";
+  const actionReply = step ? actionReplies[step.key] : undefined;
+  const complete = !!step && (passed[step.key] ?? step.status === "ok");
+  const ready =
+    !!step &&
+    (complete ||
+      ((!step.action || !!actionReply) &&
+        (!step.grant || foldersReady) &&
+        (!step.appToken || tokenSaved[step.key])));
+  const polling =
+    !!step?.waitFor &&
+    ready &&
+    !complete &&
+    step.status !== "skipped" &&
+    (!stepFields.length || armed[step.key]);
+
+  function select(index: number) {
+    setFieldErrors({});
+    setFoldersReady(false);
+    setActive(index);
+  }
+
+  async function run(work: () => Promise<void>) {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    try {
+      await work();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function saveFields() {
+    if (!step || !stepFields.length) return true;
+    const picked: Record<string, unknown> = {};
+    for (const key of stepFields) if (key in values) picked[key] = values[key];
+    const saved = await librariesApi.saveSetupSettings(data.pluginId, step.key, {
+      ...data.settings,
+      ...picked,
+    });
+    setFieldErrors(saved.fieldErrors ?? {});
+    return !Object.keys(saved.fieldErrors ?? {}).length;
+  }
+
+  async function check(signal?: AbortSignal) {
+    if (!step) return;
+    const result = await librariesApi.testSetupStep(data.pluginId, step.key, signal);
+    if (signal?.aborted) return;
+    setFieldErrors(result.fields ?? {});
+    setDetails((prev) => ({
+      ...prev,
+      [step.key]: result.detail ?? (result.ok ? t("That worked") : t("That did not work yet")),
+    }));
+    setPassed((prev) => ({ ...prev, [step.key]: result.ok }));
+    if (result.ok || !signal) reload();
+    if (result.ok && !step.test && active < data.steps.length - 1) select(active + 1);
+  }
+
+  useInterval(
+    () => {
+      if (running.current || pollRequest.current) return;
+      const controller = new AbortController();
+      pollRequest.current = controller;
+      void check(controller.signal)
+        .catch(() => {})
+        .finally(() => {
+          if (pollRequest.current === controller) pollRequest.current = null;
+        });
+    },
+    polling ? 4000 : null,
+  );
+
+  const resumedCheck = useRef(check);
+  resumedCheck.current = check;
+  useEffect(() => {
+    if (!step?.link || resumeLink.current !== step.key || !ready || complete) return;
+    const controller = new AbortController();
+    pollRequest.current = controller;
+    void resumedCheck
+      .current(controller.signal)
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) resumeLink.current = undefined;
+        if (pollRequest.current === controller) pollRequest.current = null;
+      });
+    return () => controller.abort();
+  }, [step?.key, step?.link, ready, complete]);
 
   if (!data.steps.length) {
     return <p className="text-sm text-fg-muted">{t("This plugin needs no setup.")}</p>;
   }
 
-  const saveAndTest = async () => {
-    if (!step) return;
-    setBusy(true);
-    setDetails((prev) => ({ ...prev, [step.key]: "" }));
-    try {
-      const picked: Record<string, unknown> = {};
-      for (const k of stepFields) if (k in values) picked[k] = values[k];
-      const saved = await librariesApi.saveSetupSettings(data.pluginId, step.key, {
-        ...data.settings,
-        ...picked,
-      });
-      if (saved.fieldErrors && Object.keys(saved.fieldErrors).length) {
-        setFieldErrors(saved.fieldErrors);
-        return;
-      }
-      setFieldErrors({});
-      const res = await librariesApi.testSetupStep(data.pluginId, step.key);
-      if (res.fields) setFieldErrors(res.fields);
-      setDetails((prev) => ({ ...prev, [step.key]: res.detail || "" }));
-      if (res.ok) {
-        toast.success(res.detail || t("That worked"));
-        reload();
-        if (active < data.steps.length - 1) setActive(active + 1);
-      } else {
-        toast.error(res.detail || t("That did not work yet"));
-        reload();
-      }
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const skip = async () => {
-    if (!step) return;
-    setBusy(true);
-    try {
+  const skip = () =>
+    run(async () => {
+      if (!step) return;
+      pollRequest.current?.abort();
       await librariesApi.skipSetupStep(data.pluginId, step.key);
       reload();
-      if (active < data.steps.length - 1) setActive(active + 1);
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+      if (active < data.steps.length - 1) select(active + 1);
+    });
 
   return (
     <div className="flex flex-col gap-4">
@@ -137,17 +236,24 @@ function SetupSteps({
               type="button"
               className="flex w-full items-center gap-2 rounded-lg border border-transparent px-3 py-2 text-start text-sm font-medium hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-[current=step]:border-border aria-[current=step]:bg-surface-hover"
               aria-current={i === active ? "step" : undefined}
-              onClick={() => setActive(i)}
+              disabled={busy}
+              onClick={() => {
+                if (i !== active) select(i);
+              }}
             >
               <span className="inline-flex shrink-0 text-fg-muted">
                 <StepIcon step={s} />
               </span>
               <span id={`${stepLabelId}-${i}`} className="min-w-0 break-words">
-                {s.label}
+                {s.title || s.label}
               </span>
-              {s.required ? (
+              {s.required && !s.optional ? (
                 <Badge variant="secondary" className="shrink-0">
                   {t("Required")}
+                </Badge>
+              ) : s.optional ? (
+                <Badge variant="outline" className="shrink-0">
+                  {t("Optional")}
                 </Badge>
               ) : null}
             </button>
@@ -156,7 +262,15 @@ function SetupSteps({
       </ol>
       {step ? (
         <section aria-labelledby={`${stepLabelId}-${active}`} className="flex flex-col gap-3">
-          {step.hint ? <p className="text-sm text-fg-muted">{step.hint}</p> : null}
+          {step.body ? (
+            <div className="text-sm text-fg-muted [&_a]:underline">
+              <ReactMarkdown skipHtml allowedElements={["p", "a"]} unwrapDisallowed>
+                {step.body}
+              </ReactMarkdown>
+            </div>
+          ) : step.hint ? (
+            <p className="text-sm text-fg-muted">{step.hint}</p>
+          ) : null}
           {stepFields.length ? (
             <div className="divide-y divide-border rounded-xl border border-border bg-surface">
               {stepFields.map((key) => {
@@ -164,31 +278,114 @@ function SetupSteps({
                 return (
                   <SchemaField
                     key={key}
-                    def={{ ...field, environmentLock: data.settingLocks?.[key] }}
+                    def={{
+                      ...field,
+                      help: step.fieldHelp?.[key] ?? field.help,
+                      environmentLock: data.settingLocks?.[key],
+                    }}
                     path={`settings.${key}`}
                     errors={fieldErrors}
                     searchOptions={searchOptions}
                     value={values[key]}
                     error={fieldErrors[key]}
-                    onChange={(v) => setValues((prev) => ({ ...prev, [key]: v }))}
+                    onChange={(v) => {
+                      setValues((prev) => ({ ...prev, [key]: v }));
+                      setArmed((prev) => ({ ...prev, [step.key]: false }));
+                    }}
                   />
                 );
               })}
             </div>
-          ) : (
-            <p className="text-sm text-fg-muted">{t("Nothing to fill in for this step.")}</p>
-          )}
-          {stepDetail ? (
-            <p role="status" className="text-sm">
+          ) : null}
+          {step.grant === "folders" ? (
+            <SetupFolders key={step.key} plugin={data.pluginId} onReady={setFoldersReady} />
+          ) : null}
+          {step.appToken ? (
+            <SetupAppToken
+              key={step.key}
+              plugin={data.pluginId}
+              adapter={step.appToken}
+              viewers={viewers}
+              onCreated={() => setTokenSaved((prev) => ({ ...prev, [step.key]: true }))}
+            />
+          ) : null}
+          {actionReply?.detail ? (
+            <p role="status" className="whitespace-pre-wrap text-sm">
+              {actionReply.detail}
+            </p>
+          ) : null}
+          {actionReply?.job ? <ActionJobs id={data.pluginId} path={actionReply.job} /> : null}
+          {stepDetail && stepDetail !== actionReply?.detail ? (
+            <p role="status" className="whitespace-pre-wrap text-sm">
               {stepDetail}
             </p>
           ) : null}
           <div className="flex flex-wrap gap-2">
-            <Button disabled={busy} onClick={() => void saveAndTest()}>
-              {step.test ? t("Save and test") : t("Save and continue")}
-            </Button>
+            {step.action ? (
+              <Button
+                variant={ready ? "outline" : undefined}
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    pollRequest.current?.abort();
+                    if (!(await saveFields())) return;
+                    const result = await librariesApi.runSetupAction(
+                      data.pluginId,
+                      step.key,
+                      locale,
+                    );
+                    setActionReplies((prev) => ({ ...prev, [step.key]: result }));
+                    if (!step.test && !step.grant && !step.appToken)
+                      setPassed((prev) => ({ ...prev, [step.key]: true }));
+                    reload();
+                  })
+                }
+              >
+                {step.actionLabel || t("Run")}
+              </Button>
+            ) : null}
+            {step.link ? (
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    if (await saveFields()) navigate(step.link!);
+                  })
+                }
+              >
+                {step.linkLabel || t("Open")}
+              </Button>
+            ) : null}
+            {complete ? (
+              <Button
+                disabled={busy}
+                onClick={() => (active < data.steps.length - 1 ? select(active + 1) : onClose())}
+              >
+                {step.continueLabel || t("Continue")}
+              </Button>
+            ) : null}
+            {(!complete || step.test || stepFields.length > 0) &&
+            (!step.action || step.test || step.grant || step.appToken) ? (
+              <Button
+                disabled={busy || !ready}
+                onClick={() =>
+                  void run(async () => {
+                    pollRequest.current?.abort();
+                    if (!(await saveFields())) return;
+                    setArmed((prev) => ({ ...prev, [step.key]: true }));
+                    await check();
+                  })
+                }
+              >
+                {step.test
+                  ? step.testLabel ||
+                    (step.waitFor || step.link ? t("Check again") : t("Save and test"))
+                  : step.continueLabel || t("Save and continue")}
+              </Button>
+            ) : null}
             <Button variant="ghost" disabled={busy} onClick={() => void skip()}>
-              {t("Skip for now")}
+              {step.skipLabel || t("Skip for now")}
             </Button>
             {active === data.steps.length - 1 && data.blockers.length === 0 ? (
               <Button variant="outline" onClick={onClose}>
@@ -198,6 +395,131 @@ function SetupSteps({
           </div>
         </section>
       ) : null}
+    </div>
+  );
+}
+
+function SetupFolders({ plugin, onReady }: { plugin: string; onReady: (ready: boolean) => void }) {
+  const endpoint = `/plugins/${encodeURIComponent(plugin)}`;
+  const load = (signal?: AbortSignal) => apiFetch<PluginDetail>(endpoint, { signal });
+  const folders = useAsync(load, [plugin]);
+  const [saving, setSaving] = useState(false);
+  const [draft, setDraft] = useState<string[]>();
+  const value = folders.data?.permissions.grants.folders ?? [];
+  useEffect(
+    () => onReady(value.length > 0 && !saving && !draft),
+    [draft, onReady, saving, value.length],
+  );
+
+  async function save() {
+    if (!draft || saving) return;
+    setSaving(true);
+    try {
+      const current = await load();
+      await apiFetch(`${endpoint}/grants`, {
+        method: "PUT",
+        body: JSON.stringify({ ...current.permissions.grants, folders: draft }),
+      });
+      await folders.reload();
+      setDraft(undefined);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+  if (folders.error)
+    return <ErrorPanel error={folders.error} onRetry={() => void folders.reload()} />;
+  if (!folders.data) return <LoadingRows />;
+  return (
+    <fieldset className="min-w-0 space-y-2" disabled={saving}>
+      <FolderGrantsPicker value={draft ?? value} onChange={setDraft} />
+      {draft ? (
+        <Button size="sm" variant="outline" onClick={() => void save()}>
+          {t("Save")}
+        </Button>
+      ) : null}
+    </fieldset>
+  );
+}
+
+interface AppConnection {
+  url: string;
+  token?: string;
+  username?: string;
+  password?: string;
+}
+
+function SetupAppToken({
+  plugin,
+  adapter,
+  viewers,
+  onCreated,
+}: {
+  plugin: string;
+  adapter: string;
+  viewers: ReturnType<typeof useViewers>["viewers"];
+  onCreated: () => void;
+}) {
+  const [viewer, setViewer] = useState("");
+  const [created, setCreated] = useState<AppConnection>();
+  const [busy, setBusy] = useState(false);
+  async function create() {
+    setBusy(true);
+    try {
+      const surface = encodeURIComponent(`plugin:${plugin}:${adapter}`);
+      const result = await apiFetch<AppConnection>(`/viewers/${viewer}/apps/${surface}`, {
+        method: "POST",
+      });
+      setCreated(result);
+      onCreated();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const entries: [string, string | undefined][] = [
+    [t("Server address"), created?.url],
+    [t("Access token"), created?.token],
+    [t("Username"), created?.username],
+    [t("Password"), created?.password],
+  ];
+  return (
+    <div className="space-y-2 rounded-xl border border-border p-3">
+      {created ? (
+        entries.map(([label, value]) =>
+          value ? (
+            <div className="flex items-center justify-between gap-2" key={label}>
+              <div className="min-w-0">
+                <p className="text-xs text-fg-muted">{label}</p>
+                <p className="break-all text-sm">{value}</p>
+              </div>
+              <CopyButton value={value} label={label} />
+            </div>
+          ) : null,
+        )
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            className="rounded-md border border-border bg-surface px-2 py-1.5 text-sm"
+            aria-label={t("Choose a viewer")}
+            value={viewer}
+            onChange={(event) => setViewer(event.target.value)}
+            disabled={busy}
+          >
+            <option value="">{t("Choose a viewer")}</option>
+            {viewers?.map((person) => (
+              <option key={person.id} value={person.id}>
+                {viewerName(person)}
+              </option>
+            ))}
+          </select>
+          <Button size="sm" disabled={busy || !viewer} onClick={() => void create()}>
+            {t("Create app sign-in")}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

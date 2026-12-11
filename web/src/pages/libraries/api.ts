@@ -433,13 +433,30 @@ export interface LibraryCache {
   sharedCap?: number;
 }
 
-export interface SetupStep {
+export interface SetupStepSpec {
   key: string;
-  label: string;
+  label?: string;
   hint?: string;
-  fields: string[];
-  test: string;
-  required: boolean;
+  fields?: string[];
+  test?: string;
+  required?: boolean;
+  title?: string;
+  body?: string;
+  fieldHelp?: Record<string, string>;
+  testLabel?: string;
+  continueLabel?: string;
+  skipLabel?: string;
+  action?: string;
+  actionLabel?: string;
+  waitFor?: boolean;
+  optional?: boolean;
+  grant?: "folders";
+  appToken?: string;
+  link?: string;
+  linkLabel?: string;
+}
+
+export interface SetupStep extends SetupStepSpec {
   status: "pending" | "ok" | "failed" | "skipped";
   detail?: string;
 }
@@ -713,8 +730,11 @@ export const librariesApi = {
         method: "POST",
       },
     ),
-  setup: (plugin: string, signal?: AbortSignal) =>
-    apiFetch<PluginSetup>(`/plugins-setup/${encodeURIComponent(plugin)}`, { signal }),
+  setup: (plugin: string, signal?: AbortSignal, locale = "en") =>
+    apiFetch<PluginSetup>(
+      `/plugins-setup/${encodeURIComponent(plugin)}?locale=${encodeURIComponent(locale)}`,
+      { signal },
+    ),
   librarySetup: (id: number, signal?: AbortSignal) =>
     apiFetch<PluginSetup>(`/libraries/${id}/setup`, { signal }),
   saveSetupSettings: (plugin: string, step: string, values: Record<string, unknown>) =>
@@ -722,9 +742,14 @@ export const librariesApi = {
       `/plugins-setup/${encodeURIComponent(plugin)}/settings?step=${encodeURIComponent(step)}`,
       { method: "PUT", body: JSON.stringify(values) },
     ),
-  testSetupStep: (plugin: string, step: string) =>
+  testSetupStep: (plugin: string, step: string, signal?: AbortSignal) =>
     apiFetch<{ ok: boolean; detail?: string; fields?: Record<string, string> }>(
       `/plugins-setup/${encodeURIComponent(plugin)}/${encodeURIComponent(step)}/test`,
+      { method: "POST", signal },
+    ),
+  runSetupAction: (plugin: string, step: string, locale: string) =>
+    apiFetch<{ detail?: string; job?: string }>(
+      `/plugins-setup/${encodeURIComponent(plugin)}/${encodeURIComponent(step)}/action?locale=${encodeURIComponent(locale)}`,
       { method: "POST" },
     ),
   skipSetupStep: (plugin: string, step: string) =>

@@ -375,30 +375,66 @@ func (s *Session) traceOn() bool {
 // PrimeOpening starts the admitted segment if the player has yet to demand
 // any rendition. A real seek or encoder retirement keeps its normal priority.
 func (s *Session) PrimeOpening() {
+	s.primeOpening(nil)
+}
+
+// ScheduleOpeningPrime waits only for rendition selection. Encoder startup
+// continues in the background while the playback plan is built.
+func (s *Session) ScheduleOpeningPrime() {
+	selected := make(chan struct{})
+	go s.primeOpening(selected)
+	<-selected
+}
+
+func (s *Session) primeOpening(selected chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.liveInput || s.cur != nil || s.runSeq != 0 || s.sdrFallback != "" {
+	prime := s.selectOpeningPrimeLocked()
+	if selected != nil {
+		close(selected)
+	}
+	if !prime {
 		return
+	}
+	if err := s.tryStartRunForLocked(s.startupSegment, false, "prime opening"); err != nil {
+		s.primedOpeningRendition = ""
+		if err != errStartSuperseded {
+			s.log.Debug("opening segment prime deferred to player", "segment", s.startupSegment, "err", err)
+		}
+	}
+}
+
+func (s *Session) selectOpeningPrimeLocked() bool {
+	if s.closed || s.liveInput || s.cur != nil || s.runSeq != 0 || s.sdrFallback != "" {
+		return false
 	}
 	if !s.adaptiveHLS && len(s.rungs) > 1 && !s.decision.EncodesVideo(s.info) {
 		// A copy ladder needs the client to select its rendition.
-		return
+		return false
 	}
 	if s.adaptiveHLS {
 		rungs, _ := s.adaptiveRungsLocked()
 		if len(rungs) == 0 || (len(rungs) > 1 && !s.decision.EncodesVideo(s.info)) {
-			return
+			return false
 		}
 		opening := AdaptiveOpeningRungs(rungs)[0]
 		track := slices.IndexFunc(s.rungs, func(r rung) bool { return r.id == opening.ID })
 		if track < 0 {
-			return
+			return false
 		}
 		s.wantTrack = track
+		if s.rungs[track].decision.EncodesVideo(s.info) {
+			s.primedOpeningRendition = opening.ID
+		}
 	}
-	if err := s.startRunForLocked(s.startupSegment, false, "prime opening"); err != nil {
-		s.log.Debug("opening segment prime deferred to player", "segment", s.startupSegment, "err", err)
-	}
+	return true
+}
+
+// PrimedOpeningRenditionID reports the selected encode for the opening prime.
+func (s *Session) PrimedOpeningRenditionID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.primedOpeningRendition
 }
 
 // startRunForLocked starts a run and, when playback tracing is on, records why.

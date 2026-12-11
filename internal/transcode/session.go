@@ -89,6 +89,7 @@ type Session struct {
 	segDur                  time.Duration
 	startupSegments         int
 	startupSegment          int // first media segment at the admitted play position
+	primedOpeningRendition  string
 	startupWaitLogged       bool
 	startupBuffered         map[int]bool // guarded by mu; leading segments became ready together per rendition
 	base                    time.Duration

@@ -732,9 +732,17 @@ func primeOpening(req frontend.StreamRequest, s *brokerSession, hs core.HLSSessi
 		return path
 	}
 	if opening, ok := hs.(interface{ PrimeOpening() }); ok {
-		go opening.PrimeOpening()
-		if s.public.Protocol == "vela" && adaptive && videoEncode {
-			return path + "?start=opening"
+		if s.public.Protocol == "vela" && adaptive {
+			if scheduled, ok := hs.(interface{ ScheduleOpeningPrime() }); ok {
+				scheduled.ScheduleOpeningPrime()
+			} else {
+				go opening.PrimeOpening()
+			}
+			if videoEncode {
+				return path + "?start=opening"
+			}
+		} else {
+			go opening.PrimeOpening()
 		}
 	}
 	return path

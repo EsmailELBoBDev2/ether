@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,6 +35,23 @@ func (*trackFixture) StreamDecision(context.Context, frontend.SessionAccess, str
 }
 
 func TestVelaPlaybackOutputInvariants(t *testing.T) {
+	t.Run("captured Windows declaration offers embedded SubRip", func(t *testing.T) {
+		raw, err := os.ReadFile("../../../tools/capability-matrix/results/ether-win-vela.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var capture struct{ PlaybackDeclaration struct{ Client client } }
+		if err := json.Unmarshal(raw, &capture); err != nil {
+			t.Fatal(err)
+		}
+		media := core.MediaInfo{Streams: []core.StreamInfo{{Index: 2, Type: "subtitle", Codec: "subrip", Language: "eng"}}}
+		i := &instance{host: frontend.Host{Sessions: &frontendtest.Sessions{}}}
+		_, tracks, _, _ := i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, core.Decision{}, -1, true, capture.PlaybackDeclaration.Client.SubtitleFormats, false)
+		if len(tracks) != 1 || tracks[0]["codec"] != "subrip" || tracks[0]["delivery"].(object)["kind"] != "embedded" {
+			t.Fatalf("embedded SubRip offer: %v", tracks)
+		}
+	})
+
 	t.Run("typed delivery preserves source identities", func(t *testing.T) {
 		sessions := &frontendtest.Sessions{SubtitleURLFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, index int, format string) (string, error) {
 			return "/sessions/media/s/grant/subtitles/" + strconv.Itoa(index) + ".vtt?ether_window=1&from_ms=0", nil

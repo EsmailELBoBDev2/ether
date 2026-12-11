@@ -103,8 +103,16 @@ func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAc
 }
 
 func supportsEmbeddedSubtitle(codec string, formats []string) bool {
+	codec = strings.ToLower(codec)
+	if codec == "subrip" {
+		codec = "srt"
+	}
 	for _, format := range formats {
-		if strings.EqualFold(format, codec) {
+		format = strings.ToLower(format)
+		if format == "subrip" {
+			format = "srt"
+		}
+		if format == codec {
 			return true
 		}
 	}

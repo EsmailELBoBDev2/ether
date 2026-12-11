@@ -2805,11 +2805,7 @@ func (b *Broker) admitWithClientCap(ps *core.PlaySession, req *frontend.PlanRequ
 			originalChoice = &d
 		}
 	}
-	selected := b.preferHLSForSlowSource(ps, *req, dec, admit)
-	if originalChoice == nil && dec.Kind == core.DecisionDirectPlay && selected.Kind != dec.Kind {
-		originalChoice = &dec
-	}
-	return selected, originalChoice, nil
+	return b.preferHLSForSlowSource(ps, *req, dec, admit), originalChoice, nil
 }
 
 func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanRequest, dec core.Decision, admit func(*core.PlaySession, *frontend.PlanRequest) (core.Decision, error)) core.Decision {
@@ -2825,6 +2821,13 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 		return dec
 	}
 	sourceKbps, outputKbps := budget.SourceRateBudget(ps)
+	if outputKbps <= 0 && dec.Kind != core.DecisionDirectPlay {
+		if cold, ok := b.deps.Playback.(interface {
+			ColdCopyRateBudget(*core.PlaySession) (int, int)
+		}); ok {
+			sourceKbps, outputKbps = cold.ColdCopyRateBudget(ps)
+		}
+	}
 	if outputKbps <= 0 {
 		return dec
 	}

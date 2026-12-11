@@ -419,3 +419,28 @@ func TestClientBoxWithoutBitrateIsNotACap(t *testing.T) {
 		t.Fatalf("decoder limit bypassed: %v", err)
 	}
 }
+
+type coldCopyPlayback struct{ *sourceTrackPlayback }
+
+func (coldCopyPlayback) SourceRateBudget(*core.PlaySession) (int, int) { return 0, 0 }
+func (coldCopyPlayback) ColdCopyRateBudget(*core.PlaySession) (int, int) {
+	return 125_000, 30_000
+}
+
+func TestVelaPlansCappedHLSForUnmeasuredUHDCopy(t *testing.T) {
+	info := capUHD
+	info.BitrateKbps = 125_000
+	b, tc := capBrokerWithMedia(t, info, 0, false)
+	req := capRequest(0, 0, 0)
+	req.Intent.OriginalPlayback = nil // This client only supports MKV via HLS.
+	baseline, err := b.Plan(t.Context(), req)
+	if err != nil || !baseline.Decision.VideoCopy || baseline.Decision.Kind == core.DecisionDirectPlay {
+		t.Fatalf("expected copy HLS baseline, got %+v, %v", baseline.Decision, err)
+	}
+	b.deps.Playback = coldCopyPlayback{b.deps.Playback.(*sourceTrackPlayback)}
+	plan, err := b.Plan(t.Context(), req)
+	if err != nil || !plan.HLS || !plan.Decision.EncodesVideo(plan.Media) ||
+		plan.Decision.BitrateKbps <= 0 || plan.Decision.BitrateKbps > 30_000 || tc.starts != 0 {
+		t.Fatalf("expected capped HLS plan, got %+v, %v", plan.Decision, err)
+	}
+}

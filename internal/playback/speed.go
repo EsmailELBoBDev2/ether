@@ -186,43 +186,58 @@ func mediaBps(info core.MediaInfo, size int64) float64 {
 	return 0
 }
 
-// SourceRateBudget uses recent delivery measurements when available. For an
-// unmeasured remote UHD source, use a conservative startup budget only at
-// remux-class bitrates. This bounds client delivery, not the encoder's input.
+// SourceRateBudget returns an output budget when recent measured source
+// delivery is below the selected file's bitrate.
 func (m *Manager) SourceRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps int) {
-	if ps == nil || ps.Resolution == nil || ps.Info.Video() == nil || ps.Info.Estimated {
+	need := remoteSourceBitrate(ps)
+	measured, ok := m.deps.Resolver.(interface{ RecentPlaybackSourceRate(core.Release) float64 })
+	if need == 0 || !ok {
 		return 0, 0
 	}
-	release := ps.Resolution.Release
-	if release.Protocol != core.ProtocolUsenet && release.Protocol != core.ProtocolTorrent && release.Protocol != core.ProtocolHTTP {
+	rate := measured.RecentPlaybackSourceRate(ps.Resolution.Release)
+	if rate <= 0 || rate >= need {
 		return 0, 0
+	}
+	// Leave room for segmented output peaks.
+	return int(need * 8 / 1000), int(rate * 8 * .75 / 1000)
+}
+
+// ColdCopyRateBudget bounds delivery for a remote UHD remux when no useful
+// rate has been measured. Encoding still reads the original source.
+func (m *Manager) ColdCopyRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps int) {
+	need := remoteSourceBitrate(ps)
+	if need == 0 {
+		return 0, 0
+	}
+	if measured, ok := m.deps.Resolver.(interface{ RecentPlaybackSourceRate(core.Release) float64 }); ok &&
+		measured.RecentPlaybackSourceRate(ps.Resolution.Release) > 0 {
+		return 0, 0
+	}
+	const highRateUHDKbps = 80_000
+	const coldOutputCapKbps = 30_000
+	sourceKbps = int(need * 8 / 1000)
+	video := ps.Info.Video()
+	if (video.Width >= 3800 || video.Height >= 2000) && sourceKbps >= highRateUHDKbps {
+		return sourceKbps, coldOutputCapKbps
+	}
+	return 0, 0
+}
+
+func remoteSourceBitrate(ps *core.PlaySession) float64 {
+	if ps == nil || ps.Resolution == nil || ps.Info.Video() == nil || ps.Info.Estimated {
+		return 0
+	}
+	protocol := ps.Resolution.Release.Protocol
+	if protocol != core.ProtocolUsenet && protocol != core.ProtocolTorrent && protocol != core.ProtocolHTTP {
+		return 0
 	}
 	need := mediaBps(ps.Info, ps.Info.Size)
-	// Container metadata can report a stream bitrate instead of the whole
-	// file's rate. The client needs all the bytes when playing a copy.
+	// Container metadata can report a stream bitrate instead of the
+	// file's rate. A copy still needs to read the entire file.
 	if ps.Info.Duration > 0 {
 		need = max(need, float64(ps.Info.Size)/ps.Info.Duration.Seconds())
 	}
-	var rate float64
-	if measured, ok := m.deps.Resolver.(interface{ RecentPlaybackSourceRate(core.Release) float64 }); ok {
-		rate = measured.RecentPlaybackSourceRate(release)
-	}
-	if rate <= 0 {
-		const highRateUHDKbps = 80_000
-		const coldOutputCapKbps = 30_000
-		sourceKbps = int(need * 8 / 1000)
-		video := ps.Info.Video()
-		if (video.Width >= 3800 || video.Height >= 2000) && sourceKbps >= highRateUHDKbps {
-			return sourceKbps, coldOutputCapKbps
-		}
-		return 0, 0
-	}
-	if rate >= need {
-		return 0, 0
-	}
-	// Leave room for segmented output peaks. A lower output rate cannot fix
-	// slow input reads, but it avoids sending the original file to the player.
-	return int(need * 8 / 1000), int(rate * 8 * .75 / 1000)
+	return need
 }
 
 // noteFetch records post-warmup source reads. Dropping fast reads biases

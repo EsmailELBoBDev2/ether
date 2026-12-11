@@ -275,7 +275,9 @@ func (s *Server) arrangeHomeRows(ctx context.Context, pr *Request, hc frontend.H
 					}
 					painted = kept
 				}
-				out = append(out, presentHub(painted, row))
+				presented := presentHub(painted, row)
+				s.recordPresentedHubRanked(ctx, pr, hc.SectionID, presented.HubIdentifier, presented.RankedTop10)
+				out = append(out, presented)
 			}
 		}
 		return out
@@ -315,6 +317,10 @@ func presentHub(h model.Hub, row frontend.NeutralHomeRow) model.Hub {
 		h = hideWatched(h)
 	}
 	h.PreviewOnFocus = p.Trailer
+	if h.RankedTop10 && !p.Numbered {
+		h.Key = shelfPresentationValue(h.Key, rankedShelfParam, "0")
+		h.HubKey = shelfPresentationValue(h.HubKey, rankedShelfParam, "0")
+	}
 	h.RankedTop10 = p.Numbered
 	h.Library = int64(p.Library)
 	h.Layout = p.Layout
@@ -634,12 +640,16 @@ func wideShelfURL(raw string) string {
 }
 
 func shelfPresentationURL(raw, param string) string {
+	return shelfPresentationValue(raw, param, "1")
+}
+
+func shelfPresentationValue(raw, param, value string) string {
 	u, err := url.Parse(raw)
 	if err != nil || raw == "" {
 		return raw
 	}
 	q := u.Query()
-	q.Set(param, "1")
+	q.Set(param, value)
 	u.RawQuery = q.Encode()
 	return u.String()
 }

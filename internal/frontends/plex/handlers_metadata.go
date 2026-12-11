@@ -1794,7 +1794,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 			}
 			mc.Size = len(mc.Metadata)
 			mc.SetPage(min(offset, total), total)
-			if c.RankedTop10 || r.URL.Query().Get(rankedShelfParam) == "1" {
+			if shelfRanked(r.URL.Query(), c.RankedTop10) {
 				paintRankedCollection(pr, mc, offset, r.URL.Query().Get(wideShelfParam) == "1")
 			}
 			s.write(w, r, mc)
@@ -1820,7 +1820,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 		mc.Metadata = s.renderTitles(ctx, pr, uniq[offset:end], renderOpts{media: true, availabilityInSQL: true})
 		mc.Size = len(mc.Metadata)
 		mc.SetPage(offset, total)
-		if c.RankedTop10 || r.URL.Query().Get(rankedShelfParam) == "1" {
+		if shelfRanked(r.URL.Query(), c.RankedTop10) {
 			paintRankedCollection(pr, mc, offset, r.URL.Query().Get(wideShelfParam) == "1")
 		}
 		s.write(w, r, mc)
@@ -1858,7 +1858,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 	offset = min(offset, page.Total)
 	mc.Size = len(mc.Metadata)
 	mc.SetPage(offset, page.Total)
-	if c.RankedTop10 || r.URL.Query().Get(rankedShelfParam) == "1" {
+	if shelfRanked(r.URL.Query(), c.RankedTop10) {
 		paintRankedCollection(pr, mc, offset, r.URL.Query().Get(wideShelfParam) == "1")
 	}
 	s.write(w, r, mc)
@@ -1895,7 +1895,7 @@ func (s *Server) collectionMemberPage(w http.ResponseWriter, r *http.Request, c 
 	mc.Metadata = s.renderTitles(withShelfMembers(ctx, page), pr, page, renderOpts{media: true, availabilityInSQL: true})
 	mc.Size = len(mc.Metadata)
 	mc.SetPage(offset, total)
-	if c.RankedTop10 || r.URL.Query().Get(rankedShelfParam) == "1" {
+	if shelfRanked(r.URL.Query(), c.RankedTop10) {
 		paintRankedCollection(pr, mc, offset, r.URL.Query().Get(wideShelfParam) == "1")
 	}
 	s.write(w, r, mc)

@@ -81,6 +81,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		p.ReasonCode, p.Reason = "video_conversion_off", "this device needs video conversion, which is turned off"
 	case errors.As(err, &audio):
 		p.ReasonCode, p.Reason = "required_audio_missing", logredact.Source(audio.Error())
+	case errors.Is(err, core.ErrTrackNotInRelease):
+		p.ReasonCode, p.Reason = "track_not_in_release", core.TrackNotInReleaseMessage
 	case errors.Is(err, core.ErrKindCandidatesRejected):
 		p.ReasonCode, p.Reason = "no_matching_version", "None of the versions matched this title"
 		if errors.As(err, &ownerReason) {

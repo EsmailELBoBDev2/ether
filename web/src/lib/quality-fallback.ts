@@ -138,6 +138,9 @@ function classifyDecisionClause(line: string): DecisionClause {
   if (/indexer paused after repeated failures/i.test(line)) {
     return { text: t("Indexer paused after repeated failures") };
   }
+  if (/this release doesn't contain the track|archive holds no track matching/i.test(line)) {
+    return { text: t("This release doesn't contain the track") };
+  }
   if (/article missing on all providers/i.test(line)) {
     return { text: t("This release is incomplete on every Usenet provider") };
   }

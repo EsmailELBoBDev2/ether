@@ -109,6 +109,12 @@ type ReleaseTarget struct {
 // failure or proof that the torrent is unusable for another title.
 var ErrWrongContent = fmt.Errorf("release contains different content: %w", ErrNotAvailable)
 
+const TrackNotInReleaseMessage = "This release doesn't contain the track"
+
+// ErrTrackNotInRelease preserves the request-specific rejection and identifies
+// a missing audio track separately from other wrong-content failures.
+var ErrTrackNotInRelease = fmt.Errorf("%s: %w", TrackNotInReleaseMessage, ErrWrongContent)
+
 type releaseIdentityError struct{}
 
 func (releaseIdentityError) Error() string { return "selected version does not match this title" }

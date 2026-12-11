@@ -539,18 +539,6 @@ func metricName(m string) string {
 	return "searches"
 }
 
-func metadataName(provider string) string {
-	switch strings.ToLower(provider) {
-	case "tmdb":
-		return "TMDB"
-	case "tvdb":
-		return "TheTVDB"
-	case "", "metadata":
-		return "Metadata"
-	}
-	return provider
-}
-
 func componentName(c string) string {
 	if c == "" {
 		return "The server"

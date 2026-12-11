@@ -14,15 +14,13 @@ import (
 
 // Server errors come from the in-memory log the Logs page already keeps
 // (Options.Logs). Nothing is added to the logger, so a log call costs what
-// it did before; a loop reads the new error records once a minute. One
+// it did before; scanServerErrors reads the new error records. One
 // error is noise: a problem opens only once the same message, from the
 // same part of Ether, repeats ServerErrorRepeats times in
 // ServerErrorWindow.
 const (
 	ServerErrorRepeats = 3
 	ServerErrorWindow  = 15 * time.Minute
-	// serverErrorScanEvery is how often the log is read.
-	serverErrorScanEvery = time.Minute
 	// maxErrorScan bounds the records read per scan (the newest win).
 	maxErrorScan = 500
 )
@@ -64,21 +62,6 @@ func serverErrorLine(l LogLine) bool {
 		}
 	}
 	return true
-}
-
-func (s *Service) serverErrorLoop(ctx context.Context) {
-	// The first scan reads everything already in the log, startup included.
-	var since time.Time
-	tick := time.NewTicker(serverErrorScanEvery)
-	defer tick.Stop()
-	for {
-		since = s.scanServerErrors(ctx, since)
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
 }
 
 type errorGroup struct {

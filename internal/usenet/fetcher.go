@@ -1421,6 +1421,11 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 				return cerr
 			}
 			switch {
+			case errors.Is(err, errPrefetchYield):
+				return err
+			case errors.Is(err, errSpeculativePause):
+				lastErr = fmt.Errorf("%s: %w", providerLabel(p.cfg), err)
+				break attempts
 			case errors.Is(err, core.ErrBudgetExhausted):
 				return err
 			case errors.Is(err, errArticleSlotMismatch):
@@ -1483,8 +1488,7 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 				break attempts
 			default:
 				lastErr = fmt.Errorf("%s: %w", providerLabel(p.cfg), err)
-				var ne net.Error
-				if errors.As(err, &ne) && ne.Timeout() {
+				if isTimeoutError(err) {
 					if debug {
 						prevReason = "timeout"
 					}

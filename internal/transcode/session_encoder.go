@@ -647,6 +647,12 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		// Its new transport clock is signalled by an HLS discontinuity.
 		spec.Start = 0
 	}
+	// This short encode only primes a copy session. Keep its UHD Main10
+	// input off Radeon VCN even if it arrives before any competing run.
+	if rp.mode == ModeFastStart && s.decision.VideoCopy && !spec.Decision.VideoCopy &&
+		amdVAAPIUHDHEVC(spec.Accel, spec.Info.Video()) {
+		spec.SoftwareDecode = true
+	}
 	s.m.guardDecode(&spec, s.releaseID)
 	if s.container == ContainerFMP4 && !s.isDASH() {
 		scope, retained := s.clockLocked(seg, s.wantTrack)
@@ -1034,10 +1040,23 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 			case <-launchCtx.Done():
 			}
 		}()
-		proc, err = startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
-			hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, hardwareWait: &hardwareWait,
-			hardwareRejectedParameters: func() bool { return safeHardwareParameterRetry(spec, r.stderr.String()) },
-			Stderr:                     spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
+		start := func() (Process, error) {
+			return startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
+				hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device, hardwareWait: &hardwareWait,
+				hardwareRejectedParameters: func() bool { return safeHardwareParameterRetry(spec, r.stderr.String()) },
+				Stderr:                     spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
+		}
+		proc, err = start()
+		if errors.Is(err, errVAAPIUHDDecodeBusy) {
+			if r.previewTap != nil {
+				r.previewTap.finish(nil)
+			}
+			runLog.Info("Using software decode while the UHD decoder is busy")
+			spec.SoftwareDecode = true
+			r.spec = spec
+			args, r.previewTap = s.m.appendPreviewTap(spec, buildArgs(spec), sequence)
+			proc, err = start()
+		}
 	}
 	launchTime := time.Since(launchStarted)
 	if hasHardwareDecode(args) {
@@ -1092,6 +1111,10 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	s.preparationLocked("encoder-start", r.track)
 	r.proc = proc
+	startLog := runLog
+	if identity, ok := proc.(core.ProcessIdentity); ok {
+		startLog = startLog.With("pid", identity.PID())
+	}
 	s.cur = r
 	started = true
 	// A previous run's EOF does not bound the replacement. The copy of a
@@ -1104,12 +1127,12 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		s.firstFFmpegAt = time.Now()
 	}
 	if s.info.Video() != nil {
-		runLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
+		startLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
 			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", r.hw, "softwareDecode", spec.SoftwareDecode,
 			"prepare_ms", launchStarted.Sub(runRequested).Milliseconds(), "gpu_wait_ms", hardwareWait.Milliseconds(),
 			"launch_ms", (launchTime - hardwareWait).Milliseconds())
 	} else {
-		runLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
+		startLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
 			"audioCopy", spec.Decision.AudioCopy, "prepare_ms", launchStarted.Sub(runRequested).Milliseconds(),
 			"gpu_wait_ms", hardwareWait.Milliseconds(), "launch_ms", (launchTime - hardwareWait).Milliseconds())
 	}
@@ -1119,7 +1142,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		}
 		runLog.Info("ffmpeg run", "event", "start", "reason", cause, "segment", seg, "playhead", s.lastReq, "oldest", s.oldestFetchLocked())
 	}
-	runLog.Debug("ffmpeg args", "args", strings.Join(redactedRTXArgs(args), " "))
+	startLog.Debug("ffmpeg args", "args", strings.Join(redactedRTXArgs(args), " "))
 	s.noteEncoder(true, args)
 	s.watchers.Add(1)
 	go s.watch(r)

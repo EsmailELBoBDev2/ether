@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -125,6 +126,44 @@ func vaapiTestManager(t *testing.T, fr *fakeRunner) *Manager {
 		st.hw = core.HWAccel{Name: AccelVAAPI, Device: DefaultVAAPIDevice, Encoders: []string{"h264_vaapi"}}
 	})
 	return m
+}
+
+func TestAMDUHDCopyRampUsesSoftwareDecode(t *testing.T) {
+	saved := sysfsDRM
+	sysfsDRM = t.TempDir()
+	t.Cleanup(func() { sysfsDRM = saved })
+	dir := filepath.Join(sysfsDRM, filepath.Base(DefaultVAAPIDevice), "device")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, vendor := range []string{"intel", "amd"} {
+		t.Run(vendor, func(t *testing.T) {
+			id := map[string]string{"intel": "0x8086", "amd": "0x1002"}[vendor]
+			if err := os.WriteFile(filepath.Join(dir, "vendor"), []byte(id), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fr := newFakeRunner()
+			m := vaapiTestManager(t, fr)
+			m.editTestState(func(st *hardwareState) {
+				st.hw.Encoders = []string{"h264_vaapi", "hevc_vaapi"}
+				st.feat.filters = map[string]bool{"scale": true, "scale_vaapi": true, "hwupload": true}
+				st.feat.decode = fakeDecodeCapabilities{allow: func(core.HWAccel, *core.StreamInfo) bool { return true }}
+			})
+			req := remuxRequest(t, "copy-ramp-"+vendor, 10*time.Minute)
+			v := req.Info.Video()
+			v.Codec, v.Profile, v.PixelFormat = "hevc", "Main 10", "yuv420p10le"
+			v.Width, v.Height, v.BitDepth = 3840, 2160, 10
+			for at := time.Duration(0); at < req.Info.Duration; at += 4 * time.Second {
+				req.Info.Keyframes = append(req.Info.Keyframes, core.KeyframePoint{Offset: int64(at / time.Millisecond), Time: at})
+			}
+			startSession(t, m, req)
+			args := fr.lastStart()
+			mustContain(t, args, "-c:v hevc_vaapi", "-force_key_frames 2.000,4.000")
+			if hasHardwareDecode(args) != (vendor == "intel") {
+				t.Fatalf("%s opening has unexpected decode route: %s", vendor, joined(args))
+			}
+		})
+	}
 }
 
 func playlistDurations(t *testing.T, s *Session) []string {

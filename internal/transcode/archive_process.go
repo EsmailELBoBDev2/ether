@@ -39,12 +39,20 @@ func (m *Manager) startArchiveRunFor(ctx context.Context, ffmpeg string, spec ru
 		return nil, args, err
 	}
 	filter := &archiveSEIWriter{dst: conn, from: archiveRecoveryPoint, to: archiveMaskedRecoveryPoint}
-	producerArgs := append(buildCodecArgs(spec),
-		"-bsf:v", "h264_mp4toannexb", "-streamid", fmt.Sprintf("0:%d", archiveVideoPID),
-		"-muxdelay", "0", "-f", "mpegts", "pipe:1")
-	producer, err := startHardwareCommand(ctx, m.runner, Command{Path: ffmpeg, Args: producerArgs, Dir: dir, Stdout: filter,
-		hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device,
-		Stderr: &lineWriter{fn: stderr.fn}, Background: true})
+	startProducer := func(spec runSpec) (Process, []string, error) {
+		args := append(buildCodecArgs(spec),
+			"-bsf:v", "h264_mp4toannexb", "-streamid", fmt.Sprintf("0:%d", archiveVideoPID),
+			"-muxdelay", "0", "-f", "mpegts", "pipe:1")
+		proc, err := startHardwareCommand(ctx, m.runner, Command{Path: ffmpeg, Args: args, Dir: dir, Stdout: filter,
+			hardwareLoad: spec.hardwareLoad(), hardwareDevice: spec.Accel.Device,
+			Stderr: &lineWriter{fn: stderr.fn}, Background: true})
+		return proc, args, err
+	}
+	producer, producerArgs, err := startProducer(spec)
+	if errors.Is(err, errVAAPIUHDDecodeBusy) {
+		spec.SoftwareDecode = true
+		producer, producerArgs, err = startProducer(spec)
+	}
 	if err != nil {
 		relay.close()
 		muxer.Stop()

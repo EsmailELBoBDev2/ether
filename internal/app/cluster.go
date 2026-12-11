@@ -246,22 +246,31 @@ func (a *App) refreshPeers(ctx context.Context) bool {
 // each node is reached through its own port forward) stay on every node.
 func (a *App) runRegistrarAsLeader(ctx context.Context) {
 	a.cluster.RunAsLeader(ctx, "plex.tv registrar", func(ctx context.Context) {
+		epoch := a.cluster.Epoch()
 		a.refreshPeers(ctx)
+		a.registrar.ResetLeadership()
 		if err := a.registrar.Start(ctx); err != nil {
 			a.log.Warn("plex.tv registrar", "err", err)
 			return
 		}
 		defer a.registrar.Stop()
+		a.plexRegistrarEpoch.Store(epoch)
+		defer func() {
+			a.plexRegistrarEpoch.Store(0)
+			clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			_, _ = a.db.ExecContext(clearCtx, `DELETE FROM cluster_plex_status WHERE id=1 AND epoch=?`, epoch)
+		}()
 		// A new leader republishes at once: the union may have changed
 		// while another node was publishing.
 		a.registrar.RequestPublish()
-		a.watchMembers(ctx)
+		a.watchMembers(ctx, epoch)
 	})
 }
 
 // watchMembers republishes when the peer URI union changes: on join/leave
 // events and on a slow poll that also catches crashed nodes expiring.
-func (a *App) watchMembers(ctx context.Context) {
+func (a *App) watchMembers(ctx context.Context, epoch int64) {
 	poke := make(chan struct{}, 1)
 	defer a.cluster.Subscribe(cluster.TopicMembers, func([]byte) {
 		select {
@@ -271,10 +280,15 @@ func (a *App) watchMembers(ctx context.Context) {
 	})()
 	t := time.NewTicker(memberPoll)
 	defer t.Stop()
+	statusTick := time.NewTicker(2 * time.Second)
+	defer statusTick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-statusTick.C:
+			a.writeRemoteSnapshot(ctx, epoch)
+			continue
 		case <-t.C:
 		case <-poke:
 		}

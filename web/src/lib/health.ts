@@ -621,8 +621,13 @@ export function remoteHealth(v: unknown): HealthItem {
   if (str(v.ownerUsername)) details.push(t("Claimed by {name}", { name: str(v.ownerUsername) }));
   if (str(v.publicAddress))
     details.push(t("Public address {address}", { address: str(v.publicAddress) }));
-  details.push(presence.connected ? t("Connected to plex.tv") : t("Not connected to plex.tv"));
-  if (v.listed === false) details.push(t("Not yet published to plex.tv"));
+  const clustered = typeof v.clusterStatus === "string";
+  const leaderReady = v.clusterStatus === "ready";
+  const presenceKnown = !clustered || (leaderReady && Boolean(presence.connected || presence.lastError));
+  if (presenceKnown)
+    details.push(presence.connected ? t("Connected to plex.tv") : t("Not connected to plex.tv"));
+  if (v.listed === false && (!clustered || (leaderReady && parseTime(v.lastPublish))))
+    details.push(t("Not yet published to plex.tv"));
   if (v.serverTokenRequired === true) {
     const diagnostic = isPlainObject(v.tokenDiagnostics) ? v.tokenDiagnostics : {};
     const registrationDetails: string[] = [];
@@ -675,8 +680,28 @@ export function remoteHealth(v: unknown): HealthItem {
       summary: t("Shared users are not syncing"),
       details: [...details, str(v.friendSyncError)],
     };
-  if (presence.connected === false)
+  if (presenceKnown && presence.connected === false)
     return { ...base, level: "warn", summary: t("plex.tv connection lost"), details };
+  if (clustered) {
+    const node = isPlainObject(v.nodeWan) ? v.nodeWan : {};
+    if (node.state === "unreachable")
+      return { ...base, level: "warn", summary: t("Not reachable away from home."), details };
+    if (!presenceKnown)
+      return { ...base, level: "unknown", summary: t("Not reported"), details };
+    if (node.state === "reachable")
+      return {
+        ...base,
+        level: "ok",
+        summary: node.reason === "self_check" ? t("Connected to plex.tv") : t("Reachable away from home."),
+        details,
+      };
+    return {
+      ...base,
+      level: "ok",
+      summary: t("Connected to plex.tv"),
+      details: node.reason === "self_check_failed" ? [...details, t("Not confirmed")] : details,
+    };
+  }
   // remoteAccess is the saved setting (registrar refreshConfigStatus), not a
   // reachability result. plexReachable is only plex.tv's last notifyConnectivity
   // verdict and is not tied to a particular published route.

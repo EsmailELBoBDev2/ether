@@ -68,9 +68,11 @@ type Status struct {
 	PlexPass            bool                 `json:"plexPass"`                // owner subscription active
 	OwnerFeatures       []string             `json:"ownerFeatures"`           // granted by plex.tv
 
-	RemoteAccess bool                 `json:"remoteAccess"`
-	Reachability *remote.Reachability `json:"reachability,omitempty"`
-	UPnP         remote.MappingStatus `json:"upnp"`
+	ClusterStatus string               `json:"clusterStatus,omitempty"`
+	NodeWAN       *WANCheck            `json:"nodeWan,omitempty"`
+	RemoteAccess  bool                 `json:"remoteAccess"`
+	Reachability  *remote.Reachability `json:"reachability,omitempty"`
+	UPnP          remote.MappingStatus `json:"upnp"`
 
 	Cert                    CertInfo `json:"cert"`
 	CertError               string   `json:"certError,omitempty"`
@@ -191,6 +193,9 @@ type Registrar struct {
 	trustFP              string
 	trustGeneration      uint64
 	asyncID              string // outstanding connectivity request
+	asyncTarget          string
+	plexCheckedTarget    string
+	connectivityDone     chan struct{}
 	libraries            []LibrarySection
 
 	presence *Presence
@@ -569,6 +574,9 @@ func (st Status) WANState() string { return st.WANCheck().State }
 // address, but it starts inside the network (NAT loopback, split DNS): its
 // failure is "unknown", not "unreachable", unless another server answered.
 func (st Status) WANCheck() WANCheck {
+	if st.NodeWAN != nil {
+		return *st.NodeWAN
+	}
 	if st.RemoteClientReachable {
 		return WANCheck{State: "reachable", Reason: "outside_client", CheckedAt: st.RemoteClientLastSeen}
 	}
@@ -635,6 +643,87 @@ func (st Status) selfCheck(uris []string) (WANCheck, bool) {
 		return WANCheck{State: "unknown", Reason: "self_check_failed", Address: failed, CheckedAt: st.Reachability.Checked}, true
 	}
 	return WANCheck{}, false
+}
+
+// NodeStatus keeps address evidence scoped to this listener. The leader's
+// Plex verdict only applies to the direct endpoint it registered.
+func (r *Registrar) NodeStatus(leader bool) Status {
+	st := r.Status()
+	cfg := r.o.Config.Read()
+	st.Connections = r.connections(cfg)
+	targets := r.reachURIs(cfg)
+	check := WANCheck{State: "unknown"}
+	if len(targets) > 0 {
+		check.Address = targets[0]
+		check.Reason = "not_checked"
+	}
+	r.mu.Lock()
+	checkedTarget := r.plexCheckedTarget
+	checkedURIs := r.reachTargets
+	r.mu.Unlock()
+	if !slices.Equal(targets, checkedURIs) {
+		st.Reachability = nil
+	}
+	if probe, ok := st.selfCheck(targets); ok {
+		check = probe
+	}
+	direct := r.directCheckAddress(cfg)
+	switch {
+	case st.RemoteClientReachable:
+		check = WANCheck{State: "reachable", Reason: "outside_client", Address: check.Address, CheckedAt: st.RemoteClientLastSeen}
+	case leader && direct != "" && checkedTarget == direct && st.PlexReachable != nil &&
+		!st.PlexReachableCheckedAt.Before(st.RemoteClientLastSeen) &&
+		(*st.PlexReachable || check.State != "reachable" || check.Address == direct):
+		state := "unreachable"
+		if *st.PlexReachable {
+			state = "reachable"
+		}
+		check = WANCheck{State: state, Reason: "plex_tv", Address: direct, CheckedAt: st.PlexReachableCheckedAt}
+	}
+	st.NodeWAN = &check
+	return st
+}
+
+func (r *Registrar) directCheckAddress(cfg config.Config) string {
+	if config.EnvPublicURLSet() || !cfg.Plex.EffectiveRemoteAccess() {
+		return ""
+	}
+	r.mu.Lock()
+	wan := r.lastWAN
+	r.mu.Unlock()
+	return directCheckURI(wan, r.wanPort(cfg), false)
+}
+
+func directCheckURI(host string, port int, proxyOnly bool) string {
+	if host == "" || proxyOnly {
+		return ""
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// ResetLeadership clears results owned by the previous registrar term.
+func (r *Registrar) ResetLeadership() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.st.Listed = false
+	r.st.PublishedURIs = nil
+	r.st.ResourceConnections = nil
+	r.st.PublicAddress = ""
+	r.st.LastPublish = time.Time{}
+	r.st.LastPublishError = ""
+	r.st.RegisterError = ""
+	r.st.LastFriendSync = time.Time{}
+	r.st.FriendSyncError = ""
+	r.st.Friends = 0
+	r.st.TokenRejected = false
+	r.st.ServerTokenRequired = false
+	r.st.TokenDiagnostics = nil
+	r.st.PlexReachable = nil
+	r.st.PlexReachableCheckedAt = time.Time{}
+	r.asyncID, r.asyncTarget, r.plexCheckedTarget = "", "", ""
+	r.connectivityDone = nil
+	r.publishTokenRejected, r.friendTokenRejected = false, false
+	r.next[taskFriends] = time.Time{}
 }
 
 // ObserveRemoteClient is called only after Plex authentication. It performs
@@ -762,7 +851,7 @@ func (r *Registrar) runDue(ctx context.Context) {
 	}
 	// Custom URLs are published with remote access off too; check them, and
 	// re-check at once when the public routes change (a new public host).
-	if cfg.Plex.EffectiveRemoteAccess() || len(cfg.Plex.EffectiveCustomURLs()) > 0 {
+	if !r.o.NodeMapping && (cfg.Plex.EffectiveRemoteAccess() || len(cfg.Plex.EffectiveCustomURLs()) > 0) {
 		uris := r.reachURIs(cfg)
 		r.mu.Lock()
 		if !slices.Equal(uris, r.reachTargets) {
@@ -1257,6 +1346,7 @@ func (r *Registrar) PublishNow(ctx context.Context) error {
 		if regErr == nil {
 			r.mu.Lock()
 			r.asyncID = id
+			r.asyncTarget = directCheckURI(reg.Address, reg.Port, envPublic)
 			r.mu.Unlock()
 		}
 	}
@@ -1396,14 +1486,37 @@ func (r *Registrar) SyncFriendsOnUnknownToken(ctx context.Context) error {
 	return r.SyncFriendsNow(ctx)
 }
 
+// CheckNodeReachability maintains a local verdict on every public cluster node.
+func (r *Registrar) CheckNodeReachability(ctx context.Context, force bool) {
+	cfg := r.o.Config.Read()
+	if !plexAppsEnabled(cfg) || (!cfg.Plex.EffectiveRemoteAccess() && len(cfg.Plex.EffectiveCustomURLs()) == 0) {
+		return
+	}
+	if force {
+		r.refreshAddresses(ctx, cfg)
+	} else {
+		r.NodeURIs(ctx)
+	}
+	uris := r.reachURIs(cfg)
+	r.mu.Lock()
+	changed := !slices.Equal(uris, r.reachTargets)
+	r.mu.Unlock()
+	if len(uris) > 0 && (force || changed || r.due(taskReach, r.o.ReachabilityInterval)) && ctx.Err() == nil {
+		r.CheckReachability(ctx)
+		r.schedule(taskReach, r.o.Now().Add(r.o.ReachabilityInterval))
+	}
+}
+
 // CheckReachability probes the WAN connections and records the result.
 func (r *Registrar) CheckReachability(ctx context.Context) remote.Reachability {
 	cfg := r.o.Config.Read()
 	uris := r.reachURIs(cfg)
 	res := r.o.Reach.Check(ctx, uris, cfg.Server.MachineIdentifier)
 	r.mu.Lock()
-	r.st.Reachability = &res
-	r.reachTargets = uris
+	if ctx.Err() == nil {
+		r.st.Reachability = &res
+		r.reachTargets = uris
+	}
 	r.mu.Unlock()
 	r.notifyChange()
 	return res
@@ -1970,7 +2083,12 @@ func (r *Registrar) onPubsub(m PubsubMessage) {
 		ok := m.Reachable()
 		r.st.PlexReachable = &ok
 		r.st.PlexReachableCheckedAt = r.o.Now()
+		r.plexCheckedTarget = r.asyncTarget
 		r.asyncID = ""
+		if r.connectivityDone != nil {
+			close(r.connectivityDone)
+			r.connectivityDone = nil
+		}
 		r.mu.Unlock()
 		r.notifyChange()
 		attrs := []any{"reachable", ok, "direction", "inbound"}

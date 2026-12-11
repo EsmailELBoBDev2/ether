@@ -1428,6 +1428,17 @@ func (a *App) observeReachabilityChange() {
 		return
 	}
 	st := a.registrar.Status()
+	if a.clustered() {
+		check := a.registrar.NodeStatus(a.activePlexLeader()).WANCheck()
+		if check.State == "reachable" || check.State == "unreachable" {
+			scope := "remote_access"
+			if check.Reason == "plex_tv" || check.Reason == "outside_client" {
+				scope = "external"
+			}
+			a.recordReachability(scope, check.State, check.Address, 0, 0, "")
+		}
+		return
+	}
 	if st.Reachability != nil {
 		status := "unreachable"
 		if st.Reachability.Reachable {

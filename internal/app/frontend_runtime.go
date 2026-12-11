@@ -688,6 +688,9 @@ func (r *frontendRuntime) plexStatus(ctx context.Context) frontend.Status {
 	}
 	if r.app.registrar != nil {
 		remote := r.app.registrar.Status()
+		if r.app.clustered() {
+			remote = r.app.registrar.NodeStatus(r.app.activePlexLeader())
+		}
 		// ConnectURLs are the at-home addresses. The public host, custom
 		// outside routes and the WAN address belong to Away from home.
 		for _, connection := range remote.Connections {

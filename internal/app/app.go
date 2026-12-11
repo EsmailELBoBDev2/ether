@@ -237,10 +237,11 @@ type App struct {
 
 	// cluster is Solo on SQLite and Postgres on a shared database; peers
 	// caches the other nodes' URIs for the plex.tv publisher.
-	cluster      cluster.Cluster
-	peers        *peerSet
-	egress       *egressIP // this node's public address, heartbeated when clustered
-	outboundDial string    // last Usenet dial identity; a change drops warm connections
+	cluster            cluster.Cluster
+	peers              *peerSet
+	plexRegistrarEpoch atomic.Int64
+	egress             *egressIP // this node's public address, heartbeated when clustered
+	outboundDial       string    // last Usenet dial identity; a change drops warm connections
 	// clusterFatal receives the error that ended this node's cluster
 	// membership (a duplicate node identity); nil on a standalone server.
 	clusterFatal chan error
@@ -1161,6 +1162,7 @@ func (a *App) Run(ctx context.Context) error {
 		if a.clustered() {
 			background.start(func() { a.runRegistrarAsLeader(ctx) })
 			background.start(func() { a.registrar.RunPortMapping(ctx) })
+			background.start(func() { a.runNodeReachability(ctx) })
 		} else if err := a.registrar.Start(ctx); err != nil {
 			a.log.Warn("plex.tv registrar", "err", err)
 		}

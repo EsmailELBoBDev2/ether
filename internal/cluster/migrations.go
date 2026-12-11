@@ -49,4 +49,11 @@ ALTER TABLE cluster_nodes ADD COLUMN internal_address TEXT NOT NULL DEFAULT '';
 ALTER TABLE cluster_nodes ADD COLUMN protocol_version INTEGER NOT NULL DEFAULT 0;
 `)
 
+	store.Register("cluster", 4, `
+CREATE TABLE cluster_plex_status (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	epoch INTEGER NOT NULL,
+	seen_at TIMESTAMP NOT NULL,
+	status TEXT NOT NULL
+);`)
 }

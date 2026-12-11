@@ -253,7 +253,7 @@ func (a *App) buildAdmin() http.Handler {
 				a.log.Warn("catalog: queue browse re-tier", "err", err)
 			}
 		},
-		RemoteStatus: func(context.Context) any { return a.registrar.Status() },
+		RemoteStatus: func(ctx context.Context) any { return a.remoteStatus(ctx) },
 		SystemLoad:   func(context.Context) any { return a.load.Snapshot() },
 		RetestHardware: func() {
 			a.transcoder.RetestHardware()

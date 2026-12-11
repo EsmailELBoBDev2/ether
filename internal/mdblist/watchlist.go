@@ -21,6 +21,7 @@ func (notConnectedError) NotConnected() bool { return true }
 // WatchlistCatalog resolves TMDB keys to full catalogue titles.
 type WatchlistCatalog interface {
 	StoredTitle(context.Context, core.RatingKey) (*core.Title, error)
+	Get(context.Context, core.RatingKey) (*core.Title, error)
 }
 
 // WatchlistSource adapts MDBList's /watchlist/items endpoint to watchlist.Source.
@@ -110,8 +111,14 @@ func (w *WatchlistSource) Watchlist(ctx context.Context, userID int64, limit int
 		}
 		seen[key] = true
 		if w.Catalog != nil {
-			if t, err := w.Catalog.StoredTitle(ctx, key); err == nil && t != nil {
-				out = append(out, *t)
+			stored, _ := w.Catalog.StoredTitle(ctx, key)
+			if stored == nil || stored.Released.IsZero() {
+				if fetched, err := w.Catalog.Get(ctx, key); err == nil && fetched != nil {
+					stored = fetched
+				}
+			}
+			if stored != nil {
+				out = append(out, *stored)
 				continue
 			}
 		}

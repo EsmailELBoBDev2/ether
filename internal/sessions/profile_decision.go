@@ -863,6 +863,8 @@ func directProfileConditions(cs []core.ClientProfileCondition, caps core.ClientC
 			return owner.Height
 		case "videobitrate", "containerbitrate":
 			return owner.Bitrate
+		case "videoprofile", "videolevel", "level":
+			return owner.Video && stream != nil && stream.Type == "video" && caps.SupportsVideo(stream.Codec)
 		case "videorangetype", "videobitdepth":
 			if stream != nil && stream.DolbyVision {
 				return (owner.DV || owner.DVProfiles) && transcode.SupportsDVProfile(caps, stream.DolbyVisionProfile)

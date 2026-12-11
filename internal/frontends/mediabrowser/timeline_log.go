@@ -38,7 +38,7 @@ func (i *instance) logUnappliedTimeline(r *http.Request, access frontend.Session
 	last, seen := misses.logged.Get(key)
 	misses.logged.Add(key, now)
 	misses.mu.Unlock()
-	if !seen || now.Sub(last) > 10*time.Minute {
+	if !seen || (session == "" && now.Sub(last) > 10*time.Minute) {
 		i.host.Log.WarnContext(r.Context(), "playback report could not find its item", "frontend", i.protocol,
 			"item", item, "session", playbackSessionReference("PlaySessionId", session))
 	}

@@ -1367,7 +1367,12 @@ function LookSection({
   const patch = (p: Partial<RowLook>) => {
     const next: RowLook = { ...look, ...p };
     for (const k of Object.keys(next) as (keyof RowLook)[]) {
-      if (next[k] === null || next[k] === undefined || next[k] === "" || next[k] === false)
+      if (
+        next[k] === null ||
+        next[k] === undefined ||
+        next[k] === "" ||
+        (next[k] === false && k !== "numbered" && k !== "trailer")
+      )
         delete next[k];
     }
     onChange(next);

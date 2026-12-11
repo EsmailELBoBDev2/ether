@@ -732,7 +732,9 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		return s.prepareForRelease(openCtx, pr.User, key, caps, release, true)
 	}
 	retry := func(err error) (*frontend.PlaySession, error) {
-		if !allowSlotDiscovery || s.isExpKindKey(key) {
+		// An issued concrete file and a playback restart both name a release.
+		// Only an unbound slot can look for another candidate.
+		if !allowSlotDiscovery || s.isExpKindKey(key) || pinned || release != "" {
 			return nil, err
 		}
 		lang := ""

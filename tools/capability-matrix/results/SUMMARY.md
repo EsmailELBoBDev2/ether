@@ -2,8 +2,8 @@
 
 | Device | App | Result |
 | --- | --- | --- |
-| iPad Pro M1, iPadOS 27.2.1 | Infuse 8.5.12 | Infuse Pro rendered advancing H.264 High 1080p frames from the AAC MKV. Ether delivered both original tracks. The free tier showed the Pro upgrade screen for the same file. |
-| iPhone 12 | Apple app pass | USB device discovery failed. The targeted supervised pairing command reported that usbmux could not find the registered UDID. |
+| iPad Pro M1, iPadOS 27.2.1 | Infuse 8.5.12 | Infuse Pro rendered the AAC and AC3 H.264 MKVs, the HEVC HDR10 MP4, and the Dolby Vision 8.1 MP4 with original delivery. HDR/Dolby Vision display mode and audio rendering were unverified. Dolby Vision 5 MP4 was refused by Ether (HTTP 409). The free tier showed the Pro upgrade screen on the AAC MKV. |
+| iPhone 12 | Apple app pass | USB device discovery recovered after the owner reconnected the phone. Playback is unmeasured. |
 | tvOS | All apps | Unmeasured. The Basement Apple TV is excluded. |
 
 All other combinations are unmeasured. A paywall or a server refusal provides

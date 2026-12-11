@@ -113,6 +113,76 @@
         "The early image labels Audio - AAC and shows 0% volume.",
         "Thread storage: capability-evidence/ipad-infuse-aac-early.png and ipad-infuse-aac-later.png."
       ]
+    },
+    {
+      "clip": "Audio - AC3.mkv",
+      "observedAt": "2026-12-10T20:19:12.249-05:00",
+      "appTier": "Pro",
+      "state": "plays",
+      "picture": "Advancing SDR test pattern",
+      "audio": "Original AC3 track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "Thread storage capability-evidence: ipad-infuse-audio-ac3-a.png, ipad-infuse-audio-ac3-b.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 8.1 in MP4.mp4",
+      "observedAt": "2026-12-10T20:19:59.086-05:00",
+      "appTier": "Pro",
+      "state": "plays",
+      "picture": "Rendered source frames; Dolby Vision display mode unverified",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "Thread storage capability-evidence: ipad-infuse-dolby-vision-profile-8-1-in-mp4-a.png, ipad-infuse-dolby-vision-profile-8-1-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "HEVC HDR10 in MP4.mp4",
+      "observedAt": "2026-12-10T20:20:29.553-05:00",
+      "appTier": "Pro",
+      "state": "plays",
+      "picture": "Advancing picture; HDR display mode unverified",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "Thread storage capability-evidence: ipad-infuse-hevc-hdr10-in-mp4-a.png, ipad-infuse-hevc-hdr10-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 5 in MP4.mp4",
+      "observedAt": "2026-12-10T20:19:35.470-05:00",
+      "appTier": "Pro",
+      "state": "server_refused",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "request": {
+        "playbackInfoStatus": 404,
+        "staticStreamStatus": 409
+      },
+      "evidence": [
+        "Infuse displayed HTTP 409 before frames rendered. Thread storage capability-evidence/ipad-infuse-dolby-vision-profile-5-in-mp4-a.png."
+      ]
     }
   ]
 }

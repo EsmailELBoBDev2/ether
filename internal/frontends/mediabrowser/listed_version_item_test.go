@@ -1,9 +1,12 @@
 package mediabrowser
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -36,7 +39,7 @@ func (h *listedOnlyHandles) ListedHandle(frontend.VersionScope, frontend.RatingK
 	return h.handle
 }
 func (h *listedOnlyHandles) ResolveListed(_ context.Context, scope frontend.VersionScope, item frontend.RatingKey, handle string) (frontend.VersionTarget, error) {
-	if item != 5 || handle != h.handle || scope.Device.ID != "tv" {
+	if item != h.item || !sameVersionHandle(handle, h.handle) || scope.Device.ID != "tv" {
 		return frontend.VersionTarget{}, frontend.ErrNotFound
 	}
 	return frontend.VersionTarget{Item: item, Release: h.release}, nil
@@ -91,6 +94,52 @@ func TestInfusePersonalVideoOffersCompactSourceID(t *testing.T) {
 	scope.Device.Client = "Swiftfin"
 	if got := inst.detailVersionHandle(r, scope, handles.item, handles.release); got != handles.handle {
 		t.Fatalf("Swiftfin source ID = %q, want %q", got, handles.handle)
+	}
+}
+
+func TestCapturedInfusePersonalPlaybackInfo(t *testing.T) {
+	raw, err := os.ReadFile("../../../tools/capability-matrix/results/ipad-pro-infuse.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capture struct {
+		Observations []struct {
+			Request struct {
+				Path             string
+				MediaSourceID    string
+				IsPlayback       bool
+				EnableDirectPlay bool
+				DeviceProfile    json.RawMessage
+				ResponseStatus   int
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &capture); err != nil || len(capture.Observations) == 0 {
+		t.Fatalf("invalid Infuse capture: %v", err)
+	}
+	req := capture.Observations[0].Request
+	inst, handles, _ := mountListedVersionItem(t)
+	handles.item = core.LocalKey(14)
+	handles.handle = "4514f85e-1d90-4a1b-b3b7-057cb76cd202"
+	inst.host.Experience = nil
+	inst.host.Sessions = newAnonBroker(&anonState{}, frontend.Device{ID: "tv"})
+	for _, tc := range []struct {
+		source string
+		status int
+	}{{req.MediaSourceID, req.ResponseStatus}, {strings.ReplaceAll(handles.handle, "-", ""), 200}} {
+		body, err := json.Marshal(map[string]any{
+			"MediaSourceId": tc.source, "IsPlayback": req.IsPlayback, "EnableDirectPlay": req.EnableDirectPlay, "DeviceProfile": req.DeviceProfile,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", req.Path, bytes.NewReader(body))
+		r.Header.Set("Authorization", `MediaBrowser Token="grant", DeviceId="tv", Client="Infuse-Direct"`)
+		w := httptest.NewRecorder()
+		inst.Handler().ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("source %q: got HTTP %d, want %d: %s", tc.source, w.Code, tc.status, w.Body.String())
+		}
 	}
 }
 

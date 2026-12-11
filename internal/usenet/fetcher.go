@@ -1421,8 +1421,6 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 				return cerr
 			}
 			switch {
-			case errors.Is(err, errPrefetchYield):
-				return err
 			case errors.Is(err, errSpeculativePause):
 				lastErr = fmt.Errorf("%s: %w", providerLabel(p.cfg), err)
 				break attempts

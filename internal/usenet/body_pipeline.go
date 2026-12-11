@@ -71,7 +71,7 @@ func (p *pool) body(ctx context.Context, id string, groups []string, prio core.P
 	prio = clampPriority(prio)
 	key := p.bodyKeyFor(id, groups, prio)
 	part, wire, err = p.bodyOnce(ctx, key, true, progress)
-	if prio == core.PriorityLive && (err == errLeftTail || errors.Is(err, errPrefetchYield)) {
+	if prio == core.PriorityLive && err == errLeftTail {
 		var retryWire int64
 		part, retryWire, err = p.bodyOnce(ctx, key, false, progress)
 		wire += retryWire
@@ -387,11 +387,13 @@ func (p *pool) bodyWorker(prio core.Priority) {
 			f.poolWait = time.Since(waitStart)
 		}
 		if err != nil {
-			if cause := context.Cause(getCtx); cause == errPrefetchYield {
-				err = cause
-			}
+			yielded := context.Cause(getCtx) == errPrefetchYield
 			if yield != nil {
 				yield(nil)
+			}
+			if yielded {
+				p.requeueBodies([]*bodyFlight{f}, prio)
+				continue
 			}
 			p.completeBody(f, nil, err)
 			continue
@@ -410,7 +412,7 @@ func (p *pool) bodyWorker(prio core.Priority) {
 			depth = 1
 		}
 		// Never add speculative work to an occupied socket while more urgent work
-		// waits. Already transmitted commands remain bounded and are not preempted.
+		// waits. Prefetch runs one command at a time so playback can reclaim its socket.
 		p.bodyMu.Lock()
 		ss := p.sem.stats()
 		if prio == core.PriorityReadahead {
@@ -517,10 +519,11 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 		if err := c.Group(ctx, group); err != nil && !errors.Is(err, ErrNoSuchGroup) {
 			p.noteBodyTimeout(ctx, err)
 			err = p.commandFailed(c, err, reused, ctx)
-			if cause := context.Cause(ctx); cause == errPrefetchYield {
-				err = cause
-			}
 			p.put(c, prio)
+			if context.Cause(ctx) == errPrefetchYield {
+				p.requeueBodies(batch, prio)
+				return
+			}
 			if p.requeueStale(batch, err, prio) {
 				return
 			}
@@ -588,6 +591,14 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 			// An abandoned body's unread remainder is unknown.
 			f.wire += maxEncodedBody(p.o.MaxArticleSize)
 		}
+		if err != nil && context.Cause(ctx) == errPrefetchYield {
+			// Release the socket before replaying. The semaphore serves queued
+			// playback first, and requeueBodies promotes any joined live reader.
+			p.commandFailed(c, err, false, ctx)
+			replay = append(replay, f)
+			lastReplayed = i == len(batch)-1
+			return
+		}
 		if err != nil {
 			p.bodyMu.Lock()
 			f.started = false
@@ -644,16 +655,13 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 			err = f.ctx.Err()
 			part = nil
 		}
-		if err != nil && context.Cause(ctx) == errPrefetchYield {
-			err = errPrefetchYield
-		}
 		if i == len(batch)-1 {
 			lastPart, lastErr = part, err
 		} else {
 			p.completeBody(f, part, err)
 		}
 	})
-	if reused && !networkRecorded && lastErr == nil {
+	if reused && !networkRecorded && !lastReplayed && lastErr == nil {
 		p.noteBodyTransfer(c, c.wireBytes()-beforeWire, time.Since(batchStart))
 	}
 	p.put(c, prio)
@@ -742,8 +750,8 @@ func (p *pool) requeueStale(batch []*bodyFlight, err error, prio core.Priority) 
 	return true
 }
 
-// A speculative tail that acquired a live waiter must replay at live priority;
-// losing its predecessor cannot silently demote that viewer back into a queue.
+// Speculative work that acquired a live waiter must replay at live priority
+// so the viewer can keep waiting for the same flight.
 func (p *pool) requeueBodies(replay []*bodyFlight, prio core.Priority) {
 	p.bodyMu.Lock()
 	p.mu.Lock()

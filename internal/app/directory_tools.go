@@ -90,10 +90,21 @@ func (a *App) directoryChangeTool(local *identity.Local, unlink bool) tools.Tool
 			}
 
 			target := strconv.FormatInt(viewer, 10)
-			details := []tools.ProposalDetail{{Label: "Viewer", Value: a.auditlogViewerName(ctx, viewer)}}
+			details := []tools.ProposalDetail{{Label: "Viewer", Value: status.ViewerName}}
 			if !unlink {
+				account, err := local.LookupDirectoryAccount(ctx, plugin, externalID)
+				if err != nil {
+					return tools.Result{}, tools.Userf("Could not load the selected directory account.")
+				}
+				name := account.DisplayName
+				if name == "" {
+					name = externalID
+				}
 				details = append(details, tools.ProposalDetail{Label: "Sign-in provider", Value: plugin},
-					tools.ProposalDetail{Label: "Directory account", Value: externalID})
+					tools.ProposalDetail{Label: "Directory account", Value: name})
+				if account.Email != "" {
+					details = append(details, tools.ProposalDetail{Label: "Email", Value: account.Email})
+				}
 			} else {
 				details = append(details, tools.ProposalDetail{Label: "Directory account", Value: status.Link.Display})
 			}
@@ -117,7 +128,10 @@ func (a *App) directoryChangeTool(local *identity.Local, unlink bool) tools.Tool
 							Method: method, Pattern: "/api/viewers/{id}/directory-account",
 							Path: "/api/viewers/" + target + "/directory-account", Status: http.StatusOK, ActorID: p.ViewerID,
 						})
-						entry.Target = target
+						entry.Target = status.ViewerName
+						if entry.Target == "" {
+							entry.Target = target
+						}
 						log.Record(entry)
 					}
 					return tools.Result{Data: map[string]any{"ok": true}}, nil

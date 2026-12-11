@@ -41,8 +41,9 @@ func (h *Handler) handleDirectoryLink(w http.ResponseWriter, r *http.Request) {
 					writeDirectoryLinkError(w, err)
 					return
 				}
+				configuredProviders := h.deps.Config.Read().SignInProviders
 				for _, plugin := range plugins {
-					for _, configured := range h.deps.Config.Read().SignInProviders {
+					for _, configured := range configuredProviders {
 						if configured.PluginID == plugin.ID {
 							providers = append(providers, plugin)
 							break
@@ -77,7 +78,11 @@ func (h *Handler) handleDirectoryLink(w http.ResponseWriter, r *http.Request) {
 			writeDirectoryLinkError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"active": account.Active, "externalId": account.ExternalID, "displayName": account.DisplayName, "email": account.Email})
+		if !account.Active {
+			writeJSON(w, http.StatusOK, map[string]bool{"active": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"active": true, "externalId": account.ExternalID, "displayName": account.DisplayName, "email": account.Email})
 	case http.MethodPut:
 		var body struct {
 			PluginID   string `json:"pluginId"`
@@ -91,16 +96,24 @@ func (h *Handler) handleDirectoryLink(w http.ResponseWriter, r *http.Request) {
 			writeDirectoryLinkError(w, err)
 			return
 		}
-		setAuditNote(r, r.PathValue("id"), map[string]string{"provider": body.PluginID})
+		h.noteDirectoryChange(r, viewer, map[string]string{"provider": body.PluginID})
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	case http.MethodDelete:
 		if err := local.UnlinkDirectoryAccount(ctx, viewer); err != nil {
 			writeDirectoryLinkError(w, err)
 			return
 		}
-		setAuditNote(r, r.PathValue("id"), nil)
+		h.noteDirectoryChange(r, viewer, nil)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
+}
+
+func (h *Handler) noteDirectoryChange(r *http.Request, viewer int64, details any) {
+	target := r.PathValue("id")
+	if status, err := h.deps.LocalIdentity.DirectoryLinkStatus(r.Context(), viewer); err == nil && status.ViewerName != "" {
+		target = status.ViewerName
+	}
+	setAuditNote(r, target, details)
 }
 
 func writeDirectoryLinkError(w http.ResponseWriter, err error) {

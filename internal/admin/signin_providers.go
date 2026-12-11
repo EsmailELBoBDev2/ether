@@ -19,6 +19,15 @@ func (h *Handler) handleSignInProviders(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusForbidden, "forbidden", "This setting is only available to the owner.")
 		return
 	}
+	var templates map[int64]bool
+	if h.deps.LocalIdentity != nil {
+		var err error
+		templates, err = h.deps.LocalIdentity.DirectoryTemplateViewers(r.Context())
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "Could not load sign-in settings.")
+			return
+		}
+	}
 	locked := slices.Contains(h.deps.Config.LockedSettings(), "signInProviders")
 	if r.Method == http.MethodPut {
 		if locked {
@@ -41,7 +50,7 @@ func (h *Handler) handleSignInProviders(w http.ResponseWriter, r *http.Request) 
 		}
 		allowedViewers := map[int64]bool{}
 		for _, viewer := range viewers {
-			if !viewer.IsOwner && viewer.Origin != "sign_in" && viewer.Origin != "dlna_guest" {
+			if !viewer.IsOwner && (viewer.Origin != "sign_in" || templates[viewer.ID]) && viewer.Origin != "dlna_guest" {
 				allowedViewers[viewer.ID] = true
 			}
 		}
@@ -98,7 +107,7 @@ func (h *Handler) handleSignInProviders(w http.ResponseWriter, r *http.Request) 
 	}
 	sources := []namedID{}
 	for _, viewer := range viewers {
-		if viewer.IsOwner || viewer.Origin == "sign_in" || viewer.Origin == "dlna_guest" {
+		if viewer.IsOwner || (viewer.Origin == "sign_in" && !templates[viewer.ID]) || viewer.Origin == "dlna_guest" {
 			continue
 		}
 		name := viewer.Title

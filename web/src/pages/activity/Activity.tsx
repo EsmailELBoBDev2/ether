@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import AuditLog from "../AuditLog";
 import { useAppOptional } from "../../app-context";
 import { DomainPage, useRouteTab } from "../../components/layout";
 import { localized, t } from "../../i18n";
@@ -25,6 +26,7 @@ const TABS = localized(
       { key: "delivery", label: t("Delivery") },
       { key: "experience", label: t("Experience") },
       { key: "recommendations", label: t("Recommendations") },
+      { key: "audit-log", label: t("Audit log") },
     ] as const,
 );
 
@@ -47,8 +49,10 @@ function useInstallableDashboard() {
 }
 
 export default function Activity() {
-  const tab = useRouteTab(TABS);
-  const dashboard = useAppOptional()?.dashboard;
+  const app = useAppOptional();
+  const tabs = app?.boot.admins ? TABS.filter(({ key }) => key !== "audit-log") : TABS;
+  const tab = useRouteTab(tabs);
+  const dashboard = app?.dashboard;
   const uploadBudget = dashboard?.sections["upload-budget"] as UploadBudgetStatus | undefined;
   const uploadUsage = uploadBudget?.budgetCappedStreams ? uploadBudgetUsage(uploadBudget) : "";
   useInstallableDashboard();
@@ -104,7 +108,7 @@ export default function Activity() {
     <DomainPage
       title={t("Activity")}
       base="/activity"
-      tabs={TABS.map((tab) => (tab.key === "now" && live ? { ...tab, count: live } : tab))}
+      tabs={tabs.map((tab) => (tab.key === "now" && live ? { ...tab, count: live } : tab))}
       active={tab}
       // Every tab keeps its filters here, so its four KPIs open the page at the same place.
       tabActions={
@@ -117,7 +121,7 @@ export default function Activity() {
           <ExperiencePeriod />
         ) : tab === "recommendations" ? (
           <RecommendationPeriod viewers={viewers.data ?? []} />
-        ) : (
+        ) : tab === "audit-log" ? null : (
           <ViewingFilters value={filter} onChange={setFilter} viewers={viewers.data ?? []} />
         )
       }
@@ -152,6 +156,8 @@ export default function Activity() {
         <Experience />
       ) : tab === "recommendations" ? (
         <Recommendations viewers={viewers.data ?? []} />
+      ) : tab === "audit-log" ? (
+        <AuditLog />
       ) : (
         <>
           {tab === "history" ? (

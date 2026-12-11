@@ -1324,6 +1324,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       ],
       emby: [],
     } as Record<string, { id: number; appName: string; createdAt: string; lastUsed?: string }[]>,
+    directoryAccountChanges: [] as { viewer: string; linked: boolean; at: string }[],
     directoryAccounts: new Map<number, { pluginId: string; display: string }>(),
     signInProviders: [
       {
@@ -7651,6 +7652,18 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       case "GET /audit-log": {
         const all = [
+          ...state.directoryAccountChanges
+            .map(({ viewer, linked, at }, i) => ({
+              id: 1000 + i,
+              at,
+              category: "console",
+              action: linked ? "PUT viewers/directory-account" : "DELETE viewers/directory-account",
+              label: linked ? "Linked a directory account" : "Unlinked a directory account",
+              actor: "owner",
+              target: viewer,
+              status: 200,
+            }))
+            .reverse(),
           {
             id: 13,
             at: new Date(Date.now() - 60_000).toISOString(),
@@ -8961,11 +8974,21 @@ export function createFakeServer(opts: FakeOptions = {}) {
           const account = body as { pluginId: string; externalId: string };
           if (account.pluginId === "ether.ldap" && account.externalId === "nora-directory-id") {
             state.directoryAccounts.set(id, { pluginId: account.pluginId, display: "Nora Chen" });
+            state.directoryAccountChanges.push({
+              viewer: v.title,
+              linked: true,
+              at: new Date().toISOString(),
+            });
             return json({ ok: true });
           }
         }
         if (method === "DELETE" && link) {
           state.directoryAccounts.delete(id);
+          state.directoryAccountChanges.push({
+            viewer: v.title,
+            linked: false,
+            at: new Date().toISOString(),
+          });
           return json({ ok: true });
         }
         return err(409, "directory_link_conflict", "Could not change the directory account.");
@@ -9021,6 +9044,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         }));
         const lifecycle = {
           ...(v.lifecycle ?? mockLifecycle(v)),
+          ...(state.directoryAccounts.has(id) ? { source: "signInProvider", canMerge: false } : {}),
           paused: state.pausedViewers.has(id),
         };
         const accessStatus = v.isOwner

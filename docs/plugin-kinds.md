@@ -2396,14 +2396,31 @@ An integration with a remote runtime can declare `sign_in` in
   differently from a confirmed account removal. The plugin must never include
   submitted credentials in diagnostics.
 
-The SDK route names are `signInVerify` and `signInLookup` in TypeScript,
-`SignInVerify` and `SignInLookup` in Go, and `sign_in_verify` and
-`sign_in_lookup` in Python.
+The SDK route names are `signInVerify`, `signInLookup` and `signInFind` in
+TypeScript, `SignInVerify`, `SignInLookup` and `SignInFind` in Go, and
+`sign_in_verify`, `sign_in_lookup` and `sign_in_find` in Python.
 
 The owner sets the group order under **Viewers › Access**. The first matching
 group wins. Every mapping names a viewer whose access settings Ether copies
 and can also give the account a console role. These roles use Ether's existing
 administrator permissions. The local owner keeps their own sign-in.
+
+To connect a local or invited viewer, open the viewer under **Viewers › People**
+and choose **Actions › Link to directory account**. Search by the directory
+username, review the result, and confirm the link. The viewer keeps their
+history, lists and device records. Their directory groups control access while
+linked. Unlink from **Actions › Directory account** to restore local sign-in and
+the previous limits. The owner can find both changes under **Activity › Audit
+log**.
+
+The owner API uses `GET /api/viewers/{id}/directory-account` for status and
+provider choices, `POST .../directory-account/search` with
+`{pluginId, username}`, `PUT .../directory-account` with
+`{pluginId, externalId}`, and `DELETE .../directory-account` to unlink. Paired
+MCP clients can use `viewer_directory_find`, `viewer_directory_link` and
+`viewer_directory_unlink`. The two change tools require full scope and owner
+approval. Links use the active provider configuration whether it comes from
+the console or the environment.
 
 The `signInProviders` key in `config.json` accepts the same list as
 `ETHER_SIGN_IN_PROVIDERS`. An environment override makes the settings

@@ -39,19 +39,43 @@ type DirectoryLink struct {
 }
 
 type DirectoryLinkStatus struct {
-	CanLink bool           `json:"canLink"`
-	Link    *DirectoryLink `json:"link,omitempty"`
+	CanLink    bool           `json:"canLink"`
+	ViewerName string         `json:"-"`
+	Link       *DirectoryLink `json:"link,omitempty"`
 }
+
+// DirectoryTemplateViewers reports linked viewers whose original limits are
+// still available to use as a sign-in group template.
+func (l *Local) DirectoryTemplateViewers(ctx context.Context) (map[int64]bool, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT viewer_id FROM identity_directory_links`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	viewers := make(map[int64]bool)
+	for rows.Next() {
+		var viewer int64
+		if err := rows.Scan(&viewer); err != nil {
+			return nil, err
+		}
+		viewers[viewer] = true
+	}
+	return viewers, rows.Err()
+}
+
+const signInTemplateExists = `SELECT EXISTS(SELECT 1 FROM auth_users u
+	WHERE u.id=? AND u.is_owner=0 AND u.origin<>'dlna_guest'
+	AND (u.origin<>'sign_in' OR EXISTS(SELECT 1 FROM identity_directory_links WHERE viewer_id=u.id)))`
 
 func (l *Local) DirectoryLinkStatus(ctx context.Context, viewer int64) (DirectoryLinkStatus, error) {
 	var status DirectoryLinkStatus
 	var plugin, display string
 	err := l.db.QueryRowContext(ctx, `SELECT
 		u.origin IN ('local','invite') AND u.is_owner=0 AND NOT EXISTS (SELECT 1 FROM admin_members WHERE user_id=u.id),
-		COALESCE(i.provider,''), COALESCE(i.display,'')
+		COALESCE(NULLIF(u.title,''),u.username), COALESCE(i.provider,''), COALESCE(i.display,'')
 		FROM auth_users u LEFT JOIN identity_directory_links d ON d.viewer_id=u.id
 		LEFT JOIN identity_links i ON i.viewer_id=d.viewer_id AND i.provider LIKE 'plugin:%'
-		WHERE u.id=?`, viewer).Scan(&status.CanLink, &plugin, &display)
+		WHERE u.id=?`, viewer).Scan(&status.CanLink, &status.ViewerName, &plugin, &display)
 	if errors.Is(err, sql.ErrNoRows) {
 		return status, core.ErrNotFound
 	}
@@ -100,22 +124,35 @@ func (l *Local) directoryBackend(ctx context.Context, plugin string) (config.Sig
 	return provider, backend, nil
 }
 
-func (l *Local) LinkDirectoryAccount(ctx context.Context, viewer int64, plugin, externalID string) error {
+func (l *Local) LookupDirectoryAccount(ctx context.Context, plugin, externalID string) (signinwire.SignInIdentity, error) {
+	_, account, err := l.lookupDirectoryAccount(ctx, plugin, externalID)
+	return account, err
+}
+
+func (l *Local) lookupDirectoryAccount(ctx context.Context, plugin, externalID string) (config.SignInProvider, signinwire.SignInIdentity, error) {
 	if strings.TrimSpace(externalID) == "" || len(externalID) > 1024 {
-		return ErrDirectoryLinkConflict
-	}
-	provider, backend, err := l.directoryBackend(ctx, plugin)
-	if err != nil {
-		return err
+		return config.SignInProvider{}, signinwire.SignInIdentity{}, ErrDirectoryLinkConflict
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	provider, backend, err := l.directoryBackend(lookupCtx, plugin)
+	if err != nil {
+		return provider, signinwire.SignInIdentity{}, err
+	}
 	account, err := backend.LookupSignIn(lookupCtx, plugin, externalID)
-	cancel()
+	if err == nil && (!account.Active || account.ExternalID != externalID) {
+		err = ErrDirectoryLinkConflict
+	}
+	return provider, account, err
+}
+
+func (l *Local) LinkDirectoryAccount(ctx context.Context, viewer int64, plugin, externalID string) error {
+	provider, account, err := l.lookupDirectoryAccount(ctx, plugin, externalID)
 	if err != nil {
 		return err
 	}
 	rule := matchGroup(provider, account)
-	if account.ExternalID != externalID || rule.ViewerID == 0 || rule.ViewerID == viewer {
+	if rule.ViewerID == 0 {
 		return ErrDirectoryLinkConflict
 	}
 	tx, err := l.db.BeginTx(ctx, nil)
@@ -145,7 +182,7 @@ func (l *Local) LinkDirectoryAccount(ctx context.Context, viewer int64, plugin, 
 		return err
 	}
 	var eligible bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=? AND is_owner=0 AND origin NOT IN ('sign_in','dlna_guest'))`, rule.ViewerID).Scan(&eligible); err != nil {
+	if err := tx.QueryRowContext(ctx, signInTemplateExists, rule.ViewerID).Scan(&eligible); err != nil {
 		return err
 	}
 	if !eligible {

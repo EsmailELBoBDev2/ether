@@ -187,9 +187,9 @@ export default function AuditLog() {
       <Drawer
         open={open !== null}
         onClose={() => setOpen(null)}
-        title={open?.label}
+        title={open ? entryLabel(open) : undefined}
         description={open ? categoryLabel(open.category) : undefined}
-        documentTitle={open?.label}
+        documentTitle={open ? entryLabel(open) : undefined}
       >
         {open ? (
           <div className="space-y-4">
@@ -244,6 +244,17 @@ function EntryTime({ entry, full }: { entry: AuditLogEntry; full?: boolean }) {
   );
 }
 
+function entryLabel(entry: AuditLogEntry) {
+  switch (entry.action) {
+    case "PUT viewers/directory-account":
+      return t("Linked a directory account");
+    case "DELETE viewers/directory-account":
+      return t("Unlinked a directory account");
+    default:
+      return entry.label;
+  }
+}
+
 function AuditRow({ entry, onOpen }: { entry: AuditLogEntry; onOpen: () => void }) {
   return (
     <TableRow className="cursor-pointer" onClick={onOpen}>
@@ -259,7 +270,7 @@ function AuditRow({ entry, onOpen }: { entry: AuditLogEntry; onOpen: () => void 
           aria-haspopup="dialog"
           className="text-left font-medium text-fg hover:underline"
         >
-          {entry.label}
+          {entryLabel(entry)}
         </button>
         {entry.target ? <span className="break-words text-fg-muted"> · {entry.target}</span> : null}
         {entry.category === "console" ? (

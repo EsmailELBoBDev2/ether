@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAppOptional } from "../../app-context";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
@@ -70,12 +71,13 @@ export function ViewerActions({
   const life = viewerLifecycle(viewer);
   const plexManaged = life.managedBy === "plex";
 
+  const administrator = !!useAppOptional()?.boot.admins;
   const directory = useAsync(
     (signal) =>
-      !viewer.isOwner && !plexManaged
+      !administrator && !viewer.isOwner && !plexManaged
         ? apiFetch<DirectoryAccountStatus>(directoryAccountPath(id), { signal }).catch(() => null)
         : Promise.resolve(null),
-    [id, viewer.isOwner, plexManaged],
+    [id, administrator, viewer.isOwner, plexManaged],
   );
 
   async function signOutEverywhere() {

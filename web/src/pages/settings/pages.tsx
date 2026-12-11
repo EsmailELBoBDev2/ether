@@ -17,6 +17,7 @@ import { MaintenanceSchedule } from "./MaintenanceSchedule";
 import { Backups } from "./Backups";
 import { ClusterOverview, useClustered } from "./Cluster";
 import { ConsolePortSection } from "./ConsolePortDrawer";
+import { OwnerContactSection } from "./OwnerContactDrawer";
 import { OutboundInternet } from "./OutboundInternet";
 import { ConnectedServices, integrationTabs } from "./ConnectedServices";
 import * as S from "./schema";
@@ -39,6 +40,7 @@ export function GeneralPage() {
         afterGroup={(group) => (group.id === "identity" ? <GeneralServerAddress /> : null)}
         onSaved={() => void reloadBoot()}
       />
+      <OwnerContactSection />
       <ConsolePortSection />
       <OutboundInternet />
       <RunSetupWizard />

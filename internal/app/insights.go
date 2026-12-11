@@ -128,7 +128,7 @@ func (a *App) buildInsights() {
 		notifyPlayback = func(ev playback.Event) {
 			// Accepted notifications keep their existing enqueue deadline and
 			// finish before the store closes.
-			a.background.start(func(context.Context) { observe(ev) })
+			a.background.Start(func(context.Context) { observe(ev) })
 		}
 	}
 	a.closers = append(a.closers, a.playback.Subscribe(a.stats.ObservePlayback), a.playback.Subscribe(notifyPlayback), a.state.Subscribe(a.stats.ObserveState), a.indexers.Subscribe(a.stats.ObserveIndexer), a.indexers.Subscribe(a.notifications.ObserveIndexer))

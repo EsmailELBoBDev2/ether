@@ -262,7 +262,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 				}
 				return experience.CollectionCardFilter(u, exclusions(ctx, u, typ), typ)
 			})
-			opts := append(a.collectionOptions(cfg), cardFilter, collections.WithState(a.state), collections.WithAuth(a.users), collections.WithScorer(scorer), collections.WithLibrarySections(collectionLibrarySections))
+			opts := append(a.collectionOptions(cfg), cardFilter, collections.WithBackground(&a.background), collections.WithState(a.state), collections.WithAuth(a.users), collections.WithScorer(scorer), collections.WithLibrarySections(collectionLibrarySections))
 			var err error
 			a.collections, err = collections.New(a.db, a.catalog, log.With("component", "collections"), opts...)
 			if err != nil {

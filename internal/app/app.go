@@ -944,6 +944,11 @@ func (a *App) Config() *config.Store { return a.cfg }
 
 // Run serves until ctx is cancelled.
 func (a *App) Run(ctx context.Context) error {
+	ctx, done, admitted := a.background.Enter(ctx)
+	if !admitted {
+		return context.Canceled
+	}
+	defer done()
 	runStart := time.Now()
 	ctx = store.WithWorkProgress(ctx, a.upgradeProgress)
 	if a.deployment != nil && !a.cfg.Get().Server.NodeRoles.FullServer() {
@@ -1332,7 +1337,7 @@ func (a *App) housekeeping(ctx context.Context) {
 // Close releases every component in reverse order of construction.
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
-		a.background.close()
+		a.background.Close()
 		if a.streamRT != nil {
 			a.streamRT.closeDashboard()
 		}

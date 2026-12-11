@@ -38,6 +38,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/httpclient"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 )
 
 var (
@@ -54,6 +55,8 @@ type TitleUpserter interface {
 
 // Service is the collection engine.
 type Service struct {
+	background *lifecycle.Group
+
 	db       *sql.DB
 	mirror   *catalog.Mirror
 	cat      core.Catalog
@@ -216,6 +219,7 @@ func New(db *sql.DB, cat core.Catalog, log *slog.Logger, opts ...Option) (*Servi
 	s.names = newNameResolver(db, s.api, s.now)
 	s.mirror = catalog.NewMirror(db, s.now)
 	s.idx = newIndex(db, s.now, s.opts.indexTTL)
+	s.idx.background = s.background
 	if g, ok := cat.(interface{ WriteGeneration() uint64 }); ok {
 		s.idx.gen = g.WriteGeneration
 	}
@@ -251,6 +255,11 @@ type RebuildEvent struct {
 	Added          int
 	Removed        int
 	DurationMS     int64
+}
+
+// WithBackground registers detached collection work with the store owner's lifetime.
+func WithBackground(group *lifecycle.Group) Option {
+	return func(s *Service) { s.background = group }
 }
 
 // WithOnRebuilt registers a non-blocking observer notified when any collection finishes rebuilding.
@@ -533,11 +542,11 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 		}
 	}
 	if !wait {
-		go func() {
-			bctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		s.background.Start(func(parent context.Context) {
+			bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 			defer cancel()
 			_, _ = s.build(bctx, row)
-		}()
+		})
 		if ms != nil {
 			return ms, nil // stale while revalidating
 		}

@@ -124,7 +124,7 @@ func TestPluginListRowKeepsLastGoodTitlesOnIncompleteOrEmptyRefresh(t *testing.T
 	c.mu.Lock()
 	c.entries[rowID] = &listRowEntry{usedAt: nowFn()}
 	c.mu.Unlock()
-	svc.readPluginList(rowID, sp)
+	svc.readPluginList(context.Background(), rowID, sp)
 
 	readKeys := func() []core.RatingKey {
 		t.Helper()
@@ -154,7 +154,7 @@ func TestPluginListRowKeepsLastGoodTitlesOnIncompleteOrEmptyRefresh(t *testing.T
 	kind.titles = nil
 	kind.incomplete = true
 	kind.mu.Unlock()
-	svc.readPluginList(rowID, sp)
+	svc.readPluginList(context.Background(), rowID, sp)
 
 	if got := readKeys(); !slices.Equal(got, wantInitial) {
 		t.Fatalf("incomplete empty refresh overwrote last good titles: got %v, want %v", got, wantInitial)
@@ -167,7 +167,7 @@ func TestPluginListRowKeepsLastGoodTitlesOnIncompleteOrEmptyRefresh(t *testing.T
 	kind.incomplete = false
 	kind.titles = nil
 	kind.mu.Unlock()
-	svc.readPluginList(rowID, sp)
+	svc.readPluginList(context.Background(), rowID, sp)
 
 	if got := readKeys(); !slices.Equal(got, wantInitial) {
 		t.Fatalf("empty refresh overwrote last good titles: got %v, want %v", got, wantInitial)
@@ -178,7 +178,7 @@ func TestPluginListRowKeepsLastGoodTitlesOnIncompleteOrEmptyRefresh(t *testing.T
 	kind.mu.Lock()
 	kind.titles = []core.Title{s3, s1}
 	kind.mu.Unlock()
-	svc.readPluginList(rowID, sp)
+	svc.readPluginList(context.Background(), rowID, sp)
 
 	wantFresh := []core.RatingKey{s3.Key, s1.Key}
 	if got := readKeys(); !slices.Equal(got, wantFresh) {

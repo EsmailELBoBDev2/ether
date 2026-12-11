@@ -108,7 +108,8 @@ type ImagesOptions struct {
 	// MemoryBytes bounds the in-memory LRU (default 64 MiB).
 	MemoryBytes int64
 	// DiskBytes bounds the disk cache (default 512 MiB). Trimming runs in the
-	// background, so the cache may briefly exceed it.
+	// background. Writes reserve space for their temporary files and stop
+	// admitting files when the eviction headroom is full.
 	DiskBytes int64
 	// HTTPClient fetches images (default: 20 s timeout).
 	HTTPClient *http.Client
@@ -162,10 +163,11 @@ type Images struct {
 	// diskMu guards the in-memory index of the disk cache (diskIdx, diskLRU,
 	// diskUsed) and every file replace or removal under o.Dir, so eviction
 	// and accounting never disagree with a concurrent write.
-	diskMu   sync.Mutex
-	diskIdx  map[string]*diskEntry
-	diskLRU  *list.List // *diskEntry, most recently used first
-	diskUsed int64
+	diskMu       sync.Mutex
+	diskIdx      map[string]*diskEntry
+	diskLRU      *list.List // *diskEntry, most recently used first
+	diskUsed     int64
+	diskReserved int64
 
 	// bg tracks admitted immutable fetches and the disk trimmer so Close can
 	// wait for them. trimRunning/trimAgain are guarded by mu.
@@ -1239,6 +1241,27 @@ func (im *Images) writeDisk(key string, data []byte) {
 	if im.o.Dir == "" {
 		return
 	}
+	size := int64(len(data))
+	budget := im.o.DiskBytes
+	// Reserve staging space as well as published cache bytes. Allow one
+	// image worth of headroom so eviction can stay off the request path.
+	headroom := min(budget, int64(maxImageBytes)+64<<10)
+	im.diskMu.Lock()
+	over := im.diskUsed > budget
+	if size > budget || size > budget+headroom-im.diskUsed-im.diskReserved {
+		im.diskMu.Unlock()
+		if over {
+			im.scheduleTrim()
+		}
+		return
+	}
+	im.diskReserved += size
+	im.diskMu.Unlock()
+	defer func() {
+		im.diskMu.Lock()
+		im.diskReserved -= size
+		im.diskMu.Unlock()
+	}()
 	p := im.diskPath(key)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return
@@ -1263,8 +1286,8 @@ func (im *Images) writeDisk(key string, data []byte) {
 		_ = os.Remove(tmp)
 		return
 	}
-	im.diskPutLocked(p, int64(len(data)))
-	over := im.o.DiskBytes > 0 && im.diskUsed > im.o.DiskBytes
+	im.diskPutLocked(p, size)
+	over = im.diskUsed > budget
 	im.diskMu.Unlock()
 	if over {
 		im.scheduleTrim() // eviction never runs on the request path

@@ -54,4 +54,9 @@ describe("Problems", () => {
     expect(await checks.findByRole("heading", { name: "Crash watcher" }, WAIT)).toBeVisible();
     expect(await checks.findByLabelText("Serve test files", {}, WAIT)).toBeInTheDocument();
   });
+
+  it("opens Server checks from a problem's fix link", async () => {
+    renderApp("/problems?checks=1");
+    expect(await screen.findByRole("dialog", { name: "Server checks" }, WAIT)).toBeVisible();
+  });
 });

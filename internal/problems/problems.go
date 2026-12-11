@@ -84,23 +84,35 @@ type Affected struct {
 
 // Summary is one row of the Problems list.
 type Summary struct {
-	ID          string     `json:"id"`
-	Type        string     `json:"type"`
-	Severity    string     `json:"severity"`
-	Status      string     `json:"status"`
-	Headline    string     `json:"headline"`
-	Subject     Subject    `json:"subject"`
-	Affected    Affected   `json:"affected"`
-	Occurrences int        `json:"occurrences"`
-	FirstSeen   time.Time  `json:"firstSeen"`
-	LastSeen    time.Time  `json:"lastSeen"`
-	ResolvedAt  *time.Time `json:"resolvedAt,omitempty"`
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Severity string `json:"severity"`
+	Status   string `json:"status"`
+	Headline string `json:"headline"`
+	// HeadlineKey and HeadlineParams let the console show the headline in
+	// the owner's language; Headline is the English.
+	HeadlineKey    string         `json:"headlineKey,omitempty"`
+	HeadlineParams map[string]any `json:"headlineParams,omitempty"`
+	Subject        Subject        `json:"subject"`
+	Affected       Affected       `json:"affected"`
+	Occurrences    int            `json:"occurrences"`
+	FirstSeen      time.Time      `json:"firstSeen"`
+	LastSeen       time.Time      `json:"lastSeen"`
+	ResolvedAt     *time.Time     `json:"resolvedAt,omitempty"`
+}
+
+// Line is one line of problem copy: the English and the key and
+// parameters the console translates it from.
+type Line struct {
+	Label       string         `json:"label"`
+	LabelKey    string         `json:"labelKey,omitempty"`
+	LabelParams map[string]any `json:"labelParams,omitempty"`
 }
 
 // Fix is one recommended step. A "link" opens a console page; an "action"
 // is POSTed to Href (an owner API path) and the problem is refreshed.
 type Fix struct {
-	Label  string `json:"label"`
+	Line
 	Href   string `json:"href"`
 	Kind   string `json:"kind"`
 	Action string `json:"action,omitempty"`
@@ -146,7 +158,9 @@ type TimelineEntry struct {
 type Problem struct {
 	Summary
 	SummaryText    string          `json:"summary"`
-	AlreadyDone    []string        `json:"alreadyDone"`
+	SummaryKey     string          `json:"summaryKey,omitempty"`
+	SummaryParams  map[string]any  `json:"summaryParams,omitempty"`
+	AlreadyDone    []Line          `json:"alreadyDone"`
 	Fixes          []Fix           `json:"fixes"`
 	AffectedDetail AffectedDetail  `json:"affectedDetail"`
 	Timeline       []TimelineEntry `json:"timeline"`
@@ -184,8 +198,7 @@ type LLM interface {
 // Action runs one fix the owner pressed. It starts the work and returns;
 // the matching recovery event resolves the problem.
 type Action struct {
-	Label string
-	Run   func(ctx context.Context, subjectID string) error
+	Run func(ctx context.Context, subjectID string) error
 }
 
 // Options wires the service.

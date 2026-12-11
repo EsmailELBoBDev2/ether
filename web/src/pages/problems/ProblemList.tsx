@@ -22,6 +22,7 @@ import {
   SEVERITY_LABEL,
   STATUS_LABEL,
   problemArea,
+  problemHeadline,
   problemsApi,
   severityLevel,
   useProblemsChanged,
@@ -205,10 +206,10 @@ export function ProblemList({
               {
                 key: "headline",
                 header: t("Problem"),
-                sortValue: (p) => p.headline,
+                sortValue: (p) => problemHeadline(p),
                 cell: (p) => (
-                  <span className="block truncate font-medium text-fg" title={p.headline}>
-                    {p.headline}
+                  <span className="block truncate font-medium text-fg" title={problemHeadline(p)}>
+                    {problemHeadline(p)}
                   </span>
                 ),
               },

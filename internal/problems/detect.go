@@ -286,7 +286,7 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 	if o.Play {
 		r.Affected.Plays++
 	}
-	r.Headline = clip(sp.headline(r), 300)
+	r.Headline = clip(sp.headline(r).english, 300)
 	if opened {
 		if err := s.insert(ctx, tx, r); err != nil {
 			return false, false, nil, 0, err
@@ -437,13 +437,14 @@ func (s *Service) RunAction(ctx context.Context, id, action string) error {
 		return err
 	}
 	a, ok := s.opts.Actions[action]
-	if !ok || specFor(r.Type).action != action {
+	label, named := actionLabels[action]
+	if !ok || !named || specFor(r.Type).action != action {
 		return errUnknownAction
 	}
 	if err := a.Run(ctx, r.Subject.ID); err != nil {
 		return err
 	}
-	if _, err := s.addStep(ctx, s.db, r.ID, TimelineEntry{At: s.now(), Kind: KindAction, Text: a.Label + " (started from this page)"}); err != nil {
+	if _, err := s.addStep(ctx, s.db, r.ID, TimelineEntry{At: s.now(), Kind: KindAction, Text: label.other + " (started from this page)"}); err != nil {
 		return err
 	}
 	s.changed()
@@ -541,7 +542,7 @@ func (s *Service) notify(ctx context.Context, kind string, r *record) {
 	}
 	link := "/problems/open"
 	title := "Problem: " + r.Headline
-	message := specFor(r.Type).summary(r)
+	message := specFor(r.Type).summary(r).english
 	if kind == "problem.resolved" {
 		link = "/problems/resolved"
 		title = "Fixed: " + r.Headline
@@ -576,13 +577,14 @@ func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
 		return nil, err
 	}
 	sp := specFor(r.Type)
+	summary := sp.summary(r)
 	p := &Problem{
-		Summary: r.summary(), SummaryText: sp.summary(r), AlreadyDone: append([]string{}, sp.alreadyDone...),
-		Fixes: s.fixesFor(r), Timeline: tl,
+		Summary: r.summary(), SummaryText: summary.english, SummaryKey: summary.key, SummaryParams: summary.params,
+		AlreadyDone: alreadyDoneFor(sp), Fixes: s.fixesFor(r), Timeline: tl,
 		AffectedDetail: AffectedDetail{Viewers: nonNil(r.Affected.Viewers), Devices: nonNil(r.Affected.Devices), Titles: nonNil(r.Affected.Titles)},
 	}
 	if f := s.focusOf(id); len(f.scopes) > 0 && f.until.After(s.now()) {
-		p.AlreadyDone = append(p.AlreadyDone, "Turned on extra logging so the next time is easier to diagnose")
+		p.AlreadyDone = append(p.AlreadyDone, doneExtraLogging.with().line())
 	}
 	return p, nil
 }

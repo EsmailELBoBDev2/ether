@@ -8,6 +8,7 @@ import { localized, t } from "../i18n";
 import type { AdminsSession } from "./admins";
 import { API_BASE, apiBlob, apiFetch } from "./api";
 import type { HealthLevel } from "./health";
+import { PROBLEM_TEXT } from "./problemText";
 import { useStreamEvent } from "./stream";
 
 export type ProblemSeverity = "critical" | "warning" | "info";
@@ -19,6 +20,8 @@ export interface ProblemSummary {
   severity: ProblemSeverity;
   status: ProblemStatus;
   headline: string;
+  headlineKey?: string;
+  headlineParams?: ProblemTextParams;
   subject: { kind: string; id: string; name: string };
   affected: { viewers: number; devices: number; plays: number };
   occurrences: number;
@@ -27,8 +30,16 @@ export interface ProblemSummary {
   resolvedAt?: string;
 }
 
-export interface ProblemFix {
+export type ProblemTextParams = Record<string, string | number>;
+
+/** One line of problem copy: the English, and the key it is translated from. */
+export interface ProblemLine {
   label: string;
+  labelKey?: string;
+  labelParams?: ProblemTextParams;
+}
+
+export interface ProblemFix extends ProblemLine {
   href: string;
   kind: "link" | "action";
   action?: string;
@@ -51,7 +62,9 @@ export interface TimelineEntry {
 
 export interface Problem extends ProblemSummary {
   summary: string;
-  alreadyDone: string[];
+  summaryKey?: string;
+  summaryParams?: ProblemTextParams;
+  alreadyDone: ProblemLine[];
   fixes: ProblemFix[];
   affectedDetail: {
     viewers: { id: string; name: string }[];
@@ -121,6 +134,22 @@ export function normalizeProblem(p: Problem): Problem {
     },
   };
 }
+
+/** Problem copy in the active language; the server's English when the key is unknown. */
+export function problemText(
+  key: string | undefined,
+  params: ProblemTextParams | undefined,
+  english: string,
+): string {
+  if (!key || !Object.hasOwn(PROBLEM_TEXT, key)) return english;
+  return PROBLEM_TEXT[key]!(params ?? {});
+}
+
+export const problemHeadline = (p: ProblemSummary) =>
+  problemText(p.headlineKey, p.headlineParams, p.headline);
+
+export const problemLine = (line: ProblemLine) =>
+  problemText(line.labelKey, line.labelParams, line.label);
 
 /** The health-dot level a severity reads as. */
 export function severityLevel(severity: ProblemSeverity): HealthLevel {

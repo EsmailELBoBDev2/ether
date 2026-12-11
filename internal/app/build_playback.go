@@ -160,6 +160,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 			a.resolver.SetLocalCacheLookup(func(releaseID string) bool {
 				return releaseID != "" && a.cache.ReleaseBytes(releaseID) > 0
 			})
+			a.resolver.SetLocalCacheStates(a.cache.ReleaseCacheStates)
 		}
 	}
 	a.playback.Subscribe(func(ev playback.Event) {

@@ -72,7 +72,9 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 		bq.CheapTotal = false
 	}
 	var page core.Page
-	if q.After != 0 && core.BrowseSeekable(bq) {
+	if core.TallyOnlyFacetReads(ctx) {
+		page, err = s.d.Browse(ctx, bq)
+	} else if q.After != 0 && core.BrowseSeekable(bq) {
 		bq.AfterKey, bq.Offset = q.After, 0
 		page, err = s.d.Browse(ctx, bq)
 		if !page.TotalExact {

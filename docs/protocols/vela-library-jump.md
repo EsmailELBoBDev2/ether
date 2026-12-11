@@ -72,11 +72,10 @@ Because `~` is kept, the counts add up to the whole listing.
 
 ### Cost, freshness and empty answers
 
-The counts come from one read of the server's maintained title tally. A
-request never counts or walks the library's titles, and never starts a
-count in the background, so its cost does not grow with the size of the
-library. The tally follows catalogue writes within moments, so counts may
-briefly lag a library that is being written to.
+The counts come from one read of the server's maintained title tally. The
+same read checks a small, fixed window of pending changes and exceptions,
+such as future releases. It never counts the library or starts a count in
+the background.
 
 A `200` with no buckets (`"buckets": [], "total": 0`) means "not ready or not
 applicable". Clients then show no strip and may ask again later. This answer
@@ -91,9 +90,9 @@ is given when:
 - the tab has filters or lists at a `level`;
 - the viewer's view is restricted. This covers a rating limit, sharing
   restrictions, household genre or keyword exclusions, and viewer rules;
-- the tally cannot answer the library, or has more recent writes to
-  account for than a small fixed budget, for example during a large import.
-  Asking again later may give buckets.
+- the tally cannot answer within its fixed budget, for example during a
+  large import or when there are many future releases. Asking again later
+  may give buckets.
 
 A viewer with a rating limit gets no buckets for every library id, known or
 not: the route does not look the library up for that viewer. `sort` and
@@ -121,8 +120,9 @@ cannot answer yet), `from` is refused. It is refused with HTTP 400
 - another sort or direction;
 - a key other than `#`, `A` to `Z` or `~` (keys are upper case);
 - a repeated `from`;
-- a listing the server cannot read from its indexes. The server refuses
-  rather than walking the library.
+- a listing the server cannot read within a fixed window of its indexes.
+  The server refuses rather than walking the library. As with `/jump`, a
+  rating-limited viewer's `from` request does not look up the library id.
 
 The start is a position in the sort order, not an offset. Titles added or
 removed before the bucket do not move it.

@@ -21,8 +21,7 @@ func (s *Service) LibraryJumpCounts(ctx context.Context, viewer *core.Viewer, vi
 	if err != nil || !ok {
 		return nil, false, err
 	}
-	// Tally-only reads answer from the tally or a current cached count
-	// within a small budget and never count, now or in the background;
+	// Tally-only reads never count the library or start a recount;
 	// local only never syncs a source.
 	ctx = core.WithSearchLocalOnly(core.WithTallyOnlyFacetReads(ctx))
 	vals, err := s.d.FacetFilter(ctx, f, "firstCharacter")
@@ -74,7 +73,7 @@ func (s *Service) libraryJumpFilter(ctx context.Context, viewer *core.Viewer, vi
 		}
 		return core.Filter{}, false, err
 	}
-	if len(f.ExtraRules) > 0 || f.IncludeKeys != nil || f.Group != nil || len(f.ExcludeGenres) > 0 || len(f.ExcludeKeywords) > 0 ||
+	if len(f.ExtraRules) > 0 || f.IncludeKeys != nil || f.Group != nil || len(f.ExcludeKeys) > 0 || len(f.ExcludeGenres) > 0 || len(f.ExcludeKeywords) > 0 ||
 		f.MaxContentRating != "" || f.MinContentRating != "" || len(f.ContentRatings) > 0 || len(f.ExcludeContentRatings) > 0 ||
 		len(f.IncludeCollectionNames) > 0 || len(f.ExcludeCollectionNames) > 0 || len(f.CatalogueSources) > 0 {
 		return core.Filter{}, false, nil

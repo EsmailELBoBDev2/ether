@@ -652,6 +652,15 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
+	from, startsAtBucket := r.URL.Query()["from"]
+	if startsAtBucket && v.MaxContentRating != "" {
+		if _, err := i.livePageScope(r, v, token); err != nil {
+			fail(w, err, r)
+			return
+		}
+		problem(w, 400, "request", "unsupported_library_query")
+		return
+	}
 	views, err := i.host.Experience.Views(r.Context(), v)
 	if err != nil {
 		fail(w, err, r)
@@ -688,7 +697,6 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cursorQuery := []any{"library-items", id, r.URL.Query().Get("tab"), q, q.Filter.TabRules, q.Filter.TabFallback}
-	from, startsAtBucket := r.URL.Query()["from"]
 	if startsAtBucket {
 		// A listing starts at a bucket exactly where the jump index counts:
 		// elsewhere its total would count the library's members.
@@ -721,6 +729,9 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 	if c.PersonalAfter != 0 {
 		q.After, q.Offset = c.PersonalAfter, 0
 	}
+	if startsAtBucket {
+		r = r.WithContext(core.WithSearchLocalOnly(core.WithTallyOnlyFacetReads(r.Context())))
+	}
 	page, err := i.host.Experience.LibraryItems(r.Context(), v, requestDevice(r), id, q)
 	if startsAtBucket && errors.Is(err, frontend.ErrNotAvailable) {
 		// A bucket start is read from indexes or not at all.
@@ -749,7 +760,7 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		out["total"] = page.Total
 	}
 	expanding := page.Expanding
-	if len(page.Items) == q.Limit {
+	if len(page.Items) == q.Limit && (!startsAtBucket || c.Offset+len(page.Items) <= 10000) {
 		lastKey := page.Items[len(page.Items)-1].Key
 		indexedSort := q.Sort == "" || (q.Sort == frontend.SortTitle && !q.Desc) || (q.Sort == frontend.SortAdded && q.Desc)
 		personal := lastKey.IsLocalPersonalKey() && (q.Level == "video" || q.Level == "folder") &&
@@ -779,10 +790,6 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 			// The one-item lookahead never reports a fill: the first page already
 			// waited for it, and a flag here would make the client reload the list.
 			hasMore = len(more.Items) > 0
-		}
-		if startsAtBucket && c.Offset+len(page.Items) > 10000 {
-			// The next page would pass the paging limit.
-			hasMore = false
 		}
 		if hasMore {
 			if personal {

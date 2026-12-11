@@ -584,8 +584,6 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	listVersions := len(variants) > 1
 	if err != nil && errors.Is(err, frontend.ErrVideoTranscodingDisabled) && detailSource != "" && version == "" {
-		detailSource = ""
-		planBase.DetailSource, planBase.ExpectedSourceETag = "", ""
 		planBase.Intent.AudioSet, planBase.Intent.SubtitleSet = false, false
 		planBase.Intent.Options.AudioStream, planBase.Intent.Options.SubtitleStream = -1, -1
 		planBase.Intent.Options.BurnSubtitles = false

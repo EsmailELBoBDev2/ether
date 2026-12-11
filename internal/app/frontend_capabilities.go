@@ -202,7 +202,13 @@ func playbackFloor(declared core.ClientCaps, overrides []core.ClientCapabilityOv
 	// native-player-dynamic-range: Stremio desktop/Android, Nuvio) renders
 	// HDR itself and tone-maps for an SDR display, so the record's range
 	// flags are the player's, not a display claim. An explicit refusal wins.
-	if !declared.ExplicitNoHDR && transcode.HasQuirk(declared.Product, declared.Platform, device, "", declared.Version, "native-player-dynamic-range") {
+	// An Apple app can omit its original-file profile while posting HLS
+	// targets. Use the identified device's decoder range for that case.
+	mediaBrowser := declared.Protocol == "jellyfin" || declared.Protocol == "emby"
+	sparseApple := mediaBrowser && (defaults.ID == "apple-tv" || defaults.ID == "ios") &&
+		(declared.Profiles == nil || declared.Profiles.DirectPlay == nil)
+	nativePlayer := transcode.HasQuirk(declared.Product, declared.Platform, device, "", declared.Version, "native-player-dynamic-range")
+	if !declared.ExplicitNoHDR && (nativePlayer || sparseApple) {
 		declared.HDR10 = declared.HDR10 || defaults.HDR10
 		declared.DolbyVision = declared.DolbyVision || (defaults.DolbyVision && !defaults.DolbyVisionOff)
 	}

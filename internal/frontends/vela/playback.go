@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,8 +95,9 @@ type playSession struct {
 	clientErrors      []object
 	// adaptiveUnavailable: why an adaptive start from the original would
 	// carry one variant, known from the decisions when it was offered.
-	adaptiveUnavailable string
-	adaptiveOffered     bool
+	adaptiveUnavailable  string
+	adaptiveOffered      bool
+	adaptiveOfferOmitted bool // the last availability answer withdrew the on-demand offer
 	// observedState and observedAt are the client's last reported player
 	// state, logged on change so a rebuffer shows beside the server's log.
 	observedState  string
@@ -928,7 +930,6 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			preparedCopyFallback := fallback["state"] == "ready" && s.playsLocalVideoCopy()
 			if s.client.Features.AdaptiveHLS && s.channelID == "" && s.media.Video() != nil && !preparedCopyFallback {
 				adaptiveCap = *b.MaxBitrate
-				adaptivePath(s.plan, adaptivePathID)
 				pathID = adaptivePathID
 			} else {
 				rung, ok := i.selectQualityRung(w, r, v, s, id, *b.MaxBitrate)
@@ -939,18 +940,21 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		paths := s.plan["paths"].([]object)
-		selected := -1
-		for n, path := range paths {
-			if path["id"] == pathID {
-				selected = n
+		var path object
+		for _, candidate := range paths {
+			if candidate["id"] == pathID {
+				path = candidate
 				break
 			}
 		}
-		if selected < 0 {
-			problem(w, 400, "request", "invalid_path")
-			return
+		if path == nil {
+			if pathID != adaptivePathID || (adaptiveCap == 0 && !s.adaptiveOfferOmitted) {
+				problem(w, 400, "request", "invalid_path")
+				return
+			}
+			// Add the path to the plan only after the stream starts.
+			path = newAdaptivePath(paths[0], adaptivePathID)
 		}
-		path := paths[selected]
 		if b.MaxBitrate == nil {
 			adaptiveCap = s.restartAdaptiveCap(path)
 		}
@@ -1135,6 +1139,10 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		if path["original"] == true || path["id"] == "original" {
 			// This change needs server processing. Keep the original as
 			// a fallback and move playback to its HLS path.
+			if s.adaptiveOfferOmitted {
+				adaptivePath(s.plan, adaptivePathID)
+				paths = s.plan["paths"].([]object)
+			}
 			for _, candidate := range paths {
 				if candidate["id"] == "fallback-hls" || candidate["id"] == adaptivePathID || (candidate["id"] == "primary" && candidate["transport"] == "hls") {
 					delete(path, "url")
@@ -1390,7 +1398,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.qualityRungs = qSnap.qualityRungs
-		s.adaptiveUnavailable, s.adaptiveOffered = qSnap.adaptiveUnavailable, qSnap.adaptiveOffered
+		s.adaptiveUnavailable, s.adaptiveOffered, s.adaptiveOfferOmitted = qSnap.adaptiveUnavailable, qSnap.adaptiveOffered, qSnap.adaptiveOfferOmitted
 		s.canHandoff = plan.Transcoding && !plan.VideoTranscodingOff
 		s.plan["paths"] = qSnap.plan["paths"]
 		if fb, ok := qSnap.plan["fallback"]; ok {
@@ -1521,6 +1529,9 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 		url = strings.TrimSuffix(url, "master.m3u8") + rung + "/index.m3u8"
 	}
 	path["url"], path["readiness"] = url, "ready"
+	if pathID == adaptivePathID && !slices.ContainsFunc(paths, func(candidate object) bool { return candidate["id"] == pathID }) {
+		s.plan["paths"] = append(paths, path)
+	}
 	delete(path, "maxBitrate")
 	if adaptiveCap > 0 {
 		path["maxBitrate"] = adaptiveCap
@@ -1534,6 +1545,9 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 		path["timelineOriginSeconds"] = origin.Seconds()
 	}
 	s.plan["selectedPathId"] = pathID
+	if s.adaptiveOfferOmitted && pathID != adaptivePathID {
+		s.omitAdaptiveOffer()
+	}
 	s.position = pos
 	s.retainDiagnostics()
 	s.source++

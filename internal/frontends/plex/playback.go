@@ -1122,6 +1122,11 @@ func (s *Server) notePartRefusal(r *http.Request, pr *Request, title *frontend.T
 }
 
 func (s *Server) reportPlaybackFailure(ctx context.Context, pr *Request, p *playRequest, title *frontend.Title, err error) {
+	// A broker wrapper around the bare availability error adds no owner
+	// detail. Preserve richer typed and wrapped failures for History.
+	if errors.Unwrap(err) == frontend.ErrNotAvailable && err.Error() == "Plex broker plan: "+frontend.ErrNotAvailable.Error() {
+		err = frontend.ErrNotAvailable
+	}
 	if reporter, ok := s.playback().(frontend.PlaybackFailureReporter); ok {
 		reporter.ReportPlaybackFailure(ctx, pr.User, p.key, title, p.caps, err)
 	}
@@ -1139,7 +1144,7 @@ func (s *Server) playbackContentRefusal(ctx context.Context, pr *Request, title 
 // unreleasedPlayback reuses the same viewer checks as metadata placeholders.
 func (s *Server) unreleasedPlayback(ctx context.Context, pr *Request, key frontend.RatingKey, collection string, title *frontend.Title) (*frontend.Title, error) {
 	if collection == "" && title != nil && s.pluginAwarePlayable(ctx, pr.User, title) &&
-		(s.isExpKindKey(title.Key) || s.visibilityCtx(ctx).Visible(ctx, pr.User, title)) {
+		(s.isExpKindKey(title.Key) || s.visibilityCtx(ctx).Visible(ctx, pr.User, title) || s.watchlistAllowedTitle(ctx, pr, title)) {
 		if date := s.host.FutureRelease(ctx, *title, s.now()); !date.IsZero() {
 			return title, &frontend.UnreleasedError{Title: title.Title, Date: date}
 		}
@@ -1148,12 +1153,24 @@ func (s *Server) unreleasedPlayback(ctx context.Context, pr *Request, key fronte
 	if title == nil && collection == "" {
 		title, _ = s.scheduledEpisode(ctx, pr, key)
 	}
+	if title == nil && collection == "" {
+		title = s.watchlistFutureTitle(ctx, pr, key)
+	}
 	if title != nil {
 		if date := s.host.FutureRelease(ctx, *title, s.now()); !date.IsZero() {
 			return title, &frontend.UnreleasedError{Title: title.Title, Date: date}
 		}
 	}
 	return nil, nil
+}
+
+func (s *Server) noteWatchlistUnreleasedAttempt(ctx context.Context, pr *Request, title *frontend.Title, caps frontend.ClientCaps, started time.Time, err error) {
+	if err == nil || frontend.IsPlaybackProbe(ctx) || !s.watchlistAllowedTitle(ctx, pr, title) {
+		return
+	}
+	if observer, ok := s.playback().(frontend.PlaybackAttemptRecorder); ok {
+		observer.NotePlaybackAttempt(pr.User, title, caps, started, err)
+	}
 }
 
 // prepare resolves the title for this client and makes the decision.
@@ -1181,6 +1198,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	failureTitle = t
 	if err != nil || (t != nil && !s.host.FutureRelease(ctx, *t, s.now()).IsZero()) {
 		if title, releaseErr := s.unreleasedPlayback(ctx, pr, p.key, p.collection, t); releaseErr != nil {
+			s.noteWatchlistUnreleasedAttempt(ctx, pr, title, p.caps, started, releaseErr)
 			return title, nil, frontend.Decision{}, releaseErr
 		}
 		if err == nil {

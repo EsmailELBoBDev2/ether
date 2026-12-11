@@ -3,11 +3,13 @@ package plex
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/go-chi/chi/v5"
 )
@@ -142,7 +144,7 @@ func (s *Server) discoveryRemoveContinue(ctx context.Context, pr *Request, key f
 	if e != nil {
 		return e
 	}
-	if !s.visibleTitle(ctx, pr.User, t) {
+	if !s.visibleOrWatchlistTitle(ctx, pr, t) {
 		return frontend.ErrNotFound
 	}
 	return s.discovery().Personal.RemoveContinue(ctx, pr.User.ID, key)
@@ -275,6 +277,120 @@ func (s *Server) handleDiscoveryPoster(w http.ResponseWriter, r *http.Request) {
 	s.serveDiscoveryPoster(w, r, k, q.Get("kind"), q.Get("lang"))
 }
 
+// watchlistAllowedTitle reports whether t is on pr.User's watchlist and allowed
+// by viewer policy. Watchlist shelves already exempt saved titles from
+// availability gating on Home, so their posters, detail pages, children, and
+// playback queues must remain reachable under the same viewer policy.
+func (s *Server) watchlistAllowedTitle(ctx context.Context, pr *Request, t *frontend.Title) bool {
+	key := watchlistTitleKey(t)
+	if key == 0 || pr == nil || pr.User == nil || pr.User.ID <= 0 {
+		return false
+	}
+	d := s.discovery()
+	if d == nil || d.Watchlist == nil || !s.watchlistPlaybackPolicy(ctx, pr.User, t) {
+		return false
+	}
+	ok, err := reqmemo.Do(ctx, fmt.Sprintf("plex:watchlist:%d:%s", pr.User.ID, key.String()), func() (bool, error) {
+		return d.Watchlist.Contains(ctx, pr.User.ID, key)
+	})
+	return err == nil && ok
+}
+
+func watchlistTitleKey(t *frontend.Title) frontend.RatingKey {
+	if t == nil || t.Adult {
+		return 0
+	}
+	switch t.Key.Kind() {
+	case frontend.KindMovie, frontend.KindShow:
+		return t.Key
+	case frontend.KindSeason, frontend.KindEpisode:
+		return titleShow(t)
+	default:
+		return 0
+	}
+}
+
+func (s *Server) watchlistPlaybackPolicy(ctx context.Context, viewer *frontend.User, t *frontend.Title) bool {
+	if (t.Type == frontend.TypeSeason || t.Type == frontend.TypeEpisode) && t.ShowKey == 0 {
+		copy := *t
+		copy.ShowKey = titleShow(t)
+		t = &copy
+	}
+	return s.playableTitle(ctx, viewer, t)
+}
+
+func (s *Server) visibleOrWatchlistTitle(ctx context.Context, pr *Request, t *frontend.Title) bool {
+	return pr != nil && (s.visibleTitle(ctx, pr.User, t) || s.admittedTitle(t) && s.watchlistAllowedTitle(ctx, pr, t))
+}
+
+func (s *Server) visibleOrWatchlistTitles(ctx context.Context, pr *Request, titles []frontend.Title) ([]frontend.Title, bool) {
+	visible := s.visibleTitles(ctx, pr.User, titles)
+	if len(visible) == len(titles) {
+		return visible, false
+	}
+	return s.addWatchlistTitles(ctx, pr, titles, visible)
+}
+
+// addWatchlistTitles keeps input order and does one membership read for the
+// distinct saved movies and shows in this batch.
+func (s *Server) addWatchlistTitles(ctx context.Context, pr *Request, titles, visible []frontend.Title) ([]frontend.Title, bool) {
+	d := s.discovery()
+	if d == nil || d.Watchlist == nil || pr.User == nil || pr.User.ID <= 0 {
+		return visible, false
+	}
+	seen := make(map[frontend.RatingKey]bool, len(visible))
+	for _, t := range visible {
+		seen[t.Key] = true
+	}
+	var keys []frontend.RatingKey
+	for i := range titles {
+		t := &titles[i]
+		if key := watchlistTitleKey(t); key != 0 && !seen[t.Key] && s.admittedTitle(t) {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return visible, false
+	}
+	members, err := d.Watchlist.ContainsMany(ctx, pr.User.ID, dedupeKeys(keys))
+	if err != nil || len(members) == 0 {
+		return visible, false
+	}
+	ctx = s.withRatingBatch(s.withSeriesRows(ctx, pr.User, titles), pr.User, titles)
+	out := make([]frontend.Title, 0, len(titles))
+	usedWatchlist := false
+	for i := range titles {
+		t := &titles[i]
+		if seen[t.Key] {
+			out = append(out, *t)
+		} else if members[watchlistTitleKey(t)] && s.admittedTitle(t) && s.watchlistPlaybackPolicy(ctx, pr.User, t) {
+			out = append(out, *t)
+			usedWatchlist = true
+		}
+	}
+	return out, usedWatchlist
+}
+
+func (s *Server) watchlistFutureTitle(ctx context.Context, pr *Request, key frontend.RatingKey) *frontend.Title {
+	d := s.discovery()
+	if d == nil || d.Watchlist == nil || pr == nil || pr.User == nil || pr.User.ID <= 0 {
+		return nil
+	}
+	source, ok := s.catalog().(frontend.StoredTitleLookup)
+	if !ok || key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindShow {
+		return nil
+	}
+	t, err := source.StoredTitle(ctx, key)
+	if err == nil && t != nil && t.Key == key && s.futurePlaybackTitle(t) && s.watchlistAllowedTitle(ctx, pr, t) {
+		return t
+	}
+	return nil
+}
+
+func (s *Server) watchlistArtworkAllowed(ctx context.Context, pr *Request, t *frontend.Title) bool {
+	return (s.admittedTitle(t) || s.futurePlaybackTitle(t)) && s.watchlistAllowedTitle(ctx, pr, t)
+}
+
 // serveDiscoveryPoster also serves Plex's photo transcode wrapper. Keep the
 // authenticated outer request: credentials inside an artwork URL grant nothing.
 func (s *Server) serveDiscoveryPoster(w http.ResponseWriter, r *http.Request, k frontend.RatingKey, kind, lang string) {
@@ -287,7 +403,7 @@ func (s *Server) serveDiscoveryPoster(w http.ResponseWriter, r *http.Request, k 
 	r = r.WithContext(ctx)
 	pr := FromContext(ctx)
 	t, e := s.artworkTitle(ctx, k)
-	if e != nil || pr.User == nil || !s.visibleTitle(ctx, pr.User, t) {
+	if e != nil || pr.User == nil || (!s.visibleTitle(ctx, pr.User, t) && !s.watchlistArtworkAllowed(ctx, pr, t)) {
 		writeHTTPError(w, 404)
 		return
 	}

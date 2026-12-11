@@ -139,13 +139,13 @@ var mediaBrowserCollectionTypes = map[string]bool{
 }
 
 var mediaBrowserItemTypes = map[string]bool{
-	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true, "MusicVideo": true,
+	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true,
 	"MusicArtist": true, "MusicAlbum": true, "Audio": true, "AudioBook": true,
 	"Book": true, "PhotoAlbum": true, "Photo": true,
 }
 
 // mediaBrowserItemTypeList names the closed itemTypes set for error messages.
-const mediaBrowserItemTypeList = "Movie, Series, Season, Episode, Video, MusicVideo, MusicArtist, MusicAlbum, Audio, AudioBook, Book, PhotoAlbum or Photo"
+const mediaBrowserItemTypeList = "Movie, Series, Season, Episode, Video, MusicArtist, MusicAlbum, Audio, AudioBook, Book, PhotoAlbum or Photo"
 
 func validateMediaKinds(m Manifest, add func(string, string), label func(string, string, int)) {
 	e := m.Ether

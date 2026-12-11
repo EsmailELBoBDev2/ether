@@ -18,12 +18,11 @@ import (
 var allowedSiloTypes = map[string]bool{
 	"movies": true, "tvshows": true, "music": true, "audiobooks": true, "books": true, "photos": true, "homevideos": true, "mixed": true,
 	"movie": true, "series": true, "show": true,
-	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true, "MusicVideo": true, "Folder": true, "MusicArtist": true, "MusicAlbum": true, "Audio": true, "AudioBook": true, "Book": true, "PhotoAlbum": true, "Photo": true,
+	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true, "Folder": true, "MusicArtist": true, "MusicAlbum": true, "Audio": true, "AudioBook": true, "Book": true, "PhotoAlbum": true, "Photo": true,
 }
 
 // allowedMediaBrowserItemTypes is the closed set a presentation's per-level
-// MediaBrowser itemTypes may name; mirrors the manifest rule so a console
-// edit cannot store a type no client knows.
+// MediaBrowser itemTypes may store, including types inferred from a manifest.
 var allowedMediaBrowserItemTypes = map[string]bool{
 	"Movie": true, "Series": true, "Season": true, "Episode": true, "Video": true, "MusicVideo": true, "Folder": true,
 	"MusicArtist": true, "MusicAlbum": true, "Audio": true, "AudioBook": true,
@@ -56,7 +55,7 @@ func validatePresentations(p core.Presentations) error {
 		}
 		for level, itemType := range p.MediaBrowser.ItemTypes {
 			if !allowedMediaBrowserItemTypes[itemType] {
-				return fmt.Errorf("%w: mediaBrowser itemTypes[%s] must be Movie, Series, Season, Episode, Video, Folder, MusicArtist, MusicAlbum, Audio, AudioBook, Book, PhotoAlbum or Photo", ErrInvalid, level)
+				return fmt.Errorf("%w: mediaBrowser itemTypes[%s] must be Movie, Series, Season, Episode, Video, MusicVideo, Folder, MusicArtist, MusicAlbum, Audio, AudioBook, Book, PhotoAlbum or Photo", ErrInvalid, level)
 			}
 		}
 	}

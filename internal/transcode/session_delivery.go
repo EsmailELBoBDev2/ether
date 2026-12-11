@@ -328,6 +328,9 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				why := "fetch ahead"
 				if s.cur != nil && (seekSegment < s.cur.startSeg || seekSegment < s.cur.next()) {
 					why = "fetch behind"
+				} else if s.indexedMKVSeekAheadLocked(seekSegment) {
+					s.log.Debug("restarting indexed Matroska copy for seek", "segment", seekSegment,
+						"producer_next", s.cur.next(), "request_ms", time.Since(waitStart).Milliseconds())
 				}
 				if err := s.tryStartRunWithDemandLocked(r.Context(), seekSegment, s.failures > 0, why); err != nil {
 					s.mu.Unlock()
@@ -712,7 +715,7 @@ func (s *Session) encoderHeadLocked(n int) bool {
 	if next := r.next(); next-1 > tip {
 		tip = next - 1
 	}
-	return n <= tip+s.restartLimit()
+	return n <= tip+s.restartLimit() && !s.indexedMKVSeekAheadLocked(n)
 }
 
 func (s *Session) segmentPublishedLocked(t, n int) bool {
@@ -793,7 +796,28 @@ func (s *Session) needsRestartLocked(n int) bool {
 		// Behind the run's start, or already passed by it (pruned).
 		return true
 	}
-	return n > r.next()+s.restartLimit()
+	return n > r.next()+s.restartLimit() || s.indexedMKVSeekAheadLocked(n)
+}
+
+// An indexed Plex Android Matroska copy can start at the requested GOP.
+// Waiting through the usual 24 seconds of media makes a short skip buffer
+// while the old producer reads GOPs the client has already skipped.
+func (s *Session) indexedMKVSeekAheadLocked(n int) bool {
+	r := s.cur
+	if !s.androidMatroskaHLS || s.container != ContainerMatroska || s.archiveInput ||
+		!s.plan.Keyframed() || r == nil || !r.spec.Decision.VideoCopy {
+		return false
+	}
+	next := r.next()
+	if n <= next+1 || s.segStart(n)-s.segStart(next) <= 4*time.Second || s.inflight[n] == 0 || !s.fetchWaitsLocked(n) {
+		return false
+	}
+	for older := range s.inflight {
+		if older < n && s.fetchWaitsLocked(older) {
+			return false
+		}
+	}
+	return true
 }
 
 // A displaced fetch can follow a matching run within its normal delivery

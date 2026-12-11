@@ -103,6 +103,13 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		return true
 	}
 	_, _, exact := s.mediaInfoWithSource(ctx, pr, t)
+	if !exact && googleTVStreamer(pr) {
+		// The Streamer negotiates its source and tracks on /decision.
+		// Queue headers omit the playback profile, so a foreground queue
+		// probe can pick under different caps and race the real decision.
+		// Let the normal detail warm-up run speculatively until Play joins it.
+		return s.joinActivePrepare(ctx, pr, t)
+	}
 	prober, ok := s.playback().(frontend.PlayMetadataProber)
 	if !exact && !ok {
 		return false
@@ -135,6 +142,19 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	}
 	s.runPlayIntentProbes(probeCtx, pr, t, exact, playIntentProbeWait, playIntentVersionWait, autoProbe)
 	return true
+}
+
+func googleTVStreamer(pr *Request) bool {
+	if !strings.EqualFold(pr.Product, "Plex for Android (TV)") {
+		return false
+	}
+	for _, name := range []string{pr.Model, pr.Device} {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "kirkwood", "google tv streamer", "google tv streamer (4k)":
+			return true
+		}
+	}
+	return false
 }
 
 // joinActivePrepare waits bounded on an already-running foreground Prepare

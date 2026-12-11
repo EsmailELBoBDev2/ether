@@ -401,6 +401,34 @@ func TestSessionSeekRestarts(t *testing.T) {
 	}
 }
 
+func TestIndexedAndroidMatroskaRestartsForShortForwardSeek(t *testing.T) {
+	m := newTestManager(t, newFakeRunner(), config.Transcode{})
+	s := &Session{
+		m: m, container: ContainerMatroska, androidMatroskaHLS: true,
+		segDur: 2 * time.Second, plan: &Timeline{steady: 2 * time.Second, keyframed: true},
+		cur:      &run{produced: 15, maxDone: 14, spec: runSpec{Decision: core.Decision{VideoCopy: true}}},
+		inflight: map[int]int{16: 1, 23: 1},
+		done:     []map[int]bool{{14: true}},
+		lastReq:  14,
+	}
+	if s.needsRestartLocked(23) {
+		t.Fatal("a forward request displaced an older GET that was still waiting")
+	}
+	delete(s.inflight, 16)
+	s.inflight[14] = 1 // The client may still be reading a published segment.
+	if !s.needsRestartLocked(23) || !s.mayMoveEncoderLocked(0, 23, true) {
+		t.Fatal("the 16-second hop should restart at the indexed GOP")
+	}
+	s.inflight[16] = 1
+	if s.needsRestartLocked(16) {
+		t.Fatal("a contiguous buffer fill should keep the producer")
+	}
+	s.androidMatroskaHLS = false
+	if s.needsRestartLocked(23) {
+		t.Fatal("other transports should retain the regular restart window")
+	}
+}
+
 func TestSessionStartOffset(t *testing.T) {
 	fr := newFakeRunner()
 	m := newTestManager(t, fr, config.Transcode{})

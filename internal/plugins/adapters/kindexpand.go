@@ -531,7 +531,7 @@ func (c *KindCatalog) expandContainer(ctx context.Context, rec pluginitems.KindR
 		<-ready
 		c.markExpansionRunning(jobCtx, rec, lib.ID, containerExpandFacet, container.ID)
 		return c.runContainerExpansion(jobCtx, run, rec, lib.ID, routePath, container, signal)
-	}, c.kickDeferredExpansions)
+	}, func() { c.background.Start(c.kickDeferredExpansions) })
 	if startErr == nil && !started {
 		var ws *expandWaitState
 		if v, ok := expandReady.Load(dedupKey); ok {

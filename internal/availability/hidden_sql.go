@@ -94,7 +94,7 @@ func (s *Service) publishHiddenMeasured(ctx context.Context, kind, policy string
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
 	sorted = slices.Compact(sorted)
 	started := time.Now()
-	tx, finish, err := s.beginTx(ctx)
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return HiddenPublish{}, err
 	}

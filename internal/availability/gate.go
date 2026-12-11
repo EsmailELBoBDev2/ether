@@ -374,7 +374,7 @@ func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.Ratin
 	if err := s.recordPlayableEpisodes(ctx, openKeys, input.now); err != nil {
 		return err
 	}
-	tx, finish, err := s.beginTx(ctx)
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return err
 	}
@@ -571,7 +571,7 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 	if len(toInsert) == 0 && len(toOpen) == 0 {
 		return
 	}
-	tx, finish, err := s.beginTx(ctx)
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return
 	}
@@ -867,7 +867,7 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 			pos[u.key] = len(dedup)
 			dedup = append(dedup, u)
 		}
-		tx, finish, err := s.beginTx(ctx)
+		tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 		if err != nil {
 			return err
 		}

@@ -1,16 +1,16 @@
-package availability
+package store
 
 import (
 	"context"
 	"database/sql"
 )
 
-// beginTx holds a connection until rollback has returned it to the pool.
+// BeginJoinedTx holds a connection until rollback has returned it to the pool.
 // On cancellation database/sql can start rolling back on its own goroutine.
 // Tx.Rollback may then return ErrTxDone while that rollback is still running.
-// Closing the pinned connection joins it before the availability worker exits.
-func (s *Service) beginTx(ctx context.Context) (*sql.Tx, func(), error) {
-	conn, err := s.db.Conn(ctx)
+// Closing the pinned connection joins it before the worker exits. Defer the returned cleanup immediately.
+func BeginJoinedTx(ctx context.Context, db *sql.DB) (*sql.Tx, func(), error) {
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

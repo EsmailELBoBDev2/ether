@@ -281,7 +281,7 @@ func (s *Service) writeVerdicts(ctx context.Context, rows []verdictRow) {
 		dedup = append(dedup, r)
 	}
 
-	tx, finish, err := s.beginTx(ctx)
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return
 	}

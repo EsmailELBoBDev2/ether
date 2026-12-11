@@ -138,7 +138,7 @@ func (s *Service) seedGatePolicy(ctx context.Context, input discoverySnapshot) (
 			s.log.Info("availability gate seeding progress", "scanned", scanned, "admitted", admitted, "duration", time.Since(start))
 		}
 	}
-	tx, finish, err := s.beginTx(ctx)
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return false, err
 	}

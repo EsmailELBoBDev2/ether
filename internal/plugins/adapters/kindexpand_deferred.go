@@ -57,6 +57,9 @@ func (c *KindCatalog) deferExpansion(key string, rec pluginitems.KindRecord, lib
 			defer timer.Stop()
 			select {
 			case <-timer.C:
+				q.mu.Lock()
+				q.scheduled = false
+				q.mu.Unlock()
 				c.kickDeferredExpansions(ctx)
 			case <-ctx.Done():
 			}
@@ -69,7 +72,6 @@ func (c *KindCatalog) deferExpansion(key string, rec pluginitems.KindRecord, lib
 func (c *KindCatalog) kickDeferredExpansions(parent context.Context) {
 	q := &c.expansionQueue
 	q.mu.Lock()
-	q.scheduled = false
 	batch := make([]struct {
 		key string
 		d   deferredExpansion

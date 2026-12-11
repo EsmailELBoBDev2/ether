@@ -976,7 +976,7 @@ WHERE `
 
 func (s *Service) invalidateReleaseRows(ctx context.Context, id string) error {
 	// Use both indexes and revise each matching row once in the same transaction.
-	tx, finish, err := s.beginTx(ctx)
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return err
 	}

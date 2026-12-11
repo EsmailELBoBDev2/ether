@@ -1,0 +1,192 @@
+{
+  "device": {
+    "id": "firetv-4k",
+    "model": "Amazon AFTMA08C15",
+    "os": "Fire OS 8.0 (Android 11)"
+  },
+  "app": {
+    "name": "Vela",
+    "version": "0.3.3",
+    "build": "1003003"
+  },
+  "protocol": "vela",
+  "playbackDeclaration": {
+    "client": {
+      "audioCodecs": [
+        "aac",
+        "ac3",
+        "eac3",
+        "mp3",
+        "alac",
+        "flac",
+        "opus",
+        "vorbis",
+        "pcm"
+      ],
+      "audioOutput": {
+        "immersive": [],
+        "lossless": false,
+        "maxChannels": 2,
+        "maxSampleRate": 48000,
+        "passthrough": []
+      },
+      "containers": [
+        "mp4",
+        "mp3",
+        "aac",
+        "m4a",
+        "m4b",
+        "flac",
+        "ogg",
+        "webm",
+        "wav"
+      ],
+      "dolbyVisionProfiles": [],
+      "hdr": [],
+      "hls": true,
+      "maxHeight": 2160,
+      "maxWidth": 3840,
+      "mse": false,
+      "originalPlayback": {
+        "audioDecoders": [
+          "aac",
+          "ac3",
+          "eac3",
+          "dts",
+          "truehd",
+          "mlp",
+          "flac",
+          "alac",
+          "opus",
+          "vorbis",
+          "mp3",
+          "mp2",
+          "pcm_s16le",
+          "pcm_s24le",
+          "pcm_s32le",
+          "pcm_bluray",
+          "pcm_dvd"
+        ],
+        "demuxContainers": [
+          "mkv",
+          "webm",
+          "mp4",
+          "mov",
+          "mpegts",
+          "avi",
+          "ogg",
+          "flv",
+          "mpegps"
+        ],
+        "range": true,
+        "version": 1,
+        "videoDecoders": [
+          "h264",
+          "hevc",
+          "av1",
+          "vp9",
+          "vp8",
+          "mpeg2video",
+          "mpeg4",
+          "h263"
+        ],
+        "webgpu": false
+      },
+      "subtitleFormats": [
+        "webvtt",
+        "srt",
+        "ass",
+        "ssa",
+        "pgs",
+        "tx3g"
+      ],
+      "videoCodecs": [
+        "h264",
+        "hevc",
+        "av1",
+        "vp9",
+        "vp8",
+        "mpeg2video",
+        "mpeg4",
+        "h263"
+      ]
+    },
+    "device": {
+      "appVersion": "0.3.3",
+      "platform": "androidtv"
+    },
+    "path": "/vela/v0/playback"
+  },
+  "connectedDisplay": {
+    "reportedHdrTypes": [],
+    "evidence": "Android dumpsys display reported no supported HDR types during the pass. The Vela request declared no HDR or Dolby Vision modes."
+  },
+  "observations": [
+    {
+      "clip": "Audio - AAC.mkv",
+      "observedAt": "2026-12-10T21:58:56.005-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The original video frame changed between the two on-device captures.",
+        "Thread storage: capability-evidence/firetv-4k-vela-audio-aac-a.png, capability-evidence/firetv-4k-vela-audio-aac-b.png."
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa800e",
+        "capabilities": "Identical to the captured playback declaration above"
+      }
+    },
+    {
+      "clip": "Dolby Vision Profile 5 in MP4.mp4",
+      "observedAt": "2026-12-10T21:59:08.882-05:00",
+      "state": "server_refused",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "bytes": 0
+      },
+      "evidence": [
+        "The app displayed the disabled video-conversion message before rendering. No original delivery was admitted.",
+        "Thread storage: capability-evidence/firetv-4k-vela-dolby-vision-profile-5-in-mp4-a.png."
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8015",
+        "capabilities": "Identical to the captured playback declaration above"
+      }
+    },
+    {
+      "clip": "Audio - TrueHD Atmos.mkv",
+      "observedAt": "2026-12-10T21:59:19.705-05:00",
+      "state": "plays",
+      "picture": "Advancing source picture",
+      "audio": "Original TrueHD Atmos track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "The original video frame changed between the two on-device captures.",
+        "Thread storage: capability-evidence/firetv-4k-vela-audio-truehd-atmos-a.png, capability-evidence/firetv-4k-vela-audio-truehd-atmos-b.png."
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa803a",
+        "capabilities": "Identical to the captured playback declaration above"
+      }
+    }
+  ]
+}

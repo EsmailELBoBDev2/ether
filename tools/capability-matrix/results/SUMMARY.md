@@ -35,6 +35,7 @@ Dolby Vision display mode remains unverified.
 | iPhone 12, iOS 18.6.2 | Infuse 8.5.12 | Setup reached the lab server. Infuse rejected the test-viewer sign-in during entry, so playback remains unmeasured. |
 | iPhone 12, iOS 18.6.2 | Vela 0.3.3 | WebDriverAgent timed out after Auto-Lock during dedicated viewer setup. Playback and negotiation remain unmeasured. |
 | Samsung Galaxy Tab A11 (SM-X230), Android 16 | Vela 0.3.3 | Tested all 51 clips for original delivery. 40 rendered advancing picture and 11 AV1 or Dolby Vision clips were refused before streaming with conversion disabled. The player reported hardware tone mapping to SDR for HEVC HDR10, HLG and VP9 HDR. SRT, ASS, PGS and VobSub rendered when selected. The native declaration omitted VobSub. Native negotiation and the baseline playback declaration were captured. |
+| Amazon Fire TV 4K (AFTMA08C15), Fire OS 8.0 | Vela 0.3.3 | Rendered advancing picture with original AAC and TrueHD Atmos MKVs. PlaybackInfo refused Profile 5 before streaming. The captured native declaration included AV1 and left HDR and Dolby Vision empty. Android reported no HDR modes on the connected display path. |
 | tvOS | All apps | Unmeasured. The Basement Apple TV is excluded. |
 
 For Swiftfin AV1 HDR10 on iPad, the captured direct-play profile excludes

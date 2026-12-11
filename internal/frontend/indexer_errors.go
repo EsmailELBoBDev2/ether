@@ -9,6 +9,7 @@ import (
 )
 
 type IndexersPausedError = core.IndexersPausedError
+type NoProfileReleaseError = core.NoProfileReleaseError
 
 const PlaybackCapacityCode = "playback_capacity"
 
@@ -73,6 +74,7 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
 	text := viewerPlaybackText[locale]
 	var pin *core.PinnedReleaseError
+	var noMatch *core.NoProfileReleaseError
 	var paused *core.IndexersPausedError
 	var throttled *core.DebridThrottleError
 	var picked *core.PickedVersionError
@@ -86,6 +88,8 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 		return "version_unavailable", http.StatusConflict, text.version
 	case errors.As(err, &limit) && limit.UsenetConnectionsPerStream > 0:
 		return PlaybackCapacityCode, http.StatusTooManyRequests, text.streamLimit
+	case errors.As(err, &noMatch):
+		return "playback_unavailable", http.StatusNotFound, text.unavailable
 	case errors.As(err, &paused):
 		return "playback_unavailable", http.StatusServiceUnavailable, text.unavailable
 	case errors.As(err, &throttled), errors.Is(err, core.ErrBudgetExhausted):

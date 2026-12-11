@@ -1549,12 +1549,19 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			m.noteStreamRefusal(attemptCtx, user, fk.id.key, title, caps, attemptAt, err)
 			return
 		}
+		pending := errors.Is(err, core.ErrPrepareSlow) || errors.Is(err, core.ErrPreparing) ||
+			errors.Is(err, core.ErrDownloadQueued) || errors.Is(err, core.ErrJobsBusy)
 		if s == nil && !canceledAt.IsZero() {
-			m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, canceledAt, context.Canceled)
+			// The request may have stopped waiting while the shared source
+			// flight was finishing. Keep the completed result for History.
+			if pending {
+				err = context.Canceled
+			}
+			m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, canceledAt, err)
 			return
 		}
 		errSess := s
-		if errSess == nil && f.failedSess != nil && !attemptAt.IsZero() && !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrPrepareSlow) && !errors.Is(err, core.ErrPreparing) && !errors.Is(err, core.ErrDownloadQueued) && !errors.Is(err, core.ErrJobsBusy) {
+		if errSess == nil && f.failedSess != nil && !attemptAt.IsZero() && !cancellationOnly(err) && !pending {
 			errSess = f.failedSess
 			errSess.mu.Lock()
 			errSess.preparedOnly = false
@@ -1564,6 +1571,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		}
 		if errSess == nil && !attemptAt.IsZero() {
 			m.ReportPlaybackFailure(ctx, user, fk.id.key, f.title, caps, err)
+			if !pending {
+				m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, m.now(), err)
+			}
 		}
 		m.emitEvent("error", errSess, err)
 	}

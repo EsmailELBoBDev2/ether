@@ -93,7 +93,11 @@ function statusCell(p: Play) {
           </Badge>
         ) : null}
       </div>
-      {p.error ? <p className="text-xs text-danger">{failedReason(p.error)}</p> : null}
+      {p.error ? (
+        <p className="text-xs text-danger" title={p.error}>
+          {failedReason(p.error)}
+        </p>
+      ) : null}
     </div>
   );
 }

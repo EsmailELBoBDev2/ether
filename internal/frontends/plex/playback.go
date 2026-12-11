@@ -127,8 +127,12 @@ func (s *Server) writeStartErr(w http.ResponseWriter, r *http.Request, pr *Reque
 	if pr != nil && pr.User != nil {
 		s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), s.playbackMessageFor(pr, err))
 	}
-	if pr != nil && pr.User != nil && strings.Contains(r.URL.Path, "/transcode/universal/start") && webOSUnavailable(pr, err) {
+	var noMatch *frontend.NoProfileReleaseError
+	profileMiss := errors.As(err, &noMatch)
+	if pr != nil && pr.User != nil && (browserUnavailable(pr, err) ||
+		strings.Contains(r.URL.Path, "/transcode/universal/start") && webOSUnavailable(pr, err)) {
 		w.Header().Del("Retry-After")
+		w.Header().Set("Cache-Control", "no-store")
 		s.writeStatus(w, r, http.StatusNotFound, s.decisionError(r.Context(), pr, nil, err, playRequest{}))
 		return
 	}
@@ -136,7 +140,7 @@ func (s *Server) writeStartErr(w http.ResponseWriter, r *http.Request, pr *Reque
 	// Keep Plex's empty manifest response for those terminal reads.
 	mediaRejected := errors.Is(err, frontend.ErrReleaseRejected) && !errors.Is(err, frontend.ErrKindCandidatesRejected) &&
 		!errors.Is(err, frontend.ErrReleaseIdentity)
-	if !mediaRejected && !errors.Is(err, frontend.ErrArticleMissing) && !errors.Is(err, frontend.ErrArticleCorrupt) &&
+	if !profileMiss && !mediaRejected && !errors.Is(err, frontend.ErrArticleMissing) && !errors.Is(err, frontend.ErrArticleCorrupt) &&
 		frontend.WritePlaybackSourceProblem(w, err, notificationLanguage(r)) {
 		return
 	}
@@ -1473,7 +1477,8 @@ func onDemandSession(ps *frontend.PlaySession) bool {
 
 // handleDecision is /video/:/transcode/universal/decision.
 func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), playbackAdmissionTimeout)
+	requestCtx := r.Context()
+	ctx, cancel := context.WithTimeout(requestCtx, playbackAdmissionTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 	phase := "request"
@@ -1507,7 +1512,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	// share them) or outlast the client's request timeout.
 	phase = "source wait"
 	preparedCtx, t, err := s.awaitSource(ctx, r, pr)
-	if playbackAdmissionInterrupted(w, r, ctx) {
+	if decisionAdmissionInterrupted(w, r, requestCtx, ctx, err) {
 		return
 	}
 	if err != nil {
@@ -1519,7 +1524,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		// start.m3u8/start.mpd follow a failed decision for the same session:
 		// answer them with this error rather than a second full resolve.
 		s.transcodes.fail(p.sessionID, pr.User.ID, pr.ClientID, p.key, err, s.now())
-		s.write(w, r, s.decisionError(ctx, pr, t, err, p))
+		s.write(w, r, s.decisionError(requestCtx, pr, t, err, p))
 		return
 	}
 	ctx = preparedCtx
@@ -1553,7 +1558,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 
 	phase = "admission"
 	t, ps, dec, err := s.prepare(ctx, pr, &p)
-	if playbackAdmissionInterrupted(w, r, ctx) {
+	if decisionAdmissionInterrupted(w, r, requestCtx, ctx, err) {
 		return
 	}
 	if err != nil {
@@ -1578,7 +1583,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		// for the same session: answer it with this error, not a second
 		// full resolve that fails the same way.
 		s.transcodes.fail(p.sessionID, pr.User.ID, pr.ClientID, p.key, err, s.now())
-		s.write(w, r, s.decisionError(ctx, pr, t, err, p))
+		s.write(w, r, s.decisionError(requestCtx, pr, t, err, p))
 		return
 	}
 	phase = "response rendering"
@@ -1630,6 +1635,19 @@ func playbackAdmissionInterrupted(w http.ResponseWriter, r *http.Request, ctx co
 		frontend.WritePlaybackPending(w, frontend.ErrPrepareSlow, notificationLanguage(r))
 	}
 	return err != nil
+}
+
+// A terminal source verdict can race the server's admission deadline.
+// Keep the protocol response when the client connection is still open.
+func decisionAdmissionInterrupted(w http.ResponseWriter, r *http.Request, requestCtx, admissionCtx context.Context, err error) bool {
+	if requestCtx.Err() != nil {
+		return true
+	}
+	var noMatch *frontend.NoProfileReleaseError
+	if errors.As(err, &noMatch) {
+		return false
+	}
+	return playbackAdmissionInterrupted(w, r, admissionCtx)
 }
 
 // decisionSourceWait delegates the deadline to the shared playback service
@@ -1713,6 +1731,11 @@ func webOSUnavailable(pr *Request, err error) bool {
 			strings.EqualFold(strings.TrimSpace(pr.Platform), "webOS"))
 }
 
+func browserUnavailable(pr *Request, err error) bool {
+	var noMatch *frontend.NoProfileReleaseError
+	return browserClient(pr) && errors.As(err, &noMatch)
+}
+
 // decisionError is the decision response for a failed resolve: no Media,
 // and the reason in every *DecisionText so whichever field a client shows
 // carries the message instead of a spinner.
@@ -1724,10 +1747,10 @@ func (s *Server) decisionError(ctx context.Context, pr *Request, t *frontend.Tit
 	msg := s.playbackMessageFor(pr, err)
 	s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), msg)
 	mc := libraryContainer()
-	webOS := webOSUnavailable(pr, err)
+	empty := webOSUnavailable(pr, err) || browserUnavailable(pr, err)
 	if t != nil {
 		mc = s.titleContainer(ctx, t)
-		if !webOS {
+		if !empty {
 			md := s.metadata(ctx, pr, t, renderOpts{detail: true, playbackResponse: true})
 			decisionItem(&md)
 			mc.Metadata = []model.Metadata{md}
@@ -1741,7 +1764,7 @@ func (s *Server) decisionError(ctx context.Context, pr *Request, t *frontend.Tit
 		model.A("transcodeDecisionCode", codeTranscodeError),
 		model.A("transcodeDecisionText", msg),
 	}
-	if p.mde || webOS {
+	if p.mde || empty {
 		// The HTML TV player can use its own decision engine even when
 		// the request omits hasMDE. Return a terminal result for it too.
 		mc.Extra = append(mc.Extra, model.A("mdeDecisionCode", codeGeneralError), model.A("mdeDecisionText", msg))

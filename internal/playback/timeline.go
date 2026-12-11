@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -32,6 +33,13 @@ func OwnerError(err error) string {
 	if err == nil {
 		return ""
 	}
+	var noMatch *core.NoProfileReleaseError
+	if errors.As(err, &noMatch) {
+		err = noMatch
+	}
+	if errors.Is(err, context.Canceled) && cancellationOnly(err) {
+		return "The app stopped waiting"
+	}
 	s := strings.TrimSpace(err.Error())
 	s = stripInternalErrorPrefixes(s)
 	if formatted, ok := formatReleasesFailedError(s); ok {
@@ -48,6 +56,22 @@ func OwnerError(err error) string {
 		return string(r[:maxOwnerErrorRunes-1]) + "…"
 	}
 	return s
+}
+
+func cancellationOnly(err error) bool {
+	switch cause := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, child := range cause.Unwrap() {
+			if !cancellationOnly(child) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return cancellationOnly(cause.Unwrap())
+	default:
+		return err == context.Canceled
+	}
 }
 
 func stripInternalErrorPrefixes(s string) string {

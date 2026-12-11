@@ -1052,7 +1052,6 @@
     "other": "{count} oynatma"
   },
   "m_02db68d520f1b2": "Programlama",
-  "m_02dd0f5151d961": "Kendi sözlerinizle anlatın, bir şablondan başlayın veya paletten bir tetikleyici ekleyin.",
   "m_02dd9a475ff505": "Koleksiyon değişti. Tekrar deneyin.",
   "m_02dfe071ac84d2": "Sizin tarafınızdan düzenlendi",
   "m_02e00bae7dec74": "İyi okunabilirlik",
@@ -4890,7 +4889,6 @@
   "m_0d593494cded6c": "Günlük kuşak: bölümlere her gün devam et",
   "m_0d59414168b910": "Kısıtlamasız",
   "m_0d59ba363c5349": "{name} önbellekten kaldırılsın mı?",
-  "m_0d5a50945dee0b": "Yüklü bazı eklentiler, Cinemeta’nın topluluk kataloğu gibi başka eklentilerin listesini yayınlar. İçindekileri görmek için bir liste seçin, sonra yüklemeden önce her eklentiyi inceleyin.",
   "m_0d5b16a55abd92": "Yeni oturum süresi",
   "m_0d5b33590096d0": "Diğer herkes, dışarıda",
   "m_0d5bbe6074b8c7": {
@@ -4943,7 +4941,6 @@
   "m_0d7b99dfbf0627": "TMDB'de bu film için henüz çıkış tarihi yok.",
   "m_0d7c6febb20b1f": "Geçerli kaynak",
   "m_0d7cd527eda154": "Plex önizlemesi durdu: {error}",
-  "m_0d7dbbe654688d": "Bir adımı tuvale tıklayın veya sürükleyin. Bağlamak için adımın sağındaki noktadan sürükleyin.",
   "m_0d7dbe7d6f7aa9": "{library} kitaplığına son eklenenler",
   "m_0d7ddb4f40ea4f": "Flow ayarları",
   "m_0d7fe06dc811e2": {
@@ -5895,7 +5892,6 @@
   "m_100ad61f23e3c3": "API anahtarları",
   "m_100ad9beb18f3c": "Uygulamak için bırakın · İptal için Esc",
   "m_100b591c1823b5": "Karar kaydediliyor",
-  "m_100bb890e925aa": "Sıra, bölümlerin listesini değiştirir. İzleme geçmişi özgün bölümlerde kalır.",
   "m_100d25ee4060f0": "sinema gösterimi",
   "m_100d404af25033": "errors debug support zip record a problem hatalar hata ayıklama sorun kaydet",
   "m_100e41041dbe51": "Sonuç",
@@ -10163,7 +10159,6 @@
   "m_1b5d29cc9fdfdc": "Zamanlama düzeltmeleri",
   "m_1b5fd482369a22": "Ether’i tarayıcınızda izlemek için Vela’yı yükleyin.",
   "m_1b5feeb2946243": "saatte {rate}",
-  "m_1b60585ab915bc": "Özelleştirilmiş posterleri sun",
   "m_1b61c0bb5a6952": "Sahneler",
   "m_1b62b520b41339": "Sunucu adresi",
   "m_1b62bdba03a2da": "Havuzdaki diziler",

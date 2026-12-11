@@ -1052,7 +1052,6 @@
     "other": "{count} afspilninger"
   },
   "m_02db68d520f1b2": "Programlægning",
-  "m_02dd0f5151d961": "Beskriv det med dine egne ord, start fra en skabelon, eller tilføj en trigger fra paletten.",
   "m_02dd9a475ff505": "Samlingen er ændret. Prøv igen.",
   "m_02dfe071ac84d2": "Redigeret af dig",
   "m_02e00bae7dec74": "God læsbarhed",
@@ -4899,7 +4898,6 @@
   "m_0d593494cded6c": "Daglig serie: fortsæt episoderne hver dag",
   "m_0d59414168b910": "Ubegrænset",
   "m_0d59ba363c5349": "Fjern {name} fra cachen?",
-  "m_0d5a50945dee0b": "Nogle installerede plugins udgiver en liste over andre plugins, f.eks. Cinemetas fællesskabskatalog. Vælg en liste for at se, hvad der er i den, og gennemgå så hvert plugin, før du installerer det.",
   "m_0d5b16a55abd92": "Ny session efter",
   "m_0d5b33590096d0": "Alle andre, ude",
   "m_0d5bbe6074b8c7": {
@@ -4952,7 +4950,6 @@
   "m_0d7b99dfbf0627": "TMDB har endnu ingen udgivelsesdatoer for denne film.",
   "m_0d7c6febb20b1f": "Nuværende kilde",
   "m_0d7cd527eda154": "Plex-forhåndsvisningen stoppede: {error}",
-  "m_0d7dbbe654688d": "Klik eller træk et trin ind på lærredet. Træk fra prikken til højre på et trin for at forbinde det.",
   "m_0d7dbe7d6f7aa9": "Senest tilføjet i {library}",
   "m_0d7ddb4f40ea4f": "Flow-indstillinger",
   "m_0d7fe06dc811e2": {
@@ -5904,7 +5901,6 @@
   "m_100ad61f23e3c3": "API-nøgler",
   "m_100ad9beb18f3c": "Slip for at anvende · Esc for at annullere",
   "m_100b591c1823b5": "Gemmer beslutning",
-  "m_100bb890e925aa": "Rækkefølgen ændrer, hvordan afsnit vises. Seerhistorikken bliver på de oprindelige afsnit.",
   "m_100d25ee4060f0": "biografpremiere",
   "m_100d404af25033": "errors debug support zip record a problem fejl fejlfinding registrer et problem",
   "m_100e41041dbe51": "Resultat",
@@ -10175,7 +10171,6 @@
   "m_1b5d29cc9fdfdc": "Timingrettelser",
   "m_1b5fd482369a22": "Installer Vela for at se Ether i din browser.",
   "m_1b5feeb2946243": "{rate} i timen",
-  "m_1b60585ab915bc": "Vis tilpassede plakater",
   "m_1b61c0bb5a6952": "Scener",
   "m_1b62b520b41339": "Serveradresse",
   "m_1b62bdba03a2da": "Serier i udvalget",

@@ -1074,7 +1074,6 @@
     "other": "{count} reproduções"
   },
   "m_02db68d520f1b2": "Programação",
-  "m_02dd0f5151d961": "Descreva com suas palavras, use um modelo ou adicione um gatilho da paleta.",
   "m_02dd9a475ff505": "A coleção foi alterada. Tente novamente.",
   "m_02dfe071ac84d2": "Editado por você",
   "m_02e00bae7dec74": "Boa legibilidade",
@@ -5013,7 +5012,6 @@
   "m_0d593494cded6c": "Faixa diária: continuar os episódios a cada dia",
   "m_0d59414168b910": "Sem restrição",
   "m_0d59ba363c5349": "Remover {name} do cache?",
-  "m_0d5a50945dee0b": "Alguns plugins instalados publicam uma lista de outros plugins, como o catálogo da comunidade do Cinemeta. Escolha uma lista para ver o que há nela e revise cada plugin antes de instalar.",
   "m_0d5b16a55abd92": "Nova sessão após",
   "m_0d5b33590096d0": "Todo o resto, fora de casa",
   "m_0d5bbe6074b8c7": {
@@ -5068,7 +5066,6 @@
   "m_0d7b99dfbf0627": "O TMDB ainda não tem datas de lançamento para este filme.",
   "m_0d7c6febb20b1f": "Fonte atual",
   "m_0d7cd527eda154": "A prévia do Plex parou: {error}",
-  "m_0d7dbbe654688d": "Clique ou arraste uma etapa para o canvas. Arraste a partir do ponto direito para conectar.",
   "m_0d7dbe7d6f7aa9": "Adicionados recentemente em {library}",
   "m_0d7ddb4f40ea4f": "Configurações do flow",
   "m_0d7fe06dc811e2": {
@@ -6043,7 +6040,6 @@
   "m_100ad61f23e3c3": "Chaves de API",
   "m_100ad9beb18f3c": "Solte para aplicar · Esc para cancelar",
   "m_100b591c1823b5": "Salvando decisão",
-  "m_100bb890e925aa": "A ordem muda a lista de episódios. O histórico fica nos episódios originais.",
   "m_100d25ee4060f0": "lançamento nos cinemas",
   "m_100d404af25033": "errors debug support zip record a problem erros depuração registrar um problema",
   "m_100e41041dbe51": "Resultado",
@@ -10414,7 +10410,6 @@
   "m_1b5d29cc9fdfdc": "Correções de sincronização",
   "m_1b5fd482369a22": "Instale o Vela para assistir ao Ether no navegador.",
   "m_1b5feeb2946243": "{rate} por hora",
-  "m_1b60585ab915bc": "Servir pôsteres personalizados",
   "m_1b61c0bb5a6952": "Cenas",
   "m_1b62b520b41339": "Endereço do servidor",
   "m_1b62bdba03a2da": "Séries na seleção",

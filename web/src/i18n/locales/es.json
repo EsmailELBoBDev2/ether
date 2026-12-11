@@ -1074,7 +1074,6 @@
     "other": "{count} reproducciones"
   },
   "m_02db68d520f1b2": "Programación",
-  "m_02dd0f5151d961": "Descríbelo con tus palabras, parte de una plantilla o añade un disparador desde la paleta.",
   "m_02dd9a475ff505": "La colección cambió. Inténtalo de nuevo.",
   "m_02dfe071ac84d2": "Editado por ti",
   "m_02e00bae7dec74": "Buena legibilidad",
@@ -5013,7 +5012,6 @@
   "m_0d593494cded6c": "Emisión diaria: continuar los episodios cada día",
   "m_0d59414168b910": "Sin restricciones",
   "m_0d59ba363c5349": "¿Quitar {name} de la caché?",
-  "m_0d5a50945dee0b": "Algunos plugins instalados publican una lista de otros plugins, como el catálogo de la comunidad de Cinemeta. Elija una lista para ver su contenido y revise cada plugin antes de instalarlo.",
   "m_0d5b16a55abd92": "Nueva sesión tras",
   "m_0d5b33590096d0": "Todo lo demás, fuera de casa",
   "m_0d5bbe6074b8c7": {
@@ -5068,7 +5066,6 @@
   "m_0d7b99dfbf0627": "TMDB aún no tiene fechas de estreno para esta película.",
   "m_0d7c6febb20b1f": "Fuente actual",
   "m_0d7cd527eda154": "La vista previa de Plex se detuvo: {error}",
-  "m_0d7dbbe654688d": "Haz clic en un paso o arrástralo al lienzo. Arrastra desde el punto derecho de un paso para conectarlo.",
   "m_0d7dbe7d6f7aa9": "Añadidos recientemente en {library}",
   "m_0d7ddb4f40ea4f": "Ajustes del Flow",
   "m_0d7fe06dc811e2": {
@@ -6043,7 +6040,6 @@
   "m_100ad61f23e3c3": "Claves de API",
   "m_100ad9beb18f3c": "Suelta para aplicar · Esc para cancelar",
   "m_100b591c1823b5": "Guardando decisión",
-  "m_100bb890e925aa": "El orden cambia cómo se listan los episodios. El historial se queda en los episodios originales.",
   "m_100d25ee4060f0": "estreno en cines",
   "m_100d404af25033": "errors debug support zip record a problem errores depuración registrar un problema",
   "m_100e41041dbe51": "Resultado",
@@ -10410,7 +10406,6 @@
   "m_1b5d29cc9fdfdc": "Correcciones de sincronización",
   "m_1b5fd482369a22": "Instala Vela para ver Ether en tu navegador.",
   "m_1b5feeb2946243": "{rate} por hora",
-  "m_1b60585ab915bc": "Servir pósteres personalizados",
   "m_1b61c0bb5a6952": "Escenas",
   "m_1b62b520b41339": "Dirección del servidor",
   "m_1b62bdba03a2da": "Series en la selección",

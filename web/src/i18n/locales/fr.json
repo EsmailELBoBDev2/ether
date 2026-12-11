@@ -1074,7 +1074,6 @@
     "other": "{count} lectures"
   },
   "m_02db68d520f1b2": "Programmation",
-  "m_02dd0f5151d961": "Décris-le avec tes mots, pars d'un modèle, ou ajoute un déclencheur depuis la palette.",
   "m_02dd9a475ff505": "La collection a changé. Réessayez.",
   "m_02dfe071ac84d2": "Modifié par vous",
   "m_02e00bae7dec74": "Bonne lisibilité",
@@ -5013,7 +5012,6 @@
   "m_0d593494cded6c": "Diffusion quotidienne : poursuivre les épisodes chaque jour",
   "m_0d59414168b910": "Sans restriction",
   "m_0d59ba363c5349": "Retirer {name} du cache ?",
-  "m_0d5a50945dee0b": "Certains plugins installés publient une liste d’autres plugins, comme le catalogue communautaire de Cinemeta. Choisissez une liste pour voir son contenu, puis examinez chaque plugin avant de l’installer.",
   "m_0d5b16a55abd92": "Nouvelle session après",
   "m_0d5b33590096d0": "Tout le reste, hors de chez soi",
   "m_0d5bbe6074b8c7": {
@@ -5068,7 +5066,6 @@
   "m_0d7b99dfbf0627": "TMDB n'a pas encore de dates de sortie pour ce film.",
   "m_0d7c6febb20b1f": "Source actuelle",
   "m_0d7cd527eda154": "L’aperçu Plex s’est arrêté : {error}",
-  "m_0d7dbbe654688d": "Clique sur une étape ou glisse-la sur le canevas. Glisse depuis le point de droite d'une étape pour la connecter.",
   "m_0d7dbe7d6f7aa9": "Ajouts récents dans {library}",
   "m_0d7ddb4f40ea4f": "Réglages du Flow",
   "m_0d7fe06dc811e2": {
@@ -6043,7 +6040,6 @@
   "m_100ad61f23e3c3": "Clés API",
   "m_100ad9beb18f3c": "Relâcher pour appliquer · Échap pour annuler",
   "m_100b591c1823b5": "Enregistrement de la décision",
-  "m_100bb890e925aa": "L’ordre change l’affichage des épisodes. L’historique reste sur les épisodes d’origine.",
   "m_100d25ee4060f0": "sortie en salles",
   "m_100d404af25033": "errors debug support zip record a problem erreurs débogage signaler un problème",
   "m_100e41041dbe51": "Résultat",
@@ -10410,7 +10406,6 @@
   "m_1b5d29cc9fdfdc": "Corrections de minutage",
   "m_1b5fd482369a22": "Installez Vela pour regarder Ether dans votre navigateur.",
   "m_1b5feeb2946243": "{rate} par heure",
-  "m_1b60585ab915bc": "Servir des affiches personnalisées",
   "m_1b61c0bb5a6952": "Scènes",
   "m_1b62b520b41339": "Adresse du serveur",
   "m_1b62bdba03a2da": "Séries dans la sélection",

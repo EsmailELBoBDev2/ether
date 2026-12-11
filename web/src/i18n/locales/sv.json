@@ -1052,7 +1052,6 @@
     "other": "{count} uppspelningar"
   },
   "m_02db68d520f1b2": "Programmering",
-  "m_02dd0f5151d961": "Beskriv det med egna ord, börja från en mall eller lägg till en utlösare från paletten.",
   "m_02dd9a475ff505": "Samlingen har ändrats. Försök igen.",
   "m_02dfe071ac84d2": "Redigerad av dig",
   "m_02e00bae7dec74": "God läsbarhet",
@@ -4899,7 +4898,6 @@
   "m_0d593494cded6c": "Daglig serie: fortsätt avsnitten varje dag",
   "m_0d59414168b910": "Obegränsad",
   "m_0d59ba363c5349": "Ta bort {name} från cachen?",
-  "m_0d5a50945dee0b": "Vissa installerade plugin publicerar en lista över andra plugin, till exempel Cinemetas communitykatalog. Välj en lista för att se vad den innehåller och granska varje plugin innan du installerar.",
   "m_0d5b16a55abd92": "Ny session efter",
   "m_0d5b33590096d0": "Alla andra, borta",
   "m_0d5bbe6074b8c7": {
@@ -4952,7 +4950,6 @@
   "m_0d7b99dfbf0627": "TMDB har inga premiärdatum för den här filmen än.",
   "m_0d7c6febb20b1f": "Nuvarande källa",
   "m_0d7cd527eda154": "Plex-förhandsvisningen stoppades: {error}",
-  "m_0d7dbbe654688d": "Klicka eller dra ett steg till arbetsytan. Dra från punkten till höger på ett steg för att koppla det.",
   "m_0d7dbe7d6f7aa9": "Nyligen tillagt i {library}",
   "m_0d7ddb4f40ea4f": "Flow-inställningar",
   "m_0d7fe06dc811e2": {
@@ -5904,7 +5901,6 @@
   "m_100ad61f23e3c3": "API-nycklar",
   "m_100ad9beb18f3c": "Släpp för att verkställa · Esc för att avbryta",
   "m_100b591c1823b5": "Sparar beslutet",
-  "m_100bb890e925aa": "Ordningen ändrar listan över avsnitt. Historiken stannar på de ursprungliga avsnitten.",
   "m_100d25ee4060f0": "biopremiär",
   "m_100d404af25033": "errors debug support zip record a problem fel felsökning registrera ett problem",
   "m_100e41041dbe51": "Resultat",
@@ -10175,7 +10171,6 @@
   "m_1b5d29cc9fdfdc": "Timingkorrigeringar",
   "m_1b5fd482369a22": "Installera Vela för att titta på Ether i webbläsaren.",
   "m_1b5feeb2946243": "{rate} per timme",
-  "m_1b60585ab915bc": "Visa anpassade affischer",
   "m_1b61c0bb5a6952": "Scener",
   "m_1b62b520b41339": "Serveradress",
   "m_1b62bdba03a2da": "Serier i urvalet",

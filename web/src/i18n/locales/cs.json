@@ -1096,7 +1096,6 @@
     "other": "{count} přehrání"
   },
   "m_02db68d520f1b2": "Programování",
-  "m_02dd0f5151d961": "Popište to vlastními slovy, začněte ze šablony, nebo přidejte spouštěč z palety.",
   "m_02dd9a475ff505": "Kolekce se změnila. Zkuste to znovu.",
   "m_02dfe071ac84d2": "Upraveno vámi",
   "m_02e00bae7dec74": "Dobrá čitelnost",
@@ -5129,7 +5128,6 @@
   "m_0d593494cded6c": "Denní seriál: každý den pokračovat dalšími epizodami",
   "m_0d59414168b910": "Bez omezení",
   "m_0d59ba363c5349": "Odebrat {name} z mezipaměti?",
-  "m_0d5a50945dee0b": "Některé nainstalované pluginy zveřejňují seznam dalších pluginů, například komunitní katalog Cinemeta. Vyberte seznam, podívejte se, co obsahuje, a každý plugin před instalací zkontrolujte.",
   "m_0d5b16a55abd92": "Nová relace po",
   "m_0d5b33590096d0": "Všichni ostatní, mimo domov",
   "m_0d5bbe6074b8c7": {
@@ -5186,7 +5184,6 @@
   "m_0d7b99dfbf0627": "TMDB zatím nemá pro tento film žádná data vydání.",
   "m_0d7c6febb20b1f": "Aktuální zdroj",
   "m_0d7cd527eda154": "Náhled z Plexu se zastavil: {error}",
-  "m_0d7dbbe654688d": "Kliknutím nebo přetažením umístěte krok na plátno. Propojení vytvoříte tažením z pravého bodu kroku.",
   "m_0d7dbe7d6f7aa9": "Nedávno přidáno do knihovny {library}",
   "m_0d7ddb4f40ea4f": "Nastavení flow",
   "m_0d7fe06dc811e2": {
@@ -6184,7 +6181,6 @@
   "m_100ad61f23e3c3": "Klíče API",
   "m_100ad9beb18f3c": "Uvolněním použijete · Esc zrušíte",
   "m_100b591c1823b5": "Ukládá se rozhodnutí",
-  "m_100bb890e925aa": "Pořadí mění výpis dílů. Historie sledování zůstává u původních dílů.",
   "m_100d25ee4060f0": "uvedení v kinech",
   "m_100d404af25033": "errors debug support zip record a problem chyby ladění nahlásit problém",
   "m_100e41041dbe51": "Výsledek",
@@ -10656,7 +10652,6 @@
   "m_1b5d29cc9fdfdc": "Opravy časování",
   "m_1b5fd482369a22": "Nainstalujte Vela a sledujte Ether v prohlížeči.",
   "m_1b5feeb2946243": "{rate} za hodinu",
-  "m_1b60585ab915bc": "Poskytovat upravené plakáty",
   "m_1b61c0bb5a6952": "Scény",
   "m_1b62b520b41339": "Adresa serveru",
   "m_1b62bdba03a2da": "Seriály ve výběru",

@@ -1096,7 +1096,6 @@
     "other": "{count} odtworzenia"
   },
   "m_02db68d520f1b2": "Ramówka",
-  "m_02dd0f5151d961": "Opisz to własnymi słowami, zacznij od szablonu albo dodaj wyzwalacz z palety.",
   "m_02dd9a475ff505": "Kolekcja się zmieniła. Spróbuj ponownie.",
   "m_02dfe071ac84d2": "Edytowane przez Ciebie",
   "m_02e00bae7dec74": "Dobra czytelność",
@@ -5129,7 +5128,6 @@
   "m_0d593494cded6c": "Pasmo codzienne: kontynuuj odcinki każdego dnia",
   "m_0d59414168b910": "Bez ograniczeń",
   "m_0d59ba363c5349": "Usunąć {name} z pamięci podręcznej?",
-  "m_0d5a50945dee0b": "Niektóre zainstalowane pluginy publikują listę innych pluginów, na przykład katalog społeczności Cinemeta. Wybierz listę, aby zobaczyć jej zawartość, a przed instalacją sprawdź każdy plugin.",
   "m_0d5b16a55abd92": "Nowa sesja po",
   "m_0d5b33590096d0": "Wszyscy pozostali, poza domem",
   "m_0d5bbe6074b8c7": {
@@ -5186,7 +5184,6 @@
   "m_0d7b99dfbf0627": "TMDB nie ma jeszcze dat premier tego filmu.",
   "m_0d7c6febb20b1f": "Bieżące źródło",
   "m_0d7cd527eda154": "Podgląd Plex został przerwany: {error}",
-  "m_0d7dbbe654688d": "Kliknij krok lub przeciągnij go do obszaru roboczego. Aby go połączyć, przeciągnij z kropki po prawej stronie kroku.",
   "m_0d7dbe7d6f7aa9": "Ostatnio dodane do biblioteki {library}",
   "m_0d7ddb4f40ea4f": "Ustawienia Flow",
   "m_0d7fe06dc811e2": {
@@ -6184,7 +6181,6 @@
   "m_100ad61f23e3c3": "Klucze API",
   "m_100ad9beb18f3c": "Puść, aby zastosować · Esc, aby anulować",
   "m_100b591c1823b5": "Zapisywanie decyzji",
-  "m_100bb890e925aa": "Kolejność zmienia listę odcinków. Historia zostaje przy oryginalnych odcinkach.",
   "m_100d25ee4060f0": "premiera kinowa",
   "m_100d404af25033": "errors debug support zip record a problem błędy debugowanie zgłoś problem",
   "m_100e41041dbe51": "Wynik",
@@ -10656,7 +10652,6 @@
   "m_1b5d29cc9fdfdc": "Poprawki synchronizacji",
   "m_1b5fd482369a22": "Zainstaluj Vela, aby oglądać Ether w przeglądarce.",
   "m_1b5feeb2946243": "{rate} na godzinę",
-  "m_1b60585ab915bc": "Podawaj własne plakaty",
   "m_1b61c0bb5a6952": "Sceny",
   "m_1b62b520b41339": "Adres serwera",
   "m_1b62bdba03a2da": "Seriale w puli",

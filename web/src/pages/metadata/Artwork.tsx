@@ -264,7 +264,6 @@ export function ArtworkSettings() {
             <div className="metadata-enable">
               <div>
                 <label htmlFor="overlay-enabled">{t("Ether posters")}</label>
-                <p>{t("Serve customized posters")}</p>
               </div>
               <Switch
                 id="overlay-enabled"

@@ -1052,7 +1052,6 @@
     "other": "{count} Wiedergaben"
   },
   "m_02db68d520f1b2": "Programmgestaltung",
-  "m_02dd0f5151d961": "Beschreib es in eigenen Worten, starte mit einer Vorlage oder füge einen Auslöser aus der Palette hinzu.",
   "m_02dd9a475ff505": "Die Sammlung wurde geändert. Versuche es erneut.",
   "m_02dfe071ac84d2": "Von dir bearbeitet",
   "m_02e00bae7dec74": "Gut lesbar",
@@ -4899,7 +4898,6 @@
   "m_0d593494cded6c": "Tägliche Serie: Folgen jeden Tag fortsetzen",
   "m_0d59414168b910": "Unbeschränkt",
   "m_0d59ba363c5349": "{name} aus dem Cache entfernen?",
-  "m_0d5a50945dee0b": "Einige installierte Plugins veröffentlichen eine Liste weiterer Plugins, etwa den Community-Katalog von Cinemeta. Wähle eine Liste, um zu sehen, was darin ist, und prüfe jedes Plugin vor der Installation.",
   "m_0d5b16a55abd92": "Neue Sitzung nach",
   "m_0d5b33590096d0": "Alle anderen, unterwegs",
   "m_0d5bbe6074b8c7": {
@@ -4952,7 +4950,6 @@
   "m_0d7b99dfbf0627": "TMDB hat noch keine Veröffentlichungstermine für diesen Film.",
   "m_0d7c6febb20b1f": "Aktuelle Quelle",
   "m_0d7cd527eda154": "Die Plex-Vorschau wurde beendet: {error}",
-  "m_0d7dbbe654688d": "Klicke einen Schritt an oder ziehe ihn auf die Arbeitsfläche. Ziehe vom rechten Punkt eines Schritts, um ihn zu verbinden.",
   "m_0d7dbe7d6f7aa9": "Kürzlich hinzugefügt in {library}",
   "m_0d7ddb4f40ea4f": "Flow-Einstellungen",
   "m_0d7fe06dc811e2": {
@@ -5904,7 +5901,6 @@
   "m_100ad61f23e3c3": "API-Schlüssel",
   "m_100ad9beb18f3c": "Loslassen zum Anwenden · Esc zum Abbrechen",
   "m_100b591c1823b5": "Entscheidung wird gespeichert",
-  "m_100bb890e925aa": "Die Reihenfolge ändert die Folgenliste. Der Verlauf bleibt bei den ursprünglichen Folgen.",
   "m_100d25ee4060f0": "Kinostart",
   "m_100d404af25033": "errors debug support zip record a problem Fehler Debug Problem aufzeichnen",
   "m_100e41041dbe51": "Ergebnis",
@@ -10175,7 +10171,6 @@
   "m_1b5d29cc9fdfdc": "Timing-Korrekturen",
   "m_1b5fd482369a22": "Installiere Vela, um Ether im Browser anzusehen.",
   "m_1b5feeb2946243": "{rate} pro Stunde",
-  "m_1b60585ab915bc": "Angepasste Poster ausliefern",
   "m_1b61c0bb5a6952": "Szenen",
   "m_1b62b520b41339": "Serveradresse",
   "m_1b62bdba03a2da": "Serien in der Auswahl",

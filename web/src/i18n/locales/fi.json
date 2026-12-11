@@ -1052,7 +1052,6 @@
     "other": "{count} toistoa"
   },
   "m_02db68d520f1b2": "Ohjelmasisältö",
-  "m_02dd0f5151d961": "Kuvaile se omin sanoin, aloita mallista tai lisää käynnistin paletista.",
   "m_02dd9a475ff505": "Kokoelma muuttui. Yritä uudelleen.",
   "m_02dfe071ac84d2": "Muokannut sinä",
   "m_02e00bae7dec74": "Hyvä luettavuus",
@@ -4899,7 +4898,6 @@
   "m_0d593494cded6c": "Päivittäinen sarja: jatka jaksoja joka päivä",
   "m_0d59414168b910": "Rajoittamaton",
   "m_0d59ba363c5349": "Poistetaanko {name} välimuistista?",
-  "m_0d5a50945dee0b": "Jotkin asennetut pluginit julkaisevat luettelon muista plugineista, kuten Cinemetan yhteisöluettelon. Valitse luettelo nähdäksesi, mitä siinä on, ja tarkista jokainen plugin ennen asennusta.",
   "m_0d5b16a55abd92": "Uusi istunto, kun taukoa on",
   "m_0d5b33590096d0": "Kaikki muut, poissa kotoa",
   "m_0d5bbe6074b8c7": {
@@ -4952,7 +4950,6 @@
   "m_0d7b99dfbf0627": "TMDB:llä ei ole vielä julkaisupäiviä tälle elokuvalle.",
   "m_0d7c6febb20b1f": "Nykyinen lähde",
   "m_0d7cd527eda154": "Plex-esikatselu keskeytyi: {error}",
-  "m_0d7dbbe654688d": "Napsauta tai vedä vaihe piirtoalustalle. Yhdistä vetämällä vaiheen oikeanpuoleisesta pisteestä.",
   "m_0d7dbe7d6f7aa9": "Viimeksi lisätty kirjastoon {library}",
   "m_0d7ddb4f40ea4f": "Flow'n asetukset",
   "m_0d7fe06dc811e2": {
@@ -5904,7 +5901,6 @@
   "m_100ad61f23e3c3": "API-avaimet",
   "m_100ad9beb18f3c": "Vapauta käyttääksesi · Esc peruuta",
   "m_100b591c1823b5": "Tallennetaan päätöstä",
-  "m_100bb890e925aa": "Järjestys muuttaa jaksojen listan. Katseluhistoria pysyy alkuperäisissä jaksoissa.",
   "m_100d25ee4060f0": "teatterijulkaisu",
   "m_100d404af25033": "errors debug support zip record a problem virheet virheenkorjaus tallenna ongelma",
   "m_100e41041dbe51": "Tulos",
@@ -10175,7 +10171,6 @@
   "m_1b5d29cc9fdfdc": "Ajoituskorjaukset",
   "m_1b5fd482369a22": "Asenna Vela katsellaksesi Etheriä selaimessa.",
   "m_1b5feeb2946243": "{rate} tunnissa",
-  "m_1b60585ab915bc": "Tarjoa muokattuja julisteita",
   "m_1b61c0bb5a6952": "Kohtaukset",
   "m_1b62b520b41339": "Palvelimen osoite",
   "m_1b62bdba03a2da": "Sarjoja valikoimassa",

@@ -1052,7 +1052,6 @@
     "other": "{count} plays"
   },
   "m_02db68d520f1b2": "Programming",
-  "m_02dd0f5151d961": "Describe it in your own words, start from a template, or add a trigger from the palette.",
   "m_02dd9a475ff505": "The collection changed. Try again.",
   "m_02dfe071ac84d2": "Edited by you",
   "m_02e00bae7dec74": "Good readability",
@@ -4906,7 +4905,6 @@
   "m_0d593494cded6c": "Strip: continue episodes each day",
   "m_0d59414168b910": "Unrestricted",
   "m_0d59ba363c5349": "Clear {name}?",
-  "m_0d5a50945dee0b": "Some installed plugins publish a list of other plugins, such as Cinemeta's community catalogue. Pick a list to see what is in it, then review any plugin before installing.",
   "m_0d5b16a55abd92": "New session after",
   "m_0d5b33590096d0": "Everyone else, away",
   "m_0d5bbe6074b8c7": {
@@ -4959,7 +4957,6 @@
   "m_0d7b99dfbf0627": "TMDB has no release dates for this movie yet.",
   "m_0d7c6febb20b1f": "Current source",
   "m_0d7cd527eda154": "The Plex preview stopped: {error}",
-  "m_0d7dbbe654688d": "Click or drag a step onto the canvas. Drag from a step's right-hand dot to connect it.",
   "m_0d7dbe7d6f7aa9": "Recently Added {library}",
   "m_0d7ddb4f40ea4f": "Flow settings",
   "m_0d7fe06dc811e2": {
@@ -5911,7 +5908,6 @@
   "m_100ad61f23e3c3": "API keys",
   "m_100ad9beb18f3c": "Release to apply · Esc to cancel",
   "m_100b591c1823b5": "Saving decision",
-  "m_100bb890e925aa": "Orders change how episodes are listed. Watch history stays on the original episodes.",
   "m_100d25ee4060f0": "theatrical release",
   "m_100d404af25033": "errors debug support zip record a problem",
   "m_100e41041dbe51": "Result",
@@ -10190,7 +10186,6 @@
   "m_1b5d29cc9fdfdc": "Timing fixes",
   "m_1b5fd482369a22": "Install Vela to watch Ether in your browser.",
   "m_1b5feeb2946243": "{rate} per hour",
-  "m_1b60585ab915bc": "Serve customized posters",
   "m_1b61c0bb5a6952": "Scenes",
   "m_1b62b520b41339": "Server address",
   "m_1b62bdba03a2da": "Series in the pool",

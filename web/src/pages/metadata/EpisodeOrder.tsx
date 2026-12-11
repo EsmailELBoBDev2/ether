@@ -114,14 +114,6 @@ export function EpisodeOrders() {
                 </Button>
               </form>
             </Section>
-            <div className="metadata-note">
-              <Tv size={17} />
-              <p>
-                {t(
-                  "Orders change how episodes are listed. Watch history stays on the original episodes.",
-                )}
-              </p>
-            </div>
           </>
         }
         main={

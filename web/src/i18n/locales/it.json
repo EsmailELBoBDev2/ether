@@ -1074,7 +1074,6 @@
     "other": "{count} riproduzioni"
   },
   "m_02db68d520f1b2": "Programmazione",
-  "m_02dd0f5151d961": "Descrivilo con parole tue, parti da un modello o aggiungi un trigger dal pannello.",
   "m_02dd9a475ff505": "La raccolta è cambiata. Riprova.",
   "m_02dfe071ac84d2": "Modificato da te",
   "m_02e00bae7dec74": "Buona leggibilità",
@@ -5013,7 +5012,6 @@
   "m_0d593494cded6c": "Striscia quotidiana: continua gli episodi ogni giorno",
   "m_0d59414168b910": "Senza restrizioni",
   "m_0d59ba363c5349": "Rimuovere {name} dalla cache?",
-  "m_0d5a50945dee0b": "Alcuni plugin installati pubblicano un elenco di altri plugin, come il catalogo della community di Cinemeta. Scegli un elenco per vedere cosa contiene, poi controlla ogni plugin prima di installarlo.",
   "m_0d5b16a55abd92": "Nuova sessione dopo",
   "m_0d5b33590096d0": "Tutti gli altri, fuori casa",
   "m_0d5bbe6074b8c7": {
@@ -5068,7 +5066,6 @@
   "m_0d7b99dfbf0627": "TMDB non ha ancora date di uscita per questo film.",
   "m_0d7c6febb20b1f": "Fonte attuale",
   "m_0d7cd527eda154": "L’anteprima di Plex si è interrotta: {error}",
-  "m_0d7dbbe654688d": "Fai clic su un passo o trascinalo sulla canvas. Trascina dal pallino destro di un passo per collegarlo.",
   "m_0d7dbe7d6f7aa9": "Aggiunti di recente in {library}",
   "m_0d7ddb4f40ea4f": "Impostazioni flow",
   "m_0d7fe06dc811e2": {
@@ -6043,7 +6040,6 @@
   "m_100ad61f23e3c3": "Chiavi API",
   "m_100ad9beb18f3c": "Rilascia per applicare · Esc per annullare",
   "m_100b591c1823b5": "Salvataggio della decisione",
-  "m_100bb890e925aa": "L’ordine cambia l’elenco degli episodi. La cronologia resta sugli episodi originali.",
   "m_100d25ee4060f0": "uscita nelle sale",
   "m_100d404af25033": "errors debug support zip record a problem errori debug segnala un problema",
   "m_100e41041dbe51": "Risultato",
@@ -10414,7 +10410,6 @@
   "m_1b5d29cc9fdfdc": "Correzioni di temporizzazione",
   "m_1b5fd482369a22": "Installa Vela per guardare Ether nel browser.",
   "m_1b5feeb2946243": "{rate} all'ora",
-  "m_1b60585ab915bc": "Mostra poster personalizzati",
   "m_1b61c0bb5a6952": "Scene",
   "m_1b62b520b41339": "Indirizzo del server",
   "m_1b62bdba03a2da": "Serie nella selezione",

@@ -154,7 +154,12 @@
       "evidence": [
         "Vela displayed advancing numbered frames. The capture is cropped to the Vela window.",
         "Thread storage: capability-evidence/ether-win-vela-audio-aac-a.png and capability-evidence/ether-win-vela-audio-aac-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa800e",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "AV1 10-bit in MKV.mkv",
@@ -275,7 +280,12 @@
       },
       "evidence": [
         "Thread storage: capability-evidence/ether-win-vela-av1-10-bit-in-mp4-a.png, capability-evidence/ether-win-vela-av1-10-bit-in-mp4-b.png, capability-evidence/ether-win-vela-av1-10-bit-in-mp4-info.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8009",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "AV1 8-bit in MKV.mkv",
@@ -292,7 +302,12 @@
       },
       "evidence": [
         "Thread storage: capability-evidence/ether-win-vela-av1-8-bit-in-mkv-a.png, capability-evidence/ether-win-vela-av1-8-bit-in-mkv-b.png, capability-evidence/ether-win-vela-av1-8-bit-in-mkv-info.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa800a",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "AV1 8-bit in MP4.mp4",
@@ -309,7 +324,12 @@
       },
       "evidence": [
         "Thread storage: capability-evidence/ether-win-vela-av1-8-bit-in-mp4-a.png, capability-evidence/ether-win-vela-av1-8-bit-in-mp4-b.png, capability-evidence/ether-win-vela-av1-8-bit-in-mp4-info.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa800b",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "AV1 HDR10 in MKV.mkv",
@@ -327,7 +347,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-av1-hdr10-in-mkv-a.png, capability-evidence/ether-win-vela-av1-hdr10-in-mkv-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa800c",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Audio - AC3.mkv",
@@ -345,7 +370,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-audio-ac3-a.png, capability-evidence/ether-win-vela-audio-ac3-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa800f",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Audio - DTS.mkv",
@@ -363,7 +393,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-audio-dts-a.png, capability-evidence/ether-win-vela-audio-dts-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8010",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Audio - DTS-HD MA.mkv",
@@ -381,7 +416,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-audio-dts-hd-ma-a.png, capability-evidence/ether-win-vela-audio-dts-hd-ma-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8038",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Audio - EAC3.mkv",
@@ -399,7 +439,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-audio-eac3-a.png, capability-evidence/ether-win-vela-audio-eac3-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8011",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Audio - EAC3 Atmos.mkv",
@@ -417,7 +462,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-audio-eac3-atmos-a.png, capability-evidence/ether-win-vela-audio-eac3-atmos-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8039",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Audio - FLAC.mkv",
@@ -435,7 +485,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-audio-flac-a.png, capability-evidence/ether-win-vela-audio-flac-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8012",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Audio - Opus.mkv",
@@ -453,7 +508,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-audio-opus-a.png, capability-evidence/ether-win-vela-audio-opus-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8013",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Audio - TrueHD.mkv",
@@ -471,7 +531,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-audio-truehd-a.png, capability-evidence/ether-win-vela-audio-truehd-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8014",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Dolby Vision Profile 8.1 in MP4.mp4",
@@ -492,7 +557,12 @@
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-dolby-vision-profile-8-1-in-mp4-a.png, capability-evidence/ether-win-vela-dolby-vision-profile-8-1-in-mp4-b.png.",
         "Ether logged that Dolby Vision was disabled for this client and chose the compatible HDR10 base layer."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8016",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Dolby Vision Profile 8.4 in MP4.mp4",
@@ -507,7 +577,12 @@
       "evidence": [
         "Ether refused the original with conversion disabled. No stream was admitted.",
         "Thread storage: capability-evidence/ether-win-vela-dolby-vision-profile-8-4-in-mp4-a.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8017",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Dolby Vision Profile 7 FEL in MKV.mkv",
@@ -526,7 +601,12 @@
       },
       "evidence": [
         "Ether logged a copy from the compatible HDR10 base layer with Dolby Vision disabled. Thread storage: capability-evidence/ether-win-vela-dolby-vision-profile-7-fel-in-mkv-a.png, capability-evidence/ether-win-vela-dolby-vision-profile-7-fel-in-mkv-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa803b",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Dolby Vision Profile 7 MEL in MKV.mkv",
@@ -545,7 +625,12 @@
       },
       "evidence": [
         "Ether logged a copy from the compatible HDR10 base layer with Dolby Vision disabled. Thread storage: capability-evidence/ether-win-vela-dolby-vision-profile-7-mel-in-mkv-a.png, capability-evidence/ether-win-vela-dolby-vision-profile-7-mel-in-mkv-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa803c",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "H.264 High 1080p in MKV.mkv",
@@ -563,7 +648,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-h-264-high-1080p-in-mkv-a.png, capability-evidence/ether-win-vela-h-264-high-1080p-in-mkv-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8018",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "H.264 High 1080p in MP4.mp4",
@@ -581,7 +671,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-h-264-high-1080p-in-mp4-a.png, capability-evidence/ether-win-vela-h-264-high-1080p-in-mp4-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8019",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "H.264 High 1080p in TS.ts",
@@ -601,7 +696,12 @@
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-h-264-high-1080p-in-ts-a.png, capability-evidence/ether-win-vela-h-264-high-1080p-in-ts-b.png.",
         "Ether chose HLS fMP4 because Vela omitted MPEG-TS from its original container declaration."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa801a",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "H.264 High 4K in MKV.mkv",
@@ -619,7 +719,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-h-264-high-4k-in-mkv-a.png, capability-evidence/ether-win-vela-h-264-high-4k-in-mkv-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa801b",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "H.264 High 4K in MP4.mp4",
@@ -637,7 +742,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-h-264-high-4k-in-mp4-a.png, capability-evidence/ether-win-vela-h-264-high-4k-in-mp4-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa801c",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC HDR10 in MKV.mkv",
@@ -655,7 +765,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-hdr10-in-mkv-a.png, capability-evidence/ether-win-vela-hevc-hdr10-in-mkv-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa801e",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC HDR10 in MP4.mp4",
@@ -673,7 +788,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-hdr10-in-mp4-a.png, capability-evidence/ether-win-vela-hevc-hdr10-in-mp4-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa801f",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC HLG in MKV.mkv",
@@ -691,7 +811,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-hlg-in-mkv-a.png, capability-evidence/ether-win-vela-hevc-hlg-in-mkv-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8021",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC HLG in MP4.mp4",
@@ -709,7 +834,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-hlg-in-mp4-a.png, capability-evidence/ether-win-vela-hevc-hlg-in-mp4-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8022",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC HDR10 in TS.ts",
@@ -727,7 +857,12 @@
       },
       "evidence": [
         "Thread storage: capability-evidence/ether-win-vela-hevc-hdr10-in-ts-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8020",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC HLG in TS.ts",
@@ -745,7 +880,12 @@
       },
       "evidence": [
         "Thread storage: capability-evidence/ether-win-vela-hevc-hlg-in-ts-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8023",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main 1080p in MKV.mkv",
@@ -763,7 +903,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-main-1080p-in-mkv-a.png, capability-evidence/ether-win-vela-hevc-main-1080p-in-mkv-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8024",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main 1080p in MP4.mp4",
@@ -781,7 +926,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-main-1080p-in-mp4-a.png, capability-evidence/ether-win-vela-hevc-main-1080p-in-mp4-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8025",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main 1080p in TS.ts",
@@ -800,7 +950,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-main-1080p-in-ts-a.png, capability-evidence/ether-win-vela-hevc-main-1080p-in-ts-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8026",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main 4K in MKV.mkv",
@@ -818,7 +973,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-main-4k-in-mkv-a.png, capability-evidence/ether-win-vela-hevc-main-4k-in-mkv-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8027",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main 4K in MP4.mp4",
@@ -836,7 +996,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-main-4k-in-mp4-a.png, capability-evidence/ether-win-vela-hevc-main-4k-in-mp4-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8028",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main 4K in TS.ts",
@@ -855,7 +1020,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-main-4k-in-ts-a.png, capability-evidence/ether-win-vela-hevc-main-4k-in-ts-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8029",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main10 1080p in MKV.mkv",
@@ -873,7 +1043,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-main10-1080p-in-mkv-a.png, capability-evidence/ether-win-vela-hevc-main10-1080p-in-mkv-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa802a",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main10 1080p in MP4.mp4",
@@ -891,7 +1066,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-main10-1080p-in-mp4-a.png, capability-evidence/ether-win-vela-hevc-main10-1080p-in-mp4-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa802b",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main10 4K in MKV.mkv",
@@ -909,7 +1089,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-main10-4k-in-mkv-a.png, capability-evidence/ether-win-vela-hevc-main10-4k-in-mkv-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa802d",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main10 4K in MP4.mp4",
@@ -927,7 +1112,12 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-hevc-main10-4k-in-mp4-a.png, capability-evidence/ether-win-vela-hevc-main10-4k-in-mp4-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa802e",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main10 1080p in TS.ts",
@@ -945,7 +1135,12 @@
       },
       "evidence": [
         "Thread storage: capability-evidence/ether-win-vela-hevc-main10-1080p-in-ts-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa802c",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "HEVC Main10 4K in TS.ts",
@@ -963,7 +1158,12 @@
       },
       "evidence": [
         "Thread storage: capability-evidence/ether-win-vela-hevc-main10-4k-in-ts-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa802f",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     },
     {
       "clip": "Subtitles - ASS.mkv",
@@ -981,7 +1181,34 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-subtitles-ass-a.png, capability-evidence/ether-win-vela-subtitles-ass-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8030",
+        "capabilities": "Identical to the captured playback declaration"
+      },
+      "serverReplay": {
+        "status": 200,
+        "paths": [
+          {
+            "kind": "direct",
+            "original": true,
+            "transport": "file"
+          },
+          {
+            "kind": "remux",
+            "transport": "hls"
+          }
+        ],
+        "subtitles": [
+          {
+            "codec": "ass",
+            "language": "eng",
+            "delivery": "embedded"
+          }
+        ],
+        "stopStatus": 200
+      }
     },
     {
       "clip": "Subtitles - PGS.mkv",
@@ -999,7 +1226,34 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-subtitles-pgs-a.png, capability-evidence/ether-win-vela-subtitles-pgs-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8036",
+        "capabilities": "Identical to the captured playback declaration"
+      },
+      "serverReplay": {
+        "status": 200,
+        "paths": [
+          {
+            "kind": "direct",
+            "original": true,
+            "transport": "file"
+          },
+          {
+            "kind": "remux",
+            "transport": "hls"
+          }
+        ],
+        "subtitles": [
+          {
+            "codec": "pgs",
+            "language": "",
+            "delivery": "embedded"
+          }
+        ],
+        "stopStatus": 200
+      }
     },
     {
       "clip": "Subtitles - SRT.mkv",
@@ -1007,7 +1261,7 @@
       "state": "plays",
       "picture": "Advancing source picture",
       "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
-      "subtitles": "unverified",
+      "subtitles": "The live Subtitles menu offered Off only. The replayed original plan omitted the embedded SubRip track.",
       "delivery": {
         "decision": "directplay",
         "videoCopy": true,
@@ -1016,8 +1270,30 @@
       },
       "evidence": [
         "Both captures show different source frames.",
-        "Thread storage: capability-evidence/ether-win-vela-subtitles-srt-a.png, capability-evidence/ether-win-vela-subtitles-srt-b.png."
-      ]
+        "Thread storage: capability-evidence/ether-win-vela-subtitles-srt-a.png, capability-evidence/ether-win-vela-subtitles-srt-b.png.",
+        "The captured Vela profile declares srt and ffprobe reports subrip for this source. The alias fix has a Go regression test. An updated lab build is still needed for an on-device render."
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8031",
+        "capabilities": "Identical to the captured playback declaration"
+      },
+      "serverReplay": {
+        "status": 200,
+        "paths": [
+          {
+            "kind": "direct",
+            "original": true,
+            "transport": "file"
+          },
+          {
+            "kind": "remux",
+            "transport": "hls"
+          }
+        ],
+        "subtitles": [],
+        "stopStatus": 200
+      }
     },
     {
       "clip": "Subtitles - VobSub.mkv",
@@ -1035,7 +1311,34 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-subtitles-vobsub-a.png, capability-evidence/ether-win-vela-subtitles-vobsub-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8037",
+        "capabilities": "Identical to the captured playback declaration"
+      },
+      "serverReplay": {
+        "status": 200,
+        "paths": [
+          {
+            "kind": "direct",
+            "original": true,
+            "transport": "file"
+          },
+          {
+            "kind": "remux",
+            "transport": "hls"
+          }
+        ],
+        "subtitles": [
+          {
+            "codec": "vobsub",
+            "language": "en",
+            "delivery": "embedded"
+          }
+        ],
+        "stopStatus": 200
+      }
     },
     {
       "clip": "VP9 Profile 2 HDR in MP4.mp4",
@@ -1053,12 +1356,29 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-vp9-profile-2-hdr-in-mp4-a.png, capability-evidence/ether-win-vela-vp9-profile-2-hdr-in-mp4-b.png."
-      ]
+      ],
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8033",
+        "capabilities": "Identical to the captured playback declaration"
+      }
     }
   ],
   "interruption": {
     "evidence": "A follow-up attempt displayed that the native player stopped responding. Vela resumed original playback after restarting the Windows app. Thread storage: capability-evidence/ether-win-vela-native-player-interrupted.png.",
     "hevcHdr10": "A follow-up from a fresh player confirmed advancing HEVC HDR10 picture in both MKV and MP4. The display output mode remains unverified."
   },
-  "labBuild": "0.4.0-beta.1-lab.23"
+  "labBuild": "0.4.0-beta.1-lab.23",
+  "negotiation": {
+    "path": "/vela/v0/negotiate",
+    "device": {
+      "appVersion": "0.3.3",
+      "platform": "windows"
+    },
+    "capabilities": "Identical to the captured playback declaration"
+  },
+  "playbackCaptureCoverage": {
+    "negotiationRequests": 54,
+    "distinctPlaybackTitles": 45
+  }
 }

@@ -74,7 +74,8 @@
               "live_events",
               "screens",
               "debrid_cache_hints",
-              "debrid_cache_hints_search"
+              "debrid_cache_hints_search",
+              "sign_in"
             ]
           },
           "type": "array",

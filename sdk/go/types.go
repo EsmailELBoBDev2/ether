@@ -41,6 +41,7 @@ const (
 	CapPosterBadges    Capability = "poster_badges"
 	CapLiveEvents      Capability = "live_events"
 	CapMetadata        Capability = "metadata"
+	CapSignIn          Capability = "sign_in"
 	// CapDebridCacheHints answers POST /ether/debrid/hints.
 	CapDebridCacheHints Capability = "debrid_cache_hints"
 	// CapDebridCacheHintsSearch answers POST /ether/debrid/hints when a

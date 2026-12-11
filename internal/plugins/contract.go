@@ -58,6 +58,7 @@ const (
 	CapDebridProvider  Capability = "debrid_provider"
 	CapListSource      Capability = "list_source"
 	CapMetadata        Capability = "metadata"
+	CapSignIn          Capability = "sign_in"
 	CapPluginDirectory Capability = "plugin_directory"
 	CapLiveTV          Capability = "livetv_channels"
 	CapSubtitles       Capability = "subtitles"
@@ -96,7 +97,7 @@ const (
 // Reserved capabilities are known names a manifest may not claim in v1.
 var ReservedCapabilities = map[Capability]bool{
 	"artwork": true, "ratings": true,
-	"stats_export": true, "sign_in": true,
+	"stats_export": true,
 }
 
 // Manifest is a plugin's manifest.json: the Stremio manifest fields, typed

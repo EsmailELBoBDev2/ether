@@ -82,6 +82,8 @@ func (c *Context) MediaProbe(src PlayableSource) (MediaProbeResult, error) {
 type Routes struct {
 	Catalog               func(ctx *Context, req CatalogRequest) (CatalogResponse, error)
 	Meta                  func(ctx *Context, req MetaRequest) (MetaResponse, error)
+	SignInVerify          func(ctx *Context, req SignInVerifyRequest) (SignInIdentity, error)
+	SignInLookup          func(ctx *Context, req SignInLookupRequest) (SignInIdentity, error)
 	MetadataResolve       func(ctx *Context, req MetadataResolveRequest) (MetadataResolveResponse, error)
 	MetadataLookup        func(ctx *Context, req MetadataLookupRequest) (MetadataLookupResponse, error)
 	MetadataFind          func(ctx *Context, req MetadataFindRequest) (MetadataFindResponse, error)
@@ -741,6 +743,14 @@ func (p *Plugin) Dispatch(ctx context.Context, req RawRequest) RawResponse {
 		return okJSON(res, http.StatusOK)
 	}
 
+	if method == http.MethodPost {
+		switch path {
+		case "/ether/sign-in/verify":
+			return runMetadataRoute(pctx, req.Body, p.routes.SignInVerify, "Sign-in handler is not registered.")
+		case "/ether/sign-in/lookup":
+			return runMetadataRoute(pctx, req.Body, p.routes.SignInLookup, "Account lookup handler is not registered.")
+		}
+	}
 	if method == http.MethodPost && strings.HasPrefix(path, "/ether/metadata/") {
 		if resp, handled := p.dispatchMetadataRoute(pctx, path, req.Body); handled {
 			return resp

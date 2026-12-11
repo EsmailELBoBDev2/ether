@@ -8,7 +8,12 @@ import type { MediaProbeResult } from "./host.ts";
 export type MaybePromise<T> = T | Promise<T>;
 
 export type PluginKind =
-  "source" | "integration" | "notification_channel" | "livetv_source" | "extension" | "content";
+  | "source"
+  | "integration"
+  | "notification_channel"
+  | "livetv_source"
+  | "extension"
+  | "content";
 
 export type Capability =
   | "stream_source"
@@ -32,7 +37,25 @@ export type Capability =
   | "matcher"
   | "poster_badges"
   | "live_events"
-  | "metadata";
+  | "metadata"
+  | "sign_in";
+
+export interface SignInVerifyRequest {
+  username: string;
+  password: string;
+}
+
+export interface SignInLookupRequest {
+  externalId: string;
+}
+
+export interface SignInIdentity {
+  active: boolean;
+  externalId?: string;
+  displayName?: string;
+  email?: string;
+  groups?: { id: string; name: string }[];
+}
 
 export type LegacyEtherEventName =
   | "playback.started"
@@ -61,7 +84,11 @@ export interface FolderRootsChangedPayload extends Record<string, unknown> {
   roots: string[];
 }
 
-export type EtherEventName = LegacyEtherEventName | ViewerWatchEventName | typeof eventPluginFoldersChanged | (string & {});
+export type EtherEventName =
+  | LegacyEtherEventName
+  | ViewerWatchEventName
+  | typeof eventPluginFoldersChanged
+  | (string & {});
 
 export type EventFieldType =
   | "string"
@@ -450,7 +477,10 @@ export type SlotKind =
   | "command";
 
 type ActionSlot =
-  "actionMenu.title" | "actionMenu.viewer" | "actionMenu.collection" | "actionMenu.release";
+  | "actionMenu.title"
+  | "actionMenu.viewer"
+  | "actionMenu.collection"
+  | "actionMenu.release";
 export type SlotMeta = { key: string; label: string } & (
   | { slot: ActionSlot; action: string; route?: never }
   | { slot: Exclude<SlotKind, ActionSlot>; route: string; action?: never }
@@ -552,7 +582,11 @@ export interface SurfaceMeta {
   /** The overlay's switch in the player menu (required for player overlays). */
   setting?: { id: string; label: string; default: boolean };
   /** Where it applies; may only name this plugin's feeds and kinds. */
-  when?: { event?: { feed: string }; kind?: "channel" | "programme" | "title"; titleKind?: string };
+  when?: {
+    event?: { feed: string };
+    kind?: "channel" | "programme" | "title";
+    titleKind?: string;
+  };
   /** toast only: seconds on screen, 8..30. */
   ttl?: number;
   contentRating?: string;
@@ -570,7 +604,8 @@ export interface LiveFeedMeta {
   entityKinds?: string[];
 }
 
-export type LiveEventState = "pre" | "in" | "post" | "delayed" | "postponed" | "canceled";
+export type LiveEventState =
+  "pre" | "in" | "post" | "delayed" | "postponed" | "canceled";
 
 export interface LiveEventLeague {
   id: string;
@@ -758,7 +793,8 @@ export interface LiveStandingsRequest {
 }
 
 /** A Jellyfin/Emby item type a level can present as. */
-export type MediaClass = "video" | "music" | "audiobook" | "book" | "podcast" | "photo";
+export type MediaClass =
+  "video" | "music" | "audiobook" | "book" | "podcast" | "photo";
 
 export type MediaRole =
   | "item"
@@ -814,7 +850,15 @@ export interface Presentations {
 export interface KindLevelPresentation {
   cardShape?: "poster" | "landscape" | "square";
   /** Omit for client defaults, or supply an empty array to hide all viewer actions. */
-  viewerActions?: ("watched" | "favorite" | "watchlist" | "rating" | "resume" | "playlist" | "download")[];
+  viewerActions?: (
+    | "watched"
+    | "favorite"
+    | "watchlist"
+    | "rating"
+    | "resume"
+    | "playlist"
+    | "download"
+  )[];
   detailFacts?: { field: string; label: string }[];
 }
 
@@ -837,7 +881,16 @@ export interface KindLevel {
 
 export interface KindField {
   key: string;
-  type: "string" | "int" | "float" | "bool" | "date" | "duration" | "enum" | "strings" | "people";
+  type:
+    | "string"
+    | "int"
+    | "float"
+    | "bool"
+    | "date"
+    | "duration"
+    | "enum"
+    | "strings"
+    | "people";
   /** Owner-facing field and facet name. Supports literal text or a "$t:<key>" reference. */
   label: string;
   indexed?: boolean;
@@ -898,7 +951,8 @@ export interface KindLibraryShelf {
   /** Optional declared hierarchy level key to populate the shelf from (defaults to the root level). */
   level?: string;
   /** Optional sort field (defaults to "released"). */
-  sort?: "title" | "added" | "released" | "year" | "rating" | "index" | "lastViewed";
+  sort?:
+    "title" | "added" | "released" | "year" | "rating" | "index" | "lastViewed";
   /** Sort direction (defaults to "desc"). */
   direction?: "asc" | "desc";
   /** Single-facet filter shorthand; must name a declared and indexed field (or year/released/rating). */
@@ -909,7 +963,10 @@ export interface KindLibraryShelf {
   values?: string[];
   /** Multi-facet map, TabFilter object, single rule, or rule array (including viewer-state rules); cannot be combined with `facet`. */
   filters?:
-    Record<string, string[]> | KindLibraryTabFilter | KindLibraryTabRule | KindLibraryTabRule[];
+    | Record<string, string[]>
+    | KindLibraryTabFilter
+    | KindLibraryTabRule
+    | KindLibraryTabRule[];
   /** What the shelf is for, so apps draw it their own way and keep its titles out of other rows: "recentContexts" (Jump back in) or "liked" (Liked songs). */
   purpose?: "recentContexts" | "liked";
   /** The shelf's default look; an owner's look on a Recommendations page wins. "tracks" draws a track list. */
@@ -1039,7 +1096,12 @@ export interface KindIdentifyRequest {
  */
 export interface KindIdentify {
   items: KindItem[];
-  matches: Array<{ index: number; id?: string; by?: "isrc" | "title"; candidates?: string[] }>;
+  matches: Array<{
+    index: number;
+    id?: string;
+    by?: "isrc" | "title";
+    candidates?: string[];
+  }>;
 }
 
 /** Items related to one stored item: "similar" (a detail row) or "continuation" (what plays after it). */
@@ -1112,8 +1174,7 @@ export interface FrontendPairingStart {
 }
 
 export type FrontendPairingPoll =
-  | { status: "pending" | "expired" }
-  | { status: "approved"; token: string };
+  { status: "pending" | "expired" } | { status: "approved"; token: string };
 
 export interface FrontendPairingGrant {
   token: string;
@@ -1206,7 +1267,13 @@ export type KindBrowseFacetGroup =
   | { any: KindBrowseFacetAlt[]; field?: string; values?: string[] };
 
 export type KindBrowseSort =
-  | "title" | "added" | "released" | "year" | "rating" | "index" | "lastViewed"
+  | "title"
+  | "added"
+  | "released"
+  | "year"
+  | "rating"
+  | "index"
+  | "lastViewed"
   | `field:${string}`;
 
 export interface KindBrowseRequest {
@@ -1337,9 +1404,11 @@ export interface SourceQuery {
   archiveFile?: string;
 }
 
-export type IndexerSearchState = "answered" | "pending" | "timed_out" | "skipped" | "error";
+export type IndexerSearchState =
+  "answered" | "pending" | "timed_out" | "skipped" | "error";
 
-export type IndexerKind = "newznab" | "torznab" | "builtin" | "stremio" | "zilean" | "addon";
+export type IndexerKind =
+  "newznab" | "torznab" | "builtin" | "stremio" | "zilean" | "addon";
 
 /** Enabled indexer identity returned in the top-level pending list on early-returning and streaming search responses. */
 export interface IndexerRef {
@@ -1723,7 +1792,9 @@ export interface EtherManifestBlock {
   health?: HealthDecl;
   permissions?: Permissions;
   settings?: SettingsSchema | Record<string, unknown>;
-  search?: { global: boolean; globalSetting?: never } | { globalSetting: string; global?: never };
+  search?:
+    | { global: boolean; globalSetting?: never }
+    | { globalSetting: string; global?: never };
   strings?: Record<string, string | Record<string, string>>;
   schedule?: ScheduleEntry[];
   contributes?: Contributes;
@@ -2045,7 +2116,13 @@ export type ViewSpecBlock =
       kind: "text";
       content: ViewSpecValue;
       tone?:
-        "default" | "negative" | "positive" | "warning" | "muted" | "strong" | ViewSpecFieldRef;
+        | "default"
+        | "negative"
+        | "positive"
+        | "warning"
+        | "muted"
+        | "strong"
+        | ViewSpecFieldRef;
       when?: ViewSpecFieldRef;
     }
   | {
@@ -2129,7 +2206,14 @@ export interface ActionResponse {
   label?: string;
   toast?: string;
   refresh?: boolean;
-  open?: string | { page?: string; drawer?: string; route?: string; params?: Record<string, string> };
+  open?:
+    | string
+    | {
+        page?: string;
+        drawer?: string;
+        route?: string;
+        params?: Record<string, string>;
+      };
   proposal?: ActionProposal;
 }
 
@@ -2290,7 +2374,8 @@ export interface CachePutOptions {
 }
 
 /** Ether-owned hint for hosted source searches. Search conservatively when absent or unknown. */
-export type SearchPurpose = "playback" | "detail" | "warmup" | "availability" | "unknown";
+export type SearchPurpose =
+  "playback" | "detail" | "warmup" | "availability" | "unknown";
 
 export interface RawRequest {
   hostApiVersion?: number;
@@ -2349,7 +2434,12 @@ export class PluginHttpError extends Error {
   readonly code: string;
   readonly retryAfterSeconds?: number;
 
-  constructor(status: number, code: string, message: string, retryAfterSeconds?: number) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    retryAfterSeconds?: number,
+  ) {
     super(message);
     this.name = "PluginHttpError";
     this.status = status;

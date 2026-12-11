@@ -2370,3 +2370,27 @@ and its defaults. In an `indexer_search` query, pass `mediaKind` (the key
 of this plugin's kind) in place of `category` to apply the kind defaults
 and the owner's per-indexer override. These controls do not invoke providers
 or change the behaviour of movie and TV categories.
+
+### Sign-in providers
+
+An integration with a remote runtime can declare `sign_in` in
+`ether.capabilities`. Use a trusted sidecar connection or an HTTPS endpoint.
+
+- `POST /ether/sign-in/verify` takes `{username, password}`. Verify the supplied
+  password before returning an active identity. Use HTTP 200 with
+  `{active:false}` for wrong credentials. For a confirmed disabled account you
+  may include its immutable ID for access removal, but only after confirming the
+  password. Never log, save or echo the password.
+- `POST /ether/sign-in/lookup` takes `{externalId}`. Return the identity's
+  current access and effective groups. Use HTTP 200 with `{active:false}` for
+  an account confirmed missing or disabled.
+- An active answer has `{active:true, externalId, displayName, email, groups}`.
+  Each group has an `id` and a `name`. Use a stable account ID that survives
+  renames. Resolve nested group memberships before returning the answer.
+- Return an error status for temporary service failures. Ether treats an error
+  differently from a confirmed account removal. The plugin must never include
+  submitted credentials in diagnostics.
+
+The SDK route names are `signInVerify` and `signInLookup` in TypeScript,
+`SignInVerify` and `SignInLookup` in Go, and `sign_in_verify` and
+`sign_in_lookup` in Python.

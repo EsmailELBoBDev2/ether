@@ -194,6 +194,37 @@ func (a Source) UploadRequest(w http.ResponseWriter, r *http.Request, req fronte
 		}
 		data, ct, err = a.URLImages.GetUntrustedURL(r.Context(), u)
 	} else {
+		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if !encoded && mediaType == "multipart/form-data" {
+			r.Body = http.MaxBytesReader(w, r.Body, MaxImageBytes+65536)
+			parts, err := r.MultipartReader()
+			if err != nil {
+				return err
+			}
+			for {
+				part, err := parts.NextPart()
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					return err
+				}
+				if part.FileName() == "" {
+					continue
+				}
+				if data != nil {
+					return core.ErrUnsupported
+				}
+				data, err = io.ReadAll(io.LimitReader(part, MaxImageBytes+1))
+				if err != nil {
+					return err
+				}
+				if len(data) > MaxImageBytes {
+					return core.ErrNotAvailable
+				}
+			}
+			return a.Upload(r.Context(), req, kind, data, http.DetectContentType(data))
+		}
 		var ok bool
 		ct, ok = requestContentType(r)
 		if !ok {

@@ -236,6 +236,8 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		}
 		r.Put("/library/metadata/{key}/poster", s.ownerOnly(s.handleOwnerArtwork))
 		r.Put("/library/metadata/{key}/art", s.ownerOnly(s.handleOwnerArtwork))
+		r.Post("/library/metadata/{key}/poster", s.ownerOnly(s.handleOwnerArtwork))
+		r.Post("/library/metadata/{key}/art", s.ownerOnly(s.handleOwnerArtwork))
 		get("/library/metadata/{key}/person/{kind}/{identity}", directLookup(s.handlePersonImage))
 		get("/library/metadata/{key}/{element}", directLookup(s.handleImage))
 		get("/library/metadata/{key}/{element}/{ts}", directLookup(s.handleImage))

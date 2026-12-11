@@ -47,6 +47,19 @@ const LEVELS = localized(() => [
   { value: "error", label: t("Errors") },
 ]);
 
+const CATEGORIES = localized(() => [
+  { value: "server", label: t("Server") },
+  { value: "playback", label: t("Playback") },
+  { value: "sources", label: t("Sources") },
+  { value: "apps", label: t("Apps") },
+  { value: "library", label: t("Library") },
+  { value: "livetv", label: t("Live TV") },
+  { value: "plugins", label: t("Plugins") },
+  { value: "accounts", label: t("Accounts") },
+  { value: "notifications", label: t("Notifications") },
+  { value: "other", label: t("Other") },
+]);
+
 function levelVariant(l: string): "destructive" | "warning" | "info" | "secondary" {
   const v = l.toLowerCase();
   return v.startsWith("err")
@@ -61,6 +74,12 @@ function levelVariant(l: string): "destructive" | "warning" | "info" | "secondar
 export default function Logs() {
   const [entries, setEntries] = useState<LogEntry[] | null>(null);
   const [level, setLevel] = useState("");
+  const [selection, setSelection] = useState("all");
+  const category = selection.startsWith("category:") ? selection.slice("category:".length) : "";
+  const component = selection.startsWith("component:") ? selection.slice("component:".length) : "";
+  const [components, setComponents] = useState<string[]>([]);
+  const [selectedEntry, setSelectedEntry] = useState<LogEntry | null>(null);
+  const requestID = useRef(0);
   const [q, setQ] = useState("");
   const query = useDebouncedValue(q, 250);
   const [follow, setFollow] = useState(false);
@@ -70,19 +89,25 @@ export default function Logs() {
   const closeSettings = () => setSettingsOpen(false);
 
   const load = useCallback(async () => {
+    const id = ++requestID.current;
     try {
-      const r = await api.logs({ limit: 1000, level, q: query });
+      const r = await api.logs({ limit: 1000, level, q: query, category, component });
+      if (requestID.current !== id) return;
       setEntries(
         [...(r.entries ?? [])].reverse().sort((a, b) => Date.parse(b.time) - Date.parse(a.time)),
       );
+      setComponents(r.components ?? []);
       setError(null);
     } catch (e) {
-      setError(e);
+      if (requestID.current === id) setError(e);
     }
-  }, [level, query]);
+  }, [level, query, category, component]);
 
   useEffect(() => {
     void load();
+    return () => {
+      requestID.current++;
+    };
   }, [load]);
   useEffect(() => {
     if (!follow) return;
@@ -91,7 +116,9 @@ export default function Logs() {
     const connect = async () => {
       try {
         const response = await fetch(
-          API_BASE + "/logs/stream?" + new URLSearchParams({ level, q: query }),
+          API_BASE +
+            "/logs/stream?" +
+            new URLSearchParams({ level, q: query, category, component }),
           {
             headers: {
               ...API_CALL_HEADERS,
@@ -115,11 +142,14 @@ export default function Logs() {
         const parser = createStreamParser((event) => {
           if (ctl.signal.aborted) return;
           if (event.type === "snapshot") {
+            requestID.current++;
             const snapshot = JSON.parse(event.data) as {
               entries: LogEntry[] | null;
+              components?: string[];
             };
             lastID = Math.max(0, ...(snapshot.entries ?? []).map((e) => e.id));
             setEntries([...(snapshot.entries ?? [])].reverse());
+            setComponents(snapshot.components ?? []);
           } else if (event.type === "entry") {
             const update = JSON.parse(event.data) as { entry: LogEntry };
             const entry = update.entry;
@@ -151,7 +181,7 @@ export default function Logs() {
       ctl.abort();
       clearTimeout(timer);
     };
-  }, [follow, level, query]);
+  }, [follow, level, query, category, component]);
 
   const visible = useMemo(() => {
     const ranks: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3 };
@@ -159,6 +189,8 @@ export default function Logs() {
     return (
       entries?.filter(
         (entry) =>
+          (!category || entry.category === category) &&
+          (!component || entry.attrs?.component === component) &&
           (!level || (ranks[entry.level.toLowerCase()] ?? 1) >= (ranks[level] ?? 1)) &&
           (!needle ||
             entry.message.toLowerCase().includes(needle) ||
@@ -167,7 +199,10 @@ export default function Logs() {
             )),
       ) ?? []
     );
-  }, [entries, level, query]);
+  }, [entries, level, query, category, component]);
+
+  const categoryLabel = (value?: string) =>
+    CATEGORIES.find((item) => item.value === value)?.label ?? value;
 
   const clear = async () => {
     if (
@@ -232,6 +267,20 @@ export default function Logs() {
           value={level || "all"}
           onChange={(value) => setLevel(value === "all" ? "" : value)}
           options={LEVELS}
+        />
+        <SearchSelect
+          ariaLabel={t("Category")}
+          className="w-40"
+          value={selection}
+          onChange={setSelection}
+          options={[
+            { value: "all", label: t("All categories") },
+            ...CATEGORIES.map(({ value, label }) => ({ value: `category:${value}`, label })),
+            ...[...new Set([...components, ...(component ? [component] : [])])].map((name) => ({
+              value: `component:${name}`,
+              label: name,
+            })),
+          ]}
         />
         <label className="flex items-center gap-2 text-sm text-fg-muted">
           <Switch checked={follow} onChange={(e) => setFollow(e.currentTarget.checked)} />
@@ -300,11 +349,16 @@ export default function Logs() {
         >
           <VirtualLogs entries={visible}>
             {(e) => (
-              <div
+              <button
+                type="button"
                 key={e.id}
                 data-log-entry=""
+                aria-haspopup="dialog"
+                onClick={(event) => {
+                  if (event.detail === 0 || !window.getSelection()?.toString()) setSelectedEntry(e);
+                }}
                 className={cn(
-                  "grid items-baseline gap-x-3 gap-y-1 border-b border-border-subtle px-3 py-2 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-y-0.5 sm:py-1.5",
+                  "grid w-full select-text items-baseline gap-x-3 gap-y-1 border-b border-border-subtle px-3 py-2 text-start hover:bg-surface-hover sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-y-0.5 sm:py-1.5",
                   e.level.toLowerCase().startsWith("err") && "bg-danger-subtle/40",
                 )}
               >
@@ -324,6 +378,11 @@ export default function Logs() {
                   </Badge>
                 </div>
                 <div className="min-w-0 wrap-anywhere">
+                  {e.category && (
+                    <Badge variant="secondary" className="me-2">
+                      {categoryLabel(e.category)}
+                    </Badge>
+                  )}
                   <span className="text-fg">{e.message}</span>
                   {Object.entries(e.attrs ?? {}).map(([key, value]) => (
                     <span key={key} className="ms-2 text-fg-muted">
@@ -332,11 +391,39 @@ export default function Logs() {
                     </span>
                   ))}
                 </div>
-              </div>
+              </button>
             )}
           </VirtualLogs>
         </div>
       )}
+      <Drawer
+        open={selectedEntry !== null}
+        onClose={() => setSelectedEntry(null)}
+        title={t("Details")}
+      >
+        {selectedEntry && (
+          <div className="space-y-3 wrap-anywhere">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={levelVariant(selectedEntry.level)}>{selectedEntry.level}</Badge>
+              {selectedEntry.category && (
+                <Badge variant="secondary">{categoryLabel(selectedEntry.category)}</Badge>
+              )}
+              <time dateTime={selectedEntry.time}>
+                {new Date(selectedEntry.time).toLocaleString(getLocale())}
+              </time>
+            </div>
+            <p className="whitespace-pre-wrap">{selectedEntry.message}</p>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-sm">
+              {Object.entries(selectedEntry.attrs ?? {}).map(([key, value]) => (
+                <div key={key} className="contents">
+                  <dt className="text-fg-muted">{key}</dt>
+                  <dd className="whitespace-pre-wrap">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        )}
+      </Drawer>
       <Drawer
         open={settingsOpen}
         onClose={closeSettings}

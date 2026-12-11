@@ -679,8 +679,14 @@ export const api = {
     (await apiFetch<{ value: { startup: SourceStartup[] } | null }>("/status/sources")).value
       ?.startup ?? [],
   disk: (path: string) => apiFetch<DiskInfo>(`/disk${qs({ path })}`),
-  logs: (params: { limit?: number; level?: string; q?: string }) =>
-    apiFetch<{ entries: LogEntry[]; total: number }>(`/logs${qs(params)}`),
+  logs: (params: {
+    limit?: number;
+    level?: string;
+    q?: string;
+    category?: string;
+    component?: string;
+  }) =>
+    apiFetch<{ entries: LogEntry[]; total: number; components?: string[] }>(`/logs${qs(params)}`),
   clearLogs: () => apiFetch<{ ok: boolean }>("/logs", { method: "DELETE" }),
   admins: () => apiFetch<AdminsState>("/admins"),
   saveAdminsRole: (role: Partial<AdminsRole>) =>

@@ -177,6 +177,8 @@ func TestThresholdMuteAndReopen(t *testing.T) {
 func TestSecondOccurrenceFocusesDetailUntilTheNext(t *testing.T) {
 	ctx := context.Background()
 	s, c := newTestService(t, Options{})
+	// The debug gate compares the expiry with the wall clock.
+	c.t = time.Now()
 	for i := range 3 {
 		s.HandleEvent(ctx, envelope(t, events.EventPlaybackSessionFailed, c.t.Add(time.Duration(i)*time.Minute), failed("tv-1", "Arrival", "4242")))
 		focused := debuggate.Focused("title:4242")

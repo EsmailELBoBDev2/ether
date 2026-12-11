@@ -166,12 +166,19 @@ var rules = map[string]rule{
 			Facts:     map[string]string{"reason": p.firstOf("reason", "error")},
 			Correlate: []string{p.str("sessionId"), p.str("playId"), p.str("titleKey"), p.str("indexer")},
 		}
+		attempt := cmp.Or(p.firstOf("playId", "sessionId"), ev.ID)
+		prefix := "stop:"
 		if p.str("pictured") != "true" {
 			o.Type = TypePlaybackNeverStarted
-			o.attemptID = "start:" + cmp.Or(ev.Meta.PlaybackAttemptID, p.firstOf("playId", "sessionId"), ev.ID)
-		} else {
-			o.attemptID = "stop:" + cmp.Or(p.firstOf("playId", "sessionId"), ev.ID)
+			attempt = cmp.Or(ev.Meta.PlaybackAttemptID, attempt)
+			prefix = "start:"
 		}
+		if attempt == "" {
+			// Events handled directly have no ID from the bus. Give each
+			// one a stable claim so its prior occurrence is counted once.
+			attempt = events.NewID()
+		}
+		o.attemptID = prefix + attempt
 		o.Text = fmt.Sprintf("%s couldn't play %s: %s", deviceSubject(dev).Name, titleName(o.Title), cmp.Or(p.str("reason"), "the stream stopped"))
 		if o.Type == TypePlaybackNeverStarted {
 			o.Text = fmt.Sprintf("%s couldn't start %s: %s", deviceSubject(dev).Name, titleName(o.Title), cmp.Or(p.str("reason"), "it never began playing"))

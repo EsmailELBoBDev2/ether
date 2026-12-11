@@ -818,22 +818,6 @@
   },
   {
     "kind": "navItem",
-    "id": "problems",
-    "owner": "builtin",
-    "label": {
-      "source": "Problems"
-    },
-    "hint": {},
-    "icon": "CircleAlert",
-    "group": "system",
-    "order": 5,
-    "meta": {
-      "route": "/problems",
-      "page": "problems"
-    }
-  },
-  {
-    "kind": "navItem",
     "id": "general",
     "owner": "builtin",
     "label": {
@@ -846,6 +830,22 @@
     "meta": {
       "route": "/server",
       "page": "general"
+    }
+  },
+  {
+    "kind": "navItem",
+    "id": "problems",
+    "owner": "builtin",
+    "label": {
+      "source": "Problems"
+    },
+    "hint": {},
+    "icon": "CircleAlert",
+    "group": "system",
+    "order": 15,
+    "meta": {
+      "route": "/problems",
+      "page": "problems"
     }
   },
   {
@@ -1831,6 +1831,26 @@
   },
   {
     "kind": "page",
+    "id": "general",
+    "owner": "builtin",
+    "label": {
+      "source": "General"
+    },
+    "hint": {},
+    "icon": "Server",
+    "group": "system",
+    "order": 10,
+    "meta": {
+      "route": "/server",
+      "navGroup": "system",
+      "inNav": true,
+      "keywords": {
+        "source": "settings server name app ports local remote URLs listen proxy vpn setup wizard"
+      }
+    }
+  },
+  {
+    "kind": "page",
     "id": "problems",
     "owner": "builtin",
     "label": {
@@ -1839,7 +1859,7 @@
     "hint": {},
     "icon": "CircleAlert",
     "group": "system",
-    "order": 5,
+    "order": 15,
     "meta": {
       "route": "/problems",
       "navGroup": "system",
@@ -1867,26 +1887,6 @@
           }
         }
       ]
-    }
-  },
-  {
-    "kind": "page",
-    "id": "general",
-    "owner": "builtin",
-    "label": {
-      "source": "General"
-    },
-    "hint": {},
-    "icon": "Server",
-    "group": "system",
-    "order": 10,
-    "meta": {
-      "route": "/server",
-      "navGroup": "system",
-      "inNav": true,
-      "keywords": {
-        "source": "settings server name app ports local remote URLs listen proxy vpn setup wizard"
-      }
     }
   },
   {

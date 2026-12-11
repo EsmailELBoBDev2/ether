@@ -30,8 +30,8 @@ func TestConsoleDescriptorsRegister(t *testing.T) {
 		{"apps", "connect", "/apps"}, {"integrations", "connect", "/services"},
 		{"plugins", "connect", "/plugins"},
 		{"notifications", "automate", "/notifications"}, {"flows", "automate", "/flows"},
-		{"problems", "system", "/problems"},
-		{"general", "system", "/server"}, {"cluster", "system", "/cluster"},
+		{"general", "system", "/server"},
+		{"problems", "system", "/problems"}, {"cluster", "system", "/cluster"},
 		{"maintenance", "system", "/maintenance"},
 	}
 	// Registry order is group, then order, so compare per group.
@@ -49,7 +49,7 @@ func TestConsoleDescriptorsRegister(t *testing.T) {
 		"streaming": {"sources", "playback", "releases", "cache"},
 		"connect":   {"apps", "integrations", "plugins"},
 		"automate":  {"notifications", "flows"},
-		"system":    {"problems", "general", "cluster", "maintenance"},
+		"system":    {"general", "problems", "cluster", "maintenance"},
 	} {
 		var got []string
 		for _, d := range nav {

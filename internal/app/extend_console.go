@@ -219,7 +219,7 @@ func consolePages() []consolePage {
 			Route: "/cluster", NavGroup: extend.NavGroupSystem, InNav: true,
 			Keywords: T("high availability ha nodes failover postgres postgresql join token weight leader"),
 		}},
-		{id: "problems", label: T("Problems"), icon: "CircleAlert", order: 5, meta: extend.PageMeta{
+		{id: "problems", label: T("Problems"), icon: "CircleAlert", order: 15, meta: extend.PageMeta{
 			Route: "/problems", NavGroup: extend.NavGroupSystem, InNav: true,
 			Keywords: T("problems errors failures alerts health issues broken not working"),
 			Sections: []extend.PageSection{

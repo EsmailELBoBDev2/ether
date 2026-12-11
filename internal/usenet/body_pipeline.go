@@ -26,6 +26,7 @@ type bodyFlight struct {
 	waiters      int
 	shared       bool
 	solo         bool          // a progressive BODY or a replay of an unreceived pipeline tail
+	yieldable    bool          // the caller that started this flight opted into preemption
 	staleRetried bool          // one free fresh dial after a dropped idle socket
 	started      bool          // BODY window flushed; guarded by bodyMu
 	behind       bool          // pipelined behind a reply not yet received; guarded by bodyMu
@@ -154,6 +155,7 @@ func (p *pool) bodyOnce(ctx context.Context, key bodyKey, speculative bool, prog
 		}
 		fctx, cancel := context.WithCancel(base)
 		f = &bodyFlight{key: key, ctx: fctx, cancel: cancel, done: make(chan struct{}), waiters: 1}
+		f.yieldable = prio == core.PriorityPrefetch && core.InterruptiblePrefetch(ctx)
 		if progress != nil {
 			f.reportProgress(progress)
 		}
@@ -378,7 +380,7 @@ func (p *pool) bodyWorker(prio core.Priority) {
 		getCtx := f.ctx
 		var yield context.CancelCauseFunc
 		var yieldPtr *context.CancelCauseFunc
-		if prio == core.PriorityPrefetch {
+		if prio == core.PriorityPrefetch && f.yieldable {
 			commandCtx, yield = context.WithCancelCause(f.ctx)
 			getCtx, yieldPtr = commandCtx, &yield
 		}

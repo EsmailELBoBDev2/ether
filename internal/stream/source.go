@@ -270,9 +270,9 @@ func (s *source) BufferedAhead() int64 {
 }
 
 // ReadAtPrefetchContext reads without speculative read-ahead and yields to
-// live playback by assigning every missing article background priority.
+// live playback by assigning missing articles interruptible background priority.
 func (s *source) ReadAtPrefetchContext(ctx context.Context, p []byte, off int64) (int, error) {
-	return s.readAtPriority(ctx, p, off, core.PriorityPrefetch)
+	return s.readAtPriority(core.WithInterruptiblePrefetch(ctx), p, off, core.PriorityPrefetch)
 }
 
 // ReadMetadataAtContext avoids speculative read-ahead for bounded index reads.
@@ -912,6 +912,7 @@ type rangeOpts struct {
 
 // prefetchRangeN is prefetchRange as o says.
 func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, releaseID string, offset, length int64, o rangeOpts) error {
+	ctx = core.WithInterruptiblePrefetch(ctx)
 	if offset < 0 {
 		offset = 0
 	}

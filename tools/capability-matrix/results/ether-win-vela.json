@@ -173,6 +173,37 @@
         "The Vela timer advanced from 0:08 to 0:11, and the source pattern changed.",
         "Thread storage: capability-evidence/ether-win-vela-av1-10-bit-in-mkv-a.png and capability-evidence/ether-win-vela-av1-10-bit-in-mkv-b.png."
       ]
+    },
+    {
+      "clip": "AV1 HDR10 in MP4.mp4",
+      "observedAt": "2026-12-10T22:34:56.705-05:00",
+      "state": "plays",
+      "picture": "Source picture and timer advanced between captures. HDR output mode unverified.",
+      "audio": "Original AAC track delivered. Windows volume lowered to zero.",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ether-win-vela-av1-hdr10-in-mp4-a.png and capability-evidence/ether-win-vela-av1-hdr10-in-mp4-b.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 5 in MP4.mp4",
+      "observedAt": "2026-12-10T22:35:16.253-05:00",
+      "state": "server_refused",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "bytes": 0
+      },
+      "evidence": [
+        "Vela displayed the disabled video-conversion message before a stream was admitted. Thread storage: capability-evidence/ether-win-vela-dolby-vision-profile-5-in-mp4-a.png."
+      ]
     }
   ]
 }

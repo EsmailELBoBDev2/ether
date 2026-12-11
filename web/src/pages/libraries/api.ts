@@ -450,7 +450,8 @@ export interface PluginSetup {
   steps: SetupStep[];
   blockers: string[];
   settings: Record<string, unknown>;
-  schema: unknown;
+  schema: Record<string, unknown> | null;
+  settingLocks?: Record<string, string>;
   kinds: MediaKind[];
   libraries: Library[];
 }
@@ -716,9 +717,9 @@ export const librariesApi = {
     apiFetch<PluginSetup>(`/plugins-setup/${encodeURIComponent(plugin)}`, { signal }),
   librarySetup: (id: number, signal?: AbortSignal) =>
     apiFetch<PluginSetup>(`/libraries/${id}/setup`, { signal }),
-  saveSetupSettings: (plugin: string, values: Record<string, unknown>) =>
+  saveSetupSettings: (plugin: string, step: string, values: Record<string, unknown>) =>
     apiFetch<{ fieldErrors: Record<string, string> | null }>(
-      `/plugins-setup/${encodeURIComponent(plugin)}/settings`,
+      `/plugins-setup/${encodeURIComponent(plugin)}/settings?step=${encodeURIComponent(step)}`,
       { method: "PUT", body: JSON.stringify(values) },
     ),
   testSetupStep: (plugin: string, step: string) =>

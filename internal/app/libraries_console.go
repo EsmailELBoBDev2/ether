@@ -2113,6 +2113,10 @@ func (c *librariesConsole) setupFor(ctx context.Context, pluginID string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	locks := rec.Manifest.SetupSettingLocks()
+	for key := range locks {
+		delete(settings, key)
+	}
 	kinds := []plugins.MediaKindMeta{}
 	libraries := []libraryDTO{}
 	if e := rec.Manifest.EffectiveEther(); e != nil {
@@ -2136,7 +2140,7 @@ func (c *librariesConsole) setupFor(ctx context.Context, pluginID string) (map[s
 	}
 	return map[string]any{
 		"pluginId": pluginID, "pluginName": rec.Name, "steps": steps,
-		"blockers": blockers, "settings": settings, "schema": json.RawMessage(schema),
+		"blockers": blockers, "settings": settings, "schema": json.RawMessage(schema), "settingLocks": locks,
 		"kinds": kinds, "libraries": libraries,
 	}, nil
 }
@@ -2291,7 +2295,7 @@ func (c *librariesConsole) setupHandler() http.Handler {
 		if !decodeLibBody(w, r, &values) {
 			return
 		}
-		fieldErrors, err := c.app.pluginsRT.mgr.Configure(r.Context(), r.PathValue("plugin"), values)
+		fieldErrors, err := c.app.pluginsRT.mgr.ConfigureSetupStep(r.Context(), r.PathValue("plugin"), r.URL.Query().Get("step"), values)
 		if err != nil {
 			libError(w, http.StatusBadRequest, "Could not save these settings")
 			return

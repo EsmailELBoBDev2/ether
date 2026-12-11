@@ -443,7 +443,7 @@ func (m *Manager) handleContentIntegration(w http.ResponseWriter, r *http.Reques
 		}
 		values[d.enabledKey()] = *patch.Enabled
 	}
-	fieldErrors, err := m.configure(ctx, rec.ID, values, true)
+	fieldErrors, err := m.configure(ctx, rec.ID, values, true, "")
 	if err != nil {
 		m.fail(w, err)
 		return

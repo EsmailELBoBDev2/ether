@@ -1489,10 +1489,10 @@ func (s *storage) applySettings(rec Record, row *settingsRow, incoming map[strin
 // (secrets sealed per plugin; a "Saved" value keeps the stored secret),
 // then calls the plugin's /ether/configure and surfaces its field errors.
 func (m *Manager) Configure(ctx context.Context, id string, incoming map[string]any) (map[string]string, error) {
-	return m.configure(ctx, id, incoming, false)
+	return m.configure(ctx, id, incoming, false, "")
 }
 
-func (m *Manager) configure(ctx context.Context, id string, incoming map[string]any, integrationPatch bool) (map[string]string, error) {
+func (m *Manager) configure(ctx context.Context, id string, incoming map[string]any, integrationPatch bool, setupStep string) (map[string]string, error) {
 	lock := m.notificationLock(id)
 	lock.Lock()
 	defer lock.Unlock()
@@ -1504,6 +1504,14 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 	if err != nil {
 		return nil, err
 	}
+	var setupFields []string
+	if setupStep != "" {
+		step, ok := setupStepOf(r, setupStep)
+		if !ok {
+			return nil, ErrNotFound
+		}
+		setupFields = step.Fields
+	}
 	owned := integrationFields(r.Manifest)
 	if integrationPatch {
 		for key, value := range row.Settings {
@@ -1513,6 +1521,11 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 		}
 	} else {
 		for key := range owned {
+			if _, supplied := incoming[key]; supplied && slices.Contains(setupFields, key) {
+				if _, env := contentEnvironment(r.Manifest, key); env == "" {
+					continue
+				}
+			}
 			delete(incoming, key)
 			if value, exists := row.Settings[key]; exists {
 				incoming[key] = value

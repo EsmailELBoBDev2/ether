@@ -609,21 +609,39 @@ describe("Server › Plugins (WS10a)", () => {
   it("preserves passing setup step details per step in SetupWizard", async () => {
     let stepStatus: "pending" | "ok" = "pending";
     let stepDetail = "";
+    const saved = vi.fn();
     customIntercept = (url, init) => {
       if (url.pathname === "/ether/api/plugins-setup/community.archive.ether") {
         return new Response(
           JSON.stringify({
             pluginId: "community.archive.ether",
             pluginName: "Archive",
-            schema: { fields: [{ key: "email", label: "Email" }] },
-            settings: {},
+            schema: {
+              fields: [
+                {
+                  key: "token",
+                  kind: "secret",
+                  label: "Access key",
+                  description: "Your library key",
+                },
+                { key: "refresh", kind: "bool", label: "Refresh automatically" },
+                {
+                  key: "formats",
+                  kind: "multiSelect",
+                  label: "Book formats",
+                  options: [{ value: "ebook", label: "E-books" }],
+                },
+                { key: "region", kind: "select", search: true, label: "Region" },
+              ],
+            },
+            settings: { refresh: true, formats: ["ebook"] },
             blockers: stepStatus === "ok" ? [] : ["account"],
             steps: [
               {
                 key: "account",
                 label: "Account",
                 required: true,
-                fields: ["email"],
+                fields: ["token", "refresh", "formats", "region"],
                 test: "/ether/v1/setup/account/test",
                 status: stepStatus,
                 detail: stepDetail,
@@ -641,10 +659,11 @@ describe("Server › Plugins (WS10a)", () => {
         );
       }
       if (
-        url.pathname === "/ether/api/plugins/community.archive.ether/settings" &&
+        url.pathname === "/ether/api/plugins-setup/community.archive.ether/settings" &&
         init?.method === "PUT"
       ) {
-        return new Response(JSON.stringify({ settings: {} }), {
+        saved(url.searchParams.get("step"), JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ fieldErrors: null }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -669,7 +688,23 @@ describe("Server › Plugins (WS10a)", () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "Save and test" }));
+    const token = await screen.findByLabelText("Access key");
+    expect(token).toHaveAttribute("type", "password");
+    expect(screen.getByText("Your library key")).toBeVisible();
+    expect(screen.getByRole("switch", { name: "Refresh automatically" })).toBeChecked();
+    expect(
+      within(screen.getByRole("button", { name: "Book formats" })).getByText("E-books"),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Search$/ })).toBeDisabled();
+
+    fireEvent.change(token, { target: { value: "fake-test-key" } });
+    fireEvent.click(screen.getByRole("switch", { name: "Refresh automatically" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save and test" }));
+    expect(saved).toHaveBeenCalledWith("account", {
+      token: "fake-test-key",
+      refresh: false,
+      formats: ["ebook"],
+    });
     // Advances to step 2 without leaking step 1's detail onto step 2.
     expect(await screen.findByRole("heading", { name: "Catalogue" })).toBeTruthy();
     expect(screen.queryByText("Anonymous access works and is rate-limited.")).toBeNull();

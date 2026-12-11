@@ -1512,8 +1512,16 @@ export interface KindMatchScore {
   reasons?: string[];
 }
 
+/** Setting keys for an HTTPS range source. Ether reads them when opening the source. */
+export interface HTTPBasicAuth {
+  addressSetting: string;
+  usernameSetting: string;
+  passwordSecret: string;
+}
+
 export interface PlayableSource {
-  /** Parallel range reads (1–6, default 1). */
+  httpBasicAuth?: HTTPBasicAuth;
+  /** Parallel range reads (1–6). Defaults to one, or two for authenticated shares. */
   connections?: number;
   path?: string;
   id: string;

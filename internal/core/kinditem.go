@@ -969,10 +969,19 @@ func libraryKeySlug(s string) string {
 	return b.String()
 }
 
+// HTTPBasicAuth references current plugin settings for an HTTPS range source.
+type HTTPBasicAuth struct {
+	AddressSetting  string `json:"addressSetting"`
+	UsernameSetting string `json:"usernameSetting"`
+	PasswordSecret  string `json:"passwordSecret"`
+}
+
 // PlayableSource is one candidate way to acquire bytes for a KindItem or one of
 // its parts (spec §4.1). Multiple sources are tried in order.
 type PlayableSource struct {
-	// Connections requests up to six parallel reads of a range source. Zero uses one.
+	HTTPBasicAuth *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
+	// Connections requests up to six parallel reads. Zero uses one for ordinary
+	// range sources. Authenticated shares default to two.
 	Connections int    `json:"connections,omitempty"`
 	Path        string `json:"path,omitempty"`
 	ID          string `json:"id"`

@@ -4577,6 +4577,14 @@ class ReleaseHint(TypedDict, total=False):
     fileCount: int
 
 
+class HTTPBasicAuth(TypedDict):
+    """Setting keys for an HTTPS range source, resolved when Ether opens it."""
+
+    addressSetting: str
+    usernameSetting: str
+    passwordSecret: str
+
+
 class PlayableSource(TypedDict, total=False):
     """One candidate way to acquire bytes for a content-kind item.
 
@@ -4586,6 +4594,7 @@ class PlayableSource(TypedDict, total=False):
     the plugin's order across tiers. Omit ``tier`` to keep exact plugin order.
     """
 
+    httpBasicAuth: HTTPBasicAuth
     connections: int
     path: str
     id: str

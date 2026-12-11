@@ -215,6 +215,41 @@
         "Infuse displayed File Not Found before opening the player. Ether logged a 404 from PlaybackInfo.",
         "Thread storage: capability-evidence/ipad-infuse-dolby-vision-5-live-404.png."
       ]
+    },
+    {
+      "clip": "Dolby Vision Profile 5 in MP4.mp4",
+      "observedAt": "2026-12-10T20:49:28.899-05:00",
+      "appTier": "Pro",
+      "state": "plays",
+      "picture": "Advancing source frames; Dolby Vision display mode unverified",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "request": {
+        "labRevision": "e63b2ddae78a34be1448b2c95a8b83069866ab55",
+        "playbackInfoStatus": 404
+      },
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "serverReplay": {
+        "freshDetailMediaSourceIdLength": 32,
+        "freshDetailMediaSourceIdDashes": 0,
+        "playbackInfoWithFreshSourceId": {
+          "status": 200,
+          "supportsDirectPlay": true,
+          "supportsTranscoding": false
+        },
+        "playbackInfoWithEightCharacterPrefix": 404,
+        "authenticatedStaticRangeStatus": 206
+      },
+      "evidence": [
+        "On lab.22, Infuse rendered the original Profile 5 test clip after falling back to the static stream.",
+        "The live app retry still received a PlaybackInfo 404. A separate fresh detail request issued the compact source ID, and replaying the captured profile with that ID advertised direct play.",
+        "Thread storage: capability-evidence/ipad-infuse-dolby-vision-5-lab22-playing.png and ipad-infuse-dolby-vision-5-lab22-later.png."
+      ]
     }
   ]
 }

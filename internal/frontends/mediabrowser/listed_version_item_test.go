@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 )
@@ -16,10 +17,11 @@ import (
 type listedOnlyHandles struct {
 	handle  string
 	release string
+	item    frontend.RatingKey
 }
 
 func (h *listedOnlyHandles) Issue(_ context.Context, _ frontend.VersionScope, item frontend.RatingKey, release string) (string, error) {
-	if item != 5 || release != h.release {
+	if item != h.item || release != h.release {
 		return "", frontend.ErrNotFound
 	}
 	return h.handle, nil
@@ -77,6 +79,21 @@ func TestDetailVersionOpensAsItem(t *testing.T) {
 	}
 }
 
+func TestInfusePersonalVideoOffersCompactSourceID(t *testing.T) {
+	inst, handles, _ := mountListedVersionItem(t)
+	handles.item = core.LocalKey(20)
+	r := httptest.NewRequest("GET", "/Items/x", nil)
+	scope := frontend.VersionScope{Viewer: &frontend.Viewer{ID: 1}, Device: frontend.Device{ID: "ipad", Client: "Infuse-Direct"}, Protocol: "jellyfin"}
+	got := inst.detailVersionHandle(r, scope, handles.item, handles.release)
+	if want := "e7781e35adfc4044b17336d470013e9c"; got != want {
+		t.Fatalf("Infuse source ID = %q, want %q", got, want)
+	}
+	scope.Device.Client = "Swiftfin"
+	if got := inst.detailVersionHandle(r, scope, handles.item, handles.release); got != handles.handle {
+		t.Fatalf("Swiftfin source ID = %q, want %q", got, handles.handle)
+	}
+}
+
 func mountListedVersionItem(t *testing.T) (*instance, *listedOnlyHandles, func(string) *httptest.ResponseRecorder) {
 	t.Helper()
 	viewer := &frontend.Viewer{ID: 1}
@@ -87,7 +104,7 @@ func mountListedVersionItem(t *testing.T) (*instance, *listedOnlyHandles, func(s
 		}
 		return frontend.ItemDetail{Title: frontend.Title{Key: 5, Type: "movie", Title: "Film"}}, nil
 	}}
-	handles := &listedOnlyHandles{handle: "e7781e35-adfc-4044-b173-36d470013e9c", release: "slot-2"}
+	handles := &listedOnlyHandles{handle: "e7781e35-adfc-4044-b173-36d470013e9c", release: "slot-2", item: 5}
 	inst, err := (Jellyfin{MachineID: "test"}).Mount(context.Background(), frontend.Host{Identity: identity, Experience: experience, Capabilities: frontendtest.Capabilities{}, VersionHandles: handles})
 	if err != nil {
 		t.Fatal(err)

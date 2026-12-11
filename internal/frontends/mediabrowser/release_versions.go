@@ -220,6 +220,11 @@ func (i *instance) detailVersionHandle(r *http.Request, scope frontend.VersionSc
 	} else {
 		handle, _ = i.host.VersionHandles.Issue(ctx, scope, item, release)
 	}
+	// Infuse sends only the first dash-delimited component of a Home Videos
+	// source ID. Use the compact UUID spelling, which the broker also accepts.
+	if scope.Protocol == "jellyfin" && item.IsLocalFileKey() && frontend.InfuseJellyfin(scope.Device.Client) {
+		handle = strings.ReplaceAll(handle, "-", "")
+	}
 	i.listed.remember(scope, handle, item)
 	return handle
 }

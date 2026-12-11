@@ -198,7 +198,7 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 		Protocol:            frontend.ProtocolDASH,
 		PMSDASH:             !plexWeb,
 		DASHOriginalQuality: plexWeb && entry.opts.MaxBitrateKbps == 0 && entry.caps.MaxBitrateKbps == 0 &&
-			entry.opts.MaxHeight == 0 && entry.opts.MaxWidth == 0 && r.URL.Query().Get("autoAdjustQuality") != "1",
+			entry.opts.MaxHeight == 0 && entry.opts.MaxWidth == 0 && !p.autoAdjustQuality,
 	})
 	if err != nil {
 		s.writeStartErr(w, r, pr, err)

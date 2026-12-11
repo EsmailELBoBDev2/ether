@@ -275,6 +275,8 @@ type playRequest struct {
 	// mde: the client runs its own media decision engine (hasMDE=1, sent
 	// by current Plex Web, iOS and Apple TV apps).
 	mde bool
+	// Preserve an explicit automatic-quality request across decision and start.
+	autoAdjustQuality bool
 	// ownerBitrateCap: the server's per-user bitrate access policy lowered
 	// MaxBitrateKbps; unlike a client transcode quality hint, an owner policy
 	// still governs source selection when directPlay=1.
@@ -750,6 +752,10 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	// longer matches the stored decision and re-plans with the legacy profile.
 	if hasEntry && !q.Has("hasMDE") {
 		p.mde = entry.requested.mde
+	}
+	p.autoAdjustQuality, _ = strconv.ParseBool(q.Get("autoAdjustQuality"))
+	if hasEntry && !q.Has("autoAdjustQuality") {
+		p.autoAdjustQuality = entry.requested.autoAdjustQuality
 	}
 	for _, raw := range []string{q.Get("path"), q.Get("key")} {
 		if u, err := url.Parse(raw); err == nil {

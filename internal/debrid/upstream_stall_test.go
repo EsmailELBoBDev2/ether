@@ -69,6 +69,7 @@ func TestDemandReplacesStalledWarmRange(t *testing.T) {
 		!bytes.Equal(got, r.media.data[off:off+testBlock]) {
 		t.Fatalf("demand read n=%d err=%v", n, err)
 	}
+	<-warm.done
 	if !errors.Is(warm.err, errRunCancelled) {
 		t.Fatalf("warm flight should give way to demand, got %v", warm.err)
 	}

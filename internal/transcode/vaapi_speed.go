@@ -35,6 +35,7 @@ type vaapiSpeedResult struct {
 	revision       uint64
 	softwareDecode bool
 	cpuScale       bool
+	liveSDR        bool
 }
 
 func (r vaapiSpeedResult) current(revision uint64) bool {
@@ -274,10 +275,10 @@ func (c *vaapiSpeedCache) benchmark(ctx context.Context, key vaapiSpeedKey, meth
 	return c.benchmarkRoutes(ctx, key, method, revision, false)
 }
 
-func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey, method vaapiToneMethod, revision uint64, startup bool) (vaapiSpeedResult, error) {
+func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey, method vaapiToneMethod, revision uint64, liveCalibration bool) (vaapiSpeedResult, error) {
 	m := c.m
 	st := c.state()
-	d := hwDetector{runner: m.runner, ffmpeg: st.ffmpeg, log: m.log, background: !startup, vaapiVulkan: st.feat.vaapiVulkan}
+	d := hwDetector{runner: m.runner, ffmpeg: st.ffmpeg, log: m.log, background: !liveCalibration, vaapiVulkan: st.feat.vaapiVulkan}
 	if err := ctx.Err(); err != nil {
 		return vaapiSpeedResult{}, err
 	}
@@ -309,7 +310,7 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 	}
 	measure := func(input []string, chain string, software bool) (float64, error) {
 		args := append(append([]string{}, prefix...), input...)
-		if software {
+		if software || liveCalibration {
 			threads := min(4, softwareThreadBudget(w, h, runtime.GOMAXPROCS(0)))
 			if st.hw.Name == AccelVAAPI && key.fps > 30 {
 				threads = 2 // Live relay's filter_complex_threads budget.
@@ -338,6 +339,23 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 			return float64(seconds) / elapsed.Seconds(), err
 		}
 		return 0, err
+	}
+	measureGPU := func() (float64, error) {
+		if method == "" || method.usesVulkan() && d.vaapiVulkan.unavailable() {
+			return 0, nil
+		}
+		input, chain, _ := vaapiToneGraph(method, st.hw.Device, w, h, true, key.tenBit, false)
+		if st.hw.Name == AccelQSV {
+			input, chain, _ = qsvToneMapGraph(qsvToneMapMethod(method), st.hw.Device, w, h)
+			if st.hw.Device != "" && !contains(input, "-init_hw_device") {
+				input = append([]string{"-qsv_device", st.hw.Device}, input...)
+			}
+		}
+		rate, err := measure(input, strings.Join(chain, ","), qsvToneMapMethod(method) == qsvToneMapOpenCLUpload)
+		if err != nil {
+			return rate, fmt.Errorf("measure GPU route (%s): %w", method, err)
+		}
+		return rate, nil
 	}
 	pixel := "nv12"
 	if key.tenBit {
@@ -381,6 +399,11 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 	}
 	var cpu float64
 	cpuScale := false
+	var gpu float64
+	var gpuErr error
+	if liveCalibration {
+		gpu, gpuErr = measureGPU()
+	}
 	if st.hw.Name == AccelVAAPI && key.input > key.output && !st.hw.NoGPUScale &&
 		!key.tenBit && st.feat.hasFilter("tonemapx") && st.feat.hasFilter("scale_vaapi") {
 		input := append(cpuInput, "-hwaccel_output_format", "vaapi")
@@ -388,8 +411,14 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 		cpu, err = measure(input, filter, true)
 		cpuScale = err == nil
 	}
-	if startup {
-		return vaapiSpeedResult{cpu: cpu, revision: revision, cpuScale: cpuScale}, err
+	if liveCalibration {
+		if err != nil {
+			cpu = 0
+		}
+		if gpuErr != nil {
+			gpu = 0
+		}
+		return vaapiSpeedResult{method: method, cpu: cpu, gpu: gpu, revision: revision, cpuScale: cpuScale, liveSDR: true}, errors.Join(err, gpuErr)
 	}
 	if cpu < vaapiMinimumFactor {
 		if rate, baselineErr := measure(cpuInput, cpuDownload+cpuChain, true); baselineErr == nil && rate >= cpu || !cpuScale {
@@ -404,22 +433,9 @@ func (c *vaapiSpeedCache) benchmarkRoutes(ctx context.Context, key vaapiSpeedKey
 	if err != nil {
 		failure = fmt.Errorf("measure CPU route: %w", err)
 	}
-	result := vaapiSpeedResult{method: method, cpu: cpu, revision: revision, softwareDecode: swDecode, cpuScale: cpuScale}
-	if method != "" && !(method.usesVulkan() && d.vaapiVulkan.unavailable()) {
-		input, chain, _ := vaapiToneGraph(method, st.hw.Device, w, h, true, key.tenBit, false)
-		if st.hw.Name == AccelQSV {
-			input, chain, _ = qsvToneMapGraph(qsvToneMapMethod(method), st.hw.Device, w, h)
-			if st.hw.Device != "" && !contains(input, "-init_hw_device") {
-				input = append([]string{"-qsv_device", st.hw.Device}, input...)
-			}
-		}
-		gpu, err := measure(input, strings.Join(chain, ","), qsvToneMapMethod(method) == qsvToneMapOpenCLUpload)
-		if err != nil {
-			failure = errors.Join(failure, fmt.Errorf("measure GPU route (%s): %w", method, err))
-		}
-		result.gpu = gpu
-	}
-	return result, failure
+	gpu, gpuErr = measureGPU()
+	result := vaapiSpeedResult{method: method, cpu: cpu, gpu: gpu, revision: revision, softwareDecode: swDecode, cpuScale: cpuScale}
+	return result, errors.Join(failure, gpuErr)
 }
 
 func (r vaapiSpeedResult) choose(output int, hostBusy bool, activeCPU, activeGPU int) VAAPIToneDecision {
@@ -437,8 +453,8 @@ func (r vaapiSpeedResult) choose(output int, hostBusy bool, activeCPU, activeGPU
 	}
 	// Contention estimates must not reverse the measured ordering unless
 	// the CPU is busy and the adjusted GPU rate can still sustain playback.
-	fasterGPU := r.gpu >= r.cpu && gpu > cpu && gpu >= minimum
-	offload := cpuBusy && gpu >= 1
+	fasterGPU := (r.liveSDR || r.gpu >= r.cpu) && gpu > cpu && gpu >= minimum
+	offload := !r.liveSDR && cpuBusy && gpu >= 1
 	switch {
 	case fasterGPU || offload:
 		d.Route, d.method = "gpu", r.method

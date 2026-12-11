@@ -128,30 +128,44 @@ func TestLiveSDRCalibrationReusesStoredHardwareResult(t *testing.T) {
 	var runs int
 	m.runner = sourceProbeTestRunner{run: func(_ context.Context, cmd Command) error {
 		runs++
+		if cmd.Path == "ffprobe" {
+			_, err := io.WriteString(cmd.Stdout, "yuv420p,tv,bt709,bt709,bt709\n")
+			return err
+		}
 		if cmd.Stdout != nil {
 			mustContain(t, cmd.Args, "scale_vaapi=w=1920:h=1080:format=p010le", "-bf 0")
-			_, err := io.WriteString(cmd.Stdout, "frame=150\nfps=64.00\nprogress=end\n")
+			fps := "64.00"
+			if strings.Contains(strings.Join(cmd.Args, " "), "libplacebo=") {
+				fps = "75.00"
+			}
+			_, err := io.WriteString(cmd.Stdout, "frame=150\nfps="+fps+"\nprogress=end\n")
 			return err
 		}
 		return nil
 	}}
 	st := &hardwareState{
-		hw:   core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"}},
-		feat: features{filters: map[string]bool{"tonemapx": true, "scale_vaapi": true}},
+		ffprobe: "ffprobe",
+		hw:      core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"}},
+		feat: features{
+			filters:  map[string]bool{"tonemapx": true, "scale_vaapi": true, "libplacebo": true, "hwdownload": true, "hwupload": true},
+			hwaccels: map[string]bool{"vulkan": true},
+		},
 	}
 	for _, tc := range []struct {
 		identity string
 		runs     int
 	}{
-		{"gpu-driver-kernel-ffmpeg", 2},
-		{"gpu-driver-kernel-ffmpeg", 2},
-		{"gpu-newDriver-kernel-ffmpeg", 4},
+		{"gpu-driver-kernel-ffmpeg", 6},
+		{"gpu-driver-kernel-ffmpeg", 6},
+		{"gpu-newDriver-kernel-ffmpeg", 12},
 	} {
 		cache := newVAAPISpeedCacheFor(m, st)
 		result, ok := cache.prepareLiveSDRForIdentity(t.Context(), tc.identity)
 		cache.close()
-		if runs != tc.runs || !ok || !result.cpuScale || result.cpu != 1.28 {
-			t.Fatalf("identity %q: want %d total runs and a qualified route, got %d and %+v (known %t)", tc.identity, tc.runs, runs, result, ok)
+		choice := result.choose(1080, false, 0, 0)
+		if runs != tc.runs || !ok || !result.cpuScale || result.cpu != 1.28 || result.gpu != 1.5 ||
+			choice.Route != "gpu" || choice.method != vaapiToneVulkanVPP {
+			t.Fatalf("identity %q: want %d total runs and fastest qualified Vulkan route, got %d and %+v (known %t)", tc.identity, tc.runs, runs, result, ok)
 		}
 	}
 }

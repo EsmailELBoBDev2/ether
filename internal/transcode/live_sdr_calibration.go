@@ -19,6 +19,9 @@ import (
 func init() {
 	store.Register("transcode", 3, `CREATE TABLE transcode_live_sdr (
  identity TEXT PRIMARY KEY, factor DOUBLE PRECISION NOT NULL, hardware_scale INTEGER NOT NULL);`)
+	store.Register("transcode", 4, `
+ ALTER TABLE transcode_live_sdr ADD COLUMN gpu_factor DOUBLE PRECISION NOT NULL DEFAULT 0;
+ ALTER TABLE transcode_live_sdr ADD COLUMN gpu_method TEXT NOT NULL DEFAULT '';`)
 }
 
 var liveSDRKey = vaapiSpeedKey{
@@ -86,11 +89,22 @@ func (m *Manager) liveSDRIdentity(ctx context.Context, st *hardwareState) string
 		return ""
 	}
 	host, _ := os.Hostname()
-	parts := []string{"uhd50-hdr10-h264-1080p-v1", m.opts.capabilityNode, host, gpu,
+	parts := []string{"uhd50-hdr10-h264-1080p-v2", m.opts.capabilityNode, host, gpu,
 		qsvDeviceDriverFingerprint(device), driver, strings.TrimSpace(string(kernel)), st.version, build}
 	data, _ := json.Marshal(parts)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+func (c *vaapiSpeedCache) probeLiveSDRVulkan(ctx context.Context) vaapiToneMethod {
+	st := c.state()
+	candidates := vaapiToneCandidates(st.feat, st.hw, liveSDRKey.vaapiToneKey)
+	candidates = slices.DeleteFunc(candidates, func(method vaapiToneMethod) bool { return !method.usesVulkan() })
+	if len(candidates) == 0 || st.feat.vaapiVulkan.unavailable() {
+		return ""
+	}
+	d := hwDetector{runner: c.m.runner, ffmpeg: st.ffmpeg, log: c.m.log, background: true, vaapiVulkan: st.feat.vaapiVulkan}
+	return probeVAAPIToneMap(ctx, d, st.hw, st.ffprobe, c.m.tempDir, liveSDRKey.vaapiToneKey, candidates)
 }
 
 func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identity string) (vaapiSpeedResult, bool) {
@@ -98,10 +112,10 @@ func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identit
 	load := func(ctx context.Context) (vaapiSpeedResult, error) {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		result := vaapiSpeedResult{revision: c.state().toneCapabilityRevision()}
+		result := vaapiSpeedResult{revision: c.state().toneCapabilityRevision(), liveSDR: true}
 		var scale int
-		err := m.opts.decodeDB.QueryRowContext(ctx, `SELECT factor, hardware_scale FROM transcode_live_sdr WHERE identity=?`, identity).
-			Scan(&result.cpu, &scale)
+		err := m.opts.decodeDB.QueryRowContext(ctx, `SELECT factor, hardware_scale, gpu_factor, gpu_method FROM transcode_live_sdr WHERE identity=?`, identity).
+			Scan(&result.cpu, &scale, &result.gpu, &result.method)
 		result.cpuScale = scale != 0
 		return result, err
 	}
@@ -109,7 +123,7 @@ func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identit
 		result, err := load(ctx)
 		switch {
 		case err == nil:
-			m.log.Info("Loaded 1080p SDR broadcast calibration", "cpuFactor", result.cpu)
+			m.log.Info("Loaded 1080p SDR broadcast calibration", "cpuFactor", result.cpu, "gpuFactor", result.gpu, "gpuMethod", result.method)
 			return result, true
 		case !errors.Is(err, sql.ErrNoRows):
 			m.log.Warn("Read 1080p SDR broadcast calibration", "err", err)
@@ -121,20 +135,22 @@ func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identit
 		}
 		result, err = load(idle)
 		if errors.Is(err, sql.ErrNoRows) {
-			probe, cancel := context.WithTimeout(idle, 16*time.Second)
-			result, err = c.benchmarkRoutes(probe, liveSDRKey, "", c.state().toneCapabilityRevision(), true)
+			probe, cancel := context.WithTimeout(idle, 20*time.Second)
+			method := c.probeLiveSDRVulkan(probe)
+			var measureErr error
+			result, measureErr = c.benchmarkRoutes(probe, liveSDRKey, method, c.state().toneCapabilityRevision(), true)
 			cancel()
-			if err != nil {
-				result.cpu, result.cpuScale = 0, false
-			}
 			if idle.Err() == nil {
+				if measureErr != nil {
+					m.log.Warn("1080p SDR broadcast calibration route failed", "err", measureErr)
+				}
 				scale := 0
 				if result.cpuScale {
 					scale = 1
 				}
 				write, stop := context.WithTimeout(idle, 2*time.Second)
-				_, err = m.opts.decodeDB.ExecContext(write, `INSERT INTO transcode_live_sdr(identity, factor, hardware_scale) VALUES(?,?,?) ON CONFLICT(identity) DO NOTHING`,
-					identity, result.cpu, scale)
+				_, err = m.opts.decodeDB.ExecContext(write, `INSERT INTO transcode_live_sdr(identity, factor, hardware_scale, gpu_factor, gpu_method)
+					VALUES(?,?,?,?,?) ON CONFLICT(identity) DO NOTHING`, identity, result.cpu, scale, result.gpu, result.method)
 				stop()
 			}
 		}
@@ -145,7 +161,7 @@ func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identit
 			m.log.Warn("Store 1080p SDR broadcast calibration", "err", err)
 			return vaapiSpeedResult{}, false
 		}
-		m.log.Info("Measured 1080p SDR broadcast calibration", "cpuFactor", result.cpu)
+		m.log.Info("Measured 1080p SDR broadcast calibration", "cpuFactor", result.cpu, "gpuFactor", result.gpu, "gpuMethod", result.method)
 		return result, true
 	}
 	return vaapiSpeedResult{}, false

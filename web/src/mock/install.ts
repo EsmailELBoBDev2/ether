@@ -23,6 +23,7 @@ export function installMockBackend(): void {
     llmHealth: llmHealth === "healthy" || llmHealth === "failing" ? llmHealth : undefined,
     latencyMs: 120,
     arrDemo: params.has("arrDemo"),
+    ownerContact: params.has("ownerContact"),
     bootstrap: params.has("ownerSignIn")
       ? {
           authenticated: false,

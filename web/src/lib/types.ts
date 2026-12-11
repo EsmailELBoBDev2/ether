@@ -2,6 +2,7 @@
 
 import type { ViewerLifecycle } from "./contract";
 import type { AdminsSession } from "./admins";
+import type { ContactFields } from "./contact";
 
 export interface UsenetProvider {
   id: string;
@@ -476,6 +477,7 @@ export interface EtherConfig {
     disableConsoleOnMainPort?: boolean;
     bindAddress: string;
     friendlyName: string;
+    contact?: ContactFields;
     resumeAfterSeconds?: number;
     pausedStreamMinutes?: number;
     machineIdentifier: string;

@@ -605,6 +605,7 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("POST /api/setup/local", h.handleLocalSetup)
 	mux.HandleFunc("POST /api/me/login", h.handleLocalViewerLogin)
 	mux.HandleFunc("GET /api/me", h.handleMe)
+	mux.HandleFunc("GET /api/me/owner-contact", h.handleOwnerContact)
 	mux.HandleFunc("GET /api/me/season", h.handleMeSeason)
 	mux.HandleFunc("GET /api/me/season/prefs", h.handleMeSeasonPrefs)
 	mux.HandleFunc("PUT /api/me/season/prefs", h.handleMeSeasonPrefs)

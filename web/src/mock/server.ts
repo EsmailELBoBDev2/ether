@@ -115,6 +115,7 @@ const MOCK_EQUIVALENTS: Record<string, string[]> = {
 const NOW = () => new Date();
 
 export interface FakeOptions {
+  ownerContact?: boolean;
   arrDemo?: boolean;
   manualTitles?: boolean;
   /** Owner-installed Vela client; absent by default. */
@@ -1172,6 +1173,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const administratorMembers: AdminsMember[] = [
     { userId: 2, roleId: 1, name: "Sam Rivera", addedAt: "2026-12-07T10:00:00Z" },
   ];
+  const initialConfig = defaultConfig(opts.remoteBudgetDemo);
+  if (opts.ownerContact) {
+    initialConfig.server.contact = {
+      email: "owner@example.com",
+      discord: "livingroom.owner",
+      telegram: "@livingroomether",
+      otherUrl: "https://status.example.com/",
+      otherLabel: "Server status",
+      note: "Message me if you need help signing in.",
+    };
+  }
   const state = {
     boot: {
       ok: true,
@@ -1184,7 +1196,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       ...opts.bootstrap,
     } as Bootstrap,
     config: {
-      ...defaultConfig(opts.remoteBudgetDemo),
+      ...initialConfig,
       ...(opts.envBuiltInAI
         ? {
             llm: {
@@ -4924,6 +4936,18 @@ export function createFakeServer(opts: FakeOptions = {}) {
       return json(viewer, 201);
     }
 
+    if (p === "/me/owner-contact" && method === "GET") {
+      return json({ contact: state.config.server.contact ?? {} });
+    }
+    if (opts.ownerContact && p === "/me/invite/redeem" && method === "POST") {
+      if ((body as { secret?: string }).secret === "mock-secret") {
+        return json({ token: "mock-contact-viewer" });
+      }
+      return err(401, "invite_unavailable", "invalid invite");
+    }
+    if (opts.ownerContact && p === "/me" && method === "GET") {
+      return json({ id: 1, username: "sam", title: "Sam Rivera", needsSignInSetup: false });
+    }
     if (p === "/me/favorites-mirror") {
       if (method === "POST") state.favoritesMirror.set(1, (body as { enabled: boolean }).enabled);
       return json({ enabled: state.favoritesMirror.get(1) ?? true });

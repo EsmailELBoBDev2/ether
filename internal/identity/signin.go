@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/admins"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/identity/grantsurface"
 	"github.com/braedonsaunders/ether/internal/store"
 	sdk "github.com/braedonsaunders/ether/sdk/go"
 )
@@ -341,6 +341,6 @@ func applyProviderAccess(ctx context.Context, tx *sql.Tx, viewer, link int64, ru
 		ON CONFLICT(user_id) DO UPDATE SET role_id=excluded.role_id`, viewer, role, now); err != nil {
 		return 0, err
 	}
-	const console = "surface='" + admins.Surface + "'"
+	const console = "surface='" + grantsurface.AdminsConsole + "'"
 	return revokeGrants(ctx, tx, viewer, console, console)
 }

@@ -1644,7 +1644,7 @@ export function ChannelsWorkspace({
               clearSelection();
             }}
             className={cn(
-              "inline-flex min-w-max sm:min-w-min items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
+              "inline-flex min-w-max xl:min-w-0 items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
               selectedApp === "all"
                 ? "border-primary/50 bg-primary-subtle text-primary"
                 : "border-border bg-surface text-fg-muted hover:border-border-strong hover:text-fg",
@@ -1670,7 +1670,7 @@ export function ChannelsWorkspace({
                   clearSelection();
                 }}
                 className={cn(
-                  "inline-flex min-w-max sm:min-w-min items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
+                  "inline-flex min-w-max xl:min-w-0 items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
                   active
                     ? "border-primary/50 bg-primary-subtle text-primary"
                     : "border-border bg-surface text-fg-muted hover:border-border-strong hover:text-fg",

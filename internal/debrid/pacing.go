@@ -81,7 +81,12 @@ func lowPriority(ctx context.Context) bool {
 	return previous != 0 || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || isAnalysisRead(ctx)
 }
 
+type inheritedAddPermissionKey struct{}
+
 func mayTrialAdd(ctx context.Context) bool {
+	if allow, ok := ctx.Value(inheritedAddPermissionKey{}).(func() bool); ok && !allow() {
+		return false
+	}
 	if !lowPriority(ctx) {
 		return true
 	}

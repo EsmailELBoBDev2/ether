@@ -1025,7 +1025,7 @@ func (s *Service) resolve(ctx context.Context, cfg Settings, u *core.User, title
 }
 
 func (s *Service) prewarm(ctx context.Context, res *core.Resolution) error {
-	job, cancel := context.WithTimeout(ctx, time.Minute)
+	job, cancel := context.WithTimeout(core.WithUnattendedSearch(ctx), time.Minute)
 	defer cancel()
 	if s.o.Cache != nil {
 		origin := "Usenet"

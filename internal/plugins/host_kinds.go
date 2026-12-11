@@ -981,6 +981,9 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 		return core.SourceResolveResult{}, ErrUnavailable
 	}
 	callCtx := ctx
+	if (q.Kind == "debrid_acquire" || q.Kind == "release_files") && isBackgroundCall(ctx) {
+		callCtx = core.WithBackgroundAnalysis(ctx)
+	}
 	var refundCheck func()
 	var resetAt time.Time
 	if nzbQuery {

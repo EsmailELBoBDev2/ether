@@ -1979,6 +1979,9 @@ func inheritReadPriority(dst, src context.Context) context.Context {
 	if core.IsReleaseHealthCheck(src) {
 		dst = core.WithReleaseHealthCheck(dst)
 	}
+	// A detached range worker can refresh or reacquire a stale source.
+	// Keep the caller's add permission, including live Play promotion.
+	dst = context.WithValue(dst, inheritedAddPermissionKey{}, func() bool { return mayTrialAdd(src) })
 	return context.WithValue(dst, readPriorityKey{}, func() bool { return callerUrgent(src) })
 }
 

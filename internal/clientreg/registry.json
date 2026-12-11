@@ -848,6 +848,27 @@
       ]}
     },
     {
+      "id": "vidhub",
+      "role": "playback",
+      "preset": "htpc",
+      "dolbyVision": true,
+      "match": {"any": [
+        {"field": "product", "op": "equals", "value": "vidhub"},
+        {"field": "product", "op": "prefix", "value": "vidhub/"}
+      ]}
+    },
+    {
+      "id": "vidhub",
+      "role": "policy",
+      "family": "VidHub",
+      "preset": "text",
+      "dolbyVisionProfiles": [5, 8],
+      "match": {"any": [
+        {"field": "product", "op": "equals", "value": "vidhub"},
+        {"field": "product", "op": "prefix", "value": "vidhub/"}
+      ]}
+    },
+    {
       "id": "infuse",
       "role": "playback",
       "preset": "htpc",
@@ -1715,7 +1736,9 @@
             {"field": "platform", "op": "equals", "value": "ios"}
           ]}
         ]},
-        {"field": "product", "op": "contains", "value": "infuse"}
+        {"field": "product", "op": "contains", "value": "infuse"},
+        {"field": "product", "op": "equals", "value": "vidhub"},
+        {"field": "product", "op": "prefix", "value": "vidhub/"}
       ]}
     }
   ]

@@ -119,6 +119,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if err != nil || !b.currentMediaPolicy(ctx, viewer, s) {
 		return "", core.ErrUnauthorized
 	}
+	if !s.live {
+		b.stampViewerTranscoding(viewer, &s.caps)
+	}
 	if s.restored {
 		if req.AudioStream != nil || req.SubtitleStream != nil {
 			return "", core.ErrNotAvailable

@@ -107,13 +107,17 @@ func (s *Session) firstSegmentTimingLocked(t, n int, waited time.Duration) *firs
 	}
 	now := time.Now()
 	hw := false
+	decision := s.decision
 	if s.cur != nil {
 		hw = s.cur.hw
+		if s.cur.track == t || s.isDASH() && t == s.audioTrackLocked() {
+			decision = s.cur.spec.Decision
+		}
 	}
 	attrs := []any{"segment", n, "track", t,
 		"sinceSessionStartMs", now.Sub(s.created).Milliseconds(),
 		"waitedMs", waited.Milliseconds(),
-		"kind", s.decision.Kind, "videoCopy", s.decision.VideoCopy, "hw", hw, "container", s.container,
+		"kind", decision.Kind, "videoCopy", decision.VideoCopy, "hw", hw, "container", s.container,
 		"ffmpegStarts", s.runSeq,
 		"opening", s.openingNote.plan, "shortenedOpening", s.openingNote.shortened}
 	if s.openingNote.skipped != "" {

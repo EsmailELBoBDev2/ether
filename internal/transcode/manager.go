@@ -1273,7 +1273,9 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if proto == core.ProtocolDASH {
 		// TV apps expect PMS's single video track. All other DASH clients may
 		// switch only within one codec family; copy HEVC + AVC is invalid.
-		if req.PMSDASH {
+		if req.PMSDASH || (req.DASHOriginalQuality && d.VideoCopy) {
+			// On an original-quality request a browser's initial ABR probe
+			// can select an encode before trying the negotiated copy.
 			rungs = rungs[:1]
 		} else {
 			for _, rung := range rungs[1:] {

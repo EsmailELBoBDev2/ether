@@ -183,6 +183,7 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 		s.stopPlexHLS(p.sessionID)
 	}
 	firstSegmentAt := s.resumeStartHint(ctx, pr, p, entry, priorEntry)
+	plexWeb := strings.EqualFold(strings.TrimSpace(startPR.Product), "Plex Web")
 	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, frontend.HLSRequest{
 		SoftSubtitleStream:  sessionSoftSubtitle(entry, startPR, dec),
 		TextSubtitleStreams: s.plexTextTracks(startPR, ps.Info, dec),
@@ -195,7 +196,9 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 		StartOffset:         p.offset,
 		FirstSegmentAt:      firstSegmentAt,
 		Protocol:            frontend.ProtocolDASH,
-		PMSDASH:             !strings.EqualFold(strings.TrimSpace(startPR.Product), "Plex Web"),
+		PMSDASH:             !plexWeb,
+		DASHOriginalQuality: plexWeb && entry.opts.MaxBitrateKbps == 0 && entry.caps.MaxBitrateKbps == 0 &&
+			entry.opts.MaxHeight == 0 && entry.opts.MaxWidth == 0 && r.URL.Query().Get("autoAdjustQuality") != "1",
 	})
 	if err != nil {
 		s.writeStartErr(w, r, pr, err)

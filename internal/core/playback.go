@@ -50,6 +50,8 @@ type HLSRequest struct {
 
 	// PMSDASH selects the single-video PMS manifest and five-second grid for Plex TV apps.
 	PMSDASH bool
+	// DASHOriginalQuality keeps an original-quality copy on its negotiated video track.
+	DASHOriginalQuality bool
 
 	// MediaGeneration is a trusted presentation namespace retained across encoder
 	// recovery. A new playback start must use a fresh value; empty mints one.

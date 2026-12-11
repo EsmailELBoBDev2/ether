@@ -113,7 +113,7 @@ func seekSheetTargets(start, end, interval time.Duration) []time.Duration {
 }
 
 func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySource, at time.Duration, filter string) []byte {
-	if t.indexedPreviewInput != nil && src.Info.KeyframesSource == core.KeyframeIndexMKVCues {
+	if t.indexedPreviewInput != nil {
 		input, closeInput, err := t.indexedPreviewInput(ctx, src.InputURL, at)
 		if err == nil {
 			frame := t.projectedSheetFrame(ctx, input, filter)

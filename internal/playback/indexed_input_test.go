@@ -1,7 +1,10 @@
 package playback
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/mediaproc"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -91,5 +95,54 @@ func TestIndexedMatroskaInputDecodesAtTarget(t *testing.T) {
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatal("unindexed byte offset admitted", res.StatusCode)
 	}
+	t.Run("Findroid sheet from a cold indexed cluster", func(t *testing.T) {
+		target := 8500 * time.Millisecond
+		info := g.infoSnapshot()
+		thumbs := transcode.NewThumbnails(transcode.ThumbOptions{
+			FFmpeg: ff, OnDemand: true, Interval: 500 * time.Millisecond,
+			// Leave the regular reader unset to make the projected read
+			// mandatory. The fake fallback URL is deliberately unreadable.
+			IndexedPreviewInput: func(ctx context.Context, _ string, at time.Duration) (string, func(), error) {
+				return h.m.IndexedPreviewInput(ctx, h.m.InputURL(ps.ID), at)
+			},
+		})
+		defer thumbs.Close()
+		release := "indexed-sheet"
+		thumbs.RequestTrickplay(ctx, core.TrickplaySource{
+			ReleaseID: release, InputURL: filepath.Join(dir, "missing.mkv"), Info: info,
+			Request: &core.TrickplayRequest{EarlyFrame: true, Start: target, Slots: 1},
+		})
+		snapshot, err := awaitIndexedPreview(ctx, thumbs, release, info.Duration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := jpeg.Decode(bytes.NewReader(snapshot.Cells[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _, b, _ := img.At(img.Bounds().Dx()/2, img.Bounds().Dy()/2).RGBA()
+		if r <= b {
+			t.Fatalf("projected seek returned the opening blue frame: R%d B%d", r, b)
+		}
+	})
 	t.Logf("indexed source cluster%d forwardTrim%s decoded correct target colour", cluster, trim)
+}
+
+func awaitIndexedPreview(ctx context.Context, thumbs *transcode.Thumbnails, release string, duration time.Duration) (core.TrickplaySheetSnapshot, error) {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		snapshot, ok := thumbs.TrickplaySheetSnapshot(release, duration, 17, 1)
+		if ok && snapshot.Drawn {
+			return snapshot, nil
+		}
+		if !snapshot.State.Generating {
+			return snapshot, errors.New("indexed seek finished without a scene frame")
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return snapshot, ctx.Err()
+		}
+	}
 }

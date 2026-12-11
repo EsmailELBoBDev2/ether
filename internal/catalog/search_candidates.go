@@ -97,6 +97,23 @@ func (c *Catalog) SearchDetails(ctx context.Context, items []core.Title) ([]core
 	if err := c.readSearchFull(ctx, out, at); err != nil {
 		return nil, err
 	}
+	// A full read restores the stored coordinates. Reapply the effective
+	// episode order after hydration so alternate-order results keep their
+	// display title, air date and parent, as well as their rank.
+	var episodes []core.Title
+	var episodeAt []int
+	for _, i := range at {
+		if out[i].Type == core.TypeEpisode {
+			episodes = append(episodes, out[i])
+			episodeAt = append(episodeAt, i)
+		}
+	}
+	if err := c.ProjectEpisodeTitles(ctx, episodes); err != nil {
+		return nil, err
+	}
+	for j, i := range episodeAt {
+		out[i] = episodes[j]
+	}
 	return out, nil
 }
 

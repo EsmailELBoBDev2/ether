@@ -290,6 +290,15 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	if !unfiltered {
 		windowFacts = c.policyFacts(c.visibilityFor(ctx))
 	}
+	// Episodes can use the same candidate projection as series. Keep the
+	// season path when requested: an undated season needs aired counts to
+	// establish its premiere before it can be ranked.
+	deferEpisodes := cand != nil && !unfiltered && !core.SearchSummaryFacts(ctx) &&
+		slices.Contains(types, core.TypeEpisode) && !slices.Contains(types, core.TypeSeason)
+	if deferEpisodes {
+		// Child rating policy inherits keywords only if the episode has none.
+		windowFacts |= core.FactKeywords
+	}
 	sq := parseSearchQuery(query)
 	tmdbLookupStarted := false
 	finish := func(items []core.Title) ([]core.Title, error) {
@@ -544,20 +553,29 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			if ix != nil && year == 0 {
 				keys, bounded = ix.childShort.candidates(query, wantSeason, wantEpisode)
 			}
-			local, err := c.searchLiteral(ctx, query, strings.Join(types, ","), year, limit*2, unfiltered, ix == nil, deferredLocal, cand != nil && !unfiltered, keys, bounded)
+			local, err := c.searchLiteral(ctx, query, strings.Join(types, ","), year, limit*2, unfiltered, ix == nil && !deferEpisodes, deferredLocal || deferEpisodes, cand != nil && !unfiltered, keys, bounded)
 			if err == nil && rows {
 				hydrateLocalLate = true
-				var movies []core.Title
-				var at []int
-				for i := range local {
-					if local[i].Type == core.TypeMovie || local[i].Type == core.TypeShow {
-						movies = append(movies, local[i])
-						at = append(at, i)
+				if deferEpisodes {
+					// Read only the local policy facts and inherited rating.
+					// Credits, numbering, and display metadata wait for the page.
+					err = c.hydrateFacts(ctx, local, windowFacts)
+					if err == nil {
+						err = c.hydrateShowPolicy(ctx, local)
 					}
-				}
-				err = c.hydrateFacts(ctx, movies, windowFacts)
-				for j, i := range at {
-					local[i] = movies[j]
+				} else {
+					var roots []core.Title
+					var at []int
+					for i := range local {
+						if local[i].Type == core.TypeMovie || local[i].Type == core.TypeShow {
+							roots = append(roots, local[i])
+							at = append(at, i)
+						}
+					}
+					err = c.hydrateFacts(ctx, roots, windowFacts)
+					for j, i := range at {
+						local[i] = roots[j]
+					}
 				}
 			}
 			if err != nil && localErr == nil {
@@ -567,7 +585,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			for _, item := range local {
 				if seen[item.Key] {
 					localKeys[item.Key] = true
-					if rows && (item.Type == core.TypeMovie || item.Type == core.TypeShow) {
+					if rows && (item.Type == core.TypeMovie || item.Type == core.TypeShow || deferEpisodes && item.Type == core.TypeEpisode) {
 						partial[item.Key] = true
 					}
 				}
@@ -861,7 +879,13 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 		} else {
 			args = matchArgs
 		}
-		q = `SELECT ` + titleCols + ` FROM catalog_titles WHERE ` + adult + `type IN (` + types + `) AND ` + match + gateWhere + ` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, ` + pop + ` DESC LIMIT ?`
+		table := "catalog_titles"
+		if store.DialectOf(c.db) == store.SQLite && (bounded || sqliteTrigramMatch(query)) {
+			// Drive this lookup from the matched rowids. A type index
+			// otherwise lets SQLite walk every episode to test membership.
+			table += " NOT INDEXED"
+		}
+		q = `SELECT ` + titleCols + ` FROM ` + table + ` WHERE ` + adult + `type IN (` + types + `) AND ` + match + gateWhere + ` ORDER BY CASE WHEN ?>0 AND year=? THEN 0 ELSE 1 END, ` + pop + ` DESC LIMIT ?`
 		args = append(args, gateArgs...)
 		args = append(args, year, year, n)
 	}

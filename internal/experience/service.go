@@ -397,8 +397,14 @@ func (s *Service) visibleCandidates(ctx context.Context, v *core.User, titles []
 		return titles, nil
 	}
 	memo := frontend.RequestMemoFrom(ctx)
+	readParents := s.d.CachedGetMany
+	if core.SearchCandidatesFrom(ctx) != nil && s.d.VisibilityRows != nil {
+		readParents = func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+			return s.d.VisibilityRows(ctx, keys, s.d.Visibility.TitleFacts(v))
+		}
+	}
 	if memo == nil {
-		return s.allowTitlesWithParents(ctx, v, titles, s.d.CachedGetMany)
+		return s.allowTitlesWithParents(ctx, v, titles, readParents)
 	}
 	decisions := make(map[core.RatingKey]bool, len(titles))
 	var unknown []core.Title
@@ -413,7 +419,7 @@ func (s *Service) visibleCandidates(ctx context.Context, v *core.User, titles []
 	}
 	memo.Mu.Unlock()
 	if len(unknown) > 0 {
-		allowed, err := s.allowTitlesWithParents(ctx, v, unknown, s.d.CachedGetMany)
+		allowed, err := s.allowTitlesWithParents(ctx, v, unknown, readParents)
 		if err != nil {
 			return nil, err
 		}
@@ -2463,7 +2469,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 			<-pluginDone
 			return frontend.SearchPage{}, false, err
 		}
-		candidates, err = s.visibleCandidates(ctx, v, candidates)
+		candidates, err = s.visibleCandidates(findCtx, v, candidates)
 		if err != nil {
 			<-pluginDone
 			return frontend.SearchPage{}, false, err

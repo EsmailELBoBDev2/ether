@@ -13,7 +13,7 @@ type WatchOrderSuccessors interface {
 
 // MixedNextUp is opt-in because older players assume every answer is an episode.
 func MixedNextUp(r *http.Request) bool {
-	return r.URL.Query().Get("watchOrderNextUp") == "1" || r.Header.Get("X-Ether-Watch-Order-Next-Up") == "1"
+	return r.URL.Query().Get("watchOrderNextUp") == "1"
 }
 
 func WatchOrderNext(ctx context.Context, exp any, viewer *Viewer, from RatingKey, mixed bool) (*Title, bool) {

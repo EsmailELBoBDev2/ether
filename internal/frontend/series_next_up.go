@@ -98,12 +98,26 @@ func loadSeriesNextUp(ctx context.Context, exp Experience, viewer *Viewer, devic
 			last = ep.Key
 		}
 	}
-	if last != 0 {
-		if curated, handled := WatchOrderNext(ctx, exp, viewer, last, mixed); handled {
-			return curated, nil
-		}
+	if last == 0 {
+		return next, nil
 	}
-	return next, nil
+	successor, handled := WatchOrderNext(ctx, exp, viewer, last, mixed)
+	if !handled {
+		return next, nil
+	}
+	if successor == nil || successor.Type != TypeMovie {
+		return successor, nil
+	}
+	filmState, err := exp.UserData(ctx, viewer, []RatingKey{successor.Key})
+	if err != nil {
+		return nil, err
+	}
+	film := filmState[successor.Key]
+	if film.ContinueFinished() && !film.LastViewedAt.Before(state[last].LastViewedAt) {
+		following, _ := WatchOrderNext(ctx, exp, viewer, successor.Key, mixed)
+		return following, nil
+	}
+	return successor, nil
 }
 
 func regularSeriesEpisodes(eps []Title, series RatingKey) []Title {

@@ -480,7 +480,6 @@ func (i *instance) browseRoutes() error {
 			var series frontend.RatingKey
 			var scoped, ordered bool
 			if purpose == frontend.RowNextUp {
-				w.Header().Add("Vary", "X-Ether-Watch-Order-Next-Up")
 				series, scoped = i.nextUpSeries(r, v)
 				titles, ordered = i.watchOrderNextUp(r, v)
 			}
@@ -2133,6 +2132,10 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 		requested = season.Key
 		q.Season = &season.Season
 		key = parentShowKey(*season)
+	}
+	if page, ok := i.watchOrderEpisodePage(r, v, key, q); ok {
+		i.pageWithVersion(w, r, v, page, q.Offset, q.StartAt, version)
+		return
 	}
 	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), requested), v, device(r), key, q)
 	if err != nil {

@@ -797,7 +797,7 @@ export default function CollectionEditor() {
                 >
                   <Redo2 size={16} />
                 </Button>
-                {!choosingStart && (
+                {!choosingStart && !spec.watchOrder && (
                   <Button variant="ghost" size="sm" onClick={() => setDescribeOpen(true)}>
                     <Sparkles size={15} /> {t("Describe it")}
                   </Button>

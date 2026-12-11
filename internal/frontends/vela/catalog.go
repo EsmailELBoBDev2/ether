@@ -1209,7 +1209,6 @@ func (i *instance) rows(w http.ResponseWriter, r *http.Request) {
 var youtubeVideoID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 
 func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
-	w.Header().Add("Vary", "X-Ether-Watch-Order-Next-Up")
 	v, t, e := i.viewer(r)
 	if e != nil {
 		fail(w, e, r)
@@ -1278,9 +1277,10 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		if next, handled := frontend.WatchOrderNext(r.Context(), i.host.Experience, v, k, true); handled {
 			out["nextUp"] = nil
 			if next != nil {
-				states, err := i.host.Experience.UserData(r.Context(), v, []frontend.RatingKey{next.Key})
+				nextRequest := r.WithContext(i.host.Experience.NoProviderWait(r.Context()))
+				states, err := i.host.Experience.UserData(nextRequest.Context(), v, []frontend.RatingKey{next.Key})
 				if err == nil {
-					if cards, err := i.titlesWithUserData(r, v, t, []frontend.Title{*next}, states, false); err == nil && len(cards) != 0 {
+					if cards, err := i.titlesWithUserData(nextRequest, v, t, []frontend.Title{*next}, states, false); err == nil && len(cards) != 0 {
 						out["nextUp"] = cards[0]
 					}
 				}

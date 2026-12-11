@@ -68,6 +68,21 @@
         "The rendered cue reads \u201cSubtitles are visible.\u201d",
         "Thread storage: capability-evidence/ipad-swiftfin-srt-rendered.png."
       ]
+    },
+    {
+      "clip": "AV1 HDR10 in MP4.mp4",
+      "observedAt": "2026-12-10T20:45:39.746-05:00",
+      "state": "load_failed",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "bytes": 0
+      },
+      "evidence": [
+        "Swiftfin displayed \u201cUnable to load this item.\u201d Ether ended the matching playback session without delivering bytes. Decoder support remains unverified.",
+        "Thread storage: capability-evidence/ipad-swiftfin-av1-hdr10-load-error.png."
+      ]
     }
   ]
 }

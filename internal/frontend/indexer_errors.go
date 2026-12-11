@@ -67,6 +67,11 @@ func IndexersPausedMessage(err error, languages ...string) string {
 	return ""
 }
 
+// PlaybackSourceCoolingDown lets client adapters skip duplicate failure logs.
+func PlaybackSourceCoolingDown(err error) bool {
+	return !core.SourceRetryAt(err).IsZero()
+}
+
 func PlaybackSourceProblemText(err error, languages ...string) string {
 	_, _, message := PlaybackSourceProblem(err, languages...)
 	return message

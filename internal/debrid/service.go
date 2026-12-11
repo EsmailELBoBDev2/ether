@@ -505,6 +505,11 @@ func (e *entry) blocked(now time.Time) error {
 }
 
 func (e *entry) acquire(ctx context.Context) error {
+	if e.api != nil {
+		if err := e.api.cooldown(); err != nil {
+			return err
+		}
+	}
 	_, paced := e.p.(pacedProvider)
 	if paced && lowPriority(ctx) {
 		if err := ctx.Err(); err != nil {
@@ -514,11 +519,6 @@ func (e *entry) acquire(ctx context.Context) error {
 			return errBackgroundUndecided
 		}
 		return nil
-	}
-	if e.api != nil {
-		if err := e.api.cooldown(); err != nil {
-			return err
-		}
 	}
 	if err := e.sem.acquire(ctx); err != nil {
 		return err

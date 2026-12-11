@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/stremio"
+	"github.com/braedonsaunders/ether/internal/identity"
 	qrcode "github.com/skip2/go-qrcode"
 )
 
@@ -27,7 +28,9 @@ type connectAdapterMeta struct {
 	Logo string `json:"logo,omitempty"`
 	Auth string `json:"auth,omitempty"`
 	// ProtocolHint lets the chooser draw a known protocol's mark (Subsonic).
-	ProtocolHint string `json:"protocolHint,omitempty"`
+	ProtocolHint string                           `json:"protocolHint,omitempty"`
+	Pairing      bool                             `json:"pairing,omitempty"`
+	Pending      []identity.PendingAdapterPairing `json:"pending,omitempty"`
 }
 
 func isConnectablePluginAdapter(d frontend.Descriptor) bool {
@@ -179,7 +182,11 @@ func (h *Handler) connectApps(w http.ResponseWriter, r *http.Request, viewer *co
 				} else if isExternalAppLogo(logo) {
 					logo = "/ether/api/me/apps/" + url.PathEscape(id) + "/logo"
 				}
-				adapters[id] = connectAdapterMeta{Name: name, Logo: logo, Auth: auth, ProtocolHint: d.ProtocolHint}
+				meta := connectAdapterMeta{Name: name, Logo: logo, Auth: auth, ProtocolHint: d.ProtocolHint, Pairing: d.Pairing && h.deps.QuickConnect != nil}
+				if meta.Pairing {
+					meta.Pending, _ = h.deps.QuickConnect.PendingAdapterPairings(r.Context(), id)
+				}
+				adapters[id] = meta
 			}
 			resp["adapters"] = adapters
 		}
@@ -196,6 +203,25 @@ func (h *Handler) connectApps(w http.ResponseWriter, r *http.Request, viewer *co
 		return
 	}
 	pluginDesc, isPlugin := pluginAdapters[surface]
+	if r.URL.Query().Get("pairing") == "code" {
+		if !isPlugin || !pluginDesc.Pairing || h.deps.QuickConnect == nil || h.deps.IdentityLimiter == nil {
+			writeError(w, 404, "not_found", "app unavailable")
+			return
+		}
+		ip, _ := identity.ClientNet(r, h.proxyPrefixes()...)
+		ok, err := h.deps.IdentityLimiter.Allow(r.Context(), "adapter-pairing:"+strconv.FormatInt(viewer.ID, 10), ip)
+		if err != nil || !ok {
+			writeError(w, 429, "rate_limit", "try again later")
+			return
+		}
+		code, err := h.deps.QuickConnect.CreateAdapterCode(r.Context(), surface, viewer.ID, pluginDesc.Name)
+		if err != nil {
+			writeError(w, 503, "unavailable", "code unavailable")
+			return
+		}
+		writeJSON(w, 200, code)
+		return
+	}
 	pathPrefix := "/" + surface
 	if isPlugin {
 		pathPrefix = pluginDesc.PathPrefix

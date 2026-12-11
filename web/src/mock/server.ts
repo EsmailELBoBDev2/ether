@@ -4929,7 +4929,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
       ].filter((id) => state.config.frontends?.[id]?.enabled);
       const adapters: Record<
         string,
-        { name: string; logo?: string; auth?: string; protocolHint?: string }
+        {
+          name: string;
+          logo?: string;
+          auth?: string;
+          protocolHint?: string;
+          pairing?: boolean;
+          pending?: { deviceName: string; client: string; expiresAt: string }[];
+        }
       > = {};
       for (const [id, entry] of Object.entries(state.config.frontends ?? {})) {
         if (!id.startsWith("plugin:") || !entry?.enabled) continue;
@@ -4940,10 +4947,31 @@ export function createFakeServer(opts: FakeOptions = {}) {
           protocolHint: id.endsWith(":subsonic") ? "subsonic" : undefined,
         };
       }
+      if (previewParams.has("adapter-pairing")) {
+        const pairingAdapter = "plugin:example.reader:reader";
+        enabled.push(pairingAdapter);
+        adapters[pairingAdapter] = {
+          name: "Pocket Reader",
+          auth: "ether_token",
+          pairing: true,
+          pending: [
+            {
+              deviceName: "Living Room Tablet",
+              client: "Pocket Reader",
+              expiresAt: new Date(Date.now() + 300000).toISOString(),
+            },
+          ],
+        };
+      }
       if (method === "GET" && seg.length === appsOffset + 1)
         return json(Object.keys(adapters).length ? { apps: enabled, adapters } : { apps: enabled });
       const surface = seg[appsOffset + 1] ? decodeURIComponent(seg[appsOffset + 1]!) : undefined;
       if (method === "POST" && surface && enabled.includes(surface)) {
+        if (url.searchParams.get("pairing") === "code" && adapters[surface]?.pairing)
+          return json({
+            code: "7KMR2QW4TX",
+            expiresAt: new Date(Date.now() + 300000).toISOString(),
+          });
         const qr =
           "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
         const id = seg[0] === "viewers" ? seg[1] : "1";

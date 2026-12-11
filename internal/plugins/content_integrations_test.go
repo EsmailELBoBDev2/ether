@@ -21,6 +21,10 @@ func TestContentIntegrationConfigurationVisibility(t *testing.T) {
 		{Key: "public-list", Role: "catalog", Label: "Public list", Description: "Browse the public catalogue.", MediaKinds: []string{"records"}, DefaultEnabled: true},
 		{Key: "vendor", Role: "enrichment", Label: "Vendor", Description: "Add artwork to titles.", MediaKinds: []string{"records"}, RequiredFields: []string{"token"}},
 	}
+	man.Ether.Contributes.Setup = &SetupMeta{Steps: []SetupStep{
+		{Key: "connect", Label: "Connect", Fields: []string{"token"}},
+		{Key: "other", Label: "Other", Fields: []string{"personal"}},
+	}}
 	man.Ether.Settings = json.RawMessage(`{"fields":[{"key":"token","label":"API key","kind":"secret"},{"key":"personal","label":"Other","kind":"text"}]}`)
 	man.Ether.Permissions.Secrets = []string{"token"}
 	raw, _ := json.Marshal(man)
@@ -59,6 +63,22 @@ func TestContentIntegrationConfigurationVisibility(t *testing.T) {
 	if len(settings) != 1 || settings["personal"] != "visible" || strings.Contains(string(schema), `"token"`) {
 		t.Fatalf("plugin settings include integration fields: %v %s", settings, schema)
 	}
+	t.Setenv(name, "")
+	if _, err := env.m.ConfigureSetupStep(ctx, rec.ID, "connect", map[string]any{"token": "example-setup-token"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.m.ConfigureSetupStep(ctx, rec.ID, "other", map[string]any{"token": "should-not-replace"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = env.m.HostFor(rec.ID).SecretGet(ctx, "token")
+	if err != nil || got != "example-setup-token" {
+		t.Fatalf("the declared setup step did not persist its token, %v", err)
+	}
+	settings, _, err = env.m.GetSettings(ctx, rec.ID)
+	if err != nil || settings["token"] != savedSecret {
+		t.Fatalf("stored setup credential is not masked, %v", err)
+	}
+
 }
 
 func TestViewJobNameIsLocal(t *testing.T) {

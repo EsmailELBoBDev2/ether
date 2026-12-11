@@ -1278,6 +1278,48 @@
           "seekGeneration": 1
         },
         "status": 422
+      },
+      "lab24Retest": {
+        "observedAt": "2026-12-10T23:41:30.185-05:00",
+        "state": "renders",
+        "subtitles": "Selected during playback and rendered over the original advancing source picture.",
+        "delivery": {
+          "decision": "directplay",
+          "videoCopy": true,
+          "audioCopy": true,
+          "container": "mkv"
+        },
+        "evidence": "Thread storage: capability-evidence/ether-win-vela-lab24-pgs-rendered.png.",
+        "serverReplay": {
+          "status": 200,
+          "paths": [
+            {
+              "kind": "direct",
+              "original": true,
+              "transport": "file"
+            },
+            {
+              "kind": "remux",
+              "transport": "hls"
+            }
+          ],
+          "subtitles": [
+            {
+              "codec": "pgs",
+              "language": "",
+              "delivery": "embedded"
+            }
+          ],
+          "selection": {
+            "status": 200,
+            "error": null,
+            "trackSelected": true,
+            "originalURLRetained": true,
+            "sourceGenerationRetained": true,
+            "selectedPathRetained": true
+          },
+          "stopStatus": 200
+        }
       }
     },
     {
@@ -1296,7 +1338,7 @@
       "evidence": [
         "Both captures show different source frames.",
         "Thread storage: capability-evidence/ether-win-vela-subtitles-srt-a.png, capability-evidence/ether-win-vela-subtitles-srt-b.png.",
-        "The captured Vela profile declares srt and ffprobe reports subrip for this source. The alias fix has a Go regression test. An updated lab build is still needed for an on-device render."
+        "The captured Vela profile declares srt and ffprobe reports subrip. A Go regression test covers the alias."
       ],
       "request": {
         "path": "/vela/v0/playback",
@@ -1318,6 +1360,48 @@
         ],
         "subtitles": [],
         "stopStatus": 200
+      },
+      "lab24Retest": {
+        "observedAt": "2026-12-10T23:42:11.488-05:00",
+        "state": "renders",
+        "subtitles": "Selected during playback and rendered over the original advancing source picture.",
+        "delivery": {
+          "decision": "directplay",
+          "videoCopy": true,
+          "audioCopy": true,
+          "container": "mkv"
+        },
+        "evidence": "Thread storage: capability-evidence/ether-win-vela-lab24-srt-rendered.png.",
+        "serverReplay": {
+          "status": 200,
+          "paths": [
+            {
+              "kind": "direct",
+              "original": true,
+              "transport": "file"
+            },
+            {
+              "kind": "remux",
+              "transport": "hls"
+            }
+          ],
+          "subtitles": [
+            {
+              "codec": "subrip",
+              "language": "eng",
+              "delivery": "embedded"
+            }
+          ],
+          "selection": {
+            "status": 200,
+            "error": null,
+            "trackSelected": true,
+            "originalURLRetained": true,
+            "sourceGenerationRetained": true,
+            "selectedPathRetained": true
+          },
+          "stopStatus": 200
+        }
       }
     },
     {
@@ -1372,6 +1456,48 @@
             "message": "This title would need converting to play on this device, and converting video is turned off for your account. Try another version or device, or ask the server owner."
           }
         }
+      },
+      "lab24Retest": {
+        "observedAt": "2026-12-10T23:42:42.442-05:00",
+        "state": "renders",
+        "subtitles": "Selected during playback and rendered over the original advancing source picture.",
+        "delivery": {
+          "decision": "directplay",
+          "videoCopy": true,
+          "audioCopy": true,
+          "container": "mkv"
+        },
+        "evidence": "Thread storage: capability-evidence/ether-win-vela-lab24-vobsub-rendered.png.",
+        "serverReplay": {
+          "status": 200,
+          "paths": [
+            {
+              "kind": "direct",
+              "original": true,
+              "transport": "file"
+            },
+            {
+              "kind": "remux",
+              "transport": "hls"
+            }
+          ],
+          "subtitles": [
+            {
+              "codec": "vobsub",
+              "language": "en",
+              "delivery": "embedded"
+            }
+          ],
+          "selection": {
+            "status": 200,
+            "error": null,
+            "trackSelected": true,
+            "originalURLRetained": true,
+            "sourceGenerationRetained": true,
+            "selectedPathRetained": true
+          },
+          "stopStatus": 200
+        }
       }
     },
     {
@@ -1414,5 +1540,20 @@
   "playbackCaptureCoverage": {
     "negotiationRequests": 54,
     "distinctPlaybackTitles": 45
+  },
+  "lab24SubtitleRetest": {
+    "labBuild": "0.4.0-beta.1-lab.24",
+    "revision": "dd59531be",
+    "liveTrackChangeCapture": {
+      "method": "POST",
+      "path": "/vela/v0/sessions/[lab-session-id]/commands",
+      "body": {
+        "kind": "tracks",
+        "subtitleTrackId": "2",
+        "sourceGeneration": 1,
+        "seekGeneration": 1
+      },
+      "status": 200
+    }
   }
 }

@@ -500,6 +500,82 @@
       "evidence": [
         "Thread storage: capability-evidence/ipad-jellyfin-h264-mp4-original-b.png and capability-evidence/ipad-jellyfin-h264-mp4-original-c.png."
       ]
+    },
+    {
+      "clip": "HEVC HDR10 in MP4.mp4",
+      "labBuild": "0.4.0-beta.1-lab.24",
+      "observedAt": "2026-12-10T23:49:32.002-05:00",
+      "state": "plays",
+      "picture": "Advancing original HEVC picture. HDR10 display mode remains unverified.",
+      "audio": "Original AAC delivered. Audio rendering remains unverified.",
+      "subtitles": "No subtitles in the source.",
+      "request": {
+        "AutoOpenLiveStream": true,
+        "IsPlayback": true,
+        "declaredClient": "Jellyfin%20iPadOS",
+        "deviceFamily": "ipad",
+        "method": "POST",
+        "path": "/jellyfin/Items/0000000000000001001ff973cafa801f/PlaybackInfo",
+        "query": {},
+        "status": 200,
+        "capabilities": "Identical to the iPad Jellyfin AAC MKV request above."
+      },
+      "sourceVideoTag": "hvc1",
+      "delivery": {
+        "decision": "directplay",
+        "container": "mp4",
+        "videoCopy": true,
+        "audioCopy": true
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ipad-jellyfin-hevc-hdr10-mp4-original-b.png and capability-evidence/ipad-jellyfin-hevc-hdr10-mp4-original-c.png."
+      ]
+    },
+    {
+      "clip": "Dolby Vision Profile 5 in MP4.mp4",
+      "labBuild": "0.4.0-beta.1-lab.24",
+      "observedAt": "2026-12-10T23:47:51.561-05:00",
+      "state": "remux_failed",
+      "picture": "Playback error before streaming. The request required hvc1 or dvh1 and the source is tagged hev1.",
+      "audio": "The remux plan copied AAC. Playback remained unmeasured.",
+      "subtitles": "No subtitles in the source.",
+      "request": {
+        "AutoOpenLiveStream": true,
+        "IsPlayback": true,
+        "declaredClient": "Jellyfin%20iPadOS",
+        "deviceFamily": "ipad",
+        "method": "POST",
+        "path": "/jellyfin/Items/0000000000000001001ff973cafa8015/PlaybackInfo",
+        "query": {},
+        "status": 200,
+        "capabilities": "Identical to the iPad Jellyfin AAC MKV request above."
+      },
+      "sourceVideoTag": "hev1",
+      "delivery": {
+        "decision": "copy",
+        "container": "fmp4",
+        "videoCopy": true,
+        "audioCopy": true
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/ipad-jellyfin-dolby-vision-5-player-error.png."
+      ],
+      "serverReplay": {
+        "item": "0000000000000001001ff973cafa8015",
+        "status": 200,
+        "error": null,
+        "mediaSources": [
+          {
+            "Container": "mp4",
+            "SupportsDirectPlay": false,
+            "SupportsDirectStream": false,
+            "SupportsTranscoding": false,
+            "TranscodingContainer": "mp4",
+            "TranscodingSubProtocol": "hls",
+            "transcodingPath": "/Videos/0000000000000001001ff973cafa8015/master.m3u8"
+          }
+        ]
+      }
     }
   ]
 }

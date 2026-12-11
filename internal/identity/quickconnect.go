@@ -362,6 +362,14 @@ func (q *QuickConnect) poll(ctx context.Context, requestedSurface, secret string
 	if !ok {
 		return "", core.ErrUnauthorized
 	}
+	if q.beforeApprove != nil {
+		var pendingViewer int64
+		if err := q.db.QueryRowContext(ctx, `SELECT viewer_id FROM identity_quickconnect WHERE secret_hash=? AND (?='' OR surface=?) AND viewer_id IS NOT NULL AND consumed=0 AND expires>?`, hash, requestedSurface, requestedSurface, q.now().UnixMilli()).Scan(&pendingViewer); err == nil {
+			if err := q.beforeApprove(ctx, pendingViewer); err != nil {
+				return "", err
+			}
+		}
+	}
 	receiptCipher, err := quickReplayCipher(secret)
 	if err != nil {
 		return "", err

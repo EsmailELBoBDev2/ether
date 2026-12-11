@@ -77,6 +77,11 @@ func (q *QuickConnect) CreateAdapterCode(ctx context.Context, surface string, vi
 	if !strings.HasPrefix(surface, "plugin:") {
 		return AdapterPairingCode{}, core.ErrUnauthorized
 	}
+	if q.beforeApprove != nil {
+		if err := q.beforeApprove(ctx, viewer); err != nil {
+			return AdapterPairingCode{}, err
+		}
+	}
 	var random [26]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return AdapterPairingCode{}, err
@@ -116,6 +121,15 @@ func (q *QuickConnect) ExchangeAdapterCode(ctx context.Context, surface, code st
 	if !strings.HasPrefix(surface, "plugin:") || len(code) != 10 || strings.Trim(code, codeAlphabet) != "" {
 		return "", core.ErrUnauthorized
 	}
+	codeHash := adapterCodeHash(surface, code)
+	if q.beforeApprove != nil {
+		var pendingViewer int64
+		if err := q.db.QueryRowContext(ctx, `SELECT viewer_id FROM identity_quickconnect WHERE secret_hash=? AND surface=? AND viewer_id IS NOT NULL AND consumed=0 AND expires>?`, codeHash, surface, q.now().UnixMilli()).Scan(&pendingViewer); err == nil {
+			if err := q.beforeApprove(ctx, pendingViewer); err != nil {
+				return "", err
+			}
+		}
+	}
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return "", err
@@ -131,7 +145,7 @@ func (q *QuickConnect) ExchangeAdapterCode(ctx context.Context, surface, code st
 	var device, client, product, version string
 	err = tx.QueryRowContext(ctx, `UPDATE identity_quickconnect SET consumed=1 WHERE secret_hash=? AND surface=? AND consumed=0 AND expires>?
 		AND EXISTS (SELECT 1 FROM auth_users WHERE id=identity_quickconnect.viewer_id AND active=1 AND origin<>'dlna_guest')
-		RETURNING viewer_id,device_id,client,product,version`, adapterCodeHash(surface, code), surface, now).Scan(&viewer, &device, &client, &product, &version)
+		RETURNING viewer_id,device_id,client,product,version`, codeHash, surface, now).Scan(&viewer, &device, &client, &product, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", core.ErrUnauthorized
 	}

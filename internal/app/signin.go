@@ -16,7 +16,22 @@ func (a *App) wireSignInProviders(local *identity.Local, grants *identity.Grants
 			return mgr
 		}
 		return nil
-	}, a.users.RefreshViewers)
+	}, func(ctx context.Context) error {
+		if err := a.users.RefreshViewers(ctx); err != nil {
+			return err
+		}
+		if a.safety != nil {
+			if err := a.safety.Refresh(ctx); err != nil {
+				return err
+			}
+		}
+		if a.catalog != nil {
+			if err := a.catalog.RefreshViewerRules(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (a *App) signInPluginChoices(ctx context.Context) ([]admin.SignInChoice, error) {

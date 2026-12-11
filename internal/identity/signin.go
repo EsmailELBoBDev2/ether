@@ -117,6 +117,9 @@ func matchGroup(provider config.SignInProvider, account sdk.SignInIdentity) conf
 	if account.Active {
 		for _, rule := range provider.Groups {
 			key := strings.TrimSpace(rule.Group)
+			if key == "" {
+				continue
+			}
 			for _, group := range account.Groups {
 				if strings.EqualFold(key, group.ID) || strings.EqualFold(key, group.Name) {
 					return rule
@@ -243,6 +246,15 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 		if _, err = tx.ExecContext(ctx, `DELETE FROM identity_quickconnect WHERE viewer_id=?`, viewer); err != nil {
 			return 0, 0, err
 		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM identity_web_codes WHERE viewer_id=?`, viewer); err != nil {
+			return 0, 0, err
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM auth_sessions WHERE user_id=?`, viewer); err != nil {
+			return 0, 0, err
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM auth_delegations WHERE user_id=?`, viewer); err != nil {
+			return 0, 0, err
+		}
 		revoked, err = revokeGrants(ctx, tx, viewer, "1=1", "1=1")
 	} else {
 		revoked, err = applyProviderAccess(ctx, tx, viewer, link, rule, account, username, now)
@@ -276,7 +288,7 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 func applyProviderAccess(ctx context.Context, tx *sql.Tx, viewer, link int64, rule config.SignInGroup, account sdk.SignInIdentity, username string, now int64) (int, error) {
 	if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET username=COALESCE(NULLIF(?,''),username),
 		title=COALESCE(NULLIF(?,''),title),email=?,active=owner_enabled,
-		(stream_limit,max_content_rating,allowed_libraries)=(SELECT stream_limit,max_content_rating,
+		(restricted,stream_limit,max_content_rating,allowed_libraries)=(SELECT restricted,stream_limit,max_content_rating,
 			CASE WHEN allowed_libraries IN ('[]','') AND plex_id IS NOT NULL THEN plex_sections ELSE allowed_libraries END
 			FROM auth_users WHERE id=?),
 		updated_at=? WHERE id=?`, username, account.DisplayName, account.Email, rule.ViewerID, now, viewer); err != nil {
@@ -291,6 +303,21 @@ func applyProviderAccess(ctx context.Context, tx *sql.Tx, viewer, link int64, ru
 		VALUES(?,COALESCE((SELECT data FROM livetv_policies WHERE user_id=?),'{}'))
 		ON CONFLICT(user_id) DO UPDATE SET data=excluded.data WHERE livetv_policies.data<>excluded.data`, viewer, rule.ViewerID); err != nil {
 		return 0, err
+	}
+	var rulesDoc string
+	switch err := tx.QueryRowContext(ctx, `SELECT document FROM catalog_viewer_rules WHERE viewer_id=?`, rule.ViewerID).Scan(&rulesDoc); {
+	case errors.Is(err, sql.ErrNoRows):
+		if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_viewer_rules WHERE viewer_id=?`, viewer); err != nil {
+			return 0, err
+		}
+	case err != nil:
+		return 0, err
+	default:
+		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_viewer_rules(viewer_id,document,revision)
+			VALUES(?,?,1) ON CONFLICT(viewer_id) DO UPDATE SET document=excluded.document,revision=catalog_viewer_rules.revision+1
+			WHERE catalog_viewer_rules.document<>excluded.document`, viewer, rulesDoc); err != nil {
+			return 0, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE identity_links SET verified_at=?,display=? WHERE id=?`, now, account.DisplayName, link); err != nil {
 		return 0, err

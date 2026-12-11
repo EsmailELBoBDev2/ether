@@ -159,6 +159,22 @@ func (s *Service) reload(ctx context.Context) error {
 	return nil
 }
 
+// Refresh reloads cached safety policies after direct database updates.
+func (s *Service) Refresh(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if err := s.reload(ctx); err != nil {
+		return err
+	}
+	s.gen.Add(1)
+	s.invalMu.Lock()
+	iv := s.inval
+	s.invalMu.Unlock()
+	iv.Notify("")
+	return nil
+}
+
 // SetBus connects the cluster bus (nil disconnects): policy changes made on
 // this node reach the others' caches and vice versa.
 func (s *Service) SetBus(bus clusterbus.Bus) {

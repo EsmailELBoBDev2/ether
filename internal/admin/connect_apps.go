@@ -246,6 +246,14 @@ func (h *Handler) connectApps(w http.ResponseWriter, r *http.Request, viewer *co
 		}
 		code, err := h.deps.QuickConnect.CreateAdapterCode(r.Context(), surface, viewer.ID, pluginDesc.Name)
 		if err != nil {
+			if errors.Is(err, frontend.ErrIdentityUnavailable) {
+				writeError(w, 503, "unavailable", "Sign-in is temporarily unavailable. Try again later.")
+				return
+			}
+			if errors.Is(err, core.ErrUnauthorized) {
+				writeError(w, 401, "unauthorized", "unauthorized")
+				return
+			}
 			writeError(w, 503, "unavailable", "code unavailable")
 			return
 		}
@@ -283,6 +291,14 @@ func (h *Handler) connectApps(w http.ResponseWriter, r *http.Request, viewer *co
 		secret, err = h.deps.IdentityGrants.Issue(r.Context(), viewer.ID, nil, surface, device)
 	}
 	if err != nil {
+		if errors.Is(err, frontend.ErrIdentityUnavailable) {
+			writeError(w, 503, "unavailable", "Sign-in is temporarily unavailable. Try again later.")
+			return
+		}
+		if errors.Is(err, core.ErrUnauthorized) {
+			writeError(w, 401, "unauthorized", "unauthorized")
+			return
+		}
 		writeError(w, 404, "not_found", "viewer unavailable")
 		return
 	}

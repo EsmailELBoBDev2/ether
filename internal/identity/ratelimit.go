@@ -219,6 +219,16 @@ const (
 	passwordIdentityMax   = 2 * time.Second
 )
 
+func passwordRateIdentity(identity string) string {
+	key := strings.ToLower(strings.TrimSpace(identity))
+	if _, after, ok := strings.Cut(key, ":"); ok {
+		if trimmed := strings.TrimSpace(after); trimmed != "" {
+			return trimmed
+		}
+	}
+	return key
+}
+
 func (l *LoginLimiter) allowWithRetry(ctx context.Context, identity string, ip netip.Addr, password bool) (bool, time.Duration, error) {
 	if !ip.IsValid() || len(identity) > 1024 {
 		return false, 0, errors.New("identity: invalid limiter key")
@@ -226,6 +236,10 @@ func (l *LoginLimiter) allowWithRetry(ctx context.Context, identity string, ip n
 	addr := rateAddress(ip)
 	app := rateLimitApp(ctx)
 	idLabel := safeIdentityLabel(l.namespace, identity)
+	rateIdentity := identity
+	if password {
+		rateIdentity = passwordRateIdentity(identity)
+	}
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, 0, err
@@ -252,14 +266,14 @@ RETURNING attempts,window_start,app_name`, key, now, l.namespace, kind, remote, 
 	if err != nil {
 		return false, 0, err
 	}
-	pairCount, pairStart, pairApp, err := update(rateKey(l.namespace, "identity-ip", identity, addr), "identity-ip", addr, idLabel)
+	pairCount, pairStart, pairApp, err := update(rateKey(l.namespace, "identity-ip", rateIdentity, addr), "identity-ip", addr, idLabel)
 	if err != nil {
 		return false, 0, err
 	}
 	allowed := ipCount <= l.perIP && pairCount <= l.perIdentityIP
 	var delay time.Duration
-	if allowed && password && identity != "" && l.namespace == "login" {
-		count, _, _, err := update(rateKey(l.namespace, "identity", identity), "identity", "", idLabel)
+	if allowed && password && rateIdentity != "" && l.namespace == "login" {
+		count, _, _, err := update(rateKey(l.namespace, "identity", rateIdentity), "identity", "", idLabel)
 		if err != nil {
 			return false, 0, err
 		}
@@ -339,7 +353,10 @@ func (l *LoginLimiter) ResetIdentity(ctx context.Context, identity string, ip ne
 		return nil
 	}
 	addr := rateAddress(ip)
-	_, err := l.db.ExecContext(ctx, `DELETE FROM identity_rate_buckets WHERE bucket_key=? AND namespace=?`, rateKey(l.namespace, "identity-ip", identity, addr), l.namespace)
+	_, err := l.db.ExecContext(ctx, `DELETE FROM identity_rate_buckets WHERE bucket_key IN (?,?) AND namespace=?`,
+		rateKey(l.namespace, "identity-ip", identity, addr),
+		rateKey(l.namespace, "identity-ip", passwordRateIdentity(identity), addr),
+		l.namespace)
 	return err
 }
 

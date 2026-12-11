@@ -174,6 +174,11 @@ func (g *Grants) issue(ctx context.Context, viewerID int64, identityID *int64, s
 	if surface == SurfaceOwnerAPI {
 		return "", core.ErrUnauthorized
 	}
+	if !ownerOnly {
+		if err := g.RecheckSignIn(ctx, viewerID); err != nil {
+			return "", err
+		}
+	}
 	if _, err := g.viewers.ActiveUser(ctx, viewerID); err != nil {
 		return "", err
 	}

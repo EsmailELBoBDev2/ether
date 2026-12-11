@@ -187,6 +187,10 @@ func (i *instance) auth(w http.ResponseWriter, r *http.Request) {
 		i.plexProfileChallenge(w, r, d)
 	case "refresh":
 		a, f, e := i.host.Identity.Refresh(ctx, b.RefreshToken, d)
+		if errors.Is(e, frontend.ErrIdentityUnavailable) {
+			problem(w, http.StatusServiceUnavailable, "transient", "identity_unavailable")
+			return
+		}
 		if e != nil {
 			fail(w, e, r)
 			return
@@ -273,6 +277,10 @@ func (i *instance) auth(w http.ResponseWriter, r *http.Request) {
 			send(w, 200, object{"status": "pending"})
 			return
 		}
+		if errors.Is(e, frontend.ErrIdentityUnavailable) {
+			problem(w, http.StatusServiceUnavailable, "transient", "identity_unavailable")
+			return
+		}
 		if e != nil {
 			fail(w, e, r)
 			return
@@ -349,6 +357,8 @@ func quickConnectApproveFail(w http.ResponseWriter, err error, r *http.Request) 
 				"retry":   object{"allowed": false},
 			},
 		})
+	case errors.Is(err, frontend.ErrIdentityUnavailable):
+		problem(w, http.StatusServiceUnavailable, "transient", "identity_unavailable")
 	case errors.Is(err, frontend.ErrRateLimited):
 		seconds := 1
 		var limited *frontend.IdentityRateLimitError

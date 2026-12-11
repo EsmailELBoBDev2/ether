@@ -34,6 +34,40 @@ func (h *Handler) handleSignInProviders(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, "invalid", err.Error())
 			return
 		}
+		viewers, err := h.storedViewers(r.Context())
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "Could not save sign-in settings.")
+			return
+		}
+		allowedViewers := map[int64]bool{}
+		for _, viewer := range viewers {
+			if !viewer.IsOwner && viewer.Origin != "sign_in" && viewer.Origin != "dlna_guest" {
+				allowedViewers[viewer.ID] = true
+			}
+		}
+		allowedRoles := map[int64]bool{}
+		if h.deps.Admins != nil {
+			roles, err := h.deps.Admins.Roles(r.Context())
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, "unavailable", "Could not save sign-in settings.")
+				return
+			}
+			for _, role := range roles {
+				allowedRoles[role.ID] = true
+			}
+		}
+		for _, provider := range providers {
+			for _, group := range provider.Groups {
+				if !allowedViewers[group.ViewerID] {
+					writeError(w, http.StatusBadRequest, "invalid", "Choose an eligible viewer to copy access from.")
+					return
+				}
+				if group.RoleID != 0 && !allowedRoles[group.RoleID] {
+					writeError(w, http.StatusBadRequest, "invalid", "Choose a valid administrator role.")
+					return
+				}
+			}
+		}
 		if err := h.deps.Config.Update(func(c *config.Config) error {
 			c.SignInProviders = providers
 			return nil

@@ -2,6 +2,7 @@ import { Button, Input, SearchSelect, Slider, cn } from "@braedonsaunders/appkit
 import { AlertCircle, Trash2 } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 import { Segmented, NumberInput } from "../../components/fields";
+import { TagPicker } from "../../components/TagPicker";
 import {
   FacetPicker,
   FacetSelect,
@@ -372,6 +373,21 @@ function ValueEditor({
   label: string;
 }) {
   if (rule.op === "unknown" || rule.op === "known") return null;
+  if (rule.field === "tag") {
+    return (
+      <TagPicker
+        ariaLabel={t("{label} value", { label })}
+        value={
+          Array.isArray(rule.value)
+            ? rule.value.map(String)
+            : rule.value
+              ? [String(rule.value)]
+              : []
+        }
+        onChange={(value) => onChange({ ...rule, value })}
+      />
+    );
+  }
   const multi =
     rule.op === "in" ||
     rule.op === "notIn" ||

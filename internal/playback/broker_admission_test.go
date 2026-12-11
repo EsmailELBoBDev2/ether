@@ -199,8 +199,10 @@ func TestPrepareVersionSwitchReusesActiveSource(t *testing.T) {
 		t.Fatalf("different release: %+v, %v", other, err)
 	}
 
+	// A retry may know more about the release after a search refresh.
+	retryCtx := core.WithExactReleaseChoice(ctx, other.Resolution.Release)
 	for range 3 {
-		retry, err := h.m.PrepareVersionSwitch(ctx, 0, friend, movieKey, caps, "B", true, active.ID)
+		retry, err := h.m.PrepareVersionSwitch(retryCtx, 0, friend, movieKey, caps, "B", true, active.ID)
 		if err != nil || retry.ID != other.ID || h.m.SessionActive(other.ID) || len(h.m.ActivitySessions()) != 2 {
 			t.Fatalf("retry opened another source or held capacity: %+v, %v", retry, err)
 		}

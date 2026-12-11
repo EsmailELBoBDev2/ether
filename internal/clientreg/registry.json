@@ -511,7 +511,10 @@
           "family": "macOS",
           "preset": "text",
           "dolbyVisionProfiles": [5, 8],
-          "match": {"field": "platform", "op": "equals", "value": "macos"}
+          "match": {
+            "all": [{"field": "platform", "op": "equals", "value": "macos"}],
+            "none": [{"field": "product", "op": "equals", "value": "vela"}]
+          }
         },
         {
           "id": "apple-third-party",
@@ -599,7 +602,10 @@
           "role": "playback",
           "class": "computer",
           "preset": "apple",
-          "match": {"field": "platform", "op": "equals", "value": "macos"}
+          "match": {
+            "all": [{"field": "platform", "op": "equals", "value": "macos"}],
+            "none": [{"field": "product", "op": "equals", "value": "vela"}]
+          }
         },
         {
           "id": "apple-third-party",

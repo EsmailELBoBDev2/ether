@@ -14,7 +14,7 @@ import (
 
 func TestCollectionScopeUsesSharedDurableItemRefs(t *testing.T) {
 	ctx := context.Background()
-	s, db := openTestService(t, Options{})
+	s, db := openTestService(t, Options{DisableWriteChunkBudget: true})
 	const plugin = "community.books"
 	if _, err := s.UpsertKind(ctx, plugin, 10, sampleBookDecl(), false); err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestCollectionScopeUsesSharedDurableItemRefs(t *testing.T) {
 
 func TestIndexedCollectionPagesAndPlaylistGrants(t *testing.T) {
 	ctx := t.Context()
-	s, db := openTestService(t, Options{})
+	s, db := openTestService(t, Options{DisableWriteChunkBudget: true})
 	const plugin, disc, child = "community.books", "album", "chapter"
 	decl := sampleBookDecl()
 	decl.Browse.Sorts = append(decl.Browse.Sorts, "field:pages")
@@ -153,7 +153,7 @@ func TestIndexedCollectionPagesAndPlaylistGrants(t *testing.T) {
 
 func TestCollectionDeepOffsetUsesAnchors(t *testing.T) {
 	ctx := t.Context()
-	s, db := openTestService(t, Options{})
+	s, db := openTestService(t, Options{DisableWriteChunkBudget: true})
 	const plugin = "community.books"
 	if _, err := s.UpsertKind(ctx, plugin, 10, sampleBookDecl(), false); err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestCollectionDeepOffsetUsesAnchors(t *testing.T) {
 
 func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 	ctx := t.Context()
-	s, db := openTestService(t, Options{IsLeader: func() bool { return false }})
+	s, db := openTestService(t, Options{DisableWriteChunkBudget: true, IsLeader: func() bool { return false }})
 	const plugin = "community.books"
 	decl := sampleBookDecl()
 	decl.Fields = append(decl.Fields, plugins.KindField{Key: "contentRating", Type: "string", Label: "Rating", Indexed: true})
@@ -450,7 +450,7 @@ func TestCollectionSearchLateHitAndFilteredOffset(t *testing.T) {
 
 func TestCollectionSearchPostingsFollowItemUpdates(t *testing.T) {
 	ctx := t.Context()
-	s, db := openTestService(t, Options{IsLeader: func() bool { return false }})
+	s, db := openTestService(t, Options{DisableWriteChunkBudget: true, IsLeader: func() bool { return false }})
 	const plugin = "community.books"
 	decl := sampleBookDecl()
 	decl.Browse.Sorts = append(decl.Browse.Sorts, "field:pages")
@@ -515,7 +515,7 @@ func TestCollectionSearchPostingsFollowItemUpdates(t *testing.T) {
 
 func TestPlaylistLateTrackAndLargeAlbumGrant(t *testing.T) {
 	ctx := t.Context()
-	s, db := openTestService(t, Options{})
+	s, db := openTestService(t, Options{DisableWriteChunkBudget: true})
 	const plugin = "community.books"
 	decl := sampleBookDecl()
 	decl.Fields = append(decl.Fields, plugins.KindField{Key: "contentRating", Type: "string", Label: "Rating", Indexed: true})
@@ -580,7 +580,7 @@ func TestPlaylistLateTrackAndLargeAlbumGrant(t *testing.T) {
 
 func TestPickedChapterRepublishUpdatesBrowseAndSearch(t *testing.T) {
 	ctx := t.Context()
-	s, db := openTestService(t, Options{})
+	s, db := openTestService(t, Options{DisableWriteChunkBudget: true})
 	const plugin = "review.synthetic"
 	if _, err := s.UpsertKind(ctx, plugin, 15, sampleBookDecl(), false); err != nil {
 		t.Fatal(err)

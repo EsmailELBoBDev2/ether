@@ -186,6 +186,30 @@ func mediaBps(info core.MediaInfo, size int64) float64 {
 	return 0
 }
 
+// SourceRateBudget exposes a delivery budget only for an opened source with
+// recent throughput measurements below the actual selected file's bitrate.
+func (m *Manager) SourceRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps int) {
+	if ps == nil || ps.Resolution == nil || ps.Info.Video() == nil || ps.Info.Estimated {
+		return 0, 0
+	}
+	release := ps.Resolution.Release
+	if release.Protocol != core.ProtocolUsenet && release.Protocol != core.ProtocolTorrent && release.Protocol != core.ProtocolHTTP {
+		return 0, 0
+	}
+	measured, ok := m.deps.Resolver.(interface{ RecentPlaybackSourceRate(core.Release) float64 })
+	if !ok {
+		return 0, 0
+	}
+	need := mediaBps(ps.Info, ps.Info.Size)
+	rate := measured.RecentPlaybackSourceRate(release)
+	if rate <= 0 || rate >= need {
+		return 0, 0
+	}
+	// Leave room for segmented output peaks. A lower output rate cannot fix
+	// slow input reads, but it avoids sending the original file to the player.
+	return int(need * 8 / 1000), int(rate * 8 * .75 / 1000)
+}
+
 // noteFetch records post-warmup source reads. Dropping fast reads biases
 // delivery downward by discarding the bytes that read-ahead supplied.
 func (s *session) noteFetch(n int, elapsed time.Duration, now time.Time) {

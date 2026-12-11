@@ -89,6 +89,40 @@ func (b *Broker) pinOriginalRuntime(ctx context.Context, req *frontend.PlanReque
 // does not allow, it decides again without that subtitle and playback starts.
 // A subtitle the client named keeps the clear refusal.
 func (b *Broker) decideTracks(ps *core.PlaySession, req *frontend.PlanRequest) (core.Decision, error) {
+	dec, err := b.decideTracksWithSubtitleFallback(ps, req)
+	if err != nil || dec.Kind != core.DecisionDirectPlay || req.Protocol != "vela" || req.Channel != "" ||
+		!req.Intent.Options.DirectStream || req.Caps.NoVideoTranscode || b.videoOff(req.Caps) ||
+		(req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding) || b.deps.Transcoder == nil {
+		return dec, err
+	}
+	budget, ok := b.deps.Playback.(interface {
+		SourceRateBudget(*core.PlaySession) (int, int)
+	})
+	if !ok {
+		return dec, nil
+	}
+	sourceKbps, outputKbps := budget.SourceRateBudget(ps)
+	if outputKbps <= 0 {
+		return dec, nil
+	}
+	segmented := *req
+	segmented.Intent.Options.DirectPlay = false
+	segmented.Intent.Options.DirectStream = false
+	segmented.Intent.Options.MaxBitrateKbps = stricterLimit(segmented.Intent.Options.MaxBitrateKbps, outputKbps)
+	encoded, encodeErr := b.decideProfile(ps, segmented)
+	if encodeErr != nil || !encoded.EncodesVideo(ps.Info) {
+		return dec, nil
+	}
+	if allowed, _ := b.hlsPlanOutput(ps, segmented, encoded); !allowed {
+		return dec, nil
+	}
+	if b.deps.Logger != nil {
+		b.deps.Logger.Info("starting HLS after slow source reads", "session", ps.ID, "source_kbps", sourceKbps, "output_cap_kbps", outputKbps)
+	}
+	return encoded, nil
+}
+
+func (b *Broker) decideTracksWithSubtitleFallback(ps *core.PlaySession, req *frontend.PlanRequest) (core.Decision, error) {
 	dec, err := b.decideProfile(ps, *req)
 	named := req.Intent.SubtitleSet || (req.Intent.Hints != nil && req.Intent.Hints.ManualSubtitle)
 	if named || req.Intent.Options.SubtitleStream < 0 {

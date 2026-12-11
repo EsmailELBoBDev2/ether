@@ -20,7 +20,8 @@ showed File Not Found. Decoder and display support remain unverified.
 | Device | App | Result |
 | --- | --- | --- |
 | iPad Pro M1, iPadOS 27.2.1 | Infuse 8.5.12 | Infuse Pro rendered the AAC and AC3 H.264 MKVs, the HEVC HDR10 MP4, and the Dolby Vision 8.1 MP4 with original delivery. HDR/Dolby Vision display mode and audio rendering were unverified. Dolby Vision 5 MP4 was refused by Ether (HTTP 409 on the first attempt, PlaybackInfo 404 on the retest). The free tier showed the Pro upgrade screen on the AAC MKV. |
-| iPad Pro M1, iPadOS 27.2.1 | Swiftfin 1.7.1 | Rendered advancing H.264 High 1080p frames from the AAC MKV. Ether delivered both original streams. |
+| iPad Pro M1, iPadOS 27.2.1 | Swiftfin 1.7.1 | Rendered the original H.264/AAC MKV and HEVC HDR10 MP4. HDR display mode was unverified. |
+| iPad Pro M1, iPadOS 27.2.1 | VidHub | The free App Store download requires the existing account password. Installation and playback remain unmeasured. |
 | iPhone 12, iOS 18.6.2 | Swiftfin 1.7.1 | Rendered the H.264 High 1080p AAC MKV. Ether delivered both original streams. |
 | iPhone 12, iOS 18.6.2 | Infuse 8.5.12 | Setup reached the lab server. Infuse rejected the test-viewer sign-in during entry, so playback remains unmeasured. |
 | tvOS | All apps | Unmeasured. The Basement Apple TV is excluded. |

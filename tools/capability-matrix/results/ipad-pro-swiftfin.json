@@ -32,6 +32,24 @@
         "On-device screenshots show the frame counter advancing from 65 to 172 with the expected test pattern.",
         "Thread storage: capability-evidence/ipad-swiftfin-aac-early.png and ipad-swiftfin-aac-later.png."
       ]
+    },
+    {
+      "clip": "HEVC HDR10 in MP4.mp4",
+      "observedAt": "2026-12-10T20:41:38.701-05:00",
+      "state": "plays",
+      "picture": "Advancing HDR10 source pattern; HDR display mode unverified",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mp4"
+      },
+      "evidence": [
+        "The gray steps visibly advanced between captures.",
+        "Thread storage: capability-evidence/ipad-swiftfin-hevc-hdr10-a.png and ipad-swiftfin-hevc-hdr10-b.png."
+      ]
     }
   ]
 }

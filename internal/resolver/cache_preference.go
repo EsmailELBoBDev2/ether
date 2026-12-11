@@ -96,3 +96,9 @@ func cacheUsenetPeer(lead, c candidate) bool {
 		lead.delivery == c.delivery && lead.deliveryDemotion == c.deliveryDemotion &&
 		lead.hasViewerSubtitles == c.hasViewerSubtitles && lead.sourcePreferred == c.sourcePreferred
 }
+
+// cachedUsenetPrecedes protects the cache tie-break during ready-source reuse
+// without changing the existing races between different kinds of source.
+func cachedUsenetPrecedes(lead, backup candidate) bool {
+	return lead.cacheTier > backup.cacheTier && cacheUsenetPeer(lead, backup)
+}

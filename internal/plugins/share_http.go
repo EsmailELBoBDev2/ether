@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 
@@ -21,6 +22,31 @@ func parseShareURL(raw string) *url.URL {
 		return nil
 	}
 	return u
+}
+
+func withinShare(address, target *url.URL) bool {
+	if address == nil || target == nil || target.User != nil ||
+		!safefetch.SameOrigin(address.String(), target.String()) {
+		return false
+	}
+	basePath, targetPath := path.Clean("/"+strings.TrimPrefix(address.Path, "/")), path.Clean("/"+strings.TrimPrefix(target.Path, "/"))
+	if !safeSharePath(address) || !safeSharePath(target) {
+		return false
+	}
+	return targetPath == basePath || strings.HasPrefix(targetPath, strings.TrimSuffix(basePath, "/")+"/")
+}
+
+func safeSharePath(u *url.URL) bool {
+	escaped := strings.ToLower(u.EscapedPath())
+	if strings.Contains(escaped, "%2f") || strings.Contains(u.Path, "\\") {
+		return false
+	}
+	for _, segment := range strings.Split(u.Path, "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func shareConnections(setting any, fallback int) int {
@@ -72,7 +98,7 @@ func configuredShareLimits(row settingsRow, settings map[string]any) map[string]
 // RangeBasicAuth resolves the sign-in once at stream open. The transport adds
 // it to a private request copy, after the reader's live URL permission check.
 func (m *Manager) RangeBasicAuth(ctx context.Context, pluginID, rawURL string, auth core.HTTPBasicAuth, connections int, playback bool) (func(http.RoundTripper) http.RoundTripper, int, error) {
-	const denied = "the file address must match the approved HTTPS share"
+	const denied = "the file must be inside the approved HTTPS share"
 	h := &host{m: m, plugin: pluginID}
 	record, _, err := h.checkSecretAccess(ctx, auth.PasswordSecret)
 	if err != nil {
@@ -85,7 +111,7 @@ func (m *Manager) RangeBasicAuth(ctx context.Context, pluginID, rawURL string, a
 	settings := runtimeContentSettings(record, row)
 	configured, _ := settings[auth.AddressSetting].(string)
 	address, target := parseShareURL(configured), parseShareURL(rawURL)
-	if address == nil || target == nil || !safefetch.SameOrigin(address.String(), target.String()) {
+	if !withinShare(address, target) {
 		return nil, 0, fmt.Errorf("%w: %s", ErrPermissionDenied, denied)
 	}
 	if _, _, err := m.AuthorizeLiveStreamURL(ctx, pluginID, target); err != nil {
@@ -94,51 +120,74 @@ func (m *Manager) RangeBasicAuth(ctx context.Context, pluginID, rawURL string, a
 
 	username, _ := settings[auth.UsernameSetting].(string)
 	username = strings.TrimSpace(username)
-	password, err := h.SecretGet(ctx, auth.PasswordSecret)
-	if err != nil {
-		return nil, 0, err
+	_, password := contentEnvironment(record.Manifest, auth.PasswordSecret)
+	if password == "" {
+		password, err = h.secretFromSettings(ctx, auth.PasswordSecret, row)
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 	if username == "" || strings.Contains(username, ":") || password == "" {
 		return nil, 0, fmt.Errorf("%w: check the share username and password", ErrUnavailable)
 	}
 	origin := fetchHostKey(address.String())
-	limit := configuredShareLimits(row, settings)[origin]
-	if limit == 0 {
-		limit = shareConnections(nil, connections)
+	limitFrom := func(row settingsRow, settings map[string]any) int {
+		if limit := configuredShareLimits(row, settings)[origin]; limit > 0 {
+			return limit
+		}
+		return shareConnections(nil, connections)
 	}
+	limit := limitFrom(row, settings)
 
 	return func(base http.RoundTripper) http.RoundTripper {
 		return shareHTTPTransport{
 			base: base, limiter: &m.shareRequests, plugin: pluginID,
-			limits: map[string]int{origin: limit}, playback: playback,
-			address: address.String(), username: username, password: password,
+			playback: playback, username: username, password: password,
+			currentLimit: func(ctx context.Context, target *url.URL) (int, error) {
+				if !withinShare(address, target) {
+					return 0, fmt.Errorf("%w: %s", safefetch.ErrBlocked, denied)
+				}
+				row, err := m.store.requestSettings(ctx, pluginID)
+				if err != nil {
+					return 0, err
+				}
+				settings := runtimeContentSettings(record, row)
+				current, _ := settings[auth.AddressSetting].(string)
+				if !withinShare(parseShareURL(current), target) {
+					return 0, fmt.Errorf("%w: %s", safefetch.ErrBlocked, denied)
+				}
+				return limitFrom(row, settings), nil
+			},
 		}
 	}, limit, nil
 }
 
 type shareHTTPTransport struct {
-	base     http.RoundTripper
-	limiter  *shareRequestLimiter
-	plugin   string
-	limits   map[string]int
-	playback bool
-	address  string
-	username string
-	password string
+	base         http.RoundTripper
+	limiter      *shareRequestLimiter
+	plugin       string
+	limits       map[string]int
+	playback     bool
+	username     string
+	password     string
+	currentLimit func(context.Context, *url.URL) (int, error)
 }
 
 func (t shareHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	rawURL := req.URL.String()
-	if t.address != "" && (req.URL.User != nil || !safefetch.SameOrigin(t.address, rawURL)) {
-		return nil, fmt.Errorf("%w: the file address changed to another share", safefetch.ErrBlocked)
-	}
-
 	base := t.base
 	if base == nil {
 		base = http.DefaultTransport
 	}
 	origin := fetchHostKey(rawURL)
 	limit := t.limits[origin]
+	if t.currentLimit != nil {
+		var err error
+		limit, err = t.currentLimit(req.Context(), req.URL)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if limit == 0 {
 		return base.RoundTrip(req)
 	}
@@ -149,7 +198,7 @@ func (t shareHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	wire := req.Clone(req.Context())
 	// A share may count idle HTTP/1 connections against its allowance.
 	wire.Close = true
-	if t.address != "" {
+	if t.currentLimit != nil {
 		wire.SetBasicAuth(t.username, t.password)
 	}
 	resp, err := base.RoundTrip(wire)
@@ -159,7 +208,9 @@ func (t shareHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	// The range reader can reuse response request headers for a strong ETag.
 	// Return the caller's headers without the sign-in added to the wire copy.
-	resp.Request = req
+	if t.currentLimit != nil {
+		resp.Request = req
+	}
 	if resp.Body == nil {
 		release()
 	} else {

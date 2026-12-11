@@ -753,6 +753,42 @@ optional `keepHeadersOnRedirect` (still within granted network hosts and
 never across HTTPS→HTTP downgrades). Returning zero
 sources means "not available right now" and is cached briefly.
 
+For an HTTPS share that requires HTTP Basic auth, return a `range` source
+with setting names in `httpBasicAuth`:
+
+```json
+{
+  "id": "share",
+  "pattern": "range",
+  "mime": "audio/flac",
+  "url": "https://files.example.org/album/track.flac",
+  "httpBasicAuth": {
+    "addressSetting": "shareAddress",
+    "usernameSetting": "shareUsername",
+    "passwordSecret": "sharePassword"
+  },
+  "connections": 2
+}
+```
+
+Declare the password in `permissions.secrets` and as a secret settings field.
+Ether reads the current settings when it opens the source, then signs its probe
+and each byte-range request. The file must stay under the configured HTTPS address, including its folder
+path. The plugin must have permission to reach that address. Redirects must
+stay inside the same share, even if
+`keepHeadersOnRedirect` lists another host. Keep credentials out of source URLs
+and source headers.
+
+To share an allowance with metadata from the first request, declare an integer
+connection setting between 1 and 6 alongside the share address. Pair
+`<prefix>Address` with `<prefix>Connections`, or set
+`"shareConnectionsSetting": "<setting key>"` on the address field to use other
+names. The current setting controls the limit for each plugin and origin,
+including metadata requests, probes and playback reads. The default is two.
+Waiting playback requests get a slot before waiting metadata requests or
+background probes. If there is no paired setting, `connections` configures the
+authenticated range requests for that origin and defaults to two.
+
 With `permissions.sources: "search"` (or `"acquire"` to open debrid
 content) your resolver can ask Ether to find bytes through the
 owner's indexers and debrid via the `ResolveSources` host service,

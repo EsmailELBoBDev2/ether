@@ -114,6 +114,16 @@ store it with `ether.secret.set(name, value, ttlSec?)` (or `SecretWriteHost` /
 playable source headers and `http.hash`. Owner-configured settings secrets can never
 be overwritten or deleted by a plugin.
 
+For a signed-in HTTPS share, return a `range` source with
+`httpBasicAuth: {addressSetting, usernameSetting, passwordSecret}`. These are
+setting names. Declare the password as a secret and request the share's network
+permission. Ether opens files and follows redirects within the configured
+HTTPS origin and folder. Pair a setting named `<prefix>Address` with an integer setting
+named `<prefix>Connections` (1–6, default 2) so metadata, probes and playback
+share one allowance from the first request. For other setting names, put
+`shareConnectionsSetting` on the address field with the connection setting's
+key. See [playable sources](../docs/plugin-kinds.md).
+
 ## Capability → routes → host services
 
 | Capability | Plugin surface | Host services commonly needed |

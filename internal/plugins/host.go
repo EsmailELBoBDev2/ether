@@ -193,6 +193,10 @@ func (h *host) SecretGet(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return h.secretFromSettings(ctx, name, row)
+}
+
+func (h *host) secretFromSettings(ctx context.Context, name string, row settingsRow) (string, error) {
 	if stored, ok := row.Secrets[name]; ok && stored != "" {
 		return h.m.store.openSecret(h.plugin, name, stored)
 	}

@@ -147,6 +147,8 @@ type Deps struct {
 
 // Manager is the plugin host. It is safe for concurrent use.
 type Manager struct {
+	shareRequests shareRequestLimiter
+
 	globalSearch        sync.Map     // plugin ID to globalSearchDecision
 	storageMu           sync.RWMutex // coordinates durable writes with uninstall
 	remoteClientMu      sync.Mutex
@@ -163,28 +165,27 @@ type Manager struct {
 	remoteHashMu       sync.Mutex
 	remoteHashes       map[string]*remoteHashWork
 	// relay holds the add-on settings pages open in the console.
-	relay         *addonRelay
-	relayOnce     sync.Once
-	iconRaster    *artwork.SVGRasterizer
-	store         *storage
-	deps          Deps
-	log           *slog.Logger
-	now           func() time.Time
-	client        *http.Client
-	fetchHosts    *fetchHostLimiter
-	shareRequests shareRequestLimiter
-	mu            sync.Mutex
-	sidecarState  SidecarState
-	catalogue     Catalogue
-	fatories      map[string]RuntimeFactory
-	busOrigin     string
-	runtimes      map[string]Runtime
-	installHooks  []func(ctx context.Context, r Record)
-	removeHooks   []func(context.Context, string)
-	syncHooks     []func(ctx context.Context, r Record)
-	eventSubs     map[string]map[string]Record
-	feedLogs      sync.Map // feed key -> *faillog.Tracker
-	notifyLocks   sync.Map // plugin id -> *sync.Mutex
+	relay        *addonRelay
+	relayOnce    sync.Once
+	iconRaster   *artwork.SVGRasterizer
+	store        *storage
+	deps         Deps
+	log          *slog.Logger
+	now          func() time.Time
+	client       *http.Client
+	fetchHosts   *fetchHostLimiter
+	mu           sync.Mutex
+	sidecarState SidecarState
+	catalogue    Catalogue
+	fatories     map[string]RuntimeFactory
+	busOrigin    string
+	runtimes     map[string]Runtime
+	installHooks []func(ctx context.Context, r Record)
+	removeHooks  []func(context.Context, string)
+	syncHooks    []func(ctx context.Context, r Record)
+	eventSubs    map[string]map[string]Record
+	feedLogs     sync.Map // feed key -> *faillog.Tracker
+	notifyLocks  sync.Map // plugin id -> *sync.Mutex
 
 	connectionEndpoint func(Record) string
 

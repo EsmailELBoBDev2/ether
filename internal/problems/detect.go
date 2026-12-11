@@ -412,6 +412,9 @@ func (s *Service) recover(ctx context.Context, rc Recovery, at time.Time) {
 	if rc.SubjectID == "" {
 		return
 	}
+	if at.IsZero() {
+		at = s.now()
+	}
 	s.mu.Lock()
 	delete(s.pending, key(rc.Type, rc.SubjectID))
 	s.mu.Unlock()

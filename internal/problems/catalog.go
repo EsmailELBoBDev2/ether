@@ -647,6 +647,8 @@ func (s *Service) fixesFor(r *record) []Fix {
 			sp.fixes = []fixSpec{link(fixDebridSettings, "/sources/debrid")}
 		case "provider_stream_limit":
 			sp.fixes = []fixSpec{link(fixProviderSettings, "/sources/usenet")}
+		case "pinned_release_failed", "version_unavailable", "no_matching_version", "release_identity_rejected", "unsupported_archive", "source_missing", "source_damaged":
+			sp.fixes = catalog[TypeReleasesRejected].fixes[:1]
 		}
 	}
 	out := make([]Fix, 0, len(sp.fixes)+1)

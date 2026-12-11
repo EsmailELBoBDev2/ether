@@ -98,6 +98,7 @@ export function installMockBackend(): void {
         }
       : undefined,
     ...(params.has("problemsEmpty") ? { problemsEmpty: true } : {}),
+    ...(params.has("problemsConsolidated") ? { problemsConsolidated: true } : {}),
     ...(params.has("hostedHealth")
       ? {
           hostedHealth: true,

@@ -224,7 +224,9 @@ export function ProblemList({
                   const line = affectedLine(p);
                   return (
                     <span className="block min-w-0">
-                      <span className="block truncate text-fg">{p.subject.name}</span>
+                      {p.subject.name ? (
+                        <span className="block truncate text-fg">{p.subject.name}</span>
+                      ) : null}
                       {line ? (
                         <span className="block truncate text-xs text-fg-muted">{line}</span>
                       ) : null}

@@ -114,6 +114,7 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.playback.failed.done.recorded": (p) => t("Recorded each Play in Activity › History", p),
   "problems.playback.failed.done.tried_switch": (p) => t("Tried to switch to another copy before stopping", p),
   "problems.playback.failed.fix.history": (p) => t("See these Plays in History", p),
+  "problems.playback.failed.grouped_headline": (p) => t("Stopped playing ({count} attempts): {reason}", p),
   "problems.playback.failed.headline": (p) =>
     tn(count(p), "{name} stopped playing {count} title", "{name} stopped playing {count} titles", p),
   "problems.playback.failed.summary": (p) => t("Playback on {name} stopped partway through. The last reason was: {reason}.", p),
@@ -123,9 +124,11 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.playback.failover.headline": (p) => t("{name} keeps switching copies", p),
   "problems.playback.failover.summary": (p) =>
     tn(count(p), "Ether had to switch {name} to another copy {count} time while people watched. The copies it picks first may be damaged.", "Ether had to switch {name} to another copy {count} times while people watched. The copies it picks first may be damaged.", p),
+  "problems.playback.fix.quality_profile": (p) => t("Change the quality profile", p),
   "problems.playback.never_started.done.recorded": (p) => t("Recorded each attempt in Activity › History", p),
   "problems.playback.never_started.done.tried_copies": (p) => t("Tried every other matching copy before giving up", p),
   "problems.playback.never_started.fix.history": (p) => t("See these attempts in History", p),
+  "problems.playback.never_started.grouped_headline": (p) => t("Couldn't start playing ({count} attempts): {reason}", p),
   "problems.playback.never_started.headline": (p) =>
     tn(count(p), "{name} couldn't start {count} title", "{name} couldn't start {count} titles", p),
   "problems.playback.never_started.summary": (p) => t("Someone pressed Play on {name} and it never began. The last reason was: {reason}.", p),

@@ -180,6 +180,7 @@ export interface FakeOptions {
   hostedHealth?: boolean;
   /** Starts with no problems (the "All healthy" state). */
   problemsEmpty?: boolean;
+  problemsConsolidated?: boolean;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -1106,7 +1107,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
       Boolean(state.config.llm.enabled && (state.config.llm.model || state.config.llm.builtIn)),
     channels: maintenance.channels,
   });
-  const problemsMock = createProblemsMock({ empty: opts.problemsEmpty });
+  const problemsMock = createProblemsMock({
+    empty: opts.problemsEmpty,
+    consolidated: opts.problemsConsolidated,
+  });
   const qualityMock = createQualityMock();
   const safetyPolicies = new Map<number, Record<string, unknown>>();
   const simklAccounts = new Map<number, { connected: boolean; lastSync?: string }>();

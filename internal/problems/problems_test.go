@@ -68,7 +68,9 @@ func TestNeverStartedCountsAClientRetryBurstOnce(t *testing.T) {
 	for retry := range 8 {
 		report(c.t.Add(time.Duration(retry) * 5 * time.Second))
 	}
-	check(1)
+	if page, _ := s.List(t.Context(), Query{}); len(page.Items) != 0 {
+		t.Fatalf("one Play with retries shouldn't open an incident: %+v", page.Items)
+	}
 	bus.Publish(envelope(t, events.EventPlaybackSessionStarted, c.t.Add(36*time.Second),
 		events.PlaybackSessionStartedPayload{PlaybackSessionContext: payload.PlaybackSessionContext}))
 	report(c.t.Add(37 * time.Second))
@@ -77,11 +79,13 @@ func TestNeverStartedCountsAClientRetryBurstOnce(t *testing.T) {
 	check(3)
 }
 
-func TestNeverStartedGroupsByDeviceAndCountsTitles(t *testing.T) {
+func TestNeverStartedGroupsByCauseAcrossDevicesAndTitles(t *testing.T) {
 	ctx := context.Background()
 	s, c := newTestService(t, Options{})
 	for i, title := range []string{"Arrival", "Dune", "Arrival"} {
-		s.HandleEvent(ctx, envelope(t, events.EventPlaybackSessionFailed, c.t.Add(time.Duration(i)*time.Minute), failed("tv-1", title, map[string]string{"Arrival": "101", "Dune": "102"}[title])))
+		failure := failed([]string{"tv-1", "tv-2", "tv-1"}[i], title, map[string]string{"Arrival": "101", "Dune": "102"}[title])
+		failure.ReasonCode, failure.Reason, failure.QualityProfile = "release_unavailable", "Only 4K copies match the profile", "4K"
+		s.HandleEvent(ctx, envelope(t, events.EventPlaybackSessionFailed, c.t.Add(time.Duration(i)*time.Minute), failure))
 	}
 	// A policy refusal is the owner's rule working, not a problem.
 	refused := failed("tv-1", "Dune", "102")
@@ -96,10 +100,10 @@ func TestNeverStartedGroupsByDeviceAndCountsTitles(t *testing.T) {
 		t.Fatalf("want one open problem, got %+v", page)
 	}
 	got := page.Items[0]
-	if got.Type != TypePlaybackNeverStarted || got.Headline != "Living Room TV couldn't start 2 titles" || got.Occurrences != 3 {
+	if got.Type != TypePlaybackNeverStarted || got.Headline != "Couldn't start playing (3 attempts): Only 4K copies match the profile" || got.Occurrences != 3 {
 		t.Fatalf("summary %+v", got)
 	}
-	if got.Affected.Viewers != 1 || got.Affected.Devices != 1 || got.Affected.Plays != 3 {
+	if got.Affected.Viewers != 1 || got.Affected.Devices != 2 || got.Affected.Plays != 3 {
 		t.Fatalf("affected %+v", got.Affected)
 	}
 	p, err := s.Get(ctx, got.ID)
@@ -359,16 +363,16 @@ func TestFailedPlayFiledUnderCauseAndRelated(t *testing.T) {
 	rejected := failed("tv-2", "Arrival", "101")
 	rejected.ReasonCode, rejected.Reason = "no_matching_version", "None of the versions matched this title"
 	s.HandleEvent(ctx, envelope(t, events.EventPlaybackSessionFailed, c.t.Add(2*time.Minute), rejected))
+	s.HandleEvent(ctx, envelope(t, events.EventPlaybackSessionFailed, c.t.Add(3*time.Minute), rejected))
 
 	page, _ := s.List(ctx, Query{Type: TypeIndexerBudget})
 	if len(page.Items) != 1 || page.Items[0].Affected.Plays != 1 || page.Items[0].Affected.Viewers != 1 {
 		t.Fatalf("budget problem should list the turned-away Play: %+v", page.Items)
 	}
-	if page, _ = s.List(ctx, Query{Type: TypeReleasesRejected}); len(page.Items) != 1 || page.Items[0].Subject.Name != "Arrival" {
+	if page, _ = s.List(ctx, Query{Type: TypePlaybackNeverStarted}); len(page.Items) != 1 || page.Items[0].Subject.Name != "Arrival" {
 		t.Fatalf("rejected versions problem: %+v", page.Items)
 	}
-	device, _ := s.List(ctx, Query{Type: TypePlaybackFailed})
-	p, err := s.Get(ctx, device.Items[0].ID)
+	p, err := s.Get(ctx, page.Items[0].ID)
 	if err != nil || len(p.Related) == 0 || p.Error == "" {
 		t.Fatalf("related %+v error %q %v", p.Related, p.Error, err)
 	}

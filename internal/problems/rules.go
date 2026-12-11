@@ -391,6 +391,10 @@ var recoveries = map[string]func(p payload) []Recovery{
 		text := providerSubject(p).Name + " is working again"
 		return []Recovery{{TypeProviderOutage, id, text}, {TypeProviderAuth, id, text}, {TypeProviderQuota, id, text}, {TypeDebridFailed, id, text}, {TypeProviderSaturated, id, text}}
 	},
+	events.EventProviderDebridCached: func(p payload) []Recovery {
+		subject := providerSubject(p)
+		return []Recovery{{TypeDebridFailed, subject.ID, subject.Name + " prepared a title again"}}
+	},
 	events.EventLiveTVInputRecovered: func(p payload) []Recovery {
 		s := channelSubject(p)
 		text := s.Name + " has its signal back"

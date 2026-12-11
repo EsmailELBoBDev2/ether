@@ -1,7 +1,6 @@
 package problems
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -53,9 +52,6 @@ func (s *Service) reportPlayFailure(ctx context.Context, p payload, play Occurre
 	var scope, name string
 	switch code {
 	case "video_conversion_off", "no_sources":
-	case "stream_limit":
-		play.Subject = Subject{Kind: "server", ID: "streams", Name: "Stream limit"}
-		play.Type = TypeStreamLimit
 	case "release_unavailable":
 		scope = p.str("qualityProfile")
 		if scope == "" {

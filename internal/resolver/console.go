@@ -300,12 +300,13 @@ type ConsoleRelease struct {
 	Reason   string `json:"reason,omitempty"`
 	// Rank is the 1-based position among accepted releases in the order
 	// Resolve tries them (the pin first); 0 when rejected.
-	Rank        int           `json:"rank,omitempty"`
-	Winner      bool          `json:"winner,omitempty"`
-	Blocked     bool          `json:"blocked,omitempty"`
-	BlockReason string        `json:"blockReason,omitempty"`
-	Pinned      bool          `json:"pinned,omitempty"`
-	Health      *HealthResult `json:"health,omitempty"`
+	Rank         int           `json:"rank,omitempty"`
+	Winner       bool          `json:"winner,omitempty"`
+	Blocked      bool          `json:"blocked,omitempty"`
+	TitleBlocked bool          `json:"titleBlocked,omitempty"`
+	BlockReason  string        `json:"blockReason,omitempty"`
+	Pinned       bool          `json:"pinned,omitempty"`
+	Health       *HealthResult `json:"health,omitempty"`
 	// Route explains a move by source routing (routing.go).
 	Route string `json:"route,omitempty"`
 }
@@ -421,6 +422,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 		}
 		out.Releases = append(out.Releases, cr)
 	}
+	out.Releases = s.addTitleBlocks(t.Key, out.Releases)
 	sort.SliceStable(out.Releases, func(i, j int) bool {
 		a, b := out.Releases[i], out.Releases[j]
 		if (a.Rank > 0) != (b.Rank > 0) {

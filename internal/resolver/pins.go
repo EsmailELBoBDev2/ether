@@ -514,6 +514,8 @@ func (s *Service) pinForResolve(req core.ResolveRequest) (*Pin, string) {
 		return nil, ""
 	}
 	switch {
+	case s.titleReleaseBlocked(req.Title.Key, p.Release.ID):
+		return nil, ""
 	case req.Prefer != "" && req.Prefer != p.Release.ID && !autoVersion(req.Prefer):
 		return nil, "skipped: viewer picked another version"
 	case p.Fallback && req.Prefer != "" && !autoVersion(req.Prefer):
@@ -558,8 +560,8 @@ func (s *Service) PinnedReleaseID(req core.ResolveRequest) string {
 // HasPlaybackPin reports whether a title has an owner pin. Callers apply
 // viewer access rules independently.
 func (s *Service) HasPlaybackPin(key core.RatingKey) bool {
-	_, ok := s.PinFor(key)
-	return ok
+	pin, ok := s.PinFor(key)
+	return ok && !s.titleReleaseBlocked(key, pin.Release.ID)
 }
 
 // PreferredRelease returns the applicable pin with fallback.

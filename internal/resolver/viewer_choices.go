@@ -618,6 +618,9 @@ func (s *Service) SetLocalCacheLookup(fn func(releaseID string) bool) {
 
 // VersionSourceUnavailable checks only recorded failures and rejections.
 func (s *Service) VersionSourceUnavailable(titleKey core.RatingKey, rel core.Release) bool {
+	if s.titleReleaseBlocked(titleKey, rel.ID) {
+		return true
+	}
 	if pin, ok := s.PinFor(titleKey); ok && pin.Release.ID == rel.ID {
 		return false
 	}

@@ -65,6 +65,7 @@ func (s *Service) loadPersisted(ctx context.Context) {
 	}
 	s.loadContentIdentityState(ctx)
 	s.loadRejections(ctx)
+	s.loadTitleBlocks(ctx)
 	s.loadPins(ctx)
 	s.loadViewerChoices(ctx)
 	s.loadReleaseTitles(ctx)

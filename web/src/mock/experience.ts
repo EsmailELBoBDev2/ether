@@ -329,10 +329,14 @@ function publicPlay(p: MockPlay): ExperiencePlay {
   return rest;
 }
 
-export function createExperienceMock(nowMs = Date.now()) {
+export function createExperienceMock(
+  nowMs = Date.now(),
+  sample?: { title: string; ratingKey: number; releaseId: string; releaseName: string },
+) {
   const now = Math.floor(nowMs / 1000);
   const measuredSince = now - 9 * DAY - 3 * 3600;
   const plays = buildPlays(now, measuredSince);
+  const samplePlay = plays.find((play) => !play.failed && play.bytes > 0);
   const window = (days: number) => plays.filter((p) => p.started >= now - days * DAY);
   const windowDays = (q: URLSearchParams) => (q.get("days") === "30" ? 30 : 7);
 
@@ -393,6 +397,7 @@ export function createExperienceMock(nowMs = Date.now()) {
       completed: p.completed,
       failedStart: p.failed,
       failovers: p.failovers,
+      ...(sample && p === samplePlay ? { ...sample, release: sample.releaseName } : {}),
     };
   }
 

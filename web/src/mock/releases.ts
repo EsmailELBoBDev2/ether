@@ -329,6 +329,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
   const byKey = new Map(catalog.map((t) => [t.key, t]));
   const pins = new Map<string, Pin>();
   const blocks = new Map<string, BlockEntry>();
+  const titleBlocks = new Map<string, Set<string>>();
   const checks = new Map<string, HealthResult>();
   const releases = new Map<string, { rel: Release; key: string; title: string }>();
   const vaultEntries = new Map<string, { rel: Release; key: string }>();
@@ -463,15 +464,17 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
     if (![...PROFILES, "none", "download"].includes(name))
       return fail(400, "invalid", `no such quality profile: "${name}"`);
     const pin = pins.get(key) ?? null;
-    const pinUsable = pin?.release.id ?? "";
+    const scoped = titleBlocks.get(key);
+    const pinUsable = !scoped?.has(pin?.release.id ?? "") ? (pin?.release.id ?? "") : "";
     const candidates = releasesFor(p);
     if (pin && !candidates.some((r) => r.id === pin.release.id)) {
       candidates.push(pin.release);
     }
     const rows: ConsoleRelease[] = candidates.map((rel) => {
       const j = judge(rel, name === "download" ? "1080p" : name);
-      const pinned = rel.id === pin?.release.id;
-      const rejected = !pinned && Boolean(j.reason);
+      const pinned = rel.id === pinUsable;
+      const titleBlocked = scoped?.has(rel.id);
+      const rejected = Boolean(titleBlocked) || (!pinned && Boolean(j.reason));
       const check = checks.get(rel.id);
       return {
         release: { ...rel, score: j.score },
@@ -482,6 +485,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
         reason: rejected ? j.reason : undefined,
         pinned,
         blocked: blocks.has(rel.id),
+        titleBlocked,
         blockReason: blocks.get(rel.id)?.reason,
         health: blocks.has(rel.id)
           ? { releaseId: rel.id, checkedAt: "", healthy: false, source: "blocked" as const }
@@ -1079,6 +1083,15 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
       checks.delete(seg[2]);
       return blocks.delete(seg[2]) ? ok(null, 204) : fail(404, "not_found", "not found");
     }
+    if (method === "PUT" && seg[1] === "title-blocks" && seg[2]) {
+      const key = seg[2];
+      const input = body as { releaseId: string; blocked: boolean };
+      const scoped = titleBlocks.get(key) ?? new Set<string>();
+      if (input.blocked) scoped.add(input.releaseId);
+      else scoped.delete(input.releaseId);
+      titleBlocks.set(key, scoped);
+      return ok(null, 204);
+    }
     if (method === "GET" && seg[1] === "history" && seg[2]) {
       const h = history.find((x) => x.id === Number(seg[2]));
       return h ? ok(h) : fail(404, "not_found", "not found");
@@ -1089,5 +1102,20 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
     return fail(404, "not_found", "no such release console endpoint");
   }
 
-  return { handle, pins, blocks, history, vaultEntries };
+  function samplePlay() {
+    const movie = catalog.find((entry) => entry.type === "movie");
+    const item = movie && playable(movie.key);
+    if (!item) return undefined;
+    const release = releasesFor(item)[0];
+    return release
+      ? {
+          title: item.name,
+          ratingKey: Number(item.key),
+          releaseId: release.id,
+          releaseName: release.name,
+        }
+      : undefined;
+  }
+
+  return { handle, pins, blocks, history, vaultEntries, samplePlay };
 }

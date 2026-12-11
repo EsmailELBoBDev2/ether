@@ -589,6 +589,25 @@ function Sources({
               onRefresh={() => void result.reload()}
               label={t("Actions for {release}", { release: r.release.name })}
               items={[
+                ...(r.titleBlocked
+                  ? [
+                      {
+                        key: "unblock-title-release",
+                        label: r.blocked ? t("Unblock for this title") : t("Unblock"),
+                        icon: Undo2,
+                        onSelect: () =>
+                          void act(
+                            () =>
+                              releaseConsole.setTitleBlock(key, {
+                                releaseId: r.release.id,
+                                blocked: false,
+                              }),
+                            t("Release unblocked"),
+                          ),
+                        disabled: busy || pinSaving || result.loading,
+                      },
+                    ]
+                  : []),
                 r.pinned
                   ? {
                       key: "unpin",
@@ -789,6 +808,7 @@ function ReleaseCard({
         <div className="flex flex-wrap items-start gap-2">
           {verdict(r)}
           {r.pinned ? <Badge variant="outline">{t("Pinned")}</Badge> : null}
+          {r.titleBlocked ? <Badge variant="destructive">{t("Bad release")}</Badge> : null}
           {r.blocked && r.health?.source !== "blocked" ? (
             <Badge variant="destructive" title={r.blockReason}>
               {t("Blocked")}

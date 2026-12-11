@@ -40,6 +40,8 @@ export type Summary = {
 
 export type Play = {
   id: string;
+  releaseId?: string;
+  releaseName?: string;
   userId: number;
   ratingKey?: number;
   username: string;

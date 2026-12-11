@@ -28,6 +28,7 @@ import { UnmatchedFiles } from "./UnmatchedFiles";
 import { useCatalogWatchlist } from "./useCatalogWatchlist";
 import { TitleInspector } from "./TitleInspector";
 import { CatalogueResults, type CatalogueCard } from "./CatalogueResults";
+import { BulkTitleTags } from "./BulkTitleTags";
 import {
   appendHandPickedTitles,
   canTakeHandPickedTitles,
@@ -789,12 +790,23 @@ export function CatalogBrowser({
               renderSelectionAction={
                 !collection
                   ? (selectedItems, clear, isBusy) => (
-                      <AddToCollectionPicker
-                        selected={selectedItems}
-                        libraryScope={libraryScope}
-                        disabled={isBusy}
-                        onAdded={clear}
-                      />
+                      <>
+                        <AddToCollectionPicker
+                          selected={selectedItems}
+                          libraryScope={libraryScope}
+                          disabled={isBusy}
+                          onAdded={clear}
+                        />
+                        <BulkTitleTags
+                          keys={selectedItems.map((item) => item.key)}
+                          disabled={isBusy || selectedItems.length > 5000}
+                          onChanged={() => {
+                            clear();
+                            void browsed.reload();
+                            void count.reload();
+                          }}
+                        />
+                      </>
                     )
                   : undefined
               }

@@ -1627,6 +1627,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
   function fieldValues(t: FakeTitle, field: string): (string | number | boolean)[] {
     switch (field) {
+      case "tag":
+        return ownerTags.get(t.key) ?? [];
       case "title":
         return t.itemRef ? [t.key, t.itemRef] : [t.key];
       case "genre":
@@ -7974,6 +7976,36 @@ export function createFakeServer(opts: FakeOptions = {}) {
           items: items.slice(0, 48).map(card),
           shown: shown.slice(0, 48).map(card),
         });
+      }
+      case "GET /catalog/tags": {
+        const counts = new Map<string, number>();
+        for (const tags of ownerTags.values()) {
+          for (const tag of tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+        }
+        return json({
+          tags: [...counts]
+            .sort(([left, a], [right, b]) => b - a || left.localeCompare(right))
+            .map(([tag, count]) => ({ tag, count })),
+        });
+      }
+      case "POST /catalog/tags/bulk": {
+        const input = body as { keys: string[]; add?: string[]; remove?: string[] };
+        const clean = (list?: string[]) => (list ?? []).map((tag) => tag.trim().toLowerCase());
+        const add = clean(input.add);
+        const remove = new Set(clean(input.remove));
+        const skipped: string[] = [];
+        let changed = 0;
+        for (const key of new Set(input.keys)) {
+          const old = ownerTags.get(key) ?? [];
+          const next = [...new Set([...old.filter((tag) => !remove.has(tag)), ...add])].sort();
+          if (next.length > 16 || !catalog.some((title) => title.key === key)) {
+            skipped.push(key);
+          } else if (old.length !== next.length || next.some((tag) => !old.includes(tag))) {
+            ownerTags.set(key, next);
+            changed++;
+          }
+        }
+        return json({ changed, skipped });
       }
       case "GET /catalog/interpret":
         return json({

@@ -565,6 +565,9 @@ func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 		// Queue builders already handle Media exclusion on their own rows.
 		// For both route families the writer supplies counts for excluded Parts.
 		projectResponseRows(mc, omitChapters, !queueOrPlaylist && elements["Media"], elements["Part"] && !elements["Media"], excluded)
+		if pm4kClient(pr) {
+			v = pm4kResponse(r.URL.Path, mc)
+		}
 	}
 	return marshalResponse(localizeDecisionResponse(r, v), pr, fields, elements)
 }

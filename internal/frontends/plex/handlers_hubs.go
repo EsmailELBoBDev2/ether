@@ -983,7 +983,13 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, vis))
 	}
 	add := func(hub frontend.Hub) {
-		pages = append(pages, s.prepareHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{}, vis))
+		// PM4K loads more cards as the user scrolls. Avoid painting every
+		// poster in a collection when Home only asked for the first page.
+		window := hubCtx{}
+		if pm4kClient(pr) && hub.Key != 0 {
+			window.visible = candidateCount
+		}
+		pages = append(pages, s.prepareHub(ctx, pr, hubSpec{Hub: hub}, window, vis))
 		ids = append(ids, hub.ID)
 	}
 	filterPromoted := promotedOnly && !composed
@@ -1358,6 +1364,11 @@ func (s *Server) continueWatchingItems(v cwVariant) http.HandlerFunc {
 func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Request, v cwVariant) {
 	ctx := withStoredPolicy(r.Context())
 	pr := FromContext(ctx)
+	if pm4kClient(pr) {
+		// PM4K refreshes all visible rows together. Use the same local
+		// metadata policy as the initial Home request.
+		ctx = s.exp().NoProviderWait(ctx)
+	}
 	raw := r.URL.Query().Get("contentDirectoryID")
 	if v != cwSection {
 		raw = s.homeContinueDirectory(r, pr)
@@ -1458,6 +1469,11 @@ func (s *Server) hubPageTitles(ctx context.Context, pr *Request, items []fronten
 func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
+	if pm4kClient(pr) {
+		// PM4K refreshes all visible rows together. Use the same local
+		// metadata policy as the initial Home request.
+		ctx = withStoredPolicy(s.exp().NoProviderWait(ctx))
+	}
 	q := r.URL.Query()
 	id := ""
 	if raw, ok := strings.CutPrefix(r.URL.EscapedPath(), "/hubs/items/"); ok {

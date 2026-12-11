@@ -21,17 +21,17 @@ encode_video() {
   local name=$1 size=$2 range=$3
   shift 3
   local source="testsrc2=size=${size}:rate=24:duration=20"
-  local -a color=(-color_primaries bt709 -color_trc bt709 -colorspace bt709)
+  local color='color_primaries=bt709:color_trc=bt709:colorspace=bt709'
   if [[ $range == pq || $range == hlg ]]; then
     # Neutral steps exercise the transfer function without claiming that SDR colors
     # re-tagged as HDR have been converted. Include steps above SDR reference white.
-    source="nullsrc=size=${size}:rate=24:duration=20,format=yuv420p10le,geq=lum='64+min(840,100*floor(mod(X+N*4,W)*9/W))':cb=512:cr=512"
+    source="nullsrc=size=${size}:rate=24:duration=20,format=yuv420p10le,geq=lum='64+82*floor(mod(X+N*4,W)*9/W)':cb=512:cr=512"
     local transfer=smpte2084
     if [[ $range == hlg ]]; then transfer=arib-std-b67; fi
-    color=(-color_primaries bt2020 -color_trc "$transfer" -colorspace bt2020nc)
+    color="color_primaries=bt2020:color_trc=$transfer:colorspace=bt2020nc"
   fi
-  ff -filter_threads 2 -f lavfi -i "$source" -an -g 48 -threads:v 4 \
-    "${color[@]}" "$@" "$scratch/$name.mkv"
+  ff -filter_threads 2 -f lavfi -i "$source,setparams=$color" -an -g 48 -threads:v 4 \
+    "$@" "$scratch/$name.mkv"
 }
 
 # 1000-nit mastering display, D65, BT.2020 primaries, for HEVC and AV1 HDR10.

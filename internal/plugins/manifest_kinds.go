@@ -899,6 +899,17 @@ func validateFrontendAdapters(m Manifest, add func(string, string), label func(s
 			}
 			seenSearch[norm] = true
 		}
+		if len(a.PairingPaths) > 0 && (!a.SupportsPairing() || len(a.PairingPaths) > 16) {
+			add(base+".pairingPaths", "declare up to 16 pairing paths on a token or Basic adapter")
+		}
+		seenPairing := map[string]bool{}
+		for index, pairing := range a.PairingPaths {
+			norm, ok := normalizeAdapterSearchPath(pairing)
+			if !ok || norm != pairing || path.Clean(pairing) != pairing || pairing == "/" || strings.ContainsAny(pairing, "%*[]{}") || strings.HasPrefix(pairing, "/.") || seenPairing[pairing] {
+				add(fmt.Sprintf("%s.pairingPaths[%d]", base, index), "must be a unique exact subpath, such as /api/pair")
+			}
+			seenPairing[pairing] = true
+		}
 		if len(a.UploadPaths) > maxAdapterUploadPaths {
 			add(base+".uploadPaths", fmt.Sprintf("must declare at most %d upload paths", maxAdapterUploadPaths))
 		}

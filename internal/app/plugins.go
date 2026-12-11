@@ -407,6 +407,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	host := remote.NewHostHandler(remote.HostOptions{
 		Host: remote.HostAdapter{HostFor: mgr.HostFor, SettingsWithSecrets: mgr.PluginSettings, ResolveAdapterViewerToken: mgr.ResolveAdapterViewerToken, ResolveAdapterCallToken: mgr.ResolveAdapterCallToken},
 		Auth: auth, Logger: log, ResolveCallbackContext: factory.ResolveCallbackContext,
+		Pairing: mgr.CallFrontendPairing,
 	})
 	pairing := remote.NewPairing(a.db, grants, func(ctx context.Context) (int64, error) {
 		owner, err := a.users.Owner(ctx)

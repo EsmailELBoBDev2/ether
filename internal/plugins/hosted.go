@@ -413,6 +413,12 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 		out, err := json.Marshal(v)
 		return out, err
 	}
+	if pairing := frontendPairingFromContext(ctx); pairing != nil {
+		if len(args) != 1 {
+			return nil, wasm.Forbidden("only pairing calls are available on pairing paths")
+		}
+		return result(pairing(ctx, name, args[0]))
+	}
 	if strings.HasPrefix(name, "kinds.") {
 		if vs, ok := b.h.(interface {
 			callViewerState(context.Context, string, []json.RawMessage) (any, error, bool)
@@ -847,6 +853,8 @@ func mapHostError(err error) error {
 		return &wasm.Fault{Code: string(wasm.StatusInvalidInput), Message: input.Message}
 	case errors.As(err, &valid):
 		return &wasm.Fault{Code: string(wasm.StatusInvalidInput), Message: valid.Error()}
+	case errors.Is(err, ErrInvalidPairingInput):
+		return &wasm.Fault{Code: string(wasm.StatusInvalidInput), Message: "invalid pairing input"}
 	case errors.Is(err, ErrPermissionDenied):
 		return wasm.Forbidden(err.Error())
 	case errors.Is(err, ErrNotFound):

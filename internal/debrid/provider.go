@@ -620,13 +620,14 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	if r.retryDelay != nil {
 		*r.retryDelay = delay
 	}
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable && delay > 0 {
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable && delay > 0 &&
+		(pace == nil || pace.kind != config.DebridDebridge) {
 		if pace != nil {
 			pace.noteLimit(true)
 			if !r.paced {
 				pace.pauseRefusal(delay)
 				if core.IndexerPurpose(ctx) != core.IndexerPurposeTest {
-					return resp.StatusCode, nil, pace.throttleErrorAt(pace.retryAt())
+					return resp.StatusCode, nil, fmt.Errorf("%w: %w", pace.throttleErrorAt(pace.retryAt()), ErrRateLimited)
 				}
 			}
 		}
@@ -664,9 +665,7 @@ func sanitize(err error) error {
 	return err
 }
 
-// retryAfter parses a Retry-After header, capped at maxBackoff: a huge
-// value must neither overflow the duration nor pause a provider or CDN
-// host for longer than this server's own longest back-off.
+// retryAfter respects the upstream deadline within the account cooldown cap.
 func retryAfter(v string) time.Duration {
 	d, _ := retryafter.Parse(v, time.Now(), maxAccountPause)
 	return d

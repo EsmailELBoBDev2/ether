@@ -1312,6 +1312,8 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			return res.NZB, nil
 		}
 	}
+	var fetchCooldown core.EarliestSourceCooldown
+	fetchesSettled := true
 	if fetch != nil {
 		cfg := m.config().Resolver
 		usenetFirst := strings.EqualFold(strings.TrimSpace(cfg.SourcePreference), "usenet")
@@ -1360,22 +1362,24 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 					}
 					return nil, ctx.Err()
 				}
+				fetchCooldown.Add(err)
+				fetchesSettled = fetchesSettled && settledCooldownCandidate(err)
 				if core.SourceRetryAt(err).IsZero() {
 					m.log.Warn("alternate nzb fetch failed", "session", s.id, "release", alt.Name, "err", err)
+					m.recordTimeline(s, TimelineEvent{
+						Kind:    "candidate",
+						Level:   "warn",
+						Failing: true,
+						Message: "Candidate failed: " + releaseLabel(alt),
+						Detail:  OwnerError(err),
+					})
 				}
-				m.recordTimeline(s, TimelineEvent{
-					Kind:    "candidate",
-					Level:   "warn",
-					Failing: true,
-					Message: "Candidate failed: " + releaseLabel(alt),
-					Detail:  OwnerError(err),
-				})
 				fetchErr = err
 				if !settledOpenFailure(err) {
 					// A later resolve may answer ErrNotAvailable and hide this.
 					noteTransientSearch(ctx)
 				}
-				if isSlot && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, core.ErrDebridThrottled) {
+				if isSlot && core.SourceRetryAt(err).IsZero() && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, core.ErrDebridThrottled) {
 					m.noteStaleRelease(s.ident.key, alt.ID, s.title, "", err.Error())
 				}
 				// A fresh Resolve must not retry a link that just failed.
@@ -1481,6 +1485,11 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		return m.deps.Resolver.Resolve(ctx, req)
 	})
 	if err != nil {
+		if fetchesSettled && ctx.Err() == nil && (errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNoSources)) {
+			if paused := fetchCooldown.Failure(); paused != nil {
+				return nil, paused
+			}
+		}
 		return nil, err
 	}
 	if res == nil || res.Release.ID == "" || len(res.NZB) == 0 {
@@ -3144,14 +3153,14 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			if fo.stopOnFailure && !fo.startup && m.trySkipDamagedSegment(ctx, s, cur, at) {
 				return cur, nil
 			}
-			if s.offer.Release.ID != "" {
+			if s.offer.Release.ID != "" && core.SourceRetryAt(lastErr).IsZero() {
 				lastErr = s.offer.Unavailable()
 			} else if lastErr == nil {
 				lastErr = core.ErrNotAvailable
 			}
 			if fo.quietFailure {
 				log.Debug("failover found no working release", "err", lastErr)
-			} else if !fo.startup && !deadInput {
+			} else if !fo.startup && !deadInput && core.SourceRetryAt(lastErr).IsZero() {
 				log.Error("failover found no working release", "err", lastErr)
 				m.recordTimeline(s, TimelineEvent{
 					Kind:    "failover",

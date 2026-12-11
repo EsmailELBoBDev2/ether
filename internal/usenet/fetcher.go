@@ -801,6 +801,10 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 	var pools []*pool
 	var firstErr error
 	for _, p := range all {
+		if err := p.brk.accountCooldown(); err != nil {
+			cooldown.Add(err)
+			continue
+		}
 		if err := p.brk.allow(); errors.Is(err, ErrProviderDisabled) {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s: %w", providerLabel(p.cfg), err)
@@ -1294,7 +1298,7 @@ func (f *Fetcher) each(ctx context.Context, id, kind string, req routeReq, op fu
 	// backfill remains immediate; missing/corrupt/auth failures never enter this
 	// loop. One fixed budget spans all probes, so a broken provider cannot turn
 	// retries into an unbounded wave. STAT/health probes keep their fast failure.
-	if kind == "fetch-body" && errors.Is(err, ErrProviderBackoff) && ctxErr(ctx) == nil {
+	if kind == "fetch-body" && errors.Is(err, ErrProviderBackoff) && core.SourceRetryAt(err).IsZero() && ctxErr(ctx) == nil {
 		recovery, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		lastBackoff := err
@@ -1365,6 +1369,7 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 	}
 	evidence := core.ReleaseEvidenceFrom(ctx)
 	directMisses := 0
+	var cooldown core.EarliestSourceCooldown
 	var (
 		answered, missing int
 		lastErr, corrupt  error
@@ -1482,6 +1487,11 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 				}
 				break attempts
 			case errors.Is(err, ErrProviderBackoff):
+				if !core.SourceRetryAt(err).IsZero() {
+					cooldown.Add(err)
+					answered--
+					break attempts
+				}
 				lastErr = fmt.Errorf("%s: %w", providerLabel(p.cfg), err)
 				if debug {
 					prevReason = "backoff"
@@ -1512,6 +1522,9 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 				}
 			}
 		}
+	}
+	if paused := cooldown.Failure(); paused != nil && answered == missing && corrupt == nil {
+		return paused
 	}
 	switch {
 

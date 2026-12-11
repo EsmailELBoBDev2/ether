@@ -655,6 +655,16 @@ func (m *Manager) Close() error {
 	}
 	m.closed = true
 	m.cancel()
+	for f := range m.abandonedPrepares {
+		if f.abandonTimer != nil {
+			f.abandonTimer.Stop()
+			f.abandonTimer = nil
+		}
+	}
+	clear(m.abandonedPrepares)
+	if m.cooldownFailures != nil {
+		m.cooldownFailures.Clear()
+	}
 	ids := make([]string, 0, len(m.sessions))
 	for id := range m.sessions {
 		ids = append(ids, id)
@@ -1457,6 +1467,11 @@ func (m *Manager) abandonFlightLocked(fk flightKey, f *flight) {
 }
 
 func (m *Manager) cancelFlightLocked(fk flightKey, f *flight) {
+	delete(m.abandonedPrepares, f)
+	if f.abandonTimer != nil {
+		f.abandonTimer.Stop()
+		f.abandonTimer = nil
+	}
 	if m.flights[fk] == f {
 		delete(m.flights, fk)
 	}

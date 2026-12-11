@@ -1942,7 +1942,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 				err = errRunCancelled
 			} else {
 				err = fmt.Errorf("debrid: read %s: %w: %w", f.name(), core.ErrSourceUnavailable, sanitize(err))
-				f.e.log.Warn("debrid range failed", "release", f.id, "offset", idx*f.e.block, "runOffset", first*f.e.block, "origin", core.SourceReadOrigin(ctx).Component, "reason", core.SourceReadOrigin(ctx).Reason, "mode", mode.String(), "err", err)
+				if core.SourceRetryAt(err).IsZero() {
+					f.e.log.Warn("debrid range failed", "release", f.id, "offset", idx*f.e.block, "runOffset", first*f.e.block, "origin", core.SourceReadOrigin(ctx).Component, "reason", core.SourceReadOrigin(ctx).Reason, "mode", mode.String(), "err", err)
+				}
 			}
 			fail(err)
 			break
@@ -2492,7 +2494,8 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 						}
 					}
 					demand := urgent || (mode == fetchMetadata && gateUrgent(ctx))
-					if attempt == 0 && demand && ra > 0 && ra <= maxDemandMediaPause {
+					if attempt == 0 && demand && ra > 0 && ra <= maxDemandMediaPause &&
+						(payload.IsDirect() || f.e.svc.entryByID(payload.Provider) == nil) {
 						f.pauseMedia(payload.Provider, u, resp.StatusCode, ra)
 						jitter := time.Duration(uint64(start)%250) * time.Millisecond
 						if err := sleep(ctx, ra+jitter); err != nil {

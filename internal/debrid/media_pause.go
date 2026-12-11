@@ -125,6 +125,9 @@ func (f *remoteFile) checkMediaPause(provider, raw string) error {
 	p, own, healthy := f.mediaPause, f.mediaPauseKey == key, f.mediaHealthyKey == key
 	f.mu.Unlock()
 	if own && now.Before(p.until) {
+		if err := f.e.checkMediaPause(provider, raw); err != nil {
+			return err
+		}
 		return mediaPausedError(p, now)
 	}
 	if healthy {

@@ -213,7 +213,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		}
 		failed = append(failed, r.alt.ID)
 		lastErr = r.err
-		if r.fetch {
+		if r.fetch && core.SourceRetryAt(r.err).IsZero() {
 			m.recordTimeline(s, TimelineEvent{
 				Kind:    "candidate",
 				Level:   "warn",
@@ -228,7 +228,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		}
 		if isNeedsEncodingRejection(r.err) {
 			m.log.Debug("alternate candidate requires video encoding", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
-		} else {
+		} else if core.SourceRetryAt(r.err).IsZero() {
 			m.log.Warn("alternate candidate failed", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
 		}
 		for running < width && budget.available() && s.canRaceFallback(cands, next, running) && (held == nil || (s.compareFallbackQuality(held.res.Release, cands[next]) == 0 && m.attemptAllowed(next))) {

@@ -2854,6 +2854,15 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 		return nil, false, err
 	}
 	defer vault.Hold(c.vault, c.nzbHoldIDs(r)...)()
+	if err := c.activeCooldown(); err != nil {
+		if body, keptErr := c.keptNZB(ctx, r); body != nil || keptErr != nil {
+			if body != nil {
+				c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true})
+			}
+			return body, false, keptErr
+		}
+		return nil, false, err
+	}
 	flightKey := nzbFlightKey(r)
 	if flightKey == "" {
 		started := time.Now()

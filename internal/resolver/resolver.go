@@ -1315,8 +1315,16 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			s.logger().Debug("resolver: below 4K", "title_key", trace.TitleKey)
 		}
 		s.logResolveEnd(ctx, &trace, resolved, resolveErr)
-		s.addTrace(trace)
-		s.queueHistory(trace, nil)
+		retained := trace
+		if resolved == nil && !core.SourceRetryAt(resolveErr).IsZero() {
+			retained = compactTrace(trace)
+			retained.Candidates = slices.Clone(retained.Candidates)
+			for i := range retained.Candidates {
+				retained.Candidates[i].err = nil
+			}
+		}
+		s.addTrace(retained)
+		s.queueHistory(retained, nil)
 		s.emitResolveOutcome(req, profile, trace, resolved, resolveErr)
 	}()
 

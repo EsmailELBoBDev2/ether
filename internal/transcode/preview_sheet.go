@@ -113,6 +113,16 @@ func seekSheetTargets(start, end, interval time.Duration) []time.Duration {
 }
 
 func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySource, at time.Duration, filter string) []byte {
+	if t.indexedPreviewInput != nil && src.Info.KeyframesSource == core.KeyframeIndexMKVCues {
+		input, closeInput, err := t.indexedPreviewInput(ctx, src.InputURL, at)
+		if err == nil {
+			frame := t.projectedSheetFrame(ctx, input, filter)
+			closeInput()
+			if len(frame) != 0 || ctx.Err() != nil {
+				return frame
+			}
+		}
+	}
 	input := backgroundReadURL(src.InputURL)
 	if t.previewInput != nil {
 		scoped, closeInput, err := t.previewInput(ctx, src.InputURL)
@@ -166,4 +176,19 @@ func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySourc
 		frame, _ = run(ranged, false)
 	}
 	return frame
+}
+
+// The source starts at the chosen cluster. FFmpeg can read the keyframe
+// directly without seeking to the end for Cues or reopening the input.
+func (t *Thumbnails) projectedSheetFrame(ctx context.Context, input, filter string) []byte {
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1"}
+	args = append(args, inputSafetyArgs(input, false)...)
+	args = append(args, "-threads", "1", "-seekable", "0", "-nofind_stream_info", "-skip_frame", "nokey",
+		"-i", input, "-map", "0:V:0", "-frames:v", "1", "-vf", filter,
+		"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality), "-f", "image2pipe", "pipe:1")
+	var stdout bytes.Buffer
+	if err := t.runner.Run(ctx, Command{Path: t.ffmpegPath(), Args: args, Stdout: &stdout, PreviewPriority: true}); err != nil {
+		return nil
+	}
+	return limitPreviewJPEG(stdout.Bytes())
 }

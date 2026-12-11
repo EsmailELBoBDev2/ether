@@ -870,12 +870,15 @@ func (s *Service) lastHealthRelease(ctx context.Context, rel core.Release) (Heal
 	s.con.mu.Lock()
 	h, ok := s.con.checks[id]
 	s.con.mu.Unlock()
-	if ok {
+	if ok && rel.Protocol != core.ProtocolHTTP {
 		return h, true
 	}
 	reason, bad := s.badReasonRelease(rel)
 	if bad {
 		return HealthResult{ReleaseID: id, Reason: reason, Source: "blocked"}, true
+	}
+	if ok {
+		return h, true
 	}
 	if at, ok := s.verifiedAtRelease(ctx, rel); ok {
 		return HealthResult{ReleaseID: id, CheckedAt: at, Healthy: true, Source: "verified"}, true
@@ -920,6 +923,27 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	}
 	if !ok {
 		return HealthResult{}, ErrUnknownRelease
+	}
+	if rel.Protocol == core.ProtocolHTTP {
+		if err := ctx.Err(); err != nil {
+			return HealthResult{}, err
+		}
+		if reason, bad := s.badReasonRelease(rel); bad {
+			return HealthResult{ReleaseID: releaseID, Reason: reason, Source: "blocked"}, nil
+		}
+		// This checks the descriptor only. Playback opens the link and records
+		// actual failures. A manual check cannot block a stream it hasn't opened.
+		result := HealthResult{ReleaseID: releaseID, Source: "check", CheckedAt: s.now()}
+		switch {
+		case rel.StreamURL == "":
+			result.Reason = core.ErrSourceUnavailable.Error()
+		case len(rel.DebridUncached) > 0 && !core.OnDemandCached(rel):
+			result.Reason = core.ErrNotCached.Error()
+		default:
+			result.Healthy = true
+		}
+		s.rememberHealthResult(result)
+		return result, nil
 	}
 	if rel.Protocol == core.ProtocolTorrent {
 		ctx = core.WithReleaseHealthCheck(ctx)
@@ -1010,19 +1034,7 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		}
 		res.Blocked = true
 	}
-	s.con.mu.Lock()
-	if len(s.con.checks) >= maxHealthResults {
-		oldest := ""
-		var at time.Time
-		for id, h := range s.con.checks {
-			if oldest == "" || h.CheckedAt.Before(at) {
-				oldest, at = id, h.CheckedAt
-			}
-		}
-		delete(s.con.checks, oldest)
-	}
-	s.con.checks[releaseID] = res
-	s.con.mu.Unlock()
+	s.rememberHealthResult(res)
 	status, reason := PinHealthy, ""
 	switch {
 	case definitive:
@@ -1034,6 +1046,22 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		s.notePin(ctx, titleKey, releaseID, status, reason)
 	}
 	return res, nil
+}
+
+func (s *Service) rememberHealthResult(res HealthResult) {
+	s.con.mu.Lock()
+	if len(s.con.checks) >= maxHealthResults {
+		oldest := ""
+		var at time.Time
+		for id, h := range s.con.checks {
+			if oldest == "" || h.CheckedAt.Before(at) {
+				oldest, at = id, h.CheckedAt
+			}
+		}
+		delete(s.con.checks, oldest)
+	}
+	s.con.checks[res.ReleaseID] = res
+	s.con.mu.Unlock()
 }
 
 // rememberTitleFor attaches a title to a remembered release that has none.

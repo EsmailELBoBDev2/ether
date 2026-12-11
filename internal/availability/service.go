@@ -637,6 +637,12 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 		s.lastVerifyPolicy = policy
 		return false, nil
 	}
+	// Direct HTTP descriptors need no provider call. Even with an exhausted
+	// allowance they can be considered in the same bounded batch.
+	var used int64
+	_ = s.db.QueryRowContext(parent, `SELECT used FROM availability_budget WHERE day=? AND resource='checks'`, nowTime.UTC().Format("2006-01-02")).Scan(&used)
+	budgetFull := cfg.Checks <= 0 || used >= int64(cfg.Checks)
+	budgetBlocked := false
 	// Preflight locally before spending any provider calls. Deferred rows move
 	// out of the queue so disabled sources cannot starve useful candidates.
 	var eligible []queued
@@ -669,6 +675,9 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 			}
 			continue
 		}
+		if protocol == core.ProtocolHTTP {
+			r.Protocol = protocol
+		}
 		t, e := s.verifyTitle(parent, q.key, nowTime)
 		if e != nil || t == nil || t.Adult || (!t.IsReleased(nowTime) && t.Type != core.TypeEpisode) || (!t.IsReleased(nowTime) && r.Info.FullSeason && protocol == core.ProtocolTorrent) || (!cfg.Verify && !s.needsPlayableGate(*t, nowTime, cfg)) {
 			_, err := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=?`, now+3600, policy, q.id, q.key, q.source)
@@ -688,6 +697,10 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 			}
 			continue
 		}
+		if budgetFull && protocol != core.ProtocolHTTP {
+			budgetBlocked = true
+			continue
+		}
 		eligible = append(eligible, q)
 		if protocol == core.ProtocolTorrent && r.InfoHash != "" {
 			hashes = append(hashes, r.InfoHash)
@@ -698,13 +711,10 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 	}
 	work = eligible
 	if len(work) == 0 {
+		if budgetBlocked {
+			return false, core.ErrBudgetExhausted
+		}
 		return true, nil
-	}
-	// Do not issue cache lookups once the daily validation allowance is spent.
-	var used int64
-	_ = s.db.QueryRowContext(parent, `SELECT used FROM availability_budget WHERE day=? AND resource='checks'`, s.now().UTC().Format("2006-01-02")).Scan(&used)
-	if cfg.Checks <= 0 || used >= int64(cfg.Checks) {
-		return false, core.ErrBudgetExhausted
 	}
 	retryWithoutGate := false
 	if len(hashes) > 0 && s.d.CacheCheck != nil {
@@ -795,6 +805,9 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 			_, _ = s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=?`, now+3600, policy, q.id, q.key, q.source)
 			continue
 		}
+		if protocol == core.ProtocolHTTP {
+			r.Protocol = protocol
+		}
 		r, reason, e := s.d.Validator.FeedCandidate(parent, t, r)
 		var state string
 		verified := int64(0)
@@ -807,8 +820,19 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 			retry = s.now().Add(24 * time.Hour).Unix()
 			retryWithoutGate = true
 		} else {
-			if e = s.spend(parent, "checks", 1, int64(c.Checks)); e != nil {
-				return false, e
+			metered := protocol != core.ProtocolHTTP
+			if metered {
+				if budgetFull {
+					budgetBlocked = true
+					continue
+				}
+				if e = s.spend(parent, "checks", 1, int64(c.Checks)); e != nil {
+					if !errors.Is(e, core.ErrBudgetExhausted) {
+						return false, e
+					}
+					budgetFull, budgetBlocked = true, true
+					continue
+				}
 			}
 			ctx, stop := context.WithTimeout(s.budgetContext(parent, verifyCheck), 20*time.Second)
 			e = s.d.Validator.VerifyFeedCandidate(ctx, t, r)
@@ -824,7 +848,9 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 			case errors.Is(e, core.ErrBudgetExhausted):
 				// Refused by another allowance: no candidate was decided, so
 				// the check unit goes back for the retry.
-				s.refund(parent, "checks", 1)
+				if metered {
+					s.refund(parent, "checks", 1)
+				}
 				state, reason = "unknown", safeReason(e)
 				retry = s.now().Add(time.Hour).Unix()
 				retryWithoutGate = true
@@ -853,6 +879,9 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 		projectionRelease := r
 		projectionRelease.ID = q.id
 		s.publishConsoleEvidence(parent, q.key, projectionRelease, q.source, policy, -1)
+	}
+	if budgetBlocked {
+		return false, core.ErrBudgetExhausted
 	}
 	if rawScanned < 256 && len(eligible) < 24 && !retryWithoutGate {
 		s.lastVerifyPolicy = policy

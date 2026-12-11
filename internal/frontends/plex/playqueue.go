@@ -193,7 +193,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 	tailCount += playlistAfter
 
 	// Cinema Trailers and the owner's pre-roll: prepend them before the
-	// feature and start its source preparation while selecting the clips.
+	// feature and prepare its source if there are clips to play first.
 	// The owner's pre-roll can play without extrasPrefixCount and is
 	// skipped when resuming without Cinema Trailers.
 	prefixAt := -1
@@ -202,15 +202,15 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		cinema := err == nil && n > 0
 		featureIdx := selectedIdx
 		feature := keys[featureIdx]
-		var allowPreroll func() bool
-		_, stagesSource := s.playback().(frontend.PlaybackPrepareWithin)
-		if stagesSource && !s.isExpKindKey(feature) && (feature.Kind() == frontend.KindMovie || feature.Kind() == frontend.KindEpisode) &&
-			(cinema && s.extrasEnabled() || s.prerollsActive(ctx)) && !libraryToolClient(pr) {
-			allowPreroll = s.prepareQueueFeature(r, pr, feature, uri)
-		}
 		var prefix []frontend.RatingKey
 		if cinema && feature.Kind() == frontend.KindMovie {
 			prefix = s.cinemaTrailerKeys(ctx, pr, feature, n)
+		}
+		var allowPreroll func() bool
+		_, stagesSource := s.playback().(frontend.PlaybackPrepareWithin)
+		if len(prefix) > 0 && stagesSource && !s.isExpKindKey(feature) && (feature.Kind() == frontend.KindMovie || feature.Kind() == frontend.KindEpisode) &&
+			(cinema && s.extrasEnabled() || s.prerollsActive(ctx)) && !libraryToolClient(pr) {
+			allowPreroll = s.prepareQueueFeature(r, pr, feature, uri)
 		}
 		if preroll, order := s.prerollKey(ctx, pr, feature, cinema); preroll != 0 {
 			if order == frontend.PrerollAfterTrailers {

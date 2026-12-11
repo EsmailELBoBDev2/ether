@@ -1571,10 +1571,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 		var indexPoints []core.KeyframePoint
 		if !sampledCopy {
+			waitForRampIndex := indexInput != nil && d.Container == ContainerMPEGTS && adapt.FastStart
 			if replayProbe.packetOffset == offset && len(replayProbe.packets.peakPoints) > 0 {
 				sample = replayProbe.packets
-			} else if !(d.Container == ContainerMPEGTS && adapt.FastStart) && !shortenOpening &&
-				copySampleCannotFinish(req.Info, offset, m.copySampleBudget()) {
+			} else if !shortenOpening && copySampleCannotFinish(req.Info, offset, m.copySampleBudget()) &&
+				(waitForRampIndex || !(d.Container == ContainerMPEGTS && adapt.FastStart)) {
 				// A high-bitrate source cannot deliver the packet budget
 				// within the sample's bound; the probe would time out with
 				// the same empty sample. Nothing here needs a partial one:
@@ -1582,10 +1583,20 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 				m.log.Debug("copy packet sample skipped: budget exceeds what its bound can read", "session", req.SessionID)
 				replayProbe.packetOffset, replayProbe.packets = offset, copyPacketSample{}
 				if indexInput != nil {
-					// Nothing to wait alongside: take an index that already
-					// landed, without waiting for one.
-					indexPoints = landedInputKeyframes(ctx, indexInput, req.InputURL)
-					m.log.Info("copy keyframe index check", "session", req.SessionID, "arrived", len(indexPoints) > 0, "waitMs", 0, "sample", "skipped")
+					if waitForRampIndex {
+						// The background index reads the small Cues table
+						// without competing for the opening media bytes. It
+						// can make the encoded opening available even when
+						// a packet scan cannot finish within its own budget.
+						probeStarted := time.Now()
+						indexCtx, cancel := context.WithTimeout(ctx, 2*inputKeyframeWait)
+						indexPoints = indexInput.AwaitInputKeyframes(indexCtx, req.InputURL)
+						cancel()
+						keyframeIndexWait += time.Since(probeStarted)
+					} else {
+						indexPoints = landedInputKeyframes(ctx, indexInput, req.InputURL)
+					}
+					m.log.Info("copy keyframe index check", "session", req.SessionID, "arrived", len(indexPoints) > 0, "waitMs", keyframeIndexWait.Milliseconds(), "sample", "skipped")
 				}
 			} else {
 				probeStarted := time.Now()

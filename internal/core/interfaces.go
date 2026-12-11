@@ -1279,6 +1279,10 @@ const (
 )
 
 type Decision struct {
+	// ColdSourceOpening identifies an encoded opening selected before a source
+	// delivery rate was known. It is local to the planner and encoder.
+	ColdSourceOpening bool `json:"-"`
+
 	// AndroidMatroskaHLS selects the measured Plex Android HLS transport.
 	AndroidMatroskaHLS bool `json:"androidMatroskaHLS,omitempty"`
 

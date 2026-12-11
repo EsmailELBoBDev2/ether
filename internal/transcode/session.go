@@ -47,6 +47,7 @@ type Session struct {
 	// Explicit quality sessions retire the old run before starting a rung.
 	serialRungs             bool
 	adaptiveHLS             bool
+	coldSourceOpening       bool
 	adaptiveUnavailable     string
 	sdrFallback             string // quality rung an HDR master lists as its SDR alternative
 	adaptiveCopyAligned     bool

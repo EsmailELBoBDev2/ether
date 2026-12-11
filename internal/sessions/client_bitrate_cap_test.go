@@ -440,7 +440,7 @@ func TestVelaPlansCappedHLSForUnmeasuredUHDCopy(t *testing.T) {
 	b.deps.Playback = coldCopyPlayback{b.deps.Playback.(*sourceTrackPlayback)}
 	plan, err := b.Plan(t.Context(), req)
 	if err != nil || !plan.HLS || !plan.Decision.EncodesVideo(plan.Media) ||
-		plan.Decision.BitrateKbps <= 0 || plan.Decision.BitrateKbps > 30_000 || tc.starts != 0 {
+		plan.Decision.BitrateKbps <= 0 || plan.Decision.BitrateKbps > 30_000 || !plan.Decision.ColdSourceOpening || tc.starts != 0 {
 		t.Fatalf("expected capped HLS plan, got %+v, %v", plan.Decision, err)
 	}
 }

@@ -1093,6 +1093,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if req.Ramp.Version != 0 {
 		adapt.FastStart = req.Ramp.Segments > 0
 		adapt.RampSegs, adapt.RampDur = req.Ramp.Segments, req.Ramp.Duration
+	} else if proto == core.ProtocolHLS && d.Container == ContainerMPEGTS && d.VideoCopy && d.StripDolbyVision {
+		// Start HDR10 base-layer playback on the copied stream's clock.
+		// An encoded opening needs to drain a second GOP and restart at
+		// the copy boundary before the player can build its buffer.
+		adapt.FastStart = false
 	}
 	if req.ArchiveInput {
 		// A sequential range should run to completion without a mode change

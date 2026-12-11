@@ -121,6 +121,33 @@ func TestVAAPICalibrationLogsFailureOncePerKey(t *testing.T) {
 	}
 }
 
+func TestLiveSDRStartupCalibratesHardwareScaleBeforeServing(t *testing.T) {
+	m := &Manager{tempDir: t.TempDir(), log: slog.New(slog.DiscardHandler)}
+	m.opts.capabilityVersion = "test"
+	var runs int
+	m.runner = sourceProbeTestRunner{run: func(_ context.Context, cmd Command) error {
+		runs++
+		if cmd.Stdout != nil {
+			mustContain(t, cmd.Args, "scale_vaapi=w=1920:h=1080:format=p010le", "-bf 0")
+			_, err := io.WriteString(cmd.Stdout, "frame=150\nfps=64.00\nprogress=end\n")
+			return err
+		}
+		return nil
+	}}
+	st := &hardwareState{
+		hw:   core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"}},
+		feat: features{filters: map[string]bool{"tonemapx": true, "scale_vaapi": true}},
+	}
+	st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
+	t.Cleanup(st.vaapiSpeed.close)
+	m.calibrateLiveSDRAtStartup(t.Context(), st)
+	key := vaapiSpeedKey{vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: "h264_vaapi"}, input: 2160, output: 1080, fps: 50}
+	result, ok := st.vaapiSpeed.measured(key)
+	if runs != 2 || !ok || !result.cpuScale || result.cpu != 1.28 {
+		t.Fatalf("want one sample and one qualified 1080p route, got %d runs and %+v (known %t)", runs, result, ok)
+	}
+}
+
 func TestVAAPICalibrationYieldsToPlaybackEncode(t *testing.T) {
 	started := make(chan struct{}, 2)
 	canceled := make(chan struct{}, 2)

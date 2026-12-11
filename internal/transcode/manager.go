@@ -397,6 +397,9 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	}
 	m.state.Store(st)
 	m.cleanStale()
+	if !cfg.VideoEncodeBlocked() {
+		m.calibrateLiveSDRAtStartup(ctx, st)
+	}
 	m.primeHardwareDecode(st, nil, cfg, false)
 	m.wg.Add(1)
 	go m.reaper()

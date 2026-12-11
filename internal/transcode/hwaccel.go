@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -339,10 +340,14 @@ func (d hwDetector) testEncode(ctx context.Context, accel, encoder string) error
 }
 
 func (d hwDetector) testRun(ctx context.Context, args []string) error {
+	return d.testRunWithOutput(ctx, args, nil)
+}
+
+func (d hwDetector) testRunWithOutput(ctx context.Context, args []string, stdout io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var stderr bytes.Buffer
-	err := d.runner.Run(ctx, Command{Path: d.ffmpeg, Args: args, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background, hardwareProbe: true})
+	err := d.runner.Run(ctx, Command{Path: d.ffmpeg, Args: args, Stdout: stdout, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background, hardwareProbe: true})
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 300 {

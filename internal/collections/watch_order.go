@@ -3,6 +3,7 @@ package collections
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 
@@ -85,10 +86,11 @@ func validateWatchOrder(ve *ValidationError, spec *core.CollectionSpec) {
 // WatchOrderSuccessor reads one indexed edge. The oldest enabled watch order
 // wins when a title appears in more than one. A terminal item has a null edge.
 func (s *Service) WatchOrderSuccessor(ctx context.Context, key core.RatingKey) (core.RatingKey, bool, error) {
-	var next sql.NullString
+	var next, repeatedOrder sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-SELECT w.next_key FROM collections_watch_order w JOIN collections_specs s ON s.id=w.spec_id
-WHERE w.title_key=? AND s.enabled=1 ORDER BY w.spec_id LIMIT 1`, key.String()).Scan(&next)
+SELECT w.next_key, CASE WHEN w.next_key=w.title_key THEN s.spec_json END
+FROM collections_watch_order w JOIN collections_specs s ON s.id=w.spec_id
+WHERE w.title_key=? AND s.enabled=1 ORDER BY w.spec_id LIMIT 1`, key.String()).Scan(&next, &repeatedOrder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -96,5 +98,32 @@ WHERE w.title_key=? AND s.enabled=1 ORDER BY w.spec_id LIMIT 1`, key.String()).S
 		return 0, err == nil, err
 	}
 	target, err := core.ParseRatingKey(next.String)
-	return target, true, err
+	if err != nil || target != key {
+		return target, true, err
+	}
+	if !repeatedOrder.Valid {
+		return 0, true, nil
+	}
+
+	// Older or imported specs may contain adjacent duplicates. The index
+	// keeps the first edge for each title, so read that order to skip repeats.
+	var spec core.CollectionSpec
+	if err := json.Unmarshal([]byte(repeatedOrder.String), &spec); err != nil {
+		return 0, true, err
+	}
+	if len(spec.Sources) == 0 {
+		return 0, true, nil
+	}
+	keys := spec.Sources[0].Keys
+	at := slices.Index(keys, key.String())
+	if at < 0 {
+		return 0, true, nil
+	}
+	for _, raw := range keys[at+1:] {
+		target, err := core.ParseRatingKey(raw)
+		if err != nil || target != key {
+			return target, true, err
+		}
+	}
+	return 0, true, nil
 }

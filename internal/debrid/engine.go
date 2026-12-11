@@ -55,6 +55,9 @@ const (
 	// open but stops sending would otherwise hold a block's flight (and
 	// every reader waiting on it) for the file's lifetime.
 	bodyStallTimeout = 15 * time.Second
+	// A player joining a warm range may share healthy work, but must get
+	// its own demand request before the speculative window times out.
+	warmDemandWait = time.Second
 	// pluginFirstByteWait bounds the wait for the FIRST body byte of a
 	// demand read on a plugin direct stream (Payload.PluginStream). An
 	// Easynews region nobody has read recently needs 30-150 s before its
@@ -729,6 +732,7 @@ type blockFlight struct {
 	first    int64        // run start; urgent readers steal later blocks of a prefetch run
 	demand   *atomic.Bool // shared by the run: a viewer joined its queued range
 	capWait  *capWaitRecord
+	stopWarm context.CancelFunc // shared by a speculative warm run
 }
 
 type remoteFile struct {
@@ -1481,9 +1485,16 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		if fl.demand != nil && mode == fetchUrgent && callerUrgent(ctx) {
 			f.promoteDemand(fl)
 		}
+		var warmWait *time.Timer
+		if fl.stopWarm != nil && mode == fetchUrgent && callerUrgent(ctx) {
+			warmWait = time.AfterFunc(warmDemandWait, fl.stopWarm)
+		}
 		select {
 		case <-fl.done:
 		case <-ctx.Done():
+			if warmWait != nil {
+				warmWait.Stop()
+			}
 			if mode != fetchDurable {
 				return nil, ctx.Err()
 			}
@@ -1496,6 +1507,9 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 				}
 				return nil, ctx.Err()
 			}
+		}
+		if warmWait != nil {
+			warmWait.Stop()
 		}
 		if fl.err == nil {
 			if read, _ := ctx.Value(capResponseKey{}).(*capResponseRead); read != nil {
@@ -1560,11 +1574,15 @@ func (f *remoteFile) startRun(ctx context.Context, idx, n int64, mode fetchMode,
 	var fls []*blockFlight
 	demand := new(atomic.Bool)
 	capWait := new(capWaitRecord)
+	var stopWarm context.CancelFunc
+	if mode == fetchPrefetch && core.HasWarmReadWindow(ctx) {
+		ctx, stopWarm = context.WithCancel(ctx)
+	}
 	for i := idx; i < idx+max(n, 1) && i < f.nblocks; i++ {
 		if i > idx && f.presentLocked(i) {
 			break
 		}
-		fl := &blockFlight{done: make(chan struct{}), mode: mode, first: idx, demand: demand, capWait: capWait}
+		fl := &blockFlight{done: make(chan struct{}), mode: mode, first: idx, demand: demand, capWait: capWait, stopWarm: stopWarm}
 		f.flights[i] = fl
 		fls = append(fls, fl)
 	}
@@ -1572,6 +1590,9 @@ func (f *remoteFile) startRun(ctx context.Context, idx, n int64, mode fetchMode,
 	f.bmu.Unlock()
 	head := fls[0] // fetchRun drops published flights from fls
 	go func() {
+		if stopWarm != nil {
+			defer stopWarm()
+		}
 		if done, _ := ctx.Value(runDoneKey{}).(context.CancelFunc); done != nil {
 			defer done()
 		}

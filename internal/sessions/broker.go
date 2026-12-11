@@ -186,7 +186,8 @@ type clientCapPolicy struct {
 	ownerHeight int
 }
 type brokerSession struct {
-	versionAdmission versionAdmission
+	firstRenditionRequested bool // guarded by Broker.mu
+	versionAdmission        versionAdmission
 	// queued is a prefetched next item (PlayIntent.Queued) not yet observed
 	// playing: it supersedes nothing until activateQueued.
 	queued bool

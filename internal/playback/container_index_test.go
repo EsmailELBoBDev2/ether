@@ -262,6 +262,16 @@ func TestMatroskaSeekHeadJumpsPastManyClustersWithoutScanningPayload(t *testing.
 	if len(r.reads) > 12 {
 		t.Fatalf("expected SeekHead jump to Cues in <=12 reads, got %d reads", len(r.reads))
 	}
+	cueOffset := int64(len(ebml)+len(segHdr)) + int64(cuesOffset)
+	var tailReads [][2]int64
+	for _, read := range r.reads {
+		if read[0] >= cueOffset {
+			tailReads = append(tailReads, read)
+		}
+	}
+	if len(tailReads) != 1 || tailReads[0] != [2]int64{cueOffset, int64(len(cues))} {
+		t.Fatalf("expected one Cues read containing the header and body, got %v", tailReads)
+	}
 }
 
 func TestMP4LargeMoovSkipsAudioTracks(t *testing.T) {

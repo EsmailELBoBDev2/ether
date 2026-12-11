@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -437,7 +438,11 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 		return failure
 	}
 	var rangeStarted time.Time
-	if m.opts.TracePlayback {
+	var openingRange uint32
+	if !core.IsPlaybackProbe(ctx) && s.startupRanges.Load() < 8 {
+		openingRange = s.startupRanges.Add(1)
+	}
+	if m.opts.TracePlayback || (openingRange > 0 && openingRange <= 8) {
 		rangeStarted = time.Now()
 	}
 	count := func(n int) {
@@ -445,8 +450,14 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 		s.bytes.Add(int64(n))
 		if n > 0 {
 			if !rangeStarted.IsZero() {
-				m.log.Info("direct range first write", "session", s.id, "client_id", s.ident.clientID, "offset", vstart, "length", length,
-					"first_write_ms", time.Since(rangeStarted).Milliseconds())
+				level := slog.LevelDebug
+				if m.opts.TracePlayback {
+					level = slog.LevelInfo
+				}
+				m.log.LogAttrs(ctx, level, "direct range first write",
+					slog.String("session", s.id), slog.String("client_id", s.ident.clientID),
+					slog.Int64("offset", vstart), slog.Int64("length", length),
+					slog.Int64("first_write_ms", time.Since(rangeStarted).Milliseconds()))
 				rangeStarted = time.Time{}
 			}
 			g.mu.Lock()

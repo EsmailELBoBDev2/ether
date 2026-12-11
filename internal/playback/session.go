@@ -329,6 +329,7 @@ type session struct {
 	mediaBytes     atomic.Int64 // client-facing media bytes delivered (excludes ffmpeg loopback / background probes)
 	directRangeEnd atomic.Int64 // highest delivered byte offset on direct-play media ranges (-1 = none yet)
 	activeReads    atomic.Int32
+	startupRanges  atomic.Uint32
 	rate           rateMeter
 
 	// claimed (guarded by Manager.mu): a caller took the session over

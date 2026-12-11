@@ -472,14 +472,29 @@ func trackTitleKeys(stem string) []string {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
 	keys := []string{trackTitleKey(stem), trackTitleKey(title), trackTitleKey(stripTitleEdition(title))}
+	// A spaced separator after a standalone track number may introduce a
+	// title that starts with digits (e.g. "02 - 02 Degrees").
+	if sep := reTitleSeparator.FindStringIndex(stem); sep != nil {
+		prefix := stem[:sep[0]]
+		if m := reFileLeadNum.FindStringIndex(prefix); m != nil && m[1] == len(prefix) {
+			numberedTitle := stem[sep[1]:]
+			keys = append(keys, trackTitleKey(numberedTitle), trackTitleKey(stripTitleEdition(numberedTitle)))
+		}
+	}
 	// Artist - Title and Artist - Track Number - Title both occur in
 	// compilations. Scene filenames also use bare dashes between fields
 	// with underscores between words.
 	withoutEdition := stripTitleEdition(title)
 	if fields := reTitleSeparator.Split(withoutEdition, -1); len(fields) > 1 {
 		keys = append(keys, trackTitleKey(fields[len(fields)-1]))
-	} else if fields := strings.Split(withoutEdition, "-"); len(fields) == 3 && !strings.ContainsAny(withoutEdition, " \t") {
-		keys = append(keys, trackTitleKey(fields[1]))
+	} else if !strings.ContainsAny(withoutEdition, " \t") {
+		fields := strings.Split(withoutEdition, "-")
+		// Numbered scene filenames may omit the release group after the title.
+		lead := reFileLeadNum.FindStringSubmatchIndex(stem)
+		numbered := lead != nil && strings.HasPrefix(stem[lead[3]:], "-")
+		if len(fields) == 3 || len(fields) == 2 && numbered {
+			keys = append(keys, trackTitleKey(fields[1]))
+		}
 	}
 	return keys
 }

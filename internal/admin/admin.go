@@ -752,7 +752,7 @@ func (h *Handler) routes() *route.Mux {
 	api("POST /api/problems/{id}/resolve", h.problems)
 	api("POST /api/problems/{id}/reopen", h.problems)
 	api("POST /api/problems/{id}/mute", h.problems)
-	api("POST /api/problems/{id}/explain", h.problems)
+	api("POST /api/problems/{id}/ask", h.problems)
 	api("POST /api/problems/{id}/actions/{action}", h.problems)
 	api("GET /api/admins", h.handleAdmins)
 	api("POST /api/admins/roles", h.handleAdminsRoleSave)

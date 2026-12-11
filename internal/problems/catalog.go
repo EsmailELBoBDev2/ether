@@ -46,6 +46,9 @@ const (
 	TypeServerCrashed        = "server.crashed"
 	TypeHeartbeat            = "server.heartbeat"
 	TypeHealth               = "system.health"
+	TypeServerError          = "server.error"
+	TypeProviderThrottled    = "provider.throttled"
+	TypeReleasesRejected     = "playback.releases_rejected"
 )
 
 // Fix action names, run by POST /api/problems/{id}/actions/{action}.
@@ -95,6 +98,7 @@ var (
 	fixCacheSize        = def("fix.cache_size", "Change the cache size")
 	fixServers          = def("fix.servers", "Open servers")
 	fixStartTimes       = def("fix.start_times", "See start times")
+	fixDebridSettings   = def("provider.debrid_failed.fix.settings", "Open debrid settings")
 )
 
 // actionLabels name the fixes Ether can run itself.
@@ -113,6 +117,7 @@ var (
 	stallsSummary           = defN("playback.stalls.summary", "Playback on {name} stopped to load more video {count} time. This usually means the connection to that device is too slow for the picture quality.", "Playback on {name} stopped to load more video {count} times. This usually means the connection to that device is too slow for the picture quality.")
 	slowStartSummary        = def("playback.slow_start.summary", "Titles on {name} took about {seconds} seconds to show a picture, much longer than usual.")
 	slowStartSummaryBare    = def("playback.slow_start.summary_no_seconds", "Titles on {name} took much longer than usual to show a picture.")
+	slowStartGaveUp         = defN("playback.slow_start.summary_gave_up", "Titles on {name} were slow to show a picture. Once, the viewer gave up before it appeared.", "Titles on {name} were slow to show a picture. Viewers gave up before it appeared {count} times.")
 	failoverSummary         = defN("playback.failover.summary", "Ether had to switch {name} to another copy {count} time while people watched. The copies it picks first may be damaged.", "Ether had to switch {name} to another copy {count} times while people watched. The copies it picks first may be damaged.")
 	admissionSummary        = defN("playback.admission_denied.summary", "A playback rule stopped {name} from watching {count} time. The last reason was: {reason}.", "A playback rule stopped {name} from watching {count} times. The last reason was: {reason}.")
 	admissionSummaryBare    = defN("playback.admission_denied.summary_no_reason", "A playback rule stopped {name} from watching {count} time.", "A playback rule stopped {name} from watching {count} times.")
@@ -148,6 +153,9 @@ var (
 	healthSummary           = def("system.health.summary", "{name} reported a problem.")
 	recordedHeadline        = def("recorded.headline", "You recorded a problem")
 	recordedOn              = def("recorded.headline_device", "You recorded a problem on {name}")
+	serverErrorSummary      = defN("server.error.summary", "Ether logged this error {count} time: {message}", "Ether logged this error {count} times: {message}")
+	throttledSummary        = defN("provider.throttled.summary", "{name} refused requests because too many arrived too quickly, so {count} Play couldn't start.", "{name} refused requests because too many arrived too quickly, so {count} Plays couldn't start.")
+	rejectedSummary         = defN("playback.releases_rejected.summary", "Ether found versions of {name}, but none of them matched, so {count} Play couldn't start.", "Ether found versions of {name}, but none of them matched, so {count} Plays couldn't start.")
 	genericHeadline         = def("generic.headline", "Something needs attention")
 	genericSummary          = def("generic.summary", "Ether noticed something going wrong.")
 )
@@ -219,8 +227,13 @@ var catalog = map[string]spec{
 		},
 	},
 	TypePlaybackSlowStart: {severity: Info, quiet: 24 * time.Hour,
-		headline:    fixed(def("playback.slow_start.headline", "{name} is slow to start playing")),
-		summary:     withFact(slowStartSummary, slowStartSummaryBare, "seconds", "seconds"),
+		headline: fixed(def("playback.slow_start.headline", "{name} is slow to start playing")),
+		summary: func(r *record) text {
+			if n, _ := strconv.Atoi(r.Facts[factGaveUp]); n > 0 {
+				return slowStartGaveUp.with("name", r.Subject.Name, "count", n)
+			}
+			return withFact(slowStartSummary, slowStartSummaryBare, "seconds", "seconds")(r)
+		},
 		alreadyDone: []template{def("playback.slow_start.done.measured", "Measured how long each Play took to start")},
 		fixes:       []fixSpec{link(fixStartTimes, "/activity/experience"), link(fixCheckSources, "/sources")},
 	},
@@ -312,7 +325,7 @@ var catalog = map[string]spec{
 		headline:    fixed(def("provider.debrid_failed.headline", "{name} keeps failing to prepare titles")),
 		summary:     counted(debridSummary, titleCount),
 		alreadyDone: []template{def("provider.debrid_failed.done.other_copies", "Tried other copies of each title")},
-		fixes:       []fixSpec{link(def("provider.debrid_failed.fix.settings", "Open debrid settings"), "/sources/debrid")},
+		fixes:       []fixSpec{link(fixDebridSettings, "/sources/debrid")},
 	},
 	TypeLiveInputLost: {severity: Warning,
 		headline: fixed(def("livetv.input_lost.headline", "{name} lost its signal")),
@@ -503,7 +516,33 @@ var catalog = map[string]spec{
 		alreadyDone: []template{def("system.health.done.checking", "Kept checking it")},
 		fixes:       []fixSpec{link(def("system.health.fix.dashboard", "Open the dashboard"), "/")},
 	},
+	TypeServerError: {severity: Warning, quiet: 24 * time.Hour,
+		headline: fixed(def("server.error.headline", "The same error keeps coming up in {name}")),
+		summary: func(r *record) text {
+			n, _ := strconv.Atoi(r.Facts[factTally])
+			return serverErrorSummary.with("count", max(n, r.Occurrences), "message", r.Facts["message"])
+		},
+		alreadyDone: []template{def("server.error.done.saved", "Saved the log lines from around each time it happened")},
+		fixes:       []fixSpec{link(def("server.error.fix.logs", "Open the logs"), "/problems/logs")},
+	},
+	TypeProviderThrottled: {severity: Warning, quiet: 6 * time.Hour,
+		headline:    fixed(def("provider.throttled.headline", "{name} asked Ether to slow down")),
+		summary:     counted(throttledSummary, plays),
+		alreadyDone: []template{def("provider.throttled.done.waited", "Waited before asking again"), doneOtherProviders},
+		fixes:       []fixSpec{link(fixDebridSettings, "/sources/debrid")},
+	},
+	TypeReleasesRejected: {severity: Warning, quiet: 24 * time.Hour,
+		headline:    fixed(def("playback.releases_rejected.headline", "No version of {name} could be played")),
+		summary:     counted(rejectedSummary, plays),
+		alreadyDone: []template{def("playback.releases_rejected.done.checked", "Checked every version it found")},
+		fixes: []fixSpec{
+			link(def("playback.releases_rejected.fix.versions", "Review versions of this title"), "/releases"),
+			link(fixPlaybackSettings, "/playback"),
+		},
+	},
 }
+
+func plays(r *record) int { return max(1, r.Affected.Plays) }
 
 // Markers in fix hrefs filled from the problem.
 const (

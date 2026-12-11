@@ -26,6 +26,10 @@ type TimelineEvent struct {
 	Failing   bool
 }
 
+// AppStoppedWaiting is the owner reason for a Play the app cancelled
+// before the picture came up.
+const AppStoppedWaiting = "The app stopped waiting"
+
 // OwnerError formats err as an owner-facing failure cause for stats, console
 // drawers, and notifications, scrubbed through logredact.String. Viewer-facing
 // protocol responses continue to classify errors via sentinel wrapping.
@@ -38,7 +42,7 @@ func OwnerError(err error) string {
 		err = noMatch
 	}
 	if errors.Is(err, context.Canceled) && cancellationOnly(err) {
-		return "The app stopped waiting"
+		return AppStoppedWaiting
 	}
 	s := strings.TrimSpace(err.Error())
 	s = stripInternalErrorPrefixes(s)

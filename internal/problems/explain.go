@@ -4,58 +4,52 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/braedonsaunders/ether/internal/llm"
 )
 
-// ErrNoModel means no language model is configured.
-var ErrNoModel = errors.New("no language model is configured")
-
-const explainSystem = `You help the owner of Ether, a home media server, understand a problem it noticed. The owner is not technical. Explain in plain, friendly words, in at most three short paragraphs: what most likely went wrong, why, and exactly what to try, in order. Refer to console pages by the names given. Do not invent settings. Do not use markdown headings or tables.`
-
-// Explain asks the configured language model to explain one problem. The
-// prompt holds no credentials, keys, links, tokens or network addresses.
-// It is only ever called by the owner pressing "Explain this".
-func (s *Service) Explain(ctx context.Context, id string) (string, error) {
-	var model LLM
-	if s.opts.LLM != nil {
-		model = s.opts.LLM()
-	}
-	if model == nil || !model.Enabled() {
-		return "", ErrNoModel
-	}
+// AskPrompt is the question the console sends to Ask Ether for one
+// problem: what happened, scrubbed for a model. Nothing leaves the server
+// until the owner presses Ask Ether. Credentials, links, addresses, the
+// exact secret values the server stores and indexer names are removed;
+// viewers appear only as counts.
+func (s *Service) AskPrompt(ctx context.Context, id string) (string, error) {
 	p, err := s.Get(ctx, id)
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, s.opts.ExplainLimit)
-	defer cancel()
-	out, err := model.Chat(ctx, []llm.Message{{Role: "system", Content: explainSystem}, {Role: "user", Content: explainPrompt(p)}}, false)
-	if err != nil {
-		return "", err
+	redact := s.redactor()
+	var b strings.Builder
+	b.WriteString("Ether noticed a problem on my server. Explain in plain words what most likely went wrong and what I should do about it, step by step. Refer to console pages by the names given.\n\n")
+	b.WriteString(redact(explainPrompt(p)))
+	return clip(b.String(), 16000), nil
+}
+
+// redactor returns the owner's secret-value redaction, or none.
+func (s *Service) redactor() func(string) string {
+	if s.opts.Redactor != nil {
+		if r := s.opts.Redactor(); r != nil {
+			return r
+		}
 	}
-	return clip(strings.TrimSpace(out), 4000), nil
+	return func(v string) string { return v }
 }
 
 // explainPrompt describes the problem with every value scrubbed. Indexer
 // names are replaced, so a private indexer is never named to a model.
 func explainPrompt(p *Problem) string {
-	hide := func(s string) string { return s }
-	if p.Subject.Kind == "indexer" && p.Subject.Name != "" {
-		name := p.Subject.Name
-		hide = func(s string) string { return strings.ReplaceAll(s, name, "the indexer") }
-	}
+	hide := hider(p)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Problem: %s\n", Scrub(hide(p.Headline)))
+	fmt.Fprintf(&b, "Problem %s: %s\n", p.Ref, Scrub(hide(p.Headline)))
 	fmt.Fprintf(&b, "Kind: %s (severity %s, status %s)\n", p.Type, p.Severity, p.Status)
 	fmt.Fprintf(&b, "Happened %d times between %s and %s.\n", p.Occurrences, p.FirstSeen.Format(time.RFC3339), p.LastSeen.Format(time.RFC3339))
 	fmt.Fprintf(&b, "Affected: %d viewers, %d devices, %d Plays.\n", p.Affected.Viewers, p.Affected.Devices, p.Affected.Plays)
+	if p.CameBack > 0 {
+		fmt.Fprintf(&b, "It was resolved and came back %d times.\n", p.CameBack)
+	}
 	fmt.Fprintf(&b, "What Ether says: %s\n", Scrub(hide(p.SummaryText)))
 	if len(p.AlreadyDone) > 0 {
 		done := make([]string, 0, len(p.AlreadyDone))
@@ -70,6 +64,9 @@ func explainPrompt(p *Problem) string {
 			labels = append(labels, f.Label)
 		}
 		fmt.Fprintf(&b, "Suggested next steps in the console: %s.\n", strings.Join(labels, "; "))
+	}
+	if p.Error != "" {
+		fmt.Fprintf(&b, "Latest error: %s\n", Scrub(hide(p.Error)))
 	}
 	b.WriteString("\nTimeline (most recent last):\n")
 	steps := p.Timeline
@@ -95,6 +92,37 @@ func explainPrompt(p *Problem) string {
 	return clip(b.String(), 16000)
 }
 
+// hider replaces indexer and viewer names with neutral words, so a private
+// indexer is never named to a model and viewers appear only as counts.
+func hider(p *Problem) func(string) string {
+	var pairs []string
+	add := func(name, as string) {
+		if name = strings.TrimSpace(name); len(name) >= 2 {
+			pairs = append(pairs, name, as)
+		}
+	}
+	if p.Subject.Kind == "indexer" {
+		add(p.Subject.Name, "the indexer")
+	}
+	if p.Subject.Kind == "viewer" || p.Subject.Kind == "account" {
+		add(p.Subject.Name, "a viewer")
+	}
+	for _, e := range p.Timeline {
+		add(e.Detail["indexer"], "the indexer")
+		for _, k := range []string{"fromIndexer", "toIndexer"} {
+			add(e.Detail[k], "the indexer")
+		}
+	}
+	for _, v := range p.AffectedDetail.Viewers {
+		add(v.Name, "a viewer")
+	}
+	if len(pairs) == 0 {
+		return func(s string) string { return s }
+	}
+	r := strings.NewReplacer(pairs...)
+	return r.Replace
+}
+
 func formatDetail(d map[string]string) string {
 	keys := make([]string, 0, len(d))
 	for k := range d {
@@ -115,18 +143,29 @@ func (s *Service) WriteBundle(ctx context.Context, id string, w io.Writer) error
 	if err != nil {
 		return err
 	}
+	redact := s.redactor()
+	clean := func(v string) string { return Scrub(redact(v)) }
 	exported := *p
-	exported.Headline = Scrub(p.Headline)
-	exported.SummaryText = Scrub(p.SummaryText)
+	exported.Headline = clean(p.Headline)
+	exported.SummaryText = clean(p.SummaryText)
+	exported.Error = clean(p.Error)
 	exported.Timeline = make([]TimelineEntry, len(p.Timeline))
 	for i, e := range p.Timeline {
-		e.Text = Scrub(e.Text)
+		e.Text = clean(e.Text)
 		if len(e.Detail) > 0 {
 			e.Detail = exportDetail(e.Detail)
+			for k, v := range e.Detail {
+				e.Detail[k] = redact(v)
+			}
 		}
 		logs := make([]LogLine, len(e.Logs))
 		for j, l := range e.Logs {
-			logs[j] = exportLine(l)
+			l = exportLine(l)
+			l.Msg = redact(l.Msg)
+			for k, v := range l.Attrs {
+				l.Attrs[k] = redact(v)
+			}
+			logs[j] = l
 		}
 		e.Logs = logs
 		exported.Timeline[i] = e

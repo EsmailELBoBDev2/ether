@@ -1106,11 +1106,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       Boolean(state.config.llm.enabled && (state.config.llm.model || state.config.llm.builtIn)),
     channels: maintenance.channels,
   });
-  const problemsMock = createProblemsMock({
-    llmEnabled: () =>
-      Boolean(state.config.llm.enabled && (state.config.llm.model || state.config.llm.builtIn)),
-    empty: opts.problemsEmpty,
-  });
+  const problemsMock = createProblemsMock({ empty: opts.problemsEmpty });
   const qualityMock = createQualityMock();
   const safetyPolicies = new Map<number, Record<string, unknown>>();
   const simklAccounts = new Map<number, { connected: boolean; lastSync?: string }>();

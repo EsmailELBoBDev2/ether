@@ -14,7 +14,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/events"
-	"github.com/braedonsaunders/ether/internal/llm"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -115,7 +114,7 @@ func TestNeverStartedGroupsByDeviceAndCountsTitles(t *testing.T) {
 	}
 }
 
-func TestRecoveryResolvesAndFlappingReopens(t *testing.T) {
+func TestRecoveryResolvesAndComebackReopens(t *testing.T) {
 	ctx := context.Background()
 	var notes []string
 	s, c := newTestService(t, Options{Notify: func(_ context.Context, kind, title, _, _ string) { notes = append(notes, kind+" "+title) }})
@@ -127,11 +126,11 @@ func TestRecoveryResolvesAndFlappingReopens(t *testing.T) {
 		t.Fatalf("resolved page %+v", page)
 	}
 	id := page.Items[0].ID
-	// Within the window the same problem reopens instead of a new one.
-	c.t = c.t.Add(5 * time.Minute)
+	// However long ago it cleared, the same problem reopens and counts the return.
+	c.t = c.t.Add(30 * 24 * time.Hour)
 	s.HandleEvent(ctx, envelope(t, events.EventIndexerServiceOutage, c.t, outage))
 	page, _ = s.List(ctx, Query{})
-	if len(page.Items) != 1 || page.Items[0].ID != id || page.Items[0].Occurrences != 2 {
+	if len(page.Items) != 1 || page.Items[0].ID != id || page.Items[0].Occurrences != 2 || page.Items[0].CameBack != 1 {
 		t.Fatalf("reopened page %+v", page)
 	}
 	if len(notes) != 3 || !strings.HasPrefix(notes[0], "problem.opened") || !strings.HasPrefix(notes[1], "problem.resolved") {
@@ -199,10 +198,11 @@ func TestLogSnapshotScrubsAndExplainPromptIsClean(t *testing.T) {
 		}
 		return out
 	}
-	var prompt string
-	model := fakeLLM{reply: "Try again", seen: &prompt}
-	s, c := newTestService(t, Options{Logs: logs, LLM: func() LLM { return model }})
-	s.HandleEvent(ctx, envelope(t, events.EventIndexerServiceOutage, at, events.IndexerServiceOutagePayload{IndexerID: "idx-1", IndexerName: "Example Indexer", Error: "timeout"}))
+	redactor := func() func(string) string {
+		return func(v string) string { return strings.ReplaceAll(v, "s3cretvalue", "[secret]") }
+	}
+	s, c := newTestService(t, Options{Logs: logs, Redactor: redactor})
+	s.HandleEvent(ctx, envelope(t, events.EventIndexerServiceOutage, at, events.IndexerServiceOutagePayload{IndexerID: "idx-1", IndexerName: "Example Indexer", Error: "timeout s3cretvalue"}))
 	page, _ := s.List(ctx, Query{})
 	id := page.Items[0].ID
 	if err := s.snapshot(ctx, snapshotJob{problemID: id, seq: 1, at: c.t, correlate: []string{"Example Indexer"}}); err != nil {
@@ -212,11 +212,11 @@ func TestLogSnapshotScrubsAndExplainPromptIsClean(t *testing.T) {
 	if len(p.Timeline[0].Logs) != 1 || strings.Contains(p.Timeline[0].Logs[0].Msg, "abc123") || p.Timeline[0].Logs[0].Attrs["apikey"] == "abc123" {
 		t.Fatalf("stored logs %+v", p.Timeline[0].Logs)
 	}
-	text, err := s.Explain(ctx, id)
-	if err != nil || text != "Try again" {
-		t.Fatalf("explain %q %v", text, err)
+	prompt, err := s.AskPrompt(ctx, id)
+	if err != nil || !strings.Contains(prompt, "P-1") {
+		t.Fatalf("ask %q %v", prompt, err)
 	}
-	for _, leak := range []string{"abc123", "idx.example", "203.0.113.9", "Example Indexer"} {
+	for _, leak := range []string{"abc123", "idx.example", "203.0.113.9", "Example Indexer", "s3cretvalue"} {
 		if strings.Contains(prompt, leak) {
 			t.Fatalf("prompt leaks %q:\n%s", leak, prompt)
 		}
@@ -233,21 +233,10 @@ func TestLogSnapshotScrubsAndExplainPromptIsClean(t *testing.T) {
 		rc, _ := f.Open()
 		raw, _ := io.ReadAll(rc)
 		rc.Close()
-		if bytes.Contains(raw, []byte("abc123")) || bytes.Contains(raw, []byte("203.0.113.9")) {
+		if bytes.Contains(raw, []byte("abc123")) || bytes.Contains(raw, []byte("203.0.113.9")) || bytes.Contains(raw, []byte("s3cretvalue")) {
 			t.Fatalf("%s leaks a secret:\n%s", f.Name, raw)
 		}
 	}
-}
-
-type fakeLLM struct {
-	reply string
-	seen  *string
-}
-
-func (f fakeLLM) Enabled() bool { return true }
-func (f fakeLLM) Chat(_ context.Context, msgs []llm.Message, _ bool) (string, error) {
-	*f.seen = msgs[len(msgs)-1].Content
-	return f.reply, nil
 }
 
 func TestHTTPRoutes(t *testing.T) {
@@ -256,7 +245,7 @@ func TestHTTPRoutes(t *testing.T) {
 	s.HandleEvent(ctx, envelope(t, events.EventSystemBackupFailed, c.t, events.SystemBackupFailedPayload{Kind: "scheduled", Error: "disk full"}))
 	mux := http.NewServeMux()
 	for _, p := range []string{"GET /api/problems", "GET /api/problems/summary", "GET /api/problems/{id}", "POST /api/problems/{id}/resolve",
-		"POST /api/problems/{id}/explain", "POST /api/problems/{id}/actions/{action}", "GET /api/problems/{id}/bundle"} {
+		"POST /api/problems/{id}/ask", "POST /api/problems/{id}/actions/{action}", "GET /api/problems/{id}/bundle"} {
 		mux.Handle(p, s)
 	}
 	do := func(method, path string) *httptest.ResponseRecorder {
@@ -276,8 +265,11 @@ func TestHTTPRoutes(t *testing.T) {
 	if rec := do("POST", strings.TrimPrefix(p.Fixes[0].Href, "/ether")); rec.Code != http.StatusAccepted {
 		t.Fatalf("action %d %s", rec.Code, rec.Body)
 	}
-	if rec := do("POST", "/api/problems/"+id+"/explain"); rec.Code != http.StatusConflict {
-		t.Fatalf("explain without a model %d", rec.Code)
+	if rec := do("POST", "/api/problems/"+id+"/ask"); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"prompt"`) {
+		t.Fatalf("ask %d %s", rec.Code, rec.Body)
+	}
+	if rec := do("GET", "/api/problems?q=P-1"); rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &page) != nil || len(page.Items) != 1 || page.Items[0].Ref != "P-1" {
+		t.Fatalf("search by ref %d %s", rec.Code, rec.Body)
 	}
 	if rec := do("GET", "/api/problems/"+id+"/bundle"); rec.Code != 200 || rec.Header().Get("Content-Type") != "application/zip" {
 		t.Fatalf("bundle %d", rec.Code)
@@ -354,5 +346,61 @@ func TestRecordOwnerSavesTheRecordingAsAProblem(t *testing.T) {
 	}
 	if page, _ := s.List(ctx, Query{Status: StatusOpen}); len(page.Items) != 1 {
 		t.Fatalf("list = %+v", page.Items)
+	}
+}
+
+func TestFailedPlayFiledUnderCauseAndRelated(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestService(t, Options{})
+	s.HandleEvent(ctx, envelope(t, events.EventIndexerBudgetExhausted, c.t, events.IndexerBudgetExhaustedPayload{IndexerID: "idx-1", IndexerName: "Example Indexer", Metric: "hits", Limit: 100}))
+	play := failed("tv-1", "Arrival", "101")
+	play.ReasonCode, play.Reason, play.PlayID = "indexer_budget_exhausted", "Example Indexer reached its daily search limit", "play-9"
+	s.HandleEvent(ctx, envelope(t, events.EventPlaybackSessionFailed, c.t.Add(time.Minute), play))
+	rejected := failed("tv-2", "Arrival", "101")
+	rejected.ReasonCode, rejected.Reason = "no_matching_version", "None of the versions matched this title"
+	s.HandleEvent(ctx, envelope(t, events.EventPlaybackSessionFailed, c.t.Add(2*time.Minute), rejected))
+
+	page, _ := s.List(ctx, Query{Type: TypeIndexerBudget})
+	if len(page.Items) != 1 || page.Items[0].Affected.Plays != 1 || page.Items[0].Affected.Viewers != 1 {
+		t.Fatalf("budget problem should list the turned-away Play: %+v", page.Items)
+	}
+	if page, _ = s.List(ctx, Query{Type: TypeReleasesRejected}); len(page.Items) != 1 || page.Items[0].Subject.Name != "Arrival" {
+		t.Fatalf("rejected versions problem: %+v", page.Items)
+	}
+	device, _ := s.List(ctx, Query{Type: TypePlaybackFailed})
+	p, err := s.Get(ctx, device.Items[0].ID)
+	if err != nil || len(p.Related) == 0 || p.Error == "" {
+		t.Fatalf("related %+v error %q %v", p.Related, p.Error, err)
+	}
+}
+
+func TestServerErrorsOpenOnlyAfterRepeats(t *testing.T) {
+	ctx := context.Background()
+	var lines []LogLine
+	logs := func(from, to time.Time, limit int, keep func(LogLine) bool) []LogLine {
+		var out []LogLine
+		for _, l := range lines {
+			if !l.At.Before(from) && !l.At.After(to) && keep(l) {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	s, c := newTestService(t, Options{Logs: logs})
+	line := func(i int, msg string) LogLine {
+		return LogLine{At: c.t.Add(time.Duration(i) * time.Second), Level: "ERROR", Msg: msg, Attrs: map[string]string{"component": "backups"}}
+	}
+	lines = append(lines, line(1, "upload 41 failed"), line(2, "upload 42 failed"))
+	c.t = c.t.Add(time.Minute)
+	since := s.scanServerErrors(ctx, time.Time{})
+	if page, _ := s.List(ctx, Query{}); len(page.Items) != 0 {
+		t.Fatalf("two errors should not open a problem: %+v", page.Items)
+	}
+	lines = append(lines, line(70, "upload 43 failed"), LogLine{At: c.t.Add(71 * time.Second), Level: "ERROR", Msg: "unrelated", Attrs: map[string]string{"sessionId": "s1"}})
+	c.t = c.t.Add(2 * time.Minute)
+	s.scanServerErrors(ctx, since)
+	page, _ := s.List(ctx, Query{})
+	if len(page.Items) != 1 || page.Items[0].Type != TypeServerError {
+		t.Fatalf("third repeat should open one server problem: %+v", page.Items)
 	}
 }

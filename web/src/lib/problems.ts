@@ -16,6 +16,8 @@ export type ProblemStatus = "open" | "resolved" | "muted";
 
 export interface ProblemSummary {
   id: string;
+  /** Short reference shown in the console ("P-12"); never sent to players. */
+  ref?: string;
   type: string;
   severity: ProblemSeverity;
   status: ProblemStatus;
@@ -25,6 +27,8 @@ export interface ProblemSummary {
   subject: { kind: string; id: string; name: string };
   affected: { viewers: number; devices: number; plays: number };
   occurrences: number;
+  /** How often the problem came back after it was resolved. */
+  cameBack?: number;
   firstSeen: string;
   lastSeen: string;
   resolvedAt?: string;
@@ -72,6 +76,10 @@ export interface Problem extends ProblemSummary {
     titles: { key: string; title: string }[];
   };
   timeline: TimelineEntry[];
+  /** The latest technical error, as the source reported it. */
+  error?: string;
+  /** Other problems that touched the same titles or releases. */
+  related: ProblemSummary[];
 }
 
 export interface ProblemList {
@@ -110,8 +118,8 @@ export const problemsApi = {
   resolve: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/resolve`, { method: "POST" }),
   reopen: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/reopen`, { method: "POST" }),
   mute: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/mute`, { method: "POST" }),
-  explain: (id: string) =>
-    apiFetch<{ text: string }>(`/problems/${enc(id)}/explain`, { method: "POST" }),
+  /** The scrubbed question Ask Ether starts a conversation with. */
+  ask: (id: string) => apiFetch<{ prompt: string }>(`/problems/${enc(id)}/ask`, { method: "POST" }),
   bundle: (id: string) => apiBlob(`${API_BASE}/problems/${enc(id)}/bundle`),
   /** An "action" fix: its href is the owner API path that performs it. */
   runFix: (fix: ProblemFix) =>
@@ -126,6 +134,7 @@ export function normalizeProblem(p: Problem): Problem {
     alreadyDone: p.alreadyDone ?? [],
     fixes: p.fixes ?? [],
     timeline: p.timeline ?? [],
+    related: p.related ?? [],
     affected: p.affected ?? { viewers: 0, devices: 0, plays: 0 },
     affectedDetail: {
       viewers: detail.viewers ?? [],

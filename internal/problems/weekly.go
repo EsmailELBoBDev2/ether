@@ -10,9 +10,13 @@ import (
 
 // SlowStart is how long a Play may take to show a picture before it counts
 // as a slow start; two in SlowStartWindow on one device open a problem.
+// GaveUpAfter is how long a viewer must have waited for a picture before
+// leaving for the Play to count as a slow start rather than a change of
+// mind; one such Play is enough.
 const (
 	SlowStart       = 15 * time.Second
 	SlowStartWindow = time.Hour
+	GaveUpAfter     = 20 * time.Second
 )
 
 // ObserveStart reports how long a Play took to show its first picture.
@@ -33,6 +37,32 @@ func (s *Service) ObserveStart(ctx context.Context, device Ref, viewer *Ref, tit
 		Device: &device, Viewer: viewer, Title: title, Play: true, Count: n,
 		Text:   fmt.Sprintf("%s took %s seconds to start %s", device.Name, secs, titleName(title)),
 		Detail: map[string]string{"startSeconds": secs}, Facts: map[string]string{"seconds": secs}})
+}
+
+// ObserveGaveUp reports a Play the viewer left after waiting at least
+// GaveUpAfter without a picture. It lands on the device's slow-start
+// problem. playID links the timeline step to the Play in History.
+func (s *Service) ObserveGaveUp(ctx context.Context, device Ref, viewer *Ref, title *TitleRef, waited time.Duration, at time.Time, playID string) {
+	if s == nil || waited < GaveUpAfter || device.ID == "" {
+		return
+	}
+	if device.Name == "" {
+		device.Name = "A device"
+	}
+	who := "A viewer"
+	if viewer != nil && viewer.Name != "" {
+		who = viewer.Name
+	}
+	secs := fmt.Sprintf("%d", int(waited.Seconds()+0.5))
+	detail := map[string]string{"waitedSeconds": secs}
+	if playID != "" {
+		detail["playId"] = playID
+	}
+	s.Report(ctx, Occurrence{Type: TypePlaybackSlowStart, Subject: Subject{Kind: "device", ID: device.ID, Name: device.Name}, At: at,
+		Device: &device, Viewer: viewer, Title: title, Play: true, GaveUp: true,
+		Text:      fmt.Sprintf("%s gave up waiting for %s on %s after %s seconds", who, titleName(title), device.Name, secs),
+		Detail:    detail,
+		Correlate: []string{playID}})
 }
 
 // WeeklySection renders "Problems this week" for the weekly report: the

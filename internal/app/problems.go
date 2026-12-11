@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -45,14 +46,11 @@ func (a *App) problemsService() *problems.Service {
 			Bus:       a.eventBus,
 			LocalNode: self,
 			Logs:      a.problemLogs,
-			LLM: func() problems.LLM {
-				if a.llm == nil {
+			Redactor: func() func(string) string {
+				if a.cfg == nil {
 					return nil
 				}
-				if c := a.llm.Client(); c != nil {
-					return c
-				}
-				return nil
+				return diagnostics.TextRedactor(supportSecrets(a.cfg.Read()))
 			},
 			Notify:    a.notifyProblem,
 			Changed:   a.problemsChanged,
@@ -88,12 +86,44 @@ func (a *App) wireProblems() {
 	}
 }
 
-// observeProblemStart reports how long a finished Play took to start.
+// observeProblemStart reports how long a finished Play took to start, and
+// Plays the viewer gave up on before the picture came up.
 func (a *App) observeProblemStart(ev playback.Event) {
 	p := ev.Session
-	if ev.Kind != "stop" || p == nil || p.Experience == nil || !p.Experience.Pictured || p.Experience.StartTime < problems.SlowStart {
+	if p == nil || p.Experience == nil {
 		return
 	}
+	if ev.Kind == "attempt" && ev.Error == playback.AppStoppedWaiting && p.Experience.AttemptMS != nil {
+		waited := time.Duration(*p.Experience.AttemptMS) * time.Millisecond
+		if waited < problems.GaveUpAfter {
+			return
+		}
+		device, viewer, title := problemPlayRefs(p)
+		at, playID := ev.At, p.ID
+		if at.IsZero() {
+			at = time.Now()
+		}
+		a.background.start(func(ctx context.Context) {
+			a.problemsService().ObserveGaveUp(ctx, device, viewer, title, waited, at, playID)
+		})
+		return
+	}
+	if ev.Kind != "stop" || !p.Experience.Pictured || p.Experience.StartTime < problems.SlowStart {
+		return
+	}
+	device, viewer, title := problemPlayRefs(p)
+	took, at := p.Experience.StartTime, ev.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	// The detector writes to the database; keep that off the playback path.
+	a.background.start(func(ctx context.Context) {
+		a.problemsService().ObserveStart(ctx, device, viewer, title, took, at)
+	})
+}
+
+// problemPlayRefs names a Play's device, viewer and title for Problems.
+func problemPlayRefs(p *core.PlaySession) (problems.Ref, *problems.Ref, *problems.TitleRef) {
 	device := problems.Ref{ID: cmp.Or(p.Client.ClientID, p.ClientID), Name: cmp.Or(p.Client.Device, p.Client.Product, p.Client.Platform)}
 	var viewer *problems.Ref
 	if p.UserID != 0 {
@@ -103,14 +133,7 @@ func (a *App) observeProblemStart(ev playback.Event) {
 	if p.Key != 0 {
 		title = &problems.TitleRef{Key: p.Key.String(), Title: p.TitleName}
 	}
-	took, at := p.Experience.StartTime, ev.At
-	if at.IsZero() {
-		at = time.Now()
-	}
-	// The detector writes to the database; keep that off the playback path.
-	a.background.start(func(ctx context.Context) {
-		a.problemsService().ObserveStart(ctx, device, viewer, title, took, at)
-	})
+	return device, viewer, title
 }
 
 func (a *App) problemLogs(from, to time.Time, limit int, keep func(problems.LogLine) bool) []problems.LogLine {

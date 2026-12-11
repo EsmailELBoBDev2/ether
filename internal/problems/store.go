@@ -57,6 +57,21 @@ CREATE TABLE problem_mutes (
 	store.Register("problems", 2, `
 CREATE TABLE problem_playback_attempts (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE INDEX problem_playback_attempts_at ON problem_playback_attempts(at);`)
+	// ref numbers problems for the console ("P-12"); came_back counts how
+	// often a resolved problem recurred; problem_scopes indexes the titles
+	// and releases a problem touched, for related problems.
+	store.Register("problems", 3, `
+ALTER TABLE problems ADD COLUMN ref INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE problems ADD COLUMN came_back INTEGER NOT NULL DEFAULT 0;
+UPDATE problems SET ref = r.n FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY first_seen, id) AS n FROM problems) AS r WHERE r.id = problems.id;
+CREATE UNIQUE INDEX problems_ref ON problems(ref);
+CREATE TABLE problem_scopes (
+	scope TEXT NOT NULL,
+	problem_id TEXT NOT NULL,
+	PRIMARY KEY (scope, problem_id)
+);
+CREATE INDEX problem_scopes_problem ON problem_scopes(problem_id);
+`)
 }
 
 // ErrNotFound is returned for an unknown problem id.
@@ -65,6 +80,8 @@ var ErrNotFound = errors.New("problem not found")
 // record is one stored problem.
 type record struct {
 	ID          string
+	Ref         int64
+	CameBack    int
 	Type        string
 	Subject     Subject
 	Severity    string
@@ -85,12 +102,14 @@ type stored struct {
 	Viewers []Ref      `json:"viewers,omitempty"`
 	Devices []Ref      `json:"devices,omitempty"`
 	Titles  []TitleRef `json:"titles,omitempty"`
-	Plays   int        `json:"plays,omitempty"`
+	// Releases are the release ids the problem touched (capped).
+	Releases []string `json:"releases,omitempty"`
+	Plays    int      `json:"plays,omitempty"`
 }
 
 func (r *record) summary() Summary {
 	out := Summary{
-		ID: r.ID, Type: r.Type, Severity: r.Severity, Status: r.Status, Headline: r.Headline,
+		ID: r.ID, Ref: refLabel(r.Ref), CameBack: r.CameBack, Type: r.Type, Severity: r.Severity, Status: r.Status, Headline: r.Headline,
 		Subject: r.Subject, Occurrences: r.Occurrences, FirstSeen: r.FirstSeen.UTC(), LastSeen: r.LastSeen.UTC(),
 		Affected: Affected{Viewers: len(r.Affected.Viewers), Devices: len(r.Affected.Devices), Plays: r.Affected.Plays},
 	}
@@ -103,7 +122,7 @@ func (r *record) summary() Summary {
 	return out
 }
 
-const recordColumns = `id,type,subject_kind,subject_id,subject_name,severity,status,headline,occurrences,first_seen,last_seen,resolved_at,resolved_by,affected,facts,log_lines`
+const recordColumns = `id,ref,came_back,type,subject_kind,subject_id,subject_name,severity,status,headline,occurrences,first_seen,last_seen,resolved_at,resolved_by,affected,facts,log_lines`
 
 type scanner interface{ Scan(...any) error }
 
@@ -111,7 +130,7 @@ func scanRecord(row scanner) (*record, error) {
 	var r record
 	var first, last, resolved int64
 	var affected, facts string
-	if err := row.Scan(&r.ID, &r.Type, &r.Subject.Kind, &r.Subject.ID, &r.Subject.Name, &r.Severity, &r.Status, &r.Headline,
+	if err := row.Scan(&r.ID, &r.Ref, &r.CameBack, &r.Type, &r.Subject.Kind, &r.Subject.ID, &r.Subject.Name, &r.Severity, &r.Status, &r.Headline,
 		&r.Occurrences, &first, &last, &resolved, &r.ResolvedBy, &affected, &facts, &r.LogLines); err != nil {
 		return nil, err
 	}
@@ -138,8 +157,9 @@ func (s *Service) get(ctx context.Context, q interface {
 }
 
 // latest returns the newest problem for type and subject that is open, or
-// was resolved automatically within Window (a flapping problem reopens).
-func (s *Service) latest(ctx context.Context, tx *sql.Tx, typ, subjectID string, now time.Time) (*record, error) {
+// was resolved, however long ago: a problem that comes back reopens and
+// counts the return. Muted problems are never recorded into.
+func (s *Service) latest(ctx context.Context, tx *sql.Tx, typ, subjectID string) (*record, error) {
 	r, err := scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? ORDER BY last_seen DESC LIMIT 1`, typ, subjectID, StatusOpen))
 	if err == nil {
 		return r, nil
@@ -147,19 +167,25 @@ func (s *Service) latest(ctx context.Context, tx *sql.Tx, typ, subjectID string,
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	r, err = scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? AND resolved_by<>'owner' AND resolved_at>=? ORDER BY last_seen DESC LIMIT 1`,
-		typ, subjectID, StatusResolved, now.Add(-Window).UnixMilli()))
+	r, err = scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? ORDER BY last_seen DESC LIMIT 1`,
+		typ, subjectID, StatusResolved))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	return r, err
 }
 
+// insert stores a new problem under the next short reference. Two cluster
+// nodes may race for the same number; the unique index refuses the second
+// and Report retries it.
 func (s *Service) insert(ctx context.Context, tx *sql.Tx, r *record) error {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(ref),0)+1 FROM problems`).Scan(&r.Ref); err != nil {
+		return err
+	}
 	affected, _ := json.Marshal(r.Affected)
 	facts, _ := json.Marshal(r.Facts)
-	_, err := tx.ExecContext(ctx, `INSERT INTO problems(`+recordColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		r.ID, r.Type, r.Subject.Kind, r.Subject.ID, r.Subject.Name, r.Severity, r.Status, r.Headline, r.Occurrences,
+	_, err := tx.ExecContext(ctx, `INSERT INTO problems(`+recordColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.Ref, r.CameBack, r.Type, r.Subject.Kind, r.Subject.ID, r.Subject.Name, r.Severity, r.Status, r.Headline, r.Occurrences,
 		r.FirstSeen.UnixMilli(), r.LastSeen.UnixMilli(), unixMilli(r.ResolvedAt), r.ResolvedBy, string(affected), string(facts), r.LogLines)
 	return err
 }
@@ -169,8 +195,8 @@ func (s *Service) update(ctx context.Context, tx interface {
 }, r *record) error {
 	affected, _ := json.Marshal(r.Affected)
 	facts, _ := json.Marshal(r.Facts)
-	_, err := tx.ExecContext(ctx, `UPDATE problems SET subject_name=?,severity=?,status=?,headline=?,occurrences=?,last_seen=?,resolved_at=?,resolved_by=?,affected=?,facts=?,log_lines=? WHERE id=?`,
-		r.Subject.Name, r.Severity, r.Status, r.Headline, r.Occurrences, r.LastSeen.UnixMilli(), unixMilli(r.ResolvedAt), r.ResolvedBy,
+	_, err := tx.ExecContext(ctx, `UPDATE problems SET came_back=?,subject_name=?,severity=?,status=?,headline=?,occurrences=?,last_seen=?,resolved_at=?,resolved_by=?,affected=?,facts=?,log_lines=? WHERE id=?`,
+		r.CameBack, r.Subject.Name, r.Severity, r.Status, r.Headline, r.Occurrences, r.LastSeen.UnixMilli(), unixMilli(r.ResolvedAt), r.ResolvedBy,
 		string(affected), string(facts), r.LogLines, r.ID)
 	return err
 }
@@ -242,6 +268,49 @@ func (s *Service) timeline(ctx context.Context, problemID string) ([]TimelineEnt
 	return out, rows.Err()
 }
 
+// maxRelated caps the related problems shown in the drawer.
+const maxRelated = 10
+
+// related lists other problems that share a title or release scope with
+// id, newest first. Both lookups use the scope index.
+func (s *Service) related(ctx context.Context, id string) ([]Summary, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT b.problem_id FROM problem_scopes a JOIN problem_scopes b ON b.scope=a.scope AND b.problem_id<>a.problem_id WHERE a.problem_id=? LIMIT 200`, id)
+	if err != nil {
+		return nil, err
+	}
+	var ids []any
+	for rows.Next() {
+		var other string
+		if err := rows.Scan(&other); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, other)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := []Summary{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	found, err := s.db.QueryContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE id IN (`+marks+`) ORDER BY last_seen DESC, id DESC LIMIT ?`, append(ids, maxRelated)...)
+	if err != nil {
+		return nil, err
+	}
+	defer found.Close()
+	for found.Next() {
+		r, err := scanRecord(found)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r.summary())
+	}
+	return out, found.Err()
+}
+
 // Query filters the list.
 type Query struct {
 	Status string
@@ -277,7 +346,10 @@ func (s *Service) List(ctx context.Context, q Query) (Page, error) {
 		where = append(where, "type=?")
 		args = append(args, t)
 	}
-	if text := strings.ToLower(strings.TrimSpace(q.Q)); text != "" {
+	if ref, ok := ParseRef(q.Q); ok {
+		where = append(where, "ref=?")
+		args = append(args, ref)
+	} else if text := strings.ToLower(strings.TrimSpace(q.Q)); text != "" {
 		like := "%" + escapeLike(text) + "%"
 		where = append(where, `(LOWER(headline) LIKE ? ESCAPE '\' OR LOWER(subject_name) LIKE ? ESCAPE '\' OR LOWER(type) LIKE ? ESCAPE '\')`)
 		args = append(args, like, like, like)
@@ -369,10 +441,7 @@ func (s *Service) prune(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM problem_playback_attempts WHERE at<?`, cutoff); err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM problem_timeline WHERE problem_id IN (SELECT id FROM problems WHERE status<>? AND last_seen<?)`, StatusOpen, cutoff); err != nil {
-		return err
-	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM problems WHERE status<>? AND last_seen<?`, StatusOpen, cutoff); err != nil {
+	if err := s.dropResolvedBefore(ctx, cutoff); err != nil {
 		return err
 	}
 	var n int
@@ -387,11 +456,51 @@ func (s *Service) prune(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM problem_timeline WHERE problem_id IN (SELECT id FROM problems WHERE status<>? AND last_seen<?)`, StatusOpen, edge); err != nil {
-		return err
+	return s.dropResolvedBefore(ctx, edge)
+}
+
+// dropResolvedBefore deletes problems that are not open and were last seen
+// before cutoff, with their timelines and scopes.
+func (s *Service) dropResolvedBefore(ctx context.Context, cutoff int64) error {
+	for _, table := range []string{"problem_timeline", "problem_scopes"} {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE problem_id IN (SELECT id FROM problems WHERE status<>? AND last_seen<?)`, StatusOpen, cutoff); err != nil {
+			return err
+		}
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM problems WHERE status<>? AND last_seen<?`, StatusOpen, edge)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM problems WHERE status<>? AND last_seen<?`, StatusOpen, cutoff)
 	return err
+}
+
+// refLabel is the console's short reference for a problem number.
+func refLabel(n int64) string {
+	if n <= 0 {
+		return ""
+	}
+	return "P-" + strconv.FormatInt(n, 10)
+}
+
+// ParseRef reads a short reference ("P-12", "p12") typed into search.
+func ParseRef(s string) (int64, bool) {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 || (s[0] != 'P' && s[0] != 'p') {
+		return 0, false
+	}
+	s = strings.TrimPrefix(s[1:], "-")
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 || strings.HasPrefix(s, "+") {
+		return 0, false
+	}
+	return n, true
+}
+
+// uniqueViolation reports a duplicate key on insert (two nodes took the
+// same reference at once).
+func uniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique") || strings.Contains(msg, "duplicate key")
 }
 
 func newID() string {

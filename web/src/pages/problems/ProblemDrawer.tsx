@@ -8,13 +8,16 @@ import {
   Sparkles,
   Wrench,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { useApp } from "../../app-context";
+import { CopyButton } from "../../components/CopyButton";
 import { Drawer } from "../../components/Drawer";
+import { askEther } from "../../components/agent/ask";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { StatusDot } from "../../components/status";
 import { t, tn } from "../../i18n";
-import { ApiError, api, errorMessage } from "../../lib/api";
+import { errorMessage } from "../../lib/api";
 import { formatDateTime, relativeTime } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
 import {
@@ -29,8 +32,8 @@ import {
   type Problem,
   type ProblemFix,
   type ProblemStatus,
+  type ProblemSummary,
 } from "../../lib/problems";
-import { languageModelReady } from "../settings/LanguageModel";
 import { ProblemTimeline } from "./ProblemTimeline";
 
 export function statusVariant(status: ProblemStatus): "warning" | "success" | "secondary" {
@@ -44,19 +47,6 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
       {children}
     </section>
   );
-}
-
-/** Whether "Explain this" can run: a language model is set up. Never calls the model. */
-function useLanguageModelReady(enabled: boolean) {
-  const ready = useAsync(async () => {
-    if (!enabled) return false;
-    try {
-      return languageModelReady((await api.getConfig()).llm);
-    } catch {
-      return false;
-    }
-  }, [enabled]);
-  return ready.data === true;
 }
 
 function saveBlob(blob: Blob, name: string) {
@@ -73,15 +63,20 @@ export function ProblemDrawer({
   id,
   onClose,
   onChanged,
+  onOpenProblem,
   canChange,
 }: {
   id: string | null;
   onClose: () => void;
   /** Runs after Resolve, Reopen, Mute or a fix changed the problem. */
   onChanged: () => void;
-  /** The owner (not a read-only admin) may resolve, mute and explain. */
+  /** Opens a related problem in this drawer. */
+  onOpenProblem: (id: string) => void;
+  /** The owner (not a read-only admin) may resolve and mute. */
   canChange: boolean;
 }) {
+  // Ask Ether is the owner's agent; admins don't have it.
+  const owner = !useApp().boot.admins;
   const problem = useAsync(
     (signal) => (id ? problemsApi.get(id, signal) : Promise.resolve(null)),
     [id],
@@ -90,12 +85,7 @@ export function ProblemDrawer({
     if (id) void problem.reload();
   });
   const p = problem.data && problem.data.id === id ? problem.data : null;
-  const llmConfigured = useLanguageModelReady(Boolean(id) && canChange);
-  const [aiUnavailable, setAiUnavailable] = useState(false);
-  const llmReady = llmConfigured && !aiUnavailable;
   const [busy, setBusy] = useState("");
-  const [explanation, setExplanation] = useState("");
-  useEffect(() => setExplanation(""), [id]);
 
   const run = async (key: string, task: () => Promise<unknown>, done: string) => {
     setBusy(key);
@@ -126,18 +116,13 @@ export function ProblemDrawer({
     await run("mute", () => problemsApi.mute(target.id), t("Muted"));
   };
 
-  const explain = async (target: Problem) => {
-    setBusy("explain");
+  const ask = async (target: Problem) => {
+    setBusy("ask");
     try {
-      const r = await problemsApi.explain(target.id);
-      setExplanation(r.text);
+      const r = await problemsApi.ask(target.id);
+      askEther(r.prompt);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
-        setAiUnavailable(true);
-        toast.error(t("No language model is set up"));
-      } else {
-        toast.error(t("Couldn't explain this problem"), { description: errorMessage(e) });
-      }
+      toast.error(t("Couldn't open Ask Ether"), { description: errorMessage(e) });
     } finally {
       setBusy("");
     }
@@ -256,6 +241,7 @@ export function ProblemDrawer({
       ) : (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-fg-muted">
+            {p.ref ? <span className="font-mono text-xs text-fg-subtle">{p.ref}</span> : null}
             <Badge variant={statusVariant(p.status)}>
               <StatusDot level={severityLevel(p.severity)} className="size-2" />
               {STATUS_LABEL[p.status] ?? p.status}
@@ -267,6 +253,9 @@ export function ProblemDrawer({
               {t("Last happened {when}", { when: relativeTime(p.lastSeen) })}
             </span>
             <span>{tn(p.occurrences, "{count} time", "{count} times")}</span>
+            {p.cameBack ? (
+              <span>{tn(p.cameBack, "Came back {count} time", "Came back {count} times")}</span>
+            ) : null}
             {p.resolvedAt ? (
               <span title={formatDateTime(p.resolvedAt)}>
                 {t("Resolved {when}", { when: relativeTime(p.resolvedAt) })}
@@ -278,25 +267,29 @@ export function ProblemDrawer({
             <p className="text-pretty text-sm text-fg">
               {problemText(p.summaryKey, p.summaryParams, p.summary)}
             </p>
-            {explanation ? (
-              <div
-                aria-label={t("Explanation")}
-                className="whitespace-pre-line rounded-lg border border-border bg-bg-subtle px-3.5 py-3 text-sm text-fg"
-              >
-                {explanation}
-              </div>
-            ) : llmReady ? (
+            {owner ? (
               <Button
                 variant="outline"
                 size="sm"
-                disabled={busy === "explain"}
-                onClick={() => void explain(p)}
+                disabled={busy === "ask"}
+                onClick={() => void ask(p)}
               >
-                <Sparkles size={14} />
-                {busy === "explain" ? t("Explaining…") : t("Explain this")}
+                <Sparkles size={14} /> {t("Ask Ether")}
               </Button>
             ) : null}
           </Block>
+
+          {p.error ? (
+            <Block title={t("The error")}>
+              <pre
+                aria-label={t("The error")}
+                className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-bg-subtle px-3.5 py-3 font-mono text-xs text-fg"
+              >
+                {p.error}
+              </pre>
+              <CopyButton value={p.error} label={t("Copy the error")} />
+            </Block>
+          ) : null}
 
           <Affected problem={p} />
 
@@ -320,6 +313,8 @@ export function ProblemDrawer({
               </div>
             </Block>
           ) : null}
+
+          <Related problems={p.related} onOpen={onOpenProblem} />
 
           <Block title={t("Timeline")}>
             <ProblemTimeline entries={p.timeline} />
@@ -363,6 +358,39 @@ function Affected({ problem }: { problem: Problem }) {
           </div>
         ) : null}
       </dl>
+    </Block>
+  );
+}
+
+/** Other problems that touched the same titles or releases. */
+function Related({
+  problems,
+  onOpen,
+}: {
+  problems: ProblemSummary[];
+  onOpen: (id: string) => void;
+}) {
+  if (!problems.length) return null;
+  return (
+    <Block title={t("Related problems")}>
+      <ul className="divide-y divide-border-subtle rounded-lg border border-border">
+        {problems.map((r) => (
+          <li key={r.id}>
+            <button
+              type="button"
+              onClick={() => onOpen(r.id)}
+              className="flex w-full items-center gap-3 px-3.5 py-2 text-left text-sm transition-colors hover:bg-bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <StatusDot level={severityLevel(r.severity)} />
+              {r.ref ? (
+                <span className="shrink-0 font-mono text-xs text-fg-subtle">{r.ref}</span>
+              ) : null}
+              <span className="min-w-0 flex-1 truncate text-fg">{problemHeadline(r)}</span>
+              <Badge variant={statusVariant(r.status)}>{STATUS_LABEL[r.status] ?? r.status}</Badge>
+            </button>
+          </li>
+        ))}
+      </ul>
     </Block>
   );
 }

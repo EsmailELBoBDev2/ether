@@ -71,22 +71,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusAccepted, p)
-	case "/api/problems/{id}/explain":
-		text, err := s.Explain(ctx, id)
-		if errors.Is(err, ErrNoModel) {
-			writeError(w, http.StatusConflict, "Set up AI in Integrations to use Explain this.")
+	case "/api/problems/{id}/ask":
+		prompt, err := s.AskPrompt(ctx, id)
+		if s.fail(w, err) {
 			return
 		}
-		if errors.Is(err, ErrNotFound) {
-			writeError(w, http.StatusNotFound, "Problem not found")
-			return
-		}
-		if err != nil {
-			s.log.Warn("problems: explain failed", "err", err)
-			writeError(w, http.StatusBadGateway, "The AI couldn't answer right now. Try again in a moment.")
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"text": text})
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]string{"prompt": prompt})
 	case "/api/problems/{id}/bundle":
 		var buf bytes.Buffer
 		if s.fail(w, s.WriteBundle(ctx, id, &buf)) {
@@ -131,7 +122,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // writeError uses the console's error shape.
 func writeError(w http.ResponseWriter, status int, msg string) {
-	code := map[int]string{http.StatusBadRequest: "bad_request", http.StatusNotFound: "not_found", http.StatusConflict: "ai_unavailable", http.StatusBadGateway: "ai_failed"}[status]
+	code := map[int]string{http.StatusBadRequest: "bad_request", http.StatusNotFound: "not_found"}[status]
 	if code == "" {
 		code = "internal"
 	}

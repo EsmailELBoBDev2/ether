@@ -800,6 +800,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 	// every missing article undecided.
 	var pools []*pool
 	var firstErr error
+	var cooldown core.EarliestSourceCooldown
 	for _, p := range all {
 		if err := p.brk.accountCooldown(); err != nil {
 			cooldown.Add(err)
@@ -813,8 +814,15 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 		}
 		pools = append(pools, p)
 	}
+	paused := cooldown.Failure()
 	if len(pools) == 0 {
+		if paused != nil {
+			return paused
+		}
 		return fmt.Errorf("%w: %w", ErrNoProviders, firstErr)
+	}
+	if paused != nil && firstErr == nil {
+		firstErr = paused
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -863,7 +871,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 		return max(1, min(liveStatFanout, p.target()-1, n))
 	}
 	finalMiss := func(st *statPending) bool {
-		return !st.uncertain && !eligibleIn(st, pools)
+		return paused == nil && !st.uncertain && !eligibleIn(st, pools)
 	}
 	trace := core.StatTraceFrom(ctx)
 	if trace != nil {
@@ -1386,6 +1394,10 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 		if slices.Contains(known, p.key) {
 			answered++
 			missing++
+			continue
+		}
+		if err := p.brk.accountCooldown(); err != nil {
+			cooldown.Add(err)
 			continue
 		}
 		if err := p.brk.allow(); errors.Is(err, ErrProviderDisabled) {

@@ -2495,7 +2495,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 					}
 					demand := urgent || (mode == fetchMetadata && gateUrgent(ctx))
 					if attempt == 0 && demand && ra > 0 && ra <= maxDemandMediaPause &&
-						(payload.IsDirect() || f.e.svc.entryByID(payload.Provider) == nil) {
+						(payload.IsDirect() || f.e.svc == nil || f.e.svc.entryByID(payload.Provider) == nil) {
 						f.pauseMedia(payload.Provider, u, resp.StatusCode, ra)
 						jitter := time.Duration(uint64(start)%250) * time.Millisecond
 						if err := sleep(ctx, ra+jitter); err != nil {

@@ -637,7 +637,9 @@ func (d hwDetector) detectVAAPI(ctx context.Context, device string, c accelCandi
 			if quality != "QVBR" || bitrate != "VBR" {
 				recordRC(c.hevc, quality, bitrate)
 			}
-			if quality, bitrate := d.probeVAAPIRCModes(ctx, c.hevc, device, true); quality != "" {
+			if amdVAAPIMain10Unsafe(device) {
+				d.log.Info("Using software for 10-bit HEVC encoding on this AMD graphics processor", "device", device)
+			} else if quality, bitrate := d.probeVAAPIRCModes(ctx, c.hevc, device, true); quality != "" {
 				recordRC(vaapiMain10, quality, bitrate)
 				if !hw.NoGPUScale {
 					hw.VAAPIMain10Scale = d.testRun(ctx, vaapiRCProbeArgs(c.hevc, device, bitrate, true, true)) == nil

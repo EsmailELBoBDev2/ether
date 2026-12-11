@@ -3,6 +3,7 @@ package transcode
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -16,17 +17,7 @@ var sysfsDRM = "/sys/class/drm"
 // is unknown or not on Linux. VA-API runs on Intel and AMD alike, so the
 // backend name alone does not say whose hardware it is (#261).
 func GPUVendor(device string) string {
-	if device == "" {
-		return ""
-	}
-	if resolved, err := filepath.EvalSymlinks(device); err == nil {
-		device = resolved
-	}
-	b, err := os.ReadFile(filepath.Join(sysfsDRM, filepath.Base(device), "device", "vendor"))
-	if err != nil {
-		return ""
-	}
-	switch strings.ToLower(strings.TrimSpace(string(b))) {
+	switch strings.ToLower(drmDeviceAttribute(device, "vendor")) {
 	case "0x8086":
 		return "intel"
 	case "0x1002", "0x1022":
@@ -35,6 +26,31 @@ func GPUVendor(device string) string {
 		return "nvidia"
 	}
 	return ""
+}
+
+func drmDeviceAttribute(device, attribute string) string {
+	if device == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(device); err == nil {
+		device = resolved
+	}
+	b, err := os.ReadFile(filepath.Join(sysfsDRM, filepath.Base(device), "device", attribute))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// AMDGPU publishes VCN under hardware IP ID 12 (also named UVD).
+// Keep Main10 on the CPU on VCN 3 and when AMD sysfs lacks the version.
+// A brief encode probe can pass even on a host that wedges during playback.
+func amdVAAPIMain10Unsafe(device string) bool {
+	if GPUVendor(device) != "amd" {
+		return false
+	}
+	major, err := strconv.Atoi(drmDeviceAttribute(device, "ip_discovery/die/0/12/0/major"))
+	return err != nil || major <= 0 || major == 3
 }
 
 // amdVAAPIUHDHEVC describes the source load on the Radeon VCN decoder.

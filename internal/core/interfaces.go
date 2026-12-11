@@ -631,16 +631,17 @@ type State interface {
 
 // Playlists are user-created lists.
 type Playlist struct {
-	Key      RatingKey `json:"key"`
-	UserID   int64     `json:"userId"`
-	Title    string    `json:"title"`
-	Smart    bool      `json:"smart"`
-	SmartURI string    `json:"-"`
-	Audio    bool      `json:"-"` // derived from viewer-visible members
-	GUID     string    `json:"-"`
-	Summary  string    `json:"summary,omitempty"`
-	AddedAt  time.Time `json:"addedAt"`
-	ItemIDs  []int64   `json:"-"`
+	Key       RatingKey `json:"key"`
+	UserID    int64     `json:"userId"`
+	Title     string    `json:"title"`
+	TitleSort string    `json:"-"`
+	Smart     bool      `json:"smart"`
+	SmartURI  string    `json:"-"`
+	Audio     bool      `json:"-"` // derived from viewer-visible members
+	GUID      string    `json:"-"`
+	Summary   string    `json:"summary,omitempty"`
+	AddedAt   time.Time `json:"addedAt"`
+	ItemIDs   []int64   `json:"-"`
 	// ItemAddedAt is when each item was added (zero for entries older than the record).
 	ItemAddedAt []time.Time `json:"-"`
 	Items       []RatingKey `json:"items"`
@@ -649,9 +650,10 @@ type Playlist struct {
 
 // PlaylistEdit updates only explicitly supplied fields.
 type PlaylistEdit struct {
-	Title    *string
-	Summary  *string
-	SmartURI *string
+	Title     *string
+	TitleSort *string
+	Summary   *string
+	SmartURI  *string
 }
 type PlaylistEditor interface {
 	EditPlaylist(context.Context, int64, RatingKey, PlaylistEdit) (*Playlist, error)

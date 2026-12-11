@@ -261,7 +261,7 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 			if key == "" && *a.Smart != *b.Smart {
 				return *a.Smart
 			}
-			cmp = strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title))
+			cmp = strings.Compare(strings.ToLower(firstNonEmpty(a.TitleSort, a.Title)), strings.ToLower(firstNonEmpty(b.TitleSort, b.Title)))
 		}
 		if cmp == 0 {
 			return a.RatingKey < b.RatingKey

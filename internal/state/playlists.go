@@ -47,6 +47,10 @@ func init() {
  `)
 }
 
+func init() {
+	store.Register("state", 17, `ALTER TABLE state_playlists ADD COLUMN title_sort TEXT NOT NULL DEFAULT '';`)
+}
+
 func playlistID(key core.RatingKey) (int64, error) {
 	if key.Kind() != core.KindPlaylist {
 		return 0, fmt.Errorf("%v: not a playlist key", key)
@@ -164,7 +168,7 @@ func (s *State) List(ctx context.Context, userID int64) ([]core.Playlist, error)
 // ListHeaders returns the user's playlists without their items, in List's
 // order, for callers that do not read the items (row cards, title search).
 func (s *State) ListHeaders(ctx context.Context, userID int64) ([]core.Playlist, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, title, smart, updated_at, smart_uri, guid, summary, added_at FROM state_playlists WHERE user_id=? ORDER BY updated_at DESC, id DESC`, userID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, title, smart, updated_at, smart_uri, guid, summary, added_at, title_sort FROM state_playlists WHERE user_id=? ORDER BY updated_at DESC, id DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +178,7 @@ func (s *State) ListHeaders(ctx context.Context, userID int64) ([]core.Playlist,
 		var id, upd, added int64
 		var smart int
 		var p core.Playlist
-		if err := rows.Scan(&id, &p.Title, &smart, &upd, &p.SmartURI, &p.GUID, &p.Summary, &added); err != nil {
+		if err := rows.Scan(&id, &p.Title, &smart, &upd, &p.SmartURI, &p.GUID, &p.Summary, &added, &p.TitleSort); err != nil {
 			return nil, err
 		}
 		p.Key, p.UserID, p.Smart = core.PlaylistKey(id), userID, smart != 0
@@ -213,8 +217,8 @@ func loadPlaylistHeader(ctx context.Context, db playlistQuerier, userID, id int6
 	var p core.Playlist
 	var smart int
 	var upd, added int64
-	err := db.QueryRowContext(ctx, `SELECT title, smart, updated_at, smart_uri, guid, summary, added_at FROM state_playlists WHERE id=? AND user_id=?`, id, userID).
-		Scan(&p.Title, &smart, &upd, &p.SmartURI, &p.GUID, &p.Summary, &added)
+	err := db.QueryRowContext(ctx, `SELECT title, smart, updated_at, smart_uri, guid, summary, added_at, title_sort FROM state_playlists WHERE id=? AND user_id=?`, id, userID).
+		Scan(&p.Title, &smart, &upd, &p.SmartURI, &p.GUID, &p.Summary, &added, &p.TitleSort)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, core.ErrNotFound
 	}
@@ -256,7 +260,7 @@ func (s *State) GetPlaylistHeaders(ctx context.Context, userID int64, keys []cor
 		args := make([]any, 0, len(chunk)+1)
 		args = append(args, userID)
 		args = append(args, chunk...)
-		rows, err := s.db.QueryContext(ctx, `SELECT id, title, smart, updated_at, smart_uri, guid, summary, added_at FROM state_playlists WHERE user_id=? AND id IN (`+store.Placeholders(len(chunk))+`)`, args...)
+		rows, err := s.db.QueryContext(ctx, `SELECT id, title, smart, updated_at, smart_uri, guid, summary, added_at, title_sort FROM state_playlists WHERE user_id=? AND id IN (`+store.Placeholders(len(chunk))+`)`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -264,7 +268,7 @@ func (s *State) GetPlaylistHeaders(ctx context.Context, userID int64, keys []cor
 			var id, upd, added int64
 			var smart int
 			var p core.Playlist
-			if err := rows.Scan(&id, &p.Title, &smart, &upd, &p.SmartURI, &p.GUID, &p.Summary, &added); err != nil {
+			if err := rows.Scan(&id, &p.Title, &smart, &upd, &p.SmartURI, &p.GUID, &p.Summary, &added, &p.TitleSort); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -658,7 +662,7 @@ func (v playlistsView) EditPlaylist(ctx context.Context, userID int64, key core.
 		return nil, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE state_playlists SET title=COALESCE(?,title),summary=COALESCE(?,summary),smart_uri=COALESCE(?,smart_uri),updated_at=? WHERE id=? AND user_id=?`, edit.Title, edit.Summary, edit.SmartURI, v.s.now().UTC().UnixNano(), id, userID)
+	result, err := tx.ExecContext(ctx, `UPDATE state_playlists SET title=COALESCE(?,title),title_sort=COALESCE(?,title_sort),summary=COALESCE(?,summary),smart_uri=COALESCE(?,smart_uri),updated_at=? WHERE id=? AND user_id=?`, edit.Title, edit.TitleSort, edit.Summary, edit.SmartURI, v.s.now().UTC().UnixNano(), id, userID)
 	if err != nil {
 		return nil, err
 	}

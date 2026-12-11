@@ -542,6 +542,7 @@ func (s *Server) playlistMetadataOfType(ctx context.Context, pl *frontend.Playli
 		GUID:         "com.plexapp.agents.none://playlist-" + rk,
 		Type:         "playlist",
 		Title:        pl.Title,
+		TitleSort:    pl.TitleSort,
 		Summary:      pl.Summary,
 		Smart:        model.Ptr(pl.Smart),
 		PlaylistType: playlistType,
@@ -718,7 +719,7 @@ func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request) {
 	s.write(w, r, &model.MediaContainer{Size: 1, Metadata: []model.Metadata{md}})
 }
 
-// handlePlaylistEdit persists the user-facing playlist name and summary.
+// handlePlaylistEdit persists explicitly supplied playlist metadata.
 func (s *Server) handlePlaylistEdit(w http.ResponseWriter, r *http.Request) {
 	pl, ok := s.playlistFromParam(w, r)
 	if !ok {
@@ -729,7 +730,7 @@ func (s *Server) handlePlaylistEdit(w http.ResponseWriter, r *http.Request) {
 	for _, field := range []struct {
 		name   string
 		target **string
-	}{{"title", &edit.Title}, {"summary", &edit.Summary}} {
+	}{{"title", &edit.Title}, {"titleSort", &edit.TitleSort}, {"summary", &edit.Summary}} {
 		if q.Has(field.name + ".value") {
 			value := q.Get(field.name + ".value")
 			*field.target = &value
@@ -738,22 +739,20 @@ func (s *Server) handlePlaylistEdit(w http.ResponseWriter, r *http.Request) {
 			*field.target = &value
 		}
 	}
-	if edit.Title == nil && edit.Summary == nil {
+	if edit.Title == nil && edit.TitleSort == nil && edit.Summary == nil {
 		writeHTTPError(w, http.StatusBadRequest)
 		return
 	}
-	if edit.Title != nil || edit.Summary != nil {
-		store, ok := s.playlists().(frontend.PlaylistEditor)
-		if !ok {
-			writeHTTPError(w, http.StatusBadRequest)
-			return
-		}
-		var err error
-		pl, err = store.EditPlaylist(r.Context(), FromContext(r.Context()).User.ID, pl.Key, edit)
-		if err != nil {
-			s.writeErr(w, r, err)
-			return
-		}
+	store, ok := s.playlists().(frontend.PlaylistEditor)
+	if !ok {
+		writeHTTPError(w, http.StatusBadRequest)
+		return
+	}
+	var err error
+	pl, err = store.EditPlaylist(r.Context(), FromContext(r.Context()).User.ID, pl.Key, edit)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
 	}
 	s.write(w, r, &model.MediaContainer{Size: 1, Metadata: []model.Metadata{s.playlistMetadata(r.Context(), pl)}})
 }

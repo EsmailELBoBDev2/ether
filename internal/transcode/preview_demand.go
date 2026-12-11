@@ -106,10 +106,18 @@ func (t *Thumbnails) previewSlots(duration time.Duration, req core.TrickplayRequ
 }
 
 func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySource) {
-	if !previewSourceCurrent(ctx, src) || t.TrickplayFailed(src.ReleaseID, src.Request) {
+	if !previewSourceCurrent(ctx, src) {
 		return
 	}
 	toneMapped := keepsHDR(src.Info.Video())
+	if src.Request.EarlyFrame {
+		t.restorePreview(src.ReleaseID, toneMapped)
+		t.generateSeekSheet(ctx, src, toneMapped)
+		return
+	}
+	if t.TrickplayFailed(src.ReleaseID, src.Request) {
+		return
+	}
 	t.restorePreview(src.ReleaseID, toneMapped)
 	slots := t.previewSlots(src.Info.Duration, *src.Request)
 	changed := false
@@ -134,7 +142,7 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		// Publish the first coarse image independently. An indexed fine
 		// window can share a decoder from its first requested frame.
 		end := start + 1
-		if start > 0 || indexed && !src.Request.Coarse && !src.Request.EarlyFrame {
+		if start > 0 || indexed && !src.Request.Coarse {
 			end = min(start+previewBatch, len(slots))
 		}
 		var targets []time.Duration

@@ -96,8 +96,10 @@ func (i *instance) trickplayImage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// The catalog can be longer than the selected release. Reuse the
 		// release's last frame window for the advertised tail.
-		if ready && current.Count > 0 && sameTrickplayGrid(current, offer) {
+		if current.Count > 0 && sameTrickplayGrid(current, offer) {
 			body, err = tiles.TrickplaySheet(ctx, access, key, min(index, lastTrickplaySheet(current)))
+		} else if !ready && current.Count == 0 {
+			body, err = tiles.TrickplaySheet(ctx, access, key, index)
 		}
 		if err != nil || len(body) == 0 {
 			body, err = i.findroidFallbackSheet(r, access, key, title, offer)

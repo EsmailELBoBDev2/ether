@@ -450,7 +450,7 @@ func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 	}
 	if findroid {
 		if ins, ok := b.deps.Trickplay.(core.TrickplayInspector); ok {
-			return b.findroidSheet(ctx, a, item, release, info, index, interval, width, *request, ins)
+			return b.findroidSheet(ctx, a, item, release, info, index, interval, width, ins)
 		}
 	}
 	res, err := b.composeTrickplaySheet(release, info, interval, width, 0, index, nil)
@@ -462,23 +462,17 @@ func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 
 // Findroid 1.2 fetches sheets in order and publishes its bitmap list only
 // after the last request. A missing sheet shifts the rest of that list.
-func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, release string, info core.MediaInfo, index int, interval time.Duration, width int, request core.TrickplayRequest, ins core.TrickplayInspector) ([]byte, error) {
+func (b *Broker) findroidSheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, release string, info core.MediaInfo, index int, interval time.Duration, width int, ins core.TrickplayInspector) ([]byte, error) {
 	count := thumbnailCount(info.Duration, interval)
 	start := index * trickplayColumns * trickplayRows
 	if start >= count {
 		return nil, core.ErrNotFound
 	}
 	slots := min(trickplayColumns*trickplayRows, count-start)
-	snapshot, ok := ins.TrickplaySheetSnapshot(release, info.Duration, start, slots)
-	if !ok && index == 0 {
-		// Give the first picture a chance to arrive once, for the whole
-		// prefetch. Subsequent requests use the best picture already ready.
-		b.waitForFindroidFrame(ctx, release, info.Duration, request, ins)
-		current, _, _, _, currentOK := b.trickplayReady(ctx, a, item, nil)
-		if !currentOK || current != release {
-			return nil, core.ErrNotFound
-		}
-		snapshot, ok = ins.TrickplaySheetSnapshot(release, info.Duration, start, slots)
+	snapshot, ok := waitForFindroidSheet(ctx, ins, release, info.Duration, start, slots)
+	current, _, _, _, currentOK := b.trickplayReady(ctx, a, item, nil)
+	if !currentOK || current != release {
+		return nil, core.ErrNotFound
 	}
 	if !ok {
 		return nil, core.ErrNotAvailable
@@ -536,18 +530,19 @@ func darkTrickplayFallback(raw []byte) bool {
 	return true
 }
 
-func (b *Broker) waitForFindroidFrame(ctx context.Context, release string, duration time.Duration, request core.TrickplayRequest, ins core.TrickplayInspector) {
-	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+func waitForFindroidSheet(ctx context.Context, ins core.TrickplayInspector, release string, duration time.Duration, start, slots int) (core.TrickplaySheetSnapshot, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 	defer cancel()
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if _, ok := ins.TrickplayState(release, duration); ok || b.trickplayFailed(release, &request) {
-			return
+		snapshot, ok := ins.TrickplaySheetSnapshot(release, duration, start, slots)
+		if !snapshot.State.Generating || ok && !snapshot.Fallback {
+			return snapshot, ok
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return ins.TrickplaySheetSnapshot(release, duration, start, slots)
 		case <-tick.C:
 		}
 	}

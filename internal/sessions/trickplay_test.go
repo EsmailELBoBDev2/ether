@@ -57,7 +57,7 @@ func (p *pendingSheetTrickplay) TrickplayState(string, time.Duration) (core.Tric
 func (p *pendingSheetTrickplay) TrickplaySheetSnapshot(_ string, _ time.Duration, _, count int) (core.TrickplaySheetSnapshot, bool) {
 	p.reads++
 	if p.reads == 1 {
-		return core.TrickplaySheetSnapshot{}, false
+		return core.TrickplaySheetSnapshot{State: core.TrickplayState{Generating: true}}, false
 	}
 	cells := make([][]byte, count)
 	for index := range cells {
@@ -87,15 +87,15 @@ func TestFindroidColdSheetRespondsWithRequestedTile(t *testing.T) {
 		}},
 	}
 	access := frontend.SessionAccess{Viewer: viewer, Device: device, Protocol: "jellyfin"}
-	body, err := b.TrickplaySheet(t.Context(), access, key, 0)
+	body, err := b.TrickplaySheet(t.Context(), access, key, 12)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := jpeg.Decode(bytes.NewReader(body)); err != nil {
 		t.Fatal(err)
 	}
-	if len(provider.ensured) != 1 || *provider.ensured[0].Request != (core.TrickplayRequest{Slots: 10, EarlyFrame: true}) {
-		t.Fatalf("thumbnail generation should request only tile zero: %+v", provider.ensured)
+	if len(provider.ensured) != 1 || *provider.ensured[0].Request != (core.TrickplayRequest{Start: 20 * time.Minute, Slots: 10, EarlyFrame: true}) {
+		t.Fatalf("thumbnail generation should request only the requested far sheet: %+v", provider.ensured)
 	}
 }
 

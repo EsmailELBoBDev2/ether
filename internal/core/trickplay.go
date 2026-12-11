@@ -105,7 +105,7 @@ type TrickplayRequest struct {
 	Coarse     bool
 	Start      time.Duration
 	Slots      int
-	EarlyFrame bool // publish the first frame before batching the rest of the window
+	EarlyFrame bool // seek directly to missing cells for an interactive sheet
 }
 
 // TrickplayDemand distinguishes live capability advertisement from readiness.

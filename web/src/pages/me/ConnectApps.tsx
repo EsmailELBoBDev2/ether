@@ -227,7 +227,6 @@ function ConnectAppsSession({
         onClose={() => setConnection(undefined)}
         title={t("Connection created")}
         description={connection ? appName(connection.surface) : undefined}
-        closeLabel={t("Close")}
         size="lg"
         footer={<Button onClick={() => setConnection(undefined)}>{t("Done")}</Button>}
       >

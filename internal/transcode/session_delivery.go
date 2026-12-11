@@ -809,7 +809,7 @@ func (s *Session) indexedMKVSeekAheadLocked(n int) bool {
 		return false
 	}
 	next := r.next()
-	if n <= next+1 || s.segStart(n)-s.segStart(next) <= 4*time.Second {
+	if n <= next+1 || s.segStart(n)-s.segStart(next) <= 4*time.Second || s.inflight[n] == 0 || !s.fetchWaitsLocked(n) {
 		return false
 	}
 	for older := range s.inflight {

@@ -2805,7 +2805,38 @@ func (b *Broker) admitWithClientCap(ps *core.PlaySession, req *frontend.PlanRequ
 			originalChoice = &d
 		}
 	}
-	return dec, originalChoice, nil
+	return b.preferHLSForSlowSource(ps, *req, dec, admit), originalChoice, nil
+}
+
+func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanRequest, dec core.Decision, admit func(*core.PlaySession, *frontend.PlanRequest) (core.Decision, error)) core.Decision {
+	if dec.Kind != core.DecisionDirectPlay || req.Protocol != "vela" || req.Channel != "" ||
+		!req.Intent.Options.DirectStream || req.Caps.NoVideoTranscode || b.videoOff(req.Caps) ||
+		(req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding) || b.deps.Transcoder == nil {
+		return dec
+	}
+	budget, ok := b.deps.Playback.(interface {
+		SourceRateBudget(*core.PlaySession) (int, int)
+	})
+	if !ok {
+		return dec
+	}
+	sourceKbps, outputKbps := budget.SourceRateBudget(ps)
+	if outputKbps <= 0 {
+		return dec
+	}
+	segmented := req
+	segmented.Intent.Options.DirectPlay = false
+	segmented.Intent.Options.DirectStream = false
+	segmented.Intent.Options.MaxBitrateKbps = stricterLimit(segmented.Intent.Options.MaxBitrateKbps, outputKbps)
+	encoded, encodeErr := admit(ps, &segmented)
+	if encodeErr != nil || !encoded.EncodesVideo(ps.Info) ||
+		segmented.Intent.Options.SubtitleStream != req.Intent.Options.SubtitleStream {
+		return dec
+	}
+	if b.deps.Logger != nil {
+		b.deps.Logger.Info("starting HLS after slow source reads", "session", ps.ID, "source_kbps", sourceKbps, "output_cap_kbps", outputKbps)
+	}
+	return encoded
 }
 
 // clientCapLifted is req without the client's own streaming cap (bitrate and

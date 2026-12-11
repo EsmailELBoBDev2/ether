@@ -91,6 +91,23 @@ func capBroker(t *testing.T, ownerKbps int) (*Broker, *capTranscoder) {
 	return capBrokerWithMedia(t, capUHD, ownerKbps, false)
 }
 
+type slowSourcePlayback struct{ *sourceTrackPlayback }
+
+func (slowSourcePlayback) SourceRateBudget(*core.PlaySession) (int, int) { return 48_000, 12_000 }
+
+func TestVelaPlansHLSWhenSourceDeliveryIsSlow(t *testing.T) {
+	b, tc := capBroker(t, 0)
+	b.deps.Playback = slowSourcePlayback{b.deps.Playback.(*sourceTrackPlayback)}
+	plan, err := b.Plan(t.Context(), capRequest(0, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.HLS || !plan.Decision.EncodesVideo(plan.Media) ||
+		plan.Decision.BitrateKbps <= 0 || plan.Decision.BitrateKbps > 12_000 || tc.starts != 0 {
+		t.Fatalf("wanted capped HLS plan without starting an encoder, got %+v", plan.Decision)
+	}
+}
+
 // capRequest is what the Vela frontend sends for client.maxBitrate (bits/s)
 // with maxWidth/maxHeight.
 func capRequest(maxBitrate, maxWidth, maxHeight int) frontend.PlanRequest {

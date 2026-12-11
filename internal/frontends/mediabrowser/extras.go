@@ -123,6 +123,25 @@ func (i *instance) extraItem(r *http.Request, parent frontend.ItemDetail, clip f
 }
 
 func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
+	if id := r.PathValue("id"); i.protocol == "jellyfin" && frontend.IsCatchUpGUID(id) {
+		viewer, _, err := i.viewer(r)
+		if err != nil || viewer == nil {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		item, err := lib.CatchUpItem(r.Context(), viewer, id)
+		if err != nil || item.Type != frontend.TypeEpisode {
+			http.NotFound(w, r)
+			return
+		}
+		jsonReply(w, i.queryResult([]any{}, 0, 0))
+		return
+	}
 	detail, ok := i.authorizedItem(w, r)
 	if !ok {
 		return

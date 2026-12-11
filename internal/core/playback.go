@@ -454,6 +454,9 @@ func IsPlaybackDelivery(ctx context.Context) bool {
 	return ctx.Value(playbackDeliveryKey{}) == true
 }
 
+// AppStoppedWaiting describes a Play that ended before the app got a picture.
+const AppStoppedWaiting = "The app stopped waiting"
+
 // PlayExperience measures what the viewer saw (additive).
 type PlayExperience struct {
 	// AttemptMS records the elapsed request time for a failed pre-session attempt.

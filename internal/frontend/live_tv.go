@@ -281,6 +281,10 @@ func RegisterLiveTVHelpers(
 
 // DiagnoseLiveTV classifies a Live TV tune or guide error.
 func DiagnoseLiveTV(stage string, err error, languages ...string) LiveTVTuneDiagnosis {
+	var archive *CatchUpError
+	if errors.As(err, &archive) {
+		return LiveTVTuneDiagnosis{Code: archive.Code, Stage: stage, Message: archive.Error()}
+	}
 	if code, _, message := PlaybackSourceProblem(err, languages...); code == PlaybackCapacityCode {
 		return LiveTVTuneDiagnosis{Code: code, Stage: stage, Message: message}
 	}

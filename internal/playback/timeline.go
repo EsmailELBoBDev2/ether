@@ -28,7 +28,7 @@ type TimelineEvent struct {
 
 // AppStoppedWaiting is the owner reason for a Play the app cancelled
 // before the picture came up.
-const AppStoppedWaiting = "The app stopped waiting"
+const AppStoppedWaiting = core.AppStoppedWaiting
 
 // OwnerError formats err as an owner-facing failure cause for stats, console
 // drawers, and notifications, scrubbed through logredact.String. Viewer-facing

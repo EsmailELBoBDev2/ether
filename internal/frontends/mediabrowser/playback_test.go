@@ -396,8 +396,9 @@ func TestPlaybackQueryPassesSelectionsAndVerifiedPeer(t *testing.T) {
 func TestVersionSelectionDelegatesToBroker(t *testing.T) {
 	viewer := &frontend.Viewer{ID: 1}
 	var version string
+	var keepVersion bool
 	broker := frontendtest.Sessions{PlanFunc: func(_ context.Context, r frontend.PlanRequest) (frontend.PlayPlan, error) {
-		version = r.Version
+		version, keepVersion = r.Version, r.Intent.KeepVersion
 		return frontend.PlayPlan{Estimated: true}, nil
 	}}
 	ident := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }}
@@ -409,7 +410,7 @@ func TestVersionSelectionDelegatesToBroker(t *testing.T) {
 	r := httptest.NewRequest("POST", "/Items/"+ids.RatingKeyGUID(5)+"/PlaybackInfo?MediaSourceId=variant-1", strings.NewReader(`{"IsPlayback":false}`))
 	r.Header.Set("X-Emby-Token", "grant")
 	inst.Handler().ServeHTTP(w, r)
-	if w.Code != 200 || version != "variant-1" {
+	if w.Code != 200 || version != "variant-1" || !keepVersion {
 		t.Fatal(w.Code, version, w.Body.String())
 	}
 }

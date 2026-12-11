@@ -17,6 +17,23 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
+func TestPlaybackFloorSparseAppleProfile(t *testing.T) {
+	for _, product := range []string{"Swiftfin", "Infuse-Direct", "VidHub", "Cedar", "Zaply", "Rex"} {
+		t.Run(product, func(t *testing.T) {
+			declared := core.ClientCaps{Protocol: "jellyfin", Product: product, DeviceName: "Apple TV",
+				Profiles: &core.ClientCapabilityProfiles{Transcoding: []core.ClientTranscodeProfile{{MediaType: "video", VideoCodecs: []string{"h264"}}}}}
+			got := playbackFloor(declared, nil)
+			if !got.HDR10 || !got.DolbyVision || !got.SupportsVideo("hevc") || !got.SupportsContainer("mkv") {
+				t.Fatalf("conversion-only profile replaced file capabilities: %+v", got)
+			}
+			declared.ExplicitNoHDR = true
+			if got := playbackFloor(declared, nil); got.HDR10 || got.DolbyVision {
+				t.Fatalf("explicit range refusal lost: %+v", got)
+			}
+		})
+	}
+}
+
 func TestSurfaceCapabilitiesApplyQuirksAndOwnerRules(t *testing.T) {
 	a := setupTestApp(t, true)
 	if err := a.cfg.Update(func(c *config.Config) error {

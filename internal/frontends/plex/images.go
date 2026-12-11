@@ -228,6 +228,10 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 		}
 		pluginTitle = title
 	}
+	if tag, ok := strings.CutPrefix(stamp, artworkChoicePrefix); ok && (element == "thumb" || element == "art") {
+		s.serveArtworkChoice(w, r, key, element, tag)
+		return
+	}
 	if reader, ok := s.getHost().Artwork.(frontend.OwnerArtworkReader); ok {
 		kind := ""
 		switch element {

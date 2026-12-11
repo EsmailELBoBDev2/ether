@@ -516,6 +516,7 @@ type Host struct {
 	// Nil answers the request without refreshing.
 	TitleRefresh TitleRefresher
 	TitleMatch   TitleMatcher
+	TitleEditor  OwnerTitleEditor
 	LazyStreams  LazyStreams
 	LANStreams   LANLazyStreams
 	// KindStreams opens byte-addressable media and lists playable leaves for

@@ -914,6 +914,7 @@ export interface RawField {
   description?: string;
   kind?: string;
   type?: string;
+  secret?: boolean;
   placeholder?: string;
   wide?: boolean;
   min?: number;
@@ -977,12 +978,12 @@ export function toFieldDef(
   const label = raw.label ?? raw.title ?? humanizeKey(key);
   const help = raw.hint ?? raw.help ?? raw.description;
   const kind =
-    (raw.type === "secret" ? "secret" : raw.kind) ??
-    (raw.type === "boolean"
+    (raw.secret || raw.type === "secret" || raw.type === "password" ? "secret" : raw.kind) ??
+    (raw.type === "boolean" || raw.type === "switch"
       ? "bool"
       : raw.type === "number" || raw.type === "integer"
         ? "number"
-        : raw.enum
+        : raw.enum || raw.options?.length
           ? "select"
           : "text");
 

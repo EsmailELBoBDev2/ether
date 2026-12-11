@@ -17,14 +17,13 @@ import {
   ViewerGrantsPicker,
 } from "../PermissionSheet";
 import { RuntimeLimitsEditor } from "../RuntimeLimitsEditor";
-import { usePluginOptions } from "../options";
+import { loadPluginStaticOptions, usePluginOptions } from "../options";
 import { AddonSettings } from "./AddonSettings";
 import { settingsQuarantineReason } from "./health";
 import {
   buildGrantItems,
   mapApiFieldErrors,
   schemaToFieldGroups,
-  selectFieldsNeedingOptions,
   type PluginDetail,
   type PluginGrants,
 } from "../types";
@@ -70,23 +69,7 @@ export function PluginSetup({
       setDraft(res.settings ?? {});
       const sch = res.schema ?? {};
       setSchema(sch);
-      const fields = selectFieldsNeedingOptions(sch);
-      const entries = await Promise.all(
-        fields.map(async (field) => {
-          try {
-            const r = await apiFetch<{
-              options: { value: string; label: string; hint?: string }[];
-            }>(
-              `/plugins/${encodeURIComponent(id)}/options/${encodeURIComponent(field)}?locale=${encodeURIComponent(locale)}`,
-              { method: "POST" },
-            );
-            return [field, r.options ?? []] as const;
-          } catch {
-            return [field, []] as const;
-          }
-        }),
-      );
-      setOptions(Object.fromEntries(entries));
+      setOptions(await loadPluginStaticOptions(id, sch, locale));
     } catch {
       // A plugin that cannot answer keeps an empty form.
     } finally {

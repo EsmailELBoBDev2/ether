@@ -450,7 +450,7 @@ export interface PluginSetup {
   steps: SetupStep[];
   blockers: string[];
   settings: Record<string, unknown>;
-  schema: unknown;
+  schema: Record<string, unknown> | null;
   kinds: MediaKind[];
   libraries: Library[];
 }

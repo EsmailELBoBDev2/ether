@@ -3,102 +3,15 @@ import { CheckCircle2, CircleAlert, CircleDashed, SkipForward } from "lucide-rea
 import { useEffect, useState } from "react";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
+import { useViewers } from "../../components/pickers";
 import { t } from "../../i18n";
+import { useLocale } from "../../i18n/react";
 import { errorMessage } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
+import { loadPluginStaticOptions, usePluginOptions } from "../plugins/options";
+import { schemaToFieldGroups } from "../plugins/types";
+import { SchemaField, type FieldDef } from "../settings/SchemaForm";
 import { librariesApi, type PluginSetup, type SetupStep } from "./api";
-
-interface SchemaField {
-  key: string;
-  label?: string;
-  type?: string;
-  secret?: boolean;
-  options?: { value: string; label: string }[];
-  help?: string;
-}
-
-/** Flatten a settings schema (groups of fields) into key → field. */
-function schemaFields(schema: unknown): Map<string, SchemaField> {
-  const out = new Map<string, SchemaField>();
-  const walk = (v: unknown) => {
-    if (Array.isArray(v)) {
-      v.forEach(walk);
-    } else if (v && typeof v === "object") {
-      const o = v as Record<string, unknown>;
-      if (typeof o.key === "string") out.set(o.key, o as unknown as SchemaField);
-      Object.values(o).forEach(walk);
-    }
-  };
-  walk(schema);
-  return out;
-}
-
-function FieldInput({
-  field,
-  value,
-  error,
-  onChange,
-}: {
-  field: SchemaField;
-  value: unknown;
-  error?: string;
-  onChange: (v: unknown) => void;
-}) {
-  const label = field.label || field.key;
-  const common = { "aria-label": label };
-  let input;
-  if (field.type === "boolean" || field.type === "switch") {
-    input = (
-      <input
-        type="checkbox"
-        checked={Boolean(value)}
-        onChange={(e) => onChange(e.target.checked)}
-        {...common}
-      />
-    );
-  } else if (field.options?.length) {
-    input = (
-      <select value={String(value ?? "")} onChange={(e) => onChange(e.target.value)} {...common}>
-        <option value="" />
-        {field.options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-    );
-  } else if (field.type === "number" || field.type === "integer") {
-    input = (
-      <input
-        type="number"
-        value={value === undefined || value === null ? "" : Number(value)}
-        onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value))}
-        {...common}
-      />
-    );
-  } else {
-    input = (
-      <input
-        type={field.secret || field.type === "password" ? "password" : "text"}
-        value={value === undefined || value === null ? "" : String(value)}
-        onChange={(e) => onChange(e.target.value)}
-        {...common}
-      />
-    );
-  }
-  return (
-    <label className="library-field">
-      <span>{label}</span>
-      {input}
-      {field.help ? <small>{field.help}</small> : null}
-      {error ? (
-        <small role="alert" className="library-field-error">
-          {error}
-        </small>
-      ) : null}
-    </label>
-  );
-}
 
 function StepIcon({ step }: { step: SetupStep }) {
   if (step.status === "ok") return <CheckCircle2 size={16} aria-hidden />;
@@ -135,7 +48,6 @@ function SetupSteps({
   reload: () => void;
   onClose: () => void;
 }) {
-  const fields = schemaFields(data.schema);
   const firstOpen = data.steps.findIndex((s) => s.status !== "ok" && s.status !== "skipped");
   const [active, setActive] = useState(firstOpen === -1 ? 0 : firstOpen);
   const [values, setValues] = useState<Record<string, unknown>>(data.settings);
@@ -144,6 +56,23 @@ function SetupSteps({
   const [details, setDetails] = useState<Record<string, string>>({});
   useEffect(() => setValues(data.settings), [data.settings]);
   const step: SetupStep | undefined = data.steps[active];
+  const schema = data.schema ?? {};
+  const { viewers } = useViewers();
+  const searchOptions = usePluginOptions(data.pluginId);
+  const { locale } = useLocale();
+  const { data: options } = useAsync(
+    (signal) => loadPluginStaticOptions(data.pluginId, schema, locale, signal),
+    [data.pluginId, data.schema, locale],
+  );
+  const fields = new Map<string, FieldDef>();
+  function collect(field: FieldDef) {
+    fields.set(field.key, field);
+    if (field.kind === "group") field.fields.forEach(collect);
+  }
+  for (const group of schemaToFieldGroups(schema, values, options ?? {}, viewers)) {
+    group.fields.forEach(collect);
+  }
+  const stepFields = step?.fields ?? [];
   const stepDetail = step ? (details[step.key] ?? step.detail) : "";
 
   if (!data.steps.length) {
@@ -156,7 +85,7 @@ function SetupSteps({
     setDetails((prev) => ({ ...prev, [step.key]: "" }));
     try {
       const picked: Record<string, unknown> = {};
-      for (const k of step.fields) if (k in values) picked[k] = values[k];
+      for (const k of stepFields) if (k in values) picked[k] = values[k];
       const saved = await librariesApi.saveSetupSettings(data.pluginId, {
         ...data.settings,
         ...picked,
@@ -227,23 +156,27 @@ function SetupSteps({
         <section aria-label={step.label}>
           <h3>{step.label}</h3>
           {step.hint ? <p className="text-sm text-fg-muted">{step.hint}</p> : null}
-          <div className="mt-3 flex flex-col gap-3">
-            {step.fields.map((key) => {
-              const field = fields.get(key) ?? { key };
-              return (
-                <FieldInput
-                  key={key}
-                  field={field}
-                  value={values[key]}
-                  error={fieldErrors[key]}
-                  onChange={(v) => setValues((prev) => ({ ...prev, [key]: v }))}
-                />
-              );
-            })}
-            {step.fields.length === 0 ? (
-              <p className="text-sm text-fg-muted">{t("Nothing to fill in for this step.")}</p>
-            ) : null}
-          </div>
+          {stepFields.length ? (
+            <div className="mt-3 divide-y divide-border rounded-xl border border-border bg-surface">
+              {stepFields.map((key) => {
+                const field = fields.get(key) ?? { key, label: key, kind: "text" };
+                return (
+                  <SchemaField
+                    key={key}
+                    def={field}
+                    path={`settings.${key}`}
+                    errors={fieldErrors}
+                    searchOptions={searchOptions}
+                    value={values[key]}
+                    error={fieldErrors[key]}
+                    onChange={(v) => setValues((prev) => ({ ...prev, [key]: v }))}
+                  />
+                );
+              })}
+            </div>
+          ) : (
+            <p className="mt-3 text-sm text-fg-muted">{t("Nothing to fill in for this step.")}</p>
+          )}
           {stepDetail ? (
             <p role="status" className="mt-3 text-sm">
               {stepDetail}

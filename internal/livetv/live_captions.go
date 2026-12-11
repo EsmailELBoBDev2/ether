@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -86,13 +87,49 @@ func serveLiveCaptionMaster(w http.ResponseWriter, r *http.Request, ss *session,
 	if offset := query.Get("offset"); offset != "" {
 		child.Set("offset", offset)
 	}
+	codecAttribute := captionVariantCodecAttribute(tl)
 	media := withAuth(prefix+"index.m3u8?"+child.Encode(), ss.streamGrant)
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodHead {
 		fmt.Fprintf(w, "#EXTM3U\n#EXT-X-VERSION:7\n"+
 			"#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID=\"cc\",NAME=\"CC1\",INSTREAM-ID=\"CC1\",DEFAULT=NO,AUTOSELECT=YES\n"+
-			"#EXT-X-STREAM-INF:BANDWIDTH=%d,CLOSED-CAPTIONS=\"cc\"\n%s\n", bandwidth, media)
+			"#EXT-X-STREAM-INF:BANDWIDTH=%d%s,CLOSED-CAPTIONS=\"cc\"\n%s\n", bandwidth, codecAttribute, media)
 	}
 	return true
+}
+
+// Media3 uses the variant's codecs to prepare declared caption tracks before
+// it reads the media. Read the actual fMP4 init so an encoded variant describes
+// the output rather than the provider's input codecs.
+func captionVariantCodecAttribute(tl *ownedTimeline) string {
+	_, tracks, ok := tl.dashInit("")
+	if !ok {
+		return ""
+	}
+	var video, audio string
+	for _, track := range tracks {
+		if track.Codec == "" || strings.ContainsAny(track.Codec, "\",\r\n") {
+			return ""
+		}
+		switch track.Kind {
+		case "video":
+			if video != "" {
+				return ""
+			}
+			video = track.Codec
+		case "audio":
+			if audio != "" {
+				return ""
+			}
+			audio = track.Codec
+		}
+	}
+	if video == "" {
+		return ""
+	}
+	if audio != "" {
+		video += "," + audio
+	}
+	return `,CODECS="` + video + `"`
 }

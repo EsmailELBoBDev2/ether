@@ -186,8 +186,9 @@ func mediaBps(info core.MediaInfo, size int64) float64 {
 	return 0
 }
 
-// SourceRateBudget exposes a delivery budget only for an opened source with
-// recent throughput measurements below the actual selected file's bitrate.
+// SourceRateBudget uses recent delivery measurements when available. For an
+// unmeasured remote UHD source, use a conservative startup budget only at
+// remux-class bitrates. This bounds client delivery, not the encoder's input.
 func (m *Manager) SourceRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps int) {
 	if ps == nil || ps.Resolution == nil || ps.Info.Video() == nil || ps.Info.Estimated {
 		return 0, 0
@@ -196,13 +197,27 @@ func (m *Manager) SourceRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps
 	if release.Protocol != core.ProtocolUsenet && release.Protocol != core.ProtocolTorrent && release.Protocol != core.ProtocolHTTP {
 		return 0, 0
 	}
-	measured, ok := m.deps.Resolver.(interface{ RecentPlaybackSourceRate(core.Release) float64 })
-	if !ok {
+	need := mediaBps(ps.Info, ps.Info.Size)
+	// Container metadata can report a stream bitrate instead of the whole
+	// file's rate. The client needs all the bytes when playing a copy.
+	if ps.Info.Duration > 0 {
+		need = max(need, float64(ps.Info.Size)/ps.Info.Duration.Seconds())
+	}
+	var rate float64
+	if measured, ok := m.deps.Resolver.(interface{ RecentPlaybackSourceRate(core.Release) float64 }); ok {
+		rate = measured.RecentPlaybackSourceRate(release)
+	}
+	if rate <= 0 {
+		const highRateUHDKbps = 80_000
+		const coldOutputCapKbps = 30_000
+		sourceKbps = int(need * 8 / 1000)
+		video := ps.Info.Video()
+		if (video.Width >= 3800 || video.Height >= 2000) && sourceKbps >= highRateUHDKbps {
+			return sourceKbps, coldOutputCapKbps
+		}
 		return 0, 0
 	}
-	need := mediaBps(ps.Info, ps.Info.Size)
-	rate := measured.RecentPlaybackSourceRate(release)
-	if rate <= 0 || rate >= need {
+	if rate >= need {
 		return 0, 0
 	}
 	// Leave room for segmented output peaks. A lower output rate cannot fix

@@ -2805,11 +2805,15 @@ func (b *Broker) admitWithClientCap(ps *core.PlaySession, req *frontend.PlanRequ
 			originalChoice = &d
 		}
 	}
-	return b.preferHLSForSlowSource(ps, *req, dec, admit), originalChoice, nil
+	selected := b.preferHLSForSlowSource(ps, *req, dec, admit)
+	if originalChoice == nil && dec.Kind == core.DecisionDirectPlay && selected.Kind != dec.Kind {
+		originalChoice = &dec
+	}
+	return selected, originalChoice, nil
 }
 
 func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanRequest, dec core.Decision, admit func(*core.PlaySession, *frontend.PlanRequest) (core.Decision, error)) core.Decision {
-	if dec.Kind != core.DecisionDirectPlay || req.Protocol != "vela" || req.Channel != "" ||
+	if (dec.Kind != core.DecisionDirectPlay && !dec.VideoCopy) || req.Protocol != "vela" || req.Channel != "" ||
 		!req.Intent.Options.DirectStream || req.Caps.NoVideoTranscode || b.videoOff(req.Caps) ||
 		(req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding) || b.deps.Transcoder == nil {
 		return dec
@@ -2834,7 +2838,7 @@ func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanR
 		return dec
 	}
 	if b.deps.Logger != nil {
-		b.deps.Logger.Info("starting HLS after slow source reads", "session", ps.ID, "source_kbps", sourceKbps, "output_cap_kbps", outputKbps)
+		b.deps.Logger.Info("starting HLS with a source delivery budget", "session", ps.ID, "source_kbps", sourceKbps, "output_cap_kbps", outputKbps)
 	}
 	return encoded
 }

@@ -393,20 +393,11 @@ describe("Server › Plugins (WS10a)", () => {
     await waitFor(() => expect(refreshed).toBe(true));
 
     // Real kind filters (no fake webhook/folder/composite filters).
-    const kindGroup = screen.getByRole("group", { name: "Filter by kind" });
+    fireEvent.click(screen.getByRole("button", { name: "Kind" }));
     expect(
-      within(kindGroup)
-        .getAllByRole("button")
-        .map((b) => b.textContent),
-    ).toEqual([
-      "All kinds",
-      "Source",
-      "Integration",
-      "Notification",
-      "Live TV",
-      "Extension",
-      "Content",
-    ]);
+      (await screen.findAllByRole("menuitemcheckbox")).map((b) => b.textContent),
+    ).toEqual(["Source", "Integration", "Notification", "Live TV", "Extension", "Content"]);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 
     // Search filter
     const searchInput = screen.getByLabelText("Search catalogue");

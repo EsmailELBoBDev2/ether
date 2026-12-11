@@ -15,6 +15,7 @@ import { RefreshCw, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Drawer } from "../components/Drawer";
+import { ToolbarMultiPicker } from "../components/ToolbarPicker";
 import { ErrorPanel, LoadingRows } from "../components/feedback";
 import { getLocale, t, tn } from "../i18n";
 import { api } from "../lib/api";
@@ -63,7 +64,8 @@ export default function AuditLog() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const query = params.get("q")?.trim() ?? "";
-  const [category, setCategory] = useState("");
+  const [categories, setCategories] = useState<string[]>([]);
+  const category = categories.join(",");
   const [page, setPage] = useState<AuditLogPage | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -101,12 +103,9 @@ export default function AuditLog() {
     }
   };
 
-  const total = page?.categories.reduce((sum, c) => sum + c.count, 0) ?? 0;
-  const filters = [{ category: "", count: total }, ...(page?.categories ?? [])];
-
   return (
     <section aria-label={t("Audit log")} className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center gap-2">
         <ListNavProvider
           value={{
             pathname,
@@ -122,25 +121,30 @@ export default function AuditLog() {
             clearLabel={t("Clear search")}
           />
         </ListNavProvider>
-        <div className="ms-auto flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("Categories")}>
-            {filters.map((c) => (
-              <Button
-                key={c.category || "all"}
-                size="sm"
-                variant={category === c.category ? "secondary" : "ghost"}
-                aria-pressed={category === c.category}
-                onClick={() => setCategory(c.category)}
-              >
-                {c.category ? categoryLabel(c.category) : t("All")}
-                <span className="ml-1 tabular-nums text-fg-subtle">
+        <div className="ms-auto flex shrink-0 items-center gap-2">
+          <ToolbarMultiPicker
+            label={t("Category")}
+            value={categories}
+            onChange={setCategories}
+            options={(page?.categories ?? []).map((c) => ({
+              value: c.category,
+              label: categoryLabel(c.category),
+              meta: (
+                <span className="tabular-nums text-xs text-fg-subtle">
                   {c.count.toLocaleString(getLocale())}
                 </span>
-              </Button>
-            ))}
-          </div>
-          <Button variant="outline" size="sm" onClick={() => void load()}>
-            <RefreshCw size={14} /> {t("Reload")}
+              ),
+            }))}
+          />
+          <Button
+            variant="outline"
+            size="icon"
+            className="size-8"
+            aria-label={t("Reload")}
+            title={t("Reload")}
+            onClick={() => void load()}
+          >
+            <RefreshCw size={14} />
           </Button>
         </div>
       </div>

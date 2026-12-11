@@ -1194,8 +1194,8 @@ func settledOpenFailure(err error) bool {
 // errors stay text only, so release-level sentinels (ErrNotFound and the
 // like) cannot change how the failure is reported to the client.
 func settledCooldownCandidate(err error) bool {
-	return !core.SourceRetryAt(err).IsZero() || errors.Is(err, core.ErrNotCached) ||
-		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrWrongContent)
+	return !core.SourceRetryAt(err).IsZero() || errors.Is(err, core.ErrReleaseRejected) ||
+		errors.Is(err, core.ErrWrongContent) || errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrArticleCorrupt)
 }
 
 func releasesFailed(n int, lastErr error, allUncached bool) error {

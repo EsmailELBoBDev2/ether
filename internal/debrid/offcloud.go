@@ -83,7 +83,8 @@ type ocFile struct {
 // answer, or a classified error when the answer is an error object.
 func (p *offcloud) do(ctx context.Context, r apiRequest, body any) (_ json.RawMessage, retErr error) {
 	defer scrubProviderError(&retErr, p.key)
-	r.pace = p.api
+	var retryDelay time.Duration
+	r.pace, r.retryDelay = p.api, &retryDelay
 	if r.query == nil {
 		r.query = url.Values{}
 	}
@@ -128,7 +129,11 @@ func (p *offcloud) do(ctx context.Context, r apiRequest, body any) (_ json.RawMe
 		msg = e.NotAvailable
 	}
 	logProviderResponse(ctx, p.key, status, "", msg)
-	return nil, ocClassify(status, e)
+	err = ocClassify(status, e)
+	if errors.Is(err, ErrRateLimited) {
+		p.api.pauseRefusal(retryDelay)
+	}
+	return nil, err
 }
 
 // ocClassify maps Offcloud errors. Only NOAUTH and the not_available values

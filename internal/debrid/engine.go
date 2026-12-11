@@ -33,6 +33,7 @@ import (
 // requests span runs of blocks whose length grows from one block (fast
 // first byte) towards ChunkBytes.
 const (
+	maxIdleFiles        = 32
 	defaultBlockSize    = 512 << 10 // cache unit and first-request size
 	defaultMaxRunBytes  = 8 << 20   // config.Debrid.ChunkBytes default
 	freshRunBlocks      = 8         // first request at a new position: 4 MiB of 512 KiB blocks
@@ -611,8 +612,12 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 	if p.Target != nil && p.Path != "" && (!fileIdentityMatches(File{Path: p.Path}, p.Target) || !chosenFileMatchesTarget(p.Path, p.Target)) {
 		return nil, fmt.Errorf("debrid: payload file %q does not match target episode: %w", p.Path, core.ErrReleaseRejected)
 	}
-	if err := e.checkMediaPause(p.Provider, p.URL); err != nil {
-		return nil, err
+	if e.svc != nil && p.Provider != "" {
+		if account := e.svc.entryByID(p.Provider); account != nil && account.api != nil {
+			if err := account.api.cooldown(); err != nil {
+				return nil, fmt.Errorf("%w: %w: %w", err, core.ErrSourceUnavailable, ErrRateLimited)
+			}
+		}
 	}
 	if !e.svc.reusePlayTrial(ctx, p, false) {
 		return nil, ErrGone
@@ -644,6 +649,9 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 		e.kickLeases()
 	}
 	if _, _, err := f.link(ctx, false); err != nil {
+		f.mu.Lock()
+		f.discardWhenIdle = true
+		f.mu.Unlock()
 		e.releaseFile(f)
 		return nil, err
 	}
@@ -667,7 +675,7 @@ func (e *Engine) releaseFile(f *remoteFile) {
 		// closed stamp onto the revived file nor dodge it.
 		f.mu.Lock()
 		f.closed = true // stream close ends background hunts before trim cancels f.ctx
-		discard = !f.mediaPause.until.IsZero() && e.now().Before(f.mediaPause.until)
+		discard = f.discardWhenIdle || e.now().Before(f.mediaPause.until)
 		if discard && !replaced {
 			delete(e.files, f.id)
 		}
@@ -677,14 +685,15 @@ func (e *Engine) releaseFile(f *remoteFile) {
 		hunt = f.huntCancel
 		f.huntCancel = nil
 		f.mu.Unlock()
+		e.trimLocked()
 	}
 	e.mu.Unlock()
 	if hunt != nil {
 		hunt() // an in-flight exploration dies at the stream's end, not just its adoption
 	}
 	if replaced || discard {
-		f.dropMemory()
 		f.cancel()
+		f.dropMemory()
 	}
 	if idle {
 		e.kickLeases()
@@ -694,11 +703,25 @@ func (e *Engine) releaseFile(f *remoteFile) {
 // trimLocked forgets files idle for a while (their blocks stay on disk).
 func (e *Engine) trimLocked() {
 	now := e.now()
+	idle := make([]*remoteFile, 0, maxIdleFiles)
 	for id, f := range e.files {
-		if f.refs <= 0 && now.Sub(f.lastUsed) > idleFileTTL {
-			f.dropMemory()
+		if f.refs > 0 {
+			continue
+		}
+		if now.Sub(f.lastUsed) > idleFileTTL {
 			f.cancel()
+			f.dropMemory()
 			delete(e.files, id)
+			continue
+		}
+		idle = append(idle, f)
+	}
+	if len(idle) > maxIdleFiles {
+		slices.SortFunc(idle, func(a, b *remoteFile) int { return a.lastUsed.Compare(b.lastUsed) })
+		for _, f := range idle[:len(idle)-maxIdleFiles] {
+			f.cancel()
+			f.dropMemory()
+			delete(e.files, f.id)
 		}
 	}
 }
@@ -789,7 +812,8 @@ type remoteFile struct {
 	edgeCursorHost  string             // last actual probe; next wave starts after this host
 	rerouteAt       time.Time          // next link-regeneration wave allowed after a host failure
 	rerouteSem      chan struct{}      // one reroute wave at a time; waiters reuse its result
-	mediaHealthyKey string             // a shared cooldown must not interrupt another healthy file
+	discardWhenIdle bool
+	mediaHealthyKey string // a shared cooldown must not interrupt another healthy file
 	mediaPauseKey   string
 	mediaPause      mediaPause
 
@@ -2453,16 +2477,13 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			after, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), analysisPauseLimit)
 			return nil, tm, servedBy{}, f.pauseMedia(payload.Provider, u, resp.StatusCode, after)
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-			ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), analysisPauseLimit)
+			ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), maxAccountPause)
 			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
 			if resp.StatusCode == http.StatusTooManyRequests || ra > 0 {
 				// Error bodies can stall too. Headers establish the pause;
 				// do not wait to drain an unneeded body on the Play path.
 				resp.Body.Close()
 				if resp.StatusCode == http.StatusTooManyRequests {
-					if f.e.svc != nil {
-						f.e.svc.pauseAnalysisAccount(payload.Provider, ra)
-					}
 					if isAnalysisRead(ctx) {
 						f.analysis.errors.Add(1)
 						if f.e.svc != nil {

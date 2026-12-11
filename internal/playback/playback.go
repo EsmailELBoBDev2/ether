@@ -2692,6 +2692,11 @@ func (m *Manager) janitor() {
 func (m *Manager) expire() {
 	now := m.now()
 	m.mu.Lock()
+	if m.cooldownFailures != nil {
+		m.cooldownFailures.RemoveFunc(func(_ flightKey, failure *core.PlaybackCooldownError) bool {
+			return !now.Before(failure.Until)
+		})
+	}
 	list := make([]*session, 0, len(m.sessions))
 	for _, s := range m.sessions {
 		list = append(list, s)

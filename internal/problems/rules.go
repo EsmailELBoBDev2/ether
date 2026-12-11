@@ -156,7 +156,7 @@ type rule struct {
 // rules maps event types to the problems they signal.
 var rules = map[string]rule{
 	events.EventPlaybackSessionFailed: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
-		if policyReasons[p.str("reasonCode")] {
+		if p.str("reasonCode") == "source_cooldown" || policyReasons[p.str("reasonCode")] {
 			return Occurrence{}, false
 		}
 		dev := p.device()
@@ -245,7 +245,7 @@ var rules = map[string]rule{
 	}},
 	events.EventIndexerRateLimited: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := indexerSubject(p)
-		until := ev.At.Add(time.Duration(p.num("retryAfterMs")) * time.Millisecond)
+		until := ev.OccurredAt.Add(time.Duration(p.num("retryAfterMs")) * time.Millisecond)
 		return rateLimitOccurrence(TypeIndexerRateLimited, s, until), true
 	}},
 	events.EventProviderQuotaExhausted: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {

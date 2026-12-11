@@ -2486,10 +2486,16 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	all := concat(lead, primary, rescuePrimary, downgrades)
 	var cooldown core.EarliestSourceCooldown
 	allSettled := len(all) > 0 && ctx.Err() == nil && !rescueSkipped
+	inspector, _ := s.indexer.(interface {
+		SourceCooldown(context.Context, core.Release) error
+	})
 	for _, c := range all {
 		failure := trace.Candidates[c.trace].err
+		if inspector != nil && !permanentFailure(failure) && core.SourceRetryAt(failure).IsZero() {
+			failure = inspector.SourceCooldown(ctx, c.rel)
+		}
 		cooldown.Add(failure)
-		allSettled = allSettled && (permanentFailure(failure) || errors.Is(failure, core.ErrNotCached) || !core.SourceRetryAt(failure).IsZero())
+		allSettled = allSettled && (permanentFailure(failure) || !core.SourceRetryAt(failure).IsZero())
 	}
 	cooldown.Add(searchErr)
 	if failure := cooldown.Failure(); failure != nil && allSettled && (!coverage.Incomplete() || !core.SourceRetryAt(searchErr).IsZero()) {

@@ -248,6 +248,14 @@ func shortError(msg string) string {
 // observe updates e's breaker after a call and broadcasts a pause or its
 // end to the other nodes.
 func (s *Service) observe(e *entry, err error) {
+	if e.api != nil && errors.Is(err, ErrRateLimited) && core.SourceRetryAt(err).IsZero() && e.api.cooldown() == nil {
+		var limited *rateLimitError
+		delay := time.Duration(0)
+		if errors.As(err, &limited) {
+			delay = limited.retryAfter
+		}
+		e.api.pauseRefusal(delay)
+	}
 	ev, prevState, outageDur := e.observeTransition(s.now(), err)
 	if ev == nil {
 		return

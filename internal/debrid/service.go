@@ -398,6 +398,9 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 			e.mu.Lock()
 			e.cfg.Store(&pc)
 			e.mu.Unlock()
+			if e.api != nil {
+				e.api.setLabel(displayName(pc))
+			}
 			if pc.Kind == config.DebridRealDebrid && e.api != nil {
 				e.api.configureRDAdds(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
 			}
@@ -413,6 +416,9 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 				e.api = p.accountPace()
 			case interface{ apiAccount() *accountPacer }:
 				e.api = p.apiAccount()
+			}
+			if e.api != nil {
+				e.api.setLabel(displayName(pc))
 			}
 			if pc.Kind == config.DebridRealDebrid && e.api != nil {
 				e.api.configureRDAdds(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
@@ -524,6 +530,15 @@ func (e *entry) acquire(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (e *entry) withCooldown(err error) error {
+	if e.api != nil && errors.Is(err, ErrRateLimited) && core.SourceRetryAt(err).IsZero() {
+		if cooldown := e.api.cooldown(); cooldown != nil {
+			return cooldown
+		}
+	}
+	return err
 }
 
 func (e *entry) release() { e.sem.release() }
@@ -1290,6 +1305,10 @@ func (s *Service) checkCachedProviders(ctx context.Context, hashes []string, ref
 			continue
 		}
 		if err := e.acquire(ctx); err != nil {
+			if errors.Is(err, core.ErrDebridThrottled) {
+				definitive = false
+				continue
+			}
 			return out, by, false
 		}
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1534,6 +1553,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		play := &apiPlayCalls{account: e.api}
 		playCtx := context.WithValue(ctx, apiPlayKey{}, play)
 		p, err := s.acquireReleaseOn(playCtx, e, rel, base, choose, len(held) > 1)
+		err = e.withCooldown(err)
 		if err == nil {
 			if e.api != nil && !lowPriority(ctx) {
 				e.api.mu.Lock()
@@ -2230,6 +2250,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 		}
 		started := s.now()
 		p, err := s.acquireOn(ctx, e, base, choose, true, len(held) > 1)
+		err = e.withCooldown(err)
 		if err == nil {
 			s.forgetQueued(rel, hash)
 			s.savePayload(ctx, p)

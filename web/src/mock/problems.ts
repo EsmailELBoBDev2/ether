@@ -1014,9 +1014,7 @@ const sourceCooldownFixture: Fixture = {
   ],
   fixes: [],
   affectedDetail: { viewers: [], devices: [], titles: [] },
-  timeline: [
-    { ago: MIN, kind: "occurrence", text: "TorBox asked Ether to slow down until 16:42" },
-  ],
+  timeline: [{ ago: MIN, kind: "occurrence", text: "TorBox asked Ether to slow down until 16:42" }],
 };
 
 export function createProblemsMock(

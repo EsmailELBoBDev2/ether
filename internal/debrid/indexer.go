@@ -822,6 +822,19 @@ func (x *Indexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 	return x.fetchTorrent(ctx, r)
 }
 
+// SourceCooldown checks account admission without fetching a release.
+func (x *Indexer) SourceCooldown(ctx context.Context, r core.Release) error {
+	if r.Protocol == core.ProtocolTorrent {
+		return allAccountsCoolingDown(x.svc.active())
+	}
+	if inspector, ok := x.inner.(interface {
+		SourceCooldown(context.Context, core.Release) error
+	}); ok {
+		return inspector.SourceCooldown(ctx, r)
+	}
+	return nil
+}
+
 func (x *Indexer) fetchTorrentOnce(ctx context.Context, r core.Release) (data []byte, err error) {
 	started := time.Now()
 	var descriptor, provider time.Duration

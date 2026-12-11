@@ -15,7 +15,6 @@ import (
 // ReportablePlaybackFailure excludes background work and intermediate retry responses.
 func ReportablePlaybackFailure(ctx context.Context, caps core.ClientCaps, err error) bool {
 	return err != nil && !caps.NoPlaybackTelemetry && !core.IsBackgroundAnalysis(ctx) && !core.IsPlaybackProbe(ctx) &&
-		core.SourceRetryAt(err).IsZero() &&
 		!errors.Is(err, context.Canceled) &&
 		!errors.Is(err, core.ErrPrepareSlow) && !errors.Is(err, core.ErrPreparing) &&
 		!errors.Is(err, core.ErrDownloadQueued) && !errors.Is(err, core.ErrJobsBusy)
@@ -37,6 +36,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	indexerBudget := core.IndexerBudgetDetail(err)
 	p.ReasonCode, p.Reason = "playback_failed", cmp.Or(p.Error, "playback stopped unexpectedly")
 	switch {
+	case !core.SourceRetryAt(err).IsZero():
+		p.ReasonCode, p.Reason = "source_cooldown", p.Error
 	case errors.As(err, &pin):
 		p.ReasonCode, p.Reason = "pinned_release_failed", "pinned release couldn't play: "+logredact.Source(cmp.Or(pin.Reason, "the source could not be opened"))
 	case errors.As(err, &unreleased):

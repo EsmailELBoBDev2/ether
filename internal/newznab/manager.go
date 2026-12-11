@@ -690,6 +690,18 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 	return b, namedBudgetError(err, cl.Config().Name)
 }
 
+// SourceCooldown checks the originating account without fetching the NZB.
+func (m *Manager) SourceCooldown(ctx context.Context, r core.Release) error {
+	if r.Protocol != core.ProtocolUsenet || vault.KeyOf(r) != "" {
+		return nil
+	}
+	c, err := m.releaseClient(r)
+	if err != nil {
+		return nil
+	}
+	return c.activeCooldown()
+}
+
 func namedBudgetError(err error, name string) error {
 	var existing *core.IndexerBudgetError
 	if errors.Is(err, core.ErrBudgetExhausted) && !errors.As(err, &existing) {

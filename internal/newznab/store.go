@@ -220,9 +220,8 @@ func (c *Client) backgroundBudgetRefusal(ctx context.Context, kind string) error
 func (c *Client) reserve(ctx context.Context, kind string) error {
 	if until, err := c.rateLimitUntil(ctx); err != nil {
 		return err
-	} else if c.now().Before(until) {
-		return &core.IndexerBudgetError{Names: []string{c.Config().Name}, Waiting: true,
-			Cause: &core.SourceCooldownError{Account: c.Name(), Until: until, Cause: errors.Join(errLocalBudget, core.ErrBudgetExhausted)}}
+	} else if blocked := c.cooldownError(until); blocked != nil {
+		return blocked
 	}
 	cfg := c.Config()
 	limit, totalLimit, background, err := c.budgetLimits(ctx, kind)

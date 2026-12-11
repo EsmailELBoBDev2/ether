@@ -1171,7 +1171,7 @@
       "state": "plays",
       "picture": "Advancing source picture",
       "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
-      "subtitles": "unverified",
+      "subtitles": "The subtitle cue rendered after track selection moved playback to a remux. Embedded rendering with the original file remains unverified.",
       "delivery": {
         "decision": "directplay",
         "videoCopy": true,
@@ -1180,7 +1180,8 @@
       },
       "evidence": [
         "Both captures show different source frames.",
-        "Thread storage: capability-evidence/ether-win-vela-subtitles-ass-a.png, capability-evidence/ether-win-vela-subtitles-ass-b.png."
+        "Thread storage: capability-evidence/ether-win-vela-subtitles-ass-a.png, capability-evidence/ether-win-vela-subtitles-ass-b.png.",
+        "Thread storage: capability-evidence/ether-win-vela-subtitles-ass-cue-c.png."
       ],
       "request": {
         "path": "/vela/v0/playback",
@@ -1207,7 +1208,11 @@
             "delivery": "embedded"
           }
         ],
-        "stopStatus": 200
+        "stopStatus": 200,
+        "selection": {
+          "status": 200,
+          "error": null
+        }
       }
     },
     {
@@ -1216,7 +1221,7 @@
       "state": "plays",
       "picture": "Advancing source picture",
       "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
-      "subtitles": "unverified",
+      "subtitles": "Ether offered the embedded PGS track. Selecting it in Vela failed with video conversion disabled. Original picture playback continued with subtitles off.",
       "delivery": {
         "decision": "directplay",
         "videoCopy": true,
@@ -1225,7 +1230,8 @@
       },
       "evidence": [
         "Both captures show different source frames.",
-        "Thread storage: capability-evidence/ether-win-vela-subtitles-pgs-a.png, capability-evidence/ether-win-vela-subtitles-pgs-b.png."
+        "Thread storage: capability-evidence/ether-win-vela-subtitles-pgs-a.png, capability-evidence/ether-win-vela-subtitles-pgs-b.png.",
+        "Thread storage: capability-evidence/ether-win-vela-subtitles-pgs-selected.png."
       ],
       "request": {
         "path": "/vela/v0/playback",
@@ -1252,7 +1258,26 @@
             "delivery": "embedded"
           }
         ],
-        "stopStatus": 200
+        "stopStatus": 200,
+        "selection": {
+          "status": 422,
+          "error": {
+            "class": "playback",
+            "code": "no_compatible_path",
+            "message": "This title would need converting to play on this device, and converting video is turned off for your account. Try another version or device, or ask the server owner."
+          }
+        }
+      },
+      "trackChangeRequest": {
+        "method": "POST",
+        "path": "/vela/v0/sessions/[lab-session-id]/commands",
+        "body": {
+          "kind": "tracks",
+          "subtitleTrackId": "2",
+          "sourceGeneration": 1,
+          "seekGeneration": 1
+        },
+        "status": 422
       }
     },
     {
@@ -1301,7 +1326,7 @@
       "state": "plays",
       "picture": "Advancing source picture",
       "audio": "AAC track delivered without re-encoding. Windows volume lowered to zero.",
-      "subtitles": "unverified",
+      "subtitles": "Ether offered the embedded VobSub track. Selecting it in Vela failed with video conversion disabled. Original picture playback continued with subtitles off.",
       "delivery": {
         "decision": "directplay",
         "videoCopy": true,
@@ -1310,7 +1335,8 @@
       },
       "evidence": [
         "Both captures show different source frames.",
-        "Thread storage: capability-evidence/ether-win-vela-subtitles-vobsub-a.png, capability-evidence/ether-win-vela-subtitles-vobsub-b.png."
+        "Thread storage: capability-evidence/ether-win-vela-subtitles-vobsub-a.png, capability-evidence/ether-win-vela-subtitles-vobsub-b.png.",
+        "Thread storage: capability-evidence/ether-win-vela-subtitles-vobsub-selected.png."
       ],
       "request": {
         "path": "/vela/v0/playback",
@@ -1337,7 +1363,15 @@
             "delivery": "embedded"
           }
         ],
-        "stopStatus": 200
+        "stopStatus": 200,
+        "selection": {
+          "status": 422,
+          "error": {
+            "class": "playback",
+            "code": "no_compatible_path",
+            "message": "This title would need converting to play on this device, and converting video is turned off for your account. Try another version or device, or ask the server owner."
+          }
+        }
       }
     },
     {

@@ -301,7 +301,7 @@ func (r *KindResolver) openPluginRelease(ctx context.Context, ref core.PluginRel
 		// longer has the release, as its open route answering so would say.
 		var probe *kindstream.ProbeStatusError
 		if errors.As(err, &probe) && (probe.Status == http.StatusNotFound || probe.Status == http.StatusGone) {
-			return nil, fmt.Errorf("plugin %s stream %s: %w: %w", rec.ID, ref.ID, err, kindstream.ErrPluginAnswer)
+			return nil, fmt.Errorf("plugin %s stream %s: %w: %w: %w", rec.ID, ref.ID, err, core.ErrSourceUnavailable, kindstream.ErrPluginAnswer)
 		}
 		return nil, err
 	}

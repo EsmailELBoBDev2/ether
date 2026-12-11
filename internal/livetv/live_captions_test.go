@@ -16,7 +16,7 @@ func TestLiveCaptionMasterUsesOutputAndKeepsVariantScoped(t *testing.T) {
 	timeline.ingest(&ownedSegment{data: []byte{0xb5, 0, 0x31, 'G', 'A', '9', '4', 3, 0x41, 0xff, 0xfc, 0x94, 0x2c}, dur: time.Second})
 	for _, protocol := range []string{"vela", "plex", "jellyfin"} {
 		t.Run(protocol, func(t *testing.T) {
-			ss := &session{caps: core.ClientCaps{Protocol: protocol}, streamGrant: "caption-test"}
+			ss := &session{caps: core.ClientCaps{Protocol: core.Protocol(protocol)}, streamGrant: "caption-test"}
 			root := httptest.NewRequest(http.MethodGet, prefix+"index.m3u8?offset=120", nil)
 			w := httptest.NewRecorder()
 			if !serveLiveCaptionMaster(w, root, ss, timeline, prefix) {

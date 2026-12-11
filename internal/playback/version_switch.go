@@ -38,18 +38,15 @@ func (m *Manager) ReserveVersionSwitch(ctx context.Context, id, active string) (
 		return nil, core.ErrNotAvailable
 	}
 	s.mu.Lock()
-	from, caps := s.switchFrom, s.caps
+	staged, caps := s.switchFrom != "", s.caps
 	s.mu.Unlock()
 	err := m.checkVersionSwitchLocked(active, s.ident)
 	m.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	if from == "" {
+	if !staged {
 		return noop, nil
-	}
-	if from != active {
-		return nil, core.ErrNotAvailable
 	}
 	claim := s.ident
 	claim.versionHandover = true

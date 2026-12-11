@@ -1077,6 +1077,11 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	picked := prefer
 	offer := core.PlaybackVersionOfferDetails(ctx, prefer)
 	offerID := offer.Release.ID
+	if reuseID != "" && exact && offer.ExactChoice {
+		// The concrete target is already part of the switch identity.
+		// Newly indexed facts about it must not start a second flight.
+		offerID = ""
+	}
 	arrived, play := m.now(), !deferSupersession || playRequested
 	recordRefusal := play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)
 	// A new Auto start must revisit local files after a passive preparation

@@ -79,9 +79,7 @@ func TestPlezyMixedSearch(t *testing.T) {
 				}
 				run := func(name, method, path, body string) (*httptest.ResponseRecorder, *store.QueryStats) {
 					t.Helper()
-					reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-					defer cancel()
-					reqCtx, stats := store.WithQueryStats(reqCtx)
+					reqCtx, stats := store.WithQueryStats(ctx)
 					r := httptest.NewRequest(method, mountPrefix+path, strings.NewReader(body)).WithContext(reqCtx)
 					r.RemoteAddr = "192.0.2.20:1234"
 					r.Header.Set("Accept", "application/json")

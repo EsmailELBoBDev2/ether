@@ -96,10 +96,6 @@ func (s *Server) recordPresentedHubRanked(ctx context.Context, pr *Request, sect
 	if ctx.Err() != nil {
 		return
 	}
-	if entry, ok := s.emittedHubs[key]; ok {
-		entry.spec.RankedTop10 = ranked
-		s.emittedHubs[key] = entry
-	}
 	if s.hubRanked == nil || len(s.hubRanked) >= 2048 {
 		s.hubRanked = map[string]presentedHubRank{}
 	}
@@ -1417,7 +1413,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	start, _ := pr.window(total)
 	mc.Size = len(mc.Metadata)
 	mc.SetPage(start, total)
-	if ranked || q.Get(rankedShelfParam) == "1" {
+	if presentation := q.Get(rankedShelfParam); presentation == "1" || presentation == "" && ranked {
 		paintRankedCollection(pr, mc, start, q.Get(wideShelfParam) == "1")
 	}
 	s.log.Debug("shelf items rendered", "id", id, "user", pr.User.ID, "start", pr.Start, "requested", pr.Size, "size", mc.Size, "total", total)

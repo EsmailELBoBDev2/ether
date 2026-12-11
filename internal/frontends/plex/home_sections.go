@@ -425,7 +425,6 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 				served[newID] = h
 				rem := h
 				rem.ID = newID
-				rem.RankedTop10 = mc.Hub[i].RankedTop10
 				s.rememberHub(ctx, pr, hubSpec{Hub: rem}, hc)
 				s.recordPresentedHubRanked(ctx, pr, sec.ID, newID, mc.Hub[i].RankedTop10)
 				if strings.HasPrefix(mc.Hub[i].Key, "/hubs/items/") {
@@ -435,8 +434,8 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 					}
 					values, _ := url.ParseQuery(query)
 					for _, param := range []string{rankedShelfParam, wideShelfParam} {
-						if values.Get(param) == "1" {
-							mc.Hub[i].Key = shelfPresentationURL(mc.Hub[i].Key, param)
+						if value := values.Get(param); value != "" {
+							mc.Hub[i].Key = shelfPresentationValue(mc.Hub[i].Key, param, value)
 						}
 					}
 				}

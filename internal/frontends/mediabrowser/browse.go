@@ -1667,6 +1667,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		catalogQuery := q
 		catalogQuery.Offset = max(0, q.Offset-len(live))
 		catalogQuery.Limit = max(1, q.Limit-len(extra))
+		r = withBrowseMemo(r)
 		result, e := i.searchPage(r, v, search, catalogQuery)
 		if e != nil {
 			http.Error(w, "Unavailable", 503)
@@ -1677,6 +1678,10 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			result.Page.Items = result.Page.Items[:room]
 		}
 		result.Page.Total += len(live) - len(extra)
+		// Render the search page from the same local budget as its matches.
+		// In particular, artwork admission must batch mirrored parents
+		// instead of opening each stale parent through the metadata source.
+		r = r.WithContext(i.host.Experience.NoProviderWait(r.Context()))
 		i.pageWithExtra(w, r, v, result.Page, q.Offset, 0, "", nil, extra)
 		return
 	}
@@ -1716,6 +1721,10 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		// the request stays O(1) independent of library size. The reply still
 		// reports the offset the app asked for.
 		pq := q
+		if q.Filter.Query != "" && !countOnly {
+			pq.NoTotal = !queryBool(r, "EnableTotalRecordCount", true)
+			r = withBrowseMemo(r.WithContext(i.host.Experience.NoProviderWait(r.Context())))
+		}
 		random := sortByRandom(r) && q.Limit > 0 && q.Offset == 0
 		if random {
 			probe := q

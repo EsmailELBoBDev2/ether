@@ -599,6 +599,12 @@ func (c *Catalog) EpisodesUnranked(ctx context.Context) (bool, error) {
 	return !ranked, err
 }
 
+// CanSearchStoredChildren reports whether stored child names are the names
+// the viewer can see. An alternate layout can supply its own episode titles.
+func (c *Catalog) CanSearchStoredChildren() bool {
+	return !c.canProjectAlternateOrders()
+}
+
 // BrowseStoredEpisodes pages stored, aired episodes in the library without
 // refreshing shows or seasons from TMDB. Sequential key-ordered pages advance
 // via a cached key cursor so deep offsets stay O(limit).

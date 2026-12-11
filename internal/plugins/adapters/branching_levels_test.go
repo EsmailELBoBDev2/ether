@@ -193,10 +193,21 @@ func TestBranchingLevelsVideoChildrenTabsAndPlayback(t *testing.T) {
 
 	con1 := concertsPage.Items[0]
 	if con1.Type != core.TypeMovie || con1.MediaClass != core.MediaClassVideo || con1.MediaRole != "concert" || con1.MBItemType != "MusicVideo" {
-		t.Fatalf("concert title = %+v, want movie/video/concert/Video", con1)
+		t.Fatalf("concert title = %+v, want movie/video/concert/MusicVideo", con1)
 	}
 	if len(con1.MediaParents) != 1 || con1.MediaParents[0].Key != artist.Key || con1.MediaParents[0].Role != core.MediaRoleArtist {
 		t.Fatalf("concert MediaParents = %+v, want artist %v", con1.MediaParents, artist.Key)
+	}
+
+	plexExp := h.experienceFor(t, "plex")
+	clipQuery := frontend.ItemQuery{Types: []core.MediaType{"clip"}, Recursive: true, Limit: 10}
+	sectionClips, err := plexExp.LibraryItems(ctx, h.users[1], core.Device{}, viewID, clipQuery)
+	if err != nil || sectionClips.Total != 2 || len(sectionClips.Items) != 2 {
+		t.Fatalf("Plex music section clips = %+v, err=%v, want 2 concerts", sectionClips, err)
+	}
+	artistClips, err := plexExp.Children(ctx, h.users[1], core.Device{}, artist.Key, clipQuery)
+	if err != nil || artistClips.Total != 2 || len(artistClips.Items) != 2 {
+		t.Fatalf("Plex artist clips = %+v, err=%v, want 2 concerts", artistClips, err)
 	}
 
 	conView, err := h.catalog.Item(ctx, con1.Key)

@@ -122,23 +122,26 @@ func TestPlezyMixedSearch(t *testing.T) {
 						run("plezy-broad", http.MethodGet, strings.Replace(plezyPath, "loudermilk", "Fixture+Episode", 1), "")
 					}
 				}
+				if shows >= 1200 && surface == "jellyfin" {
+					paths := mixedSearchJellyfinRequests(protocol)
+					w, stats := run("web-tv-library", http.MethodGet, paths["web-tv-library"], "")
+					var result struct{ Items []json.RawMessage }
+					if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || len(result.Items) != 100 {
+						t.Errorf("scoped search returned %d items: %v", len(result.Items), err)
+					}
+					if stats.Queries() > 180 || stats.Rows() > 4000 {
+						t.Errorf("scoped search exceeded DB budget: %d statements, %d rows", stats.Queries(), stats.Rows())
+					}
+				}
 				if shows < 1200 || os.Getenv("ETHER_SEARCH_SCALE") != "1" {
 					continue
 				}
 				switch surface {
 				case "jellyfin":
 					paths := mixedSearchJellyfinRequests(protocol)
+					delete(paths, "web-tv-library")
 					for _, name := range slices.Sorted(maps.Keys(paths)) {
-						w, stats := run(name, http.MethodGet, paths[name], "")
-						if name == "web-tv-library" {
-							var result struct{ Items []json.RawMessage }
-							if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || len(result.Items) != 100 {
-								t.Errorf("scoped search returned %d items: %v", len(result.Items), err)
-							}
-							if stats.Queries() > 180 || stats.Rows() > 4000 {
-								t.Errorf("scoped search exceeded DB budget: %d statements, %d rows", stats.Queries(), stats.Rows())
-							}
-						}
+						run(name, http.MethodGet, paths[name], "")
 					}
 				case "emby":
 					run("items", http.MethodGet, "/Items?SearchTerm=loudermilk&IncludeItemTypes=Movie,Series&Limit=24&Recursive=true", "")

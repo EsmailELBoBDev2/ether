@@ -506,7 +506,13 @@ func (a *App) onWatchlistUnavailable(ctx context.Context, userID int64, title co
 }
 
 func (a *App) onWatchlistSynced(ev watchlist.SyncEvent) {
-	if a == nil || a.eventBus == nil {
+	if a == nil {
+		return
+	}
+	if (ev.Added > 0 || ev.Removed > 0) && a.personalize != nil {
+		a.personalize.InvalidateViewerOwnerRows(ev.ViewerID)
+	}
+	if a.eventBus == nil {
 		return
 	}
 	provider := ev.Provider

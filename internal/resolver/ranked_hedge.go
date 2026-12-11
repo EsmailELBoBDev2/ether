@@ -75,7 +75,7 @@ func (s *Service) immediateCachedHedge(lead, backup candidate, margin float64) b
 func equivalentHedge(lead, backup candidate, margin float64) bool {
 	return releaseparse.IsStereo(lead.rel.Info.Stereo3D) == releaseparse.IsStereo(backup.rel.Info.Stereo3D) &&
 		samePreferenceTier(lead, backup) && releasepolicy.Equivalent(lead.policy, backup.policy) && pluginKeysEqual(lead, backup) &&
-		!lead.verified && backup.bandwidth >= lead.bandwidth &&
+		!lead.verified && !cachedUsenetPrecedes(lead, backup) && backup.bandwidth >= lead.bandwidth &&
 		lead.identityWeak == backup.identityWeak && lead.identityConflict == backup.identityConflict &&
 		sameTier(backup, lead) &&
 		backup.rel.Info.Edition == lead.rel.Info.Edition &&

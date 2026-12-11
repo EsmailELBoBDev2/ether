@@ -36,6 +36,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -381,6 +382,7 @@ type Service struct {
 	remoteMaxBitrateKbps int
 	probedMedia          func(core.Release) (core.MediaInfo, bool)
 	localCacheHas        func(releaseID string) bool
+	localCacheStates     func(context.Context, []string) map[string]core.ReleaseCacheState
 	scorer               *FormatScorer
 	indexerPriority      map[string]int  // indexer id → Priority (lower ranks first)
 	indexerAddonOrder    map[string]bool // indexer id → keep Stremio add-on's own result order
@@ -1049,6 +1051,9 @@ func (s *Service) logger() *slog.Logger {
 // title+profile share one search via a singleflight.
 func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
+	if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) {
+		ctx = context.WithValue(reqmemo.With(ctx), cacheAutoKey{}, true)
+	}
 	if req.User != nil {
 		ctx = core.WithCatalogViewer(ctx, req.User)
 	}
@@ -3872,6 +3877,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	ordered, capped := capUnverifiedAudioCandidates(ordered, results, sreq, exclude, policy, capCtx, profile, t, trace)
 	if capped {
 		clientRejected = true
+	}
+	if pinID == "" && !inferAddonOrder && !menu {
+		s.preferCachedUsenetPeers(ctx, req, ordered)
 	}
 	return ordered, clientRejected, titleRej, nil
 }

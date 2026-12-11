@@ -16,6 +16,7 @@ import (
 )
 
 type candidate struct {
+	cacheTier          int // indexed local Usenet segments, used only among equivalent Auto choices
 	audioEvidence      core.AudioEvidence
 	media              core.MediaInfo
 	rangeFit           int
@@ -141,6 +142,9 @@ func (s *Service) resolution(key core.RatingKey, cands []candidate, winner int, 
 		chosen = append(chosen, c)
 		return false
 	})
+	if tier := cands[winner].cacheTier; tier > 0 {
+		s.logger().Debug("resolver: chose cached Usenet copy", "title_key", key, "cache_tier", tier)
+	}
 	wct := &tr.Candidates[cands[winner].trace]
 	res.HealthVerified = wct.HealthChecked && wct.Healthy && !tr.Unverified
 	if cands[winner].localFirst && !wct.Pinned {
@@ -262,7 +266,7 @@ func preScoreWinnerReason(cands []candidate, winner int, tr *Trace) string {
 // resolutionSkipping is resolution with the caller deciding which
 // candidates cannot serve as failover alternates.
 func (s *Service) resolutionSkipping(key core.RatingKey, cands []candidate, winner int, nzb []byte, preferEdition bool, skip func(candidate) bool) *core.Resolution {
-	res := &core.Resolution{Title: key, Release: cands[winner].rel, NZB: nzb, ResolvedAt: s.now(), AutoSelectionReason: cands[winner].autoReason}
+	res := &core.Resolution{Title: key, Release: cands[winner].rel, NZB: nzb, ResolvedAt: s.now(), AutoSelectionReason: cands[winner].autoReason, CacheTier: cands[winner].cacheTier}
 	if cands[winner].keys.addonOrder > 0 {
 		// Failover for an add-on-ordered source follows the ranked order
 		// directly instead of regrouping by edition or cache status.

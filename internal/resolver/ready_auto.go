@@ -296,7 +296,7 @@ func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, ind
 			s.recentlyFailedForTitle(key, lead.rel) || s.recentlyUncachedTorrent(lead.rel) {
 			continue
 		}
-		if i < index && !sameQuality(lead, pick) || pick.rel.Score < lead.rel.Score-margin {
+		if i < index && (!sameQuality(lead, pick) || cachedUsenetPrecedes(lead, pick)) || pick.rel.Score < lead.rel.Score-margin {
 			return false
 		}
 	}

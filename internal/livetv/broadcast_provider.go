@@ -32,6 +32,7 @@ type providerBroadcastPlanner struct {
 	mu                    sync.Mutex
 	lastAired             map[string]time.Duration
 	firstAired            bool
+	startupOutage         bool
 	startupFailures       []TuneInputFailure
 
 	ladder         *steadyLadder
@@ -241,10 +242,15 @@ func (p *providerBroadcastPlanner) canShowReconnect(target time.Duration) bool {
 	} else if p.stalledAttempt != nil {
 		link = p.stalledAttempt.link
 	}
-	openFailed := len(p.startupFailures) > 0
+	startupOutage := p.startupOutage
 	p.mu.Unlock()
+	if startupOutage {
+		// Admission already observed the outage. An allocated retry link
+		// can still be waiting for headers and cannot clear that evidence.
+		return true
+	}
 	if link == nil {
-		return openFailed
+		return false
 	}
 	if link.closed.Load() {
 		return true
@@ -1002,6 +1008,7 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 func (d *providerBroadcastDecoder) Aired(frame transcode.RawFrame) {
 	d.planner.mu.Lock()
 	d.planner.firstAired = true
+	d.planner.startupOutage = false
 	d.planner.startupFailures = nil
 	if !frame.SourcePTSValid {
 		d.planner.mu.Unlock()

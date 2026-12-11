@@ -702,9 +702,12 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 				cm = admitted.link.ss.cachedMasterFor(adURL)
 			}
 			provider := &providerBroadcastPlanner{s: s, channel: c, format: format, runner: runner, ladder: newSteadyLadder(), direct: direct, manifest: cm}
-			if admitted != nil && admitted.link != nil {
-				provider.primed = admitted.link
-				provider.ladder.next = admitted.link.src.ID
+			if admitted != nil {
+				provider.startupOutage = admitted.outage
+				if admitted.link != nil {
+					provider.primed = admitted.link
+					provider.ladder.next = admitted.link.src.ID
+				}
 			}
 			planner = provider
 		}

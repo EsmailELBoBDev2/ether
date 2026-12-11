@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
 	"slices"
 	"time"
 
@@ -313,6 +314,20 @@ type steadyAdmission struct {
 	info        *core.MediaInfo
 	class       string        // allocation class of its source
 	startBudget time.Duration // post-probe output startup window
+	outage      bool          // every candidate returned a confirmed source failure
+}
+
+func confirmedSteadyOutage(candidates int, failures []TuneInputFailure) bool {
+	if candidates == 0 || len(failures) != candidates {
+		return false
+	}
+	for _, failure := range failures {
+		if !(failure.UpstreamStatus >= 400 && failure.UpstreamStatus != http.StatusTooManyRequests ||
+			failure.Code == "network" || failure.Code == "dns") {
+			return false
+		}
+	}
+	return true
 }
 
 // admitSteady probes the best input of channel c through a relay grant that
@@ -348,7 +363,7 @@ func (s *Service) admitSteadySeed(ctx context.Context, c Channel, direct *direct
 	if probed == nil && !errors.Is(last, ErrProviderBusy) && !errors.Is(last, ErrProviderAccountInactive) && s.coldFallbackAllowed(c) && ctx.Err() == nil {
 		// Start the selected slate on the continuous output. Its planner
 		// keeps retrying the provider without interrupting the viewer.
-		probed = &steadyAdmission{shape: s.steadyShapeFor(nil)}
+		probed = &steadyAdmission{shape: s.steadyShapeFor(nil), outage: confirmedSteadyOutage(len(candidates), failures)}
 	}
 	if probed == nil {
 		if ctx.Err() != nil && len(failures) == 0 {

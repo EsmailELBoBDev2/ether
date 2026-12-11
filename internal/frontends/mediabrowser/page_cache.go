@@ -142,6 +142,9 @@ func cacheableBrowse(r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
+	if strings.HasSuffix(p, "/NextUp") && (frontend.MixedNextUp(r) || firstQuery(r, "fromItemId") != "") {
+		return false
+	}
 	if strings.Contains(p, "/Images/") || strings.Contains(p, "/Playback") || strings.Contains(p, "/Download") || strings.Contains(p, "/File") || strings.Contains(p, "/Subtitles/") || strings.Contains(p, "/Videos/") {
 		return false
 	}

@@ -49,6 +49,7 @@ type CollectionSpec struct {
 	Name        string `json:"name"`
 	SortTitle   string `json:"sortTitle,omitempty"`
 	Description string `json:"description,omitempty"`
+	WatchOrder  bool   `json:"watchOrder,omitempty"`
 	MediaType   string `json:"mediaType"` // "movie" | "show" | "mixed" | "plugin:<plugin_id>:<kind_key>"
 	// ContentScope selects a union of catalogue types, plugin kinds, or exact libraries.
 	ContentScope []string           `json:"contentScope,omitempty"`

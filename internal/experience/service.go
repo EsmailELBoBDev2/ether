@@ -41,7 +41,9 @@ type LibraryPageExclusions struct {
 
 // ServiceDeps contains trusted host dependencies, never provided by a frontend.
 type ServiceDeps struct {
-	CollectionLayout CollectionLayoutDesigner
+	CollectionLayout    CollectionLayoutDesigner
+	WatchOrderEdge      func(context.Context, core.RatingKey) (core.RatingKey, bool, error)
+	WatchOrderAvailable func(context.Context, core.RatingKey) (bool, bool)
 	// NextUp returns episodes authorized for the supplied active viewer.
 	NextUp func(context.Context, *core.User, int) ([]core.Title, error)
 	// LibraryPresentation and BuiltinNative are supplied by the surface wiring.

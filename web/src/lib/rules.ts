@@ -966,7 +966,8 @@ export function specProblems(spec: CollectionSpec): string[] {
   if (!spec.name.trim()) out.push(t("Give the collection a name."));
   if (spec.sources.length === 0) out.push(t("Add at least one source."));
   const badSources = spec.sources.filter((s) => !isSourceComplete(s));
-  if (badSources.length)
+  if (badSources.length && spec.watchOrder) out.push(t("Add at least one title."));
+  else if (badSources.length)
     out.push(
       tn(
         badSources.length,

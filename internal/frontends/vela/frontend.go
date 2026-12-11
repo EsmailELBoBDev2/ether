@@ -1313,6 +1313,8 @@ func (i *instance) capabilitiesForLive(live bool) object {
 	if i.discs != nil && i.discSources != nil && i.host.Capabilities != nil {
 		discFeature = i.discs.Feature()
 	}
+	_, watchOrder := i.host.Experience.(frontend.WatchOrderSuccessors)
+	caps["features"].(object)["watchOrderNextUp"] = f(watchOrder)
 	caps["features"].(object)["discMenus"] = discFeature
 	caps["features"].(object)["adaptiveHLS"] = object{"available": adaptive, "serverHandoff": adaptive}
 	caps["features"].(object)["notInterested"] = object{"available": preferencesAvailable, "thumbsUp": preferencesAvailable}

@@ -1583,6 +1583,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
   // ---- Collection evaluation ---------------------------------------------------
 
   function candidates(spec: CollectionSpec): FakeTitle[] {
+    if (spec.watchOrder) {
+      const source = spec.sources[0];
+      return source?.kind === "titles"
+        ? (source.keys ?? []).flatMap((key) => {
+            const item = byKey.get(key);
+            return item ? [item] : [];
+          })
+        : [];
+    }
     const scope = spec.contentScope ?? [spec.mediaType];
     const allowed = (title: FakeTitle) =>
       scope.some((choice) => matchesCollectionScope(title, choice));

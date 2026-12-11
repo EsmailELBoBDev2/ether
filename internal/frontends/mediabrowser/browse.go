@@ -480,11 +480,14 @@ func (i *instance) browseRoutes() error {
 			titles := []frontend.Title{}
 			rowCounts := map[int]core.RowPresentation{}
 			var series frontend.RatingKey
-			var scoped bool
+			var scoped, ordered bool
 			if purpose == frontend.RowNextUp {
 				series, scoped = i.nextUpSeries(r, v)
+				titles, ordered = i.watchOrderNextUp(r, v)
 			}
-			if series == 0 && scoped {
+			if ordered {
+				scoped = true
+			} else if series == 0 && scoped {
 				// A missing or unsupported series has no episode row.
 				titles = nil
 			} else if series != 0 {
@@ -550,7 +553,7 @@ func (i *instance) browseRoutes() error {
 				// Jellyfin Next Up is the next episode after something the viewer
 				// watched. That episode is carried on the continue row when no
 				// home row is labeled next-up.
-				if purpose == frontend.RowNextUp && len(titles) == 0 {
+				if purpose == frontend.RowNextUp && len(titles) == 0 && !ordered {
 					for _, row := range rows {
 						if row.Purpose != frontend.RowContinue {
 							continue
@@ -600,7 +603,7 @@ func (i *instance) browseRoutes() error {
 			if fieldSet(r)["mediasources"] {
 				r = i.withPageEditions(r, v, keys)
 			}
-			if purpose == frontend.RowNextUp && i.host.Experience != nil {
+			if purpose == frontend.RowNextUp && i.host.Experience != nil && !ordered {
 				for n, title := range page {
 					if title.Type != "episode" {
 						continue
@@ -2140,6 +2143,10 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 		requested = season.Key
 		q.Season = &season.Season
 		key = parentShowKey(*season)
+	}
+	if page, ok := i.watchOrderEpisodePage(r, v, key, q); ok {
+		i.pageWithVersion(w, r, v, page, q.Offset, q.StartAt, version)
+		return
 	}
 	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), requested), v, device(r), key, q)
 	if err != nil {

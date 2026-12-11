@@ -813,6 +813,10 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return best, found
 		}
 	}
+	if a.collections != nil {
+		deps.WatchOrderEdge = a.collections.WatchOrderSuccessor
+		deps.WatchOrderAvailable = (surfaceEditions{app: a}).Available
+	}
 	deps.Now = a.fixtureClock()
 	deps.Log = a.log.With("component", "frontend")
 	if a.db != nil {

@@ -67,7 +67,11 @@ func TestPlezyMixedSearch(t *testing.T) {
 					}
 					t.Cleanup(func() { a.frontends.registry.Unmount(ctx, core.Protocol(surface)) })
 				}
-				handler := a.frontends.control.listeners.observe(core.Protocol(surface), "", instance.Handler())
+				mountPrefix := ""
+				if surface == "jellyfin" || surface == "emby" {
+					mountPrefix = "/" + surface
+				}
+				handler := a.frontends.control.listeners.observe(core.Protocol(surface), mountPrefix, instance.Handler())
 				device := core.Device{ID: "search-replay"}
 				token, err := grants.Issue(ctx, owner.ID, nil, surface, device)
 				if err != nil {
@@ -78,7 +82,7 @@ func TestPlezyMixedSearch(t *testing.T) {
 					reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 					defer cancel()
 					reqCtx, stats := store.WithQueryStats(reqCtx)
-					r := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(reqCtx)
+					r := httptest.NewRequest(method, mountPrefix+path, strings.NewReader(body)).WithContext(reqCtx)
 					r.RemoteAddr = "192.0.2.20:1234"
 					r.Header.Set("Accept", "application/json")
 					r.Header.Set("Content-Type", "application/json")

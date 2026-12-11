@@ -35,9 +35,7 @@ func (m *Manager) guardDecode(spec *runSpec, release string) {
 	// headers and skips bad SEI before submitting pictures. The strict
 	// SPS check used for client copy is more conservative. Let VAAPI
 	// start here and retain the decode watchdog for real picture errors.
-	vaapiLiveOpening := spec.Accel.Name == AccelVAAPI && spec.LiveKeyframeOpening &&
-		spec.Start == 0 && spec.Info.Container == "mpegts"
-	if spec.LiveInput && v.MalformedHEVC && !vaapiLiveOpening {
+	if spec.LiveInput && v.MalformedHEVC && !spec.vaapiLiveOpening() {
 		spec.SoftwareDecode = true
 	}
 	if spec.Start <= 0 || (NormalizeCodec(v.Codec) != "hevc" && v.Codec != "h264") {
@@ -55,6 +53,11 @@ func (m *Manager) guardDecode(spec *runSpec, release string) {
 	case "mpegts", "m2ts", "ts", "mpeg", "hevc", "h264", "hls":
 		spec.SoftwareDecode = true
 	}
+}
+
+func (s runSpec) vaapiLiveOpening() bool {
+	return s.LiveInput && s.LiveKeyframeOpening && s.Accel.Name == AccelVAAPI &&
+		s.Start == 0 && s.Info.Container == "mpegts"
 }
 
 func (m *Manager) recordDecodeFallback(log *slog.Logger, spec runSpec, session, release, reason, line string) {

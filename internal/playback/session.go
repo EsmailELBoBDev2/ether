@@ -30,6 +30,7 @@ type identity struct {
 	discNavigation   bool
 	automaticVersion bool
 	replacement      bool // staged Auto source while the current delivery is still open
+	versionHandover  bool // capacity reservation for a switch ready to commit
 }
 
 // generation is one opened source of a session. A failover creates a new
@@ -336,6 +337,7 @@ type session struct {
 
 	mu                 sync.Mutex
 	preparedOnly       bool
+	switchFrom         string // staged source, awaiting the active session handover
 	preparedForPreroll bool
 	checkedLocalFiles  bool
 	backgroundHold     *backgroundSourceHold

@@ -158,7 +158,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		},
 	}
 	if !core.IsAutoVersionSelector(targetSelector) {
-		if _, err := b.checkVersionDelivery(planReq, offered, s.clientCap); err != nil {
+		if _, err := b.checkReplacementVersionDelivery(planReq, offered, s.clientCap, sessionID); err != nil {
 			return frontend.PlayPlan{}, err
 		}
 	}
@@ -268,7 +268,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	sameSource := ps.ID == s.playID
 	existed = existed && previous != nil && previous.ID == ps.ID
 	if !sameSource {
-		b.acquirePlanSource(ps.ID, !existed)
+		b.acquirePlanSource(ps.ID, !existed || ps.PreparedOnly)
 	}
 	committed := false
 	pinned := false
@@ -407,15 +407,23 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	}
 
 	if !sameSource {
-		if scoped, ok := b.deps.Playback.(core.SurfaceScopedPlayback); !ok || !scoped.MarkSurfaceOpened(ps.ID) {
-			return frontend.PlayPlan{}, core.ErrNotAvailable
+		if capacity, ok := b.deps.Playback.(interface {
+			ReserveVersionSwitch(context.Context, string, string) (func(), error)
+		}); ok {
+			release, err := capacity.ReserveVersionSwitch(ctx, ps.ID, s.playID)
+			if err != nil {
+				return frontend.PlayPlan{}, err
+			}
+			defer release()
 		}
 	}
-
 	if err := b.retireVersionDelivery(ctx, s); err != nil {
 		return frontend.PlayPlan{}, err
 	}
 	if !sameSource {
+		if scoped, ok := b.deps.Playback.(core.SurfaceScopedPlayback); !ok || !scoped.MarkSurfaceOpened(ps.ID) {
+			return frontend.PlayPlan{}, core.ErrNotAvailable
+		}
 		if binding, ok := b.deps.Playback.(interface {
 			BindClientSession(context.Context, string, string) error
 		}); ok {

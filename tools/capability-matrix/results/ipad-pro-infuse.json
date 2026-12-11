@@ -196,6 +196,25 @@
         "staticRangeWithFullMediaSourceId": 206,
         "deviceDisplay": "unverified"
       }
+    },
+    {
+      "clip": "Dolby Vision Profile 5 in MP4.mp4",
+      "observedAt": "2026-12-10T20:38:19.850-05:00",
+      "appTier": "Pro",
+      "state": "server_refused",
+      "picture": "unverified",
+      "audio": "unverified",
+      "subtitles": "not_applicable",
+      "request": {
+        "labRevision": "8083190c86f6fac2ff8035a46c97a1e464f3965e",
+        "method": "POST",
+        "path": "/jellyfin/Items/0000000000000001001ff973cafa8015/PlaybackInfo",
+        "playbackInfoStatus": 404
+      },
+      "evidence": [
+        "Infuse displayed File Not Found before opening the player. Ether logged a 404 from PlaybackInfo.",
+        "Thread storage: capability-evidence/ipad-infuse-dolby-vision-5-live-404.png."
+      ]
     }
   ]
 }

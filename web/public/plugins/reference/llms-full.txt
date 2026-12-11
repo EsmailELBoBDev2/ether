@@ -1678,6 +1678,42 @@ optional `keepHeadersOnRedirect` (still within granted network hosts and
 never across HTTPS→HTTP downgrades). Returning zero
 sources means "not available right now" and is cached briefly.
 
+For an HTTPS share that requires HTTP Basic auth, return a `range` source
+with setting names in `httpBasicAuth`:
+
+```json
+{
+  "id": "share",
+  "pattern": "range",
+  "mime": "audio/flac",
+  "url": "https://files.example.org/album/track.flac",
+  "httpBasicAuth": {
+    "addressSetting": "shareAddress",
+    "usernameSetting": "shareUsername",
+    "passwordSecret": "sharePassword"
+  },
+  "connections": 2
+}
+```
+
+Declare the password in `permissions.secrets` and as a secret settings field.
+Ether reads the current settings when it opens the source, then signs its probe
+and each byte-range request. The file must stay under the configured HTTPS address, including its folder
+path. The plugin must have permission to reach that address. Redirects must
+stay inside the same share, even if
+`keepHeadersOnRedirect` lists another host. Keep credentials out of source URLs
+and source headers.
+
+To share an allowance with metadata from the first request, declare an integer
+connection setting between 1 and 6 alongside the share address. Pair
+`<prefix>Address` with `<prefix>Connections`, or set
+`"shareConnectionsSetting": "<setting key>"` on the address field to use other
+names. The current setting controls the limit for each plugin and origin,
+including metadata requests, probes and playback reads. The default is two.
+Waiting playback requests get a slot before waiting metadata requests or
+background probes. If there is no paired setting, `connections` configures the
+authenticated range requests for that origin and defaults to two.
+
 With `permissions.sources: "search"` (or `"acquire"` to open debrid
 content) your resolver can ask Ether to find bytes through the
 owner's indexers and debrid via the `ResolveSources` host service,
@@ -4992,11 +5028,32 @@ func libraryKeySlug(s string) string {
 }
 ``````
 
+## Source: internal/core/kinditem.go#HTTPBasicAuth.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `addressSetting` | `string` | emitted (validation may require a value) |  |
+| `usernameSetting` | `string` | emitted (validation may require a value) |  |
+| `passwordSecret` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: internal/core/kinditem.go#HTTPBasicAuth
+
+``````
+// HTTPBasicAuth references current plugin settings for an HTTPS range source.
+type HTTPBasicAuth struct {
+	AddressSetting  string `json:"addressSetting"`
+	UsernameSetting string `json:"usernameSetting"`
+	PasswordSecret  string `json:"passwordSecret"`
+}
+``````
+
 ## Source: internal/core/kinditem.go#PlayableSource.fields.md
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
-| `connections` | `int` | may be omitted (see validation for conditions) | Connections requests up to six parallel reads of a range source. Zero uses one. |
+| `httpBasicAuth` | `*HTTPBasicAuth` | may be omitted (see validation for conditions) |  |
+| `connections` | `int` | may be omitted (see validation for conditions) | Connections requests up to six parallel reads. Zero uses one for ordinary range sources. Authenticated shares default to two. |
 | `path` | `string` | may be omitted (see validation for conditions) |  |
 | `id` | `string` | emitted (validation may require a value) |  |
 | `label` | `string` | may be omitted (see validation for conditions) |  |
@@ -5030,7 +5087,9 @@ func libraryKeySlug(s string) string {
 // PlayableSource is one candidate way to acquire bytes for a KindItem or one of
 // its parts (spec §4.1). Multiple sources are tried in order.
 type PlayableSource struct {
-	// Connections requests up to six parallel reads of a range source. Zero uses one.
+	HTTPBasicAuth *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
+	// Connections requests up to six parallel reads. Zero uses one for ordinary
+	// range sources. Authenticated shares default to two.
 	Connections int    `json:"connections,omitempty"`
 	Path        string `json:"path,omitempty"`
 	ID          string `json:"id"`
@@ -14042,6 +14101,14 @@ func (h *host) SecretGet(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return h.secretFromSettings(ctx, name, row)
+}
+``````
+
+## Source: internal/plugins/host.go#*host.secretFromSettings
+
+``````
+func (h *host) secretFromSettings(ctx context.Context, name string, row settingsRow) (string, error) {
 	if stored, ok := row.Secrets[name]; ok && stored != "" {
 		return h.m.store.openSecret(h.plugin, name, stored)
 	}
@@ -14512,6 +14579,14 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 		base = h.m.client
 	}
 	client := *base
+	row, err := h.m.store.requestSettings(ctx, h.plugin)
+	if err != nil {
+		return nil, err
+	}
+	shareLimits := configuredShareLimits(row, runtimeContentSettings(r, row))
+	if len(shareLimits) > 0 {
+		client.Transport = shareHTTPTransport{base: client.Transport, limiter: &h.m.shareRequests, plugin: h.plugin, limits: shareLimits}
+	}
 	if _, ok := ctx.Deadline(); ok {
 		client.Timeout = 0
 	}
@@ -14534,7 +14609,8 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	previousRedirect := client.CheckRedirect
 	release := func() {}
 	acquire := func(ctx context.Context, target *url.URL) error {
-		if !opts.applyHostLimit || h.m.fetchHosts == nil {
+		release = func() {}
+		if !opts.applyHostLimit || h.m.fetchHosts == nil || shareLimits[fetchHostKey(target.String())] > 0 {
 			return nil
 		}
 		var err error
@@ -14547,6 +14623,12 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	}
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		lastURL = next.URL
+		initial := via[0]
+		if shareLimits[fetchHostKey(initial.URL.String())] > 0 &&
+			strings.HasPrefix(strings.ToLower(initial.Header.Get("Authorization")), "basic ") &&
+			!safefetch.SameOrigin(initial.URL.String(), next.URL.String()) {
+			return fmt.Errorf("%w: the file address changed to another share", safefetch.ErrBlocked)
+		}
 		if err := h.m.CheckIndexerNetwork(next.URL.Hostname()); err != nil {
 			return err
 		}
@@ -45358,6 +45440,17 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
         "mime": {
           "type": "string"
         },
+        "httpBasicAuth": {
+          "type": "object",
+          "description": "Current settings references for an HTTPS range source.",
+          "additionalProperties": false,
+          "required": ["addressSetting", "usernameSetting", "passwordSecret"],
+          "properties": {
+            "addressSetting": { "type": "string", "minLength": 1 },
+            "usernameSetting": { "type": "string", "minLength": 1 },
+            "passwordSecret": { "type": "string", "minLength": 1 }
+          }
+        },
         "connections": {
           "type": "integer",
           "minimum": 1,
@@ -45586,6 +45679,16 @@ store it with `ether.secret.set(name, value, ttlSec?)` (or `SecretWriteHost` /
 `ether.secret.delete(name)` removes it), and reference it as `{secret:<name>}` in
 playable source headers and `http.hash`. Owner-configured settings secrets can never
 be overwritten or deleted by a plugin.
+
+For a signed-in HTTPS share, return a `range` source with
+`httpBasicAuth: {addressSetting, usernameSetting, passwordSecret}`. These are
+setting names. Declare the password as a secret and request the share's network
+permission. Ether opens files and follows redirects within the configured
+HTTPS origin and folder. Pair a setting named `<prefix>Address` with an integer setting
+named `<prefix>Connections` (1–6, default 2) so metadata, probes and playback
+share one allowance from the first request. For other setting names, put
+`shareConnectionsSetting` on the address field with the connection setting's
+key. See [playable sources](../docs/plugin-kinds.md).
 
 ## Capability → routes → host services
 
@@ -63828,11 +63931,32 @@ type KindMatchResponse struct {
 }
 ``````
 
+## Source: sdk/go/kinds.go#HTTPBasicAuth.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `addressSetting` | `string` | emitted (validation may require a value) |  |
+| `usernameSetting` | `string` | emitted (validation may require a value) |  |
+| `passwordSecret` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/kinds.go#HTTPBasicAuth
+
+``````
+// HTTPBasicAuth references current plugin settings for an HTTPS range source.
+type HTTPBasicAuth struct {
+	AddressSetting  string `json:"addressSetting"`
+	UsernameSetting string `json:"usernameSetting"`
+	PasswordSecret  string `json:"passwordSecret"`
+}
+``````
+
 ## Source: sdk/go/kinds.go#PlayableSource.fields.md
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
-| `connections` | `int` | may be omitted (see validation for conditions) | Connections requests up to six parallel reads of a range source. Zero uses one. |
+| `httpBasicAuth` | `*HTTPBasicAuth` | may be omitted (see validation for conditions) |  |
+| `connections` | `int` | may be omitted (see validation for conditions) | Connections requests up to six parallel reads. Zero uses one for ordinary range sources. Authenticated shares default to two. |
 | `path` | `string` | may be omitted (see validation for conditions) |  |
 | `id` | `string` | emitted (validation may require a value) |  |
 | `label` | `string` | may be omitted (see validation for conditions) |  |
@@ -63867,7 +63991,9 @@ type KindMatchResponse struct {
 // carry {itemIndex}, {pageNumber}, {byteStart}, {byteEnd} and {byteRange}
 // placeholders that Ether substitutes.
 type PlayableSource struct {
-	// Connections requests up to six parallel reads of a range source. Zero uses one.
+	HTTPBasicAuth *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
+	// Connections requests up to six parallel reads. Zero uses one for ordinary
+	// range sources. Authenticated shares default to two.
 	Connections int    `json:"connections,omitempty"`
 	Path        string `json:"path,omitempty"`
 	ID          string `json:"id"`
@@ -79350,6 +79476,14 @@ class ReleaseHint(TypedDict, total=False):
     fileCount: int
 
 
+class HTTPBasicAuth(TypedDict):
+    """Setting keys for an HTTPS range source, resolved when Ether opens it."""
+
+    addressSetting: str
+    usernameSetting: str
+    passwordSecret: str
+
+
 class PlayableSource(TypedDict, total=False):
     """One candidate way to acquire bytes for a content-kind item.
 
@@ -79359,6 +79493,7 @@ class PlayableSource(TypedDict, total=False):
     the plugin's order across tiers. Omit ``tier`` to keep exact plugin order.
     """
 
+    httpBasicAuth: HTTPBasicAuth
     connections: int
     path: str
     id: str
@@ -87128,8 +87263,16 @@ export interface KindMatchScore {
   reasons?: string[];
 }
 
+/** Setting keys for an HTTPS range source. Ether reads them when opening the source. */
+export interface HTTPBasicAuth {
+  addressSetting: string;
+  usernameSetting: string;
+  passwordSecret: string;
+}
+
 export interface PlayableSource {
-  /** Parallel range reads (1–6, default 1). */
+  httpBasicAuth?: HTTPBasicAuth;
+  /** Parallel range reads (1–6). Defaults to one, or two for authenticated shares. */
   connections?: number;
   path?: string;
   id: string;

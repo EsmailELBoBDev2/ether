@@ -42,8 +42,19 @@ func safeSharePath(u *url.URL) bool {
 		return false
 	}
 	for _, segment := range strings.Split(u.Path, "/") {
-		if segment == "." || segment == ".." {
-			return false
+		for depth := 0; ; depth++ {
+			if segment == "." || segment == ".." || strings.ContainsAny(segment, "/\\") {
+				return false
+			}
+			// Reject traversal or separators exposed by repeated decoding.
+			decoded, err := url.PathUnescape(segment)
+			if err != nil || decoded == segment {
+				break
+			}
+			if depth == 3 {
+				return false
+			}
+			segment = decoded
 		}
 	}
 	return true
@@ -100,7 +111,7 @@ func configuredShareLimits(row settingsRow, settings map[string]any) map[string]
 func (m *Manager) RangeBasicAuth(ctx context.Context, pluginID, rawURL string, auth core.HTTPBasicAuth, connections int, playback bool) (func(http.RoundTripper) http.RoundTripper, int, error) {
 	const denied = "the file must be inside the approved HTTPS share"
 	h := &host{m: m, plugin: pluginID}
-	record, _, err := h.checkSecretAccess(ctx, auth.PasswordSecret)
+	record, err := h.checkSecretAccess(ctx, auth.PasswordSecret)
 	if err != nil {
 		return nil, 0, err
 	}

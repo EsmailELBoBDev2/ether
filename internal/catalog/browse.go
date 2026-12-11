@@ -29,6 +29,10 @@ func (c *Catalog) kickBrowseMovieYears(ctx context.Context, items []core.Title) 
 // return without hitting disk.
 func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
 	q.Filter.MovieFilter, q.Filter.EpisodeFilter = nil, nil
+	if core.TallyOnlyFacetReads(ctx) {
+		q.Filter = c.viewerPaging(ctx, q.Filter)
+		return c.browseJumpPage(ctx, q)
+	}
 	if q.PlaylistSource == nil && (q.Filter.Type == core.TypeEpisode || q.Filter.Type == core.TypeSeason) &&
 		q.Filter.IncludeKeys != nil && len(q.Filter.IncludeKeys) == 0 {
 		return emptyStoredChildPage(q), nil
@@ -1607,6 +1611,13 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 	f = c.viewerPaging(ctx, f)
 	if facet == "firstCharacter" {
 		f.FirstCharacter = ""
+	}
+	if core.TallyOnlyFacetReads(ctx) {
+		if facet != "firstCharacter" {
+			return []core.FacetValue{}, nil
+		}
+		values, _, err := c.jumpTally(ctx, f)
+		return values, err
 	}
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()

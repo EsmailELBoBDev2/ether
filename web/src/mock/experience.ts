@@ -336,6 +336,7 @@ export function createExperienceMock(
   const now = Math.floor(nowMs / 1000);
   const measuredSince = now - 9 * DAY - 3 * 3600;
   const plays = buildPlays(now, measuredSince);
+  const samplePlay = plays.find((play) => !play.failed && play.bytes > 0);
   const window = (days: number) => plays.filter((p) => p.started >= now - days * DAY);
   const windowDays = (q: URLSearchParams) => (q.get("days") === "30" ? 30 : 7);
 
@@ -396,7 +397,7 @@ export function createExperienceMock(
       completed: p.completed,
       failedStart: p.failed,
       failovers: p.failovers,
-      ...(sample && p === plays[0] ? { ...sample, release: sample.releaseName } : {}),
+      ...(sample && p === samplePlay ? { ...sample, release: sample.releaseName } : {}),
     };
   }
 

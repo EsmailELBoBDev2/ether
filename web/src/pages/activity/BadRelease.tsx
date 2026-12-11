@@ -1,6 +1,7 @@
 import { Button, toast } from "@braedonsaunders/appkit-ui";
 import { Ban } from "lucide-react";
 import { useState } from "react";
+import { useAppOptional } from "../../app-context";
 import { t } from "../../i18n";
 import { releaseConsole } from "../../lib/releases";
 
@@ -14,6 +15,8 @@ export function BadRelease({
   releaseName?: string;
 }) {
   const [busy, setBusy] = useState(false);
+  const role = useAppOptional()?.boot.admins?.role;
+  if (role && !role.fullAccess && !role.permissions.includes("sources.manage")) return null;
 
   async function block() {
     setBusy(true);

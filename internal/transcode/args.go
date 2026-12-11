@@ -2127,7 +2127,9 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 	if codec == "hevc" {
 		e = append(e, "-tag:v", "hvc1")
 	}
-	if s.AdaptiveHLS && enc != "libx264" && enc != "libx265" {
+	if s.LiveInput && enc == "h264_vaapi" && PreferH264LiveRelay(s.Accel, s.Info) {
+		e = append(e, "-bf", "0")
+	} else if s.AdaptiveHLS && enc != "libx264" && enc != "libx265" {
 		// Hardware presets can choose different reordering between rungs.
 		e = append(e, "-bf", "0")
 	}

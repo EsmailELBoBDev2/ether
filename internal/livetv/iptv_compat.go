@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -17,7 +18,16 @@ import (
 func (s *Service) relayPlan(ss *session, info core.MediaInfo) (dec core.Decision, cut time.Duration, steady bool) {
 	caps := relayCaps(ss.caps)
 	videoEncode := s.o.OperatorPolicy.Allows(operatorpolicy.VideoEncode)
-	dec = s.transcoder().Decide(info, caps, core.DecideOptions{DirectStream: !ss.info.Channel.Transcode || !videoEncode, AudioStream: -1, SubtitleStream: -1})
+	tc := s.transcoder()
+	opts := core.DecideOptions{DirectStream: !ss.info.Channel.Transcode || !videoEncode, AudioStream: -1, SubtitleStream: -1}
+	dec = tc.Decide(info, caps, opts)
+	if videoEncode && !dec.VideoCopy && dec.VideoCodec == "hevc" && ss.caps.SupportsVideo("h264") &&
+		(len(caps.TranscodeVideoCodecs) == 0 || slices.Contains(caps.TranscodeVideoCodecs, "h264")) &&
+		transcode.PreferH264LiveRelay(tc.HWAccel(), info) {
+		caps.TranscodeVideoCodecs = []string{"h264"}
+		opts.MaxHeight = 1080
+		dec = tc.Decide(info, caps, opts)
+	}
 	canSteady := ss.steadyRefused == "" || ss.steadyRefused == steadyRefusedCopy
 	steady = videoEncode && canSteady && s.screenStyle(ss.info.Channel, false) != "error" && !dec.VideoCopy && s.canEscalateSteady(info)
 	if relayTSOnly(ss.caps) {

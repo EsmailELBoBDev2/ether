@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/kindstream"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -225,13 +226,12 @@ func (r *KindResolver) pluginReleaseFiles(ctx context.Context, cand core.SourceC
 	return cloneSourceCandidates(cands), nil
 }
 
-// selectPluginAudiobookFile maps an item part to a file in the plugin's
-// listing. The chapter order can differ from the plugin's open-route indices.
-func selectPluginAudiobookFile(files []core.ReleaseFile, mime string, partIdx *int) (core.ReleaseFile, error) {
-	if len(files) == 1 && (partIdx == nil || *partIdx == 0) {
+// pluginAudiobookFiles orders chapters while retaining the plugin's indices.
+func pluginAudiobookFiles(files []core.ReleaseFile, mime string) []core.ReleaseFile {
+	if len(files) == 1 {
 		// Keep single-file releases playable even when the file is an archive
 		// or its path has no extension.
-		return files[0], nil
+		return files
 	}
 	var ordered []core.ReleaseFile
 	bestRank := 0
@@ -251,18 +251,53 @@ func selectPluginAudiobookFile(files []core.ReleaseFile, mime string, partIdx *i
 			ordered = append(ordered, file)
 		}
 	}
-	idx := 0
-	if partIdx != nil {
-		idx = *partIdx
-	}
-	if idx < 0 || idx >= len(ordered) {
-		return core.ReleaseFile{}, core.ErrNoUsableFile
-	}
 	chapterOrder := collate.New(language.Und, collate.Numeric)
 	slices.SortStableFunc(ordered, func(a, b core.ReleaseFile) int {
 		return chapterOrder.CompareString(a.Path, b.Path)
 	})
-	return ordered[idx], nil
+	return ordered
+}
+
+type pluginAudiobookSource struct {
+	core.MediaSource
+	name  string
+	files []core.ReleaseFile
+}
+
+func (s *pluginAudiobookSource) Name() string { return s.name }
+
+func (s *pluginAudiobookSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if reader, ok := s.MediaSource.(core.ContextReaderAt); ok {
+		return reader.ReadAtContext(ctx, p, off)
+	}
+	return s.ReadAt(p, off)
+}
+
+// Only the winning listing becomes a set of addressable parts. Store logical
+// part order without file indices: a different release has its own indices.
+func (r *KindResolver) savePluginAudiobookParts(ctx context.Context, item core.KindItem, partIdx *int, bs kindstream.ByteSource) {
+	source, ok := unwrapKindMediaSource(bs).(*pluginAudiobookSource)
+	if !ok || partIdx != nil || r.items == nil || len(core.ExtractKindItemPartsFromItem(item)) != 0 {
+		return
+	}
+	const origin = "plugin-release"
+	stored, err := r.items.ListParts(ctx, item.Ref)
+	if err != nil || (len(stored) > 0 && stored[0].Source != origin) || (len(stored) == 0 && len(source.files) < 2) {
+		return
+	}
+	var parts []core.KindItemPart
+	if len(source.files) > 1 {
+		parts = make([]core.KindItemPart, len(source.files))
+		for i, file := range source.files {
+			parts[i] = core.KindItemPart{Name: cleanPartTitle(file.Path, i+1), Size: file.Size}
+		}
+	}
+	if slices.EqualFunc(parts, stored, func(part core.KindItemPart, row pluginitems.StoredPart) bool {
+		return part.Name == row.Name && part.Size == row.Size
+	}) {
+		return
+	}
+	_, _ = r.items.SaveParts(ctx, item.Ref, parts, origin)
 }
 
 // openPluginRelease opens a plugin release's chosen file through the

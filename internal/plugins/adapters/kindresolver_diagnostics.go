@@ -129,7 +129,7 @@ func (r *KindResolver) recordKindSearch(ctx context.Context, pluginID string, it
 	r.saveKindTrace(ctx, pluginID, tr)
 }
 
-func (r *KindResolver) recordKindDecision(ctx context.Context, pluginID string, item core.KindItem, winner core.PlayableSource, sources []core.PlayableSource, failover bool, err error) {
+func (r *KindResolver) recordKindDecision(ctx context.Context, pluginID string, item core.KindItem, winner core.PlayableSource, sources []core.PlayableSource, failover bool, err error, contractFailures ...kindstream.SourceFailure) {
 	if !r.recordsKindTrace(ctx) {
 		return
 	}
@@ -145,7 +145,7 @@ func (r *KindResolver) recordKindDecision(ctx context.Context, pluginID string, 
 	case err != nil:
 		tr.Err = kindFailureReason(err)
 	}
-	if len(sources) > 0 || err == nil {
+	if len(sources) > 0 || len(contractFailures) > 0 || err == nil {
 		candidate := func(rel core.Release) resolver.CandidateTrace {
 			// Some source IDs incorporate a download URL. History only needs
 			// an opaque ID to join the winner to its candidate.
@@ -161,6 +161,17 @@ func (r *KindResolver) recordKindDecision(ctx context.Context, pluginID string, 
 			tr.Candidates = append(tr.Candidates, chosen)
 		}
 		seen := map[string]bool{tr.Winner: true}
+		for _, failed := range contractFailures {
+			c := candidate(playableSourceRelease(failed.Source, item.Title))
+			if !seen[c.ReleaseID] {
+				var failure *kindDecisionError
+				if errors.As(failed.Err, &failure) {
+					c.Rejected, c.Attempted, c.Reason = true, true, failure.reason
+					tr.Candidates = append(tr.Candidates, c)
+					seen[c.ReleaseID] = true
+				}
+			}
+		}
 		for _, src := range sources {
 			c := candidate(playableSourceRelease(src, item.Title))
 			if !seen[c.ReleaseID] {

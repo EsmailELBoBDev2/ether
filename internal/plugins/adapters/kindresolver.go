@@ -511,6 +511,7 @@ func (r *KindResolver) openSingleSource(ctx context.Context, rec pluginitems.Kin
 			return nil, err
 		}
 	}
+	r.savePluginAudiobookParts(ctx, item, partIdx, bs)
 	return r.kindMediaForSource(ctx, rec, item, partIdx, targetSrc, bs), nil
 }
 
@@ -1673,7 +1674,11 @@ func (r *KindResolver) openPlayableItemByteSourceExcluding(ctx context.Context, 
 		if err != nil {
 			return nil, 0, core.Release{}, err
 		}
-		return bs, extractItemDuration(item, rec.Decl), r.kindPlaybackRelease(ctx, rec.PluginID, winning, item.Title), nil
+		duration := extractItemDuration(item, rec.Decl)
+		if source, ok := unwrapKindMediaSource(bs).(*pluginAudiobookSource); ok && len(source.files) > 1 {
+			duration = 0 // The source is the first part. The item's duration describes the whole book.
+		}
+		return bs, duration, r.kindPlaybackRelease(ctx, rec.PluginID, winning, item.Title), nil
 	}
 	if len(parts) == 1 {
 		idx := 0
@@ -3008,9 +3013,17 @@ func (r *KindResolver) collectPlayableLeaves(ctx context.Context, rec pluginitem
 // the item's resolution when an earlier candidate failed because the
 // plugin's answer was wrong (#641).
 type skippedSources struct {
-	failures        []kindstream.SourceFailure
-	attempts        []kindstream.SourceFailure
-	anyPluginAnswer bool
+	failures         []kindstream.SourceFailure
+	attempts         []kindstream.SourceFailure
+	contractFailures []kindstream.SourceFailure
+	anyPluginAnswer  bool
+}
+
+func (s *skippedSources) noteContractFailure(src core.PlayableSource, err error) {
+	var contract pluginReleaseContractError
+	if errors.As(err, &contract) {
+		s.contractFailures = append(s.contractFailures, kindstream.SourceFailure{Source: src, Err: err})
+	}
 }
 
 func (s *skippedSources) resetAttempts() {
@@ -3153,6 +3166,7 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 			r.noteRefused(item, partIdx, src, err)
 			if skipped != nil {
 				skipped.attempts = append(skipped.attempts, kindstream.SourceFailure{Source: src, Err: err})
+				skipped.noteContractFailure(src, err)
 				if kindstream.IsPluginRefusal(err) {
 					skipped.anyPluginAnswer = true
 				}
@@ -3245,11 +3259,12 @@ func (r *KindResolver) reopenableSavedWinner(ctx context.Context, item core.Kind
 
 func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, partIdx *int, accept, exclude []string) (_ kindstream.ByteSource, winner core.PlayableSource, err error) {
 	var candidates []core.PlayableSource
+	skipped := &skippedSources{}
 	// Only the caller's own exclude marks the open as a failover in stats;
 	// ids the host remembers from an earlier refusal do not.
 	userFailover := len(exclude) > 0
 	defer func() {
-		r.recordKindDecision(ctx, rec.PluginID, item, winner, candidates, userFailover, err)
+		r.recordKindDecision(ctx, rec.PluginID, item, winner, candidates, userFailover, err, skipped.contractFailures...)
 	}()
 	if item.Unavailable != nil {
 		return nil, core.PlayableSource{}, core.ErrNotAvailable
@@ -3275,11 +3290,11 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 			)
 		}
 	}
-	skipped := &skippedSources{}
 	ksDeps := r.kindstreamDeps(ctx, rec, lib, item, partIdx, skipped)
 	fk := flightKeyForItem(item.Ref, partIdx)
 
 	saveAndReturn := func(bs kindstream.ByteSource, winning core.PlayableSource) (kindstream.ByteSource, core.PlayableSource, error) {
+		r.savePluginAudiobookParts(ctx, item, partIdx, bs)
 		if winning.Size <= 0 && bs.Size() > 0 {
 			winning.Size = bs.Size()
 		}
@@ -3338,6 +3353,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 			bs, oerr := kindstream.Open(openCtx, cachedSrc, ksDeps)
 			openCancel()
 			if oerr == nil {
+				r.savePluginAudiobookParts(ctx, item, partIdx, bs)
 				if cachedSrc.Size <= 0 && bs.Size() > 0 {
 					cachedSrc.Size = bs.Size()
 					if cachedSrc.MIME == "" {
@@ -3350,6 +3366,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 				return bs, cachedSrc, nil
 			}
 			r.noteRefused(item, partIdx, cachedSrc, oerr)
+			skipped.noteContractFailure(cachedSrc, oerr)
 			if ctx.Err() != nil {
 				return nil, core.PlayableSource{}, ctx.Err()
 			}
@@ -4686,28 +4703,39 @@ func (r *KindResolver) openReleaseForSourcePart(ctx context.Context, src core.Pl
 	}
 	if ref := pluginReleaseOf(src.Release); ref != nil && rel.Protocol == "direct" {
 		mime := firstNonEmpty(src.MIME, fallbackMIME)
+		var files []core.ReleaseFile
+		var selected core.ReleaseFile
 		// Older audiobook resolvers can return a plugin release without a
 		// file choice. Resolve that choice against the plugin's own listing.
 		if (fallbackCategory == 3030 || rel.Category == 3030) && (rel.Target == nil || (rel.Target.ExactFile == "" && rel.Target.FileIndex == nil)) {
+			idx := 0
+			if partIdx != nil {
+				idx = *partIdx
+			}
 			listed, listErr := r.pluginReleaseFiles(ctx, *src.Release.Candidate)
-			if listErr == nil && len(listed) > 0 && len(listed[0].Files) > 0 {
-				file, err := selectPluginAudiobookFile(listed[0].Files, mime, partIdx)
-				if err != nil {
-					return nil, err
-				}
+			if listErr == nil && len(listed) > 0 {
+				files = pluginAudiobookFiles(listed[0].Files, mime)
+			}
+			switch {
+			case idx >= 0 && idx < len(files):
+				selected = files[idx]
 				if rel.Target == nil {
 					rel.Target = &core.ReleaseTarget{AllowNonVideo: true}
 				}
-				rel.Target.ExactFile, rel.Target.FileIndex = file.Path, &file.Index
+				rel.Target.ExactFile, rel.Target.FileIndex = selected.Path, &selected.Index
 				assignKindReleaseID(&rel)
-			} else if partIdx != nil && *partIdx > 0 {
+			case idx != 0:
 				if listErr != nil {
 					return nil, listErr
 				}
 				return nil, core.ErrNoUsableFile
 			}
 		}
-		return r.openPluginRelease(ctx, *ref, rel, mime)
+		media, err := r.openPluginRelease(ctx, *ref, rel, mime)
+		if err == nil && len(files) > 0 {
+			media = &pluginAudiobookSource{MediaSource: media, name: pluginFileBase(selected.Path), files: files}
+		}
+		return media, err
 	}
 	if rel.Category == 0 && fallbackCategory != 0 {
 		rel.Category = fallbackCategory

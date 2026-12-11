@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,7 +15,7 @@ import (
 )
 
 const (
-	maxAccountPause          = 24 * time.Hour
+	maxAccountPause          = maxBackoff
 	blockedHashTTL           = 7 * 24 * time.Hour
 	defaultRDAddSpacing      = 20 * time.Second
 	rdAddDeclineRecentWindow = 2 * time.Hour
@@ -118,7 +119,7 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 			waiting -= p.spacingWaiters
 		}
 		if now.Before(p.until) {
-			return 0, nil, p.throttleErrorAt(p.until)
+			return 0, nil, fmt.Errorf("%w: %w", p.throttleErrorAt(p.until), core.ErrBudgetExhausted)
 		}
 		if waiting > 0 || p.foreground > 0 || p.background > 0 {
 			return 0, nil, core.ErrBudgetExhausted
@@ -346,7 +347,11 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 	if core.IndexerPurpose(ctx) == core.IndexerPurposeTest {
 		return value, err
 	}
-	return zero, p.throttleErrorAt(p.retryAt())
+	cause := fmt.Errorf("%w: %w", p.throttleErrorAt(p.retryAt()), err)
+	if lowPriority(ctx) {
+		cause = fmt.Errorf("%w: %w", cause, core.ErrBudgetExhausted)
+	}
+	return zero, cause
 }
 
 func (p *accountPacer) pauseRefusal(delay time.Duration) {
@@ -360,8 +365,9 @@ func (p *accountPacer) pauseRefusal(delay time.Duration) {
 // cooldown is reported to the owner. Extensions still reach cluster peers.
 func (p *accountPacer) pause(delay time.Duration) {
 	p.mu.Lock()
-	started := !p.clock().Before(p.until)
-	until := p.clock().Add(delay)
+	now := p.clock()
+	started := !now.Before(p.until)
+	until := now.Add(min(delay, maxAccountPause))
 	changed := until.After(p.until)
 	if changed {
 		p.until = until

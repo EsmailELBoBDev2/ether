@@ -622,16 +622,17 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable && delay > 0 &&
 		(pace == nil || pace.kind != config.DebridDebridge) {
+		limited := &rateLimitError{retryAfter: delay}
 		if pace != nil {
 			pace.noteLimit(true)
 			if !r.paced {
 				pace.pauseRefusal(delay)
 				if core.IndexerPurpose(ctx) != core.IndexerPurposeTest {
-					return resp.StatusCode, nil, fmt.Errorf("%w: %w", pace.throttleErrorAt(pace.retryAt()), ErrRateLimited)
+					return resp.StatusCode, nil, fmt.Errorf("%w: %w", pace.throttleErrorAt(pace.retryAt()), limited)
 				}
 			}
 		}
-		return resp.StatusCode, nil, &rateLimitError{retryAfter: delay}
+		return resp.StatusCode, nil, limited
 	}
 	if r.reply != nil {
 		*r.reply = apiReply{status: resp.StatusCode, header: resp.Header}

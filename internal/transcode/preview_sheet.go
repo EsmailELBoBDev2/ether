@@ -112,7 +112,7 @@ func (t *Thumbnails) seekSheetFrame(ctx context.Context, src core.TrickplaySourc
 		}
 		args = append(args, "-threads", "1", "-probesize", "1048576", "-analyzeduration", "500000",
 			"-ss", strconv.FormatFloat(seek.Seconds(), 'f', 6, 64), "-noaccurate_seek", "-i", input,
-			"-map", "0:v:0", "-frames:v", "1", "-vf", filter,
+			"-map", "0:V:0", "-frames:v", "1", "-vf", filter,
 			"-c:v", "mjpeg", "-threads", "1", "-q:v", strconv.Itoa(t.quality), "-f", "image2pipe", "pipe:1")
 		var stdout bytes.Buffer
 		var stderr tailWriter

@@ -245,7 +245,8 @@ func (t *Thumbnails) EnsureTrickplay(_ context.Context, src core.TrickplaySource
 	if src.AvailableUntil > 0 {
 		e.availableUntil = src.AvailableUntil
 	}
-	if t.demand && t.trickplayFailedLocked(e, src.Request) {
+	fastSeek := t.demand && src.Request.EarlyFrame
+	if t.demand && !fastSeek && t.trickplayFailedLocked(e, src.Request) {
 		t.mu.Unlock()
 		return
 	}
@@ -258,11 +259,14 @@ func (t *Thumbnails) EnsureTrickplay(_ context.Context, src core.TrickplaySource
 		t.mu.Unlock()
 		return
 	}
-	if (!t.demand && e.complete) || time.Now().Before(e.retryAt) {
+	if !fastSeek && ((!t.demand && e.complete) || time.Now().Before(e.retryAt)) {
 		t.mu.Unlock()
 		return
 	}
 	e.dead = false
+	if fastSeek {
+		e.retryAt = time.Time{}
+	}
 	jobCtx, cancel := context.WithCancel(t.ctx)
 	t.running[src.ReleaseID] = &thumbJob{cancel: cancel, source: src}
 	t.evictLocked(src.ReleaseID)
@@ -453,7 +457,7 @@ func (t *Thumbnails) TrickplaySheetSnapshot(releaseID string, duration time.Dura
 	}
 	sample := e.sampleJPEGLocked()
 	if len(sample) == 0 {
-		return core.TrickplaySheetSnapshot{}, false
+		return core.TrickplaySheetSnapshot{State: core.TrickplayState{Generating: t.running[releaseID] != nil}}, false
 	}
 	t.touchLocked(e)
 	cells := make([][]byte, slotCount)

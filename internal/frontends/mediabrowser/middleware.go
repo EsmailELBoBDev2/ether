@@ -96,7 +96,7 @@ func validStreamAlias(id, name string) bool {
 	}
 }
 
-// requestLog records only registered templates: concrete paths can contain
+// requestLog records registered templates and parsed sheet numbers. Concrete paths can contain
 // scoped media grants, and query strings and headers can contain account tokens.
 func (i *instance) requestLog(rt route.Route, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -111,9 +111,16 @@ func (i *instance) requestLog(rt route.Route, next http.Handler) http.Handler {
 			if status == 0 {
 				status = http.StatusOK
 			}
-			i.host.Log.DebugContext(r.Context(), "request", "frontend", i.protocol,
-				"method", safeHTTPMethod(r.Method), "route", rt.Pattern,
-				"status", status, "duration", time.Since(start))
+			attrs := []slog.Attr{
+				slog.String("frontend", string(i.protocol)), slog.String("method", safeHTTPMethod(r.Method)),
+				slog.String("route", rt.Pattern), slog.Int("status", status), slog.Duration("duration", time.Since(start)),
+			}
+			if rt.Pattern == trickplaySheetRoute {
+				if index, ok := trickplaySheetIndex(r.PathValue("name")); ok {
+					attrs = append(attrs, slog.Int("sheet_index", index))
+				}
+			}
+			i.host.Log.LogAttrs(r.Context(), slog.LevelDebug, "request", attrs...)
 		}()
 		next.ServeHTTP(recorder, r)
 	})

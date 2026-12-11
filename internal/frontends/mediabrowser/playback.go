@@ -245,6 +245,24 @@ func queryBool(r *http.Request, key string, def bool) bool {
 	}
 	return v
 }
+func playbackInfoIntent(r *http.Request, body playbackRequest) (bool, bool, bool) {
+	// Native clients commonly omit IsPlayback on POST when starting a stream.
+	// GET is informational by default and must not open a release.
+	playback := boolValue(body.IsPlayback, r.Method != http.MethodGet)
+	explicitPlayback := boolValue(body.IsPlayback, false)
+	if values := route.Query(r.URL.Query(), "IsPlayback"); len(values) > 1 {
+		return false, false, false
+	} else if len(values) == 1 {
+		var e error
+		playback, e = strconv.ParseBool(values[0])
+		if e != nil {
+			return false, false, false
+		}
+		explicitPlayback = playback
+	}
+	return playback, explicitPlayback, true
+}
+
 func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	requested := time.Now()
 	v, credential, err := i.viewer(r)
@@ -376,21 +394,10 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Native clients commonly omit IsPlayback on POST when starting a stream.
-	// GET is informational by default and must not open a release.
-	playback := boolValue(body.IsPlayback, r.Method != http.MethodGet)
-	explicitPlayback := boolValue(body.IsPlayback, false)
-	if values := route.Query(r.URL.Query(), "IsPlayback"); len(values) > 1 {
+	playback, explicitPlayback, ok := playbackInfoIntent(r, body)
+	if !ok {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
-	} else if len(values) == 1 {
-		var e error
-		playback, e = strconv.ParseBool(values[0])
-		if e != nil {
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-		explicitPlayback = playback
 	}
 	if channel != "" && queryBool(r, "AutoOpenLiveStream", boolValue(body.AutoOpenLiveStream, false)) {
 		playback = true

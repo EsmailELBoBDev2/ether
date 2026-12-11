@@ -192,7 +192,12 @@ func (i *instance) catchUpPlaybackInfo(w http.ResponseWriter, r *http.Request, v
 		return
 	}
 	caps.Protocol = i.protocol
-	if body.IsPlayback != nil && !*body.IsPlayback {
+	playback, _, valid := playbackInfoIntent(r, body)
+	if !valid {
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
+	}
+	if !playback {
 		jsonReply(w, map[string]any{"MediaSources": []any{catchUpMediaSource(wireID, p)}, "PlaySessionId": ""})
 		return
 	}

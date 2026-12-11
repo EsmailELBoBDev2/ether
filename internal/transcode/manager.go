@@ -1755,6 +1755,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		healTimestamps:          healTimestamps,
 		encoder:                 life,
 		id:                      id,
+		shortMedia:              req.ShortMedia,
 		m:                       m,
 		dir:                     dir,
 		segDur:                  segDur,

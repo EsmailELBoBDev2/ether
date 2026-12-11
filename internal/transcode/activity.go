@@ -24,8 +24,12 @@ func (m *Manager) ActiveMediaSessions() []*core.PlaySession {
 	out := make([]*core.PlaySession, 0, len(hls)+len(progressive))
 	for _, s := range hls {
 		last := s.LastMediaAccess()
+		window := core.PlayingEvidenceWindowHLS
+		if s.shortMedia {
+			window = core.PlayingEvidenceWindowShort
+		}
 		if s.resumeChild || s.stoppedAt.Load() != 0 || s.pausedAt.Load() != 0 ||
-			!recentMedia(last, now, core.PlayingEvidenceWindowHLS) {
+			!(recentMedia(last, now, window) || (!last.IsZero() && s.mediaReads.Load() > 0)) {
 			continue
 		}
 		row := &core.PlaySession{ID: s.ID(), StartedAt: s.created, LastActive: last, Liveness: core.SessionLivenessPlaying}
@@ -36,13 +40,16 @@ func (m *Manager) ActiveMediaSessions() []*core.PlaySession {
 		out = append(out, row)
 	}
 	for _, s := range progressive {
-		last := s.LastMediaAccess()
-		if !recentMedia(last, now, core.PlayingEvidenceWindowDirect) || s.Closed() {
+		s.mu.Lock()
+		last, req := s.lastMediaAccess, s.req
+		s.mu.Unlock()
+		window := core.PlayingEvidenceWindowDirect
+		if req.ShortMedia {
+			window = core.PlayingEvidenceWindowShort
+		}
+		if !recentMedia(last, now, window) || s.Closed() {
 			continue
 		}
-		s.mu.Lock()
-		req := s.req
-		s.mu.Unlock()
 		out = append(out, &core.PlaySession{
 			ID: s.ID(), Username: req.EncoderViewer, LastActive: last, Liveness: core.SessionLivenessPlaying,
 			Decision: req.Decision.Kind, DecisionVideoCopy: req.Decision.VideoCopy, DecisionAudioCopy: req.Decision.AudioCopy,

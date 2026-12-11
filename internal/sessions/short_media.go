@@ -11,8 +11,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
-const previewActivityGrace = 5 * time.Second
-
 type shortMediaDelivery struct {
 	row      core.PlaySession
 	reads    map[*shortMediaRead]struct{}
@@ -21,7 +19,7 @@ type shortMediaDelivery struct {
 type shortMediaRead struct{ cancel context.CancelFunc }
 
 func (d shortMediaDelivery) active(now time.Time) bool {
-	return d.lifetime.Err() == nil && (len(d.reads) != 0 || now.Sub(d.row.LastActive) <= previewActivityGrace)
+	return d.lifetime.Err() == nil && (len(d.reads) != 0 || now.Sub(d.row.LastActive) <= core.PlayingEvidenceWindowShort)
 }
 
 // TrackExtraMedia meters direct and proxied extras through the same delivery

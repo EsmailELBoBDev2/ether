@@ -44,6 +44,9 @@ type HLSRequest struct {
 	WaitForEncoder bool   `json:"-"`
 	EncoderViewer  string `json:"-"`
 
+	// ShortMedia marks an extra such as a trailer for restart activity.
+	ShortMedia bool `json:"-"`
+
 	// PlaybackStartedAt is when the playback session behind this stream
 	// started, for local startup timing logs only.
 	PlaybackStartedAt time.Time `json:"-"`

@@ -887,7 +887,9 @@ func TestLibrariesConsolePresentAppsAndFreshness(t *testing.T) {
 
 func TestLibrariesConsoleFieldValuesAPI(t *testing.T) {
 	ctx := context.Background()
-	a := setupTestApp(t, true)
+	// The item writes seed the facet data. They do not exercise the SQLite
+	// write budget, which can expire during fixture setup on a busy runner.
+	a := setupTestAppWith(t, true, Options{fixtureDisablePluginWriteChunkBudget: true})
 	decl := plugins.MediaKindMeta{
 		Key:     "book",
 		Label:   "Books",

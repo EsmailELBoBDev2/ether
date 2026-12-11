@@ -21780,6 +21780,9 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 		return core.SourceResolveResult{}, ErrUnavailable
 	}
 	callCtx := ctx
+	if (q.Kind == "debrid_acquire" || q.Kind == "release_files") && isBackgroundCall(ctx) {
+		callCtx = core.WithBackgroundAnalysis(ctx)
+	}
 	var refundCheck func()
 	var resetAt time.Time
 	if nzbQuery {
@@ -32164,6 +32167,18 @@ func (m *Manager) CallSingleSlice(ctx context.Context, pluginID string, req Requ
 }
 ``````
 
+## Source: internal/plugins/pending.go#isSourceCallerBoundRoute
+
+``````
+// isSourceCallerBoundRoute reports the stream_source routes a viewer waits on
+// (search, file listing, open). Like kind resolvers they advertise the caller's
+// remaining time to the guest instead of a full slice.
+func isSourceCallerBoundRoute(path string) bool {
+	p, _, _ := strings.Cut(path, "?")
+	return wasm.IsSourceSearchPath(p) || strings.HasPrefix(p, "/ether/open/")
+}
+``````
+
 ## Source: internal/plugins/pending.go#isPendingResolverRoute
 
 ``````
@@ -34948,6 +34963,31 @@ func setupStepOf(r Record, key string) (SetupStep, bool) {
 		}
 	}
 	return SetupStep{}, false
+}
+``````
+
+## Source: internal/plugins/setup.go#*Manager.ConfigureSetupStep
+
+``````
+// ConfigureSetupStep saves settings through Configure's normal validation and
+// sealing, with access to integration fields declared by this setup step.
+func (m *Manager) ConfigureSetupStep(ctx context.Context, pluginID, step string, values map[string]any) (map[string]string, error) {
+	return m.configure(ctx, pluginID, values, false, step)
+}
+``````
+
+## Source: internal/plugins/setup.go#Manifest.SetupSettingLocks
+
+``````
+// SetupSettingLocks identifies integration settings managed by the environment.
+func (m Manifest) SetupSettingLocks() map[string]string {
+	locks := map[string]string{}
+	for key := range integrationFields(m) {
+		if name, value := contentEnvironment(m, key); value != "" {
+			locks[key] = name
+		}
+	}
+	return locks
 }
 ``````
 

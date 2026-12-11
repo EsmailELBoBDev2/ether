@@ -59,6 +59,24 @@
       "evidence": [
         "Ether logged that the client omitted MKV support. Thread storage: capability-evidence/firetv-vega-vela-vobsub-remux-a.png and capability-evidence/firetv-vega-vela-vobsub-remux-b.png."
       ]
+    },
+    {
+      "clip": "H.264 High 1080p MP4.mp4",
+      "state": "blocked_before_stream",
+      "picture": "Vela displayed “Vega requires HTTPS for progressive playback”.",
+      "audio": "No original delivery was observed.",
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8019",
+        "capabilities": "Identical to the captured negotiation"
+      },
+      "delivery": {
+        "transport": "progressive HTTP",
+        "streamObserved": false
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/firetv-vega-vela-h264-http-player-error.png."
+      ]
     }
   ]
 }

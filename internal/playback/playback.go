@@ -2413,6 +2413,13 @@ func (m *Manager) detachSessionLocked(s *session) *generation {
 
 func (m *Manager) finishSessionStop(s *session, g *generation) {
 	id := s.id
+	s.mu.Lock()
+	if !s.exp.requestedAt.IsZero() && s.exp.failure == "" && s.exp.pictureAt.IsZero() &&
+		s.mediaBytes.Load() == 0 && s.viewerState != "playing" && !s.caps.NoPlaybackTelemetry &&
+		!s.ident.staticRead && !s.analysisSource && s.backgroundHold == nil {
+		s.exp.failure = AppStoppedWaiting
+	}
+	s.mu.Unlock()
 	s.reserve.stop()
 	// Announce detach before source/transcoder cleanup so open consoles and
 	// cluster peers drop the ended stream immediately even if Close blocks.

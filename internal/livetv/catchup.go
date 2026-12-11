@@ -171,6 +171,7 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 			caps.UploadBudgetCapKbps = limit
 		}
 	}
+	view.Client = caps
 	if clientSessionID == "" {
 		clientSessionID = caps.ClientID
 	}

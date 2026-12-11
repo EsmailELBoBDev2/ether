@@ -425,6 +425,11 @@ func (ss *session) releaseClosedLocked(s *Service, expired bool) {
 	}
 	if delivered {
 		s.observeSession(&snap, true, "")
+	} else if ready && archive != nil && !snap.Client.NoPlaybackTelemetry {
+		snap.Experience = &core.PlayExperience{
+			Requested: true, RequestedAt: snap.StartedAt, StartFailure: core.AppStoppedWaiting,
+		}
+		s.observeSession(&snap, true, "")
 	}
 	s.sessionLog(ss).Info("live session resources released", "ready", ready, "media_requested", requested, "media_delivered", delivered, "age", age, "viewer_reservation_released", reserved)
 }

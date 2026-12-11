@@ -245,6 +245,7 @@ func queryBool(r *http.Request, key string, def bool) bool {
 	}
 	return v
 }
+
 func playbackInfoIntent(r *http.Request, body playbackRequest) (bool, bool, bool) {
 	// Native clients commonly omit IsPlayback on POST when starting a stream.
 	// GET is informational by default and must not open a release.

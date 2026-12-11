@@ -927,6 +927,11 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 	if !expired && (force && len(gen) > 0 && g != gen[0] || !force && f.e.svc.fresh(p)) {
 		return p, g, nil
 	}
+	if isAnalysisRead(ctx) {
+		if err := f.e.svc.checkAnalysisAccount(p.Provider); err != nil {
+			return p, g, err
+		}
+	}
 	var out Payload
 	var err error
 	if expired {

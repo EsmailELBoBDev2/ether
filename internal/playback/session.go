@@ -78,6 +78,7 @@ type generation struct {
 	cancel     context.CancelFunc
 
 	downloadFailure sync.Once // marks the release unhealthy once per generation
+	deferredHealth  sync.Once
 	// articleMissing records that a read hit core.ErrArticleMissing.
 	articleMissing         atomic.Bool
 	backgroundFailover     atomic.Bool // at most one recovery worker for this source

@@ -394,6 +394,12 @@ func (s *Service) lastResort(ctx context.Context, p *unverifiedPool, key core.Ra
 			return tr.Candidates[o.trace].Rejected && len(nzbFor(o)) == 0
 		})
 		res.ValidationFallback = p.final
+		// Only a timeout on this attempt's payload can defer the next full
+		// check. Old payloads and owner pins still use normal admission.
+		res.DeferredPlaybackHealth = len(p.nzbs[c.rel.ID]) > 0 &&
+			core.ExplicitPlay(ctx) && playbackSearch(ctx) && !core.DiscNavigation(ctx) &&
+			!core.IsOwnerPinnedRelease(ctx, c.rel.ID) && protocolOf(c.rel) == core.ProtocolUsenet &&
+			!debrid.IsPayload(nzb) && !c.rel.GrantedLocalFile() && !c.rel.OpensOnDemand()
 		if c.fallback || c.belowScore {
 			res.QualityFallback = qualityFallbackReason(c.rel, tr)
 			tr.Downgrade = res.QualityFallback

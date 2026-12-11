@@ -620,6 +620,55 @@ func TestPrepareProbeFailureUsesEstimate(t *testing.T) {
 	}
 }
 
+type deferredHealthResolver struct {
+	*fakeResolver
+	verified, queued int
+}
+
+func (r *deferredHealthResolver) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+	res, err := r.fakeResolver.Resolve(ctx, req)
+	if err == nil && res.Release.ID == "A" {
+		res.DeferredPlaybackHealth = true
+	}
+	return res, err
+}
+
+func (r *deferredHealthResolver) VerifyPlaybackResolution(context.Context, *core.Resolution) error {
+	r.verified++
+	return nil
+}
+
+func (r *deferredHealthResolver) CheckDeferredPlaybackHealth(*core.Resolution) { r.queued++ }
+
+func TestExplicitPlayDefersFullHealthOnlyAfterReadableOpening(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		a := mkv("A", 20_000, time.Minute)
+		if missing {
+			a.setFail(0, 1, core.ErrArticleMissing)
+		}
+		var verifier *deferredHealthResolver
+		h := newHarness(t, []*fakeRelease{a, mkv("B", 20_000, time.Minute)}, []string{"A", "B"}, func(h *harness, _ *Options) {
+			h.testEngine = &contextEngine{h.engine}
+			verifier = &deferredHealthResolver{fakeResolver: h.resolver}
+			h.testResolver = verifier
+		})
+		caps := defaultCaps("vela-deferred-health")
+		caps.Protocol = "vela"
+		ps, err := h.m.PrepareSurface(core.WithExplicitPlay(t.Context()), owner, movieKey, caps, "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, checks, queued := "A", 0, 1
+		if missing {
+			want, checks, queued = "B", 1, 0
+		}
+		if ps.Resolution.Release.ID != want || verifier.verified != checks || verifier.queued != queued {
+			t.Fatalf("missing head %v: release %s, foreground checks %d, queued checks %d", missing,
+				ps.Resolution.Release.ID, verifier.verified, verifier.queued)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Failover
 

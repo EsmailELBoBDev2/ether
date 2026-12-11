@@ -77,6 +77,29 @@
       "evidence": [
         "Thread storage: capability-evidence/firetv-vega-vela-h264-http-player-error.png."
       ]
+    },
+    {
+      "clip": "H.264 High 1080p in MP4.mp4",
+      "observedAt": "2026-12-10T23:33:00.508-05:00",
+      "state": "plays",
+      "picture": "Advancing source test pattern on the HDMI capture. The same clip was blocked before streaming over HTTP.",
+      "audio": "Ether delivered original AAC. Audio rendering remains unverified.",
+      "subtitles": "No subtitles in the source.",
+      "request": {
+        "path": "/vela/v0/playback",
+        "titleId": "0000000000000001001ff973cafa8019",
+        "capabilities": "Captured for the preceding HTTP observation. The HTTPS request body was not captured."
+      },
+      "delivery": {
+        "decision": "directplay",
+        "transport": "progressive HTTPS",
+        "container": "mp4",
+        "videoCopy": true,
+        "audioCopy": true
+      },
+      "evidence": [
+        "Thread storage: capability-evidence/firetv-vega-vela-h264-https-original-b.png and capability-evidence/firetv-vega-vela-h264-https-original-c.png. The player clock advances from 0:01 to 0:04."
+      ]
     }
   ]
 }

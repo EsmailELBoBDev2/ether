@@ -88,7 +88,11 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 		if v.Auto || v.ID == "" {
 			continue
 		}
-		handle := listed.ListedHandle(scope, title.Key, v.ID)
+		selector := v.ID
+		if release := frontend.ExactVersionRelease(selector, v); release != "" {
+			selector = release
+		}
+		handle := listed.ListedHandle(scope, title.Key, selector)
 		if handle == "" {
 			continue
 		}

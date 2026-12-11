@@ -317,11 +317,14 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 	}
 	if scope.Viewer != nil && !v.broker.isKindKey(item) {
 		shown := v.broker.shownVersionOffer(v.protocol, scope.Viewer.ID, scope.Device.ID, handle)
-		if shown.ID != "" && versionID(v.key, v.protocol, item, shown.ID) == handle {
+		for _, selector := range []string{core.ExactVersionRelease(shown.ID, shown), shown.ID} {
+			if selector == "" || versionID(v.key, v.protocol, item, selector) != handle {
+				continue
+			}
 			if _, _, err := v.authorizeVersionParent(ctx, scope, item); err != nil {
 				return frontend.VersionTarget{}, err
 			}
-			return v.admitListedVersion(ctx, item, handle, shown.ID)
+			return v.admitListedVersion(ctx, item, handle, selector)
 		}
 		// A different node can reconstruct the same configured menu without
 		// relying on another node's memories or a live release listing.
@@ -334,9 +337,14 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 			caps.MaxBitrateKbps, caps.DefaultRemoteBitrate = 0, false
 			if versions, err := project(ctx, core.ResolveRequest{Title: title, Client: caps, User: viewer}, core.MaxVariants, false); err == nil {
 				for _, slot := range versions {
-					if !slot.Auto && slot.ID != "" && len(slot.ID) <= 512 && versionID(v.key, v.protocol, item, slot.ID) == handle {
-						v.RememberVersionOffer(scope, handle, slot)
-						return v.admitListedVersion(ctx, item, handle, slot.ID)
+					if slot.Auto {
+						continue
+					}
+					for _, selector := range []string{core.ExactVersionRelease(slot.ID, slot), slot.ID} {
+						if selector != "" && len(selector) <= 512 && versionID(v.key, v.protocol, item, selector) == handle {
+							v.RememberVersionOffer(scope, handle, slot)
+							return v.admitListedVersion(ctx, item, handle, selector)
+						}
 					}
 				}
 			}

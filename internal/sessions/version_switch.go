@@ -124,7 +124,11 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	}
 	selector := targetSelector
 	offered := b.shownVersionOffer(s.public.Protocol, viewer.ID, s.public.Device.ID, normalizeVersionHandle(versionHandle))
-	offered = versionDeliveryFacts(chosen, offered)
+	// A recorded cold slot names discovery. Keep its flight keyed to the
+	// slot even if a subsequent menu now has a concrete release for it.
+	if offered.ID == "" || offered.Release.ID != "" || !core.IsExplicitVersionSlotSelector(selector) {
+		offered = versionDeliveryFacts(chosen, offered)
+	}
 	isAuto := core.IsAutoVersionSelector(selector)
 	exact := !isAuto
 	targetSelector = core.ExactVersionRelease(selector, offered)
@@ -220,6 +224,9 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		if exact {
 			ctx = core.WithExplicitPlay(ctx)
 			openCtx = b.exactVersionContext(ctx, s.public.Item, targetSelector, offered)
+			if slot := pickedSlotFor(targetSelector, chosen, offered); slot != "" {
+				openCtx = core.WithPickedVersionSlot(openCtx, targetSelector, slot)
+			}
 		}
 		if exact && chosen != nil && chosen.Availability == core.VersionUnavailable && chosen.Release.Protocol != core.ProtocolTorrent &&
 			(chosen.Release.ID == targetSelector || chosen.ID == targetSelector) {
@@ -227,15 +234,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		} else {
 			ps, err = open(openCtx, targetSelector)
 		}
-		// A copy still preparing is not a failed copy; its flight continues
-		// for the retry.
-		if exact && a.Protocol != "vela" && err != nil && !errors.Is(err, core.ErrPrepareSlow) {
-			offered = b.listedVersionOffer(s.public.Item, targetSelector, offered)
-			ps, err = core.RetryVersionCopy(ctx, offered, "", err, open)
-			if err == nil && ps != nil {
-				targetSelector = ps.Resolution.Release.ID
-			}
-		}
+
 	}
 	if err != nil {
 		switch {
@@ -263,7 +262,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 				b.deps.Playback.Stop(ps.ID)
 			}
 		}
-		return frontend.PlayPlan{}, core.ErrVersionUnavailable
+		return frontend.PlayPlan{}, &core.PickedVersionError{}
 	}
 
 	sameSource := ps.ID == s.playID

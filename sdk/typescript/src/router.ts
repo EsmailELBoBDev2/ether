@@ -1,4 +1,4 @@
-import type { SignInIdentity, SignInLookupRequest, SignInVerifyRequest } from "./types.ts";
+import type { SignInFindRequest, SignInIdentity, SignInLookupRequest, SignInVerifyRequest } from "./types.ts";
 import type {
   ActionRequest,
   ActionResponse,
@@ -135,6 +135,7 @@ export interface PluginRoutes<S = Record<string, unknown>> {
     req: SignInVerifyRequest,
     ctx: PluginContext<S>,
   ) => MaybePromise<SignInIdentity>;
+  signInFind?: (req: SignInFindRequest, ctx: PluginContext<S>) => MaybePromise<SignInIdentity>;
   signInLookup?: (
     req: SignInLookupRequest,
     ctx: PluginContext<S>,
@@ -660,6 +661,11 @@ export function plugin<S = Record<string, unknown>>(
           parseJsonBody(req.body) as unknown as SignInVerifyRequest,
           ctx,
         ),
+      );
+    }
+    if (method === "POST" && path === "/ether/sign-in/find" && routes.signInFind) {
+      return mapResult(
+        routes.signInFind(parseJsonBody(req.body) as unknown as SignInFindRequest, ctx),
       );
     }
     if (

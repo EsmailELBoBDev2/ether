@@ -11,6 +11,11 @@ type SignInLookupRequest struct {
 	ExternalID string `json:"externalId"`
 }
 
+// SignInFindRequest finds one unambiguous account by its exact login name.
+type SignInFindRequest struct {
+	Username string `json:"username"`
+}
+
 type SignInGroup struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`

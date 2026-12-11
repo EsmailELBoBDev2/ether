@@ -121,9 +121,20 @@ class FolderHashOptions(TypedDict, total=False):
     algorithms: List[Literal["crc32", "md5", "sha1", "oshash", "phash"]]
 
 
+SIGN_IN_ROUTES = {
+    "/ether/sign-in/verify": "sign_in_verify",
+    "/ether/sign-in/lookup": "sign_in_lookup",
+    "/ether/sign-in/find": "sign_in_find",
+}
+
+
 class SignInVerifyRequest(TypedDict):
     username: str
     password: str
+
+
+class SignInFindRequest(TypedDict):
+    username: str
 
 
 class SignInLookupRequest(TypedDict):
@@ -1940,8 +1951,8 @@ class PluginInstance:
                 return _ok_response(fn(ctx))
             return _ok_response({"status": "ok"})
 
-        if method == "POST" and path in ("/ether/sign-in/verify", "/ether/sign-in/lookup"):
-            route = "sign_in_verify" if path.endswith("/verify") else "sign_in_lookup"
+        if method == "POST" and path in SIGN_IN_ROUTES:
+            route = SIGN_IN_ROUTES[path]
             fn = self.routes.get(route)
             if not fn:
                 return _error_response(404, "not_found", "Sign-in handler is not registered.")

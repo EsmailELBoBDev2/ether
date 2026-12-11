@@ -83,6 +83,7 @@ type Routes struct {
 	Catalog               func(ctx *Context, req CatalogRequest) (CatalogResponse, error)
 	Meta                  func(ctx *Context, req MetaRequest) (MetaResponse, error)
 	SignInVerify          func(ctx *Context, req SignInVerifyRequest) (SignInIdentity, error)
+	SignInFind            func(ctx *Context, req SignInFindRequest) (SignInIdentity, error)
 	SignInLookup          func(ctx *Context, req SignInLookupRequest) (SignInIdentity, error)
 	MetadataResolve       func(ctx *Context, req MetadataResolveRequest) (MetadataResolveResponse, error)
 	MetadataLookup        func(ctx *Context, req MetadataLookupRequest) (MetadataLookupResponse, error)
@@ -747,6 +748,8 @@ func (p *Plugin) Dispatch(ctx context.Context, req RawRequest) RawResponse {
 		switch path {
 		case "/ether/sign-in/verify":
 			return runJSONRoute(pctx, req.Body, p.routes.SignInVerify, "Sign-in handler is not registered.")
+		case "/ether/sign-in/find":
+			return runJSONRoute(pctx, req.Body, p.routes.SignInFind, "Account search handler is not registered.")
 		case "/ether/sign-in/lookup":
 			return runJSONRoute(pctx, req.Body, p.routes.SignInLookup, "Account lookup handler is not registered.")
 		}

@@ -5016,7 +5016,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
         }
         if (surface.startsWith("plugin:")) {
           const key = surface.split(":").at(-1) || "adapter";
-          return json({ surface, url: `http://ether.local/${key}`, token: "mock-grant", qr });
+          const adapterQR = adapters[surface]?.pairing
+            ? "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMAAAADAAQMAAABoEv5EAAAABlBMVEX///8AAABVwtN+AAABGUlEQVR42uzWsa2sMBCF4R85IKSEKcWdAdsZpbgEQgejPU/GT3d1d7MrLUzAydBHcKSBsblz50tRC5Oc+f/DGgAcsKQN5rEcD2eCqTZQGSo+ySOB3J5jiQVMW9IaCQCD3Ou+z/wqUEvacyrzWD5+gy8DAGnHWernFrgK+j+490k6WSUCYA8d3xNDJUkxIJXlqOntBchJawg49tQGg4r2jEUAtxVzUOF9t58DP63STiqEgEftdZdq2l8TvBpazeyASZtbCGCpBll6jmoAAQCApC21D47pXFAL0Fq19fT7VLsKHDAmqSwq/SYQAUzVAOwortdoA0B2ZszJ73WvBZhHHYdxCAA6MBZp40zodzhJZZAgx4A7d/6YfwMArCskSwyh80cAAAAASUVORK5CYII="
+            : qr;
+          return json({
+            surface,
+            url: `http://ether.local/${key}`,
+            token: "mock-grant",
+            qr: adapterQR,
+          });
         }
         const published = state.config.frontends?.[surface]?.publishedAddresses?.[0];
         if (published) {

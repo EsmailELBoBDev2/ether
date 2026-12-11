@@ -55,7 +55,10 @@ func sqliteIndexFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRef
 	fieldsText = strings.TrimSpace(fieldsText)
 	peopleText = strings.TrimSpace(peopleText)
 	if title != "" || fieldsText != "" || peopleText != "" {
-		return sqliteInsertFTS(ctx, tx, seq, ref, libraryID, title, fieldsText, peopleText)
+		if err := sqliteInsertFTS(ctx, tx, seq, ref, libraryID, title, fieldsText, peopleText); err != nil {
+			return err
+		}
+		return refreshSQLiteCollectionPostings(ctx, tx, ref, title+" "+fieldsText+" "+peopleText, true)
 	}
 	return refreshSQLiteCollectionTerms(ctx, tx, ref)
 }
@@ -66,13 +69,17 @@ func sqliteInsertFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRe
 	if err != nil {
 		return fmt.Errorf("write search document: %w", err)
 	}
-	return refreshSQLiteCollectionPostings(ctx, tx, ref, title+" "+fieldsText+" "+peopleText, true)
+	return nil
 }
 
 func sqliteDeleteFTS(ctx context.Context, tx *sql.Tx, seq int64) error {
 	if err := deleteSQLiteCollectionTerms(ctx, tx, seq); err != nil {
 		return fmt.Errorf("remove collection postings: %w", err)
 	}
+	return sqliteDeleteFTSDocument(ctx, tx, seq)
+}
+
+func sqliteDeleteFTSDocument(ctx context.Context, tx *sql.Tx, seq int64) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM plugin_item_fts WHERE rowid=?`, seq)
 	if err != nil {
 		return fmt.Errorf("remove search document: %w", err)

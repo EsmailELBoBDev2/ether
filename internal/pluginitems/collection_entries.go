@@ -90,6 +90,22 @@ CREATE TRIGGER plugin_collection_item_sync AFTER INSERT OR UPDATE OF ` + columns
 	store.Register("pluginitems", 39, `SELECT 1;`)
 	store.RegisterSQLiteApply("pluginitems", 39, applyCollectionEntries(store.SQLite, ddl+sqliteTriggers))
 	store.RegisterPostgresApply("pluginitems", 39, applyCollectionEntries(store.Postgres, ddl+pgTriggers))
+	// Most catalogue rows are not picked. An indexed probe avoids entering
+	// projection and tally updates for those rows.
+	const hasNewPick = `EXISTS(SELECT 1 FROM plugin_collection_items WHERE source_ref=NEW.item_ref)`
+	const hasOldPick = `EXISTS(SELECT 1 FROM plugin_collection_items WHERE source_ref=OLD.item_ref)`
+	store.Register("pluginitems", 51, "SELECT 1;")
+	store.RegisterDialect("pluginitems", 51, store.SQLite, `
+DROP TRIGGER IF EXISTS plugin_collection_item_insert;
+DROP TRIGGER IF EXISTS plugin_collection_item_update;
+DROP TRIGGER IF EXISTS plugin_collection_item_delete;
+CREATE TRIGGER plugin_collection_item_insert AFTER INSERT ON plugin_items
+WHEN `+hasNewPick+` BEGIN `+updateCollectionEntry+collectionEntryTallyAdd+` END;
+CREATE TRIGGER plugin_collection_item_update AFTER UPDATE OF `+columns+` ON plugin_items
+WHEN `+hasOldPick+` BEGIN `+collectionEntryTallySubtract+updateCollectionEntry+collectionEntryTallyAdd+` END;
+CREATE TRIGGER plugin_collection_item_delete AFTER DELETE ON plugin_items
+WHEN `+hasOldPick+` BEGIN `+collectionEntryTallySubtract+deleteCollectionEntry+` END;
+`)
 	store.RegisterLocalTable("plugin_collection_terms")
 	store.RegisterRestore("plugin_collection_terms", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {

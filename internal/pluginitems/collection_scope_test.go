@@ -459,7 +459,8 @@ func TestCollectionSearchPostingsFollowItemUpdates(t *testing.T) {
 	}
 	edited := core.KindItem{ID: "updated", Title: "Book tailneedle", Level: "series", Year: 2001}
 	other := core.KindItem{ID: "other", Title: "Other book", Level: "series", Year: 1999}
-	if _, err := s.UpsertItems(ctx, plugin, "book", []core.KindItem{edited, other}); err != nil {
+	unpicked := core.KindItem{ID: "unpicked", Title: "Unpicked book", Level: "series"}
+	if _, err := s.UpsertItems(ctx, plugin, "book", []core.KindItem{edited, other, unpicked}); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -476,8 +477,22 @@ func TestCollectionSearchPostingsFollowItemUpdates(t *testing.T) {
 	}
 	edited.Title = "Updated book freshneedle"
 	edited.Year = 700
-	if _, err = s.UpsertItems(ctx, plugin, "book", []core.KindItem{edited}); err != nil {
+	unpicked.Title = "Updated unpicked book"
+	writeCtx, stats := store.WithQueryStats(ctx)
+	if _, err = s.UpsertItems(writeCtx, plugin, "book", []core.KindItem{edited, unpicked}); err != nil {
 		t.Fatal(err)
+	}
+	if store.DialectOf(db) == store.SQLite {
+		var postingWrites int64
+		for _, statement := range stats.Statements() {
+			if strings.Contains(statement.SQL, "INSERT INTO plugin_collection_terms(") ||
+				strings.Contains(statement.SQL, "DELETE FROM plugin_collection_terms ") {
+				postingWrites += statement.Count
+			}
+		}
+		if postingWrites != 2 {
+			t.Fatalf("collection posting writes = %d, want one delete and one insert for the picked item", postingWrites)
+		}
 	}
 	newHit, err := s.Search(ctx, SearchQuery{CollectionID: 41, LibraryID: 10, Query: "freshneedle", Limit: 1})
 	if err != nil || len(newHit.Items) != 1 || newHit.Items[0].ID != edited.ID {

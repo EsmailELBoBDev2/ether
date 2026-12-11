@@ -311,7 +311,7 @@ func (a *App) readPersonalPoster(ctx context.Context, viewer *core.User, fileID 
 	if a.opts.DataDir != "" {
 		cacheDir = filepath.Join(a.opts.DataDir, "cache", "personal-posters")
 		cachePath = filepath.Join(cacheDir, fmt.Sprintf("%d-%d.jpg", item.FileID, item.ModTime.UnixNano()))
-		if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
+		if data, err := artwork.ReadCachedJPEG(cachePath); err == nil && len(data) > 0 {
 			return data, "image/jpeg", nil
 		}
 	}
@@ -401,7 +401,7 @@ func (a *App) extractPersonalPoster(ctx context.Context, viewer *core.User, file
 	} else if st, err := os.Stat(tmpPath); err != nil || st.Size() == 0 {
 		return
 	}
-	_ = os.Rename(tmpPath, cachePath)
+	_ = artwork.PublishCachedJPEG(tmpPath, cachePath)
 }
 
 func runPersonalPosterFFmpeg(ctx context.Context, ffmpegPath, inputPath, outputPath string, seek time.Duration) bool {

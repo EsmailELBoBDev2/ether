@@ -380,6 +380,9 @@ func (v *validator) checkSharedCache(cfg config.Config) {
 }
 
 func (v *validator) checkServer(cfg config.Config) {
+	for _, problem := range config.ValidateOwner(cfg.Server.Contact) {
+		v.add("server.contact."+problem.Field, "%s", problem.Message)
+	}
 	v.port("server.port", cfg.Server.Port, false)
 	v.port("server.consolePort", cfg.Server.ConsolePort, true)
 	if cfg.Server.ConsolePort > 0 && cfg.Server.ConsolePort == cfg.Server.Port {

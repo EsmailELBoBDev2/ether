@@ -208,8 +208,11 @@ export function ProblemList({
                 header: t("Problem"),
                 sortValue: (p) => problemHeadline(p),
                 cell: (p) => (
-                  <span className="block truncate font-medium text-fg" title={problemHeadline(p)}>
-                    {problemHeadline(p)}
+                  <span className="flex min-w-0 items-baseline gap-2" title={problemHeadline(p)}>
+                    {p.ref ? (
+                      <span className="shrink-0 font-mono text-xs text-fg-subtle">{p.ref}</span>
+                    ) : null}
+                    <span className="truncate font-medium text-fg">{problemHeadline(p)}</span>
                   </span>
                 ),
               },
@@ -280,6 +283,7 @@ export function ProblemList({
         id={openId}
         onClose={() => setOpenId(null)}
         onChanged={() => void load()}
+        onOpenProblem={setOpenId}
         canChange={canChange}
       />
     </section>

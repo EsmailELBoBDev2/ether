@@ -1,6 +1,14 @@
 import { Badge, cn } from "@braedonsaunders/appkit-ui";
-import { Activity, AlertTriangle, CheckCircle2, ChevronRight, Wrench } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronRight,
+  Wrench,
+} from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { getLocale, t, tn } from "../../i18n";
 import type { ProblemLogLine, TimelineEntry } from "../../lib/problems";
 
@@ -52,7 +60,11 @@ function TimelineStep({ entry, withDate }: { entry: TimelineEntry; withDate: boo
   const [open, setOpen] = useState(false);
   const { Icon, tone } = KIND_ICON[entry.kind] ?? KIND_ICON.event;
   const logs = entry.logs ?? [];
-  const detail = Object.entries(entry.detail ?? {});
+  // A step about one Play links to it in Activity › History.
+  const playId = entry.detail?.playId || entry.detail?.sessionId;
+  const detail = Object.entries(entry.detail ?? {}).filter(
+    ([key]) => !playId || (key !== "playId" && key !== "sessionId"),
+  );
   return (
     <li className="relative text-sm" data-timeline-kind={entry.kind}>
       <span
@@ -66,6 +78,14 @@ function TimelineStep({ entry, withDate }: { entry: TimelineEntry; withDate: boo
           {when(entry.at, withDate)}
         </time>
         <p className="text-pretty text-fg">{entry.text}</p>
+        {playId ? (
+          <Link
+            to={`/activity/history?play=${encodeURIComponent(playId)}`}
+            className="inline-flex items-center gap-0.5 text-xs font-medium text-primary hover:underline"
+          >
+            {t("Open this play")} <ArrowUpRight size={12} />
+          </Link>
+        ) : null}
         {detail.length ? (
           <dl className="grid grid-cols-[minmax(0,8rem)_1fr] gap-x-3 gap-y-0.5 text-xs">
             {detail.map(([key, value]) => (

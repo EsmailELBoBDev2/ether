@@ -22,6 +22,7 @@ export type Line = { label: string; labelKey?: string; labelParams?: Params };
 export type Fix = Line & { href: string; kind: "link" | "action"; action?: string };
 export type ProblemSummary = {
   id: string;
+  ref?: string;
   type: string;
   severity: Severity;
   status: ProblemStatus;
@@ -31,6 +32,7 @@ export type ProblemSummary = {
   subject: { kind: string; id: string; name: string };
   affected: { viewers: number; devices: number; plays: number };
   occurrences: number;
+  cameBack?: number;
   firstSeen: string;
   lastSeen: string;
   resolvedAt?: string;
@@ -47,6 +49,8 @@ export type Problem = ProblemSummary & {
     titles: { key: string; title: string }[];
   };
   timeline: TimelineEntry[];
+  error?: string;
+  related: ProblemSummary[];
 };
 
 const MIN = 60_000;
@@ -54,7 +58,10 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
 /** Times are offsets in ms before "now", so screenshots always look recent. */
-type Fixture = Omit<Problem, "firstSeen" | "lastSeen" | "resolvedAt" | "timeline" | "affected"> & {
+type Fixture = Omit<
+  Problem,
+  "firstSeen" | "lastSeen" | "resolvedAt" | "timeline" | "affected" | "related" | "ref"
+> & {
   firstAgo: number;
   lastAgo: number;
   resolvedAgo?: number;
@@ -76,6 +83,8 @@ const FIXTURES: Fixture[] = [
     headlineParams: { name: "Living Room TV", count: 3 },
     subject: { kind: "device", id: "androidtv-living-room", name: "Living Room TV" },
     occurrences: 4,
+    cameBack: 2,
+    error: "usenet: article not found (430 No Such Article), segment 41 of 212",
     plays: 4,
     firstAgo: 2 * HOUR,
     lastAgo: 6 * MIN,
@@ -135,6 +144,8 @@ const FIXTURES: Fixture[] = [
           reasonCode: "source_missing",
           stage: "prepare",
           "client.product": "Vela",
+          releaseId: "rel_arrival_2160",
+          playId: "play_tv_arrival_1",
           event: "playback.session.failed",
         },
         logs: [
@@ -172,7 +183,12 @@ const FIXTURES: Fixture[] = [
         ago: 40 * MIN,
         kind: "occurrence",
         text: "Living Room TV couldn't start Severance S02E03: the source took too long to respond",
-        detail: { reasonCode: "timeout", stage: "open", event: "playback.session.failed" },
+        detail: {
+          reasonCode: "timeout",
+          stage: "open",
+          playId: "play_tv_severance",
+          event: "playback.session.failed",
+        },
         logs: [
           {
             ago: 40 * MIN + 12_000,
@@ -268,9 +284,11 @@ const FIXTURES: Fixture[] = [
     headlineKey: "problems.indexer.outage.headline",
     headlineParams: { name: "Movie Indexer" },
     subject: { kind: "indexer", id: "idx-movies", name: "Movie Indexer" },
-    occurrences: 1,
+    occurrences: 4,
+    plays: 3,
+    error: "Movie Indexer paused after repeated timeouts",
     firstAgo: 35 * MIN,
-    lastAgo: 35 * MIN,
+    lastAgo: 9 * MIN,
     summary:
       "Searches to Movie Indexer kept failing, so Ether paused it. New titles may not be found until it works again.",
     summaryKey: "problems.indexer.outage.summary",
@@ -288,8 +306,54 @@ const FIXTURES: Fixture[] = [
         kind: "link",
       },
     ],
-    affectedDetail: { viewers: [], devices: [], titles: [] },
+    affectedDetail: {
+      viewers: [
+        { id: "7", name: "Sam" },
+        { id: "12", name: "Jordan" },
+        { id: "9", name: "Alex" },
+      ],
+      devices: [
+        { id: "androidtv-living-room", name: "Living Room TV" },
+        { id: "iphone-sam", name: "Sam's Phone" },
+        { id: "roku-den", name: "Den Roku" },
+      ],
+      titles: [
+        { key: "60001", title: "Arrival" },
+        { key: "60014", title: "Past Lives" },
+        { key: "60022", title: "The Zone of Interest" },
+      ],
+    },
     timeline: [
+      {
+        ago: 9 * MIN,
+        kind: "occurrence",
+        text: "Alex couldn't play The Zone of Interest on Den Roku: Movie Indexer paused after repeated timeouts",
+        detail: {
+          reasonCode: "search_paused",
+          playId: "play_roku_zone",
+          event: "playback.session.failed",
+        },
+      },
+      {
+        ago: 21 * MIN,
+        kind: "occurrence",
+        text: "Jordan couldn't play Past Lives on Sam's Phone: Movie Indexer paused after repeated timeouts",
+        detail: {
+          reasonCode: "search_paused",
+          playId: "play_phone_pastlives",
+          event: "playback.session.failed",
+        },
+      },
+      {
+        ago: 30 * MIN,
+        kind: "occurrence",
+        text: "Sam couldn't play Arrival on Living Room TV: Movie Indexer paused after repeated timeouts",
+        detail: {
+          reasonCode: "search_paused",
+          playId: "play_tv_arrival_2",
+          event: "playback.session.failed",
+        },
+      },
       {
         ago: 35 * MIN,
         kind: "occurrence",
@@ -723,16 +787,136 @@ const FIXTURES: Fixture[] = [
       },
     ],
   },
+  {
+    id: "prb_rejected_arrival",
+    type: "playback.releases_rejected",
+    severity: "warning",
+    status: "open",
+    headline: "No version of Arrival could be played",
+    headlineKey: "problems.playback.releases_rejected.headline",
+    headlineParams: { name: "Arrival" },
+    subject: { kind: "title", id: "60001", name: "Arrival" },
+    occurrences: 2,
+    plays: 2,
+    error: "None of the versions matched this title",
+    firstAgo: 3 * HOUR,
+    lastAgo: 25 * MIN,
+    summary:
+      "Ether found versions of Arrival, but none of them matched, so 2 Plays couldn't start.",
+    summaryKey: "problems.playback.releases_rejected.summary",
+    summaryParams: { name: "Arrival", count: 2 },
+    alreadyDone: [
+      {
+        label: "Checked every version it found",
+        labelKey: "problems.playback.releases_rejected.done.checked",
+      },
+    ],
+    fixes: [
+      {
+        label: "Review versions of this title",
+        labelKey: "problems.playback.releases_rejected.fix.versions",
+        href: "/releases",
+        kind: "link",
+      },
+      {
+        label: "Review playback settings",
+        labelKey: "problems.fix.playback_settings",
+        href: "/playback",
+        kind: "link",
+      },
+    ],
+    affectedDetail: {
+      viewers: [{ id: "9", name: "Alex" }],
+      devices: [{ id: "roku-den", name: "Den Roku" }],
+      titles: [{ key: "60001", title: "Arrival" }],
+    },
+    timeline: [
+      {
+        ago: 3 * HOUR,
+        kind: "occurrence",
+        text: "Alex couldn't play Arrival on Den Roku: None of the versions matched this title",
+        detail: {
+          reasonCode: "no_matching_version",
+          playId: "play_roku_arrival_1",
+          event: "playback.session.failed",
+        },
+      },
+      {
+        ago: 25 * MIN,
+        kind: "occurrence",
+        text: "Alex couldn't play Arrival on Den Roku: None of the versions matched this title",
+        detail: {
+          reasonCode: "no_matching_version",
+          playId: "play_roku_arrival_2",
+          event: "playback.session.failed",
+        },
+      },
+    ],
+  },
+  {
+    id: "prb_server_error",
+    type: "server.error",
+    severity: "warning",
+    status: "open",
+    headline: "The same error keeps coming up in Artwork",
+    headlineKey: "problems.server.error.headline",
+    headlineParams: { name: "Artwork" },
+    subject: { kind: "log", id: "log:artwork:9f3c", name: "Artwork" },
+    occurrences: 3,
+    error: "artwork: thumbnail cache write failed: no space left on device",
+    firstAgo: 70 * MIN,
+    lastAgo: 12 * MIN,
+    summary: "Ether logged this error 7 times: artwork: thumbnail cache write failed",
+    summaryKey: "problems.server.error.summary",
+    summaryParams: { count: 7, message: "artwork: thumbnail cache write failed" },
+    alreadyDone: [
+      {
+        label: "Saved the log lines from around each time it happened",
+        labelKey: "problems.server.error.done.saved",
+      },
+    ],
+    fixes: [
+      {
+        label: "Open the logs",
+        labelKey: "problems.server.error.fix.logs",
+        href: "/problems/logs",
+        kind: "link",
+      },
+    ],
+    affectedDetail: { viewers: [], devices: [], titles: [] },
+    timeline: [
+      {
+        ago: 70 * MIN,
+        kind: "occurrence",
+        text: "Ether logged this error 3 more times: artwork: thumbnail cache write failed",
+        detail: {
+          message: "artwork: thumbnail cache write failed",
+          error: "no space left on device",
+        },
+      },
+      {
+        ago: 12 * MIN,
+        kind: "occurrence",
+        text: "Ether logged this error 4 more times: artwork: thumbnail cache write failed",
+        detail: {
+          message: "artwork: thumbnail cache write failed",
+          error: "no space left on device",
+        },
+      },
+    ],
+  },
 ];
 
 function iso(now: number, ago: number) {
   return new Date(now - ago).toISOString();
 }
 
-function materialize(f: Fixture, now: number): Problem {
+function materialize(f: Fixture, now: number, ref: string): Problem {
   const { firstAgo, lastAgo, resolvedAgo, plays, timeline, ...rest } = f;
   return {
     ...rest,
+    ref,
+    related: [],
     affected: {
       viewers: f.affectedDetail.viewers.length,
       devices: f.affectedDetail.devices.length,
@@ -760,15 +944,36 @@ function summaryOf(p: Problem): ProblemSummary {
     fixes: _fixes,
     affectedDetail: _detail,
     timeline: _timeline,
+    error: _error,
+    related: _related,
     ...rest
   } = p;
   return rest;
 }
 
-export function createProblemsMock(opts: { llmEnabled: () => boolean; empty?: boolean }) {
+/** Problems that share a title or a release with p, newest first (the server's scopes). */
+function relatedTo(p: Problem, all: Iterable<Problem>): ProblemSummary[] {
+  const scopes = (x: Problem) =>
+    new Set([
+      ...x.affectedDetail.titles.map((t) => `title:${t.key}`),
+      ...x.timeline.flatMap((e) => (e.detail?.releaseId ? [`release:${e.detail.releaseId}`] : [])),
+    ]);
+  const mine = scopes(p);
+  return [...all]
+    .filter((o) => o.id !== p.id && [...scopes(o)].some((s) => mine.has(s)))
+    .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen))
+    .slice(0, 10)
+    .map(summaryOf);
+}
+
+export function createProblemsMock(opts: { empty?: boolean } = {}) {
   const now = Date.now();
   const problems = new Map<string, Problem>();
-  if (!opts.empty) for (const f of FIXTURES) problems.set(f.id, materialize(f, now));
+  // Short references number problems by when they first happened.
+  const byAge = [...FIXTURES].sort((a, b) => b.firstAgo - a.firstAgo);
+  if (!opts.empty)
+    for (const f of FIXTURES)
+      problems.set(f.id, materialize(f, now, `P-${20 + byAge.indexOf(f) + 1}`));
 
   const stamp = () => new Date().toISOString();
   const note = (p: Problem, kind: TimelineEntry["kind"], text: string) =>
@@ -799,6 +1004,7 @@ export function createProblemsMock(opts: { llmEnabled: () => boolean; empty?: bo
     if (route === "GET 1") {
       const status = q.get("status") || "open";
       const text = (q.get("q") ?? "").trim().toLowerCase();
+      const ref = /^p-?(\d+)$/.exec(text)?.[1];
       const type = q.get("type") ?? "";
       const limit = Math.min(Number(q.get("limit")) || 50, 200);
       const offset = Number(q.get("cursor") ?? 0) || 0;
@@ -808,9 +1014,10 @@ export function createProblemsMock(opts: { llmEnabled: () => boolean; empty?: bo
         .filter(
           (p) =>
             !text ||
-            p.headline.toLowerCase().includes(text) ||
-            p.subject.name.toLowerCase().includes(text) ||
-            p.type.includes(text),
+            (ref ? p.ref === `P-${Number(ref)}` : false) ||
+            (!ref && p.headline.toLowerCase().includes(text)) ||
+            (!ref && p.subject.name.toLowerCase().includes(text)) ||
+            (!ref && p.type.includes(text)),
         )
         .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
       const page = items.slice(offset, offset + limit).map(summaryOf);
@@ -827,7 +1034,8 @@ export function createProblemsMock(opts: { llmEnabled: () => boolean; empty?: bo
     const p = seg[1] ? problems.get(decodeURIComponent(seg[1])) : undefined;
     if (!p)
       return { status: 404, body: { error: { code: "not_found", message: "Problem not found" } } };
-    if (route === "GET 2") return { status: 200, body: p };
+    if (route === "GET 2")
+      return { status: 200, body: { ...p, related: relatedTo(p, problems.values()) } };
     if (route === "GET 3" && seg[2] === "bundle") {
       const lines = p.timeline.map((e) => `${e.at}  ${e.kind.padEnd(10)} ${e.text}`);
       return {
@@ -865,21 +1073,11 @@ export function createProblemsMock(opts: { llmEnabled: () => boolean; empty?: bo
           `Muted: Ether won't record this kind of problem for ${p.subject.name} again`,
         );
         return { status: 200, body: p };
-      case "explain":
-        if (!opts.llmEnabled())
-          return {
-            status: 409,
-            body: {
-              error: {
-                code: "ai_unavailable",
-                message: "Set up AI in Integrations to use Explain this.",
-              },
-            },
-          };
+      case "ask":
         return {
           status: 200,
           body: {
-            text: `${p.summary}\n\nThe most likely cause is on the ${p.subject.name} side rather than in Ether. Start with "${p.fixes[0]?.label ?? "the first fix"}", then try again. If it keeps happening, download the support file from this page and share it.`,
+            prompt: `Ether noticed a problem on my server. Explain in plain words what most likely went wrong and what I should do about it, step by step.\n\nProblem ${p.ref}: ${p.headline}\nWhat Ether says: ${p.summary}\nAffected: ${p.affected.viewers} viewers, ${p.affected.devices} devices, ${p.affected.plays} Plays.`,
           },
         };
       case "actions": {

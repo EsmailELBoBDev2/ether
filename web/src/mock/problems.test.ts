@@ -6,7 +6,7 @@ const params = (s = "") => new URLSearchParams(s);
 
 describe("problems mock", () => {
   it("lists open problems newest first with tab counts and a summary", () => {
-    const m = createProblemsMock({ llmEnabled: () => true });
+    const m = createProblemsMock();
     const res = m.handle("GET", ["problems"], params("status=open"));
     const body = res?.body as {
       items: ProblemSummary[];
@@ -19,8 +19,8 @@ describe("problems mock", () => {
     expect(m.handle("GET", ["problems", "summary"], params())?.body).toEqual(m.summary());
   });
 
-  it("resolves, runs action fixes and refuses Explain without AI", () => {
-    const m = createProblemsMock({ llmEnabled: () => false });
+  it("resolves, runs action fixes, finds a problem by its reference and prepares Ask Ether", () => {
+    const m = createProblemsMock();
     const action = m.handle(
       "POST",
       ["problems", "prb_backup_failed", "actions", "backup-now"],
@@ -29,7 +29,13 @@ describe("problems mock", () => {
     expect(action?.status).toBe(202);
     const resolved = m.handle("POST", ["problems", "prb_backup_failed", "resolve"], params());
     expect((resolved?.body as Problem).status).toBe("resolved");
-    expect(m.handle("POST", ["problems", "prb_guide", "explain"], params())?.status).toBe(409);
+    const ask = m.handle("POST", ["problems", "prb_guide", "ask"], params());
+    expect((ask?.body as { prompt: string }).prompt).toContain("Local Antenna");
+    const tv = m.handle("GET", ["problems", "prb_tv_never_started"], params())?.body as Problem;
+    expect(tv.related.map((r) => r.id)).toContain("prb_rejected_arrival");
+    expect(m.handle("GET", ["problems"], params(`status=open&q=${tv.ref}`))?.body).toMatchObject({
+      items: [{ id: "prb_tv_never_started" }],
+    });
     expect(m.handle("GET", ["problems"], params("status=resolved&q=backups"))?.body).toMatchObject({
       items: [{ id: "prb_backup_failed" }],
     });

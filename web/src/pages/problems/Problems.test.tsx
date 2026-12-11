@@ -17,9 +17,9 @@ describe("Problems", () => {
     renderApp("/problems", { problemsEmpty: false });
     expect(await screen.findByText(TV, {}, WAIT)).toBeInTheDocument();
     expect(screen.queryByText("Ether stopped unexpectedly")).toBeNull();
-    const pill = await screen.findByRole("link", { name: "Server health: 7 problems" }, WAIT);
+    const pill = await screen.findByRole("link", { name: "Server health: 9 problems" }, WAIT);
     expect(pill).toHaveAttribute("href", "/problems");
-    expect(screen.getAllByLabelText("7 open problems").length).toBeGreaterThan(0);
+    expect(screen.getAllByLabelText("9 open problems").length).toBeGreaterThan(0);
   });
 
   it("opens a problem in a drawer with its fix, timeline and saved log lines", async () => {
@@ -44,6 +44,30 @@ describe("Problems", () => {
       WAIT,
     );
     expect(await drawer.findByRole("button", { name: "Reopen" }, WAIT)).toBeInTheDocument();
+  });
+
+  it("shows the reference, returns, raw error, related problems and asks Ether", async () => {
+    renderApp("/problems/open", { problemsEmpty: false });
+    fireEvent.click(await screen.findByText(TV, {}, WAIT));
+    const drawer = within(await screen.findByRole("dialog", { name: TV }, WAIT));
+    expect(await drawer.findByText("Came back 2 times", {}, WAIT)).toBeVisible();
+    expect(drawer.getAllByText(/^P-\d+$/)[0]).toBeVisible();
+    expect(drawer.getByRole("button", { name: "Copy the error" })).toBeVisible();
+    expect(drawer.getAllByRole("link", { name: /Open this play/ })[0]).toHaveAttribute(
+      "href",
+      "/activity/history?play=play_tv_arrival_1",
+    );
+    const related = within(drawer.getByRole("region", { name: "Related problems" }));
+    expect(related.getByText("No version of Arrival could be played")).toBeVisible();
+    const asked = new Promise<string>((resolve) =>
+      window.addEventListener(
+        "ether:ask-ether",
+        (e) => resolve((e as CustomEvent<{ prompt: string }>).detail.prompt),
+        { once: true },
+      ),
+    );
+    fireEvent.click(drawer.getByRole("button", { name: "Ask Ether" }));
+    expect(await asked).toContain("Living Room TV");
   });
 
   it("keeps the logs and server checks under Problems, not Maintenance", async () => {

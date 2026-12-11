@@ -618,14 +618,15 @@ describe("Apps connection hub", () => {
     expect(screen.getByRole("tab", { name: "Silo" })).toBeInTheDocument();
   });
 
-  it("redirects an unknown app route back to the overview", async () => {
+  it("shows Not found on an unknown app route", async () => {
     apiFetch.mockImplementation(async (path: string) => {
       if (path === "/config") return defaultConfig();
       if (path === "/frontends") return [row("jellyfin", "Jellyfin", true)];
       throw new Error(`Unexpected request: ${path}`);
     });
     renderApps("/apps/not-an-app");
-    await waitFor(() => expect(screen.getByTestId("loc")).toHaveTextContent("/apps/overview"));
+    expect(await screen.findByText("Not found")).toBeInTheDocument();
+    expect(screen.getByTestId("loc")).toHaveTextContent("/apps/not-an-app");
   });
 
   it("edits Vela app name, uploads light and dark wordmarks, updates live preview, and saves trimmed branding", async () => {

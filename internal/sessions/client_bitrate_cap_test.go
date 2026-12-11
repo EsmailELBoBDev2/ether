@@ -445,16 +445,43 @@ func TestVelaPlansCappedHLSForUnmeasuredUHDCopy(t *testing.T) {
 	}
 }
 
-type measuredClientPlayback struct{ *sourceTrackPlayback }
+type measuredClientPlayback struct {
+	*sourceTrackPlayback
+	kbps int
+}
 
-func (measuredClientPlayback) ClientOpeningBudgetKbps(*core.PlaySession) int { return 18_750 }
+func (p measuredClientPlayback) ClientOpeningBudgetKbps(*core.PlaySession) int { return p.kbps }
+
+func TestVelaUHDCopyOpeningWithMissingOrFastLinkEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kbps int
+		copy bool
+	}{{"unmeasured", 0, false}, {"fast", 120_000, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, encoder := capBrokerWithMedia(t, capUHD, 0, false)
+			b.deps.Playback = measuredClientPlayback{b.deps.Playback.(*sourceTrackPlayback), tc.kbps}
+			req := capRequest(0, 0, 0)
+			req.Intent.OriginalPlayback = nil
+			req.Intent.ViewerPlay, req.Intent.AdaptiveHLS = true, true
+			plan, err := b.Plan(t.Context(), req)
+			if err != nil || plan.Decision.VideoCopy != tc.copy || !plan.HLS || encoder.starts != 0 {
+				t.Fatalf("opening plan: %+v, %v", plan.Decision, err)
+			}
+			if !tc.copy && (plan.Decision.ClientOpeningCapKbps != 24_000 ||
+				plan.Decision.ClientOpeningCopyKbps <= 30_000 || !plan.Decision.ColdSourceOpening) {
+				t.Fatalf("opening budget or manual copy missing: %+v", plan.Decision)
+			}
+		})
+	}
+}
 
 func TestVelaStartsUHDWithinMeasuredClientBudgetAndCanRestoreCopy(t *testing.T) {
 	info := capUHD
 	info.Streams = append([]core.StreamInfo(nil), info.Streams...)
 	info.Streams[0].ColorTransfer = "smpte2084"
 	b, tc := capBrokerWithMedia(t, info, 0, false)
-	b.deps.Playback = measuredClientPlayback{b.deps.Playback.(*sourceTrackPlayback)}
+	b.deps.Playback = measuredClientPlayback{b.deps.Playback.(*sourceTrackPlayback), 18_750}
 	tc.support.HEVC = true
 	req := capRequest(0, 0, 0)
 	req.Intent.OriginalPlayback = nil

@@ -1076,6 +1076,9 @@ func applyDecisionQuery(c *frontend.ClientCaps, q url.Values) {
 		var codecs []string
 		for _, part := range strings.Split(raw, ",") {
 			if p := strings.ToLower(strings.TrimSpace(part)); p != "" {
+				if frontend.IsEAC3(p) {
+					p = "eac3"
+				}
 				codecs = append(codecs, p)
 			}
 		}

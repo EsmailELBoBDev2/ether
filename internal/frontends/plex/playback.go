@@ -1422,7 +1422,9 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 				}
 				p.caps.TranscodeVideoCodecs = kept
 			}
-			p.caps.TranscodeAudioCodecs = streamingAudioTarget(pr.ProfileExtra, p.protocol)
+			if len(p.caps.TranscodeAudioCodecs) == 0 {
+				p.caps.TranscodeAudioCodecs = streamingAudioTarget(pr.ProfileExtra, p.protocol)
+			}
 			if len(p.caps.AudioCodecs) > 0 && len(p.caps.TranscodeAudioCodecs) > 0 {
 				var kept []string
 				for _, c := range p.caps.TranscodeAudioCodecs {

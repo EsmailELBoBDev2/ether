@@ -18,7 +18,7 @@ describe("health reporting", () => {
       renderApp(path, { hostedHealth: true, hwaccel: { notice, noticeInformational: true } });
       if (path === "/") {
         await screen.findByRole("link", { name: "Server health: All healthy" });
-        const health = screen.getByText("Health").closest("section")!;
+        const health = (await screen.findByText("Health")).closest("section")!;
         expect(within(health).getByText("All healthy")).toBeInTheDocument();
         expect(within(health).getByText("Not needed")).toBeInTheDocument();
       }
@@ -36,7 +36,7 @@ describe("health reporting", () => {
     const trigger = await screen.findByRole("link", {
       name: "Server health: All healthy",
     });
-    const health = screen.getByText("Health").closest("section")!;
+    const health = (await screen.findByText("Health")).closest("section")!;
     expect(within(health).getByText("Valid")).toBeInTheDocument();
     expect(within(health).getByText("plex.direct")).toBeInTheDocument();
     expect(within(health).getByText("All healthy")).toBeInTheDocument();

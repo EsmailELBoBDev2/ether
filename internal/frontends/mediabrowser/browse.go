@@ -1721,6 +1721,10 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		// the request stays O(1) independent of library size. The reply still
 		// reports the offset the app asked for.
 		pq := q
+		if q.Filter.Query != "" && !countOnly {
+			pq.NoTotal = !queryBool(r, "EnableTotalRecordCount", true)
+			r = withBrowseMemo(r.WithContext(i.host.Experience.NoProviderWait(r.Context())))
+		}
 		random := sortByRandom(r) && q.Limit > 0 && q.Offset == 0
 		if random {
 			probe := q

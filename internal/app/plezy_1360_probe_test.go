@@ -22,8 +22,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// ETHER_SEARCH_SCALE=1 runs the larger SQLite fixtures and the client search
-// sweep. TMPDIR controls where their databases are created.
+// The normal regression exercises the 13,200-title fixture. Set
+// ETHER_SEARCH_SCALE=1 to compare three sizes and sweep client request shapes.
+// TMPDIR controls where their SQLite databases are created.
 func TestPlezyMixedSearch(t *testing.T) {
 	profiles := filepath.Join("..", "conform", "profiles", "jellyfin")
 	protocol, err := mbconform.Load("jellyfin", profiles)
@@ -35,9 +36,9 @@ func TestPlezyMixedSearch(t *testing.T) {
 		t.Fatal("expected the reported Plezy search request")
 	}
 	plezyPath := requests[0].Path
-	scales := []int{400}
+	scales := []int{1200}
 	if os.Getenv("ETHER_SEARCH_SCALE") == "1" {
-		scales = append(scales, 1200, 2400)
+		scales = []int{400, 1200, 2400}
 	}
 	for _, shows := range scales {
 		t.Run(fmt.Sprint(shows), func(t *testing.T) {
@@ -83,7 +84,8 @@ func TestPlezyMixedSearch(t *testing.T) {
 					r.Header.Set("Content-Type", "application/json")
 					switch surface {
 					case "plex":
-						r.Header.Set("X-Plex-Token", "test-owner")
+						r.Header.Set("X-Plex-Token", "owner-token")
+						r.Header.Set("X-Plex-Client-Identifier", device.ID)
 					case "vela":
 						r.Header.Set("Authorization", "Bearer "+token)
 						r.Header.Set("X-Vela-Device-Id", device.ID)
@@ -113,21 +115,30 @@ func TestPlezyMixedSearch(t *testing.T) {
 					// Bound statements and returned DB rows independently of
 					// library size. The ceiling allows 100 distinct parent
 					// shows on a rendered page as well as the candidate facts.
-					if stats.Queries() > 180 || stats.Rows() > 4000 {
+					if stats.Queries() > 100 || stats.Rows() > 3200 {
 						t.Errorf("mixed search exceeded DB budget: %d statements, %d rows", stats.Queries(), stats.Rows())
 					}
 					if shows > 400 {
 						run("plezy-broad", http.MethodGet, strings.Replace(plezyPath, "loudermilk", "Fixture+Episode", 1), "")
 					}
 				}
-				if shows < 1200 {
+				if shows < 1200 || os.Getenv("ETHER_SEARCH_SCALE") != "1" {
 					continue
 				}
 				switch surface {
 				case "jellyfin":
 					paths := mixedSearchJellyfinRequests(protocol)
 					for _, name := range slices.Sorted(maps.Keys(paths)) {
-						run(name, http.MethodGet, paths[name], "")
+						w, stats := run(name, http.MethodGet, paths[name], "")
+						if name == "web-tv-library" {
+							var result struct{ Items []json.RawMessage }
+							if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || len(result.Items) != 100 {
+								t.Errorf("scoped search returned %d items: %v", len(result.Items), err)
+							}
+							if stats.Queries() > 180 || stats.Rows() > 4000 {
+								t.Errorf("scoped search exceeded DB budget: %d statements, %d rows", stats.Queries(), stats.Rows())
+							}
+						}
 					}
 				case "emby":
 					run("items", http.MethodGet, "/Items?SearchTerm=loudermilk&IncludeItemTypes=Movie,Series&Limit=24&Recursive=true", "")
@@ -137,8 +148,8 @@ func TestPlezyMixedSearch(t *testing.T) {
 						run(path, http.MethodGet, path+"?query=loudermilk&limit=30", "")
 					}
 				case "vela":
-					for _, mode := range []string{"title", "typeahead", "auto"} {
-						run(mode, http.MethodPost, "/vela/v0/search", fmt.Sprintf(`{"query":"loudermilk","mode":%q,"limit":24}`, mode))
+					for _, mode := range []string{"fast", "auto", "typeahead"} {
+						run(mode, http.MethodPost, "/vela/v0/search", fmt.Sprintf(`{"query":"loudermilk","mode":%q,"limit":24,"intent":"typing","generation":1,"idempotencyKey":"search-replay"}`, mode))
 					}
 				}
 			}
@@ -148,27 +159,45 @@ func TestPlezyMixedSearch(t *testing.T) {
 
 func seedMixedSearch(t *testing.T, a *App, ctx context.Context, shows int) {
 	t.Helper()
-	insert := func(title core.Title, browse bool) {
-		if err := a.catalog.UpsertTitle(ctx, title, browse); err != nil {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// Use the real SQLite table and its index triggers in one transaction.
+	// Fixture creation does not exercise per-title provider import hooks.
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO catalog_titles
+		(key,type,title,sort_title,show_key,show_title,tmdb_id,season,episode,released_ts,browsable,popularity)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	released := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
+	insert := func(key core.RatingKey, kind core.MediaType, title string, parent core.RatingKey, series string, tmdb int64, season, episode int, browse bool, popularity float64) {
+		t.Helper()
+		if _, err := stmt.ExecContext(ctx, key, kind, title, title, parent, series, tmdb, season, episode, released, browse, popularity); err != nil {
 			t.Fatal(err)
 		}
 	}
-	released := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	for n := int64(1); n <= int64(shows); n++ {
 		key := core.ShowKey(n)
 		name := fmt.Sprintf("Fixture Series %d", n)
 		if n == 1 {
 			name = "Loudermilk"
 		}
-		insert(core.Title{Key: key, Type: core.TypeShow, Title: name, Released: released, IDs: core.IDs{TMDB: n}}, true)
-		insert(core.Title{Key: core.SeasonKey(n, 1), Type: core.TypeSeason, ShowKey: key, Season: 1, Title: "Season 1", Released: released}, false)
+		insert(key, core.TypeShow, name, 0, "", n, 0, 0, true, 0)
+		insert(core.SeasonKey(n, 1), core.TypeSeason, "Season 1", key, name, 0, 1, 0, false, 0)
 		for e := 1; e <= 9; e++ {
 			title := fmt.Sprintf("Fixture Episode %d", e)
 			if e == 1 && n <= 400 {
 				title = "Remember Loudermilk"
 			}
-			insert(core.Title{Key: core.EpisodeKey(n, 1, e), Type: core.TypeEpisode, ShowKey: key, Season: 1, Episode: e, Title: title, ShowTitle: name, Released: released, Popularity: float64(401 - n)}, false)
+			insert(core.EpisodeKey(n, 1, e), core.TypeEpisode, title, key, name, 0, 1, e, false, float64(401-n))
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	if err := a.catalog.PrepareSearch(ctx); err != nil {
 		t.Fatal(err)

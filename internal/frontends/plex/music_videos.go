@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -27,6 +28,14 @@ type musicVideoPage struct {
 	Total int
 }
 
+func musicVideosOnly(items []model.Metadata, total int) musicVideoPage {
+	count := len(items)
+	items = slices.DeleteFunc(items, func(md model.Metadata) bool {
+		return md.Type != "clip" || md.Subtype != "musicVideo"
+	})
+	return musicVideoPage{Items: items, Total: max(len(items), total-count+len(items))}
+}
+
 func (s *Server) artistMusicVideos(ctx context.Context, pr *Request, parent *frontend.Title, offset, limit int) musicVideoPage {
 	base, ok := s.kindSectionBaseForTitle(ctx, parent)
 	if !ok || base != plexBaseArtist || parent.Type != frontend.TypeShow || limit <= 0 {
@@ -41,7 +50,7 @@ func (s *Server) artistMusicVideos(ctx context.Context, pr *Request, parent *fro
 		return musicVideoPage{}
 	}
 	md := s.renderTitles(ctx, pr, page.Items, renderOpts{media: true, storedOnly: true})
-	return musicVideoPage{Items: md, Total: page.Total}
+	return musicVideosOnly(md, page.Total)
 }
 
 func musicVideoTitle(pr *Request) string {
@@ -88,11 +97,11 @@ func (s *Server) sectionMusicVideoHub(ctx context.Context, pr *Request, sec Sect
 		s.log.Debug("section music videos", "section", sec.ID, "err", err)
 		return model.Hub{}
 	}
-	items := s.renderKindSectionItems(ctx, pr, sec, "clip", "all", nil, page.Items)
-	if len(items) == 0 {
+	items := musicVideosOnly(s.renderKindSectionItems(ctx, pr, sec, "clip", "all", nil, page.Items), page.Total)
+	if len(items.Items) == 0 {
 		return model.Hub{}
 	}
-	hub := musicVideoHub(pr, "music.videos."+sec.IDString(), "/library/sections/"+sec.IDString()+"/all?type=12", musicVideoPage{Items: items, Total: page.Total})
+	hub := musicVideoHub(pr, "music.videos."+sec.IDString(), "/library/sections/"+sec.IDString()+"/all?type=12", items)
 	hub.Promoted = model.Ptr(true)
 	return hub
 }

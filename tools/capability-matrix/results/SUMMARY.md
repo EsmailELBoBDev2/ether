@@ -34,6 +34,7 @@ transcoding disabled. Dolby Vision display mode remains unverified.
 | iPad Pro M1, iPadOS 27.2.1 | Infuse 8.5.12 | Infuse Pro rendered the AAC and AC3 H.264 MKVs, the HEVC HDR10 MP4, and the Dolby Vision 5 and 8.1 MP4s with original delivery. HDR/Dolby Vision display mode and audio rendering were unverified. The free tier showed the Pro upgrade screen on the AAC MKV. |
 | iPad Pro M1, iPadOS 27.2.1 | Swiftfin 1.7.1 | Rendered the original H.264/AAC MKV and HEVC HDR10 MP4. Also rendered picture from the original Profile 8.4, TrueHD Atmos, ASS, PGS and VobSub clips. SRT subtitles rendered when enabled. HDR/Dolby Vision display, TrueHD Atmos audio rendering, and the other subtitles remain unverified. |
 | iPad Pro M1, iPadOS 27.2.1 | Vela 0.3.3 | Rendered the H.264 picture from the original TrueHD Atmos MKV. Ether delivered original TrueHD Atmos. The app reported rendering 7.1.4 PCM with 11 Atmos objects. The device stayed muted. Rendered the original Dolby Vision 7 FEL and MEL samples. The playback overlays reported hardware Dolby Vision 8.1 from Profile 7 for both clips. Native negotiation and playback declarations were captured. |
+| iPad Pro M1, iPadOS 27.2.1 | Jellyfin 1.8.0 | The captured iPadOS profile omitted MKV. Ether chose an MPEG-TS HLS remux for the H.264/AAC MKV and Jellyfin displayed a playback error. Original MKV playback remains unmeasured. |
 | iPad Pro M1, iPadOS 27.2.1 | VidHub | The free App Store download requires the existing account password. Installation and playback remain unmeasured. |
 | iPhone 12, iOS 18.6.2 | Swiftfin 1.7.1 | Rendered the H.264 High 1080p AAC MKV. Ether delivered both original streams. |
 | iPhone 12, iOS 18.6.2 | Infuse 8.5.12 | Setup reached the lab server. Infuse rejected the test-viewer sign-in during entry, so playback remains unmeasured. |
@@ -49,7 +50,7 @@ AV1. PlaybackInfo returned HTTP 200 with `NoCompatibleStream` and no media
 sources because the test viewer has video conversion disabled. Swiftfin
 sent no stream request. The decoder remains unmeasured.
 
-The iPad also has Plex 2026.23.1, Jellyfin 1.8.0 and Emby 2.2.59 installed. Their dedicated-viewer playback remains unmeasured.
+The iPad also has Plex 2026.23.1 and Emby 2.2.59 installed. Their dedicated-viewer playback remains unmeasured.
 
 All other combinations are unmeasured. A paywall or a server refusal provides
 no evidence about decoder support. An Ether direct-play decision describes what

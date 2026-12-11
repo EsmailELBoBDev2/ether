@@ -264,7 +264,13 @@ func (a *App) runRegistrarAsLeader(ctx context.Context) {
 		// A new leader republishes at once: the union may have changed
 		// while another node was publishing.
 		a.registrar.RequestPublish()
+		checksDone := make(chan struct{})
+		go func() {
+			defer close(checksDone)
+			a.runClusterRemoteChecks(ctx, plexCheckParticipant, epoch, a.registrar.CheckPlexReachability, nil)
+		}()
 		a.watchMembers(ctx, epoch)
+		<-checksDone
 	})
 }
 

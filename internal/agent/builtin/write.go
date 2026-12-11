@@ -29,6 +29,23 @@ func propose(category, description string, details []tools.ProposalDetail, input
 	}
 }
 
+func plexRemoteCheckTool(d Deps) tools.Tool {
+	return tool(tools.Tool{
+		Name: "plex_remote_check", Title: "Check now",
+		Description: "Check whether Plex is reachable away from home. In a cluster, check the leader’s connection to plex.tv and each server’s address. Proposes a check for owner approval.",
+		InputSchema: schema(map[string]any{}),
+		Execute: func(_ context.Context, _ tools.Principal, _ map[string]any) (tools.Result, error) {
+			return propose("Check now", "Check whether Plex is reachable away from home.", nil, map[string]any{}, func(ctx context.Context) (tools.Result, error) {
+				data, err := d.CheckPlexRemote(ctx)
+				if err != nil {
+					return tools.Result{}, tools.Userf("Remote access checks are unavailable.")
+				}
+				return tools.Result{Data: data}, nil
+			}), nil
+		},
+	})
+}
+
 func writeTools(d Deps) []tools.Tool {
 	return []tools.Tool{
 		tool(tools.Tool{

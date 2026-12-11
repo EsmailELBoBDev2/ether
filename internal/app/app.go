@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"golang.org/x/sync/singleflight"
+
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/admins"
 	"github.com/braedonsaunders/ether/internal/arrdownload"
@@ -240,6 +242,7 @@ type App struct {
 	cluster            cluster.Cluster
 	peers              *peerSet
 	plexRegistrarEpoch atomic.Int64
+	remoteCheck        singleflight.Group
 	egress             *egressIP // this node's public address, heartbeated when clustered
 	outboundDial       string    // last Usenet dial identity; a change drops warm connections
 	// clusterFatal receives the error that ended this node's cluster

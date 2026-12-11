@@ -55,6 +55,19 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 		},
 		Routes: a.consoleRoutes,
 	}
+	if a.registrar != nil && a.cfg.Read().Server.NodeRoles.Has(config.RoleServer) {
+		deps.CheckPlexRemote = func(ctx context.Context) (map[string]any, error) {
+			result, err := a.checkRemoteAccess(ctx)
+			if err != nil {
+				return nil, err
+			}
+			data := map[string]any{"state": result.State, "reason": result.Reason, "complete": result.Complete}
+			if !result.CheckedAt.IsZero() {
+				data["checkedAt"] = result.CheckedAt
+			}
+			return data, nil
+		}
+	}
 	if a.livetv != nil {
 		deps.LiveTV = a.livetv
 	}
@@ -87,6 +100,8 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Save a channel look")
 	case "livetv_channel_look":
 		return extend.T("Apply a channel look")
+	case "plex_remote_check":
+		return extend.T("Check now")
 	case "server_status":
 		return extend.T("Server status")
 	case "health_details":

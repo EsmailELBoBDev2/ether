@@ -277,6 +277,19 @@ func (h *Handler) claimPlexWithCode(ctx context.Context, code string) error {
 	return claim.ClaimWithCode(ctx, code)
 }
 
+func (h *Handler) handleCheckPlexRemote(w http.ResponseWriter, r *http.Request) {
+	if h.deps.CheckPlexRemote == nil {
+		writeError(w, http.StatusServiceUnavailable, "plex_unavailable", "Remote access checks are unavailable.")
+		return
+	}
+	result, err := h.deps.CheckPlexRemote(r.Context())
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "plex_remote_check_failed", "Remote access checks are unavailable.")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.safeStatus(r, func(context.Context) any { return result }))
+}
+
 func (h *Handler) handleSyncPlexFriends(w http.ResponseWriter, r *http.Request) {
 	cfg := h.deps.Config.Get()
 	if !cfg.Plex.Claimed || cfg.Plex.Token == "" {

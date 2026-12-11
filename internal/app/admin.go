@@ -253,8 +253,9 @@ func (a *App) buildAdmin() http.Handler {
 				a.log.Warn("catalog: queue browse re-tier", "err", err)
 			}
 		},
-		RemoteStatus: func(ctx context.Context) any { return a.remoteStatus(ctx) },
-		SystemLoad:   func(context.Context) any { return a.load.Snapshot() },
+		CheckPlexRemote: func(ctx context.Context) (any, error) { return a.checkRemoteAccess(ctx) },
+		RemoteStatus:    func(ctx context.Context) any { return a.remoteStatus(ctx) },
+		SystemLoad:      func(context.Context) any { return a.load.Snapshot() },
 		RetestHardware: func() {
 			a.transcoder.RetestHardware()
 			if a.deployment != nil && a.deployment.encoder != nil {

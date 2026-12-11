@@ -74,14 +74,10 @@ WHERE s.id=1 AND s.seen_at >= CURRENT_TIMESTAMP - (? * INTERVAL '1 second')`, in
 }
 
 func (a *App) runNodeReachability(ctx context.Context) {
-	t := time.NewTicker(15 * time.Second)
-	defer t.Stop()
-	for {
+	a.runClusterRemoteChecks(ctx, a.cluster.Self().ID, 0, func(ctx context.Context) error {
+		a.registrar.CheckNodeReachability(ctx, true)
+		return ctx.Err()
+	}, func(ctx context.Context) {
 		a.registrar.CheckNodeReachability(ctx, false)
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
+	})
 }

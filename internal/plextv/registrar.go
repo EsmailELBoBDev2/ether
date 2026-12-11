@@ -164,11 +164,13 @@ type Registrar struct {
 	presenceWake       chan struct{}
 	publicationMu      sync.Mutex
 	publicationRunMu   sync.Mutex
+	reachMu            sync.Mutex
 	publicationCancel  context.CancelFunc
 	publicationEnabled bool
 
 	runMu  sync.Mutex
 	cancel context.CancelFunc
+	runCtx context.Context
 	done   chan struct{}
 
 	addrMu            sync.Mutex // serialises address refreshes
@@ -332,6 +334,7 @@ func (r *Registrar) Start(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	r.cancel = cancel
+	r.runCtx = ctx
 	done := make(chan struct{})
 	r.done = done
 	loopDone := make(chan struct{})
@@ -379,7 +382,7 @@ func (r *Registrar) runPresence(ctx context.Context) {
 func (r *Registrar) Stop() {
 	r.runMu.Lock()
 	cancel, done := r.cancel, r.done
-	r.cancel, r.done = nil, nil
+	r.cancel, r.done, r.runCtx = nil, nil, nil
 	r.runMu.Unlock()
 	if cancel == nil {
 		return
@@ -607,9 +610,12 @@ func (st Status) WANCheck() WANCheck {
 		for _, pr := range st.Reachability.Results {
 			uris = append(uris, pr.URI)
 		}
-		if check, ok := st.selfCheck(uris); ok && check.State == "reachable" {
+		if check, ok := st.selfCheck(uris); ok {
 			return check
 		}
+	}
+	if st.Reachability != nil {
+		return WANCheck{State: "unknown", CheckedAt: st.Reachability.Checked}
 	}
 	return WANCheck{State: "unknown"}
 }
@@ -666,6 +672,8 @@ func (r *Registrar) NodeStatus(leader bool) Status {
 	}
 	if probe, ok := st.selfCheck(targets); ok {
 		check = probe
+	} else if st.Reachability != nil {
+		check.CheckedAt = st.Reachability.Checked
 	}
 	direct := r.directCheckAddress(cfg)
 	switch {
@@ -1207,6 +1215,28 @@ func mergeURIs(own, extra []string) []string {
 // PublishNow publishes the current connections to plex.tv and verifies the
 // server appears in the resources list.
 func (r *Registrar) PublishNow(ctx context.Context) error {
+	return r.publishNow(ctx, false)
+}
+
+// CheckPlexReachability refreshes the registration, then waits for the result
+// of this request. The publication lock keeps the normal loop from replacing
+// its async identifier while the caller is waiting.
+func (r *Registrar) CheckPlexReachability(ctx context.Context) error {
+	cfg := r.o.Config.Read()
+	if !plexAppsEnabled(cfg) || !cfg.Plex.Claimed || cfg.Plex.Token == "" || !cfg.Plex.EffectiveRemoteAccess() {
+		return nil
+	}
+	r.refreshAddresses(ctx, cfg)
+	return r.publishNow(ctx, true)
+}
+
+func (r *Registrar) RunContext() context.Context {
+	r.runMu.Lock()
+	defer r.runMu.Unlock()
+	return r.runCtx
+}
+
+func (r *Registrar) publishNow(ctx context.Context, waitConnectivity bool) error {
 	r.publicationRunMu.Lock()
 	defer r.publicationRunMu.Unlock()
 	r.publicationMu.Lock()
@@ -1340,13 +1370,22 @@ func (r *Registrar) PublishNow(ctx context.Context) error {
 		}
 	}
 	regErr := r.client.RegisterServer(ctx, cfg.Plex.Token, reg)
+	var connectivity chan struct{}
 	if regErr == nil && cfg.Plex.EffectiveRemoteAccess() {
-		var id string
-		id, regErr = r.client.ReportConnectivity(ctx, cfg.Plex.Token)
-		if regErr == nil {
+		connectivity = make(chan struct{})
+		_, regErr = r.client.reportConnectivity(ctx, cfg.Plex.Token, func(id string) {
 			r.mu.Lock()
 			r.asyncID = id
 			r.asyncTarget = directCheckURI(reg.Address, reg.Port, envPublic)
+			r.connectivityDone = connectivity
+			r.mu.Unlock()
+		})
+		if regErr != nil {
+			r.mu.Lock()
+			if r.connectivityDone == connectivity {
+				r.asyncID = ""
+				r.connectivityDone = nil
+			}
 			r.mu.Unlock()
 		}
 	}
@@ -1356,7 +1395,6 @@ func (r *Registrar) PublishNow(ctx context.Context) error {
 	defer r.notifyChange()
 	res, ferr := r.client.FindServer(ctx, cfg.Plex.Token, cfg.Server.MachineIdentifier)
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.st.RegisterError = ""
 	if regErr != nil {
 		r.st.RegisterError = regErr.Error()
@@ -1368,6 +1406,23 @@ func (r *Registrar) PublishNow(ctx context.Context) error {
 	} else if ctx.Err() == nil {
 		r.st.Listed = false
 		r.st.ResourceConnections = nil
+	}
+	r.mu.Unlock()
+	if waitConnectivity {
+		if err := errors.Join(regErr, ferr); err != nil {
+			return err
+		}
+		if connectivity != nil {
+			timer := time.NewTimer(12 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-connectivity:
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timer.C:
+				return errors.New("plex.tv did not return a connectivity result")
+			}
+		}
 	}
 	return nil
 }
@@ -1489,7 +1544,7 @@ func (r *Registrar) SyncFriendsOnUnknownToken(ctx context.Context) error {
 // CheckNodeReachability maintains a local verdict on every public cluster node.
 func (r *Registrar) CheckNodeReachability(ctx context.Context, force bool) {
 	cfg := r.o.Config.Read()
-	if !plexAppsEnabled(cfg) || (!cfg.Plex.EffectiveRemoteAccess() && len(cfg.Plex.EffectiveCustomURLs()) == 0) {
+	if !force && (!plexAppsEnabled(cfg) || (!cfg.Plex.EffectiveRemoteAccess() && len(cfg.Plex.EffectiveCustomURLs()) == 0)) {
 		return
 	}
 	if force {
@@ -1501,7 +1556,7 @@ func (r *Registrar) CheckNodeReachability(ctx context.Context, force bool) {
 	r.mu.Lock()
 	changed := !slices.Equal(uris, r.reachTargets)
 	r.mu.Unlock()
-	if len(uris) > 0 && (force || changed || r.due(taskReach, r.o.ReachabilityInterval)) && ctx.Err() == nil {
+	if (force || (len(uris) > 0 && (changed || r.due(taskReach, r.o.ReachabilityInterval)))) && ctx.Err() == nil {
 		r.CheckReachability(ctx)
 		r.schedule(taskReach, r.o.Now().Add(r.o.ReachabilityInterval))
 	}
@@ -1509,6 +1564,8 @@ func (r *Registrar) CheckNodeReachability(ctx context.Context, force bool) {
 
 // CheckReachability probes the WAN connections and records the result.
 func (r *Registrar) CheckReachability(ctx context.Context) remote.Reachability {
+	r.reachMu.Lock()
+	defer r.reachMu.Unlock()
 	cfg := r.o.Config.Read()
 	uris := r.reachURIs(cfg)
 	res := r.o.Reach.Check(ctx, uris, cfg.Server.MachineIdentifier)

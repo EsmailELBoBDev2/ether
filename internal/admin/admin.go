@@ -301,6 +301,7 @@ type Deps struct {
 	StartCatalogSync    func(ctx context.Context) error
 	ResumeCatalogRetier func()
 	CatalogBarsChanged  func(prev, next config.Catalog)
+	CheckPlexRemote     func(context.Context) (any, error)
 	RemoteStatus        StatusFunc // "remote" — remote access
 	HWAccelStatus       StatusFunc // "hwaccel" — transcoding hardware
 	RetestHardware      func()
@@ -689,6 +690,7 @@ func (h *Handler) routes() *route.Mux {
 	api("POST /api/plex/pin/{id}", h.handlePINPoll)
 	api("POST /api/plex/claim", h.handleClaim)
 	api("POST /api/plex/friends/sync", h.handleSyncPlexFriends)
+	api("POST /api/plex/remote/check", h.handleCheckPlexRemote)
 	api("GET /api/plex/status", h.handlePlexStatus)
 
 	api("POST /api/test/usenet", h.handleTestUsenet)

@@ -56,4 +56,12 @@ CREATE TABLE cluster_plex_status (
 	seen_at TIMESTAMP NOT NULL,
 	status TEXT NOT NULL
 );`)
+	store.Register("cluster", 5, `
+CREATE TABLE cluster_plex_checks (
+	id TEXT PRIMARY KEY,
+	epoch INTEGER NOT NULL,
+	expires_at TIMESTAMP NOT NULL,
+	pending TEXT NOT NULL,
+	failed INTEGER NOT NULL DEFAULT 0
+);`)
 }

@@ -34,6 +34,11 @@ Dolby Vision display mode remains unverified.
 | iPhone 12, iOS 18.6.2 | Infuse 8.5.12 | Setup reached the lab server. Infuse rejected the test-viewer sign-in during entry, so playback remains unmeasured. |
 | tvOS | All apps | Unmeasured. The Basement Apple TV is excluded. |
 
+For Swiftfin AV1 HDR10 on iPad, the captured direct-play profile excludes
+AV1. PlaybackInfo returned HTTP 200 with `NoCompatibleStream` and no media
+sources because the test viewer has video conversion disabled. Swiftfin
+sent no stream request. The decoder remains unmeasured.
+
 All other combinations are unmeasured. A paywall or a server refusal provides
 no evidence about decoder support. An Ether direct-play decision describes what
 it delivered. To establish support, also observe what the app actually plays.

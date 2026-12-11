@@ -362,6 +362,35 @@ func (v *versionHandles) admitListedVersion(ctx context.Context, item core.Ratin
 	return frontend.VersionTarget{Item: item, Release: release}, nil
 }
 
+func (v *versionHandles) ResolveListedPrefix(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, prefix string) (string, frontend.VersionTarget, error) {
+	if len(prefix) != 8 || scope.Protocol != "jellyfin" || !item.IsLocalFileKey() || !frontend.InfuseJellyfin(scope.Device.Client) {
+		return "", frontend.VersionTarget{}, core.ErrNotFound
+	}
+	if _, err := hex.DecodeString(prefix); err != nil {
+		return "", frontend.VersionTarget{}, core.ErrNotFound
+	}
+	_, offered, err := v.allowedOffers(ctx, scope, item)
+	if err != nil {
+		return "", frontend.VersionTarget{}, err
+	}
+	var match, selected string
+	for release := range offered {
+		handle := v.ListedHandle(scope, item, release)
+		if len(handle) < len(prefix) || !strings.EqualFold(handle[:len(prefix)], prefix) {
+			continue
+		}
+		if match != "" {
+			return "", frontend.VersionTarget{}, core.ErrNotFound
+		}
+		match, selected = handle, release
+	}
+	if match == "" {
+		return "", frontend.VersionTarget{}, core.ErrNotFound
+	}
+	target, err := v.admitListedVersion(ctx, item, match, selected)
+	return match, target, err
+}
+
 func (v *versionHandles) Resolve(ctx context.Context, scope frontend.VersionScope, handle string) (frontend.VersionTarget, error) {
 	item, release, err := v.resolveRecord(ctx, scope, handle)
 	return frontend.VersionTarget{Item: item, Release: release}, err

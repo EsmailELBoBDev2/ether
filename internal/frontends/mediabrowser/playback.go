@@ -507,7 +507,16 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			kind, tag string
 			e         error
 		)
+		prefixResolver, canResolvePrefix := i.host.VersionHandles.(frontend.ListedVersionPrefixResolver)
 		switch {
+		case canResolvePrefix && len(version) == 8 && versionFromItem == "" &&
+			i.protocol == "jellyfin" && key.IsLocalFileKey() && frontend.InfuseJellyfin(product):
+			var full string
+			var resolved frontend.VersionTarget
+			full, resolved, e = prefixResolver.ResolveListedPrefix(i.identityContext(r), scope, key, version)
+			if e == nil {
+				version, target, kind, tag = full, resolved.Item, "version", resolved.Release
+			}
 		case storedLookup != nil && version == storedHandle:
 			target, kind, tag, e = i.finishPlaybackSource(r, scope, key, version, <-storedLookup)
 		case itemSource != nil && version == versionFromItem && itemSource.target == key:

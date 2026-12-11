@@ -132,6 +132,12 @@ type ListedVersionHandles interface {
 	ResolveListed(context.Context, VersionScope, core.RatingKey, string) (VersionTarget, error)
 }
 
+// ListedVersionPrefixResolver maps Infuse's abbreviated PlaybackInfo source ID
+// only when exactly one current source for the authorized local item matches.
+type ListedVersionPrefixResolver interface {
+	ResolveListedPrefix(context.Context, VersionScope, core.RatingKey, string) (string, VersionTarget, error)
+}
+
 // OfflineVersionHandles validates the listed identity without following a
 // live playback session's replacement release.
 type OfflineVersionHandles interface {

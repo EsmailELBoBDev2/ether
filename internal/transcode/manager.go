@@ -1571,10 +1571,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 		var indexPoints []core.KeyframePoint
 		if !sampledCopy {
+			waitForRampIndex := indexInput != nil && d.Container == ContainerMPEGTS && adapt.FastStart
 			if replayProbe.packetOffset == offset && len(replayProbe.packets.peakPoints) > 0 {
 				sample = replayProbe.packets
-			} else if copySampleCannotFinish(req.Info, offset, m.copySampleBudget()) &&
-				(offset == 0 || !(d.Container == ContainerMPEGTS && adapt.FastStart) && !shortenOpening) {
+			} else if !shortenOpening && copySampleCannotFinish(req.Info, offset, m.copySampleBudget()) &&
+				(waitForRampIndex || !(d.Container == ContainerMPEGTS && adapt.FastStart)) {
 				// A high-bitrate source cannot deliver the packet budget
 				// within the sample's bound; the probe would time out with
 				// the same empty sample. Nothing here needs a partial one:
@@ -1582,7 +1583,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 				m.log.Debug("copy packet sample skipped: budget exceeds what its bound can read", "session", req.SessionID)
 				replayProbe.packetOffset, replayProbe.packets = offset, copyPacketSample{}
 				if indexInput != nil {
-					if d.Container == ContainerMPEGTS && adapt.FastStart {
+					if waitForRampIndex {
 						// The background index reads the small Cues table
 						// without competing for the opening media bytes. It
 						// can make the encoded opening available even when

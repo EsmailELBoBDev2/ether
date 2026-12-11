@@ -894,19 +894,6 @@ func (s *Server) handlePlaylistAdd(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, &model.MediaContainer{Size: 1, Extra: []model.Attr{model.A("leafCountAdded", added), model.A("leafCountRequested", len(keys))}, Metadata: []model.Metadata{s.playlistMetadata(ctx, updated)}})
 		return
 	}
-	requested := len(keys)
-	seen := make(map[frontend.RatingKey]bool, len(pl.Items)+len(keys))
-	for _, key := range pl.Items {
-		seen[key] = true
-	}
-	additions := keys[:0]
-	for _, key := range keys {
-		if !seen[key] {
-			additions = append(additions, key)
-			seen[key] = true
-		}
-	}
-	keys = additions
 	if err := s.playlists().Add(ctx, pr.User.ID, pl.Key, keys); err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -915,7 +902,7 @@ func (s *Server) handlePlaylistAdd(w http.ResponseWriter, r *http.Request) {
 		pl = updated
 	}
 	md := s.playlistMetadata(ctx, pl)
-	s.write(w, r, &model.MediaContainer{Size: 1, Extra: []model.Attr{model.A("leafCountAdded", len(keys)), model.A("leafCountRequested", requested)}, Metadata: []model.Metadata{md}})
+	s.write(w, r, &model.MediaContainer{Size: 1, Extra: []model.Attr{model.A("leafCountAdded", len(keys)), model.A("leafCountRequested", len(keys))}, Metadata: []model.Metadata{md}})
 }
 
 func itemIndexParam(r *http.Request, pl *frontend.Playlist) (int, bool) {

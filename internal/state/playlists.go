@@ -717,17 +717,10 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	changed := 0
 	switch m.Operation {
 	case "add":
-		seen := map[core.RatingKey]bool{}
-		for _, e := range entries {
-			seen[e.key] = true
-		}
 		for _, key := range m.Items {
-			if !seen[key] {
-				entries = append(entries, playlistEntry{key: key})
-				seen[key] = true
-				changed++
-			}
+			entries = append(entries, playlistEntry{key: key})
 		}
+		changed = len(m.Items)
 	case "clear":
 		entries = nil
 	case "remove", "move":

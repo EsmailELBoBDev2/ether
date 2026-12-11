@@ -569,6 +569,14 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 		base = h.m.client
 	}
 	client := *base
+	row, err := h.m.store.requestSettings(ctx, h.plugin)
+	if err != nil {
+		return nil, err
+	}
+	shareLimits := configuredShareLimits(row, runtimeContentSettings(r, row))
+	if len(shareLimits) > 0 {
+		client.Transport = shareHTTPTransport{base: client.Transport, limiter: &h.m.shareRequests, plugin: h.plugin, limits: shareLimits}
+	}
 	if _, ok := ctx.Deadline(); ok {
 		client.Timeout = 0
 	}
@@ -591,7 +599,8 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	previousRedirect := client.CheckRedirect
 	release := func() {}
 	acquire := func(ctx context.Context, target *url.URL) error {
-		if !opts.applyHostLimit || h.m.fetchHosts == nil {
+		release = func() {}
+		if !opts.applyHostLimit || h.m.fetchHosts == nil || shareLimits[fetchHostKey(target.String())] > 0 {
 			return nil
 		}
 		var err error
@@ -604,6 +613,12 @@ func (h *host) openFetchWithOptions(ctx context.Context, req FetchRequest, opts 
 	}
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		lastURL = next.URL
+		initial := via[0]
+		if shareLimits[fetchHostKey(initial.URL.String())] > 0 &&
+			strings.HasPrefix(strings.ToLower(initial.Header.Get("Authorization")), "basic ") &&
+			!safefetch.SameOrigin(initial.URL.String(), next.URL.String()) {
+			return fmt.Errorf("%w: the file address changed to another share", safefetch.ErrBlocked)
+		}
 		if err := h.m.CheckIndexerNetwork(next.URL.Hostname()); err != nil {
 			return err
 		}

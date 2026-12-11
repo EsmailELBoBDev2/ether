@@ -125,10 +125,12 @@ const DefaultMaxNonVideoReleaseGrabs = 3
 type Deps struct {
 	// LimitRangeTransport applies the plugin manager’s shared per-origin connection limit.
 	LimitRangeTransport func(http.RoundTripper) http.RoundTripper
-	OpenFile            func(context.Context, core.PlayableSource) (ByteSource, error)
-	HTTP                *http.Client
-	Cache               *blobcache.Namespace
-	OpenRelease         func(ctx context.Context, r core.ReleaseHint) (core.MediaSource, error)
+	// RangeBasicAuth resolves settings and supplies the transport for a signed-in share.
+	RangeBasicAuth func(context.Context, string, core.HTTPBasicAuth, int) (func(http.RoundTripper) http.RoundTripper, int, error)
+	OpenFile       func(context.Context, core.PlayableSource) (ByteSource, error)
+	HTTP           *http.Client
+	Cache          *blobcache.Namespace
+	OpenRelease    func(ctx context.Context, r core.ReleaseHint) (core.MediaSource, error)
 	// OpenReleaseSource, when set, is preferred over OpenRelease so release
 	// opening receives the full PlayableSource (MIME, Container, Release).
 	OpenReleaseSource func(ctx context.Context, src core.PlayableSource) (core.MediaSource, error)
@@ -245,6 +247,10 @@ func openSource(ctx context.Context, src core.PlayableSource, deps Deps) (ByteSo
 		} else {
 			pattern = PatternRange
 		}
+	}
+
+	if src.HTTPBasicAuth != nil && (pattern != PatternRange || strings.TrimSpace(src.BlobRef) != "") {
+		return nil, fmt.Errorf("%w: share sign-in requires a range URL", ErrPluginAnswer)
 	}
 
 	// Fast path: if BlobRef is already populated on a non-container source, open
@@ -885,17 +891,34 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, digests expec
 	if client == nil {
 		client = defaultStreamingHTTPClient()
 	}
-	var closeIdleConnections func()
-	if src.Connections > 1 {
-		client, closeIdleConnections = safefetch.CloneRangeHTTPClient(client, src.Connections)
+	connections := src.Connections
+	var wrapTransport func(http.RoundTripper) http.RoundTripper
+	if src.HTTPBasicAuth != nil {
+		if deps.RangeBasicAuth == nil {
+			return nil, fmt.Errorf("%w: share sign-in is unavailable", ErrHostNotAllowed)
+		}
+		rawURL, err := tmpl.Expand(TemplateVars{ItemIndex: deps.ItemIndex, HasRange: true}, deps.AllowHost)
+		if err != nil {
+			return nil, err
+		}
+		wrapTransport, connections, err = deps.RangeBasicAuth(ctx, rawURL, *src.HTTPBasicAuth, connections)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrHostNotAllowed, err)
+		}
+	} else if connections > 1 {
+		wrapTransport = deps.LimitRangeTransport
 	}
-	if src.Connections > 1 && deps.LimitRangeTransport != nil {
+	var closeIdleConnections func()
+	if connections > 1 {
+		client, closeIdleConnections = safefetch.CloneRangeHTTPClient(client, connections)
+	}
+	if wrapTransport != nil {
 		limited := *client
-		limited.Transport = deps.LimitRangeTransport(client.Transport)
+		limited.Transport = wrapTransport(client.Transport)
 		client = &limited
 	}
 	hr, err := newHTTPReaderAt(ctx, httpReaderConfig{
-		Connections:           src.Connections,
+		Connections:           connections,
 		Template:              tmpl,
 		Headers:               hdrs,
 		SecretHeaderKeys:      secretHeaderNames(src.Headers),

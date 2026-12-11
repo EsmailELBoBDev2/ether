@@ -259,6 +259,15 @@ func defaultKindHTTPClient() *http.Client {
 	return (&safefetch.Guard{}).Client(client)
 }
 
+func (r *KindResolver) rangeBasicAuth(pluginID string, playback bool) func(context.Context, string, core.HTTPBasicAuth, int) (func(http.RoundTripper) http.RoundTripper, int, error) {
+	if r.mgr == nil {
+		return nil
+	}
+	return func(ctx context.Context, rawURL string, auth core.HTTPBasicAuth, connections int) (func(http.RoundTripper) http.RoundTripper, int, error) {
+		return r.mgr.RangeBasicAuth(ctx, pluginID, rawURL, auth, connections, playback)
+	}
+}
+
 func (r *KindResolver) sourceURLAuthorizer(pluginID string) func(context.Context, *url.URL) (context.Context, error) {
 	if r.mgr == nil {
 		return nil
@@ -3088,6 +3097,7 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 	}
 	return kindstream.Deps{
 		LimitRangeTransport: r.mgr.LimitRangeTransport,
+		RangeBasicAuth:      r.rangeBasicAuth(rec.PluginID, true),
 		OpenFile: func(ctx context.Context, src core.PlayableSource) (kindstream.ByteSource, error) {
 			if hk := r.catalog.lookupHostKind(rec.PluginID, rec.KindKey); hk != nil {
 				return openHostFile(hk, src)

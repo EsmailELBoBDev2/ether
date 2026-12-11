@@ -237,7 +237,7 @@ export function HistoryTab() {
   );
   const { locale } = useLocale();
   const trace = useMemo(() => {
-    if (!detail.data || detail.data.id !== open?.id || !isPlainObject(detail.data.trace))
+    if (!open || !detail.data || detail.data.id !== open.id || !isPlainObject(detail.data.trace))
       return null;
     const raw = detail.data.trace as unknown as Record<string, unknown>;
     // The entry record also carries the ceilings (the listing surfaces

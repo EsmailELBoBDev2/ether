@@ -1,0 +1,36 @@
+# Physical-device playback corpus
+
+Build the clips in a new, empty directory on the lab media host after lab access
+has been authorized. Run the script from the pinned Ether revision and record
+the FFmpeg version alongside the clips. Keep the media on the lab host.
+
+```sh
+tools/capability-matrix/build-corpus.sh /path/to/new/lab/media/directory
+```
+
+Requires FFmpeg with libx264, libx265, libsvtav1, libvpx and libopus.
+The generator produces 20-second clips at 24 fps. The SDR picture is a moving
+test pattern. HDR uses moving neutral steps in PQ or HLG, with BT.2020 color
+signaling. HEVC and AV1 HDR10 include static mastering and content-light
+metadata. The stereo and 5.1 tones differ by channel. SRT and ASS contain a
+single visible cue between seconds 2 and 18.
+
+Video variants use the same encoded picture and AAC track in MKV and MP4.
+H.264 and HEVC also have MPEG-TS equivalents. The filenames include the
+container to keep entries distinct in the library. The audio and subtitle
+tests change one track at a time against the H.264 High 1080p picture.
+
+## Source clips still required
+
+Obtain authorized sources for Dolby Vision 5, 8.1, 8.4, 7 MEL and 7 FEL,
+EAC3 JOC, TrueHD Atmos, DTS-HD MA, PGS and VobSub. Preserve the original
+compressed streams when preparing those samples. Check Dolby Vision profile,
+base-layer compatibility and enhancement-layer type separately. A generated
+HDR10 base with an RPU is insufficient for a Profile 7 enhancement-layer test.
+Keep source hashes, stream indexes and trim offsets so another run can use the
+same input.
+
+Record media identity and stream properties with FFprobe. Use the bitstream or
+dovi_tool for properties that generic stream probing cannot distinguish.
+Software inspection establishes what is in the file. Device measurements
+establish how the app handles it.

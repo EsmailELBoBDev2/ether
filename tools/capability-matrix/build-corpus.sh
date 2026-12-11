@@ -34,8 +34,7 @@ encode_video() {
     "${color[@]}" "$@" "$scratch/$name.mkv"
 }
 
-# 1000-nit mastering display, D65, BT.2020 primaries. VP9 carries these values
-# in Matroska track metadata. HEVC and AV1 also carry them in the bitstream.
+# 1000-nit mastering display, D65, BT.2020 primaries, for HEVC and AV1 HDR10.
 mastering='G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(10000000,50)'
 x264=(-c:v libx264 -preset ultrafast -profile:v high -pix_fmt yuv420p -crf 20)
 # Ultrafast alone disables the coding tools which identify the H.264 High profile.
@@ -68,11 +67,7 @@ surround='aevalsrc=0.05*sin(2*PI*330*t)|0.05*sin(2*PI*440*t)|0.05*sin(2*PI*550*t
 
 for video in "$scratch/"*.mkv; do
   name=${video##*/}
-  color_flags=()
-  if [[ $name == 'VP9 Profile 2 HDR.mkv' ]]; then
-    color_flags=(-mastering_display:v "$mastering" -content_light:v 1000,400)
-  fi
-  ff "${color_flags[@]}" -i "$video" -f lavfi -i "$stereo" -map 0:v -map 1:a \
+  ff -i "$video" -f lavfi -i "$stereo" -map 0:v -map 1:a \
     -c:v copy -c:a aac "$output/${name%.mkv} in MKV.mkv"
 done
 

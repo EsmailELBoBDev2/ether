@@ -1,0 +1,37 @@
+{
+  "device": {
+    "id": "ipad-pro",
+    "model": "iPad13,8",
+    "os": "iPadOS 27.2.1"
+  },
+  "app": {
+    "name": "Swiftfin",
+    "version": "1.7.1",
+    "build": "2"
+  },
+  "protocol": "jellyfin",
+  "observations": [
+    {
+      "clip": "Audio - AAC.mkv",
+      "clipSha256": "24811f789159c1cf961db45e201756357a74fb3d8892510a55291d77110d921e",
+      "observedAt": "2026-12-10T20:22:27.559-05:00",
+      "state": "plays",
+      "picture": "Advancing SDR test pattern",
+      "audio": "Original AAC track delivered; device muted",
+      "subtitles": "not_applicable",
+      "request": {
+        "deviceProfile": null
+      },
+      "delivery": {
+        "decision": "directplay",
+        "videoCopy": true,
+        "audioCopy": true,
+        "container": "mkv"
+      },
+      "evidence": [
+        "On-device screenshots show the frame counter advancing from 65 to 172 with the expected test pattern.",
+        "Thread storage: capability-evidence/ipad-swiftfin-aac-early.png and ipad-swiftfin-aac-later.png."
+      ]
+    }
+  ]
+}

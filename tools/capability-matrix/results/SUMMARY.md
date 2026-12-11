@@ -21,7 +21,8 @@ refusal remains unmeasured for decoder and display support.
 | --- | --- | --- |
 | iPad Pro M1, iPadOS 27.2.1 | Infuse 8.5.12 | Infuse Pro rendered the AAC and AC3 H.264 MKVs, the HEVC HDR10 MP4, and the Dolby Vision 8.1 MP4 with original delivery. HDR/Dolby Vision display mode and audio rendering were unverified. Dolby Vision 5 MP4 was refused by Ether (HTTP 409). The free tier showed the Pro upgrade screen on the AAC MKV. |
 | iPad Pro M1, iPadOS 27.2.1 | Swiftfin 1.7.1 | Rendered advancing H.264 High 1080p frames from the AAC MKV. Ether delivered both original streams. |
-| iPhone 12 | Apple app pass | USB device discovery recovered after the owner reconnected the phone. Playback is unmeasured. |
+| iPhone 12, iOS 18.6.2 | Swiftfin 1.7.1 | Rendered the H.264 High 1080p AAC MKV. Ether delivered both original streams. |
+| iPhone 12, iOS 18.6.2 | Infuse 8.5.12 | Setup reached the lab server. Infuse rejected the test-viewer sign-in during entry, so playback remains unmeasured. |
 | tvOS | All apps | Unmeasured. The Basement Apple TV is excluded. |
 
 All other combinations are unmeasured. A paywall or a server refusal provides

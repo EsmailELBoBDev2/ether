@@ -20,9 +20,23 @@ H.264 and HEVC also have MPEG-TS equivalents. The filenames include the
 container to keep entries distinct in the library. The audio and subtitle
 tests change one track at a time against the H.264 High 1080p picture.
 
+## Dolby Vision source clips
+
+Run the importer on the lab host with FFmpeg, cURL, sha256sum and jq.
+
+```sh
+tools/capability-matrix/import-dolby-vision.sh /path/to/lab/media/directory
+```
+
+The importer uses Dolby's published [Sol Levante playback test inputs](https://github.com/DolbyLaboratories/dolby-vision-contents/tree/957c53ac160e11ae581aa1f4fe811a8ad6cf27df),
+checks the pinned source hashes, stream-copies the first 20 seconds of each
+picture, and adds the same stereo tone as the synthetic clips. It checks the
+output's Dolby Vision profile and base-layer compatibility before adding it
+to the corpus.
+
 ## Source clips still required
 
-Obtain authorized sources for Dolby Vision 5, 8.1, 8.4, 7 MEL and 7 FEL,
+Obtain authorized sources for Dolby Vision 7 MEL and 7 FEL,
 EAC3 JOC, TrueHD Atmos, DTS-HD MA, PGS and VobSub. Preserve the original
 compressed streams when preparing those samples. Check Dolby Vision profile,
 base-layer compatibility and enhancement-layer type separately. A generated

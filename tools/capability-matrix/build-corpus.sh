@@ -35,7 +35,8 @@ encode_video() {
 }
 
 # 1000-nit mastering display, D65, BT.2020 primaries, for HEVC and AV1 HDR10.
-mastering='G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(10000000,50)'
+hevc_mastering='G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(10000000,50)'
+av1_mastering='G(0.170,0.797)B(0.131,0.046)R(0.708,0.292)WP(0.3127,0.3290)L(1000,0.005)'
 x264=(-c:v libx264 -preset ultrafast -profile:v high -pix_fmt yuv420p -crf 20)
 # Ultrafast alone disables the coding tools which identify the H.264 High profile.
 x264+=(-x264-params '8x8dct=1')
@@ -51,13 +52,13 @@ for size in '1080p:1920x1080' '4K:3840x2160'; do
     -x265-params "$x265_params" -pix_fmt yuv420p10le
 done
 encode_video 'HEVC HDR10' 1920x1080 pq "${x265[@]}" -pix_fmt yuv420p10le \
-  -x265-params "$x265_params:hdr10=1:master-display=$mastering:max-cll=1000,400"
+  -x265-params "$x265_params:hdr10=1:master-display=$hevc_mastering:max-cll=1000,400"
 encode_video 'HEVC HLG' 1920x1080 hlg "${x265[@]}" -pix_fmt yuv420p10le \
   -x265-params "$x265_params"
 encode_video 'AV1 8-bit' 1920x1080 sdr "${av1[@]}" -pix_fmt yuv420p -svtav1-params lp=4
 encode_video 'AV1 10-bit' 1920x1080 sdr "${av1[@]}" -pix_fmt yuv420p10le -svtav1-params lp=4
 encode_video 'AV1 HDR10' 1920x1080 pq "${av1[@]}" -pix_fmt yuv420p10le \
-  -svtav1-params "lp=4:mastering-display=$mastering:content-light=1000,400"
+  -svtav1-params "lp=4:mastering-display=$av1_mastering:content-light=1000,400"
 encode_video 'VP9 Profile 2 HDR' 1920x1080 pq -c:v libvpx-vp9 -deadline realtime \
   -cpu-used 6 -row-mt 1 -crf 27 -b:v 0 -pix_fmt yuv420p10le
 

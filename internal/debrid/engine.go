@@ -369,7 +369,11 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 	if err != nil {
 		return nil, err
 	}
-	s := &httpSource{f: f, last: -2, priority: func() bool { return callerUrgent(ctx) }}
+	s := &httpSource{
+		f: f, last: -2,
+		priority: func() bool { return callerUrgent(ctx) },
+		allowAdd: func() bool { return mayTrialAdd(ctx) },
+	}
 	p, _ := f.payload()
 	if err := e.checkMediaPause(p.Provider, p.URL); err != nil {
 		e.releaseFile(f)
@@ -3249,6 +3253,7 @@ type httpSource struct {
 	mu       sync.Mutex
 	last     int64       // last block a live read touched
 	priority func() bool // source-open role, including a promotable warm-up
+	allowAdd func() bool // source-open permission for readers without a request context
 	raCtx    context.Context
 	raCancel context.CancelFunc
 	closed   bool
@@ -3388,6 +3393,9 @@ func (s *httpSource) ReadAt(p []byte, off int64) (int, error) {
 	defer cancel()
 	if s.priority != nil {
 		ctx = context.WithValue(ctx, readPriorityKey{}, s.priority)
+	}
+	if s.allowAdd != nil {
+		ctx = context.WithValue(ctx, inheritedAddPermissionKey{}, s.allowAdd)
 	}
 	return s.read(ctx, p, off, fetchUrgent, true)
 }
@@ -3600,7 +3608,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		if fl != nil && fl.demand != nil && callerUrgent(ctx) {
 			f.promoteDemand(fl)
 		}
-		warmed := warmSeek && !present && f.warmSeekNeighbours(meterEpoch, first, demandBlocks, backward, direct.Span)
+		warmed := warmSeek && !present && f.warmSeekNeighbours(inheritReadPriority(meterEpoch, ctx), first, demandBlocks, backward, direct.Span)
 		// The seek burst already uses this read's speculative budget. The
 		// next range tops up ordinary read-ahead after it has landed.
 		if !sideRead && !warmed {
@@ -3727,7 +3735,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 	}
 	// Evaluate the source's current reserve when the transport actually dials,
 	// including retries after a run has waited in admission.
-	ctx = withAccountSample(ctx, caller)
+	ctx = withAccountSample(inheritReadPriority(ctx, caller), caller)
 	ctx = core.WithReadOrigin(ctx, "debrid.readahead", "after client read")
 	ctx = context.WithValue(ctx, readAheadDialKey{}, func() bool { return s.readAheadDialUrgent(epoch) })
 	capRuns := min(cap(f.conns), defaultHostConnections)

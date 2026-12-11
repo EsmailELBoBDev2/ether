@@ -611,6 +611,9 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 	if p.Target != nil && p.Path != "" && (!fileIdentityMatches(File{Path: p.Path}, p.Target) || !chosenFileMatchesTarget(p.Path, p.Target)) {
 		return nil, fmt.Errorf("debrid: payload file %q does not match target episode: %w", p.Path, core.ErrReleaseRejected)
 	}
+	if err := e.checkMediaPause(p.Provider, p.URL); err != nil {
+		return nil, err
+	}
 	if !e.svc.reusePlayTrial(ctx, p, false) {
 		return nil, ErrGone
 	}
@@ -622,6 +625,7 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 	f := e.files[releaseID]
 	if f == nil || f.tag != p.fileTag() {
 		if f != nil && f.refs <= 0 {
+			f.dropMemory()
 			f.cancel()
 		}
 		f = e.newFile(releaseID, p)
@@ -654,6 +658,7 @@ func (e *Engine) releaseFile(f *remoteFile) {
 	// A file replaced while in use (its payload named another file) is no
 	// longer in e.files, so trimming never reaches it: end it here.
 	replaced := idle && e.files[f.id] != f
+	var discard bool
 	var hunt context.CancelFunc
 	if idle {
 		f.clearHistory()
@@ -662,6 +667,10 @@ func (e *Engine) releaseFile(f *remoteFile) {
 		// closed stamp onto the revived file nor dodge it.
 		f.mu.Lock()
 		f.closed = true // stream close ends background hunts before trim cancels f.ctx
+		discard = !f.mediaPause.until.IsZero() && e.now().Before(f.mediaPause.until)
+		if discard && !replaced {
+			delete(e.files, f.id)
+		}
 		if f.pl.noCache {
 			f.pl.URL = ""
 		}
@@ -673,7 +682,7 @@ func (e *Engine) releaseFile(f *remoteFile) {
 	if hunt != nil {
 		hunt() // an in-flight exploration dies at the stream's end, not just its adoption
 	}
-	if replaced {
+	if replaced || discard {
 		f.dropMemory()
 		f.cancel()
 	}

@@ -192,9 +192,8 @@ func (c *Client) backgroundBudgetRefusal(ctx context.Context, kind string) error
 	if !backgroundSearch(ctx) {
 		return nil
 	}
-	if until, err := c.rateLimitUntil(ctx); err == nil && c.now().Before(until) {
-		return &core.IndexerBudgetError{Names: []string{c.Config().Name}, Waiting: true,
-			Cause: fmt.Errorf("indexer %q paused until %s: %w: %w", c.Name(), until.UTC().Format(time.RFC3339), errLocalBudget, core.ErrBudgetExhausted)}
+	if err := c.accountCooldown(ctx); err != nil {
+		return err
 	}
 	limit, totalLimit, _, err := c.budgetLimits(ctx, kind)
 	if err != nil {
@@ -223,7 +222,7 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 		return err
 	} else if c.now().Before(until) {
 		return &core.IndexerBudgetError{Names: []string{c.Config().Name}, Waiting: true,
-			Cause: fmt.Errorf("indexer %q paused until %s: %w: %w", c.Name(), until.UTC().Format(time.RFC3339), errLocalBudget, core.ErrBudgetExhausted)}
+			Cause: &core.SourceCooldownError{Account: c.Name(), Until: until, Cause: errors.Join(errLocalBudget, core.ErrBudgetExhausted)}}
 	}
 	cfg := c.Config()
 	limit, totalLimit, background, err := c.budgetLimits(ctx, kind)

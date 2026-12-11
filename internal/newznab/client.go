@@ -462,6 +462,9 @@ func (c *Client) emitGrab(ctx context.Context, started time.Time, reserved bool,
 	if err != nil && (errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled) {
 		return
 	}
+	if !core.SourceRetryAt(err).IsZero() {
+		return
+	}
 	if !reserved && (errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrForegroundOnly)) {
 		return
 	}
@@ -2068,7 +2071,11 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 				c.logger().Debug("newznab search skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "budget_exhausted"}, safeRequestLogAttrs(req)...)...)
 			}
 			c.emit(Event{Kind: "search", Purpose: usagePurpose(ctx), BudgetExhausted: true})
-			return nil, &searchGapError{until: until, err: fmt.Errorf("indexer %q: %w: %w", c.Name(), errLocalBudget, core.ErrBudgetExhausted)}
+			cause := c.accountCooldown(ctx)
+			if cause == nil {
+				cause = fmt.Errorf("indexer %q: %w: %w", c.Name(), errLocalBudget, core.ErrBudgetExhausted)
+			}
+			return nil, &searchGapError{until: until, err: cause}
 		}
 		if err := c.searchPaused(ctx); err != nil {
 			if debuggate.Enabled(ctx, c.logger()) {
@@ -2582,7 +2589,11 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 				c.logger().Debug("newznab rescue skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "budget_exhausted"}, safeRequestLogAttrs(req)...)...)
 			}
 			c.emit(Event{Kind: "search", Purpose: usagePurpose(ctx), BudgetExhausted: true})
-			return nil, &searchGapError{until: until, err: fmt.Errorf("indexer %q: %w: %w", c.Name(), errLocalBudget, core.ErrBudgetExhausted)}
+			cause := c.accountCooldown(ctx)
+			if cause == nil {
+				cause = fmt.Errorf("indexer %q: %w: %w", c.Name(), errLocalBudget, core.ErrBudgetExhausted)
+			}
+			return nil, &searchGapError{until: until, err: cause}
 		}
 		if err := c.searchPaused(ctx); err != nil {
 			if debuggate.Enabled(ctx, c.logger()) {
@@ -3073,6 +3084,10 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 			return nil
 		})
 		if err != nil {
+			var limited *RateLimitError
+			if errors.As(err, &limited) {
+				err = c.recordRateLimit(hctx, limited.RetryAfter, err)
+			}
 			return nil, reserved, err
 		}
 		c.keepNZB(ctx, r, body)
@@ -3367,6 +3382,9 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 	if seasonRow {
 		results, err = run(context.WithValue(runCtx, seasonGuardKey{}, func(ctx context.Context, do func(context.Context) (int, error)) error {
 			// The checks Search skipped for this search, in its order.
+			if err := c.accountCooldown(ctx); err != nil {
+				return err
+			}
 			if _, exhausted := c.searchExhausted(ctx); exhausted {
 				c.emit(Event{Kind: "search", Purpose: usagePurpose(ctx), BudgetExhausted: true})
 				return fmt.Errorf("indexer %q: %w: %w", c.Name(), errLocalBudget, core.ErrBudgetExhausted)

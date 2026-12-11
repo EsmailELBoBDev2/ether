@@ -461,6 +461,7 @@ type flight struct {
 	// acts only if no caller joined since it was armed.
 	abandoned       int
 	abandonDeadline time.Time
+	abandonTimer    *time.Timer
 	fallbackWaiters int
 	sess            *session
 	reused          *core.PlaySession // matched active source at admission
@@ -1438,7 +1439,10 @@ func (m *Manager) abandonFlightLocked(fk flightKey, f *flight) {
 		}
 		m.abandonedPrepares[f] = fk
 	}
-	time.AfterFunc(m.opts.AbandonedPrepareGrace, func() { m.expireAbandonedFlight(fk, f, gen) })
+	if f.abandonTimer != nil {
+		f.abandonTimer.Stop()
+	}
+	f.abandonTimer = time.AfterFunc(m.opts.AbandonedPrepareGrace, func() { m.expireAbandonedFlight(fk, f, gen) })
 }
 
 func (m *Manager) cancelFlightLocked(fk flightKey, f *flight) {
@@ -1455,6 +1459,7 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 		return
 	}
 	delete(m.abandonedPrepares, f)
+	f.abandonTimer = nil
 	if f.waiters > 0 || f.detached {
 		m.mu.Unlock()
 		return
@@ -1518,6 +1523,13 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	}
 	if err != nil && m.byIdent[fk.id] == nil {
 		delete(m.channelGroups, fk.id)
+	}
+	if err != nil {
+		delete(m.abandonedPrepares, f)
+		if f.abandonTimer != nil {
+			f.abandonTimer.Stop()
+			f.abandonTimer = nil
+		}
 	}
 	playAt, attemptAt, canceledAt, preroll := f.playAt, f.attemptAt, f.canceledAt, f.preroll
 	attemptTrace := f.attemptTrace

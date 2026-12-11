@@ -332,6 +332,9 @@ type heldHost struct {
 // under a held slot uses the departure its holder was paced for once; any
 // further request on it (a fallback path) is paced again.
 func (c *Client) acquireHost(ctx context.Context, rawURL string) (context.Context, func(), error) {
+	if err := c.accountCooldown(ctx); err != nil {
+		return ctx, nil, err
+	}
 	key := hostKey(rawURL)
 	pKey := c.paceKey(rawURL)
 	if held, _ := ctx.Value(heldHostKey{}).(*heldHost); held != nil && key != "" && held.key == key {

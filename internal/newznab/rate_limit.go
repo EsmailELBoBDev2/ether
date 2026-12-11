@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -109,6 +110,7 @@ func (c *Client) recordRateLimit(ctx context.Context, retryAfter string, cause e
 	ctx = context.WithoutCancel(ctx)
 	c.rate.mu.Lock()
 	defer c.rate.mu.Unlock()
+	started := !now.Before(c.rate.until)
 	if c.rate.until.After(until) {
 		until = c.rate.until
 	}
@@ -120,10 +122,20 @@ ON CONFLICT(indexer_id) DO UPDATE SET retry_at=CASE WHEN excluded.retry_at > new
 			c.log.Warn("could not persist indexer pause", "outcome", logredact.ErrorKind(err))
 		}
 	}
-	c.log.Info("indexer paused by service; will retry automatically",
-		"indexer", c.Config().Name, "indexer_id", c.indexerID(), "retryAt", until.UTC())
-	c.emitRateLimited(until, cause)
-	return cause
+	if started {
+		c.log.Warn("indexer asked Ether to slow down",
+			"indexer", c.Config().Name, "indexer_id", c.indexerID(), "retry_at", until)
+		c.emitRateLimited(until, cause)
+	}
+	return &core.SourceCooldownError{Account: c.Name(), Until: until, Cause: errors.Join(core.ErrBudgetExhausted, cause)}
+}
+
+func (c *Client) accountCooldown(ctx context.Context) error {
+	if until, err := c.rateLimitUntil(ctx); err == nil && c.now().Before(until) {
+		return &core.IndexerBudgetError{Names: []string{c.Config().Name}, Waiting: true,
+			Cause: &core.SourceCooldownError{Account: c.Name(), Until: until, Cause: errors.Join(errLocalBudget, core.ErrBudgetExhausted)}}
+	}
+	return nil
 }
 
 func (c *Client) requestPaceKey(ctx context.Context) string {

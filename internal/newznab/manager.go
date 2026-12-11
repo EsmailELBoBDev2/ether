@@ -377,7 +377,22 @@ func (f *fleetSearchFailures) add(err error, name string) {
 func (f fleetSearchFailures) err() error {
 	switch {
 	case f.eligible > 0 && f.budgetErrors == f.eligible:
-		return core.PublicIndexerBudget(errors.Join(f.budgetCauses...))
+		var earliest *core.SourceCooldownError
+		for _, cause := range f.budgetCauses {
+			var cooldown *core.SourceCooldownError
+			if !errors.As(cause, &cooldown) {
+				earliest = nil
+				break
+			}
+			if earliest == nil || cooldown.Until.Before(earliest.Until) {
+				earliest = cooldown
+			}
+		}
+		budget := core.PublicIndexerBudget(errors.Join(f.budgetCauses...))
+		if earliest != nil {
+			return &core.SourceCooldownError{Account: earliest.Account, Until: earliest.Until, Cause: budget}
+		}
+		return budget
 	case f.firstNonBudgetErr != nil:
 		return f.firstNonBudgetErr
 	case f.budgetErrors > 0:

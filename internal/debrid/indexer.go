@@ -354,7 +354,6 @@ func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 		x.svc.log.Info("source search completed", "purpose", purpose, "cacheOnly", cacheOnly, "indexers", searchDuration,
 			"cacheDiscovery", cacheDuration, "torrentHashes", hashCount,
 			"results", len(results), "source_joined", requests.Joined(), "source_reused", requests.Reused(), "source_own", requests.Own(), "took", time.Since(started), "success", err == nil)
-		}
 	}()
 	if err != nil {
 		return results, err
@@ -829,8 +828,8 @@ func (x *Indexer) fetchTorrentOnce(ctx context.Context, r core.Release) (data []
 	reused := false
 	defer func() {
 		if core.SourceRetryAt(err).IsZero() {
-		x.svc.log.Info("debrid payload prepared", "release", r.ID, "reused", reused,
-			"descriptor", descriptor, "provider", provider, "took", time.Since(started), "success", err == nil)
+			x.svc.log.Info("debrid payload prepared", "release", r.ID, "reused", reused,
+				"descriptor", descriptor, "provider", provider, "took", time.Since(started), "success", err == nil)
 		}
 	}()
 	if p, ok := x.svc.reusablePayload(ctx, r); ok {

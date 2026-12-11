@@ -2,6 +2,7 @@ package mediabrowser
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -1570,7 +1571,7 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 	if body.PlaySessionId == "" && body.LiveStreamId != "" {
 		body.PlaySessionId = body.LiveStreamId
 	}
-	if timelineThemeItem(body) {
+	if timelineThemeItem(body) || (i.protocol == "jellyfin" && timelineExtraItem(body)) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -1580,6 +1581,9 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 	}
 	if i.catchUpTimeline(w, r, v, body, stopped) {
 		return
+	}
+	if i.protocol == "jellyfin" && body.LiveStreamId == "" && !timelineLiveItem(body) {
+		body.PlaySessionId = canonicalPlaySessionID(body.PlaySessionId)
 	}
 	// One out-of-range tick field must not drop the whole report (#1315).
 	// Clients send -1 for "position unknown" while live, paused or before a
@@ -1628,7 +1632,7 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 		if err == nil {
 			recorded = true
 			if stopped {
-				if err = i.host.Sessions.Stop(r.Context(), access, body.PlaySessionId); err != nil {
+				if err = i.host.Sessions.Stop(r.Context(), access, body.PlaySessionId); err != nil && !errors.Is(err, frontend.ErrNotFound) {
 					http.Error(w, "Unavailable", 503)
 					return
 				}
@@ -1651,8 +1655,11 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 				if sourceID == "" {
 					sourceID = body.MediaSourceId
 				}
-				item, _, _, e = i.resolveSource(r, scope, sourceID)
-				ok = e == nil
+				item, _, _, e = i.resolvePlaybackSource(r, scope, 0, sourceID)
+				if e != nil {
+					item, _ = i.resolveStaleSource(r, scope, sourceID)
+				}
+				ok = item != 0
 			}
 		}
 		if !ok {
@@ -1677,7 +1684,12 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 		}
 		if err = progress.ReportItemProgress(r.Context(), access, item, report); err != nil {
 			if errors.Is(err, frontend.ErrNotFound) {
-				http.NotFound(w, r)
+				if i.protocol == "jellyfin" {
+					i.logUnappliedTimeline(r, access, item, body.PlaySessionId)
+					w.WriteHeader(http.StatusNoContent)
+				} else {
+					http.NotFound(w, r)
+				}
 				return
 			}
 			if errors.Is(err, frontend.ErrUnauthorized) {
@@ -1692,6 +1704,27 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 		i.creditPlay(r, v, body.ItemId)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func canonicalPlaySessionID(id string) string {
+	compact := strings.ReplaceAll(id, "-", "")
+	if len(compact) == 32 {
+		if _, err := hex.DecodeString(compact); err == nil {
+			return strings.ToLower(compact)
+		}
+	}
+	return id
+}
+
+func timelineExtraItem(body timelineRequest) bool {
+	// Some players keep the feature's item ID and identify the intro by its
+	// media source. Ignore either form before applying session side effects.
+	for _, value := range []string{body.ItemId, body.MediaSourceId} {
+		if key, err := ids.ParseRatingKeyGUID(value); err == nil && key.Kind() == frontend.KindExtra {
+			return true
+		}
+	}
+	return false
 }
 
 func timelineThemeItem(body timelineRequest) bool {
@@ -1995,6 +2028,13 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	explicitSession := len(vals) == 1 && vals[0] != ""
+	requestedSession := ""
+	if explicitSession {
+		requestedSession = vals[0]
+		if i.protocol == "jellyfin" && channel == "" {
+			requestedSession = canonicalPlaySessionID(requestedSession)
+		}
+	}
 	staticFile := channel == "" && format == frontend.StreamDirect && queryBool(r, "Static", false)
 	sessionID := ""
 	for _, session := range sessions {
@@ -2003,7 +2043,7 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 		}
 		// Raw reads must return through their lazy binding to track ranges
 		// and renew idle expiry. Only a player session can claim an alias.
-		if session.StaticRead || (explicitSession && session.ID != vals[0]) {
+		if session.StaticRead || (explicitSession && session.ID != requestedSession) {
 			continue
 		}
 		if staticFile && !explicitSession {

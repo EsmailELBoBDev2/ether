@@ -870,12 +870,15 @@ func (s *Service) lastHealthRelease(ctx context.Context, rel core.Release) (Heal
 	s.con.mu.Lock()
 	h, ok := s.con.checks[id]
 	s.con.mu.Unlock()
-	if ok {
+	if ok && rel.Protocol != core.ProtocolHTTP {
 		return h, true
 	}
 	reason, bad := s.badReasonRelease(rel)
 	if bad {
 		return HealthResult{ReleaseID: id, Reason: reason, Source: "blocked"}, true
+	}
+	if ok {
+		return h, true
 	}
 	if at, ok := s.verifiedAtRelease(ctx, rel); ok {
 		return HealthResult{ReleaseID: id, CheckedAt: at, Healthy: true, Source: "verified"}, true
@@ -924,6 +927,9 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	if rel.Protocol == core.ProtocolHTTP {
 		if err := ctx.Err(); err != nil {
 			return HealthResult{}, err
+		}
+		if reason, bad := s.badReasonRelease(rel); bad {
+			return HealthResult{ReleaseID: releaseID, Reason: reason, Source: "blocked"}, nil
 		}
 		// This checks the descriptor only. Playback opens the link and records
 		// actual failures. A manual check cannot block a stream it hasn't opened.

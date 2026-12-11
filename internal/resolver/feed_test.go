@@ -123,4 +123,13 @@ func TestVerifyFeedCandidateAndCheckReleaseHandleProtocolHTTP(t *testing.T) {
 	if hrUncached.Healthy || hrUncached.Blocked {
 		t.Fatalf("CheckRelease(uncached HTTP) = %+v, want unhealthy & not blocked", hrUncached)
 	}
+	if err := s.MarkBad(ctx, httpRel.ID, "playback failed"); err != nil {
+		t.Fatal(err)
+	}
+	if last, ok := s.lastHealthRelease(ctx, httpRel); !ok || last.Source != "blocked" {
+		t.Fatalf("last health = %+v, want the playback block", last)
+	}
+	if checked, err := s.CheckRelease(ctx, httpRel.ID, matrixTitle().Key); err != nil || checked.Source != "blocked" {
+		t.Fatalf("CheckRelease(blocked HTTP) = %+v, %v", checked, err)
+	}
 }

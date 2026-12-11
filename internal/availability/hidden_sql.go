@@ -94,11 +94,11 @@ func (s *Service) publishHiddenMeasured(ctx context.Context, kind, policy string
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
 	sorted = slices.Compact(sorted)
 	started := time.Now()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, finish, err := s.beginTx(ctx)
 	if err != nil {
 		return HiddenPublish{}, err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if err = store.LockKey(ctx, store.DialectOf(s.db), tx, "availability-hidden-"+kind); err != nil {
 		return HiddenPublish{}, err
 	}

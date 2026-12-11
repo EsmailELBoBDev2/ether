@@ -976,11 +976,11 @@ WHERE `
 
 func (s *Service) invalidateReleaseRows(ctx context.Context, id string) error {
 	// Use both indexes and revise each matching row once in the same transaction.
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, finish, err := s.beginTx(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if _, err := tx.ExecContext(ctx, invalidateReleaseSQL+`id=?`, id); err != nil {
 		return err
 	}

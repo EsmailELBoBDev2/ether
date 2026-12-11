@@ -374,11 +374,11 @@ func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.Ratin
 	if err := s.recordPlayableEpisodes(ctx, openKeys, input.now); err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, finish, err := s.beginTx(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	added, err := insertGateBatch(ctx, tx, input.gatePolicy, openings, input.now.Unix())
 	if err != nil {
 		return err
@@ -571,11 +571,11 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 	if len(toInsert) == 0 && len(toOpen) == 0 {
 		return
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, finish, err := s.beginTx(ctx)
 	if err != nil {
 		return
 	}
-	defer tx.Rollback()
+	defer finish()
 	if len(toInsert) > 0 {
 		dedup := make([]observed, 0, len(toInsert))
 		pos := make(map[string]int, len(toInsert))
@@ -867,11 +867,11 @@ func (s *Service) seedDueChecks(ctx context.Context, cfg config.Availability) er
 			pos[u.key] = len(dedup)
 			dedup = append(dedup, u)
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, finish, err := s.beginTx(ctx)
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback()
+		defer finish()
 		const batch = 500
 		for chunk := range store.Chunks(dedup, batch) {
 			var sb strings.Builder

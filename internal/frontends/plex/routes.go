@@ -183,6 +183,7 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		get("/library/sections/{section}", s.handleSection)
 		get("/library/sections/{section}/{sub}", s.handleSectionSub)
 		get("/library/sections/{section}/{sub}/{key}", s.handleSectionSubKey)
+		r.Put("/library/sections/{section}/all", s.ownerOnly(s.handleMetadataEdit))
 		any("/library/sections/{section}/refresh", func(w http.ResponseWriter, r *http.Request) {
 			if monitoringOnlyClient(FromContext(r.Context())) {
 				if _, ok := s.sectionParam(w, r); !ok {
@@ -197,6 +198,7 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		get("/library/search", s.handleLibrarySearch)
 		get("/search", s.handleSearch)
 		get("/library/metadata/{key}", directLookup(s.handleMetadata))
+		r.Put("/library/metadata/{key}", s.ownerOnly(s.handleMetadataEdit))
 		get("/library/metadata/{key}/ether/releases", directLookup(s.handleReleaseChoices))
 		get("/library/metadata/plex:/*", directLookup(s.handleMetadataGUIDPath))
 		r.Delete("/library/metadata/{key}", s.handlePlaylistMetadataRefusal)

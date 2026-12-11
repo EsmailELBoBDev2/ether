@@ -65,6 +65,10 @@ func (s *Server) selectOwnerArtwork(w http.ResponseWriter, r *http.Request, req 
 }
 
 func (s *Server) handleOwnerArtwork(w http.ResponseWriter, r *http.Request) {
+	if FromContext(r.Context()).User.Delegated {
+		writeHTTPError(w, http.StatusForbidden)
+		return
+	}
 	key, err := keyParam(r)
 	if err == nil && key.Kind() == frontend.KindPlaylist {
 		s.handlePlaylistMetadataRefusal(w, r)

@@ -2405,9 +2405,6 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			e.api.mu.Unlock()
 		}
 	}
-	if trialAdd && torrentID == "" && !mayTrialAdd(ctx) {
-		return Payload{}, errBackgroundUndecided
-	}
 	// Background validation never creates torrents or starts downloads. An
 	// existing account item can be inspected; unknown remains unknown. The
 	// one exception is a provider that serves cached content without
@@ -2415,7 +2412,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	// read-only GET — stands in for the account lookup it does not have,
 	// and its cached-only Acquire can then only read, never add.
 	cacheOnlyBackground := false
-	if core.IsBackgroundCheck(ctx) && torrentID == "" {
+	if torrentID == "" && !mayTrialAdd(ctx) {
 		fast, ok := e.p.(backgroundCacheOnlyProvider)
 		if !ok || !fast.supportsBackgroundCacheOnly() {
 			return Payload{}, errBackgroundUndecided
@@ -2520,7 +2517,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	}
 	acq, err := acquire()
 	_, isQueuedPending := pendingQueue(err)
-	if err != nil && !skipReadd && !core.IsBackgroundCheck(ctx) && torrentID != "" && pendingTorrent(err) == "" && !isQueuedPending &&
+	if err != nil && !skipReadd && torrentID != "" && pendingTorrent(err) == "" && !isQueuedPending && mayTrialAdd(ctx) &&
 		(errors.Is(err, ErrGone) || e.api == nil && errors.Is(err, core.ErrNotCached)) && !refusal(err) {
 		// The remembered torrent is gone or lacks the wanted file: add anew.
 		// One still downloading (pending) stays as it is.

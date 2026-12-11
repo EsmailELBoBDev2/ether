@@ -520,12 +520,19 @@ func logProviderHTTPError(ctx context.Context, key string, status int, body []by
 // never include the request URL: several providers take the key as a
 // query parameter.
 func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth func(*http.Request)) (status int, _ []byte, callErr error) {
+	// Cached-only adds still create account entries. File selection can
+	// start a waiting Real-Debrid download, and Debridge provisions its
+	// upstream stream through the same endpoint used for link refreshes.
+	class := endpointClass(r)
+	if (class == "add" || class == "select" || r.path == "/v1/streams") && !mayTrialAdd(ctx) {
+		return 0, nil, errBackgroundUndecided
+	}
 	if d, ok := ctx.Value(diagnosticKey{}).(providerDiagnostic); ok && d.log != nil && d.log.Enabled(ctx, slog.LevelDebug) {
 		start := time.Now()
 		// Log only the endpoint class, which excludes provider URL and credentials.
 		defer func() {
 			d.log.DebugContext(ctx, "debrid API call", "provider", d.provider, "release", d.release,
-				"step", endpointClass(r), "status", status,
+				"step", class, "status", status,
 				"took", time.Since(start), "ok", callErr == nil)
 		}()
 	}
@@ -562,7 +569,6 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	}
 	pace := r.pace
 	if pace != nil {
-		class := endpointClass(r)
 		pace.noteAttempt(ctx, class, r.retry)
 		replayCtx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)

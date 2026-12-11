@@ -686,6 +686,9 @@ func (e *Engine) releaseFile(f *remoteFile) {
 		hunt = f.huntCancel
 		f.huntCancel = nil
 		f.mu.Unlock()
+		// The shared RAM cache and disk cache still hold reusable blocks.
+		// Idle files must not pin an additional copy outside that budget.
+		f.dropMemory()
 		e.trimLocked()
 	}
 	e.mu.Unlock()
@@ -694,7 +697,6 @@ func (e *Engine) releaseFile(f *remoteFile) {
 	}
 	if replaced || discard {
 		f.cancel()
-		f.dropMemory()
 	}
 	if idle {
 		e.kickLeases()

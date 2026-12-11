@@ -1216,7 +1216,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 		if !still {
 			continue
 		}
-		if st.missed && !st.uncertain {
+		if st.missed && finalMiss(st) {
 			completeMiss(id, st)
 			if !fn(st.caller, false) {
 				return nil

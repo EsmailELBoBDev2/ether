@@ -37,6 +37,11 @@ type Occurrence struct {
 	Scopes []string
 	// Count is how many signals this occurrence stands for (thresholds).
 	Count int
+	// Tally adds to the problem's running count of repeats (server errors
+	// read from the log, counted per scan).
+	Tally int
+	// GaveUp marks a Play the viewer left before the picture came up.
+	GaveUp bool
 }
 
 // Recovery resolves the open problem of Type for SubjectID.
@@ -155,7 +160,7 @@ var rules = map[string]rule{
 		dev := p.device()
 		o := Occurrence{
 			Type: TypePlaybackFailed, Device: dev, Viewer: p.viewer(), Title: p.title(), Play: true,
-			Detail:    p.detail("reasonCode", "reason", "stage", "error", "indexer", "releaseId", "client.product", "client.platform", "stream.delivery"),
+			Detail:    p.detail("reasonCode", "reason", "stage", "error", "indexer", "releaseId", "playId", "sessionId", "client.product", "client.platform", "stream.delivery"),
 			Facts:     map[string]string{"reason": p.firstOf("reason", "error")},
 			Correlate: []string{p.str("sessionId"), p.str("playId"), p.str("titleKey"), p.str("indexer")},
 		}

@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
 // Start loads mutes, records a crash left by the previous run, subscribes to
@@ -36,10 +39,14 @@ func (s *Service) Start() {
 				s.HandleEvent(ctx, ev)
 			})
 	}
-	s.wg.Add(2)
+	s.wg.Add(3)
 	go func() {
 		defer s.wg.Done()
 		s.snapshotLoop(ctx)
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.serverErrorLoop(ctx)
 	}()
 	go func() {
 		defer s.wg.Done()
@@ -163,6 +170,9 @@ func (s *Service) HandleEvent(ctx context.Context, ev events.Envelope) {
 	if !ok {
 		return
 	}
+	if ev.Type == events.EventPlaybackSessionFailed {
+		defer s.fileUnderCause(ctx, p, o, ev.OccurredAt)
+	}
 	o.At = ev.OccurredAt
 	if o.Detail == nil {
 		o.Detail = map[string]string{}
@@ -223,6 +233,9 @@ func (s *Service) Report(ctx context.Context, o Occurrence) {
 	}
 	s.recordMu.Lock()
 	opened, reopened, r, seq, err := s.record(ctx, o)
+	for try := 0; try < 3 && uniqueViolation(err) && ctx.Err() == nil; try++ {
+		opened, reopened, r, seq, err = s.record(ctx, o)
+	}
 	s.recordMu.Unlock()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -261,7 +274,7 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 			return false, false, nil, 0, err
 		}
 	}
-	r, err = s.latest(ctx, tx, o.Type, o.Subject.ID, o.At)
+	r, err = s.latest(ctx, tx, o.Type, o.Subject.ID)
 	if err != nil {
 		return false, false, nil, 0, err
 	}
@@ -278,6 +291,7 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 		reopened = true
 		r.Status, r.ResolvedAt, r.ResolvedBy = StatusOpen, time.Time{}, ""
 		r.Occurrences += 1
+		r.CameBack++
 		steps = append(steps, TimelineEntry{At: o.At, Kind: KindEvent, Text: "It happened again, so Ether reopened this problem"})
 	default:
 		r.Occurrences += 1
@@ -293,9 +307,30 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 			r.Facts[k] = clip(v, 300)
 		}
 	}
+	if raw := rawError(o.Detail); raw != "" {
+		r.Facts[factRawError] = clip(logredact.String(raw), maxRawError)
+	}
+	if tally := o.Tally; tally > 0 {
+		if opened {
+			// The repeats that crossed the threshold count too.
+			tally = max(tally, o.Count)
+		}
+		n, _ := strconv.Atoi(r.Facts[factTally])
+		r.Facts[factTally] = strconv.Itoa(n + tally)
+	}
+	if o.GaveUp {
+		n, _ := strconv.Atoi(r.Facts[factGaveUp])
+		r.Facts[factGaveUp] = strconv.Itoa(n + 1)
+	}
 	addRef(&r.Affected.Viewers, o.Viewer)
 	addRef(&r.Affected.Devices, o.Device)
-	addTitle(&r.Affected.Titles, o.Title)
+	var scopes []string
+	if addTitle(&r.Affected.Titles, o.Title) {
+		scopes = append(scopes, titleScope(o.Title.Key))
+	}
+	if release := strings.TrimSpace(o.Detail["releaseId"]); release != "" && addRelease(&r.Affected.Releases, release) {
+		scopes = append(scopes, releaseScope(release))
+	}
 	if o.Play {
 		r.Affected.Plays++
 	}
@@ -306,6 +341,11 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 		}
 	} else if err := s.update(ctx, tx, r); err != nil {
 		return false, false, nil, 0, err
+	}
+	for _, sc := range scopes {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO problem_scopes(scope,problem_id) VALUES(?,?) ON CONFLICT(scope,problem_id) DO NOTHING`, sc, r.ID); err != nil {
+			return false, false, nil, 0, err
+		}
 	}
 	for _, st := range steps {
 		if _, err := s.addStep(ctx, tx, r.ID, st); err != nil {
@@ -589,11 +629,15 @@ func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
 	if err != nil {
 		return nil, err
 	}
+	related, err := s.related(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	sp := specFor(r.Type)
 	summary := sp.summary(r)
 	p := &Problem{
 		Summary: r.summary(), SummaryText: summary.english, SummaryKey: summary.key, SummaryParams: summary.params,
-		AlreadyDone: alreadyDoneFor(sp), Fixes: s.fixesFor(r), Timeline: tl,
+		AlreadyDone: alreadyDoneFor(sp), Fixes: s.fixesFor(r), Timeline: tl, Error: r.Facts[factRawError], Related: related,
 		AffectedDetail: AffectedDetail{Viewers: nonNil(r.Affected.Viewers), Devices: nonNil(r.Affected.Devices), Titles: nonNil(r.Affected.Titles)},
 	}
 	if f := s.focusOf(id); len(f.scopes) > 0 && f.until.After(s.now()) {
@@ -626,16 +670,50 @@ func addRef(list *[]Ref, r *Ref) {
 	}
 }
 
-func addTitle(list *[]TitleRef, t *TitleRef) {
+// addTitle adds t and reports whether it was new and kept.
+func addTitle(list *[]TitleRef, t *TitleRef) bool {
 	if t == nil || t.Key == "" {
-		return
+		return false
 	}
 	for _, have := range *list {
 		if have.Key == t.Key {
-			return
+			return false
 		}
 	}
 	if len(*list) < maxRefs {
 		*list = append(*list, TitleRef{Key: clip(t.Key, 200), Title: clip(t.Title, 200)})
+		return true
 	}
+	return false
+}
+
+// addRelease adds a release id and reports whether it was new and kept.
+func addRelease(list *[]string, id string) bool {
+	id = clip(id, 200)
+	if slices.Contains(*list, id) || len(*list) >= maxRefs {
+		return false
+	}
+	*list = append(*list, id)
+	return true
+}
+
+func titleScope(key string) string  { return "title:" + clip(key, 200) }
+func releaseScope(id string) string { return "release:" + clip(id, 200) }
+
+// Facts kept for the drawer and summaries.
+const (
+	factRawError = "rawError"
+	factTally    = "tally"
+	factGaveUp   = "gaveUp"
+	maxRawError  = 1000
+)
+
+// rawError is the technical error an occurrence carries, if any.
+func rawError(d map[string]string) string {
+	for _, k := range []string{"error", "lastError", "reason"} {
+		if v := strings.TrimSpace(d[k]); v != "" {
+			return v
+		}
+	}
+	return ""
 }

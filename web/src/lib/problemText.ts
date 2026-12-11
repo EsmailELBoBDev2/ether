@@ -130,9 +130,16 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
     tn(count(p), "{name} couldn't start {count} title", "{name} couldn't start {count} titles", p),
   "problems.playback.never_started.summary": (p) => t("Someone pressed Play on {name} and it never began. The last reason was: {reason}.", p),
   "problems.playback.never_started.summary_no_reason": (p) => t("Someone pressed Play on {name} and it never began.", p),
+  "problems.playback.releases_rejected.done.checked": (p) => t("Checked every version it found", p),
+  "problems.playback.releases_rejected.fix.versions": (p) => t("Review versions of this title", p),
+  "problems.playback.releases_rejected.headline": (p) => t("No version of {name} could be played", p),
+  "problems.playback.releases_rejected.summary": (p) =>
+    tn(count(p), "Ether found versions of {name}, but none of them matched, so {count} Play couldn't start.", "Ether found versions of {name}, but none of them matched, so {count} Plays couldn't start.", p),
   "problems.playback.slow_start.done.measured": (p) => t("Measured how long each Play took to start", p),
   "problems.playback.slow_start.headline": (p) => t("{name} is slow to start playing", p),
   "problems.playback.slow_start.summary": (p) => t("Titles on {name} took about {seconds} seconds to show a picture, much longer than usual.", p),
+  "problems.playback.slow_start.summary_gave_up": (p) =>
+    tn(count(p), "Titles on {name} were slow to show a picture. Once, the viewer gave up before it appeared.", "Titles on {name} were slow to show a picture. Viewers gave up before it appeared {count} times.", p),
   "problems.playback.slow_start.summary_no_seconds": (p) => t("Titles on {name} took much longer than usual to show a picture.", p),
   "problems.playback.stalls.done.measured": (p) => t("Kept the stream going and measured each pause", p),
   "problems.playback.stalls.fix.plays": (p) => t("Look at this device's Plays", p),
@@ -173,6 +180,10 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.provider.saturated.headline": (p) => t("{name} ran out of connections", p),
   "problems.provider.saturated.summary": (p) => t("Every connection your {name} plan allows ({max}) was busy, so some video had to wait.", p),
   "problems.provider.saturated.summary_no_max": (p) => t("Every connection your {name} plan allows was busy, so some video had to wait.", p),
+  "problems.provider.throttled.done.waited": (p) => t("Waited before asking again", p),
+  "problems.provider.throttled.headline": (p) => t("{name} asked Ether to slow down", p),
+  "problems.provider.throttled.summary": (p) =>
+    tn(count(p), "{name} refused requests because too many arrived too quickly, so {count} Play couldn't start.", "{name} refused requests because too many arrived too quickly, so {count} Plays couldn't start.", p),
   "problems.recorded.done.logs": (p) => t("Kept the server's log lines from the recording", p),
   "problems.recorded.done.timeline": (p) => t("Saved what the device and Ether did while you recorded", p),
   "problems.recorded.fix.logs": (p) => t("Open the server logs", p),
@@ -191,6 +202,11 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.server.crashed.headline_repeated": (p) =>
     tn(count(p), "Ether stopped unexpectedly {count} time", "Ether stopped unexpectedly {count} times", p),
   "problems.server.crashed.summary": (p) => t("The server process ended without a normal shutdown and was started again. Anyone watching at the time was interrupted.", p),
+  "problems.server.error.done.saved": (p) => t("Saved the log lines from around each time it happened", p),
+  "problems.server.error.fix.logs": (p) => t("Open the logs", p),
+  "problems.server.error.headline": (p) => t("The same error keeps coming up in {name}", p),
+  "problems.server.error.summary": (p) =>
+    tn(count(p), "Ether logged this error {count} time: {message}", "Ether logged this error {count} times: {message}", p),
   "problems.server.heartbeat.done.retrying": (p) => t("Kept trying every minute", p),
   "problems.server.heartbeat.fix.address": (p) => t("Check the heartbeat address", p),
   "problems.server.heartbeat.headline": (p) => t("The uptime heartbeat isn't getting through", p),

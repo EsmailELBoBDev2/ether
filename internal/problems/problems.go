@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/events"
-	"github.com/braedonsaunders/ether/internal/llm"
 )
 
 // Severity values.
@@ -46,9 +45,6 @@ const (
 
 // Bounds.
 const (
-	// Window groups a new occurrence into a recently resolved problem of the
-	// same kind and subject instead of opening another one.
-	Window = 30 * time.Minute
 	// Retention keeps resolved problems this long.
 	Retention = 90 * 24 * time.Hour
 	// MaxProblems caps stored problems; the oldest resolved ones go first.
@@ -84,7 +80,10 @@ type Affected struct {
 
 // Summary is one row of the Problems list.
 type Summary struct {
-	ID       string `json:"id"`
+	ID string `json:"id"`
+	// Ref is the short reference the console shows ("P-12"). It never
+	// reaches a player.
+	Ref      string `json:"ref,omitempty"`
 	Type     string `json:"type"`
 	Severity string `json:"severity"`
 	Status   string `json:"status"`
@@ -96,9 +95,11 @@ type Summary struct {
 	Subject        Subject        `json:"subject"`
 	Affected       Affected       `json:"affected"`
 	Occurrences    int            `json:"occurrences"`
-	FirstSeen      time.Time      `json:"firstSeen"`
-	LastSeen       time.Time      `json:"lastSeen"`
-	ResolvedAt     *time.Time     `json:"resolvedAt,omitempty"`
+	// CameBack counts how often the problem recurred after it was resolved.
+	CameBack   int        `json:"cameBack,omitempty"`
+	FirstSeen  time.Time  `json:"firstSeen"`
+	LastSeen   time.Time  `json:"lastSeen"`
+	ResolvedAt *time.Time `json:"resolvedAt,omitempty"`
 }
 
 // Line is one line of problem copy: the English and the key and
@@ -164,6 +165,10 @@ type Problem struct {
 	Fixes          []Fix           `json:"fixes"`
 	AffectedDetail AffectedDetail  `json:"affectedDetail"`
 	Timeline       []TimelineEntry `json:"timeline"`
+	// Error is the latest technical error, as the source reported it.
+	Error string `json:"error,omitempty"`
+	// Related are other problems that touched the same titles or releases.
+	Related []Summary `json:"related"`
 }
 
 // Counts are the tab totals.
@@ -189,12 +194,6 @@ type Badge struct {
 // accepts, at most limit of them. The app passes the console's LogBuffer.
 type LogSource func(from, to time.Time, limit int, keep func(LogLine) bool) []LogLine
 
-// LLM is the configured chat model ("Explain this"). *llm.Client fits.
-type LLM interface {
-	Enabled() bool
-	Chat(ctx context.Context, msgs []llm.Message, jsonMode bool) (string, error)
-}
-
 // Action runs one fix the owner pressed. It starts the work and returns;
 // the matching recovery event resolves the problem.
 type Action struct {
@@ -209,8 +208,10 @@ type Options struct {
 	// raised an event records it in the shared database.
 	LocalNode string
 	Logs      LogSource
-	// LLM returns the chat model, or nil when none is configured.
-	LLM func() LLM
+	// Redactor returns a function that masks the exact secret values the
+	// server stores (keys, passwords, tokens), for what leaves Ether: the
+	// Ask Ether question and the support download. Nil masks none.
+	Redactor func() func(string) string
 	// Notify delivers "problem.opened" and "problem.resolved" notifications.
 	Notify func(ctx context.Context, kind, title, message, link string)
 	// Changed is called after any change (the console's problems.changed).
@@ -219,10 +220,9 @@ type Options struct {
 	Actions map[string]Action
 	// RunMarker is a file whose presence at start means the last run ended
 	// without a clean stop. Empty skips the check.
-	RunMarker    string
-	Now          func() time.Time
-	Logger       *slog.Logger
-	ExplainLimit time.Duration
+	RunMarker string
+	Now       func() time.Time
+	Logger    *slog.Logger
 }
 
 // Service detects, stores and serves problems.
@@ -261,9 +261,6 @@ func New(opts Options) *Service {
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
-	}
-	if opts.ExplainLimit <= 0 {
-		opts.ExplainLimit = 45 * time.Second
 	}
 	s := &Service{
 		opts: opts, db: opts.DB, log: opts.Logger, now: opts.Now,

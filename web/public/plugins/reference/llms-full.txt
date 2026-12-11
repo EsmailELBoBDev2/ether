@@ -235,19 +235,23 @@ The rules Ether checks:
 
 ## Settings & setup steps
 
-Declare `ether.settings` inline or as `{"$ref":"settings.schema.json"}`. Referenced files must be in the package. Public values come from `ether.settings.get()` per request; pooled hosted instances restart, so instance memory is not persistent configuration. Read secrets through SecretGet only in hosted code.
+Declare `ether.settings` inline or as `{"$ref":"settings.schema.json"}`. Referenced files must be in the package. Public values come from `ether.settings.get()` per request. Read secrets through SecretGet only in hosted code. Dynamic option fields should answer the SDK's options route.
 
-```json
-{"fields":[{"key":"maxItems","kind":"number","label":"Maximum items"}]}
-```
+## Guided setup
 
-```ts
-const maxItems = Number(ether.settings.get().maxItems ?? 12);
-// POST /ether/configure validates proposed req.body:
-return { status: 200, body: { errors: {} } };
-```
+`ether.contributes.setup.steps` walks the owner through setup from the install result and plugin Overview. Use a `title`, one short `body` paragraph with optional inline links, and `fieldHelp` for individual settings. The old `label` and `hint` still work. Use `$t:key` with `ether.strings` and English fallback text. `testLabel`, `continueLabel`, `skipLabel`, `actionLabel`, and `linkLabel` replace the default button labels. Do not write a wizard introduction or closing message.
 
-Use `$t:key` labels with `ether.strings` and English fallback strings. Dynamic option fields should answer the SDK's options route. `contributes.setup.steps` groups settings fields and optional test routes. `/ether/v1/setup/{step}/test` receives `{step, fields}` and returns `{ok, detail, fields?}`; secrets stay out of that body. Required steps gate content-library sync and visibility until passed or owner-skipped. See the generated SetupStep and settings accessors for exact shapes.
+| Step field | What Ether does |
+|---|---|
+| `fields` | Renders named settings using the plugin's settings schema. |
+| `grant: "folders"` | Shows the folder picker. Requires `ether.permissions.folders: "read"`. |
+| `action: "/ether/action/<key>"` | Posts an empty object when the owner presses Run. Return `detail` or `toast` for feedback, or `job` to show background progress. An action-only step completes when the action succeeds or the job starts. |
+| `appToken: "<adapter key>"` | Creates an app sign-in for the chosen viewer and a declared frontend adapter. Shows the address and credentials once without putting them in plugin settings. |
+| `waitFor: true` | Runs the required `test` periodically while the step is open and its inputs are saved, and offers Check again. |
+| `link: "/sources"` | Opens a console route. Browser Back reopens the same step and runs the required `test`. |
+| `optional: true` | Marks the step optional without blocking content libraries. |
+
+`/ether/v1/setup/{step}/test` receives `{step, fields}` and returns `{ok, detail, fields?}`. Keep tests cheap and safe to repeat. The test detail is shown on both success and failure. Never include secrets in responses. Required steps gate content-library sync and visibility until passed or owner-skipped. See the generated SetupStep and settings accessors for exact shapes.
 
 ## Events & Flows
 
@@ -9769,11 +9773,25 @@ type SetupMeta struct {
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
 | `key` | `string` | emitted (validation may require a value) |  |
-| `label` | `string` | emitted (validation may require a value) |  |
+| `label` | `string` | may be omitted (see validation for conditions) |  |
 | `hint` | `string` | may be omitted (see validation for conditions) |  |
 | `fields` | `[]string` | emitted (validation may require a value) | settings field keys this step collects |
 | `test` | `string` | emitted (validation may require a value) | plugin route, or "" for no test |
 | `required` | `bool` | emitted (validation may require a value) |  |
+| `title` | `string` | may be omitted (see validation for conditions) |  |
+| `body` | `string` | may be omitted (see validation for conditions) |  |
+| `fieldHelp` | `map[string]string` | may be omitted (see validation for conditions) |  |
+| `testLabel` | `string` | may be omitted (see validation for conditions) |  |
+| `continueLabel` | `string` | may be omitted (see validation for conditions) |  |
+| `skipLabel` | `string` | may be omitted (see validation for conditions) |  |
+| `action` | `string` | may be omitted (see validation for conditions) |  |
+| `actionLabel` | `string` | may be omitted (see validation for conditions) |  |
+| `waitFor` | `bool` | may be omitted (see validation for conditions) |  |
+| `optional` | `bool` | may be omitted (see validation for conditions) |  |
+| `grant` | `string` | may be omitted (see validation for conditions) |  |
+| `appToken` | `string` | may be omitted (see validation for conditions) |  |
+| `link` | `string` | may be omitted (see validation for conditions) |  |
+| `linkLabel` | `string` | may be omitted (see validation for conditions) |  |
 
 
 ## Source: internal/plugins/contract.go#SetupStep
@@ -9783,12 +9801,26 @@ type SetupMeta struct {
 // fields is the whole step; otherwise Ether posts the step's saved
 // field values to Test, conventionally /ether/v1/setup/<key>/test.
 type SetupStep struct {
-	Key      string   `json:"key"`
-	Label    string   `json:"label"`
-	Hint     string   `json:"hint,omitempty"`
-	Fields   []string `json:"fields"` // settings field keys this step collects
-	Test     string   `json:"test"`   // plugin route, or "" for no test
-	Required bool     `json:"required"`
+	Key           string            `json:"key"`
+	Label         string            `json:"label,omitempty"`
+	Hint          string            `json:"hint,omitempty"`
+	Fields        []string          `json:"fields"` // settings field keys this step collects
+	Test          string            `json:"test"`   // plugin route, or "" for no test
+	Required      bool              `json:"required"`
+	Title         string            `json:"title,omitempty"`
+	Body          string            `json:"body,omitempty"`
+	FieldHelp     map[string]string `json:"fieldHelp,omitempty"`
+	TestLabel     string            `json:"testLabel,omitempty"`
+	ContinueLabel string            `json:"continueLabel,omitempty"`
+	SkipLabel     string            `json:"skipLabel,omitempty"`
+	Action        string            `json:"action,omitempty"`
+	ActionLabel   string            `json:"actionLabel,omitempty"`
+	WaitFor       bool              `json:"waitFor,omitempty"`
+	Optional      bool              `json:"optional,omitempty"`
+	Grant         string            `json:"grant,omitempty"`
+	AppToken      string            `json:"appToken,omitempty"`
+	Link          string            `json:"link,omitempty"`
+	LinkLabel     string            `json:"linkLabel,omitempty"`
 }
 ``````
 
@@ -34784,7 +34816,32 @@ func validateSetup(e *EtherBlock, add func(string, string), label func(string, s
 			add(base+".key", "must be a unique simple key")
 		}
 		seen[s.Key] = true
-		label(base+".label", s.Label, 60)
+		if s.Title != "" {
+			label(base+".title", s.Title, 60)
+		}
+		if s.Title == "" || s.Label != "" {
+			label(base+".label", s.Label, 60)
+		}
+		if s.Body != "" {
+			label(base+".body", s.Body, 300)
+			if strings.ContainsAny(s.Body, "\r\n") {
+				add(base+".body", "must be one short paragraph")
+			}
+		}
+		for _, copy := range []struct{ field, value string }{
+			{"testLabel", s.TestLabel}, {"continueLabel", s.ContinueLabel}, {"skipLabel", s.SkipLabel},
+			{"actionLabel", s.ActionLabel}, {"linkLabel", s.LinkLabel},
+		} {
+			if copy.value != "" {
+				label(base+"."+copy.field, copy.value, 40)
+			}
+		}
+		for key, help := range s.FieldHelp {
+			if !slices.Contains(s.Fields, key) {
+				add(base+".fieldHelp."+key, "must name a field collected by this step")
+			}
+			label(base+".fieldHelp."+key, help, 120)
+		}
 		if s.Hint != "" && !strings.HasPrefix(s.Hint, "$t:") {
 			if msg := LintCopy(s.Hint, 120); msg != "" {
 				add(base+".hint", msg)
@@ -34802,6 +34859,31 @@ func validateSetup(e *EtherBlock, add func(string, string), label func(string, s
 		}
 		if s.Test != "" && !strings.HasPrefix(s.Test, "/") {
 			add(base+".test", "must be a plugin route starting with /")
+		}
+		if s.Action != "" {
+			if id, ok := strings.CutPrefix(s.Action, "/ether/action/"); !ok || !keyRe.MatchString(id) {
+				add(base+".action", "must be /ether/action/ followed by an action key")
+			}
+		}
+		if (s.WaitFor || s.Link != "") && s.Test == "" {
+			add(base+".test", "a waiting or linked step needs a test route")
+		}
+		if s.Link != "" {
+			target, err := url.Parse(s.Link)
+			if err != nil || !strings.HasPrefix(s.Link, "/") || strings.HasPrefix(s.Link, "//") ||
+				target.IsAbs() || target.Host != "" || strings.HasPrefix(target.Path, "//") ||
+				strings.ContainsAny(target.Path, "\\\r\n") || strings.Contains(target.Path, "..") ||
+				target.Path == "/ether" || strings.HasPrefix(target.Path, "/ether/") {
+				add(base+".link", "must be a console route such as /sources")
+			}
+		}
+		if s.Grant != "" && (s.Grant != "folders" || e.Permissions.Folders != "read") {
+			add(base+".grant", "folders requires the folders read permission")
+		}
+		if s.AppToken != "" && !slices.ContainsFunc(e.Contributes.FrontendAdapters, func(adapter FrontendAdapterMeta) bool {
+			return adapter.Key == s.AppToken && adapter.Auth != "none_lan"
+		}) {
+			add(base+".appToken", "must name a frontend adapter that uses an app sign-in")
 		}
 	}
 }
@@ -34940,7 +35022,7 @@ func (m *Manager) SetupBlockers(ctx context.Context, pluginID string) ([]string,
 	}
 	var blocked []string
 	for _, step := range e.Contributes.Setup.Steps {
-		if !step.Required {
+		if !step.Required || step.Optional {
 			continue
 		}
 		if st := byStep[step.Key]; st.Status != SetupOK && st.Status != SetupSkipped {
@@ -34973,6 +35055,91 @@ func setupStepOf(r Record, key string) (SetupStep, bool) {
 // sealing, with access to integration fields declared by this setup step.
 func (m *Manager) ConfigureSetupStep(ctx context.Context, pluginID, step string, values map[string]any) (map[string]string, error) {
 	return m.configure(ctx, pluginID, values, false, step)
+}
+``````
+
+## Source: internal/plugins/setup.go#SetupActionResult.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `detail` | `string` | may be omitted (see validation for conditions) |  |
+| `job` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: internal/plugins/setup.go#SetupActionResult
+
+``````
+type SetupActionResult struct {
+	Detail string `json:"detail,omitempty"`
+	Job    string `json:"job,omitempty"`
+}
+``````
+
+## Source: internal/plugins/setup.go#*Manager.RunSetupAction
+
+``````
+func (m *Manager) RunSetupAction(ctx context.Context, pluginID, stepKey, locale string) (SetupActionResult, error) {
+	var result SetupActionResult
+	record, err := m.Get(ctx, pluginID)
+	if err != nil {
+		return result, err
+	}
+	step, ok := setupStepOf(record, stepKey)
+	if !ok || step.Action == "" {
+		return result, fmt.Errorf("%w: this step has no action", ErrUnavailable)
+	}
+	response, err := m.Call(ctx, pluginID, Request{Method: "POST", Path: step.Action, Body: json.RawMessage(`{}`), Locale: locale})
+	if err != nil {
+		return result, err
+	}
+	var reply struct {
+		OK     *bool  `json:"ok"`
+		Detail string `json:"detail"`
+		Toast  string `json:"toast"`
+		Job    string `json:"job"`
+	}
+	if len(response.Body) > 0 && json.Unmarshal(response.Body, &reply) != nil {
+		return result, fmt.Errorf("the plugin returned an invalid action reply")
+	}
+	detail := reply.Detail
+	if detail == "" {
+		detail = reply.Toast
+	}
+	result.Detail = m.store.redactKnown(ctx, pluginID, detail)
+	if response.Status < 200 || response.Status >= 300 || (reply.OK != nil && !*reply.OK) {
+		if result.Detail == "" {
+			result.Detail = "The action did not work"
+		}
+		return result, fmt.Errorf("%s", result.Detail)
+	}
+	job, err := m.startJob(pluginID, response.Body, nil, "", true, false)
+	if err != nil {
+		return result, err
+	}
+	if job != nil {
+		result.Job = job.snapshot().Path
+	} else if reply.Job != "" {
+		return result, fmt.Errorf("the plugin returned an invalid job")
+	}
+	if step.Test == "" && step.Grant == "" && step.AppToken == "" {
+		if err := m.recordSetupResult(ctx, record, stepKey, SetupOK, result.Detail); err != nil {
+			return result, err
+		}
+	}
+	return result, nil
+}
+``````
+
+## Source: internal/plugins/setup.go#*Manager.recordSetupResult
+
+``````
+func (m *Manager) recordSetupResult(ctx context.Context, record Record, stepKey, status, detail string) error {
+	if err := m.store.putSetupState(ctx, record.ID, stepKey, status, detail); err != nil {
+		return err
+	}
+	m.syncDescriptors(ctx, record)
+	m.broadcast(ctx)
+	return nil
 }
 ``````
 
@@ -35009,12 +35176,7 @@ func (m *Manager) TestSetupStep(ctx context.Context, pluginID, stepKey string) (
 	}
 	if step.Test == "" {
 		res := SetupTestResult{OK: true}
-		if err := m.store.putSetupState(ctx, pluginID, stepKey, SetupOK, ""); err != nil {
-			return res, err
-		}
-		m.syncDescriptors(ctx, r)
-		m.broadcast(ctx)
-		return res, nil
+		return res, m.recordSetupResult(ctx, r, stepKey, SetupOK, "")
 	}
 	settings, err := m.HostFor(pluginID).Settings(ctx)
 	if err != nil {
@@ -35034,10 +35196,8 @@ func (m *Manager) TestSetupStep(ctx context.Context, pluginID, stepKey string) (
 	defer cancel()
 	resp, err := m.Call(callCtx, pluginID, Request{Method: "POST", Path: step.Test, Body: body})
 	if err != nil {
-		_ = m.store.putSetupState(ctx, pluginID, stepKey, SetupFailed, "The plugin did not answer")
-		m.syncDescriptors(ctx, r)
-		m.broadcast(ctx)
-		return SetupTestResult{OK: false, Detail: "The plugin did not answer"}, nil
+		res := SetupTestResult{OK: false, Detail: "The plugin did not answer"}
+		return res, m.saveSetupTestResult(ctx, r, step, res)
 	}
 	var res SetupTestResult
 	if len(resp.Body) > 0 {
@@ -35049,17 +35209,31 @@ func (m *Manager) TestSetupStep(ctx context.Context, pluginID, stepKey string) (
 			res.Detail = fmt.Sprintf("The plugin answered with status %d", resp.Status)
 		}
 	}
-	res.Detail = textclip.Bytes(res.Detail, 500)
+	res.Detail = m.store.redactKnown(ctx, pluginID, res.Detail)
+	return res, m.saveSetupTestResult(ctx, r, step, res)
+}
+``````
+
+## Source: internal/plugins/setup.go#*Manager.saveSetupTestResult
+
+``````
+func (m *Manager) saveSetupTestResult(ctx context.Context, record Record, step SetupStep, result SetupTestResult) error {
 	status := SetupFailed
-	if res.OK {
+	if result.OK {
 		status = SetupOK
 	}
-	if err := m.store.putSetupState(ctx, pluginID, stepKey, status, res.Detail); err != nil {
-		return SetupTestResult{}, err
+	if step.WaitFor {
+		previous, err := m.store.setupState(ctx, record.ID)
+		if err != nil {
+			return err
+		}
+		for _, state := range previous {
+			if state.Step == step.Key && state.Status == status && state.Detail == result.Detail {
+				return nil
+			}
+		}
 	}
-	m.syncDescriptors(ctx, r)
-	m.broadcast(ctx)
-	return res, nil
+	return m.recordSetupResult(ctx, record, step.Key, status, result.Detail)
 }
 ``````
 
@@ -45669,6 +45843,26 @@ Edit `settings.schema.json`, `contributes.setup.steps`, and `/ether/v1/setup/…
 together. Required setup gates library sync until passed or owner-skipped. Use
 field-keyed validation errors, never secrets in test responses. The generated
 integration template also demonstrates `$ref` settings with translated labels.
+
+Use `title` and one short `body` paragraph (with optional inline links), rather
+than a wizard introduction or closing message. `fieldHelp` adds help for named
+fields. `testLabel`, `continueLabel`, `skipLabel`, `actionLabel`, and `linkLabel`
+can replace the console defaults. Use `$t:key` for translated copy. Older
+`label` and `hint` still work. Set `optional: true` for a step that must not gate
+the plugin.
+
+- `grant: "folders"` shows the folder picker; declare `permissions.folders: "read"`.
+- `action: "/ether/action/<key>"` runs on a button press. Return `detail` or `toast`
+  for feedback, or `job` to start work and show its progress. A step with only an
+  action completes when the action succeeds, including when a job starts.
+- `appToken: "<adapter key>"` creates credentials for the chosen viewer using the
+  plugin's declared frontend adapter. Ether shows the credentials and address in
+  the step; it never writes the credentials into plugin settings.
+- `waitFor: true` needs a `test`. While the step is open and its inputs are saved,
+  Ether calls the test every few seconds and offers **Check again**. Keep tests
+  cheap and safe to repeat. A test's `detail` is shown on success and failure.
+- `link: "/sources"` (or another console route) needs a `test`. The wizard returns
+  to the same step on browser Back and checks whether the owner completed it.
 
 ### 8. Folder reader
 
@@ -71075,11 +71269,25 @@ type SetupMeta struct {
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
 | `key` | `string` | emitted (validation may require a value) |  |
-| `label` | `string` | emitted (validation may require a value) |  |
+| `label` | `string` | may be omitted (see validation for conditions) |  |
 | `hint` | `string` | may be omitted (see validation for conditions) |  |
 | `fields` | `[]string` | emitted (validation may require a value) |  |
 | `test` | `string` | emitted (validation may require a value) |  |
 | `required` | `bool` | emitted (validation may require a value) |  |
+| `title` | `string` | may be omitted (see validation for conditions) |  |
+| `body` | `string` | may be omitted (see validation for conditions) |  |
+| `fieldHelp` | `map[string]string` | may be omitted (see validation for conditions) |  |
+| `testLabel` | `string` | may be omitted (see validation for conditions) |  |
+| `continueLabel` | `string` | may be omitted (see validation for conditions) |  |
+| `skipLabel` | `string` | may be omitted (see validation for conditions) |  |
+| `action` | `string` | may be omitted (see validation for conditions) |  |
+| `actionLabel` | `string` | may be omitted (see validation for conditions) |  |
+| `waitFor` | `bool` | may be omitted (see validation for conditions) |  |
+| `optional` | `bool` | may be omitted (see validation for conditions) |  |
+| `grant` | `string` | may be omitted (see validation for conditions) |  |
+| `appToken` | `string` | may be omitted (see validation for conditions) |  |
+| `link` | `string` | may be omitted (see validation for conditions) |  |
+| `linkLabel` | `string` | may be omitted (see validation for conditions) |  |
 
 
 ## Source: sdk/go/types.go#SetupStep
@@ -71087,12 +71295,26 @@ type SetupMeta struct {
 ``````
 // SetupStep is one setup wizard step; an empty Test means saving is the step.
 type SetupStep struct {
-	Key      string   `json:"key"`
-	Label    string   `json:"label"`
-	Hint     string   `json:"hint,omitempty"`
-	Fields   []string `json:"fields"`
-	Test     string   `json:"test"`
-	Required bool     `json:"required"`
+	Key           string            `json:"key"`
+	Label         string            `json:"label,omitempty"`
+	Hint          string            `json:"hint,omitempty"`
+	Fields        []string          `json:"fields"`
+	Test          string            `json:"test"`
+	Required      bool              `json:"required"`
+	Title         string            `json:"title,omitempty"`
+	Body          string            `json:"body,omitempty"`
+	FieldHelp     map[string]string `json:"fieldHelp,omitempty"`
+	TestLabel     string            `json:"testLabel,omitempty"`
+	ContinueLabel string            `json:"continueLabel,omitempty"`
+	SkipLabel     string            `json:"skipLabel,omitempty"`
+	Action        string            `json:"action,omitempty"`
+	ActionLabel   string            `json:"actionLabel,omitempty"`
+	WaitFor       bool              `json:"waitFor,omitempty"`
+	Optional      bool              `json:"optional,omitempty"`
+	Grant         string            `json:"grant,omitempty"`
+	AppToken      string            `json:"appToken,omitempty"`
+	Link          string            `json:"link,omitempty"`
+	LinkLabel     string            `json:"linkLabel,omitempty"`
 }
 ``````
 
@@ -85871,11 +86093,25 @@ export interface FrontendAdapterMeta {
 
 export interface SetupStep {
   key: string;
-  label: string;
+  label?: string;
   hint?: string;
   fields: string[];
   test: string;
   required: boolean;
+  title?: string;
+  body?: string;
+  fieldHelp?: Record<string, string>;
+  testLabel?: string;
+  continueLabel?: string;
+  skipLabel?: string;
+  action?: string;
+  actionLabel?: string;
+  waitFor?: boolean;
+  optional?: boolean;
+  grant?: "folders";
+  appToken?: string;
+  link?: string;
+  linkLabel?: string;
 }
 
 export interface SetupMeta {

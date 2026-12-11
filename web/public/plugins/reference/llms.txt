@@ -661,6 +661,26 @@ together. Required setup gates library sync until passed or owner-skipped. Use
 field-keyed validation errors, never secrets in test responses. The generated
 integration template also demonstrates `$ref` settings with translated labels.
 
+Use `title` and one short `body` paragraph (with optional inline links), rather
+than a wizard introduction or closing message. `fieldHelp` adds help for named
+fields. `testLabel`, `continueLabel`, `skipLabel`, `actionLabel`, and `linkLabel`
+can replace the console defaults. Use `$t:key` for translated copy. Older
+`label` and `hint` still work. Set `optional: true` for a step that must not gate
+the plugin.
+
+- `grant: "folders"` shows the folder picker; declare `permissions.folders: "read"`.
+- `action: "/ether/action/<key>"` runs on a button press. Return `detail` or `toast`
+  for feedback, or `job` to start work and show its progress. A step with only an
+  action completes when the action succeeds, including when a job starts.
+- `appToken: "<adapter key>"` creates credentials for the chosen viewer using the
+  plugin's declared frontend adapter. Ether shows the credentials and address in
+  the step; it never writes the credentials into plugin settings.
+- `waitFor: true` needs a `test`. While the step is open and its inputs are saved,
+  Ether calls the test every few seconds and offers **Check again**. Keep tests
+  cheap and safe to repeat. A test's `detail` is shown on success and failure.
+- `link: "/sources"` (or another console route) needs a `test`. The wizard returns
+  to the same step on browser Back and checks whether the owner completed it.
+
 ### 8. Folder reader
 
 ```sh

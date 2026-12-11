@@ -1098,11 +1098,25 @@ export interface FrontendAdapterMeta {
 
 export interface SetupStep {
   key: string;
-  label: string;
+  label?: string;
   hint?: string;
   fields: string[];
   test: string;
   required: boolean;
+  title?: string;
+  body?: string;
+  fieldHelp?: Record<string, string>;
+  testLabel?: string;
+  continueLabel?: string;
+  skipLabel?: string;
+  action?: string;
+  actionLabel?: string;
+  waitFor?: boolean;
+  optional?: boolean;
+  grant?: "folders";
+  appToken?: string;
+  link?: string;
+  linkLabel?: string;
 }
 
 export interface SetupMeta {

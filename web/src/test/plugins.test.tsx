@@ -705,7 +705,8 @@ describe("Server › Plugins (WS10a)", () => {
       refresh: false,
       formats: ["ebook"],
     });
-    // Advances to step 2 without leaking step 1's detail onto step 2.
+    expect(await screen.findByText("Anonymous access works and is rate-limited.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(await screen.findByRole("region", { name: "Catalogue" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Catalogue" })).toHaveAttribute(
       "aria-current",

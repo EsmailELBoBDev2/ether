@@ -78,13 +78,14 @@ type generation struct {
 
 	downloadFailure sync.Once // marks the release unhealthy once per generation
 	// articleMissing records that a read hit core.ErrArticleMissing.
-	articleMissing     atomic.Bool
-	backgroundFailover atomic.Bool // at most one recovery worker for this source
-	badReadMarked      atomic.Bool // record permanent read failure once per source
-	originalRejected   bool        // guarded by the failover semaphore
-	readFailure        error       // protected by mu; distinguishes transient failover from bad data
-	retryEpoch         uint64
-	retryPending       bool
+	articleMissing         atomic.Bool
+	backgroundFailover     atomic.Bool // at most one recovery worker for this source
+	badReadMarked          atomic.Bool // record permanent read failure once per source
+	originalRejected       bool        // guarded by the failover semaphore
+	admissionIndexDeadline time.Time   // guarded by mu; shared by repeated admissions
+	readFailure            error       // protected by mu; distinguishes transient failover from bad data
+	retryEpoch             uint64
+	retryPending           bool
 
 	mu             sync.Mutex
 	needIndex      bool

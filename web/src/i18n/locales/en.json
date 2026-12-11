@@ -2341,7 +2341,6 @@
   "m_061f91fdeeb785": "No data yet",
   "m_061faebf66749d": "Connected",
   "m_0620728b070495": "Nothing is blocked",
-  "m_0621aedf5635a9": "How long a clustered node waits for current playback to end before installing. Leave empty to wait 30 minutes. A server on its own waits until nobody is watching.",
   "m_0621c37a6b5396": "paused after failures",
   "m_0621d6397c8b58": "Only viewers you give it to can watch, including people you add later.",
   "m_0622cf421a2c90": {
@@ -3206,6 +3205,7 @@
   "m_086c1d210287f9": "Connected as {name}",
   "m_086cd47ba4d1fb": "Stremio plugin",
   "m_086d871fdbd202": "Use the token before it expires; you can always create another.",
+  "m_086daac1f906b0": "Leave this blank to let each node wait up to 30 minutes for playback to finish before updating.",
   "m_086dd4d638dbe3": "Quick Sync is not supported on this Intel graphics generation in this build. Switch Hardware acceleration to VA-API.",
   "m_086e558119161d": "Signed in. Claiming this server…",
   "m_086ec56e8c5f77": "Play preview",
@@ -5687,6 +5687,7 @@
   "m_0f1d9064a6eb74": "Sign-in failed.",
   "m_0f1dcea0713105": "Libraries this viewer can open",
   "m_0f1ea966fb0c9c": "Needs a look",
+  "m_0f1f0bc78579f9": "Cluster updates",
   "m_0f1f71e41f1f05": "Late is 10 PM to 5 AM and belongs to the day it started.",
   "m_0f212f37bbb538": "Hide the checks it passed",
   "m_0f21a95c8d829d": "Download the program",

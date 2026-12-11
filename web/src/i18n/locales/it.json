@@ -2392,7 +2392,6 @@
   "m_061f91fdeeb785": "Nessun dato disponibile",
   "m_061faebf66749d": "Connesso",
   "m_0620728b070495": "Niente è bloccato",
-  "m_0621aedf5635a9": "Per quanto tempo un nodo del cluster attende la fine della riproduzione in corso prima di installare. Lascia vuoto per attendere 30 minuti. Un server da solo attende che nessuno stia guardando.",
   "m_0621c37a6b5396": "in pausa dopo errori",
   "m_0621d6397c8b58": "Possono guardarlo solo gli spettatori a cui lo assegni, comprese le persone aggiunte in seguito.",
   "m_0622cf421a2c90": {
@@ -3279,6 +3278,7 @@
   "m_086c1d210287f9": "Connesso come {name}",
   "m_086cd47ba4d1fb": "Plugin Stremio",
   "m_086d871fdbd202": "Usa il token prima che scada; puoi sempre crearne un altro.",
+  "m_086daac1f906b0": "Lascia vuoto questo campo per consentire a ogni nodo di attendere fino a 30 minuti che la riproduzione termini prima di aggiornarsi.",
   "m_086dd4d638dbe3": "Questa versione non supporta Quick Sync su questa generazione di schede grafiche Intel. Scegli VA-API in Accelerazione hardware.",
   "m_086e558119161d": "Accesso effettuato. Associazione del server in corso…",
   "m_086ec56e8c5f77": "Riproduci anteprima",
@@ -5819,6 +5819,7 @@
   "m_0f1d9064a6eb74": "Accesso non riuscito.",
   "m_0f1dcea0713105": "Librerie che questo spettatore può aprire",
   "m_0f1ea966fb0c9c": "Da controllare",
+  "m_0f1f0bc78579f9": "Aggiornamenti del cluster",
   "m_0f1f71e41f1f05": "La tarda notte va dalle 22:00 alle 05:00 e conta ai fini del giorno in cui è iniziata.",
   "m_0f212f37bbb538": "Nascondi i controlli superati",
   "m_0f21a95c8d829d": "Scarica il programma",

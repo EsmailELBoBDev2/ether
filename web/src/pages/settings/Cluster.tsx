@@ -323,12 +323,19 @@ export function ClusterOverview() {
         ) : (
           <div className="min-h-0 flex-1 space-y-4 overflow-auto">
             {tab === "nodes" ? (
-              <Nodes
-                status={s}
-                cached={cached}
-                onChanged={() => void status.reload()}
-                onAdd={() => setAddingNode(true)}
-              />
+              <>
+                <Nodes
+                  status={s}
+                  cached={cached}
+                  onChanged={() => void status.reload()}
+                  onAdd={() => setAddingNode(true)}
+                />
+                <ConfigSection
+                  configKey="updates"
+                  schemaId="clusterUpdates"
+                  label={t("Cluster updates")}
+                />
+              </>
             ) : (
               <JoinTokens settings={settings} />
             )}

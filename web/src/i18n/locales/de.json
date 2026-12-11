@@ -2338,7 +2338,6 @@
   "m_061f91fdeeb785": "Noch keine Daten",
   "m_061faebf66749d": "Verbunden",
   "m_0620728b070495": "Nichts ist gesperrt",
-  "m_0621aedf5635a9": "Wie lange ein Knoten im Cluster wartet, bis die laufende Wiedergabe endet, bevor er installiert. Leer lassen, um 30 Minuten zu warten. Ein einzelner Server wartet, bis niemand mehr schaut.",
   "m_0621c37a6b5396": "nach Fehlern pausiert",
   "m_0621d6397c8b58": "Nur Zuschauer, denen du ihn gibst, können ihn sehen, auch Personen, die du später hinzufügst.",
   "m_0622cf421a2c90": {
@@ -3203,6 +3202,7 @@
   "m_086c1d210287f9": "Verbunden als {name}",
   "m_086cd47ba4d1fb": "Stremio-Plugin",
   "m_086d871fdbd202": "Verwende das Token, bevor es abläuft; du kannst jederzeit ein neues erstellen.",
+  "m_086daac1f906b0": "Wenn das Feld leer bleibt, wartet jeder Knoten vor dem Update bis zu 30 Minuten auf das Ende der Wiedergabe.",
   "m_086dd4d638dbe3": "Diese Version unterstützt Quick Sync auf dieser Intel-Grafikgeneration nicht. Wähle unter Hardwarebeschleunigung VA-API aus.",
   "m_086e558119161d": "Angemeldet. Dieser Server wird beansprucht…",
   "m_086ec56e8c5f77": "Vorschau abspielen",
@@ -5680,6 +5680,7 @@
   "m_0f1d9064a6eb74": "Die Anmeldung ist fehlgeschlagen.",
   "m_0f1dcea0713105": "Bibliotheken, die dieser Zuschauer öffnen kann",
   "m_0f1ea966fb0c9c": "Prüfung nötig",
+  "m_0f1f0bc78579f9": "Cluster-Updates",
   "m_0f1f71e41f1f05": "Late Night läuft von 22:00 bis 05:00 Uhr und wird auf den Tag angerechnet, an dem es begonnen hat.",
   "m_0f212f37bbb538": "Bestandene Prüfungen ausblenden",
   "m_0f21a95c8d829d": "Programm herunterladen",

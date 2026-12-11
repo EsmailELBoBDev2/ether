@@ -2392,7 +2392,6 @@
   "m_061f91fdeeb785": "Aucune donnée pour le moment",
   "m_061faebf66749d": "Connecté",
   "m_0620728b070495": "Rien n’est bloqué",
-  "m_0621aedf5635a9": "Durée pendant laquelle un nœud du cluster attend la fin de la lecture en cours avant d'installer. Laissez vide pour attendre 30 minutes. Un serveur seul attend qu'il n'y ait plus personne.",
   "m_0621c37a6b5396": "en pause après des échecs",
   "m_0621d6397c8b58": "Seuls les spectateurs à qui vous la donnez peuvent la regarder, y compris ceux que vous ajouterez plus tard.",
   "m_0622cf421a2c90": {
@@ -3279,6 +3278,7 @@
   "m_086c1d210287f9": "Connecté en tant que {name}",
   "m_086cd47ba4d1fb": "Plugin Stremio",
   "m_086d871fdbd202": "Utilisez le jeton avant son expiration ; vous pouvez toujours en créer un autre.",
+  "m_086daac1f906b0": "Laissez ce champ vide pour que chaque nœud attende jusqu’à 30 minutes la fin de la lecture avant de se mettre à jour.",
   "m_086dd4d638dbe3": "Cette version ne prend pas en charge Quick Sync sur cette génération de puces graphiques Intel. Choisissez VA-API dans Accélération matérielle.",
   "m_086e558119161d": "Connecté. Association de ce serveur…",
   "m_086ec56e8c5f77": "Lire l’aperçu",
@@ -5819,6 +5819,7 @@
   "m_0f1d9064a6eb74": "La connexion a échoué.",
   "m_0f1dcea0713105": "Bibliothèques que ce spectateur peut ouvrir",
   "m_0f1ea966fb0c9c": "À vérifier",
+  "m_0f1f0bc78579f9": "Mises à jour du cluster",
   "m_0f1f71e41f1f05": "La fin de soirée s'étend de 22h00 à 05h00 et compte pour le jour où elle a commencé.",
   "m_0f212f37bbb538": "Masquer les vérifications réussies",
   "m_0f21a95c8d829d": "Télécharger le programme",

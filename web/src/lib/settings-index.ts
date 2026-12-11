@@ -334,6 +334,7 @@ export function settingsIndex(): SettingHit[] {
     // Maintenance
     ...groupHits(S.MAINTENANCE_WINDOW, "/maintenance/schedule", t("Schedule")),
     ...groupHits(S.UPDATES, "/maintenance/updates", t("Updates")),
+    ...groupHits(S.CLUSTER_UPDATES, "/cluster?tab=nodes", t("Cluster")),
     // Problems
     ...rows("/problems?checks=1", `${t("Problems")} › ${t("Server checks")}`, [
       ["send-uptime-heartbeat", t("Send uptime heartbeat")],

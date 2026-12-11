@@ -272,7 +272,7 @@ describe("Updates settings", () => {
     expect(await screen.findByText(/Release notes open in Ether/)).toBeInTheDocument();
   });
 
-  it("keeps the channel up front and tucks the feed and wait behind more options", async () => {
+  it("keeps the channel up front and tucks the feed behind more options", async () => {
     renderApp("/maintenance/updates");
     expect(await screen.findByLabelText("Check for updates", {}, WAIT)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Channel" }));
@@ -288,7 +288,7 @@ describe("Updates settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "More options: Release channel" }));
     expect(screen.queryByLabelText("Maintenance window starts")).toBeNull();
     expect(screen.getByLabelText("Update feed")).toHaveValue("");
-    expect(screen.getByLabelText("Wait for playback to finish")).toHaveValue(null); // an empty duration amount
+    expect(screen.queryByLabelText("Wait for playback to finish")).toBeNull();
   });
 
   it("shows the shared window, saves new hours and lists scheduled tasks", async () => {

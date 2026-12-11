@@ -228,7 +228,10 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		r.Post("/library/metadata/{key}/subtitles", s.handleSubtitleUpload)
 		for _, leaf := range []string{"posters", "arts", "clearLogos", "themes"} {
 			get("/library/metadata/{key}/"+leaf, s.handlePlaylistArtworkCandidates)
-			if leaf == "posters" || leaf == "arts" {
+			if leaf == "posters" {
+				r.Post("/library/metadata/{key}/"+leaf, s.handlePosterArtwork)
+				r.Put("/library/metadata/{key}/"+leaf, s.handlePosterArtwork)
+			} else if leaf == "arts" {
 				r.Post("/library/metadata/{key}/"+leaf, s.ownerOnly(s.handleOwnerArtwork))
 				r.Put("/library/metadata/{key}/"+leaf, s.ownerOnly(s.handleOwnerArtwork))
 			} else {
@@ -236,9 +239,9 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 				r.Put("/library/metadata/{key}/"+leaf, s.handlePlaylistMetadataRefusal)
 			}
 		}
-		r.Put("/library/metadata/{key}/poster", s.ownerOnly(s.handleOwnerArtwork))
+		r.Put("/library/metadata/{key}/poster", s.handlePosterArtwork)
 		r.Put("/library/metadata/{key}/art", s.ownerOnly(s.handleOwnerArtwork))
-		r.Post("/library/metadata/{key}/poster", s.ownerOnly(s.handleOwnerArtwork))
+		r.Post("/library/metadata/{key}/poster", s.handlePosterArtwork)
 		r.Post("/library/metadata/{key}/art", s.ownerOnly(s.handleOwnerArtwork))
 		get("/library/metadata/{key}/person/{kind}/{identity}", directLookup(s.handlePersonImage))
 		get("/library/metadata/{key}/{element}", directLookup(s.handleImage))

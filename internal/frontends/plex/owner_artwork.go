@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -68,6 +69,75 @@ func (s *Server) selectOwnerArtwork(w http.ResponseWriter, r *http.Request, req 
 		return
 	}
 	writeHTTPError(w, http.StatusBadRequest)
+}
+
+const playlistPosterPreviewPrefix = "playlist-poster-"
+const playlistDefaultPosterStamp = "playlist-default"
+
+func playlistPosterPath(key frontend.RatingKey, tag string) string {
+	return "/library/metadata/" + key.String() + "/thumb/" + playlistPosterPreviewPrefix + tag
+}
+
+func (s *Server) handlePosterArtwork(w http.ResponseWriter, r *http.Request) {
+	key, err := keyParam(r)
+	if err != nil || key.Kind() != frontend.KindPlaylist {
+		s.ownerOnly(s.handleOwnerArtwork)(w, r)
+		return
+	}
+	viewer := FromContext(r.Context()).User
+	if viewer == nil || viewer.Delegated {
+		writeHTTPError(w, http.StatusForbidden)
+		return
+	}
+	req := frontend.ArtworkRequest{Viewer: viewer, Item: key}
+	art := s.getHost().Artwork
+	if selected := r.URL.Query().Get("url"); r.Method == http.MethodPut && selected != "" {
+		base := "/library/metadata/" + key.String() + "/thumb"
+		path, _, _ := strings.Cut(selected, "?")
+		tag, candidate := strings.CutPrefix(path, base+"/"+playlistPosterPreviewPrefix)
+		switch {
+		case candidate, selected == "default://", path == base+"/"+playlistDefaultPosterStamp:
+			store, ok := art.(frontend.PlaylistPosterArtwork)
+			if !ok {
+				s.handlePlaylistMetadataRefusal(w, r)
+				return
+			}
+			if candidate && tag == "" {
+				writeHTTPError(w, http.StatusBadRequest)
+				return
+			}
+			if !candidate {
+				tag = ""
+			}
+			if err := store.SelectPlaylistPoster(r.Context(), req, tag); err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			s.writeEmpty(w, r)
+			return
+		}
+		// Selection URLs issued by this server are handled above. External
+		// image URLs use the same checked fetch as the upload endpoint.
+		u, err := url.Parse(selected)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			writeHTTPError(w, http.StatusBadRequest)
+			return
+		}
+	}
+	uploader, ok := art.(frontend.ArtworkUploadHandler)
+	if !ok {
+		s.handlePlaylistMetadataRefusal(w, r)
+		return
+	}
+	if err := uploader.UploadRequest(w, r, req, frontend.ImagePoster, false); err != nil {
+		if errors.Is(err, frontend.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound)
+		} else {
+			writeHTTPError(w, http.StatusBadRequest)
+		}
+		return
+	}
+	s.writeEmpty(w, r)
 }
 
 func (s *Server) handleOwnerArtwork(w http.ResponseWriter, r *http.Request) {

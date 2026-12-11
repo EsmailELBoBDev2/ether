@@ -232,7 +232,12 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 		s.serveArtworkChoice(w, r, key, element, tag)
 		return
 	}
-	if reader, ok := s.getHost().Artwork.(frontend.OwnerArtworkReader); ok {
+	if key.Kind() == frontend.KindPlaylist && (element == "thumb" || element == "poster" || element == "composite" || element == "squareArt") && stamp != playlistDefaultPosterStamp {
+		if s.servePlaylistPoster(w, r, key, stamp) {
+			return
+		}
+	}
+	if reader, ok := s.getHost().Artwork.(frontend.OwnerArtworkReader); ok && key.Kind() != frontend.KindPlaylist {
 		kind := ""
 		switch element {
 		case "poster", "thumb":
@@ -465,6 +470,30 @@ func (s *Server) withArtworkStamp(ctx context.Context, t *frontend.Title, elemen
 		return ctx
 	}
 	return context.WithValue(ctx, stampedArtworkKey{}, true)
+}
+
+func (s *Server) servePlaylistPoster(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, stamp string) bool {
+	tag, candidate := strings.CutPrefix(stamp, playlistPosterPreviewPrefix)
+	if !candidate {
+		tag = ""
+	}
+	if store, ok := s.getHost().Artwork.(frontend.PlaylistPosterArtwork); ok {
+		req := frontend.ArtworkRequest{Viewer: FromContext(r.Context()).User, Item: key}
+		if data, ct, err := store.ReadPlaylistPoster(r.Context(), req, tag); err == nil {
+			data, ct, err = s.transformPhoto(r, data, ct)
+			if err != nil {
+				writeHTTPError(w, http.StatusBadGateway)
+				return true
+			}
+			w.Header().Add("Vary", "X-Plex-Token")
+			writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
+			return true
+		}
+	}
+	if candidate {
+		writeHTTPError(w, http.StatusNotFound)
+	}
+	return candidate
 }
 
 func writeArtworkBytes(w http.ResponseWriter, r *http.Request, data []byte, contentType, cacheControl string) {

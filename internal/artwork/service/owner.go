@@ -45,8 +45,14 @@ func (a Source) Upload(ctx context.Context, req frontend.ArtworkRequest, kind st
 }
 
 func (a Source) upload(ctx context.Context, req frontend.ArtworkRequest, kind string, data []byte, ct string, initial bool) error {
-	if req.Viewer == nil || !req.Viewer.IsOwner || req.Viewer.Delegated {
-		return core.ErrUnauthorized
+	if err := a.checkArtworkUploader(req, kind); err != nil {
+		return err
+	}
+	if req.Item.Kind() == core.KindPlaylist {
+		if !validArtworkUpload(data, ct) {
+			return core.ErrNotAvailable
+		}
+		return a.storePlaylistPoster(ctx, req, data, ct)
 	}
 	if a.OwnerEnabled != nil && !a.OwnerEnabled() {
 		return core.ErrNotAvailable
@@ -72,11 +78,7 @@ func (a Source) upload(ctx context.Context, req frontend.ArtworkRequest, kind st
 	if kind == frontend.ImageStill && t.Type != core.TypeEpisode || initial && (kind != frontend.ImageStill || t.ManualType != "episode") {
 		return core.ErrUnsupported
 	}
-	if len(data) == 0 || len(data) > MaxImageBytes || (ct != "image/jpeg" && ct != "image/png" && ct != "image/webp") || http.DetectContentType(data) != ct {
-		return core.ErrNotAvailable
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width < 1 || cfg.Height < 1 || int64(cfg.Width)*int64(cfg.Height) > 40000000 {
+	if !validArtworkUpload(data, ct) {
 		return core.ErrNotAvailable
 	}
 	if (t.ManualType != "" || kind == frontend.ImageStill && t.Type == core.TypeEpisode) && a.ManualArtworkDB != nil {
@@ -158,6 +160,27 @@ func (a Source) upload(ctx context.Context, req frontend.ArtworkRequest, kind st
 	return os.Rename(f.Name(), p)
 }
 
+func validArtworkUpload(data []byte, ct string) bool {
+	if len(data) == 0 || len(data) > MaxImageBytes || (ct != "image/jpeg" && ct != "image/png" && ct != "image/webp") || http.DetectContentType(data) != ct {
+		return false
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	return err == nil && cfg.Width > 0 && cfg.Height > 0 && int64(cfg.Width)*int64(cfg.Height) <= 40000000
+}
+
+func (a Source) checkArtworkUploader(req frontend.ArtworkRequest, kind string) error {
+	if req.Viewer == nil || req.Viewer.Delegated {
+		return core.ErrUnauthorized
+	}
+	if req.Item.Kind() == core.KindPlaylist && kind == frontend.ImagePoster {
+		return nil
+	}
+	if !req.Viewer.IsOwner || req.Item.Kind() == core.KindPlaylist {
+		return core.ErrUnauthorized
+	}
+	return nil
+}
+
 func requestContentType(r *http.Request) (string, bool) {
 	vals := r.Header.Values("Content-Type")
 	if len(vals) == 0 {
@@ -182,8 +205,13 @@ func requestContentType(r *http.Request) (string, bool) {
 
 // UploadRequest shares bounded decoding and URL fetching between adapters.
 func (a Source) UploadRequest(w http.ResponseWriter, r *http.Request, req frontend.ArtworkRequest, kind string, encoded bool) error {
-	if req.Viewer == nil || !req.Viewer.IsOwner || req.Viewer.Delegated {
-		return core.ErrUnauthorized
+	if err := a.checkArtworkUploader(req, kind); err != nil {
+		return err
+	}
+	if req.Item.Kind() == core.KindPlaylist {
+		if err := a.checkPlaylistPosterAccess(r.Context(), req); err != nil {
+			return err
+		}
 	}
 	var data []byte
 	var ct string
@@ -248,6 +276,12 @@ func (a Source) UploadRequest(w http.ResponseWriter, r *http.Request, req fronte
 func (a Source) OwnerArtwork(ctx context.Context, req frontend.ArtworkRequest, kind string) ([]byte, string, error) {
 	if req.Viewer == nil {
 		return nil, "", core.ErrNotFound
+	}
+	if req.Item.Kind() == core.KindPlaylist {
+		if kind != frontend.ImagePoster {
+			return nil, "", core.ErrNotFound
+		}
+		return a.ReadPlaylistPoster(ctx, req, "")
 	}
 	var t *core.Title
 	var err error

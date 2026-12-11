@@ -27,6 +27,10 @@ func (m *Manager) LookupSignIn(ctx context.Context, pluginID, externalID string)
 	return m.signIn(ctx, pluginID, "lookup", signinwire.SignInLookupRequest{ExternalID: externalID})
 }
 
+func (m *Manager) FindSignIn(ctx context.Context, pluginID, username string) (SignInIdentity, error) {
+	return m.signIn(ctx, pluginID, "find", signinwire.SignInFindRequest{Username: username})
+}
+
 func (m *Manager) signIn(ctx context.Context, pluginID, route string, input any) (SignInIdentity, error) {
 	body, err := json.Marshal(input)
 	if err != nil {

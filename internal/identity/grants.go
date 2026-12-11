@@ -196,13 +196,27 @@ func (g *Grants) issue(ctx context.Context, viewerID int64, identityID *int64, s
 	} = g.db
 	var tx *sql.Tx
 	var err error
-	if login {
+	if login || identityID != nil {
 		tx, err = g.db.BeginTx(ctx, nil)
 		if err != nil {
 			return "", err
 		}
 		defer tx.Rollback()
 		exec = tx
+	}
+	if identityID != nil {
+		if err := lockRefreshViewer(ctx, tx, viewerID); err != nil {
+			return "", err
+		}
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_links i JOIN auth_users u ON u.id=i.viewer_id
+			WHERE i.id=? AND u.id=? AND ((u.origin='sign_in' AND i.provider LIKE 'plugin:%') OR
+				(u.origin<>'sign_in' AND i.provider NOT LIKE 'plugin:%')))`, *identityID, viewerID).Scan(&current); err != nil {
+			return "", err
+		}
+		if !current {
+			return "", core.ErrUnauthorized
+		}
 	}
 	ownerFlag := 0
 	if ownerOnly {
@@ -226,6 +240,8 @@ func (g *Grants) issue(ctx context.Context, viewerID int64, identityID *int64, s
 		if err := recordLogin(ctx, tx, viewerID, now); err != nil {
 			return "", err
 		}
+	}
+	if tx != nil {
 		if err := tx.Commit(); err != nil {
 			return "", err
 		}

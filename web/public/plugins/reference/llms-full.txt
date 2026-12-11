@@ -3306,6 +3306,11 @@ An integration with a remote runtime can declare `sign_in` in
   `{active:false}` for wrong credentials. For a confirmed disabled account you
   may include its immutable ID for access removal, but only after confirming the
   password. Never log, save or echo the password.
+- Optional `POST /ether/sign-in/find` takes `{username}` for one exact
+  directory login name (up to 128 bytes). Return a single active identity with
+  its immutable ID, name, email and effective groups, or `{active:false}`
+  for an absent, ambiguous or disabled account. Only the owner can request a
+  search. Ether checks the selected account again by immutable ID before linking.
 - `POST /ether/sign-in/lookup` takes `{externalId}`. Return the identity's
   current access and effective groups. Use HTTP 200 with `{active:false}` for
   an account confirmed missing or disabled.
@@ -3316,14 +3321,31 @@ An integration with a remote runtime can declare `sign_in` in
   differently from a confirmed account removal. The plugin must never include
   submitted credentials in diagnostics.
 
-The SDK route names are `signInVerify` and `signInLookup` in TypeScript,
-`SignInVerify` and `SignInLookup` in Go, and `sign_in_verify` and
-`sign_in_lookup` in Python.
+The SDK route names are `signInVerify`, `signInLookup` and `signInFind` in
+TypeScript, `SignInVerify`, `SignInLookup` and `SignInFind` in Go, and
+`sign_in_verify`, `sign_in_lookup` and `sign_in_find` in Python.
 
 The owner sets the group order under **Viewers › Access**. The first matching
 group wins. Every mapping names a viewer whose access settings Ether copies
 and can also give the account a console role. These roles use Ether's existing
 administrator permissions. The local owner keeps their own sign-in.
+
+To connect a local or invited viewer, open the viewer under **Viewers › People**
+and choose **Actions › Link to directory account**. Search by the directory
+username, review the result, and confirm the link. The viewer keeps their
+history, lists and device records. Their directory groups control access while
+linked. Unlink from **Actions › Directory account** to restore local sign-in and
+the previous limits. The owner can find both changes under **Activity › Audit
+log**.
+
+The owner API uses `GET /api/viewers/{id}/directory-account` for status and
+provider choices, `POST .../directory-account/search` with
+`{pluginId, username}`, `PUT .../directory-account` with
+`{pluginId, externalId}`, and `DELETE .../directory-account` to unlink. Paired
+MCP clients can use `viewer_directory_find`, `viewer_directory_link` and
+`viewer_directory_unlink`. The two change tools require full scope and owner
+approval. Links use the active provider configuration whether it comes from
+the console or the environment.
 
 The `signInProviders` key in `config.json` accepts the same list as
 `ETHER_SIGN_IN_PROVIDERS`. An environment override makes the settings
@@ -67717,6 +67739,7 @@ type Routes struct {
 	Catalog               func(ctx *Context, req CatalogRequest) (CatalogResponse, error)
 	Meta                  func(ctx *Context, req MetaRequest) (MetaResponse, error)
 	SignInVerify          func(ctx *Context, req SignInVerifyRequest) (SignInIdentity, error)
+	SignInFind            func(ctx *Context, req SignInFindRequest) (SignInIdentity, error)
 	SignInLookup          func(ctx *Context, req SignInLookupRequest) (SignInIdentity, error)
 	MetadataResolve       func(ctx *Context, req MetadataResolveRequest) (MetadataResolveResponse, error)
 	MetadataLookup        func(ctx *Context, req MetadataLookupRequest) (MetadataLookupResponse, error)
@@ -68471,6 +68494,8 @@ func (p *Plugin) Dispatch(ctx context.Context, req RawRequest) RawResponse {
 		switch path {
 		case "/ether/sign-in/verify":
 			return runJSONRoute(pctx, req.Body, p.routes.SignInVerify, "Sign-in handler is not registered.")
+		case "/ether/sign-in/find":
+			return runJSONRoute(pctx, req.Body, p.routes.SignInFind, "Account search handler is not registered.")
 		case "/ether/sign-in/lookup":
 			return runJSONRoute(pctx, req.Body, p.routes.SignInLookup, "Account lookup handler is not registered.")
 		}
@@ -69750,6 +69775,22 @@ type SignInVerifyRequest struct {
 // SignInLookupRequest checks a previously verified, immutable account ID.
 type SignInLookupRequest struct {
 	ExternalID string `json:"externalId"`
+}
+``````
+
+## Source: sdk/go/signin.go#SignInFindRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `username` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/signin.go#SignInFindRequest
+
+``````
+// SignInFindRequest finds one unambiguous account by its exact login name.
+type SignInFindRequest struct {
+	Username string `json:"username"`
 }
 ``````
 
@@ -75237,9 +75278,20 @@ class FolderHashOptions(TypedDict, total=False):
     algorithms: List[Literal["crc32", "md5", "sha1", "oshash", "phash"]]
 
 
+SIGN_IN_ROUTES = {
+    "/ether/sign-in/verify": "sign_in_verify",
+    "/ether/sign-in/lookup": "sign_in_lookup",
+    "/ether/sign-in/find": "sign_in_find",
+}
+
+
 class SignInVerifyRequest(TypedDict):
     username: str
     password: str
+
+
+class SignInFindRequest(TypedDict):
+    username: str
 
 
 class SignInLookupRequest(TypedDict):
@@ -77056,8 +77108,8 @@ class PluginInstance:
                 return _ok_response(fn(ctx))
             return _ok_response({"status": "ok"})
 
-        if method == "POST" and path in ("/ether/sign-in/verify", "/ether/sign-in/lookup"):
-            route = "sign_in_verify" if path.endswith("/verify") else "sign_in_lookup"
+        if method == "POST" and path in SIGN_IN_ROUTES:
+            route = SIGN_IN_ROUTES[path]
             fn = self.routes.get(route)
             if not fn:
                 return _error_response(404, "not_found", "Sign-in handler is not registered.")
@@ -83807,7 +83859,7 @@ export async function resolveCredential(
 ## Source: sdk/typescript/src/router.ts
 
 ``````
-import type { SignInIdentity, SignInLookupRequest, SignInVerifyRequest } from "./types.ts";
+import type { SignInFindRequest, SignInIdentity, SignInLookupRequest, SignInVerifyRequest } from "./types.ts";
 import type {
   ActionRequest,
   ActionResponse,
@@ -83944,6 +83996,7 @@ export interface PluginRoutes<S = Record<string, unknown>> {
     req: SignInVerifyRequest,
     ctx: PluginContext<S>,
   ) => MaybePromise<SignInIdentity>;
+  signInFind?: (req: SignInFindRequest, ctx: PluginContext<S>) => MaybePromise<SignInIdentity>;
   signInLookup?: (
     req: SignInLookupRequest,
     ctx: PluginContext<S>,
@@ -84469,6 +84522,11 @@ export function plugin<S = Record<string, unknown>>(
           parseJsonBody(req.body) as unknown as SignInVerifyRequest,
           ctx,
         ),
+      );
+    }
+    if (method === "POST" && path === "/ether/sign-in/find" && routes.signInFind) {
+      return mapResult(
+        routes.signInFind(parseJsonBody(req.body) as unknown as SignInFindRequest, ctx),
       );
     }
     if (
@@ -86092,6 +86150,10 @@ export type Capability =
 export interface SignInVerifyRequest {
   username: string;
   password: string;
+}
+
+export interface SignInFindRequest {
+  username: string;
 }
 
 export interface SignInLookupRequest {

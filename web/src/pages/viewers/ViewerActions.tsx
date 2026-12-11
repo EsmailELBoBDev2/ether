@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAppOptional } from "../../app-context";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
@@ -38,7 +39,13 @@ import { useAsync } from "../../lib/hooks";
 import { MIN_LOCAL_PASSWORD } from "../me/SignInMethods";
 import { PLEX_ACCESS_URL, viewerLifecycle } from "./ViewerStatus";
 
-type Panel = "invite" | "password" | "tvcode" | "copy" | "merge" | "remove" | null;
+import {
+  DirectoryAccountDrawer,
+  directoryAccountPath,
+  type DirectoryAccountStatus,
+} from "./DirectoryAccountDrawer";
+
+type Panel = "invite" | "password" | "tvcode" | "copy" | "merge" | "remove" | "directory" | null;
 
 /**
  * The viewer page's one Actions menu: Home, sign-in help, access and removal.
@@ -63,6 +70,15 @@ export function ViewerActions({
   const name = viewerName(viewer);
   const life = viewerLifecycle(viewer);
   const plexManaged = life.managedBy === "plex";
+
+  const administrator = !!useAppOptional()?.boot.admins;
+  const directory = useAsync(
+    (signal) =>
+      !administrator && !viewer.isOwner && !plexManaged
+        ? apiFetch<DirectoryAccountStatus>(directoryAccountPath(id), { signal }).catch(() => null)
+        : Promise.resolve(null),
+    [id, administrator, viewer.isOwner, plexManaged],
+  );
 
   async function signOutEverywhere() {
     const ok = await confirmDialog({
@@ -167,6 +183,16 @@ export function ViewerActions({
           } satisfies ContextMenuEntry,
         ]
       : []),
+    ...(directory.data?.link || (directory.data?.canLink && directory.data.providers.length)
+      ? [
+          {
+            key: "directory",
+            label: directory.data.link ? t("Directory account") : t("Link to directory account"),
+            icon: Link2,
+            onSelect: () => setPanel("directory"),
+          } satisfies ContextMenuEntry,
+        ]
+      : []),
     {
       key: "tvcode",
       label: t("Approve a TV code"),
@@ -250,6 +276,18 @@ export function ViewerActions({
       <ActionMenu items={items} variant="outline" size="sm" label={t("Actions")}>
         {t("Actions")} <ChevronDown size={14} />
       </ActionMenu>
+      {panel === "directory" && directory.data && (
+        <DirectoryAccountDrawer
+          key={id}
+          viewer={viewer}
+          status={directory.data}
+          onClose={() => setPanel(null)}
+          onChange={async () => {
+            await directory.reload();
+            onChange();
+          }}
+        />
+      )}
       <InvitePanel viewerId={id} open={panel === "invite"} onClose={() => setPanel(null)} />
       <ResetPasswordPanel
         viewer={viewer}

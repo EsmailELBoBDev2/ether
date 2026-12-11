@@ -40,6 +40,10 @@ export interface SignInVerifyRequest {
   password: string;
 }
 
+export interface SignInFindRequest {
+  username: string;
+}
+
 export interface SignInLookupRequest {
   externalId: string;
 }

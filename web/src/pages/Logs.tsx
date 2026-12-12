@@ -273,7 +273,7 @@ export default function Logs() {
   return (
     <section aria-label={t("Logs")} className="space-y-3">
       <div className="flex flex-wrap items-center gap-2" role="search">
-        <div className="relative min-w-52 flex-1 sm:max-w-sm">
+        <div className="relative min-w-32 flex-1 sm:max-w-sm">
           <Search
             size={14}
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"

@@ -161,7 +161,7 @@ func (a *App) problemLogs(from, to time.Time, limit int, keep func(problems.LogL
 		return nil
 	}
 	conv := func(e admin.LogEntry) problems.LogLine {
-		return problems.LogLine{At: e.Time, Level: e.Level, Msg: e.Message, Attrs: e.Attrs}
+		return problems.LogLine{At: e.Time, Level: e.Level, Msg: e.Message, Attrs: e.Attrs, Category: e.Category}
 	}
 	entries := a.logs.Window(from, to, limit, func(e admin.LogEntry) bool { return keep == nil || keep(conv(e)) })
 	out := make([]problems.LogLine, 0, len(entries))

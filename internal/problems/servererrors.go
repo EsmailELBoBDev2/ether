@@ -43,6 +43,14 @@ func serverErrorLine(l LogLine) bool {
 			return false
 		}
 	}
+	// A viewer disconnecting while Ether writes a response needs no fix.
+	if l.Msg == "encode response" {
+		detail := serverErrorDetail(l)
+		if strings.HasSuffix(detail, "broken pipe") || strings.HasSuffix(detail, "connection reset by peer") ||
+			strings.HasSuffix(detail, context.Canceled.Error()) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -67,7 +75,7 @@ func (s *Service) scanServerErrors(ctx context.Context, since time.Time) time.Ti
 		if l.At.After(newest) {
 			newest = l.At
 		}
-		area := strings.ToLower(cmp.Or(l.Attrs["component"], l.Attrs["frontend"], "server"))
+		area := strings.ToLower(cmp.Or(l.Attrs["component"], l.Attrs["frontend"], l.Attrs["surface"], l.Category, "server"))
 		id := serverErrorID(area, l.Msg, serverErrorDetail(l))
 		g := groups[id]
 		if g == nil {

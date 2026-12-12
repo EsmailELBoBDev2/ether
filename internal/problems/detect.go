@@ -320,6 +320,9 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 		r = &record{ID: newID(), Type: o.Type, Subject: o.Subject, Severity: sp.severity, Status: StatusOpen,
 			FirstSeen: o.At, LastSeen: o.At, Facts: map[string]string{}}
 		r.Occurrences = count
+		if len(o.logLines) > 0 {
+			r.FirstSeen = o.logLines[0].At
+		}
 	case r.Status != StatusOpen:
 		reopened = true
 		r.Status, r.ResolvedAt, r.ResolvedBy = StatusOpen, time.Time{}, ""

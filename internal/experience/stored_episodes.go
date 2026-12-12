@@ -102,11 +102,13 @@ func (s *Service) storedEpisodePage(ctx context.Context, v *core.User, library *
 		return core.Page{}, false, nil
 	}
 	show := core.Filter{Type: core.TypeShow, MaxContentRating: v.MaxContentRating}
+	var availabilityInSQL bool
 	if s.d.PageExclusions != nil {
 		ex := s.d.PageExclusions(ctx, v, core.TypeEpisode)
 		if ex.Err != nil {
 			return core.Page{}, false, ex.Err
 		}
+		availabilityInSQL = ex.AvailabilityInSQL || ex.Availability.HiddenShowSeq != 0
 		var fits, none bool
 		show, fits, none = viewerBrowseFilter(show, v, ex, core.TypeShow)
 		if !fits {
@@ -159,7 +161,7 @@ func (s *Service) storedEpisodePage(ctx context.Context, v *core.User, library *
 			break
 		}
 		after = batch[len(batch)-1].Key
-		kept, err := s.visibleEpisodes(ctx, v, batch, visq, show.HiddenShowSeq != 0, library.Virtual)
+		kept, err := s.visibleEpisodes(ctx, v, batch, visq, availabilityInSQL, library.Virtual)
 		if err != nil {
 			return core.Page{}, false, err
 		}

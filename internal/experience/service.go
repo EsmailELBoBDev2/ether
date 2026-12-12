@@ -746,6 +746,14 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		}
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
+	// A nonrecursive catalogue library lists its root type. Explicit
+	// child-only queries can only match inside a series or a recursive view.
+	if !q.Recursive && library.Type != "" && len(q.Types) > 0 && !containsMediaType(q.Types, library.Type) {
+		if q.StartAt != 0 || q.AdjacentTo != 0 {
+			return core.Page{}, core.ErrNotFound
+		}
+		return core.Page{Items: []core.Title{}, TotalExact: true}, nil
+	}
 	// Recursive show browsing can produce the show, its seasons, and its episodes.
 	// Skip the library when the requested types cannot appear in that tree.
 	if q.Recursive && library.Type == core.TypeShow && len(q.Types) > 0 {

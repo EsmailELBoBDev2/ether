@@ -1562,6 +1562,11 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := itemQuery(r)
+	if i.host.Experience != nil && slices.Contains(q.Types, frontend.TypeEpisode) && q.Filter.Query == "" {
+		// The listing and its parent/artwork decoration use stored metadata.
+		// Provider refreshes can populate a subsequent poll independently.
+		r = r.WithContext(i.host.Experience.NoProviderWait(r.Context()))
+	}
 	if unscopedLibraryRequest(r) && q.Favorite == nil && !q.FilterByProviderIDs && i.writeLiveSearchItems(w, r, v) {
 		return
 	}

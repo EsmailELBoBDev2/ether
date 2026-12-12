@@ -135,8 +135,14 @@ func TestForeignAppliedRows(t *testing.T) {
 		foreign []string
 	}{
 		{"release rows", ``, nil, nil},
-		{"fork applied different SQL",
+		// Like stats/24: a release corrected the SQL a fork applied, and
+		// every table it creates is there.
+		{"fork applied different SQL with the schema in place",
 			`UPDATE schema_migrations SET fingerprint='fork', build=? WHERE component='storetest' AND version=1`,
+			[]any{forkBuild}, nil},
+		{"fork applied different SQL without this binary's tables",
+			`UPDATE schema_migrations SET fingerprint='fork', build=? WHERE component='storetest' AND version=1;
+ALTER TABLE storetest_settings RENAME TO storetest_fork_settings`,
 			[]any{forkBuild}, []string{"storetest/1 by " + forkBuild}},
 		{"fork applied versions beyond this binary",
 			`INSERT INTO schema_migrations(component, version, fingerprint, build) VALUES ('storetest', 7, 'f7', ?), ('storetest', 8, 'f8', ?)`,
@@ -162,6 +168,15 @@ INSERT INTO schema_migrations(component, version) VALUES ('storetest', 9)`,
 			if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE (component='storetest' AND version>2) OR component='forkonly';
 UPDATE schema_migrations SET fingerprint=?, build='0.4.0' WHERE component='storetest' AND version=1`, own); err != nil {
 				t.Fatal(err)
+			}
+			var renamed int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name='storetest_fork_settings'`).Scan(&renamed); err != nil {
+				t.Fatal(err)
+			}
+			if renamed > 0 {
+				if _, err := db.ExecContext(ctx, `ALTER TABLE storetest_fork_settings RENAME TO storetest_settings`); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.setup != "" {
 				if _, err := db.ExecContext(ctx, tc.setup, tc.args...); err != nil {
@@ -193,7 +208,9 @@ func TestForeignSchemaStopsBeforeMigrating(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE schema_migrations SET fingerprint='fork', build=? WHERE component='storetest' AND version=1`, forkBuild); err != nil {
+	// The fork's storetest/1 made other tables than this binary's.
+	if _, err := db.ExecContext(ctx, `UPDATE schema_migrations SET fingerprint='fork', build=? WHERE component='storetest' AND version=1;
+DROP TABLE storetest_child`, forkBuild); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -229,6 +246,72 @@ func TestForeignSchemaStopsBeforeMigrating(t *testing.T) {
 	// Migrate refuses too, inside the migration run.
 	if err := migrateSQLite(ctx, raw, nil); !IsForeignSchema(err) {
 		t.Fatalf("migrate: %v", err)
+	}
+	raw.Close()
+
+	// A build that is not a release never stops over it.
+	withBuild(t, "dev")
+	db, err = OpenPath(ctx, path)
+	if err != nil {
+		t.Fatalf("dev build refused: %v", err)
+	}
+	db.Close()
+}
+
+// An official release checks a fork-applied migration it defines
+// differently against the schema: a missing table or column is foreign, a
+// missing index is not. Builds that are not releases never check.
+func TestForeignSchemaChecksTablesAndColumns(t *testing.T) {
+	withMigrations(t,
+		migration{component: "provschema", version: 1, sql: `-- CREATE TABLE provschema_comment(id INTEGER)
+CREATE TABLE IF NOT EXISTS provschema_problems(id INTEGER PRIMARY KEY, note TEXT NOT NULL DEFAULT 'CREATE TABLE provschema_literal(x)')`},
+		migration{component: "provschema", version: 2, sql: `ALTER TABLE provschema_problems ADD COLUMN release_id TEXT NOT NULL DEFAULT ''`},
+		migration{component: "provschema", version: 3, sql: `CREATE UNIQUE INDEX IF NOT EXISTS provschema_release ON provschema_problems(release_id)`},
+	)
+	for _, tc := range []struct {
+		name    string
+		fork    int    // the version the fork applied with other SQL
+		setup   string // what the fork's version did instead
+		foreign bool
+	}{
+		// problems/1: the fork's version created other tables.
+		{"table missing", 1, `DROP TABLE provschema_problems; CREATE TABLE provschema_situations(id INTEGER)`, true},
+		// Names in comments and literals are not expected.
+		{"table present", 1, ``, false},
+		// stats/24: the fork and the release add the same column.
+		{"column present", 2, ``, false},
+		{"column missing", 2, `DROP INDEX provschema_release; ALTER TABLE provschema_problems DROP COLUMN release_id`, true},
+		{"index missing", 3, `DROP INDEX provschema_release`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			withBuild(t, "0.4.0")
+			db, err := OpenPath(ctx, filepath.Join(t.TempDir(), "ether.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.ExecContext(ctx, `UPDATE schema_migrations SET fingerprint='fork', build=? WHERE component='provschema' AND version=?`, forkBuild, tc.fork); err != nil {
+				t.Fatal(err)
+			}
+			if tc.setup != "" {
+				if _, err := db.ExecContext(ctx, tc.setup); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = checkForeignSchema(ctx, db, SQLite, "")
+			if IsForeignSchema(err) != tc.foreign || (err != nil && !IsForeignSchema(err)) {
+				t.Fatalf("release check: %v, want foreign %v", err, tc.foreign)
+			}
+			withBuild(t, "dev")
+			if err := checkForeignSchema(ctx, db, SQLite, ""); err != nil {
+				t.Fatalf("dev build checked: %v", err)
+			}
+			withBuild(t, forkBuild)
+			if err := checkForeignSchema(ctx, db, SQLite, ""); err != nil {
+				t.Fatalf("fork build checked: %v", err)
+			}
+		})
 	}
 }
 

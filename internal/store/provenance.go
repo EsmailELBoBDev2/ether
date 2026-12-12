@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -22,14 +23,17 @@ import (
 // build is that binary's Ether version. Rows from before these columns
 // existed keep both empty.
 //
-// Rows an official release applied are trusted as before: releases
-// sometimes correct an old migration's SQL, and an older release keeps
-// running on a newer release's schema (SchemaAhead). A row any other build
-// applied (a fork, a development or pull-request build) is checked: when
-// this binary registers its component but defines that version differently
-// or not at all, the database holds another build's schema, and migrating
-// it would skip that version or fail part-way. Opening stops first
-// (ForeignSchemaError).
+// Only an official release checks, and only rows that another kind of
+// build applied (a fork, a development or pull-request build); rows an
+// official release applied are trusted as before, and so is every row when
+// this binary is not a release itself. A checked row is foreign when this
+// binary registers its component but does not define that version (a fork
+// went beyond it), or defines it differently and the tables or columns its
+// SQL creates are missing (another build used the version for something
+// else). A different fingerprint alone is not enough: releases sometimes
+// correct an old migration's SQL. Opening a foreign schema stops before
+// anything changes (ForeignSchemaError): migrating it would skip that
+// version or fail part-way.
 
 // buildVersion is the running binary's version (a test seam).
 var buildVersion = func() string { return updater.Version }
@@ -127,9 +131,9 @@ func (a appliedBy) String() string {
 
 // foreignApplied lists the rows that a build other than an official
 // release applied and that this binary (registering ms) would misread: a
-// version of a component it registers that it defines differently or does
-// not define at all. Components it does not register are ignored, as by
-// SchemaAhead.
+// version of a component it registers that it does not define, or defines
+// differently with tables or columns the database lacks. Components it does
+// not register are ignored, as by SchemaAhead.
 func foreignApplied(ctx context.Context, q Querier, d Dialect, ms []migration) ([]appliedBy, error) {
 	have, err := migrationColumnSet(ctx, q, d)
 	if err != nil || !have["build"] || !have["fingerprint"] {
@@ -145,21 +149,134 @@ func foreignApplied(ctx context.Context, q Querier, d Dialect, ms []migration) (
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []appliedBy
+	type candidate struct {
+		applied appliedBy
+		m       migration
+		defined bool
+	}
+	var candidates []candidate
 	for rows.Next() {
 		var a appliedBy
 		var fp string
 		if err := rows.Scan(&a.component, &a.version, &fp, &a.build); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		if releaseBuild(a.build) || !components[a.component] {
 			continue
 		}
-		if m, ok := defined[a.component+"/"+strconv.Itoa(a.version)]; ok && (fp == "" || fp == m.fingerprint(d)) {
+		m, ok := defined[a.component+"/"+strconv.Itoa(a.version)]
+		if ok && (fp == "" || fp == m.fingerprint(d)) {
 			continue
 		}
-		out = append(out, a)
+		candidates = append(candidates, candidate{a, m, ok})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// The schema is read only once something needs it, after the rows are
+	// closed (a transaction runs one query at a time).
+	var schema map[string]map[string]bool
+	var history schemaHistory
+	var out []appliedBy
+	for _, c := range candidates {
+		if c.defined {
+			if schema == nil {
+				if schema, err = schemaColumns(ctx, q, d); err != nil {
+					return nil, err
+				}
+				history = migrationHistory()
+			}
+			if !c.m.missingFrom(d, schema, history) {
+				continue
+			}
+		}
+		out = append(out, c.applied)
+	}
+	return out, nil
+}
+
+var (
+	reCreateTable = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"?([A-Za-z_][A-Za-z0-9_]*)`)
+	reAddColumn   = regexp.MustCompile(`(?i)\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s+ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?"?([A-Za-z_][A-Za-z0-9_]*)`)
+	reRenameTable = regexp.MustCompile(`(?i)\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s+RENAME\s+TO\b`)
+)
+
+// missingFrom reports whether a table or column this migration's SQL
+// creates on d is absent from schema (table -> columns, lower case).
+// Indexes are not checked: later migrations rename and drop them freely.
+// Objects any registered migration drops or renames (history, and table
+// renames read here) are not expected either. A migration written in Go,
+// or SQL that creates no table or column, expects nothing.
+func (m migration) missingFrom(d Dialect, schema map[string]map[string]bool, history schemaHistory) bool {
+	if (d == Postgres && m.pgApply != nil) || (d != Postgres && m.sqliteApply != nil) {
+		return false
+	}
+	renamedAway := map[string]bool{}
+	for _, mm := range registered() {
+		texts := []string{mm.sql}
+		for _, o := range mm.overrides {
+			texts = append(texts, o)
+		}
+		for _, text := range texts {
+			for _, g := range reRenameTable.FindAllStringSubmatch(text, -1) {
+				renamedAway[strings.ToLower(g[1])] = true
+			}
+		}
+	}
+	gone := func(table string) bool { return history.tables[table] || renamedAway[table] }
+	// Comments and string literals are not statements; quoted identifiers
+	// are names.
+	var b strings.Builder
+	for _, seg := range splitSQL(m.sqlFor(d)) {
+		if seg.code || strings.HasPrefix(seg.text, `"`) {
+			b.WriteString(seg.text)
+		} else {
+			b.WriteByte(' ')
+		}
+	}
+	text := b.String()
+	for _, g := range reCreateTable.FindAllStringSubmatch(text, -1) {
+		if t := strings.ToLower(g[1]); !gone(t) && schema[t] == nil {
+			return true
+		}
+	}
+	for _, g := range reAddColumn.FindAllStringSubmatch(text, -1) {
+		t, c := strings.ToLower(g[1]), strings.ToLower(g[2])
+		if gone(t) || history.columns[t][c] || history.renamed[t][c] != "" {
+			continue
+		}
+		if !schema[t][c] {
+			return true
+		}
+	}
+	return false
+}
+
+// schemaColumns reads every table of the database and its columns, lower
+// case.
+func schemaColumns(ctx context.Context, q Querier, d Dialect) (map[string]map[string]bool, error) {
+	query := `SELECT m.name, p.name FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type='table'`
+	if d == Postgres {
+		query = `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema=current_schema()`
+	}
+	rows, err := q.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]map[string]bool{}
+	for rows.Next() {
+		var t, c string
+		if err := rows.Scan(&t, &c); err != nil {
+			return nil, err
+		}
+		t = strings.ToLower(t)
+		if out[t] == nil {
+			out[t] = map[string]bool{}
+		}
+		out[t][strings.ToLower(c)] = true
 	}
 	return out, rows.Err()
 }
@@ -192,10 +309,13 @@ func IsForeignSchema(err error) bool {
 	return errors.As(err, &e)
 }
 
-// checkForeignSchema stops opening a database another build changed (see
-// ForeignSchemaError). path names a SQLite database, whose copy from
+// checkForeignSchema stops an official release opening a database another
+// build changed (see ForeignSchemaError); other builds never stop. path names a SQLite database, whose copy from
 // before such a build the error points to; it is "" otherwise.
 func checkForeignSchema(ctx context.Context, q Querier, d Dialect, path string) error {
+	if !releaseBuild(buildVersion()) {
+		return nil
+	}
 	found, err := foreignApplied(ctx, q, d, registered())
 	if err != nil || len(found) == 0 {
 		return err

@@ -527,7 +527,7 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 			default:
 				inFlight = true
 				wasSpeculative = !e.playProbe || e.nextEpisode
-				if wasSpeculative && previous == 0 {
+				if wasSpeculative && previous == 0 && m.warm[id] == e {
 					e.markPromoted()
 				}
 			}
@@ -653,7 +653,7 @@ func (m *Manager) hasExactPlayMetadata(ctx context.Context, id identity, user *c
 	if e == nil || !e.hasExactProbe() {
 		return false
 	}
-	if previous, _ := core.NextEpisodePreparation(ctx); previous == 0 {
+	if previous, _ := core.NextEpisodePreparation(ctx); previous == 0 && m.warm[id] == e {
 		e.markPromoted()
 	}
 	return true
@@ -1900,19 +1900,28 @@ func warmSelectionMatches(e *warmEntry, profile core.QualityProfile, caps core.C
 		e.caps.HDR10 == caps.HDR10 && e.caps.DolbyVision == caps.DolbyVision
 }
 
-// compatibleWarmLocked finds an opening owned by another device. A previously
-// promoted probe may still provide finished facts with different decoder caps.
+// compatibleWarmLocked shares an opening that already has play intent.
+// Speculative detail warms stay scoped to their original client. A promoted
+// probe may still provide finished facts with different decoder caps.
 func (m *Manager) compatibleWarmLocked(id identity, profile core.QualityProfile, caps core.ClientCaps, now time.Time, exactSelection bool) (identity, *warmEntry) {
 	var matchID identity
 	var match *warmEntry
 	var matchSelection bool
 	for owner, e := range m.warm {
-		if owner == id || owner.userID != id.userID || owner.key != id.key || owner.surface != id.surface || !now.Before(e.expires) {
+		if (!e.playProbe && !e.isPromoted()) || owner == id || owner.userID != id.userID ||
+			owner.key != id.key || owner.surface != id.surface || !now.Before(e.expires) {
 			continue
 		}
 		same := warmSelectionMatches(e, profile, caps)
-		if !same && (exactSelection || !e.playProbe && !e.isPromoted()) {
-			continue
+		if !same {
+			if exactSelection {
+				continue
+			}
+			select {
+			case <-e.done:
+			default:
+				continue
+			}
 		}
 		if match == nil || same && !matchSelection || same == matchSelection && e.expires.After(match.expires) {
 			matchID, match, matchSelection = owner, e, same
@@ -1981,9 +1990,6 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	if sameSelection {
 		m.mu.Lock()
 		claimed := m.warm[warmID] == e && m.now().Before(e.expires) && e.claimOpening()
-		if claimed && warmID != id {
-			e.markPromoted()
-		}
 		m.mu.Unlock()
 		if !claimed {
 			return nil

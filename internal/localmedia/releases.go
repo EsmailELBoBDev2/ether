@@ -360,8 +360,8 @@ func (s *Service) libraryFilePath(ctx context.Context, fileID int64) (string, Ro
 }
 
 // OpenFile opens a matched or personal local video/disc file by id for
-// playback. Opening is confined to library folders and approved mounts. .strm files are refused here: use OpenSTRM at prepare
-// time so links are never opened as raw media.
+// playback. Opening is confined to library folders and approved mounts.
+// Use OpenSTRM at prepare time to resolve .strm links.
 func (s *Service) OpenFile(ctx context.Context, fileID int64) (*os.File, error) {
 	return s.openRootRegularFile(ctx, fileID, func(k Kind) bool {
 		return k == KindVideo || k == KindDisc

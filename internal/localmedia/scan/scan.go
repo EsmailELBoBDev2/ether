@@ -383,7 +383,6 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 		}
 		startFromState = true
 		startAbs = filepath.Join(root.Path, filepath.FromSlash(startDiskRel))
-
 	}
 	type dirJob struct {
 		rel, diskRel, abs string
@@ -525,7 +524,7 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 		if err != nil {
 			// A missing directory retains the normal missing-tree handling.
 			// A dangling link is still present on disk.
-			if _, statErr := os.Lstat(abs); !errors.Is(err, fs.ErrNotExist) || statErr == nil {
+			if info, statErr := os.Lstat(abs); errors.Is(err, ErrLinkOutside) || statErr == nil && IsLink(info.Mode()) {
 				run.sum.SkippedLinks = append(run.sum.SkippedLinks, rel)
 				return nil, nil
 			}

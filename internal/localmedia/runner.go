@@ -792,7 +792,7 @@ func (r *Runner) reviewShortMatch(ctx context.Context, root Root, f File, p *Pro
 			}
 			f = full
 		}
-		stored, err := r.probeOne(ctx, root, f, links)
+		stored, err := r.probeOne(ctx, root, f, func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 		if err == nil && stored {
 			probe, ok, _ = r.svc.FileProbe(ctx, f.ID)
 		}
@@ -1024,7 +1024,7 @@ func (r *Runner) probeChanged(ctx context.Context, root Root) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			ok, err := r.probeOne(ctx, root, f)
+			ok, err := r.probeOne(ctx, root, f, links)
 			if err != nil {
 				r.log.Debug("local file probe failed", "file", f.RelPath, "err", err)
 				continue

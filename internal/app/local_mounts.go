@@ -46,31 +46,37 @@ func (a *App) localLinkPaths(ctx context.Context, root string) scan.LinkPaths {
 		return len(normalizeArrPath(b.arr)) - len(normalizeArrPath(a.arr))
 	})
 	paths.Translate = func(link, target string) (string, bool) {
-		raw := slashArrPath(target)
-		absolute := strings.HasPrefix(raw, "/") || arrDrivePath(raw)
 		for _, mount := range mounts {
 			for _, library := range mount.libraries {
-				rel, err := filepath.Rel(library.EtherRoot, link)
-				if err != nil || !filepath.IsLocal(rel) {
-					continue
-				}
-				arrTarget := raw
-				if !absolute {
-					base := normalizeArrPath(library.ArrRoot)
-					arrTarget = path.Join(base, path.Dir(filepath.ToSlash(rel)), raw)
-					if strings.HasPrefix(base, "//") && !strings.HasPrefix(arrTarget, "//") {
-						arrTarget = "/" + arrTarget
-					}
-				}
-				if sameArrPath(mount.arr, arrTarget) {
-					return mount.ether, true
-				}
-				if suffix, ok := relativeArrPath(mount.arr, arrTarget); ok {
-					return filepath.Join(mount.ether, filepath.FromSlash(suffix)), true
+				if mapped, ok := translateMountLink(library, mount.arr, mount.ether, link, target); ok {
+					return mapped, true
 				}
 			}
 		}
 		return "", false
 	}
 	return paths
+}
+
+func translateMountLink(library ArrPathMapping, arrMount, etherMount, link, target string) (string, bool) {
+	rel, err := filepath.Rel(library.EtherRoot, link)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	raw := slashArrPath(target)
+	arrTarget := raw
+	if !strings.HasPrefix(raw, "/") && !arrDrivePath(raw) {
+		base := normalizeArrPath(library.ArrRoot)
+		arrTarget = path.Join(base, path.Dir(filepath.ToSlash(rel)), raw)
+		if strings.HasPrefix(base, "//") && !strings.HasPrefix(arrTarget, "//") {
+			arrTarget = "/" + arrTarget
+		}
+	}
+	if sameArrPath(arrMount, arrTarget) {
+		return etherMount, true
+	}
+	if suffix, ok := relativeArrPath(arrMount, arrTarget); ok {
+		return filepath.Join(etherMount, filepath.FromSlash(suffix)), true
+	}
+	return "", false
 }

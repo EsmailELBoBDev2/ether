@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -194,15 +195,18 @@ func (a *App) adapterStreamURLOptions(issuer *frontendadapter.TicketIssuer) func
 		if err != nil {
 			return "", err
 		}
-		u, err := issuer.StreamURL(frontendadapter.StreamGrant{
-			ViewerID:  viewerID,
-			ItemID:    ref.String(),
-			Adapter:   pluginID,
-			PartIndex: opts.PartIndex,
-			Source:    opts.Source,
-			Fallback:  opts.Fallback,
-			Wait:      frontendadapter.DownloadWait(opts.Wait),
-		})
+		adapterKey, _ := plugins.AdapterKeyFromContext(ctx)
+		grant := frontendadapter.StreamGrant{
+			ViewerID:   viewerID,
+			ItemID:     ref.String(),
+			Adapter:    pluginID,
+			AdapterKey: adapterKey,
+			PartIndex:  opts.PartIndex,
+			Source:     opts.Source,
+			Fallback:   opts.Fallback,
+			Wait:       frontendadapter.DownloadWait(opts.Wait),
+		}
+		u, err := a.adapterTicketURL(issuer, grant)
 		if err != nil || !opts.Absolute {
 			return u, err
 		}
@@ -211,6 +215,20 @@ func (a *App) adapterStreamURLOptions(issuer *frontendadapter.TicketIssuer) func
 		}
 		return u, nil
 	}
+}
+
+func (a *App) adapterTicketURL(issuer *frontendadapter.TicketIssuer, grant frontendadapter.StreamGrant) (string, error) {
+	if grant.AdapterKey != "" && a.pluginsRT.adapterCtrl != nil {
+		id := frontendadapter.AdapterID(grant.Adapter, grant.AdapterKey)
+		if mount := a.pluginsRT.adapterCtrl.MountPath(id); mount != "" {
+			token, err := issuer.Issue(grant)
+			if err != nil {
+				return "", err
+			}
+			return (&url.URL{Path: mount + frontendadapter.AdapterMediaPath + token}).EscapedPath(), nil
+		}
+	}
+	return issuer.StreamURL(grant)
 }
 
 // adapterStreamOrigin resolves the origin ("scheme://host[:port][/prefix]") for
@@ -613,9 +631,8 @@ func (a *App) mountAdapterMedia(mux *http.ServeMux) {
 	mux.Handle(frontendadapter.KindMediaPath, h)
 }
 
-// adapterMediaHandler builds the /ether/v1/kind-media/{ticket} endpoint. It
-// returns nil when the kind resolver is unavailable, so the route stays
-// unmounted.
+// adapterMediaHandler builds the shared media handler. It returns nil when
+// the kind resolver is unavailable.
 func (a *App) adapterMediaHandler() *frontendadapter.MediaHandler {
 	if a.pluginsRT == nil || a.pluginsRT.kindResolver == nil || a.pluginsRT.pluginitems == nil {
 		return nil
@@ -970,6 +987,16 @@ func (r *adapterBlobReader) Close() error {
 	err := r.source.Close()
 	r.cancel()
 	return err
+}
+
+// ServeAdapterTicket handles the Ether-owned ticket path on an adapter mount.
+func (m adapterManager) ServeAdapterTicket(w http.ResponseWriter, r *http.Request, prefix, pluginID, adapterKey string) {
+	h := m.app.adapterMediaHandler()
+	if h == nil {
+		http.NotFound(w, r)
+		return
+	}
+	h.ServeTicket(w, r, prefix, pluginID, adapterKey)
 }
 
 // ServeFrontendMedia serves a FrontendMedia descriptor: one of the plugin's

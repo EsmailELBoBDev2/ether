@@ -1137,13 +1137,13 @@ part with zero-based `partIndex` (`0 .. len(parts)-1`), caches and invalidates
 resolved sources per `(item, partIndex)`, and isolates pending prepare jobs per
 part:
 
-- **Whole-item opens** (standard protocol playback or `/ether/v1/kind-media/{ticket}`
+- **Whole-item opens** (standard protocol playback or a stream ticket URL
   without a part selector) resolve `partIndex: 0` for single-part items and
   deliver multi-part items as an ordered, byte-rangeable `Sequence` across all
   parts (`0 .. N-1`).
 - **Per-part, per-source, and absolute stream URLs** let frontend adapters and
   multi-file or native clients fetch a specific file, pin a resolver
-  `PlayableSource.id`, or embed an absolute URL (`<origin>/ether/v1/kind-media/{ticket}`):
+  `PlayableSource.id`, or embed an absolute URL (`<origin>/<mount>/.ether-media/{ticket}`):
   - Mint a scoped ticket URL with `ether.frontend.streamURL(itemRef, { partIndex?, source?, fallback?, absolute?, wait? }).url`
     (hosted JS; the positional `ether.frontend.streamURL(itemRef, partIndex).url` form still works),
     `streamUrl(ctx, itemRef, { partIndex?, source?, fallback?, absolute?, wait? })` (TypeScript SDK; positional `partIndex` also works),
@@ -1163,7 +1163,10 @@ part:
     Set the wait below the client and reverse proxy response-header timeouts.
     The ticket must be redeemed before it expires. Once redeemed, its expiry
     does not interrupt the wait or the download.
-  - By default stream URLs stay root-relative (`/ether/v1/kind-media/{ticket}`).
+  - By default adapter stream URLs are root-relative (`/<mount>/.ether-media/{ticket}`).
+    Forward the full adapter mount through your reverse proxy to include its streams.
+    Ether reserves `/.ether-media/` under each adapter mount. The ticket is its
+    own credential, and `/ether/v1/kind-media/{ticket}` remains available.
     When `absolute: true` is set, Ether prepends the request's `X-Ether-Origin`
     (`scheme://host[:port][/prefix]`, honouring trusted proxies only and omitting
     container bridge hosts), falling back to the adapter's first published
@@ -1181,7 +1184,7 @@ part:
     with the matching `id` from its response, or answers `409 no_source` if it is absent.
   - `partIndex` is bounded by the item's declared parts: a playable item that declares no
     parts rejects any `partIndex` with `404 item_not_found`.
-  - Unpinned item tickets also accept `?part=N` (`/ether/v1/kind-media/{ticket}?part=0`).
+  - Unpinned item tickets also accept `?part=N` (`/<mount>/.ether-media/{ticket}?part=0`).
     A malformed or negative `part` answers `400 invalid_part`, an out-of-range
     part (or a part index on a playable item with no declared parts) answers
     `404 item_not_found`, and a `?part=N` that disagrees with a part-scoped
@@ -1257,10 +1260,8 @@ unless the plugin explicitly declares a custom mapping.
   card shape, and Releases for adapter-only libraries. The owner can turn off
   “Only in its own app” to publish to the built-in apps. Releases also requires
   a playable video level, which can be a video branch in a non-video kind.
-  Embed
-  `/ether/v1/kind-media/{itemId}` stream URLs for bytes (the SDKs'
-  `StreamURL`/`stream_url`/`streamUrl` helper) instead of proxying
-  media through the adapter. A refused stream URL answers
+  Embed the ticket URL returned by the SDK's `StreamURL`/`stream_url`/`streamUrl`
+  helper so Ether serves the bytes. A refused stream URL answers
   `{"error": {"code", "message"}}` with the code also in the
   `X-Ether-Media-Error` header, and the host log records the cause
   (`kind media refused`):

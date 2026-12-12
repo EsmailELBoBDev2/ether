@@ -855,8 +855,12 @@ In the SDKs, call `streamUrl(ctx, itemRef, partIndexOrOpts?)` (TypeScript),
 `ctx.StreamURLWithOptions(itemRef, StreamURLOptions{PartIndex, Source, Fallback, Absolute, Wait})` or
 `ctx.StreamPartURL(itemRef, partIndex)` (Go), or
 `ctx.stream_url(item_ref, part_index=..., source=..., fallback=True, absolute=...)` (Python); an unpinned
-item ticket also accepts `/ether/v1/kind-media/{ticket}?part=N`. Default stream
-URLs remain root-relative; `{ absolute: true }` prepends the request's
+item ticket also accepts `/<mount>/.ether-media/{ticket}?part=N`. Use the URL
+returned by the host. Adapter stream URLs use the reserved `/.ether-media/`
+path under the adapter's mount and work through a proxy that forwards the full
+mount. The ticket is its own credential. The original
+`/ether/v1/kind-media/{ticket}` endpoint remains available. Default stream
+URLs are root-relative. `{ absolute: true }` prepends the request's
 `X-Ether-Origin` (falling back to the adapter's first published address in
 `frontends["plugin:<id>:<adapter>"].publishedAddresses`, preserving any path
 prefix, when the request has none). Multi-file

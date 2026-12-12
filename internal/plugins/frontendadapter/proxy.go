@@ -55,7 +55,15 @@ func (i *instance) Close(context.Context) error { return nil }
 // proxyHandler builds the HTTP handler that authenticates, rate-limits and
 // relays each request to the plugin.
 func (f *Frontend) proxyHandler(inst *instance) http.Handler {
+	mediaPrefix := f.decl.Meta.PathPrefix + AdapterMediaPath
+	media, _ := f.mgr.(interface {
+		ServeAdapterTicket(http.ResponseWriter, *http.Request, string, string, string)
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if media != nil && strings.HasPrefix(r.URL.Path, mediaPrefix) {
+			media.ServeAdapterTicket(w, r, mediaPrefix, f.decl.PluginID, f.decl.Meta.Key)
+			return
+		}
 		subpath := stripPrefix(r.URL.Path, f.decl.Meta.PathPrefix)
 		stagedUpload := f.decl.Meta.UploadLimit(subpath) > 0
 		if f.decl.Meta.Auth == AuthQueryCredentials {

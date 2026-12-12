@@ -285,11 +285,14 @@ func (b *Broker) clearLazyRedirected(sessionID string, idleTracked bool) {
 	}
 }
 
-func (b *Broker) noteRedirectFailed(s *brokerSession) {
+func (b *Broker) notePlayerFailure(s *brokerSession, terminal bool) {
 	if s == nil || s.playID == "" {
 		return
 	}
 	if delivery, ok := b.deps.Playback.(core.MediaRedirector); ok {
 		delivery.RedirectFailed(s.playID)
+	}
+	if playback, ok := b.deps.Playback.(interface{ NotePlayerFailure(string) }); ok && terminal {
+		playback.NotePlayerFailure(s.playID)
 	}
 }

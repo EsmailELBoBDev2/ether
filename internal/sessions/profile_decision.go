@@ -1291,6 +1291,14 @@ func directFileDecision(info core.MediaInfo, opts core.DecideOptions) core.Decis
 }
 
 func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (core.Decision, error) {
+	if req.Caps.StartupAVC && ps != nil && ps.Info.Video() != nil {
+		b.forceStartupAVC(&req)
+		return b.decideStartupAVC(ps, req)
+	}
+	return b.decideProfileOutput(ps, req)
+}
+
+func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequest) (core.Decision, error) {
 	if ps == nil {
 		return core.Decision{}, core.ErrNotFound
 	}
@@ -1351,7 +1359,9 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 		}
 	}
 
-	req.Caps = applyProfileRangeCaps(req.Caps)
+	if !req.Caps.StartupAVC {
+		req.Caps = applyProfileRangeCaps(req.Caps)
+	}
 	reject := func(path, reason string) {
 		for _, prior := range rejected {
 			if prior.Path == path && slices.Contains(prior.Reasons, reason) {
@@ -1424,7 +1434,7 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 		b.profileDiagnostic(ProfileNoDelivery)
 		return core.Decision{}, &frontend.NoCompatiblePathError{RejectedPaths: rejected}
 	}
-	if output, ok := constrainedH264(d, ps.Info, req.Caps, b.h264EncoderVerified()); d.Kind != core.DecisionDirectPlay && ok && allowed(output) && (profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "hls") || profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "dash")) {
+	if output, ok := constrainedH264(d, ps.Info, req.Caps, req.Caps.StartupAVC || b.h264EncoderVerified()); d.Kind != core.DecisionDirectPlay && ok && allowed(output) && (profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "hls") || profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "dash")) {
 		return output, nil
 	}
 	if d.Kind != core.DecisionDirectPlay {
@@ -1448,6 +1458,12 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 			continue
 		}
 		tryOutput := func(videoCodecs, audioCodecs []string) (core.Decision, bool) {
+			if req.Caps.StartupAVC {
+				if !profileContains(videoCodecs, "h264") {
+					return core.Decision{}, false
+				}
+				videoCodecs = []string{"h264"}
+			}
 			caps := req.Caps
 			caps.VideoCodecs = videoCodecs
 			caps.AudioCodecs = audioCodecs
@@ -1524,7 +1540,7 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 				if err != nil || decision.Kind == core.DecisionDirectPlay || !allowed(decision) {
 					return decision, false, false
 				}
-				decision, ok := constrainedH264(decision, ps.Info, caps, b.h264EncoderVerified())
+				decision, ok := constrainedH264(decision, ps.Info, caps, caps.StartupAVC || b.h264EncoderVerified())
 				if ok && profileDeliveryAllowed(req.Caps.Profiles, decision, ps.Info, candidate.Delivery) {
 					if req.Intent.Options.DirectPlay {
 						decision.Reason = strings.ReplaceAll(decision.Reason, "direct play not allowed by client", "direct play rejected by declared output profile")

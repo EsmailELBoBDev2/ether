@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
 type playbackRequest struct {
@@ -471,6 +472,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		frontend.InfuseJellyfin(product) && !strings.EqualFold(product, "Infuse-Download")
 	// A posted DeviceProfile is this device's real declaration; detail pages
 	// warm with it later (frontend.DetailWarmer).
+	if playback && channel == "" {
+		intent.RetrySessionID = canonicalPlaySessionID(body.PlaySessionId)
+	}
 	intent.DeclaredCaps = channel == "" && (len(body.DeviceProfile.DirectPlayProfiles) > 0 || len(body.DeviceProfile.TranscodingProfiles) > 0)
 	sourceID := body.MediaSourceId
 	idsQuery := route.Query(r.URL.Query(), "MediaSourceId")
@@ -1599,7 +1603,7 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 		runtime = 0
 	}
 	access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: i.protocol}
-	if posErr != nil || (!started && !stopped && body.PositionTicks == "") {
+	if (posErr != nil && !(stopped && body.Failed)) || (!started && !stopped && body.PositionTicks == "") {
 		if stopped && body.PlaySessionId != "" {
 			if err := i.host.Sessions.Stop(r.Context(), access, body.PlaySessionId); err != nil && !errors.Is(err, frontend.ErrNotFound) {
 				http.Error(w, "Unavailable", 503)
@@ -1638,6 +1642,7 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 				}
 			}
 		} else if !errors.Is(err, frontend.ErrNotFound) {
+			i.logTimelineReportError(r, "session", err)
 			http.Error(w, "Unavailable", 503)
 			return
 		}
@@ -1696,6 +1701,7 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 				http.Error(w, "Unauthorized", 401)
 				return
 			}
+			i.logTimelineReportError(r, "item", err)
 			http.Error(w, "Unavailable", 503)
 			return
 		}
@@ -1704,6 +1710,12 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 		i.creditPlay(r, v, body.ItemId)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (i *instance) logTimelineReportError(r *http.Request, scope string, err error) {
+	if i.host.Log != nil && i.host.Log.Enabled(r.Context(), slog.LevelDebug) {
+		i.host.Log.DebugContext(r.Context(), "playback timeline report failed", "scope", scope, "error", logredact.String(err.Error()))
+	}
 }
 
 func canonicalPlaySessionID(id string) string {

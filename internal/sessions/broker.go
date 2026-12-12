@@ -1307,7 +1307,12 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		req.Intent.AdaptiveHLS = false
 	}
 	sourceChosenAt := b.deps.Now()
-	dec, originalChoice, err := b.admitWithClientCap(ps, &req, planClientCap, b.admitPlanDecision)
+	admit := b.admitPlanDecision
+	if play && !selectedDisc {
+		b.noteClientStartupRetry(ctx, req, ps, req.Intent.RetrySessionID)
+		admit = b.startupAdmission(ctx)
+	}
+	dec, originalChoice, err := b.admitWithClientCap(ps, &req, planClientCap, admit)
 	decisionAt := b.deps.Now()
 	if err != nil {
 		if req.Protocol == "vela" && req.Intent.ExactVersion && !discStart {
@@ -2025,7 +2030,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	}
 	if (s.originalFailure || s.originalAwaitingProgress) && t.State == "stopped" {
 		if t.SourceError {
-			b.noteRedirectFailed(s)
+			b.notePlayerFailure(s, true)
 		}
 		return b.stopLocked(ctx, s)
 	}
@@ -2038,15 +2043,36 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 			rollbackSequence()
 			if b.owners.StaleFor(s.ownerSurface(), s.public.ViewerID, s.clientID, s.public.Item, s.playbackID) {
 				if t.SourceError {
-					b.noteRedirectFailed(s)
+					b.notePlayerFailure(s, true)
 				}
 				return b.stopLocked(ctx, s)
 			}
 			return nil
 		}
 	}
-	if t.SourceError {
-		b.noteRedirectFailed(s)
+	if t.StartupStalled && s.public.Protocol == "plex" && t.State == "stopped" {
+		b.observeStartupVideoFailure(ctx, s, true, true)
+		if playback, ok := b.deps.Playback.(interface{ NoteStalledStart(string) }); ok {
+			playback.NoteStalledStart(s.playID)
+		}
+		return b.stopLocked(ctx, s)
+	}
+	if t.SourceError || t.DecoderError {
+		terminal := t.State == "stopped" || t.State == "ended"
+		if t.DecoderError || terminal {
+			b.noteStartupVideoFailure(ctx, s, true)
+		}
+		if t.SourceError {
+			b.notePlayerFailure(s, terminal)
+		} else if terminal {
+			if playback, ok := b.deps.Playback.(interface{ NotePlayerFailure(string) }); ok {
+				playback.NotePlayerFailure(s.playID)
+			}
+		} else {
+			// An error report can still echo "playing" from the attempt
+			// that just failed. Let the next valid sample confirm playback.
+			return nil
+		}
 	}
 	if s.live {
 		if s.public.Protocol == "vela" && (t.State == "playing" || t.State == "paused" || t.State == "buffering") {
@@ -2066,6 +2092,9 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		return nil
 	}
 	if mediaBrowserStopWithoutProgress(s.public.Protocol, t) {
+		if !t.SourceError {
+			b.noteStartupVideoFailure(ctx, s, false)
+		}
 		return b.stopLocked(ctx, s)
 	}
 	if err := b.observeSubtitleSelection(ctx, s, t); err != nil && !errors.Is(err, core.ErrSourceChanged) {
@@ -2163,6 +2192,9 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		reserved = false
 	}
 	if t.State == "stopped" {
+		if !t.SourceError && !t.DecoderError {
+			b.noteStartupVideoFailure(ctx, s, false)
+		}
 		return b.stopLocked(ctx, s)
 	}
 	if err = b.saveNeutralBinding(ctx, id, true); err != nil {
@@ -2349,7 +2381,11 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 		b.mu.Unlock()
 		for _, s := range toStop {
 			if t.SourceError {
-				b.noteRedirectFailed(s)
+				if (t.PlaybackID == "" || t.PlaybackID == s.public.ID || t.PlaybackID == s.playbackID) &&
+					s.matchesMediaSource(t.MediaSourceHandle, t.DefaultSource) {
+					b.noteStartupVideoFailure(ctx, s, true)
+				}
+				b.notePlayerFailure(s, true)
 			}
 			if err := b.stopLocked(ctx, s); err != nil {
 				return err

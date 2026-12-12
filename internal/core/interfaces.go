@@ -775,6 +775,8 @@ type SearchRequest struct {
 type AnimeEntryNames struct {
 	Generation uint64
 	Match      func(ReleaseInfo, SearchRequest) (allowed bool, sibling string)
+	Span       func(string) (offset int, target bool, sibling string)
+	Hash       func(context.Context, string) (target, sibling bool)
 }
 
 func (r SearchRequest) AnimeNames() *AnimeEntryNames { return r.animeNames }

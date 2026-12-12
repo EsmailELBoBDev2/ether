@@ -3334,6 +3334,7 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 // the hosted ranking session, resolver settings and audio languages. The
 // feed evidence pass prepares it once and reuses it for every release.
 type rankEnv struct {
+	animeIdentity         *animeReleaseIdentity
 	animeIDOnly           *bool // records admission without title evidence for this ranking pass
 	policy                *releasepolicy.Policy
 	hot                   RankingSession
@@ -3562,7 +3563,16 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		rel = s.applyVerifiedTitleIDs(rel, t, sreq)
 		candidateReq, seasonEvidence, seasonTitle := identity.seasonRequest(rel, t, sreq)
-		rel = withSeasonShowTitle(withTarget(rel, candidateReq), candidateReq, seasonTitle)
+		env.animeIdentity = nil
+		if candidateReq.AnimeNames() != nil {
+			anime := identifyAnimeRelease(ctx, rel, candidateReq)
+			rel.Info = anime.info
+			rel = anime.targetRelease(rel, candidateReq)
+			env.animeIdentity = &anime
+		} else {
+			rel = withTarget(rel, candidateReq)
+		}
+		rel = withSeasonShowTitle(rel, candidateReq, seasonTitle)
 		if sreq.Type == core.TypeMovie && rel.Target != nil {
 			rel.Target.WantedLanguages = movieLangs
 			rel.Target.OriginalLanguage = movieOrig
@@ -4219,7 +4229,7 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 		}
 	}
 	acceptYear := func(y int) bool { return t != nil && s.seriesYearAccepted(t.ShowKey, y) }
-	if reason := checkIdentityMetadata(rel, t, sreq, s.catalogLanguage(), acceptYear, s.metadataTitleMatches(rel, sreq), env.animeIDOnly); reason != "" {
+	if reason := checkIdentityMetadata(rel, t, sreq, s.catalogLanguage(), acceptYear, s.metadataTitleMatches(rel, sreq), env.animeIDOnly, env.animeIdentity); reason != "" {
 		return reason
 	}
 	return rejectPolicy(rel, t, profile, caps, preferred || rel.GrantedLocalFile(), preferred && rcfg.OfferHigherVersions)
@@ -4239,10 +4249,10 @@ func rejectIdentityYears(rel core.Release, t *core.Title, sreq core.SearchReques
 
 // metadataMatch is independent metadata evidence, separate from reported IDs.
 func rejectIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequest, catalogLang string, acceptYear func(int) bool, metadataMatch bool) string {
-	return checkIdentityMetadata(rel, t, sreq, catalogLang, acceptYear, metadataMatch, nil)
+	return checkIdentityMetadata(rel, t, sreq, catalogLang, acceptYear, metadataMatch, nil, nil)
 }
 
-func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequest, catalogLang string, acceptYear func(int) bool, metadataMatch bool, idOnly *bool) string {
+func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequest, catalogLang string, acceptYear func(int) bool, metadataMatch bool, idOnly *bool, anime *animeReleaseIdentity) string {
 	if releaseparse.IsPlaceholderResult(rel.Name) {
 		return "indexer placeholder"
 	}
@@ -4279,11 +4289,15 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 	mapped := sreq.AnimeEpisode() && sreq.AnimeNames() != nil
 	entryMatch := false
 	if mapped {
-		var sibling string
-		entryMatch, sibling = animeReleaseNames(rel, sreq)
-		if sibling != "" {
-			return "anime title names sibling: " + sibling
+		if anime == nil {
+			identified := identifyAnimeRelease(nil, rel, sreq)
+			anime = &identified
+			rel.Info = anime.info
 		}
+		if anime.extra || anime.sibling != "" {
+			return "season/episode mismatch"
+		}
+		entryMatch = anime.match
 		if !entryMatch && (addonEpisode || idMatch) {
 			entryMatch = animeStemlessMatch(rel, sreq)
 			if !entryMatch && animeNamelessEpisode(rel, sreq) {
@@ -4377,7 +4391,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			(sreq.ManualQuery != "" || !longRunningEpisodeYear(rel, t, sreq, releaseYear) && (acceptYear == nil || !acceptYear(releaseYear))) {
 			return "series year mismatch"
 		}
-		if sreq.Season != 0 && releaseYear == 0 && !releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, sreq.Season, sreq.Episode) && !idMatch && !metadataMatch && !addonEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
+		if sreq.Season != 0 && releaseYear == 0 && !entryMatch && !releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, sreq.Season, sreq.Episode) && !idMatch && !metadataMatch && !addonEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
 			return "episode title mismatch"
 		}
 		if rel.Info.FullSeason {
@@ -4391,8 +4405,8 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			if rel.Info.Cour > 0 && rel.Info.Cour == sreq.Cour && sreq.CourEpisode > 0 {
 				packEpisode = sreq.CourEpisode
 			}
-			if !packCoversSeasonCour(rel.Info, sreq) ||
-				(len(rel.Info.Episodes) > 0 && !slices.Contains(rel.Info.Episodes, packEpisode)) {
+			if (anime == nil || anime.packFile == 0) && (!packCoversSeasonCour(rel.Info, sreq) ||
+				(len(rel.Info.Episodes) > 0 && !slices.Contains(rel.Info.Episodes, packEpisode))) {
 				return "season/episode mismatch"
 			}
 		} else if miniseriesPart > 0 {

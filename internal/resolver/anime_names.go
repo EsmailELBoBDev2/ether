@@ -3,7 +3,6 @@ package resolver
 import (
 	"context"
 	"errors"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -130,78 +129,54 @@ func (s *Service) withAnimeNames(req core.SearchRequest, t *core.Title) core.Sea
 	if len(targets) == 0 {
 		return req
 	}
-	var target, sibling, otherCour []string
+	var target, opening []string
 	for _, e := range targets {
 		target = append(target, e.Names...)
 	}
 	base := baseSeriesTitles(t, req)
+	// The opening entry often carries aliases for the whole show. Protect
+	// those from sibling vetoes without admitting them as new aliases.
 	for _, e := range entries {
-		if episodic(e) && (e.Season == req.Season || e.Season < 0 || e.Season == 1 && e.Offset == 0) {
-			// Opening entries and other cours can carry series-wide translations.
-			// Their names alone cannot admit a release or establish a contradiction.
-			otherCour = append(otherCour, e.Names...)
-		} else {
-			sibling = append(sibling, e.Names...)
+		if episodic(e) && e.Season == 1 && req.Season != 1 && e.Offset == 0 {
+			opening = append(opening, e.Names...)
 		}
 	}
-	if len(target)+len(sibling) == 0 {
+	if len(target) == 0 && !slices.ContainsFunc(entries, func(e animemap.Entry) bool { return len(e.Names) > 0 }) {
 		return req
 	}
-	// Deduplicate in ownership order. Other cours protect shared names
-	// from vetoes without adding them to the target's accepted titles.
-	tested := map[string]bool{"": true}
-	distinct := func(seen map[string]bool, names []string) []string {
-		var out []string
-		for _, n := range names {
-			if !seen[n] {
-				out = append(out, n)
-				seen[n] = true
-			}
-		}
-		return out
-	}
-	protected := distinct(tested, append(base, target...))
-	// A flat catalogue alias can name a sequel or film. Keep its presence
-	// independent of the mapping's evidence about which entry owns it.
-	aliasSeen := maps.Clone(tested)
-	var aliases []string
+	protected := append(base, target...)
+	aliases := slices.Clone(req.AlternativeTitles)
 	if t != nil {
-		aliases = distinct(aliasSeen, t.ShowAlternativeTitles)
+		aliases = append(aliases, t.ShowAlternativeTitles...)
 	}
-	aliases = append(aliases, distinct(aliasSeen, req.AlternativeTitles)...)
-	shared := slices.Concat(protected, distinct(tested, otherCour))
-	sibling = distinct(tested, sibling)
-	sibling = slices.DeleteFunc(sibling, func(name string) bool {
-		label := identityWords(name)
-		// A standalone modifier such as OVA is also generic as an entry name.
-		return releaseparse.TitleTooGeneric(name) || isGenericSeasonLabel("season "+label)
+	// An episode subtitle on its own is never a series alias.
+	episodeTitle := releaseparse.NormalizeTitle(req.EpisodeTitle)
+	aliases = slices.DeleteFunc(aliases, func(name string) bool {
+		return episodeTitle != "" && releaseparse.NormalizeTitle(name) == episodeTitle
 	})
-
+	span := animeTitleSpan(entries, targets, base, opening)
 	classify := func(info core.ReleaseInfo, extraAliases []string, seasonSuffix bool) (bool, string) {
 		season := 0
 		if seasonSuffix {
 			season = req.Season
 		}
 		stems := animeNameForms(info.Title, season)
+		// Inspect the unshortened stem first. A catalogue alias or a
+		// stripped season suffix cannot override a distinctive sibling.
+		for _, stem := range animeNameForms(info.Title, 0) {
+			if _, _, sibling := span(stem); sibling != "" {
+				return false, sibling
+			}
+		}
 		for _, stem := range stems {
 			if matchedAnimeName(stem, protected) != "" {
 				return true, ""
 			}
-		}
-		sharedName := func(form string) bool {
-			return matchedAnimeName(form, shared) != ""
-		}
-		for _, stem := range stems {
-			for _, name := range sibling {
-				if releaseparse.EpisodeSeriesMatches(stem, name) && !slices.ContainsFunc(animeNameForms(name, season), sharedName) {
-					return false, name
+			if episodeTitle == "" || releaseparse.NormalizeTitle(stem) != episodeTitle {
+				info.Title = stem
+				if matchesAlternativeTitle(info, aliases) || matchesAlternativeTitle(info, extraAliases) {
+					return true, ""
 				}
-			}
-		}
-		for _, stem := range stems {
-			info.Title = stem
-			if matchesAlternativeTitle(info, aliases) || matchesAlternativeTitle(info, extraAliases) {
-				return true, ""
 			}
 		}
 		return false, ""
@@ -239,7 +214,7 @@ func (s *Service) withAnimeNames(req core.SearchRequest, t *core.Title) core.Sea
 		}
 		return allowed, foreign
 	}
-	return req.WithAnimeNames(&core.AnimeEntryNames{Generation: generation, Match: match})
+	return req.WithAnimeNames(&core.AnimeEntryNames{Generation: generation, Match: match, Span: span, Hash: s.animeHashMatcher(entries, targets)})
 }
 
 func animeNameForms(name string, season int) []string {
@@ -260,21 +235,6 @@ func matchedAnimeName(stem string, names []string) string {
 		}
 	}
 	return ""
-}
-
-func animeReleaseNames(rel core.Release, req core.SearchRequest) (bool, string) {
-	match := req.AnimeNames().Match
-	allowed, sibling := match(rel.Info, req)
-	if sibling == "" && (rel.FileName != "" || rel.TorrentName != "") {
-		for _, raw := range []string{rel.Name, rel.TorrentName, rel.FileName} {
-			if raw != "" {
-				if _, name := match(releaseparse.Parse(raw), req); name != "" {
-					return false, name
-				}
-			}
-		}
-	}
-	return allowed, sibling
 }
 
 // Exact single-episode coordinates can come from the indexer for an obfuscated NZB.

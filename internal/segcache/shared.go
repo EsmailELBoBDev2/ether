@@ -39,6 +39,12 @@ CREATE INDEX segcache_releases_empty ON segcache_releases(touched) WHERE segment
 CREATE INDEX segcache_segments_file ON segcache_segments(file);
 CREATE INDEX segcache_files_created ON segcache_files(created);
 `)
+	// Keep the paths of files detached by a blocked-release cleanup until the
+	// unlink succeeds. They can be retried by release after a crash.
+	store.Register("segcache", 4, `
+ALTER TABLE segcache_files ADD COLUMN blocked_release TEXT NOT NULL DEFAULT '';
+CREATE INDEX segcache_files_blocked_release ON segcache_files(blocked_release,file) WHERE blocked_release<>'';
+`)
 	// In-flight segment writes share the pool budget with retained media.
 	store.Register("segcache_admission", 1, `CREATE TABLE segcache_writes(id TEXT PRIMARY KEY, bytes INTEGER NOT NULL, expires INTEGER NOT NULL);`)
 	store.Register("segcache_admission", 2, `ALTER TABLE segcache_segments ADD COLUMN touched_nanos INTEGER NOT NULL DEFAULT 0;`)
@@ -697,6 +703,63 @@ func (s *sharedCache) remove(id string) error {
 	_, err := s.evictWhere(id, false, false)
 	return err
 }
+func (s *sharedCache) removeBlocked(id string) error {
+	// First finish any files detached by an interrupted attempt on this release.
+	if err := s.drainBlockedFiles(id); err != nil {
+		return err
+	}
+	if _, _, err := s.evictTarget(id, false, false, -1, time.Time{}, true); err != nil {
+		return err
+	}
+	ctx, cancel := s.context()
+	defer cancel()
+	var remaining bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM segcache_segments WHERE release_id=?)
+		OR EXISTS(SELECT 1 FROM segcache_files WHERE blocked_release=? AND blocked_release<>'')`,
+		id, id).Scan(&remaining)
+	if err != nil {
+		return err
+	}
+	if remaining {
+		return errors.New("cached bytes remain")
+	}
+	return nil
+}
+
+// drainBlockedFiles visits only a bounded set of already detached files.
+// With no release specified it also covers cleanup canceled by an unblock.
+func (s *sharedCache) drainBlockedFiles(id string) error {
+	ctx, cancel := s.context()
+	defer cancel()
+	query := `SELECT file FROM segcache_files WHERE blocked_release<>''`
+	var args []any
+	if id != "" {
+		query += ` AND blocked_release=?`
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY blocked_release,file LIMIT 256`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var files []string
+	for rows.Next() {
+		var file string
+		if err := rows.Scan(&file); err != nil {
+			return err
+		}
+		files = append(files, file)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var unlinkErr error
+	for _, file := range files {
+		unlinkErr = errors.Join(unlinkErr, s.unlink(file))
+	}
+	return unlinkErr
+}
+
 func (s *sharedCache) sweep(expire bool) {
 	_, err := s.evictWhere("", expire, false)
 	s.log(err)
@@ -714,10 +777,10 @@ func (s *sharedCache) sweepWatermarked() {
 	}
 }
 func (s *sharedCache) evictWhere(id string, expire bool, watermarked bool) (bool, error) {
-	more, _, err := s.evictTarget(id, expire, watermarked, -1, time.Time{})
+	more, _, err := s.evictTarget(id, expire, watermarked, -1, time.Time{}, false)
 	return more, err
 }
-func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int64, cutoff time.Time) (bool, int64, error) {
+func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int64, cutoff time.Time, blocked bool) (bool, int64, error) {
 	if err := s.checkMount(); err != nil {
 		return false, 0, err
 	}
@@ -735,7 +798,9 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int6
 	if need < 0 && !(expire && pooled) {
 		floorCap, floorOK = s.c.floorCap(s.sharedUsed)
 	}
-	s.flushPendingTouches()
+	if !blocked {
+		s.flushPendingTouches()
+	}
 	ctx, cancel := s.context()
 	defer cancel()
 	var files []string
@@ -795,11 +860,15 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int6
 			q += ` AND s.touched<=?`
 			args = append(args, cutoff.Unix())
 		}
-		q += ` ORDER BY s.touched,s.touched_nanos`
-		// When replay boosts or active sessions exclude candidates, keep
-		// scanning until the batch contains eligible rows.
-		if id == "" && len(prot) == 0 && (cutoff.IsZero() || p.Mode != "adaptive") {
-			q += ` LIMIT 256`
+		if blocked {
+			q += ` ORDER BY s.segment LIMIT 256`
+		} else {
+			q += ` ORDER BY s.touched,s.touched_nanos`
+			// When replay boosts or active sessions exclude candidates, keep
+			// scanning until the batch contains eligible rows.
+			if id == "" && len(prot) == 0 && (cutoff.IsZero() || p.Mode != "adaptive") {
+				q += ` LIMIT 256`
+			}
 		}
 		rows, err := tx.QueryContext(ctx, q, args...)
 		if err != nil {
@@ -851,6 +920,11 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int6
 			}
 			if _, err = tx.ExecContext(ctx, `DELETE FROM segcache_segments WHERE release_id=? AND segment=? AND file=?`, v.id, v.seg, v.file); err != nil {
 				return err
+			}
+			if blocked {
+				if _, err = tx.ExecContext(ctx, `UPDATE segcache_files SET blocked_release=? WHERE file=?`, id, v.file); err != nil {
+					return err
+				}
 			}
 			d := deltas[v.id]
 			d[0] += v.size
@@ -936,6 +1010,7 @@ func (s *sharedCache) heartbeat() {
 	if s.checkMount() != nil {
 		return
 	}
+	s.log(s.drainBlockedFiles(""))
 	rows, err := s.db.QueryContext(ctx, `SELECT file FROM segcache_files f WHERE created<? AND NOT EXISTS(SELECT 1 FROM segcache_segments s WHERE s.file=f.file) LIMIT 256`, time.Now().Add(-24*time.Hour).Unix())
 	if err != nil {
 		return

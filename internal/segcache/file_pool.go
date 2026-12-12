@@ -189,7 +189,7 @@ func (c *Cache) evictSegmentsBefore(need int64, cutoff time.Time, admission bool
 	}
 	var freed int64
 	for freed < need {
-		more, n, err := c.shared.evictTarget("", false, false, need-freed, cutoff)
+		more, n, err := c.shared.evictTarget("", false, false, need-freed, cutoff, false)
 		freed += n
 		if err != nil || !more {
 			return freed, err

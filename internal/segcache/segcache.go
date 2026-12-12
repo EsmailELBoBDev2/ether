@@ -776,6 +776,8 @@ func (c *Cache) Remove(releaseID string) error {
 			c.mu.Unlock()
 			st.RUnlock()
 		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 
 	c.mu.Lock()
@@ -1949,6 +1951,9 @@ func (c *Cache) ClearBlockedRelease(id string) error {
 }
 
 func (c *Cache) clearUnpinned(id string, discard []string) error {
+	if err := validKey(id, 0); err != nil {
+		return err
+	}
 	c.ownerMu.Lock()
 	defer c.ownerMu.Unlock()
 	if protected, _ := c.protected(); protected[id] {
@@ -1965,6 +1970,9 @@ func (c *Cache) clearUnpinned(id string, discard []string) error {
 	}
 	if pinned {
 		return errors.New("release still pinned")
+	}
+	if c.shared != nil && len(discard) > 0 {
+		return c.shared.removeBlocked(id)
 	}
 	if err := c.Remove(id); err != nil {
 		return err

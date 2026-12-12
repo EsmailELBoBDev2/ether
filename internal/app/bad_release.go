@@ -140,6 +140,12 @@ func (a *App) tryBadReleaseCleanup(ctx context.Context, job resolver.BadReleaseC
 		switchCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		a.playback.SwitchOffRelease(switchCtx, job.ReleaseID)
 		cancel()
+		// A concurrent unblock can cancel a cleanup while failover is opening
+		// an alternate. Recheck before retiring any more cached files.
+		blocked, err := a.resolver.OwnerReleaseBlocked(ctx, job.ReleaseID)
+		if err != nil || !blocked {
+			return err == nil
+		}
 	}
 	if ctx.Err() != nil {
 		return false

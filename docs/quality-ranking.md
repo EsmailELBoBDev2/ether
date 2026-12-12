@@ -156,7 +156,8 @@ built-ins, Prefer rules or plugin points.
 
 **Likely has chapters** is a separate tiebreak score, set to 3 by default.
 It matches WEB-DLs with a streaming service tag and releases from groups
-whose files had chapters in at least 70% of three or more distinct probes.
+whose history includes at least three distinct probed files, with chapters
+in at least 70% of those files.
 Ether learns from probes it already performs and remembers up to 50,000
 file verdicts. Ranking reads the learned groups from memory. Set the score
 to 0 or remove the format to turn it off.

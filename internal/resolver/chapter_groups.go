@@ -83,8 +83,6 @@ func (s *Service) RecordChapterProbe(rel core.Release, hasChapters bool) {
 	digest := sha256.Sum256([]byte(rel.ScopedContentID(key)))
 	file := chapterFile{key: hex.EncodeToString(digest[:]), group: group, hasChapters: hasChapters}
 	s.queueBookkeeping(bookkeepingJob{write: func(ctx context.Context) {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
 		if s.db == nil {
 			c := &s.chapters
 			if prev := c.files[file.key]; prev != nil {
@@ -97,7 +95,9 @@ func (s *Service) RecordChapterProbe(rel core.Release, hasChapters bool) {
 			c.apply([]chapterFile{file})
 			return
 		}
-		changed, err := s.saveChapterFile(ctx, file)
+		writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		changed, err := s.saveChapterFile(writeCtx, file)
+		cancel()
 		if err != nil {
 			s.log.Debug("resolver chapter verdict not saved", "err", err)
 			return
@@ -118,6 +118,8 @@ func (s *Service) queueChapterRefresh() {
 }
 
 func (s *Service) loadChapterFiles(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	rows, err := s.db.QueryContext(ctx, `
 SELECT file_key, release_group, has_chapters, observed_order
 FROM resolver_chapter_files WHERE observed_order > ? ORDER BY observed_order LIMIT ?`,

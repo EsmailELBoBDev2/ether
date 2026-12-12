@@ -78,7 +78,11 @@ func readAnimeEpisode(raw string, known func(string) bool) (core.ReleaseInfo, bo
 			if !animeTail.MatchString(rest) {
 				continue
 			}
-			info.Episodes = []int{n}
+			if len(info.Seasons) == 0 {
+				info.AbsoluteEpisodes = []int{n}
+			} else {
+				info.Episodes = []int{n}
+			}
 		}
 		return info, true, false
 	}

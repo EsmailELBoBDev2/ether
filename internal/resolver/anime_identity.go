@@ -203,21 +203,29 @@ func (a *animeReleaseIdentity) applyAnimeOffset(req core.SearchRequest, offset i
 		return
 	}
 	local := req.Episode - offset
-	if local <= 0 || local > offset {
-		return
-	}
 	if i.FullSeason {
-		if len(i.Episodes) > 0 && slices.Max(i.Episodes) <= offset &&
+		if local > 0 && len(i.Episodes) > 0 && slices.Max(i.Episodes) <= offset &&
 			(req.AbsoluteEpisode <= 0 || !slices.Contains(i.Episodes, req.AbsoluteEpisode)) && slices.Contains(i.Episodes, local) {
 			a.fileEpisode = local
 		}
 		return
 	}
-	if episodeMatchesRequest(*i, req) ||
-		(!slices.Contains(i.Episodes, local) && !slices.Contains(i.AbsoluteEpisodes, local)) {
+	if episodeMatchesRequest(*i, req) {
 		return
 	}
-	a.fileEpisode = local
+	// The shared parser calls dash-number releases absolute. A distinctive
+	// later-season name also permits season numbering below that season's
+	// known absolute start, or when there is no absolute count to contradict it.
+	if slices.Contains(i.AbsoluteEpisodes, req.Episode) &&
+		(req.AbsoluteEpisode <= 0 || req.Episode <= req.AbsoluteEpisode-req.Episode) {
+		a.fileEpisode = req.Episode
+		return
+	}
+	// A bare number below the entry's start cannot be its season count.
+	if local > 0 && local <= offset &&
+		(slices.Contains(i.Episodes, local) || slices.Contains(i.AbsoluteEpisodes, local)) {
+		a.fileEpisode = local
+	}
 }
 
 func animeTitleStem(raw string) string {

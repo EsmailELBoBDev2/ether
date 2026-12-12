@@ -1958,6 +1958,7 @@ func (b *builder) identifyObfuscated(ctx context.Context) error {
 	}
 	var set *par2.Set
 	if idx != nil {
+		started := debuggate.Start(ctx, b.e.log)
 		setCh := make(chan *par2.Set, 1)
 		go func() { setCh <- b.rel.loadPar2(ctx, b.prio, b.fo, idx) }()
 		_ = b.parallel(ctx, len(wave), func(ctx context.Context, i int) error {
@@ -1965,6 +1966,7 @@ func (b *builder) identifyObfuscated(ctx context.Context) error {
 			return nil
 		})
 		set = <-setCh
+		b.logBuildPhase("PAR2 and initial volume heads", started, ctx.Err())
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -2169,11 +2171,13 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 		err error
 	}
 	probes := make([]probe, len(unknown))
+	started := debuggate.Start(ctx, b.e.log)
 	_ = b.parallel(ctx, len(unknown), func(ctx context.Context, i int) error {
 		seg, err := b.e.segment(ctx, b.rel, unknown[i], 0, b.prio, b.fo)
 		probes[i] = probe{seg, err}
 		return nil // one dead file must not stop the others
 	})
+	b.logBuildPhase("article checks: volume heads", started, ctx.Err())
 	if ctx.Err() != nil {
 		return nil, nil, ctx.Err()
 	}
@@ -2357,6 +2361,7 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 			}
 		}
 		if canProbeTails && !hasSubjectOrder && len(needTail) > 0 {
+			started := debuggate.Start(ctx, b.e.log)
 			_ = b.parallel(ctx, len(needTail), func(ctx context.Context, k int) error {
 				idx := needTail[k]
 				pf := rars[idx].pf
@@ -2373,6 +2378,7 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 				}
 				return nil
 			})
+			b.logBuildPhase("article checks: volume tails", started, ctx.Err())
 		}
 	}
 	allNumbered := true

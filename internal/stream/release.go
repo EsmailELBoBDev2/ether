@@ -221,8 +221,13 @@ type candidate struct {
 	stereo      bool
 }
 
-func (b *builder) build(ctx context.Context) (*plan, error) {
+func (b *builder) build(ctx context.Context) (_ *plan, err error) {
 	buildStart := debuggate.Start(ctx, b.e.log)
+	if !buildStart.IsZero() {
+		defer func() {
+			b.logBuildPhase("verdict", buildStart, err)
+		}()
+	}
 	menuNavigation := core.DiscNavigation(ctx)
 	// A menu may need PAR2 descriptions to recover authored paths, while an
 	// archive planner independently reads the RAR directory. Start the small
@@ -246,7 +251,10 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 		if debuggate.Enabled(ctx, b.e.log) {
 			b.e.log.Debug("stream: probing obfuscated release", "release_ref", logredact.Fingerprint(b.fo.cacheID), "files", len(b.rel.files), "candidates", len(cands))
 		}
-		if err := b.identifyObfuscated(ctx); err != nil {
+		scanStart := debuggate.Start(ctx, b.e.log)
+		err := b.identifyObfuscated(ctx)
+		b.logBuildPhase("archive identification", scanStart, err)
+		if err != nil {
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return nil, fmt.Errorf("%w: %w", core.ErrSourceLayoutUnknown, err)
 			}
@@ -292,7 +300,11 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 	for i := 0; i < len(cands); i++ {
 		c := cands[i]
 		b.memberISOs = nil
+		scanStart := debuggate.Start(ctx, b.e.log)
 		p, err := b.planFor(ctx, c)
+		if c.kind.IsArchive() {
+			b.logBuildPhase("archive scan", scanStart, err)
+		}
 		if err == nil && !nonVideo && isISOName(p.name) {
 			// A disc image, plain, split or inside an archive: play its
 			// main feature, not the image. Further discs of the release join it.
@@ -371,6 +383,13 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 		}
 	}
 	return nil, firstErr
+}
+
+func (b *builder) logBuildPhase(phase string, started time.Time, err error) {
+	if !started.IsZero() {
+		b.e.log.Debug("stream release validation", "release_ref", logredact.Fingerprint(b.fo.cacheID),
+			"phase", phase, "duration", time.Since(started), "outcome", logredact.ErrorKind(err))
+	}
 }
 
 // candidates lists playable-looking files and archive sets, largest first.

@@ -28,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/kindstream"
 	"github.com/braedonsaunders/ether/internal/libraries"
@@ -5002,6 +5003,10 @@ func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release
 		nzbData, err := fetch(fetchCtx, rel)
 		fetchCancel()
 		fetchTook := time.Since(fetchStart)
+		if debuggate.Enabled(ctx, r.log) {
+			r.log.DebugContext(ctx, "playback release payload fetched", "release_ref", logredact.Fingerprint(rel.ID),
+				"protocol", rel.Protocol, "fetch_ms", fetchTook.Milliseconds(), "bytes", len(nzbData), "outcome", logredact.ErrorKind(err))
+		}
 		if err != nil {
 			now := r.now()
 			if refusal := newznab.ClassifyGrabRefusal(err, now); refusal != nil {

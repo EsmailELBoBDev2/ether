@@ -22,6 +22,7 @@ export type StartupFailureCode =
   | "database_unreachable"
   | "database_rejected"
   | "database_corrupt"
+  | "database_foreign"
   | "migration_failed"
   | "credential_key"
   | "restore_failed"

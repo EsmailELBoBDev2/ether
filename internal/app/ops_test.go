@@ -461,6 +461,8 @@ func TestStartFailureClassification(t *testing.T) {
 		{fmt.Errorf("migration catalog/9: %w", errors.New("no such column")), false, startup.FailMigration},
 		{errors.New("permission denied"), false, startup.FailUnknown},
 		{errors.New("password authentication failed"), true, startup.FailDatabaseRejected},
+		{fmt.Errorf("database: %w", &store.ForeignSchemaError{Applied: []string{"problems/1 by 0.3.35+fork.133"}}), false, startup.FailDatabaseForeign},
+		{&store.ForeignSchemaError{Applied: []string{"safety/8 by 0.3.35+fork.133"}}, true, startup.FailDatabaseForeign},
 	} {
 		if got := openFailure(tc.err, tc.postgres); got != tc.want {
 			t.Errorf("openFailure(%v, %v) = %s, want %s", tc.err, tc.postgres, got, tc.want)

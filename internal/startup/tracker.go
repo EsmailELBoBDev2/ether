@@ -39,6 +39,7 @@ const (
 	FailDatabaseUnreachable = "database_unreachable" // PostgreSQL refused or timed out
 	FailDatabaseRejected    = "database_rejected"    // bad password, missing database, invalid URL
 	FailDatabaseCorrupt     = "database_corrupt"     // SQLite file damaged
+	FailDatabaseForeign     = "database_foreign"     // migrated by a build that is not an official release
 	FailMigration           = "migration_failed"
 	FailCredentialKey       = "credential_key"
 	FailRestore             = "restore_failed" // originals could not be put back

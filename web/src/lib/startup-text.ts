@@ -149,6 +149,13 @@ export function failureText(s: StartupStatus): { title: string; body: string } {
           "Ether's database file can't be read. Restore a backup to get your server running again.",
         ),
       };
+    case "database_foreign":
+      return {
+        title: t("A different build of Ether changed the database"),
+        body: t(
+          "This database was changed by a build of Ether that isn't an official release, so this version can't update it safely. Restore the copy from before that build, or a backup taken before you ran it.",
+        ),
+      };
     case "migration_failed":
       return {
         title: t("The database couldn't be updated"),

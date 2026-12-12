@@ -46,6 +46,8 @@ func failureOf(err error, standalone bool) startup.Failure {
 // openFailure classifies a database that would not open.
 func openFailure(err error, postgres bool) string {
 	switch {
+	case store.IsForeignSchema(err):
+		return startup.FailDatabaseForeign
 	case postgres && store.IsUnavailable(err):
 		return startup.FailDatabaseUnreachable
 	case postgres && !isMigrationError(err):

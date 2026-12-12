@@ -80,6 +80,8 @@ func migratedImage(ctx context.Context, progress func(Progress)) ([]byte, error)
 // ctx, in order. Tests that add or swap migrations change it.
 func sqliteRegistryKey(ctx context.Context) [sha256.Size]byte {
 	h := sha256.New()
+	// The image records the build that applied each migration.
+	fmt.Fprintf(h, "%s\x00", buildVersion())
 	for _, m := range pendingFor(ctx) {
 		var apply uintptr
 		if m.sqliteApply != nil {

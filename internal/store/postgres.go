@@ -151,6 +151,13 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 	if _, err := tx.ExecContext(ctx, TranslateDDL(createMigrationsTable)); err != nil {
 		return err
 	}
+	if err := ensureMigrationColumns(ctx, tx, Postgres); err != nil {
+		return err
+	}
+	if err := checkForeignSchema(ctx, tx, Postgres, ""); err != nil {
+		return err
+	}
+	build := buildVersion()
 	applied := map[string]bool{}
 	rows, err := tx.QueryContext(ctx, `SELECT component, version FROM schema_migrations`)
 	if err != nil {
@@ -218,7 +225,8 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 		} else if _, err := tx.ExecContext(ctx, m.sqlFor(Postgres)); err != nil {
 			return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component, version) VALUES (?, ?)`, m.component, m.version); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component, version, fingerprint, build) VALUES (?, ?, ?, ?)`,
+			m.component, m.version, m.fingerprint(Postgres), build); err != nil {
 			return err
 		}
 		applied[key] = true

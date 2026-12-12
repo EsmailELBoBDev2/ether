@@ -393,6 +393,17 @@ func openSQLiteWithLog(ctx context.Context, path string, log *slog.Logger, files
 		}
 	}
 	if path != ":memory:" {
+		// Nothing is copied or changed for a schema another build wrote.
+		if err := checkForeignSchema(ctx, db, SQLite, path); err != nil {
+			db.Close()
+			return nil, err
+		}
+		build := buildVersion()
+		if snap, err := snapshotBeforeBuild(ctx, db, path, build, registered(), files, progress); err != nil {
+			log.Warn("store: could not keep a copy of the database from before this build", "build", build, "err", err)
+		} else if snap != "" {
+			log.Info("store: this build is not an official release; the database as it was before it is kept until you remove it", "build", build, "path", snap)
+		}
 		ok, err := snapshotBeforeMigrate(ctx, db, path, registered(), files, progress)
 		if err != nil {
 			// Best effort: a full disk or read-only directory must not stop
@@ -549,7 +560,8 @@ func pendingFor(ctx context.Context) []migration {
 }
 
 const createMigrationsTable = `CREATE TABLE IF NOT EXISTS schema_migrations (
-		component TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY (component, version))`
+		component TEXT NOT NULL, version INTEGER NOT NULL, fingerprint TEXT NOT NULL DEFAULT '', build TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (component, version))`
 
 // Migrate applies every registered migration db has not yet recorded.
 func Migrate(ctx context.Context, db *sql.DB) error {
@@ -577,6 +589,13 @@ func migrateSQLiteWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, pro
 	if _, err := db.ExecContext(ctx, createMigrationsTable); err != nil {
 		return err
 	}
+	if err := ensureMigrationColumns(ctx, db, SQLite); err != nil {
+		return err
+	}
+	if err := checkForeignSchema(ctx, db, SQLite, ""); err != nil {
+		return err
+	}
+	build := buildVersion()
 	applied := func(m migration) (bool, error) {
 		var n int
 		err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE component=? AND version=?`,
@@ -626,8 +645,8 @@ func migrateSQLiteWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, pro
 			tx.Rollback()
 			return fmt.Errorf("migration %s/%d: %w", m.component, m.version, applyErr)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component, version) VALUES (?, ?)`,
-			m.component, m.version); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component, version, fingerprint, build) VALUES (?, ?, ?, ?)`,
+			m.component, m.version, m.fingerprint(SQLite), build); err != nil {
 			tx.Rollback()
 			return err
 		}

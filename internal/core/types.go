@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -627,10 +626,15 @@ type User struct {
 // SupportsImageSubtitleWindow checks the Vela client's bitmap declaration.
 func (c ClientCaps) SupportsImageSubtitleWindow(track StreamInfo) bool {
 	format := ImageSubtitleWindowFormat(track.Codec)
-	return c.Protocol == "vela" && !track.External && format != "" &&
-		slices.ContainsFunc(c.SubtitleCodecs, func(codec string) bool {
-			return ImageSubtitleWindowFormat(codec) == format
-		})
+	if c.Protocol != "vela" || track.External || format == "" || c.Profiles == nil {
+		return false
+	}
+	for _, p := range c.Profiles.Subtitles {
+		if strings.EqualFold(p.Method, "external") && ImageSubtitleWindowFormat(p.Format) == format {
+			return true
+		}
+	}
+	return false
 }
 
 type ClientCaps struct {

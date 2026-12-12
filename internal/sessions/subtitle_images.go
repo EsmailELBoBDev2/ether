@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 )
 
 type imageSubtitleExtractor interface {
-	ImageSubtitleWindow(context.Context, string, core.StreamInfo, time.Duration, time.Duration, func(context.Context) (string, func() bool, error)) ([]byte, error)
+	ImageSubtitleWindow(context.Context, string, core.StreamInfo, time.Duration, time.Duration, time.Duration, func(context.Context) (string, func() bool, error)) ([]byte, error)
 }
 
 type imageSubtitleInput interface {
@@ -47,25 +48,27 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 	}
 	const window = transcode.ImageSubtitleWindowDuration
 	duration := max(0, ps.Info.Duration-ps.SegmentStart)
-	// A projected combined title can already carry an episode length.
-	if ps.SegmentStart > 0 {
-		duration = ps.Info.Duration
-	}
 	base := imageSubtitleURL(s, ps, track, format)
 	if !r.URL.Query().Has("window") {
 		width, height := track.Width, track.Height
+		canvasSource := "subtitle"
 		if video := ps.Info.Video(); video != nil && (width == 0 || height == 0) {
 			width, height = video.Width, video.Height
+			canvasSource = "video"
 		}
 		extension, mime := "sup", "application/octet-stream"
 		if format == "vobsub" {
 			extension, mime = "mks", "video/x-matroska"
 		}
+		var count int64
+		if duration > 0 {
+			count = int64((duration-1)/window) + 1
+		}
 		imageSubtitleJSON(w, r, http.StatusOK, map[string]any{
 			"format": format, "trackId": strconv.Itoa(track.Index), "language": track.Language,
 			"forced": track.Forced, "default": track.Default, "width": width, "height": height,
-			"windowDurationMs": window.Milliseconds(), "durationMs": duration.Milliseconds(),
-			"windowCount":       (duration.Nanoseconds() + window.Nanoseconds() - 1) / window.Nanoseconds(),
+			"canvasSource": canvasSource, "windowDurationMs": window.Milliseconds(), "durationMs": duration.Milliseconds(),
+			"windowCount":       count,
 			"windowUrlTemplate": base + "&window={window}", "extension": extension, "contentType": mime,
 			"timestampOffsetMs": -ps.SegmentStart.Milliseconds(),
 		})
@@ -73,12 +76,12 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 	}
 	index, err := strconv.ParseInt(r.URL.Query().Get("window"), 10, 32)
 	if err != nil || index < 0 || index > int64((1<<63-1)/window)-1 {
-		imageSubtitleJSON(w, r, http.StatusBadRequest, map[string]any{"status": "error", "message": "Invalid subtitle window."})
+		imageSubtitleJSON(w, r, http.StatusBadRequest, map[string]any{"status": "error", "code": "invalid_subtitle_window", "message": "Invalid subtitle window."})
 		return
 	}
 	start := time.Duration(index) * window
 	if duration > 0 && start >= duration || ps.SegmentStart < 0 || start > time.Duration(1<<63-1)-window-ps.SegmentStart {
-		imageSubtitleJSON(w, r, http.StatusBadRequest, map[string]any{"status": "error", "message": "Invalid subtitle window."})
+		imageSubtitleJSON(w, r, http.StatusBadRequest, map[string]any{"status": "error", "code": "invalid_subtitle_window", "message": "Invalid subtitle window."})
 		return
 	}
 	if r.Method == http.MethodHead {
@@ -93,7 +96,12 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 	if duration > 0 {
 		sourceEnd = min(sourceEnd, ps.SourcePosition(duration))
 	}
-	raw, err := b.deps.Transcoder.(imageSubtitleExtractor).ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd,
+	var origin time.Duration
+	if ps.Info.FormatStartTime != nil {
+		origin = *ps.Info.FormatStartTime
+	}
+	ctx = b.subtitleContext(ctx, s.playID)
+	raw, err := b.deps.Transcoder.(imageSubtitleExtractor).ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, origin,
 		func(ctx context.Context) (string, func() bool, error) {
 			return b.deps.Playback.(imageSubtitleInput).ImageSubtitleInput(ctx, input)
 		})
@@ -102,12 +110,23 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 		http.NotFound(w, r)
 		return
 	}
+	if err == nil {
+		// Sparse PGS can leave a composition visible for longer than the
+		// preroll. Link back until the client reaches an epoch reset or the
+		// first window. Link forward to the window that can carry its clear.
+		if index > 0 && (format != "pgs" || !pgsWindowResets(raw, sourceStart)) {
+			w.Header().Add("Link", fmt.Sprintf("<%s&window=%d>; rel=prev", base, index-1))
+		}
+		if duration == 0 || start+window < duration {
+			w.Header().Add("Link", fmt.Sprintf("<%s&window=%d>; rel=next", base, index+1))
+		}
+	}
 	switch {
 	case errors.Is(err, transcode.ErrImageSubtitlePending):
 		w.Header().Set("Retry-After", "1")
 		imageSubtitleJSON(w, r, http.StatusAccepted, map[string]any{"status": "pending", "window": index})
 	case err != nil:
-		imageSubtitleJSON(w, r, http.StatusBadGateway, map[string]any{"status": "error", "window": index, "message": "This subtitle window could not be loaded."})
+		imageSubtitleJSON(w, r, http.StatusBadGateway, map[string]any{"status": "error", "code": "subtitle_window_unavailable", "window": index, "message": "This subtitle window could not be loaded."})
 	case len(raw) == 0:
 		imageSubtitleJSON(w, r, http.StatusOK, map[string]any{"status": "empty", "window": index})
 	default:
@@ -119,6 +138,25 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 		_, _ = w.Write(raw)
 	}
+}
+
+// A PGS epoch start resets the decoder's object and palette state. A normal
+// composition (including a clear) does not prove that the window is standalone.
+func pgsWindowResets(raw []byte, start time.Duration) bool {
+	for len(raw) >= 13 && raw[0] == 'P' && raw[1] == 'G' {
+		size := int(binary.BigEndian.Uint16(raw[11:13]))
+		if len(raw) < 13+size {
+			break
+		}
+		pts := int64(binary.BigEndian.Uint32(raw[2:6]))
+		// SUP stores a wrapping 32-bit 90 kHz clock.
+		ticks := int64(start/time.Second)*90000 + int64(start%time.Second)*90000/int64(time.Second)
+		if raw[10] == 0x16 && size >= 8 && raw[20]&0x80 != 0 && int32(uint32(ticks)-uint32(pts)) >= 0 {
+			return true
+		}
+		raw = raw[13+size:]
+	}
+	return false
 }
 
 func imageSubtitleJSON(w http.ResponseWriter, r *http.Request, status int, body map[string]any) {

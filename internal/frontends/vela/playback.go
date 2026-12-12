@@ -1106,11 +1106,11 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 				delivery := subtitleDelivery(s.plan, track)
 				localSubtitle = delivery["kind"] == "embedded"
 				externalImage = delivery["kind"] == "external" && (delivery["format"] == "pgs" || delivery["format"] == "vobsub")
-				if b.BurnImageSubtitles && (!s.canBurn || (!externalImage && delivery["kind"] != "burn-in" && !localSubtitle)) {
+				if b.BurnImageSubtitles && (!s.canBurn || (!externalImage && delivery["kind"] != "burn-in")) {
 					problem(w, 400, "request", "invalid_subtitle_track")
 					return
 				}
-				burnImage = b.BurnImageSubtitles || (!externalImage && delivery["kind"] == "burn-in" && delivery["canRenderExternally"] != true)
+				burnImage = b.BurnImageSubtitles || (!externalImage && delivery["canRenderExternally"] != true)
 				if b.BurnImageSubtitles {
 					localSubtitle, externalImage = false, false
 				}

@@ -797,8 +797,7 @@ func NormalizeCodec(c string) string {
 	return c
 }
 
-// IsImageSubtitle reports whether a subtitle codec is bitmap-based and so
-// must be burned in to be shown in HLS.
+// IsImageSubtitle reports whether a subtitle codec is bitmap-based.
 func IsImageSubtitle(codec string) bool {
 	switch codec {
 	case "pgs", "vobsub", "dvbsub", "xsub", "hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle":

@@ -1107,7 +1107,7 @@ func validateContributes(m Manifest, add func(string, string)) {
 }
 
 var knownSlots = map[string]bool{
-	"page": true, "title.panel": true, "viewer.tab": true,
+	"page": true, "title.panel": true, "title.detail": true, "viewer.tab": true,
 	"dashboard.panel": true, "actionMenu.title": true,
 	"actionMenu.viewer": true, "actionMenu.collection": true,
 	"actionMenu.release": true, "command": true,

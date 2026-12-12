@@ -637,7 +637,7 @@ type PageMeta struct {
 
 // SlotMeta is one contributed console slot.
 type SlotMeta struct {
-	Slot   string `json:"slot"` // title.panel|viewer.tab|dashboard.panel|actionMenu.*
+	Slot   string `json:"slot"` // title.panel|title.detail|viewer.tab|dashboard.panel|actionMenu.*
 	Key    string `json:"key"`
 	Label  string `json:"label"`
 	Route  string `json:"route,omitempty"`

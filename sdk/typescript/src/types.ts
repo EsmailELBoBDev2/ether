@@ -441,6 +441,7 @@ export interface PageMeta {
 export type SlotKind =
   | "page"
   | "title.panel"
+  | "title.detail"
   | "viewer.tab"
   | "dashboard.panel"
   | "actionMenu.title"

@@ -179,11 +179,6 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		probedRelease = resumedRel.ID
 	}
 	probed := !slotInfo.Estimated && slotInfo.HasPlayableMedia()
-	// Android can keep the first detail response even after a version-menu
-	// notification. Give its picker a bitrate for each configured option
-	// while keeping the cold slot's other file facts empty.
-	androidDetail := streams && !batchDetail && ps == nil && pr.versionItemKey == t.Key && plexAndroidClient(pr)
-	estimator, _ := s.svc().variants.(frontend.ReleaseMediaEstimator)
 	for _, v := range versions {
 		id := s.variantMediaID(t, v, ids)
 		claimed := v.Info
@@ -228,21 +223,15 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// Plex apps choose a Media on their own for the main Play action, by
 		// its file facts, and send it exactly like a Watch Version pick.
 		// Listed release choices and versions that cannot start now get the
-		// cold-slot shape until admission on other clients. HTML TV apps
+		// cold-slot shape until admission on other clients, with display
+		// resolution and bitrate supplied separately. HTML TV apps
 		// need the facts to build MediaVersion. Plex Web also hides
 		// unverified alternatives, and Apple TV hides above-ceiling offers.
 		coldWebOffer := plexWeb && (v.Info.Estimated || !v.Info.HasPlayableMedia())
 		manualOffer := !v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, v.Info)))
-		pickerBitrate := 0
-		if androidDetail && !v.Auto && strings.HasPrefix(v.ID, frontend.VersionSelectorPrefix) {
-			pickerBitrate = v.Info.BitrateKbps
-			if pickerBitrate <= 0 && estimator != nil {
-				pickerBitrate = estimator.EstimateReleaseMedia(t, v.Release, nil).BitrateKbps
-			}
-		}
 		if manualOffer {
-			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration}
+			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.DisplayBitrateKbps(t.Runtime)}
 		} else if htmlTV {
 			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info)
 		}
@@ -257,9 +246,6 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if m.VideoResolution == "" {
 				m.VideoResolution = videoResolution(0, v.Release.Info.Height)
 			}
-		}
-		if m.Bitrate <= 0 {
-			m.Bitrate = pickerBitrate
 		}
 		if !streams && v.Info.Estimated {
 			// A list row: a picked release reports what its name and size

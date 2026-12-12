@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"strings"
+	"time"
 )
 
 // VersionAvailability classifies how quickly a version can start playback
@@ -71,6 +72,33 @@ type ReleaseVariant struct {
 	Info MediaInfo `json:"info"`
 	// PreferredAudioStream is the viewer's selected stream index for these facts.
 	PreferredAudioStream *int `json:"-"`
+}
+
+// DisplayBitrateKbps uses the known rate first, then estimates it from the
+// bytes and runtime of a single version. Zero means the rate is unknown.
+func (v ReleaseVariant) DisplayBitrateKbps(runtime time.Duration) int {
+	if v.Info.BitrateKbps > 0 {
+		return v.Info.BitrateKbps
+	}
+	duration := v.Info.Duration
+	if duration <= 0 || v.Info.DurationEstimated {
+		duration = runtime
+	}
+	if duration <= 0 {
+		return 0
+	}
+	size := v.Info.FileSize
+	if size <= 0 && !v.Info.Estimated {
+		size = v.Info.Size
+	}
+	if size <= 0 && !v.Release.Info.FullSeason && len(v.Release.Info.Episodes) <= 1 &&
+		v.Release.KnownFileCount() <= 1 && (v.Release.Target == nil || v.Release.Target.PackID == "") {
+		size = v.Release.Size
+	}
+	if size <= 0 {
+		return 0
+	}
+	return max(1, int(float64(size)*8/duration.Seconds()/1000))
 }
 
 // MaxVariants caps both version-menu modes, including Auto. The resolver

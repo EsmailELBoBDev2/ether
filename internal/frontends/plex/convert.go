@@ -1199,7 +1199,7 @@ func buildMedia(t *frontend.Title, info frontend.MediaInfo, stamp int64) model.M
 	m := model.Media{
 		ID:        id,
 		Duration:  dur,
-		Bitrate:   info.BitrateKbps,
+		Bitrate:   max(0, info.BitrateKbps),
 		Container: container,
 	}
 	// PMS only reports the MP4 atoms for MP4/MOV files (an int on Media,

@@ -276,12 +276,12 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		// Plex apps choose a Media by its file facts and ignore selected,
 		// and an automatic choice arrives exactly like a Play Version pick.
 		// Listed release choices and versions that cannot start now keep
-		// their labels but publish no file facts, so the app's own choice
-		// stays on Auto while a viewer can still pick them.
+		// their picker label and rate. Withhold dimensions and codecs so the
+		// app's own choice stays on Auto while a viewer can still pick them.
 		if htmlTV {
 			variant.Info = s.tvVersionInfo(ctx, t, caps, variant.Info)
 		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
-			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration}
+			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.DisplayBitrateKbps(t.Runtime)}
 		}
 		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids))
 		m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
@@ -388,6 +388,7 @@ func variantInfoForClient(info frontend.MediaInfo, caps frontend.ClientCaps) fro
 
 // buildMediaVariant attaches the issued Part ID and the label for Play Version.
 func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id int64) model.Media {
+	v.Info.BitrateKbps = v.DisplayBitrateKbps(t.Runtime)
 	m := buildMedia(t, v.Info, stamp)
 	if id != int64(t.Key) {
 		m.ID = id

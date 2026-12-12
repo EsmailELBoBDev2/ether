@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/textclip"
 	"log/slog"
@@ -139,6 +140,12 @@ var perfTestRequest func(context.Context, *http.Request)
 
 type perfRequestTag struct{}
 
+type catalogueOutcomeKey struct{}
+
+type catalogueOutcome struct {
+	reason string
+}
+
 // wrap measures next as surface. Without a trace file or a recording span
 // the response writer is passed through untouched.
 func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
@@ -170,7 +177,12 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			ctx = reqmemo.With(ctx)
 		}
 		start := time.Now()
-		var recorder middleware.WrapResponseWriter
+		var outcome catalogueOutcome
+		if catalogueDeadlineRoute(surface, r) {
+			ctx = context.WithValue(ctx, catalogueOutcomeKey{}, &outcome)
+		}
+		recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		w = recorder
 		p.mu.Lock()
 		tracing := p.encoder != nil
 		settleTrace := p.settleTrace
@@ -179,10 +191,6 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		var details perftrace.Request
 		if tracing {
 			ctx = perftrace.WithRequest(ctx, &details)
-		}
-		if tracing || observed {
-			recorder = middleware.NewWrapResponseWriter(w, r.ProtoMajor)
-			w = recorder
 		}
 		var before runtime.MemStats
 		if tracing && p.alloc && r.Header.Get(PerfTagHeader) != "" {
@@ -202,6 +210,18 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 		elapsed := time.Since(start)
+		status := responseStatus(recorder)
+		reason := outcome.reason
+		if status == http.StatusServiceUnavailable && reason == "" {
+			switch {
+			case errors.Is(ctx.Err(), context.Canceled):
+				reason = "request_canceled"
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				reason = "request_deadline"
+			default:
+				reason = "handler_unavailable"
+			}
+		}
 		if observed {
 			finishServerSpan(ctx, span, surface, method, r, responseStatus(recorder), stats, elapsed)
 		}
@@ -227,7 +247,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 					AllocBytes: after.TotalAlloc - before.TotalAlloc, Allocs: after.Mallocs - before.Mallocs,
 				})
 			}
-			p.budget(surface, r, contentType, elapsed, stats)
+			p.budget(surface, r, contentType, elapsed, stats, status, reason)
 		}
 		if deferred {
 			// The sequential gate joins this trace before
@@ -374,8 +394,8 @@ func (p *perfObserver) writeTrace(rec PerfTraceRecord) {
 	}
 }
 
-// budget logs a request over budget, at most once a minute per route shape.
-func (p *perfObserver) budget(surface string, r *http.Request, contentType string, elapsed time.Duration, stats *store.QueryStats) {
+// budget logs every 503 and rate-limits ordinary budget warnings by route.
+func (p *perfObserver) budget(surface string, r *http.Request, contentType string, elapsed time.Duration, stats *store.QueryStats, status int, reason string) {
 	streaming := streamingResponse(contentType, r)
 	dbBudgetWindows := 1.0
 	if streaming {
@@ -385,23 +405,29 @@ func (p *perfObserver) budget(surface string, r *http.Request, contentType strin
 	slowDB := float64(stats.DBTime()) > dbBudgetWindows*float64(perfSlowDBTime) ||
 		float64(stats.Queries()) > dbBudgetWindows*perfChattyQueries
 	slowWall := elapsed > perfSlowRequest && !streaming
-	if !slowDB && !slowWall {
+	failed := status == http.StatusServiceUnavailable
+	if !failed && !slowDB && !slowWall {
 		return
 	}
-	shape := surface + " " + r.Method + " " + routeShape(r.URL.Path)
-	now := time.Now()
-	p.mu.Lock()
-	if last, ok := p.lastWarn[shape]; ok && now.Sub(last) < perfWarnInterval {
+	if !failed {
+		shape := surface + " " + r.Method + " " + routeShape(r.URL.Path)
+		now := time.Now()
+		p.mu.Lock()
+		if last, ok := p.lastWarn[shape]; ok && now.Sub(last) < perfWarnInterval {
+			p.mu.Unlock()
+			return
+		}
+		if len(p.lastWarn) > 1024 {
+			clear(p.lastWarn)
+		}
+		p.lastWarn[shape] = now
 		p.mu.Unlock()
-		return
 	}
-	if len(p.lastWarn) > 1024 {
-		clear(p.lastWarn)
-	}
-	p.lastWarn[shape] = now
-	p.mu.Unlock()
 	attrs := []any{"surface", surface, "method", r.Method, "route", routeShape(r.URL.Path), "duration", elapsed.Round(time.Millisecond),
 		"queries", stats.Queries(), "writes", stats.Writes(), "rows", stats.Rows(), "db_time", stats.DBTime().Round(time.Millisecond), "lock_wait", stats.LockWait().Round(time.Millisecond)}
+	if failed {
+		attrs = append(attrs, "status", status, "reason", reason)
+	}
 	if q := diagnostics.SafeQuery(r.URL.Query()); q != "" {
 		attrs = append(attrs, "query", q)
 	}
@@ -411,7 +437,11 @@ func (p *perfObserver) budget(surface string, r *http.Request, contentType strin
 		}
 		attrs = append(attrs, "top"+string(rune('1'+i)), summarizeStatement(st))
 	}
-	p.log.Warn("request over performance budget", attrs...)
+	if failed {
+		p.log.Warn("request unavailable", attrs...)
+	} else {
+		p.log.Warn("request over performance budget", attrs...)
+	}
 }
 
 // streamingResponse reports media, event and socket responses whose

@@ -584,19 +584,6 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	protocol := string(s.public.Protocol)
 	request.TextSubtitleStreams = textSubtitleStreams(protocol, s.caps, ps.Info)
-	if proto == core.ProtocolHLS {
-		for _, index := range hlsStreamTextTracks(protocol, s.caps, ps.Info) {
-			if !slices.Contains(request.TextSubtitleStreams, index) {
-				request.TextSubtitleStreams = append(request.TextSubtitleStreams, index)
-			}
-		}
-	}
-	if len(request.TextSubtitleStreams) > 0 {
-		request.TextSubtitleSource = sourceRevision(ps)
-		if request.TextSubtitleSource == "" && proto == core.ProtocolHLS && (protocol == "jellyfin" || protocol == "emby") {
-			request.TextSubtitleSource = "session-" + id + "-" + ps.ID
-		}
-	}
 	// The encoder registry has a gap between stopping an HLS producer and
 	// installing its replacement. Requests from the outgoing playlist can
 	// arrive during this gap, even though the public media grant stays valid.
@@ -620,6 +607,22 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	} else {
 		if remote := b.deps.DistributedHLS; remote != nil && remote.Allocated(id) {
 			return "", core.ErrNotAvailable
+		}
+		// The distributed and native RTX encoders do not expose the text
+		// output. Keep their existing delivery and attach the additional
+		// renditions to sessions that use the shared FFmpeg demuxer.
+		if proto == core.ProtocolHLS && request.Decision.Enhancement.State != "selected" {
+			for _, index := range hlsStreamTextTracks(protocol, s.caps, ps.Info) {
+				if !slices.Contains(request.TextSubtitleStreams, index) {
+					request.TextSubtitleStreams = append(request.TextSubtitleStreams, index)
+				}
+			}
+		}
+		if len(request.TextSubtitleStreams) > 0 {
+			request.TextSubtitleSource = sourceRevision(ps)
+			if request.TextSubtitleSource == "" && proto == core.ProtocolHLS && (protocol == "jellyfin" || protocol == "emby") {
+				request.TextSubtitleSource = "session-" + id + "-" + ps.ID
+			}
 		}
 		var leaseErr error
 		lease, leaseErr = b.mintEncoderInput(ctx, s.playID)

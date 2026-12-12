@@ -11,3 +11,5 @@
 - When a title's search finishes, version entries it could not fill are removed from the menu on Plex, Jellyfin, Emby and Vela, and Plex pages refresh when that happens.
 - The H.264 fallback also steps down to 1080p, then 720p, for a device that can't show the picture, and Ether remembers the size that worked; Jellyfin only counts a Play as watched once the position actually moves.
 - Plex search reads local subtitle files for all shown versions in one query instead of one per episode.
+- History counts viewing time only after the picture shows and while the position moves, so a Play that never started or kept stalling no longer shows minutes watched; older rows for Plays that never started are corrected.
+- On PostgreSQL, availability checks run again instead of failing on every title (Refs #1422).

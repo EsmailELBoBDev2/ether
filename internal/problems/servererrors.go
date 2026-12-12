@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
-	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,24 +24,6 @@ const (
 	// maxErrorScan bounds the records read per scan (the newest win).
 	maxErrorScan = 500
 )
-
-var (
-	reQuoted = regexp.MustCompile(`"[^"]*"|'[^']*'|“[^”]*”`)
-	reNumber = regexp.MustCompile(`\d+`)
-	reSpaces = regexp.MustCompile(`\s+`)
-)
-
-// errorFingerprint folds the parts of a message that change between
-// repeats (numbers, ids, quoted values, links, addresses) so repeats group.
-func errorFingerprint(msg string) string {
-	s := strings.ToLower(msg)
-	s = reURL.ReplaceAllString(s, "~")
-	s = reQuoted.ReplaceAllString(s, "~")
-	s = reIPv4.ReplaceAllString(s, "~")
-	s = reOpaque.ReplaceAllString(s, "~")
-	s = reNumber.ReplaceAllString(s, "#")
-	return strings.TrimSpace(reSpaces.ReplaceAllString(s, " "))
-}
 
 // playAttrs mark a record about one Play; the playback detectors cover
 // those.
@@ -64,71 +46,83 @@ func serverErrorLine(l LogLine) bool {
 	return true
 }
 
-type errorGroup struct {
-	area, msg, err string
-	first, last    time.Time
-	lines          int
-	count          int
-	open           bool
-}
-
-// scanServerErrors reads the error records logged after since, groups
-// them by area and fingerprint, and reports the groups that repeated
-// enough. It returns the time of the newest record read.
+// scanServerErrors reads a bounded window and reports each group with a
+// fresh repeat. The preceding lines establish the threshold across scans.
 func (s *Service) scanServerErrors(ctx context.Context, since time.Time) time.Time {
 	if s.opts.Logs == nil {
 		return since
 	}
-	lines := s.opts.Logs(since, s.now(), maxErrorScan, func(l LogLine) bool {
-		return l.At.After(since) && serverErrorLine(l)
-	})
-	groups := map[string]*errorGroup{}
+	now := s.now()
+	lines := s.opts.Logs(now.Add(-ServerErrorWindow), now, maxErrorScan, serverErrorLine)
+	slices.SortStableFunc(lines, func(a, b LogLine) int { return a.At.Compare(b.At) })
+
+	type group struct {
+		area  string
+		lines []LogLine
+	}
+	groups := map[string]*group{}
 	var order []string
+	newest := since
 	for _, l := range lines {
-		if l.At.After(since) {
-			since = l.At
+		if l.At.After(newest) {
+			newest = l.At
 		}
-		area := strings.ToLower(cmp.Or(strings.TrimSpace(l.Attrs["component"]), "server"))
-		id := serverErrorID(area, errorFingerprint(l.Msg))
+		area := strings.ToLower(cmp.Or(l.Attrs["component"], l.Attrs["frontend"], "server"))
+		id := serverErrorID(area, l.Msg, serverErrorDetail(l))
 		g := groups[id]
 		if g == nil {
-			g = &errorGroup{area: area, first: l.At}
+			g = &group{area: area}
 			groups[id] = g
 			order = append(order, id)
 		}
-		g.msg, g.err, g.last = l.Msg, cmp.Or(l.Attrs["err"], l.Attrs["error"]), l.At
-		g.lines++
-		if n, ok := s.countTowards(key(TypeServerError, id), l.At, ServerErrorRepeats, ServerErrorWindow); ok {
-			g.open, g.count = true, n
-		}
+		g.lines = append(g.lines, l)
 	}
 	for _, id := range order {
-		if g := groups[id]; g.open {
-			s.reportServerError(ctx, id, g)
+		if ctx.Err() != nil {
+			return since
 		}
+		g := groups[id]
+		if len(g.lines) < ServerErrorRepeats {
+			continue
+		}
+		fresh := len(g.lines)
+		for i, l := range g.lines {
+			if l.At.After(since) {
+				fresh = i
+				break
+			}
+		}
+		if fresh == len(g.lines) {
+			continue
+		}
+		// When a group first crosses the threshold, save the earlier
+		// repeats as evidence too. Later scans save only new lines.
+		start := fresh
+		if fresh < ServerErrorRepeats {
+			start = 0
+		}
+		s.reportServerError(ctx, id, g.area, g.lines[max(start, len(g.lines)-MaxLogLinesPerStep):], len(g.lines), len(g.lines)-fresh)
 	}
-	return since
+	return newest
 }
 
-func serverErrorID(area, fingerprint string) string {
+func serverErrorDetail(l LogLine) string {
+	return cmp.Or(l.Attrs["err"], l.Attrs["error"])
+}
+
+func serverErrorID(area, message, detail string) string {
 	h := fnv.New64a()
-	_, _ = h.Write([]byte(fingerprint))
-	return fmt.Sprintf("log:%s:%016x", clip(area, 60), h.Sum64())
+	_, _ = fmt.Fprintf(h, "%q %q %q", area, message, detail)
+	return fmt.Sprintf("log:%016x", h.Sum64())
 }
 
-func (s *Service) reportServerError(ctx context.Context, id string, g *errorGroup) {
-	msg := clip(logredact.String(g.msg), 300)
-	detail := map[string]string{"message": msg}
-	if g.err != "" {
-		detail["error"] = g.err
-	}
-	text := "Ether logged this error again: " + msg
-	if g.lines > 1 {
-		text = fmt.Sprintf("Ether logged this error %d more times: %s", g.lines, msg)
-	}
+func (s *Service) reportServerError(ctx context.Context, id, area string, lines []LogLine, count, tally int) {
+	last := lines[len(lines)-1]
+	msg := clip(logredact.String(last.Msg), 300)
+	detail := map[string]string{"message": msg, "error": cmp.Or(serverErrorDetail(last), msg)}
 	s.Report(ctx, Occurrence{
-		Type: TypeServerError, Subject: Subject{Kind: "log", ID: id, Name: componentName(g.area)}, At: g.last,
-		Text: text, Detail: detail, Facts: map[string]string{"message": msg}, Count: g.count, Tally: g.lines,
-		Correlate: []string{g.msg},
+		Type: TypeServerError, Subject: Subject{Kind: "log", ID: id, Name: componentName(area)}, At: last.At,
+		Text: "Ether logged this error again", Detail: detail, Facts: map[string]string{"message": msg},
+		Count: count, Tally: tally, logLines: lines,
 	})
 }

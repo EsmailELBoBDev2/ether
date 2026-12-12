@@ -32,6 +32,7 @@ type Occurrence struct {
 	// attemptID identifies a single Play even when several requests fail.
 	attemptID string
 	prior     *Occurrence
+	logLines  []LogLine
 	// Correlate are values (session id, indexer name, title key) whose log
 	// lines belong to this occurrence.
 	Correlate []string

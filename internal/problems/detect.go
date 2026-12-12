@@ -73,7 +73,13 @@ func (s *Service) Close() {
 func (s *Service) housekeeping(ctx context.Context) {
 	s.loadMutes(ctx)
 	var marker *runMarker
-	var snapshots <-chan time.Time
+	var snapshots, errorScans <-chan time.Time
+	var lastErrorScan time.Time
+	if s.opts.Logs != nil {
+		poll := time.NewTicker(time.Minute)
+		defer poll.Stop()
+		errorScans = poll.C
+	}
 	if s.opts.RunMarker != "" {
 		marker = s.startRunMarker(ctx)
 		poll := time.NewTicker(10 * time.Second)
@@ -97,6 +103,8 @@ func (s *Service) housekeeping(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
+			case <-errorScans:
+				lastErrorScan = s.scanServerErrors(ctx, lastErrorScan)
 			case <-snapshots:
 				s.saveRunMarker(marker)
 			case <-tick.C:
@@ -252,7 +260,9 @@ func (s *Service) Report(ctx context.Context, o Occurrence) {
 	if r == nil {
 		return // This Play already has an occurrence.
 	}
-	s.queueSnapshot(snapshotJob{problemID: r.ID, seq: seq, at: o.At, correlate: o.Correlate})
+	if len(o.logLines) == 0 {
+		s.queueSnapshot(snapshotJob{problemID: r.ID, seq: seq, at: o.At, correlate: o.Correlate})
+	}
 	s.captureMore(r, o)
 	s.refreshBadge(ctx)
 	s.changed()
@@ -313,11 +323,11 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 	case r.Status != StatusOpen:
 		reopened = true
 		r.Status, r.ResolvedAt, r.ResolvedBy = StatusOpen, time.Time{}, ""
-		r.Occurrences += 1
+		r.Occurrences += max(1, o.Tally)
 		r.CameBack++
 		steps = append(steps, TimelineEntry{At: o.At, Kind: KindEvent, Text: "It happened again, so Ether reopened this problem"})
 	default:
-		r.Occurrences += 1
+		r.Occurrences += max(1, o.Tally)
 	}
 	if o.At.After(r.LastSeen) {
 		r.LastSeen = o.At
@@ -360,6 +370,11 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 	for _, play := range o.interrupted {
 		scopes = addPlayAffected(r, Occurrence{Title: play.Title, Viewer: play.Viewer, Device: play.Device, Play: true}, scopes)
 	}
+	var logs []LogLine
+	for _, line := range o.logLines[:min(len(o.logLines), max(0, MaxLogLines-r.LogLines))] {
+		logs = append(logs, scrubLine(line))
+	}
+	r.LogLines += len(logs)
 	r.Headline = clip(problemHeadline(r).english, 300)
 	if opened {
 		if err := s.insert(ctx, tx, r); err != nil {
@@ -382,7 +397,7 @@ func (s *Service) record(ctx context.Context, o Occurrence) (opened, reopened bo
 	if o.Count > 1 && opened {
 		text = fmt.Sprintf("%s (%d times in a short while)", text, o.Count)
 	}
-	seq, err = s.addStep(ctx, tx, r.ID, TimelineEntry{At: o.At, Kind: KindOccurrence, Text: text, Detail: scrubDetail(o.Detail)})
+	seq, err = s.addStep(ctx, tx, r.ID, TimelineEntry{At: o.At, Kind: KindOccurrence, Text: text, Detail: scrubDetail(o.Detail), Logs: logs})
 	if err != nil {
 		return false, false, nil, 0, err
 	}

@@ -421,14 +421,21 @@ export function nodeHealthItem(
     };
   }
   const reason = n.caps?.diagnostics?.readinessReason;
+  if (level === "error")
+    return {
+      ...base,
+      level: "error",
+      summary: reason ? readinessReason(reason) : t("Runtime unavailable"),
+      href: nodeHref(n, reason && IDENTITY_REASONS.includes(reason) ? "roles" : "status"),
+    };
   if (n.draining)
     return {
       ...base,
-      level: level === "error" ? "error" : "warn",
+      level: "warn",
       summary: t("Not taking new streams"),
       href: nodeHref(n, "settings"),
     };
-  if (reason && (level === "warn" || level === "error"))
+  if (reason && level === "warn")
     return {
       ...base,
       level,
@@ -438,12 +445,7 @@ export function nodeHealthItem(
   return {
     ...base,
     level,
-    summary:
-      level === "ok"
-        ? t("Healthy")
-        : level === "error"
-          ? t("Runtime unavailable")
-          : t("Playback readiness is not reported."),
+    summary: level === "ok" ? t("Healthy") : t("Playback readiness is not reported."),
     href: nodeHref(n, "status"),
   };
 }
@@ -465,6 +467,7 @@ function FleetOverview({ status: s, cached }: { status: ClusterStatus; cached: b
     },
     {
       id: "remote",
+      key: "bus",
       label: t("Event bus"),
       level: !fresh
         ? "unknown"
@@ -478,8 +481,9 @@ function FleetOverview({ status: s, cached }: { status: ClusterStatus; cached: b
       href: "/cluster",
     },
     ...nodes.map((n) => nodeHealthItem(n, cached, healthOf(n))),
-    ...clusterWarnings(s).map((summary): HealthItem => ({
+    ...clusterWarnings(s).map((summary, i): HealthItem => ({
       id: "storage",
+      key: `warning:${i}`,
       label: t("Needs attention"),
       level: "warn",
       summary,
@@ -883,17 +887,20 @@ function NodeDrawer({
   onChanged: () => void;
 }) {
   const [footer, setFooter] = useState<HTMLDivElement | null>(null);
-  const scrolled = useRef(false);
+  const scrolled = useRef<string | null>(null);
   useEffect(() => {
-    if (!area || scrolled.current) return;
-    scrolled.current = true;
+    if (!area) return;
+    const target = `${node.id}:${area}`;
+    if (scrolled.current === target) return;
+    scrolled.current = target;
     // Wait a frame so the drawer's body is laid out before scrolling.
-    requestAnimationFrame(() =>
+    const frame = requestAnimationFrame(() =>
       document
         .getElementById(`cluster-node-${area}`)
         ?.scrollIntoView({ block: "start", behavior: "smooth" }),
     );
-  }, [area]);
+    return () => cancelAnimationFrame(frame);
+  }, [node.id, area]);
   return (
     <Drawer
       open

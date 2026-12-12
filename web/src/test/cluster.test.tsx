@@ -561,6 +561,11 @@ describe("cluster helpers", () => {
       level: "warn",
       href: nodeHref(live, "settings"),
     });
+    expect(item({ ...live, draining: true }, "error")).toMatchObject({
+      level: "error",
+      summary: "Runtime unavailable",
+      href: nodeHref(live, "status"),
+    });
     expect(item(diag("boot_mismatch"), "warn")).toMatchObject({
       level: "warn",
       summary: "Node identity or roles need attention",

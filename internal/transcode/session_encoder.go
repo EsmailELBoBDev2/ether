@@ -161,6 +161,14 @@ func (s *Session) throttleLocked() {
 		}
 		return
 	}
+	// Paused HLS copies otherwise keep filling the normal VOD window (two
+	// minutes by default). Keep a small resume buffer and let new segment
+	// demand advance it even before the player's first playing report.
+	// Only narrow the reversible process throttle, never prune retained
+	// output or shorten a required opening buffer.
+	if !s.liveInput && !s.noPause && s.proto == core.ProtocolHLS && s.pausedAt.Load() != 0 {
+		limit = min(limit, max(4, s.startupSegments))
+	}
 	encoderSeg, hasEncoderSeg := s.encoderSegLocked(r)
 	ahead := 0
 	if hasEncoderSeg {
@@ -210,6 +218,7 @@ func (s *Session) throttleLocked() {
 				return
 			}
 			s.noPause = true
+			limit = s.aheadLimit()
 		}
 		if r.produced > 0 && r.maxDone-playhead > limit {
 			resume := r.maxDone + 1

@@ -1438,6 +1438,45 @@ func TestEncoderHeadFetchKeepsTheResumeSegment(t *testing.T) {
 	}
 }
 
+func TestPausedHLSCopyLimitsReadAheadWithoutLosingResumeDemand(t *testing.T) {
+	m := newTestManager(t, newFakeRunner(), config.Transcode{}, WithBuffering(2*time.Minute, 2*time.Minute, 3*time.Minute))
+	req := remuxRequest(t, "pause-lead", time.Hour)
+	p := &fakeProc{}
+	s := &Session{
+		m:        m,
+		log:      slog.New(slog.DiscardHandler),
+		proto:    core.ProtocolHLS,
+		segDur:   4 * time.Second,
+		info:     req.Info,
+		decision: req.Decision,
+		cur:      &run{maxDone: 7, produced: 8, proc: p},
+	}
+	s.throttleLocked()
+	if p.paused {
+		t.Fatal("copy throttled inside the normal lead while playing")
+	}
+	s.PlaybackState("paused")
+	s.throttleLocked()
+	if !p.paused {
+		t.Fatal("paused copy continued reading far ahead")
+	}
+	s.beginFetchLocked(0, 6)
+	s.throttleLocked()
+	if p.paused {
+		t.Fatal("media demand before the playing report did not wake the copy")
+	}
+	s.cur.maxDone = 12
+	s.throttleLocked()
+	if !p.paused {
+		t.Fatal("copy did not suspend again after filling the buffer")
+	}
+	s.PlaybackState("playing")
+	s.throttleLocked()
+	if p.paused || s.cur.proc != p {
+		t.Fatal("resume did not restore the normal lead on the same encoder")
+	}
+}
+
 // Pause that does not stop the encoder used to leave the lead at the
 // encoder head. The next poll stops the run and resumes inside the window.
 func TestPauseThatKeepsWritingStopsAtThePlayhead(t *testing.T) {

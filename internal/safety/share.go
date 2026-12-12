@@ -3,6 +3,7 @@ package safety
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -19,7 +20,7 @@ type PlexShare struct {
 }
 
 // LabelMapNote records what a Plex share label can match on Ether.
-const LabelMapNote = "Label filters match collection names from Ether and TMDB."
+const LabelMapNote = "Label filters match collection names and tags."
 
 type shareClause struct {
 	negate bool
@@ -214,6 +215,12 @@ func ratingCompiledPasses(rating, enf string, f compiledFilter) bool {
 }
 
 func (s *Service) labelCompiledPasses(t *core.Title, f compiledFilter) bool {
+	if len(f.allowLabels)+len(f.denyLabels) == 0 {
+		return true
+	}
+	if s.ownerTags != nil {
+		return s.taggedLabelPasses(t, f)
+	}
 	if len(f.denyLabels) > 0 && !labelClausePasses(t, shareClause{negate: true, values: f.denyLabels}) {
 		return false
 	}
@@ -244,6 +251,33 @@ func (s *Service) labelCompiledPasses(t *core.Title, f compiledFilter) bool {
 	}
 	var matches bool
 	err := s.db.QueryRowContext(context.Background(), "SELECT "+strings.Join(predicates, " AND "), args...).Scan(&matches)
+	return err == nil && matches
+}
+
+func (s *Service) taggedLabelPasses(t *core.Title, f compiledFilter) bool {
+	var predicates []string
+	var args []any
+	keySQL := ""
+	if s.ownerCollectionLabels {
+		keySQL = "COALESCE(NULLIF(facts.show_key,0),facts.title_key)"
+	}
+	for _, part := range []struct {
+		labels []string
+		deny   bool
+	}{{f.allowLabels, false}, {f.denyLabels, true}} {
+		if len(part.labels) == 0 {
+			continue
+		}
+		pred, bind := sharefilter.CollectionLabelPredicateSQL(store.DialectOf(s.db), "facts.name", keySQL, part.labels, part.deny, "facts.title_key", "facts.show_key")
+		predicates = append(predicates, pred)
+		args = append(args, bind...)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	args = append(args, t.CollectionName, int64(t.Key), int64(t.ShowKey))
+	var matches bool
+	err := s.db.QueryRowContext(ctx, "SELECT "+strings.Join(predicates, " AND ")+
+		" FROM (SELECT CAST(? AS TEXT) AS name, CAST(? AS BIGINT) AS title_key, CAST(? AS BIGINT) AS show_key) facts", args...).Scan(&matches)
 	return err == nil && matches
 }
 

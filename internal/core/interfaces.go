@@ -178,6 +178,8 @@ type Filter struct {
 	// counting and pagination. Matching is case-insensitive.
 	ExcludeGenres          []string        `json:"-"`
 	ExcludeKeywords        []string        `json:"-"`
+	RequireViewerTags      []string        `json:"-"`
+	ExcludeTags            []string        `json:"-"`
 	RequireAnyTags         []string        `json:"-"`
 	AnyOwnerTag            bool            `json:"-"`
 	AddedAfter             int64           `json:"-"`              // inclusive Unix timestamp bound on added/release time

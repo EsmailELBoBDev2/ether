@@ -288,6 +288,10 @@ func MergeShareFilter(filter, share core.Filter) (out core.Filter, none bool) {
 	filter.MaxContentRating = tightenRating(filter.MaxContentRating, share.MaxContentRating)
 	filter.IncludeCollectionNames = append(append([]string{}, share.IncludeCollectionNames...), filter.IncludeCollectionNames...)
 	filter.ExcludeCollectionNames = append(append([]string{}, share.ExcludeCollectionNames...), filter.ExcludeCollectionNames...)
+	if len(share.RequireViewerTags) > 0 {
+		filter.RequireViewerTags = share.RequireViewerTags
+	}
+	filter.ExcludeTags = append(append([]string(nil), filter.ExcludeTags...), share.ExcludeTags...)
 	return filter, none
 }
 

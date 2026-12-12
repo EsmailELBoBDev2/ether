@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 	_ "time/tzdata" // Owner time policies work on hosts without a zoneinfo database.
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -37,8 +38,15 @@ type Policy struct {
 	Bedtime         *core.Bedtime `json:"bedtime,omitempty"`
 	BlockedGenres   []string      `json:"blockedGenres"`
 	BlockedKeywords []string      `json:"blockedKeywords"`
-	RemoteDisabled  bool          `json:"remoteDisabled"`
-	MaxBitrateKbps  int           `json:"maxBitrateKbps"`
+	// AllowedTags shows this viewer only titles carrying at least one of
+	// these owner tags; ExcludedTags hides every title carrying any of them.
+	// An episode or season reads its show's tags. Matching ignores case;
+	// an empty list is off. They narrow what the viewer may see and never
+	// widen it: the rating limit on the user record still applies on top.
+	AllowedTags    []string `json:"allowedTags,omitempty"`
+	ExcludedTags   []string `json:"excludedTags,omitempty"`
+	RemoteDisabled bool     `json:"remoteDisabled"`
+	MaxBitrateKbps int      `json:"maxBitrateKbps"`
 	// VideoTranscodingDisabled plays this viewer's video only as it is
 	// (direct play or remux); the server-wide switch still applies when set.
 	VideoTranscodingDisabled bool `json:"videoTranscodingDisabled,omitempty"`
@@ -64,7 +72,12 @@ type Policy struct {
 	AllowReleaseChoice *bool `json:"allowReleaseChoice,omitempty"`
 }
 
+type OwnerTagSource interface {
+	OwnerTagsOf(key, showKey core.RatingKey) ([]string, bool)
+}
+
 type Service struct {
+	ownerTags             OwnerTagSource
 	ownerCollectionLabels bool
 	catalogBrowseAllowed  func(*core.User, *core.Title) bool
 	catalogAllowed        func(*core.User, *core.Title) bool // installed once before request serving
@@ -208,6 +221,8 @@ func (s *Service) Get(id int64) Policy {
 	p.AllowedHours = append([]int(nil), p.AllowedHours...)
 	p.BlockedGenres = append([]string(nil), p.BlockedGenres...)
 	p.BlockedKeywords = append([]string(nil), p.BlockedKeywords...)
+	p.AllowedTags = append([]string(nil), p.AllowedTags...)
+	p.ExcludedTags = append([]string(nil), p.ExcludedTags...)
 	return p
 }
 
@@ -223,6 +238,8 @@ func (s *Service) All() map[int64]Policy {
 		p.AllowedHours = append([]int(nil), p.AllowedHours...)
 		p.BlockedGenres = append([]string(nil), p.BlockedGenres...)
 		p.BlockedKeywords = append([]string(nil), p.BlockedKeywords...)
+		p.AllowedTags = append([]string(nil), p.AllowedTags...)
+		p.ExcludedTags = append([]string(nil), p.ExcludedTags...)
 		out[id] = p
 	}
 	return out
@@ -257,7 +274,51 @@ func (p Policy) Validate() error {
 			return fmt.Errorf("invalid timezone")
 		}
 	}
+	for _, tags := range [][]string{p.AllowedTags, p.ExcludedTags} {
+		if len(tags) > maxPolicyTags {
+			return fmt.Errorf("use at most %d tags", maxPolicyTags)
+		}
+		for _, tag := range tags {
+			if strings.TrimSpace(tag) == "" || strings.ContainsRune(tag, 0) || utf8.RuneCountInString(strings.TrimSpace(tag)) > 64 {
+				return fmt.Errorf("each tag must contain between 1 and 64 characters")
+			}
+		}
+	}
 	return nil
+}
+
+// maxPolicyTags bounds each of a viewer's tag lists.
+const maxPolicyTags = 32
+
+// normalizePolicyTags folds tags the way owner tags are stored (trimmed,
+// lower-case) and drops duplicates. Blank entries are kept for Validate.
+func normalizePolicyTags(tags []string) []string {
+	if len(tags) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		tag = strings.ToLower(strings.TrimSpace(tag))
+		if !seen[tag] {
+			seen[tag] = true
+			out = append(out, tag)
+		}
+	}
+	return out
+}
+
+// SetOwnerTags installs the owner tag source during construction.
+func (s *Service) SetOwnerTags(src OwnerTagSource) {
+	s.ownerTags = src
+}
+
+// OwnerTags is the installed owner tag source, nil when there is none.
+func (s *Service) OwnerTags() OwnerTagSource {
+	if s == nil {
+		return nil
+	}
+	return s.ownerTags
 }
 
 func (s *Service) Put(ctx context.Context, id int64, p Policy) error {
@@ -268,6 +329,8 @@ func (s *Service) Put(ctx context.Context, id int64, p Policy) error {
 	p.AllowedHours = append([]int(nil), p.AllowedHours...)
 	p.BlockedGenres = append([]string(nil), p.BlockedGenres...)
 	p.BlockedKeywords = append([]string(nil), p.BlockedKeywords...)
+	p.AllowedTags = normalizePolicyTags(p.AllowedTags)
+	p.ExcludedTags = normalizePolicyTags(p.ExcludedTags)
 	if id == 0 {
 		return fmt.Errorf("invalid viewer or bitrate")
 	}
@@ -328,6 +391,9 @@ func PolicyInputs(p Policy) viewerpolicy.Inputs {
 	if len(p.BlockedKeywords) > 0 {
 		in.Field("keyword", p.BlockedKeywords...)
 	}
+	if len(p.AllowedTags) > 0 || len(p.ExcludedTags) > 0 {
+		in.Field("tag")
+	}
 	return in
 }
 
@@ -349,6 +415,7 @@ func ReadPolicyInputs(ctx context.Context, tx *sql.Tx) (viewerpolicy.Inputs, err
 			// Unreadable: whatever it blocks, treat both facets as read.
 			in.Field("genre", "\x00")
 			in.Field("keyword", "\x00")
+			in.Field("tag")
 			continue
 		}
 		for k := range PolicyInputs(p) {
@@ -407,7 +474,7 @@ func (s *Service) PolicyAllowed(u *core.User, t *core.Title) bool {
 	if u == nil {
 		return true
 	}
-	if !AllowedWithPolicy(u, t, s.ForUser(u)) {
+	if !AllowedWithPolicyTags(u, t, s.ForUser(u), s.ownerTags) {
 		return false
 	}
 	compiled := shareFilterFor(t, s.compiledFor(u))
@@ -423,6 +490,10 @@ func (s *Service) PolicyAllowed(u *core.User, t *core.Title) bool {
 // AllowedWithPolicy evaluates caller-owned policy facts. The caller must
 // separately enforce the catalog visibility gate and durable policy fence.
 func AllowedWithPolicy(u *core.User, t *core.Title, p Policy) bool {
+	return AllowedWithPolicyTags(u, t, p, nil)
+}
+
+func AllowedWithPolicyTags(u *core.User, t *core.Title, p Policy, tags OwnerTagSource) bool {
 	if t == nil || t.Adult {
 		return false
 	}
@@ -443,8 +514,42 @@ func AllowedWithPolicy(u *core.User, t *core.Title, p Policy) bool {
 		}
 		return false
 	}
-	return !blocked(t.Genres, p.BlockedGenres) && !blocked(t.Keywords, p.BlockedKeywords)
+	return !blocked(t.Genres, p.BlockedGenres) && !blocked(t.Keywords, p.BlockedKeywords) && TagsAllowed(t, p, tags)
 }
+
+// TagsAllowed applies p's owner-tag lists to t: ExcludedTags hides a title
+// carrying any of them, AllowedTags hides a title carrying none of them. An
+// episode or season reads its show's tags as well as its own. Without a
+// readable tag source a policy with tag lists refuses.
+func TagsAllowed(t *core.Title, p Policy, tags OwnerTagSource) bool {
+	if len(p.AllowedTags) == 0 && len(p.ExcludedTags) == 0 {
+		return true
+	}
+	if t == nil || t.Key == 0 || tags == nil {
+		return false
+	}
+	owned, ok := tags.OwnerTagsOf(t.Key, t.ShowKey)
+	if !ok {
+		return false
+	}
+	if hasAnyTag(owned, p.ExcludedTags) {
+		return false
+	}
+	return len(p.AllowedTags) == 0 || hasAnyTag(owned, p.AllowedTags)
+}
+
+func hasAnyTag(have, want []string) bool {
+	for _, h := range have {
+		h = strings.TrimSpace(h)
+		for _, w := range want {
+			if w = strings.TrimSpace(w); w != "" && strings.EqualFold(h, w) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *Service) CanPlay(u *core.User, remote bool, now time.Time) bool {
 	return CanPlayWithPolicy(u, s.ForUser(u), remote, now)
 }
@@ -565,7 +670,13 @@ func (s *Service) BrowseShareFilter(u *core.User, typ core.MediaType) core.Filte
 	if typ == core.TypeShow || typ == core.TypeSeason || typ == core.TypeEpisode {
 		f = c.tv
 	}
-	return f.forType(typ, ownerSetsRating(u))
+	out := f.forType(typ, ownerSetsRating(u))
+	// The viewer's own tag lists travel with the share predicate, so every
+	// browse that pushes the share into SQL applies them before paging.
+	p := s.ForUser(u)
+	out.RequireViewerTags = p.AllowedTags
+	out.ExcludeTags = append(out.ExcludeTags, p.ExcludedTags...)
+	return out
 }
 
 // ForUser is u's policy.
@@ -618,6 +729,7 @@ func (s *Service) Restricted(u *core.User) bool {
 	p := s.ForUser(u)
 	share := s.shareFor(u)
 	return p.Bedtime != nil || len(p.AllowedHours) > 0 || u.MaxContentRating != "" || len(u.AllowedLibraries) > 0 || len(p.BlockedGenres) > 0 || len(p.BlockedKeywords) > 0 ||
+		len(p.AllowedTags) > 0 || len(p.ExcludedTags) > 0 ||
 		share.FilterMovies != "" || share.FilterTelevision != ""
 }
 

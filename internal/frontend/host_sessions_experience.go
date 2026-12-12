@@ -1198,6 +1198,11 @@ type SegmentedEncoder interface {
 	StopSegmentedHLS(id string) bool
 }
 
+// MediaOwnerLiveness reports whether the playback binding still owns an output.
+type MediaOwnerLiveness interface {
+	MediaOwnerAlive() bool
+}
+
 // EncoderRetirer begins retirement of a specific output instance. A successful
 // call seals the output for retirement without waiting for its resources.
 type EncoderRetirer interface {

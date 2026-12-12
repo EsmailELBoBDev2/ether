@@ -4306,7 +4306,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 	entryMatch := false
 	if mapped {
 		if anime == nil {
-			identified := identifyAnimeRelease(nil, rel, sreq)
+			identified := identifyAnimeReleaseName(rel, sreq, false)
 			anime = &identified
 			rel.Info = anime.info
 		}

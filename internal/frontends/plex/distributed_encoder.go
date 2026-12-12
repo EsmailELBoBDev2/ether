@@ -98,7 +98,7 @@ func (s *Server) plexMediaSession(r *http.Request, id string) (frontend.HLSSessi
 	if !ok || hs == nil {
 		return nil, nil
 	}
-	if local, ok := hs.(interface{ MediaOwnerAlive() bool }); ok && !local.MediaOwnerAlive() {
+	if local, ok := hs.(frontend.MediaOwnerLiveness); ok && !local.MediaOwnerAlive() {
 		if encoder, ok := hs.(frontend.EncoderRetirer); ok {
 			_ = encoder.RetireEncoder()
 		}

@@ -115,20 +115,26 @@ type animeReleaseIdentity struct {
 }
 
 func identifyAnimeRelease(ctx context.Context, rel core.Release, req core.SearchRequest) animeReleaseIdentity {
-	out := animeReleaseIdentity{info: rel.Info}
+	names := req.AnimeNames()
+	hashMatch := false
+	if names != nil && names.Hash != nil {
+		if hash := releaseHashForSeaDex(rel); hash != "" {
+			var foreign bool
+			hashMatch, foreign = names.Hash(ctx, hash)
+			if foreign {
+				return animeReleaseIdentity{info: rel.Info, hash: hashMatch, sibling: "SeaDex"}
+			}
+		}
+	}
+	return identifyAnimeReleaseName(rel, req, hashMatch)
+}
+
+// identifyAnimeReleaseName checks the release names and numbering without a lookup.
+func identifyAnimeReleaseName(rel core.Release, req core.SearchRequest, hashMatch bool) animeReleaseIdentity {
+	out := animeReleaseIdentity{info: rel.Info, hash: hashMatch}
 	names := req.AnimeNames()
 	if names == nil {
 		return out
-	}
-	if names.Hash != nil && ctx != nil {
-		if hash := releaseHashForSeaDex(rel); hash != "" {
-			var foreign bool
-			out.hash, foreign = names.Hash(ctx, hash)
-			if foreign {
-				out.sibling = "SeaDex"
-				return out
-			}
-		}
 	}
 	out.match, out.sibling = names.Match(rel.Info, req)
 	stem := rel.Info.Title

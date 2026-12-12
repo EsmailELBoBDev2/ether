@@ -22,6 +22,7 @@ import { api, apiFetch, errorMessage } from "../../../lib/api";
 import { useAsync, useDebouncedValue } from "../../../lib/hooks";
 import type { CollectionSpec } from "../../../lib/contract";
 import { normalizeSpec } from "../../../lib/rules";
+import { editCollectionMembers } from "../../collections/members";
 import { newCollectionHref } from "../../collections/links";
 import { CreateTitleDrawer, type ManualTitleSeed } from "./CreateTitleDrawer";
 import { UnmatchedFiles } from "./UnmatchedFiles";
@@ -195,6 +196,7 @@ export function CatalogBrowser({
     id?: number;
     type: string;
     arrSource?: string;
+    collectionId?: number;
     filter?: Record<string, unknown>;
   };
   /** Browse one collection's titles, in its own order, instead of the catalogue. */
@@ -205,6 +207,21 @@ export function CatalogBrowser({
   refreshHealth: () => Promise<void>;
 }) {
   const { dashboard } = useApp();
+  const [removingMembers, setRemovingMembers] = useState(false);
+  const removeMembers = async (keys: string[], onDone: () => void) => {
+    if (!libraryScope?.collectionId || removingMembers) return;
+    setRemovingMembers(true);
+    try {
+      await editCollectionMembers(String(libraryScope.collectionId), { remove: keys });
+      onDone();
+      void browsed.reload();
+      void count.reload();
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setRemovingMembers(false);
+    }
+  };
   useEffect(() => {
     // Remove data written by the retired catalogue view feature on upgrade.
     try {
@@ -794,12 +811,27 @@ export function CatalogBrowser({
                         <AddToCollectionPicker
                           selected={selectedItems}
                           libraryScope={libraryScope}
-                          disabled={isBusy}
+                          disabled={isBusy || removingMembers}
                           onAdded={clear}
                         />
+                        {libraryScope?.collectionId ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={isBusy || removingMembers || selectedItems.length > 2000}
+                            onClick={() =>
+                              void removeMembers(
+                                selectedItems.map(({ key }) => key),
+                                clear,
+                              )
+                            }
+                          >
+                            {t("Remove from this library")}
+                          </Button>
+                        ) : null}
                         <BulkTitleTags
                           keys={selectedItems.map((item) => item.key)}
-                          disabled={isBusy || selectedItems.length > 5000}
+                          disabled={isBusy || removingMembers || selectedItems.length > 5000}
                           onChanged={() => {
                             clear();
                             void browsed.reload();
@@ -874,7 +906,21 @@ export function CatalogBrowser({
             void browsed.reload();
             void count.reload();
           }}
-          watchlistAction={watchButton(selected)}
+          watchlistAction={
+            <>
+              {watchButton(selected)}
+              {libraryScope?.collectionId ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={removingMembers}
+                  onClick={() => void removeMembers([selected], () => update("title", ""))}
+                >
+                  {t("Remove from this library")}
+                </Button>
+              ) : null}
+            </>
+          }
           watchlistViewers={watchlistPicker()}
         />
       ) : null}

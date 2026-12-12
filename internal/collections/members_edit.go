@@ -27,8 +27,8 @@ func excludedKeySet(keys []string) map[core.RatingKey]bool {
 }
 
 // EditMembers adds titles to a collection and removes titles from it by
-// hand, then saves and rebuilds it so its library and every app follow at
-// once.
+// hand. Removals take effect in the stored membership immediately, and
+// the next queued build evaluates the updated collection.
 //
 // An added title joins the collection's hand-picked titles source and
 // leaves its removed list. A removed title is taken out of the hand-picked
@@ -50,12 +50,9 @@ func (s *Service) EditMembers(ctx context.Context, id string, add, remove, resto
 	sp := cloneSpec(row.spec)
 	out := &MemberEdit{}
 	changed := applyMemberEdit(&sp, add, remove, out)
-	restored := excludedKeySet(nil)
-	if len(restore) > 0 {
-		restored = make(map[core.RatingKey]bool, len(restore))
-		for _, key := range restore {
-			restored[key] = true
-		}
+	restored := make(map[core.RatingKey]bool, len(restore))
+	for _, key := range restore {
+		restored[key] = true
 	}
 	sp.ExcludeKeys = slices.DeleteFunc(sp.ExcludeKeys, func(raw string) bool {
 		key, _ := core.ParseRatingKey(raw)
@@ -74,7 +71,7 @@ func (s *Service) EditMembers(ctx context.Context, id string, add, remove, resto
 	if err := s.prepareUpdate(ctx, row, &sp); err != nil {
 		return nil, err
 	}
-	if err := s.writeSpecUpdate(ctx, row.id, sp, false, nil, false, row); err != nil {
+	if err := s.saveMemberEdit(ctx, row, sp, add, remove, restore); err != nil {
 		return nil, err
 	}
 	s.forgetRowMemo(ctx)
@@ -84,6 +81,47 @@ func (s *Service) EditMembers(ctx context.Context, id string, add, remove, resto
 		return nil, err
 	}
 	return out, nil
+}
+
+// saveMemberEdit persists manual exclusions and removes the affected
+// stored members together. The expected spec also fences an old rebuild.
+func (s *Service) saveMemberEdit(ctx context.Context, row *specRow, sp core.CollectionSpec, add, remove, restore []core.RatingKey) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.writeSpecUpdateOn(ctx, tx, row.id, sp, false, nil, false, row); err != nil {
+		return err
+	}
+	retained := make(map[core.RatingKey]bool, len(add)+len(restore))
+	for _, keys := range [][]core.RatingKey{add, restore} {
+		for _, key := range keys {
+			retained[key] = true
+		}
+	}
+	var removedCount int64
+	for _, key := range remove {
+		if !key.IsTitleKey() || retained[key] {
+			continue
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=? AND key=?`, row.id, int64(key))
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		removedCount += count
+	}
+	if removedCount > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE collections_specs SET item_count=CASE WHEN item_count>=? THEN item_count-? ELSE 0 END,changed_at=?
+			WHERE id=?`, removedCount, removedCount, s.now().Unix(), row.id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // MemberEdit reports a membership edit: the saved collection, how many

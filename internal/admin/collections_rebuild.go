@@ -120,7 +120,7 @@ type collectionMemberEditor interface {
 }
 
 // handleCollectionMembers adds titles to a collection and removes titles
-// from it, then returns the rebuilt collection.
+// from it, then returns the saved collection.
 func (h *Handler) handleCollectionMembers(w http.ResponseWriter, r *http.Request) {
 	editor, ok := h.deps.Collections.(collectionMemberEditor)
 	if !ok {
@@ -133,7 +133,7 @@ func (h *Handler) handleCollectionMembers(w http.ResponseWriter, r *http.Request
 		Restore []string `json:"restore"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_members", "Send the titles to add or remove")
+		writeError(w, http.StatusBadRequest, "invalid_members", "Send the titles to add, remove, or restore")
 		return
 	}
 	if len(input.Add)+len(input.Remove)+len(input.Restore) == 0 || len(input.Add)+len(input.Remove)+len(input.Restore) > 2000 {

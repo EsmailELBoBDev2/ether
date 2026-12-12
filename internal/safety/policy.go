@@ -140,6 +140,9 @@ func New(ctx context.Context, db *sql.DB) (*Service, error) {
 	if err := s.reload(ctx); err != nil {
 		return nil, err
 	}
+	if err := s.applyViewerTagsEnv(ctx); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 

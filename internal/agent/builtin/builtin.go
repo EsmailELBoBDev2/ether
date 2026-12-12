@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/resolver"
+	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
@@ -25,6 +26,7 @@ import (
 // services to these interfaces; tests use fakes. Plugins and Approvals may
 // be nil until WS7 and WS4 land.
 type Deps struct {
+	SetViewerTags   func(context.Context, int64, safety.ViewerTags) (safety.Policy, error)
 	OnAir           OnAirService
 	Status          StatusService
 	Playback        PlaybackService
@@ -262,6 +264,7 @@ func All(d Deps) []tools.Tool {
 	out = append(out, qualityProfilesTool(d), qualityOrderTool(d))
 	out = append(out, qualityRulesTools(d)...)
 	out = append(out, writeTools(d)...)
+	out = append(out, memberEditTools(d)...)
 	if d.CheckPlexRemote != nil {
 		out = append(out, plexRemoteCheckTool(d))
 	}

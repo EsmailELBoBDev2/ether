@@ -630,6 +630,7 @@ export default function CollectionsGallery({
             <CollectionDetail
               key={selected.id}
               spec={selected}
+              onMembersChanged={selectMode ? undefined : () => void collections.reload()}
               actions={
                 selectMode ? undefined : (
                   <>

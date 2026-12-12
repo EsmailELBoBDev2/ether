@@ -248,14 +248,14 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 		minSegments = browserOpeningSegments
 	}
 	latest, ok := index.Latest()
-	if !ok || len(index.Since(-1, minSegments)) < minSegments {
+	if !ok || (minSegments > 1 && len(index.Since(-1, minSegments)) < minSegments) {
 		after := int64(-1)
 		if ok {
 			after = latest.Seq
 		}
 		for {
 			latest, err = index.Wait(wait, after)
-			if err != nil || len(index.Since(-1, minSegments)) >= minSegments {
+			if err != nil || minSegments == 1 || len(index.Since(-1, minSegments)) >= minSegments {
 				break
 			}
 			after = latest.Seq

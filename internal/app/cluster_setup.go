@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/service"
 	"github.com/braedonsaunders/ether/internal/startup"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/updater"
 )
 
@@ -52,6 +53,7 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 	if opts.Version == "" {
 		opts.Version = updater.Version
 	}
+	store.SetBuild(opts.Version)
 	log := opts.Logger
 	if log == nil {
 		log = slog.Default()

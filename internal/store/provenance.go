@@ -13,9 +13,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
-
-	"github.com/braedonsaunders/ether/internal/updater"
 )
 
 // Each schema_migrations row records who applied it: fingerprint is the
@@ -35,8 +34,24 @@ import (
 // anything changes (ForeignSchemaError): migrating it would skip that
 // version or fail part-way.
 
+// runningBuild is the Ether version of the running binary, set once by the
+// app before it opens the database (SetBuild). Store does not import the
+// updater package, whose tests reach back into store.
+var runningBuild atomic.Value
+
+// SetBuild records the running binary's version for schema_migrations rows.
+// Until it is called the build is unknown: rows record no build, nothing is
+// checked and no copy is taken (tools that open the database on their own).
+func SetBuild(version string) { runningBuild.Store(strings.TrimSpace(version)) }
+
 // buildVersion is the running binary's version (a test seam).
-var buildVersion = func() string { return updater.Version }
+var buildVersion = func() string {
+	v, _ := runningBuild.Load().(string)
+	return v
+}
+
+// releaseVersion matches the versions release.yml builds from a v* tag.
+var releaseVersion = regexp.MustCompile(`^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)
 
 // releaseBuild reports whether version is an official release, as
 // release.yml builds one from a v* tag ("0.4.0", "0.4.0-beta.1").
@@ -48,8 +63,7 @@ func releaseBuild(version string) bool {
 	if v == "" || strings.ContainsRune(v, '+') || strings.Contains(strings.ToUpper(v), "SNAPSHOT") {
 		return false
 	}
-	_, err := updater.ParseVersion(v)
-	return err == nil
+	return releaseVersion.MatchString(v)
 }
 
 // fingerprint identifies the migration as this binary applies it on d: the
@@ -392,7 +406,7 @@ func newestBeforeBuild(path string) string {
 // pre-migrate snapshot. An existing copy for build is kept. It returns the
 // copy's path when it wrote one.
 func snapshotBeforeBuild(ctx context.Context, db *sql.DB, path, build string, ms []migration, files []SnapshotFile, progress func(Progress)) (string, error) {
-	if releaseBuild(build) {
+	if build == "" || releaseBuild(build) {
 		return "", nil
 	}
 	pending, err := pendingMigrations(ctx, db, ms)

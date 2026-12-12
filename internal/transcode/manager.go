@@ -2337,10 +2337,14 @@ func (m *Manager) subtitleSlots() chan struct{} {
 }
 
 func (m *Manager) streamSubtitle(ctx context.Context, args []string, w io.Writer) error {
+	var stderr tailWriter
+	return m.runSubtitleStream(ctx, args, w, &stderr)
+}
+
+func (m *Manager) runSubtitleStream(ctx context.Context, args []string, w io.Writer, stderr *tailWriter) error {
 	ctx, cancel := context.WithTimeout(ctx, maxProcessLifetime)
 	defer cancel()
-	var stderr tailWriter
-	if err := m.runner.Run(ctx, Command{Path: m.hardware().ffmpeg, Args: args, Stdout: w, Stderr: &stderr}); err != nil {
+	if err := m.runner.Run(ctx, Command{Path: m.hardware().ffmpeg, Args: args, Stdout: w, Stderr: stderr}); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

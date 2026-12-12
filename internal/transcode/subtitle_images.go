@@ -55,6 +55,7 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 		}
 		input, closeInput, err := open(ctx)
 		if err != nil {
+			m.log.Warn("bitmap subtitle input unavailable", "source", source, "track", track.Index, "start", start, "end", end, "err", err)
 			return err
 		}
 		muxer := "sup"
@@ -73,13 +74,16 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 			"-avoid_negative_ts", "disabled", "-f", muxer, "pipe:1")
 		buf.WriteByte(0)
 		dst := &boundedImageSubtitle{buf: buf}
-		err = m.streamSubtitle(ctx, args, dst)
+		var stderr tailWriter
+		err = m.runSubtitleStream(ctx, args, dst, &stderr)
 		withinBudget := closeInput()
-		if err != nil {
-			return err
-		}
 		if !withinBudget {
-			return io.ErrUnexpectedEOF
+			err = errors.Join(err, fmt.Errorf("subtitle window input budget exhausted: %w", io.ErrUnexpectedEOF))
+		}
+		if err != nil {
+			m.log.Warn("bitmap subtitle extraction failed", "source", source, "track", track.Index, "start", start, "end", end,
+				"inputBudgetExhausted", !withinBudget, "err", err, "stderr", stderr.String())
+			return err
 		}
 		if muxer == "matroska" && !imageSubtitleHasCluster(ctx, buf.Bytes()[1:]) {
 			buf.Truncate(1)

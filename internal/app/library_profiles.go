@@ -121,7 +121,7 @@ func (l *libraryProfiles) InLibrary(ctx context.Context, t *core.Title, id core.
 	if (t.Key.IsPluginKey() || l.app.isPersonalLocalKey(t.Key)) && t.LibraryID > 0 {
 		return t.LibraryID == id
 	}
-	parentKey := l.libraryProfileKey(ctx, t)
+	parentKey := l.resolveLibraryProfileKey(ctx, t)
 	gen, catalogGen, configGen, pos, lib, haveLib, hit, member := l.lookup(t.Key, parentKey, id)
 	if hit {
 		return member
@@ -311,26 +311,33 @@ func libraryMembershipKey(lib core.Library, itemKey, parentKey core.RatingKey) c
 	return parentKey
 }
 
-func (l *libraryProfiles) libraryProfileKey(ctx context.Context, t *core.Title) core.RatingKey {
-	if (t.Type == core.TypeSeason || t.Type == core.TypeEpisode) && t.ShowKey != 0 {
+func libraryProfileKey(t *core.Title) core.RatingKey {
+	kind := t.Key.Kind()
+	if t.ShowKey != 0 && (t.Type == core.TypeSeason || t.Type == core.TypeEpisode || kind == core.KindSeason || kind == core.KindEpisode) {
 		return t.ShowKey
 	}
-	switch t.Key.Kind() {
+	switch kind {
 	case core.KindSeason, core.KindEpisode:
-		if !t.Key.Allocated() {
-			return core.ShowKey(t.Key.TMDB())
+		if t.Key.Allocated() {
+			return 0
 		}
-		// Availability checks can pass just the item key. Allocated keys
-		// carry no show ID, so use the locally stored relationship.
-		if l.app.catalog != nil {
-			parents, err := l.app.catalog.ChildAncestry(ctx, []core.RatingKey{t.Key})
-			if err == nil {
-				return parents[t.Key].ShowKey
-			}
-		}
-		return 0
+		return core.ShowKey(t.Key.TMDB())
 	}
 	return t.Key
+}
+
+func (l *libraryProfiles) resolveLibraryProfileKey(ctx context.Context, t *core.Title) core.RatingKey {
+	key := libraryProfileKey(t)
+	if key != 0 || !t.Key.Allocated() || l.app.catalog == nil {
+		return key
+	}
+	// Availability checks can pass just the item key. Allocated child keys
+	// carry no show ID, so use the locally stored relationship.
+	parents, err := l.app.catalog.ChildAncestry(ctx, []core.RatingKey{t.Key})
+	if err != nil {
+		return 0
+	}
+	return parents[t.Key].ShowKey
 }
 
 // PolicyKey binds durable feed evidence to the quality rules and the filters

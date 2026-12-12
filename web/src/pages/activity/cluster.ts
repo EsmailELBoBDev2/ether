@@ -13,7 +13,11 @@ export function streamNodeName(
   if (status?.mode !== "postgres") return undefined;
   const id = s.node || status.self?.id;
   if (!id) return undefined;
-  return status.nodes?.find((n) => n.id === id)?.name || t("Previous node");
+  const match = status.nodes?.find((n) => n.id === id);
+  if (match) return match.name || t("Unnamed node");
+  if (id === status.self?.id) return status.self?.name || t("Unnamed node");
+  if (status.error) return undefined;
+  return t("Previous node");
 }
 
 /** Join durable assignments to the existing cluster-wide observations by exact ID. */

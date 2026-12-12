@@ -199,12 +199,12 @@ export default function Home() {
   // Now playing reads the same live list as Activity, under the same rule.
   const live = useAsync((signal) => fetchLiveSessions(signal), [locale]);
   useLiveSessionsRefresh(live.reload);
-  // Cluster membership names the node each stream plays from; null when standalone.
-  const cluster = useAsync((signal) => api.clusterStatus(signal).catch(() => null), []);
+  // Cluster membership names the node each stream plays from; unused when standalone.
+  const cluster = useAsync((signal) => api.clusterStatus(signal), []);
   const reloadSlow = () => {
     void activity.reload();
     void rows.reload();
-    void cluster.reload();
+    if (cluster.data?.mode !== "solo") void cluster.reload();
   };
   useSessionsChanged(reloadSlow);
   useInterval(reloadSlow, OVERVIEW_POLL_MS);

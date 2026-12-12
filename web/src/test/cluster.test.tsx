@@ -370,6 +370,14 @@ describe("cluster helpers", () => {
     expect(streamNodeName({ node: "b" }, status)).toBe("attic");
     expect(streamNodeName({}, status)).toBe("a");
     expect(streamNodeName({ node: "gone" }, status)).toBe("Previous node");
+    expect(streamNodeName({}, { ...base, nodes: [], error: "db down" })).toBe("a");
+    expect(streamNodeName({ node: "b" }, { ...base, nodes: [], error: "db down" })).toBeUndefined();
+    expect(
+      streamNodeName(
+        { node: "u" },
+        { ...status, nodes: [...status.nodes!, { ...base.self, id: "u", name: "" }] },
+      ),
+    ).toBe("Unnamed node");
     expect(streamNodeName({ node: "b" }, { ...status, mode: "solo" })).toBeUndefined();
     expect(streamNodeName({ node: "b" }, null)).toBeUndefined();
   });

@@ -146,6 +146,32 @@ func (b *LogBuffer) componentNames() []string {
 	return names
 }
 
+type logFacets struct {
+	CategoryCounts  map[string]int `json:"categoryCounts"`
+	ComponentCounts map[string]int `json:"componentCounts"`
+}
+
+// Each count applies the other filters and covers the retained buffer,
+// including records outside the current list limit.
+func (b *LogBuffer) facets(filter logFilter) logFacets {
+	counts := logFacets{CategoryCounts: map[string]int{}, ComponentCounts: map[string]int{}}
+	base := filter
+	base.categories, base.components = nil, nil
+	for _, entry := range b.candidates(base) {
+		if !base.matches(entry) {
+			continue
+		}
+		component := entry.Attrs["component"]
+		if len(filter.components) == 0 || filter.components[component] {
+			counts.CategoryCounts[entry.Category]++
+		}
+		if component != "" && (len(filter.categories) == 0 || filter.categories[entry.Category]) {
+			counts.ComponentCounts[component]++
+		}
+	}
+	return counts
+}
+
 func (b *LogBuffer) candidates(filter logFilter) []LogEntry {
 	b.mu.Lock()
 	if len(filter.categories) != 0 || len(filter.components) != 0 {

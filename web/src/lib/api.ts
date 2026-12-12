@@ -70,6 +70,7 @@ import type {
   LLMModel,
   LLMProvider,
   LogEntry,
+  LogFacets,
   AuditLogPage,
   QualityAnswer,
   QualityDevices,
@@ -694,7 +695,9 @@ export const api = {
     category?: string;
     component?: string;
   }) =>
-    apiFetch<{ entries: LogEntry[]; total: number; components?: string[] }>(`/logs${qs(params)}`),
+    apiFetch<LogFacets & { entries: LogEntry[]; total: number; components?: string[] }>(
+      `/logs${qs(params)}`,
+    ),
   clearLogs: () => apiFetch<{ ok: boolean }>("/logs", { method: "DELETE" }),
   admins: () => apiFetch<AdminsState>("/admins"),
   saveAdminsRole: (role: Partial<AdminsRole>) =>

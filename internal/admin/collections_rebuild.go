@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"sync"
@@ -160,7 +161,17 @@ func (h *Handler) handleCollectionMembers(w http.ResponseWriter, r *http.Request
 	}
 	edit, err := editor.EditMembers(r.Context(), r.PathValue("id"), add, remove, restore)
 	if err != nil {
-		h.writeServiceError(w, err)
+		var invalid interface{ InvalidFields() map[string]string }
+		var conflict interface{ Conflict() bool }
+		switch {
+		case errors.Is(err, core.ErrNotFound):
+			writeError(w, http.StatusNotFound, "not_found", "Collection not found")
+		case errors.As(err, &invalid), errors.As(err, &conflict), errors.Is(err, context.DeadlineExceeded):
+			h.writeServiceError(w, err)
+		default:
+			h.log.Warn("admin: edit collection titles", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "Could not edit the collection")
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, edit)

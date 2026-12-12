@@ -189,6 +189,10 @@ func (s surfaceViewerPolicy) BrowseBlocks(u *core.User) ([]string, []string) {
 	return s.app.safety.BrowseBlocks(u)
 }
 
+func (s surfaceViewerPolicy) PluginTitlesHidden(u *core.User) bool {
+	return s.app.safety != nil && len(s.app.safety.ForUser(u).AllowedTags) > 0
+}
+
 func (s surfaceViewerPolicy) BrowseShareFilter(u *core.User, typ core.MediaType) core.Filter {
 	if s.app == nil || s.app.safety == nil {
 		return core.Filter{}

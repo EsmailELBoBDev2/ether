@@ -545,7 +545,7 @@ func hasAnyTag(have, want []string) bool {
 	for _, h := range have {
 		h = strings.TrimSpace(h)
 		for _, w := range want {
-			if w = strings.TrimSpace(w); w != "" && strings.EqualFold(h, w) {
+			if w = strings.ToLower(strings.TrimSpace(w)); w != "" && h == w {
 				return true
 			}
 		}

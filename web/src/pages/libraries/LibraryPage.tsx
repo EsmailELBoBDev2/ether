@@ -381,26 +381,29 @@ export function LibraryPage() {
                   <CatalogBrowser
                     embedded
                     headerActions={
-                      lib.source === "collection" && lib.collectionId ? (
-                        <Link
-                          to={editCollectionHref(String(lib.collectionId))}
-                          className="text-sm text-link underline"
-                        >
-                          {t("Edit collection")}
-                        </Link>
-                      ) : canSaveAsCollection ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() =>
-                            navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
-                              state: { spec: collectionSpecFromBrowse(params, lib, aiSpec) },
-                            })
-                          }
-                        >
-                          <Plus size={14} /> {t("Save as collection")}
-                        </Button>
-                      ) : null
+                      <>
+                        {lib.source === "collection" && lib.collectionId ? (
+                          <Link
+                            to={editCollectionHref(String(lib.collectionId))}
+                            className="text-sm text-link underline"
+                          >
+                            {t("Edit collection")}
+                          </Link>
+                        ) : null}
+                        {canSaveAsCollection ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
+                                state: { spec: collectionSpecFromBrowse(params, lib, aiSpec) },
+                              })
+                            }
+                          >
+                            <Plus size={14} /> {t("Save as collection")}
+                          </Button>
+                        ) : null}
+                      </>
                     }
                     params={params}
                     setParams={setParams}

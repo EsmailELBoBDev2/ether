@@ -1354,9 +1354,16 @@ func pluginCursorPrefix(scope string, q frontend.ItemQuery) string {
 	return hex.EncodeToString(sum[:16]) + "|"
 }
 
+// pluginTitlesHidden is true when the viewer requires owner tags. Plugin
+// items carry no owner tags, so there is no catalogue to walk in that case.
+func (s *Service) pluginTitlesHidden(v *core.User) bool {
+	policy, ok := s.d.Visibility.Policy.(interface{ PluginTitlesHidden(*core.User) bool })
+	return ok && policy.PluginTitlesHidden(v)
+}
+
 func (s *Service) pluginLibraryItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery) (core.Page, error) {
 	// filterPluginTitles admits no plugin titles for this predicate.
-	if q.Favorite != nil && *q.Favorite {
+	if (q.Favorite != nil && *q.Favorite) || (lib.IsPluginBacked() && s.pluginTitlesHidden(v)) {
 		return core.Page{Items: []core.Title{}, TotalExact: true}, nil
 	}
 	// A studio or performer opened for the first time fills its catalogue
@@ -1414,6 +1421,9 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 }
 
 func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery, shelfScanContext func() context.Context) (core.Page, error) {
+	if lib.IsPluginBacked() && s.pluginTitlesHidden(v) {
+		return core.Page{Items: []core.Title{}, TotalExact: true}, nil
+	}
 	if v != nil && core.CatalogViewerID(ctx) == 0 {
 		ctx = core.WithCatalogViewer(ctx, v)
 	}
@@ -2009,6 +2019,9 @@ func (s *Service) pluginLibraryFacetsAtLevel(ctx context.Context, viewer *core.V
 	if _, _, ok := s.publishedLibrary(ctx, lib); !ok {
 		return nil, core.ErrNotFound
 	}
+	if lib.IsPluginBacked() && s.pluginTitlesHidden(v) {
+		return []core.FacetValue{}, nil
+	}
 	if level != "" {
 		if lf, ok := s.d.PluginLibraries.(PluginLevelFacetLibraries); ok {
 			return lf.FacetsAtLevel(ctx, lib, level, name)
@@ -2117,7 +2130,7 @@ func globalSearchMemo(ctx context.Context) context.Context {
 // before that, on the plugin's own scale.
 func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query string, q frontend.ItemQuery, window int) (items []core.Title, best float64, err error) {
 	defer core.MeasureSearch(ctx, "plugins")()
-	if s.d.PluginLibraries == nil || strings.TrimSpace(query) == "" || q.CatalogueOnly {
+	if s.d.PluginLibraries == nil || strings.TrimSpace(query) == "" || q.CatalogueOnly || s.pluginTitlesHidden(v) {
 		return nil, 0, nil
 	}
 	libs, err := s.d.PluginLibraries.Libraries(ctx)
@@ -2686,6 +2699,9 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	lib, pres, p, err := s.pluginLibraryByViewID(ctx, v, viewID)
 	if err != nil {
 		return frontend.PluginShelfRows{}, false, false, err
+	}
+	if lib.IsPluginBacked() && s.pluginTitlesHidden(v) {
+		return frontend.PluginShelfRows{}, false, false, nil
 	}
 	const (
 		maxCandidates = 16

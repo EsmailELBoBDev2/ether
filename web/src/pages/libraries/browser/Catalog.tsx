@@ -907,9 +907,9 @@ export function CatalogBrowser({
             void count.reload();
           }}
           watchlistAction={
-            <>
-              {watchButton(selected)}
-              {libraryScope?.collectionId ? (
+            libraryScope?.collectionId ? (
+              <>
+                {watchButton(selected)}
                 <Button
                   size="sm"
                   variant="outline"
@@ -918,8 +918,10 @@ export function CatalogBrowser({
                 >
                   {t("Remove from this library")}
                 </Button>
-              ) : null}
-            </>
+              </>
+            ) : (
+              watchButton(selected)
+            )
           }
           watchlistViewers={watchlistPicker()}
         />

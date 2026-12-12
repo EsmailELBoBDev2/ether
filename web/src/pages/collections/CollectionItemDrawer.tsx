@@ -89,10 +89,14 @@ function CollectionTitleInspector({
       onClose={onClose}
       onLibraryChange={onLibraryChange}
       watchlistAction={
-        <>
-          {watchButton(titleKey)}
-          {memberAction}
-        </>
+        memberAction ? (
+          <>
+            {watchButton(titleKey)}
+            {memberAction}
+          </>
+        ) : (
+          watchButton(titleKey)
+        )
       }
       watchlistViewers={watchlistPicker()}
     />

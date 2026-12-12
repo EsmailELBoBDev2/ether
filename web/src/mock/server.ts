@@ -8338,7 +8338,19 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const sort = q.get("sort");
         const ruleVisibility = q.get("ruleVisibility");
         const ruleGroups = JSON.parse(q.get("rules") || "[]") as VisibilityGroup[];
-        const pool = arrDemoTitle && q.get("libraryId") === "10" ? [arrDemoTitle] : catalog;
+        const libraryId = q.get("libraryId");
+        const memberCollection =
+          opts.collectionMemberDemo && libraryId === "5"
+            ? state.collections.find(({ id }) => id === "31")
+            : undefined;
+        const members = memberCollection
+          ? new Set(evaluate(memberCollection).items.map(({ key }) => key))
+          : undefined;
+        const pool = members
+          ? catalog.filter(({ key }) => members.has(key))
+          : arrDemoTitle && libraryId === "10"
+            ? [arrDemoTitle]
+            : catalog;
         const items = pool.filter(
           (t) =>
             (!ruleVisibility ||

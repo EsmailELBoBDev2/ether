@@ -30,12 +30,8 @@ func excludedKeySet(keys []string) map[core.RatingKey]bool {
 // hand. Removals take effect in the stored membership immediately, and
 // the next queued build evaluates the updated collection.
 //
-// An added title joins the collection's hand-picked titles source and
-// leaves its removed list. A removed title is taken out of the hand-picked
-// titles when those are the collection's only source; otherwise (a rule or
-// catalogue source could still match it) it is listed in ExcludeKeys, which
-// every rebuild applies after the sources and rules until the owner
-// restores it with another add.
+// An added title joins the collection's hand-picked source. A removed title
+// stays excluded after every rebuild until an add or restore clears it.
 func (s *Service) EditMembers(ctx context.Context, id string, add, remove, restore []core.RatingKey) (*MemberEdit, error) {
 	if len(add)+len(remove)+len(restore) > maxMemberEdit {
 		return nil, &ValidationError{Fields: map[string]string{"keys": "Change at most 2000 titles at once"}}
@@ -147,47 +143,20 @@ func applyMemberEdit(sp *core.CollectionSpec, add, remove []core.RatingKey, out 
 		}
 		return false
 	}
-	pickedCount := func() int {
-		n := 0
-		for _, src := range sp.Sources {
-			if src.Kind == "titles" {
-				n += len(src.Keys)
-			}
-		}
-		return n
-	}
-	onlyPicked := len(sp.Sources) > 0 && !slices.ContainsFunc(sp.Sources, func(src core.CollectionSource) bool { return src.Kind != "titles" })
 	changed := false
+	excluded := excludedKeySet(sp.ExcludeKeys)
+	if excluded == nil {
+		excluded = make(map[core.RatingKey]bool, len(remove))
+	}
 	for _, key := range remove {
 		if !key.IsTitleKey() {
 			out.Skipped++
 			continue
 		}
-		out.Removed++
-		raw := key.String()
-		picked := false
-		// The last hand-picked title stays listed (a titles source needs
-		// one) and is removed through ExcludeKeys instead.
-		if onlyPicked && pickedCount() > 1 {
-			for i := range sp.Sources {
-				src := &sp.Sources[i]
-				if slices.Contains(src.Keys, raw) {
-					src.Keys = slices.DeleteFunc(src.Keys, func(k string) bool { return k == raw })
-					picked, changed = true, true
-				}
-			}
-			if picked && pickedCount() == 0 {
-				// Every listed copy was this title: keep one listed and
-				// exclude it instead.
-				sp.Sources[0].Keys = []string{raw}
-				picked = false
-			}
-			sp.Sources = slices.DeleteFunc(sp.Sources, func(src core.CollectionSource) bool {
-				return src.Kind == "titles" && len(src.Keys) == 0
-			})
-		}
-		if !picked && !slices.Contains(sp.ExcludeKeys, raw) {
-			sp.ExcludeKeys = append(sp.ExcludeKeys, raw)
+		if !excluded[key] {
+			sp.ExcludeKeys = append(sp.ExcludeKeys, key.String())
+			excluded[key] = true
+			out.Removed++
 			changed = true
 		}
 	}
@@ -198,8 +167,12 @@ func applyMemberEdit(sp *core.CollectionSpec, add, remove []core.RatingKey, out 
 		}
 		out.Added++
 		raw := key.String()
-		if slices.Contains(sp.ExcludeKeys, raw) {
-			sp.ExcludeKeys = slices.DeleteFunc(sp.ExcludeKeys, func(k string) bool { return k == raw })
+		if excluded[key] {
+			sp.ExcludeKeys = slices.DeleteFunc(sp.ExcludeKeys, func(raw string) bool {
+				stored, _ := core.ParseRatingKey(raw)
+				return stored == key
+			})
+			delete(excluded, key)
 			changed = true
 		}
 		listed := false

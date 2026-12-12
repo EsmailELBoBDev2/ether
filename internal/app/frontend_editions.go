@@ -169,6 +169,13 @@ func (s surfaceEditions) WithListedVersionPage(ctx context.Context, titles []cor
 	return s.app.libProfiles.withVideoPage(ctx, titles)
 }
 
+func (s surfaceEditions) EstimateReleaseMedia(t *core.Title, rel core.Release, wanted []string) core.MediaInfo {
+	if s.app == nil || s.app.resolver == nil {
+		return core.MediaInfo{}
+	}
+	return s.app.resolver.EstimateReleaseMedia(t, rel, wanted)
+}
+
 func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveRequest, max int, labels bool) ([]core.ReleaseVariant, error) {
 	if s.app == nil {
 		return nil, nil

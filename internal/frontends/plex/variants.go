@@ -1011,11 +1011,12 @@ func (s *Server) watchVariantMenu(pr *Request, req frontend.ResolveRequest, plac
 			}
 			cancel()
 			if updated {
+				queued := s.notifyTimeline(title.Key, title.Type, "", user.ID)
 				if s.log != nil {
 					s.log.Debug("Plex version menu changed", "key", title.Key, "client", client.ClientID,
-						"filled", filled, "removed", removed, "remaining_placeholders", len(placeholders))
+						"filled", filled, "removed", removed, "remaining_placeholders", len(placeholders),
+						"local_notification_subscribers_queued", queued)
 				}
-				s.notifyTimeline(title.Key, title.Type, "", user.ID)
 				if len(placeholders) == 0 {
 					return
 				}

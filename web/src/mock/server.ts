@@ -1,4 +1,4 @@
-import type { ViewerContact } from "../components/ViewerContactForm";
+import type { ViewerContact } from "../lib/contact";
 import qrcode from "qrcode-generator";
 import { ADMIN_ROUTES, type AdminsMember, type AdminsRole } from "../lib/admins";
 import { t } from "../i18n";

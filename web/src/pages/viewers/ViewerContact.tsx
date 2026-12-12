@@ -3,17 +3,20 @@ import { Button } from "@braedonsaunders/appkit-ui";
 import { Contact } from "lucide-react";
 import { useState } from "react";
 import { ContactLinks } from "../../components/ContactLinks";
-import { ViewerContactForm, type ViewerContact } from "../../components/ViewerContactForm";
+import { ViewerContactForm } from "../../components/ViewerContactForm";
 import { Drawer } from "../../components/Drawer";
 import { LoadingRows } from "../../components/feedback";
 import { t } from "../../i18n";
 import { apiFetch } from "../../lib/api";
-import { hasContact } from "../../lib/contact";
+import { hasContact, parseViewerContact } from "../../lib/contact";
 import { useAsync } from "../../lib/hooks";
 
 export function ViewerContactCard({ viewerId }: { viewerId: number }) {
   const path = `/viewers/${viewerId}/contact-info`;
-  const state = useAsync((signal) => apiFetch<ViewerContact>(path, { signal }), [path]);
+  const state = useAsync(
+    async (signal) => parseViewerContact(await apiFetch(path, { signal })),
+    [path],
+  );
   const [editing, setEditing] = useState(false);
   return (
     <DashboardPanel title={t("Contact")} icon={<Contact size={16} />}>
@@ -42,8 +45,10 @@ export function ViewerContactCard({ viewerId }: { viewerId: number }) {
             <Drawer open onClose={() => setEditing(false)} title={t("Edit viewer contact info")}>
               <ViewerContactForm
                 initial={state.data}
-                save={(value) =>
-                  apiFetch<ViewerContact>(path, { method: "PUT", body: JSON.stringify(value) })
+                save={async (value) =>
+                  parseViewerContact(
+                    await apiFetch(path, { method: "PUT", body: JSON.stringify(value) }),
+                  )
                 }
                 onSaved={(value) => {
                   state.setData(value);

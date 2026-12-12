@@ -1,4 +1,5 @@
 import { t } from "../i18n";
+import { isPlainObject } from "./format";
 
 /**
  * Owner contact details as the server stores them, all optional.
@@ -12,6 +13,17 @@ export interface ContactFields {
   otherUrl?: string;
   otherLabel?: string;
   note?: string;
+}
+
+export const viewerContactKeys = ["email", "discord", "whatsapp", "telegram", "note"] as const;
+
+export type ViewerContact = Record<(typeof viewerContactKeys)[number], string>;
+
+export function parseViewerContact(value: unknown): ViewerContact {
+  if (!isPlainObject(value) || !viewerContactKeys.every((key) => typeof value[key] === "string")) {
+    throw new Error("Invalid viewer contact response");
+  }
+  return value as ViewerContact;
 }
 
 /** One way to reach someone. Without `href` the text is meant to be copied. */

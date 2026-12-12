@@ -1,19 +1,19 @@
 import { Button, Input, Label, Textarea } from "@braedonsaunders/appkit-ui";
 import { useId, useState, type FormEvent } from "react";
 import { t } from "../i18n";
-import { contactFieldMessage, type ContactFields } from "../lib/contact";
+import { contactFieldMessage, viewerContactKeys, type ViewerContact } from "../lib/contact";
+import { isPlainObject } from "../lib/format";
 
-export type ViewerContact = Required<
-  Pick<ContactFields, "email" | "discord" | "whatsapp" | "telegram" | "note">
->;
-
-const KEYS = ["email", "discord", "whatsapp", "telegram", "note"] as const;
 const NOTE_MAX = 280;
 
 /** Fields the server refused, from an error carrying `fields: [{ field }]`. */
 function refusedFields(err: unknown): string[] {
-  const fields = (err as { fields?: { field?: string }[] } | null)?.fields;
-  return Array.isArray(fields) ? fields.map((f) => f.field ?? "").filter(Boolean) : [];
+  const fields = isPlainObject(err) ? err.fields : undefined;
+  return Array.isArray(fields)
+    ? viewerContactKeys.filter((key) =>
+        fields.some((field) => isPlainObject(field) && field.field === key),
+      )
+    : [];
 }
 
 /**
@@ -38,7 +38,7 @@ export function ViewerContactForm({
   const [saved, setSaved] = useState(false);
   const [failed, setFailed] = useState(false);
   const [refused, setRefused] = useState<string[]>([]);
-  const dirty = KEYS.some((key) => draft[key] !== stored[key]);
+  const dirty = viewerContactKeys.some((key) => draft[key] !== stored[key]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();

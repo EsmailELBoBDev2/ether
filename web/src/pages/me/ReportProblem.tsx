@@ -2,7 +2,7 @@ import { Badge, Button, Drawer, Label, Select, Textarea, toast } from "@braedons
 import { Flag } from "lucide-react";
 import { useState } from "react";
 import { t } from "../../i18n";
-import { formatDateTime } from "../../lib/format";
+import { formatDateTime, isPlainObject } from "../../lib/format";
 import { reportReasonLabel, reportReasons } from "../../lib/report-reasons";
 
 type Play = {
@@ -12,6 +12,19 @@ type Play = {
   releaseName?: string;
   reported: boolean;
 };
+
+function isReportablePlay(value: unknown): value is Play {
+  return (
+    isPlainObject(value) &&
+    typeof value.playId === "string" &&
+    value.playId.length > 0 &&
+    typeof value.title === "string" &&
+    typeof value.started === "number" &&
+    Number.isFinite(new Date(value.started * 1000).getTime()) &&
+    typeof value.reported === "boolean" &&
+    (value.releaseName === undefined || typeof value.releaseName === "string")
+  );
+}
 
 export function ReportProblem({ token }: { token: string }) {
   const [open, setOpen] = useState(false);
@@ -31,7 +44,15 @@ export function ReportProblem({ token }: { token: string }) {
     try {
       const response = await fetch(url, { headers: auth });
       if (!response.ok) throw new Error();
-      setPlays(((await response.json()) as { plays: Play[] }).plays);
+      const data: unknown = await response.json();
+      if (
+        !isPlainObject(data) ||
+        !Array.isArray(data.plays) ||
+        !data.plays.every(isReportablePlay)
+      ) {
+        throw new Error("Invalid recent plays response");
+      }
+      setPlays(data.plays);
     } catch {
       setError(t("Couldn't load your recent plays."));
     }
@@ -146,7 +167,7 @@ export function ReportProblem({ token }: { token: string }) {
                   <div className="min-w-0">
                     <p className="font-medium">{recent.title}</p>
                     <p className="break-words text-xs text-fg-muted">
-                      {formatDateTime(recent.started * 1000)}
+                      {formatDateTime(new Date(recent.started * 1000))}
                       {recent.releaseName ? ` · ${recent.releaseName}` : ""}
                     </p>
                   </div>

@@ -1,4 +1,5 @@
-import { ViewerContactForm, type ViewerContact } from "../../components/ViewerContactForm";
+import { ViewerContactForm } from "../../components/ViewerContactForm";
+import { parseViewerContact } from "../../lib/contact";
 import { useAsync } from "../../lib/hooks";
 import { pollPlexLink } from "./plex-link";
 import { t } from "../../i18n";
@@ -841,7 +842,8 @@ function suggestUsername(viewer: Viewer): string {
 
 function YourContactInfo({ token }: { token: string }) {
   const contact = useAsync(
-    (signal) => request<ViewerContact>("/contact-info", token, undefined, undefined, signal),
+    async (signal) =>
+      parseViewerContact(await request("/contact-info", token, undefined, undefined, signal)),
     [token],
   );
   return (
@@ -866,7 +868,9 @@ function YourContactInfo({ token }: { token: string }) {
         ) : (
           <ViewerContactForm
             initial={contact.data}
-            save={(value) => request<ViewerContact>("/contact-info", token, value, "PUT")}
+            save={async (value) =>
+              parseViewerContact(await request("/contact-info", token, value, "PUT"))
+            }
           />
         )}
       </div>

@@ -147,6 +147,23 @@ func (b *Broker) subtitleContext(ctx context.Context, playID string) context.Con
 	return ctx
 }
 
+func (b *Broker) subtitleExtractionInput(ctx context.Context, s *brokerSession, ps *core.PlaySession, stream core.StreamInfo) (context.Context, string) {
+	if source, ok := b.deps.Playback.(interface {
+		SubtitleInput(string, string) (string, string, context.Context, func() (io.ReaderAt, int64, func(), bool))
+	}); ok && mediaBrowserEmbeddedSubtitle(s, stream) {
+		key, input, lifetime, open := source.SubtitleInput(s.playID, core.SourceRevision(ps))
+		if input == "" {
+			return ctx, ""
+		}
+		ctx = core.WithSubtitleRead(ctx)
+		ctx = transcode.WithSubtitleSource(ctx, key)
+		ctx = transcode.WithSubtitleReader(ctx, open)
+		ctx = transcode.WithSubtitleLifetime(ctx, lifetime)
+		return ctx, input + "?subtitle=1"
+	}
+	return b.subtitleContext(ctx, s.playID), b.deps.Playback.InputURL(s.playID)
+}
+
 func subtitleStream(info core.MediaInfo, index int) (core.StreamInfo, bool) {
 	for _, s := range info.Streams {
 		if s.Type == "subtitle" && s.Index == index {
@@ -219,7 +236,23 @@ func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *broker
 	// Authored ASS must retain its styles and positioning, using the same
 	// scoped source reader as the subtitle artifact API.
 	if format == "ass" && !stream.External && subtitles.IsASSCodec(stream.Codec) {
-		raw, err := b.readEmbeddedAuthoredASS(ctx, s, ps, stream)
+		read := func(ctx context.Context) ([]byte, error) {
+			return b.readEmbeddedAuthoredASS(ctx, s, ps, stream)
+		}
+		var raw []byte
+		var err error
+		if cache, ok := b.deps.Transcoder.(interface {
+			ExtractAuthoredSubtitle(context.Context, int, string, func(context.Context) ([]byte, error)) ([]byte, error)
+		}); ok && mediaBrowserEmbeddedSubtitle(s, stream) {
+			extractCtx, input := b.subtitleExtractionInput(ctx, s, ps, stream)
+			if input == "" {
+				unavailable()
+				return
+			}
+			raw, err = cache.ExtractAuthoredSubtitle(extractCtx, stream.Index, stream.Codec, read)
+		} else {
+			raw, err = read(ctx)
+		}
 		if err != nil {
 			unavailable()
 			return
@@ -259,7 +292,12 @@ func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *broker
 		}
 		var buf limitedBuffer
 		buf.limit = maxSubtitle
-		if err := b.deps.ExtractSubtitle(b.subtitleContext(ctx, s.playID), b.deps.Playback.InputURL(s.playID), index, stream.Codec, &buf); err != nil {
+		extractCtx, input := b.subtitleExtractionInput(ctx, s, ps, stream)
+		if input == "" {
+			unavailable()
+			return
+		}
+		if err := b.deps.ExtractSubtitle(extractCtx, input, index, stream.Codec, &buf); err != nil {
 			unavailable()
 			return
 		}

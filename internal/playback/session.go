@@ -609,6 +609,10 @@ func (s *session) touchMedia(now time.Time) {
 	s.lastActive = now
 	s.lastRead = now
 	s.lastMediaAt = now
+	if !s.closed && !s.caps.NoPlaybackTelemetry && s.caps.Protocol == "jellyfin" &&
+		s.exp.pictureAt.IsZero() && !s.exp.clientStart.IsZero() && s.mediaBytes.Load() > 0 {
+		s.exp.pictureAt, s.exp.failure = now, ""
+	}
 	s.mu.Unlock()
 }
 

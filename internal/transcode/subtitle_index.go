@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 	"github.com/braedonsaunders/ether/internal/subtitles"
 )
@@ -43,6 +44,15 @@ func WithSubtitleReader(ctx context.Context, open SubtitleReaderOpener) context.
 		return ctx
 	}
 	return context.WithValue(ctx, subtitleReaderKey{}, open)
+}
+
+type subtitlePrefetchReader struct {
+	io.ReaderAt
+	prefetch core.PrefetchReaderAt
+}
+
+func (r subtitlePrefetchReader) ReadMetadataAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	return r.prefetch.ReadAtPrefetchContext(ctx, p, off)
 }
 
 const (
@@ -534,7 +544,11 @@ func (r *blockReader) readAll(lines []indexedLine, rawLimit, decodedLimit int64)
 		firstErr error
 		decoded  atomic.Int64
 	)
-	for range min(subtitleIndexReaders, len(lines)) {
+	readers := subtitleIndexReaders
+	if core.IsSubtitleRead(ctx) {
+		readers = 2
+	}
+	for range min(readers, len(lines)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

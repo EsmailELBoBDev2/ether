@@ -521,6 +521,9 @@ func (s *Service) writeSpecUpdate(ctx context.Context, id int64, sp core.Collect
 	}
 	if !keepBuild {
 		q += `,build_hash=''`
+		if expected != nil {
+			q += `,rebuild_queued=1`
+		}
 	}
 	q += ` WHERE id=?`
 	args = append(args, id)

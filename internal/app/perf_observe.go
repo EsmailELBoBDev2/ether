@@ -112,32 +112,34 @@ func (p *perfObserver) close() {
 type PerfTraceRecord struct {
 	// Tag echoes the X-Ether-Perf-Tag request header, so the harness can
 	// join a trace line to the step that sent it.
-	Work        string                `json:"work,omitempty"`
-	ParentTag   string                `json:"parentTag,omitempty"`
-	MaxRows     int64                 `json:"maxRows,omitempty"`
-	Tag         string                `json:"tag,omitempty"`
-	Surface     string                `json:"surface"`
-	Method      string                `json:"method"`
-	Path        string                `json:"path"`
-	Route       string                `json:"route,omitempty"`
-	RenditionID string                `json:"renditionId,omitempty"`
-	Status      int                   `json:"status"`
-	Reason      string                `json:"reason,omitempty"`
-	Bytes       int                   `json:"bytes"`
-	Start       time.Time             `json:"start"`
-	Duration    time.Duration         `json:"duration"`
-	Queries     int64                 `json:"queries"`
-	Writes      int64                 `json:"writes"`
-	Rows        int64                 `json:"rows"`
-	DBTime      time.Duration         `json:"dbTime"`
-	LockWait    time.Duration         `json:"lockWait"`
-	PoolAcquire time.Duration         `json:"poolAcquire,omitempty"`
-	WriterGate  time.Duration         `json:"writerGate,omitempty"`
-	Admission   time.Duration         `json:"admission,omitempty"`
-	Prepare     time.Duration         `json:"prepare,omitempty"`
-	AllocBytes  uint64                `json:"allocBytes,omitempty"`
-	Allocs      uint64                `json:"allocs,omitempty"`
-	Statements  []store.StatementStat `json:"statements,omitempty"`
+	Work        string                   `json:"work,omitempty"`
+	ParentTag   string                   `json:"parentTag,omitempty"`
+	MaxRows     int64                    `json:"maxRows,omitempty"`
+	Tag         string                   `json:"tag,omitempty"`
+	Surface     string                   `json:"surface"`
+	Method      string                   `json:"method"`
+	Path        string                   `json:"path"`
+	Route       string                   `json:"route,omitempty"`
+	RenditionID string                   `json:"renditionId,omitempty"`
+	Status      int                      `json:"status"`
+	Reason      string                   `json:"reason,omitempty"`
+	Phase       string                   `json:"cataloguePhase,omitempty"`
+	Phases      map[string]time.Duration `json:"cataloguePhases,omitempty"`
+	Bytes       int                      `json:"bytes"`
+	Start       time.Time                `json:"start"`
+	Duration    time.Duration            `json:"duration"`
+	Queries     int64                    `json:"queries"`
+	Writes      int64                    `json:"writes"`
+	Rows        int64                    `json:"rows"`
+	DBTime      time.Duration            `json:"dbTime"`
+	LockWait    time.Duration            `json:"lockWait"`
+	PoolAcquire time.Duration            `json:"poolAcquire,omitempty"`
+	WriterGate  time.Duration            `json:"writerGate,omitempty"`
+	Admission   time.Duration            `json:"admission,omitempty"`
+	Prepare     time.Duration            `json:"prepare,omitempty"`
+	AllocBytes  uint64                   `json:"allocBytes,omitempty"`
+	Allocs      uint64                   `json:"allocs,omitempty"`
+	Statements  []store.StatementStat    `json:"statements,omitempty"`
 }
 
 // perfTestRequest, set only by the performance gate's own test, runs inside
@@ -185,8 +187,10 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		}
 		start := time.Now()
 		var outcome catalogueOutcome
+		var catalogueTiming *perftrace.CatalogueTiming
 		if catalogueDeadlineRoute(surface, r) {
 			ctx = context.WithValue(ctx, catalogueOutcomeKey{}, &outcome)
+			ctx, catalogueTiming = perftrace.WithCatalogueTiming(ctx)
 		}
 		recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		w = recorder
@@ -223,6 +227,11 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		poolDelta := poolWaitTime(p.db) - poolBefore
 		readerDelta := poolWaitTime(p.catalogueReadDB) - readerBefore
 		status := responseStatus(recorder)
+		var phase string
+		var phases map[string]time.Duration
+		if catalogueTiming != nil && (status == http.StatusServiceUnavailable || elapsed > perfSlowRequest || tracing) {
+			phase, phases = catalogueTiming.Snapshot()
+		}
 		reason := outcome.reason
 		if status == http.StatusServiceUnavailable && reason == "" {
 			switch {
@@ -253,14 +262,14 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 				}
 				p.writeTrace(PerfTraceRecord{
 					Route: details.Route, RenditionID: details.RenditionID,
-					Tag: r.Header.Get(PerfTagHeader), Surface: surface, Method: r.Method, Path: path, Status: status, Reason: reason, Bytes: recorder.BytesWritten(),
+					Tag: r.Header.Get(PerfTagHeader), Surface: surface, Method: r.Method, Path: path, Status: status, Reason: reason, Phase: phase, Phases: phases, Bytes: recorder.BytesWritten(),
 					Start: start, Duration: elapsed, Queries: stats.Queries(), Writes: stats.Writes(), Rows: stats.Rows(), MaxRows: stats.MaxRows(), DBTime: stats.DBTime(), LockWait: stats.LockWait(),
 					PoolAcquire: waits.PoolAcquire, WriterGate: waits.WriterGate, Admission: waits.BackgroundAdmission, Prepare: waits.StatementPrepare,
 					Statements: stats.Statements(),
 					AllocBytes: after.TotalAlloc - before.TotalAlloc, Allocs: after.Mallocs - before.Mallocs,
 				})
 			}
-			p.budget(surface, r, contentType, elapsed, stats, status, reason, waits, poolDelta, readerDelta)
+			p.budget(surface, r, contentType, elapsed, stats, status, reason, waits, poolDelta, readerDelta, phase, phases)
 		}
 		if deferred {
 			// The sequential gate joins this trace before
@@ -415,7 +424,7 @@ func poolWaitTime(db *sql.DB) time.Duration {
 }
 
 // budget logs every 503 and rate-limits ordinary budget warnings by route.
-func (p *perfObserver) budget(surface string, r *http.Request, contentType string, elapsed time.Duration, stats *store.QueryStats, status int, reason string, waits store.QueryWaitTimes, poolDelta, readerDelta time.Duration) {
+func (p *perfObserver) budget(surface string, r *http.Request, contentType string, elapsed time.Duration, stats *store.QueryStats, status int, reason string, waits store.QueryWaitTimes, poolDelta, readerDelta time.Duration, phase string, phases map[string]time.Duration) {
 	streaming := streamingResponse(contentType, r)
 	dbBudgetWindows := 1.0
 	if streaming {
@@ -454,6 +463,9 @@ func (p *perfObserver) budget(surface string, r *http.Request, contentType strin
 		"writer_gate_wait", waits.WriterGate.Round(time.Millisecond),
 		"admission_wait", waits.BackgroundAdmission.Round(time.Millisecond),
 		"db_prepare", waits.StatementPrepare.Round(time.Millisecond))
+	if len(phases) != 0 {
+		attrs = append(attrs, "catalogue_phase", phase, "catalogue_phases", phases)
+	}
 	if failed {
 		attrs = append(attrs, "status", status, "reason", reason)
 	}

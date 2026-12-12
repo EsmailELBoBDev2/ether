@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	kitsort "github.com/braedonsaunders/ether/internal/frontend/kit/sort"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // showChildPageMax is the indexed window used when a show's season or
@@ -462,6 +463,7 @@ func (i *instance) browseRoutes() error {
 	}
 	rowHandler := func(purpose frontend.RowPurpose, asArray bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			perftrace.CataloguePhase(r.Context(), "page_facts")
 			r = withJellyfinListFiles(withBrowseMemo(withListMediaEstimate(withSeriesStudioCache(r))))
 			v, _, err := i.viewer(r)
 			if err != nil || v == nil {
@@ -1234,7 +1236,9 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 	}
 	items := make([]any, 0, len(page.Items))
 	r = i.withLibraryCardArtwork(r, v, "")
+	perftrace.CataloguePhase(r.Context(), "parent_artwork")
 	i.prefetchParentArtwork(r, page.Items)
+	perftrace.CataloguePhase(r.Context(), "page_facts")
 	ratingFacts := i.pageRatingFacts(r, v, page.Items)
 	paths := i.virtualPaths(r, v, keys)
 	r = i.pageEditions(r, v, keys)
@@ -1261,7 +1265,9 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 			}
 		}
 	}
+	perftrace.CataloguePhase(r.Context(), "artwork")
 	images := i.gridListImages(r, page.Items)
+	perftrace.CataloguePhase(r.Context(), "render")
 	for _, title := range page.Items {
 		editions := rankedEditions[title.Key]
 		if rankedEditions == nil && !mbIsBookItem(title) {
@@ -1655,6 +1661,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
+	perftrace.CataloguePhase(r.Context(), "listing")
 	var page frontend.Page
 	if search := q.Filter.Query; search != "" && !q.FilterByProviderIDs {
 		if q.Favorite == nil {

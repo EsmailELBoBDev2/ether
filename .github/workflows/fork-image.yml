@@ -89,6 +89,25 @@ jobs:
           test -s "$ctx/plex-web/index.html"
           echo "Emby Web: $(find "$ctx/emby-web" -type f | wc -l) files; Plex Web: $(find "$ctx/plex-web" -type f | wc -l) files"
           printf 'ARG BASE\nFROM ${BASE}\nCOPY emby-web/ /usr/share/ether/emby-web/\nCOPY plex-web/ /usr/share/ether/plex-web/\n' > "$ctx/Dockerfile"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the fork's Vela web client
+        # The official signed Vela release plus the fork's app bundle and skins
+        # (EsmailELBoBDev2/ether-vela). Ether serves it via ETHER_FORK_VELA_WEB_DIR.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VELA_REPO: EsmailELBoBDev2/ether-vela
+          VELA_REF: title-details
+          VELA_BASE_VERSION: 0.3.0
+        run: |
+          set -euo pipefail
+          .github/fork/vela-web.sh "$RUNNER_TEMP/web-clients/vela-web"
+          printf 'COPY vela-web/ /usr/share/ether/vela-fork/\nENV ETHER_FORK_VELA_WEB_DIR=/usr/share/ether/vela-fork\n' >> "$RUNNER_TEMP/web-clients/Dockerfile"
+          cat "$RUNNER_TEMP/web-clients/Dockerfile"
       - name: Build and push
         env:
           GH_TOKEN: ${{ github.token }}

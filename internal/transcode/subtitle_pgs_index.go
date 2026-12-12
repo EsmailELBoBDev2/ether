@@ -15,7 +15,7 @@ import (
 // provably complete subtitle index. It starts at the last epoch before the
 // window and includes its state, even if that epoch began minutes earlier.
 func indexedPGSWindow(ctx context.Context, src io.ReaderAt, size int64, track core.StreamInfo, start, end, origin time.Duration) ([]byte, error) {
-	layout, err := readSubtitleIndex(ctx, src, size)
+	layout, err := readSubtitleIndex(ctx, src, size, subtitleIndexMaxCues)
 	if err != nil {
 		return nil, err
 	}
@@ -119,4 +119,70 @@ func appendSUPPacket(buf *bytes.Buffer, packet []byte, at time.Duration) error {
 		packet = packet[length:]
 	}
 	return nil
+}
+
+// ImageSubtitleCanvas probes indexed PGS composition metadata without
+// extracting a window or scanning the video for the track's first packet.
+func (m *Manager) ImageSubtitleCanvas(ctx context.Context, source string, track core.StreamInfo, src io.ReaderAt, size int64) (int, int) {
+	key := subtitleCacheKey(source, "pgs-canvas", track.Index)
+	if data, ok := m.subtitles.cached(key); ok {
+		return pgsCanvasDimensions(data)
+	}
+	select {
+	case m.subtitleSlots() <- struct{}{}:
+		defer func() { <-m.subtitleSlots() }()
+	default:
+		return 0, 0
+	}
+	data, err := m.subtitles.extractWindow(ctx, key, func(ctx context.Context, buf *bytes.Buffer) error {
+		// Cache a deterministic miss too, to avoid repeatedly fetching
+		// unsupported or oversized indexes when clients reopen the listing.
+		layout, err := readSubtitleIndex(ctx, src, size, 2<<20)
+		if err == nil {
+			if dimensions := indexedPGSCanvas(ctx, src, size, track, layout); len(dimensions) != 0 {
+				buf.Write(dimensions)
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if buf.Len() == 0 {
+			buf.WriteByte(0)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0
+	}
+	return pgsCanvasDimensions(data)
+}
+
+func indexedPGSCanvas(ctx context.Context, src io.ReaderAt, size int64, track core.StreamInfo, layout subtitleIndexLayout) []byte {
+	entry, frame, err := indexedSubtitleTrack(layout.tracks, track.Index, "pgs")
+	if err != nil {
+		return nil
+	}
+	lines, err := indexedLines(layout.cues, entry.number)
+	if err != nil {
+		return nil
+	}
+	reader := blockReader{
+		ctx: ctx, src: src, size: size, head: layout.source.head, segStart: layout.segmentStart,
+		track: entry.number, frame: frame, headers: make(map[int64]int64), seen: make(map[int64]struct{}),
+	}
+	reader.rawLeft.Store(512 << 10)
+	for _, line := range lines[:min(8, len(lines))] {
+		packet, _, err := reader.line(line)
+		if err == nil && len(packet) >= 7 && packet[0] == 0x16 {
+			return packet[3:7]
+		}
+	}
+	return nil
+}
+
+func pgsCanvasDimensions(data []byte) (int, int) {
+	if len(data) != 4 {
+		return 0, 0
+	}
+	return int(binary.BigEndian.Uint16(data[:2])), int(binary.BigEndian.Uint16(data[2:]))
 }

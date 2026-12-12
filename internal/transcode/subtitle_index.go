@@ -85,7 +85,7 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 	if size <= 0 || streamIndex < 0 || !IsTextSubtitle(codec) {
 		return nil, errNoSubtitleIndex
 	}
-	layout, err := readSubtitleIndex(ctx, src, size)
+	layout, err := readSubtitleIndex(ctx, src, size, subtitleIndexMaxCues)
 	if err != nil {
 		return nil, err
 	}
@@ -165,8 +165,8 @@ type subtitleIndexLayout struct {
 	scale                    uint64
 }
 
-func readSubtitleIndex(ctx context.Context, src io.ReaderAt, size int64) (subtitleIndexLayout, error) {
-	s := &nativeSource{ctx: ctx, src: src, size: size, left: nativeReadBudget + subtitleIndexMaxCues}
+func readSubtitleIndex(ctx context.Context, src io.ReaderAt, size int64, cueLimit int) (subtitleIndexLayout, error) {
+	s := &nativeSource{ctx: ctx, src: src, size: size, left: nativeReadBudget + cueLimit}
 	head, err := s.read(0, int(min(size, nativeHeadBytes)))
 	if err != nil {
 		return subtitleIndexLayout{}, err
@@ -229,7 +229,7 @@ func readSubtitleIndex(ctx context.Context, src io.ReaderAt, size int64) (subtit
 				return subtitleIndexLayout{}, err
 			}
 		case mkvCues:
-			if cues, err = load(start, stop, subtitleIndexMaxCues); err != nil {
+			if cues, err = load(start, stop, int64(cueLimit)); err != nil {
 				return subtitleIndexLayout{}, err
 			}
 		}
@@ -242,7 +242,7 @@ func readSubtitleIndex(ctx context.Context, src io.ReaderAt, size int64) (subtit
 		id    uint64
 		dst   *[]byte
 		limit int64
-	}{{mkvInfo, &info, nativeElementLimit}, {mkvTracks, &tracks, nativeElementLimit}, {mkvCues, &cues, subtitleIndexMaxCues}} {
+	}{{mkvInfo, &info, nativeElementLimit}, {mkvTracks, &tracks, nativeElementLimit}, {mkvCues, &cues, int64(cueLimit)}} {
 		if *want.dst != nil {
 			continue
 		}

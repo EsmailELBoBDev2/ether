@@ -242,8 +242,8 @@ source. Reading the listing starts no extraction.
 }
 ```
 
-`width` and `height` describe the subtitle composition when the probe has
-that information. `canvasSource: "video"` identifies the provisional source
+`width` and `height` describe the subtitle composition when the probe or
+a bounded index lookup supplies that information. `canvasSource: "video"` identifies the provisional source
 video dimensions. Each PGS composition includes the authored dimensions and
 takes precedence when it arrives. VobSub uses a subtitle-only Matroska
 (`.mks`, `video/x-matroska`) so DVD packets and the authored palette travel

@@ -53,6 +53,9 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 	if !r.URL.Query().Has("window") {
 		width, height := track.Width, track.Height
 		canvasSource := "subtitle"
+		if format == "pgs" && (width == 0 || height == 0) {
+			width, height = b.imageSubtitleCanvas(r.Context(), s, track, revision)
+		}
 		if video := ps.Info.Video(); video != nil && (width == 0 || height == 0) {
 			width, height = video.Width, video.Height
 			canvasSource = "video"
@@ -156,6 +159,26 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 		_, _ = w.Write(raw)
 	}
+}
+
+func (b *Broker) imageSubtitleCanvas(ctx context.Context, s *brokerSession, track core.StreamInfo, revision string) (int, int) {
+	extractor, supported := b.deps.Transcoder.(interface {
+		ImageSubtitleCanvas(context.Context, string, core.StreamInfo, io.ReaderAt, int64) (int, int)
+	})
+	source, scoped := b.deps.Playback.(core.PlaybackSourceResource)
+	if !supported || !scoped {
+		return 0, 0
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var width, height int
+	if err := source.WithSourceResource(ctx, s.playID, revision, func(ctx context.Context, reader io.ReaderAt, size int64) error {
+		width, height = extractor.ImageSubtitleCanvas(ctx, revision, track, reader, size)
+		return nil
+	}); err != nil {
+		return 0, 0
+	}
+	return width, height
 }
 
 // A PGS epoch start resets the decoder's object and palette state. A normal

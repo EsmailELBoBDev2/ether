@@ -971,13 +971,15 @@ func (s *Server) resumeStartHint(ctx context.Context, pr *Request, p playRequest
 
 // declaredQualityCap is the ceiling the client itself declared on this request
 // (videoResolution or a non-default maxVideoBitrate), read from the untrimmed
-// caps: sourceSelectionCaps zeroes the bitrate for Mobile clients.
+// caps: sourceSelectionCaps zeroes the bitrate for Mobile clients. Permanent
+// hardware decoder limits and direct-play transcode hints are not per-request
+// quality caps.
 func (p *playRequest) declaredQualityCap() frontend.ClientQualityCap {
 	var c frontend.ClientQualityCap
-	if p.caps.ExplicitMaxHeight && p.caps.MaxHeight > 0 {
-		c.Height = p.caps.MaxHeight
+	if !p.opts.DirectPlay && p.opts.MaxHeight > 0 {
+		c.Height = p.opts.MaxHeight
 	}
-	if !p.caps.DefaultRemoteBitrate && p.caps.MaxBitrateKbps > 0 {
+	if (!p.opts.DirectPlay || p.ownerBitrateCap) && !p.caps.DefaultRemoteBitrate && p.caps.MaxBitrateKbps > 0 {
 		c.BitrateKbps = p.caps.MaxBitrateKbps
 	}
 	return c
@@ -1772,6 +1774,9 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 		if prev := s.midStreamKeep(pr, &p, caps); prev != "" {
 			release, exact, mid = prev, true, true
 			caps.PreferredSourceHeight = 0
+			if p.sourceLimits != nil {
+				caps.ExplicitMaxHeight = p.sourceLimits.ExplicitMaxHeight
+			}
 		}
 	}
 	source, err := pw.PrepareWithin(sourceCtx, decisionSourceWait, pr.User, p.key, caps, release, exact)
@@ -4040,16 +4045,6 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		s.observeClientAdmission(pr, caps)
 		// A restart after a track change keeps the release being watched.
 		partCtx := context.WithValue(ctx, partDownloadCtxKey{}, download)
-		if caps.ExplicitMaxHeight && caps.MaxHeight > 0 || !caps.DefaultRemoteBitrate && caps.MaxBitrateKbps > 0 {
-			c := frontend.ClientQualityCap{}
-			if caps.ExplicitMaxHeight {
-				c.Height = caps.MaxHeight
-			}
-			if !caps.DefaultRemoteBitrate {
-				c.BitrateKbps = caps.MaxBitrateKbps
-			}
-			partCtx = frontend.WithClientQualityCap(partCtx, c)
-		}
 		ps, err = s.prepareIssuedVersion(partCtx, pr, key, caps, releaseID, partAllowsFallback(download, key))
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return

@@ -699,6 +699,9 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 		if prev := s.midStreamKeep(pr, p, caps); prev != "" {
 			stripped := caps
 			stripped.PreferredSourceHeight = 0
+			if p.sourceLimits != nil {
+				stripped.ExplicitMaxHeight = p.sourceLimits.ExplicitMaxHeight
+			}
 			ps, err := s.prepareForRelease(p.sourceDecisionContext(ctx), pr.User, p.key, stripped, prev, true)
 			if err == nil || ctx.Err() != nil {
 				if err != nil {

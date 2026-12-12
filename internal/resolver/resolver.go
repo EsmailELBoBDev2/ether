@@ -3704,7 +3704,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			audioKnownWrong = trackPreference == 0 && len(langRel.Info.Languages) > 0
 		} else if langActive && !inferAddonOrder && len(wanted) > 0 &&
 			(prefLang != "" || anyProbedAudio && titleOriginalLanguage(t) != "") {
-			audioKnownWrong = !langMatch.Matched && len(langRel.Info.Languages) > 0 && !probed
+			audioKnownWrong = !langMatch.Matched && len(langRel.Info.Languages) > 0
 		}
 		lowBitrate := bitrateScore(sizedForEpisode(rel), t) < 0
 		starved := lowBitrate || upscales[ri]

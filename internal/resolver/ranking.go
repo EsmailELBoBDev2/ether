@@ -398,7 +398,7 @@ func prioritizeOwnerTracksAt(cands []candidate, preferred int) {
 		return
 	}
 	atPreferred := func(c candidate) bool {
-		return preferred >= 720 && !c.audioKnownWrong && c.rel.Info.Height >= 720 && c.rel.Info.Height <= preferred
+		return preferred >= 720 && !c.audioKnownWrong && !c.identityConflict && !c.starved && !c.belowScore && c.langOK && c.rel.Info.Height >= 720 && c.rel.Info.Height <= preferred
 	}
 	slices.SortStableFunc(cands, func(a, b candidate) int {
 		if a.identityWeak != b.identityWeak {

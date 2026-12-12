@@ -80,3 +80,28 @@ func TestFavorRequestedSourceFallbackWinsWhenNothingElseFits(t *testing.T) {
 		t.Fatalf("height: lead = %s, want p720", cands[0].rel.ID)
 	}
 }
+
+func TestPrioritizeOwnerTracksAtSkipsDegradedAtPreferredHeight(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		degrade func(*candidate)
+	}{
+		{"starved", func(c *candidate) { c.starved = true }},
+		{"belowScore", func(c *candidate) { c.belowScore = true }},
+		{"identityConflict", func(c *candidate) { c.identityConflict = true }},
+		{"wrongLang", func(c *candidate) { c.langOK = false }},
+		{"audioKnownWrong", func(c *candidate) { c.audioKnownWrong = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := fallbackTestCand("a1080", 1080, false, 2)
+			p := fallbackTestCand("p720", 720, false, 0)
+			tc.degrade(&p)
+			cands := []candidate{a, p}
+			favorRequestedSource(cands, core.ClientCaps{PreferredSourceHeight: 720, ExplicitMaxHeight: true})
+			prioritizeOwnerTracksAt(cands, 720)
+			if cands[0].rel.ID != "a1080" {
+				t.Fatalf("lead = %s, want a1080", cands[0].rel.ID)
+			}
+		})
+	}
+}

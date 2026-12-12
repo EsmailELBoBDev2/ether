@@ -47,4 +47,15 @@ func TestDeclaredQualityCap(t *testing.T) {
 	if c := p.declaredQualityCap(); c.BitrateKbps != 0 {
 		t.Fatalf("server default remote bitrate counted as declared: %+v", c)
 	}
+	// Permanent device decoder limits and direct-play transcode hints are not
+	// per-request quality caps.
+	p = parse("")
+	p.caps.ExplicitMaxHeight, p.caps.MaxHeight = true, 1080
+	if c := p.declaredQualityCap(); c.Set() {
+		t.Fatalf("device decoder ceiling counted as declared cap: %+v", c)
+	}
+	p = parse("&directPlay=1&directStream=1&videoResolution=1920x1080&maxVideoBitrate=8000")
+	if c := p.declaredQualityCap(); c.Set() {
+		t.Fatalf("direct-play transcode hint counted as declared cap: %+v", c)
+	}
 }

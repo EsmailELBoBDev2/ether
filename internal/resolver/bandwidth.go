@@ -48,7 +48,7 @@ func favorRequestedSource(cands []candidate, caps core.ClientCaps) {
 	// wrong-audio or below-score sources, and never discard a healthy fallback.
 	if caps.PreferredSourceHeight >= 720 {
 		suitable := func(c candidate) bool {
-			return c.rel.Info.Height >= 720 && c.rel.Info.Height <= caps.PreferredSourceHeight && !c.identityWeak && !c.identityConflict && !c.audioUnverified && !c.starved && !c.belowScore && c.langOK
+			return c.rel.Info.Height >= 720 && c.rel.Info.Height <= caps.PreferredSourceHeight && !c.identityWeak && !c.identityConflict && !c.audioUnverified && !c.audioKnownWrong && !c.starved && !c.belowScore && c.langOK
 		}
 		nonFallbackSuitable := slices.ContainsFunc(cands, func(c candidate) bool { return suitable(c) && !c.fallback })
 		rank := func(c candidate) int {

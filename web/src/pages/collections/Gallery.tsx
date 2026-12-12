@@ -537,7 +537,7 @@ export default function CollectionsGallery({
               {!!libraries.data?.length && (
                 <fieldset
                   disabled={selectMode && busy}
-                  className="app-scroll max-h-24 min-w-0 overflow-y-auto p-0.5"
+                  className="app-scroll max-h-32 min-w-0 overflow-y-auto p-0.5"
                 >
                   <ChipGroup
                     ariaLabel={t("Library")}

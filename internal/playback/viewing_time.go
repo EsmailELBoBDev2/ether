@@ -10,9 +10,8 @@ const (
 	// viewingSeekSlack tolerates position jitter between two reports
 	// before the advance reads as a seek rather than playback.
 	viewingSeekSlack = 2 * time.Second
-	// viewingMaxGap bounds the wall-clock credit for an interval whose
-	// position jumped (a seek or a restart): a longer silence is a missing
-	// client, not viewing.
+	// viewingMaxGap bounds the silence between reports that can
+	// establish continuous playback.
 	viewingMaxGap = 2 * time.Minute
 )
 
@@ -27,32 +26,22 @@ type viewingClock struct {
 // start. Once its timeline confirms motion, the interval that showed the
 // first picture can count toward History.
 func (s *session) observeViewing(now time.Time, pos time.Duration, state string, credit bool) {
-	if (s.caps.InferBuffering || s.caps.Protocol == "jellyfin") && !s.caps.NoPlaybackTelemetry && s.exp.pictureAt.IsZero() {
+	if !s.caps.NoPlaybackTelemetry && s.exp.pictureAt.IsZero() {
 		s.viewing.observe(now, pos, state, false)
 		s.viewing.reached = 0
 		return
-	}
-	if s.caps.Protocol == "jellyfin" && !s.viewing.from.IsZero() {
-		elapsed, advance := now.Sub(s.viewing.from), pos-s.viewing.pos
-		credit = credit && advance >= 0 && advance <= elapsed+viewingSeekSlack
 	}
 	s.viewing.observe(now, pos, state, credit)
 }
 
 // observe accounts one viewer report. The interval since the previous
-// report counts only if that report was "playing": the position the player
-// advanced over it, or, after a seek, the wall-clock time between the two
-// reports. credit is false for a session that shares the viewer's reports
+// report counts the confirmed playhead advance while playing. credit is false for a session that shares the viewer's reports
 // with the session the viewer is watching, so one interval counts once.
 func (v *viewingClock) observe(now time.Time, pos time.Duration, state string, credit bool) {
 	if credit && !v.from.IsZero() {
 		dt, dp := now.Sub(v.from), pos-v.pos
-		switch {
-		case dt <= 0:
-		case dp >= 0 && dp <= dt+viewingSeekSlack:
+		if dt > 0 && dt <= viewingMaxGap && dp > 0 && dp <= dt+viewingSeekSlack {
 			v.watched += min(dp, dt)
-		case dt <= viewingMaxGap:
-			v.watched += dt
 		}
 	}
 	if state != "playing" {

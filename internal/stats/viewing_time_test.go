@@ -73,8 +73,8 @@ func TestHistoryViewingTimeFromSessionReports(t *testing.T) {
 	}
 }
 
-// The session's reports and the watch-state timeline measure the same
-// viewing: the row keeps the larger, never their sum.
+// Viewing time comes from the session even when watch-state events
+// match exactly one active play.
 func TestHistoryViewingTimeNotCountedTwice(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 1, 20, 0, 0, 0, time.UTC)
@@ -94,7 +94,7 @@ func TestHistoryViewingTimeNotCountedTwice(t *testing.T) {
 	}
 	now = now.Add(10 * time.Second)
 	svc.ObserveState(state.Event{Kind: state.EventProgress, UserID: 7, Key: 99, At: now, State: "playing", Duration: time.Hour})
-	if got := historyRow(t, svc, now, "one"); got.WatchedMS != 40_000 {
+	if got := historyRow(t, svc, now, "one"); got.WatchedMS != 30_000 {
 		t.Fatalf("watched %d ms, want 40000", got.WatchedMS)
 	}
 	p.Watched = 45 * time.Second

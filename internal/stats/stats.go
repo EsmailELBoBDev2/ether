@@ -79,13 +79,11 @@ CREATE INDEX stats_plays_history_started ON stats_plays(started DESC) WHERE atte
 CREATE INDEX stats_plays_history_user ON stats_plays(user_id,started DESC) WHERE attempt_ms IS NULL;
 CREATE INDEX stats_plays_attempt_started ON stats_plays(started DESC) WHERE attempt_ms IS NOT NULL;
 CREATE INDEX stats_plays_attempt_user ON stats_plays(user_id,started DESC) WHERE attempt_ms IS NOT NULL;`)
-	// watched_ms is the larger of two measures of one viewing: the playback
-	// sessions' own viewer reports (record) and the watch-state timeline
-	// matched by viewer and title (ObserveState). timeline_ms accumulates
-	// the latter on its own so neither is counted on top of the other.
 	store.Register("stats", 22, `ALTER TABLE stats_plays ADD COLUMN timeline_ms INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("stats", 23, `ALTER TABLE stats_plays ADD COLUMN client_protocol TEXT NOT NULL DEFAULT '';`)
 	store.Register("stats", 24, `ALTER TABLE stats_plays ADD COLUMN release_id TEXT NOT NULL DEFAULT '';`)
+	// Older reports could accrue wall-clock time during a failed VOD start.
+	store.Register("stats", 25, `UPDATE stats_plays SET watched_ms=0 WHERE channel_id='' AND start_failed=1 AND pictured=0 AND watched_ms>0;`)
 	store.RegisterAfter("stats_seen_devices", "stats")
 	store.Register("stats_seen_devices", 1, `ALTER TABLE stats_plays ADD COLUMN product TEXT NOT NULL DEFAULT '';
 ALTER TABLE stats_plays ADD COLUMN device_match TEXT NOT NULL DEFAULT '';
@@ -436,6 +434,9 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 			liveSourceName, liveLoginLabel, liveLoginNumber = provider.SourceName, provider.LoginLabel, provider.LoginNumber
 		}
 	}
+	if channelID == "" && q.startFailed == 1 && q.pictured == 0 {
+		r.watchedMS = 0
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO stats_plays(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,bytes,watched_ms,completed,duration_ms,failovers,error,node_id,`+
 		`measured,played,pictured,ttff_ms,start_failed,buffer_events,buffer_ms,down_failovers,source_kbps,uhd,hdr,remote,origin,release_name,reason_kind,reason_detail,quality_fallback,client_ip,audio_copy,product,device_match,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,chapter_count,model,source_indexer,client_protocol,release_id) `+
 		`VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,title=excluded.title,platform=excluded.platform,device=excluded.device,decision=excluded.decision,updated=excluded.updated,`+
@@ -443,7 +444,7 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 		`model=CASE WHEN excluded.model='' THEN stats_plays.model ELSE excluded.model END,`+
 		`client_protocol=COALESCE(NULLIF(excluded.client_protocol,''),stats_plays.client_protocol),`+
 		`bytes=CASE WHEN excluded.bytes>stats_plays.bytes THEN excluded.bytes ELSE stats_plays.bytes END,`+
-		`watched_ms=CASE WHEN excluded.watched_ms>stats_plays.watched_ms THEN excluded.watched_ms ELSE stats_plays.watched_ms END,`+
+		`watched_ms=CASE WHEN excluded.channel_id='' AND excluded.start_failed=1 AND excluded.pictured=0 THEN 0 ELSE MAX(excluded.watched_ms,stats_plays.watched_ms) END,`+
 		`completed=CASE WHEN excluded.completed>stats_plays.completed THEN excluded.completed ELSE stats_plays.completed END,`+
 		`duration_ms=CASE WHEN excluded.duration_ms>stats_plays.duration_ms THEN excluded.duration_ms ELSE stats_plays.duration_ms END,`+
 		`failovers=excluded.failovers,error=CASE WHEN excluded.error<>'' OR (stats_plays.start_failed=1 AND excluded.pictured=1 AND excluded.start_failed=0) THEN excluded.error ELSE stats_plays.error END,node_id=excluded.node_id,`+
@@ -480,11 +481,6 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 	return err
 }
 
-// timelineDelta is the playing time a watch-state progress event adds to its
-// play: the wall-clock since the previous event while that one was playing,
-// at most a minute. Arguments: kind, at, at, at (milliseconds).
-const timelineDelta = `CASE WHEN CAST(? AS TEXT)='progress' AND timeline_state='playing' AND timeline>0 AND CAST(? AS BIGINT)>timeline AND CAST(? AS BIGINT)-timeline<=60000 THEN CAST(? AS BIGINT)-timeline ELSE 0 END`
-
 // ObserveState correlates timeline data only when exactly one active session
 // matches the user/title. Plex state events do not identify the client.
 func (s *Service) ObserveState(ev state.Event) {
@@ -501,7 +497,6 @@ func (s *Service) ObserveState(ev state.Event) {
 	if now.IsZero() {
 		now = s.opts.Now()
 	}
-	t := now.UnixMilli()
 	completed := 0
 	var newlyCompletedID string
 	if ev.Completed {
@@ -515,14 +510,11 @@ func (s *Service) ObserveState(ev state.Event) {
 			newlyCompletedID = id
 		}
 	}
-	var args []any
-	for range 3 { // timelineDelta appears three times below
-		args = append(args, string(ev.Kind), t, t, t)
-	}
-	args = append(args, t, ev.State, ev.Duration.Milliseconds(), ev.Duration.Milliseconds(), completed, completed, ev.UserID, int64(ev.Key), ev.UserID, int64(ev.Key))
-	_, err := s.db.ExecContext(ctx, `UPDATE stats_plays SET timeline_ms=timeline_ms+`+timelineDelta+`,`+
-		`watched_ms=CASE WHEN timeline_ms+`+timelineDelta+`>watched_ms THEN timeline_ms+`+timelineDelta+` ELSE watched_ms END,`+
-		`timeline=?,timeline_state=?,duration_ms=CASE WHEN CAST(? AS BIGINT)>duration_ms THEN CAST(? AS BIGINT) ELSE duration_ms END,completed=CASE WHEN CAST(? AS BIGINT)>completed THEN CAST(? AS BIGINT) ELSE completed END WHERE id=(SELECT id FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='') AND (SELECT COUNT(*) FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='')=1`, args...)
+	_, err := s.db.ExecContext(ctx, `UPDATE stats_plays SET
+		duration_ms=MAX(CAST(? AS BIGINT),duration_ms),completed=MAX(CAST(? AS BIGINT),completed)
+		WHERE id=(SELECT id FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='')
+		AND (SELECT COUNT(*) FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='')=1`,
+		ev.Duration.Milliseconds(), completed, ev.UserID, int64(ev.Key), ev.UserID, int64(ev.Key))
 	if err != nil {
 		s.opts.Logger.Warn("record timeline stats", "err", err)
 	} else if newlyCompletedID != "" {

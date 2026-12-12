@@ -28,7 +28,16 @@ func TestShowQueueAndUnverifiedNextTimeline(t *testing.T) {
 	}
 	special := core.EpisodeKey(81723, 0, 1)
 	uri := "server://0123456789abcdef0123456789abcdef01234567/com.plexapp.plugins.library/library/metadata/" + show.String()
-	rec := f.request(t, http.MethodPost, "/playQueues?type=video&uri="+urlEsc(uri)+"&key="+episode.String(), map[string]string{"Accept": "application/json"})
+	rec := f.request(t, http.MethodPost, "/playQueues?type=video&uri="+urlEsc(uri), map[string]string{"Accept": "application/json"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("show play: %d %s", rec.Code, rec.Body.String())
+	}
+	want := core.EpisodeKey(81723, 1, 1).String()
+	queueItems := decodeJSON(t, rec)["Metadata"].([]any)
+	if len(queueItems) != 4 || queueItems[0].(map[string]any)["ratingKey"] != want {
+		t.Fatalf("show play should start at S01E01: %v", queueItems)
+	}
+	rec = f.request(t, http.MethodPost, "/playQueues?type=video&uri="+urlEsc(uri)+"&key="+episode.String(), map[string]string{"Accept": "application/json"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("queue: %d %s", rec.Code, rec.Body.String())
 	}

@@ -115,7 +115,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	case uri != "":
 		var err error
-		keys, err = s.expandQueueURI(ctx, pr, uri, q.Get("continuous") == "1")
+		keys, err = s.expandQueueURIAt(ctx, pr, uri, q.Get("continuous") == "1", start)
 		if path, e := uriPath(uri); e == nil {
 			if m := rePlaylistPath.FindStringSubmatch(path); len(m) > 0 {
 				if k, e := frontend.ParseRatingKey(m[1]); e == nil {
@@ -139,33 +139,6 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeHTTPError(w, http.StatusBadRequest)
 		return
-	}
-
-	// A show queue follows regular episodes, including specials explicitly
-	// placed inside a regular presented season, but not the Specials season
-	// unless the viewer explicitly starts from a special.
-	if plKey == 0 {
-		if path, err := uriPath(uri); err == nil {
-			path, _, _ = strings.Cut(path, "?")
-			if m := reMetadataPath.FindStringSubmatch(path); len(m) > 0 {
-				if k, err := frontend.ParseRatingKey(m[1]); err == nil && k.Kind() == frontend.KindShow {
-					episodeCtx := frontend.WithCompleteEpisodeList(frontend.WithColdDetail(s.exp().NoProviderWait(ctx), k), k)
-					eps, _ := s.metadataGrandchildren(episodeCtx, pr, k)
-					byKey := make(map[frontend.RatingKey]*frontend.Title, len(eps))
-					for n := range eps {
-						byKey[eps[n].Key] = &eps[n]
-					}
-					keepSpecials := s.isQueueSpecial(ctx, pr, byKey[start])
-					filtered := keys[:0]
-					for _, item := range keys {
-						if s.isQueueSpecial(ctx, pr, byKey[item]) == keepSpecials {
-							filtered = append(filtered, item)
-						}
-					}
-					keys = filtered
-				}
-			}
-		}
 	}
 
 	startIdx := 0
@@ -419,13 +392,19 @@ func (s *Server) continuousKeys(ctx context.Context, pr *Request, uri string, co
 }
 
 func (s *Server) expandQueueURI(ctx context.Context, pr *Request, uri string, continuous bool) ([]frontend.RatingKey, error) {
+	return s.expandQueueURIAt(ctx, pr, uri, continuous, 0)
+}
+
+func (s *Server) expandQueueURIAt(ctx context.Context, pr *Request, uri string, continuous bool, start frontend.RatingKey) ([]frontend.RatingKey, error) {
 	if strings.HasPrefix(uri, "server://") {
 		authority, _, _ := strings.Cut(strings.TrimPrefix(uri, "server://"), "/")
 		if authority != s.identity().MachineIdentifier {
 			return nil, nil
 		}
 	}
-	keys, err := s.expandURI(ctx, pr, uri)
+	keys, err := s.expandURIWith(ctx, pr, uri, func(ctx context.Context, k frontend.RatingKey) ([]frontend.RatingKey, error) {
+		return s.expandKeyForQueue(ctx, pr, k, &start)
+	})
 	if err == nil || errors.Is(err, frontend.ErrNotFound) {
 		if releaseErr := s.queueUnreleasedError(ctx, pr, uri); releaseErr != nil {
 			return nil, releaseErr
@@ -469,9 +448,30 @@ func (s *Server) expandQueueURI(ctx context.Context, pr *Request, uri string, co
 	return keys, nil
 }
 
+// filterShowQueue keeps the viewer's presented order within regular episodes
+// or within Specials when the request names one as the starting episode.
+func (s *Server) filterShowQueue(ctx context.Context, pr *Request, titles []frontend.Title, start frontend.RatingKey) []frontend.Title {
+	specials := false
+	if start != 0 {
+		for _, title := range titles {
+			if title.Key == start {
+				specials = s.isQueueSpecial(ctx, pr, &title)
+				break
+			}
+		}
+	}
+	out := make([]frontend.Title, 0, len(titles))
+	for _, title := range titles {
+		if title.Type != frontend.TypeEpisode || s.isQueueSpecial(ctx, pr, &title) == specials {
+			out = append(out, title)
+		}
+	}
+	return out
+}
+
 // isQueueSpecial identifies a special outside an explicitly interleaved order.
 func (s *Server) isQueueSpecial(ctx context.Context, pr *Request, t *frontend.Title) bool {
-	if t == nil || t.Season != 0 {
+	if t == nil || t.Season != 0 || (t.Key.IsPluginKey() && t.Episode <= 0) {
 		return false
 	}
 	if s.episodeOrder() != nil && viewerEpisodeOrder(t) {

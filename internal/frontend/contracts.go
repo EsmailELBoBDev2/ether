@@ -589,13 +589,14 @@ type ItemQuery struct {
 	// Level selects a specific declared hierarchy level key on a plugin library.
 	Level string
 	// Role selects children matching a semantic role (or role-less level key) on a plugin library.
-	Role          string
-	Recursive     bool
-	Season        *int // Optional presented season number.
-	CollectionKey core.RatingKey
-	Filter        core.Filter
-	Watched       *bool
-	Favorite      *bool
+	Role                string
+	Recursive           bool
+	Season              *int // Optional presented season number.
+	RegularEpisodesOnly bool // Exclude episodes in the presented Specials season.
+	CollectionKey       core.RatingKey
+	Filter              core.Filter
+	Watched             *bool
+	Favorite            *bool
 	// ProviderIDs holds external provider identifiers to match (OR semantics:
 	// an item matches if it carries any listed provider id). When
 	// FilterByProviderIDs is true, only matching items are returned; an empty

@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1091,7 +1092,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 			states := s.stateFor(ctx, pr, eps)
 			hasUnplayed := map[int]bool{}
 			for _, ep := range eps {
-				if states[ep.Key].ViewCount == 0 {
+				if !s.isQueueSpecial(ctx, pr, &ep) && states[ep.Key].ViewCount == 0 {
 					hasUnplayed[ep.Season] = true
 				}
 			}
@@ -1290,7 +1291,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 			states := s.stateFor(ctx, pr, eps)
 			filtered := eps[:0]
 			for _, ep := range eps {
-				if states[ep.Key].ViewCount == 0 {
+				if (parent.Type != frontend.TypeShow || ep.Type != frontend.TypeEpisode || !s.isQueueSpecial(ctx, pr, &ep)) && states[ep.Key].ViewCount == 0 {
 					filtered = append(filtered, ep)
 				}
 			}
@@ -1303,6 +1304,24 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
+	}
+	if parent.Type == frontend.TypeShow {
+		specials := make(map[frontend.RatingKey]bool)
+		for _, ep := range eps {
+			if ep.Type == frontend.TypeEpisode && s.isQueueSpecial(ctx, pr, &ep) {
+				specials[ep.Key] = true
+			}
+		}
+		slices.SortStableFunc(eps, func(a, b frontend.Title) int {
+			switch {
+			case specials[a.Key] && !specials[b.Key]:
+				return 1
+			case !specials[a.Key] && specials[b.Key]:
+				return -1
+			default:
+				return 0
+			}
+		})
 	}
 	lo, hi := pr.window(len(eps))
 	now := s.now()

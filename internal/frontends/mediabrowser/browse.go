@@ -2149,6 +2149,19 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 		i.pageWithVersion(w, r, v, page, q.Offset, q.StartAt, version)
 		return
 	}
+	// Clients also use this endpoint to build a show's playback queue.
+	// A season or episode anchor keeps direct access to Specials.
+	if q.Season == nil && !q.FilterByProviderIDs && q.Watched == nil && q.Favorite == nil {
+		q.RegularEpisodesOnly = true
+		for _, anchor := range []frontend.RatingKey{q.StartAt, q.AdjacentTo} {
+			if anchor != 0 {
+				title, ok := i.storedListTitle(r, v, anchor)
+				if ok && title.Type == frontend.TypeEpisode && title.Season == 0 {
+					q.RegularEpisodesOnly = false
+				}
+			}
+		}
+	}
 	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), requested), v, device(r), key, q)
 	if err != nil {
 		if errors.Is(err, frontend.ErrNotFound) {

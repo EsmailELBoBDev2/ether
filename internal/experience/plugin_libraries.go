@@ -1083,7 +1083,7 @@ func (s *Service) sanitizePluginLibraryQuery(ctx context.Context, lib core.Libra
 // predicates are handled separately by pluginBrowseQuery, which folds them
 // into the query that reaches the store.
 func pluginQuerySQLReady(q frontend.ItemQuery) bool {
-	if q.AdjacentTo != 0 || q.StartAt != 0 || q.Season != nil {
+	if q.AdjacentTo != 0 || q.StartAt != 0 || q.Season != nil || q.RegularEpisodesOnly {
 		return false
 	}
 	if q.Favorite != nil && *q.Favorite {
@@ -1350,7 +1350,7 @@ func pluginCursorPrefix(scope string, q frontend.ItemQuery) string {
 			watched = "unplayed"
 		}
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%v|%v|%v|%v|%v|%t|%s|%+v", scope, q.Level, q.Role, q.Sort, q.Desc, q.Recursive, q.Types, q.UnservedTypes, q.ExcludedTypes, q.MediaBrowserTypes, watched, q.Filter)))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%v|%v|%v|%v|%v|%t|%t|%s|%+v", scope, q.Level, q.Role, q.Sort, q.Desc, q.Recursive, q.Types, q.UnservedTypes, q.ExcludedTypes, q.MediaBrowserTypes, q.RegularEpisodesOnly, watched, q.Filter)))
 	return hex.EncodeToString(sum[:16]) + "|"
 }
 

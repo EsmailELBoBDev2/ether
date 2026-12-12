@@ -774,6 +774,8 @@ type SearchRequest struct {
 // AnimeEntryNames holds the request's local mapping generation and name matcher.
 type AnimeEntryNames struct {
 	Generation uint64
+	Offset     int
+	Known      func(string) bool
 	Match      func(ReleaseInfo, SearchRequest) (allowed bool, sibling string)
 	Span       func(string) (offset int, target bool, sibling string)
 	Hash       func(context.Context, string) (target, sibling bool)

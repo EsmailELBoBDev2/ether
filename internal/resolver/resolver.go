@@ -188,6 +188,7 @@ type CandidateTrace struct {
 	rangeFit       int
 	reusedVerified bool
 	localFile      bool
+	animeDeferred  bool
 }
 
 // Trace is one recorded resolution attempt, for the admin UI.
@@ -3712,6 +3713,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				}
 			}
 			ct.Reason = reason
+			if reason == deferredAnimeEpisode {
+				ct.Reason, ct.animeDeferred = "episode title mismatch", true
+			}
 			if reason == ReasonBelowProfileMinResolution && rel.Info.Height == 0 && floorHeight(rel.Info) > 0 {
 				ct.CompatibilityReason = fmt.Sprintf("height unknown; conservative %dp floor assumed", floorHeight(rel.Info))
 			}
@@ -4307,7 +4311,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 				*idOnly, entryMatch = true, true
 			}
 		}
-		addonEpisode = addonEpisode && entryMatch
+		addonEpisode = addonEpisode && entryMatch && (!anime.hash || anime.title != "")
 		metadataMatch = false
 	}
 	miniseriesPart := 0
@@ -4405,7 +4409,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			if rel.Info.Cour > 0 && rel.Info.Cour == sreq.Cour && sreq.CourEpisode > 0 {
 				packEpisode = sreq.CourEpisode
 			}
-			if (anime == nil || anime.packFile == 0) && (!packCoversSeasonCour(rel.Info, sreq) ||
+			if (anime == nil || anime.fileEpisode == 0) && (!packCoversSeasonCour(rel.Info, sreq) ||
 				(len(rel.Info.Episodes) > 0 && !slices.Contains(rel.Info.Episodes, packEpisode))) {
 				return "season/episode mismatch"
 			}
@@ -4413,7 +4417,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			if miniseriesPart != sreq.Episode {
 				return "season/episode mismatch"
 			}
-		} else if !(sreq.Season == 0 && len(rel.Info.Seasons) == 0 && len(rel.Info.Episodes) == 0 && len(rel.Info.AbsoluteEpisodes) == 0 && releaseparse.SpecialTitleEvidence(rel.Name, sreq.EpisodeTitle, specialShowTitles(sreq)...)) && !(addonEpisode && releaseparse.EpisodeNumberingUnknown(rel.Info)) && !episodeMatchesRequest(rel.Info, sreq) && !seasonSplitTarget(rel, sreq) {
+		} else if !(sreq.Season == 0 && len(rel.Info.Seasons) == 0 && len(rel.Info.Episodes) == 0 && len(rel.Info.AbsoluteEpisodes) == 0 && releaseparse.SpecialTitleEvidence(rel.Name, sreq.EpisodeTitle, specialShowTitles(sreq)...)) && !(addonEpisode && releaseparse.EpisodeNumberingUnknown(rel.Info)) && (anime == nil || anime.fileEpisode == 0) && !episodeMatchesRequest(rel.Info, sreq) && !seasonSplitTarget(rel, sreq) {
 			return "season/episode mismatch"
 		}
 	} else {

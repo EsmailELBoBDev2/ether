@@ -155,6 +155,23 @@ func (s *Service) withAnimeNames(req core.SearchRequest, t *core.Title) core.Sea
 		return episodeTitle != "" && releaseparse.NormalizeTitle(name) == episodeTitle
 	})
 	span := animeTitleSpan(entries, targets, base, opening)
+	known := make(map[string]bool)
+	for _, e := range entries {
+		for _, name := range e.Names {
+			known[animeTitleKey(name)] = true
+		}
+	}
+	for _, name := range base {
+		known[animeTitleKey(name)] = true
+	}
+	readTitle := func(title string) bool {
+		for _, form := range animeNameForms(title, 0) {
+			if key := animeTitleKey(form); key != "" && known[key] {
+				return true
+			}
+		}
+		return false
+	}
 	classify := func(info core.ReleaseInfo, extraAliases []string, seasonSuffix bool) (bool, string) {
 		season := 0
 		if seasonSuffix {
@@ -214,7 +231,7 @@ func (s *Service) withAnimeNames(req core.SearchRequest, t *core.Title) core.Sea
 		}
 		return allowed, foreign
 	}
-	return req.WithAnimeNames(&core.AnimeEntryNames{Generation: generation, Match: match, Span: span, Hash: s.animeHashMatcher(entries, targets)})
+	return req.WithAnimeNames(&core.AnimeEntryNames{Generation: generation, Offset: targets[0].Offset, Known: readTitle, Match: match, Span: span, Hash: s.animeHashMatcher(entries, targets)})
 }
 
 func animeNameForms(name string, season int) []string {
@@ -247,12 +264,18 @@ func animeNamelessEpisode(rel core.Release, req core.SearchRequest) bool {
 }
 
 func animeStemlessMatch(rel core.Release, req core.SearchRequest) bool {
-	parts := stemlessEpisode().FindStringSubmatch(rel.Name)
-	if len(parts) == 0 || !releaseparse.ExactNumberedEpisode(rel.Name, releaseparse.Parse(rel.Name), req.Season, req.Episode) {
+	want := releaseparse.NormalizeTitle(req.EpisodeTitle)
+	if want == "" {
 		return false
 	}
-	want := releaseparse.NormalizeTitle(req.EpisodeTitle)
-	return want != "" && releaseparse.NormalizeTitle(strings.TrimSpace(parts[1])) == want
+	for _, name := range []string{rel.Name, rel.FileName} {
+		parts := stemlessEpisode().FindStringSubmatch(name)
+		if len(parts) > 0 && releaseparse.NormalizeTitle(parts[1]) == want &&
+			releaseparse.ExactNumberedEpisode(name, releaseparse.Parse(name), req.Season, req.Episode) {
+			return true
+		}
+	}
+	return false
 }
 
 var stemlessEpisode = sync.OnceValue(func() *regexp.Regexp {
@@ -277,7 +300,7 @@ func (s *Service) finalAnimeEpisode(ctx context.Context, req core.ResolveRequest
 		traces = slices.Concat(route.first.Candidates, traces)
 		ctx = context.WithValue(ctx, usenetRoutingKey{}, (*usenetRouting)(nil))
 	}
-	if !slices.ContainsFunc(traces, func(c CandidateTrace) bool { return c.Reason == deferredAnimeEpisode }) {
+	if !slices.ContainsFunc(traces, func(c CandidateTrace) bool { return c.animeDeferred }) {
 		return nil, nil
 	}
 	if !searchedFeed && s.discovered != nil {

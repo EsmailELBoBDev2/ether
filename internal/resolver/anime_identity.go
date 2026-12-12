@@ -11,6 +11,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
+func animeTitleKey(name string) string {
+	return releaseparse.NormalizeTitle(animeWidth.Replace(name))
+}
+
 type animeNameOwner struct {
 	name   string
 	target bool
@@ -27,7 +31,7 @@ func animeTitleSpan(entries, targets []animemap.Entry, base, opening []string) f
 			return e.Season == t.Season && e.Offset == t.Offset && e.Kind == t.Kind && sharedID(e.IDs, t.IDs)
 		})
 		for _, name := range e.Names {
-			key := releaseparse.NormalizeTitle(name)
+			key := animeTitleKey(name)
 			if key == "" || releaseparse.TitleTooGeneric(name) || isGenericSeasonLabel("season "+identityWords(name)) {
 				continue
 			}
@@ -41,13 +45,13 @@ func animeTitleSpan(entries, targets []animemap.Entry, base, opening []string) f
 		}
 	}
 	for _, name := range slices.Concat(base, opening) {
-		key := releaseparse.NormalizeTitle(name)
+		key := animeTitleKey(name)
 		owner := owners[key]
 		owner.shared = true
 		owners[key] = owner
 	}
 	return func(name string) (int, bool, string) {
-		owner := owners[releaseparse.NormalizeTitle(name)]
+		owner := owners[animeTitleKey(name)]
 		if owner.other && !owner.target && !owner.shared {
 			return 0, false, owner.name
 		}
@@ -101,13 +105,13 @@ func (s *Service) animeHashMatcher(entries, targets []animemap.Entry) func(conte
 }
 
 type animeReleaseIdentity struct {
-	info     core.ReleaseInfo
-	title    string
-	match    bool
-	sibling  string
-	extra    bool
-	hash     bool
-	packFile int
+	info        core.ReleaseInfo
+	title       string
+	match       bool
+	sibling     string
+	extra       bool
+	hash        bool
+	fileEpisode int
 }
 
 func identifyAnimeRelease(ctx context.Context, rel core.Release, req core.SearchRequest) animeReleaseIdentity {
@@ -142,13 +146,7 @@ func identifyAnimeRelease(ctx context.Context, rel core.Release, req core.Search
 		if raw != rel.Name || rel.FileName != "" || rel.TorrentName != "" {
 			check(releaseparse.Parse(raw))
 		}
-		info, found, extra := readAnimeEpisode(raw, func(title string) bool {
-			if _, target, foreign := names.Span(title); target || foreign != "" {
-				return true
-			}
-			ok, _ := names.Match(core.ReleaseInfo{Title: title}, req)
-			return ok
-		})
+		info, found, extra := readAnimeEpisode(raw, names.Known)
 		if extra {
 			out.extra = true
 		}
@@ -171,22 +169,22 @@ func identifyAnimeRelease(ctx context.Context, rel core.Release, req core.Search
 			}
 		}
 	}
+	if out.match && out.sibling == "" {
+		out.title = stem
+	}
 	if out.hash {
 		out.match, out.sibling = true, ""
 	}
-	if out.match {
-		out.title = stem
-	}
-	offset, target, _ := names.Span(stem)
-	if out.match && target {
-		out.applyAnimeOffset(req, offset)
+	_, target, _ := names.Span(stem)
+	if out.match && (target || out.hash) {
+		out.applyAnimeOffset(req, names.Offset)
 	}
 	if out.match && out.info.FullSeason && len(out.info.Seasons) == 0 && len(out.info.Episodes) > 0 {
 		// A bare batch range may count across the whole show. Let a
 		// verified absolute coordinate select its file.
-		if out.packFile == 0 && !slices.Contains(out.info.Episodes, req.Episode) &&
+		if out.fileEpisode == 0 && !slices.Contains(out.info.Episodes, req.Episode) &&
 			req.AbsoluteEpisode > 0 && slices.Contains(out.info.Episodes, req.AbsoluteEpisode) {
-			out.packFile = req.AbsoluteEpisode
+			out.fileEpisode = req.AbsoluteEpisode
 		}
 	}
 	return out
@@ -205,13 +203,13 @@ func (a *animeReleaseIdentity) applyAnimeOffset(req core.SearchRequest, offset i
 		return
 	}
 	local := req.Episode - offset
-	if local <= 0 {
+	if local <= 0 || local > offset {
 		return
 	}
 	if i.FullSeason {
-		if len(i.Episodes) > 0 && !slices.Contains(i.Episodes, req.Episode) &&
+		if len(i.Episodes) > 0 && slices.Max(i.Episodes) <= offset &&
 			(req.AbsoluteEpisode <= 0 || !slices.Contains(i.Episodes, req.AbsoluteEpisode)) && slices.Contains(i.Episodes, local) {
-			a.packFile = local
+			a.fileEpisode = local
 		}
 		return
 	}
@@ -219,7 +217,7 @@ func (a *animeReleaseIdentity) applyAnimeOffset(req core.SearchRequest, offset i
 		(!slices.Contains(i.Episodes, local) && !slices.Contains(i.AbsoluteEpisodes, local)) {
 		return
 	}
-	i.Seasons, i.Episodes, i.AbsoluteEpisodes = []int{req.Season}, []int{req.Episode}, nil
+	a.fileEpisode = local
 }
 
 func animeTitleStem(raw string) string {
@@ -235,19 +233,21 @@ func animeTitleStem(raw string) string {
 }
 
 func (a animeReleaseIdentity) targetRelease(rel core.Release, req core.SearchRequest) core.Release {
-	if a.packFile == 0 {
+	if a.fileEpisode == 0 {
 		return withSeasonShowTitle(withTarget(rel, req), req, a.title)
 	}
-	// Ask the standard target builder for the canonical pack identity.
-	// Its range check normally sees season numbers rather than local numbers.
-	rel.Info.Seasons, rel.Info.Episodes = []int{req.Season}, []int{req.Episode}
+	if rel.Info.FullSeason {
+		// The standard target builder checks a pack's range in season
+		// coordinates. Supply that coordinate while deriving its target.
+		rel.Info.Seasons, rel.Info.Episodes = []int{req.Season}, []int{req.Episode}
+	}
 	rel = withTarget(rel, req)
 	rel.Info = a.info
 	if rel.Target != nil {
 		target := *rel.Target
-		target.Season, target.Episode = req.Season, a.packFile
+		target.Season, target.Episode = req.Season, a.fileEpisode
 		target.CanonicalSeason, target.CanonicalEpisode = req.Season, req.Episode
-		target.Cour, target.CourEpisode, target.AbsoluteEpisode = 0, 0, 0
+		target.Cour, target.CourEpisode, target.AbsoluteEpisode = 0, 0, a.fileEpisode
 		target.Aliases = nil
 		rel.Target = &target
 		if target.PackID != "" {

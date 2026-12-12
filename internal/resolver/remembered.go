@@ -35,8 +35,8 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 	}
 	if req.Type == core.TypeEpisode {
 		season, episode := releaseNumbers(rel.Info, req)
-		if anime != nil && anime.packFile > 0 {
-			season, episode = req.Season, anime.packFile
+		if anime != nil && anime.fileEpisode > 0 {
+			season, episode = req.Season, anime.fileEpisode
 		}
 		if rel.Target != nil {
 			if rel.Target.SeasonSplit {

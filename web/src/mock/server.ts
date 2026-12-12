@@ -9835,6 +9835,15 @@ const MOCK_LLM_PROVIDERS: LLMProvider[] = [
     modelHint: "Models are vendor/model slugs, e.g. openai/gpt-4o.",
   },
   {
+    id: "aimlapi",
+    label: "AI/ML API",
+    api: "openai",
+    baseUrl: "https://api.aimlapi.com/v1",
+    needsKey: true,
+    local: false,
+    requiresBaseUrl: false,
+  },
+  {
     id: "ollama",
     label: "Ollama — on your network",
     api: "openai",
@@ -9857,6 +9866,10 @@ const MOCK_LLM_PROVIDERS: LLMProvider[] = [
 ];
 
 const MOCK_LLM_MODELS: Record<string, { id: string; label?: string }[]> = {
+  aimlapi: [
+    { id: "openai/gpt-5-2025-08-07", label: "GPT-5" },
+    { id: "openai/gpt-5-mini-2025-08-07", label: "GPT-5 Mini" },
+  ],
   anthropic: [
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
     { id: "claude-opus-5-5", label: "Claude Opus 5.5" },

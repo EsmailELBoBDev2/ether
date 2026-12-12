@@ -409,6 +409,8 @@ func TestWarmResyncCancelsUnclaimedWork(t *testing.T) {
 	opening, cancelOpening := context.WithCancel(context.Background())
 	defer cancelOpening()
 	claimed.setCancel(cancelOpening)
+	claimed.extrasOwner, claimed.extrasCancel = context.WithCancel(context.Background())
+	defer claimed.extrasCancel()
 
 	m := &Manager{warm: map[identity]*warmEntry{
 		{key: movieKey}: unclaimed,
@@ -419,10 +421,7 @@ func TestWarmResyncCancelsUnclaimedWork(t *testing.T) {
 	lateOpening, cancelLateOpening := context.WithCancel(context.Background())
 	defer cancelLateOpening()
 	unclaimed.setCancel(cancelLateOpening)
-	fills, cancelFills := context.WithCancel(context.Background())
-	defer cancelFills()
-	claimed.setFillCancel(cancelFills)
-	if lateOpening.Err() == nil || fills.Err() == nil {
+	if lateOpening.Err() == nil || claimed.extrasOwner.Err() == nil {
 		t.Fatal("resync allowed unclaimed work to start after removal")
 	}
 	if opening.Err() != nil {

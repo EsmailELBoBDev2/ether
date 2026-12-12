@@ -625,6 +625,17 @@ func planAudio(a *core.StreamInfo, caps core.ClientCaps, audioIssues []string, b
 
 // segmentedAudioPlan applies audio constraints of the selected output container.
 func segmentedAudioPlan(a *core.StreamInfo, caps core.ClientCaps, opts core.DecideOptions, sourceContainer, video string, plan audioPlan) audioPlan {
+	if a != nil && caps.SegmentedSurroundOff && !caps.Download && opts.Protocol != core.ProtocolHTTP {
+		// A converted track can still end up in the codec that stalled.
+		// Keep affirmative owner codec overrides and retry with stereo AAC
+		// when the selected output would otherwise repeat that surround path.
+		refusedSurround := func(codec string) bool {
+			return core.IsSurroundAudioCodec(codec) && !caps.OwnerPlayback.SupportsAudio(codec)
+		}
+		if refusedSurround(plan.codec) || (!plan.copy && plan.codec == "aac" && refusedSurround(a.Codec)) {
+			return encodeAudioPlan("aac", a, caps, min(a.Channels, 2))
+		}
+	}
 	out := outputContainer(caps, opts, video, plan.codec)
 	if a != nil && plan.codec == "mp3" && out == ContainerFMP4 && caps.SupportsAudio("aac") && !caps.Download &&
 		(opts.Protocol == "" || opts.Protocol == core.ProtocolHLS) {

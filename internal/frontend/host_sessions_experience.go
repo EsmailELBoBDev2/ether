@@ -707,7 +707,7 @@ type VariantRef struct {
 
 // StartHintKey names one remembered fallback. A title Key is the Dolby
 // Vision HDR10-base hint for that title; a zero Key is client-wide: this
-// viewer's client stalled on surround audio copied into segmented output.
+// viewer's client stalled on surround audio in segmented output.
 type StartHintKey struct {
 	UserID   int64
 	ClientID string

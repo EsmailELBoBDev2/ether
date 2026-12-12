@@ -25,7 +25,7 @@ import (
 // stream header keeps it, so the session ends with a terminationText. A Dolby
 // Vision copy with an HDR10 base is remembered for this viewer, client and
 // title. The next start then delivers the base layer without
-// another prompt. A Plex for Android start that copied Dolby/DTS audio into
+// another prompt. A Plex for Android start that delivered Dolby/DTS audio in
 // segmented output is remembered for this viewer and client, and the next
 // start converts that audio. Anything else asks for another version.
 const (

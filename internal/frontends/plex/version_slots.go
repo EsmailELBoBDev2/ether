@@ -237,11 +237,6 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		m := buildMediaVariant(t, v, stamp, id)
-		if manualOffer && coldWebOffer {
-			// Plex Web chooses by file facts and hides unverified offers;
-			// a cold Web slot keeps claiming nothing, rate included.
-			m.Bitrate = 0
-		}
 		if !plexWeb && streams && !batchDetail && pr.versionItemKey == t.Key && !v.Auto && m.VideoResolution == "" {
 			// A named slot needs a resolution for the picker subtitle even
 			// when its dimensions and streams are withheld until admission.
@@ -260,6 +255,12 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				claim = &v.Release
 			}
 			unprobedListMedia(&m, t, claim, htmlTV)
+		}
+		if manualOffer && coldWebOffer {
+			// Plex Web hides unverified offers when they carry no file facts.
+			m.Bitrate = 0
+		} else {
+			s.fillVersionBitrate(ctx, t, v, &m)
 		}
 		if streams {
 			if issuePlayID {

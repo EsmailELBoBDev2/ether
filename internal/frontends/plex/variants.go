@@ -284,6 +284,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.DisplayBitrateKbps(t.Runtime)}
 		}
 		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids))
+		s.fillVersionBitrate(ctx, t, variant, &m)
 		m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
 		var previewSession *frontend.PlaySession
 		if ps != nil && ps.Resolution != nil && (i == playedIdx || v.Release.ID == ps.Resolution.Release.ID) {
@@ -399,6 +400,24 @@ func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id i
 		m.Extra = []model.Attr{model.A("title", label)}
 	}
 	return m
+}
+
+// fillVersionBitrate supplies only the picker rate. A cold slot's release
+// describes its search target, with no size or verified file facts.
+func (s *Server) fillVersionBitrate(ctx context.Context, t *frontend.Title, v frontend.ReleaseVariant, m *model.Media) {
+	if m.Bitrate > 0 || len(m.Part) == 0 {
+		return
+	}
+	rate := v.DisplayBitrateKbps(t.Runtime)
+	if rate <= 0 {
+		if estimator, ok := s.svc().variants.(frontend.ReleaseMediaEstimator); ok {
+			rate = estimator.EstimateReleaseMedia(t, v.Release, nil).BitrateKbps
+		} else if playback := s.playback(); playback != nil {
+			rate = playback.Estimate(ctx, t, frontend.ClientCaps{MaxHeight: v.Release.Info.Height}).BitrateKbps
+		}
+	}
+	// Plex renders an omitted rate as zero, even when the estimate rounds below 1 Kbps.
+	m.Bitrate = max(1, rate)
 }
 
 // applyEditionTitle sets the item's editionTitle (PMS's edition label for

@@ -83,7 +83,7 @@ func TestFavorRequestedSourceFallbackWinsWhenNothingElseFits(t *testing.T) {
 
 func TestPrioritizeOwnerTracksAtSkipsDegradedAtPreferredHeight(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
+		name    string
 		degrade func(*candidate)
 	}{
 		{"starved", func(c *candidate) { c.starved = true }},

@@ -1145,7 +1145,7 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("probe") == "1" {
 		readCtx = core.WithPlaybackProbe(readCtx)
 	}
-	if background && r.URL.Query().Get("subtitle") == "1" {
+	if background && (r.URL.Query().Get("subtitle") == "1" || preview != nil && preview.subtitle) {
 		readCtx = core.WithSubtitleRead(readCtx)
 	}
 	if background && r.URL.Query().Get("probe") == "1" {
@@ -1177,16 +1177,20 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 	}
 	rep.body = func(w io.Writer, start, length int64) error {
 		if preview != nil {
+			ctx, cancel := context.WithCancel(readCtx)
+			defer cancel()
+			stop := context.AfterFunc(preview.ctx, cancel)
+			defer stop()
+			if preview.subtitle {
+				_, rerr, werr := m.copyFrom(ctx, subtitleBudgetWriter{Writer: w, job: preview}, g, start, length, count, true)
+				return errors.Join(rerr, werr)
+			}
 			var release func()
 			length, release = preview.reserve(length)
 			defer release()
 			if length == 0 {
 				return io.EOF
 			}
-			ctx, cancel := context.WithCancel(readCtx)
-			defer cancel()
-			stop := context.AfterFunc(preview.ctx, cancel)
-			defer stop()
 			if headerSize := int64(len(preview.header)); headerSize != 0 {
 				if start < headerSize {
 					n, err := w.Write(preview.header[start:min(start+length, headerSize)])

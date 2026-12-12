@@ -1361,6 +1361,7 @@ func (s *Session) collectChunks(r *run, exited bool) {
 	}
 	var outs []slotOut
 	p, err := r.readPlaylist(filepath.Join(r.spec.Dir, r.spec.Playlist), exited)
+	s.collectTextSubtitles(r)
 	if err == nil {
 		for ; cr.next < len(p.entries); cr.next++ {
 			e := p.entries[cr.next]

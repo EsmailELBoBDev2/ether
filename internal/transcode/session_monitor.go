@@ -170,9 +170,9 @@ func (s *Session) watch(r *run) {
 		if r.previewTap != nil && r.previewTap.collect(exited) {
 			r.previewTap = nil
 		}
-		s.collectTextSubtitles(r)
 		switch {
 		case r.dash != nil:
+			s.collectTextSubtitles(r)
 			s.collectDASH(r, exited)
 		case r.chunks != nil:
 			s.collectChunks(r, exited)
@@ -285,6 +285,9 @@ func (s *Session) retireIdleAdaptiveRunLocked(now time.Time) bool {
 
 func (s *Session) poll(r *run, playlist string, exited bool) {
 	p, err := r.readPlaylist(playlist, exited)
+	// Read cues after the video playlist snapshot and before publishing
+	// its segments to requests waiting on the same window.
+	s.collectTextSubtitles(r)
 	if err != nil {
 		return
 	}

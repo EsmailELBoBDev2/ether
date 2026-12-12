@@ -242,6 +242,10 @@ func (s *Session) textSubtitleDir(index int) string {
 	if assCodec(track.Codec) {
 		version = "v2"
 	}
+	if s.container == ContainerMatroska {
+		// Older runs could store seek-relative times for this container.
+		version += "-mkv-title-clock"
+	}
 	key := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%d\x00%s", version, s.textSubtitleSource, s.info.Size, s.info.Duration, index, track.Codec)))
 	return filepath.Join(s.m.tempDir, "subtitle-cues", hex.EncodeToString(key[:]))
 }
@@ -306,6 +310,16 @@ func (s *Session) collectTextSubtitles(r *run) {
 		}
 		windows := make(map[int64][]subtitles.Cue)
 		for _, cue := range cues {
+			if !r.spec.titleClock() && !r.spec.LiveInput {
+				// Runs with rebased timestamps write the ASS output on the
+				// input seek clock. The shared cue store uses title time.
+				offset := r.spec.Start
+				if r.spec.HasSeekFrom {
+					offset = r.spec.SeekFrom
+				}
+				cue.Start += offset
+				cue.End += offset
+			}
 			for minute := int64(cue.Start / time.Minute); minute <= int64(cue.End/time.Minute) && minute <= int64(cue.Start/time.Minute)+10; minute++ {
 				windows[minute] = append(windows[minute], cue)
 			}

@@ -109,8 +109,10 @@ func TestColdOpenHandover(t *testing.T) {
 			f.bmu.Lock()
 			fl, runs := f.flights[0], f.runCount
 			f.bmu.Unlock()
-			if fl == nil || fl.mode != fetchUrgent || !fl.demand.Load() || runs != parallel {
-				t.Fatalf("startup foreground=%+v runs=%d, want urgent demand and %d runs", fl, runs, parallel)
+			// The transport already checked admission priority. Its head request
+			// can arrive before the reader marks the flight as demanded.
+			if fl == nil || fl.mode != fetchUrgent || runs != parallel {
+				t.Fatalf("startup foreground=%+v runs=%d, want an urgent head flight and %d runs", fl, runs, parallel)
 			}
 			go read(testBlock)
 			go read(2 * testBlock)

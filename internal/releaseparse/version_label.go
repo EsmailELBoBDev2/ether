@@ -76,6 +76,9 @@ func WithStereoLabel(label, layout string) string {
 			label = stereo
 		}
 	}
+	if auto && label == "" {
+		return "Auto"
+	}
 	if auto {
 		return "Auto · " + label
 	}

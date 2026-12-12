@@ -35,8 +35,8 @@ func (s *session) observeViewing(now time.Time, pos time.Duration, state string,
 }
 
 // observe accounts one viewer report. The interval since the previous
-// report counts the confirmed playhead advance while playing. credit is false for a session that shares the viewer's reports
-// with the session the viewer is watching, so one interval counts once.
+// report counts the confirmed playhead advance while playing. The credit
+// flag assigns that interval to one session when a report matches several.
 func (v *viewingClock) observe(now time.Time, pos time.Duration, state string, credit bool) {
 	if credit && !v.from.IsZero() {
 		dt, dp := now.Sub(v.from), pos-v.pos

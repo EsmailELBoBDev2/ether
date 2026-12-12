@@ -95,7 +95,7 @@ func TestHistoryViewingTimeNotCountedTwice(t *testing.T) {
 	now = now.Add(10 * time.Second)
 	svc.ObserveState(state.Event{Kind: state.EventProgress, UserID: 7, Key: 99, At: now, State: "playing", Duration: time.Hour})
 	if got := historyRow(t, svc, now, "one"); got.WatchedMS != 30_000 {
-		t.Fatalf("watched %d ms, want 40000", got.WatchedMS)
+		t.Fatalf("watched %d ms, want 30000", got.WatchedMS)
 	}
 	p.Watched = 45 * time.Second
 	if err := svc.Record(ctx, p, true, ""); err != nil {

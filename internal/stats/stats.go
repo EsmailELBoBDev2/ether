@@ -444,7 +444,7 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 		`model=CASE WHEN excluded.model='' THEN stats_plays.model ELSE excluded.model END,`+
 		`client_protocol=COALESCE(NULLIF(excluded.client_protocol,''),stats_plays.client_protocol),`+
 		`bytes=CASE WHEN excluded.bytes>stats_plays.bytes THEN excluded.bytes ELSE stats_plays.bytes END,`+
-		`watched_ms=CASE WHEN excluded.channel_id='' AND excluded.start_failed=1 AND excluded.pictured=0 THEN 0 ELSE MAX(excluded.watched_ms,stats_plays.watched_ms) END,`+
+		`watched_ms=CASE WHEN excluded.channel_id='' AND excluded.start_failed=1 AND excluded.pictured=0 THEN 0 WHEN excluded.watched_ms>stats_plays.watched_ms THEN excluded.watched_ms ELSE stats_plays.watched_ms END,`+
 		`completed=CASE WHEN excluded.completed>stats_plays.completed THEN excluded.completed ELSE stats_plays.completed END,`+
 		`duration_ms=CASE WHEN excluded.duration_ms>stats_plays.duration_ms THEN excluded.duration_ms ELSE stats_plays.duration_ms END,`+
 		`failovers=excluded.failovers,error=CASE WHEN excluded.error<>'' OR (stats_plays.start_failed=1 AND excluded.pictured=1 AND excluded.start_failed=0) THEN excluded.error ELSE stats_plays.error END,node_id=excluded.node_id,`+
@@ -511,10 +511,11 @@ func (s *Service) ObserveState(ev state.Event) {
 		}
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE stats_plays SET
-		duration_ms=MAX(CAST(? AS BIGINT),duration_ms),completed=MAX(CAST(? AS BIGINT),completed)
+		duration_ms=CASE WHEN CAST(? AS BIGINT)>duration_ms THEN CAST(? AS BIGINT) ELSE duration_ms END,
+		completed=CASE WHEN CAST(? AS BIGINT)>completed THEN CAST(? AS BIGINT) ELSE completed END
 		WHERE id=(SELECT id FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='')
 		AND (SELECT COUNT(*) FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='')=1`,
-		ev.Duration.Milliseconds(), completed, ev.UserID, int64(ev.Key), ev.UserID, int64(ev.Key))
+		ev.Duration.Milliseconds(), ev.Duration.Milliseconds(), completed, completed, ev.UserID, int64(ev.Key), ev.UserID, int64(ev.Key))
 	if err != nil {
 		s.opts.Logger.Warn("record timeline stats", "err", err)
 	} else if newlyCompletedID != "" {

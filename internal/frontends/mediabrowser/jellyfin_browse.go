@@ -1502,6 +1502,11 @@ func (i *instance) attachParentArtwork(r *http.Request, viewer *frontend.Viewer,
 			item["ParentLogoImageTag"] = logo
 			item["ParentLogoItemId"] = seriesID
 		}
+		if thumb := tags["Thumb"]; thumb != "" && listIncludesThumb(r) {
+			item["ParentThumbImageTag"] = thumb
+			item["ParentThumbItemId"] = seriesID
+			item["SeriesThumbImageTag"] = thumb
+		}
 		if primary := tags["Primary"]; primary != "" {
 			item["ParentPrimaryImageTag"] = primary
 			item["ParentPrimaryImageItemId"] = seriesID

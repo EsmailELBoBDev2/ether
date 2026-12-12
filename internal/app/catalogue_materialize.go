@@ -427,7 +427,9 @@ func (a *App) wireCatalogueSourcesWithArr(arrOptions arrCatalogueOptions) {
 			}
 		}
 	}
-	a.catalog.SetCatalogueSourceLoader(func(ctx context.Context, ids []string) error {
+	var queuedRefreshes sync.Map
+	var loadSources func(context.Context, []string) error
+	loadSources = func(ctx context.Context, ids []string) error {
 		force := isForceCatalogueSync(ctx)
 		var (
 			wg        sync.WaitGroup
@@ -455,6 +457,22 @@ func (a *App) wireCatalogueSourcesWithArr(arrOptions arrCatalogueOptions) {
 			if !force && scheduledCatalogueSource(id) {
 				// The leader refreshes these even when nobody browses. Both
 				// initial load and refresh serve the stored snapshot here.
+				result(nil)
+				continue
+			}
+			if !force && core.PublishedAvailability(ctx) {
+				// Browse the committed membership while the existing source
+				// loader refreshes it on the service's lifetime.
+				if _, queued := queuedRefreshes.LoadOrStore(id, struct{}{}); !queued {
+					if !startSync(func() {
+						defer queuedRefreshes.Delete(id)
+						bg, cancel := context.WithTimeout(appCtx, 10*time.Minute)
+						defer cancel()
+						_ = loadSources(bg, []string{id})
+					}) {
+						queuedRefreshes.Delete(id)
+					}
+				}
 				result(nil)
 				continue
 			}
@@ -510,7 +528,8 @@ func (a *App) wireCatalogueSourcesWithArr(arrOptions arrCatalogueOptions) {
 			return firstErr
 		}
 		return nil
-	})
+	}
+	a.catalog.SetCatalogueSourceLoader(loadSources)
 }
 
 func replaceCatalogueMembers(ctx context.Context, tx *sql.Tx, id string, titles []core.Title) error {

@@ -32,7 +32,17 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 	for _, t := range s.filterReleaseDiscovery(ctx, releases, input) {
 		allowed[t.Key] = true
 	}
-	if len(shows) > 0 {
+	if c, ok := s.d.Catalog.(interface {
+		PublishedDiscoveryShows(context.Context, []core.RatingKey, core.Filter) (map[core.RatingKey]bool, error)
+	}); len(shows) > 0 && ok && s.hasGateTable && core.PublishedAvailability(ctx) {
+		filter, err := s.PagingFilter(ctx, core.Filter{Type: core.TypeShow})
+		if err == nil {
+			visible, _ := c.PublishedDiscoveryShows(ctx, keys, filter)
+			for _, show := range shows {
+				allowed[show.Key] = !show.Adult && show.IsReleased(input.now) && visible[show.Key]
+			}
+		}
+	} else if len(shows) > 0 {
 		children := map[core.RatingKey][]core.Title{}
 		var err error
 		if c, ok := s.d.Catalog.(interface {

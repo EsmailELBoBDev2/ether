@@ -113,7 +113,13 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 	}
 
 	if len(playableKeys) > 0 {
-		open, rejected := s.discoveryGateKeys(ctx, input, playableKeys, titles)
+		published := core.PublishedAvailability(ctx)
+		var open, rejected map[core.RatingKey]bool
+		if published {
+			open = s.visibleGateKeys(ctx, input.gatePolicy, playableKeys)
+		} else {
+			open, rejected = s.discoveryGateKeys(ctx, input, playableKeys, titles)
+		}
 		for k := range open {
 			acceptable[k] = true
 		}
@@ -134,7 +140,11 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 				ungated[k] = titles[k]
 			}
 		}
-		if len(ungated) > 0 {
+		if published {
+			if seeding {
+				s.provisionalGateKeys(ctx, ungated, input, acceptable)
+			}
+		} else if len(ungated) > 0 {
 			feeds := make(map[string]core.ReleaseFeed, len(input.feeds))
 			for _, f := range input.feeds {
 				feeds[f.ID] = f

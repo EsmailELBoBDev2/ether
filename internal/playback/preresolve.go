@@ -238,6 +238,11 @@ type warmViewerDevice struct {
 	clientID string
 }
 
+type warmForegroundFocus struct {
+	title    core.RatingKey
+	admitted time.Time
+}
+
 // admitForegroundWarmLocked orders foreground admission against warm
 // publication. Repeated reads of the same title leave intentional warm-ups
 // for upcoming titles alone. Each device keeps its own warm work.
@@ -246,14 +251,14 @@ func (m *Manager) admitForegroundWarmLocked(id identity) {
 		return
 	}
 	if m.warmFocus == nil {
-		m.warmFocus = lru.New(lru.Options[warmViewerDevice, core.RatingKey]{MaxEntries: 512})
+		m.warmFocus = lru.New(lru.Options[warmViewerDevice, warmForegroundFocus]{MaxEntries: 512})
 	}
 	device := warmViewerDevice{id.userID, id.clientID}
 	previous, known := m.warmFocus.Get(device)
-	m.warmFocus.Add(device, id.key)
+	m.warmFocus.Add(device, warmForegroundFocus{title: id.key, admitted: time.Now()})
 	for owner, e := range m.warm {
 		if owner.userID == id.userID && owner.clientID == id.clientID &&
-			(owner.key == id.key || !known || previous != id.key) {
+			(owner.key == id.key || !known || previous.title != id.key) {
 			e.revokeExtras()
 		}
 	}
@@ -713,6 +718,7 @@ func waitFlightDone(ctx context.Context, done <-chan struct{}, deadline time.Tim
 }
 
 func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, opts core.PrewarmOptions, metadata, playProbe bool) bool {
+	requested := time.Now()
 	if key.IsPluginKey() {
 		return false
 	}
@@ -773,6 +779,13 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	if playProbe && previous == 0 {
 		m.admitForegroundWarmLocked(id)
 	} else if !playProbe {
+		if m.warmFocus != nil {
+			if focus, ok := m.warmFocus.Get(warmViewerDevice{id.userID, id.clientID}); ok &&
+				requested.Before(focus.admitted) && (focus.title == id.key || !opts.DuringPlayback) {
+				m.mu.Unlock()
+				return false
+			}
+		}
 		for fk, f := range m.flights {
 			owner := fk.id
 			if f.warmForeground && owner.userID == id.userID && owner.clientID == id.clientID &&

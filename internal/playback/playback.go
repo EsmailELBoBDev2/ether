@@ -343,7 +343,7 @@ type Manager struct {
 	lastCaps       map[int64]core.ClientCaps
 	warm           map[identity]*warmEntry
 	warmRequests   map[warmBudgetKey][]time.Time
-	warmFocus      *lru.Cache[warmViewerDevice, core.RatingKey]
+	warmFocus      *lru.Cache[warmViewerDevice, warmForegroundFocus]
 	warmPlayProbes map[identity]int
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
 

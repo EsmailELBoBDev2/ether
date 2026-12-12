@@ -16,6 +16,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 )
 
@@ -899,16 +900,28 @@ func validateFrontendAdapters(m Manifest, add func(string, string), label func(s
 			}
 			seenSearch[norm] = true
 		}
-		if len(a.PairingPaths) > 0 && (!a.SupportsPairing() || len(a.PairingPaths) > 16) {
-			add(base+".pairingPaths", "declare up to 16 pairing paths on a token or Basic adapter")
-		}
-		seenPairing := map[string]bool{}
-		for index, pairing := range a.PairingPaths {
-			norm, ok := normalizeAdapterSearchPath(pairing)
-			if !ok || norm != pairing || path.Clean(pairing) != pairing || pairing == "/" || strings.ContainsAny(pairing, "%*[]{}") || strings.HasPrefix(pairing, "/.") || seenPairing[pairing] {
-				add(fmt.Sprintf("%s.pairingPaths[%d]", base, index), "must be a unique exact subpath, such as /api/pair")
+		for _, routes := range []struct {
+			key   string
+			paths []string
+		}{
+			{"pairingPaths", a.PairingPaths},
+			{"publicPaths", a.PublicPaths},
+		} {
+			field := base + "." + routes.key
+			if len(routes.paths) > 0 && (!a.SupportsAnonymousPaths() || len(routes.paths) > 16) {
+				add(field, "declare up to 16 paths on a token or Basic adapter")
 			}
-			seenPairing[pairing] = true
+			seen := map[string]bool{}
+			for index, route := range routes.paths {
+				norm, ok := normalizeAdapterSearchPath(route)
+				if !ok || norm != route || path.Clean(route) != route || route == "/" || strings.ContainsAny(route, "%*[]{}") || strings.HasPrefix(route, "/.") || seen[route] {
+					add(fmt.Sprintf("%s[%d]", field, index), "must be a unique exact subpath, such as /api/heartbeat")
+				}
+				seen[route] = true
+			}
+		}
+		if n := a.PairingCodeLength; n != nil && (!a.SupportsPairing() || *n < identity.MinAdapterCodeLength || *n > identity.MaxAdapterCodeLength) {
+			add(base+".pairingCodeLength", fmt.Sprintf("use a length from %d to %d with pairing paths", identity.MinAdapterCodeLength, identity.MaxAdapterCodeLength))
 		}
 		if len(a.UploadPaths) > maxAdapterUploadPaths {
 			add(base+".uploadPaths", fmt.Sprintf("must declare at most %d upload paths", maxAdapterUploadPaths))

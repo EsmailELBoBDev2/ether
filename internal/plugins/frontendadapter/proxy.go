@@ -74,10 +74,16 @@ func (f *Frontend) proxyHandler(inst *instance) http.Handler {
 		}
 		auth, err := inst.auth.authenticate(r.Context(), r)
 		if err != nil {
-			if r.Method == http.MethodPost && len(r.Header.Values("Authorization")) == 0 &&
-				errors.Is(err, errUnauthenticated) && f.decl.Meta.SupportsPairing() && slices.Contains(f.decl.Meta.PairingPaths, subpath) {
-				f.relayPairing(w, r, inst, subpath)
-				return
+			meta := f.decl.Meta
+			if len(r.Header.Values("Authorization")) == 0 && errors.Is(err, errUnauthenticated) && meta.SupportsAnonymousPaths() {
+				switch {
+				case r.Method == http.MethodGet && slices.Contains(meta.PublicPaths, subpath):
+					f.relayAnonymous(w, r, inst, "/.public"+subpath, nil)
+					return
+				case r.Method == http.MethodPost && slices.Contains(meta.PairingPaths, subpath):
+					f.relayPairing(w, r, inst, subpath)
+					return
+				}
 			}
 			if f.decl.Meta.Auth == AuthQueryCredentials && errors.Is(err, errUnauthenticated) {
 				f.relayUnauthenticated(w, r, inst)
@@ -208,29 +214,39 @@ func (f *Frontend) relayPairing(w http.ResponseWriter, r *http.Request, inst *in
 		writeAuthError(w, errUnauthenticated)
 		return
 	}
+	f.relayAnonymous(w, r, inst, plugins.FrontendPairingPath+subpath, func(ctx context.Context, operation string, value json.RawMessage) (any, error) {
+		return service.PairingCall(ctx, string(f.ID()), operation, value)
+	})
+}
+
+func (f *Frontend) relayAnonymous(w http.ResponseWriter, r *http.Request, inst *instance, path string, pairing plugins.FrontendPairingCall) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !inst.limits.allow(anonymousViewer, time.Now()) {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
-		return
-	}
-	body, err := readBody(r)
-	if err != nil {
-		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	query := f.pluginQuery(r)
 	req := plugins.Request{
 		PluginID:      f.decl.PluginID,
 		Method:        r.Method,
-		Path:          pluginPath(f.decl.Meta.Key, plugins.FrontendPairingPath+subpath),
+		Path:          pluginPath(f.decl.Meta.Key, path),
 		Query:         firstValues(query),
 		RepeatedQuery: repeatedValues(query),
 		Headers:       allowedRequestHeaders(r),
 	}
-	setRequestBody(&req, r.Header.Get("Content-Type"), body)
-	ctx := plugins.WithFrontendPairing(r.Context(), func(ctx context.Context, operation string, value json.RawMessage) (any, error) {
-		return service.PairingCall(ctx, string(f.ID()), operation, value)
-	})
+	ctx := r.Context()
+	if pairing == nil {
+		ctx = plugins.WithFrontendPublic(ctx)
+	} else {
+		body, err := readBody(r)
+		if err != nil {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		setRequestBody(&req, r.Header.Get("Content-Type"), body)
+		ctx = plugins.WithFrontendPairing(ctx, pairing)
+	}
 	resp, stream, err := f.call(ctx, req)
 	if stream != nil {
 		defer stream.Close()

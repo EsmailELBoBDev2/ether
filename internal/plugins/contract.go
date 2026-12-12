@@ -1315,6 +1315,10 @@ type FrontendAdapterMeta struct {
 	// or /search3, with optional .json/.xml/.view suffix) are recognized.
 	SearchPaths  []string `json:"searchPaths,omitempty"`
 	PairingPaths []string `json:"pairingPaths,omitempty"`
+	// PairingCodeLength sets the length of codes made in Connect apps.
+	PairingCodeLength *int `json:"pairingCodeLength,omitempty"`
+	// PublicPaths lists exact subpaths that accept GET without Authorization.
+	PublicPaths []string `json:"publicPaths,omitempty"`
 	// UploadPaths opt in to disk staging for selected adapter subpaths.
 	UploadPaths []FrontendUploadPath `json:"uploadPaths,omitempty"`
 	// Icon is the adapter's own mark on the Apps page: a path to an SVG or
@@ -1323,7 +1327,11 @@ type FrontendAdapterMeta struct {
 }
 
 func (a FrontendAdapterMeta) SupportsPairing() bool {
-	return len(a.PairingPaths) > 0 && (a.Auth == "" || a.Auth == "ether_token" || a.Auth == "basic")
+	return len(a.PairingPaths) > 0 && a.SupportsAnonymousPaths()
+}
+
+func (a FrontendAdapterMeta) SupportsAnonymousPaths() bool {
+	return a.Auth == "" || a.Auth == "ether_token" || a.Auth == "basic"
 }
 
 // FrontendUploadPath declares a glob and the maximum wire body size in bytes.

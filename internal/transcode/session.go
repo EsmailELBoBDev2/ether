@@ -152,6 +152,9 @@ type sessionInput struct {
 	noVideoTranscode       bool
 	liveFromBacklog        bool
 	liveEndOnEOF           bool
+	ownedRelay             bool
+	relayOpeningError      error
+	relayArgumentFailure   bool
 	inputLease             core.EncoderInputLease
 	inputHeaders           map[string]string
 	input                  string
@@ -381,6 +384,7 @@ type run struct {
 	hasMinDrained      bool
 	finished           bool
 	stopped            bool // stopped deliberately, not a failure
+	stopReason         string
 	stalled            bool // watchdog interrupted a run with no progress
 	paused             bool
 	pausedDone         int // maxDone when Pause was applied; later growth means it did not hold

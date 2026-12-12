@@ -1795,6 +1795,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			noVideoTranscode:    req.NoVideoTranscode,
 			liveFromBacklog:     req.LiveInput && req.LiveFromBacklog,
 			liveEndOnEOF:        req.LiveEndOnEOF,
+			ownedRelay:          req.LiveInput && req.OwnedRelay,
 			loopInput:           len(slateData) > 0,
 			input:               req.InputURL,
 			inputHeaders:        inputHeaders,

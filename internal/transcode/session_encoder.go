@@ -1265,6 +1265,7 @@ func (s *Session) stopCurrentRunLocked() {
 	}
 	if !r.finished {
 		r.stopped = true
+		r.stopReason = reason
 		reaped := make(chan struct{})
 		previous := s.reaping
 		s.reaping = reaped

@@ -501,7 +501,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 							LiveChannel:    &core.LiveChannel{ID: tunedCh.ID, Name: tunedCh.Name, Number: tunedCh.Number},
 						}
 					}
-					msg := detail.Error()
+					msg := detail.historyMessage()
 					snap.ViewerState = ""
 					snap.Experience = &core.PlayExperience{
 						Requested:    true,
@@ -807,7 +807,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 							LiveChannel:    &core.LiveChannel{ID: tunedCh.ID, Name: tunedCh.Name},
 						}
 					}
-					msg := detail.Error()
+					msg := detail.historyMessage()
 					snap.ViewerState = ""
 					snap.Experience = &core.PlayExperience{
 						Requested:    true,
@@ -1466,7 +1466,11 @@ func (s *Service) awaitOwnedStart(ctx context.Context, ss *session) error {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		// The tune budget passed without one segment from the source.
-		return &TuneError{Code: "timeout", Stage: "owned_start", cause: err}
+		var first error
+		if lease != nil && lease.relay != nil {
+			first, _ = lease.relay.openingFailure()
+		}
+		return ownedStartError("timeout", err, first)
 	}
 	return err
 }

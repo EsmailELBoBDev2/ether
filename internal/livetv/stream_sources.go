@@ -709,6 +709,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		})
 	}
 	var last error = core.ErrNotAvailable
+	var firstOpeningError error
 	var failures []TuneInputFailure
 	if len(candidates) == 0 && !earliestRetry.IsZero() {
 		return &TuneError{Code: "source_cooldown", Stage: "source_selection", RetryAfter: earliestRetry.Sub(s.o.Now()), cause: core.ErrNotAvailable}
@@ -826,7 +827,11 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			log.Info("live silent source deferred", "reason", "trying other candidates before silent fallback")
 			continue
 		}
-		last = Diagnose("source_start", err)
+		attempt := Diagnose("source_start", err)
+		if firstOpeningError == nil {
+			firstOpeningError = attempt.ownerCause
+		}
+		last = attempt
 		failures = append(failures, inputFailure(src.ID, last))
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			s.recordSourceHealth(c.ID, src, err, false)
@@ -840,6 +845,9 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		}
 	}
 	detail := *Diagnose("source_start", last)
+	if firstOpeningError != nil {
+		detail.ownerCause = firstOpeningError
+	}
 	detail.Inputs = failures
 	return &detail
 }

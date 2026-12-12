@@ -112,6 +112,7 @@ type relayProducer struct {
 	openedMedia   bool // true once the current producer published an aligned segment
 	droppedSkewed int  // unaligned opening segments dropped for the current producer
 	closed        bool
+	firstExit     error // first encoder failure before the timeline opens
 }
 
 // bind points the producer at the published session after a staged tune.
@@ -276,6 +277,7 @@ func (p *relayProducer) retireForReplacement() bool {
 		p.mu.Unlock()
 		return false
 	}
+	p.rememberOpeningFailureLocked()
 	p.hls, p.cancel = nil, nil
 	hedge, overlap := p.hedge, p.overlap
 	p.hedge, p.overlap = nil, nil
@@ -325,7 +327,7 @@ func (p *relayProducer) launch(ctx context.Context, info core.MediaInfo, dec cor
 		}
 	}
 	hls, cancel, err := p.s.startOwnedHLS(ctx, ss, core.HLSRequest{
-		SessionID: id, InputURL: input, LiveInput: true, LiveFromBacklog: backlog,
+		SessionID: id, InputURL: input, LiveInput: true, OwnedRelay: true, LiveFromBacklog: backlog,
 		LiveEndOnEOF: hlsInput, Info: info, Decision: dec, SegmentDuration: cut, MultiviewGroup: ss.caps.MultiviewGroup,
 		LiveKeyframeOpening: id == "livetv-"+ss.info.ID && keyframeRelayOpening(info),
 	})
@@ -351,6 +353,7 @@ func (p *relayProducer) adoptRelay(id string, hls core.HLSSession, cancel contex
 	steady := p.steady
 	p.steady = nil
 	p.providerFeed.Store(nil)
+	p.rememberOpeningFailureLocked()
 	p.hls, p.cancel, p.info, p.dec, p.cut = hls, cancel, info, dec, cut
 	p.escalated = p.escalated || retainCopyInput
 	p.reformat = nil
@@ -383,6 +386,7 @@ func (p *relayProducer) close() {
 	p.mu.Lock()
 	p.closed = true
 	hls, cancel := p.hls, p.cancel
+	p.rememberOpeningFailureLocked()
 	p.hls, p.cancel = nil, nil
 	hedge, overlap := p.hedge, p.overlap
 	p.hedge, p.overlap = nil, nil
@@ -582,6 +586,27 @@ func (p *relayProducer) copyFits(parts []*ownedSegment) bool {
 	return fits
 }
 
+// openingFailure also checks the active encoder while the run loop is
+// blocked waiting for its playlist. The tune deadline can expire during
+// FFmpeg's internal recovery delay.
+func (p *relayProducer) openingFailure() (error, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	argumentFailure := p.rememberOpeningFailureLocked()
+	return p.firstExit, argumentFailure
+}
+
+func (p *relayProducer) rememberOpeningFailureLocked() bool {
+	if hls, ok := p.hls.(interface{ RelayOpeningFailure() (error, bool) }); ok {
+		err, argumentFailure := hls.RelayOpeningFailure()
+		if p.firstExit == nil {
+			p.firstExit = err
+		}
+		return argumentFailure
+	}
+	return false
+}
+
 func (p *relayProducer) run(ctx context.Context) {
 	warmed := false
 	failures := 0
@@ -607,6 +632,17 @@ func (p *relayProducer) run(ctx context.Context) {
 		progress, err := in.step(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		if err != nil && !p.tl.started() {
+			first, argumentFailure := p.openingFailure()
+			if argumentFailure && errors.Is(err, errOriginEnded) && !p.tl.hasPending() {
+				p.log.Warn("owned relay recovery stopped", "reason", "encoder rejected its arguments", "opening_error", first)
+				// The tune can try the next configured input. Re-granting
+				// this input would reset FFmpeg's fallback and retry the
+				// rejected command.
+				p.tl.fail(ownedStartError("source_unavailable", nil, first))
+				return
+			}
 		}
 		now := time.Now()
 		if progress {

@@ -860,6 +860,16 @@ file under these names:
   if the checked article differs from what was sent, the response ends.
   `ETHER_USENET_SERVE_ARTICLE_PREFIX` sets and locks it.
 
+- **Start playback before the Usenet check finishes** is off by default.
+  When enabled, a video transcode can start once Ether confirms the opening
+  and checks the first part of its usual sample. Ether checks the rest in
+  the background and tries another release if it finds missing data. This
+  also applies to picked version slots that allow another matching release.
+  Direct play, remuxing, exact file picks, owner pins, downloads, and Live TV
+  wait for the full verdict. A recent full pass can shorten the first stage
+  when its six-hour trust expires. To set and lock this option through the
+  environment, use `ETHER_USENET_STAGED_HEALTH=true` or `false`.
+
 Preview thumbnails appear while a title plays and fill in as playback
 progresses.
 

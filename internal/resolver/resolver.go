@@ -189,6 +189,7 @@ type CandidateTrace struct {
 	reusedVerified bool
 	localFile      bool
 	animeDeferred  bool
+	stagedHealth   *core.StagedHealth
 }
 
 // Trace is one recorded resolution attempt, for the admin UI.
@@ -379,6 +380,7 @@ type Service struct {
 	debridCachedOnly     bool
 	directSourceAccounts bool
 	pinUpkeep            bool // config.Availability.PinUpkeep (pin_upkeep.go)
+	stagedHealth         bool // config.Usenet.StagedHealth (staged_health.go)
 	videoTranscodingOff  bool
 	videoUnavailable     func() bool
 	remoteMaxBitrateKbps int
@@ -614,6 +616,7 @@ func (s *Service) UpdateConfig(cfg config.Config) {
 	s.directSourceAccounts = slices.ContainsFunc(cfg.Debrid.Providers, func(p config.DebridProvider) bool { return p.Enabled }) ||
 		slices.ContainsFunc(cfg.Usenet.Providers, func(p config.UsenetProvider) bool { return p.Enabled })
 	s.pinUpkeep = cfg.Availability.PinUpkeep
+	s.stagedHealth = cfg.Usenet.StagedHealth
 	s.videoTranscodingOff = cfg.Transcode.VideoTranscodingOff() || cfg.Transcode.VideoEncodeBlocked()
 	s.remoteMaxBitrateKbps = cfg.Transcode.RemoteMaxBitrateKbps
 	s.scorer, s.scorerErr = NewFormatScorer(cfg.Resolver.CustomFormats)
@@ -2304,7 +2307,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	cands = groupRepostCandidates(cands, pinID, req.Prefer)
 	trace.SourcePreparationDuration = time.Since(prepareStart)
-	if rcfg.OptimisticStart && !preferTried && vault.KeyOf(cands[0].rel) == "" {
+	if rcfg.OptimisticStart && !preferTried && vault.KeyOf(cands[0].rel) == "" &&
+		!s.stagedHealthFor(ctx, cands[0].rel, core.IsOwnerPinnedRelease(ctx, cands[0].rel.ID)) {
 		if cands[0].rel.OpensOnDemand() && !core.OnDemandAllowedAt(ctx, cands[0].rel, 0) {
 			// Nothing ranked below the add-on stream may stand in for it.
 			trace.Err = errOnDemandForeground.Error()

@@ -1766,7 +1766,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 			log.DebugContext(ctx, "Vela Play source preparation ready to resolve",
 				"prepare_to_resolve_ms", openStart.Sub(prepareAt).Milliseconds())
 		}
-		g, err = m.selectInitial(ctx, s, profile, admit)
+		g, err = m.selectInitial(allowStagedHealth(ctx, s), s, profile, admit)
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		var relID string
@@ -1890,6 +1890,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	log.Debug("playback session started", "release", g.res.Release.Name,
 		"container", ginfo.Container, "size", g.src.Size(), "duration", ginfo.Duration, "estimated", ginfo.Estimated)
 	m.emitEvent("start", s, nil)
+	m.watchStagedHealth(s, g)
 	return s, nil
 }
 

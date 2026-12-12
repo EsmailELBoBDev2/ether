@@ -1448,7 +1448,8 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				}
 			}
 			slotPrimary = slotPrimary[1:]
-		} else if !p.req.PreferredOnly && p.rcfg.OptimisticStart && len(slotPrimary) > 0 && vault.KeyOf(slotPrimary[0].rel) == "" {
+		} else if !p.req.PreferredOnly && p.rcfg.OptimisticStart && len(slotPrimary) > 0 && vault.KeyOf(slotPrimary[0].rel) == "" &&
+			!s.stagedHealthFor(ctx, slotPrimary[0].rel, core.IsOwnerPinnedRelease(ctx, slotPrimary[0].rel.ID)) {
 			if slotPrimary[0].rel.OpensOnDemand() && !core.OnDemandAllowedAt(ctx, slotPrimary[0].rel, 0) {
 				p.trace.Err = errOnDemandForeground.Error()
 				return nil, errOnDemandForeground

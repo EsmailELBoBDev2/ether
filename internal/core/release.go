@@ -544,6 +544,8 @@ type Resolution struct {
 	// complete in the segment cache, 1 = the last-played copy, partly cached,
 	// 0 = neither.
 	CacheTier int `json:"-"`
+	// StagedHealth tracks the remaining health sample for this payload.
+	StagedHealth *StagedHealth `json:"-"`
 }
 
 // MatchesVersion compares concrete picks and resolver-validated logical slots.

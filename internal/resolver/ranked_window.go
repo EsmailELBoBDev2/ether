@@ -658,6 +658,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			ct.Attempted = true
 			ct.FetchDuration = v.fetchDuration
 			ct.HealthDuration = v.healthDuration
+			ct.stagedHealth = v.stagedHealth
 			ct.HealthChecked = v.healthChecked
 			ct.Healthy = v.healthy && v.err == nil
 			if ct.Healthy {
@@ -713,7 +714,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			ct.Route = strings.TrimPrefix(strings.TrimSpace(ct.Route+"; healthy equivalent after preferred source exceeded grace"), "; ")
 			tr.Candidates[cands[outcome.Lead].trace].Attempted = true
 		}
-		if v.healthChecked && !v.healthCached {
+		if v.healthChecked && !v.healthCached && v.stagedHealth == nil {
 			s.markVerifiedKeys(ctx, s.allVerificationKeys(cands[v.index].rel, v.extraContentKeys...))
 			s.noteStartup(cands[v.index].rel, max(v.fetchDuration+v.healthDuration, time.Microsecond))
 		}

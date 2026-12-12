@@ -1394,6 +1394,7 @@
   "m_039b87f62d9e14": "Seernes næste afsnit kommer først, derefter dine fastgjorte titler. Bruger dit cachebudget.",
   "m_039cff7940a4d9": "/mnt/media eller \\\\nas\\share",
   "m_039d4f134cd95e": "Vis {name}",
+  "m_039d6122439fdb": "En seer rapporterer en dårlig kopi af noget, de har afspillet.",
   "m_039e59858838ef": "Hvad alle ser i denne uge.",
   "m_039e9b68c8bce0": "Indtast en titel",
   "m_039ece5cf711a3": "Der er ingen samlinger at forhåndsvise.",
@@ -4228,6 +4229,7 @@
   "m_0af7ee220728f3": "Du har ugemte smagsrettelser",
   "m_0af87b83dd99b5": "Bearer-token",
   "m_0af918fde80214": "Automatisk bruger computerens grafikchip, når en app ikke kan afspille filen, som den er. Vælg Fra kun, hvis den konverterede video ser forkert ud.",
+  "m_0af97d41768871": "Gemte rapporten og oplysninger om den seneste afspilning",
   "m_0af9dab3b260d2": "Håndpluk hver titel",
   "m_0afa0932a5c4b1": "Send indeksere, debrid og Usenet gennem en proxy",
   "m_0afbfe6ae59e64": "Administrer gruppeadgang",
@@ -6048,6 +6050,7 @@
   "m_0fda9ca6f2c707": "Skift guidekanal",
   "m_0fdbb0cb740e1a": "Genopbygges én gang om ugen",
   "m_0fdc020b18f9d4": "Optagelsesregel gemt",
+  "m_0fdc13bce7974e": "Se blokerede kopier",
   "m_0fdc7cf1e932ae": "Profil-JSON",
   "m_0fdca3217d034d": "Ingen regler endnu. Alt er skjult.",
   "m_0fdd8b439145bf": "Langsomste {time}",
@@ -6105,6 +6108,7 @@
     "other": "{missing} af {count} indexere mangler deres definition"
   },
   "m_10037dfcec018d": "Marketplace",
+  "m_1003fceec0f223": "Rapporteret kopi: {name}",
   "m_100569c139cb38": "Omarrangér {title}",
   "m_100658d8fdb73d": {
     "one": "{count} failover",

@@ -1394,6 +1394,7 @@
   "m_039b87f62d9e14": "Tittarnas nästa avsnitt kommer först, sedan dina fästa titlar. Använder din cachebudget.",
   "m_039cff7940a4d9": "/mnt/media eller \\\\nas\\share",
   "m_039d4f134cd95e": "Visa {name}",
+  "m_039d6122439fdb": "En tittare rapporterar en dålig kopia av något de har spelat upp.",
   "m_039e59858838ef": "Vad alla tittar på den här veckan.",
   "m_039e9b68c8bce0": "Ange en titel",
   "m_039ece5cf711a3": "Det finns inga samlingar att förhandsvisa.",
@@ -4228,6 +4229,7 @@
   "m_0af7ee220728f3": "Du har osparade smakkorrigeringar",
   "m_0af87b83dd99b5": "Bearer-token",
   "m_0af918fde80214": "Automatiskt använder datorns grafikkrets när en app inte kan spela filen som den är. Välj Av bara om den omvandlade videon ser fel ut.",
+  "m_0af97d41768871": "Sparade rapporten och uppgifterna om den senaste uppspelningen",
   "m_0af9dab3b260d2": "Handplocka varje titel",
   "m_0afa0932a5c4b1": "Skicka indexerare, debrid och Usenet genom en proxy",
   "m_0afbfe6ae59e64": "Hantera gruppåtkomst",
@@ -6048,6 +6050,7 @@
   "m_0fda9ca6f2c707": "Byt guidekanal",
   "m_0fdbb0cb740e1a": "Byggs om en gång i veckan",
   "m_0fdc020b18f9d4": "Inspelningsregeln sparades",
+  "m_0fdc13bce7974e": "Visa blockerade kopior",
   "m_0fdc7cf1e932ae": "Profil-JSON",
   "m_0fdca3217d034d": "Inga regler ännu. Allt är dolt.",
   "m_0fdd8b439145bf": "Långsammast {time}",
@@ -6105,6 +6108,7 @@
     "other": "{missing} av {count} indexerare saknar sin definition"
   },
   "m_10037dfcec018d": "Marknadsplats",
+  "m_1003fceec0f223": "Rapporterad kopia: {name}",
   "m_100569c139cb38": "Ändra ordning för {title}",
   "m_100658d8fdb73d": {
     "one": "{count} redundansbyte",

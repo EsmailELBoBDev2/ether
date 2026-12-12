@@ -1430,6 +1430,7 @@
   "m_039b87f62d9e14": "Les prochains épisodes des spectateurs passent en premier, puis vos titres épinglés. Utilise votre budget de cache.",
   "m_039cff7940a4d9": "/mnt/media ou \\\\nas\\share",
   "m_039d4f134cd95e": "Voir {name}",
+  "m_039d6122439fdb": "Un spectateur signale une mauvaise copie d’un titre qu’il a regardé.",
   "m_039e59858838ef": "Ce que tout le monde regarde cette semaine.",
   "m_039e9b68c8bce0": "Saisissez un titre",
   "m_039ece5cf711a3": "Aucune collection à prévisualiser.",
@@ -4333,6 +4334,7 @@
   "m_0af7ee220728f3": "Vous avez des corrections de goûts non enregistrées",
   "m_0af87b83dd99b5": "Jeton Bearer",
   "m_0af918fde80214": "Automatique utilise la puce graphique de cet ordinateur quand une application ne peut pas lire le fichier tel quel. Choisissez Désactivé seulement si la vidéo convertie a un mauvais rendu.",
+  "m_0af97d41768871": "Signalement et détails de la lecture récente enregistrés",
   "m_0af9dab3b260d2": "Choisissez chaque titre à la main",
   "m_0afa0932a5c4b1": "Envoyer les indexeurs, le débridage et Usenet par un proxy",
   "m_0afbfe6ae59e64": "Gérer les accès des groupes",
@@ -6194,6 +6196,7 @@
   "m_0fda9ca6f2c707": "Changer de chaîne du guide",
   "m_0fdbb0cb740e1a": "Reconstruit une fois par semaine",
   "m_0fdc020b18f9d4": "Règle d’enregistrement enregistrée",
+  "m_0fdc13bce7974e": "Voir les copies bloquées",
   "m_0fdc7cf1e932ae": "JSON du profil",
   "m_0fdca3217d034d": "Pas encore de règles. Tout est masqué.",
   "m_0fdd8b439145bf": "Plus lent : {time}",
@@ -6254,6 +6257,7 @@
     "other": "{missing} indexeurs sur {count} sans définition"
   },
   "m_10037dfcec018d": "Marketplace",
+  "m_1003fceec0f223": "Copie signalée : {name}",
   "m_100569c139cb38": "Réorganiser {title}",
   "m_100658d8fdb73d": {
     "many": "{count} de basculements",

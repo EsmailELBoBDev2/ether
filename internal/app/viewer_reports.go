@@ -18,6 +18,22 @@ import (
 
 type viewerReports struct{ a *App }
 
+type frontendViewerReports struct{ viewerReports }
+
+func (v frontendViewerReports) ReportPlay(ctx context.Context, viewer *frontend.Viewer, playID, reason, note string) error {
+	err := v.viewerReports.ReportPlay(ctx, viewer, playID, reason, note)
+	switch {
+	case errors.Is(err, problems.ErrInvalidReport):
+		return frontend.ErrInvalidViewerReport
+	case errors.Is(err, problems.ErrDuplicateReport):
+		return frontend.ErrDuplicateViewerReport
+	case errors.Is(err, problems.ErrReportLimit):
+		return frontend.ErrViewerReportLimit
+	default:
+		return err
+	}
+}
+
 func (v viewerReports) ReportablePlays(ctx context.Context, viewerID int64) ([]core.ReportablePlay, error) {
 	svc := v.a.problemsService()
 	if svc == nil || v.a.stats == nil {

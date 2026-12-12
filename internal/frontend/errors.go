@@ -23,6 +23,13 @@ var ErrNotAvailable = core.ErrNotAvailable
 
 var ErrUnsupported = core.ErrUnsupported
 
+// Viewer report errors let frontends map expected report failures to their wire protocol.
+var (
+	ErrInvalidViewerReport   = errors.New("Choose a recent play and a reason.")
+	ErrDuplicateViewerReport = errors.New("You already reported this copy.")
+	ErrViewerReportLimit     = errors.New("You've sent ten reports today. Try again tomorrow.")
+)
+
 // ErrPlexNotShared identifies a valid plex.tv account without access to this server.
 var ErrPlexNotShared = auth.ErrPlexNotShared
 

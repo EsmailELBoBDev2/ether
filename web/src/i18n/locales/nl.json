@@ -1394,6 +1394,7 @@
   "m_039b87f62d9e14": "Volgende afleveringen van kijkers komen eerst, daarna je vastgezette titels. Gebruikt je cachebudget.",
   "m_039cff7940a4d9": "/mnt/media of \\\\nas\\share",
   "m_039d4f134cd95e": "{name} bekijken",
+  "m_039d6122439fdb": "Een kijker meldt een slechte kopie van iets dat is afgespeeld.",
   "m_039e59858838ef": "Waar iedereen deze week naar kijkt.",
   "m_039e9b68c8bce0": "Voer een titel in",
   "m_039ece5cf711a3": "Er zijn geen collecties voor het voorbeeld.",
@@ -4228,6 +4229,7 @@
   "m_0af7ee220728f3": "Je hebt niet-opgeslagen smaakcorrecties",
   "m_0af87b83dd99b5": "Bearer-token",
   "m_0af918fde80214": "Automatisch gebruikt de grafische chip van deze computer wanneer een app het bestand niet ongewijzigd kan afspelen. Kies Uit alleen als de omgezette video er slecht uitziet.",
+  "m_0af97d41768871": "Melding en details van de recente afspeelsessie opgeslagen",
   "m_0af9dab3b260d2": "Kies elke titel zelf",
   "m_0afa0932a5c4b1": "Indexers, debrid en Usenet via een proxy sturen",
   "m_0afbfe6ae59e64": "Groepstoegang beheren",
@@ -6048,6 +6050,7 @@
   "m_0fda9ca6f2c707": "Gidskanaal wijzigen",
   "m_0fdbb0cb740e1a": "Eén keer per week opnieuw opgebouwd",
   "m_0fdc020b18f9d4": "Opnameregel opgeslagen",
+  "m_0fdc13bce7974e": "Geblokkeerde kopieën bekijken",
   "m_0fdc7cf1e932ae": "Profiel-JSON",
   "m_0fdca3217d034d": "Nog geen regels. Alles is verborgen.",
   "m_0fdd8b439145bf": "Traagste {time}",
@@ -6105,6 +6108,7 @@
     "other": "Bij {missing} van {count} indexers ontbreekt de definitie"
   },
   "m_10037dfcec018d": "Marketplace",
+  "m_1003fceec0f223": "Gemelde kopie: {name}",
   "m_100569c139cb38": "Volgorde van {title} wijzigen",
   "m_100658d8fdb73d": {
     "one": "{count} failover",

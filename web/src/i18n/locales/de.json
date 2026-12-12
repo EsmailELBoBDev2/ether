@@ -1394,6 +1394,7 @@
   "m_039b87f62d9e14": "Nächste Folgen der Zuschauer kommen zuerst, dann deine angehefteten Titel. Nutzt dein Cache-Budget.",
   "m_039cff7940a4d9": "/mnt/media oder \\\\nas\\share",
   "m_039d4f134cd95e": "{name} anzeigen",
+  "m_039d6122439fdb": "Ein Zuschauer meldet eine fehlerhafte Kopie eines abgespielten Titels.",
   "m_039e59858838ef": "Was sich diese Woche jeder ansieht.",
   "m_039e9b68c8bce0": "Titel eingeben",
   "m_039ece5cf711a3": "Für die Vorschau sind keine Sammlungen verfügbar.",
@@ -4228,6 +4229,7 @@
   "m_0af7ee220728f3": "Du hast nicht gespeicherte Geschmackskorrekturen",
   "m_0af87b83dd99b5": "Bearer-Token",
   "m_0af918fde80214": "Automatisch nutzt den Grafikchip dieses Computers, wenn eine App die Datei nicht so abspielen kann. Aus nur wählen, wenn das umgewandelte Video schlecht aussieht.",
+  "m_0af97d41768871": "Meldung und Details zur letzten Wiedergabe gespeichert",
   "m_0af9dab3b260d2": "Jeden Titel von Hand auswählen",
   "m_0afa0932a5c4b1": "Indexer, Debrid und Usenet über einen Proxy senden",
   "m_0afbfe6ae59e64": "Gruppenzugriff verwalten",
@@ -6048,6 +6050,7 @@
   "m_0fda9ca6f2c707": "Programmkanal ändern",
   "m_0fdbb0cb740e1a": "Wird einmal pro Woche neu erstellt",
   "m_0fdc020b18f9d4": "Aufnahmeregel gespeichert",
+  "m_0fdc13bce7974e": "Gesperrte Kopien ansehen",
   "m_0fdc7cf1e932ae": "Profil-JSON",
   "m_0fdca3217d034d": "Noch keine Regeln. Alles ist ausgeblendet.",
   "m_0fdd8b439145bf": "Langsamste {time}",
@@ -6105,6 +6108,7 @@
     "other": "Bei {missing} von {count} Indexern fehlt die Definition"
   },
   "m_10037dfcec018d": "Marktplatz",
+  "m_1003fceec0f223": "Gemeldete Kopie: {name}",
   "m_100569c139cb38": "{title} neu anordnen",
   "m_100658d8fdb73d": {
     "one": "{count} Failover",

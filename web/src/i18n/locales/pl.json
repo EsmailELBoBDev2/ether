@@ -1466,6 +1466,7 @@
   "m_039b87f62d9e14": "Najpierw kolejne odcinki widzów, potem przypięte tytuły. Korzysta z budżetu pamięci podręcznej.",
   "m_039cff7940a4d9": "/mnt/media lub \\\\nas\\share",
   "m_039d4f134cd95e": "Wyświetl {name}",
+  "m_039d6122439fdb": "Widz zgłasza wadliwą kopię odtworzonego tytułu.",
   "m_039e59858838ef": "Co wszyscy oglądają w tym tygodniu.",
   "m_039e9b68c8bce0": "Wpisz tytuł",
   "m_039ece5cf711a3": "Nie ma kolekcji do wyświetlenia w podglądzie.",
@@ -4440,6 +4441,7 @@
   "m_0af7ee220728f3": "Masz niezapisane korekty gustu",
   "m_0af87b83dd99b5": "Token Bearer",
   "m_0af918fde80214": "Automatycznie używa układu graficznego tego komputera, gdy aplikacja nie może odtworzyć pliku bez zmian. Wybierz Wyłączone tylko wtedy, gdy przekonwertowane wideo wygląda źle.",
+  "m_0af97d41768871": "Zapisano zgłoszenie i szczegóły ostatniego odtwarzania",
   "m_0af9dab3b260d2": "Wybierz ręcznie każdy tytuł",
   "m_0afa0932a5c4b1": "Wysyłaj indeksatory, debrid i Usenet przez proxy",
   "m_0afbfe6ae59e64": "Zarządzaj dostępem grup",
@@ -6342,6 +6344,7 @@
   "m_0fda9ca6f2c707": "Zmień kanał przewodnika",
   "m_0fdbb0cb740e1a": "Odbudowywane raz w tygodniu",
   "m_0fdc020b18f9d4": "Zapisano regułę nagrywania",
+  "m_0fdc13bce7974e": "Zobacz zablokowane kopie",
   "m_0fdc7cf1e932ae": "JSON profilu",
   "m_0fdca3217d034d": "Nie ma jeszcze reguł. Wszystko jest ukryte.",
   "m_0fdd8b439145bf": "Najwolniej {time}",
@@ -6405,6 +6408,7 @@
     "other": "{missing} z {count} indeksatora nie ma definicji"
   },
   "m_10037dfcec018d": "Sklep",
+  "m_1003fceec0f223": "Zgłoszona kopia: {name}",
   "m_100569c139cb38": "Zmień kolejność: {title}",
   "m_100658d8fdb73d": {
     "few": "{count} przełączenia awaryjne",

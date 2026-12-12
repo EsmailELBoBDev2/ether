@@ -115,6 +115,9 @@ var actionLabels = map[string]template{
 
 var (
 	viewerReleaseHeadline   = def("viewer.release_report.headline", "Viewer reported a bad copy of {name}")
+	viewerReleaseSummary    = def("viewer.release_report.summary", "Reported copy: {name}")
+	viewerReleaseSaved      = def("viewer.release_report.done.saved", "Saved the report and recent play details")
+	viewerReleaseBlocklist  = def("viewer.release_report.fix.blocklist", "View blocked copies")
 	neverStartedHeadline    = defN("playback.never_started.headline", "{name} couldn't start {count} title", "{name} couldn't start {count} titles")
 	neverStartedSummary     = def("playback.never_started.summary", "Someone pressed Play on {name} and it never began. The last reason was: {reason}.")
 	neverStartedSummaryBare = def("playback.never_started.summary_no_reason", "Someone pressed Play on {name} and it never began.")
@@ -561,9 +564,11 @@ var catalog = map[string]spec{
 			return viewerReleaseHeadline.with("name", r.Subject.Name)
 		},
 		summary: func(r *record) text {
-			return text{english: r.Facts["releaseName"]}
+			return viewerReleaseSummary.with("name", r.Facts["releaseName"])
 		},
-		action: ActionBlockRelease,
+		alreadyDone: []template{viewerReleaseSaved},
+		fixes:       []fixSpec{link(viewerReleaseBlocklist, "/releases/blocklist")},
+		action:      ActionBlockRelease,
 	},
 	TypeRecorded: {severity: Warning,
 		headline: func(r *record) text {

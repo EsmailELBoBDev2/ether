@@ -1430,6 +1430,7 @@
   "m_039b87f62d9e14": "Prima i prossimi episodi degli spettatori, poi i titoli fissati. Usa il budget della cache.",
   "m_039cff7940a4d9": "/mnt/media o \\\\nas\\share",
   "m_039d4f134cd95e": "Visualizza {name}",
+  "m_039d6122439fdb": "Uno spettatore segnala una copia difettosa di un titolo che ha riprodotto.",
   "m_039e59858838ef": "Quello che tutti guardano questa settimana.",
   "m_039e9b68c8bce0": "Inserisci un titolo",
   "m_039ece5cf711a3": "Non ci sono raccolte da visualizzare in anteprima.",
@@ -4333,6 +4334,7 @@
   "m_0af7ee220728f3": "Hai correzioni dei gusti non salvate",
   "m_0af87b83dd99b5": "Token Bearer",
   "m_0af918fde80214": "Automatico usa il chip grafico di questo computer quando un’app non può riprodurre il file così com’è. Scegli Disattivato solo se il video convertito si vede male.",
+  "m_0af97d41768871": "Segnalazione e dettagli della riproduzione recente salvati",
   "m_0af9dab3b260d2": "Scegli ogni titolo a mano",
   "m_0afa0932a5c4b1": "Invia indicizzatori, debrid e Usenet tramite un proxy",
   "m_0afbfe6ae59e64": "Gestisci l’accesso dei gruppi",
@@ -6194,6 +6196,7 @@
   "m_0fda9ca6f2c707": "Cambia il canale guida",
   "m_0fdbb0cb740e1a": "Ricostruita una volta a settimana",
   "m_0fdc020b18f9d4": "Regola di registrazione salvata",
+  "m_0fdc13bce7974e": "Mostra le copie bloccate",
   "m_0fdc7cf1e932ae": "JSON del profilo",
   "m_0fdca3217d034d": "Nessuna regola ancora. Tutto è nascosto.",
   "m_0fdd8b439145bf": "Più lenta {time}",
@@ -6254,6 +6257,7 @@
     "other": "{missing} indexer su {count} senza definizione"
   },
   "m_10037dfcec018d": "Marketplace",
+  "m_1003fceec0f223": "Copia segnalata: {name}",
   "m_100569c139cb38": "Riordina {title}",
   "m_100658d8fdb73d": {
     "many": "{count} failover",

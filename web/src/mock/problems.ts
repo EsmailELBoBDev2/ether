@@ -1036,8 +1036,15 @@ const viewerReportFixture: Fixture = {
   firstAgo: 2 * MIN,
   lastAgo: 2 * MIN,
   plays: 1,
-  summary: "Arrival.2016.1080p.WEB-DL",
-  alreadyDone: [],
+  summary: "Reported copy: Arrival.2016.1080p.WEB-DL",
+  summaryKey: "problems.viewer.release_report.summary",
+  summaryParams: { name: "Arrival.2016.1080p.WEB-DL" },
+  alreadyDone: [
+    {
+      label: "Saved the report and recent play details",
+      labelKey: "problems.viewer.release_report.done.saved",
+    },
+  ],
   fixes: [
     {
       label: "Block release",
@@ -1045,6 +1052,12 @@ const viewerReportFixture: Fixture = {
       kind: "action",
       action: "block-release",
       href: "/ether/api/problems/prb_viewer_release/actions/block-release",
+    },
+    {
+      label: "View blocked copies",
+      labelKey: "problems.viewer.release_report.fix.blocklist",
+      kind: "link",
+      href: "/releases/blocklist",
     },
   ],
   affectedDetail: {

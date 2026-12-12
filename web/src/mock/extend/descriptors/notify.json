@@ -25,9 +25,7 @@
       ],
       "sendTest": true,
       "selectable": false,
-      "formats": [
-        "text"
-      ],
+      "formats": ["text"],
       "maxLength": 450
     }
   },
@@ -70,10 +68,7 @@
       ],
       "sendTest": true,
       "selectable": true,
-      "formats": [
-        "text",
-        "json"
-      ]
+      "formats": ["text", "json"]
     }
   },
   {
@@ -115,10 +110,7 @@
       ],
       "sendTest": true,
       "selectable": true,
-      "formats": [
-        "text",
-        "embed"
-      ],
+      "formats": ["text", "embed"],
       "maxLength": 1900
     }
   },
@@ -161,10 +153,7 @@
       ],
       "sendTest": true,
       "selectable": true,
-      "formats": [
-        "text",
-        "embed"
-      ],
+      "formats": ["text", "embed"],
       "maxLength": 3900
     }
   },
@@ -204,9 +193,7 @@
       ],
       "sendTest": true,
       "selectable": true,
-      "formats": [
-        "text"
-      ],
+      "formats": ["text"],
       "maxLength": 4000
     }
   },
@@ -299,10 +286,7 @@
       ],
       "sendTest": true,
       "selectable": true,
-      "formats": [
-        "text",
-        "html"
-      ]
+      "formats": ["text", "html"]
     }
   },
   {
@@ -344,9 +328,7 @@
       ],
       "sendTest": true,
       "selectable": true,
-      "formats": [
-        "text"
-      ]
+      "formats": ["text"]
     }
   },
   {
@@ -388,9 +370,7 @@
       ],
       "sendTest": true,
       "selectable": true,
-      "formats": [
-        "text"
-      ]
+      "formats": ["text"]
     }
   },
   {
@@ -446,9 +426,7 @@
       ],
       "sendTest": true,
       "selectable": true,
-      "formats": [
-        "text"
-      ],
+      "formats": ["text"],
       "maxLength": 1024
     }
   },
@@ -562,10 +540,7 @@
       ],
       "sendTest": true,
       "selectable": true,
-      "formats": [
-        "text",
-        "json"
-      ]
+      "formats": ["text", "json"]
     }
   },
   {
@@ -851,7 +826,9 @@
     "label": {
       "source": "Viewer reported a problem"
     },
-    "hint": {},
+    "hint": {
+      "source": "A viewer reports a bad copy of something they played."
+    },
     "order": 164,
     "meta": {
       "automatic": true
@@ -946,9 +923,7 @@
     "order": 200,
     "meta": {
       "automatic": true,
-      "channelKinds": [
-        "smtp"
-      ]
+      "channelKinds": ["smtp"]
     }
   }
 ]

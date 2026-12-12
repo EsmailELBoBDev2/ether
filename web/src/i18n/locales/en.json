@@ -1394,6 +1394,7 @@
   "m_039b87f62d9e14": "People's next episodes come first, then your pins. Uses your cache budget.",
   "m_039cff7940a4d9": "/mnt/media or \\\\nas\\share",
   "m_039d4f134cd95e": "View {name}",
+  "m_039d6122439fdb": "A viewer reports a bad copy of something they played.",
   "m_039e59858838ef": "What everyone is watching this week.",
   "m_039e9b68c8bce0": "Enter a title",
   "m_039ece5cf711a3": "No collections are available to preview.",
@@ -4232,6 +4233,7 @@
   "m_0af7ee220728f3": "You have unsaved taste corrections",
   "m_0af87b83dd99b5": "Bearer token",
   "m_0af918fde80214": "Automatic uses this computer's graphics chip when an app can't play the file as-is. Choose Off only if converted video looks wrong.",
+  "m_0af97d41768871": "Saved the report and recent play details",
   "m_0af9dab3b260d2": "Hand-pick every title",
   "m_0afa0932a5c4b1": "Send indexers, debrid and Usenet through a proxy",
   "m_0afbfe6ae59e64": "Manage group access",
@@ -6055,6 +6057,7 @@
   "m_0fda9ca6f2c707": "Change guide channel",
   "m_0fdbb0cb740e1a": "Rebuilt once a week",
   "m_0fdc020b18f9d4": "Recording rule saved",
+  "m_0fdc13bce7974e": "View blocked copies",
   "m_0fdc7cf1e932ae": "Profile JSON",
   "m_0fdca3217d034d": "No rules yet. Everything is hidden.",
   "m_0fdd8b439145bf": "Slowest {time}",
@@ -6112,6 +6115,7 @@
     "other": "{missing} of {count} indexers missing their definition"
   },
   "m_10037dfcec018d": "Marketplace",
+  "m_1003fceec0f223": "Reported copy: {name}",
   "m_100569c139cb38": "Reorder {title}",
   "m_100658d8fdb73d": {
     "one": "{count} failover",

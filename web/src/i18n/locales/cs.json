@@ -1466,6 +1466,7 @@
   "m_039b87f62d9e14": "Nejprve další díly diváků, pak vaše připnuté tituly. Využívá váš rozpočet mezipaměti.",
   "m_039cff7940a4d9": "/mnt/media nebo \\\\nas\\share",
   "m_039d4f134cd95e": "Zobrazit {name}",
+  "m_039d6122439fdb": "Divák nahlásí špatnou kopii pořadu, který přehrával.",
   "m_039e59858838ef": "Co všichni tento týden sledují.",
   "m_039e9b68c8bce0": "Zadejte název",
   "m_039ece5cf711a3": "Nejsou k dispozici žádné kolekce k náhledu.",
@@ -4440,6 +4441,7 @@
   "m_0af7ee220728f3": "Máte neuložené opravy vkusu",
   "m_0af87b83dd99b5": "Token Bearer",
   "m_0af918fde80214": "Automaticky použije grafický čip tohoto počítače, když aplikace nedokáže přehrát soubor tak, jak je. Vypnuto zvolte jen tehdy, když převedené video vypadá špatně.",
+  "m_0af97d41768871": "Uloženo hlášení a podrobnosti o nedávném přehrávání",
   "m_0af9dab3b260d2": "Ručně vyberte každý titul",
   "m_0afa0932a5c4b1": "Posílat indexery, debrid a Usenet přes proxy",
   "m_0afbfe6ae59e64": "Spravovat přístup skupin",
@@ -6342,6 +6344,7 @@
   "m_0fda9ca6f2c707": "Změnit kanál průvodce",
   "m_0fdbb0cb740e1a": "Sestavuje se jednou týdně",
   "m_0fdc020b18f9d4": "Pravidlo nahrávání uloženo",
+  "m_0fdc13bce7974e": "Zobrazit zablokované kopie",
   "m_0fdc7cf1e932ae": "JSON profilu",
   "m_0fdca3217d034d": "Zatím žádná pravidla. Vše je skryté.",
   "m_0fdd8b439145bf": "Nejpomalejší {time}",
@@ -6405,6 +6408,7 @@
     "other": "{missing} z {count} indexerů postrádá definici"
   },
   "m_10037dfcec018d": "Tržiště",
+  "m_1003fceec0f223": "Nahlášená kopie: {name}",
   "m_100569c139cb38": "Změnit pořadí: {title}",
   "m_100658d8fdb73d": {
     "few": "{count} přepnutí na záložní zdroj",

@@ -5,8 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/problems"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 func (i *instance) releaseReports(w http.ResponseWriter, r *http.Request) {
@@ -31,21 +30,21 @@ func (i *instance) releaseReports(w http.ResponseWriter, r *http.Request) {
 		Note   string `json:"note"`
 	}
 	if body(r, &in) != nil {
-		problemMessage(w, 400, "request", "invalid_report", problems.ErrInvalidReport.Error())
+		problemMessage(w, 400, "request", "invalid_report", frontend.ErrInvalidViewerReport.Error())
 		return
 	}
 	err = i.host.ViewerReports.ReportPlay(r.Context(), viewer, in.PlayID, in.Reason, in.Note)
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
-	case errors.Is(err, problems.ErrInvalidReport):
-		problemMessage(w, 400, "request", "invalid_report", problems.ErrInvalidReport.Error())
-	case errors.Is(err, core.ErrNotFound):
+	case errors.Is(err, frontend.ErrInvalidViewerReport):
+		problemMessage(w, 400, "request", "invalid_report", frontend.ErrInvalidViewerReport.Error())
+	case errors.Is(err, frontend.ErrNotFound):
 		problemMessage(w, 404, "request", "play_not_found", "That play isn’t in your recent history.")
-	case errors.Is(err, problems.ErrDuplicateReport):
-		problemMessage(w, 409, "request", "already_reported", problems.ErrDuplicateReport.Error())
-	case errors.Is(err, problems.ErrReportLimit):
-		problemMessage(w, 429, "request", "report_limit", problems.ErrReportLimit.Error())
+	case errors.Is(err, frontend.ErrDuplicateViewerReport):
+		problemMessage(w, 409, "request", "already_reported", frontend.ErrDuplicateViewerReport.Error())
+	case errors.Is(err, frontend.ErrViewerReportLimit):
+		problemMessage(w, 429, "request", "report_limit", frontend.ErrViewerReportLimit.Error())
 	default:
 		fail(w, err, r)
 	}

@@ -486,6 +486,8 @@ type Subscriber interface {
 type Images interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
 }
+
+// ViewerReports gives client frontends access to recent plays and release reports.
 type ViewerReports interface {
 	ReportablePlays(context.Context, int64) ([]core.ReportablePlay, error)
 	ReportPlay(context.Context, *Viewer, string, string, string) error

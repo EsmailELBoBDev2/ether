@@ -1394,6 +1394,7 @@
   "m_039b87f62d9e14": "Önce izleyicilerin sonraki bölümleri, ardından sabitlediğiniz yapımlar gelir. Önbellek bütçenizi kullanır.",
   "m_039cff7940a4d9": "/mnt/media veya \\\\nas\\share",
   "m_039d4f134cd95e": "{name} kaynağını görüntüle",
+  "m_039d6122439fdb": "Bir izleyici, oynattığı bir içeriğin sorunlu kopyasını bildirir.",
   "m_039e59858838ef": "Bu hafta herkesin izlediği şey.",
   "m_039e9b68c8bce0": "Bir başlık girin",
   "m_039ece5cf711a3": "Önizlenebilecek koleksiyon yok.",
@@ -4228,6 +4229,7 @@
   "m_0af7ee220728f3": "Kaydedilmemiş zevk düzeltmeleriniz var",
   "m_0af87b83dd99b5": "Bearer belirteci",
   "m_0af918fde80214": "Otomatik, bir uygulama dosyayı olduğu gibi oynatamadığında bu bilgisayarın grafik yongasını kullanır. Yalnızca dönüştürülen video kötü görünüyorsa Kapalı’yı seçin.",
+  "m_0af97d41768871": "Bildirim ve son oynatma ayrıntıları kaydedildi",
   "m_0af9dab3b260d2": "Her başlığı elle seçin",
   "m_0afa0932a5c4b1": "İndeksleyicileri, debrid'i ve Usenet'i bir vekil sunucu üzerinden gönder",
   "m_0afbfe6ae59e64": "Grup erişimini yönet",
@@ -6039,6 +6041,7 @@
   "m_0fda9ca6f2c707": "Rehber kanalını değiştir",
   "m_0fdbb0cb740e1a": "Haftada bir yeniden oluşturulur",
   "m_0fdc020b18f9d4": "Kayıt kuralı kaydedildi",
+  "m_0fdc13bce7974e": "Engellenen kopyaları görüntüle",
   "m_0fdc7cf1e932ae": "Profil JSON'u",
   "m_0fdca3217d034d": "Henüz kural yok. Her şey gizli.",
   "m_0fdd8b439145bf": "En yavaş {time}",
@@ -6096,6 +6099,7 @@
     "other": "{count} dizinleyiciden {missing} tanesinin tanımı eksik"
   },
   "m_10037dfcec018d": "Pazar yeri",
+  "m_1003fceec0f223": "Bildirilen kopya: {name}",
   "m_100569c139cb38": "{title} öğesini yeniden sırala",
   "m_100658d8fdb73d": {
     "one": "{count} yük devretme",

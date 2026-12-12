@@ -87,6 +87,8 @@ func applySubtitleProfiles(caps *core.ClientCaps) {
 	if caps.Protocol == "vela" || caps.OwnerPlayback.Subtitles || caps.Profiles == nil || caps.Profiles.Subtitles == nil {
 		return
 	}
+	// Vela's synthetic profiles describe the same declarations as the codec
+	// list. Other profiles distinguish embedded decoders from external tracks.
 	// Infuse's captured sparse profile describes subtitles delivered by
 	// the server. Its original-file player also decodes embedded images.
 	if clientreg.InfuseJellyfin(caps.Product) && caps.Profiles.DirectPlay == nil {
@@ -1305,14 +1307,15 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 		req.Channel == "" && req.Intent.Options.DirectPlay {
 		return directFileDecision(ps.Info, req.Intent.Options), nil
 	}
-	if !requiresRemux && req.Protocol == "vela" && req.Channel == "" && req.Intent.Options.DirectPlay && (!selectedImageSubtitle(ps.Info, req.Intent.Options.SubtitleStream) || velaImageSubtitleSeparate(ps.Info, req)) && len(b.originalBudgetRejection(ps.Info, req)) == 0 && (req.Intent.OriginalPlayback.Supports(ps.Info, req.Intent.Options.AudioStream) || (b.AudioFallbackAvailable() && req.Intent.OriginalPlayback.SupportsAudio("aac") && (req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding) && req.Intent.OriginalPlayback.SupportsVideo(ps.Info))) {
+	separateImage := velaImageSubtitleSeparate(ps.Info, req)
+	if !requiresRemux && req.Protocol == "vela" && req.Channel == "" && req.Intent.Options.DirectPlay && (separateImage || !selectedImageSubtitle(ps.Info, req.Intent.Options.SubtitleStream)) && len(b.originalBudgetRejection(ps.Info, req)) == 0 && (req.Intent.OriginalPlayback.Supports(ps.Info, req.Intent.Options.AudioStream) || (b.AudioFallbackAvailable() && req.Intent.OriginalPlayback.SupportsAudio("aac") && (req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding) && req.Intent.OriginalPlayback.SupportsVideo(ps.Info))) {
 		d := directFileDecision(ps.Info, req.Intent.Options)
 		d.Reason = "original_runtime"
 		return d, nil
 	}
 
 	rejected := []frontend.RejectedPlaybackPath{{Path: "original", Reasons: b.originalRejection(ps.Info, req)}}
-	if velaImageSubtitleSeparate(ps.Info, req) {
+	if separateImage {
 		req.Intent.Options.SubtitleStream = -1
 	}
 

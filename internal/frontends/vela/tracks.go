@@ -70,7 +70,7 @@ func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAc
 		}
 		imageFormat := declaredImageSubtitle(track, formats)
 		switch {
-		case d.BurnSubtitles && d.SubtitleStream == track.Index && frontend.IsImageSubtitle(track.Codec):
+		case !original && d.BurnSubtitles && d.SubtitleStream == track.Index && frontend.IsImageSubtitle(track.Codec):
 			delivery := object{"kind": "burn-in"}
 			if imageFormat != "" && subtitleURLs[track.Index] != "" {
 				delivery["canRenderExternally"] = true

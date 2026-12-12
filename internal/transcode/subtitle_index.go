@@ -201,7 +201,7 @@ func readSubtitleIndex(ctx context.Context, src io.ReaderAt, size int64) (subtit
 	targets := map[uint64]int64{}
 	load := func(start, stop int64, limit int64) ([]byte, error) {
 		if stop-start > limit {
-			return subtitleIndexLayout{}, errNoSubtitleIndex
+			return nil, errNoSubtitleIndex
 		}
 		return s.read(start, int(stop-start))
 	}

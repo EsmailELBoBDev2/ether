@@ -17,7 +17,7 @@ import (
 )
 
 type imageSubtitleExtractor interface {
-	ImageSubtitleWindow(context.Context, string, core.StreamInfo, time.Duration, time.Duration, time.Duration, func(context.Context) (string, func() bool, error)) ([]byte, error)
+	ImageSubtitleWindow(context.Context, string, core.StreamInfo, time.Duration, time.Duration, time.Duration, func(context.Context) (string, func() bool, error)) (transcode.ImageSubtitleArtifact, error)
 }
 
 type imageSubtitleInput interface {
@@ -109,29 +109,30 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 	open := func(ctx context.Context) (string, func() bool, error) {
 		return b.deps.Playback.(imageSubtitleInput).ImageSubtitleInput(ctx, input)
 	}
-	var raw []byte
+	var artifact transcode.ImageSubtitleArtifact
 	if source, ok := b.deps.Playback.(core.PlaybackSourceResource); ok {
 		err = source.WithSourceResource(ctx, s.playID, revision, func(ctx context.Context, reader io.ReaderAt, size int64) error {
 			ctx = transcode.WithSubtitleReader(ctx, func() (io.ReaderAt, int64, func(), bool) {
 				return reader, size, func() {}, true
 			})
 			var extractErr error
-			raw, extractErr = extractor.ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, origin, open)
+			artifact, extractErr = extractor.ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, origin, open)
 			return extractErr
 		})
 	} else {
-		raw, err = extractor.ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, origin, open)
+		artifact, err = extractor.ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, origin, open)
 	}
 	latest, ok := b.deps.Playback.Session(s.playID)
 	if !ok || core.SourceRevision(latest) != revision || b.deps.Playback.InputURL(s.playID) != input {
 		http.NotFound(w, r)
 		return
 	}
+	raw := artifact.Data
 	if err == nil {
 		// Sparse PGS can leave a composition visible for longer than the
 		// preroll. Link back until the client reaches an epoch reset or the
 		// first window. Link forward to the window that can carry its clear.
-		if index > firstIndex && (format != "pgs" || !pgsWindowResets(raw, sourceStart)) {
+		if index > firstIndex && !artifact.CompletePreroll && (format != "pgs" || !pgsWindowResets(raw, sourceStart)) {
 			w.Header().Add("Link", fmt.Sprintf("<%s&window=%d>; rel=prev", base, index-1))
 		}
 		if duration == 0 || start+window < duration {

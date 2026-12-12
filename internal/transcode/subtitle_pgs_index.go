@@ -56,10 +56,16 @@ func indexedPGSWindow(ctx context.Context, src io.ReaderAt, size int64, track co
 	// in timestamp order. Memory and reads are bounded for both directions.
 	var reversed [][]byte
 	replayBytes := 0
+	hasPriorComposition := false
+	visibleAtStart := false
 	for j := first - 1; j >= 0; j-- {
 		packet, _, err := reader.line(lines[j])
 		if err != nil {
 			return nil, err
+		}
+		if !hasPriorComposition && len(packet) >= 14 && packet[0] == 0x16 {
+			hasPriorComposition = true
+			visibleAtStart = packet[13] != 0
 		}
 		replayBytes += len(packet) + 16
 		if replayBytes >= subtitleEntryMax {
@@ -69,6 +75,9 @@ func indexedPGSWindow(ctx context.Context, src io.ReaderAt, size int64, track co
 		if pgsEpochStart(packet) {
 			break
 		}
+	}
+	if first == last && !visibleAtStart {
+		return nil, nil
 	}
 	var buf bytes.Buffer
 	for j := len(reversed) - 1; j >= 0; j-- {

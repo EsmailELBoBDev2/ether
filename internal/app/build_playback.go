@@ -136,6 +136,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 				a.resolver.RefreshDetailVariants()
 			}
 		},
+		OnChaptersProbed:   a.resolver.RecordChapterProbe,
 		Events:             a.eventBus,
 		EnrichEventContext: a.enrichPlaybackEventContext,
 		CachedMarkers:      a.cachedPlaybackMarkers,

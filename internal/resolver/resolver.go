@@ -3980,7 +3980,12 @@ func (s *Service) rankContext(profile core.QualityProfile, t *core.Title, rcfg c
 	scorer, priority := s.scorer, s.indexerPriority
 	addonOrder, sourceBand, defaultBand := s.indexerAddonOrder, s.indexerSourceBand, s.defaultSourceBand
 	s.cfgMu.RUnlock()
+	var chapterGroups map[string]bool
+	if groups := s.chapters.likely.Load(); groups != nil {
+		chapterGroups = *groups
+	}
 	return rankContext{
+		chapterGroups:     chapterGroups,
 		profile:           profile,
 		title:             t,
 		now:               now,

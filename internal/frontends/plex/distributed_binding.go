@@ -63,7 +63,7 @@ func (s *Server) loadDistributedBinding(id string) (*transcodeEntry, bool) {
 		if old := s.readCaps.bySession[id]; old != "" {
 			delete(s.readCaps.byToken, old)
 		}
-		s.readCaps.byToken[snapshot.ReadToken] = readCapability{sessionID: id, clientID: b.ClientID, userID: b.UserID}
+		s.readCaps.byToken[snapshot.ReadToken] = readCapability{sessionID: id, clientID: b.ClientID, userID: b.UserID, key: b.Key}
 		s.readCaps.bySession[id] = snapshot.ReadToken
 		s.readCaps.mu.Unlock()
 	}

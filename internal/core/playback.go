@@ -47,6 +47,15 @@ type HLSRequest struct {
 	// ShortMedia marks an extra such as a trailer for restart activity.
 	ShortMedia bool `json:"-"`
 
+	// ActivitySourceID links local encoder demand to its owning play.
+	ActivitySourceID string `json:"-"`
+	// ShortMediaActivity describes standalone clips without a playback source.
+	// The caller supplies an immutable snapshot from the authenticated start.
+	ShortMediaActivity *PlaySession `json:"-"`
+	// MediaOwnerAlive checks the local playback binding for this encoder.
+	// Distributed outputs use the cluster route and its retirement fence.
+	MediaOwnerAlive func() bool `json:"-"`
+
 	// PlaybackStartedAt is when the playback session behind this stream
 	// started, for local startup timing logs only.
 	PlaybackStartedAt time.Time `json:"-"`
@@ -283,6 +292,9 @@ type PlaybackSourceDisplay struct {
 }
 
 type PlaySession struct {
+	// ActivitySourceID tells the owner projection which play owns encoder demand.
+	ActivitySourceID string `json:"-"`
+
 	PlaybackSource *PlaybackSourceDisplay `json:"playbackSource,omitempty"`
 	AudioFallback  *AudioFallbackTracks   `json:"-"`
 

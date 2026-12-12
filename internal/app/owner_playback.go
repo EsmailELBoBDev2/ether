@@ -131,11 +131,11 @@ func (p ownerPlayback) localSessions() []*core.PlaySession {
 			id := enc.ID
 			if ownerID := encoderOwner[id]; ownerID != "" {
 				id = ownerID
+			} else if enc.ActivitySourceID != "" {
+				id = enc.ActivitySourceID
 			} else if f := p.app.frontends; f != nil && f.broker != nil {
 				if source := f.broker.EncoderPlayback(id); source != nil {
 					id = source.ID
-					enc.ID, enc.UserID, enc.ClientID = id, source.UserID, source.ClientID
-					enc.Key, enc.Client = source.Key, source.Client
 				}
 			}
 			if i, ok := seen[id]; ok {
@@ -151,7 +151,11 @@ func (p ownerPlayback) localSessions() []*core.PlaySession {
 				}
 				continue
 			}
-			add(enc)
+			// A bare encoder can be a cluster worker or a retired input. Only
+			// standalone clips supply their own playback identity.
+			if enc.Key != 0 && enc.TitleName != "" && enc.UserID != 0 {
+				add(enc)
+			}
 		}
 	}
 	out := make([]*core.PlaySession, 0, len(rows))

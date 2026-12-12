@@ -165,10 +165,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		refreshCachedAudio(req.Title, versions)
 		return versions, nil
 	}
-	versions, partialLive, err := s.evalVersionSlots(ctx, req, limit, labels, true)
-	if err == nil && labels && len(versions) > 0 && !partialLive {
-		versions = s.cacheDetailVariants(req, limit, true, versions)
-	}
+	versions, _, err = s.evalVersionSlots(ctx, req, limit, labels, true)
 	return versions, err
 }
 
@@ -362,8 +359,16 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	var results []core.Release
 	searchWarm := false
 	partialLive := false
+	var menuKey [32]byte
+	var keyErr error
+	var anime bool
 	if labels {
-		key := searchCacheKey(s.titleSearchRequest(req.Title))
+		search := s.titleSearchRequest(req.Title)
+		anime = search.AnimeEpisode()
+		if anime && allowLive {
+			menuKey, keyErr = s.detailVariantKey(req, limit, true)
+		}
+		key := searchCacheKey(search)
 		entry, ok := s.searchEntry(key)
 		if ok {
 			results = slices.Clone(entry.results)
@@ -385,6 +390,13 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		}
 	}
 	versions, err := s.versionSlotsWithResults(ctx, req, limit, labels, results, searchWarm)
+	if allowLive && labels && err == nil && len(versions) > 0 && !partialLive {
+		if !anime {
+			versions = s.cacheDetailVariants(req, limit, true, versions)
+		} else if keyErr == nil {
+			versions = s.cacheDetailVariantsAt(menuKey, req, versions)
+		}
+	}
 	return versions, partialLive, err
 }
 

@@ -8023,6 +8023,7 @@
   "m_14f8d7a35e3d8b": "Runtime niet beschikbaar",
   "m_14f8f7d93f5239": "Gebruik een HTTP- of HTTPS-adres. Laat dit veld leeg om http://localhost:4318 te gebruiken.",
   "m_14f9a01ef85460": "{name} weigerde verzoeken omdat er te veel te snel binnenkwamen.",
+  "m_14fac097bfa667": "Er is geen kopie gevonden",
   "m_14fc70233d23a0": "Samenvoegen met een andere kijker",
   "m_14fc80cee91114": {
     "one": "{count} in gebruik",
@@ -10701,7 +10702,6 @@
   "m_1beb5739e8b8a4": "Waar moet Ether informatie over films en series ophalen?",
   "m_1beb7f20da0def": "Link naar een openbare of gedeelde MDBList-lijst",
   "m_1bec287326cfa6": "Gemiddeld",
-  "m_1bed0a5c3ab737": "Elke andere passende kopie geprobeerd voordat werd opgegeven",
   "m_1bee7129e354ac": "Hoe Plex-apps de verbinding met deze server versleutelen.",
   "m_1bf01ee12b4081": "Maak een inkomende webhook aan voor het Slack-kanaal van de bestemming en plak de volledige URL.",
   "m_1bf02ce2d31a9a": "Mappen controleren…",
@@ -12075,6 +12075,7 @@
     "other": "{count} cores"
   },
   "m_1f9aedfc11eaaf": "Plak de RSS-URL van “Your Friends' Watchlist” uit de Watchlist-instellingen op plex.tv. Plex vermeldt niet welke vriend wat heeft toegevoegd, dus dit verschijnt als één gedeelde rij “Your friends want to watch”.",
+  "m_1f9b20f5daf2ae": "Andere geschikte kopieën geprobeerd voordat Ether opgaf",
   "m_1f9b4e804b558a": "Flow-naam",
   "m_1f9c0615e0256b": "Classificatie {rating} of lager",
   "m_1f9dc6f1f797f7": "Filters",

@@ -32,6 +32,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	var indexers *core.IndexersPausedError
 	var throttled *core.DebridThrottleError
 	var profile *core.NoProfileReleaseError
+	var copies interface{ OtherCopiesTried() bool }
+	p.OtherCopiesTried = errors.As(err, &copies) && copies.OtherCopiesTried()
 	var ownerReason interface{ PlaybackOwnerReason() string }
 	indexerBudget := core.IndexerBudgetDetail(err)
 	p.ReasonCode, p.Reason = "playback_failed", cmp.Or(p.Error, "playback stopped unexpectedly")
@@ -140,6 +142,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		}
 	case errors.Is(err, core.ErrReleaseIdentity):
 		p.ReasonCode, p.Reason = "release_identity_rejected", "the selected version does not match this title"
+	case errors.Is(err, core.ErrNoCopyFound):
+		p.ReasonCode, p.Reason = "no_release", core.ErrNoCopyFound.Error()
 	case errors.As(err, &profile):
 		p.QualityProfile = profile.Profile
 		p.ReasonCode, p.Reason = "release_unavailable", logredact.Source(profile.Error())

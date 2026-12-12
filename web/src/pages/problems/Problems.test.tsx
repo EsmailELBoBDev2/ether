@@ -27,7 +27,7 @@ describe("Problems", () => {
     fireEvent.click(await screen.findByText(TV, {}, WAIT));
     const drawer = within(await screen.findByRole("dialog", { name: TV }, WAIT));
     expect(await drawer.findByText(/never began/, {}, WAIT)).toBeVisible();
-    expect(drawer.getByText("Tried every other matching copy before giving up")).toBeVisible();
+    expect(drawer.getByText("Tried other matching copies before giving up")).toBeVisible();
     expect(drawer.getByRole("link", { name: "Check your sources" })).toHaveAttribute(
       "href",
       "/sources",

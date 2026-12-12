@@ -164,7 +164,7 @@ var rules = map[string]rule{
 		o := Occurrence{
 			Type: TypePlaybackFailed, Device: dev, Viewer: p.viewer(), Title: p.title(), Play: true,
 			Detail:    p.detail("reasonCode", "reason", "stage", "error", "indexer", "releaseId", "playId", "sessionId", "client.product", "client.platform", "stream.delivery"),
-			Facts:     map[string]string{"reason": p.firstOf("reason", "error")},
+			Facts:     map[string]string{"reason": p.firstOf("reason", "error"), "otherCopiesTried": cmp.Or(p.str("otherCopiesTried"), "false")},
 			Correlate: []string{p.str("sessionId"), p.str("playId"), p.str("titleKey"), p.str("indexer")},
 		}
 		attempt := cmp.Or(p.firstOf("playId", "sessionId"), ev.ID)

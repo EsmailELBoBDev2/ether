@@ -8023,6 +8023,7 @@
   "m_14f8d7a35e3d8b": "Suoritusympäristö ei saatavilla",
   "m_14f8f7d93f5239": "Käytä HTTP- tai HTTPS-osoitetta. Jätä kenttä tyhjäksi, jos haluat käyttää osoitetta http://localhost:4318.",
   "m_14f9a01ef85460": "{name} hylkäsi pyyntöjä, koska niitä tuli liikaa liian nopeasti.",
+  "m_14fac097bfa667": "Yhtään kopiota ei löytynyt",
   "m_14fc70233d23a0": "Yhdistä toiseen katselijaan",
   "m_14fc80cee91114": {
     "one": "{count} käytössä",
@@ -10701,7 +10702,6 @@
   "m_1beb5739e8b8a4": "Mistä Etherin tulisi hakea elokuvien ja sarjojen tiedot?",
   "m_1beb7f20da0def": "Julkinen tai jaettu MDBList-linkki",
   "m_1bec287326cfa6": "Keskikokoinen",
-  "m_1bed0a5c3ab737": "Kokeili kaikkia muita sopivia kopioita ennen luovuttamista",
   "m_1bee7129e354ac": "Miten Plex-sovellukset salaavat yhteyden tähän palvelimeen.",
   "m_1bf01ee12b4081": "Luo saapuva webhook kohteena olevalle Slack-kanavalle ja liitä sen koko URL-osoite.",
   "m_1bf02ce2d31a9a": "Tarkistetaan kansioita…",
@@ -12075,6 +12075,7 @@
     "other": "{count} ydintä"
   },
   "m_1f9aedfc11eaaf": "Liitä plex.tv:n Watchlist-asetuksista ”Your Friends' Watchlist” -RSS-osoite. Plex ei kerro, kuka ystävistä lisäsi minkäkin nimikkeen, joten ne näkyvät yhteisenä ”Your friends want to watch” -rivinä.",
+  "m_1f9b20f5daf2ae": "Kokeili muita sopivia kopioita ennen luovuttamista",
   "m_1f9b4e804b558a": "Flow'n nimi",
   "m_1f9c0615e0256b": "Ikäraja {rating} tai alle",
   "m_1f9dc6f1f797f7": "Suodattimet",

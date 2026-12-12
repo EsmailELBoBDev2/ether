@@ -261,6 +261,8 @@ func quietFor(typ string) time.Duration {
 	return 24 * time.Hour
 }
 
+var triedOtherCopies = def("playback.never_started.done.tried_copies", "Tried other matching copies before giving up")
+
 // catalog holds the recommendations for every problem type. The language
 // model is optional: these are always shown.
 var catalog = map[string]spec{
@@ -268,7 +270,7 @@ var catalog = map[string]spec{
 		headline: counted(neverStartedHeadline, titleCount),
 		summary:  withFact(neverStartedSummary, neverStartedSummaryBare, "reason", "reason"),
 		alreadyDone: []template{
-			def("playback.never_started.done.tried_copies", "Tried every other matching copy before giving up"),
+			triedOtherCopies,
 			def("playback.never_started.done.recorded", "Recorded each attempt in Activity › History"),
 		},
 		fixes: []fixSpec{

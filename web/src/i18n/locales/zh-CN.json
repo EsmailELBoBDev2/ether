@@ -7829,6 +7829,7 @@
   "m_14f8d7a35e3d8b": "运行环境不可用",
   "m_14f8f7d93f5239": "请输入 HTTP 或 HTTPS 地址。留空则使用 http://localhost:4318。",
   "m_14f9a01ef85460": "{name} 拒绝了请求，因为请求来得太多太快。",
+  "m_14fac097bfa667": "未找到任何副本",
   "m_14fc70233d23a0": "合并到另一位观众",
   "m_14fc80cee91114": {
     "other": "{count} 个使用中"
@@ -10447,7 +10448,6 @@
   "m_1beb5739e8b8a4": "Ether 应从哪里获取电影和剧集详情？",
   "m_1beb7f20da0def": "公开或共享的 MDBList 链接",
   "m_1bec287326cfa6": "中",
-  "m_1bed0a5c3ab737": "放弃前已尝试所有其他匹配的副本",
   "m_1bee7129e354ac": "Plex 应用如何加密与此服务器的连接。",
   "m_1bf01ee12b4081": "为目标 Slack 频道创建传入 webhook，并粘贴其完整 URL。",
   "m_1bf02ce2d31a9a": "正在检查文件夹…",
@@ -11790,6 +11790,7 @@
     "other": "{count} 核"
   },
   "m_1f9aedfc11eaaf": "粘贴来自 plex.tv 想看列表设置的“Your Friends' Watchlist”RSS 链接。Plex 不会标明具体是哪位好友添加的，因此会合并显示为共享的“Your friends want to watch”行。",
+  "m_1f9b20f5daf2ae": "放弃前尝试了其他符合条件的副本",
   "m_1f9b4e804b558a": "Flow 名称",
   "m_1f9c0615e0256b": "分级不高于 {rating}",
   "m_1f9dc6f1f797f7": "筛选",

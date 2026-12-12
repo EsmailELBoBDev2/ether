@@ -8014,6 +8014,7 @@
   "m_14f8d7a35e3d8b": "Çalışma ortamı kullanılamıyor",
   "m_14f8f7d93f5239": "Bir HTTP veya HTTPS adresi kullanın. http://localhost:4318 adresini kullanmak için boş bırakın.",
   "m_14f9a01ef85460": "{name}, çok fazla istek çok hızlı geldiği için istekleri reddetti.",
+  "m_14fac097bfa667": "Hiç kopya bulunamadı",
   "m_14fc70233d23a0": "Başka bir izleyiciyle birleştir",
   "m_14fc80cee91114": {
     "one": "{count} kullanımda",
@@ -10689,7 +10690,6 @@
   "m_1beb5739e8b8a4": "Ether film ve dizi bilgilerini nereden almalı?",
   "m_1beb7f20da0def": "Herkese açık veya paylaşılan bir MDBList bağlantısı",
   "m_1bec287326cfa6": "Orta",
-  "m_1bed0a5c3ab737": "Vazgeçmeden önce eşleşen diğer tüm kopyaları denedi",
   "m_1bee7129e354ac": "Plex uygulamalarının bu sunucuya bağlantıyı nasıl şifrelediği.",
   "m_1bf01ee12b4081": "Hedef Slack kanalı için bir gelen webhook oluşturun ve tam URL'sini yapıştırın.",
   "m_1bf02ce2d31a9a": "Klasörler kontrol ediliyor…",
@@ -12063,6 +12063,7 @@
     "other": "{count} çekirdek"
   },
   "m_1f9aedfc11eaaf": "plex.tv İzleme Listesi ayarlarından “Your Friends' Watchlist” RSS adresini yapıştırın. Plex hangi arkadaşın ne eklediğini belirtmediği için içerikler ortak bir “Your friends want to watch” satırı olarak gösterilir.",
+  "m_1f9b20f5daf2ae": "Vazgeçmeden önce eşleşen diğer kopyaları denedi",
   "m_1f9b4e804b558a": "Flow adı",
   "m_1f9c0615e0256b": "{rating} veya altı",
   "m_1f9dc6f1f797f7": "Filtreler",

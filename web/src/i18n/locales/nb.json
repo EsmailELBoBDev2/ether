@@ -8023,6 +8023,7 @@
   "m_14f8d7a35e3d8b": "Kjøring utilgjengelig",
   "m_14f8f7d93f5239": "Bruk en HTTP- eller HTTPS-adresse. La feltet stå tomt for å bruke http://localhost:4318.",
   "m_14f9a01ef85460": "{name} avviste forespørsler fordi for mange kom for raskt.",
+  "m_14fac097bfa667": "Fant ingen kopi",
   "m_14fc70233d23a0": "Slå sammen med en annen seer",
   "m_14fc80cee91114": {
     "one": "{count} i bruk",
@@ -10701,7 +10702,6 @@
   "m_1beb5739e8b8a4": "Hvor skal Ether hente informasjon om filmer og serier?",
   "m_1beb7f20da0def": "Lenke til en offentlig eller delt MDBList-liste",
   "m_1bec287326cfa6": "Middels",
-  "m_1bed0a5c3ab737": "Prøvde alle andre passende kopier før den ga opp",
   "m_1bee7129e354ac": "Slik krypterer Plex-apper tilkoblingen til denne serveren.",
   "m_1bf01ee12b4081": "Opprett en innkommende webhook for mål-Slack-kanalen og lim inn hele URL-en.",
   "m_1bf02ce2d31a9a": "Sjekker mapper…",
@@ -12075,6 +12075,7 @@
     "other": "{count} kjerner"
   },
   "m_1f9aedfc11eaaf": "Lim inn RSS-adressen for «Your Friends' Watchlist» fra Watchlist-innstillingene på plex.tv. Plex oppgir ikke hvilken venn som la til hva, så det vises som en delt rad kalt «Your friends want to watch».",
+  "m_1f9b20f5daf2ae": "Prøvde andre passende kopier før forsøket ble avsluttet",
   "m_1f9b4e804b558a": "Flow-navn",
   "m_1f9c0615e0256b": "Aldersgrense {rating} eller lavere",
   "m_1f9dc6f1f797f7": "Filtre",

@@ -97,7 +97,7 @@ const FIXTURES: Fixture[] = [
     },
     alreadyDone: [
       {
-        label: "Tried every other matching copy before giving up",
+        label: "Tried other matching copies before giving up",
         labelKey: "problems.playback.never_started.done.tried_copies",
       },
       {

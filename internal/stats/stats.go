@@ -504,7 +504,8 @@ func (s *Service) ObserveState(ev state.Event) {
 	if ev.Imported {
 		return
 	}
-	if ev.Kind != state.EventProgress && ev.Kind != state.EventCompleted && ev.Kind != state.EventScrobble {
+	isTimeline := !ev.Offline && (ev.Kind == state.EventProgress || ev.Kind == state.EventPlayback)
+	if !isTimeline && ev.Kind != state.EventProgress && ev.Kind != state.EventCompleted && ev.Kind != state.EventScrobble {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -515,7 +516,7 @@ func (s *Service) ObserveState(ev state.Event) {
 	}
 	completed := 0
 	var newlyCompletedID string
-	if ev.Completed {
+	if ev.Completed && ev.Kind != state.EventPlayback {
 		completed = 1
 		var id string
 		var prevCompleted, count int
@@ -527,25 +528,25 @@ func (s *Service) ObserveState(ev state.Event) {
 		}
 	}
 	position := int64(-1)
-	if ev.HasOffset || ev.Offset > 0 {
+	if !ev.Origin.TimelinePositionOmitted && (ev.HasOffset || ev.Offset > 0) {
 		position = ev.Offset.Milliseconds()
 	}
-	timelineState := ""
-	if ev.Kind == state.EventProgress && !ev.Offline {
-		timelineState = ev.State
+	var timelineAt int64
+	if isTimeline && ev.State != "" {
+		timelineAt = now.UnixMilli()
 	}
 	_, err := s.db.ExecContext(ctx, `WITH report(at,state,position) AS (VALUES (CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS BIGINT)))
 		UPDATE stats_plays SET timeline_ms=timeline_ms+`+timelineDelta+`,
 		watched_ms=CASE WHEN timeline_ms+`+timelineDelta+`>watched_ms THEN timeline_ms+`+timelineDelta+` ELSE watched_ms END,
-		timeline=CASE WHEN pictured=1 AND report.at>=timeline THEN report.at ELSE timeline END,
-		timeline_state=CASE WHEN pictured=1 AND report.at>=timeline THEN report.state ELSE timeline_state END,
-		timeline_position=CASE WHEN pictured=1 AND report.at>=timeline THEN report.position ELSE timeline_position END,
+		timeline=CASE WHEN pictured=1 AND report.at>0 AND report.at>=timeline THEN report.at ELSE timeline END,
+		timeline_state=CASE WHEN pictured=1 AND report.at>0 AND report.at>=timeline THEN report.state ELSE timeline_state END,
+		timeline_position=CASE WHEN pictured=1 AND report.at>0 AND report.at>=timeline THEN report.position ELSE timeline_position END,
 		duration_ms=CASE WHEN CAST(? AS BIGINT)>duration_ms THEN CAST(? AS BIGINT) ELSE duration_ms END,
 		completed=CASE WHEN CAST(? AS BIGINT)>completed THEN CAST(? AS BIGINT) ELSE completed END
 		FROM report
 		WHERE id=(SELECT id FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='')
 		AND (SELECT COUNT(*) FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='')=1`,
-		now.UnixMilli(), timelineState, position, ev.Duration.Milliseconds(), ev.Duration.Milliseconds(), completed, completed, ev.UserID, int64(ev.Key), ev.UserID, int64(ev.Key))
+		timelineAt, ev.State, position, ev.Duration.Milliseconds(), ev.Duration.Milliseconds(), completed, completed, ev.UserID, int64(ev.Key), ev.UserID, int64(ev.Key))
 	if err != nil {
 		s.opts.Logger.Warn("record timeline stats", "err", err)
 	} else if newlyCompletedID != "" {

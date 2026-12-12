@@ -41,7 +41,7 @@ func (s *State) explicitProgressAt(ctx context.Context, user int64, key core.Rat
 		}
 		cur.ws.UpdatedAt = now
 		cur.watchAt = now
-		ev := Event{Kind: EventProgress, UserID: user, Key: key, Offset: w.offset, HasOffset: true, Duration: cur.ws.Duration, Completed: complete, State: w.timelineState, At: now}
+		ev := Event{Kind: EventProgress, UserID: user, Key: key, Offset: w.offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration, Completed: complete, State: w.timelineState, At: now}
 		if complete {
 			ev.Fraction = 1
 			completion := ev
@@ -98,7 +98,8 @@ func (s *State) ObservePlayback(ctx context.Context, user int64, key core.Rating
 	switch status {
 	case "playing", "buffering", "paused", "stopped":
 		offset = min(max(offset, 0), duration)
-		s.emit(Event{Kind: EventPlayback, UserID: user, Key: key, Offset: offset, Duration: duration,
-			Fraction: float64(offset) / float64(duration), State: status, At: s.now().UTC(), Origin: originFrom(ctx)})
+		origin := originFrom(ctx)
+		s.emit(Event{Kind: EventPlayback, UserID: user, Key: key, Offset: offset, HasOffset: !origin.TimelinePositionOmitted, Duration: duration,
+			Fraction: float64(offset) / float64(duration), State: status, At: s.now().UTC(), Origin: origin})
 	}
 }

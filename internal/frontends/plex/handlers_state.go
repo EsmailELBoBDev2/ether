@@ -46,10 +46,13 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	pr := FromContext(ctx)
-	origin := frontend.WatchOrigin{SuppressMetadataRefresh: true, Surface: "plex", SessionID: pr.SessionID, ClientID: pr.ClientID}
-	origin.DeviceID = s.dashboard().SeeDevice(pr.ClientID, pr.DeviceName, pr.Platform).ID
-	ctx = frontend.WithWatchOrigin(ctx, origin)
 	q := r.URL.Query()
+	origin := frontend.WatchOrigin{
+		SuppressMetadataRefresh: true, TimelinePositionOmitted: !q.Has("time"),
+		Surface: "plex", SessionID: pr.SessionID, ClientID: pr.ClientID,
+		DeviceID: s.dashboard().SeeDevice(pr.ClientID, pr.DeviceName, pr.Platform).ID,
+	}
+	ctx = frontend.WithWatchOrigin(ctx, origin)
 	offline := r.Method == http.MethodPost && q.Get("offline") == "1" && q.Has("updated")
 	state := q.Get("state")
 	var ownerLocked bool

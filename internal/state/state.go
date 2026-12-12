@@ -1236,7 +1236,7 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 			cur.ws.UpdatedAt = now
 			cur.watchAt = now
 			return false, false, []Event{{Kind: EventProgress, UserID: userID, Key: cur.ws.Key,
-				Offset: offset, HasOffset: true, Duration: cur.ws.Duration, State: state, At: now,
+				Offset: offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration, State: state, At: now,
 				ResumeSet: !skipResume && cur.ws.ViewOffset != before, Resume: cur.ws.ViewOffset}}
 		}
 		if duration > 0 {
@@ -1300,7 +1300,7 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 		if completed {
 			evFrac = 1
 		}
-		ev := Event{Kind: EventProgress, UserID: userID, Key: cur.ws.Key, Offset: offset, HasOffset: true, Duration: cur.ws.Duration,
+		ev := Event{Kind: EventProgress, UserID: userID, Key: cur.ws.Key, Offset: offset, HasOffset: !w.origin.TimelinePositionOmitted, Duration: cur.ws.Duration,
 			Fraction: evFrac, State: state, Completed: completed, At: now, Offline: w.offline != nil}
 		ev.ResumeSet, ev.Resume = !completed && cur.ws.ViewOffset != before, cur.ws.ViewOffset
 		evs := []Event{ev}

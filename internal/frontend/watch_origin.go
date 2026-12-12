@@ -10,6 +10,8 @@ import (
 type WatchOrigin struct {
 	// SuppressMetadataRefresh marks explicit writes that already update client state.
 	SuppressMetadataRefresh bool
+	// TimelinePositionOmitted means the client sent a state without a playhead.
+	TimelinePositionOmitted bool
 	HistoryTitle            *Title
 	Surface                 Protocol
 	SessionID, ClientID     string

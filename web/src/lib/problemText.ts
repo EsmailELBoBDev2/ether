@@ -225,8 +225,8 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.system.health.fix.dashboard": (p) => t("Open the dashboard", p),
   "problems.system.health.headline": (p) => t("{name} needs attention", p),
   "problems.system.health.summary": (p) => t("{name} reported a problem.", p),
+  "problems.viewer.release_report.done.saved": (p) => t("Saved the report and recent play details", p),
+  "problems.viewer.release_report.fix.blocklist": (p) => t("View blocked copies", p),
   "problems.viewer.release_report.headline": (p) => t("Viewer reported a bad copy of {name}", p),
   "problems.viewer.release_report.summary": (p) => t("Reported copy: {name}", p),
-  "problems.viewer.release_report.done.saved": () => t("Saved the report and recent play details"),
-  "problems.viewer.release_report.fix.blocklist": () => t("View blocked copies"),
 };

@@ -75,7 +75,7 @@ type Options struct {
 	// HealthSamples is how many articles Check STATs (default 12, from
 	// config Resolver.HealthSamples).
 	HealthSamples int
-	// HealthParallel caps concurrent STATs of one Check (default 16).
+	// HealthParallel caps concurrent BODY probes and fallback STAT workers of one Check (default 16).
 	HealthParallel int
 	// OpenParallel caps concurrent header fetches while opening (default 16).
 	OpenParallel int

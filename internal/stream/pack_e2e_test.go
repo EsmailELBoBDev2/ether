@@ -232,13 +232,23 @@ func TestOpenIncompleteNamedRARSetDoesNotClaimProviderMiss(t *testing.T) {
 	}
 	f := newFakeFetcher()
 	doc := post(t, f, 50_000,
-		postFile{name: "set.part001.rar", data: vols[0]},
 		postFile{name: fmt.Sprintf("set.part%03d.rar", len(vols)), data: vols[len(vols)-1]},
+		postFile{name: obfName(10), data: []byte("unidentified small attachment")},
+		postFile{name: "set.par2", data: par2Index(65_536, rarPar2Files(vols)...)},
 	)
 	e := newTestEngine(t, f, nil, Options{})
-	_, err := e.Open(context.Background(), "gap", doc)
-	if !errors.Is(err, ErrIncomplete) || !errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrArticleMissing) {
-		t.Fatalf("Open = %v, want ErrIncomplete and ErrReleaseRejected without ErrArticleMissing", err)
+	for play := 1; play <= 2; play++ {
+		ok, err := e.CheckRelease(t.Context(), "gap", doc)
+		if ok || !errors.Is(err, ErrIncomplete) || !errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrArticleMissing) {
+			t.Fatalf("Play %d check = %v, %v; want a structural rejection", play, ok, err)
+		}
+		_, err = e.Open(t.Context(), "gap", doc)
+		if !errors.Is(err, ErrIncomplete) || !errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrArticleMissing) {
+			t.Fatalf("Play %d open = %v; want a structural rejection", play, err)
+		}
+		if bodies, stats := f.totalCalls(), f.statCalls; bodies != 0 || stats != 0 {
+			t.Fatalf("Play %d: made %d BODY and %d STAT calls; want zero", play, bodies, stats)
+		}
 	}
 }
 

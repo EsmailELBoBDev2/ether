@@ -924,12 +924,19 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 	return data, part, err
 }
 
+// alternateUnavailable leaves the slot undecided but allows repair of its
+// confirmed missing primary.
+type alternateUnavailable struct{ error }
+
+func (e alternateUnavailable) Unwrap() error { return e.error }
+
 // loadAlternate fetches slot i from its repost message-IDs, in NZB order,
 // after the primary article is missing on every provider. A repost is used
 // only when its yEnc header places it exactly on the slot (fitsSlot). It
-// returns (nil, nil) when no repost served, leaving the miss to the caller;
-// an error only when ctx ended or the budget ran out.
+// returns (nil, nil) when no repost served and all reposts could be ruled
+// out. A transient provider error leaves the slot's availability unknown.
 func (e *Engine) loadAlternate(ctx context.Context, pf *postedFile, i int, prio core.Priority, fo fetchOpts) (*segData, error) {
+	var undecided error
 	for _, alt := range pf.alternates(i) {
 		data, part, err := e.bodyPart(ctx, pf, i, alt, prio, fo)
 		if err != nil {
@@ -938,6 +945,9 @@ func (e *Engine) loadAlternate(ctx context.Context, pf *postedFile, i int, prio 
 			}
 			if errors.Is(err, core.ErrBudgetExhausted) {
 				return nil, err
+			}
+			if !isMissing(err) && !errors.Is(err, core.ErrArticleCorrupt) && !errors.Is(err, ErrCorrupt) {
+				undecided = err
 			}
 			continue
 		}
@@ -952,6 +962,9 @@ func (e *Engine) loadAlternate(ctx context.Context, pf *postedFile, i int, prio 
 			e.log.Debug("served part from repost", "part", i+1)
 		}
 		return seg, nil
+	}
+	if undecided != nil {
+		return nil, alternateUnavailable{undecided}
 	}
 	return nil, nil
 }

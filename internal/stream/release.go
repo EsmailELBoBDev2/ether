@@ -201,6 +201,10 @@ type builder struct {
 	// missingOpaqueHeadSet is the leading RAR set when identification observed
 	// a separate provider miss for an opaque file. Its volume is unknown.
 	missingOpaqueHeadSet string
+	// Opaque files may be reconsidered after a PAR2 lookup or another probe
+	// wave. Keep confirmed head misses and tail numbering results for this build.
+	missingProbeHeads map[*postedFile]error
+	probedTailNumbers map[slotRef]int
 	// memberISOs are the other disc images of the archive planFor just planned,
 	// the further discs of a multi-disc release.
 	memberISOs        []*plan
@@ -221,8 +225,18 @@ type candidate struct {
 	stereo      bool
 }
 
-func (b *builder) build(ctx context.Context) (*plan, error) {
+func (b *builder) build(ctx context.Context) (_ *plan, err error) {
 	buildStart := debuggate.Start(ctx, b.e.log)
+	if !buildStart.IsZero() {
+		defer func() {
+			b.logBuildPhase("verdict", buildStart, err)
+		}()
+	}
+	hint, nonVideo := b.rel.doc.NonVideoHint()
+	cands := b.candidates(b.rel.files)
+	if err := b.listedRARGap(cands); err != nil {
+		return nil, err
+	}
 	menuNavigation := core.DiscNavigation(ctx)
 	// A menu may need PAR2 descriptions to recover authored paths, while an
 	// archive planner independently reads the RAR directory. Start the small
@@ -240,13 +254,14 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 		}
 	}
 	defer menuIndex.Wait()
-	hint, nonVideo := b.rel.doc.NonVideoHint()
-	cands := b.candidates(b.rel.files)
 	if !hint.ExplicitFile && b.shouldProbe(cands) {
 		if debuggate.Enabled(ctx, b.e.log) {
 			b.e.log.Debug("stream: probing obfuscated release", "release_ref", logredact.Fingerprint(b.fo.cacheID), "files", len(b.rel.files), "candidates", len(cands))
 		}
-		if err := b.identifyObfuscated(ctx); err != nil {
+		scanStart := debuggate.Start(ctx, b.e.log)
+		err := b.identifyObfuscated(ctx)
+		b.logBuildPhase("archive identification", scanStart, err)
+		if err != nil {
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return nil, fmt.Errorf("%w: %w", core.ErrSourceLayoutUnknown, err)
 			}
@@ -292,7 +307,11 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 	for i := 0; i < len(cands); i++ {
 		c := cands[i]
 		b.memberISOs = nil
+		scanStart := debuggate.Start(ctx, b.e.log)
 		p, err := b.planFor(ctx, c)
+		if c.kind.IsArchive() {
+			b.logBuildPhase("archive scan", scanStart, err)
+		}
 		if err == nil && !nonVideo && isISOName(p.name) {
 			// A disc image, plain, split or inside an archive: play its
 			// main feature, not the image. Further discs of the release join it.
@@ -371,6 +390,13 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 		}
 	}
 	return nil, firstErr
+}
+
+func (b *builder) logBuildPhase(phase string, started time.Time, err error) {
+	if !started.IsZero() {
+		b.e.log.Debug("stream release validation", "release_ref", logredact.Fingerprint(b.fo.cacheID),
+			"phase", phase, "duration", time.Since(started), "outcome", logredact.ErrorKind(err))
+	}
 }
 
 // candidates lists playable-looking files and archive sets, largest first.
@@ -624,6 +650,36 @@ func hasMultipleMovieCandidates(cands []candidate) bool {
 	return features > 1 || loose > 1
 }
 
+// listedRARGap can reject before opening PAR2 or sampling any articles.
+// Each opaque NZB file can supply at most one missing numbered volume.
+// Leave candidate identification in charge when the opaque files could
+// supply the main feature or close a gap in any candidate.
+func (b *builder) listedRARGap(cands []candidate) error {
+	for _, c := range cands {
+		if c.kind != nzb.KindRAR || c.set == nil || len(c.set.Missing) == 0 ||
+			c.set.Name == "\x00obfuscated-rar" || b.runtimeExcluded(c.files) {
+			return nil
+		}
+	}
+	if len(cands) == 0 || b.shouldProbe(cands) {
+		return nil
+	}
+	b.rel.infoMu.RLock()
+	unknown := 0
+	for _, pf := range b.rel.files {
+		if pf.file.Info.Kind == nzb.KindUnknown && (b.rel.targetFiles == nil || b.rel.targetFiles[pf]) {
+			unknown++
+		}
+	}
+	b.rel.infoMu.RUnlock()
+	for _, c := range cands {
+		if len(c.set.Missing) <= unknown {
+			return nil
+		}
+	}
+	return b.archiveGap(cands[0])
+}
+
 func (b *builder) archiveGap(c candidate) error {
 	if c.set != nil && len(c.set.Missing) > 0 {
 		if c.kind == nzb.KindRAR {
@@ -725,6 +781,9 @@ func (b *builder) parallel(ctx context.Context, n int, fn func(ctx context.Conte
 		go func(i int) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
 			if err := fn(ctx, i); err != nil {
 				once.Do(func() { first = err; cancel() })
 			}

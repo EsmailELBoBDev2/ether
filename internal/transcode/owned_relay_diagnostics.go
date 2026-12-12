@@ -3,6 +3,8 @@ package transcode
 import (
 	"fmt"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
 // RelayOpeningFailure is available only to in-process callers. Playlist
@@ -21,7 +23,7 @@ func relayArgumentError(stderr string) string {
 		lower := strings.ToLower(line)
 		if strings.Contains(lower, "unrecognized option") ||
 			strings.Contains(lower, "option not found") ||
-			strings.Contains(lower, "no such filter") ||
+			namelessFilterMiss(lower) || missingFilter(lower) != "" ||
 			strings.Contains(lower, "unknown encoder") ||
 			strings.Contains(lower, "error parsing global options") {
 			return line
@@ -32,20 +34,25 @@ func relayArgumentError(stderr string) string {
 
 func (s *Session) recordRelayExitLocked(r *run, err error) string {
 	stderr := strings.TrimSpace(r.stderr.String())
-	_, last, found := strings.Cut(stderr, "\n")
-	if !found {
-		last = stderr
-	} else if i := strings.LastIndexByte(last, '\n'); i >= 0 {
-		last = last[i+1:]
+	last := logredact.String(stderr[strings.LastIndexByte(stderr, '\n')+1:])
+	exit := err
+	if proc, ok := r.proc.(failedProc); ok {
+		exit = redactScopedCommandError(proc.Process.Err(), r.spec)
 	}
 	status, reason := "0", "input ended"
+	if exit != nil {
+		status = logredact.String(exit.Error())
+	}
 	if err != nil {
-		status, reason = err.Error(), "encoder failed"
+		reason = "encoder failed"
 	}
 	stopping := s.closed || r.stopped || s.cur != r
 	switch {
 	case stopping:
-		reason = "producer stopped"
+		reason = r.stopReason
+		if reason == "" {
+			reason = "producer stopped"
+		}
 	case r.stalled:
 		reason = "encoder stalled"
 	case r.decodeFallback != "":
@@ -58,12 +65,20 @@ func (s *Session) recordRelayExitLocked(r *run, err error) string {
 	}
 	var argumentError string
 	if err != nil && !r.stalled {
-		argumentError = relayArgumentError(stderr)
+		argumentError = logredact.String(relayArgumentError(stderr))
 	}
 	if s.relayOpeningError == nil {
 		detail := last
 		if argumentError != "" {
 			detail = argumentError
+		} else if err != nil {
+			for line := range strings.SplitSeq(stderr, "\n") {
+				lower := strings.ToLower(line)
+				if strings.Contains(lower, "error") || strings.Contains(lower, "failed") || strings.Contains(lower, "invalid") {
+					detail = logredact.String(line)
+					break
+				}
+			}
 		}
 		if detail == "" {
 			s.relayOpeningError = fmt.Errorf("%s before first segment (%s)", reason, status)

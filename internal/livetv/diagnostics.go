@@ -41,6 +41,21 @@ type TuneError struct {
 	UpstreamStatus int
 	RetryAfter     time.Duration
 	cause          error
+	ownerCause     error
+}
+
+func ownedStartError(code string, err, first error) *TuneError {
+	if first != nil {
+		err = errors.Join(err, first)
+	}
+	return &TuneError{Code: code, Stage: "owned_start", cause: err, ownerCause: first}
+}
+
+func (e *TuneError) historyMessage() string {
+	if e.ownerCause != nil {
+		return e.Error() + " " + e.ownerCause.Error()
+	}
+	return e.Error()
 }
 
 func (e *TuneError) Unwrap() error { return e.cause }
@@ -174,7 +189,11 @@ func providerResponseError(status int) *TuneError {
 }
 
 func (e *TuneError) LogAttrs() []any {
-	return []any{"failure_code", e.Code, "stage", e.Stage, "upstream_status", e.UpstreamStatus, "retry_after", e.RetryAfter, "inputs", e.Inputs, "blocked_host", e.BlockedHost}
+	attrs := []any{"failure_code", e.Code, "stage", e.Stage, "upstream_status", e.UpstreamStatus, "retry_after", e.RetryAfter, "inputs", e.Inputs, "blocked_host", e.BlockedHost}
+	if e.ownerCause != nil {
+		attrs = append(attrs, "opening_error", e.ownerCause)
+	}
+	return attrs
 }
 
 func (s *Service) logger() *slog.Logger {

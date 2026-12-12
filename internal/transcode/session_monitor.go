@@ -808,6 +808,12 @@ func (s *Session) finish(r *run) {
 			log.Warn("live hardware encoder failed; falling back to CPU", "hwaccel", r.spec.Accel.Name, "encoder", enc, "segment", r.next(), "produced", r.produced, "err", err, "stderr", tail(r.stderr.String(), 1500))
 			s.emitTranscodeFallback(r.spec.Accel.Name, "libx264", "live hardware encoder failed")
 		} else if argumentError != "" && r.produced == 0 {
+			// Re-plan without a missing filter before giving up on the
+			// command. The existing graph fallback keeps the output codec.
+			if name := missingFilter(r.stderr.String()); name != "" && s.tryNextGraphLocked(r, name) {
+				s.relayArgumentFailure = s.failErr != nil
+				return
+			}
 			s.relayArgumentFailure = true
 			s.inputFailed = true
 			s.endSeg = r.next() - 1

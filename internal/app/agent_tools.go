@@ -76,6 +76,7 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	}
 	built := append(builtin.All(deps), a.arrTools()...)
 	built = append(built, a.directoryTools()...)
+	built = append(built, a.viewerContactTools()...)
 	if err := c.Register(built...); err != nil {
 		return err
 	}
@@ -91,6 +92,10 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 // literal extend.T("...") calls so web/scripts/i18n.mjs extracts every title.
 func builtinToolLabel(name, fallback string) extend.Text {
 	switch name {
+	case "viewer_contact_get":
+		return extend.T("View viewer contact info")
+	case "viewer_contact_set":
+		return extend.T("Edit viewer contact info")
 	case "viewer_directory_find":
 		return extend.T("Find a directory account")
 	case "viewer_directory_link":

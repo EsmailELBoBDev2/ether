@@ -700,6 +700,7 @@
   },
   "m_01edfc9989e925": "No language preference yet.",
   "m_01ee3d35873037": "This server can convert up to {count} video streams at once.",
+  "m_01ee4641caee08": "Only the server owner sees this.",
   "m_01eec7a6082f8a": "Couldn't look up ratings",
   "m_01eed8a05b4715": "An HDR10 layer the device and profile can show.",
   "m_01efb529960bbd": "Badge finish",
@@ -1054,6 +1055,7 @@
   "m_02c49f82037af6": "The plugin's change feed asked to delete {missing} of {total} existing items. Ether paused before deleting them and kept your existing items by default.",
   "m_02c4c3f576752c": "Couldn't refresh the guide",
   "m_02c5e93a996fb8": "Reopened",
+  "m_02c61b8387e5fa": "Your contact info",
   "m_02c6ed054dda66": "Server owner's Plex token",
   "m_02c75c9df1c4c4": "Logo",
   "m_02c8b4ddf01081": "Reclaimable anytime",
@@ -1525,6 +1527,7 @@
   "m_03f590210a5882": "Triggers start a flow — nothing connects into one.",
   "m_03f5bac0b0e490": "Save and run",
   "m_03f5f3ee2d3929": "Converted because of {reason}",
+  "m_03f66e76af2773": "Edit viewer contact info",
   "m_03f6d12f1d73ee": "“Always convert video” is turned on in App compatibility ({apps}). “No video transcoding” wins for this viewer on movies and shows, so Ether still copies video instead of re-encoding it (Live TV is unaffected).",
   "m_03f711a4cb7e71": {
     "one": "{count} member loses console access.",
@@ -2339,6 +2342,7 @@
   "m_060f1ed88b3989": "Retry",
   "m_06105b1271e244": "Add one",
   "m_06117f1b871c26": "Full history from this server: done ({when})",
+  "m_0611cc7baa4d67": "{count} of {max} characters",
   "m_061254331dd794": "Not listed anywhere? Create it manually",
   "m_061360097ad57f": "Updated {name}",
   "m_0613c059924280": "Put on {page}",
@@ -3926,6 +3930,7 @@
   "m_0a42ec8d7401f0": "Replace scene",
   "m_0a43faef62d652": "A late-night style for {name}",
   "m_0a4509ef20125b": "Search box",
+  "m_0a457444c351ed": "View viewer contact info",
   "m_0a457c53630ece": "Hours in 30 days",
   "m_0a45d3991c99b0": "Ether isn't running as a service, so nothing would restart it after an update. Install the new version by hand, or run Ether as a service to update automatically.",
   "m_0a45f3d365562f": "Provider {name}",
@@ -8168,6 +8173,7 @@
   "m_156df5ad93cf47": "Edit recording rule",
   "m_156e27aec151a5": "Add a source",
   "m_156f27fd5c7f1a": "How apps outside your home reach this server.",
+  "m_156ffd14ee987a": "No contact info yet.",
   "m_1570a07ed7a20f": {
     "one": "{count} dropped",
     "other": "{count} dropped"

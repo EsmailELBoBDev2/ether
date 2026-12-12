@@ -1,3 +1,4 @@
+import type { ViewerContact } from "../components/ViewerContactForm";
 import qrcode from "qrcode-generator";
 import { ADMIN_ROUTES, type AdminsMember, type AdminsRole } from "../lib/admins";
 import { t } from "../i18n";
@@ -1255,6 +1256,25 @@ export function createFakeServer(opts: FakeOptions = {}) {
       wanCheckedAt: plexWAN.checkedAt,
     };
 
+  const viewerContacts = new Map<number, ViewerContact>([
+    [
+      2,
+      {
+        email: "sam@example.com",
+        discord: "sam.rivera",
+        whatsapp: "+14165550138",
+        telegram: "@samrivera",
+        note: "Email works best.",
+      },
+    ],
+  ]);
+  const emptyContact: ViewerContact = {
+    email: "",
+    discord: "",
+    whatsapp: "",
+    telegram: "",
+    note: "",
+  };
   const state = {
     boot: {
       ok: true,
@@ -5072,8 +5092,24 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       return err(401, "invite_unavailable", "invalid invite");
     }
+    const viewerContact = /^\/viewers\/(\d+)\/contact-info$/.exec(p);
+    if (p === "/me/contact-info" || viewerContact) {
+      const id = viewerContact ? Number(viewerContact[1]) : 2;
+      if (viewerContact && state.boot.admins) return err(403, "forbidden", "Owner required");
+      if (!VIEWERS.some((viewer) => viewer.id === id && !viewer.isOwner))
+        return err(404, "not_found", "Viewer unavailable");
+      if (method === "PUT") {
+        const value = body as ViewerContact;
+        const saved = { ...emptyContact };
+        for (const key of Object.keys(saved) as (keyof ViewerContact)[]) {
+          saved[key] = value[key]?.trim() ?? "";
+        }
+        viewerContacts.set(id, saved);
+      }
+      return json(viewerContacts.get(id) ?? emptyContact);
+    }
     if (opts.ownerContact && p === "/me" && method === "GET") {
-      return json({ id: 1, username: "sam", title: "Sam Rivera", needsSignInSetup: false });
+      return json({ id: 2, username: "sam", title: "Sam Rivera", needsSignInSetup: false });
     }
     if (p === "/me/favorites-mirror") {
       if (method === "POST") state.favoritesMirror.set(1, (body as { enabled: boolean }).enabled);

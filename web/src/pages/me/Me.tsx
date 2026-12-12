@@ -1,9 +1,19 @@
+import { ViewerContactForm, type ViewerContact } from "../../components/ViewerContactForm";
+import { useAsync } from "../../lib/hooks";
 import { pollPlexLink } from "./plex-link";
 import { t } from "../../i18n";
 import { SeasonLayer } from "../../components/SeasonLayer";
 import { SkinPortalArt } from "../../components/SkinPortalArt";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Alert, AlertDescription, Button, Card, Input, Label } from "@braedonsaunders/appkit-ui";
+import {
+  Alert,
+  AlertDescription,
+  Button,
+  Card,
+  Input,
+  Label,
+  SettingsSection,
+} from "@braedonsaunders/appkit-ui";
 import { PasswordInput, Segmented } from "../../components/fields";
 import { EtherLogo } from "../../components/brand";
 import { ContactOwnerHint, ServerOwnerCard, useOwnerContact } from "../../components/ContactLinks";
@@ -19,6 +29,7 @@ const CODE_LENGTH = 6;
 type Method = "plex" | "local";
 type Viewer = {
   id: number;
+  isOwner?: boolean;
   username?: string;
   title?: string;
   needsSignInSetup: boolean;
@@ -36,7 +47,11 @@ const APP_NAMES: Record<string, string> = {
 
 class PortalError extends Error {
   code: string;
-  constructor(code: string, message: string) {
+  constructor(
+    code: string,
+    message: string,
+    readonly fields?: { field: string }[],
+  ) {
     super(message);
     this.code = code;
   }
@@ -47,8 +62,10 @@ async function request<T>(
   token: string,
   body?: unknown,
   method?: "POST" | "PUT" | "DELETE",
+  signal?: AbortSignal,
 ): Promise<T> {
   const res = await fetch(`/ether/api/me${path}`, {
+    signal,
     method: method ?? (body === undefined ? "GET" : "POST"),
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -57,9 +74,15 @@ async function request<T>(
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const text = await res.text();
-  const data = text ? (JSON.parse(text) as { error?: { code?: string } }) : {};
+  const data = text
+    ? (JSON.parse(text) as { error?: { code?: string; fields?: { field: string }[] } })
+    : {};
   if (!res.ok) {
-    throw new PortalError(data.error?.code ?? "", failureMessage(res.status, data.error?.code));
+    throw new PortalError(
+      data.error?.code ?? "",
+      failureMessage(res.status, data.error?.code),
+      data.error?.fields,
+    );
   }
   return (text ? JSON.parse(text) : undefined) as T;
 }
@@ -610,6 +633,7 @@ export default function Me() {
         {signedIn ? (
           <>
             <ServerOwnerCard contact={ownerContact} />
+            {viewer && !viewer.isOwner ? <YourContactInfo key={token} token={token} /> : null}
             <ConnectApps base="/me" token={token} />
             <PortalTrakt token={token} />
             {viewer?.hasSeasons ? <SeasonalThemes token={token} /> : null}
@@ -811,4 +835,39 @@ function suggestUsername(viewer: Viewer): string {
     .normalize("NFKD")
     .replace(/[^a-z0-9._-]+/g, "")
     .slice(0, 32);
+}
+
+function YourContactInfo({ token }: { token: string }) {
+  const contact = useAsync(
+    (signal) => request<ViewerContact>("/contact-info", token, undefined, undefined, signal),
+    [token],
+  );
+  return (
+    <SettingsSection
+      title={t("Your contact info")}
+      description={t("Only the server owner sees this.")}
+    >
+      <div className="px-5 py-4">
+        {contact.loading ? (
+          <p role="status" className="text-sm text-fg-muted">
+            {t("Loading…")}
+          </p>
+        ) : contact.error || !contact.data ? (
+          <div className="space-y-2">
+            <p role="alert" className="text-sm text-danger">
+              {t("The request could not be completed. Try again.")}
+            </p>
+            <Button variant="secondary" onClick={() => void contact.reload()}>
+              {t("Try again")}
+            </Button>
+          </div>
+        ) : (
+          <ViewerContactForm
+            initial={contact.data}
+            save={(value) => request<ViewerContact>("/contact-info", token, value, "PUT")}
+          />
+        )}
+      </div>
+    </SettingsSection>
+  );
 }

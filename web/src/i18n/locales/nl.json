@@ -700,6 +700,7 @@
   },
   "m_01edfc9989e925": "Nog geen taalvoorkeur.",
   "m_01ee3d35873037": "Deze server kan maximaal {count} videostreams tegelijk converteren.",
+  "m_01ee4641caee08": "Alleen de servereigenaar ziet dit.",
   "m_01eec7a6082f8a": "Beoordelingen opzoeken mislukt",
   "m_01eed8a05b4715": "Een HDR10-laag die het apparaat en het profiel kunnen tonen.",
   "m_01efb529960bbd": "Afwerking van badges",
@@ -1054,6 +1055,7 @@
   "m_02c49f82037af6": "De wijzigingsfeed van de plugin vroeg om {missing} van {total} bestaande items te verwijderen. Ether heeft vooraf gepauzeerd en je bestaande items standaard bewaard.",
   "m_02c4c3f576752c": "De gids kon niet worden vernieuwd",
   "m_02c5e93a996fb8": "Heropend",
+  "m_02c61b8387e5fa": "Jouw contactgegevens",
   "m_02c6ed054dda66": "Plex-token van de servereigenaar",
   "m_02c75c9df1c4c4": "Logo",
   "m_02c8b4ddf01081": "Altijd vrij te geven",
@@ -1525,6 +1527,7 @@
   "m_03f590210a5882": "Triggers starten een Flow — er kan niets naar een trigger leiden.",
   "m_03f5bac0b0e490": "Opslaan en uitvoeren",
   "m_03f5f3ee2d3929": "Omgezet, reden: {reason}",
+  "m_03f66e76af2773": "Contactgegevens van kijker bewerken",
   "m_03f6d12f1d73ee": "‘Video altijd converteren’ staat aan bij App-compatibiliteit ({apps}). ‘Geen videotranscodering’ wint voor deze kijker bij films en series, dus Ether kopieert video nog steeds in plaats van deze opnieuw te coderen (Live tv wordt niet beïnvloed).",
   "m_03f711a4cb7e71": {
     "one": "{count} lid verliest toegang tot de console.",
@@ -2336,6 +2339,7 @@
   "m_060f1ed88b3989": "Opnieuw proberen",
   "m_06105b1271e244": "Voeg er een toe",
   "m_06117f1b871c26": "Volledige geschiedenis van deze server: klaar ({when})",
+  "m_0611cc7baa4d67": "{count} van {max} tekens",
   "m_061254331dd794": "Nergens te vinden? Maak de titel handmatig aan",
   "m_061360097ad57f": "{name} bijgewerkt",
   "m_0613c059924280": "Toevoegen aan {page}",
@@ -3924,6 +3928,7 @@
   "m_0a42ec8d7401f0": "Scène vervangen",
   "m_0a43faef62d652": "Een nachtelijke vormgeving voor {name}",
   "m_0a4509ef20125b": "Zoekveld",
+  "m_0a457444c351ed": "Contactgegevens van kijker bekijken",
   "m_0a457c53630ece": "Uren in 30 dagen",
   "m_0a45d3991c99b0": "Ether draait niet als service, dus niets zou het na een update opnieuw starten. Installeer de nieuwe versie handmatig, of draai Ether als service om automatisch bij te werken.",
   "m_0a45f3d365562f": "Aanbieder {name}",
@@ -8161,6 +8166,7 @@
   "m_156df5ad93cf47": "Opnameregel bewerken",
   "m_156e27aec151a5": "Een bron toevoegen",
   "m_156f27fd5c7f1a": "Hoe apps buiten je huis deze server bereiken.",
+  "m_156ffd14ee987a": "Nog geen contactgegevens.",
   "m_1570a07ed7a20f": {
     "one": "{count} verworpen",
     "other": "{count} verworpen"

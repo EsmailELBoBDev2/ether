@@ -700,6 +700,7 @@
   },
   "m_01edfc9989e925": "Noch keine Sprachpräferenz.",
   "m_01ee3d35873037": "Dieser Server kann bis zu {count} Videostreams gleichzeitig konvertieren.",
+  "m_01ee4641caee08": "Nur der Serverbesitzer sieht das.",
   "m_01eec7a6082f8a": "Bewertungen konnten nicht abgerufen werden",
   "m_01eed8a05b4715": "Eine HDR10-Ebene, die Gerät und Profil anzeigen können.",
   "m_01efb529960bbd": "Abzeichen-Oberfläche",
@@ -1054,6 +1055,7 @@
   "m_02c49f82037af6": "Der Änderungsfeed des Plugins wollte {missing} von {total} vorhandenen Einträgen löschen. Ether hat vorher pausiert und Ihre Einträge standardmäßig behalten.",
   "m_02c4c3f576752c": "Programm konnte nicht aktualisiert werden",
   "m_02c5e93a996fb8": "Wieder geöffnet",
+  "m_02c61b8387e5fa": "Deine Kontaktdaten",
   "m_02c6ed054dda66": "Plex-Token des Serverbesitzers",
   "m_02c75c9df1c4c4": "Logo",
   "m_02c8b4ddf01081": "Jederzeit freigebbar",
@@ -1525,6 +1527,7 @@
   "m_03f590210a5882": "Auslöser starten einen Flow — nichts führt in einen hinein.",
   "m_03f5bac0b0e490": "Speichern und ausführen",
   "m_03f5f3ee2d3929": "Umgewandelt, Grund: {reason}",
+  "m_03f66e76af2773": "Kontaktdaten des Zuschauers bearbeiten",
   "m_03f6d12f1d73ee": "„Video immer konvertieren“ ist in der App-Kompatibilität ({apps}) aktiviert. Für diesen Zuschauer hat „Keine Videotranskodierung“ bei Filmen und Serien Vorrang, daher kopiert Ether das Video weiterhin statt es neu zu kodieren (Live-TV bleibt unberührt).",
   "m_03f711a4cb7e71": {
     "one": "{count} Mitglied verliert den Konsolenzugang.",
@@ -2336,6 +2339,7 @@
   "m_060f1ed88b3989": "Erneut versuchen",
   "m_06105b1271e244": "Eine hinzufügen",
   "m_06117f1b871c26": "Gesamter Verlauf von diesem Server: fertig ({when})",
+  "m_0611cc7baa4d67": "{count} von {max} Zeichen",
   "m_061254331dd794": "Nirgends gelistet? Manuell erstellen",
   "m_061360097ad57f": "{name} aktualisiert",
   "m_0613c059924280": "Zu {page} hinzufügen",
@@ -3924,6 +3928,7 @@
   "m_0a42ec8d7401f0": "Szene ersetzen",
   "m_0a43faef62d652": "Ein Late-Night-Look für {name}",
   "m_0a4509ef20125b": "Suchfeld",
+  "m_0a457444c351ed": "Kontaktdaten des Zuschauers ansehen",
   "m_0a457c53630ece": "Stunden in 30 Tagen",
   "m_0a45d3991c99b0": "Ether läuft nicht als Dienst, daher würde nichts Ether nach einem Update neu starten. Installiere die neue Version von Hand oder führe Ether als Dienst aus, um automatisch zu aktualisieren.",
   "m_0a45f3d365562f": "Anbieter {name}",
@@ -8161,6 +8166,7 @@
   "m_156df5ad93cf47": "Aufnahmeregel bearbeiten",
   "m_156e27aec151a5": "Quelle hinzufügen",
   "m_156f27fd5c7f1a": "Wie Apps außerhalb deines Zuhauses diesen Server erreichen.",
+  "m_156ffd14ee987a": "Noch keine Kontaktdaten.",
   "m_1570a07ed7a20f": {
     "one": "{count} verworfen",
     "other": "{count} verworfen"

@@ -254,6 +254,9 @@ func (h *Handler) handleMe(w http.ResponseWriter, r *http.Request) {
 	body := map[string]any{
 		"id": u.ID, "username": username, "title": u.Title, "needsSignInSetup": needsSetup,
 	}
+	if u.IsOwner {
+		body["isOwner"] = true
+	}
 	if h.deps.HasSeasons != nil && h.deps.HasSeasons(r.Context()) {
 		body["hasSeasons"] = true
 	}

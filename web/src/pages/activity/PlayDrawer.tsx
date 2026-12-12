@@ -509,7 +509,7 @@ export function PlayDrawer({
               ]}
             />
             {titleKey && releaseId ? (
-              <div className="mt-2">
+              <div className="mt-3 pb-3">
                 <BadRelease
                   titleKey={titleKey}
                   releaseId={releaseId}

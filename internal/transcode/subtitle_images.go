@@ -28,7 +28,11 @@ var ErrImageSubtitlePending = errors.New("subtitle window is being prepared")
 // ImageSubtitleWindow caches bitmap windows alongside the existing text
 // artifacts. The first byte is an internal marker so empty windows occupy a
 // cache entry too. Only one request extracts a window.
-func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track core.StreamInfo, start, end, origin time.Duration, open func(context.Context) (string, func() bool, error)) (ImageSubtitleArtifact, error) {
+func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track core.StreamInfo, start, end time.Duration, info core.MediaInfo, open func(context.Context) (string, func() bool, error)) (ImageSubtitleArtifact, error) {
+	var origin time.Duration
+	if info.FormatStartTime != nil {
+		origin = *info.FormatStartTime
+	}
 	key := subtitleCacheKey(source, fmt.Sprintf("bitmap:%s:%d:%d:%d", track.Codec, start, end, origin), track.Index)
 	if data, ok := m.subtitles.cached(key); ok {
 		return imageSubtitleArtifact(data), nil
@@ -40,21 +44,31 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 		return ImageSubtitleArtifact{}, ErrImageSubtitlePending
 	}
 	data, err := m.subtitles.extractWindow(ctx, key, func(ctx context.Context, buf *bytes.Buffer) error {
+		seek := max(0, start-ImageSubtitleWindowDuration)
 		if core.ImageSubtitleWindowFormat(track.Codec) == "pgs" {
 			if reader, ok := ctx.Value(subtitleReaderKey{}).(SubtitleReaderOpener); ok {
 				if src, size, release, ok := reader(); ok {
-					raw, err := indexedPGSWindow(ctx, src, size, track, start, end, origin)
-					release()
-					if err == nil {
-						buf.WriteByte(1)
-						buf.Write(raw)
-						return nil
+					if info.Container == "mpegts" {
+						err := m.extractTransportPGSWindow(ctx, open, src, source, track, seek, end, origin, buf)
+						release()
+						if err == nil || ctx.Err() != nil {
+							return err
+						}
+					} else {
+						raw, err := indexedPGSWindow(ctx, src, size, track, start, end, origin)
+						release()
+						if err == nil {
+							buf.WriteByte(1)
+							buf.Write(raw)
+							return nil
+						}
 					}
 				}
 			}
 		}
 		input, closeInput, err := open(ctx)
 		if err != nil {
+			m.log.Warn("bitmap subtitle input unavailable", "source", source, "track", track.Index, "start", start, "end", end, "err", err)
 			return err
 		}
 		muxer := "sup"
@@ -65,21 +79,34 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 		// Include preroll so a display set spanning the window boundary can
 		// be reconstructed. The output clock remains the normalized source
 		// clock, with the input seek offset left in each packet timestamp.
-		seek := max(0, start-ImageSubtitleWindowDuration)
-		args := []string{"-nostdin", "-v", "error", "-xerror", "-copyts", "-start_at_zero"}
+		args := []string{"-nostdin", "-v", "error", "-xerror", "-copyts"}
+		stop := end
+		var outputClock []string
+		if muxer == "sup" && info.Container == "mpegts" && info.FormatStartTime != nil && origin <= time.Duration(1<<63-1)-end {
+			// A PGS-only TS remux can choose the first cue as its start time.
+			// Rebase explicitly using the full source's probed clock.
+			stop += origin
+			outputClock = []string{"-output_ts_offset", subtitleWindowSeconds(-origin)}
+		} else {
+			args = append(args, "-start_at_zero")
+		}
 		args = append(args, inputSafetyArgs(input, false)...)
 		args = append(args, "-ss", subtitleWindowSeconds(seek), "-t", subtitleWindowSeconds(end-seek), "-i", input,
-			"-map", "0:"+strconv.Itoa(track.Index), "-c:s", "copy", "-to", subtitleWindowSeconds(end),
-			"-avoid_negative_ts", "disabled", "-f", muxer, "pipe:1")
+			"-map", "0:"+strconv.Itoa(track.Index), "-c:s", "copy", "-to", subtitleWindowSeconds(stop))
+		args = append(args, outputClock...)
+		args = append(args, "-avoid_negative_ts", "disabled", "-f", muxer, "pipe:1")
 		buf.WriteByte(0)
 		dst := &boundedImageSubtitle{buf: buf}
-		err = m.streamSubtitle(ctx, args, dst)
+		var stderr tailWriter
+		err = m.runSubtitleStream(ctx, args, dst, &stderr)
 		withinBudget := closeInput()
-		if err != nil {
-			return err
-		}
 		if !withinBudget {
-			return io.ErrUnexpectedEOF
+			err = errors.Join(err, fmt.Errorf("subtitle window input budget exhausted: %w", io.ErrUnexpectedEOF))
+		}
+		if err != nil {
+			m.log.Warn("bitmap subtitle extraction failed", "source", source, "track", track.Index, "start", start, "end", end,
+				"inputBudgetExhausted", !withinBudget, "err", err, "stderr", stderr.String())
+			return err
 		}
 		if muxer == "matroska" && !imageSubtitleHasCluster(ctx, buf.Bytes()[1:]) {
 			buf.Truncate(1)
@@ -90,6 +117,25 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 		return ImageSubtitleArtifact{}, err
 	}
 	return imageSubtitleArtifact(data), nil
+}
+
+func (m *Manager) extractTransportPGSWindow(ctx context.Context, open func(context.Context) (string, func() bool, error), src io.ReaderAt, source string, track core.StreamInfo, seek, end, origin time.Duration, buf *bytes.Buffer) error {
+	input, closeInput, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	var stderr tailWriter
+	raw, err := m.transportPGSWindow(ctx, input, src, track.Index, seek, end, origin, &stderr)
+	if !closeInput() {
+		err = errors.Join(err, fmt.Errorf("subtitle window input budget exhausted: %w", io.ErrUnexpectedEOF))
+	}
+	if err != nil {
+		m.log.Warn("transport subtitle extraction failed", "source", source, "track", track.Index, "seek", seek, "end", end, "err", err, "stderr", stderr.String())
+		return err
+	}
+	buf.WriteByte(0)
+	buf.Write(raw)
+	return nil
 }
 
 func subtitleWindowSeconds(value time.Duration) string {

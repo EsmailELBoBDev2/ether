@@ -253,8 +253,8 @@ Replace `{window}` with `floor(titlePositionMs / windowDurationMs)`. Window
 `n` covers `[n × windowDurationMs, (n+1) × windowDurationMs)`, clamped at the
 end of a known title. A zero window count means the duration is unknown.
 For an HLS player, add `path.timelineOriginSeconds` to the player's
-playlist-relative clock before choosing the window. FFmpeg uses
-`-copyts -start_at_zero`, preserving the normalized source clock across seeks.
+playlist-relative clock before choosing the window. Bitmap timestamps use
+the normalized source clock across seeks.
 PGS uses a wrapping unsigned 90 kHz clock. Add `timestampOffsetMs` to bitmap
 timestamps expressed in milliseconds to get title time. That offset is zero
 for a single title and negative for a title that starts later in a combined

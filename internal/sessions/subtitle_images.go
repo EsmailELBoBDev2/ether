@@ -17,7 +17,7 @@ import (
 )
 
 type imageSubtitleExtractor interface {
-	ImageSubtitleWindow(context.Context, string, core.StreamInfo, time.Duration, time.Duration, time.Duration, func(context.Context) (string, func() bool, error)) (transcode.ImageSubtitleArtifact, error)
+	ImageSubtitleWindow(context.Context, string, core.StreamInfo, time.Duration, time.Duration, core.MediaInfo, func(context.Context) (string, func() bool, error)) (transcode.ImageSubtitleArtifact, error)
 }
 
 type imageSubtitleInput interface {
@@ -104,10 +104,6 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 	if duration > 0 {
 		sourceEnd = min(sourceEnd, ps.SourcePosition(duration))
 	}
-	var origin time.Duration
-	if ps.Info.FormatStartTime != nil {
-		origin = *ps.Info.FormatStartTime
-	}
 	extractor := b.deps.Transcoder.(imageSubtitleExtractor)
 	open := func(ctx context.Context) (string, func() bool, error) {
 		return b.deps.Playback.(imageSubtitleInput).ImageSubtitleInput(ctx, input)
@@ -119,11 +115,11 @@ func (b *Broker) serveImageSubtitle(w http.ResponseWriter, r *http.Request, s *b
 				return reader, size, func() {}, true
 			})
 			var extractErr error
-			artifact, extractErr = extractor.ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, origin, open)
+			artifact, extractErr = extractor.ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, ps.Info, open)
 			return extractErr
 		})
 	} else {
-		artifact, err = extractor.ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, origin, open)
+		artifact, err = extractor.ImageSubtitleWindow(ctx, revision, track, sourceStart, sourceEnd, ps.Info, open)
 	}
 	latest, ok := b.deps.Playback.Session(s.playID)
 	if !ok || core.SourceRevision(latest) != revision || b.deps.Playback.InputURL(s.playID) != input {

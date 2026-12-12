@@ -66,16 +66,17 @@ func applyCardArtwork(r *http.Request, item map[string]any) {
 	switch {
 	case card.shape == "square" && !card.preview:
 		kind, tag, ratio = "Disc", tags["Disc"], 1
-	case card.shape == "landscape" && !card.preview && tags["Thumb"] != "":
+	case card.shape == "landscape":
 		kind, tag = "Thumb", tags["Thumb"]
-	case len(backdrops) > 0:
+	}
+	if kind != "Disc" && (card.preview || tag == "") && len(backdrops) > 0 && backdrops[0] != "" {
 		kind, tag = "Backdrop", backdrops[0]
 	}
 	if tag == "" {
-		if card.shape == "square" && !card.preview && tags["Primary"] != "" {
-			// The client can crop its existing Primary into a square. Keep
-			// the Disc slot empty when there are no square source pixels.
-			item["PrimaryImageAspectRatio"] = float64(1)
+		if tags["Primary"] != "" && (card.shape == "landscape" || kind == "Disc") {
+			// Automatic cards can crop the existing Primary when the library
+			// requests a different shape and there is no matching source.
+			item["PrimaryImageAspectRatio"] = ratio
 		}
 		return
 	}
@@ -718,6 +719,9 @@ func (i *instance) image(w http.ResponseWriter, r *http.Request) {
 		grantRequest, grant := imageAliasRequest(r, tags[0])
 		if i.serveImageTag(w, grantRequest, grant) {
 			return
+		}
+		if grantRequest != r && strings.EqualFold(r.PathValue("imageType"), "Primary") {
+			r = grantRequest
 		}
 	}
 	if len(tags) > 1 {

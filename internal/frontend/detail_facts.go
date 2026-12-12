@@ -67,57 +67,39 @@ type TitleDetailSource interface {
 	TitleDetails(context.Context, *core.Viewer, core.Title) []TitleDetail
 }
 
-// TitleDetailOverview formats plugin detail data as compact plain text for
-// media server clients that render the Overview field as text.
+// TitleDetailOverview formats plugin detail data as one short line per
+// detail for media server clients that render the Overview field as plain
+// text: the detail's title and each category's level, e.g.
+// "Parents Guide: Severe violence & gore · Moderate sex & nudity".
+// Individual items are never included: plain-text clients cannot hide
+// spoilers, and the full list belongs in clients that render it (Vela).
 func TitleDetailOverview(details []TitleDetail) string {
-	var b strings.Builder
+	const maxLine = 300
+	lines := make([]string, 0, len(details))
 	for _, detail := range details {
-		if detail.Title == "" || len(detail.Categories) == 0 {
+		title := strings.TrimSpace(detail.Title)
+		if title == "" {
 			continue
 		}
-		if b.Len() != 0 {
-			b.WriteString("\n\n")
-		}
-		b.WriteString("── ")
-		b.WriteString(detail.Title)
-		b.WriteString(" ──")
-		if detail.Summary != "" {
-			b.WriteString("\n")
-			b.WriteString(detail.Summary)
-		}
-		if detail.Source != "" || detail.UpdatedAt != "" {
-			b.WriteString("\n")
-			if detail.Source != "" {
-				b.WriteString(detail.Source)
-			}
-			if detail.UpdatedAt != "" {
-				if detail.Source != "" {
-					b.WriteString(" · ")
-				}
-				b.WriteString("Updated ")
-				b.WriteString(detail.UpdatedAt)
-			}
-		}
+		parts := make([]string, 0, len(detail.Categories))
 		for _, category := range detail.Categories {
-			b.WriteString("\n\n")
-			b.WriteString(category.Name)
-			if category.Severity != "" {
-				b.WriteString(" — ")
-				b.WriteString(category.Severity)
+			name := strings.TrimSpace(category.Name)
+			severity := strings.TrimSpace(category.Severity)
+			if name == "" || severity == "" || strings.EqualFold(severity, "none") || strings.EqualFold(severity, "unknown") {
+				continue
 			}
-			for _, item := range category.Items {
-				if strings.TrimSpace(item.Text) == "" {
-					continue
-				}
-				b.WriteString("\n• ")
-				if item.Spoiler {
-					b.WriteString("[Spoiler] ")
-				}
-				b.WriteString(item.Text)
-			}
+			parts = append(parts, severity+" "+strings.ToLower(name))
 		}
+		if len(parts) == 0 {
+			continue
+		}
+		line := title + ": " + strings.Join(parts, " · ")
+		if r := []rune(line); len(r) > maxLine {
+			line = string(r[:maxLine-1]) + "…"
+		}
+		lines = append(lines, line)
 	}
-	return b.String()
+	return strings.Join(lines, "\n")
 }
 
 // AppendTitleDetailOverview adds the compact guide block after existing

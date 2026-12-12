@@ -91,7 +91,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 				"statResent", trace.StatResent, "statResentWon", trace.StatResentWon, "statResentWait", trace.StatResentWait,
 				"retentionDemoted", trace.RetentionDemoted,
 				"stage1_ms", trace.Stage1.Milliseconds(), "stage1_samples", trace.Stage1Samples,
-				"stage2_ms", trace.Stage2.Milliseconds(), "stage2_samples", trace.Stage2Samples,
+				"stage2_samples", trace.Stage2Samples,
 				"background", trace.Background, "quick_recheck", trace.Quick)
 		}
 	}()
@@ -143,13 +143,18 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	// staged: its BODY probes are the real check.
 	sample := func(ctx context.Context, files []*postedFile) statResult {
 		started := time.Now()
-		probes, spreadLen := e.healthProbes(files, 0)
+		repair := func(ref slotRef) bool { return e.repairHealthSample(ctx, rel, ref, fo) }
+		if staged == nil {
+			out := e.statSample(ctx, files, repair)
+			return statResult{files: files, out: out, duration: time.Since(started)}
+		}
+		probes, spreadLen, statUntrusted := e.healthProbes(files, 0)
 		res := statResult{files: files}
-		if staged != nil && !e.statUntrusted() {
+		if !statUntrusted && !e.statUntrusted() {
 			probes, res.rest = splitHealthProbes(probes, files, spreadLen, staged.Quick)
 			res.staged = len(res.rest) > 0
 		}
-		res.out = e.checkProbes(ctx, newestPost(files), probes, func(ref slotRef) bool { return e.repairHealthSample(ctx, rel, ref, fo) })
+		res.out = e.checkProbes(ctx, newestPost(files), probes, repair)
 		res.duration = time.Since(started)
 		return res
 	}
@@ -604,7 +609,7 @@ func (e *Engine) selectHealthSamples(files []*postedFile, maxSamples int) (refs 
 }
 
 func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, maxSamples int, repairs ...func(slotRef) bool) (out sampleOutcome) {
-	probes, _ := e.healthProbes(files, maxSamples)
+	probes, _, _ := e.healthProbes(files, maxSamples)
 	return e.checkProbes(parent, newestPost(files), probes, repairs...)
 }
 
@@ -618,12 +623,13 @@ type healthProbe struct {
 // healthProbes is the health sample of files with the way each article is
 // checked. spreadLen counts the leading spread samples (the rest are the
 // head window and volume endpoints).
-func (e *Engine) healthProbes(files []*postedFile, maxSamples int) (probes []healthProbe, spreadLen int) {
+func (e *Engine) healthProbes(files []*postedFile, maxSamples int) (probes []healthProbe, spreadLen int, statUntrusted bool) {
 	refs, spreadLen := e.selectHealthSamples(files, maxSamples)
 	// BODY probes stay on the spread sample; the head is STAT-only.
 	var body map[int]bool
 	fullSlot := -1
-	if e.statUntrusted() {
+	statUntrusted = e.statUntrusted()
+	if statUntrusted {
 		body, fullSlot = untrustedBodyProbeSlots(spreadLen)
 	} else {
 		body = bodyProbeSlots(spreadLen)
@@ -632,7 +638,7 @@ func (e *Engine) healthProbes(files []*postedFile, maxSamples int) (probes []hea
 	for i, ref := range refs {
 		probes[i] = healthProbe{ref: ref, body: body[i], full: i == fullSlot}
 	}
-	return probes, spreadLen
+	return probes, spreadLen, statUntrusted
 }
 
 // checkProbes checks one health sample: BODY probes run concurrently with

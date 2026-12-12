@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"sync/atomic"
-	"time"
 )
 
 // StagedHealth opts one pre-play Usenet health check into a staged verdict
@@ -29,7 +28,7 @@ type StagedHealth struct {
 
 	started  atomic.Bool
 	finished chan struct{}
-	result   StagedHealthResult
+	err      error
 }
 
 // MarkStarted records that the checker answered after the first stage and
@@ -52,9 +51,7 @@ type StagedHealthResult struct {
 	// ErrArticleMissing when one was confirmed missing (the release is
 	// damaged, exactly as an unstaged check would have said); any other
 	// error is transient (network, shutdown) and proves nothing.
-	Err      error
-	Samples  int           // articles the background stage checked
-	Duration time.Duration // wall time of the background stage
+	Err error
 	// Evidence holds the provider facts of the background stage, for the
 	// release-health report of a damaged release.
 	Evidence *ReleaseEvidence
@@ -99,8 +96,9 @@ func StagedHealthAllowed(ctx context.Context) bool {
 func (s *StagedHealth) Finish(result StagedHealthResult) {
 	if s.Done != nil {
 		s.Done(result)
+		s.Done = nil
 	}
-	s.result = result
+	s.err = result.Err
 	close(s.finished)
 }
 
@@ -111,7 +109,7 @@ func (s *StagedHealth) Await(ctx context.Context) error {
 	}
 	select {
 	case <-s.finished:
-		return s.result.Err
+		return s.err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -121,7 +119,7 @@ func (s *StagedHealth) Await(ctx context.Context) error {
 func (s *StagedHealth) Verdict() (error, bool) {
 	select {
 	case <-s.finished:
-		return s.result.Err, true
+		return s.err, true
 	default:
 		return nil, false
 	}

@@ -297,11 +297,10 @@ type HealthTrace struct {
 	// A staged check (usenet.stagedHealth) answers after its first stage
 	// and checks the rest of the same sample in the background: Stage1 and
 	// Stage1Samples cover what Play waited for, Stage2Samples what was
-	// left for the background (Stage2 is its duration once known). Quick
+	// left for the background. Quick
 	// marks a re-check of a release whose trust expired after a full pass.
 	Stage1        time.Duration `json:"stage1,omitempty"`
 	Stage1Samples int           `json:"stage1Samples,omitempty"`
-	Stage2        time.Duration `json:"stage2,omitempty"`
 	Stage2Samples int           `json:"stage2Samples,omitempty"`
 	Background    bool          `json:"background,omitempty"`
 	Quick         bool          `json:"quick,omitempty"`

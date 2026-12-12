@@ -15,7 +15,7 @@ import (
 // A background stage that finds a missing article records exactly what a
 // failed check records (verdict cache, failed-health and failed-grab marks,
 // release-health report), and playback, which waits for the background
-// verdict by release ID (core.StagedHealthWaiter), fails over.
+// verdict for this check (core.StagedHealth), fails over.
 
 // Quick re-checks: a release whose 6 h trust expired after a passed check
 // gets a smaller first stage when that pass is recent enough. Older posts
@@ -166,15 +166,17 @@ func (c *stagedCheck) done(r core.StagedHealthResult) {
 	}
 }
 
-// unverify drops passed-check marks without the invalidation a failed
-// release triggers (forgetVerified): the release is not known to be bad.
+// unverify drops stale pass records. The failed validation is recorded
+// separately using the same release and content keys.
 func (s *Service) unverify(ctx context.Context, keys []string) {
 	if len(keys) == 0 {
 		return
 	}
+	now := s.now()
 	s.mu.Lock()
 	for _, k := range keys {
 		delete(s.verified, k)
+		s.cacheVerifiedMissLocked(k, now)
 	}
 	s.mu.Unlock()
 	if s.db == nil {

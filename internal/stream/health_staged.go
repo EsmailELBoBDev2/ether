@@ -83,7 +83,7 @@ type stagedStart struct {
 	verdict   time.Duration
 }
 
-// startStagedHealth registers and starts the background stage of a staged
+// startStagedHealth starts the background stage of a staged
 // check whose first stage passed. It returns false when the engine is
 // closing (the check then reports ErrClosed, like any check would).
 func (e *Engine) startStagedHealth(parent context.Context, st stagedStart) bool {
@@ -116,10 +116,12 @@ func (e *Engine) startStagedHealth(parent context.Context, st stagedStart) bool 
 			err = fmt.Errorf("stream: %d of %d sampled articles of %s missing (background stage: %s): %w", out.missing, out.total, st.name, out.reason, core.ErrArticleMissing)
 		case out.err != nil:
 			err = out.err
+		default:
+			err = ctx.Err()
 		}
 		damaged := out.missing > 0
 		trace := st.trace
-		trace.Stage2, trace.Stage2Samples = elapsed, out.total
+		trace.Stage2Samples = out.total
 		if debuggate.Enabled(ctx, e.log) {
 			e.log.Debug("release health completed", "release_ref", logredact.Fingerprint(st.releaseID), "healthy", err == nil, "outcome", logredact.ErrorKind(err),
 				"total", st.verdict, "parse", trace.Parse, "plan", trace.Plan,
@@ -136,7 +138,7 @@ func (e *Engine) startStagedHealth(parent context.Context, st stagedStart) bool 
 				"reason", logredact.String(out.reason), "stage2_ms", elapsed.Milliseconds(), "stage2_samples", out.total,
 				"quick_recheck", trace.Quick)
 		}
-		st.staged.Finish(core.StagedHealthResult{Err: err, Samples: out.total, Duration: elapsed, Evidence: evidence})
+		st.staged.Finish(core.StagedHealthResult{Err: err, Evidence: evidence})
 	}()
 	return true
 }

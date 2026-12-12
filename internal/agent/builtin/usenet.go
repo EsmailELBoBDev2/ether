@@ -31,11 +31,12 @@ func usenetStagedHealthTool(d Deps) tools.Tool {
 			if lockedBy != "" {
 				return tools.Result{}, tools.Userf("This setting is managed by the environment")
 			}
-			description := "Wait for the Usenet check before starting playback"
-			if next {
-				description = title
+			before, after := "Off", "On"
+			if enabled {
+				before, after = after, before
 			}
-			return propose(title, description, nil, map[string]any{"enabled": next}, func(context.Context) (tools.Result, error) {
+			details := []tools.ProposalDetail{{Label: "Before", Value: before}, {Label: "After", Value: after}}
+			return propose(title, title, details, map[string]any{"enabled": next}, func(context.Context) (tools.Result, error) {
 				if err := d.SetUsenetStagedHealth(next); err != nil {
 					return tools.Result{}, err
 				}

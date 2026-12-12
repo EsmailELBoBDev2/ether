@@ -60,6 +60,10 @@ func (m *Manager) watchStagedHealth(s *session, g *generation) {
 	if g == nil || g.res.StagedHealth == nil {
 		return
 	}
+	check := g.res.StagedHealth
+	if err, done := check.Verdict(); done && !errors.Is(err, core.ErrArticleMissing) {
+		return
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -73,7 +77,7 @@ func (m *Manager) watchStagedHealth(s *session, g *generation) {
 		if ctx == nil {
 			ctx = s.stopCtx
 		}
-		err := g.res.StagedHealth.Await(ctx)
+		err := check.Await(ctx)
 		if !errors.Is(err, core.ErrArticleMissing) {
 			return
 		}

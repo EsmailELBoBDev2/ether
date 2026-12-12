@@ -17,7 +17,7 @@ import (
 func (b *Broker) HasBroker() bool { return b != nil }
 
 func (b *Broker) SegmentedEncoder() frontend.SegmentedEncoder {
-	if b == nil || b.deps.DistributedHLS == nil {
+	if b == nil || (b.deps.Transcoder == nil && b.deps.DistributedHLS == nil) {
 		return nil
 	}
 	return b

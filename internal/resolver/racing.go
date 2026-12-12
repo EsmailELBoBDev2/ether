@@ -71,6 +71,7 @@ type validation struct {
 	nzb                           []byte
 	err                           error
 	healthy, healthChecked        bool
+	stagedHealth                  *core.StagedHealth
 	healthCached                  bool // answered by the verified cache, not a check
 	fetchDuration, healthDuration time.Duration
 }
@@ -146,7 +147,8 @@ func (s *Service) resolution(key core.RatingKey, cands []candidate, winner int, 
 		s.logger().Debug("resolver: chose cached Usenet copy", "title_key", key, "cache_tier", tier)
 	}
 	wct := &tr.Candidates[cands[winner].trace]
-	res.HealthVerified = wct.HealthChecked && wct.Healthy && !tr.Unverified
+	res.StagedHealth = wct.stagedHealth
+	res.HealthVerified = res.StagedHealth == nil && wct.HealthChecked && wct.Healthy && !tr.Unverified
 	if cands[winner].localFirst && !wct.Pinned {
 		tr.PlaybackReason = localFilePreferred
 		res.SelectionDetail = localFilePreferred
@@ -343,6 +345,7 @@ func (s *Service) applyFallbackValidations(ctx context.Context, tr *Trace, fbs [
 			ct.Attempted = true
 			ct.FetchDuration = fv.val.fetchDuration
 			ct.HealthDuration = fv.val.healthDuration
+			ct.stagedHealth = fv.val.stagedHealth
 			ct.HealthChecked = fv.val.healthChecked
 			ct.Healthy = fv.val.healthy && fv.val.err == nil
 			if !ct.Healthy {
@@ -499,6 +502,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			ct.Attempted = true
 			ct.FetchDuration = v.fetchDuration
 			ct.HealthDuration = v.healthDuration
+			ct.stagedHealth = v.stagedHealth
 			ct.HealthChecked = v.healthChecked
 			ct.Healthy = v.healthy && v.err == nil
 			if ctx.Err() != nil {
@@ -513,7 +517,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 				return -1, nil, v.err
 			}
 			if ct.Healthy {
-				if v.healthChecked && !v.healthCached {
+				if v.healthChecked && !v.healthCached && v.stagedHealth == nil {
 					// A real check always counts, even when a coarse clock
 					// (Windows) measured it as taking no time.
 					s.markVerifiedKeys(ctx, s.allVerificationKeys(cands[v.index].rel, v.extraContentKeys...))

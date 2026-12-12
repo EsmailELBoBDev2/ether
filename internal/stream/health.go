@@ -72,18 +72,27 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	}()
 	trace := HealthTrace{}
 	started := time.Now()
+	// A staged verdict (core.StagedHealth) is only supported for a concrete release.
+	staged := core.StagedHealthFrom(ctx)
+	if releaseID == "" {
+		staged = nil
+	}
+	backgroundLog := false // the background stage logs the completed line
 	defer func() {
 		e.healthMu.Lock()
 		e.healthTrace = trace
 		e.healthMu.Unlock()
-		if debuggate.Enabled(ctx, e.log) {
+		if !backgroundLog && debuggate.Enabled(ctx, e.log) {
 			e.log.Debug("release health completed", "release_ref", logredact.Fingerprint(releaseID), "healthy", healthy, "outcome", logredact.ErrorKind(err),
 				"total", time.Since(started), "parse", trace.Parse, "plan", trace.Plan,
 				"sample", trace.STAT, "body", trace.Body, "samples", trace.Samples,
 				"bodyProbes", trace.BodyProbes, "bodyOK", trace.BodyOK,
 				"statWall", trace.StatWall, "statConns", trace.StatConns, "statDepth", trace.StatDepth,
 				"statResent", trace.StatResent, "statResentWon", trace.StatResentWon, "statResentWait", trace.StatResentWait,
-				"retentionDemoted", trace.RetentionDemoted)
+				"retentionDemoted", trace.RetentionDemoted,
+				"stage1_ms", trace.Stage1.Milliseconds(), "stage1_samples", trace.Stage1Samples,
+				"stage2_ms", trace.Stage2.Milliseconds(), "stage2_samples", trace.Stage2Samples,
+				"background", trace.Background, "quick_recheck", trace.Quick)
 		}
 	}()
 	if err := e.ctx.Err(); err != nil {
@@ -124,6 +133,25 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		files    []*postedFile
 		out      sampleOutcome
 		duration time.Duration
+		// staged: out covers the first stage only; rest is the background
+		// stage of the same sample.
+		staged bool
+		rest   []healthProbe
+	}
+	// sample checks files' health sample, or its first stage when staged.
+	// STAT-untrusted mode (BODY probes widened across the spread) is never
+	// staged: its BODY probes are the real check.
+	sample := func(ctx context.Context, files []*postedFile) statResult {
+		started := time.Now()
+		probes, spreadLen := e.healthProbes(files, 0)
+		res := statResult{files: files}
+		if staged != nil && !e.statUntrusted() {
+			probes, res.rest = splitHealthProbes(probes, files, spreadLen, staged.Quick)
+			res.staged = len(res.rest) > 0
+		}
+		res.out = e.checkProbes(ctx, newestPost(files), probes, func(ref slotRef) bool { return e.repairHealthSample(ctx, rel, ref, fo) })
+		res.duration = time.Since(started)
+		return res
 	}
 	statCh := make(chan statResult, 1)
 	sctx, cancelStats := context.WithCancel(ctx)
@@ -131,11 +159,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	var sampleOnce sync.Once
 	startSample := func(files []*postedFile) {
 		sampleOnce.Do(func() {
-			go func() {
-				started := time.Now()
-				out := e.statSample(sctx, files, func(ref slotRef) bool { return e.repairHealthSample(sctx, rel, ref, fo) })
-				statCh <- statResult{files: files, out: out, duration: time.Since(started)}
-			}()
+			go func() { statCh <- sample(sctx, files) }()
 		})
 	}
 	earlySample := len(cands) > 0 && !needsIdentification && b.archiveGap(cands[0]) == nil
@@ -150,6 +174,12 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		trace.StatConns, trace.StatDepth = st.Conns, st.Depth
 		trace.StatResent, trace.StatResentWon, trace.StatResentWait = st.Resent, st.ResentWon, st.ResentWait
 		trace.StatWall, trace.RetentionDemoted = st.Wall, st.RetentionDemoted
+		trace.Stage1, trace.Stage1Samples = res.duration, res.out.total
+		trace.Stage2Samples, trace.Background = 0, false
+		trace.Quick = res.staged && staged.Quick
+		if res.staged {
+			trace.Stage2Samples = len(res.rest)
+		}
 	}
 
 	// Read the PAR2 index (if small) alongside, so the first volume can be
@@ -254,9 +284,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	p := ready.p
 	healthFile, healthSize = p.name, p.size
 	if !sameFiles(res.files, p.vols) {
-		started := time.Now()
-		out := e.statSample(ctx, p.vols, func(ref slotRef) bool { return e.repairHealthSample(ctx, rel, ref, fo) })
-		res = statResult{files: p.vols, out: out, duration: time.Since(started)}
+		res = sample(ctx, p.vols)
 	}
 	record(res)
 	if res.out.err != nil {
@@ -266,6 +294,23 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		core.ReleaseEvidenceFrom(ctx).ConfirmMissing(res.out.absentID)
 		return false, fmt.Errorf("stream: %d of %d sampled articles of %s missing: %w", res.out.missing, res.out.total, p.name, core.ErrArticleMissing)
 	}
+	if !res.staged {
+		return true, nil
+	}
+	// The first stage passed: Play may start while the rest of the same
+	// sample is checked in the background.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	trace.Background = true
+	if !e.startStagedHealth(ctx, stagedStart{
+		releaseID: releaseID, rel: rel, name: p.name, rest: res.rest, postedAt: newestPost(res.files), staged: staged, fo: fo,
+		trace: trace, verdict: time.Since(started),
+	}) {
+		trace.Background = false
+		return false, ErrClosed
+	}
+	backgroundLog = true
 	return true, nil
 }
 
@@ -559,17 +604,43 @@ func (e *Engine) selectHealthSamples(files []*postedFile, maxSamples int) (refs 
 }
 
 func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, maxSamples int, repairs ...func(slotRef) bool) (out sampleOutcome) {
+	probes, _ := e.healthProbes(files, maxSamples)
+	return e.checkProbes(parent, newestPost(files), probes, repairs...)
+}
+
+// healthProbe is one sampled article and how the health check verifies it.
+type healthProbe struct {
+	ref  slotRef
+	body bool // a BODY (yEnc header) probe instead of a STAT
+	full bool // a full decoded segment fetch (STAT untrusted)
+}
+
+// healthProbes is the health sample of files with the way each article is
+// checked. spreadLen counts the leading spread samples (the rest are the
+// head window and volume endpoints).
+func (e *Engine) healthProbes(files []*postedFile, maxSamples int) (probes []healthProbe, spreadLen int) {
 	refs, spreadLen := e.selectHealthSamples(files, maxSamples)
 	// BODY probes stay on the spread sample; the head is STAT-only.
-	var probes map[int]bool
+	var body map[int]bool
 	fullSlot := -1
 	if e.statUntrusted() {
-		probes, fullSlot = untrustedBodyProbeSlots(spreadLen)
+		body, fullSlot = untrustedBodyProbeSlots(spreadLen)
 	} else {
-		probes = bodyProbeSlots(spreadLen)
+		body = bodyProbeSlots(spreadLen)
 	}
-	out.total = len(refs)
-	if len(refs) == 0 {
+	probes = make([]healthProbe, len(refs))
+	for i, ref := range refs {
+		probes[i] = healthProbe{ref: ref, body: body[i], full: i == fullSlot}
+	}
+	return probes, spreadLen
+}
+
+// checkProbes checks one health sample: BODY probes run concurrently with
+// pipelined STATs of the rest, and the first article confirmed missing on
+// every provider tier ends the check immediately.
+func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []healthProbe, repairs ...func(slotRef) bool) (out sampleOutcome) {
+	out.total = len(plan)
+	if len(plan) == 0 {
 		return out
 	}
 	// The fetcher reports how the STAT sample ran (connections, depth,
@@ -577,7 +648,7 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 	// the post first. Read after every worker has returned.
 	statTrace := new(core.StatTrace)
 	defer func() { out.stat = statTrace.Stats() }()
-	ctx, cancel := context.WithCancel(core.WithPostedAt(core.WithStatTrace(parent, statTrace), newestPost(files)))
+	ctx, cancel := context.WithCancel(core.WithPostedAt(core.WithStatTrace(parent, statTrace), postedAt))
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer cancel()
@@ -591,14 +662,15 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 		err      error
 		dur      time.Duration
 	}
-	events := make(chan event, len(refs)+1)
+	events := make(chan event, len(plan)+1)
 
 	var statIDs []string
-	statRefs := make(map[string]slotRef, len(refs))
-	for i, ref := range refs {
+	statRefs := make(map[string]slotRef, len(plan))
+	for _, probe := range plan {
+		ref := probe.ref
 		id := ref.pf.msgID(ref.slot)
-		body := probes[i]
-		full := i == fullSlot
+		body := probe.body
+		full := probe.full
 		switch {
 		case id == "":
 			events <- event{body: body, missing: true, ref: ref}
@@ -668,7 +740,7 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 	needStat := len(statIDs)
 	statReceived, decided := 0, 0
 	var statErr error
-	for decided < len(refs) {
+	for decided < len(plan) {
 		select {
 		case <-parent.Done():
 			out.err = parent.Err()
@@ -724,7 +796,7 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 				if ref.pf != nil && len(ref.pf.alternates(ref.slot)) == 0 {
 					out.absentID = ev.id
 				}
-				out.failFast = decided < len(refs)
+				out.failFast = decided < len(plan)
 				kind := "STAT"
 				if ev.body {
 					kind = "BODY"

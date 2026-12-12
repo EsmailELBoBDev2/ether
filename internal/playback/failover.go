@@ -1573,7 +1573,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		core.ExplicitPlay(ctx) && !core.IsBackgroundCheck(ctx) && !core.DiscNavigation(ctx)
 	if verifier, ok := m.deps.Resolver.(interface {
 		VerifyPlaybackResolution(context.Context, *core.Resolution) error
-	}); ok && !deferHealth && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
+	}); ok && !deferHealth && res.StagedHealth == nil && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
 		if err := verifier.VerifyPlaybackResolution(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), res); err != nil {
 			return nil, fmt.Errorf("check %s before playback: %w", res.Release.Name, err)
 		}
@@ -1590,7 +1590,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		defer cancel()
 	}
 	src, finish, err := m.openSource(openCtx, s.sources, res)
-	if err == nil && deferHealth && src.Size() > 0 {
+	if err == nil && (deferHealth || res.StagedHealth != nil) && src.Size() > 0 {
 		if readErr := confirmPlaybackOpening(ctx, src); readErr != nil {
 			finish(src.Close())
 			err = fmt.Errorf("read opening: %w", readErr)
@@ -1632,6 +1632,12 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		return nil, openErr
 	}
 	g, err := m.probeGeneration(ctx, s, res, src, finish, fallback, cached...)
+	if err == nil && g != nil {
+		if err = m.stagedHealthGate(ctx, s, g); err != nil {
+			m.dropGeneration(g)
+			return nil, err
+		}
+	}
 	if err == nil && g != nil && !pinned && s.caps.BroadcastBitrateKbps > 0 {
 		// Resolve may only know a pack's size. Admit the selected file using
 		// its actual byte size, never the aggregate pack or an unknown size.

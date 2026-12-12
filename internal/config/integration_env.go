@@ -131,6 +131,7 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 	}
 	for _, setting := range []struct{ path, variable string }{
 		{"transcode.seekPreviews", "ETHER_SEEK_PREVIEWS"},
+		{"usenet.stagedHealth", "ETHER_USENET_STAGED_HEALTH"},
 		{"plex.showUnwatchedEpisodeCounts", "ETHER_PLEX_SHOW_UNWATCHED_EPISODE_COUNTS"},
 	} {
 		raw := strings.ToLower(strings.TrimSpace(os.Getenv(setting.variable)))

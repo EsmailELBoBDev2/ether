@@ -516,12 +516,13 @@ type Resolution struct {
 	VersionSelector string `json:"versionSelector,omitempty"`
 	// HealthVerified means the complete volume sample passed, rather than an
 	// optimistic start or an inconclusive health check.
-	HealthVerified  bool      `json:"healthVerified,omitempty"`
-	QualityFallback string    `json:"qualityFallback,omitempty"`
-	Title           RatingKey `json:"title"`
-	Release         Release   `json:"release"`
-	NZB             []byte    `json:"-"`
-	Alternates      []Release `json:"alternates"` // next candidates, best first
+	StagedHealth    *StagedHealth `json:"-"`
+	HealthVerified  bool          `json:"healthVerified,omitempty"`
+	QualityFallback string        `json:"qualityFallback,omitempty"`
+	Title           RatingKey     `json:"title"`
+	Release         Release       `json:"release"`
+	NZB             []byte        `json:"-"`
+	Alternates      []Release     `json:"alternates"` // next candidates, best first
 	// VerifiedAlternates carries the payloads of checked alternates. Treat it as read-only.
 	VerifiedAlternates map[string][]byte `json:"-"`
 	FailedReleases     []string          `json:"-"` // concrete release IDs rejected during this resolve

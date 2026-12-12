@@ -23,14 +23,14 @@ CREATE TABLE resolver_chapter_files (
   file_key TEXT PRIMARY KEY,
   release_group TEXT NOT NULL,
   has_chapters INTEGER NOT NULL,
-  observed_order BIGINT NOT NULL
-);
-CREATE INDEX resolver_chapter_files_order ON resolver_chapter_files(observed_order);`)
+  observed_order BIGINT NOT NULL UNIQUE
+);`)
 }
 
 type chapterFile struct {
 	key, group  string
 	hasChapters bool
+	order       int64
 }
 
 type chapterTally struct{ files, withChapters int }
@@ -42,7 +42,6 @@ func (t chapterTally) qualifies() bool {
 // The bookkeeping worker owns the file history and tallies. Ranking takes
 // one read-only snapshot per pass and never waits for the worker.
 type chapterLearning struct {
-	loaded bool
 	order  int64
 	files  map[string]*list.Element
 	oldest list.List
@@ -86,54 +85,64 @@ func (s *Service) RecordChapterProbe(rel core.Release, hasChapters bool) {
 	s.queueBookkeeping(bookkeepingJob{write: func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		if err := s.learnChapterFile(ctx, file); err != nil {
-			s.log.Debug("resolver chapter verdict not saved", "err", err)
+		if s.db == nil {
+			c := &s.chapters
+			if prev := c.files[file.key]; prev != nil {
+				old := prev.Value.(chapterFile)
+				if old.group == file.group && old.hasChapters == file.hasChapters {
+					return
+				}
+			}
+			file.order = c.order + 1
+			c.apply([]chapterFile{file})
+			return
 		}
+		changed, err := s.saveChapterFile(ctx, file)
+		if err != nil {
+			s.log.Debug("resolver chapter verdict not saved", "err", err)
+			return
+		}
+		if changed {
+			s.notify("chapters")
+		}
+		s.loadChapterFiles(ctx)
 	}})
 }
 
-func (s *Service) loadChapterFiles(ctx context.Context) error {
-	c := &s.chapters
-	if c.loaded {
-		return nil
-	}
-	c.files = make(map[string]*list.Element)
-	c.oldest.Init()
-	c.groups = make(map[string]chapterTally)
-	c.order = 0
+// queueChapterRefresh keeps startup and cluster refreshes off the Play path.
+// Refreshes share the bookkeeping worker with writes to preserve order.
+func (s *Service) queueChapterRefresh() {
 	if s.db != nil {
-		rows, err := s.db.QueryContext(ctx, `
+		s.queueBookkeeping(bookkeepingJob{write: s.loadChapterFiles})
+	}
+}
+
+func (s *Service) loadChapterFiles(ctx context.Context) {
+	rows, err := s.db.QueryContext(ctx, `
 SELECT file_key, release_group, has_chapters, observed_order
-FROM resolver_chapter_files ORDER BY observed_order DESC, file_key DESC LIMIT ?`, maxChapterFiles)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var file chapterFile
-			var hasChapters int
-			var order int64
-			if err := rows.Scan(&file.key, &file.group, &hasChapters, &order); err != nil {
-				return err
-			}
-			file.hasChapters = hasChapters == 1
-			c.files[file.key] = c.oldest.PushFront(file)
-			c.adjust(file, 1)
-			c.order = max(c.order, order)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
+FROM resolver_chapter_files WHERE observed_order > ? ORDER BY observed_order LIMIT ?`,
+		s.chapters.order, maxChapterFiles)
+	if err != nil {
+		s.log.Debug("resolver chapter history not loaded", "err", err)
+		return
 	}
-	likely := make(map[string]bool)
-	for group, tally := range c.groups {
-		if tally.qualifies() {
-			likely[group] = true
+	defer rows.Close()
+	var files []chapterFile
+	for rows.Next() {
+		var file chapterFile
+		var hasChapters int
+		if err := rows.Scan(&file.key, &file.group, &hasChapters, &file.order); err != nil {
+			s.log.Debug("resolver chapter history not loaded", "err", err)
+			return
 		}
+		file.hasChapters = hasChapters == 1
+		files = append(files, file)
 	}
-	c.likely.Store(&likely)
-	c.loaded = true
-	return nil
+	if err := rows.Err(); err != nil {
+		s.log.Debug("resolver chapter history not loaded", "err", err)
+		return
+	}
+	s.chapters.apply(files)
 }
 
 func (c *chapterLearning) adjust(file chapterFile, delta int) {
@@ -149,72 +158,100 @@ func (c *chapterLearning) adjust(file chapterFile, delta int) {
 	}
 }
 
-func (s *Service) learnChapterFile(ctx context.Context, file chapterFile) error {
-	if err := s.loadChapterFiles(ctx); err != nil {
-		return err
+func (c *chapterLearning) apply(files []chapterFile) {
+	if len(files) == 0 {
+		return
 	}
-	c := &s.chapters
-	remove := c.files[file.key]
-	if remove != nil && remove.Value.(chapterFile) == file {
-		return nil
+	if c.files == nil {
+		c.files = make(map[string]*list.Element)
+		c.groups = make(map[string]chapterTally)
 	}
-	if remove == nil && len(c.files) >= maxChapterFiles {
-		remove = c.oldest.Front()
+	touched := make(map[string]bool)
+	remove := func(entry *list.Element) {
+		file := c.oldest.Remove(entry).(chapterFile)
+		delete(c.files, file.key)
+		c.adjust(file, -1)
+		touched[file.group] = true
 	}
-	var previous chapterFile
-	if remove != nil {
-		previous = remove.Value.(chapterFile)
+	c.order = files[len(files)-1].order
+	cutoff := c.order - maxChapterFiles
+	for first := c.oldest.Front(); first != nil && first.Value.(chapterFile).order <= cutoff; first = c.oldest.Front() {
+		remove(first)
 	}
-	if s.db != nil {
-		if err := s.saveChapterFile(ctx, file, previous.key, c.order+1); err != nil {
-			return err
+	for _, file := range files {
+		if previous := c.files[file.key]; previous != nil {
+			remove(previous)
 		}
+		c.files[file.key] = c.oldest.PushBack(file)
+		c.adjust(file, 1)
+		touched[file.group] = true
 	}
-	c.order++
-	if remove != nil {
-		c.adjust(previous, -1)
-		c.oldest.Remove(remove)
-		delete(c.files, previous.key)
-	}
-	c.files[file.key] = c.oldest.PushBack(file)
-	c.adjust(file, 1)
 
-	likely := *c.likely.Load()
-	if likely[file.group] != c.groups[file.group].qualifies() ||
-		likely[previous.group] != c.groups[previous.group].qualifies() {
-		next := maps.Clone(likely)
-		for _, group := range []string{file.group, previous.group} {
-			if c.groups[group].qualifies() {
-				next[group] = true
-			} else {
-				delete(next, group)
+	var likely map[string]bool
+	if snapshot := c.likely.Load(); snapshot != nil {
+		likely = *snapshot
+	}
+	var next map[string]bool
+	for group := range touched {
+		qualifies := c.groups[group].qualifies()
+		if likely[group] == qualifies {
+			continue
+		}
+		if next == nil {
+			next = maps.Clone(likely)
+			if next == nil {
+				next = make(map[string]bool)
 			}
 		}
+		if qualifies {
+			next[group] = true
+		} else {
+			delete(next, group)
+		}
+	}
+	if next != nil {
 		c.likely.Store(&next)
 	}
-	return nil
 }
 
-func (s *Service) saveChapterFile(ctx context.Context, file chapterFile, previousKey string, order int64) error {
-	const upsert = `
+// Reserve the next observation order and age out old rows in the same
+// transaction. The order window bounds the shared store even when several
+// nodes record probes concurrently.
+func (s *Service) saveChapterFile(ctx context.Context, file chapterFile) (bool, error) {
+	tx, cleanup, err := store.BeginJoinedTx(ctx, s.db)
+	if err != nil {
+		return false, err
+	}
+	defer cleanup()
+	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "resolver_chapter_files"); err != nil {
+		return false, err
+	}
+	var order int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(observed_order), 0) + 1 FROM resolver_chapter_files`).Scan(&order); err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, `
 INSERT INTO resolver_chapter_files (file_key, release_group, has_chapters, observed_order)
 VALUES (?, ?, ?, ?)
 ON CONFLICT(file_key) DO UPDATE SET release_group=excluded.release_group,
-  has_chapters=excluded.has_chapters, observed_order=excluded.observed_order`
-	if previousKey == "" || previousKey == file.key {
-		_, err := s.db.ExecContext(ctx, upsert, file.key, file.group, store.BoolInt(file.hasChapters), order)
-		return err
-	}
-	tx, cleanup, err := store.BeginJoinedTx(ctx, s.db)
+  has_chapters=excluded.has_chapters, observed_order=excluded.observed_order
+WHERE resolver_chapter_files.release_group <> excluded.release_group
+   OR resolver_chapter_files.has_chapters <> excluded.has_chapters`,
+		file.key, file.group, store.BoolInt(file.hasChapters), order)
 	if err != nil {
-		return err
+		return false, err
 	}
-	defer cleanup()
-	if _, err = tx.ExecContext(ctx, "DELETE FROM resolver_chapter_files WHERE file_key=?", previousKey); err != nil {
-		return err
+	changed, err := result.RowsAffected()
+	if err != nil || changed == 0 {
+		return false, err
 	}
-	if _, err = tx.ExecContext(ctx, upsert, file.key, file.group, store.BoolInt(file.hasChapters), order); err != nil {
-		return err
+	if order > maxChapterFiles {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM resolver_chapter_files WHERE observed_order <= ?`, order-maxChapterFiles); err != nil {
+			return false, err
+		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }

@@ -526,13 +526,7 @@ func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config
 	s.con.init(opts)
 	s.initSeaDex(opts)
 	s.loadPersisted(context.Background())
-	if s.db != nil {
-		s.queueBookkeeping(bookkeepingJob{write: func(ctx context.Context) {
-			if err := s.loadChapterFiles(ctx); err != nil {
-				s.log.Debug("resolver chapter history not loaded", "err", err)
-			}
-		}})
-	}
+	s.queueChapterRefresh()
 	return s
 }
 

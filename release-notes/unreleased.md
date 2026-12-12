@@ -17,3 +17,7 @@
 - Plex version menus show each version's real bitrate (or one worked out from its size and runtime) instead of "0 Kbps", and labels no longer end in a dangling dash.
 - Live TV: when a transcode can't start, Ether stops retrying the same failing command and records the first real error in the logs and History (Refs #1423).
 - Usenet releases with missing RAR volumes are rejected before any provider checks, volume checks stop at the first definite gap, and a release found incomplete is skipped straight away on the next Play (Refs #1424).
+- Plex version menus show an estimated bitrate for versions that haven't been found yet, instead of "0 Kbps".
+- A stream that is already playing keeps going when a debrid service asks Ether to slow down; only new searches wait. Embedded subtitles are extracted once per track instead of re-reading the source on every retry.
+- History no longer records a Jellyfin Play that showed a picture as "Never started", and a Play that stops at its first report without a picture gets no viewing time.
+- Vela gets picture-based subtitles from Blu-ray (M2TS) files: subtitle windows read only their own stretch of the file instead of failing on large remuxes.

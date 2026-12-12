@@ -1230,6 +1230,11 @@ func constrainedH264(d core.Decision, info core.MediaInfo, caps core.ClientCaps,
 	if v.AverageFrameRate != nil && *v.AverageFrameRate > fps {
 		fps = *v.AverageFrameRate
 	}
+	if caps.StartupAVC && fps <= 0 {
+		// The startup encoder sets the output rate explicitly, even when
+		// the source probe could not establish one.
+		fps = 30
+	}
 	w, h := transcode.OutputGeometry(v, d.MaxHeight)
 	if w == 0 || h == 0 || fps <= 0 || d.BitrateKbps <= 0 {
 		return d, caps.VideoLevels["h264"] <= 0 && len(caps.VideoProfiles["h264"]) == 0
@@ -1237,9 +1242,12 @@ func constrainedH264(d core.Decision, info core.MediaInfo, caps core.ClientCaps,
 	if d.BitrateKbps > 200000 {
 		return d, false
 	}
-	// The encoder's bounded profile uses at most four decoded pictures and a
-	// peak no greater than 150% of the total decision bitrate.
-	level := transcode.H264HighLevel(w, h, fps, d.BitrateKbps*3/2, 4)
+	// The encoder's bounded profile uses at most four decoded pictures.
+	peakKbps := d.BitrateKbps * 3 / 2
+	if caps.StartupAVC {
+		peakKbps = d.BitrateKbps
+	}
+	level := transcode.H264HighLevel(w, h, fps, peakKbps, 4)
 	if level == 0 || (caps.VideoLevels["h264"] > 0 && level > caps.VideoLevels["h264"]) {
 		return d, false
 	}

@@ -100,6 +100,7 @@ func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanReq
 	}
 	req.Caps.MaxHeight = stricterLimit(req.Caps.MaxHeight, ceiling)
 	if ceiling == startupAVCLowerHeight {
+		req.Intent.Options.MaxWidth = stricterLimit(req.Intent.Options.MaxWidth, 1280)
 		req.Caps.MaxBitrateKbps = stricterLimit(req.Caps.MaxBitrateKbps, 4000)
 	}
 	return true
@@ -126,6 +127,7 @@ func (b *Broker) forceStartupAVC(req *frontend.PlanRequest) bool {
 	c.HDR10, c.DolbyVision, c.DolbyVisionBaseOnly = false, false, false
 	c.HDRFormats, c.DVProfiles, c.DVProfileVariants = nil, nil, nil
 	c.AlwaysEncodeVideo = true
+	req.Intent.Options.MaxWidth = stricterLimit(req.Intent.Options.MaxWidth, 1920)
 	req.Intent.Options.DirectPlay, req.Intent.Options.DirectStream = false, false
 	req.Intent.Options.DisableVideoTranscode = true // Suppress optional enhancement.
 	return true

@@ -1975,6 +1975,12 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 	if s.Rate.BufsizeKbps > 0 {
 		bufferKbits = s.Rate.BufsizeKbps
 	}
+	if codec == "h264" && s.Decision.StartupAVC {
+		// Reserve the audio share of the capped decision even at peak.
+		budget := videoBitrate(s.Info, s.Decision)
+		videoKbps = min(videoKbps, budget)
+		peakKbps = min(peakKbps, budget)
+	}
 	if codec == "h264" && s.Decision.H264Level > 0 {
 		if maxRate, maxBuffer, ok := H264HighLevelLimits(s.Decision.H264Level); ok {
 			videoKbps = min(videoKbps, maxRate)

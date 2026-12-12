@@ -183,9 +183,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	// notification. Give its picker a bitrate for each configured option
 	// while keeping the cold slot's other file facts empty.
 	androidDetail := streams && !batchDetail && ps == nil && pr.versionItemKey == t.Key && plexAndroidClient(pr)
-	estimator, _ := s.svc().variants.(interface {
-		EstimateReleaseMedia(*frontend.Title, frontend.Release, []string) frontend.MediaInfo
-	})
+	estimator, _ := s.svc().variants.(frontend.ReleaseMediaEstimator)
 	for _, v := range versions {
 		id := s.variantMediaID(t, v, ids)
 		claimed := v.Info

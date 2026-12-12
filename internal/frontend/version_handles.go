@@ -60,6 +60,11 @@ type Editions interface {
 	Available(ctx context.Context, key core.RatingKey) (bool, bool)
 }
 
+// ReleaseMediaEstimator optionally supplies estimated media facts for a release.
+type ReleaseMediaEstimator interface {
+	EstimateReleaseMedia(*Title, Release, []string) MediaInfo
+}
+
 // EditionBatch resolves local copies for a page in one lookup.
 type EditionBatch interface {
 	EditionsMany(context.Context, *core.Viewer, core.Device, []core.RatingKey) (map[core.RatingKey][]Version, error)

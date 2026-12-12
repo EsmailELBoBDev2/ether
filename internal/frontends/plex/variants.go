@@ -741,20 +741,50 @@ func versionSourceUnavailable(err error) bool {
 // partDownloadCtxKey carries handlePart's download flag to the fallback log line.
 type partDownloadCtxKey struct{}
 
+// partPluginMusicFallbackCtxKey marks a prepareIssuedVersion call that may fall
+// back from an unavailable issued release to automatic selection: plugin music
+// only, and only for requests starting at byte zero.
+type partPluginMusicFallbackCtxKey struct{}
+
+func withPluginMusicFallback(ctx context.Context, allow bool) context.Context {
+	if !allow {
+		return ctx
+	}
+	return context.WithValue(ctx, partPluginMusicFallbackCtxKey{}, true)
+}
+
+// isPluginMusicTitle reports whether key/t is a plugin music track rather than
+// a plugin video, photo, or non-plugin title.
+func (s *Server) isPluginMusicTitle(ctx context.Context, key frontend.RatingKey, t *frontend.Title) bool {
+	if !key.IsPluginKey() || t == nil || t.MediaClass == frontend.MediaClassVideo {
+		return false
+	}
+	if t.MediaClass == frontend.MediaClassMusic {
+		return true
+	}
+	if base, ok := s.kindSectionBaseForTitle(ctx, t); ok && base == plexBaseArtist {
+		return kindTypeForBase(plexBaseArtist, string(t.Type), t) == plexBaseTrack
+	}
+	return t.KindLevel == plexBaseTrack
+}
+
 // partAllowsFallback says whether a Part read may fall back to the automatic
 // selection when the release its id was issued for can no longer be opened.
-// Plugin kind tracks are read as download ranges, and a plugin source is one
-// copy of a track rather than a version the viewer chose, so they fall back
-// whatever the query; every other item keeps the exact release on download=1.
-func partAllowsFallback(download bool, key frontend.RatingKey) bool {
-	return !download || key.IsPluginKey()
+// Plugin music tracks fall back only for requests starting at byte zero (a
+// nonzero offset must never serve bytes from a replacement release); every
+// other item keeps the exact release on download=1.
+func partAllowsFallback(download, pluginMusic, fromStart bool) bool {
+	if pluginMusic {
+		return fromStart
+	}
+	return !download
 }
 
 // partKeepsAdmittedRelease says whether later Part reads stay on the release a
-// decision admitted. Plugin tracks do so on download=1 reads too, or each range
-// read would re-open the stale issued release and then fall back again.
-func partKeepsAdmittedRelease(download bool, key frontend.RatingKey) bool {
-	return !download || key.IsPluginKey()
+// decision or byte-0 read admitted. Plugin music tracks do so on download=1
+// reads too, so every later range stays bound to the first request's release.
+func partKeepsAdmittedRelease(download, pluginMusic bool) bool {
+	return !download || pluginMusic
 }
 
 func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, allowSlotDiscovery bool) (*frontend.PlaySession, error) {
@@ -773,12 +803,13 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		download, _ := ctx.Value(partDownloadCtxKey{}).(bool)
 		s.log.Info("plex part: issued release unavailable, falling back", "key", key, "release", issued, "err", err, "download", download)
 	}
-	// A plugin track's source is one copy of a track, not a version the viewer
-	// picked: when its issued release is gone it falls back to the automatic
-	// selection instead of failing the Part read (upstream's pick-exact rule
-	// stays for every other item).
+	// A plugin music track's source is one copy of a track, not a version the
+	// viewer picked: on a byte-0 read when its issued release is gone it falls
+	// back to the automatic selection instead of failing the Part read. Video
+	// parts and nonzero-offset ranges keep their exact release.
+	allowPluginMusic, _ := ctx.Value(partPluginMusicFallbackCtxKey{}).(bool)
 	pluginFallsBack := func(err error) bool {
-		return allowSlotDiscovery && key.IsPluginKey() && versionSourceUnavailable(err) && ctx.Err() == nil
+		return allowSlotDiscovery && allowPluginMusic && key.IsPluginKey() && versionSourceUnavailable(err) && ctx.Err() == nil
 	}
 	skipExact := false
 	if pinned {
@@ -828,10 +859,9 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 			return nil, frontend.ErrVersionUnavailable
 		}
 	}
-	ctx = frontend.WithExplicitPlay(ctx)
-	openCtx := ctx
+	openCtx := frontend.WithExplicitPlay(ctx)
 	if issued && offer.Release.ID == release {
-		openCtx = frontend.WithExactReleaseChoice(ctx, offer.Release)
+		openCtx = frontend.WithExactReleaseChoice(openCtx, offer.Release)
 	}
 	ps, err := open(openCtx, release)
 	if err != nil && pluginFallsBack(err) {

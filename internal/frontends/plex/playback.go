@@ -3922,9 +3922,17 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	pluginMusic := s.isPluginMusicTitle(ctx, key, title)
+	fromStart := rangeFromStart(r)
 	ctx, cancel := context.WithTimeout(ctx, playbackAdmissionTimeout)
 	defer cancel()
-	if s.isExpKindKey(key) && !s.plexSources().Part(pr.User.ID, pr.ClientID, key, releaseID).Matches {
+	preRelease := releaseID
+	if releaseID != "" && partKeepsAdmittedRelease(download, pluginMusic) && !isReleaseChoice(releaseID) {
+		if admitted, ok := s.playIDs.admittedPartRelease(s.playIdentityFor(pr, key), id); ok {
+			preRelease = admitted
+		}
+	}
+	if s.isExpKindKey(key) && !s.plexSources().Part(pr.User.ID, pr.ClientID, key, preRelease).Matches {
 		prepared, err := s.sessionRuntime().AwaitKindSource(frontend.WithSearchClient(ctx, pr.ClientID), pr.User, key)
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return
@@ -3963,11 +3971,13 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		offer, _ := s.issuedVersion(ik, releaseID)
 		partRelease = frontend.ExactVersionRelease(releaseID, offer)
 	}
-	// A decision can admit a replacement for this Part. Keep subsequent
-	// reads on that same source, including range requests.
-	if releaseID != "" && partKeepsAdmittedRelease(download, key) && !isReleaseChoice(releaseID) {
+	// A decision or byte-0 read can admit a replacement for this Part. Keep
+	// subsequent reads on that same source, including range requests.
+	admittedRelease := ""
+	if releaseID != "" && partKeepsAdmittedRelease(download, pluginMusic) && !isReleaseChoice(releaseID) {
 		if admitted, ok := s.playIDs.admittedPartRelease(ik, id); ok {
 			partRelease = admitted
+			admittedRelease = admitted
 		}
 	}
 	source := s.plexSources().Part(pr.User.ID, pr.ClientID, key, partRelease)
@@ -4044,8 +4054,13 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		}
 		s.observeClientAdmission(pr, caps)
 		// A restart after a track change keeps the release being watched.
+		partSelector := releaseID
+		if admittedRelease != "" {
+			partSelector = admittedRelease
+		}
 		partCtx := context.WithValue(ctx, partDownloadCtxKey{}, download)
-		ps, err = s.prepareIssuedVersion(partCtx, pr, key, caps, releaseID, partAllowsFallback(download, key))
+		partCtx = withPluginMusicFallback(partCtx, pluginMusic && fromStart)
+		ps, err = s.prepareIssuedVersion(partCtx, pr, key, caps, partSelector, partAllowsFallback(download, pluginMusic, fromStart))
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return
 		}
@@ -4109,6 +4124,12 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 				s.writeErr(w, r, err)
 				return
 			}
+		}
+	} else if !anonymousContinuation && r.Method != http.MethodHead && download && pluginMusic && releaseID != "" && !isReleaseChoice(releaseID) {
+		// Record the admitted release on the download=1 path for plugin music
+		// so every later range request stays bound to the first request's file.
+		if ps.Resolution != nil && ps.Resolution.Release.ID != "" {
+			s.playIDs.admit(s.playIdentityFor(pr, key), id, ps.ID, ps.Resolution.Release.ID, !ok, s.now())
 		}
 	}
 	cancel()

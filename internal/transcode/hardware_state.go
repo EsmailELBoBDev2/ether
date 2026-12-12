@@ -358,7 +358,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	}
 	if feat.hwaccels["opencl"] && feat.hasFilter("tonemap_opencl") {
 		key := [2]string{ffmpeg, version}
-		probe, _ := m.openCLProbes.LoadOrStore(key, newOpenCLProbe(detector))
+		probe, _ := openCLProbes.LoadOrStore(key, newOpenCLProbe(detector))
 		feat.openCL = probe.(*openCLProbe)
 	}
 	hw := core.HWAccel{Name: AccelNone}

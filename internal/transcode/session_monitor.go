@@ -217,6 +217,26 @@ func (s *Session) watch(r *run) {
 				decodeReady = nil
 				containDecode()
 			}
+			// A device failure belongs to the host. Retry the same input before
+			// incrementing release failure counters or scheduling source recovery.
+			if err != nil && !r.stalled && !s.softwareToneMapOnly && r.hardwareInit.failed(r.stderr.String()) {
+				r.spec.Features.rejectOpenCLIfNoPlatforms(r.stderr.String())
+				if s.measuredArchive && r.produced > 0 {
+					// A measured archive cannot reopen at a nominal segment boundary.
+					s.failErr = err
+					s.inputFailed = true
+					return
+				}
+				s.softwareToneMapOnly = true
+				s.forceCPU = true
+				s.log.Warn("hardware device failed; retrying with software decoding, filters, and encoding", "run", r.seq, "stderr", tail(r.stderr.String(), 500))
+				s.emitTranscodeFallback(r.spec.Accel.Name, "libx264", "hardware device failed")
+				if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "hardware device fallback"); retryErr != nil {
+					s.failErr = retryErr
+					s.inputFailed = true
+				}
+				return
+			}
 			if r.decodeFallback != "" {
 				continue
 			}
@@ -1325,6 +1345,9 @@ func (s *Session) reportGraphLocked(err error) error {
 	s.failErr = err
 	s.inputFailed = true
 	s.failures = 2
+	if s.softwareToneMapOnly {
+		return err
+	}
 	if s.m != nil {
 		s.m.noteGraphError(err)
 	}

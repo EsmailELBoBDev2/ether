@@ -57,20 +57,21 @@ type httpSession struct {
 	life *encoderLifetime
 	log  *slog.Logger
 
-	vaapiToneLogged sync.Once
-	mu              sync.Mutex
-	proc            Process
-	pipe            *io.PipeReader
-	spool           *audioSpool
-	mux             *progressiveMux
-	muxes           map[*progressiveMux]struct{}
-	requestSeq      uint64
-	closed          bool
-	softwareDecode  bool
-	forceCPU        bool
-	delivered       atomic.Bool
-	lastAccess      time.Time
-	lastMediaAccess time.Time
+	vaapiToneLogged     sync.Once
+	mu                  sync.Mutex
+	proc                Process
+	pipe                *io.PipeReader
+	spool               *audioSpool
+	mux                 *progressiveMux
+	muxes               map[*progressiveMux]struct{}
+	requestSeq          uint64
+	closed              bool
+	softwareDecode      bool
+	forceCPU            bool
+	softwareToneMapOnly bool
+	delivered           atomic.Bool
+	lastAccess          time.Time
+	lastMediaAccess     time.Time
 }
 
 var _ core.HTTPSession = (*httpSession)(nil)
@@ -667,6 +668,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			accel = core.HWAccel{Name: AccelNone}
 		}
 		spec := runSpec{SoftwareDecode: s.softwareDecode, SilenceAudio: silenceAudio, LiveInput: s.req.LiveInput, CopyTimestamps: s.req.CopyTimestamps, InputHeaders: s.req.InputHeaders, Input: s.req.InputURL, Info: s.req.Info, Decision: s.req.Decision, Start: s.req.StartOffset, Accel: accel, Features: hw.feat, Protocol: core.ProtocolHTTP, InputTimeout: s.m.opts.stallTimeout}
+		spec.Features.softwareToneMapOnly = s.softwareToneMapOnly
 		scopeHeaders, err := encoderScopeHeaders(s.req.InputLease, s.req.InputURL)
 		if err != nil {
 			s.mu.Unlock()
@@ -685,13 +687,22 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "transcode failed", http.StatusServiceUnavailable)
 			return
 		}
+		if s.softwareToneMapOnly {
+			if err := graphFailure(spec); err != nil {
+				s.mu.Unlock()
+				http.Error(w, "transcode failed", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		pr, pw := io.Pipe()
 		stderr := newTailBuffer(40)
 		corruption := newDecodeCorruption()
 		var hwDecode bool
+		var hardwareInit hardwareInitCheck
 		start := func(spec runSpec) (Process, error) {
 			args := buildArgs(spec)
 			hwDecode = hasHardwareDecode(args)
+			hardwareInit = hardwareInitCheckFor(args)
 			cmd := Command{Path: hw.ffmpeg, Args: args, Stdout: pw, Stderr: spec.Features.vaapiVulkan.watch(args, &lineWriter{fn: func(line string) {
 				stderr.add(line)
 				if hwDecode {
@@ -815,7 +826,13 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		current := !s.closed && s.requestSeq == seq
 		streamFailed := current && r.Context().Err() == nil && !clientWriteFailed && (procErr != nil || copyErr != nil)
 		hardwareFailed := streamFailed && spec.usesHW() && procErr != nil && looksLikeEncoderFailure(stderr.String(), spec)
-		if trigger != "" {
+		if streamFailed && procErr != nil && hardwareInit.failed(stderr.String()) {
+			spec.Features.rejectOpenCLIfNoPlatforms(stderr.String())
+			s.forceCPU = true
+			s.softwareToneMapOnly = true
+			hardwareFailed = true
+			s.log.Warn("progressive hardware device failed; falling back to software", "hwaccel", spec.Accel.Name)
+		} else if trigger != "" {
 			s.softwareDecode = true
 			s.m.recordDecodeFallback(s.log, spec, s.id, s.req.ReleaseID, reason, trigger)
 			streamFailed = current && r.Context().Err() == nil && !clientWriteFailed

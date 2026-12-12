@@ -252,9 +252,10 @@ type sessionEncoding struct {
 	failErr   error
 	// deniedFilters are names ffmpeg reported missing. The next graph is
 	// built without them. Unknown filters are never assumed present.
-	deniedFilters   map[string]bool
-	filterFallbacks int
-	graphReported   bool
+	deniedFilters       map[string]bool
+	filterFallbacks     int
+	softwareToneMapOnly bool
+	graphReported       bool
 	// hevcFallbackWarned latches the HEVC->libx264 fallback warning to
 	// at most once per session (warned from startRunLocked, under mu).
 	hevcFallbackWarned bool
@@ -346,6 +347,7 @@ type run struct {
 
 	decodeCorruption    *decodeCorruption
 	decodeInput         decodeInput
+	hardwareInit        hardwareInitCheck
 	decodeFallback      string // guarded by Session.mu
 	releaseID           string
 	previewTap          *previewTap

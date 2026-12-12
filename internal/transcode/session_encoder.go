@@ -1097,6 +1097,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		}
 	}
 	launchTime := time.Since(launchStarted)
+	r.hardwareInit = hardwareInitCheckFor(args)
 	if hasHardwareDecode(args) {
 		r.decodeCorruption = corruption
 		r.decodeInput = trackDecodeInput(spec.Input, inputLease)
@@ -1326,6 +1327,7 @@ func (s *Session) featuresForLocked(st *hardwareState) features {
 		return features{}
 	}
 	f := st.feat
+	f.softwareToneMapOnly = s.softwareToneMapOnly
 	if len(s.deniedFilters) == 0 {
 		return f
 	}

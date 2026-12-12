@@ -2,11 +2,14 @@ package transcode
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
 
 const openCLDevice = "opencl=ocl"
+
+var openCLProbes sync.Map // FFmpeg path and version to *openCLProbe
 
 // The FFmpeg inventory describes the build. Device creation also requires a
 // working OpenCL runtime on this host. Keep the verdict in memory so restarting
@@ -29,7 +32,7 @@ func newOpenCLProbe(d hwDetector) *openCLProbe {
 }
 
 func (f features) listsOpenCLToneMap() bool {
-	return f.hwaccels["opencl"] && f.hasFilter("tonemap_opencl") && f.openCL != nil && !f.openCL.unavailable.Load()
+	return !f.softwareToneMapOnly && f.hwaccels["opencl"] && f.hasFilter("tonemap_opencl") && f.openCL != nil && !f.openCL.unavailable.Load()
 }
 
 func (f features) canOpenCLToneMap() bool {
@@ -39,4 +42,49 @@ func (f features) canOpenCLToneMap() bool {
 	p := f.openCL
 	p.once.Do(func() { p.unavailable.Store(!p.check()) })
 	return !p.unavailable.Load()
+}
+
+// Classify failures using the arguments that actually ran. A source error
+// from an ordinary software graph must still reach input recovery.
+type hardwareInitCheck struct {
+	device bool
+	openCL bool
+}
+
+func hardwareInitCheckFor(args []string) hardwareInitCheck {
+	return hardwareInitCheck{
+		device: contains(args, "-init_hw_device") || contains(args, "-vaapi_device") ||
+			contains(args, "-qsv_device") || hasHardwareDecode(args),
+		openCL: strings.Contains(filterGraph(args), "tonemap_opencl="),
+	}
+}
+
+func (c hardwareInitCheck) failed(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	if c.openCL && (noOpenCLPlatforms(lower) || strings.Contains(lower, "opencl @") ||
+		strings.Contains(lower, "opencl device") || strings.Contains(lower, "opencl platform")) {
+		return true
+	}
+	if c.device {
+		for _, marker := range []string{
+			"for option 'init_hw_device'", "device creation failed", "device setup failed",
+			"failed to set value for hardware device",
+		} {
+			if strings.Contains(lower, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func noOpenCLPlatforms(lower string) bool {
+	return strings.Contains(lower, "failed to get number of opencl platforms") ||
+		strings.Contains(lower, "cl_platform_not_found")
+}
+
+func (f features) rejectOpenCLIfNoPlatforms(stderr string) {
+	if f.openCL != nil && noOpenCLPlatforms(strings.ToLower(stderr)) {
+		f.openCL.unavailable.Store(true)
+	}
 }

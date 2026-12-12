@@ -169,6 +169,17 @@ func (s surfaceEditions) WithListedVersionPage(ctx context.Context, titles []cor
 	return s.app.libProfiles.withVideoPage(ctx, titles)
 }
 
+// WithLocalReleasePage loads viewer-scoped file matches once for a search page.
+func (s surfaceEditions) WithLocalReleasePage(ctx context.Context, viewer *core.User, titles []core.Title) context.Context {
+	if s.app == nil || s.app.resolver == nil {
+		return ctx
+	}
+	if svc := s.app.localMediaService(); svc != nil {
+		return svc.WithReleasePage(core.WithCatalogViewer(ctx, viewer), s.app.resolver.LocalReleasePageRequests(titles))
+	}
+	return ctx
+}
+
 func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveRequest, max int, labels bool) ([]core.ReleaseVariant, error) {
 	if s.app == nil {
 		return nil, nil

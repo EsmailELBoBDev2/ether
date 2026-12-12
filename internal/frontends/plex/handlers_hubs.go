@@ -3030,6 +3030,15 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		tops = append(tops, top)
 	}
 	// Read watch, artwork and playback facts once across the selected hubs.
+	if source, ok := s.svc().variants.(interface {
+		WithLocalReleasePage(context.Context, *frontend.User, []frontend.Title) context.Context
+	}); ok {
+		var titles []frontend.Title
+		for _, page := range titlePages {
+			titles = append(titles, page.titles...)
+		}
+		ctx = source.WithLocalReleasePage(ctx, pr.User, titles)
+	}
 	for j, hub := range s.paintHubPages(ctx, pr, titlePages) {
 		mc.Hub[titleHubIndices[j]] = hub
 	}

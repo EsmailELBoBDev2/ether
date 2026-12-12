@@ -93,6 +93,43 @@ class ContentIntegrationMeta(_ContentIntegrationRequired, total=False):
     local: bool
 
 
+class _SetupStepRequired(TypedDict):
+    key: str
+
+
+class SetupStep(_SetupStepRequired, total=False):
+    label: str
+    hint: str
+    fields: List[str]
+    test: str
+    required: bool
+    title: str
+    body: str
+    fieldHelp: Dict[str, str]
+    testLabel: str
+    continueLabel: str
+    skipLabel: str
+    action: str
+    actionLabel: str
+    waitFor: bool
+    optional: bool
+    grant: Literal["folders"]
+    appToken: str
+    link: str
+    linkLabel: str
+
+
+class _SetupMetaRequired(TypedDict):
+    steps: List[SetupStep]
+
+
+class SetupMeta(_SetupMetaRequired, total=False):
+    """Guided setup copy as Markdown or $t: strings."""
+
+    intro: str  # Shown before the steps.
+    closing: str  # Shown after all steps pass or are skipped.
+
+
 # Wire types for hosted folder results. Python sidecars cannot invoke these
 # host operations, but can consume their results in plugin data or fixtures.
 class _FolderEntryRequired(TypedDict):

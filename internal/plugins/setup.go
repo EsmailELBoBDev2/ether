@@ -42,10 +42,17 @@ type SetupTestResult struct {
 }
 
 func validateSetup(e *EtherBlock, add func(string, string), label func(string, string, int)) {
-	if e.Contributes.Setup == nil {
+	setup := e.Contributes.Setup
+	if setup == nil {
 		return
 	}
-	steps := e.Contributes.Setup.Steps
+	if setup.Intro != "" {
+		label("ether.contributes.setup.intro", setup.Intro, 300)
+	}
+	if setup.Closing != "" {
+		label("ether.contributes.setup.closing", setup.Closing, 300)
+	}
+	steps := setup.Steps
 	if len(steps) == 0 {
 		add("ether.contributes.setup.steps", "must list at least one step")
 	}

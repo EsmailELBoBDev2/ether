@@ -239,6 +239,8 @@ Declare `ether.settings` inline or as `{"$ref":"settings.schema.json"}`. Referen
 
 ## Guided setup
 
+Use optional `ether.contributes.setup.intro` and `ether.contributes.setup.closing` for plugin-written copy above the steps and after every step passes or is skipped. Each accepts Markdown paragraphs and links (up to 300 characters for inline copy), or a `$t:` reference to the plugin's translations.
+
 `ether.contributes.setup.steps` walks the owner through setup from the install result and plugin Overview. Use a `title`, one short `body` paragraph with optional inline links, and `fieldHelp` for individual settings. The old `label` and `hint` still work. Use `$t:key` with `ether.strings` and English fallback text. `testLabel`, `continueLabel`, `skipLabel`, `actionLabel`, and `linkLabel` replace the default button labels. Do not write a wizard introduction or closing message.
 
 | Step field | What Ether does |
@@ -2504,6 +2506,13 @@ settings fields and an optional test route. The console walks the
 steps in a drawer; a content plugin's libraries stay hidden and sync
 waits until required steps pass (the owner may skip, and sees a
 setup banner instead).
+
+Set optional `ether.contributes.setup.intro` and `ether.contributes.setup.closing`
+to show copy above the steps and after every step has passed or been skipped,
+respectively. Each accepts short Markdown paragraphs and links, with up to 300
+characters for inline copy. Separate paragraphs with a blank line. Use a
+`$t:setup_intro` or `$t:setup_closing` reference to resolve copy using the
+console's language and the plugin's English fallback.
 
 ## SDKs
 
@@ -9961,6 +9970,8 @@ type FrontendUploadBlob = wasm.FrontendUploadBlob
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `intro` | `string` | may be omitted (see validation for conditions) | Markdown shown before the steps; supports $t: strings. |
+| `closing` | `string` | may be omitted (see validation for conditions) | Markdown shown after all steps pass or are skipped; supports $t: strings. |
 | `steps` | `[]SetupStep` | emitted (validation may require a value) |  |
 
 
@@ -9969,7 +9980,9 @@ type FrontendUploadBlob = wasm.FrontendUploadBlob
 ``````
 // SetupMeta declares guided setup for any plugin kind (spec §8).
 type SetupMeta struct {
-	Steps []SetupStep `json:"steps"`
+	Intro   string      `json:"intro,omitempty"`   // Markdown shown before the steps; supports $t: strings.
+	Closing string      `json:"closing,omitempty"` // Markdown shown after all steps pass or are skipped; supports $t: strings.
+	Steps   []SetupStep `json:"steps"`
 }
 ``````
 
@@ -29751,6 +29764,8 @@ func contributesUseT(c Contributes) bool {
 		check(lf.Title)
 	}
 	if c.Setup != nil {
+		check(c.Setup.Intro)
+		check(c.Setup.Closing)
 		for _, s := range c.Setup.Steps {
 			check(s.Label)
 			check(s.Hint)
@@ -35182,10 +35197,17 @@ type SetupTestResult struct {
 
 ``````
 func validateSetup(e *EtherBlock, add func(string, string), label func(string, string, int)) {
-	if e.Contributes.Setup == nil {
+	setup := e.Contributes.Setup
+	if setup == nil {
 		return
 	}
-	steps := e.Contributes.Setup.Steps
+	if setup.Intro != "" {
+		label("ether.contributes.setup.intro", setup.Intro, 300)
+	}
+	if setup.Closing != "" {
+		label("ether.contributes.setup.closing", setup.Closing, 300)
+	}
+	steps := setup.Steps
 	if len(steps) == 0 {
 		add("ether.contributes.setup.steps", "must list at least one step")
 	}
@@ -42124,6 +42146,10 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.screens[].placement` | `string` | false | {} |
 | `ether.contributes.screens[].sections` | `any` | false | {} |
 | `ether.contributes.screens[].title` | `string` | false | {} |
+| `ether.contributes.setup` | `object` | false | {"required":["steps"]} |
+| `ether.contributes.setup.closing` | `string` | false | {"description":"Markdown shown after all steps pass or are skipped. Supports $t: strings.","maxLength":300} |
+| `ether.contributes.setup.intro` | `string` | false | {"description":"Markdown shown before the steps. Supports $t: strings.","maxLength":300} |
+| `ether.contributes.setup.steps` | `array` | true | {"minItems":1} |
 | `ether.contributes.slots` | `array` | false | {} |
 | `ether.contributes.slots[].action` | `string` | false | {"pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
 | `ether.contributes.slots[].key` | `string` | true | {} |
@@ -44315,6 +44341,27 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                 "type": "object"
               },
               "type": "array"
+            },
+            "setup": {
+              "properties": {
+                "closing": {
+                  "description": "Markdown shown after all steps pass or are skipped. Supports $t: strings.",
+                  "maxLength": 300,
+                  "type": "string"
+                },
+                "intro": {
+                  "description": "Markdown shown before the steps. Supports $t: strings.",
+                  "maxLength": 300,
+                  "type": "string"
+                },
+                "steps": {
+                  "items": { "type": "object" },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": ["steps"],
+              "type": "object"
             },
             "slots": {
               "items": {
@@ -72194,6 +72241,8 @@ type FrontendUploadBlob struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `intro` | `string` | may be omitted (see validation for conditions) | Markdown shown before the steps; supports $t: strings. |
+| `closing` | `string` | may be omitted (see validation for conditions) | Markdown shown after all steps pass or are skipped; supports $t: strings. |
 | `steps` | `[]SetupStep` | emitted (validation may require a value) |  |
 
 
@@ -72202,7 +72251,9 @@ type FrontendUploadBlob struct {
 ``````
 // SetupMeta declares guided setup for any plugin kind.
 type SetupMeta struct {
-	Steps []SetupStep `json:"steps"`
+	Intro   string      `json:"intro,omitempty"`   // Markdown shown before the steps; supports $t: strings.
+	Closing string      `json:"closing,omitempty"` // Markdown shown after all steps pass or are skipped; supports $t: strings.
+	Steps   []SetupStep `json:"steps"`
 }
 ``````
 
@@ -75248,6 +75299,43 @@ class ContentIntegrationMeta(_ContentIntegrationRequired, total=False):
     job: str
     defaultEnabled: bool
     local: bool
+
+
+class _SetupStepRequired(TypedDict):
+    key: str
+
+
+class SetupStep(_SetupStepRequired, total=False):
+    label: str
+    hint: str
+    fields: List[str]
+    test: str
+    required: bool
+    title: str
+    body: str
+    fieldHelp: Dict[str, str]
+    testLabel: str
+    continueLabel: str
+    skipLabel: str
+    action: str
+    actionLabel: str
+    waitFor: bool
+    optional: bool
+    grant: Literal["folders"]
+    appToken: str
+    link: str
+    linkLabel: str
+
+
+class _SetupMetaRequired(TypedDict):
+    steps: List[SetupStep]
+
+
+class SetupMeta(_SetupMetaRequired, total=False):
+    """Guided setup copy as Markdown or $t: strings."""
+
+    intro: str  # Shown before the steps.
+    closing: str  # Shown after all steps pass or are skipped.
 
 
 # Wire types for hosted folder results. Python sidecars cannot invoke these
@@ -87277,6 +87365,10 @@ export interface SetupStep {
 }
 
 export interface SetupMeta {
+  /** Markdown shown before the steps. Supports $t: strings. */
+  intro?: string;
+  /** Markdown shown after all steps pass or are skipped. Supports $t: strings. */
+  closing?: string;
   steps: SetupStep[];
 }
 

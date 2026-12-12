@@ -706,7 +706,9 @@ type FrontendUploadBlob struct {
 
 // SetupMeta declares guided setup for any plugin kind.
 type SetupMeta struct {
-	Steps []SetupStep `json:"steps"`
+	Intro   string      `json:"intro,omitempty"`   // Markdown shown before the steps; supports $t: strings.
+	Closing string      `json:"closing,omitempty"` // Markdown shown after all steps pass or are skipped; supports $t: strings.
+	Steps   []SetupStep `json:"steps"`
 }
 
 // SetupStep is one setup wizard step; an empty Test means saving is the step.

@@ -416,16 +416,21 @@ func (r *KindResolver) openPluginRelease(ctx context.Context, ref core.PluginRel
 }
 
 // pluginAudioStream reports whether an opened plugin stream is a bounded
-// audio file: by the release category (Audio, 3000s), a declared audio MIME
-// or an audio file extension, and small enough that two windows are noise.
+// audio file: by declared audio MIME, Audio category (3000s, excluding video
+// MIME such as 3020 music videos), or an audio file extension, and small
+// enough that two windows are noise.
 func pluginAudioStream(bs kindstream.ByteSource, rel core.Release, mime string) bool {
 	if bs == nil || bs.Size() <= 0 || bs.Size() > 2<<30 {
 		return false
 	}
-	if rel.Category >= 3000 && rel.Category < 4000 {
+	resolvedMIME := strings.ToLower(strings.TrimSpace(firstNonEmpty(mime, bs.MIME())))
+	if strings.HasPrefix(resolvedMIME, "video/") {
+		return false
+	}
+	if strings.HasPrefix(resolvedMIME, "audio/") {
 		return true
 	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(firstNonEmpty(mime, bs.MIME()))), "audio/") {
+	if rel.Category >= 3000 && rel.Category < 4000 {
 		return true
 	}
 	switch strings.ToLower(filepath.Ext(bs.Name())) {

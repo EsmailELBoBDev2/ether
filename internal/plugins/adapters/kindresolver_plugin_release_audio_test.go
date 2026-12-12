@@ -29,6 +29,7 @@ func TestPluginAudioStreamOnlyWrapsBoundedAudio(t *testing.T) {
 		{"audio mime", namedByteSource{name: "x", mime: "audio/mpeg", size: 1 << 20}, core.Release{}, "", true},
 		{"music category", namedByteSource{name: "x", size: 1 << 20}, core.Release{Category: 3040}, "", true},
 		{"video file", namedByteSource{name: "movie.mkv", mime: "video/x-matroska", size: 8 << 30}, core.Release{Category: 2000}, "", false},
+		{"music video in 3020", namedByteSource{name: "clip.mp4", mime: "video/mp4", size: 80 << 20}, core.Release{Category: 3020}, "", false},
 		{"small video", namedByteSource{name: "clip.mkv", size: 50 << 20}, core.Release{Category: 5000}, "", false},
 		{"huge audio", namedByteSource{name: "a.flac", size: 3 << 30}, core.Release{}, "", false},
 	} {

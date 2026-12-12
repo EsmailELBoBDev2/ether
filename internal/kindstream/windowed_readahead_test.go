@@ -153,4 +153,125 @@ func TestWindowedReadAheadConcurrentAndCancel(t *testing.T) {
 	}).ReadAtContext(ctx, make([]byte, 10), 5<<20); err == nil {
 		t.Fatal("cancelled read succeeded")
 	}
+	_ = w.Close()
+}
+
+func TestWindowedReadAheadCloseAndIdleEvictBuffers(t *testing.T) {
+	const size = 4 << 20
+	src := &latencySource{data: testData(size)}
+	w := newWindowedReadAhead(src, WindowedReadAheadMin, WindowedReadAheadMax, 25*time.Millisecond, time.Now).(*windowedReadAhead)
+	buf := make([]byte, 64<<10)
+	if _, err := w.ReadAt(buf, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.ReadAt(buf, 2<<20); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.bufferedBytes(); got < 2*WindowedReadAheadMin {
+		t.Fatalf("buffered = %d, want >= %d", got, 2*WindowedReadAheadMin)
+	}
+	// Idle eviction drops both windows.
+	deadline := time.Now().Add(time.Second)
+	for w.bufferedBytes() != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := w.bufferedBytes(); got != 0 {
+		t.Fatalf("idle buffered = %d, want 0", got)
+	}
+	// Re-populate and verify Close releases immediately.
+	if _, err := w.ReadAt(buf, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.bufferedBytes(); got != 0 {
+		t.Fatalf("after Close buffered = %d, want 0", got)
+	}
+}
+
+type gatedSource struct {
+	data    []byte
+	gateOff int64
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedSource) ReadAt(p []byte, off int64) (int, error) {
+	return g.ReadAtContext(context.Background(), p, off)
+}
+
+func (g *gatedSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if off == g.gateOff {
+		select {
+		case g.entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	if off >= int64(len(g.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, g.data[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+func (g *gatedSource) Size() int64  { return int64(len(g.data)) }
+func (g *gatedSource) Name() string { return "x.flac" }
+func (g *gatedSource) MIME() string { return "audio/flac" }
+func (g *gatedSource) Close() error { return nil }
+
+func TestWindowedReadAheadCacheHitDoesNotBlockOnRefill(t *testing.T) {
+	const size = 8 << 20
+	src := &gatedSource{
+		data:    testData(size),
+		gateOff: 4 << 20,
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	w := NewWindowedReadAhead(src, WindowedReadAheadMin, WindowedReadAheadMax)
+	defer w.Close()
+
+	// Warm slot 0 at offset 0.
+	buf := make([]byte, 64<<10)
+	if _, err := w.ReadAt(buf, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Start a refill at 4 MiB that blocks inside the upstream source.
+	missDone := make(chan error, 1)
+	go func() {
+		b := make([]byte, 64<<10)
+		_, err := w.ReadAt(b, 4<<20)
+		missDone <- err
+	}()
+	<-src.entered
+
+	// Reading from slot 0 must succeed immediately while the refill is blocked.
+	hitDone := make(chan error, 1)
+	go func() {
+		b := make([]byte, 64<<10)
+		n, err := w.ReadAt(b, 64<<10)
+		if err == nil && !bytes.Equal(b[:n], src.data[64<<10:128<<10]) {
+			err = io.ErrUnexpectedEOF
+		}
+		hitDone <- err
+	}()
+	select {
+	case err := <-hitDone:
+		if err != nil {
+			t.Fatalf("cache hit failed: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("cache hit blocked on in-flight refill of another window")
+	}
+	close(src.release)
+	if err := <-missDone; err != nil {
+		t.Fatalf("miss read failed: %v", err)
+	}
 }

@@ -103,6 +103,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	favorRequestedSource(ranked, req.Client)
 	prioritizeOwnerTracks(ranked)
 	preferReadyCopy := !mobile && s.preferReadyVelaVideoCopy(ctx, req, ranked, &local)
+	s.preferCachedUsenetPeers(attempt, req, ranked)
 	var baseline candidate
 	if prepared != nil {
 		baseline.rel = prepared.Release
@@ -145,7 +146,7 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			continue
 		}
 		if !isPrepared && prepared != nil && (c.rel.Info.Edition != baseline.rel.Info.Edition ||
-			c.trackPreference < baseline.trackPreference) {
+			c.trackPreference < baseline.trackPreference && !cachedUsenetPrecedes(c, baseline)) {
 			continue
 		}
 		if !isPrepared && !c.verified && !s.candidateKnownCached(c) && vault.KeyOf(c.rel) == "" {
@@ -294,6 +295,9 @@ func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, ind
 			!ct.HealthChecked && permanentGrabFailure(ct.err))
 		if failed || s.recentlyFailedRelease(lead.rel) || s.isBadRelease(lead.rel) || s.rejectedFor(key, lead.rel) ||
 			s.recentlyFailedForTitle(key, lead.rel) || s.recentlyUncachedTorrent(lead.rel) {
+			continue
+		}
+		if cachedUsenetPrecedes(pick, lead) && i > index {
 			continue
 		}
 		if i < index && (!sameQuality(lead, pick) || cachedUsenetPrecedes(lead, pick)) || pick.rel.Score < lead.rel.Score-margin {

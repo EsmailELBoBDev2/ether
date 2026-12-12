@@ -94,6 +94,7 @@ type generation struct {
 	needIndex      bool
 	needTrailer    bool
 	needTrackProbe bool
+	warmTrackProbe context.Context
 	refs           int
 	retired        bool
 	closed         bool
@@ -337,7 +338,8 @@ type session struct {
 
 	// claimed (guarded by Manager.mu): a caller took the session over
 	// after its flight completed (see abandonFlightLocked).
-	claimed bool
+	claimed        bool
+	warmForeground bool // Manager.mu
 
 	mu                 sync.Mutex
 	preparedOnly       bool

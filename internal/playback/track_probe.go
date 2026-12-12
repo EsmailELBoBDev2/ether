@@ -28,6 +28,16 @@ func (m *Manager) startTrackProbe(parent context.Context, g *generation) {
 		defer g.fills.Done()
 		ctx, cancel := context.WithTimeout(parent, m.opts.ProbeTimeout)
 		defer cancel()
+		if core.IsWarmExtras(ctx) {
+			g.mu.Lock()
+			g.warmTrackProbe = ctx
+			g.mu.Unlock()
+			defer func() {
+				g.mu.Lock()
+				g.warmTrackProbe = nil
+				g.mu.Unlock()
+			}()
+		}
 		info, _, err := m.probeMedia(ctx, g, g.src, true)
 		if err != nil || ctx.Err() != nil || info == nil || info.Estimated ||
 			info.StreamListIncomplete || !info.HasPlayableMedia() {

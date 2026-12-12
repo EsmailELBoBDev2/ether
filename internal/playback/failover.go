@@ -2113,6 +2113,9 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		}
 		return info
 	}
+	if core.IsWarmExtras(ctx) {
+		src = warmFillSource(ctx, g)
+	}
 	addon := g.res != nil && g.res.Release.IsAddonHTTPStream()
 	debridMKV := false
 	if g.res != nil && g.res.Release.Protocol == core.ProtocolTorrent && debrid.IsPayload(g.res.NZB) &&

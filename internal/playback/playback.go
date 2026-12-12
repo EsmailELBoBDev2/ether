@@ -343,6 +343,8 @@ type Manager struct {
 	lastCaps       map[int64]core.ClientCaps
 	warm           map[identity]*warmEntry
 	warmRequests   map[warmBudgetKey][]time.Time
+	warmFocus      *lru.Cache[warmViewerDevice, core.RatingKey]
+	warmPlayProbes map[identity]int
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
 
 	prerollFailures *lru.Cache[flightKey, prerollFailure]
@@ -448,8 +450,9 @@ type flight struct {
 	// playRequest: a play request (Prepare, or a bounded PrepareWithin
 	// wait) joined, so the flight outlives its callers for a grace
 	// (abandonFlightLocked). Surface plans and detail pages cancel at once.
-	playRequest bool
-	preroll     bool
+	playRequest    bool
+	warmForeground bool // Manager.mu
+	preroll        bool
 	// playAt is when the first play request joined (experience start time).
 	playAt time.Time
 	// attemptAt and canceledAt track the shared flight's first real play
@@ -1255,6 +1258,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				}
 				if recordRefusal && !core.PrerollPreparation(ctx) {
 					m.admitForegroundWarmLocked(id)
+					s.warmForeground = true
 				}
 				s.claimed = true
 				m.mu.Unlock()
@@ -1351,7 +1355,8 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			}
 		}
 	}
-	if recordRefusal && !detail && !core.PrerollPreparation(ctx) {
+	warmForeground := recordRefusal && !detail && !core.PrerollPreparation(ctx)
+	if warmForeground {
 		m.admitForegroundWarmLocked(id)
 	}
 	if f == nil {
@@ -1379,6 +1384,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	f.waiters++
 	f.preroll = f.preroll || core.PrerollPreparation(ctx)
 	f.playRequest = f.playRequest || play
+	f.warmForeground = f.warmForeground || warmForeground
 	if play && f.playAt.IsZero() {
 		f.playAt = arrived
 	}
@@ -1578,6 +1584,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			f.abandonTimer.Stop()
 			f.abandonTimer = nil
 		}
+	}
+	if s != nil && f.warmForeground {
+		s.warmForeground = true
 	}
 	playAt, attemptAt, canceledAt, preroll := f.playAt, f.attemptAt, f.canceledAt, f.preroll
 	attemptTrace := f.attemptTrace

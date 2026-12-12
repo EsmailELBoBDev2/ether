@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -232,16 +233,46 @@ func (e *warmEntry) revokeExtras() {
 	}
 }
 
+type warmViewerDevice struct {
+	userID   int64
+	clientID string
+}
+
 // admitForegroundWarmLocked orders foreground admission against warm
-// publication. Work on another device is owned by that device.
+// publication. Repeated reads of the same title leave intentional warm-ups
+// for upcoming titles alone. Each device keeps its own warm work.
 func (m *Manager) admitForegroundWarmLocked(id identity) {
 	if id.clientID == "" {
 		return
 	}
+	if m.warmFocus == nil {
+		m.warmFocus = lru.New(lru.Options[warmViewerDevice, core.RatingKey]{MaxEntries: 512})
+	}
+	device := warmViewerDevice{id.userID, id.clientID}
+	previous, known := m.warmFocus.Get(device)
+	m.warmFocus.Add(device, id.key)
 	for owner, e := range m.warm {
-		if owner.userID == id.userID && owner.clientID == id.clientID {
+		if owner.userID == id.userID && owner.clientID == id.clientID &&
+			(owner.key == id.key || !known || previous != id.key) {
 			e.revokeExtras()
 		}
+	}
+}
+
+func (m *Manager) beginWarmPlayProbe(id identity) func() {
+	m.mu.Lock()
+	if m.warmPlayProbes == nil {
+		m.warmPlayProbes = make(map[identity]int)
+	}
+	m.warmPlayProbes[id]++
+	m.admitForegroundWarmLocked(id)
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		if m.warmPlayProbes[id]--; m.warmPlayProbes[id] == 0 {
+			delete(m.warmPlayProbes, id)
+		}
+		m.mu.Unlock()
 	}
 }
 
@@ -442,9 +473,7 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 	previous, _ := core.NextEpisodePreparation(ctx)
 	if previous == 0 {
-		m.mu.Lock()
-		m.admitForegroundWarmLocked(id)
-		m.mu.Unlock()
+		defer m.beginWarmPlayProbe(id)()
 	}
 	if m.hasExactPlayMetadata(ctx, id, user, key, caps) {
 		return nil
@@ -476,13 +505,18 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 			m.removeWarmLocked(id)
 			e = nil
 		}
+		if e == nil && previous == 0 {
+			_, e = m.compatibleWarmLocked(id, m.selectProfile(caps, user, key), caps, now, true)
+		}
 		var inFlight bool
 		var wasSpeculative bool
 		if e != nil {
 			select {
 			case <-e.done:
-				if e.probe == nil || e.probe.info.Estimated || len(e.probe.info.Streams) == 0 {
-					m.removeWarmLocked(id)
+				if !e.hasExactProbe() {
+					if m.warm[id] == e {
+						m.removeWarmLocked(id)
+					}
 					e = nil
 				}
 			default:
@@ -608,15 +642,16 @@ func (m *Manager) hasExactPlayMetadata(ctx context.Context, id identity, user *c
 	if _, _, ok := m.ResumedTracks(ctx, user, key, caps); ok {
 		return true
 	}
-	if _, ok := m.WarmProbeInfo(user, caps, key); ok {
-		m.mu.Lock()
-		if e := m.findWarmEntryLocked(user, caps, key, m.now()); e != nil {
-			e.markPromoted()
-		}
-		m.mu.Unlock()
-		return true
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.findWarmEntryLocked(user, caps, key, m.now())
+	if e == nil || !e.hasExactProbe() {
+		return false
 	}
-	return false
+	if previous, _ := core.NextEpisodePreparation(ctx); previous == 0 {
+		e.markPromoted()
+	}
+	return true
 }
 
 // waitPlayProbe waits for a play-intent warm-up: only until searchDeadline
@@ -740,18 +775,25 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	} else if !playProbe {
 		for fk, f := range m.flights {
 			owner := fk.id
-			if !fk.detail && f.playRequest && owner.userID == id.userID && owner.clientID == id.clientID &&
+			if f.warmForeground && owner.userID == id.userID && owner.clientID == id.clientID &&
+				(owner.key == id.key || !opts.DuringPlayback) {
+				m.mu.Unlock()
+				return false
+			}
+		}
+		for owner := range m.warmPlayProbes {
+			if owner.userID == id.userID && owner.clientID == id.clientID &&
 				(owner.key == id.key || !opts.DuringPlayback) {
 				m.mu.Unlock()
 				return false
 			}
 		}
 		for owner, session := range m.byIdent {
-			if owner.userID != id.userID || owner.clientID != id.clientID {
+			if !session.warmForeground || owner.userID != id.userID || owner.clientID != id.clientID {
 				continue
 			}
 			session.mu.Lock()
-			active := !session.preparedOnly && session.stopAt.IsZero() && session.viewerState != "paused" && session.viewerState != "stopped"
+			active := session.stopAt.IsZero() && session.viewerState != "paused" && session.viewerState != "stopped"
 			session.mu.Unlock()
 			if active && (owner.key == id.key || !opts.DuringPlayback) {
 				m.mu.Unlock()
@@ -1386,7 +1428,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if e.openingAborted() {
 			return
 		}
-		if err := m.deps.Engine.Prefetch(core.WithWarmReadWindow(core.WithReadOrigin(ctx, "playback.prewarm", string(reason)), generation.warmReads), res.Release.ID, res.NZB, warmOffset, prefetchBytes); err != nil {
+		if err := m.deps.Engine.Prefetch(core.WithWarmReadWindow(core.WithReadOrigin(core.WithWarmExtras(ctx), "playback.prewarm", string(reason)), generation.warmReads), res.Release.ID, res.NZB, warmOffset, prefetchBytes); err != nil {
 			if e.isAborted() {
 				return
 			}
@@ -1690,6 +1732,16 @@ func warmAcceptable(e *warmEntry, profile core.QualityProfile, caps core.ClientC
 	return true
 }
 
+// hasExactProbe is called under Manager.mu.
+func (e *warmEntry) hasExactProbe() bool {
+	select {
+	case <-e.done:
+		return e.probe != nil && !e.probe.info.Estimated && len(e.probe.info.Streams) > 0
+	default:
+		return false
+	}
+}
+
 func (m *Manager) findWarmEntryLocked(user *core.User, caps core.ClientCaps, key core.RatingKey, now time.Time) *warmEntry {
 	if caps.ClientID != "" {
 		if surf := m.playbackSurface(string(caps.Protocol)); surf != "" {
@@ -1722,11 +1774,7 @@ func (m *Manager) DiscardWarm(user *core.User, caps core.ClientCaps, key core.Ra
 	}
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 	m.mu.Lock()
-	e := m.warm[id]
-	if e != nil {
-		delete(m.warm, id)
-		e.abort()
-	}
+	m.removeWarmLocked(id)
 	m.mu.Unlock()
 }
 
@@ -1829,6 +1877,27 @@ func warmSelectionMatches(e *warmEntry, profile core.QualityProfile, caps core.C
 		e.caps.HDR10 == caps.HDR10 && e.caps.DolbyVision == caps.DolbyVision
 }
 
+// compatibleWarmLocked finds an opening owned by another device. A previously
+// promoted probe may still provide finished facts with different decoder caps.
+func (m *Manager) compatibleWarmLocked(id identity, profile core.QualityProfile, caps core.ClientCaps, now time.Time, exactSelection bool) (identity, *warmEntry) {
+	var matchID identity
+	var match *warmEntry
+	var matchSelection bool
+	for owner, e := range m.warm {
+		if owner == id || owner.userID != id.userID || owner.key != id.key || owner.surface != id.surface || !now.Before(e.expires) {
+			continue
+		}
+		same := warmSelectionMatches(e, profile, caps)
+		if !same && (exactSelection || !e.playProbe && !e.isPromoted()) {
+			continue
+		}
+		if match == nil || same && !matchSelection || same == matchSelection && e.expires.After(match.expires) {
+			matchID, match, matchSelection = owner, e, same
+		}
+	}
+	return matchID, match
+}
+
 // takeWarmResolution consumes the warm entry for id when its release is
 // acceptable for the Play-time profile and caps (and, for a variant,
 // is the picked release); an unacceptable entry is discarded.
@@ -1850,17 +1919,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		// synthetic native-* device ID. Let Play join a play-intent or
 		// promoted warm flight started by the viewer's metadata re-ask so
 		// file.mkv reuses the same resolution and probe without repeating work.
-		pk := profileKey(profile)
-		for candID, cand := range m.warm {
-			if candID.userID != id.userID || candID.key != id.key || candID.surface != id.surface || !now.Before(cand.expires) ||
-				(!cand.playProbe && !cand.isPromoted() && !warmSelectionMatches(cand, profile, caps)) {
-				continue
-			}
-			if e == nil || (cand.profileKey == pk && e.profileKey != pk) || (cand.profileKey == e.profileKey && cand.expires.After(e.expires)) {
-				warmID = candID
-				e = cand
-			}
-		}
+		warmID, e = m.compatibleWarmLocked(id, profile, caps, now, false)
 	}
 	if e == nil {
 		m.mu.Unlock()
@@ -1972,7 +2031,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	}
 	blocked := e.res != nil && m.releaseBlocked(ctx, e.res.Release.ID)
 	if !warmAcceptable(e, profile, caps, originalLanguage) || blocked {
-		if warmID == id || blocked {
+		if warmID == id {
 			m.removeWarmLocked(warmID)
 		}
 		return nil

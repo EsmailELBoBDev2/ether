@@ -46,6 +46,15 @@ func WithSubtitleReader(ctx context.Context, open SubtitleReaderOpener) context.
 	return context.WithValue(ctx, subtitleReaderKey{}, open)
 }
 
+type subtitlePrefetchReader struct {
+	io.ReaderAt
+	prefetch core.PrefetchReaderAt
+}
+
+func (r subtitlePrefetchReader) ReadMetadataAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	return r.prefetch.ReadAtPrefetchContext(ctx, p, off)
+}
+
 const (
 	// subtitleIndexReaders bounds the block reads in flight for one track.
 	subtitleIndexReaders = 48

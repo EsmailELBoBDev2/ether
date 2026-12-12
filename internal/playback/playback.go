@@ -2558,13 +2558,16 @@ func (m *Manager) SourceReader(id string) (io.ReaderAt, int64, func(), bool) {
 
 // SubtitleInput snapshots the cache identity, FFmpeg URL and indexed reader
 // together, so a source switch cannot cache the new track under the old key.
-func (m *Manager) SubtitleInput(id string) (string, string, context.Context, func() (io.ReaderAt, int64, func(), bool)) {
+func (m *Manager) SubtitleInput(id, revision string) (string, string, context.Context, func() (io.ReaderAt, int64, func(), bool)) {
 	s := m.lookup(id)
 	if s == nil {
 		return "", "", nil, nil
 	}
 	g := s.current()
 	if g == nil || g.src == nil {
+		return "", "", nil, nil
+	}
+	if revision != "" && core.SourceRevision(&core.PlaySession{Key: s.ident.key, Source: g.src}) != revision {
 		return "", "", nil, nil
 	}
 	return g.releaseID(), m.urlFor(g), g.ctx, func() (io.ReaderAt, int64, func(), bool) {

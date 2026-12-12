@@ -2219,6 +2219,22 @@ func (m *Manager) ExtractSubtitle(ctx context.Context, inputURL string, streamIn
 	return err
 }
 
+// ExtractAuthoredSubtitle shares the full-track cache and admission budget
+// with WebVTT extraction, keeping the authored ASS bytes under a separate key.
+func (m *Manager) ExtractAuthoredSubtitle(ctx context.Context, index int, codec string, read func(context.Context) ([]byte, error)) ([]byte, error) {
+	source, _ := ctx.Value(subtitleSourceKey{}).(string)
+	if source == "" {
+		return read(ctx)
+	}
+	return m.subtitles.extract(ctx, subtitleCacheKey(source, codec, index)+"\x00ass", func(ctx context.Context, buf *bytes.Buffer) error {
+		data, err := read(ctx)
+		if err == nil {
+			buf.Write(data)
+		}
+		return err
+	})
+}
+
 // indexedSubtitle reads a text track through the source's Matroska index when
 // the caller attached the source (WithSubtitleReader): a few small reads per
 // subtitle line instead of FFmpeg reading the whole input.
@@ -2239,6 +2255,9 @@ func (m *Manager) indexedSubtitle(ctx context.Context, streamIndex int, codec st
 		return nil, errNoSubtitleIndex
 	}
 	defer release()
+	if prefetch, ok := src.(core.PrefetchReaderAt); ok && core.IsSubtitleRead(ctx) {
+		src = subtitlePrefetchReader{ReaderAt: src, prefetch: prefetch}
+	}
 	started := time.Now()
 	data, err := indexedSubtitleVTT(ctx, src, size, streamIndex, codec)
 	if err != nil {

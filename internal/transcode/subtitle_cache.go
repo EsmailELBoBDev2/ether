@@ -51,11 +51,11 @@ type subtitleEntry struct {
 }
 
 type subtitleCache struct {
-	mu                sync.Mutex
-	m                 map[string]*subtitleEntry
-	lru               list.List // of *subtitleEntry, most recent first
-	bytes             int
-	backgroundRunning int
+	mu             sync.Mutex
+	m              map[string]*subtitleEntry
+	lru            list.List // of *subtitleEntry, most recent first
+	bytes          int
+	backgroundDone chan struct{}
 
 	indexMisses map[string]*list.Element
 	missLRU     list.List
@@ -103,14 +103,20 @@ func (c *subtitleCache) extractArtifact(ctx context.Context, key string, pending
 		// gone); run one of its own.
 		return c.extract(ctx, key, run)
 	}
-	if background && c.backgroundRunning >= 1 {
+	if background && c.backgroundDone != nil {
+		done := c.backgroundDone
 		c.mu.Unlock()
-		return nil, core.ErrNotAvailable
+		select {
+		case <-done:
+			return c.extractArtifact(ctx, key, pending, run)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	e := &subtitleEntry{key: key, done: make(chan struct{})}
 	c.m[key] = e
 	if background {
-		c.backgroundRunning++
+		c.backgroundDone = e.done
 	}
 	c.mu.Unlock()
 
@@ -148,7 +154,7 @@ func (c *subtitleCache) finishExtraction(ctx context.Context, e *subtitleEntry, 
 	c.mu.Lock()
 	e.err = err
 	if background {
-		c.backgroundRunning--
+		c.backgroundDone = nil
 		if lifetime, _ := ctx.Value(subtitleLifetimeKey{}).(context.Context); err != nil && (lifetime == nil || lifetime.Err() == nil) {
 			e.retryAt = time.Now().Add(time.Minute)
 		}

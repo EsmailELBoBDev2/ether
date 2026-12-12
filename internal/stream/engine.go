@@ -294,6 +294,16 @@ type HealthTrace struct {
 	StatResentWon    int           `json:"statResentWon,omitempty"`
 	StatResentWait   time.Duration `json:"statResentWait,omitempty"`
 	RetentionDemoted int           `json:"retentionDemoted,omitempty"`
+	// A staged check (usenet.stagedHealth) answers after its first stage
+	// and checks the rest of the same sample in the background: Stage1 and
+	// Stage1Samples cover what Play waited for, Stage2Samples what was
+	// left for the background. Quick
+	// marks a re-check of a release whose trust expired after a full pass.
+	Stage1        time.Duration `json:"stage1,omitempty"`
+	Stage1Samples int           `json:"stage1Samples,omitempty"`
+	Stage2Samples int           `json:"stage2Samples,omitempty"`
+	Background    bool          `json:"background,omitempty"`
+	Quick         bool          `json:"quick,omitempty"`
 }
 
 // HealthTimings returns timing for the most recent Check call.
@@ -573,6 +583,10 @@ func (e *Engine) openArchiveVolumesSource(rel *release, p *plan, releaseID strin
 // Prefetch warms [offset, offset+length) of the main video into the
 // segment cache at background priority.
 func (e *Engine) Prefetch(ctx context.Context, releaseID string, nzbData []byte, offset, length int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx = core.WithInterruptiblePrefetch(ctx)
 	if err := e.ctx.Err(); err != nil {
 		return ErrClosed
 	}

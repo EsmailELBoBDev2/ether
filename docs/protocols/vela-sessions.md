@@ -188,3 +188,116 @@ its slot and already published segments remain available.
 Jellyfin and Emby clients can request this master with
 `EnableAdaptiveBitrateStreaming=true` on PlaybackInfo or their session's
 `master.m3u8` request.
+
+## Bitmap subtitle windows
+
+Declare `pgs` for Blu-ray bitmap subtitles and `vobsub` or `dvdsub` for DVD
+bitmap subtitles in `client.subtitleFormats`. The canonical delivery formats
+are `pgs` and `vobsub`. Clients without the corresponding declaration retain
+the usual burn-in option. DVB subtitles keep their existing delivery.
+
+A supported track is offered separately from the video with the same source
+track ID, language, forced flag and default flag. For example:
+
+```json
+{
+  "id": "7",
+  "streamIndex": 7,
+  "kind": "subtitle",
+  "codec": "pgs",
+  "language": "eng",
+  "name": "",
+  "forced": true,
+  "default": false,
+  "delivery": {
+    "kind": "external",
+    "format": "pgs",
+    "url": "/sessions/media/s/g/subtitles/7.pgs?source=src-example",
+    "canBurnIn": true
+  }
+}
+```
+
+GET `delivery.url` for the listing. The grant and source revision are part of
+the URL. Keep them intact and replace the listing when the plan reports a new
+source. Reading the listing starts no extraction.
+
+```json
+{
+  "format": "pgs",
+  "trackId": "7",
+  "language": "eng",
+  "forced": true,
+  "default": false,
+  "width": 1920,
+  "height": 1080,
+  "canvasSource": "subtitle",
+  "windowDurationMs": 30000,
+  "durationMs": 6458000,
+  "windowCount": 216,
+  "windowUrlTemplate": "/sessions/media/s/g/subtitles/7.pgs?source=src-example&window={window}",
+  "extension": "sup",
+  "contentType": "application/octet-stream",
+  "timestampOffsetMs": 0
+}
+```
+
+`width` and `height` describe the subtitle composition when the probe or
+a bounded index lookup supplies that information. `canvasSource: "video"` identifies the provisional source
+video dimensions. Each PGS composition includes the authored dimensions and
+takes precedence when it arrives. VobSub uses a subtitle-only Matroska
+(`.mks`, `video/x-matroska`) so DVD packets and the authored palette travel
+together in one response.
+
+Replace `{window}` with `floor(titlePositionMs / windowDurationMs)`. Window
+`n` covers `[n × windowDurationMs, (n+1) × windowDurationMs)`, clamped at the
+end of a known title. A zero window count means the duration is unknown.
+For an HLS player, add `path.timelineOriginSeconds` to the player's
+playlist-relative clock before choosing the window. FFmpeg uses
+`-copyts -start_at_zero`, preserving the normalized source clock across seeks.
+PGS uses a wrapping unsigned 90 kHz clock. Add `timestampOffsetMs` to bitmap
+timestamps expressed in milliseconds to get title time. That offset is zero
+for a single title and negative for a title that starts later in a combined
+file. Never add the HLS origin to bitmap timestamps.
+
+A response may contain preroll needed to reconstruct a display set at the
+window start. Decode it in timestamp order and render the composition active
+at the current position. A response with `Link: <...>; rel=prev` refers to
+earlier decoder state that can still affect the requested window. On a random
+seek without cached decoder state, follow those links until one ends, then
+replay the results oldest to newest. A link may refer to a negative index for
+preroll before a title in a combined file. Deduplicate overlapping packets by
+timestamp and bytes. A `rel=next` link points to the next window, which can
+contain the clear for a display set active at the end of this window. Keep the
+active composition until a clear, a replacement, or the end of the title. A
+JSON empty response advances the window without clearing an active cue.
+Clients can request the next one or two windows ahead of playback. Ether
+extracts only requested windows.
+
+| HTTP | Content type | Body |
+| --- | --- | --- |
+| 200 | Listed binary type | SUP or MKS bytes |
+| 200 | `application/json` | `{"status":"empty","window":12}` |
+| 202 | `application/json` | `{"status":"pending","window":12}`, with `Retry-After: 1` |
+| 502 | `application/json` | `{"status":"error","code":"subtitle_window_unavailable","window":12,"message":"This subtitle window could not be loaded."}` |
+
+The first request may wait for extraction. Concurrent requests for the same
+window and requests made while extraction capacity is occupied get the retry
+hint. The window error applies to that request. Invalid indices return 400 and
+old or unauthorized grants return 404.
+
+When `canBurnIn` is present and true, the client can explicitly request the
+existing fallback:
+
+```json
+{"kind":"tracks","subtitleTrackId":"7","burnImageSubtitles":true}
+```
+
+The plan then describes the selected track as `kind: "burn-in"`. A burn-in
+delivery with `canRenderExternally: true` can return to window delivery by
+reselecting the same track with `burnImageSubtitles: false` or by omitting the
+field. Include the current command generation fields as usual. A bitmap-only
+selection on a path already playing without burned subtitles changes the
+selected track and seek generation without restarting video.
+
+[Bitmap subtitle OpenAPI](vela-bitmap-subtitles.openapi.yaml)

@@ -307,7 +307,12 @@ func writeTimedFixtureFile(t *testing.T, root, rel string, data []byte, mtime ti
 	if err := os.Chtimes(full, mtime, mtime); err != nil {
 		t.Fatal(err)
 	}
-	return full
+	// Scan probes use the resolved filesystem path (including macOS /var aliases).
+	resolved, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
 }
 
 func makeTinyMP4Bytes(t *testing.T, ffmpegPath string) []byte {

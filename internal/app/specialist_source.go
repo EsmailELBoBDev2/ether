@@ -29,6 +29,7 @@ func (a *App) buildSourceRole(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	a.safety.SetCatalogPolicy(a.catalog.VisibleForViewer, a.catalog.DiscoveryVisibleForViewer)
+	a.safety.SetOwnerTags(a.catalog)
 	a.users, err = auth.New(ctx, a.db, auth.Options{Logger: a.log.With("component", "auth")})
 	if err != nil {
 		return err
@@ -85,6 +86,7 @@ func (a *App) buildSourceRole(ctx context.Context, cfg config.Config) error {
 		CheckResolution:        a.checkReleaseResolution,
 		AddonSecrets:           a.deliveryProtectedAddonData,
 		Resolver:               a.resolver,
+		OnChaptersProbed:       a.resolver.RecordChapterProbe,
 		Engine:                 playbackEngine(a),
 		Transcoder:             tc,
 		Catalog:                a.catalog,

@@ -24,6 +24,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/resolver"
+	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/stremio"
 )
 
@@ -35,20 +36,30 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	deps := builtin.Deps{
 		BlockBadRelease: a.blockBadRelease,
 		Problems:        a.problemsService(),
-		Status:          &appStatusService{a: a, startedAt: startedAt},
-		Playback:        a.state,
-		Resolver:        &appResolverService{a: a},
-		Logs:            &appLogService{a: a},
-		Catalog:         a.catalog,
-		Collections:     a.collections,
-		Sources:         &appSourceService{a: a},
-		Plugins:         &appPluginService{a: a},
-		Approvals:       &appApprovalReader{a: a},
-		Profiles:        &appProfileService{a: a},
-		QualityRules:    &appQualityRulesService{a: a},
-		Frontends:       &appFrontendService{a: a},
-		Server:          &appServerService{a: a},
-		Flows:           &appFlowsService{a: a},
+		SetViewerTags: func(ctx context.Context, id int64, tags safety.ViewerTags) (safety.Policy, error) {
+			viewer, err := a.users.User(ctx, id)
+			if err != nil {
+				return safety.Policy{}, err
+			}
+			if viewer == nil {
+				return safety.Policy{}, core.ErrNotFound
+			}
+			return a.safety.SetViewerTags(ctx, id, tags)
+		},
+		Status:       &appStatusService{a: a, startedAt: startedAt},
+		Playback:     a.state,
+		Resolver:     &appResolverService{a: a},
+		Logs:         &appLogService{a: a},
+		Catalog:      a.catalog,
+		Collections:  a.collections,
+		Sources:      &appSourceService{a: a},
+		Plugins:      &appPluginService{a: a},
+		Approvals:    &appApprovalReader{a: a},
+		Profiles:     &appProfileService{a: a},
+		QualityRules: &appQualityRulesService{a: a},
+		Frontends:    &appFrontendService{a: a},
+		Server:       &appServerService{a: a},
+		Flows:        &appFlowsService{a: a},
 		OwnerUser: func(ctx context.Context) (*core.User, error) {
 			if a.users == nil {
 				return nil, errors.New("no owner")
@@ -56,6 +67,18 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 			return a.users.Owner(ctx)
 		},
 		Routes: a.consoleRoutes,
+		UsenetStagedHealth: func() (bool, string) {
+			return a.cfg.Read().Usenet.StagedHealth, a.cfg.EnvironmentLock("usenet.stagedHealth")
+		},
+		SetUsenetStagedHealth: func(enabled bool) error {
+			if a.cfg.EnvironmentLock("usenet.stagedHealth") != "" {
+				return tools.Userf("This setting is managed by the environment")
+			}
+			return a.saveValidated(func(c *config.Config) error {
+				c.Usenet.StagedHealth = enabled
+				return nil
+			})
+		},
 	}
 	if a.registrar != nil && a.cfg.Read().Server.NodeRoles.Has(config.RoleServer) {
 		deps.CheckPlexRemote = func(ctx context.Context) (map[string]any, error) {
@@ -78,6 +101,7 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	}
 	built := append(builtin.All(deps), a.arrTools()...)
 	built = append(built, a.directoryTools()...)
+	built = append(built, a.viewerContactTools()...)
 	if err := c.Register(built...); err != nil {
 		return err
 	}
@@ -93,6 +117,12 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 // literal extend.T("...") calls so web/scripts/i18n.mjs extracts every title.
 func builtinToolLabel(name, fallback string) extend.Text {
 	switch name {
+	case "usenet_staged_health":
+		return extend.T("Start playback before the Usenet check finishes")
+	case "viewer_contact_get":
+		return extend.T("View viewer contact info")
+	case "viewer_contact_set":
+		return extend.T("Edit viewer contact info")
 	case "viewer_directory_find":
 		return extend.T("Find a directory account")
 	case "viewer_directory_link":

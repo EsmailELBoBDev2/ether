@@ -40,7 +40,13 @@ function when(at: string, withDate: boolean): string {
 }
 
 /** Merged occurrences, events and Ether's own actions, oldest first; saved log lines fold under each step. */
-export function ProblemTimeline({ entries }: { entries: TimelineEntry[] }) {
+export function ProblemTimeline({
+  entries,
+  serverError,
+}: {
+  entries: TimelineEntry[];
+  serverError: boolean;
+}) {
   const ordered = [...entries].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   if (!ordered.length) {
     return <p className="text-sm text-fg-muted">{t("Nothing recorded yet.")}</p>;
@@ -51,13 +57,28 @@ export function ProblemTimeline({ entries }: { entries: TimelineEntry[] }) {
         const prev = ordered[index - 1];
         const newDay =
           !prev || new Date(prev.at).toDateString() !== new Date(entry.at).toDateString();
-        return <TimelineStep key={`${entry.at}-${index}`} entry={entry} withDate={newDay} />;
+        return (
+          <TimelineStep
+            key={`${entry.at}-${index}`}
+            entry={entry}
+            withDate={newDay}
+            serverError={serverError}
+          />
+        );
       })}
     </ol>
   );
 }
 
-function TimelineStep({ entry, withDate }: { entry: TimelineEntry; withDate: boolean }) {
+function TimelineStep({
+  entry,
+  withDate,
+  serverError,
+}: {
+  entry: TimelineEntry;
+  withDate: boolean;
+  serverError: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const { Icon, tone } = KIND_ICON[entry.kind] ?? KIND_ICON.event;
   const logs = entry.logs ?? [];
@@ -87,7 +108,11 @@ function TimelineStep({ entry, withDate }: { entry: TimelineEntry; withDate: boo
         <time className="block font-mono text-xs tabular-nums text-fg-subtle" dateTime={entry.at}>
           {when(entry.at, withDate)}
         </time>
-        <p className="text-pretty text-fg">{message}</p>
+        <p className="text-pretty text-fg">
+          {serverError && entry.kind === "occurrence"
+            ? t("Ether logged this error again")
+            : message}
+        </p>
         {playId ? (
           <Link
             to={`/activity/history?play=${encodeURIComponent(playId)}`}

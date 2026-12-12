@@ -900,7 +900,13 @@ func (t *BindingTable[R]) Put(e *Binding[R]) {
 		if old.UserID != e.UserID || old.ClientID != e.ClientID {
 			return
 		}
-		e.StreamToken = old.StreamToken
+		// A client may reuse a public ID for another item. Capabilities from
+		// the earlier playlist must not authorize the new item's stream.
+		if old.Key == 0 || e.Key == 0 || old.Key == e.Key {
+			e.StreamToken = old.StreamToken
+		} else {
+			e.StreamToken = ""
+		}
 		e.LocalOnly = e.LocalOnly || old.LocalOnly
 	}
 	if e.LocalOnly {
@@ -1190,6 +1196,11 @@ type SegmentedEncoder interface {
 	StartSegmentedHLS(ctx context.Context, viewer *core.User, playID, id string, req core.HLSRequest) (core.HLSSession, error)
 	SegmentedHLSSession(id string) (core.HLSSession, bool)
 	StopSegmentedHLS(id string) bool
+}
+
+// MediaOwnerLiveness reports whether the playback binding still owns an output.
+type MediaOwnerLiveness interface {
+	MediaOwnerAlive() bool
 }
 
 // EncoderRetirer begins retirement of a specific output instance. A successful

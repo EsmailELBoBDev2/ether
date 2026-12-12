@@ -60,8 +60,10 @@ func (a *ArrSyncSettings) normalize() error {
 	if (a.ArrPath == "") != (a.EtherPath == "") || (a.EtherPath != "" && !filepath.IsAbs(a.EtherPath)) {
 		return errors.New("Enter both path mapping folders and use an absolute Ether path")
 	}
+	a.ArrMountPath = strings.TrimSpace(a.ArrMountPath)
+	a.EtherMountPath = strings.TrimSpace(a.EtherMountPath)
 	if (a.ArrMountPath == "") != (a.EtherMountPath == "") ||
-		(a.EtherMountPath != "" && (a.EtherPath == "" || !filepath.IsAbs(a.EtherMountPath))) {
+		(a.EtherMountPath != "" && !filepath.IsAbs(a.EtherMountPath)) {
 		return errors.New("Enter both mount mapping folders, with an absolute Ether mount path")
 	}
 	if a.Monitor != "" && !slices.Contains([]string{"all", "future", "missing", "existing", "firstSeason", "latestSeason", "none"}, a.Monitor) {

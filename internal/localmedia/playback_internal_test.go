@@ -19,7 +19,7 @@ func TestMultiFileSourceReadFailureClassification(t *testing.T) {
 		t.Fatal(err)
 	}
 	fires := 0
-	src, err := openMultiFileSource([]string{p}, "part.mkv", "rel", func() { fires++ })
+	src, err := openMultiFileSource([]string{p}, "part.mkv", "rel", func() { fires++ }, os.Open)
 	if err != nil {
 		t.Fatal(err)
 	}

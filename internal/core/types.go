@@ -623,6 +623,20 @@ type User struct {
 
 // ClientCaps is what a Plex client can play, derived from X-Plex-* headers,
 // the client profile and its declared limits.
+// SupportsImageSubtitleWindow checks the Vela client's bitmap declaration.
+func (c ClientCaps) SupportsImageSubtitleWindow(track StreamInfo) bool {
+	format := ImageSubtitleWindowFormat(track.Codec)
+	if c.Protocol != "vela" || track.External || format == "" || c.Profiles == nil {
+		return false
+	}
+	for _, p := range c.Profiles.Subtitles {
+		if strings.EqualFold(p.Method, "external") && ImageSubtitleWindowFormat(p.Format) == format {
+			return true
+		}
+	}
+	return false
+}
+
 type ClientCaps struct {
 	// StaticRead scopes a MediaBrowser file fallback to its own playback slot.
 	StaticRead         bool `json:"-"`
@@ -648,6 +662,8 @@ type ClientCaps struct {
 	BestEffortLiveStart bool `json:"bestEffortLiveStart,omitempty"`
 	// NativeBrowserLiveHLS requires the browser's minimum startup window.
 	NativeBrowserLiveHLS bool `json:"-"`
+	// DeferLivePlaylist permits a cold virtual tune to finish admission before media is published.
+	DeferLivePlaylist bool `json:"-"`
 	// ProbeLiveWithoutCodecs requires codec analysis even without declared codecs.
 	ProbeLiveWithoutCodecs bool `json:"probeLiveWithoutCodecs,omitempty"`
 	// ProbeLiveInput requests source facts before live delivery selection.

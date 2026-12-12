@@ -33,6 +33,8 @@ func MarshalBIF(frames []BIFFrame) ([]byte, error) { return transcode.MarshalBIF
 
 func ParseSegmentName(name string) (int, bool) { return transcode.ParseSegmentName(name) }
 
+func ImageSubtitleWindowFormat(codec string) string { return core.ImageSubtitleWindowFormat(codec) }
+
 func IsImageSubtitle(codec string) bool { return transcode.IsImageSubtitle(codec) }
 
 func IsTextSubtitle(codec string) bool { return transcode.IsTextSubtitle(codec) }

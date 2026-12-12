@@ -140,10 +140,11 @@ type AffectedDetail struct {
 
 // LogLine is one saved log record.
 type LogLine struct {
-	At    time.Time         `json:"at"`
-	Level string            `json:"level"`
-	Msg   string            `json:"msg"`
-	Attrs map[string]string `json:"attrs"`
+	At       time.Time         `json:"at"`
+	Level    string            `json:"level"`
+	Msg      string            `json:"msg"`
+	Attrs    map[string]string `json:"attrs"`
+	Category string            `json:"-"`
 }
 
 // TimelineEntry is one step in a problem's history.

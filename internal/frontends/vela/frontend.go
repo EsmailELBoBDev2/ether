@@ -971,14 +971,31 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	entry := &replay{digest: digest, done: make(chan struct{})}
 	entries[key] = entry
 	i.replayMu.Unlock()
-	detached := strings.HasPrefix(r.URL.Path, "/vela/v0/auth/")
-	if detached {
-		// Sign-in, refresh and pairing are short identity mutations. Finish
-		// them even if the caller gives up, so the retry with the same key
-		// replays the committed tokens rather than finding a half-done claim.
+	var mutationBound time.Duration
+	switch {
+	case authRoute:
+		// Finish short identity mutations after a transport disconnect.
+		mutationBound = authMutationBound
+	case r.Pattern == "POST /vela/v0/playback":
+		var target struct {
+			ChannelID string
+			catchUpTarget
+		}
+		if json.Unmarshal(raw, &target) == nil && target.ChannelID != "" && !target.catchUpTarget.specified() {
+			// A disconnect between tune and stream projection would release the
+			// claim and let the same Play tune again. Finish the receipt so a
+			// reconnect with the same key gets the original session.
+			mutationBound = livePlaybackMutationBound
+		}
+	}
+	if mutationBound > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), authMutationBound)
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), mutationBound)
 		defer cancel()
+		if i.ctx != nil {
+			stop := context.AfterFunc(i.ctx, cancel)
+			defer stop()
+		}
 	}
 	r = r.WithContext(ctx)
 	out := httptest.NewRecorder()
@@ -1068,6 +1085,10 @@ func (i *instance) serveDurableMutation(out *httptest.ResponseRecorder, r *http.
 // authMutationBound caps an auth mutation that runs on after its caller
 // disconnected. Well under replayLease.
 const authMutationBound = 15 * time.Second
+
+// Allow for guide preparation, encoder admission and playback projection while
+// leaving time to save the response before another node can take the claim.
+const livePlaybackMutationBound = 30 * time.Second
 
 // releasable reports a response that is not an outcome worth replaying, so
 // the key is freed for the retry instead of pinned to it:

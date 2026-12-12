@@ -1267,7 +1267,7 @@ func (m *Manager) bindAdapterViewer(ctx context.Context, pluginID string, req *R
 			}
 		}
 	}
-	if req == nil || !isFrontendAdapterPath(req.Path) || req.Headers == nil {
+	if req == nil || !isFrontendAdapterPath(req.Path) || req.Headers == nil || isFrontendPublic(ctx) {
 		return ctx, func() {}
 	}
 	pairing := frontendPairingFromContext(ctx)

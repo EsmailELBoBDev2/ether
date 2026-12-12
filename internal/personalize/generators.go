@@ -1498,7 +1498,7 @@ func (b *builder) genTop10Today() []*candRow {
 			reason = "Popular with viewers here"
 		case trend == 0:
 			reason = "One of the most popular titles right now"
-		case bz.trakt:
+		case bz != nil && bz.trakt:
 			reason = bz.reason(t.Key)
 		}
 		return 0.45*trend + 0.25*popularity(t) + 0.15*quality(t) + 0.1*h, reason

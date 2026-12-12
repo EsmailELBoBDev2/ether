@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -52,18 +53,67 @@ func normalizeTags(tags []string) ([]string, error) {
 }
 
 func ownerTagPredicate(tags []string) (string, []any) {
+	return ownerTagMatch(tags, "t.key", "t.show_key")
+}
+
+func ownerTagMatch(tags []string, keys ...string) (string, []any) {
 	condition := ""
-	args := make([]any, 0, 2*len(tags))
+	args := make([]any, 0, len(keys)*len(tags))
 	if len(tags) > 0 {
 		condition = " AND ot.tag IN (" + placeholders(len(tags)) + ")"
-		for range 2 {
-			for _, tag := range tags {
-				args = append(args, tag)
-			}
+	}
+	var predicates []string
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		predicates = append(predicates, "EXISTS (SELECT 1 FROM catalog_owner_tags ot WHERE ot.key="+key+condition+")")
+		for _, tag := range tags {
+			args = append(args, strings.ToLower(strings.TrimSpace(tag)))
 		}
 	}
-	return "(EXISTS (SELECT 1 FROM catalog_owner_tags ot WHERE ot.key=t.key" + condition +
-		") OR EXISTS (SELECT 1 FROM catalog_owner_tags ot WHERE ot.key=t.show_key" + condition + "))", args
+	return "(" + strings.Join(predicates, " OR ") + ")", args
+}
+
+func safetyTagConds(f core.Filter, keys ...string) ([]string, []any) {
+	var conds []string
+	var args []any
+	for _, part := range []struct {
+		tags []string
+		deny bool
+	}{{f.RequireViewerTags, false}, {f.ExcludeTags, true}} {
+		if len(part.tags) == 0 {
+			continue
+		}
+		pred, bind := ownerTagMatch(part.tags, keys...)
+		if part.deny {
+			pred = "NOT " + pred
+		}
+		conds = append(conds, pred)
+		args = append(args, bind...)
+	}
+	return conds, args
+}
+
+// OwnerTagsOf reads only the requested keys using the owner-tag primary key.
+// Reading committed tags directly also covers rematches and cluster writes.
+func (c *Catalog) OwnerTagsOf(key, showKey core.RatingKey) ([]string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	rows, err := c.db.QueryContext(ctx, `SELECT tag FROM catalog_owner_tags WHERE key IN (?,?)`, int64(key), int64(showKey))
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+	var tags []string
+	for rows.Next() {
+		var tag string
+		if err := rows.Scan(&tag); err != nil {
+			return nil, false
+		}
+		tags = append(tags, tag)
+	}
+	return tags, rows.Err() == nil
 }
 
 // OwnerTagCount is one owner tag and how many titles carry it.

@@ -663,25 +663,52 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		return playRequest{}, fmt.Errorf("malformed client profile directives")
 	}
 	q := r.URL.Query()
-	key := keyFromPath(q.Get("path"))
-	if key == 0 {
-		key = keyFromPath(q.Get("key"))
-	}
-	if key == 0 {
-		key = keyFromPath(q.Get("ratingKey"))
-	}
 	// A stable Part or Media ID identifies the choice even when a client
 	// also sends the item's rating key and a position from an older menu.
+	var key frontend.RatingKey
 	var partReleaseID string
 	var requestedPart int64
 	var choiceIDs []int64
-	for _, raw := range []string{q.Get("path"), q.Get("key")} {
-		if id, ok := partIDFromPath(raw); ok {
-			choiceIDs = append(choiceIDs, id)
+	var collection string
+	var pathMediaIndex int
+	var pathHasMediaIndex bool
+	for _, raw := range []string{q.Get("path"), q.Get("key"), q.Get("ratingKey")} {
+		if target, err := url.Parse(raw); err == nil {
+			partID, hasPart := partIDFromPath(target.Path)
+			if hasPart {
+				choiceIDs = append(choiceIDs, partID)
+			}
+			pathQuery := target.Query()
+			collection = cmp.Or(collection, pathQuery.Get("collection"))
+			if n, err := strconv.Atoi(pathQuery.Get("mediaIndex")); err == nil && n >= 0 {
+				pathHasMediaIndex = true
+				if pathMediaIndex == 0 {
+					pathMediaIndex = n
+				}
+			}
+			for _, name := range []string{"partID", "mediaID"} {
+				if id, err := strconv.ParseInt(pathQuery.Get(name), 10, 64); err == nil && id > 0 {
+					choiceIDs = append(choiceIDs, id)
+				}
+			}
+			if hasPart {
+				continue
+			}
+		}
+		if k := keyFromPath(raw); k != 0 {
+			// Detail routes also accept an issued variant ID in the
+			// metadata path. Keep its selector when opening playback.
+			if _, rel, found := s.partTitle(int64(k)); found && rel != "" {
+				choiceIDs = append(choiceIDs, int64(k))
+			} else if key == 0 {
+				key = k
+			}
 		}
 	}
-	if id, err := strconv.ParseInt(q.Get("mediaID"), 10, 64); err == nil && id > 0 {
-		choiceIDs = append(choiceIDs, id)
+	for _, name := range []string{"partID", "mediaID"} {
+		if id, err := strconv.ParseInt(q.Get(name), 10, 64); err == nil && id > 0 {
+			choiceIDs = append(choiceIDs, id)
+		}
 	}
 	for _, id := range choiceIDs {
 		k, rel, found := s.partTitle(id)
@@ -694,8 +721,13 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		if key != 0 && key != k {
 			return playRequest{}, fmt.Errorf("part does not belong to requested item")
 		}
-		key, requestedPart, partReleaseID = k, id, rel
-		break
+		key = k
+		if requestedPart == 0 || rel != "" {
+			requestedPart, partReleaseID = id, rel
+		}
+		if partReleaseID != "" {
+			break
+		}
 	}
 	if key == 0 || !isPlayableKey(key) {
 		return playRequest{}, fmt.Errorf("no playable item in request")
@@ -748,7 +780,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			caps.UploadBudgetCapKbps = limit
 		}
 	}
-	p := playRequest{client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID, requestedPart: requestedPart}
+	p := playRequest{client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, collection: collection, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID, requestedPart: requestedPart}
 	// Plex for Roku sends hasMDE=1 on /decision only. A start that omits the
 	// parameter continues that decision in the same mode; otherwise it no
 	// longer matches the stored decision and re-plans with the legacy profile.
@@ -759,25 +791,25 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	if hasEntry && !q.Has("autoAdjustQuality") {
 		p.autoAdjustQuality = entry.requested.autoAdjustQuality
 	}
-	for _, raw := range []string{q.Get("path"), q.Get("key")} {
-		if u, err := url.Parse(raw); err == nil {
-			if c := u.Query().Get("collection"); c != "" {
-				p.collection = c
-				break
-			}
-		}
-	}
 	// "Play Version" selection: position in the rendered Media list.
+	// A wrapped item path can carry the version index even when the outer
+	// request uses index zero.
 	// partIndex is always 0 (one Part per Media) and ignored.
+	p.mediaIndex = pathMediaIndex
 	if n, err := strconv.Atoi(q.Get("mediaIndex")); err == nil && n > 0 {
 		p.mediaIndex = n
 	}
+	hasMediaIndex := q.Has("mediaIndex") || pathHasMediaIndex
 	// The native player can omit the Part or Media ID at start. Keep
-	// the stable choice from its own decision when the position agrees.
-	if hasEntry && entry.id == sessionID && p.requestedPart == 0 &&
-		(!q.Has("mediaIndex") || p.mediaIndex == entry.requested.mediaIndex) {
-		p.requestedPart = entry.requested.requestedPart
-		p.partReleaseID = entry.requested.partReleaseID
+	// the version from its own decision when the position agrees or is omitted.
+	if hasEntry && entry.id == sessionID && p.requestedPart == 0 {
+		if !hasMediaIndex {
+			p.mediaIndex = entry.requested.mediaIndex
+		}
+		if p.mediaIndex == entry.requested.mediaIndex {
+			p.requestedPart = entry.requested.requestedPart
+			p.partReleaseID = entry.requested.partReleaseID
+		}
 	}
 	tt := chi.URLParam(r, "ttype")
 	if p.protocol == "" {
@@ -969,7 +1001,25 @@ func (s *Server) resumeStartHint(ctx context.Context, pr *Request, p playRequest
 	return 0
 }
 
+// declaredQualityCap is the ceiling the client itself declared on this request
+// (videoResolution or a non-default maxVideoBitrate), read from the untrimmed
+// caps: sourceSelectionCaps zeroes the bitrate for Mobile clients. Permanent
+// hardware decoder limits and direct-play transcode hints are not per-request
+// quality caps.
+func (p *playRequest) declaredQualityCap() frontend.ClientQualityCap {
+	var c frontend.ClientQualityCap
+	if !p.opts.DirectPlay && p.opts.MaxHeight > 0 {
+		c.Height = p.opts.MaxHeight
+	}
+	if (!p.opts.DirectPlay || p.ownerBitrateCap) && !p.caps.DefaultRemoteBitrate && p.caps.MaxBitrateKbps > 0 {
+		c.BitrateKbps = p.caps.MaxBitrateKbps
+	}
+	return c
+}
+
+// sourceDecisionContext is also where the declared ceiling joins the context.
 func (p *playRequest) sourceDecisionContext(ctx context.Context) context.Context {
+	ctx = frontend.WithClientQualityCap(ctx, p.declaredQualityCap())
 	if p.audioSel >= 0 || p.audioStream != nil || p.subSel >= 0 || p.subStream != nil {
 		return ctx
 	}
@@ -991,6 +1041,12 @@ func (p *playRequest) sourceSelectionCaps() frontend.ClientCaps {
 	// Mobile quality presets shape delivery from the preferred source within
 	// its device ceiling. Keep owner bitrate policy and copy-only playback.
 	if clientcaps.Mobile(caps) {
+		// Only an explicitly declared height cap prefers a copy at that height;
+		// a bitrate default alone never does.
+		if p.opts.MaxHeight >= 720 && !p.opts.DirectPlay && !p.opts.DirectStream && p.caps.ExplicitMaxHeight {
+			caps.PreferredSourceHeight = p.opts.MaxHeight
+			caps.ExplicitMaxHeight = true
+		}
 		if caps.NoVideoTranscode && p.caps.MaxHeight > 0 && (caps.MaxHeight == 0 || p.caps.MaxHeight < caps.MaxHeight) {
 			caps.MaxHeight = p.caps.MaxHeight
 		}
@@ -1740,9 +1796,29 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 		endpoint = "start"
 	}
 	sourceCtx, caps := p.sourceDecisionContext(ctx), p.sourceSelectionCaps()
+	// A mobile client that lowers its cap mid-stream (offset > 0) keeps the
+	// copy it was playing (warm, live or just stopped) and only transcodes it
+	// down; the declared-height preference applies to a new play only. If
+	// that copy can no longer open, the preference applies again.
+	fullCaps := caps
+	mid := false
+	if release == "" {
+		if prev := s.midStreamKeep(pr, &p, caps); prev != "" {
+			release, exact, mid = prev, true, true
+			caps.PreferredSourceHeight = 0
+			if p.sourceLimits != nil {
+				caps.ExplicitMaxHeight = p.sourceLimits.ExplicitMaxHeight
+			}
+		}
+	}
 	source, err := pw.PrepareWithin(sourceCtx, decisionSourceWait, pr.User, p.key, caps, release, exact)
-	if exact && ctx.Err() == nil && versionSourceUnavailable(err) {
-		source, err = pw.PrepareWithin(sourceCtx, decisionSourceWait, pr.User, p.key, caps, "", false)
+	// The mid-stream reopen of the previous copy falls back on any error but
+	// the caller's own cancellation or deadline.
+	if exact && ctx.Err() == nil && err != nil && (mid || versionSourceUnavailable(err)) {
+		if mid {
+			s.log.Info("plex mid-stream cap: previous release failed, applying the declared height", "key", p.key, "release", release, "err", err)
+		}
+		source, err = pw.PrepareWithin(sourceCtx, decisionSourceWait, pr.User, p.key, fullCaps, "", false)
 	}
 	if err != nil {
 		s.reportPlaybackFailure(ctx, pr, &p, t, err)
@@ -2821,8 +2897,8 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 	if s.forwardPlexMedia(w, r, id) {
 		return
 	}
-	hs, ok := s.plexHLSSession(id)
-	if !ok || hs == nil {
+	hs, entry := s.plexMediaSession(r, id)
+	if hs == nil {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
@@ -2868,7 +2944,7 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 					writeHTTPError(w, http.StatusNotFound)
 					return
 				}
-				w, finish := s.trackTranscodeResponse(w, r, id)
+				w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), entry.playID)
 				defer finish()
 				cw := s.newCountWriter(w, r)
 				ls.ServeRungSegment(cw, r, rungID, n)
@@ -2886,19 +2962,11 @@ func (s *Server) handleTranscodeSession(w http.ResponseWriter, r *http.Request) 
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	w, finish := s.trackTranscodeResponse(w, r, id)
+	w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), entry.playID)
 	defer finish()
 	cw := s.newCountWriter(w, r)
 	hs.ServeSegment(cw, r, n)
 	cw.finish()
-}
-
-// trackTranscodeResponse links the public encoder ID to its source play.
-func (s *Server) trackTranscodeResponse(w http.ResponseWriter, r *http.Request, id string) (http.ResponseWriter, func()) {
-	if entry, ok := s.transcodes.get(id); ok {
-		return frontend.TrackEncodedResponse(w, r, s.playback(), entry.playID)
-	}
-	return w, func() {}
 }
 
 // segmentNumber extracts the segment index from names like "00012.ts",
@@ -3878,9 +3946,17 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	pluginMusic := s.isPluginMusicTitle(ctx, key, title)
+	fromStart := rangeFromStart(r)
 	ctx, cancel := context.WithTimeout(ctx, playbackAdmissionTimeout)
 	defer cancel()
-	if s.isExpKindKey(key) && !s.plexSources().Part(pr.User.ID, pr.ClientID, key, releaseID).Matches {
+	preRelease := releaseID
+	if releaseID != "" && partKeepsAdmittedRelease(download, pluginMusic) && !isReleaseChoice(releaseID) {
+		if admitted, ok := s.playIDs.admittedPartRelease(s.playIdentityFor(pr, key), id); ok {
+			preRelease = admitted
+		}
+	}
+	if s.isExpKindKey(key) && !s.plexSources().Part(pr.User.ID, pr.ClientID, key, preRelease).Matches {
 		prepared, err := s.sessionRuntime().AwaitKindSource(frontend.WithSearchClient(ctx, pr.ClientID), pr.User, key)
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return
@@ -3919,11 +3995,13 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		offer, _ := s.issuedVersion(ik, releaseID)
 		partRelease = frontend.ExactVersionRelease(releaseID, offer)
 	}
-	// A decision can admit a replacement for this Part. Keep subsequent
-	// reads on that same source, including range requests.
-	if releaseID != "" && !download && !isReleaseChoice(releaseID) {
+	// A decision or byte-0 read can admit a replacement for this Part. Keep
+	// subsequent reads on that same source, including range requests.
+	admittedRelease := ""
+	if releaseID != "" && partKeepsAdmittedRelease(download, pluginMusic) && !isReleaseChoice(releaseID) {
 		if admitted, ok := s.playIDs.admittedPartRelease(ik, id); ok {
 			partRelease = admitted
+			admittedRelease = admitted
 		}
 	}
 	source := s.plexSources().Part(pr.User.ID, pr.ClientID, key, partRelease)
@@ -4000,7 +4078,13 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		}
 		s.observeClientAdmission(pr, caps)
 		// A restart after a track change keeps the release being watched.
-		ps, err = s.prepareIssuedVersion(ctx, pr, key, caps, releaseID, !download)
+		partSelector := releaseID
+		if admittedRelease != "" {
+			partSelector = admittedRelease
+		}
+		partCtx := context.WithValue(ctx, partDownloadCtxKey{}, download)
+		partCtx = withPluginMusicFallback(partCtx, pluginMusic && fromStart)
+		ps, err = s.prepareIssuedVersion(partCtx, pr, key, caps, partSelector, partAllowsFallback(download, pluginMusic, fromStart))
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return
 		}
@@ -4064,6 +4148,12 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 				s.writeErr(w, r, err)
 				return
 			}
+		}
+	} else if !anonymousContinuation && r.Method != http.MethodHead && download && pluginMusic && releaseID != "" && !isReleaseChoice(releaseID) {
+		// Record the admitted release on the download=1 path for plugin music
+		// so every later range request stays bound to the first request's file.
+		if ps.Resolution != nil && ps.Resolution.Release.ID != "" {
+			s.playIDs.admit(s.playIdentityFor(pr, key), id, ps.ID, ps.Resolution.Release.ID, !ok, s.now())
 		}
 	}
 	cancel()

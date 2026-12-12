@@ -74,6 +74,7 @@ type generation struct {
 	// the generation instead of holding its source open.
 	indexReady chan struct{}
 	indexOnce  sync.Once
+	fills      sync.WaitGroup
 	ctx        context.Context
 	cancel     context.CancelFunc
 
@@ -93,6 +94,7 @@ type generation struct {
 	needIndex      bool
 	needTrailer    bool
 	needTrackProbe bool
+	warmTrackProbe context.Context
 	refs           int
 	retired        bool
 	closed         bool
@@ -268,14 +270,15 @@ type session struct {
 	viewerPosition        time.Duration // guarded by mu, from authenticated Plex timeline
 	viewerAt              time.Time
 	viewerState           string
-	viewing               viewingClock    // guarded by mu
-	choiceStartSet        bool            // guarded by mu; tracks real-play duration on an explicit version
-	choiceLastPos         time.Duration   // guarded by mu
-	choicePlayed          time.Duration   // guarded by mu
-	choiceRecorded        bool            // guarded by mu
-	exp                   experienceState // guarded by mu
-	playbackInfoRead      bool            // guarded by mu
-	stallObserved         int             // guarded by mu; timeline stalls evaluated against delivery
+	viewing               viewingClock          // guarded by mu
+	choiceStartSet        bool                  // guarded by mu; tracks real-play duration on an explicit version
+	choiceLastPos         time.Duration         // guarded by mu
+	choicePlayed          time.Duration         // guarded by mu
+	choiceRecorded        bool                  // guarded by mu
+	clientCap             core.ClientQualityCap // guarded by mu; latest quality ceiling the client declared
+	exp                   experienceState       // guarded by mu
+	playbackInfoRead      bool                  // guarded by mu
+	stallObserved         int                   // guarded by mu; timeline stalls evaluated against delivery
 	timelineEnabled       bool
 	firstMediaRequestSeen bool
 	timelineStalls        int
@@ -336,7 +339,8 @@ type session struct {
 
 	// claimed (guarded by Manager.mu): a caller took the session over
 	// after its flight completed (see abandonFlightLocked).
-	claimed bool
+	claimed        bool
+	warmForeground bool // Manager.mu
 
 	mu                 sync.Mutex
 	preparedOnly       bool

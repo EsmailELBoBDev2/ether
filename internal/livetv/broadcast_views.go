@@ -15,23 +15,16 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-// awaitBroadcastCushion prefers three target durations for virtual
-// channels (and live handovers such as multiview tile replans) and one target
-// playable segment for cold providers. Only tune waits, with a bounded
-// budget; the first playlist never waits for this cushion. Returns an error if no segment
-// is published before the budget expires or the broadcast stops, so callers
-// never report ready before a manifest can be served.
-func awaitBroadcastCushion(ctx context.Context, lease *broadcastLease, provider bool, minSegments int) error {
+// awaitBroadcastCushion waits for playable media before returning a tune URL.
+// Handovers can gather a larger buffer while the previous rendition plays.
+func awaitBroadcastCushion(ctx context.Context, lease *broadcastLease, firstPlayable bool, minSegments int) error {
 	index, err := lease.renditionOutput(false)
 	if err != nil {
 		return err
 	}
 	segment := broadcastSegment(lease)
 	targets := 0
-	if !provider || core.LiveHandover(ctx) {
-		// Prefer AVPlayer's three-target startup buffer at tune time, and
-		// gather a full cushion during a live handover while the previous
-		// rendition keeps playing on screen.
+	if !firstPlayable || core.LiveHandover(ctx) {
 		targets = 3
 	}
 	firstLimit := max(12*time.Second, segment*4)
@@ -63,9 +56,11 @@ func awaitBroadcastCushion(ctx context.Context, lease *broadcastLease, provider 
 		wait, cancel := context.WithTimeout(ctx, cushionLimit)
 		first := index.Since(-1, 1)
 		for len(first) > 0 && latest.Start.Add(latest.Duration).Sub(first[0].Start) < segment*time.Duration(targets) {
-			if latest, err = index.Wait(wait, latest.Seq); err != nil {
+			next, err := index.Wait(wait, latest.Seq)
+			if err != nil {
 				break
 			}
+			latest = next
 		}
 		cancel()
 	}
@@ -229,28 +224,48 @@ func (s *Service) ensureBroadcastRejoin(ss *session, stale *broadcastLease) <-ch
 	return done
 }
 func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Request) (transcode.SegmentIndex, []transcode.Segment, error) {
+	ctx, unbind := ss.bindContext(ctx)
+	defer unbind()
 	index, err := s.broadcastSegments(ctx, ss)
 	if err != nil {
 		return nil, nil, err
 	}
 	// AVPlayer never starts an item whose first playlist response took a
 	// whole target duration, and fails it on a 503: never hold a playlist
-	// for more than half a target duration. The tune already waited for the
-	// output's first segment (awaitBroadcastCushion).
+	// for more than half a target duration. Chromium can wait longer for a newly launched rendition.
 	ss.mu.Lock()
-	lease := ss.broadcast
-	segment := broadcastSegment(lease)
+	lease, openingUntil, caps := ss.broadcast, ss.broadcastOpeningUntil, ss.caps
 	ss.mu.Unlock()
-	wait, cancel := context.WithTimeout(ctx, segment/2)
+	segment := broadcastSegment(lease)
+	deadline := time.Now().Add(segment / 2)
+	if !openingUntil.IsZero() && openingUntil.After(deadline) {
+		deadline = openingUntil
+	}
+	wait, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	minSegments := 1
+	if !openingUntil.IsZero() && browserRelayStartup(caps) {
+		minSegments = browserOpeningSegments
+	}
 	latest, ok := index.Latest()
-	if !ok {
-		latest, err = index.Wait(wait, -1)
+	if !ok || (minSegments > 1 && len(index.Since(-1, minSegments)) < minSegments) {
+		after := int64(-1)
+		if ok {
+			after = latest.Seq
+		}
+		for {
+			latest, err = index.Wait(wait, after)
+			if err != nil || minSegments == 1 || len(index.Since(-1, minSegments)) >= minSegments {
+				break
+			}
+			after = latest.Seq
+		}
 		if err != nil {
 			// No playlist exists yet, including when a cold encoder exits before
 			// publishing. Tell clients to retry rather than report a bad gateway.
 			return nil, nil, core.ErrNotAvailable
 		}
+		latest, _ = index.Latest()
 	}
 	end := latest.Start.Add(latest.Duration)
 	from := s.broadcastWindowStart(lease, end)
@@ -263,7 +278,23 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 		from = end.Add(-s.latencyPolicy().PlaylistWindow())
 	}
 	segments, err := s.broadcastPlaylistWindow(ctx, ss, index, from, end)
-	return index, segments, err
+	if err != nil || openingUntil.IsZero() {
+		return index, segments, err
+	}
+	if len(segments) < minSegments {
+		return nil, nil, core.ErrNotAvailable
+	}
+	if media, ok := index.(interface {
+		Playable([]transcode.Segment, bool, bool) bool
+	}); ok && !media.Playable(segments, broadcastUsesFMP4(caps), false) {
+		return nil, nil, core.ErrNotAvailable
+	}
+	ss.mu.Lock()
+	if ss.broadcast == lease && r.Method == http.MethodGet {
+		ss.broadcastOpeningUntil = time.Time{}
+	}
+	ss.mu.Unlock()
+	return index, segments, nil
 }
 
 func (s *Service) broadcastPlaylistWindow(ctx context.Context, ss *session, index transcode.SegmentIndex, from, end time.Time) ([]transcode.Segment, error) {
@@ -343,11 +374,11 @@ func (s *Service) serveBroadcastPlaylist(w http.ResponseWriter, r *http.Request,
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:%d\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:%d\n", version, target, segments[0].Seq)
-	offset := s.latencyPolicy().TargetLatencySeconds
-	if provider {
-		last := segments[len(segments)-1]
-		offset = min(offset, last.Start.Add(last.Duration).Sub(segments[0].Start).Seconds())
+	var held time.Duration
+	for _, seg := range segments {
+		held += seg.Duration
 	}
+	offset := min(s.latencyPolicy().TargetLatencySeconds, held.Seconds())
 	if offset > 0 {
 		fmt.Fprintf(&b, "#EXT-X-START:TIME-OFFSET=-%.3f,PRECISE=NO\n", offset)
 	}

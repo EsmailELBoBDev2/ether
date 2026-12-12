@@ -1,3 +1,4 @@
+import type { ViewerContact } from "../components/ViewerContactForm";
 import qrcode from "qrcode-generator";
 import { ADMIN_ROUTES, type AdminsMember, type AdminsRole } from "../lib/admins";
 import { t } from "../i18n";
@@ -100,7 +101,7 @@ import { createCalendarMock } from "./calendar";
 import { createFlowsMock } from "./flows";
 import { createLiveTVMock } from "./livetv";
 import { createExtendMock } from "./extend";
-import { bookSetupSteps } from "./plugin-setup";
+import { bookSetupCopy, bookSetupSteps } from "./plugin-setup";
 import { createLocalFoldersMock } from "./localFolders";
 import { TEMPLATE_BUNDLES, TEMPLATES } from "./templates";
 import { NOT_RATED, RATING_LEVELS, canonicalRating } from "../lib/contentRatings";
@@ -132,6 +133,7 @@ export interface FakeOptions {
   collectionBulkDemo?: boolean;
   collectionRowsDemo?: boolean;
   collectionBuildDemo?: boolean;
+  collectionMemberDemo?: boolean;
   /** Preview the one-time release notes drawer after an update. */
   whatsNew?: boolean;
   /** Preview an update status in the header and Maintenance › Updates. */
@@ -1258,6 +1260,25 @@ export function createFakeServer(opts: FakeOptions = {}) {
       wanCheckedAt: plexWAN.checkedAt,
     };
 
+  const viewerContacts = new Map<number, ViewerContact>([
+    [
+      2,
+      {
+        email: "sam@example.com",
+        discord: "sam.rivera",
+        whatsapp: "+14165550138",
+        telegram: "@samrivera",
+        note: "Email works best.",
+      },
+    ],
+  ]);
+  const emptyContact: ViewerContact = {
+    email: "",
+    discord: "",
+    whatsapp: "",
+    telegram: "",
+    note: "",
+  };
   const state = {
     boot: {
       ok: true,
@@ -1492,6 +1513,23 @@ export function createFakeServer(opts: FakeOptions = {}) {
     spec.itemCount = evaluate(spec).total;
     Object.assign(spec, { ratingKey: String(20000 + seq) });
     state.collections.push(spec);
+  }
+
+  if (opts.collectionMemberDemo) {
+    const spec = normalizeSpec({
+      id: "31",
+      name: "Weekend collection",
+      mediaType: "movie",
+      sources: [{ kind: "catalog" }],
+      sort: "popularity",
+      sortDesc: true,
+      limit: 30,
+      excludeKeys: catalog
+        .filter(({ type }) => type === "movie")
+        .slice(0, 2)
+        .map(({ key }) => key),
+    });
+    state.collections.push({ ...spec, itemCount: evaluate(spec).total });
   }
 
   const collectionFavorites = new Set<string>();
@@ -1908,7 +1946,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   function evaluate(spec: CollectionSpec, compareBuild = false) {
     const started = performance.now();
     const warnings: string[] = [];
-    let items = candidates(spec);
+    let items = candidates(spec).filter(({ key }) => !spec.excludeKeys?.includes(key));
     if (spec.rules.length)
       items = items.filter((t) =>
         spec.match === "any"
@@ -3734,6 +3772,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json({
           pluginId: seg[1],
           pluginName: "Demo books",
+          ...(seg[1] === "demo" ? bookSetupCopy : {}),
           steps,
           blockers: steps
             .filter((step) => step.required && step.status !== "ok" && step.status !== "skipped")
@@ -5077,8 +5116,24 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       return err(401, "invite_unavailable", "invalid invite");
     }
+    const viewerContact = /^\/viewers\/(\d+)\/contact-info$/.exec(p);
+    if (p === "/me/contact-info" || viewerContact) {
+      const id = viewerContact ? Number(viewerContact[1]) : 2;
+      if (viewerContact && state.boot.admins) return err(403, "forbidden", "Owner required");
+      if (!VIEWERS.some((viewer) => viewer.id === id && !viewer.isOwner))
+        return err(404, "not_found", "Viewer unavailable");
+      if (method === "PUT") {
+        const value = body as ViewerContact;
+        const saved = { ...emptyContact };
+        for (const key of Object.keys(saved) as (keyof ViewerContact)[]) {
+          saved[key] = value[key]?.trim() ?? "";
+        }
+        viewerContacts.set(id, saved);
+      }
+      return json(viewerContacts.get(id) ?? emptyContact);
+    }
     if ((opts.ownerContact || opts.viewerReports) && p === "/me" && method === "GET") {
-      return json({ id: 1, username: "sam", title: "Sam Rivera", needsSignInSetup: false });
+      return json({ id: 2, username: "sam", title: "Sam Rivera", needsSignInSetup: false });
     }
     if (opts.viewerReports && p === "/me/reports") {
       if (method === "POST") {
@@ -7683,7 +7738,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         state.backups.unshift(snap);
         return json(snap);
       }
-      case "GET /logs": {
+      case "GET /logs":
+      case "GET /logs/stream": {
         const lvl = q.get("level") ?? "";
         const order = ["debug", "info", "warn", "error"];
         const needle = (q.get("q") ?? "").trim().toLowerCase();
@@ -7696,22 +7752,41 @@ export function createFakeServer(opts: FakeOptions = {}) {
           );
         const categories = values("category").map((value) => value.toLowerCase());
         const components = values("component");
-        const entries = state.logs.filter(
+        const matching = state.logs.filter(
           (e) =>
             (!lvl || order.indexOf(e.level.toLowerCase()) >= order.indexOf(lvl)) &&
-            (!categories.length || categories.includes(e.category ?? "")) &&
-            (!components.length || components.includes(e.attrs?.component ?? "")) &&
             (!needle ||
               e.message.toLowerCase().includes(needle) ||
               Object.entries(e.attrs ?? {}).some(([key, value]) =>
                 `${key}=${value}`.toLowerCase().includes(needle),
               )),
         );
-        return json({
-          entries: entries.slice(-Number(q.get("limit") ?? 500)),
+        const categoryCounts: Record<string, number> = {};
+        const componentCounts: Record<string, number> = {};
+        const entries = matching.filter((entry) => {
+          const category = entry.category ?? "";
+          const component = entry.attrs?.component ?? "";
+          const categoryMatches = !categories.length || categories.includes(category);
+          const componentMatches = !components.length || components.includes(component);
+          if (category && componentMatches)
+            categoryCounts[category] = (categoryCounts[category] ?? 0) + 1;
+          if (component && categoryMatches)
+            componentCounts[component] = (componentCounts[component] ?? 0) + 1;
+          return categoryMatches && componentMatches;
+        });
+        const result = {
+          entries: entries.slice(-Number(q.get("limit") ?? 1000)),
           total: state.logs.length,
           components: [...new Set(state.logs.flatMap((e) => e.attrs?.component || []))].sort(),
-        });
+          categoryCounts,
+          componentCounts,
+        };
+        if (url.pathname.endsWith("/stream")) {
+          return new Response(`event: snapshot\ndata: ${JSON.stringify(result)}\n\n`, {
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        return json(result);
       }
       case "DELETE /logs":
         state.logs = [];
@@ -8352,7 +8427,19 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const sort = q.get("sort");
         const ruleVisibility = q.get("ruleVisibility");
         const ruleGroups = JSON.parse(q.get("rules") || "[]") as VisibilityGroup[];
-        const pool = arrDemoTitle && q.get("libraryId") === "10" ? [arrDemoTitle] : catalog;
+        const libraryId = q.get("libraryId");
+        const memberCollection =
+          opts.collectionMemberDemo && libraryId === "5"
+            ? state.collections.find(({ id }) => id === "31")
+            : undefined;
+        const members = memberCollection
+          ? new Set(evaluate(memberCollection).items.map(({ key }) => key))
+          : undefined;
+        const pool = members
+          ? catalog.filter(({ key }) => members.has(key))
+          : arrDemoTitle && libraryId === "10"
+            ? [arrDemoTitle]
+            : catalog;
         const items = pool.filter(
           (t) =>
             (!ruleVisibility ||
@@ -8710,6 +8797,21 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       if (idx < 0) return err(404, "not_found", "no such collection");
       const current = state.collections[idx]!;
+      if (seg[2] === "members" && method === "POST") {
+        const { remove = [], restore = [] } = body as { remove?: string[]; restore?: string[] };
+        const excluded = new Set([...(current.excludeKeys ?? []), ...remove]);
+        for (const key of restore) excluded.delete(key);
+        const updated = { ...current, excludeKeys: [...excluded] };
+        state.collections[idx] = { ...updated, itemCount: evaluate(updated).items.length };
+        demoBuildItems.delete(id);
+        return json({
+          collection: state.collections[idx],
+          added: 0,
+          removed: remove.length,
+          restored: restore.length,
+          skipped: 0,
+        });
+      }
       if (seg[2] === "favorite" && method === "PUT") {
         const request = body as { favorite?: boolean } | null;
         if (typeof request?.favorite !== "boolean") {
@@ -9867,6 +9969,15 @@ const MOCK_LLM_PROVIDERS: LLMProvider[] = [
     modelHint: "Models are vendor/model slugs, e.g. openai/gpt-4o.",
   },
   {
+    id: "aimlapi",
+    label: "AI/ML API",
+    api: "openai",
+    baseUrl: "https://api.aimlapi.com/v1",
+    needsKey: true,
+    local: false,
+    requiresBaseUrl: false,
+  },
+  {
     id: "ollama",
     label: "Ollama — on your network",
     api: "openai",
@@ -9889,6 +10000,10 @@ const MOCK_LLM_PROVIDERS: LLMProvider[] = [
 ];
 
 const MOCK_LLM_MODELS: Record<string, { id: string; label?: string }[]> = {
+  aimlapi: [
+    { id: "openai/gpt-5-2025-08-07", label: "GPT-5" },
+    { id: "openai/gpt-5-mini-2025-08-07", label: "GPT-5 Mini" },
+  ],
   anthropic: [
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
     { id: "claude-opus-5-5", label: "Claude Opus 5.5" },

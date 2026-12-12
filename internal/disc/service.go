@@ -534,9 +534,7 @@ func (s *Service) handleBDJTransfer(ctx context.Context, ss *session, cause erro
 		if engine != nil {
 			if available, ok := engine.(FeatureAvailability); !ok || available.DiscMenuAvailable() {
 				bdjAvailable = true
-				if ss.engine != nil {
-					_ = ss.engine.Close()
-				}
+				ss.closeEngine()
 				ss.engine = engine
 				title := transfer.Title
 				ss.mounted.Format = BDJ
@@ -556,14 +554,15 @@ func (s *Service) handleBDJTransfer(ctx context.Context, ss *session, cause erro
 			}
 		}
 	}
-	if state, err := s.retryMounted(ctx, ss, cause); err == nil {
+	state, err := s.retryMounted(ctx, ss, cause)
+	if err == nil {
 		return state, nil
 	}
 	if policyErr != nil {
 		return DiscState{Mode: Ended, Reason: "error", Message: policyErr.Error(), PreparationError: policyErr}, nil
 	}
 	if bdjAvailable {
-		return DiscState{}, cause
+		return DiscState{}, err
 	}
 	return DiscState{
 		Mode: Ended, Reason: "error", Message: "this disc needs Blu-ray Java menus",
@@ -581,10 +580,7 @@ func (s *Service) retryMounted(ctx context.Context, ss *session, cause error) (D
 		if err != nil {
 			return DiscState{}, errors.Join(cause, err)
 		}
-		if ss.engine != nil {
-			_ = ss.engine.Close()
-			ss.engine = nil
-		}
+		ss.closeEngine()
 		if ss.cleanup != nil {
 			ss.cleanup()
 		}
@@ -596,7 +592,7 @@ func (s *Service) retryMounted(ctx context.Context, ss *session, cause error) (D
 		ss.mounted.MenuStill = b.MenuStill
 		state, startErr := s.startMounted(ctx, ss)
 		if startErr != nil {
-			cause = startErr
+			cause = errors.Join(cause, startErr)
 			continue
 		}
 		ss.stateMu.Lock()
@@ -621,15 +617,24 @@ func (ss *session) updatePreparation(hint string, progress *float64) {
 func (s *Service) releaseResources(ss *session) {
 	ss.resources.Do(func() {
 		ss.mu.Lock()
-		if ss.engine != nil {
-			_ = ss.engine.Close()
-			ss.engine = nil
-		}
+		ss.closeEngine()
 		ss.mu.Unlock()
 		if ss.cleanup != nil {
 			ss.cleanup()
 		}
 	})
+}
+
+func (ss *session) closeEngine() {
+	if ss.engine != nil {
+		_ = ss.engine.Close()
+		ss.engine = nil
+	}
+	// The stream belongs to the engine. A new candidate must be able to
+	// mount its own handler even if the previous engine failed after mounting.
+	ss.assetsMu.Lock()
+	ss.stream = nil
+	ss.assetsMu.Unlock()
 }
 
 func (ss *session) setState(state DiscState) {

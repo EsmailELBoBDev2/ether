@@ -697,23 +697,87 @@ func (c *Cache) ReleaseBytes(releaseID string) int64 {
 	return 0
 }
 
-// ReleaseCacheStates reads only the requested release records from the index.
+// ReleaseCacheStates looks up only the releases in the current decision. Before
+// the local startup scan finishes, its records may contain only some segments.
 func (c *Cache) ReleaseCacheStates(ctx context.Context, ids []string) map[string]core.ReleaseCacheState {
 	if len(ids) == 0 {
 		return nil
 	}
 	if c.shared != nil {
-		return c.shared.releaseCacheStates(ctx, ids)
+		readCtx, cancel := context.WithTimeout(ctx, 15*time.Millisecond)
+		defer cancel()
+		return c.shared.releaseCacheStates(readCtx, ids)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	out := make(map[string]core.ReleaseCacheState, len(ids))
-	for _, id := range ids {
-		if r := c.rels[id]; r != nil && r.bytes > 0 {
-			out[id] = core.ReleaseCacheState{Bytes: r.bytes, Size: r.experience.Size, LastPlayed: r.experience.LastPlayed}
+	c.mu.Lock()
+	indexed := c.indexed.Load()
+	if indexed {
+		for _, id := range ids {
+			if r := c.rels[id]; r != nil && r.bytes > 0 {
+				out[id] = core.ReleaseCacheState{Bytes: r.bytes, Size: r.experience.Size, LastPlayed: r.experience.LastPlayed}
+			}
 		}
 	}
+	c.mu.Unlock()
+	if indexed {
+		return out
+	}
+
+	readCtx, cancel := context.WithTimeout(ctx, 75*time.Millisecond)
+	defer cancel()
+	for _, id := range ids {
+		if readCtx.Err() != nil {
+			return nil // Tier 1 requires a complete comparison of the candidates.
+		}
+		if state := c.peekReleaseDisk(readCtx, id); state.Bytes > 0 {
+			out[id] = state
+		}
+	}
+	if readCtx.Err() != nil {
+		return nil
+	}
 	return out
+}
+
+func (c *Cache) peekReleaseDisk(ctx context.Context, id string) core.ReleaseCacheState {
+	if id == "" || c.dataDir == "" {
+		return core.ReleaseCacheState{}
+	}
+	dir := filepath.Join(c.dataDir, releaseDirRel(id))
+	if stored, err := readReleaseMeta(dir); err != nil || stored != id {
+		return core.ReleaseCacheState{}
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return core.ReleaseCacheState{}
+	}
+	defer f.Close()
+	var bytes int64
+	for ctx.Err() == nil {
+		entries, err := f.ReadDir(32)
+		for _, de := range entries {
+			if ctx.Err() != nil {
+				return core.ReleaseCacheState{}
+			}
+			if _, ok := parseSegName(de.Name()); !ok || !de.Type().IsRegular() {
+				continue
+			}
+			if info, err := de.Info(); err == nil && info.Size() >= headerSize {
+				bytes += info.Size() - headerSize
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return core.ReleaseCacheState{}
+		}
+	}
+	var history experience
+	if b, err := os.ReadFile(filepath.Join(dir, "experience.json")); err == nil {
+		_ = json.Unmarshal(b, &history)
+	}
+	return core.ReleaseCacheState{Bytes: bytes, Size: history.Size, LastPlayed: history.LastPlayed}
 }
 
 // SetBudget changes the budget (<=0 = unlimited) and evicts immediately if

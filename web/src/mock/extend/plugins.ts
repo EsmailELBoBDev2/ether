@@ -12,7 +12,7 @@ import type {
   PluginLiveEventsOverview,
 } from "../../pages/plugins/types";
 import type { ExtendHandler } from "./index";
-import { bookSetupSteps } from "../plugin-setup";
+import { bookSetupCopy, bookSetupSteps } from "../plugin-setup";
 import { createStudioMock } from "./studio";
 
 interface PluginSummary {
@@ -1437,7 +1437,7 @@ export function createPluginsMock(): {
       protocol: 1,
       kind: "integration",
       contributes: {
-        setup: { steps: bookSetupSteps },
+        setup: { ...bookSetupCopy, steps: bookSetupSteps },
         mediaKinds: [
           {
             key: "book",

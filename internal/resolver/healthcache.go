@@ -188,7 +188,7 @@ func (s *Service) checkHealthCachedKeys(ctx context.Context, releaseID string, v
 		return true, true, nil
 	}
 	ok, err = s.runHealthCheck(ctx, releaseID, nzb)
-	if ok && err == nil && ctx.Value(speculativeHealthKey{}) == nil {
+	if ok && err == nil && !core.StagedHealthFrom(ctx).Started() && ctx.Value(speculativeHealthKey{}) == nil {
 		s.markVerifiedKeys(ctx, verifyKeys)
 		if key := exactPlaybackHealthKey(releaseID, nzb); !slices.Contains(verifyKeys, key) {
 			s.markVerified(ctx, key)
@@ -213,7 +213,7 @@ func (s *Service) runHealthCheck(ctx context.Context, releaseID string, payload 
 	check := func(ctx context.Context) (bool, error) {
 		return core.CheckReleaseHealth(ctx, s.health, releaseID, payload)
 	}
-	if !playbackSearch(ctx) || releaseID == "" {
+	if core.StagedHealthFrom(ctx) != nil || !playbackSearch(ctx) || releaseID == "" {
 		return check(ctx)
 	}
 	key := playbackHealthKey{releaseID, sha256.Sum256(payload), core.IsOwnerPinnedRelease(ctx, releaseID)}

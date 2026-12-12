@@ -21,6 +21,7 @@ import (
 //	grabfail:<cid>     reload cross-indexer failed-grab mark
 //	avail:<rating key> forget the cached availability (re-read on demand)
 //	reps               reload indexer reputations
+//	chapters           refresh learned chapter groups
 //	pin:<rating key>   reload that title's owner pin (pinned, unpinned or
 //	                   its last status changed)
 //	vchoice:<uid>:<rk> reload that viewer's remembered version choice
@@ -69,9 +70,10 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 		s.mu.Unlock()
 		s.clearReleaseTitlesMem()
 		s.loadPersisted(ctx)
+		s.queueChapterRefresh()
 		return
 	}
-	reps := false
+	reps, chapters := false, false
 	for _, h := range hints {
 		kind, arg, _ := strings.Cut(h, ":")
 		switch kind {
@@ -100,6 +102,8 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 				s.forgetAvailabilityEpochLocked(k)
 				s.mu.Unlock()
 			}
+		case "chapters":
+			chapters = true
 		case "reps":
 			reps = true
 		case "pin":
@@ -118,6 +122,9 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 		case "reltitle":
 			s.loadReleaseTitles(ctx)
 		}
+	}
+	if chapters {
+		s.queueChapterRefresh()
 	}
 	if reps {
 		s.reloadReps(ctx)

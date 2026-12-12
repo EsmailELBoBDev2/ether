@@ -174,7 +174,8 @@ export default function ViewerProfile() {
   usePageTitle(activeViewer ? [t("Viewers"), viewerName(activeViewer), tabTitle, subTitle] : null);
   const setTab = (next: string) => navigate(`/viewers/${id}/${next}`);
   // Hooks run before the loading and error returns below.
-  const plexConnected = useAppOptional()?.boot.plexEnabled !== false;
+  const boot = useAppOptional()?.boot;
+  const plexConnected = boot?.plexEnabled !== false;
 
   const refresh = async () => {
     setRefreshing(true);
@@ -296,7 +297,11 @@ export default function ViewerProfile() {
           params={{ recordType: "viewer", recordId: String(id) }}
         />
       ) : tab === "overview" ? (
-        <ViewerDashboard viewer={v} taste={taste.data} />
+        <ViewerDashboard
+          viewer={v}
+          taste={taste.data}
+          showContact={Boolean(boot && !boot.admins)}
+        />
       ) : tab === "limits" ? (
         <ViewerAccess key={`${id}:${settingsRev}`} viewer={v} />
       ) : tab === "playback" ? (

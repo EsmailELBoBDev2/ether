@@ -621,9 +621,10 @@ together. Required setup gates library sync until passed or owner-skipped. Use
 field-keyed validation errors, never secrets in test responses. The generated
 integration template also demonstrates `$ref` settings with translated labels.
 
-Use `title` and one short `body` paragraph (with optional inline links), rather
-than a wizard introduction or closing message. `fieldHelp` adds help for named
-fields. `testLabel`, `continueLabel`, `skipLabel`, `actionLabel`, and `linkLabel`
+Use `contributes.setup.intro` above the steps and `contributes.setup.closing`
+after every step passes or is skipped. Both support Markdown paragraphs and links
+and accept up to 300 characters for inline copy. Use `title` and one short
+`body` paragraph for each step. `fieldHelp` adds help for named fields. `testLabel`, `continueLabel`, `skipLabel`, `actionLabel`, and `linkLabel`
 can replace the console defaults. Use `$t:key` for translated copy. Older
 `label` and `hint` still work. Set `optional: true` for a step that must not gate
 the plugin.

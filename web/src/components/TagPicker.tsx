@@ -29,17 +29,19 @@ export function TagPicker({
   value,
   onChange,
   ariaLabel,
+  maxTags = 100,
 }: {
   value: string[];
   onChange: (tags: string[]) => void;
   ariaLabel: string;
+  maxTags?: number;
 }) {
   const listId = useId();
   const { data: suggestions } = useOwnerTags();
   const [draft, setDraft] = useState("");
   const add = (text: string) => {
     const tag = normalizeTag(text);
-    if (tag && !value.includes(tag) && value.length < 100) onChange([...value, tag]);
+    if (tag && !value.includes(tag) && value.length < maxTags) onChange([...value, tag]);
     setDraft("");
   };
   return (
@@ -68,7 +70,7 @@ export function TagPicker({
         list={listId}
         aria-label={ariaLabel}
         value={draft}
-        disabled={value.length >= 100}
+        disabled={value.length >= maxTags}
         placeholder={value.length ? t("Tag") : t("Type a tag and press Enter")}
         onChange={(event) => setDraft(event.currentTarget.value)}
         onKeyDown={(event) => {

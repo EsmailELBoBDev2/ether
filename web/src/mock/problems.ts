@@ -862,7 +862,7 @@ const FIXTURES: Fixture[] = [
     headlineKey: "problems.server.error.headline",
     headlineParams: { name: "Artwork" },
     subject: { kind: "log", id: "log:artwork:9f3c", name: "Artwork" },
-    occurrences: 3,
+    occurrences: 7,
     error: "artwork: thumbnail cache write failed: no space left on device",
     firstAgo: 70 * MIN,
     lastAgo: 12 * MIN,
@@ -893,6 +893,12 @@ const FIXTURES: Fixture[] = [
           message: "artwork: thumbnail cache write failed",
           error: "no space left on device",
         },
+        logs: [0, 1, 2].map((offset) => ({
+          ago: 70 * MIN + offset * 5000,
+          level: "ERROR",
+          msg: "artwork: thumbnail cache write failed",
+          attrs: { component: "artwork", err: "no space left on device" },
+        })),
       },
       {
         ago: 12 * MIN,

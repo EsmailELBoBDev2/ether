@@ -1420,6 +1420,17 @@ shape (Subsonic error 40) or serve a document the protocol defines as
 public (OpenSubsonic's `getOpenSubsonicExtensions`). Anything you do not
 handle there (404) falls back to 401.
 
+### Public adapter routes
+
+On a token or Basic adapter, declare up to 16 exact `publicPaths` for
+clients that check the server before signing in, such as `["/api/heartbeat"]`.
+Ether forwards a GET without an Authorization header under
+`/ether/v1/frontend/{key}/.public/<original path>`. SDK adapter handlers see
+the subpath starting with `/.public/`. These requests share the adapter's
+anonymous rate limit, carry no viewer and have no access to Ether host
+services. A missing plugin response (404) becomes a 401. Authenticated GETs
+reach the usual adapter path.
+
 ### Pairing sign-in
 
 Clients that cannot accept a pasted token can sign in through their own
@@ -1444,7 +1455,9 @@ pairing host call per request and no other host service:
   or `{status: "approved", token}`. Map these results to the client's protocol.
 - `frontend.exchangeCode(code)` accepts a one-time code created in Connect
   apps, returns `{token}`, and consumes the code. Codes expire in five minutes
-  or sooner and cannot be used for another adapter.
+  or sooner and cannot be used for another adapter. Set `pairingCodeLength`
+  to match a client's code field (6 to 10 characters, default 10). Existing
+  codes stay valid until used or expired if the length changes.
 
 Both flows return a normal revocable credential for the selected viewer and
 this adapter only. Use it as the bearer token on subsequent requests, or as
@@ -1579,6 +1592,13 @@ settings fields and an optional test route. The console walks the
 steps in a drawer; a content plugin's libraries stay hidden and sync
 waits until required steps pass (the owner may skip, and sees a
 setup banner instead).
+
+Set optional `ether.contributes.setup.intro` and `ether.contributes.setup.closing`
+to show copy above the steps and after every step has passed or been skipped,
+respectively. Each accepts short Markdown paragraphs and links, with up to 300
+characters for inline copy. Separate paragraphs with a blank line. Use a
+`$t:setup_intro` or `$t:setup_closing` reference to resolve copy using the
+console's language and the plugin's English fallback.
 
 ## SDKs
 

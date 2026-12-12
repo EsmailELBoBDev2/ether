@@ -555,7 +555,8 @@ func (s *Server) resolveExtra(ctx context.Context, e frontend.ExtraClip) (fronte
 }
 
 func (s *Server) extraSessionFor(ctx context.Context, pr *Request, p *playRequest, e frontend.ExtraClip) (*extraSession, error) {
-	if s.extraPlay != nil {
+	binding, bound := s.transcodes.table.Get(p.sessionID)
+	if s.extraPlay != nil && bound && binding.Key == e.Key && binding.UserID == pr.User.ID {
 		if sess, ok := s.extraPlay.get(p.sessionID); ok && sess.extra.Key == e.Key && sess.userID == pr.User.ID {
 			if sess.resolved.Input() != "" && (sess.resolved.Expires.IsZero() || s.now().Before(sess.resolved.Expires)) {
 				if sess.resolved.LocalPath != "" {
@@ -628,6 +629,17 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 		writeHTTPError(w, http.StatusServiceUnavailable)
 		return
 	}
+	unlockOwner, locked := s.lockPlaybackRequest(w, r)
+	if !locked {
+		return
+	}
+	defer unlockOwner()
+	unlockEncoder, err := s.lockEncoder(ctx, p.sessionID)
+	if err != nil {
+		s.writeStartErr(w, r, pr, err)
+		return
+	}
+	defer unlockEncoder()
 	if !s.transcodes.claim(p.sessionID, pr.User.ID, pr.ClientID, s.now()) {
 		writeHTTPError(w, http.StatusForbidden)
 		return
@@ -656,32 +668,20 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 	if dec.Container == "" {
 		dec.Container = "mpegts"
 	}
-	unlockOwner, unlockEncoder := func() {}, func() {}
-	if !dash && p.protocol != frontend.ProtocolHTTP {
-		var locked bool
-		unlockOwner, locked = s.lockPlaybackRequest(w, r)
-		if !locked {
-			return
-		}
-		defer unlockOwner()
-		var err error
-		unlockEncoder, err = s.lockEncoder(ctx, p.sessionID)
-		if err != nil {
-			s.writeStartErr(w, r, pr, err)
-			return
-		}
-		defer unlockEncoder()
-	}
 	entry, _ := s.transcodes.get(p.sessionID)
 	if existing, ok := s.transcoder().Session(p.sessionID); ok && existing != nil {
 		if sess.started && sess.offset == p.offset {
 			if dash {
 				if ds, isDASH := existing.(frontend.DASHSession); isDASH {
+					unlockEncoder()
+					unlockOwner()
 					s.serveStreamManifest(w, r, p.sessionID, ds.ServeManifest)
 					return
 				}
 			} else if p.protocol == frontend.ProtocolHTTP {
 				if hs, ok := existing.(frontend.HTTPSession); ok {
+					unlockEncoder()
+					unlockOwner()
 					hs.ServeHTTP(w, r)
 					return
 				}
@@ -708,8 +708,21 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 			return
 		}
 	}
+	activityCaps := sess.caps
+	if activityCaps.DeviceName == "" && activityCaps.Device == "" && activityCaps.Product == "" {
+		client := *pr
+		client.adoptNativeDevice(r)
+		activityCaps.ClientID, activityCaps.Product = client.ClientID, client.Product
+		activityCaps.DeviceName = cmp.Or(client.Model, client.Platform)
+	}
 	hs, err := s.transcoder().StartHLS(context.WithoutCancel(ctx), frontend.HLSRequest{
 		SessionID: p.sessionID, InputURL: sess.resolved.Input(), ShortMedia: true, EncoderViewer: pr.User.Username,
+		MediaOwnerAlive: s.mediaOwnerCheck(p.sessionID, "extra:"+p.sessionID, pr.User.ID, e.Key),
+		ShortMediaActivity: &frontend.PlaySession{
+			Key: e.Key, TitleName: cmp.Or(e.Title, parent.Title), UserID: pr.User.ID,
+			Username: cmp.Or(pr.User.Username, pr.User.Title),
+			ClientID: activityCaps.ClientID, Client: activityCaps, Info: sess.info,
+		},
 		InputHeaders: sess.resolved.Headers, NoVideoTranscode: sess.caps.NoVideoTranscode,
 		Info: sess.info, Decision: dec, StartOffset: p.offset, Protocol: proto,
 		PMSDASH: dash && !strings.EqualFold(strings.TrimSpace(pr.Product), "Plex Web"),
@@ -734,6 +747,8 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 			writeHTTPError(w, http.StatusInternalServerError)
 			return
 		}
+		unlockEncoder()
+		unlockOwner()
 		s.serveStreamManifest(w, r, p.sessionID, ds.ServeManifest)
 		return
 	}
@@ -744,6 +759,8 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 			writeHTTPError(w, http.StatusInternalServerError)
 			return
 		}
+		unlockEncoder()
+		unlockOwner()
 		stream.ServeHTTP(w, r)
 		return
 	}

@@ -1,7 +1,7 @@
 import { Badge, Button, PageContainer, toast } from "@braedonsaunders/appkit-ui";
 import { ArrowLeft, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { PageTabBar } from "../../components/layout";
@@ -15,7 +15,7 @@ import type { CollectionSpec } from "../../lib/contract";
 import { usePageTitle } from "../../lib/document-title";
 import { useAsync } from "../../lib/hooks";
 import { isRuleComplete } from "../../lib/rules";
-import { newCollectionHref } from "../collections/links";
+import { editCollectionHref, newCollectionHref } from "../collections/links";
 import { asObj } from "../settings/SchemaForm";
 import { librariesApi, type Library, type LibrarySyncRequest } from "./api";
 import { LibrarySourceIcon } from "./CatalogueSources";
@@ -381,19 +381,29 @@ export function LibraryPage() {
                   <CatalogBrowser
                     embedded
                     headerActions={
-                      canSaveAsCollection ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() =>
-                            navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
-                              state: { spec: collectionSpecFromBrowse(params, lib, aiSpec) },
-                            })
-                          }
-                        >
-                          <Plus size={14} /> {t("Save as collection")}
-                        </Button>
-                      ) : null
+                      <>
+                        {lib.source === "collection" && lib.collectionId ? (
+                          <Link
+                            to={editCollectionHref(String(lib.collectionId))}
+                            className="text-sm text-link underline"
+                          >
+                            {t("Edit collection")}
+                          </Link>
+                        ) : null}
+                        {canSaveAsCollection ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
+                                state: { spec: collectionSpecFromBrowse(params, lib, aiSpec) },
+                              })
+                            }
+                          >
+                            <Plus size={14} /> {t("Save as collection")}
+                          </Button>
+                        ) : null}
+                      </>
                     }
                     params={params}
                     setParams={setParams}
@@ -402,6 +412,7 @@ export function LibraryPage() {
                     libraryScope={{
                       id: lib.id,
                       type: catalogType,
+                      collectionId: lib.source === "collection" ? lib.collectionId : undefined,
                       arrSource:
                         lib.sources?.length === 1 && lib.sources[0]?.startsWith("arr:")
                           ? lib.sources[0].slice(4)

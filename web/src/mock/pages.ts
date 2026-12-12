@@ -232,7 +232,9 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
     {
       kind: "recently-added",
       title: "Recently added",
-      description: "Newest additions to a library",
+      description: t(
+        "For catalog titles, movies use their release date. Shows use the latest aired episode’s date, or the show’s first air date if no episode date is known.",
+      ),
       group: "new",
       personal: false,
       needs: ["added"],

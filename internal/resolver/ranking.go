@@ -198,6 +198,7 @@ type rankContext struct {
 	addonOrder        map[string]bool // indexer id → keep add-on result order
 	sourceBand        map[string]int  // indexer id → priority band (nil when no source uses add-on order)
 	defaultSourceBand int             // band for sources outside cfg.Indexers
+	chapterGroups     map[string]bool
 	reliability       func(indexer string) float64
 }
 
@@ -288,7 +289,9 @@ func keysFor(rel core.Release, starved bool, rc rankContext) rankKeys {
 		k.addonOrder = rel.SourceOrder
 	}
 	if score := rc.profile.CustomFormatScores[core.FormatChapters]; score != 0 &&
-		k.addonOrder == 0 && info.Source == core.SourceWEBDL && releaseparse.HasStreamingServiceTag(rel.Name, info.Group) {
+		k.addonOrder == 0 &&
+		((info.Source == core.SourceWEBDL && releaseparse.HasStreamingServiceTag(rel.Name, info.Group)) ||
+			(len(rc.chapterGroups) > 0 && rc.chapterGroups[chapterGroup(rel)])) {
 		k.chapters = score
 	}
 	k.position = core.QualityPosition(rc.profile.QualityOrder, info, k.height)
@@ -385,11 +388,20 @@ func preferredSource(mode string) string {
 
 // prioritizeOwnerTracks restores audio preference after soft quality and
 // delivery promotions, keeping identity and required-audio checks first.
-func prioritizeOwnerTracks(cands []candidate) {
+func prioritizeOwnerTracks(cands []candidate) { prioritizeOwnerTracksAt(cands, 0) }
+
+// prioritizeOwnerTracksAt is prioritizeOwnerTracks for a request that declared
+// an explicitly declared height cap (preferred >= 720, see declaredHeight): a
+// copy at that height keeps its place ahead of taller copies, whatever their
+// track preference, unless it is known to lack the wanted audio.
+func prioritizeOwnerTracksAt(cands []candidate, preferred int) {
 	if len(cands) < 2 || !slices.ContainsFunc(cands[1:], func(c candidate) bool {
 		return c.localFirst != cands[0].localFirst || c.trackPreference != cands[0].trackPreference
 	}) {
 		return
+	}
+	atPreferred := func(c candidate) bool {
+		return preferred >= 720 && !c.audioKnownWrong && !c.identityConflict && !c.starved && !c.belowScore && c.langOK && c.rel.Info.Height >= 720 && c.rel.Info.Height <= preferred
 	}
 	slices.SortStableFunc(cands, func(a, b candidate) int {
 		if a.identityWeak != b.identityWeak {
@@ -410,6 +422,19 @@ func prioritizeOwnerTracks(cands []candidate) {
 			}
 			return -1
 		}
+		if atPreferred(a) != atPreferred(b) {
+			if atPreferred(a) {
+				return -1
+			}
+			return 1
+		}
+		// A copy below the profile's floor never outranks one that meets it.
+		if a.fallback != b.fallback {
+			if a.fallback {
+				return 1
+			}
+			return -1
+		}
 		return cmp.Compare(b.trackPreference, a.trackPreference)
 	})
 }
@@ -423,13 +448,22 @@ func weakerPlaybackPreference(played, lead candidate) bool {
 	if lead.preferredStereo && !played.preferredStereo {
 		return true
 	}
-	if played.trackPreference != lead.trackPreference {
-		return played.trackPreference < lead.trackPreference
+	if cachedUsenetPrecedes(lead, played) {
+		return true
 	}
-	return cachedUsenetPrecedes(lead, played)
+	return played.trackPreference < lead.trackPreference
 }
 
 func samePreferenceTier(a, b candidate) bool {
 	return a.preferredStereo == b.preferredStereo && a.audioEvidence == b.audioEvidence && a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
 		(!a.belowScore || a.counted == b.counted) && (!a.fallback || a.keys.height == b.keys.height)
+}
+
+// declaredHeight is the height cap the client explicitly declared, 0 when the
+// preferred source height is only a default.
+func declaredHeight(caps core.ClientCaps) int {
+	if caps.ExplicitMaxHeight && caps.PreferredSourceHeight >= 720 {
+		return caps.PreferredSourceHeight
+	}
+	return 0
 }

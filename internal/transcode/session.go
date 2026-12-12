@@ -71,6 +71,9 @@ type Session struct {
 	speculative             bool
 	resumeChild             bool // client media demand belongs to the parent session
 	shortMedia              bool
+	activitySourceID        string
+	shortMediaActivity      *core.PlaySession
+	mediaOwnerAlive         func() bool
 	androidMatroskaHLS      bool // immutable client HLS contract, retained across source swaps
 	healTimestamps          bool // positively sampled MPEG-TS clock discontinuity
 	qsvCodec                string

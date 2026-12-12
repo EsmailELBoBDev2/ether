@@ -42,18 +42,52 @@ func collectionMatchSQL(d store.Dialect, name string, labels []string) (string, 
 
 // CollectionLabelPredicateSQL preserves matching against TMDB collection names
 // and adds owner collection membership when keySQL is available.
-func CollectionLabelPredicateSQL(d store.Dialect, name, keySQL string, labels []string, deny bool) (string, []any) {
+func CollectionLabelPredicateSQL(d store.Dialect, name, keySQL string, labels []string, deny bool, tagKeys ...string) (string, []any) {
 	match, args := collectionMatchSQL(d, name, labels)
+	fallback := "TRIM(" + name + ")=''"
+	var tagMatch string
+	var tagArgs []any
+	if len(tagKeys) > 0 {
+		tagMatch, tagArgs = OwnerTagMatchSQL(tagKeys, labels)
+		if !deny {
+			inUse, bind := OwnerTagMatchSQL(nil, labels)
+			fallback = "(" + fallback + " AND NOT " + inUse + ")"
+			args = append(args, bind...)
+		}
+	}
 	if deny {
 		match = "NOT (" + match + ")"
 	}
-	predicate := "(TRIM(" + name + ")='' OR " + match + ")"
-	if keySQL == "" {
-		return predicate, args
+	predicate := "(" + match + " OR " + fallback + ")"
+	if tagMatch != "" {
+		predicate = joinLabelPredicate(predicate, tagMatch, deny)
+		args = append(args, tagArgs...)
 	}
-	ownerMatch, ownerArgs := OwnerCollectionMatchSQL(d, keySQL, labels)
+	if keySQL != "" {
+		ownerMatch, ownerArgs := OwnerCollectionMatchSQL(d, keySQL, labels)
+		predicate = joinLabelPredicate(predicate, ownerMatch, deny)
+		args = append(args, ownerArgs...)
+	}
+	return predicate, args
+}
+
+func joinLabelPredicate(predicate, match string, deny bool) string {
 	if deny {
-		return "(" + predicate + " AND NOT " + ownerMatch + ")", append(args, ownerArgs...)
+		return "(" + predicate + " AND NOT " + match + ")"
 	}
-	return "(" + predicate + " OR " + ownerMatch + ")", append(args, ownerArgs...)
+	return "(" + predicate + " OR " + match + ")"
+}
+
+// OwnerTagMatchSQL probes the owner-tag index. With no key expressions it
+// reports whether any of the labels is in use as a tag.
+func OwnerTagMatchSQL(keys []string, labels []string) (string, []any) {
+	where := "ot.tag IN (?" + strings.Repeat(",?", len(labels)-1) + ")"
+	var args []any
+	if len(keys) > 0 {
+		where += " AND ot.key IN (" + strings.Join(keys, ",") + ")"
+	}
+	for _, label := range labels {
+		args = append(args, strings.ToLower(strings.TrimSpace(label)))
+	}
+	return "EXISTS (SELECT 1 FROM catalog_owner_tags ot WHERE " + where + ")", args
 }

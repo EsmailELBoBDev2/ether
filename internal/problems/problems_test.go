@@ -396,13 +396,13 @@ func TestServerErrorsOpenOnlyAfterRepeats(t *testing.T) {
 	line := func(i int, msg string) LogLine {
 		return LogLine{At: c.t.Add(time.Duration(i) * time.Second), Level: "ERROR", Msg: msg, Attrs: map[string]string{"component": "backups"}}
 	}
-	lines = append(lines, line(1, "upload 41 failed"), line(2, "upload 42 failed"))
+	lines = append(lines, line(1, "upload failed"), line(2, "upload failed"))
 	c.t = c.t.Add(time.Minute)
 	since := s.scanServerErrors(ctx, time.Time{})
 	if page, _ := s.List(ctx, Query{}); len(page.Items) != 0 {
 		t.Fatalf("two errors should not open a problem: %+v", page.Items)
 	}
-	lines = append(lines, line(70, "upload 43 failed"), LogLine{At: c.t.Add(71 * time.Second), Level: "ERROR", Msg: "unrelated", Attrs: map[string]string{"sessionId": "s1"}})
+	lines = append(lines, line(70, "upload failed"), LogLine{At: c.t.Add(71 * time.Second), Level: "ERROR", Msg: "unrelated", Attrs: map[string]string{"sessionId": "s1"}})
 	c.t = c.t.Add(2 * time.Minute)
 	s.scanServerErrors(ctx, since)
 	page, _ := s.List(ctx, Query{})

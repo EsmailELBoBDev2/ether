@@ -31,6 +31,7 @@ func (a *App) localMediaService() *localmedia.Service {
 	svc, err := localmedia.New(a.db, localmedia.Options{
 		Logger:                 a.log,
 		ExpandAllowedLibraries: a.expandLocalAllowedLibraries,
+		LinkPaths:              a.localLinkPaths,
 		OnMembershipChanged: func(id core.LibraryID) {
 			if a.catalog != nil {
 				a.catalog.QueueLibraryMembershipRefresh(core.LocalCatalogueSource(id))

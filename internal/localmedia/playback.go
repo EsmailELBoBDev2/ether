@@ -34,10 +34,10 @@ type multiFileSource struct {
 
 var _ core.MediaSource = (*multiFileSource)(nil)
 
-func openMultiFileSource(paths []string, name, releaseID string, onFail func()) (*multiFileSource, error) {
+func openMultiFileSource(paths []string, name, releaseID string, onFail func(), open func(string) (*os.File, error)) (*multiFileSource, error) {
 	s := &multiFileSource{name: name, releaseID: releaseID, onFail: onFail}
 	for _, p := range paths {
-		f, err := os.Open(p) //nolint:gosec // owner-configured root + validated relpath
+		f, err := open(p)
 		if err != nil {
 			_ = s.Close()
 			return nil, core.ErrNotAvailable
@@ -161,7 +161,7 @@ func (s *Service) failHook(fileID int64) func() {
 // release the way it does for a dead debrid link. .strm files are
 // refused here: they are links, resolved at prepare time only.
 func (s *Service) OpenSource(ctx context.Context, fileID int64, releaseID string) (core.MediaSource, error) {
-	full, _, f, err := s.AbsolutePath(ctx, fileID)
+	full, root, f, err := s.libraryFilePath(ctx, fileID)
 	if err != nil {
 		return nil, err
 	}
@@ -169,27 +169,24 @@ func (s *Service) OpenSource(ctx context.Context, fileID int64, releaseID string
 		return nil, core.ErrNotAvailable
 	}
 	hook := s.failHook(fileID)
-	if f.Kind == KindDisc && IsDiscFolderPath(full) {
-		files, name, err := DiscFeatureFiles(full)
+	open := s.fileOpener(ctx, root)
+	if f.Kind == KindDisc && isDiscFolderPath(full, open) {
+		files, name, err := discFeatureFiles(full, open)
 		if err != nil {
 			hook()
 			return nil, err
 		}
-		return openMultiFileSource(files, name, releaseID, hook)
+		return openMultiFileSource(files, name, releaseID, hook, open)
 	}
 	parts, err := s.PartsOf(ctx, fileID)
 	if err == nil && len(parts) > 1 {
-		root, rerr := s.GetRoot(ctx, f.RootID)
-		if rerr != nil {
-			return nil, rerr
-		}
 		paths := make([]string, 0, len(parts))
 		for _, rel := range parts {
 			paths = append(paths, filepath.Join(root.Path, filepath.FromSlash(rel)))
 		}
-		return openMultiFileSource(paths, path.Base(f.RelPath), releaseID, hook)
+		return openMultiFileSource(paths, path.Base(f.RelPath), releaseID, hook, open)
 	}
-	file, err := os.Open(full) //nolint:gosec // owner-configured root + validated relpath
+	file, err := open(full)
 	if err != nil {
 		hook()
 		return nil, core.ErrNotAvailable
@@ -312,7 +309,12 @@ func (s *Service) OpenSidecar(ctx context.Context, fileID int64, index int) ([]b
 			continue
 		}
 		full := filepath.Join(root.Path, filepath.FromSlash(sc.RelPath))
-		data, err := os.ReadFile(full) //nolint:gosec // owner-configured root + validated relpath
+		file, err := s.fileOpener(ctx, root)(full)
+		if err != nil {
+			return nil, "", core.ErrNotAvailable
+		}
+		defer file.Close()
+		data, err := io.ReadAll(file)
 		if err != nil {
 			return nil, "", core.ErrNotAvailable
 		}

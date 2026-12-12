@@ -188,6 +188,8 @@ type CandidateTrace struct {
 	rangeFit       int
 	reusedVerified bool
 	localFile      bool
+	animeDeferred  bool
+	stagedHealth   *core.StagedHealth
 }
 
 // Trace is one recorded resolution attempt, for the admin UI.
@@ -269,6 +271,8 @@ type TraceLimits struct {
 	ProfileConfiguredMaxHeight *int `json:"profileConfiguredMaxHeight,omitempty"`
 	ClientMaxHeight            int  `json:"clientMaxHeight"`
 	ClientMaxBitrateKbps       int  `json:"clientMaxBitrateKbps"`
+	// ClientPreferredSourceHeight is the declared height the request ranks for.
+	ClientPreferredSourceHeight int `json:"clientPreferredSourceHeight,omitempty"`
 	// AllowHDR and AllowDolbyVision are the profile's HDR policy after
 	// the client clamp. A support capture uses them to show an SDR-only
 	// ceiling without reading the owner's settings file.
@@ -378,6 +382,7 @@ type Service struct {
 	debridCachedOnly     bool
 	directSourceAccounts bool
 	pinUpkeep            bool // config.Availability.PinUpkeep (pin_upkeep.go)
+	stagedHealth         bool // config.Usenet.StagedHealth (staged_health.go)
 	videoTranscodingOff  bool
 	videoUnavailable     func() bool
 	remoteMaxBitrateKbps int
@@ -419,6 +424,8 @@ type Service struct {
 	// added nothing playable to (slow_source.go).
 	sourceWaitMu sync.Mutex
 	sourceWait   map[string]sourceWaitState
+
+	chapters chapterLearning
 
 	tracesMu  sync.Mutex
 	traces    []Trace
@@ -524,6 +531,7 @@ func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config
 	s.con.init(opts)
 	s.initSeaDex(opts)
 	s.loadPersisted(context.Background())
+	s.queueChapterRefresh()
 	return s
 }
 
@@ -610,6 +618,7 @@ func (s *Service) UpdateConfig(cfg config.Config) {
 	s.directSourceAccounts = slices.ContainsFunc(cfg.Debrid.Providers, func(p config.DebridProvider) bool { return p.Enabled }) ||
 		slices.ContainsFunc(cfg.Usenet.Providers, func(p config.UsenetProvider) bool { return p.Enabled })
 	s.pinUpkeep = cfg.Availability.PinUpkeep
+	s.stagedHealth = cfg.Usenet.StagedHealth
 	s.videoTranscodingOff = cfg.Transcode.VideoTranscodingOff() || cfg.Transcode.VideoEncodeBlocked()
 	s.remoteMaxBitrateKbps = cfg.Transcode.RemoteMaxBitrateKbps
 	s.scorer, s.scorerErr = NewFormatScorer(cfg.Resolver.CustomFormats)
@@ -966,7 +975,7 @@ func (s *Service) searchRequest(ctx context.Context, t *core.Title) core.SearchR
 			req.CourTVDBSeason, req.CourTVDBEpisode = m.TVDBSeason, m.TVDBEpisode
 		}
 	}
-	return req
+	return s.withAnimeNames(req, t)
 }
 
 // isAnime reports a title whose releases follow anime conventions
@@ -1053,7 +1062,7 @@ func (s *Service) logger() *slog.Logger {
 func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) {
-		ctx = context.WithValue(reqmemo.With(ctx), cacheAutoKey{}, true)
+		ctx = context.WithValue(reqmemo.With(ctx), cacheAutoKey{}, &autoCacheStates{})
 	}
 	if req.User != nil {
 		ctx = core.WithCatalogViewer(ctx, req.User)
@@ -1246,7 +1255,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	var choiceReason string
 	optimisticPick := false
 	requestedPreference, preferredOnly := req.Prefer, req.PreferredOnly
-	trace.Limits = &TraceLimits{ProfileMinHeight: profile.MinHeight, ProfileMaxHeight: profile.MaxHeight, ProfileConfiguredMaxHeight: traceConfiguredMaxHeight(profile), ClientMaxHeight: req.Client.MaxHeight, ClientMaxBitrateKbps: req.Client.MaxBitrateKbps, AllowHDR: profile.AllowHDR, AllowDolbyVision: profile.AllowDolbyVision}
+	trace.Limits = &TraceLimits{ProfileMinHeight: profile.MinHeight, ProfileMaxHeight: profile.MaxHeight, ProfileConfiguredMaxHeight: traceConfiguredMaxHeight(profile), ClientMaxHeight: req.Client.MaxHeight, ClientPreferredSourceHeight: req.Client.PreferredSourceHeight, ClientMaxBitrateKbps: req.Client.MaxBitrateKbps, AllowHDR: profile.AllowHDR, AllowDolbyVision: profile.AllowDolbyVision}
 	if debuggate.Enabled(ctx, s.logger()) {
 		s.logger().Debug("resolver: resolve start",
 			"title_key", t.Key,
@@ -1504,6 +1513,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if effectiveThreeD == core.ThreeDRequire {
 		showVC = nil
 	}
+	// A saved series version taller than the height this client now declares
+	// (a cap it set after that pick) yields to the declared height; a series
+	// row only ever records an uncapped pick.
+	if showVC != nil && req.Client.PreferredSourceHeight >= 720 && showVC.Profile.Height > req.Client.PreferredSourceHeight {
+		showVC = nil
+	}
 
 	ctx, inconclusive := withUnverifiedPool(ctx)
 	if preferredOnly && !core.IsAutoVersionSelector(requestedPreference) && !core.AutomaticVersion(ctx) && !core.SpeculativeIndexerWork(ctx) {
@@ -1589,7 +1604,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	defer early.close()
 	ctx = context.WithValue(ctx, searchPreparationKey{}, early)
 	var discovered []core.Release
-	if !retry && !forgotten && s.discovered != nil && pin == nil && showVC == nil && req.Prefer == "" && !hasExclude {
+	searchFeed := !retry && !forgotten && s.discovered != nil && pin == nil && showVC == nil && req.Prefer == "" && !hasExclude
+	if searchFeed {
 		discovered = filterOutPlaceholders(s.discovered(ctx, t))
 		core.NotePrivate(ctx, discovered)
 		if len(discovered) > 0 {
@@ -2122,7 +2138,18 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		return fallback
 	}
 
+	tryIDOnly := func() (*core.Resolution, error) {
+		if !sreq.AnimeEpisode() || sreq.AnimeNames() == nil || !core.IsAutoVersionSelector(requestedPreference) || preferredOnly ||
+			(s.vault != nil && skipLibrarySearch(ctx, req)) ||
+			!rescueTried || searchErr != nil || cachedIncomplete || early.partial.Load() || coverage.Incomplete() || ctx.Err() != nil {
+			return nil, nil
+		}
+		return s.finalAnimeEpisode(ctx, req, sreq, profile, results, route, &trace, searchFeed)
+	}
 	if len(cands) == 0 {
+		if res, err := tryIDOnly(); res != nil || err != nil {
+			return res, err
+		}
 		if pin != nil {
 			s.notePinForClient(ctx, t.Key, pinID, PinRejected, candidateReason(&trace, pinID), clientDisplayName(req.Client))
 			trace.PinStatus = "rejected: " + candidateReason(&trace, pinID)
@@ -2176,9 +2203,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if req.Prefer == "" && pin == nil {
 		cands = s.demoteBackingOffUsenet(cands, &trace)
 	}
-	prioritizeOwnerTracks(cands)
+	prioritizeOwnerTracksAt(cands, declaredHeight(req.Client))
 	if pin == nil && titleVC == nil && showVC == nil {
 		s.preferReadyVelaVideoCopy(ctx, req, cands, &trace)
+		s.preferCachedUsenetPeers(ctx, req, cands)
 	}
 	early.attach(cands)
 	// A viewer's pick of a listed release (Jellyfin and Emby open a picked
@@ -2220,6 +2248,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			trace.Err = ""
 			err = nil
 		}
+	}
+
+	// A failed Auto-slot pick can still have a mapped episode available after rescue.
+	if sreq.AnimeEpisode() && slotAutoFulfilled && pin == nil && preferred.attempted && len(preferred.candidates) == 0 &&
+		sreq.AnimeNames() != nil && errors.Is(err, core.ErrNotAvailable) {
+		trace.Err, err = "", nil
 	}
 
 	if err != nil {
@@ -2282,7 +2316,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	cands = groupRepostCandidates(cands, pinID, req.Prefer)
 	trace.SourcePreparationDuration = time.Since(prepareStart)
-	if rcfg.OptimisticStart && !preferTried && vault.KeyOf(cands[0].rel) == "" {
+	if rcfg.OptimisticStart && !preferTried && vault.KeyOf(cands[0].rel) == "" &&
+		!s.stagedHealthFor(ctx, cands[0].rel, core.IsOwnerPinnedRelease(ctx, cands[0].rel.ID)) {
 		if cands[0].rel.OpensOnDemand() && !core.OnDemandAllowedAt(ctx, cands[0].rel, 0) {
 			// Nothing ranked below the add-on stream may stand in for it.
 			trace.Err = errOnDemandForeground.Error()
@@ -2395,6 +2430,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		favorRequestedCodec(batch)
 		batch = s.demoteBackingOffUsenet(batch, &trace)
 		prioritizeOwnerTracks(batch)
+		if pin == nil && titleVC == nil && showVC == nil {
+			s.preferCachedUsenetPeers(ctx, req, batch)
+		}
 		early.attach(batch)
 		at := time.Now()
 		batch = s.prepareSources(ctx, batch, req.Title, &trace, &checks)
@@ -2434,6 +2472,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		rescueSkipped = true
 		core.NoteSearchIncomplete(ctx)
 	} else if !rescueTried && searchErr == nil && ctx.Err() == nil {
+		rescueTried = true
 		rescueCands, updatedResults, rejected, rerr := s.rescueCandidates(ctx, req, sreq, profile, results, &trace, pinID, "no-accepted-primary")
 		results = updatedResults
 		clientRejected = clientRejected || rejected
@@ -2488,6 +2527,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			trace.Downgrade = downgradeNote(reference, res.Release, len(primary) > 0)
 		}
 		return res, nil
+	}
+	if res, err := tryIDOnly(); res != nil || err != nil {
+		return res, err
 	}
 	// Provider pacing is temporary and must not become an uncached or
 	// unavailable title. Other providers and rescue candidates can still win.
@@ -2933,7 +2975,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 				return false
 			}
 		}
-		return true
+		return early == nil || early.canUsePartial(ctx, entry.results)
 	}
 	entry, cacheHit := readCache()
 	if usableCache(entry, cacheHit) && len(entry.results) > 0 {
@@ -2946,7 +2988,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 			live.mu.Lock()
 			serves := (searchCacheEntry{req: live.req}).serves(req)
 			live.mu.Unlock()
-			if results, _, _, _ := live.snapshot(); serves && len(results) > 0 {
+			if results, _, _, _ := live.snapshot(); serves && len(results) > 0 && early.canUsePartial(ctx, results) {
 				early.live = live
 				early.partial.Store(true)
 				core.NoteSearchIncomplete(ctx)
@@ -3262,7 +3304,7 @@ func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWri
 // instead of the profile and identity rules, and is otherwise scored and
 // traced like every other result. Interactive search reads the same trace.
 func (s *Service) rankCandidates(ctx context.Context, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string) ([]candidate, bool, error) {
-	return s.rankCandidatesWith(ctx, req, sreq, profile, results, trace, pinID, releaseTitleLastResortAllowed(ctx, req), releaseTitleWarmAllowed(ctx, req))
+	return s.rankCandidatesWith(ctx, req, sreq, profile, results, trace, pinID, rankEnv{allowReleaseTitleSync: releaseTitleLastResortAllowed(ctx, req), allowReleaseTitleWarm: releaseTitleWarmAllowed(ctx, req)})
 }
 
 // rankCandidatesLocal ranks without synchronous last-resort metadata waits
@@ -3270,10 +3312,10 @@ func (s *Service) rankCandidates(ctx context.Context, req core.ResolveRequest, s
 // views). When allowWarm is true, releases rejected only on title mismatch may
 // still queue async background verification.
 func (s *Service) rankCandidatesLocal(ctx context.Context, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string, allowWarm bool) ([]candidate, bool, error) {
-	return s.rankCandidatesWith(ctx, req, sreq, profile, results, trace, pinID, false, allowWarm && releaseTitleWarmAllowed(ctx, req))
+	return s.rankCandidatesWith(ctx, req, sreq, profile, results, trace, pinID, rankEnv{allowReleaseTitleWarm: allowWarm && releaseTitleWarmAllowed(ctx, req)})
 }
 
-func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string, allowSync, allowWarm bool) ([]candidate, bool, error) {
+func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string, env rankEnv) ([]candidate, bool, error) {
 	if req.Title == nil {
 		return nil, false, core.ErrNotFound
 	}
@@ -3282,7 +3324,9 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 		return nil, true, err
 	}
 	local := core.LocalResponse(ctx)
-	env := rankEnv{policy: policy, allowReleaseTitleSync: allowSync && !local, allowReleaseTitleWarm: allowWarm && !local}
+	env.policy = policy
+	env.allowReleaseTitleSync = env.allowReleaseTitleSync && !local
+	env.allowReleaseTitleWarm = env.allowReleaseTitleWarm && !local
 	if !local && usesPluginRanking(profile) {
 		env.hot = s.rankingSession(ctx, req.Client)
 		if env.hot != nil {
@@ -3298,7 +3342,11 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 	env.rcfg = s.resolverCfg()
 	env.lang = s.catalogLanguage()
 	env.audio(profile, req)
-	env.seaDex = s.seaDexForRank(ctx, sreq, !local && seaDexFetchAllowed(ctx, req))
+	if env.animeIDOnly != nil {
+		// Keep the viewer's plugin rules above, and use cached metadata for the final check.
+		ctx = core.WithLocalResponse(ctx)
+	}
+	env.seaDex = s.seaDexForRank(ctx, sreq, !core.LocalResponse(ctx) && seaDexFetchAllowed(ctx, req))
 	return s.rankWith(ctx, env, req, sreq, profile, results, trace, pinID)
 }
 
@@ -3306,6 +3354,8 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 // the hosted ranking session, resolver settings and audio languages. The
 // feed evidence pass prepares it once and reuses it for every release.
 type rankEnv struct {
+	animeIdentity         *animeReleaseIdentity
+	animeIDOnly           *bool // records admission without title evidence for this ranking pass
 	policy                *releasepolicy.Policy
 	hot                   RankingSession
 	seaDex                *seaDexEntry
@@ -3333,6 +3383,7 @@ func (s *Service) rankWith(ctx context.Context, env rankEnv, req core.ResolveReq
 	if req.Title == nil {
 		return nil, false, core.ErrNotFound
 	}
+	sreq = s.withAnimeNames(sreq, req.Title)
 	results = routedReleases(ctx, results)
 	if !core.LocalResponse(ctx) {
 		s.prepareSeriesYears(ctx, req.Title, sreq, results)
@@ -3407,7 +3458,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
 	var rankKey [32]byte
 	var reuseRanking bool
-	if effectiveThreeD == core.ThreeDOff && len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
+	if env.animeIDOnly == nil && effectiveThreeD == core.ThreeDOff && len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
 		rankKey, reuseRanking = s.versionRankingKey(req, sreq, profile, pinID)
 	}
 	if menu && reuseRanking && ctx.Value(usenetRoutingKey{}) == nil {
@@ -3532,7 +3583,16 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		rel = s.applyVerifiedTitleIDs(rel, t, sreq)
 		candidateReq, seasonEvidence, seasonTitle := identity.seasonRequest(rel, t, sreq)
-		rel = withSeasonShowTitle(withTarget(rel, candidateReq), candidateReq, seasonTitle)
+		env.animeIdentity = nil
+		if candidateReq.AnimeNames() != nil {
+			anime := identifyAnimeRelease(ctx, rel, candidateReq)
+			rel.Info = anime.info
+			rel = anime.targetRelease(rel, candidateReq)
+			env.animeIdentity = &anime
+		} else {
+			rel = withTarget(rel, candidateReq)
+		}
+		rel = withSeasonShowTitle(rel, candidateReq, seasonTitle)
 		if sreq.Type == core.TypeMovie && rel.Target != nil {
 			rel.Target.WantedLanguages = movieLangs
 			rel.Target.OriginalLanguage = movieOrig
@@ -3589,6 +3649,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		unverifiedLangs, audioUnverified := classifyAudioVerification(policy, policyContext, &policyResult, profile, t, langRel)
 		if len(profile.ReleaseRules) > 0 {
 			ct.Preferences = &policyResult
+		}
+		if env.animeIDOnly != nil {
+			*env.animeIDOnly = false
 		}
 		var reason string
 		identityReason := identity.reject(rel, t, candidateReq)
@@ -3669,6 +3732,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				}
 			}
 			ct.Reason = reason
+			if reason == deferredAnimeEpisode {
+				ct.Reason, ct.animeDeferred = "episode title mismatch", true
+			}
 			if reason == ReasonBelowProfileMinResolution && rel.Info.Height == 0 && floorHeight(rel.Info) > 0 {
 				ct.CompatibilityReason = fmt.Sprintf("height unknown; conservative %dp floor assumed", floorHeight(rel.Info))
 			}
@@ -3689,6 +3755,15 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		hasSubs := releaseHasWantedSubtitles(rel, probe, probed, env.wantedSubs)
 		trackPreference := candidateTrackPreference(langRel, probe, probed, probedLangs, anyProbedAudio, t, original, wanted, prefLang, preferOriginal, langActive, inferAddonOrder, langMatch)
+		// audioKnownWrong: the release declares its audio languages and the
+		// wanted one is not among them (an untagged release is not known wrong).
+		audioKnownWrong := false
+		if preferOriginal {
+			audioKnownWrong = trackPreference == 0 && len(langRel.Info.Languages) > 0
+		} else if langActive && !inferAddonOrder && len(wanted) > 0 &&
+			(prefLang != "" || anyProbedAudio && titleOriginalLanguage(t) != "") {
+			audioKnownWrong = !langMatch.Matched && len(langRel.Info.Languages) > 0
+		}
 		lowBitrate := bitrateScore(sizedForEpisode(rel), t) < 0
 		starved := lowBitrate || upscales[ri]
 		yearGuessed := seriesYearGuessed(rel, sreq)
@@ -3845,7 +3920,11 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if addonOrdered {
 			cf = 0
 		}
-		cands = append(cands, candidate{audioEvidence: core.PlaybackAudioSearch(ctx).Evidence(rel, probe), media: probe, rangeFit: ct.rangeFit, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, trackPreference: trackPreference, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		if env.animeIDOnly != nil && !*env.animeIDOnly {
+			// A named candidate still qualifies after the confirmed failures were excluded.
+			return nil, clientRejected, titleRej, nil
+		}
+		cands = append(cands, candidate{audioEvidence: core.PlaybackAudioSearch(ctx).Evidence(rel, probe), media: probe, rangeFit: ct.rangeFit, preferredStereo: videoPenalty == 0 && autoStereo, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, hasViewerSubtitles: hasSubs, trackPreference: trackPreference, audioKnownWrong: audioKnownWrong, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)
@@ -3971,7 +4050,12 @@ func (s *Service) rankContext(profile core.QualityProfile, t *core.Title, rcfg c
 	scorer, priority := s.scorer, s.indexerPriority
 	addonOrder, sourceBand, defaultBand := s.indexerAddonOrder, s.indexerSourceBand, s.defaultSourceBand
 	s.cfgMu.RUnlock()
+	var chapterGroups map[string]bool
+	if groups := s.chapters.likely.Load(); groups != nil {
+		chapterGroups = *groups
+	}
 	return rankContext{
+		chapterGroups:     chapterGroups,
 		profile:           profile,
 		title:             t,
 		now:               now,
@@ -4182,7 +4266,7 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 		}
 	}
 	acceptYear := func(y int) bool { return t != nil && s.seriesYearAccepted(t.ShowKey, y) }
-	if reason := rejectIdentityMetadata(rel, t, sreq, s.catalogLanguage(), acceptYear, s.metadataTitleMatches(rel, sreq)); reason != "" {
+	if reason := checkIdentityMetadata(rel, t, sreq, s.catalogLanguage(), acceptYear, s.metadataTitleMatches(rel, sreq), env.animeIDOnly, env.animeIdentity); reason != "" {
 		return reason
 	}
 	return rejectPolicy(rel, t, profile, caps, preferred || rel.GrantedLocalFile(), preferred && rcfg.OfferHigherVersions)
@@ -4202,6 +4286,10 @@ func rejectIdentityYears(rel core.Release, t *core.Title, sreq core.SearchReques
 
 // metadataMatch is independent metadata evidence, separate from reported IDs.
 func rejectIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequest, catalogLang string, acceptYear func(int) bool, metadataMatch bool) string {
+	return checkIdentityMetadata(rel, t, sreq, catalogLang, acceptYear, metadataMatch, nil, nil)
+}
+
+func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequest, catalogLang string, acceptYear func(int) bool, metadataMatch bool, idOnly *bool, anime *animeReleaseIdentity) string {
 	if releaseparse.IsPlaceholderResult(rel.Name) {
 		return "indexer placeholder"
 	}
@@ -4235,6 +4323,30 @@ func rejectIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchReq
 	if addonEpisode && !sreq.Anime && releaseparse.SeriesTitleConflicts(rel.Info.Title, wantTitle, t.Countries, expectedTitlesFor(t, sreq)) {
 		return formatTitleMismatch(rel.Info.Title, expectedTitlesFor(t, sreq))
 	}
+	mapped := sreq.AnimeEpisode() && sreq.AnimeNames() != nil
+	entryMatch := false
+	if mapped {
+		if anime == nil {
+			identified := identifyAnimeReleaseName(rel, sreq, false)
+			anime = &identified
+			rel.Info = anime.info
+		}
+		if anime.extra || anime.sibling != "" {
+			return "season/episode mismatch"
+		}
+		entryMatch = anime.match
+		if !entryMatch && (addonEpisode || idMatch) {
+			entryMatch = animeStemlessMatch(rel, sreq)
+			if !entryMatch && animeNamelessEpisode(rel, sreq) {
+				if idOnly == nil {
+					return deferredAnimeEpisode
+				}
+				*idOnly, entryMatch = true, true
+			}
+		}
+		addonEpisode = addonEpisode && entryMatch && (!anime.hash || anime.title != "")
+		metadataMatch = false
+	}
 	miniseriesPart := 0
 	if isEpisode && sreq.Season == 1 && len(rel.Info.Episodes) == 0 && !rel.Info.FullSeason {
 		if partTitle, partNum, ok := releaseparse.MiniseriesPart(rel.Name); ok {
@@ -4247,15 +4359,14 @@ func rejectIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchReq
 			}
 		}
 	}
-	canRecoverTitle := titleMismatchRecoverable(rel.Info.Title, t, sreq)
+	canRecoverTitle := !mapped && titleMismatchRecoverable(rel.Info.Title, t, sreq)
 	matchesTitle := releaseparse.TitleMatches
 	if isEpisode {
 		matchesTitle = func(info core.ReleaseInfo, want string) bool {
 			return releaseparse.EpisodeSeriesMatches(info.Title, want)
 		}
 	}
-	titleOK := (addonEpisode && releaseparse.SeriesTitleUnknown(rel.Info.Title)) || (metadataMatch && canRecoverTitle) || miniseriesPart > 0 ||
-		matchesTitle(rel.Info, wantTitle) ||
+	titleOK := entryMatch || (addonEpisode && releaseparse.SeriesTitleUnknown(rel.Info.Title)) || (metadataMatch && canRecoverTitle) || miniseriesPart > 0 || (!mapped && (matchesTitle(rel.Info, wantTitle) ||
 		(sreq.OriginalTitle != "" && matchesTitle(rel.Info, sreq.OriginalTitle)) ||
 		(!isEpisode && t.OriginalTitle != "" && matchesTitle(rel.Info, t.OriginalTitle)) ||
 		(isEpisode && t.ShowOriginalTitle != "" && matchesTitle(rel.Info, t.ShowOriginalTitle)) ||
@@ -4264,8 +4375,8 @@ func rejectIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchReq
 		(isEpisode && t.ShowEnglishTitle != "" && matchesTitle(rel.Info, t.ShowEnglishTitle)) ||
 		matchesAlternativeTitle(rel.Info, sreq.AlternativeTitles) ||
 		(!isEpisode && matchesAlternativeTitle(rel.Info, t.AlternativeTitles)) ||
-		(isEpisode && matchesAlternativeTitle(rel.Info, t.ShowAlternativeTitles))
-	if !titleOK {
+		(isEpisode && matchesAlternativeTitle(rel.Info, t.ShowAlternativeTitles))))
+	if !mapped && !titleOK {
 		if stripped, ok := releaseparse.StripTrailingLanguage(rel.Info.Title); ok {
 			for _, expected := range expectedTitlesFor(t, sreq) {
 				if releaseparse.TitlesMatch(stripped, expected) {
@@ -4278,7 +4389,7 @@ func rejectIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchReq
 	// Korean and Asian multi-season variety releases often append the season
 	// number directly to the show title before a bare episode or air date
 	// ("World.Dice.Tour.4.E01.261017", "지구마불 세계여행4.E01").
-	if !titleOK && isEpisode && sreq.Season >= 2 && len(rel.Info.Seasons) == 0 && (len(rel.Info.Episodes) > 0 || rel.Info.AirDate != "") {
+	if !mapped && !titleOK && isEpisode && sreq.Season >= 2 && len(rel.Info.Seasons) == 0 && (len(rel.Info.Episodes) > 0 || rel.Info.AirDate != "") {
 		if stripped, ok := stripTrailingSeasonNumber(rel.Info.Title, sreq.Season); ok {
 			for _, expected := range expectedTitlesFor(t, sreq) {
 				if releaseparse.TitlesMatch(stripped, expected) {
@@ -4317,7 +4428,7 @@ func rejectIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchReq
 			(sreq.ManualQuery != "" || !longRunningEpisodeYear(rel, t, sreq, releaseYear) && (acceptYear == nil || !acceptYear(releaseYear))) {
 			return "series year mismatch"
 		}
-		if sreq.Season != 0 && releaseYear == 0 && !releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, sreq.Season, sreq.Episode) && !idMatch && !metadataMatch && !addonEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
+		if sreq.Season != 0 && releaseYear == 0 && !entryMatch && !releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, sreq.Season, sreq.Episode) && !idMatch && !metadataMatch && !addonEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
 			return "episode title mismatch"
 		}
 		if rel.Info.FullSeason {
@@ -4331,15 +4442,15 @@ func rejectIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchReq
 			if rel.Info.Cour > 0 && rel.Info.Cour == sreq.Cour && sreq.CourEpisode > 0 {
 				packEpisode = sreq.CourEpisode
 			}
-			if !packCoversSeasonCour(rel.Info, sreq) ||
-				(len(rel.Info.Episodes) > 0 && !slices.Contains(rel.Info.Episodes, packEpisode)) {
+			if (anime == nil || anime.fileEpisode == 0) && (!packCoversSeasonCour(rel.Info, sreq) ||
+				(len(rel.Info.Episodes) > 0 && !slices.Contains(rel.Info.Episodes, packEpisode))) {
 				return "season/episode mismatch"
 			}
 		} else if miniseriesPart > 0 {
 			if miniseriesPart != sreq.Episode {
 				return "season/episode mismatch"
 			}
-		} else if !(sreq.Season == 0 && len(rel.Info.Seasons) == 0 && len(rel.Info.Episodes) == 0 && len(rel.Info.AbsoluteEpisodes) == 0 && releaseparse.SpecialTitleEvidence(rel.Name, sreq.EpisodeTitle, specialShowTitles(sreq)...)) && !(addonEpisode && releaseparse.EpisodeNumberingUnknown(rel.Info)) && !episodeMatchesRequest(rel.Info, sreq) && !seasonSplitTarget(rel, sreq) {
+		} else if !(sreq.Season == 0 && len(rel.Info.Seasons) == 0 && len(rel.Info.Episodes) == 0 && len(rel.Info.AbsoluteEpisodes) == 0 && releaseparse.SpecialTitleEvidence(rel.Name, sreq.EpisodeTitle, specialShowTitles(sreq)...)) && !(addonEpisode && releaseparse.EpisodeNumberingUnknown(rel.Info)) && (anime == nil || anime.fileEpisode == 0) && !episodeMatchesRequest(rel.Info, sreq) && !seasonSplitTarget(rel, sreq) {
 			return "season/episode mismatch"
 		}
 	} else {

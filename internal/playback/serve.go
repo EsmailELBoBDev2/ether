@@ -960,7 +960,9 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 				readFinished = g.reads.begin(m.now())
 			}
 			if background {
-				if cr, ok := g.src.(core.AnalysisReaderAt); ok && analysis {
+				if core.IsWarmExtras(ctx) {
+					n, err = warmMetadataSource{MediaSource: g.src, ctx: ctx, gen: g}.ReadMetadataAtContext(ctx, (*bp)[:want], pos)
+				} else if cr, ok := g.src.(core.AnalysisReaderAt); ok && analysis {
 					n, err = cr.ReadAtAnalysisContext(ctx, (*bp)[:want], pos)
 				} else if cr, ok := g.src.(core.PrefetchReaderAt); ok {
 					n, err = cr.ReadAtPrefetchContext(ctx, (*bp)[:want], pos)
@@ -1142,6 +1144,21 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 	readCtx := context.WithValue(withViewPolicy(r.Context(), r), encoderRangeKey{}, true)
 	if r.URL.Query().Get("probe") == "1" {
 		readCtx = core.WithPlaybackProbe(readCtx)
+	}
+	if background && r.URL.Query().Get("probe") == "1" {
+		g.mu.Lock()
+		warm := g.warmTrackProbe
+		g.mu.Unlock()
+		if warm != nil {
+			ctx, cancel := context.WithCancel(core.WithWarmExtras(readCtx))
+			stop := context.AfterFunc(warm, cancel)
+			defer stop()
+			defer cancel()
+			if warm.Err() != nil {
+				cancel()
+			}
+			readCtx = ctx
+		}
 	}
 	if background {
 		g.backgroundRequests.Add(1)

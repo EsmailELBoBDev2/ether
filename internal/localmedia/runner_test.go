@@ -468,6 +468,7 @@ func TestManualMatchProbeStartsOnPlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeRel(t, root.Path, "m/film.mkv", "film")
 	add(t, svc, root.ID, "m/film.mkv", 1)
 	file := onlyFile(t, svc, root.ID, "m")
 	runner := localmedia.NewRunner(svc, localmedia.RunnerOptions{

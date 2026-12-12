@@ -213,6 +213,7 @@ export interface CollectionSpec {
   match: "all" | "any";
   rules: Rule[];
   exclude: Rule[];
+  excludeKeys?: string[];
   sort: CollectionSort;
   sortDesc: boolean;
   limit: number;

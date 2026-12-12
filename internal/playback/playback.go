@@ -114,6 +114,9 @@ type Deps struct {
 	ContentIDOf func(releaseID string) string
 	// OnVersionProbed notifies listeners when probe facts are recorded for a release.
 	OnVersionProbed func(key core.RatingKey, rel core.Release)
+	// OnChaptersProbed reports chapter facts from an existing probe. It must
+	// return without waiting for storage or ranking.
+	OnChaptersProbed func(rel core.Release, hasChapters bool)
 	// ResolveViewerLanguages applies the viewer's saved language rules to
 	// the user passed to source ranking and probe validation.
 	ResolveViewerLanguages func(context.Context, *core.User) *core.User
@@ -343,6 +346,8 @@ type Manager struct {
 	lastCaps       map[int64]core.ClientCaps
 	warm           map[identity]*warmEntry
 	warmRequests   map[warmBudgetKey][]time.Time
+	warmFocus      *lru.Cache[warmViewerDevice, warmForegroundFocus]
+	warmPlayProbes map[identity]int
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
 
 	prerollFailures *lru.Cache[flightKey, prerollFailure]
@@ -448,8 +453,9 @@ type flight struct {
 	// playRequest: a play request (Prepare, or a bounded PrepareWithin
 	// wait) joined, so the flight outlives its callers for a grace
 	// (abandonFlightLocked). Surface plans and detail pages cancel at once.
-	playRequest bool
-	preroll     bool
+	playRequest    bool
+	warmForeground bool // Manager.mu
+	preroll        bool
 	// playAt is when the first play request joined (experience start time).
 	playAt time.Time
 	// attemptAt and canceledAt track the shared flight's first real play
@@ -1253,7 +1259,16 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					}
 					s.mu.Unlock()
 				}
+				if recordRefusal && !core.PrerollPreparation(ctx) {
+					m.admitForegroundWarmLocked(id)
+					s.warmForeground = true
+				}
 				s.claimed = true
+				if c := core.ClientQualityCapFrom(ctx); c.Set() {
+					s.mu.Lock()
+					s.clientCap = c
+					s.mu.Unlock()
+				}
 				m.mu.Unlock()
 				m.stopReplaced(promotedReplaced)
 				s.touch(now)
@@ -1348,6 +1363,10 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			}
 		}
 	}
+	warmForeground := recordRefusal && !detail && !core.PrerollPreparation(ctx)
+	if warmForeground {
+		m.admitForegroundWarmLocked(id)
+	}
 	if f == nil {
 		parent := context.WithoutCancel(ctx)
 		if detail || core.IsBackgroundAnalysis(ctx) || caps.BroadcastBitrateKbps > 0 {
@@ -1373,6 +1392,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	f.waiters++
 	f.preroll = f.preroll || core.PrerollPreparation(ctx)
 	f.playRequest = f.playRequest || play
+	f.warmForeground = f.warmForeground || warmForeground
 	if play && f.playAt.IsZero() {
 		f.playAt = arrived
 	}
@@ -1573,6 +1593,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			f.abandonTimer = nil
 		}
 	}
+	if s != nil && f.warmForeground {
+		s.warmForeground = true
+	}
 	playAt, attemptAt, canceledAt, preroll := f.playAt, f.attemptAt, f.canceledAt, f.preroll
 	attemptTrace := f.attemptTrace
 	m.mu.Unlock()
@@ -1724,6 +1747,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	s.switchFrom = reuseID
 	s.checkedLocalFiles = !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 	s.prefer = prefer
+	s.clientCap = core.ClientQualityCapFrom(ctx)
 	s.offer = core.PlaybackVersionOfferDetails(ctx, prefer)
 	s.notePickedSlot(ctx, prefer)
 	s.exact = exact
@@ -1763,7 +1787,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 			log.DebugContext(ctx, "Vela Play source preparation ready to resolve",
 				"prepare_to_resolve_ms", openStart.Sub(prepareAt).Milliseconds())
 		}
-		g, err = m.selectInitial(ctx, s, profile, admit)
+		g, err = m.selectInitial(allowStagedHealth(ctx, s), s, profile, admit)
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		var relID string
@@ -1887,6 +1911,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	log.Debug("playback session started", "release", g.res.Release.Name,
 		"container", ginfo.Container, "size", g.src.Size(), "duration", ginfo.Duration, "estimated", ginfo.Estimated)
 	m.emitEvent("start", s, nil)
+	m.watchStagedHealth(s, g)
 	return s, nil
 }
 

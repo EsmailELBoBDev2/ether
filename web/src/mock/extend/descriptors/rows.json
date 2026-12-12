@@ -457,7 +457,7 @@
       "source": "Recently Added"
     },
     "hint": {
-      "source": "The latest additions to your libraries, if there are any."
+      "source": "For catalog titles, movies use their release date. Shows use the latest aired episode’s date, or the show’s first air date if no episode date is known."
     },
     "group": "new",
     "order": 260,

@@ -32,10 +32,10 @@ func TestAutoCachePreferenceKeepsOwnerAndDeviceRules(t *testing.T) {
 		want   string
 	}{
 		{name: "cache breaks a tie", want: "disk"},
-		{name: "owner track", edit: func(c *candidate) { c.trackPreference-- }, want: "base"},
+		{name: "owner track", edit: func(c *candidate) { c.trackPreference = 0 }, want: "base"},
 		{name: "assumed audio", edit: func(c *candidate) { c.audioEvidence-- }, want: "base"},
 		{name: "fallback", edit: func(c *candidate) { c.policy.Fallback++ }, want: "base"},
-		{name: "score", edit: func(c *candidate) { c.rel.Score-- }, want: "base"},
+		{name: "score", edit: func(c *candidate) { c.rel.Score-- }, want: "disk"},
 		{name: "height", edit: func(c *candidate) { c.keys.height = 720 }, want: "base"},
 		{name: "device", edit: func(c *candidate) { c.videoPenalty++ }, want: "base"},
 		{name: "edition", edit: func(c *candidate) { c.rel.Info.Edition = "extended" }, want: "base"},

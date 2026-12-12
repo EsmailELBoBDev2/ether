@@ -99,10 +99,18 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		slots, err := s.versionSlots(ctx, req, limit, false)
 		for j := range slots {
 			for _, version := range cached {
-				if slots[j].ID == version.ID && version.Release.ID != version.ID && version.Info.HasPlayableMedia() {
-					slots[j].Info = version.Info
-					break
+				if slots[j].ID != version.ID || version.Release.ID == "" || version.Release.ID == version.ID {
+					continue
 				}
+				if req.Client.Protocol == "plex" && !slots[j].Auto {
+					// Preserve the ranked release's source in Plex's lightweight
+					// menu. The slot still owns selection and admission.
+					slots[j].Label = version.Label
+				}
+				if version.Info.HasPlayableMedia() {
+					slots[j].Info = version.Info
+				}
+				break
 			}
 		}
 		return slots, err
@@ -157,10 +165,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		refreshCachedAudio(req.Title, versions)
 		return versions, nil
 	}
-	versions, partialLive, err := s.evalVersionSlots(ctx, req, limit, labels, true)
-	if err == nil && labels && len(versions) > 0 && !partialLive {
-		versions = s.cacheDetailVariants(req, limit, true, versions)
-	}
+	versions, _, err = s.evalVersionSlots(ctx, req, limit, labels, true)
 	return versions, err
 }
 
@@ -354,8 +359,16 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	var results []core.Release
 	searchWarm := false
 	partialLive := false
+	var menuKey [32]byte
+	var keyErr error
+	var anime bool
 	if labels {
-		key := searchCacheKey(s.titleSearchRequest(req.Title))
+		search := s.titleSearchRequest(req.Title)
+		anime = search.AnimeEpisode()
+		if anime && allowLive {
+			menuKey, keyErr = s.detailVariantKey(req, limit, true)
+		}
+		key := searchCacheKey(search)
 		entry, ok := s.searchEntry(key)
 		if ok {
 			results = slices.Clone(entry.results)
@@ -377,6 +390,13 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		}
 	}
 	versions, err := s.versionSlotsWithResults(ctx, req, limit, labels, results, searchWarm)
+	if allowLive && labels && err == nil && len(versions) > 0 && !partialLive {
+		if !anime {
+			versions = s.cacheDetailVariants(req, limit, true, versions)
+		} else if keyErr == nil {
+			versions = s.cacheDetailVariantsAt(menuKey, req, versions)
+		}
+	}
 	return versions, partialLive, err
 }
 
@@ -1428,7 +1448,8 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				}
 			}
 			slotPrimary = slotPrimary[1:]
-		} else if !p.req.PreferredOnly && p.rcfg.OptimisticStart && len(slotPrimary) > 0 && vault.KeyOf(slotPrimary[0].rel) == "" {
+		} else if !p.req.PreferredOnly && p.rcfg.OptimisticStart && len(slotPrimary) > 0 && vault.KeyOf(slotPrimary[0].rel) == "" &&
+			!s.stagedHealthFor(ctx, slotPrimary[0].rel, core.IsOwnerPinnedRelease(ctx, slotPrimary[0].rel.ID)) {
 			if slotPrimary[0].rel.OpensOnDemand() && !core.OnDemandAllowedAt(ctx, slotPrimary[0].rel, 0) {
 				p.trace.Err = errOnDemandForeground.Error()
 				return nil, errOnDemandForeground

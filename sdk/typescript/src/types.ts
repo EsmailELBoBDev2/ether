@@ -1105,6 +1105,10 @@ export interface KindLyrics {
 export interface FrontendAdapterMeta {
   /** Exact credential-less POST subpaths for token or Basic sign-in. */
   pairingPaths?: string[];
+  /** One-time code length in Connect apps, from 6 to 10 (default 10). */
+  pairingCodeLength?: number;
+  /** Exact subpaths that accept GET without Authorization on token or Basic adapters. */
+  publicPaths?: string[];
   key: string;
   label: string;
   protocolHint: "opds" | "subsonic" | "custom";
@@ -1165,6 +1169,10 @@ export interface SetupStep {
 }
 
 export interface SetupMeta {
+  /** Markdown shown before the steps. Supports $t: strings. */
+  intro?: string;
+  /** Markdown shown after all steps pass or are skipped. Supports $t: strings. */
+  closing?: string;
   steps: SetupStep[];
 }
 

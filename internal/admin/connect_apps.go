@@ -244,7 +244,7 @@ func (h *Handler) connectApps(w http.ResponseWriter, r *http.Request, viewer *co
 			writeError(w, 429, "rate_limit", "try again later")
 			return
 		}
-		code, err := h.deps.QuickConnect.CreateAdapterCode(r.Context(), surface, viewer.ID, pluginDesc.Name)
+		code, err := h.deps.QuickConnect.CreateAdapterCode(r.Context(), surface, viewer.ID, pluginDesc.Name, pluginDesc.PairingCodeLength)
 		if err != nil {
 			if errors.Is(err, frontend.ErrIdentityUnavailable) {
 				writeError(w, 503, "unavailable", "Sign-in is temporarily unavailable. Try again later.")

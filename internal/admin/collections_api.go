@@ -81,6 +81,7 @@ func (h *Handler) collectionRoutes(mux *route.Mux, api func(string, http.Handler
 	api("PUT /api/collections/{id}/favorite", h.handleSetCollectionFavorite)
 	api("POST /api/collections/{id}/reset", h.handleResetEtherCollection)
 	api("POST /api/collections/{id}/rebuild", h.handleRebuildCollection)
+	api("POST /api/collections/{id}/members", h.handleCollectionMembers)
 	api("GET /api/collections/{id}/rebuild", h.handleCollectionRebuildStatus)
 	mux.HandleFunc("GET /api/collections/{id}/artwork", h.handleCollectionArtwork)
 

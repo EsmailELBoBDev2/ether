@@ -13,6 +13,7 @@ import type { TasteProfile, ViewerDetail } from "../../lib/contract";
 import { formatNumber, formatPercent } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
 import { affinityLabel, extractTopPicks } from "./TasteView";
+import { ViewerContactCard } from "./ViewerContact";
 import { Kpi } from "../../components/Kpi";
 
 function KidSafetyChecklist({ viewer }: { viewer: ViewerDetail }) {
@@ -76,9 +77,11 @@ function KidSafetyChecklist({ viewer }: { viewer: ViewerDetail }) {
 export function ViewerDashboard({
   viewer,
   taste,
+  showContact,
 }: {
   viewer: ViewerDetail;
   taste?: TasteProfile | null;
+  showContact?: boolean;
 }) {
   const home = useAsync(
     (signal) =>
@@ -88,6 +91,9 @@ export function ViewerDashboard({
   const picks = extractTopPicks(home.data, 6).map((pick) => pick.item);
   return (
     <div aria-label={t("Viewer dashboard")} className="flex flex-col gap-4">
+      {showContact && !viewer.isOwner ? (
+        <ViewerContactCard key={`contact-${viewer.id}`} viewerId={viewer.id} />
+      ) : null}
       <KidSafetyChecklist key={viewer.id} viewer={viewer} />
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         {[

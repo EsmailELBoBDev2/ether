@@ -514,7 +514,11 @@ request a refresh. To play files from either mode, enter the path to the
 shared folder as seen by the Arr and by Ether. For example, map `/movies` to
 `/mnt/media/movies`. Ether follows library symlinks, including links made by
 Decypharr or RDTClient that point into a debrid mount such as zurg with rclone.
-If their mount path and Ether's mount path differ, fill in both mount fields.
+In the connection settings, fill in both mount fields to allow links into the
+debrid mount. If the mount has the same path on both sides, enter it in both
+fields. For example, if a Decypharr link points under `T:\__all__` and Ether
+can read that same mount at `T:\`, enter `T:\` in both fields. After saving,
+rescan the Local folders library.
 Ether checks each file as it looks for playback sources. For `.strm`
 files from other tools it opens the HTTP or HTTPS link with byte ranges.
 Links Ether created point directly back to the grabbed release. The subtab shows how many recently checked files it could open and
@@ -855,6 +859,16 @@ file under these names:
   CRC is checked. The rest of the response and the cache wait for the check;
   if the checked article differs from what was sent, the response ends.
   `ETHER_USENET_SERVE_ARTICLE_PREFIX` sets and locks it.
+
+- **Start playback before the Usenet check finishes** is off by default.
+  When enabled, a video transcode can start once Ether confirms the opening
+  and checks the first part of its usual sample. Ether checks the rest in
+  the background and tries another release if it finds missing data. This
+  also applies to picked version slots that allow another matching release.
+  Direct play, remuxing, exact file picks, owner pins, downloads, and Live TV
+  wait for the full verdict. A recent full pass can shorten the first stage
+  when its six-hour trust expires. To set and lock this option through the
+  environment, use `ETHER_USENET_STAGED_HEALTH=true` or `false`.
 
 Preview thumbnails appear while a title plays and fill in as playback
 progresses.

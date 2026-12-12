@@ -176,7 +176,9 @@ func (d *discImage) OpenImage(ctx context.Context) (discapi.File, error) {
 	if d.d.p == nil {
 		return nil, fs.ErrNotExist
 	}
-	return newDiscFile(d.reader(d.ctx, d.d.p), d.d.p.name, d.d.p.size), nil
+	// The sidecar owns this handle and can cancel in-flight sector reads
+	// independently of the retained disc, including during startup failure.
+	return newDiscFile(d.reader(ctx, d.d.p), d.d.p.name, d.d.p.size), nil
 }
 
 func (d *discImage) Open(ctx context.Context, name string) (discapi.File, error) {

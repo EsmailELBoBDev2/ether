@@ -37,6 +37,7 @@ import { ViewerMDBList } from "./sections/ViewerMDBList";
 import { ViewerTrakt } from "./sections/ViewerTrakt";
 import { KID_PRESETS, ListText, normalizePolicy, type SafetyPolicy } from "./shared";
 import { librariesApi } from "../libraries/api";
+import { TagPicker } from "../../components/TagPicker";
 
 /** A searchable IANA timezone picker; a stored zone the browser lacks stays listed. */
 function TimeZoneSelect({
@@ -257,6 +258,9 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
       const next = normalizePolicy(preset);
       if (current?.allowReleaseChoice !== undefined)
         next.allowReleaseChoice = current.allowReleaseChoice;
+      // Presets set ratings and times; the owner's tag lists stay as they are.
+      next.allowedTags = current?.allowedTags ?? [];
+      next.excludedTags = current?.excludedTags ?? [];
       const fields = [
         [t("Blocked genres"), current?.blockedGenres, next.blockedGenres],
         [t("Blocked keywords"), current?.blockedKeywords, next.blockedKeywords],
@@ -476,6 +480,32 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
                       ariaLabel={t("Blocked keywords")}
                       value={p.blockedKeywords}
                       onChange={(v) => patchPolicy({ blockedKeywords: v })}
+                    />
+                  </div>
+                }
+              />
+              <SettingsRow
+                title={t("Allow only tags")}
+                control={
+                  <div className="w-64">
+                    <TagPicker
+                      ariaLabel={t("Allow only tags")}
+                      value={p.allowedTags ?? []}
+                      maxTags={32}
+                      onChange={(v) => patchPolicy({ allowedTags: v })}
+                    />
+                  </div>
+                }
+              />
+              <SettingsRow
+                title={t("Exclude tags")}
+                control={
+                  <div className="w-64">
+                    <TagPicker
+                      ariaLabel={t("Exclude tags")}
+                      value={p.excludedTags ?? []}
+                      maxTags={32}
+                      onChange={(v) => patchPolicy({ excludedTags: v })}
                     />
                   </div>
                 }

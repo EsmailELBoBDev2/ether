@@ -258,6 +258,10 @@ type App struct {
 	// draining is set while this node drains before installing an update
 	// (heartbeated; see rolling.go).
 	draining atomic.Bool
+	// serving is set once the public listener serves requests and cleared
+	// when Run returns. A full server without a deployment file reports
+	// cluster readiness from it (see fullServerDiagnostics).
+	serving atomic.Bool
 
 	tmdb                 *tmdb.Client
 	tvmaze               tvmazeVerification
@@ -850,6 +854,7 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 	for phase, build := range []func(context.Context, config.Config) error{
 		a.buildCatalogue, func(context.Context, config.Config) error {
 			a.safety.SetCatalogPolicy(a.catalog.VisibleForViewer, a.catalog.DiscoveryVisibleForViewer)
+			a.safety.SetOwnerTags(a.catalog)
 			return a.rebuildPolicyInputs(ctx)
 		}, a.buildIdentity, a.buildSessionEvents, a.buildPersonalization,
 		a.buildSources, a.buildPlayback, a.buildClusterPlayback, a.buildPrefetch, a.buildIntegrations,
@@ -1068,6 +1073,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	front.open(a.handler, a.consoleHandler)
 	a.markPublicReady()
+	defer a.serving.Store(false)
 	a.log.Info("startup phase", "phase", "public listener", "duration", time.Since(runStart))
 	uiURL := fmt.Sprintf("http://localhost:%d/ether/", front.activeConsolePort())
 	a.log.Info("Ether listening", "addr", addr.String(), "ui", uiURL,

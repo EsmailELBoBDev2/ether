@@ -280,6 +280,8 @@ export function UsenetProviders({
   const [saving, setSaving] = useState(false);
   const [savingLoad, setSavingLoad] = useState(false);
   const [savingPrefix, setSavingPrefix] = useState(false);
+  const [savingStaged, setSavingStaged] = useState(false);
+  const stagedLock = boot.environmentLocks?.["usenet.stagedHealth"];
   const prefixLock = boot.environmentLocks?.["usenet.serveArticlePrefix"];
   const { tests, runTest, reset } = useTests();
 
@@ -353,6 +355,20 @@ export function UsenetProviders({
       toastError(t("Couldn't save"), e);
     } finally {
       setSavingPrefix(false);
+    }
+  }
+
+  async function setStagedHealth(stagedHealth: boolean) {
+    if (!cfg || savingStaged || stagedLock) return;
+    setSavingStaged(true);
+    try {
+      await api.putSection("usenet", { stagedHealth });
+      toast.success(t("Setting saved"));
+      await config.reload();
+    } catch (e) {
+      toastError(t("Couldn't save"), e);
+    } finally {
+      setSavingStaged(false);
     }
   }
 
@@ -698,6 +714,19 @@ export function UsenetProviders({
               checked={cfg?.serveArticlePrefix === true}
               disabled={!cfg || savingPrefix || Boolean(prefixLock)}
               onChange={(e) => void setArticlePrefix(e.currentTarget.checked)}
+            />
+          }
+        />
+        <SettingsRow
+          setting="stagedHealth"
+          title={t("Start playback before the Usenet check finishes")}
+          description={stagedLock ? environmentLockNote(stagedLock) : undefined}
+          control={
+            <Switch
+              aria-label={t("Start playback before the Usenet check finishes")}
+              checked={cfg?.stagedHealth === true}
+              disabled={!cfg || savingStaged || Boolean(stagedLock)}
+              onChange={(e) => void setStagedHealth(e.currentTarget.checked)}
             />
           }
         />

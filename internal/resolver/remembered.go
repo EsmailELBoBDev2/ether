@@ -27,8 +27,17 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 	if rel.Info.Title == "" {
 		rel.Info = releaseparse.Parse(rel.Name)
 	}
+	var anime *animeReleaseIdentity
+	if req.AnimeNames() != nil {
+		identified := identifyAnimeRelease(ctx, rel, req)
+		anime = &identified
+		rel.Info = anime.info
+	}
 	if req.Type == core.TypeEpisode {
 		season, episode := releaseNumbers(rel.Info, req)
+		if anime != nil && anime.fileEpisode > 0 {
+			season, episode = req.Season, anime.fileEpisode
+		}
 		if rel.Target != nil {
 			if rel.Target.SeasonSplit {
 				if !seasonSplitTarget(rel, req) {
@@ -54,7 +63,8 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 		s.prepareTitleIDVerifications(ctx, t, req, s.catalogLanguage(), []core.Release{rel})
 	}
 	rel = s.applyVerifiedTitleIDs(rel, t, req)
-	if rejectIdentityMetadata(rel, t, candidateReq, s.catalogLanguage(), func(y int) bool { return s.seriesYearAccepted(t.ShowKey, y) }, s.metadataTitleMatches(rel, req)) != "" {
+	// An ID-only copy must compete with the current pool before it can play.
+	if checkIdentityMetadata(rel, t, candidateReq, s.catalogLanguage(), func(y int) bool { return s.seriesYearAccepted(t.ShowKey, y) }, s.metadataTitleMatches(rel, req), nil, anime) != "" {
 		return false
 	}
 	if req.Type == core.TypeEpisode && (identity.shared(req) || s.hasSeriesNamesake(ctx, t, req)) {

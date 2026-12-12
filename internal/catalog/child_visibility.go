@@ -30,7 +30,9 @@ func (c *Catalog) histogramVisible(p *core.Filter) bool {
 	if p.SaferPlexRating && c.saferRating != nil && p.MaxContentRating != "" {
 		return false
 	}
-	return len(p.ExcludeGenres) == 0 && len(p.ExcludeKeywords) == 0
+	return len(p.ExcludeGenres) == 0 && len(p.ExcludeKeywords) == 0 &&
+		len(p.RequireViewerTags) == 0 && len(p.ExcludeTags) == 0 &&
+		len(p.IncludeCollectionNames) == 0 && len(p.ExcludeCollectionNames) == 0
 }
 
 func (c *Catalog) childVisibilityCondsOn(p *core.Filter, e childCols) ([]string, []any) {
@@ -87,7 +89,14 @@ func (c *Catalog) childVisibilityCondsOn(p *core.Filter, e childCols) ([]string,
 	if c.ownerCollectionLabels {
 		keySQL = "t.key"
 	}
-	labelConds, labelArgs := c.collectionLabelConds(*p, e.collection, keySQL)
+	tagConds, tagArgs := safetyTagConds(*p, "t.key", e.key)
+	conds = append(conds, tagConds...)
+	args = append(args, tagArgs...)
+	tagKeys := []string{"t.key"}
+	if e.key != "" {
+		tagKeys = append(tagKeys, e.key)
+	}
+	labelConds, labelArgs := c.collectionLabelConds(*p, e.collection, keySQL, tagKeys...)
 	conds = append(conds, labelConds...)
 	args = append(args, labelArgs...)
 	for _, part := range []struct {

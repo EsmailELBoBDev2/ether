@@ -135,7 +135,7 @@ func withUnverifiedPool(ctx context.Context) (context.Context, *unverifiedPool) 
 // check is launched to fill it, and on-demand opens keep their usual lifecycle.
 func rememberVerifiedAlternate(ctx context.Context, v validation) {
 	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
-	if p == nil || !v.healthy || v.err != nil || !v.healthChecked || len(v.nzb) == 0 ||
+	if p == nil || !v.healthy || v.err != nil || !v.healthChecked || v.stagedHealth != nil || len(v.nzb) == 0 ||
 		v.rel.ID == "" || v.rel.OpensOnDemand() {
 		return
 	}

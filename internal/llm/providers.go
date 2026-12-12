@@ -27,10 +27,15 @@ type anthropicMessage struct {
 }
 
 type anthropicRequest struct {
-	Model     string             `json:"model"`
-	MaxTokens int                `json:"max_tokens"`
-	System    string             `json:"system,omitempty"`
-	Messages  []anthropicMessage `json:"messages"`
+	Model        string                 `json:"model"`
+	MaxTokens    int                    `json:"max_tokens"`
+	System       string                 `json:"system,omitempty"`
+	Messages     []anthropicMessage     `json:"messages"`
+	OutputConfig *anthropicOutputConfig `json:"output_config,omitempty"`
+}
+
+type anthropicOutputConfig struct {
+	Effort string `json:"effort"`
 }
 
 type anthropicResponse struct {
@@ -61,10 +66,17 @@ func (c *Client) anthropicChat(ctx context.Context, base string, cfg config.LLM,
 }
 
 func (c *Client) anthropicChatBudget(ctx context.Context, base string, cfg config.LLM, msgs []Message, budget int) (string, error) {
+	return c.anthropicComplete(ctx, base, cfg, msgs, budget, "")
+}
+
+func (c *Client) anthropicComplete(ctx context.Context, base string, cfg config.LLM, msgs []Message, budget int, effort string) (string, error) {
 	if budget <= 0 {
 		budget = anthropicMaxTokens
 	}
 	req := anthropicRequest{Model: cfg.Model, MaxTokens: budget}
+	if effort != "" {
+		req.OutputConfig = &anthropicOutputConfig{Effort: effort}
+	}
 	var system []string
 	for _, m := range msgs {
 		if m.Role == "system" {
@@ -131,7 +143,7 @@ func (c *Client) Models(ctx context.Context) ([]Model, error) {
 	case p.API == config.LLMAPIGoogle:
 		models, err = c.googleModels(ctx, base, cfg.APIKey)
 	default:
-		models, err = c.openAIModels(ctx, base, cfg.APIKey, p.ID == "openai")
+		models, err = c.openAIModels(ctx, base, cfg.APIKey, p)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list models: %w", err)
@@ -164,7 +176,7 @@ func (c *Client) getJSON(ctx context.Context, url string, h http.Header, out any
 
 // openAIModels reads GET {base}/models. Hosted services answer {"data":
 // [...]}; some local servers answer {"models": [...]} keyed by name.
-func (c *Client) openAIModels(ctx context.Context, base, key string, openAI bool) ([]Model, error) {
+func (c *Client) openAIModels(ctx context.Context, base, key string, provider config.LLMProvider) ([]Model, error) {
 	type entry struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
@@ -187,7 +199,11 @@ func (c *Client) openAIModels(ctx context.Context, base, key string, openAI bool
 		if id == "" {
 			id = d.Name
 		}
-		if !d.chatModelMetadata.allowsChat(id, openAI) {
+		if provider.ModelType != "" {
+			if d.Type != provider.ModelType {
+				continue
+			}
+		} else if !d.chatModelMetadata.allowsChat(id, provider.ID == "openai") {
 			continue
 		}
 		models = append(models, Model{ID: id, Label: d.Name})

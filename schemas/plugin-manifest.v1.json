@@ -53,6 +53,7 @@
               "debrid_provider",
               "list_source",
               "metadata",
+              "sign_in",
               "plugin_directory",
               "livetv_channels",
               "subtitles",
@@ -74,8 +75,7 @@
               "live_events",
               "screens",
               "debrid_cache_hints",
-              "debrid_cache_hints_search",
-              "sign_in"
+              "debrid_cache_hints_search"
             ]
           },
           "type": "array",
@@ -469,20 +469,36 @@
                     },
                     "type": "array"
                   },
+                  "pairingCodeLength": {
+                    "default": 10,
+                    "description": "One-time code length in Connect apps when pairing paths are declared.",
+                    "maximum": 10,
+                    "minimum": 6,
+                    "type": "integer"
+                  },
                   "pairingPaths": {
                     "description": "Exact adapter subpaths accepting credential-less POSTs for pairing on token or Basic adapters.",
                     "items": {
                       "type": "string"
                     },
                     "maxItems": 16,
-                    "uniqueItems": true,
-                    "type": "array"
+                    "type": "array",
+                    "uniqueItems": true
                   },
                   "pathPrefix": {
                     "type": "string"
                   },
                   "protocolHint": {
                     "type": "string"
+                  },
+                  "publicPaths": {
+                    "description": "Exact adapter subpaths accepting GET without Authorization on token or Basic adapters.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "type": "array",
+                    "uniqueItems": true
                   },
                   "searchPaths": {
                     "items": {
@@ -2112,6 +2128,31 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "setup": {
+              "properties": {
+                "closing": {
+                  "description": "Markdown shown after all steps pass or are skipped. Supports $t: strings.",
+                  "maxLength": 300,
+                  "type": "string"
+                },
+                "intro": {
+                  "description": "Markdown shown before the steps. Supports $t: strings.",
+                  "maxLength": 300,
+                  "type": "string"
+                },
+                "steps": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "steps"
+              ],
+              "type": "object"
             },
             "slots": {
               "items": {

@@ -316,7 +316,11 @@ func TestRunnerProbesInScanJobAndLazilyOnly(t *testing.T) {
 	if err := runner.EnsureProbed(ctx, f.ID); err != nil {
 		t.Fatal(err)
 	}
-	if len(probed) != 1 || probed[filepath.Join(dir, filepath.FromSlash(rel))] != 1 {
+	resolved, err := filepath.EvalSymlinks(filepath.Join(dir, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(probed) != 1 || probed[resolved] != 1 {
 		t.Fatalf("re-probed unchanged file: %v", probed)
 	}
 }

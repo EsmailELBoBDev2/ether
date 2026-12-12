@@ -36,6 +36,7 @@ import { PluginActionMenu } from "../../viewspec/slots/Slots";
 import { BulkBar } from "../../components/BulkBar";
 import { Artwork } from "../../components/Artwork";
 import { ErrorPanel } from "../../components/feedback";
+import { ChipGroup } from "../../components/fields";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { PanelHead, Workspace } from "../../components/workspace";
 import { api, errorMessage, type CollectionBulkAction } from "../../lib/api";
@@ -52,6 +53,26 @@ import { DescribeDialog } from "./DescribeDialog";
 import { StremioImportDrawer } from "./StremioImportDrawer";
 import { isBlankCollectionSpec, newCollectionHref } from "./links";
 import { DragHandle, SortableList, type DragHandleProps } from "../../components/Sortable";
+import { librariesApi, type Library } from "../libraries/api";
+
+// Use the declared scope, as the console's library tab preview does.
+function collectionMatchesLibrary(spec: CollectionSpec, library: Library) {
+  const kind =
+    library.pluginId && library.kindKey
+      ? `plugin:${library.pluginId}:${library.kindKey}`
+      : library.mediaType;
+  const typeMatches = !spec.mediaType || spec.mediaType === "mixed" || spec.mediaType === kind;
+  const scope = spec.contentScope;
+  if (!scope?.length) return typeMatches;
+  return (
+    scope.includes("all") ||
+    scope.includes(`library:${library.id}`) ||
+    (kind !== undefined && scope.includes(kind)) ||
+    (library.source === "builtin" &&
+      typeMatches &&
+      scope.some((value) => /^library:[1-9]\d*$/.test(value)))
+  );
+}
 
 type FavoriteControls = {
   pending: ReadonlyMap<string, boolean>;
@@ -106,6 +127,9 @@ export default function CollectionsGallery({
   const params = browseSearch === undefined ? routeParams : new URLSearchParams(browseSearch);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const [libraryFilter, setLibraryFilter] = useState(0);
+  const libraries = useAsync((signal) => librariesApi.list(signal), []);
+  const selectedLibrary = libraries.data?.find((library) => library.id === libraryFilter);
   const [describe, setDescribe] = useState(false);
   const [importDrawer, setImportDrawer] = useState<{ open: boolean; addonId?: string }>({
     open: false,
@@ -168,11 +192,12 @@ export default function CollectionsGallery({
   useEffect(() => {
     if (active && !wasActive.current) {
       void collections.reload();
+      void libraries.reload();
       void order.reload();
       setDrafts(loadUnsavedNewDrafts());
     }
     wasActive.current = active;
-  }, [active, collections.reload, order.reload]);
+  }, [active, collections.reload, libraries.reload, order.reload]);
   const [pendingFavorites, setPendingFavorites] = useState(new Map<string, boolean>());
   const favorites: FavoriteControls = {
     pending: pendingFavorites,
@@ -204,9 +229,12 @@ export default function CollectionsGallery({
   const needle = q.trim().toLowerCase();
   const match = (s: { name: string; description?: string; folder?: string }) =>
     !needle || `${s.name} ${s.description ?? ""} ${s.folder ?? ""}`.toLowerCase().includes(needle);
+  const inLibrary = (spec: CollectionSpec) =>
+    !selectedLibrary || collectionMatchesLibrary(spec, selectedLibrary);
   const items = mine.filter(
     (c) =>
       match(c) &&
+      inLibrary(c) &&
       (filter === "all" ||
         (filter === "favorites" ? c.favorite : c.browseInApps === (filter === "shown"))),
   );
@@ -225,8 +253,10 @@ export default function CollectionsGallery({
   const visibleDrafts =
     filter !== "all"
       ? []
-      : drafts.filter(({ draft }) =>
-          match({ ...draft.value, name: draft.value.name || t("Untitled collection") }),
+      : drafts.filter(
+          ({ draft }) =>
+            inLibrary(draft.value) &&
+            match({ ...draft.value, name: draft.value.name || t("Untitled collection") }),
         );
   const matchedIds = items.flatMap((c) => (c.id ? [c.id] : []));
   const selectedItems = items.filter((c) => c.id && checked.has(c.id));
@@ -504,6 +534,29 @@ export default function CollectionsGallery({
                   ]}
                 />
               </div>
+              {!!libraries.data?.length && (
+                <fieldset
+                  disabled={selectMode && busy}
+                  className="app-scroll max-h-32 min-w-0 overflow-y-auto p-0.5"
+                >
+                  <ChipGroup
+                    ariaLabel={t("Library")}
+                    size="sm"
+                    value={[selectedLibrary?.id ?? 0]}
+                    options={[
+                      { value: 0, label: t("All libraries") },
+                      ...libraries.data.map((library) => ({
+                        value: library.id,
+                        label: library.name,
+                      })),
+                    ]}
+                    onChange={(next) => {
+                      resetSelection();
+                      setLibraryFilter(next.at(-1) ?? 0);
+                    }}
+                  />
+                </fieldset>
+              )}
               {selectMode && (
                 <label className="flex w-fit cursor-pointer items-center gap-2 pb-2 text-xs text-fg">
                   <Checkbox
@@ -630,6 +683,7 @@ export default function CollectionsGallery({
             <CollectionDetail
               key={selected.id}
               spec={selected}
+              onMembersChanged={selectMode ? undefined : () => void collections.reload()}
               actions={
                 selectMode ? undefined : (
                   <>

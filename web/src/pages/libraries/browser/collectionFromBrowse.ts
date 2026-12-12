@@ -257,6 +257,9 @@ export function appendHandPickedTitles(spec: CollectionSpec, keys: string[]): Co
     ...spec,
     localOnly: false,
     sources: nextSources,
+    ...(spec.excludeKeys
+      ? { excludeKeys: spec.excludeKeys.filter((key) => !cleanKeys.includes(key)) }
+      : {}),
   };
 }
 

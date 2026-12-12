@@ -339,7 +339,7 @@ export function ProblemDrawer({
           <Related problems={p.related} onOpen={onOpenProblem} />
 
           <Block title={t("Timeline")}>
-            <ProblemTimeline entries={p.timeline} />
+            <ProblemTimeline entries={p.timeline} serverError={p.type === "server.error"} />
           </Block>
         </div>
       )}

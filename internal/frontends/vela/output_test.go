@@ -54,6 +54,9 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 
 	t.Run("typed delivery preserves source identities", func(t *testing.T) {
 		sessions := &frontendtest.Sessions{SubtitleURLFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, index int, format string) (string, error) {
+			if format == "pgs" {
+				return "/sessions/media/s/grant/subtitles/" + strconv.Itoa(index) + ".pgs?source=src-test", nil
+			}
 			return "/sessions/media/s/grant/subtitles/" + strconv.Itoa(index) + ".vtt?ether_window=1&from_ms=0", nil
 		}}
 		i := &instance{host: frontend.Host{Sessions: sessions}}
@@ -76,7 +79,7 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 		d.AudioStream = 7
 		d.AudioCopy = true
 		audio, subs, _, selected = i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, -1, true, []string{"pgs", "ass"}, true)
-		if audio[0]["codec"] != "truehd" || audio[0]["channels"] != 8 || selected != nil || subs[0]["streamIndex"] != 9 || subs[0]["delivery"].(object)["kind"] != "embedded" {
+		if audio[0]["codec"] != "truehd" || audio[0]["channels"] != 8 || selected != nil || subs[0]["streamIndex"] != 9 || subs[0]["delivery"].(object)["kind"] != "external" || subs[0]["delivery"].(object)["format"] != "pgs" {
 			t.Fatal(audio, subs, selected)
 		}
 	})

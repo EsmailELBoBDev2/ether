@@ -1409,6 +1409,9 @@ func (e *Engine) Start(ctx context.Context, d disc.Disc) (disc.DiscState, error)
 	}
 	d.Context = sess.ctx
 	if err := sc.Start(ctx, d, sess); err != nil {
+		if sess.log != nil && ctx.Err() == nil {
+			sess.log.WarnContext(ctx, "BD-J menu runtime failed to start", "error", err)
+		}
 		_ = sess.Close()
 		_ = sc.Close()
 		return disc.DiscState{}, fmt.Errorf("bdj/stream: start sidecar: %w", err)

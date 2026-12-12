@@ -18,6 +18,16 @@ import { schemaToFieldGroups, type PluginDetail } from "../plugins/types";
 import { SchemaField, type FieldDef } from "../settings/SchemaForm";
 import { librariesApi, type PluginSetup, type SetupStep } from "./api";
 
+function SetupCopy({ copy }: { copy: string }) {
+  return (
+    <div className="space-y-2 break-words text-sm text-fg-muted [&_a]:underline">
+      <ReactMarkdown skipHtml allowedElements={["p", "a"]} unwrapDisallowed>
+        {copy}
+      </ReactMarkdown>
+    </div>
+  );
+}
+
 function StepIcon({ step }: { step: SetupStep }) {
   if (step.status === "ok") return <CheckCircle2 size={16} aria-hidden />;
   if (step.status === "failed") return <CircleAlert size={16} aria-hidden />;
@@ -219,6 +229,8 @@ function SetupSteps({
     return <p className="text-sm text-fg-muted">{t("This plugin needs no setup.")}</p>;
   }
 
+  const finished = data.steps.every((s) => s.status === "ok" || s.status === "skipped");
+
   const skip = () =>
     run(async () => {
       if (!step) return;
@@ -230,6 +242,7 @@ function SetupSteps({
 
   return (
     <div className="flex flex-col gap-4">
+      {data.intro ? <SetupCopy copy={data.intro} /> : null}
       <ol aria-label={t("Setup progress")} className="flex flex-col gap-1.5">
         {data.steps.map((s, i) => (
           <li key={s.key}>
@@ -264,11 +277,7 @@ function SetupSteps({
       {step ? (
         <section aria-labelledby={`${stepLabelId}-${active}`} className="flex flex-col gap-3">
           {step.body ? (
-            <div className="text-sm text-fg-muted [&_a]:underline">
-              <ReactMarkdown skipHtml allowedElements={["p", "a"]} unwrapDisallowed>
-                {step.body}
-              </ReactMarkdown>
-            </div>
+            <SetupCopy copy={step.body} />
           ) : step.hint ? (
             <p className="text-sm text-fg-muted">{step.hint}</p>
           ) : null}
@@ -326,6 +335,7 @@ function SetupSteps({
               {stepDetail}
             </p>
           ) : null}
+          {finished && data.closing ? <SetupCopy copy={data.closing} /> : null}
           <div className="flex flex-wrap gap-2">
             {step.action ? (
               <Button

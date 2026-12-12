@@ -79,8 +79,8 @@ func (b *libraryBits) set(pos int, in bool) {
 
 // libraryProfiles implements resolver.LibraryProfiles: whether a title is in a
 // library named by a quality rule. R is the union of libraries across all
-// rules; membership over R is cached as a bitset per show key in an 8192-entry
-// LRU, invalidated on library, catalogue, or config edits and a 30 s TTL.
+// rules; membership over R is cached as a bitset per membership key in an
+// 8192-entry LRU, invalidated on library, catalogue, or config edits and a 30 s TTL.
 type libraryProfiles struct {
 	app *App
 
@@ -121,12 +121,8 @@ func (l *libraryProfiles) InLibrary(ctx context.Context, t *core.Title, id core.
 	if (t.Key.IsPluginKey() || l.app.isPersonalLocalKey(t.Key)) && t.LibraryID > 0 {
 		return t.LibraryID == id
 	}
-	key := libraryProfileKey(t)
-	cacheKey := t.Key
-	if cacheKey == 0 {
-		cacheKey = key
-	}
-	gen, catalogGen, configGen, pos, lib, haveLib, hit, member := l.lookup(cacheKey, id)
+	parentKey := l.libraryProfileKey(ctx, t)
+	gen, catalogGen, configGen, pos, lib, haveLib, hit, member := l.lookup(t.Key, parentKey, id)
 	if hit {
 		return member
 	}
@@ -137,9 +133,10 @@ func (l *libraryProfiles) InLibrary(ctx context.Context, t *core.Title, id core.
 		}
 		lib = loaded
 	}
+	key := libraryMembershipKey(lib, t.Key, parentKey)
 	in, known := l.checkMembership(ctx, lib, t, key)
-	if known && pos >= 0 {
-		l.store(gen, catalogGen, configGen, cacheKey, id, pos, lib, in)
+	if known && pos >= 0 && key != 0 {
+		l.store(gen, catalogGen, configGen, key, id, pos, lib, in)
 	}
 	return in
 }
@@ -157,7 +154,7 @@ func (l *libraryProfiles) generations() (libGen, catalogGen, configGen uint64) {
 	return libGen, catalogGen, configGen
 }
 
-func (l *libraryProfiles) lookup(key core.RatingKey, id core.LibraryID) (gen, catalogGen, configGen uint64, pos int, lib core.Library, haveLib, hit, member bool) {
+func (l *libraryProfiles) lookup(itemKey, parentKey core.RatingKey, id core.LibraryID) (gen, catalogGen, configGen uint64, pos int, lib core.Library, haveLib, hit, member bool) {
 	gen, catalogGen, configGen = l.generations()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -176,8 +173,11 @@ func (l *libraryProfiles) lookup(key core.RatingKey, id core.LibraryID) (gen, ca
 		return gen, catalogGen, configGen, pos, core.Library{}, false, false, false
 	}
 	lib, haveLib = l.refLibs[id]
-	if bits, found := l.cache.Get(key); found && bits.has(pos) {
-		return gen, catalogGen, configGen, pos, lib, haveLib, true, bits.is(pos)
+	if haveLib {
+		key := libraryMembershipKey(lib, itemKey, parentKey)
+		if bits, found := l.cache.Get(key); found && bits.has(pos) {
+			return gen, catalogGen, configGen, pos, lib, true, true, bits.is(pos)
+		}
 	}
 	return gen, catalogGen, configGen, pos, lib, haveLib, false, false
 }
@@ -255,7 +255,7 @@ func (l *libraryProfiles) checkMembership(ctx context.Context, lib core.Library,
 		if len(core.BuiltinLibraryExtraRules(lib.Rules)) == 0 && len(lib.Sources) == 0 {
 			return true, true
 		}
-		if l.app.catalog == nil {
+		if l.app.catalog == nil || key == 0 {
 			return false, false
 		}
 		ok, err := l.app.catalog.TitleInFilter(ctx, libraryScopeFilter(lib, core.Filter{}), key)
@@ -270,16 +270,14 @@ func (l *libraryProfiles) checkMembership(ctx context.Context, lib core.Library,
 	if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
 		return false, true
 	}
-	if l.app.catalog == nil {
+	if l.app.catalog == nil || key == 0 {
 		return false, false
 	}
-	memberKey := key
 	filter := libraryScopeFilter(lib, core.Filter{})
 	if (lib.ArrBacked() || lib.Source == core.LibraryLocalFolders) && t.Key != 0 {
-		memberKey = t.Key
-		filter = libraryTitleAccessFilter(lib, memberKey)
+		filter = libraryTitleAccessFilter(lib, key)
 	}
-	ok, err := l.app.catalog.TitleInFilter(ctx, filter, memberKey)
+	ok, err := l.app.catalog.TitleInFilter(ctx, filter, key)
 	if err != nil {
 		return false, false
 	}
@@ -303,14 +301,34 @@ func titleMedia(t *core.Title) string {
 	return core.MediaAny
 }
 
-// Seasons and episodes inherit membership and the cached profile of their show.
-func libraryProfileKey(t *core.Title) core.RatingKey {
+// libraryMembershipKey retains individual child membership for source-owned
+// libraries. Other TV libraries match and cache membership on the show.
+func libraryMembershipKey(lib core.Library, itemKey, parentKey core.RatingKey) core.RatingKey {
+	if itemKey != 0 && !core.IsBuiltinLibrary(lib.ID) &&
+		(lib.ArrBacked() || lib.Source == core.LibraryLocalFolders || lib.Source == core.LibraryPlugin) {
+		return itemKey
+	}
+	return parentKey
+}
+
+func (l *libraryProfiles) libraryProfileKey(ctx context.Context, t *core.Title) core.RatingKey {
 	if (t.Type == core.TypeSeason || t.Type == core.TypeEpisode) && t.ShowKey != 0 {
 		return t.ShowKey
 	}
 	switch t.Key.Kind() {
 	case core.KindSeason, core.KindEpisode:
-		return core.ShowKey(t.Key.TMDB())
+		if !t.Key.Allocated() {
+			return core.ShowKey(t.Key.TMDB())
+		}
+		// Availability checks can pass just the item key. Allocated keys
+		// carry no show ID, so use the locally stored relationship.
+		if l.app.catalog != nil {
+			parents, err := l.app.catalog.ChildAncestry(ctx, []core.RatingKey{t.Key})
+			if err == nil {
+				return parents[t.Key].ShowKey
+			}
+		}
+		return 0
 	}
 	return t.Key
 }
@@ -365,7 +383,6 @@ func (a *App) playbackProfile(caps core.ClientCaps, user *core.User, key core.Ra
 	if key.IsPluginKey() || a.isPersonalLocalKey(key) {
 		return core.QualityProfile{}
 	}
-	// Encoded keys identify movie/show and the parent show without hydrating
-	// metadata or calling a catalogue provider on the playback path.
+	// Membership can resolve a key using local catalogue data.
 	return a.resolver.ProfileForTitle(ctx, caps, user, &core.Title{Key: key})
 }

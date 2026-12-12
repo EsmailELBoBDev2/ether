@@ -53,6 +53,7 @@
               "debrid_provider",
               "list_source",
               "metadata",
+              "sign_in",
               "plugin_directory",
               "livetv_channels",
               "subtitles",
@@ -74,8 +75,7 @@
               "live_events",
               "screens",
               "debrid_cache_hints",
-              "debrid_cache_hints_search",
-              "sign_in"
+              "debrid_cache_hints_search"
             ]
           },
           "type": "array",
@@ -482,8 +482,8 @@
                       "type": "string"
                     },
                     "maxItems": 16,
-                    "uniqueItems": true,
-                    "type": "array"
+                    "type": "array",
+                    "uniqueItems": true
                   },
                   "pathPrefix": {
                     "type": "string"
@@ -2142,12 +2142,16 @@
                   "type": "string"
                 },
                 "steps": {
-                  "items": { "type": "object" },
+                  "items": {
+                    "type": "object"
+                  },
                   "minItems": 1,
                   "type": "array"
                 }
               },
-              "required": ["steps"],
+              "required": [
+                "steps"
+              ],
               "type": "object"
             },
             "slots": {

@@ -26,6 +26,7 @@ type previewInput struct {
 	subtitle  bool
 	remaining atomic.Int64
 	reserved  atomic.Int64
+	exhausted atomic.Bool
 }
 
 // PreviewInput issues a bounded, expiring reader for a current loopback URL.
@@ -74,7 +75,7 @@ func (m *Manager) ImageSubtitleInput(ctx context.Context, input string) (string,
 	}
 	return url, func() bool {
 		release()
-		return job.remaining.Load() > 0
+		return !job.exhausted.Load() && job.remaining.Load() > 0
 	}, nil
 }
 
@@ -107,13 +108,22 @@ type subtitleBudgetWriter struct {
 func (w subtitleBudgetWriter) Write(p []byte) (int, error) {
 	// A demuxer can open a new range before the old response closes.
 	// Reserve only this chunk so an open-ended range leaves room to seek.
-	allowed, release := w.job.reserve(int64(len(p)))
-	defer release()
+	var allowed int64
+	for {
+		remaining := w.job.remaining.Load()
+		allowed = min(remaining, int64(len(p)))
+		if w.job.remaining.CompareAndSwap(remaining, remaining-allowed) {
+			break
+		}
+	}
+	if allowed < int64(len(p)) {
+		w.job.exhausted.Store(true)
+	}
 	if allowed == 0 {
 		return 0, io.ErrUnexpectedEOF
 	}
 	n, err := w.Writer.Write(p[:allowed])
-	w.job.remaining.Add(-int64(n))
+	w.job.remaining.Add(allowed - int64(n))
 	if err == nil && n != len(p) {
 		err = io.ErrShortWrite
 	}

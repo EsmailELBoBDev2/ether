@@ -470,9 +470,12 @@ func convertWith(streams []stream, req core.SearchRequest, packs bool, opts conv
 				// title checks below still apply.
 				httpPack := episodeIMDb != "" && addonPackCoversRequest(fileInfo, req) && httpOnlyStream(s)
 				if httpPack && torrent != "" {
-					// A label that names another episode still drops the row.
+					// A label that names another episode or a pack for another
+					// season still drops the row.
 					textInfo := releaseparse.Parse(torrent)
-					if !releaseparse.EpisodeNumberingUnknown(textInfo) && !textInfo.FullSeason && !releaseparse.EpisodeMatchesRequest(textInfo, req) {
+					if !releaseparse.EpisodeNumberingUnknown(textInfo) &&
+						((textInfo.FullSeason && !addonPackCoversRequest(textInfo, req)) ||
+							(!textInfo.FullSeason && !releaseparse.EpisodeMatchesRequest(textInfo, req))) {
 						continue
 					}
 				}
@@ -597,6 +600,7 @@ func convertWith(streams []stream, req core.SearchRequest, packs bool, opts conv
 				rel.Info.FullSeason = false
 				rel.Info.Seasons = []int{req.Season}
 				rel.Info.Episodes = []int{req.Episode}
+				rel.Info.AbsoluteEpisodes = nil
 			}
 			if size > 0 && name != req.Title {
 				// An add-on can move this stream to a new media host when
@@ -627,13 +631,13 @@ func addonPackCoversRequest(info core.ReleaseInfo, req core.SearchRequest) bool 
 		(len(info.Episodes) == 0 || slices.Contains(info.Episodes, req.Episode))
 }
 
-// httpOnlyStream reports whether a stream carries neither a torrent nor an
-// NZB, so conversion can only make it an HTTP release.
+// httpOnlyStream reports whether a stream carries an HTTP media URL and
+// neither a torrent nor an NZB, so conversion can only make it an HTTP release.
 func httpOnlyStream(s *stream) bool {
 	if hash, idx, ambiguous := streamTorrent(s); hash != "" || idx >= 0 || ambiguous {
 		return false
 	}
-	return httpLink(s.NZBURL) == "" && nzbFromURL(s.URL) == ""
+	return httpLink(s.URL) != "" && httpLink(s.NZBURL) == "" && nzbFromURL(s.URL) == ""
 }
 
 func streamSubtitles(subtitles []Subtitle, opts convertOptions) []core.AddonSubtitle {

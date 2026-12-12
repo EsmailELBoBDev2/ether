@@ -82,10 +82,20 @@ func TestHTTPWrongShowRowStaysOut(t *testing.T) {
 
 func TestHTTPPackFileWithOtherEpisodeLabelStaysOut(t *testing.T) {
 	const folder = "Мажор [S01-05 + Фильм + Сочи + Дубай]"
-	s := stream{Name: "Мажор S01E07 WEB-DL", URL: "https://addon.example/play/x", BehaviorHints: behaviorHints{Filename: folder, VideoSize: 1 << 30}}
-	rels, _, _ := convertWith([]stream{s}, episodeBoundRequest(), false, episodeBoundOpts())
-	if len(rels) != 0 {
-		t.Fatalf("row labelled for another episode kept: %+v", rels[0].Info)
+	for _, tc := range []struct {
+		name  string
+		label string
+	}{
+		{"another episode", "Мажор S01E07 WEB-DL"},
+		{"another season pack", "Мажор S02 COMPLETE WEB-DL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := stream{Name: tc.label, URL: "https://addon.example/play/x", BehaviorHints: behaviorHints{Filename: folder, VideoSize: 1 << 30}}
+			rels, _, _ := convertWith([]stream{s}, episodeBoundRequest(), false, episodeBoundOpts())
+			if len(rels) != 0 {
+				t.Fatalf("row labelled %q kept: %+v", tc.label, rels[0].Info)
+			}
+		})
 	}
 }
 

@@ -31,6 +31,7 @@ CREATE UNIQUE INDEX problems_open_viewer_release ON problems(subject_id)
 }
 
 var (
+	ErrReportMuted     = errors.New("reports for this release are muted")
 	ErrInvalidReport   = errors.New("Choose a recent play and a reason.")
 	ErrDuplicateReport = errors.New("You already reported this copy.")
 	ErrReportLimit     = errors.New("You've sent ten reports today. Try again tomorrow.")
@@ -73,6 +74,13 @@ func (s *Service) recordViewerReport(ctx context.Context, userID int64, o Occurr
 		return false, nil, err
 	}
 	defer tx.Rollback()
+	var muted bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM problem_mutes WHERE type=? AND subject_id=?)`, TypeViewerRelease, o.Subject.ID).Scan(&muted); err != nil {
+		return false, nil, err
+	}
+	if muted {
+		return false, nil, ErrReportMuted
+	}
 	// One atomic update serializes a viewer's submissions across nodes.
 	day := o.At.Unix() / int64((24*time.Hour)/time.Second)
 	quota, err := tx.ExecContext(ctx, `INSERT INTO problem_viewer_report_quota(user_id,report_day,total) VALUES(?,?,1)
@@ -103,13 +111,15 @@ func (s *Service) recordViewerReport(ctx context.Context, userID int64, o Occurr
 	return opened || reopened, r, tx.Commit()
 }
 
-// ViewerReportedRelease checks whether this viewer already reported this copy.
-func (s *Service) ViewerReportedRelease(ctx context.Context, userID int64, releaseID string) (bool, error) {
-	var exists bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM problems p JOIN problem_viewer_reports r
+// ViewerReleaseReportState checks whether the viewer has an open report
+// for this release and whether the owner accepts further reports about it.
+func (s *Service) ViewerReleaseReportState(ctx context.Context, userID int64, releaseID string) (reported, muted bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM problems p JOIN problem_viewer_reports r
 	ON p.id=r.problem_id AND p.came_back=r.round
-	WHERE p.type=? AND p.subject_id=? AND p.status=? AND r.user_id=?)`, TypeViewerRelease, releaseID, StatusOpen, userID).Scan(&exists)
-	return exists, err
+	WHERE p.type=? AND p.subject_id=? AND p.status=? AND r.user_id=?),
+	EXISTS(SELECT 1 FROM problem_mutes WHERE type=? AND subject_id=?)`,
+		TypeViewerRelease, releaseID, StatusOpen, userID, TypeViewerRelease, releaseID).Scan(&reported, &muted)
+	return reported, muted, err
 }
 
 func (s *Service) ResolveReleaseReport(ctx context.Context, releaseID string) error {

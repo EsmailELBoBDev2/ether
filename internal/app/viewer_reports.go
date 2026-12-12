@@ -27,14 +27,19 @@ func (v viewerReports) ReportablePlays(ctx context.Context, viewerID int64) ([]c
 	if err != nil {
 		return nil, err
 	}
-	for i := range plays {
-		plays[i].ReleaseName = frontend.ReleaseDisplayName(core.Release{Name: plays[i].ReleaseName})
-		plays[i].Reported, err = svc.ViewerReportedRelease(ctx, viewerID, plays[i].ReleaseID)
+	visible := plays[:0]
+	for _, play := range plays {
+		reported, muted, err := svc.ViewerReleaseReportState(ctx, viewerID, play.ReleaseID)
 		if err != nil {
 			return nil, err
 		}
+		if !muted {
+			play.Reported = reported
+			play.ReleaseName = frontend.ReleaseDisplayName(core.Release{Name: play.ReleaseName})
+			visible = append(visible, play)
+		}
 	}
-	return plays, nil
+	return visible, nil
 }
 
 func (v viewerReports) ReportPlay(ctx context.Context, viewer *core.Viewer, playID, reason, note string) error {
@@ -55,6 +60,9 @@ func (v viewerReports) ReportPlay(ctx context.Context, viewer *core.Viewer, play
 	title := problems.TitleRef{Key: play.Key.String(), Title: play.Title}
 	id, err := svc.ReportRelease(ctx, viewer.ID, problems.Ref{ID: strconv.FormatInt(viewer.ID, 10), Name: name},
 		title, play.ReleaseID, play.ReleaseName, reason, note)
+	if errors.Is(err, problems.ErrReportMuted) {
+		return core.ErrNotFound
+	}
 	if err != nil {
 		return err
 	}

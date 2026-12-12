@@ -13,3 +13,7 @@
 - Plex search reads local subtitle files for all shown versions in one query instead of one per episode.
 - History counts viewing time only after the picture shows and while the position moves, so a Play that never started or kept stalling no longer shows minutes watched; older rows for Plays that never started are corrected.
 - On PostgreSQL, availability checks run again instead of failing on every title (Refs #1422).
+- HDR movies with picture-based subtitles play on servers whose graphics driver can't run OpenCL: Ether checks once that the device works, falls back to software tone mapping, and no longer switches releases over a host problem.
+- Plex version menus show each version's real bitrate (or one worked out from its size and runtime) instead of "0 Kbps", and labels no longer end in a dangling dash.
+- Live TV: when a transcode can't start, Ether stops retrying the same failing command and records the first real error in the logs and History (Refs #1423).
+- Usenet releases with missing RAR volumes are rejected before any provider checks, volume checks stop at the first definite gap, and a release found incomplete is skipped straight away on the next Play (Refs #1424).

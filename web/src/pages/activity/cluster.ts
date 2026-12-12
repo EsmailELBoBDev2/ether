@@ -15,18 +15,20 @@ export function clusterActivity(
     let stream = result.find((s) => s.id === a.sessionId || (a.playId && s.id === a.playId));
     if (!stream) {
       const p = a.playback;
+      // Assignments describe execution and can exist before the owner publishes a play.
+      if (!p?.title?.trim() || !p.viewer?.trim()) continue;
       stream = normalizeSessions([
         {
           ID: a.sessionId,
-          Key: p?.titleKey,
-          TitleName: p?.title,
-          Username: p?.viewer,
-          Client: { deviceName: p?.device, product: p?.app, protocol: p?.protocol },
-          Decision: p?.decision,
-          decisionVideoCopy: p?.videoCopy,
-          decisionAudioCopy: p?.audioCopy,
-          outputVideo: p?.video,
-          bitrateKbps: p?.bitrateKbps,
+          Key: p.titleKey,
+          TitleName: p.title,
+          Username: p.viewer,
+          Client: { deviceName: p.device, product: p.app, protocol: p.protocol },
+          Decision: p.decision,
+          decisionVideoCopy: p.videoCopy,
+          decisionAudioCopy: p.audioCopy,
+          outputVideo: p.video,
+          bitrateKbps: p.bitrateKbps,
         },
       ])[0]!;
       result.push(stream);

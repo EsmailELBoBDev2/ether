@@ -2497,7 +2497,7 @@ func (m *Manager) finishSessionStop(s *session, g *generation) {
 	s.mu.Lock()
 	neverDelivered := s.mediaBytes.Load() == 0 && (s.viewerState != "playing" || s.caps.InferBuffering)
 	if !s.exp.requestedAt.IsZero() && s.exp.failure == "" && s.exp.pictureAt.IsZero() &&
-		(s.exp.reported || neverDelivered) && !s.caps.NoPlaybackTelemetry &&
+		(s.exp.reported || neverDelivered || s.caps.Protocol == "jellyfin") && !s.caps.NoPlaybackTelemetry &&
 		!s.ident.staticRead && !s.analysisSource && s.backgroundHold == nil {
 		s.exp.failure = AppStoppedWaiting
 	}

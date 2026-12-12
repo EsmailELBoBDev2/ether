@@ -27,10 +27,14 @@ type viewingClock struct {
 // start. Once its timeline confirms motion, the interval that showed the
 // first picture can count toward History.
 func (s *session) observeViewing(now time.Time, pos time.Duration, state string, credit bool) {
-	if s.caps.InferBuffering && !s.caps.NoPlaybackTelemetry && s.exp.pictureAt.IsZero() {
+	if (s.caps.InferBuffering || s.caps.Protocol == "jellyfin") && !s.caps.NoPlaybackTelemetry && s.exp.pictureAt.IsZero() {
 		s.viewing.observe(now, pos, state, false)
 		s.viewing.reached = 0
 		return
+	}
+	if s.caps.Protocol == "jellyfin" && !s.viewing.from.IsZero() {
+		elapsed, advance := now.Sub(s.viewing.from), pos-s.viewing.pos
+		credit = credit && advance >= 0 && advance <= elapsed+viewingSeekSlack
 	}
 	s.viewing.observe(now, pos, state, credit)
 }

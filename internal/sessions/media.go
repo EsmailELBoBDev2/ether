@@ -256,7 +256,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	tracksChanged := req.AudioStream != nil || req.SubtitleStream != nil || qualityChanged
 	reencode := req.ReencodeVideo && (s.opts.DirectStream || s.decision.VideoCopy)
 	recovering := false
-	if !req.PrepareOnly && (req.StartupRetry || req.ReencodeVideo || (s.format != "" && req.Format != s.format)) && !s.caps.StartupAVC {
+	if !req.PrepareOnly && (req.StartupRetry || req.ReencodeVideo || (s.format != "" && req.Format != s.format)) {
 		if req.StartupRetry {
 			b.noteStartupVideoFailure(ctx, s, true)
 		}

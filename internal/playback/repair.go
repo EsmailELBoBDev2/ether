@@ -72,7 +72,7 @@ func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, 
 		stateChanged := s.viewerAt.IsZero() || s.viewerState != state
 		newPos := max(0, position)
 		if !s.caps.NoPlaybackTelemetry {
-			s.exp.observe(now, !s.caps.InferBuffering, newPos, state)
+			s.exp.observe(now, !s.caps.InferBuffering && s.caps.Protocol != "jellyfin", newPos, state)
 		}
 		s.observeViewing(now, newPos, state, s == watching)
 		m.confirmRedirect(s, newPos, state, now)

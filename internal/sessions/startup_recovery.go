@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -27,6 +28,12 @@ func startupVideo(info core.MediaInfo, d core.Decision) (string, int) {
 	return profileName(d.VideoCodec), height
 }
 
+const (
+	startupAVCMaxHeight   = 1080
+	startupAVCLowerHeight = 720
+	startupAVCEncode      = "h264-encode" // separate copied input from the compatibility encode
+)
+
 func (b *Broker) noteStartupVideoFailure(ctx context.Context, s *brokerSession, explicit bool) {
 	b.observeStartupVideoFailure(ctx, s, explicit, false)
 }
@@ -49,8 +56,11 @@ func (b *Broker) observeStartupVideoFailure(ctx context.Context, s *brokerSessio
 		d = *ps.DeliveryDecision
 	}
 	codec, height := startupVideo(ps.Info, d)
-	if codec == "" || codec == "h264" || height <= 0 {
+	if codec == "" || height <= 0 {
 		return
+	}
+	if codec == "h264" && d.Kind == core.DecisionTranscode && !d.VideoCopy {
+		codec = startupAVCEncode
 	}
 	b.rememberStartupVideoFailure(ctx, s, codec, height)
 }
@@ -61,14 +71,39 @@ func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanReq
 		return false
 	}
 	codec, height := startupVideo(info, decision)
-	if codec == "" || codec == "h264" || height <= 0 {
+	if codec == "" || height <= 0 {
 		return false
 	}
 	key := deviceKey{viewer: req.Viewer.ID, protocol: req.Protocol, device: req.Device.ID}
-	if failed := b.startupVideoFailures(ctx, key)[codec]; failed <= 0 || height < failed {
+	failures := b.startupVideoFailures(ctx, key)
+	if len(failures) == 0 {
 		return false
 	}
-	return b.forceStartupAVC(req)
+	ceiling := startupAVCMaxHeight
+	encodedFailure := failures[startupAVCEncode]
+	if encodedFailure > 0 && encodedFailure <= startupAVCMaxHeight {
+		ceiling = startupAVCLowerHeight
+	}
+	failed := failures[codec]
+	if codec == "h264" && (failed == 0 || encodedFailure > 0 && encodedFailure < failed) {
+		failed = encodedFailure
+	}
+	if req.Caps.StartupAVC {
+		if height <= ceiling {
+			return false
+		}
+	} else if height <= ceiling && (failed == 0 || height < failed) {
+		return false
+	}
+	if !b.forceStartupAVC(req) {
+		return false
+	}
+	req.Caps.MaxHeight = stricterLimit(req.Caps.MaxHeight, ceiling)
+	if ceiling == startupAVCLowerHeight {
+		req.Intent.Options.MaxWidth = stricterLimit(req.Intent.Options.MaxWidth, 1280)
+		req.Caps.MaxBitrateKbps = stricterLimit(req.Caps.MaxBitrateKbps, 4000)
+	}
+	return true
 }
 
 func (b *Broker) forceStartupAVC(req *frontend.PlanRequest) bool {
@@ -80,11 +115,19 @@ func (b *Broker) forceStartupAVC(req *frontend.PlanRequest) bool {
 		return false
 	}
 	c.StartupAVC = true
+	c.MaxHeight = stricterLimit(c.MaxHeight, startupAVCMaxHeight)
+	c.MaxBitrateKbps = stricterLimit(c.MaxBitrateKbps, 10000)
+	c.VideoLevels = maps.Clone(c.VideoLevels)
+	if c.VideoLevels == nil {
+		c.VideoLevels = make(map[string]int)
+	}
+	c.VideoLevels["h264"] = stricterLimit(c.VideoLevels["h264"], 41)
 	c.VideoCodecs = []string{"h264"}
 	c.TranscodeVideoCodecs = []string{"h264"}
 	c.HDR10, c.DolbyVision, c.DolbyVisionBaseOnly = false, false, false
 	c.HDRFormats, c.DVProfiles, c.DVProfileVariants = nil, nil, nil
 	c.AlwaysEncodeVideo = true
+	req.Intent.Options.MaxWidth = stricterLimit(req.Intent.Options.MaxWidth, 1920)
 	req.Intent.Options.DirectPlay, req.Intent.Options.DirectStream = false, false
 	req.Intent.Options.DisableVideoTranscode = true // Suppress optional enhancement.
 	return true
@@ -95,7 +138,7 @@ func (b *Broker) forceStartupAVC(req *frontend.PlanRequest) bool {
 func (b *Broker) decideStartupAVC(ps *core.PlaySession, req frontend.PlanRequest) (core.Decision, error) {
 	var rejected core.Decision
 	var decisionErr error
-	for _, height := range []int{0, 2160, 1440, 1080, 720, 576, 480, 360, 240, 144} {
+	for _, height := range []int{0, 720, 576, 480, 360, 240, 144} {
 		attempt := req
 		attempt.Intent.Options.MaxHeight = stricterLimit(req.Intent.Options.MaxHeight, height)
 		d, err := b.decideProfileOutput(ps, attempt)

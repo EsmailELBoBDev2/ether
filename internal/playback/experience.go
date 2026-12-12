@@ -17,6 +17,8 @@ const (
 	// stallSeekSlack tolerates position jitter before an interval reads
 	// as a seek rather than playback.
 	stallSeekSlack = 2 * time.Second
+	// Jellyfin can echo a small position correction while the decoder opens.
+	startupPositionAdvance = 250 * time.Millisecond
 	// stallMaxInterval bounds the report gap an inferred stall may span; a
 	// longer silence is a missing client, not buffering.
 	stallMaxInterval = 2 * time.Minute
@@ -134,10 +136,15 @@ func (e *experienceState) observeStart(now time.Time, explicit bool, pos time.Du
 		return
 	}
 	elapsed, advance := now.Sub(e.baseAt), pos-e.basePos
+	if state == "playing" && elapsed > 0 && elapsed <= stallMaxInterval &&
+		advance >= 0 && advance < startupPositionAdvance {
+		// Keep the baseline so small, genuine advances can accumulate.
+		return
+	}
 	e.baseAt, e.basePos = now, pos
 	// Resume seeks and resets during a player retry are not evidence that
 	// the decoder showed a frame. Use the new position as the next baseline.
-	if (state != "playing" && state != "stopped") || elapsed <= 0 ||
+	if state != "playing" || elapsed <= 0 ||
 		elapsed > stallMaxInterval || advance <= 0 || advance > elapsed+stallSeekSlack {
 		return
 	}

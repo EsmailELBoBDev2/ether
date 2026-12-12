@@ -36,10 +36,14 @@ func reachesVaultCutoff(c candidate, p core.QualityProfile) bool {
 	return p.MaxHeight > 0 && c.keys.height >= p.MaxHeight
 }
 
-func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, p core.QualityProfile, fp string, tr *Trace, bypass bool) ([]core.Release, *core.Resolution, bool, error) {
+func skipLibrarySearch(ctx context.Context, req core.ResolveRequest) bool {
 	copyRetry := core.PlaybackVersionOfferDetails(ctx, req.Prefer).SameTier
-	if s.vault == nil || channelAvailabilityCheck(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsSpeculative(ctx) ||
-		(!copyRetry && len(req.Exclude)+len(req.ExcludeReleases) > 0) {
+	return channelAvailabilityCheck(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsSpeculative(ctx) ||
+		(!copyRetry && len(req.Exclude)+len(req.ExcludeReleases) > 0)
+}
+
+func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, p core.QualityProfile, fp string, tr *Trace, bypass bool) ([]core.Release, *core.Resolution, bool, error) {
+	if s.vault == nil || skipLibrarySearch(ctx, req) {
 		return nil, nil, false, nil
 	}
 	entries, err := s.vault.Search(ctx, search)

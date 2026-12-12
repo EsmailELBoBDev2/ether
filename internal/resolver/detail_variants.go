@@ -103,6 +103,13 @@ func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots boo
 	if err := gob.NewEncoder(&keyBuf).Encode(ck); err != nil {
 		return [32]byte{}, err
 	}
+	if ck.Title.Search.AnimeEpisode() {
+		_, generation := s.cachedAnimeEntries(ck.Title.Search)
+		// Bind the menu to the entry decisions used by a current Play request.
+		if err := json.NewEncoder(&keyBuf).Encode(generation); err != nil {
+			return [32]byte{}, err
+		}
+	}
 	videoOff, remoteCap := s.transcodeSettingsFor(req.Client)
 	encoded, err := json.Marshal([]any{keyBuf.Bytes(), decoderMaps, s.qualityCfg(), s.resolverCfg(), videoOff, remoteCap})
 	if err != nil {
@@ -133,7 +140,11 @@ func (s *Service) versionRankingKey(req core.ResolveRequest, search core.SearchR
 	// Normalize transient request flags. Search results themselves are
 	// checked separately, including their targets and metadata.
 	search.Fresh = false
-	raw, err := json.Marshal([]any{detail, search, search.EffectiveEpisodeOrder(), profile})
+	fields := []any{detail, search, search.EffectiveEpisodeOrder(), profile}
+	if search.AnimeEpisode() && search.AnimeNames() != nil {
+		fields = append(fields, search.AnimeNames().Generation)
+	}
+	raw, err := json.Marshal(fields)
 	return sha256.Sum256(raw), err == nil
 }
 
@@ -231,6 +242,10 @@ func (s *Service) cacheDetailVariants(req core.ResolveRequest, limit int, slots 
 	if err != nil {
 		return versions
 	}
+	return s.cacheDetailVariantsAt(key, req, versions)
+}
+
+func (s *Service) cacheDetailVariantsAt(key [32]byte, req core.ResolveRequest, versions []core.ReleaseVariant) []core.ReleaseVariant {
 	s.bgMu.Lock()
 	entry := s.detailVariants[key]
 	var previous []core.ReleaseVariant

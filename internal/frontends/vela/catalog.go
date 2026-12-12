@@ -1281,6 +1281,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 			kind = "trailer"
 		}
 		extra := object{"id": ids.RatingKeyGUID(x.Key), "parentId": ids.RatingKeyGUID(x.ParentKey), "kind": kind, "name": x.Title, "durationSeconds": x.Duration.Seconds(), "availability": availability}
+		if x.ActivePicture != nil {
+			extra["activePicture"] = x.ActivePicture
+		}
 		if strings.EqualFold(x.Source, "youtube") {
 			extra["source"] = "youtube"
 			if clientTrailers && kind == "trailer" && youtubeVideoID.MatchString(x.SourceID) {

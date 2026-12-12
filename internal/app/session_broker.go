@@ -312,12 +312,8 @@ func (a *App) cachedTrailerSource(ctx context.Context, clip extras.Extra) (sessi
 		return sessions.PreviewSource{}, err
 	}
 	src := sessions.PreviewSource{MIMEType: cached.MIMEType, SourceGeneration: cached.SourceGeneration, Open: func() (*os.File, error) { return a.extras.OpenCachedTrailer(cached) }}
-	var ffmpeg, ffprobe string
-	if a.transcoder != nil {
-		ffmpeg, ffprobe = a.transcoder.FFmpegPath(), a.transcoder.FFprobePath()
-	}
 	src.ActivePicture = func() *frontend.ActivePicture {
-		return a.extras.TrailerActivePicture(cached, ffmpeg, ffprobe)
+		return a.extras.CachedTrailerPicture(cached)
 	}
 	return src, nil
 }

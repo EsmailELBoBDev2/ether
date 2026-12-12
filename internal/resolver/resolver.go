@@ -420,6 +420,8 @@ type Service struct {
 	sourceWaitMu sync.Mutex
 	sourceWait   map[string]sourceWaitState
 
+	chapters chapterLearning
+
 	tracesMu  sync.Mutex
 	traces    []Trace
 	maxTraces int
@@ -524,6 +526,7 @@ func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config
 	s.con.init(opts)
 	s.initSeaDex(opts)
 	s.loadPersisted(context.Background())
+	s.queueChapterRefresh()
 	return s
 }
 
@@ -3971,7 +3974,12 @@ func (s *Service) rankContext(profile core.QualityProfile, t *core.Title, rcfg c
 	scorer, priority := s.scorer, s.indexerPriority
 	addonOrder, sourceBand, defaultBand := s.indexerAddonOrder, s.indexerSourceBand, s.defaultSourceBand
 	s.cfgMu.RUnlock()
+	var chapterGroups map[string]bool
+	if groups := s.chapters.likely.Load(); groups != nil {
+		chapterGroups = *groups
+	}
 	return rankContext{
+		chapterGroups:     chapterGroups,
 		profile:           profile,
 		title:             t,
 		now:               now,

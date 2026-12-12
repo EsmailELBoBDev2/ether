@@ -155,10 +155,12 @@ The minimum score counts only the owner's and imported formats, not
 built-ins, Prefer rules or plugin points.
 
 **Likely has chapters** is a separate tiebreak score, set to 3 by default.
-It matches a WEB-DL with a streaming service tag in its release name. It
-does not add to the total format score, change eligibility, or outrank
-any other release preference. Ether does not inspect the file to make
-this guess. Set the score to 0 or remove the format to turn it off.
+It matches WEB-DLs with a streaming service tag and releases from groups
+whose history includes at least three distinct probed files, with chapters
+in at least 70% of those files.
+Ether learns from probes it already performs and remembers up to 50,000
+file verdicts. Ranking reads the learned groups from memory. Set the score
+to 0 or remove the format to turn it off.
 
 ## Default profiles
 

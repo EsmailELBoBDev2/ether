@@ -198,6 +198,7 @@ type rankContext struct {
 	addonOrder        map[string]bool // indexer id → keep add-on result order
 	sourceBand        map[string]int  // indexer id → priority band (nil when no source uses add-on order)
 	defaultSourceBand int             // band for sources outside cfg.Indexers
+	chapterGroups     map[string]bool
 	reliability       func(indexer string) float64
 }
 
@@ -288,7 +289,9 @@ func keysFor(rel core.Release, starved bool, rc rankContext) rankKeys {
 		k.addonOrder = rel.SourceOrder
 	}
 	if score := rc.profile.CustomFormatScores[core.FormatChapters]; score != 0 &&
-		k.addonOrder == 0 && info.Source == core.SourceWEBDL && releaseparse.HasStreamingServiceTag(rel.Name, info.Group) {
+		k.addonOrder == 0 &&
+		((info.Source == core.SourceWEBDL && releaseparse.HasStreamingServiceTag(rel.Name, info.Group)) ||
+			(len(rc.chapterGroups) > 0 && rc.chapterGroups[chapterGroup(rel)])) {
 		k.chapters = score
 	}
 	k.position = core.QualityPosition(rc.profile.QualityOrder, info, k.height)

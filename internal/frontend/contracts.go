@@ -1409,8 +1409,7 @@ type StreamRequest struct {
 	// Track changes are source stream indices, validated before output restart.
 	AudioStream, SubtitleStream *int
 	// BurnImageSubtitles burns a selected image subtitle (PGS, VobSub, DVB)
-	// into segmented output even when the client could draw it from the
-	// original file: HLS cannot carry image subtitles.
+	// into segmented output even when the client can render it separately.
 	BurnImageSubtitles bool
 	// ReencodeVideo replaces a copied video stream with an encoded one: the
 	// client could not play the copy (a transcode rung of a replan ladder).

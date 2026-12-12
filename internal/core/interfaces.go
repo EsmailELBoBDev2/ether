@@ -1075,6 +1075,19 @@ type SegmentCache interface {
 // ---------------------------------------------------------------------------
 // Transcoder (internal/transcode)
 
+// ImageSubtitleWindowFormat returns the canonical wire codec for a Vela
+// bitmap subtitle declaration.
+func ImageSubtitleWindowFormat(codec string) string {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "pgs", "pgssub", "hdmv_pgs_subtitle":
+		return "pgs"
+	case "vobsub", "dvdsub", "dvd_subtitle":
+		return "vobsub"
+	default:
+		return ""
+	}
+}
+
 type StreamInfo struct {
 	Stereo3D string `json:"stereo3d,omitempty"` // explicit probe layout, including "2D"; empty when unknown
 	// MalformedHEVC marks an invalid SPS header found in the probe data.

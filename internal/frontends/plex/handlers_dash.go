@@ -30,7 +30,7 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 	if id, ok := manifestRefetchFrom(r.Context()); ok {
 		// A native player refetching the manifest it was just handed (see
 		// authenticateManifestRefetch): serve the running session's MPD only.
-		if hs, ok := s.plexHLSSession(id); ok && hs != nil {
+		if hs, _ := s.plexMediaSession(r, id); hs != nil {
 			if ds, isDASH := hs.(frontend.DASHSession); isDASH {
 				s.serveStreamManifest(w, r, id, ds.ServeManifest)
 				return
@@ -235,8 +235,8 @@ func (s *Server) dashSession(w http.ResponseWriter, r *http.Request) (frontend.D
 		writeHTTPError(w, http.StatusNotFound)
 		return nil, 0, "", false
 	}
-	hs, ok := s.plexMediaSession(r, id)
-	if !ok {
+	hs, entry := s.plexMediaSession(r, id)
+	if hs == nil {
 		writeHTTPError(w, http.StatusNotFound)
 		return nil, 0, "", false
 	}
@@ -246,13 +246,13 @@ func (s *Server) dashSession(w http.ResponseWriter, r *http.Request) (frontend.D
 		return nil, 0, "", false
 	}
 	s.transcodes.touch(id, s.now())
-	return ds, rep, id, true
+	return ds, rep, entry.playID, true
 }
 
 // handleDASHInit is session/{session}/{stream}/header.
 func (s *Server) handleDASHInit(w http.ResponseWriter, r *http.Request) {
-	if ds, rep, id, ok := s.dashSession(w, r); ok {
-		w, finish := s.trackTranscodeResponse(w, r, id)
+	if ds, rep, playID, ok := s.dashSession(w, r); ok {
+		w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), playID)
 		defer finish()
 		ds.ServeInit(w, r, rep)
 	}
@@ -266,8 +266,8 @@ func (s *Server) handleDASHSegment(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	if ds, rep, id, ok := s.dashSession(w, r); ok {
-		w, finish := s.trackTranscodeResponse(w, r, id)
+	if ds, rep, playID, ok := s.dashSession(w, r); ok {
+		w, finish := frontend.TrackEncodedResponse(w, r, s.playback(), playID)
 		defer finish()
 		cw := s.newCountWriter(w, r)
 		ds.ServeMedia(cw, r, rep, n)

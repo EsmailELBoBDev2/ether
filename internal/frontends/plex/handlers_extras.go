@@ -708,13 +708,20 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 			return
 		}
 	}
+	activityCaps := sess.caps
+	if activityCaps.DeviceName == "" && activityCaps.Device == "" && activityCaps.Product == "" {
+		client := *pr
+		client.adoptNativeDevice(r)
+		activityCaps.ClientID, activityCaps.Product = client.ClientID, client.Product
+		activityCaps.DeviceName = cmp.Or(client.Model, client.Platform)
+	}
 	hs, err := s.transcoder().StartHLS(context.WithoutCancel(ctx), frontend.HLSRequest{
 		SessionID: p.sessionID, InputURL: sess.resolved.Input(), ShortMedia: true, EncoderViewer: pr.User.Username,
 		MediaOwnerAlive: s.mediaOwnerCheck(p.sessionID, "extra:"+p.sessionID, pr.User.ID, e.Key),
 		ShortMediaActivity: &frontend.PlaySession{
 			Key: e.Key, TitleName: cmp.Or(e.Title, parent.Title), UserID: pr.User.ID,
 			Username: cmp.Or(pr.User.Username, pr.User.Title),
-			ClientID: sess.clientID, Client: sess.caps, Info: sess.info,
+			ClientID: activityCaps.ClientID, Client: activityCaps, Info: sess.info,
 		},
 		InputHeaders: sess.resolved.Headers, NoVideoTranscode: sess.caps.NoVideoTranscode,
 		Info: sess.info, Decision: dec, StartOffset: p.offset, Protocol: proto,

@@ -88,20 +88,23 @@ func (s *Server) mediaOwnerCheck(id, playID string, viewerID int64, clip fronten
 	}
 }
 
-func (s *Server) plexMediaSession(r *http.Request, id string) (frontend.HLSSession, bool) {
-	hs, ok := s.plexHLSSession(id)
-	if !ok || hs == nil {
-		return nil, false
-	}
+func (s *Server) plexMediaSession(r *http.Request, id string) (frontend.HLSSession, *transcodeEntry) {
 	pr := FromContext(r.Context())
 	entry, ok := s.transcodes.get(id)
 	if !ok || pr.User == nil || entry.userID != pr.User.ID || entry.playID == "" {
-		return nil, false
+		return nil, nil
+	}
+	hs, ok := s.plexHLSSession(id)
+	if !ok || hs == nil {
+		return nil, nil
 	}
 	if local, ok := hs.(interface{ MediaOwnerAlive() bool }); ok && !local.MediaOwnerAlive() {
-		return nil, false
+		if encoder, ok := hs.(frontend.EncoderRetirer); ok {
+			_ = encoder.RetireEncoder()
+		}
+		return nil, nil
 	}
-	return hs, true
+	return hs, entry
 }
 
 func (s *Server) plexHLSSession(id string) (frontend.HLSSession, bool) {

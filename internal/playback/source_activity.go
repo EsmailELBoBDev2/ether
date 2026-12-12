@@ -42,7 +42,7 @@ func (m *Manager) SourcePlaybackProgress(ctx context.Context, id, revision strin
 	prevProgressAt := s.lastProgressAt
 	firstPos := s.viewerAt.IsZero() || s.viewerState != state
 	if !s.caps.NoPlaybackTelemetry {
-		s.exp.observe(now, !s.caps.InferBuffering, position, state)
+		s.exp.observe(now, !s.caps.InferBuffering && s.caps.Protocol != "jellyfin", position, state)
 	}
 	s.observeViewing(now, position, state, true)
 	m.confirmRedirect(s, position, state, now)

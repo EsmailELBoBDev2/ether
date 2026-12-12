@@ -112,7 +112,7 @@ func (s velaSkinsService) bumpAppearanceRevision(removedID string) error {
 }
 
 func (s velaSkinsService) ListSkins(ctx context.Context) ([]admin.VelaSkin, error) {
-	raw := s.app.velaSkinsStore().List(ctx, filepath.Join(s.app.frontendClientsDir(), "vela"))
+	raw := s.app.velaSkinsStore().List(ctx, s.app.velaAssetsDir())
 	out := make([]admin.VelaSkin, len(raw))
 	for i, item := range raw {
 		out[i] = toAdminVelaSkin(item)

@@ -137,7 +137,7 @@ func TestBrokerAdaptiveHLSMaster(t *testing.T) {
 	body := w.Body.String()
 	_, variants, _ := strings.Cut(body, "#EXT-X-STREAM-INF:")
 	if w.Code != http.StatusOK || strings.Count(body, "#EXT-X-STREAM-INF:") != 4 ||
-		!strings.HasPrefix(variants, "BANDWIDTH=7200000,RESOLUTION=1280x720,VIDEO-RANGE=SDR\n720p6m/index.m3u8\n") {
+		!strings.HasPrefix(variants, "BANDWIDTH=4600000,AVERAGE-BANDWIDTH=4000000,RESOLUTION=1280x720,CODECS=\"hvc1.2.4.L120.90,ec-3\",FRAME-RATE=23.976,VIDEO-RANGE=PQ\n720p/index.m3u8\n") {
 		t.Fatalf("opening master: %d %s", w.Code, body)
 	}
 	s := &brokerSession{public: frontend.Session{ID: "s", Protocol: "vela"}, playID: "p"}

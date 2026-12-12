@@ -663,25 +663,52 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		return playRequest{}, fmt.Errorf("malformed client profile directives")
 	}
 	q := r.URL.Query()
-	key := keyFromPath(q.Get("path"))
-	if key == 0 {
-		key = keyFromPath(q.Get("key"))
-	}
-	if key == 0 {
-		key = keyFromPath(q.Get("ratingKey"))
-	}
 	// A stable Part or Media ID identifies the choice even when a client
 	// also sends the item's rating key and a position from an older menu.
+	var key frontend.RatingKey
 	var partReleaseID string
 	var requestedPart int64
 	var choiceIDs []int64
-	for _, raw := range []string{q.Get("path"), q.Get("key")} {
-		if id, ok := partIDFromPath(raw); ok {
-			choiceIDs = append(choiceIDs, id)
+	var collection string
+	var pathMediaIndex int
+	var pathHasMediaIndex bool
+	for _, raw := range []string{q.Get("path"), q.Get("key"), q.Get("ratingKey")} {
+		if target, err := url.Parse(raw); err == nil {
+			partID, hasPart := partIDFromPath(target.Path)
+			if hasPart {
+				choiceIDs = append(choiceIDs, partID)
+			}
+			pathQuery := target.Query()
+			collection = cmp.Or(collection, pathQuery.Get("collection"))
+			if n, err := strconv.Atoi(pathQuery.Get("mediaIndex")); err == nil && n >= 0 {
+				pathHasMediaIndex = true
+				if pathMediaIndex == 0 {
+					pathMediaIndex = n
+				}
+			}
+			for _, name := range []string{"partID", "mediaID"} {
+				if id, err := strconv.ParseInt(pathQuery.Get(name), 10, 64); err == nil && id > 0 {
+					choiceIDs = append(choiceIDs, id)
+				}
+			}
+			if hasPart {
+				continue
+			}
+		}
+		if k := keyFromPath(raw); k != 0 {
+			// Detail routes also accept an issued variant ID in the
+			// metadata path. Keep its selector when opening playback.
+			if _, rel, found := s.partTitle(int64(k)); found && rel != "" {
+				choiceIDs = append(choiceIDs, int64(k))
+			} else if key == 0 {
+				key = k
+			}
 		}
 	}
-	if id, err := strconv.ParseInt(q.Get("mediaID"), 10, 64); err == nil && id > 0 {
-		choiceIDs = append(choiceIDs, id)
+	for _, name := range []string{"partID", "mediaID"} {
+		if id, err := strconv.ParseInt(q.Get(name), 10, 64); err == nil && id > 0 {
+			choiceIDs = append(choiceIDs, id)
+		}
 	}
 	for _, id := range choiceIDs {
 		k, rel, found := s.partTitle(id)
@@ -694,8 +721,13 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		if key != 0 && key != k {
 			return playRequest{}, fmt.Errorf("part does not belong to requested item")
 		}
-		key, requestedPart, partReleaseID = k, id, rel
-		break
+		key = k
+		if requestedPart == 0 || rel != "" {
+			requestedPart, partReleaseID = id, rel
+		}
+		if partReleaseID != "" {
+			break
+		}
 	}
 	if key == 0 || !isPlayableKey(key) {
 		return playRequest{}, fmt.Errorf("no playable item in request")
@@ -748,7 +780,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			caps.UploadBudgetCapKbps = limit
 		}
 	}
-	p := playRequest{client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID, requestedPart: requestedPart}
+	p := playRequest{client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, collection: collection, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID, requestedPart: requestedPart}
 	// Plex for Roku sends hasMDE=1 on /decision only. A start that omits the
 	// parameter continues that decision in the same mode; otherwise it no
 	// longer matches the stored decision and re-plans with the legacy profile.
@@ -759,25 +791,25 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	if hasEntry && !q.Has("autoAdjustQuality") {
 		p.autoAdjustQuality = entry.requested.autoAdjustQuality
 	}
-	for _, raw := range []string{q.Get("path"), q.Get("key")} {
-		if u, err := url.Parse(raw); err == nil {
-			if c := u.Query().Get("collection"); c != "" {
-				p.collection = c
-				break
-			}
-		}
-	}
 	// "Play Version" selection: position in the rendered Media list.
+	// A wrapped item path can carry the version index even when the outer
+	// request uses index zero.
 	// partIndex is always 0 (one Part per Media) and ignored.
+	p.mediaIndex = pathMediaIndex
 	if n, err := strconv.Atoi(q.Get("mediaIndex")); err == nil && n > 0 {
 		p.mediaIndex = n
 	}
+	hasMediaIndex := q.Has("mediaIndex") || pathHasMediaIndex
 	// The native player can omit the Part or Media ID at start. Keep
-	// the stable choice from its own decision when the position agrees.
-	if hasEntry && entry.id == sessionID && p.requestedPart == 0 &&
-		(!q.Has("mediaIndex") || p.mediaIndex == entry.requested.mediaIndex) {
-		p.requestedPart = entry.requested.requestedPart
-		p.partReleaseID = entry.requested.partReleaseID
+	// the version from its own decision when the position agrees or is omitted.
+	if hasEntry && entry.id == sessionID && p.requestedPart == 0 {
+		if !hasMediaIndex {
+			p.mediaIndex = entry.requested.mediaIndex
+		}
+		if p.mediaIndex == entry.requested.mediaIndex {
+			p.requestedPart = entry.requested.requestedPart
+			p.partReleaseID = entry.requested.partReleaseID
+		}
 	}
 	tt := chi.URLParam(r, "ttype")
 	if p.protocol == "" {

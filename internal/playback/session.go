@@ -74,6 +74,7 @@ type generation struct {
 	// the generation instead of holding its source open.
 	indexReady chan struct{}
 	indexOnce  sync.Once
+	fills      sync.WaitGroup
 	ctx        context.Context
 	cancel     context.CancelFunc
 

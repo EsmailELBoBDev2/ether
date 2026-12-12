@@ -12,7 +12,7 @@ import (
 // A channel entry owns one operation; the engine's per-host caps and background
 // priority remain authoritative. Bytes live in the existing bounded cache.
 func (m *Manager) scheduleChannelWindowLocked(e *warmEntry, at time.Duration) bool {
-	if at <= 0 || e.res == nil || e.probe == nil || e.windowRunning || m.channelWarmActive >= 2 || time.Since(e.windowAt) < 10*time.Second {
+	if e.extrasOwner == nil || e.extrasOwner.Err() != nil || at <= 0 || e.res == nil || e.probe == nil || e.windowRunning || m.channelWarmActive >= 2 || time.Since(e.windowAt) < 10*time.Second {
 		return false
 	}
 	tm := TimeMap{Size: e.probe.info.Size, Duration: e.probe.info.Duration, Points: e.probe.points}
@@ -27,15 +27,13 @@ func (m *Manager) scheduleChannelWindowLocked(e *warmEntry, at time.Duration) bo
 	m.channelWarmActive++
 	m.wg.Add(1)
 	res := *e.res
-	ctx, cancel := context.WithTimeout(core.WithUnattendedSearch(m.ctx), 15*time.Second)
-	e.windowCancel = cancel
+	ctx, cancel := context.WithTimeout(core.WithUnattendedSearch(e.extrasOwner), 15*time.Second)
 	go func() {
 		defer m.wg.Done()
 		defer func() {
 			cancel()
 			m.mu.Lock()
 			e.windowRunning = false
-			e.windowCancel = nil
 			m.channelWarmActive--
 			m.mu.Unlock()
 		}()

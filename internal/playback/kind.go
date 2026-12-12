@@ -72,6 +72,7 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 		}
 		if fits {
 			s.setNoVideoTranscode(caps.NoVideoTranscode)
+			m.admitForegroundWarmLocked(id)
 			m.mu.Unlock()
 			s.touch(m.now())
 			return s.snapshot(m.now()), nil
@@ -86,6 +87,7 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 		}
 	}
 	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession}
+	m.admitForegroundWarmLocked(id)
 	f := m.flights[fk]
 	if f == nil {
 		parent := context.WithoutCancel(ctx)

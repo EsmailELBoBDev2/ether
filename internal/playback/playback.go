@@ -1253,6 +1253,9 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					}
 					s.mu.Unlock()
 				}
+				if recordRefusal && !core.PrerollPreparation(ctx) {
+					m.admitForegroundWarmLocked(id)
+				}
 				s.claimed = true
 				m.mu.Unlock()
 				m.stopReplaced(promotedReplaced)
@@ -1347,6 +1350,9 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				return nil, nil, failed.err
 			}
 		}
+	}
+	if recordRefusal && !detail && !core.PrerollPreparation(ctx) {
+		m.admitForegroundWarmLocked(id)
 	}
 	if f == nil {
 		parent := context.WithoutCancel(ctx)

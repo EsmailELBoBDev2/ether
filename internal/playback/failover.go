@@ -2061,14 +2061,14 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 // once a probed generation has been chosen rather than set aside as a
 // candidate-selection fallback.
 func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
-	if g == nil {
+	if g == nil || ctx.Err() != nil {
 		return
 	}
 	g.mu.Lock()
 	needIndex, needTrailer, needTrackProbe := g.needIndex, g.needTrailer, g.needTrackProbe
 	g.needIndex, g.needTrailer, g.needTrackProbe = false, false, false
 	g.mu.Unlock()
-	if g.res != nil && g.res.DeferredPlaybackHealth && !g.res.HealthVerified {
+	if !core.IsWarmExtras(ctx) && g.res != nil && g.res.DeferredPlaybackHealth && !g.res.HealthVerified {
 		if checker, ok := m.deps.Resolver.(deferredPlaybackHealthChecker); ok {
 			g.deferredHealth.Do(func() { checker.CheckDeferredPlaybackHealth(g.res) })
 		}
@@ -2176,6 +2176,7 @@ func (m *Manager) startTrailerFill(parent context.Context, g *generation) {
 		g.release()
 		return
 	}
+	g.fills.Add(1)
 	m.wg.Add(1)
 	m.mu.Unlock()
 	go func() {
@@ -2183,6 +2184,7 @@ func (m *Manager) startTrailerFill(parent context.Context, g *generation) {
 		// first so shutdown is not pinned behind that Close.
 		defer g.release()
 		defer m.wg.Done()
+		defer g.fills.Done()
 		// The trailer usually sits next to the Cues the index fill reads;
 		// waiting lets it share that fetch instead of competing with it.
 		select {
@@ -2196,7 +2198,8 @@ func (m *Manager) startTrailerFill(parent context.Context, g *generation) {
 			return
 		}
 		info := g.infoSnapshot()
-		if !m.deps.NativeTrailer(core.WithReadOrigin(ctx, "playback.trailer", "container facts"), g.src, &info) {
+		readCtx := core.WithReadOrigin(ctx, "playback.trailer", "container facts")
+		if !m.deps.NativeTrailer(readCtx, warmFillSource(readCtx, g), &info) || ctx.Err() != nil {
 			return
 		}
 		g.mu.Lock()
@@ -2368,6 +2371,7 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 		g.markIndexReady()
 		return
 	}
+	g.fills.Add(1)
 	m.wg.Add(1)
 	m.mu.Unlock()
 	go func() {
@@ -2375,6 +2379,7 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 		// first so shutdown is not pinned behind that Close.
 		defer g.release()
 		defer m.wg.Done()
+		defer g.fills.Done()
 		defer g.markIndexReady()
 		ctx, cancel := context.WithTimeout(parent, m.opts.IndexTimeout)
 		defer cancel()
@@ -2382,8 +2387,11 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 			return
 		}
 		started := time.Now()
-		points, source, err := containerIndexWithSourceErr(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), g.src, g.src.Size())
+		points, source, err := containerIndexWithSourceErr(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), warmFillSource(ctx, g), g.src.Size())
 		indexTime := time.Since(started)
+		if ctx.Err() != nil {
+			return
+		}
 		if len(points) == 0 {
 			m.log.Debug("container keyframe index unavailable", "session", g.sess.id, "release", g.releaseID(), "size", g.src.Size(), "index_ms", indexTime.Milliseconds(), "err", err)
 			return
@@ -2402,7 +2410,7 @@ func (m *Manager) startIndexFill(parent context.Context, g *generation) {
 		g.markIndexReady()
 		if m.resume != nil {
 			m.resume.noteLiveIndex(s.ident.userID, s.ident.key, g.releaseID(), points, source)
-			ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
+			ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 			if err := m.resume.saveIndex(ctx, s.ident.userID, s.ident.key, g.releaseID(), keyframesOf(points), source); err != nil {
 				if store.IsUnavailable(err) {
 					// Only an optimisation for later resumes; the stream

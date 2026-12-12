@@ -98,6 +98,11 @@ type chatRequest struct {
 	Temperature         *float64       `json:"temperature,omitempty"`
 	ResponseFormat      map[string]any `json:"response_format,omitempty"`
 	ReasoningEffort     string         `json:"reasoning_effort,omitempty"`
+	Reasoning           *chatReasoning `json:"reasoning,omitempty"`
+}
+
+type chatReasoning struct {
+	Effort string `json:"effort"`
 }
 
 type chatResponse struct {
@@ -285,7 +290,15 @@ func useMaxCompletionTokens(cfg config.LLM) bool {
 }
 
 func (c *Client) chatOnceBudget(ctx context.Context, base string, cfg config.LLM, msgs []Message, jsonMode bool, budget int, temp *float64, effort string, retries *int) (string, int, error) {
-	cr := chatRequest{Model: cfg.Model, Messages: msgs, ReasoningEffort: effort}
+	cr := chatRequest{Model: cfg.Model, Messages: msgs}
+	if effort != "" {
+		p, _ := cfg.Endpoint()
+		if p.ID == "openrouter" {
+			cr.Reasoning = &chatReasoning{Effort: effort}
+		} else {
+			cr.ReasoningEffort = effort
+		}
+	}
 	if budget <= 0 {
 		budget = defaultChatMaxTokens
 	}

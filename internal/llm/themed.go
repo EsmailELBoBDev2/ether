@@ -21,7 +21,9 @@ func themedRowsBudget(provider config.LLMProvider, model string) (tokens int, ef
 	case provider.API == config.LLMAPIAnthropic:
 		if strings.HasPrefix(model, "claude-fable") || strings.HasPrefix(model, "claude-mythos") ||
 			strings.HasPrefix(model, "claude-opus-5") || strings.HasPrefix(model, "claude-sonnet-5") ||
-			strings.HasPrefix(model, "claude-haiku-5") || strings.HasPrefix(model, "claude-opus-4-") ||
+			strings.HasPrefix(model, "claude-haiku-5") || strings.HasPrefix(model, "claude-opus-4-5") ||
+			strings.HasPrefix(model, "claude-opus-4-6") || strings.HasPrefix(model, "claude-opus-4-7") ||
+			strings.HasPrefix(model, "claude-opus-4-8") ||
 			strings.HasPrefix(model, "claude-sonnet-4-6") {
 			return 8192, "low"
 		}
@@ -29,14 +31,20 @@ func themedRowsBudget(provider config.LLMProvider, model string) (tokens int, ef
 		if strings.HasPrefix(model, "gemini-2.5") || strings.HasPrefix(model, "gemini-3") || strings.HasPrefix(model, "gemini-4") {
 			return 6144, "low"
 		}
-	case strings.HasPrefix(model, "gpt-5"), strings.HasPrefix(model, "o3"), strings.HasPrefix(model, "o4"):
+	case provider.ID == "openrouter":
+		// OpenRouter translates its reasoning option for the routed model.
+		return 8192, "low"
+	case strings.HasPrefix(model, "gpt-5"), strings.HasPrefix(model, "gpt-6"),
+		strings.HasPrefix(model, "o3"), strings.HasPrefix(model, "o4"):
 		return 8192, "low"
 	case strings.HasPrefix(model, "o1"):
 		// Some older o-series models don't accept reasoning effort.
 		return 8192, ""
-	case strings.Contains(model, "gpt-oss"), strings.Contains(model, "deepseek-r1"),
+	case provider.ID == "ollama" && strings.HasPrefix(model, "qwen3") && !strings.Contains(model, "thinking"):
+		return 4096, "none"
+	case strings.Contains(model, "gpt-oss"), strings.Contains(model, "deepseek-r1"), strings.Contains(model, "deepseek-v4"),
 		strings.Contains(model, "qwen3"), strings.Contains(model, "thinking"),
-		provider.ID == "deepseek":
+		strings.HasPrefix(model, "grok-3-mini"), provider.ID == "deepseek":
 		return 8192, "low"
 	}
 	// Routers and local servers may hide the model family behind an alias.

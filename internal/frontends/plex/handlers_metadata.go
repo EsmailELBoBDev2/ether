@@ -1281,6 +1281,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	if watchlistParent || usedWatchlistEps {
 		ctx = withShelfMembers(ctx, eps)
 	}
+	tvShow := s.isTVShow(ctx, parent)
 	if r.URL.Query().Has("unwatched") {
 		n, err := strconv.ParseInt(r.URL.Query().Get("unwatched"), 10, 32)
 		if err != nil || n < 0 || n > 1 || strings.HasPrefix(r.URL.Query().Get("unwatched"), "-") {
@@ -1291,7 +1292,7 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 			states := s.stateFor(ctx, pr, eps)
 			filtered := eps[:0]
 			for _, ep := range eps {
-				if (parent.Type != frontend.TypeShow || ep.Type != frontend.TypeEpisode || !s.isQueueSpecial(ctx, pr, &ep)) && states[ep.Key].ViewCount == 0 {
+				if (!tvShow || !s.isQueueSpecial(ctx, pr, &ep)) && states[ep.Key].ViewCount == 0 {
 					filtered = append(filtered, ep)
 				}
 			}
@@ -1305,10 +1306,10 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	if parent.Type == frontend.TypeShow {
+	if tvShow {
 		specials := make(map[frontend.RatingKey]bool)
 		for _, ep := range eps {
-			if ep.Type == frontend.TypeEpisode && s.isQueueSpecial(ctx, pr, &ep) {
+			if s.isQueueSpecial(ctx, pr, &ep) {
 				specials[ep.Key] = true
 			}
 		}

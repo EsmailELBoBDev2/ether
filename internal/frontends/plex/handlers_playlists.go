@@ -110,7 +110,7 @@ func (s *Server) expandKeyForQueue(ctx context.Context, pr *Request, k frontend.
 		if err != nil {
 			return nil, err
 		}
-		if start != nil && t.Type == frontend.TypeShow {
+		if start != nil && s.isTVShow(ctx, t) {
 			titles = s.filterShowQueue(ctx, pr, titles, *start)
 		}
 		out := make([]frontend.RatingKey, 0, len(titles))

@@ -25,13 +25,19 @@ func SeriesNextUp(eps []Title, st map[RatingKey]WatchStatus, series RatingKey, r
 	return SelectNextEpisode(regularSeriesEpisodes(eps, series), st, resumable, unavailable)
 }
 
+// IsTVEpisode distinguishes TV episodes from plugin items projected as episodes.
+func IsTVEpisode(t *Title) bool {
+	return t != nil && t.Type == TypeEpisode && (!t.Key.IsPluginKey() ||
+		(t.Key.IsPluginItemKey() && t.MediaClass == MediaClassVideo && t.MediaRole == MediaRoleEpisode))
+}
+
 // SelectNextEpisode selects from episodes in the viewer's order. It resumes
 // the most recently viewed unfinished episode, or starts after the most
 // recently completed one.
 func SelectNextEpisode(eps []Title, st map[RatingKey]WatchStatus, resumable bool, unavailable func(*Title) bool) *Title {
 	lastWatched, resume := -1, -1
 	for i, e := range eps {
-		if e.Season == 0 {
+		if e.Season == 0 && IsTVEpisode(&e) {
 			continue
 		}
 		ws := st[e.Key]

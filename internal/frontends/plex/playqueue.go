@@ -448,6 +448,22 @@ func (s *Server) expandQueueURIAt(ctx context.Context, pr *Request, uri string, 
 	return keys, nil
 }
 
+// isTVShow identifies a show with TV season numbering. Plugin projections
+// also use the show type for containers such as artists.
+func (s *Server) isTVShow(ctx context.Context, t *frontend.Title) bool {
+	if t.Type != frontend.TypeShow {
+		return false
+	}
+	if !t.Key.IsPluginKey() {
+		return t.Key.Kind() == frontend.KindShow
+	}
+	if !t.Key.IsPluginItemKey() || t.MediaClass != frontend.MediaClassVideo || t.MediaRole != frontend.MediaRoleShow {
+		return false
+	}
+	base, _ := s.kindSectionBaseForTitle(ctx, t)
+	return base == plexBaseShow
+}
+
 // filterShowQueue keeps the viewer's presented order within regular episodes
 // or within Specials when the request names one as the starting episode.
 func (s *Server) filterShowQueue(ctx context.Context, pr *Request, titles []frontend.Title, start frontend.RatingKey) []frontend.Title {
@@ -462,7 +478,7 @@ func (s *Server) filterShowQueue(ctx context.Context, pr *Request, titles []fron
 	}
 	out := make([]frontend.Title, 0, len(titles))
 	for _, title := range titles {
-		if title.Type != frontend.TypeEpisode || s.isQueueSpecial(ctx, pr, &title) == specials {
+		if !frontend.IsTVEpisode(&title) || s.isQueueSpecial(ctx, pr, &title) == specials {
 			out = append(out, title)
 		}
 	}
@@ -471,7 +487,7 @@ func (s *Server) filterShowQueue(ctx context.Context, pr *Request, titles []fron
 
 // isQueueSpecial identifies a special outside an explicitly interleaved order.
 func (s *Server) isQueueSpecial(ctx context.Context, pr *Request, t *frontend.Title) bool {
-	if t == nil || t.Season != 0 || (t.Key.IsPluginKey() && t.Episode <= 0) {
+	if !frontend.IsTVEpisode(t) || t.Season != 0 || (t.Key.IsPluginKey() && t.Episode <= 0) {
 		return false
 	}
 	if s.episodeOrder() != nil && viewerEpisodeOrder(t) {

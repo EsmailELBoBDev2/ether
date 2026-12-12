@@ -60,7 +60,13 @@ func (m *Manager) IndexedPreviewInput(ctx context.Context, input string, at time
 // ImageSubtitleInput grants FFmpeg a bounded, low-priority read of the exact
 // source URL captured by the session. finish reports whether the budget ran out.
 func (m *Manager) ImageSubtitleInput(ctx context.Context, input string) (string, func() bool, error) {
-	url, job, release, err := m.scopedBackgroundInput(ctx, input, nil, 0, 256<<20)
+	var budget int64 = 256 << 20
+	if g := m.generationFor(input); g != nil && g.infoSnapshot().Container == "mpegts" {
+		// The demuxer walks up to a minute of interleaved packets. A UHD
+		// Blu-ray transport stream can spend most of a GiB on that span.
+		budget = 1152 << 20
+	}
+	url, job, release, err := m.scopedBackgroundInput(ctx, input, nil, 0, budget)
 	if err != nil {
 		return "", nil, err
 	}

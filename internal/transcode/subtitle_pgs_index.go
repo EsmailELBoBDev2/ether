@@ -102,10 +102,14 @@ func pgsEpochStart(packet []byte) bool {
 }
 
 func appendSUPPacket(buf *bytes.Buffer, packet []byte, at time.Duration) error {
-	ticks := uint32(int64(at/time.Second)*90000 + int64(at%time.Second)*90000/int64(time.Second))
+	return appendSUPSegments(buf, packet, uint32(subtitleClockTicks(at)), 0)
+}
+
+func appendSUPSegments(buf *bytes.Buffer, packet []byte, pts, dts uint32) error {
 	var header [10]byte
 	copy(header[:], "PG")
-	binary.BigEndian.PutUint32(header[2:6], ticks)
+	binary.BigEndian.PutUint32(header[2:6], pts)
+	binary.BigEndian.PutUint32(header[6:10], dts)
 	for len(packet) != 0 {
 		if len(packet) < 3 {
 			return errNoSubtitleIndex

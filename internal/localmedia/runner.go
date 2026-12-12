@@ -496,6 +496,9 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode) 
 	default:
 		sum, err = r.scanner.ScanRoot(ctx, rootID)
 	}
+	if count := len(sum.SkippedLinks); count > 0 {
+		r.log.WarnContext(ctx, "local folders scan skipped links", "root", rootID, "folder", root.Path, "count", count)
+	}
 	out := ScanSummary{Status: scanStatusToLocal(sum.Status), FilesSeen: sum.FilesSeen, Changes: sum.Changes}
 	if ferr := r.flushDirs(ctx, root.ID); ferr != nil && err == nil {
 		err = ferr

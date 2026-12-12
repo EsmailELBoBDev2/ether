@@ -211,9 +211,13 @@ type Scanner struct {
 	// still only stat; they never read files.
 	Full bool
 
+	// LinkPaths supplies the mount permissions for the root being scanned.
+	LinkPaths func(context.Context, Root) LinkPaths
+
 	// readDirFn is overridden in tests to inject mid-walk ReadDir errors.
 	readDirFn func(abs string) ([]os.DirEntry, error)
 
+	rootsMu   sync.RWMutex
 	roots     []Root
 	limiter   deviceLimiter
 	pendingMu sync.Mutex
@@ -244,16 +248,24 @@ func (s *Scanner) batchSize() int {
 // AddRoot registers a root. The path is cleaned; UNC and drive-letter
 // paths are kept as the OS reports them.
 func (s *Scanner) AddRoot(r Root) {
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
 	r.Path = filepath.Clean(r.Path)
 	s.roots = append(s.roots, r)
 }
 
 // Roots returns the registered roots.
-func (s *Scanner) Roots() []Root { return append([]Root(nil), s.roots...) }
+func (s *Scanner) Roots() []Root {
+	s.rootsMu.RLock()
+	defer s.rootsMu.RUnlock()
+	return append([]Root(nil), s.roots...)
+}
 
 // SetRoot registers a root, replacing any earlier registration with
 // the same ID (the owner pointed the root at a different folder).
 func (s *Scanner) SetRoot(r Root) {
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
 	r.Path = filepath.Clean(r.Path)
 	for i := range s.roots {
 		if s.roots[i].ID == r.ID {
@@ -265,6 +277,8 @@ func (s *Scanner) SetRoot(r Root) {
 }
 
 func (s *Scanner) root(id string) (Root, bool) {
+	s.rootsMu.RLock()
+	defer s.rootsMu.RUnlock()
 	for _, r := range s.roots {
 		if r.ID == id {
 			return r, true
@@ -325,6 +339,7 @@ type scanRun struct {
 	emitErr      error
 	offline      bool
 	ignoreStack  []cachedIgnore
+	links        LinkResolver
 }
 
 func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted bool) (Summary, error) {
@@ -348,6 +363,15 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 		force: s.Full || rec.DirTimesUnreliable, forceDir: targeted, forceRel: onlyDir,
 		moves: newMoveBuffer(8192),
 	}
+	paths := LinkPaths{}
+	if s.LinkPaths != nil {
+		paths = s.LinkPaths(ctx, root)
+	}
+	roots := []string{root.Path}
+	for _, registered := range s.Roots() {
+		roots = append(roots, registered.Path)
+	}
+	run.links = NewLinkResolver(roots, paths)
 	run.sum.Status = status
 	run.class = run.detectClass(status)
 
@@ -359,22 +383,7 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 		}
 		startFromState = true
 		startAbs = filepath.Join(root.Path, filepath.FromSlash(startDiskRel))
-		if run.isAncestorIgnored(onlyDir, startDiskRel) {
-			return run.finish(ctx)
-		}
-		// A targeted rescan of a vanished directory reports its files
-		// Missing (one strike), provided the root is still online.
-		if _, err := os.Lstat(startAbs); errors.Is(err, fs.ErrNotExist) {
-			if offline, oerr := run.checkOffline(); oerr != nil {
-				return run.sum, oerr
-			} else if offline {
-				return run.sum, nil
-			}
-			if err := run.emitMissingTree(ctx, onlyDir); err != nil {
-				return run.sum, err
-			}
-			return run.finish(ctx)
-		}
+
 	}
 	type dirJob struct {
 		rel, diskRel, abs string
@@ -512,13 +521,19 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 		abs = filepath.Join(run.root.Path, filepath.FromSlash(diskRel))
 	}
 	if rel != "" && fromState {
-		if linfo, lerr := os.Lstat(abs); lerr == nil && linfo.Mode()&fs.ModeSymlink != 0 {
-			resolved, ok := run.resolveLink(abs)
-			if !ok {
+		resolved, err := run.links.Resolve(abs)
+		if err != nil {
+			// A missing directory retains the normal missing-tree handling.
+			// A dangling link is still present on disk.
+			if _, statErr := os.Lstat(abs); !errors.Is(err, fs.ErrNotExist) || statErr == nil {
 				run.sum.SkippedLinks = append(run.sum.SkippedLinks, rel)
 				return nil, nil
 			}
+		} else {
 			abs = resolved
+		}
+		if run.forceDir && run.forceRel == rel && run.isAncestorIgnored(rel, diskRel) {
+			return nil, nil
 		}
 	}
 	info, err := os.Stat(abs)

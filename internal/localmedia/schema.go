@@ -116,6 +116,10 @@ CREATE INDEX local_files_runtime_review ON local_files(root_id, id)
 	})
 	store.Register("localmedia", 11, personalScanRankMigration())
 	store.RegisterDialect("localmedia", 11, store.Postgres, "SELECT 1;")
+	// Recheck directories fingerprinted before Arr mount links were supported.
+	const v12 = `UPDATE local_dirs SET mtime=0;`
+	store.Register("localmedia", 12, v12)
+	store.RegisterDialect("localmedia", 12, store.Postgres, v12)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

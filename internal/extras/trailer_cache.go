@@ -28,6 +28,7 @@ var ErrCacheUnsupported = errors.New("extra cannot use MP4 cache")
 var ErrCacheDisabled = errors.New("trailer cache disabled")
 
 const (
+	maxTrailerCacheEntries      = 512
 	defaultTrailerCacheMaxBytes = 512 << 20
 	defaultTrailerEntryMaxBytes = 160 << 20
 	maxTrailerEntryMaxBytes     = 512 << 20
@@ -246,7 +247,16 @@ func (s *Service) fillTrailer(parent context.Context, e Extra, generation string
 	resolverTimeout := s.cfg().ResolverTimeoutOr(20 * time.Second)
 	ctx, cancel := context.WithTimeout(parent, resolverTimeout+trailerTransferTimeout)
 	defer cancel()
-	f.cached, f.err = s.cacheExtra(ctx, e, resolverTimeout, f.live)
+	if s.cacheDownloadMu.TryLock() {
+		f.cached, f.err = s.cacheExtra(ctx, e, resolverTimeout, f.live)
+		if f.err == nil && e.IsTrailer() && s.trailerTools != nil {
+			ffmpeg, ffprobe := s.trailerTools()
+			s.TrailerActivePicture(f.cached, ffmpeg, ffprobe)
+		}
+		s.cacheDownloadMu.Unlock()
+	} else {
+		f.err = ErrCachePreparing
+	}
 	if f.err != nil && parent.Err() != nil {
 		f.err = parent.Err()
 	}
@@ -268,10 +278,6 @@ func (s *Service) fillTrailer(parent context.Context, e Extra, generation string
 }
 
 func (s *Service) cacheExtra(ctx context.Context, e Extra, resolverTimeout time.Duration, live *liveTrailer) (CachedTrailer, error) {
-	if !s.cacheDownloadMu.TryLock() {
-		return CachedTrailer{}, ErrCachePreparing
-	}
-	defer s.cacheDownloadMu.Unlock()
 	cap := s.cfg().TrailerCacheMaxBytes
 	if cap <= 0 {
 		cap = defaultTrailerCacheMaxBytes
@@ -309,7 +315,7 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra, resolverTimeout time.
 	}
 
 	// Enforce cap reductions even if resolving the requested source later fails.
-	if used > cap || len(files) > 512 {
+	if used > cap || len(files) > maxTrailerCacheEntries {
 		if info, err := os.Stat(cached.Path); err == nil && info.Size() <= cap {
 			now := s.now()
 			_ = os.Chtimes(cached.Path, now, now)
@@ -322,7 +328,7 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra, resolverTimeout time.
 			}
 		}
 		sort.Slice(files, func(i, j int) bool { return files[i].ModTime().Before(files[j].ModTime()) })
-		for len(files) > 0 && (used > cap || len(files) > 512) {
+		for len(files) > 0 && (used > cap || len(files) > maxTrailerCacheEntries) {
 			oldest := files[0]
 			files = files[1:]
 			err := s.evictTrailer(filepath.Join(s.cacheDir, oldest.Name()))
@@ -498,7 +504,7 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra, resolverTimeout time.
 
 func (s *Service) evictForReserve(files *[]os.FileInfo, used *int64, cap, reserve int64) error {
 	sort.Slice(*files, func(i, j int) bool { return (*files)[i].ModTime().Before((*files)[j].ModTime()) })
-	for len(*files) > 0 && (*used > cap-reserve || len(*files) >= 512 && reserve > 0) {
+	for len(*files) > 0 && (*used > cap-reserve || len(*files) >= maxTrailerCacheEntries && reserve > 0) {
 		oldest := (*files)[0]
 		*files = (*files)[1:]
 		err := s.evictTrailer(filepath.Join(s.cacheDir, oldest.Name()))

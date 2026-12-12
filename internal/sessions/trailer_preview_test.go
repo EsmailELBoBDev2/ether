@@ -182,7 +182,7 @@ func TestTrailerPreviewPurposeIsolation(t *testing.T) {
 		fullReq := req
 		fullReq.Item, fullReq.IdempotencyKey = extra, "explicit-play"
 		full, err := extras.ExtraPlayback(ctx, fullReq)
-		if err != nil || full.State != "ready" || full.Grant.Purpose != "playback" || full.Grant.ActivePicture != nil {
+		if err != nil || full.State != "ready" || full.Grant.Purpose != "playback" || full.Grant.ActivePicture != picture {
 			t.Fatal(full, err)
 		}
 		again, err := extras.ExtraPlayback(ctx, fullReq)

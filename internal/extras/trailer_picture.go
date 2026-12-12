@@ -14,7 +14,7 @@ import (
 const (
 	trailerPictureSuffix  = ".active-picture-v2.json"
 	trailerPictureRetry   = time.Minute
-	maxTrailerPictureJobs = 8
+	maxTrailerPictureJobs = maxTrailerCacheEntries
 )
 
 type trailerPicture struct {
@@ -22,13 +22,26 @@ type trailerPicture struct {
 	retryAt time.Time
 }
 
-// KnownTrailerPicture reads only in-memory metadata. Listing a trailer never
-// starts a download or measurement.
+// KnownTrailerPicture reads existing metadata. Listing a trailer never starts
+// a download or measurement.
 func (s *Service) KnownTrailerPicture(e Extra) *frontend.ActivePicture {
-	if !e.IsTrailer() || e.Source == SourceClientYouTube || s.cfg().TrailerCacheMaxBytes < 0 {
+	if s.cacheDir == "" || !e.IsTrailer() || e.Source == SourceClientYouTube || s.cfg().TrailerCacheMaxBytes < 0 {
 		return nil
 	}
 	path := filepath.Join(s.cacheDir, s.trailerGeneration(e)+".mp4")
+	if rect := s.cachedTrailerPicture(path); rect != nil {
+		return rect
+	}
+	rect, _ := readTrailerPicture(path)
+	return rect
+}
+
+// CachedTrailerPicture reads the current result without filesystem I/O.
+func (s *Service) CachedTrailerPicture(c CachedTrailer) *frontend.ActivePicture {
+	return s.cachedTrailerPicture(c.Path)
+}
+
+func (s *Service) cachedTrailerPicture(path string) *frontend.ActivePicture {
 	s.cacheFlightsMu.Lock()
 	defer s.cacheFlightsMu.Unlock()
 	if p := s.trailerPictures[path]; p != nil {
@@ -80,14 +93,13 @@ func (s *Service) measureTrailerPicture(path, ffmpeg, ffprobe string) (*frontend
 	if err != nil {
 		return nil, false
 	}
-	sidecar := path + trailerPictureSuffix
-	var rect *frontend.ActivePicture
-	if data, err := os.ReadFile(sidecar); err == nil && json.Unmarshal(data, &rect) == nil && validActivePicture(rect) {
+	if rect, ok := readTrailerPicture(path); ok {
 		return rect, true
 	}
 	if ffmpeg == "" || ffprobe == "" {
 		return nil, false
 	}
+	var rect *frontend.ActivePicture
 	var known bool
 	ctx, cancel := context.WithTimeout(s.themeCtx, 2*time.Minute)
 	defer cancel()
@@ -109,6 +121,19 @@ func (s *Service) measureTrailerPicture(path, ffmpeg, ffprobe string) (*frontend
 		return nil, false
 	}
 	s.saveTrailerPicture(path, info, rect)
+	return rect, true
+}
+
+func readTrailerPicture(path string) (*frontend.ActivePicture, bool) {
+	var rect *frontend.ActivePicture
+	data, err := os.ReadFile(path + trailerPictureSuffix)
+	if err != nil || json.Unmarshal(data, &rect) != nil || !validActivePicture(rect) {
+		return nil, false
+	}
+	if rect == nil {
+		// Older cache metadata wrote JSON null for a measured full frame.
+		rect = &frontend.ActivePicture{Width: 1, Height: 1}
+	}
 	return rect, true
 }
 

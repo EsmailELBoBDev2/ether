@@ -94,6 +94,7 @@ type Options struct {
 	OperatorPolicy operatorpolicy.Policy
 	DB             *sql.DB // optional durable list/item metadata cache
 	ThemeFFmpeg    func() string
+	TrailerTools   func() (ffmpeg, ffprobe string)
 	CacheDir       string
 	CacheHTTP      *http.Client // optional injected transport for trailer downloads
 	Videos         VideoProvider
@@ -127,6 +128,7 @@ type Service struct {
 	themeCtx         context.Context
 	themeCancel      context.CancelFunc
 	themeFFmpeg      func() string
+	trailerTools     func() (ffmpeg, ffprobe string)
 	themeWG          sync.WaitGroup
 	themeMu          sync.Mutex
 	themeEvictMu     sync.Mutex
@@ -224,7 +226,7 @@ func New(o Options) *Service {
 	return &Service{
 		policy: o.OperatorPolicy,
 		db:     o.DB, themeCtx: themeCtx, themeCancel: themeCancel, downloadTrailers: downloadTrailers,
-		themeFFmpeg: o.ThemeFFmpeg, themeWait: themeFirstOpenWait, cacheDir: o.CacheDir, cacheHTTP: o.CacheHTTP,
+		themeFFmpeg: o.ThemeFFmpeg, trailerTools: o.TrailerTools, themeWait: themeFirstOpenWait, cacheDir: o.CacheDir, cacheHTTP: o.CacheHTTP,
 		videos: o.Videos, discover: o.Discover, cfgFn: o.Config,
 		log: o.Logger.With("component", "extras"), now: o.Now,
 		ttl: o.CacheTTL, emptyTTL: emptyTTL, coldWait: coldWait,

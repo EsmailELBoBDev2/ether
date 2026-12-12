@@ -70,6 +70,12 @@ func (a *App) buildExtras() {
 			}
 			return ""
 		},
+		TrailerTools: func() (string, string) {
+			if a.transcoder != nil {
+				return a.transcoder.FFmpegPath(), a.transcoder.FFprobePath()
+			}
+			return "", ""
+		},
 		Videos:     a.tmdb,
 		Discover:   discover,
 		CacheDir:   cacheDir,

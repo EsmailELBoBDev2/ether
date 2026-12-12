@@ -81,12 +81,19 @@ func (e *etheLabEngine) Prefetch(ctx context.Context, _ string, _ []byte, _, _ i
 // Observe the real non-blocking scheduling seam without starting work from a test.
 type observedRefillResolver struct {
 	*resolver.Service
-	scheduled chan (<-chan struct{})
+	scheduled     chan (<-chan struct{})
+	warmScheduled chan (<-chan struct{})
 }
 
 func (r *observedRefillResolver) RefillSearchCache(title *core.Title) <-chan struct{} {
 	done := r.Service.RefillSearchCache(title)
 	r.scheduled <- done
+	return done
+}
+
+func (r *observedRefillResolver) RefillWarmupSearchCache(title *core.Title) <-chan struct{} {
+	done := r.Service.RefillWarmupSearchCache(title)
+	r.warmScheduled <- done
 	return done
 }
 
@@ -167,7 +174,11 @@ func (x *etheLab) start(t *testing.T) {
 	t.Helper()
 	// A nil resolver DB ensures there are no owner pins or remembered candidates.
 	x.rs = resolver.New(x.idx, nil, nil, x.cfg, resolver.Options{Now: func() time.Time { return fixedNow }})
-	x.observed = &observedRefillResolver{Service: x.rs, scheduled: make(chan (<-chan struct{}), 16)}
+	x.observed = &observedRefillResolver{
+		Service:       x.rs,
+		scheduled:     make(chan (<-chan struct{}), 16),
+		warmScheduled: make(chan (<-chan struct{}), 16),
+	}
 	var err error
 	x.mgr, err = playback.New(playback.Deps{Catalog: x.f.catalog, State: x.f.state, Resolver: x.observed, Engine: x.engine, Transcoder: x.f.trans, SelectProfile: func(c core.ClientCaps, u *core.User, _ string) core.QualityProfile { return x.rs.ProfileFor(c, u) }, DB: x.db, NativeProbe: func(_ context.Context, s core.MediaSource) (*core.MediaInfo, error) {
 		info := sampleInfo
@@ -344,8 +355,13 @@ func TestResumedDetailRefillDoesNotWaitOrChangeSource(t *testing.T) {
 		t.Fatal("second client warm refused")
 	}
 	x.waitWarm(t)
-	if duplicate := x.scheduledRefill(t); duplicate != done {
-		t.Fatal("clients did not share refill")
+	select {
+	case duplicate := <-x.observed.warmScheduled:
+		if duplicate != done {
+			t.Fatal("detail and warm-up did not share refill")
+		}
+	default:
+		t.Fatal("remembered release warm-up did not request a refill")
 	}
 	// Resolver owns refill, so even manager closure must not strand or cancel it.
 	x.mgr.Close()

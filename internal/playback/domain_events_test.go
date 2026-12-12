@@ -239,23 +239,7 @@ func TestPlaybackEmitsAllDomainEvents(t *testing.T) {
 		t.Fatalf("unexpected failover payload: %+v", foP)
 	}
 
-	// 10. NoteFailedStart -> playback.session.failed.
-	m.NoteFailedStart(ps.ID, "client never rendered first frame")
-	evFail := rec.WaitForFunc(t, events.EventPlaybackSessionFailed, func(ev events.Envelope) bool {
-		return ev.Type == events.EventPlaybackSessionFailed && ev.Correlation.SessionID == ps.ID
-	}, time.Second)
-	if err := reg.ValidatePayload(evFail.Type, evFail.Payload); err != nil {
-		t.Fatalf("failed invalid: %v", err)
-	}
-	failP, err := events.DecodePayload[events.PlaybackSessionFailedPayload](evFail)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if failP.Stage != "start" || failP.SessionID != ps.ID {
-		t.Fatalf("unexpected failed payload: %+v", failP)
-	}
-
-	// 11. Stop -> playback.session.stopped.
+	// 10. Stop -> playback.session.stopped.
 	h.clock.Advance(3 * time.Second)
 	m.Stop(ps.ID)
 	evStop := rec.WaitFor(t, events.EventPlaybackSessionStopped, time.Second)
@@ -268,6 +252,26 @@ func TestPlaybackEmitsAllDomainEvents(t *testing.T) {
 	}
 	if stopP.SessionID != ps.ID || stopP.PositionMS != 96_000 {
 		t.Fatalf("unexpected stopped payload: %+v", stopP)
+	}
+
+	// 11. A fresh session that never pictured emits playback.session.failed.
+	failed, err := m.Prepare(context.Background(), owner, movieKey, caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.NoteFailedStart(failed.ID, "client never rendered first frame")
+	evFail := rec.WaitForFunc(t, events.EventPlaybackSessionFailed, func(ev events.Envelope) bool {
+		return ev.Type == events.EventPlaybackSessionFailed && ev.Correlation.SessionID == failed.ID
+	}, time.Second)
+	if err := reg.ValidatePayload(evFail.Type, evFail.Payload); err != nil {
+		t.Fatalf("failed invalid: %v", err)
+	}
+	failP, err := events.DecodePayload[events.PlaybackSessionFailedPayload](evFail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failP.Stage != "start" || failP.SessionID != failed.ID {
+		t.Fatalf("unexpected failed payload: %+v", failP)
 	}
 }
 

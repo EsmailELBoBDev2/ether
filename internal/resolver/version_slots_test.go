@@ -61,7 +61,7 @@ func TestConfiguredVersionSlots(t *testing.T) {
 				t.Fatalf("completed menu lost Auto: %v", err)
 			}
 			for _, v := range warm[1:] {
-				if !slices.Contains(before, v.ID) || v.Release.ID == "" || v.Release.ID == v.ID {
+				if v.Release.ID == "" || strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
 					t.Fatalf("unexpected slot in completed menu: %+v", v)
 				}
 			}

@@ -981,17 +981,24 @@ func (s *Server) watchVariantMenu(pr *Request, req frontend.ResolveRequest, plac
 			}
 			vctx, cancel := context.WithTimeout(s.ctx, variantRenderBudget)
 			var updated bool
+			var filled, removed int
 			if len(placeholders) > 0 && slots != nil {
 				readCtx := frontend.WithColdDetail(frontend.WithLocalResponse(vctx), title.Key)
 				vs, err := slots.VersionSlots(readCtx, req, frontend.MaxVariants, true)
 				if err == nil && len(vs) > 0 {
-					before := len(placeholders)
 					placeholders = slices.DeleteFunc(placeholders, func(id string) bool {
-						return !slices.ContainsFunc(vs, func(v frontend.ReleaseVariant) bool {
-							return v.ID == id && placeholderSlot(v)
-						})
+						idx := slices.IndexFunc(vs, func(v frontend.ReleaseVariant) bool { return v.ID == id })
+						if idx < 0 {
+							removed++
+							return true
+						}
+						if placeholderSlot(vs[idx]) {
+							return false
+						}
+						filled++
+						return true
 					})
-					updated = len(placeholders) < before
+					updated = filled+removed > 0
 				}
 			} else if watchingChoices {
 				vs, err := choices.ReleaseChoices(frontend.WithLocalResponse(vctx), req, false)
@@ -1005,7 +1012,8 @@ func (s *Server) watchVariantMenu(pr *Request, req frontend.ResolveRequest, plac
 			cancel()
 			if updated {
 				if s.log != nil {
-					s.log.Debug("Plex version menu changed", "key", title.Key, "client", client.ClientID, "remaining_placeholders", len(placeholders))
+					s.log.Debug("Plex version menu changed", "key", title.Key, "client", client.ClientID,
+						"filled", filled, "removed", removed, "remaining_placeholders", len(placeholders))
 				}
 				s.notifyTimeline(title.Key, title.Type, "", user.ID)
 				if len(placeholders) == 0 {

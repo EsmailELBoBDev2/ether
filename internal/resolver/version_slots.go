@@ -367,11 +367,9 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	partialLive := false
 	var menuKey [32]byte
 	var keyErr error
-	var anime bool
 	if labels {
 		search := s.titleSearchRequest(req.Title)
-		anime = search.AnimeEpisode()
-		if anime && allowLive {
+		if allowLive {
 			menuKey, keyErr = s.detailVariantKey(req, limit, true)
 		}
 		key := searchCacheKey(search)
@@ -396,12 +394,8 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		}
 	}
 	versions, err := s.versionSlotsWithResults(ctx, req, limit, labels, results, searchWarm)
-	if allowLive && labels && err == nil && len(versions) > 0 && !partialLive {
-		if !anime {
-			versions = s.cacheDetailVariants(req, limit, true, versions)
-		} else if keyErr == nil {
-			versions = s.cacheDetailVariantsAt(menuKey, req, versions)
-		}
+	if allowLive && labels && keyErr == nil && err == nil && len(versions) > 0 && !partialLive {
+		versions = s.cacheDetailVariantsAt(menuKey, req, versions)
 	}
 	return versions, partialLive, err
 }

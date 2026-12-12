@@ -159,6 +159,23 @@ func (f localIdentity) animeIdentifiesNamesake(t *core.Title, req core.SearchReq
 	return false
 }
 
+// namesakeHasEpisode reports whether a catalogue show sharing the release's
+// name has the requested season and episode as well (the episode identity
+// lookup is for that season and episode). Upcoming shows are ignored.
+func (f localIdentity) namesakeHasEpisode(rel core.Release) bool {
+	for name, others := range f.OtherShows {
+		if !releaseparse.TitleMatches(rel.Info, name) {
+			continue
+		}
+		for _, other := range others {
+			if !other.Upcoming && strings.TrimSpace(other.EpisodeTitle) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (f localIdentity) titleShared(rel core.Release) bool {
 	for name, others := range f.OtherShows {
 		if len(others) > 0 && releaseparse.TitleMatches(rel.Info, name) {
@@ -191,7 +208,14 @@ func (f localIdentity) evidence(rel core.Release, t *core.Title, req core.Search
 	if year > 0 && req.Year > 0 && !releaseparse.SeriesYearMatches(year, req.Year) {
 		return ""
 	}
-	if matched || (year > 0 && req.Year > 0 && releaseparse.SeriesYearMatches(year, req.Year)) || releaseparse.EpisodeTitleEvidence(rel.Name, req.EpisodeTitle) || releaseparse.EpisodeMatchesAirDate(rel.Info, req.Released) {
+	named := (year > 0 && req.Year > 0 && releaseparse.SeriesYearMatches(year, req.Year)) || releaseparse.EpisodeTitleEvidence(rel.Name, req.EpisodeTitle) || releaseparse.EpisodeMatchesAirDate(rel.Info, req.Released)
+	if matched && !named && f.namesakeHasEpisode(rel) {
+		// Indexers assign IDs by name. When another show of the same name
+		// has this episode too, a bare name and number fit both, and the
+		// indexer's guess is no evidence of which one this is.
+		matched = false
+	}
+	if matched || named {
 		return "corroborated series identity"
 	}
 	// When the show's primary/English title collides with a catalogue namesake

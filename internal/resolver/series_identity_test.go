@@ -259,3 +259,52 @@ func TestCombinedSeriesOnDemandTargetAndNamesakeRemembered(t *testing.T) {
 		t.Fatal("remembered standalone-season release rejected under namesake check")
 	}
 }
+
+// JoJo's Bizarre Adventure (1993 OVA) and the 2012 TV series share a name
+// and both have S01E01. Indexers tagged the TV series' bare "E01" release
+// with the OVA's IDs; those IDs alone must not identify it as the OVA.
+func TestIndexerIDsAloneDoNotIdentifySharedNameEpisode(t *testing.T) {
+	ova := core.IDs{TMDB: 60862, IMDB: "tt0248119", TVDB: 83950}
+	title := &core.Title{
+		Type: core.TypeEpisode, ShowTitle: "JoJo's Bizarre Adventure", ShowYear: 1993, ShowIDs: ova,
+		Title: "Iggy the Fool and N'Dool the GEB (Part I)", Season: 1, Episode: 1,
+	}
+	sreq := searchRequestFor(title)
+	shared := localIdentity{core.EpisodeIdentity{OtherShows: map[string][]core.EpisodeNamesake{
+		"JoJo's Bizarre Adventure": {{Year: 2012, EpisodeTitle: "Dio the Invader", Language: "ja"}},
+	}}}
+	tagged := func(name string) core.Release {
+		r := parsedRel(name, name, 1000)
+		r.TitleIDs = ova
+		return r
+	}
+
+	tv := tagged("JoJos.Bizarre.Adventure.E01.MULTi.1080p.WEB.x264-AMB3R")
+	if ev := shared.evidence(tv, title, sreq); ev != "" {
+		t.Fatalf("indexer IDs alone identified a shared-name episode: %q", ev)
+	}
+	if !shared.ambiguous(tv, title, sreq) {
+		t.Fatal("bare shared-name release with only indexer IDs should rank as weak identity")
+	}
+	if ev := shared.evidence(tagged("JoJos.Bizarre.Adventure.S02E01.MULTi.1080p.WEB.x264-AMB3R"), &core.Title{
+		Type: core.TypeEpisode, ShowTitle: "JoJo's Bizarre Adventure", ShowYear: 1993, ShowIDs: ova,
+		Title: "The Evil Spirit", Season: 2, Episode: 1,
+	}, searchRequestFor(&core.Title{
+		Type: core.TypeEpisode, ShowTitle: "JoJo's Bizarre Adventure", ShowYear: 1993, ShowIDs: ova,
+		Title: "The Evil Spirit", Season: 2, Episode: 1,
+	})); ev != "" {
+		t.Fatalf("indexer IDs alone identified S02E01 of a shared name: %q", ev)
+	}
+
+	// The series year still identifies it, with or without IDs.
+	if ev := shared.evidence(tagged("JoJos.Bizarre.Adventure.1993.S01E01.1080p.BluRay.x264-GRP"), title, sreq); ev == "" {
+		t.Fatal("release with the OVA's year lost its identity evidence")
+	}
+	// Without a namesake episode at this number, indexer IDs count as before.
+	alone := localIdentity{core.EpisodeIdentity{OtherShows: map[string][]core.EpisodeNamesake{
+		"JoJo's Bizarre Adventure": {{Year: 2012, Language: "ja"}},
+	}}}
+	if ev := alone.evidence(tv, title, sreq); ev == "" {
+		t.Fatal("indexer IDs stopped counting where the namesake has no such episode")
+	}
+}

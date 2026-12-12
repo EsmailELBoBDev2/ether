@@ -291,7 +291,7 @@ export default function Logs() {
         <SearchSelect
           ariaLabel={t("Minimum level")}
           searchable={false}
-          className="w-32"
+          className="w-28"
           value={level || "all"}
           onChange={(value) => setFilter("level", value === "all" ? "" : value)}
           options={LEVELS}
@@ -347,7 +347,7 @@ export default function Logs() {
         </Popover>
         <SearchSelect
           ariaLabel={t("Component")}
-          className="w-40"
+          className="w-36"
           value={component ? `component:${component}` : "all"}
           onChange={(value) =>
             setFilter("component", value === "all" ? "" : value.slice("component:".length))

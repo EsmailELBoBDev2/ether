@@ -39,7 +39,7 @@ var prismCandidateMigrations = map[string]int{
 	"onair":                      6,
 	"pluginitems":                51,
 	"plugins_catalogue":          3,
-	"problems":                   4,
+	"problems":                   5,
 }
 
 func assertPrismCandidateBoundary(t *testing.T) {

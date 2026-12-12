@@ -38,6 +38,10 @@ func (a *App) problemsService() *problems.Service {
 		return nil
 	}
 	a.problemsRT.once.Do(func() {
+		logger := a.log
+		if logger == nil {
+			logger = slog.Default()
+		}
 		var self string
 		if a.cluster != nil {
 			self = a.cluster.Self().ID
@@ -58,7 +62,7 @@ func (a *App) problemsService() *problems.Service {
 			Actions:     a.problemActions(),
 			RunMarker:   filepath.Join(a.opts.DataDir, "problems.running"),
 			ActivePlays: a.problemActivePlays,
-			Logger:      a.log.With("component", "problems"),
+			Logger:      logger.With("component", "problems"),
 		})
 	})
 	return a.problemsRT.svc

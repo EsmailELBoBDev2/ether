@@ -303,6 +303,9 @@ func (s *source) readAtWithPriority(parent context.Context, p []byte, off int64,
 // readAtOpts is readAtWithPriority; with views, the read lends segment bytes
 // there instead of copying them into p (see ReadViewsAtContext).
 func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead bool, aheadPast int64, prio core.Priority, failure *prefixFailure, views *viewSink) (int, error) {
+	if s.ctx.Err() != nil {
+		return 0, ErrClosed
+	}
 	if err := parent.Err(); err != nil {
 		return 0, err
 	}
@@ -311,9 +314,6 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	}
 	if off < 0 {
 		return 0, fmt.Errorf("stream: negative offset %d", off)
-	}
-	if s.ctx.Err() != nil {
-		return 0, ErrClosed
 	}
 	size := s.plan.size
 	if off >= size {

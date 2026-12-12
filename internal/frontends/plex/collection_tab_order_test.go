@@ -103,6 +103,6 @@ func TestPlexAndJellyfinCollectionTabOrder(t *testing.T) {
 	}
 	assertOrder(p.get(t, "/library/sections/1/collections", "Accept", "application/json"), "New Releases", "Trending This Week", "Newly Created")
 	assertOrder(jellyfin(""), "New Releases", "Trending This Week", "Newly Created")
-	assertOrder(p.get(t, "/library/sections/1/collections?sort=titleSort", "Accept", "application/json"), "Trending This Week", "New Releases", "Newly Created")
+	assertOrder(p.get(t, "/library/sections/1/collections?sort=titleSort", "Accept", "application/json"), "New Releases", "Trending This Week", "Newly Created")
 	assertOrder(jellyfin("&SortBy=SortName"), "Trending This Week", "New Releases", "Newly Created")
 }

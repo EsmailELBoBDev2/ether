@@ -1620,8 +1620,19 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 	_, mc.Title2 = sectionTypeTitle(sec)
 	mc.ViewGroup = string(sec.Type)
 	q := r.URL.Query()
-	order := plexCollectionOrder(q.Get("sort"))
+	order, useServerRank, err := s.sectionCollectionOrder(ctx, sub, q.Get("sort"))
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
 	ctx = frontend.WithCollectionOrder(ctx, order)
+	rows := func(items []frontend.Collection, offset int) []model.Metadata {
+		out := s.collectionRows(ctx, items, &sec)
+		if useServerRank {
+			applySectionCollectionRank(out, offset)
+		}
+		return out
+	}
 	hasFilter := q.Has("title") || q.Has("title!") || q.Has("title<") || q.Has("title>")
 	// Bound unpaged directory responses (like /studio and /country at 200,
 	// or defaultUnpagedLimit for /collections) so listing collections never
@@ -1652,7 +1663,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 			lo, hi := pr.window(page.Total)
 			page.Items = page.Items[lo:hi]
 		}
-		mc.Metadata = s.collectionRows(ctx, page.Items, &sec)
+		mc.Metadata = rows(page.Items, offset)
 		mc.Size = len(mc.Metadata)
 		mc.SetPage(offset, page.Total)
 		s.write(w, r, mc)
@@ -1672,7 +1683,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 			if dropped := before - len(page); dropped > 0 && total >= dropped {
 				total -= dropped
 			}
-			mc.Metadata = append(mc.Metadata, s.collectionRows(ctx, page, &sec)...)
+			mc.Metadata = rows(page, offset)
 			mc.Size = len(mc.Metadata)
 			mc.SetPage(offset, total)
 			s.write(w, r, mc)
@@ -1695,7 +1706,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 	if !pr.HasPage && hi-lo > size {
 		hi = lo + size
 	}
-	mc.Metadata = append(mc.Metadata, s.collectionRows(ctx, all[lo:hi], &sec)...)
+	mc.Metadata = rows(all[lo:hi], lo)
 	mc.Size = len(mc.Metadata)
 	mc.SetPage(lo, len(all))
 	s.write(w, r, mc)

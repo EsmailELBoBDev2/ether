@@ -927,7 +927,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	}
 	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), foreground: fg, playProbe: playProbe, promoted: promoted, started: now, expires: now.Add(preResolveTTL)}
 	wallStarted := time.Now()
-	e.extrasOwner, e.extrasCancel = context.WithCancel(core.WithWarmExtras(m.ctx))
+	e.extrasOwner, e.extrasCancel = context.WithCancel(core.WithWarmExtras(core.WithUnattendedSearch(m.ctx)))
 	e.extrasUntil = wallStarted.Add(timeout)
 	if playProbe && previous == 0 {
 		e.revokeExtras()
@@ -1018,11 +1018,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		if reason == core.PrewarmDetail && !opts.DuringPlayback {
 			defer func() {
-				if !e.isAborted() {
+				if e.extrasOwner.Err() == nil && time.Now().Before(e.extrasUntil) {
 					m.scheduleVersionProbes(&u, key, caps)
 				}
 			}()
-			if !playProbe && !cachedMetadata && !e.isAborted() {
+			if !playProbe && !cachedMetadata && e.extrasOwner.Err() == nil {
 				// The page's filled version slots get their source check
 				// now, beside Auto's warm-up; a picked slot's Play reuses it.
 				m.scheduleVersionPrechecks(&u, key, caps, "", core.Release{}, detailVersionPrechecks)
@@ -1054,7 +1054,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if reason == core.PrewarmDetail && !cachedMetadata {
 				// Reusing the remembered source skips Resolve/search. Recover only
 				// the picker candidates, without delaying or changing that source.
-				if refill, ok := m.deps.Resolver.(core.WarmupSearchCacheRefiller); ok && !e.isAborted() {
+				if refill, ok := m.deps.Resolver.(core.WarmupSearchCacheRefiller); ok && e.extrasOwner.Err() == nil {
 					refill.RefillWarmupSearchCache(title)
 				}
 			}
@@ -1442,6 +1442,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if permanentSourceFailure(err) {
 				// Leave a revocation owner for replacement until it settles.
 				e.abandonOpening()
+				m.mu.Lock()
+				e.res, e.probe = nil, nil
+				m.mu.Unlock()
 				cancelFills()
 				defer func() {
 					m.mu.Lock()

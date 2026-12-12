@@ -45,7 +45,7 @@ export function BadRelease({
       <Button
         size="sm"
         variant="outline"
-        className="whitespace-nowrap"
+        className="whitespace-nowrap border-danger/40 bg-danger/10 font-medium text-danger hover:border-danger/60 hover:bg-danger/20"
         onClick={() => setOpen(true)}
       >
         <Ban size={14} aria-hidden /> {t("Bad release")}

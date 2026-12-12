@@ -48,6 +48,8 @@ func isSyncableTraktEvent(ev state.Event) bool {
 	switch ev.Kind {
 	case state.EventCompleted:
 		return ev.Offline && isPlayableTraktKey(ev.Key)
+	case state.EventPlayback:
+		return !ev.Offline && !ev.Imported && isPlayableTraktKey(ev.Key)
 	case state.EventProgress:
 		// A new offline observation can advance recency while keeping the
 		// same resume point or preserving a completed viewing.
@@ -169,20 +171,29 @@ func (c *Client) Scrobble(ctx context.Context, userID int64, key core.RatingKey,
 
 const scrobblePath = "/scrobble/"
 
-func (c *Client) scrobble(ctx context.Context, userID int64, key core.RatingKey, action string, progress float64, link *string) error {
+func (c *Client) scrobble(ctx context.Context, userID int64, key core.RatingKey, action string, progress float64, link *string) (err error) {
+	var status int
+	defer func() {
+		if err != nil {
+			c.log.Warn("trakt scrobble failed", "action", action, "user", userID, "key", key, "progress", progress, "status", status, "err", err)
+		} else {
+			c.log.Debug("trakt scrobble result", "action", action, "user", userID, "key", key, "progress", progress, "status", status)
+		}
+	}()
 	t, err := c.titleFor(ctx, key)
 	if err != nil {
 		return err
 	}
 	kind, payload := payloadFor(t)
 	if kind != "movie" && kind != "episode" {
-		return nil
+		return errors.New("title is not a movie or episode")
 	}
 	payload["progress"] = progress
 	if link != nil && (action == "pause" || action == "stop") {
 		c.recordProgressEcho(ctx, userID, key, *link, action == "pause" || progress < traktWatched, progress)
 	}
-	status, b, err := c.authedForLink(ctx, userID, link, http.MethodPost, scrobblePath+action, payload)
+	var b []byte
+	status, b, err = c.authedForLink(ctx, userID, link, http.MethodPost, scrobblePath+action, payload)
 	if err != nil && status == 0 {
 		return err
 	}
@@ -466,10 +477,9 @@ func (c *Client) stampScrobbleLocked(k scrobbleKey, linkID, action string, watch
 // HandleEvent maps one state event to Trakt calls. Safe to call directly;
 // SubscribeTo + Start give the queued, non-blocking version.
 //
-//   - Timeline progress becomes scrobble start/pause/stop (de-duplicated).
-//     A progress event that crosses the watched threshold sends
-//     scrobble/stop at 100%, which Trakt records as a play, so the
-//     EventCompleted that follows it is not pushed again.
+//   - Live timeline reports become scrobble start/pause/stop (de-duplicated).
+//     A report that crosses the watched threshold sends scrobble/stop at 100%.
+//     EventCompleted sends history only for offline playback.
 //   - Explicit scrobble/unscrobble (mark watched/unwatched) go to
 //     /sync/history and /sync/history/remove.
 //   - Ratings go to /sync/ratings (0 removes the rating).
@@ -495,7 +505,7 @@ func (c *Client) handleEvent(ctx context.Context, ev state.Event) error {
 		return err
 	}
 	switch ev.Kind {
-	case state.EventProgress:
+	case state.EventProgress, state.EventPlayback:
 		k := scrobbleKey{ev.UserID, ev.Key}
 		action := ""
 		switch {
@@ -506,7 +516,7 @@ func (c *Client) handleEvent(ctx context.Context, ev state.Event) error {
 		case ev.State == "paused":
 			action = "pause"
 		case ev.State == "playing" || ev.State == "buffering" || ev.State == "":
-			if ev.Fraction > 0 {
+			if ev.Fraction > 0 || ev.State == "playing" && ev.Duration > 0 {
 				action = "start"
 			}
 		}
@@ -531,7 +541,7 @@ func (c *Client) handleEvent(ctx context.Context, ev state.Event) error {
 			err = c.AddHistory(ctx, ev.UserID, ev.Key, ev.At)
 			c.invalidateUser(ev.UserID)
 		}
-		// Live completions are recorded by the progress event's scrobble/stop.
+		// Live completions are recorded by the timeline report's scrobble/stop.
 	case state.EventScrobble:
 		if !ev.Imported {
 			c.cancelStops(ev.UserID, ev.Key)
@@ -742,7 +752,7 @@ func (c *Client) retryStops(ctx context.Context) {
 		c.evMu.Lock()
 		live := slices.ContainsFunc(c.queue, func(ev state.Event) bool {
 			return ev.UserID == k.user && ev.Key == k.key &&
-				(ev.Kind == state.EventProgress || ev.Kind == state.EventScrobble || ev.Kind == state.EventUnscrobble)
+				(ev.Kind == state.EventProgress || ev.Kind == state.EventPlayback || ev.Kind == state.EventScrobble || ev.Kind == state.EventUnscrobble)
 		})
 		c.evMu.Unlock()
 		if live {

@@ -269,6 +269,7 @@ from support bundles.
 | `ETHER_PUBLISHED_ADDRESSES` | Comma-separated app addresses such as `jellyfin=https://jf.example.com,vela=https://vela.example.com`. Each entry replaces and locks that app’s published-address list. |
 | `ETHER_JELLYFIN_WEB_THEME` | Locks the Jellyfin Web theme. Use `cinematic-doc`, `mochi`, `marquee`, `jellytwin`, `index`, `lounge`, `latenight`, `kids`, `broadcast` or an empty value for the Jellyfin default. |
 | `ETHER_JELLYFIN_CUSTOM_CSS` | Locks the public Jellyfin Web stylesheet. Accepts up to 64 KiB of CSS. An empty value clears the effective custom CSS. |
+| `ETHER_VIEWER_TAGS` | Optional JSON object keyed by existing viewer ID, for example `{"4":{"allowedTags":["family"],"excludedTags":["scary"]}}`. Ether saves the supplied lists on startup. An empty list clears that restriction and an omitted list keeps its saved value. |
 | `ETHER_TRAKT_CLIENT_ID`, `ETHER_TRAKT_CLIENT_SECRET` | Trakt app credentials. Setting either enables Trakt and locks its switch. |
 | `ETHER_SIMKL_CLIENT_ID`, `ETHER_SIMKL_CLIENT_SECRET` | Simkl app credentials. Setting either enables Simkl and locks its switch. |
 | `ETHER_OPENSUBTITLES_API_KEY`, `ETHER_OPENSUBTITLES_USERNAME`, `ETHER_OPENSUBTITLES_PASSWORD` | OpenSubtitles API key and account credentials. |

@@ -497,14 +497,16 @@ func (s *Service) updateRow(ctx context.Context, id int64, sp core.CollectionSpe
 }
 
 func (s *Service) updateRowWarnings(ctx context.Context, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool) error {
-	if err := s.writeSpecUpdate(ctx, id, sp, keepBuild, warnings, setWarnings, nil); err != nil {
+	if err := s.writeSpecUpdateOn(ctx, s.db, id, sp, keepBuild, warnings, setWarnings, nil); err != nil {
 		return err
 	}
 	s.forgetRowMemo(ctx)
 	return nil
 }
 
-func (s *Service) writeSpecUpdate(ctx context.Context, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool, expected *specRow) error {
+func (s *Service) writeSpecUpdateOn(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool, expected *specRow) error {
 	js, err := specJSON(sp)
 	if err != nil {
 		return err
@@ -521,6 +523,9 @@ func (s *Service) writeSpecUpdate(ctx context.Context, id int64, sp core.Collect
 	}
 	if !keepBuild {
 		q += `,build_hash=''`
+		if expected != nil {
+			q += `,rebuild_queued=1`
+		}
 	}
 	q += ` WHERE id=?`
 	args = append(args, id)
@@ -528,7 +533,7 @@ func (s *Service) writeSpecUpdate(ctx context.Context, id int64, sp core.Collect
 		q += ` AND spec_json=?`
 		args = append(args, expected.rawSpec)
 	}
-	res, err := s.db.ExecContext(ctx, q, args...)
+	res, err := db.ExecContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}

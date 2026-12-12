@@ -24,6 +24,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/resolver"
+	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/stremio"
 )
 
@@ -33,6 +34,16 @@ import (
 func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	startedAt := time.Now()
 	deps := builtin.Deps{
+		SetViewerTags: func(ctx context.Context, id int64, tags safety.ViewerTags) (safety.Policy, error) {
+			viewer, err := a.users.User(ctx, id)
+			if err != nil {
+				return safety.Policy{}, err
+			}
+			if viewer == nil {
+				return safety.Policy{}, core.ErrNotFound
+			}
+			return a.safety.SetViewerTags(ctx, id, tags)
+		},
 		Status:       &appStatusService{a: a, startedAt: startedAt},
 		Playback:     a.state,
 		Resolver:     &appResolverService{a: a},

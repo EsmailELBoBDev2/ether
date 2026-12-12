@@ -629,6 +629,9 @@ func hasRestrictedCatalogueSources(sources []string) bool {
 }
 
 func filterHasViewerState(f core.Filter) bool {
+	if len(f.RequireViewerTags)+len(f.ExcludeTags) > 0 {
+		return true
+	}
 	return groupHasState(f.Group) ||
 		libraryfilter.RulesHaveViewerState(f.TabRules) ||
 		libraryfilter.RulesHaveViewerState(f.ExtraRules) ||
@@ -780,6 +783,9 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		conds = append(conds, "t.key IN (SELECT key FROM catalog_owner_tags WHERE tag=?)")
 		args = append(args, strings.ToLower(strings.TrimSpace(tag)))
 	}
+	tagConds, tagArgs := safetyTagConds(f, "t.key", "t.show_key")
+	conds = append(conds, tagConds...)
+	args = append(args, tagArgs...)
 	gateConds, gateArgs := c.consoleGateConditions(f)
 	conds = append(conds, gateConds...)
 	args = append(args, gateArgs...)
@@ -1245,7 +1251,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 	if c.ownerCollectionLabels {
 		keySQL = "CASE WHEN t.show_key<>0 THEN t.show_key ELSE t.key END"
 	}
-	labelConds, labelArgs := c.collectionLabelConds(f, "t.collection_name", keySQL)
+	labelConds, labelArgs := c.collectionLabelConds(f, "t.collection_name", keySQL, "t.key", "t.show_key")
 	conds = append(conds, labelConds...)
 	args = append(args, labelArgs...)
 	if f.Collection > 0 && len(f.Collections) == 0 {

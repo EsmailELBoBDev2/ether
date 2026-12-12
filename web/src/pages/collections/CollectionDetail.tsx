@@ -13,6 +13,7 @@ import {
   Button,
   EmptyState,
   Spinner,
+  toast,
 } from "@braedonsaunders/appkit-ui";
 import {
   CalendarClock,
@@ -29,7 +30,9 @@ import { Artwork } from "../../components/Artwork";
 import { ErrorPanel, PosterSkeletons } from "../../components/feedback";
 import { CollectionItemDrawer } from "./CollectionItemDrawer";
 import { PosterGrid } from "../../components/Poster";
-import { api } from "../../lib/api";
+import { RemovedTitlesDrawer } from "./RemovedTitlesDrawer";
+import { editCollectionMembers } from "./members";
+import { api, errorMessage } from "../../lib/api";
 import type {
   CollectionSort,
   CollectionSpec,
@@ -72,12 +75,34 @@ export function CollectionDetail({
   spec,
   template,
   actions,
+  onMembersChanged,
 }: {
   spec: CollectionSpec;
   template?: CollectionTemplate;
   actions: ReactNode;
+  onMembersChanged?: () => void;
 }) {
   const [selectedItem, setSelectedItem] = useState<TitleCard | null>(null);
+  const [showRemoved, setShowRemoved] = useState(false);
+  const [editingMembers, setEditingMembers] = useState(false);
+  const editableId =
+    onMembersChanged && !template && !spec.sources.some(({ kind }) => kind.startsWith("ether-row:"))
+      ? spec.id
+      : undefined;
+  const changeMember = async (key: string, restore: boolean) => {
+    if (!editableId || editingMembers) return;
+    setEditingMembers(true);
+    try {
+      await editCollectionMembers(editableId, restore ? { restore: [key] } : { remove: [key] });
+      if (!restore) setSelectedItem(null);
+      onMembersChanged?.();
+      reload();
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setEditingMembers(false);
+    }
+  };
   const sourceKinds = useRegistry("collectionSource");
   const savedId =
     !template &&
@@ -113,7 +138,10 @@ export function CollectionDetail({
   const removals = new Set(
     nextItems ? savedItems?.filter(({ key }) => !nextKeys.has(key)).map(({ key }) => key) : [],
   );
-  const items = savedId ? [...(savedItems ?? []), ...additions] : (currentPreview?.items ?? []);
+  const removedKeys = new Set(spec.excludeKeys);
+  const items = (
+    savedId ? [...(savedItems ?? []), ...additions] : (currentPreview?.items ?? [])
+  ).filter(({ key }) => !removedKeys.has(key));
   const heroItem = savedId ? savedItems?.[0] : items[0];
   const builtAt = savedId ? saved.data?.lastBuiltAt : spec.lastBuiltAt;
   const buildTime = builtAt
@@ -435,6 +463,11 @@ export function CollectionDetail({
               </span>
               {preview.loading ? <Spinner size={12} label={t("Loading title preview")} /> : null}
             </div>
+            {editableId && removedKeys.size > 0 ? (
+              <Button variant="outline" size="sm" onClick={() => setShowRemoved(true)}>
+                {t("Removed titles")}
+              </Button>
+            ) : null}
             <Button
               variant="ghost"
               size="sm"
@@ -517,12 +550,34 @@ export function CollectionDetail({
         </section>
         {template ? null : rules}
       </div>
+      {showRemoved ? (
+        <RemovedTitlesDrawer
+          keys={[...removedKeys]}
+          disabled={editingMembers}
+          onClose={() => setShowRemoved(false)}
+          onRestore={(key) => void changeMember(key, true)}
+        />
+      ) : null}
       {selectedItem ? (
         <CollectionItemDrawer
           key={selectedItem.key}
           item={selectedItem}
           onClose={() => setSelectedItem(null)}
           onLibraryChange={reload}
+          memberAction={
+            editableId &&
+            !selectedItem.itemRef &&
+            (selectedItem.type === "movie" || selectedItem.type === "show") ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={editingMembers}
+                onClick={() => void changeMember(selectedItem.key, false)}
+              >
+                {t("Remove from collection")}
+              </Button>
+            ) : undefined
+          }
         />
       ) : null}
     </div>

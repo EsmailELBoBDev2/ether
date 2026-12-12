@@ -1,3 +1,4 @@
+import { RemovedTitlesDrawer } from "./RemovedTitlesDrawer";
 import { ContentScopePicker, scopeForType } from "./ContentScope";
 import {
   Button,
@@ -99,6 +100,7 @@ export function BuildPanel({
   previewCurrent?: boolean;
   kidContext?: boolean;
 }) {
+  const [showRemoved, setShowRemoved] = useState(false);
   const [ruleMenu, setRuleMenu] = useState<"rules" | "exclude" | null>(null);
   const hasFamilyGenre = spec.rules.some(
     (rule) =>
@@ -498,6 +500,21 @@ export function BuildPanel({
           </div>
         )}
       </section>
+
+      {spec.excludeKeys?.length ? (
+        <Button variant="outline" size="sm" onClick={() => setShowRemoved(true)}>
+          {t("Removed titles")}
+        </Button>
+      ) : null}
+      {showRemoved ? (
+        <RemovedTitlesDrawer
+          keys={spec.excludeKeys ?? []}
+          onClose={() => setShowRemoved(false)}
+          onRestore={(key) =>
+            update({ excludeKeys: spec.excludeKeys?.filter((item) => item !== key) })
+          }
+        />
+      ) : null}
 
       <section id="sort-section" aria-labelledby="sort-h" className="scroll-mt-28 space-y-4">
         <SectionHeading id="sort-h" title={t("Order and size")} />

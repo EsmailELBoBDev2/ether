@@ -133,6 +133,7 @@ export interface FakeOptions {
   collectionBulkDemo?: boolean;
   collectionRowsDemo?: boolean;
   collectionBuildDemo?: boolean;
+  collectionMemberDemo?: boolean;
   /** Preview the one-time release notes drawer after an update. */
   whatsNew?: boolean;
   /** Preview an update status in the header and Maintenance › Updates. */
@@ -1511,6 +1512,23 @@ export function createFakeServer(opts: FakeOptions = {}) {
     state.collections.push(spec);
   }
 
+  if (opts.collectionMemberDemo) {
+    const spec = normalizeSpec({
+      id: "31",
+      name: "Weekend collection",
+      mediaType: "movie",
+      sources: [{ kind: "catalog" }],
+      sort: "popularity",
+      sortDesc: true,
+      limit: 30,
+      excludeKeys: catalog
+        .filter(({ type }) => type === "movie")
+        .slice(0, 2)
+        .map(({ key }) => key),
+    });
+    state.collections.push({ ...spec, itemCount: evaluate(spec).total });
+  }
+
   const collectionFavorites = new Set<string>();
   let collectionOrder: CollectionOrder = "existing";
   let collectionPositions = new Map<string, number>();
@@ -1925,7 +1943,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   function evaluate(spec: CollectionSpec, compareBuild = false) {
     const started = performance.now();
     const warnings: string[] = [];
-    let items = candidates(spec);
+    let items = candidates(spec).filter(({ key }) => !spec.excludeKeys?.includes(key));
     if (spec.rules.length)
       items = items.filter((t) =>
         spec.match === "any"
@@ -8377,7 +8395,19 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const sort = q.get("sort");
         const ruleVisibility = q.get("ruleVisibility");
         const ruleGroups = JSON.parse(q.get("rules") || "[]") as VisibilityGroup[];
-        const pool = arrDemoTitle && q.get("libraryId") === "10" ? [arrDemoTitle] : catalog;
+        const libraryId = q.get("libraryId");
+        const memberCollection =
+          opts.collectionMemberDemo && libraryId === "5"
+            ? state.collections.find(({ id }) => id === "31")
+            : undefined;
+        const members = memberCollection
+          ? new Set(evaluate(memberCollection).items.map(({ key }) => key))
+          : undefined;
+        const pool = members
+          ? catalog.filter(({ key }) => members.has(key))
+          : arrDemoTitle && libraryId === "10"
+            ? [arrDemoTitle]
+            : catalog;
         const items = pool.filter(
           (t) =>
             (!ruleVisibility ||
@@ -8735,6 +8765,21 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       if (idx < 0) return err(404, "not_found", "no such collection");
       const current = state.collections[idx]!;
+      if (seg[2] === "members" && method === "POST") {
+        const { remove = [], restore = [] } = body as { remove?: string[]; restore?: string[] };
+        const excluded = new Set([...(current.excludeKeys ?? []), ...remove]);
+        for (const key of restore) excluded.delete(key);
+        const updated = { ...current, excludeKeys: [...excluded] };
+        state.collections[idx] = { ...updated, itemCount: evaluate(updated).items.length };
+        demoBuildItems.delete(id);
+        return json({
+          collection: state.collections[idx],
+          added: 0,
+          removed: remove.length,
+          restored: restore.length,
+          skipped: 0,
+        });
+      }
       if (seg[2] === "favorite" && method === "PUT") {
         const request = body as { favorite?: boolean } | null;
         if (typeof request?.favorite !== "boolean") {

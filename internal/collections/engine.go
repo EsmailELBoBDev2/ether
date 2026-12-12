@@ -366,9 +366,10 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	want := func(e *entry) bool {
 		return entryMatchesSpecType(sp, e, sections)
 	}
+	removed := excludedKeySet(sp.ExcludeKeys)
 	var kept []*cand
 	for _, c := range cands {
-		if !want(c.e) {
+		if !want(c.e) || removed[c.e.key] {
 			continue
 		}
 		if c.e.released == 0 {

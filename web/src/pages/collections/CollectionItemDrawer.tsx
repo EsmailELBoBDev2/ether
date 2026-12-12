@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { t } from "../../i18n";
@@ -13,10 +13,12 @@ export function CollectionItemDrawer({
   item,
   onClose,
   onLibraryChange,
+  memberAction,
 }: {
   item: TitleCard;
   onClose: () => void;
   onLibraryChange: () => void;
+  memberAction?: ReactNode;
 }) {
   const libraries = useAsync(librariesApi.list, []);
   const [ref, setRef] = useState(item.itemRef);
@@ -56,6 +58,7 @@ export function CollectionItemDrawer({
       library={library}
       onClose={onClose}
       onLibraryChange={onLibraryChange}
+      memberAction={memberAction}
     />
   );
 }
@@ -65,11 +68,13 @@ function CollectionTitleInspector({
   library,
   onClose,
   onLibraryChange,
+  memberAction,
 }: {
   item: TitleCard;
   library?: Library;
   onClose: () => void;
   onLibraryChange: () => void;
+  memberAction?: ReactNode;
 }) {
   const [titleKey, setTitleKey] = useState(item.key);
   const { watchButton, watchlistPicker } = useCatalogWatchlist([titleKey]);
@@ -83,7 +88,16 @@ function CollectionTitleInspector({
       onMatch={setTitleKey}
       onClose={onClose}
       onLibraryChange={onLibraryChange}
-      watchlistAction={watchButton(titleKey)}
+      watchlistAction={
+        memberAction ? (
+          <>
+            {watchButton(titleKey)}
+            {memberAction}
+          </>
+        ) : (
+          watchButton(titleKey)
+        )
+      }
       watchlistViewers={watchlistPicker()}
     />
   );

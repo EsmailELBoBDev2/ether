@@ -259,7 +259,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		if manualOffer && coldWebOffer {
 			// Plex Web hides unverified offers when they carry no file facts.
 			m.Bitrate = 0
-		} else {
+		} else if streams {
+			// Only the version picker needs a rate; list rows claim nothing
+			// for a cold slot.
 			s.fillVersionBitrate(ctx, t, v, &m)
 		}
 		if streams {

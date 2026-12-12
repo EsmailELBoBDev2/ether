@@ -700,6 +700,7 @@
   },
   "m_01edfc9989e925": "Henüz dil tercihi yok.",
   "m_01ee3d35873037": "Bu sunucu aynı anda en fazla {count} video akışını dönüştürebilir.",
+  "m_01ee4641caee08": "Bunu yalnızca sunucu sahibi görür.",
   "m_01eec7a6082f8a": "Puanlar sorgulanamadı",
   "m_01eed8a05b4715": "Cihazın ve profilin gösterebildiği bir HDR10 katmanı.",
   "m_01efb529960bbd": "Rozet yüzeyi",
@@ -1054,6 +1055,7 @@
   "m_02c49f82037af6": "Eklentinin değişiklik akışı mevcut {total} öğeden {missing} tanesini silmek istedi. Ether silmeden önce duraklattı ve varsayılan olarak mevcut öğelerinizi korudu.",
   "m_02c4c3f576752c": "Rehber yenilenemedi",
   "m_02c5e93a996fb8": "Yeniden açıldı",
+  "m_02c61b8387e5fa": "İletişim bilgileriniz",
   "m_02c6ed054dda66": "Sunucu sahibinin Plex belirteci",
   "m_02c75c9df1c4c4": "Logo",
   "m_02c8b4ddf01081": "İstenildiği zaman serbest bırakılabilir",
@@ -1525,6 +1527,7 @@
   "m_03f590210a5882": "Tetikleyiciler bir Flow'u başlatır — hiçbir şey tetikleyiciye bağlanmaz.",
   "m_03f5bac0b0e490": "Kaydet ve çalıştır",
   "m_03f5f3ee2d3929": "Dönüştürüldü, neden: {reason}",
+  "m_03f66e76af2773": "İzleyicinin iletişim bilgilerini düzenle",
   "m_03f6d12f1d73ee": "Uygulama uyumluluğunda ({apps}) “Videoyu her zaman dönüştür” açık. Bu izleyici için filmlerde ve dizilerde “Video kod dönüştürme kapalı” önceliklidir; Ether videoyu yeniden kodlamak yerine kopyalamaya devam eder (Canlı TV etkilenmez).",
   "m_03f711a4cb7e71": {
     "one": "{count} üye konsol erişimini kaybeder.",
@@ -2337,6 +2340,7 @@
   "m_060f1ed88b3989": "Yeniden dene",
   "m_06105b1271e244": "Bir tane ekle",
   "m_06117f1b871c26": "Bu sunucudan tüm geçmiş: tamamlandı ({when})",
+  "m_0611cc7baa4d67": "{count}/{max} karakter",
   "m_061254331dd794": "Hiçbir yerde yok mu? Elle oluşturun",
   "m_061360097ad57f": "{name} güncellendi",
   "m_0613c059924280": "{page} sayfasına ekle",
@@ -3926,6 +3930,7 @@
   "m_0a42ec8d7401f0": "Sahneyi değiştir",
   "m_0a43faef62d652": "{name} için gece görünümü",
   "m_0a4509ef20125b": "Arama kutusu",
+  "m_0a457444c351ed": "İzleyicinin iletişim bilgilerini görüntüle",
   "m_0a457c53630ece": "30 günde saat",
   "m_0a45d3991c99b0": "Ether bir hizmet olarak çalışmıyor, bu yüzden bir güncellemeden sonra onu hiçbir şey yeniden başlatmaz. Yeni sürümü elle yükleyin veya otomatik güncellenmesi için Ether'i hizmet olarak çalıştırın.",
   "m_0a45f3d365562f": "Sağlayıcı {name}",
@@ -8157,6 +8162,7 @@
   "m_156df5ad93cf47": "Kayıt kuralını düzenle",
   "m_156e27aec151a5": "Kaynak ekle",
   "m_156f27fd5c7f1a": "Evinizin dışındaki uygulamaların bu sunucuya nasıl ulaştığı.",
+  "m_156ffd14ee987a": "Henüz iletişim bilgisi yok.",
   "m_1570a07ed7a20f": {
     "one": "{count} bırakıldı",
     "other": "{count} bırakıldı"

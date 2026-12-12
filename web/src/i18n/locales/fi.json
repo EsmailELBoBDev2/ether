@@ -700,6 +700,7 @@
   },
   "m_01edfc9989e925": "Ei vielä kielisuosiota.",
   "m_01ee3d35873037": "Tämä palvelin voi muuntaa enintään {count} videovirtaa kerralla.",
+  "m_01ee4641caee08": "Vain palvelimen omistaja näkee tämän.",
   "m_01eec7a6082f8a": "Arvosanojen haku epäonnistui",
   "m_01eed8a05b4715": "HDR10-kerros, jota laite ja profiili voivat näyttää.",
   "m_01efb529960bbd": "Merkin viimeistely",
@@ -1054,6 +1055,7 @@
   "m_02c49f82037af6": "Liitännäisen muutossyöte pyysi poistamaan {missing}/{total} nykyisestä kohteesta. Ether keskeytti ennen poistoa ja säilytti kohteesi oletuksena.",
   "m_02c4c3f576752c": "Opasta ei voitu päivittää",
   "m_02c5e93a996fb8": "Avattu uudelleen",
+  "m_02c61b8387e5fa": "Yhteystietosi",
   "m_02c6ed054dda66": "Palvelimen omistajan Plex-token",
   "m_02c75c9df1c4c4": "Logo",
   "m_02c8b4ddf01081": "Vapautettavissa milloin tahansa",
@@ -1525,6 +1527,7 @@
   "m_03f590210a5882": "Käynnistimet aloittavat Flow'n — niihin ei yhdistetä mitään.",
   "m_03f5bac0b0e490": "Tallenna ja suorita",
   "m_03f5f3ee2d3929": "Muunnettu, syy: {reason}",
+  "m_03f66e76af2773": "Muokkaa katsojan yhteystietoja",
   "m_03f6d12f1d73ee": "”Muunna video aina” on päällä kohdassa Sovellusten yhteensopivuus ({apps}). ”Ei videon transkoodausta” voittaa tällä katsojalla elokuvissa ja sarjoissa, joten Ether kopioi videon uudelleenkoodauksen sijaan (Live-TV ei muutu).",
   "m_03f711a4cb7e71": {
     "one": "{count} jäsen menettää pääsyn konsoliin.",
@@ -2337,6 +2340,7 @@
   "m_060f1ed88b3989": "Yritä uudelleen",
   "m_06105b1271e244": "Lisää sellainen",
   "m_06117f1b871c26": "Koko historia tältä palvelimelta: valmis ({when})",
+  "m_0611cc7baa4d67": "{count}/{max} merkkiä",
   "m_061254331dd794": "Eikö nimikettä löydy? Luo se käsin",
   "m_061360097ad57f": "Päivitetty: {name}",
   "m_0613c059924280": "Lisää sivulle {page}",
@@ -3926,6 +3930,7 @@
   "m_0a42ec8d7401f0": "Korvaa kohtaus",
   "m_0a43faef62d652": "Yöllinen ulkoasu kanavalle {name}",
   "m_0a4509ef20125b": "Hakukenttä",
+  "m_0a457444c351ed": "Näytä katsojan yhteystiedot",
   "m_0a457c53630ece": "Tunteja 30 päivässä",
   "m_0a45d3991c99b0": "Ether ei toimi palveluna, joten mikään ei käynnistäisi sitä uudelleen päivityksen jälkeen. Asenna uusi versio käsin tai aja Etheriä palveluna, niin se päivittyy automaattisesti.",
   "m_0a45f3d365562f": "Palveluntarjoaja {name}",
@@ -8166,6 +8171,7 @@
   "m_156df5ad93cf47": "Muokkaa tallennussääntöä",
   "m_156e27aec151a5": "Lisää lähde",
   "m_156f27fd5c7f1a": "Miten kodin ulkopuoliset sovellukset tavoittavat tämän palvelimen.",
+  "m_156ffd14ee987a": "Ei vielä yhteystietoja.",
   "m_1570a07ed7a20f": {
     "one": "{count} pudotettu",
     "other": "{count} pudotettua"

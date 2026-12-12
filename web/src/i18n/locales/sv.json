@@ -700,6 +700,7 @@
   },
   "m_01edfc9989e925": "Ingen språkpreferens ännu.",
   "m_01ee3d35873037": "Den här servern kan konvertera upp till {count} videoströmmar samtidigt.",
+  "m_01ee4641caee08": "Bara serverägaren ser detta.",
   "m_01eec7a6082f8a": "Det gick inte att slå upp betyg",
   "m_01eed8a05b4715": "Ett HDR10-lager som enheten och profilen kan visa.",
   "m_01efb529960bbd": "Märkens yta",
@@ -1054,6 +1055,7 @@
   "m_02c49f82037af6": "Tilläggets ändringsflöde bad om att radera {missing} av {total} befintliga objekt. Ether pausade innan något raderades och behöll dina objekt som standard.",
   "m_02c4c3f576752c": "Det gick inte att uppdatera guiden",
   "m_02c5e93a996fb8": "Öppnat igen",
+  "m_02c61b8387e5fa": "Dina kontaktuppgifter",
   "m_02c6ed054dda66": "Serverägarens Plex-token",
   "m_02c75c9df1c4c4": "Logotyp",
   "m_02c8b4ddf01081": "Kan frigöras när som helst",
@@ -1525,6 +1527,7 @@
   "m_03f590210a5882": "Utlösare startar ett Flow — ingenting kopplas in i en utlösare.",
   "m_03f5bac0b0e490": "Spara och kör",
   "m_03f5f3ee2d3929": "Konverterad, orsak: {reason}",
+  "m_03f66e76af2773": "Redigera tittarens kontaktuppgifter",
   "m_03f6d12f1d73ee": "”Konvertera alltid video” är på i Appkompatibilitet ({apps}). ”Ingen videoomkodning” vinner för den här tittaren på filmer och serier, så Ether kopierar ändå videon i stället för att koda om den (Live-TV påverkas inte).",
   "m_03f711a4cb7e71": {
     "one": "{count} medlem förlorar åtkomsten till konsolen.",
@@ -2337,6 +2340,7 @@
   "m_060f1ed88b3989": "Försök igen",
   "m_06105b1271e244": "Lägg till en",
   "m_06117f1b871c26": "Full historik från den här servern: klar ({when})",
+  "m_0611cc7baa4d67": "{count} av {max} tecken",
   "m_061254331dd794": "Hittar du inte titeln? Skapa den manuellt",
   "m_061360097ad57f": "Uppdaterade {name}",
   "m_0613c059924280": "Lägg till på {page}",
@@ -3926,6 +3930,7 @@
   "m_0a42ec8d7401f0": "Ersätt scen",
   "m_0a43faef62d652": "Ett nattligt utseende för {name}",
   "m_0a4509ef20125b": "Sökruta",
+  "m_0a457444c351ed": "Visa tittarens kontaktuppgifter",
   "m_0a457c53630ece": "Timmar på 30 dagar",
   "m_0a45d3991c99b0": "Ether körs inte som en tjänst, så inget skulle starta om det efter en uppdatering. Installera den nya versionen manuellt, eller kör Ether som en tjänst för att uppdatera automatiskt.",
   "m_0a45f3d365562f": "Leverantör {name}",
@@ -8166,6 +8171,7 @@
   "m_156df5ad93cf47": "Redigera inspelningsregel",
   "m_156e27aec151a5": "Lägg till en källa",
   "m_156f27fd5c7f1a": "Hur appar utanför ditt hem når den här servern.",
+  "m_156ffd14ee987a": "Inga kontaktuppgifter än.",
   "m_1570a07ed7a20f": {
     "one": "{count} avvisad",
     "other": "{count} avvisade"

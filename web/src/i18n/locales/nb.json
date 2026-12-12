@@ -700,6 +700,7 @@
   },
   "m_01edfc9989e925": "Ingen språkpreferanse ennå.",
   "m_01ee3d35873037": "Denne serveren kan konvertere opptil {count} videostrømmer om gangen.",
+  "m_01ee4641caee08": "Bare servereieren ser dette.",
   "m_01eec7a6082f8a": "Kunne ikke slå opp vurderinger",
   "m_01eed8a05b4715": "Et HDR10-lag som enheten og profilen kan vise.",
   "m_01efb529960bbd": "Merkets finish",
@@ -1054,6 +1055,7 @@
   "m_02c49f82037af6": "Endringsstrømmen fra utvidelsen ba om å slette {missing} av {total} eksisterende elementer. Ether satte på pause før sletting og beholdt elementene dine som standard.",
   "m_02c4c3f576752c": "Kunne ikke oppdatere guiden",
   "m_02c5e93a996fb8": "Åpnet igjen",
+  "m_02c61b8387e5fa": "Kontaktinformasjonen din",
   "m_02c6ed054dda66": "Servereierens Plex-token",
   "m_02c75c9df1c4c4": "Logo",
   "m_02c8b4ddf01081": "Kan frigjøres når som helst",
@@ -1525,6 +1527,7 @@
   "m_03f590210a5882": "Utløsere starter en flow — ingenting kobles inn i en.",
   "m_03f5bac0b0e490": "Lagre og kjør",
   "m_03f5f3ee2d3929": "Konvertert, årsak: {reason}",
+  "m_03f66e76af2773": "Rediger seerens kontaktopplysninger",
   "m_03f6d12f1d73ee": "«Konverter alltid video» er slått på i App-kompatibilitet ({apps}). «Ingen videotranskoding» vinner for denne seeren på filmer og serier, så Ether kopierer fortsatt video i stedet for å omkode den (Direkte-TV påvirkes ikke).",
   "m_03f711a4cb7e71": {
     "one": "{count} medlem mister tilgang til konsollen.",
@@ -2337,6 +2340,7 @@
   "m_060f1ed88b3989": "Prøv igjen",
   "m_06105b1271e244": "Legg til en",
   "m_06117f1b871c26": "Full historikk fra denne serveren: ferdig ({when})",
+  "m_0611cc7baa4d67": "{count} av {max} tegn",
   "m_061254331dd794": "Finner du ikke tittelen? Opprett den manuelt",
   "m_061360097ad57f": "Oppdaterte {name}",
   "m_0613c059924280": "Legg til på {page}",
@@ -3926,6 +3930,7 @@
   "m_0a42ec8d7401f0": "Erstatt scene",
   "m_0a43faef62d652": "Et nattlig utseende for {name}",
   "m_0a4509ef20125b": "Søkefelt",
+  "m_0a457444c351ed": "Se seerens kontaktopplysninger",
   "m_0a457c53630ece": "Timer siste 30 dager",
   "m_0a45d3991c99b0": "Ether kjører ikke som en tjeneste, så ingenting ville startet det på nytt etter en oppdatering. Installer den nye versjonen manuelt, eller kjør Ether som en tjeneste for å oppdatere automatisk.",
   "m_0a45f3d365562f": "Leverandør {name}",
@@ -8166,6 +8171,7 @@
   "m_156df5ad93cf47": "Rediger opptaksregel",
   "m_156e27aec151a5": "Legg til en kilde",
   "m_156f27fd5c7f1a": "Hvordan apper utenfor hjemmet ditt når denne serveren.",
+  "m_156ffd14ee987a": "Ingen kontaktopplysninger ennå.",
   "m_1570a07ed7a20f": {
     "one": "{count} forkastet",
     "other": "{count} forkastet"

@@ -88,6 +88,7 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	}
 	built := append(builtin.All(deps), a.arrTools()...)
 	built = append(built, a.directoryTools()...)
+	built = append(built, a.viewerContactTools()...)
 	if err := c.Register(built...); err != nil {
 		return err
 	}
@@ -105,6 +106,10 @@ func builtinToolLabel(name, fallback string) extend.Text {
 	switch name {
 	case "usenet_staged_health":
 		return extend.T("Start playback before the Usenet check finishes")
+	case "viewer_contact_get":
+		return extend.T("View viewer contact info")
+	case "viewer_contact_set":
+		return extend.T("Edit viewer contact info")
 	case "viewer_directory_find":
 		return extend.T("Find a directory account")
 	case "viewer_directory_link":

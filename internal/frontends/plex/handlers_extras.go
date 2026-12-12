@@ -710,6 +710,11 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 	}
 	hs, err := s.transcoder().StartHLS(context.WithoutCancel(ctx), frontend.HLSRequest{
 		SessionID: p.sessionID, InputURL: sess.resolved.Input(), ShortMedia: true, EncoderViewer: pr.User.Username,
+		ShortMediaActivity: &frontend.PlaySession{
+			Key: e.Key, TitleName: e.Title, UserID: pr.User.ID,
+			Username: cmp.Or(pr.User.Username, pr.User.Title),
+			ClientID: sess.clientID, Client: sess.caps, Info: sess.info,
+		},
 		InputHeaders: sess.resolved.Headers, NoVideoTranscode: sess.caps.NoVideoTranscode,
 		Info: sess.info, Decision: dec, StartOffset: p.offset, Protocol: proto,
 		PMSDASH: dash && !strings.EqualFold(strings.TrimSpace(pr.Product), "Plex Web"),

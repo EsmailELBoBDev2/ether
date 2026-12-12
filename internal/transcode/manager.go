@@ -1767,6 +1767,8 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		encoder:                 life,
 		id:                      id,
 		shortMedia:              req.ShortMedia,
+		activitySourceID:        req.ActivitySourceID,
+		shortMediaActivity:      req.ShortMediaActivity,
 		m:                       m,
 		dir:                     dir,
 		segDur:                  segDur,

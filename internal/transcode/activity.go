@@ -32,7 +32,7 @@ func (m *Manager) ActiveMediaSessions() []*core.PlaySession {
 			!(recentMedia(last, now, window) || (!last.IsZero() && s.mediaReads.Load() > 0)) {
 			continue
 		}
-		row := &core.PlaySession{ID: s.ID(), StartedAt: s.created, LastActive: last, Liveness: core.SessionLivenessPlaying}
+		row := encoderActivity(s.ID(), s.activitySourceID, s.created, last, s.shortMediaActivity)
 		if e := s.EncoderStatus(); e != nil {
 			row.Encoder, row.Decision = e, e.Decision.Kind
 			row.DecisionVideoCopy, row.DecisionAudioCopy = e.Decision.VideoCopy, e.Decision.AudioCopy
@@ -50,12 +50,24 @@ func (m *Manager) ActiveMediaSessions() []*core.PlaySession {
 		if !recentMedia(last, now, window) || s.Closed() {
 			continue
 		}
-		out = append(out, &core.PlaySession{
-			ID: s.ID(), Username: req.EncoderViewer, LastActive: last, Liveness: core.SessionLivenessPlaying,
-			Decision: req.Decision.Kind, DecisionVideoCopy: req.Decision.VideoCopy, DecisionAudioCopy: req.Decision.AudioCopy,
-		})
+		row := encoderActivity(s.ID(), req.ActivitySourceID, time.Time{}, last, req.ShortMediaActivity)
+		row.Decision = req.Decision.Kind
+		row.DecisionVideoCopy, row.DecisionAudioCopy = req.Decision.VideoCopy, req.Decision.AudioCopy
+		out = append(out, row)
 	}
 	return out
+}
+
+func encoderActivity(id, sourceID string, started, last time.Time, clip *core.PlaySession) *core.PlaySession {
+	row := &core.PlaySession{}
+	if clip != nil {
+		*row = *clip
+	}
+	row.ID = id
+	row.ActivitySourceID = sourceID
+	row.StartedAt, row.LastActive = started, last
+	row.Liveness = core.SessionLivenessPlaying
+	return row
 }
 
 func recentMedia(last, now time.Time, window time.Duration) bool {

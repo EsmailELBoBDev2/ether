@@ -97,6 +97,7 @@ type chatRequest struct {
 	Messages            []Message      `json:"messages"`
 	Temperature         *float64       `json:"temperature,omitempty"`
 	ResponseFormat      map[string]any `json:"response_format,omitempty"`
+	ReasoningEffort     string         `json:"reasoning_effort,omitempty"`
 }
 
 type chatResponse struct {
@@ -194,9 +195,9 @@ func (c *Client) Complete(ctx context.Context, opts CompleteOptions) (string, er
 	case config.LLMAPIAnthropic:
 		content, err = c.anthropicChatBudget(ctx, base, cfg, opts.Messages, budget)
 	case config.LLMAPIGoogle:
-		content, err = c.openAIComplete(ctx, base+"/openai", cfg, opts.Messages, opts.JSONMode, budget, opts.Temperature)
+		content, err = c.openAIComplete(ctx, base+"/openai", cfg, opts.Messages, opts.JSONMode, budget, opts.Temperature, "")
 	default:
-		content, err = c.openAIComplete(ctx, base, cfg, opts.Messages, opts.JSONMode, budget, opts.Temperature)
+		content, err = c.openAIComplete(ctx, base, cfg, opts.Messages, opts.JSONMode, budget, opts.Temperature, "")
 	}
 	c.health.finish(generation, err)
 	if errors.Is(err, errTruncated) {
@@ -205,25 +206,29 @@ func (c *Client) Complete(ctx context.Context, opts CompleteOptions) (string, er
 	return StripReasoning(content), err
 }
 
-func (c *Client) openAIComplete(ctx context.Context, base string, cfg config.LLM, msgs []Message, jsonMode bool, budget int, temp *float64) (string, error) {
+func (c *Client) openAIComplete(ctx context.Context, base string, cfg config.LLM, msgs []Message, jsonMode bool, budget int, temp *float64, effort string) (string, error) {
 	// Guide batches have an explicit cost ceiling of one HTTP request.
 	if _, bounded := ctx.Value(chatBudgetKey{}).(int); bounded {
 		p, _ := cfg.Endpoint()
-		content, _, err := c.chatOnceBudget(ctx, base, cfg, msgs, jsonMode && p.ID == "openai", budget, nil, nil)
+		content, _, err := c.chatOnceBudget(ctx, base, cfg, msgs, jsonMode && p.ID == "openai", budget, nil, "", nil)
 		return content, err
 	}
 	retries := 0
 	useTemp := temp
 	for {
-		content, status, err := c.chatOnceBudget(ctx, base, cfg, msgs, jsonMode, budget, useTemp, &retries)
+		content, status, err := c.chatOnceBudget(ctx, base, cfg, msgs, jsonMode, budget, useTemp, effort, &retries)
 		if err == nil || ctx.Err() != nil || (status != http.StatusBadRequest && status != http.StatusUnprocessableEntity) {
 			return content, err
 		}
 		switch {
+		case effort != "" && strings.Contains(strings.ToLower(err.Error()), "reasoning"):
+			effort = ""
 		case useTemp != nil && strings.Contains(strings.ToLower(err.Error()), "temperature"):
 			useTemp = nil
 		case jsonMode:
 			jsonMode = false
+		case effort != "":
+			effort = ""
 		case useTemp != nil:
 			useTemp = nil
 		default:
@@ -244,7 +249,7 @@ func (c *Client) openAIChat(ctx context.Context, base string, cfg config.LLM, ms
 		budget = b
 	}
 	temp := temperature
-	return c.openAIComplete(ctx, base, cfg, msgs, jsonMode, budget, &temp)
+	return c.openAIComplete(ctx, base, cfg, msgs, jsonMode, budget, &temp, "")
 }
 
 var thinkRe = regexp.MustCompile(`(?is)<(think|thinking|reasoning)>.*?</(think|thinking|reasoning)>`)
@@ -279,8 +284,8 @@ func useMaxCompletionTokens(cfg config.LLM) bool {
 	return p.ID == "openai" || strings.HasPrefix(cfg.Model, "gpt-5") || strings.HasPrefix(cfg.Model, "o1") || strings.HasPrefix(cfg.Model, "o3") || strings.HasPrefix(cfg.Model, "o4")
 }
 
-func (c *Client) chatOnceBudget(ctx context.Context, base string, cfg config.LLM, msgs []Message, jsonMode bool, budget int, temp *float64, retries *int) (string, int, error) {
-	cr := chatRequest{Model: cfg.Model, Messages: msgs}
+func (c *Client) chatOnceBudget(ctx context.Context, base string, cfg config.LLM, msgs []Message, jsonMode bool, budget int, temp *float64, effort string, retries *int) (string, int, error) {
+	cr := chatRequest{Model: cfg.Model, Messages: msgs, ReasoningEffort: effort}
 	if budget <= 0 {
 		budget = defaultChatMaxTokens
 	}
@@ -308,7 +313,8 @@ func (c *Client) chatOnceBudget(ctx context.Context, base string, cfg config.LLM
 		return "", status, fmt.Errorf("llm chat: no choices")
 	}
 	choice := out.Choices[0]
-	if choice.FinishReason == "length" {
+	switch strings.ToLower(choice.FinishReason) {
+	case "length", "max_tokens":
 		return choice.Message.Content, status, errTruncated
 	}
 	return choice.Message.Content, status, nil

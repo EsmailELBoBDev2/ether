@@ -43,10 +43,11 @@ type Service struct {
 	max     int
 	now     func() time.Time
 
-	mu         sync.Mutex
-	cache      map[string]*cacheEntry
-	flights    map[string]chan struct{}
-	generation uint64
+	mu                  sync.Mutex
+	cache               map[string]*cacheEntry
+	flights             map[string]chan struct{}
+	generation          uint64
+	warnedRowsTruncated bool
 }
 
 type cacheEntry struct {
@@ -296,12 +297,7 @@ func (s *Service) refreshLocked(key, sig string, compute func(context.Context) (
 			e.failures++
 			delay := 45 * time.Second << min(e.failures-1, 3)
 			e.failedAt, e.err, e.retryAt = now, err, now.Add(min(delay, s.backoff))
-			attrs := []slog.Attr{slog.String("key", key), slog.Int("failures", e.failures)}
-			var providerErr *providerHTTPError
-			if errors.As(err, &providerErr) {
-				attrs = append(attrs, slog.Int("status", providerErr.code))
-			}
-			s.log.LogAttrs(ctx, slog.LevelWarn, "llm call failed", attrs...)
+			s.logRefreshFailure(ctx, key, e.failures, err)
 		} else {
 			e.hubs, e.titles, e.sig, e.at, e.failedAt, e.err = hubs, titles, sig, now, time.Time{}, nil
 			e.failures, e.retryAt = 0, time.Time{}
@@ -310,6 +306,25 @@ func (s *Service) refreshLocked(key, sig string, compute func(context.Context) (
 		s.evictLocked()
 	}()
 	return ch
+}
+
+// logRefreshFailure is called with s.mu held, after the config generation check.
+func (s *Service) logRefreshFailure(ctx context.Context, key string, failures int, err error) {
+	var truncated *themedRowsTruncated
+	if errors.As(err, &truncated) {
+		if !s.warnedRowsTruncated {
+			s.warnedRowsTruncated = true
+			s.log.WarnContext(ctx, "The AI model ran out of room before returning usable themed recommendations. Choose a model with more room for replies or less thinking in AI settings. If you run the model yourself, check its reply limit.",
+				"provider", truncated.provider, "model", truncated.model, "reply_token_limit", truncated.budget)
+		}
+		return
+	}
+	attrs := []slog.Attr{slog.String("key", key), slog.Int("failures", failures)}
+	var providerErr *providerHTTPError
+	if errors.As(err, &providerErr) {
+		attrs = append(attrs, slog.Int("status", providerErr.code))
+	}
+	s.log.LogAttrs(ctx, slog.LevelWarn, "llm call failed", attrs...)
 }
 
 func (s *Service) evictLocked() {
@@ -457,16 +472,57 @@ func (s *Service) computeRows(ctx context.Context, user core.User, seeds, dislik
 	if user.MaxContentRating != "" {
 		prompt += fmt.Sprintf(" Only include titles rated %s or milder.", user.MaxContentRating)
 	}
-	content, err := s.client.chat(ctx, []Message{{Role: "system", Content: systemPrompt}, {Role: "user", Content: prompt}}, true)
+	msgs := []Message{{Role: "system", Content: systemPrompt}, {Role: "user", Content: prompt}}
+	replyCtx, cancel := s.client.completionContext(ctx)
+	defer cancel()
+	cfg := s.client.config()
+	provider, _ := cfg.Endpoint()
+	budget, effort := themedRowsBudget(provider, cfg.Model)
+	generation := s.client.health.begin(cfg)
+	content, err := s.client.requestThemedRows(replyCtx, cfg, msgs, budget, effort, true)
+	if budget > defaultChatMaxTokens && rejectsThemedOptions(err) && replyCtx.Err() == nil {
+		// Some compatible endpoints reject a request above their output cap.
+		budget = defaultChatMaxTokens
+		content, err = s.client.requestThemedRows(replyCtx, cfg, msgs, budget, effort, true)
+	}
 	if err != nil && !errors.Is(err, errTruncated) {
+		s.client.health.finish(generation, err)
 		return nil, err
 	}
-	var hubs []core.Hub
-	ids := map[string]int{}
-	parsed := parseRows(content, !errors.Is(err, errTruncated))
+	parsed := parseRows(content, err == nil)
+	hubs := s.resolveThemedRows(ctx, parsed, exclude, limit)
+	if len(hubs) == 0 && errors.Is(err, errTruncated) && replyCtx.Err() == nil {
+		// A second attempt shares the original deadline. The prompt and parser
+		// still expect JSON, even without a provider-enforced format.
+		retryBudget := budget * 2
+		retryContent, retryErr := s.client.requestThemedRows(replyCtx, cfg, msgs, retryBudget, effort, false)
+		if retryErr == nil || errors.Is(retryErr, errTruncated) {
+			content, err, budget = retryContent, retryErr, retryBudget
+			parsed = parseRows(content, err == nil)
+			hubs = s.resolveThemedRows(ctx, parsed, exclude, limit)
+		}
+	}
+	if len(hubs) > 0 {
+		s.client.health.finish(generation, nil)
+		return hubs, nil
+	}
+	if errors.Is(err, errTruncated) {
+		failure := &themedRowsTruncated{provider: provider.ID, model: cfg.Model, budget: budget}
+		s.client.health.finish(generation, failure)
+		return nil, failure
+	}
+	s.client.health.finish(generation, nil)
 	nrefs := 0
 	for _, row := range parsed {
 		nrefs += len(row.Titles)
+	}
+	return nil, s.noResolvedTitles("themed rows", content, nil, len(parsed), nrefs)
+}
+
+func (s *Service) resolveThemedRows(ctx context.Context, rows []ThemedRow, exclude map[core.RatingKey]bool, limit int) []core.Hub {
+	var hubs []core.Hub
+	ids := map[string]int{}
+	for _, row := range rows {
 		items := s.resolve(ctx, row.Titles, exclude, limit)
 		if len(items) == 0 {
 			continue
@@ -484,10 +540,7 @@ func (s *Service) computeRows(ctx context.Context, user core.User, seeds, dislik
 			ID: id, Title: title, Context: "hub.home.llm", Style: "shelf", Promoted: true, Items: items,
 		})
 	}
-	if len(hubs) == 0 {
-		return nil, s.noResolvedTitles("themed rows", content, err, len(parsed), nrefs)
-	}
-	return hubs, nil
+	return hubs
 }
 
 func (s *Service) noResolvedTitles(feature, content string, replyErr error, rows, refs int) error {
@@ -627,6 +680,7 @@ func (s *Service) UpdateConfig(cfg config.LLM) {
 	}
 	s.client.UpdateConfig(eff)
 	s.generation++
+	s.warnedRowsTruncated = false
 	s.cache = map[string]*cacheEntry{}
 	s.flights = map[string]chan struct{}{}
 }

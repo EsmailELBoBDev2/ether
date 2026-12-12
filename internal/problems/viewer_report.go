@@ -74,13 +74,6 @@ func (s *Service) recordViewerReport(ctx context.Context, userID int64, o Occurr
 		return false, nil, err
 	}
 	defer tx.Rollback()
-	var muted bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM problem_mutes WHERE type=? AND subject_id=?)`, TypeViewerRelease, o.Subject.ID).Scan(&muted); err != nil {
-		return false, nil, err
-	}
-	if muted {
-		return false, nil, ErrReportMuted
-	}
 	// One atomic update serializes a viewer's submissions across nodes.
 	day := o.At.Unix() / int64((24*time.Hour)/time.Second)
 	quota, err := tx.ExecContext(ctx, `INSERT INTO problem_viewer_report_quota(user_id,report_day,total) VALUES(?,?,1)
@@ -94,6 +87,13 @@ func (s *Service) recordViewerReport(ctx context.Context, userID int64, o Occurr
 		return false, nil, err
 	} else if n == 0 {
 		return false, nil, ErrReportLimit
+	}
+	var muted bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM problem_mutes WHERE type=? AND subject_id=?)`, TypeViewerRelease, o.Subject.ID).Scan(&muted); err != nil {
+		return false, nil, err
+	}
+	if muted {
+		return false, nil, ErrReportMuted
 	}
 	opened, reopened, r, _, err := s.recordInTx(ctx, tx, o)
 	if err != nil {

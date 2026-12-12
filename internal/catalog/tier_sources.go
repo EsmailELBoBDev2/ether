@@ -215,7 +215,7 @@ var tierUntouchedTables = []string{
 	// Admins roles name people and permissions, never titles.
 	"admin_roles", "admin_members",
 	// A viewer's remembered version choice is re-made if the title returns.
-	"resolver_viewer_choices",
+	"resolver_viewer_choices", "resolver_bad_release_cleanup",
 	// Preferred pins upkeep results are keyed by torrent hash, not title,
 	// and its attempt record holds only a time.
 	"resolver_pin_upkeep", "resolver_pin_upkeep_attempt",

@@ -99,8 +99,17 @@ func (s *Service) persistBad(ctx context.Context, e BlockEntry) error {
 		})
 		return nil
 	}
-	now := s.now().Unix()
-	_, err := s.db.ExecContext(ctx,
+	err := writeBad(ctx, s.db, e, s.now().Unix())
+	if err == nil {
+		s.notify("bad:" + e.ReleaseID)
+	}
+	return err
+}
+
+func writeBad(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, e BlockEntry, now int64) error {
+	_, err := db.ExecContext(ctx,
 		`INSERT INTO resolver_bad(release_id, content_id, reason, created_at, name, indexer, rating_key, title_name, source, manual, updated_at)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(release_id) DO UPDATE SET
@@ -114,9 +123,6 @@ func (s *Service) persistBad(ctx context.Context, e BlockEntry) error {
 		   manual=CASE WHEN excluded.manual=1 THEN 1 ELSE resolver_bad.manual END,
 		   updated_at=excluded.updated_at`,
 		e.ReleaseID, e.ContentID, e.Reason, now, e.Name, e.Indexer, int64(e.TitleKey), e.TitleName, e.Source, store.BoolInt(e.Manual), now)
-	if err == nil {
-		s.notify("bad:" + e.ReleaseID)
-	}
 	return err
 }
 

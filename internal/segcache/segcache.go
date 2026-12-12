@@ -606,7 +606,11 @@ func (c *Cache) Pin(releaseID string, reason string) error {
 
 // Unpin removes one pin reason. When the last reason goes the release becomes
 // evictable again and the cache is evicted down to budget immediately.
-func (c *Cache) Unpin(releaseID string, reason string) error {
+func (c *Cache) Unpin(releaseID, reason string) error {
+	return c.unpin(releaseID, reason, true)
+}
+
+func (c *Cache) unpin(releaseID, reason string, evict bool) error {
 	if c.shared != nil {
 		return c.shared.pin(releaseID, reason, false)
 	}
@@ -628,7 +632,9 @@ func (c *Cache) Unpin(releaseID string, reason string) error {
 	}
 	c.mu.Unlock()
 	c.notePins()
-	c.evict()
+	if evict {
+		c.evict()
+	}
 	return nil
 }
 
@@ -1933,13 +1939,32 @@ func (c *Cache) SetBlockCheck(check func(string) bool) {
 // ClearUnpinned refuses protected data on both backends and waits for local
 // writers before removing bytes. Shared pins are also checked transactionally.
 func (c *Cache) ClearUnpinned(id string) error {
+	return c.clearUnpinned(id, nil)
+}
+
+// ClearBlockedRelease drops owner and resume retention for an explicitly
+// blocked release. Live readers and other protections still hold it.
+func (c *Cache) ClearBlockedRelease(id string) error {
+	return c.clearUnpinned(id, []string{"owner", "playback:inprogress"})
+}
+
+func (c *Cache) clearUnpinned(id string, discard []string) error {
 	c.ownerMu.Lock()
 	defer c.ownerMu.Unlock()
-	if len(c.Pins()[id]) > 0 {
-		return errors.New("release still pinned")
-	}
 	if protected, _ := c.protected(); protected[id] {
 		return errors.New("release still in use")
+	}
+	for _, reason := range discard {
+		if err := c.unpin(id, reason, false); err != nil {
+			return err
+		}
+	}
+	pinned, err := c.releasePinned(id)
+	if err != nil {
+		return err
+	}
+	if pinned {
+		return errors.New("release still pinned")
 	}
 	if err := c.Remove(id); err != nil {
 		return err
@@ -1948,4 +1973,18 @@ func (c *Cache) ClearUnpinned(id string) error {
 		return errors.New("cached bytes remain")
 	}
 	return nil
+}
+
+func (c *Cache) releasePinned(id string) (bool, error) {
+	if c.shared != nil {
+		ctx, cancel := c.shared.context()
+		defer cancel()
+		var pinned bool
+		err := c.shared.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM segcache_pins
+			WHERE release_id=? AND (expires=0 OR expires>`+c.shared.nowSQL()+`))`, id).Scan(&pinned)
+		return pinned, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.pins[id]) > 0, nil
 }

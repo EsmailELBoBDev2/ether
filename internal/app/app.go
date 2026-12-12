@@ -185,7 +185,7 @@ type Options struct {
 
 // App is a running Ether server.
 type App struct {
-	badReleaseJobs   sync.Map
+	badReleaseWake   chan struct{}
 	badReleaseBus    *clusterbus.Invalidator
 	background       appWork
 	proxyAuth        *admin.ProxyAuth
@@ -453,7 +453,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if opts.Version == "" {
 		opts.Version = updater.Version
 	}
-	a := &App{opts: opts, logs: admin.NewLogBuffer(4000), playLogs: stats.NewSessionLogSink()}
+	a := &App{opts: opts, badReleaseWake: make(chan struct{}, 1), logs: admin.NewLogBuffer(4000), playLogs: stats.NewSessionLogSink()}
 	base := opts.Logger
 	if base == nil {
 		if a.opts.LogLevel == nil {
@@ -956,6 +956,18 @@ func (a *App) Run(ctx context.Context) error {
 		return context.Canceled
 	}
 	defer done()
+	if a.db != nil && a.resolver != nil && (a.cache != nil || a.playback != nil) {
+		workerCtx, stopWorker := context.WithCancel(ctx)
+		workerDone := make(chan struct{})
+		go func() {
+			defer close(workerDone)
+			a.runBadReleaseCleanups(workerCtx)
+		}()
+		defer func() {
+			stopWorker()
+			<-workerDone
+		}()
+	}
 	runStart := time.Now()
 	ctx = store.WithWorkProgress(ctx, a.upgradeProgress)
 	if a.deployment != nil && !a.cfg.Get().Server.NodeRoles.FullServer() {

@@ -39,18 +39,19 @@ type entry struct {
 // Cache shares one byte budget across the playback engines on this node.
 // Callers may finish reading immutable values after eviction.
 type Cache struct {
-	requested atomic.Int64
-	mu        sync.Mutex
-	items     *lru.Cache[Key, entry]
-	budget    func() (capacity, headroom int64)
-	limit     int64
-	growth    int64
-	reserved  int64
-	epoch     uint64
-	nextCheck time.Time
-	stop      chan struct{}
-	done      chan struct{}
-	closed    bool
+	requested  atomic.Int64
+	mu         sync.Mutex
+	items      *lru.Cache[Key, entry]
+	sourceKeys map[string]map[Key]struct{}
+	budget     func() (capacity, headroom int64)
+	limit      int64
+	growth     int64
+	reserved   int64
+	epoch      uint64
+	nextCheck  time.Time
+	stop       chan struct{}
+	done       chan struct{}
+	closed     bool
 }
 
 func New() *Cache {
@@ -58,9 +59,10 @@ func New() *Cache {
 		items: lru.New(lru.Options[Key, entry]{
 			Cost: func(k Key, e entry) int64 { return e.size + int64(len(k.ID)) + 256 },
 		}),
-		budget: hoststat.NewCacheMemory().Budget,
-		stop:   make(chan struct{}),
-		done:   make(chan struct{}),
+		sourceKeys: make(map[string]map[Key]struct{}),
+		budget:     hoststat.NewCacheMemory().Budget,
+		stop:       make(chan struct{}),
+		done:       make(chan struct{}),
 	}
 	go c.watch()
 	return c
@@ -129,6 +131,7 @@ func (c *Cache) Clear() int64 {
 func (c *Cache) clear() {
 	c.epoch++
 	c.items.Clear()
+	clear(c.sourceKeys)
 }
 
 func (c *Cache) Stats() Stats {
@@ -169,7 +172,7 @@ func (c *Cache) trim(target int64) {
 		if !ok {
 			break
 		}
-		c.items.Remove(key)
+		c.remove(key)
 	}
 }
 
@@ -189,7 +192,7 @@ func (c *Cache) Remove(key Key) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.items.Remove(key)
+	c.remove(key)
 }
 
 // RemoveRelease drops shared source bytes for one release.
@@ -199,9 +202,10 @@ func (c *Cache) RemoveRelease(id string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.items.RemoveFunc(func(key Key, _ entry) bool {
-		return key.ID == id && (key.Kind == Usenet || key.Kind == Debrid)
-	})
+	for key := range c.sourceKeys[id] {
+		c.items.Remove(key)
+	}
+	delete(c.sourceKeys, id)
 }
 
 func (c *Cache) Put(key Key, value any, size int64) {
@@ -213,15 +217,32 @@ func (c *Cache) Put(key Key, value any, size int64) {
 	c.check()
 	cost := size + int64(len(key.ID)) + 256
 	if size <= 0 || cost > c.limit || cost > c.growth {
-		c.items.Remove(key)
+		c.remove(key)
 		return
 	}
 	c.growth -= cost
 	c.store(key, value, size)
 }
 
+func (c *Cache) remove(key Key) {
+	c.items.Remove(key)
+	keys := c.sourceKeys[key.ID]
+	delete(keys, key)
+	if len(keys) == 0 {
+		delete(c.sourceKeys, key.ID)
+	}
+}
+
 func (c *Cache) store(key Key, value any, size int64) {
 	c.items.Add(key, entry{value, size})
+	if key.Kind == Usenet || key.Kind == Debrid {
+		keys := c.sourceKeys[key.ID]
+		if keys == nil {
+			keys = make(map[Key]struct{})
+			c.sourceKeys[key.ID] = keys
+		}
+		keys[key] = struct{}{}
+	}
 	c.trim(max(0, c.limit-c.reserved))
 }
 

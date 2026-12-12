@@ -110,6 +110,16 @@ type BlockRequest struct {
 // Block puts a release on the blocklist on the owner's behalf (manual).
 // Resolve never picks it again until it is unblocked.
 func (s *Service) Block(ctx context.Context, req BlockRequest, reason string) (BlockEntry, error) {
+	return s.block(ctx, req, reason, nil)
+}
+
+// BlockAndQueueCleanup saves the block and each cache node's pending cleanup
+// together so a server restart cannot lose the request after the block lands.
+func (s *Service) BlockAndQueueCleanup(ctx context.Context, req BlockRequest, reason string, nodes []string) (BlockEntry, error) {
+	return s.block(ctx, req, reason, nodes)
+}
+
+func (s *Service) block(ctx context.Context, req BlockRequest, reason string, nodes []string) (BlockEntry, error) {
 	if req.ReleaseID == "" {
 		return BlockEntry{}, fmt.Errorf("resolver: empty release id")
 	}
@@ -175,7 +185,13 @@ func (s *Service) Block(ctx context.Context, req BlockRequest, reason string) (B
 		s.emitReleaseBlocklisted(e, BlockOwner)
 		return e, nil
 	}
-	if err := s.persistBad(ctx, e); err != nil {
+	var err error
+	if len(nodes) > 0 {
+		err = s.persistBlockWithCleanup(ctx, e, nodes)
+	} else {
+		err = s.persistBad(ctx, e)
+	}
+	if err != nil {
 		return BlockEntry{}, err
 	}
 	saved, err := s.blockEntry(ctx, req.ReleaseID)

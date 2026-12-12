@@ -78,6 +78,17 @@ func storedShowScoped(f core.Filter) bool {
 		hasCollectionMembers(f) || hasRestrictedCatalogueSources(f.CatalogueSources)
 }
 
+// hasIndexedChildFilter reports whether f constrains episode rows on a
+// column with an episode index, where driving from all series via
+// catalog_titles_episode_counts would scan more than the child-first path.
+func hasIndexedChildFilter(f core.Filter) bool {
+	return f.UpdatedAfter != 0 || f.UpdatedBefore != 0 ||
+		f.AddedAfter != 0 || f.AddedBefore != 0 || len(f.ReleasedFilters) > 0 ||
+		f.YearFrom > 0 || f.YearTo > 0 || len(f.Years) > 0 ||
+		f.Query != "" || len(f.TitleFilters) > 0 ||
+		sortNameRangeOf(f).bounded
+}
+
 // emptyStoredChildPage preserves the offset-relative total for NoTotal reads.
 func emptyStoredChildPage(q core.BrowseQuery) core.Page {
 	page := core.Page{Items: []core.Title{}}
@@ -516,10 +527,20 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 		}
 	}
 	scoped := storedShowScoped(show)
+	// When the rating histogram cannot answer a whole-library count,
+	// evaluate the parent filter once per series with stored episodes.
+	// Start at the partial index so an empty mirror skips all the shows.
+	// Keep child-first when an indexed episode filter can narrow the scan.
+	var seriesIndex, episodeIndex string
+	if !scoped && show.IncludeKeys == nil && show.Group == nil && !c.histogramVisible(show.ChildVisibility) && !hasIndexedChildFilter(show) {
+		seriesIndex = c.indexedBy("catalog_titles_episode_counts")
+		episodeIndex = c.indexedBy("catalog_titles_show")
+	}
+	byParent := seriesIndex != "" && episodeIndex != ""
 	var where string
 	var args []any
 	var err error
-	if scoped {
+	if scoped || byParent {
 		where, args, err = c.storedEpisodesWhere(show)
 	} else {
 		where, args, err = c.storedEpisodesProbeWhere(show)
@@ -548,6 +569,16 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 			if scoped {
 				if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t CROSS JOIN catalog_titles e WHERE t.key>? AND t.key<? AND e.show_key=t.key AND e.key>? AND e.key<? AND `+where,
 					append([]any{showKeyStart, showKeyEnd, episodeKeyStart, c.storedEpisodeKeyEnd()}, args...)...).Scan(&total); err != nil {
+					return 0, err
+				}
+			} else if byParent {
+				// Look up each show by primary key. Choosing a secondary
+				// index here can force a replan at every parameter bind.
+				if err := c.db.QueryRowContext(ctx, store.SQLiteOnly+`SELECT COUNT(*) FROM
+					(SELECT DISTINCT show_key FROM catalog_titles`+seriesIndex+`WHERE type='episode' AND adult=0 AND show_key<>0) s
+					CROSS JOIN catalog_titles t NOT INDEXED CROSS JOIN catalog_titles e`+episodeIndex+`
+					WHERE t.key=s.show_key AND e.show_key=t.key AND e.key>? AND e.key<? AND `+where,
+					append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...)...).Scan(&total); err != nil {
 					return 0, err
 				}
 			} else {

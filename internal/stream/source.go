@@ -277,6 +277,9 @@ func (s *source) ReadAtPrefetchContext(ctx context.Context, p []byte, off int64)
 
 // ReadMetadataAtContext avoids speculative read-ahead for bounded index reads.
 func (s *source) ReadMetadataAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if core.IsWarmExtras(ctx) {
+		return s.ReadAtPrefetchContext(ctx, p, off)
+	}
 	return s.readAt(ctx, p, off, false)
 }
 
@@ -297,6 +300,9 @@ func (s *source) readAtWithPriority(parent context.Context, p []byte, off int64,
 // readAtOpts is readAtWithPriority; with views, the read lends segment bytes
 // there instead of copying them into p (see ReadViewsAtContext).
 func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead bool, aheadPast int64, prio core.Priority, failure *prefixFailure, views *viewSink) (int, error) {
+	if err := parent.Err(); err != nil {
+		return 0, err
+	}
 	if s.fo.noRepair {
 		parent = context.WithValue(parent, healthWorkKey{}, true)
 	}
@@ -933,6 +939,9 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 	var jobs []job
 	hc, _ := e.cache.(hasCache)
 	for _, pc := range p.fetchPieces(offset, length) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		pf := p.vols[pc.vol]
 		for _, i := range pf.slotsFor(pc.off, pc.n) {
 			if fo.noHot && hc != nil && hc.Has(releaseID, pf.cacheSlot(i)) {
@@ -985,7 +994,7 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 			// reader started may not be on disk yet; prefetch exists to put
 			// it there, so finish that before reporting success.
 			global := j.pf.cacheSlot(j.i)
-			if fo.noHot && hc != nil && !hc.Has(releaseID, global) {
+			if rctx.Err() == nil && fo.noHot && hc != nil && !hc.Has(releaseID, global) {
 				if perr := e.putSegment(releaseID, global, seg); perr != nil {
 					if debuggate.Enabled(rctx, e.log) {
 						e.log.Debug("prefetch cache put failed", "release_ref", logredact.Fingerprint(releaseID), "segment", global, "outcome", logredact.ErrorKind(perr))

@@ -573,6 +573,10 @@ func (e *Engine) openArchiveVolumesSource(rel *release, p *plan, releaseID strin
 // Prefetch warms [offset, offset+length) of the main video into the
 // segment cache at background priority.
 func (e *Engine) Prefetch(ctx context.Context, releaseID string, nzbData []byte, offset, length int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx = core.WithInterruptiblePrefetch(ctx)
 	if err := e.ctx.Err(); err != nil {
 		return ErrClosed
 	}

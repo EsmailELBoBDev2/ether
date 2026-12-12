@@ -140,7 +140,7 @@ func (p *pool) bodyOnce(ctx context.Context, key bodyKey, speculative bool, prog
 		p.bodyAdmission.Release(prio)
 	} else {
 		p.mu.Lock()
-		if err := ctx.Err(); p.closed || raised && err != nil {
+		if err := ctx.Err(); p.closed || err != nil {
 			if p.closed {
 				err = ErrPoolClosed
 			}

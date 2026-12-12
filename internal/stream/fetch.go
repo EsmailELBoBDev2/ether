@@ -149,6 +149,9 @@ func (e *Engine) segmentRaw(ctx context.Context, rel *release, pf *postedFile, i
 }
 
 func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, i int, prio core.Priority, fo fetchOpts) (_ *segData, abandoned bool, _ error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	id := pf.msgID(i)
 
 	key := segKey{rel.digest, pf.cacheSlot(i)}
@@ -173,6 +176,10 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 	if e.closed {
 		e.mu.Unlock()
 		return nil, false, ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		e.mu.Unlock()
+		return nil, false, err
 	}
 	// A flight finishing between the lookup above and taking the lock has
 	// already filled the hot buffer (it does so before leaving the map), and

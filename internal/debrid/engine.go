@@ -420,6 +420,9 @@ func (z *zipDeflateSource) CompressedZipMember() (name string, method uint16, un
 // pulls the file's tail, where MKV Cues and MP4 moov usually live, so the
 // container index is warm too.
 func (e *Engine) Prefetch(ctx context.Context, releaseID string, payload []byte, offset, length int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !IsPayload(payload) {
 		return e.inner.Prefetch(ctx, releaseID, payload, offset, length)
 	}
@@ -603,6 +606,9 @@ func healthKey(p Payload) string {
 // acquireFile returns the shared state for a release's file, refreshing
 // its link only when the known one is stale.
 func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []byte) (*remoteFile, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	p, err := DecodePayload(payload)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", core.ErrReleaseRejected, err)
@@ -784,7 +790,8 @@ type remoteFile struct {
 	refs     int
 	lastUsed time.Time
 
-	linkMu         sync.Mutex // serializes refreshes
+	linkOnce       sync.Once
+	linkGate       chan struct{} // serializes refreshes
 	mu             sync.Mutex
 	pl             Payload
 	addonChanged   chan struct{} // closed when the verified add-on target changes
@@ -792,8 +799,8 @@ type remoteFile struct {
 	spanHost       string // last edge serving ranges for spanGen
 	spanGen        int
 	expiredGen     int          // guarded by mu, like gen
-	expiryAttempts [2]time.Time // guarded by linkMu, oldest first
-	expiryRetryAt  time.Time    // guarded by linkMu
+	expiryAttempts [2]time.Time // guarded by linkGate, oldest first
+	expiryRetryAt  time.Time    // guarded by linkGate
 	hasMedia       atomic.Bool
 	linkFails      int                  // link generations that failed in a row
 	failedGen      int                  // last generation counted in linkFails (-1 = none)
@@ -953,16 +960,35 @@ func (f *remoteFile) payload() (Payload, int) {
 	return f.pl, f.gen
 }
 
+func (f *remoteFile) lockLink(ctx context.Context) error {
+	f.linkOnce.Do(func() { f.linkGate = make(chan struct{}, 1) })
+	select {
+	case f.linkGate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-f.linkGate
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // link returns the file's current link as one snapshot (its URL, provider
 // account and replay marker travel together), refreshing when the current
 // one is stale or (force) failed at generation gen.
 func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload, int, error) {
 	p, g, expired := f.linkSnapshot()
+	if err := ctx.Err(); err != nil {
+		return p, g, err
+	}
 	if !force && !expired && f.e.svc.fresh(p) {
 		return p, g, nil
 	}
-	f.linkMu.Lock()
-	defer f.linkMu.Unlock()
+	if err := f.lockLink(ctx); err != nil {
+		return p, g, err
+	}
+	defer func() { <-f.linkGate }()
 	p, g, expired = f.linkSnapshot()
 	if !expired && (force && len(gen) > 0 && g != gen[0] || !force && f.e.svc.fresh(p)) {
 		return p, g, nil
@@ -1017,7 +1043,7 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 	return out, g, nil
 }
 
-// renewExpiredLink runs under linkMu so one file only has one active renewal.
+// renewExpiredLink runs under linkGate so one file only has one active renewal.
 func (f *remoteFile) renewExpiredLink(ctx context.Context, p Payload) (Payload, error) {
 	if err := ctx.Err(); err != nil {
 		return p, err
@@ -1066,8 +1092,10 @@ func (f *remoteFile) markLinkExpired(gen int) {
 
 // moveFromHost changes provider without regenerating links on the blocked host.
 func (f *remoteFile) moveFromHost(ctx context.Context, gen int) bool {
-	f.linkMu.Lock()
-	defer f.linkMu.Unlock()
+	if f.lockLink(ctx) != nil {
+		return false
+	}
+	defer func() { <-f.linkGate }()
 	p, current := f.payload()
 	if current != gen {
 		return true
@@ -1460,6 +1488,9 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		deadline = time.Now().Add(readAtDefaultBudget)
 	}
 	for attempt := 0; attempt < 3; {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		f.bmu.Lock()
 		if d := f.memGetLocked(idx); d != nil {
 			f.bmu.Unlock()
@@ -1701,7 +1732,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	reqCtx, httpCtx := ctx, ctx
 	var remaining atomic.Int64
 	remaining.Store(-1)
-	if mode == fetchUrgent || ((mode == fetchReadAhead || mode == fetchPrefetch) && !core.HasWarmReadWindow(ctx)) {
+	if mode == fetchUrgent || ((mode == fetchReadAhead || mode == fetchPrefetch) && !core.HasWarmReadWindow(ctx) && !core.IsWarmExtras(ctx)) {
 		var cancelHTTP context.CancelFunc
 		if mode != fetchUrgent {
 			var stop context.CancelFunc
@@ -1768,6 +1799,10 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			fail(reqCtx.Err())
 			return
 		}
+	}
+	if err := reqCtx.Err(); err != nil {
+		fail(err)
+		return
 	}
 	defer func() {
 		origin := core.SourceReadOrigin(ctx)
@@ -2044,6 +2079,9 @@ func callerUrgent(ctx context.Context) bool {
 func inheritReadPriority(dst, src context.Context) context.Context {
 	origin := core.SourceReadOrigin(src)
 	dst = core.WithReadOrigin(dst, origin.Component, origin.Reason)
+	if core.IsWarmExtras(src) {
+		dst = core.WithWarmExtras(dst)
+	}
 	if core.IsReleaseHealthCheck(src) {
 		dst = core.WithReleaseHealthCheck(dst)
 	}
@@ -2117,6 +2155,9 @@ func (f *remoteFile) isRateLimited() bool {
 
 // prefetch warms byte ranges into the cache with bounded concurrency.
 func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if f.playback.Load() > 0 || f.isRateLimited() {
 		return nil
 	}
@@ -2133,7 +2174,7 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 		if r[1] <= r[0] {
 			continue
 		}
-		for idx := r[0] / f.e.block; idx*f.e.block < r[1] && idx < f.nblocks; {
+		for idx := r[0] / f.e.block; ctx.Err() == nil && idx*f.e.block < r[1] && idx < f.nblocks; {
 			f.bmu.Lock()
 			present := f.presentLocked(idx)
 			f.bmu.Unlock()
@@ -2187,7 +2228,7 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 	case err := <-errc:
 		return err
 	default:
-		return nil
+		return ctx.Err()
 	}
 }
 
@@ -2685,6 +2726,9 @@ type admittedRequest struct {
 // admitted, when set, runs once the request holds its connection slot and
 // host admission, and returns what to send; its error fails the request.
 func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urgent bool, slots chan struct{}, admitted func() (admittedRequest, error)) (*http.Response, timing, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, timing{}, err
+	}
 	// Preempt drains before waiting on either per-file or host admission.
 	// Holding this registration through header/first-byte acquisition also
 	// prevents a newly abandoned background range from starting a drain.
@@ -2764,6 +2808,11 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 		return nil, timing{}, err
 	}
 	for moved := false; admitted != nil; moved = true {
+		if err := ctx.Err(); err != nil {
+			host()
+			<-slots
+			return nil, timing{}, err
+		}
 		next, err := admitted()
 		if err != nil {
 			host()
@@ -2795,6 +2844,11 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 			<-slots
 			return nil, timing{}, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		host()
+		<-slots
+		return nil, timing{}, err
 	}
 	// Bind the first-byte policy after admission, which may replace the link.
 	p, _ := ctx.Value(directKey{}).(Payload)
@@ -3486,6 +3540,9 @@ func (s *httpSource) ReadAtPrefetchContext(ctx context.Context, p []byte, off in
 // ReadMetadataAtContext serves container-index reads: urgent, but they jump
 // around the file, so they neither count as seeks nor trigger read-ahead.
 func (s *httpSource) ReadMetadataAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if core.IsWarmExtras(ctx) {
+		return s.ReadAtPrefetchContext(ctx, p, off)
+	}
 	if isAnalysisRead(ctx) {
 		return s.ReadAtAnalysisContext(ctx, p, off)
 	}
@@ -3501,12 +3558,18 @@ func (s *httpSource) ReadMetadataAtContext(ctx context.Context, p []byte, off in
 }
 
 func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMode, live bool) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	f := s.f
 	if measurement := core.MediaCapWaitFrom(ctx); measurement != nil && s.MediaCapWaitKnown() && measurement.BeginRead() {
 		ctx = context.WithValue(ctx, capResponseKey{}, &capResponseRead{measurement: measurement, began: time.Now()})
 	}
 	if core.SourceReadOrigin(ctx).Component == "" {
 		ctx = core.WithReadOrigin(ctx, "debrid.source", mode.String())
+	}
+	if core.IsWarmExtras(ctx) {
+		mode, live = fetchPrefetch, false
 	}
 	if live && !core.IsSpeculative(ctx) && !isAnalysisRead(ctx) && f.e.svc != nil {
 		payload, _ := f.payload()

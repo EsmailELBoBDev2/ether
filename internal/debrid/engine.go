@@ -978,12 +978,27 @@ func (f *remoteFile) lockLink(ctx context.Context) error {
 // link returns the file's current link as one snapshot (its URL, provider
 // account and replay marker travel together), refreshing when the current
 // one is stale or (force) failed at generation gen.
+// A soft refresh must not interrupt a working media URL while the account
+// API refuses new requests. Hard expiry and actual link failures still relink.
+func (f *remoteFile) usableMediaLink(p Payload) bool {
+	if f.e.svc.fresh(p) {
+		return true
+	}
+	if p.URL == "" || f.e.svc.expired(p) {
+		return false
+	}
+	f.mu.Lock()
+	healthy := f.mediaHealthyKey == mediaPauseKey(p.Provider, p.URL)
+	f.mu.Unlock()
+	return healthy && f.e.accountCooldown(p.Provider) != nil
+}
+
 func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload, int, error) {
 	p, g, expired := f.linkSnapshot()
 	if err := ctx.Err(); err != nil {
 		return p, g, err
 	}
-	if !force && !expired && f.e.svc.fresh(p) {
+	if !force && !expired && f.usableMediaLink(p) {
 		return p, g, nil
 	}
 	if err := f.lockLink(ctx); err != nil {
@@ -991,7 +1006,7 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 	}
 	defer func() { <-f.linkGate }()
 	p, g, expired = f.linkSnapshot()
-	if !expired && (force && len(gen) > 0 && g != gen[0] || !force && f.e.svc.fresh(p)) {
+	if !expired && (force && len(gen) > 0 && g != gen[0] || !force && f.usableMediaLink(p)) {
 		return p, g, nil
 	}
 	if isAnalysisRead(ctx) {
@@ -1007,6 +1022,9 @@ func (f *remoteFile) link(ctx context.Context, force bool, gen ...int) (Payload,
 		out, err = f.e.svc.Refresh(ctx, p, force)
 	}
 	if err != nil {
+		if !force && !expired && ctx.Err() == nil && f.usableMediaLink(p) {
+			return p, g, nil
+		}
 		f.e.stats.errors.Add(1)
 		return Payload{}, g, err
 	}

@@ -49,13 +49,18 @@ func mediaPausedError(p mediaPause, now time.Time) error {
 	return &mediaPauseError{until: p.until, err: err}
 }
 
-func (e *Engine) checkMediaPause(provider, raw string) error {
+func (e *Engine) accountCooldown(provider string) error {
 	if e.svc != nil && provider != "" {
 		if account := e.svc.entryByID(provider); account != nil && account.api != nil {
-			if err := account.api.cooldown(); err != nil {
-				return fmt.Errorf("%w: %w: %w", err, core.ErrSourceUnavailable, ErrRateLimited)
-			}
+			return account.api.cooldown()
 		}
+	}
+	return nil
+}
+
+func (e *Engine) checkMediaPause(provider, raw string) error {
+	if err := e.accountCooldown(provider); err != nil {
+		return fmt.Errorf("%w: %w: %w", err, core.ErrSourceUnavailable, ErrRateLimited)
 	}
 	now := e.now()
 	keys := [...]string{mediaPauseKey(provider, raw), mediaPauseKey(provider, "")}
@@ -125,9 +130,6 @@ func (f *remoteFile) checkMediaPause(provider, raw string) error {
 	p, own, healthy := f.mediaPause, f.mediaPauseKey == key, f.mediaHealthyKey == key
 	f.mu.Unlock()
 	if own && now.Before(p.until) {
-		if err := f.e.checkMediaPause(provider, raw); err != nil {
-			return err
-		}
 		return mediaPausedError(p, now)
 	}
 	if healthy {

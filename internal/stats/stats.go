@@ -83,7 +83,7 @@ CREATE INDEX stats_plays_attempt_user ON stats_plays(user_id,started DESC) WHERE
 	store.Register("stats", 23, `ALTER TABLE stats_plays ADD COLUMN client_protocol TEXT NOT NULL DEFAULT '';`)
 	store.Register("stats", 24, `ALTER TABLE stats_plays ADD COLUMN release_id TEXT NOT NULL DEFAULT '';`)
 	// Older reports could accrue wall-clock time during a failed VOD start.
-	store.Register("stats", 25, `UPDATE stats_plays SET watched_ms=0 WHERE channel_id='' AND start_failed=1 AND pictured=0 AND watched_ms>0;`)
+	store.Register("stats", 26, `UPDATE stats_plays SET watched_ms=0 WHERE channel_id='' AND start_failed=1 AND pictured=0 AND watched_ms>0;`)
 	store.RegisterAfter("stats_seen_devices", "stats")
 	store.Register("stats_seen_devices", 1, `ALTER TABLE stats_plays ADD COLUMN product TEXT NOT NULL DEFAULT '';
 ALTER TABLE stats_plays ADD COLUMN device_match TEXT NOT NULL DEFAULT '';

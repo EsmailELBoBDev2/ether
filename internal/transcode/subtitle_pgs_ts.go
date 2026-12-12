@@ -15,7 +15,7 @@ import (
 // MPEG-TS needs a continuous clock to stop demuxing in a sparse subtitle gap.
 // FFprobe checks the interval against packets from all streams. Its packet
 // positions let us read just the selected PGS payloads from the same source.
-func (m *Manager) transportPGSWindow(ctx context.Context, input string, src io.ReaderAt, track core.StreamInfo, seek, end, origin time.Duration, stderr *tailWriter) ([]byte, error) {
+func (m *Manager) transportPGSWindow(ctx context.Context, input string, src io.ReaderAt, trackIndex int, seek, end, origin time.Duration, stderr *tailWriter) ([]byte, error) {
 	// Discover the actual format origin with all streams present. Selecting
 	// just PGS can make FFmpeg use the first subtitle cue as time zero.
 	args := []string{"-v", "error", "-show_entries", "packet=stream_index,pts,dts,pos,size:stream=index,codec_name:format=start_time", "-of", "json=compact=1"}
@@ -66,7 +66,7 @@ func (m *Manager) transportPGSWindow(ctx context.Context, input string, src io.R
 	}
 	found := false
 	for _, stream := range result.Streams {
-		found = found || (stream.Index == track.Index && stream.Codec == "hdmv_pgs_subtitle")
+		found = found || (stream.Index == trackIndex && stream.Codec == "hdmv_pgs_subtitle")
 	}
 	if !found {
 		return nil, errors.New("PGS stream missing from transport probe")
@@ -92,7 +92,7 @@ func (m *Manager) transportPGSWindow(ctx context.Context, input string, src io.R
 	firstTick, endTick := subtitleClockTicks(seek), subtitleClockTicks(end)
 	var sup bytes.Buffer
 	for _, packet := range result.Packets {
-		if packet.Index != track.Index {
+		if packet.Index != trackIndex {
 			continue
 		}
 		if packet.PTS == nil {

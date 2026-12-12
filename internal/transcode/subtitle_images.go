@@ -79,11 +79,22 @@ func (m *Manager) ImageSubtitleWindow(ctx context.Context, source string, track 
 		// Include preroll so a display set spanning the window boundary can
 		// be reconstructed. The output clock remains the normalized source
 		// clock, with the input seek offset left in each packet timestamp.
-		args := []string{"-nostdin", "-v", "error", "-xerror", "-copyts", "-start_at_zero"}
+		args := []string{"-nostdin", "-v", "error", "-xerror", "-copyts"}
+		stop := end
+		var outputClock []string
+		if muxer == "sup" && info.Container == "mpegts" && info.FormatStartTime != nil && origin <= time.Duration(1<<63-1)-end {
+			// A PGS-only TS remux can choose the first cue as its start time.
+			// Rebase explicitly using the full source's probed clock.
+			stop += origin
+			outputClock = []string{"-output_ts_offset", subtitleWindowSeconds(-origin)}
+		} else {
+			args = append(args, "-start_at_zero")
+		}
 		args = append(args, inputSafetyArgs(input, false)...)
 		args = append(args, "-ss", subtitleWindowSeconds(seek), "-t", subtitleWindowSeconds(end-seek), "-i", input,
-			"-map", "0:"+strconv.Itoa(track.Index), "-c:s", "copy", "-to", subtitleWindowSeconds(end),
-			"-avoid_negative_ts", "disabled", "-f", muxer, "pipe:1")
+			"-map", "0:"+strconv.Itoa(track.Index), "-c:s", "copy", "-to", subtitleWindowSeconds(stop))
+		args = append(args, outputClock...)
+		args = append(args, "-avoid_negative_ts", "disabled", "-f", muxer, "pipe:1")
 		buf.WriteByte(0)
 		dst := &boundedImageSubtitle{buf: buf}
 		var stderr tailWriter
@@ -114,7 +125,7 @@ func (m *Manager) extractTransportPGSWindow(ctx context.Context, open func(conte
 		return err
 	}
 	var stderr tailWriter
-	raw, err := m.transportPGSWindow(ctx, input, src, track, seek, end, origin, &stderr)
+	raw, err := m.transportPGSWindow(ctx, input, src, track.Index, seek, end, origin, &stderr)
 	if !closeInput() {
 		err = errors.Join(err, fmt.Errorf("subtitle window input budget exhausted: %w", io.ErrUnexpectedEOF))
 	}

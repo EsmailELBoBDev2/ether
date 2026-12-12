@@ -55,6 +55,7 @@ type detailVariantCacheKey struct {
 	Exclude                 []string
 	Limit                   int
 	Slots                   bool
+	CompletedSearchExpires  time.Time
 
 	ClientDeliveryBudgetKbps int
 }
@@ -78,6 +79,12 @@ func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots boo
 		Exclude:                 req.Exclude,
 		Limit:                   limit,
 		Slots:                   slots,
+	}
+	if slots {
+		// A partial menu must not survive the publication of a completed search.
+		if entry, ok := s.searchEntry(searchCacheKey(ck.Title.Search)); ok && !entry.incomplete {
+			ck.CompletedSearchExpires = entry.expires
+		}
 	}
 	if req.User != nil {
 		var allowed []core.LibraryID

@@ -97,6 +97,12 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 			return cached, nil
 		}
 		slots, err := s.versionSlots(ctx, req, limit, false)
+		search, complete := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
+		if complete && !search.incomplete {
+			slots = slices.DeleteFunc(slots, func(slot core.ReleaseVariant) bool {
+				return !slot.Auto && !slices.ContainsFunc(cached, func(v core.ReleaseVariant) bool { return v.ID == slot.ID })
+			})
+		}
 		for j := range slots {
 			for _, version := range cached {
 				if slots[j].ID != version.ID || version.Release.ID == "" || version.Release.ID == version.ID {
@@ -127,14 +133,14 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 			// off the read path.
 			var results []core.Release
 			searchWarm := false
-			if entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title))); ok && len(entry.results) > 0 {
+			if entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title))); ok {
 				results = slices.Clone(entry.results)
 				searchWarm = !entry.incomplete
 			}
 			for _, r := range s.nativeLocalFilesFor(ctx, req) {
 				results = withRelease(results, r)
 			}
-			if len(results) > 0 {
+			if searchWarm || len(results) > 0 {
 				dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
 				if !usesPluginRanking(dec.profile) {
 					if cached, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm); err == nil && len(cached) > 0 {
@@ -473,22 +479,26 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 						autoReason = strictCands[idx].autoReason
 					}
 				}
+			} else {
+				searchWarm = false
 			}
 		}
 	}
 	stereoCandidates, candidates = splitStereoCandidates(candidates)
 	slots, picks := s.menuSlotPicks(profile, req, limit, langVersions, candidates, auto, titleVC)
-	out := make([]core.ReleaseVariant, len(slots))
+	out := make([]core.ReleaseVariant, 0, len(slots))
 	wanted := wantedAudio(profile, req.User, s.catalogLanguage())
 	for i, slot := range slots {
+		placeholder := i >= len(picks) || picks[i].ID == ""
+		if i != 0 && placeholder && searchWarm {
+			continue
+		}
 		height := slot.placeholderHeight(profile)
 		label := slotLabel(slot)
 		r := core.Release{ID: slot.id(), Name: label, Info: core.ReleaseInfo{Height: height}}
 		var info core.MediaInfo
-		placeholder := true
-		if i < len(picks) && picks[i].ID != "" {
+		if !placeholder {
 			r = picks[i]
-			placeholder = false
 			if probed, ok := s.probedMediaFor(r); ok {
 				info = probed
 				if slot.Kind == "language" {
@@ -534,7 +544,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			v.Pinned = hasOwnerPin && !placeholder && r.ID == ownerPin.Release.ID && (!ownerPin.Fallback || i == 0)
 			v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, r, placeholder, searchWarm)
 		}
-		out[i] = v
+		out = append(out, v)
 	}
 	out = dedupeVersionSlots(out)
 	out = s.includeVideoCopyVersion(ctx, req, candidates, out, wanted, limit)

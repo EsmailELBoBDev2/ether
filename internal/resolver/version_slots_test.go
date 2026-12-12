@@ -15,9 +15,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// A configured menu is a settings contract, not a projection of discovery.
-// Verify cold/warm/expired caches, optional modes and admission of an explicit
-// logical choice, including its unavailable-source fallback.
+// Verify configured slots before discovery, the filled menu after discovery,
+// and admission of an explicit choice including its unavailable-source fallback.
 func TestConfiguredVersionSlots(t *testing.T) {
 	for _, mode := range []string{"default", "higher", "resolution", "source", "both"} {
 		t.Run(mode, func(t *testing.T) {
@@ -58,8 +57,13 @@ func TestConfiguredVersionSlots(t *testing.T) {
 			primeSearchCache(t, svc, req.Client)
 			searches := idx.searches.Load()
 			warm, err := svc.VersionSlots(ctx, req, core.MaxVariants, true)
-			if err != nil || !reflect.DeepEqual(ids(warm), before) {
-				t.Fatalf("cache changed slots: %v", err)
+			if err != nil || len(warm) == 0 || warm[0].ID != before[0] {
+				t.Fatalf("completed menu lost Auto: %v", err)
+			}
+			for _, v := range warm[1:] {
+				if !slices.Contains(before, v.ID) || v.Release.ID == "" || v.Release.ID == v.ID {
+					t.Fatalf("unexpected slot in completed menu: %+v", v)
+				}
 			}
 			if idx.searches.Load() != searches {
 				t.Fatal("labels searched")
@@ -79,7 +83,7 @@ func TestConfiguredVersionSlots(t *testing.T) {
 			// acquire labels only through the bounded background snapshot.
 			local := core.WithLocalResponse(ctx)
 			immediate, e := svc.VersionSlots(local, req, core.MaxVariants, true)
-			if e != nil || !reflect.DeepEqual(ids(immediate), before) {
+			if e != nil || !reflect.DeepEqual(ids(immediate), ids(warm)) {
 				t.Fatalf("local slots: %v", e)
 			}
 			svc.bgWG.Wait()
@@ -99,20 +103,8 @@ func TestConfiguredVersionSlots(t *testing.T) {
 				}
 				break
 			}
-			for _, v := range warm[1:] {
-				if v.Release.ID != v.ID {
-					continue
-				}
-				selected := req
-				selected.Prefer = v.ID
-				result, e := svc.Resolve(ctx, selected)
-				if e != nil || result == nil || result.VersionSelector != "" {
-					t.Fatalf("unavailable configured slot: %v", e)
-				}
-				break
-			}
-			// This configured but absent source remains visible and safely falls
-			// back to normal ranking. It must not gain a false selector receipt.
+			// An older client can still submit an absent selector, which safely
+			// falls back to normal ranking without a selector receipt.
 			missing := versionSlot{Kind: "tier", Height: 480, Source: "remux"}.id()
 			selected := req
 			selected.Prefer = missing

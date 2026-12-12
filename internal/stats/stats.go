@@ -421,6 +421,11 @@ func (s *Service) record(ctx context.Context, r playRecord) error {
 		s.dash.SeeDevice(clientID, device, p.Client.Platform)
 	}
 	q := measure(p, r.release)
+	// An initial frame or a client "playing" report can precede a stalled
+	// feature. History needs playback progress before calling it an ended play.
+	if ended && q.played != 0 && p.LiveChannel == nil && r.watchedMS == 0 && !r.completed {
+		q.startFailed = 1
+	}
 	if p.PlaybackInfoRead && ended && p.BytesServed == 0 && q.pictured == 0 {
 		q.startFailed = 1
 	}
@@ -742,7 +747,9 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 		where += ` AND user_id=?`
 		args = append(args, user)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,start_failed,release_id,release_name FROM stats_plays WHERE `+where+` ORDER BY started DESC LIMIT ?`, append(args, limit)...)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
+		CASE WHEN ended<>0 AND played=1 AND channel_id='' AND watched_ms=0 AND completed=0 THEN 1 ELSE start_failed END,
+		release_id,release_name FROM stats_plays WHERE `+where+` ORDER BY started DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
